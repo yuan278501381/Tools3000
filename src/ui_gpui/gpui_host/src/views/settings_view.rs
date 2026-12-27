@@ -888,6 +888,7 @@ pub struct SettingsAppView {
 
     // ── 3 个全局模态窗状态 + 顶栏互斥弹出浮卡 ──
     pub(super) active_modal: Option<ActiveModal>,
+    pub(super) modal_backdrop_guard: settings_modals::ModalBackdropDismissGuard,
     active_topbar_popover: Option<TopBarPopover>,
     pub surface_material: SurfaceMaterial,
     pub(super) onboarding_view_mode: SettingsViewMode,
@@ -1437,6 +1438,7 @@ impl SettingsAppView {
             custom_lang_packs: Vec::new(),
             startup_gate_checked: false,
             active_modal: initial_active_modal,
+            modal_backdrop_guard: settings_modals::ModalBackdropDismissGuard::new(),
             active_topbar_popover: initial_topbar_popover,
             surface_material: current_surface_material(),
             onboarding_view_mode: SettingsViewMode::Standard,
@@ -1927,6 +1929,7 @@ impl SettingsAppView {
         self.window_active = false;
         self.cancel_all_input_recordings(cx);
         self.active_modal = None;
+        self.modal_backdrop_guard.reset();
         self.active_topbar_popover = None;
         crate::window_shell::save_settings_window_placement("Tools3000 设置中心");
         self.release_transient_caches(cx);
@@ -5219,6 +5222,7 @@ impl SettingsAppView {
         // 2. 模态窗打开时按 Esc 立即关闭，Onboarding 支持左右方向键切步
         if let Some(modal) = self.active_modal.clone() {
             if key == "escape" {
+                self.modal_backdrop_guard.reset();
                 match &modal {
                     ActiveModal::WhatsNew => {
                         if is_ipc_connected() {

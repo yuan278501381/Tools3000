@@ -60,14 +60,14 @@ use crate::ui_primitives::{
 use crate::views::quicklook::audio_player::NativeAudioPlayer;
 use crate::views::quicklook::helpers::{
     build_offline_fallback_payload, compute_quicklook_poll_interval, footer_key_hint, ql_icon_btn,
-    ql_tool_pill, resolve_local_sibling, should_keep_pdf_cached_page, strip_html_tags_readable,
-    QUICKLOOK_POLL_ACTIVE_MS, QUICKLOOK_POLL_HIDDEN_MS,
+    ql_tool_pill, resolve_local_sibling, same_parent_dir, should_keep_pdf_cached_page,
+    strip_html_tags_readable, QUICKLOOK_POLL_ACTIVE_MS, QUICKLOOK_POLL_HIDDEN_MS,
 };
 use crate::views::quicklook::cad_3d_canvas::{
     build_dxf_canvas_view, build_mesh_3d_canvas_view, DxfViewState, Model3dViewState,
 };
 use crate::views::quicklook::code_markdown::{
-    find_matching_line_indices, parse_markdown_blocks, render_markdown_document, CodeLang, MdBlock,
+    find_matching_line_indices, parse_markdown_blocks, render_markdown_document, MdBlock,
 };
 use crate::views::quicklook::image_canvas::{
     build_image_stage_view, build_tall_image_scroll_view, load_and_transform_image_bg, ImageBgMode,
@@ -151,6 +151,10 @@ enum AsyncQlMsg {
         seq: u64,
         path: String,
     },
+    SiblingAvailabilityReady {
+        seq: u64,
+        has_siblings: bool,
+    },
     ArchiveExtracted {
         ok: bool,
         extracted_file: Option<String>,
@@ -171,6 +175,8 @@ pub struct QuickLookAppView {
     // 核心加载与导航状态
     current_path: String,
     nav_stack: Vec<String>, // 文件夹钻取 / 压缩包二级预览 / LNK 目标跳转返回栈
+    has_sibling_files: bool,
+    sibling_probe_pending: bool,
     payload: QuickLookPayload,
     loading: bool,
     load_seq: u64,
@@ -321,6 +327,8 @@ impl QuickLookAppView {
             find_input,
             current_path: String::new(),
             nav_stack: Vec::new(),
+            has_sibling_files: false,
+            sibling_probe_pending: false,
             payload: QuickLookPayload::default(),
             loading: false,
             load_seq: 0,
@@ -505,6 +513,10 @@ impl QuickLookAppView {
 
         self.load_seq = self.load_seq.wrapping_add(1);
         let seq = self.load_seq;
+        if !same_parent_dir(&self.current_path, &trimmed) {
+            self.has_sibling_files = false;
+        }
+        self.sibling_probe_pending = false;
         self.current_path = trimmed.clone();
         self.loading = true;
         self.loaded_image = None;
@@ -722,6 +734,16 @@ impl QuickLookAppView {
                     self.load_file(path, true, false, cx);
                     changed = true;
                 }
+                AsyncQlMsg::SiblingAvailabilityReady { seq, has_siblings } => {
+                    if seq != self.load_seq {
+                        continue;
+                    }
+                    self.sibling_probe_pending = false;
+                    if self.has_sibling_files != has_siblings {
+                        self.has_sibling_files = has_siblings;
+                        changed = true;
+                    }
+                }
                 AsyncQlMsg::ArchiveExtracted {
                     ok,
                     extracted_file,
@@ -779,10 +801,10 @@ impl QuickLookAppView {
                 should_default_word_wrap(&self.payload.file_type, &self.payload.extension);
         }
 
-        // 1. 按媒体比例自动贴合窗口尺寸（不抢用户手动缩放态）
+        // 1. 按媒体比例自动贴合窗口尺寸（不抢用户手动缩放态；本机有可用原生预览宿主时不按小降级卡缩窄）
         if !self.user_resized_in_session {
-            let is_fb = self.payload.office_fallback
-                || self.payload.design_fallback
+            let is_fb = (self.payload.office_fallback && !self.payload.native_preview_available)
+                || (self.payload.design_fallback && !self.payload.native_preview_available)
                 || self.payload.is_safe_notice_only()
                 || self.payload.file_type == "binary";
             self.fit_window_async(
@@ -797,6 +819,8 @@ impl QuickLookAppView {
 
         // 1.5 云端占位/离线网络路径：直接渲染只读提示正文，禁止触发解码、源码模式或 Office 回退
         if self.payload.is_safe_notice_only() {
+            self.has_sibling_files = false;
+            self.sibling_probe_pending = false;
             self.code_lines = self.payload.content.lines().map(String::from).collect();
             self.md_blocks = parse_markdown_blocks(&self.payload.content);
             self.embed_image_cache.clear();
@@ -804,10 +828,15 @@ impl QuickLookAppView {
             return;
         }
 
+        // 1.6 后台轻量探测同目录是否存在多个可切换文件（最多读取 2 项即短路，绝不阻塞 UI 渲染）
+        self.spawn_sibling_availability_probe(seq);
+
         // 2. 分类型准备渲染资产
         match self.payload.file_type.as_str() {
             "image" | "psd" | "cdr" | "vector_design" | "cad_snapshot" => {
-                self.spawn_image_decode_task(seq);
+                if !(self.payload.design_fallback && self.payload.data_uri.is_empty()) {
+                    self.spawn_image_decode_task(seq);
+                }
             }
             "code" | "html" => {
                 self.code_lines = self.payload.content.lines().map(String::from).collect();
@@ -961,6 +990,7 @@ impl QuickLookAppView {
 
     fn desired_poll_interval(&self) -> Duration {
         let has_active_work = self.loading
+            || self.sibling_probe_pending
             || self.video_probing
             || self.archive_extracting
             || self.audio_playing
@@ -1809,7 +1839,13 @@ impl QuickLookAppView {
     }
 
     fn is_image_like(&self) -> bool {
-        !self.payload.is_safe_notice_only() && matches!(
+        if self.payload.is_safe_notice_only() {
+            return false;
+        }
+        if self.payload.file_type == "cad_snapshot" && self.payload.design_fallback {
+            return false;
+        }
+        matches!(
             self.payload.file_type.as_str(),
             "image" | "psd" | "cdr" | "vector_design" | "cad_snapshot"
         )
@@ -2351,7 +2387,11 @@ impl QuickLookAppView {
                         .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(pal.text_secondary)
-                        .child(i18n::tr_zh("已切换至本机 Office/WPS 隔离原生预览宿主")),
+                        .child(if self.payload.is_cad_preview() {
+                            i18n::tr_zh("已切换至本机 CAD 隔离原生预览宿主")
+                        } else {
+                            i18n::tr_zh("已切换至本机 Office/WPS 隔离原生预览宿主")
+                        }),
                 )
                 .into_any_element();
         }
@@ -2432,6 +2472,8 @@ impl QuickLookAppView {
                         )
                         .into_any_element()
                     }
+                } else if self.payload.file_type == "cad_snapshot" && self.payload.design_fallback {
+                    self.render_cad_fallback_card(pal, cx)
                 } else {
                     v_flex()
                         .size_full()
@@ -2792,54 +2834,6 @@ impl QuickLookAppView {
             }
         }
     }
-
-    fn footer_meta_summary(&self) -> String {
-        let mut parts: Vec<String> = Vec::new();
-        if !self.payload.formatted_size.is_empty() {
-            parts.push(ltr_isolate(&self.payload.formatted_size).to_string());
-        }
-        if !self.payload.modified.is_empty() && self.payload.modified != "-" {
-            parts.push(ltr_isolate(&self.payload.modified).to_string());
-        }
-        if self.is_image_like() {
-            if let Some(ref f) = self.loaded_image {
-                if f.width > 0 && f.height > 0 {
-                    parts.push(ltr_isolate(&format!("{}×{}", f.width, f.height)).to_string());
-                }
-            }
-            parts.push(ltr_isolate(&format!("{:.0}%", self.image_scale * 100.0)).to_string());
-            if self.image_rotate_deg != 0 {
-                parts.push(ltr_isolate(&format!("{}°", self.image_rotate_deg)).to_string());
-            }
-            if !self.payload.design_meta.is_empty() {
-                parts.push(self.payload.design_meta.clone());
-            }
-        } else if matches!(self.payload.file_type.as_str(), "code" | "markdown" | "html") {
-            if !self.payload.encoding.is_empty() {
-                parts.push(ltr_isolate(&self.payload.encoding).to_string());
-            }
-            let lines_s = self.code_lines.len().to_string();
-            parts.push(i18n::tr_zh_fmt_str(
-                "{{count}} 行",
-                &[("count", lines_s.as_str())],
-            ));
-            let lang_label = if self.payload.file_type == "markdown" {
-                "Markdown"
-            } else {
-                CodeLang::from_ext(&self.payload.extension).display_name()
-            };
-            parts.push(ltr_isolate(lang_label).to_string());
-        } else if self.payload.file_type == "pdf" && self.payload.pdf_page_count > 0 {
-            let p_s = (self.pdf_active_page + 1).to_string();
-            let t_s = self.payload.pdf_page_count.to_string();
-            parts.push(i18n::tr_zh_fmt_str(
-                "第 {{page}} / {{total}} 页",
-                &[("page", p_s.as_str()), ("total", t_s.as_str())],
-            ));
-            parts.push(ltr_isolate(&format!("{:.0}%", self.pdf_zoom * 100.0)).to_string());
-        }
-        parts.join("  ·  ")
-    }
 }
 
 impl Render for QuickLookAppView {
@@ -2902,6 +2896,8 @@ impl Render for QuickLookAppView {
         let compact_bar = tb.compact_bar;
         let compact_img_pills = tb.compact_image_pills;
         let pinned_now = self.pinned;
+        let float_nav = self.current_float_nav_state();
+        let show_footer_sibling_switcher = float_nav.is_page_mode() && self.has_sibling_files;
 
         v_flex()
             .id("ql-root")
@@ -3403,7 +3399,7 @@ impl Render for QuickLookAppView {
                         ),
                 )
             })
-            // 3. 中央主预览舞台 + 上一项/下一项切文件悬浮箭头（RTL 逻辑镜像）+ Toast 提示
+            // 3. 中央主预览舞台 + 上一页/下一页（多页文档）或上一个/下一个文件（单页内容）悬浮箭头（RTL 逻辑镜像）+ Toast 提示
             .child(
                 div()
                     .relative()
@@ -3412,58 +3408,8 @@ impl Render for QuickLookAppView {
                     .w_full()
                     .overflow_hidden()
                     .child(self.render_main_stage(eff_vp_w, stage_h, pal, cx))
-                    // 逻辑起始端悬浮「上一个文件」按钮（LTR 靠左 chevron-left / RTL 靠右 chevron-right）
-                    .child(
-                        div()
-                            .id("ql-float-prev")
-                            .absolute()
-                            .when(!rtl, |d| d.left(px(10.0)))
-                            .when(rtl, |d| d.right(px(10.0)))
-                            .top(px((stage_h * 0.5 - 18.0).max(16.0)))
-                            .size(px(34.0))
-                            .rounded(px(99.0))
-                            .bg(pal.surface_bg)
-                            .border_1()
-                            .border_color(pal.border_subtle)
-                            .shadow_md()
-                            .opacity(0.68)
-                            .hover(|s| s.opacity(1.0).bg(pal.accent_soft))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .tooltip(|w, cx| {
-                                Tooltip::new(i18n::tr_zh("上一个文件 (Alt+↑)")).build(w, cx)
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| this.step_sibling(-1, cx)))
-                            .child(lucide_svg(icon_chevron_back(), 16.0).text_color(pal.text_primary)),
-                    )
-                    // 逻辑末端悬浮「下一个文件」按钮（LTR 靠右 chevron-right / RTL 靠左 chevron-left）
-                    .child(
-                        div()
-                            .id("ql-float-next")
-                            .absolute()
-                            .when(!rtl, |d| d.right(px(10.0)))
-                            .when(rtl, |d| d.left(px(10.0)))
-                            .top(px((stage_h * 0.5 - 18.0).max(16.0)))
-                            .size(px(34.0))
-                            .rounded(px(99.0))
-                            .bg(pal.surface_bg)
-                            .border_1()
-                            .border_color(pal.border_subtle)
-                            .shadow_md()
-                            .opacity(0.68)
-                            .hover(|s| s.opacity(1.0).bg(pal.accent_soft))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .tooltip(|w, cx| {
-                                Tooltip::new(i18n::tr_zh("下一个文件 (Alt+↓)")).build(w, cx)
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| this.step_sibling(1, cx)))
-                            .child(lucide_svg(icon_chevron_forward(), 16.0).text_color(pal.text_primary)),
-                    )
+                    .child(self.render_float_nav_button(false, float_nav, eff_vp_w, stage_h, rtl, pal, cx))
+                    .child(self.render_float_nav_button(true, float_nav, eff_vp_w, stage_h, rtl, pal, cx))
                     // 多页设计图（如 CDR 多页）底部悬浮翻页胶囊
                     .when(self.payload.image_pages.len() > 1, |root| {
                         let cur_p = self.image_page_idx;
@@ -3576,6 +3522,10 @@ impl Render for QuickLookAppView {
                             .flex_shrink_0()
                             .gap(px(10.0))
                             .items_center()
+                            // 多页文档且同目录有多个可切换文件时，在底栏提供紧凑「上一文件 / 下一文件」快捷按钮组
+                            .when(show_footer_sibling_switcher, |r| {
+                                r.child(self.render_footer_sibling_switcher(pal, cx))
+                            })
                             .child(footer_key_hint("Space", i18n::tr_zh("关闭"), pal))
                             .child(footer_key_hint("Enter", i18n::tr_zh("打开"), pal))
                             .when(!compact_bar, |r| {

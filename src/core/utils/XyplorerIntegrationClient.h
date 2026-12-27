@@ -7,7 +7,8 @@
 //      - 消息: WM_COPYDATA (0x004A)
 //      - dwData: 4194305 (0x00400001, Remote Control Mode 1: 立即执行 UTF-16LE 脚本)
 //      - lpData: 以 "::" 开头的 UTF-16LE 内联脚本，cbData = script.size() * sizeof(wchar_t)
-//      - 超时保护: 严格使用 SendMessageTimeoutW(..., SMTO_ABORTIFHUNG | SMTO_BLOCK, 250ms, ...)
+//      - 超时保护: 严格使用 SendMessageTimeoutW(..., SMTO_ABORTIFHUNG | SMTO_NORMAL, 250ms, ...)
+//        （严禁 SMTO_BLOCK，否则会阻塞调用线程接收 XYplorer 同步回发给 replyHwnd 的 WM_COPYDATA 引发双向死锁）
 //   2. 回传方向 (XYplorer -> Tools3000 临时 HWND_MESSAGE 接收窗, 零剪贴板污染):
 //      - 内联脚本通过 copydata <replyHwnd>, "$r", 2; 将 get("SelectedItemsPathNames", "|")
 //        （无选区时回退 <curitem>）或 <curpath> 直接以 UTF-16LE WM_COPYDATA 回发至

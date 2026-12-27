@@ -3,6 +3,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "capture/StudioPreviewWindowInternal.h"
+#include "capture/CaptureState.h"
 #include "capture/StudioRenderRecoveryPolicy.h"
 #include "capture/PinGifDecoder.h"
 #include "capture/StudioExportWorker.h"
@@ -1199,6 +1200,9 @@ void StudioPreviewWindow::startAsyncExport() {
                     if (shouldCloseNow) {
                         finishExportedSessionAndClose();
                     } else {
+                        if (maybeAutoCopyRecordingFileToClipboard(deliveredFinalPath, m_hwnd)) {
+                            m_copyFeedbackUntilTick = GetTickCount64() + 1800;
+                        }
                         m_exportModalOpen = true;
                         m_exportCompletedCard = true;
                         InvalidateRect(m_hwnd, nullptr, FALSE);

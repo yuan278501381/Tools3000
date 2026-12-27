@@ -40,8 +40,12 @@ struct RemapperEngine;
 
 namespace tools3000::keyboard_remapper {
 
-/// 注入事件防递归标记 ("T3KR")
+/// Remapper 内部维护/控制/文本回放注入防递归标记 ("T3KR") —— 在 KeyboardHook 入口硬短路
 inline constexpr ULONG_PTR kRemapperInjectedTag = 0x54334B52u;
+
+/// Remapper 映射按键产物专属标记 ("T3RO") —— 与 KeyboardHook::kRemapperOutputExtraInfoTag 对齐，
+/// 严禁重入 Remapper 与保守观察层，允许参与修饰键跟踪与热键匹配层触发 Tools3000 自身快捷键
+inline constexpr ULONG_PTR kRemapperOutputTag = 0x5433524Fu;
 
 /// 修饰键位掩码（禁止使用 MOD_CTRL 等 Windows 系统宏名，防止 C2059 冲突）
 inline constexpr uint8_t REMAP_MOD_CTRL = 0x01;
@@ -288,7 +292,9 @@ private:
     void executeMacroSequenceNoThrow(const MacroSequenceSpec& macro, uint64_t expectedGen) const noexcept;
 
     static bool isExtendedVirtualKey(uint32_t vk) noexcept;
-    static INPUT makeKeyboardInput(uint32_t vk, bool isKeyUp) noexcept;
+    static INPUT makeKeyboardInput(uint32_t vk, bool isKeyUp, ULONG_PTR extraInfo = kRemapperInjectedTag) noexcept;
+    static INPUT makeRemappedOutputInput(uint32_t vk, bool isKeyUp) noexcept;
+    static INPUT makeInternalControlInput(uint32_t vk, bool isKeyUp) noexcept;
     static void sendSingleKeyImmediate(uint32_t vk, bool isKeyUp) noexcept;
     static uint8_t queryAsyncPhysicalModBits() noexcept;
     static uint8_t queryLiveLogicalModMask() noexcept;

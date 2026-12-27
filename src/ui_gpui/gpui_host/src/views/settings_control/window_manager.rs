@@ -620,7 +620,12 @@ impl SettingsAppView {
                     .unwrap_or("shift");
                 let snap_trigger_hint = match snap_trigger_mode {
                     "right_click" => i18n::tr_zh_str("拖动窗口时轻点右键即可吸附热区，点击下方缩略卡片实时切换"),
-                    "edge" => i18n::tr_zh_str("拖动窗口贴近屏幕边缘即可自动吸附热区，点击下方缩略卡片实时切换"),
+                    "edge" | "top_edge" => i18n::tr_zh_str("拖动窗口贴近屏幕边缘即可自动吸附热区，点击下方缩略卡片实时切换"),
+                    "always" => i18n::t_or_str(
+                        "windowManager.snapTriggerAlwaysHint",
+                        "直接拖动任意窗口即可自动展开吸附热区，点击下方缩略卡片实时切换",
+                        "Drag any window directly to show snap zones automatically; click thumbnails below to switch layouts",
+                    ),
                     _ => i18n::tr_zh_str("拖动窗口按住 Shift 即可吸附热区，点击下方缩略卡片实时切换"),
                 };
                 col

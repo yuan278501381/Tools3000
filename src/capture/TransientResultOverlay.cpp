@@ -1237,22 +1237,121 @@ void TransientResultOverlay::updateMarqueeSelection() {
     }
 }
 
-void TransientResultOverlay::updateHover(POINT clientPt) {
-    int hovBtn = -1;
+int TransientResultOverlay::hitTestBarButton(POINT clientPt) const noexcept {
     for (int i = 0; i < static_cast<int>(m_barButtons.size()); ++i) {
         if (ptInRectF(m_barButtons[i].rect, clientPt)) {
-            hovBtn = i;
-            break;
+            return i;
         }
     }
-    const int hovQr = (hovBtn < 0) ? hitTestQrCode(clientPt) : -1;
-    const int hovLine = (hovBtn < 0 && hovQr < 0) ? hitTestOcrLine(clientPt) : -1;
+    return -1;
+}
 
-    LPCWSTR cur = IDC_ARROW;
-    if (hovBtn >= 0 || hovQr >= 0) cur = IDC_HAND;
-    else if (hovLine >= 0) cur = IDC_IBEAM;
-    else if (ptInRectF(m_imageRect, clientPt)) cur = IDC_SIZEALL;
-    SetCursor(LoadCursorW(nullptr, cur));
+bool TransientResultOverlay::shouldStartWindowDragAt(
+    POINT clientPt,
+    const D2D1_RECT_F& barRect,
+    bool hitAnyBarButton,
+    bool hitAnyTextBox,
+    SIZE clientSize,
+    float edgeBandPx,
+    const D2D1_RECT_F* imageRect) noexcept {
+    // 1. 胶囊按钮永远最高优先级：原样执行按钮点击，绝不误拖
+    if (hitAnyBarButton) {
+        return false;
+    }
+    // 2. 落在悬浮胶囊 barRect 内但未命中任何按钮（边距/按钮间空白/分隔线）-> 直接拖动整浮窗
+    if (ptInRectF(barRect, clientPt)) {
+        return true;
+    }
+    // 3. 落在窗口四周或图像卡片四周窄边框带 -> 即使紧挨文字框也可直接拖动整浮窗
+    const float band = (std::max)(0.0f, edgeBandPx);
+    if (band > 0.0f) {
+        const float px = static_cast<float>(clientPt.x);
+        const float py = static_cast<float>(clientPt.y);
+        if (clientSize.cx > 0 && clientSize.cy > 0) {
+            const float cw = static_cast<float>(clientSize.cx);
+            const float ch = static_cast<float>(clientSize.cy);
+            if (px >= 0.0f && px <= cw && py >= 0.0f && py <= ch) {
+                const float effClientBand = (std::min)(band, (std::min)(cw, ch) * 0.25f);
+                if (px <= effClientBand || px >= cw - effClientBand ||
+                    py <= effClientBand || py >= ch - effClientBand) {
+                    return true;
+                }
+            }
+        }
+        if (imageRect != nullptr &&
+            imageRect->right > imageRect->left &&
+            imageRect->bottom > imageRect->top &&
+            ptInRectF(*imageRect, clientPt)) {
+            const float imgW = imageRect->right - imageRect->left;
+            const float imgH = imageRect->bottom - imageRect->top;
+            const float effImgBand = (std::min)(band, (std::min)(imgW, imgH) * 0.22f);
+            if (px <= imageRect->left + effImgBand || px >= imageRect->right - effImgBand ||
+                py <= imageRect->top + effImgBand || py >= imageRect->bottom - effImgBand) {
+                return true;
+            }
+        }
+    }
+    // 4. 正文文字框内（非胶囊空白且非边缘带）-> 保持原位实景划选，绝不破坏选字
+    if (hitAnyTextBox) {
+        return false;
+    }
+    // 5. 其余空白/译图区域 -> 直接流畅拖动整浮窗
+    return true;
+}
+
+LPCWSTR TransientResultOverlay::resolveCursorAt(POINT clientPt) const noexcept {
+    if (m_draggingWindow) {
+        return IDC_SIZEALL;
+    }
+    if (hitTestBarButton(clientPt) >= 0) {
+        return IDC_HAND;
+    }
+    RECT clientRc{};
+    SIZE clientSz{0, 0};
+    if (m_hwnd && GetClientRect(m_hwnd, &clientRc)) {
+        clientSz = SIZE{clientRc.right - clientRc.left, clientRc.bottom - clientRc.top};
+    }
+    const float edgeBandPx = kWindowEdgeDragBandDip * ((m_dpiScale > 0.0f) ? m_dpiScale : 1.0f);
+    if (shouldStartWindowDragAt(
+            clientPt, m_barRect, /*hitAnyBarButton=*/false, /*hitAnyTextBox=*/true,
+            clientSz, edgeBandPx, &m_imageRect)) {
+        return IDC_SIZEALL;
+    }
+    const int hovQr = hitTestQrCode(clientPt);
+    if (hovQr >= 0) {
+        return IDC_HAND;
+    }
+    const int hovLine = (!isShowingTranslation() && !m_busy.load(std::memory_order_acquire))
+        ? hitTestOcrLine(clientPt)
+        : -1;
+    if (hovLine >= 0) {
+        return IDC_IBEAM;
+    }
+    if (ptInRectF(m_imageRect, clientPt)) {
+        return IDC_SIZEALL;
+    }
+    return IDC_ARROW;
+}
+
+void TransientResultOverlay::updateHover(POINT clientPt) {
+    const int hovBtn = hitTestBarButton(clientPt);
+    RECT clientRc{};
+    SIZE clientSz{0, 0};
+    if (m_hwnd && GetClientRect(m_hwnd, &clientRc)) {
+        clientSz = SIZE{clientRc.right - clientRc.left, clientRc.bottom - clientRc.top};
+    }
+    const float edgeBandPx = kWindowEdgeDragBandDip * ((m_dpiScale > 0.0f) ? m_dpiScale : 1.0f);
+    const bool inDragZone = (hovBtn < 0) && shouldStartWindowDragAt(
+        clientPt, m_barRect, /*hitAnyBarButton=*/false, /*hitAnyTextBox=*/true,
+        clientSz, edgeBandPx, &m_imageRect);
+
+    const int hovQr = (hovBtn < 0 && !inDragZone) ? hitTestQrCode(clientPt) : -1;
+    const int hovLine = (hovBtn < 0 && !inDragZone && hovQr < 0 &&
+                         !isShowingTranslation() && !m_busy.load(std::memory_order_acquire))
+        ? hitTestOcrLine(clientPt)
+        : -1;
+
+    SetCursor(LoadCursorW(nullptr, resolveCursorAt(clientPt)));
 
     if (hovBtn != m_hoverBarIndex || hovLine != m_hoverLine || hovQr != m_hoverQr) {
         m_hoverBarIndex = hovBtn;
@@ -1367,7 +1466,13 @@ void TransientResultOverlay::renderToBoundTarget(int width, int height) {
         }
     }
     if (m_callbacks.onOpenInWorkbench) {
-        specs.push_back({ActionId::OpenWorkbench, zh ? L"工作台" : L"Panel", {}, zh ? 54.0f : 52.0f, false});
+        specs.push_back({
+            ActionId::OpenWorkbench,
+            tools3000::core::trWCstrFor(zh, L"工作台", L"Workbench"),
+            tools3000::core::trWCstrFor(zh, L"打开多引擎对照工作台", L"Open multi-engine comparison workbench"),
+            zh ? 54.0f : 74.0f,
+            false
+        });
     }
     if (m_callbacks.onPinToDesktop) {
         const auto pinBinding = loadTransientPinShortcutBinding(zh);
@@ -1682,7 +1787,13 @@ LRESULT CALLBACK TransientResultOverlay::wndProc(HWND hwnd, UINT msg, WPARAM wPa
             }
             return DefWindowProcW(hwnd, msg, wParam, lParam);
         case WM_SETCURSOR:
-            if (LOWORD(lParam) == HTCLIENT) return TRUE;
+            if (LOWORD(lParam) == HTCLIENT) {
+                POINT pt{};
+                if (GetCursorPos(&pt) && ScreenToClient(hwnd, &pt)) {
+                    SetCursor(LoadCursorW(nullptr, self->resolveCursorAt(pt)));
+                }
+                return TRUE;
+            }
             return DefWindowProcW(hwnd, msg, wParam, lParam);
         case WM_LBUTTONDBLCLK: {
             auto keepAlive = self->weak_from_this().lock();
@@ -1751,45 +1862,56 @@ LRESULT CALLBACK TransientResultOverlay::wndProc(HWND hwnd, UINT msg, WPARAM wPa
         case WM_LBUTTONDOWN: {
             SetFocus(hwnd);
             const POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
-            for (int i = 0; i < static_cast<int>(self->m_barButtons.size()); ++i) {
-                if (ptInRectF(self->m_barButtons[i].rect, pt)) {
-                    self->m_pressedBarIndex = i;
-                    SetCapture(hwnd);
-                    if (self->m_barButtons[i].id == ActionId::PeekOriginal) {
-                        self->m_holdingPeekBtn = true;
-                        self->setPeekOriginal(true);
-                    }
-                    return 0;
+            const int hitBtn = self->hitTestBarButton(pt);
+            if (hitBtn >= 0) {
+                self->m_pressedBarIndex = hitBtn;
+                SetCapture(hwnd);
+                if (self->m_barButtons[hitBtn].id == ActionId::PeekOriginal) {
+                    self->m_holdingPeekBtn = true;
+                    self->setPeekOriginal(true);
                 }
-            }
-            const int qr = self->hitTestQrCode(pt);
-            if (qr >= 0 && qr < static_cast<int>(self->m_ocrQrCodes.size())) {
-                tools3000::core::WinUtils::copyToClipboard(self->m_ocrQrCodes[qr].text);
-                self->m_noticeText = isZhUi() ? L"已复制二维码内容" : L"QR content copied";
-                self->m_noticeUntilTick = GetTickCount64() + 1800ULL;
-                SetTimer(hwnd, kTimerIdNotice, 1850, nullptr);
-                self->render();
                 return 0;
             }
-            if (!self->isShowingTranslation() && !self->m_busy.load(std::memory_order_acquire)) {
-                const int hitLine = self->hitTestOcrLine(pt);
-                if (hitLine >= 0) {
-                    if ((wParam & MK_CONTROL) != 0) {
-                        if (std::find(self->m_selectedLines.begin(), self->m_selectedLines.end(), hitLine) == self->m_selectedLines.end()) {
-                            self->m_selectedLines.push_back(hitLine);
-                        }
-                    } else {
-                        self->m_selectedLines = {hitLine};
-                    }
-                    self->m_isMarqueeSelecting = true;
-                    self->m_marqueeStart = pt;
-                    self->m_marqueeCur = pt;
-                    SetCapture(hwnd);
+            RECT clientRc{};
+            GetClientRect(hwnd, &clientRc);
+            const SIZE clientSz{clientRc.right - clientRc.left, clientRc.bottom - clientRc.top};
+            const float edgeBandPx = kWindowEdgeDragBandDip * ((self->m_dpiScale > 0.0f) ? self->m_dpiScale : 1.0f);
+            const bool inPriorityDragZone = shouldStartWindowDragAt(
+                pt, self->m_barRect, /*hitAnyBarButton=*/false, /*hitAnyTextBox=*/true,
+                clientSz, edgeBandPx, &self->m_imageRect);
+
+            if (!inPriorityDragZone) {
+                const int qr = self->hitTestQrCode(pt);
+                if (qr >= 0 && qr < static_cast<int>(self->m_ocrQrCodes.size())) {
+                    tools3000::core::WinUtils::copyToClipboard(self->m_ocrQrCodes[qr].text);
+                    self->m_noticeText = isZhUi() ? L"已复制二维码内容" : L"QR content copied";
+                    self->m_noticeUntilTick = GetTickCount64() + 1800ULL;
+                    SetTimer(hwnd, kTimerIdNotice, 1850, nullptr);
                     self->render();
                     return 0;
                 }
+                if (!self->isShowingTranslation() && !self->m_busy.load(std::memory_order_acquire)) {
+                    const int hitLine = self->hitTestOcrLine(pt);
+                    if (!shouldStartWindowDragAt(
+                            pt, self->m_barRect, /*hitAnyBarButton=*/false, /*hitAnyTextBox=*/(hitLine >= 0),
+                            clientSz, edgeBandPx, &self->m_imageRect) && hitLine >= 0) {
+                        if ((wParam & MK_CONTROL) != 0) {
+                            if (std::find(self->m_selectedLines.begin(), self->m_selectedLines.end(), hitLine) == self->m_selectedLines.end()) {
+                                self->m_selectedLines.push_back(hitLine);
+                            }
+                        } else {
+                            self->m_selectedLines = {hitLine};
+                        }
+                        self->m_isMarqueeSelecting = true;
+                        self->m_marqueeStart = pt;
+                        self->m_marqueeCur = pt;
+                        SetCapture(hwnd);
+                        self->render();
+                        return 0;
+                    }
+                }
             }
-            // 点击空白/译图区域支持直接流畅拖拽整个无痕浮层
+            // 点击悬浮胶囊空白区、外沿可拖边框带或空白/译图区域：直接流畅拖拽整个无痕浮层
             self->m_draggingWindow = true;
             GetCursorPos(&self->m_dragStartScreen);
             RECT wr{};

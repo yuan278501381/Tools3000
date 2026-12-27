@@ -970,6 +970,11 @@ void DialogEngine::stop() {
     }
     m_hookThreadId.store(0, std::memory_order_release);
 
+    // 在 m_mutex 锁内同步可见性后再唤醒监控线程，彻底杜绝条件变量 lost-wakeup 退出死锁
+    {
+        std::lock_guard lock(m_mutex);
+        m_running.store(false, std::memory_order_release);
+    }
     m_monitorCv.notify_all();
     if (m_monitorThread.joinable()) {
         joinWorkerCleanlyPumpingSentMessages(m_monitorThread);

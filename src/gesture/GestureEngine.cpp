@@ -2564,7 +2564,7 @@ bool GestureEngine::onMouseEvent(const MouseEvent& event) {
                                 intercepted = false;
                             }
                         } else if ((event.type == MouseEventType::LeftDown || event.type == MouseEventType::MiddleDown) &&
-                                   m_activeTriggerDown == MouseEventType::RightDown && !m_wheelExecutedDuringTracking) {
+                                   m_activeTriggerDown == MouseEventType::RightDown) {
                             const bool isMiddleRocker = (event.type == MouseEventType::MiddleDown);
                             const auto captured = buildScreenRecordResult(
                                 ScreenEdgeZone::None, 0, MouseEventType::RightDown,
@@ -2684,6 +2684,9 @@ bool GestureEngine::onMouseEvent(const MouseEvent& event) {
                 }
                 if (m_leftDoubleClickArmed.load(std::memory_order_relaxed)) resetEmptySpaceDoubleClickState();
 
+                if (isMouseButtonDownEvent(event.type)) {
+                    m_suffixSwallowUpMask &= static_cast<uint8_t>(~suffixSwallowBitForDown(event.type));
+                }
                 if (event.type == MouseEventType::RightDown) {
                     m_leftRockerSwallowRightUp = false;
                 }
@@ -2757,17 +2760,21 @@ bool GestureEngine::onMouseEvent(const MouseEvent& event) {
                 } else if (isMouseButtonDownEvent(event.type) && event.type != m_activeTriggerDown) {
                     const bool movedBeyond = m_hasMovedBeyondThreshold ||
                         hasMovedBeyondDistance(m_gestureStartPt, event.position, m_recognizer.scaledMinSegmentDistancePx());
-                    if (movedBeyond && !m_wheelExecutedDuringTracking && !m_instantExecutedDuringTracking &&
-                        !m_pauseCanceledDuringTracking && !m_speechlessShownDuringTracking && !m_rockerExecutedDuringTracking) {
+                    const auto decision = decideTrackingSecondaryButtonDown(
+                        m_activeTriggerDown, event.type, movedBeyond,
+                        m_enableRockerGestures.load(std::memory_order_acquire),
+                        m_wheelExecutedDuringTracking, m_rockerExecutedDuringTracking, m_suffixExecutedDuringTracking,
+                        m_instantExecutedDuringTracking, m_pauseCanceledDuringTracking, m_speechlessShownDuringTracking);
+                    if (decision == TrackingSecondaryButtonDecision::StrokeSuffix) {
                         if (handleStrokeSuffixLocked(event)) return true;
-                    } else if (!movedBeyond && (event.type == MouseEventType::LeftDown || event.type == MouseEventType::MiddleDown) &&
-                               m_activeTriggerDown == MouseEventType::RightDown && m_enableRockerGestures.load(std::memory_order_acquire) &&
-                               !m_wheelExecutedDuringTracking && !m_instantExecutedDuringTracking &&
-                               !m_pauseCanceledDuringTracking && !m_suffixExecutedDuringTracking) {
+                    } else if (decision == TrackingSecondaryButtonDecision::RightHoldRocker) {
                         const bool isMiddleRocker = (event.type == MouseEventType::MiddleDown);
                         return handleRightHoldRockerDownLocked(
                             event, isMiddleRocker ? kRockerCodeRightMiddle : kRockerCodeRightLeft,
                             isMiddleRocker ? m_rightRockerSwallowMiddleUp : m_rightRockerSwallowLeftUp);
+                    } else if (decision == TrackingSecondaryButtonDecision::SwallowInPlaceCombo) {
+                        setSuffixSwallowUpLocked(event.type);
+                        return true;
                     }
                     cancelTracking();
                     return false;
@@ -2775,14 +2782,15 @@ bool GestureEngine::onMouseEvent(const MouseEvent& event) {
                     cancelTracking();
                     return false;
                 } else if (isWheelEvent(event.type)) {
-                    if (m_instantExecutedDuringTracking || m_pauseCanceledDuringTracking ||
-                        m_speechlessShownDuringTracking || m_rockerExecutedDuringTracking) {
-                        return false;
-                    }
-                    if (m_suffixExecutedDuringTracking) return handleStrokeSuffixLocked(event);
                     const bool movedBeyond = m_hasMovedBeyondThreshold ||
                         hasMovedBeyondDistance(m_gestureStartPt, event.position, m_recognizer.scaledMinSegmentDistancePx());
-                    if (movedBeyond) {
+                    const auto wheelDecision = decideTrackingWheelEvent(
+                        movedBeyond, m_wheelExecutedDuringTracking, m_rockerExecutedDuringTracking,
+                        m_suffixExecutedDuringTracking, m_instantExecutedDuringTracking,
+                        m_pauseCanceledDuringTracking, m_speechlessShownDuringTracking);
+                    if (wheelDecision == TrackingWheelDecision::PassThrough) return false;
+                    if (wheelDecision == TrackingWheelDecision::StrokeSuffixOnly) return handleStrokeSuffixLocked(event);
+                    if (wheelDecision == TrackingWheelDecision::TryStrokeSuffixFirst) {
                         if (handleStrokeSuffixLocked(event)) return true;
                         if (!m_recognizer.currentEvaluation().code.empty() && !m_recognizer.isScribbleCanceled()) return false;
                     }
@@ -2820,9 +2828,33 @@ void GestureEngine::ensureTrackingContextResolvedLocked() {
     }
 }
 
+void GestureEngine::presentActionFeedbackHudLocked(const GestureAction& action, bool silentToast) {
+    if (!hasOverlayVisuals()) return;
+    auto& trail = GestureTrailOverlay::instance();
+    if (action.type == ActionType::BuiltinCommand && isScreenCaptureBuiltinCommand(action.builtinCmd)) {
+        trail.hideImmediateAndSync(80);
+    } else if (action.type == ActionType::BuiltinCommand && isLiveOsdBuiltinCommand(action.builtinCmd)) {
+        if (m_trailOverlayActivated) trail.hide();
+    } else if (silentToast) {
+        if (m_trailOverlayActivated) { trail.setLiveAction(""); trail.endTrail(""); }
+    } else if (m_showActionHint.load(std::memory_order_acquire)) {
+        if (!m_trailOverlayActivated) trail.beginTrail();
+        trail.setRecognized(true);
+        trail.endTrail(gestureActionDisplayName(action));
+    } else if (m_trailOverlayActivated) {
+        trail.endTrail("");
+    }
+    m_trailOverlayActivated = false;
+}
+
 bool GestureEngine::handleRightHoldRockerDownLocked(
     const MouseEvent& event, const char* rockerCode, bool& swallowUpFlag) {
-    if (hasMovedBeyondDistance(m_gestureStartPt, event.position, m_recognizer.scaledMinSegmentDistancePx())) {
+    const bool inPlaceCombo = isInPlaceWheelRockerComboActive(
+        m_wheelExecutedDuringTracking, m_rockerExecutedDuringTracking, m_suffixExecutedDuringTracking,
+        m_instantExecutedDuringTracking, m_pauseCanceledDuringTracking, m_speechlessShownDuringTracking);
+    if (shouldRejectRightHoldRockerByDrift(
+            inPlaceCombo,
+            hasMovedBeyondDistance(m_gestureStartPt, event.position, m_recognizer.scaledMinSegmentDistancePx()))) {
         cancelTracking();
         return false;
     }
@@ -2846,21 +2878,21 @@ bool GestureEngine::handleRightHoldRockerDownLocked(
             mapping && mapping->enabled && mapping->action.type != ActionType::None) {
             m_rockerExecutedDuringTracking = true;
             m_gestureConsumed = true;
+            m_pendingTrailPoints.clear();
             swallowUpFlag = true;
             tools3000::core::TraceId::setCurrent(m_gestureTraceId);
             LOG_INFO("Rocker gesture executed: code={}, action={}, profile={}",
                      rockerCode, mapping->action.name, profile ? profile->name() : "default");
-            if (hasOverlayVisuals() && !mapping->silentToast && m_showActionHint.load(std::memory_order_acquire)) {
-                auto& trail = GestureTrailOverlay::instance();
-                if (!m_trailOverlayActivated) trail.beginTrail();
-                trail.setRecognized(true);
-                trail.endTrail(gestureActionDisplayName(mapping->action));
-                m_trailOverlayActivated = false;
-            }
+            presentActionFeedbackHudLocked(mapping->action, mapping->silentToast);
             executeActionInternal(mapping->action, m_gestureStartWindow, m_previousForeground,
                                   m_gestureStartPt, event.position, false);
             return true;
         }
+    }
+    if (inPlaceCombo) {
+        swallowUpFlag = true;
+        LOG_DEBUG("Unbound rocker tap swallowed during active wheel/rocker combo: code={}", rockerCode);
+        return true;
     }
     cancelTracking();
     return false;
@@ -2979,29 +3011,7 @@ bool GestureEngine::handleStrokeSuffixLocked(const MouseEvent& event) {
     }
     LOG_INFO("Stroke suffix gesture executed: fullCode={}, matchedCode={}, action={}, profile={}",
              fullCode, matchedCode, action.name, profile->name());
-
-    const bool isLiveOsdCmd = action.type == ActionType::BuiltinCommand &&
-        (action.builtinCmd == BuiltinCommand::BrightnessUp || action.builtinCmd == BuiltinCommand::BrightnessDown ||
-         action.builtinCmd == BuiltinCommand::AppVolumeUp || action.builtinCmd == BuiltinCommand::AppVolumeDown ||
-         action.builtinCmd == BuiltinCommand::AppVolumeMute || action.builtinCmd == BuiltinCommand::DisableGesturesForCurrentApp);
-    const bool isScreenCaptureCmd = action.type == ActionType::BuiltinCommand &&
-        isScreenCaptureBuiltinCommand(action.builtinCmd);
-    if (hasOverlayVisuals()) {
-        auto& trail = GestureTrailOverlay::instance();
-        if (isScreenCaptureCmd) {
-            trail.hideImmediateAndSync(80);
-            m_trailOverlayActivated = false;
-        } else if (matchedMapping->silentToast || isLiveOsdCmd) {
-            if (m_trailOverlayActivated) { trail.setLiveAction(""); trail.endTrail(""); m_trailOverlayActivated = false; }
-        } else if (m_showActionHint.load(std::memory_order_acquire)) {
-            if (!m_trailOverlayActivated) trail.beginTrail();
-            const std::string dispName = gestureActionDisplayName(action);
-            trail.setRecognized(true); trail.setLiveAction(dispName); trail.endTrail(dispName);
-            m_trailOverlayActivated = false;
-        } else if (m_trailOverlayActivated) {
-            trail.endTrail(""); m_trailOverlayActivated = false;
-        }
-    }
+    presentActionFeedbackHudLocked(action, matchedMapping->silentToast);
     std::optional<GestureSpatialContext> suffixSpatialCtx;
     const RECT suffixRawBounds = m_recognizer.rawScreenBounds();
     const RECT suffixBounds = (suffixRawBounds.right > suffixRawBounds.left &&
@@ -3327,8 +3337,9 @@ void GestureEngine::watchdogWorkerLoop(std::stop_token stopToken) {
                     continue;
                 }
 
-                if (!m_instantExecutedDuringTracking && !m_wheelExecutedDuringTracking &&
-                    !m_suffixExecutedDuringTracking &&
+                const bool nonStrokeExecuted = m_wheelExecutedDuringTracking ||
+                    m_rockerExecutedDuringTracking || m_suffixExecutedDuringTracking;
+                if (!m_instantExecutedDuringTracking && !nonStrokeExecuted &&
                     shouldTriggerInitialTimeout(
                         m_hasMovedBeyondThreshold,
                         !m_lastRecognizedDirections.empty(),
@@ -3350,7 +3361,7 @@ void GestureEngine::watchdogWorkerLoop(std::stop_token stopToken) {
                         m_pauseCancelEnabled.load(std::memory_order_relaxed),
                         m_hasMovedBeyondThreshold,
                         m_instantExecutedDuringTracking,
-                        m_wheelExecutedDuringTracking || m_suffixExecutedDuringTracking,
+                        nonStrokeExecuted,
                         m_pauseCanceledDuringTracking,
                         pausedElapsedMs,
                         m_pauseCancelMs.load(std::memory_order_relaxed))) {
@@ -3372,7 +3383,7 @@ void GestureEngine::watchdogWorkerLoop(std::stop_token stopToken) {
                     shouldTriggerGestureSpeechless(
                         m_hasMovedBeyondThreshold,
                         m_instantExecutedDuringTracking,
-                        m_wheelExecutedDuringTracking || m_suffixExecutedDuringTracking,
+                        nonStrokeExecuted,
                         m_pauseCanceledDuringTracking,
                         elapsedMs)) {
                     m_speechlessShownDuringTracking = true;
@@ -3612,9 +3623,11 @@ void GestureEngine::updateTracking(const MouseEvent& event) {
     }
     m_lastHookEventTime = now;
 
-    // 若本次追踪已通过 instantExecute / 摇杆 / 轨迹末端后缀执行完毕或已停顿取消，忽略松手前的所有后续移动
-    if (m_instantExecutedDuringTracking || m_pauseCanceledDuringTracking ||
-        m_rockerExecutedDuringTracking || m_suffixExecutedDuringTracking) {
+    // 若本次追踪已通过 instantExecute / 停顿取消 / 原地滚轮 / 摇杆 / 轨迹末端后缀进入收敛或连招态，
+    // 忽略松手前的所有后续移动（防手抖漂移误画红线或阻断滚轮/摇杆连招）
+    if (shouldIgnoreTrackingMove(
+            m_instantExecutedDuringTracking, m_pauseCanceledDuringTracking,
+            m_wheelExecutedDuringTracking, m_rockerExecutedDuringTracking, m_suffixExecutedDuringTracking)) {
         return;
     }
 
@@ -4539,28 +4552,19 @@ bool GestureEngine::handleWheelGesture(const MouseEvent& event) {
         return false;
     }
 
-    // 等待异步上下文解析就绪 (最多等待 50ms)
-    // 仅在手势追踪中才需等待异步上下文解析就绪；
-    // 在 Idle 状态下的独立边缘滚轮手势未派发异步上下文任务，跳过 50ms 盲等以杜绝连续滚动时的累积卡顿
-    if (isTracking && !m_contextResolved.load(std::memory_order_acquire)) {
-        std::unique_lock lock(m_contextResultMutex);
-        m_contextResultCv.wait_for(lock, std::chrono::milliseconds(50), [&]() {
-            return m_contextResolved.load(std::memory_order_acquire);
-        });
-    }
+    // 仅在手势追踪中解析窗口上下文；Idle 下的独立边缘滚轮跳过等待以杜绝连续滚动累积卡顿
+    if (isTracking) ensureTrackingContextResolvedLocked();
 
     if (isTracking && m_contextResolved.load(std::memory_order_acquire)) {
         AsyncContextResult res;
-        {
-            std::lock_guard lock(m_contextResultMutex);
-            res = m_latestContextResult;
-        }
+        { std::lock_guard lock(m_contextResultMutex); res = m_latestContextResult; }
         if (res.disabled) {
             LOG_INFO("手势异步检测命中黑名单或全屏独占，放行滚轮事件");
             return false;
         }
         m_gestureStartWindow = res.targetWindow;
         m_activeProfile = res.profile;
+        m_profileResolvedLocally = true;
     }
 
     const std::string bareCode = (event.type == MouseEventType::WheelUp) ? "WheelUp" : "WheelDown";
@@ -4592,6 +4596,7 @@ bool GestureEngine::handleWheelGesture(const MouseEvent& event) {
         if (isTracking) {
             m_wheelExecutedDuringTracking = true;
             m_gestureConsumed = true;
+            m_pendingTrailPoints.clear();
         }
         if (m_trailOverlayActivated && hasOverlayVisuals()) {
             auto& trail = GestureTrailOverlay::instance();
@@ -4624,40 +4629,9 @@ bool GestureEngine::handleWheelGesture(const MouseEvent& event) {
     if (isTracking) {
         m_wheelExecutedDuringTracking = true;
         m_gestureConsumed = true;
+        m_pendingTrailPoints.clear();
     }
-
-    const bool isLiveOsdWheelCmd =
-        action.type == ActionType::BuiltinCommand &&
-        (action.builtinCmd == BuiltinCommand::BrightnessUp ||
-         action.builtinCmd == BuiltinCommand::BrightnessDown ||
-         action.builtinCmd == BuiltinCommand::AppVolumeUp ||
-         action.builtinCmd == BuiltinCommand::AppVolumeDown ||
-         action.builtinCmd == BuiltinCommand::AppVolumeMute);
-    if (isLiveOsdWheelCmd) {
-        if (isTracking && m_trailOverlayActivated && hasOverlayVisuals()) {
-            GestureTrailOverlay::instance().hide();
-            m_trailOverlayActivated = false;
-        }
-    } else if (hasOverlayVisuals()) {
-        auto& trail = GestureTrailOverlay::instance();
-        if (matchedMapping->silentToast) {
-            if (m_trailOverlayActivated) {
-                trail.setLiveAction("");
-                trail.endTrail("");
-                m_trailOverlayActivated = false;
-            }
-        } else if (m_showActionHint.load(std::memory_order_acquire)) {
-            // 无论之前是否激活覆盖层，都先安全开启新 epoch（消除 hideRequested 吞帧与旧轨迹残留）再展示动作提示
-            if (!m_trailOverlayActivated) {
-                trail.beginTrail();
-            }
-            trail.endTrail(action.name);
-            m_trailOverlayActivated = false;
-        } else if (m_trailOverlayActivated) {
-            trail.endTrail("");
-            m_trailOverlayActivated = false;
-        }
-    }
+    presentActionFeedbackHudLocked(action, matchedMapping->silentToast);
 
     const POINT currentPt = { event.position.x, event.position.y };
     executeActionInternal(

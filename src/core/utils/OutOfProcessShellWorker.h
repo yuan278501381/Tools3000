@@ -105,6 +105,11 @@ TOOLS3000CORE_API bool validateShellWorkerJobPayload(const ShellWorkerJobPayload
 /// 校验 Worker 任务/结果 JSON 文件路径安全性（必须为绝对 .json 路径、无 .. 遍历、无重解析点劫持）
 TOOLS3000CORE_API bool isValidShellWorkerJobFilePath(const std::filesystem::path& jobFilePath) noexcept;
 
+/// 纯策略计算短命 --worker=shell-action execute 分支的 ShellExecuteExW 掩码（#579）：
+/// 严禁设置 SEE_MASK_ASYNCOK（短命子进程随即退出会强杀异步提权/启动线程导致假成功），
+/// 显式使用 SEE_MASK_NOASYNC 确保目标拉起完成再退出（UAC 慢等待由宿主有界等待隔离，不卡主进程）。
+TOOLS3000CORE_API ULONG resolveShellWorkerExecuteMask(bool suppressUiErrors) noexcept;
+
 class TOOLS3000CORE_API OutOfProcessShellWorker final {
 public:
     OutOfProcessShellWorker() = delete;

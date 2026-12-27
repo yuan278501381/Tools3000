@@ -136,7 +136,10 @@ bool ConfigManager::initialize(const std::filesystem::path& configDir, const std
     // 启动文件监控线程
     m_watchStopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (!m_watchStopEvent) {
-        m_flushRunning.store(false, std::memory_order_release);
+        {
+            std::lock_guard flushLock(m_flushMutex);
+            m_flushRunning.store(false, std::memory_order_release);
+        }
         m_flushCv.notify_all();
         if (m_flushThread.joinable()) m_flushThread.join();
         LOG_ERROR("无法创建配置监控停止事件: error={}", GetLastError());
@@ -149,7 +152,10 @@ bool ConfigManager::initialize(const std::filesystem::path& configDir, const std
         m_watchRunning = false;
         CloseHandle(m_watchStopEvent);
         m_watchStopEvent = nullptr;
-        m_flushRunning.store(false, std::memory_order_release);
+        {
+            std::lock_guard flushLock(m_flushMutex);
+            m_flushRunning.store(false, std::memory_order_release);
+        }
         m_flushCv.notify_all();
         if (m_flushThread.joinable()) m_flushThread.join();
         LOG_ERROR("无法启动配置监控线程: {}", e.what());
@@ -169,8 +175,11 @@ void ConfigManager::shutdown() {
 
     LOG_INFO("配置管理器正在关闭...");
 
-    // 停止后台合并刷盘线程
-    m_flushRunning.store(false, std::memory_order_release);
+    // 停止后台合并刷盘线程（必须在 m_flushMutex 锁内翻转谓词，彻底杜绝条件变量 lost-wakeup 永久死锁）
+    {
+        std::lock_guard flushLock(m_flushMutex);
+        m_flushRunning.store(false, std::memory_order_release);
+    }
     m_flushCv.notify_all();
     if (m_flushThread.joinable()) {
         m_flushThread.join();

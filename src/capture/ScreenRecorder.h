@@ -18,6 +18,7 @@
 #include "capture/AudioCapture.h"
 #include "capture/MfD3d11Encoder.h"
 #include "capture/RecordingGpuProbe.h"
+#include "capture/ScreenRecorderAsyncQueue.h"
 #include "capture/StudioTimeline.h"
 #include "core/utils/ReapableThreadSlot.h"
 
@@ -306,8 +307,10 @@ private:
     /// 清理 FFmpeg 资源
     void cleanupEncoder();
 
-    /// 捕获一帧并编码；m_frameIndex 是当前帧在恒定帧率时间线上的 PTS。
-    bool captureAndEncodeFrame();
+    /// 捕获一帧并异步投递至有界编码帧槽池；m_frameIndex 是当前帧在恒定帧率时间线上的 PTS。
+    bool captureAndEnqueueFrame(bool& outDroppedByQueue);
+    /// 异步编码消费线程执行的真实编码函数（唯一操作远端/进程内编码器的单写者）
+    bool encodeQueuedVideoFrame(const AsyncVideoEncodeQueue::FrameSlot& slot, double& outEncodeMs);
     bool ensureScaler(CapturePixelFormat format);
     bool initializeCaptureResources();
     void cleanupCaptureResources();
@@ -363,12 +366,14 @@ private:
     void* m_audioPacket = nullptr;   // AVPacket*
     std::unique_ptr<RecordEncodeWorkerClient> m_remoteEncoder;
     bool m_headerWritten = false;
+    bool m_enqueuedFirstVideoFrame = false;
     bool m_hasEncodedVideoFrame = false;
     bool m_audioEncodingFailed = false;
     int64_t m_frameIndex = 0;
     int64_t m_audioFrameIndex = 0;
     std::uint64_t m_accountedDroppedAudioFrames = 0;
     FrameTimings m_lastFrameTimings;
+    AsyncVideoEncodeQueue m_asyncEncodeQueue;
     int m_adaptiveFrameStep = 1;
     int m_overloadScore = 0;
     int m_recoveryScore = 0;

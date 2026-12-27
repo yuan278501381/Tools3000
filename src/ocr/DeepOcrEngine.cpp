@@ -17,6 +17,7 @@
 #include <opencv2/imgproc.hpp>
 
 #include <windows.h>
+#include <malloc.h>
 #include <unknwn.h>
 #include <objidl.h>
 #include <MemoryBuffer.h>
@@ -939,24 +940,13 @@ bool DeepOcrEngine::ensureModelsLoadedLocked(const std::filesystem::path& modelD
         m_loadedEngineGen == desiredGen && m_loadedComputeBackend == desiredBackend &&
         !m_dictKeys.empty() &&
         ((m_useWinMl && m_winMl != nullptr) ||
-         (!m_detNet.empty() && !m_recNetShort.empty() && !m_recNetLong.empty()))) {
+         (!m_detNet.empty() && !m_recNetShort.empty()))) {
         return true;
     }
 
-    m_modelsLoaded = false;
     m_modelsLoadedAtomic.store(false, std::memory_order_release);
-    m_bucketsPrecompiled = false;
-    m_useWinMl = false;
-    m_loadedModelTier.clear();
-    m_loadedEngineGen.clear();
-    m_loadedComputeBackend.clear();
-    m_loadedGpuProbeSignature.clear();
+    resetLoadedModelStateLocked();
     m_winMl.reset();
-    m_detNet = cv::dnn::Net{};
-    m_clsNet = cv::dnn::Net{};
-    m_recNetShort = cv::dnn::Net{};
-    m_recNetLong = cv::dnn::Net{};
-    m_dictKeys.clear();
 
     try {
         const auto detPath = modelDir / (useV6 ? DeepOcrConstants::kV6DetModelFileName : DeepOcrConstants::kDetModelFileName);
@@ -1430,50 +1420,41 @@ bool DeepOcrEngine::ensureModelsLoadedLocked(const std::filesystem::path& modelD
                      m_winMlRuntimeBlacklisted.load(std::memory_order_acquire) ? "true" : "false");
         }
 
-        // 无损回退路径：OpenCV DNN 固定分桶推理引擎（仅在 WinML 不可用时按需整文件读盘）
-        std::vector<uint8_t> detBytes, clsBytes;
+        // 无损回退路径：OpenCV DNN 固定分桶推理引擎（仅首载 det + 主力短行 recShort；cls 与长行 recLong 按需懒加载以压低峰值内存）
+        std::vector<uint8_t> detBytes;
         if (!readFileBytes(detPath, detBytes) ||
-            !readFileBytes(clsPath, clsBytes) ||
             (recBytesCache.empty() && !readFileBytes(mobileRecPath, recBytesCache))) {
             LOG_WARN("DeepOcrEngine: OpenCV DNN fallback failed to read ONNX model files");
             return false;
         }
         const auto& recBytes = recBytesCache;
 
-        std::vector<uint8_t> clsFixed, recShortFixed, recLongFixed;
-        const bool clsPatched = patchOnnxGraphInputShape(
-            clsBytes.data(), clsBytes.size(),
-            {1, 3, DeepOcrConstants::kClsImgHeight, DeepOcrConstants::kClsImgWidth},
-            clsFixed);
+        std::vector<uint8_t> recShortFixed;
         const bool recShortPatched = patchOnnxGraphInputShape(
             recBytes.data(), recBytes.size(),
             {1, 3, DeepOcrConstants::kRecImgHeight, DeepOcrConstants::kRecShortBucketWidth},
             recShortFixed);
-        const bool recLongPatched = patchOnnxGraphInputShape(
-            recBytes.data(), recBytes.size(),
-            {1, 3, DeepOcrConstants::kRecImgHeight, DeepOcrConstants::kRecLongBucketWidth},
-            recLongFixed);
 
-        const auto& clsSrc = clsPatched ? clsFixed : clsBytes;
         const auto& recShortSrc = recShortPatched ? recShortFixed : recBytes;
-        const auto& recLongSrc = recLongPatched ? recLongFixed : recBytes;
 
         m_detNet = cv::dnn::readNetFromONNX(reinterpret_cast<const char*>(detBytes.data()), detBytes.size());
-        m_clsNet = cv::dnn::readNetFromONNX(reinterpret_cast<const char*>(clsSrc.data()), clsSrc.size());
         m_recNetShort = cv::dnn::readNetFromONNX(reinterpret_cast<const char*>(recShortSrc.data()), recShortSrc.size());
-        m_recNetLong = cv::dnn::readNetFromONNX(reinterpret_cast<const char*>(recLongSrc.data()), recLongSrc.size());
+        m_clsNet = cv::dnn::Net{};
+        m_recNetLong = cv::dnn::Net{};
 
-        if (m_detNet.empty() || m_clsNet.empty() || m_recNetShort.empty() || m_recNetLong.empty()) {
+        if (m_detNet.empty() || m_recNetShort.empty()) {
             LOG_WARN("DeepOcrEngine: OpenCV DNN failed to parse ONNX graphs");
             return false;
         }
 
-        for (cv::dnn::Net* net : {&m_detNet, &m_clsNet, &m_recNetShort, &m_recNetLong}) {
+        for (cv::dnn::Net* net : {&m_detNet, &m_recNetShort}) {
             net->setPreferableBackend(cv::dnn::DNN_BACKEND_OPENCV);
             net->setPreferableTarget(cv::dnn::DNN_TARGET_CPU);
         }
 
         m_loadedModelDir = modelDir;
+        m_loadedClsModelPath = clsPath;
+        m_loadedRecModelPath = mobileRecPath;
         m_loadedModelTier = actualTier;
         m_loadedEngineGen = desiredGen;
         m_loadedComputeBackend = desiredBackend;
@@ -1481,7 +1462,7 @@ bool DeepOcrEngine::ensureModelsLoadedLocked(const std::filesystem::path& modelD
         m_activeBackendKind.store(3, std::memory_order_release);
         m_modelsLoaded = true;
         m_modelsLoadedAtomic.store(true, std::memory_order_release);
-        LOG_INFO("DeepOcrEngine: PP-OCR{} ONNX models loaded via OpenCV DNN CPU fallback (tier={}, dict={} keys)", m_loadedEngineGen, m_loadedModelTier, m_dictKeys.size());
+        LOG_INFO("DeepOcrEngine: PP-OCR{} ONNX models loaded via OpenCV DNN CPU fallback (lazy cls/recLong, tier={}, dict={} keys)", m_loadedEngineGen, m_loadedModelTier, m_dictKeys.size());
         return true;
     } catch (const winrt::hresult_error& e) {
         LOG_ERROR("DeepOcrEngine: WinRT exception loading PP-OCRv4 models: hr=0x{:08X}",
@@ -2487,7 +2468,7 @@ std::vector<OcrResult> DeepOcrEngine::extractText(const cv::Mat& image, const st
                         p1 = outLock.data[1];
                     }
                 }
-            } else {
+            } else if (ensureOpenCvClsNetLoadedLocked()) {
                 m_clsNet.setInput(clsBlob);
                 cv::Mat clsOut = m_clsNet.forward();
                 if (clsOut.total() >= 2) {
@@ -3781,25 +3762,36 @@ std::vector<OcrResult> DeepOcrEngine::extractText(const cv::Mat& image, const st
                     if (readFileBytes(packPath, extBytes) &&
                         extractEmbeddedCharacterDictFromOnnx(extBytes.data(), extBytes.size(), extDictKeys) &&
                         extDictKeys.size() >= 64) {
+                        bool needExtLong = false;
+                        for (const auto& pc : pieces) {
+                            if (pc.contentW > DeepOcrConstants::kRecShortBucketWidth) {
+                                needExtLong = true;
+                                break;
+                            }
+                        }
                         std::vector<uint8_t> extShortFixed, extLongFixed;
                         const bool spOk = patchOnnxGraphInputShape(
                             extBytes.data(), extBytes.size(),
                             {1, 3, DeepOcrConstants::kRecImgHeight, DeepOcrConstants::kRecShortBucketWidth},
                             extShortFixed);
-                        const bool lpOk = patchOnnxGraphInputShape(
+                        const bool lpOk = needExtLong && patchOnnxGraphInputShape(
                             extBytes.data(), extBytes.size(),
                             {1, 3, DeepOcrConstants::kRecImgHeight, DeepOcrConstants::kRecLongBucketWidth},
                             extLongFixed);
                         try {
                             const auto& sSrc = spOk ? extShortFixed : extBytes;
-                            const auto& lSrc = lpOk ? extLongFixed : extBytes;
                             extNetShort = cv::dnn::readNetFromONNX(reinterpret_cast<const char*>(sSrc.data()), sSrc.size());
-                            extNetLong = cv::dnn::readNetFromONNX(reinterpret_cast<const char*>(lSrc.data()), lSrc.size());
-                            if (!extNetShort.empty() && !extNetLong.empty()) {
+                            if (needExtLong) {
+                                const auto& lSrc = lpOk ? extLongFixed : extBytes;
+                                extNetLong = cv::dnn::readNetFromONNX(reinterpret_cast<const char*>(lSrc.data()), lSrc.size());
+                            }
+                            if (!extNetShort.empty() && (!needExtLong || !extNetLong.empty())) {
                                 extNetShort.setPreferableBackend(cv::dnn::DNN_BACKEND_OPENCV);
                                 extNetShort.setPreferableTarget(cv::dnn::DNN_TARGET_CPU);
-                                extNetLong.setPreferableBackend(cv::dnn::DNN_BACKEND_OPENCV);
-                                extNetLong.setPreferableTarget(cv::dnn::DNN_TARGET_CPU);
+                                if (!extNetLong.empty()) {
+                                    extNetLong.setPreferableBackend(cv::dnn::DNN_BACKEND_OPENCV);
+                                    extNetLong.setPreferableTarget(cv::dnn::DNN_TARGET_CPU);
+                                }
                                 useCvExtPack = true;
                                 detectedScript = effectiveScriptMode;
                             }
@@ -3811,7 +3803,10 @@ std::vector<OcrResult> DeepOcrEngine::extractText(const cv::Mat& image, const st
             }
             const auto& activeDict = useCvExtPack ? extDictKeys : m_dictKeys;
             for (const auto& pc : pieces) {
-                const bool useShort = (pc.contentW <= DeepOcrConstants::kRecShortBucketWidth);
+                bool useShort = (pc.contentW <= DeepOcrConstants::kRecShortBucketWidth);
+                if (!useCvExtPack && !useShort && !ensureOpenCvRecLongNetLoadedLocked()) {
+                    useShort = true;
+                }
                 const int netW = useShort
                     ? DeepOcrConstants::kRecShortBucketWidth
                     : DeepOcrConstants::kRecLongBucketWidth;
@@ -4088,17 +4083,8 @@ void DeepOcrEngine::idleUnloadWorkerLoop(std::stop_token stopToken) {
             if (curTimeout > 0 &&
                 m_modelsLoaded &&
                 (std::chrono::steady_clock::now() >= m_lastActivityTime + std::chrono::seconds(curTimeout))) {
-                m_modelsLoaded = false;
-                m_bucketsPrecompiled = false;
-                m_useWinMl = false;
-                m_loadedModelDir.clear();
-                m_loadedModelTier.clear();
+                resetLoadedModelStateLocked();
                 m_winMl.reset();
-                m_detNet = cv::dnn::Net{};
-                m_clsNet = cv::dnn::Net{};
-                m_recNetShort = cv::dnn::Net{};
-                m_recNetLong = cv::dnn::Net{};
-                m_dictKeys.clear();
                 released = true;
             }
         }
@@ -4193,6 +4179,7 @@ void DeepOcrEngine::warmupAsync(int delayMs) {
 
 void DeepOcrEngine::trimIdleMemory() {
     bool trimmedGpu = false;
+    bool releasedOpenCvNets = false;
     {
         // 非阻塞尝试加锁，绝不与正在进行的 OCR 推理争锁
         std::unique_lock<std::mutex> lock(m_inferMutex, std::try_to_lock);
@@ -4207,33 +4194,33 @@ void DeepOcrEngine::trimIdleMemory() {
                 m_winMl->ownedDxgiDevice->Trim();
                 trimmedGpu = true;
             }
+        } else if (!m_detNet.empty() || !m_clsNet.empty() || !m_recNetShort.empty() || !m_recNetLong.empty()) {
+            // OpenCV DNN CPU 回退路径：cv::dnn::Net::forward() 会在层内永久保留数百 MB FP32 卷积激活图，
+            // 而模型重读仅 ~200ms；推理后即时释放全部 cv::dnn::Net 即可把 450MB+ 私有提交真正归还操作系统。
+            resetLoadedModelStateLocked();
+            m_modelsLoadedAtomic.store(false, std::memory_order_release);
+            releasedOpenCvNets = true;
         }
     }
-    // 阶段 1 软修剪：仅归还暂存显存并经由核心层 WinUtils 统一入口收缩物理工作集（自动受 HDD 防抖与冷却节流保护），
-    // 保留全部已编译 DirectML Session 以保障下次 OCR 0ms 热启
+    if (releasedOpenCvNets) {
+        (void)::_heapmin();
+        (void)::HeapCompact(::GetProcessHeap(), 0);
+    }
+    // 阶段 1 软修剪：归还暂存显存或 OpenCV 私有堆并经由核心层 WinUtils 统一入口收缩物理工作集，
+    // WinML 路径保留全部已编译 DirectML Session 以保障下次 OCR 0ms 热启
     tools3000::core::WinUtils::trimWorkingSet(false, false);
-    LOG_INFO("DeepOcrEngine: stage-1 idle soft-trim completed (dxgiTrim={}, sessions={})",
-             trimmedGpu ? "true" : "false", activeSessionCount());
+    LOG_INFO("DeepOcrEngine: stage-1 idle soft-trim completed (dxgiTrim={}, openCvReleased={}, sessions={})",
+             trimmedGpu ? "true" : "false",
+             releasedOpenCvNets ? "true" : "false",
+             activeSessionCount());
 }
 
 void DeepOcrEngine::releaseLoadedModels() {
     OcrWorkerClient::instance().shutdownWorker();
     {
         std::lock_guard<std::mutex> lock(m_inferMutex);
-        m_modelsLoaded = false;
-        m_bucketsPrecompiled = false;
-        m_useWinMl = false;
-        m_loadedModelDir.clear();
-        m_loadedModelTier.clear();
-        m_loadedEngineGen.clear();
-        m_loadedComputeBackend.clear();
-        m_loadedGpuProbeSignature.clear();
+        resetLoadedModelStateLocked();
         m_winMl.reset();
-        m_detNet = cv::dnn::Net{};
-        m_clsNet = cv::dnn::Net{};
-        m_recNetShort = cv::dnn::Net{};
-        m_recNetLong = cv::dnn::Net{};
-        m_dictKeys.clear();
     }
     m_idleCv.notify_all();
     deep_ocr_detail::cleanupDeepOcrWorkingSet();

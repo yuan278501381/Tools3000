@@ -125,6 +125,9 @@ struct OcrWorkbenchPayload {
     /// 0ms 升格为常驻贴图回调（传入当前窗口屏幕矩形及当前译图指针，返回是否升格成功）
     std::function<bool(const RECT& windowRect, const OcrWorkbenchTranslation* translation)> onPinToDesktop;
 
+    /// 「文本」模式下将当前文本面板有效文本贴为桌面文字卡片贴图回调（严格 DIP 解耦，零依赖 PinWindow）
+    std::function<bool(const std::wstring& text, const RECT& windowRect)> onPinTextToDesktop;
+
     /// 窗内一键原位翻译异步请求回调（调用方完成后务必调用 deliver）
     using TranslateDeliverFn = std::function<void(bool ok, OcrWorkbenchTranslation result, std::wstring errorMsg)>;
     std::function<void(uint64_t requestId, const std::string& targetLangCode, TranslateDeliverFn deliver)> onRequestTranslate;
@@ -307,6 +310,10 @@ public:
                !m_textPaneTrans.translatedText.empty() ||
                m_textPaneTrans.inFlight;
     }
+    /// 次级文本工具栏是否应展示独立「译文」胶囊：仅「对照 (Split)」页保留，「文本 (Text)」页由顶栏主按钮承接以消除冗余
+    bool hasTextSubBarTranslatePill() const noexcept {
+        return effectiveViewMode() == OcrViewMode::Split && canUseTextPaneTranslate();
+    }
     bool isTextPaneShowingTranslated() const noexcept { return m_textPaneTrans.showingTranslated; }
     bool isTextPaneTranslating() const noexcept { return m_textPaneTrans.inFlight; }
     const OcrTextPaneTranslationState& textPaneTranslationState() const noexcept { return m_textPaneTrans; }
@@ -314,6 +321,13 @@ public:
     bool exitTextPaneTranslationToOriginal(bool showNotice = true);
     std::string effectiveCopyTextUtf8() const;
     bool triggerPinToDesktop();
+    bool triggerPinTextToDesktop();
+    /// 顶栏上下文感知主操作：原位/对照走图像翻译与图像贴图；文本页走纯文本原地翻译与贴为文本卡片
+    bool triggerTopBarTranslate(const std::string& targetLangCode = {});
+    bool triggerTopBarPin();
+    std::wstring resolveTopBarTranslateLabel(bool chinese) const;
+    std::wstring resolveTopBarPinLabel(bool chinese) const;
+    bool hasRenderedTextTranslatePillForTest() const noexcept;
     bool copyTableIfAvailable();
     bool copyTableMarkdownIfAvailable();
     bool exportTableCsvWithDialog();
@@ -366,7 +380,7 @@ public:
     void toggleFindReplaceBar(bool visible);
     bool isFindReplaceBarVisible() const noexcept { return m_findReplaceVisible; }
     bool isTextInputActive() const noexcept {
-        return m_hasCaret || m_findReplaceVisible || m_editingTranslatedBlockIdx >= 0;
+        return m_hasCaret || (m_findReplaceVisible && !hasRowSelection()) || m_editingTranslatedBlockIdx >= 0;
     }
     void syncImeState(bool force = false) noexcept;
 
@@ -439,6 +453,22 @@ public:
     void selectAll();
     void clearSelection();
     void copySelectionOrAll();
+
+    // 行号列整行选中、行级键盘微调与一键整行删除（对标 VS Code / Sublime 行编辑体验）
+    bool hasRowSelection() const noexcept {
+        return m_selectedRowAnchor >= 0 && m_selectedRowEnd >= 0 && !m_lines.empty();
+    }
+    int selectedRowStart() const noexcept;
+    int selectedRowEnd() const noexcept;
+    int selectedRowAnchor() const noexcept { return hasRowSelection() ? m_selectedRowAnchor : -1; }
+    int selectedRowFocus() const noexcept { return hasRowSelection() ? m_selectedRowEnd : -1; }
+    std::string selectedRowsTextUtf8() const;
+    void selectRow(int rowIndex, bool extendRange = false);
+    void moveRowSelection(int delta, bool extendRange = false);
+    void clearRowSelection() noexcept;
+    bool deleteSelectedRows();
+    bool deleteCurrentOrSelectedLines();
+
     bool isFooterHintSingleLine(float clientWidth) const;
 
     /// 离屏真实 Direct2D 渲染导出为 BGRA 图像（供单测与视觉验图门禁使用）
@@ -675,6 +705,7 @@ private:
 
     // DIP 外部注入回调
     std::function<bool(const RECT&, const OcrWorkbenchTranslation*)> m_onPinToDesktop;
+    std::function<bool(const std::wstring&, const RECT&)> m_onPinTextToDesktop;
     std::function<void(uint64_t, const std::string&, OcrWorkbenchPayload::TranslateDeliverFn)> m_onRequestTranslate;
     std::function<void(uint64_t, const std::string&, const std::string&, OcrWorkbenchPayload::TextTranslateDeliverFn)>
         m_onRequestTranslateText;
@@ -754,6 +785,12 @@ private:
     bool m_isSelectingText = false;
     bool m_hadSelectionOnMouseDown = false;
     POINT m_mouseDownPt{};
+
+    // 左侧行号列整行选中态（与字符级选区互斥，支持 Shift 连选、拖拽行号扫选、↑/↓ 移动与 Backspace/Delete 顺延删行）
+    int m_selectedRowAnchor = -1;
+    int m_selectedRowEnd = -1;
+    bool m_isSelectingRows = false;
+    bool m_hoverLineIndexCol = false;
 
     bool m_draggingScrollbar = false;
     float m_scrollbarDragOffset = 0.0f;

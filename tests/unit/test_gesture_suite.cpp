@@ -1153,3 +1153,428 @@ TEST(GestureConfigPersistenceTest, Issue416GestureProfilesTriggerStatesAndScopeR
     EXPECT_TRUE(hcSec.value("schemaInitialized", false));
     EXPECT_TRUE(hcSec.value("enabled", false));
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Issue #570: 同触发键下滚轮与摇杆手势无缝连续触发纯策略与端到端防回退测试
+// ─────────────────────────────────────────────────────────────────────────────
+
+TEST(GestureIssue570ComboTest, InPlaceWheelRockerComboPurePolicyMatrix) {
+    using namespace tools3000::gesture;
+
+    // 1. 原地连招会话状态判定
+    EXPECT_FALSE(isInPlaceWheelRockerComboActive(false, false, false, false, false, false));
+    EXPECT_TRUE(isInPlaceWheelRockerComboActive(true, false, false, false, false, false));
+    EXPECT_TRUE(isInPlaceWheelRockerComboActive(false, true, false, false, false, false));
+    EXPECT_TRUE(isInPlaceWheelRockerComboActive(true, true, false, false, false, false));
+    EXPECT_FALSE(isInPlaceWheelRockerComboActive(true, false, true, false, false, false));
+    EXPECT_FALSE(isInPlaceWheelRockerComboActive(false, true, false, true, false, false));
+    EXPECT_FALSE(isInPlaceWheelRockerComboActive(true, true, false, false, true, false));
+    EXPECT_FALSE(isInPlaceWheelRockerComboActive(true, true, false, false, false, true));
+
+    // 2. 追踪期移动忽略判定（滚轮/摇杆连招态不再采集轨迹防手抖漂移误画红线）
+    EXPECT_FALSE(shouldIgnoreTrackingMove(false, false, false, false, false));
+    EXPECT_TRUE(shouldIgnoreTrackingMove(false, false, true, false, false));
+    EXPECT_TRUE(shouldIgnoreTrackingMove(false, false, false, true, false));
+    EXPECT_TRUE(shouldIgnoreTrackingMove(false, false, false, false, true));
+    EXPECT_TRUE(shouldIgnoreTrackingMove(true, false, false, false, false));
+    EXPECT_TRUE(shouldIgnoreTrackingMove(false, true, false, false, false));
+
+    // 3. 右键摇杆漂移拒绝护栏：未进入连招前拒超阈值，进入原地连招后豁免手部自然漂移
+    EXPECT_FALSE(shouldRejectRightHoldRockerByDrift(false, false));
+    EXPECT_TRUE(shouldRejectRightHoldRockerByDrift(false, true));
+    EXPECT_FALSE(shouldRejectRightHoldRockerByDrift(true, false));
+    EXPECT_FALSE(shouldRejectRightHoldRockerByDrift(true, true));
+
+    // 4. 追踪态副键按下路由矩阵
+    // 4a. 原地首次点左键/中键 -> RightHoldRocker
+    EXPECT_EQ(
+        decideTrackingSecondaryButtonDown(
+            MouseEventType::RightDown, MouseEventType::LeftDown, false, true,
+            false, false, false, false, false, false),
+        TrackingSecondaryButtonDecision::RightHoldRocker);
+    EXPECT_EQ(
+        decideTrackingSecondaryButtonDown(
+            MouseEventType::RightDown, MouseEventType::MiddleDown, false, true,
+            false, false, false, false, false, false),
+        TrackingSecondaryButtonDecision::RightHoldRocker);
+
+    // 4b. 已画线轨迹（未连招 + movedBeyond）-> 严格走 StrokeSuffix，绝不误走摇杆
+    EXPECT_EQ(
+        decideTrackingSecondaryButtonDown(
+            MouseEventType::RightDown, MouseEventType::LeftDown, true, true,
+            false, false, false, false, false, false),
+        TrackingSecondaryButtonDecision::StrokeSuffix);
+
+    // 4c. 已滚轮或已摇杆（原地连招态），即便手漂移超过阈值（movedBeyond=true），点左/中键仍走 RightHoldRocker
+    EXPECT_EQ(
+        decideTrackingSecondaryButtonDown(
+            MouseEventType::RightDown, MouseEventType::LeftDown, true, true,
+            true, false, false, false, false, false),
+        TrackingSecondaryButtonDecision::RightHoldRocker);
+    EXPECT_EQ(
+        decideTrackingSecondaryButtonDown(
+            MouseEventType::RightDown, MouseEventType::MiddleDown, true, true,
+            true, false, false, false, false, false),
+        TrackingSecondaryButtonDecision::RightHoldRocker);
+    EXPECT_EQ(
+        decideTrackingSecondaryButtonDown(
+            MouseEventType::RightDown, MouseEventType::LeftDown, true, true,
+            false, true, false, false, false, false),
+        TrackingSecondaryButtonDecision::RightHoldRocker);
+
+    // 4d. 原地连招态下若摇杆关闭或误触侧键 X1/X2 或主触发键为中键 -> 静默吞噬并保持吞右键菜单
+    EXPECT_EQ(
+        decideTrackingSecondaryButtonDown(
+            MouseEventType::RightDown, MouseEventType::LeftDown, true, false,
+            true, false, false, false, false, false),
+        TrackingSecondaryButtonDecision::SwallowInPlaceCombo);
+    EXPECT_EQ(
+        decideTrackingSecondaryButtonDown(
+            MouseEventType::RightDown, MouseEventType::X1Down, true, true,
+            true, false, false, false, false, false),
+        TrackingSecondaryButtonDecision::SwallowInPlaceCombo);
+    EXPECT_EQ(
+        decideTrackingSecondaryButtonDown(
+            MouseEventType::MiddleDown, MouseEventType::LeftDown, true, true,
+            true, false, false, false, false, false),
+        TrackingSecondaryButtonDecision::SwallowInPlaceCombo);
+
+    // 4e. 瞬发/停顿取消/无语态 -> 维持 CancelAndPassThrough
+    EXPECT_EQ(
+        decideTrackingSecondaryButtonDown(
+            MouseEventType::RightDown, MouseEventType::LeftDown, false, true,
+            true, false, false, true, false, false),
+        TrackingSecondaryButtonDecision::CancelAndPassThrough);
+
+    // 5. 追踪态滚轮路由矩阵
+    EXPECT_EQ(decideTrackingWheelEvent(false, false, false, false, false, false, false),
+              TrackingWheelDecision::InPlaceWheel);
+    EXPECT_EQ(decideTrackingWheelEvent(true, false, false, false, false, false, false),
+              TrackingWheelDecision::TryStrokeSuffixFirst);
+    // 已摇杆后滚轮（含漂移超阈值）-> 直接 InPlaceWheel，支持 R+LClick -> R+Wheel 无缝连招
+    EXPECT_EQ(decideTrackingWheelEvent(false, false, true, false, false, false, false),
+              TrackingWheelDecision::InPlaceWheel);
+    EXPECT_EQ(decideTrackingWheelEvent(true, false, true, false, false, false, false),
+              TrackingWheelDecision::InPlaceWheel);
+    // 已滚轮后漂移继续滚轮 -> 直接 InPlaceWheel，绝不误入轨迹后缀
+    EXPECT_EQ(decideTrackingWheelEvent(true, true, false, false, false, false, false),
+              TrackingWheelDecision::InPlaceWheel);
+    // 已执行轨迹后缀 -> 锁定 StrokeSuffixOnly
+    EXPECT_EQ(decideTrackingWheelEvent(true, false, false, true, false, false, false),
+              TrackingWheelDecision::StrokeSuffixOnly);
+    // 瞬发/停顿取消/无语态 -> PassThrough
+    EXPECT_EQ(decideTrackingWheelEvent(false, true, true, false, true, false, false),
+              TrackingWheelDecision::PassThrough);
+    EXPECT_EQ(decideTrackingWheelEvent(false, true, true, false, false, true, false),
+              TrackingWheelDecision::PassThrough);
+    EXPECT_EQ(decideTrackingWheelEvent(false, true, true, false, false, false, true),
+              TrackingWheelDecision::PassThrough);
+}
+
+TEST(GestureIssue570ComboTest, SeamlessWheelRockerAlternatingCombosDriftProtectionAndBoundaries) {
+    using namespace tools3000::gesture;
+    using namespace tools3000::core;
+
+    auto& engine = GestureEngine::instance();
+    auto& hook = tools3000::gesture::MouseHook::instance();
+    auto& overlay = GestureTrailOverlay::instance();
+    auto& dispatcher = MainThreadDispatcher::instance();
+    auto& cmdDisp = BuiltinCommandDispatcher::instance();
+
+    const auto prevProfiles = engine.getProfiles();
+    const auto prevRules = engine.scopeRules().getRules();
+    const std::string prevTrigger = engine.triggerButton();
+    const bool prevEnabled = engine.isEnabled();
+    const bool prevPaused = engine.isPaused();
+    const bool prevTrail = engine.trailVisible();
+    const bool prevHint = engine.showActionHint();
+    const bool prevBypass = engine.autoBypassFullscreen();
+    const bool prevRocker = engine.enableRockerGestures();
+    const std::string prevBypassMod = engine.bypassModifier();
+    const int prevMinSeg = engine.minSegmentDistance();
+
+    struct ScopedRestore {
+        GestureEngine& eng;
+        tools3000::gesture::MouseHook& hk;
+        GestureTrailOverlay& ov;
+        BuiltinCommandDispatcher& cmds;
+        std::vector<GestureProfile> profiles;
+        std::vector<ScopeRule> rules;
+        std::string trigger;
+        bool enabled;
+        bool paused;
+        bool trail;
+        bool hint;
+        bool bypass;
+        bool rocker;
+        std::string bypassMod;
+        int minSeg;
+        ~ScopedRestore() {
+            cmds.unregisterHandler(BuiltinCommand::VolumeUp);
+            cmds.unregisterHandler(BuiltinCommand::VolumeDown);
+            cmds.unregisterHandler(BuiltinCommand::VolumeMute);
+            cmds.unregisterHandler(BuiltinCommand::ShowDesktop);
+            cmds.unregisterHandler(BuiltinCommand::MinimizeWindow);
+            cmds.unregisterHandler(BuiltinCommand::MaximizeWindow);
+            cmds.unregisterHandler(BuiltinCommand::TaskView);
+            cmds.unregisterHandler(BuiltinCommand::MediaNext);
+            eng.cancelActiveGesture();
+            hk.resetTriggerState();
+            hk.resetRockerStateForTesting();
+            ov.hide();
+            eng.setEnableRockerGestures(rocker);
+            eng.setBypassModifier(bypassMod);
+            eng.setSuppressReinjectForTesting(false);
+            eng.setDpiScaleForTesting(0.0);
+            eng.setMinSegmentDistance(minSeg);
+            eng.setAutoBypassFullscreen(bypass);
+            eng.setTrailVisible(trail);
+            eng.setShowActionHint(hint);
+            eng.setPaused(paused);
+            eng.setEnabled(enabled, false);
+            eng.setTriggerButton(trigger);
+            const auto pkg = GestureEngine::buildProfileExportPackage(profiles, rules);
+            (void)eng.importProfilePackageJson(pkg, "replace", false);
+            eng.syncTriggerMask();
+        }
+    } restore{engine, hook, overlay, cmdDisp, prevProfiles, prevRules, prevTrigger,
+              prevEnabled, prevPaused, prevTrail, prevHint, prevBypass, prevRocker,
+              prevBypassMod, prevMinSeg};
+
+    engine.cancelScreenRecord("cancelled");
+    engine.cancelActiveGesture();
+    hook.setEventCallback(nullptr);
+    hook.drainEvents(512);
+    hook.resetTriggerState();
+    hook.resetRockerStateForTesting();
+
+    engine.setEnabled(true, false);
+    engine.setPaused(false);
+    engine.setTrailVisible(false);
+    engine.setShowActionHint(true);
+    engine.setAutoBypassFullscreen(false);
+    engine.setBypassModifier("none");
+    engine.setMinSegmentDistance(24);
+    engine.setDpiScaleForTesting(1.0);
+    engine.setSuppressReinjectForTesting(true);
+    engine.setTriggerButton("right");
+    engine.setEnableRockerGestures(true);
+
+    std::atomic<int> wheelUpHits{0};
+    std::atomic<int> wheelDownHits{0};
+    std::atomic<int> rockerLeftHits{0};
+    std::atomic<int> rockerMiddleHits{0};
+    std::atomic<int> leftRockerRightHits{0};
+    std::atomic<int> strokeRightHits{0};
+    std::atomic<int> strokeRightLClickHits{0};
+    std::atomic<int> strokeRightWheelUpHits{0};
+
+    cmdDisp.registerHandler(BuiltinCommand::VolumeUp, [&]() { wheelUpHits.fetch_add(1); });
+    cmdDisp.registerHandler(BuiltinCommand::VolumeDown, [&]() { wheelDownHits.fetch_add(1); });
+    cmdDisp.registerHandler(BuiltinCommand::ShowDesktop, [&]() { rockerLeftHits.fetch_add(1); });
+    cmdDisp.registerHandler(BuiltinCommand::TaskView, [&]() { rockerMiddleHits.fetch_add(1); });
+    cmdDisp.registerHandler(BuiltinCommand::MediaNext, [&]() { leftRockerRightHits.fetch_add(1); });
+    cmdDisp.registerHandler(BuiltinCommand::MinimizeWindow, [&]() { strokeRightHits.fetch_add(1); });
+    cmdDisp.registerHandler(BuiltinCommand::MaximizeWindow, [&]() { strokeRightLClickHits.fetch_add(1); });
+    cmdDisp.registerHandler(BuiltinCommand::VolumeMute, [&]() { strokeRightWheelUpHits.fetch_add(1); });
+
+    auto buildProfile = [](bool includeRightMiddleRocker) {
+        GestureProfile prof("default");
+        prof.setTriggerState("right", TriggerModeState::Enabled);
+        auto addCmd = [&](const char* code, BuiltinCommand cmd, const char* name) {
+            GestureMapping m{};
+            m.gestureCode = code;
+            m.enabled = true;
+            m.silentToast = false;
+            m.action.type = ActionType::BuiltinCommand;
+            m.action.builtinCmd = cmd;
+            m.action.name = name;
+            prof.addMapping(m);
+        };
+        addCmd("WheelUp", BuiltinCommand::VolumeUp, "ComboPrevTab");
+        addCmd("WheelDown", BuiltinCommand::VolumeDown, "ComboNextTab");
+        addCmd(kRockerCodeRightLeft, BuiltinCommand::ShowDesktop, "ComboCloseTab");
+        if (includeRightMiddleRocker) {
+            addCmd(kRockerCodeRightMiddle, BuiltinCommand::TaskView, "ComboPinTab");
+        }
+        addCmd(kRockerCodeLeftRight, BuiltinCommand::MediaNext, "LeftRockerForward");
+        addCmd("R", BuiltinCommand::MinimizeWindow, "StrokeRight");
+        addCmd("R+LClick", BuiltinCommand::MaximizeWindow, "StrokeRightLClick");
+        addCmd("R+WheelUp", BuiltinCommand::VolumeMute, "StrokeRightWheelUp");
+        return prof;
+    };
+
+    const auto installProfile = [&](bool includeRightMiddleRocker) {
+        const auto pkg = GestureEngine::buildProfileExportPackage({buildProfile(includeRightMiddleRocker)});
+        ASSERT_TRUE(engine.importProfilePackageJson(pkg, "replace", false).success);
+        engine.setEnableRockerGestures(true);
+        engine.syncTriggerMask();
+    };
+    installProfile(true);
+
+    auto makeEv = [](MouseEventType type, POINT pt) {
+        MouseEvent ev{};
+        ev.type = type;
+        ev.position = pt;
+        ev.timestamp = std::chrono::steady_clock::now();
+        ev.downWasSuppressed = (type != MouseEventType::LeftDown && type != MouseEventType::LeftUp);
+        return ev;
+    };
+
+    // 1. 自由交替连招：R+WheelUp -> R+LClick -> R+WheelDown -> R+MClick -> R+LClick -> RightUp
+    //    每步全命中、保持 Tracking、HUD 提示逐招清晰刷新、松右键吞掉菜单回归 Idle 且不误触任何画线手势
+    EXPECT_TRUE(engine.handleMouseEventForTesting(makeEv(MouseEventType::RightDown, {400, 400})));
+    EXPECT_EQ(engine.state(), GestureState::Tracking);
+
+    EXPECT_TRUE(engine.handleMouseEventForTesting(makeEv(MouseEventType::WheelUp, {400, 400})));
+    dispatcher.drain();
+    EXPECT_EQ(wheelUpHits.load(), 1);
+    EXPECT_EQ(engine.state(), GestureState::Tracking);
+    EXPECT_EQ(overlay.currentResultTextForTesting(), "ComboPrevTab");
+
+    EXPECT_TRUE(engine.handleMouseEventForTesting(makeEv(MouseEventType::LeftDown, {401, 401})));
+    dispatcher.drain();
+    EXPECT_EQ(rockerLeftHits.load(), 1);
+    EXPECT_EQ(engine.state(), GestureState::Tracking);
+    EXPECT_EQ(overlay.currentResultTextForTesting(), "ComboCloseTab");
+    EXPECT_TRUE(engine.handleMouseEventForTesting(makeEv(MouseEventType::LeftUp, {401, 401})));
+    EXPECT_EQ(engine.state(), GestureState::Tracking);
+
+    EXPECT_TRUE(engine.handleMouseEventForTesting(makeEv(MouseEventType::WheelDown, {402, 401})));
+    dispatcher.drain();
+    EXPECT_EQ(wheelDownHits.load(), 1);
+    EXPECT_EQ(engine.state(), GestureState::Tracking);
+    EXPECT_EQ(overlay.currentResultTextForTesting(), "ComboNextTab");
+
+    EXPECT_TRUE(engine.handleMouseEventForTesting(makeEv(MouseEventType::MiddleDown, {403, 402})));
+    dispatcher.drain();
+    EXPECT_EQ(rockerMiddleHits.load(), 1);
+    EXPECT_EQ(engine.state(), GestureState::Tracking);
+    EXPECT_EQ(overlay.currentResultTextForTesting(), "ComboPinTab");
+    EXPECT_TRUE(engine.handleMouseEventForTesting(makeEv(MouseEventType::MiddleUp, {403, 402})));
+    EXPECT_EQ(engine.state(), GestureState::Tracking);
+
+    EXPECT_TRUE(engine.handleMouseEventForTesting(makeEv(MouseEventType::LeftDown, {403, 402})));
+    dispatcher.drain();
+    EXPECT_EQ(rockerLeftHits.load(), 2);
+    EXPECT_EQ(engine.state(), GestureState::Tracking);
+    EXPECT_EQ(overlay.currentResultTextForTesting(), "ComboCloseTab");
+    EXPECT_TRUE(engine.handleMouseEventForTesting(makeEv(MouseEventType::LeftUp, {403, 402})));
+
+    EXPECT_TRUE(engine.handleMouseEventForTesting(makeEv(MouseEventType::RightUp, {403, 402})));
+    dispatcher.drain();
+    EXPECT_EQ(engine.state(), GestureState::Idle);
+    EXPECT_EQ(strokeRightHits.load(), 0);
+    EXPECT_EQ(strokeRightLClickHits.load(), 0);
+    EXPECT_EQ(strokeRightWheelUpHits.load(), 0);
+
+    // 2. 防手抖漂移保护：滚轮连招期间自然漂移 45px (> 24px 阈值) 后点左键摇杆与再滚轮，
+    //    依然 100% 命中原地摇杆与原地滚轮，绝不误判为右划轨迹 R / R+LClick / R+WheelUp，也不激活画线
+    EXPECT_TRUE(engine.handleMouseEventForTesting(makeEv(MouseEventType::RightDown, {400, 400})));
+    EXPECT_TRUE(engine.handleMouseEventForTesting(makeEv(MouseEventType::WheelUp, {402, 400})));
+    dispatcher.drain();
+    EXPECT_EQ(wheelUpHits.load(), 2);
+
+    // 模拟滚轮时手自然向右漂移超过最小手势段阈值 (45px > 24px)
+    for (int x = 410; x <= 445; x += 5) {
+        EXPECT_FALSE(engine.handleMouseEventForTesting(makeEv(MouseEventType::Move, {x, 402})));
+    }
+    EXPECT_TRUE(engine.handleMouseEventForTesting(makeEv(MouseEventType::LeftDown, {445, 402})));
+    dispatcher.drain();
+    EXPECT_EQ(rockerLeftHits.load(), 3);
+    EXPECT_EQ(strokeRightLClickHits.load(), 0) << "Drift during wheel/rocker combo must NOT trigger stroke suffix R+LClick";
+    EXPECT_EQ(engine.state(), GestureState::Tracking);
+    EXPECT_TRUE(engine.handleMouseEventForTesting(makeEv(MouseEventType::LeftUp, {445, 402})));
+
+    // 继续漂移至 +80px 再滚轮上 -> 仍走原地 WheelUp，绝不误触 R+WheelUp
+    for (int x = 455; x <= 480; x += 5) {
+        EXPECT_FALSE(engine.handleMouseEventForTesting(makeEv(MouseEventType::Move, {x, 404})));
+    }
+    EXPECT_TRUE(engine.handleMouseEventForTesting(makeEv(MouseEventType::WheelUp, {480, 404})));
+    dispatcher.drain();
+    EXPECT_EQ(wheelUpHits.load(), 3);
+    EXPECT_EQ(strokeRightWheelUpHits.load(), 0) << "Drift during wheel/rocker combo must NOT trigger stroke suffix R+WheelUp";
+    EXPECT_TRUE(engine.handleMouseEventForTesting(makeEv(MouseEventType::RightUp, {480, 404})));
+    dispatcher.drain();
+    EXPECT_EQ(engine.state(), GestureState::Idle);
+    EXPECT_EQ(strokeRightHits.load(), 0) << "Releasing Right after drifted wheel/rocker combo must NOT trigger stroke R";
+
+    // 3. 摇杆起手 -> 漂移 -> 滚轮 -> 再摇杆连招验证
+    EXPECT_TRUE(engine.handleMouseEventForTesting(makeEv(MouseEventType::RightDown, {400, 400})));
+    EXPECT_TRUE(engine.handleMouseEventForTesting(makeEv(MouseEventType::LeftDown, {401, 400})));
+    EXPECT_TRUE(engine.handleMouseEventForTesting(makeEv(MouseEventType::LeftUp, {401, 400})));
+    for (int x = 410; x <= 460; x += 10) {
+        EXPECT_FALSE(engine.handleMouseEventForTesting(makeEv(MouseEventType::Move, {x, 400})));
+    }
+    EXPECT_TRUE(engine.handleMouseEventForTesting(makeEv(MouseEventType::WheelDown, {460, 400})));
+    EXPECT_TRUE(engine.handleMouseEventForTesting(makeEv(MouseEventType::LeftDown, {460, 400})));
+    EXPECT_TRUE(engine.handleMouseEventForTesting(makeEv(MouseEventType::LeftUp, {460, 400})));
+    EXPECT_TRUE(engine.handleMouseEventForTesting(makeEv(MouseEventType::RightUp, {460, 400})));
+    dispatcher.drain();
+    EXPECT_EQ(rockerLeftHits.load(), 5);
+    EXPECT_EQ(wheelDownHits.load(), 2);
+    EXPECT_EQ(strokeRightHits.load(), 0);
+    EXPECT_EQ(strokeRightLClickHits.load(), 0);
+    EXPECT_EQ(engine.state(), GestureState::Idle);
+
+    // 4. 安全边界 1：已画线轨迹（右划 R）后按左键，依然走轨迹后缀 R+LClick 而不误走原地摇杆 RButton+LClick
+    EXPECT_TRUE(engine.handleMouseEventForTesting(makeEv(MouseEventType::RightDown, {400, 400})));
+    for (int x = 410; x <= 480; x += 10) {
+        EXPECT_FALSE(engine.handleMouseEventForTesting(makeEv(MouseEventType::Move, {x, 400})));
+    }
+    EXPECT_TRUE(engine.handleMouseEventForTesting(makeEv(MouseEventType::LeftDown, {480, 400})));
+    dispatcher.drain();
+    EXPECT_EQ(strokeRightLClickHits.load(), 1);
+    EXPECT_EQ(rockerLeftHits.load(), 5) << "Drawn stroke R + LeftClick must route to stroke suffix, not in-place rocker";
+    EXPECT_TRUE(engine.handleMouseEventForTesting(makeEv(MouseEventType::LeftUp, {480, 400})));
+    EXPECT_TRUE(engine.handleMouseEventForTesting(makeEv(MouseEventType::RightUp, {480, 400})));
+    dispatcher.drain();
+    EXPECT_EQ(strokeRightHits.load(), 0);
+    EXPECT_EQ(engine.state(), GestureState::Idle);
+
+    // 5. 安全边界 2：未绑定摇杆 miss 对比（未消费过滚轮/摇杆 -> 原取消；已消费过 -> 消费误触保持吞菜单且不卡键）
+    installProfile(false); // 移除 RButton+MClick
+
+    // 5a. 尚未消费过滚轮/摇杆时点未绑定的中键 -> 保持原 cancelTracking() 行为
+    EXPECT_TRUE(engine.handleMouseEventForTesting(makeEv(MouseEventType::RightDown, {400, 400})));
+    EXPECT_FALSE(engine.handleMouseEventForTesting(makeEv(MouseEventType::MiddleDown, {400, 400})));
+    EXPECT_EQ(engine.state(), GestureState::Idle);
+
+    // 5b. 已消费滚轮后误触未绑定的中键 -> 安全消费，不取消追踪，后续继续滚轮与松右键吞菜单正常
+    EXPECT_TRUE(engine.handleMouseEventForTesting(makeEv(MouseEventType::RightDown, {400, 400})));
+    EXPECT_TRUE(engine.handleMouseEventForTesting(makeEv(MouseEventType::WheelUp, {400, 400})));
+    EXPECT_TRUE(engine.handleMouseEventForTesting(makeEv(MouseEventType::MiddleDown, {402, 401})));
+    EXPECT_EQ(engine.state(), GestureState::Tracking);
+    EXPECT_TRUE(engine.handleMouseEventForTesting(makeEv(MouseEventType::MiddleUp, {402, 401})));
+    EXPECT_EQ(engine.state(), GestureState::Tracking);
+    EXPECT_TRUE(engine.handleMouseEventForTesting(makeEv(MouseEventType::WheelDown, {402, 401})));
+    EXPECT_TRUE(engine.handleMouseEventForTesting(makeEv(MouseEventType::RightUp, {402, 401})));
+    dispatcher.drain();
+    EXPECT_EQ(wheelUpHits.load(), 4);
+    EXPECT_EQ(wheelDownHits.load(), 3);
+    EXPECT_EQ(rockerMiddleHits.load(), 1);
+    EXPECT_EQ(engine.state(), GestureState::Idle);
+
+    // 6. 安全边界 3：逆序松手 (RightDown -> WheelUp -> LeftDown -> RightUp -> LeftUp) 后干净归零无卡键，
+    //    且原有左键摇杆 LButton+RClick 完全不受影响
+    EXPECT_TRUE(engine.handleMouseEventForTesting(makeEv(MouseEventType::RightDown, {400, 400})));
+    EXPECT_TRUE(engine.handleMouseEventForTesting(makeEv(MouseEventType::WheelUp, {400, 400})));
+    EXPECT_TRUE(engine.handleMouseEventForTesting(makeEv(MouseEventType::LeftDown, {400, 400})));
+    EXPECT_TRUE(engine.handleMouseEventForTesting(makeEv(MouseEventType::RightUp, {400, 400})));
+    EXPECT_EQ(engine.state(), GestureState::Idle);
+    EXPECT_TRUE(engine.handleMouseEventForTesting(makeEv(MouseEventType::LeftUp, {400, 400})));
+    dispatcher.drain();
+    EXPECT_EQ(wheelUpHits.load(), 5);
+    EXPECT_EQ(rockerLeftHits.load(), 6);
+    EXPECT_EQ(engine.state(), GestureState::Idle);
+
+    // 紧接着发起一次独立 LButton+RClick 左键摇杆，验证无残留状态干扰
+    EXPECT_FALSE(engine.handleMouseEventForTesting(makeEv(MouseEventType::LeftDown, {500, 500})));
+    EXPECT_FALSE(engine.handleMouseEventForTesting(makeEv(MouseEventType::Move, {502, 501})));
+    EXPECT_TRUE(engine.handleMouseEventForTesting(makeEv(MouseEventType::RightDown, {502, 501})));
+    EXPECT_TRUE(engine.handleMouseEventForTesting(makeEv(MouseEventType::RightUp, {502, 501})));
+    EXPECT_FALSE(engine.handleMouseEventForTesting(makeEv(MouseEventType::LeftUp, {502, 501})));
+    dispatcher.drain();
+    EXPECT_EQ(leftRockerRightHits.load(), 1);
+    EXPECT_EQ(engine.state(), GestureState::Idle);
+}

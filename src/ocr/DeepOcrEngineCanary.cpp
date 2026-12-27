@@ -358,4 +358,69 @@ void DeepOcrEngine::touchActivityAndScheduleIdleUnload() {
     m_idleCv.notify_all();
 }
 
+namespace {
+
+bool loadPatchedOpenCvCpuNet(
+    const std::filesystem::path& modelPath,
+    int height,
+    int width,
+    cv::dnn::Net& targetNet) {
+    if (!targetNet.empty()) {
+        return true;
+    }
+    if (modelPath.empty()) {
+        return false;
+    }
+    try {
+        std::vector<uint8_t> rawBytes;
+        if (!deep_ocr_detail::readFileBytes(modelPath, rawBytes)) {
+            return false;
+        }
+        std::vector<uint8_t> patchedBytes;
+        const bool patched = DeepOcrEngine::patchOnnxGraphInputShape(
+            rawBytes.data(), rawBytes.size(), {1, 3, height, width}, patchedBytes);
+        const auto& src = patched ? patchedBytes : rawBytes;
+        targetNet = cv::dnn::readNetFromONNX(reinterpret_cast<const char*>(src.data()), src.size());
+        if (targetNet.empty()) {
+            return false;
+        }
+        targetNet.setPreferableBackend(cv::dnn::DNN_BACKEND_OPENCV);
+        targetNet.setPreferableTarget(cv::dnn::DNN_TARGET_CPU);
+        return true;
+    } catch (...) {
+        targetNet = cv::dnn::Net{};
+        return false;
+    }
+}
+
+} // namespace
+
+bool DeepOcrEngine::ensureOpenCvClsNetLoadedLocked() {
+    return loadPatchedOpenCvCpuNet(
+        m_loadedClsModelPath, DeepOcrConstants::kClsImgHeight, DeepOcrConstants::kClsImgWidth, m_clsNet);
+}
+
+bool DeepOcrEngine::ensureOpenCvRecLongNetLoadedLocked() {
+    return loadPatchedOpenCvCpuNet(
+        m_loadedRecModelPath, DeepOcrConstants::kRecImgHeight, DeepOcrConstants::kRecLongBucketWidth, m_recNetLong);
+}
+
+void DeepOcrEngine::resetLoadedModelStateLocked() {
+    m_modelsLoaded = false;
+    m_bucketsPrecompiled = false;
+    m_useWinMl = false;
+    m_loadedModelDir.clear();
+    m_loadedClsModelPath.clear();
+    m_loadedRecModelPath.clear();
+    m_loadedModelTier.clear();
+    m_loadedEngineGen.clear();
+    m_loadedComputeBackend.clear();
+    m_loadedGpuProbeSignature.clear();
+    m_detNet = cv::dnn::Net{};
+    m_clsNet = cv::dnn::Net{};
+    m_recNetShort = cv::dnn::Net{};
+    m_recNetLong = cv::dnn::Net{};
+    m_dictKeys.clear();
+}
+
 } // namespace tools3000::ocr

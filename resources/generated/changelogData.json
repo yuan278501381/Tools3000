@@ -1,13 +1,268 @@
 {
   "schemaVersion": 2,
-  "totalKnownReleases": 113,
+  "totalKnownReleases": 115,
   "bundledCount": 50,
   "releases": [
+    {
+      "version": "1.7.25",
+      "tag": "v1.7.25",
+      "kind": "patch",
+      "publishedAt": "2026-12-26T17:37:45.097Z",
+      "zh": {
+        "summary": "欢迎升级至 **Tools3000 v1.7.25**（以已发布的 **v1.7.24** 为对比基线）。本次版本重点解决近期社区高频反馈的 **CAD 图纸预览失败**、**截图框选偶发停在 0×0**、**全局搜索偶发打不开文件或程序** 以及 **键位映射后按键统计漏记** 四大核心问题（**`#578`**、**`#579`**、**`#580`**、**`#581`**）：",
+        "counts": {
+          "feature": 0,
+          "improvement": 2,
+          "fix": 2,
+          "total": 4
+        },
+        "sections": [
+          {
+            "title": "CAD 图纸 QuickLook 预览深度增强与本机预览组件接入",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 581,
+              "label": "#581"
+            },
+            "items": [
+              "**全面修复 AutoCAD 2004–2026 `.dwg` 缩略图解析兼容性**：重构 `.dwg` 内嵌预览提取流程，完整支持高版本 AutoCAD 压缩预览页解压、AutoCAD / 天正 / 中望等不同目录偏移与顺序载荷布局、WMF/RLE 位图高清转换及段内 PNG 兜底扫描，大幅提升常见工程图直读预览成功率。",
+              "**扩展常见 CAD 关联格式支持**：在现有 `.dxf` 原生 GPU 矢量缩放与图层查看基础上，新增对 `.dwt`（样板）、`.dws`（标准）、`.dwf` / `.dwfx`（自动提取内置预览图）以及 `.slddrw`（SolidWorks 工程图）的快速预览支持。",
+              "**更稳健的系统缩略图与隔离原生 CAD 预览**：针对 CAD 系统缩略图加载较慢的场景将超时放宽至 5 秒并增加 256px 兼容重试；当本机安装了 AutoCAD / DWG TrueView 或第三方 CAD 预览组件（`IPreviewHandler`）时，自动通过隔离进程承载本机原生预览并支持一键切换；若图纸本身未内嵌缩略图（如 `THUMBSAVE=0`）且无可用预览组件，界面现会清晰说明原因而非误报图像解码失败。"
+            ]
+          },
+          {
+            "title": "截图框选稳定性加固，根治偶发框选不成功与显示 `0 × 0`",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 580,
+              "label": "#580"
+            },
+            "items": [
+              "**根治陈旧空格态导致拉框停在 `0 × 0`**：修复在 AutoCAD、空格预览等高频按空格场景后呼出截图时，偶发误判空格键按住并把 `0 × 0` 空点整体平移导致拉不出框的问题；拖框平移现严格校验实时物理空格态，且仅在已拉出有效选区后生效。",
+              "**失捕获自愈与 `Alt` 组合截图防抢键**：加固意外失焦、捕获中断或丢抬起消息时的拖拽状态自愈机制，拦截截图遮罩内的系统菜单误触，并实现截屏冻屏启动瞬间与窗口管理 `Alt + 拖动` 的无锁避让，确保 `Alt+Z` 等 `Alt` 组合截图快捷键手速再快也不打架。"
+            ]
+          },
+          {
+            "title": "修复全局搜索偶发无法打开文件或程序的问题",
+            "category": "fix",
+            "attribution": {
+              "issueNumber": 579,
+              "label": "#579，感谢 @yanyuku"
+            },
+            "items": [
+              "**解决短命启动工作进程提前退出导致静默打不开**：调整安全隔离的 Shell 启动流程，确保启动请求与系统 UAC 提权交接完整落位后再退出工作进程，修复从全局搜索打开部分程序或文档时偶发无反应的问题。"
+            ]
+          },
+          {
+            "title": "修复键位映射后在按键统计中看不到次数的问题",
+            "category": "fix",
+            "attribution": {
+              "issueNumber": 578,
+              "label": "#578"
+            },
+            "items": [
+              "**精准记录真实物理按键次数**：将按键统计前置到真实物理源键按压阶段，映射后的按键现可正常计入按键统计与热力图，同时继续严格过滤映射衍生事件，确保绝不重复计数。"
+            ]
+          }
+        ]
+      },
+      "en": {
+        "summary": "Welcome to **Tools3000 v1.7.25** (compared against **v1.7.24**). This release focuses on real-world reliability across **CAD QuickLook Previews**, **Screenshot Drag Selection**, **Global Search File/App Launching**, and **Keyboard Statistics** (**`#578`**, **`#579`**, **`#580`**, **`#581`**):",
+        "counts": {
+          "feature": 0,
+          "improvement": 4,
+          "fix": 0,
+          "total": 4
+        },
+        "sections": [
+          {
+            "title": "CAD Drawing QuickLook Overhaul & Native CAD Previewer Support",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 581,
+              "label": "#581"
+            },
+            "items": [
+              "**Modern AutoCAD DWG Embedded Preview Compatibility**: Rebuilt `.dwg` snapshot extraction to support AutoCAD 2004–2026 compressed preview sections, sequential payload layouts across AutoCAD / TArch / ZWCAD variants, WMF and RLE-compressed BMP conversion, plus embedded PNG fallback scanning.",
+              "**Expanded CAD Format Coverage**: Added QuickLook preview support for `.dwt` (AutoCAD Template), `.dws` (AutoCAD Standards), `.dwf` / `.dwfx` (compressed archive thumbnail extraction), and `.slddrw` (SolidWorks Drawing), alongside existing GPU vector `.dxf` viewing.",
+              "**More Reliable System Thumbnail & Native Preview Hosting**: Extended the CAD system thumbnail timeout from 2.5s to 5s with automatic 256px retry for legacy CAD Shell extensions, wired Tools3000's isolated preview host to system-registered CAD previewers (`IPreviewHandler` from AutoCAD / DWG TrueView / third-party CAD viewers), and added a clear explanation when a drawing has no embedded thumbnail (such as `THUMBSAVE=0`)."
+            ]
+          },
+          {
+            "title": "Screenshot Drag Selection Reliability & Anti-`0 × 0` Protection",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 580,
+              "label": "#580"
+            },
+            "items": [
+              "**Eliminated Stuck `0 × 0` Selection Drags**: Fixed an issue where pressing Space frequently (such as in AutoCAD or QuickLook) could leave a stale Spacebar state in the screenshot overlay, causing drags to pan a `0 × 0` empty point instead of drawing a selection box. Space-to-pan now reads live physical key state and only activates once a real selection area has been drawn.",
+              "**Capture-Loss Self-Healing & `Alt` Shortcut Harmony**: Hardened drag state cleanup against unexpected focus/capture interruptions or missed mouse-up events, blocked stray `Alt` menu-loop triggers inside the capture overlay, and coordinated with WindowKit so `Alt + Drag` automatically yields during the screenshot freeze window (making `Alt`-based capture shortcuts like `Alt+Z` consistently responsive)."
+            ]
+          },
+          {
+            "title": "Global Search & Shell Launch Reliability",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 579,
+              "label": "#579 · @yanyuku"
+            },
+            "items": [
+              "**Fixed Silent Launch Failures from Global Search**: Fixed an issue where opening files, folders, or applications from Global Search could occasionally exit silently without launching the target (or drop UAC elevation prompts) due to the short-lived Shell launch worker exiting before asynchronous launch handoff completed."
+            ]
+          },
+          {
+            "title": "Accurate Keyboard Statistics for Remapped Keys",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 578,
+              "label": "#578"
+            },
+            "items": [
+              "**Count Remapped Physical Key Presses**: Keys remapped via Keyboard Remapper are now accurately recorded in Keyboard Statistics when physically pressed, while still preventing remapped output events from being double-counted."
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "version": "1.7.24",
+      "tag": "v1.7.24",
+      "kind": "patch",
+      "publishedAt": "2026-12-26T23:53:01+08:00",
+      "zh": {
+        "summary": "欢迎升级至 **Tools3000 v1.7.24**（以已发布的 **v1.7.23** 为对比基线）。本次版本重点解决 **4K HDR 录屏帧率瓶颈**、重构 **截图标注与贴图浮层纯净高对比质感（默认极净实底 + 可选高明度防脏毛玻璃）**、修复 **小贴图底部翻译条压图**、**XYplorer 28.x 空格快速预览失灵** 与 **Windows 10 贴图 OCR 子进程内存暴涨滞留**，并集中交付了来自社区与用户反馈的十余项高频顺手改进（**`#536`**、**`#496`**、**`#549`**、**`#557`**、**`#559`–`#561`**、**`#563`**、**`#565`–`#568`**、**`#570`**、**`#571`**、**`#573`**、**`#577`**）：",
+        "counts": {
+          "feature": 0,
+          "improvement": 4,
+          "fix": 0,
+          "total": 4
+        },
+        "sections": [
+          {
+            "title": "4K HDR 满帧 GPU 录屏加速与录屏工作流升级",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 536,
+              "label": "#536，感谢 @MohannedElfatih · #565"
+            },
+            "items": [
+              "**4K HDR 录屏由 CPU 瓶颈升级为 GPU 硬件满帧流水线（`#536`，感谢 @MohannedElfatih）**：新增按需加载的 Direct3D 11 GPU 色调映射着色器与 3 槽异步编码队列，配合 NVENC 低延迟硬件编码调优，根治 4K HDR 显示器录屏掉至 10–15 FPS 的性能瓶颈，同时保持程序冷启动零额外负载。",
+              "**录屏准备确认条新增「本次进入演播室」单次开关（`#565`）**：在开始录屏前的确认工具栏上新增紧凑场记板图标开关，方便临时决定本次录完是否进入演播室剪辑（仅本次生效、不篡改全局默认配置，且绝不拉宽录制中的悬浮控制胶囊）。",
+              "**录屏完成后自动复制视频文件到剪贴板（`#565`）**：在 `设置 -> 截图与贴图 -> 录屏` 新增「录屏完成自动复制视频文件到剪贴板」开关（默认关闭），开启后无论是直接停录还是演播室导出完成，都能直接 `Ctrl+V` 粘贴 MP4/GIF 文件到文件夹或聊天窗口。"
+            ]
+          },
+          {
+            "title": "截图标注工具栏与贴图菜单质感重构：默认极净纯白实底、可选防脏高明度毛玻璃",
+            "category": "improvement",
+            "items": [
+              "**浮层质感独立可配置（`设置 -> 截图与贴图 -> 截图 -> 选区捕捉与视觉辅助`）**：新增「工具栏与贴图菜单质感」选项（独立于主窗口外观，不改变设置界面的主题与材质）：",
+              "**纯净实底（默认）**：截图/录屏/长截图工具栏、尺寸胶囊、贴图悬浮条与贴图右键菜单默认采用 100% 不透明极净纯白 / 深曜石实底（主材质为「护眼暖纸」时自动跟随暖纸实底），压在纯黑代码编辑器或深色窗口上零发灰、零透底干扰，同时省去默认抓屏模糊开销；",
+              "**光学毛玻璃（可选）**：采用大半径深度柔焦与明暗亮度安全走廊重映射——即使浅色毛玻璃压在纯黑背景或横跨明暗窗口交界处，也依然保持洁净雪雾白且不再出现硬边竖线切裂；同步升级拖动工具栏全程零闪烁毛玻璃直绘。",
+              "**全档位图标与强调字对比度提纯**：浅色图标提纯为高对比墨黑并适度增实笔画，贴图右键菜单图标与选中态强调字（如「始终置顶」）接入自动对比度保底，在任意主题色下都清晰锐利。"
+            ]
+          },
+          {
+            "title": "贴图、OCR 工作台、Win10 OCR 内存治理与无痕识字体验打磨",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 557,
+              "label": "#557 · #559 · #566 · #571 · #577"
+            },
+            "items": [
+              "**根治 Windows 10 截图贴图后 OCR 子进程内存暴涨与久占不放（`#577`）**：面向 Win10 自动回退 OpenCV DNN CPU 后端的用户，按需懒加载方向分类与超长行识别模型以压低推理峰值，识别完成后 2 秒即主动释放 OpenCV 内部数百 MB 卷积特征图缓存并向系统归还堆内存，自动模式闲置退场由 5 分钟缩短至 30 秒（完整保留用户自定义常驻时长与 Win11 DirectML GPU 0ms 热启）；同时将贴图后台自动静默 OCR 门槛收紧至 `2.0 MP`，大尺寸贴图改为首次悬停或主动点选识字/翻译时按需启动。",
+              "**已翻译贴图底部切语/对照条外置停靠，彻底 0 压图（`#571`）**：将翻译贴图的语种切换与「原图 / 译图 / 复制 / 重译」控制条移至贴图底边外侧独立悬浮（自动避让备注条、顶部工具栏与屏幕边界，支持跨缝无缝悬停不闪烁），小尺寸翻译贴图不再被遮挡下半截译文。",
+              "**文本贴图双轨智能拖出 & 全类贴图右键拖出（`#557`）**：拖动文本类贴图到桌面或文件夹自动生成 UTF-8 `.txt` 文件，拖进微信、QQ、浏览器或编辑器则智能转为纯文本粘贴，告别误发 `.txt` 附件；同时支持按住右键拖动任意贴图快速拖出（短按右键仍即时弹出右键菜单）。",
+              "**OCR 跨框重叠字去重、点击行号整行删行与交互提纯（`#559`, `#566`, `#571`）**：自动消除相邻检测框边界偶发的重复字符；在 OCR 工作台点击行号即可整行选中并按退格/`Delete`（或 `Ctrl+Shift+K`）快速删行；纯文本页顶栏主按钮自适应显示「翻译文本 / 贴为文本」并移除重复次级按钮；选字悬浮条与无痕浮窗的「对照」更名为更直白的「工作台」，无痕 OCR 浮窗顶部胶囊空白区与窗口四周窄边框带现支持直接拖动移动窗口。"
+            ]
+          },
+          {
+            "title": "剪贴板、鼠标手势、键鼠映射、QuickLook 与设置持久化全面完善",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 496,
+              "label": "#496，感谢 @whlvv · #549 · #560 · #561 · #563 · #567 · #568 · #570"
+            },
+            "items": [
+              "**历史剪贴板零手势冲突拖出贴图（`#561`）**：新增三种无冲突拖出贴图方式——按住条目悬浮贴图按钮拖出、鼠标中键拖出或 `Alt + 左键` 拖出到桌面松手即贴图，完整保留右键零延迟弹菜单与鼠标手势兼容。",
+              "**剪贴板键盘导航礼貌退让 & 拖图悬停预览防滞留（`#560`, `#567`）**：在窗外点击、切到其他软件或外部打字时自动退让释放 `Enter` / 方向键 / `Esc`，同时保留原生双击与拖放不抢焦；从剪贴板拖出图片时立即收起悬停预览大窗，杜绝预览滞留不消失。",
+              "**鼠标手势同触发键滚轮与摇杆无缝连招（`#570`）**：按住触发键期间无需松手即可在滚轮手势与摇杆点击之间任意连续交替触发。",
+              "**键鼠映射产物顺畅触发全局热键（`#563`）**：修复键位映射输出（如将 `End` 映射为 `PrtSc` 后按 `Win + End` 触发 `Win + PrtSc`）被热键层忽略的问题，并内置防死循环保护。",
+              "**QuickLook 多页 PDF / PPTX 翻页 & 修复 XYplorer 28.x 空格无反应（`#549`, `#573`）**：预览多页 PDF 或演示文稿时，左右两侧大悬浮按钮直接用于上/下一页翻页，并在底部信息栏补齐紧凑的上/下一个文件切换按钮；彻底修复 XYplorer 28.20/28.60 中按空格无法呼出 QuickLook 的问题（解除跨进程 `WM_COPYDATA` 同步回传阻塞、过滤隐藏/非焦点控件残留 Caret 误判、扩展 XYplorer 列表容器识别并完善 UIA 回退）。",
+              "**截图偏好全量持久化、弹窗防拖选误关与受保护目录说明补全（`#496`，感谢 @whlvv；`#567`, `#568`）**：修复荧光笔矩形高亮模式、橡皮擦、特效画笔等 7 类子偏好未跨会话记忆的问题，并全面补齐设置页所有后端档位（含窗口分屏触发模式等）；修复在设置弹窗内拖选文字滑出边框松手导致弹窗误关的问题；完善迁移数据目录遇到系统目录、程序安装目录或用户主目录时的多语种清晰说明。"
+            ]
+          }
+        ]
+      },
+      "en": {
+        "summary": "Welcome to **Tools3000 v1.7.24** (compared against **v1.7.23**). This release introduces **GPU-Accelerated 4K HDR Screen Recording**, adds **Configurable Capture & Pin Toolbar Surface Styles (Crisp Solid Default + High-Luminance Frosted Glass)** with upgraded foreground contrast, fixes **External Pin Translation Bars** so small translated pins are never occluded, fixes **XYplorer 28.x Spacebar QuickLook**, slashes **Windows 10 OpenCV CPU OCR Memory Footprint & Retention**, and delivers a broad wave of workflow improvements across recording, pinning, clipboard history, OCR, mouse gestures, key remapping, and QuickLook (**`#536`**, **`#496`**, **`#549`**, **`#557`**, **`#559`–`#561`**, **`#563`**, **`#565`–`#568`**, **`#570`**, **`#571`**, **`#573`**, **`#577`**):",
+        "counts": {
+          "feature": 0,
+          "improvement": 4,
+          "fix": 0,
+          "total": 4
+        },
+        "sections": [
+          {
+            "title": "4K HDR Screen Recording GPU Acceleration & Recording Workflow Upgrades",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 536,
+              "label": "#536 · @MohannedElfatih; #565"
+            },
+            "items": [
+              "**Full-Speed GPU HDR Tone Mapping & Async Hardware Encoding (`#536`, @MohannedElfatih)**: Replaced CPU per-pixel tone mapping on 4K HDR displays with a lightweight on-demand Direct3D 11 GPU shader paired with an asynchronous 3-slot encoding pipeline and zero-latency NVENC/hardware encoding tuning — eliminating the 10–15 FPS CPU bottleneck on 4K HDR monitors while keeping cold-start overhead at zero.",
+              "**One-Click Session Studio Toggle on Recording Setup Bar (`#565`)**: Added a compact icon toggle directly on the pre-recording confirmation bar so you can decide per session whether to enter the Recording Studio after stopping (without modifying your global default or widening the active recording capsule).",
+              "**Auto-Copy Recorded Video File to Clipboard (`#565`)**: Added **Auto-Copy Video File to Clipboard** (`Settings -> Capture & Pin -> Recording`, off by default) to copy the finished MP4/GIF file immediately after direct recording or Studio export for one-step pasting into folders and chat apps."
+            ]
+          },
+          {
+            "title": "Crisp Solid Floating Toolbars by Default, Upgraded Anti-Muddy Frosted Glass & Contrast Overhaul",
+            "category": "improvement",
+            "items": [
+              "**Configurable Toolbar & Pin Menu Surface (`Settings -> Capture & Pin -> Screenshot`)**: Capture, recording, scroll-capture toolbars, size capsules, and pin menus now default to a **100% opaque pure white / deep obsidian solid surface** for razor-sharp readability over dark code editors and busy windows (automatically matching warm paper when Warm Paper material is selected, and never affecting the main settings window's material).",
+              "**Upgraded High-Luminance Frosted Glass Option & Zero-Flash Dragging**: Users who prefer frosted floating toolbars can enable **Frosted Glass** in Screenshot settings to get wide-radius diffused blur with luminosity-corridor protection (preventing light glass from turning muddy gray over dark backgrounds or splitting sharply across light/dark window edges), plus zero-layer smooth dragging without frosted flicker.",
+              "**Sharper Icons & Accessible Accent Contrast**: Upgraded light-mode toolbar/menu icons to high-contrast ink with slightly fuller stroke weight and automatic WCAG contrast protection for selected accent labels across all accent colors."
+            ]
+          },
+          {
+            "title": "Pin Windows, OCR Workbench, Win10 OCR Memory Governance & Seamless Text Overlay",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 557,
+              "label": "#557 · #559 · #566 · #571 · #577"
+            },
+            "items": [
+              "**Slashed Windows 10 OpenCV CPU OCR Memory Footprint & Fast Reclamation (`#577`)**: Fixed high memory retention (~450 MB) after pinning large screenshots on Windows 10 systems falling back to OpenCV DNN CPU — auxiliary orientation/long-line models are now lazy-loaded on demand, OpenCV activation caches and heap memory are proactively released 2 seconds after recognition completes, automatic idle worker exit tightens from 5 minutes to 30 seconds (preserving user overrides and Win11 DirectML GPU zero-latency warm standby), and large pins (`> 2.0 MP`) now defer automatic background OCR until first hover or explicit text action.",
+              "**External Pin Translation Control Bar (`#571`)**: Moved the translated pin's language switcher / Original-Translated toggle bar outside the bottom edge of the pin window (smartly avoiding note captions, top toolbars, and screen edges) so small translated pins are never covered.",
+              "**Smarter Text Pin Drag-Out & Universal Right-Drag Export (`#557`)**: Dragging a text pin into File Explorer or the desktop now drops a clean UTF-8 `.txt` file, while dragging into chat apps, browsers, or text editors transfers plain text directly instead of sending an unwanted `.txt` attachment; all pin windows now also support dragging out directly with the right mouse button (short right-click still opens the context menu immediately).",
+              "**OCR Cross-Block Duplicate Removal, Row Selection Delete & Clearer Controls (`#559`, `#566`, `#571`)**: Automatically deduplicates overlapping characters split across adjacent detection boxes; clicking a line number in the OCR Workbench now selects the entire row for instant Backspace/Delete removal (or `Ctrl+Shift+K`); top-bar actions in Text view clearly adapt to **Translate Text** / **Pin as Text** without duplicate buttons; renamed the comparison button to **Workbench** and enabled dragging the seamless OCR overlay from capsule blank spaces and window edges."
+            ]
+          },
+          {
+            "title": "Clipboard History, Mouse Gestures, Key Remapping, QuickLook & Settings Reliability",
+            "category": "improvement",
+            "attribution": {
+              "issueNumber": 496,
+              "label": "#496 · @whlvv; #549 · #560 · #561 · #563 · #567 · #568 · #570"
+            },
+            "items": [
+              "**Conflict-Free Drag-to-Pin from Clipboard History (`#561`)**: Drag any image or text item straight onto your desktop to pin it via the hover Pin button drag, middle-button drag, or `Alt + Left-Drag` — preserving instant right-click menus with zero mouse-gesture conflict.",
+              "**Polite Clipboard Keyboard Handoff & Zero-Stuck Hover Preview (`#560`, `#567`)**: Clicking outside, switching apps, or typing in another window automatically yields keyboard navigation so `Enter`, arrow keys, and `Esc` never get hijacked; dragging an image out of Clipboard History reliably dismisses its hover preview window.",
+              "**Continuous Wheel & Rocker Combos in Mouse Gestures (`#570`)**: Holding the trigger button now lets you alternate seamlessly between wheel gestures and rocker clicks in a single continuous gesture without releasing the mouse button.",
+              "**Remapped Keys Now Flow Cleanly into Global Hotkeys (`#563`)**: Output keys produced by Keyboard Remapper now trigger global hotkeys (such as remapping `End -> PrtSc` and pressing `Win + End` for `Win + PrtSc`) with built-in loop protection.",
+              "**Multi-Page PDF/PPTX Page Flipping & XYplorer 28.x Spacebar QuickLook Fix (`#549`, `#573`)**: Side floating arrows now flip pages in multi-page PDF and presentation previews with compact previous/next file buttons in the bottom bar; fixed Spacebar QuickLook failing inside XYplorer 28.x by allowing cross-process `WM_COPYDATA` reply reentry, filtering stale hidden/unfocused caret handles, and expanding XYplorer container class detection with UIA fallback.",
+              "**Full Capture Preference Persistence, Modal Drag Guard & Clearer Data Directory Hints (`#496`, @whlvv; `#567`, `#568`)**: Persisted all 7 capture tool sub-preferences (including highlighter shape mode, eraser mode, and effect brush mode) across sessions, exposed every backend enum choice in Settings, prevented text drag-selection from accidentally closing modal dialogs, and clarified protected folder rules when migrating the data directory."
+            ]
+          }
+        ]
+      }
+    },
     {
       "version": "1.7.23",
       "tag": "v1.7.23",
       "kind": "patch",
-      "publishedAt": "2026-12-26T15:03:15+08:00",
+      "publishedAt": "2026-12-26T09:15:45Z",
       "zh": {
         "summary": "欢迎升级至 **Tools3000 v1.7.23**（以已发布的 **v1.7.22** 为对比基线）。本次版本全面落地 **12 维全域跨系统兼容性地基**，紧急根治极小区域录屏演播室堆损坏与恢复死循环崩溃（**`#556`**，感谢 @xxf1113），同步带来 **五档表面材质光学分层与全仓原生毛玻璃统一**、**原位再标注隐私开关与同底图策略**、**WinServer 2019 / Win10 截图兼容性能优化**，以及社区重点反馈修复 **`#541`–`#547`** 与 **`#551`–`#555`**：",
         "counts": {
@@ -6798,253 +7053,6 @@
             },
             "items": [
               "**System Audio On by Default, Microphone Off by Default**: Fresh screen recording configurations now enable system audio capture by default (while keeping the microphone muted by default for privacy), working together with the Studio Preview native audio playback engine introduced in v1.6.20 so recorded videos play back with sound out of the box."
-            ]
-          }
-        ]
-      }
-    },
-    {
-      "version": "1.6.21",
-      "tag": "v1.6.21",
-      "kind": "patch",
-      "publishedAt": "2026-12-04T23:50:22+08:00",
-      "zh": {
-        "summary": "欢迎升级至 **Tools3000 v1.6.21**（以已正式发布的 **v1.6.20** 为对比基线）。本版本对全局搜索中的「应用检索」与「浏览器书签检索」进行全面重塑，实现与 Windows 开始菜单一致的直觉命中体验，并彻底解决多文件排序冲散顶栏推荐与大词短暂白屏等待问题：",
-        "counts": {
-          "feature": 0,
-          "improvement": 4,
-          "fix": 0,
-          "total": 4
-        },
-        "sections": [
-          {
-            "title": "应用搜索全面对齐 Windows 体验：词边界智能匹配与全量应用发现",
-            "category": "improvement",
-            "items": [
-              "**所想即所得的缩写与词边界匹配**：直接输入 `vscode` 即可稳居首位命中 **Visual Studio Code**，全面支持英文词边界缩写（如 `wterm` / `devps`）、驼峰切分、快捷方式目标元数据解析以及中文拼音首字母检索（如 `wx`、`blbl`），同时兼容中文全角冒号前缀（`app：`、`b：`、`cmd：`）；",
-              "**完整覆盖 UWP / 商店应用与两阶段秒级预热**：新增接入 Windows 系统应用目录，完整覆盖 Microsoft Store / UWP / MSIX 应用、开始菜单快捷方式、系统注册应用与便携应用；冷启动采用两阶段后台渐进预热，首字输入立即可搜不卡顿；",
-              "**视觉与信息识别升级**：为「应用」「命令」「浏览器书签」提供差异化微晶语义徽章；对系统商店应用在所在目录列友好展示 `Windows 应用`（悬停仍可查看完整标识）。"
-            ]
-          },
-          {
-            "title": "浏览器书签全 Profile 自动发现与 Firefox 支持",
-            "category": "improvement",
-            "items": [
-              "**彻底告别多配置文件漏扫**：取消原有固定数量限制，自动发现 Chrome / Edge / Brave / Vivaldi / Arc / Opera / 360 / QQ 浏览器下的全部用户配置文件（如 `Profile 10` 等）；同步新增 **Firefox** 浏览器只读免锁书签检索；",
-              "**书签相关性全面升级**：支持书签标题词边界、汉字拼音首字母与站点域名加权排序。"
-            ]
-          },
-          {
-            "title": "「全部」视图 0ms 瞬搜秒显、分层排序保护与一键排序复位",
-            "category": "improvement",
-            "items": [
-              "**大词检索告别白屏等待**：在数百万文件全盘索引下搜索 `chrome`、`vscode` 等高频词时，进程内并发瞬搜通道将在 `<1ms` 内先把高置信应用与高相关书签直接呈现于列表顶部，彻底消除 0.5 秒空白等待感，待磁盘文件返回后在下方平滑补齐、顶部零跳动；",
-              "**表头列排序不再冲散应用与书签**：在「全部」混合视图下，高置信应用与高相关书签始终稳定锚定于顶栏推荐区（按相关性与使用频率排序），下方所有本地文件则严格遵循你选定的文件名、大小或修改时间列排序；切换至「应用」「书签」「文档」等单类视图时仍支持整表自由排序；",
-              "**显式列排序一键复位胶囊**：启用任意表头列排序后，分类栏右侧自动显示 `按<列名> ↑/↓ ×` 提示胶囊，点击即可一键恢复默认智能排序。"
-            ]
-          },
-          {
-            "title": "默认分类栏顺序优化与窄窗横向平滑滚动",
-            "category": "improvement",
-            "items": [
-              "**高频分类前置**：官方默认分类顺序调整为 **全部 -> 应用 -> 书签 -> 文档内容 -> 文档 -> 图片 -> 视频 -> 音频 -> 压缩包 -> 代码 -> 文件夹**（仍支持右键菜单随时自定义或恢复默认顺序）；",
-              "**杜绝分类被静默裁切**：分类栏宽度受限时自动显示 `< / >` 翻页微钮与边缘渐隐遮罩，并支持直接滚动鼠标滚轮横向浏览全部分类。"
-            ]
-          }
-        ]
-      },
-      "en": {
-        "summary": "Welcome to **Tools3000 v1.6.21** (compared against **v1.6.20**). This release delivers a comprehensive Windows-grade overhaul of Instant Search for applications and browser bookmarks—bringing word-boundary matching, full UWP/Store app coverage, zero-wait instant local results, layered sort protection, and a streamlined category bar:",
-        "counts": {
-          "feature": 0,
-          "improvement": 4,
-          "fix": 0,
-          "total": 4
-        },
-        "sections": [
-          {
-            "title": "Windows-Parity Application Search & Ordered Word-Boundary Matching",
-            "category": "improvement",
-            "items": [
-              "**Natural Abbreviation & Shorthand Matching**: Typing shorthand such as `vscode` now reliably brings **Visual Studio Code** straight to the top (along with camelCase, acronym, and Chinese Pinyin initial matching such as `wx` or `blbl`), matching Windows Start Menu search intuition.",
-              "**Complete Installed App Coverage (`AppsFolder` + Shortcut Metadata)**: Expanded app discovery to cover Windows Store / UWP / MSIX apps, Start Menu shortcuts (including target executables and app descriptions), App Paths, and portable apps, with two-phase progressive warmup so installed apps are immediately searchable on cold launch without blocking.",
-              "**Unified `app:` Mode & Friendly Labels**: Searching under the **Apps** tab (`app:`) now surfaces matching system commands alongside apps, adds distinct visual badges for apps, commands, and browser bookmarks, and displays friendly `Windows App` labels for Store/UWP entries."
-            ]
-          },
-          {
-            "title": "All-Profile Browser Bookmark Discovery & Multi-Browser Support",
-            "category": "improvement",
-            "items": [
-              "**Dynamic Multi-Profile & Firefox Support**: Removed the old fixed profile limit so bookmarks in arbitrary Chromium profiles (such as `Profile 10` and beyond) are automatically discovered across Chrome, Edge, Brave, Vivaldi, Arc, Opera, Chromium, 360, and QQ Browser, and added read-only support for Firefox bookmarks.",
-              "**Smarter Title, Domain & Pinyin Ranking**: Bookmarks now support word-boundary, domain-weighted, and Chinese Pinyin initial matching."
-            ]
-          },
-          {
-            "title": "Zero-Wait Instant Local Results & Layered Sort Protection in \"All\" View",
-            "category": "improvement",
-            "items": [
-              "**Instant `<1ms` Top Hits While Full Disk Scans**: Searching broad terms like `chrome` across millions of indexed files now shows top matching apps and high-relevance bookmarks immediately at the top in under 1 millisecond, eliminating blank loading screens while disk results stream in smoothly underneath without jarring jumps.",
-              "**Top-Hit Sort Protection & One-Click Sort Reset**: Under the **All** view, high-confidence apps and high-relevance bookmarks now stay anchored at the top even when a file column sort (such as Name, Size, or Modified Date) is active, while all files below strictly follow your column sort. Added a one-click **Sort Reset Pill** in the toolbar to restore smart relevance ordering at any time, while dedicated single-category tabs (**Apps**, **Bookmarks**, **Documents**, etc.) continue to sort freely across the entire table."
-            ]
-          },
-          {
-            "title": "Streamlined Default Category Order & Overflow Navigation",
-            "category": "improvement",
-            "items": [
-              "**Apps & Bookmarks Front and Center**: Updated the default search category order to **All -> Apps -> Bookmarks -> Content -> Documents -> Images -> Videos -> Audio -> Archives -> Code -> Folders**.",
-              "**Smooth Horizontal Scrolling & Overflow Controls**: Narrower search windows now support vertical-wheel-to-horizontal scrolling on the category bar, subtle edge fade masks, and `< / >` quick-scroll controls so no category is silently clipped out of view."
-            ]
-          }
-        ]
-      }
-    },
-    {
-      "version": "1.6.20",
-      "tag": "v1.6.20",
-      "kind": "patch",
-      "publishedAt": "2026-12-04T21:11:35+08:00",
-      "zh": {
-        "summary": "欢迎升级至 **Tools3000 v1.6.20**（以已正式发布的 **v1.6.19** 为对比基线）。本版本带来空格快速预览（QuickLook）全面重塑、演播室原声音轨同步回放、GIF 进度条与单次播放选项、中键手势全线修复与防乱画误判、跨应用「回到顶部 / 滚动到底部」内置命令，以及上下双屏与第三方 Dock 托盘定位体验升级：",
-        "counts": {
-          "feature": 2,
-          "improvement": 1,
-          "fix": 2,
-          "total": 5
-        },
-        "sections": [
-          {
-            "title": "空格快速预览（QuickLook）全面升级：智能自适应尺寸、置顶锁定、HTML 网页直览与双轨 Office 预览",
-            "category": "feature",
-            "attribution": {
-              "issueNumber": 72,
-              "label": "#72 · @Skit1z"
-            },
-            "items": [
-              "**按内容智能匹配窗口尺寸，告别高分屏满屏巨窗**：预览窗口现根据文件类型与真实图片/视频宽高比精准计算最佳尺寸（小图、音频与文档清爽居中呈现），并在标题栏新增「置顶锁定」（锁定时切出窗口不自动关闭）与「最大化 / 还原」按钮（严格避让系统任务栏）；",
-              "**HTML 网页安全沙箱直览 + 源码一键切换**：空格预览本地 `.html` / `.htm` 文件时默认在严格离线安全沙箱中直接呈现网页渲染效果（禁止脚本执行与外部联网），工具栏一键即可切换查看高亮源码；",
-              "**Word / Excel / PowerPoint 双轨防连坐预览体系**：支持在独立隔离进程中托管本机已安装的 Office / WPS 原生预览组件（外部组件异常绝不影响 Tools3000 主程序）；同时大幅强化零依赖内置离线预览引擎——Excel 支持日期/百分比等数值格式、合并单元格与真实列宽，Word 支持粗斜体样式与原位图文混排，PowerPoint 升级为左侧缩略图导航分页舞台，完整呈现内嵌表格与演讲者备注。"
-            ]
-          },
-          {
-            "title": "演播室原生音轨同步播放 + GIF 底部进度条与单次播放选项",
-            "category": "improvement",
-            "attribution": {
-              "issueNumber": 76,
-              "label": "#76 · @yuyanliu1988-sketch · #70 · @6dylan6"
-            },
-            "items": [
-              "**演播室回放同步出声与静音控制（#76, @yuyanliu1988-sketch）**：录屏演播室（导演台）现已接入原生音轨同步播放引擎，完整支持播放/暂停、时间轴拖动定位、删段剪辑自动跳过与倍速同步发声，并提供音量滑块与 `M` 键一键静音；同时加强便携版录屏编码报错诊断与依赖检查，便于快速排查录屏失败原因；",
-              "**GIF 底部进度条与「仅播放一次」开关（#70, @6dylan6）**：直出 GIF 录制与演播室导出 GIF / WebP 均新增「底部进度条」与「不循环（仅播放一次）」选项，演示操作步骤与短视频切片更加直观可控。"
-            ]
-          },
-          {
-            "title": "彻底修复鼠标中键手势/滚轮失效，强化防乱画误判护栏",
-            "category": "fix",
-            "attribution": {
-              "issueNumber": 71,
-              "label": "#71 · @Dreamboat-Q"
-            },
-            "items": [
-              "**中键手势与中键+滚轮全线恢复（#71, @Dreamboat-Q）**：根治设置页勾选开启中键后，中键划线手势与中键+滚轮动作依然全部不生效的问题，旧版本配置升级后自动同步自愈；在手势规则中录入中键+滚轮动作时会自动点亮对应的中键触发开关，并新增 `中键+上滚` / `中键+下滚` 快捷录制按钮；",
-              "**防乱画与打圈反悔误判护栏**：全面加固手势轨迹识别引擎，连续打圈反悔、来回乱涂或拐点过多的轨迹将被直接作废，彻底告别随手乱画误触发「屏幕截图」等问题；同时修复了 `上-下-上`（强制刷新）与 `下-上-下`（任务管理器）等快速折返手势偶发被误滤的问题。"
-            ]
-          },
-          {
-            "title": "新增跨应用「回到顶部 / 滚动到底部」内置命令，修复手势截图残影与录屏选窗遗漏",
-            "category": "feature",
-            "attribution": {
-              "issueNumber": 74,
-              "label": "#74 · @wanchayuxia-prog"
-            },
-            "items": [
-              "**新增「回到顶部 / 滚动到底部」一级内置命令（默认不绑定手势）**：智能识别浏览器、现代代码编辑器、资源管理器及传统桌面窗口滚动区实现一键滚顶/滚底；严格不占用任何默认鼠标手势，可在鼠标手势、键盘映射或屏幕触发角中按需自由绑定；",
-              "**消除手势触发截图/录屏画面残影**：通过手势直接启动截图或录屏时，现会在采帧前同步清空手势轨迹与提示胶囊并完成画面刷新，截出的图片与录屏首帧纯净无痕迹；",
-              "**录屏支持框选 Tools3000 全局文件搜索器**：修复录屏选窗模式过滤自身所有窗口导致无法选中并录制文件搜索器的问题。"
-            ]
-          },
-          {
-            "title": "修复上下双屏与顶部 Dock 托盘菜单跨屏跑偏，支持自定义托盘左键点击行为",
-            "category": "fix",
-            "attribution": {
-              "issueNumber": 68,
-              "label": "#68 · @LiangDongXing-cn"
-            },
-            "items": [
-              "**双屏交界与第三方 Dock 精准落位**：修复上下双屏布局或使用 RustFiles 等顶部第三方 Dock 栏时，右键托盘图标导致托盘菜单越界跳到另一块屏幕的问题；",
-              "**托盘图标左键点击行为自由配置**：在 `设置 -> 常规与外观` 新增「托盘图标左键点击」选项，支持按个人习惯切换「双击打开设置（默认）」、「单击直接打开设置」或「单击弹出托盘菜单」，并内置双击合帧兼容机制，完美适配各类第三方 Dock。"
-            ]
-          }
-        ]
-      },
-      "en": {
-        "summary": "Welcome to **Tools3000 v1.6.20** (compared against **v1.6.19**). This release delivers a comprehensive upgrade to QuickLook preview (adaptive sizing, pinning, sandboxed HTML rendering, and dual-engine crash-isolated Office preview), adds synchronized audio playback to Screen Studio plus GIF progress bar and single-play export options, fixes middle-button mouse gestures and prevents erratic scribbles from falsely triggering screenshots, adds universal Scroll to Top/Bottom built-in commands, and refines dual-monitor tray menu positioning with customizable left-click actions:",
-        "counts": {
-          "feature": 0,
-          "improvement": 4,
-          "fix": 1,
-          "total": 5
-        },
-        "sections": [
-          {
-            "title": "Major QuickLook Preview Upgrade: Adaptive Window Sizing, Pinning, Sandboxed HTML & Dual-Engine Office Preview",
-            "category": "improvement",
-            "attribution": {
-              "issueNumber": 72,
-              "label": "#72 · @Skit1z"
-            },
-            "items": [
-              "**Content-Aware Adaptive Sizing & Window Controls**: QuickLook now automatically adapts its window dimensions to each file category and actual image/video aspect ratio—eliminating oversized windows on 150%+ DPI screens. Added title-bar **Always on Top (Pin)** (prevents auto-dismiss on focus loss) and **Maximize / Restore** buttons that respect the Windows taskbar work area.",
-              "**Sandboxed HTML Preview with One-Click Source Toggle**: Local `.html`/`.htm` files now render directly inside a strict security sandbox (no script execution or external network access) with a one-click toolbar toggle to inspect syntax-highlighted source code.",
-              "**Dual-Track Crash-Isolated Office Preview (Word / Excel / PowerPoint)**: QuickLook can now host your system's native Office / WPS preview handlers inside an isolated worker process so third-party handler quirks never affect Tools3000. Alongside this, the zero-dependency built-in preview engine has been significantly upgraded—supporting Excel date/percentage formatting, merged cells, and real column widths; Word bold/italic styling and inline embedded images; and a PowerPoint slide-deck stage with left-hand thumbnails, tables, and speaker notes."
-            ]
-          },
-          {
-            "title": "Screen Studio Synchronized Audio Playback & GIF Progress Bar / Play-Once Options",
-            "category": "improvement",
-            "attribution": {
-              "issueNumber": 76,
-              "label": "#76 · @yuyanliu1988-sketch; #70 · @6dylan6"
-            },
-            "items": [
-              "**Native Studio Audio Preview & Volume Control (#76, @yuyanliu1988-sketch)**: Screen Studio now plays recorded system/microphone audio in sync with video playback—supporting play/pause, timeline scrubbing, cut-segment skipping, playback speed changes, volume slider, and instant mute (`M` key). Also strengthened encoder diagnostics and portable-build runtime checks.",
-              "**GIF Bottom Progress Bar & Non-Looping Export (#70, @6dylan6)**: Direct GIF recording and Screen Studio GIF/WebP export now include optional **Bottom Progress Bar** and **Play Once (No Loop)** toggles for clearer product demos and tutorials."
-            ]
-          },
-          {
-            "title": "Fixed Middle-Button Mouse Gestures & Hardened Anti-Scribble Recognition",
-            "category": "fix",
-            "attribution": {
-              "issueNumber": 71,
-              "label": "#71 · @Dreamboat-Q"
-            },
-            "items": [
-              "**Middle-Button Gestures & Wheel Combos Restored (#71, @Dreamboat-Q)**: Fixed the issue where enabling middle-button triggers still failed to activate middle-button gestures and middle-button + wheel actions; existing user configurations automatically self-heal on upgrade. Recording a middle-button wheel combo in Settings now auto-enables the corresponding trigger pill and offers quick `Middle + Wheel Up/Down` recording chips.",
-              "**Scribble & Cancel-Loop False-Trigger Prevention**: Reworked gesture recognition safeguards so erratic scribbling, circling to cancel, or overly complex strokes no longer falsely match standard gestures such as Screenshot (`D-R-D`), while also fixing fast reversal gestures like `U-D-U` (Hard Refresh) and `D-U-D` (Task Manager) being accidentally dropped."
-            ]
-          },
-          {
-            "title": "Universal \"Scroll to Top / Bottom\" Commands, Clean Gesture Captures & Search Window Recording",
-            "category": "improvement",
-            "attribution": {
-              "issueNumber": 74,
-              "label": "#74 · @wanchayuxia-prog"
-            },
-            "items": [
-              "**New Built-in Commands (Unbound by Default)**: Added **Scroll to Top** and **Scroll to Bottom** as first-class built-in commands that adapt across browsers, modern editors, File Explorer, and classic desktop apps. They are intentionally left unbound to any default mouse gesture and can be freely assigned in Mouse Gestures, Keyboard Remapper, or Hot Corners.",
-              "**Zero Gesture Trail Residue in Screenshots & Recordings**: Triggering capture or screen recording via a mouse gesture now clears the gesture trail and HUD capsule cleanly before grabbing the first frame.",
-              "**Record Tools3000 Instant File Search Window**: Fixed window-picker filtering so Tools3000's Instant File Search window can now be hovered, selected, and recorded normally."
-            ]
-          },
-          {
-            "title": "Dual-Monitor Tray Positioning, Third-Party Dock Compatibility & Custom Tray Left-Click",
-            "category": "improvement",
-            "attribution": {
-              "issueNumber": 68,
-              "label": "#68 · @LiangDongXing-cn"
-            },
-            "items": [
-              "**Accurate Vertical Dual-Monitor & Top-Dock Placement**: Fixed an issue where right-clicking the tray icon along a vertical dual-monitor boundary or inside top-mounted third-party docks (such as RustFiles) caused the tray menu to jump onto the other monitor.",
-              "**Customizable Tray Left-Click Action**: Added a **Tray Icon Left-Click Action** setting under `Settings -> General & Appearance` supporting **Double-click to open settings (Default)**, **Single-click to open settings**, or **Single-click to open tray menu**, with improved double-click compatibility for third-party docks."
             ]
           }
         ]

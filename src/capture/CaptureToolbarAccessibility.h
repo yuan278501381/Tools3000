@@ -151,6 +151,10 @@ inline std::wstring toolbarButtonAccessibleName(const ToolbarButton& button, boo
         case ToolbarCommand::RecordToggleFormat: return tools3000::core::trWCstrFor(zh, L"录屏格式设置", L"Recording Format");
         case ToolbarCommand::RecordCycleFps: return tools3000::core::trWCstrFor(zh, L"录屏帧率设置", L"Recording Frame Rate");
         case ToolbarCommand::RecordCycleQuality: return tools3000::core::trWCstrFor(zh, L"录屏画质设置", L"Recording Quality");
+        case ToolbarCommand::RecordToggleStudio:
+            return button.boolParam
+                ? tools3000::core::trWCstrFor(zh, L"本次录完进入演播室（已开）", L"Enter Studio After Recording (ON)")
+                : tools3000::core::trWCstrFor(zh, L"本次录完进入演播室（已关）", L"Enter Studio After Recording (OFF)");
         case ToolbarCommand::RecordCycleClickEffect: return tools3000::core::trWCstrFor(zh, L"鼠标自动运镜与点击波纹设置", L"Auto Zoom & Click Ripple");
         case ToolbarCommand::RecordToggleKeycast: return tools3000::core::trWCstrFor(zh, L"录屏按键回显开关", L"Toggle Keycast");
         case ToolbarCommand::RecordToggleSystemAudio: return tools3000::core::trWCstrFor(zh, L"录屏系统声音开关", L"Toggle System Audio");
@@ -322,7 +326,8 @@ inline bool isToolbarButtonSelected(const ToolbarButton& button, const CaptureSt
     if (button.command == ToolbarCommand::RecordToggleMicrophone) return state.recordSetup.captureMicrophone && state.recordSetup.format != RecordFormat::GIF;
     if (button.command == ToolbarCommand::RecordSelectMicSource) return state.dropdownMenu.type == DropdownType::RecordMicSource && state.recordSetup.format != RecordFormat::GIF;
     if (button.command == ToolbarCommand::RecordToggleKeycast) return state.recordSetup.includeKeycast;
-    if (button.command == ToolbarCommand::RecordCycleClickEffect) return state.recordSetup.showClickEffects || state.recordSetup.zoomEffectMode != 0;
+    if (button.command == ToolbarCommand::RecordToggleStudio) return state.recordSetup.studioMode && state.recordSetup.format != RecordFormat::GIF;
+    if (button.command == ToolbarCommand::RecordCycleClickEffect) return state.recordSetup.studioMode && (state.recordSetup.showClickEffects || state.recordSetup.zoomEffectMode != 0);
     if (button.command == ToolbarCommand::RecordToggleSettingsMenu) return state.dropdownMenu.type == DropdownType::RecordMoreSettings;
     if (button.command == ToolbarCommand::SelectColor) {
         const MarkupColor activeColor = state.resolveActivePaletteColor(state.currentTool);
@@ -348,6 +353,7 @@ inline bool isToolbarButtonEnabled(const ToolbarButton& button, const CaptureSta
         case ToolbarCommand::Clear: return state.markup.elementCount() > 0;
         case ToolbarCommand::ExtractText: return static_cast<bool>(state.ocrCallback);
         case ToolbarCommand::Translate: return static_cast<bool>(state.translateCallback);
+        case ToolbarCommand::RecordToggleStudio: return state.recordSetup.format != RecordFormat::GIF;
         default: return true;
     }
 }

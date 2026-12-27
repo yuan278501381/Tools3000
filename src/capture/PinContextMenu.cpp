@@ -680,7 +680,9 @@ void PinContextMenu::drawPlaneContents(ID2D1RenderTarget* rt,
                     ? textMutedBr.Get()
                     : (isDangerHover
                         ? (dangerTextBr ? dangerTextBr.Get() : textPrimaryBr.Get())
-                        : (isHovered ? textPrimaryBr.Get() : textSecondaryBr.Get()));
+                        : (isHovered
+                            ? (iconHoverBr ? iconHoverBr.Get() : textPrimaryBr.Get())
+                            : (iconDefaultBr ? iconDefaultBr.Get() : textPrimaryBr.Get())));
                 CaptureVectorIcons::renderIcon(rt, m_d2dFactory.Get(), item.icon, icRc, icBr, s * 0.94f);
             }
 

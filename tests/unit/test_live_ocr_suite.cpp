@@ -27,6 +27,7 @@
 #include "ocr/OcrResultWindow.h"
 #include "ocr/OcrResultWindowHelpers.h"
 #include "ocr/OcrWorkbenchDocument.h"
+#include "ocr/OcrCrossBlockDedupPolicy.h"
 #include "ocr/OcrEngine.h"
 #include "ocr/OcrModelGuidePolicy.h"
 #include "ocr/OcrProbeCache.h"
@@ -678,4 +679,511 @@ TEST(OcrResultWindowPaletteTest, HighContrastEnforcesOpaqueSurfaceAndWcagAaaCont
     EXPECT_TRUE(runtimeHc.isHighContrast);
     EXPECT_FLOAT_EQ(runtimeHc.bg.a, 1.0f);
     EXPECT_GE(contrastRatio(runtimeHc.text, runtimeHc.bg), 7.0);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// GitHub Issue #559 专项防回退单测：
+//   1) 跨相邻独立检测框边界重叠字符去重 (OcrCrossBlockDedupPolicy + assembleRecognizedBlocksWithLayout)
+//   2) OCR 工作台行级删除事务 (deleteRowRange) + 左侧行号整行选中/连删/Esc/Ctrl+Shift+K
+// ─────────────────────────────────────────────────────────────────────────────
+
+namespace {
+
+tools3000::ocr::OcrResult makeSyntheticBlockWithCharBoxes(
+    const std::string& utf8Text,
+    const std::vector<cv::Rect>& charBoxes,
+    float confidence = 0.96f) {
+    tools3000::ocr::OcrResult r;
+    r.text = utf8Text;
+    r.confidence = confidence;
+    r.charBoxes = charBoxes;
+    r.box = tools3000::ocr::OcrCrossBlockDedupPolicy::computeTightBox(charBoxes, cv::Rect{});
+    return r;
+}
+
+} // namespace
+
+TEST(OcrCrossBlockDedupPolicyTest, ReproducesIssue559ChineseBodyAndCapsuleTagDedup) {
+    using namespace tools3000::ocr;
+
+    // 精确还原 Issue #559：左正文框「好的弹出尺寸」与右侧彩色胶囊框「寸bug via-in-app」
+    // 位于同一水平视觉带，右侧框因 DBNet unclip 左扩吃进了左侧末尾字「寸」（x 约 200..220）
+    const std::vector<cv::Rect> leftBoxes = {
+        {100, 40, 20, 22}, // 好
+        {120, 40, 20, 22}, // 的
+        {140, 40, 20, 22}, // 弹
+        {160, 40, 20, 22}, // 出
+        {180, 40, 20, 22}, // 尺
+        {200, 40, 20, 22}, // 寸
+    };
+    const std::vector<cv::Rect> rightBoxes = {
+        {202, 41, 19, 21}, // 寸 (DBNet 扩框重复识别，与左框「寸」高度重叠)
+        {228, 42, 11, 20}, // b
+        {239, 42, 11, 20}, // u
+        {250, 42, 11, 20}, // g
+        {261, 42,  6, 20}, // ' '
+        {267, 42, 10, 20}, // v
+        {277, 42,  6, 20}, // i
+        {283, 42, 10, 20}, // a
+        {293, 42,  7, 20}, // -
+        {300, 42,  6, 20}, // i
+        {306, 42, 10, 20}, // n
+        {316, 42,  7, 20}, // -
+        {323, 42, 10, 20}, // a
+        {333, 42, 10, 20}, // p
+        {343, 42, 10, 20}, // p
+    };
+
+    const OcrResult leftBlk = makeSyntheticBlockWithCharBoxes("好的弹出尺寸", leftBoxes, 0.97f);
+    const OcrResult rightBlk = makeSyntheticBlockWithCharBoxes("寸bug via-in-app", rightBoxes, 0.95f);
+
+    // 1. 纯策略层直接校验：剥离右侧框开头的孤立侵入字「寸」，保留左侧完整正文词组，charBoxes 1:1 严格对齐
+    std::vector<OcrResult> directBlocks = {leftBlk, rightBlk};
+    const size_t deduped = OcrCrossBlockDedupPolicy::deduplicateBlocks(directBlocks);
+    ASSERT_EQ(deduped, 1u);
+    ASSERT_EQ(directBlocks.size(), 2u);
+    EXPECT_EQ(directBlocks[0].text, "好的弹出尺寸");
+    EXPECT_EQ(directBlocks[1].text, "bug via-in-app");
+    EXPECT_EQ(directBlocks[0].charBoxes.size(), OcrEngine::countUtf8Codepoints(directBlocks[0].text));
+    EXPECT_EQ(directBlocks[1].charBoxes.size(), OcrEngine::countUtf8Codepoints(directBlocks[1].text));
+    EXPECT_EQ(directBlocks[1].box.x, 228);
+
+    // 2. 端到端通过 OcrEngine::assembleRecognizedBlocksWithLayout 校验：不再输出「寸bug」重复字符
+    const auto assembled = OcrEngine::assembleRecognizedBlocksWithLayout({leftBlk, rightBlk});
+    ASSERT_FALSE(assembled.empty());
+    std::string combined;
+    for (const auto& line : assembled) {
+        EXPECT_EQ(line.charBoxes.size(), OcrEngine::countUtf8Codepoints(line.text));
+        if (!combined.empty()) combined += "\n";
+        combined += line.text;
+    }
+    EXPECT_NE(combined.find("好的弹出尺寸"), std::string::npos);
+    EXPECT_NE(combined.find("bug via-in-app"), std::string::npos);
+    EXPECT_EQ(combined.find("寸bug"), std::string::npos);
+    EXPECT_EQ(combined.find("尺寸寸"), std::string::npos);
+}
+
+TEST(OcrCrossBlockDedupPolicyTest, DeduplicatesMultiCharOverlapAndStripsExposedBoundarySpace) {
+    using namespace tools3000::ocr;
+
+    // 1. 连续 2 字边界重叠 + 剥离后暴露孤立前导空格（「弹出尺寸」+「尺寸 bug」）
+    const std::vector<cv::Rect> leftBoxes = {
+        {100, 20, 20, 22}, // 弹
+        {120, 20, 20, 22}, // 出
+        {140, 20, 20, 22}, // 尺
+        {160, 20, 20, 22}, // 寸
+    };
+    const std::vector<cv::Rect> rightBoxes = {
+        {142, 21, 19, 21}, // 尺 (重叠)
+        {161, 21, 19, 21}, // 寸 (重叠)
+        {180, 21,  6, 21}, // ' ' (剥离后应同步剔除，避免留下孤立前导空格)
+        {188, 22, 10, 20}, // b
+        {198, 22, 10, 20}, // u
+        {208, 22, 10, 20}, // g
+    };
+    std::vector<OcrResult> blocks = {
+        makeSyntheticBlockWithCharBoxes("弹出尺寸", leftBoxes, 0.96f),
+        makeSyntheticBlockWithCharBoxes("尺寸 bug", rightBoxes, 0.94f),
+    };
+    const size_t deduped = OcrCrossBlockDedupPolicy::deduplicateBlocks(blocks);
+    ASSERT_EQ(deduped, 1u);
+    ASSERT_EQ(blocks.size(), 2u);
+    EXPECT_EQ(blocks[0].text, "弹出尺寸");
+    EXPECT_EQ(blocks[1].text, "bug");
+    EXPECT_EQ(blocks[1].charBoxes.size(), 3u);
+    EXPECT_EQ(blocks[1].box.x, 188);
+
+    // 2. 冗余单字碎片块被完全覆盖时自动安全移除，不留下空块
+    std::vector<OcrResult> subsumed = {
+        makeSyntheticBlockWithCharBoxes("弹出尺寸", leftBoxes, 0.96f),
+        makeSyntheticBlockWithCharBoxes("寸", {{161, 20, 19, 22}}, 0.85f),
+    };
+    EXPECT_EQ(OcrCrossBlockDedupPolicy::deduplicateBlocks(subsumed), 1u);
+    ASSERT_EQ(subsumed.size(), 1u);
+    EXPECT_EQ(subsumed[0].text, "弹出尺寸");
+}
+
+TEST(OcrCrossBlockDedupPolicyTest, PreservesLegitimateReduplicatedWordsAndSeparateVerticalBands) {
+    using namespace tools3000::ocr;
+
+    // 1. 合法叠词「人人」「刚刚」分落相邻两块但像素不重叠（甚至紧贴 0px 或 1px 抗锯齿轻触）：绝不误删
+    std::vector<OcrResult> adjacentNonOverlap = {
+        makeSyntheticBlockWithCharBoxes(
+            "人人", {{100, 30, 20, 22}, {120, 30, 20, 22}}, 0.96f),
+        makeSyntheticBlockWithCharBoxes(
+            "人刚刚", {{140, 30, 20, 22}, {160, 30, 20, 22}, {180, 30, 20, 22}}, 0.96f),
+    };
+    EXPECT_EQ(OcrCrossBlockDedupPolicy::deduplicateBlocks(adjacentNonOverlap), 0u);
+    EXPECT_EQ(adjacentNonOverlap[0].text, "人人");
+    EXPECT_EQ(adjacentNonOverlap[1].text, "人刚刚");
+
+    // 2. 紧贴微触 2px（远低于 0.35 * 20 = 7px 与 0.65 * 20 = 13px 中心距阈值）：同样绝不误删
+    std::vector<OcrResult> slightTouch = {
+        makeSyntheticBlockWithCharBoxes("刚", {{100, 30, 20, 22}}, 0.95f),
+        makeSyntheticBlockWithCharBoxes("刚好", {{118, 30, 20, 22}, {138, 30, 20, 22}}, 0.95f),
+    };
+    EXPECT_EQ(OcrCrossBlockDedupPolicy::deduplicateBlocks(slightTouch), 0u);
+    EXPECT_EQ(slightTouch[0].text, "刚");
+    EXPECT_EQ(slightTouch[1].text, "刚好");
+
+    // 3. 上下不同视觉行（纵向无重叠）即使 X 相同且首尾同字，绝不误删
+    std::vector<OcrResult> differentRows = {
+        makeSyntheticBlockWithCharBoxes("尺寸", {{100, 20, 20, 22}, {120, 20, 20, 22}}, 0.95f),
+        makeSyntheticBlockWithCharBoxes("寸步", {{120, 56, 20, 22}, {140, 56, 20, 22}}, 0.95f),
+    };
+    EXPECT_EQ(OcrCrossBlockDedupPolicy::deduplicateBlocks(differentRows), 0u);
+    EXPECT_EQ(differentRows[0].text, "尺寸");
+    EXPECT_EQ(differentRows[1].text, "寸步");
+}
+
+TEST(OcrWorkbenchRowSelectionDeleteTest, DocumentDeleteRowRangeSingleMultiEdgesAllUndoRedoAndProvenance) {
+    using namespace tools3000::ocr;
+
+    std::vector<OcrResult> ocrLines;
+    for (int i = 0; i < 5; ++i) {
+        OcrResult line;
+        line.text = "Row " + std::to_string(i + 1);
+        line.box = cv::Rect(10, 10 + i * 28, 120, 20);
+        line.confidence = 0.98f;
+        ocrLines.push_back(std::move(line));
+    }
+    // 第 3 行（索引 2）前带显式段落空行，校验 paragraphBreakBefore 维护
+    const std::string raw = "Row 1\nRow 2\n\nRow 3\nRow 4\nRow 5";
+
+    OcrWorkbenchDocument doc;
+    doc.load(ocrLines, raw, OcrTextSource::Body, OcrEngine::kLineBreakModePreserve, false);
+    ASSERT_EQ(doc.rowCount(), 5u);
+    EXPECT_TRUE(doc.rows()[2].paragraphBreakBefore);
+
+    // 越界调用安全返回 false 且绝不入 Undo 栈
+    EXPECT_FALSE(doc.deleteRowRange(-3, -1).changed);
+    EXPECT_FALSE(doc.deleteRowRange(10, 12).changed);
+    EXPECT_FALSE(doc.canUndo());
+
+    // 1. 删除带段隔的第 2 行（索引 2，即 "Row 3"）：顺延顶上的 "Row 4" 继承段隔且溯源精确保留
+    const auto d1 = doc.deleteRowRange(2, 2);
+    ASSERT_TRUE(d1.changed);
+    EXPECT_EQ(d1.firstAffectedRow, 2);
+    EXPECT_EQ(doc.rowCount(), 4u);
+    EXPECT_EQ(doc.rows()[2].text, L"Row 4");
+    EXPECT_TRUE(doc.rows()[2].paragraphBreakBefore);
+    EXPECT_EQ(doc.ocrLinesForTextRow(2), std::vector<int>{3});
+    EXPECT_EQ(doc.textUtf8(), "Row 1\nRow 2\n\nRow 4\nRow 5");
+    EXPECT_TRUE(doc.canUndo());
+
+    // 2. 删除首行（索引 0）并支持倒序参数多行连删（2..1 等价 1..2）
+    const auto d2 = doc.deleteRowRange(0, 0);
+    ASSERT_TRUE(d2.changed);
+    EXPECT_EQ(d2.firstAffectedRow, 0);
+    ASSERT_EQ(doc.rowCount(), 3u);
+    EXPECT_EQ(doc.rows()[0].text, L"Row 2");
+    EXPECT_FALSE(doc.rows()[0].paragraphBreakBefore);
+
+    const auto d3 = doc.deleteRowRange(2, 1); // 倒序删除 "Row 4" 与 "Row 5"（末行区间）
+    ASSERT_TRUE(d3.changed);
+    EXPECT_EQ(d3.firstAffectedRow, 0); // 删到末行时落点回退到新末行 0
+    ASSERT_EQ(doc.rowCount(), 1u);
+    EXPECT_EQ(doc.rows()[0].text, L"Row 2");
+
+    // 3. 删光最后一行：安全退回空文档且不越界崩溃，仍支持 Undo 与还原原文
+    const auto d4 = doc.deleteRowRange(0, 0);
+    ASSERT_TRUE(d4.changed);
+    EXPECT_EQ(d4.firstAffectedRow, -1);
+    EXPECT_EQ(d4.lastAffectedRow, -1);
+    EXPECT_FALSE(d4.newCaret.isValid());
+    EXPECT_EQ(doc.rowCount(), 0u);
+    EXPECT_TRUE(doc.textUtf8().empty());
+    EXPECT_TRUE(doc.canRestoreOriginal());
+    EXPECT_FALSE(doc.deleteRowRange(0, 0).changed);
+
+    // 4. 逐级 Ctrl+Z 撤销与 Ctrl+Y 重做 100% 精确往返
+    ASSERT_TRUE(doc.undo());
+    EXPECT_EQ(doc.rowCount(), 1u);
+    EXPECT_EQ(doc.rows()[0].text, L"Row 2");
+
+    ASSERT_TRUE(doc.undo());
+    EXPECT_EQ(doc.rowCount(), 3u);
+
+    ASSERT_TRUE(doc.undo());
+    EXPECT_EQ(doc.rowCount(), 4u);
+
+    ASSERT_TRUE(doc.undo());
+    EXPECT_EQ(doc.rowCount(), 5u);
+    EXPECT_EQ(doc.textUtf8(), raw);
+    EXPECT_FALSE(doc.canUndo());
+
+    ASSERT_TRUE(doc.redo());
+    EXPECT_EQ(doc.rowCount(), 4u);
+    EXPECT_EQ(doc.rows()[2].text, L"Row 4");
+}
+
+TEST(OcrWorkbenchRowSelectionDeleteTest, WindowRowSelectionDeleteSmoothAdvanceEscAndCtrlShiftK) {
+    using namespace tools3000::ocr;
+
+    struct ScopedWinCleanup {
+        ~ScopedWinCleanup() { OcrResultWindow::instance().cleanup(); }
+    } cleanupGuard;
+
+    auto& win = OcrResultWindow::instance();
+    win.showResult("Alpha\nBeta\nGamma\nDelta\nEpsilon");
+    ASSERT_NE(win.hwnd(), nullptr);
+    ASSERT_EQ(win.lineCount(), 5u);
+
+    // 1. 单击行号选中第 2 行（索引 1 -> "Beta"），Shift 连选至第 4 行（索引 3 -> "Delta"）
+    win.selectRow(1, false);
+    EXPECT_TRUE(win.hasRowSelection());
+    EXPECT_EQ(win.selectedRowStart(), 1);
+    EXPECT_EQ(win.selectedRowEnd(), 1);
+    EXPECT_EQ(win.effectiveCopyTextUtf8(), "Beta");
+
+    win.selectRow(3, true);
+    EXPECT_EQ(win.selectedRowStart(), 1);
+    EXPECT_EQ(win.selectedRowEnd(), 3);
+    EXPECT_EQ(win.selectedRowsTextUtf8(), "Beta\r\nGamma\r\nDelta");
+    EXPECT_EQ(win.effectiveCopyTextUtf8(), "Beta\r\nGamma\r\nDelta");
+
+    // 2. 键盘 ↑/↓ 与 Shift+↑/↓ 在行选态微调选中行
+    win.moveRowSelection(-1, true); // 焦点从 3 退回 2，区间变为 [1..2]
+    EXPECT_EQ(win.selectedRowStart(), 1);
+    EXPECT_EQ(win.selectedRowEnd(), 2);
+    win.moveRowSelection(1, false); // 非 Shift 按 ↓ 从区间底端下移并收拢到单行 3 ("Delta")
+    EXPECT_EQ(win.selectedRowStart(), 3);
+    EXPECT_EQ(win.selectedRowEnd(), 3);
+
+    // 3. 真实派发 WM_KEYDOWN(VK_ESCAPE)：优先取消整行选中，绝不误关窗口
+    SendMessageW(win.hwnd(), WM_KEYDOWN, VK_ESCAPE, 0);
+    EXPECT_FALSE(win.hasRowSelection());
+    EXPECT_NE(IsWindowVisible(win.hwnd()), FALSE);
+
+    // 4. 整行选中后连按 Backspace / Delete：物理删行并平滑顺延选中下一行，删末行落到新末行
+    win.selectRow(1, false); // 选中 "Beta"
+    SendMessageW(win.hwnd(), WM_KEYDOWN, VK_BACK, 0);
+    ASSERT_EQ(win.lineCount(), 4u);
+    EXPECT_EQ(win.currentTextUtf8(), "Alpha\nGamma\nDelta\nEpsilon");
+    EXPECT_TRUE(win.hasRowSelection());
+    EXPECT_EQ(win.selectedRowStart(), 1); // 自动顺延至原下一行 "Gamma"
+    EXPECT_EQ(win.selectedRowsTextUtf8(), "Gamma");
+
+    SendMessageW(win.hwnd(), WM_KEYDOWN, VK_DELETE, 0); // 再按 Delete 连续清扫 "Gamma"
+    ASSERT_EQ(win.lineCount(), 3u);
+    EXPECT_EQ(win.currentTextUtf8(), "Alpha\nDelta\nEpsilon");
+    EXPECT_TRUE(win.hasRowSelection());
+    EXPECT_EQ(win.selectedRowStart(), 1); // 顺延至 "Delta"
+
+    win.selectRow(2, false); // 选中末行 "Epsilon" 后删除，顺延落到新末行索引 1 ("Delta")
+    SendMessageW(win.hwnd(), WM_KEYDOWN, VK_BACK, 0);
+    ASSERT_EQ(win.lineCount(), 2u);
+    EXPECT_EQ(win.currentTextUtf8(), "Alpha\nDelta");
+    EXPECT_TRUE(win.hasRowSelection());
+    EXPECT_EQ(win.selectedRowStart(), 1);
+
+    // 5. 离屏真实 D2D 渲染带整行选中高亮（验证主题强调色底纹 + 左侧竖条渲染零崩溃）
+    const cv::Mat renderedSelected = win.renderToBgraForTest(640, 420);
+    EXPECT_FALSE(renderedSelected.empty());
+
+    // 6. 撤销/重做与普通字符选区态下 Ctrl+Shift+K 删行验证
+    ASSERT_TRUE(win.undoEdit());
+    EXPECT_EQ(win.lineCount(), 3u);
+    EXPECT_EQ(win.currentTextUtf8(), "Alpha\nDelta\nEpsilon");
+
+    // 切入字符选区（自动退出整行选中态），执行 deleteCurrentOrSelectedLines (Ctrl+Shift+K)
+    win.setSelectionRange({0, 1}, {1, 2});
+    EXPECT_FALSE(win.hasRowSelection());
+    ASSERT_TRUE(win.deleteCurrentOrSelectedLines());
+    EXPECT_EQ(win.lineCount(), 1u);
+    EXPECT_EQ(win.currentTextUtf8(), "Epsilon");
+
+    // 删光最后一行后离屏渲染空状态同样零崩溃，且可一键 Ctrl+Z 撤销恢复
+    ASSERT_TRUE(win.deleteCurrentOrSelectedLines());
+    EXPECT_EQ(win.lineCount(), 0u);
+    EXPECT_TRUE(win.currentTextUtf8().empty());
+    EXPECT_FALSE(win.hasRowSelection());
+    const cv::Mat renderedEmpty = win.renderToBgraForTest(640, 420);
+    EXPECT_FALSE(renderedEmpty.empty());
+
+    ASSERT_TRUE(win.undoEdit());
+    EXPECT_EQ(win.lineCount(), 1u);
+    EXPECT_EQ(win.currentTextUtf8(), "Epsilon");
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// GitHub Issue #566 专项防回退单测：
+//   「文本 (Text)」页上下文感知顶栏（「翻译文本 / 显示原文」+「贴为文本」DIP 卡片贴图），
+//   消除次级栏重复「译文」胶囊，同时保持「原位 / 对照」页原图翻译与原图贴图不变。
+// ─────────────────────────────────────────────────────────────────────────────
+
+TEST(OcrWorkbenchContextAwareTopBarTest, TextModeRemovesDuplicateSubBarTranslatePillAndUpdatesTopBarLabels) {
+    using namespace tools3000::ocr;
+
+    struct ScopedWinCleanup {
+        ~ScopedWinCleanup() { OcrResultWindow::instance().cleanup(); }
+    } cleanupGuard;
+
+    auto& win = OcrResultWindow::instance();
+    OcrWorkbenchPayload payload{};
+    payload.sourceImage = cv::Mat(180, 320, CV_8UC3, cv::Scalar(240, 240, 240));
+    OcrResult line1{};
+    line1.text = "Hello world";
+    line1.box = cv::Rect(20, 20, 140, 24);
+    line1.confidence = 0.98f;
+    payload.lines = {line1};
+    payload.fullText = "Hello world";
+    payload.onPinToDesktop = [](const RECT&, const OcrWorkbenchTranslation*) { return true; };
+    payload.onPinTextToDesktop = [](const std::wstring&, const RECT&) { return true; };
+    payload.onRequestTranslate = [](uint64_t, const std::string&, OcrWorkbenchPayload::TranslateDeliverFn) {};
+    payload.onRequestTranslateText = [](uint64_t, const std::string&, const std::string&,
+                                        OcrWorkbenchPayload::TextTranslateDeliverFn deliver) {
+        deliver(true, "你好世界", L"中文", {});
+    };
+
+    win.showWorkbenchResult(payload, nullptr);
+    ASSERT_NE(win.hwnd(), nullptr);
+
+    // 1. 「对照 (Split)」页：保留次级文本工具栏「译文」胶囊，顶栏维持原图「翻译 / 转为贴图」语义
+    win.setViewMode(OcrViewMode::Split, /*persist=*/false);
+    const cv::Mat splitFrame = win.renderToBgraForTest(960, 600);
+    ASSERT_FALSE(splitFrame.empty());
+    EXPECT_TRUE(win.hasTextSubBarTranslatePill());
+    EXPECT_TRUE(win.hasRenderedTextTranslatePillForTest());
+    EXPECT_EQ(win.resolveTopBarTranslateLabel(/*chinese=*/true), L"翻译");
+    EXPECT_EQ(win.resolveTopBarTranslateLabel(/*chinese=*/false), L"Translate");
+    EXPECT_EQ(win.resolveTopBarPinLabel(/*chinese=*/true), L"转为贴图");
+    EXPECT_EQ(win.resolveTopBarPinLabel(/*chinese=*/false), L"Pin");
+
+    // 2. 「文本 (Text)」页：移除次级栏重复「译文」胶囊，顶栏升级为诚实自解释「翻译文本 / 贴为文本」
+    win.setViewMode(OcrViewMode::Text, /*persist=*/false);
+    const cv::Mat textFrame = win.renderToBgraForTest(960, 600);
+    ASSERT_FALSE(textFrame.empty());
+    EXPECT_FALSE(win.hasTextSubBarTranslatePill());
+    EXPECT_FALSE(win.hasRenderedTextTranslatePillForTest());
+    EXPECT_EQ(win.resolveTopBarTranslateLabel(/*chinese=*/true), L"翻译文本");
+    EXPECT_EQ(win.resolveTopBarTranslateLabel(/*chinese=*/false), L"Translate Text");
+    EXPECT_EQ(win.resolveTopBarPinLabel(/*chinese=*/true), L"贴为文本");
+    EXPECT_EQ(win.resolveTopBarPinLabel(/*chinese=*/false), L"Pin as Text");
+    EXPECT_GT(win.translateButtonRect().right, win.translateButtonRect().left);
+    EXPECT_GT(win.pinButtonRect().right, win.pinButtonRect().left);
+}
+
+TEST(OcrWorkbenchContextAwareTopBarTest, TextModeRoutesToTextTranslateAndPinTextWhileInPlaceSplitRouteToImage) {
+    using namespace tools3000::ocr;
+
+    struct ScopedWinCleanup {
+        ~ScopedWinCleanup() { OcrResultWindow::instance().cleanup(); }
+    } cleanupGuard;
+
+    int imageTranslateCalls = 0;
+    int textTranslateCalls = 0;
+    std::string lastTextTranslateInput;
+    int imagePinCalls = 0;
+    int textPinCalls = 0;
+    std::wstring lastPinnedText;
+
+    auto makePayload = [&](bool withImage, const std::string& initialText) {
+        OcrWorkbenchPayload payload{};
+        if (withImage) {
+            payload.sourceImage = cv::Mat(180, 320, CV_8UC3, cv::Scalar(240, 240, 240));
+            OcrResult line1{};
+            line1.text = initialText;
+            line1.box = cv::Rect(20, 20, 140, 24);
+            line1.confidence = 0.98f;
+            payload.lines = {line1};
+        }
+        payload.fullText = initialText;
+        payload.onPinToDesktop = [&](const RECT&, const OcrWorkbenchTranslation*) {
+            ++imagePinCalls;
+            return true;
+        };
+        payload.onPinTextToDesktop = [&](const std::wstring& text, const RECT&) {
+            ++textPinCalls;
+            lastPinnedText = text;
+            return true;
+        };
+        payload.onRequestTranslate = [&](uint64_t, const std::string&, OcrWorkbenchPayload::TranslateDeliverFn deliver) {
+            ++imageTranslateCalls;
+            OcrWorkbenchTranslation tr{};
+            tr.translatedImage = cv::Mat(180, 320, CV_8UC3, cv::Scalar(220, 230, 250));
+            tr.translatedText = "IMAGE_TRANSLATED";
+            tr.targetLangLabel = L"中文";
+            deliver(true, std::move(tr), {});
+        };
+        payload.onRequestTranslateText = [&](uint64_t, const std::string& srcUtf8, const std::string&,
+                                             OcrWorkbenchPayload::TextTranslateDeliverFn deliver) {
+            ++textTranslateCalls;
+            lastTextTranslateInput = srcUtf8;
+            deliver(true, "TRANSLATED:" + srcUtf8, L"中文", {});
+        };
+        return payload;
+    };
+
+    auto& win = OcrResultWindow::instance();
+    win.showWorkbenchResult(makePayload(/*withImage=*/true, "Original line 1\nNoise line 2"), nullptr);
+    ASSERT_NE(win.hwnd(), nullptr);
+
+    // 1. 切到「文本」页并编辑文本（删除干扰行），验证顶栏「翻译文本」仅走纯文本翻译且不跳回原位图片页
+    win.setViewMode(OcrViewMode::Text, /*persist=*/false);
+    win.selectRow(1, false);
+    ASSERT_TRUE(win.deleteSelectedRows());
+    EXPECT_EQ(win.currentTextUtf8(), "Original line 1");
+
+    ASSERT_TRUE(win.triggerTopBarTranslate());
+    EXPECT_EQ(textTranslateCalls, 1);
+    EXPECT_EQ(imageTranslateCalls, 0);
+    EXPECT_EQ(lastTextTranslateInput, "Original line 1");
+    EXPECT_EQ(win.viewMode(), OcrViewMode::Text);
+    EXPECT_TRUE(win.isTextPaneShowingTranslated());
+    EXPECT_EQ(win.currentTextUtf8(), "TRANSLATED:Original line 1");
+    EXPECT_EQ(win.resolveTopBarTranslateLabel(/*chinese=*/true), L"显示原文");
+    EXPECT_EQ(win.resolveTopBarTranslateLabel(/*chinese=*/false), L"Show Original");
+
+    // 2. 译文态下点击顶栏「贴为文本」：调用 onPinTextToDesktop 传入当前译文，不调用原图贴图 onPinToDesktop
+    ASSERT_TRUE(win.triggerTopBarPin());
+    EXPECT_EQ(textPinCalls, 1);
+    EXPECT_EQ(imagePinCalls, 0);
+    EXPECT_EQ(lastPinnedText, L"TRANSLATED:Original line 1");
+
+    // 3. 重新打开并验证再次点击「显示原文」回原文，再编辑后「贴为文本」传入最新编辑文本
+    win.showWorkbenchResult(makePayload(/*withImage=*/true, "Edited source"), nullptr);
+    win.setViewMode(OcrViewMode::Text, /*persist=*/false);
+    ASSERT_TRUE(win.triggerTopBarTranslate());
+    ASSERT_TRUE(win.isTextPaneShowingTranslated());
+    ASSERT_TRUE(win.triggerTopBarTranslate()); // 点击「显示原文」切回原文
+    EXPECT_FALSE(win.isTextPaneShowingTranslated());
+    EXPECT_EQ(win.currentTextUtf8(), "Edited source");
+    EXPECT_EQ(win.resolveTopBarTranslateLabel(/*chinese=*/true), L"翻译文本");
+
+    // 历史快照切换后 onPinTextToDesktop 不丢失
+    ASSERT_GE(win.historyCount(), 2u);
+    ASSERT_TRUE(win.switchToHistory(0));
+    win.setViewMode(OcrViewMode::Text, /*persist=*/false);
+    ASSERT_TRUE(win.triggerTopBarPin());
+    EXPECT_EQ(textPinCalls, 2);
+    EXPECT_EQ(imagePinCalls, 0);
+
+    // 4. 无底图纯文本模式：只要存在 onPinTextToDesktop 且文本非空，「贴为文本」同样可用；删光后安全拒绝空贴图
+    win.showWorkbenchResult(makePayload(/*withImage=*/false, "Pure text only"), nullptr);
+    EXPECT_FALSE(win.hasWorkbenchImage());
+    const cv::Mat pureTextFrame = win.renderToBgraForTest(720, 420);
+    ASSERT_FALSE(pureTextFrame.empty());
+    EXPECT_GT(win.pinButtonRect().right, win.pinButtonRect().left);
+    EXPECT_GT(win.translateButtonRect().right, win.translateButtonRect().left);
+    win.selectRow(0, false);
+    ASSERT_TRUE(win.deleteSelectedRows());
+    EXPECT_FALSE(win.triggerTopBarPin()); // 空文本绝不生成空贴图
+    EXPECT_EQ(textPinCalls, 2);
+
+    // 5. 「原位 (InPlace)」与「对照 (Split)」模式：顶栏保持原图视觉翻译与原图贴图路由
+    win.showWorkbenchResult(makePayload(/*withImage=*/true, "Image mode text"), nullptr);
+    win.setViewMode(OcrViewMode::Split, /*persist=*/false);
+    ASSERT_TRUE(win.triggerTopBarTranslate());
+    EXPECT_EQ(imageTranslateCalls, 1);
+    EXPECT_EQ(textTranslateCalls, 2);
+    ASSERT_TRUE(win.triggerTopBarPin());
+    EXPECT_EQ(imagePinCalls, 1);
+    EXPECT_EQ(textPinCalls, 2);
+
+    win.showWorkbenchResult(makePayload(/*withImage=*/true, "InPlace mode text"), nullptr);
+    win.setViewMode(OcrViewMode::InPlace, /*persist=*/false);
+    ASSERT_TRUE(win.triggerTopBarPin());
+    EXPECT_EQ(imagePinCalls, 2);
+    EXPECT_EQ(textPinCalls, 2);
 }

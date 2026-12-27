@@ -915,7 +915,7 @@ void CaptureRenderer::renderAllDirtyViewports(CaptureState& state, HWND onlyView
         logicalCanvasSize(),
     };
     const FloatingGlassBar::ScopedGlassBackdrop glassBackdropScope(
-        (!fastGlassMode && m_blurredBackdropBitmap) ? &glassBackdropCtx : nullptr);
+        m_blurredBackdropBitmap ? &glassBackdropCtx : nullptr);
 
     // 若指定单副屏曝光补绘（如系统 WM_PAINT），仅补画那一块物理屏；
     // 否则按「上一帧 ∪ 本帧」视觉影响包络精确过滤脏视口，无关副屏 0 绘制 0 Present！

@@ -488,9 +488,9 @@ try {
     }
     Start-Sleep -Milliseconds 120
 
-    # 框选 480x320 录屏区域并调用录屏工具栏索引 11 (RecordStartConfirm，索引 0 为常驻范围芯片) 启动 2 秒倒计时
+    # 框选 480x320 录屏区域并调用录屏工具栏索引 12 (RecordStartConfirm，索引 0 为范围芯片，索引 4 为 #565 演播室单次开关) 启动 2 秒倒计时
     [CaptureE2EHarness]::DragClientMouse($recOverlayHwnd, 280, 200, 760, 520, 10)
-    [void][CaptureE2EHarness]::SendMessageW($recOverlayHwnd, [CaptureE2EHarness]::WM_ACCESSIBILITY_INVOKE_TOOLBAR, [IntPtr]11, [IntPtr]::Zero)
+    [void][CaptureE2EHarness]::SendMessageW($recOverlayHwnd, [CaptureE2EHarness]::WM_ACCESSIBILITY_INVOKE_TOOLBAR, [IntPtr]12, [IntPtr]::Zero)
 
     $countdownHwnd = Wait-ForWindowClass -TargetPid $targetPid -ClassName "Tools3000_RecordingCountdown" -TimeoutMs 2000
     if ($countdownHwnd -eq [IntPtr]::Zero) {

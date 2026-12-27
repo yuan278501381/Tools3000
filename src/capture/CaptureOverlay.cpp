@@ -36,7 +36,9 @@
 #include "core/ipc/MessageBridge.h"
 #include "core/hotkey/HotkeyManager.h"
 #include "core/hotkey/KeyboardHook.h"
+#include "core/hotkey/SharedInputCoherence.h"
 #include "core/utils/ThemeUtils.h"
+#include "ui/KeyboardPipeline.h"
 
 #include <opencv2/imgproc.hpp>
 #include <windowsx.h>
@@ -60,6 +62,28 @@ double elapsedMilliseconds(std::chrono::steady_clock::time_point started) {
 }
 
 constexpr UINT_PTR kTimerLongCanvasAutoScrollId = 0x5CE1;
+
+void resetCaptureInteractiveFlags(tools3000::capture::CaptureState& state) noexcept {
+    state.dragging = false;
+    state.dragSpacePanActive = false;
+    state.pressedToolbarButton.reset();
+    state.isSelectingText = false;
+    state.isDraggingToolbar = false;
+    state.isErasingStroke = false;
+    state.stylePopover.type = tools3000::capture::StylePopoverType::None;
+    state.stylePopover.isDraggingSlider = false;
+    state.sliderPopup.type = tools3000::capture::SliderPopupType::None;
+    state.sliderPopup.isDragging = false;
+    state.dropdownMenu.type = tools3000::capture::DropdownType::None;
+    state.toolbarCustomizer.resetAll();
+    state.isMarking = false;
+    state.isManipulating = false;
+    state.hasManipulateStartElement = false;
+    state.isAdjustingSelection = false;
+    state.hasSelAdjustStart = false;
+    state.isAdjustingCornerRadius = false;
+    state.isFadingOut = false;
+}
 
 }  // namespace
 
@@ -103,6 +127,7 @@ CaptureOverlay& CaptureOverlay::instance() {
 
 void CaptureOverlay::setOverlayInputIsolation(bool active) {
     tools3000::core::KeyboardHook::instance().setCaptureOverlayVisible(active);
+    tools3000::core::SharedInputCoherence::instance().setCaptureActive(active);
     if (m_inputIsolationActive == active) return;
     m_inputIsolationActive = active;
     tools3000::core::HotkeyManager::instance().setCaptureModalSuspended(active);
@@ -201,6 +226,8 @@ void CaptureOverlay::shutdown() {
     if (wasActive || m_hwnd || m_inputIsolationActive) {
         syncCaptureTextEditingBridge(false);
         setOverlayInputIsolation(false);
+    } else {
+        tools3000::core::SharedInputCoherence::instance().setCaptureActive(false);
     }
     ReleaseCapture();
     destroyAllOverlayWindows();
@@ -425,6 +452,10 @@ void CaptureOverlay::startSelection(
     if (m_hwnd || m_state.state.load() != OverlayState::Idle) {
         realCancel();
     }
+    // 在冻屏期 (~82ms) 开始前即置位 64B 无锁共享协调区截屏活跃位，彻底阻断 Alt+Z 期间 WindowKit Alt+Drag 抢鼠 (#580)
+    auto& inputCoherence = tools3000::core::SharedInputCoherence::instance();
+    inputCoherence.ensureHostCreated();
+    inputCoherence.setCaptureActive(true);
 
     m_prevForegroundHwnd = capturedPrevFg;
     m_prevForegroundWasFullscreen = isWindowedFullscreenForeground(m_prevForegroundHwnd, m_hwnd);
@@ -447,6 +478,7 @@ void CaptureOverlay::startSelection(
 
     const auto windowStarted = std::chrono::steady_clock::now();
     if (!m_hwnd && (!m_hInstance || !createOverlayWindow(m_hInstance))) {
+        inputCoherence.setCaptureActive(false);
         m_prevForegroundHwnd = nullptr;
         m_prevForegroundWasFullscreen = false;
         LOG_ERROR("无法启动截图: 覆盖层窗口初始化失败");
@@ -533,10 +565,10 @@ void CaptureOverlay::startSelection(
             m_state.recordSetup.microphoneDeviceId.clear();
         }
     }
-    m_state.recordSetup.studioMode = config.get<bool>("/recording/studioMode", true);
+    const bool defaultStudioMode = config.get<bool>("/recording/studioMode", true);
     const bool autoZoomCfg = config.get<bool>("/recording/studioAutoZoom", true);
     const int savedZoomMode = std::clamp(config.get<int>("/recording/studioZoomMode", autoZoomCfg ? 1 : 0), 0, 2);
-    m_state.recordSetup.zoomEffectMode = (m_state.recordSetup.studioMode && autoZoomCfg) ? (savedZoomMode == 0 ? 1 : savedZoomMode) : 0;
+    m_state.recordSetup.initStudioSessionFromDefaults(defaultStudioMode, autoZoomCfg, savedZoomMode);
     m_state.recordSetup.countdownSeconds = std::clamp(config.get<int>("/recording/countdownSeconds", 3), 0, 10);
     m_state.recordSetup.hideDesktopIcons = config.get<bool>("/recording/hideDesktopIcons", false);
     m_state.recordSetup.hideTaskbar = config.get<bool>("/recording/hideTaskbar", false);
@@ -743,6 +775,8 @@ void CaptureOverlay::startEditPinned(const cv::Mat& image, const CaptureRegion& 
     m_state.dragStart = { region.x - vx, region.y - vy };
     m_state.dragEnd = { m_state.dragStart.x + region.width, m_state.dragStart.y + region.height };
 
+    tools3000::core::SharedInputCoherence::instance().ensureHostCreated();
+    tools3000::core::SharedInputCoherence::instance().setCaptureActive(true);
     if (!freezeScreen()) {
         LOG_ERROR("无法捕获屏幕底图用于贴图编辑");
         realCancel();
@@ -1177,6 +1211,8 @@ bool CaptureOverlay::startEditHistoryImage(
     m_state.dragStart = {screenLeft - vx, screenTop - vy};
     m_state.dragEnd = {m_state.dragStart.x + imgW, m_state.dragStart.y + imgH};
 
+    tools3000::core::SharedInputCoherence::instance().ensureHostCreated();
+    tools3000::core::SharedInputCoherence::instance().setCaptureActive(true);
     if (!freezeScreen()) {
         LOG_ERROR("Failed to freeze screen for history image editing");
         realCancel();
@@ -1333,27 +1369,9 @@ void CaptureOverlay::cleanupAfterDelivery(bool trimMemory) {
     m_shellDismissEscapeSent = false;
     m_suppressSyntheticEscUntilTick = 0;
     setOverlayInputIsolation(false);
-    m_state.dragging = false;
-    m_state.dragSpacePanActive = false;
-    m_state.pressedToolbarButton.reset();
-    m_state.isSelectingText = false;
-    m_state.isDraggingToolbar = false;
-    m_state.isErasingStroke = false;
-    m_state.stylePopover.type = StylePopoverType::None;
-    m_state.stylePopover.isDraggingSlider = false;
-    m_state.sliderPopup.type = SliderPopupType::None;
-    m_state.sliderPopup.isDragging = false;
-    m_state.dropdownMenu.type = DropdownType::None;
-    m_state.toolbarCustomizer.resetAll();
-    m_state.isMarking = false;
-    m_state.isManipulating = false;
-    m_state.hasManipulateStartElement = false;
-    m_state.isAdjustingSelection = false;
-    m_state.hasSelAdjustStart = false;
-    m_state.isAdjustingCornerRadius = false;
+    resetCaptureInteractiveFlags(m_state);
     m_state.isHierarchyAnimating = false;
     m_state.shiftTapCandidate = false;
-    m_state.isFadingOut = false;
     m_state.animDetectedWindowRect = {};
     m_state.targetDetectedWindowRect = {};
     m_state.animVelocity = {};
@@ -1884,25 +1902,7 @@ void CaptureOverlay::realCancel() {
     m_editLongImageCallback = nullptr;
 
     m_state.state = OverlayState::Idle;
-    m_state.dragging = false;
-    m_state.dragSpacePanActive = false;
-    m_state.pressedToolbarButton.reset();
-    m_state.isSelectingText = false;
-    m_state.isDraggingToolbar = false;
-    m_state.isErasingStroke = false;
-    m_state.stylePopover.type = StylePopoverType::None;
-    m_state.stylePopover.isDraggingSlider = false;
-    m_state.sliderPopup.type = SliderPopupType::None;
-    m_state.sliderPopup.isDragging = false;
-    m_state.dropdownMenu.type = DropdownType::None;
-    m_state.toolbarCustomizer.resetAll();
-    m_state.isMarking = false;
-    m_state.isManipulating = false;
-    m_state.hasManipulateStartElement = false;
-    m_state.isAdjustingSelection = false;
-    m_state.hasSelAdjustStart = false;
-    m_state.isAdjustingCornerRadius = false;
-    m_state.isFadingOut = false;
+    resetCaptureInteractiveFlags(m_state);
     ReleaseCapture();
     SetCursor(LoadCursor(nullptr, IDC_ARROW));
 
@@ -2105,25 +2105,7 @@ void CaptureOverlay::confirmSelection(CaptureCompletion completion) {
     setOverlayInputIsolation(false);
     ShortcutHintOverlay::instance().hide();
     m_state.state = OverlayState::Idle;
-    m_state.dragging = false;
-    m_state.dragSpacePanActive = false;
-    m_state.pressedToolbarButton.reset();
-    m_state.isSelectingText = false;
-    m_state.isDraggingToolbar = false;
-    m_state.isErasingStroke = false;
-    m_state.stylePopover.type = StylePopoverType::None;
-    m_state.stylePopover.isDraggingSlider = false;
-    m_state.sliderPopup.type = SliderPopupType::None;
-    m_state.sliderPopup.isDragging = false;
-    m_state.dropdownMenu.type = DropdownType::None;
-    m_state.toolbarCustomizer.resetAll();
-    m_state.isMarking = false;
-    m_state.isManipulating = false;
-    m_state.hasManipulateStartElement = false;
-    m_state.isAdjustingSelection = false;
-    m_state.hasSelAdjustStart = false;
-    m_state.isAdjustingCornerRadius = false;
-    m_state.isFadingOut = false;
+    resetCaptureInteractiveFlags(m_state);
     ReleaseCapture();
     SetCursor(LoadCursor(nullptr, IDC_ARROW));
 
@@ -2297,6 +2279,8 @@ LRESULT CALLBACK CaptureOverlay::staticWndProc(HWND hwnd, UINT msg, WPARAM wPara
     if (self) {
         try {
             if (msg == WM_ERASEBKGND) return 1;
+            if ((msg == WM_SYSCOMMAND || msg == WM_SYSCHAR || msg == WM_HELP) &&
+                tools3000::ui::KeyboardPipeline::filterWindowMessage(hwnd, msg, wParam, lParam)) return 0;
             if ((msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN || msg == WM_KEYUP || msg == WM_SYSKEYUP) &&
                 wParam == VK_ESCAPE &&
                 CaptureOverlayFocusPolicy::shouldSuppressSyntheticEscape(

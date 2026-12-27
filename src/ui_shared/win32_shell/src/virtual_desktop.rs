@@ -12,8 +12,14 @@
 
 use core::ffi::c_void;
 
-use windows::Win32::Foundation::HWND;
+use windows::core::GUID;
+use windows::Win32::Foundation::{HWND, RPC_E_CHANGED_MODE, S_FALSE, S_OK};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
+    COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
+};
+use windows::Win32::UI::Shell::{IVirtualDesktopManager, VirtualDesktopManager};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetAncestor, GetWindowLongPtrW, IsWindow, GA_ROOT, GWL_STYLE, WS_CHILD,
 };
@@ -24,84 +30,16 @@ const VIRTUAL_DESKTOPS_SUBKEY: &str =
     "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\VirtualDesktops";
 const MAX_VIRTUAL_DESKTOP_IDS_BYTES: usize = 16 * 64;
 
-const COINIT_APARTMENTTHREADED: u32 = 0x2;
-const COINIT_DISABLE_OLE1DDE: u32 = 0x4;
-const CLSCTX_INPROC_SERVER: u32 = 0x1;
-const S_OK_RAW: i32 = 0;
-const S_FALSE_RAW: i32 = 1;
-const RPC_E_CHANGED_MODE_RAW: i32 = 0x8001_0106u32 as i32;
-
-/// 与 Win32 `GUID` 100% 内存布局及 4 字节对齐等价的 `#[repr(C)]` 结构（x64 / ARM64 通用）
-#[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct RawGuid {
-    data1: u32,
-    data2: u16,
-    data3: u16,
-    data4: [u8; 8],
-}
-
-impl RawGuid {
-    #[inline]
-    const fn from_bytes(bytes: [u8; 16]) -> Self {
-        Self {
-            data1: u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
-            data2: u16::from_le_bytes([bytes[4], bytes[5]]),
-            data3: u16::from_le_bytes([bytes[6], bytes[7]]),
-            data4: [
-                bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14],
-                bytes[15],
-            ],
-        }
-    }
-}
-
-/// Windows 公开稳定 CLSID_VirtualDesktopManager (`{AA509086-5CA9-4C25-8F95-589D3C07B48A}`)
-const CLSID_VIRTUAL_DESKTOP_MANAGER: RawGuid = RawGuid {
-    data1: 0xAA50_9086,
-    data2: 0x5CA9,
-    data3: 0x4C25,
-    data4: [0x8F, 0x95, 0x58, 0x9D, 0x3C, 0x07, 0xB4, 0x8A],
-};
-
-/// Windows 公开稳定 IID_IVirtualDesktopManager (`{A5CD92FF-29BE-454C-8D04-D82879FB3F1B}`)
-const IID_IVIRTUAL_DESKTOP_MANAGER: RawGuid = RawGuid {
-    data1: 0xA5CD_92FF,
-    data2: 0x29BE,
-    data3: 0x454C,
-    data4: [0x8D, 0x04, 0xD8, 0x28, 0x79, 0xFB, 0x3F, 0x1B],
-};
-
-#[repr(C)]
-#[allow(dead_code)]
-struct IVirtualDesktopManagerVtbl {
-    query_interface: unsafe extern "system" fn(
-        this: *mut IVirtualDesktopManagerRaw,
-        riid: *const RawGuid,
-        ppv: *mut *mut c_void,
-    ) -> i32,
-    add_ref: unsafe extern "system" fn(this: *mut IVirtualDesktopManagerRaw) -> u32,
-    release: unsafe extern "system" fn(this: *mut IVirtualDesktopManagerRaw) -> u32,
-    is_window_on_current_virtual_desktop: unsafe extern "system" fn(
-        this: *mut IVirtualDesktopManagerRaw,
-        top_level_window: HWND,
-        on_current_desktop: *mut i32,
-    ) -> i32,
-    get_window_desktop_id: unsafe extern "system" fn(
-        this: *mut IVirtualDesktopManagerRaw,
-        top_level_window: HWND,
-        desktop_id: *mut RawGuid,
-    ) -> i32,
-    move_window_to_desktop: unsafe extern "system" fn(
-        this: *mut IVirtualDesktopManagerRaw,
-        top_level_window: HWND,
-        desktop_id: *const RawGuid,
-    ) -> i32,
-}
-
-#[repr(C)]
-struct IVirtualDesktopManagerRaw {
-    lp_vtbl: *const IVirtualDesktopManagerVtbl,
+#[inline]
+const fn guid_from_registry_bytes(bytes: [u8; 16]) -> GUID {
+    GUID::from_values(
+        u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
+        u16::from_le_bytes([bytes[4], bytes[5]]),
+        u16::from_le_bytes([bytes[6], bytes[7]]),
+        [
+            bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15],
+        ],
+    )
 }
 
 #[link(name = "advapi32")]
@@ -123,19 +61,6 @@ extern "system" {
     fn ProcessIdToSessionId(dw_process_id: u32, p_session_id: *mut u32) -> i32;
 }
 
-#[link(name = "ole32")]
-extern "system" {
-    fn CoInitializeEx(pv_reserved: *const c_void, dw_co_init: u32) -> i32;
-    fn CoUninitialize();
-    fn CoCreateInstance(
-        rclsid: *const RawGuid,
-        p_unk_outer: *mut c_void,
-        dw_cls_context: u32,
-        riid: *const RawGuid,
-        ppv: *mut *mut c_void,
-    ) -> i32;
-}
-
 struct ComApartmentGuard {
     owned: bool,
     usable: bool,
@@ -143,14 +68,9 @@ struct ComApartmentGuard {
 
 impl ComApartmentGuard {
     fn enter() -> Self {
-        let hr = unsafe {
-            CoInitializeEx(
-                std::ptr::null(),
-                COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE,
-            )
-        };
-        let owned = hr == S_OK_RAW || hr == S_FALSE_RAW;
-        let usable = owned || hr == RPC_E_CHANGED_MODE_RAW;
+        let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+        let owned = hr == S_OK || hr == S_FALSE;
+        let usable = owned || hr == RPC_E_CHANGED_MODE;
         Self { owned, usable }
     }
 }
@@ -166,61 +86,25 @@ impl Drop for ComApartmentGuard {
 }
 
 struct ComVdmGuard {
-    ptr: *mut IVirtualDesktopManagerRaw,
+    vdm: IVirtualDesktopManager,
 }
 
 impl ComVdmGuard {
     fn create() -> Option<Self> {
-        let mut raw: *mut c_void = std::ptr::null_mut();
-        let hr = unsafe {
-            CoCreateInstance(
-                &CLSID_VIRTUAL_DESKTOP_MANAGER,
-                std::ptr::null_mut(),
-                CLSCTX_INPROC_SERVER,
-                &IID_IVIRTUAL_DESKTOP_MANAGER,
-                &mut raw,
-            )
-        };
-        if hr < 0 || raw.is_null() {
-            return None;
-        }
-        Some(Self {
-            ptr: raw.cast::<IVirtualDesktopManagerRaw>(),
-        })
+        let vdm: IVirtualDesktopManager =
+            unsafe { CoCreateInstance(&VirtualDesktopManager, None, CLSCTX_INPROC_SERVER).ok()? };
+        Some(Self { vdm })
     }
 
     fn is_window_on_current_desktop(&self, hwnd: HWND) -> Option<bool> {
-        let mut on_current: i32 = 1;
-        let hr = unsafe {
-            let vtbl = (*self.ptr).lp_vtbl;
-            ((*vtbl).is_window_on_current_virtual_desktop)(self.ptr, hwnd, &mut on_current)
-        };
-        if hr < 0 {
-            None
-        } else {
-            Some(on_current != 0)
-        }
+        unsafe { self.vdm.IsWindowOnCurrentVirtualDesktop(hwnd) }
+            .ok()
+            .map(|b| b.as_bool())
     }
 
     fn move_window_to_desktop(&self, hwnd: HWND, desktop_id: [u8; 16]) -> bool {
-        let guid = RawGuid::from_bytes(desktop_id);
-        let hr = unsafe {
-            let vtbl = (*self.ptr).lp_vtbl;
-            ((*vtbl).move_window_to_desktop)(self.ptr, hwnd, &guid)
-        };
-        hr >= 0
-    }
-}
-
-impl Drop for ComVdmGuard {
-    fn drop(&mut self) {
-        if !self.ptr.is_null() {
-            unsafe {
-                let vtbl = (*self.ptr).lp_vtbl;
-                ((*vtbl).release)(self.ptr);
-            }
-            self.ptr = std::ptr::null_mut();
-        }
+        let guid = guid_from_registry_bytes(desktop_id);
+        unsafe { self.vdm.MoveWindowToDesktop(hwnd, &guid) }.is_ok()
     }
 }
 

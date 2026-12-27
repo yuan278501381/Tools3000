@@ -147,6 +147,7 @@ private:
     std::filesystem::path m_workerModelDir;
     std::string m_workerComputeBackend;
     int m_workerIdleSec = -1;
+    bool m_workerUserExplicitIdle = false;
     bool m_workerSafeCpuMode = false;
     std::atomic<int64_t> m_safeCpuUntilUnixSec{0};
     std::atomic<int> m_consecutiveTimeouts{0};

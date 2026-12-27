@@ -17,10 +17,18 @@ using T3kClipUiNativeDragCallback = int32_t (*)(
     uint64_t itemId,
     intptr_t sourceHwnd,
     intptr_t* outTargetRootHwnd);
+using T3kClipUiPinDragCallback = int32_t (*)(
+    void* userData,
+    uint64_t itemId,
+    intptr_t sourceHwnd,
+    uint32_t triggerKind,
+    int32_t* outDropX,
+    int32_t* outDropY);
 
 struct ClipboardUiDllApi {
     using InitFn = int32_t (*)(const char*, const char*, T3kClipUiActionCallback, void*);
     using SetNativeDragHandlerFn = void (*)(T3kClipUiNativeDragCallback, void*);
+    using SetPinDragHandlerFn = void (*)(T3kClipUiPinDragCallback, void*);
     using ShutdownFn = void (*)();
     using ShowFn = int32_t (*)(const char*);
     using VoidFn = void (*)();
@@ -39,6 +47,7 @@ struct ClipboardUiDllApi {
     HMODULE module = nullptr;
     InitFn init = nullptr;
     SetNativeDragHandlerFn setNativeDragHandler = nullptr;
+    SetPinDragHandlerFn setPinDragHandler = nullptr;
     ShutdownFn shutdown = nullptr;
     ShowFn show = nullptr;
     VoidFn hide = nullptr;
@@ -83,6 +92,7 @@ struct ClipboardUiDllApi {
         };
         init = reinterpret_cast<InitFn>(resolve("t3k_clip_ui_init"));
         setNativeDragHandler = reinterpret_cast<SetNativeDragHandlerFn>(resolve("t3k_clip_ui_set_native_drag_handler"));
+        setPinDragHandler = reinterpret_cast<SetPinDragHandlerFn>(resolve("t3k_clip_ui_set_pin_drag_handler"));
         shutdown = reinterpret_cast<ShutdownFn>(resolve("t3k_clip_ui_shutdown"));
         show = reinterpret_cast<ShowFn>(resolve("t3k_clip_ui_show"));
         hide = reinterpret_cast<VoidFn>(resolve("t3k_clip_ui_hide"));

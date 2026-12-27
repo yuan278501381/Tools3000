@@ -142,11 +142,13 @@ inline bool isSoftwareAdapterDescription(std::string_view description) noexcept 
            containsAsciiInsensitive(description, "software");
 }
 
-/// 纯策略：是否启用 FloatingGlassBar 轻量交互光学路径（拖拽工具栏热路径或纯 CPU WARP/软件光栅化后端）
+/// 纯策略：是否启用 FloatingGlassBar 轻量投影路径（仅纯 CPU WARP/软件光栅化后端收敛投影层数）。
+/// 由于毛玻璃折射层已升级为 0 离屏 PushLayer 的 ID2D1BitmapBrush 单 Pass 圆角直绘，
+/// 硬件 GPU 拖动工具栏期间不再降级，彻底消除鼠标按下瞬间毛玻璃熄灭闪烁与全屏浮岛连带变白板。
 inline constexpr bool shouldUseFastGlassMode(
-    bool isDraggingToolbar,
+    [[maybe_unused]] bool isDraggingToolbar,
     bool isSoftwareAdapter) noexcept {
-    return isDraggingToolbar || isSoftwareAdapter;
+    return isSoftwareAdapter;
 }
 
 /// 拖拽工具栏静态场景缓存指纹键（SSOT）：任意一项变动即自动失效重烘焙，杜绝画面过期

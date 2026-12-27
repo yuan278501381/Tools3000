@@ -26,6 +26,39 @@ inline D2D1_COLOR_F shiftLuminance(D2D1_COLOR_F c, float delta, float alpha) noe
     return D2D1::ColorF(clamp01(c.r + delta), clamp01(c.g + delta), clamp01(c.b + delta), clamp01(alpha));
 }
 
+inline bool asciiEqualsIgnoreCase(std::string_view a, std::string_view b) noexcept {
+    while (!a.empty() && static_cast<unsigned char>(a.front()) <= 0x20u) a.remove_prefix(1);
+    while (!a.empty() && static_cast<unsigned char>(a.back()) <= 0x20u) a.remove_suffix(1);
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i) {
+        unsigned char ca = static_cast<unsigned char>(a[i]);
+        unsigned char cb = static_cast<unsigned char>(b[i]);
+        if (ca >= 'A' && ca <= 'Z') ca = static_cast<unsigned char>(ca - 'A' + 'a');
+        if (cb >= 'A' && cb <= 'Z') cb = static_cast<unsigned char>(cb - 'A' + 'a');
+        if (ca != cb) return false;
+    }
+    return true;
+}
+
+inline float srgbChannelToLinear(float c) noexcept {
+    c = clamp01(c);
+    return (c <= 0.04045f) ? (c / 12.92f) : std::pow((c + 0.055f) / 1.055f, 2.4f);
+}
+
+inline float srgbRelativeLuminance(D2D1_COLOR_F c) noexcept {
+    return 0.2126f * srgbChannelToLinear(c.r)
+         + 0.7152f * srgbChannelToLinear(c.g)
+         + 0.0722f * srgbChannelToLinear(c.b);
+}
+
+inline float wcagContrastRatio(D2D1_COLOR_F a, D2D1_COLOR_F b) noexcept {
+    const float la = srgbRelativeLuminance(a);
+    const float lb = srgbRelativeLuminance(b);
+    const float hi = (std::max)(la, lb);
+    const float lo = (std::min)(la, lb);
+    return (hi + 0.05f) / (lo + 0.05f);
+}
+
 core::AccentColorRGB resolveAccentRgbForId(bool dark, std::string_view accentId) {
     const std::string id = accentId.empty()
         ? core::ConfigManager::instance().get<std::string>("/general/accentColor", "blue")
@@ -70,10 +103,24 @@ FloatingGlassBar::GlassPanelRenderPlan FloatingGlassBar::resolveGlassPanelRender
         bool fastInteractiveMode) noexcept {
     GlassPanelRenderPlan plan{};
     plan.shadowLayerCount = fullSurfaceWindowMode ? 0u : (fastInteractiveMode ? 2u : 7u);
-    plan.useLiveBackdropLayer = !fastInteractiveMode && hasLiveBackdrop;
+    plan.useLiveBackdropLayer = hasLiveBackdrop;
     plan.useBodyGradient = !fastInteractiveMode;
     plan.useRimGradient = !fastInteractiveMode;
     return plan;
+}
+
+D2D1_MATRIX_3X2_F FloatingGlassBar::computeBackdropBrushTransform(
+        D2D1_POINT_2F canvasOrigin,
+        D2D1_SIZE_F canvasSize,
+        D2D1_SIZE_F bitmapSize) noexcept {
+    if (bitmapSize.width <= 0.0f || bitmapSize.height <= 0.0f ||
+        canvasSize.width <= 0.0f || canvasSize.height <= 0.0f) {
+        return D2D1::Matrix3x2F::Identity();
+    }
+    const float scaleX = canvasSize.width / bitmapSize.width;
+    const float scaleY = canvasSize.height / bitmapSize.height;
+    return D2D1::Matrix3x2F::Scale(scaleX, scaleY) *
+           D2D1::Matrix3x2F::Translation(canvasOrigin.x, canvasOrigin.y);
 }
 
 bool FloatingGlassBar::isEffectiveDarkMode() noexcept {
@@ -155,7 +202,62 @@ cv::Mat FloatingGlassBar::captureScreenRectBgra(const RECT& screenRect) {
     return out;
 }
 
+FloatingOverlayStyle FloatingGlassBar::parseFloatingOverlayStyle(std::string_view value) noexcept {
+    if (asciiEqualsIgnoreCase(value, "frosted")) {
+        return FloatingOverlayStyle::Frosted;
+    }
+    return FloatingOverlayStyle::Solid;
+}
+
+FloatingOverlayStyle FloatingGlassBar::currentFloatingOverlayStyle() noexcept {
+    const std::string raw = tools3000::core::ConfigManager::instance()
+        .get<std::string>("/capture/floatingOverlayStyle", "solid");
+    return parseFloatingOverlayStyle(raw);
+}
+
+bool FloatingGlassBar::shouldUseFrostedBackdrop(
+    std::string_view overlayStyle,
+    std::string_view surfaceMaterial,
+    bool highContrast,
+    bool transparencyEnabled) noexcept {
+    if (highContrast || !transparencyEnabled) {
+        return false;
+    }
+    if (parseFloatingOverlayStyle(overlayStyle) != FloatingOverlayStyle::Frosted) {
+        return false;
+    }
+    return !asciiEqualsIgnoreCase(surfaceMaterial, "solid");
+}
+
+cv::Vec4b FloatingGlassBar::remapPixelToLuminosityCorridor(const cv::Vec4b& bgra, bool isDark) noexcept {
+    const float b = static_cast<float>(bgra[0]);
+    const float g = static_cast<float>(bgra[1]);
+    const float r = static_cast<float>(bgra[2]);
+    const float luma = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+
+    // Fluent 2 / Apple Vibrancy Luminosity 安全亮度走廊：
+    //   - 浅色 (!isDark)：[216, 252]，保留 0.55x 柔和色度，纯黑底图折射后仍洁净雪雾白且对比度 > 15:1
+    //   - 深色 (isDark)：[16, 58]，保留 0.62x 柔和色度，纯白网页上依然深邃曜石黑且对比度 > 12:1
+    const float mappedLuma = isDark
+        ? (16.0f + (luma / 255.0f) * 42.0f)
+        : (216.0f + (luma / 255.0f) * 36.0f);
+    const float chromaScale = isDark ? 0.62f : 0.55f;
+
+    const auto clampByte = [](float v) noexcept -> uint8_t {
+        return static_cast<uint8_t>(std::clamp(static_cast<int>(std::lround(v)), 0, 255));
+    };
+    return cv::Vec4b(
+        clampByte(mappedLuma + (b - luma) * chromaScale),
+        clampByte(mappedLuma + (g - luma) * chromaScale),
+        clampByte(mappedLuma + (r - luma) * chromaScale),
+        255u);
+}
+
 cv::Mat FloatingGlassBar::buildBlurredVibrancyBackdrop(const cv::Mat& bgra, int maxLongEdge) {
+    return buildBlurredVibrancyBackdrop(bgra, isEffectiveDarkMode(), maxLongEdge);
+}
+
+cv::Mat FloatingGlassBar::buildBlurredVibrancyBackdrop(const cv::Mat& bgra, bool isDark, int maxLongEdge) {
     if (bgra.empty() || bgra.cols < 2 || bgra.rows < 2) {
         return {};
     }
@@ -179,43 +281,53 @@ cv::Mat FloatingGlassBar::buildBlurredVibrancyBackdrop(const cv::Mat& bgra, int 
     const int dstW = (std::max)(2, static_cast<int>(std::lround(static_cast<double>(srcBgra.cols) * ratio)));
     const int dstH = (std::max)(2, static_cast<int>(std::lround(static_cast<double>(srcBgra.rows) * ratio)));
 
+    // 深度柔焦光学配方（物理等效 ~22px 高斯半径，自适应降采样宽核模糊仅需数毫秒）：
+    //   彻底消融窗口硬边、文字轮廓与桌面图标脏块，根治跨黑白边界菜单竖直硬切线。
+    constexpr double kTargetPhysicalSigma = 22.0;
+    const double dstSigma = (std::max)(2.2, kTargetPhysicalSigma * ratio);
+    const double pyramidScale = (dstSigma > 4.5) ? std::clamp(dstSigma / 4.5, 1.0, 4.0) : 1.0;
+    const int blurW = (std::max)(2, static_cast<int>(std::lround(static_cast<double>(dstW) / pyramidScale)));
+    const int blurH = (std::max)(2, static_cast<int>(std::lround(static_cast<double>(dstH) / pyramidScale)));
+    const double sigmaX = (std::max)(1.0, dstSigma * (static_cast<double>(blurW) / static_cast<double>(dstW)));
+    const double sigmaY = (std::max)(1.0, dstSigma * (static_cast<double>(blurH) / static_cast<double>(dstH)));
+
     cv::Mat working;
-    if (dstW != srcBgra.cols || dstH != srcBgra.rows) {
-        cv::resize(srcBgra, working, cv::Size(dstW, dstH), 0, 0, cv::INTER_AREA);
+    if (blurW != srcBgra.cols || blurH != srcBgra.rows) {
+        cv::resize(srcBgra, working, cv::Size(blurW, blurH), 0, 0, cv::INTER_AREA);
     } else {
         working = srcBgra;
     }
 
-    // 统一轻磨砂光学配方：
-    //   - 全屏大图（3.5K/4K 降采样至 1280px）延续 sigma = clamp(dstLongEdge * 0.0017, 1.3, 2.2)（物理等效 ~5~6.5px）
-    //   - 局部小条/1080p/2K 以最小等效物理磨砂半径 ~5.0px（缩放空间 5.0 * ratio）托底，兼顾柔化文字轮廓与不发糊
-    const int dstLongEdge = (std::max)(dstW, dstH);
-    const double baseSigma = std::clamp(static_cast<double>(dstLongEdge) * 0.0017, 1.3, 2.2);
-    const double physicalEquivSigma = std::clamp(5.0 * ratio, 1.3, 5.2);
-    const double sigma = (std::max)(baseSigma, physicalEquivSigma);
-
-    cv::Mat blurred;
-    cv::GaussianBlur(working, blurred, cv::Size(0, 0), sigma, sigma, cv::BORDER_REPLICATE);
-    if (!blurred.isContinuous()) {
-        blurred = blurred.clone();
+    cv::Mat blurredSmall;
+    cv::GaussianBlur(working, blurredSmall, cv::Size(0, 0), sigmaX, sigmaY, cv::BORDER_REPLICATE);
+    if (!blurredSmall.isContinuous()) {
+        blurredSmall = blurredSmall.clone();
     }
 
-    constexpr float kVibrancy = 1.22f;
-    for (int y = 0; y < blurred.rows; ++y) {
-        uint8_t* p = blurred.ptr<uint8_t>(y);
-        for (int x = 0; x < blurred.cols; ++x, p += 4) {
-            const float b = static_cast<float>(p[0]);
-            const float g = static_cast<float>(p[1]);
-            const float r = static_cast<float>(p[2]);
-            const float luma = 0.0722f * b + 0.7152f * g + 0.2126f * r;
-            p[0] = static_cast<uint8_t>(std::clamp(static_cast<int>(luma + (b - luma) * kVibrancy + 0.5f), 0, 255));
-            p[1] = static_cast<uint8_t>(std::clamp(static_cast<int>(luma + (g - luma) * kVibrancy + 0.5f), 0, 255));
-            p[2] = static_cast<uint8_t>(std::clamp(static_cast<int>(luma + (r - luma) * kVibrancy + 0.5f), 0, 255));
-            p[3] = 255;
+    // 在低分辨率模糊缓冲上执行 Luminosity 亮度走廊重映射（INTER_LINEAR 凸组合保区间不变，提速 ~10x）
+    for (int y = 0; y < blurredSmall.rows; ++y) {
+        auto* row = blurredSmall.ptr<cv::Vec4b>(y);
+        for (int x = 0; x < blurredSmall.cols; ++x) {
+            row[x] = remapPixelToLuminosityCorridor(row[x], isDark);
         }
     }
 
-    return blurred;
+    cv::Mat out;
+    if (blurW != dstW || blurH != dstH) {
+        cv::resize(blurredSmall, out, cv::Size(dstW, dstH), 0, 0, cv::INTER_LINEAR);
+    } else {
+        out = std::move(blurredSmall);
+    }
+    if (!out.isContinuous()) {
+        out = out.clone();
+    }
+    for (int y = 0; y < out.rows; ++y) {
+        uint8_t* p = out.ptr<uint8_t>(y);
+        for (int x = 0; x < out.cols; ++x, p += 4) {
+            p[3] = 255u;
+        }
+    }
+    return out;
 }
 
 bool FloatingGlassBar::createBackdropBitmap(
@@ -246,6 +358,7 @@ void FloatingGlassBar::BackdropCache::reset() noexcept {
     bitmap.Reset();
     ownerTarget = nullptr;
     capturedScreenRect = {};
+    capturedIsDark = false;
     valid = false;
 }
 
@@ -262,14 +375,18 @@ bool FloatingGlassBar::BackdropCache::ensureForScreenRect(
         return false;
     }
 
-    const std::string material = tools3000::core::ConfigManager::instance()
-        .get<std::string>("/general/surfaceMaterial", "mica");
-    if (material == "solid") {
+    const auto caps = tools3000::core::RuntimeCapabilities::instance().snapshot();
+    const auto& cfg = tools3000::core::ConfigManager::instance();
+    const std::string overlayStyle = cfg.get<std::string>("/capture/floatingOverlayStyle", "solid");
+    const std::string material = cfg.get<std::string>("/general/surfaceMaterial", "mica");
+    if (!FloatingGlassBar::shouldUseFrostedBackdrop(
+            overlayStyle, material, caps.highContrast, caps.transparencyEnabled)) {
         reset();
         return false;
     }
 
-    if (valid && ownerTarget != rt) {
+    const bool isDark = FloatingGlassBar::isEffectiveDarkMode();
+    if (valid && (ownerTarget != rt || capturedIsDark != isDark)) {
         reset();
     }
 
@@ -321,7 +438,7 @@ bool FloatingGlassBar::BackdropCache::ensureForScreenRect(
         reset();
         return false;
     }
-    const cv::Mat blurred = buildBlurredVibrancyBackdrop(captured, maxLongEdge);
+    const cv::Mat blurred = buildBlurredVibrancyBackdrop(captured, isDark, maxLongEdge);
     if (blurred.empty()) {
         reset();
         return false;
@@ -334,6 +451,7 @@ bool FloatingGlassBar::BackdropCache::ensureForScreenRect(
     bitmap = std::move(nextBitmap);
     ownerTarget = rt;
     capturedScreenRect = targetScreenRect;
+    capturedIsDark = isDark;
     valid = true;
     return true;
 }
@@ -351,19 +469,66 @@ FloatingGlassBar::GlassBackdropContext FloatingGlassBar::BackdropCache::makeCont
 }
 
 D2D1_COLOR_F FloatingGlassBar::surfaceTint(bool dark, std::string_view material) noexcept {
-    if (material == "solid") return D2D1::ColorF(dark ? 0x1A1D24u : 0xFCFDFFu, 1.0f);
-    if (material == "warm") return D2D1::ColorF(dark ? 0x26211Fu : 0xFFFAF0u, 1.0f);
-    if (material == "mica_alt") return D2D1::ColorF(dark ? 0x171A22u : 0xEEF2F9u, 0.955f);
-    if (material == "acrylic") return D2D1::ColorF(dark ? 0x151A22u : 0xF7FAFFu, 0.905f);
-    return D2D1::ColorF(dark ? 0x181B23u : 0xF9FBFFu, 0.945f);
+    if (material == "solid") return D2D1::ColorF(dark ? 0x181A20u : 0xFFFFFFu, 1.0f);
+    if (material == "warm") return D2D1::ColorF(dark ? 0x26211Fu : 0xFFFDF8u, 1.0f);
+    if (material == "mica_alt") return D2D1::ColorF(dark ? 0x161921u : 0xF4F7FCu, 0.955f);
+    if (material == "acrylic") return D2D1::ColorF(dark ? 0x151820u : 0xFAFCFFu, 0.905f);
+    return D2D1::ColorF(dark ? 0x181A20u : 0xFCFDFFu, 0.945f);
 }
 
 D2D1_COLOR_F FloatingGlassBar::contrastingInk(D2D1_COLOR_F bg) noexcept {
-    const auto linear = [](float v) {
-        return v <= 0.04045f ? v / 12.92f : std::pow((v + 0.055f) / 1.055f, 2.4f);
-    };
-    const float y = 0.2126f * linear(bg.r) + 0.7152f * linear(bg.g) + 0.0722f * linear(bg.b);
+    const float y = srgbRelativeLuminance(bg);
     return D2D1::ColorF(y > 0.32f ? 0x000000u : 0xFFFFFFu);
+}
+
+D2D1_COLOR_F FloatingGlassBar::ensureAccessibleAccentText(
+    D2D1_COLOR_F accent,
+    D2D1_COLOR_F surfaceBg,
+    bool isDark,
+    float minContrast) noexcept {
+    const float targetContrast = std::clamp(minContrast, 1.0f, 21.0f);
+    const float alpha = clamp01(accent.a > 0.0f ? accent.a : 0.98f);
+    const D2D1_COLOR_F bg = D2D1::ColorF(clamp01(surfaceBg.r), clamp01(surfaceBg.g), clamp01(surfaceBg.b), 1.0f);
+    const D2D1_COLOR_F base = D2D1::ColorF(clamp01(accent.r), clamp01(accent.g), clamp01(accent.b), alpha);
+
+    if (wcagContrastRatio(base, bg) >= targetContrast) {
+        return base;
+    }
+
+    auto blendAt = [&](float t) noexcept -> D2D1_COLOR_F {
+        if (isDark) {
+            return D2D1::ColorF(
+                clamp01(base.r + (1.0f - base.r) * t),
+                clamp01(base.g + (1.0f - base.g) * t),
+                clamp01(base.b + (1.0f - base.b) * t),
+                alpha);
+        }
+        const float keep = 1.0f - t;
+        return D2D1::ColorF(
+            clamp01(base.r * keep),
+            clamp01(base.g * keep),
+            clamp01(base.b * keep),
+            alpha);
+    };
+
+    const D2D1_COLOR_F extreme = blendAt(1.0f);
+    if (wcagContrastRatio(extreme, bg) < targetContrast) {
+        D2D1_COLOR_F fallback = contrastingInk(bg);
+        fallback.a = alpha;
+        return fallback;
+    }
+
+    float lo = 0.0f;
+    float hi = 1.0f;
+    for (int iter = 0; iter < 16; ++iter) {
+        const float mid = 0.5f * (lo + hi);
+        if (wcagContrastRatio(blendAt(mid), bg) >= targetContrast) {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    return blendAt(hi);
 }
 
 FloatingGlassBar::ThemePalette FloatingGlassBar::resolveThemePalette() noexcept {
@@ -493,9 +658,9 @@ FloatingGlassBar::ThemePalette FloatingGlassBar::resolveThemePaletteForState(
         p.panelInnerHighlight = D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.18f);
 
         p.primaryText = D2D1::ColorF(248.0f / 255.0f, 250.0f / 255.0f, 252.0f / 255.0f, 0.98f);
-        p.secondaryText = D2D1::ColorF(196.0f / 255.0f, 204.0f / 255.0f, 218.0f / 255.0f, 0.90f);
-        p.mutedText = D2D1::ColorF(142.0f / 255.0f, 152.0f / 255.0f, 170.0f / 255.0f, 0.85f);
-        p.iconDefault = D2D1::ColorF(214.0f / 255.0f, 221.0f / 255.0f, 233.0f / 255.0f, 0.86f);
+        p.secondaryText = D2D1::ColorF(203.0f / 255.0f, 213.0f / 255.0f, 225.0f / 255.0f, 0.92f);
+        p.mutedText = D2D1::ColorF(166.0f / 255.0f, 180.0f / 255.0f, 200.0f / 255.0f, 0.92f);
+        p.iconDefault = D2D1::ColorF(228.0f / 255.0f, 232.0f / 255.0f, 240.0f / 255.0f, 0.92f);
         p.iconHover = D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f);
         p.divider = D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.14f);
         p.hoverBg = D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.095f);
@@ -533,8 +698,8 @@ FloatingGlassBar::ThemePalette FloatingGlassBar::resolveThemePaletteForState(
         p.primaryText = CaptureHudPalette::kPrimaryText;
         p.secondaryText = CaptureHudPalette::kSecondaryText;
         p.mutedText = CaptureHudPalette::kMutedText;
-        p.iconDefault = D2D1::ColorF(45.0f / 255.0f, 56.0f / 255.0f, 75.0f / 255.0f, 0.86f);
-        p.iconHover = D2D1::ColorF(15.0f / 255.0f, 23.0f / 255.0f, 42.0f / 255.0f, 0.98f);
+        p.iconDefault = D2D1::ColorF(24.0f / 255.0f, 24.0f / 255.0f, 27.0f / 255.0f, 0.95f);
+        p.iconHover = D2D1::ColorF(9.0f / 255.0f, 9.0f / 255.0f, 11.0f / 255.0f, 1.00f);
         p.divider = D2D1::ColorF(15.0f / 255.0f, 23.0f / 255.0f, 42.0f / 255.0f, 0.145f);
         p.hoverBg = D2D1::ColorF(15.0f / 255.0f, 23.0f / 255.0f, 42.0f / 255.0f, 0.068f);
         p.pressBg = D2D1::ColorF(15.0f / 255.0f, 23.0f / 255.0f, 42.0f / 255.0f, 0.12f);
@@ -557,9 +722,22 @@ FloatingGlassBar::ThemePalette FloatingGlassBar::resolveThemePaletteForState(
         : surfaceMaterial;
     p.panelBg = surfaceTint(isDark, resolvedMaterial);
     p.onAccent = contrastingInk(p.accent);
-    // Custom accents near the surface luminance need a readable icon.
-    if (contrastingInk(p.accentText).r == contrastingInk(p.panelBg).r)
-        p.accentText = p.primaryText;
+    // 全档位强调文字 WCAG 对比度双向最差走廊底色保底：
+    // 深色按压纯白网页毛玻璃最亮上界 #282B33、浅色按压纯黑幕布毛玻璃最暗下界 #E6E9EE 与实底取最不利者校验，
+    // 确保无论纯黑/纯白背景与实底/毛玻璃均恒定 >= 5.5:1
+    const D2D1_COLOR_F corridorWorstBg = isDark
+        ? D2D1::ColorF(0x282B33u, 1.0f)
+        : D2D1::ColorF(0xE6E9EEu, 1.0f);
+    const D2D1_COLOR_F accentRefBg =
+        (isDark ? (srgbRelativeLuminance(corridorWorstBg) > srgbRelativeLuminance(p.panelBg))
+                : (srgbRelativeLuminance(corridorWorstBg) < srgbRelativeLuminance(p.panelBg)))
+            ? corridorWorstBg
+            : p.panelBg;
+    p.accentText = ensureAccessibleAccentText(
+        isDark ? p.accentText : D2D1::ColorF(rgb.r, rgb.g, rgb.b, 0.98f),
+        accentRefBg,
+        isDark,
+        5.5f);
     p.accentSubtle = p.accentSoftBg;
     p.panelOuterBorder = p.panelBorder;
     p.textPrimary = p.primaryText;
@@ -626,13 +804,14 @@ void FloatingGlassBar::drawGlassPanel(
         return;
     }
 
-    const std::string material = tools3000::core::ConfigManager::instance()
-        .get<std::string>("/general/surfaceMaterial", "mica");
+    const auto caps = tools3000::core::RuntimeCapabilities::instance().snapshot();
+    const auto& cfg = tools3000::core::ConfigManager::instance();
+    const std::string overlayStyle = cfg.get<std::string>("/capture/floatingOverlayStyle", "solid");
+    const std::string material = cfg.get<std::string>("/general/surfaceMaterial", "mica");
 
     const bool hasLiveBackdrop =
-        material != "solid" &&
+        shouldUseFrostedBackdrop(overlayStyle, material, isHighContrast, caps.transparencyEnabled) &&
         glassBackdrop != nullptr &&
-        glassBackdrop->factory != nullptr &&
         glassBackdrop->blurredBitmap != nullptr &&
         glassBackdrop->canvasSize.width > 1.0f &&
         glassBackdrop->canvasSize.height > 1.0f &&
@@ -708,8 +887,11 @@ void FloatingGlassBar::drawGlassPanel(
         }
     }
 
-    // 2. 真实背景毛玻璃折射层（硬件 GPU 静止态保留完整离屏圆角几何遮罩模糊折射；
-    //    拖拽热路径 / WARP 软渲染态自动跳过 CreateLayer + PushLayer 离屏合成，消除数十毫秒 CPU 卡顿）
+    // 2. 真实背景毛玻璃折射层：ID2D1BitmapBrush 单 Pass 零离屏层圆角直绘
+    //    - 彻底取代 CreateRoundedRectangleGeometry + CreateLayer + PushLayer + DrawBitmap + PopLayer 离屏合成；
+    //    - 通过仿射矩阵将位图 DIP 空间 [0..bmpW, 0..bmpH] 映射至逻辑画布 [canvasOrigin, canvasOrigin + canvasSize]，
+    //      自动叠乘 rt 当前多屏视口平移/缩放矩阵，像素级 1:1 对齐底图并原生支持负坐标副屏；
+    //    - 配合 D2D1_EXTEND_MODE_CLAMP，工具栏拖至屏幕边缘轻微越界时平滑夹紧边缘色，绝不突然断电闪白。
     bool backdropDrawn = false;
     if (renderPlan.useLiveBackdropLayer) {
         const D2D1_SIZE_F bmpSize = glassBackdrop->blurredBitmap->GetSize();
@@ -720,33 +902,25 @@ void FloatingGlassBar::drawGlassPanel(
             const float relT = (rect.top - glassBackdrop->canvasOrigin.y) * invH;
             const float relR = (rect.right - glassBackdrop->canvasOrigin.x) * invW;
             const float relB = (rect.bottom - glassBackdrop->canvasOrigin.y) * invH;
-            const bool withinBackdrop =
-                relL >= -0.05f && relT >= -0.05f && relR <= 1.05f && relB <= 1.05f;
-            if (withinBackdrop) {
-                ComPtr<ID2D1RoundedRectangleGeometry> clipGeo;
-                ComPtr<ID2D1Layer> clipLayer;
-                if (SUCCEEDED(glassBackdrop->factory->CreateRoundedRectangleGeometry(rr, clipGeo.GetAddressOf())) &&
-                    clipGeo &&
-                    SUCCEEDED(rt->CreateLayer(nullptr, clipLayer.GetAddressOf())) &&
-                    clipLayer) {
-                    const D2D1_RECT_F srcRect = D2D1::RectF(
-                        clamp01(relL) * bmpSize.width,
-                        clamp01(relT) * bmpSize.height,
-                        clamp01(relR) * bmpSize.width,
-                        clamp01(relB) * bmpSize.height);
-                    if (srcRect.right > srcRect.left + 0.05f && srcRect.bottom > srcRect.top + 0.05f) {
-                        rt->PushLayer(
-                            D2D1::LayerParameters(rect, clipGeo.Get(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE),
-                            clipLayer.Get());
-                        rt->DrawBitmap(
-                            glassBackdrop->blurredBitmap,
-                            rect,
-                            1.0f,
-                            D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
-                            srcRect);
-                        rt->PopLayer();
-                        backdropDrawn = true;
-                    }
+            const bool intersectsBackdrop =
+                relR > 0.0f && relL < 1.0f && relB > 0.0f && relT < 1.0f;
+            if (intersectsBackdrop) {
+                const D2D1_MATRIX_3X2_F brushTransform = computeBackdropBrushTransform(
+                    glassBackdrop->canvasOrigin, glassBackdrop->canvasSize, bmpSize);
+                const D2D1_BITMAP_BRUSH_PROPERTIES bmpProps = D2D1::BitmapBrushProperties(
+                    D2D1_EXTEND_MODE_CLAMP,
+                    D2D1_EXTEND_MODE_CLAMP,
+                    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+                const D2D1_BRUSH_PROPERTIES brushProps = D2D1::BrushProperties(1.0f, brushTransform);
+                ComPtr<ID2D1BitmapBrush> bitmapBrush;
+                if (SUCCEEDED(rt->CreateBitmapBrush(
+                        glassBackdrop->blurredBitmap,
+                        &bmpProps,
+                        &brushProps,
+                        bitmapBrush.GetAddressOf())) &&
+                    bitmapBrush) {
+                    rt->FillRoundedRectangle(rr, bitmapBrush.Get());
+                    backdropDrawn = true;
                 }
             }
         }
@@ -758,19 +932,33 @@ void FloatingGlassBar::drawGlassPanel(
         : surfaceTint(isDark, material);
 
     if (!renderPlan.useBodyGradient) {
-        // 拖拽热路径 / WARP 软渲染轻量快速路径：单画刷 SetColor 复用完成半透明微晶实底 + 内高光 + 外收边，
-        // 0 个渐变停止点集合、0 个线性渐变画刷、0 个离屏 Layer，拖拽松手后自动无感恢复完整光学毛玻璃。
-        float fastAlpha = baseTint.a;
-        if (material == "warm") {
-            fastAlpha = isDark ? 0.92f : 0.94f;
-        } else if (material != "solid") {
-            fastAlpha = isDark ? 0.93f : 0.945f;
+        // WARP 软渲染轻量快速路径：保留前序 ID2D1BitmapBrush 真毛玻璃折射层，单画刷 SetColor 复用完成表面填充
+        // + 内高光 + 外收边（0 渐变停止点集合、0 线性渐变画刷、0 离屏 Layer）。
+        D2D1_COLOR_F fastBody{};
+        if (backdropDrawn) {
+            float fastAlpha = 0.65f;
+            if (material == "acrylic") {
+                fastAlpha = isDark ? 0.61f : 0.53f;
+            } else if (material == "warm") {
+                fastAlpha = isDark ? 0.725f : 0.65f;
+            } else {
+                fastAlpha = isDark ? 0.68f : 0.59f;
+            }
+            fastBody = isDark
+                ? shiftLuminance(baseTint, +0.008f, fastAlpha)
+                : (material == "warm"
+                    ? D2D1::ColorF(0xFFFDF8u, fastAlpha)
+                    : D2D1::ColorF(252.0f / 255.0f, 253.0f / 255.0f, 255.0f / 255.0f, fastAlpha));
+        } else if (material == "warm") {
+            fastBody = isDark
+                ? D2D1::ColorF(0x26211Fu, 1.0f)
+                : D2D1::ColorF(0xFFFDF8u, 1.0f);
+        } else {
+            // 默认纯净实底 & 无背板退化态：浅色 100% 不透明纯白 #FFFFFF，深色 100% 不透明深曜石 #181A20
+            fastBody = isDark
+                ? D2D1::ColorF(0x181A20u, 1.0f)
+                : D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f);
         }
-        const D2D1_COLOR_F fastBody = isDark
-            ? shiftLuminance(baseTint, +0.012f, fastAlpha)
-            : (material == "warm"
-                ? shiftLuminance(baseTint, +0.004f, fastAlpha)
-                : D2D1::ColorF(249.0f / 255.0f, 251.0f / 255.0f, 255.0f / 255.0f, fastAlpha));
 
         ComPtr<ID2D1SolidColorBrush> surfaceBrush;
         if (SUCCEEDED(rt->CreateSolidColorBrush(fastBody, surfaceBrush.GetAddressOf())) && surfaceBrush) {
@@ -793,10 +981,21 @@ void FloatingGlassBar::drawGlassPanel(
                 const auto safeOuterRect = D2D1::RectF(
                     rect.left + 0.5f, rect.top + 0.5f, rect.right - 0.5f, rect.bottom - 0.5f);
                 const float safeR = (std::max)(1.0f, radius - 0.5f);
-                surfaceBrush->SetColor(
-                    isDark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.14f)
-                           : D2D1::ColorF(15.0f / 255.0f, 23.0f / 255.0f, 42.0f / 255.0f, 0.13f));
-                rt->DrawRoundedRectangle(D2D1::RoundedRect(safeOuterRect, safeR, safeR), surfaceBrush.Get(), 1.0f);
+                if (isDark) {
+                    // 深色独立浮窗双环收边：内缩 1.4px 微白高光托起黑底 + 最外 0.5px 暗收边在纯白网页上干脆利落
+                    const auto innerHiRect = D2D1::RectF(
+                        rect.left + 1.4f, rect.top + 1.4f, rect.right - 1.4f, rect.bottom - 1.4f);
+                    if (innerHiRect.right > innerHiRect.left && innerHiRect.bottom > innerHiRect.top) {
+                        const float innerHiR = (std::max)(1.0f, radius - 1.4f);
+                        surfaceBrush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.14f));
+                        rt->DrawRoundedRectangle(D2D1::RoundedRect(innerHiRect, innerHiR, innerHiR), surfaceBrush.Get(), 1.0f);
+                    }
+                    surfaceBrush->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.42f));
+                    rt->DrawRoundedRectangle(D2D1::RoundedRect(safeOuterRect, safeR, safeR), surfaceBrush.Get(), 1.0f);
+                } else {
+                    surfaceBrush->SetColor(D2D1::ColorF(15.0f / 255.0f, 23.0f / 255.0f, 42.0f / 255.0f, 0.13f));
+                    rt->DrawRoundedRectangle(D2D1::RoundedRect(safeOuterRect, safeR, safeR), surfaceBrush.Get(), 1.0f);
+                }
             } else {
                 const auto outerContourRect = D2D1::RectF(
                     rect.left - 0.45f, rect.top - 0.45f, rect.right + 0.45f, rect.bottom + 0.45f);
@@ -811,39 +1010,46 @@ void FloatingGlassBar::drawGlassPanel(
         return;
     }
 
-    float topAlpha = baseTint.a;
-    float bottomAlpha = baseTint.a;
+    D2D1_COLOR_F bodyTop{};
+    D2D1_COLOR_F bodyBottom{};
     if (backdropDrawn) {
+        float topAlpha = 0.62f;
+        float bottomAlpha = 0.56f;
         if (material == "acrylic") {
-            // Fluent 2 / Apple Vibrancy 真实透光配方：配合 ~5-6.5px 柔焦底图与 1.22x 色彩提振，
-            // 让背景壁纸曲线与桌面图标轮廓如光学磨砂玻璃般清晰流动，同时严守明/暗极端背景 WCAG 对比度红线。
-            topAlpha = isDark ? 0.65f : 0.68f;
-            bottomAlpha = isDark ? 0.73f : 0.64f;
+            // Fluent 2 / Apple Vibrancy 透光微晶 Tint（配合 ~22px 深度柔焦 + Luminosity 安全走廊）
+            topAlpha = isDark ? 0.58f : 0.56f;
+            bottomAlpha = isDark ? 0.64f : 0.50f;
         } else if (material == "warm") {
-            // 护眼暖纸 / 浓缩咖啡暖调：保留温和暖色底韵的同时释放 22%~27% 真透光层次，告别死板实块
-            topAlpha = isDark ? 0.73f : 0.77f;
-            bottomAlpha = isDark ? 0.78f : 0.73f;
+            topAlpha = isDark ? 0.70f : 0.68f;
+            bottomAlpha = isDark ? 0.75f : 0.62f;
         } else {
-            // 默认 Mica / Mica Alt：告别 0.86 厚白遮盖导致的塑料死白感，释放 ~31.5% 真透光层次并守住 WCAG 对比度
-            topAlpha = isDark ? 0.67f : 0.71f;
-            bottomAlpha = isDark ? 0.75f : 0.66f;
+            // Mica / Mica Alt 透光微晶 Tint
+            topAlpha = isDark ? 0.66f : 0.62f;
+            bottomAlpha = isDark ? 0.70f : 0.56f;
         }
+        bodyTop = isDark
+            ? shiftLuminance(baseTint, +0.020f, topAlpha)
+            : (material == "warm"
+                ? D2D1::ColorF(0xFFFDF8u, topAlpha)
+                : D2D1::ColorF(1.0f, 1.0f, 1.0f, topAlpha));
+        bodyBottom = isDark
+            ? shiftLuminance(baseTint, -0.012f, bottomAlpha)
+            : (material == "warm"
+                ? D2D1::ColorF(0xFBF7ECu, bottomAlpha)
+                : D2D1::ColorF(248.0f / 255.0f, 250.0f / 255.0f, 253.0f / 255.0f, bottomAlpha));
     } else if (material == "warm") {
-        // 无背板降级态（如独立浮窗连续拖拽期）：仅 solid 锁定 1.0f 实底，warm 保留协调微透不退化成死黑褐块
-        topAlpha = isDark ? 0.92f : 0.94f;
-        bottomAlpha = isDark ? 0.94f : 0.92f;
+        // 护眼暖纸实底：100% 不透明温润宣纸 / 暖炭咖啡，零漏黑
+        bodyTop = isDark ? D2D1::ColorF(0x2B2523u, 1.0f) : D2D1::ColorF(0xFFFDF8u, 1.0f);
+        bodyBottom = isDark ? D2D1::ColorF(0x231E1Cu, 1.0f) : D2D1::ColorF(0xFBF8F0u, 1.0f);
+    } else if (isDark) {
+        // 深色极净曜石实底：100% 不透明 #1E2129 -> #16181E 极克制微光感，零发灰
+        bodyTop = D2D1::ColorF(0x1E2129u, 1.0f);
+        bodyBottom = D2D1::ColorF(0x16181Eu, 1.0f);
+    } else {
+        // 浅色极净瓷白实底：顶到底 100% 不透明纯白 #FFFFFF，彻底消灭冷蓝灰发暗渐变与漏黑
+        bodyTop = D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f);
+        bodyBottom = D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f);
     }
-
-    const D2D1_COLOR_F bodyTop = isDark
-        ? shiftLuminance(baseTint, +0.028f, topAlpha)
-        : (material == "warm"
-            ? shiftLuminance(baseTint, +0.012f, topAlpha)
-            : D2D1::ColorF(1.0f, 1.0f, 1.0f, topAlpha));
-    const D2D1_COLOR_F bodyBottom = isDark
-        ? shiftLuminance(baseTint, -0.014f, bottomAlpha)
-        : (material == "warm"
-            ? shiftLuminance(baseTint, -0.008f, bottomAlpha)
-            : D2D1::ColorF(242.0f / 255.0f, 246.0f / 255.0f, 252.0f / 255.0f, bottomAlpha));
 
     D2D1_GRADIENT_STOP bodyStops[2] = {
         { 0.0f, bodyTop },
@@ -899,10 +1105,19 @@ void FloatingGlassBar::drawGlassPanel(
         const auto safeOuterRect = D2D1::RectF(rect.left + 0.5f, rect.top + 0.5f, rect.right - 0.5f, rect.bottom - 0.5f);
         ComPtr<ID2D1SolidColorBrush> safeOuterBrush;
         rt->CreateSolidColorBrush(
-            isDark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.14f)
+            isDark ? D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.42f)
                    : D2D1::ColorF(15.0f / 255.0f, 23.0f / 255.0f, 42.0f / 255.0f, 0.13f),
             safeOuterBrush.GetAddressOf());
         if (safeOuterBrush) {
+            if (isDark) {
+                const auto innerHiRect = D2D1::RectF(rect.left + 1.4f, rect.top + 1.4f, rect.right - 1.4f, rect.bottom - 1.4f);
+                if (innerHiRect.right > innerHiRect.left && innerHiRect.bottom > innerHiRect.top) {
+                    const float innerHiR = (std::max)(1.0f, radius - 1.4f);
+                    safeOuterBrush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.14f));
+                    rt->DrawRoundedRectangle(D2D1::RoundedRect(innerHiRect, innerHiR, innerHiR), safeOuterBrush.Get(), 1.0f);
+                }
+                safeOuterBrush->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.42f));
+            }
             const float safeR = (std::max)(1.0f, radius - 0.5f);
             rt->DrawRoundedRectangle(D2D1::RoundedRect(safeOuterRect, safeR, safeR), safeOuterBrush.Get(), 1.0f);
         }
@@ -911,21 +1126,11 @@ void FloatingGlassBar::drawGlassPanel(
         ComPtr<ID2D1SolidColorBrush> outerBrush;
         rt->CreateSolidColorBrush(
             isDark ? D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.50f)
-                   : D2D1::ColorF(15.0f / 255.0f, 23.0f / 255.0f, 42.0f / 255.0f, 0.115f),
+                   : D2D1::ColorF(15.0f / 255.0f, 23.0f / 255.0f, 42.0f / 255.0f, 0.12f),
             outerBrush.GetAddressOf());
         if (outerBrush) {
             rt->DrawRoundedRectangle(D2D1::RoundedRect(outerContourRect, radius + 0.45f, radius + 0.45f),
-                                     outerBrush.Get(), 0.9f);
-            if (!isDark) {
-                // 浅色画布内浮岛外轮廓之外补一圈极细腻半透明柔白外微光环，压在暗幕+深色背景上立体悬浮不剪纸贴死
-                const auto outerHaloRect = D2D1::RectF(
-                    rect.left - 1.35f, rect.top - 1.35f,
-                    rect.right + 1.35f, rect.bottom + 1.35f);
-                outerBrush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.22f));
-                rt->DrawRoundedRectangle(
-                    D2D1::RoundedRect(outerHaloRect, radius + 1.35f, radius + 1.35f),
-                    outerBrush.Get(), 0.9f);
-            }
+                                     outerBrush.Get(), 0.95f);
         }
     }
 }
@@ -963,19 +1168,23 @@ void FloatingGlassBar::drawOpaqueGlassSurface(
         return;
     }
 
-    const std::string material = tools3000::core::ConfigManager::instance()
-        .get<std::string>("/general/surfaceMaterial", "mica");
+    const auto caps = tools3000::core::RuntimeCapabilities::instance().snapshot();
+    const auto& cfg = tools3000::core::ConfigManager::instance();
+    const std::string overlayStyle = cfg.get<std::string>("/capture/floatingOverlayStyle", "solid");
+    const std::string material = cfg.get<std::string>("/general/surfaceMaterial", "mica");
     const auto baseTint = (displayPalette && displayPalette->isDark == isDark)
         ? displayPalette->panelBg
         : surfaceTint(isDark, material);
 
     // 1. 先用不透明基色填满物理画布四角（防止被 SetWindowRgn 裁切时出现黑角）
-    const D2D1_COLOR_F opaqueBase = D2D1::ColorF(baseTint.r, baseTint.g, baseTint.b, 1.0f);
+    const D2D1_COLOR_F opaqueBase = (material == "warm")
+        ? D2D1::ColorF(isDark ? 0x26211Fu : 0xFFFDF8u, 1.0f)
+        : D2D1::ColorF(isDark ? 0x181A20u : 0xFFFFFFu, 1.0f);
     rt->Clear(opaqueBase);
 
-    // 1b. 若显式挂载了局部模糊背板（且非 solid），先绘制全不透明模糊底图，再叠加同源半透微晶光学渐变
+    // 1b. 仅在光学毛玻璃启用且挂载有效局部模糊背板时绘制模糊底图，否则保持 100% 极净实底
     bool backdropDrawn = false;
-    if (material != "solid" &&
+    if (shouldUseFrostedBackdrop(overlayStyle, material, isHighContrast, caps.transparencyEnabled) &&
         glassBackdrop != nullptr &&
         glassBackdrop->blurredBitmap != nullptr &&
         glassBackdrop->canvasSize.width > 1.0f &&
@@ -1009,34 +1218,41 @@ void FloatingGlassBar::drawOpaqueGlassSurface(
         }
     }
 
-    float topAlpha = 1.0f;
-    float bottomAlpha = 1.0f;
+    D2D1_COLOR_F bodyTop{};
+    D2D1_COLOR_F bodyBottom{};
     if (backdropDrawn) {
+        float topAlpha = 0.62f;
+        float bottomAlpha = 0.56f;
         if (material == "acrylic") {
-            topAlpha = isDark ? 0.65f : 0.68f;
-            bottomAlpha = isDark ? 0.73f : 0.64f;
+            topAlpha = isDark ? 0.58f : 0.56f;
+            bottomAlpha = isDark ? 0.64f : 0.50f;
         } else if (material == "warm") {
-            topAlpha = isDark ? 0.73f : 0.77f;
-            bottomAlpha = isDark ? 0.78f : 0.73f;
+            topAlpha = isDark ? 0.70f : 0.68f;
+            bottomAlpha = isDark ? 0.75f : 0.62f;
         } else {
-            topAlpha = isDark ? 0.67f : 0.71f;
-            bottomAlpha = isDark ? 0.75f : 0.66f;
+            topAlpha = isDark ? 0.66f : 0.62f;
+            bottomAlpha = isDark ? 0.70f : 0.56f;
         }
+        bodyTop = isDark
+            ? shiftLuminance(baseTint, +0.020f, topAlpha)
+            : (material == "warm"
+                ? D2D1::ColorF(0xFFFDF8u, topAlpha)
+                : D2D1::ColorF(1.0f, 1.0f, 1.0f, topAlpha));
+        bodyBottom = isDark
+            ? shiftLuminance(baseTint, -0.012f, bottomAlpha)
+            : (material == "warm"
+                ? D2D1::ColorF(0xFBF7ECu, bottomAlpha)
+                : D2D1::ColorF(248.0f / 255.0f, 250.0f / 255.0f, 253.0f / 255.0f, bottomAlpha));
+    } else if (material == "warm") {
+        bodyTop = isDark ? D2D1::ColorF(0x2B2523u, 1.0f) : D2D1::ColorF(0xFFFDF8u, 1.0f);
+        bodyBottom = isDark ? D2D1::ColorF(0x231E1Cu, 1.0f) : D2D1::ColorF(0xFBF8F0u, 1.0f);
+    } else if (isDark) {
+        bodyTop = D2D1::ColorF(0x1E2129u, 1.0f);
+        bodyBottom = D2D1::ColorF(0x16181Eu, 1.0f);
+    } else {
+        bodyTop = D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f);
+        bodyBottom = D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f);
     }
-
-    // 2. 与 drawGlassPanel 同源的丝滑垂直微晶光感渐变
-    const D2D1_COLOR_F bodyTop = isDark
-        ? shiftLuminance(opaqueBase, +0.026f, topAlpha)
-        : (material == "warm"
-            ? shiftLuminance(opaqueBase, +0.012f, topAlpha)
-            : (backdropDrawn ? D2D1::ColorF(1.0f, 1.0f, 1.0f, topAlpha)
-                             : shiftLuminance(opaqueBase, +0.016f, topAlpha)));
-    const D2D1_COLOR_F bodyBottom = isDark
-        ? shiftLuminance(opaqueBase, -0.014f, bottomAlpha)
-        : (material == "warm"
-            ? shiftLuminance(opaqueBase, -0.008f, bottomAlpha)
-            : (backdropDrawn ? D2D1::ColorF(242.0f / 255.0f, 246.0f / 255.0f, 252.0f / 255.0f, bottomAlpha)
-                             : shiftLuminance(opaqueBase, -0.024f, bottomAlpha)));
 
     D2D1_GRADIENT_STOP bodyStops[2] = { { 0.0f, bodyTop }, { 1.0f, bodyBottom } };
     ComPtr<ID2D1GradientStopCollection> bodyStopCol;
@@ -1079,16 +1295,27 @@ void FloatingGlassBar::drawOpaqueGlassSurface(
         }
     }
 
-    // 4. 细腻内分离外框丝（确保白底与暗底均有精致边界感）
+    // 4. 细腻双环分离外框丝（深色最外 0.5px 暗收边 + 内缩 1.4px 微白高光，确保纯白网页与深暗壁纸均干脆利落）
     const D2D1_RECT_F safeOuterRect = D2D1::RectF(
         rect.left + 0.5f, rect.top + 0.5f,
         rect.right - 0.5f, rect.bottom - 0.5f);
     ComPtr<ID2D1SolidColorBrush> safeOuterBrush;
     rt->CreateSolidColorBrush(
-        isDark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.14f)
+        isDark ? D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.42f)
                : D2D1::ColorF(15.0f / 255.0f, 23.0f / 255.0f, 42.0f / 255.0f, 0.13f),
         safeOuterBrush.GetAddressOf());
     if (safeOuterBrush) {
+        if (isDark) {
+            const D2D1_RECT_F innerHiRect = D2D1::RectF(
+                rect.left + 1.4f, rect.top + 1.4f,
+                rect.right - 1.4f, rect.bottom - 1.4f);
+            if (innerHiRect.right > innerHiRect.left && innerHiRect.bottom > innerHiRect.top) {
+                const float innerHiR = (std::max)(1.0f, radius - 1.4f);
+                safeOuterBrush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.14f));
+                rt->DrawRoundedRectangle(D2D1::RoundedRect(innerHiRect, innerHiR, innerHiR), safeOuterBrush.Get(), 1.0f);
+            }
+            safeOuterBrush->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.42f));
+        }
         const float safeR = (std::max)(1.0f, radius - 0.5f);
         rt->DrawRoundedRectangle(D2D1::RoundedRect(safeOuterRect, safeR, safeR), safeOuterBrush.Get(), 1.0f);
     }
@@ -1109,23 +1336,18 @@ void FloatingGlassBar::drawButtonPill(
     auto rr = D2D1::RoundedRect(rect, radius, radius);
 
     if (isConfirm) {
-        const D2D1_COLOR_F rawBase = effectiveAccentColor(alpha);
-        // 温和收敛饱和度与微辉光，使确认按钮清润轻盈、与工具栏视觉体量和谐平衡
-        const D2D1_COLOR_F base = D2D1::ColorF(
-            clamp01(rawBase.r * 0.92f + 0.08f * 0.30f),
-            clamp01(rawBase.g * 0.94f + 0.06f * 0.45f),
-            clamp01(rawBase.b * 0.96f + 0.04f * 0.85f),
-            alpha);
-        const float hoverBoost = isHovered ? 0.05f : 0.0f;
+        // 保留品牌强调色清脆明快质感，杜绝灰化冲淡发闷
+        const D2D1_COLOR_F base = effectiveAccentColor(alpha);
+        const float hoverBoost = isHovered ? 0.06f : 0.0f;
         const D2D1_COLOR_F topCol = D2D1::ColorF(
-            clamp01(base.r + (1.0f - base.r) * (0.09f + hoverBoost)),
-            clamp01(base.g + (1.0f - base.g) * (0.09f + hoverBoost)),
-            clamp01(base.b + (1.0f - base.b) * (0.09f + hoverBoost)),
+            clamp01(base.r + (1.0f - base.r) * (0.06f + hoverBoost)),
+            clamp01(base.g + (1.0f - base.g) * (0.06f + hoverBoost)),
+            clamp01(base.b + (1.0f - base.b) * (0.06f + hoverBoost)),
             alpha);
         const D2D1_COLOR_F botCol = D2D1::ColorF(
-            clamp01(base.r * (0.95f + hoverBoost * 0.5f)),
-            clamp01(base.g * (0.95f + hoverBoost * 0.5f)),
-            clamp01(base.b * (0.97f + hoverBoost * 0.35f)),
+            clamp01(base.r * (0.94f + hoverBoost * 0.45f)),
+            clamp01(base.g * (0.94f + hoverBoost * 0.45f)),
+            clamp01(base.b * (0.94f + hoverBoost * 0.45f)),
             alpha);
 
         // 克制贴边同色微辉光（轻盈通透不厚重）

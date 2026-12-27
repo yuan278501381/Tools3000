@@ -1629,7 +1629,7 @@ public:
     }
 
     bool canHandleFast(
-        HWND,
+        HWND fgRoot,
         std::wstring_view rootClass,
         std::wstring_view processNameLower,
         HWND focusHwnd,
@@ -1640,7 +1640,9 @@ public:
                 rootClass, processNameLower, focusClass, hasCaret, inMenuMode)) {
             return false;
         }
-        return !(focusHwnd && IsWindow(focusHwnd) && hasVisibleDirectEditChildFast(focusHwnd));
+        // 仅当焦点位于具体列表子控件时检查内联重命名 Edit 子窗；顶层表单常驻可见地址栏/过滤框不可误杀
+        return !(focusHwnd && focusHwnd != fgRoot && IsWindow(focusHwnd) &&
+                 hasVisibleDirectEditChildFast(focusHwnd));
     }
 
     std::optional<std::wstring> resolveSelectedFile(HWND fgRoot) const override {
@@ -1666,9 +1668,8 @@ public:
             out.filePath = reply.selectedPaths.front();
             return out;
         }
-        if (reply.ipcSucceeded) {
-            return out;
-        }
+        LOG_DEBUG("XyplorerQuickLookProvider: WM_COPYDATA empty/unreachable (ipcSucceeded={}, rawLen={}), falling back to UIA",
+                  reply.ipcSucceeded, reply.rawReply.size());
 
         // 轨 2（优雅回退）：IPC 不可达时走单点 UIA 焦点标签 + 标题/控件目录解析（零剪贴板污染）
         std::vector<std::wstring> dirs;
@@ -1736,6 +1737,14 @@ CollectedQuickLookFocus collectQuickLookFocusContext(
     CollectedQuickLookFocus out{};
     constexpr DWORD kMenuFlags = GUI_INMENUMODE | GUI_POPUPMENUMODE | GUI_SYSTEMMENUMODE;
 
+    auto hasActiveCaret = [](const GUITHREADINFO& gti) noexcept -> bool {
+        if (!gti.hwndCaret || !IsWindow(gti.hwndCaret)) return false;
+        const bool visible = (IsWindowVisible(gti.hwndCaret) != FALSE);
+        const bool belongs = !gti.hwndFocus || gti.hwndCaret == gti.hwndFocus ||
+                             (IsChild(gti.hwndFocus, gti.hwndCaret) != FALSE);
+        return QuickLookSelectionRegistry::isBlockingCaretWindow(true, visible, gti.hwndFocus != nullptr, belongs);
+    };
+
     HWND fgFocus = nullptr;
     std::wstring fgFocusClass;
     const DWORD fgTid = GetWindowThreadProcessId(fgRoot, nullptr);
@@ -1743,7 +1752,7 @@ CollectedQuickLookFocus collectQuickLookFocusContext(
     fgGti.cbSize = sizeof(fgGti);
     if (fgTid != 0 && GetGUIThreadInfo(fgTid, &fgGti)) {
         fgFocus = fgGti.hwndFocus;
-        out.hasCaret = out.hasCaret || (fgGti.hwndCaret != nullptr);
+        out.hasCaret = out.hasCaret || hasActiveCaret(fgGti);
         out.inMenuMode = out.inMenuMode || ((fgGti.flags & kMenuFlags) != 0);
         if (fgFocus) {
             fgFocusClass = getClassNameW(fgFocus);
@@ -1757,7 +1766,7 @@ CollectedQuickLookFocus collectQuickLookFocusContext(
         globalGti.cbSize = sizeof(globalGti);
         if (GetGUIThreadInfo(0, &globalGti)) {
             globalFocus = globalGti.hwndFocus;
-            out.hasCaret = out.hasCaret || (globalGti.hwndCaret != nullptr);
+            out.hasCaret = out.hasCaret || hasActiveCaret(globalGti);
             out.inMenuMode = out.inMenuMode || ((globalGti.flags & kMenuFlags) != 0);
             if (globalFocus) {
                 globalFocusClass = getClassNameW(globalFocus);

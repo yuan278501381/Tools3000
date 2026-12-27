@@ -2,7 +2,7 @@
 // hover_preview.rs — 剪贴板卡片窗外悬停放大预览 Hover Intent 状态机与纯策略 (#160)
 // ─────────────────────────────────────────────────────────────────────────────
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::json;
 use slint::{Timer, TimerMode};
@@ -11,6 +11,9 @@ use crate::protocol::{ClipboardItemDto, SettingsPayload};
 
 pub const HOVER_PREVIEW_OPEN_DELAY_MS: u64 = 280;
 pub const HOVER_PREVIEW_HIDE_GRACE_MS: u64 = 70;
+/// 原生 OLE 拖拽结束后的极短悬停抑制窗（ms）：阻断 DoDragDrop 吞掉 WM_MOUSELEAVE 后
+/// Slint 残留 has-hover 瞬间重派幽灵悬停预览，同时小于 HOVER_PREVIEW_OPEN_DELAY_MS 不伤正常悬停体验。
+pub const HOVER_PREVIEW_POST_DRAG_SUPPRESS_MS: u64 = 250;
 
 /// 判定当前剪贴板设置下是否允许卡片悬停窗外放大预览 (#160)
 pub fn hover_preview_allowed_for_settings(settings: &SettingsPayload) -> bool {
@@ -54,6 +57,7 @@ pub struct HoverPreviewState {
     pub hide_timer: Option<Timer>,
     pub active_id: u64,
     pub pending_id: u64,
+    pub suppress_until: Option<Instant>,
 }
 
 impl HoverPreviewState {
@@ -66,6 +70,47 @@ impl HoverPreviewState {
         was_open
     }
 
+    /// 拖拽进入或结束时强制清空所有待显示/已显示态，并武装极短拖放后抑制窗 (#567)
+    pub fn arm_post_drag_suppression(&mut self, now: Instant) -> bool {
+        let was_open = self.reset_and_take_was_open();
+        self.suppress_until = Some(now + Duration::from_millis(HOVER_PREVIEW_POST_DRAG_SUPPRESS_MS));
+        was_open
+    }
+
+    pub fn is_suppressed_at(&self, now: Instant) -> bool {
+        self.suppress_until.is_some_and(|until| now < until)
+    }
+
+    /// 延迟预约定时器触发时的统一二次核验（下沉至 hover_preview 模块，防拖拽/离窗后幽灵弹框）
+    pub fn try_commit_scheduled_open(
+        &mut self,
+        id: u64,
+        settings: &SettingsPayload,
+        overlay_blocking: bool,
+        dragging: bool,
+        cursor_inside_window: bool,
+        runtime_visible: bool,
+        now: Instant,
+    ) -> bool {
+        self.open_timer = None;
+        if self.pending_id == id
+            && !overlay_blocking
+            && !dragging
+            && cursor_inside_window
+            && !self.is_suppressed_at(now)
+            && hover_preview_allowed_for_settings(settings)
+            && runtime_visible
+        {
+            self.active_id = id;
+            true
+        } else {
+            if self.pending_id == id {
+                self.pending_id = 0;
+            }
+            false
+        }
+    }
+
     pub fn plan_hover_enter(
         &mut self,
         settings: &SettingsPayload,
@@ -73,10 +118,40 @@ impl HoverPreviewState {
         dragging: bool,
         item: Option<&ClipboardItemDto>,
     ) -> HoverEnterDecision {
-        if !hover_preview_allowed_for_settings(settings) || overlay_blocking || dragging {
+        self.plan_hover_enter_at(
+            settings,
+            overlay_blocking,
+            dragging,
+            true,
+            Instant::now(),
+            item,
+        )
+    }
+
+    pub fn plan_hover_enter_at(
+        &mut self,
+        settings: &SettingsPayload,
+        overlay_blocking: bool,
+        dragging: bool,
+        cursor_inside_window: bool,
+        now: Instant,
+        item: Option<&ClipboardItemDto>,
+    ) -> HoverEnterDecision {
+        if !hover_preview_allowed_for_settings(settings)
+            || overlay_blocking
+            || dragging
+            || !cursor_inside_window
+            || self.is_suppressed_at(now)
+        {
             self.open_timer = None;
             self.hide_timer = None;
             self.pending_id = 0;
+            if (!cursor_inside_window || dragging || self.is_suppressed_at(now))
+                && self.active_id != 0
+            {
+                self.active_id = 0;
+                return HoverEnterDecision::HideExisting;
+            }
             return HoverEnterDecision::Ignore;
         }
         let Some(it) = item else {
@@ -277,5 +352,73 @@ mod tests {
         assert_eq!(st.pending_id, 0);
         assert!(st.reset_and_take_was_open());
         assert!(!st.plan_hover_leave(0));
+    }
+
+    #[test]
+    fn hover_preview_blocks_post_drag_ghost_resurrection_and_outside_cursor() {
+        let mut s = SettingsPayload::default();
+        s.hover_preview_mode = "always".to_string();
+        let mut img = ClipboardItemDto::default();
+        img.id = 301;
+        img.kind = "image".to_string();
+        img.image_width = 1280;
+        img.image_height = 720;
+
+        let t0 = Instant::now();
+        let mut st = HoverPreviewState::default();
+        st.active_id = 301;
+
+        // 1. 原生拖拽开始/结束武装冷却抑制窗：立即清空 active/pending 并报告先前打开过
+        assert!(st.arm_post_drag_suppression(t0));
+        assert_eq!(st.active_id, 0);
+        assert_eq!(st.pending_id, 0);
+        assert!(st.is_suppressed_at(t0));
+        assert!(st.is_suppressed_at(t0 + Duration::from_millis(HOVER_PREVIEW_POST_DRAG_SUPPRESS_MS - 1)));
+
+        // 2. 冷却期内即便 Slint 残留 has-hover 触发 hover enter，也必须被完全忽略
+        assert_eq!(
+            st.plan_hover_enter_at(
+                &s,
+                false,
+                false,
+                true,
+                t0 + Duration::from_millis(50),
+                Some(&img),
+            ),
+            HoverEnterDecision::Ignore
+        );
+
+        // 3. 冷却期已过，但实时光标在剪贴板窗外（如刚拖图到反馈窗口松手）-> 仍阻断且若已有残留预览则立即 HideExisting
+        let after_cooldown = t0 + Duration::from_millis(HOVER_PREVIEW_POST_DRAG_SUPPRESS_MS + 10);
+        assert!(!st.is_suppressed_at(after_cooldown));
+        assert_eq!(
+            st.plan_hover_enter_at(&s, false, false, false, after_cooldown, Some(&img)),
+            HoverEnterDecision::Ignore
+        );
+        st.active_id = 301;
+        assert_eq!(
+            st.plan_hover_enter_at(&s, false, false, false, after_cooldown, Some(&img)),
+            HoverEnterDecision::HideExisting
+        );
+        assert_eq!(st.active_id, 0);
+
+        // 4. 冷却期已过且光标确实回到剪贴板窗内 -> 正常恢复预约预览
+        assert_eq!(
+            st.plan_hover_enter_at(&s, false, false, true, after_cooldown, Some(&img)),
+            HoverEnterDecision::ScheduleOpen(301)
+        );
+
+        // 5. 延迟预约定时器触发时的二次核验：若中途进入拖拽、光标离窗或被抑制，必须取消挂起并拒绝弹出
+        assert!(!st.try_commit_scheduled_open(301, &s, false, true, true, true, after_cooldown));
+        assert_eq!(st.pending_id, 0);
+        assert_eq!(st.active_id, 0);
+
+        st.pending_id = 301;
+        assert!(!st.try_commit_scheduled_open(301, &s, false, false, false, true, after_cooldown));
+        assert_eq!(st.pending_id, 0);
+
+        st.pending_id = 301;
+        assert!(st.try_commit_scheduled_open(301, &s, false, false, true, true, after_cooldown));
+        assert_eq!(st.active_id, 301);
     }
 }

@@ -153,7 +153,9 @@ pub(super) fn localize_data_dir_reason(
             i18n::tr_zh_str("不能直接选择磁盘根目录，请新建或选择子文件夹")
         }
         "system_protected_dir" | "system_directory" | "protected_dir" => {
-            i18n::tr_zh_str("不能选择系统受保护目录（如 Windows 或 Program Files），请更换其他位置")
+            i18n::tr_zh_str(
+                "不能选择系统受保护目录（如 Windows、Program Files）、程序安装目录或用户主目录根路径，请选择独立文件夹（如 D:\\Tools3000Data）",
+            )
         }
         "same_directory" | "same_dir" => {
             i18n::tr_zh_str("所选目录与当前数据目录相同，无需更改")
@@ -1623,5 +1625,12 @@ mod tests {
             assert!(!msg.trim().is_empty(), "empty message for reason {code}");
             assert_ne!(msg, code, "raw reason code leaked for {code}");
         }
+        let protected = localize_data_dir_reason("system_protected_dir", "", 0, 0, false);
+        assert!(
+            (protected.contains("程序安装目录") && protected.contains("用户主目录根路径"))
+                || (protected.contains("installation directory")
+                    && protected.contains("user profile root")),
+            "system_protected_dir message must mention install dir and user profile root, got: {protected}"
+        );
     }
 }

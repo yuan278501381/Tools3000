@@ -195,6 +195,7 @@ void OcrResultWindow::resetWorkbenchRuntimeState(bool clearCallbacks) {
     m_translation = {};
     m_engineSources.clear();
     m_onPinToDesktop = {};
+    m_onPinTextToDesktop = {};
     m_onRequestTranslate = {};
     m_onRequestTranslateText = {};
     m_onRequestReRecognize = {};
@@ -209,7 +210,7 @@ void OcrResultWindow::resetWorkbenchRuntimeState(bool clearCallbacks) {
 void OcrResultWindow::clearPressedInteractionState() noexcept {
     m_draggingWindow = m_dragPendingUnmaximize = m_draggingScrollbar = m_isDrawingRoi = false;
     m_isPanningCanvas = m_panningWithMiddleBtn = m_panDragMoved = false;
-    m_isCanvasCharSelecting = m_canvasDragMoved = m_isMarqueeSelecting = m_isSelectingText = false;
+    m_isCanvasCharSelecting = m_canvasDragMoved = m_isMarqueeSelecting = m_isSelectingText = m_isSelectingRows = false;
     m_canvasMouseDownLine = m_pressedActionPill = m_pressedViewTab = m_pressedLineCopyBtn = -1;
     m_pressedZoomBarBtn = OcrZoomBarButton::None;
     m_pressedCanvasStyleBtn = m_pressedTranslateBtn = m_pressedPinBtn = m_pressedCopyTableBtn = false;
@@ -332,6 +333,7 @@ void OcrResultWindow::minimizeWindow() {
     if (!m_hwnd || !IsWindow(m_hwnd)) return;
     clearPressedInteractionState();
     m_hoverTopMin = m_hoverTopMax = m_hoverTopClose = false;
+    m_hoverLineIndexCol = false;
     m_hoverZoomBarBtn = OcrZoomBarButton::None;
     ShowWindow(m_hwnd, SW_MINIMIZE);
 }
@@ -465,6 +467,79 @@ bool OcrResultWindow::toggleTextPaneTranslation(const std::string& targetLangCod
            });
     }
     return true;
+}
+
+bool OcrResultWindow::triggerTopBarTranslate(const std::string& targetLangCode) {
+    if (effectiveViewMode() == OcrViewMode::Text) {
+        return toggleTextPaneTranslation(targetLangCode);
+    }
+    return triggerInWindowTranslate(targetLangCode);
+}
+
+bool OcrResultWindow::triggerPinTextToDesktop() {
+    if (m_isLoadingState || !m_onPinTextToDesktop) return false;
+    const std::wstring textW = m_document.textWide();
+    if (textW.find_first_not_of(L" \t\r\n") == std::wstring::npos) {
+        const bool zh = tools3000::core::isUiLanguageChinese();
+        setTransientNotice(tools3000::core::trWCstrFor(zh, L"暂无可贴文本", L"No text to pin"), 1800ULL);
+        return false;
+    }
+    RECT wr{};
+    if (m_hwnd && IsWindow(m_hwnd)) {
+        GetWindowRect(m_hwnd, &wr);
+    } else if (m_hasAnchorRect) {
+        wr = m_anchorRect;
+    }
+    auto pinTextCb = m_onPinTextToDesktop;
+    if (pinTextCb(textW, wr)) {
+        hide();
+        return true;
+    }
+    return false;
+}
+
+bool OcrResultWindow::triggerTopBarPin() {
+    if (effectiveViewMode() == OcrViewMode::Text) {
+        return triggerPinTextToDesktop();
+    }
+    return triggerPinToDesktop();
+}
+
+std::wstring OcrResultWindow::resolveTopBarTranslateLabel(bool chinese) const {
+    if (effectiveViewMode() == OcrViewMode::Text) {
+        if (m_textPaneTrans.inFlight) {
+            return tools3000::core::trWCstrFor(chinese, L"翻译中...", L"Translating...");
+        }
+        if (m_textPaneTrans.showingTranslated) {
+            return tools3000::core::trWCstrFor(chinese, L"显示原文", L"Show Original");
+        }
+        return tools3000::core::trWCstrFor(chinese, L"翻译文本", L"Translate Text");
+    }
+    if (m_translatingInFlight) {
+        return chinese ? L"翻译中" : L"...";
+    }
+    if (isShowingTranslated()) {
+        return chinese ? L"看原文" : L"Original";
+    }
+    return hasTranslation()
+        ? (chinese ? L"看译图" : L"Translated")
+        : (chinese ? L"翻译" : L"Translate");
+}
+
+std::wstring OcrResultWindow::resolveTopBarPinLabel(bool chinese) const {
+    if (effectiveViewMode() == OcrViewMode::Text) {
+        return tools3000::core::trWCstrFor(chinese, L"贴为文本", L"Pin as Text");
+    }
+    return chinese ? L"转为贴图" : L"Pin";
+}
+
+bool OcrResultWindow::hasRenderedTextTranslatePillForTest() const noexcept {
+    for (const auto& pill : m_actionPills) {
+        if (pill.id == WorkbenchActionId::ToggleTextTranslation) {
+            return true;
+        }
+    }
+    return false;
 }
 
 bool OcrResultWindow::createResources() {
@@ -823,338 +898,23 @@ void OcrResultWindow::rebuildTextLayout() {
     };
     clampPos(m_selAnchor);
     clampPos(m_selCaret);
-}
-
-bool OcrResultWindow::undoEdit() {
-    if (m_isLoadingState || !m_document.undo()) return false;
-    rebuildTextLayout();
-    if (!m_lines.empty() && m_selCaret.isValid()) {
-        m_selCaret.line = std::clamp(m_selCaret.line, 0, static_cast<int>(m_lines.size()) - 1);
-        m_selCaret.offset = (std::min)(m_selCaret.offset, static_cast<UINT32>(m_lines[m_selCaret.line].text.size()));
-        m_selAnchor = m_selCaret;
-    } else {
-        clearSelection();
-    }
-    const bool zh = tools3000::core::isUiLanguageChinese();
-    setTransientNotice(tools3000::core::trWCstrFor(zh, L"已撤销", L"Undone"), 1400ULL);
-    return true;
-}
-
-bool OcrResultWindow::redoEdit() {
-    if (m_isLoadingState || !m_document.redo()) return false;
-    rebuildTextLayout();
-    if (!m_lines.empty() && m_selCaret.isValid()) {
-        m_selCaret.line = std::clamp(m_selCaret.line, 0, static_cast<int>(m_lines.size()) - 1);
-        m_selCaret.offset = (std::min)(m_selCaret.offset, static_cast<UINT32>(m_lines[m_selCaret.line].text.size()));
-        m_selAnchor = m_selCaret;
-    } else {
-        clearSelection();
-    }
-    const bool zh = tools3000::core::isUiLanguageChinese();
-    setTransientNotice(tools3000::core::trWCstrFor(zh, L"已重做", L"Redone"), 1400ULL);
-    return true;
-}
-
-bool OcrResultWindow::restoreOriginalText() {
-    if (m_isLoadingState) return false;
-    const bool zh = tools3000::core::isUiLanguageChinese();
-    if (!m_document.restoreOriginal()) {
-        setTransientNotice(tools3000::core::trWCstrFor(zh, L"当前已是原始识别文本", L"Already original text"), 1600ULL);
-        return false;
-    }
-    clearSelection();
-    rebuildTextLayout();
-    setTransientNotice(tools3000::core::trWCstrFor(zh, L"已还原原文", L"Restored original"), 1800ULL);
-    return true;
-}
-
-std::string OcrResultWindow::formatActiveMergedModeForSelection(const std::string& rawUtf8) const {
-    if (!m_document.isMergeParagraphsEnabled() || rawUtf8.empty() || rawUtf8.find('\n') == std::string::npos) {
-        return rawUtf8;
-    }
-    const std::string_view effectiveMode =
-        (m_document.defaultLineBreakMode() == OcrEngine::kLineBreakModeSingleLine)
-            ? std::string_view(OcrEngine::kLineBreakModeSingleLine)
-            : std::string_view(OcrEngine::kLineBreakModeSmartMerge);
-    return OcrEngine::formatTextForLineBreakModeUtf8(rawUtf8, effectiveMode);
-}
-
-void OcrResultWindow::setMergeParagraphs(bool enabled) {
-    if (m_isLoadingState || m_document.isMergeParagraphsEnabled() == enabled) return;
-    if (!m_document.setMergeParagraphs(enabled)) return;
-    m_hoverLineIndex = m_hoverLineCopyBtn = m_pressedLineCopyBtn = m_copiedLineIndex = -1;
-    m_scrollY = 0.0f;
-    clearSelection();
-    rebuildTextLayout();
-    if (m_hwnd && IsWindowVisible(m_hwnd)) {
-        render();
-    }
-}
-
-void OcrResultWindow::moveCaretVertical(int lineDelta, bool extendSelection) {
-    if (m_lines.empty() || (!m_hasCaret && !hasSelection())) return;
-    TextPosition basePos = m_selCaret;
-    if (!extendSelection && hasSelection()) {
-        basePos = (lineDelta < 0)
-            ? ((m_selAnchor < m_selCaret) ? m_selAnchor : m_selCaret)
-            : ((m_selAnchor < m_selCaret) ? m_selCaret : m_selAnchor);
-    }
-    const int maxLine = static_cast<int>(m_lines.size()) - 1;
-    const int curLine = std::clamp(basePos.line, 0, maxLine);
-    const int targetLine = std::clamp(curLine + lineDelta, 0, maxLine);
-    UINT32 curOff = (std::min)(basePos.offset, static_cast<UINT32>(m_lines[curLine].text.size()));
-
-    UINT32 targetOff = (std::min)(curOff, static_cast<UINT32>(m_lines[targetLine].text.size()));
-    if (targetLine != curLine && m_lines[curLine].layout && m_lines[targetLine].layout) {
-        FLOAT cx = 0.0f;
-        FLOAT cy = 0.0f;
-        DWRITE_HIT_TEST_METRICS cm{};
-        if (SUCCEEDED(m_lines[curLine].layout->HitTestTextPosition(curOff, FALSE, &cx, &cy, &cm))) {
-            BOOL isTrailing = FALSE;
-            BOOL isInside = FALSE;
-            DWRITE_HIT_TEST_METRICS tm{};
-            const float probeY = (lineDelta < 0) ? (std::max)(0.0f, m_lines[targetLine].height - 8.0f * m_scale) : 2.0f;
-            if (SUCCEEDED(m_lines[targetLine].layout->HitTestPoint(cx, probeY, &isTrailing, &isInside, &tm))) {
-                targetOff = (std::min)(
-                    tm.textPosition + (isTrailing ? tm.length : 0u),
-                    static_cast<UINT32>(m_lines[targetLine].text.size()));
-            }
-        }
-    }
-
-    m_selCaret = {targetLine, targetOff};
-    if (!extendSelection) m_selAnchor = m_selCaret;
-    m_hasCaret = true;
-    syncImeState(false);
-    scrollTextLineIntoView(targetLine);
-    render();
-}
-
-void OcrResultWindow::moveCaretLineEdge(bool toEnd, bool extendSelection) {
-    if (m_lines.empty() || (!m_hasCaret && !hasSelection())) return;
-    const int curLine = std::clamp(m_selCaret.line, 0, static_cast<int>(m_lines.size()) - 1);
-    const UINT32 edgeOff = toEnd ? static_cast<UINT32>(m_lines[curLine].text.size()) : 0u;
-    m_selCaret = {curLine, edgeOff};
-    if (!extendSelection) m_selAnchor = m_selCaret;
-    m_hasCaret = true;
-    syncImeState(false);
-    scrollTextLineIntoView(curLine);
-    render();
-}
-
-std::string OcrResultWindow::selectAndCopyWordAt(TextPosition pos) {
-    if (m_lines.empty() || !pos.isValid()) return {};
-    const int lineIdx = std::clamp(pos.line, 0, static_cast<int>(m_lines.size()) - 1);
-    const std::wstring& lineStr = m_lines[lineIdx].text;
-    if (lineStr.empty()) return {};
-
-    size_t pivot = (std::min)(static_cast<size_t>(pos.offset), lineStr.size() - 1);
-    if (classifyWordChar(lineStr[pivot]) == 0 && pivot > 0 && classifyWordChar(lineStr[pivot - 1]) != 0) {
-        --pivot;
-    }
-    const int cls = classifyWordChar(lineStr[pivot]);
-    if (cls == 0) return {};
-
-    size_t wStart = pivot;
-    while (wStart > 0 && classifyWordChar(lineStr[wStart - 1]) == cls) {
-        --wStart;
-    }
-    size_t wEnd = pivot + 1;
-    while (wEnd < lineStr.size() && classifyWordChar(lineStr[wEnd]) == cls) {
-        ++wEnd;
-    }
-    // 剔除西文词块首尾多余句点
-    if (cls == 1) {
-        while (wStart < wEnd && lineStr[wStart] == L'.') ++wStart;
-        while (wEnd > wStart && lineStr[wEnd - 1] == L'.') --wEnd;
-        if (wStart >= wEnd) {
-            wStart = pivot;
-            wEnd = pivot + 1;
-        }
-    }
-
-    m_selAnchor = {lineIdx, static_cast<UINT32>(wStart)};
-    m_selCaret = {lineIdx, static_cast<UINT32>(wEnd)};
-    m_hasCaret = true;
-    m_isSelectingText = false;
-    syncImeState(false);
-
-    const std::string wordUtf8 = selectedTextUtf8();
-    if (!wordUtf8.empty()) {
-        m_copySucceeded = tools3000::core::WinUtils::copyToClipboard(wordUtf8);
-        m_copiedLineIndex = -1;
-        m_copiedSelection = false;
-        m_copiedWord = true;
-        m_copiedTime = GetTickCount64();
-        if (m_hwnd) SetTimer(m_hwnd, CopyStateTimerId, CopyStateDurationMs, nullptr);
-    }
-    if (m_hwnd && IsWindowVisible(m_hwnd)) {
-        render();
-    }
-    return wordUtf8;
-}
-
-void OcrResultWindow::insertTextAtCaret(const std::wstring& text) {
-    if (m_isLoadingState || text.empty()) return;
-    const auto outcome = m_document.insertText(
-        {m_selAnchor.line, m_selAnchor.offset},
-        {m_selCaret.line, m_selCaret.offset},
-        text);
-    if (!outcome.changed) return;
-    m_selAnchor = {outcome.newAnchor.line, outcome.newAnchor.offset};
-    m_selCaret = {outcome.newCaret.line, outcome.newCaret.offset};
-    m_hasCaret = true;
-    syncImeState(false);
-    rebuildTextLayout();
-    scrollTextLineIntoView(m_selCaret.line);
-    if (m_hwnd && IsWindowVisible(m_hwnd)) render();
-}
-
-void OcrResultWindow::deleteBackwardAtCaret() {
-    if (m_isLoadingState || !m_selCaret.isValid()) return;
-    const auto outcome = m_document.deleteBackward(
-        {m_selAnchor.line, m_selAnchor.offset},
-        {m_selCaret.line, m_selCaret.offset});
-    if (!outcome.changed) return;
-    m_selAnchor = {outcome.newAnchor.line, outcome.newAnchor.offset};
-    m_selCaret = {outcome.newCaret.line, outcome.newCaret.offset};
-    m_hasCaret = true;
-    syncImeState(false);
-    rebuildTextLayout();
-    scrollTextLineIntoView(m_selCaret.line);
-    if (m_hwnd && IsWindowVisible(m_hwnd)) render();
-}
-
-void OcrResultWindow::deleteForwardAtCaret() {
-    if (m_isLoadingState || !m_selCaret.isValid()) return;
-    const auto outcome = m_document.deleteForward(
-        {m_selAnchor.line, m_selAnchor.offset},
-        {m_selCaret.line, m_selCaret.offset});
-    if (!outcome.changed) return;
-    m_selAnchor = {outcome.newAnchor.line, outcome.newAnchor.offset};
-    m_selCaret = {outcome.newCaret.line, outcome.newCaret.offset};
-    m_hasCaret = true;
-    syncImeState(false);
-    rebuildTextLayout();
-    scrollTextLineIntoView(m_selCaret.line);
-    if (m_hwnd && IsWindowVisible(m_hwnd)) render();
-}
-
-bool OcrResultWindow::hasSelection() const noexcept {
-    return m_selAnchor.isValid() && m_selCaret.isValid() && m_selAnchor != m_selCaret && !m_lines.empty();
-}
-
-std::string OcrResultWindow::selectedTextUtf8() const {
-    if (!hasSelection()) return {};
-    TextPosition start = (m_selAnchor < m_selCaret) ? m_selAnchor : m_selCaret;
-    TextPosition end = (m_selAnchor < m_selCaret) ? m_selCaret : m_selAnchor;
-
-    const int maxLine = static_cast<int>(m_lines.size()) - 1;
-    start.line = std::clamp(start.line, 0, maxLine);
-    end.line = std::clamp(end.line, 0, maxLine);
-    start.offset = (std::min)(start.offset, static_cast<UINT32>(m_lines[start.line].text.size()));
-    end.offset = (std::min)(end.offset, static_cast<UINT32>(m_lines[end.line].text.size()));
-
-    std::wstring selectedWide;
-    if (start.line == end.line) {
-        if (end.offset > start.offset) {
-            selectedWide = m_lines[start.line].text.substr(start.offset, end.offset - start.offset);
-        }
-    } else {
-        for (int i = start.line; i <= end.line; ++i) {
-            if (i > start.line) selectedWide += L"\r\n";
-            const auto& lineText = m_lines[i].text;
-            if (i == start.line) {
-                selectedWide += lineText.substr(start.offset);
-            } else if (i == end.line) {
-                selectedWide += lineText.substr(0, end.offset);
-            } else {
-                selectedWide += lineText;
-            }
-        }
-    }
-    return tools3000::core::WinUtils::wstringToUtf8(selectedWide);
-}
-
-void OcrResultWindow::setSelectionRange(TextPosition anchor, TextPosition caret) {
     if (m_lines.empty()) {
-        clearSelection();
-        return;
+        m_selectedRowAnchor = -1;
+        m_selectedRowEnd = -1;
+    } else if (m_selectedRowAnchor >= 0 && m_selectedRowEnd >= 0) {
+        const int maxRow = static_cast<int>(m_lines.size()) - 1;
+        m_selectedRowAnchor = std::clamp(m_selectedRowAnchor, 0, maxRow);
+        m_selectedRowEnd = std::clamp(m_selectedRowEnd, 0, maxRow);
     }
-    const int maxLine = static_cast<int>(m_lines.size()) - 1;
-    anchor.line = std::clamp(anchor.line, 0, maxLine);
-    caret.line = std::clamp(caret.line, 0, maxLine);
-    anchor.offset = (std::min)(anchor.offset, static_cast<UINT32>(m_lines[anchor.line].text.size()));
-    caret.offset = (std::min)(caret.offset, static_cast<UINT32>(m_lines[caret.line].text.size()));
-    m_selAnchor = anchor;
-    m_selCaret = caret;
-    if (m_hwnd && IsWindowVisible(m_hwnd)) render();
 }
 
-void OcrResultWindow::selectAll() {
-    if (m_lines.empty()) return;
-    m_selAnchor = {0, 0};
-    const int lastLine = static_cast<int>(m_lines.size()) - 1;
-    m_selCaret = {lastLine, static_cast<UINT32>(m_lines[lastLine].text.size())};
-    if (m_hwnd && IsWindowVisible(m_hwnd)) render();
-}
+}  // namespace tools3000::ocr
 
-void OcrResultWindow::clearSelection() {
-    m_selAnchor = {};
-    m_selCaret = {};
-    m_hasCaret = false;
-    m_isSelectingText = false;
-    syncImeState(false);
-}
+#define TOOLS3000_OCR_RESULT_WINDOW_IMPL_UNIT
+#include "ocr/OcrResultWindowTextEditingImpl.h"
+#undef TOOLS3000_OCR_RESULT_WINDOW_IMPL_UNIT
 
-std::string OcrResultWindow::effectiveCopyTextUtf8() const {
-    const OcrViewMode effMode = effectiveViewMode();
-    const bool hasCanvasSel = !isShowingTranslated() &&
-                              (hasCanvasCharSelection() || !m_selectedCanvasLines.empty());
-    if (effMode == OcrViewMode::InPlace) {
-        if (isShowingTranslated() && !m_translation.translatedText.empty()) {
-            return m_translation.translatedText;
-        }
-        if (hasCanvasSel) {
-            return formatActiveMergedModeForSelection(selectedInPlaceTextUtf8());
-        }
-        return isTextPaneShowingTranslated() ? m_textPaneOriginalDocument.textUtf8() : m_document.textUtf8();
-    }
-    if (hasSelection()) {
-        return selectedTextUtf8();
-    }
-    if (effMode == OcrViewMode::Split && hasCanvasSel) {
-        return formatActiveMergedModeForSelection(selectedInPlaceTextUtf8());
-    }
-    return m_document.textUtf8();
-}
-
-void OcrResultWindow::copySelectionOrAll() {
-    const OcrViewMode effMode = effectiveViewMode();
-    if (effMode == OcrViewMode::InPlace && isShowingTranslated() && !m_translation.translatedText.empty()) {
-        copyTranslatedText();
-        return;
-    }
-    const bool hasCanvasSel = !isShowingTranslated() &&
-                              (hasCanvasCharSelection() || !m_selectedCanvasLines.empty());
-    const bool copyingSelection =
-        (effMode == OcrViewMode::InPlace && hasCanvasSel) ||
-        hasSelection() ||
-        (effMode == OcrViewMode::Split && hasCanvasSel);
-    if (copyingSelection) {
-        const std::string selUtf8 = effectiveCopyTextUtf8();
-        if (selUtf8.empty()) return;
-        m_copySucceeded = tools3000::core::WinUtils::copyToClipboard(selUtf8);
-        m_copiedLineIndex = -1;
-        m_copiedSelection = true;
-        m_copiedWord = false;
-        m_copiedTime = GetTickCount64();
-        if (m_hwnd) SetTimer(m_hwnd, CopyStateTimerId, CopyStateDurationMs, nullptr);
-        render();
-        return;
-    }
-    copyAll();
-}
+namespace tools3000::ocr {
 
 bool OcrResultWindow::isFooterHintSingleLine(float clientWidth) const {
     if (!m_dwriteFactory || !m_hintFormat) return false;
@@ -1326,6 +1086,7 @@ void OcrResultWindow::showResult(const std::string& text, const RECT* anchorRect
     m_copiedSelection = false;
     m_copiedWord = false;
     m_hoverTopMin = m_hoverTopMax = m_hoverTopClose = false;
+    m_hoverLineIndexCol = false;
     m_hoverZoomBarBtn = OcrZoomBarButton::None;
     m_hoverMerge = m_hoverCopy = m_hoverClose = m_hoverScrollbar = m_draggingScrollbar = false;
     m_pressedTopMinBtn = m_pressedTopMaxBtn = m_pressedTopCloseBtn = false;
@@ -1431,6 +1192,7 @@ void OcrResultWindow::hide() {
     m_restoreRect = {};
     m_canvasZoomBar = {};
     m_hoverTopMin = m_hoverTopMax = m_hoverTopClose = false;
+    m_hoverLineIndexCol = false;
     m_hoverZoomBarBtn = OcrZoomBarButton::None;
     ShowWindow(m_hwnd, SW_HIDE);
     releaseSurface();
@@ -1575,6 +1337,7 @@ void OcrResultWindow::updateHover(POINT point) {
     }
     SetCursor(LoadCursorW(nullptr, cursorId));
 
+    const bool hoverLineIndexCol = (overLineIndex && hoverLine >= 0);
     if (hoverTopMin == m_hoverTopMin && hoverTopMax == m_hoverTopMax &&
         hoverTopClose == m_hoverTopClose && hoverZoomBarBtn == m_hoverZoomBarBtn &&
         hoverMerge == m_hoverMerge && hoverPin == m_hoverPin && hoverTranslate == m_hoverTranslate &&
@@ -1583,6 +1346,7 @@ void OcrResultWindow::updateHover(POINT point) {
         hoverDeepGuide == m_hoverDeepGuide && hoverDeepGuideDismiss == m_hoverDeepGuideDismiss &&
         hoverStatusBadge == m_hoverStatusBadge && hoverActionPill == m_hoverActionPill &&
         hoverScrollbar == m_hoverScrollbar && hoverLine == m_hoverLineIndex &&
+        hoverLineIndexCol == m_hoverLineIndexCol &&
         hoverCopyBtn == m_hoverLineCopyBtn && hoverCanvasLine == m_hoverCanvasLine &&
         hoverTranslatedBlock == m_hoverTranslatedBlock && hoverCanvasQr == m_hoverCanvasQr) {
         return;
@@ -1593,7 +1357,8 @@ void OcrResultWindow::updateHover(POINT point) {
     m_hoverCopyTable = hoverCopyTable; m_hoverCopy = hoverCopy; m_hoverClose = hoverClose;
     m_hoverDeepGuide = hoverDeepGuide; m_hoverDeepGuideDismiss = hoverDeepGuideDismiss;
     m_hoverStatusBadge = hoverStatusBadge; m_hoverActionPill = hoverActionPill;
-    m_hoverScrollbar = hoverScrollbar; m_hoverLineIndex = hoverLine; m_hoverLineCopyBtn = hoverCopyBtn;
+    m_hoverScrollbar = hoverScrollbar; m_hoverLineIndex = hoverLine; m_hoverLineIndexCol = hoverLineIndexCol;
+    m_hoverLineCopyBtn = hoverCopyBtn;
     m_hoverCanvasLine = hoverCanvasLine; m_hoverTranslatedBlock = hoverTranslatedBlock; m_hoverCanvasQr = hoverCanvasQr;
     render();
 }
@@ -1689,16 +1454,38 @@ void OcrResultWindow::renderToBoundTarget(int width, int height) {
                                   m_btnTopMaxRect.left - winBtnGap, pillTop + topCloseSz);
     float rightCursor = m_btnTopMinRect.left - 9.0f * scale;
 
+    const bool isTextMode = (effMode == OcrViewMode::Text);
+    const bool hasNonBlankDocText =
+        m_document.textUtf8().find_first_not_of(" \t\r\n") != std::string::npos;
+    const std::wstring topPinLabel = resolveTopBarPinLabel(chinese);
+    const std::wstring topTrLabel = resolveTopBarTranslateLabel(chinese);
+
     m_btnPinRect = {};
-    if (hasImg && m_onPinToDesktop) {
-        const float pinW = (chinese ? 76.0f : 64.0f) * scale;
+    const bool showTopPinBtn = isTextMode
+        ? (!m_isLoadingState && static_cast<bool>(m_onPinTextToDesktop) && hasNonBlankDocText)
+        : (hasImg && static_cast<bool>(m_onPinToDesktop));
+    if (showTopPinBtn) {
+        float pinW = (chinese ? 76.0f : (isTextMode ? 86.0f : 64.0f)) * scale;
+        if (isTextMode && m_dwriteFactory && m_buttonFormat) {
+            const float measured = tools3000::core::measureSingleLineTextWidth(
+                m_dwriteFactory.Get(), m_buttonFormat.Get(), topPinLabel, 150.0f * scale, pillH, 0.0f);
+            pinW = std::clamp(std::ceil(measured) + 18.0f * scale, pinW, 140.0f * scale);
+        }
         m_btnPinRect = D2D1::RectF(rightCursor - pinW, pillTop, rightCursor, pillTop + pillH);
         rightCursor = m_btnPinRect.left - topGap;
     }
 
     m_btnTranslateRect = {};
-    if (hasImg && (m_onRequestTranslate || hasTranslation())) {
-        const float trW = (chinese ? 66.0f : 78.0f) * scale;
+    const bool showTopTranslateBtn = isTextMode
+        ? (!m_isLoadingState && canUseTextPaneTranslate())
+        : (hasImg && (m_onRequestTranslate || hasTranslation()));
+    if (showTopTranslateBtn) {
+        float trW = (chinese ? (isTextMode ? 76.0f : 66.0f) : (isTextMode ? 98.0f : 78.0f)) * scale;
+        if (isTextMode && m_dwriteFactory && m_buttonFormat) {
+            const float measured = tools3000::core::measureSingleLineTextWidth(
+                m_dwriteFactory.Get(), m_buttonFormat.Get(), topTrLabel, 160.0f * scale, pillH, 0.0f);
+            trW = std::clamp(std::ceil(measured) + 18.0f * scale, trW, 148.0f * scale);
+        }
         m_btnTranslateRect = D2D1::RectF(rightCursor - trW, pillTop, rightCursor, pillTop + pillH);
         rightCursor = m_btnTranslateRect.left - topGap;
     }
@@ -1835,6 +1622,13 @@ void OcrResultWindow::renderToBoundTarget(int width, int height) {
             std::wstring midText;
             if (hasTransient) {
                 midText = m_transientNotice;
+            } else if (!m_isLoadingState && hasRowSelection() && effMode != OcrViewMode::InPlace) {
+                const int selRows = selectedRowEnd() - selectedRowStart() + 1;
+                midText = chinese
+                    ? (L"·  已选 " + std::to_wstring(selRows) + L" 行 · Backspace 删除")
+                    : (selRows == 1
+                        ? L"·  1 line selected · Backspace to delete"
+                        : (L"·  " + std::to_wstring(selRows) + L" lines selected · Backspace to delete"));
             } else if (!m_isLoadingState && !m_statusBadge.empty()) {
                 midText = L"·  " + m_statusBadge;
             }
@@ -1890,6 +1684,15 @@ void OcrResultWindow::renderToBoundTarget(int width, int height) {
                     title += chinese ? L"  ·  已复制选中文字" : L"  ·  Copied selection";
                     showingCopyNotice = true;
                 }
+            } else if (hasTransient) {
+                title += L"  ·  " + m_transientNotice;
+                showingCopyNotice = true;
+            } else if (hasRowSelection()) {
+                const int selRows = selectedRowEnd() - selectedRowStart() + 1;
+                title += chinese
+                    ? (L"  ·  已选 " + std::to_wstring(selRows) + L" 行 (Backspace 删)")
+                    : (L"  ·  " + std::to_wstring(selRows) + L" selected (Backspace)");
+                showingCopyNotice = true;
             }
         }
         const float titleRight = (std::max)(padding, rightCursor - 4.0f * scale);
@@ -1942,21 +1745,19 @@ void OcrResultWindow::renderToBoundTarget(int width, int height) {
                 m_brushAccent.Get(), m_brushAccentSubtle.Get(), m_brushText.Get(), m_brushMuted.Get());
         }
         if (m_btnTranslateRect.right > m_btnTranslateRect.left) {
-            const wchar_t* trLabel = m_translatingInFlight
-                ? (chinese ? L"翻译中" : L"...")
-                : (isShowingTranslated()
-                    ? (chinese ? L"看原文" : L"Original")
-                    : (hasTranslation() ? (chinese ? L"看译图" : L"Translated") : (chinese ? L"翻译" : L"Translate")));
+            const bool trActive = isTextMode
+                ? (m_textPaneTrans.showingTranslated || m_textPaneTrans.inFlight)
+                : (isShowingTranslated() || m_translatingInFlight);
             detail::renderTopPillButton(
                 m_renderTarget.Get(), m_btnTranslateRect, scale, m_isDarkTheme,
-                isShowingTranslated() || m_translatingInFlight, m_hoverTranslate, false, trLabel,
+                trActive, m_hoverTranslate, false, topTrLabel.c_str(),
                 m_buttonFormat.Get(), m_brushBtn.Get(), m_brushBtnHover.Get(),
                 m_brushAccent.Get(), m_brushAccentSubtle.Get(), m_brushText.Get(), m_brushMuted.Get());
         }
         if (m_btnPinRect.right > m_btnPinRect.left) {
             detail::renderTopPillButton(
                 m_renderTarget.Get(), m_btnPinRect, scale, m_isDarkTheme, false, m_hoverPin, false,
-                chinese ? L"转为贴图" : L"Pin",
+                topPinLabel.c_str(),
                 m_buttonFormat.Get(), m_brushBtn.Get(), m_brushBtnHover.Get(),
                 m_brushAccent.Get(), m_brushAccentSubtle.Get(), m_brushText.Get(), m_brushMuted.Get());
         }
@@ -2011,6 +1812,21 @@ void OcrResultWindow::renderToBoundTarget(int width, int height) {
             scale, m_loadingSpinAngle, stageMain, subHint,
             m_textFormat.Get(), m_hintFormat.Get(),
             m_brushBtn.Get(), m_brushAccent.Get(), m_brushText.Get(), m_brushMuted.Get());
+    } else if (!m_isLoadingState && textPane.right > textPane.left && m_lines.empty()) {
+        if (m_hintFormat && m_brushMuted) {
+            const wchar_t* emptyHint = tools3000::core::trWCstrFor(
+                chinese,
+                L"内容已清空  ·  按 Ctrl+Z 撤销或点击「还原原文」",
+                L"All lines removed  ·  Press Ctrl+Z to undo or Reset");
+            tools3000::core::DWriteTextFormatScope emptyScope(
+                m_hintFormat.Get(),
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+                DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                DWRITE_WORD_WRAPPING_WRAP);
+            m_renderTarget->DrawTextW(
+                emptyHint, static_cast<UINT32>(wcslen(emptyHint)),
+                m_hintFormat.Get(), textPane, m_brushMuted.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        }
     } else if (!m_isLoadingState && textPane.right > textPane.left && !m_lines.empty()) {
         const D2D1_RECT_F viewport = textPane;
         m_renderTarget->PushAxisAlignedClip(
@@ -2025,6 +1841,10 @@ void OcrResultWindow::renderToBoundTarget(int width, int height) {
         const bool activeSelection = hasSelection();
         const TextPosition selStart = (m_selAnchor < m_selCaret) ? m_selAnchor : m_selCaret;
         const TextPosition selEnd = (m_selAnchor < m_selCaret) ? m_selCaret : m_selAnchor;
+        const bool activeRowSelection = hasRowSelection();
+        const int rowSelStart = selectedRowStart();
+        const int rowSelEnd = selectedRowEnd();
+        const bool highContrastRow = (m_brushAccentSubtle && m_brushAccentSubtle->GetColor().a >= 0.99f);
         const float baseBtnAlpha = m_isDarkTheme ? 0.08f : 0.055f;
 
         for (int i = 0; i < static_cast<int>(m_lines.size()); ++i) {
@@ -2035,6 +1855,7 @@ void OcrResultWindow::renderToBoundTarget(int width, int height) {
 
             const D2D1_RECT_F rowRect = D2D1::RectF(textPane.left, rowTop, rowRight, rowBottom);
             const auto roundedRow = D2D1::RoundedRect(rowRect, 6.0f * scale, 6.0f * scale);
+            const bool isRowSelected = activeRowSelection && i >= rowSelStart && i <= rowSelEnd;
             bool linkedHighlight = false;
             if (effMode == OcrViewMode::Split) {
                 const auto rowOcrIds = m_document.ocrLinesForTextRow(i);
@@ -2057,6 +1878,14 @@ void OcrResultWindow::renderToBoundTarget(int width, int height) {
                 m_brushSuccess->SetOpacity(0.24f);
                 m_renderTarget->FillRoundedRectangle(&roundedRow, m_brushSuccess.Get());
                 m_brushSuccess->SetOpacity(0.88f);
+            } else if (isRowSelected && m_brushAccentSubtle) {
+                m_renderTarget->FillRoundedRectangle(&roundedRow, m_brushAccentSubtle.Get());
+                if (m_brushAccent) {
+                    const float prevOp = m_brushAccent->GetOpacity();
+                    m_brushAccent->SetOpacity(highContrastRow ? 1.0f : 0.42f);
+                    m_renderTarget->DrawRoundedRectangle(&roundedRow, m_brushAccent.Get(), 1.0f * scale);
+                    m_brushAccent->SetOpacity(prevOp);
+                }
             } else if (linkedHighlight && m_brushAccentSubtle) {
                 m_renderTarget->FillRoundedRectangle(&roundedRow, m_brushAccentSubtle.Get());
             } else if (m_hoverLineIndex == i && !m_isSelectingText) {
@@ -2068,14 +1897,30 @@ void OcrResultWindow::renderToBoundTarget(int width, int height) {
                 (void)baseBtnAlpha;
             }
 
-            // 行号标签（点击可快捷复制本行）
+            // 整行选中左侧强调色竖条高亮（复用主题强调色令牌，兼容深/浅主题与高对比度 WCAG AAA）
+            if (isRowSelected && m_brushAccent) {
+                const float barInsetY = (std::min)(3.5f * scale, item.height * 0.18f);
+                const auto accentBar = D2D1::RoundedRect(
+                    D2D1::RectF(rowRect.left + 1.5f * scale, rowTop + barInsetY,
+                                rowRect.left + 4.5f * scale, rowBottom - barInsetY),
+                    1.5f * scale, 1.5f * scale);
+                m_renderTarget->FillRoundedRectangle(&accentBar, m_brushAccent.Get());
+            }
+
+            // 行号标签（单击选中整行 / Shift+单击连选多行 / 双击快捷复制本行）
             wchar_t idxBuf[16]{};
             swprintf_s(idxBuf, L"%02d", i + 1);
+            ID2D1SolidColorBrush* idxBrush = m_brushMuted.Get();
+            if (isRowSelected && m_brushAccent) {
+                idxBrush = m_brushAccent.Get();
+            } else if (m_hoverLineIndex == i && m_hoverLineIndexCol && m_brushText) {
+                idxBrush = m_brushText.Get();
+            }
             m_renderTarget->DrawTextW(
                 idxBuf, static_cast<UINT32>(wcslen(idxBuf)), m_hintFormat.Get(),
-                D2D1::RectF(textPane.left + 6.0f * scale, rowTop,
+                D2D1::RectF(textPane.left + 6.5f * scale, rowTop,
                             textPane.left + indexColWidth, rowTop + rowPadY * 2.0f + OcrResultStyle::BaseBodyFont * scale * 1.5f),
-                m_brushMuted.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                idxBrush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
 
             const float textOriginY = rowTop + rowPadY;
             const bool hasSelOnLine = activeSelection && i >= selStart.line && i <= selEnd.line;
@@ -2116,6 +1961,7 @@ void OcrResultWindow::renderToBoundTarget(int width, int height) {
 
     const float buttonRadius = 7.0f * scale;
     const bool hasSel = hasSelection() ||
+                        hasRowSelection() ||
                         ((effMode == OcrViewMode::InPlace ||
                           (effMode == OcrViewMode::Split && !isShowingTranslated())) &&
                          (hasCanvasCharSelection() || !m_selectedCanvasLines.empty()));
@@ -2548,10 +2394,23 @@ LRESULT CALLBACK OcrResultWindow::wndProc(
                 return 0;
             }
             if (textPane.right > textPane.left &&
-                point.x >= textPane.left + BaseIndexColWidth * self->m_scale &&
+                point.x >= textPane.left &&
                 point.x <= textPane.right &&
                 point.y >= textPane.top && point.y <= textPane.bottom &&
                 !self->m_lines.empty()) {
+                // 双击左侧行号列：保持一键快捷复制该行（兼容老习惯零损失）
+                if (point.x < textPane.left + BaseIndexColWidth * self->m_scale) {
+                    const float relY = static_cast<float>(point.y) - textPane.top + self->m_scrollY;
+                    for (int i = 0; i < static_cast<int>(self->m_lines.size()); ++i) {
+                        if (relY >= self->m_lines[i].topY &&
+                            relY <= self->m_lines[i].topY + self->m_lines[i].height) {
+                            self->selectRow(i, false);
+                            self->copyLine(i);
+                            return 0;
+                        }
+                    }
+                    return 0;
+                }
                 const TextPosition hitPos = self->hitTestTextPosition(point);
                 self->selectAndCopyWordAt(hitPos);
                 return 0;
@@ -2629,6 +2488,7 @@ LRESULT CALLBACK OcrResultWindow::wndProc(
                     contains(self->m_findInputRect, point)) {
                     self->m_findFocusField = 0;
                     self->m_hasCaret = false;
+                    self->clearRowSelection();
                     self->syncImeState(false);
                     self->render();
                     return 0;
@@ -2637,6 +2497,7 @@ LRESULT CALLBACK OcrResultWindow::wndProc(
                     contains(self->m_replaceInputRect, point)) {
                     self->m_findFocusField = 1;
                     self->m_hasCaret = false;
+                    self->clearRowSelection();
                     self->syncImeState(false);
                     self->render();
                     return 0;
@@ -2826,7 +2687,7 @@ LRESULT CALLBACK OcrResultWindow::wndProc(
                 }
             }
 
-            // 3. 文本窗格：行右侧单行复制小图标按钮或左侧行号快捷复制
+            // 3. 文本窗格：行右侧悬浮单行复制按钮 / 左侧行号列单击选中整行（支持 Shift 连选与拖拽行号扫选）
             const float header = self->effectiveHeaderHeight();
             if (textPane.right > textPane.left &&
                 point.x >= textPane.left && point.x <= textPane.right &&
@@ -2836,17 +2697,25 @@ LRESULT CALLBACK OcrResultWindow::wndProc(
                 for (int i = 0; i < static_cast<int>(self->m_lines.size()); ++i) {
                     if (relY >= self->m_lines[i].topY &&
                         relY <= self->m_lines[i].topY + self->m_lines[i].height) {
-                        if (contains(self->computeLineCopyButtonRect(i, clientW), point) ||
-                            point.x < textPane.left + BaseIndexColWidth * self->m_scale) {
+                        if (contains(self->computeLineCopyButtonRect(i, clientW), point)) {
                             self->m_pressedLineCopyBtn = i;
                             SetCapture(hwnd);
+                            return 0;
+                        }
+                        if (point.x < textPane.left + BaseIndexColWidth * self->m_scale) {
+                            const bool extendRange = (wParam & MK_SHIFT) != 0;
+                            self->selectRow(i, extendRange);
+                            self->m_isSelectingRows = true;
+                            SetCapture(hwnd);
+                            SetCursor(LoadCursorW(nullptr, IDC_HAND));
                             return 0;
                         }
                         break;
                     }
                 }
 
-                // 4. 文本正文区：定位微调编辑光标或进入字符级拖选
+                // 4. 文本正文区：自动退出整行选中态，定位微调编辑光标或进入字符级拖选
+                self->clearRowSelection();
                 self->m_mouseDownPt = point;
                 self->m_hadSelectionOnMouseDown = self->hasSelection();
                 const TextPosition hitPos = self->hitTestTextPosition(point);
@@ -2865,7 +2734,7 @@ LRESULT CALLBACK OcrResultWindow::wndProc(
                 return 0;
             }
 
-            if (self->hasSelection() || self->m_hasCaret) {
+            if (self->hasSelection() || self->m_hasCaret || self->hasRowSelection()) {
                 self->clearSelection();
                 self->render();
             }
@@ -3004,6 +2873,44 @@ LRESULT CALLBACK OcrResultWindow::wndProc(
                 return 0;
             }
 
+            if (self->m_isSelectingRows && !self->m_lines.empty()) {
+                RECT client{};
+                GetClientRect(hwnd, &client);
+                D2D1_RECT_F canvasPane{}, textPane{};
+                self->computePaneRects(client.right - client.left, client.bottom - client.top, canvasPane, textPane);
+                if (self->m_maxScroll > 0.5f) {
+                    if (point.y < textPane.top) {
+                        self->m_scrollY = std::clamp(
+                            self->m_scrollY - (textPane.top - static_cast<float>(point.y)) * 0.35f,
+                            0.0f, self->m_maxScroll);
+                    } else if (point.y > textPane.bottom) {
+                        self->m_scrollY = std::clamp(
+                            self->m_scrollY + (static_cast<float>(point.y) - textPane.bottom) * 0.35f,
+                            0.0f, self->m_maxScroll);
+                    }
+                }
+                const float relY = static_cast<float>(point.y) - textPane.top + self->m_scrollY;
+                int hitRow = 0;
+                if (relY <= self->m_lines.front().topY) {
+                    hitRow = 0;
+                } else if (relY >= self->m_lines.back().topY + self->m_lines.back().height) {
+                    hitRow = static_cast<int>(self->m_lines.size()) - 1;
+                } else {
+                    for (int i = 0; i < static_cast<int>(self->m_lines.size()); ++i) {
+                        const float nextTop = (i + 1 < static_cast<int>(self->m_lines.size()))
+                            ? self->m_lines[i + 1].topY
+                            : (self->m_lines[i].topY + self->m_lines[i].height);
+                        if (relY < nextTop) {
+                            hitRow = i;
+                            break;
+                        }
+                    }
+                }
+                self->selectRow(hitRow, /*extendRange=*/true);
+                SetCursor(LoadCursorW(nullptr, IDC_HAND));
+                return 0;
+            }
+
             if (self->m_isSelectingText) {
                 RECT client{};
                 GetClientRect(hwnd, &client);
@@ -3035,6 +2942,7 @@ LRESULT CALLBACK OcrResultWindow::wndProc(
             self->m_hoverMerge = self->m_hoverPin = self->m_hoverTranslate = false;
             self->m_hoverCanvasStyle = self->m_hoverCopyTable = self->m_hoverCopy = self->m_hoverClose = false;
             self->m_hoverDeepGuide = self->m_hoverDeepGuideDismiss = self->m_hoverStatusBadge = self->m_hoverScrollbar = false;
+            self->m_hoverLineIndexCol = false;
             self->m_hoverViewTab = self->m_hoverActionPill = self->m_hoverLineCopyBtn = self->m_hoverLineIndex = -1;
             self->m_hoverCanvasLine = self->m_hoverTranslatedBlock = self->m_hoverCanvasQr = -1;
             self->render();
@@ -3068,6 +2976,7 @@ LRESULT CALLBACK OcrResultWindow::wndProc(
             const bool wasPressedDeepGuide = self->m_pressedDeepGuide;
             const bool wasPressedDeepGuideDismiss = self->m_pressedDeepGuideDismiss;
             const int wasPressedLineCopy = self->m_pressedLineCopyBtn;
+            const bool wasSelectingRows = self->m_isSelectingRows;
             const bool wasSelectingText = self->m_isSelectingText;
 
             self->clearPressedInteractionState();
@@ -3168,13 +3077,13 @@ LRESULT CALLBACK OcrResultWindow::wndProc(
             }
             if (wasPressedTranslate) {
                 if (containsExpanded(self->m_btnTranslateRect, point, clickSlop)) {
-                    self->triggerInWindowTranslate();
+                    self->triggerTopBarTranslate();
                 }
                 return 0;
             }
             if (wasPressedPin) {
                 if (containsExpanded(self->m_btnPinRect, point, clickSlop)) {
-                    self->triggerPinToDesktop();
+                    self->triggerTopBarPin();
                 }
                 return 0;
             }
@@ -3230,13 +3139,15 @@ LRESULT CALLBACK OcrResultWindow::wndProc(
                 }
                 return 0;
             }
+            if (wasSelectingRows) {
+                self->updateHover(point);
+                self->render();
+                return 0;
+            }
             if (wasPressedLineCopy >= 0) {
                 RECT client{};
                 GetClientRect(hwnd, &client);
-                D2D1_RECT_F canvasPane{}, textPane{};
-                self->computePaneRects(client.right - client.left, client.bottom - client.top, canvasPane, textPane);
-                if (contains(self->computeLineCopyButtonRect(wasPressedLineCopy, client.right - client.left), point) ||
-                    point.x < textPane.left + BaseIndexColWidth * self->m_scale) {
+                if (contains(self->computeLineCopyButtonRect(wasPressedLineCopy, client.right - client.left), point)) {
                     self->copyLine(wasPressedLineCopy);
                 }
                 return 0;
@@ -3337,6 +3248,10 @@ LRESULT CALLBACK OcrResultWindow::wndProc(
                 } else if (!self->m_selectedCanvasLines.empty()) {
                     self->m_selectedCanvasLines.clear();
                     self->render();
+                } else if (self->hasRowSelection()) {
+                    self->clearRowSelection();
+                    self->syncImeState(false);
+                    self->render();
                 } else if (self->hasSelection()) {
                     self->clearSelection();
                     self->render();
@@ -3370,10 +3285,15 @@ LRESULT CALLBACK OcrResultWindow::wndProc(
                 self->toggleFindReplaceBar(true);
             } else if (control && wParam == 'W') {
                 self->hide();
+            } else if (control && shift && wParam == 'K') {
+                self->deleteCurrentOrSelectedLines();
             } else if (control && wParam == 'C') {
                 self->copySelectionOrAll();
             } else if (control && wParam == 'X') {
-                if (self->hasSelection()) {
+                if (self->hasRowSelection()) {
+                    self->copySelectionOrAll();
+                    self->deleteSelectedRows();
+                } else if (self->hasSelection()) {
                     self->copySelectionOrAll();
                     self->deleteBackwardAtCaret();
                 }
@@ -3403,12 +3323,17 @@ LRESULT CALLBACK OcrResultWindow::wndProc(
                 } else {
                     self->selectAll();
                 }
+            } else if (!control && (wParam == VK_BACK || wParam == VK_DELETE) && self->hasRowSelection()) {
+                self->deleteSelectedRows();
             } else if (!control && wParam == VK_BACK && (self->m_hasCaret || self->hasSelection())) {
                 self->deleteBackwardAtCaret();
             } else if (!control && wParam == VK_DELETE && (self->m_hasCaret || self->hasSelection())) {
                 self->deleteForwardAtCaret();
             } else if (!control && wParam == VK_RETURN && (self->m_hasCaret || self->hasSelection())) {
                 self->insertTextAtCaret(L"\n");
+            } else if (!control && (wParam == VK_UP || wParam == VK_DOWN) &&
+                       self->hasRowSelection() && !self->m_lines.empty()) {
+                self->moveRowSelection(wParam == VK_UP ? -1 : 1, shift);
             } else if (!control && (wParam == VK_UP || wParam == VK_DOWN) &&
                        (self->m_hasCaret || self->hasSelection()) && !self->m_lines.empty()) {
                 self->moveCaretVertical(wParam == VK_UP ? -1 : 1, shift);

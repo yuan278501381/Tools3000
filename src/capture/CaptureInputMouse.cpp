@@ -66,6 +66,18 @@ using namespace input_detail;
 
 namespace {
 
+inline bool isLiveSpaceDown() noexcept {
+    return !tools3000::core::WinUtils::isAutomatedTestEnvironment() &&
+           ((GetAsyncKeyState(VK_SPACE) & 0x8000) != 0);
+}
+
+inline void resolveLogicalCanvasBounds(
+    const CaptureRenderer* renderer, const CaptureState& state, float& maxW, float& maxH) noexcept {
+    maxW = 0.0f; maxH = 0.0f;
+    if (renderer && renderer->getRenderTarget()) { const auto sz = renderer->logicalCanvasSize(); maxW = sz.width; maxH = sz.height; }
+    else if (!state.frozenScreen.empty()) { maxW = static_cast<float>(state.frozenScreen.cols); maxH = static_cast<float>(state.frozenScreen.rows); }
+}
+
 inline cv::Point2f computeTextLocalRel(const MarkupElement& elem, cv::Point markupPt) noexcept {
     cv::Point2f ptF(static_cast<float>(markupPt.x), static_cast<float>(markupPt.y));
     if (transform2d::isRotated(elem.rotationDeg)) {
@@ -762,7 +774,7 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                         return 0;
                     }
 
-                    if (((GetKeyState(VK_SPACE) & 0x8000) != 0) && inToolbarPanel(m_state->longCanvas.stageRect)) {
+                    if (isLiveSpaceDown() && inToolbarPanel(m_state->longCanvas.stageRect)) {
                         m_state->longCanvas.dragMode = CaptureState::LongCanvasDragMode::PanCanvas;
                         m_state->longCanvas.panLastCursor = point;
                         updateHoverCursor(point);
@@ -2021,31 +2033,29 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                 updateMarkup(m_state->currentCursor);
                 m_renderer->invalidate(false);   // 拖拽预览走 D2D QPC 节拍，避免 1000Hz 鼠标塞爆渲染队列
             } else if (m_state->dragging) {
-                // 拖拽框选过程中立即隐藏快捷键提示层，把全屏视野还给用户
+                // 左键已物理松开且队列无待派发 WM_LBUTTONUP：立即安全收口，防止滞留 dragging=true (#580)
+                if ((wParam & MK_LBUTTON) == 0) {
+                    MSG pendingUp{};
+                    if (!hwnd || PeekMessageW(&pendingUp, hwnd, WM_LBUTTONUP, WM_LBUTTONUP, PM_NOREMOVE) == 0) {
+                        if (std::abs(m_state->dragEnd.x - m_state->dragStart.x) > 3 &&
+                            std::abs(m_state->dragEnd.y - m_state->dragStart.y) > 3) {
+                            const LPARAM upLp = MAKELPARAM(
+                                static_cast<short>(std::clamp<LONG>(m_state->currentCursor.x, -32768L, 32767L)),
+                                static_cast<short>(std::clamp<LONG>(m_state->currentCursor.y, -32768L, 32767L)));
+                            return handleMouseMessage(hwnd, WM_LBUTTONUP, wParam, upLp);
+                        }
+                        m_state->dragging = false; m_state->dragSpacePanActive = false;
+                        m_state->dragStart = {0, 0}; m_state->dragEnd = {0, 0};
+                        if (hwnd && GetCapture() == hwnd) ReleaseCapture();
+                        m_state->lastMousePos = m_state->currentCursor;
+                        m_renderer->invalidate(); updateHoverCursor(m_state->currentCursor);
+                        return 0;
+                    }
+                }
                 ShortcutHintOverlay::instance().hide();
                 float canvasMaxW = 0.0f, canvasMaxH = 0.0f;
-                if (m_renderer && m_renderer->getRenderTarget()) {
-                    const auto sz = m_renderer->logicalCanvasSize();
-                    canvasMaxW = sz.width;
-                    canvasMaxH = sz.height;
-                } else if (!m_state->frozenScreen.empty()) {
-                    canvasMaxW = static_cast<float>(m_state->frozenScreen.cols);
-                    canvasMaxH = static_cast<float>(m_state->frozenScreen.rows);
-                }
-
-                const bool spaceDown = (GetKeyState(VK_SPACE) & 0x8000) != 0;
-                if (spaceDown) {
-                    // Space 键按住时：整体平移当前选区并严守画布边界（Snipaste 核心交互机制）
-                    const int dx = m_state->currentCursor.x - m_state->lastMousePos.x;
-                    const int dy = m_state->currentCursor.y - m_state->lastMousePos.y;
-                    panSelectionEndpointsClamped(
-                        m_state->dragStart, m_state->dragEnd, dx, dy, canvasMaxW, canvasMaxH);
-                    m_state->dragSpacePanActive = true;
-                } else {
-                    m_state->dragSpacePanActive = false;
-                    m_state->dragEnd = resolveConstrainedDragEnd(
-                        m_state->dragStart, m_state->currentCursor, m_state->aspectRatio, canvasMaxW, canvasMaxH);
-                }
+                resolveLogicalCanvasBounds(m_renderer, *m_state, canvasMaxW, canvasMaxH);
+                applySelectionDragCursorUpdate(*m_state, m_state->currentCursor, isLiveSpaceDown(), canvasMaxW, canvasMaxH, false);
                 m_state->lastMousePos = m_state->currentCursor;
                 m_renderer->invalidate(false);
             } else {
@@ -2480,34 +2490,14 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
             }
 
             if (!m_state->dragging) break;
-            if (GetCapture() == hwnd) ReleaseCapture();
             const POINT releasePt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
             float canvasMaxW = 0.0f, canvasMaxH = 0.0f;
-            if (m_renderer && m_renderer->getRenderTarget()) {
-                const auto sz = m_renderer->logicalCanvasSize();
-                canvasMaxW = sz.width;
-                canvasMaxH = sz.height;
-            } else if (!m_state->frozenScreen.empty()) {
-                canvasMaxW = static_cast<float>(m_state->frozenScreen.cols);
-                canvasMaxH = static_cast<float>(m_state->frozenScreen.rows);
-            }
-            const bool spaceDownOnRelease = (GetKeyState(VK_SPACE) & 0x8000) != 0;
-            const bool preserveSpacePannedRect =
-                m_state->dragSpacePanActive &&
-                std::abs(releasePt.x - m_state->lastMousePos.x) <= 2 &&
-                std::abs(releasePt.y - m_state->lastMousePos.y) <= 2;
-            if (spaceDownOnRelease) {
-                const int dx = releasePt.x - m_state->lastMousePos.x;
-                const int dy = releasePt.y - m_state->lastMousePos.y;
-                panSelectionEndpointsClamped(
-                    m_state->dragStart, m_state->dragEnd, dx, dy, canvasMaxW, canvasMaxH);
-            } else if (!preserveSpacePannedRect) {
-                // 与 WM_MOUSEMOVE 100% 共享唯一比例解算器，根治锁定比例拉框松手瞬间缩水回弹
-                m_state->dragEnd = resolveConstrainedDragEnd(
-                    m_state->dragStart, releasePt, m_state->aspectRatio, canvasMaxW, canvasMaxH);
-            }
-            m_state->dragging = false;
-            m_state->dragSpacePanActive = false;
+            resolveLogicalCanvasBounds(m_renderer, *m_state, canvasMaxW, canvasMaxH);
+            const bool spaceDownOnRelease = isLiveSpaceDown();
+            applySelectionDragCursorUpdate(*m_state, releasePt, spaceDownOnRelease, canvasMaxW, canvasMaxH, true);
+            // 先完成选区收敛并复位拖拽态，再 ReleaseCapture()，防止同步 WM_CAPTURECHANGED 清空刚提交的选区 (#580)
+            m_state->dragging = false; m_state->dragSpacePanActive = false;
+            if (GetCapture() == hwnd) ReleaseCapture();
 
             int w = std::abs(m_state->dragEnd.x - m_state->dragStart.x);
             int h = std::abs(m_state->dragEnd.y - m_state->dragStart.y);
@@ -2681,6 +2671,8 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
                     }
                     finishNewSelection(true);
                 } else {
+                    LOG_DEBUG("[CaptureSelect] Cancel tiny drag without detectedWindow: w={}, h={}, spaceDown={}, aspectRatio={}",
+                              w, h, spaceDownOnRelease, static_cast<int>(m_state->aspectRatio));
                     if (m_cancelCb) m_cancelCb();
                 }
             }
@@ -3178,7 +3170,8 @@ LRESULT CaptureInput::handleMouseMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
 
             // 1. 正在拖拽选区中：右键取消本次拖拽（贴图二次编辑态绝不退回 Selecting 态）
             if (m_state->dragging) {
-                m_state->dragging = false;
+                m_state->dragging = false; m_state->dragSpacePanActive = false;
+                if (GetCapture() == hwnd) ReleaseCapture();
                 if (!m_state->modelessPinEdit && !CaptureOverlay::instance().isEditingPinned()) {
                     m_state->state = OverlayState::Selecting;
                 }

@@ -293,13 +293,15 @@ void CaptureRenderer::drawToolbar(const D2D1_RECT_F& selectionRect, CaptureState
                 button.command == ToolbarCommand::ToggleAspectRatioPopup) {
                 isActiveTool = (state.aspectRatio != AspectRatioPreset::Free || state.aspectRatioPopup.visible);
             }
-            if (button.command == ToolbarCommand::RecordToggleKeycast ||
+            if (button.command == ToolbarCommand::RecordToggleStudio ||
+                button.command == ToolbarCommand::RecordToggleKeycast ||
                 button.command == ToolbarCommand::RecordToggleSystemAudio ||
                 button.command == ToolbarCommand::RecordToggleMicrophone) {
                 isActiveTool = button.boolParam;
             }
             if (button.command == ToolbarCommand::RecordCycleClickEffect) {
-                isActiveTool = (state.recordSetup.showClickEffects || state.recordSetup.zoomEffectMode != 0);
+                isActiveTool = state.recordSetup.studioMode &&
+                               (state.recordSetup.showClickEffects || state.recordSetup.zoomEffectMode != 0);
             }
 
             if (button.command == ToolbarCommand::ToggleTextOutline) {
@@ -430,7 +432,8 @@ void CaptureRenderer::drawToolbar(const D2D1_RECT_F& selectionRect, CaptureState
             if (button.command == ToolbarCommand::Undo) isDisabled = !state.markup.canUndo();
             else if (button.command == ToolbarCommand::Redo) isDisabled = !state.markup.canRedo();
             else if (button.command == ToolbarCommand::Clear) isDisabled = (state.markup.elementCount() == 0);
-            else if ((button.command == ToolbarCommand::RecordToggleSystemAudio ||
+            else if ((button.command == ToolbarCommand::RecordToggleStudio ||
+                      button.command == ToolbarCommand::RecordToggleSystemAudio ||
                       button.command == ToolbarCommand::RecordToggleMicrophone ||
                       button.command == ToolbarCommand::RecordSelectMicSource) &&
                      state.recordSetup.format == RecordFormat::GIF) {
@@ -631,11 +634,49 @@ void CaptureRenderer::drawToolbar(const D2D1_RECT_F& selectionRect, CaptureState
                     renderBtn.color = state.resolveActivePaletteColor(renderBtn.tool);
                 }
                 bool drewCustomBeauty = false;
-                if (renderBtn.command == ToolbarCommand::CycleBeautyTornEdges ||
+                if (renderBtn.command == ToolbarCommand::RecordToggleStudio) {
+                    // 演播室单次会话开关矢量图标（Lucide 场记板 clapperboard + 激活态星芒 / 关闭态斜杠，零 Emoji）
+                    const float cxBtn = (renderBtn.rect.left + renderBtn.rect.right) * 0.5f;
+                    const float cyBtn = (renderBtn.rect.top + renderBtn.rect.bottom) * 0.5f;
+                    const float s = (std::min)(renderBtn.rect.right - renderBtn.rect.left,
+                                               renderBtn.rect.bottom - renderBtn.rect.top) / 24.0f * 0.68f;
+                    const float strokeW = (std::max)(1.35f, 1.55f * scale);
+                    auto pt = [&](float x, float y) -> D2D1_POINT_2F {
+                        return D2D1::Point2F(cxBtn + (x - 12.0f) * s, cyBtn + (y - 12.0f) * s);
+                    };
+                    ID2D1Brush* studioBrush = currentIconBrush;
+                    ComPtr<ID2D1SolidColorBrush> mutedStudioBrush;
+                    if (!isDisabled && !renderBtn.boolParam && !isHovered) {
+                        const D2D1_COLOR_F baseCol = pal.iconDefault;
+                        if (SUCCEEDED(m_renderTarget->CreateSolidColorBrush(
+                                D2D1::ColorF(baseCol.r, baseCol.g, baseCol.b, baseCol.a * 0.56f),
+                                mutedStudioBrush.GetAddressOf())) && mutedStudioBrush) {
+                            studioBrush = mutedStudioBrush.Get();
+                        }
+                    }
+                    const D2D1_RECT_F bodyRc = D2D1::RectF(pt(3.5f, 4.5f).x, pt(3.5f, 4.5f).y,
+                                                           pt(20.5f, 19.5f).x, pt(20.5f, 19.5f).y);
+                    m_renderTarget->DrawRoundedRectangle(D2D1::RoundedRect(bodyRc, 2.2f * s, 2.2f * s), studioBrush, strokeW);
+                    // 顶部场记板横条与两条斜纹
+                    m_renderTarget->DrawLine(pt(3.8f, 9.2f), pt(20.2f, 9.2f), studioBrush, strokeW * 0.92f);
+                    m_renderTarget->DrawLine(pt(8.2f, 4.8f), pt(6.4f, 9.0f), studioBrush, strokeW * 0.90f);
+                    m_renderTarget->DrawLine(pt(14.0f, 4.8f), pt(12.2f, 9.0f), studioBrush, strokeW * 0.90f);
+                    if (renderBtn.boolParam && !isDisabled) {
+                        // 激活态：画面中央纤锐 4 角星芒（代表演播室美化/运镜精修）
+                        m_renderTarget->DrawLine(pt(12.0f, 11.4f), pt(12.0f, 17.2f), studioBrush, strokeW * 0.90f);
+                        m_renderTarget->DrawLine(pt(9.1f, 14.3f), pt(14.9f, 14.3f), studioBrush, strokeW * 0.90f);
+                        m_renderTarget->FillEllipse(D2D1::Ellipse(pt(12.0f, 14.3f), 1.35f * s, 1.35f * s), studioBrush);
+                    } else {
+                        // 关闭/不可用态：清晰斜杠，色盲与余光一秒可辨
+                        m_renderTarget->DrawLine(pt(4.5f, 19.8f), pt(19.5f, 4.2f), studioBrush, strokeW * 1.05f);
+                    }
+                    drewCustomBeauty = true;
+                }
+                if (!drewCustomBeauty && (renderBtn.command == ToolbarCommand::CycleBeautyTornEdges ||
                     renderBtn.command == ToolbarCommand::CycleBeautyMinimalStyle ||
                     (renderBtn.command == ToolbarCommand::CycleBeautyStyle &&
                      (renderBtn.intParam == static_cast<int>(BeautyShellStyle::MinimalFrame) ||
-                      renderBtn.intParam == static_cast<int>(BeautyShellStyle::TornEdge)))) {
+                      renderBtn.intParam == static_cast<int>(BeautyShellStyle::TornEdge))))) {
                     const float cyBtn = (renderBtn.rect.top + renderBtn.rect.bottom) * 0.5f;
                     const float rightInset = renderBtn.hasDropdown ? 10.5f * scale : 4.0f * scale;
                     const float iconW = 13.0f * scale;

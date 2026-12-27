@@ -493,7 +493,22 @@ void CaptureRenderer::applyThemeColors() {
     }
 
     const auto pal = FloatingGlassBar::resolveThemePalette();
+    const bool prevDark = m_cachedHudDark;
     m_cachedThemePalette = pal;
+
+    // 明暗切换或浮层风格/材质切换为实底时立即清理旧走廊背板，杜绝跨明暗误用背板
+    if (m_blurredBackdropBitmap) {
+        const auto caps = tools3000::core::RuntimeCapabilities::instance().snapshot();
+        const auto& cfg = tools3000::core::ConfigManager::instance();
+        const bool frostedAllowed = FloatingGlassBar::shouldUseFrostedBackdrop(
+            cfg.get<std::string>("/capture/floatingOverlayStyle", "solid"),
+            cfg.get<std::string>("/general/surfaceMaterial", "mica"),
+            caps.highContrast,
+            caps.transparencyEnabled);
+        if (!frostedAllowed || pal.isDark != prevDark) {
+            m_blurredBackdropBitmap.Reset();
+        }
+    }
 
     m_renderTarget->CreateSolidColorBrush(pal.panelBg, m_infoBgBrush.ReleaseAndGetAddressOf());
     m_renderTarget->CreateSolidColorBrush(pal.primaryText, m_infoTextBrush.ReleaseAndGetAddressOf());
@@ -1683,7 +1698,16 @@ void CaptureRenderer::rebuildBlurredBackdropBitmap(const cv::Mat& bgra) {
     if (!m_renderTarget) {
         return;
     }
-    const cv::Mat blurred = FloatingGlassBar::buildBlurredVibrancyBackdrop(bgra);
+    const auto caps = tools3000::core::RuntimeCapabilities::instance().snapshot();
+    const auto& cfg = tools3000::core::ConfigManager::instance();
+    const std::string overlayStyle = cfg.get<std::string>("/capture/floatingOverlayStyle", "solid");
+    const std::string material = cfg.get<std::string>("/general/surfaceMaterial", "mica");
+    if (!FloatingGlassBar::shouldUseFrostedBackdrop(
+            overlayStyle, material, caps.highContrast, caps.transparencyEnabled)) {
+        return;
+    }
+    const bool isDark = FloatingGlassBar::isEffectiveDarkMode();
+    const cv::Mat blurred = FloatingGlassBar::buildBlurredVibrancyBackdrop(bgra, isDark);
     if (blurred.empty()) {
         return;
     }
@@ -1694,6 +1718,15 @@ void CaptureRenderer::rebuildBlurredBackdropBitmap(const cv::Mat& bgra) {
 void CaptureRenderer::updateBlurredBackdropForScreenRect(const RECT& screenRect) {
     m_blurredBackdropBitmap.Reset();
     if (!m_renderTarget) {
+        return;
+    }
+    const auto caps = tools3000::core::RuntimeCapabilities::instance().snapshot();
+    const auto& cfg = tools3000::core::ConfigManager::instance();
+    const std::string overlayStyle = cfg.get<std::string>("/capture/floatingOverlayStyle", "solid");
+    const std::string material = cfg.get<std::string>("/general/surfaceMaterial", "mica");
+    if (!FloatingGlassBar::shouldUseFrostedBackdrop(
+            overlayStyle, material, caps.highContrast, caps.transparencyEnabled)) {
+        invalidate(false);
         return;
     }
     const cv::Mat captured = FloatingGlassBar::captureScreenRectBgra(screenRect);

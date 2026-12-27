@@ -41,6 +41,7 @@ struct ClipboardPopupPolicy {
     static constexpr int DEFAULT_SPLIT_PANE_WIDTH_DIP = 760;
     static constexpr uint64_t NATIVE_DRAG_HIDE_GRACE_MS = 1200;
     static constexpr uint64_t PASTE_KEEP_OPEN_GRACE_MS = 1200;
+    static constexpr uint64_t HOVER_PREVIEW_POST_DRAG_GUARD_MS = 250;
 
     /// 判断当前配置是否处于单栏（无右侧详情栏）形态（#159）
     static constexpr bool isEffectiveSinglePaneMode(bool showPreviewPane, bool minimalMode) noexcept {
@@ -158,6 +159,39 @@ struct ClipboardPopupPolicy {
             return true;
         }
         return isEffectiveSinglePaneMode(showPreviewPane, minimalMode);
+    }
+
+    /// 判定剪贴板悬停预览显示请求 (hoverPreviewShow) 是否允许放行 (#567 拖拽竞态根治 SSOT)：
+    /// - 面板不可见、缩放/拖移中、原生拖拽中或当前模式禁用悬停预览 -> 拒绝；
+    /// - 异步投递期间悬停代际已推进 (requestHoverGen < currentHoverGen) -> 拒绝过期在途请求；
+    /// - 实时物理光标未落在剪贴板面板内或已被更高 Z 序非穿透窗口遮挡 -> 拒绝；
+    /// - 原生拖拽刚结束的短冷却窗 (HOVER_PREVIEW_POST_DRAG_GUARD_MS) 内拒绝，阻断 DoDragDrop 吞掉
+    ///   WM_MOUSELEAVE 后 Slint 残留 has-hover 重派的幽灵预览。
+    static constexpr bool shouldAcceptHoverPreviewShow(
+        bool visible,
+        bool inSizeMove,
+        bool inNativeDrag,
+        bool policyAllowed,
+        uint64_t requestHoverGen,
+        uint64_t currentHoverGen,
+        bool cursorUnoccludedOnPopup,
+        uint64_t nowTick,
+        uint64_t lastNativeDragEndTick) noexcept {
+        if (!visible || inSizeMove || inNativeDrag || !policyAllowed) {
+            return false;
+        }
+        if (requestHoverGen < currentHoverGen) {
+            return false;
+        }
+        if (!cursorUnoccludedOnPopup) {
+            return false;
+        }
+        if (lastNativeDragEndTick != 0 &&
+            nowTick >= lastNativeDragEndTick &&
+            (nowTick - lastNativeDragEndTick) < HOVER_PREVIEW_POST_DRAG_GUARD_MS) {
+            return false;
+        }
+        return true;
     }
 
     /// 判定双击/打开剪贴板图片时是否应启动内置 Picasa 看图器 (#160 兼容旧调用)
@@ -847,6 +881,230 @@ struct ClipboardPopupPolicy {
         if (!pinned && !ctrl && !alt && !shift && vk == VK_DELETE) return {"Delete", 0, false, false};
         if (!pinned && ctrl && !alt && !shift && vk == 'A') return {"SelectAll", 0, false, false};
         return {};
+    }
+
+    /// 无焦点键盘钩子门闩状态迁移指令 (#560)
+    enum class OverlayKeyboardNavArmTransition : int8_t {
+        Keep = 0,
+        Arm = 1,
+        Disarm = -1,
+    };
+
+    /// 判定虚拟键是否属于纯修饰键或键盘锁定键（按下时绝不触发外部打字礼貌退让，避免破坏 Shift+Enter / Alt+1..9 / Ctrl+F）
+    static constexpr bool isPureModifierOrLockKey(DWORD vk) noexcept {
+        switch (vk) {
+            case VK_SHIFT:
+            case VK_LSHIFT:
+            case VK_RSHIFT:
+            case VK_CONTROL:
+            case VK_LCONTROL:
+            case VK_RCONTROL:
+            case VK_MENU:
+            case VK_LMENU:
+            case VK_RMENU:
+            case VK_LWIN:
+            case VK_RWIN:
+            case VK_CAPITAL:
+            case VK_NUMLOCK:
+            case VK_SCROLL:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    /// 判定未命中剪贴板导航指令的按键是否属于外部窗口正常文本/编辑输入键 (#560)：
+    /// - 携带 Ctrl / Alt / Win 修饰键时返回 false（保护不关窗连续粘贴时的合成 Ctrl+V 及全局快捷键）；
+    /// - 纯修饰键与锁定键返回 false（避免按下 Shift/Ctrl/Alt 前缀时提前退让）；
+    /// - 普通字母、数字、小键盘数字/运算符、空格、退格、Tab、左右方向键、Insert/Delete/Home/End、
+    ///   OEM 标点及 IME/Unicode 输入键返回 true（允许带 Shift 输入大写或符号），立即礼貌退让把后续 Enter/↑/↓/Esc 归还外部窗口。
+    static constexpr bool shouldDisarmOverlayKeyboardNavOnKeyDown(
+        DWORD vk,
+        bool ctrl,
+        bool alt,
+        bool win) noexcept {
+        if (ctrl || alt || win || isPureModifierOrLockKey(vk)) {
+            return false;
+        }
+        if ((vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9')) {
+            return true;
+        }
+        if (vk >= VK_NUMPAD0 && vk <= VK_DIVIDE) {
+            return true;
+        }
+        if ((vk >= VK_OEM_1 && vk <= VK_OEM_3) ||
+            (vk >= VK_OEM_4 && vk <= VK_OEM_8) ||
+            vk == VK_OEM_102) {
+            return true;
+        }
+        switch (vk) {
+            case VK_SPACE:
+            case VK_BACK:
+            case VK_TAB:
+            case VK_LEFT:
+            case VK_RIGHT:
+            case VK_INSERT:
+            case VK_DELETE:
+            case VK_HOME:
+            case VK_END:
+            case VK_PROCESSKEY:
+            case VK_PACKET:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    /// 判定鼠标按下事件对无焦点键盘导航门闩的武装/退让迁移 (#560)：
+    /// - 面板不可见、非鼠标按下、或处于原生拖放/拖移缩放期间：保持原态 (Keep)；
+    /// - 鼠标按在面板矩形内部：立即重新武装 (Arm)；
+    /// - 鼠标按在面板矩形外部：立即礼貌退让 (Disarm)，绝不干扰失焦隐藏策略。
+    static constexpr OverlayKeyboardNavArmTransition resolveOverlayKeyboardNavTransitionOnMouseDown(
+        bool visible,
+        bool isMouseButtonDown,
+        bool pointInsideWindow,
+        bool inNativeDrag,
+        bool inSizeMove) noexcept {
+        if (!visible || !isMouseButtonDown || inNativeDrag || inSizeMove) {
+            return OverlayKeyboardNavArmTransition::Keep;
+        }
+        return pointInsideWindow
+            ? OverlayKeyboardNavArmTransition::Arm
+            : OverlayKeyboardNavArmTransition::Disarm;
+    }
+
+    /// 判定前台窗口切换 (EVENT_SYSTEM_FOREGROUND) 是否应让无焦点键盘导航门闩礼貌退让 (#560)：
+    /// 仅当切换到非本面板的有效外部窗口、且与呼出前记录的原目标窗口不同（用户主动切去另一应用）时退让；
+    /// 切回同一原目标窗口（如不关窗粘贴归焦）不误退让。
+    static constexpr bool shouldDisarmOverlayKeyboardNavOnForegroundChange(
+        HWND newValidExternalRoot,
+        HWND previousForegroundRoot) noexcept {
+        return newValidExternalRoot != nullptr && newValidExternalRoot != previousForegroundRoot;
+    }
+
+    /// 判定 Slint 面板发回的 UI 动作是否属于用户主动面板交互，应重新武装键盘导航门闩 (#560)：
+    /// 严格排除后台被动刷新/同步动作（如 clipboard:updated 伴随的 setActivePreviewTarget / getItem / query / windowDeactivated），
+    /// 杜绝外部窗口 Ctrl+C 刷新列表时偷偷重新武装截胡后续 Enter。
+    static inline bool shouldRearmOverlayKeyboardNavOnUiAction(std::string_view action) noexcept {
+        return action == "requestFocus" ||
+               action == "pasteItem" ||
+               action == "pasteItemsBatch" ||
+               action == "togglePin" ||
+               action == "movePinnedItem" ||
+               action == "reorderPinnedItem" ||
+               action == "deleteItem" ||
+               action == "deleteItems" ||
+               action == "clearHistory" ||
+               action == "updateHidePinned" ||
+               action == "setListDensity" ||
+               action == "resolveDensityScopeHint" ||
+               action == "setShowPreviewPane" ||
+               action == "setMinimalMode" ||
+               action == "setWindowPinned" ||
+               action == "toggleMaximize" ||
+               action == "toggleFixedPlacement" ||
+               action == "splitRatioChanged" ||
+               action == "createGroup" ||
+               action == "renameGroup" ||
+               action == "deleteGroup" ||
+               action == "setItemsGroup" ||
+               action == "pinItem" ||
+               action == "pinImage" ||
+               action == "setItemNote" ||
+               action == "updateItemText" ||
+               action == "copyRawText" ||
+               action == "queryTrash" ||
+               action == "exitTrashMode" ||
+               action == "restoreTrashItems" ||
+               action == "restoreAllTrash" ||
+               action == "purgeTrashItems" ||
+               action == "emptyTrash" ||
+               action == "queueToggleRecord" ||
+               action == "queueEnqueueIds" ||
+               action == "queueEnqueueSplitLines" ||
+               action == "queueStepBack" ||
+               action == "queueSkipNext" ||
+               action == "queueJumpTo" ||
+               action == "queueRemoveItem" ||
+               action == "queueMoveItem" ||
+               action == "queueSetLoopMode" ||
+               action == "queueClear";
+    }
+
+    struct OverlayNavKeyDownDecision {
+        bool consume = false;
+        bool nextArmed = false;
+        OverlayNavCommand command{};
+    };
+
+    /// 无焦点态 WM_KEYDOWN / WM_SYSKEYDOWN 键盘钩子路由与礼貌退让门闩单一事实源裁决 (#560)
+    static constexpr OverlayNavKeyDownDecision evaluateOverlayNavKeyDown(
+        DWORD vk,
+        bool ctrl,
+        bool alt,
+        bool shift,
+        bool win,
+        bool pinned,
+        bool undoToastActive,
+        bool armed) noexcept {
+        if (!armed) {
+            return OverlayNavKeyDownDecision{false, false, {}};
+        }
+        OverlayNavCommand cmd = resolveOverlayNavCommand(vk, ctrl, alt, shift, win, pinned);
+        if (!cmd.valid() && undoToastActive && ctrl && !alt && !shift && !win && vk == 'Z') {
+            cmd = {"UndoTrash", 0, false, false};
+        }
+        if (cmd.valid()) {
+            return OverlayNavKeyDownDecision{true, true, cmd};
+        }
+        const bool disarm = shouldDisarmOverlayKeyboardNavOnKeyDown(vk, ctrl, alt, win);
+        return OverlayNavKeyDownDecision{false, !disarm, {}};
+    }
+
+    /// 成对清理已消费导航键的 KEYUP（即使期间门闩已退让，仍必须消费对应抬起事件杜绝卡键，#560）
+    static inline bool consumeTrackedOverlayNavKeyUp(
+        DWORD vk,
+        std::unordered_set<DWORD>& consumedNavVks) {
+        return consumedNavVks.erase(vk) > 0;
+    }
+
+    /// 从动作 JSON 对象中安全提取 uint64 ID 列表（供宿主动作路由共用）
+    static inline std::vector<uint64_t> extractJsonUint64Array(
+        const nlohmann::json& msg,
+        const char* key) {
+        std::vector<uint64_t> ids;
+        if (msg.contains(key) && msg[key].is_array()) {
+            for (const auto& v : msg[key]) {
+                if (v.is_number_unsigned() || v.is_number_integer()) {
+                    ids.push_back(v.get<uint64_t>());
+                }
+            }
+        }
+        return ids;
+    }
+
+    /// 从自定义语言包 UI JSON 提取剪贴板作用域词条覆盖（支持扁平键 "clipboard.xxx" 与嵌套对象）
+    static inline nlohmann::json extractClipboardCustomLanguageOverrides(const std::string& uiJson) {
+        nlohmann::json customOverrides = nlohmann::json::object();
+        if (uiJson.empty()) return customOverrides;
+        try {
+            const auto parsed = nlohmann::json::parse(uiJson);
+            if (!parsed.is_object()) return customOverrides;
+            for (auto it = parsed.begin(); it != parsed.end(); ++it) {
+                if (it.key().rfind("clipboard.", 0) == 0 && it.value().is_string()) {
+                    customOverrides[it.key().substr(10)] = it.value().get<std::string>();
+                }
+            }
+            if (parsed.contains("clipboard") && parsed["clipboard"].is_object()) {
+                for (auto it = parsed["clipboard"].begin(); it != parsed["clipboard"].end(); ++it) {
+                    if (it.value().is_string()) {
+                        customOverrides[it.key()] = it.value().get<std::string>();
+                    }
+                }
+            }
+        } catch (...) {
+        }
+        return customOverrides;
     }
 };
 

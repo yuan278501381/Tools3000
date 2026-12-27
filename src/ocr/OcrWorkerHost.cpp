@@ -90,6 +90,10 @@ int runOcrWorkerProcess(int argc, const wchar_t* const* argv) {
         }
     }
 
+    const std::wstring idleExplicitStr = worker::findCliOptionValue(argc, argv, worker::Constants::kFlagIdleExplicit);
+    const bool userExplicitIdle =
+        (idleExplicitStr == L"1" || idleExplicitStr == L"true" || idleExplicitStr == L"TRUE");
+
     worker::ScopedHandle abortEvent(CreateEventW(nullptr, TRUE, FALSE, nullptr));
     worker::ParentProcessWatchdog watchdog(parentPid, [&abortEvent]() {
         if (abortEvent) SetEvent(abortEvent.get());
@@ -120,14 +124,28 @@ int runOcrWorkerProcess(int argc, const wchar_t* const* argv) {
     const bool isRemoteSession = (GetSystemMetrics(SM_REMOTESESSION) != 0);
     const int adaptiveSoftTrimSec = worker::resolveAdaptiveOcrWorkerSoftTrimSeconds(totalPhysBytes, isRemoteSession);
 
-    const worker::OcrWorkerIdleSchedule idleSchedule = worker::computeOcrWorkerIdleSchedule(
-        idleSec, adaptiveSoftTrimSec);
-    const bool enableSoftTrimStage = idleSchedule.enableSoftTrim;
-    const bool disableIdleExit = idleSchedule.disableIdleExit;
-    const DWORD stage1TimeoutMs = static_cast<DWORD>(idleSchedule.stage1Seconds) * 1000u;
-    const DWORD stage2TimeoutMs = disableIdleExit
+    int activeIdleSec = idleSec;
+    worker::OcrWorkerIdleSchedule idleSchedule = worker::computeOcrWorkerIdleSchedule(
+        activeIdleSec, adaptiveSoftTrimSec);
+    bool enableSoftTrimStage = idleSchedule.enableSoftTrim;
+    bool disableIdleExit = idleSchedule.disableIdleExit;
+    DWORD stage1TimeoutMs = static_cast<DWORD>(idleSchedule.stage1Seconds) * 1000u;
+    DWORD stage2TimeoutMs = disableIdleExit
         ? INFINITE
         : static_cast<DWORD>(idleSchedule.stage2Seconds) * 1000u;
+    auto updateIdleScheduleForSeconds = [&](int targetIdleSec) {
+        if (targetIdleSec == activeIdleSec) {
+            return;
+        }
+        activeIdleSec = targetIdleSec;
+        idleSchedule = worker::computeOcrWorkerIdleSchedule(activeIdleSec, adaptiveSoftTrimSec);
+        enableSoftTrimStage = idleSchedule.enableSoftTrim;
+        disableIdleExit = idleSchedule.disableIdleExit;
+        stage1TimeoutMs = static_cast<DWORD>(idleSchedule.stage1Seconds) * 1000u;
+        stage2TimeoutMs = disableIdleExit
+            ? INFINITE
+            : static_cast<DWORD>(idleSchedule.stage2Seconds) * 1000u;
+    };
 
     bool softTrimmedThisIdle = false;
     bool pendingPostCompileTrim = false;
@@ -288,9 +306,15 @@ int runOcrWorkerProcess(int argc, const wchar_t* const* argv) {
         if (!worker_proto::writeOcrResults(pipe.get(), results, stats, activeTier, /*overlapped=*/true)) {
             break;
         }
-        if (DeepOcrEngine::instance().sessionCompileEpoch() > compileEpochBefore) {
+        const bool usedOpenCvCpu = (stats.activeBackend == "opencv_dnn_cpu");
+        if (DeepOcrEngine::instance().sessionCompileEpoch() > compileEpochBefore || usedOpenCvCpu) {
+            // WinML 首次编译桶或 OpenCV DNN CPU 完成单次推理后 2s 即时瘦身：
+            // OpenCV 路径将主动释放内部几百 MB FP32 卷积特征图缓存并归还 CRT 堆，WinML 路径仅 DXGI Trim 保持 0ms 热启
             pendingPostCompileTrim = true;
         }
+        const int backendAdjustedIdleSec = worker::resolveBackendAdjustedOcrWorkerIdleSeconds(
+            idleSec, userExplicitIdle, stats.activeBackend);
+        updateIdleScheduleForSeconds(backendAdjustedIdleSec);
     }
 
     pipe.reset();

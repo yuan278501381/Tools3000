@@ -158,15 +158,23 @@ bool isExtendedVkForMouseSend(uint32_t vk) noexcept {
     }
 }
 
-INPUT makeTaggedKeyInput(uint32_t vk, bool keyUp) noexcept {
+INPUT makeTaggedKeyInput(uint32_t vk, bool keyUp, ULONG_PTR extraInfo) noexcept {
     INPUT in{};
     in.type = INPUT_KEYBOARD;
     in.ki.wVk = static_cast<WORD>(vk);
     in.ki.wScan = static_cast<WORD>(MapVirtualKeyW(vk, MAPVK_VK_TO_VSC));
     in.ki.dwFlags = (keyUp ? KEYEVENTF_KEYUP : 0u) |
                     (isExtendedVkForMouseSend(vk) ? KEYEVENTF_EXTENDEDKEY : 0u);
-    in.ki.dwExtraInfo = kRemapperInjectedTag;
+    in.ki.dwExtraInfo = extraInfo;
     return in;
+}
+
+INPUT makeRemappedOutputKeyInput(uint32_t vk, bool keyUp) noexcept {
+    return makeTaggedKeyInput(vk, keyUp, kRemapperOutputTag);
+}
+
+INPUT makeInternalControlKeyInput(uint32_t vk, bool keyUp) noexcept {
+    return makeTaggedKeyInput(vk, keyUp, kRemapperInjectedTag);
 }
 
 int computeRuleSpecificityScore(const MouseRemapRule& rule) noexcept {
@@ -1985,17 +1993,40 @@ void MouseRemapper::sendKeyOrCombo(
     }
 
     std::vector<INPUT> seq;
-    seq.reserve(releaseVks.size() * 2 + pressVks.size() * 2 + 2);
-    for (uint32_t vk : releaseVks) seq.push_back(makeTaggedKeyInput(vk, true));
-    for (uint32_t vk : pressVks) seq.push_back(makeTaggedKeyInput(vk, false));
-    seq.push_back(makeTaggedKeyInput(targetVk, false));
-    seq.push_back(makeTaggedKeyInput(targetVk, true));
+    seq.reserve(releaseVks.size() * 2 + pressVks.size() * 2 + 5);
+    for (uint32_t vk : releaseVks) seq.push_back(makeInternalControlKeyInput(vk, true));
+    for (uint32_t vk : pressVks) seq.push_back(makeRemappedOutputKeyInput(vk, false));
+    seq.push_back(makeRemappedOutputKeyInput(targetVk, false));
+    seq.push_back(makeRemappedOutputKeyInput(targetVk, true));
+    // 批量 SendInput 中若含 Win/Alt 修饰键抬起，在抬起前原子插入无害掩码脉冲（带 T3KR），
+    // 确保目标组合被 Tools3000 钩子消费时松开 Win/Alt 绝不误弹开始菜单或菜单栏。
+    for (uint32_t vk : pressVks) {
+        if (vk == VK_LWIN || vk == VK_RWIN) {
+            INPUT winMask{};
+            winMask.type = INPUT_KEYBOARD;
+            winMask.ki.wVk = 0xE8;
+            winMask.ki.dwFlags = KEYEVENTF_KEYUP;
+            winMask.ki.dwExtraInfo = kRemapperInjectedTag;
+            seq.push_back(winMask);
+        } else if (vk == VK_LMENU || vk == VK_RMENU) {
+            constexpr WORD kVkNoName = 0xFC;
+            INPUT altDown{};
+            altDown.type = INPUT_KEYBOARD;
+            altDown.ki.wVk = kVkNoName;
+            altDown.ki.dwFlags = 0;
+            altDown.ki.dwExtraInfo = kRemapperInjectedTag;
+            INPUT altUp = altDown;
+            altUp.ki.dwFlags = KEYEVENTF_KEYUP;
+            seq.push_back(altDown);
+            seq.push_back(altUp);
+        }
+    }
     for (auto it = pressVks.rbegin(); it != pressVks.rend(); ++it) {
-        seq.push_back(makeTaggedKeyInput(*it, true));
+        seq.push_back(makeRemappedOutputKeyInput(*it, true));
     }
     for (uint32_t vk : releaseVks) {
         if ((GetAsyncKeyState(static_cast<int>(vk)) & 0x8000) != 0) {
-            seq.push_back(makeTaggedKeyInput(vk, false));
+            seq.push_back(makeInternalControlKeyInput(vk, false));
         }
     }
     if (!seq.empty()) {

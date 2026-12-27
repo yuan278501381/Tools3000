@@ -141,6 +141,16 @@ public:
     /// 判断焦点控件类名是否属于文本输入/搜索/重命名/编辑控件（必须放行空格键）
     static bool isTextInputControlClass(std::wstring_view focusClass) noexcept;
 
+    /// 纯静态判定：GUI 线程上报的 Caret 句柄是否真正代表当前焦点控件处于文本输入态
+    /// （过滤 VB6/XYplorer 等传统多控件窗口中隐藏或失焦文本框残留的 hwndCaret 误杀）
+    static bool isBlockingCaretWindow(
+        bool hasCaretHandle,
+        bool caretWindowVisible,
+        bool hasFocusHandle,
+        bool caretBelongsToFocus) noexcept {
+        return hasCaretHandle && caretWindowVisible && (!hasFocusHandle || caretBelongsToFocus);
+    }
+
     /// 判断 UIA ControlType / 可编辑 ValuePattern 是否代表文本输入焦点（覆盖 WPF/现代自绘重命名与过滤框）
     static bool isUiaTextInputControl(int controlTypeId, bool hasEditableValuePattern) noexcept;
 

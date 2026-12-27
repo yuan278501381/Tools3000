@@ -43,6 +43,7 @@ namespace Constants {
     inline constexpr const wchar_t* kFlagPipeName       = L"--pipe=";
     inline constexpr const wchar_t* kFlagParentPid      = L"--parent-pid=";
     inline constexpr const wchar_t* kFlagIdleSeconds    = L"--idle-sec=";
+    inline constexpr const wchar_t* kFlagIdleExplicit   = L"--idle-explicit=";
     inline constexpr const wchar_t* kFlagJobFile        = L"--job=";
     inline constexpr const wchar_t* kFlagCancelEvent    = L"--cancel-event=";
     inline constexpr const wchar_t* kFlagSafeCpuMode    = L"--safe-cpu=";
@@ -62,6 +63,7 @@ namespace Constants {
     inline constexpr int   kDefaultOcrWorkerIdleSeconds     = 300;  // 阶段 2: 16GB 级桌面机默认闲置 5 分钟优雅退出，及时归还 DirectML 独显与提交内存
     inline constexpr int   kHighRamOcrWorkerIdleSeconds     = 300;  // 阶段 2: 32GB+ 桌面机默认闲置 5 分钟优雅退出（告别 15 分钟死锁 1.4GB+ 独显）
     inline constexpr int   kAutoExitPolicyOcrIdleCapSeconds = 90;   // 「智能退场归零 (auto_exit)」内存策略下的 OCR Worker 退场封顶（90s 内 100% 释放显存与提交）
+    inline constexpr int   kOpenCvCpuOcrWorkerIdleSeconds   = 30;   // OpenCV DNN CPU 后端：重载仅 ~225ms 但推理后内部特征图高占用，自动模式 30s 退场归零
     inline constexpr int   kLowRamOrRdpOcrWorkerIdleSeconds = 120;  // <=10GB 物理内存或远程桌面会话缩减至 120s
     inline constexpr int   kOcrWorkerIdleMinutesAuto            = -1;   // 自动适配硬件与内存策略（默认）
     inline constexpr int   kOcrWorkerIdleMinutesSessionResident = 0;    // 本次会话常驻（仅 Stage-1 软修剪，禁 Stage-2 闲置退出）
@@ -175,6 +177,26 @@ namespace Constants {
         return normalizedMin * 60;
     }
     return resolvePolicyAdjustedOcrWorkerIdleSeconds(hardwareBaseIdleSec, memoryPolicyId);
+}
+
+/// 根据 Worker 实际激活的深度推理后端动态收敛自动模式闲置退场周期：
+/// - 若为会话常驻（baseIdleSec == 0）或用户显式设置了自定义分钟数（userExplicitIdle == true）：100% 尊重用户设定；
+/// - 若实际运行在 OpenCV DNN CPU 回退后端（模型重载仅 ~225ms，而推理激活缓存占用高）：自动模式封顶收敛至 30s 及时退场归零；
+/// - WinML DirectML GPU / WinML CPU 保持原有热保活周期，确保 0ms 热启。
+[[nodiscard]] inline constexpr int resolveBackendAdjustedOcrWorkerIdleSeconds(
+    int baseIdleSec,
+    bool userExplicitIdle,
+    std::string_view activeBackend) noexcept {
+    if (baseIdleSec == 0 || userExplicitIdle) {
+        return baseIdleSec;
+    }
+    const int safeBase = (baseIdleSec < 1) ? 1 : baseIdleSec;
+    if (activeBackend == "opencv_dnn_cpu") {
+        return (safeBase < Constants::kOpenCvCpuOcrWorkerIdleSeconds)
+            ? safeBase
+            : Constants::kOpenCvCpuOcrWorkerIdleSeconds;
+    }
+    return safeBase;
 }
 
 /// 根据硬件物理内存总量与远程桌面会话环境自适应解析阶段 1 软修剪延迟（>=16GB 机器 90s）

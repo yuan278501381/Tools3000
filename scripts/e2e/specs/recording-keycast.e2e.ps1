@@ -75,11 +75,11 @@ function Invoke-T3kE2ESpec {
     Assert-T3kCondition -Condition ($capOv -ne [IntPtr]::Zero) -Message "[4/5] 录屏选区覆盖层未能唤起！"
 
     # 同步屏障：先用 WM_NULL 等待 CaptureOverlay::show() 彻底返回消息循环，
-    # 随后按严格 FIFO 在拖拽后投递工具栏调用 11（开始录制）
+    # 随后按严格 FIFO 在拖拽后投递工具栏调用 12（RecordStartConfirm，索引 4 为 #565 演播室单次开关）
     [void][T3kE2EWin32]::SendMessageW($capOv, [T3kE2EWin32]::WM_NULL, [IntPtr]::Zero, [IntPtr]::Zero)
     Start-Sleep -Milliseconds 60
     Send-T3kMouseDrag -Hwnd $capOv -X1 300 -Y1 220 -X2 780 -Y2 540 -Steps 4
-    [void][T3kE2EWin32]::PostMessageW($capOv, [T3kE2EWin32]::WM_ACCESSIBILITY_INVOKE_TOOLBAR, [IntPtr]11, [IntPtr]::Zero)
+    [void][T3kE2EWin32]::PostMessageW($capOv, [T3kE2EWin32]::WM_ACCESSIBILITY_INVOKE_TOOLBAR, [IntPtr]12, [IntPtr]::Zero)
 
     $recReady = $false
     for ($wi = 0; $wi -lt 120; $wi++) {

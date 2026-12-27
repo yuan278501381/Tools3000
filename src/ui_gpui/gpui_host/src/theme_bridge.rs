@@ -1102,7 +1102,7 @@ impl GpuiPalette {
                 kbd_bg: calibrated_rgb(0x0A0A0A),
                 success: calibrated_rgb(0x3FF23F),
                 warning: accent,
-                danger: calibrated_rgb(0xFF7A7A),
+                danger: calibrated_rgb(0xFF8F8F),
                 tray_well_bg: calibrated_rgb(0x0A0A0A),
                 tray_pill_bg: calibrated_rgb(0x121212),
                 tray_pill_surface: calibrated_rgb(0x0A0A0A),

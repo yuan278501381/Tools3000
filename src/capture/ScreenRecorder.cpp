@@ -40,6 +40,7 @@
 #include <dwmapi.h>
 #include <shlobj.h>
 #include <opencv2/core.hpp>
+#include <opencv2/core/utility.hpp>
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
 
@@ -54,6 +55,9 @@ extern "C" {
 #include <libswscale/swscale.h>
 #include <libswresample/swresample.h>
 }
+
+#define TOOLS3000_SCREENRECORDER_ENABLE_CODEC_HELPERS
+#include "capture/ScreenRecorderAsyncQueue.h"
 
 namespace tools3000::capture {
 
@@ -158,6 +162,11 @@ const char* formatId(RecordFormat format) {
 
 AVPixelFormat choosePixelFormat(const AVCodec* codec, RecordFormat format) {
     const bool mediaFoundation = codec && std::strstr(codec->name, "_mf") != nullptr;
+    const bool hardwareNv12Preferred = codec && (
+        mediaFoundation ||
+        std::strstr(codec->name, "_nvenc") != nullptr ||
+        std::strstr(codec->name, "_amf") != nullptr ||
+        std::strstr(codec->name, "_qsv") != nullptr);
     const void* configs = nullptr;
     int count = 0;
     const int result = avcodec_get_supported_config(
@@ -166,7 +175,7 @@ AVPixelFormat choosePixelFormat(const AVCodec* codec, RecordFormat format) {
         // FFmpeg 的 Media Foundation wrapper 没有公布静态 pix_fmts 列表；
         // Windows H.264/H.265 MFT 的软件输入格式是 NV12。退回 YUV420P 会在
         // avcodec_open2 中直接返回 EINVAL，表现为用户无法开始录屏。
-        if (mediaFoundation) return AV_PIX_FMT_NV12;
+        if (hardwareNv12Preferred) return AV_PIX_FMT_NV12;
         return format == RecordFormat::GIF ? AV_PIX_FMT_PAL8 : AV_PIX_FMT_YUV420P;
     }
 
@@ -175,7 +184,7 @@ AVPixelFormat choosePixelFormat(const AVCodec* codec, RecordFormat format) {
         ? std::array<AVPixelFormat, 7>{AV_PIX_FMT_PAL8, AV_PIX_FMT_RGB8, AV_PIX_FMT_BGR8,
                                       AV_PIX_FMT_BGRA, AV_PIX_FMT_BGR0, AV_PIX_FMT_YUV420P,
                                       AV_PIX_FMT_NV12}
-        : mediaFoundation
+        : hardwareNv12Preferred
             ? std::array<AVPixelFormat, 7>{AV_PIX_FMT_NV12, AV_PIX_FMT_YUV420P, AV_PIX_FMT_YUVJ420P,
                                           AV_PIX_FMT_BGRA, AV_PIX_FMT_BGR0, AV_PIX_FMT_YUV444P,
                                           AV_PIX_FMT_P010}
@@ -872,6 +881,7 @@ bool ScreenRecorder::startRecording(const RecordOptions& options) {
     m_frameIndex = 0;
     m_audioFrameIndex = 0;
     m_accountedDroppedAudioFrames = 0;
+    m_enqueuedFirstVideoFrame = false;
     m_hasEncodedVideoFrame = false;
     m_audioEncodingFailed = false;
     m_lastFrameTimings = {};
@@ -1309,6 +1319,13 @@ void ScreenRecorder::recordingLoop() {
                  probe.mediaFoundationHardwareMftAvailable, probe.ffmpegD3d11vaCompiled);
     }
 
+    ScopedAsyncQueueDrain asyncDrainGuard(m_asyncEncodeQueue, [this](int64_t finalEncoded) {
+        std::lock_guard lock(m_statsMutex);
+        if (finalEncoded > m_stats.frameCount) {
+            m_stats.frameCount = static_cast<int>(finalEncoded);
+        }
+    });
+
     // 线程入口兜底: 任何 std 异常(如全屏帧缓冲 std::bad_alloc、日志 std::format 抛错)若逃逸出
     // 线程函数会直接 std::terminate 整个进程。这里全程兜底, 异常时干净停止录制。
     try {
@@ -1388,6 +1405,8 @@ void ScreenRecorder::recordingLoop() {
             }
             m_audioFrameIndex = 0;
             m_accountedDroppedAudioFrames = 0;
+            m_enqueuedFirstVideoFrame = false;
+            m_hasEncodedVideoFrame = false;
             m_sessionEpoch = clock::now();
             m_pausedAccumulatedNs.store(0, std::memory_order_release);
             if (m_state == RecordState::Recording) {
@@ -1406,6 +1425,18 @@ void ScreenRecorder::recordingLoop() {
                     m_studioRecorder.setPaused(true);
                 }
             }
+            m_asyncEncodeQueue.start(
+                [this](const AsyncVideoEncodeQueue::FrameSlot& slot, double& outEncodeMs) {
+                    return encodeQueuedVideoFrame(slot, outEncodeMs);
+                },
+                [this]() {
+                    if (!encodeAvailableAudio()) {
+                        LOG_WARN("音频编码失败, 已降级为仅视频录制");
+                    }
+                });
+            asyncDrainGuard.arm();
+            LOG_INFO("ScreenRecorder: async capture/encode pipeline started (ringSlots={})",
+                     AsyncVideoEncodeQueue::kDefaultSlotCount);
             nextFrameAt = m_sessionEpoch;
         }
         while (m_state != RecordState::Idle) {
@@ -1455,7 +1486,8 @@ void ScreenRecorder::recordingLoop() {
                 nextFrameAt += frameDuration * skipped;
             }
 
-            if (!captureAndEncodeFrame()) {
+            bool droppedByQueue = false;
+            if (!captureAndEnqueueFrame(droppedByQueue)) {
                 if (m_captureFrozen.load(std::memory_order_acquire) ||
                     m_state.load(std::memory_order_acquire) == RecordState::Idle) {
                     break;
@@ -1470,19 +1502,15 @@ void ScreenRecorder::recordingLoop() {
                 m_state = RecordState::Idle;
                 break;
             }
-            if (!encodeAvailableAudio()) {
-                LOG_WARN("音频编码失败, 已降级为仅视频录制");
-            }
             nextFrameAt += frameDuration;
             {
                 std::lock_guard lock(m_statsMutex);
-                ++m_stats.frameCount;
                 const double budgetMs = 1000.0 / m_options.fps;
-                const bool overloadedSample = skipped > 0 ||
+                const bool overloadedSample = skipped > 0 || droppedByQueue ||
                     m_lastFrameTimings.totalMs > budgetMs * 0.90;
                 if (overloadedSample) {
                     m_overloadScore = std::min(m_options.fps * 4,
-                        m_overloadScore + std::max(1, skipped));
+                        m_overloadScore + std::max(1, skipped + (droppedByQueue ? 1 : 0)));
                     m_recoveryScore = 0;
                 } else if (m_lastFrameTimings.totalMs < budgetMs * 0.65) {
                     m_overloadScore = std::max(0, m_overloadScore - 1);
@@ -1510,7 +1538,7 @@ void ScreenRecorder::recordingLoop() {
                 const int adaptiveSkipped = m_adaptiveFrameStep - 1;
                 m_frameIndex += adaptiveSkipped;
                 nextFrameAt += frameDuration * adaptiveSkipped;
-                m_stats.droppedFrameCount += skipped + adaptiveSkipped;
+                m_stats.droppedFrameCount += skipped + adaptiveSkipped + (droppedByQueue ? 1 : 0);
                 m_stats.durationSec = static_cast<double>(m_frameIndex) / m_options.fps;
                 const auto smooth = [](double previous, double current) {
                     return previous <= 0.0 ? current : previous * 0.88 + current * 0.12;
@@ -1579,6 +1607,7 @@ void ScreenRecorder::recordingLoop() {
         m_state = RecordState::Idle;
     }
 
+    asyncDrainGuard.drainNow();
     emitPipelineMetrics();
     cleanupCaptureResources();
 
@@ -2177,6 +2206,7 @@ bool ScreenRecorder::initializeEncoder(const RecordOptions& options, bool softwa
             attempt->max_b_frames = 0;
             attempt->bit_rate = targetBitrate;
             attempt->pix_fmt = choosePixelFormat(candidate, options.format);
+            applyBt709MetadataIfYuv420(attempt);
             if (fmtCtx->oformat->flags & AVFMT_GLOBALHEADER) {
                 attempt->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
             }
@@ -2374,26 +2404,7 @@ bool ScreenRecorder::initializeEncoder(const RecordOptions& options, bool softwa
         av_frame_free(&frame);
         return false;
     }
-    // 预填充安全中性黑平面（Y=16, UV/NV12=128），根除任何未初始化 YUV(0,0,0) 草绿色像素风险
-    if (frame->format == AV_PIX_FMT_NV12 || frame->format == AV_PIX_FMT_NV21) {
-        if (frame->data[0] && frame->linesize[0] > 0) {
-            std::memset(frame->data[0], 16, static_cast<size_t>(frame->linesize[0]) * static_cast<size_t>(frame->height));
-        }
-        if (frame->data[1] && frame->linesize[1] > 0) {
-            std::memset(frame->data[1], 128, static_cast<size_t>(frame->linesize[1]) * static_cast<size_t>((frame->height + 1) / 2));
-        }
-    } else if (frame->format == AV_PIX_FMT_YUV420P || frame->format == AV_PIX_FMT_YUVJ420P) {
-        const uint8_t yBlack = (frame->format == AV_PIX_FMT_YUVJ420P) ? 0 : 16;
-        if (frame->data[0] && frame->linesize[0] > 0) {
-            std::memset(frame->data[0], yBlack, static_cast<size_t>(frame->linesize[0]) * static_cast<size_t>(frame->height));
-        }
-        if (frame->data[1] && frame->linesize[1] > 0) {
-            std::memset(frame->data[1], 128, static_cast<size_t>(frame->linesize[1]) * static_cast<size_t>((frame->height + 1) / 2));
-        }
-        if (frame->data[2] && frame->linesize[2] > 0) {
-            std::memset(frame->data[2], 128, static_cast<size_t>(frame->linesize[2]) * static_cast<size_t>((frame->height + 1) / 2));
-        }
-    }
+    fillNeutralBlackYuvAvFrame(frame);
     m_frame = frame;
     m_packet = av_packet_alloc();
     if (!m_packet) {
@@ -2736,10 +2747,14 @@ void ScreenRecorder::dispatchSnapshotSave(
     m_snapshotTasks.push_back(SnapshotTask{std::move(worker), std::move(doneFlag)});
 }
 
-bool ScreenRecorder::captureAndEncodeFrame() {
+bool ScreenRecorder::captureAndEnqueueFrame(bool& outDroppedByQueue) {
     using clock = std::chrono::steady_clock;
+    outDroppedByQueue = false;
     if (m_captureFrozen.load(std::memory_order_acquire) ||
         m_state.load(std::memory_order_acquire) == RecordState::Idle) {
+        return false;
+    }
+    if (m_asyncEncodeQueue.hasEncodeError()) {
         return false;
     }
     const auto pipelineStarted = clock::now();
@@ -2770,59 +2785,41 @@ bool ScreenRecorder::captureAndEncodeFrame() {
             // alive by reusing the last valid encoded frame (or encoding a solid black frame
             // if the session started directly on a secure desktop).
             const auto capturedAt = clock::now();
-            if (!m_hasEncodedVideoFrame) {
+            const int64_t secPts = m_frameIndex++;
+            const bool isPal8Gif = (!useRemote && m_options.format == RecordFormat::GIF &&
+                                    codecCtx->pix_fmt == AV_PIX_FMT_PAL8);
+            AsyncVideoEncodeQueue::EnqueueStatus status = AsyncVideoEncodeQueue::EnqueueStatus::RejectedClosed;
+            if (!m_enqueuedFirstVideoFrame) {
                 const std::size_t rowBytes = static_cast<std::size_t>(m_options.width) * 3ULL;
                 std::vector<uint8_t> blackBgr(rowBytes * static_cast<std::size_t>(m_options.height), 0);
-                if (useRemote) {
-                    if (!m_remoteEncoder->stageVideoFrame(
-                            blackBgr.data(), m_options.width, m_options.height,
-                            static_cast<int>(rowBytes), CapturePixelFormat::Bgr24)) {
-                        return false;
-                    }
-                } else if (m_options.format == RecordFormat::GIF && codecCtx->pix_fmt == AV_PIX_FMT_PAL8) {
-                    if (!m_gifOptimizer) {
-                        m_gifOptimizer = std::make_unique<GifPaletteOptimizer>();
-                    }
-                    const bool needCornerTransparency = (m_options.cornerRadius > 0.5f);
-                    m_gifOptimizer->reserveTransparent = needCornerTransparency;
-                    m_gifOptimizer->enableFrameDiff = false;
-                    m_gifOptimizer->cornerRadius = m_options.cornerRadius;
-                    if (av_frame_make_writable(frame) < 0) return false;
-                    m_gifOptimizer->quantizeFrame(
-                        blackBgr.data(), m_options.width, m_options.height,
-                        static_cast<int>(rowBytes), 3,
-                        frame->data[0], frame->linesize[0],
-                        reinterpret_cast<uint32_t*>(frame->data[1]));
-                } else {
-                    if (!ensureScaler(CapturePixelFormat::Bgr24)) return false;
-                    auto* swsCtx = static_cast<SwsContext*>(m_swsCtx);
-                    if (av_frame_make_writable(frame) < 0 ||
-                        !safeSwsScalePackedToAvFrame(swsCtx, blackBgr.data(), static_cast<int>(rowBytes),
-                                                     m_options.width, m_options.height, 3, frame)) {
-                        return false;
-                    }
+                status = m_asyncEncodeQueue.enqueuePixelFrame(
+                    blackBgr.data(), m_options.width, m_options.height,
+                    static_cast<int>(rowBytes), CapturePixelFormat::Bgr24, secPts, !isPal8Gif);
+                if (status == AsyncVideoEncodeQueue::EnqueueStatus::Enqueued) {
+                    m_enqueuedFirstVideoFrame = true;
                 }
-                m_hasEncodedVideoFrame = true;
-            }
-            const auto convertedAt = clock::now();
-            const int64_t secPts = m_frameIndex++;
-            bool written = false;
-            if (useRemote) {
-                written = m_remoteEncoder->commitStagedVideoFrame(secPts, false);
             } else {
-                frame->pts = secPts;
-                if (avcodec_send_frame(codecCtx, frame) < 0) return false;
-                written = writeAvailablePackets();
+                status = m_asyncEncodeQueue.enqueueReuseLastFrame(secPts);
             }
-            const auto encodedAt = clock::now();
+            if (captureLock.owns_lock()) {
+                captureLock.unlock();
+            }
+            const auto enqueuedAt = clock::now();
             const auto milliseconds = [](auto duration) {
                 return std::chrono::duration<double, std::milli>(duration).count();
             };
-            m_lastFrameTimings.captureMs = milliseconds(capturedAt - pipelineStarted);
-            m_lastFrameTimings.conversionMs = milliseconds(convertedAt - capturedAt);
-            m_lastFrameTimings.encodeMs = milliseconds(encodedAt - convertedAt);
-            m_lastFrameTimings.totalMs = milliseconds(encodedAt - pipelineStarted);
-            return written;
+            const double capMs = milliseconds(capturedAt - pipelineStarted);
+            const double convMs = milliseconds(enqueuedAt - capturedAt);
+            const double encMs = m_asyncEncodeQueue.lastEncodeMs();
+            m_lastFrameTimings.captureMs = capMs;
+            m_lastFrameTimings.conversionMs = convMs;
+            m_lastFrameTimings.encodeMs = encMs;
+            m_lastFrameTimings.totalMs = (std::max)(capMs + convMs, encMs);
+            if (status == AsyncVideoEncodeQueue::EnqueueStatus::DroppedFull) {
+                outDroppedByQueue = true;
+                return true;
+            }
+            return status == AsyncVideoEncodeQueue::EnqueueStatus::Enqueued;
         }
         LOG_ERROR("录屏帧捕获失败: backend={}, error={}",
                   m_captureBackend->info().id, captureError);
@@ -2892,89 +2889,12 @@ bool ScreenRecorder::captureAndEncodeFrame() {
         }
     }
 
-    if (useRemote) {
-        if (!m_remoteEncoder->stageVideoFrame(
-                captured.data, m_options.width, m_options.height, captured.stride, captured.format)) {
-            return false;
-        }
-    } else if (isPal8Gif) {
-        if (!m_gifOptimizer) {
-            m_gifOptimizer = std::make_unique<GifPaletteOptimizer>();
-        }
-        // 常规不透明矩形画面严禁手工将静止像素置为未声明 GCE 透明索引的 palette[255]，
-        // 统一交由 FFmpeg 原生 gifflags=+transdiff 合规执行帧间透明裁剪，杜绝微信表情渲染变白底花屏
-        const bool needCornerTransparency = (m_options.cornerRadius > 0.5f);
-        m_gifOptimizer->reserveTransparent = needCornerTransparency;
-        m_gifOptimizer->enableFrameDiff = false;
-        m_gifOptimizer->cornerRadius = m_options.cornerRadius;
-        if (av_frame_make_writable(frame) < 0) return false;
-        int bpp = captured.format == CapturePixelFormat::Bgra32 ? 4 : 3;
-        m_gifOptimizer->quantizeFrame(
-            captured.data, m_options.width, m_options.height, captured.stride, bpp,
-            frame->data[0], frame->linesize[0],
-            reinterpret_cast<uint32_t*>(frame->data[1]));
-    } else {
-        if (!ensureScaler(captured.format)) return false;
-        auto* swsCtx = static_cast<SwsContext*>(m_swsCtx);
-        thread_local SafeSwsScratchBuffer t_recordSwsScratch;
-        const int srcBpp = (captured.format == CapturePixelFormat::Bgra32) ? 4 : 3;
-        if (av_frame_make_writable(frame) < 0 ||
-            !safeSwsScalePackedToAvFrame(swsCtx, captured.data, captured.stride,
-                                         m_options.width, m_options.height, srcBpp, frame, &t_recordSwsScratch)) {
-            return false;
-        }
-    }
-    const auto convertedAt = clock::now();
-
-    // 演播室模式下在内存实时留存最多 112 帧 640px 面积积分代理牌组（不执行编码以保障 60FPS 录屏帧预算），
-    // 进入演播室后由 StudioPreviewWindow 立即压缩为紧凑内存 JPEG 字节流并配合 StudioHiResFrameReader 呈现原生超清
-    if (cleanPlateStudio && m_frameIndex >= m_nextLiveDeckFrameIdx && captured.data &&
-        m_options.width > 0 && m_options.height > 0) {
-        const int srcType = (captured.format == CapturePixelFormat::Bgra32) ? CV_8UC4 : CV_8UC3;
-        cv::Mat rawWrap(m_options.height, m_options.width, srcType,
-                        const_cast<uint8_t*>(captured.data), static_cast<size_t>(captured.stride));
-        const int longSide = (std::max)(m_options.width, m_options.height);
-        const double scale = (longSide > kStudioProxyMaxLongSide)
-            ? (static_cast<double>(kStudioProxyMaxLongSide) / static_cast<double>(longSide))
-            : 1.0;
-        const int dstW = (std::max)(2, static_cast<int>(std::round(m_options.width * scale)) & ~1);
-        const int dstH = (std::max)(2, static_cast<int>(std::round(m_options.height * scale)) & ~1);
-        cv::Mat scaled, previewBgr;
-        if (dstW != m_options.width || dstH != m_options.height) {
-            cv::resize(rawWrap, scaled, cv::Size(dstW, dstH), 0.0, 0.0, cv::INTER_AREA);
-        } else {
-            scaled = rawWrap;
-        }
-        if (scaled.channels() == 4) {
-            cv::cvtColor(scaled, previewBgr, cv::COLOR_BGRA2BGR);
-        } else {
-            previewBgr = scaled.clone();
-        }
-        if (!previewBgr.empty()) {
-            std::lock_guard studioLock(m_studioDataMutex);
-            while (m_nextLiveDeckFrameIdx <= m_frameIndex) {
-                if (m_livePreviewDeck.size() >= static_cast<size_t>(kStudioProxyMaxFrames)) {
-                    size_t dstIdx = 0;
-                    for (size_t srcIdx = 0; srcIdx < m_livePreviewDeck.size(); srcIdx += 2) {
-                        m_livePreviewDeck[dstIdx++] = std::move(m_livePreviewDeck[srcIdx]);
-                    }
-                    m_livePreviewDeck.resize(dstIdx);
-                    m_liveDeckStepFrames *= 2;
-                }
-                if (m_nextLiveDeckFrameIdx + m_liveDeckStepFrames <= m_frameIndex && !m_livePreviewDeck.empty()) {
-                    m_livePreviewDeck.push_back(m_livePreviewDeck.back());
-                } else {
-                    m_livePreviewDeck.push_back(previewBgr);
-                }
-                m_nextLiveDeckFrameIdx += m_liveDeckStepFrames;
-            }
-        }
-    }
-
-    // 桌面像素拷贝与预览牌组提取已完成，立即释放捕获帧与在途屏障锁，确保点击停止时 <1ms 零阻塞
-    releaseGuard.releaseNow();
-    if (captureLock.owns_lock()) {
-        captureLock.unlock();
+    if (cleanPlateStudio) {
+        appendStudioProxyPreviewFrame(
+            captured, m_options.width, m_options.height,
+            kStudioProxyMaxLongSide, kStudioProxyMaxFrames,
+            m_frameIndex, m_nextLiveDeckFrameIdx, m_liveDeckStepFrames,
+            m_studioDataMutex, m_livePreviewDeck);
     }
 
     int64_t nextPts = 0;
@@ -2988,29 +2908,116 @@ bool ScreenRecorder::captureAndEncodeFrame() {
     } else {
         nextPts = m_frameIndex++;
     }
-    const bool isKeyFrame = (!m_hasEncodedVideoFrame && !isPal8Gif);
+    const bool isKeyFrame = (!m_enqueuedFirstVideoFrame && !isPal8Gif);
 
-    bool written = false;
-    if (useRemote) {
-        written = m_remoteEncoder->commitStagedVideoFrame(nextPts, isKeyFrame);
-    } else {
-        frame->pts = nextPts;
-        frame->pict_type = isKeyFrame ? AV_PICTURE_TYPE_I : AV_PICTURE_TYPE_NONE;
-        int ret = avcodec_send_frame(codecCtx, frame);
-        if (ret < 0) return false;
-        written = writeAvailablePackets();
+    // 非阻塞拷入有界环形帧槽并投递给异步编码线程；槽位全满时不阻塞抓帧，安全丢帧计入 droppedFrameCount
+    const auto status = m_asyncEncodeQueue.enqueuePixelFrame(
+        captured.data, m_options.width, m_options.height, captured.stride, captured.format,
+        nextPts, isKeyFrame);
+
+    // 桌面像素拷贝与预览牌组提取已完成，立即释放捕获帧与在途屏障锁，确保点击停止时 <1ms 零阻塞
+    releaseGuard.releaseNow();
+    if (captureLock.owns_lock()) {
+        captureLock.unlock();
     }
-    if (written) {
-        m_hasEncodedVideoFrame = true;
-    }
-    const auto encodedAt = clock::now();
+
+    const auto enqueuedAt = clock::now();
     const auto milliseconds = [](auto duration) {
         return std::chrono::duration<double, std::milli>(duration).count();
     };
-    m_lastFrameTimings.captureMs = milliseconds(capturedAt - pipelineStarted);
-    m_lastFrameTimings.conversionMs = milliseconds(convertedAt - capturedAt);
-    m_lastFrameTimings.encodeMs = milliseconds(encodedAt - convertedAt);
-    m_lastFrameTimings.totalMs = milliseconds(encodedAt - pipelineStarted);
+    const double capMs = milliseconds(capturedAt - pipelineStarted);
+    const double stageMs = milliseconds(enqueuedAt - capturedAt);
+    const double encMs = m_asyncEncodeQueue.lastEncodeMs();
+    m_lastFrameTimings.captureMs = capMs;
+    m_lastFrameTimings.conversionMs = stageMs;
+    m_lastFrameTimings.encodeMs = encMs;
+    m_lastFrameTimings.totalMs = (std::max)(capMs + stageMs, encMs);
+
+    if (status == AsyncVideoEncodeQueue::EnqueueStatus::Enqueued) {
+        m_enqueuedFirstVideoFrame = true;
+        return true;
+    }
+    if (status == AsyncVideoEncodeQueue::EnqueueStatus::DroppedFull) {
+        outDroppedByQueue = true;
+        return true;
+    }
+    return false;
+}
+
+bool ScreenRecorder::encodeQueuedVideoFrame(const AsyncVideoEncodeQueue::FrameSlot& slot, double& outEncodeMs) {
+    using clock = std::chrono::steady_clock;
+    const auto startedAt = clock::now();
+    const bool useRemote = (m_remoteEncoder && m_remoteEncoder->isActive());
+    auto* codecCtx = static_cast<AVCodecContext*>(m_codecCtx);
+    auto* frame = static_cast<AVFrame*>(m_frame);
+    if (!useRemote && (!codecCtx || !frame)) {
+        outEncodeMs = 0.0;
+        return false;
+    }
+
+    bool written = false;
+    if (slot.reuseLastEncoded) {
+        if (!m_hasEncodedVideoFrame) {
+            outEncodeMs = 0.0;
+            return true;
+        }
+        if (useRemote) {
+            written = m_remoteEncoder->commitStagedVideoFrame(slot.pts, false);
+        } else {
+            frame->pts = slot.pts;
+            frame->pict_type = AV_PICTURE_TYPE_NONE;
+            written = (avcodec_send_frame(codecCtx, frame) >= 0) && writeAvailablePackets();
+        }
+    } else if (useRemote) {
+        written = m_remoteEncoder->sendVideoFrame(
+            slot.pixels.data(), slot.width, slot.height, slot.stride, slot.format,
+            slot.pts, slot.isKeyFrame);
+    } else {
+        const bool isPal8Gif = (m_options.format == RecordFormat::GIF && codecCtx->pix_fmt == AV_PIX_FMT_PAL8);
+        if (isPal8Gif) {
+            if (!m_gifOptimizer) {
+                m_gifOptimizer = std::make_unique<GifPaletteOptimizer>();
+            }
+            // 常规不透明矩形画面严禁手工将静止像素置为未声明 GCE 透明索引的 palette[255]，
+            // 统一交由 FFmpeg 原生 gifflags=+transdiff 合规执行帧间透明裁剪，杜绝微信表情渲染变白底花屏
+            const bool needCornerTransparency = (m_options.cornerRadius > 0.5f);
+            m_gifOptimizer->reserveTransparent = needCornerTransparency;
+            m_gifOptimizer->enableFrameDiff = false;
+            m_gifOptimizer->cornerRadius = m_options.cornerRadius;
+            if (av_frame_make_writable(frame) < 0) return false;
+            const int bpp = (slot.format == CapturePixelFormat::Bgra32) ? 4 : 3;
+            m_gifOptimizer->quantizeFrame(
+                slot.pixels.data(), slot.width, slot.height, slot.stride, bpp,
+                frame->data[0], frame->linesize[0],
+                reinterpret_cast<uint32_t*>(frame->data[1]));
+        } else {
+            if (av_frame_make_writable(frame) < 0) return false;
+            const int srcBpp = (slot.format == CapturePixelFormat::Bgra32) ? 4 : 3;
+            if (!tryFastParallelBgrToYuv420AvFrame(
+                    slot.pixels.data(), slot.stride, slot.width, slot.height, srcBpp, frame)) {
+                if (!ensureScaler(slot.format)) return false;
+                auto* swsCtx = static_cast<SwsContext*>(m_swsCtx);
+                thread_local SafeSwsScratchBuffer t_recordSwsScratch;
+                if (!safeSwsScalePackedToAvFrame(
+                        swsCtx, slot.pixels.data(), slot.stride,
+                        slot.width, slot.height, srcBpp, frame, &t_recordSwsScratch)) {
+                    return false;
+                }
+            }
+        }
+        frame->pts = slot.pts;
+        frame->pict_type = slot.isKeyFrame ? AV_PICTURE_TYPE_I : AV_PICTURE_TYPE_NONE;
+        if (avcodec_send_frame(codecCtx, frame) >= 0) {
+            written = writeAvailablePackets();
+        }
+    }
+
+    outEncodeMs = std::chrono::duration<double, std::milli>(clock::now() - startedAt).count();
+    if (written) {
+        m_hasEncodedVideoFrame = true;
+        std::lock_guard lock(m_statsMutex);
+        ++m_stats.frameCount;
+    }
     return written;
 }
 
@@ -3098,6 +3105,7 @@ void ScreenRecorder::cleanupEncoder() {
 }
 
 void ScreenRecorder::cleanupEncoder(bool& closeOk) {
+    m_asyncEncodeQueue.drainAndStop();
     cleanupCaptureResources();
     m_audioCapture.stop();
     if (m_remoteEncoder) {

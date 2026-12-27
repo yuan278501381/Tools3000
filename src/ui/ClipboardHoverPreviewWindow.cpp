@@ -18,6 +18,7 @@
 
 #include <d2d1.h>
 #include "core/utils/SharedGpuContext.h"
+#include <dwmapi.h>
 #include <dwrite.h>
 #include <shellapi.h>
 #include <shlwapi.h>
@@ -43,6 +44,9 @@ constexpr const wchar_t* kHoverPreviewWindowClass = L"Tools3000_ClipboardHoverPr
 constexpr size_t kMaxPreviewTextBytes = 2400;
 constexpr int kMaxPreviewTextLines = 24;
 constexpr int kMaxPreviewFileRows = 14;
+constexpr int kMaxZOrderOcclusionScan = 256;
+constexpr UINT_PTR kWatchdogTimerId = 0x5433;
+constexpr UINT kWatchdogIntervalMs = 180;
 
 LRESULT CALLBACK hoverPreviewWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     if (msg == WM_MOUSEACTIVATE) {
@@ -50,6 +54,10 @@ LRESULT CALLBACK hoverPreviewWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
     }
     if (msg == WM_NCHITTEST) {
         return HTTRANSPARENT;
+    }
+    if (msg == WM_TIMER && wParam == kWatchdogTimerId) {
+        ClipboardHoverPreviewWindow::instance().onWatchdogTimer();
+        return 0;
     }
     return DefWindowProcW(hwnd, msg, wParam, lParam);
 }
@@ -437,7 +445,12 @@ void ClipboardHoverPreviewWindow::showForItem(
     HWND anchorPopupHwnd,
     uint64_t itemId,
     int anchorCardCenterYScreenPx) {
-    if (!anchorPopupHwnd || !IsWindow(anchorPopupHwnd) || !IsWindowVisible(anchorPopupHwnd) || itemId == 0) {
+    const bool anchorVisible =
+        anchorPopupHwnd != nullptr && IsWindow(anchorPopupHwnd) != FALSE && IsWindowVisible(anchorPopupHwnd) != FALSE;
+    const bool suppressed = m_suppressed.load(std::memory_order_acquire);
+    const bool cursorOnAnchor = anchorVisible && isCursorUnoccludedOnPopup(anchorPopupHwnd);
+    if (itemId == 0 ||
+        !ClipboardHoverPreviewPolicy::shouldKeepHoverPreviewAlive(anchorVisible, suppressed, cursorOnAnchor)) {
         hide();
         return;
     }
@@ -570,7 +583,11 @@ void ClipboardHoverPreviewWindow::renderImagePayloadOnMainThread(
     if (reqSeq != m_requestSeq.load(std::memory_order_acquire)) {
         return;
     }
-    if (!anchorPopupHwnd || !IsWindow(anchorPopupHwnd) || !IsWindowVisible(anchorPopupHwnd)) {
+    const bool anchorVisible =
+        anchorPopupHwnd != nullptr && IsWindow(anchorPopupHwnd) != FALSE && IsWindowVisible(anchorPopupHwnd) != FALSE;
+    const bool suppressed = m_suppressed.load(std::memory_order_acquire);
+    const bool cursorOnAnchor = anchorVisible && isCursorUnoccludedOnPopup(anchorPopupHwnd);
+    if (!ClipboardHoverPreviewPolicy::shouldKeepHoverPreviewAlive(anchorVisible, suppressed, cursorOnAnchor)) {
         hide();
         return;
     }
@@ -738,6 +755,7 @@ void ClipboardHoverPreviewWindow::renderImagePayloadOnMainThread(
         });
 
     if (committed) {
+        m_anchorPopupHwnd = anchorPopupHwnd;
         SetWindowPos(
             m_hwnd,
             HWND_TOPMOST,
@@ -747,6 +765,7 @@ void ClipboardHoverPreviewWindow::renderImagePayloadOnMainThread(
             dockRc.bottom - dockRc.top,
             SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOOWNERZORDER);
         m_visible.store(true, std::memory_order_release);
+        SetTimer(m_hwnd, kWatchdogTimerId, kWatchdogIntervalMs, nullptr);
     }
 }
 
@@ -760,7 +779,11 @@ void ClipboardHoverPreviewWindow::renderTextPayloadOnMainThread(
     if (reqSeq != m_requestSeq.load(std::memory_order_acquire)) {
         return;
     }
-    if (!anchorPopupHwnd || !IsWindow(anchorPopupHwnd) || !IsWindowVisible(anchorPopupHwnd)) {
+    const bool anchorVisible =
+        anchorPopupHwnd != nullptr && IsWindow(anchorPopupHwnd) != FALSE && IsWindowVisible(anchorPopupHwnd) != FALSE;
+    const bool suppressed = m_suppressed.load(std::memory_order_acquire);
+    const bool cursorOnAnchor = anchorVisible && isCursorUnoccludedOnPopup(anchorPopupHwnd);
+    if (!ClipboardHoverPreviewPolicy::shouldKeepHoverPreviewAlive(anchorVisible, suppressed, cursorOnAnchor)) {
         hide();
         return;
     }
@@ -941,6 +964,7 @@ void ClipboardHoverPreviewWindow::renderTextPayloadOnMainThread(
         });
 
     if (committed) {
+        m_anchorPopupHwnd = anchorPopupHwnd;
         SetWindowPos(
             m_hwnd,
             HWND_TOPMOST,
@@ -950,13 +974,89 @@ void ClipboardHoverPreviewWindow::renderTextPayloadOnMainThread(
             dockRc.bottom - dockRc.top,
             SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOOWNERZORDER);
         m_visible.store(true, std::memory_order_release);
+        SetTimer(m_hwnd, kWatchdogTimerId, kWatchdogIntervalMs, nullptr);
+    }
+}
+
+bool ClipboardHoverPreviewWindow::isPointUnoccludedOnTopLevelWindow(HWND targetHwnd, POINT pt) noexcept {
+    if (!targetHwnd || !IsWindow(targetHwnd) || !IsWindowVisible(targetHwnd)) {
+        return false;
+    }
+    RECT selfRc{};
+    if (!GetWindowRect(targetHwnd, &selfRc) || !PtInRect(&selfRc, pt)) {
+        return false;
+    }
+    int scanned = 0;
+    for (HWND above = GetWindow(targetHwnd, GW_HWNDPREV);
+         above != nullptr && scanned < kMaxZOrderOcclusionScan;
+         above = GetWindow(above, GW_HWNDPREV), ++scanned) {
+        if (!IsWindowVisible(above) || IsIconic(above)) {
+            continue;
+        }
+        const LONG_PTR exStyle = GetWindowLongPtrW(above, GWL_EXSTYLE);
+        if ((exStyle & WS_EX_TRANSPARENT) != 0) {
+            continue;
+        }
+        DWORD cloaked = 0;
+        if (SUCCEEDED(DwmGetWindowAttribute(above, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked != 0) {
+            continue;
+        }
+        RECT aboveRc{};
+        if (GetWindowRect(above, &aboveRc) &&
+            aboveRc.right > aboveRc.left &&
+            aboveRc.bottom > aboveRc.top &&
+            PtInRect(&aboveRc, pt)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool ClipboardHoverPreviewWindow::isCursorUnoccludedOnPopup(HWND popupHwnd) noexcept {
+    POINT pt{};
+    if (!GetCursorPos(&pt)) {
+        return false;
+    }
+    return isPointUnoccludedOnTopLevelWindow(popupHwnd, pt);
+}
+
+void ClipboardHoverPreviewWindow::onWatchdogTimer() {
+    if (!m_visible.load(std::memory_order_acquire)) {
+        if (m_hwnd && IsWindow(m_hwnd)) {
+            KillTimer(m_hwnd, kWatchdogTimerId);
+        }
+        return;
+    }
+    const HWND anchor = m_anchorPopupHwnd;
+    const bool anchorVisible =
+        anchor != nullptr && IsWindow(anchor) != FALSE && IsWindowVisible(anchor) != FALSE;
+    const bool suppressed = m_suppressed.load(std::memory_order_acquire);
+    const bool cursorOnAnchor = anchorVisible && isCursorUnoccludedOnPopup(anchor);
+    if (!ClipboardHoverPreviewPolicy::shouldKeepHoverPreviewAlive(anchorVisible, suppressed, cursorOnAnchor)) {
+        hide();
+    }
+}
+
+void ClipboardHoverPreviewWindow::cancelAndHideAsync() {
+    m_requestSeq.fetch_add(1, std::memory_order_acq_rel);
+    tools3000::core::MainThreadDispatcher::instance().post([this]() {
+        hide();
+    });
+}
+
+void ClipboardHoverPreviewWindow::setSuppressed(bool suppressed) {
+    m_suppressed.store(suppressed, std::memory_order_release);
+    if (suppressed) {
+        cancelAndHideAsync();
     }
 }
 
 void ClipboardHoverPreviewWindow::hide() {
     m_requestSeq.fetch_add(1, std::memory_order_acq_rel);
     m_activeItemId = 0;
+    m_anchorPopupHwnd = nullptr;
     if (m_hwnd && IsWindow(m_hwnd)) {
+        KillTimer(m_hwnd, kWatchdogTimerId);
         ShowWindow(m_hwnd, SW_HIDE);
     }
     m_visible.store(false, std::memory_order_release);

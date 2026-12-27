@@ -54,6 +54,7 @@ public:
     bool isVisible() const noexcept override;
     bool isForegroundActive() const noexcept override;
     bool isFocusActivated() const noexcept override { return m_focusActivated.load(std::memory_order_acquire); }
+    bool isKeyboardNavArmed() const noexcept { return m_keyboardNavArmed.load(std::memory_order_acquire); }
     void setActiveSelectedImageId(uint64_t id) noexcept override { m_activeSelectedImageId.store(id, std::memory_order_release); }
     uint64_t activeSelectedImageId() const noexcept override { return m_activeSelectedImageId.load(std::memory_order_acquire); }
     bool isPinned() const noexcept override { return m_pinned; }
@@ -155,7 +156,15 @@ private:
         uint64_t itemId,
         intptr_t sourceHwnd,
         intptr_t* outTargetRootHwnd);
-    void handleUiActionOnMainThread(const std::string& actionJson);
+    static int32_t onPinDragExecTrampoline(
+        void* userData,
+        uint64_t itemId,
+        intptr_t sourceHwnd,
+        uint32_t triggerKind,
+        int32_t* outDropX,
+        int32_t* outDropY);
+    void pinItemToScreenAt(uint64_t id, bool autoOcr, bool autoTranslate, const POINT* dropCenter);
+    void handleUiActionOnMainThread(const std::string& actionJson, uint64_t actionHoverGen = 0);
 
     static void CALLBACK foregroundWinEventProc(
         HWINEVENTHOOK hWinEventHook,
@@ -188,13 +197,16 @@ private:
 
     std::atomic<bool> m_visible{false};
     std::atomic<bool> m_focusActivated{false};
+    std::atomic<bool> m_keyboardNavArmed{false};
     std::atomic<uint64_t> m_activeSelectedImageId{0};
     std::atomic<uint64_t> m_generation{0};
     std::atomic<uint64_t> m_showEpoch{0};
     std::atomic<uint64_t> m_queryDispatchEpoch{0};
+    std::atomic<uint64_t> m_hoverPreviewGeneration{0};
     std::atomic<bool> m_inNativeDrag{false};
     std::atomic<bool> m_dirtyWhileHidden{true};
     std::atomic<uint64_t> m_lastPasteKeepOpenTick{0};
+    std::atomic<uint64_t> m_lastNativeDragEndTick{0};
 
     bool m_pinned = false;
     bool m_maximized = false;
@@ -202,7 +214,6 @@ private:
     bool m_dragSessionHold = false;
     bool m_pasteTopmostHold = false;
     uint64_t m_showTimeTick = 0;
-    uint64_t m_lastNativeDragEndTick = 0;
 
     // 保留当前过滤上下文以便收到 clipboard:updated 时原地刷新当前视图
     std::string m_lastQuery;

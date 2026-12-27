@@ -226,6 +226,7 @@ export component ClipboardPopupWindow inherits Window {
     callback card-double-clicked(int);
     callback card-checkbox-clicked(int);
     callback card-drag-start(int) -> bool;
+    callback card-pin-drag-start(int, int) -> bool;
     callback card-open-context-menu(int, float, float);
     callback card-inline-action(int, string);
     callback card-hover-changed(int, bool, float);
@@ -2227,6 +2228,7 @@ export component ClipboardPopupWindow inherits Window {
                         card-double-clicked(i) => { root.card-double-clicked(i); }
                         checkbox-clicked(i) => { root.card-checkbox-clicked(i); }
                         card-drag-start(i) => { root.card-drag-start(i); }
+                        card-pin-drag-start(i, t) => { root.card-pin-drag-start(i, t); }
                         card-context-menu(i, gx, gy) => {
                             root.card-open-context-menu(i, gx / 1px, gy / 1px);
                         }

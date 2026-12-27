@@ -394,7 +394,8 @@ inline std::string formatVkToKeyNameImpl(uint32_t vk) {
 }
 
 /// 统一判定底层键盘事件是否可进入 KeyboardRemapper 状态机：
-///   1. Tools3000 自身内部注入标签 (T3KR / T3KB / T3PQ / T3KT) 永远拒绝，彻底杜绝自循环递归与 Alt/F24 消歧误触；
+///   1. Tools3000 自身内部注入标签 (T3KR / T3RO / T3KB / T3PQ / T3KT / T3FG) 永远拒绝，
+///      彻底杜绝自循环递归（A->B->A / A->B->C）与 Alt/F24 消歧误触；
 ///   2. 扩展功能键 F13-F24 (0x7C..0x87)：显式放行来自罗技 Logi Options+ / G HUB / 雷蛇 Synapse 驱动的
 ///      LLKHF_INJECTED 注入事件（这些外设驱动通常以软件注入方式发出第 6~11 颗扩展键）；
 ///   3. 其余普通按键：非注入物理键直接放行，测试注入标签 (0x54455354 "TEST") 或显式环境开关允许放行，

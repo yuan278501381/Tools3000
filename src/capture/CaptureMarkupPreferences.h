@@ -99,6 +99,16 @@ inline MarkupColor parseMarkupColorRgbaHex(std::string_view raw,
     return fallback;
 }
 
+/// 将画笔/荧光笔复合槽记忆子工具序列化为规范键名 ("pen" | "highlight")
+inline const char* penSlotToolToString(MarkupTool tool) noexcept {
+    return (tool == MarkupTool::Highlight) ? "highlight" : "pen";
+}
+
+/// 解析画笔/荧光笔复合槽记忆子工具（未知值回落普通画笔）
+inline MarkupTool parsePenSlotTool(std::string_view raw) noexcept {
+    return (raw == "highlight") ? MarkupTool::Highlight : MarkupTool::Pen;
+}
+
 /// 将 CaptureState 中全部用户截图标注偏好原子合并持久化到 ConfigManager（单次 mergePatch）
 inline void saveUserMarkupPreferences(const CaptureState& state) {
     // 拷贝 5 大工具族快照并同步当前活动工具的最新颜色/粗细，确保任一时刻落盘皆为 100% 真实 SSOT
@@ -113,7 +123,9 @@ inline void saveUserMarkupPreferences(const CaptureState& state) {
             famHighlight.strokeWidth = std::clamp(state.currentStrokeWidth, 1, 32);
             break;
         case MarkupToolFamily::PrivacyBrush:
-            famPrivacy.strokeWidth = std::clamp(state.currentStrokeWidth, 2, 40);
+            if (state.currentTool != MarkupTool::Eraser && !state.effectFreehandMode) {
+                famPrivacy.strokeWidth = std::clamp(state.currentStrokeWidth, 2, 40);
+            }
             break;
         case MarkupToolFamily::Text:
             famText.color = state.currentColor;
@@ -241,7 +253,11 @@ inline void saveUserMarkupPreferences(const CaptureState& state) {
         {"startCap", std::clamp(static_cast<int>(state.currentStartCap), 0, 9)},
         {"endCap", std::clamp(static_cast<int>(state.currentEndCap), 0, 9)},
         {"lineArrowEnabled", state.currentLineArrowEnabled},
+        {"lastPenSlotTool", penSlotToolToString(state.resolvePenSlotTool())},
         {"mosaicType", std::clamp(state.currentMosaicType, 0, 1)},
+        {"effectFreehandMode", state.effectFreehandMode},
+        {"effectBrushWidth", std::clamp(state.effectBrushWidth, 8, 64)},
+        {"eraserRadius", std::clamp(state.eraserRadius, 8, 60)},
         {"textMarkupMode", std::clamp(static_cast<int>(state.currentTextMarkupMode), 0, 3)},
         {"numberShape", std::clamp(static_cast<int>(state.currentNumberShape), 0, 1)},
         {"numberFormat", std::clamp(static_cast<int>(state.currentNumberFormat), 0,
@@ -367,8 +383,13 @@ inline void loadUserMarkupPreferencesFromConfig(CaptureState& state) {
         std::clamp(config.get<int>("/capture/markup/endCap", static_cast<int>(LineCapStyle::StealthArrow)), 0, 9));
     state.currentLineArrowEnabled = config.get<bool>("/capture/markup/lineArrowEnabled", false);
 
-    // 3. 马赛克 / 荧光批注 / 序号 / 聚光灯 / 放大镜
+    // 3. 复合工具槽 / 马赛克与隐私笔刷 / 荧光批注 / 序号 / 聚光灯 / 放大镜
+    state.lastPenSlotTool = parsePenSlotTool(
+        config.get<std::string>("/capture/markup/lastPenSlotTool", "pen"));
     state.currentMosaicType = std::clamp(config.get<int>("/capture/markup/mosaicType", 0), 0, 1);
+    state.effectFreehandMode = config.get<bool>("/capture/markup/effectFreehandMode", false);
+    state.effectBrushWidth = std::clamp(config.get<int>("/capture/markup/effectBrushWidth", 24), 8, 64);
+    state.eraserRadius = std::clamp(config.get<int>("/capture/markup/eraserRadius", 18), 8, 60);
     state.currentTextMarkupMode = static_cast<TextMarkupMode>(
         std::clamp(config.get<int>("/capture/markup/textMarkupMode", static_cast<int>(TextMarkupMode::Highlight)), 0, 3));
     state.currentNumberShape = static_cast<NumberBadgeShape>(

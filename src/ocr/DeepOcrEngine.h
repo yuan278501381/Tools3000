@@ -542,6 +542,9 @@ private:
     DeepOcrEngine& operator=(const DeepOcrEngine&) = delete;
 
     bool ensureModelsLoadedLocked(const std::filesystem::path& modelDir);
+    bool ensureOpenCvClsNetLoadedLocked();
+    bool ensureOpenCvRecLongNetLoadedLocked();
+    void resetLoadedModelStateLocked();
     static bool runWinMlBackendSelfTestProbe(
         WinMlContext& ctx,
         bool forGpu,
@@ -564,6 +567,8 @@ private:
     bool m_bucketsPrecompiled = false;
     bool m_useWinMl = false;
     std::filesystem::path m_loadedModelDir;
+    std::filesystem::path m_loadedClsModelPath;
+    std::filesystem::path m_loadedRecModelPath;
     std::string m_loadedModelTier;
     std::string m_loadedEngineGen;
     std::string m_loadedComputeBackend;

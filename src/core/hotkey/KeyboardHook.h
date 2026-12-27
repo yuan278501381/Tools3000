@@ -151,12 +151,21 @@ public:
     /// 注入无害未分配虚键 (VK_NONAME 0xFC) 脉冲中和 Alt 键菜单栏激活（彻底阻断 SC_KEYMENU 菜单模态循环）
     static void suppressAltMenuActivation() noexcept;
 
-    /// 内部合成键盘事件的统一魔术签名 SSOT ("T3KB")，用于防 WH_KEYBOARD_LL 自回环
+    /// 内部纯控制/回放合成键盘事件的统一魔术签名 SSOT ("T3KB")，用于防 WH_KEYBOARD_LL 自回环
     static constexpr ULONG_PTR kInternalKeyboardExtraInfoTag = 0x54334B42u; // "T3KB"
 
-    /// 单一事实源：判断 dwExtraInfo 是否为 Tools3000 自身合成的键盘事件
-    /// （涵盖 Remapper "T3KR"、PasteQueue "T3PQ"、TextExpander "T3KT"、WindowKit "T3FG" 及通用内部签名 "T3KB"）
+    /// 键鼠映射产出的逻辑按键统一魔术签名 SSOT ("T3RO" = Tools3000 Remapper Output)：
+    /// 与纯内部控制/回放事件严格分层——不走入口硬短路，严禁重入 KeyboardRemapper 且跳过保守观察层，
+    /// 完整参与修饰键状态跟踪与热键匹配层，使键鼠映射产物可无缝触发 Tools3000 自身快捷键。
+    static constexpr ULONG_PTR kRemapperOutputExtraInfoTag = 0x5433524Fu; // "T3RO"
+
+    /// 单一事实源：判断 dwExtraInfo 是否为 Tools3000 纯内部控制/回放合成键盘事件
+    /// （涵盖 Remapper 内部维护/文本回放 "T3KR"、PasteQueue "T3PQ"、TextExpander "T3KT"、WindowKit "T3FG" 及通用内部签名 "T3KB"）。
+    /// 不含键鼠映射逻辑按键输出 "T3RO"（由 isRemapperOutputExtraInfo 单独识别并走分层热键管线）。
     static bool isInternalSyntheticKeyboardExtraInfo(ULONG_PTR extraInfo) noexcept;
+
+    /// 单一事实源：判断 dwExtraInfo 是否为 Tools3000 键鼠映射产出的逻辑按键输出 ("T3RO")
+    static bool isRemapperOutputExtraInfo(ULONG_PTR extraInfo) noexcept;
 
     /// 修饰键位掩码常量（用于物理按住态与软件临时软释放修饰键的精准协同，杜绝宏命名冲突）
     static constexpr uint8_t kModMaskCtrl  = 0x01;
@@ -229,9 +238,10 @@ public:
         uint64_t nowTickMs,
         uint64_t pressedTickMs) noexcept;
 
-    /// 供单元测试校验物理修饰键与软释放状态机
+    /// 供单元测试校验物理修饰键、软释放状态机与 Win 开始菜单抑制触发计数
     uint8_t physicalModifierBitsForTesting() const noexcept;
     uint8_t softReleasedModifierMaskForTesting() const noexcept;
+    uint64_t winStartMenuSuppressCountForTesting() const noexcept;
     void resetPhysicalModifierStateForTesting() noexcept;
 
     void syncConfigCache();
@@ -372,6 +382,7 @@ private:
     std::atomic<uint8_t> m_softReleasedModMask{0};
     std::atomic<uint64_t> m_softReleasedTickMs{0};
     std::atomic<uint64_t> m_lastPhysicalModDownTickMs{0};
+    std::atomic<uint64_t> m_winStartMenuSuppressCount{0};
     std::atomic<uint8_t> m_testModifierMask{0}; // 0x01:Ctrl, 0x02:Alt, 0x04:Shift, 0x08:Win
     std::atomic<uint8_t> m_filterMode{0}; // 0: smart_shortcuts, 1: all_keys, 2: shortcuts_only
     std::atomic<bool> m_includeFunctionKeys{false};

@@ -13,6 +13,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <string_view>
 #include <d2d1.h>
@@ -23,6 +24,12 @@
 #include "core/config/ConfigManager.h"
 
 namespace tools3000::capture {
+
+/// 高频浮层工具栏与右键菜单底板风格单一事实源枚举（默认 Solid 极净实底，可选 Frosted 光学毛玻璃）
+enum class FloatingOverlayStyle : uint8_t {
+    Solid = 0,
+    Frosted = 1,
+};
 
 class FloatingGlassBar {
 public:
@@ -84,17 +91,33 @@ public:
         D2D1_POINT_2F canvasOrigin{0.0f, 0.0f};
     };
 
+    /// 统一解析浮层工具栏与菜单风格配置值（未知/空串安全回退 FloatingOverlayStyle::Solid）
+    static FloatingOverlayStyle parseFloatingOverlayStyle(std::string_view value) noexcept;
+
+    /// 读取当前全局 `/capture/floatingOverlayStyle` 偏好（默认 `"solid"`）
+    static FloatingOverlayStyle currentFloatingOverlayStyle() noexcept;
+
+    /// 纯策略函数：裁决当前高频浮层是否应构建并折射实时毛玻璃背板。
+    /// 仅当 `!highContrast && transparencyEnabled && overlayStyle == "frosted" && surfaceMaterial != "solid"` 时返回 true。
+    static bool shouldUseFrostedBackdrop(
+        std::string_view overlayStyle,
+        std::string_view surfaceMaterial,
+        bool highContrast,
+        bool transparencyEnabled) noexcept;
+
     /// 独立浮窗局部模糊背板缓存（严格遵守 0 自拍、0 拖拽卡顿、0 句柄泄漏与冷路径显存归零）
     struct BackdropCache {
         Microsoft::WRL::ComPtr<ID2D1Bitmap> bitmap;
         ID2D1RenderTarget* ownerTarget = nullptr;
         RECT capturedScreenRect{};
+        bool capturedIsDark = false;
         bool valid = false;
 
         void reset() noexcept;
 
         /// 仅在窗口不可见（!windowVisible）或目标屏幕矩形与当前可见窗口矩形无交集时安全抓屏；
-        /// 同位重绘（hover/计时刷新）直接 O(1) 复用；拖拽期与可能自拍场景严禁抓屏。
+        /// 同位重绘（hover/计时刷新）直接 O(1) 复用；拖拽期与可能自拍场景严禁抓屏；
+        /// 主题明暗切换自动失效重算对应 Luminosity 亮度走廊背板；默认 solid 模式下 0 抓屏、0 模糊、0 显存占用。
         bool ensureForScreenRect(
             ID2D1RenderTarget* rt,
             const RECT& targetScreenRect,
@@ -112,7 +135,15 @@ public:
     /// 精准捕获指定物理屏幕矩形为 32bpp Top-Down BGRA（严格释放全部 GDI 句柄）
     static cv::Mat captureScreenRectBgra(const RECT& screenRect);
 
-    /// 统一轻磨砂 Vibrancy 背板生成（单一事实源 SSOT：供全屏截图、非模态标注与所有 B 类浮窗共享）
+    /// 纯光学函数：将模糊后的单像素 BGRA 按明暗主题重映射至 Fluent 2 / Vibrancy Luminosity 安全亮度走廊
+    /// - 浅色 (!isDark)：亮度软抬升至 [216, 252]，色度按 0.55f 温柔保留；
+    /// - 深色 (isDark)：亮度压缩映射至 [16, 58]，色度按 0.62f 温柔保留。
+    static cv::Vec4b remapPixelToLuminosityCorridor(const cv::Vec4b& bgra, bool isDark) noexcept;
+
+    /// 统一深度柔焦 Vibrancy + Luminosity 亮度走廊背板生成（显式指定明暗态，供全屏截图、非模态标注与所有浮窗共享）
+    static cv::Mat buildBlurredVibrancyBackdrop(const cv::Mat& bgra, bool isDark, int maxLongEdge = 1280);
+
+    /// 向后兼容 2 参重载：自动读取当前生效明暗态构建对应 Luminosity 走廊背板
     static cv::Mat buildBlurredVibrancyBackdrop(const cv::Mat& bgra, int maxLongEdge = 1280);
 
     /// 将模糊 BGRA 矩阵上传为 96-DPI Direct2D 位图（像素与 DIP 1:1，配合 canvasOrigin/canvasSize 实现 HiDPI 0 偏移）
@@ -144,7 +175,7 @@ public:
         const GlassBackdropContext* m_previous = nullptr;
     };
 
-    /// RAII 作用域：在拖拽热路径或纯 CPU WARP 软渲染帧内为所有浮岛启用轻量光学快速路径
+    /// RAII 作用域：在纯 CPU WARP 软渲染帧内收敛投影层数与渐变开销（全程保留 ID2D1BitmapBrush 零层真毛玻璃折射）
     class ScopedFastInteractiveMode {
     public:
         explicit ScopedFastInteractiveMode(bool enabled) noexcept
@@ -157,7 +188,7 @@ public:
         bool m_previous = false;
     };
 
-    /// 微晶玻璃面板绘制选项（支持显式开启拖拽期/WARP 轻量快速路径）
+    /// 微晶玻璃面板绘制选项（支持显式开启纯 CPU WARP 软渲染轻量投影路径）
     struct StyleOptions {
         bool isDark = false;
         float shadowScale = 1.0f;
@@ -173,12 +204,20 @@ public:
     };
 
     /// 解析当前微晶玻璃面板应采用的渲染管线规格：
-    /// - 硬件 GPU 静止态（fastInteractiveMode == false）：完整 7 层光学投影 + 离屏毛玻璃折射 + 垂直渐变主体与高光棱；
-    /// - 拖拽热路径或 WARP 软渲染（fastInteractiveMode == true）：收敛为 2 层平滑外投影 + 0 离屏 PushLayer + 实底微晶与内描边。
+    /// - 真毛玻璃折射已升级为 0 离屏 PushLayer 的 ID2D1BitmapBrush 单 Pass 圆角直绘，只要存在有效背板（hasLiveBackdrop == true），
+    ///   无论常规模式还是 fastInteractiveMode，useLiveBackdropLayer 恒为 true，彻底根治拖动/软渲染毛玻璃灭灯闪白；
+    /// - 硬件 GPU（fastInteractiveMode == false）：完整 7 层光学投影 + 垂直渐变主体与高光棱；
+    /// - WARP 软渲染（fastInteractiveMode == true）：收敛为 2 层平滑外投影 + 单画刷透光微晶表面。
     static GlassPanelRenderPlan resolveGlassPanelRenderPlan(
         bool fullSurfaceWindowMode,
         bool hasLiveBackdrop,
         bool fastInteractiveMode) noexcept;
+
+    /// 计算将模糊背板位图 DIP 空间精准映射到当前逻辑画布（支持任意 canvasOrigin 与多屏负坐标）的 BitmapBrush 仿射变换矩阵
+    static D2D1_MATRIX_3X2_F computeBackdropBrushTransform(
+        D2D1_POINT_2F canvasOrigin,
+        D2D1_SIZE_F canvasSize,
+        D2D1_SIZE_F bitmapSize) noexcept;
 
     /// 解析当前全套动态微晶调色板（雪瓷白 / 黑曜石玻璃 + 用户强调色，高对比度下自动切换不透明高对比实底）
     static ThemePalette resolveThemePalette() noexcept;
@@ -198,6 +237,12 @@ public:
     // Direct2D overlays use a tinted surface; never blur the captured image itself.
     static D2D1_COLOR_F surfaceTint(bool dark, std::string_view material) noexcept;
     static D2D1_COLOR_F contrastingInk(D2D1_COLOR_F background) noexcept;
+    /// 纯函数：保障任意品牌/自定义强调字在目标底板色上恒定达到 WCAG 目标对比度（默认 >= 5.5:1）
+    static D2D1_COLOR_F ensureAccessibleAccentText(
+        D2D1_COLOR_F accent,
+        D2D1_COLOR_F surfaceBg,
+        bool isDark,
+        float minContrast = 5.5f) noexcept;
     /// Legacy dark HUD used by pinned images.
     static ThemePalette resolveHudPalette() noexcept;
 

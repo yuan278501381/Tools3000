@@ -628,6 +628,10 @@ const CAP_OVERLAY_RENDERER_CHOICES: &[ChoiceOption] = &[
     ChoiceOption { value: "dcomp", label_key: "capture.overlayRendererDcomp", fallback_zh: "DirectComposition 硬件", fallback_en: "DirectComposition" },
     ChoiceOption { value: "software", label_key: "capture.overlayRendererSoftware", fallback_zh: "软件兼容 (D2D)", fallback_en: "Software (D2D)" },
 ];
+const CAP_FLOATING_OVERLAY_STYLE_CHOICES: &[ChoiceOption] = &[
+    ChoiceOption { value: "solid", label_key: "capture.floatingOverlayStyleSolid", fallback_zh: "纯净实底（默认）", fallback_en: "Solid Surface (Default)" },
+    ChoiceOption { value: "frosted", label_key: "capture.floatingOverlayStyleFrosted", fallback_zh: "光学毛玻璃", fallback_en: "Frosted Glass" },
+];
 const CAP_REANNOTATE_CLIPBOARD_POLICY_CHOICES: &[ChoiceOption] = &[
     ChoiceOption {
         value: "append",
@@ -643,8 +647,74 @@ const CAP_REANNOTATE_CLIPBOARD_POLICY_CHOICES: &[ChoiceOption] = &[
     },
 ];
 const BEAUTY_STYLE_CHOICES: &[ChoiceOption] = &[
-    ChoiceOption { value: "canvas", label_key: "", fallback_zh: "渐变美学画布", fallback_en: "Gradient Canvas" },
-    ChoiceOption { value: "macos_window", label_key: "", fallback_zh: "macOS 窗口外壳", fallback_en: "macOS Window" },
+    ChoiceOption {
+        value: "canvas",
+        label_key: "capture.beautyStyleCanvas",
+        fallback_zh: "画布衬底",
+        fallback_en: "Canvas",
+    },
+    ChoiceOption {
+        value: "macos_window",
+        label_key: "capture.beautyStyleMacosWindow",
+        fallback_zh: "macOS 窗口",
+        fallback_en: "macOS Window",
+    },
+    ChoiceOption {
+        value: "minimal_frame",
+        label_key: "capture.beautyStyleMinimalFrame",
+        fallback_zh: "极简边影",
+        fallback_en: "Minimal Frame",
+    },
+    ChoiceOption {
+        value: "torn_edge",
+        label_key: "capture.beautyStyleTornEdge",
+        fallback_zh: "撕裂边缘",
+        fallback_en: "Torn Edge",
+    },
+];
+const BEAUTY_TORN_EDGES_CHOICES: &[ChoiceOption] = &[
+    ChoiceOption {
+        value: "2",
+        label_key: "capture.beautyTornBottom",
+        fallback_zh: "底边",
+        fallback_en: "Bottom",
+    },
+    ChoiceOption {
+        value: "1",
+        label_key: "capture.beautyTornTop",
+        fallback_zh: "顶边",
+        fallback_en: "Top",
+    },
+    ChoiceOption {
+        value: "4",
+        label_key: "capture.beautyTornLeft",
+        fallback_zh: "左边",
+        fallback_en: "Left",
+    },
+    ChoiceOption {
+        value: "8",
+        label_key: "capture.beautyTornRight",
+        fallback_zh: "右边",
+        fallback_en: "Right",
+    },
+    ChoiceOption {
+        value: "3",
+        label_key: "capture.beautyTornTopBottom",
+        fallback_zh: "上下双边",
+        fallback_en: "Top & Bottom",
+    },
+    ChoiceOption {
+        value: "12",
+        label_key: "capture.beautyTornLeftRight",
+        fallback_zh: "左右双边",
+        fallback_en: "Left & Right",
+    },
+    ChoiceOption {
+        value: "15",
+        label_key: "capture.beautyTornAll",
+        fallback_zh: "四边",
+        fallback_en: "All Edges",
+    },
 ];
 const BEAUTY_MAC_THEME_CHOICES: &[ChoiceOption] = &[
     ChoiceOption { value: "auto", label_key: "", fallback_zh: "自适应图片明暗", fallback_en: "Auto" },
@@ -703,8 +773,8 @@ const PIN_FOLD_THUMBNAIL_MODE_CHOICES: &[ChoiceOption] = &[
     ChoiceOption {
         value: "corner",
         label_key: "capture.pinFoldThumbnailModeCorner",
-        fallback_zh: "局部一角（Snipaste 风格）",
-        fallback_en: "Corner Crop (Snipaste Style)",
+        fallback_zh: "局部一角（裁剪左上角）",
+        fallback_en: "Corner Crop (Top-Left)",
     },
 ];
 const PIN_MIDCLICK_CHOICES: &[ChoiceOption] = &[
@@ -772,11 +842,14 @@ const OCR_SCRIPT_MODE_CHOICES: &[ChoiceOption] = &[
     ChoiceOption { value: "arabic", label_key: "", fallback_zh: "阿拉伯语 (Arabic)", fallback_en: "Arabic" },
     ChoiceOption { value: "thai", label_key: "", fallback_zh: "泰语 (Thai)", fallback_en: "Thai" },
 ];
-/// 对齐 CapturePage.tsx beautyShellPadding: -1 (自动) | 12 | 20 | 32 | 48 | 64
+/// 对齐 BeautyShell.h 留白档位: -1 (自动) | 4/6 (细线) | 12 | 20 | 24 | 32 | 48 | 64
 const BEAUTY_PAD_CHOICES: &[ChoiceOption] = &[
     ChoiceOption { value: "-1", label_key: "", fallback_zh: "智能自动留白", fallback_en: "Auto" },
+    ChoiceOption { value: "4", label_key: "", fallback_zh: "4 px", fallback_en: "4 px" },
+    ChoiceOption { value: "6", label_key: "", fallback_zh: "6 px", fallback_en: "6 px" },
     ChoiceOption { value: "12", label_key: "", fallback_zh: "12 px", fallback_en: "12 px" },
     ChoiceOption { value: "20", label_key: "", fallback_zh: "20 px", fallback_en: "20 px" },
+    ChoiceOption { value: "24", label_key: "", fallback_zh: "24 px", fallback_en: "24 px" },
     ChoiceOption { value: "32", label_key: "", fallback_zh: "32 px", fallback_en: "32 px" },
     ChoiceOption { value: "48", label_key: "", fallback_zh: "48 px", fallback_en: "48 px" },
     ChoiceOption { value: "64", label_key: "", fallback_zh: "64 px", fallback_en: "64 px" },
@@ -978,6 +1051,12 @@ const SNAP_TRIGGER_CHOICES: &[ChoiceOption] = &[
     ChoiceOption { value: "shift", label_key: "", fallback_zh: "按住 Shift 拖窗", fallback_en: "Hold Shift" },
     ChoiceOption { value: "right_click", label_key: "", fallback_zh: "拖窗时点击右键", fallback_en: "Right-Click Drag" },
     ChoiceOption { value: "edge", label_key: "", fallback_zh: "拖至屏幕边缘自动激活", fallback_en: "Screen Edge" },
+    ChoiceOption {
+        value: "always",
+        label_key: "windowManager.snapTriggerAlways",
+        fallback_zh: "直接拖窗自动显示",
+        fallback_en: "Always on Drag",
+    },
 ];
 /// 对齐 Rust window_kit UnrelatedWindowAction: keep | minimize | minimize_to_tray
 const WS_UNRELATED_CHOICES: &[ChoiceOption] = &[
@@ -1344,17 +1423,28 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
     def_toggle!("cap-crosshair", "capture", "screenshot", "选区捕捉与视觉辅助", "Selection & Visual Guides", SettingLevel::Standard, "capture", "showCrosshair", "capture.updateSettings", "false", "显示像素放大镜与十字准星", "Show Magnifier & Crosshair", "辅助逐像素对齐与 HEX/RGB 取色", "Show pixel loupe and crosshair", "crosshair magnifier color picker"),
     def_toggle!("cap-cursor", "capture", "screenshot", "选区捕捉与视觉辅助", "Selection & Visual Guides", SettingLevel::Standard, "capture", "includeCursor", "capture.updateSettings", "false", "截图中包含鼠标指针", "Include Mouse Cursor", "在最终截图画面中保留当前鼠标光标", "Include cursor in captured image", "cursor pointer"),
     def_toggle!("cap-hints", "capture", "screenshot", "选区捕捉与视觉辅助", "Selection & Visual Guides", SettingLevel::Standard, "capture", "showShortcutHints", "capture.updateSettings", "true", "截图界面底部快捷键提示条", "Show Shortcut Hints", "在选区界面温和展示常用快捷键提示", "Display inline shortcut hints", "shortcut hints"),
+    def_choice!("cap-floating-overlay-style", "capture", "screenshot", "选区捕捉与视觉辅助", "Selection & Visual Guides", SettingLevel::Standard, "capture", "floatingOverlayStyle", "capture.updateSettings", "\"solid\"", CAP_FLOATING_OVERLAY_STYLE_CHOICES, "工具栏与贴图菜单质感", "Toolbar & Pin Menu Surface", "应用于截图、录屏、长截图工具栏与贴图右键菜单；纯净实底在深色窗口上对比度最高，光学毛玻璃采用高明度柔焦折射（不影响设置主窗口外观）", "Applies to capture, recording, scroll-capture toolbars and pin context menus; Solid gives maximum contrast on dark windows while Frosted adds high-luminance diffused glass (does not change main settings window)", "floatingOverlayStyle solid frosted glass toolbar menu 工具栏 贴图菜单 纯白 实底 毛玻璃 质感 清晰 对比度")
+        .with_i18n_keys("capture.floatingOverlayStyle", "capture.floatingOverlayStyleDesc"),
 
-    def_toggle!("cap-beauty-en", "capture", "screenshot", "截图美化分享外壳", "Beauty Share Shell", SettingLevel::Standard, "capture", "beautyShellEnabled", "capture.updateSettings", "false", "启用截图美化分享外壳", "Enable Beauty Shell", "为分享截图自动添加圆角阴影、渐变背景或 macOS 窗框", "Wrap screenshots with rounded shadow & gradient background", "beauty shell macos share meihua"),
-    def_choice!("cap-beauty-style", "capture", "screenshot", "截图美化分享外壳", "Beauty Share Shell", SettingLevel::Standard, "capture", "beautyShellStyle", "capture.updateSettings", "\"canvas\"", BEAUTY_STYLE_CHOICES, "美化外壳样式", "Shell Style", "纯渐变画布或拟真窗口标题栏外壳", "Canvas or macOS window frame", "beauty style")
+    def_toggle!("cap-beauty-en", "capture", "screenshot", "截图美化分享外壳", "Beauty Share Shell", SettingLevel::Standard, "capture", "beautyShellEnabled", "capture.updateSettings", "false", "启用截图美化分享外壳", "Enable Beauty Shell", "为分享截图自动套用画布衬底、macOS 窗口、极简边影或撕裂边缘", "Wrap screenshots with Canvas, macOS Window, Minimal Frame, or Torn Edge", "beauty shell macos minimal torn edge share meihua"),
+    def_choice!("cap-beauty-style", "capture", "screenshot", "截图美化分享外壳", "Beauty Share Shell", SettingLevel::Standard, "capture", "beautyShellStyle", "capture.updateSettings", "\"canvas\"", BEAUTY_STYLE_CHOICES, "美化外壳形态", "Shell Style", "在画布衬底、macOS 窗口、极简边影与撕裂边缘 4 种形态间切换", "Choose from Canvas, macOS Window, Minimal Frame, or Torn Edge", "beauty style canvas macos_window minimal_frame torn_edge 画布衬底 极简边影 撕裂边缘")
         .with_dep("cap-beauty-en", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先启用截图美化分享外壳", "Enable Screenshot Beauty Shell first"),
     def_choice!("cap-beauty-mactheme", "capture", "screenshot", "截图美化分享外壳", "Beauty Share Shell", SettingLevel::Standard, "capture", "beautyShellMacTheme", "capture.updateSettings", "\"auto\"", BEAUTY_MAC_THEME_CHOICES, "macOS 标题栏明暗主题", "macOS Titlebar Theme", "自动适配截图亮度或固定浅色/深色红绿灯标题栏", "Auto, light, or dark macOS window chrome", "beauty macos theme")
-        .with_dep("cap-beauty-style", DepCondition::Equals("macos_window"), DepUnmetBehavior::Hide, "仅在 macOS 窗框样式下生效", "Only active with macOS Window style"),
+        .with_dep("cap-beauty-style", DepCondition::Equals("macos_window"), DepUnmetBehavior::Hide, "仅在 macOS 窗口形态下生效", "Only active with macOS Window style"),
     def_choice!("cap-beauty-theme", "capture", "screenshot", "截图美化分享外壳", "Beauty Share Shell", SettingLevel::Standard, "capture", "beautyShellTheme", "capture.updateSettings", "\"sunrise_coral\"", BEAUTY_THEME_CHOICES, "默认渐变背景预设", "Default Backdrop Preset", "8 套精调渐变画布背景质感", "Choose from 8 curated gradient backdrops", "beauty theme backdrop gradient")
-        .with_dep("cap-beauty-en", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先启用截图美化分享外壳", "Enable Screenshot Beauty Shell first"),
-    def_choice!("cap-beauty-pad", "capture", "screenshot", "截图美化分享外壳", "Beauty Share Shell", SettingLevel::Standard, "capture", "beautyShellPadding", "capture.updateSettings", "-1", BEAUTY_PAD_CHOICES, "外边距留白", "Outer Padding", "智能自动按截图尺寸留白，或固定 12~64 px 画布外边距", "Auto or fixed canvas outer padding", "beauty padding")
-        .with_dep("cap-beauty-en", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先启用截图美化分享外壳", "Enable Screenshot Beauty Shell first"),
-    def_int!("cap-beauty-rad", "capture", "screenshot", "截图美化分享外壳", "Beauty Share Shell", SettingLevel::Standard, "capture", "beautyShellRadius", "capture.updateSettings", "12", 0, 32, 4, "px", "内容圆角半径", "Corner Radius", "内嵌截图内容的圆角弧度", "Screenshot corner radius", "beauty radius")
+        .with_dep("cap-beauty-style", DepCondition::Equals("canvas"), DepUnmetBehavior::Hide, "仅在画布衬底形态下生效", "Only active with Canvas style"),
+    def_choice!("cap-beauty-pad", "capture", "screenshot", "截图美化分享外壳", "Beauty Share Shell", SettingLevel::Standard, "capture", "beautyShellPadding", "capture.updateSettings", "-1", BEAUTY_PAD_CHOICES, "外边距留白", "Outer Padding", "智能自动按截图尺寸留白，或固定 4~64 px 画布外边距", "Auto or fixed canvas outer padding (4-64 px)", "beauty padding")
+        .with_dep("cap-beauty-style", DepCondition::Equals("canvas"), DepUnmetBehavior::Hide, "仅在画布衬底形态下生效", "Only active with Canvas style"),
+    def_toggle!("cap-beauty-min-border", "capture", "screenshot", "截图美化分享外壳", "Beauty Share Shell", SettingLevel::Standard, "capture", "beautyShellMinimalBorder", "capture.updateSettings", "true", "显示 1px 发丝边框", "Show 1px Hairline Border", "在白底文档中自动描绘细腻发丝边防止粘连（与柔和阴影至少保留一项）", "Add a subtle 1px hairline border to prevent blending on light backgrounds", "beauty minimal frame border hairline 极简边影 边框")
+        .with_i18n_keys("capture.beautyMinimalBorderTitle", "capture.beautyMinimalBorderDesc")
+        .with_dep("cap-beauty-style", DepCondition::Equals("minimal_frame"), DepUnmetBehavior::Hide, "仅在极简边影形态下生效", "Only active with Minimal Frame style"),
+    def_toggle!("cap-beauty-min-shadow", "capture", "screenshot", "截图美化分享外壳", "Beauty Share Shell", SettingLevel::Standard, "capture", "beautyShellMinimalShadow", "capture.updateSettings", "true", "显示柔和悬浮阴影", "Show Soft Drop Shadow", "在透明画布外延叠加克制双层柔影增强立体层次（与边框至少保留一项）", "Add subtle layered drop shadow on transparent PNG output", "beauty minimal frame shadow 极简边影 柔影 阴影")
+        .with_i18n_keys("capture.beautyMinimalShadowTitle", "capture.beautyMinimalShadowDesc")
+        .with_dep("cap-beauty-style", DepCondition::Equals("minimal_frame"), DepUnmetBehavior::Hide, "仅在极简边影形态下生效", "Only active with Minimal Frame style"),
+    def_choice!("cap-beauty-torn-edges", "capture", "screenshot", "截图美化分享外壳", "Beauty Share Shell", SettingLevel::Standard, "capture", "beautyShellTornEdges", "capture.updateSettings", "2", BEAUTY_TORN_EDGES_CHOICES, "撕裂边缘方向", "Torn Edge Sides", "选择底边、顶边、左右、上下或四边纸张撕裂锯齿轮廓", "Choose which sides receive the organic torn-paper edge", "beauty torn edge mask sides 撕裂边缘 方向 底边 上下 左右 四边")
+        .with_i18n_keys("capture.beautyTornEdgesTitle", "capture.beautyTornEdgesDesc")
+        .with_dep("cap-beauty-style", DepCondition::Equals("torn_edge"), DepUnmetBehavior::Hide, "仅在撕裂边缘形态下生效", "Only active with Torn Edge style"),
+    def_int!("cap-beauty-rad", "capture", "screenshot", "截图美化分享外壳", "Beauty Share Shell", SettingLevel::Standard, "capture", "beautyShellRadius", "capture.updateSettings", "12", 0, 64, 4, "px", "内容圆角半径", "Corner Radius", "内嵌截图内容或未撕裂角的圆角弧度", "Screenshot or window corner radius", "beauty radius")
         .with_dep("cap-beauty-en", DepCondition::Truthy, DepUnmetBehavior::Hide, "需先启用截图美化分享外壳", "Enable Screenshot Beauty Shell first"),
     SettingDef {
         id: "cap-overlay-renderer",
@@ -1419,9 +1509,9 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
         desc_key: "capture.pinFoldThumbnailModeDesc",
         fallback_zh: "折叠贴图缩略方式",
         fallback_en: "Folded Pin Thumbnail Style",
-        desc_fallback_zh: "控制贴图折叠缩略时的取景与卡片比例：智能模式优先展示完整原图并自动裁去大面积纯色/透明留白或定位长图主体，也支持始终完整原图或 Snipaste 风格局部一角",
-        desc_fallback_en: "Choose how folded pins frame their thumbnail: Smart keeps normal images uncropped while trimming excessive uniform margins or framing salient bands in extreme tall/wide captures; also supports Full Image or Snipaste-style Corner Crop",
-        keywords: "pinFoldThumbnailMode fold thumbnail smart full corner snipaste zhedie suolvetu tietu 折叠 缩略图 智能 完整 局部一角",
+        desc_fallback_zh: "控制贴图折叠缩略时的取景与卡片比例：智能模式优先展示完整原图并自动裁去大面积纯色/透明留白或定位长图主体，也支持始终完整原图或局部一角裁剪",
+        desc_fallback_en: "Choose how folded pins frame their thumbnail: Smart keeps normal images uncropped while trimming excessive uniform margins or framing salient bands in extreme tall/wide captures; also supports Full Image or top-left corner crop",
+        keywords: "pinFoldThumbnailMode fold thumbnail smart full corner zhedie suolvetu tietu 折叠 缩略图 智能 完整 局部一角 裁剪",
         min_val: 0,
         max_val: 0,
         step_val: 1,
@@ -1507,6 +1597,36 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
     def_hotkey!("rec-hk-pause", "capture", "recording", "录屏快捷键与编码", "Recording Shortcuts & Encoding", SettingLevel::Standard, "Record Pause", "录制暂停/继续快捷键", "Pause / Resume Record", "录屏过程中随时暂停与继续拼接", "Pause or resume active recording", "record pause"),
     def_hotkey!("rec-hk-snap", "capture", "recording", "录屏快捷键与编码", "Recording Shortcuts & Encoding", SettingLevel::Advanced, "Record Snapshot", "录屏途中无损抓帧快捷键", "Recording Snapshot Shortcut", "录制视频的同时即时抓取高清静态图片", "Capture still frame while recording", "record snapshot frame"),
     def_path!("rec-save-dir", "capture", "recording", "录屏快捷键与编码", "Recording Shortcuts & Encoding", SettingLevel::Essential, "recording", "saveDirectory", "recording.updateSettings", "打开目录", "录屏文件保存目录", "Recording Save Directory", "录像 MP4 / GIF / WebM 文件输出目录", "Output folder for recorded videos", "recording saveDirectory"),
+    SettingDef {
+        id: "rec-copy-clip",
+        page_id: "capture",
+        tab_id: "recording",
+        section_zh: "录屏快捷键与编码",
+        section_en: "Recording Shortcuts & Encoding",
+        level: SettingLevel::Essential,
+        kind: ControlKind::Toggle,
+        domain: "recording",
+        field_path: "copyToClipboard",
+        rpc_method: "recording.updateSettings",
+        default_json: "false",
+        label_key: "recording.copyToClipboard",
+        desc_key: "recording.copyToClipboardDesc",
+        fallback_zh: "录屏完成自动复制视频文件到剪贴板",
+        fallback_en: "Auto-Copy Video File to Clipboard",
+        desc_fallback_zh: "录屏或演播室导出完成后自动复制视频文件到剪贴板 (CF_HDROP)，可直接 Ctrl+V 发送到微信、QQ、飞书",
+        desc_fallback_en: "Automatically copy the saved video file (CF_HDROP) after recording or Studio export so you can paste it directly with Ctrl+V",
+        keywords: "recording copyToClipboard copy clipboard video file hdrop wechat qq feishu fuzhi shipin",
+        min_val: 0,
+        max_val: 0,
+        step_val: 1,
+        unit: "",
+        choices: &[],
+        hotkey_or_action: "",
+        secondary_action: "",
+        danger_action: false,
+        depends_on: None,
+        locked_by_flag: None,
+    },
     def_choice!("rec-format", "capture", "recording", "录屏快捷键与编码", "Recording Shortcuts & Encoding", SettingLevel::Essential, "recording", "format", "recording.updateSettings", "\"mp4_h264\"", REC_FORMAT_CHOICES, "录像编码格式", "Video Format", "H.264 兼容性最佳，H.265 体积更小，GIF 适合短演示", "Container and codec format", "recording format mp4 gif webm"),
     def_int!("rec-fps", "capture", "recording", "录屏快捷键与编码", "Recording Shortcuts & Encoding", SettingLevel::Standard, "recording", "fps", "recording.updateSettings", "30", 15, 60, 15, "FPS", "目标录制帧率", "Target Frame Rate", "演示推荐 30 FPS，流畅动效推荐 60 FPS", "Video frame rate", "recording fps"),
     def_int!("rec-bitrate", "capture", "recording", "录屏快捷键与编码", "Recording Shortcuts & Encoding", SettingLevel::Advanced, "recording", "bitrate", "recording.updateSettings", "8", 4, 32, 4, "Mbps", "视频编码码率", "Video Bitrate", "高分辨率屏幕建议 8~16 Mbps", "Video encoding bitrate", "recording bitrate")
@@ -2474,6 +2594,31 @@ pub fn build_domain_update_rpc_with_context(
             json!({ "excludedProcesses": arr }),
         ));
     }
+    if def.rpc_method == "capture.updateSettings"
+        && matches!(
+            def.field_path,
+            "beautyShellMinimalBorder" | "beautyShellMinimalShadow"
+        )
+    {
+        if new_value.as_bool() == Some(false) {
+            let other_key = if def.field_path == "beautyShellMinimalBorder" {
+                "beautyShellMinimalShadow"
+            } else {
+                "beautyShellMinimalBorder"
+            };
+            let other_on = domains
+                .get("capture")
+                .and_then(|d| d.get(other_key))
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            if !other_on {
+                let mut payload = json!({});
+                write_dotted_value(&mut payload, def.field_path, json!(false));
+                write_dotted_value(&mut payload, other_key, json!(true));
+                return Some(("capture.updateSettings".to_string(), payload));
+            }
+        }
+    }
     if def.rpc_method == "clipboard.updateSettings"
         && matches!(def.field_path, "fixedX" | "fixedY")
     {
@@ -2885,6 +3030,122 @@ mod close_tab_policy_tests {
                 let olbl = i18n.t_or_bilingual(opt.label_key, opt.fallback_zh, opt.fallback_en);
                 assert!(!olbl.is_empty(), "empty choice {} for {lang}", opt.value);
             }
+            if lang != "zh" && lang != "zh-TW" {
+                assert_ne!(lbl, def.fallback_zh, "non-Chinese locale {lang} fell back to zh");
+            }
+        }
+    }
+
+    #[test]
+    fn beauty_shell_four_styles_and_snap_trigger_always_contract() {
+        let style_def = find_setting_by_id("cap-beauty-style").expect("cap-beauty-style exists");
+        let style_vals: Vec<&str> = style_def.choices.iter().map(|c| c.value).collect();
+        assert_eq!(
+            style_vals,
+            vec!["canvas", "macos_window", "minimal_frame", "torn_edge"]
+        );
+
+        let torn_def =
+            find_setting_by_id("cap-beauty-torn-edges").expect("cap-beauty-torn-edges exists");
+        assert_eq!(default_value(torn_def), json!(2));
+        let (rpc, payload) = build_domain_update_rpc(torn_def, json!("15")).unwrap();
+        assert_eq!(rpc, "capture.updateSettings");
+        assert_eq!(payload, json!({ "beautyShellTornEdges": 15 }));
+
+        let min_border =
+            find_setting_by_id("cap-beauty-min-border").expect("cap-beauty-min-border exists");
+        let min_shadow =
+            find_setting_by_id("cap-beauty-min-shadow").expect("cap-beauty-min-shadow exists");
+        let theme_def = find_setting_by_id("cap-beauty-theme").expect("cap-beauty-theme exists");
+        let mac_def =
+            find_setting_by_id("cap-beauty-mactheme").expect("cap-beauty-mactheme exists");
+
+        // 条件显隐验证：按 4 档形态精确展示专属子设置
+        let mut domains = HashMap::new();
+        domains.insert(
+            "capture".into(),
+            json!({ "beautyShellEnabled": false, "beautyShellStyle": "minimal_frame" }),
+        );
+        assert_eq!(evaluate_dependency(&domains, min_border), DependencyEval::Hidden);
+
+        domains.insert(
+            "capture".into(),
+            json!({ "beautyShellEnabled": true, "beautyShellStyle": "canvas" }),
+        );
+        assert_eq!(evaluate_dependency(&domains, theme_def), DependencyEval::Met);
+        assert_eq!(evaluate_dependency(&domains, mac_def), DependencyEval::Hidden);
+        assert_eq!(evaluate_dependency(&domains, min_border), DependencyEval::Hidden);
+        assert_eq!(evaluate_dependency(&domains, torn_def), DependencyEval::Hidden);
+
+        domains.insert(
+            "capture".into(),
+            json!({ "beautyShellEnabled": true, "beautyShellStyle": "minimal_frame", "beautyShellMinimalShadow": false }),
+        );
+        assert_eq!(evaluate_dependency(&domains, min_border), DependencyEval::Met);
+        assert_eq!(evaluate_dependency(&domains, min_shadow), DependencyEval::Met);
+        assert_eq!(evaluate_dependency(&domains, theme_def), DependencyEval::Hidden);
+        // 防双关隐形保护：柔影为关时关闭边框自动开启柔影
+        let (rpc2, payload2) =
+            build_domain_update_rpc_with_context(&domains, min_border, json!(false)).unwrap();
+        assert_eq!(rpc2, "capture.updateSettings");
+        assert_eq!(
+            payload2,
+            json!({ "beautyShellMinimalBorder": false, "beautyShellMinimalShadow": true })
+        );
+
+        domains.insert(
+            "capture".into(),
+            json!({ "beautyShellEnabled": true, "beautyShellStyle": "torn_edge" }),
+        );
+        assert_eq!(evaluate_dependency(&domains, torn_def), DependencyEval::Met);
+        assert_eq!(evaluate_dependency(&domains, min_border), DependencyEval::Hidden);
+
+        // SnapZones 4 档触发模式含 always
+        let snap_def = find_setting_by_id("wm-snap-trig").expect("wm-snap-trig exists");
+        let snap_vals: Vec<&str> = snap_def.choices.iter().map(|c| c.value).collect();
+        assert_eq!(snap_vals, vec!["shift", "right_click", "edge", "always"]);
+
+        // 多语言字典全覆盖校验
+        for lang in ["zh", "zh-TW", "en", "ja", "ko", "de", "fr", "ar", "ru"] {
+            let i18n = SettingsI18n::from_tag(lang);
+            for opt in style_def.choices {
+                let text = i18n.t_or_bilingual(opt.label_key, opt.fallback_zh, opt.fallback_en);
+                assert!(!text.is_empty());
+            }
+            for opt in torn_def.choices {
+                let text = i18n.t_or_bilingual(opt.label_key, opt.fallback_zh, opt.fallback_en);
+                assert!(!text.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn recording_copy_to_clipboard_schema_contract_and_i18n() {
+        let def = find_setting_by_id("rec-copy-clip")
+            .expect("rec-copy-clip must exist in SETTINGS_SCHEMA");
+        assert_eq!(def.page_id, "capture");
+        assert_eq!(def.tab_id, "recording");
+        assert_eq!(def.level, SettingLevel::Essential);
+        assert_eq!(def.kind, ControlKind::Toggle);
+        assert_eq!(def.domain, "recording");
+        assert_eq!(def.field_path, "copyToClipboard");
+        assert_eq!(def.rpc_method, "recording.updateSettings");
+        assert_eq!(default_value(def), json!(false));
+        assert_eq!(def.label_key, "recording.copyToClipboard");
+        assert_eq!(def.desc_key, "recording.copyToClipboardDesc");
+
+        let (method, payload) = build_domain_update_rpc(def, json!(true)).unwrap();
+        assert_eq!(
+            (method.as_str(), payload),
+            ("recording.updateSettings", json!({ "copyToClipboard": true }))
+        );
+
+        for lang in ["zh", "zh-TW", "en", "ja", "ko", "de", "fr", "ar", "ru"] {
+            let i18n = SettingsI18n::from_tag(lang);
+            let lbl = i18n.t_or_bilingual(def.label_key, def.fallback_zh, def.fallback_en);
+            let desc = i18n.t_or_bilingual(def.desc_key, def.desc_fallback_zh, def.desc_fallback_en);
+            assert!(!lbl.is_empty(), "empty label for {lang}");
+            assert!(!desc.is_empty(), "empty desc for {lang}");
             if lang != "zh" && lang != "zh-TW" {
                 assert_ne!(lbl, def.fallback_zh, "non-Chinese locale {lang} fell back to zh");
             }

@@ -14,7 +14,7 @@ mod generated {
 }
 
 use crate::domain::{
-    count_split_lines, format_bytes_compact, format_relative_time, is_screen_pinnable_kind,
+    count_split_lines, format_bytes_compact, format_relative_time,
     parse_color_formats, parse_file_entries,
 };
 use crate::font_loader;
@@ -44,7 +44,7 @@ use crate::win32_host::{
     cleanup_thread_local_resources, current_create_hints, ensure_window_subclass,
     extract_win32_hwnd, force_full_window_repaint, force_hide_hwnd,
     hide_hwnd_fast_release_foreground, is_hwnd_foreground, is_ime_composing, is_window_maximized,
-    is_window_visible, notify_grab_hover_state, request_begin_native_drag,
+    is_window_visible, notify_grab_hover_state,
     schedule_pointer_grab_reset, set_active_hwnd, set_no_activate_flag, set_no_activate_mode,
     set_window_maximized, set_window_topmost, LocalWin32Event, ScopedLocalHideGuard,
     WindowCreateHintsGuard,
@@ -379,7 +379,7 @@ impl ClipboardListModel {
         self.notify.reset();
     }
 
-    fn notify_row_changed(&self, row: usize) {
+    pub(crate) fn notify_row_changed(&self, row: usize) {
         self.notify.row_changed(row);
     }
 
@@ -505,6 +505,7 @@ impl Model for ClipboardListModel {
             checked,
             order_badge: SharedString::from(order_badge),
             dragging: inner.dragging_item_id != 0 && inner.dragging_item_id == item.id,
+            can_pin_screen: crate::pin_drag_out::is_item_screen_pinnable(item),
         })
     }
 
@@ -568,9 +569,9 @@ pub(crate) struct UiControllerState {
     merge_sep_index: i32,
     ctx_menu_row: i32,
     last_reported_preview_image_id: u64,
-    last_click_item_id: u64,
-    last_click_instant: Option<Instant>,
-    suppress_next_click_item_id: u64,
+    pub(crate) last_click_item_id: u64,
+    pub(crate) last_click_instant: Option<Instant>,
+    pub(crate) suppress_next_click_item_id: u64,
     pub(crate) latest_query_seq: u64,
     toast_timer: Option<Timer>,
     search_debounce_timer: Option<Timer>,
@@ -1403,7 +1404,8 @@ pub(crate) fn clear_multi_selection_state(win: &ClipboardPopupWindow) {
     }
 }
 
-fn finish_drag_ui_state() {
+pub(crate) fn finish_drag_ui_state() {
+    force_hide_hover_preview_now(true);
     let changed_row = with_state(|st| {
         let mut inner = st.list_model.inner.borrow_mut();
         let prev = inner.dragging_item_id;
@@ -1504,6 +1506,16 @@ fn cancel_hover_preview_now() {
     if with_state(|st| st.hover_preview.reset_and_take_was_open()).unwrap_or(false) {
         emit_host_action(crate::hover_preview::build_hover_hide_payload());
     }
+}
+pub(crate) fn force_hide_hover_preview_now(arm_post_drag_suppress: bool) {
+    with_state(|st| {
+        if arm_post_drag_suppress { let _ = st.hover_preview.arm_post_drag_suppression(Instant::now()); }
+        else { let _ = st.hover_preview.reset_and_take_was_open(); }
+    });
+    emit_host_action(crate::hover_preview::build_hover_hide_payload());
+}
+fn is_cursor_inside_popup_window() -> bool {
+    clone_window().and_then(|w| extract_win32_hwnd(w.window())).map(win32_host::is_cursor_inside_client_area).unwrap_or(false)
 }
 
 fn perform_local_hide(win: &ClipboardPopupWindow, notify_host: bool) {
@@ -2337,19 +2349,14 @@ fn wire_window_callbacks(win: &ClipboardPopupWindow) {
     });
 
     win.on_card_hover_changed(|row_idx, hovered, anchor_y_dip| {
-        use crate::hover_preview::{
-            build_hover_hide_payload, build_hover_show_payload, hover_preview_allowed_for_settings,
-            start_single_shot_timer, HoverEnterDecision, HOVER_PREVIEW_HIDE_GRACE_MS,
-            HOVER_PREVIEW_OPEN_DELAY_MS,
-        };
+        use crate::hover_preview::{build_hover_hide_payload, build_hover_show_payload, start_single_shot_timer, HoverEnterDecision, HOVER_PREVIEW_HIDE_GRACE_MS, HOVER_PREVIEW_OPEN_DELAY_MS};
         if row_idx < 0 { return; }
         let idx = row_idx as usize;
         if hovered {
-            // 单层借用铁律：进入 with_state 前直接从 Slint 唯一事实源读取真实浮层遮挡态，杜绝旧 ctx_menu_row 锁死预览
-            let overlay_blocking = overlay_blocks_hover_preview();
+            let (overlay_blocking, cursor_inside, now) = (overlay_blocks_hover_preview(), is_cursor_inside_popup_window(), Instant::now());
             let decision = with_state(|st| {
                 let inner = st.list_model.inner.borrow();
-                st.hover_preview.plan_hover_enter(&st.settings, overlay_blocking, inner.dragging_item_id != 0, inner.items.get(idx))
+                st.hover_preview.plan_hover_enter_at(&st.settings, overlay_blocking, inner.dragging_item_id != 0, cursor_inside, now, inner.items.get(idx))
             }).unwrap_or(HoverEnterDecision::Ignore);
             match decision {
                 HoverEnterDecision::Ignore => {}
@@ -2357,13 +2364,10 @@ fn wire_window_callbacks(win: &ClipboardPopupWindow) {
                 HoverEnterDecision::ShowNow(id) => emit_host_action(build_hover_show_payload(id, anchor_y_dip)),
                 HoverEnterDecision::ScheduleOpen(id) => {
                     let timer = start_single_shot_timer(HOVER_PREVIEW_OPEN_DELAY_MS, move || {
-                        let blocked = overlay_blocks_hover_preview();
+                        let (blocked, cur_in, now) = (overlay_blocks_hover_preview(), is_cursor_inside_popup_window(), Instant::now());
                         let ok = with_state(|st| {
-                            st.hover_preview.open_timer = None;
-                            if st.hover_preview.pending_id == id && !blocked && hover_preview_allowed_for_settings(&st.settings) && RUNTIME_VISIBLE.load(Ordering::Acquire) {
-                                st.hover_preview.active_id = id;
-                                true
-                            } else { false }
+                            let dragging = st.list_model.inner.borrow().dragging_item_id != 0;
+                            st.hover_preview.try_commit_scheduled_open(id, &st.settings, blocked, dragging, cur_in, RUNTIME_VISIBLE.load(Ordering::Acquire), now)
                         }).unwrap_or(false);
                         if ok { emit_host_action(build_hover_show_payload(id, anchor_y_dip)); }
                     });
@@ -2435,54 +2439,8 @@ fn wire_window_callbacks(win: &ClipboardPopupWindow) {
         }
     });
 
-    win.on_card_drag_start(|row_idx| -> bool {
-        cancel_hover_preview_now();
-        if row_idx < 0 {
-            return false;
-        }
-        let Some(w) = clone_window() else { return false };
-        if w.get_detail_is_editing() {
-            return false;
-        }
-        let idx = row_idx as usize;
-        let item_id = with_state(|st| {
-            if st.multi_select_mode {
-                return None;
-            }
-            let mut inner = st.list_model.inner.borrow_mut();
-            if !inner.selection.selected_ids.is_empty() || inner.dragging_item_id != 0 {
-                return None;
-            }
-            let item = inner.items.get(idx)?;
-            let id = item.id;
-            // 双击第二次轻晃不误触原生拖拽（对齐 ClipboardApp.test.tsx L611）
-            if st.last_click_item_id == id
-                && st
-                    .last_click_instant
-                    .map(|t| Instant::now().duration_since(t) < Duration::from_millis(380))
-                    .unwrap_or(false)
-            {
-                return None;
-            }
-            inner.dragging_item_id = id;
-            st.suppress_next_click_item_id = id;
-            Some(id)
-        })
-        .flatten();
-
-        if let Some(id) = item_id {
-            with_state(|st| st.list_model.notify_row_changed(idx));
-            w.set_dragging_card(true);
-            let dispatched = extract_win32_hwnd(w.window())
-                .map(|hwnd| request_begin_native_drag(hwnd, id))
-                .unwrap_or(false);
-            if !dispatched {
-                finish_drag_ui_state();
-            }
-            return dispatched;
-        }
-        false
-    });
+    win.on_card_drag_start(|row_idx| { force_hide_hover_preview_now(true); crate::pin_drag_out::handle_card_left_drag_start(row_idx) });
+    win.on_card_pin_drag_start(crate::pin_drag_out::handle_card_pin_drag_start);
 
     win.on_card_open_context_menu(|row_idx, gx, gy| {
         cancel_hover_preview_now();
@@ -2499,7 +2457,7 @@ fn wire_window_callbacks(win: &ClipboardPopupWindow) {
                         return None;
                     };
                     let item_id = item.id;
-                    let meta = (item.has_rich_text, item.pinned, is_screen_pinnable_kind(&item.kind), item.kind == "image");
+                    let meta = (item.has_rich_text, item.pinned, crate::pin_drag_out::is_item_screen_pinnable(item), item.kind == "image");
                     let mut changed_rows: Option<Vec<usize>> = None;
                     if !st.multi_select_mode && inner.selection.selected_ids.is_empty() && inner.selection.active_index != idx {
                         let prev = inner.selection.active_index;
@@ -2537,7 +2495,7 @@ fn wire_window_callbacks(win: &ClipboardPopupWindow) {
     fn item_id_for_row(idx: usize, pinnable_only: bool) -> Option<u64> {
         with_state(|st| {
             st.list_model.inner.borrow().items.get(idx)
-                .filter(|i| !pinnable_only || is_screen_pinnable_kind(&i.kind))
+                .filter(|i| !pinnable_only || crate::pin_drag_out::is_item_screen_pinnable(i))
                 .map(|i| i.id)
         }).flatten()
     }
@@ -2736,7 +2694,7 @@ fn wire_window_callbacks(win: &ClipboardPopupWindow) {
             inner
                 .items
                 .get(inner.selection.active_index)
-                .filter(|i| is_screen_pinnable_kind(&i.kind))
+                .filter(|i| crate::pin_drag_out::is_item_screen_pinnable(i))
                 .map(|i| i.id)
         })
         .flatten()
@@ -3529,6 +3487,7 @@ fn ensure_slint_thread() -> bool {
                         });
                     }
                     LocalWin32Event::PointerGrabCancel => {
+                        force_hide_hover_preview_now(false);
                         if let Some(w) = clone_window() {
                             w.set_tooltip_text(SharedString::default());
                             w.window()
@@ -3617,6 +3576,7 @@ fn ensure_slint_thread() -> bool {
             })));
             win32_host::set_native_drag_trigger_sink(Some(Rc::new(|hwnd, item_id, lbutton_down| {
                 NATIVE_DRAG_TRIGGERS.fetch_add(1, Ordering::AcqRel);
+                force_hide_hover_preview_now(true);
                 if !lbutton_down {
                     finish_drag_ui_state();
                     return;
@@ -3630,6 +3590,7 @@ fn ensure_slint_thread() -> bool {
                     emit_host_action(json!({"action": "startNativeDrag", "id": item_id}));
                 }
             })));
+            crate::pin_drag_out::wire_pin_drag_trigger_sink();
 
             let tx_ready = tx.clone();
             let _ = slint::invoke_from_event_loop(move || {
@@ -3795,6 +3756,7 @@ pub fn shutdown_runtime() {
     RUNTIME_SHUTTING_DOWN.store(true, Ordering::Release);
     RUNTIME_VISIBLE.store(false, Ordering::Release);
     set_native_drag_handler(None, 0);
+    crate::pin_drag_out::set_pin_drag_handler(None, 0);
     if RUNTIME_STARTED.load(Ordering::Acquire) {
         let _ = slint::invoke_from_event_loop(|| {
             if let Some(w) = clone_window() {

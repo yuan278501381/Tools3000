@@ -1513,6 +1513,13 @@ impl SettingsAppView {
                         .border_color(hsla(0.0, 0.0, 1.0, 0.36))
                 })
                 .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                .on_mouse_down(
+                    gpui_kit::MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.modal_backdrop_guard.on_card_mouse_down();
+                    }),
+                )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
                     let cur_shots = load_feedback_screenshots(&this.ui_strings);
@@ -1559,6 +1566,13 @@ impl SettingsAppView {
                         .cursor_pointer()
                         .hover(move |s| s.border_color(pal.accent))
                         .tooltip(move |w, cx| Tooltip::new(it_name.clone()).build(w, cx))
+                        .on_mouse_down(
+                            gpui_kit::MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.modal_backdrop_guard.on_card_mouse_down();
+                            }),
+                        )
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             set_feedback_lightbox_index(&mut this.ui_strings, Some(idx));
@@ -1597,11 +1611,37 @@ impl SettingsAppView {
                 .flex_col()
                 .justify_between()
                 .gap(px(12.0))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    cx.stop_propagation();
-                    set_feedback_lightbox_index(&mut this.ui_strings, None);
-                    cx.notify();
+                .on_mouse_down(
+                    gpui_kit::MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.modal_backdrop_guard
+                            .on_backdrop_mouse_down(BACKDROP_TAG_FB_LIGHTBOX);
+                    }),
+                )
+                .on_mouse_move(cx.listener(|this, ev: &gpui_kit::MouseMoveEvent, _, _| {
+                    this.modal_backdrop_guard
+                        .on_mouse_move(ev.pressed_button == Some(gpui_kit::MouseButton::Left));
                 }))
+                .on_mouse_up(
+                    gpui_kit::MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        if this
+                            .modal_backdrop_guard
+                            .consume_backdrop_mouse_up(BACKDROP_TAG_FB_LIGHTBOX)
+                        {
+                            set_feedback_lightbox_index(&mut this.ui_strings, None);
+                            cx.notify();
+                        }
+                    }),
+                )
+                .on_mouse_up_out(
+                    gpui_kit::MouseButton::Left,
+                    cx.listener(|this, _, _, _| {
+                        this.modal_backdrop_guard.on_mouse_up_outside();
+                    }),
+                )
                 // ── 顶部信息胶囊栏：序号 + 格式 + 文件名 | 分辨率/大小 + 关闭 ──
                 .child(
                     h_dir()
@@ -1617,7 +1657,20 @@ impl SettingsAppView {
                         .items_center()
                         .justify_between()
                         .gap(px(10.0))
-                        .on_click(|_, _, cx| cx.stop_propagation())
+                        .on_mouse_down(
+                            gpui_kit::MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.modal_backdrop_guard.on_card_mouse_down();
+                            }),
+                        )
+                        .on_mouse_up(
+                            gpui_kit::MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.modal_backdrop_guard.on_card_mouse_up();
+                            }),
+                        )
                         .child(
                             h_dir()
                                 .flex_1()
@@ -1760,7 +1813,20 @@ impl SettingsAppView {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .on_click(|_, _, cx| cx.stop_propagation())
+                                .on_mouse_down(
+                                    gpui_kit::MouseButton::Left,
+                                    cx.listener(|this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.modal_backdrop_guard.on_card_mouse_down();
+                                    }),
+                                )
+                                .on_mouse_up(
+                                    gpui_kit::MouseButton::Left,
+                                    cx.listener(|this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.modal_backdrop_guard.on_card_mouse_up();
+                                    }),
+                                )
                                 .child(if let Some(img_arc) = arc_img {
                                     img(ImageSource::Image(img_arc))
                                         .size_full()
@@ -1784,7 +1850,20 @@ impl SettingsAppView {
                         .w_full()
                         .items_center()
                         .gap(px(6.0))
-                        .on_click(|_, _, cx| cx.stop_propagation())
+                        .on_mouse_down(
+                            gpui_kit::MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.modal_backdrop_guard.on_card_mouse_down();
+                            }),
+                        )
+                        .on_mouse_up(
+                            gpui_kit::MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.modal_backdrop_guard.on_card_mouse_up();
+                            }),
+                        )
                         .when(total > 1, |col| col.child(filmstrip))
                         .child(
                             div()

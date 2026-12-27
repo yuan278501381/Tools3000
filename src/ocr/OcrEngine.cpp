@@ -6,6 +6,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "ocr/OcrEngine.h"
+#include "ocr/OcrCrossBlockDedupPolicy.h"
 #include "ocr/DeepOcrEngine.h"
 #include "ocr/OcrHomoglyphCorrector.h"
 #include "core/config/ConfigManager.h"
@@ -3868,6 +3869,14 @@ std::vector<OcrResult> OcrEngine::assembleRecognizedBlocksWithLayout(
         }
     }
 
+    if (atomicBlocks.empty()) return {};
+
+    // 跨相邻独立检测框边界重叠字符去重（解决 DBNet unclip 扩框导致相邻框边界字重复识别，同步更新 wtext/utf8/charBoxes/box）
+    OcrCrossBlockDedupPolicy::deduplicateBlocks(atomicBlocks, [](AtomicLayoutBlock& ab) {
+        ab.wtext = ab.utf8.empty()
+            ? std::wstring{}
+            : tools3000::core::WinUtils::utf8ToWstring(ab.utf8);
+    });
     if (atomicBlocks.empty()) return {};
 
     const float medH = computeMedianBlockHeight(atomicBlocks);

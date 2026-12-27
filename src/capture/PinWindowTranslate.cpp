@@ -14,6 +14,7 @@
 #include "capture/PinWindowInternal.h"
 #include "capture/InPlaceTranslateEngine.h"
 #include "capture/PinContextMenuModel.h"
+#include "capture/PinTranslateBarWindow.h"
 #include "capture/TextReplaceEngine.h"
 #include "core/config/ConfigManager.h"
 #include "core/events/EventBus.h"
@@ -183,7 +184,7 @@ void PinWindow::toggleTranslationOverlay() {
         m_hoveredBlockIndex = -1;
     }
     createRenderResources(activeDisplayImage());
-    if (!m_translateBarLayout.visible) {
+    if (!PinTranslateBarWindow::instance().isVisibleFor(m_hwnd)) {
         const bool isZh = isChineseUiLanguage();
         showTransientHudBadge(
             m_showingTranslation

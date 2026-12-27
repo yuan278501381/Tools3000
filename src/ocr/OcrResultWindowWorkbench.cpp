@@ -418,7 +418,7 @@ float OcrResultWindow::textSubBarHeight(float paneWidth) const noexcept {
     if (paneWidth > 1.0f) {
         const bool showTextExtra = (mode == OcrViewMode::Text) &&
                                    (static_cast<bool>(m_onRequestSpeakTts) || static_cast<bool>(m_onRequestLookupOrSearch));
-        const float transW = canUseTextPaneTranslate()
+        const float transW = hasTextSubBarTranslatePill()
             ? (m_textPaneTrans.inFlight ? (chinese ? 61.0f : 83.0f) : (chinese ? 45.0f : 69.0f))
             : 0.0f;
         const float estRowW = ((chinese ? 430.0f : 560.0f) + transW + (showTextExtra ? 96.0f : 0.0f)) * m_scale;
@@ -941,6 +941,7 @@ void OcrResultWindow::showWorkbenchResult(const OcrWorkbenchPayload& payload, co
         m_viewMode = OcrViewMode::InPlace;
     }
     m_onPinToDesktop = payload.onPinToDesktop;
+    m_onPinTextToDesktop = payload.onPinTextToDesktop;
     m_onRequestTranslate = payload.onRequestTranslate;
     m_onRequestTranslateText = payload.onRequestTranslateText;
     m_onRequestReRecognize = payload.onRequestReRecognize;
@@ -1486,7 +1487,9 @@ bool OcrResultWindow::applyChineseScriptConvert() {
 }
 
 bool OcrResultWindow::copyCleanText() {
-    const std::string base = hasSelection() ? selectedTextUtf8() : m_document.textUtf8();
+    const std::string base = hasSelection()
+        ? selectedTextUtf8()
+        : (hasRowSelection() ? selectedRowsTextUtf8() : m_document.textUtf8());
     if (base.empty()) return false;
     const std::string cleaned = cleanOcrText(base, /*stripBlankLines=*/true, /*collapseSpaces=*/true);
     const bool ok = !cleaned.empty() && tools3000::core::WinUtils::copyToClipboard(cleaned);
@@ -1596,6 +1599,7 @@ bool OcrResultWindow::triggerRoiReRecognize(const cv::Rect& imageRoi) {
                         : finalText;
                     tools3000::core::WinUtils::copyToClipboard(copyText);
                     rebuildTextLayout();
+                    clearRowSelection();
                     if (!m_lines.empty() && outcome.firstAffectedRow >= 0 && outcome.lastAffectedRow >= 0) {
                         const int sLine = std::clamp(outcome.firstAffectedRow, 0, static_cast<int>(m_lines.size()) - 1);
                         const int eLine = std::clamp(outcome.lastAffectedRow, sLine, static_cast<int>(m_lines.size()) - 1);
@@ -1689,7 +1693,9 @@ bool OcrResultWindow::triggerVlmOcr(int vlmMode) {
 
 std::string OcrResultWindow::resolveActiveFocusTextUtf8() const {
     if (isTextPaneShowingTranslated()) {
-        return hasSelection() ? selectedTextUtf8() : m_document.textUtf8();
+        return hasSelection()
+            ? selectedTextUtf8()
+            : (hasRowSelection() ? selectedRowsTextUtf8() : m_document.textUtf8());
     }
     if (effectiveViewMode() == OcrViewMode::InPlace && isShowingTranslated() && !m_translation.translatedText.empty()) {
         return m_translation.translatedText;
@@ -1700,6 +1706,9 @@ std::string OcrResultWindow::resolveActiveFocusTextUtf8() const {
     }
     if (hasSelection()) {
         return selectedTextUtf8();
+    }
+    if (hasRowSelection()) {
+        return selectedRowsTextUtf8();
     }
     return m_document.textUtf8();
 }
@@ -1780,6 +1789,7 @@ bool OcrResultWindow::switchToHistory(size_t index) {
     payload.initialTranslation = snap.translation;
     payload.autoOpenTranslated = false;
     payload.onPinToDesktop = m_onPinToDesktop;
+    payload.onPinTextToDesktop = m_onPinTextToDesktop;
     payload.onRequestTranslate = m_onRequestTranslate;
     payload.onRequestTranslateText = m_onRequestTranslateText;
     payload.onRequestReRecognize = m_onRequestReRecognize;
@@ -2069,8 +2079,8 @@ bool OcrResultWindow::handleInlineOrFindKeyDown(WPARAM wParam, bool control) {
         return true;
     }
 
-    // 2. 轻量查找/正则替换浮层输入条键盘事件
-    if (m_findReplaceVisible && !m_hasCaret) {
+    // 2. 轻量查找/正则替换浮层输入条键盘事件（正文光标态或整行选中态时不拦截查找条外按键）
+    if (m_findReplaceVisible && !m_hasCaret && !hasRowSelection()) {
         std::wstring& field = (m_findFocusField == 0) ? m_findPatternWide : m_replaceTextWide;
         if (wParam == VK_ESCAPE) {
             toggleFindReplaceBar(false);
@@ -2120,7 +2130,7 @@ bool OcrResultWindow::handleInlineOrFindChar(wchar_t ch, bool control) {
         render();
         return true;
     }
-    if (m_findReplaceVisible && !m_hasCaret) {
+    if (m_findReplaceVisible && !m_hasCaret && !hasRowSelection()) {
         std::wstring& field = (m_findFocusField == 0) ? m_findPatternWide : m_replaceTextWide;
         field.push_back(ch);
         render();
@@ -2313,7 +2323,7 @@ void OcrResultWindow::renderTextSubToolbar(const D2D1_RECT_F& textPaneArea, bool
              tools3000::core::trWCstrFor(chinese, L"简繁", L"Simp/Trad"),
              chinese ? 40.0f : 68.0f, false, true,
              tools3000::core::trWCstrFor(chinese, L"简体/繁体中文互转", L"Convert Simplified/Traditional Chinese"));
-    if (canUseTextPaneTranslate()) {
+    if (hasTextSubBarTranslatePill()) {
         const bool transInFlight = m_textPaneTrans.inFlight;
         const bool transActive = m_textPaneTrans.showingTranslated;
         const bool transEnabled = transInFlight || transActive || !m_document.textUtf8().empty();
@@ -2396,10 +2406,10 @@ void OcrResultWindow::renderTextSubToolbar(const D2D1_RECT_F& textPaneArea, bool
 
         drawInputSlot(m_findInputRect, m_findPatternWide,
                       tools3000::core::trWCstrFor(chinese, L"查找 / 正则", L"Find / Regex"),
-                      !m_hasCaret && m_findFocusField == 0);
+                      !m_hasCaret && !hasRowSelection() && m_findFocusField == 0);
         drawInputSlot(m_replaceInputRect, m_replaceTextWide,
                       tools3000::core::trWCstrFor(chinese, L"替换为", L"Replace with"),
-                      !m_hasCaret && m_findFocusField == 1);
+                      !m_hasCaret && !hasRowSelection() && m_findFocusField == 1);
 
         const wchar_t* repLbl = tools3000::core::trWCstrFor(chinese, L"替换", L"Replace");
         const int repIdx = static_cast<int>(m_actionPills.size());
@@ -2796,14 +2806,25 @@ void OcrResultWindow::renderCanvasPane(const D2D1_RECT_F& canvasPane, bool chine
             const wchar_t* uiFont = tools3000::core::resolveInstalledUiFontFamily(m_dwriteFactory.Get());
             const wchar_t* localeName = tools3000::core::resolveInstalledUiLocaleNameW();
 
-            const std::vector<int> linkedFromTextRow =
-                (effectiveViewMode() == OcrViewMode::Split)
-                    ? (m_hoverLineIndex >= 0
-                           ? m_document.ocrLinesForTextRow(m_hoverLineIndex)
-                           : ((m_hasCaret && m_selCaret.isValid())
-                                  ? m_document.ocrLinesForTextRow(m_selCaret.line)
-                                  : std::vector<int>{}))
-                    : std::vector<int>{};
+            std::vector<int> linkedFromTextRow;
+            if (effectiveViewMode() == OcrViewMode::Split) {
+                if (m_hoverLineIndex >= 0) {
+                    linkedFromTextRow = m_document.ocrLinesForTextRow(m_hoverLineIndex);
+                } else if (hasRowSelection()) {
+                    const int rStart = selectedRowStart();
+                    const int rEnd = selectedRowEnd();
+                    for (int r = rStart; r <= rEnd; ++r) {
+                        const auto ids = m_document.ocrLinesForTextRow(r);
+                        linkedFromTextRow.insert(linkedFromTextRow.end(), ids.begin(), ids.end());
+                    }
+                    std::sort(linkedFromTextRow.begin(), linkedFromTextRow.end());
+                    linkedFromTextRow.erase(
+                        std::unique(linkedFromTextRow.begin(), linkedFromTextRow.end()),
+                        linkedFromTextRow.end());
+                } else if (m_hasCaret && m_selCaret.isValid()) {
+                    linkedFromTextRow = m_document.ocrLinesForTextRow(m_selCaret.line);
+                }
+            }
 
             for (int i = 0; i < static_cast<int>(m_ocrLines.size()); ++i) {
                 const auto& line = m_ocrLines[i];

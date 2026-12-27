@@ -1203,7 +1203,7 @@ TEST(CaptureToolbarTest, DpiAdaptiveLayout) {
     recording.dpiScale = 1.5f;
     rebuildCaptureToolbar(recording, D2D1::RectF(200.0f, 100.0f, 1200.0f, 800.0f),
                           desktop150);
-    ASSERT_EQ(recording.toolbarButtons.size(), 12u);
+    ASSERT_EQ(recording.toolbarButtons.size(), 13u);
     EXPECT_EQ(recording.toolbarButtons[0].command, ToolbarCommand::RecordToggleWindowLock);
     EXPECT_TRUE(recording.toolbarButtons[0].hasDropdown);
     EXPECT_NEAR(recording.toolbarButtons[0].rect.right -
@@ -1213,13 +1213,16 @@ TEST(CaptureToolbarTest, DpiAdaptiveLayout) {
                 recording.toolbarButtons[1].rect.left, 54.0f * 1.5f, 0.01f);
     EXPECT_NEAR(recording.toolbarButtons[2].rect.right -
                 recording.toolbarButtons[2].rect.left, 62.0f * 1.5f, 0.01f);
-    EXPECT_EQ(recording.toolbarButtons[7].command, ToolbarCommand::RecordToggleMicrophone);
-    EXPECT_EQ(recording.toolbarButtons[8].command, ToolbarCommand::RecordSelectMicSource);
+    EXPECT_EQ(recording.toolbarButtons[4].command, ToolbarCommand::RecordToggleStudio);
+    EXPECT_NEAR(recording.toolbarButtons[4].rect.right -
+                recording.toolbarButtons[4].rect.left, 32.0f * 1.5f, 0.01f);
+    EXPECT_EQ(recording.toolbarButtons[8].command, ToolbarCommand::RecordToggleMicrophone);
+    EXPECT_EQ(recording.toolbarButtons[9].command, ToolbarCommand::RecordSelectMicSource);
     // 验证麦克风双舱分体胶囊严格零外间隙拼合
-    EXPECT_NEAR(recording.toolbarButtons[7].rect.right, recording.toolbarButtons[8].rect.left, 0.01f);
-    EXPECT_EQ(recording.toolbarButtons[9].command, ToolbarCommand::RecordToggleSettingsMenu);
-    EXPECT_NEAR(recording.toolbarButtons[11].rect.right -
-                recording.toolbarButtons[11].rect.left, (tools3000::core::WinUtils::isSystemLanguageChinese() ? 98.0f : 84.0f) * 1.5f, 0.01f);
+    EXPECT_NEAR(recording.toolbarButtons[8].rect.right, recording.toolbarButtons[9].rect.left, 0.01f);
+    EXPECT_EQ(recording.toolbarButtons[10].command, ToolbarCommand::RecordToggleSettingsMenu);
+    EXPECT_NEAR(recording.toolbarButtons[12].rect.right -
+                recording.toolbarButtons[12].rect.left, (tools3000::core::WinUtils::isSystemLanguageChinese() ? 98.0f : 84.0f) * 1.5f, 0.01f);
     check_toolbar_inside_surface(recording, desktop150);
 
     CaptureState extreme;
@@ -4175,11 +4178,14 @@ TEST(CaptureOptimizationAndNewFeaturesTest, PreRecordingSetupHudAndWeChatGifCopy
     recState.recordSetup.captureMicrophone = true;
 
     rebuildCaptureToolbar(recState, D2D1::RectF(100.0f, 100.0f, 600.0f, 500.0f), D2D1::SizeF(1920.0f, 1080.0f));
-    EXPECT_EQ(recState.toolbarButtons.size(), 12u);
+    EXPECT_EQ(recState.toolbarButtons.size(), 13u);
 
-    // 验证无障碍命名与在 GIF 模式下声音按键安全屏蔽状态
+    // 验证无障碍命名与在 GIF 模式下声音/演播室按键安全屏蔽状态
     for (const auto& btn : recState.toolbarButtons) {
         EXPECT_FALSE(toolbarButtonAccessibleName(btn).empty());
+        if (btn.command == ToolbarCommand::RecordToggleStudio) {
+            EXPECT_FALSE(isToolbarButtonSelected(btn, recState));
+        }
         if (btn.command == ToolbarCommand::RecordToggleSystemAudio) {
             EXPECT_FALSE(isToolbarButtonSelected(btn, recState));
         }
@@ -5191,22 +5197,23 @@ TEST(CaptureRecordTransitionTest, ModeSwitchAndStateSanitization) {
     EXPECT_EQ(state.sliderPopup.type, SliderPopupType::None);
     EXPECT_FALSE(state.toolbarLayoutValid);
 
-    // 验证重新构建后的录屏主工具栏为 12 项规格（含常驻范围切换芯片、MP4/GIF、fps、画质、点击特效、按键回显、系统声音、麦克风开关左舱+选源右舱、录制快捷设置菜单、取消、开始录制）
+    // 验证重新构建后的录屏主工具栏为 13 项规格（含常驻范围切换芯片、MP4/GIF、fps、画质、演播室单次开关、点击特效、按键回显、系统声音、麦克风开关左舱+选源右舱、录制快捷设置菜单、取消、开始录制）
     D2D1_RECT_F selRect = D2D1_RECT_F{100.0f, 100.0f, 600.0f, 500.0f};
     D2D1_SIZE_F surface = D2D1_SIZE_F{1920.0f, 1080.0f};
     rebuildCaptureToolbar(state, selRect, surface);
     EXPECT_TRUE(state.toolbarLayoutValid);
-    ASSERT_EQ(state.toolbarButtons.size(), 12u);
+    ASSERT_EQ(state.toolbarButtons.size(), 13u);
     EXPECT_TRUE(state.secondaryToolbarButtons.empty());
 
-    // 验证常驻范围切换芯片、开始录制按钮、麦克风分体双舱、录制快捷设置齿轮与取消按钮的存在及正确命令
+    // 验证常驻范围切换芯片、演播室单次开关、开始录制按钮、麦克风分体双舱、录制快捷设置齿轮与取消按钮的存在及正确命令
     EXPECT_EQ(state.toolbarButtons[0].command, ToolbarCommand::RecordToggleWindowLock);
     EXPECT_TRUE(state.toolbarButtons[0].hasDropdown);
+    EXPECT_EQ(state.toolbarButtons[4].command, ToolbarCommand::RecordToggleStudio);
     EXPECT_EQ(state.toolbarButtons.back().command, ToolbarCommand::RecordStartConfirm);
-    EXPECT_EQ(state.toolbarButtons[7].command, ToolbarCommand::RecordToggleMicrophone);
-    EXPECT_EQ(state.toolbarButtons[8].command, ToolbarCommand::RecordSelectMicSource);
-    EXPECT_EQ(state.toolbarButtons[9].command, ToolbarCommand::RecordToggleSettingsMenu);
-    EXPECT_EQ(state.toolbarButtons[10].command, ToolbarCommand::Cancel);
+    EXPECT_EQ(state.toolbarButtons[8].command, ToolbarCommand::RecordToggleMicrophone);
+    EXPECT_EQ(state.toolbarButtons[9].command, ToolbarCommand::RecordSelectMicSource);
+    EXPECT_EQ(state.toolbarButtons[10].command, ToolbarCommand::RecordToggleSettingsMenu);
+    EXPECT_EQ(state.toolbarButtons[11].command, ToolbarCommand::Cancel);
 
     // 验证再次调用 transitionToRecordMode 为幂等保护（不重复触发清理）
     transitionToRecordMode(state);
@@ -11387,7 +11394,7 @@ TEST(CaptureToolbarLayoutTest, SizeMenuSegmentedLayoutAndRecordToolbarBreathingC
     recordState.dpiScale = 1.0f;
     rebuildCaptureToolbar(recordState, D2D1::RectF(200.0f, 200.0f, 1000.0f, 700.0f), surface);
 
-    ASSERT_EQ(recordState.toolbarButtons.size(), 12u);
+    ASSERT_EQ(recordState.toolbarButtons.size(), 13u);
     for (const auto& btn : recordState.toolbarButtons) {
         const float btnW = btn.rect.right - btn.rect.left;
         if (!btn.label.empty()) {
@@ -15656,6 +15663,7 @@ TEST(FloatingGlassThemePaletteTest, FollowsLightDarkThemeAndCustomHexAccent) {
 
     for (const char* themeMode : {"light", "dark"}) {
         cfg.set<std::string>("/general/theme", themeMode);
+        cfg.set<std::string>("/capture/floatingOverlayStyle", "frosted");
         const auto pal = FloatingGlassBar::resolveThemePalette();
 
         dcRt->BeginDraw();
@@ -18005,6 +18013,97 @@ TEST(CaptureSelectionGeometryTest, SpacePanAndAspectRatioHandleResizePreserveBou
     }
 }
 
+TEST(CaptureSelectionGeometryTest, ShouldPanSelectionDuringDragBlocksZeroAndTinySelections) {
+    using namespace tools3000::capture;
+
+    // 1. 头号根因防回退 (#580)：0x0 空选区或 <=3px 抖动选区下，即便空格键处于按下态，
+    //    也绝不允许切入 Space 平移模式（避免全程平移 0x0 空选区导致松手 w=0/h=0 框选失败）
+    EXPECT_FALSE(shouldPanSelectionDuringDrag(true, POINT{400, 300}, POINT{400, 300}, false));
+    EXPECT_FALSE(shouldPanSelectionDuringDrag(true, POINT{400, 300}, POINT{403, 303}, false));
+    EXPECT_FALSE(shouldPanSelectionDuringDrag(true, POINT{400, 300}, POINT{397, 297}, false));
+
+    // 2. 任一维度跨度 > 3px 后允许切入 Space 平移（含单向 >3px、负方向拉框与正常选区）
+    EXPECT_TRUE(shouldPanSelectionDuringDrag(true, POINT{400, 300}, POINT{404, 300}, false));
+    EXPECT_TRUE(shouldPanSelectionDuringDrag(true, POINT{400, 300}, POINT{400, 304}, false));
+    EXPECT_TRUE(shouldPanSelectionDuringDrag(true, POINT{400, 300}, POINT{396, 300}, false));
+    EXPECT_TRUE(shouldPanSelectionDuringDrag(true, POINT{400, 300}, POINT{580, 440}, false));
+
+    // 3. 已处于平移态时只要物理空格仍按住即持续平移
+    EXPECT_TRUE(shouldPanSelectionDuringDrag(true, POINT{400, 300}, POINT{400, 300}, true));
+
+    // 4. 物理空格松开后无论选区多大或此前是否平移，均立即退出平移
+    EXPECT_FALSE(shouldPanSelectionDuringDrag(false, POINT{400, 300}, POINT{800, 600}, false));
+    EXPECT_FALSE(shouldPanSelectionDuringDrag(false, POINT{400, 300}, POINT{800, 600}, true));
+
+    // 5. 端到端状态机验证：0x0 起点遇滞留空格态首帧拖拽必须拉出真实选区，绝不空平移
+    {
+        CaptureState st{};
+        st.state = OverlayState::Selecting;
+        st.dragging = true;
+        st.dragSpacePanActive = false;
+        st.dragStart = {200, 150};
+        st.dragEnd = {200, 150};
+        st.lastMousePos = {200, 150};
+
+        applySelectionDragCursorUpdate(st, POINT{360, 290}, /*liveSpaceDown=*/true, 1920.0f, 1080.0f, false);
+        EXPECT_FALSE(st.dragSpacePanActive);
+        EXPECT_EQ(st.dragStart.x, 200);
+        EXPECT_EQ(st.dragStart.y, 150);
+        EXPECT_EQ(st.dragEnd.x, 360);
+        EXPECT_EQ(st.dragEnd.y, 290);
+
+        // 形成有效选区后按住空格继续移动鼠标：此时才真正平移且保持 160x140 尺寸不变
+        st.lastMousePos = {360, 290};
+        applySelectionDragCursorUpdate(st, POINT{400, 320}, /*liveSpaceDown=*/true, 1920.0f, 1080.0f, false);
+        EXPECT_TRUE(st.dragSpacePanActive);
+        EXPECT_EQ(st.dragStart.x, 240);
+        EXPECT_EQ(st.dragStart.y, 180);
+        EXPECT_EQ(st.dragEnd.x, 400);
+        EXPECT_EQ(st.dragEnd.y, 320);
+    }
+
+    // 6. 意外失捕获复位验证：dragging=true 时复位选区与所有滞留拖拽态；dragging=false 时绝不误清刚提交选区
+    {
+        CaptureState st{};
+        st.state = OverlayState::Selecting;
+        st.dragging = true;
+        st.dragSpacePanActive = true;
+        st.dragStart = {100, 100};
+        st.dragEnd = {300, 260};
+        st.isDraggingToolbar = true;
+        st.isAdjustingSelection = true;
+        st.hasSelAdjustStart = true;
+        st.selAdjustHandle = HitArea::RB;
+        st.isAdjustingCornerRadius = true;
+        st.sliderPopup.isDragging = true;
+        st.stylePopover.isDraggingSlider = true;
+        st.dropdownMenu.isDraggingSlider = true;
+
+        EXPECT_TRUE(resetCaptureTransientDragStatesOnCaptureLoss(st));
+        EXPECT_FALSE(st.dragging);
+        EXPECT_FALSE(st.dragSpacePanActive);
+        EXPECT_EQ(st.dragStart.x, 0);
+        EXPECT_EQ(st.dragEnd.x, 0);
+        EXPECT_FALSE(st.isDraggingToolbar);
+        EXPECT_FALSE(st.isAdjustingSelection);
+        EXPECT_FALSE(st.hasSelAdjustStart);
+        EXPECT_EQ(st.selAdjustHandle, HitArea::None);
+        EXPECT_FALSE(st.isAdjustingCornerRadius);
+        EXPECT_FALSE(st.sliderPopup.isDragging);
+        EXPECT_FALSE(st.stylePopover.isDraggingSlider);
+        EXPECT_FALSE(st.dropdownMenu.isDraggingSlider);
+
+        // 模拟正常 WM_LBUTTONUP 先置 dragging=false 再 ReleaseCapture() 触发同步 WM_CAPTURECHANGED：选区完好无损
+        st.state = OverlayState::Selecting;
+        st.dragging = false;
+        st.dragStart = {120, 80};
+        st.dragEnd = {520, 380};
+        EXPECT_FALSE(resetCaptureTransientDragStatesOnCaptureLoss(st));
+        EXPECT_EQ(st.dragStart.x, 120);
+        EXPECT_EQ(st.dragEnd.x, 520);
+    }
+}
+
 TEST(WindowElementDetectorTest, AsymmetricExpansionDwellEliminatesDenseWebGapFlash) {
     using namespace tools3000::capture;
 
@@ -19350,12 +19449,14 @@ TEST(CaptureHistoryDiskBackedHydrationTest, DiskBackedZeroDuplicatePngAndLazyDec
 TEST(PinMemoryGovernorTest, AutoWarmupPolicyDefers4KAndManyPins) {
     using namespace tools3000::capture;
 
-    // 常规尺寸截图（1080p / 2K 局部）且桌面贴图数量 <= 6：允许上屏自动静默预热，保障 0ms 悬停划词体验
+    // 常规中小尺寸贴图（<= 2.0 MP）且桌面贴图数量 <= 6：允许上屏自动静默预热，保障 0ms 悬停划词体验
     EXPECT_FALSE(shouldDeferPinAutoWarmupOcr(1280, 720, 1));
-    EXPECT_FALSE(shouldDeferPinAutoWarmupOcr(1920, 1080, 6));
-    EXPECT_FALSE(shouldDeferPinAutoWarmupOcr(2560, 1440, 4));
+    EXPECT_FALSE(shouldDeferPinAutoWarmupOcr(1600, 1200, 6));
+    EXPECT_FALSE(shouldDeferPinAutoWarmupOcr(1600, 1250, 4));
 
-    // 4K 全屏巨图（8.29 MP > 3.8 MP）、超长滚动截图（h > 2000 且纵横比 > 1.5）或多贴图并存（> 6 张）：推迟自动预热
+    // > 2.0 MP 半屏/2K/4K 大图（含 #577 真实样本 2146x1562）、超长滚动截图（h > 2000 且纵横比 > 1.5）或多贴图（> 6 张）：推迟自动预热至首次悬停/点选
+    EXPECT_TRUE(shouldDeferPinAutoWarmupOcr(2146, 1562, 1));
+    EXPECT_TRUE(shouldDeferPinAutoWarmupOcr(2560, 1440, 4));
     EXPECT_TRUE(shouldDeferPinAutoWarmupOcr(3840, 2160, 1));
     EXPECT_TRUE(shouldDeferPinAutoWarmupOcr(1600, 3600, 1));
     EXPECT_TRUE(shouldDeferPinAutoWarmupOcr(1225, 3575, 1));
@@ -20464,6 +20565,14 @@ TEST(Win10DeepOcrFallbackTest, RealOpenCvDnnRunsPpOcrV6EndToEndWithoutWinMl) {
     }
     EXPECT_FALSE(deep.lastExtractFailed()) << "Win10 OpenCV DNN fallback must load and run PP-OCRv6 without error";
     EXPECT_FALSE(lines.empty()) << "Win10 OpenCV DNN fallback must recognize text lines on PP-OCRv6";
+
+    // #577 实机防回退：OpenCV DNN 路径调用 trimIdleMemory() 必须真实释放 cv::dnn::Net 内部激活图缓存，且再次识字可无损快速重载
+    EXPECT_TRUE(deep.isWarmAndLoaded());
+    deep.trimIdleMemory();
+    EXPECT_FALSE(deep.isWarmAndLoaded()) << "OpenCV DNN trimIdleMemory() must release cv::dnn::Net caches back to OS";
+    const auto linesReloaded = deep.extractText(sampleImg);
+    EXPECT_FALSE(deep.lastExtractFailed());
+    EXPECT_FALSE(linesReloaded.empty());
 }
 
 
@@ -20593,6 +20702,27 @@ TEST(OcrWorkerMemoryGovernanceTest, AdaptiveIdleTimeoutAndSoftTrimSchedule) {
     EXPECT_FALSE(shortTestSched.enableSoftTrim);
     EXPECT_EQ(shortTestSched.stage1Seconds, 10);
     EXPECT_EQ(shortTestSched.stage2Seconds, 0);
+}
+
+TEST(OcrWorkerMemoryGovernanceTest, OpenCvCpuBackendFastIdleExitAndExplicitUserOverrideIssue577) {
+    using namespace tools3000::worker;
+
+    // 1. 自动模式下的 OpenCV DNN CPU 后端：封顶收敛至 30s 快速退场归零（不再死占 450MB 挂满 5 分钟）
+    EXPECT_EQ(resolveBackendAdjustedOcrWorkerIdleSeconds(300, false, "opencv_dnn_cpu"), 30);
+    EXPECT_EQ(resolveBackendAdjustedOcrWorkerIdleSeconds(120, false, "opencv_dnn_cpu"), 30);
+    EXPECT_EQ(resolveBackendAdjustedOcrWorkerIdleSeconds(90, false, "opencv_dnn_cpu"), 30);
+    // 短测试超时（< 30s）绝不被放大
+    EXPECT_EQ(resolveBackendAdjustedOcrWorkerIdleSeconds(10, false, "opencv_dnn_cpu"), 10);
+
+    // 2. 用户显式自定义超时或会话常驻（0）：100% 尊重用户设定，不被覆盖
+    EXPECT_EQ(resolveBackendAdjustedOcrWorkerIdleSeconds(600, true, "opencv_dnn_cpu"), 600);
+    EXPECT_EQ(resolveBackendAdjustedOcrWorkerIdleSeconds(0, false, "opencv_dnn_cpu"), 0);
+    EXPECT_EQ(resolveBackendAdjustedOcrWorkerIdleSeconds(0, true, "opencv_dnn_cpu"), 0);
+
+    // 3. WinML DirectML GPU / WinML CPU 保持原有热保活周期，确保 Win11 0ms 热启不回归
+    EXPECT_EQ(resolveBackendAdjustedOcrWorkerIdleSeconds(300, false, "winml_dml_gpu"), 300);
+    EXPECT_EQ(resolveBackendAdjustedOcrWorkerIdleSeconds(300, false, "winml_cpu"), 300);
+    EXPECT_EQ(resolveBackendAdjustedOcrWorkerIdleSeconds(90, false, "winml_dml_gpu"), 90);
 }
 
 TEST(OcrWorkerMemoryGovernanceTest, DirectMlRecBucketLruEvictionPolicyAndCap) {
@@ -30056,16 +30186,11 @@ TEST(FloatingGlassThemePaletteTest, FrostedGlassBackdropRefractionAndModernVisua
     cv::rectangle(mockScreen, cv::Rect(kW / 2 + 40, 200, 180, 90), cv::Scalar(160, 88, 52, 255), cv::FILLED);
     cv::rectangle(mockScreen, cv::Rect(kW / 2 + 260, 120, 160, 140), cv::Scalar(148, 92, 178, 255), cv::FILLED);
 
-    cv::Mat blurred;
-    cv::GaussianBlur(mockScreen, blurred, cv::Size(0, 0), 14.0, 14.0, cv::BORDER_REPLICATE);
-
-    Microsoft::WRL::ComPtr<ID2D1Bitmap> screenBmp, blurredBmp;
+    Microsoft::WRL::ComPtr<ID2D1Bitmap> screenBmp;
     const auto bmpProps = D2D1::BitmapProperties(
         D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE));
     ASSERT_EQ(dcRt->CreateBitmap(D2D1::SizeU(kW, kH), mockScreen.data, static_cast<UINT32>(mockScreen.step[0]),
                                  bmpProps, screenBmp.GetAddressOf()), S_OK);
-    ASSERT_EQ(dcRt->CreateBitmap(D2D1::SizeU(kW, kH), blurred.data, static_cast<UINT32>(blurred.step[0]),
-                                 bmpProps, blurredBmp.GetAddressOf()), S_OK);
 
     Microsoft::WRL::ComPtr<IDWriteTextFormat> textFmt, titleFmt;
     ASSERT_EQ(dwFactory->CreateTextFormat(L"Microsoft YaHei UI", nullptr, DWRITE_FONT_WEIGHT_MEDIUM,
@@ -30099,7 +30224,13 @@ TEST(FloatingGlassThemePaletteTest, FrostedGlassBackdropRefractionAndModernVisua
 
     for (const char* themeMode : {"light", "dark"}) {
         cfg.set<std::string>("/general/theme", themeMode);
+        cfg.set<std::string>("/capture/floatingOverlayStyle", "frosted");
         const auto pal = FloatingGlassBar::resolveThemePalette();
+
+        const cv::Mat blurred = FloatingGlassBar::buildBlurredVibrancyBackdrop(mockScreen, pal.isDark, 1280);
+        ASSERT_FALSE(blurred.empty());
+        Microsoft::WRL::ComPtr<ID2D1Bitmap> blurredBmp;
+        ASSERT_TRUE(FloatingGlassBar::createBackdropBitmap(dcRt.Get(), blurred, blurredBmp.ReleaseAndGetAddressOf()));
 
         // 1. 柔化图标对比层级契约：常态图标比纯主文更克制柔和，悬停瞬间提纯聚焦
         const double lIconDef = relativeLuminance(pal.iconDefault.r, pal.iconDefault.g, pal.iconDefault.b);
@@ -31049,6 +31180,13 @@ TEST(PinWindowShadowAndPluginBridgeRegressionTest, GlobalShowShadowIdempotencyWa
         EXPECT_EQ(invokeRpc(98018, "capture.getSettings", nlohmann::json::object()).value("pinZoomAnchorMode", ""), "cursor");
         const auto recDefaults = invokeRpc(9802, "recording.getSettings", nlohmann::json::object());
         EXPECT_EQ(recDefaults.value("studioWatermarkText", ""), "{user} · {date} {time}");
+        EXPECT_FALSE(recDefaults.value("copyToClipboard", true));
+        EXPECT_FALSE(invokeRpc(98021, "recording.updateSettings", {{"copyToClipboard", "yes"}}).value("success", true));
+        EXPECT_TRUE(invokeRpc(98022, "recording.updateSettings", {{"copyToClipboard", true}}).value("success", false));
+        EXPECT_TRUE(invokeRpc(98023, "recording.getSettings", nlohmann::json::object()).value("copyToClipboard", false));
+        EXPECT_TRUE(tools3000::core::ConfigManager::instance().get<bool>("/recording/copyToClipboard", false));
+        EXPECT_TRUE(invokeRpc(98024, "recording.updateSettings", {{"copyToClipboard", false}}).value("success", false));
+        EXPECT_FALSE(invokeRpc(98025, "recording.getSettings", nlohmann::json::object()).value("copyToClipboard", true));
 
         EXPECT_FALSE(invokeRpc(9803, "capture.updateSettings", {{"watermarkOpacity", 0.03}}).value("success", true));
         EXPECT_TRUE(invokeRpc(9804, "capture.updateSettings", {{"watermarkOpacity", 0.04}}).value("success", false));
@@ -34062,6 +34200,7 @@ TEST(CaptureGlassMaterialAndStandaloneShadowTest, VibrancyHaloTooltipBelowSelect
         ASSERT_TRUE(cfg.initialize(tempCfgDir, "config.json"));
         cfg.set<std::string>("/general/theme", "light");
         cfg.set<std::string>("/general/surfaceMaterial", "acrylic");
+        cfg.set<std::string>("/capture/floatingOverlayStyle", "frosted");
 
         Microsoft::WRL::ComPtr<ID2D1Factory> factory;
         ASSERT_EQ(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, factory.GetAddressOf()), S_OK);
@@ -34111,15 +34250,15 @@ TEST(CaptureGlassMaterialAndStandaloneShadowTest, VibrancyHaloTooltipBelowSelect
         GdiFlush();
 
         const cv::Mat out(kH, kW, CV_8UC4, bits);
-        // 浅色 acrylic 80%/76% 蒙版下，左侧彩底与右侧暗底在浮岛内部必须呈现显著透光色差
+        // 浅色 acrylic 光学毛玻璃下，左侧彩底与右侧暗底在浮岛内部必须呈现显著透光色差
         const cv::Vec4b leftGlass = out.at<cv::Vec4b>(66, 90);
         const cv::Vec4b rightGlass = out.at<cv::Vec4b>(66, 260);
         EXPECT_GE(std::abs(static_cast<int>(leftGlass[0]) - static_cast<int>(rightGlass[0])), 24);
-        // 面板顶边正外侧 1px 处（y=42, x=180）存在浅色模式柔白外微光环，亮于远处纯暗幕 (y=8, x=180)
+        // 面板顶边正外侧 2px 处（y=42, x=180）不再叠加旧版发毛外白光环，保持利落暗幕收边
         const cv::Vec4b haloPx = out.at<cv::Vec4b>(42, 180);
         const cv::Vec4b farDarkPx = out.at<cv::Vec4b>(8, 180);
-        EXPECT_GT(static_cast<int>(haloPx[0]) + haloPx[1] + haloPx[2],
-                  static_cast<int>(farDarkPx[0]) + farDarkPx[1] + farDarkPx[2] + 15);
+        EXPECT_LE(static_cast<int>(haloPx[0]) + haloPx[1] + haloPx[2],
+                  static_cast<int>(farDarkPx[0]) + farDarkPx[1] + farDarkPx[2] + 6);
 
         SelectObject(memDc, oldBmp);
         DeleteObject(bmp);
@@ -34160,34 +34299,45 @@ TEST(CaptureGlassMaterialAndStandaloneShadowTest, VibrancyHaloTooltipBelowSelect
 TEST(FloatingGlassThemePaletteTest, BackdropEngineFullSurfaceAndMaterialMatrixContract) {
     using namespace tools3000::capture;
 
-    // 1. 验证 buildBlurredVibrancyBackdrop 对小尺寸局部条 (400x48) 与大尺寸全屏 (2560x1440) 的输出尺寸、通道数、平滑度与非空断言
+    // 1. 验证 buildBlurredVibrancyBackdrop 对小尺寸局部条 (400x48) 与大尺寸全屏 (2560x1440) 的输出尺寸、通道数、深度柔焦与 Luminosity 走廊契约
     {
+        auto lumaOf = [](const cv::Vec4b& px) -> double {
+            return 0.0722 * static_cast<double>(px[0]) +
+                   0.7152 * static_cast<double>(px[1]) +
+                   0.2126 * static_cast<double>(px[2]);
+        };
         cv::Mat smallStrip(48, 400, CV_8UC4, cv::Scalar(22, 24, 28, 0));
         smallStrip(cv::Rect(0, 0, 200, 48)).setTo(cv::Scalar(230, 150, 50, 0));
-        // 在边界处加入高反差细竖条验证 ~5px 轻磨砂平滑效果（既不过锐也不过糊）
+        // 在边界处加入高反差细竖条验证深度柔焦平滑效果
         smallStrip(cv::Rect(198, 0, 4, 48)).setTo(cv::Scalar(255, 255, 255, 0));
 
-        const cv::Mat smallBlurred = FloatingGlassBar::buildBlurredVibrancyBackdrop(smallStrip, 1280);
-        ASSERT_FALSE(smallBlurred.empty());
-        EXPECT_EQ(smallBlurred.cols, 400);
-        EXPECT_EQ(smallBlurred.rows, 48);
-        EXPECT_EQ(smallBlurred.type(), CV_8UC4);
-        EXPECT_TRUE(smallBlurred.isContinuous());
-        EXPECT_EQ(smallBlurred.at<cv::Vec4b>(24, 100)[3], 255);
-        // 细白竖条中心必须被柔化（低于原始 255 尖峰），且左右两侧仍保留显著冷暖色区分
-        EXPECT_LT(smallBlurred.at<cv::Vec4b>(24, 200)[2], 240);
-        EXPECT_GT(smallBlurred.at<cv::Vec4b>(24, 60)[0], smallBlurred.at<cv::Vec4b>(24, 340)[0] + 100);
+        const cv::Mat smallBlurredLight = FloatingGlassBar::buildBlurredVibrancyBackdrop(smallStrip, /*isDark=*/false, 1280);
+        ASSERT_FALSE(smallBlurredLight.empty());
+        EXPECT_EQ(smallBlurredLight.cols, 400);
+        EXPECT_EQ(smallBlurredLight.rows, 48);
+        EXPECT_EQ(smallBlurredLight.type(), CV_8UC4);
+        EXPECT_TRUE(smallBlurredLight.isContinuous());
+        EXPECT_EQ(smallBlurredLight.at<cv::Vec4b>(24, 100)[3], 255);
+        // 浅色 Luminosity 安全走廊：右侧深黑背景也被抬升至 >= 214 洁净雾白，且左侧冷蓝区仍保留柔和蓝色倾向 (B > R)
+        EXPECT_GE(lumaOf(smallBlurredLight.at<cv::Vec4b>(24, 340)), 214.0);
+        EXPECT_GT(smallBlurredLight.at<cv::Vec4b>(24, 60)[0], smallBlurredLight.at<cv::Vec4b>(24, 60)[2] + 10);
+
+        const cv::Mat smallBlurredDark = FloatingGlassBar::buildBlurredVibrancyBackdrop(smallStrip, /*isDark=*/true, 1280);
+        ASSERT_FALSE(smallBlurredDark.empty());
+        EXPECT_LE(lumaOf(smallBlurredDark.at<cv::Vec4b>(24, 60)), 64.0);
+        EXPECT_GT(smallBlurredDark.at<cv::Vec4b>(24, 60)[0], smallBlurredDark.at<cv::Vec4b>(24, 340)[0] + 25);
 
         cv::Mat largeScreen(1440, 2560, CV_8UC4, cv::Scalar(30, 34, 40, 255));
         largeScreen(cv::Rect(0, 0, 1280, 1440)).setTo(cv::Scalar(210, 165, 95, 255));
-        const cv::Mat largeBlurred = FloatingGlassBar::buildBlurredVibrancyBackdrop(largeScreen, 1280);
+        const cv::Mat largeBlurred = FloatingGlassBar::buildBlurredVibrancyBackdrop(largeScreen, /*isDark=*/false, 1280);
         ASSERT_FALSE(largeBlurred.empty());
         EXPECT_EQ(largeBlurred.cols, 1280);
         EXPECT_EQ(largeBlurred.rows, 720);
         EXPECT_EQ(largeBlurred.type(), CV_8UC4);
         EXPECT_TRUE(largeBlurred.isContinuous());
         EXPECT_EQ(largeBlurred.at<cv::Vec4b>(360, 320)[3], 255);
-        EXPECT_GT(largeBlurred.at<cv::Vec4b>(360, 320)[0], largeBlurred.at<cv::Vec4b>(360, 960)[0] + 100);
+        EXPECT_GE(lumaOf(largeBlurred.at<cv::Vec4b>(360, 960)), 214.0);
+        EXPECT_GT(largeBlurred.at<cv::Vec4b>(360, 320)[0], largeBlurred.at<cv::Vec4b>(360, 960)[0] + 15);
 
         // 非法空图安全返回空矩阵
         EXPECT_TRUE(FloatingGlassBar::buildBlurredVibrancyBackdrop(cv::Mat{}).empty());
@@ -34231,12 +34381,16 @@ TEST(FloatingGlassThemePaletteTest, BackdropEngineFullSurfaceAndMaterialMatrixCo
     // 左半鲜明冷蓝底（模拟 IDE 彩色代码区），右半深炭灰底
     cv::Mat rawBackdrop(kH, kW, CV_8UC4, cv::Scalar(20, 22, 26, 255));
     rawBackdrop(cv::Rect(0, 0, kW / 2, kH)).setTo(cv::Scalar(235, 165, 55, 255));
-    const cv::Mat blurredBackdrop = FloatingGlassBar::buildBlurredVibrancyBackdrop(rawBackdrop, 1280);
-    ASSERT_FALSE(blurredBackdrop.empty());
+    const cv::Mat blurredBackdropDark = FloatingGlassBar::buildBlurredVibrancyBackdrop(rawBackdrop, /*isDark=*/true, 1280);
+    const cv::Mat blurredBackdropLight = FloatingGlassBar::buildBlurredVibrancyBackdrop(rawBackdrop, /*isDark=*/false, 1280);
+    ASSERT_FALSE(blurredBackdropDark.empty());
+    ASSERT_FALSE(blurredBackdropLight.empty());
 
-    Microsoft::WRL::ComPtr<ID2D1Bitmap> blurBmp;
-    ASSERT_TRUE(FloatingGlassBar::createBackdropBitmap(dcRt.Get(), blurredBackdrop, blurBmp.ReleaseAndGetAddressOf()));
-    ASSERT_NE(blurBmp, nullptr);
+    Microsoft::WRL::ComPtr<ID2D1Bitmap> blurBmpDark, blurBmpLight;
+    ASSERT_TRUE(FloatingGlassBar::createBackdropBitmap(dcRt.Get(), blurredBackdropDark, blurBmpDark.ReleaseAndGetAddressOf()));
+    ASSERT_TRUE(FloatingGlassBar::createBackdropBitmap(dcRt.Get(), blurredBackdropLight, blurBmpLight.ReleaseAndGetAddressOf()));
+    ASSERT_NE(blurBmpDark, nullptr);
+    ASSERT_NE(blurBmpLight, nullptr);
 
     BITMAPINFO bmi{};
     bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
@@ -34257,12 +34411,14 @@ TEST(FloatingGlassThemePaletteTest, BackdropEngineFullSurfaceAndMaterialMatrixCo
     RECT bindRc{0, 0, kW, kH};
     ASSERT_EQ(dcRt->BindDC(memDc, &bindRc), S_OK);
 
+    cfg.set<std::string>("/capture/floatingOverlayStyle", "frosted");
+
     auto renderFullSurfaceWithMaterial = [&](const char* themeMode, const char* materialName) -> cv::Mat {
         cfg.set<std::string>("/general/theme", themeMode);
         cfg.set<std::string>("/general/surfaceMaterial", materialName);
         const bool isDark = (std::string_view(themeMode) == "dark");
         const FloatingGlassBar::GlassBackdropContext ctx{
-            factory.Get(), blurBmp.Get(),
+            factory.Get(), isDark ? blurBmpDark.Get() : blurBmpLight.Get(),
             D2D1::SizeF(static_cast<float>(kW), static_cast<float>(kH)),
             D2D1::Point2F(0.0f, 0.0f)};
         const FloatingGlassBar::ScopedGlassBackdrop scope(&ctx);
@@ -34277,6 +34433,7 @@ TEST(FloatingGlassThemePaletteTest, BackdropEngineFullSurfaceAndMaterialMatrixCo
     };
 
     for (const char* themeMode : {"dark", "light"}) {
+        const bool isDark = (std::string_view(themeMode) == "dark");
         // solid 始终 100% 实底，左右背景绝不可透出
         const cv::Mat solidImg = renderFullSurfaceWithMaterial(themeMode, "solid");
         const cv::Vec4b solidL = solidImg.at<cv::Vec4b>(24, 60);
@@ -34285,28 +34442,35 @@ TEST(FloatingGlassThemePaletteTest, BackdropEngineFullSurfaceAndMaterialMatrixCo
         EXPECT_EQ(solidL[1], solidR[1]) << "theme=" << themeMode << " solid must remain opaque";
         EXPECT_EQ(solidL[2], solidR[2]) << "theme=" << themeMode << " solid must remain opaque";
 
-        // warm / mica / acrylic 在 fullSurfaceWindowMode 下显式提供背板时必须全部真透光
+        // warm / mica / acrylic 在 frosted + fullSurfaceWindowMode 下显式提供背板时必须真透光且守住亮度走廊
         for (const char* mat : {"warm", "mica", "acrylic"}) {
             const cv::Mat matImg = renderFullSurfaceWithMaterial(themeMode, mat);
             const cv::Vec4b pxL = matImg.at<cv::Vec4b>(24, 60);
             const cv::Vec4b pxR = matImg.at<cv::Vec4b>(24, 340);
+            const int chromaDiff = std::abs((static_cast<int>(pxL[0]) - static_cast<int>(pxL[2])) -
+                                            (static_cast<int>(pxR[0]) - static_cast<int>(pxR[2])));
             const int blueDiff = std::abs(static_cast<int>(pxL[0]) - static_cast<int>(pxR[0]));
-            EXPECT_GE(blueDiff, 20)
+            EXPECT_GE((std::max)(blueDiff, chromaDiff), 8)
                 << "theme=" << themeMode << " material=" << mat
                 << " expected live frosted refraction in fullSurfaceWindowMode";
+            if (!isDark) {
+                // 浅色毛玻璃压纯黑底右侧也保持洁净明亮雾白，杜绝灰脏
+                const double rLuma = 0.0722 * pxR[0] + 0.7152 * pxR[1] + 0.2126 * pxR[2];
+                EXPECT_GE(rLuma, 224.0) << "material=" << mat;
+            }
             // 圆角外极限像素 (0, 0) 必须保持透明，不漏出矩形模糊底图尖角
             EXPECT_LT(matImg.at<cv::Vec4b>(0, 0)[3], 16)
                 << "theme=" << themeMode << " material=" << mat << " expected rounded clip";
         }
     }
 
-    // 3. 验证深色 warm 材质：在右侧暗底上保持暖纸/深浓缩咖啡暖调 (R > B)，在左侧冷蓝底上显著透出蓝光
+    // 3. 验证深色 warm 材质：在右侧暗底上保持暖纸/深浓缩咖啡暖调 (R > B)，在左侧冷蓝底上透出柔和蓝调
     {
         const cv::Mat darkWarm = renderFullSurfaceWithMaterial("dark", "warm");
         const cv::Vec4b warmDarkSide = darkWarm.at<cv::Vec4b>(24, 340);
         const cv::Vec4b warmCoolSide = darkWarm.at<cv::Vec4b>(24, 60);
         EXPECT_GT(warmDarkSide[2], warmDarkSide[0]);
-        EXPECT_GT(warmCoolSide[0], warmDarkSide[0] + 25);
+        EXPECT_GT(warmCoolSide[0], warmDarkSide[0] + 8);
     }
 
     // 4. 验证 canvasOrigin 偏移精确映射 + BackdropCache solid 零分配与防自拍契约
@@ -34315,7 +34479,7 @@ TEST(FloatingGlassThemePaletteTest, BackdropEngineFullSurfaceAndMaterialMatrixCo
         cfg.set<std::string>("/general/surfaceMaterial", "warm");
         const D2D1_RECT_F offsetPanel = D2D1::RectF(40.0f, 8.0f, 360.0f, 40.0f);
         const FloatingGlassBar::GlassBackdropContext offsetCtx{
-            factory.Get(), blurBmp.Get(),
+            factory.Get(), blurBmpDark.Get(),
             D2D1::SizeF(offsetPanel.right - offsetPanel.left, offsetPanel.bottom - offsetPanel.top),
             D2D1::Point2F(offsetPanel.left, offsetPanel.top)};
         const FloatingGlassBar::ScopedGlassBackdrop scope(&offsetCtx);
@@ -34326,7 +34490,7 @@ TEST(FloatingGlassThemePaletteTest, BackdropEngineFullSurfaceAndMaterialMatrixCo
         GdiFlush();
         const cv::Mat offsetImg(kH, kW, CV_8UC4, bits);
         // 偏移面板左半 (x=100) 与右半 (x=300) 精准命中各自半区的冷蓝/暗灰背板
-        EXPECT_GT(offsetImg.at<cv::Vec4b>(24, 100)[0], offsetImg.at<cv::Vec4b>(24, 300)[0] + 25);
+        EXPECT_GT(offsetImg.at<cv::Vec4b>(24, 100)[0], offsetImg.at<cv::Vec4b>(24, 300)[0] + 8);
 
         // BackdropCache: solid 材质跳过分配；窗口可见且覆盖目标区域时不自拍
         FloatingGlassBar::BackdropCache cache;
@@ -34692,4 +34856,362 @@ TEST(CaptureIssue552RegressionTest, ScrollCaptureToolbarTooltipRemovesObsoleteHo
     EXPECT_EQ(zhTip.find(L"悬停可选"), std::wstring::npos);
     EXPECT_EQ(zhTip.find(L"纵向"), std::wstring::npos);
     EXPECT_EQ(enTip.find(L"Hover for vertical"), std::wstring::npos);
+}
+
+TEST(CaptureIssue568RegressionTest, CompositeSlotsSubmodesAndBeautyShellRoundTrip) {
+    using namespace tools3000::capture;
+
+    const auto tempCfgDir = std::filesystem::temp_directory_path() /
+        (L"Tools3000Issue568Prefs_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(tempCfgDir, ec);
+    struct TempDirCleanup {
+        std::filesystem::path dir;
+        ~TempDirCleanup() {
+            tools3000::core::ConfigManager::instance().shutdown();
+            std::error_code rmEc;
+            std::filesystem::remove_all(dir, rmEc);
+        }
+    } guard{tempCfgDir};
+
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    ASSERT_TRUE(cfg.initialize(tempCfgDir));
+
+    // 1. 画笔/荧光笔复合槽 + 自由矩形高亮 + 隐私特效复合槽（高斯模糊 + 自由涂抹）+ 橡皮擦 + 全工具子形态持久化
+    {
+        CaptureState saved{};
+        ASSERT_TRUE(saved.recordCompositeSlotSelection(MarkupTool::Highlight));
+        saved.currentTool = MarkupTool::Highlight;
+        saved.currentTextMarkupMode = TextMarkupMode::RectRegion;
+        saved.currentColor = MarkupColor{34, 197, 94, 180};
+        saved.currentStrokeWidth = 7;
+
+        ASSERT_TRUE(saved.recordCompositeSlotSelection(MarkupTool::Blur));
+        saved.familyPrivacyBrush.strokeWidth = 14;
+        saved.effectBrushWidth = 42;
+        saved.applyEffectFreehandMode(true);
+        saved.eraserRadius = 34;
+
+        saved.currentArrowStyle = ArrowStyle::HollowTapered;
+        saved.currentLineStyle = LineStyle::DashDot;
+        saved.currentStartCap = LineCapStyle::SolidCircle;
+        saved.currentEndCap = LineCapStyle::OpenArrow;
+        saved.currentLineArrowEnabled = true;
+        saved.currentElementCornerRadius = 14.0f;
+        saved.currentSmoothCurve = true;
+
+        saved.currentNumberShape = NumberBadgeShape::RoundedSquare;
+        saved.currentNumberFormat = NumberFormat::UpperAlpha;
+        saved.currentNumberHideLabel = true;
+        saved.currentNumberSizeScale = 1.45f;
+
+        saved.currentTextFontFamily = "Consolas";
+        saved.currentTextBold = false;
+        saved.currentTextItalic = true;
+        saved.currentTextUnderline = true;
+        saved.currentTextAlign = TextAlign::Center;
+        saved.currentTextOutline = false;
+        saved.currentTextBoxBorder = true;
+        saved.currentTextBoxFill = true;
+        saved.currentCurvedTextMode = true;
+
+        saved.magnifierCalloutMode = false;
+        saved.currentMagnifierCalloutStyle = MagnifierCalloutStyle::ElbowLeader;
+        saved.currentMagnifierShape = NumberBadgeShape::RoundedSquare;
+        saved.magnifierShowBadge = false;
+        saved.dynamicMagnifierScale = 3.5f;
+        saved.dynamicMagnifierRadius = 96;
+        saved.currentMagnifierColor = MarkupColor::Blue();
+
+        saved.currentSpotlightEllipse = true;
+        saved.currentSpotlightDimAlpha = 0.72f;
+        saved.currentSpotlightBorder = true;
+
+        saveUserMarkupPreferences(saved);
+        ASSERT_TRUE(cfg.flush());
+    }
+
+    // 模拟下一次启动（彻底重置 ConfigManager 与 CaptureState 内存态）
+    cfg.shutdown();
+    ASSERT_TRUE(cfg.initialize(tempCfgDir));
+
+    CaptureState reloaded{};
+    loadUserMarkupPreferencesFromConfig(reloaded);
+
+    // 核心 #568-1 断言：画笔复合槽自动记住 Highlight + 自由矩形高亮，无需再点 3 层
+    EXPECT_EQ(reloaded.lastPenSlotTool, MarkupTool::Highlight);
+    EXPECT_EQ(reloaded.resolvePenSlotTool(), MarkupTool::Highlight);
+    EXPECT_EQ(reloaded.resolveCompositeSlotTool(MarkupTool::Pen), MarkupTool::Highlight);
+    EXPECT_EQ(reloaded.currentTextMarkupMode, TextMarkupMode::RectRegion);
+    EXPECT_EQ(reloaded.familyHighlight.color, (MarkupColor{34, 197, 94, 180}));
+    EXPECT_EQ(reloaded.familyHighlight.strokeWidth, 7);
+
+    // 隐私特效复合槽与绘制形态/笔刷/橡皮擦全部无损恢复且互不串值
+    EXPECT_EQ(reloaded.currentMosaicType, 1);
+    EXPECT_EQ(reloaded.resolvePrivacySlotTool(), MarkupTool::Blur);
+    EXPECT_EQ(reloaded.resolveCompositeSlotTool(MarkupTool::Mosaic), MarkupTool::Blur);
+    EXPECT_TRUE(reloaded.effectFreehandMode);
+    EXPECT_EQ(reloaded.effectBrushWidth, 42);
+    EXPECT_EQ(reloaded.familyPrivacyBrush.strokeWidth, 14);
+    EXPECT_EQ(reloaded.eraserRadius, 34);
+
+    // 其余全量标注子形态无损恢复
+    EXPECT_EQ(reloaded.currentArrowStyle, ArrowStyle::HollowTapered);
+    EXPECT_EQ(reloaded.currentLineStyle, LineStyle::DashDot);
+    EXPECT_EQ(reloaded.currentStartCap, LineCapStyle::SolidCircle);
+    EXPECT_EQ(reloaded.currentEndCap, LineCapStyle::OpenArrow);
+    EXPECT_TRUE(reloaded.currentLineArrowEnabled);
+    EXPECT_FLOAT_EQ(reloaded.currentElementCornerRadius, 14.0f);
+    EXPECT_TRUE(reloaded.currentSmoothCurve);
+    EXPECT_EQ(reloaded.currentNumberShape, NumberBadgeShape::RoundedSquare);
+    EXPECT_EQ(reloaded.currentNumberFormat, NumberFormat::UpperAlpha);
+    EXPECT_TRUE(reloaded.currentNumberHideLabel);
+    EXPECT_NEAR(reloaded.currentNumberSizeScale, 1.45f, 0.01f);
+    EXPECT_EQ(reloaded.currentTextFontFamily, "Consolas");
+    EXPECT_FALSE(reloaded.currentTextBold);
+    EXPECT_TRUE(reloaded.currentTextItalic);
+    EXPECT_TRUE(reloaded.currentTextUnderline);
+    EXPECT_EQ(reloaded.currentTextAlign, TextAlign::Center);
+    EXPECT_FALSE(reloaded.currentTextOutline);
+    EXPECT_TRUE(reloaded.currentTextBoxBorder);
+    EXPECT_TRUE(reloaded.currentTextBoxFill);
+    EXPECT_TRUE(reloaded.currentCurvedTextMode);
+    EXPECT_FALSE(reloaded.magnifierCalloutMode);
+    EXPECT_EQ(reloaded.currentMagnifierCalloutStyle, MagnifierCalloutStyle::ElbowLeader);
+    EXPECT_EQ(reloaded.currentMagnifierShape, NumberBadgeShape::RoundedSquare);
+    EXPECT_FALSE(reloaded.magnifierShowBadge);
+    EXPECT_FLOAT_EQ(reloaded.dynamicMagnifierScale, 3.5f);
+    EXPECT_EQ(reloaded.dynamicMagnifierRadius, 96);
+    EXPECT_EQ(reloaded.currentMagnifierColor, MarkupColor::Blue());
+    EXPECT_TRUE(reloaded.currentSpotlightEllipse);
+    EXPECT_NEAR(reloaded.currentSpotlightDimAlpha, 0.72f, 0.01f);
+    EXPECT_TRUE(reloaded.currentSpotlightBorder);
+
+    // 2. 主工具栏布局按钮直接反映记忆子工具（新会话尚未激活标注工具时，主栏画笔槽=Highlight、马赛克槽=Blur）
+    reloaded.mode = OverlayMode::Screenshot;
+    reloaded.state = OverlayState::Selected;
+    reloaded.isMarkupToolActive = false;
+    reloaded.currentTool = MarkupTool::Rectangle;
+    rebuildCaptureToolbar(reloaded, D2D1::RectF(100.0f, 100.0f, 800.0f, 500.0f), D2D1::SizeF(1920.0f, 1080.0f));
+
+    bool foundPenSlotAsHighlight = false;
+    bool foundMosaicSlotAsBlur = false;
+    for (const auto& btn : reloaded.toolbarButtons) {
+        if (btn.command == ToolbarCommand::SelectTool && btn.tool == MarkupTool::Highlight) {
+            foundPenSlotAsHighlight = true;
+        }
+        if (btn.command == ToolbarCommand::SelectTool && btn.tool == MarkupTool::Blur) {
+            foundMosaicSlotAsBlur = true;
+        }
+    }
+    EXPECT_TRUE(foundPenSlotAsHighlight);
+    EXPECT_TRUE(foundMosaicSlotAsBlur);
+
+    // 验证复合槽开关语义：Highlight 激活态下再按 Pen 槽收起，Pen 激活态下按 Highlight 直接切换而非收起
+    reloaded.isMarkupToolActive = true;
+    reloaded.currentTool = MarkupTool::Highlight;
+    EXPECT_TRUE(reloaded.shouldToggleOffCompositeSlot(MarkupTool::Pen));
+    EXPECT_TRUE(reloaded.shouldToggleOffCompositeSlot(MarkupTool::Highlight));
+    reloaded.currentTool = MarkupTool::Pen;
+    EXPECT_FALSE(reloaded.shouldToggleOffCompositeSlot(MarkupTool::Highlight));
+
+    // 验证切回普通画笔 + 矩形打码后二次往返持久化
+    ASSERT_TRUE(reloaded.recordCompositeSlotSelection(MarkupTool::Pen));
+    ASSERT_TRUE(reloaded.recordCompositeSlotSelection(MarkupTool::Mosaic));
+    reloaded.currentTool = MarkupTool::Mosaic;
+    reloaded.applyEffectFreehandMode(false);
+    EXPECT_EQ(reloaded.currentStrokeWidth, 14);
+    saveUserMarkupPreferences(reloaded);
+    ASSERT_TRUE(cfg.flush());
+
+    CaptureState reloadedBack{};
+    loadUserMarkupPreferencesFromConfig(reloadedBack);
+    EXPECT_EQ(reloadedBack.lastPenSlotTool, MarkupTool::Pen);
+    EXPECT_EQ(reloadedBack.currentMosaicType, 0);
+    EXPECT_FALSE(reloadedBack.effectFreehandMode);
+    EXPECT_EQ(reloadedBack.familyPrivacyBrush.strokeWidth, 14);
+
+    // 3. 美化外壳 4 档形态（Canvas / MacOsWindow / MinimalFrame / TornEdge）全部 save -> reset -> load 往返
+    const std::array<BeautyShellOptions, 4> shellCases = {{
+        BeautyShellOptions{true, BeautyShellStyle::Canvas, BeautyMacTheme::Auto, 6, 16.0f, 26.0f, 0.42f, 10,
+                           BeautyBackgroundType::DuskMountains, kBeautyTornBottom, true, true},
+        BeautyShellOptions{true, BeautyShellStyle::MacOsWindow, BeautyMacTheme::Dark, kBeautyPaddingAuto, 20.0f, 26.0f, 0.42f, 10,
+                           BeautyBackgroundType::SunriseCoral, kBeautyTornBottom, true, true},
+        BeautyShellOptions{true, BeautyShellStyle::MinimalFrame, BeautyMacTheme::Light, 12, 8.0f, 26.0f, 0.42f, 10,
+                           BeautyBackgroundType::PureMinimal, kBeautyTornBottom, false, true},
+        BeautyShellOptions{true, BeautyShellStyle::TornEdge, BeautyMacTheme::Auto, 24, 10.0f, 26.0f, 0.42f, 10,
+                           BeautyBackgroundType::AiryGlacier, kBeautyTornAll, true, false},
+    }};
+    for (const auto& sc : shellCases) {
+        saveBeautyShellPreferences(sc);
+        ASSERT_TRUE(cfg.flush());
+        BeautyShellOptions out{};
+        loadBeautyShellPreferencesFromConfig(out, true);
+        EXPECT_EQ(out.enabled, sc.enabled);
+        EXPECT_EQ(out.style, sc.style);
+        EXPECT_EQ(out.macTheme, sc.macTheme);
+        EXPECT_EQ(out.bgType, sc.bgType);
+        EXPECT_EQ(out.padding, sc.padding);
+        EXPECT_FLOAT_EQ(out.cornerRadius, sc.cornerRadius);
+        EXPECT_EQ(out.tornEdgesMask, sc.tornEdgesMask);
+        EXPECT_EQ(out.minimalFrameShowShadow, sc.minimalFrameShowShadow);
+        EXPECT_EQ(out.minimalFrameBorder, sc.minimalFrameBorder);
+    }
+}
+
+TEST(CaptureRecordingIssue565RegressionTest, SingleSessionStudioToggleDoesNotPolluteGlobalConfig) {
+    using namespace tools3000::capture;
+
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    const auto tempDir = std::filesystem::temp_directory_path() /
+        (L"Tools3000_Issue565StudioSession_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(tempDir, ec);
+    std::filesystem::create_directories(tempDir, ec);
+    cfg.initialize(tempDir);
+
+    // 场景 A：全局默认开启演播室 (studioMode=true, zoomMode=2)，单次会话切关再切开，绝不污染全局配置
+    cfg.set<bool>("/recording/studioMode", true);
+    cfg.set<bool>("/recording/studioAutoZoom", true);
+    cfg.set<int>("/recording/studioZoomMode", 2);
+
+    CaptureState state{};
+    state.mode = OverlayMode::RecordRegion;
+    state.state = OverlayState::Selected;
+    state.recordSetup.format = RecordFormat::MP4_H264;
+    state.recordSetup.initStudioSessionFromDefaults(
+        cfg.get<bool>("/recording/studioMode", true),
+        cfg.get<bool>("/recording/studioAutoZoom", true),
+        cfg.get<int>("/recording/studioZoomMode", 1));
+    EXPECT_TRUE(state.recordSetup.studioMode);
+    EXPECT_EQ(state.recordSetup.zoomEffectMode, 2);
+
+    rebuildCaptureToolbar(state, D2D1::RectF(120.0f, 120.0f, 820.0f, 560.0f), D2D1::SizeF(1920.0f, 1080.0f));
+    ASSERT_EQ(state.toolbarButtons.size(), 13u);
+    const auto& studioBtnOn = state.toolbarButtons[4];
+    EXPECT_EQ(studioBtnOn.command, ToolbarCommand::RecordToggleStudio);
+    EXPECT_TRUE(studioBtnOn.boolParam);
+    EXPECT_TRUE(isToolbarButtonSelected(studioBtnOn, state));
+    EXPECT_TRUE(isToolbarButtonEnabled(studioBtnOn, state));
+    EXPECT_NE(tooltipForButton(studioBtnOn, true).find(L"已开"), std::wstring::npos);
+
+    // 单次关闭本次录制演播室 -> 全局 /recording/studioMode 仍为 true
+    EXPECT_FALSE(state.recordSetup.toggleSessionStudioMode());
+    EXPECT_FALSE(state.recordSetup.studioMode);
+    EXPECT_EQ(state.recordSetup.zoomEffectMode, 0);
+    EXPECT_TRUE(cfg.get<bool>("/recording/studioMode", false));
+    EXPECT_EQ(cfg.get<int>("/recording/studioZoomMode", 0), 2);
+
+    state.toolbarLayoutValid = false;
+    rebuildCaptureToolbar(state, D2D1::RectF(120.0f, 120.0f, 820.0f, 560.0f), D2D1::SizeF(1920.0f, 1080.0f));
+    const auto& studioBtnOff = state.toolbarButtons[4];
+    EXPECT_FALSE(studioBtnOff.boolParam);
+    EXPECT_FALSE(isToolbarButtonSelected(studioBtnOff, state));
+    EXPECT_NE(tooltipForButton(studioBtnOff, true).find(L"已关"), std::wstring::npos);
+
+    // 再切回开启 -> 无损恢复 3D 运镜档位且全局配置依然未篡改
+    EXPECT_TRUE(state.recordSetup.toggleSessionStudioMode());
+    EXPECT_TRUE(state.recordSetup.studioMode);
+    EXPECT_EQ(state.recordSetup.zoomEffectMode, 2);
+    EXPECT_TRUE(cfg.get<bool>("/recording/studioMode", false));
+
+    // 场景 B：全局默认关闭演播室 (studioMode=false)，单次会话临时开启，全局配置仍保持 false
+    cfg.set<bool>("/recording/studioMode", false);
+    state.recordSetup.initStudioSessionFromDefaults(
+        cfg.get<bool>("/recording/studioMode", true),
+        cfg.get<bool>("/recording/studioAutoZoom", true),
+        cfg.get<int>("/recording/studioZoomMode", 1));
+    EXPECT_FALSE(state.recordSetup.studioMode);
+    EXPECT_TRUE(state.recordSetup.toggleSessionStudioMode());
+    EXPECT_TRUE(state.recordSetup.studioMode);
+    EXPECT_FALSE(cfg.get<bool>("/recording/studioMode", true));
+
+    // 场景 C：GIF 格式下演播室单次开关禁用且不改变 studioMode
+    state.recordSetup.format = RecordFormat::GIF;
+    EXPECT_TRUE(state.recordSetup.toggleSessionStudioMode());
+    state.toolbarLayoutValid = false;
+    rebuildCaptureToolbar(state, D2D1::RectF(120.0f, 120.0f, 820.0f, 560.0f), D2D1::SizeF(1920.0f, 1080.0f));
+    EXPECT_FALSE(isToolbarButtonEnabled(state.toolbarButtons[4], state));
+    EXPECT_FALSE(isToolbarButtonSelected(state.toolbarButtons[4], state));
+
+    std::filesystem::remove_all(tempDir, ec);
+}
+
+TEST(CaptureRecordingIssue565RegressionTest, VideoClipboardHdropPayloadValidityGuardAndToast) {
+    using namespace tools3000::capture;
+
+    // 1. 纯结构验证：生成标准双 NULL 终止 UTF-16 DROPFILES 载荷
+    const std::wstring samplePath = L"C:\\Videos\\Tools3000_Rec_Test.mp4";
+    const auto payload = buildDropFilesClipboardPayload(samplePath);
+    ASSERT_EQ(payload.size(), sizeof(DROPFILES) + (samplePath.size() + 2) * sizeof(wchar_t));
+    DROPFILES df{};
+    std::memcpy(&df, payload.data(), sizeof(DROPFILES));
+    EXPECT_EQ(df.pFiles, static_cast<DWORD>(sizeof(DROPFILES)));
+    EXPECT_EQ(df.fWide, TRUE);
+    const auto* wchars = reinterpret_cast<const wchar_t*>(payload.data() + sizeof(DROPFILES));
+    EXPECT_EQ(std::wstring(wchars), samplePath);
+    EXPECT_EQ(wchars[samplePath.size()], L'\0');
+    EXPECT_EQ(wchars[samplePath.size() + 1], L'\0');
+    EXPECT_TRUE(buildDropFilesClipboardPayload(L"").empty());
+
+    // 2. 文件有效性守卫：空路径、不存在路径、目录与 0 字节文件必须安全返回 false
+    const auto tempDir = std::filesystem::temp_directory_path() /
+        (L"Tools3000_Issue565ClipDrop_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(tempDir, ec);
+    std::filesystem::create_directories(tempDir, ec);
+
+    EXPECT_FALSE(copyRecordingFileToClipboard(L""));
+    EXPECT_FALSE(copyRecordingFileToClipboard((tempDir / L"does_not_exist.mp4").wstring()));
+    EXPECT_FALSE(copyRecordingFileToClipboard(tempDir.wstring()));
+
+    const auto emptyMp4 = tempDir / L"empty.mp4";
+    {
+        std::ofstream ofs(emptyMp4, std::ios::binary);
+    }
+    EXPECT_FALSE(isValidNonEmptyRecordingFile(emptyMp4.wstring()));
+    EXPECT_FALSE(copyRecordingFileToClipboard(emptyMp4.wstring()));
+
+    // 3. 真实非空视频文件写入 CF_HDROP 并通过 ScopedClipboardSession 回读校验
+    const auto validMp4 = tempDir / L"demo_recording.mp4";
+    {
+        std::ofstream ofs(validMp4, std::ios::binary);
+        const char bytes[] = "ftypisom_tools3000_test_payload";
+        ofs.write(bytes, sizeof(bytes) - 1);
+    }
+    ASSERT_TRUE(isValidNonEmptyRecordingFile(validMp4.wstring()));
+    ASSERT_TRUE(copyRecordingFileToClipboard(validMp4.wstring()));
+
+    {
+        tools3000::core::ScopedClipboardSession clipSession;
+        ASSERT_TRUE(clipSession.open(nullptr, 10, 15));
+        ASSERT_TRUE(IsClipboardFormatAvailable(CF_HDROP));
+        HANDLE hDropData = GetClipboardData(CF_HDROP);
+        ASSERT_NE(hDropData, nullptr);
+        const auto* locked = static_cast<const DROPFILES*>(GlobalLock(hDropData));
+        ASSERT_NE(locked, nullptr);
+        EXPECT_EQ(locked->pFiles, static_cast<DWORD>(sizeof(DROPFILES)));
+        EXPECT_EQ(locked->fWide, TRUE);
+        const auto* clipPath = reinterpret_cast<const wchar_t*>(
+            reinterpret_cast<const char*>(locked) + locked->pFiles);
+        EXPECT_EQ(std::wstring(clipPath), validMp4.wstring());
+        EXPECT_EQ(clipPath[validMp4.wstring().size()], L'\0');
+        EXPECT_EQ(clipPath[validMp4.wstring().size() + 1], L'\0');
+        GlobalUnlock(hDropData);
+    }
+
+    // 4. 配置开关门控与 Toast 文案覆盖
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    cfg.initialize(tempDir);
+    const std::string validUtf8 = tools3000::core::WinUtils::wstringToUtf8(validMp4.wstring());
+    cfg.set<bool>("/recording/copyToClipboard", false);
+    EXPECT_FALSE(maybeAutoCopyRecordingFileToClipboard(validUtf8));
+    cfg.set<bool>("/recording/copyToClipboard", true);
+    EXPECT_TRUE(maybeAutoCopyRecordingFileToClipboard(validUtf8));
+
+    EXPECT_NE(formatRecordingSavedToast(true, false, true).find(L"剪贴板"), std::wstring::npos);
+    EXPECT_NE(formatRecordingSavedToast(true, true, true).find(L"剪贴板"), std::wstring::npos);
+    EXPECT_NE(formatRecordingSavedToast(false, true, true).find(L"clipboard"), std::wstring::npos);
+
+    std::filesystem::remove_all(tempDir, ec);
 }

@@ -140,6 +140,19 @@ public:
     bool promoteToPin();
     bool openInWorkbench();
 
+    /// 无痕浮窗四周可抓拖外沿边框带基准宽度（DIP，SSOT）
+    static constexpr float kWindowEdgeDragBandDip = 6.0f;
+
+    /// 纯几何判定：判断客户区坐标是否应触发整浮窗拖动（0 Win32 副作用，供输入/光标与单测共用 SSOT）
+    static bool shouldStartWindowDragAt(
+        POINT clientPt,
+        const D2D1_RECT_F& barRect,
+        bool hitAnyBarButton,
+        bool hitAnyTextBox,
+        SIZE clientSize,
+        float edgeBandPx,
+        const D2D1_RECT_F* imageRect = nullptr) noexcept;
+
     /// 供测试注入预计算译图验证 0ms 切换与升格
     void injectTranslationForTest(cv::Mat translatedImage, std::string translatedText);
 
@@ -169,6 +182,8 @@ private:
     void pollDeepOcrDownload();
     void render(int retryDepth = 0);
     void renderToBoundTarget(int width, int height);
+    int hitTestBarButton(POINT clientPt) const noexcept;
+    LPCWSTR resolveCursorAt(POINT clientPt) const noexcept;
     int hitTestOcrLine(POINT clientPt) const noexcept;
     int hitTestQrCode(POINT clientPt) const noexcept;
     void updateMarqueeSelection();

@@ -1,4 +1,5 @@
 #include "capture/CaptureBackend.h"
+#include "capture/HdrToneMapGpu.h"
 
 #include "core/logger/Logger.h"
 #include "core/utils/DxgiMemoryTrim.h"
@@ -230,34 +231,13 @@ void nudgeHdrDisplayComposition(const RECT& displayRect) noexcept {
     (void)DwmFlush();
 }
 
-bool detectHdrHighlightsInFp16Surface(
-    const std::uint8_t* basePtr,
-    int rowPitchBytes,
-    int width,
-    int height,
-    float sdrWhiteNits) noexcept {
-    if (!basePtr || width <= 0 || height <= 0 || rowPitchBytes < width * 8) {
+bool isEnvFlagTruthy(const wchar_t* name) noexcept {
+    wchar_t buf[16]{};
+    const DWORD n = GetEnvironmentVariableW(name, buf, static_cast<DWORD>(std::size(buf)));
+    if (n == 0 || n >= std::size(buf)) {
         return false;
     }
-    const float safeNits = (sdrWhiteNits >= 40.0f && sdrWhiteNits <= 2000.0f) ? sdrWhiteNits : kDefaultSdrWhiteNits;
-    const float invSdrScale = kScRgbReferenceWhiteNits / safeNits;
-    const auto& fp16Lut = fp16DecodeLut();
-    const int stepY = (std::max)(1, height / 64);
-    const int stepX = (std::max)(1, width / 64);
-    for (int y = 0; y < height; y += stepY) {
-        const auto* row = reinterpret_cast<const std::uint16_t*>(
-            basePtr + static_cast<std::size_t>(y) * static_cast<std::size_t>(rowPitchBytes));
-        for (int x = 0; x < width; x += stepX) {
-            const std::uint16_t* px = row + static_cast<std::size_t>(x) * 4u;
-            const float r = fp16Lut[px[0]] * invSdrScale;
-            const float g = fp16Lut[px[1]] * invSdrScale;
-            const float b = fp16Lut[px[2]] * invSdrScale;
-            if (r > 1.05f || g > 1.05f || b > 1.05f) {
-                return true;
-            }
-        }
-    }
-    return false;
+    return buf[0] != L'\0' && buf[0] != L'0';
 }
 
 bool queryOutputHdrState(IDXGIOutput* output, float& outSdrWhiteNits) noexcept {
@@ -525,6 +505,12 @@ public:
             return false;
         }
 
+        DXGI_ADAPTER_DESC1 adapterDesc{};
+        const bool isSoftwareAdapter =
+            SUCCEEDED(matchedOutputs.front().adapter->GetDesc1(&adapterDesc)) &&
+            ((adapterDesc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0);
+
+        int hdrOutputCount = 0;
         for (auto& item : matchedOutputs) {
             ComPtr<IDXGIOutput1> output1;
             result = item.output.As(&output1);
@@ -537,7 +523,6 @@ public:
             float sdrWhiteNits = kDefaultSdrWhiteNits;
             const bool outputIsHdr = queryOutputHdrState(item.output.Get(), sdrWhiteNits);
             ComPtr<IDXGIOutputDuplication> dupl;
-            ComPtr<ID3D11Texture2D> hdrStaging;
             bool usingHdrFp16 = false;
 
             if (outputIsHdr) {
@@ -551,21 +536,9 @@ public:
                     const HRESULT hrHdrDupl = output5->DuplicateOutput1(
                         m_device.Get(), 0u, ARRAYSIZE(kHdrFormats), kHdrFormats, &dupl);
                     if (SUCCEEDED(hrHdrDupl) && dupl) {
-                        D3D11_TEXTURE2D_DESC hdrDesc{};
-                        hdrDesc.Width = static_cast<UINT>(item.intersection.right - item.intersection.left);
-                        hdrDesc.Height = static_cast<UINT>(item.intersection.bottom - item.intersection.top);
-                        hdrDesc.MipLevels = 1;
-                        hdrDesc.ArraySize = 1;
-                        hdrDesc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
-                        hdrDesc.SampleDesc.Count = 1;
-                        hdrDesc.Usage = D3D11_USAGE_STAGING;
-                        hdrDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-                        if (SUCCEEDED(m_device->CreateTexture2D(&hdrDesc, nullptr, &hdrStaging)) && hdrStaging) {
-                            usingHdrFp16 = true;
-                            LOG_INFO("DesktopDuplicationBackend: enabled HDR capture (sdrWhiteNits={:.1f})", sdrWhiteNits);
-                        } else {
-                            dupl.Reset();
-                        }
+                        usingHdrFp16 = true;
+                        ++hdrOutputCount;
+                        LOG_INFO("DesktopDuplicationBackend: enabled HDR capture (sdrWhiteNits={:.1f})", sdrWhiteNits);
                     }
                 }
             }
@@ -578,7 +551,28 @@ public:
                     return false;
                 }
             }
-            m_outputs.push_back({ output1, dupl, hdrStaging, {}, item.desc, item.intersection, false, usingHdrFp16, sdrWhiteNits });
+            m_outputs.push_back({ output1, dupl, {}, {}, item.desc, item.intersection, false, usingHdrFp16, sdrWhiteNits });
+        }
+
+        if (hdrOutputCount > 0) {
+            const bool forceCpu = isEnvFlagTruthy(L"TOOLS3000_FORCE_CPU_HDR_TONEMAP");
+            const bool simulateWarp = isEnvFlagTruthy(L"TOOLS3000_SIMULATE_WARP");
+            if (forceCpu || simulateWarp || isSoftwareAdapter) {
+                m_hdrGpuEnabled = false;
+                LOG_INFO("DesktopDuplicationBackend: GPU D3D11 HDR tone mapping bypassed (forceCpu={}, simulateWarp={}, swAdapter={}), using multi-core CPU tone mapping",
+                         forceCpu ? 1 : 0, simulateWarp ? 1 : 0, isSoftwareAdapter ? 1 : 0);
+            } else {
+                std::string gpuInitReason;
+                if (m_hdrToneMapGpu.initialize(m_device.Get(), m_context.Get(), &gpuInitReason)) {
+                    m_hdrGpuEnabled = true;
+                    LOG_INFO("DesktopDuplicationBackend: GPU D3D11 HDR tone mapping shader enabled (hdrOutputs={})",
+                             hdrOutputCount);
+                } else {
+                    m_hdrGpuEnabled = false;
+                    LOG_WARN("DesktopDuplicationBackend: GPU D3D11 HDR tone mapping unavailable (reason={}), falling back to multi-core CPU tone mapping",
+                             gpuInitReason.empty() ? "unknown" : gpuInitReason);
+                }
+            }
         }
 
         D3D11_TEXTURE2D_DESC textureDesc{};
@@ -664,42 +658,75 @@ public:
 
                 D3D11_TEXTURE2D_DESC desktopDesc{};
                 desktopTexture->GetDesc(&desktopDesc);
-                if (out.isHdrFp16 && out.hdrStagingTexture &&
-                    desktopDesc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT) {
-                    m_context->CopySubresourceRegion(
-                        out.hdrStagingTexture.Get(), 0, 0, 0, 0,
-                        desktopTexture.Get(), 0, &sourceBox);
-                    out.duplication->ReleaseFrame();
-
-                    D3D11_MAPPED_SUBRESOURCE hdrMapped{};
-                    if (SUCCEEDED(m_context->Map(out.hdrStagingTexture.Get(), 0, D3D11_MAP_READ, 0, &hdrMapped)) &&
-                        hdrMapped.pData) {
-                        D3D11_MAPPED_SUBRESOURCE dstMapped{};
-                        if (SUCCEEDED(m_context->Map(m_stagingTexture.Get(), 0, D3D11_MAP_READ_WRITE, 0, &dstMapped)) &&
-                            dstMapped.pData) {
-                            const bool hasHighlights = detectHdrHighlightsInFp16Surface(
-                                static_cast<const std::uint8_t*>(hdrMapped.pData),
-                                static_cast<int>(hdrMapped.RowPitch),
-                                static_cast<int>(width),
-                                static_cast<int>(height),
-                                out.sdrWhiteNits);
-                            const auto* srcBase = static_cast<const std::uint8_t*>(hdrMapped.pData);
-                            auto* dstBase = static_cast<std::uint8_t*>(dstMapped.pData);
-                            for (UINT rowIdx = 0; rowIdx < height; ++rowIdx) {
-                                const auto* srcRow = reinterpret_cast<const std::uint16_t*>(
-                                    srcBase + static_cast<std::size_t>(rowIdx) * static_cast<std::size_t>(hdrMapped.RowPitch));
-                                auto* dstRow = dstBase +
-                                    static_cast<std::size_t>(dstY + rowIdx) * static_cast<std::size_t>(dstMapped.RowPitch) +
-                                    static_cast<std::size_t>(dstX) * 4u;
-                                toneMapScRgbFp16RowToBgra8(
-                                    srcRow, dstRow, static_cast<int>(width), out.sdrWhiteNits, hasHighlights);
-                            }
-                            m_context->Unmap(m_stagingTexture.Get(), 0);
-                            out.hasFrame = true;
-                        }
-                        m_context->Unmap(out.hdrStagingTexture.Get(), 0);
+                const bool isHdrTexture =
+                    out.isHdrFp16 &&
+                    (desktopDesc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT ||
+                     desktopDesc.Format == DXGI_FORMAT_R10G10B10A2_UNORM);
+                if (isHdrTexture && m_hdrGpuEnabled && m_hdrToneMapGpu.isReady()) {
+                    if (m_hdrToneMapGpu.toneMapToStaging(
+                            desktopTexture.Get(),
+                            srcLeft,
+                            srcTop,
+                            width,
+                            height,
+                            out.sdrWhiteNits,
+                            m_stagingTexture.Get(),
+                            dstX,
+                            dstY)) {
+                        out.duplication->ReleaseFrame();
+                        out.hasFrame = true;
+                        break;
                     }
-                    break;
+                    if (!m_hdrGpuFallbackLogged) {
+                        m_hdrGpuFallbackLogged = true;
+                        LOG_WARN("DesktopDuplicationBackend: GPU D3D11 HDR tone mapping pass failed (format={}), falling back to multi-core CPU tone mapping",
+                                 static_cast<unsigned>(desktopDesc.Format));
+                    }
+                    m_hdrGpuEnabled = false;
+                }
+
+                if (out.isHdrFp16 && desktopDesc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT) {
+                    if (!out.hdrStagingTexture) {
+                        D3D11_TEXTURE2D_DESC hdrDesc{};
+                        hdrDesc.Width = width;
+                        hdrDesc.Height = height;
+                        hdrDesc.MipLevels = 1;
+                        hdrDesc.ArraySize = 1;
+                        hdrDesc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+                        hdrDesc.SampleDesc.Count = 1;
+                        hdrDesc.Usage = D3D11_USAGE_STAGING;
+                        hdrDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+                        (void)m_device->CreateTexture2D(&hdrDesc, nullptr, &out.hdrStagingTexture);
+                    }
+                    if (out.hdrStagingTexture) {
+                        m_context->CopySubresourceRegion(
+                            out.hdrStagingTexture.Get(), 0, 0, 0, 0,
+                            desktopTexture.Get(), 0, &sourceBox);
+                        out.duplication->ReleaseFrame();
+
+                        D3D11_MAPPED_SUBRESOURCE hdrMapped{};
+                        if (SUCCEEDED(m_context->Map(out.hdrStagingTexture.Get(), 0, D3D11_MAP_READ, 0, &hdrMapped)) &&
+                            hdrMapped.pData) {
+                            D3D11_MAPPED_SUBRESOURCE dstMapped{};
+                            if (SUCCEEDED(m_context->Map(m_stagingTexture.Get(), 0, D3D11_MAP_READ_WRITE, 0, &dstMapped)) &&
+                                dstMapped.pData) {
+                                toneMapScRgbFp16SurfaceCpuParallel(
+                                    static_cast<const std::uint8_t*>(hdrMapped.pData),
+                                    static_cast<std::size_t>(hdrMapped.RowPitch),
+                                    static_cast<std::uint8_t*>(dstMapped.pData),
+                                    static_cast<std::size_t>(dstMapped.RowPitch),
+                                    static_cast<int>(dstX),
+                                    static_cast<int>(dstY),
+                                    static_cast<int>(width),
+                                    static_cast<int>(height),
+                                    out.sdrWhiteNits);
+                                m_context->Unmap(m_stagingTexture.Get(), 0);
+                                out.hasFrame = true;
+                            }
+                            m_context->Unmap(out.hdrStagingTexture.Get(), 0);
+                        }
+                        break;
+                    }
                 }
 
                 if (out.isHdrFp16 && desktopDesc.Format == DXGI_FORMAT_R10G10B10A2_UNORM) {
@@ -727,17 +754,16 @@ public:
                             D3D11_MAPPED_SUBRESOURCE dstMapped{};
                             if (SUCCEEDED(m_context->Map(m_stagingTexture.Get(), 0, D3D11_MAP_READ_WRITE, 0, &dstMapped)) &&
                                 dstMapped.pData) {
-                                const auto* srcBase = static_cast<const std::uint8_t*>(pqMapped.pData);
-                                auto* dstBase = static_cast<std::uint8_t*>(dstMapped.pData);
-                                for (UINT rowIdx = 0; rowIdx < height; ++rowIdx) {
-                                    const auto* srcRow = reinterpret_cast<const std::uint32_t*>(
-                                        srcBase + static_cast<std::size_t>(rowIdx) * static_cast<std::size_t>(pqMapped.RowPitch));
-                                    auto* dstRow = dstBase +
-                                        static_cast<std::size_t>(dstY + rowIdx) * static_cast<std::size_t>(dstMapped.RowPitch) +
-                                        static_cast<std::size_t>(dstX) * 4u;
-                                    toneMapHdr10Pq10RowToBgra8(
-                                        srcRow, dstRow, static_cast<int>(width), out.sdrWhiteNits);
-                                }
+                                toneMapHdr10Pq10SurfaceCpuParallel(
+                                    static_cast<const std::uint8_t*>(pqMapped.pData),
+                                    static_cast<std::size_t>(pqMapped.RowPitch),
+                                    static_cast<std::uint8_t*>(dstMapped.pData),
+                                    static_cast<std::size_t>(dstMapped.RowPitch),
+                                    static_cast<int>(dstX),
+                                    static_cast<int>(dstY),
+                                    static_cast<int>(width),
+                                    static_cast<int>(height),
+                                    out.sdrWhiteNits);
                                 m_context->Unmap(m_stagingTexture.Get(), 0);
                                 out.hasFrame = true;
                             }
@@ -850,6 +876,9 @@ public:
 
     void shutdown() noexcept override {
         releaseFrame();
+        m_hdrToneMapGpu.reset();
+        m_hdrGpuEnabled = false;
+        m_hdrGpuFallbackLogged = false;
         m_stagingTexture.Reset();
         m_outputs.clear();
         tools3000::core::gpu::trimD3D11DeviceResources(m_device.Get(), m_context.Get());
@@ -954,6 +983,9 @@ private:
     ComPtr<ID3D11Device> m_device;
     ComPtr<ID3D11DeviceContext> m_context;
     ComPtr<ID3D11Texture2D> m_stagingTexture;
+    HdrToneMapGpu m_hdrToneMapGpu;
+    bool m_hdrGpuEnabled = false;
+    bool m_hdrGpuFallbackLogged = false;
     bool m_mapped = false;
 };
 
@@ -1657,34 +1689,30 @@ bool captureHdrDisplaysIntoVirtualBgra(
                         const int dstY = inter.top - virtualOriginY;
                         const auto* srcBase = static_cast<const std::uint8_t*>(mapped.pData);
                         if (td.Format == DXGI_FORMAT_R16G16B16A16_FLOAT) {
-                            const bool hasHighlights = detectHdrHighlightsInFp16Surface(
+                            toneMapScRgbFp16SurfaceCpuParallel(
                                 srcBase,
-                                static_cast<int>(mapped.RowPitch),
+                                static_cast<std::size_t>(mapped.RowPitch),
+                                dstBgra,
+                                static_cast<std::size_t>(dstStride),
+                                dstX,
+                                dstY,
                                 static_cast<int>(copyW),
                                 static_cast<int>(copyH),
                                 sdrWhiteNits);
-                            for (UINT row = 0; row < copyH; ++row) {
-                                const auto* srcRow = reinterpret_cast<const std::uint16_t*>(
-                                    srcBase + static_cast<std::size_t>(row) * static_cast<std::size_t>(mapped.RowPitch));
-                                auto* dstRow = dstBgra +
-                                    static_cast<std::size_t>(dstY + static_cast<int>(row)) * static_cast<std::size_t>(dstStride) +
-                                    static_cast<std::size_t>(dstX) * 4u;
-                                toneMapScRgbFp16RowToBgra8(
-                                    srcRow, dstRow, static_cast<int>(copyW), sdrWhiteNits, hasHighlights);
-                            }
                             capturedAny = true;
-                            LOG_INFO("captureHdrDisplaysIntoVirtualBgra: composited FP16 HDR monitor {}x{} (sdrWhiteNits={:.1f}, highlights={})",
-                                     copyW, copyH, sdrWhiteNits, hasHighlights ? 1 : 0);
+                            LOG_INFO("captureHdrDisplaysIntoVirtualBgra: composited FP16 HDR monitor {}x{} (sdrWhiteNits={:.1f})",
+                                     copyW, copyH, sdrWhiteNits);
                         } else {
-                            for (UINT row = 0; row < copyH; ++row) {
-                                const auto* srcRow = reinterpret_cast<const std::uint32_t*>(
-                                    srcBase + static_cast<std::size_t>(row) * static_cast<std::size_t>(mapped.RowPitch));
-                                auto* dstRow = dstBgra +
-                                    static_cast<std::size_t>(dstY + static_cast<int>(row)) * static_cast<std::size_t>(dstStride) +
-                                    static_cast<std::size_t>(dstX) * 4u;
-                                toneMapHdr10Pq10RowToBgra8(
-                                    srcRow, dstRow, static_cast<int>(copyW), sdrWhiteNits);
-                            }
+                            toneMapHdr10Pq10SurfaceCpuParallel(
+                                srcBase,
+                                static_cast<std::size_t>(mapped.RowPitch),
+                                dstBgra,
+                                static_cast<std::size_t>(dstStride),
+                                dstX,
+                                dstY,
+                                static_cast<int>(copyW),
+                                static_cast<int>(copyH),
+                                sdrWhiteNits);
                             capturedAny = true;
                             LOG_INFO("captureHdrDisplaysIntoVirtualBgra: composited PQ10 HDR monitor {}x{} (sdrWhiteNits={:.1f})",
                                      copyW, copyH, sdrWhiteNits);

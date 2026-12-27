@@ -3,6 +3,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "core/utils/XyplorerIntegrationClient.h"
+#include "core/logger/Logger.h"
 #include "core/utils/WinUtils.h"
 
 #include <algorithm>
@@ -375,15 +376,19 @@ ExchangeScriptResult exchangeScriptViaCopyData(
     const UINT clampedTimeout = std::clamp(
         timeoutMs, 20u, XyplorerIntegrationClient::kCopyDataTimeoutMs * 4u);
     DWORD_PTR sendResult = 0;
+    // 必须使用 SMTO_NORMAL（严禁 SMTO_BLOCK）：XYplorer 执行 copydata 回传脚本时会在其 WM_COPYDATA
+    // 处理函数内同步 SendMessage 回发给本线程的 replyHwnd，SMTO_BLOCK 会禁止入站消息重入导致跨进程双向死锁超时。
     const LRESULT sendOk = SendMessageTimeoutW(
         targetHwnd,
         WM_COPYDATA,
         reinterpret_cast<WPARAM>(replyHwnd),
         reinterpret_cast<LPARAM>(&cds),
-        SMTO_ABORTIFHUNG | SMTO_BLOCK,
+        SMTO_ABORTIFHUNG | SMTO_NORMAL,
         clampedTimeout,
         &sendResult);
     if (sendOk == 0) {
+        LOG_DEBUG("XyplorerIntegrationClient: SendMessageTimeoutW failed (err={}, timeoutMs={})",
+                  GetLastError(), clampedTimeout);
         return res;
     }
 
@@ -443,6 +448,7 @@ bool XyplorerIntegrationClient::isXyplorerWindow(
         return false;
     }
     return equalsInsensitiveW(rootClass, L"ThunderRT6FormDC") ||
+           equalsInsensitiveW(rootClass, L"ThunderRT6Form") ||
            equalsInsensitiveW(rootClass, L"ThunderRT6Main");
 }
 
@@ -470,9 +476,14 @@ bool XyplorerIntegrationClient::isXyplorerFileListClass(std::wstring_view focusC
     return equalsInsensitiveW(focusClass, L"SysListView32") ||
            equalsInsensitiveW(focusClass, L"ThunderRT6ListView") ||
            equalsInsensitiveW(focusClass, L"ListView20WndClass") ||
+           equalsInsensitiveW(focusClass, L"ListViewWndClass") ||
            equalsInsensitiveW(focusClass, L"ThunderRT6PictureBoxDC") ||
+           equalsInsensitiveW(focusClass, L"ThunderRT6PictureBox") ||
            equalsInsensitiveW(focusClass, L"ThunderRT6UserControlDC") ||
+           equalsInsensitiveW(focusClass, L"ThunderRT6UserControl") ||
+           equalsInsensitiveW(focusClass, L"ThunderRT6Frame") ||
            equalsInsensitiveW(focusClass, L"ThunderRT6FormDC") ||
+           equalsInsensitiveW(focusClass, L"ThunderRT6Form") ||
            equalsInsensitiveW(focusClass, L"ThunderRT6Main");
 }
 

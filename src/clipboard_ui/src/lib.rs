@@ -11,6 +11,7 @@ pub mod font_loader;
 pub mod hover_preview;
 pub mod i18n;
 pub mod media;
+pub mod pin_drag_out;
 pub mod pin_order;
 pub mod protocol;
 pub mod scroll_pool;

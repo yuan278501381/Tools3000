@@ -260,8 +260,9 @@ public:
     void toggleGifPlayback();
     const std::wstring& gifSourcePath() const noexcept { return m_gifSourcePath; }
 
-    /// 原生 OLE 拖出贴图图片文件（拖入微信/QQ/浏览器/资源管理器；动图贴图直接拖出原 GIF）
-    bool startDragOutFile();
+    /// 原生 OLE 拖出贴图（纯文本无标注贴图双轨智能拖出：输入框进纯文本，文件夹/桌面进 .txt；
+    /// 图片/已标注/动图贴图按图片文件或原 GIF 拖出；支持左键手柄、Ctrl+左键与右键拖动）
+    bool startDragOutFile(bool triggeredByRightButton = false);
 
     /// 贴图自定义备注（保存/拖出优先按备注命名，并通过 EventBus 与剪贴板双向同步）
     const std::string& noteUtf8() const noexcept { return m_noteUtf8; }
@@ -484,8 +485,8 @@ public:
     bool lastToolbarIsDark() const noexcept { return m_lastToolbarIsDark; }
     bool lastRenderedPixelGrid() const noexcept { return m_lastRenderedPixelGrid; }
     bool lastRenderedOcrBadge() const noexcept { return m_lastRenderedOcrBadge; }
-    PinTranslateBarLayout translateBarLayoutForTest() const noexcept { return m_translateBarLayout; }
-    PinTranslateBarButton hoveredTranslateBarButtonForTest() const noexcept { return m_hoverTranslateBarBtn; }
+    PinTranslateBarLayout translateBarLayoutForTest() const noexcept;
+    PinTranslateBarButton hoveredTranslateBarButtonForTest() const noexcept;
     std::wstring activeHudBadgeText() const;
     std::wstring hudBadgeTextForTest() const {
         if (m_hudBadgeText.empty() || GetTickCount64() >= m_hudBadgeUntilTick) return {};
@@ -760,6 +761,9 @@ private:
     POINT m_pressStartClientPt{};
     bool m_dragThresholdExceeded = false;
     bool m_pendingCtrlDragOut = false;
+    bool m_pendingRightDragOut = false;
+    bool m_rightDragOutConsumed = false;
+    POINT m_rightDownScreenPt{0, 0};
     bool m_hadSelectionOnLeftPress = false;
     bool m_leftPressMovedBeyondThreshold = false;
     bool m_leftPressStartedOnCanvas = false;
@@ -883,9 +887,6 @@ private:
     D2D1_RECT_F m_btnTranslateStatusRect = {};
     D2D1_RECT_F m_btnUndoFloatingRect = {};
     std::array<D2D1_RECT_F, 5> m_btnColorDotFloatingRects = {};
-    PinTranslateBarLayout m_translateBarLayout{};
-    PinTranslateBarButton m_hoverTranslateBarBtn = PinTranslateBarButton::None;
-    PinTranslateBarButton m_pressedTranslateBarBtn = PinTranslateBarButton::None;
     bool m_hoverCopyFloating = false;
     bool m_hoverCopyTableFloating = false;
     bool m_hoverOpenPanelFloating = false;
@@ -949,8 +950,7 @@ private:
     void updateHoverAnimation();
     void clearHoverToolbarRects() noexcept;
     void clearTranslateBarState() noexcept;
-    void handleTranslateBarButtonClick(PinTranslateBarButton btn);
-    bool isTranslateBarButtonHitWithSlop(PinTranslateBarButton btn, int x, int y, float slopPx) const noexcept;
+    void handleTranslateBarButtonClick(PinTranslateBarButton btn, POINT anchorScreenPt);
     int hitTestInteractiveButton(int x, int y) const noexcept;
     bool isInteractiveButtonHitWithSlop(int btnId, int x, int y, float slopPx) const noexcept;
     void executeInteractiveButton(int btnId, int clientX, int clientY, bool shiftHeld);

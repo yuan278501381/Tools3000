@@ -39,6 +39,7 @@
 #include "capture/PinGroupBarOverlay.h"
 #include "capture/PinContextMenu.h"
 #include "capture/PinFloatingBarWindow.h"
+#include "capture/PinTranslateBarWindow.h"
 #include "capture/PinNotePopup.h"
 #include "capture/PinNoteCaptionWindow.h"
 #include "capture/PinFileNamingPolicy.h"
@@ -167,6 +168,7 @@ void PinWindow::beginModuleShutdown() noexcept {
     s_ocrShuttingDown.store(true, std::memory_order_release);
     PinGifLauncher::registerHandler(nullptr);
     PinFloatingBarWindow::instance().setCursorRestRescueCallback(nullptr);
+    PinTranslateBarWindow::instance().setCursorRestRescueCallback(nullptr);
 }
 
 void PinWindow::notifyCursorRestOnHwnd(HWND targetHwnd) {
@@ -349,6 +351,7 @@ void PinWindow::enterHiddenDormantState() {
     if (m_hwnd) {
         KillTimer(m_hwnd, kTimerIdColorToast);
         PinFloatingBarWindow::instance().hideIfOwnedBy(m_hwnd);
+        PinTranslateBarWindow::instance().hideIfOwnedBy(m_hwnd);
         PinNoteCaptionWindow::instance().hideIfOwnedBy(m_hwnd);
         PinBorderChromeWindow::instance().hideIfOwnedBy(m_hwnd);
     }
@@ -584,6 +587,7 @@ void PinWindow::close() {
     if (m_hwnd) {
         if (PinNotePopup::instance().isOwnedBy(m_hwnd)) PinNotePopup::instance().close(false);
         PinFloatingBarWindow::instance().hideIfOwnedBy(m_hwnd);
+        PinTranslateBarWindow::instance().hideIfOwnedBy(m_hwnd);
         PinNoteCaptionWindow::instance().hideIfOwnedBy(m_hwnd);
         PinBorderChromeWindow::instance().hideIfOwnedBy(m_hwnd);
     }
@@ -633,6 +637,7 @@ void PinWindow::closeAll() {
     PinContextMenu::instance().dismiss();
     PinNotePopup::instance().close(false);
     PinFloatingBarWindow::instance().hide();
+    PinTranslateBarWindow::instance().hide();
     PinFoldPeekWindow::instance().hide();
     PinNoteCaptionWindow::instance().hideAll();
     PinBorderChromeWindow::instance().hide();
@@ -680,6 +685,7 @@ void PinWindow::closeAll() {
         PinNotePopup::instance().shutdown();
         PinNoteCaptionWindow::instance().shutdown();
         PinFloatingBarWindow::instance().shutdown();
+        PinTranslateBarWindow::instance().shutdown();
         PinFoldPeekWindow::instance().shutdown();
         PinBorderChromeWindow::instance().shutdown();
         PinZoomStage::unregisterWindowClass();
@@ -1145,12 +1151,30 @@ void PinWindow::syncPinZOrderPool(HWND raisedPinHwnd) noexcept {
     const HWND barOwner = floatingBar.ownerHwnd();
     const bool barValid = (barHwnd && IsWindow(barHwnd) && IsWindowVisible(barHwnd));
 
+    const auto& transBar = PinTranslateBarWindow::instance();
+    const HWND transHwnd = transBar.isVisible() ? transBar.hwnd() : nullptr;
+    const HWND transOwner = transBar.ownerHwnd();
+    const bool transValid = (transHwnd && IsWindow(transHwnd) && IsWindowVisible(transHwnd));
+
+    auto syncAuxBarForOwner = [&](HWND auxHwnd, HWND auxOwner) {
+        if (!auxHwnd || !auxOwner || !IsWindow(auxHwnd) || !IsWindow(auxOwner)) return;
+        const bool ownerTopmost = isTopmostHwnd(auxOwner);
+        if (isTopmostHwnd(auxHwnd) != ownerTopmost) {
+            SetWindowPos(auxHwnd, ownerTopmost ? HWND_TOPMOST : HWND_NOTOPMOST,
+                         0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+        SetWindowPos(auxHwnd,
+                     PinFloatingBarWindow::resolveInsertAfter(auxHwnd, auxOwner, activeMenuRoot),
+                     0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    };
+
     if (raisedPinHwnd && IsWindow(raisedPinHwnd) && IsWindowVisible(raisedPinHwnd)) {
         const bool raisedTopmost = isTopmostHwnd(raisedPinHwnd);
         const bool barOwnedByRaised = (barValid && barOwner == raisedPinHwnd);
+        const bool transOwnedByRaised = (transValid && transOwner == raisedPinHwnd);
         if (raisedTopmost) {
-            // 置顶帯池顶边界：[活动菜单] > [宿主悬浮栏(若归属本贴图)] > [本次置前贴图本体]
-            // 关键修复：必须先把归属本贴图的 barHwnd 抬至顶部，绝不能把 raisedPinHwnd 插到还停在下层贴图底下的旧 barHwnd 后面！
+            // 置顶帯池顶边界：[活动菜单] > [宿主悬浮栏/翻译条(若归属本贴图)] > [本次置前贴图本体]
+            // 关键修复：必须先把归属本贴图的 barHwnd / transHwnd 抬至顶部，绝不能把 raisedPinHwnd 插到旧外置条后面！
             HWND insertAfter = menuValid ? activeMenuRoot : HWND_TOPMOST;
             if (barOwnedByRaised) {
                 if (!isTopmostHwnd(barHwnd)) {
@@ -1159,16 +1183,19 @@ void PinWindow::syncPinZOrderPool(HWND raisedPinHwnd) noexcept {
                 SetWindowPos(barHwnd, insertAfter, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
                 insertAfter = barHwnd;
             }
-            SetWindowPos(raisedPinHwnd, insertAfter, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-            if (barValid && !barOwnedByRaised && barOwner && IsWindow(barOwner)) {
-                const bool otherOwnerTopmost = isTopmostHwnd(barOwner);
-                if (isTopmostHwnd(barHwnd) != otherOwnerTopmost) {
-                    SetWindowPos(barHwnd, otherOwnerTopmost ? HWND_TOPMOST : HWND_NOTOPMOST,
-                                 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            if (transOwnedByRaised) {
+                if (!isTopmostHwnd(transHwnd)) {
+                    SetWindowPos(transHwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
                 }
-                SetWindowPos(barHwnd,
-                             PinFloatingBarWindow::resolveInsertAfter(barHwnd, barOwner, activeMenuRoot),
-                             0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                SetWindowPos(transHwnd, insertAfter, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                insertAfter = transHwnd;
+            }
+            SetWindowPos(raisedPinHwnd, insertAfter, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            if (barValid && !barOwnedByRaised) {
+                syncAuxBarForOwner(barHwnd, barOwner);
+            }
+            if (transValid && !transOwnedByRaised) {
+                syncAuxBarForOwner(transHwnd, transOwner);
             }
         } else {
             // 普通帯（#204 取消置顶贴图）：严格留在普通窗口帯顶部，绝不升回 HWND_TOPMOST
@@ -1180,17 +1207,22 @@ void PinWindow::syncPinZOrderPool(HWND raisedPinHwnd) noexcept {
                 SetWindowPos(barHwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
                 insertAfter = barHwnd;
             }
+            if (transOwnedByRaised) {
+                if (isTopmostHwnd(transHwnd)) {
+                    SetWindowPos(transHwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                }
+                SetWindowPos(transHwnd, insertAfter, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                insertAfter = transHwnd;
+            }
             SetWindowPos(raisedPinHwnd, insertAfter, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         }
-    } else if (barValid && barOwner && IsWindow(barOwner)) {
-        const bool ownerTopmost = isTopmostHwnd(barOwner);
-        if (isTopmostHwnd(barHwnd) != ownerTopmost) {
-            SetWindowPos(barHwnd, ownerTopmost ? HWND_TOPMOST : HWND_NOTOPMOST,
-                         0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    } else {
+        if (barValid) {
+            syncAuxBarForOwner(barHwnd, barOwner);
         }
-        SetWindowPos(barHwnd,
-                     PinFloatingBarWindow::resolveInsertAfter(barHwnd, barOwner, activeMenuRoot),
-                     0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        if (transValid) {
+            syncAuxBarForOwner(transHwnd, transOwner);
+        }
     }
 
     // 单图紧锚同步：每张可见贴图的外扩光环/投影严格紧贴其宿主本体正下方且与宿主同帯
@@ -1243,6 +1275,7 @@ void PinWindow::toggleHideAll() {
 
     if (!show) {
         PinFloatingBarWindow::instance().hide();
+        PinTranslateBarWindow::instance().hide();
         PinFoldPeekWindow::instance().hide();
         PinNoteCaptionWindow::instance().hideAll();
         PinBorderChromeWindow::instance().hide();
@@ -3622,6 +3655,7 @@ void PinWindow::startCropMode() {
     clearTextSelection();
     m_clickToolbarPinned = false;
     PinFloatingBarWindow::instance().hideIfOwnedBy(m_hwnd);
+    PinTranslateBarWindow::instance().hideIfOwnedBy(m_hwnd);
     PinNoteCaptionWindow::instance().hideIfOwnedBy(m_hwnd);
     m_cropMode = true;
     m_cropDragging = false;
@@ -3884,7 +3918,7 @@ bool PinWindow::undoLastCrop() {
     return true;
 }
 
-bool PinWindow::startDragOutFile() {
+bool PinWindow::startDragOutFile(bool triggeredByRightButton) {
     if (!m_hwnd || !IsWindow(m_hwnd)) {
         return false;
     }
@@ -3896,19 +3930,36 @@ bool PinWindow::startDragOutFile() {
     } catch (const std::bad_weak_ptr&) {
     }
 
-    ensureImagesMaterialized();
-    const cv::Mat& displayImg = activeDisplayImage();
-    if (displayImg.empty() && m_gifSourcePath.empty()) {
-        return false;
-    }
-
     PinFloatingBarWindow::instance().hideIfOwnedBy(m_hwnd);
+    PinTranslateBarWindow::instance().hideIfOwnedBy(m_hwnd);
     PinNoteCaptionWindow::instance().hideIfOwnedBy(m_hwnd);
     if (GetCapture() == m_hwnd) {
         ReleaseCapture();
     }
     m_isDragging = false;
     m_pendingCtrlDragOut = false;
+    m_pendingRightDragOut = false;
+
+    const DWORD dragButtonMask = triggeredByRightButton ? MK_RBUTTON : MK_LBUTTON;
+    const bool useTextDualTrack = shouldUseTextDualTrackDrag(
+        !m_pinnedSourceText.empty(),
+        !m_markupElements.empty(),
+        isShowingTranslation());
+
+    if (useTextDualTrack) {
+        const bool dropped = PinOleDragDrop::startTextDualTrackDrag(
+            m_pinnedSourceText, m_noteUtf8, m_hwnd, dragButtonMask);
+        LOG_INFO("PinWindow: OLE text dual-track drag completed (rightButton={}, accepted={})",
+                 triggeredByRightButton ? "true" : "false",
+                 dropped ? "true" : "false");
+        return dropped;
+    }
+
+    ensureImagesMaterialized();
+    const cv::Mat& displayImg = activeDisplayImage();
+    if (displayImg.empty() && m_gifSourcePath.empty()) {
+        return false;
+    }
 
     std::wstring existingFile;
     cv::Mat exportImg;
@@ -3918,8 +3969,11 @@ bool PinWindow::startDragOutFile() {
         exportImg = WatermarkRenderer::applyGlobalCaptureWatermarkIfEnabled(displayImg);
     }
 
-    const bool dropped = PinOleDragDrop::startImageFileDrag(exportImg, existingFile, m_noteUtf8);
-    LOG_INFO("PinWindow: OLE file drag completed (accepted={})", dropped ? "true" : "false");
+    const bool dropped = PinOleDragDrop::startImageFileDrag(
+        exportImg, existingFile, m_noteUtf8, dragButtonMask);
+    LOG_INFO("PinWindow: OLE file drag completed (rightButton={}, accepted={})",
+             triggeredByRightButton ? "true" : "false",
+             dropped ? "true" : "false");
     return dropped;
 }
 
@@ -3963,6 +4017,7 @@ bool PinWindow::initWindow(HINSTANCE hInstance, int x, int y, int w, int h) {
     applySharpWindowCorners();
     syncImeState(true);
     PinFloatingBarWindow::instance().setCursorRestRescueCallback(&PinWindow::notifyCursorRestOnHwnd);
+    PinTranslateBarWindow::instance().setCursorRestRescueCallback(&PinWindow::notifyCursorRestOnHwnd);
 
     return true;
 }

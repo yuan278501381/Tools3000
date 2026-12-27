@@ -273,6 +273,7 @@ void OcrWorkerClient::closeWorkerLocked(bool sendShutdownCmd) {
     m_workerModelDir.clear();
     m_workerComputeBackend.clear();
     m_workerIdleSec = -1;
+    m_workerUserExplicitIdle = false;
     m_workerSafeCpuMode = false;
 }
 
@@ -384,12 +385,21 @@ bool OcrWorkerClient::ensureWorkerConnectedLocked(
     bool* outReusedExisting) {
     if (outReusedExisting) *outReusedExisting = false;
     const int idleSec = resolveEffectiveIdleSecondsLocked();
+    bool hasTestIdleOverride = false;
+    {
+        std::lock_guard<std::mutex> cfgLock(m_configMutex);
+        hasTestIdleOverride = (m_idleSecondsOverride > 0);
+    }
+    const bool userExplicitIdle =
+        !hasTestIdleOverride &&
+        (readConfiguredWorkerIdleMinutes() != worker::Constants::kOcrWorkerIdleMinutesAuto);
     if (m_pipe && isChildAliveLocked() &&
         m_workerTier == modelTier &&
         m_workerModelDir == modelDir &&
         m_workerSafeCpuMode == safeCpuMode &&
         m_workerComputeBackend == computeBackend &&
-        m_workerIdleSec == idleSec) {
+        m_workerIdleSec == idleSec &&
+        m_workerUserExplicitIdle == userExplicitIdle) {
         if (outReusedExisting) *outReusedExisting = true;
         return true;
     }
@@ -418,6 +428,9 @@ bool OcrWorkerClient::ensureWorkerConnectedLocked(
         std::wstring(worker::Constants::kFlagComputeBackend) +
             tools3000::core::WinUtils::utf8ToWstring(computeBackend),
     };
+    if (userExplicitIdle) {
+        args.push_back(std::wstring(worker::Constants::kFlagIdleExplicit) + L"1");
+    }
     if (safeCpuMode) {
         args.push_back(std::wstring(worker::Constants::kFlagSafeCpuMode) + L"1");
     }
@@ -446,6 +459,7 @@ bool OcrWorkerClient::ensureWorkerConnectedLocked(
     m_workerModelDir = modelDir;
     m_workerComputeBackend = computeBackend;
     m_workerIdleSec = idleSec;
+    m_workerUserExplicitIdle = userExplicitIdle;
     m_workerSafeCpuMode = safeCpuMode;
     LOG_INFO("OcrWorkerClient: isolated OCR worker started (pid={}, idleTimeoutSec={}, tier={}, backend={}, safeCpu={})",
              childPid, idleSec, modelTier, computeBackend, safeCpuMode ? "true" : "false");

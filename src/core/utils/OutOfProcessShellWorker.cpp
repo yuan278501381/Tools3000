@@ -942,6 +942,13 @@ bool isValidShellWorkerJobFilePath(const std::filesystem::path& jobFilePath) noe
     }
 }
 
+ULONG resolveShellWorkerExecuteMask(bool suppressUiErrors) noexcept {
+    // 短命 --worker=shell-action execute 严禁 SEE_MASK_ASYNCOK：
+    // Windows 下 SEE_MASK_ASYNCOK 会让 ShellExecuteExW 以 E_PENDING 假成功立刻返回，
+    // 短命进程随即退出会中止未完成的异步启动/提权流程 (#579)。
+    return SEE_MASK_NOASYNC | (suppressUiErrors ? SEE_MASK_FLAG_NO_UI : 0u);
+}
+
 bool validateShellWorkerJobPayload(const ShellWorkerJobPayload& job) noexcept {
     const bool isBatchIcons = equalsAsciiIgnoreCaseW(job.action, L"batch-icons");
     const bool isBatchProps = equalsAsciiIgnoreCaseW(job.action, L"batch-properties");
@@ -1667,7 +1674,9 @@ int OutOfProcessShellWorker::runShellActionWorkerFromJobFile(const std::filesyst
 
         SHELLEXECUTEINFOW sei{};
         sei.cbSize = sizeof(sei);
-        sei.fMask = SEE_MASK_ASYNCOK | (job.suppressUiErrors ? SEE_MASK_FLAG_NO_UI : 0u);
+        // 短命子进程严禁 SEE_MASK_ASYNCOK（会以 E_PENDING 假成功立刻退出并强杀异步提权线程 #579），
+        // 统一走 resolveShellWorkerExecuteMask (SEE_MASK_NOASYNC) 同步完成启动后再退出。
+        sei.fMask = resolveShellWorkerExecuteMask(job.suppressUiErrors);
         sei.lpVerb = job.verb.empty() ? nullptr : job.verb.c_str();
         sei.lpFile = job.file.c_str();
         sei.lpParameters = job.args.empty() ? nullptr : job.args.c_str();

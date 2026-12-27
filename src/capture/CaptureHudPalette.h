@@ -17,9 +17,9 @@
 
 namespace tools3000::capture::CaptureHudPalette {
 
-    // --- 1. 可交互操作面板（工具栏 / 尺寸胶囊 / 菜单 / 滑块浮岛）温润雪瓷白基底 ---
-    inline constexpr D2D1_COLOR_F kPanelBg             = { 0.992f, 0.994f, 0.998f, 0.97f }; // #FDFEFF 温润雪瓷白
-    inline constexpr D2D1_COLOR_F kPanelOuterBorder    = { 0.059f, 0.090f, 0.165f, 0.13f }; // #0F172A 13% 细腻石板灰冷描边
+    // --- 1. 可交互操作面板（工具栏 / 尺寸胶囊 / 菜单 / 滑块浮岛）极净瓷白基底 ---
+    inline constexpr D2D1_COLOR_F kPanelBg             = { 1.000f, 1.000f, 1.000f, 1.00f }; // #FFFFFF 极净纯白实底
+    inline constexpr D2D1_COLOR_F kPanelOuterBorder    = { 0.059f, 0.090f, 0.165f, 0.12f }; // #0F172A 12% 细腻石板灰收边
     inline constexpr D2D1_COLOR_F kPanelInnerHighlight = { 1.000f, 1.000f, 1.000f, 0.92f }; // 顶部纯白微晶高光切线
 
     // 主工具栏左侧 2x3 六点拖拽手柄色值 (PixPin Benchmark Grip Dots)
@@ -64,9 +64,9 @@ namespace tools3000::capture::CaptureHudPalette {
     inline constexpr D2D1_COLOR_F kShortcutToggleChipText   = { 1.000f, 1.000f, 1.000f, 0.96f };                          // 微晶芯片纯白字
 
     // --- 5. 雪瓷白操作台文本与统一无彩色深石板微点缀层级 ---
-    inline constexpr D2D1_COLOR_F kPrimaryText         = { 0.059f, 0.090f, 0.165f, 0.98f }; // #0F172A 主文本（宽高数值/主标签）
-    inline constexpr D2D1_COLOR_F kSecondaryText       = { 0.278f, 0.333f, 0.412f, 0.94f }; // #475569 次文本（X,Y 坐标/辅助说明）
-    inline constexpr D2D1_COLOR_F kMutedText           = { 0.392f, 0.455f, 0.545f, 0.90f }; // #64748B 轻柔修饰符与箭头
+    inline constexpr D2D1_COLOR_F kPrimaryText         = { 20.0f / 255.0f, 20.0f / 255.0f, 24.0f / 255.0f, 0.99f }; // #141418 主文本（宽高数值/主标签）
+    inline constexpr D2D1_COLOR_F kSecondaryText       = { 51.0f / 255.0f, 65.0f / 255.0f, 85.0f / 255.0f, 0.96f }; // #334155 次文本（X,Y 坐标/辅助说明）
+    inline constexpr D2D1_COLOR_F kMutedText           = { 82.0f / 255.0f, 82.0f / 255.0f, 91.0f / 255.0f, 0.92f }; // #52525B 轻柔修饰符与箭头
 
     // 胶囊徽章与开关激活态（统一克制的高质感石板墨黑灰，零刺眼杂色）
     inline constexpr D2D1_COLOR_F kChipAccentBg        = { 0.059f, 0.090f, 0.165f, 0.08f }; // 浅冷灰胶囊底

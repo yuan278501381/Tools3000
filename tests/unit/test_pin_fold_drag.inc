@@ -486,3 +486,484 @@ TEST(PinFoldDragIntegrationTest, LiveWindowFoldDragAllModesCursorAndSpatialConti
     EXPECT_EQ(unfoldAfterNudgeRc.top, expectedNudgeUnfold.top);
     EXPECT_TRUE(unfoldAfterNudgeRc.left != nudgeOrigRc.left || unfoldAfterNudgeRc.top != nudgeOrigRc.top);
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// GitHub Issue #557: 文本类贴图双轨智能拖出 + 全类贴图右键拖动导出防回退单测
+// ─────────────────────────────────────────────────────────────────────────────
+
+TEST(PinDragOutIssue557Test, DropSourceSupportsLeftAndRightButtonCancelAndDrop) {
+    using namespace tools3000::capture;
+
+    // 1. 左键模式（默认）：保持左键按住 -> S_OK；松开左键 -> DRAGDROP_S_DROP；Esc 或反键右键 -> CANCEL
+    {
+        Microsoft::WRL::ComPtr<PinDropSource> leftSrc;
+        leftSrc.Attach(new PinDropSource(MK_LBUTTON));
+        EXPECT_EQ(leftSrc->dragButtonMask(), static_cast<DWORD>(MK_LBUTTON));
+        EXPECT_EQ(leftSrc->QueryContinueDrag(FALSE, MK_LBUTTON), S_OK);
+        EXPECT_FALSE(leftSrc->wasCancelledByUser());
+        EXPECT_FALSE(leftSrc->wasReleasedDragButton());
+
+        EXPECT_EQ(leftSrc->QueryContinueDrag(FALSE, 0), DRAGDROP_S_DROP);
+        EXPECT_TRUE(leftSrc->wasReleasedDragButton());
+        EXPECT_FALSE(leftSrc->wasCancelledByUser());
+
+        Microsoft::WRL::ComPtr<PinDropSource> leftEsc;
+        leftEsc.Attach(new PinDropSource(MK_LBUTTON));
+        EXPECT_EQ(leftEsc->QueryContinueDrag(TRUE, MK_LBUTTON), DRAGDROP_S_CANCEL);
+        EXPECT_TRUE(leftEsc->wasCancelledByUser());
+
+        Microsoft::WRL::ComPtr<PinDropSource> leftOpposite;
+        leftOpposite.Attach(new PinDropSource(MK_LBUTTON));
+        EXPECT_EQ(leftOpposite->QueryContinueDrag(FALSE, MK_LBUTTON | MK_RBUTTON), DRAGDROP_S_CANCEL);
+        EXPECT_TRUE(leftOpposite->wasCancelledByUser());
+    }
+
+    // 2. 右键模式 (MK_RBUTTON)：按住右键 -> S_OK；松开右键 -> DRAGDROP_S_DROP；Esc 或反键左键 -> CANCEL
+    {
+        Microsoft::WRL::ComPtr<PinDropSource> rightSrc;
+        rightSrc.Attach(new PinDropSource(MK_RBUTTON));
+        EXPECT_EQ(rightSrc->dragButtonMask(), static_cast<DWORD>(MK_RBUTTON));
+        EXPECT_EQ(rightSrc->QueryContinueDrag(FALSE, MK_RBUTTON), S_OK);
+        EXPECT_FALSE(rightSrc->wasCancelledByUser());
+        EXPECT_FALSE(rightSrc->wasReleasedDragButton());
+
+        EXPECT_EQ(rightSrc->QueryContinueDrag(FALSE, 0), DRAGDROP_S_DROP);
+        EXPECT_TRUE(rightSrc->wasReleasedDragButton());
+        EXPECT_FALSE(rightSrc->wasCancelledByUser());
+
+        Microsoft::WRL::ComPtr<PinDropSource> rightEsc;
+        rightEsc.Attach(new PinDropSource(MK_RBUTTON));
+        EXPECT_EQ(rightEsc->QueryContinueDrag(TRUE, MK_RBUTTON), DRAGDROP_S_CANCEL);
+        EXPECT_TRUE(rightEsc->wasCancelledByUser());
+
+        Microsoft::WRL::ComPtr<PinDropSource> rightOpposite;
+        rightOpposite.Attach(new PinDropSource(MK_RBUTTON));
+        EXPECT_EQ(rightOpposite->QueryContinueDrag(FALSE, MK_RBUTTON | MK_LBUTTON), DRAGDROP_S_CANCEL);
+        EXPECT_TRUE(rightOpposite->wasCancelledByUser());
+    }
+}
+
+TEST(PinDragOutIssue557Test, FileContainerWindowClassificationAndInlineEditGuard) {
+    using namespace tools3000::capture;
+
+    // 常见文件容器 -> true
+    EXPECT_TRUE(isFileContainerWindow(L"CabinetWClass", L"explorer.exe", false));
+    EXPECT_TRUE(isFileContainerWindow(L"ExploreWClass", L"explorer.exe", false));
+    EXPECT_TRUE(isFileContainerWindow(L"Progman", L"explorer.exe", true));
+    EXPECT_TRUE(isFileContainerWindow(L"WorkerW", L"explorer.exe", true));
+    EXPECT_TRUE(isFileContainerWindow(L"dopus.lister", L"dopus.exe", false));
+    EXPECT_TRUE(isFileContainerWindow(L"TTOTAL_CMD", L"totalcmd64.exe", false));
+    EXPECT_TRUE(isFileContainerWindow(L"WinUIDesktopWin32WindowClass", L"files.exe", false));
+    EXPECT_TRUE(isFileContainerWindow(L"HwndWrapper[OneCommander]", L"onecommander.exe", false));
+    EXPECT_TRUE(isFileContainerWindow(L"ThunderRT6FormDC", L"xyplorer.exe", false));
+    EXPECT_TRUE(isFileContainerWindow(L"Q-Dir", L"q-dir_x64.exe", false));
+    EXPECT_TRUE(isFileContainerWindow(L"TfcForm", L"freecommander.exe", false));
+    EXPECT_TRUE(isFileContainerWindow(L"Listary_WidgetWin", L"listary.exe", false));
+    EXPECT_TRUE(isFileContainerWindow(L"FM", L"7zfm.exe", false));
+    EXPECT_TRUE(isFileContainerWindow(L"WinRarWindow", L"winrar.exe", false));
+
+    // 桌面无 SHELLDLL_DefView（例如桌面图标重命名 Edit 激活或普通壁纸层）-> false
+    EXPECT_FALSE(isFileContainerWindow(L"Progman", L"explorer.exe", false));
+    EXPECT_FALSE(isFileContainerWindow(L"WorkerW", L"explorer.exe", false));
+    // 任务栏虽然是 explorer.exe，绝不可误判为文件容器
+    EXPECT_FALSE(isFileContainerWindow(L"Shell_TrayWnd", L"explorer.exe", false));
+
+    // 聊天软件、浏览器、编辑器、终端 -> false
+    EXPECT_FALSE(isFileContainerWindow(L"WeChatMainWndForPC", L"wechat.exe", false));
+    EXPECT_FALSE(isFileContainerWindow(L"Qt51514QWindowIcon", L"weixin.exe", false));
+    EXPECT_FALSE(isFileContainerWindow(L"TXGuiFoundation", L"qq.exe", false));
+    EXPECT_FALSE(isFileContainerWindow(L"Chrome_WidgetWin_1", L"chrome.exe", false));
+    EXPECT_FALSE(isFileContainerWindow(L"Chrome_WidgetWin_1", L"msedge.exe", false));
+    EXPECT_FALSE(isFileContainerWindow(L"Notepad", L"notepad.exe", false));
+    EXPECT_FALSE(isFileContainerWindow(L"Chrome_WidgetWin_1", L"code.exe", false));
+    EXPECT_FALSE(isFileContainerWindow(L"CASCADIA_HOSTING_WINDOW_CLASS", L"windowsterminal.exe", false));
+
+    // 原生内联编辑控件识别
+    EXPECT_TRUE(isInlineTextEditChildClass(L"Edit"));
+    EXPECT_TRUE(isInlineTextEditChildClass(L"RICHEDIT50W"));
+    EXPECT_TRUE(isInlineTextEditChildClass(L"RichEditD2DPT"));
+    EXPECT_FALSE(isInlineTextEditChildClass(L"DirectUIHWND"));
+    EXPECT_FALSE(isInlineTextEditChildClass(L"SysListView32"));
+}
+
+TEST(PinDragOutIssue557Test, WriteTempPinTextDragFileUtf8NoBomNamingAndUniqueSubdir) {
+    using namespace tools3000::capture;
+
+    auto readRawBytes = [](const std::filesystem::path& p) -> std::vector<uint8_t> {
+        std::ifstream ifs(p, std::ios::binary);
+        if (!ifs) return {};
+        return std::vector<uint8_t>(std::istreambuf_iterator<char>(ifs), std::istreambuf_iterator<char>());
+    };
+
+    std::vector<std::filesystem::path> cleanupDirs;
+    struct CleanupGuard {
+        std::vector<std::filesystem::path>& dirs;
+        ~CleanupGuard() {
+            for (const auto& d : dirs) {
+                std::error_code ec;
+                std::filesystem::remove_all(d, ec);
+            }
+        }
+    } guard{cleanupDirs};
+
+    // 1. 正文首行清洗命名（跳过前导空行）+ UTF-8 无 BOM 验证
+    const std::wstring body1 = L"\r\n  Google Chrome  \r\n第二行中文内容 UTF-8";
+    const std::wstring path1 = PinOleDragDrop::writeTempPinTextDragFile(body1);
+    ASSERT_FALSE(path1.empty());
+    const std::filesystem::path fsPath1(path1);
+    cleanupDirs.push_back(fsPath1.parent_path());
+    ASSERT_TRUE(std::filesystem::exists(fsPath1));
+    EXPECT_EQ(fsPath1.filename().wstring(), L"Google Chrome.txt");
+    EXPECT_EQ(fsPath1.parent_path().filename().wstring().rfind(L"t_", 0), 0u);
+
+    const auto bytes1 = readRawBytes(fsPath1);
+    const std::string expectedUtf8 = tools3000::core::WinUtils::wstringToUtf8(body1);
+    ASSERT_EQ(bytes1.size(), expectedUtf8.size());
+    EXPECT_EQ(std::memcmp(bytes1.data(), expectedUtf8.data(), expectedUtf8.size()), 0);
+    // 严格无 UTF-8 BOM (EF BB BF)
+    EXPECT_FALSE(bytes1.size() >= 3u && bytes1[0] == 0xEFu && bytes1[1] == 0xBBu && bytes1[2] == 0xBFu);
+
+    // 2. 连续两次相同正文落盘于不同序列子目录，零撞名覆盖
+    const std::wstring path1b = PinOleDragDrop::writeTempPinTextDragFile(body1);
+    ASSERT_FALSE(path1b.empty());
+    const std::filesystem::path fsPath1b(path1b);
+    cleanupDirs.push_back(fsPath1b.parent_path());
+    EXPECT_EQ(fsPath1b.filename().wstring(), L"Google Chrome.txt");
+    EXPECT_NE(fsPath1b.parent_path(), fsPath1.parent_path());
+    EXPECT_TRUE(std::filesystem::exists(fsPath1));
+    EXPECT_TRUE(std::filesystem::exists(fsPath1b));
+
+    // 3. 备注优先命名 + 非法字符过滤
+    const std::wstring pathNote = PinOleDragDrop::writeTempPinTextDragFile(
+        L"Line A\nLine B", "客户需求: 2026/Q4*? <终版>");
+    ASSERT_FALSE(pathNote.empty());
+    const std::filesystem::path fsPathNote(pathNote);
+    cleanupDirs.push_back(fsPathNote.parent_path());
+    EXPECT_EQ(fsPathNote.filename().wstring(), L"客户需求_ 2026_Q4_ _终版.txt");
+
+    // 4. 色卡文本 (#3B82F6) 与 Windows 保留设备名规避
+    EXPECT_EQ(deriveTextDragFileStemUtf8(L"#3B82F6"), "#3B82F6");
+    EXPECT_EQ(deriveTextDragFileStemUtf8(L"CON"), "CON_");
+    EXPECT_EQ(deriveTextDragFileStemUtf8(L"///:::***???"), "");
+    // 超长中文首行安全截断且不撕裂 UTF-8 码点
+    const std::wstring longZh(80, L'测');
+    const std::string truncated = deriveTextDragFileStemUtf8(longZh);
+    EXPECT_FALSE(truncated.empty());
+    EXPECT_LE(truncated.size(), PinDragOutConstants::kMaxTextDragStemCodepoints * 3u);
+    EXPECT_EQ(tools3000::core::WinUtils::utf8ToWstring(truncated).size(),
+              PinDragOutConstants::kMaxTextDragStemCodepoints);
+}
+
+TEST(PinDragOutIssue557Test, PinTextDataObjectDynamicFormatNegotiationAndFallbackPolicy) {
+    using namespace tools3000::capture;
+
+    bool overFileContainer = false;
+    const std::wstring sampleText = L"Hello 微信 & Explorer\r\nLine 2";
+    Microsoft::WRL::ComPtr<PinTextDataObject> dataObj;
+    dataObj.Attach(new PinTextDataObject(
+        sampleText,
+        "双轨测试备注",
+        nullptr,
+        [&overFileContainer]() { return overFileContainer; }));
+
+    FORMATETC fmtHdrop{CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+    FORMATETC fmtUnicode{CF_UNICODETEXT, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+    FORMATETC fmtAnsi{CF_TEXT, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+
+    // 1. 非文件容器（模拟微信/QQ/浏览器/编辑器）：
+    //    绝不暴露 CF_HDROP，只暴露 CF_UNICODETEXT + CF_TEXT，且零磁盘临时文件写出！
+    overFileContainer = false;
+    EXPECT_NE(dataObj->QueryGetData(&fmtHdrop), S_OK);
+    EXPECT_EQ(dataObj->QueryGetData(&fmtUnicode), S_OK);
+    EXPECT_EQ(dataObj->QueryGetData(&fmtAnsi), S_OK);
+
+    {
+        STGMEDIUM deniedMed{};
+        EXPECT_NE(dataObj->GetData(&fmtHdrop, &deniedMed), S_OK);
+        EXPECT_TRUE(dataObj->lazyTempFilePath().empty());
+        EXPECT_FALSE(dataObj->wasOleFileRead());
+    }
+    {
+        Microsoft::WRL::ComPtr<IEnumFORMATETC> enumFmt;
+        ASSERT_EQ(dataObj->EnumFormatEtc(DATADIR_GET, &enumFmt), S_OK);
+        std::vector<CLIPFORMAT> listed;
+        FORMATETC item{};
+        ULONG fetched = 0;
+        while (enumFmt->Next(1, &item, &fetched) == S_OK && fetched == 1) {
+            listed.push_back(item.cfFormat);
+        }
+        EXPECT_EQ(std::find(listed.begin(), listed.end(), CF_HDROP), listed.end());
+        EXPECT_NE(std::find(listed.begin(), listed.end(), CF_UNICODETEXT), listed.end());
+        EXPECT_NE(std::find(listed.begin(), listed.end(), CF_TEXT), listed.end());
+    }
+    {
+        STGMEDIUM textMed{};
+        ASSERT_EQ(dataObj->GetData(&fmtUnicode, &textMed), S_OK);
+        ASSERT_EQ(textMed.tymed, TYMED_HGLOBAL);
+        const auto* wstr = static_cast<const wchar_t*>(GlobalLock(textMed.hGlobal));
+        ASSERT_NE(wstr, nullptr);
+        EXPECT_EQ(std::wstring(wstr), sampleText);
+        GlobalUnlock(textMed.hGlobal);
+        ReleaseStgMedium(&textMed);
+        EXPECT_TRUE(dataObj->wasOleTextRead());
+        EXPECT_TRUE(dataObj->lazyTempFilePath().empty());
+    }
+
+    // 2. 动态切换至文件容器（模拟滑入桌面/资源管理器）：
+    //    仅暴露 CF_HDROP，惰性落盘 UTF-8 无 BOM .txt，二次请求复用同一路径！
+    overFileContainer = true;
+    EXPECT_EQ(dataObj->QueryGetData(&fmtHdrop), S_OK);
+    EXPECT_NE(dataObj->QueryGetData(&fmtUnicode), S_OK);
+    EXPECT_NE(dataObj->QueryGetData(&fmtAnsi), S_OK);
+
+    {
+        Microsoft::WRL::ComPtr<IEnumFORMATETC> enumFmt;
+        ASSERT_EQ(dataObj->EnumFormatEtc(DATADIR_GET, &enumFmt), S_OK);
+        std::vector<CLIPFORMAT> listed;
+        FORMATETC item{};
+        ULONG fetched = 0;
+        while (enumFmt->Next(1, &item, &fetched) == S_OK && fetched == 1) {
+            listed.push_back(item.cfFormat);
+        }
+        ASSERT_EQ(listed.size(), 1u);
+        EXPECT_EQ(listed[0], CF_HDROP);
+    }
+
+    std::wstring droppedFile1;
+    {
+        STGMEDIUM fileMed{};
+        ASSERT_EQ(dataObj->GetData(&fmtHdrop, &fileMed), S_OK);
+        ASSERT_EQ(fileMed.tymed, TYMED_HGLOBAL);
+        const UINT count = DragQueryFileW(static_cast<HDROP>(fileMed.hGlobal), 0xFFFFFFFFu, nullptr, 0);
+        ASSERT_EQ(count, 1u);
+        wchar_t pathBuf[MAX_PATH]{};
+        DragQueryFileW(static_cast<HDROP>(fileMed.hGlobal), 0, pathBuf, MAX_PATH);
+        droppedFile1 = pathBuf;
+        ReleaseStgMedium(&fileMed);
+    }
+    ASSERT_FALSE(droppedFile1.empty());
+    EXPECT_TRUE(dataObj->wasOleFileRead());
+    EXPECT_EQ(dataObj->lazyTempFilePath(), droppedFile1);
+    const std::filesystem::path fsDropped(droppedFile1);
+    EXPECT_TRUE(std::filesystem::exists(fsDropped));
+    EXPECT_EQ(fsDropped.filename().wstring(), L"双轨测试备注.txt");
+
+    // 第二次 GetData(CF_HDROP) 必须惰性复用同一临时文件
+    {
+        STGMEDIUM fileMed2{};
+        ASSERT_EQ(dataObj->GetData(&fmtHdrop, &fileMed2), S_OK);
+        wchar_t pathBuf2[MAX_PATH]{};
+        DragQueryFileW(static_cast<HDROP>(fileMed2.hGlobal), 0, pathBuf2, MAX_PATH);
+        EXPECT_EQ(std::wstring(pathBuf2), droppedFile1);
+        ReleaseStgMedium(&fileMed2);
+    }
+    std::error_code rmEc;
+    std::filesystem::remove_all(fsDropped.parent_path(), rmEc);
+
+    // 3. 文本双轨启用策略（有标注覆盖或译图展示时保留图片拖出）
+    EXPECT_TRUE(shouldUseTextDualTrackDrag(true, false, false));
+    EXPECT_FALSE(shouldUseTextDualTrackDrag(true, true, false));
+    EXPECT_FALSE(shouldUseTextDualTrackDrag(true, false, true));
+    EXPECT_FALSE(shouldUseTextDualTrackDrag(false, false, false));
+
+    // 4. 安全粘贴兜底防双贴策略
+    EXPECT_TRUE(shouldEngageTextDropPasteFallback(
+        DRAGDROP_S_DROP, DROPEFFECT_NONE, false, true, false, false, false, true));
+    // OLE 已被消费或读取文本/文件 -> 严禁再发 Ctrl+V
+    EXPECT_FALSE(shouldEngageTextDropPasteFallback(
+        DRAGDROP_S_DROP, DROPEFFECT_COPY, false, true, false, false, false, true));
+    EXPECT_FALSE(shouldEngageTextDropPasteFallback(
+        DRAGDROP_S_DROP, DROPEFFECT_NONE, false, true, true, false, false, true));
+    EXPECT_FALSE(shouldEngageTextDropPasteFallback(
+        DRAGDROP_S_DROP, DROPEFFECT_NONE, false, true, false, true, false, true));
+    // Esc/反键取消、文件容器或非安全客户区 -> 严禁兜底
+    EXPECT_FALSE(shouldEngageTextDropPasteFallback(
+        DRAGDROP_S_CANCEL, DROPEFFECT_NONE, true, false, false, false, false, true));
+    EXPECT_FALSE(shouldEngageTextDropPasteFallback(
+        DRAGDROP_S_DROP, DROPEFFECT_NONE, true, true, false, false, false, true));
+    EXPECT_FALSE(shouldEngageTextDropPasteFallback(
+        DRAGDROP_S_DROP, DROPEFFECT_NONE, false, true, false, false, true, true));
+    EXPECT_FALSE(shouldEngageTextDropPasteFallback(
+        DRAGDROP_S_DROP, DROPEFFECT_NONE, false, true, false, false, false, false));
+}
+
+TEST(PinDragOutIssue557Test, RightDragOutThresholdDistinguishesShortClickFromDrag) {
+    using namespace tools3000::capture;
+
+    // 100% DPI: 阈值 6px
+    EXPECT_FLOAT_EQ(computeRightDragOutThresholdPx(1.0f), 6.0f);
+    EXPECT_FALSE(hasExceededRightDragOutThreshold(POINT{100, 100}, POINT{100, 100}, 1.0f));
+    EXPECT_FALSE(hasExceededRightDragOutThreshold(POINT{100, 100}, POINT{105, 100}, 1.0f)); // 5.0 < 6
+    EXPECT_FALSE(hasExceededRightDragOutThreshold(POINT{100, 100}, POINT{104, 104}, 1.0f)); // 5.66 < 6
+    EXPECT_TRUE(hasExceededRightDragOutThreshold(POINT{100, 100}, POINT{106, 100}, 1.0f));  // 6.0 >= 6
+    EXPECT_TRUE(hasExceededRightDragOutThreshold(POINT{100, 100}, POINT{94, 100}, 1.0f));   // 6.0 >= 6
+    EXPECT_TRUE(hasExceededRightDragOutThreshold(POINT{100, 100}, POINT{105, 104}, 1.0f));  // 6.40 >= 6
+
+    // 150% DPI (9px) 与 200% DPI (12px) 与非正 DPI 兜底 (6px)
+    EXPECT_FLOAT_EQ(computeRightDragOutThresholdPx(1.5f), 9.0f);
+    EXPECT_FALSE(hasExceededRightDragOutThreshold(POINT{100, 100}, POINT{108, 100}, 1.5f));
+    EXPECT_TRUE(hasExceededRightDragOutThreshold(POINT{100, 100}, POINT{109, 100}, 1.5f));
+
+    EXPECT_FLOAT_EQ(computeRightDragOutThresholdPx(2.0f), 12.0f);
+    EXPECT_FALSE(hasExceededRightDragOutThreshold(POINT{100, 100}, POINT{111, 100}, 2.0f));
+    EXPECT_TRUE(hasExceededRightDragOutThreshold(POINT{100, 100}, POINT{112, 100}, 2.0f));
+
+    EXPECT_FLOAT_EQ(computeRightDragOutThresholdPx(0.0f), 6.0f);
+    EXPECT_FLOAT_EQ(computeRightDragOutThresholdPx(0.5f), 6.0f);
+    EXPECT_FALSE(hasExceededRightDragOutThreshold(POINT{100, 100}, POINT{105, 100}, 0.5f));
+    EXPECT_TRUE(hasExceededRightDragOutThreshold(POINT{100, 100}, POINT{106, 100}, 0.5f));
+}
+
+#include "capture/PinTranslateBarWindow.h"
+#include "capture/TransientResultOverlay.h"
+
+TEST(PinTranslateBarExternalIssue571Test, ExternalPlacementZeroOverlapAvoidsNoteCaptionFloatingBarAndScreenEdges) {
+    using namespace tools3000::capture;
+
+    auto rectsOverlap = [](const RECT& a, const RECT& b) noexcept -> bool {
+        return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+    };
+
+    const RECT workArea{0, 0, 1920, 1040};
+    const float barW = 280.0f;
+    const float barH = 30.0f;
+
+    // 1. 常规贴图（包括小尺寸贴图）：稳落贴图正下方外侧，与贴图 0 像素重叠
+    {
+        const RECT smallPin{600, 320, 760, 400};
+        const auto placed = PinTranslateBarWindow::computeExternalPlacement(
+            smallPin, barW, barH, 1.0f, workArea, nullptr, nullptr);
+        EXPECT_EQ(placed.dockSide, PinTranslateBarDockSide::Below);
+        EXPECT_FALSE(rectsOverlap(placed.panelScreenRect, smallPin));
+        EXPECT_GE(placed.panelScreenRect.top, smallPin.bottom + 6);
+        EXPECT_GE(placed.panelScreenRect.left, workArea.left);
+        EXPECT_LE(placed.panelScreenRect.right, workArea.right);
+        EXPECT_LE(placed.panelScreenRect.bottom, workArea.bottom);
+    }
+
+    // 2. 贴图下方已有备注胶囊：外置翻译条自动下移避让，与贴图及备注胶囊均 0 重叠
+    {
+        const RECT midPin{500, 300, 900, 560};
+        const RECT noteCaption{580, 566, 820, 592};
+        const auto placed = PinTranslateBarWindow::computeExternalPlacement(
+            midPin, barW, barH, 1.0f, workArea, &noteCaption, nullptr);
+        EXPECT_EQ(placed.dockSide, PinTranslateBarDockSide::Below);
+        EXPECT_FALSE(rectsOverlap(placed.panelScreenRect, midPin));
+        EXPECT_FALSE(rectsOverlap(placed.panelScreenRect, noteCaption));
+        EXPECT_GE(placed.panelScreenRect.top, noteCaption.bottom + 6);
+    }
+
+    // 3. 贴图贴近工作区底边且上方已有顶部悬停工具栏：自动翻转至贴图上方并避让顶部工具栏，三者 0 重叠
+    {
+        const RECT bottomPin{500, 780, 900, 1030};
+        const RECT topFloatingBar{520, 742, 880, 774};
+        const auto placed = PinTranslateBarWindow::computeExternalPlacement(
+            bottomPin, barW, barH, 1.0f, workArea, nullptr, &topFloatingBar);
+        EXPECT_EQ(placed.dockSide, PinTranslateBarDockSide::Above);
+        EXPECT_FALSE(rectsOverlap(placed.panelScreenRect, bottomPin));
+        EXPECT_FALSE(rectsOverlap(placed.panelScreenRect, topFloatingBar));
+        EXPECT_LE(placed.panelScreenRect.bottom, topFloatingBar.top - 6);
+        EXPECT_GE(placed.panelScreenRect.top, workArea.top);
+    }
+
+    // 4. 超长竖图上下顶满工作区：自动外靠贴图右侧外沿，0 像素压图
+    {
+        const RECT tallCenterPin{500, 8, 900, 1032};
+        const auto placed = PinTranslateBarWindow::computeExternalPlacement(
+            tallCenterPin, barW, barH, 1.0f, workArea, nullptr, nullptr);
+        EXPECT_EQ(placed.dockSide, PinTranslateBarDockSide::RightOutside);
+        EXPECT_FALSE(rectsOverlap(placed.panelScreenRect, tallCenterPin));
+        EXPECT_GE(placed.panelScreenRect.left, tallCenterPin.right + 6);
+    }
+
+    // 5. 超长竖图上下顶满且紧贴工作区右侧：自动外靠贴图左侧外沿，0 像素压图
+    {
+        const RECT tallRightPin{1500, 8, 1916, 1032};
+        const auto placed = PinTranslateBarWindow::computeExternalPlacement(
+            tallRightPin, barW, barH, 1.0f, workArea, nullptr, nullptr);
+        EXPECT_EQ(placed.dockSide, PinTranslateBarDockSide::LeftOutside);
+        EXPECT_FALSE(rectsOverlap(placed.panelScreenRect, tallRightPin));
+        EXPECT_LE(placed.panelScreenRect.right, tallRightPin.left - 6);
+    }
+
+    // 6. 四向安全悬停走廊桥接：鼠标从贴图底边穿过备注胶囊间隙移往外置翻译条全程保活不断连
+    {
+        const RECT pinRc{500, 300, 900, 560};
+        const RECT barRc{560, 598, 840, 628}; // 中间留有备注胶囊间隙 (560..598)
+        EXPECT_TRUE(PinTranslateBarWindow::isPointInSafeHoverCorridor(
+            pinRc, barRc, PinTranslateBarDockSide::Below, 1.0f, POINT{700, 580}));
+        EXPECT_TRUE(PinTranslateBarWindow::isPointInSafeHoverCorridor(
+            pinRc, barRc, PinTranslateBarDockSide::Below, 1.0f, POINT{700, 612}));
+        // 从贴图底角斜向直奔翻译条
+        EXPECT_TRUE(PinTranslateBarWindow::isPointInSafeHoverCorridor(
+            pinRc, barRc, PinTranslateBarDockSide::Below, 1.0f, POINT{545, 572}));
+        // 明显远离翻译条与走廊外侧的点必须返回 false，绝不粘滞
+        EXPECT_FALSE(PinTranslateBarWindow::isPointInSafeHoverCorridor(
+            pinRc, barRc, PinTranslateBarDockSide::Below, 1.0f, POINT{400, 612}));
+        EXPECT_FALSE(PinTranslateBarWindow::isPointInSafeHoverCorridor(
+            pinRc, barRc, PinTranslateBarDockSide::Below, 1.0f, POINT{700, 680}));
+    }
+}
+
+TEST(TransientOverlayDragIssue571Test, CapsuleBlankAndEdgeBandAllowDragWhileButtonsAndInnerTextPreserveActions) {
+    using namespace tools3000::capture;
+
+    const SIZE clientSz{420, 260};
+    const D2D1_RECT_F imageRect = D2D1::RectF(10.0f, 10.0f, 410.0f, 200.0f);
+    const D2D1_RECT_F barRect = D2D1::RectF(40.0f, 208.0f, 380.0f, 242.0f);
+    const float edgeBand1x = TransientResultOverlay::kWindowEdgeDragBandDip; // 6.0f
+
+    // 1. 悬浮胶囊内部空白区（左右边距、按钮间缝隙，hitAnyBarButton == false）-> 可直接拖动整浮窗
+    EXPECT_TRUE(TransientResultOverlay::shouldStartWindowDragAt(
+        POINT{43, 225}, barRect, /*hitAnyBarButton=*/false, /*hitAnyTextBox=*/false,
+        clientSz, edgeBand1x, &imageRect));
+    EXPECT_TRUE(TransientResultOverlay::shouldStartWindowDragAt(
+        POINT{210, 210}, barRect, /*hitAnyBarButton=*/false, /*hitAnyTextBox=*/false,
+        clientSz, edgeBand1x, &imageRect));
+
+    // 2. 命中悬浮胶囊按钮区（hitAnyBarButton == true）-> 绝不误拖，保持按钮点击
+    EXPECT_FALSE(TransientResultOverlay::shouldStartWindowDragAt(
+        POINT{90, 225}, barRect, /*hitAnyBarButton=*/true, /*hitAnyTextBox=*/false,
+        clientSz, edgeBand1x, &imageRect));
+
+    // 3. 窗口四周外沿窄边框带（即使紧邻/命中文字框 hitAnyTextBox == true）-> 可直接拖动整浮窗
+    EXPECT_TRUE(TransientResultOverlay::shouldStartWindowDragAt(
+        POINT{3, 100}, barRect, /*hitAnyBarButton=*/false, /*hitAnyTextBox=*/true,
+        clientSz, edgeBand1x, &imageRect));
+    EXPECT_TRUE(TransientResultOverlay::shouldStartWindowDragAt(
+        POINT{417, 100}, barRect, /*hitAnyBarButton=*/false, /*hitAnyTextBox=*/true,
+        clientSz, edgeBand1x, &imageRect));
+    EXPECT_TRUE(TransientResultOverlay::shouldStartWindowDragAt(
+        POINT{200, 4}, barRect, /*hitAnyBarButton=*/false, /*hitAnyTextBox=*/true,
+        clientSz, edgeBand1x, &imageRect));
+
+    // 4. 图像卡片四周窄边框带（满屏文字贴边小图场景，hitAnyTextBox == true）-> 抓图像边缘可直接拖窗
+    EXPECT_TRUE(TransientResultOverlay::shouldStartWindowDragAt(
+        POINT{14, 100}, barRect, /*hitAnyBarButton=*/false, /*hitAnyTextBox=*/true,
+        clientSz, edgeBand1x, &imageRect));
+    EXPECT_TRUE(TransientResultOverlay::shouldStartWindowDragAt(
+        POINT{406, 100}, barRect, /*hitAnyBarButton=*/false, /*hitAnyTextBox=*/true,
+        clientSz, edgeBand1x, &imageRect));
+    EXPECT_TRUE(TransientResultOverlay::shouldStartWindowDragAt(
+        POINT{200, 14}, barRect, /*hitAnyBarButton=*/false, /*hitAnyTextBox=*/true,
+        clientSz, edgeBand1x, &imageRect));
+    EXPECT_TRUE(TransientResultOverlay::shouldStartWindowDragAt(
+        POINT{200, 196}, barRect, /*hitAnyBarButton=*/false, /*hitAnyTextBox=*/true,
+        clientSz, edgeBand1x, &imageRect));
+
+    // 5. 画布正文文字框内部（非胶囊空白、非边缘带）-> 走文字划选，绝不拖窗
+    EXPECT_FALSE(TransientResultOverlay::shouldStartWindowDragAt(
+        POINT{200, 100}, barRect, /*hitAnyBarButton=*/false, /*hitAnyTextBox=*/true,
+        clientSz, edgeBand1x, &imageRect));
+
+    // 6. 画布非文字空白区 -> 流畅拖窗
+    EXPECT_TRUE(TransientResultOverlay::shouldStartWindowDragAt(
+        POINT{200, 100}, barRect, /*hitAnyBarButton=*/false, /*hitAnyTextBox=*/false,
+        clientSz, edgeBand1x, &imageRect));
+
+    // 7. 200% 高分屏缩放带（12px）与超矮单行图防边缘带吞噬中心选字区
+    const D2D1_RECT_F tinyLineImg = D2D1::RectF(10.0f, 10.0f, 250.0f, 32.0f); // 仅 22px 高
+    EXPECT_FALSE(TransientResultOverlay::shouldStartWindowDragAt(
+        POINT{130, 21}, barRect, /*hitAnyBarButton=*/false, /*hitAnyTextBox=*/true,
+        SIZE{260, 100}, edgeBand1x * 2.0f, &tinyLineImg));
+}

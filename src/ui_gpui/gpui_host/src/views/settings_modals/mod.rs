@@ -87,6 +87,75 @@ pub(in crate::views::settings_view) use feedback_history::{
     FB_HISTORY_AUTO_REFRESHED_KEY, FB_HISTORY_DOMAIN_KEY, FB_HISTORY_REFRESHING_KEY,
 };
 
+pub(in self) const BACKDROP_TAG_FB_LIGHTBOX: &str = "modal:fb_lightbox";
+
+/// 模态弹窗遮罩「双端命中（Down + Up）」防误关状态机（Radix UI / Figma / Chrome Dialog 标准，#567）：
+/// - 严禁仅靠 `on_click` 或单次 `on_mouse_up` 关闭模态遮罩，杜绝在弹窗输入框/文本域拖选文字越界松手时误关弹窗；
+/// - 仅当左键 `mouse_down` 落在遮罩背景本身（未命中弹窗卡片）、且紧随其后的 `mouse_up` 落在同一遮罩背景时才允许关闭；
+/// - 卡片内按下、卡片内松手、窗外松手、无按键移动（兜底子控件吞掉 `mouse_up`）或模态重置均立即清零待关闭武装态。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(in crate::views) struct ModalBackdropDismissGuard {
+    armed_tag: Option<&'static str>,
+}
+
+impl ModalBackdropDismissGuard {
+    pub(in crate::views::settings_view) const fn new() -> Self {
+        Self { armed_tag: None }
+    }
+
+    pub(in crate::views::settings_view) fn on_backdrop_mouse_down(&mut self, tag: &'static str) {
+        self.armed_tag = Some(tag);
+    }
+
+    pub(in crate::views::settings_view) fn on_card_mouse_down(&mut self) {
+        self.armed_tag = None;
+    }
+
+    pub(in crate::views::settings_view) fn on_card_mouse_up(&mut self) {
+        self.armed_tag = None;
+    }
+
+    pub(in crate::views::settings_view) fn on_mouse_up_outside(&mut self) {
+        self.armed_tag = None;
+    }
+
+    pub(in crate::views::settings_view) fn on_mouse_move(&mut self, left_button_pressed: bool) {
+        if !left_button_pressed {
+            self.armed_tag = None;
+        }
+    }
+
+    pub(in crate::views::settings_view) fn reset(&mut self) {
+        self.armed_tag = None;
+    }
+
+    pub(in crate::views::settings_view) fn consume_backdrop_mouse_up(
+        &mut self,
+        tag: &'static str,
+    ) -> bool {
+        let matched = self.armed_tag == Some(tag);
+        self.armed_tag = None;
+        matched
+    }
+
+    pub(in crate::views::settings_view) fn is_armed(&self) -> bool {
+        self.armed_tag.is_some()
+    }
+}
+
+pub(in self) fn active_modal_backdrop_tag(modal: &ActiveModal) -> &'static str {
+    match modal {
+        ActiveModal::Onboarding { .. } => "modal:onboarding",
+        ActiveModal::Feedback => "modal:feedback",
+        ActiveModal::WhatsNew => "modal:whats_new",
+        ActiveModal::Confirm { .. } => "modal:confirm",
+        ActiveModal::WindowPicker { .. } => "modal:window_picker",
+        ActiveModal::HotkeyExclusion { .. } => "modal:hotkey_exclusion",
+        ActiveModal::DataDirMigration(_) => "modal:data_dir_migration",
+        ActiveModal::AutoThemeRegistryConfirm(_) => "modal:auto_theme_registry_confirm",
+    }
+}
+
 const GITHUB_RELEASES_URL: &str = "https://github.com/yuan278501381/Tools3000/releases";
 const GITHUB_ISSUES_URL: &str = "https://github.com/yuan278501381/Tools3000/issues";
 
@@ -248,6 +317,7 @@ impl SettingsAppView {
         let is_hk_excl = matches!(modal, ActiveModal::HotkeyExclusion { .. });
         let is_wp = matches!(modal, ActiveModal::WindowPicker { .. });
         let is_data_dir_migration = matches!(modal, ActiveModal::DataDirMigration(_));
+        let backdrop_tag = active_modal_backdrop_tag(&modal);
         let modal_expanded = *self.ui_flags.get("modal_expanded").unwrap_or(&false);
         let vp = window.viewport_size();
         let vp_w = f32::from(vp.width);
@@ -403,30 +473,67 @@ impl SettingsAppView {
                 .items_center()
                 .justify_center()
                 .p(px(20.0))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if is_data_dir_migration
-                        && this
-                            .ui_flags
-                            .get(FLAG_DATA_DIR_MIGRATING)
-                            .copied()
-                            .unwrap_or(false)
-                    {
-                        return;
-                    }
-                    if is_whats_new && is_ipc_connected() {
-                        call_rpc_fire_and_forget("settings", "app.markChangelogSeen", json!({}));
-                    }
-                    if is_feedback {
-                        this.clear_feedback_heavy_cache();
-                    }
-                    if let Some(hk_name) = return_hk_excl_on_dismiss.clone() {
-                        this.cancel_native_screen_window_pick(cx);
-                        this.active_modal = Some(ActiveModal::HotkeyExclusion { hotkey_name: hk_name });
-                    } else {
-                        this.active_modal = None;
-                    }
-                    cx.notify();
+                .on_mouse_down(
+                    gpui_kit::MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.modal_backdrop_guard
+                            .on_backdrop_mouse_down(backdrop_tag);
+                    }),
+                )
+                .on_mouse_move(cx.listener(|this, ev: &gpui_kit::MouseMoveEvent, _, _| {
+                    this.modal_backdrop_guard
+                        .on_mouse_move(ev.pressed_button == Some(gpui_kit::MouseButton::Left));
                 }))
+                .on_mouse_up(
+                    gpui_kit::MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        if !this
+                            .modal_backdrop_guard
+                            .consume_backdrop_mouse_up(backdrop_tag)
+                        {
+                            return;
+                        }
+                        if is_data_dir_migration
+                            && this
+                                .ui_flags
+                                .get(FLAG_DATA_DIR_MIGRATING)
+                                .copied()
+                                .unwrap_or(false)
+                        {
+                            return;
+                        }
+                        if is_feedback && this.feedback_submitting {
+                            return;
+                        }
+                        if is_whats_new && is_ipc_connected() {
+                            call_rpc_fire_and_forget(
+                                "settings",
+                                "app.markChangelogSeen",
+                                json!({}),
+                            );
+                        }
+                        if is_feedback {
+                            this.clear_feedback_heavy_cache();
+                        }
+                        if let Some(hk_name) = return_hk_excl_on_dismiss.clone() {
+                            this.cancel_native_screen_window_pick(cx);
+                            this.active_modal = Some(ActiveModal::HotkeyExclusion {
+                                hotkey_name: hk_name,
+                            });
+                        } else {
+                            this.active_modal = None;
+                        }
+                        cx.notify();
+                    }),
+                )
+                .on_mouse_up_out(
+                    gpui_kit::MouseButton::Left,
+                    cx.listener(|this, _, _, _| {
+                        this.modal_backdrop_guard.on_mouse_up_outside();
+                    }),
+                )
                 .child(
                     div()
                         .id("global-modal-card-stop")
@@ -443,7 +550,21 @@ impl SettingsAppView {
                         .overflow_hidden()
                         .flex()
                         .flex_col()
-                        .on_click(|_, _, cx| {
+                        .on_mouse_down(
+                            gpui_kit::MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.modal_backdrop_guard.on_card_mouse_down();
+                            }),
+                        )
+                        .on_mouse_up(
+                            gpui_kit::MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.modal_backdrop_guard.on_card_mouse_up();
+                            }),
+                        )
+                        .on_mouse_down(gpui_kit::MouseButton::Right, |_, _, cx| {
                             cx.stop_propagation();
                         })
                         .child(body),
@@ -982,5 +1103,98 @@ mod tests {
         // Oversized GIF (> 4096 animated dim cap) is also rejected
         let bomb_gif = make_gif(4097, 32);
         assert!(validate_feedback_media_structure("image/gif", &bomb_gif).is_err());
+    }
+
+    #[test]
+    fn modal_backdrop_dismiss_guard_blocks_drag_selection_release_and_requires_paired_down_up() {
+        let mut guard = ModalBackdropDismissGuard::new();
+        assert!(!guard.is_armed());
+
+        // 1. 核心回归 (#567 Bug 1)：弹窗内（如反馈说明文本域）按下拖选文字 -> 越界到遮罩松手 = 绝不关闭！
+        guard.on_card_mouse_down();
+        assert!(!guard.is_armed());
+        assert!(!guard.consume_backdrop_mouse_up("modal:feedback"));
+        assert!(!guard.is_armed());
+
+        // 甚至子控件自己在 mouse_down 吞掉冒泡导致 on_card_mouse_down 未被调用，直接收到遮罩 mouse_up 也绝不关闭！
+        assert!(!guard.consume_backdrop_mouse_up("modal:feedback"));
+
+        // 2. 遮罩按下 -> 拖入弹窗卡片内松手 = 绝不关闭，且清零武装态防止后续拖选误关
+        guard.on_backdrop_mouse_down("modal:feedback");
+        assert!(guard.is_armed());
+        guard.on_card_mouse_up();
+        assert!(!guard.is_armed());
+        assert!(!guard.consume_backdrop_mouse_up("modal:feedback"));
+
+        // 3. 遮罩按下 -> 拖出整个窗口外松手 = 绝不关闭且立即复位
+        guard.on_backdrop_mouse_down("modal:feedback");
+        guard.on_mouse_up_outside();
+        assert!(!guard.is_armed());
+        assert!(!guard.consume_backdrop_mouse_up("modal:feedback"));
+
+        // 4. 二阶残留防线：遮罩按下 -> 拖进卡片某子控件松手且子控件吞掉 mouse_up ->
+        //    后续鼠标在未按左键状态下移动时自动清零武装态，杜绝下次卡片内拖选越界松手借尸还魂！
+        guard.on_backdrop_mouse_down("modal:feedback");
+        guard.on_mouse_move(true); // 左键仍按住微移保持武装
+        assert!(guard.is_armed());
+        guard.on_mouse_move(false); // 左键已松开，立刻清零
+        assert!(!guard.is_armed());
+        assert!(!guard.consume_backdrop_mouse_up("modal:feedback"));
+
+        // 5. 遮罩按下 -> 同一遮罩松手 = 正常关闭，且消费后即刻复位（不可重复触发）
+        guard.on_backdrop_mouse_down("modal:feedback");
+        assert!(guard.consume_backdrop_mouse_up("modal:feedback"));
+        assert!(!guard.is_armed());
+        assert!(!guard.consume_backdrop_mouse_up("modal:feedback"));
+
+        // 6. 跨层 tag 隔离：灯箱遮罩按下不得穿透触发底层反馈模态遮罩关闭
+        guard.on_backdrop_mouse_down(BACKDROP_TAG_FB_LIGHTBOX);
+        assert!(!guard.consume_backdrop_mouse_up("modal:feedback"));
+        assert!(!guard.is_armed());
+
+        // 灯箱遮罩自身成对 down + up 正常关闭灯箱
+        guard.on_backdrop_mouse_down(BACKDROP_TAG_FB_LIGHTBOX);
+        assert!(guard.consume_backdrop_mouse_up(BACKDROP_TAG_FB_LIGHTBOX));
+        assert!(!guard.is_armed());
+
+        // 7. reset() 立即清零
+        guard.on_backdrop_mouse_down("modal:confirm");
+        assert!(guard.is_armed());
+        guard.reset();
+        assert!(!guard.is_armed());
+        assert!(!guard.consume_backdrop_mouse_up("modal:confirm"));
+    }
+
+    #[test]
+    fn active_modal_backdrop_tags_are_unique_across_all_modal_variants() {
+        let modals = [
+            ActiveModal::Onboarding { step: 0 },
+            ActiveModal::Feedback,
+            ActiveModal::WhatsNew,
+            ActiveModal::Confirm {
+                title: "t".into(),
+                message: "m".into(),
+                confirm_label: "ok".into(),
+                danger: false,
+                rpc_method: "".into(),
+                payload: json!({}),
+                success_msg: "".into(),
+                refresh_page: "".into(),
+            },
+            ActiveModal::WindowPicker {
+                target_tag: "x".into(),
+                title: "w".into(),
+            },
+            ActiveModal::HotkeyExclusion {
+                hotkey_name: "k".into(),
+            },
+        ];
+        let mut seen = std::collections::HashSet::new();
+        for m in &modals {
+            let tag = active_modal_backdrop_tag(m);
+            assert!(tag.starts_with("modal:"));
+            assert_ne!(tag, BACKDROP_TAG_FB_LIGHTBOX);
+            assert!(seen.insert(tag), "duplicate backdrop tag {tag}");
+        }
     }
 }

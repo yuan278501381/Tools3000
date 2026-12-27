@@ -590,6 +590,9 @@ $cfgObj = @{
         markup               = @{
             fillMode    = $false
             strokeWidth = 4
+            toolStyles  = @{
+                number = @{ fillMode = $false }
+            }
         }
     }
     recording = @{
@@ -917,7 +920,8 @@ try {
         if ($recOv -eq [IntPtr]::Zero) { throw "[3/5] 录屏选区覆盖层未出现。" }
         Start-Sleep -Milliseconds 140
         [Batch1E2E]::DragClientMouse($recOv, 260, 190, 740, 510, 10)
-        [void][Batch1E2E]::SendMessageW($recOv, [Batch1E2E]::WM_ACCESSIBILITY_INVOKE_TOOLBAR, [IntPtr]11, [IntPtr]::Zero)
+        # 索引 12 = RecordStartConfirm（索引 4 为 #565 演播室单次开关）
+        [void][Batch1E2E]::SendMessageW($recOv, [Batch1E2E]::WM_ACCESSIBILITY_INVOKE_TOOLBAR, [IntPtr]12, [IntPtr]::Zero)
 
         [void](Wait-ForWindowClass -TargetPid $targetPid -ClassName "Tools3000_RecordingCountdown" -TimeoutMs 2500)
         if (-not (Wait-ForWindowGone -TargetPid $targetPid -ClassName "Tools3000_RecordingCountdown" -TimeoutMs 3500)) {

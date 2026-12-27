@@ -1006,6 +1006,55 @@ DocumentEditOutcome OcrWorkbenchDocument::deleteForward(DocumentTextPos anchor, 
     return outcome;
 }
 
+DocumentEditOutcome OcrWorkbenchDocument::deleteRowRange(int startRow, int endRow) {
+    DocumentEditOutcome outcome{};
+    if (m_rows.empty()) return outcome;
+
+    if (startRow > endRow) {
+        std::swap(startRow, endRow);
+    }
+    const int rowCountInt = static_cast<int>(m_rows.size());
+    if (endRow < 0 || startRow >= rowCountInt) {
+        return outcome;
+    }
+
+    startRow = (std::max)(0, startRow);
+    endRow = (std::min)(rowCountInt - 1, endRow);
+
+    pushUndoSnapshot();
+
+    const bool deletedStartHadBreak = m_rows[static_cast<size_t>(startRow)].paragraphBreakBefore;
+    m_rows.erase(m_rows.begin() + startRow, m_rows.begin() + endRow + 1);
+
+    if (!m_rows.empty()) {
+        if (startRow == 0) {
+            // 新首行前不存在上一段，必须清零段落空隙标志防止幽灵段距
+            m_rows.front().paragraphBreakBefore = false;
+        } else if (startRow < static_cast<int>(m_rows.size()) && deletedStartHadBreak) {
+            // 保留被删除段落首行原本携带的段间空隙语义至顺延顶上的下一行
+            m_rows[static_cast<size_t>(startRow)].paragraphBreakBefore = true;
+        }
+    }
+
+    m_preserveRawExact = false;
+    syncSerializedCache();
+
+    outcome.changed = true;
+    if (!m_rows.empty()) {
+        const int nextRow = (std::min)(startRow, static_cast<int>(m_rows.size()) - 1);
+        outcome.firstAffectedRow = nextRow;
+        outcome.lastAffectedRow = nextRow;
+        outcome.newAnchor = {nextRow, 0u};
+        outcome.newCaret = {nextRow, 0u};
+    } else {
+        outcome.firstAffectedRow = -1;
+        outcome.lastAffectedRow = -1;
+        outcome.newAnchor = {};
+        outcome.newCaret = {};
+    }
+    return outcome;
+}
+
 DocumentEditOutcome OcrWorkbenchDocument::applyRoiReRecognize(
     const cv::Rect& imageRoi,
     const std::vector<OcrResult>& roiLines,

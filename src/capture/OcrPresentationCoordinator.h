@@ -244,6 +244,15 @@ inline tools3000::ocr::OcrWorkbenchPayload buildOcrWorkbenchPayload(
         return true;
     };
 
+    payload.onPinTextToDesktop = [](const std::wstring& text, const RECT& windowRect) -> bool {
+        if (text.find_first_not_of(L" \t\r\n") == std::wstring::npos) return false;
+        const bool hasWindowRect =
+            (windowRect.right > windowRect.left) && (windowRect.bottom > windowRect.top);
+        auto pin = PinWindow::createFromText(
+            text, hasWindowRect ? &windowRect : nullptr, /*cascadeIndex=*/-1, /*activateOnShow=*/true);
+        return static_cast<bool>(pin);
+    };
+
     payload.onRequestTranslate = [sharedImg, sharedLines, sharedQrs](
                                      uint64_t /*requestId*/,
                                      const std::string& targetLangCode,

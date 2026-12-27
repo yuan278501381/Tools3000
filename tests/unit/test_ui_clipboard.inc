@@ -605,3 +605,366 @@ TEST(ClipboardFixedSizePolicyTest, Issue553SettingsWidthOverridesStaleSplitPaneA
     EXPECT_EQ(reloaded.splitPaneWidthDip, 650);
     EXPECT_EQ(reloaded.windowHeightDip, 590);
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Issue #560：剪贴板纯键盘钩子礼貌退让门闩防回退单元测试
+// ─────────────────────────────────────────────────────────────────────────────
+
+TEST(ClipboardOverlayKeyboardNavLatchTest, ArmedOnShowInterceptsNavAndYieldsAllKeysAfterOutsideClick) {
+    using tools3000::ui::ClipboardPopupPolicy;
+
+    // 1. 呼出即武装：正常拦截 ↓ / ↑ / PageDown / Enter / Esc / Ctrl+F / Alt+1
+    bool armed = true;
+    std::unordered_set<DWORD> consumedVks;
+
+    auto press = [&](DWORD vk, bool ctrl = false, bool alt = false, bool shift = false,
+                     bool win = false, bool pinned = false, bool undoActive = false) {
+        const auto d = ClipboardPopupPolicy::evaluateOverlayNavKeyDown(
+            vk, ctrl, alt, shift, win, pinned, undoActive, armed);
+        armed = d.nextArmed;
+        if (d.consume) {
+            consumedVks.insert(vk);
+        }
+        return d;
+    };
+
+    const auto downRes = press(VK_DOWN);
+    EXPECT_TRUE(downRes.consume);
+    EXPECT_TRUE(armed);
+    ASSERT_TRUE(downRes.command.valid());
+    EXPECT_STREQ(downRes.command.navKey, "ArrowDown");
+
+    const auto enterRes = press(VK_RETURN);
+    EXPECT_TRUE(enterRes.consume);
+    EXPECT_TRUE(armed);
+    ASSERT_TRUE(enterRes.command.valid());
+    EXPECT_STREQ(enterRes.command.navKey, "Enter");
+
+    EXPECT_TRUE(ClipboardPopupPolicy::consumeTrackedOverlayNavKeyUp(VK_RETURN, consumedVks));
+    EXPECT_FALSE(ClipboardPopupPolicy::consumeTrackedOverlayNavKeyUp(VK_RETURN, consumedVks));
+
+    // 2. 窗外鼠标点击（未在拖放/缩放中）立即礼貌退让 -> 后续 Enter / ↑ / ↓ / PageUp / PageDown / Esc 全部放行
+    EXPECT_EQ(
+        ClipboardPopupPolicy::resolveOverlayKeyboardNavTransitionOnMouseDown(
+            /*visible=*/true, /*isMouseButtonDown=*/true, /*pointInside=*/false,
+            /*inNativeDrag=*/false, /*inSizeMove=*/false),
+        ClipboardPopupPolicy::OverlayKeyboardNavArmTransition::Disarm);
+    armed = false;
+
+    // 退让后仍对退让前已按下的旧导航键 (VK_DOWN) 成对清理 KEYUP，绝不残留卡键；未消费键的 KEYUP 返回 false
+    EXPECT_TRUE(ClipboardPopupPolicy::consumeTrackedOverlayNavKeyUp(VK_DOWN, consumedVks));
+    EXPECT_FALSE(ClipboardPopupPolicy::consumeTrackedOverlayNavKeyUp(VK_DOWN, consumedVks));
+    EXPECT_FALSE(ClipboardPopupPolicy::consumeTrackedOverlayNavKeyUp(VK_UP, consumedVks));
+
+    for (const DWORD vk : {DWORD{VK_RETURN}, DWORD{VK_UP}, DWORD{VK_DOWN},
+                           DWORD{VK_PRIOR}, DWORD{VK_NEXT}, DWORD{VK_ESCAPE}, DWORD{VK_F2}}) {
+        const auto res = press(vk, false, false, false, false, /*pinned=*/true);
+        EXPECT_FALSE(res.consume) << "disarmed latch must pass through vk=" << vk;
+        EXPECT_FALSE(armed);
+    }
+    EXPECT_FALSE(press('F', /*ctrl=*/true).consume);
+    EXPECT_FALSE(press('P', /*ctrl=*/true).consume);
+    EXPECT_FALSE(press('1', /*ctrl=*/false, /*alt=*/true).consume);
+
+    // 3. 窗内重新点击立即恢复武装 -> 导航键再次生效
+    EXPECT_EQ(
+        ClipboardPopupPolicy::resolveOverlayKeyboardNavTransitionOnMouseDown(
+            /*visible=*/true, /*isMouseButtonDown=*/true, /*pointInside=*/true,
+            /*inNativeDrag=*/false, /*inSizeMove=*/false),
+        ClipboardPopupPolicy::OverlayKeyboardNavArmTransition::Arm);
+    armed = true;
+
+    const auto resumedDown = press(VK_DOWN, false, false, false, false, /*pinned=*/true);
+    EXPECT_TRUE(resumedDown.consume);
+    EXPECT_TRUE(armed);
+    EXPECT_STREQ(resumedDown.command.navKey, "ArrowDown");
+
+    // 4. 不可见、非按下、原生拖放或缩放期间的鼠标事件保持原态不误切换
+    EXPECT_EQ(
+        ClipboardPopupPolicy::resolveOverlayKeyboardNavTransitionOnMouseDown(
+            false, true, false, false, false),
+        ClipboardPopupPolicy::OverlayKeyboardNavArmTransition::Keep);
+    EXPECT_EQ(
+        ClipboardPopupPolicy::resolveOverlayKeyboardNavTransitionOnMouseDown(
+            true, false, false, false, false),
+        ClipboardPopupPolicy::OverlayKeyboardNavArmTransition::Keep);
+    EXPECT_EQ(
+        ClipboardPopupPolicy::resolveOverlayKeyboardNavTransitionOnMouseDown(
+            true, true, false, /*inNativeDrag=*/true, false),
+        ClipboardPopupPolicy::OverlayKeyboardNavArmTransition::Keep);
+    EXPECT_EQ(
+        ClipboardPopupPolicy::resolveOverlayKeyboardNavTransitionOnMouseDown(
+            true, true, false, false, /*inSizeMove=*/true),
+        ClipboardPopupPolicy::OverlayKeyboardNavArmTransition::Keep);
+}
+
+TEST(ClipboardOverlayKeyboardNavLatchTest, ExternalTypingDisarmsWhilePureModifiersAndCtrlVPreserveArm) {
+    using tools3000::ui::ClipboardPopupPolicy;
+
+    // 1. 纯修饰键与锁定键绝不误退让（防止按 Alt+1 / Ctrl+F / Shift+Enter 前缀时提前退让）
+    for (const DWORD modVk : {DWORD{VK_SHIFT}, DWORD{VK_LSHIFT}, DWORD{VK_RSHIFT},
+                              DWORD{VK_CONTROL}, DWORD{VK_LCONTROL}, DWORD{VK_RCONTROL},
+                              DWORD{VK_MENU}, DWORD{VK_LMENU}, DWORD{VK_RMENU},
+                              DWORD{VK_LWIN}, DWORD{VK_RWIN},
+                              DWORD{VK_CAPITAL}, DWORD{VK_NUMLOCK}, DWORD{VK_SCROLL}}) {
+        EXPECT_FALSE(ClipboardPopupPolicy::shouldDisarmOverlayKeyboardNavOnKeyDown(
+            modVk, false, false, false))
+            << "modifier/lock key must not disarm vk=" << modVk;
+        const auto d = ClipboardPopupPolicy::evaluateOverlayNavKeyDown(
+            modVk, false, false, false, false, /*pinned=*/false, /*undoActive=*/false, /*armed=*/true);
+        EXPECT_FALSE(d.consume);
+        EXPECT_TRUE(d.nextArmed) << "armed must remain true after modifier vk=" << modVk;
+    }
+
+    // 2. 合成/快捷键 Ctrl+V（不关窗连续粘贴）与 Alt/Win 组合绝不误退让
+    EXPECT_FALSE(ClipboardPopupPolicy::shouldDisarmOverlayKeyboardNavOnKeyDown('V', true, false, false));
+    EXPECT_FALSE(ClipboardPopupPolicy::shouldDisarmOverlayKeyboardNavOnKeyDown('A', false, true, false));
+    EXPECT_FALSE(ClipboardPopupPolicy::shouldDisarmOverlayKeyboardNavOnKeyDown('D', false, false, true));
+    EXPECT_FALSE(ClipboardPopupPolicy::shouldDisarmOverlayKeyboardNavOnKeyDown(VK_VOLUME_UP, false, false, false));
+    const auto ctrlVRes = ClipboardPopupPolicy::evaluateOverlayNavKeyDown(
+        'V', /*ctrl=*/true, false, false, false, /*pinned=*/true, false, /*armed=*/true);
+    EXPECT_FALSE(ctrlVRes.consume);
+    EXPECT_TRUE(ctrlVRes.nextArmed);
+
+    // 3. 外部窗口打字输入（字母/数字/空格/退格/Tab/OEM标点/左右方向键/小键盘/IME）立即礼貌退让并放行
+    for (const DWORD typingVk : {DWORD{'A'}, DWORD{'Z'}, DWORD{'0'}, DWORD{'9'},
+                                 DWORD{VK_SPACE}, DWORD{VK_BACK}, DWORD{VK_TAB},
+                                 DWORD{VK_LEFT}, DWORD{VK_RIGHT},
+                                 DWORD{VK_OEM_1}, DWORD{VK_OEM_COMMA}, DWORD{VK_OEM_PERIOD},
+                                 DWORD{VK_OEM_MINUS}, DWORD{VK_OEM_PLUS}, DWORD{VK_OEM_2},
+                                 DWORD{VK_OEM_4}, DWORD{VK_OEM_6}, DWORD{VK_OEM_7},
+                                 DWORD{VK_NUMPAD5}, DWORD{VK_ADD}, DWORD{VK_PROCESSKEY}, DWORD{VK_PACKET}}) {
+        EXPECT_TRUE(ClipboardPopupPolicy::shouldDisarmOverlayKeyboardNavOnKeyDown(
+            typingVk, false, false, false))
+            << "typing/editing key should disarm vk=" << typingVk;
+
+        // 模拟用户在外部窗口开始打字 -> 立刻退让 -> 紧接着按 Enter 必须放行给外部窗口
+        const auto firstKey = ClipboardPopupPolicy::evaluateOverlayNavKeyDown(
+            typingVk, false, false, /*shift=*/true, false, /*pinned=*/true, false, /*armed=*/true);
+        EXPECT_FALSE(firstKey.consume);
+        EXPECT_FALSE(firstKey.nextArmed);
+
+        const auto followEnter = ClipboardPopupPolicy::evaluateOverlayNavKeyDown(
+            VK_RETURN, false, false, false, false, /*pinned=*/true, false, firstKey.nextArmed);
+        EXPECT_FALSE(followEnter.consume);
+        EXPECT_FALSE(followEnter.nextArmed);
+    }
+
+    // 4. 置顶模式下 Delete/Home/End 放行给外部编辑并自动退让；未置顶模式下仍作为剪贴板命令消费且保持武装
+    const auto pinnedDel = ClipboardPopupPolicy::evaluateOverlayNavKeyDown(
+        VK_DELETE, false, false, false, false, /*pinned=*/true, false, /*armed=*/true);
+    EXPECT_FALSE(pinnedDel.consume);
+    EXPECT_FALSE(pinnedDel.nextArmed);
+
+    const auto unpinnedDel = ClipboardPopupPolicy::evaluateOverlayNavKeyDown(
+        VK_DELETE, false, false, false, false, /*pinned=*/false, false, /*armed=*/true);
+    EXPECT_TRUE(unpinnedDel.consume);
+    EXPECT_TRUE(unpinnedDel.nextArmed);
+    EXPECT_STREQ(unpinnedDel.command.navKey, "Delete");
+}
+
+TEST(ClipboardOverlayKeyboardNavLatchTest, ForegroundSwitchAndUiActionRearmBoundaries) {
+    using tools3000::ui::ClipboardPopupPolicy;
+
+    const HWND hwndChrome = reinterpret_cast<HWND>(static_cast<uintptr_t>(0x1001));
+    const HWND hwndWeChat = reinterpret_cast<HWND>(static_cast<uintptr_t>(0x2002));
+
+    // 切换到不同的外部软件窗口 -> 立即退让
+    EXPECT_TRUE(ClipboardPopupPolicy::shouldDisarmOverlayKeyboardNavOnForegroundChange(hwndWeChat, hwndChrome));
+    EXPECT_TRUE(ClipboardPopupPolicy::shouldDisarmOverlayKeyboardNavOnForegroundChange(hwndChrome, nullptr));
+    // 切回同一原目标窗口（如不关窗粘贴归焦）或无效空句柄 -> 不误退让
+    EXPECT_FALSE(ClipboardPopupPolicy::shouldDisarmOverlayKeyboardNavOnForegroundChange(hwndChrome, hwndChrome));
+    EXPECT_FALSE(ClipboardPopupPolicy::shouldDisarmOverlayKeyboardNavOnForegroundChange(nullptr, hwndChrome));
+
+    // 用户显式面板交互动作允许重新武装
+    EXPECT_TRUE(ClipboardPopupPolicy::shouldRearmOverlayKeyboardNavOnUiAction("requestFocus"));
+    EXPECT_TRUE(ClipboardPopupPolicy::shouldRearmOverlayKeyboardNavOnUiAction("pasteItem"));
+    EXPECT_TRUE(ClipboardPopupPolicy::shouldRearmOverlayKeyboardNavOnUiAction("togglePin"));
+    EXPECT_TRUE(ClipboardPopupPolicy::shouldRearmOverlayKeyboardNavOnUiAction("deleteItem"));
+    EXPECT_TRUE(ClipboardPopupPolicy::shouldRearmOverlayKeyboardNavOnUiAction("pinItem"));
+
+    // 后台被动刷新与窗口生命周期回告严禁误武装（防止外部 Ctrl+C 刷新列表偷偷截胡 Enter）
+    EXPECT_FALSE(ClipboardPopupPolicy::shouldRearmOverlayKeyboardNavOnUiAction("setActivePreviewTarget"));
+    EXPECT_FALSE(ClipboardPopupPolicy::shouldRearmOverlayKeyboardNavOnUiAction("getItem"));
+    EXPECT_FALSE(ClipboardPopupPolicy::shouldRearmOverlayKeyboardNavOnUiAction("query"));
+    EXPECT_FALSE(ClipboardPopupPolicy::shouldRearmOverlayKeyboardNavOnUiAction("windowReady"));
+    EXPECT_FALSE(ClipboardPopupPolicy::shouldRearmOverlayKeyboardNavOnUiAction("windowDeactivated"));
+    EXPECT_FALSE(ClipboardPopupPolicy::shouldRearmOverlayKeyboardNavOnUiAction("hoverPreviewShow"));
+    EXPECT_FALSE(ClipboardPopupPolicy::shouldRearmOverlayKeyboardNavOnUiAction("hoverPreviewHide"));
+    EXPECT_FALSE(ClipboardPopupPolicy::shouldRearmOverlayKeyboardNavOnUiAction("hideWindow"));
+    EXPECT_FALSE(ClipboardPopupPolicy::shouldRearmOverlayKeyboardNavOnUiAction("boundsChanged"));
+}
+
+#include "ui/ClipboardHoverPreviewWindow.h"
+
+TEST(ClipboardHoverPreviewDragRaceTest, SuppressesStalePostDragAndOutsideCursorPreviewIssue567) {
+    using tools3000::ui::ClipboardHoverPreviewPolicy;
+    using tools3000::ui::ClipboardPopupPolicy;
+
+    constexpr uint64_t kDragEndTick = 50000;
+    constexpr uint64_t kAfterGuardTick = kDragEndTick + ClipboardPopupPolicy::HOVER_PREVIEW_POST_DRAG_GUARD_MS;
+
+    // 1. 正常悬停在剪贴板窗内且代际匹配、无拖拽冷却 -> 允许弹出预览
+    EXPECT_TRUE(ClipboardPopupPolicy::shouldAcceptHoverPreviewShow(
+        /*visible=*/true, /*inSizeMove=*/false, /*inNativeDrag=*/false, /*policyAllowed=*/true,
+        /*requestHoverGen=*/5, /*currentHoverGen=*/5, /*cursorUnoccludedOnPopup=*/true,
+        /*nowTick=*/kAfterGuardTick, /*lastNativeDragEndTick=*/kDragEndTick));
+
+    // 2. 拖拽前排队晚到的旧 hoverPreviewShow (requestHoverGen < currentHoverGen) -> 必须拦截
+    EXPECT_FALSE(ClipboardPopupPolicy::shouldAcceptHoverPreviewShow(
+        true, false, false, true,
+        /*requestHoverGen=*/4, /*currentHoverGen=*/5, true,
+        kAfterGuardTick, kDragEndTick));
+
+    // 3. 拖图到外部反馈窗口松手后：物理光标不在剪贴板窗内或被外部窗口遮挡 -> 必须拦截
+    EXPECT_FALSE(ClipboardPopupPolicy::shouldAcceptHoverPreviewShow(
+        true, false, false, true,
+        5, 5, /*cursorUnoccludedOnPopup=*/false,
+        kAfterGuardTick + 1000, kDragEndTick));
+
+    // 4. 原生拖拽进行中 / 拖放刚结束的极短冷却窗口内 -> 必须拦截（阻断 DoDragDrop 吞掉 WM_MOUSELEAVE 后重派幽灵预览）
+    EXPECT_FALSE(ClipboardPopupPolicy::shouldAcceptHoverPreviewShow(
+        true, false, /*inNativeDrag=*/true, true,
+        5, 5, true, kAfterGuardTick, kDragEndTick));
+    EXPECT_FALSE(ClipboardPopupPolicy::shouldAcceptHoverPreviewShow(
+        true, false, false, true,
+        5, 5, true, kDragEndTick + 50, kDragEndTick));
+    EXPECT_FALSE(ClipboardPopupPolicy::shouldAcceptHoverPreviewShow(
+        true, false, false, true,
+        5, 5, true, kAfterGuardTick - 1, kDragEndTick));
+
+    // 5. 窗口不可见 / 正在移动缩放 / 策略关闭 -> 必须拦截
+    EXPECT_FALSE(ClipboardPopupPolicy::shouldAcceptHoverPreviewShow(
+        false, false, false, true, 5, 5, true, kAfterGuardTick, 0));
+    EXPECT_FALSE(ClipboardPopupPolicy::shouldAcceptHoverPreviewShow(
+        true, true, false, true, 5, 5, true, kAfterGuardTick, 0));
+    EXPECT_FALSE(ClipboardPopupPolicy::shouldAcceptHoverPreviewShow(
+        true, false, false, false, 5, 5, true, kAfterGuardTick, 0));
+
+    // 6. ClipboardHoverPreviewWindow 自身看门狗自愈裁决：仅当宿主可见、未被拖拽抑制、且光标仍在剪贴板主窗内无遮挡时保持存活
+    EXPECT_TRUE(ClipboardHoverPreviewPolicy::shouldKeepHoverPreviewAlive(true, false, true));
+    EXPECT_FALSE(ClipboardHoverPreviewPolicy::shouldKeepHoverPreviewAlive(false, false, true));
+    EXPECT_FALSE(ClipboardHoverPreviewPolicy::shouldKeepHoverPreviewAlive(true, true, true));
+    EXPECT_FALSE(ClipboardHoverPreviewPolicy::shouldKeepHoverPreviewAlive(true, false, false));
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Issue #561-B：零手势冲突三入口剪贴板拖出贴图（多屏负坐标落点居中钳制、
+//               窗内/Esc/反键取消、单张本地图片路径安全校验与关窗策略）
+// ─────────────────────────────────────────────────────────────────────────────
+
+#include "ui/ClipboardPinDragSession.h"
+
+TEST(ClipboardPinDragSessionPolicyTest, CenteredClampingHandlesPrimaryEdgesNegativeSecondaryAndOversized) {
+    using tools3000::ui::ClipboardPinDragPolicy;
+
+    // 1. 主屏中央：以松手点为几何中心精确定位
+    const RECT primaryWork{0, 0, 1920, 1040};
+    const POINT mid = ClipboardPinDragPolicy::computeCenteredClampedOrigin(POINT{800, 500}, 400, 300, primaryWork);
+    EXPECT_EQ(mid.x, 600);
+    EXPECT_EQ(mid.y, 350);
+
+    // 2. 主屏左上角与右下角贴边钳制（严防越界或压住任务栏）
+    const POINT topLeft = ClipboardPinDragPolicy::computeCenteredClampedOrigin(POINT{40, 30}, 400, 300, primaryWork);
+    EXPECT_EQ(topLeft.x, 0);
+    EXPECT_EQ(topLeft.y, 0);
+
+    const POINT bottomRight = ClipboardPinDragPolicy::computeCenteredClampedOrigin(POINT{1890, 1020}, 400, 300, primaryWork);
+    EXPECT_EQ(bottomRight.x, 1520);
+    EXPECT_EQ(bottomRight.y, 740);
+
+    // 3. 左侧+上方负坐标副屏（混合 DPI / 负坐标全覆盖）
+    const RECT negWork{-1920, -240, 0, 840};
+    const POINT negMid = ClipboardPinDragPolicy::computeCenteredClampedOrigin(POINT{-1000, 200}, 400, 300, negWork);
+    EXPECT_EQ(negMid.x, -1200);
+    EXPECT_EQ(negMid.y, 50);
+
+    const POINT negTopLeft = ClipboardPinDragPolicy::computeCenteredClampedOrigin(POINT{-1900, -220}, 400, 300, negWork);
+    EXPECT_EQ(negTopLeft.x, -1920);
+    EXPECT_EQ(negTopLeft.y, -240);
+
+    const POINT negBottomRight = ClipboardPinDragPolicy::computeCenteredClampedOrigin(POINT{-20, 820}, 400, 300, negWork);
+    EXPECT_EQ(negBottomRight.x, -400);
+    EXPECT_EQ(negBottomRight.y, 540);
+
+    // 4. 超大贴图宽/高超过工作区：安全锚定工作区左上角，绝不出现 clamp 上下界反转
+    const POINT oversized = ClipboardPinDragPolicy::computeCenteredClampedOrigin(POINT{-900, 100}, 2600, 1400, negWork);
+    EXPECT_EQ(oversized.x, -1920);
+    EXPECT_EQ(oversized.y, -240);
+}
+
+TEST(ClipboardPinDragSessionPolicyTest, TrackingStepArbitratesDropInsideOutsideEscapeAndOppositeButton) {
+    using tools3000::ui::ClipboardPinDragPolicy;
+    using tools3000::ui::PinDragStatus;
+
+    const RECT popup{200, 150, 960, 710};
+
+    // 1. 按住起拖键移动中（无论窗内还是窗外）：持续追踪
+    EXPECT_FALSE(ClipboardPinDragPolicy::evaluateTrackingStep(
+        false, /*activeButtonDown=*/true, false, true, POINT{500, 400}, popup).has_value());
+    EXPECT_FALSE(ClipboardPinDragPolicy::evaluateTrackingStep(
+        false, /*activeButtonDown=*/true, false, true, POINT{1200, 400}, popup).has_value());
+
+    // 2. 窗外松手：精确提交 Committed（含半开右/底边界视为窗外）
+    EXPECT_EQ(ClipboardPinDragPolicy::evaluateTrackingStep(
+        false, false, false, true, POINT{1200, 400}, popup), PinDragStatus::Committed);
+    EXPECT_EQ(ClipboardPinDragPolicy::evaluateTrackingStep(
+        false, false, false, true, POINT{960, 400}, popup), PinDragStatus::Committed);
+    EXPECT_EQ(ClipboardPinDragPolicy::evaluateTrackingStep(
+        false, false, false, true, POINT{500, 710}, popup), PinDragStatus::Committed);
+
+    // 3. 窗内松手：安全取消 CancelledInsidePopup（含左/顶闭边界视为窗内）
+    EXPECT_EQ(ClipboardPinDragPolicy::evaluateTrackingStep(
+        false, false, false, true, POINT{500, 400}, popup), PinDragStatus::CancelledInsidePopup);
+    EXPECT_EQ(ClipboardPinDragPolicy::evaluateTrackingStep(
+        false, false, false, true, POINT{200, 150}, popup), PinDragStatus::CancelledInsidePopup);
+
+    // 4. Esc 具有最高取消优先级（即便同时松手于窗外也必须取消）
+    EXPECT_EQ(ClipboardPinDragPolicy::evaluateTrackingStep(
+        /*escDown=*/true, false, false, true, POINT{1200, 400}, popup), PinDragStatus::CancelledByEscape);
+
+    // 5. 反键按下取消与源窗消失取消
+    EXPECT_EQ(ClipboardPinDragPolicy::evaluateTrackingStep(
+        false, true, /*oppositeEdge=*/true, true, POINT{1200, 400}, popup), PinDragStatus::CancelledByOppositeButton);
+    EXPECT_EQ(ClipboardPinDragPolicy::evaluateTrackingStep(
+        false, true, false, /*popupStillValid=*/false, POINT{1200, 400}, popup), PinDragStatus::CancelledByWindowLost);
+}
+
+TEST(ClipboardPinDragSessionPolicyTest, CapsulePositionFlipsNearScreenEdgesAndSingleImageFileFilter) {
+    using tools3000::ui::ClipboardPinDragPolicy;
+    using tools3000::ui::PinDragTriggerKind;
+
+    // 1. 胶囊在右下边缘智能翻折到光标左上方且不越界
+    const RECT work{0, 0, 1920, 1040};
+    const POINT capBr = ClipboardPinDragPolicy::computeCapsulePosition(POINT{1880, 1010}, 200, 36, work, 1.0f);
+    EXPECT_LE(capBr.x + 200, 1920);
+    EXPECT_LE(capBr.y + 36, 1040);
+    EXPECT_LT(capBr.x, 1880);
+    EXPECT_LT(capBr.y, 1010);
+
+    // 2. 触发源编码映射与按键路由
+    EXPECT_EQ(ClipboardPinDragPolicy::parseTriggerKind(1), PinDragTriggerKind::InlinePinButton);
+    EXPECT_EQ(ClipboardPinDragPolicy::parseTriggerKind(2), PinDragTriggerKind::CardMiddleButton);
+    EXPECT_EQ(ClipboardPinDragPolicy::parseTriggerKind(3), PinDragTriggerKind::CardAltLeft);
+    EXPECT_EQ(ClipboardPinDragPolicy::parseTriggerKind(9), PinDragTriggerKind::Unknown);
+    EXPECT_FALSE(ClipboardPinDragPolicy::usesMiddleButton(PinDragTriggerKind::InlinePinButton));
+    EXPECT_TRUE(ClipboardPinDragPolicy::usesMiddleButton(PinDragTriggerKind::CardMiddleButton));
+    EXPECT_FALSE(ClipboardPinDragPolicy::usesMiddleButton(PinDragTriggerKind::CardAltLeft));
+
+    // 3. 单张本地图片文件路径白名单与 UNC/多文件防护
+    std::string cleaned;
+    EXPECT_TRUE(ClipboardPinDragPolicy::isSupportedLocalImageFileString("  \"C:\\Pics\\demo.PNG\"\r\n", &cleaned));
+    EXPECT_EQ(cleaned, "C:\\Pics\\demo.PNG");
+    EXPECT_TRUE(ClipboardPinDragPolicy::isSupportedLocalImageFileString("D:\\assets\\cover.webp"));
+    EXPECT_TRUE(ClipboardPinDragPolicy::isSupportedLocalImageFileString("\\\\?\\C:\\long\\a.jpg"));
+    EXPECT_FALSE(ClipboardPinDragPolicy::isSupportedLocalImageFileString("C:\\a.png\nC:\\b.png"));
+    EXPECT_FALSE(ClipboardPinDragPolicy::isSupportedLocalImageFileString("C:\\docs\\spec.pdf"));
+    EXPECT_FALSE(ClipboardPinDragPolicy::isSupportedLocalImageFileString("\\\\192.168.1.2\\share\\a.png"));
+    EXPECT_FALSE(ClipboardPinDragPolicy::isSupportedLocalImageFileString("\\\\?\\UNC\\server\\share\\a.png"));
+
+    // 4. 拖出贴图关窗策略融合 keepOpenAfterDrag + hideOnPin + windowPinned
+    EXPECT_TRUE(ClipboardPinDragPolicy::shouldHideClipboardAfterPinDrag(/*hideOnPin=*/true, /*keepOpenAfterDrag=*/false, /*pinned=*/false));
+    EXPECT_FALSE(ClipboardPinDragPolicy::shouldHideClipboardAfterPinDrag(true, /*keepOpenAfterDrag=*/true, false));
+    EXPECT_FALSE(ClipboardPinDragPolicy::shouldHideClipboardAfterPinDrag(/*hideOnPin=*/false, false, false));
+    EXPECT_FALSE(ClipboardPinDragPolicy::shouldHideClipboardAfterPinDrag(true, false, /*pinned=*/true));
+}

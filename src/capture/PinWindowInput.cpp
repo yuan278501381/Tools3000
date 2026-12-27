@@ -19,8 +19,10 @@
 #include "capture/PinGroupBarOverlay.h"
 #include "capture/PinGroupManager.h"
 #include "capture/PinInputController.h"
+#include "capture/PinOleDragDrop.h"
 #include "capture/PinZoomPolicy.h"
 #include "capture/PinFloatingBarWindow.h"
+#include "capture/PinTranslateBarWindow.h"
 #include "capture/PinBorderChromeWindow.h"
 #include "capture/TextAnnotationHelper.h"
 #include "capture/TextReplaceEngine.h"
@@ -84,7 +86,6 @@ void PinWindow::showOcrScriptPopupMenu(POINT screenPt) {
         });
     if (auto aliveSelf = weakSelf.lock();
         aliveSelf && aliveSelf->isAlive() && aliveSelf->hwnd() && IsWindow(aliveSelf->hwnd())) {
-        aliveSelf->m_hoverTranslateBarBtn = PinTranslateBarButton::None;
         const bool hadTranslation = aliveSelf->hasTranslationResult();
         executePinContextMenuCommand(aliveSelf.get(), aliveSelf->hwnd(), cmd);
         // 原图对照态下通过底部翻译条切换识别语言时，同样自动衔接重识并重译
@@ -112,53 +113,35 @@ void PinWindow::showTranslateTargetPopupMenu(POINT screenPt) {
         });
     if (auto aliveSelf = weakSelf.lock();
         aliveSelf && aliveSelf->isAlive() && aliveSelf->hwnd() && IsWindow(aliveSelf->hwnd())) {
-        aliveSelf->m_hoverTranslateBarBtn = PinTranslateBarButton::None;
         executePinContextMenuCommand(aliveSelf.get(), aliveSelf->hwnd(), cmd);
     }
 }
 
-void PinWindow::clearTranslateBarState() noexcept {
-    m_translateBarLayout = {};
-    m_hoverTranslateBarBtn = PinTranslateBarButton::None;
-    m_pressedTranslateBarBtn = PinTranslateBarButton::None;
-}
-
-bool PinWindow::isTranslateBarButtonHitWithSlop(PinTranslateBarButton btn, int x, int y, float slopPx) const noexcept {
-    if (btn == PinTranslateBarButton::None || !m_translateBarLayout.visible) return false;
-    const PinTranslateBarButton strict = PinContextMenuLayoutEngine::hitTestTranslateBar(
-        m_translateBarLayout, static_cast<float>(x), static_cast<float>(y));
-    if (strict == btn) return true;
-    if (strict != PinTranslateBarButton::None) return false;
-    D2D1_RECT_F rc{};
-    switch (btn) {
-        case PinTranslateBarButton::SourceLang: rc = m_translateBarLayout.sourceBtnRect; break;
-        case PinTranslateBarButton::TargetLang: rc = m_translateBarLayout.targetBtnRect; break;
-        case PinTranslateBarButton::ToggleOriginal: rc = m_translateBarLayout.toggleBtnRect; break;
-        case PinTranslateBarButton::CopyTranslated: rc = m_translateBarLayout.copyBtnRect; break;
-        case PinTranslateBarButton::Retranslate: rc = m_translateBarLayout.retranslateBtnRect; break;
-        default: return false;
+PinTranslateBarLayout PinWindow::translateBarLayoutForTest() const noexcept {
+    if (m_hwnd && PinTranslateBarWindow::instance().isVisibleFor(m_hwnd)) {
+        return PinTranslateBarWindow::instance().layoutForTest();
     }
-    const float pad = (std::max)(0.0f, slopPx);
-    return rc.right > rc.left && rc.bottom > rc.top &&
-           static_cast<float>(x) >= rc.left - pad && static_cast<float>(x) <= rc.right + pad &&
-           static_cast<float>(y) >= rc.top - pad && static_cast<float>(y) <= rc.bottom + pad;
+    return {};
 }
 
-void PinWindow::handleTranslateBarButtonClick(PinTranslateBarButton btn) {
-    if (!isAlive() || !m_hwnd || !IsWindow(m_hwnd) || m_folded) return;
-    const float safeScale = (m_dpiScale > 0.0f) ? m_dpiScale : 1.0f;
-    auto anchorBelowRect = [&](const D2D1_RECT_F& rc) -> POINT {
-        POINT pt{
-            static_cast<LONG>(std::lround(rc.left)),
-            static_cast<LONG>(std::lround(rc.bottom + 4.0f * safeScale))
-        };
-        ClientToScreen(m_hwnd, &pt);
-        return pt;
-    };
+PinTranslateBarButton PinWindow::hoveredTranslateBarButtonForTest() const noexcept {
+    if (m_hwnd && PinTranslateBarWindow::instance().isVisibleFor(m_hwnd)) {
+        return PinTranslateBarWindow::instance().hoveredButtonForTest();
+    }
+    return PinTranslateBarButton::None;
+}
 
+void PinWindow::clearTranslateBarState() noexcept {
+    if (m_hwnd) {
+        PinTranslateBarWindow::instance().hideIfOwnedBy(m_hwnd);
+    }
+}
+
+void PinWindow::handleTranslateBarButtonClick(PinTranslateBarButton btn, POINT anchorScreenPt) {
+    if (!isAlive() || !m_hwnd || !IsWindow(m_hwnd) || m_folded) return;
     switch (btn) {
-        case PinTranslateBarButton::SourceLang: showOcrScriptPopupMenu(anchorBelowRect(m_translateBarLayout.sourceBtnRect)); break;
-        case PinTranslateBarButton::TargetLang: showTranslateTargetPopupMenu(anchorBelowRect(m_translateBarLayout.targetBtnRect)); break;
+        case PinTranslateBarButton::SourceLang: showOcrScriptPopupMenu(anchorScreenPt); break;
+        case PinTranslateBarButton::TargetLang: showTranslateTargetPopupMenu(anchorScreenPt); break;
         case PinTranslateBarButton::ToggleOriginal: toggleTranslationOverlay(); break;
         case PinTranslateBarButton::CopyTranslated: copyTranslatedText(); break;
         case PinTranslateBarButton::Retranslate: translateInPlace(/*selectedOnly=*/false, /*forceRetranslate=*/true); break;
@@ -618,9 +601,7 @@ PinResizeDrag PinWindow::resizeDragAt(POINT screenPoint) const {
     if (drag.active()) {
         POINT clientPoint = screenPoint;
         if (!ScreenToClient(m_hwnd, &clientPoint) ||
-            hitTestInteractiveButton(clientPoint.x, clientPoint.y) != kPinBtnNone ||
-            (m_translateBarLayout.visible &&
-             isPointInRectF(m_translateBarLayout.barRect, clientPoint.x, clientPoint.y))) return {};
+            hitTestInteractiveButton(clientPoint.x, clientPoint.y) != kPinBtnNone) return {};
         // 选字优先模式下，若光标正处于已识别 OCR 文字块上且未按住 Space 强制移窗，严禁触发边缘缩放
         const bool spaceHeld = (GetKeyState(VK_SPACE) & 0x8000) != 0;
         const bool dragFirst = isDragFirstInteractionMode() || !m_pinnedSourceText.empty();
@@ -718,7 +699,6 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                     self->m_hoverHighlightFloating || self->m_hoverWavyFloating ||
                     self->m_hoverUnderlineFloating || self->m_hoverTextReplaceFloating ||
                     self->m_hoverTranslateFloating || self->m_hoverTranslateStatus ||
-                    self->m_hoverTranslateBarBtn != PinTranslateBarButton::None ||
                     self->m_hoverUndoFloating || self->m_hoveredColorDotIndex >= 0 ||
                     self->m_hoveredTrBtnId >= 0 ||
                     self->m_hoveredQrBadgeIndex >= 0 ||
@@ -779,11 +759,11 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
             const int clickY = GET_Y_LPARAM(lParam);
 
             self->m_pressedToolbarBtn = kPinBtnNone;
-            self->m_pressedTranslateBarBtn = PinTranslateBarButton::None;
             self->m_pressStartClientPt = {clickX, clickY};
             self->m_dragOffset = {clickX, clickY};
             self->m_dragThresholdExceeded = false;
             self->m_pendingCtrlDragOut = false;
+            self->m_pendingRightDragOut = false;
             self->m_hadSelectionOnLeftPress = false;
             self->m_leftPressMovedBeyondThreshold = false;
             self->m_leftPressStartedOnCanvas = false;
@@ -810,20 +790,6 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                     self->m_resizeDrag = {};
                 }
                 return 0;
-            }
-            if (!self->m_folded && self->m_editingTextReplaceIdx < 0 && self->m_translateBarLayout.visible) {
-                const PinTranslateBarButton barBtn = PinContextMenuLayoutEngine::hitTestTranslateBar(
-                    self->m_translateBarLayout, static_cast<float>(clickX), static_cast<float>(clickY));
-                if (barBtn != PinTranslateBarButton::None) {
-                    self->m_pressedTranslateBarBtn = barBtn;
-                    self->m_hoverTranslateBarBtn = barBtn;
-                    SetCapture(hwnd);
-                    self->render();
-                    return 0;
-                }
-                if (isPointInRectF(self->m_translateBarLayout.barRect, clickX, clickY)) {
-                    return 0;
-                }
             }
             const int hitBtn = self->hitTestInteractiveButton(clickX, clickY);
             if (self->m_editingTextReplaceIdx >= 0) {
@@ -1029,10 +995,12 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
         case WM_KILLFOCUS: {
             if (self) {
                 self->m_focused = false;
+                self->m_pendingRightDragOut = false;
                 self->endResizeDrag();
                 const HWND newFocusHwnd = reinterpret_cast<HWND>(wParam);
                 const bool focusMovedToOwnedAuxiliary =
                     (newFocusHwnd != nullptr && newFocusHwnd == PinFloatingBarWindow::instance().hwnd()) ||
+                    (newFocusHwnd != nullptr && newFocusHwnd == PinTranslateBarWindow::instance().hwnd()) ||
                     PinContextMenu::instance().isOpen() ||
                     PinNotePopup::instance().isOwnedBy(hwnd);
                 if (self->m_clickToolbarPinned && !focusMovedToOwnedAuxiliary) {
@@ -1418,7 +1386,27 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                 if (moveDist >= 6.0f) {
                     self->m_pendingCtrlDragOut = false;
                     if (GetCapture() == hwnd) ReleaseCapture();
-                    self->startDragOutFile();
+                    self->startDragOutFile(/*triggeredByRightButton=*/false);
+                }
+                return 0;
+            }
+            if (self->m_pendingRightDragOut) {
+                if ((wParam & MK_RBUTTON) == 0 || (wParam & MK_LBUTTON) != 0 ||
+                    self->isEditingTextReplace() || self->m_cropMode) {
+                    self->m_pendingRightDragOut = false;
+                    if (GetCapture() == hwnd) ReleaseCapture();
+                    return 0;
+                }
+                POINT curScreenPt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+                if (ClientToScreen(hwnd, &curScreenPt) &&
+                    hasExceededRightDragOutThreshold(self->m_rightDownScreenPt, curScreenPt, self->m_dpiScale)) {
+                    self->m_pendingRightDragOut = false;
+                    self->m_rightDragOutConsumed = true;
+                    if (GetCapture() == hwnd) ReleaseCapture();
+                    if (self->m_zoomAnimating || self->m_zoomStageActive) {
+                        self->stopZoomAnimation(true);
+                    }
+                    self->startDragOutFile(/*triggeredByRightButton=*/true);
                 }
                 return 0;
             }
@@ -1436,7 +1424,8 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                 !self->m_isDraggingReplacePos && !self->m_isSelectingReplaceText) {
                 POINT curScreenPt{};
                 if (GetCursorPos(&curScreenPt) &&
-                    PinFloatingBarWindow::instance().shouldDeferHoverTakeover(hwnd, curScreenPt)) {
+                    (PinFloatingBarWindow::instance().shouldDeferHoverTakeover(hwnd, curScreenPt) ||
+                     PinTranslateBarWindow::instance().shouldDeferHoverTakeover(hwnd, curScreenPt))) {
                     return 0;
                 }
             }
@@ -1449,10 +1438,12 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                 }
             }
             const bool shouldSelfHealHoverBar =
-                PinWindow::configuredToolbarTriggerMode() == PinToolbarTriggerMode::Hover &&
                 !self->m_folded && !self->m_isDragging && !self->m_resizeDrag.active() &&
                 !self->m_isSelectingText && self->m_editingTextReplaceIdx < 0 &&
-                !PinFloatingBarWindow::instance().isVisibleFor(hwnd);
+                ((PinWindow::configuredToolbarTriggerMode() == PinToolbarTriggerMode::Hover &&
+                  !PinFloatingBarWindow::instance().isVisibleFor(hwnd)) ||
+                 (self->hasTranslationResult() && !self->isTranslationInFlight() &&
+                  !self->m_cropMode && !PinTranslateBarWindow::instance().isVisibleFor(hwnd)));
             if (!self->m_isHovering || shouldSelfHealHoverBar) {
                 const bool wasHovering = self->m_isHovering;
                 const uint64_t nowTick = GetTickCount64();
@@ -1490,8 +1481,7 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
             // 严禁在拖拽移动文字、划选或菜单弹出期间调用 focusWindow() 破坏 SetCapture 或向菜单发送 WM_KILLFOCUS 导致闪退）
             const bool anyPointerDragActive =
                 self->m_isDragging || self->m_isSelectingText ||
-                self->m_isDraggingReplacePos || self->m_isSelectingReplaceText ||
-                self->m_pressedTranslateBarBtn != PinTranslateBarButton::None;
+                self->m_isDraggingReplacePos || self->m_isSelectingReplaceText;
             const bool isActuallyFocused = self->m_focused && (GetFocus() == hwnd);
             if (!anyPointerDragActive && !isActuallyFocused) {
                 bool transientPopupOpen =
@@ -1521,9 +1511,6 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
             const int x = GET_X_LPARAM(lParam);
             const int y = GET_Y_LPARAM(lParam);
             const bool leftHeld = (wParam & MK_LBUTTON) != 0;
-            if (self->m_pressedTranslateBarBtn != PinTranslateBarButton::None && !leftHeld) {
-                self->m_pressedTranslateBarBtn = PinTranslateBarButton::None;
-            }
 
             // 原位改字编辑态：实时拖拽自由移动所改文字位置（0.5px 精度，按住 Shift 自动锁定水平/垂直轴）
             if (self->m_isDraggingReplacePos) {
@@ -1629,6 +1616,7 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                 if (self->m_folded) {
                     KillTimer(hwnd, 1);
                     PinFloatingBarWindow::instance().hideIfOwnedBy(hwnd);
+                    PinTranslateBarWindow::instance().hideIfOwnedBy(hwnd);
                 }
                 if (self->m_zoomAnimating) {
                     self->stopZoomAnimation(true);
@@ -1638,7 +1626,6 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                     self->m_hoverSave || self->m_hoverClose || self->m_hoverCopyFloating ||
                     self->m_hoverCopyTableFloating || self->m_hoverOpenPanelFloating ||
                     self->m_hoverTranslateFloating || self->m_hoverTranslateStatus ||
-                    self->m_hoverTranslateBarBtn != PinTranslateBarButton::None ||
                     self->m_hoveredQrBadgeIndex >= 0) {
                     self->m_hoverGroupBadge = false;
                     self->m_hoverFold = false;
@@ -1655,7 +1642,6 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                     self->m_hoverOpenPanelFloating = false;
                     self->m_hoverTranslateFloating = false;
                     self->m_hoverTranslateStatus = false;
-                    self->m_hoverTranslateBarBtn = PinTranslateBarButton::None;
                     self->m_hoveredQrBadgeIndex = -1;
                     self->render();
                 }
@@ -1685,7 +1671,7 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                 self->onFoldedMouseMove();
                 if (self->m_hoverGroupBadge || self->m_hoverFold || self->m_hoverRotate || self->m_hoverInvert || self->m_hoverEdit ||
                     self->m_hoverText || self->m_hoverTranslate || self->m_hoverCopy || self->m_hoverSave || self->m_hoverClose ||
-                    self->m_hoverTranslateStatus || self->m_hoverTranslateBarBtn != PinTranslateBarButton::None) {
+                    self->m_hoverTranslateStatus) {
                     self->m_hoverGroupBadge = false;
                     self->m_hoverFold = false;
                     self->m_hoverRotate = false;
@@ -1697,7 +1683,6 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                     self->m_hoverSave = false;
                     self->m_hoverClose = false;
                     self->m_hoverTranslateStatus = false;
-                    self->m_hoverTranslateBarBtn = PinTranslateBarButton::None;
                     self->render();
                 }
             } else {
@@ -1714,11 +1699,6 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                 const bool hoverCardQuickCopy = (self->m_hoverAlpha > 0.0f && isPointInRectF(self->m_btnCardQuickCopyRect, x, y));
                 const bool hoverCardSelectText = (self->m_hoverAlpha > 0.0f && isPointInRectF(self->m_btnCardSelectTextRect, x, y));
                 const bool hoverTranslateStatus = isPointInRectF(self->m_btnTranslateStatusRect, x, y);
-                const PinTranslateBarButton hoverTranslateBarBtn =
-                    (self->m_hoverAlpha > 0.05f && self->m_translateBarLayout.visible)
-                        ? PinContextMenuLayoutEngine::hitTestTranslateBar(
-                              self->m_translateBarLayout, static_cast<float>(x), static_cast<float>(y))
-                        : PinTranslateBarButton::None;
                 const bool hasSel = !self->m_selectedBlockIndices.empty() && self->m_editingTextReplaceIdx < 0;
                 const bool hoverCopyFloating = (hasSel && isPointInRectF(self->m_btnCopyFloatingRect, x, y));
                 const bool hoverCopyTableFloating = (hasSel && isPointInRectF(self->m_btnCopyTableFloatingRect, x, y));
@@ -1796,7 +1776,6 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                     hoverCopy != self->m_hoverCopy ||
                     hoverSave != self->m_hoverSave || hoverClose != self->m_hoverClose ||
                     hoverTranslateStatus != self->m_hoverTranslateStatus ||
-                    hoverTranslateBarBtn != self->m_hoverTranslateBarBtn ||
                     hoverCopyFloating != self->m_hoverCopyFloating ||
                     hoverCopyTableFloating != self->m_hoverCopyTableFloating ||
                     hoverOpenPanelFloating != self->m_hoverOpenPanelFloating ||
@@ -1823,7 +1802,6 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                     self->m_hoverSave = hoverSave;
                     self->m_hoverClose = hoverClose;
                     self->m_hoverTranslateStatus = hoverTranslateStatus;
-                    self->m_hoverTranslateBarBtn = hoverTranslateBarBtn;
                     self->m_hoverCopyFloating = hoverCopyFloating;
                     self->m_hoverCopyTableFloating = hoverCopyTableFloating;
                     self->m_hoverOpenPanelFloating = hoverOpenPanelFloating;
@@ -2176,10 +2154,7 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                 const bool showLiveTextHover = isTextCard
                     ? (allowAltHover || self->m_textSelectionMode)
                     : (allowAltHover || self->m_textSelectionMode || liveEnabled);
-                const bool cursorOnTranslateBar =
-                    self->m_translateBarLayout.visible &&
-                    isPointInRectF(self->m_translateBarLayout.barRect, x, y);
-                if (showLiveTextHover && !cursorOnTranslateBar && ocrReady) {
+                if (showLiveTextHover && ocrReady) {
                     int hovered = -1;
                     {
                         std::lock_guard<std::mutex> lock(self->m_ocrMutex);
@@ -2217,7 +2192,6 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                 self->m_hoverFold || self->m_hoverRotate || self->m_hoverInvert || self->m_hoverEdit ||
                 self->m_hoverText || self->m_hoverTranslate || self->m_hoverCopy || self->m_hoverSave ||
                 self->m_hoverClose || self->m_hoverTranslateStatus ||
-                self->m_hoverTranslateBarBtn != PinTranslateBarButton::None ||
                 self->m_hoverCopyFloating || self->m_hoverCopyTableFloating || self->m_hoverOpenPanelFloating ||
                 self->m_hoverHighlightFloating || self->m_hoverWavyFloating || self->m_hoverUnderlineFloating ||
                 self->m_hoverTextReplaceFloating || self->m_hoverTranslateFloating || self->m_hoverUndoFloating ||
@@ -2237,7 +2211,6 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
             self->m_hoverSave = false;
             self->m_hoverClose = false;
             self->m_hoverTranslateStatus = false;
-            self->m_hoverTranslateBarBtn = PinTranslateBarButton::None;
             self->m_hoverCopyFloating = false;
             self->m_hoverCopyTableFloating = false;
             self->m_hoverOpenPanelFloating = false;
@@ -2254,11 +2227,14 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
             self->m_hoveredBlockIndex = -1;
 
             const auto& extBar = PinFloatingBarWindow::instance();
+            const auto& extTransBar = PinTranslateBarWindow::instance();
             const bool ownsActiveAutoHideBar =
                 extBar.isVisible() && extBar.ownerHwnd() == hwnd && !extBar.isSticky();
-            if (extBar.isCursorInsideOrBridging(hwnd) || ownsActiveAutoHideBar) {
-                // 单一仲裁事实源：贴图与外置工具栏组成同一复合热区，交由 PinFloatingBarWindow
-                // 的 30ms 巡检 + 220ms 宽限期统一裁决，根治斜移擦边或 150ms 淡出定时器在鼠标下方误杀工具栏
+            const bool ownsActiveTranslateBar = extTransBar.isVisibleFor(hwnd);
+            if (extBar.isCursorInsideOrBridging(hwnd) || ownsActiveAutoHideBar ||
+                extTransBar.isCursorInsideOrBridging(hwnd) || ownsActiveTranslateBar) {
+                // 单一仲裁事实源：贴图与外置工具栏/外置翻译条组成同一复合热区，交由外置条的
+                // 30ms 巡检 + 220ms 宽限期统一裁决，根治跨缝移入时 150ms 淡出定时器误杀外置浮条
                 if (hadCanvasHover) {
                     self->render();
                 }
@@ -2350,8 +2326,8 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                 self->cancelFoldHoverPeek();
                 self->endResizeDrag();
                 self->m_pressedToolbarBtn = kPinBtnNone;
-                self->m_pressedTranslateBarBtn = PinTranslateBarButton::None;
                 self->m_isDragging = self->m_dragThresholdExceeded = self->m_pendingCtrlDragOut = false;
+                self->m_pendingRightDragOut = false;
                 self->m_hadSelectionOnLeftPress = self->m_leftPressMovedBeyondThreshold = self->m_leftPressStartedOnCanvas = false;
                 self->m_dragDidMoveWindow = false;
                 self->m_cropDragging = self->m_isSelectingText = self->m_isSelectingReplaceText = false;
@@ -2365,18 +2341,6 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
             if (self) {
                 const int upX = GET_X_LPARAM(lParam);
                 const int upY = GET_Y_LPARAM(lParam);
-                if (self->m_pressedTranslateBarBtn != PinTranslateBarButton::None) {
-                    const PinTranslateBarButton pressedBarBtn = self->m_pressedTranslateBarBtn;
-                    self->m_pressedTranslateBarBtn = PinTranslateBarButton::None;
-                    if (GetCapture() == hwnd) ReleaseCapture();
-                    const float slopPx = 4.0f * ((self->m_dpiScale > 0.0f) ? self->m_dpiScale : 1.0f);
-                    if (self->isTranslateBarButtonHitWithSlop(pressedBarBtn, upX, upY, slopPx)) {
-                        self->handleTranslateBarButtonClick(pressedBarBtn);
-                    } else {
-                        self->render();
-                    }
-                    return 0;
-                }
                 if (self->m_cropMode && self->m_cropDragging) {
                     RECT clientRc{};
                     GetClientRect(hwnd, &clientRc);
@@ -2559,21 +2523,6 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                 } else {
                     const int dblX = GET_X_LPARAM(lParam);
                     const int dblY = GET_Y_LPARAM(lParam);
-                    if (self->m_editingTextReplaceIdx < 0 && self->m_translateBarLayout.visible) {
-                        const PinTranslateBarButton barBtn = PinContextMenuLayoutEngine::hitTestTranslateBar(
-                            self->m_translateBarLayout, static_cast<float>(dblX), static_cast<float>(dblY));
-                        if (barBtn == PinTranslateBarButton::ToggleOriginal) {
-                            self->m_pressedTranslateBarBtn = barBtn;
-                            self->m_hoverTranslateBarBtn = barBtn;
-                            SetCapture(hwnd);
-                            self->render();
-                            return 0;
-                        }
-                        if (barBtn != PinTranslateBarButton::None ||
-                            isPointInRectF(self->m_translateBarLayout.barRect, dblX, dblY)) {
-                            return 0;
-                        }
-                    }
                     const int hitBtn = self->hitTestInteractiveButton(dblX, dblY);
                     if (hitBtn != kPinBtnNone) {
                         self->m_pressedToolbarBtn = hitBtn;
@@ -2651,13 +2600,37 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
         }
 
         case WM_RBUTTONDOWN: {
-            if (self) self->cancelFoldHoverPeek();
+            if (!self) break;
+            self->cancelFoldHoverPeek();
+            self->endResizeDrag();
+            self->m_pendingRightDragOut = false;
+            self->m_rightDragOutConsumed = false;
+            const bool busyWithLeftOp =
+                ((wParam & MK_LBUTTON) != 0) || self->m_isDragging ||
+                self->m_isSelectingText || self->m_pendingCtrlDragOut ||
+                self->m_isDraggingReplacePos || self->m_isSelectingReplaceText;
+            if (!busyWithLeftOp && !self->isEditingTextReplace() && !self->m_cropMode) {
+                POINT downScreenPt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+                if (ClientToScreen(hwnd, &downScreenPt)) {
+                    self->m_rightDownScreenPt = downScreenPt;
+                    self->m_pendingRightDragOut = true;
+                    SetCapture(hwnd);
+                }
+            }
             return 0;
         }
 
         case WM_RBUTTONUP: {
             // Direct2D 微晶自绘右键复合菜单（顶栏 6 枚快捷图标 + 实时不透明度滑块 + 精简列表）
             if (!self) break;
+            self->m_pendingRightDragOut = false;
+            if (GetCapture() == hwnd) {
+                ReleaseCapture();
+            }
+            if (self->m_rightDragOutConsumed) {
+                self->m_rightDragOutConsumed = false;
+                return 0;
+            }
             self->cancelFoldHoverPeek();
             self->endResizeDrag();
             if (self->m_zoomAnimating || self->m_zoomStageActive) {
@@ -2749,6 +2722,7 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                 if (GetWindowRect(hwnd, &wr)) {
                     PinFloatingBarWindow::instance().syncOwnerPosition(hwnd, wr);
                     PinNoteCaptionWindow::instance().syncOwnerPosition(hwnd, wr);
+                    PinTranslateBarWindow::instance().syncOwnerPosition(hwnd, wr);
                     PinBorderChromeWindow::instance().syncOwnerPosition(hwnd, wr);
                 }
                 const auto* wp = reinterpret_cast<const WINDOWPOS*>(lParam);
@@ -2768,6 +2742,7 @@ LRESULT CALLBACK PinWindow::pinWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
         case WM_NCDESTROY: {
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
             PinFloatingBarWindow::instance().hideIfOwnedBy(hwnd);
+            PinTranslateBarWindow::instance().hideIfOwnedBy(hwnd);
             PinNoteCaptionWindow::instance().removeOwner(hwnd);
             PinBorderChromeWindow::instance().removeOwner(hwnd);
             if (self) {

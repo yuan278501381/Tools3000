@@ -639,6 +639,21 @@ impl QuickLookPayload {
         self.cloud_placeholder || self.network_unavailable
     }
 
+    /// 当前载荷是否属于 CAD 工程图纸预览（含快照、降级占位与矢量 DXF）
+    pub fn is_cad_preview(&self) -> bool {
+        matches!(self.file_type.as_str(), "cad_snapshot" | "cad_dxf")
+            || self.preview_note_kind == "cad_snapshot"
+    }
+
+    /// 当主解码路径降级且本机注册了 Shell IPreviewHandler 时，是否应自动切入隔离原生宿主
+    pub fn should_auto_enter_native_preview(&self) -> bool {
+        if self.is_safe_notice_only() || self.encrypted || !self.native_preview_available {
+            return false;
+        }
+        (self.file_type == "office_legacy" && self.office_fallback)
+            || (self.file_type == "cad_snapshot" && self.design_fallback)
+    }
+
     pub fn type_badge_label(&self) -> String {
         let ext = self.extension.trim().trim_start_matches('.');
         if self.cloud_placeholder {
@@ -1296,5 +1311,42 @@ mod tests {
         }));
         assert!(!plain_doc.is_safe_notice_only());
         assert_eq!(plain_doc.type_badge_label(), "DOCX");
+    }
+
+    #[test]
+    fn cad_native_preview_auto_entry_and_classification_contract() {
+        use serde_json::json;
+
+        let cad_fallback_native = QuickLookPayload::from_json(&json!({
+            "exists": true,
+            "type": "cad_snapshot",
+            "extension": "dwg",
+            "designFallback": true,
+            "nativePreviewAvailable": true
+        }));
+        assert!(cad_fallback_native.is_cad_preview());
+        assert!(cad_fallback_native.should_auto_enter_native_preview());
+        assert_eq!(cad_fallback_native.type_badge_label(), "DWG");
+
+        let cad_fallback_no_handler = QuickLookPayload::from_json(&json!({
+            "exists": true,
+            "type": "cad_snapshot",
+            "extension": "dwt",
+            "designFallback": true,
+            "nativePreviewAvailable": false
+        }));
+        assert!(cad_fallback_no_handler.is_cad_preview());
+        assert!(!cad_fallback_no_handler.should_auto_enter_native_preview());
+        assert_eq!(cad_fallback_no_handler.type_badge_label(), "DWT");
+
+        let cad_decoded_snapshot = QuickLookPayload::from_json(&json!({
+            "exists": true,
+            "type": "image",
+            "extension": "dwg",
+            "previewNoteKind": "cad_snapshot",
+            "nativePreviewAvailable": true
+        }));
+        assert!(cad_decoded_snapshot.is_cad_preview());
+        assert!(!cad_decoded_snapshot.should_auto_enter_native_preview());
     }
 }

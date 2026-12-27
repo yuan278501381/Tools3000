@@ -38,9 +38,9 @@
 namespace tools3000::capture {
 
 namespace PinMemoryConstants {
-/// 单张贴图自动后台静默预热 OCR 的最大像素数（约 2560x1484 = 3.8 MP）；
-/// 超过该阈值的 4K/8K 全屏大图或长截图采用「首次悬停 / 显式点击按需 P0 触发」，杜绝盲目消耗内存
-inline constexpr uint64_t kAutoWarmupMaxPixels = 3'800'000ULL;
+/// 单张贴图自动后台静默预热 OCR 的最大像素数（2.0 MP，如 1600x1250 卡片/常规片段）；
+/// 超过该阈值的半屏/2K/4K 大图（例如 2146x1562）或长截图采用「首次悬停 / 显式点击按需 P0 触发」，杜绝纯贴图看图盲目拉起重型 OCR 进程
+inline constexpr uint64_t kAutoWarmupMaxPixels = 2'000'000ULL;
 
 /// 当桌面同时存活的贴图总数超过该阈值时，后续新贴图自动转为「首次悬停按需触发」，杜绝批量贴图风暴
 inline constexpr size_t kAutoWarmupMaxActivePins = 6u;

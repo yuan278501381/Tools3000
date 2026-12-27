@@ -100,7 +100,7 @@ bool makePrimaryButtonSpecForId(std::string_view id,
     }
     if (id == "pen") {
         out = {ToolbarCommand::SelectTool,
-               (state.currentTool == MarkupTool::Highlight ? MarkupTool::Highlight : MarkupTool::Pen),
+               state.resolvePenSlotTool(),
                {}, L"", 32.0f, 0, LineStyle::Solid, ArrowStyle::Standard, false, false, false, sepBefore};
         return true;
     }
@@ -125,9 +125,7 @@ bool makePrimaryButtonSpecForId(std::string_view id,
         return true;
     }
     if (id == "mosaic") {
-        const bool blurSelected = (state.currentTool == MarkupTool::Blur) ||
-                                  (state.currentTool == MarkupTool::Mosaic && state.currentMosaicType == 1);
-        out = {ToolbarCommand::SelectTool, blurSelected ? MarkupTool::Blur : MarkupTool::Mosaic,
+        out = {ToolbarCommand::SelectTool, state.resolvePrivacySlotTool(),
                {}, L"", 32.0f, 0, LineStyle::Solid, ArrowStyle::Standard, false, false, false, sepBefore};
         return true;
     }
@@ -264,7 +262,15 @@ std::vector<ButtonSpec> primaryButtonSpecs(const CaptureState& state, bool zh) {
             50.0f, state.recordSetup.qualityLevel, LineStyle::Solid, ArrowStyle::Standard, false, false, false, false
         });
 
-        // 4. 录后输出模式与镜头点击效果切换 (原样直出 / 无效果 / 点击波纹 / 自动运镜 / 波纹+运镜)
+        // 4. 单次会话「本次进入演播室」紧凑图标开关 (仅覆盖本次录制，不改全局默认配置)
+        const bool isGifFormat = (state.recordSetup.format == RecordFormat::GIF);
+        specs.push_back({
+            ToolbarCommand::RecordToggleStudio, MarkupTool::Rectangle, {},
+            L"", 32.0f, isGifFormat ? 1 : 0, LineStyle::Solid, ArrowStyle::Standard,
+            state.recordSetup.studioMode && !isGifFormat, false, false, true // separator
+        });
+
+        // 5. 录后输出模式与镜头点击效果切换 (原样直出 / 无效果 / 点击波纹 / 自动运镜 / 波纹+运镜)
         const bool autoZoomOn = state.recordSetup.studioMode && (state.recordSetup.zoomEffectMode != 0);
         std::wstring clickText;
         if (!state.recordSetup.studioMode) {
@@ -283,7 +289,7 @@ std::vector<ButtonSpec> primaryButtonSpecs(const CaptureState& state, bool zh) {
             clickText,
             zh ? 98.0f : 108.0f, 0, LineStyle::Solid, ArrowStyle::Standard,
             state.recordSetup.studioMode && (state.recordSetup.showClickEffects || autoZoomOn),
-            false, false, true // separator
+            false, false, false
         });
 
         // 5. 按键回显 (Keycast) — 标准 32x32 正圆角方形热区
@@ -2203,6 +2209,13 @@ std::wstring tooltipForButton(
         case ToolbarCommand::RecordToggleFormat: return chinese ? L"录制格式 (MP4 / GIF)" : L"Recording Format (MP4 / GIF)";
         case ToolbarCommand::RecordCycleFps: return chinese ? L"录制帧率" : L"Frame Rate";
         case ToolbarCommand::RecordCycleQuality: return chinese ? L"录制画质" : L"Video Quality";
+        case ToolbarCommand::RecordToggleStudio:
+            if (button.intParam == 1) {
+                return tools3000::core::trWCstrFor(chinese, L"GIF 格式直接保存，不进入演播室", L"GIF saves directly without Studio");
+            }
+            return button.boolParam
+                ? tools3000::core::trWCstrFor(chinese, L"本次录完进入演播室（已开 · 仅本次生效）", L"Enter Studio after this recording (ON · This session only)")
+                : tools3000::core::trWCstrFor(chinese, L"本次录完进入演播室（已关 · 仅本次生效）", L"Enter Studio after this recording (OFF · This session only)");
         case ToolbarCommand::RecordCycleClickEffect: return chinese ? L"鼠标自动运镜与点击波纹" : L"Auto Zoom & Click Ripple";
         case ToolbarCommand::RecordToggleKeycast: return chinese ? L"按键回显 (Keycast)" : L"Keycast Overlay";
         case ToolbarCommand::RecordToggleSystemAudio:

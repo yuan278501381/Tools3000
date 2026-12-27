@@ -157,6 +157,7 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button, bool point
         button.command != ToolbarCommand::SideCycleAspectRatio &&
         button.command != ToolbarCommand::ToggleAspectRatioPopup &&
         button.command != ToolbarCommand::SideInvertSelection &&
+        button.command != ToolbarCommand::RecordToggleStudio &&
         button.command != ToolbarCommand::RecordToggleKeycast &&
         button.command != ToolbarCommand::RecordToggleSystemAudio &&
         button.command != ToolbarCommand::RecordToggleMicrophone &&
@@ -1219,7 +1220,7 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button, bool point
 
         case ToolbarCommand::ToggleEffectBrushMode: {
             const bool wantFreehand = (button.intParam != 0);
-            m_state->effectFreehandMode = wantFreehand;
+            m_state->applyEffectFreehandMode(wantFreehand);
             const bool zh = tools3000::core::isUiLanguageChinese();
             m_state->loupeToastUntil = GetTickCount() + 1300;
             m_state->loupeToastMessage = wantFreehand
@@ -1533,17 +1534,17 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button, bool point
         }
 
         case ToolbarCommand::SelectMosaicType:
-            m_state->currentMosaicType = button.intParam;
+            m_state->currentMosaicType = std::clamp(button.intParam, 0, 1);
             m_state->openSubmenu = SubmenuType::None;
             if (m_state->currentTool == MarkupTool::Mosaic || m_state->currentTool == MarkupTool::Blur) {
-                m_state->currentTool = (button.intParam == 1) ? MarkupTool::Blur : MarkupTool::Mosaic;
+                m_state->currentTool = (m_state->currentMosaicType == 1) ? MarkupTool::Blur : MarkupTool::Mosaic;
             }
             if (m_state->activeElement &&
                 (m_state->activeElement->tool == MarkupTool::Mosaic || m_state->activeElement->tool == MarkupTool::Blur)) {
                 m_state->markup.pushUndoSnapshot();
                 resetCoalescedUndo(*m_state);
-                m_state->activeElement->tool = (button.intParam == 1) ? MarkupTool::Blur : MarkupTool::Mosaic;
-                m_state->activeElement->mosaicBlockSize = (button.intParam == 1)
+                m_state->activeElement->tool = (m_state->currentMosaicType == 1) ? MarkupTool::Blur : MarkupTool::Mosaic;
+                m_state->activeElement->mosaicBlockSize = (m_state->currentMosaicType == 1)
                     ? (std::max)(5, m_state->currentStrokeWidth * 3)
                     : (std::max)(4, m_state->currentStrokeWidth * 2);
                 m_state->currentTool = m_state->activeElement->tool;
@@ -1554,6 +1555,7 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button, bool point
             break;
 
         case ToolbarCommand::SelectTextMarkupMode: {
+            m_state->lastPenSlotTool = MarkupTool::Highlight;
             m_state->currentTextMarkupMode = static_cast<TextMarkupMode>(
                 std::clamp(button.intParam, 0, static_cast<int>(TextMarkupMode::RectRegion)));
             m_state->openSubmenu = SubmenuType::None;
@@ -1657,6 +1659,20 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button, bool point
 
         case ToolbarCommand::RecordCycleClickEffect: {
             openDropdownMenu(DropdownType::RecordClickEffect, button.rect);
+            break;
+        }
+
+        case ToolbarCommand::RecordToggleStudio: {
+            if (m_state->recordSetup.format != RecordFormat::GIF) {
+                const bool nextStudio = m_state->recordSetup.toggleSessionStudioMode();
+                const bool zh = tools3000::core::isUiLanguageChinese();
+                m_state->loupeToastUntil = GetTickCount() + 1800;
+                m_state->loupeToastMessage = nextStudio
+                    ? tools3000::core::trWCstrFor(zh, L"本次录完进入演播室（已开 · 不改默认设置）", L"Enter Studio after this recording (ON · Session only)")
+                    : tools3000::core::trWCstrFor(zh, L"本次录完直接保存（演播室已关 · 不改默认设置）", L"Save directly after this recording (Studio OFF · Session only)");
+                m_state->toolbarLayoutValid = false;
+                m_renderer->invalidate();
+            }
             break;
         }
 
@@ -2258,6 +2274,7 @@ void CaptureInput::executeToolbarCommand(const ToolbarButton& button, bool point
         case ToolbarCommand::SelectStartCap:
         case ToolbarCommand::SelectEndCap:
         case ToolbarCommand::SelectMosaicType:
+        case ToolbarCommand::ToggleEffectBrushMode:
         case ToolbarCommand::SelectTextMarkupMode:
         case ToolbarCommand::ToggleNumberShape:
         case ToolbarCommand::ToggleSpotlightShape:

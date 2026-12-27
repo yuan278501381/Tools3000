@@ -1070,7 +1070,7 @@ StylePopoverCommitResult applyStylePopoverItem(CaptureState& state, int hitIndex
         case StylePopoverHitKind::EffectModeOption: {
             if (type == StylePopoverType::EffectBrushStyle) {
                 const bool wantFreehand = (item.intParam != 0);
-                state.effectFreehandMode = wantFreehand;
+                state.applyEffectFreehandMode(wantFreehand);
                 state.loupeToastUntil = GetTickCount() + 1300;
                 state.loupeToastMessage = wantFreehand
                     ? tools3000::core::trWCstrFor(zh, L"已切换为自由画笔涂抹", L"Switched to Freehand Brush")

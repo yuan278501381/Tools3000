@@ -101,6 +101,16 @@ inline constexpr bool isScreenCaptureBuiltinCommand(BuiltinCommand cmd) noexcept
            cmd == BuiltinCommand::CaptureRegionTranslate;
 }
 
+/// 判断内置命令是否自带独立原生实时 OSD（命中时直接隐藏手势轨迹，避免双重弹窗重叠）
+inline constexpr bool isLiveOsdBuiltinCommand(BuiltinCommand cmd) noexcept {
+    return cmd == BuiltinCommand::BrightnessUp ||
+           cmd == BuiltinCommand::BrightnessDown ||
+           cmd == BuiltinCommand::AppVolumeUp ||
+           cmd == BuiltinCommand::AppVolumeDown ||
+           cmd == BuiltinCommand::AppVolumeMute ||
+           cmd == BuiltinCommand::DisableGesturesForCurrentApp;
+}
+
 class GestureDispatchWorker;
 
 class GestureEngine {
@@ -459,6 +469,7 @@ private:
 
     /// 处理已划出方向轨迹后的末端修饰键/滚轮后缀 (Issue #272，调用方须持 m_mutex)
     void ensureTrackingContextResolvedLocked();
+    void presentActionFeedbackHudLocked(const GestureAction& action, bool silentToast);
     bool handleStrokeSuffixLocked(const MouseEvent& event);
     void setSuffixSwallowUpLocked(MouseEventType downType) noexcept;
     bool consumeSuffixSwallowUpLocked(MouseEventType upType) noexcept;

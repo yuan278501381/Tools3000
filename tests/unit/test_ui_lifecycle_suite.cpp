@@ -1259,6 +1259,7 @@ TEST(KeyboardRemapperF13ToF24Test, ParsingFormattingAndDriverInjectedGuardrails)
     using tools3000::core::KeyboardHook;
     using tools3000::keyboard_remapper::KeyboardRemapper;
     using tools3000::keyboard_remapper::kRemapperInjectedTag;
+    using tools3000::keyboard_remapper::kRemapperOutputTag;
     using tools3000::keyboard_remapper::REMAP_MOD_ALT;
     using tools3000::keyboard_remapper::REMAP_MOD_CTRL;
     using tools3000::keyboard_remapper::REMAP_MOD_SHIFT;
@@ -1312,9 +1313,10 @@ TEST(KeyboardRemapperF13ToF24Test, ParsingFormattingAndDriverInjectedGuardrails)
     razerF24.dwExtraInfo = 0x15320001u;  // 第三方外设驱动自定义签名
     EXPECT_TRUE(KeyboardRemapper::shouldAcceptLowLevelKeyEvent(razerF24));
 
-    // Tools3000 自身内部注入标签 (T3KR / T3KB / T3PQ / T3KT) 即使是 F24 也必须 100% 拒绝
+    // Tools3000 自身内部注入标签 (T3KR / T3RO / T3KB / T3PQ / T3KT) 即使是 F24 也必须 100% 拒绝
     for (ULONG_PTR ownTag : {
              kRemapperInjectedTag,
+             kRemapperOutputTag,
              KeyboardHook::kInternalKeyboardExtraInfoTag,
              static_cast<ULONG_PTR>(0x54335051u),
              static_cast<ULONG_PTR>(0x54334B54u)}) {

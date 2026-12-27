@@ -52,6 +52,16 @@ pub extern "C" fn t3k_clip_ui_set_native_drag_handler(
 }
 
 #[no_mangle]
+pub extern "C" fn t3k_clip_ui_set_pin_drag_handler(
+    handler: Option<crate::pin_drag_out::PinDragExecFn>,
+    user_data: *mut c_void,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        crate::pin_drag_out::set_pin_drag_handler(handler, user_data as usize);
+    }));
+}
+
+#[no_mangle]
 pub extern "C" fn t3k_clip_ui_shutdown() {
     let _ = catch_unwind(AssertUnwindSafe(|| {
         ui_runtime::shutdown_runtime();

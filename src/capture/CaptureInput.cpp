@@ -29,6 +29,7 @@
 #include "capture/CaptureTextEditor.h"
 #include "capture/CaptureDropdownMenu.h"
 #include "capture/CaptureStylePopover.h"
+#include "capture/CaptureMarkupPreferences.h"
 #include "capture/CaptureHudPalette.h"
 #include "capture/MarkupBaseHelper.h"
 #include "capture/CaptureModelessPinHelper.h"
@@ -588,7 +589,9 @@ void CaptureInput::updateHoverCursor(POINT point) {
         }
 
         // ========== Level 4.5: 长图工作台按住 Space 临时抓手浏览 ==========
-        if (!cur && m_state->isLongImageMode() && ((GetKeyState(VK_SPACE) & 0x8000) != 0)) {
+        if (!cur && m_state->isLongImageMode() &&
+            !tools3000::core::WinUtils::isAutomatedTestEnvironment() &&
+            ((GetAsyncKeyState(VK_SPACE) & 0x8000) != 0)) {
             const auto& stg = m_state->longCanvas.stageRect;
             if (point.x >= stg.left && point.x <= stg.right && point.y >= stg.top && point.y <= stg.bottom) {
                 cur = LoadCursor(nullptr, IDC_SIZEALL);
@@ -931,15 +934,16 @@ void CaptureInput::setCurrentTool(MarkupTool tool) {
             m_state->activeElement = nullptr;
         }
     }
-    if (tool == MarkupTool::Blur) {
-        m_state->currentMosaicType = 1;
-    }
+    const bool slotPrefChanged = m_state->recordCompositeSlotSelection(tool);
     if (tool != m_state->currentTool) {
         m_state->switchToolFamily(m_state->currentTool, tool);
         m_state->isEditingOutlineColor = false;
         m_state->currentShapeColorChannel = 0;
     }
     m_state->currentTool = tool;
+    if (slotPrefChanged) {
+        saveUserMarkupPreferences(*m_state);
+    }
     m_state->isMarkupToolActive = true;
     m_state->isMarking = false;
     m_state->isTextMarkupStreaming = false;
@@ -960,10 +964,7 @@ void CaptureInput::setCurrentTool(MarkupTool tool) {
 }
 
 void CaptureInput::toggleOrSetTool(MarkupTool tool) {
-    const bool samePrivacyGroup =
-        (tool == MarkupTool::Mosaic || tool == MarkupTool::Blur) &&
-        (m_state->currentTool == MarkupTool::Mosaic || m_state->currentTool == MarkupTool::Blur);
-    if (m_state->isMarkupToolActive && (m_state->currentTool == tool || samePrivacyGroup)) {
+    if (m_state->shouldToggleOffCompositeSlot(tool)) {
         m_state->isMarkupToolActive = false;
         closeAllCapturePopups(*m_state, false);
         m_state->toolbarLayoutValid = false;
@@ -972,11 +973,7 @@ void CaptureInput::toggleOrSetTool(MarkupTool tool) {
         syncShortcutHintContext();
     } else {
         m_state->isMarkupToolActive = true;
-        const MarkupTool resolvedTool =
-            (tool == MarkupTool::Mosaic && m_state->currentMosaicType == 1)
-                ? MarkupTool::Blur
-                : tool;
-        setCurrentTool(resolvedTool);
+        setCurrentTool(m_state->resolveCompositeSlotTool(tool));
     }
 }
 
@@ -3017,10 +3014,14 @@ LRESULT CaptureInput::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             handleAsyncElementRefined(hwnd);
             return 0;
         case WM_CAPTURECHANGED:
-        case WM_CANCELMODE:
+        case WM_CANCELMODE: {
+            if (msg == WM_CAPTURECHANGED && reinterpret_cast<HWND>(lParam) == hwnd) return 0;
             cancelToolbarButtonPress();
+            const bool resetAnyDrag = resetCaptureTransientDragStatesOnCaptureLoss(*m_state);
             if (msg == WM_CANCELMODE && GetCapture() == hwnd) ReleaseCapture();
+            if (resetAnyDrag && m_renderer) m_renderer->invalidate();
             return 0;
+        }
         case WM_SETCURSOR:
         case WM_MBUTTONDOWN:
         case WM_MBUTTONUP:

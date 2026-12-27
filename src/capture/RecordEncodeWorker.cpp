@@ -23,12 +23,16 @@ extern "C" {
 #include <libswscale/swscale.h>
 }
 
+#define TOOLS3000_SCREENRECORDER_ENABLE_CODEC_HELPERS
+#include "capture/ScreenRecorderAsyncQueue.h"
+
 #include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
 #include <cstring>
 #include <objbase.h>
+#include <opencv2/core/utility.hpp>
 #include <optional>
 #include <vector>
 
@@ -196,6 +200,9 @@ void applyDiscreteHwCodecOptions(AVCodecContext* ctx, const char* name) {
         av_opt_set(ctx->priv_data, "preset", "p4", 0);
         av_opt_set(ctx->priv_data, "tune", "ll", 0);
         av_opt_set(ctx->priv_data, "rc", "vbr", 0);
+        av_opt_set_int(ctx->priv_data, "zerolatency", 1, 0);
+        av_opt_set_int(ctx->priv_data, "delay", 0, 0);
+        av_opt_set_int(ctx->priv_data, "rc-lookahead", 0, 0);
     } else if (std::strstr(name, "_amf") != nullptr) {
         av_opt_set(ctx->priv_data, "usage", "lowlatency", 0);
         av_opt_set(ctx->priv_data, "quality", "balanced", 0);
@@ -206,15 +213,20 @@ void applyDiscreteHwCodecOptions(AVCodecContext* ctx, const char* name) {
 
 AVPixelFormat pickVideoPixFmt(const AVCodec* codec) {
     const bool mediaFoundation = codec && std::strstr(codec->name, "_mf") != nullptr;
+    const bool hardwareNv12Preferred = codec && (
+        mediaFoundation ||
+        std::strstr(codec->name, "_nvenc") != nullptr ||
+        std::strstr(codec->name, "_amf") != nullptr ||
+        std::strstr(codec->name, "_qsv") != nullptr);
     const void* configs = nullptr;
     int count = 0;
     const int result = avcodec_get_supported_config(
         nullptr, codec, AV_CODEC_CONFIG_PIX_FORMAT, 0, &configs, &count);
     if (result < 0 || !configs || count <= 0) {
-        return mediaFoundation ? AV_PIX_FMT_NV12 : AV_PIX_FMT_YUV420P;
+        return hardwareNv12Preferred ? AV_PIX_FMT_NV12 : AV_PIX_FMT_YUV420P;
     }
     const auto* formats = static_cast<const AVPixelFormat*>(configs);
-    const std::array<AVPixelFormat, 7> preferred = mediaFoundation
+    const std::array<AVPixelFormat, 7> preferred = hardwareNv12Preferred
         ? std::array<AVPixelFormat, 7>{AV_PIX_FMT_NV12, AV_PIX_FMT_YUV420P, AV_PIX_FMT_YUVJ420P,
                                        AV_PIX_FMT_BGRA, AV_PIX_FMT_BGR0, AV_PIX_FMT_YUV444P, AV_PIX_FMT_P010}
         : std::array<AVPixelFormat, 7>{AV_PIX_FMT_YUV420P, AV_PIX_FMT_NV12, AV_PIX_FMT_YUVJ420P,
@@ -406,6 +418,7 @@ public:
                 attempt->max_b_frames = 0;
                 attempt->bit_rate = targetBitrate;
                 attempt->pix_fmt = pickVideoPixFmt(candidate);
+                applyBt709MetadataIfYuv420(attempt);
                 if (m_fmtCtx->oformat->flags & AVFMT_GLOBALHEADER) {
                     attempt->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
                 }
@@ -576,6 +589,12 @@ public:
         m_videoFrame->format = m_videoCtx->pix_fmt;
         m_videoFrame->width = cfg.width;
         m_videoFrame->height = cfg.height;
+        if (m_videoCtx->pix_fmt == AV_PIX_FMT_NV12 || m_videoCtx->pix_fmt == AV_PIX_FMT_YUV420P) {
+            m_videoFrame->colorspace = AVCOL_SPC_BT709;
+            m_videoFrame->color_primaries = AVCOL_PRI_BT709;
+            m_videoFrame->color_trc = AVCOL_TRC_BT709;
+            m_videoFrame->color_range = AVCOL_RANGE_MPEG;
+        }
         if (av_frame_get_buffer(m_videoFrame, 0) < 0) return false;
 
         m_width = cfg.width;
@@ -599,25 +618,27 @@ public:
                 srcData, wf.width, wf.height, wf.stride, pixFmt, wf.pts, wf.isKeyFrame != 0);
         }
         if (!m_videoCtx || !m_videoFrame || !m_videoPkt || !srcData) return false;
-        const AVPixelFormat srcFmt = (wf.pixelFormat == 0) ? AV_PIX_FMT_BGRA : AV_PIX_FMT_BGR24;
-        if (!m_swsCtx || m_swsSrcFmt != srcFmt) {
-            if (m_swsCtx) {
-                sws_freeContext(m_swsCtx);
-                m_swsCtx = nullptr;
-            }
-            m_swsCtx = sws_getContext(
-                m_width, m_height, srcFmt,
-                m_width, m_height, m_videoCtx->pix_fmt,
-                SWS_FAST_BILINEAR, nullptr, nullptr, nullptr);
-            if (!m_swsCtx) return false;
-            m_swsSrcFmt = srcFmt;
-        }
-
         if (av_frame_make_writable(m_videoFrame) < 0) return false;
         const int bpp = (wf.pixelFormat == 0) ? 4 : 3;
-        if (!safeSwsScalePackedToAvFrame(
-                m_swsCtx, srcData, wf.stride, m_width, m_height, bpp, m_videoFrame, &m_swsScratch)) {
-            return false;
+        if (!tryFastParallelBgrToYuv420AvFrame(
+                srcData, wf.stride, m_width, m_height, bpp, m_videoFrame)) {
+            const AVPixelFormat srcFmt = (wf.pixelFormat == 0) ? AV_PIX_FMT_BGRA : AV_PIX_FMT_BGR24;
+            if (!m_swsCtx || m_swsSrcFmt != srcFmt) {
+                if (m_swsCtx) {
+                    sws_freeContext(m_swsCtx);
+                    m_swsCtx = nullptr;
+                }
+                m_swsCtx = sws_getContext(
+                    m_width, m_height, srcFmt,
+                    m_width, m_height, m_videoCtx->pix_fmt,
+                    SWS_FAST_BILINEAR, nullptr, nullptr, nullptr);
+                if (!m_swsCtx) return false;
+                m_swsSrcFmt = srcFmt;
+            }
+            if (!safeSwsScalePackedToAvFrame(
+                    m_swsCtx, srcData, wf.stride, m_width, m_height, bpp, m_videoFrame, &m_swsScratch)) {
+                return false;
+            }
         }
         m_videoFrame->pts = wf.pts;
         m_videoFrame->pict_type = (wf.isKeyFrame != 0) ? AV_PICTURE_TYPE_I : AV_PICTURE_TYPE_NONE;

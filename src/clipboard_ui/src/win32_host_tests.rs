@@ -655,3 +655,38 @@ fn reannotate_entries_and_note_icons_enforce_issue_464_contracts() {
         "ui_runtime.rs must wire ctx_menu_is_image, action_reannotate i18n, and shared emit_edit_image_action across all 3 entries"
     );
 }
+
+#[test]
+fn native_drag_and_pointer_reset_force_hide_hover_preview_and_verify_cursor_bounds() {
+    let runtime_src = include_str!("ui_runtime.rs");
+    assert!(
+        runtime_src.contains("fn force_hide_hover_preview_now(arm_post_drag_suppress: bool)"),
+        "ui_runtime.rs must define force_hide_hover_preview_now to unconditionally notify host hide across drag boundaries"
+    );
+    assert!(
+        runtime_src.matches("force_hide_hover_preview_now(true)").count() >= 3,
+        "card_drag_start, native_drag_trigger_sink, and finish_drag_ui_state must all invoke force_hide_hover_preview_now(true)"
+    );
+    let grab_cancel_pos = runtime_src
+        .find("LocalWin32Event::PointerGrabCancel => {")
+        .expect("PointerGrabCancel branch missing");
+    let grab_cancel_snippet = &runtime_src[grab_cancel_pos..(grab_cancel_pos + 600).min(runtime_src.len())];
+    let hide_pos = grab_cancel_snippet
+        .find("force_hide_hover_preview_now(false);")
+        .expect("PointerGrabCancel must invoke force_hide_hover_preview_now(false)");
+    let exit_pos = grab_cancel_snippet
+        .find("PointerExited")
+        .expect("PointerGrabCancel must dispatch PointerExited");
+    assert!(
+        hide_pos < exit_pos,
+        "PointerGrabCancel must clear hover preview state and notify host hide before dispatching PointerExited"
+    );
+    assert!(
+        runtime_src.contains("is_cursor_inside_popup_window()"),
+        "card_hover_changed and its open_timer must verify live Win32 cursor bounds inside clipboard popup window"
+    );
+    assert!(
+        !is_cursor_inside_client_area(HWND(std::ptr::null_mut())),
+        "null HWND must never report cursor inside client area"
+    );
+}

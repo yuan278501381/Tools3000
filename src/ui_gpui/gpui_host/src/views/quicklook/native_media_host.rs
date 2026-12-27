@@ -199,26 +199,24 @@ impl QuickLookAppView {
         self.office_pdf.active_pdf_mode && self.office_pdf.is_ready() && !self.office_native_mode
     }
 
-    /// 文件详情就绪后自动拉起对应的增强渲染链路（Office 高清 PDF 缓存 / 原生视频 MFPlay）
+    /// 文件详情就绪后自动拉起对应的增强渲染链路（Office 高清 PDF 缓存 / CAD 与旧版 Office 原生宿主 / 原生视频 MFPlay）
     pub(super) fn on_payload_ready_native_media(&mut self, seq: u64, cx: &mut Context<Self>) {
         if !is_ipc_connected() || self.payload.is_safe_notice_only() {
             return;
         }
         let is_video = self.payload.file_type == "video";
-        let is_office_legacy = self.payload.file_type == "office_legacy";
         let is_office_like = matches!(self.payload.file_type.as_str(), "presentation" | "office_legacy")
             || (self.payload.file_type == "document" && self.payload.office_fallback);
         let encrypted = self.payload.encrypted;
         let has_pdf_engine = !self.payload.office_pdf_engine.is_empty();
-        let office_fallback = self.payload.office_fallback;
-        let native_preview_available = self.payload.native_preview_available;
+        let should_auto_native = self.payload.should_auto_enter_native_preview();
         let native_video_playable = self.payload.native_video_playable;
 
         // 1. PPT/PPTX/旧版 Office：优先后台静默转缓存 PDF 实现 100% 原版排版幻灯片翻页
         if is_office_like && !encrypted && has_pdf_engine {
             self.start_office_pdf_conversion(seq, cx);
-        } else if is_office_legacy && office_fallback && !encrypted && native_preview_available {
-            // 若未安装转 PDF 引擎但本机注册了 Shell IPreviewHandler，自动启用原生 COM 预览避免落入降级卡
+        } else if should_auto_native {
+            // 若旧版 Office 或 CAD 图纸未内嵌可解码预览且本机注册了 Shell IPreviewHandler，自动启用隔离原生 COM 预览
             self.toggle_office_native_mode(cx);
         }
 
@@ -244,8 +242,13 @@ impl QuickLookAppView {
         if enabled {
             self.sync_native_host_stage_rect_now(false);
         }
+        let is_cad = self.payload.is_cad_preview();
         self.push_toast(if enabled {
-            i18n::tr_zh_str("已切换至本机 Office/WPS 隔离原生渲染视图")
+            if is_cad {
+                i18n::tr_zh_str("已切换至本机 CAD 隔离原生渲染视图")
+            } else {
+                i18n::tr_zh_str("已切换至本机 Office/WPS 隔离原生渲染视图")
+            }
         } else {
             i18n::tr_zh_str("已切回 Tools3000 零依赖极速预览视图")
         });
@@ -690,6 +693,194 @@ impl QuickLookAppView {
                             .child(
                                 h_dir()
                                     .id("ql-office-fallback-open")
+                                    .h(px(34.0))
+                                    .px(px(16.0))
+                                    .gap(px(6.0))
+                                    .rounded(px(R_CONTROL))
+                                    .items_center()
+                                    .cursor_pointer()
+                                    .bg(pal.accent)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.open_default_and_hide(cx);
+                                    }))
+                                    .child(
+                                        lucide_svg("external-link", 14.0)
+                                            .flex_shrink_0()
+                                            .text_color(gpui_kit::white()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(crate::typography::fpx(
+                                                crate::typography::TYPE_BODY,
+                                            ))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(gpui_kit::white())
+                                            .whitespace_nowrap()
+                                            .child(i18n::tr_zh("默认程序打开 (Enter)")),
+                                    ),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// 渲染无内嵌缩略图 CAD 图纸友好降级提示卡（准确说明 THUMBSAVE=0 与系统 CAD 预览组件状态）
+    pub(super) fn render_cad_fallback_card(
+        &self,
+        pal: GpuiPalette,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        let can_native = self.payload.native_preview_available;
+        let ext_upper = self.payload.extension.to_ascii_uppercase();
+        let meta_label = self.payload.design_meta.clone();
+        let desc_str = if can_native {
+            i18n::tr_zh(
+                "该 CAD 图纸未内嵌预览缩略图（如保存时设置了 THUMBSAVE=0），可点击上方「原生」或下方按钮使用系统 CAD 预览组件，或按 Enter 使用默认 CAD 软件打开",
+            )
+        } else {
+            i18n::tr_zh(
+                "该 CAD 图纸未内嵌预览缩略图（如保存时设置了 THUMBSAVE=0），且系统未注册可用 CAD 预览组件；请按 Enter 使用默认 CAD 软件打开",
+            )
+        };
+
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .p(px(28.0))
+            .child(
+                v_flex()
+                    .w(px(520.0))
+                    .max_w_full()
+                    .p(px(24.0))
+                    .gap(px(14.0))
+                    .rounded(px(R_CARD))
+                    .bg(pal.surface_elevated)
+                    .border_1()
+                    .border_color(pal.border_subtle)
+                    .items_center()
+                    .child(
+                        div()
+                            .size(px(54.0))
+                            .rounded(px(14.0))
+                            .bg(pal.accent_soft)
+                            .border_1()
+                            .border_color(pal.accent_border)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(lucide_svg("compass", 26.0).text_color(pal.accent_text)),
+                    )
+                    .child(
+                        div()
+                            .text_center()
+                            .text_size(crate::typography::fpx(crate::typography::TYPE_SUBHEAD))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(pal.text_primary)
+                            .child(i18n::tr_zh("该 CAD 图纸未内嵌预览缩略图")),
+                    )
+                    .child(
+                        div()
+                            .text_center()
+                            .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(pal.text_secondary)
+                            .child(desc_str),
+                    )
+                    .child(
+                        h_dir()
+                            .gap(px(8.0))
+                            .items_center()
+                            .flex_wrap()
+                            .justify_center()
+                            .when(!ext_upper.is_empty(), |r| {
+                                r.child(
+                                    div()
+                                        .px(px(8.0))
+                                        .py(px(2.0))
+                                        .rounded(px(R_CHIP))
+                                        .bg(pal.surface_bg)
+                                        .border_1()
+                                        .border_color(pal.border_subtle)
+                                        .font_family(cached_mono_font_family())
+                                        .text_size(crate::typography::fpx(
+                                            crate::typography::TYPE_CAPTION,
+                                        ))
+                                        .text_color(pal.text_secondary)
+                                        .child(ltr_isolate(&ext_upper)),
+                                )
+                            })
+                            .when(!meta_label.is_empty(), |r| {
+                                r.child(
+                                    div()
+                                        .px(px(8.0))
+                                        .py(px(2.0))
+                                        .rounded(px(R_CHIP))
+                                        .bg(pal.surface_bg)
+                                        .border_1()
+                                        .border_color(pal.border_subtle)
+                                        .font_family(cached_mono_font_family())
+                                        .text_size(crate::typography::fpx(
+                                            crate::typography::TYPE_CAPTION,
+                                        ))
+                                        .text_color(pal.text_secondary)
+                                        .child(ltr_isolate(&meta_label)),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .font_family(cached_mono_font_family())
+                                    .text_size(crate::typography::fpx(
+                                        crate::typography::TYPE_CAPTION,
+                                    ))
+                                    .text_color(pal.text_muted)
+                                    .child(ltr_isolate(&self.payload.formatted_size)),
+                            ),
+                    )
+                    .child(
+                        h_dir()
+                            .gap(px(10.0))
+                            .pt(px(4.0))
+                            .flex_wrap()
+                            .justify_center()
+                            .when(can_native, |r| {
+                                r.child(
+                                    h_dir()
+                                        .id("ql-cad-fallback-native")
+                                        .h(px(34.0))
+                                        .px(px(14.0))
+                                        .gap(px(6.0))
+                                        .rounded(px(R_CONTROL))
+                                        .items_center()
+                                        .cursor_pointer()
+                                        .bg(pal.surface_bg)
+                                        .border_1()
+                                        .border_color(pal.border_subtle)
+                                        .hover(|s| s.bg(pal.wash_strong))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.toggle_office_native_mode(cx);
+                                        }))
+                                        .child(
+                                            lucide_svg("app-window", 14.0)
+                                                .flex_shrink_0()
+                                                .text_color(pal.text_primary),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(crate::typography::fpx(
+                                                    crate::typography::TYPE_BODY,
+                                                ))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(pal.text_primary)
+                                                .whitespace_nowrap()
+                                                .child(i18n::tr_zh("使用本机原生视图")),
+                                        ),
+                                )
+                            })
+                            .child(
+                                h_dir()
+                                    .id("ql-cad-fallback-open")
                                     .h(px(34.0))
                                     .px(px(16.0))
                                     .gap(px(6.0))

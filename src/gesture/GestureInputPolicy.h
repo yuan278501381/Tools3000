@@ -1767,6 +1767,120 @@ inline constexpr bool canTriggerLeftMiddleRocker(
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// Issue #570: 同触发键下原地滚轮与摇杆无缝连续触发纯策略 (SSOT)
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// 追踪态下非主触发按键按下的策略裁决结果
+enum class TrackingSecondaryButtonDecision : uint8_t {
+    CancelAndPassThrough = 0, // 取消追踪并放行（原有默认取消行为）
+    StrokeSuffix = 1,         // 已划出方向轨迹 -> 尝试轨迹末端修饰后缀 (如 U+LClick / R+LClick)
+    RightHoldRocker = 2,      // 按住右键原地或已进入原地滚轮/摇杆连招 -> 尝试右键摇杆 (RButton+LClick / RButton+MClick)
+    SwallowInPlaceCombo = 3   // 已进入原地滚轮/摇杆连招但当前按键非可用摇杆 -> 静默吞噬并保持吞右键菜单
+};
+
+/// 追踪态下滚轮事件的策略裁决结果
+enum class TrackingWheelDecision : uint8_t {
+    PassThrough = 0,          // 忽略并放行（瞬发/停顿取消/无语彩蛋已激活）
+    StrokeSuffixOnly = 1,     // 已执行轨迹末端修饰后缀 -> 继续走轨迹后缀
+    TryStrokeSuffixFirst = 2, // 已超拖拽阈值且未进入原地连招 -> 先试轨迹后缀，若成有效方向但未命中则放行，否则回落原地滚轮
+    InPlaceWheel = 3          // 原地或已进入原地滚轮/摇杆连招 -> 直接走原地滚轮手势
+};
+
+/// 判定当前手势追踪会话是否已进入「原地滚轮/摇杆连招模式」：
+/// 同一次主触发键按住期间一旦触发过原地滚轮或原地摇杆，且未触发轨迹后缀/瞬发/停顿取消/无语彩蛋，
+/// 即锁定为原地连招模式，后续允许滚轮与摇杆任意次数自由交替触发，不受手部自然漂移打断。
+inline constexpr bool isInPlaceWheelRockerComboActive(
+    bool wheelExecuted,
+    bool rockerExecuted,
+    bool suffixExecuted,
+    bool instantExecuted,
+    bool pauseCanceled,
+    bool speechlessShown) noexcept {
+    return (wheelExecuted || rockerExecuted) &&
+           !suffixExecuted && !instantExecuted &&
+           !pauseCanceled && !speechlessShown;
+}
+
+/// 判定追踪态下的鼠标移动是否应忽略（不再采集轨迹点、不置位画线阈值、不绘制轨迹红线）：
+/// 当本会话已触发瞬发/停顿取消/轨迹后缀，或已进入原地滚轮/摇杆连招模式时返回 true。
+inline constexpr bool shouldIgnoreTrackingMove(
+    bool instantExecuted,
+    bool pauseCanceled,
+    bool wheelExecuted,
+    bool rockerExecuted,
+    bool suffixExecuted) noexcept {
+    return instantExecuted || pauseCanceled || wheelExecuted || rockerExecuted || suffixExecuted;
+}
+
+/// 纯策略判定：按住右键追踪态下触发摇杆前，是否应因位移超出最小手势段阈值而拒绝摇杆。
+/// 尚未进入原地连招时保留原有距离护栏；已进入原地滚轮/摇杆连招模式后忽略手部自然漂移。
+inline constexpr bool shouldRejectRightHoldRockerByDrift(
+    bool inPlaceComboActive,
+    bool movedBeyondStrokeThreshold) noexcept {
+    return !inPlaceComboActive && movedBeyondStrokeThreshold;
+}
+
+/// 纯策略裁决：追踪态下收到非主触发按键按下事件 (LeftDown/MiddleDown/X1Down/X2Down/RightDown) 的路由决策。
+inline constexpr TrackingSecondaryButtonDecision decideTrackingSecondaryButtonDown(
+    MouseEventType activeTriggerDown,
+    MouseEventType incomingButtonDown,
+    bool movedBeyondThreshold,
+    bool rockerEnabled,
+    bool wheelExecuted,
+    bool rockerExecuted,
+    bool suffixExecuted,
+    bool instantExecuted,
+    bool pauseCanceled,
+    bool speechlessShown) noexcept {
+    if (instantExecuted || pauseCanceled || speechlessShown) {
+        return TrackingSecondaryButtonDecision::CancelAndPassThrough;
+    }
+    const bool inPlaceCombo = isInPlaceWheelRockerComboActive(
+        wheelExecuted, rockerExecuted, suffixExecuted,
+        instantExecuted, pauseCanceled, speechlessShown);
+    if (inPlaceCombo) {
+        if (activeTriggerDown == MouseEventType::RightDown && rockerEnabled &&
+            (incomingButtonDown == MouseEventType::LeftDown || incomingButtonDown == MouseEventType::MiddleDown)) {
+            return TrackingSecondaryButtonDecision::RightHoldRocker;
+        }
+        return TrackingSecondaryButtonDecision::SwallowInPlaceCombo;
+    }
+    if (movedBeyondThreshold) {
+        return TrackingSecondaryButtonDecision::StrokeSuffix;
+    }
+    if (activeTriggerDown == MouseEventType::RightDown && rockerEnabled && !suffixExecuted &&
+        (incomingButtonDown == MouseEventType::LeftDown || incomingButtonDown == MouseEventType::MiddleDown)) {
+        return TrackingSecondaryButtonDecision::RightHoldRocker;
+    }
+    return TrackingSecondaryButtonDecision::CancelAndPassThrough;
+}
+
+/// 纯策略裁决：追踪态下收到滚轮事件 (WheelUp/WheelDown) 的路由决策。
+inline constexpr TrackingWheelDecision decideTrackingWheelEvent(
+    bool movedBeyondThreshold,
+    bool wheelExecuted,
+    bool rockerExecuted,
+    bool suffixExecuted,
+    bool instantExecuted,
+    bool pauseCanceled,
+    bool speechlessShown) noexcept {
+    if (instantExecuted || pauseCanceled || speechlessShown) {
+        return TrackingWheelDecision::PassThrough;
+    }
+    if (suffixExecuted) {
+        return TrackingWheelDecision::StrokeSuffixOnly;
+    }
+    if (isInPlaceWheelRockerComboActive(
+            wheelExecuted, rockerExecuted, suffixExecuted,
+            instantExecuted, pauseCanceled, speechlessShown)) {
+        return TrackingWheelDecision::InPlaceWheel;
+    }
+    return movedBeyondThreshold
+        ? TrackingWheelDecision::TryStrokeSuffixFirst
+        : TrackingWheelDecision::InPlaceWheel;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // 轨迹末端修饰键后缀 (Issue #272: [Prefixes+]DirectionTrack+Suffix) 纯策略 (SSOT)
 // 支持 7 种后缀：+LClick / +MClick / +RClick / +WheelUp / +WheelDown / +X1Click / +X2Click
 // 严格区分无轨迹双键摇杆 (RButton+LClick 等) 与无轨迹滚轮 (WheelUp / TopEdge+WheelUp)

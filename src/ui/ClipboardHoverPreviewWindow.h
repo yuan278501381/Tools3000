@@ -247,6 +247,15 @@ struct ClipboardHoverPreviewPolicy {
         }
         return false;
     }
+
+    /// 判定悬停预览浮窗是否允许继续展示或应立即自愈关闭 (#567 防幽灵滞留守卫)：
+    /// - 宿主剪贴板窗口无效/不可见、处于拖拽/抑显期、或实时物理光标已不在剪贴板主窗内（或被遮挡）时一律关闭。
+    static constexpr bool shouldKeepHoverPreviewAlive(
+        bool anchorVisible,
+        bool dragOrSuppressed,
+        bool cursorUnoccludedOnAnchorPopup) noexcept {
+        return anchorVisible && !dragOrSuppressed && cursorUnoccludedOnAnchorPopup;
+    }
 };
 
 class ClipboardHoverPreviewWindow final {
@@ -256,8 +265,24 @@ public:
     /// 为指定剪贴板条目异步准备并呈现窗外无焦点悬停预览浮窗（严格校验序号防过期覆盖）
     void showForItem(HWND anchorPopupHwnd, uint64_t itemId, int anchorCardCenterYScreenPx);
 
-    /// 0ms 瞬隐并取消一切在途异步解码（0 位图常驻）
+    /// 0ms 瞬隐并取消一切在途异步解码（0 位图常驻、0 后台定时器）
     void hide();
+
+    /// 线程安全：立即原子作废全部在途解码与投递，并异步投递主线程隐藏浮窗（专供非主线程拖拽入口调用，#567）
+    void cancelAndHideAsync();
+
+    /// 线程安全：设置拖拽/抑显外部门控；置 true 时同步作废在途请求并异步隐藏
+    void setSuppressed(bool suppressed);
+    bool isSuppressed() const noexcept { return m_suppressed.load(std::memory_order_acquire); }
+
+    /// 纯内核 Z 序遮挡校验：判定屏幕物理点是否落在目标顶层窗口内且无更高 Z 序非穿透窗口遮挡（0 跨线程阻塞）
+    static bool isPointUnoccludedOnTopLevelWindow(HWND targetHwnd, POINT pt) noexcept;
+
+    /// 实时检测当前物理光标是否落在剪贴板顶层窗口内且未被更高 Z 序非穿透窗口遮挡
+    static bool isCursorUnoccludedOnPopup(HWND popupHwnd) noexcept;
+
+    /// 供窗口过程在可见态看门狗定时触发时执行幽灵滞留自愈检查
+    void onWatchdogTimer();
 
     /// 销毁浮窗与 D2D/DWrite 工厂
     void destroy();
@@ -304,9 +329,11 @@ private:
         bool isFileList);
 
     HWND m_hwnd = nullptr;
+    HWND m_anchorPopupHwnd = nullptr;
     ID2D1Factory* m_d2dFactory = nullptr;
     IDWriteFactory* m_dwriteFactory = nullptr;
     std::atomic<bool> m_visible{false};
+    std::atomic<bool> m_suppressed{false};
     std::atomic<uint64_t> m_requestSeq{0};
     uint64_t m_activeItemId = 0;
 };

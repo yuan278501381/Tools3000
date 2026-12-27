@@ -360,15 +360,9 @@ void configureRecorderStateCallback() {
                                     const bool isZh = tools3000::core::isUiLanguageChinese();
                                     if (!path.empty()) {
                                         ind.showCompleted(path, dur);
-                                        const bool isWeChatLimit = stopReason == "gif_wechat_limit";
-                                        const bool diskFailure = stopReason == "low_disk_space" ||
-                                            stopReason == "disk_space_query_failed";
-                                        std::wstring toastMsg = isWeChatLimit
-                                            ? (tools3000::core::trWCstrFor(isZh, L"GIF 已达 20MB 上限并自动保存", L"GIF reached 20 MB limit and saved"))
-                                            : (diskFailure
-                                                ? (tools3000::core::trWCstrFor(isZh, L"磁盘空间不足，已保存当前录屏", L"Low disk space, recording saved"))
-                                                : (tools3000::core::trWCstrFor(isZh, L"录屏已停止并保存", L"Recording stopped and saved")));
-                                        tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{toastMsg});
+                                        const bool copied = maybeAutoCopyRecordingFileToClipboard(path);
+                                        tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
+                                            formatRecordingSavedToast(isZh, false, copied, stopReason)});
                                     } else {
                                         ind.hide();
                                         tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
@@ -412,10 +406,9 @@ static void handleStudioPreviewCompleted(const std::string& savedPath, double sa
         return;
     }
     RecordingIndicator::instance().showCompleted(savedPath, savedDur);
+    const bool copied = maybeAutoCopyRecordingFileToClipboard(savedPath);
     tools3000::core::EventBus::instance().publish(tools3000::core::ShowToastEvent{
-        studioExported
-            ? (tools3000::core::trWCstrFor(zh, L"演播室成片已导出并保存", L"Studio export completed and saved"))
-            : (tools3000::core::trWCstrFor(zh, L"录屏已保存", L"Recording saved"))});
+        formatRecordingSavedToast(zh, studioExported, copied)});
 }
 
 void stopRecordingWithFeedback() {
@@ -502,8 +495,9 @@ void stopRecordingWithFeedback() {
                     }
                     StudioPreviewWindow::instance().dismissPreparingOverlay();
                     ind.showCompleted(path, dur);
+                    const bool copied = maybeAutoCopyRecordingFileToClipboard(path);
                     tools3000::core::EventBus::instance().publish(
-                        tools3000::core::ShowToastEvent{tools3000::core::trWCstrFor(isZh, L"录屏已保存", L"Recording saved")});
+                        tools3000::core::ShowToastEvent{formatRecordingSavedToast(isZh, false, copied)});
                 } else {
                     StudioPreviewWindow::instance().dismissPreparingOverlay();
                     ind.hide();
@@ -1829,6 +1823,7 @@ public:
                 {"showCrosshair", config.get<bool>("/capture/showCrosshair", false)},
                 {"autoDetectWindow", config.get<bool>("/capture/autoDetectWindow", true)},
                 {"showShortcutHints", config.get<bool>("/capture/showShortcutHints", true)},
+                {"floatingOverlayStyle", config.get<std::string>("/capture/floatingOverlayStyle", "solid")},
                 // 截图流程音效（贴图/复制/保存/快速保存），主开关默认关闭，子场景默认启用以便开启主开关即刻生效
                 {"feedbackSoundEnabled", config.get<bool>(tools3000::capture::capture_feedback_sound_keys::kEnabled, false)},
                 {"feedbackSoundPaste", config.get<bool>(tools3000::capture::capture_feedback_sound_keys::kPaste, true)},
@@ -2180,6 +2175,7 @@ public:
                 if (key == "elementDetectGranularity" && (!value.is_string() || !inSv({"standard", "fine"}, value.get_ref<const std::string&>()))) return failJson("invalid elementDetectGranularity");
                 if (key == "selectionBorderColor" && (!value.is_string() || !tools3000::core::isValidHexColor(value.get_ref<const std::string&>()))) return failJson("invalid selectionBorderColor");
                 if (key == "overlayRenderer" && (!value.is_string() || !inSv({"auto", "dcomp", "software"}, value.get_ref<const std::string&>()))) return failJson("invalid overlayRenderer");
+                if (key == "floatingOverlayStyle" && (!value.is_string() || !inSv({"solid", "frosted"}, value.get_ref<const std::string&>()))) return failJson("invalid floatingOverlayStyle");
                 if (key == "reannotateClipboardPolicy" && (!value.is_string() || !inSv({"append", "replace_base"}, value.get_ref<const std::string&>()))) return failJson("invalid reannotateClipboardPolicy");
                 if (key == "toolbarOrder" || key == "toolbarHidden") {
                     if (!value.is_array() || value.size() > 64) {
@@ -2202,7 +2198,7 @@ public:
                         "regionHistoryKey", "pinDoubleClickAction", "pinFoldThumbnailMode",
                         "pinZoomAnchorMode", "pinMiddleClickAction", "pinInteractionMode",
                         "pinToolbarTriggerMode", "pinBorderStyle", "pinGroupBarMode",
-                        "afterSelectionAction", "elementDetectGranularity", "overlayRenderer", "reannotateClipboardPolicy", "toolbarOrder", "toolbarHidden"
+                        "afterSelectionAction", "elementDetectGranularity", "overlayRenderer", "floatingOverlayStyle", "reannotateClipboardPolicy", "toolbarOrder", "toolbarHidden"
                     }, key) &&
                     !isCaptureShortcutKey(key) &&
                     !boolKeys.contains(key))
@@ -2282,7 +2278,8 @@ public:
                     normalizedParams.contains("pinToolbarShowAnnotate") || normalizedParams.contains("pinToolbarShowOcr") ||
                     normalizedParams.contains("pinToolbarShowTranslate") || normalizedParams.contains("pinToolbarTriggerMode") ||
                     normalizedParams.contains("pinInteractionMode") || normalizedParams.contains("pinFoldThumbnailMode") ||
-                    normalizedParams.contains("pinFoldHoverPeek") || normalizedParams.contains("pinZoomAnchorMode")) {
+                    normalizedParams.contains("pinFoldHoverPeek") || normalizedParams.contains("pinZoomAnchorMode") ||
+                    normalizedParams.contains("floatingOverlayStyle")) {
                     runOnUiThread([shadowPatched, borderPatched, borderStylePatched]() {
                         PinWindow::syncGlobalVisualsFromConfig(shadowPatched, borderPatched, borderStylePatched);
                     });
@@ -2369,6 +2366,7 @@ public:
                 {"hideTaskbar", config.get<bool>("/recording/hideTaskbar", false)},
                 {"typingAutoZoom", config.get<bool>("/recording/typingAutoZoom", false)},
                 {"hideIndicatorInCapture", config.get<bool>("/recording/hideIndicatorInCapture", true)},
+                {"copyToClipboard", config.get<bool>("/recording/copyToClipboard", false)},
                 {"studioMode", config.get<bool>("/recording/studioMode", true)},
                 {"studioAutoZoom", config.get<bool>("/recording/studioAutoZoom", true)},
                 {"studioZoomMode", config.get<int>("/recording/studioZoomMode", 1)},
@@ -2579,7 +2577,7 @@ public:
                      key == "experimentalGpuEncoding" ||
                      key == "voiceEnhance" || key == "hideDesktopIcons" ||
                      key == "hideTaskbar" || key == "typingAutoZoom" ||
-                     key == "hideIndicatorInCapture" ||
+                     key == "hideIndicatorInCapture" || key == "copyToClipboard" ||
                      key == "studioMode" || key == "studioAutoZoom" ||
                      key == "studioSmoothCursor" || key == "studioAutoFrame" ||
                      key == "studioAutoCaptions" || key == "studioMotionBlur" ||
@@ -2594,7 +2592,7 @@ public:
                     key != "experimentalGpuEncoding" &&
                     key != "voiceEnhance" && key != "hideDesktopIcons" &&
                     key != "hideTaskbar" && key != "typingAutoZoom" &&
-                    key != "hideIndicatorInCapture" &&
+                    key != "hideIndicatorInCapture" && key != "copyToClipboard" &&
                     key != "studioMode" && key != "studioAutoZoom" && key != "studioZoomMode" &&
                     key != "studioZoomFactor" && key != "studioZoomPacing" &&
                     key != "studioZoomSensitivity" && key != "studioFocusSpotlightDim" &&

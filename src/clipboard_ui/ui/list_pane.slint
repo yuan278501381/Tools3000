@@ -34,6 +34,7 @@ export struct ClipListItemView {
     checked: bool,
     order-badge: string,       // "1", "2", ... when checked
     dragging: bool,
+    can-pin-screen: bool,
 }
 
 /// 正圆形融合式有序多选徽章（对标 Apple Photos / iOS 风格，单一事实源供三档密度复用）：
@@ -106,6 +107,7 @@ export component ClipListCard inherits Rectangle {
     callback card-double-clicked(int);
     callback checkbox-clicked(int);
     callback card-drag-start(int) -> bool;
+    callback card-pin-drag-start(int, int) -> bool;
     callback card-context-menu(int, length, length);
     callback card-inline-action(int, string); // "copy" | "reannotate" | "pinItem" | "pin" | "delete"
     callback card-hover-changed(int, bool, length);
@@ -212,7 +214,7 @@ export component ClipListCard inherits Rectangle {
                         : (card-box.card-hovered ? ThemeTokens.card-hover : ThemeTokens.card-bg);
         }
 
-        // 卡片主交互热区（支持单击/双击/Ctrl+Shift 多选/6px 欧氏距离原生拖拽/右键菜单）
+        // 卡片主交互热区（支持单击/双击/Ctrl+Shift 多选/7px 左键粘贴拖放与 Alt+左键拖贴/7px 中键拖贴/0延迟右键菜单）
         card-ta := TouchArea {
             width: 100%;
             height: 100%;
@@ -220,6 +222,10 @@ export component ClipListCard inherits Rectangle {
             property <length> press-x: 0px;
             property <length> press-y: 0px;
             property <bool> drag-fired: false;
+            property <bool> middle-pressed: false;
+            property <length> middle-press-x: 0px;
+            property <length> middle-press-y: 0px;
+            property <bool> middle-drag-fired: false;
 
             pointer-event(ev) => {
                 if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.right) {
@@ -233,10 +239,20 @@ export component ClipListCard inherits Rectangle {
                     self.press-y = self.mouse-y;
                     self.drag-fired = false;
                     root.card-pointer-down(root.item.index);
+                } else if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.middle) {
+                    self.middle-pressed = true;
+                    self.middle-press-x = self.mouse-x;
+                    self.middle-press-y = self.mouse-y;
+                    self.middle-drag-fired = false;
+                } else if (ev.kind == PointerEventKind.up && ev.button == PointerEventButton.middle) {
+                    self.middle-pressed = false;
+                    self.middle-drag-fired = false;
                 } else if (ev.kind == PointerEventKind.cancel) {
                     // 关键修复：仅在 down / cancel 时重置 drag-fired，绝不在 up 重置，
                     // 因为 Slint 在 clicked 之前派发 pointer-event(up)，否则拖放/双击后会误触发单击！
                     self.drag-fired = false;
+                    self.middle-pressed = false;
+                    self.middle-drag-fired = false;
                 }
             }
 
@@ -247,6 +263,14 @@ export component ClipListCard inherits Rectangle {
                     if (dx * dx + dy * dy >= 49) {
                         if (root.card-drag-start(root.item.index)) {
                             self.drag-fired = true;
+                        }
+                    }
+                } else if (self.middle-pressed && !self.middle-drag-fired && !root.multi-select-active && !root.editing-active && !root.trash-mode) {
+                    let dx = (self.mouse-x - self.middle-press-x) / 1px;
+                    let dy = (self.mouse-y - self.middle-press-y) / 1px;
+                    if (dx * dx + dy * dy >= 49) {
+                        if (root.card-pin-drag-start(root.item.index, 2)) {
+                            self.middle-drag-fired = true;
                         }
                     }
                 }
@@ -1225,9 +1249,7 @@ export component ClipListCard inherits Rectangle {
         //   RTL 常规态（左 -> 右）：[删除(柔和危险红)] | 1px 柔和分隔线 | [置顶/取消置顶] [重新标注?] [贴图?] [仅复制]
         inline-actions-bar := Rectangle {
             property <bool> can-reannotate: !root.trash-mode && !root.is-compact && root.item.kind == "image";
-            property <bool> can-pin-screen: !root.trash-mode && (root.item.kind == "image"
-                || root.item.kind == "text"
-                || root.item.kind == "color");
+            property <bool> can-pin-screen: !root.trash-mode && root.item.can-pin-screen;
             property <length> pad-x: card-box.inline-bar-pad-x;
             property <length> btn-w: card-box.inline-btn-w;
             property <length> trash-btn-w: card-box.inline-trash-btn-w;
@@ -1409,7 +1431,10 @@ export component ClipListCard inherits Rectangle {
                 }
                 act-pin-img-ta := TouchArea {
                     enabled: card-box.show-inline-actions && inline-actions-bar.can-pin-screen;
-                    mouse-cursor: pointer;
+                    mouse-cursor: self.pressed ? grabbing : pointer;
+                    property <length> press-x: 0px;
+                    property <length> press-y: 0px;
+                    property <bool> drag-fired: false;
                     changed has-hover => {
                         root.hover-tooltip(
                             self.has-hover ? I18nStrings.action-pin-to-screen : "",
@@ -1417,9 +1442,32 @@ export component ClipListCard inherits Rectangle {
                             self.absolute-position.y + self.height + 6px
                         );
                     }
+                    pointer-event(ev) => {
+                        if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                            self.press-x = self.mouse-x;
+                            self.press-y = self.mouse-y;
+                            self.drag-fired = false;
+                        } else if (ev.kind == PointerEventKind.cancel) {
+                            self.drag-fired = false;
+                        }
+                    }
+                    moved => {
+                        if (self.pressed && !self.drag-fired && !root.multi-select-active && !root.editing-active && !root.trash-mode) {
+                            let dx = (self.mouse-x - self.press-x) / 1px;
+                            let dy = (self.mouse-y - self.press-y) / 1px;
+                            if (dx * dx + dy * dy >= 36) {
+                                root.hover-tooltip("", 0px, 0px);
+                                if (root.card-pin-drag-start(root.item.index, 1)) {
+                                    self.drag-fired = true;
+                                }
+                            }
+                        }
+                    }
                     clicked => {
-                        root.hover-tooltip("", 0px, 0px);
-                        root.card-inline-action(root.item.index, "pinItem");
+                        if (!self.drag-fired) {
+                            root.hover-tooltip("", 0px, 0px);
+                            root.card-inline-action(root.item.index, "pinItem");
+                        }
                     }
                 }
             }
@@ -1578,6 +1626,7 @@ export component ClipListPane inherits Rectangle {
     callback card-double-clicked(int);
     callback checkbox-clicked(int);
     callback card-drag-start(int) -> bool;
+    callback card-pin-drag-start(int, int) -> bool;
     callback card-context-menu(int, length, length);
     callback card-inline-action(int, string);
     callback card-hover-changed(int, bool, length);
@@ -1711,6 +1760,7 @@ export component ClipListPane inherits Rectangle {
             card-double-clicked(i) => { root.card-double-clicked(i); }
             checkbox-clicked(i) => { root.checkbox-clicked(i); }
             card-drag-start(i) => { root.card-drag-start(i); }
+            card-pin-drag-start(i, t) => { root.card-pin-drag-start(i, t); }
             card-context-menu(i, gx, gy) => { root.card-context-menu(i, gx, gy); }
             card-inline-action(i, act) => { root.card-inline-action(i, act); }
             card-hover-changed(i, hov, cy) => { root.card-hover-changed(i, hov, cy); }

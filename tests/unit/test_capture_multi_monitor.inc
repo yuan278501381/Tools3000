@@ -5,6 +5,7 @@
 #include "capture/CaptureFrameDirtyBounds.h"
 #include "capture/CaptureModelessPinHelper.h"
 #include "capture/ModelessCanvasExpandHelper.h"
+#include <wincodec.h>
 
 TEST(CaptureMultiMonitorPolicyTest, Issue484TripleHeterogeneousPortraitMonitorsTopologyAndDeadVoidElimination) {
     using namespace tools3000::capture;
@@ -709,13 +710,14 @@ TEST(CaptureMultiMonitorPolicyTest, Issue547WarpAdapterDetectionAndFastGlassMode
     EXPECT_FALSE(isSoftwareAdapterDescription("NVIDIA GeForce RTX 4070 (0x10DE:0x2704)"));
     EXPECT_FALSE(isSoftwareAdapterDescription("Intel(R) Iris(R) Xe Graphics (0x8086:0x9A49)"));
 
-    // 3. 拖拽工具栏 / WARP 轻量光学策略真值表（确保硬件 GPU 静止态 100% 保持原完整光学毛玻璃）
+    // 3. 硬件 GPU 拖动工具栏保持完整光学毛玻璃零跳变；仅纯 CPU WARP/软件光栅化启用轻量投影收敛
     EXPECT_FALSE(shouldUseFastGlassMode(false, false));
-    EXPECT_TRUE(shouldUseFastGlassMode(true, false));
+    EXPECT_FALSE(shouldUseFastGlassMode(true, false));
     EXPECT_TRUE(shouldUseFastGlassMode(false, true));
     EXPECT_TRUE(shouldUseFastGlassMode(true, true));
 
-    // 4. FloatingGlassBar 渲染管线策略：常规 7 层阴影 + PushLayer 折射 vs 快速 2 层阴影 + 0 PushLayer
+    // 4. FloatingGlassBar 渲染管线策略：ID2D1BitmapBrush 零离屏层直绘下，
+    //    无论 fastInteractiveMode 为 false 还是 true，只要存在有效背板，useLiveBackdropLayer 恒为 true
     const auto fullPlan = FloatingGlassBar::resolveGlassPanelRenderPlan(
         /*fullSurfaceWindowMode=*/false, /*hasLiveBackdrop=*/true, /*fastInteractiveMode=*/false);
     EXPECT_EQ(fullPlan.shadowLayerCount, 7u);
@@ -726,14 +728,19 @@ TEST(CaptureMultiMonitorPolicyTest, Issue547WarpAdapterDetectionAndFastGlassMode
     const auto fastPlan = FloatingGlassBar::resolveGlassPanelRenderPlan(
         /*fullSurfaceWindowMode=*/false, /*hasLiveBackdrop=*/true, /*fastInteractiveMode=*/true);
     EXPECT_EQ(fastPlan.shadowLayerCount, 2u);
-    EXPECT_FALSE(fastPlan.useLiveBackdropLayer);
+    EXPECT_TRUE(fastPlan.useLiveBackdropLayer);
     EXPECT_FALSE(fastPlan.useBodyGradient);
     EXPECT_FALSE(fastPlan.useRimGradient);
 
-    const auto fullWindowPlan = FloatingGlassBar::resolveGlassPanelRenderPlan(
+    const auto fullWindowWithBackdropPlan = FloatingGlassBar::resolveGlassPanelRenderPlan(
+        /*fullSurfaceWindowMode=*/true, /*hasLiveBackdrop=*/true, /*fastInteractiveMode=*/true);
+    EXPECT_EQ(fullWindowWithBackdropPlan.shadowLayerCount, 0u);
+    EXPECT_TRUE(fullWindowWithBackdropPlan.useLiveBackdropLayer);
+
+    const auto fullWindowNoBackdropPlan = FloatingGlassBar::resolveGlassPanelRenderPlan(
         /*fullSurfaceWindowMode=*/true, /*hasLiveBackdrop=*/false, /*fastInteractiveMode=*/true);
-    EXPECT_EQ(fullWindowPlan.shadowLayerCount, 0u);
-    EXPECT_FALSE(fullWindowPlan.useLiveBackdropLayer);
+    EXPECT_EQ(fullWindowNoBackdropPlan.shadowLayerCount, 0u);
+    EXPECT_FALSE(fullWindowNoBackdropPlan.useLiveBackdropLayer);
 
     // 5. ScopedFastInteractiveMode RAII 嵌套作用域自动隔离与还原
     EXPECT_FALSE(FloatingGlassBar::isFastInteractiveModeActive());
@@ -885,4 +892,550 @@ TEST(CaptureMultiMonitorPolicyTest, Issue547ToolbarDragSceneCachePolicyInvalidat
     ASSERT_EQ(dragPlans.size(), 2u);
     EXPECT_TRUE(dragPlans[0].dirty); // 左屏清理旧工具栏
     EXPECT_TRUE(dragPlans[1].dirty); // 右屏立即绘制新工具栏
+}
+
+TEST(CaptureMultiMonitorPolicyTest, FloatingGlassBarBitmapBrushZeroLayerPixelAndDragContinuity) {
+    using namespace tools3000::capture;
+
+    // 1. 仿射变换矩阵 SSOT 数学精度校验：标准降采样、非零 canvasOrigin 与负坐标副屏 100% 精确映射
+    {
+        struct MappingCase {
+            D2D1_POINT_2F origin;
+            D2D1_SIZE_F canvasSize;
+            D2D1_SIZE_F bmpSize;
+            D2D1_POINT_2F sampleLogical;
+        };
+        const MappingCase cases[] = {
+            {{0.0f, 0.0f},       {3840.0f, 2160.0f}, {1280.0f, 720.0f},  {1920.0f, 1080.0f}},
+            {{40.0f, 16.0f},     {640.0f, 88.0f},    {400.0f, 44.0f},    {200.0f, 60.0f}},
+            {{-1920.0f, -400.0f},{5280.0f, 2560.0f}, {1280.0f, 620.0f},  {-1200.0f, 540.0f}},
+        };
+        for (const auto& c : cases) {
+            const D2D1_MATRIX_3X2_F rawMat = FloatingGlassBar::computeBackdropBrushTransform(
+                c.origin, c.canvasSize, c.bmpSize);
+            const D2D1::Matrix3x2F mat = *D2D1::Matrix3x2F::ReinterpretBaseType(&rawMat);
+            D2D1::Matrix3x2F invMat = mat;
+            ASSERT_TRUE(invMat.Invert());
+
+            const D2D1_POINT_2F mappedBmp = invMat.TransformPoint(c.sampleLogical);
+            const float expectedU = ((c.sampleLogical.x - c.origin.x) / c.canvasSize.width) * c.bmpSize.width;
+            const float expectedV = ((c.sampleLogical.y - c.origin.y) / c.canvasSize.height) * c.bmpSize.height;
+            EXPECT_NEAR(mappedBmp.x, expectedU, 1e-3f);
+            EXPECT_NEAR(mappedBmp.y, expectedV, 1e-3f);
+
+            const D2D1_POINT_2F roundTrip = mat.TransformPoint(D2D1::Point2F(expectedU, expectedV));
+            EXPECT_NEAR(roundTrip.x, c.sampleLogical.x, 1e-3f);
+            EXPECT_NEAR(roundTrip.y, c.sampleLogical.y, 1e-3f);
+        }
+    }
+
+    // 2. 真实 Direct2D 离屏 WIC RenderTarget 像素验证：
+    //    验证 ID2D1BitmapBrush 零层圆角直绘在常规模式、WARP 快速模式、拖动平移、边缘越界与多屏偏移下
+    //    均真实折射底层红/蓝彩色背板且圆角外四角保持绝对透明无越界污染。
+    const auto tempCfgDir = std::filesystem::temp_directory_path() /
+        (L"tools3000_glass_bitmap_brush_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(tempCfgDir, ec);
+    std::filesystem::create_directories(tempCfgDir, ec);
+
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    const auto prevCfgPath = cfg.configFilePath();
+    struct CfgRestoreGuard {
+        std::filesystem::path prev;
+        std::filesystem::path tmp;
+        ~CfgRestoreGuard() {
+            auto& c = tools3000::core::ConfigManager::instance();
+            c.shutdown();
+            if (!prev.empty()) (void)c.initialize(prev.parent_path(), prev.filename().string());
+            std::error_code rmEc;
+            std::filesystem::remove_all(tmp, rmEc);
+        }
+    } cfgGuard{prevCfgPath, tempCfgDir};
+
+    cfg.shutdown();
+    ASSERT_TRUE(cfg.initialize(tempCfgDir, "config.json"));
+    cfg.set<std::string>("/general/surfaceMaterial", "mica");
+    cfg.set<std::string>("/capture/floatingOverlayStyle", "frosted");
+
+    const HRESULT comHr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    const bool comOwned = (comHr == S_OK || comHr == S_FALSE);
+    struct ComGuard {
+        bool owned = false;
+        ~ComGuard() { if (owned) CoUninitialize(); }
+    } comGuard{comOwned};
+
+    Microsoft::WRL::ComPtr<IWICImagingFactory> wicFactory;
+    ASSERT_HRESULT_SUCCEEDED(CoCreateInstance(
+        CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(wicFactory.GetAddressOf())));
+    ASSERT_NE(wicFactory, nullptr);
+
+    constexpr UINT kCanvasW = 400u;
+    constexpr UINT kCanvasH = 200u;
+    Microsoft::WRL::ComPtr<IWICBitmap> wicTargetBmp;
+    ASSERT_HRESULT_SUCCEEDED(wicFactory->CreateBitmap(
+        kCanvasW, kCanvasH, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, wicTargetBmp.GetAddressOf()));
+    ASSERT_NE(wicTargetBmp, nullptr);
+
+    Microsoft::WRL::ComPtr<ID2D1Factory> d2dFactory;
+    ASSERT_HRESULT_SUCCEEDED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, d2dFactory.GetAddressOf()));
+    ASSERT_NE(d2dFactory, nullptr);
+
+    Microsoft::WRL::ComPtr<ID2D1RenderTarget> wicRt;
+    const auto rtProps = D2D1::RenderTargetProperties(
+        D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+        96.0f, 96.0f);
+    ASSERT_HRESULT_SUCCEEDED(d2dFactory->CreateWicBitmapRenderTarget(
+        wicTargetBmp.Get(), rtProps, wicRt.GetAddressOf()));
+    ASSERT_NE(wicRt, nullptr);
+
+    // 刻意构造 1/2 降采样背板位图 (200x100 -> 映射到 400x200 逻辑画布)：左半鲜红，右半鲜蓝
+    constexpr int kBmpW = 200;
+    constexpr int kBmpH = 100;
+    cv::Mat blurredBackdrop(kBmpH, kBmpW, CV_8UC4, cv::Scalar(245, 20, 20, 255)); // 右半鲜蓝 (BGRA)
+    blurredBackdrop(cv::Rect(0, 0, kBmpW / 2, kBmpH)).setTo(cv::Scalar(20, 20, 245, 255)); // 左半鲜红 (BGRA)
+
+    Microsoft::WRL::ComPtr<ID2D1Bitmap> blurBmp;
+    ASSERT_TRUE(FloatingGlassBar::createBackdropBitmap(wicRt.Get(), blurredBackdrop, blurBmp.GetAddressOf()));
+    ASSERT_NE(blurBmp, nullptr);
+
+    auto readWicPixel = [&](UINT x, UINT y) -> cv::Vec4b {
+        WICRect lockRect{static_cast<INT>(x), static_cast<INT>(y), 1, 1};
+        Microsoft::WRL::ComPtr<IWICBitmapLock> lock;
+        EXPECT_HRESULT_SUCCEEDED(wicTargetBmp->Lock(&lockRect, WICBitmapLockRead, lock.GetAddressOf()));
+        if (!lock) return cv::Vec4b(0, 0, 0, 0);
+        UINT bufSize = 0;
+        WICInProcPointer ptr = nullptr;
+        EXPECT_HRESULT_SUCCEEDED(lock->GetDataPointer(&bufSize, &ptr));
+        if (!ptr || bufSize < 4u) return cv::Vec4b(0, 0, 0, 0);
+        return cv::Vec4b(ptr[0], ptr[1], ptr[2], ptr[3]);
+    };
+
+    // 刻意将 GlassBackdropContext::factory 置 nullptr，同时验证新管线彻底零 Geometry / 零 Layer 依赖
+    const FloatingGlassBar::GlassBackdropContext backdropCtx{
+        nullptr,
+        blurBmp.Get(),
+        D2D1::SizeF(static_cast<float>(kCanvasW), static_cast<float>(kCanvasH)),
+        D2D1::Point2F(0.0f, 0.0f),
+    };
+    const FloatingGlassBar::ScopedGlassBackdrop backdropScope(&backdropCtx);
+
+    for (bool isDark : {false, true}) {
+        const auto pal = FloatingGlassBar::resolveThemePaletteForState(
+            isDark, /*highContrast=*/false, "mica", "blue");
+        const FloatingGlassBar::ScopedDisplayPalette palScope(&pal);
+
+        cv::Vec4b fullLeftPx{}, fastLeftPx{};
+        cv::Vec4b fullRightPx{}, fastRightPx{};
+
+        // 2a. 横跨红/蓝边界的浮岛：fastInteractiveMode = false 与 true 均真实透出底层红/蓝折射
+        for (bool fastMode : {false, true}) {
+            const FloatingGlassBar::ScopedFastInteractiveMode fastScope(fastMode);
+            wicRt->BeginDraw();
+            wicRt->SetTransform(D2D1::Matrix3x2F::Identity());
+            wicRt->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
+            FloatingGlassBar::drawGlassPanel(
+                wicRt.Get(),
+                D2D1::RectF(40.0f, 40.0f, 360.0f, 100.0f),
+                16.0f,
+                FloatingGlassBar::StyleOptions{isDark, 1.0f, fastMode});
+            ASSERT_HRESULT_SUCCEEDED(wicRt->EndDraw());
+
+            const cv::Vec4b leftPx = readWicPixel(100u, 70u);
+            const cv::Vec4b rightPx = readWicPixel(300u, 70u);
+            const cv::Vec4b farCornerPx = readWicPixel(2u, 2u);
+            EXPECT_GT(static_cast<int>(leftPx[2]), static_cast<int>(leftPx[0]) + 45)
+                << "isDark=" << isDark << " fastMode=" << fastMode << " left half must refract red backdrop";
+            EXPECT_GT(static_cast<int>(rightPx[0]), static_cast<int>(rightPx[2]) + 45)
+                << "isDark=" << isDark << " fastMode=" << fastMode << " right half must refract blue backdrop";
+            EXPECT_EQ(farCornerPx[3], 0)
+                << "isDark=" << isDark << " fastMode=" << fastMode << " outside canvas must stay transparent";
+
+            if (fastMode) {
+                fastLeftPx = leftPx;
+                fastRightPx = rightPx;
+            } else {
+                fullLeftPx = leftPx;
+                fullRightPx = rightPx;
+            }
+        }
+
+        // 常规模式与轻量模式核心折射色彩平滑一致（无“灭灯变白板”断层跳变）
+        EXPECT_LE(std::abs(static_cast<int>(fullLeftPx[2]) - static_cast<int>(fastLeftPx[2])), 24);
+        EXPECT_LE(std::abs(static_cast<int>(fullRightPx[0]) - static_cast<int>(fastRightPx[0])), 24);
+
+        // 2b. fullSurfaceWindowMode 圆角裁剪精确性校验：四角外部严格 Alpha == 0，内部真实透光
+        for (bool fastMode : {false, true}) {
+            wicRt->BeginDraw();
+            wicRt->SetTransform(D2D1::Matrix3x2F::Identity());
+            FloatingGlassBar::drawGlassPanel(
+                wicRt.Get(),
+                D2D1::RectF(0.0f, 0.0f, static_cast<float>(kCanvasW), static_cast<float>(kCanvasH)),
+                24.0f,
+                FloatingGlassBar::StyleOptions{isDark, 1.0f, fastMode});
+            ASSERT_HRESULT_SUCCEEDED(wicRt->EndDraw());
+
+            EXPECT_GT(static_cast<int>(readWicPixel(80u, 100u)[2]),
+                      static_cast<int>(readWicPixel(80u, 100u)[0]) + 45);
+            EXPECT_GT(static_cast<int>(readWicPixel(320u, 100u)[0]),
+                      static_cast<int>(readWicPixel(320u, 100u)[2]) + 45);
+            EXPECT_EQ(readWicPixel(0u, 0u)[3], 0);
+            EXPECT_EQ(readWicPixel(kCanvasW - 1u, 0u)[3], 0);
+            EXPECT_EQ(readWicPixel(0u, kCanvasH - 1u)[3], 0);
+            EXPECT_EQ(readWicPixel(kCanvasW - 1u, kCanvasH - 1u)[3], 0);
+        }
+
+        // 2c. 模拟拖动平移工具栏：从左侧红区拖到右侧蓝区，玻璃色斑实时跟随位置流动
+        for (bool fastMode : {false, true}) {
+            wicRt->BeginDraw();
+            wicRt->SetTransform(D2D1::Matrix3x2F::Identity());
+            wicRt->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
+            FloatingGlassBar::drawGlassPanel(
+                wicRt.Get(), D2D1::RectF(20.0f, 40.0f, 160.0f, 100.0f), 14.0f,
+                FloatingGlassBar::StyleOptions{isDark, 1.0f, fastMode});
+            ASSERT_HRESULT_SUCCEEDED(wicRt->EndDraw());
+            const cv::Vec4b posAPx = readWicPixel(90u, 70u);
+            EXPECT_GT(static_cast<int>(posAPx[2]), static_cast<int>(posAPx[0]) + 45);
+
+            wicRt->BeginDraw();
+            wicRt->SetTransform(D2D1::Matrix3x2F::Identity());
+            wicRt->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
+            FloatingGlassBar::drawGlassPanel(
+                wicRt.Get(), D2D1::RectF(240.0f, 40.0f, 380.0f, 100.0f), 14.0f,
+                FloatingGlassBar::StyleOptions{isDark, 1.0f, fastMode});
+            ASSERT_HRESULT_SUCCEEDED(wicRt->EndDraw());
+            const cv::Vec4b posBPx = readWicPixel(310u, 70u);
+            EXPECT_GT(static_cast<int>(posBPx[0]), static_cast<int>(posBPx[2]) + 45);
+        }
+    }
+
+    // 2d. 贴边轻微越界防“断电”校验：面板向左越出画布边缘 18px，D2D1_EXTEND_MODE_CLAMP 持续保持毛玻璃折射
+    {
+        const auto pal = FloatingGlassBar::resolveThemePaletteForState(false, false, "mica", "blue");
+        const FloatingGlassBar::ScopedDisplayPalette palScope(&pal);
+        wicRt->BeginDraw();
+        wicRt->SetTransform(D2D1::Matrix3x2F::Identity());
+        wicRt->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
+        FloatingGlassBar::drawGlassPanel(
+            wicRt.Get(), D2D1::RectF(-18.0f, 40.0f, 140.0f, 100.0f), 14.0f,
+            FloatingGlassBar::StyleOptions{false, 1.0f, false});
+        ASSERT_HRESULT_SUCCEEDED(wicRt->EndDraw());
+        const cv::Vec4b edgePx = readWicPixel(40u, 70u);
+        EXPECT_GT(static_cast<int>(edgePx[2]), static_cast<int>(edgePx[0]) + 45);
+    }
+
+    // 2e. 多屏副视口平移变换校验：rt 挂载 Translation(-200, 0) 后，
+    //     逻辑坐标 (240..380) 精确落在副屏局部 (40..180) 且采样到逻辑画布右半蓝色背景
+    {
+        const auto pal = FloatingGlassBar::resolveThemePaletteForState(false, false, "mica", "blue");
+        const FloatingGlassBar::ScopedDisplayPalette palScope(&pal);
+        wicRt->BeginDraw();
+        wicRt->SetTransform(D2D1::Matrix3x2F::Translation(-200.0f, 0.0f));
+        wicRt->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
+        FloatingGlassBar::drawGlassPanel(
+            wicRt.Get(), D2D1::RectF(240.0f, 40.0f, 380.0f, 100.0f), 14.0f,
+            FloatingGlassBar::StyleOptions{false, 1.0f, false});
+        ASSERT_HRESULT_SUCCEEDED(wicRt->EndDraw());
+        const cv::Vec4b vp2Px = readWicPixel(110u, 70u);
+        EXPECT_GT(static_cast<int>(vp2Px[0]), static_cast<int>(vp2Px[2]) + 45);
+    }
+}
+
+TEST(CaptureMultiMonitorPolicyTest, FloatingOverlayStylePolicy) {
+    using namespace tools3000::capture;
+
+    // 1. 纯策略枚举解析：空串与未知值安全回退 Solid；仅 frosted（大小写不敏感）解析为 Frosted
+    EXPECT_EQ(FloatingGlassBar::parseFloatingOverlayStyle(""), FloatingOverlayStyle::Solid);
+    EXPECT_EQ(FloatingGlassBar::parseFloatingOverlayStyle("solid"), FloatingOverlayStyle::Solid);
+    EXPECT_EQ(FloatingGlassBar::parseFloatingOverlayStyle("SOLID"), FloatingOverlayStyle::Solid);
+    EXPECT_EQ(FloatingGlassBar::parseFloatingOverlayStyle("unknown_mode"), FloatingOverlayStyle::Solid);
+    EXPECT_EQ(FloatingGlassBar::parseFloatingOverlayStyle("frosted"), FloatingOverlayStyle::Frosted);
+    EXPECT_EQ(FloatingGlassBar::parseFloatingOverlayStyle(" Frosted "), FloatingOverlayStyle::Frosted);
+
+    // 2. 背板启用裁决矩阵：默认 solid 永不抓屏；仅 frosted + 非 solid 材质 + 非高对比 + 开启透明时返回 true
+    EXPECT_FALSE(FloatingGlassBar::shouldUseFrostedBackdrop("solid", "mica", false, true));
+    EXPECT_FALSE(FloatingGlassBar::shouldUseFrostedBackdrop("solid", "acrylic", false, true));
+    EXPECT_FALSE(FloatingGlassBar::shouldUseFrostedBackdrop("", "mica", false, true));
+    EXPECT_TRUE(FloatingGlassBar::shouldUseFrostedBackdrop("frosted", "mica", false, true));
+    EXPECT_TRUE(FloatingGlassBar::shouldUseFrostedBackdrop("frosted", "mica_alt", false, true));
+    EXPECT_TRUE(FloatingGlassBar::shouldUseFrostedBackdrop("frosted", "acrylic", false, true));
+    EXPECT_TRUE(FloatingGlassBar::shouldUseFrostedBackdrop("frosted", "warm", false, true));
+    EXPECT_FALSE(FloatingGlassBar::shouldUseFrostedBackdrop("frosted", "solid", false, true));
+    EXPECT_FALSE(FloatingGlassBar::shouldUseFrostedBackdrop("frosted", "mica", true, true));
+    EXPECT_FALSE(FloatingGlassBar::shouldUseFrostedBackdrop("frosted", "mica", false, false));
+
+    // 3. 隔离配置环境验证默认读取值与 BackdropCache 零抓屏、零显存契约
+    const auto tempCfgDir = std::filesystem::temp_directory_path() /
+        (L"tools3000_overlay_style_policy_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(tempCfgDir, ec);
+    std::filesystem::create_directories(tempCfgDir, ec);
+
+    auto& cfg = tools3000::core::ConfigManager::instance();
+    const auto prevCfgPath = cfg.configFilePath();
+    struct CfgRestoreGuard {
+        std::filesystem::path prev;
+        std::filesystem::path tmp;
+        ~CfgRestoreGuard() {
+            auto& c = tools3000::core::ConfigManager::instance();
+            c.shutdown();
+            if (!prev.empty()) (void)c.initialize(prev.parent_path(), prev.filename().string());
+            std::error_code rmEc;
+            std::filesystem::remove_all(tmp, rmEc);
+        }
+    } cfgGuard{prevCfgPath, tempCfgDir};
+
+    cfg.shutdown();
+    ASSERT_TRUE(cfg.initialize(tempCfgDir, "config.json"));
+
+    // 未配置 /capture/floatingOverlayStyle 时默认纯净实底
+    EXPECT_EQ(FloatingGlassBar::currentFloatingOverlayStyle(), FloatingOverlayStyle::Solid);
+
+    cfg.set<std::string>("/capture/floatingOverlayStyle", "frosted");
+    EXPECT_EQ(FloatingGlassBar::currentFloatingOverlayStyle(), FloatingOverlayStyle::Frosted);
+
+    cfg.set<std::string>("/capture/floatingOverlayStyle", "solid");
+    cfg.set<std::string>("/general/surfaceMaterial", "mica");
+    EXPECT_EQ(FloatingGlassBar::currentFloatingOverlayStyle(), FloatingOverlayStyle::Solid);
+
+    Microsoft::WRL::ComPtr<ID2D1Factory> factory;
+    ASSERT_HRESULT_SUCCEEDED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, factory.GetAddressOf()));
+    Microsoft::WRL::ComPtr<ID2D1DCRenderTarget> dcRt;
+    const auto rtProps = D2D1::RenderTargetProperties(
+        D2D1_RENDER_TARGET_TYPE_DEFAULT,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+        96.0f, 96.0f);
+    ASSERT_HRESULT_SUCCEEDED(factory->CreateDCRenderTarget(&rtProps, dcRt.GetAddressOf()));
+
+    FloatingGlassBar::BackdropCache cache;
+    EXPECT_FALSE(cache.ensureForScreenRect(dcRt.Get(), RECT{0, 0, 160, 48}, /*windowVisible=*/false));
+    EXPECT_FALSE(cache.valid);
+    EXPECT_EQ(cache.bitmap, nullptr);
+}
+
+TEST(CaptureMultiMonitorPolicyTest, LuminosityCorridorAndContrast) {
+    using namespace tools3000::capture;
+
+    auto srgbToLinear = [](double c01) -> double {
+        return (c01 <= 0.04045) ? (c01 / 12.92) : std::pow((c01 + 0.055) / 1.055, 2.4);
+    };
+    auto relLumColor = [&](const D2D1_COLOR_F& c) -> double {
+        return 0.2126 * srgbToLinear(c.r) + 0.7152 * srgbToLinear(c.g) + 0.0722 * srgbToLinear(c.b);
+    };
+    auto wcagCr = [&](const D2D1_COLOR_F& a, const D2D1_COLOR_F& b) -> double {
+        const double la = relLumColor(a);
+        const double lb = relLumColor(b);
+        return ((std::max)(la, lb) + 0.05) / ((std::min)(la, lb) + 0.05);
+    };
+    auto pixelLuma = [](const cv::Vec4b& px) -> double {
+        return 0.0722 * static_cast<double>(px[0])
+             + 0.7152 * static_cast<double>(px[1])
+             + 0.2126 * static_cast<double>(px[2]);
+    };
+
+    // 1. 纯像素 Luminosity 亮度走廊边界校验
+    const cv::Vec4b lightFromBlack = FloatingGlassBar::remapPixelToLuminosityCorridor(cv::Vec4b(0, 0, 0, 255), false);
+    const cv::Vec4b lightFromWhite = FloatingGlassBar::remapPixelToLuminosityCorridor(cv::Vec4b(255, 255, 255, 255), false);
+    EXPECT_GE(pixelLuma(lightFromBlack), 214.0);
+    EXPECT_LE(pixelLuma(lightFromWhite), 255.0);
+    EXPECT_EQ(lightFromBlack[3], 255u);
+
+    const cv::Vec4b darkFromWhite = FloatingGlassBar::remapPixelToLuminosityCorridor(cv::Vec4b(255, 255, 255, 255), true);
+    const cv::Vec4b darkFromBlack = FloatingGlassBar::remapPixelToLuminosityCorridor(cv::Vec4b(0, 0, 0, 255), true);
+    EXPECT_LE(pixelLuma(darkFromWhite), 62.0);
+    EXPECT_GE(pixelLuma(darkFromBlack), 14.0);
+    EXPECT_EQ(darkFromWhite[3], 255u);
+
+    // 2. 全流程 buildBlurredVibrancyBackdrop 亮度安全走廊校验（纯黑浅色 >= 214，纯白深色 <= 62）
+    {
+        cv::Mat pureBlack(60, 200, CV_8UC4, cv::Scalar(0, 0, 0, 255));
+        const cv::Mat lightBackdrop = FloatingGlassBar::buildBlurredVibrancyBackdrop(pureBlack, /*isDark=*/false, 1280);
+        ASSERT_FALSE(lightBackdrop.empty());
+        EXPECT_EQ(lightBackdrop.cols, 200);
+        EXPECT_EQ(lightBackdrop.rows, 60);
+        EXPECT_GE(pixelLuma(lightBackdrop.at<cv::Vec4b>(30, 100)), 214.0);
+        EXPECT_EQ(lightBackdrop.at<cv::Vec4b>(30, 100)[3], 255u);
+
+        cv::Mat pureWhite(60, 200, CV_8UC4, cv::Scalar(255, 255, 255, 255));
+        const cv::Mat darkBackdrop = FloatingGlassBar::buildBlurredVibrancyBackdrop(pureWhite, /*isDark=*/true, 1280);
+        ASSERT_FALSE(darkBackdrop.empty());
+        EXPECT_EQ(darkBackdrop.cols, 200);
+        EXPECT_EQ(darkBackdrop.rows, 60);
+        EXPECT_LE(pixelLuma(darkBackdrop.at<cv::Vec4b>(30, 100)), 62.0);
+        EXPECT_EQ(darkBackdrop.at<cv::Vec4b>(30, 100)[3], 255u);
+    }
+
+    // 3. 硬黑白竖直边界宽核柔焦校验：跨 x=200 硬切线必须平滑过渡，无竖直硬切跳变
+    {
+        cv::Mat hardEdge(60, 400, CV_8UC4, cv::Scalar(255, 255, 255, 255));
+        hardEdge(cv::Rect(0, 0, 200, 60)).setTo(cv::Scalar(0, 0, 0, 255));
+
+        for (bool isDark : {false, true}) {
+            const cv::Mat smoothed = FloatingGlassBar::buildBlurredVibrancyBackdrop(hardEdge, isDark, 1280);
+            ASSERT_EQ(smoothed.cols, 400);
+            ASSERT_EQ(smoothed.rows, 60);
+
+            double maxAdjacentStep = 0.0;
+            for (int x = 185; x <= 215; ++x) {
+                const double l0 = pixelLuma(smoothed.at<cv::Vec4b>(30, x));
+                const double l1 = pixelLuma(smoothed.at<cv::Vec4b>(30, x + 1));
+                maxAdjacentStep = (std::max)(maxAdjacentStep, std::abs(l1 - l0));
+            }
+            EXPECT_LE(maxAdjacentStep, 2.5) << "isDark=" << isDark << " hard black-white seam must dissolve smoothly";
+            // 左右远端仍保留单调递增的柔和明暗呼吸层次
+            EXPECT_GT(pixelLuma(smoothed.at<cv::Vec4b>(30, 360)),
+                      pixelLuma(smoothed.at<cv::Vec4b>(30, 40)) + 20.0)
+                << "isDark=" << isDark;
+        }
+    }
+
+    // 4. 浅色实底与前景色对比度提纯校验（纯白 #FFFFFF 底 + 墨黑 iconDefault 对比度 >= 14:1）
+    {
+        const auto lightSolid = FloatingGlassBar::resolveThemePaletteForState(false, false, "solid", "blue");
+        EXPECT_FLOAT_EQ(lightSolid.panelBg.r, 1.0f);
+        EXPECT_FLOAT_EQ(lightSolid.panelBg.g, 1.0f);
+        EXPECT_FLOAT_EQ(lightSolid.panelBg.b, 1.0f);
+        EXPECT_FLOAT_EQ(lightSolid.panelBg.a, 1.0f);
+
+        const D2D1_COLOR_F pureWhite = D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f);
+        EXPECT_GE(wcagCr(lightSolid.iconDefault, pureWhite), 14.0);
+        EXPECT_GE(wcagCr(lightSolid.primaryText, pureWhite), 16.0);
+        EXPECT_GE(wcagCr(lightSolid.secondaryText, pureWhite), 9.0);
+
+        const auto darkSolid = FloatingGlassBar::resolveThemePaletteForState(true, false, "solid", "blue");
+        EXPECT_FLOAT_EQ(darkSolid.panelBg.a, 1.0f);
+        EXPECT_GE(wcagCr(darkSolid.iconDefault, darkSolid.panelBg), 12.0);
+    }
+
+    // 5. 强调文字 WCAG >= 5.5:1 自适应保底校验（覆盖青色、琥珀、亮蓝、薄荷与深色高饱和色）
+    {
+        const D2D1_COLOR_F lightBg = D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f);
+        const D2D1_COLOR_F darkBg = D2D1::ColorF(0x181A20u, 1.0f);
+
+        const D2D1_COLOR_F lightAccents[] = {
+            D2D1::ColorF(0x06B6D4u, 1.0f), // 极光青
+            D2D1::ColorF(0xF59E0Bu, 1.0f), // 琥珀金
+            D2D1::ColorF(0x3B82F6u, 1.0f), // 亮海蓝
+            D2D1::ColorF(0x10B981u, 1.0f), // 薄荷绿
+            D2D1::ColorF(0xFACC15u, 1.0f), // 亮柠黄
+        };
+        for (const auto& acc : lightAccents) {
+            const D2D1_COLOR_F safe = FloatingGlassBar::ensureAccessibleAccentText(acc, lightBg, false, 5.5f);
+            EXPECT_GE(wcagCr(safe, lightBg), 5.5);
+        }
+
+        const D2D1_COLOR_F darkAccents[] = {
+            D2D1::ColorF(0x1D4ED8u, 1.0f), // 深蓝
+            D2D1::ColorF(0x5B21B6u, 1.0f), // 深紫
+            D2D1::ColorF(0x312E81u, 1.0f), // 暗靛蓝
+        };
+        for (const auto& acc : darkAccents) {
+            const D2D1_COLOR_F safe = FloatingGlassBar::ensureAccessibleAccentText(acc, darkBg, true, 5.5f);
+            EXPECT_GE(wcagCr(safe, darkBg), 5.5);
+        }
+
+        const D2D1_COLOR_F lightCorridorWorst = D2D1::ColorF(0xE6E9EEu, 1.0f);
+        const D2D1_COLOR_F darkCorridorWorst = D2D1::ColorF(0x282B33u, 1.0f);
+        for (bool isDark : {false, true}) {
+            const D2D1_COLOR_F worstBg = isDark ? darkCorridorWorst : lightCorridorWorst;
+            for (const char* accentName : {"blue", "cyan", "amber", "mint", "coral", "violet"}) {
+                const auto pal = FloatingGlassBar::resolveThemePaletteForState(isDark, false, "solid", accentName);
+                EXPECT_GE(wcagCr(pal.accentText, pal.panelBg), 5.5)
+                    << "isDark=" << isDark << " accent=" << accentName;
+                EXPECT_GE(wcagCr(pal.accentText, worstBg), 5.5)
+                    << "worstCorridor isDark=" << isDark << " accent=" << accentName;
+            }
+        }
+        // 深色模式次要提示/快捷键字在压纯白网页毛玻璃最亮上界 #282B33 时仍保持 >= 5.5:1 清晰度
+        const auto darkPal = FloatingGlassBar::resolveThemePaletteForState(true, false, "acrylic", "blue");
+        const float ma = darkPal.mutedText.a;
+        const D2D1_COLOR_F compositedDarkMuted = D2D1::ColorF(
+            darkPal.mutedText.r * ma + darkCorridorWorst.r * (1.0f - ma),
+            darkPal.mutedText.g * ma + darkCorridorWorst.g * (1.0f - ma),
+            darkPal.mutedText.b * ma + darkCorridorWorst.b * (1.0f - ma),
+            1.0f);
+        EXPECT_GE(wcagCr(compositedDarkMuted, darkCorridorWorst), 5.5);
+    }
+
+    // 6. 实机 Direct2D 离屏像素验证：浅色纯净实底在纯黑幕布上 100% 纯白 #FFFFFF 零漏黑且无发毛外白光环
+    {
+        const HRESULT comHr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        const bool comOwned = (comHr == S_OK || comHr == S_FALSE);
+        struct ComGuard {
+            bool owned = false;
+            ~ComGuard() { if (owned) CoUninitialize(); }
+        } comGuard{comOwned};
+
+        Microsoft::WRL::ComPtr<IWICImagingFactory> wicFactory;
+        ASSERT_HRESULT_SUCCEEDED(CoCreateInstance(
+            CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(wicFactory.GetAddressOf())));
+        constexpr UINT kW = 320u;
+        constexpr UINT kH = 120u;
+        Microsoft::WRL::ComPtr<IWICBitmap> wicBmp;
+        ASSERT_HRESULT_SUCCEEDED(wicFactory->CreateBitmap(
+            kW, kH, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, wicBmp.GetAddressOf()));
+
+        Microsoft::WRL::ComPtr<ID2D1Factory> d2dFactory;
+        ASSERT_HRESULT_SUCCEEDED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, d2dFactory.GetAddressOf()));
+        Microsoft::WRL::ComPtr<ID2D1RenderTarget> wicRt;
+        const auto rtProps = D2D1::RenderTargetProperties(
+            D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+            96.0f, 96.0f);
+        ASSERT_HRESULT_SUCCEEDED(d2dFactory->CreateWicBitmapRenderTarget(
+            wicBmp.Get(), rtProps, wicRt.GetAddressOf()));
+
+        auto readPx = [&](UINT x, UINT y) -> cv::Vec4b {
+            WICRect lr{static_cast<INT>(x), static_cast<INT>(y), 1, 1};
+            Microsoft::WRL::ComPtr<IWICBitmapLock> lock;
+            EXPECT_HRESULT_SUCCEEDED(wicBmp->Lock(&lr, WICBitmapLockRead, lock.GetAddressOf()));
+            if (!lock) return cv::Vec4b(0, 0, 0, 0);
+            UINT sz = 0;
+            WICInProcPointer ptr = nullptr;
+            EXPECT_HRESULT_SUCCEEDED(lock->GetDataPointer(&sz, &ptr));
+            return (ptr && sz >= 4u) ? cv::Vec4b(ptr[0], ptr[1], ptr[2], ptr[3]) : cv::Vec4b(0, 0, 0, 0);
+        };
+
+        const auto lightPal = FloatingGlassBar::resolveThemePaletteForState(false, false, "mica", "blue");
+        const FloatingGlassBar::ScopedDisplayPalette palScope(&lightPal);
+        const FloatingGlassBar::ScopedGlassBackdrop noBackdrop(nullptr);
+
+        wicRt->BeginDraw();
+        wicRt->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 1.0f));
+        FloatingGlassBar::drawGlassPanel(
+            wicRt.Get(), D2D1::RectF(40.0f, 36.0f, 280.0f, 84.0f), 12.0f,
+            FloatingGlassBar::StyleOptions{false, 1.0f, false});
+        ASSERT_HRESULT_SUCCEEDED(wicRt->EndDraw());
+
+        // 面板中轴上下全部为 100% 不透明极净纯白 #FFFFFF，绝无冷蓝灰渐变与漏黑
+        const cv::Vec4b topInner = readPx(160u, 46u);
+        const cv::Vec4b botInner = readPx(160u, 74u);
+        EXPECT_EQ(topInner, cv::Vec4b(255, 255, 255, 255));
+        EXPECT_EQ(botInner, cv::Vec4b(255, 255, 255, 255));
+
+        // 顶边正外侧 2px (y=34) 绝不出现旧版发毛白光环
+        const cv::Vec4b outerTop = readPx(160u, 34u);
+        EXPECT_LE(static_cast<int>(outerTop[0]) + outerTop[1] + outerTop[2], 6);
+
+        // 即使挂载了鲜红残留模糊背板，在 solid 模式下 drawGlassPanel 仍须强守 100% 纯白零透底
+        cv::Mat redBackdrop(kH, kW, CV_8UC4, cv::Scalar(10, 10, 240, 255));
+        Microsoft::WRL::ComPtr<ID2D1Bitmap> redBmp;
+        ASSERT_TRUE(FloatingGlassBar::createBackdropBitmap(wicRt.Get(), redBackdrop, redBmp.GetAddressOf()));
+        const FloatingGlassBar::GlassBackdropContext staleCtx{
+            nullptr, redBmp.Get(), D2D1::SizeF(static_cast<float>(kW), static_cast<float>(kH)), D2D1::Point2F(0.0f, 0.0f)};
+        auto& cfg = tools3000::core::ConfigManager::instance();
+        const std::string prevStyle = cfg.get<std::string>("/capture/floatingOverlayStyle", "solid");
+        cfg.set<std::string>("/capture/floatingOverlayStyle", "solid");
+        {
+            const FloatingGlassBar::ScopedGlassBackdrop staleScope(&staleCtx);
+            wicRt->BeginDraw();
+            wicRt->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 1.0f));
+            FloatingGlassBar::drawGlassPanel(
+                wicRt.Get(), D2D1::RectF(40.0f, 36.0f, 280.0f, 84.0f), 12.0f,
+                FloatingGlassBar::StyleOptions{false, 1.0f, false});
+            ASSERT_HRESULT_SUCCEEDED(wicRt->EndDraw());
+        }
+        cfg.set<std::string>("/capture/floatingOverlayStyle", prevStyle);
+        EXPECT_EQ(readPx(160u, 60u), cv::Vec4b(255, 255, 255, 255));
+    }
 }

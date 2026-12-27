@@ -135,6 +135,11 @@ public:
     /// Delete 删字/删选区/合并下一行（并行取 sourceOcrLineIds 去重有序并集）
     DocumentEditOutcome deleteForward(DocumentTextPos anchor, DocumentTextPos caret);
 
+    /// 删除闭区间 [startRow, endRow] 的整行（自动归一化顺序并钳制至合法范围；入撤销栈支持 Ctrl+Z / Ctrl+Y）
+    /// 删完后若仍有剩余行，firstAffectedRow / lastAffectedRow 与 newAnchor / newCaret 平滑顺延至下一行（删末行落到新末行）；
+    /// 若删光最后一行，安全退回空行集合且返回 firstAffectedRow = -1，绝不越界崩溃。
+    DocumentEditOutcome deleteRowRange(int startRow, int endRow);
+
     /// ROI 局部重识结果按原图坐标有序原位替换重叠行或按 Y 序插入（入撤销栈可一键撤销）
     DocumentEditOutcome applyRoiReRecognize(const cv::Rect& imageRoi,
                                             const std::vector<OcrResult>& roiLines,

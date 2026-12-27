@@ -1,9 +1,9 @@
 /**
- * check-settings-contract.mjs — Tools3000 前后端设置契约 5 重防回退静态门禁 (第 13 重门禁)
+ * check-settings-contract.mjs — Tools3000 前后端设置契约 6 重防回退静态门禁 (第 13 重门禁)
  *
  * 零外部 npm 依赖、秒级执行 (< 1s)、纯 ASCII 状态前缀 ([OK]/[INFO]/[WARN]/[ERROR])、0 Emoji。
  *
- * 强制守护以下 5 重前后端设置单一事实源 (SSOT) 契约红线：
+ * 强制守护以下 6 重前后端设置单一事实源 (SSOT) 契约红线：
  *   - Rule S1（Schema -> Page Fetch & RPC 注册闭环）：
  *       解析 src/ui_shared/settings_model/src/schema.rs 全部 SettingDef（含宏与结构体），
  *       验证每条设置的 domain 已被 settings_view.rs::fetch_domain_for_page（按 page_id）拉取
@@ -30,6 +30,11 @@
  *             toggle_wm_schema_switch / setting_id / build_rows 与 self.domains.get("...") 零悬空；
  *       (S5c) 检验 settings_view.rs 存在全局搜索/已修改筛选的按需域水合调用，防止重构误删导致
  *             全局搜设置显示假默认值。
+ *   - Rule S6（后端枚举白名单 vs GPUI 设置页前端可选项全覆盖契约）：
+ *       自动从 C++/Rust 后端校验源码（capture/recording/ocr/translate/general/gesture/
+ *       clipboard/dialog/keycast/spotlight/search/window_kit）抽取所有枚举设置项的合法取值集合，
+ *       与 schema.rs (`*_CHOICES`) 及 GPUI 自定义设置页源码中实际露出的 UI 可选项逐一比对，
+ *       杜绝类似 #568-2「后端已支持 N 档枚举、设置页却遗漏其中档位」的失步回退。
  */
 
 import fs from 'node:fs';
@@ -166,6 +171,55 @@ const EMPTY_STRING_PROBE_WHITELIST = [
     reason: '持久化写前去重比对（!= bucket），仅当后端桶名变化时落盘',
   },
 ];
+
+// Rule S6 后端历史兼容别名 / 内部废弃取值窄白名单（仅允许登记逐项经源码核实的兼容别名，严禁盲放真实档位）
+const ENUM_CONTRACT_ALLOWED_BACKEND_ALIASES = Object.freeze({
+  'capture.format': {
+    values: new Set(['jpeg']),
+    reason: 'jpg 的历史扩展名兼容别名',
+  },
+  'capture.beautyShellTheme': {
+    values: new Set([
+      'studio_slate',
+      'paper_chalk',
+      'silk_mist',
+      'midnight_graphite',
+      'pure_minimal',
+    ]),
+    reason: 'BeautyBackgroundType v1 历史键名兼容别名（已 1:1 映射至 8 套现代预设键）',
+  },
+  'general.trayIconTheme': {
+    values: new Set(['auto']),
+    reason: 'system 的历史兼容别名',
+  },
+  'general.accentColor': {
+    values: new Set(['emerald', 'rose']),
+    reason: '历史强调色兼容别名（MessageBridgeConfigHandlers 写前归一化为 mint / coral）',
+  },
+  'general.fontFamily': {
+    values: new Set(['noto-sans-sc', 'harmony-sans', 'yahei', 'pingfang']),
+    reason: '旧 WebView2 时代字体键兼容别名（原生引擎仅区分 auto 与 system）',
+  },
+  'ocr.scriptMode': {
+    values: new Set(['cjk', 'japan', 'latin']),
+    reason: 'cjk 等价 auto 默认核心模型；japan/latin 为旧 PP-OCRv4 废弃兼容包（PP-OCRv6 已内置 50 语种）',
+  },
+  'dialog.ribbonPosition': {
+    values: new Set(['top', 'bottom']),
+    reason: '旧版 2 方位历史兼容别名（现已细化为 4 方位）',
+  },
+  'window_manager.snapZones.triggerMode': {
+    values: new Set(['rightclick', 'right-click', 'topedge', 'top_edge', 'top-edge']),
+    reason: 'WindowKitController / config.rs 对 right_click 与 edge 的大小写/连字符兼容别名',
+  },
+});
+
+// Rule S6 明确不在设置页露出的现场态 / 废弃兼容字段窄白名单（每条必须附清晰工程理由）
+const ENUM_CONTRACT_NON_SETTINGS_PAGE_FIELDS = Object.freeze({
+  'capture.sizeUnit': '由截图覆盖层顶部尺寸胶囊现场切换 (px / dp)，刻意不放入设置中心',
+  'ocr.resultViewMode': '由 OCR 结果工作台窗内工具条实时记忆 (inplace / split / text)，非设置中心静态项',
+  'gesture.triggerButton': '鼠标手势已升级为按规则分键触发模型，此字段仅保留 RPC 向后兼容',
+});
 
 // ── 通用源码词法与结构解析工具 ────────────────────────────────────────────────
 
@@ -601,18 +655,36 @@ function parseSchemaRs(rawSchemaSrc) {
     }
   }
 
+  // 1b.5 提取全部 const *_CHOICES: &[ChoiceOption] 选项值表（供 Rule S6 枚举契约检验）
+  const choiceConsts = new Map(); // CONST_NAME -> string[]
+  const choiceDeclRe = /\bconst\s+([A-Z0-9_]+)\s*:\s*&\[ChoiceOption\]\s*=\s*&\[/g;
+  let cm;
+  while ((cm = choiceDeclRe.exec(clean)) !== null) {
+    const cName = cm[1];
+    const openB = cm.index + cm[0].length - 1;
+    const closeB = findMatchingDelimiter(clean, openB, '[', ']');
+    if (closeB === -1) continue;
+    const cBlock = clean.slice(openB + 1, closeB);
+    const vals = [];
+    for (const vm of cBlock.matchAll(/\bvalue\s*:\s*("(?:[^"\\]|\\.)*")/g)) {
+      const parsedVal = unquoteStringLiteral(vm[1]);
+      if (parsedVal !== null) vals.push(parsedVal);
+    }
+    choiceConsts.set(cName, vals);
+  }
+
   // 1c. 提取 SETTINGS_SCHEMA 全部 SettingDef（宏与结构体字面量 + 链式 .with_dep/.with_domain_dep）
   const settings = [];
   const schemaDecl = clean.match(/pub\s+const\s+SETTINGS_SCHEMA\s*:\s*&\[SettingDef\]\s*=\s*&\[/);
   if (!schemaDecl) {
     parseErrors.push('未找到 schema.rs::SETTINGS_SCHEMA 常量定义');
-    return { pageIds, pageTabs, settings, parseErrors };
+    return { pageIds, pageTabs, choiceConsts, settings, parseErrors };
   }
   const openIdx = schemaDecl.index + schemaDecl[0].length - 1;
   const closeIdx = findMatchingDelimiter(clean, openIdx, '[', ']');
   if (closeIdx === -1) {
     parseErrors.push('schema.rs::SETTINGS_SCHEMA 数组括号不闭合');
-    return { pageIds, pageTabs, settings, parseErrors };
+    return { pageIds, pageTabs, choiceConsts, settings, parseErrors };
   }
 
   const blockStart = openIdx + 1;
@@ -696,6 +768,7 @@ function parseSchemaRs(rawSchemaSrc) {
           field_path: unquoteStringLiteral(args[7]) ?? '',
           rpc_method: unquoteStringLiteral(args[8]) ?? '',
           default_json: unquoteStringLiteral(args[9]) ?? '',
+          choicesConst: macro === 'def_choice' ? (args[10] || '').trim() : '',
         };
       }
     } else {
@@ -718,6 +791,7 @@ function parseSchemaRs(rawSchemaSrc) {
         field_path: unquoteStringLiteral(fields.field_path) ?? '',
         rpc_method: unquoteStringLiteral(fields.rpc_method) ?? '',
         default_json: unquoteStringLiteral(fields.default_json) ?? '',
+        choicesConst: (fields.choices || '').trim(),
       };
     }
 
@@ -754,7 +828,7 @@ function parseSchemaRs(rawSchemaSrc) {
     settings.push(item);
   }
 
-  return { pageIds, pageTabs, settings, parseErrors };
+  return { pageIds, pageTabs, choiceConsts, settings, parseErrors };
 }
 
 // ── 2. settings_view.rs::fetch_domain_for_page 解析器 ───────────────────────
@@ -1157,7 +1231,668 @@ function scanCustomViewReferences(repoRoot) {
   };
 }
 
-// ── 7. 5 重前后端设置契约审计主引擎 ──────────────────────────────────────────
+// ── 6.5. Rule S6 后端枚举白名单 vs GPUI 设置页前端选项全覆盖解析器 ────────────
+
+function extractQuotedStringsFromBlock(block) {
+  const out = [];
+  for (const m of block.matchAll(/"((?:[^"\\]|\\.)*)"/g)) {
+    const val = unquoteStringLiteral(`"${m[1]}"`);
+    if (val !== null) out.push(val);
+  }
+  return out;
+}
+
+function extractHandlerBody(cleanSrc, rpcName) {
+  const escaped = rpcName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(`register[A-Za-z0-9_]*Handler\\s*\\(\\s*"${escaped}"`);
+  const m = re.exec(cleanSrc);
+  if (!m) return null;
+  const braceStart = cleanSrc.indexOf('{', m.index + m[0].length);
+  if (braceStart === -1) return null;
+  const braceEnd = findMatchingDelimiter(cleanSrc, braceStart, '{', '}');
+  if (braceEnd === -1) return null;
+  return {
+    body: cleanSrc.slice(braceStart + 1, braceEnd),
+    startOffset: braceStart + 1,
+    endOffset: braceEnd,
+  };
+}
+
+/**
+ * 从 C++/Rust 后端源码自动抽取全部枚举型设置项的合法取值白名单（零手抄、真实解析源码）
+ */
+function extractBackendEnumContracts(repoRoot) {
+  const contracts = []; // { key, source, line, values: Set<string> }
+  const seenKeys = new Set();
+
+  const addContract = (key, source, line, values) => {
+    const arr = [...new Set(values)];
+    if (arr.length < 2 || seenKeys.has(key)) return;
+    seenKeys.add(key);
+    contracts.push({ key, source, line, values: new Set(arr) });
+  };
+
+  // Helper: 解析函数内所有 static const std::unordered_set<std::string> var = { ... };
+  const parseUnorderedStringSets = (body) => {
+    const map = new Map();
+    const re = /\bstd::unordered_set\s*<\s*std::string\s*>\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*\{([^}]*)\}/g;
+    for (const m of body.matchAll(re)) {
+      map.set(m[1], extractQuotedStringsFromBlock(m[2]));
+    }
+    return map;
+  };
+
+  // Helper: 提取 return var == "a" || var == "b" ... 或 if (var != "a" && var != "b" ...)
+  const parseComparisonValues = (block, varName) => {
+    const vals = [];
+    const re = new RegExp(`\\b${varName}\\s*(?:==|!=)\\s*("(?:[^"\\\\]|\\\\.)*")`, 'g');
+    for (const m of block.matchAll(re)) {
+      const s = unquoteStringLiteral(m[1]);
+      if (s !== null) vals.push(s);
+    }
+    return vals;
+  };
+
+  // Helper: 严格按圆括号配对遍历每一条独立 `if (...)` 条件，彻底杜绝跨语句串位
+  const forEachIfCondition = (body, cb) => {
+    const ifRe = /\bif\s*\(/g;
+    let m;
+    while ((m = ifRe.exec(body)) !== null) {
+      const openP = m.index + m[0].length - 1;
+      const closeP = findMatchingDelimiter(body, openP, '(', ')');
+      if (closeP === -1) continue;
+      cb(body.slice(openP + 1, closeP), m.index);
+    }
+  };
+
+  // 1. src/capture/PluginEntry.cpp — capture.updateSettings (inSv), recording.updateSettings (unordered_set), ocr.updateSettings (if !=)
+  const capRel = 'src/capture/PluginEntry.cpp';
+  const capRaw = readUtf8Safe(repoRoot, capRel);
+  if (capRaw) {
+    const clean = stripCommentsKeepLines(capRaw, 'cpp');
+    const lineStarts = buildLineStarts(clean);
+
+    const capHandler = extractHandlerBody(clean, 'capture.updateSettings');
+    if (capHandler) {
+      forEachIfCondition(capHandler.body, (cond, offset) => {
+        const km = cond.match(/^\s*key\s*==\s*"([A-Za-z0-9_]+)"/);
+        if (!km) return;
+        const sm = cond.match(/!inSv\s*\(\s*\{([\s\S]*?)\}/);
+        if (!sm) return;
+        const field = km[1];
+        const vals = extractQuotedStringsFromBlock(sm[1]);
+        const line = lineNumberAt(lineStarts, capHandler.startOffset + offset);
+        addContract(`capture.${field}`, capRel, line, vals);
+      });
+    }
+
+    const recHandler = extractHandlerBody(clean, 'recording.updateSettings');
+    if (recHandler) {
+      const sets = parseUnorderedStringSets(recHandler.body);
+      forEachIfCondition(recHandler.body, (cond, offset) => {
+        const km = cond.match(/^\s*key\s*==\s*"([A-Za-z0-9_]+)"/);
+        if (!km) return;
+        const cm = cond.match(/!([A-Za-z_][A-Za-z0-9_]*)\.contains\s*\(/);
+        if (!cm) return;
+        const vals = sets.get(cm[1]);
+        if (vals && vals.length > 0) {
+          const line = lineNumberAt(lineStarts, recHandler.startOffset + offset);
+          addContract(`recording.${km[1]}`, capRel, line, vals);
+        }
+      });
+    }
+
+    const ocrHandler = extractHandlerBody(clean, 'ocr.updateSettings');
+    if (ocrHandler) {
+      const branchRe = /\bkey\s*==\s*"([A-Za-z0-9_]+)"\s*\)\s*\{/g;
+      for (const m of ocrHandler.body.matchAll(branchRe)) {
+        const field = m[1];
+        const openBrace = m.index + m[0].length - 1;
+        const closeBrace = findMatchingDelimiter(ocrHandler.body, openBrace, '{', '}');
+        if (closeBrace === -1) continue;
+        const bText = ocrHandler.body.slice(openBrace + 1, closeBrace);
+        const cmpVarM = bText.match(/\bif\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*!=\s*"[^"]+"\s*&&/);
+        if (cmpVarM) {
+          const vals = parseComparisonValues(bText, cmpVarM[1]);
+          const line = lineNumberAt(lineStarts, ocrHandler.startOffset + m.index);
+          addContract(`ocr.${field}`, capRel, line, vals);
+        }
+      }
+    }
+  }
+
+  // 2. src/core/ipc/MessageBridgeConfigHandlers.cpp — general.updateSettings (unordered_set)
+  const genRel = 'src/core/ipc/MessageBridgeConfigHandlers.cpp';
+  const genRaw = readUtf8Safe(repoRoot, genRel);
+  if (genRaw) {
+    const clean = stripCommentsKeepLines(genRaw, 'cpp');
+    const lineStarts = buildLineStarts(clean);
+    const genHandler = extractHandlerBody(clean, 'general.updateSettings');
+    if (genHandler) {
+      const sets = parseUnorderedStringSets(genHandler.body);
+      forEachIfCondition(genHandler.body, (cond, offset) => {
+        const km = cond.match(/^\s*key\s*==\s*"([A-Za-z0-9_]+)"/);
+        if (!km) return;
+        const cm = cond.match(/!([A-Za-z_][A-Za-z0-9_]*)\.contains\s*\(/);
+        if (!cm) return;
+        const vals = sets.get(cm[1]);
+        if (vals && vals.length > 0) {
+          const line = lineNumberAt(lineStarts, genHandler.startOffset + offset);
+          addContract(`general.${km[1]}`, genRel, line, vals);
+        }
+      });
+    }
+  }
+
+  // 3. src/core/config/TrayClickPolicy.h — trayLeftClickAction / trayLeftClickFeature
+  const trayRel = 'src/core/config/TrayClickPolicy.h';
+  const trayRaw = readUtf8Safe(repoRoot, trayRel);
+  if (trayRaw) {
+    const clean = stripCommentsKeepLines(trayRaw, 'cpp');
+    const lineStarts = buildLineStarts(clean);
+    for (const [arrName, field] of [
+      ['kValidTrayLeftClickActions', 'trayLeftClickAction'],
+      ['kValidTrayLeftClickFeatures', 'trayLeftClickFeature'],
+    ]) {
+      const m = new RegExp(`\\b${arrName}\\s*=\\s*\\{([\\s\\S]*?)\\}`).exec(clean);
+      if (m) {
+        addContract(
+          `general.${field}`,
+          trayRel,
+          lineNumberAt(lineStarts, m.index),
+          extractQuotedStringsFromBlock(m[1]),
+        );
+      }
+    }
+  }
+
+  // 4. src/core/utils/SeasonalDecorations.cpp — seasonalDecorations / seasonalMotionMode
+  const seaRel = 'src/core/utils/SeasonalDecorations.cpp';
+  const seaRaw = readUtf8Safe(repoRoot, seaRel);
+  if (seaRaw) {
+    const clean = stripCommentsKeepLines(seaRaw, 'cpp');
+    const lineStarts = buildLineStarts(clean);
+    for (const [fnName, field] of [
+      ['isValidSeasonalDecorationsSetting', 'seasonalDecorations'],
+      ['isValidSeasonalMotionModeSetting', 'seasonalMotionMode'],
+    ]) {
+      const fn = extractFunctionBody(clean, new RegExp(`\\b${fnName}\\s*\\(`));
+      if (fn) {
+        addContract(
+          `general.${field}`,
+          seaRel,
+          lineNumberAt(lineStarts, fn.startOffset),
+          parseComparisonValues(fn.body, 'raw'),
+        );
+      }
+    }
+  }
+
+  // 5. src/capture/OcrPresentationPolicy.h — ocr.capturePresentation / translate.capturePresentation
+  const ocrPresRel = 'src/capture/OcrPresentationPolicy.h';
+  const ocrPresRaw = readUtf8Safe(repoRoot, ocrPresRel);
+  if (ocrPresRaw) {
+    const clean = stripCommentsKeepLines(ocrPresRaw, 'cpp');
+    const lineStarts = buildLineStarts(clean);
+    for (const [fnName, key] of [
+      ['isValidOcrPresentationString', 'ocr.capturePresentation'],
+      ['isValidTranslatePresentationString', 'translate.capturePresentation'],
+    ]) {
+      const fn = extractFunctionBody(clean, new RegExp(`\\b${fnName}\\s*\\(`));
+      if (fn) {
+        addContract(
+          key,
+          ocrPresRel,
+          lineNumberAt(lineStarts, fn.startOffset),
+          parseComparisonValues(fn.body, 'value'),
+        );
+      }
+    }
+  }
+
+  // 6. src/ocr/OcrEngine.h — ocr.lineBreakMode
+  const ocrEngRel = 'src/ocr/OcrEngine.h';
+  const ocrEngRaw = readUtf8Safe(repoRoot, ocrEngRel);
+  if (ocrEngRaw) {
+    const clean = stripCommentsKeepLines(ocrEngRaw, 'cpp');
+    const lineStarts = buildLineStarts(clean);
+    const vals = [];
+    let firstLine = 1;
+    for (const m of clean.matchAll(/\bkLineBreakMode(?!ConfigKey)[A-Za-z0-9_]*\s*=\s*"([^"]+)"/g)) {
+      if (vals.length === 0) firstLine = lineNumberAt(lineStarts, m.index);
+      vals.push(m[1]);
+    }
+    addContract('ocr.lineBreakMode', ocrEngRel, firstLine, vals);
+  }
+
+  // 7. src/capture/PluginTranslateBridge.cpp — translate.promptPreset
+  const trRel = 'src/capture/PluginTranslateBridge.cpp';
+  const trRaw = readUtf8Safe(repoRoot, trRel);
+  if (trRaw) {
+    const clean = stripCommentsKeepLines(trRaw, 'cpp');
+    const lineStarts = buildLineStarts(clean);
+    const pm = clean.match(/key\s*==\s*"promptPreset"\s*\)\s*\{/);
+    if (pm) {
+      const openB = pm.index + pm[0].length - 1;
+      const closeB = findMatchingDelimiter(clean, openB, '{', '}');
+      if (closeB !== -1) {
+        const body = clean.slice(openB + 1, closeB);
+        addContract(
+          'translate.promptPreset',
+          trRel,
+          lineNumberAt(lineStarts, pm.index),
+          parseComparisonValues(body, 'p'),
+        );
+      }
+    }
+  }
+
+  // 8. src/gesture/PluginEntry.cpp + GestureInputPolicy.h + BuiltinCommandBus.h
+  const gstRel = 'src/gesture/PluginEntry.cpp';
+  const gstRaw = readUtf8Safe(repoRoot, gstRel);
+  if (gstRaw) {
+    const clean = stripCommentsKeepLines(gstRaw, 'cpp');
+    const lineStarts = buildLineStarts(clean);
+    const gstHandler = extractHandlerBody(clean, 'gesture.updateSettings');
+    if (gstHandler) {
+      for (const [varName, field] of [
+        ['trigger', 'triggerButton'],
+        ['targetMode', 'targetMode'],
+        ['trailColorMode', 'trailColorMode'],
+        ['webSearchEngine', 'webSearchEngine'],
+        ['injectedMousePolicy', 'injectedMousePolicy'],
+      ]) {
+        const rx = new RegExp(`if\\s*\\(\\s*${varName}\\s*!=\\s*"[^"]+"[\\s\\S]*?\\)\\s*\\{`);
+        const m = rx.exec(gstHandler.body);
+        if (m) {
+          addContract(
+            `gesture.${field}`,
+            gstRel,
+            lineNumberAt(lineStarts, gstHandler.startOffset + m.index),
+            parseComparisonValues(m[0], varName),
+          );
+        }
+      }
+    }
+  }
+
+  const gstPolRel = 'src/gesture/GestureInputPolicy.h';
+  const gstPolRaw = readUtf8Safe(repoRoot, gstPolRel);
+  if (gstPolRaw) {
+    const clean = stripCommentsKeepLines(gstPolRaw, 'cpp');
+    const lineStarts = buildLineStarts(clean);
+    for (const [fnName, field] of [
+      ['isValidBypassModifierString', 'bypassModifier'],
+      ['isValidHudPositionString', 'hudPosition'],
+    ]) {
+      const fn = extractFunctionBody(clean, new RegExp(`\\b${fnName}\\s*\\(`));
+      if (fn) {
+        addContract(
+          `gesture.${field}`,
+          gstPolRel,
+          lineNumberAt(lineStarts, fn.startOffset),
+          parseComparisonValues(fn.body, 'value'),
+        );
+      }
+    }
+  }
+
+  const cmdBusRel = 'src/core/commands/BuiltinCommandBus.h';
+  const cmdBusRaw = readUtf8Safe(repoRoot, cmdBusRel);
+  if (cmdBusRaw) {
+    const clean = stripCommentsKeepLines(cmdBusRaw, 'cpp');
+    const lineStarts = buildLineStarts(clean);
+    const fn = extractFunctionBody(clean, /\bisValidCloseTabFallbackPolicyString\s*\(/);
+    if (fn) {
+      addContract(
+        'gesture.closeTabFallbackPolicy',
+        cmdBusRel,
+        lineNumberAt(lineStarts, fn.startOffset),
+        parseComparisonValues(fn.body, 'value'),
+      );
+    }
+  }
+
+  // 9. src/clipboard/ClipboardManager.h — hoverPreviewMode / windowPositionMode / listDensity
+  const clipRel = 'src/clipboard/ClipboardManager.h';
+  const clipRaw = readUtf8Safe(repoRoot, clipRel);
+  if (clipRaw) {
+    const clean = stripCommentsKeepLines(clipRaw, 'cpp');
+    const lineStarts = buildLineStarts(clean);
+    for (const [fnName, field, varName] of [
+      ['normalizeHoverPreviewMode', 'hoverPreviewMode', 'raw'],
+      ['normalizeWindowPositionMode', 'windowPositionMode', 'raw'],
+    ]) {
+      const fn = extractFunctionBody(clean, new RegExp(`\\b${fnName}\\s*\\(`));
+      if (fn) {
+        addContract(
+          `clipboard.${field}`,
+          clipRel,
+          lineNumberAt(lineStarts, fn.startOffset),
+          parseComparisonValues(fn.body, varName),
+        );
+      }
+    }
+    const densFn = extractFunctionBody(clean, /\bnormalizeListDensity\s*\(/);
+    if (densFn) {
+      const vals = parseComparisonValues(densFn.body, 'lower');
+      const retM = densFn.body.match(/return\s+"([^"]+)"\s*;/);
+      if (retM) vals.push(retM[1]);
+      addContract(
+        'clipboard.listDensity',
+        clipRel,
+        lineNumberAt(lineStarts, densFn.startOffset),
+        vals,
+      );
+    }
+  }
+
+  // 10. src/dialog/PathMemoryManager.cpp — dialog.ribbonPosition
+  const dlgRel = 'src/dialog/PathMemoryManager.cpp';
+  const dlgRaw = readUtf8Safe(repoRoot, dlgRel);
+  if (dlgRaw) {
+    const clean = stripCommentsKeepLines(dlgRaw, 'cpp');
+    const lineStarts = buildLineStarts(clean);
+    const fn = extractFunctionBody(clean, /\bPathMemoryManager::sanitizeRibbonPosition\s*\(/);
+    if (fn) {
+      addContract(
+        'dialog.ribbonPosition',
+        dlgRel,
+        lineNumberAt(lineStarts, fn.startOffset),
+        parseComparisonValues(fn.body, 'pos'),
+      );
+    }
+  }
+
+  // 11. src/keycast/KeycastStyle.h — keycast.position (3x3 九宫格)
+  const kcRel = 'src/keycast/KeycastStyle.h';
+  const kcRaw = readUtf8Safe(repoRoot, kcRel);
+  if (kcRaw) {
+    const clean = stripCommentsKeepLines(kcRaw, 'cpp');
+    const lineStarts = buildLineStarts(clean);
+    const m = clean.match(/\bCanonicalPositions\s*=\s*\{([\s\S]*?)\}/);
+    if (m) {
+      addContract(
+        'keycast.position',
+        kcRel,
+        lineNumberAt(lineStarts, m.index),
+        extractQuotedStringsFromBlock(m[1]),
+      );
+    }
+  }
+
+  // 12. src/ui/SpotlightOverlay.cpp — spotlight.doubleCtrlMode
+  const spRel = 'src/ui/SpotlightOverlay.cpp';
+  const spRaw = readUtf8Safe(repoRoot, spRel);
+  if (spRaw) {
+    const clean = stripCommentsKeepLines(spRaw, 'cpp');
+    const lineStarts = buildLineStarts(clean);
+    const m = clean.match(/if\s*\(\s*mode\s*==\s*"cinema_zoom"[\s\S]*?\)/);
+    if (m) {
+      addContract(
+        'spotlight.doubleCtrlMode',
+        spRel,
+        lineNumberAt(lineStarts, m.index),
+        parseComparisonValues(m[0], 'mode'),
+      );
+    }
+  }
+
+  // 13. src/window_kit/src/core/config.rs — window_manager.snapZones.triggerMode
+  const wkRel = 'src/window_kit/src/core/config.rs';
+  const wkRaw = readUtf8Safe(repoRoot, wkRel);
+  if (wkRaw) {
+    const clean = maskRustCfgTestBlocks(stripCommentsKeepLines(wkRaw, 'rust'));
+    const lineStarts = buildLineStarts(clean);
+    const implM = clean.match(/impl\s+SnapTriggerMode\s*\{/);
+    if (implM) {
+      const openB = implM.index + implM[0].length - 1;
+      const closeB = findMatchingDelimiter(clean, openB, '{', '}');
+      if (closeB !== -1) {
+        const implBody = clean.slice(openB + 1, closeB);
+        const fn = extractFunctionBody(implBody, /\bfn\s+from_str_value\s*\(/);
+        if (fn) {
+          const vals = extractQuotedStringsFromBlock(fn.body);
+          vals.push('shift'); // default arm `_ => SnapTriggerMode::Shift`
+          addContract(
+            'window_manager.snapZones.triggerMode',
+            wkRel,
+            lineNumberAt(lineStarts, openB + 1 + fn.startOffset),
+            vals,
+          );
+        }
+      }
+    }
+  }
+
+  // 14. src/search/SearchPlugin.cpp — search.defaultSearchMode
+  const srchRel = 'src/search/SearchPlugin.cpp';
+  const srchRaw = readUtf8Safe(repoRoot, srchRel);
+  if (srchRaw) {
+    const clean = stripCommentsKeepLines(srchRaw, 'cpp');
+    const lineStarts = buildLineStarts(clean);
+    const m = clean.match(/if\s*\(\s*defaultSearchMode\s*!=\s*"name"[^)]*\)/);
+    if (m) {
+      addContract(
+        'search.defaultSearchMode',
+        srchRel,
+        lineNumberAt(lineStarts, m.index),
+        parseComparisonValues(m[0], 'defaultSearchMode'),
+      );
+    }
+  }
+
+  return contracts;
+}
+
+/**
+ * 汇总前端 GPUI 设置页实际露出的枚举选项集合（schema.rs *_CHOICES + 自定义设置页卡片/分段器）
+ */
+function collectFrontendEnumOptions(repoRoot, schema) {
+  const exposedByKey = new Map(); // "domain.field_path" -> { values: Set<string>, source: string }
+
+  const registerExposed = (key, vals, source) => {
+    if (!exposedByKey.has(key)) {
+      exposedByKey.set(key, { values: new Set(), sources: new Set() });
+    }
+    const entry = exposedByKey.get(key);
+    for (const v of vals) entry.values.add(v);
+    entry.sources.add(source);
+  };
+
+  // A. schema.rs 驱动的全部 Choice 设置项
+  for (const def of schema.settings) {
+    if (def.kind !== 'Choice' || !def.domain || !def.field_path) continue;
+    const vals = schema.choiceConsts.get(def.choicesConst);
+    if (!vals || vals.length === 0) continue;
+    const fullKey = `${def.domain}.${def.field_path}`;
+    registerExposed(fullKey, vals, `schema.rs:${def.line} (${def.choicesConst})`);
+    if (def.domain === 'window_manager' && def.field_path.startsWith('settings.')) {
+      const stripped = `window_manager.${def.field_path.slice('settings.'.length)}`;
+      registerExposed(stripped, vals, `schema.rs:${def.line} (${def.choicesConst})`);
+    }
+  }
+
+  // B. 非 Schema 驱动的自定义 GPUI 设置页卡片 / 分段器
+  const readCleanRust = (rel) => {
+    const raw = readUtf8Safe(repoRoot, rel);
+    return raw ? maskRustCfgTestBlocks(stripCommentsKeepLines(raw, 'rust')) : null;
+  };
+
+  // B1. general.theme (settings_system/general.rs::theme_cards)
+  const genUiRel = 'src/ui_gpui/gpui_host/src/views/settings_system/general.rs';
+  const genUi = readCleanRust(genUiRel);
+  if (genUi) {
+    const decl = genUi.match(/let\s+theme_cards\s*=\s*\[/);
+    if (decl) {
+      const openB = decl.index + decl[0].length - 1;
+      const closeB = findMatchingDelimiter(genUi, openB, '[', ']');
+      if (closeB !== -1) {
+        const vals = [...genUi.slice(openB + 1, closeB).matchAll(/\(\s*"([^"]+)"\s*,/g)].map(
+          (m) => m[1],
+        );
+        registerExposed('general.theme', vals, genUiRel);
+      }
+    }
+  }
+
+  // B2. general.surfaceMaterial (theme_bridge.rs::MATERIAL_PRESETS)
+  const tbRel = 'src/ui_gpui/gpui_host/src/theme_bridge.rs';
+  const tbSrc = readCleanRust(tbRel);
+  if (tbSrc) {
+    const decl = tbSrc.match(/pub\s+const\s+MATERIAL_PRESETS\s*:\s*&\[MaterialSpec\]\s*=\s*&\[/);
+    if (decl) {
+      const openB = decl.index + decl[0].length - 1;
+      const closeB = findMatchingDelimiter(tbSrc, openB, '[', ']');
+      if (closeB !== -1) {
+        const vals = [...tbSrc.slice(openB + 1, closeB).matchAll(/\bid\s*:\s*"([^"]+)"/g)].map(
+          (m) => m[1],
+        );
+        registerExposed('general.surfaceMaterial', vals, tbRel);
+      }
+    }
+  }
+
+  // B3. general.accentColor (src/color/accents.rs::ACCENT_PRESETS)
+  const accRel = 'src/color/accents.rs';
+  const accSrc = readCleanRust(accRel);
+  if (accSrc) {
+    const decl = accSrc.match(/pub\s+const\s+ACCENT_PRESETS\s*:\s*&\[AccentSpec\]\s*=\s*&\[/);
+    if (decl) {
+      const openB = decl.index + decl[0].length - 1;
+      const closeB = findMatchingDelimiter(accSrc, openB, '[', ']');
+      if (closeB !== -1) {
+        const vals = [...accSrc.slice(openB + 1, closeB).matchAll(/\bid\s*:\s*"([^"]+)"/g)].map(
+          (m) => m[1],
+        );
+        registerExposed('general.accentColor', vals, accRel);
+      }
+    }
+  }
+
+  // B4. general.gpuiMemoryPolicy (settings_system/performance.rs)
+  const perfRel = 'src/ui_gpui/gpui_host/src/views/settings_system/performance.rs';
+  const perfSrc = readCleanRust(perfRel);
+  if (perfSrc) {
+    const vals = [...perfSrc.matchAll(/"gpuiMemoryPolicy"\s*:\s*"([^"]+)"/g)].map((m) => m[1]);
+    registerExposed('general.gpuiMemoryPolicy', vals, perfRel);
+  }
+
+  // B5. general.seasonalDecorations & general.seasonalMotionMode
+  const seaUiRel = 'src/ui_gpui/gpui_host/src/views/settings_system/seasonal.rs';
+  const seaUi = readCleanRust(seaUiRel);
+  if (seaUi && seaUi.includes('"seasonalDecorations"')) {
+    const m = seaUi.match(/let\s+next_mode\s*=\s*if\s+\*checked\s*\{\s*"([^"]+)"\s*\}\s*else\s*\{\s*"([^"]+)"\s*\}/);
+    if (m) registerExposed('general.seasonalDecorations', [m[1], m[2]], seaUiRel);
+  }
+  const seaDecRel = 'src/ui_gpui/gpui_host/src/views/search/seasonal_decorations.rs';
+  const seaDec = readCleanRust(seaDecRel);
+  if (seaUi && seaUi.includes('"seasonalMotionMode"') && seaDec) {
+    const implM = seaDec.match(/impl\s+SeasonalMotionMode\s*\{/);
+    if (implM) {
+      const openB = implM.index + implM[0].length - 1;
+      const closeB = findMatchingDelimiter(seaDec, openB, '{', '}');
+      if (closeB !== -1) {
+        const fn = extractFunctionBody(seaDec.slice(openB + 1, closeB), /\bfn\s+as_str\s*\(/);
+        if (fn) {
+          registerExposed(
+            'general.seasonalMotionMode',
+            extractQuotedStringsFromBlock(fn.body),
+            `${seaUiRel} + ${seaDecRel}`,
+          );
+        }
+      }
+    }
+  }
+
+  // B6. capture.pinZoomAnchorMode (settings_media/capture_pin_anchor.rs)
+  const pinAnchorRel = 'src/ui_gpui/gpui_host/src/views/settings_media/capture_pin_anchor.rs';
+  const pinAnchor = readCleanRust(pinAnchorRel);
+  if (pinAnchor) {
+    const decl = pinAnchor.match(/const\s+PIN_ZOOM_ANCHOR_OPTIONS[\s\S]*?=\s*&\[/);
+    if (decl) {
+      const openB = decl.index + decl[0].length - 1;
+      const closeB = findMatchingDelimiter(pinAnchor, openB, '[', ']');
+      if (closeB !== -1) {
+        const vals = [...pinAnchor.slice(openB + 1, closeB).matchAll(/\(\s*"([^"]+)"/g)].map(
+          (m) => m[1],
+        );
+        registerExposed('capture.pinZoomAnchorMode', vals, pinAnchorRel);
+      }
+    }
+  }
+
+  // B7. recording.encoderMode (settings_media/capture_recording_studio.rs)
+  const recUiRel = 'src/ui_gpui/gpui_host/src/views/settings_media/capture_recording_studio.rs';
+  const recUi = readCleanRust(recUiRel);
+  if (recUi) {
+    const encIdx = recUi.indexOf('"encoderMode": mode_id');
+    if (encIdx !== -1) {
+      // 从 "encoderMode": mode_id 往前在全文定位最近的 `].into_iter()` 对应数组字面量
+      const before = recUi.slice(0, encIdx);
+      const iterMatch = [...before.matchAll(/\]\s*\.into_iter\(\)/g)].pop();
+      if (iterMatch) {
+        const closeB = iterMatch.index;
+        let depth = 0;
+        let openB = -1;
+        for (let i = closeB; i >= 0; i -= 1) {
+          if (before[i] === ']') depth += 1;
+          else if (before[i] === '[') {
+            depth -= 1;
+            if (depth === 0) {
+              openB = i;
+              break;
+            }
+          }
+        }
+        if (openB !== -1) {
+          const vals = [...before.slice(openB + 1, closeB).matchAll(/\(\s*"([^"]+)"\s*,/g)].map(
+            (m) => m[1],
+          );
+          registerExposed('recording.encoderMode', vals, recUiRel);
+        }
+      }
+    }
+  }
+
+  // B8. keycast.position (settings_control/keycast.rs::KEYCAST_NINE_GRID_ROWS)
+  const kcUiRel = 'src/ui_gpui/gpui_host/src/views/settings_control/keycast.rs';
+  const kcUi = readCleanRust(kcUiRel);
+  if (kcUi) {
+    const decl = kcUi.match(/const\s+KEYCAST_NINE_GRID_ROWS[\s\S]*?=\s*\[/);
+    if (decl) {
+      const openB = decl.index + decl[0].length - 1;
+      const closeB = findMatchingDelimiter(kcUi, openB, '[', ']');
+      if (closeB !== -1) {
+        const vals = [...kcUi.slice(openB + 1, closeB).matchAll(/\(\s*"([^"]+)"\s*,/g)].map(
+          (m) => m[1],
+        );
+        registerExposed('keycast.position', vals, kcUiRel);
+      }
+    }
+  }
+
+  // B9. spotlight.doubleCtrlMode (settings_control/spotlight.rs)
+  const spUiRel = 'src/ui_gpui/gpui_host/src/views/settings_control/spotlight.rs';
+  const spUi = readCleanRust(spUiRel);
+  if (spUi) {
+    const decl = spUi.match(/let\s+mode_cards[\s\S]*?=\s*\[/);
+    if (decl) {
+      const openB = decl.index + decl[0].length - 1;
+      const closeB = findMatchingDelimiter(spUi, openB, '[', ']');
+      if (closeB !== -1) {
+        const vals = [...spUi.slice(openB + 1, closeB).matchAll(/\(\s*"([^"]+)"\s*,/g)].map(
+          (m) => m[1],
+        );
+        registerExposed('spotlight.doubleCtrlMode', vals, spUiRel);
+      }
+    }
+  }
+
+  return exposedByKey;
+}
+
+// ── 7. 6 重前后端设置契约审计主引擎 ──────────────────────────────────────────
 
 export function runSettingsContractAudit(repoRoot = DEFAULT_REPO_ROOT) {
   const startMs = Date.now();
@@ -1167,6 +1902,7 @@ export function runSettingsContractAudit(repoRoot = DEFAULT_REPO_ROOT) {
     S3: [],
     S4: [],
     S5: [],
+    S6: [],
   };
 
   const schemaRaw = readUtf8Safe(repoRoot, 'src/ui_shared/settings_model/src/schema.rs');
@@ -1564,12 +2300,56 @@ export function runSettingsContractAudit(repoRoot = DEFAULT_REPO_ROOT) {
     );
   }
 
+  // ── Rule S6: 后端枚举白名单 vs GPUI 设置页前端可选项全覆盖契约 ─────────────
+  const backendEnums = extractBackendEnumContracts(repoRoot);
+  const frontendEnums = collectFrontendEnumOptions(repoRoot, schema);
+  let enumContractsVerified = 0;
+  let enumValuesVerified = 0;
+
+  if (backendEnums.length < 35) {
+    violationsByRule.S6.push(
+      `Fail-Closed 守卫触发：仅从后端解析出 ${backendEnums.length} 项枚举契约（预期 >= 35），请检查 Rule S6 后端白名单解析器是否失效`,
+    );
+  }
+
+  for (const contract of backendEnums) {
+    if (Object.prototype.hasOwnProperty.call(ENUM_CONTRACT_NON_SETTINGS_PAGE_FIELDS, contract.key)) {
+      continue;
+    }
+    const exposed = frontendEnums.get(contract.key);
+    if (!exposed || exposed.values.size === 0) {
+      violationsByRule.S6.push(
+        `[S6 前端设置页未露出枚举项] ${contract.key} (${contract.source}:${contract.line}, 后端白名单=[${[...contract.values].join(', ')}]) 在 schema.rs 或 GPUI 设置页未找到对应选项控件`,
+      );
+      continue;
+    }
+    enumContractsVerified += 1;
+    const allowedAliasSpec = ENUM_CONTRACT_ALLOWED_BACKEND_ALIASES[contract.key];
+    const allowedAliases = allowedAliasSpec ? allowedAliasSpec.values : null;
+
+    const missingInUi = [];
+    for (const val of contract.values) {
+      if (allowedAliases && allowedAliases.has(val)) continue;
+      enumValuesVerified += 1;
+      if (!exposed.values.has(val)) {
+        missingInUi.push(val);
+      }
+    }
+    if (missingInUi.length > 0) {
+      violationsByRule.S6.push(
+        `[S6 设置页遗漏后端合法枚举档位] ${contract.key} 后端 (${contract.source}:${contract.line}) 支持 [${missingInUi.join(', ')}]，` +
+          `但 GPUI 设置页 (${[...exposed.sources].join(', ')}) 仅露出 [${[...exposed.values].join(', ')}]`,
+      );
+    }
+  }
+
   const violations = [
     ...violationsByRule.S1.map((m) => `[Rule-S1] ${m}`),
     ...violationsByRule.S2.map((m) => `[Rule-S2] ${m}`),
     ...violationsByRule.S3.map((m) => `[Rule-S3] ${m}`),
     ...violationsByRule.S4.map((m) => `[Rule-S4] ${m}`),
     ...violationsByRule.S5.map((m) => `[Rule-S5] ${m}`),
+    ...violationsByRule.S6.map((m) => `[Rule-S6] ${m}`),
   ];
 
   const stats = {
@@ -1587,6 +2367,9 @@ export function runSettingsContractAudit(repoRoot = DEFAULT_REPO_ROOT) {
     depEdgeCount,
     customSettingRefs: views.settingIdRefs.length,
     customDomainRefs: views.domainGetRefs.length,
+    enumContractsExtracted: backendEnums.length,
+    enumContractsVerified,
+    enumValuesVerified,
     cppFilesScanned: cpp.scannedFiles,
     viewFilesScanned: views.scannedFiles,
   };
@@ -1614,7 +2397,7 @@ function main() {
   const res = runSettingsContractAudit(repoRoot);
 
   if (!res.passed) {
-    const counts = ['S1', 'S2', 'S3', 'S4', 'S5']
+    const counts = ['S1', 'S2', 'S3', 'S4', 'S5', 'S6']
       .map((r) => `${r}=${res.violationsByRule[r].length}`)
       .join(', ');
     console.error(
@@ -1627,18 +2410,20 @@ function main() {
       `[INFO] 扫描摘要: Schema=${res.stats.schemaSettings ?? 0} 项/${res.stats.schemaDomains ?? 0} 域, ` +
         `C++ RPC=${res.stats.registeredRpcs ?? 0}, 同步桥前缀=${res.stats.bridgePrefixes ?? 0}, ` +
         `C++ 字面量路径=${res.stats.cppLiteralPaths ?? 0} (Schema 对齐校验=${res.stats.schemaCppMatchedCount ?? 0}, 审计探针豁免=${res.stats.exemptProbesCount ?? 0}), ` +
-        `依赖边=${res.stats.depEdgeCount ?? 0}, 自定义页设置引用=${res.stats.customSettingRefs ?? 0}`,
+        `依赖边=${res.stats.depEdgeCount ?? 0}, 自定义页设置引用=${res.stats.customSettingRefs ?? 0}, ` +
+        `枚举全端覆盖=${res.stats.enumContractsVerified ?? 0} 项/${res.stats.enumValuesVerified ?? 0} 档位`,
     );
     process.exit(1);
   }
 
   console.log(
-    `[OK] 前后端设置契约 5 重门禁全部通过 ` +
+    `[OK] 前后端设置契约 6 重门禁全部通过 ` +
       `(Schema=${res.stats.schemaSettings} 项/${res.stats.schemaDomains} 域, ` +
       `PageFetch=${res.stats.pageFetchPages} 页, C++ RPC=${res.stats.registeredRpcs}, ` +
       `同步桥=${res.stats.bridgePrefixes} 前缀/${res.stats.bridgeDomains} 域, ` +
       `C++ 默认值路径=${res.stats.cppLiteralPaths}/前后端直验=${res.stats.schemaCppMatchedCount}, ` +
       `依赖边=${res.stats.depEdgeCount}, 自定义页引用=${res.stats.customSettingRefs} ID/${res.stats.customDomainRefs} 域键, ` +
+      `枚举全端覆盖=${res.stats.enumContractsVerified} 项/${res.stats.enumValuesVerified} 档位, ` +
       `${res.elapsedMs}ms)`,
   );
 }

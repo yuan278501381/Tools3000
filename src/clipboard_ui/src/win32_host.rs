@@ -16,7 +16,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering};
 use std::sync::OnceLock;
 
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -37,7 +37,7 @@ use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::Input::{RegisterRawInputDevices, RAWINPUTDEVICE, RIDEV_REMOVE};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyState, ReleaseCapture, VK_CONTROL, VK_ESCAPE, VK_LBUTTON, VK_LWIN,
-    VK_MENU, VK_RBUTTON, VK_RETURN, VK_RWIN, VK_SHIFT,
+    VK_MBUTTON, VK_MENU, VK_RBUTTON, VK_RETURN, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -52,7 +52,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CLOSE, WM_DPICHANGED,
     WM_DWMCOMPOSITIONCHANGED, WM_ENDSESSION, WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITSIZEMOVE,
     WM_GETMINMAXINFO, WM_HELP, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MENUCHAR, WM_MOUSEACTIVATE, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVING,
+    WM_MBUTTONDBLCLK, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MENUCHAR, WM_MOUSEACTIVATE,
+    WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVING,
     WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCPAINT, WM_QUERYENDSESSION, WM_SETCURSOR,
     WM_SETTINGCHANGE, WM_SIZE, WM_STYLECHANGING, WM_SYSCOMMAND, WM_SYSKEYDOWN, WS_BORDER,
     WS_CAPTION, WS_DLGFRAME, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_EX_NOACTIVATE,
@@ -66,6 +67,7 @@ const WM_CLIP_RESET_POINTER_GRAB: u32 = WM_APP + 0x43;
 const WM_CLIP_ESCAPE_FALLBACK: u32 = WM_APP + 0x44;
 const WM_CLIP_GROUP_NAV_FALLBACK: u32 = WM_APP + 0x45;
 const WM_CLIP_ENTER_FALLBACK: u32 = WM_APP + 0x46;
+const WM_CLIP_BEGIN_PIN_DRAG: u32 = WM_APP + 0x47;
 const HID_USAGE_PAGE_GENERIC: u16 = 0x01;
 const HID_USAGE_GENERIC_MOUSE: u16 = 0x02;
 const HID_USAGE_GENERIC_KEYBOARD: u16 = 0x06;
@@ -76,6 +78,7 @@ const WM_THEMECHANGED_MSG: u32 = 0x031A;
 const VK_PROCESSKEY_CODE: u16 = 0x00E5;
 const GCS_COMPSTR: u32 = 0x0008;
 const MK_LBUTTON_MASK: usize = 0x0001;
+const MK_MBUTTON_MASK: usize = 0x0010;
 
 const MIN_WINDOW_WIDTH_DIP: i32 = 380;
 const MIN_WINDOW_HEIGHT_DIP: i32 = 360;
@@ -87,6 +90,7 @@ static CLIP_IN_SIZE_MOVE: AtomicBool = AtomicBool::new(false);
 static CLIP_PENDING_MOVE_DRAG: AtomicBool = AtomicBool::new(false);
 static CLIP_DRAGGING_WINDOW: AtomicBool = AtomicBool::new(false);
 static CLIP_WINIT_LBUTTON_DOWN: AtomicBool = AtomicBool::new(false);
+static CLIP_WINIT_MBUTTON_DOWN: AtomicBool = AtomicBool::new(false);
 static CLIP_RESETTING_POINTER_GRAB: AtomicBool = AtomicBool::new(false);
 static CLIP_HOVERING_GRAB_ZONE: AtomicBool = AtomicBool::new(false);
 static CURSOR_SYNC_POSTED: AtomicBool = AtomicBool::new(false);
@@ -98,6 +102,8 @@ static CLIP_IME_COMPOSING: AtomicBool = AtomicBool::new(false);
 static CLIP_LAST_DARK: AtomicBool = AtomicBool::new(false);
 static CLIP_LAST_MAXIMIZED: AtomicBool = AtomicBool::new(false);
 static PENDING_NATIVE_DRAG_ITEM_ID: AtomicU64 = AtomicU64::new(0);
+static PENDING_PIN_DRAG_ITEM_ID: AtomicU64 = AtomicU64::new(0);
+static PENDING_PIN_DRAG_TRIGGER: AtomicU32 = AtomicU32::new(0);
 static ESCAPE_HANDLED_BY_SLINT: AtomicBool = AtomicBool::new(false);
 static ESCAPE_FALLBACK_POSTED: AtomicBool = AtomicBool::new(false);
 static ENTER_HANDLED_BY_SLINT: AtomicBool = AtomicBool::new(false);
@@ -198,6 +204,7 @@ impl SubclassVisualState {
 
 pub type HostWindowEventSink = Rc<dyn Fn(&str) + 'static>;
 pub type NativeDragTriggerSink = Rc<dyn Fn(HWND, u64, bool) + 'static>;
+pub type PinDragTriggerSink = Rc<dyn Fn(HWND, u64, u32, bool) + 'static>;
 pub type CloseRequestSink = Rc<dyn Fn() + 'static>;
 pub type EndSessionSink = Rc<dyn Fn(bool) + 'static>;
 pub type EscapeFallbackSink = Rc<dyn Fn() + 'static>;
@@ -211,6 +218,8 @@ thread_local! {
     static HOST_EVENT_SINK: RefCell<Option<HostWindowEventSink>> =
         RefCell::new(None);
     static NATIVE_DRAG_TRIGGER_SINK: RefCell<Option<NativeDragTriggerSink>> =
+        RefCell::new(None);
+    static PIN_DRAG_TRIGGER_SINK: RefCell<Option<PinDragTriggerSink>> =
         RefCell::new(None);
     static CLOSE_REQUEST_SINK: RefCell<Option<CloseRequestSink>> =
         RefCell::new(None);
@@ -256,6 +265,12 @@ pub fn set_host_event_sink(sink: Option<HostWindowEventSink>) {
 
 pub fn set_native_drag_trigger_sink(sink: Option<NativeDragTriggerSink>) {
     NATIVE_DRAG_TRIGGER_SINK.with(|cell| {
+        *cell.borrow_mut() = sink;
+    });
+}
+
+pub fn set_pin_drag_trigger_sink(sink: Option<PinDragTriggerSink>) {
+    PIN_DRAG_TRIGGER_SINK.with(|cell| {
         *cell.borrow_mut() = sink;
     });
 }
@@ -346,6 +361,7 @@ pub fn cleanup_thread_local_resources() {
     });
     set_host_event_sink(None);
     set_native_drag_trigger_sink(None);
+    set_pin_drag_trigger_sink(None);
     set_close_request_sink(None);
     set_end_session_sink(None);
     set_escape_fallback_sink(None);
@@ -354,6 +370,7 @@ pub fn cleanup_thread_local_resources() {
     CLIP_PENDING_MOVE_DRAG.store(false, Ordering::Release);
     CLIP_DRAGGING_WINDOW.store(false, Ordering::Release);
     CLIP_WINIT_LBUTTON_DOWN.store(false, Ordering::Release);
+    CLIP_WINIT_MBUTTON_DOWN.store(false, Ordering::Release);
     CLIP_RESETTING_POINTER_GRAB.store(false, Ordering::Release);
     CLIP_HOVERING_GRAB_ZONE.store(false, Ordering::Release);
     CURSOR_SYNC_POSTED.store(false, Ordering::Release);
@@ -361,6 +378,8 @@ pub fn cleanup_thread_local_resources() {
     POINTER_RESET_REHOVER.store(false, Ordering::Release);
     CLIP_IME_COMPOSING.store(false, Ordering::Release);
     PENDING_NATIVE_DRAG_ITEM_ID.store(0, Ordering::Release);
+    PENDING_PIN_DRAG_ITEM_ID.store(0, Ordering::Release);
+    PENDING_PIN_DRAG_TRIGGER.store(0, Ordering::Release);
     ESCAPE_HANDLED_BY_SLINT.store(false, Ordering::Release);
     ESCAPE_FALLBACK_POSTED.store(false, Ordering::Release);
     ENTER_HANDLED_BY_SLINT.store(false, Ordering::Release);
@@ -401,6 +420,20 @@ pub fn is_primary_mouse_button_down() -> bool {
             VK_LBUTTON.0 as i32
         };
         (GetAsyncKeyState(primary_vk) as u16 & 0x8000) != 0
+    }
+}
+
+#[inline]
+pub fn is_middle_mouse_button_down() -> bool {
+    unsafe { (GetAsyncKeyState(VK_MBUTTON.0 as i32) as u16 & 0x8000) != 0 }
+}
+
+#[inline]
+pub fn is_pin_drag_button_down(trigger_kind: u32) -> bool {
+    if trigger_kind == 2 {
+        is_middle_mouse_button_down()
+    } else {
+        is_primary_mouse_button_down()
     }
 }
 
@@ -702,19 +735,26 @@ fn execute_pointer_grab_reset_at_top_level(hwnd: HWND, rehover_client: bool) {
 
     if hwnd.0.is_null() || !unsafe { IsWindow(hwnd).as_bool() } {
         CLIP_WINIT_LBUTTON_DOWN.store(false, Ordering::Release);
+        CLIP_WINIT_MBUTTON_DOWN.store(false, Ordering::Release);
         return;
     }
     let is_subclassed = SUBCLASS_STATE.with(|s| s.borrow().subclassed_hwnds.contains(&(hwnd.0 as isize)));
     if !is_subclassed {
         CLIP_WINIT_LBUTTON_DOWN.store(false, Ordering::Release);
+        CLIP_WINIT_MBUTTON_DOWN.store(false, Ordering::Release);
         return;
     }
 
-    // Step 2: 若 winit 侧存在未配对的 WM_LBUTTONDOWN，补发一次界外 (-10000, -10000) WM_LBUTTONUP，
+    // Step 2: 若 winit 侧存在未配对的 WM_LBUTTONDOWN / WM_MBUTTONDOWN，补发一次界外 (-10000, -10000) 抬起，
     // 同步归零 winit.capture_count 并将 WinitWindowAdapter.pressed 置 false（恢复 CursorLeft 监听）。
     if CLIP_WINIT_LBUTTON_DOWN.swap(false, Ordering::AcqRel) {
         unsafe {
             let _ = DefSubclassProc(hwnd, WM_LBUTTONUP, WPARAM(0), make_client_lparam(-10000, -10000));
+        }
+    }
+    if CLIP_WINIT_MBUTTON_DOWN.swap(false, Ordering::AcqRel) {
+        unsafe {
+            let _ = DefSubclassProc(hwnd, WM_MBUTTONUP, WPARAM(0), make_client_lparam(-10000, -10000));
         }
     }
 
@@ -877,6 +917,18 @@ pub fn request_begin_native_drag(hwnd: HWND, item_id: u64) -> bool {
     unsafe { PostMessageW(hwnd, WM_CLIP_BEGIN_NATIVE_DRAG, WPARAM(0), LPARAM(0)).is_ok() }
 }
 
+/// 异步投递至当前 Slint 窗口线程顶层消息循环执行原生拖出贴图追踪：
+/// 脱离 Slint TouchArea 回调栈避免 RefCell 重入，且与 HWND 保持同线程零阻塞主线程。
+pub fn request_begin_pin_drag(hwnd: HWND, item_id: u64, trigger_kind: u32) -> bool {
+    if hwnd.0.is_null() || item_id == 0 || trigger_kind == 0 || !unsafe { IsWindow(hwnd).as_bool() }
+    {
+        return false;
+    }
+    PENDING_PIN_DRAG_TRIGGER.store(trigger_kind, Ordering::Release);
+    PENDING_PIN_DRAG_ITEM_ID.store(item_id, Ordering::Release);
+    unsafe { PostMessageW(hwnd, WM_CLIP_BEGIN_PIN_DRAG, WPARAM(0), LPARAM(0)).is_ok() }
+}
+
 /// 0ms 本地强制隐藏，确保 X 按钮 / Esc / WM_CLOSE 永不被后端或模态循环阻塞
 pub fn force_hide_hwnd(hwnd: HWND, keep_topmost: bool) {
     CLIP_IN_SIZE_MOVE.store(false, Ordering::Release);
@@ -886,6 +938,8 @@ pub fn force_hide_hwnd(hwnd: HWND, keep_topmost: bool) {
     CURSOR_SYNC_POSTED.store(false, Ordering::Release);
     CLIP_IME_COMPOSING.store(false, Ordering::Release);
     PENDING_NATIVE_DRAG_ITEM_ID.store(0, Ordering::Release);
+    PENDING_PIN_DRAG_ITEM_ID.store(0, Ordering::Release);
+    PENDING_PIN_DRAG_TRIGGER.store(0, Ordering::Release);
     ESCAPE_HANDLED_BY_SLINT.store(false, Ordering::Release);
     ESCAPE_FALLBACK_POSTED.store(false, Ordering::Release);
     ENTER_HANDLED_BY_SLINT.store(false, Ordering::Release);
@@ -1551,6 +1605,21 @@ unsafe fn clip_subclass_proc_inner(
             }
             return LRESULT(0);
         }
+        WM_CLIP_BEGIN_PIN_DRAG => {
+            let item_id = PENDING_PIN_DRAG_ITEM_ID.swap(0, Ordering::AcqRel);
+            let trigger_kind = PENDING_PIN_DRAG_TRIGGER.swap(0, Ordering::AcqRel);
+            if item_id != 0 && trigger_kind != 0 {
+                let button_down = is_pin_drag_button_down(trigger_kind);
+                let _ = ReleaseCapture();
+                let cb = PIN_DRAG_TRIGGER_SINK.with(|c| c.borrow().clone());
+                if let Some(f) = cb {
+                    f(hwnd, item_id, trigger_kind, button_down);
+                }
+                // 拖贴模态循环会吞掉物理左键或中键抬起消息；顶层出口立即原子复位 Slint + winit 捕获！
+                execute_pointer_grab_reset_at_top_level(hwnd, true);
+            }
+            return LRESULT(0);
+        }
         WM_CLIP_SYNC_CURSOR => {
             CURSOR_SYNC_POSTED.store(false, Ordering::Release);
             if !CLIP_IN_SIZE_MOVE.load(Ordering::Acquire) && is_window_visible(hwnd) {
@@ -2082,20 +2151,37 @@ unsafe fn clip_subclass_proc_inner(
             }
             return res;
         }
+        WM_MBUTTONDOWN | WM_MBUTTONDBLCLK => {
+            if !CLIP_RESETTING_POINTER_GRAB.load(Ordering::Acquire) {
+                CLIP_WINIT_MBUTTON_DOWN.store(true, Ordering::Release);
+            }
+            return DefSubclassProc(hwnd, msg, wparam, lparam);
+        }
+        WM_MBUTTONUP => {
+            CLIP_WINIT_MBUTTON_DOWN.store(false, Ordering::Release);
+            return DefSubclassProc(hwnd, msg, wparam, lparam);
+        }
         WM_MOUSEMOVE => {
             let wparam_lbutton = (wparam.0 & MK_LBUTTON_MASK) != 0;
+            let wparam_mbutton = (wparam.0 & MK_MBUTTON_MASK) != 0;
             let primary_down = is_primary_mouse_button_down();
+            let middle_down = is_middle_mouse_button_down();
             let in_size_move = CLIP_IN_SIZE_MOVE.load(Ordering::Acquire);
             if !wparam_lbutton && !primary_down && !in_size_move {
                 CLIP_PENDING_MOVE_DRAG.store(false, Ordering::Release);
                 CLIP_DRAGGING_WINDOW.store(false, Ordering::Release);
             }
-            // 自愈看门狗：物理主键已松开但 winit 仍停留在按下捕获态 -> 转发本次 WM_MOUSEMOVE 前即刻自愈，
+            // 自愈看门狗：物理主键或中键已松开但 winit 仍停留在按下捕获态 -> 转发本次 WM_MOUSEMOVE 前即刻自愈，
             // 数学上封死任何捕获或光标残留存活超过 1 帧！
             if should_auto_heal_pointer_grab_on_mousemove(
                 wparam_lbutton,
                 primary_down,
                 CLIP_WINIT_LBUTTON_DOWN.load(Ordering::Acquire),
+                in_size_move,
+            ) || should_auto_heal_pointer_grab_on_mousemove(
+                wparam_mbutton,
+                middle_down,
+                CLIP_WINIT_MBUTTON_DOWN.load(Ordering::Acquire),
                 in_size_move,
             ) {
                 execute_pointer_grab_reset_at_top_level(hwnd, false);
@@ -2141,6 +2227,21 @@ pub(crate) fn unpack_signed_lparam_point(lparam: LPARAM) -> (i32, i32) {
 #[inline]
 pub(crate) fn client_point_inside_rect(x: i32, y: i32, rc: &RECT) -> bool {
     x >= rc.left && x < rc.right && y >= rc.top && y < rc.bottom
+}
+
+/// 实时校验物理鼠标光标是否落在指定可见窗口的客户区内（用于阻断拖放到外部窗口后幽灵悬停预览）
+pub fn is_cursor_inside_client_area(hwnd: HWND) -> bool {
+    if hwnd.0.is_null() || !is_window_visible(hwnd) {
+        return false;
+    }
+    unsafe {
+        let mut pt = POINT::default();
+        let mut rc = RECT::default();
+        GetCursorPos(&mut pt).is_ok()
+            && ScreenToClient(hwnd, &mut pt).as_bool()
+            && GetClientRect(hwnd, &mut rc).is_ok()
+            && client_point_inside_rect(pt.x, pt.y, &rc)
+    }
 }
 
 static WHEEL_CURSOR_THROTTLE: crate::scroll_pool::WheelCursorThrottle =
