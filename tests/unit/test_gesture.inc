@@ -3,6 +3,8 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 
+#include "core/hotkey/HotkeyPolicy.h"
+
 // 喂入一串轨迹点, 返回识别出的方向编码 (无效手势返回空串)。
 static std::string recognize(std::initializer_list<TrackPoint> pts) {
     GestureRecognizer r;  // 默认配置: minSegmentDistance=14, samplingInterval=2
@@ -1486,6 +1488,34 @@ TEST(GestureActionTest, KeyStrokeAndBuiltinCommands) {
 // -----------------------------------------------------------------------------
 // 3.1 手势动作扩展键位、别名与外部程序/Lua权限序列化测试套件
 // -----------------------------------------------------------------------------
+TEST(GestureActionTest, ParsedVolumeAndMediaKeysKeepExtendedInputFlags) {
+    constexpr struct {
+        const char* name;
+        WORD vk;
+        DWORD flags;
+    } cases[] = {
+        {"VolumeUp", VK_VOLUME_UP, KEYEVENTF_EXTENDEDKEY},
+        {"VolumeDown", VK_VOLUME_DOWN, KEYEVENTF_EXTENDEDKEY},
+        {"VolumeMute", VK_VOLUME_MUTE, KEYEVENTF_EXTENDEDKEY},
+        {"MediaNext", VK_MEDIA_NEXT_TRACK, KEYEVENTF_EXTENDEDKEY},
+        {"MediaPrev", VK_MEDIA_PREV_TRACK, KEYEVENTF_EXTENDEDKEY},
+        {"MediaStop", VK_MEDIA_STOP, KEYEVENTF_EXTENDEDKEY},
+        {"MediaPlayPause", VK_MEDIA_PLAY_PAUSE, KEYEVENTF_EXTENDEDKEY},
+        {"B", 'B', 0}, {"C", 'C', 0}, {"D", 'D', 0},
+    };
+    for (const auto& item : cases) {
+        SCOPED_TRACE(item.name);
+        const auto key = KeyStroke::fromString(item.name);
+        ASSERT_EQ(key.virtualKey, item.vk);
+        const auto down = tools3000::core::makeCoreKeyInput(key.virtualKey, false, 0);
+        const auto up = tools3000::core::makeCoreKeyInput(key.virtualKey, true, 0);
+        EXPECT_EQ(down.ki.dwFlags, item.flags);
+        EXPECT_EQ(up.ki.dwFlags, item.flags | KEYEVENTF_KEYUP);
+        EXPECT_EQ(down.ki.dwExtraInfo, 0u);
+        EXPECT_EQ(up.ki.dwExtraInfo, 0u);
+    }
+}
+
 TEST(GestureActionTest, ExtendedKeyStrokeSpecialKeysAndAliases) {
     using namespace tools3000::gesture;
 

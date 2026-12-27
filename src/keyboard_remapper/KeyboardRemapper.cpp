@@ -7,6 +7,7 @@
 
 #include "core/commands/ActionPipelineEngine.h"
 #include "core/config/ConfigManager.h"
+#include "core/hotkey/HotkeyPolicy.h"
 #include "core/hotkey/KeyboardHook.h"
 #include "core/ipc/MessageBridge.h"
 #include "core/logger/Logger.h"
@@ -1328,41 +1329,8 @@ void KeyboardRemapper::pushStateChangedEvents(bool enabled) const {
     mb.pushEvent("plugins:changed", {{"id", "keyboard_remapper"}, {"enabled", enabled}});
 }
 
-bool KeyboardRemapper::isExtendedVirtualKey(uint32_t vk) noexcept {
-    switch (vk) {
-        case VK_UP:
-        case VK_DOWN:
-        case VK_LEFT:
-        case VK_RIGHT:
-        case VK_HOME:
-        case VK_END:
-        case VK_PRIOR:
-        case VK_NEXT:
-        case VK_INSERT:
-        case VK_DELETE:
-        case VK_DIVIDE:
-        case VK_NUMLOCK:
-        case VK_RCONTROL:
-        case VK_RMENU:
-        case VK_LWIN:
-        case VK_RWIN:
-        case VK_APPS:
-        case VK_SNAPSHOT:
-            return true;
-        default:
-            return false;
-    }
-}
-
 INPUT KeyboardRemapper::makeKeyboardInput(uint32_t vk, bool isKeyUp, ULONG_PTR extraInfo) noexcept {
-    INPUT in{};
-    in.type = INPUT_KEYBOARD;
-    in.ki.wVk = static_cast<WORD>(vk);
-    in.ki.wScan = static_cast<WORD>(MapVirtualKeyW(vk, MAPVK_VK_TO_VSC));
-    in.ki.dwFlags = (isKeyUp ? KEYEVENTF_KEYUP : 0u) |
-                    (isExtendedVirtualKey(vk) ? KEYEVENTF_EXTENDEDKEY : 0u);
-    in.ki.dwExtraInfo = extraInfo;
-    return in;
+    return tools3000::core::makeCoreKeyInput(vk, isKeyUp, extraInfo);
 }
 
 INPUT KeyboardRemapper::makeRemappedOutputInput(uint32_t vk, bool isKeyUp) noexcept {

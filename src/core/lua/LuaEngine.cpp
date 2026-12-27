@@ -22,6 +22,7 @@
 
 #include "core/lua/LuaEngine.h"
 #include "core/events/EventBus.h"
+#include "core/hotkey/HotkeyPolicy.h"
 #include "core/logger/Logger.h"
 #include "core/utils/WinUtils.h"
 #include "core/Tools3000Version.h"
@@ -42,32 +43,6 @@ namespace tools3000::core {
 namespace {
 
 // ── 键盘: 解析并发送组合键 (如 "Ctrl+Shift+T", "Ctrl+-", "Ctrl+=", "Ctrl++", "+") ──
-bool isExtendedVirtualKey(WORD vk) noexcept {
-    switch (vk) {
-        case VK_UP:
-        case VK_DOWN:
-        case VK_LEFT:
-        case VK_RIGHT:
-        case VK_INSERT:
-        case VK_DELETE:
-        case VK_HOME:
-        case VK_END:
-        case VK_PRIOR:
-        case VK_NEXT:
-        case VK_LWIN:
-        case VK_RWIN:
-        case VK_RMENU:
-        case VK_RCONTROL:
-        case VK_APPS:
-        case VK_SNAPSHOT:
-        case VK_DIVIDE:
-        case VK_NUMLOCK:
-            return true;
-        default:
-            return false;
-    }
-}
-
 WORD virtualKeyFromToken(const std::string& tok) {
     static const std::unordered_map<std::string, WORD> kMap = {
         {"F1", VK_F1}, {"F2", VK_F2}, {"F3", VK_F3}, {"F4", VK_F4}, {"F5", VK_F5},
@@ -183,8 +158,7 @@ void sendKeys(const std::string& combo) {
         INPUT in{};
         in.type = INPUT_KEYBOARD;
         in.ki.wVk = k;
-        in.ki.dwFlags = (up ? KEYEVENTF_KEYUP : 0) |
-                        (isExtendedVirtualKey(k) ? KEYEVENTF_EXTENDEDKEY : 0);
+        in.ki.dwFlags = keyboardInputFlags(k, up);
         inputs.push_back(in);
     };
     static constexpr std::array<std::pair<uint8_t, WORD>, 5> kMods = {{
@@ -934,7 +908,7 @@ void LuaEngine::bindKeyboard(sol::table& t3k) {
         INPUT in{};
         in.type = INPUT_KEYBOARD;
         in.ki.wVk = wvk;
-        in.ki.dwFlags = isExtendedVirtualKey(wvk) ? KEYEVENTF_EXTENDEDKEY : 0;
+        in.ki.dwFlags = keyboardInputFlags(wvk, false);
         SendInput(1, &in, sizeof(INPUT));
     });
     t.set_function("keyUp", [this](int vk) {
@@ -943,7 +917,7 @@ void LuaEngine::bindKeyboard(sol::table& t3k) {
         INPUT in{};
         in.type = INPUT_KEYBOARD;
         in.ki.wVk = wvk;
-        in.ki.dwFlags = KEYEVENTF_KEYUP | (isExtendedVirtualKey(wvk) ? KEYEVENTF_EXTENDEDKEY : 0);
+        in.ki.dwFlags = keyboardInputFlags(wvk, true);
         SendInput(1, &in, sizeof(INPUT));
     });
     t.set_function("typeText", [this](const std::string& text) -> bool {

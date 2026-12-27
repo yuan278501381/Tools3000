@@ -291,7 +291,6 @@ private:
     void sendExpandedTextNoThrow(const std::string& rawUtf8, uint64_t expectedGen) const noexcept;
     void executeMacroSequenceNoThrow(const MacroSequenceSpec& macro, uint64_t expectedGen) const noexcept;
 
-    static bool isExtendedVirtualKey(uint32_t vk) noexcept;
     static INPUT makeKeyboardInput(uint32_t vk, bool isKeyUp, ULONG_PTR extraInfo = kRemapperInjectedTag) noexcept;
     static INPUT makeRemappedOutputInput(uint32_t vk, bool isKeyUp) noexcept;
     static INPUT makeInternalControlInput(uint32_t vk, bool isKeyUp) noexcept;

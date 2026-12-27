@@ -9,6 +9,7 @@
 #include "core/commands/ActionPipelineEngine.h"
 #include "core/config/ConfigManager.h"
 #include "core/events/MainThreadDispatcher.h"
+#include "core/hotkey/HotkeyPolicy.h"
 #include "core/hotkey/KeyboardHook.h"
 #include "core/hotkey/MouseHook.h"
 #include "core/ipc/MessageBridge.h"
@@ -132,49 +133,12 @@ std::string extractHexTokenAfterPrefix(std::string_view upperPath, std::string_v
     return std::string(upperPath.substr(start, len));
 }
 
-bool isExtendedVkForMouseSend(uint32_t vk) noexcept {
-    switch (vk) {
-        case VK_UP:
-        case VK_DOWN:
-        case VK_LEFT:
-        case VK_RIGHT:
-        case VK_HOME:
-        case VK_END:
-        case VK_PRIOR:
-        case VK_NEXT:
-        case VK_INSERT:
-        case VK_DELETE:
-        case VK_DIVIDE:
-        case VK_NUMLOCK:
-        case VK_RCONTROL:
-        case VK_RMENU:
-        case VK_LWIN:
-        case VK_RWIN:
-        case VK_APPS:
-        case VK_SNAPSHOT:
-            return true;
-        default:
-            return false;
-    }
-}
-
-INPUT makeTaggedKeyInput(uint32_t vk, bool keyUp, ULONG_PTR extraInfo) noexcept {
-    INPUT in{};
-    in.type = INPUT_KEYBOARD;
-    in.ki.wVk = static_cast<WORD>(vk);
-    in.ki.wScan = static_cast<WORD>(MapVirtualKeyW(vk, MAPVK_VK_TO_VSC));
-    in.ki.dwFlags = (keyUp ? KEYEVENTF_KEYUP : 0u) |
-                    (isExtendedVkForMouseSend(vk) ? KEYEVENTF_EXTENDEDKEY : 0u);
-    in.ki.dwExtraInfo = extraInfo;
-    return in;
-}
-
 INPUT makeRemappedOutputKeyInput(uint32_t vk, bool keyUp) noexcept {
-    return makeTaggedKeyInput(vk, keyUp, kRemapperOutputTag);
+    return tools3000::core::makeCoreKeyInput(vk, keyUp, kRemapperOutputTag);
 }
 
 INPUT makeInternalControlKeyInput(uint32_t vk, bool keyUp) noexcept {
-    return makeTaggedKeyInput(vk, keyUp, kRemapperInjectedTag);
+    return tools3000::core::makeCoreKeyInput(vk, keyUp, kRemapperInjectedTag);
 }
 
 int computeRuleSpecificityScore(const MouseRemapRule& rule) noexcept {

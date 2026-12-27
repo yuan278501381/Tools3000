@@ -144,6 +144,55 @@ inline constexpr bool isValidHotkeyMainVirtualKey(UINT virtualKey) noexcept {
     return true;
 }
 
+/// 显式保留扩展键。仅靠扫描码高字节会漏掉部分导航键，音量加减丢失扩展位则会与 B、C 混淆。
+inline constexpr bool isExtendedVirtualKey(UINT virtualKey) noexcept {
+    switch (virtualKey) {
+        case VK_UP:
+        case VK_DOWN:
+        case VK_LEFT:
+        case VK_RIGHT:
+        case VK_HOME:
+        case VK_END:
+        case VK_PRIOR:
+        case VK_NEXT:
+        case VK_INSERT:
+        case VK_DELETE:
+        case VK_DIVIDE:
+        case VK_NUMLOCK:
+        case VK_RCONTROL:
+        case VK_RMENU:
+        case VK_LWIN:
+        case VK_RWIN:
+        case VK_APPS:
+        case VK_SNAPSHOT:
+        case VK_VOLUME_MUTE:
+        case VK_VOLUME_DOWN:
+        case VK_VOLUME_UP:
+        case VK_MEDIA_NEXT_TRACK:
+        case VK_MEDIA_PREV_TRACK:
+        case VK_MEDIA_STOP:
+        case VK_MEDIA_PLAY_PAUSE:
+            return true;
+        default:
+            return false;
+    }
+}
+
+inline constexpr DWORD keyboardInputFlags(UINT virtualKey, bool keyUp) noexcept {
+    return (keyUp ? KEYEVENTF_KEYUP : 0u) | (isExtendedVirtualKey(virtualKey) ? KEYEVENTF_EXTENDEDKEY : 0u);
+}
+
+/// 保留各调用方的注入标记，供键盘钩子区分内部控制与映射输出。
+inline INPUT makeCoreKeyInput(UINT virtualKey, bool keyUp, ULONG_PTR extraInfo) noexcept {
+    INPUT in{};
+    in.type = INPUT_KEYBOARD;
+    in.ki.wVk = static_cast<WORD>(virtualKey);
+    in.ki.wScan = static_cast<WORD>(MapVirtualKeyW(virtualKey, MAPVK_VK_TO_VSC));
+    in.ki.dwFlags = keyboardInputFlags(virtualKey, keyUp);
+    in.ki.dwExtraInfo = extraInfo;
+    return in;
+}
+
 /// 纯函数：判断虚拟键码是否属于无修饰键即可安全全局绑定的独立功能键/控制键/媒体键。
 inline constexpr bool isSafeStandaloneVirtualKey(UINT virtualKey) noexcept {
     if (virtualKey >= VK_F1 && virtualKey <= VK_F24) {
