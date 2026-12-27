@@ -2516,6 +2516,11 @@
     "exclusionConfiguredTip": "Dikecualikan di {{count}} aplikasi: {{apps}} (klik untuk mengedit)"
   },
   "search": {
+    "urlDirectOpenLabel": "Buka URL langsung",
+    "urlDirectOpenAction": "Buka",
+    "urlDirectOpenedNotice": "URL dibuka di browser bawaan",
+    "urlDirectEmptyHint": "Tekan Enter untuk membuka URL ini di peramban",
+    "urlDirectBannerHint": "Tekan Enter untuk membuka URL ini di peramban · Shift+Enter untuk pencarian web",
     "batchTitle": "Ganti nama massal",
     "batchHint": "Satu nama per baris. Bisa ditempel dari Excel. Ekstensi tetap sama.",
     "batchInvalid": "Periksa baris kosong, nama tidak valid, atau nama ganda.",

@@ -1646,6 +1646,7 @@ impl SearchAppView {
                 self.query.clear();
                 self.highlight_keywords.clear();
                 self.calc_result = None;
+                self.url_direct = None;
                 self.category = *cat;
                 self.content_sub_scope = None;
                 self.selected_idx = None;
@@ -1665,6 +1666,7 @@ impl SearchAppView {
                 self.query = item.query.clone();
                 self.highlight_keywords = extract_highlight_keywords(&self.query);
                 self.calc_result = eval_quick_calculator(&self.query);
+                self.url_direct = parse_direct_url_query(&self.query);
                 self.selected_idx = None;
                 self.pending_sync_query_input_and_placeholder = true;
                 true
@@ -2374,6 +2376,12 @@ impl SearchAppView {
         } else {
             eval_quick_calculator(&q)
         };
+        // 网址直达同样 0ms 瞬时响应（全文模式除外，避免与正文检索语义冲突）
+        self.url_direct = if is_content_only {
+            None
+        } else {
+            parse_direct_url_query(&q)
+        };
         self.highlight_keywords = extract_highlight_keywords(&q);
 
         let mode = if self.category == "content" {
@@ -2451,6 +2459,7 @@ impl SearchAppView {
             self.content_scan_paused = None;
             self.scan_progress = None;
             self.calc_result = None;
+            self.url_direct = None;
             self.error_banner = None;
             cx.notify();
             return;
@@ -2462,6 +2471,11 @@ impl SearchAppView {
             None
         } else {
             eval_quick_calculator(&q)
+        };
+        self.url_direct = if is_content_only {
+            None
+        } else {
+            parse_direct_url_query(&q)
         };
         self.highlight_keywords = extract_highlight_keywords(&q);
 

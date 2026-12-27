@@ -2516,6 +2516,11 @@
     "exclusionConfiguredTip": "{{count}} uygulamada hariç tutuldu: {{apps}} (düzenlemek için tıklayın)"
   },
   "search": {
+    "urlDirectOpenLabel": "URL'yi doğrudan aç",
+    "urlDirectOpenAction": "Aç",
+    "urlDirectOpenedNotice": "URL varsayılan tarayıcıda açıldı",
+    "urlDirectEmptyHint": "Bu URL'yi tarayıcıda açmak için Enter'a basın",
+    "urlDirectBannerHint": "Bu URL'yi tarayıcıda açmak için Enter'a basın · Web araması için Shift+Enter",
     "batchTitle": "Toplu yeniden adlandır",
     "batchHint": "Her satıra bir ad girin veya Excel’den yapıştırın. Uzantılar korunur.",
     "batchInvalid": "Boş satırları, geçersiz veya yinelenen adları kontrol edin.",

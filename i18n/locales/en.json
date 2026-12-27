@@ -2516,6 +2516,11 @@
     "exclusionConfiguredTip": "Excluded in {{count}} app(s): {{apps}} (click to edit)"
   },
   "search": {
+    "urlDirectOpenLabel": "Open URL directly",
+    "urlDirectOpenAction": "Open",
+    "urlDirectOpenedNotice": "Opened the URL in your default browser",
+    "urlDirectEmptyHint": "Press Enter to open this URL in your browser",
+    "urlDirectBannerHint": "Press Enter to open this URL in your browser · Shift+Enter for web search",
     "batchTitle": "Batch rename",
     "batchHint": "Paste one name per line from Excel or plain text. Original extensions are kept.",
     "batchInvalid": "Check for blank lines, invalid names or duplicates.",

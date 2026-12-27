@@ -2679,7 +2679,8 @@ try {
     $stagedCorePath = Join-Path $payloadRoot 'Tools3000Core.dll'
     $payloadHasCoreDll = Test-Path -LiteralPath $stagedCorePath -PathType Leaf
 
-    $rootFull = [System.IO.Path]::GetFullPath($payloadRoot).TrimEnd('\') + '\'
+)PS";
+    script += LR"PS(    $rootFull = [System.IO.Path]::GetFullPath($payloadRoot).TrimEnd('\') + '\'
     $payloadFiles = @()
     $payloadRelSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     foreach ($f in @(Get-ChildItem -LiteralPath $payloadRoot -Recurse -File)) {

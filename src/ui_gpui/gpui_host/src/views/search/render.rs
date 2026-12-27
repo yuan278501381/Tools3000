@@ -1217,13 +1217,21 @@ impl Render for SearchAppView {
                 pal,
                 cx,
             ))
-            // 4. 实时计算器 / 错误提示条（加载唤醒统一收口至列表区单一轻盈提示，彻底消灭顶栏+居中+底栏 3 处重复转圈）
+            // 4. 实时计算器 / 网址直达 / 错误提示条（加载唤醒统一收口至列表区单一轻盈提示，彻底消灭顶栏+居中+底栏 3 处重复转圈）
             .when_some(self.calc_result.clone(), |col, calc| {
                 col.child(
                     div()
                         .px(spx(14.0))
                         .py(spx(6.0))
                         .child(self.render_calculator_banner(&calc, pal, cx)),
+                )
+            })
+            .when_some(self.url_direct.clone(), |col, url| {
+                col.child(
+                    div()
+                        .px(spx(14.0))
+                        .py(spx(6.0))
+                        .child(self.render_url_direct_banner(&url, pal, cx)),
                 )
             })
             .when_some(
@@ -1311,6 +1319,8 @@ impl Render for SearchAppView {
                                 i18n::tr_zh("正在极速检索…")
                             } else if self.calc_result.is_some() {
                                 i18n::tr_zh("上方已呈现实时计算结果，按 Enter 直接复制")
+                            } else if self.url_direct.is_some() {
+                                i18n::tr_zh("按 Enter 直接在浏览器打开该网址")
                             } else if !ipc_online {
                                 i18n::tr_zh("离线常用目录未命中（请经 Tools3000.exe 启动以启用全盘 MFT 索引）")
                             } else {

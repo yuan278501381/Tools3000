@@ -64,9 +64,11 @@ mod query_pipeline;
 mod render;
 mod render_overlays;
 pub(crate) mod seasonal_decorations;
+mod url_direct;
 mod viewport_store;
 
 pub use calculator::{eval_quick_calculator, CalcKind, CalcResult};
+pub use url_direct::parse_direct_url_query;
 pub use folder_scope::{extract_leading_existing_dir_scope, normalize_folder_scope_path};
 pub use model::{
     decode_icon_data_uri, extract_highlight_keywords, format_windows_filetime_local,
@@ -457,6 +459,8 @@ pub struct SearchAppView {
     calc_result: Option<CalcResult>,
     calc_copied_until: Option<Instant>,
     calc_copied_label: Option<String>,
+    // 网址直达：识别为 http(s) 网址/可信裸域名时保存规范化 URL，Enter 直接打开
+    url_direct: Option<String>,
 
     // 数据集合
     results: Vec<SearchHit>,
@@ -955,8 +959,8 @@ impl SearchAppView {
                         this.schedule_auto_record_history(cx);
                     }
                 }
-                InputEvent::PressEnter { .. } => {
-                    this.handle_enter_primary(false, window, cx);
+                InputEvent::PressEnter { shift, .. } => {
+                    this.handle_enter_primary(*shift, window, cx);
                 }
                 _ => {}
             },
@@ -1068,6 +1072,7 @@ impl SearchAppView {
         });
 
         let calc_initial = eval_quick_calculator(&init_q);
+        let url_direct_initial = parse_direct_url_query(&init_q);
         let init_highlights = extract_highlight_keywords(&init_q);
         let has_explicit_launch_args = !init_q.trim().is_empty() || init_scope.is_some();
         let mut view = Self {
@@ -1195,6 +1200,7 @@ impl SearchAppView {
             calc_result: calc_initial,
             calc_copied_until: None,
             calc_copied_label: None,
+            url_direct: url_direct_initial,
             results: Vec::new(),
             highlight_keywords: init_highlights,
             region: tools3000_settings_model::region::RegionProfile::Global,

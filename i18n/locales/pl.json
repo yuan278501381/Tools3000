@@ -2516,6 +2516,11 @@
     "exclusionConfiguredTip": "Wykluczono w {{count}} aplikacjach: {{apps}} (kliknij, aby edytować)"
   },
   "search": {
+    "urlDirectOpenLabel": "Otwórz adres bezpośrednio",
+    "urlDirectOpenAction": "Otwórz",
+    "urlDirectOpenedNotice": "Adres otwarty w domyślnej przeglądarce",
+    "urlDirectEmptyHint": "Naciśnij Enter, aby otworzyć adres w przeglądarce",
+    "urlDirectBannerHint": "Naciśnij Enter, aby otworzyć adres w przeglądarce · Shift+Enter dla wyszukiwania w sieci",
     "batchTitle": "Zmiana nazw wielu plików",
     "batchHint": "Jedna nazwa w wierszu, także z Excela. Rozszerzenia zostaną zachowane.",
     "batchInvalid": "Sprawdź puste wiersze oraz nieprawidłowe lub powtarzające się nazwy.",

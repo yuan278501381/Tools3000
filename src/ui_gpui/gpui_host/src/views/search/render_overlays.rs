@@ -97,6 +97,108 @@ impl SearchAppView {
         svg_squircle(ic, tint, pal.dark, box_px, icon_px).into_any_element()
     }
 
+    /// 网址直达横幅：识别为 http(s) 网址/可信裸域名时呈现于结果列表最顶部，
+    /// 点击按钮或按 Enter 直接在默认浏览器打开；Shift+Enter 仍走网页搜索次选。
+    pub(super) fn render_url_direct_banner(
+        &self,
+        url: &str,
+        pal: GpuiPalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let url_for_click = url.to_string();
+
+        v_flex()
+            .p(spx(12.0))
+            .rounded(spx(R_CARD))
+            .bg(pal.surface_bg)
+            .border_1()
+            .border_color(pal.border_strong)
+            .gap(spx(8.0))
+            .child(
+                h_dir()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .flex_wrap()
+                    .gap(spx(12.0))
+                    .child(
+                        h_dir()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .gap(spx(10.0))
+                            .items_center()
+                            .child(
+                                div()
+                                    .size(spx(34.0))
+                                    .rounded(spx(R_CONTROL))
+                                    .bg(pal.surface_elevated)
+                                    .border_1()
+                                    .border_color(pal.border_hairline)
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        lucide_svg("globe", scale_dim(16.5))
+                                            .text_color(pal.accent_text),
+                                    ),
+                            )
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .gap(spx(2.5))
+                                    .child(
+                                        div()
+                                            .text_size(fpx(TYPE_CAPTION))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(pal.text_secondary)
+                                            .text_start_dir()
+                                            .child(i18n::tr_zh("直接打开网址")),
+                                    )
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .text_size(fpx(TYPE_DISPLAY))
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(pal.text_primary)
+                                            .text_start_dir()
+                                            .truncate()
+                                            .child(ltr_isolate(url)),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        h_dir()
+                            .flex_shrink_0()
+                            .gap(spx(6.0))
+                            .items_center()
+                            .child(
+                                t3k_button(
+                                    "url-direct-open",
+                                    i18n::tr_zh_str("直接打开"),
+                                    BTN_H_COMPACT,
+                                )
+                                .primary()
+                                .px(spx(12.0))
+                                .icon(t3k_btn_icon("globe"))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.open_url_direct(&url_for_click, window, cx);
+                                })),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(fpx(TYPE_CAPTION))
+                    .text_color(pal.text_muted)
+                    .text_start_dir()
+                    .child(i18n::tr_zh("按 Enter 直接在浏览器打开该网址 · Shift+Enter 用网页搜索")),
+            )
+    }
+
     pub(super) fn render_calculator_banner(
         &self,
         calc: &CalcResult,

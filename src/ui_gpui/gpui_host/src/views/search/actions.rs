@@ -1063,6 +1063,12 @@ impl SearchAppView {
                 return;
             }
         }
+        // 网址直达：识别为 http(s) 网址/可信裸域名时优先于本地文件结果，Enter 直接打开；
+        // Shift+Enter 已在上方分支用默认引擎网页搜索，保留为次选路径。
+        if let Some(url) = self.url_direct.clone() {
+            self.open_url_direct(&url, window, cx);
+            return;
+        }
         if self.has_any_rows() {
             self.open_selected(false, window, cx);
             return;
@@ -1088,6 +1094,17 @@ impl SearchAppView {
         if self.settings.hide_on_open && !self.pinned {
             self.dismiss_search_window(window, cx);
         }
+    }
+
+    /// 网址直达：在默认浏览器打开已识别的 http(s) 网址并记录搜索历史
+    pub(super) fn open_url_direct(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.record_search_history(url, cx);
+        self.open_external_https_url(
+            url,
+            i18n::tr_zh_str("已在默认浏览器打开该网址"),
+            window,
+            cx,
+        );
     }
 
     pub(super) fn open_hit(
