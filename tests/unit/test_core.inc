@@ -300,6 +300,32 @@ TEST(ElevationPolicyTest, RestartAndStartupActions) {
     EXPECT_FALSE(tools3000::core::shouldAutoElevateOnStartup(true, false, true));
 }
 
+TEST(HotkeyPolicyTest, KeyboardInputPreservesExtendedFlagOnPressAndRelease) {
+    constexpr UINT extendedKeys[] = {
+        VK_VOLUME_MUTE, VK_VOLUME_DOWN, VK_VOLUME_UP, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PREV_TRACK,
+        VK_MEDIA_STOP, VK_MEDIA_PLAY_PAUSE, VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_HOME, VK_END,
+        VK_PRIOR, VK_NEXT, VK_INSERT, VK_DELETE, VK_DIVIDE, VK_NUMLOCK, VK_RCONTROL, VK_RMENU,
+        VK_LWIN, VK_RWIN, VK_APPS, VK_SNAPSHOT,
+    };
+    constexpr UINT ordinaryKeys[] = {
+        'B', 'C', 'D', VK_RETURN, VK_SHIFT, VK_RSHIFT, VK_CONTROL, VK_MENU, VK_LCONTROL, VK_LMENU, VK_PAUSE,
+    };
+    auto checkInput = [](UINT vk, DWORD expectedFlags) {
+        SCOPED_TRACE(vk);
+        constexpr auto tag = tools3000::core::KeyboardHook::kInternalKeyboardExtraInfoTag;
+        for (bool up : {false, true}) {
+            const auto input = tools3000::core::makeCoreKeyInput(vk, up, tag);
+            EXPECT_EQ(input.type, INPUT_KEYBOARD);
+            EXPECT_EQ(static_cast<UINT>(input.ki.wVk), vk);
+            EXPECT_EQ(static_cast<UINT>(input.ki.wScan), MapVirtualKeyW(vk, MAPVK_VK_TO_VSC));
+            EXPECT_EQ(input.ki.dwFlags, expectedFlags | (up ? KEYEVENTF_KEYUP : 0u));
+            EXPECT_EQ(input.ki.dwExtraInfo, tag);
+        }
+    };
+    for (UINT vk : extendedKeys) checkInput(vk, KEYEVENTF_EXTENDEDKEY);
+    for (UINT vk : ordinaryKeys) checkInput(vk, 0u);
+}
+
 TEST(HotkeyPolicyTest, RecordingPauseArmsOnlyWhileRecording) {
     using tools3000::core::HotkeyArmScope;
     EXPECT_EQ(tools3000::core::hotkeyArmScopeForName("Record Pause"), HotkeyArmScope::WhileRecording);

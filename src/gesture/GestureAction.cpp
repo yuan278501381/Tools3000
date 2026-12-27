@@ -6,6 +6,7 @@
 #include "gesture/BuiltinCommands.h"
 #include "gesture/GestureInputPolicy.h"
 #include "gesture/ShellCommandBuilder.h"
+#include "core/hotkey/HotkeyPolicy.h"
 #include "core/i18n/UiI18n.h"
 #include "core/logger/Logger.h"
 #include "core/utils/TraceId.h"
@@ -748,19 +749,7 @@ void sendKeyStrokeWorkerImpl(const KeyStroke& ks, void* targetWindowPtr) {
     inputs.reserve(10);
 
     auto addKey = [&](WORD vk, bool up) {
-        INPUT inp{};
-        inp.type = INPUT_KEYBOARD;
-        inp.ki.wVk = vk;
-        inp.ki.wScan = static_cast<WORD>(MapVirtualKeyW(vk, MAPVK_VK_TO_VSC));
-        inp.ki.dwFlags = (up ? KEYEVENTF_KEYUP : 0);
-        if (vk == VK_LWIN || vk == VK_RWIN || vk == VK_LEFT || vk == VK_RIGHT ||
-            vk == VK_UP || vk == VK_DOWN || vk == VK_DELETE || vk == VK_INSERT ||
-            vk == VK_HOME || vk == VK_END || vk == VK_PRIOR || vk == VK_NEXT ||
-            vk == VK_APPS || vk == VK_SNAPSHOT || vk == VK_DIVIDE ||
-            vk == VK_NUMLOCK || vk == VK_RCONTROL || vk == VK_RMENU) {
-            inp.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
-        }
-        inputs.push_back(inp);
+        inputs.push_back(tools3000::core::makeCoreKeyInput(vk, up, 0));
     };
 
     // 修饰键按下顺序

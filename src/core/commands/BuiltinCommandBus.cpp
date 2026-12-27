@@ -8,6 +8,7 @@
 #include "core/config/ConfigManager.h"
 #include "core/display/MonitorBrightnessController.h"
 #include "core/events/EventBus.h"
+#include "core/hotkey/HotkeyPolicy.h"
 #include "core/hotkey/KeyboardHook.h"
 #include "core/i18n/UiI18n.h"
 #include "core/ipc/WindowKitController.h"
@@ -45,39 +46,6 @@ void pruneStaleLayeredRecordsLocked() {
     std::erase_if(g_layeredStateMap, [](const auto& kv) {
         return !kv.first || !IsWindow(kv.first);
     });
-}
-
-bool isExtendedVkCore(uint16_t vk) noexcept {
-    switch (vk) {
-        case VK_UP:
-        case VK_DOWN:
-        case VK_LEFT:
-        case VK_RIGHT:
-        case VK_HOME:
-        case VK_END:
-        case VK_PRIOR:
-        case VK_NEXT:
-        case VK_INSERT:
-        case VK_DELETE:
-        case VK_LWIN:
-        case VK_RWIN:
-        case VK_APPS:
-        case VK_SNAPSHOT:
-            return true;
-        default:
-            return false;
-    }
-}
-
-INPUT makeCoreKeyInput(uint16_t vk, bool isUp) noexcept {
-    INPUT in{};
-    in.type = INPUT_KEYBOARD;
-    in.ki.wVk = vk;
-    in.ki.wScan = static_cast<WORD>(MapVirtualKeyW(vk, MAPVK_VK_TO_VSC));
-    in.ki.dwFlags = (isUp ? KEYEVENTF_KEYUP : 0u) |
-                    (isExtendedVkCore(vk) ? KEYEVENTF_EXTENDEDKEY : 0u);
-    in.ki.dwExtraInfo = KeyboardHook::kInternalKeyboardExtraInfoTag;
-    return in;
 }
 
 void toggleTopmostSafe(HWND hwnd) noexcept {
@@ -390,18 +358,21 @@ void sendCoreCommandKeyCombo(uint8_t modifiers, uint16_t vk, void* targetWindow)
 
         std::vector<INPUT> seq;
         seq.reserve(10);
-        if (modifiers & MOD_CONTROL) seq.push_back(makeCoreKeyInput(VK_LCONTROL, false));
-        if (modifiers & MOD_ALT)     seq.push_back(makeCoreKeyInput(VK_LMENU, false));
-        if (modifiers & MOD_SHIFT)   seq.push_back(makeCoreKeyInput(VK_LSHIFT, false));
-        if (modifiers & MOD_WIN)     seq.push_back(makeCoreKeyInput(VK_LWIN, false));
+        auto addKey = [&](WORD key, bool up) {
+            seq.push_back(makeCoreKeyInput(key, up, KeyboardHook::kInternalKeyboardExtraInfoTag));
+        };
+        if (modifiers & MOD_CONTROL) addKey(VK_LCONTROL, false);
+        if (modifiers & MOD_ALT)     addKey(VK_LMENU, false);
+        if (modifiers & MOD_SHIFT)   addKey(VK_LSHIFT, false);
+        if (modifiers & MOD_WIN)     addKey(VK_LWIN, false);
 
-        seq.push_back(makeCoreKeyInput(vk, false));
-        seq.push_back(makeCoreKeyInput(vk, true));
+        addKey(vk, false);
+        addKey(vk, true);
 
-        if (modifiers & MOD_WIN)     seq.push_back(makeCoreKeyInput(VK_LWIN, true));
-        if (modifiers & MOD_SHIFT)   seq.push_back(makeCoreKeyInput(VK_LSHIFT, true));
-        if (modifiers & MOD_ALT)     seq.push_back(makeCoreKeyInput(VK_LMENU, true));
-        if (modifiers & MOD_CONTROL) seq.push_back(makeCoreKeyInput(VK_LCONTROL, true));
+        if (modifiers & MOD_WIN)     addKey(VK_LWIN, true);
+        if (modifiers & MOD_SHIFT)   addKey(VK_LSHIFT, true);
+        if (modifiers & MOD_ALT)     addKey(VK_LMENU, true);
+        if (modifiers & MOD_CONTROL) addKey(VK_LCONTROL, true);
 
         SendInput(static_cast<UINT>(seq.size()), seq.data(), sizeof(INPUT));
     } catch (...) {
