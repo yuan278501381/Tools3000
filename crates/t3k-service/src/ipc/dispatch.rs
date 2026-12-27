@@ -33,6 +33,9 @@ use crate::ipc::protocol::{MAX_HISTORY_RESULTS, MAX_PATH_UTF8_BYTES, MAX_QUERY_U
 use crate::ipc::search_exec::{
     handle_default_search, handle_fetch_viewport_page, handle_open_viewport,
 };
+use crate::lifecycle::compliance::{
+    ServiceComplianceSnapshot, audit_sddl_consistency, is_unc_or_network_path,
+};
 use crate::lifecycle::memory_policy::{
     MIN_MAIN_PIPE_WORKERS, QueryConcurrencyGate, ServiceMemoryMode, perform_process_memory_trim,
 };
@@ -74,6 +77,7 @@ pub struct ServiceRuntimeState {
     pub activity_epoch: AtomicU64,
     pub last_trimmed_at_ms: AtomicU64,
     pub trimmed_during_idle: AtomicBool,
+    pub compliance: RwLock<ServiceComplianceSnapshot>,
 }
 
 impl ServiceRuntimeState {
@@ -111,7 +115,26 @@ impl ServiceRuntimeState {
             activity_epoch: AtomicU64::new(1),
             last_trimmed_at_ms: AtomicU64::new(0),
             trimmed_during_idle: AtomicBool::new(false),
+            compliance: RwLock::new(ServiceComplianceSnapshot::default()),
         }
+    }
+
+    pub fn is_airgap_mode(&self) -> bool {
+        self.compliance
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .airgap_mode
+    }
+
+    pub fn set_compliance_snapshot(&self, snapshot: ServiceComplianceSnapshot) {
+        *self.compliance.write().unwrap_or_else(|e| e.into_inner()) = snapshot;
+    }
+
+    pub fn compliance_snapshot(&self) -> ServiceComplianceSnapshot {
+        self.compliance
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// 供自动化测试构造轻量就绪态服务实例（不触碰真实系统卷与生产历史文件）。
@@ -372,6 +395,7 @@ pub fn is_action_allowed_during_init(action: &str) -> bool {
             | "cancel"
             | "getDbStats"
             | "getMemoryStats"
+            | "getComplianceStatus"
             | "updateMemoryPolicy"
             | "updateIndexExcludeDrives"
             | "getIndexGeneration"
@@ -465,7 +489,20 @@ pub fn dispatch_pipe_request(
             });
         }
 
-        // 7 条外部文件夹协议
+        // 7 条外部文件夹协议（airgap_mode 严禁挂载远程 UNC/网络共享路径）
+        if is_folder_index_pipe_action(act) && state.is_airgap_mode() {
+            let candidate_path = req
+                .get("rootPath")
+                .or_else(|| req.get("path"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if is_unc_or_network_path(candidate_path) {
+                return json!({
+                    "success": false,
+                    "error": "airgap_mode forbids UNC/network paths"
+                });
+            }
+        }
         if let Some(folder_resp) = try_handle_folder_index_action(
             act,
             req,
@@ -478,6 +515,10 @@ pub fn dispatch_pipe_request(
             },
         ) {
             return folder_resp;
+        }
+
+        if act == "search" {
+            return handle_default_search(state, parsed_json.as_ref(), raw_input, auth, is_external);
         }
 
         return handle_named_action(state, act, req, auth, is_external);
@@ -539,6 +580,7 @@ fn handle_named_action(
                 || state.dynamic_index_workers.load(Ordering::Acquire) > 0
                 || state.rebuild_in_progress.load(Ordering::Acquire)
                 || indexed_vols < total_vols;
+            let comp = state.compliance_snapshot();
             json!({
                 "success": true,
                 "running": true,
@@ -556,7 +598,19 @@ fn handle_named_action(
                 "fallbackDriveCount": fb_cnt,
                 "osBuild": windows_version::OsVersion::current().build,
                 "excludedDrives": excluded_keys,
-                "volumes": vols_json
+                "volumes": vols_json,
+                "airgapMode": comp.airgap_mode,
+                "sddlConsistent": comp.sddl_consistent,
+                "demandStartVerified": comp.demand_start_verified
+            })
+        }
+        "getComplianceStatus" => {
+            let comp = state.compliance_snapshot();
+            let sddl_audit = audit_sddl_consistency(Some(client_sid).filter(|s| !s.is_empty()));
+            json!({
+                "success": true,
+                "compliance": comp,
+                "sddlAudit": sddl_audit
             })
         }
         "updateIndexExcludeDrives" => {
@@ -741,6 +795,9 @@ fn handle_named_action(
                 return json!({ "success": false, "error": "path exceeds limit" });
             }
             let expanded = expand_query_env_for_client(path_utf8, auth);
+            if state.is_airgap_mode() && is_unc_or_network_path(&expanded) {
+                return json!({ "success": false, "error": "airgap_mode forbids UNC/network paths" });
+            }
             if !is_path_allowed_for_client(&expanded, auth) {
                 return json!({ "success": false, "error": "access denied" });
             }
@@ -854,6 +911,7 @@ fn handle_named_action(
             let (run_cnt, search_cnt) = state.history_registry.bucket_for(client_sid).counts();
             let effective_records = if mem_records > 0 { mem_records } else { stats.total_records };
             let effective_vols = if total_vols > 0 { total_vols as u32 } else { stats.volume_count };
+            let comp = state.compliance_snapshot();
 
             json!({
                 "success": true,
@@ -881,7 +939,10 @@ fn handle_named_action(
                 "mftDriveCount": mft_cnt,
                 "fallbackDriveCount": fb_cnt,
                 "runHistoryCount": run_cnt,
-                "searchHistoryCount": search_cnt
+                "searchHistoryCount": search_cnt,
+                "airgapMode": comp.airgap_mode,
+                "sddlConsistent": comp.sddl_consistent,
+                "demandStartVerified": comp.demand_start_verified
             })
         }
         "saveSnapshot" => {
@@ -956,4 +1017,35 @@ pub fn bootstrap_local_volumes(state: &Arc<ServiceRuntimeState>, only_drive: Opt
 #[allow(dead_code)]
 fn _check_drive_key(k: &str) -> bool {
     is_drive_letter_volume_key(k)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dispatch_pipe_request_supports_explicit_action_search() {
+        let scm = Arc::new(ScmStatusController::new());
+        let state = Arc::new(ServiceRuntimeState::new(None, scm));
+        state.parsers_assembled.store(true, Ordering::Release);
+        state.search_index_ready.store(true, Ordering::Release);
+
+        let auth = PipeClientAuthSession::synthetic_for_test(
+            "S-1-5-21-1000-2000-3000-1001",
+            false,
+            r"c:\users\",
+            r"c:\users\tester\",
+        );
+
+        let payload = r#"{"action":"search","query":"example_nonexistent_token","limit":10,"pinyin":true}"#;
+        let resp = dispatch_pipe_request(&state, payload, &auth);
+        assert!(
+            resp.get("results").and_then(Value::as_array).is_some(),
+            "action=search must route to search handler, got: {resp}"
+        );
+        assert!(
+            resp.get("error").is_none(),
+            "action=search must not return unknown action error, got: {resp}"
+        );
+    }
 }

@@ -174,6 +174,41 @@ pub fn friendly_backend_error(raw: &str) -> String {
             "Attachment exceeds the 5 MB limit; trim videos to 10-15s or convert to GIF/WebP first.",
         );
     }
+    if lower.contains("e_policy_locked") || lower.contains("policy_locked") {
+        return i18n::t_or_str(
+            "",
+            "该配置项已由企业策略锁定，当前账号不可修改",
+            "This setting is locked by enterprise policy and cannot be modified.",
+        );
+    }
+    if lower.contains("e_gui_only_protected") || lower.contains("gui_only_protected") {
+        return i18n::t_or_str(
+            "",
+            "该受保护操作仅允许通过桌面端安全界面确认触发",
+            "This protected action can only be confirmed from the desktop GUI.",
+        );
+    }
+    if lower.contains("e_approval_queue_full") || lower.contains("approval_queue_full") {
+        return i18n::t_or_str(
+            "",
+            "待审批高危动作草稿已达上限，请先处理当前审批卡片",
+            "Pending high-risk approval queue is full. Please resolve an active approval first.",
+        );
+    }
+    if lower.contains("e_approval_calmdown_active") || lower.contains("approval_calmdown_active") {
+        return i18n::t_or_str(
+            "",
+            "为防误触，请等待 500 毫秒冷静期结束后再确认执行",
+            "To prevent accidental confirmation, please wait for the 500 ms cooldown.",
+        );
+    }
+    if lower.contains("e_approval_expired") || lower.contains("approval_expired") {
+        return i18n::t_or_str(
+            "",
+            "该高危动作审批请求已过期或已失效，请重新发起",
+            "This approval request has expired or is no longer valid. Please initiate it again.",
+        );
+    }
     if lower.contains("timeout") {
         return i18n::t_or_str(
             "",
@@ -207,6 +242,8 @@ mod tests {
         assert!(friendly_backend_error("invalid_webdav_url").contains("WebDAV"));
         assert!(friendly_backend_error("empty_scope_apps").contains("wechat.exe"));
         assert!(friendly_backend_error("duplicate_trigger").contains("触发词"));
+        assert!(friendly_backend_error("E_POLICY_LOCKED").contains("企业策略"));
+        assert!(friendly_backend_error("E_APPROVAL_CALMDOWN_ACTIVE").contains("500"));
         assert!(friendly_backend_error("").contains("请稍后重试"));
 
         // 切至英文时返回对应英文友好错误提示

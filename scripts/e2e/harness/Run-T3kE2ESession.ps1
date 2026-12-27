@@ -23,7 +23,9 @@ param(
 
     [string]$ResultJsonPath = "",
 
-    [string]$ConfigProfile = ""
+    [string]$ConfigProfile = "",
+
+    [string]$Namespace = "Tools3000RustE2E"
 )
 
 Set-StrictMode -Version Latest
@@ -41,12 +43,16 @@ if ([string]::IsNullOrWhiteSpace($ConfigProfile)) {
 
 if ([string]::IsNullOrWhiteSpace($ExePath)) {
     $c1 = Join-Path $ProjectRoot "deploy_dist\Tools3000.exe"
-    $c2 = Join-Path $ProjectRoot "build\bin\Release\Tools3000.exe"
+    $c2 = Join-Path $ProjectRoot "target\release\Tools3000.exe"
     if (Test-Path -LiteralPath $c1) { $ExePath = $c1 }
     elseif (Test-Path -LiteralPath $c2) { $ExePath = $c2 }
-    else { throw "[ERROR] 未找到 Tools3000.exe，请先编译 Release 或传入 -ExePath。" }
+    else { throw "[ERROR] 未找到纯 Rust Tools3000.exe (deploy_dist 或 target\release)，请先执行 cargo build --release 或 deploy.ps1。" }
 }
 $ExePath = (Resolve-Path -LiteralPath $ExePath).Path
+
+$env:TOOLS3000_RUNTIME_NS = $Namespace
+$env:TOOLS3000_ALLOW_SCM_SERVICE = "0"
+$env:TOOLS3000_REPO_ISOLATION_ROOT = $ProjectRoot
 
 # 统一展开 Spec 列表：兼容 PowerShell 原生数组、-File 分号/逗号拼接字符串及 -SpecListFile 文件清单
 $resolvedSpecs = New-Object 'System.Collections.Generic.List[string]'
@@ -114,7 +120,8 @@ try {
         -ExePath $ExePath `
         -SessionName $SessionName `
         -Profile $ConfigProfile `
-        -ProjectRoot $ProjectRoot
+        -ProjectRoot $ProjectRoot `
+        -Namespace $Namespace
 
     for ($idx = 0; $idx -lt $resolvedSpecs.Count; $idx++) {
         $specPath = $resolvedSpecs[$idx]
@@ -226,7 +233,8 @@ try {
                 -ExePath $ExePath `
                 -SessionName $SessionName `
                 -Profile $ConfigProfile `
-                -ProjectRoot $ProjectRoot
+                -ProjectRoot $ProjectRoot `
+                -Namespace $Namespace
             $hostRestarts++
         }
     }

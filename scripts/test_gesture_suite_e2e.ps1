@@ -4,8 +4,8 @@
 # @t3k-e2e-id: gesture-suite
 # @t3k-e2e-tier: release
 # @t3k-e2e-order: 20
-# @t3k-e2e-depends: Tools3000, Tools3000Core, Plugin_Gesture
-# @t3k-e2e-paths: src/gesture, scripts/test_gesture_suite_e2e.ps1
+# @t3k-e2e-depends: t3k-app, t3k-gesture, t3k-hooks, t3k-overlay-host
+# @t3k-e2e-paths: crates/t3k-gesture, crates/t3k-hooks, crates/t3k-overlay-host, scripts/test_gesture_suite_e2e.ps1
 # @t3k-e2e-desktop: exclusive
 # @t3k-e2e-args: -ExePath {EXE}
 # @t3k-e2e-desc: 鼠标手势单次切屏 E2E / 1000Hz 压测 / 对抗极限总门禁
@@ -20,6 +20,7 @@
 # ─────────────────────────────────────────────────────────────────────────────
 param(
     [string]$ExePath = "",
+    [string]$Namespace = "Tools3000RustE2E",
     [int]$CpuLoadThreads = 2,
     [switch]$SkipCpuStress,
     [switch]$RunUnitTests
@@ -35,30 +36,29 @@ Write-Host "====================================================================
 $ProjectRoot = Split-Path -Parent $PSScriptRoot
 
 if ($RunUnitTests) {
-    $testsExe = @(
-        (Join-Path $ProjectRoot "build\bin\Release\Tools3000Tests_Gesture.exe"),
-        (Join-Path $ProjectRoot "build\bin\Release\Tools3000Tests.exe")
-    ) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
-    if ($testsExe) {
-        Write-Host "`n── [Phase 0] 执行 C++ 手势单元测试 ──" -ForegroundColor Cyan
-        & $testsExe --gtest_filter="*Gesture*"
+    Write-Host "`n── [Phase 0] 执行 Rust 手势单元测试 (cargo test -p t3k-gesture) ──" -ForegroundColor Cyan
+    Push-Location $ProjectRoot
+    try {
+        & cargo test -p t3k-gesture --quiet
         if ($LASTEXITCODE -ne 0) {
-            Write-Host "[FAIL] C++ 单元门禁测试未通过！" -ForegroundColor Red
+            Write-Host "[FAIL] Rust 单元门禁测试未通过！" -ForegroundColor Red
             exit $LASTEXITCODE
         }
-        Write-Host "[OK] C++ 单元门禁全部通过！" -ForegroundColor Green
+    } finally {
+        Pop-Location
     }
+    Write-Host "[OK] Rust 单元门禁全部通过！" -ForegroundColor Green
 }
 
 if ([string]::IsNullOrWhiteSpace($ExePath)) {
-    $candidate1 = Join-Path $ProjectRoot "build\bin\Release\Tools3000.exe"
-    $candidate2 = Join-Path $ProjectRoot "deploy_dist\Tools3000.exe"
+    $candidate1 = Join-Path $ProjectRoot "deploy_dist\Tools3000.exe"
+    $candidate2 = Join-Path $ProjectRoot "target\release\Tools3000.exe"
     if (Test-Path -LiteralPath $candidate1) {
         $ExePath = $candidate1
     } elseif (Test-Path -LiteralPath $candidate2) {
         $ExePath = $candidate2
     } else {
-        Write-Host "[ERROR] 未找到 Tools3000.exe，请先编译或打包！" -ForegroundColor Red
+        Write-Host "[ERROR] 未找到纯 Rust Tools3000.exe (deploy_dist 或 target\release)，请先编译或打包！" -ForegroundColor Red
         exit 1
     }
 }
@@ -94,8 +94,14 @@ $ConfigJson = @{
 } | ConvertTo-Json -Depth 4
 [System.IO.File]::WriteAllText($HarnessConfigPath, $ConfigJson, [System.Text.UTF8Encoding]::new($false))
 
-Add-Type -AssemblyName System.Windows.Forms
-Add-Type -AssemblyName System.Drawing
+if ($PSVersionTable.PSVersion.Major -ge 6) {
+    foreach ($asmName in @("System.Drawing.Common", "System.Drawing.Primitives", "System.Windows.Forms", "System.Windows.Forms.Primitives", "System.ComponentModel.Primitives")) {
+        try { [void][System.Reflection.Assembly]::Load($asmName) } catch {}
+    }
+} else {
+    Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -AssemblyName System.Drawing
+}
 
 Add-Type @"
 using System;
@@ -518,15 +524,19 @@ try {
     [System.Windows.Forms.Application]::DoEvents()
     [void][UnifiedGestureSimulator]::SetForegroundWindow($safeCanvasForm.Handle)
 
-    $HarnessLogFile = Join-Path $HarnessLogsDir "tools3000.log"
+    $HarnessLogFile = Join-Path $HarnessLogsDir ("{0}_host.log" -f $Namespace)
     $psi = [System.Diagnostics.ProcessStartInfo]::new()
     $psi.FileName = $ExePath
-    $psi.Arguments = "--lifecycle-test-instance --no-elevate"
+    $psi.Arguments = "--lifecycle-test-instance --no-elevate --namespace $Namespace"
     $psi.WorkingDirectory = Split-Path -Parent $ExePath
     $psi.UseShellExecute = $false
     $psi.EnvironmentVariables["LOCALAPPDATA"] = $HarnessLocalAppData
     $psi.EnvironmentVariables["APPDATA"] = $HarnessRoamingAppData
+    $psi.EnvironmentVariables["TOOLS3000_RUNTIME_NS"] = $Namespace
+    $psi.EnvironmentVariables["TOOLS3000_DATA_DIR"] = $HarnessDataRoot
     $psi.EnvironmentVariables["TOOLS3000_DATA_ROOT"] = $HarnessDataRoot
+    $psi.EnvironmentVariables["TOOLS3000_ALLOW_SCM_SERVICE"] = "0"
+    $psi.EnvironmentVariables["TOOLS3000_REPO_ISOLATION_ROOT"] = $ProjectRoot
     $psi.EnvironmentVariables["TOOLS3000_ALLOW_INJECTED_MOUSE"] = "1"
     $psi.EnvironmentVariables["TOOLS3000_TEST_MODE"] = "1"
 
@@ -896,9 +906,11 @@ finally {
     [UnifiedGestureSimulator]::RestoreUserContext()
     if ($proc -and -not $proc.HasExited) {
         try {
-            $proc.Kill()
+            $proc.Kill($true)
             $proc.WaitForExit(2000) | Out-Null
-        } catch {}
+        } catch {
+            try { $proc.Kill() } catch {}
+        }
     }
     try {
         Remove-Item -LiteralPath $HarnessRoot -Recurse -Force -ErrorAction SilentlyContinue

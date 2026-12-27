@@ -249,11 +249,10 @@ impl ClipboardWatchState {
     /// 开启监听时以当前剪贴板为基线，避免把历史旧内容瞬间填进输入框
     pub fn set_enabled_with_seed(&mut self, enabled: bool, current_clipboard: Option<&str>) {
         self.enabled = enabled;
-        if enabled {
-            if let Some(cur) = current_clipboard {
+        if enabled
+            && let Some(cur) = current_clipboard {
                 self.last_seen = cur.trim().to_string();
             }
-        }
     }
 
     /// 记录由本翻译窗主动写入系统剪贴板的文本（防自触发死循环）
@@ -931,25 +930,20 @@ impl TranslatorAppView {
                                 if do_clip
                                     && view.clipboard_watch.enabled
                                     && is_own_window_visible(TRANSLATOR_WINDOW_TITLE)
-                                {
-                                    if let Some(text) =
+                                    && let Some(text) =
                                         cx.read_from_clipboard().and_then(|item| item.text())
-                                    {
-                                        if let Some(accepted) = view
+                                        && let Some(accepted) = view
                                             .clipboard_watch
                                             .accept_polled_text(&text, &view.source_text_cache)
                                         {
                                             view.apply_external_text(accepted, true, window, cx);
                                             dirty = true;
                                         }
-                                    }
-                                }
-                                if let Some((_, at)) = &view.copied_tag {
-                                    if at.elapsed() >= Duration::from_millis(1600) {
+                                if let Some((_, at)) = &view.copied_tag
+                                    && at.elapsed() >= Duration::from_millis(1600) {
                                         view.copied_tag = None;
                                         dirty = true;
                                     }
-                                }
                                 if dirty {
                                     cx.notify();
                                 }
@@ -1144,11 +1138,9 @@ impl TranslatorAppView {
             .configured_profiles
             .iter()
             .find(|(id, _)| id.eq_ignore_ascii_case(eid))
-        {
-            if !disp.trim().is_empty() {
+            && !disp.trim().is_empty() {
                 return disp.clone();
             }
-        }
         engine_display_name(eid, fallback)
     }
 
@@ -1292,11 +1284,10 @@ impl TranslatorAppView {
                         }
                         self.secondary_target_lang = norm;
                     }
-                    if let Some(p) = val.get("promptPreset").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
-                        if !was_loaded {
+                    if let Some(p) = val.get("promptPreset").and_then(Value::as_str).filter(|s| !s.trim().is_empty())
+                        && !was_loaded {
                             self.prompt_preset = p.to_string();
                         }
-                    }
                     if val.get("profiles").and_then(Value::as_array).is_some() {
                         self.configured_profiles = parse_enabled_profiles(&val);
                     }
@@ -2523,12 +2514,10 @@ impl TranslatorAppView {
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         if let Some(txt) =
                                             cx.read_from_clipboard().and_then(|c| c.text())
-                                        {
-                                            if !txt.trim().is_empty() {
+                                            && !txt.trim().is_empty() {
                                                 this.apply_external_text(txt, true, window, cx);
                                                 return;
                                             }
-                                        }
                                         this.show_toast(
                                             i18n::t_or_str(
                                                 "",
@@ -3865,6 +3854,15 @@ impl Render for TranslatorAppView {
     }
 }
 
+fn compute_lang_dropdown_align_right(target: LangDropdownTarget, rtl: bool) -> bool {
+    let is_src = target == LangDropdownTarget::Source;
+    (is_src && rtl) || (!is_src && !rtl)
+}
+
+fn compute_lang_dropdown_heights(option_count: usize) -> (f32, f32, usize, bool) {
+    crate::floating_dropdown::snap_popover_list_height(option_count, 29.0, 2.0, 10.0, 2.0, 9)
+}
+
 // ═════════════════════════════════════════════════════════════════════════════
 // 单元测试：覆盖单英文词判定、引擎勾选上下限去重、剪贴板防自触发、历史/生词过滤与解析
 // ═════════════════════════════════════════════════════════════════════════════
@@ -4067,13 +4065,4 @@ mod tests {
         assert!(!is_translate_settings_dirty_event("settings:domainsInvalidated", &json!({ "domains": ["clipboard", "search"] })));
         assert!(!is_translate_settings_dirty_event("translate:historyChanged", &json!({})));
     }
-}
-
-fn compute_lang_dropdown_align_right(target: LangDropdownTarget, rtl: bool) -> bool {
-    let is_src = target == LangDropdownTarget::Source;
-    (is_src && rtl) || (!is_src && !rtl)
-}
-
-fn compute_lang_dropdown_heights(option_count: usize) -> (f32, f32, usize, bool) {
-    crate::floating_dropdown::snap_popover_list_height(option_count, 29.0, 2.0, 10.0, 2.0, 9)
 }

@@ -35,3 +35,28 @@ pub const MICRO_GUIDE_MAX_TIP_ID_LEN: usize = 64;
 
 /// 微引导使用计数饱和上限。
 pub const MICRO_GUIDE_MAX_USE_COUNT: u32 = 1_000_000;
+
+/// R3.1 独立功能开关与老配置继承指针。
+pub const LEGACY_CAPTURE_PLUGIN_ENABLED_POINTER: &str = "/plugins/capture/enabled";
+pub const FEATURE_SCREENSHOT_ENABLED_POINTER: &str = "/features/screenshot/enabled";
+pub const FEATURE_RECORDING_ENABLED_POINTER: &str = "/features/recording/enabled";
+pub const FEATURE_PIN_ENABLED_POINTER: &str = "/features/pin/enabled";
+pub const OCR_ENABLED_POINTER: &str = "/ocr/enabled";
+
+/// R3.4 企业级断网模式与剪贴板 DLP / TTL 策略指针。
+pub const NETWORK_AIRGAP_MODE_POINTER: &str = "/network/airgapMode";
+pub const CLIPBOARD_DLP_DISABLE_PERSISTENCE_POINTER: &str = "/clipboard/dlp/disablePersistence";
+pub const CLIPBOARD_DLP_TTL_SECONDS_POINTER: &str = "/clipboard/dlp/ttlSeconds";
+pub const CLIPBOARD_DLP_DISABLE_REMOTE_SYNC_POINTER: &str = "/clipboard/dlp/disableRemoteSync";
+
+/// R3.4 策略锁定标准化错误码。
+pub const ERR_POLICY_LOCKED: &str = "E_POLICY_LOCKED";
+
+/// L2 回滚快照文件前缀与最大保留份数。
+pub const ROLLBACK_FILENAME_PREFIX: &str = "config.rollback.";
+pub const ROLLBACK_FILENAME_SUFFIX: &str = ".json";
+pub const MAX_ROLLBACK_SNAPSHOTS: usize = 10;
+
+/// DPAPI 密文信封前缀与默认域熵标签。
+pub const DPAPI_ENVELOPE_PREFIX: &str = "dpapi:v1:";
+pub const DPAPI_CONFIG_ENTROPY: &[u8] = b"Tools3000-Config-DPAPI-v1";

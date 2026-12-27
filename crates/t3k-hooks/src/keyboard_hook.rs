@@ -18,6 +18,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VIRTUAL_KEY,
 };
 
+use crate::arbitrator::{
+    InputArbitrator, KeyboardSlotDispatchResult, KeyboardSlotKind, input_context_bits,
+};
 use crate::coherence::SharedInputCoherence;
 use crate::constants::{
     APP_MOD_MASK_ALL, APP_MOD_MASK_ALT, APP_MOD_MASK_CTRL, APP_MOD_MASK_SHIFT, APP_MOD_MASK_WIN,
@@ -614,6 +617,8 @@ pub enum KeyboardDispatchOutcome {
     ReentryGuardedPassThrough,
     /// 被键鼠映射器拦截消费。
     ConsumedByRemapper,
+    /// 被无锁输入仲裁器固定优先级槽位拦截消费。
+    ConsumedByArbitrator(KeyboardSlotKind),
     /// 被底层钩子热键命中消费（携带热键 ID）。
     ConsumedByHotkey(i32),
 }
@@ -687,6 +692,7 @@ pub struct KeyboardHookEngine {
     remapper: Mutex<Option<RemapperInterceptor>>,
     table: Mutex<HotkeyTableState>,
     coherence: Option<Arc<SharedInputCoherence>>,
+    arbitrator: Arc<InputArbitrator>,
 }
 
 impl Default for KeyboardHookEngine {
@@ -697,6 +703,17 @@ impl Default for KeyboardHookEngine {
 
 impl KeyboardHookEngine {
     pub fn new(coherence: Option<Arc<SharedInputCoherence>>) -> Self {
+        let arbitrator = Arc::new(InputArbitrator::new(coherence.clone()));
+        Self::with_arbitrator(coherence, arbitrator)
+    }
+
+    pub fn with_arbitrator(
+        coherence: Option<Arc<SharedInputCoherence>>,
+        arbitrator: Arc<InputArbitrator>,
+    ) -> Self {
+        if let Some(ref coh) = coherence {
+            arbitrator.attach_coherence(Some(Arc::clone(coh)));
+        }
         Self {
             paused: AtomicBool::new(false),
             fullscreen_suspended: AtomicBool::new(false),
@@ -709,7 +726,13 @@ impl KeyboardHookEngine {
             remapper: Mutex::new(None),
             table: Mutex::new(HotkeyTableState::default()),
             coherence,
+            arbitrator,
         }
+    }
+
+    #[inline]
+    pub fn arbitrator(&self) -> &Arc<InputArbitrator> {
+        &self.arbitrator
     }
 
     pub fn set_remapper_interceptor(&self, interceptor: Option<RemapperInterceptor>) {
@@ -722,6 +745,8 @@ impl KeyboardHookEngine {
 
     pub fn set_paused(&self, paused: bool) {
         self.paused.store(paused, Ordering::Release);
+        self.arbitrator
+            .set_context_bit(input_context_bits::PAUSED, paused);
         if paused {
             self.reset_modifier_and_tap_state();
         }
@@ -733,6 +758,8 @@ impl KeyboardHookEngine {
 
     pub fn set_fullscreen_suspended(&self, suspended: bool) {
         let prev = self.fullscreen_suspended.swap(suspended, Ordering::AcqRel);
+        self.arbitrator
+            .set_context_bit(input_context_bits::FULLSCREEN, suspended);
         if !prev && suspended {
             self.reset_modifier_and_tap_state();
         }
@@ -744,6 +771,8 @@ impl KeyboardHookEngine {
 
     pub fn set_remote_suspended(&self, suspended: bool) {
         let prev = self.remote_suspended.swap(suspended, Ordering::AcqRel);
+        self.arbitrator
+            .set_context_bit(input_context_bits::REMOTE_SESSION, suspended);
         if !prev && suspended {
             self.reset_modifier_and_tap_state();
         }
@@ -930,9 +959,26 @@ impl KeyboardHookEngine {
             }
         }
 
-        if self.paused.load(Ordering::Acquire) || self.remote_suspended.load(Ordering::Acquire) {
+        // 1ns InputArbitrator 原子位运算静默判定（密码框 Bit 13 / 暂停 / 远控 / 锁屏 / 休眠 / UI 录键）
+        if self
+            .arbitrator
+            .is_silenced(input_context_bits::DEFAULT_KEYBOARD_BYPASS_MASK)
+            || self.paused.load(Ordering::Acquire)
+            || self.remote_suspended.load(Ordering::Acquire)
+        {
             return KeyboardDispatchOutcome::PassThrough;
         }
+
+        // 单向零分配推入跨进程输入流（KeyDown=5, KeyUp=6）
+        let stream_kind = if event.is_key_up { 6 } else { 5 };
+        self.arbitrator.emit_stream_event(
+            stream_kind,
+            event.vk_code,
+            0,
+            0,
+            0,
+            event.now_tick_ms as u32,
+        );
 
         // 2. 键鼠映射拦截层：严格禁止 T3RO 产物重入 Remapper
         if !is_remapper_output {
@@ -942,6 +988,13 @@ impl KeyboardHookEngine {
             {
                 return KeyboardDispatchOutcome::ConsumedByRemapper;
             }
+        }
+
+        // 2b. 无锁 RCU 10 槽固定优先级仲裁总线分发
+        if let KeyboardSlotDispatchResult::ConsumedBy(slot) =
+            self.arbitrator.dispatch_keyboard_slots(&event)
+        {
+            return KeyboardDispatchOutcome::ConsumedByArbitrator(slot);
         }
 
         // 3. 合成有效修饰键态（实时逻辑态 | 物理位图 | 1500ms 软释放窗）

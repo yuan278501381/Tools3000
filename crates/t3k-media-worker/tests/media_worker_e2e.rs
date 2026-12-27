@@ -31,13 +31,17 @@ fn unique_temp_dir(tag: &str) -> PathBuf {
 }
 
 #[test]
-fn cli_parser_supports_all_five_modes_and_roundtrips() {
+fn cli_parser_supports_all_nine_modes_and_roundtrips() {
     for &(flag, expected) in &[
         ("record-encode", WorkerMode::RecordEncode),
         ("studio-export", WorkerMode::StudioExport),
         ("media-probe", WorkerMode::MediaProbe),
         ("ocr", WorkerMode::Ocr),
         ("inpaint", WorkerMode::Inpaint),
+        ("shell-dialog", WorkerMode::ShellDialog),
+        ("shell-menu", WorkerMode::ShellMenu),
+        ("office-pdf", WorkerMode::OfficePdf),
+        ("ole-drag", WorkerMode::OleDrag),
     ] {
         let args = WorkerCliArgs::parse_from_iter([
             format!("--worker={flag}"),
@@ -46,16 +50,30 @@ fn cli_parser_supports_all_five_modes_and_roundtrips() {
             "--job=C:\\tmp\\job.json".to_string(),
             "--cancel-event=Local\\cancel_ev".to_string(),
             "--trace-id=trace-abc".to_string(),
+            "--namespace=Tools3000_UnitTest".to_string(),
         ])
         .expect("parse valid cli args");
         assert_eq!(args.mode, expected);
         assert_eq!(args.parent_pid, Some(12345));
         assert_eq!(args.cancel_event_name.as_deref(), Some("Local\\cancel_ev"));
+        assert_eq!(args.namespace.as_deref(), Some("Tools3000_UnitTest"));
         let reparsed = WorkerCliArgs::parse_from_iter(args.to_argv()).expect("reparse");
         assert_eq!(reparsed, args);
+
+        // 同时兼容 `--mode <mode>` 旧形式
+        let compat = WorkerCliArgs::parse_from_iter([
+            "--mode".to_string(),
+            flag.to_string(),
+            "--namespace".to_string(),
+            "CompatNs".to_string(),
+        ])
+        .expect("parse --mode compat");
+        assert_eq!(compat.mode, expected);
+        assert_eq!(compat.namespace.as_deref(), Some("CompatNs"));
     }
     assert!(WorkerCliArgs::parse_from_iter(["--pipe=x"]).is_err());
     assert!(WorkerCliArgs::parse_from_iter(["--worker=unknown"]).is_err());
+    assert!(WorkerCliArgs::parse_from_iter(["--mode=unknown"]).is_err());
 }
 
 #[test]
@@ -92,6 +110,7 @@ fn real_isolated_pipe_and_shm_t3re_v1_record_encode_end_to_end() {
             cancel_event_name: None,
             idle_seconds: None,
             trace_id: Some("trace-e2e-rec".to_string()),
+            namespace: None,
         };
         let ctx = build_worker_context(cli);
         let handler = RecordEncodeHandler::default();
@@ -216,6 +235,7 @@ fn real_pipe_and_shm_captures_crashed_codec_from_48b_tail_slot() {
             cancel_event_name: None,
             idle_seconds: None,
             trace_id: None,
+            namespace: None,
         };
         let ctx = build_worker_context(cli);
         let handler = RecordEncodeHandler::new(Arc::new(FailingProbeFactory));
@@ -310,6 +330,7 @@ fn real_isolated_pipe_studio_export_progress_and_millisecond_cancel() {
                 cancel_event_name: Some(cn),
                 idle_seconds: None,
                 trace_id: None,
+                namespace: None,
             });
             StudioExportHandler::new().run(&ctx)
         });
@@ -366,6 +387,7 @@ fn real_isolated_pipe_studio_export_progress_and_millisecond_cancel() {
                 cancel_event_name: Some(cn),
                 idle_seconds: None,
                 trace_id: None,
+                namespace: None,
             });
             StudioExportHandler::with_per_frame_delay(Duration::from_millis(15)).run(&ctx)
         });
@@ -417,6 +439,7 @@ fn media_probe_worker_extracts_gif_and_mp4_metadata_json() {
         cancel_event_name: None,
         idle_seconds: None,
         trace_id: None,
+        namespace: None,
     });
     let dispatcher = build_default_dispatcher();
     assert_eq!(dispatcher.dispatch(&ctx).unwrap(), 0);
@@ -452,6 +475,7 @@ fn ocr_and_inpaint_extension_slots_are_extensible_via_worker_handler_trait() {
         cancel_event_name: None,
         idle_seconds: None,
         trace_id: None,
+        namespace: None,
     });
     assert_eq!(
         dispatcher.dispatch(&ocr_ctx),
@@ -506,6 +530,7 @@ fn real_isolated_pipe_t3or_v4_ocr_worker_ping_recognize_and_shutdown() {
             cancel_event_name: None,
             idle_seconds: Some(30),
             trace_id: Some("trace-ocr-e2e".to_string()),
+            namespace: None,
         });
         build_default_dispatcher().dispatch(&ctx)
     });
@@ -592,6 +617,7 @@ fn real_inpaint_worker_repairs_masked_png_atomically() {
         input_image_path: input_path.to_string_lossy().into_owned(),
         mask_image_path: mask_path.to_string_lossy().into_owned(),
         output_image_path: output_path.to_string_lossy().into_owned(),
+        strength: None,
         trace_id: "trace-inpaint-e2e".to_string(),
     };
     std::fs::write(&job_path, serde_json::to_string(&contract).unwrap()).unwrap();
@@ -604,6 +630,7 @@ fn real_inpaint_worker_repairs_masked_png_atomically() {
         cancel_event_name: None,
         idle_seconds: None,
         trace_id: Some("trace-inpaint-e2e".to_string()),
+        namespace: None,
     });
     assert_eq!(build_default_dispatcher().dispatch(&ctx).unwrap(), 0);
 
@@ -794,6 +821,7 @@ fn real_pipe_and_shm_t3re_v1_streams_video_and_audio_chunks_end_to_end() {
             cancel_event_name: None,
             idle_seconds: None,
             trace_id: Some("trace-av-1".to_string()),
+            namespace: None,
         });
         RecordEncodeHandler::new(Arc::new(CountingFactory {
             stats: worker_stats,
@@ -848,4 +876,268 @@ fn real_pipe_and_shm_t3re_v1_streams_video_and_audio_chunks_end_to_end() {
     assert_eq!(g.audio_chunks, 2);
     assert_eq!(g.audio_samples, 2048);
     assert!(g.finalized);
+}
+
+#[test]
+fn default_dispatcher_registers_all_nine_worker_modes() {
+    let dispatcher = build_default_dispatcher();
+    for mode in WorkerMode::ALL {
+        assert!(
+            dispatcher.has_handler(mode),
+            "missing handler for mode {:?}",
+            mode
+        );
+    }
+}
+
+#[test]
+fn real_subprocess_tools3000_worker_shell_dialog_shell_menu_office_pdf_ole_drag() {
+    use std::io::Write as _;
+    use t3k_capture_markup::encode_image_png_bytes;
+
+    let worker_exe = env!("CARGO_BIN_EXE_Tools3000_Worker");
+    assert!(
+        std::path::Path::new(worker_exe)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("Tools3000_Worker.exe")),
+        "expected binary Tools3000_Worker.exe, got {worker_exe}"
+    );
+    let self_pid = std::process::id().to_string();
+    let dir = unique_temp_dir("nine_modes_subproc");
+
+    // 1. shell-dialog (单选、多选、选目录、保存文件) 真实子进程验证
+    {
+        let job_path = dir.join("shell_dialog_job.json");
+        let out_path = dir.join("shell_dialog_out.json");
+        let req = ShellDialogRequest {
+            mode: ShellDialogMode::OpenFiles,
+            output_path: out_path.to_string_lossy().into_owned(),
+            title: Some("Select Assets".to_string()),
+            owner_hwnd: None,
+            initial_directory: Some(dir.to_string_lossy().into_owned()),
+            default_file_name: None,
+            default_extension: Some("png".to_string()),
+            filters: vec![ShellDialogFilter {
+                label: "PNG Images".to_string(),
+                pattern: "*.png".to_string(),
+            }],
+            initial_filter_index: 1,
+            allow_multi_select: true,
+            dereference_links: true,
+            dont_add_to_recent: true,
+            auto_select_path_for_test: None,
+            auto_select_paths_for_test: vec![
+                dir.join("a.png").to_string_lossy().into_owned(),
+                dir.join("b.png").to_string_lossy().into_owned(),
+            ],
+            trace_id: "trace-sd-1".to_string(),
+        };
+        std::fs::write(&job_path, serde_json::to_string(&req).unwrap()).unwrap();
+
+        let status = Command::new(worker_exe)
+            .args([
+                "--worker=shell-dialog",
+                "--namespace=E2eSandbox",
+                "--parent-pid",
+                &self_pid,
+                "--job",
+            ])
+            .arg(&job_path)
+            .status()
+            .expect("spawn Tools3000_Worker shell-dialog");
+        assert!(status.success());
+
+        let res: ShellDialogResult =
+            serde_json::from_str(&std::fs::read_to_string(&out_path).unwrap()).unwrap();
+        assert!(res.ok && res.accepted && !res.cancelled && res.ran_out_of_process);
+        assert_eq!(res.selected_paths.len(), 2);
+    }
+
+    // 2. shell-menu (ContextMenu dry_run_for_test 绑定真实 IShellFolder + IContextMenu)
+    {
+        let sample_txt = dir.join("menu_target.txt");
+        std::fs::write(&sample_txt, b"hello shell menu").unwrap();
+        let job_path = dir.join("shell_menu_job.json");
+        let out_path = dir.join("shell_menu_out.json");
+        let req = ShellMenuRequest {
+            action: ShellMenuAction::ContextMenu,
+            path: None,
+            paths: vec![sample_txt.to_string_lossy().into_owned()],
+            output_path: out_path.to_string_lossy().into_owned(),
+            owner_hwnd: None,
+            screen_x: Some(120),
+            screen_y: Some(120),
+            extended_verbs: false,
+            dry_run_for_test: true,
+            trace_id: "trace-sm-1".to_string(),
+        };
+        std::fs::write(&job_path, serde_json::to_string(&req).unwrap()).unwrap();
+
+        let status = Command::new(worker_exe)
+            .args([
+                "--mode",
+                "shell-menu",
+                "--parent-pid",
+                &self_pid,
+                "--job",
+            ])
+            .arg(&job_path)
+            .status()
+            .expect("spawn Tools3000_Worker shell-menu");
+        assert!(status.success());
+
+        let res: ShellMenuResult =
+            serde_json::from_str(&std::fs::read_to_string(&out_path).unwrap()).unwrap();
+        assert!(res.ok && !res.cancelled);
+        assert_eq!(res.resolved_paths.len(), 1);
+    }
+
+    // 3. office-pdf (PDF 元信息 + 文本提取 + PNG 页面渲染)
+    {
+        use flate2::Compression;
+        use flate2::write::ZlibEncoder;
+
+        let sample_pdf = dir.join("sample.pdf");
+        let mut z = ZlibEncoder::new(Vec::new(), Compression::default());
+        z.write_all(b"BT (Tools3000 QuickLook Worker PDF) Tj ET")
+            .unwrap();
+        let compressed = z.finish().unwrap();
+        let mut pdf =
+            b"%PDF-1.7\n1 0 obj << /Title (Arch Spec) /Author (Yy1) >> endobj\n2 0 obj << /Type /Pages /Count 3 >> endobj\n3 0 obj << /Filter /FlateDecode >>\nstream\n".to_vec();
+        pdf.extend_from_slice(&compressed);
+        pdf.extend_from_slice(b"\nendstream\nendobj\n%%EOF");
+        std::fs::write(&sample_pdf, &pdf).unwrap();
+
+        let job_path = dir.join("office_pdf_job.json");
+        let out_json = dir.join("office_pdf_out.json");
+        let out_png = dir.join("office_pdf_page0.png");
+        let req = OfficePdfRequest {
+            action: OfficePdfAction::RenderPage,
+            input_path: sample_pdf.to_string_lossy().into_owned(),
+            output_path: out_json.to_string_lossy().into_owned(),
+            output_image_path: Some(out_png.to_string_lossy().into_owned()),
+            output_dir: None,
+            page_index: 0,
+            target_width: 320,
+            target_height: 440,
+            max_pages_text: 4,
+            trace_id: "trace-opdf-1".to_string(),
+        };
+        std::fs::write(&job_path, serde_json::to_string(&req).unwrap()).unwrap();
+
+        let status = Command::new(worker_exe)
+            .args([
+                "--worker=office-pdf",
+                "--parent-pid",
+                &self_pid,
+                "--job",
+            ])
+            .arg(&job_path)
+            .status()
+            .expect("spawn Tools3000_Worker office-pdf");
+        assert!(status.success());
+
+        let res: OfficePdfResult =
+            serde_json::from_str(&std::fs::read_to_string(&out_json).unwrap()).unwrap();
+        assert!(res.ok && !res.encrypted);
+        assert_eq!(res.format, "pdf");
+        assert_eq!(res.page_count, 3);
+        assert_eq!(res.title.as_deref(), Some("Arch Spec"));
+        assert_eq!(res.author.as_deref(), Some("Yy1"));
+        assert!(res.preview_text.contains("Tools3000 QuickLook Worker PDF"));
+        assert_eq!(res.rendered_width, 320);
+        assert_eq!(res.rendered_height, 440);
+        assert!(std::fs::read(&out_png).unwrap().starts_with(b"\x89PNG"));
+    }
+
+    // 4. ole-drag (独立 STA COM 线程构造 CF_HDROP / CF_UNICODETEXT / CF_DIB IDataObject + IDropSource)
+    {
+        let drag_file = dir.join("drag_item.txt");
+        std::fs::write(&drag_file, b"drag payload").unwrap();
+        let drag_img = dir.join("drag_img.png");
+        let img = ImageBuf::filled_bgra(16, 16, PixelFormat::Bgra8Straight, [20, 120, 220, 255])
+            .unwrap();
+        std::fs::write(&drag_img, encode_image_png_bytes(&img, png::Compression::Fast).unwrap())
+            .unwrap();
+
+        let job_path = dir.join("ole_drag_job.json");
+        let out_json = dir.join("ole_drag_out.json");
+        let req = OleDragRequest {
+            kind: OleDragPayloadKind::Auto,
+            files: vec![drag_file.to_string_lossy().into_owned()],
+            text: Some("Tools3000 Clipboard Drag Text".to_string()),
+            image_path: Some(drag_img.to_string_lossy().into_owned()),
+            source_hwnd: None,
+            allowed_effects: 7,
+            output_path: out_json.to_string_lossy().into_owned(),
+            dry_run_for_test: true,
+            trace_id: "trace-ole-1".to_string(),
+        };
+        std::fs::write(&job_path, serde_json::to_string(&req).unwrap()).unwrap();
+
+        let status = Command::new(worker_exe)
+            .args([
+                "--worker=ole-drag",
+                "--parent-pid",
+                &self_pid,
+                "--job",
+            ])
+            .arg(&job_path)
+            .status()
+            .expect("spawn Tools3000_Worker ole-drag");
+        assert!(status.success());
+
+        let res: OleDragResult =
+            serde_json::from_str(&std::fs::read_to_string(&out_json).unwrap()).unwrap();
+        assert!(res.ok && res.dropped && res.data_retrieved_by_target);
+        assert_eq!(
+            res.formats_offered,
+            vec!["CF_HDROP", "CF_UNICODETEXT", "CF_DIB"]
+        );
+    }
+
+    // 5. MediaWorkerSubprocessTransport::infer() 真实接通 Tools3000_Worker.exe --worker=inpaint 端到端闭环
+    {
+        use t3k_capture_markup::{InpaintWorkerRequest, InpaintWorkerTransport, MediaWorkerSubprocessTransport};
+
+        let worker_dir = std::path::Path::new(worker_exe)
+            .parent()
+            .expect("worker exe parent dir")
+            .to_path_buf();
+        let transport = MediaWorkerSubprocessTransport::new(worker_dir, true);
+        assert!(transport.is_available());
+
+        let mut input =
+            ImageBuf::filled_bgra(64, 48, PixelFormat::Bgra8Straight, [210, 150, 90, 255]).unwrap();
+        let mut mask = ImageBuf::new_zeroed(64, 48, PixelFormat::Gray8).unwrap();
+        for y in 18..30 {
+            let in_row = input.row_mut(y);
+            let m_row = mask.row_mut(y);
+            for x in 26..38 {
+                let o = (x as usize) * 4;
+                in_row[o..o + 4].copy_from_slice(&[0, 0, 0, 255]);
+                m_row[x as usize] = 255;
+            }
+        }
+
+        let req = InpaintWorkerRequest {
+            cache_key: 0xDEAD_BEEF,
+            context_bgra: input,
+            mask_gray8: mask,
+            strength: 12,
+        };
+        let resp = transport
+            .infer(&req)
+            .expect("MediaWorkerSubprocessTransport::infer must succeed with real Tools3000_Worker.exe");
+        assert_eq!(resp.repaired_bgra.width(), 64);
+        assert_eq!(resp.repaired_bgra.height(), 48);
+        let center_row = resp.repaired_bgra.row(24);
+        let o = 32 * 4;
+        assert!((center_row[o] as i32 - 210).abs() <= 10);
+        assert!((center_row[o + 1] as i32 - 150).abs() <= 10);
+        assert!((center_row[o + 2] as i32 - 90).abs() <= 10);
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

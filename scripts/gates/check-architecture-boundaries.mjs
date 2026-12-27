@@ -87,12 +87,12 @@ const ALLOWED_CROSS_PLUGIN_INCLUDES = new Map([
   ],
 ]);
 
-// ── 规则 3 配置：Rust 共享底座层 (src/ui_shared/) 严禁依赖的宿主应用 crate ──
+// ── 规则 3 配置：Rust 共享底座层 (src/ui_shared/) 与 P1 控制核严禁依赖的宿主应用 crate ──
 const FORBIDDEN_HOST_CRATES = [
   'gpui_host',
   'tools3000_gpui_host',
-  'window_kit',
-  'tools3000_window_kit',
+  't3k_overlay_host',
+  't3k_window_manager',
   'viewer',
   'tools3000_viewer',
   'cli',
@@ -102,7 +102,8 @@ const FORBIDDEN_HOST_CRATES = [
 const FORBIDDEN_HOST_PATH_SEGMENTS = new Set([
   'gpui_host',
   'ui_gpui',
-  'window_kit',
+  't3k-overlay-host',
+  't3k-window-manager',
   'viewer',
   'cli',
 ]);
@@ -119,11 +120,25 @@ const STRICT_SPLIT_FILES = new Set([
   'crates/t3k-config/src/domain_sync.rs',
   'crates/t3k-system/src/paths.rs',
   'crates/t3k-system/src/fs_atomic.rs',
+  'crates/t3k-protocol/src/lib.rs',
+  'crates/t3k-screen-selector/src/lib.rs',
+  'crates/t3k-window-manager/src/lib.rs',
+  'crates/t3k-window-manager/src/core/config/mod.rs',
+  'crates/t3k-overlay-host/src/main.rs',
+  'crates/t3k-overlay-host/src/ipc_client.rs',
+  'crates/t3k-overlay-host/src/ledger_restore.rs',
+  'src/ui_gpui/gpui_host/src/views/settings_view/mod.rs',
+  'src/ui_gpui/gpui_host/src/views/settings_view/state.rs',
+  'src/ui_gpui/gpui_host/src/views/settings_view/ipc_sync.rs',
+  'src/ui_gpui/gpui_host/src/views/settings_view/async_drain.rs',
+  'src/ui_gpui/gpui_host/src/views/settings_view/hotkeys_and_input.rs',
+  'src/ui_gpui/gpui_host/src/views/settings_view/row_renderer.rs',
+  'src/ui_gpui/gpui_host/src/views/settings_view/primitives.rs',
 ]);
 
 // 尚未彻底拆完的历史大文件基线表（只降不升，严禁超过登记上限）
 const LEGACY_LINE_CEILINGS = {
-  // GPUI 视图历史大文件与 7 个 2500~3400 行复杂子模块（其余 43 个拆分模块与全部新文件一律锁死 <= 2500 行）
+  // GPUI 视图历史大文件（settings_view.rs 已拆分为 views/settings_view/ 7 模块并纳入 STRICT_SPLIT_FILES）
   'src/ui_gpui/gpui_host/src/views/settings_view.rs': 8200,
   'src/ui_gpui/gpui_host/src/views/search_table.rs': 5150,
   'src/ui_gpui/gpui_host/src/views/todo/mod.rs': 5050,
@@ -145,18 +160,13 @@ const LEGACY_LINE_CEILINGS = {
   'src/ui_gpui/gpui_host/src/ui_primitives.rs': 3900,
   'src/ui_gpui/gpui_host/src/main.rs': 2850,
 
-  // Rust 独立原生子程序与共享模型
-  'src/window_kit/src/main.rs': 6350,
+  // Rust 独立原生子程序、共享模型与 WindowManager 迁移文件
+  'crates/t3k-window-manager/src/features/layout_editor/win_host.rs': 2350,
   'src/viewer/src/renderer.rs': 5450,
   'src/viewer/src/app.rs': 5100,
-  'src/window_kit/src/features/layout_editor.rs': 4950,
   'src/viewer/src/i18n.rs': 4100,
-  'src/window_kit/src/ui_slint/mod.rs': 3600,
   'src/ui_shared/todo_engine/src/import_export.rs': 3500,
-  'src/window_kit/src/core/win_utils.rs': 3200,
   'src/ui_shared/settings_model/src/schema.rs': 3200,
-  'src/window_kit/src/core/i18n.rs': 2850,
-  'src/window_kit/src/core/project_resolver.rs': 2750,
 
   // C++ 主进程与核心层尚未拆分的既有大文件
   'src/main.cpp': 6200,
@@ -517,8 +527,12 @@ function checkRule4LineRatchet(allSourceFiles, violations) {
     }
   }
 
-  // 确认全部 9 个拆分核心文件真实存在
+  // 确认拆分核心文件真实存在（若旧 settings_view.rs 仍存在于未合并分支，则向后兼容放行 settings_view/*）
+  const hasLegacySettingsView = seenFiles.has('src/ui_gpui/gpui_host/src/views/settings_view.rs');
   for (const expectedSplit of STRICT_SPLIT_FILES) {
+    if (hasLegacySettingsView && expectedSplit.startsWith('src/ui_gpui/gpui_host/src/views/settings_view/')) {
+      continue;
+    }
     if (!seenFiles.has(expectedSplit)) {
       violations.push(`[Rule4-SplitMissing] 预期已拆分的核心模块文件不存在: ${expectedSplit}`);
     }
@@ -725,8 +739,11 @@ function checkRule1PureRustCoreBoundaries(violations) {
     'crates/t3k-logging/Cargo.toml',
     'crates/t3k-system/Cargo.toml',
     'crates/t3k-config/Cargo.toml',
+    'crates/t3k-protocol/Cargo.toml',
+    'crates/t3k-screen-selector/Cargo.toml',
+    'crates/t3k-window-manager/Cargo.toml',
   ];
-  const FORBIDDEN_BIZ_RE = /\bt3k-(?:app|overlays|capture-[a-z]+|ocr|search|clipboard|dialog|gesture|keycast|tray|remapper|text-expander|service|media-worker)\b/;
+  const FORBIDDEN_BIZ_RE = /\bt3k-(?:app|overlays|overlay-host|window-manager|capture-[a-z]+|ocr|search|clipboard|dialog|gesture|keycast|tray|remapper|text-expander|service|media-worker)\b/;
   let checkedManifests = 0;
 
   for (const rel of FOUNDATION_CRATES) {
@@ -734,11 +751,26 @@ function checkRule1PureRustCoreBoundaries(violations) {
     if (!fs.existsSync(abs)) continue;
     checkedManifests += 1;
     const raw = fs.readFileSync(abs, 'utf8');
-    const depsSection = raw.split(/^\[dev-dependencies\]/m)[0];
-    const m = depsSection.match(FORBIDDEN_BIZ_RE);
+    const prodSection = raw.split(/^\[dev-dependencies\]/m)[0];
+    // 仅扫描 [dependencies] / [target.*.dependencies] 段，跳过 [package] 段中的自身 name 声明
+    const depLines = [];
+    let inDepsSection = false;
+    for (const line of prodSection.split(/\r?\n/)) {
+      const code = line.split('#')[0].trim();
+      if (!code) continue;
+      if (code.startsWith('[')) {
+        inDepsSection = /^\[(?:target\.[^\]]+\.)?dependencies(?:\.[^\]]+)?\]/.test(code);
+        continue;
+      }
+      if (inDepsSection) {
+        depLines.push(code);
+      }
+    }
+    const depsText = depLines.join('\n');
+    const m = depsText.match(FORBIDDEN_BIZ_RE);
     if (m) {
       violations.push(
-        `[Rule1-RustFoundationReverseDep] ${rel} 底层底座 crate 严禁反向依赖上层业务 crate: "${m[0]}"`,
+        `[Rule1-RustFoundationReverseDep] ${rel} 底层底座 crate 严禁反向依赖上层业务/宿主 crate: "${m[0]}"`,
       );
     }
   }
@@ -748,19 +780,172 @@ function checkRule1PureRustCoreBoundaries(violations) {
   if (fs.existsSync(appTomlAbs)) {
     checkedManifests += 1;
     const raw = fs.readFileSync(appTomlAbs, 'utf8');
-    const codeLines = raw
+    const prodSection = raw.split(/^\[dev-dependencies\]/m)[0];
+    const codeLines = prodSection
       .split(/\r?\n/)
-      .filter((l) => !l.trim().startsWith('#'))
+      .map((l) => l.split('#')[0])
+      .filter((l) => l.trim().length > 0)
       .join('\n');
-    for (const forbidden of ['worker-ort', 'onnxruntime', 'opencv', 'slint']) {
+    for (const forbidden of ['worker-ort', 'onnxruntime', 'opencv', 'slint', 't3k-graphics']) {
       if (codeLines.includes(forbidden)) {
         violations.push(
-          `[Rule1-AppZeroHeavyLeak] ${appTomlRel} 主宿主清单严禁包含重型或已退役依赖标识: "${forbidden}"`,
+          `[Rule1-AppZeroHeavyLeak] ${appTomlRel} 主宿主清单严禁包含重型/GPU或已退役依赖标识: "${forbidden}"`,
         );
       }
     }
+    const forbiddenHostSet = new Set(FORBIDDEN_HOST_CRATES);
+    for (const line of codeLines.split('\n')) {
+      const trimmed = line.trim();
+      const depKeyMatch = trimmed.match(/^([A-Za-z0-9_-]+)\s*=/);
+      if (depKeyMatch && forbiddenHostSet.has(depKeyMatch[1].replace(/-/g, '_'))) {
+        violations.push(
+          `[Rule1-AppForbiddenHostLink] ${appTomlRel} P1 主宿主严禁直接链接受隔离宿主/WindowManager crate: "${depKeyMatch[1]}"`,
+        );
+      }
+      const pkgMatch = trimmed.match(/\bpackage\s*=\s*"([^"]+)"/);
+      if (pkgMatch && forbiddenHostSet.has(pkgMatch[1].replace(/-/g, '_'))) {
+        violations.push(
+          `[Rule1-AppForbiddenHostLink] ${appTomlRel} P1 主宿主严禁通过 package 直接链接: "${pkgMatch[1]}"`,
+        );
+      }
+    }
+    const ocrLine = codeLines.split('\n').find((l) => /^\s*t3k-ocr\s*=/.test(l)) || '';
+    if (/features\s*=\s*\[[^\]]*"ui"/.test(ocrLine)) {
+      violations.push(
+        `[Rule1-AppZeroHeavyLeak] ${appTomlRel} 严禁为 t3k-ocr 启用会拖入 t3k-graphics 的 "ui" 特性`,
+      );
+    }
   }
   return { checkedManifests };
+}
+
+/**
+ * 规则 2b：Rust Cargo `capture_dag` 解析器
+ *   扫描 `crates/t3k-{screen-selector,ocr,capture-*}/Cargo.toml` 依赖边，
+ *   强制 `t3k-ocr` 与 `t3k-screen-selector` 对 `t3k-capture-*` 0 反向依赖、禁止循环依赖与越权横向依赖。
+ */
+function checkRule2bCaptureDag(violations) {
+  const cratesDir = path.join(REPO_ROOT, 'crates');
+  if (!fs.existsSync(cratesDir)) {
+    return { dagNodes: 0, dagEdges: 0 };
+  }
+  const nodeDirs = fs
+    .readdirSync(cratesDir, { withFileTypes: true })
+    .filter(
+      (e) =>
+        e.isDirectory() &&
+        (e.name === 't3k-screen-selector' ||
+          e.name === 't3k-ocr' ||
+          e.name.startsWith('t3k-capture-')),
+    )
+    .map((e) => e.name)
+    .sort();
+
+  const ALLOWED_DAG_EDGES = new Map([
+    ['t3k-screen-selector', new Set()],
+    ['t3k-ocr', new Set()],
+    ['t3k-capture-grab', new Set(['t3k-screen-selector'])],
+    ['t3k-capture-record', new Set(['t3k-screen-selector', 't3k-capture-grab'])],
+    ['t3k-capture-scroll', new Set(['t3k-screen-selector', 't3k-capture-grab', 't3k-capture-markup'])],
+    ['t3k-capture-markup', new Set(['t3k-capture-grab', 't3k-ocr'])],
+    ['t3k-capture-pin', new Set(['t3k-capture-grab', 't3k-capture-markup', 't3k-ocr'])],
+  ]);
+
+  const nodeSet = new Set(nodeDirs);
+  const graph = new Map();
+  let dagEdges = 0;
+
+  for (const crateName of nodeDirs) {
+    const manifestPath = path.join(cratesDir, crateName, 'Cargo.toml');
+    if (!fs.existsSync(manifestPath)) continue;
+    const raw = fs.readFileSync(manifestPath, 'utf8');
+    const prodSection = raw.split(/^\[dev-dependencies\]/m)[0];
+    const edges = [];
+
+    for (const line of prodSection.split(/\r?\n/)) {
+      const code = line.split('#')[0].trim();
+      if (!code) continue;
+      const depMatch = code.match(/^(t3k-[a-z0-9-]+)\s*=/);
+      const pkgMatch = code.match(/\bpackage\s*=\s*"(t3k-[a-z0-9-]+)"/);
+      const depName = depMatch ? depMatch[1] : pkgMatch ? pkgMatch[1] : null;
+      if (!depName || depName === crateName || !nodeSet.has(depName)) continue;
+
+      edges.push(depName);
+      dagEdges += 1;
+
+      if ((crateName === 't3k-ocr' || crateName === 't3k-screen-selector') && depName.startsWith('t3k-capture-')) {
+        violations.push(
+          `[Rule2b-CaptureDagReverseDep] crates/${crateName}/Cargo.toml 严禁反向依赖 ${depName}`,
+        );
+        continue;
+      }
+      const allow = ALLOWED_DAG_EDGES.get(crateName);
+      if (allow && !allow.has(depName)) {
+        violations.push(
+          `[Rule2b-CaptureDagForbiddenEdge] crates/${crateName}/Cargo.toml 存在未授权 DAG 依赖边 ${crateName} -> ${depName}`,
+        );
+      }
+    }
+    graph.set(crateName, edges);
+  }
+
+  // DFS 环路检测
+  const state = new Map(); // 0=unvisited, 1=visiting, 2=visited
+  const dfs = (node, trail) => {
+    state.set(node, 1);
+    for (const next of graph.get(node) || []) {
+      const st = state.get(next) || 0;
+      if (st === 1) {
+        violations.push(
+          `[Rule2b-CaptureDagCycle] 检测到 capture_dag 循环依赖: ${[...trail, next].join(' -> ')}`,
+        );
+      } else if (st === 0) {
+        dfs(next, [...trail, next]);
+      }
+    }
+    state.set(node, 2);
+  };
+  for (const n of nodeDirs) {
+    if ((state.get(n) || 0) === 0) {
+      dfs(n, [n]);
+    }
+  }
+
+  return { dagNodes: nodeDirs.length, dagEdges };
+}
+
+/**
+ * P1 零 GPU 导入静态守卫：严禁 `crates/t3k-app/src/**` 引入 `t3k_graphics` 或调用 D3D11/D2D1 初始化。
+ */
+function checkRuleP1ZeroGpu(rsFiles, violations) {
+  let scannedP1Files = 0;
+  const FORBIDDEN_GPU_PATTERNS = [
+    { name: 't3k_graphics', re: /\bt3k_graphics\b/ },
+    { name: 't3k_overlay_host', re: /\bt3k_overlay_host\b/ },
+    { name: 't3k_window_manager', re: /\bt3k_window_manager\b/ },
+    { name: 'GpuContext::', re: /\bGpuContext\s*::/ },
+    { name: 'D3D11CreateDevice', re: /\bD3D11CreateDevice(?:AndSwapChain)?\b/ },
+    { name: 'D2D1CreateFactory', re: /\bD2D1CreateFactory\b/ },
+    { name: 'DCompositionCreateDevice', re: /\bDCompositionCreateDevice\b/ },
+  ];
+
+  for (const file of rsFiles) {
+    const rel = toRelPosix(file);
+    if (!rel.startsWith('crates/t3k-app/src/')) continue;
+    scannedP1Files += 1;
+    const cleaned = stripRustCommentsAndStrings(fs.readFileSync(file, 'utf8'));
+    for (const { lineNum, code } of cleaned) {
+      if (!code.trim()) continue;
+      for (const pat of FORBIDDEN_GPU_PATTERNS) {
+        if (pat.re.test(code)) {
+          violations.push(
+            `[RuleP1-ZeroGpu] ${rel}:${lineNum} P1 主宿主严禁引入 GPU/D3D11/D2D1 初始化 (${pat.name})`,
+          );
+        }
+      }
+    }
+  }
+  return { scannedP1Files };
 }
 
 function main() {
@@ -778,6 +963,8 @@ function main() {
   const r1 = checkRule1CoreBoundaries(cppFiles, violations);
   const r1Rust = checkRule1PureRustCoreBoundaries(violations);
   const r2 = checkRule2PluginCrossCoupling(cppFiles, violations);
+  const r2b = checkRule2bCaptureDag(violations);
+  const p1Gpu = checkRuleP1ZeroGpu(rsFiles, violations);
   const r3 = checkRule3RustSharedBoundaries(violations);
   const r4 = checkRule4LineRatchet(allSourceFiles, violations);
   const r5 = checkRule5GpuiOverlaySafety(rsFiles, violations);
@@ -796,6 +983,8 @@ function main() {
   console.log(
     `[OK] 架构反依赖与巨石行数棘轮门禁通过 (${elapsedMs}ms): ` +
       `rust_core=${r1Rust.checkedManifests}Manifest(0反向/0重型泄漏), ` +
+      `capture_dag=${r2b.dagNodes}节点/${r2b.dagEdges}边(0环/0逆向), ` +
+      `p1_zero_gpu=${p1Gpu.scannedP1Files}文件(0GPU), ` +
       `ui_shared=${r3.scannedTomls}Manifest/${r3.scannedRsFiles}源码(0反向), ` +
       `ratchet=${r4.checkedFiles}源文件(${r4.strictSplitVerified}/${STRICT_SPLIT_FILES.size}拆分核心<=2200L), ` +
       `gpui_overlay=${r5.scannedGpuiFiles}文件(0绝对定位滚条同链), ` +

@@ -421,6 +421,7 @@ pub(crate) fn handle_default_search(
         exclude_opts = parse_exclude_options(req, auth);
         parse_opts.pinyin_enabled = req
             .get("pinyinEnabled")
+            .or_else(|| req.get("pinyin"))
             .and_then(Value::as_bool)
             .unwrap_or(true);
         parse_opts.match_path = req.get("matchPath").and_then(Value::as_bool).unwrap_or(false);

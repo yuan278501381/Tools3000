@@ -513,12 +513,11 @@ pub fn apply_universal_chrome(hwnd: HWND, cfg: &UniversalWindowChromeConfig) {
         };
 
         SUBCLASS_STATES.with(|cell| {
-            if let Ok(mut map) = cell.try_borrow_mut() {
-                if let Some(st) = map.get_mut(&raw) {
+            if let Ok(mut map) = cell.try_borrow_mut()
+                && let Some(st) = map.get_mut(&raw) {
                     st.cfg = cfg.clone();
                     st.using_win10_rgn = using_rgn;
                 }
-            }
         });
 
         let insert_after = if cfg.topmost { HWND_TOPMOST } else { HWND_NOTOPMOST };
@@ -593,8 +592,7 @@ unsafe extern "system" fn universal_frameless_subclass_proc(
                     let preserve_backdrop = has_active_translucent_backdrop(hwnd);
                     if let Some((_mon, _work, target_client, _)) =
                         query_maximized_bounds_for_monitor(hmon, preserve_backdrop)
-                    {
-                        if let Some(clamped) =
+                        && let Some(clamped) =
                             clamp_maximized_windowpos_rect(proposed, target_client)
                         {
                             wp.x = clamped.left;
@@ -602,7 +600,6 @@ unsafe extern "system" fn universal_frameless_subclass_proc(
                             wp.cx = clamped.width();
                             wp.cy = clamped.height();
                         }
-                    }
                 }
             }
         }
@@ -723,11 +720,10 @@ unsafe extern "system" fn universal_frameless_subclass_proc(
                 let now_maximized = IsZoomed(hwnd).as_bool();
                 if now_maximized != prev_maximized {
                     SUBCLASS_STATES.with(|cell| {
-                        if let Ok(mut map) = cell.try_borrow_mut() {
-                            if let Some(st) = map.get_mut(&raw) {
+                        if let Ok(mut map) = cell.try_borrow_mut()
+                            && let Some(st) = map.get_mut(&raw) {
                                 st.was_maximized = now_maximized;
                             }
-                        }
                     });
                     let dwm_enabled = DwmIsCompositionEnabled().map(|b| b.as_bool()).unwrap_or(false);
                     if dwm_enabled && runtime_capabilities().is_win11 {
@@ -760,34 +756,31 @@ unsafe extern "system" fn universal_frameless_subclass_proc(
         WM_IME_STARTCOMPOSITION => {
             set_ime_tracked_state(raw, true);
             SUBCLASS_STATES.with(|cell| {
-                if let Ok(mut map) = cell.try_borrow_mut() {
-                    if let Some(s) = map.get_mut(&raw) {
+                if let Ok(mut map) = cell.try_borrow_mut()
+                    && let Some(s) = map.get_mut(&raw) {
                         s.ime_composing = true;
                     }
-                }
             });
         }
         WM_IME_COMPOSITION => {
             update_ime_tracked_on_composition(raw, lparam.0 as u32);
             SUBCLASS_STATES.with(|cell| {
-                if let Ok(mut map) = cell.try_borrow_mut() {
-                    if let Some(s) = map.get_mut(&raw) {
+                if let Ok(mut map) = cell.try_borrow_mut()
+                    && let Some(s) = map.get_mut(&raw) {
                         s.ime_composing = resolve_ime_composing_from_composition_lparam(
                             s.ime_composing,
                             lparam.0 as u32,
                         );
                     }
-                }
             });
         }
         WM_IME_ENDCOMPOSITION => {
             set_ime_tracked_state(raw, false);
             SUBCLASS_STATES.with(|cell| {
-                if let Ok(mut map) = cell.try_borrow_mut() {
-                    if let Some(s) = map.get_mut(&raw) {
+                if let Ok(mut map) = cell.try_borrow_mut()
+                    && let Some(s) = map.get_mut(&raw) {
                         s.ime_composing = false;
                     }
-                }
             });
         }
         WM_NCDESTROY => {
@@ -864,8 +857,8 @@ unsafe extern "system" fn gpui_maximize_backdrop_guard_proc(
                     let proposed = PhysicalRect::new(wp.x, wp.y, wp.x + wp.cx, wp.y + wp.cy);
                     let proposed_rc: RECT = proposed.into();
                     let hmon = MonitorFromRect(&proposed_rc, MONITOR_DEFAULTTONEAREST);
-                    if let Some(desired_outer) = query_desired_maximized_outer_rect(hwnd, hmon) {
-                        if let Some(clamped) =
+                    if let Some(desired_outer) = query_desired_maximized_outer_rect(hwnd, hmon)
+                        && let Some(clamped) =
                             clamp_maximized_windowpos_rect(proposed, desired_outer)
                         {
                             wp.x = clamped.left;
@@ -873,7 +866,6 @@ unsafe extern "system" fn gpui_maximize_backdrop_guard_proc(
                             wp.cx = clamped.width();
                             wp.cy = clamped.height();
                         }
-                    }
                 }
             }
         }
@@ -895,13 +887,11 @@ unsafe extern "system" fn gpui_maximize_backdrop_guard_proc(
                 let preserve_backdrop = has_active_translucent_backdrop(hwnd);
                 if let Some((_mon, _work, target_client, _)) =
                     query_maximized_bounds_for_monitor(eff_mon, preserve_backdrop)
-                {
-                    if let Some(clamped) = clamp_maximized_nccalcsize_rect(incoming, target_client)
+                    && let Some(clamped) = clamp_maximized_nccalcsize_rect(incoming, target_client)
                     {
                         params.rgrc[0] = clamped.into();
                         return LRESULT(0);
                     }
-                }
             }
         }
         WM_SIZE => {
@@ -940,11 +930,10 @@ unsafe extern "system" fn gpui_maximize_backdrop_guard_proc(
             let res = DefSubclassProc(hwnd, msg, eff_wparam, eff_lparam);
             let (cw, ch) = unpack_wm_size_lparam(eff_lparam);
             let resync_action = GPUI_GUARD_STATES.with(|cell| {
-                if let Ok(mut map) = cell.try_borrow_mut() {
-                    if let Some(st) = map.get_mut(&raw) {
+                if let Ok(mut map) = cell.try_borrow_mut()
+                    && let Some(st) = map.get_mut(&raw) {
                         return st.resync.on_wm_size(eff_wparam.0, cw, ch);
                     }
-                }
                 None
             });
             if eff_wparam.0 != SIZE_MINIMIZED as usize {
@@ -952,15 +941,14 @@ unsafe extern "system" fn gpui_maximize_backdrop_guard_proc(
                 let now_full_monitor = is_window_covering_full_monitor(hwnd);
                 set_hwnd_full_monitor_covered(hwnd, now_full_monitor);
                 let edge_changed = GPUI_GUARD_STATES.with(|cell| {
-                    if let Ok(mut map) = cell.try_borrow_mut() {
-                        if let Some(st) = map.get_mut(&raw) {
+                    if let Ok(mut map) = cell.try_borrow_mut()
+                        && let Some(st) = map.get_mut(&raw) {
                             let changed = st.was_maximized != now_maximized
                                 || st.was_full_monitor != now_full_monitor;
                             st.was_maximized = now_maximized;
                             st.was_full_monitor = now_full_monitor;
                             return changed;
                         }
-                    }
                     false
                 });
                 if edge_changed {
@@ -989,20 +977,17 @@ unsafe extern "system" fn gpui_maximize_backdrop_guard_proc(
                     if GetWindowRect(hwnd, &mut wr).is_ok() {
                         let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
                         if let Some(desired_outer) = query_desired_maximized_outer_rect(hwnd, hmon)
-                        {
-                            if should_heal_shrunken_maximized_window(
+                            && should_heal_shrunken_maximized_window(
                                 PhysicalRect::from(wr),
                                 desired_outer,
                             ) {
                                 let should_post = GPUI_GUARD_STATES.with(|cell| {
-                                    if let Ok(mut map) = cell.try_borrow_mut() {
-                                        if let Some(st) = map.get_mut(&raw) {
-                                            if !st.pending_maximize_heal {
+                                    if let Ok(mut map) = cell.try_borrow_mut()
+                                        && let Some(st) = map.get_mut(&raw)
+                                            && !st.pending_maximize_heal {
                                                 st.pending_maximize_heal = true;
                                                 return true;
                                             }
-                                        }
-                                    }
                                     false
                                 });
                                 if should_post {
@@ -1014,7 +999,6 @@ unsafe extern "system" fn gpui_maximize_backdrop_guard_proc(
                                     );
                                 }
                             }
-                        }
                     }
                 }
                 let mut cr = RECT::default();
@@ -1022,13 +1006,12 @@ unsafe extern "system" fn gpui_maximize_backdrop_guard_proc(
                     let cw = cr.right - cr.left;
                     let ch = cr.bottom - cr.top;
                     let action = GPUI_GUARD_STATES.with(|cell| {
-                        if let Ok(mut map) = cell.try_borrow_mut() {
-                            if let Some(st) = map.get_mut(&raw) {
+                        if let Ok(mut map) = cell.try_borrow_mut()
+                            && let Some(st) = map.get_mut(&raw) {
                                 return st
                                     .resync
                                     .on_surface_geometry_event(true, is_iconic, is_zoomed, cw, ch);
                             }
-                        }
                         None
                     });
                     if let Some(act) = action {
@@ -1042,29 +1025,27 @@ unsafe extern "system" fn gpui_maximize_backdrop_guard_proc(
                 }
             } else {
                 GPUI_GUARD_STATES.with(|cell| {
-                    if let Ok(mut map) = cell.try_borrow_mut() {
-                        if let Some(st) = map.get_mut(&raw) {
+                    if let Ok(mut map) = cell.try_borrow_mut()
+                        && let Some(st) = map.get_mut(&raw) {
                             st.pending_maximize_heal = false;
                         }
-                    }
                 });
             }
             return res;
         }
         WM_APP_HEAL_MAXIMIZED_GEOM => {
             GPUI_GUARD_STATES.with(|cell| {
-                if let Ok(mut map) = cell.try_borrow_mut() {
-                    if let Some(st) = map.get_mut(&raw) {
+                if let Ok(mut map) = cell.try_borrow_mut()
+                    && let Some(st) = map.get_mut(&raw) {
                         st.pending_maximize_heal = false;
                     }
-                }
             });
             if IsWindow(Some(hwnd)).as_bool() && IsZoomed(hwnd).as_bool() && !IsIconic(hwnd).as_bool() {
                 let mut wr = RECT::default();
                 if GetWindowRect(hwnd, &mut wr).is_ok() {
                     let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-                    if let Some(desired_outer) = query_desired_maximized_outer_rect(hwnd, hmon) {
-                        if should_heal_shrunken_maximized_window(
+                    if let Some(desired_outer) = query_desired_maximized_outer_rect(hwnd, hmon)
+                        && should_heal_shrunken_maximized_window(
                             PhysicalRect::from(wr),
                             desired_outer,
                         ) {
@@ -1085,8 +1066,8 @@ unsafe extern "system" fn gpui_maximize_backdrop_guard_proc(
                                 let cw = cr.right - cr.left;
                                 let ch = cr.bottom - cr.top;
                                 let action = GPUI_GUARD_STATES.with(|cell| {
-                                    if let Ok(mut map) = cell.try_borrow_mut() {
-                                        if let Some(st) = map.get_mut(&raw) {
+                                    if let Ok(mut map) = cell.try_borrow_mut()
+                                        && let Some(st) = map.get_mut(&raw) {
                                             return st.resync.on_surface_geometry_event(
                                                 true,
                                                 false,
@@ -1095,7 +1076,6 @@ unsafe extern "system" fn gpui_maximize_backdrop_guard_proc(
                                                 ch,
                                             );
                                         }
-                                    }
                                     None
                                 });
                                 if let Some(act) = action {
@@ -1108,7 +1088,6 @@ unsafe extern "system" fn gpui_maximize_backdrop_guard_proc(
                                 }
                             }
                         }
-                    }
                 }
             }
             return LRESULT(0);
@@ -1125,13 +1104,12 @@ unsafe extern "system" fn gpui_maximize_backdrop_guard_proc(
                 let cw = cr.right - cr.left;
                 let ch = cr.bottom - cr.top;
                 let action = GPUI_GUARD_STATES.with(|cell| {
-                    if let Ok(mut map) = cell.try_borrow_mut() {
-                        if let Some(st) = map.get_mut(&raw) {
+                    if let Ok(mut map) = cell.try_borrow_mut()
+                        && let Some(st) = map.get_mut(&raw) {
                             return st
                                 .resync
                                 .on_surface_geometry_event(false, is_iconic, is_zoomed, cw, ch);
                         }
-                    }
                     None
                 });
                 if let Some(act) = action {
@@ -1994,11 +1972,10 @@ pub fn record_external_dwm_backdrop_mode(hwnd: HWND, mode: DwmBackdropMode) {
     if hwnd.0.is_null() {
         return;
     }
-    if let Ok(mut map) = dwm_backdrop_cache().lock() {
-        if let Some(state) = map.get_mut(&(hwnd.0 as isize)) {
+    if let Ok(mut map) = dwm_backdrop_cache().lock()
+        && let Some(state) = map.get_mut(&(hwnd.0 as isize)) {
             state.mode = mode;
         }
-    }
 }
 
 /// 查询指定 HWND 当前是否处于有效的 Win11 硬件半透材质态 (`Mica` / `MicaAlt` / `Acrylic`)
@@ -2102,6 +2079,7 @@ pub fn apply_dwm_popup_surface_backdrop_force(
 ///   - 每个 HWND 独立维护状态缓存，`DwmExtendFrameIntoClientArea({0,0,0,0})` 全生命周期至多调用 1 次；
 ///   - `DWMWA_USE_IMMERSIVE_DARK_MODE` / `DWMWA_BORDER_COLOR` 仅在首次或深浅色真正变化时写入；
 ///   - `DWMWA_SYSTEMBACKDROP_TYPE` 仅在首次或材质模式真正变化时写入（如纯净瓷纸 <-> 护眼暖纸或切换强调色时 0 次 Win32 DWM 调用）。
+///
 /// 返回值 `true` 表示当前窗口处于真实硬件半透材质态，`false` 表示纯色实底或安全降级态
 pub fn apply_dwm_surface_backdrop(
     hwnd: HWND,

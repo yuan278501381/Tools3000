@@ -329,7 +329,7 @@ impl SettingsAppView {
                                     .child(
                                         truncated_text_with_tooltip(
                                             "srch-cli-exe-path",
-                                            i18n::tr_zh_fmt_str("已探测可执行文件：{{exe_path}}", &[("exe_path", &format!("{}", exe_path))]),
+                                            i18n::tr_zh_fmt_str("已探测可执行文件：{{exe_path}}", &[("exe_path", &exe_path.to_string())]),
                                             11.8,
                                             FontWeight::MEDIUM,
                                             pal.text_muted,
@@ -484,7 +484,7 @@ impl SettingsAppView {
                                                     this.invoke_host_action(
                                                         "system.copyText",
                                                         json!({ "text": cp }),
-                                                        i18n::tr_zh_fmt_str("已复制命令：{{desc}}", &[("desc", &format!("{}", desc))]),
+                                                        i18n::tr_zh_fmt_str("已复制命令：{{desc}}", &[("desc", &desc.to_string())]),
                                                         cx,
                                                     );
                                                 })),

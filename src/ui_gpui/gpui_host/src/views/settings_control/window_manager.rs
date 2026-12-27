@@ -931,7 +931,7 @@ impl SettingsAppView {
                                                                     .unwrap_or_else(|| i18n::tr_zh_fmt_str("桌面 {{num}}", &[("num", &format!("{}", vi + 1))]));
                                                                 let is_cur = vd.get("isCurrent").and_then(Value::as_bool).unwrap_or(false);
                                                                 let lbl = if is_cur {
-                                                                    i18n::tr_zh_fmt_str("{{vname}} (当前)", &[("vname", &format!("{}", vname))])
+                                                                    i18n::tr_zh_fmt_str("{{vname}} (当前)", &[("vname", &vname.to_string())])
                                                                 } else {
                                                                     vname
                                                                 };
@@ -1067,9 +1067,9 @@ impl SettingsAppView {
                                                             truncated_text_with_tooltip(
                                                                 "wm-scope-summary-text",
                                                                 if bound_lay_friendly.is_empty() {
-                                                                    i18n::tr_zh_fmt_str("当前生效：{{scope_summary}} · 跟随全局默认布局", &[("scope_summary", &format!("{}", scope_summary))])
+                                                                    i18n::tr_zh_fmt_str("当前生效：{{scope_summary}} · 跟随全局默认布局", &[("scope_summary", &scope_summary.to_string())])
                                                                 } else {
-                                                                    i18n::tr_zh_fmt_str("当前生效：{{scope_summary}} · 已独立绑定「{{bound_lay_friendly}}」", &[("scope_summary", &format!("{}", scope_summary)), ("bound_lay_friendly", &format!("{}", bound_lay_friendly))])
+                                                                    i18n::tr_zh_fmt_str("当前生效：{{scope_summary}} · 已独立绑定「{{bound_lay_friendly}}」", &[("scope_summary", &scope_summary.to_string()), ("bound_lay_friendly", &bound_lay_friendly.to_string())])
                                                                 },
                                                                 12.0,
                                                                 FontWeight::MEDIUM,
@@ -1361,7 +1361,7 @@ impl SettingsAppView {
                                                 this.invoke_host_action_and_refresh(
                                                     "windowManager.updateSettings",
                                                     json!({ "settings": { "snapZones": snap_patch } }),
-                                                    i18n::tr_zh_fmt_str("已切换分屏布局：{{friendly_click}}", &[("friendly_click", &format!("{}", friendly_click))]),
+                                                    i18n::tr_zh_fmt_str("已切换分屏布局：{{friendly_click}}", &[("friendly_click", &friendly_click.to_string())]),
                                                     "window_manager",
                                                     cx,
                                                 );
@@ -1569,8 +1569,8 @@ impl SettingsAppView {
                                                     .child(format!("{pct_w}% × {pct_h}%")),
                                             )
                                         });
-                                    if !preview_readonly {
-                                        if let Some(tpl) = tpl_base.as_ref() {
+                                    if !preview_readonly
+                                        && let Some(tpl) = tpl_base.as_ref() {
                                             for edge in ["left", "right", "top", "bottom"] {
                                                 zone_el = zone_el.child(render_preview_zone_edge_handle(
                                                     edge,
@@ -1587,7 +1587,6 @@ impl SettingsAppView {
                                                 ));
                                             }
                                         }
-                                    }
                                     zone_el
                                 }))
                             });
@@ -1597,7 +1596,7 @@ impl SettingsAppView {
                             .child(aluminum_monitor_mockup(
                                 stage_w,
                                 stage_h,
-                                Some(i18n::tr_zh_fmt_str("{{sel_mon_name}} 实际比例 · {{sel_mon_phys_w}}×{{sel_mon_phys_h}} ({{sel_mon_aspect}})", &[("sel_mon_name", &format!("{}", sel_mon_name)), ("sel_mon_phys_w", &format!("{}", sel_mon_phys_w)), ("sel_mon_phys_h", &format!("{}", sel_mon_phys_h)), ("sel_mon_aspect", &format!("{}", sel_mon_aspect))])),
+                                Some(i18n::tr_zh_fmt_str("{{sel_mon_name}} 实际比例 · {{sel_mon_phys_w}}×{{sel_mon_phys_h}} ({{sel_mon_aspect}})", &[("sel_mon_name", &sel_mon_name.to_string()), ("sel_mon_phys_w", &format!("{}", sel_mon_phys_w)), ("sel_mon_phys_h", &format!("{}", sel_mon_phys_h)), ("sel_mon_aspect", &sel_mon_aspect.to_string())])),
                                 zones_canvas,
                                 pal,
                             ));
@@ -1984,7 +1983,7 @@ impl SettingsAppView {
                                                 i18n::tr_zh_str("删除布局"),
                                                 i18n::tr_zh_fmt_str(
                                                     "确定要删除分屏布局「{{aname}}」吗？删除后绑定此布局的屏幕将回退默认布局。",
-                                                    &[("aname", &format!("{}", layout_del_name))],
+                                                    &[("aname", &layout_del_name.to_string())],
                                                 ),
                                                 i18n::tr_zh_str("确认删除"),
                                                 true,
@@ -1992,7 +1991,7 @@ impl SettingsAppView {
                                                 json!({ "settings": { "snapZones": { "layouts": next_lays, "monitorBindings": Value::Object(next_bindings), "activeLayoutId": fallback_id } } }),
                                                 i18n::tr_zh_fmt_str(
                                                     "已删除分屏布局「{{aname}}」",
-                                                    &[("aname", &format!("{}", layout_del_name))],
+                                                    &[("aname", &layout_del_name.to_string())],
                                                 ),
                                                 "window_manager",
                                                 cx,
@@ -2289,9 +2288,9 @@ impl SettingsAppView {
                                                                 "windowManager.updateSettings",
                                                                 json!({ "settings": { "snapZones": { "layouts": next_lays, "activeLayoutId": new_id } } }),
                                                                 if new_layout_is_free {
-                                                                    i18n::tr_zh_fmt_str("已创建并启用自由布局「{{final_n}}」", &[("final_n", &format!("{}", final_n))])
+                                                                    i18n::tr_zh_fmt_str("已创建并启用自由布局「{{final_n}}」", &[("final_n", &final_n.to_string())])
                                                                 } else {
-                                                                    i18n::tr_zh_fmt_str("已创建并启用网格布局「{{final_n}}」", &[("final_n", &format!("{}", final_n))])
+                                                                    i18n::tr_zh_fmt_str("已创建并启用网格布局「{{final_n}}」", &[("final_n", &final_n.to_string())])
                                                                 },
                                                                 "window_manager",
                                                                 cx,

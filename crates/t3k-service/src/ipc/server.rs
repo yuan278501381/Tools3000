@@ -130,20 +130,20 @@ fn build_pipe_security_descriptor(
 
 fn create_pipe_instance(config: &PipeListenerConfig) -> Option<OwnedHandle> {
     let wide_name = to_wide_null(&config.pipe_name);
+    // 严格 Fail-Closed：若 SDDL 安全描述符构造失败，绝不以空 sa_ptr (默认 DACL) 发布命名管道！
     let sd_owner = build_pipe_security_descriptor(
         config.use_kernel_service_sddl,
         config.expected_client_sid.as_deref(),
-    );
-    let sa = sd_owner.as_ref().map(|sd| SECURITY_ATTRIBUTES {
+    )?;
+    let sa = SECURITY_ATTRIBUTES {
         nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
-        lpSecurityDescriptor: sd.0,
+        lpSecurityDescriptor: sd_owner.0,
         bInheritHandle: false.into(),
-    });
-    let sa_ptr = sa.as_ref().map(|s| s as *const SECURITY_ATTRIBUTES);
+    };
 
     // 强制附加 PIPE_REJECT_REMOTE_CLIENTS，在内核层拒绝一切 SMB 远程管道连接
     let mode = PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS;
-    // SAFETY: wide_name 以 NUL 结尾，sa_ptr 在调用期间有效。
+    // SAFETY: wide_name 以 NUL 结尾，sa 在调用期间有效。
     let raw = unsafe {
         CreateNamedPipeW(
             PCWSTR(wide_name.as_ptr()),
@@ -153,7 +153,7 @@ fn create_pipe_instance(config: &PipeListenerConfig) -> Option<OwnedHandle> {
             PIPE_BUFFER_BYTES,
             PIPE_BUFFER_BYTES,
             PIPE_DEFAULT_TIMEOUT_MS,
-            sa_ptr,
+            Some(&sa),
         )
     };
     OwnedHandle::new(raw)
@@ -199,9 +199,9 @@ fn handle_single_pipe_connection(
         return;
     };
 
-    // 铁律 2：内核态模拟鉴权客户端身份
+    // 铁律 2：内核态模拟鉴权客户端身份（必须具有有效 client_sid 以确保多用户分桶隔离）
     let auth = authenticate_pipe_client_after_first_read(pipe, expected_client_sid);
-    if !auth.authorized {
+    if !auth.authorized || auth.client_sid.trim().is_empty() {
         let denied = br#"{"success":false,"results":[],"error":"access denied"}"#;
         let _ = write_pipe_frame(pipe, denied, MAX_FRAME_BYTES);
         return;

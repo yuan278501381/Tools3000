@@ -18,6 +18,7 @@ mod panorama;
 mod physics;
 mod print;
 mod renderer;
+mod theme;
 mod types;
 mod ui_layout;
 mod viewport;
@@ -274,6 +275,7 @@ fn run_offscreen_ui_dump(
         close_hover_anim: if hover_close && !is_windowed { 1.0 } else { 0.0 },
         play_hover_anim: 0.0,
         backdrop: types::BackdropMode::PicasaGlass,
+        visual_theme: theme::ViewerVisualTheme::default(),
         simulated_desktop_bg: if is_windowed {
             None
         } else {

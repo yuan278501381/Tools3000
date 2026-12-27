@@ -4,8 +4,8 @@
 # @t3k-e2e-id: gesture-basic
 # @t3k-e2e-tier: manual
 # @t3k-e2e-order: 25
-# @t3k-e2e-depends: Tools3000, Tools3000Core, Plugin_Gesture
-# @t3k-e2e-paths: src/gesture, scripts/test_gesture_e2e.ps1
+# @t3k-e2e-depends: t3k-app, t3k-gesture, t3k-hooks, t3k-overlay-host
+# @t3k-e2e-paths: crates/t3k-gesture, crates/t3k-hooks, crates/t3k-overlay-host, scripts/test_gesture_e2e.ps1
 # @t3k-e2e-desktop: exclusive
 # @t3k-e2e-args: -ExePath {EXE}
 # @t3k-e2e-desc: 鼠标手势基础端到端划动测试 (独立调试用)
@@ -16,6 +16,7 @@
 # ─────────────────────────────────────────────────────────────────────────────
 param(
     [string]$ExePath = "",
+    [string]$Namespace = "Tools3000RustE2E",
     [switch]$RunUnitTests
 )
 
@@ -29,30 +30,29 @@ Write-Host "====================================================================
 $ProjectRoot = Split-Path -Parent $PSScriptRoot
 
 if ($RunUnitTests) {
-    $testsExe = @(
-        (Join-Path $ProjectRoot "build\bin\Release\Tools3000Tests_Gesture.exe"),
-        (Join-Path $ProjectRoot "build\bin\Release\Tools3000Tests.exe")
-    ) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
-    if ($testsExe) {
-        Write-Host "`n── [0/5] 执行 C++ 单元门禁 (Tiers 1-3) ──" -ForegroundColor Cyan
-        & $testsExe --gtest_filter="*Gesture*"
+    Write-Host "`n── [0/5] 执行 Rust 手势单元门禁 (cargo test -p t3k-gesture) ──" -ForegroundColor Cyan
+    Push-Location $ProjectRoot
+    try {
+        & cargo test -p t3k-gesture --quiet
         if ($LASTEXITCODE -ne 0) {
-            Write-Host "[FAIL] C++ 单元门禁测试未通过！" -ForegroundColor Red
+            Write-Host "[FAIL] Rust 单元门禁测试未通过！" -ForegroundColor Red
             exit $LASTEXITCODE
         }
-        Write-Host "[OK] C++ 单元门禁 (Tiers 1-3) 全部通过！" -ForegroundColor Green
+    } finally {
+        Pop-Location
     }
+    Write-Host "[OK] Rust 单元门禁 (t3k-gesture) 全部通过！" -ForegroundColor Green
 }
 
 if ([string]::IsNullOrWhiteSpace($ExePath)) {
-    $candidate1 = Join-Path $ProjectRoot "build\bin\Release\Tools3000.exe"
-    $candidate2 = Join-Path $ProjectRoot "deploy_dist\Tools3000.exe"
+    $candidate1 = Join-Path $ProjectRoot "deploy_dist\Tools3000.exe"
+    $candidate2 = Join-Path $ProjectRoot "target\release\Tools3000.exe"
     if (Test-Path -LiteralPath $candidate1) {
         $ExePath = $candidate1
     } elseif (Test-Path -LiteralPath $candidate2) {
         $ExePath = $candidate2
     } else {
-        Write-Host "[ERROR] 未找到 Tools3000.exe，请先编译或打包！" -ForegroundColor Red
+        Write-Host "[ERROR] 未找到纯 Rust Tools3000.exe (deploy_dist 或 target\release)，请先编译或打包！" -ForegroundColor Red
         exit 1
     }
 }
@@ -256,15 +256,19 @@ public static class NativeMouseSimulator {
 
 [NativeMouseSimulator]::InitializeDesktop()
 
-$HarnessLogFile = Join-Path $HarnessLogsDir "tools3000.log"
+$HarnessLogFile = Join-Path $HarnessLogsDir ("{0}_host.log" -f $Namespace)
 $psi = [System.Diagnostics.ProcessStartInfo]::new()
 $psi.FileName = $ExePath
-$psi.Arguments = "--lifecycle-test-instance --no-elevate"
+$psi.Arguments = "--lifecycle-test-instance --no-elevate --namespace $Namespace"
 $psi.WorkingDirectory = Split-Path -Parent $ExePath
 $psi.UseShellExecute = $false
 $psi.EnvironmentVariables["LOCALAPPDATA"] = $HarnessLocalAppData
 $psi.EnvironmentVariables["APPDATA"] = $HarnessRoamingAppData
+$psi.EnvironmentVariables["TOOLS3000_RUNTIME_NS"] = $Namespace
+$psi.EnvironmentVariables["TOOLS3000_DATA_DIR"] = $HarnessDataRoot
 $psi.EnvironmentVariables["TOOLS3000_DATA_ROOT"] = $HarnessDataRoot
+$psi.EnvironmentVariables["TOOLS3000_ALLOW_SCM_SERVICE"] = "0"
+$psi.EnvironmentVariables["TOOLS3000_REPO_ISOLATION_ROOT"] = $ProjectRoot
 $psi.EnvironmentVariables["TOOLS3000_ALLOW_INJECTED_MOUSE"] = "1"
 $psi.EnvironmentVariables["TOOLS3000_TEST_MODE"] = "1"
 
@@ -279,9 +283,14 @@ $procId = $proc.Id
 Write-Host "[OK] Tools3000 已成功启动 (PID: $procId)" -ForegroundColor Green
 
 function Get-LogContentSafe($filePath) {
-    if (-not (Test-Path -LiteralPath $filePath)) { return "" }
+    $resolved = $filePath
+    if (-not (Test-Path -LiteralPath $resolved) -and (Test-Path -LiteralPath $HarnessLogsDir)) {
+        $fallback = Get-ChildItem -LiteralPath $HarnessLogsDir -Filter "*.log" -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+        if ($fallback) { $resolved = $fallback.FullName }
+    }
+    if (-not (Test-Path -LiteralPath $resolved)) { return "" }
     try {
-        $fs = [System.IO.FileStream]::new($filePath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+        $fs = [System.IO.FileStream]::new($resolved, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
         $sr = [System.IO.StreamReader]::new($fs, [System.Text.Encoding]::UTF8)
         $content = $sr.ReadToEnd()
         $sr.Dispose()
@@ -467,9 +476,11 @@ finally {
     if ($proc -and -not $proc.HasExited) {
         Write-Host "[INFO] 正在优雅退出测试进程..." -ForegroundColor Gray
         try {
-            $proc.Kill()
+            $proc.Kill($true)
             $proc.WaitForExit(2000)
-        } catch {}
+        } catch {
+            try { $proc.Kill() } catch {}
+        }
     }
     # 清理测试目录
     try {

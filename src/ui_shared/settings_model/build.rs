@@ -128,10 +128,10 @@ fn generate_i18n_catalog(manifest_dir: &Path, out_dir: &Path) {
     let mut zh_rev: BTreeMap<String, usize> = BTreeMap::new();
     if let Some((_, zh_map)) = all_langs.iter().find(|(c, _)| *c == "zh") {
         for (key_idx, k) in en_keys.keys().enumerate() {
-            if let Some(zh_val) = zh_map.get(k) {
-                if !zh_val.is_empty() {
-                    zh_rev.entry(zh_val.clone()).or_insert(key_idx);
-                }
+            if let Some(zh_val) = zh_map.get(k)
+                && !zh_val.is_empty()
+            {
+                zh_rev.entry(zh_val.clone()).or_insert(key_idx);
             }
         }
     }
@@ -213,6 +213,9 @@ fn parse_semver_sort_key(ver: &str) -> (u32, u32, u32, u8, u32) {
     (major, minor, patch, stable_rank, pre_num)
 }
 
+type SemverSortKey = (u32, u32, u32, u8, u32);
+type ReleaseNoteEntry = (SemverSortKey, String, String);
+
 fn generate_offline_changelog(manifest_dir: &Path, out_dir: &Path) {
     let repo_root = resolve_repo_root(manifest_dir);
     let docs_dir = repo_root.join("docs");
@@ -223,23 +226,22 @@ fn generate_offline_changelog(manifest_dir: &Path, out_dir: &Path) {
     let structured_raw = fs::read_to_string(&structured_json_path)
         .unwrap_or_else(|_| r#"{"schemaVersion":2,"totalKnownReleases":0,"bundledCount":0,"releases":[]}"#.to_string());
 
-    let mut entries: Vec<((u32, u32, u32, u8, u32), String, String)> = Vec::new();
+    let mut entries: Vec<ReleaseNoteEntry> = Vec::new();
     if let Ok(rd) = fs::read_dir(&docs_dir) {
         for ent in rd.flatten() {
             let fname = ent.file_name().to_string_lossy().to_string();
             if let Some(rest) = fname
                 .strip_prefix("RELEASE_NOTES_")
                 .and_then(|s| s.strip_suffix(".md"))
+                && let Ok(raw) = fs::read_to_string(ent.path())
             {
-                if let Ok(raw) = fs::read_to_string(ent.path()) {
-                    let key = parse_semver_sort_key(rest);
-                    let trimmed: String = raw.lines().take(90).collect::<Vec<_>>().join("\n");
-                    entries.push((key, rest.to_string(), trimmed));
-                }
+                let key = parse_semver_sort_key(rest);
+                let trimmed: String = raw.lines().take(90).collect::<Vec<_>>().join("\n");
+                entries.push((key, rest.to_string(), trimmed));
             }
         }
     }
-    entries.sort_by(|a, b| b.0.cmp(&a.0));
+    entries.sort_by_key(|b| std::cmp::Reverse(b.0));
     entries.truncate(14);
 
     let mut code = String::with_capacity(structured_raw.len() + 64 * 1024);

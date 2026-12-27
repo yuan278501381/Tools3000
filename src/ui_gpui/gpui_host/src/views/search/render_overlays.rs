@@ -71,8 +71,8 @@ impl SearchAppView {
             };
             return svg_squircle(icon_name, tint, pal.dark, box_px, icon_px).into_any_element();
         }
-        if self.settings.icon_style == "native" {
-            if let Some(Some(arc_img)) = self.icon_cache.get(&hit.icon_cache_key) {
+        if self.settings.icon_style == "native"
+            && let Some(Some(arc_img)) = self.icon_cache.get(&hit.icon_cache_key) {
                 let img_px = if box_px <= 22.0 {
                     (box_px - 2.0).max(16.0)
                 } else {
@@ -92,7 +92,6 @@ impl SearchAppView {
                     )
                     .into_any_element();
             }
-        }
         let (ic, tint, _) = visual_for_category(hit.category, pal.dark);
         svg_squircle(ic, tint, pal.dark, box_px, icon_px).into_any_element()
     }
@@ -295,7 +294,7 @@ impl SearchAppView {
             .filter(|it| self.syntax_tab == "all" || it.tab == self.syntax_tab)
             .collect();
         let total_items = SYNTAX_GUIDE_ITEMS.len();
-        let filtered_rows = (filtered.len() + 1) / 2;
+        let filtered_rows = filtered.len().div_ceil(2);
 
         let card_w = (vp_w - scale_dim(48.0)).clamp(
             scale_dim(480.0).min((vp_w - 24.0).max(320.0)),
@@ -917,13 +916,12 @@ impl SearchAppView {
                                                 if let Some(ref fs) = item.folder_scope {
                                                     parts.push(ltr_isolate(&folder_scope_display_label(fs)).to_string());
                                                 }
-                                                if let Some(ref cat) = item.category {
-                                                    if let Some(spec) =
+                                                if let Some(ref cat) = item.category
+                                                    && let Some(spec) =
                                                         SEARCH_CATEGORIES.iter().find(|c| c.id == cat.as_str())
                                                     {
                                                         parts.push(localized_category_label(spec.id, spec.label).to_string());
                                                     }
-                                                }
                                                 if let Some(ref m) = item.search_mode {
                                                     let ml = match m.as_str() {
                                                         "content" => i18n::tr_zh_str("全文"),

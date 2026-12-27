@@ -619,6 +619,9 @@ pub fn render_facet_filter_trigger(
     Some(el.into_any_element())
 }
 
+pub type FacetSelectCb = Rc<dyn Fn(&'static str, String, &mut Window, &mut App)>;
+pub type FacetVoidCb = Rc<dyn Fn(&mut Window, &mut App)>;
+
 /// 渲染按需浮现的异常诊断与当前激活筛选带：
 /// - 模式 B 下无任何异常且无激活筛选时直接返回 `None`（0 高度、0 视觉噪音）；
 /// - 一旦存在 `AlertWhenNonEmpty`（`count > 0` 或 Active-Sticky），自动高亮浮现，点一下一键过滤、再点解除；
@@ -627,8 +630,8 @@ pub fn render_facet_signal_strip(
     menu_id: &'static str,
     plan: &FacetBarPlan,
     pal: GpuiPalette,
-    on_select: Rc<dyn Fn(&'static str, String, &mut Window, &mut App)>,
-    on_clear_all: Rc<dyn Fn(&mut Window, &mut App)>,
+    on_select: FacetSelectCb,
+    on_clear_all: FacetVoidCb,
 ) -> Option<AnyElement> {
     if !plan.has_signal_strip() {
         return None;
@@ -984,9 +987,9 @@ pub fn render_facet_filter_popover_overlay(
     viewport_w: f32,
     viewport_h: f32,
     pal: GpuiPalette,
-    on_select: Rc<dyn Fn(&'static str, String, &mut Window, &mut App)>,
-    on_clear_all: Rc<dyn Fn(&mut Window, &mut App)>,
-    on_close: Rc<dyn Fn(&mut Window, &mut App)>,
+    on_select: FacetSelectCb,
+    on_clear_all: FacetVoidCb,
+    on_close: FacetVoidCb,
 ) -> Option<AnyElement> {
     if plan.menu_groups.is_empty() {
         return None;

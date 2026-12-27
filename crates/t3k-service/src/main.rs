@@ -6,6 +6,8 @@
 //! 3. 获取隔离单实例互斥锁（`--portable-isolated` 使用 `Local\Tools3000_Service_Instance_<token>`，绝不抢占生产服务）；
 //! 4. 按需运行 `--debug` 控制台、Windows SCM `StartServiceCtrlDispatcherW` 或独立便携后台管道模式。
 
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use std::io::Read;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -27,6 +29,7 @@ use t3k_service::content::ifilter_runner::run_ifilter_worker_entry;
 use t3k_service::ipc::auth::{is_current_process_local_system, query_current_process_user_sid};
 use t3k_service::ipc::dispatch::{ServiceRuntimeState, bootstrap_local_volumes};
 use t3k_service::ipc::server::{NamedPipeServerHandle, PipeListenerConfig};
+use t3k_service::lifecycle::compliance::ServiceComplianceSnapshot;
 use t3k_service::lifecycle::memory_policy::{
     COMPAT_PIPE_WORKER_COUNT, compute_main_pipe_worker_count,
 };
@@ -144,7 +147,13 @@ fn run_service_session(
         &namespace,
     );
 
+    let compliance = ServiceComplianceSnapshot::probe(&namespace, db_path.as_deref());
+    if compliance.service_disabled_by_policy {
+        return Err("Tools3000_Service disabled by enterprise GPO policy".to_string());
+    }
+
     let state = Arc::new(ServiceRuntimeState::new(db_path, Arc::clone(&scm)));
+    state.set_compliance_snapshot(compliance);
     let hw_threads = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(4);

@@ -120,8 +120,8 @@ pub(in crate::views::settings_view) fn format_inline_recorded_toast(
             &[("combo", combo)],
         );
     }
-    if inline_hotkey_allows_mouse_button(target) {
-        if let Some((zh_builtin, en_builtin)) = capture_action_builtin_override_hint(combo) {
+    if inline_hotkey_allows_mouse_button(target)
+        && let Some((zh_builtin, en_builtin)) = capture_action_builtin_override_hint(combo) {
             let builtin = i18n::t_or_str("", zh_builtin, en_builtin);
             return fmt_bilingual(
                 "已录制快捷键：{{combo}}（截图内将优先触发此动作，覆盖默认「{{builtin}}」）",
@@ -129,7 +129,6 @@ pub(in crate::views::settings_view) fn format_inline_recorded_toast(
                 &[("combo", combo), ("builtin", builtin.as_str())],
             );
         }
-    }
     fmt_bilingual(
         "已录制快捷键：{{combo}}",
         "Recorded shortcut: {{combo}}",

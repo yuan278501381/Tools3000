@@ -48,10 +48,16 @@ pub const HUNG_HOST_RECOVERY_COOLDOWN_MS: u64 = 15_000;
 pub const HUNG_HOST_PROBE_TIMEOUT_MS: u32 = 150;
 
 /// 方案 A+ 隔离域对应子进程可执行文件名。
+pub const EXE_HOST_CORE: &str = "Tools3000.exe";
 pub const EXE_GPUI_HOST: &str = "Tools3000_GpuiHost.exe";
-pub const EXE_WINDOW_KIT: &str = "Tools3000_WindowKit.exe";
-pub const EXE_MEDIA_WORKER: &str = "Tools3000_MediaWorker.exe";
+pub const EXE_OVERLAY_HOST: &str = "Tools3000_Overlay.exe";
+pub const EXE_WORKER: &str = "Tools3000_Worker.exe";
+/// 兼容别名：原 WindowKit 已退役并并入 P3 `Tools3000_Overlay.exe` (`EXE_OVERLAY_HOST`)。
+pub const EXE_WINDOW_KIT: &str = EXE_OVERLAY_HOST;
+/// 兼容别名：指向终局 P4 工作进程 `Tools3000_Worker.exe`。
+pub const EXE_MEDIA_WORKER: &str = EXE_WORKER;
 pub const EXE_SEARCH_SERVICE: &str = "Tools3000_Service.exe";
+pub const EXE_VIEWER: &str = "Tools3000_Picasa_Viewer.exe";
 
 /// 域 1 常驻主宿主严禁静态导入或冷启预载的重型 DLL 关键字前缀（小写匹配）。
 ///
@@ -101,3 +107,20 @@ pub const FOREGROUND_GRANT_HOST_EVENTS: &[&str] = &[
 
 /// 单实例转发查找消息窗的最长重试等待毫秒数。
 pub const SINGLE_INSTANCE_FORWARD_TIMEOUT_MS: u32 = 1_500;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn final_domain_executable_constants_match_contract() {
+        assert_eq!(EXE_HOST_CORE, "Tools3000.exe");
+        assert_eq!(EXE_GPUI_HOST, "Tools3000_GpuiHost.exe");
+        assert_eq!(EXE_OVERLAY_HOST, "Tools3000_Overlay.exe");
+        assert_eq!(EXE_WINDOW_KIT, EXE_OVERLAY_HOST);
+        assert_eq!(EXE_WORKER, "Tools3000_Worker.exe");
+        assert_eq!(EXE_MEDIA_WORKER, EXE_WORKER);
+        assert_eq!(EXE_SEARCH_SERVICE, "Tools3000_Service.exe");
+        assert_eq!(EXE_VIEWER, "Tools3000_Picasa_Viewer.exe");
+    }
+}

@@ -1,6 +1,6 @@
 //! `ActionsFeatureModule` 实现 `t3k-extension-sdk::FeatureModule` 并注册 `workflow.*` 与 `superpanel.*` RPC。
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 use t3k_extension_sdk::{
@@ -19,11 +19,17 @@ use crate::pipeline::{
 };
 use crate::smart_scroll::{SmartScrollController, SmartScrollProbe};
 
+/// L3 高危动作流外部/CLI/MCP 审批校验回调类型。
+///
+/// 参数依次为 `(workflow_id, rpc_payload)`；校验不通过时返回错误信息（如 `E_APPROVAL_REQUIRED: ...`）。
+pub type L3ApprovalVerifier = Arc<dyn Fn(&str, &Value) -> Result<(), String> + Send + Sync>;
+
 /// OCP `FeatureModule` 实现（默认惰性激活 `LazyOnCommand`）。
 pub struct ActionsFeatureModule {
     bus: Arc<BuiltinCommandBus>,
     pipeline: Arc<ActionPipelineEngine>,
     scroller: Arc<SmartScrollController>,
+    l3_approval_verifier: Arc<Mutex<Option<L3ApprovalVerifier>>>,
 }
 
 impl ActionsFeatureModule {
@@ -32,7 +38,25 @@ impl ActionsFeatureModule {
             bus,
             pipeline,
             scroller: Arc::new(SmartScrollController::new()),
+            l3_approval_verifier: Arc::new(Mutex::new(None)),
         }
+    }
+
+    /// 链式配置 L3 动作流审批校验回调（供 P1 主宿主绑定 `l3_approval_queue()`）。
+    pub fn with_l3_approval_verifier(self, verifier: L3ApprovalVerifier) -> Self {
+        *self
+            .l3_approval_verifier
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(verifier);
+        self
+    }
+
+    /// 动态设置或替换 L3 动作流审批校验回调。
+    pub fn set_l3_approval_verifier(&self, verifier: Option<L3ApprovalVerifier>) {
+        *self
+            .l3_approval_verifier
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = verifier;
     }
 
     pub fn bus(&self) -> &Arc<BuiltinCommandBus> {
@@ -105,12 +129,57 @@ impl FeatureModule for ActionsFeatureModule {
         })?;
 
         let pipe = Arc::clone(&self.pipeline);
+        let verifier = Arc::clone(&self.l3_approval_verifier);
         router.register_fn(owner, "workflow.execute", move |req| {
             let id = req
                 .payload
                 .get("id")
                 .and_then(Value::as_str)
                 .ok_or_else(|| RpcError::new("INVALID_PARAMS", "missing workflow id"))?;
+
+            let external_channel = req
+                .payload
+                .get("externalChannel")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let require_approval = req
+                .payload
+                .get("requireApproval")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if external_channel || require_approval {
+                let approved_draft_id = req
+                    .payload
+                    .get("approvedDraftId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                if approved_draft_id.is_none() {
+                    return Err(RpcError::new(
+                        "E_APPROVAL_REQUIRED",
+                        "E_APPROVAL_REQUIRED: missing 'approvedDraftId' for external or approval-gated workflow execution",
+                    ));
+                }
+                let verify_opt = verifier
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .clone();
+                let Some(verify_fn) = verify_opt else {
+                    return Err(RpcError::new(
+                        "E_APPROVAL_REQUIRED",
+                        "E_APPROVAL_REQUIRED: no L3 approval verifier configured",
+                    ));
+                };
+                if let Err(err) = verify_fn(id, &req.payload) {
+                    let msg = if err.starts_with("E_APPROVAL_REQUIRED") {
+                        err
+                    } else {
+                        format!("E_APPROVAL_REQUIRED: {err}")
+                    };
+                    return Err(RpcError::new("E_APPROVAL_REQUIRED", msg));
+                }
+            }
+
             let wf = pipe
                 .find_workflow_by_id(id)
                 .ok_or_else(|| RpcError::new("WORKFLOW_NOT_FOUND", id))?;
@@ -247,5 +316,139 @@ impl FeatureModule for ActionsFeatureModule {
     fn on_activate(&self) -> Result<(), String> {
         t3k_info!("[INFO] t3k-actions 模块已按需惰性激活");
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use t3k_config::ConfigStore;
+    use t3k_extension_sdk::{ModuleRegistry, RpcRequest};
+
+    use super::*;
+
+    fn make_registry_with_verifier(
+        verifier: Option<L3ApprovalVerifier>,
+    ) -> (ModuleRegistry, Arc<ActionPipelineEngine>) {
+        let store = Arc::new(ConfigStore::new());
+        let bus = Arc::new(BuiltinCommandBus::new());
+        let pipe = Arc::new(ActionPipelineEngine::new(store));
+        let mut module = ActionsFeatureModule::new(bus, Arc::clone(&pipe));
+        if let Some(v) = verifier {
+            module = module.with_l3_approval_verifier(v);
+        }
+        let mut reg = ModuleRegistry::new();
+        reg.register(Box::new(module)).unwrap();
+        (reg, pipe)
+    }
+
+    #[test]
+    fn workflow_execute_rejects_unapproved_external_and_allows_verified_draft() {
+        let approved_flag = Arc::new(AtomicBool::new(false));
+        let flag_for_verifier = Arc::clone(&approved_flag);
+        let verifier: L3ApprovalVerifier = Arc::new(move |wf_id, payload| {
+            let draft_id = payload
+                .get("approvedDraftId")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if wf_id == "preset.clean_copy"
+                && draft_id == "draft-ok-1"
+                && flag_for_verifier.load(Ordering::Acquire)
+            {
+                Ok(())
+            } else {
+                Err("draft not approved by human operator".to_string())
+            }
+        });
+
+        let (mut reg, _pipe) = make_registry_with_verifier(Some(verifier));
+
+        // 1. 外部通道未携带 approvedDraftId -> 拒绝并返回 E_APPROVAL_REQUIRED
+        let missing_draft = reg.dispatch_rpc(&RpcRequest {
+            method: "workflow.execute".to_string(),
+            trace_id: "l3-1".to_string(),
+            payload: json!({
+                "id": "preset.clean_copy",
+                "externalChannel": true,
+                "input": "Hello\nworld"
+            }),
+        });
+        assert!(!missing_draft.ok);
+        let err = missing_draft.error.expect("expected error");
+        assert_eq!(err.code, "E_APPROVAL_REQUIRED");
+        assert!(err.message.contains("E_APPROVAL_REQUIRED"));
+
+        // 2. 携带未批准 draftId -> 回调校验拒绝
+        let unapproved = reg.dispatch_rpc(&RpcRequest {
+            method: "workflow.execute".to_string(),
+            trace_id: "l3-2".to_string(),
+            payload: json!({
+                "id": "preset.clean_copy",
+                "externalChannel": true,
+                "approvedDraftId": "draft-ok-1",
+                "input": "Hello\nworld"
+            }),
+        });
+        assert!(!unapproved.ok);
+        assert_eq!(unapproved.error.unwrap().code, "E_APPROVAL_REQUIRED");
+
+        // 3. 人类批准后，externalChannel 与 requireApproval 均放行执行
+        approved_flag.store(true, Ordering::Release);
+        let approved_ext = reg.dispatch_rpc(&RpcRequest {
+            method: "workflow.execute".to_string(),
+            trace_id: "l3-3".to_string(),
+            payload: json!({
+                "id": "preset.clean_copy",
+                "externalChannel": true,
+                "approvedDraftId": "draft-ok-1",
+                "input": "Hello\nworld   Rust"
+            }),
+        });
+        assert!(approved_ext.ok);
+        assert_eq!(
+            approved_ext.data.unwrap()["output"],
+            json!("Hello world Rust")
+        );
+
+        let approved_req = reg.dispatch_rpc(&RpcRequest {
+            method: "workflow.execute".to_string(),
+            trace_id: "l3-4".to_string(),
+            payload: json!({
+                "id": "preset.clean_copy",
+                "requireApproval": true,
+                "approvedDraftId": "draft-ok-1",
+                "input": "Line1\nLine2"
+            }),
+        });
+        assert!(approved_req.ok);
+
+        // 4. 内部 GUI 直调（无 externalChannel 与 requireApproval）保持向后兼容
+        let internal_gui = reg.dispatch_rpc(&RpcRequest {
+            method: "workflow.execute".to_string(),
+            trace_id: "l3-5".to_string(),
+            payload: json!({
+                "id": "preset.clean_copy",
+                "input": "GUI\nCall"
+            }),
+        });
+        assert!(internal_gui.ok);
+    }
+
+    #[test]
+    fn workflow_execute_fails_closed_when_external_has_no_verifier_configured() {
+        let (mut reg, _pipe) = make_registry_with_verifier(None);
+        let resp = reg.dispatch_rpc(&RpcRequest {
+            method: "workflow.execute".to_string(),
+            trace_id: "l3-no-verifier".to_string(),
+            payload: json!({
+                "id": "preset.clean_copy",
+                "externalChannel": true,
+                "approvedDraftId": "draft-fake",
+                "input": "hello"
+            }),
+        });
+        assert!(!resp.ok);
+        assert_eq!(resp.error.unwrap().code, "E_APPROVAL_REQUIRED");
     }
 }

@@ -66,7 +66,7 @@ pub fn read_hkcu_custom_data_dir() -> Option<PathBuf> {
                 &mut cb_bytes,
             )
         };
-        if status_len != ERROR_SUCCESS || cb_bytes < 2 || cb_bytes > MAX_HKCU_DATA_DIR_BYTES {
+        if status_len != ERROR_SUCCESS || !(2..=MAX_HKCU_DATA_DIR_BYTES).contains(&cb_bytes) {
             return None;
         }
 
@@ -273,8 +273,8 @@ pub fn resolve_data_dir_with_context_ex(
     let standard_dir = standard_local_appdata_dir_from_raw(local_app_data);
 
     // 1. 最高优先级：TOOLS3000_DATA_ROOT（仅接受绝对路径，非空即用并确保目录存在）
-    if let Some(root) = override_root.and_then(trim_os_path) {
-        if root.is_absolute() {
+    if let Some(root) = override_root.and_then(trim_os_path)
+        && root.is_absolute() {
             if create_dirs {
                 let _ = fs::create_dir_all(&root);
             }
@@ -290,17 +290,15 @@ pub fn resolve_data_dir_with_context_ex(
                 is_portable: exe_has_portable || differs_from_standard,
             });
         }
-    }
 
     // 2. 可执行文件同级目录便携标记检测（与 WinUtilsPaths.cpp 严格一致，100% 忽略 HKCU 指针）
-    if let Some(dir) = exe_dir {
-        if let Some(portable_dir) = detect_portable_dir_from_exe_dir(dir, create_dirs) {
+    if let Some(dir) = exe_dir
+        && let Some(portable_dir) = detect_portable_dir_from_exe_dir(dir, create_dirs) {
             return Some(DataDirResolution {
                 data_dir: portable_dir,
                 is_portable: true,
             });
         }
-    }
 
     // 3. 标准安装模式自定义数据目录（HKCU\Software\Tools3000\DataDir）
     if let Some(custom_dir) =
@@ -391,16 +389,14 @@ fn atomic_copy_file_without_overwrite(src: &Path, dst: &Path) -> bool {
     if dst.exists() || !src.is_file() {
         return false;
     }
-    if let Ok(meta) = fs::symlink_metadata(src) {
-        if meta.file_type().is_symlink() {
+    if let Ok(meta) = fs::symlink_metadata(src)
+        && meta.file_type().is_symlink() {
             return false;
         }
-    }
-    if let Some(parent) = dst.parent() {
-        if fs::create_dir_all(parent).is_err() {
+    if let Some(parent) = dst.parent()
+        && fs::create_dir_all(parent).is_err() {
             return false;
         }
-    }
     let tmp_name = format!(
         ".{}.migrate.{}.tmp",
         dst.file_name()
@@ -422,10 +418,7 @@ fn atomic_copy_file_without_overwrite(src: &Path, dst: &Path) -> bool {
     }
     // 跨卷或目标竞争时安全回退
     let _ = fs::remove_file(&tmp_path);
-    if !dst.exists() && fs::copy(src, dst).is_ok() {
-        return true;
-    }
-    false
+    !dst.exists() && fs::copy(src, dst).is_ok()
 }
 
 /// 纯函数内核：将旧系统根目录下的相对文件无损一次性复制到目标数据根目录（绝不覆写已有目标，绝不删源）

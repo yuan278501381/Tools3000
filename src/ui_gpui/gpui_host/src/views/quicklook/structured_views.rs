@@ -33,6 +33,7 @@ pub enum FolderSortBy {
 }
 
 /// 1. 文件夹增强浏览器（突破 50 项至 2000 项，支持排序、筛选与点击钻取预览）
+#[allow(clippy::too_many_arguments)]
 pub fn render_folder_browser_view<FOpenChild, FSort>(
     children: &[FolderChild],
     total_dirs: usize,
@@ -266,6 +267,7 @@ where
 }
 
 /// 2. 压缩包结构化浏览器（统计 + 过滤 + 解压到同名目录 + 点击单条目免整包解压预览）
+#[allow(clippy::too_many_arguments)]
 pub fn render_archive_browser_view<FExtractAll, FPreviewEntry>(
     arch: &ArchiveData,
     archive_size: u64,
@@ -830,6 +832,7 @@ fn meta_kv(k: impl Into<SharedString>, v: &str, pal: GpuiPalette) -> impl IntoEl
 }
 
 /// 4. 原生零 WebView2 音频播放器舞台（真播放/暂停/进度条 Seek/音量静音/专辑元数据）
+#[allow(clippy::too_many_arguments)]
 pub fn render_audio_player_view<FToggle, FSeek, FMute, FVol>(
     file_name: &str,
     ext: &str,
@@ -1124,6 +1127,7 @@ where
 }
 
 /// 5. 视频智能预览舞台（FFmpeg 5 帧关键帧胶片条 + 点击任意帧大图检视 + 编码参数）
+#[allow(clippy::too_many_arguments)]
 pub fn render_video_preview_view<FSelectFrame, FOpenDefault>(
     probe: Option<&VideoProbeData>,
     media_meta: Option<&MediaMeta>,
@@ -1335,6 +1339,7 @@ fn video_chip(text: impl Into<SharedString>, pal: GpuiPalette) -> impl IntoEleme
 }
 
 /// 6. 二进制 / EXE / DLL / LNK 专业检视卡 + 4KB 三栏 Hex+ASCII 检视器 + 一键解锁占用
+#[allow(clippy::too_many_arguments)]
 pub fn render_binary_inspector_view<FToggleHex, FOpenTarget, FOpenDefault, FUnlock>(
     file_name: &str,
     ext: &str,

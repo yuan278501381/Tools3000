@@ -757,7 +757,7 @@ pub fn decode_f32_le_base64(b64: &str) -> Vec<f32> {
     };
     let count = raw.len() / 4;
     let mut out = Vec::with_capacity(count);
-    for chunk in raw.chunks_exact(4) {
+    for chunk in raw.as_chunks::<4>().0 {
         out.push(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
     }
     out

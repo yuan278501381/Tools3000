@@ -140,7 +140,7 @@ fn atomic_replace_with_retry(src: &Path, dst: &Path) -> io::Result<()> {
             }
         }
     }
-    Err(last_err.unwrap_or_else(|| io::Error::new(io::ErrorKind::Other, "atomic replace failed")))
+    Err(last_err.unwrap_or_else(|| io::Error::other("atomic replace failed")))
 }
 
 fn next_lock_token() -> String {
@@ -343,31 +343,29 @@ impl TodoFileLock {
                         io::ErrorKind::AlreadyExists | io::ErrorKind::PermissionDenied
                     ) =>
                 {
-                    if let Ok(meta) = fs::metadata(&lock_path) {
-                        if let Ok(modified) = meta.modified() {
-                            if let Ok(age) = SystemTime::now().duration_since(modified) {
-                                if age >= Duration::from_secs(TODO_LOCK_STALE_SECS) {
-                                    let should_reclaim =
-                                        if age >= Duration::from_secs(TODO_LOCK_HARD_STALE_SECS) {
-                                            true
-                                        } else {
-                                            match fs::read_to_string(&lock_path)
-                                                .ok()
-                                                .and_then(|raw| parse_lock_pid(&raw))
-                                            {
-                                                Some(owner_pid) => matches!(
-                                                    win32_fs::is_process_alive(owner_pid),
-                                                    Some(false)
-                                                ),
-                                                None => true,
-                                            }
-                                        };
-                                    if should_reclaim {
-                                        let _ = fs::remove_file(&lock_path);
-                                        continue;
-                                    }
+                    if let Ok(meta) = fs::metadata(&lock_path)
+                        && let Ok(modified) = meta.modified()
+                        && let Ok(age) = SystemTime::now().duration_since(modified)
+                        && age >= Duration::from_secs(TODO_LOCK_STALE_SECS)
+                    {
+                        let should_reclaim =
+                            if age >= Duration::from_secs(TODO_LOCK_HARD_STALE_SECS) {
+                                true
+                            } else {
+                                match fs::read_to_string(&lock_path)
+                                    .ok()
+                                    .and_then(|raw| parse_lock_pid(&raw))
+                                {
+                                    Some(owner_pid) => matches!(
+                                        win32_fs::is_process_alive(owner_pid),
+                                        Some(false)
+                                    ),
+                                    None => true,
                                 }
-                            }
+                            };
+                        if should_reclaim {
+                            let _ = fs::remove_file(&lock_path);
+                            continue;
                         }
                     }
                     let now = Instant::now();
@@ -393,10 +391,10 @@ impl TodoFileLock {
 
 impl Drop for TodoFileLock {
     fn drop(&mut self) {
-        if let Ok(content) = fs::read_to_string(&self.path) {
-            if parse_lock_token(&content) == Some(self.token.as_str()) {
-                let _ = fs::remove_file(&self.path);
-            }
+        if let Ok(content) = fs::read_to_string(&self.path)
+            && parse_lock_token(&content) == Some(self.token.as_str())
+        {
+            let _ = fs::remove_file(&self.path);
         }
     }
 }
@@ -492,19 +490,19 @@ impl CliTodoStore {
         };
 
         let mut replayed = 0usize;
-        if wal_path.is_file() {
-            if let Ok(file) = File::open(wal_path) {
-                for line in BufReader::new(file).lines().map_while(Result::ok) {
-                    let trimmed = line.trim();
-                    if trimmed.is_empty() {
-                        continue;
-                    }
-                    if let Ok(val) = parse_json(trimmed) {
-                        if let Some(rec) = WalRecord::from_json(&val) {
-                            Self::apply_record_in_mem(&mut db, rec);
-                            replayed += 1;
-                        }
-                    }
+        if wal_path.is_file()
+            && let Ok(file) = File::open(wal_path)
+        {
+            for line in BufReader::new(file).lines().map_while(Result::ok) {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                if let Ok(val) = parse_json(trimmed)
+                    && let Some(rec) = WalRecord::from_json(&val)
+                {
+                    Self::apply_record_in_mem(&mut db, rec);
+                    replayed += 1;
                 }
             }
         }
@@ -564,6 +562,7 @@ impl CliTodoStore {
                 }
             }
             WalRecord::UpsertTask { task } => {
+                let task = *task;
                 if let Some(existing) = db.tasks.iter_mut().find(|t| t.id == task.id) {
                     *existing = task;
                 } else {

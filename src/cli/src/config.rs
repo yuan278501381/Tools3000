@@ -56,7 +56,7 @@ pub fn read_hkcu_custom_data_dir() -> Option<PathBuf> {
                 &mut cb_bytes,
             )
         };
-        if st_len != ERROR_SUCCESS || cb_bytes < 2 || cb_bytes > MAX_HKCU_DATA_DIR_BYTES {
+        if st_len != ERROR_SUCCESS || !(2..=MAX_HKCU_DATA_DIR_BYTES).contains(&cb_bytes) {
             return None;
         }
 
@@ -158,6 +158,8 @@ pub fn validate_existing_custom_data_dir(raw: &str) -> Option<PathBuf> {
 #[derive(Debug, Clone, Default)]
 pub struct LoadedCliConfig {
     pub config_path: Option<PathBuf>,
+    pub data_root_dir: Option<PathBuf>,
+    pub runtime_namespace: String,
     pub policy: SecurityPolicy,
     pub global_excludes: Vec<String>,
     pub exclude_hidden: bool,
@@ -165,6 +167,9 @@ pub struct LoadedCliConfig {
     pub pinyin_enabled: Option<bool>,
     pub pipe_token: String,
     pub enabled_drives: Vec<String>,
+    pub l1_clipboard_enabled: bool,
+    pub l1_ocr_enabled: bool,
+    pub airgap_mode: bool,
 }
 
 pub fn resolve_config_path_with_roots_ex(
@@ -268,7 +273,13 @@ pub fn resolve_config_path() -> Option<PathBuf> {
 }
 
 pub fn load_cli_config() -> LoadedCliConfig {
+    let runtime_namespace = env::var("TOOLS3000_RUNTIME_NS")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "Tools3000".to_string());
     let mut cfg = LoadedCliConfig {
+        runtime_namespace,
         exclude_hidden: true,
         exclude_system: true,
         ..LoadedCliConfig::default()
@@ -278,6 +289,7 @@ pub fn load_cli_config() -> LoadedCliConfig {
         Some(p) => p,
         None => return cfg,
     };
+    cfg.data_root_dir = derive_data_root_from_config_path(&path);
     cfg.config_path = Some(path.clone());
 
     let raw = match fs::read_to_string(&path) {
@@ -293,16 +305,61 @@ pub fn load_cli_config() -> LoadedCliConfig {
     cfg
 }
 
+pub fn derive_data_root_from_config_path(cfg_path: &Path) -> Option<PathBuf> {
+    let parent = cfg_path.parent()?;
+    if parent
+        .file_name()
+        .is_some_and(|n| n.eq_ignore_ascii_case("config"))
+    {
+        parent.parent().map(Path::to_path_buf)
+    } else {
+        Some(parent.to_path_buf())
+    }
+}
+
 pub fn apply_config_json(root: &JsonValue, cfg: &mut LoadedCliConfig) {
+    let external_api_obj = root.get("externalApi");
+    if let Some(mcp) = root.get("mcp") {
+        if let Some(v) = mcp.get("l1ClipboardEnabled").and_then(|v| v.as_bool()) {
+            cfg.l1_clipboard_enabled = v;
+        }
+        if let Some(v) = mcp.get("l1OcrEnabled").and_then(|v| v.as_bool()) {
+            cfg.l1_ocr_enabled = v;
+        }
+    }
+    if let Some(cb) = root.get("clipboard")
+        && let Some(v) = cb.get("externalReadEnabled").and_then(|v| v.as_bool())
+    {
+        cfg.l1_clipboard_enabled = cfg.l1_clipboard_enabled || v;
+    }
+    if let Some(ocr) = root.get("ocr")
+        && let Some(v) = ocr.get("externalReadEnabled").and_then(|v| v.as_bool())
+    {
+        cfg.l1_ocr_enabled = cfg.l1_ocr_enabled || v;
+    }
+    if let Some(net) = root.get("network")
+        && let Some(v) = net.get("airgapMode").and_then(|v| v.as_bool())
+    {
+        cfg.airgap_mode = v;
+    }
+
     let search = match root.get("search") {
         Some(v) => v,
-        None => return,
+        None => {
+            if let Some(ext) = external_api_obj
+                && let Some(v) = ext.get("enabled").and_then(|v| v.as_bool())
+            {
+                cfg.policy.external_api_enabled = v;
+            }
+            return;
+        }
     };
 
     // 默认安全关闭 (false)，必须由用户在设置页显式开启
     cfg.policy.external_api_enabled = search
         .get("externalApiEnabled")
         .and_then(|v| v.as_bool())
+        .or_else(|| external_api_obj.and_then(|e| e.get("enabled")).and_then(|v| v.as_bool()))
         .unwrap_or(false);
 
     if let Some(ex_str) = search.get("externalApiExcludePaths").and_then(|v| v.as_str()) {
@@ -374,7 +431,7 @@ pub fn apply_config_json(root: &JsonValue, cfg: &mut LoadedCliConfig) {
     }
     if let Some(drives_str) = search.get("enabledDrives").and_then(|v| v.as_str()) {
         cfg.enabled_drives = drives_str
-            .split(|c| c == ',' || c == ';' || c == ' ')
+            .split([',', ';', ' '])
             .filter_map(|s| {
                 let first = s.trim().chars().next()?;
                 if first.is_ascii_alphabetic() {

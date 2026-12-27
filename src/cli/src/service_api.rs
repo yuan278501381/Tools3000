@@ -162,10 +162,10 @@ pub fn execute_file_search(
     let raw = backend
         .send_request(&req, true)
         .map_err(ApiError::ServiceUnavailable)?;
-    if let Some(err) = raw.get("error").and_then(|v| v.as_str()) {
-        if !err.is_empty() {
-            return Err(ApiError::ServiceUnavailable(err.to_string()));
-        }
+    if let Some(err) = raw.get("error").and_then(|v| v.as_str())
+        && !err.is_empty()
+    {
+        return Err(ApiError::ServiceUnavailable(err.to_string()));
     }
 
     let raw_items = raw
@@ -188,12 +188,12 @@ pub fn execute_file_search(
     if let Some(ms) = raw.get("elapsedMs").and_then(|v| v.as_i64()) {
         out.insert("elapsedMs", JsonValue::Int(ms));
     }
-    if let Some(partial) = raw.get("partialIndex").and_then(|v| v.as_bool()) {
-        if partial {
-            out.insert("partialIndex", JsonValue::Bool(true));
-            if let Some(drives) = raw.get("indexingDrives") {
-                out.insert("indexingDrives", drives.clone());
-            }
+    if let Some(partial) = raw.get("partialIndex").and_then(|v| v.as_bool())
+        && partial
+    {
+        out.insert("partialIndex", JsonValue::Bool(true));
+        if let Some(drives) = raw.get("indexingDrives") {
+            out.insert("indexingDrives", drives.clone());
         }
     }
     out.insert("results", JsonValue::Array(clean_items));
@@ -271,10 +271,10 @@ pub fn execute_content_search(
     let raw = backend
         .send_request(&req, true)
         .map_err(ApiError::ServiceUnavailable)?;
-    if let Some(err) = raw.get("error").and_then(|v| v.as_str()) {
-        if !err.is_empty() {
-            return Err(ApiError::ServiceUnavailable(err.to_string()));
-        }
+    if let Some(err) = raw.get("error").and_then(|v| v.as_str())
+        && !err.is_empty()
+    {
+        return Err(ApiError::ServiceUnavailable(err.to_string()));
     }
 
     let raw_items = raw
@@ -298,12 +298,12 @@ pub fn execute_content_search(
     if let Some(ms) = raw.get("elapsedMs").and_then(|v| v.as_i64()) {
         out.insert("elapsedMs", JsonValue::Int(ms));
     }
-    if let Some(partial) = raw.get("partialIndex").and_then(|v| v.as_bool()) {
-        if partial {
-            out.insert("partialIndex", JsonValue::Bool(true));
-            if let Some(drives) = raw.get("indexingDrives") {
-                out.insert("indexingDrives", drives.clone());
-            }
+    if let Some(partial) = raw.get("partialIndex").and_then(|v| v.as_bool())
+        && partial
+    {
+        out.insert("partialIndex", JsonValue::Bool(true));
+        if let Some(drives) = raw.get("indexingDrives") {
+            out.insert("indexingDrives", drives.clone());
         }
     }
     out.insert("results", JsonValue::Array(clean_items));

@@ -6779,7 +6779,9 @@ dependencies = [
  "t3k-lua",
  "t3k-ocr",
  "t3k-overlays",
+ "t3k-protocol",
  "t3k-remapper",
+ "t3k-screen-selector",
  "t3k-search",
  "t3k-system",
  "t3k-text-expander",
@@ -7065,6 +7067,9 @@ dependencies = [
 name = "t3k-media-worker"
 version = "1.7.25"
 dependencies = [
+ "flate2",
+ "gif 0.13.3",
+ "image-webp",
  "png 0.17.16",
  "serde",
  "serde_json",
@@ -7076,6 +7081,7 @@ dependencies = [
  "t3k-ocr",
  "t3k-system",
  "windows 0.101.0",
+ "windows-core 0.101.0",
 ]
 
 [[package]]
@@ -7096,6 +7102,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "t3k-overlay-host"
+version = "1.7.25"
+dependencies = [
+ "png 0.17.16",
+ "serde",
+ "serde_json",
+ "t3k-capture-grab",
+ "t3k-capture-markup",
+ "t3k-capture-pin",
+ "t3k-capture-record",
+ "t3k-capture-scroll",
+ "t3k-config",
+ "t3k-dialog",
+ "t3k-extension-sdk",
+ "t3k-gesture",
+ "t3k-graphics",
+ "t3k-ipc",
+ "t3k-isolation",
+ "t3k-keycast",
+ "t3k-logging",
+ "t3k-ocr",
+ "t3k-overlays",
+ "t3k-screen-selector",
+ "t3k-system",
+ "t3k-window-manager",
+ "tools3000_ipc_client",
+ "windows 0.101.0",
+ "windows-core 0.101.0",
+ "windows-numerics 0.101.0",
+]
+
+[[package]]
 name = "t3k-overlays"
 version = "1.7.25"
 dependencies = [
@@ -7107,6 +7145,13 @@ dependencies = [
  "t3k-logging",
  "t3k-system",
  "windows 0.101.0",
+]
+
+[[package]]
+name = "t3k-protocol"
+version = "1.7.25"
+dependencies = [
+ "serde",
 ]
 
 [[package]]
@@ -7122,6 +7167,10 @@ dependencies = [
  "tools3000_kbd_remap_rs",
  "windows 0.101.0",
 ]
+
+[[package]]
+name = "t3k-screen-selector"
+version = "1.7.25"
 
 [[package]]
 name = "t3k-search"
@@ -7216,6 +7265,13 @@ dependencies = [
  "t3k-extension-sdk",
  "t3k-logging",
  "t3k-system",
+ "windows 0.101.0",
+]
+
+[[package]]
+name = "t3k-window-manager"
+version = "1.7.25"
+dependencies = [
  "windows 0.101.0",
 ]
 
@@ -7556,6 +7612,9 @@ checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 [[package]]
 name = "tools3000_cli"
 version = "1.7.25"
+dependencies = [
+ "t3k-protocol",
+]
 
 [[package]]
 name = "tools3000_clipboard_rs"
@@ -7644,14 +7703,6 @@ name = "tools3000_win32_shell"
 version = "1.7.25"
 dependencies = [
  "serde",
- "windows 0.101.0",
-]
-
-[[package]]
-name = "tools3000_window_kit"
-version = "1.7.25"
-dependencies = [
- "tools3000_win32_shell",
  "windows 0.101.0",
 ]
 

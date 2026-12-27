@@ -15,11 +15,12 @@ use std::sync::{Arc, Mutex};
 use serde::{Deserialize, Serialize};
 use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetSystemMetrics, SM_REMOTESESSION, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_MOUSEHWHEEL,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN,
+    GetSystemMetrics, SM_REMOTESESSION, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
+    WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP,
 };
 use windows::core::PCWSTR;
 
+use crate::arbitrator::{InputArbitrator, MouseSlotDispatchResult, input_context_bits};
 use crate::constants::{
     MOUSE_STREAM_FLAG_LCLICK, MOUSE_STREAM_FLAG_MCLICK, MOUSE_STREAM_FLAG_MOVE,
     MOUSE_STREAM_FLAG_RCLICK, TAG_INTERNAL_MOUSE, TAG_SCROLL_CAPTURE_WHEEL,
@@ -238,6 +239,7 @@ pub struct MouseHookEngine {
     pre_interceptor: Mutex<Option<MouseInterceptorFn>>,
     interceptor: Mutex<Option<MouseInterceptorFn>>,
     stream: Option<Arc<MouseStreamCore>>,
+    arbitrator: Arc<InputArbitrator>,
 }
 
 impl Default for MouseHookEngine {
@@ -248,6 +250,13 @@ impl Default for MouseHookEngine {
 
 impl MouseHookEngine {
     pub fn new(stream: Option<Arc<MouseStreamCore>>) -> Self {
+        Self::with_arbitrator(stream, Arc::new(InputArbitrator::default()))
+    }
+
+    pub fn with_arbitrator(
+        stream: Option<Arc<MouseStreamCore>>,
+        arbitrator: Arc<InputArbitrator>,
+    ) -> Self {
         Self {
             paused: AtomicBool::new(false),
             fullscreen_suspended: AtomicBool::new(false),
@@ -262,11 +271,19 @@ impl MouseHookEngine {
             pre_interceptor: Mutex::new(None),
             interceptor: Mutex::new(None),
             stream,
+            arbitrator,
         }
+    }
+
+    #[inline]
+    pub fn arbitrator(&self) -> &Arc<InputArbitrator> {
+        &self.arbitrator
     }
 
     pub fn set_paused(&self, paused: bool) {
         self.paused.store(paused, Ordering::Release);
+        self.arbitrator
+            .set_context_bit(input_context_bits::PAUSED, paused);
     }
 
     pub fn is_paused(&self) -> bool {
@@ -275,6 +292,8 @@ impl MouseHookEngine {
 
     pub fn set_fullscreen_suspended(&self, suspended: bool) {
         self.fullscreen_suspended.store(suspended, Ordering::Release);
+        self.arbitrator
+            .set_context_bit(input_context_bits::FULLSCREEN, suspended);
     }
 
     pub fn is_fullscreen_suspended(&self) -> bool {
@@ -354,6 +373,16 @@ impl MouseHookEngine {
             return false;
         }
 
+        // 1ns 敏感密码窗 / 锁屏 / 休眠 / UI 录键原子位静默
+        if self.arbitrator.is_silenced(
+            input_context_bits::SENSITIVE_PASSWORD_FIELD
+                | input_context_bits::SESSION_LOCKED
+                | input_context_bits::POWER_SUSPENDED
+                | input_context_bits::UI_RECORDING_HOTKEY,
+        ) {
+            return false;
+        }
+
         // 独立于暂停/全屏门控的无焦点悬停滚轮槽
         if matches!(event.msg, WM_MOUSEWHEEL | WM_MOUSEHWHEEL)
             && let Some(cb) = self
@@ -374,8 +403,21 @@ impl MouseHookEngine {
             return true;
         }
 
-        if self.paused.load(Ordering::Acquire) || self.fullscreen_suspended.load(Ordering::Acquire) {
+        if self.paused.load(Ordering::Acquire)
+            || self.fullscreen_suspended.load(Ordering::Acquire)
+            || self
+                .arbitrator
+                .is_silenced(input_context_bits::PAUSED | input_context_bits::FULLSCREEN)
+        {
             return false;
+        }
+
+        // 无锁 RCU 10 槽固定优先级仲裁总线分发
+        if matches!(
+            self.arbitrator.dispatch_mouse_slots(&event),
+            MouseSlotDispatchResult::ConsumedBy(_)
+        ) {
+            return true;
         }
 
         // 分层拦截器管线：region_drag -> mouse_remap (非移动) -> pre -> gesture interceptor
@@ -407,6 +449,34 @@ impl MouseHookEngine {
             && cb(&event)
         {
             return true;
+        }
+
+        // 1000Hz 指针与点击单向零分配写入跨进程输入流（MouseMove=1, Down=2, Up=3, Wheel=4）
+        let (stream_kind, btn_or_delta) = match event.msg {
+            WM_MOUSEMOVE => (Some(1u32), 0u32),
+            WM_LBUTTONDOWN => (Some(2u32), 1u32),
+            WM_RBUTTONDOWN => (Some(2u32), 2u32),
+            WM_MBUTTONDOWN => (Some(2u32), 3u32),
+            WM_LBUTTONUP => (Some(3u32), 1u32),
+            WM_RBUTTONUP => (Some(3u32), 2u32),
+            WM_MBUTTONUP => (Some(3u32), 3u32),
+            WM_MOUSEWHEEL | WM_MOUSEHWHEEL => (Some(4u32), 0u32),
+            _ => (None, 0u32),
+        };
+        if let Some(kind) = stream_kind {
+            let wheel_delta = if kind == 4 {
+                ((event.mouse_data >> 16) as i16) as i32
+            } else {
+                0
+            };
+            self.arbitrator.emit_stream_event(
+                kind,
+                btn_or_delta,
+                event.x,
+                event.y,
+                wheel_delta,
+                event.timestamp_ms,
+            );
         }
 
         // 1000Hz 鼠标移动与点击直推 SPSC 鼠标流（零堆分配、零 trimWorkingSet）

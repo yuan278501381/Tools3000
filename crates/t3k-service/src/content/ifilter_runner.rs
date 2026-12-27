@@ -34,8 +34,8 @@ use windows::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION,
     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_PROCESS_MEMORY, JOB_OBJECT_UILIMIT,
     JOBOBJECT_BASIC_UI_RESTRICTIONS, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-    JobObjectBasicUIRestrictions, JobObjectExtendedLimitInformation, SetInformationJobObject,
-    TerminateJobObject,
+    JobObjectBasicUIRestrictions, JobObjectExtendedLimitInformation, QueryInformationJobObject,
+    SetInformationJobObject, TerminateJobObject,
 };
 use windows::Win32::System::LibraryLoader::{
     GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW, LoadLibraryW,
@@ -344,7 +344,46 @@ fn resolve_worker_exe_path() -> Option<PathBuf> {
     }
 }
 
-fn create_sandboxed_job() -> Option<OwnedHandle> {
+/// 返回 `--ifilter-worker` 必须启用的 Win32 Job Object 安全限制掩码（含 256MiB 内存上限）。
+pub const fn ifilter_sandbox_required_job_flags() -> u32 {
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE.0
+        | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION.0
+        | JOB_OBJECT_LIMIT_PROCESS_MEMORY.0
+}
+
+/// 校验 `--ifilter-worker` Job Object 的 256MiB 内存配额与崩溃自毁标志已真实生效。
+pub fn verify_job_sandbox_limits(job_handle: HANDLE) -> Result<usize, String> {
+    let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    let mut ret_len = 0u32;
+    unsafe {
+        QueryInformationJobObject(
+            Some(job_handle),
+            JobObjectExtendedLimitInformation,
+            (&mut info as *mut JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+            std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            Some(&mut ret_len),
+        )
+    }
+    .map_err(|e| format!("QueryInformationJobObject failed: {e}"))?;
+
+    let flags = info.BasicLimitInformation.LimitFlags.0;
+    let required = ifilter_sandbox_required_job_flags();
+    if (flags & required) != required {
+        return Err(format!(
+            "Job Object flags 0x{flags:08X} missing required 0x{required:08X}"
+        ));
+    }
+    if info.ProcessMemoryLimit != IFILTER_WORKER_MEMORY_LIMIT_BYTES {
+        return Err(format!(
+            "Job Object memory limit {} != expected {}",
+            info.ProcessMemoryLimit, IFILTER_WORKER_MEMORY_LIMIT_BYTES
+        ));
+    }
+    Ok(info.ProcessMemoryLimit)
+}
+
+/// 创建并校验 `--ifilter-worker` 256MiB + UILIMIT_ALL Win32 Job Object 沙箱。
+pub fn create_sandboxed_ifilter_job() -> Option<OwnedHandle> {
     // SAFETY: 匿名 Job Object 创建与配额配置均使用有效栈结构体。
     let h_job = unsafe { CreateJobObjectW(None, PCWSTR::null()).ok()? };
     let owned = OwnedHandle::new(h_job)?;
@@ -364,32 +403,26 @@ fn create_sandboxed_job() -> Option<OwnedHandle> {
         )
     };
     if set_ok.is_err() {
-        let mut fallback = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-        fallback.BasicLimitInformation.LimitFlags =
-            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION;
-        unsafe {
-            SetInformationJobObject(
-                owned.raw(),
-                JobObjectExtendedLimitInformation,
-                (&fallback as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
-                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-            )
-            .ok()?;
-        }
+        return None;
     }
 
     let ui = JOBOBJECT_BASIC_UI_RESTRICTIONS {
         UIRestrictionsClass: JOB_OBJECT_UILIMIT(0x0000_01FF),
     };
     unsafe {
-        let _ = SetInformationJobObject(
+        SetInformationJobObject(
             owned.raw(),
             JobObjectBasicUIRestrictions,
             (&ui as *const JOBOBJECT_BASIC_UI_RESTRICTIONS).cast(),
             std::mem::size_of::<JOBOBJECT_BASIC_UI_RESTRICTIONS>() as u32,
-        );
+        )
+        .ok()?;
     }
     Some(owned)
+}
+
+fn create_sandboxed_job() -> Option<OwnedHandle> {
+    create_sandboxed_ifilter_job()
 }
 
 fn write_all_win_handle(h: HANDLE, data: &[u8]) -> bool {

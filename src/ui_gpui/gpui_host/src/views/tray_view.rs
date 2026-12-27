@@ -752,14 +752,13 @@ fn parse_plugins_patch(val: &Value) -> Option<TrayAsyncPatch> {
         }
         let enabled = p.get("enabled").and_then(Value::as_bool).unwrap_or(true);
         let is_active = p.get("active").and_then(Value::as_bool).unwrap_or(false);
-        if enabled && is_active {
-            if let Some(id) = p.get("id").and_then(Value::as_str) {
+        if enabled && is_active
+            && let Some(id) = p.get("id").and_then(Value::as_str) {
                 active.insert(id.to_string());
                 for a in expand_plugin_aliases(id) {
                     active.insert(a.to_string());
                 }
             }
-        }
     }
     Some(TrayAsyncPatch::Plugins {
         active,
@@ -1493,11 +1492,10 @@ impl TrayMenuView {
                         };
                         need_backdrop_sync = true;
                     }
-                    if let Some(ac) = accent_color {
-                        if !ac.trim().is_empty() {
+                    if let Some(ac) = accent_color
+                        && !ac.trim().is_empty() {
                             self.accent = normalize_accent_id(&ac).to_string();
                         }
-                    }
                     if let Some(mat) = surface_material {
                         let parsed = SurfaceMaterial::from_id(&mat);
                         self.surface_material = parsed;
@@ -2499,6 +2497,7 @@ impl TrayMenuView {
         div().w_full().pb(crate::typography::spx(6.0)).child(well)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render_action_row(
         &self,
         id: &'static str,
@@ -4328,7 +4327,7 @@ mod tests {
             TrayAsyncPatch::ScreenAnnotatorState { enabled: false }
         ));
         // 核验默认托盘高度已为「独立翻译窗 + 屏幕画图」行留足空间（绝不溢出截断）
-        assert!(TRAY_DEFAULT_HEIGHT_DIP >= 684.0);
+        const { assert!(TRAY_DEFAULT_HEIGHT_DIP >= 684.0); }
     }
 
     #[test]

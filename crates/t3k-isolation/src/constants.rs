@@ -32,3 +32,18 @@ pub const PORTABLE_FLAG_FILE: &str = "portable.flag";
 
 /// 安装版卸载器文件名（存在该文件时禁用便携自动嗅探，防安装目录误判）。
 pub const UNINSTALLER_EXE_FILE: &str = "unins000.exe";
+
+/// UIPI 拦截提示每 `(session_id, target_exe)` 冷却时长（10 分钟 = 600,000 毫秒）。
+pub const UIPI_HINT_COOLDOWN_MS: u64 = 10 * 60 * 1000;
+
+/// UIPI 提示节流器最大追踪条目数（防止长会话无限内存增长）。
+pub const UIPI_THROTTLE_MAX_ENTRIES: usize = 256;
+
+/// Windows Mandatory Integrity RID 常量。
+pub const SECURITY_MANDATORY_UNTRUSTED_RID_VAL: u32 = 0x0000_0000;
+pub const SECURITY_MANDATORY_LOW_RID_VAL: u32 = 0x0000_1000;
+pub const SECURITY_MANDATORY_MEDIUM_RID_VAL: u32 = 0x0000_2000;
+pub const SECURITY_MANDATORY_MEDIUM_PLUS_RID_VAL: u32 = 0x0000_2100;
+pub const SECURITY_MANDATORY_HIGH_RID_VAL: u32 = 0x0000_3000;
+pub const SECURITY_MANDATORY_SYSTEM_RID_VAL: u32 = 0x0000_4000;
+pub const SECURITY_MANDATORY_PROTECTED_PROCESS_RID_VAL: u32 = 0x0000_5000;

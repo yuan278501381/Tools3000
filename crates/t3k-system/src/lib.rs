@@ -4,18 +4,25 @@
 //! `windows-version 0.101.0` / `windows-registry 0.101.0`，严禁静态预载重型图形/COM DLL，
 //! 严禁在热路径调用 `trimWorkingSet`。
 
+pub mod audit;
 pub mod auto_theme;
 pub mod capabilities;
 pub mod constants;
+pub mod dpapi;
 pub mod events;
 pub mod fs_atomic;
 pub mod game_policy;
+pub mod gpo_registry;
+pub mod password_guard;
 pub mod paths;
 pub mod power_policy;
 pub mod safe_path;
 pub mod shutdown;
 pub mod stats;
 
+pub use audit::{
+    AuditLogger, AuditLoggerConfig, AuditRecord, format_unix_millis_utc, format_utc_now_iso8601,
+};
 pub use auto_theme::{
     AutoThemeCityPreset, AutoThemeConfig, AutoThemeLocalDateTime, AutoThemeMode,
     AutoThemePreEnableSnapshot, AutoThemeScheduleEvaluation, AutoThemeScope,
@@ -27,12 +34,23 @@ pub use auto_theme::{
     wrap_minute_of_day,
 };
 pub use capabilities::{
-    BackdropTier, ColorTier, GpuAdapterHint, RawRuntimeEnvironment, RenderTier,
-    RuntimeCapabilitiesHub, RuntimeCapabilitiesSnapshot, RuntimeChaosOverrides,
+    AutoThemeSnapshotState, BackdropTier, ColorTier, GpuAdapterHint, HubListenerId,
+    RawRuntimeEnvironment, RenderTier, RuntimeCapabilitiesHub, RuntimeCapabilitiesSnapshot,
+    RuntimeChaosOverrides, SurfaceMaterialKind, VisualThemeInput, VisualThemeSnapshot,
     clamp_text_scale_factor, parse_env_bool, parse_env_text_scale, probe_raw_runtime_environment,
     resolve_runtime_capabilities,
 };
+pub use dpapi::{decode_base64, dpapi_protect, dpapi_unprotect, encode_base64};
 pub use events::{EventBus, ScopedSubscription, SubscriptionId};
+pub use gpo_registry::{
+    RegistryGpoLayers, normalize_gpo_value_to_pointer, read_windows_gpo_policy_layers,
+};
+pub use password_guard::{
+    CREDENTIAL_WINDOW_CLASSES, KNOWN_PASSWORD_MANAGER_PROCESSES, SensitiveFieldContext,
+    SensitiveFieldReason, SensitiveFieldVerdict, evaluate_sensitive_password_field,
+    is_credential_window_class, is_input_desktop_secure_desktop, is_known_password_manager_process,
+    probe_foreground_sensitive_context,
+};
 pub use fs_atomic::{
     atomic_write_bytes, atomic_write_str, ensure_directory_safe_no_reparse,
     is_path_on_rotational_disk, path_contains_reparse_point,

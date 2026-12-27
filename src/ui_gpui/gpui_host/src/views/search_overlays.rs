@@ -4244,7 +4244,7 @@ mod tests {
     fn prefs_popover_body_max_height_is_bounded_for_scroll_activation() {
         for vp_h in [480.0_f32, 620.0, 780.0, 1080.0] {
             let (card_h, body_h) = compute_prefs_popover_heights(vp_h);
-            assert!(card_h >= 320.0 && card_h <= 740.0);
+            assert!((320.0..=740.0).contains(&card_h));
             assert!(body_h >= 180.0);
             assert!(card_h - body_h >= 88.0);
         }

@@ -19,13 +19,15 @@ pub struct OcrJobContract {
     pub trace_id: String,
 }
 
-/// `--worker=inpaint` 标准化作业契约（供后续 `t3k-capture-markup` 复用）。
+/// `--worker=inpaint` 标准化作业契约（供 `t3k-capture-markup` 复用）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InpaintJobContract {
     pub input_image_path: String,
     pub mask_image_path: String,
     pub output_image_path: String,
+    #[serde(default)]
+    pub strength: Option<i32>,
     pub trace_id: String,
 }
 

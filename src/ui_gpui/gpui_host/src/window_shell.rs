@@ -75,14 +75,13 @@ pub fn current_working_set_mb() -> f64 {
 pub fn configure_gpu_fallback_before_app_start() -> (GpuEnvironmentReport, bool) {
     let report = probe_windows_gpu_environment();
     let mut applied = false;
-    if matches!(report.recommended_policy, RenderFallbackPolicy::SoftwareWarp) {
-        if std::env::var("GPUI_WINDOWS_USE_WARP").is_err() {
+    if matches!(report.recommended_policy, RenderFallbackPolicy::SoftwareWarp)
+        && std::env::var("GPUI_WINDOWS_USE_WARP").is_err() {
             unsafe {
                 std::env::set_var("GPUI_WINDOWS_USE_WARP", "1");
             }
             applied = true;
         }
-    }
     (report, applied)
 }
 
@@ -558,11 +557,10 @@ pub fn should_auto_dismiss_quicklook(quicklook_title: &str, search_title: &str) 
         if eff == ql_hwnd {
             return false;
         }
-        if let Some(search_hwnd) = find_own_window_by_title(search_title) {
-            if eff == search_hwnd && IsWindowVisible(search_hwnd).as_bool() {
+        if let Some(search_hwnd) = find_own_window_by_title(search_title)
+            && eff == search_hwnd && IsWindowVisible(search_hwnd).as_bool() {
                 return false;
             }
-        }
         true
     }
 }
@@ -813,6 +811,7 @@ pub fn place_bottom_right_toast_window(
 }
 
 /// 单一事实源：按锚点、工作区、逻辑宽高与缩放比计算弹窗的物理像素落位矩形 `(x, y, phys_w, phys_h)`
+#[allow(clippy::too_many_arguments)]
 pub fn compute_popup_anchor_rect_phys(
     anchor_x: i32,
     anchor_y: i32,
@@ -900,6 +899,7 @@ pub fn cursor_or_point_monitor_work_and_scale(anchor_x: i32, anchor_y: i32) -> (
 
 /// 纯函数：按锚点、目标工作区、逻辑宽高、DPI 缩放比与 UI 缩放倍率计算建窗瞬间的逻辑 DIP 初始坐标
 /// - 当传入 `scale <= 0.0` 或非有限值时安全回退为 `1.0`，绝不产生 `NaN`/`Inf` 或越界坐标。
+#[allow(clippy::too_many_arguments)]
 pub fn compute_popup_origin_dip_with_scale(
     anchor_x: i32,
     anchor_y: i32,
@@ -938,6 +938,7 @@ pub fn compute_popup_origin_dip_with_scale(
 
 /// 预计算悬浮弹窗在建窗瞬间的逻辑 DIP 初始坐标 `(origin_x_dip, origin_y_dip)`，避免先居中再搬家
 /// - 若工作区为空或 `scale <= 0.0`（或非有限值），自动查询锚点所在显示器的真实工作区与 DPI。
+#[allow(clippy::too_many_arguments)]
 pub fn predict_popup_origin_dip(
     anchor_x: i32,
     anchor_y: i32,
@@ -983,6 +984,7 @@ pub fn predict_popup_origin_dip(
 }
 
 /// 按锚点与工作区边界精确落位无边框悬浮弹窗（托盘/超级面板）并一次性原地显现置顶激活
+#[allow(clippy::too_many_arguments)]
 pub fn place_and_focus_popup_window(
     expected_title: &str,
     anchor_x: i32,
@@ -1859,28 +1861,25 @@ where
                     }
                 }
                 DragFinish(hdrop);
-                if !paths.is_empty() {
-                    if let Some(cb) = CALLBACKS
+                if !paths.is_empty()
+                    && let Some(cb) = CALLBACKS
                         .get()
                         .and_then(|m| m.lock().ok())
                         .and_then(|g| g.get(&raw).cloned())
                     {
                         cb(paths);
                     }
-                }
                 return LRESULT(0);
             }
             if msg == WM_NCDESTROY {
-                if let Some(m) = CALLBACKS.get() {
-                    if let Ok(mut g) = m.lock() {
+                if let Some(m) = CALLBACKS.get()
+                    && let Ok(mut g) = m.lock() {
                         g.remove(&raw);
                     }
-                }
-                if let Some(reg) = INSTALLED_HWNDS.get() {
-                    if let Ok(mut g) = reg.lock() {
+                if let Some(reg) = INSTALLED_HWNDS.get()
+                    && let Ok(mut g) = reg.lock() {
                         g.unregister(raw);
                     }
-                }
                 let _ = RemoveWindowSubclass(
                     hwnd,
                     Some(elevated_drop_subclass_proc),
@@ -1898,20 +1897,18 @@ where
     }
 
     let registry = INSTALLED_HWNDS.get_or_init(|| Mutex::new(UipiDropBridgeRegistry::default()));
-    if let Ok(g) = registry.lock() {
-        if g.is_installed(raw) {
+    if let Ok(g) = registry.lock()
+        && g.is_installed(raw) {
             return true;
         }
-    }
 
     let subclass_ok = unsafe {
         // 撤销 GPUI 原生注册的高权限 OLE IDropTarget，确保系统切换至已放行 UIPI 的 WM_DROPFILES 通道
-        if let Ok(ole32) = GetModuleHandleA(PCSTR(b"ole32.dll\0".as_ptr())) {
-            if let Some(proc_fn) = GetProcAddress(ole32, PCSTR(b"RevokeDragDrop\0".as_ptr())) {
+        if let Ok(ole32) = GetModuleHandleA(PCSTR(c"ole32.dll".as_ptr().cast()))
+            && let Some(proc_fn) = GetProcAddress(ole32, PCSTR(c"RevokeDragDrop".as_ptr().cast())) {
                 let revoke: unsafe extern "system" fn(HWND) -> i32 = std::mem::transmute(proc_fn);
                 let _ = revoke(hwnd);
             }
-        }
         let mut cfs = CHANGEFILTERSTRUCT {
             cbSize: std::mem::size_of::<CHANGEFILTERSTRUCT>() as u32,
             ..Default::default()

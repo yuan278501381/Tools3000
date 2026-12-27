@@ -297,11 +297,13 @@ mod suite {
 
     #[test]
     fn viewport_payload_forwards_max_results_disabled_types_and_independent_excludes() {
-        let mut settings = SearchUserSettings::default();
-        settings.exclude_hidden = true;
-        settings.exclude_system = false;
-        settings.max_results = 350;
-        settings.disabled_result_types = vec!["bookmark".into(), "web".into()];
+        let settings = SearchUserSettings {
+            exclude_hidden: true,
+            exclude_system: false,
+            max_results: 350,
+            disabled_result_types: vec!["bookmark".into(), "web".into()],
+            ..Default::default()
+        };
 
         let payload = compose_viewport_open_payload(&settings, 42, "report");
         assert_eq!(payload["excludeHidden"], json!(true));
@@ -647,8 +649,10 @@ mod suite {
         assert!(!should_reject_viewport_open_for_empty_start_page("", false, "shortcut", false));
 
         // 3. RemoteSearchSyncSnapshot 必须感知 empty_query_show_all、exclude_system_metadata、hidden_categories 与启动页子开关变更
-        let mut s_all = SearchUserSettings::default();
-        s_all.empty_query_show_all = true;
+        let mut s_all = SearchUserSettings {
+            empty_query_show_all: true,
+            ..Default::default()
+        };
         let snap_all = RemoteSearchSyncSnapshot::capture(&s_all, "name", "all");
         s_all.empty_query_show_all = false;
         let snap_start = RemoteSearchSyncSnapshot::capture(&s_all, "name", "all");
@@ -878,8 +882,10 @@ mod suite {
 
         // 6. DEMAND_START 红线：默认分类为离线类（应用/书签/系统）或快捷启动页全部时绝不唤醒文件索引服务；
         //    默认分类为文件类（如文档）或带磁盘作用域的常用搜索，仅在用户显式呼出窗口时才按需唤醒
-        let mut s = SearchUserSettings::default();
-        s.empty_query_show_all = false;
+        let s = SearchUserSettings {
+            empty_query_show_all: false,
+            ..Default::default()
+        };
         assert!(!should_warmup_service_on_window_show(&s, "", false, "all", "name"));
         assert!(!should_warmup_service_on_window_show(&s, "", false, "app", "name"));
         assert!(!should_warmup_service_on_window_show(&s, "", false, "bookmark", "name"));

@@ -236,7 +236,7 @@ impl SettingsAppView {
                                                     if active_proc.is_empty() {
                                                         i18n::tr_zh_str("远控会话护航中")
                                                     } else {
-                                                        i18n::tr_zh_fmt_str("远控会话护航中 · {{active_proc}}", &[("active_proc", &format!("{}", active_proc))])
+                                                        i18n::tr_zh_fmt_str("远控会话护航中 · {{active_proc}}", &[("active_proc", &active_proc.to_string())])
                                                     },
                                                     pal,
                                                 )
@@ -611,7 +611,7 @@ impl SettingsAppView {
                                                                 this.invoke_host_action_and_refresh(
                                                                     "remote.updateSettings",
                                                                     json!({ "targetProcesses": next }),
-                                                                    i18n::tr_zh_fmt_str("已移除远控进程：{{p_rm}}", &[("p_rm", &format!("{}", p_rm))]),
+                                                                    i18n::tr_zh_fmt_str("已移除远控进程：{{p_rm}}", &[("p_rm", &p_rm.to_string())]),
                                                                     "remote_boost",
                                                                     cx,
                                                                 );
@@ -687,7 +687,7 @@ impl SettingsAppView {
                                                                 this.invoke_host_action_and_refresh(
                                                                     "remote.updateSettings",
                                                                     json!({ "targetClasses": next }),
-                                                                    i18n::tr_zh_fmt_str("已移除受管窗口类名：{{c_rm}}", &[("c_rm", &format!("{}", c_rm))]),
+                                                                    i18n::tr_zh_fmt_str("已移除受管窗口类名：{{c_rm}}", &[("c_rm", &c_rm.to_string())]),
                                                                     "remote_boost",
                                                                     cx,
                                                                 );
@@ -797,7 +797,7 @@ impl SettingsAppView {
                                                         let mut next = procs_for_add.clone();
                                                         if next.iter().any(|x| x.eq_ignore_ascii_case(&norm)) {
                                                             this.toast_text = Some((
-                                                                i18n::tr_zh_fmt_str("进程 {{norm}} 已在受管名单中", &[("norm", &format!("{}", norm))]),
+                                                                i18n::tr_zh_fmt_str("进程 {{norm}} 已在受管名单中", &[("norm", &norm.to_string())]),
                                                                 false,
                                                             ));
                                                             cx.notify();
@@ -814,7 +814,7 @@ impl SettingsAppView {
                                                         this.invoke_host_action_and_refresh(
                                                             "remote.updateSettings",
                                                             json!({ "targetProcesses": next }),
-                                                            i18n::tr_zh_fmt_str("已添加远控进程：{{norm}}", &[("norm", &format!("{}", norm))]),
+                                                            i18n::tr_zh_fmt_str("已添加远控进程：{{norm}}", &[("norm", &norm.to_string())]),
                                                             "remote_boost",
                                                             cx,
                                                         );
@@ -875,7 +875,7 @@ impl SettingsAppView {
                                                                 this.invoke_host_action_and_refresh(
                                                                     "remote.updateSettings",
                                                                     json!({ "targetProcesses": next }),
-                                                                    i18n::tr_zh_fmt_str("已移除远控进程：{{p_rm}}", &[("p_rm", &format!("{}", p_rm))]),
+                                                                    i18n::tr_zh_fmt_str("已移除远控进程：{{p_rm}}", &[("p_rm", &p_rm.to_string())]),
                                                                     "remote_boost",
                                                                     cx,
                                                                 );
@@ -973,7 +973,7 @@ impl SettingsAppView {
                                                         let mut next = classes_for_add.clone();
                                                         if next.iter().any(|x| x.eq_ignore_ascii_case(&raw_c)) {
                                                             this.toast_text =
-                                                                Some((i18n::tr_zh_fmt_str("窗口类名 {{raw_c}} 已存在", &[("raw_c", &format!("{}", raw_c))]), false));
+                                                                Some((i18n::tr_zh_fmt_str("窗口类名 {{raw_c}} 已存在", &[("raw_c", &raw_c.to_string())]), false));
                                                             cx.notify();
                                                             return;
                                                         }
@@ -988,7 +988,7 @@ impl SettingsAppView {
                                                         this.invoke_host_action_and_refresh(
                                                             "remote.updateSettings",
                                                             json!({ "targetClasses": next }),
-                                                            i18n::tr_zh_fmt_str("已添加受管窗口类名：{{raw_c}}", &[("raw_c", &format!("{}", raw_c))]),
+                                                            i18n::tr_zh_fmt_str("已添加受管窗口类名：{{raw_c}}", &[("raw_c", &raw_c.to_string())]),
                                                             "remote_boost",
                                                             cx,
                                                         );
@@ -1050,7 +1050,7 @@ impl SettingsAppView {
                                                                 this.invoke_host_action_and_refresh(
                                                                     "remote.updateSettings",
                                                                     json!({ "targetClasses": next }),
-                                                                    i18n::tr_zh_fmt_str("已移除受管窗口类名：{{c_rm}}", &[("c_rm", &format!("{}", c_rm))]),
+                                                                    i18n::tr_zh_fmt_str("已移除受管窗口类名：{{c_rm}}", &[("c_rm", &c_rm.to_string())]),
                                                                     "remote_boost",
                                                                     cx,
                                                                 );

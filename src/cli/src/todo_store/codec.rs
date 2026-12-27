@@ -550,7 +550,7 @@ impl WalRecord {
                 delete_tasks: json_bool(v, "delete_tasks", false),
             }),
             "upsert_task" => Some(Self::UpsertTask {
-                task: TodoTask::from_json(v.get("task")?)?,
+                task: Box::new(TodoTask::from_json(v.get("task")?)?),
             }),
             "delete_task" => Some(Self::DeleteTask {
                 task_id: v.get("task_id")?.as_str()?.to_string(),

@@ -68,7 +68,6 @@ if ($RootVerMatch.Groups[1].Value -ne $Version) {
 
 # 2. 校验各应用/共享成员及全部 crates/* 成员 Cargo.toml 继承自根 Workspace 或与 VERSION 严格一致
 Assert-WorkspaceOrExplicitCargoVersion -CargoTomlPath (Join-Path $ProjectRoot "src\viewer\Cargo.toml") -DisplayRelPath "src/viewer/Cargo.toml" -ExpectedVersion $Version
-Assert-WorkspaceOrExplicitCargoVersion -CargoTomlPath (Join-Path $ProjectRoot "src\window_kit\Cargo.toml") -DisplayRelPath "src/window_kit/Cargo.toml" -ExpectedVersion $Version
 Assert-WorkspaceOrExplicitCargoVersion -CargoTomlPath (Join-Path $ProjectRoot "src\ui_gpui\gpui_host\Cargo.toml") -DisplayRelPath "src/ui_gpui/gpui_host/Cargo.toml" -ExpectedVersion $Version
 Assert-WorkspaceOrExplicitCargoVersion -CargoTomlPath (Join-Path $ProjectRoot "src\cli\Cargo.toml") -DisplayRelPath "src/cli/Cargo.toml" -ExpectedVersion $Version
 $CratesDir = Join-Path $ProjectRoot "crates"
@@ -146,25 +145,31 @@ if (Test-Path -LiteralPath $ViewerExePath) {
     Write-Output "[INFO] 未检测到预构建二进制 ($ViewerExePath)，已完成全部源码版本单一事实源校验。"
 }
 
-# 7. 校验 Rust WindowKit 产物版本一致性
-$WindowKitExePath = Join-Path $ResolvedBinaryDir "Tools3000_WindowKit.exe"
-if (Test-Path -LiteralPath $WindowKitExePath) {
-    $WkVerInfo = (Get-Item -LiteralPath $WindowKitExePath).VersionInfo
-    $WkProdVer = [string]$WkVerInfo.ProductVersion
-    $WkSemVer = "$($WkVerInfo.ProductMajorPart).$($WkVerInfo.ProductMinorPart).$($WkVerInfo.ProductBuildPart)"
-    if ($WkProdVer -ne $Version -and ($IsPreRelease -or $WkSemVer -ne $Version)) {
-        throw "$WindowKitExePath 的 ProductVersion ($WkProdVer / $WkSemVer) 与根目录 VERSION ($Version) 不一致"
+# 7. 校验 P3 统一视觉合成器 Tools3000_Overlay.exe（已合并原 WindowKit 5 窗）产物版本与终局 7 大可执行文件
+$OverlayHostExePath = Join-Path $ResolvedBinaryDir "Tools3000_Overlay.exe"
+if (Test-Path -LiteralPath $OverlayHostExePath) {
+    $OvVerInfo = (Get-Item -LiteralPath $OverlayHostExePath).VersionInfo
+    $OvProdVer = [string]$OvVerInfo.ProductVersion
+    $OvSemVer = "$($OvVerInfo.ProductMajorPart).$($OvVerInfo.ProductMinorPart).$($OvVerInfo.ProductBuildPart)"
+    if ([string]::IsNullOrWhiteSpace($OvProdVer) -or ($OvProdVer -ne $Version -and ($IsPreRelease -or $OvSemVer -ne $Version))) {
+        throw "$OverlayHostExePath 的 ProductVersion ($OvProdVer / $OvSemVer) 为空或与根目录 VERSION ($Version) 不一致"
     }
-    Write-Output "[OK] Tools3000_WindowKit.exe ProductVersion verified: $WkProdVer"
+    Write-Output "[OK] Tools3000_Overlay.exe ProductVersion verified: $OvProdVer"
 } elseif ($RequireBinary) {
-    throw "已启用 -RequireBinary，但找不到待校验二进制: $WindowKitExePath"
+    throw "已启用 -RequireBinary，但找不到待校验二进制: $OverlayHostExePath"
 }
 
-# 8. 校验核心纯 Rust 主宿主与隔离工作进程二进制存在性（已退役旧 Slint Tools3000_ClipboardUi.dll）
-foreach ($CoreBin in @("Tools3000.exe", "Tools3000_Service.exe", "Tools3000_MediaWorker.exe")) {
+# 8. 校验核心纯 Rust 主宿主、隔离工作进程与控制薄端二进制存在性及 ProductVersion（已退役旧 WindowKit 与 Slint DLL）
+foreach ($CoreBin in @("Tools3000.exe", "Tools3000_Service.exe", "Tools3000_Worker.exe", "tools3000-cli.exe")) {
     $BinPath = Join-Path $ResolvedBinaryDir $CoreBin
     if (Test-Path -LiteralPath $BinPath) {
-        Write-Output "[OK] Pure Rust core binary verified present: $CoreBin"
+        $BinVerInfo = (Get-Item -LiteralPath $BinPath).VersionInfo
+        $BinProdVer = [string]$BinVerInfo.ProductVersion
+        $BinSemVer = "$($BinVerInfo.ProductMajorPart).$($BinVerInfo.ProductMinorPart).$($BinVerInfo.ProductBuildPart)"
+        if ([string]::IsNullOrWhiteSpace($BinProdVer) -or ($BinProdVer -ne $Version -and ($IsPreRelease -or $BinSemVer -ne $Version))) {
+            throw "$BinPath 的 ProductVersion ($BinProdVer / $BinSemVer) 为空或与根目录 VERSION ($Version) 不一致"
+        }
+        Write-Output "[OK] $CoreBin ProductVersion verified: $BinProdVer"
     } elseif ($RequireBinary) {
         throw "已启用 -RequireBinary，但找不到待校验二进制: $BinPath"
     }

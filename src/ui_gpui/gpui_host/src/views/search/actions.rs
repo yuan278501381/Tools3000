@@ -1057,12 +1057,11 @@ impl SearchAppView {
             self.open_web_search_with_engine(None, &q, window, cx);
             return;
         }
-        if let Some(calc) = &self.calc_result {
-            if calc.explicit_equals {
+        if let Some(calc) = &self.calc_result
+            && calc.explicit_equals {
                 self.copy_calc_result(false, cx);
                 return;
             }
-        }
         if self.has_any_rows() {
             self.open_selected(false, window, cx);
             return;
@@ -1510,11 +1509,10 @@ impl SearchAppView {
             let norm = item.path.replace('/', "\\").to_lowercase();
             norm != exact_lower && !norm.starts_with(&prefix_lower)
         });
-        if let Some(sel) = self.selected_idx {
-            if sel >= self.total_row_count() {
+        if let Some(sel) = self.selected_idx
+            && sel >= self.total_row_count() {
                 self.selected_idx = None;
             }
-        }
         self.last_excluded_undo_path = Some(folder.clone());
         self.action_notice = Some(i18n::tr_zh_fmt_str(
             "已从搜索中排除目录：{{path}}",
@@ -1836,6 +1834,7 @@ impl SearchAppView {
 
     // ── 全量快捷键拦截分发器 ─────────────────────────────────────────────────
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn handle_intercepted_keystroke(
         &mut self,
         key: &str,
@@ -2114,9 +2113,8 @@ impl SearchAppView {
             && !self.settings.empty_query_show_all
             && self.settings.show_pinned_items_on_empty
             && key.len() == 1
-        {
-            if let Some(digit) = key.chars().next().and_then(|c| c.to_digit(10)) {
-                if (1..=9).contains(&digit) {
+            && let Some(digit) = key.chars().next().and_then(|c| c.to_digit(10))
+                && (1..=9).contains(&digit) {
                     let target_idx = (digit - 1) as usize;
                     if let Some(item) = self
                         .settings
@@ -2130,8 +2128,6 @@ impl SearchAppView {
                         return true;
                     }
                 }
-            }
-        }
 
         // 右键菜单、列选择菜单、固定浮卡或抽屉打开时屏蔽后台列表热键穿透
         if self.context_menu.is_some()
@@ -2186,13 +2182,11 @@ impl SearchAppView {
                 return true;
             }
             if key.eq_ignore_ascii_case("f") {
-                if let Some(sel_idx) = self.selected_idx {
-                    if let Some(hit) = self.hit_cloned(sel_idx) {
-                        if self.scope_to_hit_folder(&hit, window, cx) {
+                if let Some(sel_idx) = self.selected_idx
+                    && let Some(hit) = self.hit_cloned(sel_idx)
+                        && self.scope_to_hit_folder(&hit, window, cx) {
                             return true;
                         }
-                    }
-                }
                 self.browse_folder_for_scope(cx);
                 return true;
             }
@@ -2202,9 +2196,8 @@ impl SearchAppView {
         if ((shift && !ctrl && !alt && key.eq_ignore_ascii_case("f10"))
             || key.eq_ignore_ascii_case("contextmenu"))
             && self.has_any_rows()
-        {
-            if let Some(idx) = self.effective_action_idx() {
-                if let Some(hit) = self.hit_cloned(idx) {
+            && let Some(idx) = self.effective_action_idx()
+                && let Some(hit) = self.hit_cloned(idx) {
                     self.selected_idx = Some(idx);
                     self.context_menu_active_idx = 0;
                     self.history_dropdown_open = false;
@@ -2217,8 +2210,6 @@ impl SearchAppView {
                     cx.notify();
                     return true;
                 }
-            }
-        }
 
         // 4. F5 / Ctrl+R 重建索引
         if key.eq_ignore_ascii_case("f5")
@@ -2276,9 +2267,9 @@ impl SearchAppView {
 
         // 9. Tab / Shift+Tab：优先接受/轮选智能语法补全，否则切换分类
         if !ctrl && !alt && !platform && key.eq_ignore_ascii_case("tab") {
-            if query_focused {
-                if let Some(comp) = self.active_syntax_completion() {
-                    if !comp.items.is_empty() {
+            if query_focused
+                && let Some(comp) = self.active_syntax_completion()
+                    && !comp.items.is_empty() {
                         if shift {
                             self.syntax_completion_idx =
                                 (self.syntax_completion_idx + 1) % comp.items.len();
@@ -2292,8 +2283,6 @@ impl SearchAppView {
                         }
                         return true;
                     }
-                }
-            }
             let cats = self.ordered_categories();
             if !cats.is_empty() {
                 let curr = cats
@@ -2309,29 +2298,26 @@ impl SearchAppView {
         }
 
         // 10. Alt+1..9 直切分类
-        if alt && !ctrl && !shift && key.len() == 1 {
-            if let Some(d) = key.chars().next().and_then(|c| c.to_digit(10)) {
-                if (1..=9).contains(&d) {
+        if alt && !ctrl && !shift && key.len() == 1
+            && let Some(d) = key.chars().next().and_then(|c| c.to_digit(10))
+                && (1..=9).contains(&d) {
                     let cats = self.ordered_categories();
                     if let Some(spec) = cats.get((d - 1) as usize) {
                         self.set_category(spec.id, window, cx);
                         return true;
                     }
                 }
-            }
-        }
 
         // 11. QuickLook 预览（严格遵守用户自定义 previewShortcut，不再硬编码抢占 Alt+P；列表聚焦时支持单按 Space）
         let is_preview_hk =
             matches_preview_shortcut(&self.settings.preview_shortcut, key, ctrl, alt, shift);
         let is_list_space =
             !query_focused && !ctrl && !alt && !shift && (key == "space" || key == " ");
-        if is_preview_hk || is_list_space {
-            if self.has_any_rows() {
+        if (is_preview_hk || is_list_space)
+            && self.has_any_rows() {
                 self.quick_look_selected(true, cx);
                 return true;
             }
-        }
 
         if list_focused && shift && !ctrl && !alt && !platform &&
             (key.eq_ignore_ascii_case("up") || key.eq_ignore_ascii_case("down")) {

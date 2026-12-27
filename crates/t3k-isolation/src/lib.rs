@@ -5,10 +5,17 @@
 
 pub mod constants;
 pub mod namespace;
+pub mod privilege;
 pub mod sddl;
 pub mod session;
 
 pub use namespace::{RuntimeNamespace, detect_portable_data_dir, is_path_within_root, sanitize_namespace_prefix};
+pub use privilege::{
+    DemotedMediumToken, PrivilegeLevel, ProcessPrivilegeProbe, TokenIntegrityLevel,
+    UipiHintThrottle, build_medium_il_demoted_token, detect_uipi_interception_for_pid,
+    is_uipi_blocked, probe_current_process_privilege, query_current_process_integrity_level,
+    query_process_integrity_level, query_token_integrity_level, query_token_ui_access,
+};
 pub use sddl::{build_current_user_pipe_sddl, compact_sid_tag, is_valid_windows_sid};
 pub use session::{HostOsSnapshot, SessionIdentity, probe_current_session_identity, query_current_process_user_sid};
 
@@ -114,5 +121,48 @@ mod tests {
         let os = HostOsSnapshot::probe_current();
         assert!(os.major >= 10, "major={}", os.major);
         assert!(os.build >= 17763, "build={}", os.build);
+    }
+
+    #[test]
+    fn uipi_detection_and_cooldown_throttle_work() {
+        assert!(is_uipi_blocked(
+            TokenIntegrityLevel::Medium,
+            TokenIntegrityLevel::High,
+            false
+        ));
+        assert!(!is_uipi_blocked(
+            TokenIntegrityLevel::Medium,
+            TokenIntegrityLevel::High,
+            true
+        ));
+        assert!(!is_uipi_blocked(
+            TokenIntegrityLevel::Medium,
+            TokenIntegrityLevel::Medium,
+            false
+        ));
+
+        let mut throttle = UipiHintThrottle::default();
+        // 首次触发放行
+        assert!(throttle.try_acquire_hint(1, r"C:\Windows\System32\Taskmgr.exe", 1_000));
+        // 同一 (session_id, exe) 10 分钟内拒绝重复打扰
+        assert!(!throttle.try_acquire_hint(1, "taskmgr.exe", 100_000));
+        // 不同会话或不同程序放行
+        assert!(throttle.try_acquire_hint(2, "taskmgr.exe", 100_000));
+        assert!(throttle.try_acquire_hint(1, "regedit.exe", 100_000));
+        // 超过 10 分钟冷却后放行
+        assert!(throttle.try_acquire_hint(1, "taskmgr.exe", 602_000));
+        // 永久关闭后全部静默
+        throttle.set_permanently_dismissed(true);
+        assert!(!throttle.try_acquire_hint(1, "other.exe", 999_999));
+    }
+
+    #[test]
+    fn probes_real_integrity_level_and_builds_medium_il_demoted_token() {
+        let probe = probe_current_process_privilege().expect("probe privilege");
+        assert!(probe.integrity_level >= TokenIntegrityLevel::Low);
+
+        let demoted = build_medium_il_demoted_token().expect("build Medium-IL demoted token");
+        let il = demoted.integrity_level().expect("query demoted IL");
+        assert!(il.is_medium_or_lower(), "demoted IL must be <= Medium, got {il:?}");
     }
 }

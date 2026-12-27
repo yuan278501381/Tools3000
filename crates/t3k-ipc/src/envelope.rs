@@ -9,7 +9,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     ASFW_ANY, AllowSetForegroundWindow, GetForegroundWindow, GetWindowThreadProcessId,
 };
 
-/// 全双工统一信封（与 GPUI/Slint 宿主客户端 1:1 字段对齐）。
+/// 全双工统一信封（与 GPUI/Slint 宿主客户端 1:1 字段对齐，向后兼容追加可选 `traceId`）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HostEnvelope {
@@ -23,6 +23,8 @@ pub struct HostEnvelope {
     pub method: String,
     #[serde(default)]
     pub payload: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trace_id: Option<String>,
 }
 
 impl HostEnvelope {
@@ -33,6 +35,7 @@ impl HostEnvelope {
             target: "host".to_string(),
             method: "ready".to_string(),
             payload,
+            trace_id: None,
         }
     }
 
@@ -43,6 +46,7 @@ impl HostEnvelope {
             target: "host".to_string(),
             method: "ping".to_string(),
             payload: json!({}),
+            trace_id: None,
         }
     }
 
@@ -53,6 +57,7 @@ impl HostEnvelope {
             target: "host".to_string(),
             method: "pong".to_string(),
             payload: json!({ "ok": true }),
+            trace_id: None,
         }
     }
 
@@ -63,6 +68,7 @@ impl HostEnvelope {
             target: target.into(),
             method: method.into(),
             payload,
+            trace_id: None,
         }
     }
 
@@ -78,6 +84,7 @@ impl HostEnvelope {
             target: target.into(),
             method: method.into(),
             payload,
+            trace_id: None,
         }
     }
 
@@ -88,6 +95,7 @@ impl HostEnvelope {
             target: target.into(),
             method: method.into(),
             payload,
+            trace_id: None,
         }
     }
 
@@ -98,6 +106,7 @@ impl HostEnvelope {
             target: target.into(),
             method: method.into(),
             payload,
+            trace_id: None,
         }
     }
 
@@ -108,7 +117,16 @@ impl HostEnvelope {
             target: "*".to_string(),
             method: "shutdown".to_string(),
             payload: json!({}),
+            trace_id: None,
         }
+    }
+
+    pub fn with_trace_id(mut self, trace_id: impl Into<String>) -> Self {
+        let tid = trace_id.into();
+        if !tid.trim().is_empty() {
+            self.trace_id = Some(tid);
+        }
+        self
     }
 }
 
@@ -249,8 +267,17 @@ mod tests {
     fn host_envelope_serde_and_pipe_args_parsing() {
         let env = HostEnvelope::rpc(7, "settings", "config.get", json!({ "key": "/general/theme" }));
         let raw = serde_json::to_string(&env).unwrap();
+        assert!(!raw.contains("traceId"));
         let back: HostEnvelope = serde_json::from_str(&raw).unwrap();
         assert_eq!(back, env);
+
+        // 向后兼容可选 traceId 字段
+        let env_tr = HostEnvelope::rpc(8, "settings", "config.get", json!({}))
+            .with_trace_id("tr-env-8");
+        let raw_tr = serde_json::to_string(&env_tr).unwrap();
+        assert!(raw_tr.contains("\"traceId\":\"tr-env-8\""));
+        let back_tr: HostEnvelope = serde_json::from_str(&raw_tr).unwrap();
+        assert_eq!(back_tr.trace_id.as_deref(), Some("tr-env-8"));
 
         let args = parse_host_pipe_args([
             "Tools3000_GpuiHost.exe",

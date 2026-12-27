@@ -6,9 +6,11 @@ param(
     [ValidateRange(250, 60000)]
     [int]$SampleIntervalMilliseconds = 1000,
     [string]$ExecutablePath = $(
-        $t3000 = (Join-Path $PSScriptRoot '..\build\bin\Release\Tools3000.exe')
-        if (Test-Path $t3000) { $t3000 } else { (Join-Path $PSScriptRoot '..\build\bin\Release\Tools3000.exe') }
+        $d1 = (Join-Path $PSScriptRoot '..\deploy_dist\Tools3000.exe')
+        $r1 = (Join-Path $PSScriptRoot '..\target\release\Tools3000.exe')
+        if (Test-Path $d1) { $d1 } elseif (Test-Path $r1) { $r1 } else { $d1 }
     ),
+    [string]$Namespace = "Tools3000RustE2E",
     [ValidateRange(1, 30)]
     [int]$Iterations = 5,
     [int]$TargetPid = 0
@@ -37,9 +39,13 @@ function Get-BaselinePaths {
 }
 
 function Assert-BenchmarkHostIsNotRunning {
-    $alreadyRunning = @(Get-Process -Name 'Tools3000' -ErrorAction SilentlyContinue)
+    $repoNorm = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path.Replace('/', '\').TrimEnd('\') + '\'
+    $alreadyRunning = @(Get-CimInstance Win32_Process -Filter "Name='Tools3000.exe'" -ErrorAction SilentlyContinue | Where-Object {
+        $ep = [string]$_.ExecutablePath
+        (-not [string]::IsNullOrWhiteSpace($ep)) -and $ep.Replace('/', '\').StartsWith($repoNorm, [System.StringComparison]::OrdinalIgnoreCase)
+    })
     if ($alreadyRunning.Count -gt 0) {
-        throw '检测到现有 Tools3000 进程；基准拒绝接管或终止用户会话。请完全退出后重试。'
+        throw "检测到本仓库沙箱内现有 Tools3000 进程；基准拒绝接管或终止活跃测试会话 (PID=$(($alreadyRunning | ForEach-Object { $_.ProcessId }) -join ','))."
     }
 }
 
@@ -53,24 +59,34 @@ function Measure-ColdStart {
     New-Item -ItemType Directory -Force -Path $Paths.Directory | Out-Null
     Get-MachineMetadata | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $Paths.Machine -Encoding utf8
     $runs = @()
+    $sandboxBase = Join-Path $Paths.Directory "cold-start-sandbox"
+    New-Item -ItemType Directory -Force -Path $sandboxBase | Out-Null
     for ($index = 1; $index -le $RunCount; ++$index) {
         $snapshot = Join-Path $Paths.Directory ('cold-start-{0:D3}.json' -f $index)
-        $outputArgument = '--performance-baseline-output="' + $snapshot.Replace('"', '""') + '"'
-        $process = Start-Process -FilePath $programPath -ArgumentList @('--silent', $outputArgument) -PassThru
+        $runDataDir = Join-Path $sandboxBase ("run-{0:D3}" -f $index)
+        New-Item -ItemType Directory -Force -Path $runDataDir | Out-Null
+        $psi = [System.Diagnostics.ProcessStartInfo]::new()
+        $psi.FileName = $programPath
+        $psi.WorkingDirectory = Split-Path -Parent $programPath
+        $psi.UseShellExecute = $false
+        $psi.Arguments = "--probe-startup --namespace $Namespace --data-dir `"$runDataDir`" --no-elevate"
+        $psi.RedirectStandardOutput = $true
+        $psi.EnvironmentVariables["TOOLS3000_RUNTIME_NS"] = $Namespace
+        $psi.EnvironmentVariables["TOOLS3000_DATA_DIR"] = $runDataDir
+        $psi.EnvironmentVariables["TOOLS3000_DATA_ROOT"] = $runDataDir
+        $psi.EnvironmentVariables["TOOLS3000_ALLOW_SCM_SERVICE"] = "0"
+        $swRun = [System.Diagnostics.Stopwatch]::StartNew()
+        $process = [System.Diagnostics.Process]::Start($psi)
+        $stdoutTask = $process.StandardOutput.ReadToEndAsync()
         if (-not $process.WaitForExit(120000)) {
-            # This is the exact process spawned above, never a process selected
-            # by name. A hung benchmark must not leave a test host resident.
             Stop-Process -Id $process.Id -Force
             throw "第 $index 次冷启动基准超过 120 秒"
         }
+        $stdoutText = $stdoutTask.GetAwaiter().GetResult()
+        $swRun.Stop()
         if ($process.ExitCode -ne 0) { throw "第 $index 次冷启动进程退出码为 $($process.ExitCode)" }
-        if (-not (Test-Path -LiteralPath $snapshot -PathType Leaf)) {
-            throw "第 $index 次未生成启动快照：$snapshot"
-        }
-        $document = Get-Content -LiteralPath $snapshot -Raw | ConvertFrom-Json
-        $latency = $document.metrics.latencies.'startup.core'.lastMs
-        if ($null -eq $latency) { throw "第 $index 次快照缺少 startup.core 延迟" }
-        $runs += [pscustomobject]@{ iteration = $index; snapshot = $snapshot; startupCoreMs = [double]$latency }
+        [System.IO.File]::WriteAllText($snapshot, $stdoutText, [System.Text.UTF8Encoding]::new($false))
+        $runs += [pscustomobject]@{ iteration = $index; snapshot = $snapshot; startupCoreMs = [math]::Round($swRun.Elapsed.TotalMilliseconds, 2) }
     }
     [double[]]$values = @($runs | ForEach-Object { $_.startupCoreMs })
     [pscustomobject]@{
@@ -98,14 +114,21 @@ function Measure-SearchFirstOpen {
     New-Item -ItemType Directory -Force -Path $Paths.Directory | Out-Null
     Get-MachineMetadata | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $Paths.Machine -Encoding utf8
     $runs = @()
+    $sandboxBase = Join-Path $Paths.Directory "search-first-open-sandbox"
+    New-Item -ItemType Directory -Force -Path $sandboxBase | Out-Null
     for ($index = 1; $index -le $RunCount; ++$index) {
         $snapshot = Join-Path $Paths.Directory ('search-first-open-{0:D3}.json' -f $index)
+        $runDataDir = Join-Path $sandboxBase ("run-{0:D3}" -f $index)
+        New-Item -ItemType Directory -Force -Path $runDataDir | Out-Null
         $outputArgument = '--performance-baseline-output="' + $snapshot.Replace('"', '""') + '"'
-        # This is an opt-in benchmark-only launch. The host triggers the real
-        # GPUI search host, records search.hostShow, hides it after one message-pump
-        # turn, and exits. It never sends synthetic input to another process.
+        $searchEnv = @{
+            TOOLS3000_RUNTIME_NS = $Namespace
+            TOOLS3000_DATA_DIR = $runDataDir
+            TOOLS3000_DATA_ROOT = $runDataDir
+            TOOLS3000_ALLOW_SCM_SERVICE = "0"
+        }
         $process = Start-Process -FilePath $programPath -ArgumentList @(
-            '--silent', $outputArgument, '--performance-baseline-scenario=search-first-open') -PassThru
+            '--silent', '--no-elevate', '--namespace', $Namespace, $outputArgument, '--performance-baseline-scenario=search-first-open') -Environment $searchEnv -PassThru
         if (-not $process.WaitForExit(120000)) {
             Stop-Process -Id $process.Id -Force
             throw "第 $index 次搜索首开基准超过 120 秒"
@@ -203,8 +226,11 @@ public static class Tools3000BaselineNative {
 }
 '@
 
+    $repoNorm = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path.Replace('/', '\').TrimEnd('\') + '\'
     while (-not (Test-Path -LiteralPath $Paths.StopFile)) {
-        $processes = @(Get-Process -Name 'Tools3000' -ErrorAction SilentlyContinue)
+        $processes = @(Get-Process -Name 'Tools3000' -ErrorAction SilentlyContinue | Where-Object {
+            try { ([string]$_.Path).Replace('/', '\').StartsWith($repoNorm, [System.StringComparison]::OrdinalIgnoreCase) } catch { $false }
+        })
         foreach ($process in $processes) {
             [pscustomobject]@{
                 timestampUtc = [DateTime]::UtcNow.ToString('o')
@@ -223,19 +249,23 @@ public static class Tools3000BaselineNative {
 function Get-Tools3000ProcessTreeSnapshot {
     param([int]$RootPid = 0)
 
-    $cimProcs = @(Get-CimInstance Win32_Process -Filter "Name='Tools3000.exe' OR Name='Tools3000_GpuiHost.exe' OR Name='Tools3000_WindowKit.exe' OR Name='Tools3000_Service.exe'" -ErrorAction SilentlyContinue)
+    $repoNorm = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path.Replace('/', '\').TrimEnd('\') + '\'
+    $cimProcs = @(Get-CimInstance Win32_Process -Filter "Name LIKE 'Tools3000%' OR Name='tools3000-cli.exe'" -ErrorAction SilentlyContinue | Where-Object {
+        $ep = [string]$_.ExecutablePath
+        (-not [string]::IsNullOrWhiteSpace($ep)) -and $ep.Replace('/', '\').StartsWith($repoNorm, [System.StringComparison]::OrdinalIgnoreCase)
+    })
     $byId = @{}
     foreach ($p in $cimProcs) { $byId[[int]$p.ProcessId] = $p }
 
     $roots = if ($RootPid -gt 0 -and $byId.ContainsKey($RootPid)) {
         @($byId[$RootPid])
     } else {
-        @($cimProcs | Where-Object { $_.Name -ieq 'Tools3000.exe' -and ([string]$_.CommandLine) -notmatch '--worker=' })
+        @($cimProcs | Where-Object { $_.Name -ieq 'Tools3000.exe' })
     }
     $rootIdSet = [System.Collections.Generic.HashSet[int]]::new()
     foreach ($r in $roots) { [void]$rootIdSet.Add([int]$r.ProcessId) }
 
-    # 递归收拢归属于目标 Tools3000 主进程的所有子孙进程 (Tools3000_GpuiHost / Tools3000_WindowKit / --worker=*)
+    # 递归收拢归属于目标 Tools3000 主进程的所有子孙进程 (P2 GpuiHost / P3 Overlay / P4 Worker / P5 Service / P6 Viewer/CLI)
     $treeIds = [System.Collections.Generic.HashSet[int]]::new($rootIdSet)
     if ($RootPid -gt 0) {
         foreach ($r in $roots) {
@@ -278,10 +308,16 @@ function Get-Tools3000ProcessTreeSnapshot {
             'search-service'
         } elseif ($p.Name -ieq 'Tools3000_GpuiHost.exe') {
             'gpui-host'
-        } elseif ($p.Name -ieq 'Tools3000_WindowKit.exe') {
-            'window-kit'
+        } elseif ($p.Name -ieq 'Tools3000_Overlay.exe') {
+            'overlay-host'
+        } elseif ($p.Name -ieq 'Tools3000_Worker.exe') {
+            if ($cmd -match '--worker=([a-zA-Z0-9_-]+)') { "worker:$($Matches[1])" } else { 'worker' }
+        } elseif ($p.Name -ieq 'Tools3000_Picasa_Viewer.exe') {
+            'picasa-viewer'
+        } elseif ($p.Name -ieq 'tools3000-cli.exe') {
+            'cli'
         } elseif ($p.Name -ieq 'Tools3000.exe') {
-            if ($cmd -match '--worker=([a-zA-Z0-9_-]+)') { "worker:$($Matches[1])" } else { 'host' }
+            'host'
         } else {
             $p.Name
         }
@@ -327,31 +363,41 @@ function Get-Tools3000ProcessTreeSnapshot {
 function Invoke-ColdModuleGateCheck {
     param([int]$RootPid = 0)
 
+    $repoNorm = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path.Replace('/', '\').TrimEnd('\') + '\'
     $target = if ($RootPid -gt 0) {
         Get-Process -Id $RootPid -ErrorAction SilentlyContinue
     } else {
-        Get-Process -Name 'Tools3000' -ErrorAction SilentlyContinue | Select-Object -First 1
+        Get-Process -Name 'Tools3000' -ErrorAction SilentlyContinue | Where-Object {
+            try { ([string]$_.Path).Replace('/', '\').StartsWith($repoNorm, [System.StringComparison]::OrdinalIgnoreCase) } catch { $false }
+        } | Select-Object -First 1
     }
     if (-not $target) {
         throw '未找到运行中的 Tools3000.exe 进程，无法校验冷启动 DLL 加载门禁。'
     }
 
-    $forbiddenColdDlls = @(
-        'avcodec-62.dll', 'avformat-62.dll', 'avutil-60.dll', 'swscale-9.dll', 'swresample-6.dll',
-        'libwebp.dll', 'libwebpmux.dll',
-        'opencv_imgproc4.dll', 'opencv_imgcodecs4.dll', 'opencv_photo4.dll', 'opencv_dnn4.dll', 'opencv_objdetect4.dll',
-        'libprotobuf.dll', 'directml.dll',
-        'clr.dll', 'mscorlib.ni.dll', 'coreclr.dll'
+    $forbiddenColdPrefixes = @(
+        'd3d11', 'dxgi', 'd2d1', 'dcomp', 'onnxruntime',
+        'avcodec', 'avformat', 'avutil', 'swscale', 'swresample',
+        'opencv', 'webview2loader', 'msedgewebview2',
+        'libwebp', 'libprotobuf', 'directml',
+        'clr', 'mscorlib.ni', 'coreclr', 'mscoree'
     )
     $loadedNames = @($target.Modules | ForEach-Object { $_.ModuleName })
-    $loadedSet = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-    foreach ($n in $loadedNames) { [void]$loadedSet.Add($n) }
-
-    $violations = @($forbiddenColdDlls | Where-Object { $loadedSet.Contains($_) })
+    $violations = @()
+    foreach ($n in $loadedNames) {
+        $stem = [System.IO.Path]::GetFileNameWithoutExtension($n).ToLowerInvariant()
+        foreach ($pfx in $forbiddenColdPrefixes) {
+            if ($stem -eq $pfx -or $stem.StartsWith($pfx)) {
+                $violations += $n
+                break
+            }
+        }
+    }
+    $violations = @($violations | Select-Object -Unique)
     return [pscustomobject]@{
         pid = $target.Id
         totalLoadedModules = $loadedNames.Count
-        checkedDeferredDllCount = $forbiddenColdDlls.Count
+        checkedDeferredDllCount = $forbiddenColdPrefixes.Count
         violations = $violations
         passed = ($violations.Count -eq 0)
     }

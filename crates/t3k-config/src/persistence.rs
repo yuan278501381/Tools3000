@@ -24,9 +24,17 @@ use t3k_system::fs_atomic::{
 
 use crate::constants::{
     CONFIG_BACKUP_SUFFIX, CONFIG_CORRUPT_PREFIX, DEFAULT_CONFIG_FILENAME, HDD_DIRTY_DEBOUNCE_MS,
-    MAX_TRANSFER_CONFIG_BYTES, SSD_DIRTY_DEBOUNCE_MS, WILDCARD_NOTIFICATION_KEY,
+    MAX_TRANSFER_CONFIG_BYTES, PIPE_TOKEN_POINTER, SSD_DIRTY_DEBOUNCE_MS,
+    WILDCARD_NOTIFICATION_KEY,
 };
-use crate::store::ConfigStore;
+use crate::dpapi::{protect_secret_value, unprotect_secret_value};
+use crate::migration::migrate_legacy_feature_switches;
+use crate::policy::{ClipboardDlpPolicy, ConfigWriteError};
+use crate::rollback::{
+    L2PatchOutcome, RollbackSnapshotInfo, compute_merge_patch_diff,
+    list_rollback_snapshots_in_dir, load_rollback_snapshot, write_rollback_snapshot,
+};
+use crate::store::{ConfigStore, merge_patch_would_change};
 
 /// 启动加载阶段的状态回执。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -352,6 +360,7 @@ impl PersistedConfigManager {
         });
 
         let outcome = Self::load_or_recover(&inner)?;
+        inner.store.reload_gpo_policies();
         inner.initialized.store(true, Ordering::Release);
 
         let worker_inner = Arc::clone(&inner);
@@ -375,7 +384,7 @@ impl PersistedConfigManager {
             Err(p) => p.into_inner(),
         };
 
-        let (loaded, outcome, should_write_primary) = match fs::metadata(&inner.config_path) {
+        let (mut loaded, outcome, mut should_write_primary) = match fs::metadata(&inner.config_path) {
             Err(_) => {
                 if let Some(bak) = try_load_valid_backup(&inner.config_path) {
                     t3k_warn!(
@@ -431,6 +440,11 @@ impl PersistedConfigManager {
                 }
             }
         };
+
+        if migrate_legacy_feature_switches(&mut loaded) {
+            t3k_info!("R3.1 独立功能开关已从旧版 /plugins/capture/enabled 自动迁移");
+            should_write_primary = true;
+        }
 
         if should_write_primary {
             inner.write_snapshot_locked(&loaded)?;
@@ -557,6 +571,211 @@ impl PersistedConfigManager {
             let _ = h.join();
         }
         let _ = self.inner.flush_sync();
+    }
+
+    /// 判断指定 JSON Pointer 是否受 GPO/MDM 策略锁定。
+    pub fn is_policy_locked(&self, pointer: &str) -> bool {
+        self.inner.store.is_policy_locked(pointer)
+    }
+
+    /// 读取当前生效的 `network.airgap_mode`。
+    pub fn is_airgap_mode_enabled(&self) -> bool {
+        self.inner.store.is_airgap_mode_enabled()
+    }
+
+    /// 读取当前生效的剪贴板 DLP/TTL 企业策略。
+    pub fn clipboard_dlp_policy(&self) -> ClipboardDlpPolicy {
+        self.inner.store.clipboard_dlp_policy()
+    }
+
+    /// 策略受控设置单个配置项；命中 GPO 锁定返回 `E_POLICY_LOCKED`。
+    pub fn set_value_checked(&self, pointer: &str, value: Value) -> Result<bool, ConfigWriteError> {
+        let changed = self.inner.store.set_value_checked(pointer, value)?;
+        if changed {
+            self.inner.mark_dirty_and_schedule();
+        }
+        Ok(changed)
+    }
+
+    /// 策略受控 `merge_patch`；命中 GPO 锁定返回 `E_POLICY_LOCKED`。
+    pub fn merge_patch_checked(
+        &self,
+        patch: &Value,
+        notification_key: &str,
+    ) -> Result<bool, ConfigWriteError> {
+        let changed = self.inner.store.merge_patch_checked(patch, notification_key)?;
+        if changed {
+            self.inner.mark_dirty_and_schedule();
+        }
+        Ok(changed)
+    }
+
+    /// 使用 Windows DPAPI 加密保存敏感凭证配置指针。
+    pub fn set_protected_secret(&self, pointer: &str, plaintext: &str) -> Result<bool, String> {
+        if self.is_policy_locked(pointer) {
+            return Err(ConfigWriteError::PolicyLocked {
+                pointer: pointer.to_string(),
+            }
+            .to_string());
+        }
+        let envelope = protect_secret_value(plaintext)?;
+        self.set_value(pointer, Value::String(envelope))
+    }
+
+    /// 读取并 DPAPI 解密敏感凭证配置指针（历史明文兼容直返）。
+    pub fn get_protected_secret(&self, pointer: &str) -> Result<Option<String>, String> {
+        let Some(raw) = self
+            .inner
+            .store
+            .get_effective_value(pointer)
+            .and_then(|v| v.as_str().map(ToString::to_string))
+        else {
+            return Ok(None);
+        };
+        unprotect_secret_value(&raw).map(Some)
+    }
+
+    /// 手动创建一份 L2 回滚快照 `config.rollback.<seq>.json`。
+    pub fn save_rollback_snapshot(&self) -> io::Result<RollbackSnapshotInfo> {
+        let dir = self
+            .inner
+            .config_path
+            .parent()
+            .unwrap_or_else(|| Path::new("."));
+        let snap = self.inner.store.snapshot();
+        write_rollback_snapshot(dir, &snap)
+    }
+
+    /// 列出所有可用的 L2 回滚快照（按 `seq` 降序）。
+    pub fn list_rollback_snapshots(&self) -> Vec<RollbackSnapshotInfo> {
+        let dir = self
+            .inner
+            .config_path
+            .parent()
+            .unwrap_or_else(|| Path::new("."));
+        list_rollback_snapshots_in_dir(dir)
+    }
+
+    /// L2 受控配置写入：校验 GPO 锁、支持 `--dry-run` 变更 Diff 预览、并在真实写入前自动落盘 `config.rollback.<seq>.json`。
+    pub fn apply_l2_patch_with_rollback(
+        &self,
+        patch: &Value,
+        dry_run: bool,
+        notification_key: &str,
+    ) -> Result<L2PatchOutcome, ConfigWriteError> {
+        if !patch.is_object() {
+            return Err(ConfigWriteError::InvalidInput(
+                "L2 merge patch root must be a JSON object".to_string(),
+            ));
+        }
+        self.merge_patch_lock_precheck(patch)?;
+
+        let before = self.inner.store.snapshot();
+        let would_change = merge_patch_would_change(&before, patch);
+        let diff = compute_merge_patch_diff(&before, patch);
+        if dry_run || !would_change {
+            return Ok(L2PatchOutcome {
+                dry_run,
+                changed: would_change,
+                rollback_seq: None,
+                diff,
+            });
+        }
+
+        let dir = self
+            .inner
+            .config_path
+            .parent()
+            .unwrap_or_else(|| Path::new("."));
+        let rb = write_rollback_snapshot(dir, &before)
+            .map_err(|e| ConfigWriteError::InvalidInput(format!("failed writing rollback snapshot: {e}")))?;
+
+        let changed = self.merge_patch_checked(patch, notification_key)?;
+        Ok(L2PatchOutcome {
+            dry_run: false,
+            changed,
+            rollback_seq: Some(rb.seq),
+            diff,
+        })
+    }
+
+    /// 一键回滚至最新 `config.rollback.<seq>.json` 快照（保留 `/search/pipeToken` 不变量）。
+    pub fn rollback_to_latest(&self) -> Result<u64, String> {
+        let list = self.list_rollback_snapshots();
+        let Some(latest) = list.first() else {
+            return Err("no config rollback snapshot available".to_string());
+        };
+        self.rollback_to_seq(latest.seq)
+    }
+
+    /// 回滚至指定序号的 `config.rollback.<seq>.json` 快照。
+    pub fn rollback_to_seq(&self, seq: u64) -> Result<u64, String> {
+        let dir = self
+            .inner
+            .config_path
+            .parent()
+            .unwrap_or_else(|| Path::new("."));
+        let mut target = load_rollback_snapshot(dir, seq)?;
+
+        // 保留当前有效 /search/pipeToken 不变量
+        if let Some(tok) = self
+            .inner
+            .store
+            .get_value(PIPE_TOKEN_POINTER)
+            .and_then(|v| v.as_str().map(ToString::to_string))
+            .filter(|s| !s.is_empty())
+            && let Some(obj) = target.as_object_mut()
+        {
+            let search = obj
+                .entry("search".to_string())
+                .or_insert_with(|| Value::Object(Map::new()));
+            if let Some(so) = search.as_object_mut() {
+                so.insert("pipeToken".to_string(), Value::String(tok));
+            }
+        }
+
+        self.inner
+            .store
+            .replace_root(target, WILDCARD_NOTIFICATION_KEY)?;
+        let snapshot = self.inner.store.snapshot();
+        {
+            let _io = self.inner.io_mutex.lock().unwrap_or_else(|p| p.into_inner());
+            self.inner
+                .write_snapshot_locked(&snapshot)
+                .map_err(|e| format!("failed flushing rolled-back config: {e}"))?;
+        }
+        Ok(seq)
+    }
+
+    fn merge_patch_lock_precheck(&self, patch: &Value) -> Result<(), ConfigWriteError> {
+        let temp_store_check = self.inner.store.is_policy_locked("/");
+        if temp_store_check {
+            // 若根指针未被整树锁定则逐叶检查
+        }
+        let mut leaves = Vec::new();
+        collect_patch_leaves(patch, "", &mut leaves);
+        for leaf in leaves {
+            if self.is_policy_locked(&leaf) {
+                return Err(ConfigWriteError::PolicyLocked { pointer: leaf });
+            }
+        }
+        Ok(())
+    }
+}
+
+fn collect_patch_leaves(val: &Value, prefix: &str, out: &mut Vec<String>) {
+    match val {
+        Value::Object(map) if !map.is_empty() => {
+            for (k, v) in map {
+                let next = format!("{prefix}/{k}");
+                collect_patch_leaves(v, &next, out);
+            }
+        }
+        _ => {
+            if !prefix.is_empty() {
+                out.push(prefix.to_string());
+            }
+        }
     }
 }
 
@@ -694,6 +913,71 @@ mod tests {
         oversized[last] = b'}';
         fs::write(&huge, &oversized).unwrap();
         assert!(mgr.import_from(&huge).is_err());
+
+        mgr.shutdown();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn r31_migration_l2_rollback_and_dpapi_secret_work_end_to_end() {
+        let dir = unique_dir("r31_l2_dpapi");
+        // 写入仅含老版 /plugins/capture/enabled 的旧版 config.json
+        fs::write(
+            dir.join(DEFAULT_CONFIG_FILENAME),
+            r#"{"plugins":{"capture":{"enabled":false}},"search":{"pipeToken":"keep-token-123"},"general":{"theme":"light"}}"#,
+        )
+        .unwrap();
+
+        let (mgr, outcome) = PersistedConfigManager::open(&dir).unwrap();
+        assert_eq!(outcome, LoadOutcome::LoadedPrimary);
+
+        // 验证 R3.1 自动迁移继承 /plugins/capture/enabled = false
+        assert!(!mgr.store().get_or("/features/screenshot/enabled", true));
+        assert!(!mgr.store().get_or("/features/recording/enabled", true));
+        assert!(!mgr.store().get_or("/features/pin/enabled", true));
+        assert!(!mgr.store().get_or("/ocr/enabled", true));
+
+        // 1. L2 --dry-run 仅产出预览 Diff，不修改内存、不写回滚快照
+        let dry = mgr
+            .apply_l2_patch_with_rollback(&json!({ "general": { "theme": "dark" } }), true, "*")
+            .unwrap();
+        assert!(dry.dry_run && dry.changed);
+        assert!(dry.rollback_seq.is_none());
+        assert_eq!(mgr.store().get_or("/general/theme", String::new()), "light");
+        assert!(mgr.list_rollback_snapshots().is_empty());
+
+        // 2. 真实 L2 写入自动写 config.rollback.1.json 并更新内存
+        let applied = mgr
+            .apply_l2_patch_with_rollback(&json!({ "general": { "theme": "dark" } }), false, "*")
+            .unwrap();
+        assert!(!applied.dry_run && applied.changed);
+        assert_eq!(applied.rollback_seq, Some(1));
+        assert_eq!(mgr.store().get_or("/general/theme", String::new()), "dark");
+        assert!(dir.join("config.rollback.1.json").is_file());
+
+        // 3. DPAPI 密钥写入与解密（密文落盘、解密还原明文）
+        mgr.set_protected_secret("/translate/apiKey", "sk-secret-999").unwrap();
+        let raw_stored = mgr
+            .store()
+            .get_value("/translate/apiKey")
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(crate::dpapi::is_dpapi_protected(&raw_stored));
+        assert_eq!(
+            mgr.get_protected_secret("/translate/apiKey").unwrap().as_deref(),
+            Some("sk-secret-999")
+        );
+
+        // 4. 一键回滚恢复至修改前（且永久保留 /search/pipeToken）
+        let rolled_seq = mgr.rollback_to_latest().unwrap();
+        assert_eq!(rolled_seq, 1);
+        assert_eq!(mgr.store().get_or("/general/theme", String::new()), "light");
+        assert_eq!(
+            mgr.store().get_or("/search/pipeToken", String::new()),
+            "keep-token-123"
+        );
 
         mgr.shutdown();
         let _ = fs::remove_dir_all(&dir);

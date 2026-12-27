@@ -481,6 +481,7 @@ pub fn build_search_window_options(title: &str, width_px: f32, height_px: f32, c
 }
 
 /// 纯函数：计算设置中心/独立工作台目标物理矩形（支持同屏 1:1 复原、跨屏按比例落位、首次按 UI 缩放同比放大并严格工作区安全钳制居中）
+#[allow(clippy::too_many_arguments)]
 pub fn resolve_settings_target_rect_phys_scaled(
     saved: Option<&SearchWindowPlacement>,
     target_monitor_device: &str,
@@ -549,6 +550,7 @@ pub fn resolve_settings_target_rect_phys_scaled(
 
 /// 纯函数：计算设置中心目标物理矩形（默认 1.0 倍率兼容入口，供确定性几何单测复用）
 #[cfg(test)]
+#[allow(clippy::too_many_arguments)]
 pub fn resolve_settings_target_rect_phys(
     saved: Option<&SearchWindowPlacement>,
     target_monitor_device: &str,
@@ -879,6 +881,7 @@ pub fn restore_translator_window_placement_and_check_maximized(expected_title: &
 }
 
 /// 纯几何目标矩形计算（跨多显示器 + 混合 DPI + 拔屏兜底 + UI 缩放自适应，完整单元测试覆盖）
+#[allow(clippy::too_many_arguments)]
 pub fn resolve_search_target_rect_phys_scaled(
     saved: Option<&SearchWindowPlacement>,
     target_monitor_device: &str,
@@ -1135,8 +1138,8 @@ pub fn restore_search_window_placement_and_check_maximized(expected_title: &str)
 /// 将搜索窗口精准落位到「当前鼠标所在显示器 + 当前活动虚拟桌面」，1:1 复原记忆的尺寸与位置
 pub fn restore_search_window_placement_on_cursor_monitor(expected_title: &str) -> bool {
     let (ok, want_max) = restore_search_window_placement_and_check_maximized(expected_title);
-    if ok && want_max {
-        if let Some(hwnd) = find_own_window_by_title(expected_title) {
+    if ok && want_max
+        && let Some(hwnd) = find_own_window_by_title(expected_title) {
             unsafe {
                 let _ = ShowWindowAsync(
                     hwnd,
@@ -1144,7 +1147,6 @@ pub fn restore_search_window_placement_on_cursor_monitor(expected_title: &str) -
                 );
             }
         }
-    }
     ok
 }
 
@@ -1161,7 +1163,7 @@ pub(crate) async fn reveal_remembered_window_after_first_frame(
     cx: &mut AsyncApp,
 ) {
     if sync_color_profile_for_window_title(title) {
-        let _ = cx.update(|cx| {
+        cx.update(|cx| {
             let _ = handle.update(cx, |_, window, cx| {
                 apply_gpui_theme(live_dark, &accent_after, Some(window), cx);
             });
@@ -1172,7 +1174,7 @@ pub(crate) async fn reveal_remembered_window_after_first_frame(
 
     let revealed_once = Arc::new(AtomicBool::new(false));
     let reveal_on_frame_once = revealed_once.clone();
-    let _ = cx.update(|cx| {
+    cx.update(|cx| {
         let _ = handle.update(cx, |_, window, _cx| {
             if power_monitor::is_display_power_off() {
                 return;
@@ -1264,7 +1266,7 @@ pub(crate) fn sync_opened_window_color_profile_async(
     cx: &mut AsyncApp,
 ) {
     if sync_color_profile_for_window_title(title) {
-        let _ = cx.update(|cx| {
+        cx.update(|cx| {
             let _ = handle.update(cx, |_, window, cx| {
                 apply_gpui_theme(dark, accent, Some(window), cx);
             });

@@ -82,7 +82,7 @@ pub fn unresolved_alert_entries(task: &TodoTask) -> Vec<&TaskLedgerEntry> {
         .iter()
         .filter(|e| !e.resolved && matches!(e.kind, LedgerKind::Error | LedgerKind::Pending))
         .collect();
-    alerts.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+    alerts.sort_by_key(|a| std::cmp::Reverse(a.created_at));
     alerts
 }
 
@@ -224,8 +224,8 @@ impl TodoStore {
             };
             let mut step_title_snapshot = String::new();
             let mut matched_step_id = None;
-            if let Some(ref sid) = params.step_id {
-                if let Some(step) = task.steps.iter_mut().find(|s| s.id == *sid) {
+            if let Some(ref sid) = params.step_id
+                && let Some(step) = task.steps.iter_mut().find(|s| s.id == *sid) {
                     matched_step_id = Some(step.id.clone());
                     step_title_snapshot = step.title.clone();
                     step.updated_at = now;
@@ -244,15 +244,13 @@ impl TodoStore {
                         };
                     }
                 }
-            }
 
-            if let Some(ref res_id) = params.resolve_entry_id {
-                if let Some(old) = task.ledger.iter_mut().find(|e| e.id == *res_id) {
+            if let Some(ref res_id) = params.resolve_entry_id
+                && let Some(old) = task.ledger.iter_mut().find(|e| e.id == *res_id) {
                     old.resolved = true;
                     old.resolved_at = Some(now);
                     old.resolved_by = clean_actor.clone();
                 }
-            }
 
             let auto_resolved = !matches!(
                 params.kind,
@@ -283,7 +281,7 @@ impl TodoStore {
             let cloned = task.clone();
             Ok((
                 Some((cloned.clone(), entry)),
-                vec![WalRecord::UpsertTask { task: cloned }],
+                vec![WalRecord::upsert_task(cloned)],
             ))
         })
     }
@@ -350,7 +348,7 @@ impl TodoStore {
             let cloned = task.clone();
             Ok((
                 Some(cloned.clone()),
-                vec![WalRecord::UpsertTask { task: cloned }],
+                vec![WalRecord::upsert_task(cloned)],
             ))
         })
     }

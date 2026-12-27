@@ -94,13 +94,12 @@ impl ClipboardImageHandleCache {
         bitmap: &RgbaBitmap,
     ) -> Option<Arc<RenderImage>> {
         let ptr = Arc::as_ptr(&bitmap.pixels) as usize;
-        if let Some(hit) = self.thumbs.get(key) {
-            if hit.pixel_ptr == ptr && hit.width == bitmap.width && hit.height == bitmap.height {
+        if let Some(hit) = self.thumbs.get(key)
+            && hit.pixel_ptr == ptr && hit.width == bitmap.width && hit.height == bitmap.height {
                 let handle = Arc::clone(&hit.handle);
                 self.touch_thumb(key);
                 return Some(handle);
             }
-        }
         let handle = rgba_bitmap_to_render_image(bitmap)?;
         let entry = CachedHandleEntry {
             pixel_ptr: ptr,
@@ -135,8 +134,8 @@ impl ClipboardImageHandleCache {
         bitmap: &RgbaBitmap,
     ) -> Option<Arc<RenderImage>> {
         let ptr = Arc::as_ptr(&bitmap.pixels) as usize;
-        if let Some((cid, ckey, entry)) = &self.preview {
-            if *cid == item_id
+        if let Some((cid, ckey, entry)) = &self.preview
+            && *cid == item_id
                 && ckey == key
                 && entry.pixel_ptr == ptr
                 && entry.width == bitmap.width
@@ -144,7 +143,6 @@ impl ClipboardImageHandleCache {
             {
                 return Some(Arc::clone(&entry.handle));
             }
-        }
         let handle = rgba_bitmap_to_render_image(bitmap)?;
         self.preview = Some((
             item_id,
@@ -182,17 +180,15 @@ impl ClipboardImageHandleCache {
             return None;
         }
         let ptr = Arc::as_ptr(&bitmap.pixels) as usize;
-        if let Some(hit) = self.app_icons.get(&norm) {
-            if hit.pixel_ptr == ptr && hit.width == bitmap.width && hit.height == bitmap.height {
+        if let Some(hit) = self.app_icons.get(&norm)
+            && hit.pixel_ptr == ptr && hit.width == bitmap.width && hit.height == bitmap.height {
                 return Some(Arc::clone(&hit.handle));
             }
-        }
         let handle = rgba_bitmap_to_render_image(bitmap)?;
-        if self.app_icons.len() >= self.max_icons && !self.app_icons.contains_key(&norm) {
-            if let Some(first) = self.app_icons.keys().next().cloned() {
+        if self.app_icons.len() >= self.max_icons && !self.app_icons.contains_key(&norm)
+            && let Some(first) = self.app_icons.keys().next().cloned() {
                 self.app_icons.remove(&first);
             }
-        }
         self.app_icons.insert(
             norm,
             CachedHandleEntry {

@@ -74,7 +74,7 @@ fn handoff_foreground_if_own_process_active(method: &str) {
 #[cfg(not(windows))]
 fn handoff_foreground_if_own_process_active(_method: &str) {}
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HostEnvelope {
     pub kind: String, // "hello" | "ping" | "pong" | "cmd" | "rpc" | "rpc_resp" | "event" | "shutdown"
@@ -86,6 +86,8 @@ pub struct HostEnvelope {
     pub method: String,
     #[serde(default)]
     pub payload: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trace_id: Option<String>,
 }
 
 pub type OutboundSendFn = Arc<dyn Fn(&str) + Send + Sync + 'static>;
@@ -143,6 +145,7 @@ pub fn emit_event(target: &str, method: &str, payload: Value) -> bool {
         target: target.to_string(),
         method: method.to_string(),
         payload,
+        trace_id: None,
     })
 }
 
@@ -162,14 +165,15 @@ where
         target: target.to_string(),
         method: method.to_string(),
         payload,
+        trace_id: None,
     });
     if !sent {
-        if let Ok(mut map) = pending_rpcs().lock() {
-            if let Some(cb) = map.remove(&id) {
-                let _ = catch_unwind(AssertUnwindSafe(|| {
-                    cb(serde_json::json!({"ok": false, "error": "host_bridge_disconnected"}));
-                }));
-            }
+        if let Ok(mut map) = pending_rpcs().lock()
+            && let Some(cb) = map.remove(&id)
+        {
+            let _ = catch_unwind(AssertUnwindSafe(|| {
+                cb(serde_json::json!({"ok": false, "error": "host_bridge_disconnected"}));
+            }));
         }
         return 0;
     }
@@ -186,6 +190,7 @@ pub fn call_rpc_fire_and_forget(target: &str, method: &str, payload: Value) -> u
         target: target.to_string(),
         method: method.to_string(),
         payload,
+        trace_id: None,
     }) {
         id
     } else {
@@ -223,6 +228,7 @@ pub fn dispatch_inbound_envelope(env: HostEnvelope) -> bool {
                 target: "host".to_string(),
                 method: "pong".to_string(),
                 payload: serde_json::json!({"ok": true}),
+                trace_id: env.trace_id,
             });
             true
         }
@@ -234,7 +240,7 @@ pub fn dispatch_inbound_envelope(env: HostEnvelope) -> bool {
             }
             false
         }
-        "cmd" | "event" => {
+        "cmd" | "event" | "rpc" => {
             if env.target == "*" || env.target == "broadcast" {
                 let handlers: Vec<TargetHandlerFn> = target_handlers()
                     .lock()
@@ -275,10 +281,35 @@ pub fn dispatch_inbound_envelope(env: HostEnvelope) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
+
+    struct GlobalIpcTestGuard {
+        _lock: std::sync::MutexGuard<'static, ()>,
+    }
+
+    impl GlobalIpcTestGuard {
+        fn acquire() -> Self {
+            static TEST_MUTEX: OnceLock<Mutex<()>> = OnceLock::new();
+            let lock = TEST_MUTEX
+                .get_or_init(|| Mutex::new(()))
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            set_outbound_sender(None);
+            cancel_all_pending_rpcs();
+            Self { _lock: lock }
+        }
+    }
+
+    impl Drop for GlobalIpcTestGuard {
+        fn drop(&mut self) {
+            set_outbound_sender(None);
+            cancel_all_pending_rpcs();
+        }
+    }
 
     #[test]
     fn rpc_roundtrip_and_target_dispatch_work_without_blocking() {
+        let _guard = GlobalIpcTestGuard::acquire();
         let captured = Arc::new(Mutex::new(Vec::<HostEnvelope>::new()));
         let cap_clone = captured.clone();
         set_outbound_sender(Some(Arc::new(move |raw| {
@@ -354,6 +385,7 @@ mod tests {
 
     #[test]
     fn broadcast_deduplicates_shared_arc_and_keeps_distinct_handlers() {
+        let _guard = GlobalIpcTestGuard::acquire();
         use std::sync::atomic::AtomicUsize;
 
         // 1. 同一共享 Arc 注册到 8 个 target，收到 "*" 与 "broadcast" 各仅精确触发 1 次
@@ -383,6 +415,7 @@ mod tests {
             target: "*".to_string(),
             method: "unit_test_shared_broadcast_evt".to_string(),
             payload: serde_json::json!({}),
+            ..Default::default()
         }));
         assert_eq!(shared_hits.load(Ordering::Acquire), 1);
 
@@ -392,6 +425,7 @@ mod tests {
             target: "broadcast".to_string(),
             method: "unit_test_shared_broadcast_evt".to_string(),
             payload: serde_json::json!({}),
+            ..Default::default()
         }));
         assert_eq!(shared_hits.load(Ordering::Acquire), 2);
 
@@ -423,8 +457,106 @@ mod tests {
             target: "*".to_string(),
             method: "unit_test_distinct_broadcast_evt".to_string(),
             payload: serde_json::json!({}),
+            ..Default::default()
         }));
         assert_eq!(distinct_a.load(Ordering::Acquire), 1);
         assert_eq!(distinct_b.load(Ordering::Acquire), 1);
+    }
+
+    #[test]
+    fn trace_id_is_optional_backward_compatible_and_propagates_on_ping_pong() {
+        let _guard = GlobalIpcTestGuard::acquire();
+        let without_trace = HostEnvelope {
+            kind: "rpc".to_string(),
+            id: 9,
+            target: "settings".to_string(),
+            method: "config.get".to_string(),
+            payload: serde_json::json!({}),
+            trace_id: None,
+        };
+        let raw_without = serde_json::to_string(&without_trace).unwrap();
+        assert!(!raw_without.contains("traceId"));
+        let decoded_legacy: HostEnvelope =
+            serde_json::from_str(r#"{"kind":"rpc","id":9,"target":"settings","method":"config.get","payload":{}}"#)
+                .unwrap();
+        assert_eq!(decoded_legacy.trace_id, None);
+
+        let with_trace = HostEnvelope {
+            trace_id: Some("tr-42".to_string()),
+            ..without_trace
+        };
+        let raw_with = serde_json::to_string(&with_trace).unwrap();
+        assert!(raw_with.contains(r#""traceId":"tr-42""#));
+        let decoded_tr: HostEnvelope = serde_json::from_str(&raw_with).unwrap();
+        assert_eq!(decoded_tr.trace_id.as_deref(), Some("tr-42"));
+
+        let captured = Arc::new(Mutex::new(Vec::<HostEnvelope>::new()));
+        let cap_clone = Arc::clone(&captured);
+        set_outbound_sender(Some(Arc::new(move |raw| {
+            if let Ok(env) = serde_json::from_str::<HostEnvelope>(raw) {
+                cap_clone.lock().unwrap().push(env);
+            }
+        })));
+        assert!(dispatch_inbound_json(
+            r#"{"kind":"ping","id":77,"target":"host","method":"ping","payload":{},"traceId":"tr-ping-77"}"#
+        ));
+        let pong = captured.lock().unwrap().pop().expect("pong sent");
+        assert_eq!(pong.kind, "pong");
+        assert_eq!(pong.id, 77);
+        assert_eq!(pong.trace_id.as_deref(), Some("tr-ping-77"));
+        set_outbound_sender(None);
+    }
+
+    #[test]
+    fn inbound_rpc_routes_to_target_handler_and_replies_with_matching_id() {
+        let _guard = GlobalIpcTestGuard::acquire();
+        let captured = Arc::new(Mutex::new(Vec::<HostEnvelope>::new()));
+        let cap_clone = Arc::clone(&captured);
+        set_outbound_sender(Some(Arc::new(move |raw| {
+            if let Ok(env) = serde_json::from_str::<HostEnvelope>(raw) {
+                cap_clone.lock().unwrap().push(env);
+            }
+        })));
+
+        let called = Arc::new(AtomicUsize::new(0));
+        let called_clone = Arc::clone(&called);
+        register_target_handler(
+            "unit_test_quicklook_rpc_target",
+            Arc::new(move |env| {
+                called_clone.fetch_add(1, Ordering::AcqRel);
+                assert_eq!(env.kind, "rpc");
+                assert_eq!(env.method, "quicklook.videoState");
+                send_envelope(&HostEnvelope {
+                    kind: "rpc_resp".to_string(),
+                    id: env.id,
+                    target: env.target,
+                    method: env.method,
+                    payload: serde_json::json!({
+                        "ok": true,
+                        "result": { "playing": true, "positionMs": 1250 }
+                    }),
+                    trace_id: env.trace_id,
+                });
+            }),
+        );
+
+        let ok = dispatch_inbound_json(
+            r#"{"kind":"rpc","id":404,"target":"unit_test_quicklook_rpc_target","method":"quicklook.videoState","payload":{},"traceId":"tr-rpc-404"}"#,
+        );
+        assert!(ok);
+        assert_eq!(called.load(Ordering::Acquire), 1);
+
+        let resp = captured.lock().unwrap().pop().expect("rpc_resp sent");
+        assert_eq!(resp.kind, "rpc_resp");
+        assert_eq!(resp.id, 404);
+        assert_eq!(resp.target, "unit_test_quicklook_rpc_target");
+        assert_eq!(resp.method, "quicklook.videoState");
+        assert_eq!(resp.trace_id.as_deref(), Some("tr-rpc-404"));
+        assert_eq!(resp.payload.get("ok").and_then(|v| v.as_bool()), Some(true));
+        assert_eq!(
+            resp.payload.get("result").and_then(|r| r.get("playing")).and_then(|v| v.as_bool()),
+            Some(true)
+        );
+        set_outbound_sender(None);
     }
 }

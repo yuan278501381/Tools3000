@@ -172,10 +172,12 @@ pub const FONT_UI_FAMILY: &str = "Segoe UI Variable Text";
 pub const FONT_MONO_FAMILY: &str = "Cascadia Code";
 
 // Picasa 招牌轻盈雾灰半透明遮罩（约 58% 不透明度 `rgba(24, 25, 27, 0.58)`，真实柔和透出底层桌面与文件夹！）
+#[allow(dead_code)]
 pub const COLOR_ACCENT: [f32; 4] = [0.96, 0.44, 0.25, 1.0];
 pub const COLOR_BACKDROP_GLASS: [f32; 4] = [0.095, 0.098, 0.106, 0.58];
 pub const COLOR_BACKDROP_SOLID_DARK: [f32; 4] = [0.03, 0.032, 0.038, 0.97];
 pub const COLOR_BACKDROP_LIGHT: [f32; 4] = [0.94, 0.95, 0.965, 0.94];
+#[allow(dead_code)]
 pub const COLOR_WINDOWED_BG_DARK: [f32; 4] = [0.11, 0.115, 0.125, 1.0];
 pub const COLOR_WINDOWED_BG_SOLID_DARK: [f32; 4] = [0.03, 0.032, 0.038, 1.0];
 pub const COLOR_WINDOWED_BG_LIGHT: [f32; 4] = [0.945, 0.953, 0.965, 1.0];

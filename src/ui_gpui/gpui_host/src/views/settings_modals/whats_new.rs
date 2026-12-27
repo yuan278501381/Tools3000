@@ -49,11 +49,10 @@ fn changelog_section_matches(sec: &ReleaseSection, q_lower: &str) -> bool {
         if attr.label.to_ascii_lowercase().contains(q_lower) {
             return true;
         }
-        if let Some(num) = attr.issue_number {
-            if format!("#{num}").contains(q_lower) || num.to_string().contains(q_lower) {
+        if let Some(num) = attr.issue_number
+            && (format!("#{num}").contains(q_lower) || num.to_string().contains(q_lower)) {
                 return true;
             }
-        }
     }
     sec.items
         .iter()
@@ -97,11 +96,10 @@ fn resolve_selected_release<'a>(
     matched: &[&'a StructuredRelease],
     selected_ver: &str,
 ) -> Option<&'a StructuredRelease> {
-    if !selected_ver.is_empty() {
-        if let Some(hit) = matched.iter().copied().find(|r| r.version == selected_ver) {
+    if !selected_ver.is_empty()
+        && let Some(hit) = matched.iter().copied().find(|r| r.version == selected_ver) {
             return Some(hit);
         }
-    }
     matched.first().copied()
 }
 

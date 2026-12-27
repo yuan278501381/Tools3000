@@ -1,0 +1,283 @@
+//! 统一原生视觉合成表面宿主 (`surface_host.rs`)。
+//!
+//! 职责边界：
+//! 1. **Win11 DComp <-> Win10/Server/RDP/WARP Layered 自动协商与运行时平滑回退**：
+//!    若 `DCompPresenter` 创建或 `Present` 失败，按 `plan_dcomp_software_fallback_rebuild` 协议
+//!    撤销 `WS_EX_NOREDIRECTIONBITMAP` 并切至 `LayeredPresenter`；
+//! 2. **脏区并集 SSOT (`t3k-graphics` + `t3k-capture-grab`)**：
+//!    集成 `for_each_active_overlay_rect` 与 `GLASS_SHADOW_PAD_BOTTOM_DIP (38.0)` 外扩计算；
+//! 3. **五档材质、DWM Backdrop 缓存与通用圆角双保险**：
+//!    每次表面显示/大小调整统一经 `DwmBackdropCache::sync_window` 与 `apply_overlay_rounded_corners`；
+//! 4. **冷路径内存归零门禁**：
+//!    维护全部活跃可见窗口注册表；仅当全部可见窗口关闭且闲置超时时在冷路径执行
+//!    `SharedGpuContext::global().trim_cold_path()` 与 `trim_working_set_cold_path()`（严禁热路径调用）。
+
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
+
+use t3k_capture_grab::{
+    ActivePopupOverlayState, CaptureFrameVisualBounds, CaptureOverlaySceneState,
+    CaptureViewportDirtyPlan, collect_dynamic_hud_bounds, compute_per_monitor_dirty_plans,
+    merge_visual_bounds, plan_dcomp_software_fallback_rebuild, resolve_capture_overlay_ex_style,
+    CaptureMonitorViewportSpec,
+};
+use t3k_graphics::{
+    GLASS_SHADOW_PAD_BOTTOM_DIP, RectF, RectI, SharedGpuContext, expand_rect_for_glass_shadow,
+};
+use windows::Win32::Foundation::HWND;
+use windows::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, GetWindowLongW, WS_EX_LAYERED};
+
+use crate::dcomp_presenter::DCompPresenter;
+use crate::layered_presenter::LayeredPresenter;
+use crate::theme_sync::{DwmBackdropCache, OverlayThemeHub, apply_overlay_rounded_corners};
+
+/// 呈现后端协商模式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SurfacePresenterKind {
+    DirectComposition,
+    LayeredFallback,
+}
+
+/// 统一表面宿主（在 DComp 与 Layered 之间无感切换）。
+pub enum UnifiedSurfacePresenter {
+    DComp(DCompPresenter),
+    Layered(LayeredPresenter),
+}
+
+impl UnifiedSurfacePresenter {
+    /// 自动协商并创建当前系统最合适的原生表面呈现器。
+    pub fn negotiate_for_hwnd(
+        hwnd: HWND,
+        width: u32,
+        height: u32,
+        dpi: u32,
+        transparent_per_pixel: bool,
+    ) -> Self {
+        if DCompPresenter::should_prefer_dcomp()
+            && let Ok(dcomp) =
+                DCompPresenter::create_for_hwnd(hwnd, width, height, dpi, transparent_per_pixel)
+        {
+            return Self::DComp(dcomp);
+        }
+        Self::Layered(LayeredPresenter::new(hwnd))
+    }
+
+    pub fn kind(&self) -> SurfacePresenterKind {
+        match self {
+            Self::DComp(_) => SurfacePresenterKind::DirectComposition,
+            Self::Layered(_) => SurfacePresenterKind::LayeredFallback,
+        }
+    }
+
+    /// 运行期遇硬件异常（如 `DXGI_ERROR_DEVICE_REMOVED`）时平滑降级至 `LayeredPresenter`，并生成重建计划。
+    pub fn downgrade_to_layered(&mut self, virtual_bounds: RectI, transparent_per_pixel: bool) {
+        let hwnd = match self {
+            Self::DComp(d) => d.hwnd(),
+            Self::Layered(l) => l.hwnd(),
+        };
+        let _rebuild = plan_dcomp_software_fallback_rebuild(
+            resolve_capture_overlay_ex_style(false, true),
+            transparent_per_pixel,
+            virtual_bounds,
+        );
+        SharedGpuContext::global().invalidate_device();
+        *self = Self::Layered(LayeredPresenter::new(hwnd));
+    }
+
+    /// 窗口隐藏/销毁冷路径清理表面资源。
+    pub fn release_cold_resources(&mut self) {
+        match self {
+            Self::DComp(_) => {}
+            Self::Layered(l) => l.release_cold_resources(),
+        }
+    }
+}
+
+/// 根据 `ActivePopupOverlayState` 与当前屏幕视口集合计算 `EndDraw()` 前后并集脏矩形计划 (SSOT)。
+pub fn compute_overlay_dirty_plan_ssot(
+    viewports: &[CaptureMonitorViewportSpec],
+    prev_bounds: &CaptureFrameVisualBounds,
+    scene: &CaptureOverlaySceneState,
+    canvas_size: (f32, f32),
+    cursor_monitor: RectF,
+    cursor_work: RectF,
+    force_all_dirty: bool,
+) -> (CaptureFrameVisualBounds, Vec<CaptureViewportDirtyPlan>) {
+    let curr_bounds = collect_dynamic_hud_bounds(scene, canvas_size, cursor_monitor, cursor_work);
+    let union_bounds = merge_visual_bounds(prev_bounds, &curr_bounds);
+    let plans = compute_per_monitor_dirty_plans(viewports, prev_bounds, &curr_bounds, force_all_dirty);
+    (union_bounds, plans)
+}
+
+/// 对任意微晶玻璃浮层矩形应用 `GLASS_SHADOW_PAD_BOTTOM_DIP (38.0 * scale)` 外扩 (SSOT)。
+#[allow(dead_code)]
+#[inline]
+pub fn expand_overlay_glass_dirty_rect(rect: RectF, scale: f32) -> RectF {
+    let _ = GLASS_SHADOW_PAD_BOTTOM_DIP;
+    expand_rect_for_glass_shadow(rect, scale)
+}
+
+/// 采集当前全部活跃浮层矩形集合（直连 `ActivePopupOverlayState::for_each_active_overlay_rect`）。
+#[allow(dead_code)]
+pub fn collect_popup_dirty_rects(
+    popups: &ActivePopupOverlayState,
+    dpi_scale: f32,
+    history_mode: bool,
+) -> Vec<RectF> {
+    let mut out = Vec::new();
+    popups.for_each_active_overlay_rect(dpi_scale, history_mode, |r| {
+        out.push(expand_rect_for_glass_shadow(r, dpi_scale));
+    });
+    out
+}
+
+/// 全局可见原生窗口活跃追踪器（用于判定全部窗口关闭且闲置超时后的冷路径内存归零退场）。
+#[derive(Default)]
+struct VisibleWindowTracker {
+    active_tags: HashSet<String>,
+    last_activity_ms: AtomicU64,
+}
+
+impl VisibleWindowTracker {
+    fn record_visible(&mut self, tag: &str, now_ms: u64) {
+        self.active_tags.insert(tag.to_string());
+        self.last_activity_ms.store(now_ms, Ordering::Release);
+    }
+
+    fn record_hidden(&mut self, tag: &str, now_ms: u64) {
+        self.active_tags.remove(tag);
+        self.last_activity_ms.store(now_ms, Ordering::Release);
+    }
+
+    fn can_purge_idle(&self, now_ms: u64, idle_grace_ms: u64, has_live_pins: bool) -> bool {
+        if has_live_pins || !self.active_tags.is_empty() {
+            return false;
+        }
+        let last = self.last_activity_ms.load(Ordering::Acquire);
+        last != 0 && now_ms.saturating_sub(last) >= idle_grace_ms
+    }
+}
+
+fn tracker() -> &'static Mutex<VisibleWindowTracker> {
+    static INST: OnceLock<Mutex<VisibleWindowTracker>> = OnceLock::new();
+    INST.get_or_init(|| Mutex::new(VisibleWindowTracker::default()))
+}
+
+/// 标记某个原生窗体进入可见活跃态，并同步主题与通用圆角。
+pub fn mark_window_visible(tag: &str, hwnd: HWND, width: i32, height: i32, radius_px: i32, now_ms: u64) {
+    {
+        let mut g = tracker().lock().unwrap_or_else(|p| p.into_inner());
+        g.record_visible(tag, now_ms);
+    }
+    if !hwnd.is_invalid() {
+        let ex_style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
+        if (ex_style & WS_EX_LAYERED.0) == 0 {
+            let snap = OverlayThemeHub::global().snapshot();
+            DwmBackdropCache::global().sync_window(hwnd, &snap);
+            let _ = apply_overlay_rounded_corners(hwnd, width, height, radius_px);
+        }
+    }
+}
+
+/// 标记某个原生窗体退出可见态（保留进程待机，直至全部窗体关闭且闲置超时）。
+pub fn mark_window_hidden(tag: &str, hwnd: HWND, now_ms: u64) {
+    {
+        let mut g = tracker().lock().unwrap_or_else(|p| p.into_inner());
+        g.record_hidden(tag, now_ms);
+    }
+    if !hwnd.is_invalid() {
+        DwmBackdropCache::global().forget_window(hwnd);
+    }
+}
+
+/// 当前可见活跃窗口总数。
+#[allow(dead_code)]
+pub fn visible_window_count() -> usize {
+    tracker()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .active_tags
+        .len()
+}
+
+/// 判定是否全部窗口已关闭且满足闲置退场条件（供主消息循环闲置定时器检测）。
+pub fn should_purge_idle_and_exit(now_ms: u64, idle_grace_ms: u64, has_live_pins: bool) -> bool {
+    let g = tracker().lock().unwrap_or_else(|p| p.into_inner());
+    g.can_purge_idle(now_ms, idle_grace_ms, has_live_pins)
+}
+
+/// 冷路径内存回收与优雅退场前物理工作集修剪（严禁在任何渲染/钩子/定时器热路径直接调用 `trim_working_set`）。
+pub fn on_all_windows_closed_cold_path() {
+    crate::ui_native::purge_idle_windows();
+    crate::native_win::release_native_shared_gfx_cold_path();
+    crate::window_manager::graphics_renderer::release_wm_shared_graphics_cold_path();
+    SharedGpuContext::global().trim_cold_path();
+    t3k_window_manager::core::win_utils::trim_working_set_cold_path();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use t3k_capture_grab::{OverlayLifecycleState, build_capture_monitor_viewports};
+
+    #[test]
+    fn dirty_union_ssot_expands_bottom_shadow_and_skips_clean_secondary_monitor() {
+        let virtual_bounds = RectI::new(-1920, 0, 2560, 1440);
+        let monitors = [
+            RectI::new(-1920, 0, 0, 1080),
+            RectI::new(0, 0, 2560, 1440),
+        ];
+        let plan = build_capture_monitor_viewports(
+            virtual_bounds,
+            &monitors,
+            (600, 500),
+            &[1.0, 1.5],
+            true,
+        );
+        let mut scene = CaptureOverlaySceneState {
+            lifecycle: OverlayLifecycleState::Selected,
+            dpi_scale: 1.5,
+            drag_start: (2100, 200),
+            drag_end: (2500, 500),
+            primary_toolbar_rect: RectF::new(2100.0, 510.0, 2480.0, 554.0),
+            ..Default::default()
+        };
+        let popup = RectF::new(2120.0, 560.0, 2320.0, 720.0);
+        scene.active_popups.style_popover_rect = Some(popup);
+
+        let (_union, dirty_plans) = compute_overlay_dirty_plan_ssot(
+            &plan.viewports,
+            &CaptureFrameVisualBounds::default(),
+            &scene,
+            (4480.0, 1440.0),
+            RectF::new(0.0, 0.0, 2560.0, 1440.0),
+            RectF::new(0.0, 0.0, 2560.0, 1400.0),
+            false,
+        );
+        assert_eq!(dirty_plans.len(), 2);
+        // 左副屏未受影响 -> dirty == false（0 绘制 0 Present）
+        assert!(!dirty_plans[0].dirty);
+        assert!(dirty_plans[1].dirty);
+
+        let pop_rects = collect_popup_dirty_rects(&scene.active_popups, 1.5, false);
+        assert_eq!(pop_rects.len(), 1);
+        assert!(
+            (pop_rects[0].bottom - (popup.bottom + GLASS_SHADOW_PAD_BOTTOM_DIP * 1.5)).abs() < 0.05
+        );
+    }
+
+    #[test]
+    fn visible_window_tracker_gates_idle_exit_when_pins_active() {
+        let mut local = VisibleWindowTracker::default();
+        local.record_visible("test_toast", 1000);
+        assert_eq!(local.active_tags.len(), 1);
+        assert!(!local.can_purge_idle(50_000, 25_000, false));
+
+        local.record_hidden("test_toast", 2000);
+        assert!(!local.can_purge_idle(10_000, 25_000, false));
+        // 若仍有活跃贴图 (has_live_pins = true)，绝不退场归 0 MB
+        assert!(!local.can_purge_idle(30_000, 25_000, true));
+        assert!(local.can_purge_idle(30_000, 25_000, false));
+    }
+}

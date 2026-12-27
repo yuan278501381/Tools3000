@@ -180,7 +180,7 @@ pub(crate) fn parse_current_desktop_guid_from_registry_bytes(
     }
     let mut guid = [0u8; 16];
     guid.copy_from_slice(current_desktop);
-    if desktop_ids.chunks_exact(16).any(|chunk| chunk == guid) {
+    if desktop_ids.as_chunks::<16>().0.contains(&guid) {
         Some(guid)
     } else {
         None

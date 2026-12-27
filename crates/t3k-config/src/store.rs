@@ -6,6 +6,7 @@
 //! 2. `/search/pipeToken` 永久保留不变量：只要原配置存在非空字符串 `/search/pipeToken`，
 //!    `merge_patch` 与 `reset` 均强制无损保留，绝不允许前端回写或清空把搜索鉴权令牌抹掉。
 
+use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -14,7 +15,12 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 use t3k_logging::t3k_warn;
 
-use crate::constants::{PIPE_TOKEN_POINTER, WILDCARD_NOTIFICATION_KEY};
+use crate::constants::{
+    CLIPBOARD_DLP_DISABLE_PERSISTENCE_POINTER, CLIPBOARD_DLP_DISABLE_REMOTE_SYNC_POINTER,
+    CLIPBOARD_DLP_TTL_SECONDS_POINTER, NETWORK_AIRGAP_MODE_POINTER, PIPE_TOKEN_POINTER,
+    WILDCARD_NOTIFICATION_KEY,
+};
+use crate::policy::{ClipboardDlpPolicy, ConfigWriteError, PolicyOverrideEngine};
 
 /// 配置变更订阅回调 ID。
 pub type ConfigCallbackId = u64;
@@ -29,6 +35,7 @@ struct SubscriberEntry {
 /// 线程安全内存配置存储引擎。
 pub struct ConfigStore {
     data: RwLock<Value>,
+    policy: RwLock<PolicyOverrideEngine>,
     version: AtomicU64,
     next_cb_id: AtomicU64,
     subscribers: Mutex<Vec<SubscriberEntry>>,
@@ -55,10 +62,126 @@ impl ConfigStore {
         };
         Self {
             data: RwLock::new(root),
+            policy: RwLock::new(PolicyOverrideEngine::default()),
             version: AtomicU64::new(1),
             next_cb_id: AtomicU64::new(1),
             subscribers: Mutex::new(Vec::new()),
         }
+    }
+
+    /// 注入 3 层 GPO/MDM 策略覆盖表（Machine HKLM > User HKCU），递增 `version` 并触发通知。
+    pub fn set_policy_layers(
+        &self,
+        machine: BTreeMap<String, Value>,
+        user: BTreeMap<String, Value>,
+    ) {
+        let next_engine = PolicyOverrideEngine::from_layers(machine, user);
+        let changed = {
+            let mut guard = self.policy.write().unwrap_or_else(|p| p.into_inner());
+            if *guard == next_engine {
+                false
+            } else {
+                *guard = next_engine;
+                self.version.fetch_add(1, Ordering::AcqRel);
+                true
+            }
+        };
+        if changed {
+            self.notify_change(WILDCARD_NOTIFICATION_KEY);
+        }
+    }
+
+    /// 从真实 Windows 注册表 (`HKLM\SOFTWARE\Policies\Tools3000` & `HKCU\...`) 重新加载企业策略。
+    pub fn reload_gpo_policies(&self) {
+        let engine = PolicyOverrideEngine::from_windows_registry();
+        let changed = {
+            let mut guard = self.policy.write().unwrap_or_else(|p| p.into_inner());
+            if *guard == engine {
+                false
+            } else {
+                *guard = engine;
+                self.version.fetch_add(1, Ordering::AcqRel);
+                true
+            }
+        };
+        if changed {
+            self.notify_change(WILDCARD_NOTIFICATION_KEY);
+        }
+    }
+
+    /// 判断指定配置指针是否已被企业 GPO/MDM 策略锁定（UI 应显示只读锁图标）。
+    pub fn is_policy_locked(&self, pointer: &str) -> bool {
+        self.policy
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_policy_locked(pointer)
+    }
+
+    /// 按 3 层优先级读取生效配置值 (`HKLM Policy > HKCU Policy > config.json`)。
+    pub fn get_effective_value(&self, pointer: &str) -> Option<Value> {
+        {
+            let p_guard = self.policy.read().unwrap_or_else(|p| p.into_inner());
+            if let Some(v) = p_guard.resolve_policy_value(pointer) {
+                return Some(v.clone());
+            }
+        }
+        self.get_value(pointer)
+    }
+
+    /// 按 3 层优先级反序列化生效强类型值 (`HKLM > HKCU > config.json > Default`)。
+    pub fn get_effective_or<T: DeserializeOwned>(&self, pointer: &str, default: T) -> T {
+        self.get_effective_value(pointer)
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or(default)
+    }
+
+    /// 读取当前生效的 `network.airgap_mode`（断网模式）。
+    pub fn is_airgap_mode_enabled(&self) -> bool {
+        self.get_effective_or(NETWORK_AIRGAP_MODE_POINTER, false)
+    }
+
+    /// 读取当前生效的企业剪贴板 DLP / TTL 策略。
+    pub fn clipboard_dlp_policy(&self) -> ClipboardDlpPolicy {
+        ClipboardDlpPolicy {
+            disable_persistence: self
+                .get_effective_or(CLIPBOARD_DLP_DISABLE_PERSISTENCE_POINTER, false),
+            ttl_seconds: self.get_effective_or(CLIPBOARD_DLP_TTL_SECONDS_POINTER, 0u64),
+            disable_remote_sync: self
+                .get_effective_or(CLIPBOARD_DLP_DISABLE_REMOTE_SYNC_POINTER, false),
+        }
+    }
+
+    /// 策略受控写入单个配置指针；命中 GPO 锁定立即返回 `E_POLICY_LOCKED`。
+    pub fn set_value_checked(&self, pointer: &str, value: Value) -> Result<bool, ConfigWriteError> {
+        {
+            let p_guard = self.policy.read().unwrap_or_else(|p| p.into_inner());
+            p_guard.check_write_pointer(pointer)?;
+        }
+        self.set_value(pointer, value)
+            .map_err(ConfigWriteError::InvalidInput)
+    }
+
+    /// 策略受控删除单个配置指针；命中 GPO 锁定立即返回 `E_POLICY_LOCKED`。
+    pub fn remove_checked(&self, pointer: &str) -> Result<bool, ConfigWriteError> {
+        {
+            let p_guard = self.policy.read().unwrap_or_else(|p| p.into_inner());
+            p_guard.check_write_pointer(pointer)?;
+        }
+        self.remove(pointer).map_err(ConfigWriteError::InvalidInput)
+    }
+
+    /// 策略受控 RFC 7396 `merge_patch`；任意命中 GPO 锁定的叶子字段均拒绝写入并返回 `E_POLICY_LOCKED`。
+    pub fn merge_patch_checked(
+        &self,
+        patch: &Value,
+        notification_key: &str,
+    ) -> Result<bool, ConfigWriteError> {
+        {
+            let p_guard = self.policy.read().unwrap_or_else(|p| p.into_inner());
+            p_guard.check_merge_patch(patch)?;
+        }
+        self.merge_patch(patch, notification_key)
+            .map_err(ConfigWriteError::InvalidInput)
     }
 
     /// 零锁读取内存配置单调递增版本号（供渲染与 i18n 缓存热路径 O(1) 一致性校验）。
@@ -589,5 +712,53 @@ mod tests {
         assert!(!store.set_value("/a/b~1c/d~0e", json!(42)).unwrap());
         assert!(store.remove("/a/b~1c/d~0e").unwrap());
         assert!(!store.has("/a/b~1c/d~0e"));
+    }
+
+    #[test]
+    fn gpo_three_tier_policy_chain_locks_writes_and_resolves_priority() {
+        let store = ConfigStore::from_value(json!({
+            "network": { "airgapMode": false },
+            "clipboard": { "dlp": { "ttlSeconds": 60, "disablePersistence": false } },
+            "general": { "theme": "light" }
+        }));
+
+        // Machine (HKLM) 覆盖 User (HKCU) 覆盖 config.json
+        let machine = BTreeMap::from([
+            ("/network/airgapMode".to_string(), json!(true)),
+            ("/clipboard/dlp/disablePersistence".to_string(), json!(true)),
+        ]);
+        let user = BTreeMap::from([
+            ("/network/airgapMode".to_string(), json!(false)),
+            ("/clipboard/dlp/ttlSeconds".to_string(), json!(300)),
+        ]);
+        store.set_policy_layers(machine, user);
+
+        assert!(store.is_airgap_mode_enabled());
+        let dlp = store.clipboard_dlp_policy();
+        assert!(dlp.disable_persistence);
+        assert_eq!(dlp.ttl_seconds, 300);
+        assert!(!dlp.disable_remote_sync);
+
+        assert!(store.is_policy_locked("/network/airgapMode"));
+        assert!(store.is_policy_locked("/clipboard/dlp/ttlSeconds"));
+        assert!(!store.is_policy_locked("/general/theme"));
+
+        // 被 GPO 锁定的项写入必须返回 E_POLICY_LOCKED
+        let err1 = store
+            .set_value_checked("/network/airgapMode", json!(false))
+            .unwrap_err();
+        assert_eq!(err1.error_code(), "E_POLICY_LOCKED");
+
+        let err2 = store
+            .merge_patch_checked(&json!({ "clipboard": { "dlp": { "ttlSeconds": 0 } } }), "*")
+            .unwrap_err();
+        assert_eq!(err2.error_code(), "E_POLICY_LOCKED");
+
+        // 未锁定项正常写入
+        assert!(
+            store
+                .set_value_checked("/general/theme", json!("dark"))
+                .unwrap()
+        );
     }
 }

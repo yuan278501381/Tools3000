@@ -22,7 +22,7 @@ pub(super) const HOTCORNER_QUICK_HOTKEYS: &[(&str, &str)] = &[
     ("Ctrl+Shift+Esc", "任务管理器"),
 ];
 
-/// 全局搜索全文检索格式分类已统一收敛至 `tools3000_settings_model::SEARCH_CONTENT_FORMAT_CATEGORIES`（155 种单一事实源）。
+// 全局搜索全文检索格式分类已统一收敛至 `tools3000_settings_model::SEARCH_CONTENT_FORMAT_CATEGORIES`（155 种单一事实源）。
 
 
 /// 屏幕触发角 5 大动作模式（100% 兼容旧 builtin / keys 与新 run / shell / lua）
@@ -138,8 +138,8 @@ pub(super) fn parse_hotcorner_raw_string(raw: &str, extra_param: &str) -> Parsed
         Some((l, r)) => (l.trim(), r.trim()),
         None => (mapped, ""),
     };
-    if let Ok(idx) = idx_part.parse::<i64>() {
-        if (0..=MAX_BUILTIN_COMMAND_ID).contains(&idx) {
+    if let Ok(idx) = idx_part.parse::<i64>()
+        && (0..=MAX_BUILTIN_COMMAND_ID).contains(&idx) {
             let final_param = if !extra_param.trim().is_empty() {
                 extra_param.trim().to_string()
             } else {
@@ -152,7 +152,6 @@ pub(super) fn parse_hotcorner_raw_string(raw: &str, extra_param: &str) -> Parsed
                 ..ParsedHotCornerAction::none()
             };
         }
-    }
     ParsedHotCornerAction::none()
 }
 
@@ -165,7 +164,7 @@ pub(super) fn parse_hotcorner_action(
         return ParsedHotCornerAction::none();
     };
     let top_param = hdom
-        .get(&format!("{corner_key}Param"))
+        .get(format!("{corner_key}Param"))
         .and_then(Value::as_str)
         .unwrap_or("")
         .trim()
@@ -295,8 +294,8 @@ pub(super) fn parse_hotcorner_action(
                 };
             }
             _ => {
-                if let Some(idx) = obj.get("commandIndex").and_then(Value::as_i64) {
-                    if (0..=MAX_BUILTIN_COMMAND_ID).contains(&idx) {
+                if let Some(idx) = obj.get("commandIndex").and_then(Value::as_i64)
+                    && (0..=MAX_BUILTIN_COMMAND_ID).contains(&idx) {
                         return ParsedHotCornerAction {
                             kind: HotCornerActionKind::Builtin,
                             builtin_idx: idx,
@@ -304,7 +303,6 @@ pub(super) fn parse_hotcorner_action(
                             ..ParsedHotCornerAction::none()
                         };
                     }
-                }
                 if let Some(raw_cmd) = obj
                     .get("action")
                     .or_else(|| obj.get("command"))
@@ -617,11 +615,10 @@ impl SettingsAppView {
                         "keyStroke": "",
                         "commandParam": cur_param,
                     });
-                    if cur_param.is_empty() {
-                        if let Some(m) = obj.as_object_mut() {
+                    if cur_param.is_empty()
+                        && let Some(m) = obj.as_object_mut() {
                             m.insert("commandParam".into(), json!(""));
                         }
-                    }
                     let dom = this
                         .domains
                         .entry("hotcorner".to_string())

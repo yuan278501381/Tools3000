@@ -627,7 +627,7 @@ pub fn is_external_client_source(source: &str) -> bool {
 }
 
 pub fn is_action_allowed_for_external(action: &str) -> bool {
-    action == "getDbStats" || action == "getIndexGeneration"
+    matches!(action, "getDbStats" | "getIndexGeneration" | "search")
 }
 
 /// 外部 CLI/MCP 高危敏感凭证路径服务端强制过滤。

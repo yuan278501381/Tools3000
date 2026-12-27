@@ -5,9 +5,7 @@
 //   - 自适应按需重绘调度：动画进行中 VSync 高刷推进，画面静止自动休眠定时器 (0% CPU)
 // ─────────────────────────────────────────────────────────────────────────────
 
-use crate::assoc_dialog::{
-    detect_system_dark_theme, show_file_association_dialog, AssocDialogOutcome,
-};
+use crate::assoc_dialog::{show_file_association_dialog, AssocDialogOutcome};
 use crate::cache::{
     ImageCachePool, WM_VIEWER_IMAGE_READY, WM_VIEWER_SIBLINGS_READY, WM_VIEWER_THUMB_READY,
 };
@@ -40,6 +38,7 @@ use crate::print::{
     PrintOutcome, WM_VIEWER_PRINT_DONE,
 };
 use crate::renderer::{RenderError, RenderFrameParams, ViewerRenderer};
+use crate::theme::{apply_viewer_window_theme_and_corners, ConfigDirWatch, ViewerThemeTracker};
 use crate::types::{
     BackdropMode, CloseImplodeSnapshot, DecodeError, DefaultWindowMode, DefaultZoomMode,
     FitLayoutMode, LifecyclePhase, RectF, SharedImage, SlideshowPortalSnapshot, ToolbarAction,
@@ -53,15 +52,14 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     ClientToScreen, GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, ScreenToClient, MONITORINFO,
     MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
+use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize, INFINITE};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::{
     AdjustWindowRectExForDpi, GetDpiForWindow, GetSystemMetricsForDpi,
@@ -89,8 +87,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP,
     WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_PAINT,
     WM_QUERYENDSESSION, WM_QUIT, WM_RBUTTONUP,
-    WM_SETICON, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOMMAND, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP,
-    WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
+    WM_SETICON, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOMMAND, WM_DWMCOMPOSITIONCHANGED, WNDCLASSEXW,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
 };
 
 fn to_wide(s: &str) -> Vec<u16> {
@@ -463,6 +461,7 @@ pub struct ViewerApp {
     panorama_mode: bool,
     panorama_camera: PanoramaCamera,
     backdrop: BackdropMode,
+    theme: ViewerThemeTracker,
     layout: ViewerUiLayout,
 
     // 四态生命周期与原版 Picasa 灵魂物理动效状态
@@ -611,6 +610,7 @@ impl ViewerApp {
             panorama_mode: false,
             panorama_camera: PanoramaCamera::new(),
             backdrop: BackdropMode::PicasaGlass,
+            theme: ViewerThemeTracker::init(false),
             layout: ViewerUiLayout::default(),
             phase: if initial_window_mode == WindowMode::Windowed {
                 LifecyclePhase::Viewing
@@ -691,9 +691,6 @@ impl ViewerApp {
         app.spawn_async_sibling_scan(canonical_target);
 
         unsafe {
-            if initial_window_mode == WindowMode::Windowed {
-                app.apply_window_dark_titlebar(hwnd);
-            }
             let dpi = GetDpiForWindow(hwnd).max(96) as f32;
             app.dpi = dpi;
             app.camera.set_dpi_scale(dpi / 96.0);
@@ -704,7 +701,14 @@ impl ViewerApp {
             let phys_h = (rc.bottom - rc.top).max(1) as u32;
             app.view_w = phys_w as f32 * 96.0 / dpi;
             app.view_h = phys_h as f32 * 96.0 / dpi;
-            app.renderer = Some(ViewerRenderer::new(hwnd, phys_w, phys_h, dpi, lang)?);
+            let mut renderer = ViewerRenderer::new(hwnd, phys_w, phys_h, dpi, lang)?;
+            let is_warp = renderer.is_warp();
+            let _ = app.theme.refresh(false, is_warp);
+            renderer.set_text_scale_factor(lang, app.theme.visual.text_scale_factor);
+            app.renderer = Some(renderer);
+            if initial_window_mode == WindowMode::Windowed {
+                app.apply_window_dark_titlebar(hwnd);
+            }
             DragAcceptFiles(hwnd, true);
         }
 
@@ -748,13 +752,11 @@ impl ViewerApp {
         app.ensure_anim_timer();
         app.render_now();
 
+        let config_watch = ConfigDirWatch::open(app.theme.config_dir());
         let raw_ptr = Box::into_raw(app);
         unsafe {
             let mut msg = MSG::default();
-            // 双模态 VSync 满血消息循环：
-            // - 动画活跃期：PeekMessageW 排空输入消息后由硬件 VSync (Present(1)) 满血推进每一帧，
-            //   彻底消除 Windows 15.6ms SetTimer 抖动与吞帧，60/120/144/240Hz 全程丝绸顺滑！
-            // - 画面静止期：阻塞于 GetMessageW 实现 0.00% 静止 CPU 占用！
+            // 双模态 VSync 满血消息循环：动画活跃期满血 VSync，静止期零 CPU 并零轮询热响应 config.json 变更
             'main_loop: loop {
                 if (*raw_ptr).anim_timer_running {
                     while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
@@ -766,6 +768,20 @@ impl ViewerApp {
                     }
                     if (*raw_ptr).anim_timer_running {
                         (*raw_ptr).on_tick();
+                    }
+                } else if let Some(watch_h) = config_watch.raw_handle() {
+                    let wait = MsgWaitForMultipleObjects(Some(&[watch_h]), false, INFINITE, QS_ALLINPUT);
+                    if wait == WAIT_OBJECT_0 {
+                        config_watch.arm_next();
+                        (*raw_ptr).refresh_theme_from_system_or_config(false);
+                        continue;
+                    }
+                    while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                        if msg.message == WM_QUIT {
+                            break 'main_loop;
+                        }
+                        let _ = TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
                     }
                 } else {
                     let res = GetMessageW(&mut msg, None, 0, 0);
@@ -1014,18 +1030,21 @@ impl ViewerApp {
     }
 
     fn apply_window_dark_titlebar(&self, hwnd: HWND) {
-        if hwnd.is_invalid() {
+        apply_viewer_window_theme_and_corners(hwnd, self.is_windowed(), &self.theme);
+    }
+
+    fn refresh_theme_from_system_or_config(&mut self, force_system_probe: bool) {
+        let is_warp = self.renderer.as_ref().map(|r| r.is_warp()).unwrap_or(false);
+        if !self.theme.refresh(force_system_probe, is_warp) {
             return;
         }
-        let dark_val: i32 = if detect_system_dark_theme() { 1 } else { 0 };
-        unsafe {
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_USE_IMMERSIVE_DARK_MODE,
-                &dark_val as *const i32 as *const _,
-                std::mem::size_of::<i32>() as u32,
-            );
+        if let Some(r) = self.renderer.as_mut() {
+            r.set_text_scale_factor(self.lang, self.theme.visual.text_scale_factor);
         }
+        if !self.hwnd.is_invalid() {
+            self.apply_window_dark_titlebar(self.hwnd);
+        }
+        self.render_now();
     }
 
     fn query_windowed_frame_insets(&self, dpi: u32) -> (i32, i32, i32, i32) {
@@ -1269,6 +1288,7 @@ impl ViewerApp {
                 );
             }
             let _ = SetForegroundWindow(hwnd);
+            self.apply_window_dark_titlebar(hwnd);
             self.suppress_size_render = false;
 
             let cur_dpi = GetDpiForWindow(hwnd).max(96) as f32;
@@ -3009,6 +3029,7 @@ impl ViewerApp {
                 close_hover_anim: self.close_hover_anim,
                 play_hover_anim: self.play_hover_anim,
                 backdrop: self.backdrop,
+                visual_theme: self.theme.visual,
                 simulated_desktop_bg: None,
                 camera: &self.camera,
                 image: self.current_image.as_ref(),
@@ -3079,6 +3100,7 @@ impl ViewerApp {
                 close_hover_anim: self.close_hover_anim,
                 play_hover_anim: self.play_hover_anim,
                 backdrop: self.backdrop,
+                visual_theme: self.theme.visual,
                 simulated_desktop_bg: None,
                 camera: &self.camera,
                 image: self.current_image.as_ref(),
@@ -3334,10 +3356,8 @@ impl ViewerApp {
                 }
                 None
             }
-            WM_SETTINGCHANGE => {
-                if self.is_windowed() {
-                    self.apply_window_dark_titlebar(hwnd);
-                }
+            WM_SETTINGCHANGE | WM_DWMCOMPOSITIONCHANGED => {
+                self.refresh_theme_from_system_or_config(true);
                 None
             }
             WM_QUERYENDSESSION => Some(LRESULT(1)),

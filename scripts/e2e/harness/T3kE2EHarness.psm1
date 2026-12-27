@@ -12,8 +12,14 @@
 
 Set-StrictMode -Version Latest
 
-Add-Type -AssemblyName System.Windows.Forms
-Add-Type -AssemblyName System.Drawing
+if ($PSVersionTable.PSVersion.Major -ge 6) {
+    foreach ($asmName in @("System.Drawing.Common", "System.Drawing.Primitives", "System.Windows.Forms", "System.Windows.Forms.Primitives", "System.ComponentModel.Primitives")) {
+        try { [void][System.Reflection.Assembly]::Load($asmName) } catch {}
+    }
+} else {
+    Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -AssemblyName System.Drawing
+}
 
 if (-not ("T3kE2EWin32" -as [type])) {
     Add-Type -TypeDefinition @"
@@ -245,12 +251,22 @@ public static class T3kE2EWin32 {
         return len > 0 ? sb.ToString(0, len) : "";
     }
 
+    public static HashSet<uint> GetProcessTreeSet(uint rootPid) {
+        var set = new HashSet<uint>();
+        set.Add(rootPid);
+        foreach (var child in GetDescendantPids(rootPid)) {
+            set.Add(child);
+        }
+        return set;
+    }
+
     public static IntPtr FindWindowByClassForPid(string className, uint pid, bool requireVisible) {
+        var tree = GetProcessTreeSet(pid);
         IntPtr found = IntPtr.Zero;
         EnumWindows((h, lp) => {
             uint p = 0;
             GetWindowThreadProcessId(h, out p);
-            if (p != pid) return true;
+            if (!tree.Contains(p)) return true;
             if (requireVisible && !IsWindowVisible(h)) return true;
             if (GetClassNameSafe(h) == className) {
                 found = h;
@@ -262,11 +278,12 @@ public static class T3kE2EWin32 {
     }
 
     public static IntPtr[] FindAllWindowsByClassForPid(string className, uint pid, bool requireVisible) {
+        var tree = GetProcessTreeSet(pid);
         var list = new List<IntPtr>();
         EnumWindows((h, lp) => {
             uint p = 0;
             GetWindowThreadProcessId(h, out p);
-            if (p != pid) return true;
+            if (!tree.Contains(p)) return true;
             if (requireVisible && !IsWindowVisible(h)) return true;
             if (string.IsNullOrEmpty(className) || GetClassNameSafe(h) == className) {
                 list.Add(h);
@@ -277,7 +294,17 @@ public static class T3kE2EWin32 {
     }
 
     public static IntPtr FindMessageWindowForPid(uint pid) {
-        IntPtr exact = FindWindowByClassForPid("Tools3000_MessageWindow", pid, false);
+        IntPtr exact = IntPtr.Zero;
+        EnumWindows((h, lp) => {
+            uint p = 0;
+            GetWindowThreadProcessId(h, out p);
+            if (p != pid) return true;
+            if (GetClassNameSafe(h) == "Tools3000_MessageWindow") {
+                exact = h;
+                return false;
+            }
+            return true;
+        }, IntPtr.Zero);
         if (exact != IntPtr.Zero) return exact;
         IntPtr fallback = IntPtr.Zero;
         EnumWindows((h, lp) => {
@@ -815,6 +842,23 @@ function New-T3kE2ESessionProfileConfig {
     }
 }
 
+function Resolve-T3kSessionLogPath {
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][psobject]$Session)
+    $path = $Session.LogFile
+    if (-not [string]::IsNullOrWhiteSpace($path) -and (Test-Path -LiteralPath $path)) { return $path }
+    if ($Session.LogDir -and (Test-Path -LiteralPath $Session.LogDir)) {
+        $ns = if ($Session.Namespace) { [string]$Session.Namespace } else { "Tools3000RustE2E" }
+        $nsLog = Join-Path $Session.LogDir ("{0}_host.log" -f $ns)
+        if (Test-Path -LiteralPath $nsLog) { return $nsLog }
+        $legacyLog = Join-Path $Session.LogDir "tools3000.log"
+        if (Test-Path -LiteralPath $legacyLog) { return $legacyLog }
+        $anyLog = Get-ChildItem -LiteralPath $Session.LogDir -Filter "*.log" -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+        if ($anyLog) { return $anyLog.FullName }
+    }
+    return ""
+}
+
 function Read-T3kLogText {
     <#
     .SYNOPSIS
@@ -824,7 +868,7 @@ function Read-T3kLogText {
     param(
         [Parameter(Mandatory = $true)][psobject]$Session
     )
-    $path = $Session.LogFile
+    $path = Resolve-T3kSessionLogPath -Session $Session
     if ([string]::IsNullOrWhiteSpace($path) -or -not (Test-Path -LiteralPath $path)) { return "" }
     try {
         $fs = [System.IO.FileStream]::new(
@@ -882,6 +926,7 @@ function Start-T3kSandboxHost {
         [string]$SessionName = "default",
         [string]$Profile = "",
         [string]$ProjectRoot = "",
+        [string]$Namespace = "Tools3000RustE2E",
         [hashtable]$ConfigPatch = $null,
         [hashtable]$EnvOverrides = $null,
         [int]$StartupTimeoutMs = 12000
@@ -905,7 +950,7 @@ function Start-T3kSandboxHost {
     $logDir = Join-Path $dataDir "logs"
     $recordingsDir = Join-Path $sandboxRoot "Recordings"
     $configPath = Join-Path $configDir "config.json"
-    $logFile = Join-Path $logDir "tools3000.log"
+    $logFile = Join-Path $logDir ("{0}_host.log" -f $Namespace)
 
     New-Item -ItemType Directory -Path $localAppData, $roamingAppData, $dataDir, $configDir, $logDir, $recordingsDir -Force | Out-Null
 
@@ -925,9 +970,12 @@ function Start-T3kSandboxHost {
     $psi.FileName = $resolvedExe
     $psi.WorkingDirectory = $binDir
     $psi.UseShellExecute = $false
-    $psi.Arguments = "--silent --no-elevate --force-portable-search-service --lifecycle-test-instance"
+    $psi.Arguments = "--silent --no-elevate --force-portable-search-service --lifecycle-test-instance --namespace $Namespace"
     $psi.EnvironmentVariables["LOCALAPPDATA"] = $localAppData
     $psi.EnvironmentVariables["APPDATA"] = $roamingAppData
+    $psi.EnvironmentVariables["TOOLS3000_RUNTIME_NS"] = $Namespace
+    $psi.EnvironmentVariables["TOOLS3000_ALLOW_SCM_SERVICE"] = "0"
+    $psi.EnvironmentVariables["TOOLS3000_REPO_ISOLATION_ROOT"] = $repoRoot
     $psi.EnvironmentVariables["TOOLS3000_DATA_ROOT"] = $dataDir
     $psi.EnvironmentVariables["TOOLS3000_DATA_DIR"] = $dataDir
     $psi.EnvironmentVariables["TOOLS3000_TEST_MODE"] = "1"
@@ -981,6 +1029,7 @@ function Start-T3kSandboxHost {
         ConfigPath       = $configPath
         LogDir           = $logDir
         LogFile          = $logFile
+        Namespace        = $Namespace
         RecordingsDir    = $recordingsDir
         SessionName      = $SessionName
         Profile          = $effectiveProfile
@@ -1257,9 +1306,13 @@ function Update-T3kSessionConfig {
         $psi.FileName = $Session.ExePath
         $psi.WorkingDirectory = $Session.BinDir
         $psi.UseShellExecute = $false
-        $psi.Arguments = "--silent --no-elevate --force-portable-search-service --lifecycle-test-instance"
+        $ns = if ($Session.Namespace) { [string]$Session.Namespace } else { "Tools3000RustE2E" }
+        $psi.Arguments = "--silent --no-elevate --force-portable-search-service --lifecycle-test-instance --namespace $ns"
         $psi.EnvironmentVariables["LOCALAPPDATA"] = $Session.LocalAppData
         $psi.EnvironmentVariables["APPDATA"] = $Session.RoamingAppData
+        $psi.EnvironmentVariables["TOOLS3000_RUNTIME_NS"] = $ns
+        $psi.EnvironmentVariables["TOOLS3000_ALLOW_SCM_SERVICE"] = "0"
+        $psi.EnvironmentVariables["TOOLS3000_REPO_ISOLATION_ROOT"] = $Session.ProjectRoot
         $psi.EnvironmentVariables["TOOLS3000_DATA_ROOT"] = $Session.DataDir
         $psi.EnvironmentVariables["TOOLS3000_DATA_DIR"] = $Session.DataDir
         $psi.EnvironmentVariables["TOOLS3000_TEST_MODE"] = "1"

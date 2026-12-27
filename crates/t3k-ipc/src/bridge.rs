@@ -423,25 +423,35 @@ impl MessageBridge {
             "ping" => Some(HostEnvelope::pong(env.id)),
             "rpc" => {
                 let trace_id = env
-                    .payload
-                    .get("traceId")
-                    .and_then(Value::as_str)
+                    .trace_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
                     .map(str::to_string)
+                    .or_else(|| {
+                        env.payload
+                            .get("traceId")
+                            .and_then(Value::as_str)
+                            .map(str::to_string)
+                    })
                     .unwrap_or_else(|| TraceId::generate().as_str().to_string());
                 let resp = self.dispatch_sync(RpcRequest {
                     method: env.method.clone(),
-                    trace_id,
+                    trace_id: trace_id.clone(),
                     payload: env.payload.clone(),
                 });
                 let resp_val = serde_json::to_value(&resp).unwrap_or_else(
                     |_| json!({ "ok": false, "error": { "code": "ENCODE_FAILED", "message": "failed to serialize response" } }),
                 );
-                Some(HostEnvelope::rpc_resp(
-                    env.id,
-                    env.target.clone(),
-                    env.method.clone(),
-                    resp_val,
-                ))
+                Some(
+                    HostEnvelope::rpc_resp(
+                        env.id,
+                        env.target.clone(),
+                        env.method.clone(),
+                        resp_val,
+                    )
+                    .with_trace_id(resp.trace_id),
+                )
             }
             _ => None,
         }

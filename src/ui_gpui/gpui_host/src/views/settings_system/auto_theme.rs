@@ -602,15 +602,14 @@ impl SettingsAppView {
                 let parsed = parse_auto_theme_state(&incoming);
                 self.sync_auto_theme_inputs_from_state(&parsed, window, cx);
                 // 若当前应用外观为「跟随系统」，按后端最新系统应用主题实时同步调色板（无需刷新整页）
-                if self.theme_mode == "system" {
-                    if let Some(apps_light) = parsed.current_system_apps_light {
+                if self.theme_mode == "system"
+                    && let Some(apps_light) = parsed.current_system_apps_light {
                         let expected_dark = !apps_light;
                         if self.dark != expected_dark {
                             self.dark = expected_dark;
                             crate::apply_gpui_theme(self.dark, &self.accent, Some(window), cx);
                         }
                     }
-                }
                 // tools3000_only 发生切换或关闭回滚时，增量刷新常规外观字段以同步主题卡片高亮
                 let changed = incoming
                     .get("changed")
@@ -731,11 +730,10 @@ impl SettingsAppView {
                     if let Ok(mut g) = q_dom.lock() {
                         g.push((AUTO_THEME_DOMAIN_CHANNEL.to_string(), val));
                     }
-                    if let Some(msg) = resolved_toast {
-                        if let Ok(mut g) = q_toast.lock() {
+                    if let Some(msg) = resolved_toast
+                        && let Ok(mut g) = q_toast.lock() {
                             g.push((msg, false));
                         }
-                    }
                 } else if requires_confirm {
                     if let Some(obj) = val.as_object_mut() {
                         obj.insert(

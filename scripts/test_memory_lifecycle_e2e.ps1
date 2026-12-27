@@ -10,6 +10,7 @@
 # -----------------------------------------------------------------------------
 param(
     [string]$ExePath = "",
+    [string]$Namespace = "Tools3000RustE2E",
     [switch]$SkipSubSuites = $false
 )
 
@@ -18,11 +19,11 @@ $ErrorActionPreference = "Stop"
 
 $ProjectRoot = Split-Path -Parent $PSScriptRoot
 if ([string]::IsNullOrWhiteSpace($ExePath)) {
-    $c1 = Join-Path $ProjectRoot "build\bin\Release\Tools3000.exe"
-    $c2 = Join-Path $ProjectRoot "deploy_dist\Tools3000.exe"
+    $c1 = Join-Path $ProjectRoot "deploy_dist\Tools3000.exe"
+    $c2 = Join-Path $ProjectRoot "target\release\Tools3000.exe"
     if (Test-Path -LiteralPath $c1) { $ExePath = $c1 }
     elseif (Test-Path -LiteralPath $c2) { $ExePath = $c2 }
-    else { throw "未找到 Tools3000.exe，请先编译 Release。" }
+    else { throw "未找到 Tools3000.exe，请先编译 Release 或执行 deploy.ps1。" }
 }
 $ExePath = (Resolve-Path -LiteralPath $ExePath).Path
 $BaselineScript = Join-Path $PSScriptRoot "collect-performance-baseline.ps1"
@@ -54,10 +55,14 @@ try {
     $psi.FileName = $ExePath
     $psi.WorkingDirectory = (Split-Path -Parent $ExePath)
     $psi.UseShellExecute = $false
-    $psi.Arguments = "--silent --no-elevate --force-portable-search-service --lifecycle-test-instance"
+    $psi.Arguments = "--silent --no-elevate --lifecycle-test-instance --namespace $Namespace"
     $psi.EnvironmentVariables["LOCALAPPDATA"] = $SandboxLocal
     $psi.EnvironmentVariables["APPDATA"] = $SandboxRoaming
+    $psi.EnvironmentVariables["TOOLS3000_RUNTIME_NS"] = $Namespace
+    $psi.EnvironmentVariables["TOOLS3000_DATA_DIR"] = $SandboxData
     $psi.EnvironmentVariables["TOOLS3000_DATA_ROOT"] = $SandboxData
+    $psi.EnvironmentVariables["TOOLS3000_ALLOW_SCM_SERVICE"] = "0"
+    $psi.EnvironmentVariables["TOOLS3000_REPO_ISOLATION_ROOT"] = $ProjectRoot
     $psi.EnvironmentVariables["TOOLS3000_TEST_MODE"] = "1"
     $proc = [System.Diagnostics.Process]::Start($psi)
     Start-Sleep -Seconds 12

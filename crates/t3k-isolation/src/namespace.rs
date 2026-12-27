@@ -67,6 +67,7 @@ impl RuntimeNamespace {
             .unwrap_or_else(|| default_prefix.to_string());
 
         let data_dir_override = lookup(ENV_DATA_DIR)
+            .or_else(|| lookup("TOOLS3000_DATA_ROOT"))
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .map(PathBuf::from);

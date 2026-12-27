@@ -471,7 +471,7 @@ impl SettingsAppView {
         self.invoke_host_action_and_refresh(
             "windowManager.updateSettings",
             json!({ "settings": { "snapZones": { "layouts": next_lays, "activeLayoutId": layout_id } } }),
-            i18n::tr_zh_fmt_str("已重命名布局为「{{new_n}}」", &[("new_n", &format!("{}", clean))]),
+            i18n::tr_zh_fmt_str("已重命名布局为「{{new_n}}」", &[("new_n", clean)]),
             "window_manager",
             cx,
         );
@@ -499,7 +499,7 @@ impl SettingsAppView {
             .map(|d| d.as_millis())
             .unwrap_or(0);
         let new_id = format!("custom_grid_{unix_ms}");
-        let new_name = i18n::tr_zh_fmt_str("{{aname}} (副本)", &[("aname", &format!("{}", layout_name))]);
+        let new_name = i18n::tr_zh_fmt_str("{{aname}} (副本)", &[("aname", layout_name)]);
         let mut cloned = next_lays
             .iter()
             .find(|l| l.get("id").and_then(Value::as_str) == Some(layout_id))
@@ -518,7 +518,7 @@ impl SettingsAppView {
         self.invoke_host_action_and_refresh(
             "windowManager.updateSettings",
             json!({ "settings": { "snapZones": { "layouts": next_lays, "activeLayoutId": new_id } } }),
-            i18n::tr_zh_fmt_str("已复制并创建新布局「{{new_name}}」", &[("new_name", &format!("{}", new_name))]),
+            i18n::tr_zh_fmt_str("已复制并创建新布局「{{new_name}}」", &[("new_name", &new_name.to_string())]),
             "window_manager",
             cx,
         );
@@ -671,7 +671,7 @@ impl SettingsAppView {
                 if combo.is_empty() {
                     i18n::tr_zh_str("已清空同应用速切热键")
                 } else {
-                    i18n::tr_zh_fmt_str("已更新同应用速切热键：{{combo}}", &[("combo", &format!("{}", combo))])
+                    i18n::tr_zh_fmt_str("已更新同应用速切热键：{{combo}}", &[("combo", combo)])
                 },
                 "window_manager",
                 cx,
@@ -690,7 +690,7 @@ impl SettingsAppView {
                 if combo.is_empty() {
                     i18n::tr_zh_str("已清空工作区中枢热键")
                 } else {
-                    i18n::tr_zh_fmt_str("已绑定工作区中枢热键：{{combo}}", &[("combo", &format!("{}", combo))])
+                    i18n::tr_zh_fmt_str("已绑定工作区中枢热键：{{combo}}", &[("combo", combo)])
                 },
                 "window_manager",
                 cx,
@@ -716,7 +716,7 @@ impl SettingsAppView {
             if combo.is_empty() {
                 i18n::tr_zh_str("已清空该窗口管理热键")
             } else {
-                i18n::tr_zh_fmt_str("已更新窗口管理热键：{{combo}}", &[("combo", &format!("{}", combo))])
+                i18n::tr_zh_fmt_str("已更新窗口管理热键：{{combo}}", &[("combo", combo)])
             },
             "window_manager",
             cx,

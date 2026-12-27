@@ -228,8 +228,8 @@ impl ClipboardAppView {
                 d.has_sidecar = has_sc;
             }
         }
-        if let Ok(full) = serde_json::from_value::<ClipboardItemDto>(raw) {
-            if full.id == id
+        if let Ok(full) = serde_json::from_value::<ClipboardItemDto>(raw)
+            && full.id == id
                 && (!full.preview.is_empty() || full.text.is_some() || !full.image_file.is_empty())
             {
                 if let Some(it) = self.items.iter_mut().find(|i| i.id == id) {
@@ -243,7 +243,6 @@ impl ClipboardAppView {
                     self.trigger_detail_media_and_files();
                 }
             }
-        }
         cx.notify();
     }
 
@@ -478,11 +477,10 @@ impl ClipboardAppView {
                 max_w: max_w.clamp(160, 1920),
                 max_h: max_h.clamp(120, 1280),
             };
-            if let Ok(mut mc) = self.media_cache.lock() {
-                if let Some(bmp) = mc.request_preview(item.id, &item.image_file, max_w, max_h) {
+            if let Ok(mut mc) = self.media_cache.lock()
+                && let Some(bmp) = mc.request_preview(item.id, &item.image_file, max_w, max_h) {
                     let _ = self.image_handles.get_or_build_preview(item.id, &key, &bmp);
                 }
-            }
         } else if item.kind == "files" {
             let raw = item
                 .text

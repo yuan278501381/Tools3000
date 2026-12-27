@@ -68,14 +68,13 @@ impl SettingsAppView {
     // ═════════════════════════════════════════════════════════════════════════
     fn resolve_live_onboarding_hotkey(&self, aliases: &[&str], fallback: &str) -> String {
         for item in &self.hotkeys_list {
-            if let Some(n) = item.get("name").and_then(Value::as_str) {
-                if aliases.iter().any(|a| n.eq_ignore_ascii_case(a)) {
+            if let Some(n) = item.get("name").and_then(Value::as_str)
+                && aliases.iter().any(|a| n.eq_ignore_ascii_case(a)) {
                     let sc = item.get("shortcut").and_then(Value::as_str).unwrap_or("").trim();
                     if !sc.is_empty() {
                         return sc.to_string();
                     }
                 }
-            }
         }
         fallback.to_string()
     }

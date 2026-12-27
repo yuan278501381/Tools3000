@@ -1,0 +1,256 @@
+//! `Tools3000_Overlay.exe` (P3 统一原生视觉合成器) 主入口。
+//!
+//! 统一承载全部 23 类桌面浮窗/交互覆层 + 原 `Tools3000_WindowKit.exe` 5 大原生 D2D/DW 窗体：
+//! - **0 GPUI、0 Slint、0 `t3k-hooks`、0 低级钩子**；
+//! - **三通道 IPC**（控制面命名管道 + 实时流面 SHM 协调块/1000Hz 环 + 大载荷面 BGRA 贴图 50ms 原地重建）；
+//! - **跨进程五档材质、通用圆角双保险与全窗关闭冷路径内存归 0 MB**；
+//! - **支持 CLI 探针与无头冒烟** (`--probe-window <kind>`, `--headless-smoke`, `--managed --config`, `--dump-monitors`, `--capture-workspace`)。
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod capture;
+mod dcomp_presenter;
+mod ipc_client;
+mod ipc_dispatch;
+mod layered_presenter;
+mod ledger_restore;
+mod native_win;
+mod overlays;
+mod probe;
+mod render;
+mod studio_ocr;
+mod surface_host;
+mod theme_sync;
+mod ui_native;
+mod window_manager;
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Receiver;
+use std::time::{Duration, Instant};
+
+use t3k_logging::{RotatingSinkConfig, flush_global_logger, init_global_logger, t3k_info, t3k_warn};
+use windows::Win32::Foundation::HWND;
+use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+use windows::Win32::UI::WindowsAndMessaging::{
+    DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, PostQuitMessage, TranslateMessage,
+    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_QUIT, WM_SETTINGCHANGE,
+};
+
+use crate::ipc_client::{OverlayIpcClient, OverlayStartupArgs, parse_overlay_startup_args};
+use crate::ipc_dispatch::{
+    OverlayUiCommand, dispatch_host_command, init_ui_command_channel,
+    process_ui_command_on_main_thread,
+};
+use crate::native_win::now_epoch_ms;
+use crate::surface_host::{on_all_windows_closed_cold_path, should_purge_idle_and_exit};
+use crate::theme_sync::OverlayThemeHub;
+use crate::window_manager::runtime::{shutdown_runtime_on_main_thread, tick_runtime_on_main_thread};
+
+const IDLE_PURGE_GRACE_MS: u64 = 25_000;
+
+fn is_parent_alive(parent_pid: u32) -> bool {
+    if parent_pid == 0 {
+        return true;
+    }
+    let Ok(h) = (unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, parent_pid) }) else {
+        return false;
+    };
+    let wait = unsafe { WaitForSingleObject(h, 0) };
+    unsafe {
+        let _ = windows::Win32::Foundation::CloseHandle(h);
+    }
+    wait.0 == 0x0000_0102 // WAIT_TIMEOUT -> 父进程依然存活
+}
+
+fn run_message_loop(
+    args: &OverlayStartupArgs,
+    exit_flag: &AtomicBool,
+    cmd_rx: &Receiver<OverlayUiCommand>,
+) {
+    let mut msg = MSG::default();
+    let mut last_parent_check = Instant::now();
+
+    loop {
+        if exit_flag.load(Ordering::Acquire) || OverlayIpcClient::global().is_shutdown_requested() {
+            break;
+        }
+
+        while let Ok(cmd) = cmd_rx.try_recv() {
+            process_ui_command_on_main_thread(cmd);
+        }
+
+        while unsafe { PeekMessageW(&mut msg, Some(HWND::default()), 0, 0, PM_REMOVE) }.as_bool() {
+            if msg.message == WM_QUIT {
+                exit_flag.store(true, Ordering::Release);
+                break;
+            }
+            match msg.message {
+                WM_SETTINGCHANGE | WM_DISPLAYCHANGE | WM_DPICHANGED => {
+                    OverlayThemeHub::global().refresh_local_environment();
+                }
+                _ => {}
+            }
+            unsafe {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+
+        if exit_flag.load(Ordering::Acquire) {
+            break;
+        }
+
+        // 驱动 WindowKit 5 窗运行时协调器（消费 CoherenceBlockReader + ui_native 事件）
+        tick_runtime_on_main_thread();
+
+        // 消费 Channel 2 1000Hz 输入流事件队列并路由至已激活的键鼠/标注浮层
+        let stream_slots = OverlayIpcClient::global().drain_input_stream(64);
+        if !stream_slots.is_empty() {
+            let fg = t3k_keycast::KeycastForegroundContext::default();
+            let work = crate::native_win::query_primary_work_area();
+            if let Ok(mut kc) = crate::overlays::keycast_overlay::global_keycast_overlay().try_lock()
+                && kc.visible
+            {
+                let _ = kc.consume_stream_and_update(&stream_slots, &fg, work);
+            }
+            if let Ok(mut an) = crate::overlays::annotator_overlay::global_screen_annotator().try_lock()
+                && an.inner.mode() != t3k_overlays::AnnotatorMode::Inactive
+            {
+                let _ = an.consume_stream_events(&stream_slots);
+            }
+            if let Ok(mut gt) = crate::overlays::gesture_hotzone::global_gesture_trail().try_lock()
+                && gt.visible
+            {
+                let _ = gt.consume_stream_points(&stream_slots);
+            }
+        }
+
+        // 驱动需要动画步进的轻量浮窗、贴图 GIF 帧调度与 QuickLook 播放计时
+        let ts = now_epoch_ms();
+        let _ = crate::capture::pin_windows::tick_gif_animations(16);
+        crate::studio_ocr::recording_indicator::tick_recording_countdown_and_telemetry(ts);
+        if let Ok(mut toast) = crate::overlays::toast_and_queue::global_toast_overlay().try_lock() {
+            let _ = toast.tick();
+        }
+        if let Ok(mut kc) = crate::overlays::keycast_overlay::global_keycast_overlay().try_lock() {
+            let _ = kc.tick_fade(ts);
+        }
+        if let Ok(mut ql) = crate::overlays::dialog_and_tools::global_quicklook_host().try_lock()
+            && ql.visible
+            && ql.video_playing
+            && ql.video_duration_ms > 0
+        {
+            ql.video_position_ms = (ql.video_position_ms + 12).min(ql.video_duration_ms);
+        }
+
+        // 全窗关闭且闲置超时 -> 严格冷路径 trimWorkingSet 后退场归 0 MB
+        let has_live_pins = crate::capture::pin_windows::live_pin_count() > 0;
+        if should_purge_idle_and_exit(ts, IDLE_PURGE_GRACE_MS, has_live_pins) {
+            on_all_windows_closed_cold_path();
+            t3k_info!("全部原生窗口关闭且满足闲置门禁，已执行冷路径内存修剪并优雅退场");
+            break;
+        }
+
+        if last_parent_check.elapsed() >= Duration::from_millis(1000) {
+            last_parent_check = Instant::now();
+            if args.parent_pid != 0 && !is_parent_alive(args.parent_pid) {
+                t3k_warn!(
+                    "检测到父进程 PID={} 已退出，P3 合成器主动收尾退场",
+                    args.parent_pid
+                );
+                break;
+            }
+        }
+
+        std::thread::sleep(Duration::from_millis(12));
+    }
+
+    unsafe { PostQuitMessage(0) };
+}
+
+fn main() {
+    let raw_args: Vec<String> = std::env::args().collect();
+    let parsed = parse_overlay_startup_args(raw_args.iter().map(String::as_str));
+
+    let log_dir = t3k_system::resolve_app_data_directory(&t3k_isolation::RuntimeNamespace::from_env())
+        .path
+        .join("logs");
+    let _logger = init_global_logger(RotatingSinkConfig::new(log_dir));
+
+    if parsed.headless_smoke {
+        let code = probe::run_headless_smoke();
+        on_all_windows_closed_cold_path();
+        flush_global_logger();
+        std::process::exit(code);
+    }
+
+    if let Some(ref kind) = parsed.probe_window {
+        let rep = probe::run_probe_window(kind);
+        let json_str = serde_json::to_string_pretty(&rep).unwrap_or_else(|_| "{}".to_string());
+        println!("{json_str}");
+        on_all_windows_closed_cold_path();
+        flush_global_logger();
+        std::process::exit(if rep.ok { 0 } else { 1 });
+    }
+
+    // 兼容 WindowKit 一次性探测指令 (--dump-monitors / --capture-workspace / --managed)
+    if let Some(code) = window_manager::handle_window_manager_cli(&raw_args) {
+        flush_global_logger();
+        std::process::exit(code);
+    }
+
+    // 向 t3k-window-manager 注册 P3 原生 D2D/DW 五窗宿主与 P4 图标提取委托
+    window_manager::register_window_manager_pal();
+    OverlayThemeHub::global().refresh_local_environment();
+
+    let cmd_rx = init_ui_command_channel();
+    let exit_flag = Arc::new(AtomicBool::new(false));
+    let exit_cb = Arc::clone(&exit_flag);
+    OverlayIpcClient::global().set_command_handler(Arc::new(dispatch_host_command));
+
+    match OverlayIpcClient::global().connect_from_args(
+        &parsed,
+        Arc::new(move || {
+            exit_cb.store(true, Ordering::Release);
+        }),
+    ) {
+        Ok(connected) => {
+            t3k_info!(
+                "Tools3000_Overlay 启动就绪 (pipe_connected={}, managed_wm={}, parent_pid={})",
+                connected,
+                parsed.managed_wm_mode,
+                parsed.parent_pid
+            );
+            if !connected && !parsed.managed_wm_mode {
+                flush_global_logger();
+                return;
+            }
+            // 在正常 --pipe 模式下同步激活 WindowKit 5 窗运行时控制器
+            let ns = parsed
+                .namespace
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Tools3000");
+            window_manager::activate_window_manager_runtime(
+                ns,
+                parsed.parent_pid,
+                parsed.config_path.as_deref(),
+            );
+        }
+        Err(err) => {
+            t3k_warn!("P3 IPC 连接失败: {err}");
+            flush_global_logger();
+            std::process::exit(1);
+        }
+    }
+
+    run_message_loop(&parsed, &exit_flag, &cmd_rx);
+
+    shutdown_runtime_on_main_thread();
+    crate::capture::live_window::destroy_live_capture_windows();
+    crate::capture::pin_windows::close_all_pins();
+    OverlayIpcClient::global().stop();
+    on_all_windows_closed_cold_path();
+    flush_global_logger();
+}

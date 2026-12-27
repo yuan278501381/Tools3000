@@ -54,9 +54,8 @@ export const WORKER_EXEMPT_FUNCTIONS = Object.freeze({});
 export const LEGACY_INPROC_SHELL_CEILINGS = Object.freeze({});
 
 // 独立伴生 Rust 进程（不运行在 Tools3000.exe 主进程内）单独记账，同样执行只降不升棘轮
+// 已退役 src/window_kit/src/core/{app_icon.rs, win_utils.rs} 4 处历史豁免，伴生棘轮收紧至 2
 export const COMPANION_PROCESS_SHELL_CEILINGS = Object.freeze({
-  'src/window_kit/src/core/app_icon.rs': 2,
-  'src/window_kit/src/core/win_utils.rs': 2,
   'src/viewer/src/integration.rs': 1,
   'src/ui_gpui/gpui_host/src/views/search/recycle.rs': 1,
 });
@@ -944,7 +943,6 @@ export function runResourceHygieneAudit(repoRoot, options = {}) {
     // ── Rule-H1: 进程内 Shell 扩展加载器 ────────────────────────────────────
     const h1 = scanFileH1InprocShell(rel, rawSrc, options);
     const isCompanion = Object.prototype.hasOwnProperty.call(companionShellCeilings, rel) ||
-      rel.startsWith('src/window_kit/') ||
       rel.startsWith('src/viewer/') ||
       rel.startsWith('src/ui_gpui/');
 

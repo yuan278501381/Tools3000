@@ -1826,13 +1826,11 @@ pub fn resolved_ui_font_family(cx: &App) -> SharedString {
     let cur_locale = crate::i18n::locale_code();
     let prefer_hinted = current_prefer_hinted_cjk_font();
     let lock = UI_FONT_CACHE.get_or_init(|| RwLock::new(None));
-    if let Ok(guard) = lock.read() {
-        if let Some((cached_loc, cached_hinted, cached_font)) = guard.as_ref() {
-            if cached_loc == &cur_locale && *cached_hinted == prefer_hinted {
+    if let Ok(guard) = lock.read()
+        && let Some((cached_loc, cached_hinted, cached_font)) = guard.as_ref()
+            && cached_loc == &cur_locale && *cached_hinted == prefer_hinted {
                 return cached_font.clone();
             }
-        }
-    }
     let candidates = preferred_font_stack_for_locale_and_scale(&cur_locale, prefer_hinted);
     let resolved = candidates
         .iter()
@@ -2009,11 +2007,9 @@ pub fn apply_gpui_theme(dark: bool, accent_id: &str, window: Option<&mut Window>
     if let Ok(mut g) = ACTIVE_ACCENT_ID
         .get_or_init(|| RwLock::new(String::new()))
         .write()
-    {
-        if g.as_str() != canonical_accent {
+        && g.as_str() != canonical_accent {
             *g = canonical_accent.to_string();
         }
-    }
     let rt = runtime_capabilities();
     let icc_rev = crate::color_management::color_profile_revision();
     let ui_scale_bits = current_ui_scale_factor().to_bits();
@@ -2071,8 +2067,8 @@ pub fn apply_gpui_theme(dark: bool, accent_id: &str, window: Option<&mut Window>
         }
     } else if matches!(order, BackdropTransitionOrder::DeferDwmAfterOpaqueFrame) {
         // 若同时切了深浅色，先保持旧半透材质仅同步沉浸暗色属性，绝不提前撤销云母
-        if let Some((prev_dark, prev_mode)) = prev_dwm {
-            if prev_dark != dark {
+        if let Some((prev_dark, prev_mode)) = prev_dwm
+            && prev_dark != dark {
                 let keep_mat = match prev_mode {
                     DwmBackdropMode::Mica => SurfaceMaterial::Mica,
                     DwmBackdropMode::MicaAlt => SurfaceMaterial::MicaAlt,
@@ -2081,7 +2077,6 @@ pub fn apply_gpui_theme(dark: bool, accent_id: &str, window: Option<&mut Window>
                 };
                 invoke_backdrop_sync_hook(dark, keep_mat);
             }
-        }
     }
 
     let mode = if dark { ThemeMode::Dark } else { ThemeMode::Light };
@@ -2229,7 +2224,7 @@ pub fn apply_gpui_theme(dark: bool, accent_id: &str, window: Option<&mut Window>
                     latest_supports,
                 );
                 if latest_eff == DwmBackdropMode::None {
-                    let _ = cx.update(|cx| {
+                    cx.update(|cx| {
                         // 先原子关闭 Win11 硬件 DWM 材质 (DWMSBT_NONE)，再切 GPUI `Opaque` 启用 ClearType，
                         // 防止 Win10 遗留 `SetWindowCompositionAttribute(ACCENT_DISABLED)` 打断活跃云母/亚克力导致闪屏
                         invoke_backdrop_sync_hook(dark, latest_mat);
@@ -2242,11 +2237,10 @@ pub fn apply_gpui_theme(dark: bool, accent_id: &str, window: Option<&mut Window>
                             cx.refresh_windows();
                         }
                     });
-                    if let Some(lock) = LAST_DWM_BROADCAST.get() {
-                        if let Ok(mut g) = lock.lock() {
+                    if let Some(lock) = LAST_DWM_BROADCAST.get()
+                        && let Ok(mut g) = lock.lock() {
                             *g = Some((dark, DwmBackdropMode::None));
                         }
-                    }
                 }
             })
             .detach();
@@ -2259,6 +2253,51 @@ pub fn apply_gpui_theme(dark: bool, accent_id: &str, window: Option<&mut Window>
         }
         BackdropTransitionOrder::SyncDwmBeforeTheme => {}
     }
+}
+
+/// 响应 P1 下发的 `capabilities:changed` 事件，依据高对比度 / 透明开关 / DWM 可用性与 `effectiveMaterial`
+/// 安全刷新 GPUI 全局主题与 5 档表面材质（含 Win10/Server/WARP/高对比度自动实底降级与 TextScaleFactor 重同步）
+pub fn refresh_on_capabilities_changed(
+    caps: &serde_json::Value,
+    dark: bool,
+    accent: &str,
+    cx: &mut App,
+) {
+    let high_contrast = caps
+        .get("highContrast")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    let transparency_disabled = caps
+        .get("transparencyEnabled")
+        .and_then(serde_json::Value::as_bool)
+        == Some(false);
+    let dwm_disabled = caps
+        .get("supportsWin11Backdrop")
+        .and_then(serde_json::Value::as_bool)
+        == Some(false)
+        || caps.get("warp").and_then(serde_json::Value::as_bool) == Some(true);
+
+    if let Some(eff_mat) = caps
+        .get("effectiveMaterial")
+        .and_then(serde_json::Value::as_str)
+    {
+        set_current_surface_material(SurfaceMaterial::from_id(eff_mat));
+    } else if (high_contrast || transparency_disabled || dwm_disabled)
+        && matches!(
+            current_surface_material(),
+            SurfaceMaterial::Mica | SurfaceMaterial::MicaAlt | SurfaceMaterial::Acrylic
+        )
+    {
+        set_current_surface_material(SurfaceMaterial::Solid);
+    }
+
+    if let Some(lock) = LAST_APPLIED_THEME.get()
+        && let Ok(mut g) = lock.lock() {
+            *g = None;
+        }
+    apply_gpui_theme(dark, accent, None, cx);
+    sync_all_windows_rem_size(None, cx);
+    cx.refresh_windows();
 }
 
 #[cfg(test)]

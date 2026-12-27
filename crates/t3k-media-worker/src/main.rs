@@ -1,4 +1,6 @@
-//! `Tools3000_MediaWorker.exe` 方案 A+ 域 4 独立高危隔离进程入口。
+//! `Tools3000_Worker.exe` P4 独立高危隔离工作进程入口（9 大隔离模式）。
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -15,7 +17,7 @@ fn main() -> ExitCode {
     let cli = match WorkerCliArgs::parse_from_iter(&raw_args) {
         Ok(parsed) => parsed,
         Err(err) => {
-            eprintln!("[ERROR] Tools3000_MediaWorker: {err}");
+            eprintln!("[ERROR] Tools3000_Worker: {err}");
             return ExitCode::from(2);
         }
     };
@@ -39,8 +41,9 @@ fn main() -> ExitCode {
     );
 
     t3k_info!(
-        "Tools3000_MediaWorker 启动: mode={} pid={} parent_pid={:?}",
+        "Tools3000_Worker 启动: mode={} ns={} pid={} parent_pid={:?}",
         ctx.args.mode.as_cli_value(),
+        ctx.namespace.prefix,
         std::process::id(),
         ctx.args.parent_pid
     );
@@ -50,10 +53,10 @@ fn main() -> ExitCode {
         Ok(code) => code,
         Err(err) => {
             if matches!(err, t3k_media_worker::WorkerError::Canceled) {
-                t3k_warn!("Tools3000_MediaWorker 已取消退场: {}", err);
+                t3k_warn!("Tools3000_Worker 已取消退场: {}", err);
             } else {
-                t3k_error!("Tools3000_MediaWorker 执行失败: {}", err);
-                eprintln!("[ERROR] Tools3000_MediaWorker: {err}");
+                t3k_error!("Tools3000_Worker 执行失败: {}", err);
+                eprintln!("[ERROR] Tools3000_Worker: {err}");
             }
             err.exit_code()
         }

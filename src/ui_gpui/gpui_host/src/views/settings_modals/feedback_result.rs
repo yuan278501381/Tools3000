@@ -376,7 +376,7 @@ impl SettingsAppView {
             .and_then(Value::as_array)
             .map(|a| a.len())
             .filter(|&n| n > 0)
-            .unwrap_or_else(|| if screenshot_path.is_empty() { 0 } else { 1 });
+            .unwrap_or(if screenshot_path.is_empty() { 0 } else { 1 });
         let packed_media_count = if is_relay_submitted {
             exported_media_count.max(media_total_count)
         } else {

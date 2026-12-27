@@ -6,14 +6,15 @@
 # @t3k-e2e-id: v1722-i18n-autotheme-hotkeys-seasonal
 # @t3k-e2e-tier: release
 # @t3k-e2e-order: 54
-# @t3k-e2e-depends: Tools3000, Tools3000Core, Plugin_Capture, ui
-# @t3k-e2e-paths: src/core/i18n/UiI18n.h, src/core/i18n/UiI18n.cpp, src/core/utils/AutoThemeScheduler.h, src/core/utils/AutoThemeScheduler.cpp, src/core/utils/SeasonalDecorations.h, src/core/utils/SeasonalDecorations.cpp, src/capture/SeasonalToolbarDecorator.h, src/capture/SeasonalToolbarDecorator.cpp, src/ui_gpui/gpui_host/src/views/settings_system/custom_lang_banner.rs, src/ui_gpui/gpui_host/src/views/settings_system/auto_theme.rs, src/ui_gpui/gpui_host/src/views/settings_system/seasonal.rs, src/ui_gpui/gpui_host/src/views/settings_system/contextual_hotkeys_catalog.rs, src/ui_gpui/gpui_host/src/views/settings_system/nav_return_stack.rs, src/ui_gpui/gpui_host/src/views/settings_system/hotkeys.rs, src/ui_gpui/gpui_host/src/views/search/seasonal_decorations.rs, scripts/test_v1722_features_e2e.ps1
+# @t3k-e2e-depends: t3k-app, t3k-i18n, t3k-system, t3k-overlays, t3k-overlay-host, tools3000_gpui_host
+# @t3k-e2e-paths: crates/t3k-i18n, crates/t3k-system, crates/t3k-overlays, crates/t3k-overlay-host, src/ui_gpui/gpui_host/src/views/settings_system, src/ui_gpui/gpui_host/src/views/search, scripts/test_v1722_features_e2e.ps1
 # @t3k-e2e-desktop: exclusive
 # @t3k-e2e-args: -ExePath {EXE}
 # @t3k-e2e-desc: 实机验证 #534 毒化自定义语言包自愈与提示条、#535 自动深浅色干跑安全初始化、#511 快捷键全景设置窗、节日点缀渲染及 DEMAND_START 零误启
 # -----------------------------------------------------------------------------
 param(
-    [string]$ExePath = ""
+    [string]$ExePath = "",
+    [string]$Namespace = "Tools3000RustE2E"
 )
 
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -25,24 +26,26 @@ Write-Host " Tools3000 v1.7.22 (#534 / #535 / #511 / 节日性点缀) 实机 OS 
 Write-Host "===============================================================================" -ForegroundColor Cyan
 
 $ProjectRoot = Split-Path -Parent $PSScriptRoot
+$RepoNorm = (Resolve-Path -LiteralPath $ProjectRoot).Path.Replace('/', '\').TrimEnd('\') + '\'
 if ([string]::IsNullOrWhiteSpace($ExePath)) {
     $candidates = @(
-        (Join-Path $ProjectRoot "build\bin\Release\Tools3000.exe"),
-        (Join-Path $ProjectRoot "deploy_dist\Tools3000.exe")
+        (Join-Path $ProjectRoot "deploy_dist\Tools3000.exe"),
+        (Join-Path $ProjectRoot "target\release\Tools3000.exe")
     ) | Where-Object { Test-Path -LiteralPath $_ } |
         ForEach-Object { Get-Item -LiteralPath $_ } |
         Sort-Object LastWriteTimeUtc -Descending
     if ($candidates.Count -gt 0) { $ExePath = $candidates[0].FullName }
-    else { throw "[ERROR] 未找到 Tools3000.exe，请先编译 Release。" }
+    else { throw "[ERROR] 未找到纯 Rust Tools3000.exe (deploy_dist 或 target\release)，请先执行 cargo build --release 或 deploy.ps1。" }
 }
 $ExePath = (Resolve-Path -LiteralPath $ExePath).Path
 $BinDir = Split-Path -Parent $ExePath
 $GpuiExePath = [System.IO.Path]::GetFullPath((Join-Path $BinDir "Tools3000_GpuiHost.exe"))
-$CoreDllPath = [System.IO.Path]::GetFullPath((Join-Path $BinDir "Tools3000Core.dll"))
 $NativeZhCnPath = [System.IO.Path]::GetFullPath((Join-Path $BinDir "resources\locales\native\zh-CN.json"))
+if (-not (Test-Path -LiteralPath $NativeZhCnPath)) {
+    $NativeZhCnPath = [System.IO.Path]::GetFullPath((Join-Path $ProjectRoot "resources\locales\native\zh-CN.json"))
+}
 
 if (-not (Test-Path -LiteralPath $GpuiExePath)) { throw "[ERROR] 缺少 Tools3000_GpuiHost.exe: $GpuiExePath" }
-if (-not (Test-Path -LiteralPath $CoreDllPath)) { throw "[ERROR] 缺少 Tools3000Core.dll: $CoreDllPath" }
 
 Write-Host "[INFO] 主程序:   $ExePath" -ForegroundColor Gray
 Write-Host "[INFO] GPUI宿主: $GpuiExePath" -ForegroundColor Gray
@@ -77,7 +80,9 @@ public static class V1722E2EWin32 {
             if (pid != targetPid) return true;
             var sb = new StringBuilder(128);
             GetClassNameW(h, sb, sb.Capacity);
-            if (string.Equals(sb.ToString(), clsName, StringComparison.Ordinal)) {
+            string actual = sb.ToString();
+            if (string.Equals(actual, clsName, StringComparison.Ordinal) ||
+                (clsName == "Tools3000_MessageWindow" && actual.IndexOf("MessageWindow", StringComparison.OrdinalIgnoreCase) >= 0)) {
                 found = h;
                 return false;
             }
@@ -146,8 +151,12 @@ function Assert-NoCriticalLogs([string]$LogDir, [string]$Tag) {
 $WorkRoot = Join-Path $env:TEMP ("Tools3000_V1722FeatE2E_" + [Guid]::NewGuid().ToString("N").Substring(0, 8))
 New-Item -ItemType Directory -Path $WorkRoot -Force | Out-Null
 
-$PreServicePids = @(Get-Process -Name "Tools3000_Service" -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Id)
-$PreGpuiPids = @(Get-Process -Name "Tools3000_GpuiHost" -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Id)
+$PreServicePids = @(Get-Process -Name "Tools3000_Service" -ErrorAction SilentlyContinue | Where-Object {
+    try { ([string]$_.Path).Replace('/', '\').StartsWith($RepoNorm, [System.StringComparison]::OrdinalIgnoreCase) } catch { $false }
+} | Select-Object -ExpandProperty Id)
+$PreGpuiPids = @(Get-Process -Name "Tools3000_GpuiHost" -ErrorAction SilentlyContinue | Where-Object {
+    try { ([string]$_.Path).Replace('/', '\').StartsWith($RepoNorm, [System.StringComparison]::OrdinalIgnoreCase) } catch { $false }
+} | Select-Object -ExpandProperty Id)
 $RegPath = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
 $PreSysLight = (Get-ItemProperty -Path $RegPath -Name SystemUsesLightTheme -ErrorAction SilentlyContinue).SystemUsesLightTheme
 $PreAppsLight = (Get-ItemProperty -Path $RegPath -Name AppsUseLightTheme -ErrorAction SilentlyContinue).AppsUseLightTheme
@@ -213,10 +222,14 @@ try {
 
     $psi = [System.Diagnostics.ProcessStartInfo]::new()
     $psi.FileName = $ExePath
-    $psi.Arguments = "--no-elevate --lifecycle-test-instance"
+    $psi.Arguments = "--no-elevate --lifecycle-test-instance --namespace $Namespace"
     $psi.WorkingDirectory = $BinDir
     $psi.UseShellExecute = $false
+    $psi.Environment["TOOLS3000_RUNTIME_NS"] = $Namespace
+    $psi.Environment["TOOLS3000_DATA_DIR"] = $SandboxData
     $psi.Environment["TOOLS3000_DATA_ROOT"] = $SandboxData
+    $psi.Environment["TOOLS3000_ALLOW_SCM_SERVICE"] = "0"
+    $psi.Environment["TOOLS3000_REPO_ISOLATION_ROOT"] = $ProjectRoot
     $psi.Environment["TOOLS3000_TEST_MODE"] = "1"
     $psi.Environment["TOOLS3000_DISABLE_UPDATE_CHECK"] = "1"
     $psi.Environment["TOOLS3000_AUTO_THEME_DRY_RUN"] = "1"
@@ -248,7 +261,7 @@ try {
     Assert-True $settingsOk "真实 GPUI 设置窗口成功显示并完成首帧渲染"
     Start-Sleep -Milliseconds 1200
     Assert-True ([V1722E2EWin32]::IsWindowResponsive($settingsHwnd, 2000)) "GPUI 设置窗口在承载 #534/#535/节日点缀 卡片后保持 0 卡顿响应"
-    Assert-True ([V1722E2EWin32]::IsWindowResponsive($msgHwnd, 2000)) "C++ 主进程消息循环保持 0 阻塞响应"
+    Assert-True ([V1722E2EWin32]::IsWindowResponsive($msgHwnd, 2000)) "主进程消息循环保持 0 阻塞响应"
 
     # Stage 4: 验证独立预览模式打开搜索栏（含今日 12-25 圣诞点缀与动效）与快捷键全景页零崩溃
     Write-Host "`n[Stage 4] 验证 GPUI 全局搜索窗(节日点缀)与快捷键全景页实机独立渲染零崩溃..." -ForegroundColor Yellow
@@ -257,7 +270,10 @@ try {
     $gpuiSearchPsi.Arguments = "--standalone=search"
     $gpuiSearchPsi.WorkingDirectory = $BinDir
     $gpuiSearchPsi.UseShellExecute = $false
+    $gpuiSearchPsi.Environment["TOOLS3000_RUNTIME_NS"] = $Namespace
+    $gpuiSearchPsi.Environment["TOOLS3000_DATA_DIR"] = $SandboxData
     $gpuiSearchPsi.Environment["TOOLS3000_DATA_ROOT"] = $SandboxData
+    $gpuiSearchPsi.Environment["TOOLS3000_ALLOW_SCM_SERVICE"] = "0"
     $gpuiSearchProc = [System.Diagnostics.Process]::Start($gpuiSearchPsi)
     try {
         $searchHwnd = [IntPtr]::Zero
@@ -285,7 +301,10 @@ try {
     $gpuiHkPsi.Arguments = "--standalone=settings --page=hotkeys"
     $gpuiHkPsi.WorkingDirectory = $BinDir
     $gpuiHkPsi.UseShellExecute = $false
+    $gpuiHkPsi.Environment["TOOLS3000_RUNTIME_NS"] = $Namespace
+    $gpuiHkPsi.Environment["TOOLS3000_DATA_DIR"] = $SandboxData
     $gpuiHkPsi.Environment["TOOLS3000_DATA_ROOT"] = $SandboxData
+    $gpuiHkPsi.Environment["TOOLS3000_ALLOW_SCM_SERVICE"] = "0"
     $gpuiHkProc = [System.Diagnostics.Process]::Start($gpuiHkPsi)
     try {
         $hkHwnd = [IntPtr]::Zero
@@ -313,7 +332,10 @@ try {
     $gpuiTodoPsi.Arguments = "--standalone=todo"
     $gpuiTodoPsi.WorkingDirectory = $BinDir
     $gpuiTodoPsi.UseShellExecute = $false
+    $gpuiTodoPsi.Environment["TOOLS3000_RUNTIME_NS"] = $Namespace
+    $gpuiTodoPsi.Environment["TOOLS3000_DATA_DIR"] = $SandboxData
     $gpuiTodoPsi.Environment["TOOLS3000_DATA_ROOT"] = $SandboxData
+    $gpuiTodoPsi.Environment["TOOLS3000_ALLOW_SCM_SERVICE"] = "0"
     $gpuiTodoProc = [System.Diagnostics.Process]::Start($gpuiTodoPsi)
     try {
         $todoHwnd = [IntPtr]::Zero
@@ -347,11 +369,15 @@ try {
     Assert-True ($PostSysLight -eq $PreSysLight -and $PostAppsLight -eq $PreAppsLight) "TOOLS3000_AUTO_THEME_DRY_RUN=1 严格保护宿主机 Windows 主题注册表零污染"
     Assert-NoCriticalLogs (Join-Path $SandboxData "logs") "v1.7.22 Features"
 
-    $PostServicePids = @(Get-Process -Name "Tools3000_Service" -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Id)
+    $PostServicePids = @(Get-Process -Name "Tools3000_Service" -ErrorAction SilentlyContinue | Where-Object {
+        try { ([string]$_.Path).Replace('/', '\').StartsWith($RepoNorm, [System.StringComparison]::OrdinalIgnoreCase) } catch { $false }
+    } | Select-Object -ExpandProperty Id)
     $NewServicePids = @($PostServicePids | Where-Object { $PreServicePids -notcontains $_ })
     Assert-True ($NewServicePids.Count -eq 0) "全流程严格遵守 DEMAND_START，未误启动 Tools3000_Service.exe"
 
-    $PostGpuiPids = @(Get-Process -Name "Tools3000_GpuiHost" -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Id)
+    $PostGpuiPids = @(Get-Process -Name "Tools3000_GpuiHost" -ErrorAction SilentlyContinue | Where-Object {
+        try { ([string]$_.Path).Replace('/', '\').StartsWith($RepoNorm, [System.StringComparison]::OrdinalIgnoreCase) } catch { $false }
+    } | Select-Object -ExpandProperty Id)
     $LeakedGpuiPids = @($PostGpuiPids | Where-Object { $PreGpuiPids -notcontains $_ })
     Assert-True ($LeakedGpuiPids.Count -eq 0) "退场后 0 残留 Tools3000_GpuiHost.exe 孤儿进程"
 
@@ -362,7 +388,9 @@ try {
     if ($MainProc -and (-not $MainProc.HasExited)) {
         try { $MainProc.Kill(); $MainProc.WaitForExit(3000) | Out-Null } catch {}
     }
-    foreach ($gp in @(Get-Process -Name "Tools3000_GpuiHost" -ErrorAction SilentlyContinue)) {
+    foreach ($gp in @(Get-Process -Name "Tools3000_GpuiHost" -ErrorAction SilentlyContinue | Where-Object {
+        try { ([string]$_.Path).Replace('/', '\').StartsWith($RepoNorm, [System.StringComparison]::OrdinalIgnoreCase) } catch { $false }
+    })) {
         if ($PreGpuiPids -notcontains $gp.Id) {
             try { $gp.Kill() } catch {}
         }

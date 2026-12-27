@@ -158,6 +158,7 @@ impl OverviewFilterCard {
 
 /// 汇总驾驶舱下方任务列表的分组视角
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[allow(clippy::enum_variant_names)]
 pub enum OverviewGroupBy {
     #[default]
     ByList,
@@ -891,7 +892,7 @@ pub fn due_date_semantic_color(
         DueUrgency::Upcoming => match classify_due_bucket(due_date, today) {
             DueTimeBucket::Within7Days => pal.success,
             DueTimeBucket::Future => {
-                if pal.dark { rgb(0xA78BFA).into() } else { rgb(0x6D28D9).into() }
+                if pal.dark { rgb(0xA78BFA) } else { rgb(0x6D28D9) }
             }
             _ => pal.text_secondary,
         },
@@ -1404,7 +1405,7 @@ impl TodoAppView {
                                     div().px(px(6.0)).py(px(0.5)).rounded(px(99.0))
                                         .bg(hex_alpha(0xE11D48, if pal.dark { 0x36 } else { 0x1A }))
                                         .text_size(fpx(TYPE_CAPTION)).font_weight(FontWeight::SEMIBOLD).tabular_nums()
-                                        .text_color(if immersive { rgb(0xFDA4AF).into() } else { pal.danger })
+                                        .text_color(if immersive { rgb(0xFDA4AF) } else { pal.danger })
                                         .child(i18n::tr_zh_fmt("含 {{count}} 逾期", &[("count", overdue_str.as_str())])),
                                 )
                             }),
@@ -1507,7 +1508,7 @@ impl TodoAppView {
     ) -> impl IntoElement + use<> {
         let selected = self.overview_state.active_card == spec.card;
         let is_zero = spec.count == 0;
-        let strip_color: Hsla = rgb(spec.strip_hex).into();
+        let strip_color: Hsla = rgb(spec.strip_hex);
         let overdue_alert = spec.is_overdue_card && spec.count > 0;
 
         let card_bg = if selected {

@@ -232,7 +232,7 @@ impl SettingsAppView {
                 let msg = if is_ai_inpaint {
                     i18n::tr_zh_str("已校验并导入 MI-GAN AI 局部修补模型，热重载已就绪")
                 } else if !summary.is_empty() {
-                    i18n::tr_zh_fmt_str("离线模型导入成功：{{summary}}", &[("summary", &format!("{}", summary))])
+                    i18n::tr_zh_fmt_str("离线模型导入成功：{{summary}}", &[("summary", summary)])
                 } else if count > 0 {
                     i18n::tr_zh_fmt_str("已校验并导入 {{count}} 个离线 OCR 模型文件并热重载就绪", &[("count", &format!("{}", count))])
                 } else {
@@ -314,7 +314,7 @@ impl SettingsAppView {
             notice_banner(
                 "cpu",
                 pal.warning,
-                i18n::tr_zh_fmt_str("当前因推理超时/驱动保护处于安全 CPU 模式（{{cooldown_txt}}）", &[("cooldown_txt", &format!("{}", cooldown_txt))]),
+                i18n::tr_zh_fmt_str("当前因推理超时/驱动保护处于安全 CPU 模式（{{cooldown_txt}}）", &[("cooldown_txt", &cooldown_txt.to_string())]),
                 i18n::tr_zh_str("OCR 已自动切至稳态 CPU 推理保障识字不断流；排除显卡驱动或显存紧张问题后，可随时手动提前恢复 GPU 加速。"),
                 pal,
             )
@@ -605,7 +605,7 @@ impl SettingsAppView {
             "verifying" => i18n::tr_zh_str("正在校验离线模型完整性..."),
             _ => {
                 if !cur_file.is_empty() {
-                    i18n::tr_zh_fmt_str("正在下载：{{cur_file}}", &[("cur_file", &format!("{}", cur_file))])
+                    i18n::tr_zh_fmt_str("正在下载：{{cur_file}}", &[("cur_file", cur_file)])
                 } else {
                     i18n::tr_zh_fmt_str("下载中 {{pct}}%", &[("pct", &format!("{}", pct))])
                 }
@@ -613,7 +613,7 @@ impl SettingsAppView {
         };
 
         let left_label = if !mirror_host.is_empty() && !matches!(phase, "probing" | "verifying") {
-            i18n::tr_zh_fmt_str("{{stage_text}} · 下载地址：{{mirror_host}}", &[("stage_text", &format!("{}", stage_text)), ("mirror_host", &format!("{}", mirror_host))])
+            i18n::tr_zh_fmt_str("{{stage_text}} · 下载地址：{{mirror_host}}", &[("stage_text", &stage_text.to_string()), ("mirror_host", mirror_host)])
         } else {
             stage_text
         };
@@ -981,11 +981,10 @@ impl SettingsAppView {
                                 window,
                                 cx,
                                 |view, resp, _, cx| {
-                                    if let Some(m) = resp.get("modelStatus").cloned() {
-                                        if let Some(obj) = view.ocr_status.as_object_mut() {
+                                    if let Some(m) = resp.get("modelStatus").cloned()
+                                        && let Some(obj) = view.ocr_status.as_object_mut() {
                                             obj.insert("modelStatus".into(), m);
                                         }
-                                    }
                                     view.toast_text = Some((
                                         i18n::tr_zh_str("已开始下载 PP-OCRv6 轻量基础模型 (~30 MB)"),
                                         false,
@@ -1031,11 +1030,10 @@ impl SettingsAppView {
                                 window,
                                 cx,
                                 move |view, resp, _, cx| {
-                                    if let Some(m) = resp.get("modelStatus").cloned() {
-                                        if let Some(obj) = view.ocr_status.as_object_mut() {
+                                    if let Some(m) = resp.get("modelStatus").cloned()
+                                        && let Some(obj) = view.ocr_status.as_object_mut() {
                                             obj.insert("modelStatus".into(), m);
                                         }
-                                    }
                                     view.toast_text = Some((
                                         i18n::tr_zh_fmt_str("已启动 {{pack_name}} 后台下载", &[("pack_name", &pack_name_cb)]),
                                         false,
@@ -1102,7 +1100,7 @@ impl SettingsAppView {
                                         .min_w_0()
                                         .child(truncated_text_with_tooltip(
                                             "ocr-model-dir-path",
-                                            i18n::tr_zh_fmt_str("本地存储目录：{{ocr_model_dir}}", &[("ocr_model_dir", &format!("{}", ocr_model_dir))]),
+                                            i18n::tr_zh_fmt_str("本地存储目录：{{ocr_model_dir}}", &[("ocr_model_dir", &ocr_model_dir.to_string())]),
                                             11.8,
                                             FontWeight::MEDIUM,
                                             pal.text_muted,
@@ -1223,8 +1221,7 @@ impl SettingsAppView {
                                                                             if let Some(m) = resp
                                                                                 .get("modelStatus")
                                                                                 .cloned()
-                                                                            {
-                                                                                if let Some(obj) = view
+                                                                                && let Some(obj) = view
                                                                                     .ocr_status
                                                                                     .as_object_mut()
                                                                                 {
@@ -1234,7 +1231,6 @@ impl SettingsAppView {
                                                                                         m,
                                                                                     );
                                                                                 }
-                                                                            }
                                                                             view.toast_text = Some((
                                                                                 i18n::tr_zh_str("已开始下载 PP-OCRv6 轻量模型 (~30 MB)"),
                                                                                 false,
@@ -1394,8 +1390,7 @@ impl SettingsAppView {
                                                                             if let Some(m) = resp
                                                                                 .get("modelStatus")
                                                                                 .cloned()
-                                                                            {
-                                                                                if let Some(obj) = view
+                                                                                && let Some(obj) = view
                                                                                     .ocr_status
                                                                                     .as_object_mut()
                                                                                 {
@@ -1405,7 +1400,6 @@ impl SettingsAppView {
                                                                                         m,
                                                                                     );
                                                                                 }
-                                                                            }
                                                                             view.toast_text = Some((
                                                                                 i18n::tr_zh_str("已开始下载 PP-OCRv6 Server 精修模型 (~73 MB)"),
                                                                                 false,
@@ -1551,7 +1545,7 @@ impl SettingsAppView {
                                                         c.child(
                                                             truncated_text_with_tooltip(
                                                                 "ocr-inpaint-dir-path",
-                                                                i18n::tr_zh_fmt_str("存储路径：{{inpaint_dir}}", &[("inpaint_dir", &format!("{}", inpaint_dir))]),
+                                                                i18n::tr_zh_fmt_str("存储路径：{{inpaint_dir}}", &[("inpaint_dir", &inpaint_dir.to_string())]),
                                                                 11.8,
                                                                 FontWeight::MEDIUM,
                                                                 pal.text_muted,
@@ -1808,7 +1802,7 @@ impl SettingsAppView {
                                     } else if installed_pack_cnt < OCR_SCRIPT_PACK_CATALOG.len() {
                                         std_button(
                                             "ocr-dl-all-scripts",
-                                            i18n::tr_zh_fmt_str("一键下载全部缺失包 ({{size}})", &[("size", &format!("{}", format_pack_mb(missing_pack_bytes)))]),
+                                            i18n::tr_zh_fmt_str("一键下载全部缺失包 ({{size}})", &[("size", &format_pack_mb(missing_pack_bytes).to_string())]),
                                             BTN_H_COMPACT,
                                         )
                                         .outline()
@@ -1823,11 +1817,10 @@ impl SettingsAppView {
                                                 window,
                                                 cx,
                                                 |view, resp, _, cx| {
-                                                    if let Some(m) = resp.get("modelStatus").cloned() {
-                                                        if let Some(obj) = view.ocr_status.as_object_mut() {
+                                                    if let Some(m) = resp.get("modelStatus").cloned()
+                                                        && let Some(obj) = view.ocr_status.as_object_mut() {
                                                             obj.insert("modelStatus".into(), m);
                                                         }
-                                                    }
                                                     view.toast_text = Some((
                                                         i18n::tr_zh_str("已启动全部缺失小语种包后台下载"),
                                                         false,
@@ -2056,8 +2049,7 @@ impl SettingsAppView {
                                                                             if let Some(m) = resp
                                                                                 .get("modelStatus")
                                                                                 .cloned()
-                                                                            {
-                                                                                if let Some(obj) = view
+                                                                                && let Some(obj) = view
                                                                                     .ocr_status
                                                                                     .as_object_mut()
                                                                                 {
@@ -2067,7 +2059,6 @@ impl SettingsAppView {
                                                                                         m,
                                                                                     );
                                                                                 }
-                                                                            }
                                                                             view.toast_text = Some((
                                                                                 i18n::tr_zh_fmt_str(
                                                                                     "已启动 {{name}} 后台下载",

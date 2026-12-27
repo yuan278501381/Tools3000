@@ -1,8 +1,8 @@
-//! `Tools3000_MediaWorker.exe` 命令行参数解析器与 5 大隔离工作模式路由定义。
+//! `Tools3000_Worker.exe` 命令行参数解析器与 9 大隔离工作模式路由定义。
 
 use std::path::PathBuf;
 
-/// 方案 A+ 域 4 独立高危隔离进程支持的 5 大工作模式。
+/// 方案 A+ 域 4 独立高危隔离进程支持的 9 大工作模式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WorkerMode {
     /// `--worker=record-encode`: 录屏音视频硬编/软编短命隔离进程 (`T3RE v1` + SHM)。
@@ -11,13 +11,34 @@ pub enum WorkerMode {
     StudioExport,
     /// `--worker=media-probe`: QuickLook 媒体元数据与缩略图短命探测进程。
     MediaProbe,
-    /// `--worker=ocr`: 预留给后续 `t3k-ocr` 的高危推理隔离扩展槽。
+    /// `--worker=ocr`: 独立进程 OCR / 二维码识别 (`T3OR v4` + 动态 ORT / WinRT / rxing)。
     Ocr,
-    /// `--worker=inpaint`: 预留给后续 `t3k-capture-markup` 的图像修复/消除隔离扩展槽。
+    /// `--worker=inpaint`: 独立进程智能消除 (`--job` JSON -> FMM Telea / AI 精修原子写盘)。
     Inpaint,
+    /// `--worker=shell-dialog`: 隔离执行 Win32 `IFileOpenDialog` / `IFileSaveDialog`（0 主进程 Shell/CLR 注入）。
+    ShellDialog,
+    /// `--worker=shell-menu`: 隔离执行 `IContextMenu` 系统右键菜单或文件属性页 (`ShellExecuteExW("properties")`)。
+    ShellMenu,
+    /// `--worker=office-pdf`: 隔离 QuickLook Office/PDF 元信息探测与页面渲染。
+    OfficePdf,
+    /// `--worker=ole-drag`: 独立 STA COM 线程执行 `OleInitialize` + `IDataObject` + `IDropSource` + `DoDragDrop`。
+    OleDrag,
 }
 
 impl WorkerMode {
+    /// 全部 9 大隔离工作模式列表（供遍历测试与自检）。
+    pub const ALL: [Self; 9] = [
+        Self::RecordEncode,
+        Self::StudioExport,
+        Self::MediaProbe,
+        Self::Ocr,
+        Self::Inpaint,
+        Self::ShellDialog,
+        Self::ShellMenu,
+        Self::OfficePdf,
+        Self::OleDrag,
+    ];
+
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "record-encode" => Some(Self::RecordEncode),
@@ -25,6 +46,10 @@ impl WorkerMode {
             "media-probe" => Some(Self::MediaProbe),
             "ocr" => Some(Self::Ocr),
             "inpaint" => Some(Self::Inpaint),
+            "shell-dialog" | "file-dialog" => Some(Self::ShellDialog),
+            "shell-menu" => Some(Self::ShellMenu),
+            "office-pdf" => Some(Self::OfficePdf),
+            "ole-drag" => Some(Self::OleDrag),
             _ => None,
         }
     }
@@ -36,6 +61,10 @@ impl WorkerMode {
             Self::MediaProbe => "media-probe",
             Self::Ocr => "ocr",
             Self::Inpaint => "inpaint",
+            Self::ShellDialog => "shell-dialog",
+            Self::ShellMenu => "shell-menu",
+            Self::OfficePdf => "office-pdf",
+            Self::OleDrag => "ole-drag",
         }
     }
 }
@@ -50,6 +79,7 @@ pub struct WorkerCliArgs {
     pub cancel_event_name: Option<String>,
     pub idle_seconds: Option<u32>,
     pub trace_id: Option<String>,
+    pub namespace: Option<String>,
 }
 
 /// CLI 解析错误。
@@ -65,7 +95,9 @@ pub enum CliParseError {
 impl std::fmt::Display for CliParseError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::MissingWorkerMode => write!(f, "missing required --worker=<mode> argument"),
+            Self::MissingWorkerMode => {
+                write!(f, "missing required --worker=<mode> or --mode <mode> argument")
+            }
             Self::UnknownWorkerMode(m) => write!(f, "unknown worker mode: {m}"),
             Self::InvalidParentPid(v) => write!(f, "invalid --parent-pid value: {v}"),
             Self::InvalidIdleSeconds(v) => write!(f, "invalid --idle-sec value: {v}"),
@@ -77,7 +109,8 @@ impl std::fmt::Display for CliParseError {
 impl std::error::Error for CliParseError {}
 
 impl WorkerCliArgs {
-    /// 解析进程命令行参数（跳过 `argv[0]` 程序名；同时支持 `--key=val` 与 `--key val` 两种形式）。
+    /// 解析进程命令行参数（跳过 `argv[0]` 程序名；同时支持 `--worker=<mode>` 与 `--mode <mode>`，
+    /// 以及 `--key=val` / `--key val` 两种形式）。
     pub fn parse_from_iter<I, S>(iter: I) -> Result<Self, CliParseError>
     where
         I: IntoIterator<Item = S>,
@@ -91,6 +124,7 @@ impl WorkerCliArgs {
         let mut cancel_event_name: Option<String> = None;
         let mut idle_seconds: Option<u32> = None;
         let mut trace_id: Option<String> = None;
+        let mut namespace: Option<String> = None;
 
         let mut i = 0usize;
         while i < raw_args.len() {
@@ -112,8 +146,8 @@ impl WorkerCliArgs {
             };
 
             match flag {
-                "--worker" => {
-                    let val = take_value(&mut i, "--worker")?;
+                "--worker" | "--mode" => {
+                    let val = take_value(&mut i, flag)?;
                     mode = Some(
                         WorkerMode::parse(&val).ok_or(CliParseError::UnknownWorkerMode(val))?,
                     );
@@ -158,6 +192,12 @@ impl WorkerCliArgs {
                         trace_id = Some(val);
                     }
                 }
+                "--namespace" => {
+                    let val = take_value(&mut i, "--namespace")?;
+                    if !val.trim().is_empty() {
+                        namespace = Some(val);
+                    }
+                }
                 _ => {}
             }
             i += 1;
@@ -175,6 +215,7 @@ impl WorkerCliArgs {
             cancel_event_name,
             idle_seconds,
             trace_id,
+            namespace,
         })
     }
 
@@ -198,6 +239,9 @@ impl WorkerCliArgs {
         }
         if let Some(tid) = &self.trace_id {
             out.push(format!("--trace-id={tid}"));
+        }
+        if let Some(ns) = &self.namespace {
+            out.push(format!("--namespace={ns}"));
         }
         out
     }

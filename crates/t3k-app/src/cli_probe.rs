@@ -11,7 +11,10 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use t3k_isolation::{HostOsSnapshot, RuntimeNamespace, probe_current_session_identity};
+use t3k_isolation::{
+    HostOsSnapshot, RuntimeNamespace, probe_current_process_privilege,
+    probe_current_session_identity,
+};
 use windows::Win32::Foundation::HMODULE;
 use windows::Win32::System::ProcessStatus::{K32EnumProcessModules, K32GetModuleBaseNameW};
 use windows::Win32::System::Threading::GetCurrentProcess;
@@ -47,6 +50,8 @@ pub struct StartupProbeReport {
     pub message_window_class: String,
     pub allow_scm_service: bool,
     pub lua_runtime_compiled: bool,
+    pub privilege_level: String,
+    pub ui_access: bool,
     pub os_major: u32,
     pub os_minor: u32,
     pub os_build: u32,
@@ -286,6 +291,11 @@ pub fn run_startup_probe(
     data_dir: std::path::PathBuf,
 ) -> Result<StartupProbeReport, String> {
     let session = probe_current_session_identity()?;
+    let privilege = probe_current_process_privilege().ok();
+    let privilege_level = privilege
+        .map(|p| format!("{:?}", p.recommended_tier))
+        .unwrap_or_else(|| "Level1StandardMediumIl".to_string());
+    let ui_access = privilege.is_some_and(|p| p.ui_access);
     let os = HostOsSnapshot::probe_current();
     let exe_path =
         std::env::current_exe().map_err(|e| format!("获取当前进程路径失败: {e}"))?;
@@ -319,6 +329,8 @@ pub fn run_startup_probe(
         message_window_class: namespace.message_window_class(role),
         allow_scm_service: namespace.allow_scm_service,
         lua_runtime_compiled: cfg!(feature = "lua-runtime"),
+        privilege_level,
+        ui_access,
         os_major: os.major,
         os_minor: os.minor,
         os_build: os.build,

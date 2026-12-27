@@ -78,6 +78,22 @@ $ForbiddenShellExtRegexes = @(
     '^DropboxExt.*\.dll$'
 )
 
+# P1 (Tools3000.exe) 全生命期严禁加载的重型 GPU / 编解码 / 视觉 / 推理 DLL 前缀（静/延迟导入表及运行期全适用）
+$HostZeroHeavyDllPrefixes = @(
+    "d3d11",
+    "dxgi",
+    "d2d1",
+    "dcomp",
+    "onnxruntime",
+    "avcodec",
+    "avformat",
+    "avutil",
+    "swscale",
+    "swresample",
+    "opencv",
+    "webview2loader"
+)
+
 # SmokeCold 额外禁止冷启动提前加载的 /DELAYLOAD 重型媒体/视觉模块
 $SmokeColdForbiddenDlls = @(
     "avcodec-62.dll",
@@ -834,15 +850,19 @@ function Get-ScopedTools3000Processes {
         if (-not $byPid.ContainsKey($pidInt)) { continue }
         $p = $byPid[$pidInt]
         $cmd = [string]$p.CommandLine
-        $isHost = ($p.Name -ieq 'Tools3000.exe') -and ($cmd -notmatch '--worker=')
+        $isHost = ($p.Name -ieq 'Tools3000.exe')
         $role = if ($p.Name -ieq 'Tools3000_Service.exe') {
             'search-service'
         } elseif ($p.Name -ieq 'Tools3000_GpuiHost.exe') {
             'gpui-host'
-        } elseif ($p.Name -ieq 'Tools3000_WindowKit.exe') {
-            'window-kit'
-        } elseif ($p.Name -ieq 'Tools3000.exe' -and $cmd -match '--worker=([a-zA-Z0-9_-]+)') {
-            "worker:$($Matches[1])"
+        } elseif ($p.Name -ieq 'Tools3000_Overlay.exe') {
+            'overlay-host'
+        } elseif ($p.Name -ieq 'Tools3000_Worker.exe') {
+            if ($cmd -match '--worker=([a-zA-Z0-9_-]+)') { "worker:$($Matches[1])" } else { 'worker' }
+        } elseif ($p.Name -ieq 'Tools3000_Picasa_Viewer.exe') {
+            'picasa-viewer'
+        } elseif ($p.Name -ieq 'tools3000-cli.exe') {
+            'cli'
         } elseif ($p.Name -ieq 'Tools3000.exe') {
             'host'
         } else {
@@ -862,14 +882,123 @@ function Get-ScopedTools3000Processes {
     return @($list.ToArray())
 }
 
+function Test-IsForbiddenHostHeavyDll {
+    param([string]$DllName)
+    if ([string]::IsNullOrWhiteSpace($DllName)) { return $false }
+    $base = [System.IO.Path]::GetFileName($DllName.Trim()).ToLowerInvariant()
+    $stem = if ($base.EndsWith(".dll")) { $base.Substring(0, $base.Length - 4) } else { $base }
+    foreach ($prefix in $HostZeroHeavyDllPrefixes) {
+        if ($stem -eq $prefix -or $stem.StartsWith($prefix)) {
+            return $true
+        }
+    }
+    return $false
+}
+
+function Get-PeImportedDllNames {
+    param([string]$ExePath)
+    if ([string]::IsNullOrWhiteSpace($ExePath) -or -not (Test-Path -LiteralPath $ExePath -PathType Leaf)) {
+        return @()
+    }
+    try {
+        $bytes = [System.IO.File]::ReadAllBytes($ExePath)
+        if ($bytes.Length -lt 0x40 -or $bytes[0] -ne 0x4D -or $bytes[1] -ne 0x5A) { return @() }
+        $eLfanew = [BitConverter]::ToInt32($bytes, 0x3C)
+        if ($eLfanew -le 0 -or ($eLfanew + 24) -gt $bytes.Length) { return @() }
+        if ($bytes[$eLfanew] -ne 0x50 -or $bytes[$eLfanew + 1] -ne 0x45 -or $bytes[$eLfanew + 2] -ne 0 -or $bytes[$eLfanew + 3] -ne 0) {
+            return @()
+        }
+        $coffOff = $eLfanew + 4
+        $numSections = [int][BitConverter]::ToUInt16($bytes, $coffOff + 2)
+        $optHdrSize = [int][BitConverter]::ToUInt16($bytes, $coffOff + 16)
+        $optOff = $coffOff + 20
+        if ($optOff + $optHdrSize -gt $bytes.Length -or $optHdrSize -lt 0x70) { return @() }
+        $magic = [BitConverter]::ToUInt16($bytes, $optOff)
+        $dataDirOff = if ($magic -eq 0x010B) { $optOff + 96 } elseif ($magic -eq 0x020B) { $optOff + 112 } else { return @() }
+        $numDirs = [int][BitConverter]::ToUInt32($bytes, $dataDirOff - 4)
+        $secOff = $optOff + $optHdrSize
+        $sections = New-Object System.Collections.Generic.List[object]
+        for ($i = 0; $i -lt $numSections; $i++) {
+            $s = $secOff + ($i * 40)
+            if ($s + 40 -gt $bytes.Length) { break }
+            $sections.Add([PSCustomObject]@{
+                va      = [uint32][BitConverter]::ToUInt32($bytes, $s + 12)
+                vsize   = [uint32][BitConverter]::ToUInt32($bytes, $s + 8)
+                rawPtr  = [uint32][BitConverter]::ToUInt32($bytes, $s + 20)
+                rawSize = [uint32][BitConverter]::ToUInt32($bytes, $s + 16)
+            })
+        }
+        $rvaToOff = {
+            param([uint32]$rva)
+            foreach ($sec in $sections) {
+                $span = [Math]::Max($sec.vsize, $sec.rawSize)
+                if ($rva -ge $sec.va -and $rva -lt ($sec.va + $span)) {
+                    $delta = $rva - $sec.va
+                    if ($delta -lt $sec.rawSize) { return [int]($sec.rawPtr + $delta) }
+                }
+            }
+            return -1
+        }
+        $readCStr = {
+            param([int]$off)
+            if ($off -lt 0 -or $off -ge $bytes.Length) { return "" }
+            $end = $off
+            $maxEnd = [Math]::Min($bytes.Length, $off + 260)
+            while ($end -lt $maxEnd -and $bytes[$end] -ne 0) { $end++ }
+            if ($end -le $off) { return "" }
+            return [System.Text.Encoding]::ASCII.GetString($bytes, $off, $end - $off)
+        }
+
+        $dlls = New-Object System.Collections.Generic.HashSet[string]([StringComparer]::OrdinalIgnoreCase)
+        if ($numDirs -gt 1) {
+            $impRva = [BitConverter]::ToUInt32($bytes, $dataDirOff + 8)
+            if ($impRva -ne 0) {
+                $descOff = & $rvaToOff $impRva
+                while ($descOff -ge 0 -and ($descOff + 20) -le $bytes.Length) {
+                    $oft = [BitConverter]::ToUInt32($bytes, $descOff)
+                    $nameRva = [BitConverter]::ToUInt32($bytes, $descOff + 12)
+                    $ft = [BitConverter]::ToUInt32($bytes, $descOff + 16)
+                    if ($oft -eq 0 -and $nameRva -eq 0 -and $ft -eq 0) { break }
+                    if ($nameRva -ne 0) {
+                        $n = & $readCStr (& $rvaToOff $nameRva)
+                        if (-not [string]::IsNullOrWhiteSpace($n)) { [void]$dlls.Add($n) }
+                    }
+                    $descOff += 20
+                }
+            }
+        }
+        if ($numDirs -gt 13) {
+            $delayRva = [BitConverter]::ToUInt32($bytes, $dataDirOff + 13 * 8)
+            if ($delayRva -ne 0) {
+                $descOff = & $rvaToOff $delayRva
+                while ($descOff -ge 0 -and ($descOff + 32) -le $bytes.Length) {
+                    $attrs = [BitConverter]::ToUInt32($bytes, $descOff)
+                    $nameRva = [BitConverter]::ToUInt32($bytes, $descOff + 4)
+                    $modRva = [BitConverter]::ToUInt32($bytes, $descOff + 8)
+                    if ($attrs -eq 0 -and $nameRva -eq 0 -and $modRva -eq 0) { break }
+                    if ($nameRva -ne 0) {
+                        $n = & $readCStr (& $rvaToOff $nameRva)
+                        if (-not [string]::IsNullOrWhiteSpace($n)) { [void]$dlls.Add($n) }
+                    }
+                    $descOff += 32
+                }
+            }
+        }
+        return @($dlls)
+    } catch {
+        return @()
+    }
+}
+
 function Find-ForbiddenHostDlls {
     param(
         [string[]]$LoadedModuleNames,
-        [string]$AuditProfile
+        [string]$AuditProfile,
+        [string]$HostExePath = ""
     )
 
     $hits = New-Object System.Collections.Generic.List[string]
-    if (-not $LoadedModuleNames) { return @() }
+    if (-not $LoadedModuleNames) { $LoadedModuleNames = @() }
 
     $loadedSet = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($n in $LoadedModuleNames) {
@@ -880,6 +1009,10 @@ function Find-ForbiddenHostDlls {
         if ($loadedSet.Contains($dll)) { $hits.Add($dll) }
     }
     foreach ($n in $loadedSet) {
+        if (Test-IsForbiddenHostHeavyDll -DllName $n) {
+            $hits.Add($n)
+            continue
+        }
         foreach ($rx in $ForbiddenShellExtRegexes) {
             if ($n -match $rx) {
                 $hits.Add($n)
@@ -890,6 +1023,13 @@ function Find-ForbiddenHostDlls {
     if ($AuditProfile -eq "SmokeCold") {
         foreach ($dll in $SmokeColdForbiddenDlls) {
             if ($loadedSet.Contains($dll)) { $hits.Add($dll) }
+        }
+    }
+    if (-not [string]::IsNullOrWhiteSpace($HostExePath)) {
+        foreach ($peDll in @(Get-PeImportedDllNames -ExePath $HostExePath)) {
+            if (Test-IsForbiddenHostHeavyDll -DllName $peDll) {
+                $hits.Add("PE:$peDll")
+            }
         }
     }
     return @($hits | Select-Object -Unique)
@@ -951,7 +1091,7 @@ function Invoke-SingleLiveAudit {
         $dllViolations = @()
         if ($sp.isHost) {
             $hostConcRt += [int]$pm.ConcRtActiveThreads
-            $dllViolations = @(Find-ForbiddenHostDlls -LoadedModuleNames $pm.LoadedModuleNames.ToArray() -AuditProfile $AuditProfile)
+            $dllViolations = @(Find-ForbiddenHostDlls -LoadedModuleNames $pm.LoadedModuleNames.ToArray() -AuditProfile $AuditProfile -HostExePath $sp.executablePath)
             foreach ($dv in $dllViolations) {
                 $forbiddenDllHits.Add([PSCustomObject]@{ pid = $sp.pid; dll = $dv })
                 $violations.Add("[HOST_DLL_POLLUTION] 主进程 Tools3000.exe (PID=$($sp.pid)) 检测到禁用模块: $dv (Profile=$AuditProfile)")

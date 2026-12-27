@@ -984,8 +984,8 @@
                     def.field_path
                 );
             }
-            if let Some(dep) = def.depends_on {
-                if !dep.parent_id.is_empty() {
+            if let Some(dep) = def.depends_on
+                && !dep.parent_id.is_empty() {
                     assert!(
                         find_setting_by_id(dep.parent_id).is_some(),
                         "Setting {} references missing parent_id {}",
@@ -993,7 +993,6 @@
                         dep.parent_id
                     );
                 }
-            }
         }
     }
 

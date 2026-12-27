@@ -158,7 +158,7 @@ fn atomic_replace_with_retry(src: &Path, dst: &Path) -> io::Result<()> {
             }
         }
     }
-    Err(last_err.unwrap_or_else(|| io::Error::new(io::ErrorKind::Other, "atomic replace failed")))
+    Err(last_err.unwrap_or_else(|| io::Error::other("atomic replace failed")))
 }
 
 fn next_lock_token() -> String {
@@ -275,10 +275,10 @@ impl FileLockGuard {
                         io::ErrorKind::AlreadyExists | io::ErrorKind::PermissionDenied
                     ) =>
                 {
-                    if let Ok(meta) = fs::metadata(&lock_path) {
-                        if let Ok(modified) = meta.modified() {
-                            if let Ok(age) = SystemTime::now().duration_since(modified) {
-                                if age >= Duration::from_secs(LOCK_STALE_SECS) {
+                    if let Ok(meta) = fs::metadata(&lock_path)
+                        && let Ok(modified) = meta.modified()
+                            && let Ok(age) = SystemTime::now().duration_since(modified)
+                                && age >= Duration::from_secs(LOCK_STALE_SECS) {
                                     let should_reclaim =
                                         if age >= Duration::from_secs(LOCK_HARD_STALE_SECS) {
                                             true
@@ -299,9 +299,6 @@ impl FileLockGuard {
                                         continue;
                                     }
                                 }
-                            }
-                        }
-                    }
                     let now = Instant::now();
                     if now >= deadline {
                         return Err(format!(
@@ -321,11 +318,10 @@ impl FileLockGuard {
 
 impl Drop for FileLockGuard {
     fn drop(&mut self) {
-        if let Ok(content) = fs::read_to_string(&self.path) {
-            if parse_lock_token(&content) == Some(self.token.as_str()) {
+        if let Ok(content) = fs::read_to_string(&self.path)
+            && parse_lock_token(&content) == Some(self.token.as_str()) {
                 let _ = fs::remove_file(&self.path);
             }
-        }
     }
 }
 
@@ -378,7 +374,7 @@ pub(crate) enum WalRecord {
         delete_tasks: bool,
     },
     UpsertTask {
-        task: TodoTask,
+        task: Box<TodoTask>,
     },
     DeleteTask {
         task_id: String,
@@ -390,6 +386,14 @@ pub(crate) enum WalRecord {
     ReplaceAll {
         db: TodoDatabase,
     },
+}
+
+impl WalRecord {
+    pub(crate) fn upsert_task(task: TodoTask) -> Self {
+        Self::UpsertTask {
+            task: Box::new(task),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -462,8 +466,8 @@ impl TodoStore {
         };
 
         let mut replayed = 0usize;
-        if wal_path.is_file() {
-            if let Ok(file) = File::open(wal_path) {
+        if wal_path.is_file()
+            && let Ok(file) = File::open(wal_path) {
                 for line in BufReader::new(file).lines().map_while(Result::ok) {
                     let trimmed = line.trim();
                     if trimmed.is_empty() {
@@ -475,7 +479,6 @@ impl TodoStore {
                     }
                 }
             }
-        }
 
         // 自愈 Microsoft To Do UWP 历史导入遗留的孤立 `\r` (U+000D) 换行符，统一规范为 `\n`
         let mut normalized_any = false;
@@ -574,7 +577,7 @@ impl TodoStore {
             let mut records = Vec::with_capacity(changed_ids.len());
             for id in changed_ids {
                 if let Some(t) = db.tasks.iter().find(|x| x.id == id).cloned() {
-                    records.push(WalRecord::UpsertTask { task: t });
+                    records.push(WalRecord::upsert_task(t));
                 }
             }
             Ok(((), records))
@@ -586,7 +589,7 @@ impl TodoStore {
         let mut records = Vec::with_capacity(changed_ids.len());
         for id in changed_ids {
             if let Some(t) = self.db.tasks.iter().find(|x| x.id == id).cloned() {
-                records.push(WalRecord::UpsertTask { task: t });
+                records.push(WalRecord::upsert_task(t));
             }
         }
         if !records.is_empty() && Self::append_wal_records_locked(&self.wal_path, &records).is_ok() {
@@ -659,6 +662,7 @@ impl TodoStore {
                 }
             }
             WalRecord::UpsertTask { task } => {
+                let task = *task;
                 if let Some(existing) = db.tasks.iter_mut().find(|t| t.id == task.id) {
                     *existing = task;
                 } else {
@@ -1093,7 +1097,7 @@ impl TodoStore {
                     updated_at: now,
                     ..src
                 };
-                let task_rec = WalRecord::UpsertTask { task: cloned_task };
+                let task_rec = WalRecord::upsert_task(cloned_task);
                 Self::apply_record_in_mem(db, task_rec.clone());
                 records.push(task_rec);
             }
@@ -1310,7 +1314,7 @@ impl TodoStore {
             last_report_at: 0,
         };
         self.with_write_tx(|db| {
-            let rec = WalRecord::UpsertTask { task: task.clone() };
+            let rec = WalRecord::upsert_task(task.clone());
             Self::apply_record_in_mem(db, rec.clone());
             Ok((task, vec![rec]))
         })
@@ -1331,9 +1335,7 @@ impl TodoStore {
             db.tasks[idx].completed_at = if next_completed { Some(now) } else { None };
             recompute_task_rollup(&mut db.tasks[idx]);
             let updated = db.tasks[idx].clone();
-            let mut records = vec![WalRecord::UpsertTask {
-                task: updated.clone(),
-            }];
+            let mut records = vec![WalRecord::upsert_task(updated.clone())];
 
             if next_completed && updated.recurrence != RecurrenceRule::None {
                 let base = NaiveDate::parse_from_str(&updated.due_date, "%Y-%m-%d")
@@ -1361,7 +1363,7 @@ impl TodoStore {
                     for step in &mut next_task.steps {
                         step.completed = false;
                     }
-                    let next_rec = WalRecord::UpsertTask { task: next_task };
+                    let next_rec = WalRecord::upsert_task(next_task);
                     Self::apply_record_in_mem(db, next_rec.clone());
                     records.push(next_rec);
                 }
@@ -1381,7 +1383,7 @@ impl TodoStore {
             let cloned = task.clone();
             Ok((
                 Some(cloned.clone()),
-                vec![WalRecord::UpsertTask { task: cloned }],
+                vec![WalRecord::upsert_task(cloned)],
             ))
         })
     }
@@ -1403,7 +1405,7 @@ impl TodoStore {
             let cloned = task.clone();
             Ok((
                 Some(cloned.clone()),
-                vec![WalRecord::UpsertTask { task: cloned }],
+                vec![WalRecord::upsert_task(cloned)],
             ))
         })
     }
@@ -1449,7 +1451,7 @@ impl TodoStore {
             let cloned = task.clone();
             Ok((
                 Some(cloned.clone()),
-                vec![WalRecord::UpsertTask { task: cloned }],
+                vec![WalRecord::upsert_task(cloned)],
             ))
         })
     }
@@ -1487,7 +1489,7 @@ impl TodoStore {
             let cloned = task.clone();
             Ok((
                 Some(cloned.clone()),
-                vec![WalRecord::UpsertTask { task: cloned }],
+                vec![WalRecord::upsert_task(cloned)],
             ))
         })
     }
@@ -1511,7 +1513,7 @@ impl TodoStore {
             let cloned = task.clone();
             Ok((
                 Some(cloned.clone()),
-                vec![WalRecord::UpsertTask { task: cloned }],
+                vec![WalRecord::upsert_task(cloned)],
             ))
         })
     }
@@ -1532,7 +1534,7 @@ impl TodoStore {
             let cloned = task.clone();
             Ok((
                 Some(cloned.clone()),
-                vec![WalRecord::UpsertTask { task: cloned }],
+                vec![WalRecord::upsert_task(cloned)],
             ))
         })
     }
@@ -1553,7 +1555,7 @@ impl TodoStore {
             let cloned = task.clone();
             Ok((
                 Some(cloned.clone()),
-                vec![WalRecord::UpsertTask { task: cloned }],
+                vec![WalRecord::upsert_task(cloned)],
             ))
         })
     }
@@ -1603,7 +1605,7 @@ impl TodoStore {
             let cloned = task.clone();
             Ok((
                 Some(cloned.clone()),
-                vec![WalRecord::UpsertTask { task: cloned }],
+                vec![WalRecord::upsert_task(cloned)],
             ))
         })
     }
@@ -1635,7 +1637,7 @@ impl TodoStore {
                 let cloned = task.clone();
                 return Ok((
                     Some(cloned.clone()),
-                    vec![WalRecord::UpsertTask { task: cloned }],
+                    vec![WalRecord::upsert_task(cloned)],
                 ));
             }
             Ok((Some(task.clone()), Vec::new()))
@@ -1668,17 +1670,16 @@ impl TodoStore {
                 let cloned = task.clone();
                 return Ok((
                     (Some(cloned.clone()), removed_path),
-                    vec![WalRecord::UpsertTask { task: cloned }],
+                    vec![WalRecord::upsert_task(cloned)],
                 ));
             }
             Ok(((None, None), Vec::new()))
         })?;
         // 仅在事务安全落盘后再清理位于托管附件目录内的副本，绝不误删用户原始路径引用文件
-        if let Some(p) = removed_managed_path {
-            if p.starts_with(&managed_dir) {
+        if let Some(p) = removed_managed_path
+            && p.starts_with(&managed_dir) {
                 let _ = fs::remove_file(&p);
             }
-        }
         Ok(updated)
     }
 
@@ -1731,7 +1732,7 @@ impl TodoStore {
             let cloned = task.clone();
             Ok((
                 Some(cloned.clone()),
-                vec![WalRecord::UpsertTask { task: cloned }],
+                vec![WalRecord::upsert_task(cloned)],
             ))
         })
     }
@@ -1757,7 +1758,7 @@ impl TodoStore {
                 let cloned = task.clone();
                 return Ok((
                     Some(cloned.clone()),
-                    vec![WalRecord::UpsertTask { task: cloned }],
+                    vec![WalRecord::upsert_task(cloned)],
                 ));
             }
             Ok((None, Vec::new()))
@@ -1791,7 +1792,7 @@ impl TodoStore {
                 let cloned = task.clone();
                 return Ok((
                     Some(cloned.clone()),
-                    vec![WalRecord::UpsertTask { task: cloned }],
+                    vec![WalRecord::upsert_task(cloned)],
                 ));
             }
             Ok((None, Vec::new()))
@@ -1812,7 +1813,7 @@ impl TodoStore {
                 let cloned = task.clone();
                 return Ok((
                     Some(cloned.clone()),
-                    vec![WalRecord::UpsertTask { task: cloned }],
+                    vec![WalRecord::upsert_task(cloned)],
                 ));
             }
             Ok((None, Vec::new()))

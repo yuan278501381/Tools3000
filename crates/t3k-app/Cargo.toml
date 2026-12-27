@@ -25,6 +25,8 @@ prod-namespace = ["t3k-isolation/prod-namespace"]
 
 [dependencies]
 t3k-isolation = { path = "../t3k-isolation" }
+t3k-protocol = { path = "../t3k-protocol", default-features = false }
+t3k-screen-selector = { path = "../t3k-screen-selector", default-features = false }
 t3k-extension-sdk = { path = "../t3k-extension-sdk" }
 t3k-logging = { path = "../t3k-logging" }
 t3k-system = { path = "../t3k-system" }
@@ -60,9 +62,14 @@ windows = { package = "windows", version = "0.101.0", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Authorization",
+    "Win32_System_Com",
     "Win32_System_LibraryLoader",
+    "Win32_System_Ole",
     "Win32_System_ProcessStatus",
     "Win32_System_RemoteDesktop",
     "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }

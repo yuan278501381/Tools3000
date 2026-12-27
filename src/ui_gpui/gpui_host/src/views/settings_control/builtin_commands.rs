@@ -93,20 +93,16 @@ pub(super) fn resolve_builtin_param_display(
         if let Some(arr) = domains
             .get("window_manager")
             .and_then(extract_snap_layouts_array)
-        {
-            if let Some(found) = arr.iter().find(|l| {
+            && let Some(found) = arr.iter().find(|l| {
                 l.get("id")
                     .and_then(Value::as_str)
                     .map(|id| id == trimmed)
                     .unwrap_or(false)
-            }) {
-                if let Some(name) = found.get("name").and_then(Value::as_str) {
-                    if !name.trim().is_empty() {
+            })
+                && let Some(name) = found.get("name").and_then(Value::as_str)
+                    && !name.trim().is_empty() {
                         return name.trim().to_string();
                     }
-                }
-            }
-        }
     } else if cmd_idx == 40 {
         if let Some(arr) = domains
             .get("window_manager")
@@ -115,28 +111,26 @@ pub(super) fn resolve_builtin_param_display(
                     .or_else(|| d.pointer("/settings/workspaces/list"))
             })
             .and_then(Value::as_array)
-        {
-            if let Some(found) = arr.iter().find(|w| {
+            && let Some(found) = arr.iter().find(|w| {
                 w.get("id")
                     .and_then(Value::as_str)
                     .map(|id| id == trimmed)
                     .unwrap_or(false)
-            }) {
-                if let Some(name) = found.get("name").and_then(Value::as_str) {
-                    if !name.trim().is_empty() {
+            })
+                && let Some(name) = found.get("name").and_then(Value::as_str)
+                    && !name.trim().is_empty() {
                         return name.trim().to_string();
                     }
-                }
-            }
-        }
-    } else if cmd_idx == 55 {
-        if let Some((_, zh, en)) = FALLBACK_WORKFLOW_PRESETS.iter().find(|(id, _, _)| *id == trimmed) {
+    } else if cmd_idx == 55
+        && let Some((_, zh, en)) = FALLBACK_WORKFLOW_PRESETS.iter().find(|(id, _, _)| *id == trimmed) {
             return i18n::t_or_str("", zh, en);
         }
-    }
     trimmed.to_string()
 }
 
+
+type BuiltinCmdPickCb = Box<dyn Fn(&mut SettingsAppView, usize, String, &mut Window, &mut Context<SettingsAppView>) + 'static>;
+type BuiltinCmdPickSharedCb = std::rc::Rc<BuiltinCmdPickCb>;
 
 impl SettingsAppView {
     /// 通用 57 项内置命令选择器（5 分类 + 实时中英/拼音搜索 + #39 布局 / #40 工作区 / #55 动作流联动）
@@ -175,7 +169,7 @@ impl SettingsAppView {
             14 => "eye",
             15 => "globe",
             16 => "search",
-            19 | 20 | 21 => "music",
+            19..=21 => "music",
             22 | 23 | 44 | 45 => "volume-2",
             24 | 46 => "volume-x",
             27 | 28 => "keyboard",
@@ -199,6 +193,7 @@ impl SettingsAppView {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn render_builtin_command_picker(
         &mut self,
         prefix: &'static str,
@@ -207,7 +202,7 @@ impl SettingsAppView {
         target_cmd_input: Option<&gpui_kit::Entity<gpui_kit::component::input::InputState>>,
         auto_fill_name_input: Option<&gpui_kit::Entity<gpui_kit::component::input::InputState>>,
         auto_clear_desc_input: Option<&gpui_kit::Entity<gpui_kit::component::input::InputState>>,
-        on_pick_direct: Option<Box<dyn Fn(&mut Self, usize, String, &mut Window, &mut Context<Self>) + 'static>>,
+        on_pick_direct: Option<BuiltinCmdPickCb>,
         pal: GpuiPalette,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -427,7 +422,7 @@ impl SettingsAppView {
                               t_inp: Option<gpui_kit::Entity<gpui_kit::component::input::InputState>>,
                               n_inp: Option<gpui_kit::Entity<gpui_kit::component::input::InputState>>,
                               d_inp: Option<gpui_kit::Entity<gpui_kit::component::input::InputState>>,
-                              cb_opt: Option<std::rc::Rc<Box<dyn Fn(&mut Self, usize, String, &mut Window, &mut Context<Self>)>>>,
+                              cb_opt: Option<BuiltinCmdPickSharedCb>,
                               ck: String,
                               s_clear: gpui_kit::Entity<gpui_kit::component::input::InputState>,
                               cx: &mut Context<Self>| {
@@ -467,11 +462,10 @@ impl SettingsAppView {
                         ni.update(cx, |s, cx| s.set_value(lbl_set, window, cx));
                     }
                     // 切换至不同内置功能时自动清理残留的旧规则说明，避免出现“锁定屏幕 · 上一曲”错位
-                    if cid as i64 != prev_sel {
-                        if let Some(di) = &d_inp {
+                    if cid as i64 != prev_sel
+                        && let Some(di) = &d_inp {
                             di.update(cx, |s, cx| s.set_value("", window, cx));
                         }
-                    }
                     if let Some(cb) = &cb_opt {
                         cb(this, cid, clbl_clk.clone(), window, cx);
                     }
@@ -618,7 +612,7 @@ impl SettingsAppView {
                                             .text_color(pal.text_muted)
                                             .truncate()
                                             .child(if selected_cmd_label.is_some() {
-                                                i18n::tr_zh_fmt_str("{{selected_group_label}} · 点击右侧可按分类或关键词快速更换", &[("selected_group_label", &format!("{}", selected_group_label))])
+                                                i18n::tr_zh_fmt_str("{{selected_group_label}} · 点击右侧可按分类或关键词快速更换", &[("selected_group_label", &selected_group_label.to_string())])
                                             } else {
                                                 i18n::tr_zh_fmt_str("涵盖窗口控制、分屏工作区、截图 OCR、媒体音量与系统操作共 {{total_active}} 项", &[("total_active", &format!("{}", total_active))])
                                             }),

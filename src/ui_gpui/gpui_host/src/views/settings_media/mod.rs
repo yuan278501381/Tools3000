@@ -18,49 +18,49 @@
 //   - picasa_viewer.rs           : Picasa 看图器格式关联与快捷键
 // ─────────────────────────────────────────────────────────────────────────────
 
-pub(in self) use std::collections::{HashMap, HashSet, VecDeque};
-pub(in self) use std::path::{Path, PathBuf};
-pub(in self) use std::rc::Rc;
-pub(in self) use std::sync::atomic::Ordering;
-pub(in self) use std::sync::{Arc, Mutex, OnceLock};
-pub(in self) use std::time::{Duration, SystemTime, UNIX_EPOCH};
+ use std::collections::{HashMap, HashSet, VecDeque};
+ use std::path::{Path, PathBuf};
+ use std::rc::Rc;
+ use std::sync::atomic::Ordering;
+ use std::sync::{Arc, Mutex, OnceLock};
+ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-pub(in self) use gpui_kit::component::button::ButtonVariants;
-pub(in self) use gpui_kit::component::input::InputState;
-pub(in self) use gpui_kit::component::switch::Switch;
-pub(in self) use gpui_kit::component::tooltip::Tooltip;
-pub(in self) use gpui_kit::component::{v_flex, Disableable};
-pub(in self) use gpui_kit::prelude::FluentBuilder;
-pub(in self) use gpui_kit::{
+ use gpui_kit::component::button::ButtonVariants;
+ use gpui_kit::component::input::InputState;
+ use gpui_kit::component::switch::Switch;
+ use gpui_kit::component::tooltip::Tooltip;
+ use gpui_kit::component::{v_flex, Disableable};
+ use gpui_kit::prelude::FluentBuilder;
+ use gpui_kit::{
     div, img, px, relative, rgb, AppContext, ClipboardItem, Context, Div,
     ElementId, FontWeight, Hsla, Image, ImageFormat, InteractiveElement, IntoElement, MouseButton,
     ObjectFit, ParentElement, SharedString, Stateful,
     StatefulInteractiveElement, Styled, StyledImage, Window,
 };
-pub(in self) use serde_json::{json, Value};
-pub(in self) use tools3000_ipc_client::call_rpc;
-pub(in self) use tools3000_settings_model::{
+ use serde_json::{json, Value};
+ use tools3000_ipc_client::call_rpc;
+ use tools3000_settings_model::{
     write_dotted_value, SettingDef, SettingsViewMode, REAL_PICASA_FORMAT_GROUPS,
     REAL_TEXT_EXPANDER_MACROS,
 };
-pub(in self) use tools3000_todo_engine::{
+ use tools3000_todo_engine::{
     LIST_COMPLETED, LIST_IMPORTANT, LIST_MY_DAY, LIST_PLANNED,
 };
-pub(in self) use windows::Win32::UI::WindowsAndMessaging::{
+ use windows::Win32::UI::WindowsAndMessaging::{
     GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN,
 };
 
-pub(in self) use super::{
+ use super::{
     fmt_bilingual, format_bytes_human, icon_button, parse_hex_color, selectable_chip,
     std_button, LazyInputSlot, SettingsAppView,
 };
-pub(in self) use crate::assets_icons::lucide_svg;
-pub(in self) use crate::host_router::{is_ipc_connected, push_host_command, HostUiCommand};
-pub(in self) use crate::i18n::{self, h_dir, ltr_isolate, RtlStyledExt};
-pub(in self) use crate::ipc_errors::friendly_backend_error;
-pub(in self) use crate::theme_bridge::{cached_mono_font_family, hex_alpha, GpuiPalette};
-pub(in self) use crate::typography::TypographyExt;
-pub(in self) use crate::ui_primitives::{
+ use crate::assets_icons::lucide_svg;
+ use crate::host_router::{is_ipc_connected, push_host_command, HostUiCommand};
+ use crate::i18n::{self, h_dir, ltr_isolate, RtlStyledExt};
+ use crate::ipc_errors::friendly_backend_error;
+ use crate::theme_bridge::{cached_mono_font_family, hex_alpha, GpuiPalette};
+ use crate::typography::TypographyExt;
+ use crate::ui_primitives::{
     app_icon_badge, collapsible_section_card, collapsible_section_header, elevated_card,
     entity_chip_remove_btn, find_offline_pack_spec, flat_divider, floating_shadows,
     get_cached_process_icon, gradient_hero_card, hotkey_empty_prompt, kbd_combo,
@@ -91,9 +91,9 @@ mod todo_settings;
 pub(super) use capture_history::clear_history_thumbnail_cache;
 pub(super) use clipboard::sync_clipboard_optimistic_fields;
 
-pub(in self) use capture_recording_studio::format_monitor_device_label;
-pub(in self) use capture_toolbar::DEFAULT_CAPTURE_ACTION_SHORTCUTS;
-pub(in self) use ocr_translate::is_bilibili_index_url;
+ use capture_recording_studio::format_monitor_device_label;
+ use capture_toolbar::DEFAULT_CAPTURE_ACTION_SHORTCUTS;
+ use ocr_translate::is_bilibili_index_url;
 #[cfg(test)]
 use capture::{
     append_capture_filename_token, preview_capture_filename_template,
@@ -395,7 +395,7 @@ impl SettingsAppView {
             let Some(entity) = this.upgrade() else {
                 return;
             };
-            let _ = cx.update(|app| {
+            cx.update(|app| {
                 let _ = win_handle.update(app, |_, window, app| {
                     entity.update(app, |view, cx| {
                         on_done(view, val, window, cx);

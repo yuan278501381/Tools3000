@@ -32,7 +32,7 @@
  *             全局搜设置显示假默认值。
  *   - Rule S6（后端枚举白名单 vs GPUI 设置页前端可选项全覆盖契约）：
  *       自动从 C++/Rust 后端校验源码（capture/recording/ocr/translate/general/gesture/
- *       clipboard/dialog/keycast/spotlight/search/window_kit）抽取所有枚举设置项的合法取值集合，
+ *       clipboard/dialog/keycast/spotlight/search/t3k-window-manager）抽取所有枚举设置项的合法取值集合，
  *       与 schema.rs (`*_CHOICES`) 及 GPUI 自定义设置页源码中实际露出的 UI 可选项逐一比对，
  *       杜绝类似 #568-2「后端已支持 N 档枚举、设置页却遗漏其中档位」的失步回退。
  */
@@ -831,10 +831,64 @@ function parseSchemaRs(rawSchemaSrc) {
   return { pageIds, pageTabs, choiceConsts, settings, parseErrors };
 }
 
-// ── 2. settings_view.rs::fetch_domain_for_page 解析器 ───────────────────────
+// ── 2. settings_view 模块::fetch_domain_for_page 解析器 ────────────────────
 
-function parseFetchDomainForPage(rawSettingsViewSrc) {
-  const clean = maskRustCfgTestBlocks(stripCommentsKeepLines(rawSettingsViewSrc, 'rust'));
+const SETTINGS_VIEW_SPLIT_FILES = [
+  'src/ui_gpui/gpui_host/src/views/settings_view/mod.rs',
+  'src/ui_gpui/gpui_host/src/views/settings_view/ipc_sync.rs',
+  'src/ui_gpui/gpui_host/src/views/settings_view/state.rs',
+  'src/ui_gpui/gpui_host/src/views/settings_view/async_drain.rs',
+  'src/ui_gpui/gpui_host/src/views/settings_view/row_renderer.rs',
+  'src/ui_gpui/gpui_host/src/views/settings_view/hotkeys_and_input.rs',
+  'src/ui_gpui/gpui_host/src/views/settings_view/primitives.rs',
+];
+
+function loadSettingsViewSources(repoRoot) {
+  const splitParts = [];
+  const missingCore = [];
+  const coreFiles = [
+    'src/ui_gpui/gpui_host/src/views/settings_view/mod.rs',
+    'src/ui_gpui/gpui_host/src/views/settings_view/ipc_sync.rs',
+    'src/ui_gpui/gpui_host/src/views/settings_view/state.rs',
+    'src/ui_gpui/gpui_host/src/views/settings_view/async_drain.rs',
+    'src/ui_gpui/gpui_host/src/views/settings_view/row_renderer.rs',
+  ];
+  const splitDirExists = fs.existsSync(
+    path.join(repoRoot, 'src/ui_gpui/gpui_host/src/views/settings_view'),
+  );
+  if (splitDirExists) {
+    for (const rel of SETTINGS_VIEW_SPLIT_FILES) {
+      const content = readUtf8Safe(repoRoot, rel);
+      if (content !== null) {
+        splitParts.push(content);
+      } else if (coreFiles.includes(rel)) {
+        missingCore.push(rel);
+      }
+    }
+    if (missingCore.length === 0 && splitParts.length > 0) {
+      return { ok: true, sources: splitParts, missing: [] };
+    }
+    return { ok: false, sources: splitParts, missing: missingCore };
+  }
+
+  const legacy = readUtf8Safe(repoRoot, 'src/ui_gpui/gpui_host/src/views/settings_view.rs');
+  if (legacy !== null) {
+    return { ok: true, sources: [legacy], missing: [] };
+  }
+  return {
+    ok: false,
+    sources: [],
+    missing: ['src/ui_gpui/gpui_host/src/views/settings_view/{mod.rs,ipc_sync.rs,...}'],
+  };
+}
+
+function parseFetchDomainForPage(rawSettingsViewSources) {
+  const rawList = Array.isArray(rawSettingsViewSources)
+    ? rawSettingsViewSources
+    : [rawSettingsViewSources];
+  const clean = rawList
+    .map((src) => maskRustCfgTestBlocks(stripCommentsKeepLines(src, 'rust')))
+    .join('\n');
   const fnBlock = extractFunctionBody(clean, /\bfn\s+fetch_domain_for_page\s*\(/);
   if (!fnBlock) {
     return { ok: false, pageMap: new Map(), cleanSrc: clean };
@@ -1675,8 +1729,8 @@ function extractBackendEnumContracts(repoRoot) {
     }
   }
 
-  // 13. src/window_kit/src/core/config.rs — window_manager.snapZones.triggerMode
-  const wkRel = 'src/window_kit/src/core/config.rs';
+  // 13. crates/t3k-window-manager/src/core/config/mod.rs — window_manager.snapZones.triggerMode
+  const wkRel = 'crates/t3k-window-manager/src/core/config/mod.rs';
   const wkRaw = readUtf8Safe(repoRoot, wkRel);
   if (wkRaw) {
     const clean = maskRustCfgTestBlocks(stripCommentsKeepLines(wkRaw, 'rust'));
@@ -1943,16 +1997,20 @@ export function runSettingsContractAudit(repoRoot = DEFAULT_REPO_ROOT) {
   };
 
   const schemaRaw = readUtf8Safe(repoRoot, 'src/ui_shared/settings_model/src/schema.rs');
-  const settingsViewRaw = readUtf8Safe(repoRoot, 'src/ui_gpui/gpui_host/src/views/settings_view.rs');
+  const settingsViewRes = loadSettingsViewSources(repoRoot);
   const bridgeRaw = readUtf8Safe(repoRoot, 'crates/t3k-config/src/domain_sync.rs');
   const domainSyncRaw = readUtf8Safe(repoRoot, 'src/ui_gpui/gpui_host/src/views/settings_domain_sync.rs');
 
   if (!schemaRaw) violationsByRule.S1.push('缺少单一事实源文件: src/ui_shared/settings_model/src/schema.rs');
-  if (!settingsViewRaw) violationsByRule.S1.push('缺少页面拉取文件: src/ui_gpui/gpui_host/src/views/settings_view.rs');
+  if (!settingsViewRes.ok) {
+    violationsByRule.S1.push(
+      `缺少设置中心页面拉取文件: ${settingsViewRes.missing.join(', ')}`,
+    );
+  }
   if (!bridgeRaw) violationsByRule.S2.push('缺少 Rust 脏域同步桥: crates/t3k-config/src/domain_sync.rs');
   if (!domainSyncRaw) violationsByRule.S2.push('缺少 Rust 脏域消费路由: src/ui_gpui/gpui_host/src/views/settings_domain_sync.rs');
 
-  if (!schemaRaw || !settingsViewRaw || !bridgeRaw || !domainSyncRaw) {
+  if (!schemaRaw || !settingsViewRes.ok || !bridgeRaw || !domainSyncRaw) {
     const violations = Object.values(violationsByRule).flat();
     return { passed: false, elapsedMs: Date.now() - startMs, stats: {}, violationsByRule, violations };
   }
@@ -1967,10 +2025,10 @@ export function runSettingsContractAudit(repoRoot = DEFAULT_REPO_ROOT) {
     );
   }
 
-  const pageFetch = parseFetchDomainForPage(settingsViewRaw);
+  const pageFetch = parseFetchDomainForPage(settingsViewRes.sources);
   if (!pageFetch.ok || pageFetch.pageMap.size < 10) {
     violationsByRule.S1.push(
-      `Fail-Closed 守卫触发：settings_view.rs::fetch_domain_for_page 解析异常（命中页数=${pageFetch.pageMap.size}）`,
+      `Fail-Closed 守卫触发：settings_view/ipc_sync.rs::fetch_domain_for_page 解析异常（命中页数=${pageFetch.pageMap.size}）`,
     );
   }
 

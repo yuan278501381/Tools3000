@@ -36,11 +36,21 @@ impl Default for KeycastModule {
 
 impl KeycastModule {
     pub fn new(initial: KeycastSettings) -> Self {
+        Self::with_shared_state(Arc::new(Mutex::new(KeycastStateMachine::new(initial))))
+    }
+
+    /// 使用外部共享 `KeycastStateMachine` 构造模块（供 P1 主宿主组合根与输入热路径消除双实例脑裂）。
+    pub fn with_shared_state(state: Arc<Mutex<KeycastStateMachine>>) -> Self {
         Self {
-            state: Arc::new(Mutex::new(KeycastStateMachine::new(initial))),
+            state,
             accent_color: Arc::new(Mutex::new("blue".to_string())),
             system_high_contrast: Arc::new(Mutex::new(false)),
         }
+    }
+
+    /// 获取共享按键回显状态机句柄，使热路径与 `keycast.*` RPC 路由读写同一实例。
+    pub fn shared_state(&self) -> &Arc<Mutex<KeycastStateMachine>> {
+        &self.state
     }
 
     pub fn get_settings(&self) -> KeycastSettings {
@@ -430,5 +440,69 @@ impl FeatureModule for KeycastModule {
             .clear();
         t3k_info!("[Keycast] 模块已安全停用并清空活跃回显队列");
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use t3k_extension_sdk::{ModuleRegistry, RpcRequest};
+
+    use super::*;
+
+    #[test]
+    fn shared_state_reflects_rpc_and_runtime_mutations_without_split_brain() {
+        let shared = Arc::new(Mutex::new(KeycastStateMachine::new(KeycastSettings::default())));
+        let module = KeycastModule::with_shared_state(Arc::clone(&shared));
+        assert!(Arc::ptr_eq(module.shared_state(), &shared));
+
+        let mut reg = ModuleRegistry::new();
+        reg.register(Box::new(module)).unwrap();
+
+        // 1. RPC 修改设置后，共享状态机应立即可见
+        let upd = reg.dispatch_rpc(&RpcRequest {
+            method: "keycast.updateSettings".to_string(),
+            trace_id: "kc-shared-1".to_string(),
+            payload: json!({
+                "enabled": true,
+                "position": "top-left",
+                "fontSize": 40,
+            }),
+        });
+        assert!(upd.ok);
+        {
+            let guard = shared.lock().unwrap();
+            assert!(guard.settings().enabled);
+            assert_eq!(guard.settings().position, "top_left");
+            assert_eq!(guard.settings().font_size, 40);
+        }
+
+        // 2. 热路径直接向共享状态机推送按键后，keycast.getState RPC 应立即可见
+        {
+            let mut guard = shared.lock().unwrap();
+            let ev = KeycastKeyEvent::from_combo_str("Ctrl + K");
+            let outcome = guard.push_key(&ev, 1000, &KeycastForegroundContext::default());
+            assert!(matches!(outcome, PushKeyOutcome::StartedNewRow { total_rows: 1 }));
+        }
+        let state_resp = reg.dispatch_rpc(&RpcRequest {
+            method: "keycast.getState".to_string(),
+            trace_id: "kc-shared-2".to_string(),
+            payload: json!({}),
+        });
+        assert!(state_resp.ok);
+        let rows = state_resp.data.unwrap()["activeRows"]
+            .as_array()
+            .expect("activeRows array")
+            .len();
+        assert_eq!(rows, 1);
+
+        // 3. keycast.trigger RPC 写入的连击行也对共享句柄立即可见
+        let trig = reg.dispatch_rpc(&RpcRequest {
+            method: "keycast.trigger".to_string(),
+            trace_id: "kc-shared-3".to_string(),
+            payload: json!({ "combo": "Alt + Tab" }),
+        });
+        assert!(trig.ok);
+        let guard = shared.lock().unwrap();
+        assert_eq!(guard.rows().len(), 2);
     }
 }

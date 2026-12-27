@@ -60,13 +60,17 @@ const CHOICE_DROPDOWN_PAD_Y_EACH: f32 = 4.0;
 const CHOICE_DROPDOWN_BORDER_Y: f32 = 2.0;
 const OPEN_CHOICE_DROPDOWN_KEY: &str = "_open_choice_dropdown";
 
-/// 全站任意设置页共享的声明式筛选浮层 Portal 活跃态（OCP：新页面零修改 `settings_view.rs` 即可接入）
+pub(super) type FacetViewSelectCb = Rc<
+    dyn Fn(&'static str, String, &mut SettingsAppView, &mut Window, &mut Context<SettingsAppView>),
+>;
+pub(super) type FacetAppSelectCb = Rc<dyn Fn(&'static str, String, &mut Window, &mut gpui_kit::App)>;
+pub(super) type FacetAppVoidCb = Rc<dyn Fn(&mut Window, &mut gpui_kit::App)>;
+
+/// 全站任意设置页共享的声明式筛选浮层 Portal 活跃态（OCP：新页面零修改 `settings_view` 即可接入）
 pub(super) struct ActiveFacetPortalState {
     pub(super) menu_id: &'static str,
     pub(super) plan: FacetBarPlan,
-    pub(super) on_select: Rc<
-        dyn Fn(&'static str, String, &mut SettingsAppView, &mut Window, &mut Context<SettingsAppView>),
-    >,
+    pub(super) on_select: FacetViewSelectCb,
 }
 
 /// 高内聚筛选浮层宿主态（收敛于 settings_choice_dropdown.rs，零污染 SettingsAppView 字段清单）
@@ -98,7 +102,7 @@ pub(super) struct PageFacetBarUi {
     pub(super) trigger: Option<AnyElement>,
     pub(super) signal_strip: Option<AnyElement>,
     pub(super) plan: FacetBarPlan,
-    on_clear_all: Rc<dyn Fn(&mut Window, &mut gpui_kit::App)>,
+    on_clear_all: FacetAppVoidCb,
 }
 
 impl PageFacetBarUi {
@@ -412,6 +416,7 @@ impl SettingsAppView {
     }
 
     /// 一站式构建当前页面的 `FacetFilterBar` 触发器、按需异常/激活条，并自动挂载根级 Portal 浮层
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn build_page_facet_bar(
         &self,
         menu_id: &'static str,
@@ -420,9 +425,7 @@ impl SettingsAppView {
         trigger_height: f32,
         pal: GpuiPalette,
         cx: &mut Context<Self>,
-        on_select: Rc<
-            dyn Fn(&'static str, String, &mut SettingsAppView, &mut Window, &mut Context<SettingsAppView>),
-        >,
+        on_select: FacetViewSelectCb,
     ) -> PageFacetBarUi {
         let plan = resolve_facet_bar_plan(&dims, mode);
         let is_open = self.facet_portal_host.open_menu_id == Some(menu_id);
@@ -448,7 +451,7 @@ impl SettingsAppView {
 
         let weak_sel = cx.entity().downgrade();
         let cb_sel = on_select.clone();
-        let on_select_app: Rc<dyn Fn(&'static str, String, &mut Window, &mut gpui_kit::App)> =
+        let on_select_app: FacetAppSelectCb =
             Rc::new(move |dim_id, val, window, cx| {
                 let _ = weak_sel.update(cx, |this, cx| {
                     cb_sel(dim_id, val, this, window, cx);
@@ -458,7 +461,7 @@ impl SettingsAppView {
         let reset_targets = plan.reset_targets.clone();
         let weak_clr = cx.entity().downgrade();
         let cb_clr = on_select;
-        let on_clear_all: Rc<dyn Fn(&mut Window, &mut gpui_kit::App)> =
+        let on_clear_all: FacetAppVoidCb =
             Rc::new(move |window, cx| {
                 let _ = weak_clr.update(cx, |this, cx| {
                     for (dim_id, def_val) in &reset_targets {
@@ -510,7 +513,7 @@ impl SettingsAppView {
 
         let weak_sel = cx.entity().downgrade();
         let cb_sel = active.on_select.clone();
-        let on_select_app: Rc<dyn Fn(&'static str, String, &mut Window, &mut gpui_kit::App)> =
+        let on_select_app: FacetAppSelectCb =
             Rc::new(move |dim_id, val, window, cx| {
                 let _ = weak_sel.update(cx, |this, cx| {
                     cb_sel(dim_id, val, this, window, cx);
@@ -522,7 +525,7 @@ impl SettingsAppView {
         let reset_targets = plan.reset_targets.clone();
         let weak_clr = cx.entity().downgrade();
         let cb_clr = active.on_select.clone();
-        let on_clear_all: Rc<dyn Fn(&mut Window, &mut gpui_kit::App)> =
+        let on_clear_all: FacetAppVoidCb =
             Rc::new(move |window, cx| {
                 let _ = weak_clr.update(cx, |this, cx| {
                     for (dim_id, def_val) in &reset_targets {
@@ -534,7 +537,7 @@ impl SettingsAppView {
             });
 
         let weak_cls = cx.entity().downgrade();
-        let on_close: Rc<dyn Fn(&mut Window, &mut gpui_kit::App)> = Rc::new(move |_, cx| {
+        let on_close: FacetAppVoidCb = Rc::new(move |_, cx| {
             let _ = weak_cls.update(cx, |this, cx| {
                 this.close_facet_menu(cx);
             });
@@ -647,6 +650,7 @@ impl SettingsAppView {
     }
 
     /// 统一渲染 ControlKind::Choice（2~4 分段器 / 5~6 芯片组 / >=7 紧凑单行触发按钮，展开面板挂载于窗口根级 Portal）
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn render_choice_control(
         &self,
         def: &'static SettingDef,
@@ -725,6 +729,7 @@ impl SettingsAppView {
     }
 
     /// 供专属结构化页签按 Schema ID 精准复用统一 SettingRow（共享修改标记、恢复默认、策略锁与依赖横幅收敛）
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn render_setting_row_by_id(
         &mut self,
         setting_id: &str,
@@ -850,6 +855,7 @@ impl SettingsAppView {
     }
 
     /// 渲染 `choices.len() >= 7` 的紧凑单行下拉触发按钮（附带零开销 `canvas` 精确捕获窗口坐标锚点）
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn render_choice_dropdown_trigger(
         &self,
         def: &'static SettingDef,
@@ -1094,10 +1100,7 @@ impl SettingsAppView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let msg = i18n::t_or("", spec.hint_zh, spec.hint_en);
-        let (act_lbl, on_act): (
-            Option<SharedString>,
-            Option<Rc<dyn Fn(&ClickEvent, &mut gpui_kit::Window, &mut gpui_kit::App)>>,
-        ) = if let Some(pid) = spec.quick_enable_parent_id {
+        let (act_lbl, on_act): (Option<SharedString>, Option<crate::ui_primitives::ClickCallback>) = if let Some(pid) = spec.quick_enable_parent_id {
             if let Some(parent_def) = find_setting_by_id(pid) {
                 let handler = cx.listener(move |this, _, _, cx| {
                     this.commit_setting(parent_def, json!(true), cx);

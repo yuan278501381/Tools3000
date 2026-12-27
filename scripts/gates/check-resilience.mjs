@@ -1,14 +1,15 @@
 /**
  * check-resilience.mjs — Tools3000 防连坐（Blast-Radius Isolation）与防阻塞（Anti-Blocking）静态门禁
  *
- * 强制守护 7 重稳定性与抗阻塞底线（零外部 npm 依赖，纯 ASCII 状态输出，0 Emoji）：
+ * 强制守护 8 重稳定性与抗阻塞底线（零外部 npm 依赖，纯 ASCII 状态输出，0 Emoji）：
  *   1. [Rule-R1] 底层键鼠钩子热路径零阻塞红线：禁止 SendMessageW / INFINITE 等待 / Sleep / CreateProcess / COM 激活 / trimWorkingSet
  *   2. [Rule-R2] 全仓跨进程无超时 SendMessageW 与 WaitFor* INFINITE 单向棘轮（只降不升，新文件/未登记文件 0 容忍）
- *   3. [Rule-R3] Rust window_kit 浮点动态 .clamp() 防连坐崩溃红线（严禁未护栏动态界 .clamp，统一走 clamp_finite_f32/f64 或显式守卫）
+ *   3. [Rule-R3] Rust t3k-window-manager / overlay-host 浮点动态 .clamp() 防连坐崩溃红线（严禁未护栏动态界 .clamp，统一走 clamp_finite_f32/f64 或显式守卫）
  *   4. [Rule-R4] C++ 锁内外部回调/跨进程消息 ABBA 死锁扫描（std::lock_guard/unique_lock 同块直调 EventBus::publish / MessageBridge::invokeHandler / SendMessage）
  *   5. [Rule-R5] 翻译与 IPC UTF-8 防连坐契约守卫（守护 #425：error_handler_t::replace 与按码点安全脱敏绝不回退）
  *   6. [Rule-R6] 严禁在含 COM/Shell 语义的线程或函数块中调用 .detach()（0 容忍零豁免，根治游离 STA 线程引发 FAST_FAIL_SET_CONTEXT_DENIED 崩溃）
  *   7. [Rule-R7] 严禁新增裸 ShellExecuteW / ShellExecuteExW / SHOpenFolderAndSelectItems 调用（仅允许隔离子进程 Worker 与既有受控适配层精确棘轮，只降不升）
+ *   8. [Rule-R8] 唯一全局低级输入钩子守卫：全仓仅允许 `crates/t3k-hooks/src/{keyboard_hook,mouse_hook}.rs`、P1 唯一托管入口 `crates/t3k-app/src/runtime_wiring.rs` 及白名单标注的 `ScreenWindowPicker` 有界模态钩子安装 `WH_KEYBOARD_LL` / `WH_MOUSE_LL`
  */
 
 import fs from 'node:fs';
@@ -38,6 +39,16 @@ const HOOK_HOT_PATH_FILES = [
   'crates/t3k-hooks/src/mouse_hook.rs',
   'crates/t3k-gesture/src/recognizer.rs',
 ];
+
+// ── Rule-R8: 唯一全局低级输入钩子安装白名单 ──────────────────────────────────
+const ALLOWED_LL_HOOK_INSTALL_FILES = new Set([
+  'crates/t3k-hooks/src/keyboard_hook.rs',
+  'crates/t3k-hooks/src/mouse_hook.rs',
+  'crates/t3k-app/src/runtime_wiring.rs',
+]);
+
+// src/window_kit 已于 M4-Sync 彻底退役，全仓历史低级钩子棘轮已清零
+const LEGACY_LL_HOOK_CEILINGS = {};
 
 const HOOK_FORBIDDEN_PATTERNS = [
   { name: 'SendMessageW/A', re: /\bSendMessage[AW]?\s*\(/ },
@@ -378,12 +389,15 @@ function main() {
     }
   }
 
-  // ── 3. Rule-R3: Rust window_kit 浮点动态 .clamp() 零连坐崩溃红线 ────────────
-  const wkDir = path.join(SRC_ROOT, 'window_kit', 'src');
-  const wkRustFiles = walkFiles(wkDir, ['.rs']);
+  // ── 3. Rule-R3: Rust window-manager / overlay-host 浮点动态 .clamp() 零连坐崩溃红线 ────────────
+  const wmDirs = [
+    path.join(REPO_ROOT, 'crates', 't3k-window-manager', 'src'),
+    path.join(REPO_ROOT, 'crates', 't3k-overlay-host', 'src', 'window_manager'),
+  ];
+  const wkRustFiles = wmDirs.flatMap((d) => walkFiles(d, ['.rs']));
   for (const abs of wkRustFiles) {
     const rel = toRel(abs);
-    if (rel === 'src/window_kit/src/core/geometry.rs') continue; // geometry.rs 承载 safe clamp 自身实现
+    if (rel === 'crates/t3k-window-manager/src/core/geometry.rs') continue; // geometry.rs 承载 safe clamp 自身实现
     const prod = stripRustCfgTestSection(fs.readFileSync(abs, 'utf8'));
     const lines = prod.split(/\r?\n/);
     for (let i = 0; i < lines.length; i++) {
@@ -448,6 +462,45 @@ function main() {
     }
   }
 
+  // ── 8. Rule-R8: 全仓唯一 WH_KEYBOARD_LL / WH_MOUSE_LL 安装守卫 ───────────────
+  const allRustFiles = [
+    ...walkFiles(path.join(REPO_ROOT, 'crates'), ['.rs']),
+    ...walkFiles(SRC_ROOT, ['.rs']),
+  ];
+  let llHookHitsAllowed = 0;
+  for (const abs of allRustFiles) {
+    const rel = toRel(abs);
+    const prod = stripRustCfgTestSection(stripCppCommentsKeepLines(fs.readFileSync(abs, 'utf8')));
+    const lines = prod.split(/\r?\n/);
+    let fileInstalls = 0;
+    for (let i = 0; i < lines.length; i += 1) {
+      if (!/\bSetWindowsHookEx[AW]?\s*\(/.test(lines[i])) continue;
+      const callWin = lines.slice(i, Math.min(lines.length, i + 6)).join(' ');
+      if (!/\b(?:WH_KEYBOARD_LL|WH_MOUSE_LL)\b/.test(callWin)) continue;
+      fileInstalls += 1;
+      const isWhitelistedModal =
+        /\bScreenWindowPicker\b|\bALLOW_BOUNDED_MODAL_PICKER_HOOK\b/.test(prod) &&
+        rel.startsWith('crates/t3k-overlay-host/');
+      if (ALLOWED_LL_HOOK_INSTALL_FILES.has(rel) || isWhitelistedModal) {
+        llHookHitsAllowed += 1;
+        continue;
+      }
+      if (!Object.prototype.hasOwnProperty.call(LEGACY_LL_HOOK_CEILINGS, rel)) {
+        violations.push(
+          `[Rule-R8-SecondLowLevelHook] ${rel}:${i + 1} 严禁私设第二套 WH_KEYBOARD_LL / WH_MOUSE_LL 低级输入钩子（仅允许 t3k-hooks / P1 runtime_wiring / ScreenWindowPicker 有界模态钩子）`,
+        );
+      }
+    }
+    if (Object.prototype.hasOwnProperty.call(LEGACY_LL_HOOK_CEILINGS, rel)) {
+      const ceil = LEGACY_LL_HOOK_CEILINGS[rel];
+      if (fileInstalls > ceil) {
+        violations.push(
+          `[Rule-R8-LegacyHookRatchet] ${rel} 低级钩子安装次数 ${fileInstalls} 突破棘轮上限 ${ceil}`,
+        );
+      }
+    }
+  }
+
   const elapsed = Date.now() - t0;
   if (violations.length > 0) {
     console.error(`[ERROR] 防连坐与防阻塞静态门禁拦截 ${violations.length} 处违规 (${elapsed}ms):`);
@@ -458,7 +511,7 @@ function main() {
   }
 
   console.log(
-    `[OK] 防连坐与防阻塞静态门禁通过 (${elapsed}ms): hooks=${HOOK_HOT_PATH_FILES.length}文件(0阻塞), cpp=${scannedCpp}文件(SendMessage棘轮=${totalSendMsg}/3, WaitInf棘轮=${totalWaitInf}/8, 0锁内回调, detachedCom=${totalDetachedCom}/0, rawShellExec棘轮=${totalRawShellExec}/${totalRawShellExecCeiling}), window_kit=${wkRustFiles.length}文件(0不安全动态clamp), utf8_isolation=OK`,
+    `[OK] 防连坐与防阻塞静态门禁通过 (${elapsed}ms): hooks=${HOOK_HOT_PATH_FILES.length}文件(0阻塞), r8_ll_hooks=${llHookHitsAllowed}处受控安装(0私设第二钩子), cpp=${scannedCpp}文件(SendMessage棘轮=${totalSendMsg}/3, WaitInf棘轮=${totalWaitInf}/8, 0锁内回调, detachedCom=${totalDetachedCom}/0, rawShellExec棘轮=${totalRawShellExec}/${totalRawShellExecCeiling}), window_manager=${wkRustFiles.length}文件(0不安全动态clamp), utf8_isolation=OK`,
   );
 }
 

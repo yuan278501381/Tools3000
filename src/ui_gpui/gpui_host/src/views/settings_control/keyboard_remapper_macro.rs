@@ -175,25 +175,19 @@ pub(super) fn format_workflow_target_summary(
     if let Some(found) = workflows_catalog
         .iter()
         .find(|w| w.get("id").and_then(Value::as_str) == Some(wf_id))
-    {
-        if let Some(name) = found.get("name").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+        && let Some(name) = found.get("name").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
             return name.trim().to_string();
         }
-    }
     if let Some(arr) = domains
         .get("keyboard_remapper")
         .and_then(|d| d.get("availableWorkflows"))
         .and_then(Value::as_array)
-    {
-        if let Some(found) = arr
+        && let Some(found) = arr
             .iter()
             .find(|w| w.get("id").and_then(Value::as_str) == Some(wf_id))
-        {
-            if let Some(name) = found.get("name").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+            && let Some(name) = found.get("name").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
                 return name.trim().to_string();
             }
-        }
-    }
     if let Some((_, name)) = remap_fallback_workflows().into_iter().find(|(id, _)| *id == wf_id) {
         return name;
     }

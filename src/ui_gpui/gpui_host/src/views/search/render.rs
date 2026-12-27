@@ -16,7 +16,7 @@ impl Render for SearchAppView {
         if std::mem::take(&mut self.pending_sync_query_input_and_placeholder) {
             let synced_q = self.query.clone();
             self.query_input.update(cx, |st, cx| {
-                if st.value().to_string() != synced_q {
+                if st.value() != synced_q {
                     st.set_value(synced_q, window, cx);
                 }
             });
@@ -35,7 +35,7 @@ impl Render for SearchAppView {
         if std::mem::take(&mut self.pending_sync_query_input_and_placeholder) {
             let synced_q = self.query.clone();
             self.query_input.update(cx, |st, cx| {
-                if st.value().to_string() != synced_q {
+                if st.value() != synced_q {
                     st.set_value(synced_q, window, cx);
                 }
             });

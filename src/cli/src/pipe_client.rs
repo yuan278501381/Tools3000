@@ -460,7 +460,7 @@ impl WinPipeBackend {
         let wide_exe = to_wide_null(&service_exe.to_string_lossy());
         let mut wide_cmd = to_wide_null(&cmd);
         let wide_dir = to_wide_null(&exe_dir.to_string_lossy());
-        let mut si = StartupInfoW {
+        let si = StartupInfoW {
             cb: std::mem::size_of::<StartupInfoW>() as Dword,
             reserved: ptr::null_mut(),
             desktop: ptr::null_mut(),
@@ -497,7 +497,7 @@ impl WinPipeBackend {
                 CREATE_NO_WINDOW | DETACHED_PROCESS,
                 ptr::null_mut(),
                 wide_dir.as_ptr(),
-                &mut si,
+                &si,
                 &mut pi,
             )
         };

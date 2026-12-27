@@ -10,11 +10,11 @@ use crate::caption_pill::{
 #[cfg(test)]
 use crate::caption_pill::measure_text_width;
 use crate::constants::{
-    CLOSE_BACKDROP_START_RATIO, CLOSE_HUD_FADEOUT_RATIO, CLOSE_IMAGE_IMPLODE_RATIO, COLOR_ACCENT,
+    CLOSE_BACKDROP_START_RATIO, CLOSE_HUD_FADEOUT_RATIO, CLOSE_IMAGE_IMPLODE_RATIO,
     COLOR_BACKDROP_GLASS, COLOR_BACKDROP_LIGHT, COLOR_BACKDROP_SOLID_DARK, COLOR_BAR_BG,
     COLOR_HUD_PILL_BORDER, COLOR_HUD_PILL_TEXT_META, COLOR_HUD_PILL_TEXT_SEP, COLOR_PANEL_BG,
     COLOR_PANEL_BORDER, COLOR_PANEL_TOP_SHEEN, COLOR_TEXT_PRIMARY, COLOR_TEXT_SECONDARY,
-    COLOR_WINDOWED_BG_DARK, COLOR_WINDOWED_BG_LIGHT, COLOR_WINDOWED_BG_SOLID_DARK,
+    COLOR_WINDOWED_BG_LIGHT, COLOR_WINDOWED_BG_SOLID_DARK,
     FILMSTRIP_DIM_OPACITY, FILMSTRIP_ITEM_GAP_DIP, FONT_MONO_FAMILY, FONT_UI_FAMILY,
     MAX_THUMB_CACHE_ENTRIES, OPEN_START_SCALE_RATIO, PHOTO_SHADOW_AMBIENT_OFFSET_Y_DIP,
     PHOTO_SHADOW_AMBIENT_OPACITY, PHOTO_SHADOW_AMBIENT_SPREAD_DIP,
@@ -29,6 +29,7 @@ use crate::physics::{
     close_implode_curve, ease_out_back_soft, ease_out_cubic, ease_out_picasa_open, ease_out_quad,
     ease_out_quart, smoothstep_s_curve,
 };
+use crate::theme::{effective_ui_font_size, ViewerVisualTheme};
 use crate::types::{
     format_file_size, BackdropMode, CloseImplodeSnapshot, DecodeError, ImageFrame, RectF,
     SharedImage, SlideshowPortalSnapshot, ThumbnailBitmap, ToolbarAction,
@@ -235,6 +236,7 @@ pub struct RenderFrameParams<'a> {
     pub close_hover_anim: f32,
     pub play_hover_anim: f32,
     pub backdrop: BackdropMode,
+    pub visual_theme: ViewerVisualTheme,
     /// 仅在 `--dump-ui` 离线核验时模拟半透明下方的桌面底色
     pub simulated_desktop_bg: Option<[f32; 4]>,
     pub camera: &'a ViewportCamera,
@@ -320,6 +322,8 @@ pub struct ViewerRenderer {
     phys_w: u32,
     phys_h: u32,
     dpi: f32,
+    is_warp: bool,
+    text_scale_factor: f32,
     max_bitmap_size: u32,
 
     uploaded_key: Option<(PathBuf, usize)>,
@@ -373,6 +377,7 @@ impl ViewerRenderer {
             ];
             let mut device_opt = None;
             let mut d3d_ctx_opt = None;
+            let mut is_warp = false;
             // 优先绑定低功耗核显/集显（DXGI_GPU_PREFERENCE_MINIMUM_POWER），
             // 防止双显笔记本（Optimus / AMD Switchable）看图时误唤醒独显并白烧功耗与显存；
             // 老系统或虚拟机自动平滑降级默认硬件或 WARP 软件渲染。
@@ -412,6 +417,7 @@ impl ViewerRenderer {
                     Some(&mut d3d_ctx_opt),
                 );
                 if hr.is_err() || device_opt.is_none() {
+                    is_warp = true;
                     D3D11CreateDevice(
                         None,
                         D3D_DRIVER_TYPE_WARP,
@@ -793,6 +799,8 @@ impl ViewerRenderer {
                 phys_w: w,
                 phys_h: h,
                 dpi,
+                is_warp,
+                text_scale_factor: 1.0,
                 max_bitmap_size,
                 uploaded_key: None,
                 main_bitmap: None,
@@ -810,6 +818,67 @@ impl ViewerRenderer {
             };
             renderer.bind_render_target(dpi)?;
             Ok(renderer)
+        }
+    }
+
+    pub fn is_warp(&self) -> bool {
+        self.is_warp
+    }
+
+    pub fn set_text_scale_factor(&mut self, lang: ViewerLanguage, text_scale_factor: f32) {
+        let clamped = text_scale_factor.clamp(1.0, 2.25);
+        if (self.text_scale_factor - clamped).abs() < 0.01 {
+            return;
+        }
+        self.text_scale_factor = clamped;
+        let cjk_fb = lang.preferred_cjk_fallback_font();
+        let loc_tag = lang.tag();
+        let is_rtl = lang.is_rtl();
+        let ui_family = match lang {
+            ViewerLanguage::ZhTW
+            | ViewerLanguage::JaJP
+            | ViewerLanguage::KoKR
+            | ViewerLanguage::ArSA => resolve_available_font(&self.dwrite, cjk_fb, FONT_UI_FAMILY),
+            _ => resolve_available_font(&self.dwrite, FONT_UI_FAMILY, cjk_fb),
+        };
+        let mono_family = resolve_available_font(&self.dwrite, FONT_MONO_FAMILY, "Consolas");
+        let arial_family = resolve_available_font(&self.dwrite, "Segoe UI", ui_family);
+
+        if let Ok(f) = create_text_format(&self.dwrite, ui_family, effective_ui_font_size(12.8, clamped), DWRITE_FONT_WEIGHT_MEDIUM, false, loc_tag, is_rtl, true) {
+            self.fmt_ui = f;
+        }
+        if let Ok(f) = create_text_format(&self.dwrite, ui_family, effective_ui_font_size(12.8, clamped), DWRITE_FONT_WEIGHT_SEMI_BOLD, true, loc_tag, is_rtl, true) {
+            self.fmt_ui_center = f;
+        }
+        if let Ok(f) = create_text_format(&self.dwrite, ui_family, effective_ui_font_size(13.0, clamped), DWRITE_FONT_WEIGHT_MEDIUM, true, loc_tag, is_rtl, true) {
+            self.fmt_status_bold = f;
+        }
+        if let Ok(f) = create_text_format(&self.dwrite, ui_family, effective_ui_font_size(13.0, clamped), DWRITE_FONT_WEIGHT_MEDIUM, true, loc_tag, false, true) {
+            self.fmt_status_bold_ltr = f;
+        }
+        if let Ok(f) = create_text_format(&self.dwrite, mono_family, effective_ui_font_size(12.4, clamped), DWRITE_FONT_WEIGHT_MEDIUM, false, "en-US", false, true) {
+            self.fmt_mono = f;
+        }
+        if let Ok(f) = create_text_format(&self.dwrite, mono_family, effective_ui_font_size(12.4, clamped), DWRITE_FONT_WEIGHT_SEMI_BOLD, true, "en-US", false, false) {
+            self.fmt_mono_center = f;
+        }
+        if let Ok(f) = create_text_format(&self.dwrite, mono_family, effective_ui_font_size(15.5, clamped), DWRITE_FONT_WEIGHT_SEMI_BOLD, true, "en-US", false, false) {
+            self.fmt_zoom_badge = f;
+        }
+        if let Ok(f) = create_text_format(&self.dwrite, ui_family, effective_ui_font_size(17.0, clamped), DWRITE_FONT_WEIGHT_SEMI_BOLD, true, loc_tag, is_rtl, true) {
+            self.fmt_error_title = f;
+        }
+        if let Ok(f) = create_wrapped_text_format(&self.dwrite, ui_family, effective_ui_font_size(12.8, clamped), DWRITE_FONT_WEIGHT_MEDIUM, loc_tag, is_rtl) {
+            self.fmt_error_detail = f;
+        }
+        if let Ok(f) = create_text_format(&self.dwrite, arial_family, effective_ui_font_size(12.4, clamped), DWRITE_FONT_WEIGHT_BOLD, true, "en-US", false, false) {
+            self.fmt_btn_1to1 = f;
+        }
+        if let Ok(f) = create_text_format(&self.dwrite, ui_family, effective_ui_font_size(14.0, clamped), DWRITE_FONT_WEIGHT_SEMI_BOLD, false, loc_tag, false, true) {
+            self.fmt_title = f;
+        }
+        if let Ok(f) = create_text_format(&self.dwrite, ui_family, effective_ui_font_size(14.0, clamped), DWRITE_FONT_WEIGHT_SEMI_BOLD, false, loc_tag, is_rtl, true) {
+            self.fmt_title_rtl = f;
         }
     }
 
@@ -1358,11 +1427,17 @@ impl ViewerRenderer {
         let effective_error = params.error.or(self.upload_error.as_ref());
 
         let base_bg = if params.is_windowed {
-            match params.backdrop {
-                BackdropMode::PicasaGlass => COLOR_WINDOWED_BG_DARK,
-                BackdropMode::SolidDark => COLOR_WINDOWED_BG_SOLID_DARK,
-                BackdropMode::SoftLight => COLOR_WINDOWED_BG_LIGHT,
+            if params.visual_theme.high_contrast {
+                params.visual_theme.windowed_bg
+            } else {
+                match params.backdrop {
+                    BackdropMode::PicasaGlass => params.visual_theme.windowed_bg,
+                    BackdropMode::SolidDark => COLOR_WINDOWED_BG_SOLID_DARK,
+                    BackdropMode::SoftLight => COLOR_WINDOWED_BG_LIGHT,
+                }
             }
+        } else if params.visual_theme.high_contrast {
+            params.visual_theme.windowed_bg
         } else {
             match params.backdrop {
                 BackdropMode::PicasaGlass => COLOR_BACKDROP_GLASS,
@@ -1751,7 +1826,7 @@ impl ViewerRenderer {
             if !params.panorama_mode
                 && let Some(sel) = params.selection_box
                     && reg_hud_alpha > 0.05 {
-                        self.draw_selection_box(sel);
+                        self.draw_selection_box(sel, params.visual_theme.accent);
                     }
 
             if reg_hud_alpha > 0.02 {
@@ -1769,6 +1844,7 @@ impl ViewerRenderer {
                         params.view_h,
                         outer,
                         inner,
+                        &params.visual_theme,
                         reg_hud_alpha,
                     );
                 }
@@ -1785,7 +1861,14 @@ impl ViewerRenderer {
             // ─── 图层 4：按 I 键呼出的左上角真 EXIF 玻璃卡
             if params.show_info && reg_hud_alpha > 0.02
                 && let (Some(card_rc), Some(img)) = (params.layout.info_card_rect, params.image) {
-                    self.draw_info_card(card_rc, img, params.dpi, params.lang, reg_hud_alpha);
+                    self.draw_info_card(
+                        card_rc,
+                        img,
+                        params.dpi,
+                        params.lang,
+                        &params.visual_theme,
+                        reg_hud_alpha,
+                    );
                 }
 
             // ─── 图层 4b：原版 Picasa 招牌正中央悬浮缩放倍率 / 360° FOV 胶囊
@@ -2279,14 +2362,14 @@ impl ViewerRenderer {
         );
     }}
 
-    unsafe fn draw_selection_box(&self, raw: RectF) { unsafe {
+    unsafe fn draw_selection_box(&self, raw: RectF, accent: [f32; 4]) { unsafe {
         let r = raw.normalized();
         if r.width() < 2.0 || r.height() < 2.0 {
             return;
         }
-        self.brush.SetColor(&color_alpha(COLOR_ACCENT, 0.16));
+        self.brush.SetColor(&color_alpha(accent, 0.16));
         self.d2d_ctx.FillRectangle(&to_d2d_rect(r), &self.brush);
-        self.brush.SetColor(&color_alpha(COLOR_ACCENT, 0.92));
+        self.brush.SetColor(&color_alpha(accent, 0.92));
         self.d2d_ctx
             .DrawRectangle(&to_d2d_rect(r), &self.brush, 1.5, None);
     }}
@@ -2301,6 +2384,7 @@ impl ViewerRenderer {
         view_h: f32,
         outer: RectF,
         inner: RectF,
+        visual: &ViewerVisualTheme,
         alpha: f32,
     ) { unsafe {
         let rr = D2D1_ROUNDED_RECT {
@@ -2308,9 +2392,11 @@ impl ViewerRenderer {
             radiusX: 8.0,
             radiusY: 8.0,
         };
-        self.brush.SetColor(&color_alpha(COLOR_PANEL_BG, alpha));
+        let panel_bg = if visual.high_contrast { visual.panel_bg } else { COLOR_PANEL_BG };
+        let panel_border = if visual.high_contrast { visual.panel_border } else { COLOR_PANEL_BORDER };
+        self.brush.SetColor(&color_alpha(panel_bg, alpha));
         self.d2d_ctx.FillRoundedRectangle(&rr, &self.brush);
-        self.brush.SetColor(&color_alpha(COLOR_PANEL_BORDER, alpha));
+        self.brush.SetColor(&color_alpha(panel_border, alpha));
         self.d2d_ctx
             .DrawRoundedRectangle(&rr, &self.brush, 1.0, None);
 
@@ -2352,9 +2438,9 @@ impl ViewerRenderer {
             right: inner.left + norm.right * inner.width(),
             bottom: inner.top + norm.bottom * inner.height(),
         };
-        self.brush.SetColor(&color_alpha(COLOR_ACCENT, 0.18 * alpha));
+        self.brush.SetColor(&color_alpha(visual.accent, 0.18 * alpha));
         self.d2d_ctx.FillRectangle(&vp_rc, &self.brush);
-        self.brush.SetColor(&color_alpha(COLOR_ACCENT, alpha));
+        self.brush.SetColor(&color_alpha(visual.accent, alpha));
         self.d2d_ctx.DrawRectangle(&vp_rc, &self.brush, 1.6, None);
     }}
 
@@ -2817,7 +2903,7 @@ impl ViewerRenderer {
                 },
                 &self.brush,
             );
-            self.brush.SetColor(&color_alpha(COLOR_ACCENT, alpha));
+            self.brush.SetColor(&color_alpha(params.visual_theme.accent, alpha));
             self.d2d_ctx.FillEllipse(
                 &D2D1_ELLIPSE {
                     point: dot_pt,
@@ -2875,7 +2961,7 @@ impl ViewerRenderer {
                 },
                 &self.brush,
             );
-            self.brush.SetColor(&color_alpha(COLOR_ACCENT, alpha));
+            self.brush.SetColor(&color_alpha(params.visual_theme.accent, alpha));
             self.d2d_ctx.FillRoundedRectangle(
                 &D2D1_ROUNDED_RECT {
                     rect: D2D_RECT_F {
@@ -3271,6 +3357,7 @@ impl ViewerRenderer {
         img: &SharedImage,
         dpi: f32,
         lang: ViewerLanguage,
+        visual: &ViewerVisualTheme,
         alpha: f32,
     ) { unsafe {
         let s = lang.strings();
@@ -3280,9 +3367,13 @@ impl ViewerRenderer {
             radiusX: 10.0,
             radiusY: 10.0,
         };
-        self.brush.SetColor(&color_alpha(COLOR_PANEL_BG, alpha));
+        let panel_bg = if visual.high_contrast { visual.panel_bg } else { COLOR_PANEL_BG };
+        let panel_border = if visual.high_contrast { visual.panel_border } else { COLOR_PANEL_BORDER };
+        let text_primary = if visual.high_contrast { visual.text_primary } else { COLOR_TEXT_PRIMARY };
+        let text_secondary = if visual.high_contrast { visual.text_secondary } else { COLOR_TEXT_SECONDARY };
+        self.brush.SetColor(&color_alpha(panel_bg, alpha));
         self.d2d_ctx.FillRoundedRectangle(&rr, &self.brush);
-        self.brush.SetColor(&color_alpha(COLOR_PANEL_BORDER, alpha));
+        self.brush.SetColor(&color_alpha(panel_border, alpha));
         self.d2d_ctx
             .DrawRoundedRectangle(&rr, &self.brush, 1.0, None);
 
@@ -3291,7 +3382,7 @@ impl ViewerRenderer {
             None => (s.info_fallback_title.to_string(), &self.fmt_title_rtl),
         };
         let wname = to_wide(&name);
-        self.brush.SetColor(&color_alpha(COLOR_TEXT_PRIMARY, alpha));
+        self.brush.SetColor(&color_alpha(text_primary, alpha));
         self.d2d_ctx.DrawText(
             &wname[..wname.len() - 1],
             title_fmt,
@@ -3364,7 +3455,7 @@ impl ViewerRenderer {
                 )
             };
             self.brush
-                .SetColor(&color_alpha(COLOR_TEXT_SECONDARY, alpha));
+                .SetColor(&color_alpha(text_secondary, alpha));
             self.d2d_ctx.DrawText(
                 &wk[..wk.len() - 1],
                 &self.fmt_ui,
@@ -3373,7 +3464,7 @@ impl ViewerRenderer {
                 D2D1_DRAW_TEXT_OPTIONS_CLIP,
                 Default::default(),
             );
-            self.brush.SetColor(&color_alpha(COLOR_TEXT_PRIMARY, alpha));
+            self.brush.SetColor(&color_alpha(text_primary, alpha));
             self.d2d_ctx.DrawText(
                 &wv[..wv.len() - 1],
                 &self.fmt_mono,
@@ -4253,6 +4344,7 @@ mod tests {
             close_hover_anim: 0.0,
             play_hover_anim: 0.0,
             backdrop: BackdropMode::PicasaGlass,
+            visual_theme: ViewerVisualTheme::default(),
             simulated_desktop_bg: Some([0.65, 0.65, 0.65, 1.0]),
             camera: &cam,
             image: Some(&img),
@@ -4415,7 +4507,7 @@ mod tests {
 
         let open_at = Instant::now();
         let pano_cam = PanoramaCamera::new();
-        let params = RenderFrameParams {
+        let mut params = RenderFrameParams {
             now: open_at + Duration::from_secs(2),
             open_started_at: open_at,
             lang: ViewerLanguage::ZhCN,
@@ -4436,6 +4528,7 @@ mod tests {
             close_hover_anim: 0.0,
             play_hover_anim: 0.0,
             backdrop: BackdropMode::PicasaGlass,
+            visual_theme: ViewerVisualTheme::default(),
             simulated_desktop_bg: None,
             camera: &cam,
             image: Some(&img),
@@ -4471,6 +4564,45 @@ mod tests {
             &fb.bgra_premul[tr_off..tr_off + 4],
             "小窗口模式右上角不得绘制浮层关闭徽章"
         );
+
+        // 验证 5 档材质离屏像素不透明度契约：
+        // - solid / warm / Win10 降级态：Alpha = 255（0 透穿）；
+        // - Win11 acrylic：Alpha < 255（保留 DWM 透光底板）。
+        use crate::theme::{
+            resolve_visual_theme, AutoThemeSettings, SurfaceMaterial, ViewerSystemCapabilities,
+            ViewerThemeConfig,
+        };
+        let win11_caps = ViewerSystemCapabilities::default();
+        let win10_caps = ViewerSystemCapabilities {
+            os_build: 19045,
+            is_win11: false,
+            ..win11_caps
+        };
+        for (mat, caps, expect_opaque) in [
+            (SurfaceMaterial::PurePorcelain, &win11_caps, true),
+            (SurfaceMaterial::WarmPaper, &win11_caps, true),
+            (SurfaceMaterial::Acrylic, &win11_caps, false),
+            (SurfaceMaterial::Acrylic, &win10_caps, true),
+        ] {
+            params.visual_theme = resolve_visual_theme(
+                &ViewerThemeConfig {
+                    theme_mode: "light".to_string(),
+                    accent_color: "blue".to_string(),
+                    surface_material: mat,
+                    auto_theme: AutoThemeSettings::default(),
+                },
+                caps,
+                None,
+            );
+            renderer.render(&params).expect("材质渲染成功");
+            let mfb = renderer.readback_offscreen_frame().expect("回读成功");
+            let a = mfb.bgra_premul[tl_off + 3];
+            if expect_opaque {
+                assert_eq!(a, 255, "{mat:?} 必须为实底不透明 (alpha={a})");
+            } else {
+                assert!(a < 255 && a > 200, "{mat:?} 在 Win11 下应保持半透融合 (alpha={a})");
+            }
+        }
     }
 
     #[test]
@@ -4653,6 +4785,7 @@ mod tests {
             close_hover_anim: 0.0,
             play_hover_anim: 0.0,
             backdrop: BackdropMode::PicasaGlass,
+            visual_theme: ViewerVisualTheme::default(),
             simulated_desktop_bg: Some([0.2, 0.2, 0.2, 1.0]),
             camera: &cam,
             image: Some(&img),
@@ -4784,6 +4917,7 @@ mod tests {
                 close_hover_anim: 0.0,
                 play_hover_anim: 0.0,
                 backdrop: BackdropMode::SolidDark,
+                visual_theme: ViewerVisualTheme::default(),
                 simulated_desktop_bg: None,
                 camera: &cam2d,
                 image: Some(&img),
@@ -4900,6 +5034,7 @@ mod tests {
             close_hover_anim: 0.0,
             play_hover_anim: 0.0,
             backdrop: BackdropMode::PicasaGlass,
+            visual_theme: ViewerVisualTheme::default(),
             simulated_desktop_bg: Some([0.1, 0.1, 0.1, 1.0]),
             camera: &cam,
             image: Some(&img),
@@ -5013,6 +5148,7 @@ mod tests {
             close_hover_anim: 0.0,
             play_hover_anim: 0.0,
             backdrop: BackdropMode::PicasaGlass,
+            visual_theme: ViewerVisualTheme::default(),
             simulated_desktop_bg: Some([0.1, 0.1, 0.1, 1.0]),
             camera: &cam,
             image: Some(&img),

@@ -922,7 +922,7 @@ mod tests {
             let off = buf.len() as u32;
             let len = payload.len() as u32;
             buf.extend_from_slice(&payload);
-            while buf.len() % 4 != 0 {
+            while !buf.len().is_multiple_of(4) {
                 buf.push(0);
             }
             let entry = 132 + i * 12;

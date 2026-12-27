@@ -124,12 +124,11 @@ pub fn set_locale_state(
                 changed = true;
             }
         }
-        if let Some(overrides) = custom_overrides {
-            if rt.custom_overrides != overrides {
+        if let Some(overrides) = custom_overrides
+            && rt.custom_overrides != overrides {
                 rt.custom_overrides = overrides;
                 changed = true;
             }
-        }
         if changed {
             rt.epoch = rt.epoch.wrapping_add(1);
         }
@@ -293,14 +292,13 @@ pub fn pseudo_localize_text(input: &str) -> String {
     let mut visual_units: usize = 0;
     let mut i = 0usize;
     while i < bytes.len() {
-        if bytes[i] == b'{' {
-            if let Some(end) = find_placeholder_end(bytes, i) {
+        if bytes[i] == b'{'
+            && let Some(end) = find_placeholder_end(bytes, i) {
                 body.push_str(&input[i..end]);
                 visual_units += PSEUDO_PLACEHOLDER_VISUAL_UNITS;
                 i = end;
                 continue;
             }
-        }
         if let Some(ch) = input[i..].chars().next() {
             body.push(ch);
             visual_units += char_visual_units(ch);
@@ -344,11 +342,10 @@ fn raw_t_str(key: &str) -> String {
         return String::new();
     }
     with_runtime_read(|rt| {
-        if let Some(ov) = rt.custom_overrides.get(key) {
-            if !ov.is_empty() {
+        if let Some(ov) = rt.custom_overrides.get(key)
+            && !ov.is_empty() {
                 return ov.clone();
             }
-        }
         let hit = lookup_builtin(&rt.resolved_code, key);
         if !hit.is_empty() {
             return hit.to_string();
@@ -391,11 +388,10 @@ pub fn t_or(key: &str, fallback_zh: &str, fallback_en: &str) -> SharedString {
 pub fn t_or_str(key: &str, fallback_zh: &str, fallback_en: &str) -> String {
     let raw = with_runtime_read(|rt| {
         if !key.is_empty() {
-            if let Some(ov) = rt.custom_overrides.get(key) {
-                if !ov.is_empty() {
+            if let Some(ov) = rt.custom_overrides.get(key)
+                && !ov.is_empty() {
                     return ov.clone();
                 }
-            }
             let hit = lookup_builtin(&rt.resolved_code, key);
             if !hit.is_empty() {
                 return hit.to_string();
@@ -405,13 +401,12 @@ pub fn t_or_str(key: &str, fallback_zh: &str, fallback_en: &str) -> String {
                 return en.to_string();
             }
         }
-        if !fallback_zh.is_empty() {
-            if let Some(auto_key) = lookup_key_by_zh(fallback_zh) {
-                if let Some(ov) = rt.custom_overrides.get(auto_key) {
-                    if !ov.is_empty() {
+        if !fallback_zh.is_empty()
+            && let Some(auto_key) = lookup_key_by_zh(fallback_zh) {
+                if let Some(ov) = rt.custom_overrides.get(auto_key)
+                    && !ov.is_empty() {
                         return ov.clone();
                     }
-                }
                 let hit = lookup_builtin(&rt.resolved_code, auto_key);
                 if !hit.is_empty() {
                     return hit.to_string();
@@ -421,7 +416,6 @@ pub fn t_or_str(key: &str, fallback_zh: &str, fallback_en: &str) -> String {
                     return en.to_string();
                 }
             }
-        }
         if rt.resolved_code == "zh" {
             return fallback_zh.to_string();
         }

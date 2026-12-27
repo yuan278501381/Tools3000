@@ -9,7 +9,8 @@
 # ─────────────────────────────────────────────────────────────────────────────
 param(
     [string]$ExePath = "",
-    [int]$CpuLoadThreads = 4
+    [int]$CpuLoadThreads = 4,
+    [string]$Namespace = "Tools3000RustE2E"
 )
 
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -21,7 +22,11 @@ Write-Host "====================================================================
 
 $ProjectRoot = Split-Path -Parent $PSScriptRoot
 if ([string]::IsNullOrWhiteSpace($ExePath)) {
-    $ExePath = Join-Path $ProjectRoot "build\bin\Release\Tools3000.exe"
+    $c1 = Join-Path $ProjectRoot "deploy_dist\Tools3000.exe"
+    $c2 = Join-Path $ProjectRoot "target\release\Tools3000.exe"
+    if (Test-Path -LiteralPath $c1) { $ExePath = $c1 }
+    elseif (Test-Path -LiteralPath $c2) { $ExePath = $c2 }
+    else { throw "[ERROR] 未找到纯 Rust Tools3000.exe (deploy_dist 或 target\release)，请先编译或部署。" }
 }
 $ExePath = (Resolve-Path -LiteralPath $ExePath).Path
 Write-Host "[INFO] 待测程序: $ExePath" -ForegroundColor Gray
@@ -202,12 +207,16 @@ public static class AdversarialMouseInjector {
 $HarnessLogFile = Join-Path $HarnessLogsDir "tools3000.log"
 $psi = [System.Diagnostics.ProcessStartInfo]::new()
 $psi.FileName = $ExePath
-$psi.Arguments = "--lifecycle-test-instance"
+$psi.Arguments = "--lifecycle-test-instance --no-elevate --namespace $Namespace"
 $psi.WorkingDirectory = Split-Path -Parent $ExePath
 $psi.UseShellExecute = $false
 $psi.EnvironmentVariables["LOCALAPPDATA"] = $HarnessLocalAppData
 $psi.EnvironmentVariables["APPDATA"] = $HarnessRoamingAppData
+$psi.EnvironmentVariables["TOOLS3000_RUNTIME_NS"] = $Namespace
+$psi.EnvironmentVariables["TOOLS3000_DATA_DIR"] = $HarnessDataRoot
 $psi.EnvironmentVariables["TOOLS3000_DATA_ROOT"] = $HarnessDataRoot
+$psi.EnvironmentVariables["TOOLS3000_ALLOW_SCM_SERVICE"] = "0"
+$psi.EnvironmentVariables["TOOLS3000_REPO_ISOLATION_ROOT"] = $ProjectRoot
 $psi.EnvironmentVariables["TOOLS3000_ALLOW_INJECTED_MOUSE"] = "1"
 $psi.EnvironmentVariables["TOOLS3000_TEST_MODE"] = "1"
 

@@ -73,9 +73,11 @@ pub struct HostCliOptions {
     pub data_dir: Option<PathBuf>,
     pub namespace: Option<String>,
     pub probe_startup: bool,
+    pub no_elevate: bool,
     pub quit: bool,
     pub version: bool,
     pub lifecycle_test_instance: bool,
+    pub force_portable_search_service: bool,
     pub restart_pid: Option<u32>,
     pub unknown_args: Vec<String>,
 }
@@ -150,6 +152,9 @@ impl HostCliOptions {
                 "--probe-startup" => {
                     opts.probe_startup = true;
                 }
+                "--no-elevate" => {
+                    opts.no_elevate = true;
+                }
                 "--quit" | "--exit" => {
                     opts.quit = true;
                 }
@@ -158,6 +163,9 @@ impl HostCliOptions {
                 }
                 "--lifecycle-test-instance" => {
                     opts.lifecycle_test_instance = true;
+                }
+                "--force-portable-search-service" => {
+                    opts.force_portable_search_service = true;
                 }
                 "--data-dir" => {
                     let val = take_option_value("--data-dir", inline_val, args, &mut i)?;
@@ -276,6 +284,7 @@ mod tests {
             "--namespace=Tools3000RustQA",
             "--probe-startup",
             "--lifecycle-test-instance",
+            "--no-elevate",
             "--restart-pid=4242",
         ])
         .expect("parse valid args");
@@ -287,6 +296,7 @@ mod tests {
         assert_eq!(opts.namespace.as_deref(), Some("Tools3000RustQA"));
         assert!(opts.probe_startup);
         assert!(opts.lifecycle_test_instance);
+        assert!(opts.no_elevate);
         assert_eq!(opts.restart_pid, Some(4242));
         assert_eq!(opts.launch_intent(), StartupLaunchIntent::Settings);
         assert_eq!(opts.instance_role(9981), "LifecycleTest_9981");

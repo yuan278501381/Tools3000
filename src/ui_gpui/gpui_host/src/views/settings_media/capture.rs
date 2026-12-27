@@ -42,7 +42,7 @@ pub(super) fn sanitize_capture_filename_stem(raw: &str) -> String {
     }
     let mut stem: String = cleaned
         .trim()
-        .trim_end_matches(|c| c == '.' || c == ' ')
+        .trim_end_matches(['.', ' '])
         .chars()
         .take(120)
         .collect();
@@ -100,9 +100,9 @@ pub(super) fn preview_capture_filename_template(tmpl: &str, ext: &str) -> String
     let bytes = source.as_bytes();
     let mut i = 0usize;
     while i < bytes.len() {
-        if bytes[i] == b'{' {
-            if let Some(rel_end) = source[i + 1..].find('}') {
-                if rel_end > 0 && rel_end <= 16 {
+        if bytes[i] == b'{'
+            && let Some(rel_end) = source[i + 1..].find('}')
+                && rel_end > 0 && rel_end <= 16 {
                     let key = &source[i + 1..i + 1 + rel_end];
                     let replacement = match key.to_ascii_lowercase().as_str() {
                         "datetime" => Some("20261216_193045"),
@@ -121,8 +121,6 @@ pub(super) fn preview_capture_filename_template(tmpl: &str, ext: &str) -> String
                         continue;
                     }
                 }
-            }
-        }
         let ch = source[i..].chars().next().unwrap_or('_');
         expanded.push(ch);
         i += ch.len_utf8();
@@ -224,15 +222,42 @@ impl SettingsAppView {
                 .w_full()
                 .min_w_0()
                 .gap(px(12.0))
+                .child(self.render_feature_toggle_strip(
+                    "screenshot",
+                    i18n::t_or("", "区域截图独立开关", "Screenshot Feature Toggle"),
+                    i18n::t_or("", "关闭后将禁用区域截图热键与入口，不影响贴图或录屏模块", "Disables screenshot capture hotkeys and entry points without affecting pin or recording."),
+                    "camera",
+                    pal,
+                    cx,
+                ))
                 .child(self.render_capture_screenshot_quickbar(pal, window, cx))
                 .into_any_element(),
-            "pin_region" => self
-                .render_capture_pin_region_workbench(pal, is_narrow, window, cx)
+            "pin_region" => v_flex()
+                .w_full()
+                .min_w_0()
+                .gap(px(12.0))
+                .child(self.render_feature_toggle_strip(
+                    "pin",
+                    i18n::t_or("", "屏幕贴图独立开关", "Screen Pin Feature Toggle"),
+                    i18n::t_or("", "关闭后将禁用桌面贴图与置顶参考图能力，不影响截图或录屏", "Disables on-screen pinning without affecting screenshot or recording."),
+                    "pin",
+                    pal,
+                    cx,
+                ))
+                .child(self.render_capture_pin_region_workbench(pal, is_narrow, window, cx))
                 .into_any_element(),
             "recording" => v_flex()
                 .w_full()
                 .min_w_0()
                 .gap(px(12.0))
+                .child(self.render_feature_toggle_strip(
+                    "recording",
+                    i18n::t_or("", "屏幕录像独立开关", "Screen Recording Feature Toggle"),
+                    i18n::t_or("", "关闭后将禁用屏幕录制与演播室运镜能力，不影响截图或贴图", "Disables screen recording and studio zoom without affecting screenshot or pin."),
+                    "video",
+                    pal,
+                    cx,
+                ))
                 .child(self.render_recording_encoder_status_card(pal, cx))
                 .child(self.render_capture_recording_workbench(pal, is_narrow, window, cx))
                 .into_any_element(),
@@ -258,7 +283,7 @@ impl SettingsAppView {
         if let Some(arr) = cap_obj.and_then(|o| o.get("ffmpegHardwareCodecs")).and_then(Value::as_array) {
             for s in arr.iter().filter_map(Value::as_str) {
                 let tag = if s.contains("_nvenc") { Some("NVENC") } else if s.contains("_amf") { Some("AMF") } else if s.contains("_qsv") { Some("QSV") } else { None };
-                if let Some(t) = tag { if !discrete_tags.contains(&t) { discrete_tags.push(t); } }
+                if let Some(t) = tag && !discrete_tags.contains(&t) { discrete_tags.push(t); }
             }
         }
         let sw_primary = cap_obj.and_then(|o| o.get("softwareCodecs")).and_then(Value::as_array).and_then(|a| a.first()).and_then(Value::as_str).unwrap_or("libx264").to_string();
@@ -405,7 +430,7 @@ impl SettingsAppView {
                             ))
                             .child(micro_tag(
                                 if save_to_file {
-                                    i18n::tr_zh_fmt_str("自动落盘 {{fmt}}", &[("fmt", &format!("{}", fmt))])
+                                    i18n::tr_zh_fmt_str("自动落盘 {{fmt}}", &[("fmt", &fmt.to_string())])
                                 } else {
                                     i18n::tr_zh_str("仅内存暂存")
                                 },
@@ -1210,7 +1235,7 @@ impl SettingsAppView {
                                 .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(pal.text_muted)
-                                .child(i18n::tr_zh_fmt_str("共 {{total_regions}} 个选区 · 已置顶 {{pinned_regions}} 个 · 截图时按 {{region_history_key}} 键可一键轮换复用", &[("total_regions", &format!("{}", total_regions)), ("pinned_regions", &format!("{}", pinned_regions)), ("region_history_key", &format!("{}", region_history_key))])),
+                                .child(i18n::tr_zh_fmt_str("共 {{total_regions}} 个选区 · 已置顶 {{pinned_regions}} 个 · 截图时按 {{region_history_key}} 键可一键轮换复用", &[("total_regions", &format!("{}", total_regions)), ("pinned_regions", &format!("{}", pinned_regions)), ("region_history_key", &region_history_key.to_string())])),
                         )
                         .child(
                             h_dir()
@@ -2109,7 +2134,7 @@ impl SettingsAppView {
                                                                         view.pin_group_state = resp;
                                                                     }
                                                                     view.toast_text = Some((
-                                                                        i18n::tr_zh_fmt_str("已将分组 #{{gid}} 配色设为 {{norm}}", &[("gid", &format!("{}", gid)), ("norm", &format!("{}", norm))]),
+                                                                        i18n::tr_zh_fmt_str("已将分组 #{{gid}} 配色设为 {{norm}}", &[("gid", &format!("{}", gid)), ("norm", &norm.to_string())]),
                                                                         false,
                                                                     ));
                                                                     view.fetch_domain_for_page(

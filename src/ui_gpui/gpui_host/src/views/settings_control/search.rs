@@ -18,7 +18,7 @@ fn normalize_exclude_vol_key(raw: &str) -> Option<String> {
         return Some((b[0] as char).to_ascii_uppercase().to_string());
     }
     if s.starts_with(r"\\?\") || s.starts_with(r"\\.\") {
-        if s[4..].as_bytes().get(..7).is_some_and(|h| h.eq_ignore_ascii_case(b"Volume{")) { return None; }
+        if s.as_bytes()[4..].get(..7).is_some_and(|h| h.eq_ignore_ascii_case(b"Volume{")) { return None; }
         s = &s[4..];
     }
     let sb = s.as_bytes();
@@ -192,13 +192,13 @@ impl SettingsAppView {
                         ),
                         "mixed" => (
                             i18n::tr_zh_fmt_str("混合索引引擎（{{mft_drives}} 卷 MFT/USN · {{fallback_drives}} 卷目录扫描）", &[("mft_drives", &format!("{}", mft_drives)), ("fallback_drives", &format!("{}", fallback_drives))]),
-                            i18n::tr_zh_fmt_str("NTFS 卷走高速 MFT + USN 实时追踪，其余非 NTFS/外接分区自动走目录扫描兜底 · 运行架构：{{run_mode_zh}}。", &[("run_mode_zh", &format!("{}", run_mode_zh))]),
+                            i18n::tr_zh_fmt_str("NTFS 卷走高速 MFT + USN 实时追踪，其余非 NTFS/外接分区自动走目录扫描兜底 · 运行架构：{{run_mode_zh}}。", &[("run_mode_zh", &run_mode_zh.to_string())]),
                             pal.accent,
                             false,
                         ),
                         _ => (
                             i18n::tr_zh_fmt_str("NTFS MFT + USN 极速实时引擎在线（{{mft_drives}} 卷）", &[("mft_drives", &format!("{}", mft_drives))]),
-                            i18n::tr_zh_fmt_str("零延迟监听文件系统变更，严格按需唤醒 · 运行架构：{{run_mode_zh}}。", &[("run_mode_zh", &format!("{}", run_mode_zh))]),
+                            i18n::tr_zh_fmt_str("零延迟监听文件系统变更，严格按需唤醒 · 运行架构：{{run_mode_zh}}。", &[("run_mode_zh", &run_mode_zh.to_string())]),
                             pal.success,
                             !scm_installed,
                         ),
@@ -996,9 +996,9 @@ impl SettingsAppView {
                                                             "search.saveSettings",
                                                             json!({ "enabledDrives": joined }),
                                                             if checked {
-                                                                i18n::tr_zh_fmt_str("已取消索引驱动器 {{letter_clk}}:", &[("letter_clk", &format!("{}", letter_clk))])
+                                                                i18n::tr_zh_fmt_str("已取消索引驱动器 {{letter_clk}}:", &[("letter_clk", &letter_clk.to_string())])
                                                             } else {
-                                                                i18n::tr_zh_fmt_str("已启用索引驱动器 {{letter_clk}}:", &[("letter_clk", &format!("{}", letter_clk))])
+                                                                i18n::tr_zh_fmt_str("已启用索引驱动器 {{letter_clk}}:", &[("letter_clk", &letter_clk.to_string())])
                                                             },
                                                             "search",
                                                             cx,
@@ -1030,9 +1030,7 @@ impl SettingsAppView {
                                                             15.0,
                                                         )
                                                             .flex_shrink_0()
-                                                            .text_color(if is_index_excluded {
-                                                                pal.warning
-                                                            } else if is_network_drive && !net_online {
+                                                            .text_color(if is_index_excluded || (is_network_drive && !net_online) {
                                                                 pal.warning
                                                             } else if checked {
                                                                 pal.accent_text
@@ -1133,14 +1131,14 @@ impl SettingsAppView {
                                                                         .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                                         .font_weight(FontWeight::SEMIBOLD)
                                                                         .text_color(pal.text_primary)
-                                                                        .child(i18n::tr_zh_fmt_str("剩余 {{size}}", &[("size", &format!("{}", format_bytes_human(free_b)))])),
+                                                                        .child(i18n::tr_zh_fmt_str("剩余 {{size}}", &[("size", &format_bytes_human(free_b).to_string())])),
                                                                 )
                                                                 .child(
                                                                     div()
                                                                         .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                                                         .font_weight(FontWeight::MEDIUM)
                                                                         .text_color(pal.text_muted)
-                                                                        .child(i18n::tr_zh_fmt_str("总容量 {{size}}", &[("size", &format!("{}", format_bytes_human(total_b)))])),
+                                                                        .child(i18n::tr_zh_fmt_str("总容量 {{size}}", &[("size", &format_bytes_human(total_b).to_string())])),
                                                                 ),
                                                         )
                                                     })
@@ -2063,7 +2061,7 @@ impl SettingsAppView {
                                                                     "disabledContentFormats": next_dis,
                                                                 }
                                                             }),
-                                                            i18n::tr_zh_fmt_str("已删除自定义扩展名 .{{ext_rm}}", &[("ext_rm", &format!("{}", ext_rm))]),
+                                                            i18n::tr_zh_fmt_str("已删除自定义扩展名 .{{ext_rm}}", &[("ext_rm", &ext_rm.to_string())]),
                                                             "search",
                                                             cx,
                                                         );

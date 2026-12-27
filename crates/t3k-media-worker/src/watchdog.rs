@@ -17,9 +17,9 @@ use t3k_isolation::{
     probe_current_session_identity,
 };
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, GENERIC_READ,
-    GENERIC_WRITE, GetLastError, HANDLE, HLOCAL, INVALID_HANDLE_VALUE, LocalFree, WAIT_OBJECT_0,
-    WAIT_TIMEOUT,
+    CloseHandle, ERROR_CANCELLED, ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED,
+    GENERIC_READ, GENERIC_WRITE, GetLastError, HANDLE, HLOCAL, HWND, INVALID_HANDLE_VALUE,
+    LocalFree, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
@@ -28,6 +28,10 @@ use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_SHARE_NONE,
     FlushFileBuffers, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, ReadFile, WriteFile,
+};
+use windows::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance,
+    CoInitializeEx, CoTaskMemFree, CoUninitialize,
 };
 use windows::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION,
@@ -46,6 +50,12 @@ use windows::Win32::System::Threading::{
     CreateEventW, EVENT_MODIFY_STATE, GetCurrentProcess, OpenEventW, OpenProcess,
     PROCESS_SYNCHRONIZE, SetEvent, SYNCHRONIZATION_SYNCHRONIZE, TerminateProcess,
     WaitForMultipleObjects, WaitForSingleObject,
+};
+use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+use windows::Win32::UI::Shell::{
+    FOS_ALLOWMULTISELECT, FOS_DONTADDTORECENT, FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR,
+    FOS_NODEREFERENCELINKS, FOS_PICKFOLDERS, FileOpenDialog, FileSaveDialog, IFileDialog,
+    IFileOpenDialog, IFileSaveDialog, IShellItem, SHCreateItemFromParsingName, SIGDN_FILESYSPATH,
 };
 use windows::core::PCWSTR;
 
@@ -744,4 +754,248 @@ impl NamedCancelEvent {
         let res = unsafe { WaitForSingleObject(self.handle.raw(), wait_ms) };
         res == WAIT_OBJECT_0
     }
+}
+
+// ── 隔离 Win32 STA COM Shell 对话框桥接（仅运行在 P4 Worker 内）───────────────
+
+/// RAII STA COM 作用域守卫。
+pub(crate) struct StaComGuard {
+    should_uninit: bool,
+}
+
+impl StaComGuard {
+    pub(crate) fn init() -> Result<Self, String> {
+        // SAFETY: 在当前线程初始化 STA COM，防止多线程套间污染。
+        let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+        if hr.is_ok() {
+            Ok(Self {
+                should_uninit: true,
+            })
+        } else if hr == windows::Win32::Foundation::RPC_E_CHANGED_MODE {
+            Ok(Self {
+                should_uninit: false,
+            })
+        } else {
+            Err(format!("CoInitializeEx(STA) failed: {hr:?}"))
+        }
+    }
+}
+
+impl Drop for StaComGuard {
+    fn drop(&mut self) {
+        if self.should_uninit {
+            // SAFETY: 与 CoInitializeEx 成功配对。
+            unsafe {
+                CoUninitialize();
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct Win32FileDialogParams {
+    pub is_save: bool,
+    pub pick_folder: bool,
+    pub allow_multi_select: bool,
+    pub dereference_links: bool,
+    pub dont_add_to_recent: bool,
+    pub owner_hwnd: u64,
+    pub title: Option<String>,
+    pub initial_directory: Option<String>,
+    pub default_file_name: Option<String>,
+    pub default_extension: Option<String>,
+    pub filters: Vec<(String, String)>,
+    pub initial_filter_index: u32,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Win32FileDialogOutcome {
+    pub accepted: bool,
+    pub cancelled: bool,
+    pub selected_filter_index: u32,
+    pub selected_paths: Vec<String>,
+}
+
+fn read_shell_item_fs_path(item: &IShellItem) -> Option<String> {
+    // SAFETY: GetDisplayName 返回 CoTaskMemAlloc 分配的宽字符串，必须配对 CoTaskMemFree。
+    let raw = unsafe { item.GetDisplayName(SIGDN_FILESYSPATH).ok()? };
+    if raw.is_null() {
+        return None;
+    }
+    let text = unsafe { raw.to_string().ok() };
+    unsafe {
+        CoTaskMemFree(Some(raw.0.cast()));
+    }
+    text.filter(|s| !s.is_empty())
+}
+
+fn configure_file_dialog_common(
+    dialog: &IFileDialog,
+    params: &Win32FileDialogParams,
+    wide_filters: &mut Vec<(Vec<u16>, Vec<u16>)>,
+) -> Result<(), String> {
+    let mut opts = unsafe { dialog.GetOptions() }
+        .map_err(|e| format!("IFileDialog::GetOptions failed: {e}"))?;
+    opts |= FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR;
+    if params.pick_folder {
+        opts |= FOS_PICKFOLDERS;
+    }
+    if params.allow_multi_select && !params.is_save && !params.pick_folder {
+        opts |= FOS_ALLOWMULTISELECT;
+    }
+    if !params.dereference_links {
+        opts |= FOS_NODEREFERENCELINKS;
+    }
+    if params.dont_add_to_recent {
+        opts |= FOS_DONTADDTORECENT;
+    }
+    unsafe { dialog.SetOptions(opts) }
+        .map_err(|e| format!("IFileDialog::SetOptions failed: {e}"))?;
+
+    if let Some(title) = params.title.as_deref().filter(|s| !s.is_empty()) {
+        let w = to_wide_null(title);
+        unsafe { dialog.SetTitle(PCWSTR(w.as_ptr())) }
+            .map_err(|e| format!("IFileDialog::SetTitle failed: {e}"))?;
+    }
+
+    if let Some(name) = params.default_file_name.as_deref().filter(|s| !s.is_empty()) {
+        let w = to_wide_null(name);
+        unsafe { dialog.SetFileName(PCWSTR(w.as_ptr())) }
+            .map_err(|e| format!("IFileDialog::SetFileName failed: {e}"))?;
+    }
+
+    if let Some(ext) = params.default_extension.as_deref().filter(|s| !s.is_empty()) {
+        let clean_ext = ext.trim_start_matches('.');
+        let w = to_wide_null(clean_ext);
+        unsafe { dialog.SetDefaultExtension(PCWSTR(w.as_ptr())) }
+            .map_err(|e| format!("IFileDialog::SetDefaultExtension failed: {e}"))?;
+    }
+
+    if let Some(dir) = params.initial_directory.as_deref().filter(|s| !s.is_empty()) {
+        let w = to_wide_null(dir);
+        if let Ok(folder_item) =
+            unsafe { SHCreateItemFromParsingName::<_, _, IShellItem>(PCWSTR(w.as_ptr()), None) }
+        {
+            unsafe {
+                let _ = dialog.SetFolder(&folder_item);
+                let _ = dialog.SetDefaultFolder(&folder_item);
+            }
+        }
+    }
+
+    if !params.filters.is_empty() && !params.pick_folder {
+        wide_filters.clear();
+        wide_filters.reserve(params.filters.len());
+        for (label, pat) in &params.filters {
+            wide_filters.push((to_wide_null(label), to_wide_null(pat)));
+        }
+        let specs: Vec<COMDLG_FILTERSPEC> = wide_filters
+            .iter()
+            .map(|(l, p)| COMDLG_FILTERSPEC {
+                pszName: PCWSTR(l.as_ptr()),
+                pszSpec: PCWSTR(p.as_ptr()),
+            })
+            .collect();
+        unsafe { dialog.SetFileTypes(&specs) }
+            .map_err(|e| format!("IFileDialog::SetFileTypes failed: {e}"))?;
+        let idx = params.initial_filter_index.max(1).min(specs.len() as u32);
+        unsafe {
+            let _ = dialog.SetFileTypeIndex(idx);
+        }
+    }
+
+    Ok(())
+}
+
+/// 在已隔离 Worker 进程内执行真实 Win32 `IFileOpenDialog` / `IFileSaveDialog`。
+pub(crate) fn run_win32_file_dialog(
+    params: &Win32FileDialogParams,
+) -> Result<Win32FileDialogOutcome, String> {
+    let _com = StaComGuard::init()?;
+    let owner = HWND(params.owner_hwnd as *mut core::ffi::c_void);
+    let cancelled_hr = ERROR_CANCELLED.to_hresult();
+    let mut wide_filters = Vec::new();
+
+    if params.is_save {
+        let dlg: IFileSaveDialog =
+            unsafe { CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER) }
+                .map_err(|e| format!("CoCreateInstance(FileSaveDialog) failed: {e}"))?;
+        let base: IFileDialog = windows::core::Interface::cast(&dlg)
+            .map_err(|e| format!("cast IFileSaveDialog -> IFileDialog failed: {e}"))?;
+        configure_file_dialog_common(&base, params, &mut wide_filters)?;
+
+        match unsafe { base.Show(Some(owner)) } {
+            Ok(()) => {}
+            Err(e) if e.code() == cancelled_hr => {
+                return Ok(Win32FileDialogOutcome {
+                    accepted: false,
+                    cancelled: true,
+                    selected_filter_index: params.initial_filter_index.max(1),
+                    selected_paths: Vec::new(),
+                });
+            }
+            Err(e) => return Err(format!("IFileSaveDialog::Show failed: {e}")),
+        }
+
+        let item = unsafe { base.GetResult() }
+            .map_err(|e| format!("IFileSaveDialog::GetResult failed: {e}"))?;
+        let path = read_shell_item_fs_path(&item)
+            .ok_or_else(|| "IFileSaveDialog returned non-filesystem item".to_string())?;
+        let filter_idx = unsafe { base.GetFileTypeIndex().unwrap_or(1) };
+        return Ok(Win32FileDialogOutcome {
+            accepted: true,
+            cancelled: false,
+            selected_filter_index: filter_idx,
+            selected_paths: vec![path],
+        });
+    }
+
+    let dlg: IFileOpenDialog =
+        unsafe { CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER) }
+            .map_err(|e| format!("CoCreateInstance(FileOpenDialog) failed: {e}"))?;
+    let base: IFileDialog = windows::core::Interface::cast(&dlg)
+        .map_err(|e| format!("cast IFileOpenDialog -> IFileDialog failed: {e}"))?;
+    configure_file_dialog_common(&base, params, &mut wide_filters)?;
+
+    match unsafe { base.Show(Some(owner)) } {
+        Ok(()) => {}
+        Err(e) if e.code() == cancelled_hr => {
+            return Ok(Win32FileDialogOutcome {
+                accepted: false,
+                cancelled: true,
+                selected_filter_index: params.initial_filter_index.max(1),
+                selected_paths: Vec::new(),
+            });
+        }
+        Err(e) => return Err(format!("IFileOpenDialog::Show failed: {e}")),
+    }
+
+    let filter_idx = unsafe { base.GetFileTypeIndex().unwrap_or(1) };
+    let mut selected_paths = Vec::new();
+    if params.allow_multi_select && !params.pick_folder {
+        let arr = unsafe { dlg.GetResults() }
+            .map_err(|e| format!("IFileOpenDialog::GetResults failed: {e}"))?;
+        let count = unsafe { arr.GetCount() }
+            .map_err(|e| format!("IShellItemArray::GetCount failed: {e}"))?;
+        for idx in 0..count {
+            if let Ok(item) = unsafe { arr.GetItemAt(idx) }
+                && let Some(p) = read_shell_item_fs_path(&item)
+            {
+                selected_paths.push(p);
+            }
+        }
+    } else {
+        let item = unsafe { base.GetResult() }
+            .map_err(|e| format!("IFileOpenDialog::GetResult failed: {e}"))?;
+        if let Some(p) = read_shell_item_fs_path(&item) {
+            selected_paths.push(p);
+        }
+    }
+
+    Ok(Win32FileDialogOutcome {
+        accepted: !selected_paths.is_empty(),
+        cancelled: selected_paths.is_empty(),
+        selected_filter_index: filter_idx,
+        selected_paths,
+    })
 }

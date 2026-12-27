@@ -4,14 +4,15 @@
 # @t3k-e2e-id: batch1-capture-studio-dopus-search
 # @t3k-e2e-tier: release
 # @t3k-e2e-order: 44
-# @t3k-e2e-depends: Tools3000, Tools3000Core, Tools3000_Service, Plugin_Capture, Plugin_Search, ui
-# @t3k-e2e-paths: src/capture/WatermarkRenderer.cpp, src/capture/NumberBadgeMetrics.h, src/capture/CaptureRenderer.cpp, src/capture/MarkupEngineEffects.cpp, src/capture/WindowElementDetector.cpp, src/capture/ElementHierarchyPolicy.h, src/capture/StudioRenderRecoveryPolicy.h, src/capture/StudioPreviewWindowRender.cpp, src/capture/StudioPreviewWindowExport.cpp, src/capture/StudioPreviewWindowInput.cpp, src/core/utils/DirectoryOpusHelper.cpp, src/core/utils/ActiveFolderDetector.cpp, src/ui_gpui/gpui_host/src/views/search_table.rs, scripts/test_batch1_e2e.ps1
+# @t3k-e2e-depends: t3k-app, t3k-service, t3k-overlay-host, tools3000_gpui_host, t3k-capture-grab, t3k-capture-markup, t3k-capture-record, t3k-search, t3k-dialog
+# @t3k-e2e-paths: crates/t3k-capture-grab, crates/t3k-capture-markup, crates/t3k-capture-record, crates/t3k-overlay-host, crates/t3k-dialog, crates/t3k-search, src/ui_gpui/gpui_host/src/views/search_table.rs, scripts/test_batch1_e2e.ps1
 # @t3k-e2e-desktop: exclusive
 # @t3k-e2e-args: -ExePath {EXE}
 # @t3k-e2e-desc: 实机验证水印开关SSOT、空心透明序号像素、多层元素吸附滚轮切换、演播室防白屏与Esc逃生门、DOpus文件夹内搜索与搜索结果双击路径列定位文件
 # -----------------------------------------------------------------------------
 param(
-    [string]$ExePath = ""
+    [string]$ExePath = "",
+    [string]$Namespace = "Tools3000RustE2E"
 )
 
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -23,18 +24,24 @@ Write-Host "====================================================================
 
 $ProjectRoot = Split-Path -Parent $PSScriptRoot
 if ([string]::IsNullOrWhiteSpace($ExePath)) {
-    $c1 = Join-Path $ProjectRoot "build\bin\Release\Tools3000.exe"
-    $c2 = Join-Path $ProjectRoot "deploy_dist\Tools3000.exe"
+    $c1 = Join-Path $ProjectRoot "deploy_dist\Tools3000.exe"
+    $c2 = Join-Path $ProjectRoot "target\release\Tools3000.exe"
     if (Test-Path -LiteralPath $c1) { $ExePath = $c1 }
     elseif (Test-Path -LiteralPath $c2) { $ExePath = $c2 }
-    else { throw "[ERROR] 未找到 Tools3000.exe，请先编译 Release。" }
+    else { throw "[ERROR] 未找到纯 Rust Tools3000.exe (deploy_dist 或 target\release)，请先编译 Release。" }
 }
 $ExePath = (Resolve-Path -LiteralPath $ExePath).Path
 $BinDir = Split-Path -Parent $ExePath
 Write-Host "[INFO] 待测程序: $ExePath" -ForegroundColor Gray
 
-Add-Type -AssemblyName System.Windows.Forms
-Add-Type -AssemblyName System.Drawing
+if ($PSVersionTable.PSVersion.Major -ge 6) {
+    foreach ($asmName in @("System.Drawing.Common", "System.Drawing.Primitives", "System.Windows.Forms", "System.Windows.Forms.Primitives", "System.ComponentModel.Primitives")) {
+        try { [void][System.Reflection.Assembly]::Load($asmName) } catch {}
+    }
+} else {
+    Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -AssemblyName System.Drawing
+}
 
 Add-Type @"
 using System;
@@ -267,12 +274,64 @@ public static class Batch1E2E {
         return (IntPtr)(((y & 0xFFFF) << 16) | (x & 0xFFFF));
     }
 
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct PROCESSENTRY32W {
+        public uint dwSize;
+        public uint cntUsage;
+        public uint th32ProcessID;
+        public IntPtr th32DefaultHeapID;
+        public uint th32ModuleID;
+        public uint cntThreads;
+        public uint th32ParentProcessID;
+        public int pcPriClassBase;
+        public uint dwFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+        public string szExeFile;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)] public static extern IntPtr CreateToolhelp32Snapshot(uint dwFlags, uint th32ProcessID);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern bool Process32FirstW(IntPtr hSnapshot, ref PROCESSENTRY32W lppe);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern bool Process32NextW(IntPtr hSnapshot, ref PROCESSENTRY32W lppe);
+    [DllImport("kernel32.dll", SetLastError = true)] public static extern bool CloseHandle(IntPtr hObject);
+
+    public static System.Collections.Generic.HashSet<uint> GetProcessTreeSet(uint rootPid) {
+        var visited = new System.Collections.Generic.HashSet<uint>();
+        if (rootPid == 0) return visited;
+        visited.Add(rootPid);
+        IntPtr snap = CreateToolhelp32Snapshot(0x00000002u, 0u);
+        if (snap == IntPtr.Zero || snap == new IntPtr(-1)) return visited;
+        try {
+            var pairs = new System.Collections.Generic.List<System.Collections.Generic.KeyValuePair<uint, uint>>();
+            var pe = new PROCESSENTRY32W();
+            pe.dwSize = (uint)Marshal.SizeOf(typeof(PROCESSENTRY32W));
+            if (Process32FirstW(snap, ref pe)) {
+                do {
+                    pairs.Add(new System.Collections.Generic.KeyValuePair<uint, uint>(pe.th32ProcessID, pe.th32ParentProcessID));
+                } while (Process32NextW(snap, ref pe));
+            }
+            bool changed = true;
+            while (changed) {
+                changed = false;
+                foreach (var kv in pairs) {
+                    if (kv.Key != 0 && !visited.Contains(kv.Key) && visited.Contains(kv.Value)) {
+                        visited.Add(kv.Key);
+                        changed = true;
+                    }
+                }
+            }
+        } finally {
+            CloseHandle(snap);
+        }
+        return visited;
+    }
+
     public static IntPtr FindByClassForProcess(string className, uint pid, bool requireVisible) {
+        var tree = GetProcessTreeSet(pid);
         IntPtr found = IntPtr.Zero;
         EnumWindows((h, lp) => {
             uint p = 0;
             GetWindowThreadProcessId(h, out p);
-            if (p != pid) return true;
+            if (!tree.Contains(p)) return true;
             if (requireVisible && !IsWindowVisible(h)) return true;
             var sb = new StringBuilder(256);
             GetClassNameW(h, sb, sb.Capacity);
@@ -425,9 +484,14 @@ function Get-FreeHotkeys {
 }
 
 function Get-LogTextSafe([string]$Path) {
-    if (-not (Test-Path -LiteralPath $Path)) { return "" }
+    $resolved = $Path
+    if (-not (Test-Path -LiteralPath $resolved) -and (Test-Path -LiteralPath $HarnessLogDir)) {
+        $fallback = Get-ChildItem -LiteralPath $HarnessLogDir -Filter "*.log" -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+        if ($fallback) { $resolved = $fallback.FullName }
+    }
+    if (-not (Test-Path -LiteralPath $resolved)) { return "" }
     try {
-        $fs = [System.IO.FileStream]::new($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+        $fs = [System.IO.FileStream]::new($resolved, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
         $sr = [System.IO.StreamReader]::new($fs, [System.Text.Encoding]::UTF8)
         $txt = $sr.ReadToEnd()
         $sr.Dispose(); $fs.Dispose()
@@ -619,7 +683,7 @@ $cfgObj = @{
 }
 [System.IO.File]::WriteAllText($HarnessCfgPath, ($cfgObj | ConvertTo-Json -Depth 6), [System.Text.UTF8Encoding]::new($false))
 
-$HarnessLogFile = Join-Path $HarnessLogDir "tools3000.log"
+$HarnessLogFile = Join-Path $HarnessLogDir ("{0}_host.log" -f $Namespace)
 $proc = $null
 $greenHwnd = [IntPtr]::Zero
 $nestedFormRef = $null
@@ -632,8 +696,12 @@ try {
     $psi = [System.Diagnostics.ProcessStartInfo]::new($ExePath)
     $psi.WorkingDirectory = $BinDir
     $psi.UseShellExecute = $false
-    $psi.Arguments = "--no-elevate --force-portable-search-service --lifecycle-test-instance"
+    $psi.Arguments = "--no-elevate --force-portable-search-service --lifecycle-test-instance --namespace $Namespace"
+    $psi.EnvironmentVariables["TOOLS3000_RUNTIME_NS"] = $Namespace
+    $psi.EnvironmentVariables["TOOLS3000_DATA_DIR"] = $HarnessData
     $psi.EnvironmentVariables["TOOLS3000_DATA_ROOT"] = $HarnessData
+    $psi.EnvironmentVariables["TOOLS3000_ALLOW_SCM_SERVICE"] = "0"
+    $psi.EnvironmentVariables["TOOLS3000_REPO_ISOLATION_ROOT"] = $ProjectRoot
     $psi.EnvironmentVariables["LOCALAPPDATA"] = $HarnessLocal
     $psi.EnvironmentVariables["APPDATA"] = $HarnessRoaming
     $psi.EnvironmentVariables["TOOLS3000_TEST_ONLY_DRIVE"] = $TargetDrive
@@ -1191,9 +1259,9 @@ finally {
         try {
             $msgHwnd = [Batch1E2E]::FindMessageWindowForProcess([uint32]$proc.Id)
             if ($msgHwnd -ne [IntPtr]::Zero) { [void][Batch1E2E]::PostMessageW($msgHwnd, [Batch1E2E]::WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero) }
-            if (-not $proc.WaitForExit(3500)) { $proc.Kill() }
+            if (-not $proc.WaitForExit(3500)) { $proc.Kill($true) }
         } catch {
-            try { $proc.Kill() } catch {}
+            try { $proc.Kill($true) } catch { try { $proc.Kill() } catch {} }
         }
     }
     # 清理本次沙箱启动的带唯一 PipeToken 的隔离搜索服务进程（不影响系统常驻服务）

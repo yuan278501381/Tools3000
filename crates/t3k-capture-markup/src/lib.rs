@@ -11,19 +11,30 @@
 //! - 单一水印导出事实源 `WatermarkRenderer`、4 形态美化套壳 `BeautyShell`、
 //!   原位文字替换 `TextReplaceEngine`、原位翻译排版防火墙与 `FeatureModule` RPC 注册。
 
+#[cfg(feature = "windows-pal")]
 pub mod beauty_shell;
 pub mod constants;
+#[cfg(feature = "windows-pal")]
 pub mod expand_canvas;
+#[cfg(feature = "windows-pal")]
 pub mod in_place_translate;
+#[cfg(feature = "windows-pal")]
 pub mod inpaint;
+#[cfg(feature = "windows-pal")]
 pub mod preferences;
+#[cfg(feature = "windows-pal")]
 pub mod rasterizer;
+#[cfg(feature = "windows-pal")]
 pub mod sidecar;
+#[cfg(feature = "windows-pal")]
 pub mod text_replace;
 pub mod toolbar_state;
+#[cfg(feature = "windows-pal")]
 pub mod types;
+#[cfg(feature = "windows-pal")]
 pub mod watermark;
 
+#[cfg(feature = "windows-pal")]
 pub use beauty_shell::{
     BEAUTY_TORN_ALL, BEAUTY_TORN_BOTTOM, BEAUTY_TORN_LEFT, BEAUTY_TORN_NONE, BEAUTY_TORN_RIGHT,
     BEAUTY_TORN_TOP, BeautyBackgroundType, BeautyMacTheme, BeautyPaletteSpec, BeautyShell,
@@ -31,6 +42,7 @@ pub use beauty_shell::{
     normalize_beauty_torn_edges_mask, resolve_beauty_palette_rgb, resolve_concentric_radii,
     resolve_effective_beauty_padding,
 };
+#[cfg(feature = "windows-pal")]
 pub use expand_canvas::{
     CheckerPalette, ExpandedCanvasPlacement, ExpandedCompositionOutput, ModelessInteractionFlags,
     ModelessOverlayLayoutSnapshot, SelectionHandle, adjust_modeless_selection_expandable,
@@ -39,6 +51,7 @@ pub use expand_canvas::{
     compute_expanded_canvas_placement, image_has_transparency, recover_true_alpha_pixel,
     resolve_checker_palette, should_relax_modeless_hit_region,
 };
+#[cfg(feature = "windows-pal")]
 pub use in_place_translate::{
     InPlaceTranslateLayoutConstraints, InPlaceTranslateLayoutResult, StructuredLineHeadKind,
     StructuredLineTailKind, classify_structured_line_head, classify_structured_line_tail,
@@ -46,6 +59,7 @@ pub use in_place_translate::{
     looks_like_sql_statement_or_clause, looks_like_url_or_file_path, should_skip_translation,
     solve_in_place_translate_layout,
 };
+#[cfg(feature = "windows-pal")]
 pub use inpaint::{
     InpaintBackgroundAnalysis, InpaintQualityTier, InpaintSceneKind, InpaintWorkerClient,
     InpaintWorkerRequest, InpaintWorkerResponse, InpaintWorkerTransport,
@@ -54,35 +68,46 @@ pub use inpaint::{
     fmm_telea_inpaint_bgra, inpaint_region_auto, render_clean_plane_inpaint,
     render_fast_pyramid_telea, validate_ai_inpaint_quality,
 };
+#[cfg(feature = "windows-pal")]
 pub use preferences::{MarkupPreferences, ToolFamilyProfile, ToolFillStyleProfile};
+#[cfg(feature = "windows-pal")]
 pub use rasterizer::{
     MarkupRasterizer, apply_blur_effect, apply_mosaic_effect, build_ellipse_path,
     build_rounded_rect_path, compute_adaptive_text_outline_color, image_buf_to_pixmap,
     pixmap_to_image_buf, sample_region_luminance,
 };
+#[cfg(feature = "windows-pal")]
 pub use sidecar::{
     MarkupSidecarStore, ReannotateClipboardPolicy, RestoredSidecarPin, Sha256Hasher,
     SidecarDocument, SidecarSaveResult, SidecarStorageStats, compute_image_pixel_hash_hex,
     decode_png_bytes_to_bgra, encode_image_png_bytes, sha256_hex,
 };
+#[cfg(feature = "windows-pal")]
 pub use text_replace::{
     ExtractedTextStyle, LinearBgPlane, TextReplaceEditOverlayMetrics, TextReplaceEngine,
     TextReplaceRenderSpec,
 };
+#[cfg(feature = "windows-pal")]
+pub use toolbar_state::CaptureMarkupModule;
 pub use toolbar_state::{
-    CaptureMarkupModule, CaptureToolbarState, DropdownType, SliderPopupType, StylePopoverType,
+    ActiveCapturePopup, AspectRatioPopupState, CaptureToolbarState, DropdownMenuPopupState,
+    DropdownType, PopupRect, QrResultPopupState, SizeMenuPopupState, SliderPopupState,
+    SliderPopupType, StylePopoverPopupState, StylePopoverType, SubmenuKind, SubmenuPopupState,
+    ToolbarCustomizerPopupState,
 };
+#[cfg(feature = "windows-pal")]
 pub use types::{
     ArrowStyle, LineCapStyle, LineStyle, MagnifierCalloutStyle, MarkupColor, MarkupCommand,
     MarkupDocument, MarkupElement, MarkupTool, MarkupToolFamily, NumberBadgeShape, NumberFormat,
     PointI, TextAlign, TextColorTarget, TextMarkupMode, TextReplaceBgMode, TextReplaceFontClass,
 };
+#[cfg(feature = "windows-pal")]
 pub use watermark::{
     ExportWatermarkArtifact, WatermarkAnchor, WatermarkConfig, WatermarkContext, WatermarkMode,
     WatermarkRenderer,
 };
 
-#[cfg(test)]
+#[cfg(all(test, feature = "windows-pal"))]
 mod tests {
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -875,16 +900,16 @@ mod tests {
         assert!(!WatermarkRenderer::set_global_enabled(&cfg, false, true));
         assert!(WatermarkRenderer::is_global_enabled(&cfg, true));
 
-        // 2. 工具栏弹层互斥状态机验证
+        // 2. 工具栏弹层互斥状态机验证 (9 分支 ActiveCapturePopup)
         let mut tb = CaptureToolbarState::default();
         tb.toggle_style_popover(StylePopoverType::ShapeFill);
-        assert_eq!(tb.active_popover, StylePopoverType::ShapeFill);
+        assert_eq!(tb.active_popover(), StylePopoverType::ShapeFill);
         tb.toggle_slider_popup(SliderPopupType::StrokeWidth);
-        assert_eq!(tb.active_popover, StylePopoverType::None);
-        assert_eq!(tb.active_slider, SliderPopupType::StrokeWidth);
+        assert_eq!(tb.active_popover(), StylePopoverType::None);
+        assert_eq!(tb.active_slider(), SliderPopupType::StrokeWidth);
         tb.toggle_dropdown(DropdownType::ArrowStyle);
-        assert_eq!(tb.active_slider, SliderPopupType::None);
-        assert_eq!(tb.active_dropdown, DropdownType::ArrowStyle);
+        assert_eq!(tb.active_slider(), SliderPopupType::None);
+        assert_eq!(tb.active_dropdown(), DropdownType::ArrowStyle);
         tb.select_tool(MarkupTool::Number);
         assert!(!tb.has_any_popup_open());
         assert!(tb.preferences.current_fill_mode);

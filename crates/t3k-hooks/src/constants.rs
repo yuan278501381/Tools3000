@@ -165,3 +165,243 @@ pub const MOUSE_STREAM_FLAG_MCLICK: u8 = 0x04;
 
 /// 冲突推荐引擎默认返回最大替代键数量。
 pub const DEFAULT_MAX_CONFLICT_SUGGESTIONS: usize = 3;
+
+/// R3.1 独立功能开关归属分类（用于热切换即时注销/重挂对应热键）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum HotkeyFeatureGroup {
+    Screenshot,
+    Recording,
+    Pin,
+    Ocr,
+    CoreEfficiency,
+    GestureAndKeycast,
+}
+
+/// 具名全局热键规格定义（用于 33 全局热键 SSOT 目录）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NamedHotkeySpec {
+    pub name: &'static str,
+    pub default_shortcut: &'static str,
+    pub feature_group: HotkeyFeatureGroup,
+    pub prefer_hook: bool,
+}
+
+/// 对标 `main` 的完整 **33 个具名全局热键**目录（17 截图录屏贴图 + 14 核心效率浮层 + 2 手势回显）。
+pub const NAMED_GLOBAL_HOTKEY_CATALOG: [NamedHotkeySpec; 33] = [
+    // ── 1. 截图与录屏/贴图域 (17) ────────────────────────────────────────────
+    NamedHotkeySpec {
+        name: "Screenshot",
+        default_shortcut: "F1",
+        feature_group: HotkeyFeatureGroup::Screenshot,
+        prefer_hook: false,
+    },
+    NamedHotkeySpec {
+        name: "Repeat Last Capture",
+        default_shortcut: "Shift+F1",
+        feature_group: HotkeyFeatureGroup::Screenshot,
+        prefer_hook: false,
+    },
+    NamedHotkeySpec {
+        name: "Delayed Capture",
+        default_shortcut: "",
+        feature_group: HotkeyFeatureGroup::Screenshot,
+        prefer_hook: false,
+    },
+    NamedHotkeySpec {
+        name: "Quick Fullscreen Capture",
+        default_shortcut: "",
+        feature_group: HotkeyFeatureGroup::Screenshot,
+        prefer_hook: false,
+    },
+    NamedHotkeySpec {
+        name: "Quick Window Capture",
+        default_shortcut: "",
+        feature_group: HotkeyFeatureGroup::Screenshot,
+        prefer_hook: false,
+    },
+    NamedHotkeySpec {
+        name: "Record",
+        default_shortcut: "Alt+Shift+R",
+        feature_group: HotkeyFeatureGroup::Recording,
+        prefer_hook: false,
+    },
+    NamedHotkeySpec {
+        name: "Quick Fullscreen Record",
+        default_shortcut: "",
+        feature_group: HotkeyFeatureGroup::Recording,
+        prefer_hook: false,
+    },
+    NamedHotkeySpec {
+        name: "Record Pause",
+        default_shortcut: "Ctrl+Shift+P",
+        feature_group: HotkeyFeatureGroup::Recording,
+        prefer_hook: false,
+    },
+    NamedHotkeySpec {
+        name: "Record Snapshot",
+        default_shortcut: "Ctrl+Shift+S",
+        feature_group: HotkeyFeatureGroup::Recording,
+        prefer_hook: false,
+    },
+    NamedHotkeySpec {
+        name: "OCR",
+        default_shortcut: "Alt+Shift+O",
+        feature_group: HotkeyFeatureGroup::Ocr,
+        prefer_hook: false,
+    },
+    NamedHotkeySpec {
+        name: "Pin Toggle",
+        default_shortcut: "Ctrl+Alt+Shift+X",
+        feature_group: HotkeyFeatureGroup::Pin,
+        prefer_hook: false,
+    },
+    NamedHotkeySpec {
+        name: "Pin Paste",
+        default_shortcut: "F3",
+        feature_group: HotkeyFeatureGroup::Pin,
+        prefer_hook: false,
+    },
+    NamedHotkeySpec {
+        name: "Pin Undo Close",
+        default_shortcut: "Shift+F3",
+        feature_group: HotkeyFeatureGroup::Pin,
+        prefer_hook: false,
+    },
+    NamedHotkeySpec {
+        name: "Pin Hide All",
+        default_shortcut: "Ctrl+Alt+Shift+H",
+        feature_group: HotkeyFeatureGroup::Pin,
+        prefer_hook: false,
+    },
+    NamedHotkeySpec {
+        name: "Pin Arrange",
+        default_shortcut: "Ctrl+Alt+Shift+G",
+        feature_group: HotkeyFeatureGroup::Pin,
+        prefer_hook: false,
+    },
+    NamedHotkeySpec {
+        name: "Mute System Audio",
+        default_shortcut: "Ctrl+Alt+Shift+S",
+        feature_group: HotkeyFeatureGroup::Recording,
+        prefer_hook: false,
+    },
+    NamedHotkeySpec {
+        name: "Mute Microphone",
+        default_shortcut: "Ctrl+Alt+Shift+M",
+        feature_group: HotkeyFeatureGroup::Recording,
+        prefer_hook: false,
+    },
+    // ── 2. 核心效率与浮层域 (14) ─────────────────────────────────────────────
+    NamedHotkeySpec {
+        name: "Toggle Search",
+        default_shortcut: "Alt+Space",
+        feature_group: HotkeyFeatureGroup::CoreEfficiency,
+        prefer_hook: true,
+    },
+    NamedHotkeySpec {
+        name: "Search In Current Folder",
+        default_shortcut: "",
+        feature_group: HotkeyFeatureGroup::CoreEfficiency,
+        prefer_hook: false,
+    },
+    NamedHotkeySpec {
+        name: "Takeover Win+S Search",
+        default_shortcut: "",
+        feature_group: HotkeyFeatureGroup::CoreEfficiency,
+        prefer_hook: true,
+    },
+    NamedHotkeySpec {
+        name: "Translate Selection",
+        default_shortcut: "",
+        feature_group: HotkeyFeatureGroup::CoreEfficiency,
+        prefer_hook: false,
+    },
+    NamedHotkeySpec {
+        name: "Translate In-Place",
+        default_shortcut: "",
+        feature_group: HotkeyFeatureGroup::CoreEfficiency,
+        prefer_hook: false,
+    },
+    NamedHotkeySpec {
+        name: "Open Translator",
+        default_shortcut: "",
+        feature_group: HotkeyFeatureGroup::CoreEfficiency,
+        prefer_hook: false,
+    },
+    NamedHotkeySpec {
+        name: "Super Panel",
+        default_shortcut: "",
+        feature_group: HotkeyFeatureGroup::CoreEfficiency,
+        prefer_hook: false,
+    },
+    NamedHotkeySpec {
+        name: "Open To Do",
+        default_shortcut: "",
+        feature_group: HotkeyFeatureGroup::CoreEfficiency,
+        prefer_hook: false,
+    },
+    NamedHotkeySpec {
+        name: "Quick Add Todo",
+        default_shortcut: "",
+        feature_group: HotkeyFeatureGroup::CoreEfficiency,
+        prefer_hook: false,
+    },
+    NamedHotkeySpec {
+        name: "Toggle Spotlight",
+        default_shortcut: "",
+        feature_group: HotkeyFeatureGroup::CoreEfficiency,
+        prefer_hook: false,
+    },
+    NamedHotkeySpec {
+        name: "Toggle Clipboard",
+        default_shortcut: "Alt+V",
+        feature_group: HotkeyFeatureGroup::CoreEfficiency,
+        prefer_hook: false,
+    },
+    NamedHotkeySpec {
+        name: "Paste Queue Next",
+        default_shortcut: "Alt+Q",
+        feature_group: HotkeyFeatureGroup::CoreEfficiency,
+        prefer_hook: false,
+    },
+    NamedHotkeySpec {
+        name: "Toggle Paste Queue Recording",
+        default_shortcut: "Alt+Shift+Q",
+        feature_group: HotkeyFeatureGroup::CoreEfficiency,
+        prefer_hook: false,
+    },
+    NamedHotkeySpec {
+        name: "Paste Queue Auto-Fill Tab",
+        default_shortcut: "",
+        feature_group: HotkeyFeatureGroup::CoreEfficiency,
+        prefer_hook: false,
+    },
+    // ── 3. 手势与按键回显域 (2) ──────────────────────────────────────────────
+    NamedHotkeySpec {
+        name: "Pause Gestures",
+        default_shortcut: "Ctrl+Alt+Shift+W",
+        feature_group: HotkeyFeatureGroup::GestureAndKeycast,
+        prefer_hook: false,
+    },
+    NamedHotkeySpec {
+        name: "Toggle Keycast",
+        default_shortcut: "",
+        feature_group: HotkeyFeatureGroup::GestureAndKeycast,
+        prefer_hook: false,
+    },
+];
+
+/// 扩展常量热键名与动态热键前缀目录。
+pub const HOTKEY_SCREEN_ANNOTATOR: &str = "Screen Annotator";
+pub const HOTKEY_QUICK_TRANSLATE_ZH_CONVERT: &str = "QuickTranslateZhConvert";
+pub const HOTKEY_DIALOG_QUICK_JUMP: &str = "Dialog Quick Jump";
+pub const HOTKEY_DIALOG_INLINE_SEARCH: &str = "Dialog Inline Search";
+pub const HOTKEY_PREFIX_QUICK_REGION: &str = "Quick Region Capture ";
+pub const HOTKEY_PREFIX_WORKFLOW: &str = "Workflow ";
+pub const HOTKEY_PREFIX_WINDOWKIT: &str = "WindowKit: ";
+pub const EXTENDED_NAMED_HOTKEY_NAMES: &[&str] = &[
+    HOTKEY_SCREEN_ANNOTATOR,
+    HOTKEY_QUICK_TRANSLATE_ZH_CONVERT,
+    HOTKEY_DIALOG_QUICK_JUMP,
+    HOTKEY_DIALOG_INLINE_SEARCH,
+];

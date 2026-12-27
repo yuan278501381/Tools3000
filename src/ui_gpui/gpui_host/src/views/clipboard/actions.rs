@@ -1003,15 +1003,14 @@ impl ClipboardAppView {
         let target_id = self.pin_order.drop_target_id;
         let insert_after = self.pin_order.drop_insert_after;
         self.pin_order.reset_drag();
-        if let Some(tid) = target_id {
-            if drag_id != 0 && tid != 0 && drag_id != tid {
+        if let Some(tid) = target_id
+            && drag_id != 0 && tid != 0 && drag_id != tid {
                 self.pin_order.pending_focus_item_id = Some(drag_id);
                 emit_clipboard_action(
                     "reorderPinnedItem",
                     build_reorder_pinned_item_payload(drag_id, tid, insert_after),
                 );
             }
-        }
         cx.notify();
     }
 
@@ -1226,8 +1225,8 @@ impl ClipboardAppView {
                 }
             }
             "AltDigit" => {
-                if (1..=9).contains(&digit) {
-                    if let Some(it) = self.items.get((digit - 1) as usize).cloned() {
+                if (1..=9).contains(&digit)
+                    && let Some(it) = self.items.get((digit - 1) as usize).cloned() {
                         self.activate_item_by_id(
                             it.id,
                             if shift { Some(true) } else { None },
@@ -1235,7 +1234,6 @@ impl ClipboardAppView {
                             cx,
                         );
                     }
-                }
             }
             "SelectAll" => {
                 if !self.is_typing_in_editor() && !search_focused {

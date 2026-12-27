@@ -38,6 +38,7 @@ pub enum SettingsViewMode {
 }
 
 impl SettingsViewMode {
+    #[allow(clippy::should_implement_trait)]
     pub fn from_str(s: &str) -> Self {
         match s.trim().to_ascii_lowercase().as_str() {
             "simple" | "minimal" => Self::Simple,
@@ -2422,13 +2423,11 @@ pub fn write_dotted_value(root: &mut Value, dotted: &str, value: Value) {
 
 /// 从分域状态缓存解析某设置项的当前有效值（缺省回落 default_json）
 pub fn resolve_domain_value(domains: &HashMap<String, Value>, def: &SettingDef) -> Value {
-    if let Some(dom) = domains.get(def.domain) {
-        if let Some(v) = read_dotted_value(dom, def.field_path) {
-            if !v.is_null() {
+    if let Some(dom) = domains.get(def.domain)
+        && let Some(v) = read_dotted_value(dom, def.field_path)
+            && !v.is_null() {
                 return v.clone();
             }
-        }
-    }
     default_value(def)
 }
 
@@ -2473,7 +2472,7 @@ pub fn is_modified(domains: &HashMap<String, Value>, def: &SettingDef) -> bool {
             _ => true,
         },
         (Value::String(a), Value::String(b)) => !a.trim().eq_ignore_ascii_case(b.trim()),
-        _ => &normalized_cur != &dft,
+        _ => normalized_cur != dft,
     }
 }
 
@@ -2580,7 +2579,7 @@ pub fn build_domain_update_rpc_with_context(
                 .map(|s| s.to_string())
                 .collect(),
             Value::String(s) => s
-                .split(|c| matches!(c, ',' | ';' | '，' | '；' | '\n'))
+                .split([',', ';', '，', '；', '\n'])
                 .map(str::trim)
                 .filter(|p| !p.is_empty())
                 .map(|p| p.to_string())
@@ -2597,8 +2596,7 @@ pub fn build_domain_update_rpc_with_context(
             def.field_path,
             "beautyShellMinimalBorder" | "beautyShellMinimalShadow"
         )
-    {
-        if new_value.as_bool() == Some(false) {
+        && new_value.as_bool() == Some(false) {
             let other_key = if def.field_path == "beautyShellMinimalBorder" {
                 "beautyShellMinimalShadow"
             } else {
@@ -2616,7 +2614,6 @@ pub fn build_domain_update_rpc_with_context(
                 return Some(("capture.updateSettings".to_string(), payload));
             }
         }
-    }
     if def.rpc_method == "clipboard.updateSettings"
         && matches!(def.field_path, "fixedX" | "fixedY")
     {
@@ -2739,8 +2736,8 @@ fn eval_dependency_bilingual_depth(
         return Ok(());
     };
 
-    if !dep.parent_id.is_empty() {
-        if let Some(parent) = find_setting_by_id(dep.parent_id) {
+    if !dep.parent_id.is_empty()
+        && let Some(parent) = find_setting_by_id(dep.parent_id) {
             match eval_dependency_bilingual_depth(domains, parent, depth + 1) {
                 Err(None) => return Err(None),
                 Err(Some(parent_hints)) => {
@@ -2760,7 +2757,6 @@ fn eval_dependency_bilingual_depth(
             }
             return Ok(());
         }
-    }
 
     if !dep.domain.is_empty() && !dep.field_path.is_empty() {
         let cur_val = domains
@@ -2904,13 +2900,12 @@ pub fn query_settings(
                 if dep.on_unmet != DepUnmetBehavior::Hide {
                     return false;
                 }
-                if !dep.parent_id.is_empty() {
-                    if let Some(parent) = find_setting_by_id(dep.parent_id) {
+                if !dep.parent_id.is_empty()
+                    && let Some(parent) = find_setting_by_id(dep.parent_id) {
                         return parent.level <= max_direct
                             && (is_modified(domains, parent)
                                 || matches!(dep.condition, DepCondition::Equals(_) | DepCondition::OneOf(_)));
                     }
-                }
                 !dep.domain.is_empty()
             });
 

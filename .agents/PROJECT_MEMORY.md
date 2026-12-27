@@ -26,7 +26,27 @@
 
 ---
 
-## 1. 近期核心架构决策与业务暗坑记录 (`v1.7.18` ~ `v1.7.23`)
+## 1. 近期核心架构决策与业务暗坑记录 (`v1.7.18` ~ `v1.7.25+`)
+
+### [2026-12-27] 全量纯 Rust 2024 重构全线收官 (`feat/rust-full-rewrite`, Phase 0–Phase 7 100% 闭环)
+- **架构总蓝图（方案 A+ 完整落地）**：在独立副本仓库 `c:\repo\Tools3000Rust` 基于 `v1.7.25` (`e3fb5d09`) 切建本地重构分支 `feat/rust-full-rewrite`（`origin` 指向原仓，严格本地演进绝不 `git push`，`stash@{0}` 完好保留，宿主 `C:\Program Files\Tools3000\` 生产进程与平行 `c:\repo\Tools3000` 零干扰）。彻底退役全部 C++20 (~519K LOC)、Slint (~9.8K LOC)、OpenCV、ZXing-cpp、sol2、CMake 与 vcpkg，全面收敛为 **Rust `1.100.1` + Rust Edition 2024 + 微软官方 `windows 0.101.0`** 统一 46 Crate Workspace（**664 个 `.rs` 源文件，564,542 行纯 Rust 代码**）。
+- **5 大物理故障隔离域（Bulkhead，0 连坐、0 阻塞）**：
+  1. **域 1 常驻轻核 `Tools3000.exe` (`crates/t3k-app`)**：OCP 组合根注册全量 **20 个纯 Rust 业务 `FeatureModule` + 10 组宿主核心 RPC + 39 条 GPUI 设置中心闭环兼容 RPC**（合计 **274 条零冲突 RPC 路由**），冷启动 **0 子进程拉起**；实机 `Tools3000.exe --probe-startup --namespace Tools3000RustFinalSmoke` 经 PE 静态导入表 + `K32EnumProcessModules` 双重审计实锤 **0 重型 DLL 预载**（仅 13 个基础系统 DLL），集成 `0x280` 两阶段关机协议、`Local\` 会话隔离单实例锁与 `HungHostRecoveryPolicy` 假死探活自愈；
+  2. **域 2 主交互 UI `Tools3000_GpuiHost.exe --role main`**：Medium-IL GPUI 0.3 / `gpui-kit 1.1.0` + `windows 0.101.0`，承载设置中心（375 项设置 / 19 域 100% 闭环）、搜索、翻译、QuickLook、To Do、托盘菜单；
+  3. **域 3 独立原生交互子进程**：Multi-Call `Tools3000_GpuiHost.exe --role clipboard`（0 Slint，11 模块视图 + 同线程原生 COM OLE `DoDragDrop` + `#561-B` 三入口拖贴）+ 纯 Rust D2D/DirectWrite + IMM32 `Tools3000_WindowKit.exe`（0 Slint，5 窗体系 + WCAG AAA + `SoftwareWarp`）+ 纯 Rust D2D/DComp `Tools3000_Picasa_Viewer.exe`（`resvg 0.49.0`）；
+  4. **域 4 按需高危隔离工作进程 `Tools3000_MediaWorker.exe` (`crates/t3k-media-worker`)**：统一承载全部 5 大高危模式（`record-encode` `T3RE v1` + SHM + 48B 探针槽 / `studio-export` 进度与毫秒取消 / `media-probe` / `ocr` `T3OR v4` + 动态 `onnxruntime.dll` + WinRT OCR / `rxing` / `inpaint` 纯 Rust 2D 平面+FMM Telea 原子 PNG 写盘），受 Win32 Job Object (`KILL_ON_JOB_CLOSE | DIE_ON_UNHANDLED_EXCEPTION`) 与 `ParentProcessWatchdog` 守护，0 静态链接 FFmpeg/ONNX/OpenCV；
+  5. **域 5 搜索服务 `Tools3000_Service.exe` (`crates/t3k-service`) + `--ifilter-worker`**：严守 `DEMAND_START` 红线，NTFS MFT/USN + `EASYDB03`/`EASYDL01` + 直调 `tools3000_content_rs` SIMD + `#540` Job Object 256MiB IFilter 隔离 + 按 `client_sid` 分桶根治 4 处多用户 RDP 串台/UAF 隐患。
+- **全量新建 34 个 `crates/t3k-*` 拓扑**：
+  - 底座与隔离：`t3k-isolation`、`t3k-extension-sdk`、`t3k-logging`、`t3k-system`、`t3k-config`、`t3k-i18n`、`t3k-hooks`、`t3k-ipc`、`t3k-lua`（x64 默认含 Lua 5.4；ARM64 无本地 ARM64 `cl.exe` 时经 `--no-default-features` 零阻力校验）；
+  - 核心服务与图形：`t3k-update`、`t3k-backup`、`t3k-translate`、`t3k-diagnostics`、`t3k-actions`、`t3k-graphics`（`SharedGpuContext` + `LazyDllSlot` 0 静态 GPU DLL + `AlignedSwsBuffer` 64B/128B + HDR FP16/PQ10 + `FloatingGlassBar` + `EXPOSE_SEASONAL_DEBUG_CONTROLS=false`）、`t3k-overlays`；
+  - 效率与视觉引擎：`t3k-keycast`、`t3k-tray`、`t3k-text-expander`（`#522`/`#523`）、`t3k-remapper`（`#537`）、`t3k-clipboard`、`t3k-clipboard-ui-core`、`t3k-dialog`、`t3k-gesture`、`t3k-search`（`#541`）、`t3k-ocr`（`client`/`worker-ort`/`ui` 隔离特性，0 OpenCV/0 ZXing-cpp）、`t3k-capture-grab`（`#501` DComp + WinServer 2019 脏区 SSOT + WARP 缓存）、`t3k-capture-markup`（`tiny-skia` + FMM Telea + `#464` Sidecar & 透明扩画布 + `#551` + 单源水印）、`t3k-capture-pin`（纯 Rust Sobel 显著性折叠 + GIF 300 帧/64MiB + `#472/#473`）、`t3k-capture-scroll`（`rustfft` 2D FFT + ZNCC + EDT，0 OpenCV）、`t3k-capture-record`（`#536` D3D11 MF 硬编 + `#556` SafeSws + 演播室毒丸隔离）；
+  - 顶层可执行宿：`t3k-app`、`t3k-media-worker`、`t3k-service`。
+- **Phase 7 终极实测验收数据**：
+  - 零残留审计：`edition2021=0 | windows0.58=0 | slintToml=0 | slintLock=0 | legacyCppSlintCmake=0`、`EXPOSE_SEASONAL_DEBUG_CONTROLS=false`；
+  - 全仓 46 Crate 单元测试：`cargo test --workspace` **1,447 passed / 0 failed / 1 ignored**；
+  - ARM64 交叉编译：全仓 46 Crate `aarch64-pc-windows-msvc` 0 错误通过（含 `t3k-lua`/`t3k-text-expander`/`t3k-app` `--no-default-features`）；
+  - 14 重并发纯 Rust 静态规范门禁：`node scripts/gates/run-static-gates.mjs` **14/14 全部通过 (3.5s)** + `verify-version.ps1` 通过 + CAT-TIA 自发现 82 个测试单元 + 纯 Rust `deploy.ps1` 落地；
+  - 全部 7 大原生可执行文件构建完毕并通过隔离命名空间实机冒烟。
 
 ### [2026-12-26] v1.7.23 社区批修复闭环：`#556` P0 堆损坏/恢复死循环熔断与 `#551`–`#555` 全域体验收口 (`chore/release-v1-7-23`)
 - **`#556` P0 极扁录屏 `394x64` 堆损坏 (`0xc0000374`) 与启动闪退死循环根治 (`SafeSwsScale.h`, `StudioVideoCompositor*.cpp`, `MediaProbeWorker.cpp`, `ScreenRecorder.cpp`, `RecordEncodeWorker.cpp`, `StudioSessionStore.{h,cpp}`, `StudioPreviewWindow*.{h,cpp}`)**：

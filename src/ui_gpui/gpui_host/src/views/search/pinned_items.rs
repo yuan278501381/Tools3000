@@ -89,10 +89,7 @@ pub(super) fn sanitize_dropped_target_path(raw: &str) -> String {
     let mut prev_slash = false;
     for (idx, ch) in replaced.chars().enumerate() {
         if ch == '\\' {
-            if is_unc && idx < 2 {
-                out.push('\\');
-                prev_slash = true;
-            } else if !prev_slash {
+            if (is_unc && idx < 2) || !prev_slash {
                 out.push('\\');
                 prev_slash = true;
             }
@@ -1011,13 +1008,12 @@ impl SearchAppView {
             return;
         };
         let order = normalize_home_section_order(&self.settings.home_section_order);
-        if drag.active {
-            if let Some(next_order) = reorder_string_slice(&order, drag.src_idx, drag.drop_idx) {
+        if drag.active
+            && let Some(next_order) = reorder_string_slice(&order, drag.src_idx, drag.drop_idx) {
                 self.settings.home_section_order = next_order;
                 self.persist_home_section_order(cx);
                 return;
             }
-        }
         cx.notify();
     }
 
@@ -1660,13 +1656,12 @@ impl SearchAppView {
                                 if cx.has_active_drag() || this.pending_external_drop.is_some() {
                                     return;
                                 }
-                                if let Some(ref mut d) = this.pinned_item_card_drag {
-                                    if d.active && (d.hover_idx != idx || d.drop_category_id.is_some()) {
+                                if let Some(ref mut d) = this.pinned_item_card_drag
+                                    && d.active && (d.hover_idx != idx || d.drop_category_id.is_some()) {
                                         d.hover_idx = idx;
                                         d.drop_category_id = None;
                                         cx.notify();
                                     }
-                                }
                             }))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 if this

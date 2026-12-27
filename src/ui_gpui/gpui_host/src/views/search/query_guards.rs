@@ -64,11 +64,10 @@ impl LiveWatchRefreshGuard {
         self.viewport_open_in_flight.retain(|(_, started)| {
             now.saturating_duration_since(*started) < Self::VIEWPORT_OPEN_STALE_TIMEOUT
         });
-        if let Some(since) = self.poll_in_flight_since {
-            if now.saturating_duration_since(since) >= Self::POLL_STALE_TIMEOUT {
+        if let Some(since) = self.poll_in_flight_since
+            && now.saturating_duration_since(since) >= Self::POLL_STALE_TIMEOUT {
                 self.poll_in_flight_since = None;
             }
-        }
     }
 
     pub(super) fn begin_viewport_open(&mut self, seq: u64, now: Instant) {
@@ -635,15 +634,14 @@ pub(super) fn resolve_default_launch_scope(
     settings: &SearchUserSettings,
 ) -> ResolvedDefaultLaunchScope {
     let pinned_id = settings.default_pinned_search_id.trim();
-    if !pinned_id.is_empty() {
-        if let Some(item) = settings
+    if !pinned_id.is_empty()
+        && let Some(item) = settings
             .pinned_searches
             .iter()
             .find(|p| p.id == pinned_id)
         {
             return ResolvedDefaultLaunchScope::PinnedSearch(item.clone());
         }
-    }
     let cat = SEARCH_CATEGORIES
         .iter()
         .find(|c| c.id == settings.default_category.as_str() && c.id != "content")

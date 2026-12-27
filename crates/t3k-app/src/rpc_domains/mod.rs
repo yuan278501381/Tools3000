@@ -1,0 +1,777 @@
+//! 域 1 主宿主 400/400 RPC 对账补齐与 R3 新增路由总装 (`rpc_domains/`)。
+//!
+//! 架构分层（8+1 高内聚子模块，单文件 `<= 1,500` 行）：
+//! - `system_ops`：`app.*`, `config.*`, `general.*` (+ `getPolicyStatus`), `perf.trimMemory`, `plugins.setEnabled`, `system.*`
+//! - `hotkey_i18n_stats`：`hotkey.*`, `i18n.*`, `stats.*`
+//! - `search_shell`：`search.*` 29 条缺失路由（严守 `DEMAND_START` 红线）
+//! - `capture_rpc`：`capture.*` 36 条缺失路由（P1 0 GPU，视觉交互委托 P3/P4）
+//! - `ocr_rpc`：`ocr.*` 15 条缺失路由（模型盘扫描、受 `airgap_mode` 控制、委托 P3/P4）
+//! - `quicklook_rpc`：`quicklook.*` 20 条缺失路由（Office/PDF 委托 P4 `office-pdf`）
+//! - `translate_todo_backup_feedback`：`translate.*`, `todo.*`, `backup.*`, `feedback.*`, `history.*`
+//! - `window_picasa_rpc`：`window.*`, `windowManager.*`, `picasaViewer.*`, `remote.*`, `screenAnnotator.clear`,
+//!   `spotlight.resetDefaults`, `superPanel.show`, `superpanel.showQuickTranslate`, `workflow.setHotkey`
+//!   及 R3 `clipboard.startOleDrag` / `workflow.{approveDraft,rejectDraft,approvalStatus}`
+
+pub mod capture_rpc;
+pub mod hotkey_i18n_stats;
+pub mod ocr_rpc;
+pub mod quicklook_rpc;
+pub mod search_shell;
+pub mod system_ops;
+pub mod translate_todo_backup_feedback;
+pub mod window_picasa_rpc;
+
+use std::ffi::{OsStr, c_void};
+use std::os::windows::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde_json::{Value, json};
+use t3k_clipboard::ScopedClipboardSession;
+use t3k_config::{ConfigDomainSyncBridge, ConfigStore};
+use t3k_extension_sdk::RpcError;
+use t3k_ipc::{HostEnvelope, MessageBridge, OutboundPriority};
+use t3k_protocol::{ApprovalDraftQueue, PendingActionDraft, ProposedAction};
+use t3k_system::fs_atomic::atomic_write_str;
+use t3k_system::safe_path::{ProbeStatus, SafeProbeOptions, probe_path_safe};
+
+use crate::compliance_guard::ComplianceGuard;
+use crate::composition::HostCompositionRoot;
+use crate::constants::EXE_WORKER;
+use crate::managed_registry::{ManagedChildRegistry, ResidentRole, WorkerMode};
+use crate::supervisor::resolve_host_bin_dir;
+
+#[cfg(windows)]
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn EmptyClipboard() -> i32;
+    fn SetClipboardData(uFormat: u32, hMem: *mut c_void) -> *mut c_void;
+}
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GlobalAlloc(uFlags: u32, dwBytes: usize) -> *mut c_void;
+    fn GlobalFree(hMem: *mut c_void) -> *mut c_void;
+    fn GlobalLock(hMem: *mut c_void) -> *mut c_void;
+    fn GlobalUnlock(hMem: *mut c_void) -> i32;
+}
+
+const CF_UNICODETEXT: u32 = 13;
+const GMEM_MOVEABLE: u32 = 0x0002;
+static JOB_SEQ: AtomicU64 = AtomicU64::new(1);
+static L3_APPROVAL_QUEUE: OnceLock<Mutex<ApprovalDraftQueue>> = OnceLock::new();
+
+/// 向 `HostCompositionRoot` 注册全部 204 条 `main` 补齐路由 + R3 新增合规/审批/拖拽路由。
+pub fn register_all(root: &HostCompositionRoot) -> Result<(), String> {
+    system_ops::register(root)?;
+    hotkey_i18n_stats::register(root)?;
+    search_shell::register(root)?;
+    capture_rpc::register(root)?;
+    ocr_rpc::register(root)?;
+    quicklook_rpc::register(root)?;
+    translate_todo_backup_feedback::register(root)?;
+    window_picasa_rpc::register(root)?;
+
+    let bridge = root.bridge();
+    for async_method in [
+        "app.checkForUpdates",
+        "app.downloadUpdate",
+        "app.installUpdate",
+        "system.migrateDataDir",
+        "system.browseDataDirTarget",
+        "system.browseFileLocksmithTarget",
+        "search.installSystemService",
+        "search.stopService",
+        "search.showShellContextMenu",
+        "search.showFileProperties",
+        "search.openFileAsAdmin",
+        "search.batchGetIcons",
+        "search.batchGetProperties",
+        "capture.browseDirectory",
+        "capture.downloadInpaintModel",
+        "capture.pickWatermarkImage",
+        "capture.runRegionWorkflow",
+        "ocr.downloadModel",
+        "ocr.downloadScriptPack",
+        "ocr.testCustomVlm",
+        "ocr.recognizeImageFile",
+        "ocr.recognizeVlm",
+        "quicklook.extractArchive",
+        "quicklook.probeVideo",
+        "quicklook.renderOfficePdf",
+        "quicklook.renderPdfPage",
+        "quicklook.extractPdfText",
+        "quicklook.ocrImage",
+        "quicklook.videoState",
+        "translate.testConnection",
+        "translate.lookupWord",
+        "translate.multiTranslate",
+        "feedback.submit",
+        "feedback.solvePow",
+        "backup.browseDirectory",
+        "backup.chooseLocalExportPath",
+        "backup.chooseLocalImportFile",
+        "backup.backupNow",
+        "backup.testConnection",
+        "backup.restoreSnapshot",
+        "backup.inspectRemoteSnapshot",
+        "backup.listSnapshots",
+        "backup.syncNow",
+        "windowManager.browseExecutable",
+        "windowManager.browseFolder",
+        "clipboard.startOleDrag",
+        "dialog.pickFiles",
+        "dialog.pickFolder",
+        "dialog.saveFile",
+    ] {
+        bridge.mark_method_async(async_method);
+    }
+    Ok(())
+}
+
+pub(crate) fn l3_approval_queue() -> &'static Mutex<ApprovalDraftQueue> {
+    L3_APPROVAL_QUEUE.get_or_init(|| Mutex::new(ApprovalDraftQueue::new()))
+}
+
+pub(crate) fn monotonic_now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// 统一断网模式 (`network.airgapMode`) 检查与审计拦截。
+pub(crate) fn check_airgap(
+    comp: &ComplianceGuard,
+    cfg: &ConfigStore,
+    action: &str,
+    target: &str,
+) -> Result<(), RpcError> {
+    if comp.is_airgap_mode_enabled(cfg) {
+        comp.record_audit(action, target, "E_AIRGAP_BLOCKED", "L0");
+        return Err(RpcError::new(
+            "E_AIRGAP_BLOCKED",
+            format!("airgap mode blocks outbound operation: {action}"),
+        ));
+    }
+    Ok(())
+}
+
+/// 统一 GPO 写锁 (`E_POLICY_LOCKED`) 校验 + `ConfigStore` 写入 + 脏域广播 + 审计记录。
+pub(crate) fn check_and_set_pointer(
+    comp: &ComplianceGuard,
+    cfg: &ConfigStore,
+    sync: &ConfigDomainSyncBridge,
+    action: &str,
+    pointer: &str,
+    value: Value,
+) -> Result<(), RpcError> {
+    if let Err(err) = comp.check_write_pointer(pointer) {
+        comp.record_audit(action, pointer, err.error_code(), "L2");
+        return Err(RpcError::new(err.error_code(), err.to_string()));
+    }
+    cfg.set_value(pointer, value)
+        .map_err(|e| RpcError::new("CONFIG_SET_FAILED", e))?;
+    sync.on_config_key_changed(pointer);
+    comp.record_audit(action, pointer, "ok", "L2");
+    Ok(())
+}
+
+/// 按需发送控制指令给常驻子进程（P2 `GpuiHost` / P3 `OverlayHost`）；绝不用于绕过 `DEMAND_START` 拉起 `SearchService`。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn notify_resident(
+    reg: &ManagedChildRegistry,
+    bridge: &Arc<MessageBridge>,
+    role: ResidentRole,
+    target: &str,
+    method: &str,
+    payload: Value,
+    preserve_focus: bool,
+    wake_if_dormant: bool,
+) -> Value {
+    debug_assert!(role != ResidentRole::SearchService);
+    let now = monotonic_now_ms();
+    if wake_if_dormant && reg.resident_pid(role).is_none() {
+        let _ = reg.ensure_resident(role, Some(Arc::clone(bridge)), None, preserve_focus, now);
+    }
+    let env = HostEnvelope::cmd(target, method, payload);
+    let dispatched = reg.send_resident_envelope(role, &env, OutboundPriority::ControlHigh);
+    json!({
+        "success": true,
+        "dispatched": dispatched,
+        "role": role.pipe_tag(),
+        "residentPid": reg.resident_pid(role),
+        "method": format!("{target}.{method}"),
+    })
+}
+
+/// 委托 P4 短命隔离舱 (`Tools3000_Worker.exe --worker=<mode> --job=<json>`) 执行高危 Shell/Media/Dialog/OLE 任务，
+/// 有限超时等待子进程退出、检查退出码并读取解析 `outputPath` JSON 合并回 RPC 响应。
+pub(crate) fn dispatch_p4_worker_job(
+    reg: &ManagedChildRegistry,
+    data_dir: &Path,
+    mode: WorkerMode,
+    job_payload: Value,
+) -> Value {
+    dispatch_p4_worker_job_with_opts(reg, &resolve_host_bin_dir(), data_dir, mode, job_payload, 60_000)
+}
+
+pub(crate) fn dispatch_p4_worker_job_with_opts(
+    reg: &ManagedChildRegistry,
+    bin_dir: &Path,
+    data_dir: &Path,
+    mode: WorkerMode,
+    mut job_payload: Value,
+    timeout_ms: u32,
+) -> Value {
+    let seq = JOB_SEQ.fetch_add(1, Ordering::Relaxed);
+    let jobs_dir = data_dir.join("tmp_worker_jobs");
+    let _ = std::fs::create_dir_all(&jobs_dir);
+    let job_path = jobs_dir.join(format!("job_{}_{}_{}.json", mode.as_flag(), std::process::id(), seq));
+    let out_path = jobs_dir.join(format!("out_{}_{}_{}.json", mode.as_flag(), std::process::id(), seq));
+
+    if let Some(obj) = job_payload.as_object_mut() {
+        obj.entry("outputPath".to_string())
+            .or_insert_with(|| json!(out_path.display().to_string()));
+    }
+    let resolved_out_path = job_payload
+        .get("outputPath")
+        .and_then(Value::as_str)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| out_path.clone());
+
+    let worker_exe = bin_dir.join(EXE_WORKER);
+    if !worker_exe.is_file() {
+        return json!({
+            "success": false,
+            "cancelled": false,
+            "ranOutOfProcess": false,
+            "workerAvailable": false,
+            "mode": mode.as_flag(),
+            "jobPath": job_path.display().to_string(),
+            "outputPath": resolved_out_path.display().to_string(),
+            "error": "Tools3000_Worker.exe not present in bin directory",
+        });
+    }
+
+    if let Ok(text) = serde_json::to_string_pretty(&job_payload)
+        && atomic_write_str(&job_path, &text).is_err()
+    {
+        return json!({
+            "success": false,
+            "error": "failed to write worker job file",
+        });
+    }
+
+    let extra_args = vec![
+        "--job".to_string(),
+        job_path.display().to_string(),
+    ];
+    let spawn_res = reg.spawn_ephemeral_worker(mode, &extra_args);
+    let outcome = match spawn_res {
+        Ok(o) => o,
+        Err(err) => {
+            let _ = std::fs::remove_file(&job_path);
+            return json!({
+                "success": false,
+                "ranOutOfProcess": false,
+                "mode": mode.as_flag(),
+                "error": err,
+            });
+        }
+    };
+
+    let wait_res = reg.wait_for_pid_exit(outcome.pid, timeout_ms);
+    let mut base = serde_json::Map::new();
+    base.insert("ranOutOfProcess".to_string(), json!(true));
+    base.insert("workerPid".to_string(), json!(outcome.pid));
+    base.insert("demotedMediumIl".to_string(), json!(outcome.launched_demoted_medium_il));
+    base.insert("boundToJobObject".to_string(), json!(outcome.bound_to_job_object));
+    base.insert("foregroundGranted".to_string(), json!(outcome.foreground_granted));
+    base.insert("mode".to_string(), json!(mode.as_flag()));
+
+    let result_val = match wait_res {
+        Ok(None) => {
+            let _ = reg.terminate_pid(outcome.pid);
+            reg.reap_pid(outcome.pid);
+            base.insert("success".to_string(), json!(false));
+            base.insert("timedOut".to_string(), json!(true));
+            base.insert(
+                "error".to_string(),
+                json!(format!("P4 worker timed out after {timeout_ms}ms")),
+            );
+            Value::Object(base)
+        }
+        Err(err) => {
+            reg.reap_pid(outcome.pid);
+            base.insert("success".to_string(), json!(false));
+            base.insert("error".to_string(), json!(err));
+            Value::Object(base)
+        }
+        Ok(Some(exit_code)) => {
+            base.insert("exitCode".to_string(), json!(exit_code));
+            let parsed_out = std::fs::read_to_string(&resolved_out_path)
+                .ok()
+                .and_then(|s| serde_json::from_str::<Value>(&s).ok());
+            if let Some(Value::Object(out_map)) = parsed_out {
+                for (k, v) in out_map {
+                    if !matches!(
+                        k.as_str(),
+                        "ranOutOfProcess"
+                            | "workerPid"
+                            | "demotedMediumIl"
+                            | "boundToJobObject"
+                            | "foregroundGranted"
+                            | "mode"
+                            | "exitCode"
+                    ) {
+                        base.insert(k, v);
+                    }
+                }
+            }
+            if exit_code != 0 {
+                base.insert("success".to_string(), json!(false));
+                base.entry("error".to_string()).or_insert_with(|| {
+                    json!(format!("P4 worker exited with non-zero code {exit_code}"))
+                });
+            } else {
+                base.entry("success".to_string()).or_insert_with(|| json!(true));
+            }
+            Value::Object(base)
+        }
+    };
+
+    let _ = std::fs::remove_file(&job_path);
+    if resolved_out_path == out_path {
+        let _ = std::fs::remove_file(&out_path);
+    }
+    result_val
+}
+
+/// 经 `t3k_clipboard::ScopedClipboardSession` 安全写入 Unicode 文本（绝不裸调 `OpenClipboard`）。
+pub(crate) fn copy_unicode_text_safely(text: &str) -> Result<(), String> {
+    let mut session = ScopedClipboardSession::new_win32();
+    if !session.open(0, 3, 15, None) {
+        return Err("open clipboard failed".to_string());
+    }
+    #[cfg(windows)]
+    {
+        let wide: Vec<u16> = OsStr::new(text)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let byte_len = wide.len().saturating_mul(2);
+        unsafe {
+            let _ = EmptyClipboard();
+            let h = GlobalAlloc(GMEM_MOVEABLE, byte_len);
+            if h.is_null() {
+                return Err("GlobalAlloc failed".to_string());
+            }
+            let ptr = GlobalLock(h) as *mut u16;
+            if ptr.is_null() {
+                let _ = GlobalFree(h);
+                return Err("GlobalLock failed".to_string());
+            }
+            std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr, wide.len());
+            let _ = GlobalUnlock(h);
+            if SetClipboardData(CF_UNICODETEXT, h).is_null() {
+                let _ = GlobalFree(h);
+                return Err("SetClipboardData(CF_UNICODETEXT) failed".to_string());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 验证并安全探测本地路径（阻断云盘离线占位符阻塞）。
+pub(crate) fn probe_local_path_nonblocking(raw: &str) -> Result<PathBuf, RpcError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(RpcError::new("INVALID_PARAMS", "missing 'path'"));
+    }
+    let path = PathBuf::from(trimmed);
+    let res = probe_path_safe(&path, &SafeProbeOptions::default());
+    if res.status != ProbeStatus::Ok && res.win32_error != 0 {
+        return Err(RpcError::new(
+            "PATH_PROBE_FAILED",
+            format!("path probe blocked: {:?} (win32={})", res.status, res.win32_error),
+        ));
+    }
+    Ok(path)
+}
+
+/// 打开目录或选中文件（经 `explorer.exe` 独立外壳进程，0 `ShellExecute`）。
+pub(crate) fn open_folder_or_select(path: &Path, select_item: bool) -> Result<(), String> {
+    let mut cmd = Command::new("explorer.exe");
+    if select_item {
+        cmd.arg(format!("/select,{}", path.display()));
+    } else {
+        cmd.arg(path);
+    }
+    cmd.spawn()
+        .map(|_| ())
+        .map_err(|e| format!("launch explorer failed: {e}"))
+}
+
+/// 校验并安全打开白名单协议 URL（仅放行 `http://` / `https://` / `ms-settings:` / `mailto:`）。
+pub(crate) fn open_whitelisted_url(raw_url: &str) -> Result<(), RpcError> {
+    let trimmed = raw_url.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let allowed = lower.starts_with("https://")
+        || lower.starts_with("http://")
+        || lower.starts_with("ms-settings:")
+        || lower.starts_with("mailto:");
+    if !allowed || trimmed.contains(['"', '\r', '\n']) {
+        return Err(RpcError::new("INVALID_URL", "unsupported or unsafe URL scheme"));
+    }
+    Command::new("rundll32.exe")
+        .args(["url.dll,FileProtocolHandler", trimmed])
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| RpcError::new("OPEN_URL_FAILED", e.to_string()))
+}
+
+/// 将任意高危动作流草稿提交至 L3 人类审批队列（队列上限 5、500ms 防误触冷静期，非阻塞推送 P2）。
+pub(crate) fn submit_l3_approval_draft(
+    reg: &Arc<ManagedChildRegistry>,
+    bridge: &Arc<MessageBridge>,
+    summary: &str,
+    actions: Vec<ProposedAction>,
+    trace_id: &str,
+) -> Result<Value, RpcError> {
+    let now = monotonic_now_ms();
+    let seq = JOB_SEQ.fetch_add(1, Ordering::Relaxed);
+    let draft_id = format!("draft-{}-{seq}", std::process::id());
+    let draft = PendingActionDraft::new(
+        draft_id.clone(),
+        std::process::id(),
+        trace_id.to_string(),
+        summary.to_string(),
+        actions,
+        now,
+    );
+    let expires_at = draft.expires_at_ms;
+    {
+        let mut q = l3_approval_queue().lock().unwrap_or_else(|p| p.into_inner());
+        q.enqueue(draft.clone(), now)
+            .map_err(|e| RpcError::new(e.code.as_str(), e.message))?;
+    }
+    let event_payload = json!({
+        "draftId": draft.draft_id,
+        "summary": draft.summary,
+        "actions": draft.actions.iter().map(|a| json!({
+            "kind": a.kind,
+            "target": a.target,
+            "command": a.command_preview,
+            "reason": a.risk_note,
+        })).collect::<Vec<_>>(),
+        "expiresAtMs": expires_at,
+    });
+    // 绝不在提交流程同步阻塞等待 P2 启动/渲染（若 P2 在线直接发信封，否则后台唤醒通知）。
+    let env = HostEnvelope::cmd("workflow", "pendingApproval", event_payload);
+    if !reg.send_resident_envelope(ResidentRole::GpuiHost, &env, OutboundPriority::ControlHigh) {
+        let reg_bg = Arc::clone(reg);
+        let br_bg = Arc::clone(bridge);
+        let _ = std::thread::Builder::new()
+            .name("t3k-l3-notify".into())
+            .spawn(move || {
+                if reg_bg
+                    .ensure_resident(ResidentRole::GpuiHost, Some(br_bg), None, true, now)
+                    .is_ok()
+                {
+                    let _ = reg_bg.send_resident_envelope(
+                        ResidentRole::GpuiHost,
+                        &env,
+                        OutboundPriority::ControlHigh,
+                    );
+                }
+            });
+    }
+    Ok(json!({
+        "ok": true,
+        "success": true,
+        "status": "pending_approval",
+        "draftId": draft_id,
+        "expiresAtMs": expires_at,
+        "expiresAt": expires_at,
+    }))
+}
+
+pub(crate) fn encode_base64_bytes(data: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for chunk in data.chunks(3) {
+        let b0 = chunk[0] as usize;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as usize;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as usize;
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[(triple >> 18) & 0x3F] as char);
+        out.push(TABLE[(triple >> 12) & 0x3F] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[(triple >> 6) & 0x3F] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[triple & 0x3F] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use t3k_extension_sdk::RpcRequest;
+    use t3k_isolation::RuntimeNamespace;
+
+    use super::*;
+
+    fn make_full_test_root(tag: &str) -> HostCompositionRoot {
+        let mut ns = RuntimeNamespace::from_lookup(|_| None);
+        ns.prefix = format!("T3kRpcDomains_{tag}_{}", std::process::id());
+        ns.allow_scm_service = false;
+        let data_dir = std::env::temp_dir().join(&ns.prefix);
+        HostCompositionRoot::bootstrap(crate::composition::HostBootConfig::for_probe(
+            ns, data_dir,
+        ))
+        .expect("bootstrap")
+    }
+
+    #[test]
+    fn registers_all_400_main_baseline_rpcs_with_zero_conflict() {
+        let root = make_full_test_root("Parity400");
+        let baseline_raw = include_str!("../../../../scripts/gates/rpc_baseline_main.json");
+        let parsed: Value = serde_json::from_str(baseline_raw).expect("parse baseline json");
+        let methods = parsed["methods"].as_array().expect("methods array");
+        assert_eq!(methods.len(), 400);
+
+        let mut registered: BTreeSet<String> = BTreeSet::new();
+        for m in root.registered_modules() {
+            for rpc in m.rpc_methods {
+                registered.insert(rpc);
+            }
+        }
+        for rpc in root.host_rpc_methods() {
+            registered.insert(rpc);
+        }
+
+        let mut missing = Vec::new();
+        for m in methods {
+            let name = m.as_str().unwrap();
+            if !registered.contains(name) {
+                missing.push(name.to_string());
+            }
+        }
+        assert!(missing.is_empty(), "缺失基线 RPC ({}): {:?}", missing.len(), missing);
+
+        // 校验 R3 新增路由同时存在
+        for r3 in [
+            "general.getPolicyStatus",
+            "clipboard.startOleDrag",
+            "workflow.proposeDraft",
+            "workflow.approveDraft",
+            "workflow.rejectDraft",
+            "workflow.approvalStatus",
+            "workflow.getApprovalStatus",
+        ] {
+            assert!(registered.contains(r3), "缺失 R3 路由: {r3}");
+        }
+
+        // 校验 workflow.proposeDraft 非阻塞受理 {summary, actions} 并可由 getApprovalStatus 查回
+        let prop = root.dispatch_rpc(RpcRequest {
+            method: "workflow.proposeDraft".to_string(),
+            trace_id: "t-prop".to_string(),
+            payload: json!({
+                "summary": "run sample workflow",
+                "actions": [{ "kind": "builtin", "target": "builtin.copy_text", "commandPreview": "copy()" }],
+            }),
+        });
+        assert!(prop.ok, "proposeDraft failed: {:?}", prop.error);
+        let prop_data = prop.data.unwrap();
+        assert_eq!(prop_data["status"], json!("pending_approval"));
+        let draft_id = prop_data["draftId"].as_str().unwrap().to_string();
+
+        let gst = root.dispatch_rpc(RpcRequest {
+            method: "workflow.getApprovalStatus".to_string(),
+            trace_id: "t-gst".to_string(),
+            payload: json!({ "draftId": draft_id }),
+        });
+        assert!(gst.ok);
+        assert_eq!(gst.data.unwrap()["status"], json!("pending_approval"));
+    }
+
+    #[test]
+    fn airgap_l3_calmdown_and_key_domain_routes_behave_deterministically() {
+        let root = make_full_test_root("Behavior");
+
+        // 1. general.getPolicyStatus 返回真实策略状态
+        let pol = root.dispatch_rpc(RpcRequest {
+            method: "general.getPolicyStatus".to_string(),
+            trace_id: "r-pol".to_string(),
+            payload: json!({}),
+        });
+        assert!(pol.ok);
+        assert_eq!(pol.data.unwrap()["airgapMode"], json!(false));
+
+        // 2. 开启断网模式后，app.downloadUpdate / system.openUrl 必须返回 E_AIRGAP_BLOCKED
+        let _ = root.config().set_value("/network/airgapMode", json!(true));
+        let dl = root.dispatch_rpc(RpcRequest {
+            method: "app.downloadUpdate".to_string(),
+            trace_id: "r-dl".to_string(),
+            payload: json!({}),
+        });
+        assert!(!dl.ok);
+        assert_eq!(dl.error.unwrap().code, "E_AIRGAP_BLOCKED");
+        let _ = root.config().set_value("/network/airgapMode", json!(false));
+
+        // 3. L3 审批队列：500ms 冷静期拦截与拒绝/状态查询
+        let sub = submit_l3_approval_draft(
+            &root.registry(),
+            &root.bridge(),
+            "test script",
+            vec![ProposedAction {
+                kind: "lua".to_string(),
+                target: "demo".to_string(),
+                command_preview: "demo()".to_string(),
+                risk_note: "test".to_string(),
+            }],
+            "r-l3",
+        )
+        .unwrap();
+        let draft_id = sub["draftId"].as_str().unwrap().to_string();
+        let approve_early = root.dispatch_rpc(RpcRequest {
+            method: "workflow.approveDraft".to_string(),
+            trace_id: "r-l3-app".to_string(),
+            payload: json!({ "draftId": draft_id }),
+        });
+        assert!(!approve_early.ok);
+        assert_eq!(approve_early.error.unwrap().code, "E_APPROVAL_CALMDOWN_ACTIVE");
+
+        let rej = root.dispatch_rpc(RpcRequest {
+            method: "workflow.rejectDraft".to_string(),
+            trace_id: "r-l3-rej".to_string(),
+            payload: json!({ "draftId": draft_id }),
+        });
+        assert!(rej.ok);
+
+        let st = root.dispatch_rpc(RpcRequest {
+            method: "workflow.approvalStatus".to_string(),
+            trace_id: "r-l3-st".to_string(),
+            payload: json!({ "draftId": draft_id }),
+        });
+        assert!(st.ok);
+        assert_eq!(st.data.unwrap()["status"], json!("rejected"));
+    }
+
+    #[test]
+    fn dispatch_p4_worker_job_waits_and_merges_output_json_or_reports_nonzero_exit() {
+        use std::sync::atomic::{AtomicU32, Ordering as AtomicOrdering};
+        use crate::managed_registry::{
+            ManagedProcessBackend, ManagedSpawnOutcome, ManagedSpawnRequest,
+        };
+
+        struct MockWorkerBackend {
+            exit_code: AtomicU32,
+            next_pid: AtomicU32,
+            write_output: bool,
+        }
+
+        impl ManagedProcessBackend for MockWorkerBackend {
+            fn is_current_process_elevated(&self) -> bool {
+                false
+            }
+            fn spawn(&self, req: &ManagedSpawnRequest) -> Result<ManagedSpawnOutcome, String> {
+                let pid = self.next_pid.fetch_add(1, AtomicOrdering::Relaxed);
+                if self.write_output
+                    && let Some(idx) = req.args.iter().position(|a| a == "--job")
+                    && let Some(job_path) = req.args.get(idx + 1)
+                    && let Ok(raw) = std::fs::read_to_string(job_path)
+                    && let Ok(v) = serde_json::from_str::<Value>(&raw)
+                    && let Some(out_p) = v.get("outputPath").and_then(Value::as_str)
+                {
+                    let _ = std::fs::write(
+                        out_p,
+                        r#"{"paths":["C:\\demo\\a.png"],"cancelled":false,"pages":3,"text":"ok"}"#,
+                    );
+                }
+                Ok(ManagedSpawnOutcome {
+                    pid,
+                    launched_demoted_medium_il: true,
+                    bound_to_job_object: true,
+                    foreground_granted: true,
+                })
+            }
+            fn is_pid_alive(&self, _pid: u32) -> bool {
+                false
+            }
+            fn terminate_pid(&self, _pid: u32) -> bool {
+                true
+            }
+            fn allow_set_foreground(&self, _pid: u32) -> bool {
+                true
+            }
+            fn wait_for_exit(&self, _pid: u32, _timeout_ms: u32) -> Result<Option<u32>, String> {
+                Ok(Some(self.exit_code.load(AtomicOrdering::Relaxed)))
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!("t3k_p4_dispatch_{}", std::process::id()));
+        let bin_dir = dir.join("bin");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        std::fs::write(bin_dir.join(EXE_WORKER), b"stub").unwrap();
+
+        let mut ns = RuntimeNamespace::from_lookup(|_| None);
+        ns.prefix = format!("T3kP4Dispatch_{}", std::process::id());
+        ns.allow_scm_service = false;
+
+        let ok_backend = Arc::new(MockWorkerBackend {
+            exit_code: AtomicU32::new(0),
+            next_pid: AtomicU32::new(8200),
+            write_output: true,
+        });
+        let reg_ok = ManagedChildRegistry::with_backend(ns.clone(), bin_dir.clone(), dir.clone(), ok_backend);
+        let res = dispatch_p4_worker_job_with_opts(
+            &reg_ok,
+            &bin_dir,
+            &dir,
+            WorkerMode::ShellDialog,
+            json!({ "mode": "pick_files" }),
+            5000,
+        );
+        assert_eq!(res["success"], json!(true));
+        assert_eq!(res["exitCode"], json!(0));
+        assert_eq!(res["paths"], json!(["C:\\demo\\a.png"]));
+        assert_eq!(res["cancelled"], json!(false));
+        assert_eq!(res["pages"], json!(3));
+
+        // 非零退出码时必须返回 success=false 并带 error 诊断
+        let fail_backend = Arc::new(MockWorkerBackend {
+            exit_code: AtomicU32::new(2),
+            next_pid: AtomicU32::new(8300),
+            write_output: false,
+        });
+        let reg_fail = ManagedChildRegistry::with_backend(ns, bin_dir.clone(), dir.clone(), fail_backend);
+        let fail_res = dispatch_p4_worker_job_with_opts(
+            &reg_fail,
+            &bin_dir,
+            &dir,
+            WorkerMode::Ocr,
+            json!({ "mode": "ocr" }),
+            5000,
+        );
+        assert_eq!(fail_res["success"], json!(false));
+        assert_eq!(fail_res["exitCode"], json!(2));
+        assert!(fail_res["error"].as_str().unwrap_or("").contains("non-zero"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

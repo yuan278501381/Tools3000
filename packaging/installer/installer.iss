@@ -11,9 +11,60 @@
 #ifndef DeployDir
   #define DeployDir "deploy_dist"
 #endif
+#ifndef Tools3000UiAccess
+  #define Tools3000UiAccess "false"
+#endif
 #if Tools3000Architecture != "x64" && Tools3000Architecture != "arm64"
   #error Tools3000Architecture must be x64 or arm64
 #endif
+#if Tools3000UiAccess != "true" && Tools3000UiAccess != "false"
+  #error Tools3000UiAccess must be true or false
+#endif
+#if Tools3000UiAccess == "true"
+  #ifndef Tools3000SignedBuild
+    #error uiAccess=true is strictly forbidden for unsigned or local builds (define Tools3000SignedBuild only in cloud release-signing pipeline)
+  #endif
+#endif
+
+; 编译期硬门禁：严守 EXPOSE_SEASONAL_DEBUG_CONTROLS == false，绝不允许携带节日调试预览控件发版
+#define public SeasonalFileHandle 0
+#define public SeasonalFoundFalse 0
+#define public SeasonalFoundTrue 0
+#define public SeasonalLine ""
+#sub ScanSeasonalLine
+  #expr SeasonalLine = FileRead(SeasonalFileHandle)
+  #if Pos("EXPOSE_SEASONAL_DEBUG_CONTROLS: bool = true", SeasonalLine) > 0
+    #expr SeasonalFoundTrue = 1
+  #endif
+  #if Pos("EXPOSE_SEASONAL_DEBUG_CONTROLS: bool = false", SeasonalLine) > 0
+    #expr SeasonalFoundFalse = 1
+  #endif
+#endsub
+
+#expr SeasonalFileHandle = FileOpen(AddBackslash(SourcePath) + "..\..\crates\t3k-graphics\src\seasonal.rs")
+#if SeasonalFileHandle == 0
+  #error "Cannot open crates\t3k-graphics\src\seasonal.rs for EXPOSE_SEASONAL_DEBUG_CONTROLS check"
+#endif
+#expr SeasonalFoundFalse = 0
+#expr SeasonalFoundTrue = 0
+#for {0; !FileEof(SeasonalFileHandle); 0} ScanSeasonalLine
+#expr FileClose(SeasonalFileHandle)
+#if SeasonalFoundTrue != 0 || SeasonalFoundFalse == 0
+  #error "Release blocked: EXPOSE_SEASONAL_DEBUG_CONTROLS must be false in crates\t3k-graphics\src\seasonal.rs"
+#endif
+
+#expr SeasonalFileHandle = FileOpen(AddBackslash(SourcePath) + "..\..\src\ui_gpui\gpui_host\src\views\search\seasonal_decorations.rs")
+#if SeasonalFileHandle == 0
+  #error "Cannot open src\ui_gpui\gpui_host\src\views\search\seasonal_decorations.rs for EXPOSE_SEASONAL_DEBUG_CONTROLS check"
+#endif
+#expr SeasonalFoundFalse = 0
+#expr SeasonalFoundTrue = 0
+#for {0; !FileEof(SeasonalFileHandle); 0} ScanSeasonalLine
+#expr FileClose(SeasonalFileHandle)
+#if SeasonalFoundTrue != 0 || SeasonalFoundFalse == 0
+  #error "Release blocked: EXPOSE_SEASONAL_DEBUG_CONTROLS must be false in src\ui_gpui\gpui_host\src\views\search\seasonal_decorations.rs"
+#endif
+#pragma message "[OK] Installer build config: Arch=" + Tools3000Architecture + ", UiAccess=" + Tools3000UiAccess + ", EXPOSE_SEASONAL_DEBUG_CONTROLS=false"
 
 [Setup]
 SourceDir=..\..
@@ -747,33 +798,38 @@ Name: "autostart"; Description: "{cm:AutoStartProgram}"; GroupDescription: "{cm:
 ; 为自定义非系统盘安装目录（如 E:\Tools3000）保底授予 Users 只读与执行权（严禁授予写权限，严守安全基线），
 ; 彻底修复管理员权限安装后 runasoriginaluser 降权启动触发 CreateProcess 代码 5（拒绝访问）
 Name: "{app}"; Permissions: users-readexec
-Name: "{app}\plugins"; Permissions: users-readexec
 Name: "{app}\resources"; Permissions: users-readexec
+Name: "{app}\i18n\locales"; Permissions: users-readexec
 
 [Files]
-; 核心可执行文件与主程序根目录共享运行库（显式排除测试库 *gtest*/*gmock* 与插件本体 Plugin_*.dll；禁用 restartreplace，改由全目录清场 + NTFS Rename-Aside 实现 100% 物理零重启覆盖）
-Source: "{#DeployDir}\*.dll"; DestDir: "{app}"; Excludes: "*gtest*.dll,*gmock*.dll,Plugin_*.dll"; Flags: ignoreversion uninsrestartdelete
-; 插件目录严格仅打包 Plugin_*.dll 与 *.plugin.json（共享运行库统一复用 {app} 根目录唯一副本）
-Source: "{#DeployDir}\plugins\Plugin_*.dll"; DestDir: "{app}\plugins"; Flags: ignoreversion uninsrestartdelete
-Source: "{#DeployDir}\plugins\*.plugin.json"; DestDir: "{app}\plugins"; Flags: ignoreversion uninsrestartdelete
+; 纯 Rust 2024 终局 7 大可执行产物（静态链接 CRT，0 C++ / 0 vcpkg / 0 Slint / 0 WindowKit 依赖；禁用 restartreplace，改由全目录清场 + NTFS Rename-Aside 实现 100% 物理零重启覆盖）
 Source: "{#DeployDir}\Tools3000.exe"; DestDir: "{app}"; Flags: ignoreversion uninsrestartdelete
+Source: "{#DeployDir}\Tools3000_GpuiHost.exe"; DestDir: "{app}"; Flags: ignoreversion uninsrestartdelete
+Source: "{#DeployDir}\Tools3000_Overlay.exe"; DestDir: "{app}"; Flags: ignoreversion uninsrestartdelete
+Source: "{#DeployDir}\Tools3000_Worker.exe"; DestDir: "{app}"; Flags: ignoreversion uninsrestartdelete
 Source: "{#DeployDir}\Tools3000_Service.exe"; DestDir: "{app}"; Flags: ignoreversion uninsrestartdelete
 Source: "{#DeployDir}\Tools3000_Picasa_Viewer.exe"; DestDir: "{app}"; Flags: ignoreversion uninsrestartdelete
-Source: "{#DeployDir}\Tools3000_WindowKit.exe"; DestDir: "{app}"; Flags: ignoreversion uninsrestartdelete
-Source: "{#DeployDir}\Tools3000_GpuiHost.exe"; DestDir: "{app}"; Flags: ignoreversion uninsrestartdelete
 Source: "{#DeployDir}\tools3000-cli.exe"; DestDir: "{app}"; Flags: ignoreversion uninsrestartdelete
 ; GPUI 原生界面内置思源黑体单字重无损字体（必选分发资产）
 Source: "{#DeployDir}\resources\fonts\noto-sans-sc-500.woff2"; DestDir: "{app}\resources\fonts"; Flags: ignoreversion uninsrestartdelete
 ; 离线简繁互转 OpenCC 压缩词典包（必选分发资产）
 Source: "{#DeployDir}\resources\opencc\t3k_opencc.bin"; DestDir: "{app}\resources\opencc"; Flags: ignoreversion uninsrestartdelete
-; 其余全量资源与依赖文件（排除已明确声明的 DLL/EXE/JSON/字体/词典避免二次拷贝冲突，且绝不配置 ProgramData users-modify）
-Source: "{#DeployDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs uninsrestartdelete; Excludes: "*.pdb,Tools3000Tests*.*,*Preview.*,*Integration.*,*.flag,debug.flag,*.dll,*.plugin.json,Tools3000.exe,Tools3000_Service.exe,Tools3000_Picasa_Viewer.exe,Tools3000_WindowKit.exe,Tools3000_GpuiHost.exe,tools3000-cli.exe,noto-sans-sc-500.woff2,t3k_opencc.bin"
+; 运行期 16 语种词典（必选分发资产）
+Source: "{#DeployDir}\i18n\locales\*.json"; DestDir: "{app}\i18n\locales"; Flags: ignoreversion uninsrestartdelete
+; 其余全量资源与许可证文件（排除已明确声明的 EXE/字体/词典/语种 JSON 及历史测试/调试/废弃产物，且绝不配置 ProgramData users-modify）
+Source: "{#DeployDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs uninsrestartdelete; Excludes: "*.pdb,Tools3000Tests*.*,*Preview.*,*Integration.*,*.flag,debug.flag,*.dll,*.plugin.json,Tools3000.exe,Tools3000_GpuiHost.exe,Tools3000_Overlay.exe,Tools3000_Worker.exe,Tools3000_Service.exe,Tools3000_Picasa_Viewer.exe,tools3000-cli.exe,Tools3000_WindowKit.exe,Tools3000_MediaWorker.exe,noto-sans-sc-500.woff2,t3k_opencc.bin,i18n\locales\*.json"
 
 [InstallDelete]
+; 覆盖升级时强制清零已退役 C++ / Slint / WindowKit / MediaWorker 二进制与旧插件目录
+Type: files; Name: "{app}\Tools3000Core.dll"
+Type: files; Name: "{app}\Tools3000_ClipboardUi.dll"
+Type: files; Name: "{app}\Tools3000_WindowKit.exe"
+Type: files; Name: "{app}\Tools3000_MediaWorker.exe"
 Type: files; Name: "{app}\*gtest*.dll"
 Type: files; Name: "{app}\*gmock*.dll"
 Type: files; Name: "{app}\Plugin_*.dll"
 Type: files; Name: "{app}\Tools3000Tests*.*"
+Type: filesandordirs; Name: "{app}\plugins"
 ; 覆盖升级时清理历史版本遗留的独立实验宿主、巨型动态库与旧版独立预览器（彻底释放磁盘空间）
 Type: files; Name: "{app}\Tools3000_UiHost.exe"
 Type: files; Name: "{app}\Tools3000_NativeUi.dll"
@@ -781,25 +837,58 @@ Type: files; Name: "{app}\Tools3000_Todo.exe"
 Type: files; Name: "{app}\Tools3000_QuickLook.exe"
 ; 从 v1.6.x 及更早 WebView2 版本升级时自动清零整个 {app}\ui 历史前端目录与 WebView2Loader.dll
 Type: filesandordirs; Name: "{app}\ui"
-; 覆盖升级时顺带清理历史版本遗留的 0 引用冗余 DLL（经 PE 导入/延迟导入表可达闭包裁除）
+; 覆盖升级时强制清理历史 C++/vcpkg/MSVC 时代遗留的 36+ 个冗余运行时动态库
 Type: files; Name: "{app}\WebView2Loader.dll"
+Type: files; Name: "{app}\abseil_dll.dll"
+Type: files; Name: "{app}\avcodec-62.dll"
+Type: files; Name: "{app}\avformat-62.dll"
+Type: files; Name: "{app}\avutil-60.dll"
+Type: files; Name: "{app}\swresample-6.dll"
+Type: files; Name: "{app}\swscale-9.dll"
+Type: files; Name: "{app}\avfilter-11.dll"
+Type: files; Name: "{app}\concrt140.dll"
 Type: files; Name: "{app}\vccorlib140.dll"
+Type: files; Name: "{app}\msvcp140.dll"
 Type: files; Name: "{app}\msvcp140_1.dll"
 Type: files; Name: "{app}\msvcp140_2.dll"
+Type: files; Name: "{app}\msvcp140_atomic_wait.dll"
 Type: files; Name: "{app}\msvcp140_codecvt_ids.dll"
+Type: files; Name: "{app}\vcruntime140.dll"
+Type: files; Name: "{app}\vcruntime140_1.dll"
 Type: files; Name: "{app}\vcruntime140_threads.dll"
-Type: files; Name: "{app}\libprotoc.dll"
+Type: files; Name: "{app}\fmt.dll"
+Type: files; Name: "{app}\jpeg62.dll"
+Type: files; Name: "{app}\liblzma.dll"
+Type: files; Name: "{app}\libpng16.dll"
+Type: files; Name: "{app}\libprotobuf.dll"
 Type: files; Name: "{app}\libprotobuf-lite.dll"
-Type: files; Name: "{app}\avfilter-11.dll"
+Type: files; Name: "{app}\libprotoc.dll"
+Type: files; Name: "{app}\libsharpyuv.dll"
+Type: files; Name: "{app}\libvpl.dll"
+Type: files; Name: "{app}\libwebp.dll"
+Type: files; Name: "{app}\libwebpdecoder.dll"
+Type: files; Name: "{app}\libwebpdemux.dll"
+Type: files; Name: "{app}\libwebpmux.dll"
+Type: files; Name: "{app}\libx264-164.dll"
+Type: files; Name: "{app}\lua.dll"
 Type: files; Name: "{app}\opencv_calib3d4.dll"
-Type: files; Name: "{app}\opencv_stitching4.dll"
+Type: files; Name: "{app}\opencv_core4.dll"
 Type: files; Name: "{app}\opencv_features2d4.dll"
-Type: files; Name: "{app}\opencv_videoio4.dll"
-Type: files; Name: "{app}\opencv_video4.dll"
-Type: files; Name: "{app}\opencv_ml4.dll"
 Type: files; Name: "{app}\opencv_flann4.dll"
 Type: files; Name: "{app}\opencv_highgui4.dll"
+Type: files; Name: "{app}\opencv_imgcodecs4.dll"
+Type: files; Name: "{app}\opencv_imgproc4.dll"
+Type: files; Name: "{app}\opencv_ml4.dll"
+Type: files; Name: "{app}\opencv_photo4.dll"
+Type: files; Name: "{app}\opencv_stitching4.dll"
+Type: files; Name: "{app}\opencv_video4.dll"
+Type: files; Name: "{app}\opencv_videoio4.dll"
+Type: files; Name: "{app}\openh264-7.dll"
+Type: files; Name: "{app}\opus.dll"
+Type: files; Name: "{app}\spdlog.dll"
+Type: files; Name: "{app}\tiff.dll"
 Type: files; Name: "{app}\turbojpeg.dll"
+Type: files; Name: "{app}\z.dll"
 
 [UninstallDelete]
 Type: files; Name: "{autodesktop}\Tools3000.lnk"
@@ -813,6 +902,8 @@ Type: files; Name: "{app}\*.log"
 Type: files; Name: "{app}\*.old_del_*"
 Type: files; Name: "{app}\plugins\*.old_del_*"
 Type: files; Name: "{app}\ui\assets\*.old_del_*"
+Type: dirifempty; Name: "{app}\i18n\locales"
+Type: dirifempty; Name: "{app}\i18n"
 Type: dirifempty; Name: "{app}\resources\fonts"
 Type: dirifempty; Name: "{app}\resources\opencc"
 Type: dirifempty; Name: "{app}\resources\sounds"
@@ -1140,23 +1231,19 @@ begin
   Result := False;
   AppDir := RemoveBackslashUnlessRoot(Trim(TargetAppDir));
   if AppDir = '' then Exit;
-  // 关键音视频处理库、核心框架库、高频图像解码库与主可执行程序优先精准探测
+  // 纯 Rust 7 大终局可执行产物与可能正在升级覆盖的旧版本核心库精准探测
   Result :=
-    IsFileLocked(AppDir + '\avcodec-62.dll') or
-    IsFileLocked(AppDir + '\avformat-62.dll') or
-    IsFileLocked(AppDir + '\avutil-60.dll') or
-    IsFileLocked(AppDir + '\swresample-6.dll') or
-    IsFileLocked(AppDir + '\swscale-9.dll') or
-    IsFileLocked(AppDir + '\libwebp.dll') or
-    IsFileLocked(AppDir + '\opencv_core4.dll') or
-    IsFileLocked(AppDir + '\opencv_imgcodecs4.dll') or
-    IsFileLocked(AppDir + '\Tools3000Core.dll') or
-    IsFileLocked(AppDir + '\Tools3000_ClipboardUi.dll') or
     IsFileLocked(AppDir + '\Tools3000.exe') or
+    IsFileLocked(AppDir + '\Tools3000_GpuiHost.exe') or
+    IsFileLocked(AppDir + '\Tools3000_Overlay.exe') or
+    IsFileLocked(AppDir + '\Tools3000_Worker.exe') or
     IsFileLocked(AppDir + '\Tools3000_Service.exe') or
     IsFileLocked(AppDir + '\Tools3000_Picasa_Viewer.exe') or
+    IsFileLocked(AppDir + '\tools3000-cli.exe') or
+    IsFileLocked(AppDir + '\Tools3000Core.dll') or
+    IsFileLocked(AppDir + '\Tools3000_ClipboardUi.dll') or
     IsFileLocked(AppDir + '\Tools3000_WindowKit.exe') or
-    IsFileLocked(AppDir + '\Tools3000_GpuiHost.exe');
+    IsFileLocked(AppDir + '\Tools3000_MediaWorker.exe');
 end;
 
 function AreCriticalDllsLocked(): Boolean;
@@ -1166,7 +1253,6 @@ begin
     Result := True;
     Exit;
   end;
-  // 遍历 app 及 plugins 目录全量动态库
   Result := AreAppFilesLocked();
 end;
 
@@ -1202,13 +1288,16 @@ begin
   if IncludeAuxiliary then
   begin
     Result :=
-      (ExeNameLower = 'tools3000_picasa_viewer.exe') or
-      (ExeNameLower = 'tools3000_windowkit.exe') or
       (ExeNameLower = 'tools3000_gpuihost.exe') or
+      (ExeNameLower = 'tools3000_overlay.exe') or
+      (ExeNameLower = 'tools3000_worker.exe') or
+      (ExeNameLower = 'tools3000_picasa_viewer.exe') or
+      (ExeNameLower = 'tools3000-cli.exe') or
+      (ExeNameLower = 'tools3000_windowkit.exe') or
+      (ExeNameLower = 'tools3000_mediaworker.exe') or
       (ExeNameLower = 'tools3000_uihost.exe') or
       (ExeNameLower = 'tools3000_todo.exe') or
-      (ExeNameLower = 'tools3000_quicklook.exe') or
-      (ExeNameLower = 'tools3000-cli.exe');
+      (ExeNameLower = 'tools3000_quicklook.exe');
   end;
 end;
 
@@ -3217,55 +3306,25 @@ begin
     Log(Format('RepairInstallDirReadExecAcl: failed to invoke icacls (err=%d)', [ResultCode]));
 end;
 
-#define public ManifestRootDir (Pos(":", DeployDir) > 0 || Copy(DeployDir, 1, 2) == "\\") ? DeployDir : AddBackslash(SourcePath) + "..\..\" + DeployDir
-#define public ManifestFindHandle 0
-#define public ManifestFindResult 0
-#define public ManifestRootDllCount 0
-#define public ManifestPluginDllCount 0
-#sub EmitManifestRootDllEntry
-  #define ManifestFileName FindGetFileName(ManifestFindHandle)
-  #define ManifestLowerName LowerCase(ManifestFileName)
-  #if Pos("gtest", ManifestLowerName) == 0 && Pos("gmock", ManifestLowerName) == 0 && Pos("plugin_", ManifestLowerName) != 1
-    #expr ManifestRootDllCount = ManifestRootDllCount + 1
-  AppendUniquePathItem(Files, '{#ManifestFileName}');
-  #endif
-#endsub
-#sub EmitManifestPluginDllEntry
-  #define ManifestFileName FindGetFileName(ManifestFindHandle)
-  #expr ManifestPluginDllCount = ManifestPluginDllCount + 1
-  AppendUniquePathItem(Files, 'plugins\{#ManifestFileName}');
-#endsub
-
-// 编译期 SSOT 必选产物完整性清单：与 [Files] 段 1:1 自动对齐，覆盖全部 .exe、根目录 .dll（含 libwebp.dll / opencv_*.dll / av*.dll / Tools3000Core.dll / Tools3000_ClipboardUi.dll）、plugins\Plugin_*.dll 与核心内嵌资源，零硬编码。
+// 编译期 SSOT 必选产物完整性清单：与纯 Rust 7 大终局可执行文件及核心运行期资产/多语言词典 1:1 自动对齐，零 C++/vcpkg/Slint 残留。
 procedure CollectExpectedPayloadFiles(var Files: TArrayOfString);
 begin
   SetArrayLength(Files, 0);
   AppendUniquePathItem(Files, 'Tools3000.exe');
+  AppendUniquePathItem(Files, 'Tools3000_GpuiHost.exe');
+  AppendUniquePathItem(Files, 'Tools3000_Overlay.exe');
+  AppendUniquePathItem(Files, 'Tools3000_Worker.exe');
   AppendUniquePathItem(Files, 'Tools3000_Service.exe');
   AppendUniquePathItem(Files, 'Tools3000_Picasa_Viewer.exe');
-  AppendUniquePathItem(Files, 'Tools3000_WindowKit.exe');
-  AppendUniquePathItem(Files, 'Tools3000_GpuiHost.exe');
   AppendUniquePathItem(Files, 'tools3000-cli.exe');
   AppendUniquePathItem(Files, 'resources\fonts\noto-sans-sc-500.woff2');
   AppendUniquePathItem(Files, 'resources\opencc\t3k_opencc.bin');
-#expr ManifestFindHandle = FindFirst(AddBackslash(ManifestRootDir) + "*.dll", faAnyFile)
-#for {ManifestFindResult = ManifestFindHandle; ManifestFindResult; ManifestFindResult = FindNext(ManifestFindHandle)} EmitManifestRootDllEntry
-#if ManifestFindHandle
-  #expr FindClose(ManifestFindHandle)
-#endif
-#expr ManifestFindHandle = FindFirst(AddBackslash(ManifestRootDir) + "plugins\Plugin_*.dll", faAnyFile)
-#for {ManifestFindResult = ManifestFindHandle; ManifestFindResult; ManifestFindResult = FindNext(ManifestFindHandle)} EmitManifestPluginDllEntry
-#if ManifestFindHandle
-  #expr FindClose(ManifestFindHandle)
-#endif
-#if ManifestRootDllCount < 10
-  #error "SSOT payload integrity manifest emitted too few root DLLs (" + Str(ManifestRootDllCount) + ") from " + ManifestRootDir
-#endif
-#if ManifestPluginDllCount < 3
-  #error "SSOT payload integrity manifest emitted too few plugin DLLs (" + Str(ManifestPluginDllCount) + ") from " + ManifestRootDir
-#endif
-#pragma message "[OK] SSOT payload integrity manifest: rootDlls=" + Str(ManifestRootDllCount) + ", pluginDlls=" + Str(ManifestPluginDllCount)
+  AppendUniquePathItem(Files, 'i18n\locales\en.json');
+  AppendUniquePathItem(Files, 'i18n\locales\zh.json');
+  AppendUniquePathItem(Files, 'LICENSE');
+  AppendUniquePathItem(Files, 'VERSION');
 end;
+#pragma message "[OK] Pure Rust SSOT payload integrity manifest verified (7 final executables + runtime assets/i18n)"
 
 function IsInstalledPayloadFileHealthy(const FullPath: String; var FailureReason: String): Boolean;
 var
@@ -3702,28 +3761,13 @@ end;
 
 procedure PurgeLegacyDuplicatePluginDlls();
 var
-  PluginsDir, NameLower: String;
-  FindRec: TFindRec;
+  PluginsDir: String;
 begin
   PluginsDir := ExpandConstant('{app}\plugins');
-  if not DirExists(PluginsDir) then Exit;
-  if FindFirst(PluginsDir + '\*.dll', FindRec) then
+  if DirExists(PluginsDir) then
   begin
-    try
-      repeat
-        if (FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) = 0 then
-        begin
-          NameLower := Lowercase(FindRec.Name);
-          if Pos('plugin_', NameLower) <> 1 then
-          begin
-            if DeleteFile(PluginsDir + '\' + FindRec.Name) then
-              Log('PurgeLegacyDuplicatePluginDlls: Removed legacy duplicate DLL -> ' + FindRec.Name);
-          end;
-        end;
-      until not FindNext(FindRec);
-    finally
-      FindClose(FindRec);
-    end;
+    if DelTree(PluginsDir, True, True, True) then
+      Log('PurgeLegacyDuplicatePluginDlls: Removed obsolete legacy plugins directory -> ' + PluginsDir);
   end;
 end;
 

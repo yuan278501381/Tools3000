@@ -8,8 +8,9 @@
 //! - 支持 5 路混沌仿真开关 (`TOOLS3000_SIMULATE_*`) + `TOOLS3000_DEBUG_DIRTY_RECTS` 与
 //!   `RenderTier` / `BackdropTier` / `ColorTier` 完整分级。
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{OnceLock, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use serde::{Deserialize, Serialize};
 use t3k_isolation::HostOsSnapshot;
@@ -528,19 +529,202 @@ pub fn probe_raw_runtime_environment() -> RawRuntimeEnvironment {
     }
 }
 
+/// 五档表面材质枚举（100% 对齐 `main`）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SurfaceMaterialKind {
+    Solid,
+    Warm,
+    #[default]
+    Mica,
+    MicaAlt,
+    Acrylic,
+}
+
+impl SurfaceMaterialKind {
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "solid" => Self::Solid,
+            "warm" => Self::Warm,
+            "mica" => Self::Mica,
+            "mica_alt" | "micaalt" => Self::MicaAlt,
+            "acrylic" => Self::Acrylic,
+            _ => Self::Mica,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Solid => "solid",
+            Self::Warm => "warm",
+            Self::Mica => "mica",
+            Self::MicaAlt => "mica_alt",
+            Self::Acrylic => "acrylic",
+        }
+    }
+
+    #[inline]
+    pub const fn is_opaque(self) -> bool {
+        matches!(self, Self::Solid | Self::Warm)
+    }
+}
+
+/// 自动深浅主题快照信息（随 `VisualThemeSnapshot` 一并广播给 P2 / P3 / P6）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoThemeSnapshotState {
+    pub enabled: bool,
+    pub mode: String,
+    pub scope: String,
+    pub today_sunrise: Option<String>,
+    pub today_sunset: Option<String>,
+    pub effective_light_time: String,
+    pub effective_dark_time: String,
+}
+
+impl Default for AutoThemeSnapshotState {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            mode: "schedule".to_string(),
+            scope: "tools3000_only".to_string(),
+            today_sunrise: None,
+            today_sunset: None,
+            effective_light_time: "07:00".to_string(),
+            effective_dark_time: "19:00".to_string(),
+        }
+    }
+}
+
+/// 构造 `VisualThemeSnapshot` 所需的配置输入。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VisualThemeInput {
+    pub theme_mode: String,
+    pub accent_id: String,
+    pub surface_material: SurfaceMaterialKind,
+    pub floating_overlay_style: String,
+    pub airgap_mode: bool,
+    pub system_uses_dark: Option<bool>,
+    pub auto_theme: AutoThemeSnapshotState,
+}
+
+impl Default for VisualThemeInput {
+    fn default() -> Self {
+        Self {
+            theme_mode: "system".to_string(),
+            accent_id: "default".to_string(),
+            surface_material: SurfaceMaterialKind::Mica,
+            floating_overlay_style: "frosted".to_string(),
+            airgap_mode: false,
+            system_uses_dark: None,
+            auto_theme: AutoThemeSnapshotState::default(),
+        }
+    }
+}
+
+/// 跨进程统一视觉与能力广播快照 (SSOT，覆盖 12 维能力 + 自动主题 + 五档材质 + `network.airgap_mode`)。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VisualThemeSnapshot {
+    pub effective_dark: bool,
+    pub theme_mode: String,
+    pub accent_id: String,
+    pub surface_material: SurfaceMaterialKind,
+    pub floating_overlay_style: String,
+    pub airgap_mode: bool,
+    pub auto_theme: AutoThemeSnapshotState,
+    pub capabilities: RuntimeCapabilitiesSnapshot,
+    pub revision: u64,
+}
+
+impl VisualThemeSnapshot {
+    /// 序列化为与 IPC `theme:snapshotChanged` 契约一致的 JSON。
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::to_value(self).unwrap_or(serde_json::Value::Null)
+    }
+
+    /// 语义等价性比较（忽略单调递增版本号 `revision`）。
+    pub fn same_semantics_as(&self, other: &Self) -> bool {
+        self.effective_dark == other.effective_dark
+            && self.theme_mode == other.theme_mode
+            && self.accent_id == other.accent_id
+            && self.surface_material == other.surface_material
+            && self.floating_overlay_style == other.floating_overlay_style
+            && self.airgap_mode == other.airgap_mode
+            && self.auto_theme == other.auto_theme
+            && self.capabilities.same_capabilities_as(&other.capabilities)
+    }
+}
+
+/// 能力与视觉主题变更监听 ID。
+pub type HubListenerId = u64;
+
+type SnapshotListenerFn = Arc<dyn Fn(&VisualThemeSnapshot) + Send + Sync>;
+
+struct HubListenerEntry {
+    id: HubListenerId,
+    callback: SnapshotListenerFn,
+}
+
 struct CapabilitiesHubState {
     last_raw: RawRuntimeEnvironment,
     last_chaos: RuntimeChaosOverrides,
     snapshot: RuntimeCapabilitiesSnapshot,
+    theme_input: VisualThemeInput,
+    visual_snapshot: VisualThemeSnapshot,
     detected_software_adapter: bool,
     detected_gpu_hint: GpuAdapterHint,
     detected_hdr_active: bool,
 }
 
-/// 线程安全全局运行期能力中枢（仅在能力语义变化时递增 `revision`）。
+fn resolve_effective_dark(input: &VisualThemeInput) -> bool {
+    match input.theme_mode.trim().to_ascii_lowercase().as_str() {
+        "dark" => true,
+        "light" => false,
+        _ => input.system_uses_dark.unwrap_or_else(|| {
+            crate::auto_theme::probe_windows_personalize_theme()
+                .apps_light
+                .map(|light| !light)
+                .unwrap_or(false)
+        }),
+    }
+}
+
+fn build_visual_snapshot_with(
+    input: &VisualThemeInput,
+    capabilities: RuntimeCapabilitiesSnapshot,
+    revision: u64,
+) -> VisualThemeSnapshot {
+    // 若开启高对比度或硬件能力不支持透明材质，强制降级至不透明实底材质（遵守 WCAG AAA 契约）
+    let surface_material = if matches!(capabilities.backdrop_tier, BackdropTier::HighContrast)
+        || (!capabilities.supports_win11_backdrop() && !input.surface_material.is_opaque())
+    {
+        SurfaceMaterialKind::Solid
+    } else {
+        input.surface_material
+    };
+
+    VisualThemeSnapshot {
+        effective_dark: resolve_effective_dark(input),
+        theme_mode: input.theme_mode.clone(),
+        accent_id: input.accent_id.clone(),
+        surface_material,
+        floating_overlay_style: input.floating_overlay_style.clone(),
+        airgap_mode: input.airgap_mode,
+        auto_theme: input.auto_theme.clone(),
+        capabilities,
+        revision,
+    }
+}
+
+/// 线程安全全局运行期能力中枢（仅在能力或视觉语义变化时递增 `revision` 并广播变更事件）。
 pub struct RuntimeCapabilitiesHub {
     state: RwLock<CapabilitiesHubState>,
     revision: AtomicU64,
+    visual_revision: AtomicU64,
+    next_listener_id: AtomicU64,
+    listeners: Mutex<Vec<HubListenerEntry>>,
     debug_dirty_rects: AtomicBool,
 }
 
@@ -563,21 +747,28 @@ impl RuntimeCapabilitiesHub {
         let mut snap = resolve_runtime_capabilities(&raw, &chaos);
         snap.revision = 1;
         let debug_dirty = snap.debug_dirty_rects;
+        let default_input = VisualThemeInput::default();
+        let visual_snapshot = build_visual_snapshot_with(&default_input, snap, 1);
         Self {
             state: RwLock::new(CapabilitiesHubState {
                 last_raw: raw,
                 last_chaos: chaos,
                 snapshot: snap,
+                theme_input: default_input,
+                visual_snapshot,
                 detected_software_adapter: raw.is_software_adapter,
                 detected_gpu_hint: raw.gpu_adapter_hint,
                 detected_hdr_active: raw.is_hdr_active,
             }),
             revision: AtomicU64::new(1),
+            visual_revision: AtomicU64::new(1),
+            next_listener_id: AtomicU64::new(1),
+            listeners: Mutex::new(Vec::new()),
             debug_dirty_rects: AtomicBool::new(debug_dirty),
         }
     }
 
-    /// 读取当前快照（O(1) 读锁，零堆分配）。
+    /// 读取当前 12 维能力快照（O(1) 读锁，零堆分配）。
     pub fn snapshot(&self) -> RuntimeCapabilitiesSnapshot {
         match self.state.read() {
             Ok(g) => g.snapshot,
@@ -585,50 +776,146 @@ impl RuntimeCapabilitiesHub {
         }
     }
 
-    /// 重新探测宿主非重型系统环境与混沌环境变量；仅语义变化时递增 `revision`。
+    /// 读取当前不可变 `VisualThemeSnapshot` 快照。
+    pub fn visual_theme_snapshot(&self) -> VisualThemeSnapshot {
+        match self.state.read() {
+            Ok(g) => g.visual_snapshot.clone(),
+            Err(p) => p.into_inner().visual_snapshot.clone(),
+        }
+    }
+
+    /// 根据指定主题配置输入生成 `VisualThemeSnapshot`（纯计算，不修改中枢状态）。
+    pub fn build_visual_theme_snapshot(&self, input: &VisualThemeInput) -> VisualThemeSnapshot {
+        let caps = self.snapshot();
+        let rev = self.visual_revision.load(Ordering::Acquire);
+        build_visual_snapshot_with(input, caps, rev)
+    }
+
+    /// 更新视觉主题与 `network.airgap_mode` 并生成最新 `VisualThemeSnapshot`；
+    /// 仅在语义变化时递增 `visual_revision` 并向全部已订阅消费者广播。
+    pub fn publish_visual_theme(&self, input: &VisualThemeInput) -> (VisualThemeSnapshot, bool) {
+        let (out_snap, changed) = {
+            let mut guard = match self.state.write() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            guard.theme_input = input.clone();
+            let candidate = build_visual_snapshot_with(
+                input,
+                guard.snapshot,
+                guard.visual_snapshot.revision,
+            );
+            if !candidate.same_semantics_as(&guard.visual_snapshot) {
+                let next_rev = self.visual_revision.fetch_add(1, Ordering::AcqRel) + 1;
+                let mut updated = candidate;
+                updated.revision = next_rev;
+                guard.visual_snapshot = updated.clone();
+                (updated, true)
+            } else {
+                (guard.visual_snapshot.clone(), false)
+            }
+        };
+        if changed {
+            self.notify_listeners(&out_snap);
+        }
+        (out_snap, changed)
+    }
+
+    /// 订阅能力与视觉主题快照变更广播（`theme:snapshotChanged` + `capabilities:changed`）。
+    pub fn subscribe_snapshot_changes<F>(&self, callback: F) -> HubListenerId
+    where
+        F: Fn(&VisualThemeSnapshot) + Send + Sync + 'static,
+    {
+        let id = self.next_listener_id.fetch_add(1, Ordering::Relaxed);
+        let mut listeners = self.listeners.lock().unwrap_or_else(|p| p.into_inner());
+        listeners.push(HubListenerEntry {
+            id,
+            callback: Arc::new(callback),
+        });
+        id
+    }
+
+    /// 取消订阅视觉与能力变更广播。
+    pub fn unsubscribe_snapshot_changes(&self, id: HubListenerId) {
+        if id == 0 {
+            return;
+        }
+        let mut listeners = self.listeners.lock().unwrap_or_else(|p| p.into_inner());
+        listeners.retain(|e| e.id != id);
+    }
+
+    fn notify_listeners(&self, snapshot: &VisualThemeSnapshot) {
+        let entries: Vec<SnapshotListenerFn> = {
+            let listeners = self.listeners.lock().unwrap_or_else(|p| p.into_inner());
+            listeners.iter().map(|e| Arc::clone(&e.callback)).collect()
+        };
+        for cb in entries {
+            let _ = catch_unwind(AssertUnwindSafe(|| cb(snapshot)));
+        }
+    }
+
+    /// 重新探测宿主非重型系统环境与混沌环境变量；仅语义变化时递增 `revision` 并广播。
     pub fn refresh(&self) -> RuntimeCapabilitiesSnapshot {
         let mut probed = probe_raw_runtime_environment();
         let chaos = RuntimeChaosOverrides::from_env();
-        let mut guard = match self.state.write() {
-            Ok(g) => g,
-            Err(p) => p.into_inner(),
+        let (cap_snap, broadcast_snap) = {
+            let mut guard = match self.state.write() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            probed.is_software_adapter = guard.detected_software_adapter;
+            probed.gpu_adapter_hint = guard.detected_gpu_hint;
+            probed.is_hdr_active = guard.detected_hdr_active;
+            self.apply_candidate_locked(&mut guard, probed, chaos)
         };
-        probed.is_software_adapter = guard.detected_software_adapter;
-        probed.gpu_adapter_hint = guard.detected_gpu_hint;
-        probed.is_hdr_active = guard.detected_hdr_active;
-        self.apply_candidate_locked(&mut guard, probed, chaos)
+        if let Some(ref vs) = broadcast_snap {
+            self.notify_listeners(vs);
+        }
+        cap_snap
     }
 
     /// 由渲染管线初始化后回填真实 GPU 适配器是否为软件光栅化 (WARP)。
     pub fn update_detected_software_adapter(&self, is_software: bool) -> RuntimeCapabilitiesSnapshot {
-        let mut guard = match self.state.write() {
-            Ok(g) => g,
-            Err(p) => p.into_inner(),
+        let (cap_snap, broadcast_snap) = {
+            let mut guard = match self.state.write() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            guard.detected_software_adapter = is_software;
+            guard.detected_gpu_hint = if is_software {
+                GpuAdapterHint::SoftwareWarp
+            } else {
+                GpuAdapterHint::PhysicalHardware
+            };
+            let mut raw = guard.last_raw;
+            raw.is_software_adapter = is_software;
+            raw.gpu_adapter_hint = guard.detected_gpu_hint;
+            let chaos = guard.last_chaos;
+            self.apply_candidate_locked(&mut guard, raw, chaos)
         };
-        guard.detected_software_adapter = is_software;
-        guard.detected_gpu_hint = if is_software {
-            GpuAdapterHint::SoftwareWarp
-        } else {
-            GpuAdapterHint::PhysicalHardware
-        };
-        let mut raw = guard.last_raw;
-        raw.is_software_adapter = is_software;
-        raw.gpu_adapter_hint = guard.detected_gpu_hint;
-        let chaos = guard.last_chaos;
-        self.apply_candidate_locked(&mut guard, raw, chaos)
+        if let Some(ref vs) = broadcast_snap {
+            self.notify_listeners(vs);
+        }
+        cap_snap
     }
 
     /// 由显示色彩模块回填当前 HDR 活跃状态。
     pub fn update_detected_hdr_active(&self, is_hdr: bool) -> RuntimeCapabilitiesSnapshot {
-        let mut guard = match self.state.write() {
-            Ok(g) => g,
-            Err(p) => p.into_inner(),
+        let (cap_snap, broadcast_snap) = {
+            let mut guard = match self.state.write() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            guard.detected_hdr_active = is_hdr;
+            let mut raw = guard.last_raw;
+            raw.is_hdr_active = is_hdr;
+            let chaos = guard.last_chaos;
+            self.apply_candidate_locked(&mut guard, raw, chaos)
         };
-        guard.detected_hdr_active = is_hdr;
-        let mut raw = guard.last_raw;
-        raw.is_hdr_active = is_hdr;
-        let chaos = guard.last_chaos;
-        self.apply_candidate_locked(&mut guard, raw, chaos)
+        if let Some(ref vs) = broadcast_snap {
+            self.notify_listeners(vs);
+        }
+        cap_snap
     }
 
     /// 渲染热路径无锁读取脏区红框调试标志。
@@ -642,18 +929,23 @@ impl RuntimeCapabilitiesHub {
         guard: &mut CapabilitiesHubState,
         raw: RawRuntimeEnvironment,
         chaos: RuntimeChaosOverrides,
-    ) -> RuntimeCapabilitiesSnapshot {
+    ) -> (RuntimeCapabilitiesSnapshot, Option<VisualThemeSnapshot>) {
         let mut candidate = resolve_runtime_capabilities(&raw, &chaos);
+        let mut broadcast_snap = None;
         if !candidate.same_capabilities_as(&guard.snapshot) {
             let next_rev = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
             candidate.revision = next_rev;
             guard.snapshot = candidate;
+            let next_vis_rev = self.visual_revision.fetch_add(1, Ordering::AcqRel) + 1;
+            let vs = build_visual_snapshot_with(&guard.theme_input, candidate, next_vis_rev);
+            guard.visual_snapshot = vs.clone();
+            broadcast_snap = Some(vs);
         }
         guard.last_raw = raw;
         guard.last_chaos = chaos;
         self.debug_dirty_rects
             .store(guard.snapshot.debug_dirty_rects, Ordering::Relaxed);
-        guard.snapshot
+        (guard.snapshot, broadcast_snap)
     }
 }
 
@@ -735,6 +1027,56 @@ mod tests {
         let s3 = hub.update_detected_software_adapter(true);
         assert_eq!(s3.render_tier, RenderTier::SoftwareWarp);
         assert_eq!(s3.revision, 3);
+    }
+
+    #[test]
+    fn visual_theme_snapshot_broadcasts_material_airgap_and_high_contrast_downgrade() {
+        use std::sync::atomic::AtomicUsize;
+
+        let hub = RuntimeCapabilitiesHub::new_with(
+            RawRuntimeEnvironment::default(),
+            RuntimeChaosOverrides::default(),
+        );
+        let hits = Arc::new(AtomicUsize::new(0));
+        let last_airgap = Arc::new(AtomicBool::new(false));
+        let h_c = Arc::clone(&hits);
+        let a_c = Arc::clone(&last_airgap);
+        let sub_id = hub.subscribe_snapshot_changes(move |snap| {
+            h_c.fetch_add(1, Ordering::SeqCst);
+            a_c.store(snap.airgap_mode, Ordering::SeqCst);
+        });
+
+        let input = VisualThemeInput {
+            theme_mode: "dark".to_string(),
+            accent_id: "cyan".to_string(),
+            surface_material: SurfaceMaterialKind::Acrylic,
+            floating_overlay_style: "frosted".to_string(),
+            airgap_mode: true,
+            system_uses_dark: Some(true),
+            auto_theme: AutoThemeSnapshotState::default(),
+        };
+        let (snap1, changed1) = hub.publish_visual_theme(&input);
+        assert!(changed1);
+        assert!(snap1.effective_dark);
+        assert!(snap1.airgap_mode);
+        assert_eq!(snap1.surface_material, SurfaceMaterialKind::Acrylic);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert!(last_airgap.load(Ordering::SeqCst));
+
+        // 重复发布相同主题配置不重复触发广播
+        let (_, changed_dup) = hub.publish_visual_theme(&input);
+        assert!(!changed_dup);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        // 切换至 WARP 后，能力变化触发广播且透明材质自动降级为 Solid
+        let _ = hub.update_detected_software_adapter(true);
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            hub.visual_theme_snapshot().surface_material,
+            SurfaceMaterialKind::Solid
+        );
+
+        hub.unsubscribe_snapshot_changes(sub_id);
     }
 
     #[test]

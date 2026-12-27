@@ -120,7 +120,7 @@ static CLIP_NOTO_LOADED: AtomicBool = AtomicBool::new(false);
 static CLIP_NATIVE_DRAG_TRIGGERS: AtomicU64 = AtomicU64::new(0);
 
 pub fn is_clipboard_ipc_connected() -> bool {
-    CLIP_IPC_CONNECTED.load(Ordering::Acquire)
+    CLIP_IPC_CONNECTED.load(Ordering::Acquire) || crate::host_router::is_ipc_connected()
 }
 
 pub fn record_native_drag_trigger() {
@@ -143,12 +143,51 @@ fn init_clip_cmd_channel() -> mpsc::Receiver<ClipboardHostCommand> {
 }
 
 fn push_clip_cmd(cmd: ClipboardHostCommand) {
-    if let Some(slot) = CLIP_CMD_TX.get() {
-        if let Ok(g) = slot.lock() {
-            if let Some(tx) = g.as_ref() {
+    if let Some(slot) = CLIP_CMD_TX.get()
+        && let Ok(g) = slot.lock()
+            && let Some(tx) = g.as_ref() {
                 let _ = tx.send(cmd);
             }
+}
+
+pub(crate) fn decode_clipboard_appearance_payload(p: &Value) -> AppearancePayload {
+    let snap = p.get("snapshot").unwrap_or(p);
+    let mut app: AppearancePayload = serde_json::from_value(snap.clone()).unwrap_or_default();
+    if snap.get("dark").is_none()
+        && let Some(d) = snap
+            .get("effectiveDark")
+            .and_then(Value::as_bool)
+            .or_else(|| crate::host_router::parse_effective_dark(snap))
+        {
+            app.dark = d;
         }
+    if app.accent_color.is_empty()
+        && let Some(acc) = snap
+            .get("accentId")
+            .or_else(|| snap.get("accentColor"))
+            .and_then(Value::as_str)
+        {
+            app.accent_color = acc.to_string();
+        }
+    if app.language_tag.is_empty()
+        && let Some(lang) = snap
+            .get("resolvedLanguage")
+            .or_else(|| snap.get("languageTag"))
+            .or_else(|| snap.get("language"))
+            .and_then(Value::as_str)
+        {
+            app.language_tag = lang.to_string();
+        }
+    app
+}
+
+pub(crate) fn dispatch_notify_drag_ended_from_bg() {
+    if crate::host_router::is_ipc_connected() {
+        crate::host_router::push_host_command(crate::host_router::HostUiCommand::Clipboard(
+            ClipboardHostCommand::NotifyDragEnded,
+        ));
+    } else {
+        push_clip_cmd(ClipboardHostCommand::NotifyDragEnded);
     }
 }
 
@@ -167,23 +206,15 @@ pub fn decode_clipboard_envelope(env: &HostEnvelope) -> Option<ClipboardHostComm
             Some(ClipboardHostCommand::Show(parsed))
         }
         ("clipboard", "hide") => Some(ClipboardHostCommand::Hide),
-        (_, "setAppearance") | ("*", "appearance:changed") | ("*", "themeChanged") => {
-            let mut app: AppearancePayload = serde_json::from_value(p.clone()).unwrap_or_default();
-            if p.get("dark").is_none() {
-                if let Some(d) = crate::host_router::parse_effective_dark(p) {
-                    app.dark = d;
-                }
-            }
-            if app.language_tag.is_empty() {
-                if let Some(lang) = p
-                    .get("resolvedLanguage")
-                    .or_else(|| p.get("language"))
-                    .and_then(Value::as_str)
-                {
-                    app.language_tag = lang.to_string();
-                }
-            }
-            Some(ClipboardHostCommand::SetAppearance(app))
+        (_, "setAppearance")
+        | ("*", "appearance:changed")
+        | ("*", "themeChanged")
+        | ("*", "theme:snapshotChanged")
+        | ("*", "theme.snapshotChanged")
+        | ("broadcast", "theme:snapshotChanged") => {
+            Some(ClipboardHostCommand::SetAppearance(
+                decode_clipboard_appearance_payload(p),
+            ))
         }
         ("clipboard", "setSettings") => {
             let parsed: SettingsPayload = serde_json::from_value(p.clone()).unwrap_or_default();
@@ -362,21 +393,21 @@ fn try_connect_clipboard_pipe(diag: &GpuiHostDiagnostics) -> PipeConnectOutcome 
 /// 进程级持久化预载缓存：在 `Show` 创建窗口前到达的 Appearance / Settings / Groups / Queue / BlobsDir
 /// 会先暂存于此并在窗口首帧创建时原子灌入，同时跨 `purgeWindow` 重建保留最新态！
 #[derive(Default)]
-struct ClipboardRoleState {
-    window: Option<(AnyWindowHandle, Entity<ClipboardAppView>)>,
-    opening: bool,
-    blobs_dir: PathBuf,
-    max_thumbs: usize,
-    pending_appearance: Option<AppearancePayload>,
-    pending_settings: Option<SettingsPayload>,
-    pending_groups: Option<GroupsSnapshotDto>,
-    pending_queue: Option<QueueStateDto>,
-    pending_window_state: Option<WindowStatePayload>,
-    pending_items: Option<(QuerySnapshotDto, u64)>,
-    pending_trash: Option<(TrashSnapshotDto, u64)>,
-    pending_app_meta: HashMap<String, AppMetaDto>,
-    pending_show: Option<ShowPayload>,
-    deferred_after_open: Vec<ClipboardHostCommand>,
+pub(crate) struct ClipboardRoleState {
+    pub(crate) window: Option<(AnyWindowHandle, Entity<ClipboardAppView>)>,
+    pub(crate) opening: bool,
+    pub(crate) blobs_dir: PathBuf,
+    pub(crate) max_thumbs: usize,
+    pub(crate) pending_appearance: Option<AppearancePayload>,
+    pub(crate) pending_settings: Option<SettingsPayload>,
+    pub(crate) pending_groups: Option<GroupsSnapshotDto>,
+    pub(crate) pending_queue: Option<QueueStateDto>,
+    pub(crate) pending_window_state: Option<WindowStatePayload>,
+    pub(crate) pending_items: Option<(QuerySnapshotDto, u64)>,
+    pub(crate) pending_trash: Option<(TrashSnapshotDto, u64)>,
+    pub(crate) pending_app_meta: HashMap<String, AppMetaDto>,
+    pub(crate) pending_show: Option<ShowPayload>,
+    pub(crate) deferred_after_open: Vec<ClipboardHostCommand>,
 }
 
 fn build_clipboard_window_options(show: Option<&ShowPayload>) -> WindowOptions {
@@ -478,7 +509,7 @@ fn make_standalone_demo_items() -> QuerySnapshotDto {
     }
 }
 
-fn ensure_clipboard_window_and_show(
+pub(crate) fn ensure_clipboard_window_and_show(
     state: Rc<RefCell<ClipboardRoleState>>,
     show: ShowPayload,
     standalone: bool,
@@ -622,7 +653,140 @@ fn ensure_clipboard_window_and_show(
     .detach();
 }
 
-fn dispatch_command_to_view(
+/// 统一处理单条 `ClipboardHostCommand`（同时服务于统一宿 `--role main` 与降级入口 `--role clipboard`）。
+/// 返回 `true` 表示收到 `Shutdown` 命令。
+pub(crate) fn apply_clipboard_host_command(
+    st_rc: Rc<RefCell<ClipboardRoleState>>,
+    cmd: ClipboardHostCommand,
+    standalone: bool,
+    cx: &mut App,
+) -> bool {
+    match cmd {
+        ClipboardHostCommand::Shutdown => {
+            win32_bridge::cleanup_thread_local_sinks();
+            true
+        }
+        ClipboardHostCommand::Show(show_payload) => {
+            ensure_clipboard_window_and_show(st_rc, show_payload, standalone, cx);
+            false
+        }
+        ClipboardHostCommand::PurgeWindow => {
+            let handle_opt = {
+                let mut st = st_rc.borrow_mut();
+                st.window.take().map(|(h, _)| h)
+            };
+            win32_bridge::set_active_hwnd(0);
+            win32_bridge::cleanup_thread_local_sinks();
+            if let Some(h) = handle_opt {
+                let _ = h.update(cx, |_, window, _| {
+                    window.remove_window();
+                });
+                let is_hdd = crate::memory_governor::current_host_is_hdd();
+                let _ = trim_own_working_set(false, is_hdd);
+            }
+            false
+        }
+        other => {
+            let slot = {
+                let mut st = st_rc.borrow_mut();
+                if st.max_thumbs == 0 {
+                    st.max_thumbs = 180;
+                }
+                match &other {
+                    ClipboardHostCommand::SetAppearance(a) => {
+                        st.pending_appearance = Some(a.clone());
+                    }
+                    ClipboardHostCommand::SetSettings(s) => {
+                        st.pending_settings = Some(s.clone());
+                    }
+                    ClipboardHostCommand::SetGroups(g) => {
+                        st.pending_groups = Some(g.clone());
+                    }
+                    ClipboardHostCommand::SetQueueState(q) => {
+                        st.pending_queue = Some(q.clone());
+                    }
+                    ClipboardHostCommand::SetWindowState(ws) => {
+                        st.pending_window_state = Some(ws.clone());
+                    }
+                    ClipboardHostCommand::SetItemsSnapshot {
+                        snapshot,
+                        request_seq,
+                    } => {
+                        st.pending_items = Some((snapshot.clone(), *request_seq));
+                    }
+                    ClipboardHostCommand::SetTrashSnapshot {
+                        snapshot,
+                        request_seq,
+                    } => {
+                        st.pending_trash = Some((snapshot.clone(), *request_seq));
+                    }
+                    ClipboardHostCommand::UpsertAppMeta(m) => {
+                        for (k, v) in m {
+                            st.pending_app_meta.insert(k.clone(), v.clone());
+                        }
+                    }
+                    ClipboardHostCommand::SetBlobsDir(dir) => {
+                        st.blobs_dir = dir.clone();
+                    }
+                    ClipboardHostCommand::ConfigureCacheBudget(n) => {
+                        st.max_thumbs = (*n).clamp(32, 256);
+                    }
+                    _ => {}
+                }
+                if st.window.is_none() {
+                    if matches!(other, ClipboardHostCommand::RequestDiagnostics) {
+                        emit_idle_diagnostics(&st);
+                    } else if st.opening {
+                        st.deferred_after_open.push(other);
+                    }
+                    return false;
+                }
+                st.window.clone()
+            };
+            if let Some((handle, view)) = slot {
+                let _ = handle.update(cx, |_, window, cx| {
+                    view.update(cx, |v, cx| {
+                        dispatch_command_to_view(v, other, window, cx);
+                    });
+                });
+            }
+            false
+        }
+    }
+}
+
+/// 统一宿广播外观变更或语种刷新时，将实时主题/强调色/字体同步到已建与待建的剪贴板窗口
+pub(crate) fn sync_clipboard_appearance_from_host(
+    st_rc: &Rc<RefCell<ClipboardRoleState>>,
+    dark: bool,
+    accent: &str,
+    lang: Option<&str>,
+    cx: &mut App,
+) {
+    let slot = {
+        let mut st = st_rc.borrow_mut();
+        let entry = st
+            .pending_appearance
+            .get_or_insert_with(AppearancePayload::default);
+        entry.dark = dark;
+        entry.accent_color = accent.to_string();
+        if let Some(lg) = lang {
+            entry.language_tag = lg.to_string();
+        }
+        let payload_copy = entry.clone();
+        (st.window.clone(), payload_copy)
+    };
+    if let (Some((handle, view)), payload) = slot {
+        let _ = handle.update(cx, |_, window, cx| {
+            crate::theme_bridge::sync_window_rem_size(window);
+            view.update(cx, |v, cx| {
+                v.apply_appearance(payload, window, cx);
+            });
+        });
+    }
+}
+
+pub(crate) fn dispatch_command_to_view(
     view: &mut ClipboardAppView,
     cmd: ClipboardHostCommand,
     window: &mut gpui_kit::Window,
@@ -846,103 +1010,9 @@ pub fn run_clipboard_role_app(cfg: ClipboardRoleLaunchConfig, diag: GpuiHostDiag
                     for cmd in batch {
                         let st_rc = Rc::clone(&state_loop);
                         let should_quit = cx.update(|cx| {
-                            match cmd {
-                                ClipboardHostCommand::Shutdown => {
-                                    win32_bridge::cleanup_thread_local_sinks();
-                                    cx.quit();
-                                    return true;
-                                }
-                                ClipboardHostCommand::Show(show_payload) => {
-                                    ensure_clipboard_window_and_show(
-                                        st_rc,
-                                        show_payload,
-                                        standalone,
-                                        cx,
-                                    );
-                                    return false;
-                                }
-                                ClipboardHostCommand::PurgeWindow => {
-                                    let handle_opt = {
-                                        let mut st = st_rc.borrow_mut();
-                                        st.window.take().map(|(h, _)| h)
-                                    };
-                                    win32_bridge::set_active_hwnd(0);
-                                    win32_bridge::cleanup_thread_local_sinks();
-                                    if let Some(h) = handle_opt {
-                                        let _ = h.update(cx, |_, window, _| {
-                                            window.remove_window();
-                                        });
-                                        // 冷路径：窗口彻底销毁后温和修剪工作集
-                                        let _ = trim_own_working_set(false, false);
-                                    }
-                                    return false;
-                                }
-                                other => {
-                                    // 同步更新预载状态，确保未建窗或重建后仍保留最新权威状态
-                                    let slot = {
-                                        let mut st = st_rc.borrow_mut();
-                                        match &other {
-                                            ClipboardHostCommand::SetAppearance(a) => {
-                                                st.pending_appearance = Some(a.clone());
-                                            }
-                                            ClipboardHostCommand::SetSettings(s) => {
-                                                st.pending_settings = Some(s.clone());
-                                            }
-                                            ClipboardHostCommand::SetGroups(g) => {
-                                                st.pending_groups = Some(g.clone());
-                                            }
-                                            ClipboardHostCommand::SetQueueState(q) => {
-                                                st.pending_queue = Some(q.clone());
-                                            }
-                                            ClipboardHostCommand::SetWindowState(ws) => {
-                                                st.pending_window_state = Some(ws.clone());
-                                            }
-                                            ClipboardHostCommand::SetItemsSnapshot {
-                                                snapshot,
-                                                request_seq,
-                                            } => {
-                                                st.pending_items =
-                                                    Some((snapshot.clone(), *request_seq));
-                                            }
-                                            ClipboardHostCommand::SetTrashSnapshot {
-                                                snapshot,
-                                                request_seq,
-                                            } => {
-                                                st.pending_trash =
-                                                    Some((snapshot.clone(), *request_seq));
-                                            }
-                                            ClipboardHostCommand::UpsertAppMeta(m) => {
-                                                for (k, v) in m {
-                                                    st.pending_app_meta.insert(k.clone(), v.clone());
-                                                }
-                                            }
-                                            ClipboardHostCommand::SetBlobsDir(dir) => {
-                                                st.blobs_dir = dir.clone();
-                                            }
-                                            ClipboardHostCommand::ConfigureCacheBudget(n) => {
-                                                st.max_thumbs = (*n).clamp(32, 256);
-                                            }
-                                            _ => {}
-                                        }
-                                        if st.window.is_none() {
-                                            if matches!(other, ClipboardHostCommand::RequestDiagnostics)
-                                            {
-                                                emit_idle_diagnostics(&st);
-                                            } else if st.opening {
-                                                st.deferred_after_open.push(other);
-                                            }
-                                            return false;
-                                        }
-                                        st.window.clone()
-                                    };
-                                    if let Some((handle, view)) = slot {
-                                        let _ = handle.update(cx, |_, window, cx| {
-                                            view.update(cx, |v, cx| {
-                                                dispatch_command_to_view(v, other, window, cx);
-                                            });
-                                        });
-                                    }
-                                }
+                            if apply_clipboard_host_command(st_rc, cmd, standalone, cx) {
+                                cx.quit();
+                                return true;
                             }
                             false
                         });
@@ -1055,6 +1125,7 @@ mod tests {
             target: "search".into(),
             method: "show".into(),
             payload: json!({}),
+            ..Default::default()
         })
         .is_none());
 
@@ -1065,6 +1136,7 @@ mod tests {
                 target: "clipboard".into(),
                 method: "show".into(),
                 payload: json!({ "preserveFocus": true, "showEpoch": 5 }),
+                ..Default::default()
             }),
             Some(ClipboardHostCommand::Show(p)) if p.preserve_focus && p.show_epoch == 5
         ));
@@ -1076,6 +1148,7 @@ mod tests {
                 target: "clipboard".into(),
                 method: "trimCachesTiered".into(),
                 payload: json!({ "clearPreview": true, "keepHotThumbs": 24 }),
+                ..Default::default()
             }),
             Some(ClipboardHostCommand::TrimCachesTiered {
                 clear_preview: true,
@@ -1090,6 +1163,7 @@ mod tests {
                 target: "*".into(),
                 method: "appearance:changed".into(),
                 payload: json!({ "theme": "dark", "accentColor": "mint" }),
+                ..Default::default()
             }),
             Some(ClipboardHostCommand::SetAppearance(a)) if a.dark && a.accent_color == "mint"
         ));

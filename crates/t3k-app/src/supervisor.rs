@@ -4,22 +4,27 @@
 //! - 域 1 (`CoreHost`)：当前 `Tools3000.exe` 极稳常驻轻核（0 重型图形/FFmpeg/ONNX 依赖）；
 //! - 域 2 (`Domain2MainGpui`)：`Tools3000_GpuiHost.exe --role main`（Medium-IL，惰性启动，闲置可归 0 MB）；
 //! - 域 3a (`Domain3ClipboardGpui`)：`Tools3000_GpuiHost.exe --role clipboard`（Medium-IL，独立进程零阻塞）；
-//! - 域 3b (`Domain3WindowKit`)：`Tools3000_WindowKit.exe`（默认 0 进程，仅启用窗口管理子开关时拉起，30s 崩溃熔断）；
-//! - 域 4 (`Domain4MediaWorker`)：`Tools3000_MediaWorker.exe --worker=<mode>`（按需生灭，硬崩 0 连坐主内核）；
+//! - 域 3b (`Domain3WindowKit`)：已并入 P3 `Tools3000_Overlay.exe`（默认 0 进程，仅启用窗口管理子开关或视觉浮层时按需拉起，30s 崩溃熔断 + `--managed`/双工 `_c2h`/`_h2c` 管道接线）；
+//! - 域 4 (`Domain4MediaWorker`)：`Tools3000_Worker.exe --worker=<mode>`（按需生灭，硬崩 0 连坐主内核）；
 //! - 域 5 (`Domain5SearchService`)：`Tools3000_Service.exe`（严守 `DEMAND_START` 红线，仅显式搜索触发）。
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use t3k_config::ConfigStore;
 use t3k_ipc::{
-    CrashRecoveryDecision, WindowKitController, WindowKitDesiredAction, WindowKitFeatures,
+    CrashRecoveryDecision, DuplexPipeHostSession, DuplexPipeNames, FrameLimit, HostEnvelope,
+    MessageBridge, OutboundPriority, WindowKitController, WindowKitDesiredAction,
+    WindowKitFeatures,
 };
-use t3k_isolation::RuntimeNamespace;
+use t3k_isolation::{
+    RuntimeNamespace, build_current_user_pipe_sddl, probe_current_session_identity,
+};
 use t3k_logging::{t3k_info, t3k_warn};
 use t3k_search::{
     DemandStartDecision, SearchLifecycleTrigger, ViewportFilterOptions,
@@ -37,11 +42,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::BOOL;
 
 use crate::constants::{
-    EXE_GPUI_HOST, EXE_MEDIA_WORKER, EXE_SEARCH_SERVICE, EXE_WINDOW_KIT,
+    EXE_GPUI_HOST, EXE_OVERLAY_HOST, EXE_SEARCH_SERVICE, EXE_WORKER,
     FOREGROUND_GRANT_HOST_COMMANDS, FOREGROUND_GRANT_HOST_EVENTS,
     HUNG_HOST_PROBE_TIMEOUT_MS, HUNG_HOST_RECOVERY_COOLDOWN_MS, HUNG_HOST_STARTUP_GRACE_MS,
     SYSTEM_AUXILIARY_WINDOW_CLASSES,
 };
+use crate::managed_registry::{ManagedChildRegistry, ResidentRole};
 
 /// 仅对交互式窗口显隐指令执行假死探活（与 C++ `HungHostRecoveryPolicy.h` 100% 保持单一事实源）。
 #[inline]
@@ -283,9 +289,9 @@ pub enum SupervisedDomain {
     Domain2MainGpui,
     /// 域 3a：`Tools3000_GpuiHost.exe --role clipboard`（Medium-IL，独立进程零阻塞）
     Domain3ClipboardGpui,
-    /// 域 3b：`Tools3000_WindowKit.exe`（仅配置启用窗口管理子开关时按需启动，30s 崩溃熔断）
+    /// 域 3b：`Tools3000_Overlay.exe`（承载原 WindowKit 5 窗与全部 P3 视觉浮层，按需启动，30s 崩溃熔断）
     Domain3WindowKit,
-    /// 域 4：`Tools3000_MediaWorker.exe --worker=<mode>`（按需生灭，硬崩 0 连坐主内核）
+    /// 域 4：`Tools3000_Worker.exe --worker=<mode>`（按需生灭，硬崩 0 连坐主内核）
     Domain4MediaWorker,
     /// 域 5：`Tools3000_Service.exe`（严守 `DEMAND_START` 红线，仅显式搜索触发）
     Domain5SearchService,
@@ -313,14 +319,21 @@ impl SupervisedDomain {
     pub const fn executable_name(self) -> &'static str {
         match self {
             Self::Domain2MainGpui | Self::Domain3ClipboardGpui => EXE_GPUI_HOST,
-            Self::Domain3WindowKit => EXE_WINDOW_KIT,
-            Self::Domain4MediaWorker => EXE_MEDIA_WORKER,
+            Self::Domain3WindowKit => EXE_OVERLAY_HOST,
+            Self::Domain4MediaWorker => EXE_WORKER,
             Self::Domain5SearchService => EXE_SEARCH_SERVICE,
         }
     }
 
+    pub const fn overlay_executable_name() -> &'static str {
+        EXE_OVERLAY_HOST
+    }
+
     pub const fn requires_medium_il(self) -> bool {
-        matches!(self, Self::Domain2MainGpui | Self::Domain3ClipboardGpui)
+        matches!(
+            self,
+            Self::Domain2MainGpui | Self::Domain3ClipboardGpui | Self::Domain3WindowKit
+        )
     }
 }
 
@@ -344,6 +357,11 @@ pub struct ChildLaunchSpec {
     pub executable: PathBuf,
     pub args: Vec<String>,
     pub namespace_prefix: String,
+    pub data_dir: PathBuf,
+    pub allow_scm_service: bool,
+    pub pipe_prefix: Option<String>,
+    pub parent_pid: u32,
+    pub app_dir: PathBuf,
     pub medium_il: bool,
 }
 
@@ -376,7 +394,12 @@ impl ProcessSpawner for Win32ProcessSpawner {
         }
         let mut cmd = Command::new(&spec.executable);
         cmd.args(&spec.args);
+        cmd.env("TOOLS3000_DATA_ROOT", &spec.data_dir);
         cmd.env("TOOLS3000_RUNTIME_NS", &spec.namespace_prefix);
+        cmd.env(
+            "TOOLS3000_ALLOW_SCM_SERVICE",
+            if spec.allow_scm_service { "1" } else { "0" },
+        );
         let child = cmd
             .spawn()
             .map_err(|e| format!("拉起隔离域 {:?} 失败: {e}", spec.domain))?;
@@ -480,9 +503,13 @@ struct SupervisorInner {
 pub struct HostSupervisor {
     namespace: RuntimeNamespace,
     bin_dir: PathBuf,
+    data_dir: PathBuf,
     spawner: Arc<dyn ProcessSpawner>,
     hung_prober: Arc<dyn HungWindowProber>,
     shutdown_coordinator: Arc<ProcessShutdownCoordinator>,
+    pipe_seq: AtomicU64,
+    pipe_sessions: Mutex<HashMap<SupervisedDomain, DuplexPipeHostSession>>,
+    managed_registry: Arc<ManagedChildRegistry>,
     inner: Mutex<SupervisorInner>,
 }
 
@@ -492,9 +519,23 @@ impl HostSupervisor {
         bin_dir: PathBuf,
         shutdown_coordinator: Arc<ProcessShutdownCoordinator>,
     ) -> Self {
-        Self::with_backends(
+        let roaming = std::env::var_os("APPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let data_dir = namespace.resolve_data_dir(&bin_dir, &roaming);
+        Self::with_data_dir(namespace, bin_dir, data_dir, shutdown_coordinator)
+    }
+
+    pub fn with_data_dir(
+        namespace: RuntimeNamespace,
+        bin_dir: PathBuf,
+        data_dir: PathBuf,
+        shutdown_coordinator: Arc<ProcessShutdownCoordinator>,
+    ) -> Self {
+        Self::with_backends_and_data_dir(
             namespace,
             bin_dir,
+            data_dir,
             Arc::new(Win32ProcessSpawner::new()),
             Arc::new(Win32HungWindowProber),
             shutdown_coordinator,
@@ -509,16 +550,44 @@ impl HostSupervisor {
         hung_prober: Arc<dyn HungWindowProber>,
         shutdown_coordinator: Arc<ProcessShutdownCoordinator>,
     ) -> Self {
+        let data_dir = namespace.resolve_data_dir(&bin_dir, &std::env::temp_dir());
+        Self::with_backends_and_data_dir(
+            namespace,
+            bin_dir,
+            data_dir,
+            spawner,
+            hung_prober,
+            shutdown_coordinator,
+        )
+    }
+
+    pub fn with_backends_and_data_dir(
+        namespace: RuntimeNamespace,
+        bin_dir: PathBuf,
+        data_dir: PathBuf,
+        spawner: Arc<dyn ProcessSpawner>,
+        hung_prober: Arc<dyn HungWindowProber>,
+        shutdown_coordinator: Arc<ProcessShutdownCoordinator>,
+    ) -> Self {
         let mut slots = HashMap::new();
         for domain in SupervisedDomain::ALL {
             slots.insert(domain, DomainSlot::dormant(domain));
         }
+        let managed_registry = Arc::new(ManagedChildRegistry::new(
+            namespace.clone(),
+            bin_dir.clone(),
+            data_dir.clone(),
+        ));
         Self {
             namespace,
             bin_dir,
+            data_dir,
             spawner,
             hung_prober,
             shutdown_coordinator,
+            pipe_seq: AtomicU64::new(1),
+            pipe_sessions: Mutex::new(HashMap::new()),
+            managed_registry,
             inner: Mutex::new(SupervisorInner {
                 slots,
                 window_kit: WindowKitController::new(),
@@ -526,23 +595,77 @@ impl HostSupervisor {
         }
     }
 
-    /// 构造某隔离域的标准启动规格（严格绑定同机隔离命名空间）。
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
+    pub fn managed_registry(&self) -> Arc<ManagedChildRegistry> {
+        Arc::clone(&self.managed_registry)
+    }
+
+    /// 构造某隔离域的标准启动规格（严格绑定同机隔离命名空间与双管/父进程上下文）。
     pub fn build_launch_spec(
         &self,
         domain: SupervisedDomain,
         worker_mode: Option<&str>,
     ) -> ChildLaunchSpec {
+        self.build_launch_spec_with_pipe(domain, worker_mode, None)
+    }
+
+    /// 构造带 OVERLAPPED 双单向命名管道前缀的隔离域启动规格（100% 对齐 `--role <main|clipboard> --pipe <prefix> --parent-pid <selfPid> --app-dir <binDir>`）。
+    pub fn build_launch_spec_with_pipe(
+        &self,
+        domain: SupervisedDomain,
+        worker_mode: Option<&str>,
+        pipe_prefix: Option<&str>,
+    ) -> ChildLaunchSpec {
         let executable = self.bin_dir.join(domain.executable_name());
+        let self_pid = std::process::id();
         let mut args = match domain {
-            SupervisedDomain::Domain2MainGpui => vec!["--role".to_string(), "main".to_string()],
-            SupervisedDomain::Domain3ClipboardGpui => {
-                vec!["--role".to_string(), "clipboard".to_string()]
+            SupervisedDomain::Domain2MainGpui => {
+                let mut v = vec!["--role".to_string(), "main".to_string()];
+                if let Some(prefix) = pipe_prefix {
+                    v.push("--pipe".to_string());
+                    v.push(prefix.to_string());
+                }
+                v.push("--parent-pid".to_string());
+                v.push(self_pid.to_string());
+                v.push("--app-dir".to_string());
+                v.push(self.bin_dir.display().to_string());
+                v
             }
-            SupervisedDomain::Domain3WindowKit => vec!["--managed".to_string()],
+            SupervisedDomain::Domain3ClipboardGpui => {
+                let mut v = vec!["--role".to_string(), "clipboard".to_string()];
+                if let Some(prefix) = pipe_prefix {
+                    v.push("--pipe".to_string());
+                    v.push(prefix.to_string());
+                }
+                v.push("--parent-pid".to_string());
+                v.push(self_pid.to_string());
+                v.push("--app-dir".to_string());
+                v.push(self.bin_dir.display().to_string());
+                v
+            }
+            SupervisedDomain::Domain3WindowKit => {
+                let mut v = vec!["--managed".to_string()];
+                if let Some(prefix) = pipe_prefix {
+                    v.push("--pipe".to_string());
+                    v.push(prefix.to_string());
+                }
+                v.push("--parent-pid".to_string());
+                v.push(self_pid.to_string());
+                v.push("--app-dir".to_string());
+                v.push(self.bin_dir.display().to_string());
+                v
+            }
             SupervisedDomain::Domain4MediaWorker => {
                 let mode = worker_mode.unwrap_or("ocr").trim();
                 let safe_mode = if mode.is_empty() { "ocr" } else { mode };
-                vec![format!("--worker={safe_mode}")]
+                vec![
+                    format!("--worker={safe_mode}"),
+                    "--parent-pid".to_string(),
+                    self_pid.to_string(),
+                ]
             }
             SupervisedDomain::Domain5SearchService => vec!["--demand-start".to_string()],
         };
@@ -554,21 +677,64 @@ impl HostSupervisor {
             executable,
             args,
             namespace_prefix: self.namespace.prefix.clone(),
+            data_dir: self.data_dir.clone(),
+            allow_scm_service: self.namespace.allow_scm_service,
+            pipe_prefix: pipe_prefix.map(str::to_string),
+            parent_pid: self_pid,
+            app_dir: self.bin_dir.clone(),
             medium_il: domain.requires_medium_il(),
         }
     }
 
-    /// 按需确保 Domain 2 主 GPUI 或 Domain 3 独立剪贴板 GPUI 已拉起（返回 PID）。
+    /// 按需确保 Domain 2 主 GPUI 或 Domain 3 独立剪贴板 GPUI 已拉起（无管道轻量版，保留单测兼容）。
     pub fn ensure_gpui_domain(
         &self,
         domain: SupervisedDomain,
         now_ms: u64,
     ) -> Result<u32, String> {
+        self.ensure_gpui_domain_internal(domain, None, true, now_ms)
+    }
+
+    /// 按需确保 Domain 2/3 GPUI 宿主已拉起并绑定 OVERLAPPED 双单向 `_c2h`/`_h2c` 管道 (`DuplexPipeHostSession`)。
+    pub fn ensure_gpui_domain_with_bridge(
+        &self,
+        domain: SupervisedDomain,
+        bridge: Arc<MessageBridge>,
+        preserve_focus: bool,
+        now_ms: u64,
+    ) -> Result<u32, String> {
+        self.ensure_gpui_domain_internal(domain, Some(bridge), preserve_focus, now_ms)
+    }
+
+    /// 按需确保 P3 `Tools3000_Overlay.exe` 已拉起并绑定双工 `_c2h`/`_h2c` 管道 (`DuplexPipeHostSession`)。
+    pub fn ensure_overlay_domain_with_bridge(
+        &self,
+        bridge: Arc<MessageBridge>,
+        preserve_focus: bool,
+        now_ms: u64,
+    ) -> Result<u32, String> {
+        self.ensure_gpui_domain_internal(
+            SupervisedDomain::Domain3WindowKit,
+            Some(bridge),
+            preserve_focus,
+            now_ms,
+        )
+    }
+
+    fn ensure_gpui_domain_internal(
+        &self,
+        domain: SupervisedDomain,
+        bridge: Option<Arc<MessageBridge>>,
+        preserve_focus: bool,
+        now_ms: u64,
+    ) -> Result<u32, String> {
         if !matches!(
             domain,
-            SupervisedDomain::Domain2MainGpui | SupervisedDomain::Domain3ClipboardGpui
+            SupervisedDomain::Domain2MainGpui
+                | SupervisedDomain::Domain3ClipboardGpui
+                | SupervisedDomain::Domain3WindowKit
         ) {
-            return Err(format!("非法 GPUI 域标识: {domain:?}"));
+            return Err(format!("非法 UI/合成器域标识: {domain:?}"));
         }
         let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         let slot = guard
@@ -578,16 +744,93 @@ impl HostSupervisor {
         if slot.state == DomainRuntimeState::Running
             && let Some(pid) = slot.pid
         {
+            if !preserve_focus && pid != 0 {
+                let _ = unsafe { AllowSetForegroundWindow(pid) };
+            }
             return Ok(pid);
         }
-        let spec = self.build_launch_spec(domain, None);
-        let pid = self.spawner.spawn(&spec)?;
+
+        let mut pipe_prefix_opt = None;
+        let mut started_session = None;
+        if let Some(msg_bridge) = bridge {
+            let seq = self.pipe_seq.fetch_add(1, Ordering::Relaxed);
+            let self_pid = std::process::id();
+            let (sid, user_sid) = match probe_current_session_identity() {
+                Ok(id) => (id.session_id, id.user_sid),
+                Err(_) => (0, String::new()),
+            };
+            let tag = match domain {
+                SupervisedDomain::Domain2MainGpui => "gpui",
+                SupervisedDomain::Domain3ClipboardGpui => "clipboard",
+                SupervisedDomain::Domain3WindowKit => "overlay",
+                _ => "ui",
+            };
+            let prefix = format!(
+                "{}_{}_{}",
+                self.namespace.scoped_pipe_name(tag, sid, &user_sid),
+                self_pid,
+                seq
+            );
+            let sddl = build_current_user_pipe_sddl(&user_sid, true);
+            let names = DuplexPipeNames {
+                prefix: prefix.clone(),
+                c2h_pipe: format!("{prefix}_c2h"),
+                h2c_pipe: format!("{prefix}_h2c"),
+                sddl,
+            };
+            let sess = DuplexPipeHostSession::start(names, msg_bridge, FrameLimit::Ui32MiB, None)?;
+            pipe_prefix_opt = Some(prefix);
+            started_session = Some(sess);
+        }
+
+        let spec = self.build_launch_spec_with_pipe(domain, None, pipe_prefix_opt.as_deref());
+        let pid = match self.spawner.spawn(&spec) {
+            Ok(pid) => pid,
+            Err(err) => {
+                if let Some(sess) = started_session {
+                    sess.stop();
+                }
+                return Err(err);
+            }
+        };
+        if let Some(sess) = started_session {
+            self.pipe_sessions
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(domain, sess);
+        }
         slot.state = DomainRuntimeState::Running;
         slot.pid = Some(pid);
         slot.connected_since_tick_ms = now_ms.max(1);
         slot.launch_count = slot.launch_count.saturating_add(1);
+        if !preserve_focus && pid != 0 {
+            let _ = unsafe { AllowSetForegroundWindow(pid) };
+        }
         t3k_info!("按需拉起隔离域 {:?} 成功，PID={}", domain, pid);
         Ok(pid)
+    }
+
+    /// 向已建连隔离域的 `DuplexPipeHostSession` 非阻塞入队发送信封。
+    pub fn send_gpui_envelope(
+        &self,
+        domain: SupervisedDomain,
+        env: &HostEnvelope,
+        priority: OutboundPriority,
+    ) -> bool {
+        let guard = self.pipe_sessions.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(sess) = guard.get(&domain) else {
+            return false;
+        };
+        sess.send_envelope(env, priority).is_ok()
+    }
+
+    /// 查询当前活跃隔离域的命名管道前缀（供诊断与测试校验）。
+    pub fn active_pipe_prefix(&self, domain: SupervisedDomain) -> Option<String> {
+        self.pipe_sessions
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&domain)
+            .map(|s| s.names().prefix.clone())
     }
 
     /// 交互显隐命令前置假死探活自愈 + 显式前台移交裁决。
@@ -843,6 +1086,19 @@ impl HostSupervisor {
 
     /// 优雅停止全部主控子域（遵循搜索服务生命周期契约：主程序退出时绝不强制终止已按需拉起的搜索服务）。
     pub fn shutdown_managed_domains(&self) {
+        let drained_pipes: Vec<DuplexPipeHostSession> = self
+            .pipe_sessions
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .drain()
+            .map(|(_, s)| s)
+            .collect();
+        let shutdown_env = HostEnvelope::shutdown();
+        for sess in drained_pipes {
+            let _ = sess.send_envelope(&shutdown_env, OutboundPriority::ControlHigh);
+            sess.stop();
+        }
+
         let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         for domain in [
             SupervisedDomain::Domain2MainGpui,
@@ -860,14 +1116,33 @@ impl HostSupervisor {
             }
         }
         guard.window_kit.set_process_alive(false);
+        drop(guard);
+        self.managed_registry.shutdown_all();
     }
 
-    /// 获取全部 5 个隔离域的只读运行快照（保序输出）。
+    /// 获取全部 5 个隔离域的只读运行快照（保序输出，合并同一 `ManagedChildRegistry` 中的常驻实时状态）。
     pub fn snapshot_all_domains(&self) -> Vec<DomainSlotSnapshot> {
         let guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         SupervisedDomain::ALL
             .iter()
-            .filter_map(|d| guard.slots.get(d).map(DomainSlot::snapshot))
+            .filter_map(|d| {
+                let mut snap = guard.slots.get(d).map(DomainSlot::snapshot)?;
+                if snap.pid.is_none() {
+                    let role = match d {
+                        SupervisedDomain::Domain2MainGpui => Some(ResidentRole::GpuiHost),
+                        SupervisedDomain::Domain3WindowKit => Some(ResidentRole::OverlayHost),
+                        SupervisedDomain::Domain5SearchService => Some(ResidentRole::SearchService),
+                        _ => None,
+                    };
+                    if let Some(r) = role
+                        && let Some(rpid) = self.managed_registry.resident_pid(r)
+                    {
+                        snap.pid = Some(rpid);
+                        snap.state = DomainRuntimeState::Running;
+                    }
+                }
+                Some(snap)
+            })
             .collect()
     }
 
@@ -1127,5 +1402,87 @@ mod tests {
         assert!(!terminated
             .iter()
             .any(|(d, _)| *d == SupervisedDomain::Domain5SearchService));
+    }
+
+    #[test]
+    fn duplex_pipe_host_session_and_worker_exe_constants_wire_correctly() {
+        assert_eq!(
+            SupervisedDomain::Domain3WindowKit.executable_name(),
+            "Tools3000_Overlay.exe"
+        );
+        assert_eq!(
+            SupervisedDomain::Domain4MediaWorker.executable_name(),
+            "Tools3000_Worker.exe"
+        );
+        assert_eq!(
+            SupervisedDomain::overlay_executable_name(),
+            "Tools3000_Overlay.exe"
+        );
+
+        let mut ns = RuntimeNamespace::from_lookup(|_| None);
+        ns.prefix = format!("T3kSupPipe_{}", std::process::id());
+        ns.allow_scm_service = false;
+
+        let spawner = Arc::new(MockSpawner::new());
+        let prober = Arc::new(MockProber {
+            hung: AtomicBool::new(false),
+        });
+        let shutdown = Arc::new(ProcessShutdownCoordinator::new());
+        let data_dir = std::env::temp_dir().join(&ns.prefix);
+        let sup = HostSupervisor::with_backends_and_data_dir(
+            ns.clone(),
+            PathBuf::from(r"C:\test\bin"),
+            data_dir.clone(),
+            Arc::clone(&spawner) as Arc<dyn ProcessSpawner>,
+            Arc::clone(&prober) as Arc<dyn HungWindowProber>,
+            shutdown,
+        );
+
+        let bridge = Arc::new(MessageBridge::new());
+        let pid = sup
+            .ensure_gpui_domain_with_bridge(
+                SupervisedDomain::Domain2MainGpui,
+                bridge,
+                true,
+                1000,
+            )
+            .unwrap();
+        assert!(pid >= 4000);
+
+        let prefix = sup
+            .active_pipe_prefix(SupervisedDomain::Domain2MainGpui)
+            .expect("active duplex pipe prefix must exist");
+        let spawned = spawner.spawned.lock().unwrap();
+        let spec = spawned.last().unwrap();
+        assert_eq!(spec.data_dir, data_dir);
+        assert!(!spec.allow_scm_service);
+        assert_eq!(spec.pipe_prefix.as_deref(), Some(prefix.as_str()));
+        assert!(spec.args.windows(2).any(|w| w == ["--role", "main"]));
+        assert!(spec.args.windows(2).any(|w| w == ["--pipe", prefix.as_str()]));
+        assert!(spec.args.windows(2).any(|w| w[0] == "--parent-pid"));
+        assert!(spec.args.windows(2).any(|w| w == ["--app-dir", r"C:\test\bin"]));
+
+        drop(spawned);
+        let ov_pid = sup
+            .ensure_overlay_domain_with_bridge(Arc::new(MessageBridge::new()), true, 2000)
+            .unwrap();
+        assert!(ov_pid >= 4000);
+        let ov_prefix = sup
+            .active_pipe_prefix(SupervisedDomain::Domain3WindowKit)
+            .expect("active overlay duplex pipe prefix must exist");
+        let ov_spawned = spawner.spawned.lock().unwrap();
+        let ov_spec = ov_spawned.last().unwrap();
+        assert_eq!(
+            ov_spec.executable,
+            PathBuf::from(r"C:\test\bin\Tools3000_Overlay.exe")
+        );
+        assert!(ov_spec.medium_il);
+        assert!(ov_spec.args.iter().any(|a| a == "--managed"));
+        assert!(ov_spec.args.windows(2).any(|w| w == ["--pipe", ov_prefix.as_str()]));
+        drop(ov_spawned);
+
+        sup.shutdown_managed_domains();
+        assert!(sup.active_pipe_prefix(SupervisedDomain::Domain2MainGpui).is_none());
+        assert!(sup.active_pipe_prefix(SupervisedDomain::Domain3WindowKit).is_none());
     }
 }

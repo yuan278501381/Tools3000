@@ -67,8 +67,9 @@ impl InpaintWorkerHandler {
         }
 
         let mask_gray8 = Self::bgra_mask_to_gray8(&mask_bgra)?;
+        let strength = contract.strength.unwrap_or(DEFAULT_INPAINT_STRENGTH).clamp(1, 32);
         let (repaired, tier, _) =
-            inpaint_region_auto(&input_bgra, &mask_gray8, DEFAULT_INPAINT_STRENGTH, false)
+            inpaint_region_auto(&input_bgra, &mask_gray8, strength, false)
                 .ok_or_else(|| {
                     WorkerError::ExecutionFailed(
                         "inpaint_region_auto returned empty result".to_string(),

@@ -55,7 +55,7 @@ impl SettingsAppView {
             .map(|s| Value::String(s.clone()))
             .collect();
         let msg = if added.len() == 1 {
-            i18n::tr_zh_fmt_str("已通过拖放收藏目录：{{v1}}", &[("v1", &format!("{}", added[0]))])
+            i18n::tr_zh_fmt_str("已通过拖放收藏目录：{{v1}}", &[("v1", &added[0].to_string())])
         } else {
             i18n::tr_zh_fmt_str("已通过拖放批量收藏 {{count}} 个常用目录", &[("count", &format!("{}", added.len()))])
         };
@@ -236,7 +236,7 @@ impl SettingsAppView {
                                         this.invoke_host_action_and_refresh(
                                             "dialog.addFavorite",
                                             json!({ "path": norm_p }),
-                                            i18n::tr_zh_fmt_str("已收藏目录：{{norm_p}}", &[("norm_p", &format!("{}", norm_p))]),
+                                            i18n::tr_zh_fmt_str("已收藏目录：{{norm_p}}", &[("norm_p", &norm_p.to_string())]),
                                             "dialog_enhancer",
                                             cx,
                                         );
@@ -559,9 +559,9 @@ impl SettingsAppView {
                                                             "fixed": next_fixed,
                                                         }),
                                                         if next_fixed {
-                                                            i18n::tr_zh_fmt_str("已为 {{proc_pin}} 固定专属工作区", &[("proc_pin", &format!("{}", proc_pin))])
+                                                            i18n::tr_zh_fmt_str("已为 {{proc_pin}} 固定专属工作区", &[("proc_pin", &proc_pin.to_string())])
                                                         } else {
-                                                            i18n::tr_zh_fmt_str("已取消 {{proc_pin}} 的固定工作区", &[("proc_pin", &format!("{}", proc_pin))])
+                                                            i18n::tr_zh_fmt_str("已取消 {{proc_pin}} 的固定工作区", &[("proc_pin", &proc_pin.to_string())])
                                                         },
                                                         "dialog_enhancer",
                                                         cx,
@@ -579,7 +579,7 @@ impl SettingsAppView {
                                                     this.invoke_host_action_and_refresh(
                                                         "dialog.removeAppMemory",
                                                         json!({ "processName": proc_del }),
-                                                        i18n::tr_zh_fmt_str("已删除 {{proc_del}} 的路径记忆", &[("proc_del", &format!("{}", proc_del))]),
+                                                        i18n::tr_zh_fmt_str("已删除 {{proc_del}} 的路径记忆", &[("proc_del", &proc_del.to_string())]),
                                                         "dialog_enhancer",
                                                         cx,
                                                     );
@@ -683,7 +683,7 @@ impl SettingsAppView {
                                         this.invoke_host_action_and_refresh(
                                             "dialog.setBlacklist",
                                             json!({ "blacklist": next }),
-                                            i18n::tr_zh_fmt_str("已将 {{p_rm}} 移出对话框黑名单", &[("p_rm", &format!("{}", p_rm))]),
+                                            i18n::tr_zh_fmt_str("已将 {{p_rm}} 移出对话框黑名单", &[("p_rm", &p_rm.to_string())]),
                                             "dialog_enhancer",
                                             cx,
                                         );
@@ -745,7 +745,7 @@ impl SettingsAppView {
                                         }
                                         this.dialog_blacklist = next.clone();
                                         let toast_msg = if added.len() == 1 {
-                                            i18n::tr_zh_fmt_str("已将 {{v1}} 加入对话框黑名单", &[("v1", &format!("{}", added[0]))])
+                                            i18n::tr_zh_fmt_str("已将 {{v1}} 加入对话框黑名单", &[("v1", &added[0].to_string())])
                                         } else {
                                             i18n::tr_zh_fmt_str("已批量将 {{count}} 个进程加入对话框黑名单", &[("count", &format!("{}", added.len()))])
                                         };
@@ -901,12 +901,12 @@ impl SettingsAppView {
                                                             if already {
                                                                 i18n::tr_zh_fmt_str(
                                                                     "已移出黑名单：{{proc_s}}",
-                                                                    &[("proc_s", &format!("{}", proc_s))],
+                                                                    &[("proc_s", proc_s)],
                                                                 )
                                                             } else {
                                                                 i18n::tr_zh_fmt_str(
                                                                     "已加入黑名单：{{proc_s}}",
-                                                                    &[("proc_s", &format!("{}", proc_s))],
+                                                                    &[("proc_s", proc_s)],
                                                                 )
                                                             },
                                                             "dialog_enhancer",

@@ -4,14 +4,15 @@
 # @t3k-e2e-id: lifecycle
 # @t3k-e2e-tier: release
 # @t3k-e2e-order: 10
-# @t3k-e2e-depends: Tools3000, Tools3000Core, Tools3000_Service, Plugin_Capture, Plugin_Search, gpui
-# @t3k-e2e-paths: scripts/verify_lifecycle.ps1, src/ui_gpui/gpui_host/src
+# @t3k-e2e-depends: t3k-app, t3k-service, tools3000_gpui_host, t3k-overlay-host
+# @t3k-e2e-paths: scripts/verify_lifecycle.ps1, crates/t3k-app/src, crates/t3k-overlay-host/src, src/ui_gpui/gpui_host/src
 # @t3k-e2e-desktop: exclusive
 # @t3k-e2e-args: -BinDirectory {BIN_DIR} -SkipEmbeddedUnitTests
 # @t3k-e2e-desc: 全模块生命周期、截图取消自愈、搜索按需常驻与停机收割端到端门禁
 # ─────────────────────────────────────────────────────────────────────────────
 param(
     [string]$BinDirectory = "",
+    [string]$Namespace = "Tools3000RustE2E",
     [switch]$SkipEmbeddedUnitTests = $false
 )
 
@@ -37,18 +38,24 @@ public static class LifecycleHarness {
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassNameW(IntPtr h, StringBuilder s, int max);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowTextW(IntPtr h, StringBuilder s, int max);
 
-    public static IntPtr FindByClassForProcess(string wanted, uint pid) {
+    public static IntPtr FindByClassForPids(string wanted, uint[] pids) {
+        if (pids == null || pids.Length == 0) return IntPtr.Zero;
+        var set = new HashSet<uint>(pids);
         IntPtr result = IntPtr.Zero;
         EnumWindows((h, l) => {
             uint windowPid;
             GetWindowThreadProcessId(h, out windowPid);
-            if (windowPid != pid) return true;
+            if (!set.Contains(windowPid)) return true;
             var cls = new StringBuilder(256);
             GetClassNameW(h, cls, 256);
             if (cls.ToString() == wanted) { result = h; return false; }
             return true;
         }, IntPtr.Zero);
         return result;
+    }
+
+    public static IntPtr FindByClassForProcess(string wanted, uint pid) {
+        return FindByClassForPids(wanted, new uint[] { pid });
     }
 
     public static IntPtr FindVisibleByTitleContainsForProcess(string titleSubstring, uint pid) {
@@ -119,7 +126,11 @@ Show-AuditHeader
 # 终止 Program Files 中由 SCM 托管的真实服务。
 $ProjectRoot = Split-Path -Parent $PSScriptRoot
 $ResolvedBinDirectory = if ([string]::IsNullOrWhiteSpace($BinDirectory)) {
-    Join-Path $ProjectRoot "deploy_dist"
+    $c1 = Join-Path $ProjectRoot "deploy_dist"
+    $c2 = Join-Path $ProjectRoot "target\release"
+    if (Test-Path -LiteralPath (Join-Path $c1 "Tools3000.exe")) { $c1 }
+    elseif (Test-Path -LiteralPath (Join-Path $c2 "Tools3000.exe")) { $c2 }
+    else { $c1 }
 } elseif ([System.IO.Path]::IsPathRooted($BinDirectory)) {
     $BinDirectory
 } else {
@@ -173,6 +184,8 @@ $exePath = (Resolve-Path -LiteralPath $exePath).Path
 $TestBinDirectory = Split-Path -Parent $exePath
 $TestServicePath = [System.IO.Path]::GetFullPath((Join-Path $TestBinDirectory "Tools3000_Service.exe"))
 $TestGpuiHostPath = [System.IO.Path]::GetFullPath((Join-Path $TestBinDirectory "Tools3000_GpuiHost.exe"))
+$TestOverlayHostPath = [System.IO.Path]::GetFullPath((Join-Path $TestBinDirectory "Tools3000_Overlay.exe"))
+$TestWorkerPath = [System.IO.Path]::GetFullPath((Join-Path $TestBinDirectory "Tools3000_Worker.exe"))
 $HarnessRoot = Join-Path $ProjectRoot "build\lifecycle-harness-$PID"
 $HarnessLocalAppData = Join-Path $HarnessRoot "LocalAppData"
 $HarnessRoamingAppData = Join-Path $HarnessRoot "RoamingAppData"
@@ -181,7 +194,11 @@ New-Item -ItemType Directory -Path $HarnessLocalAppData, $HarnessRoamingAppData,
 $HarnessEnvironment = @{
     LOCALAPPDATA = $HarnessLocalAppData
     APPDATA = $HarnessRoamingAppData
+    TOOLS3000_RUNTIME_NS = $Namespace
+    TOOLS3000_DATA_DIR = $HarnessDataRoot
     TOOLS3000_DATA_ROOT = $HarnessDataRoot
+    TOOLS3000_ALLOW_SCM_SERVICE = "0"
+    TOOLS3000_REPO_ISOLATION_ROOT = $ProjectRoot
     TOOLS3000_TEST_MODE = "1"
 }
 
@@ -210,11 +227,13 @@ function Test-IsHarnessExecutable($Process) {
     $full = [System.IO.Path]::GetFullPath($candidate)
     return $full.Equals($exePath, [System.StringComparison]::OrdinalIgnoreCase) -or
         $full.Equals($TestServicePath, [System.StringComparison]::OrdinalIgnoreCase) -or
-        $full.Equals($TestGpuiHostPath, [System.StringComparison]::OrdinalIgnoreCase)
+        $full.Equals($TestGpuiHostPath, [System.StringComparison]::OrdinalIgnoreCase) -or
+        $full.Equals($TestOverlayHostPath, [System.StringComparison]::OrdinalIgnoreCase) -or
+        $full.Equals($TestWorkerPath, [System.StringComparison]::OrdinalIgnoreCase)
 }
 
 function Get-HarnessProcesses {
-    return @(Get-Process -Name "Tools3000", "Tools3000_Service", "Tools3000_GpuiHost" `
+    return @(Get-Process -Name "Tools3000", "Tools3000_Service", "Tools3000_GpuiHost", "Tools3000_Overlay", "Tools3000_Worker" `
         -ErrorAction SilentlyContinue | Where-Object { Test-IsHarnessExecutable $_ })
 }
 
@@ -223,15 +242,39 @@ function Get-HarnessGpuiHosts {
         Where-Object { Test-IsHarnessExecutable $_ })
 }
 
+function Get-HarnessOverlayHosts {
+    return @(Get-Process -Name "Tools3000_Overlay" -ErrorAction SilentlyContinue |
+        Where-Object { Test-IsHarnessExecutable $_ })
+}
+
 function Get-HarnessSearchServices {
     return @(Get-Process -Name "Tools3000_Service" -ErrorAction SilentlyContinue |
         Where-Object { Test-IsHarnessExecutable $_ })
 }
 
+function Get-HarnessVisualPids([uint32]$RootPid) {
+    $pids = New-Object 'System.Collections.Generic.List[uint32]'
+    $pids.Add($RootPid) | Out-Null
+    foreach ($ov in @(Get-HarnessOverlayHosts)) {
+        $pids.Add([uint32]$ov.Id) | Out-Null
+    }
+    return @($pids.ToArray())
+}
+
+function Resolve-HarnessLogPath {
+    $nsLog = Join-Path $HarnessDataRoot ("logs\{0}_host.log" -f $Namespace)
+    if (Test-Path -LiteralPath $nsLog -PathType Leaf) { return $nsLog }
+    $legacyLog = Join-Path $HarnessDataRoot "logs\tools3000.log"
+    if (Test-Path -LiteralPath $legacyLog -PathType Leaf) { return $legacyLog }
+    $anyLog = Get-ChildItem -LiteralPath (Join-Path $HarnessDataRoot "logs") -Filter "*.log" -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+    if ($anyLog) { return $anyLog.FullName }
+    return $nsLog
+}
+
 function Get-RegisteredHarnessHotkeyId([string]$Name) {
-    $logPath = Join-Path $HarnessDataRoot "logs\tools3000.log"
     $pattern = 'name=' + [regex]::Escape($Name) + ',\s*def=.*\bid=(\d+)'
     for ($attempt = 0; $attempt -lt 20; $attempt++) {
+        $logPath = Resolve-HarnessLogPath
         if (Test-Path -LiteralPath $logPath -PathType Leaf) {
             $matches = @(Select-String -LiteralPath $logPath -Pattern $pattern -AllMatches)
             if ($matches.Count -gt 0) {
@@ -329,7 +372,7 @@ Get-HarnessProcesses | Stop-Process -Force -ErrorAction SilentlyContinue
 Start-Sleep -Milliseconds 500
 
 Write-Host "`n── [1/5] 启动待测应用并验证静默状态 ──" -ForegroundColor Yellow
-$proc = Start-Process $exePath -ArgumentList "--no-elevate", "--force-portable-search-service", "--lifecycle-test-instance" `
+$proc = Start-Process $exePath -ArgumentList "--no-elevate", "--force-portable-search-service", "--lifecycle-test-instance", "--namespace", $Namespace `
     -Environment $HarnessEnvironment -PassThru
 Start-Sleep -Seconds 2
 
@@ -340,7 +383,7 @@ if ($proc.HasExited) {
 Write-Host "[OK] Tools3000 启动成功 (PID: $($proc.Id))" -ForegroundColor Green
 
 # 启动日志纯净度门禁：断言在交互桌面环境下启动严禁出现托盘创建失败警告或自愈定时器
-$initialLogPath = Join-Path $HarnessDataRoot "logs\tools3000.log"
+$initialLogPath = Resolve-HarnessLogPath
 Test-StartupLogCleanliness -LogPath $initialLogPath
 
 # 后台宿主预载、设置页状态查询和普通应用启动都不能提前拉起重型索引进程。
@@ -378,7 +421,7 @@ if (Get-HarnessSearchServices) {
 Write-Host "[OK] 从未唤起搜索时，Tools3000 退出也不会启动索引服务" -ForegroundColor Green
 
 # 启动第二轮进程，继续验证显式唤起与唤起后常驻。
-$proc = Start-Process $exePath -ArgumentList "--no-elevate", "--force-portable-search-service", "--lifecycle-test-instance" `
+$proc = Start-Process $exePath -ArgumentList "--no-elevate", "--force-portable-search-service", "--lifecycle-test-instance", "--namespace", $Namespace `
     -Environment $HarnessEnvironment -PassThru
 Start-Sleep -Seconds 2
 if ($proc.HasExited) {
@@ -392,8 +435,8 @@ Write-Host "  -> 触发动态截图快捷键: $captureHotkeyStr" -ForegroundColo
 Invoke-HarnessHotkey $proc "Screenshot"
 $captureWindow = [IntPtr]::Zero
 for ($i = 0; $i -lt 20; $i++) {
-    $captureWindow = [LifecycleHarness]::FindByClassForProcess(
-        "Tools3000_CaptureOverlay", [uint32]$proc.Id)
+    $captureWindow = [LifecycleHarness]::FindByClassForPids(
+        "Tools3000_CaptureOverlay", (Get-HarnessVisualPids ([uint32]$proc.Id)))
     if ($captureWindow -ne [IntPtr]::Zero -and [LifecycleHarness]::IsWindowVisible($captureWindow)) { break }
     Start-Sleep -Milliseconds 100
 }
@@ -402,8 +445,8 @@ if ($captureWindow -eq [IntPtr]::Zero -or -not [LifecycleHarness]::IsWindowVisib
 }
 
 # 验证 HUD 快捷键操作提示微晶卡片生命周期联动
-$hintWindow = [LifecycleHarness]::FindByClassForProcess(
-    "Tools3000_ShortcutHintOverlay", [uint32]$proc.Id)
+$hintWindow = [LifecycleHarness]::FindByClassForPids(
+    "Tools3000_ShortcutHintOverlay", (Get-HarnessVisualPids ([uint32]$proc.Id)))
 if ($hintWindow -ne [IntPtr]::Zero -and [LifecycleHarness]::IsWindowVisible($hintWindow)) {
     Write-Host "  -> 联动验证：HUD 快捷键操作提示微晶卡片同步唤起 (HWND: 0x$($hintWindow.ToString('X8')))" -ForegroundColor DarkGray
 }
@@ -420,8 +463,8 @@ if ([LifecycleHarness]::IsWindowVisible($captureWindow)) {
     throw 'Esc 后截图覆盖层仍可见，取消路径没有完成。'
 }
 for ($i = 0; $i -lt 20; $i++) {
-    $hintWindow = [LifecycleHarness]::FindByClassForProcess(
-        "Tools3000_ShortcutHintOverlay", [uint32]$proc.Id)
+    $hintWindow = [LifecycleHarness]::FindByClassForPids(
+        "Tools3000_ShortcutHintOverlay", (Get-HarnessVisualPids ([uint32]$proc.Id)))
     if ($hintWindow -eq [IntPtr]::Zero -or -not [LifecycleHarness]::IsWindowVisible($hintWindow)) { break }
     Start-Sleep -Milliseconds 100
 }
@@ -434,8 +477,8 @@ Write-Host "  -> 再次触发截图 (验证原子自愈与零死锁)" -Foregroun
 Invoke-HarnessHotkey $proc "Screenshot"
 $secondCaptureWindow = [IntPtr]::Zero
 for ($i = 0; $i -lt 20; $i++) {
-    $secondCaptureWindow = [LifecycleHarness]::FindByClassForProcess(
-        "Tools3000_CaptureOverlay", [uint32]$proc.Id)
+    $secondCaptureWindow = [LifecycleHarness]::FindByClassForPids(
+        "Tools3000_CaptureOverlay", (Get-HarnessVisualPids ([uint32]$proc.Id)))
     if ($secondCaptureWindow -ne [IntPtr]::Zero -and [LifecycleHarness]::IsWindowVisible($secondCaptureWindow)) { break }
     Start-Sleep -Milliseconds 100
 }
@@ -459,8 +502,8 @@ Write-Host "  -> 触发动态录屏选区快捷键: $recordHotkeyStr" -Foregroun
 Invoke-HarnessHotkey $proc "Record"
 $recordWindow = [IntPtr]::Zero
 for ($i = 0; $i -lt 20; $i++) {
-    $recordWindow = [LifecycleHarness]::FindByClassForProcess(
-        "Tools3000_CaptureOverlay", [uint32]$proc.Id)
+    $recordWindow = [LifecycleHarness]::FindByClassForPids(
+        "Tools3000_CaptureOverlay", (Get-HarnessVisualPids ([uint32]$proc.Id)))
     if ($recordWindow -ne [IntPtr]::Zero -and [LifecycleHarness]::IsWindowVisible($recordWindow)) { break }
     Start-Sleep -Milliseconds 100
 }
@@ -469,8 +512,8 @@ if ($recordWindow -eq [IntPtr]::Zero -or -not [LifecycleHarness]::IsWindowVisibl
 }
 
 # 验证 HUD 快捷键操作提示微晶卡片在录屏选区阶段联动
-$hintWindow = [LifecycleHarness]::FindByClassForProcess(
-    "Tools3000_ShortcutHintOverlay", [uint32]$proc.Id)
+$hintWindow = [LifecycleHarness]::FindByClassForPids(
+    "Tools3000_ShortcutHintOverlay", (Get-HarnessVisualPids ([uint32]$proc.Id)))
 if ($hintWindow -ne [IntPtr]::Zero -and [LifecycleHarness]::IsWindowVisible($hintWindow)) {
     Write-Host "  -> 联动验证：录屏选区 HUD 快捷键卡片同步唤起 (HWND: 0x$($hintWindow.ToString('X8')))" -ForegroundColor DarkGray
 }
@@ -487,8 +530,8 @@ if ([LifecycleHarness]::IsWindowVisible($recordWindow)) {
     throw 'Esc 后录屏选区覆盖层仍可见，取消路径没有完成。'
 }
 for ($i = 0; $i -lt 20; $i++) {
-    $hintWindow = [LifecycleHarness]::FindByClassForProcess(
-        "Tools3000_ShortcutHintOverlay", [uint32]$proc.Id)
+    $hintWindow = [LifecycleHarness]::FindByClassForPids(
+        "Tools3000_ShortcutHintOverlay", (Get-HarnessVisualPids ([uint32]$proc.Id)))
     if ($hintWindow -eq [IntPtr]::Zero -or -not [LifecycleHarness]::IsWindowVisible($hintWindow)) { break }
     Start-Sleep -Milliseconds 100
 }
@@ -501,8 +544,8 @@ Write-Host "  -> 再次触发录屏选区 (验证原子自愈与零死锁)" -For
 Invoke-HarnessHotkey $proc "Record"
 $secondRecordWindow = [IntPtr]::Zero
 for ($i = 0; $i -lt 20; $i++) {
-    $secondRecordWindow = [LifecycleHarness]::FindByClassForProcess(
-        "Tools3000_CaptureOverlay", [uint32]$proc.Id)
+    $secondRecordWindow = [LifecycleHarness]::FindByClassForPids(
+        "Tools3000_CaptureOverlay", (Get-HarnessVisualPids ([uint32]$proc.Id)))
     if ($secondRecordWindow -ne [IntPtr]::Zero -and [LifecycleHarness]::IsWindowVisible($secondRecordWindow)) { break }
     Start-Sleep -Milliseconds 100
 }
@@ -521,29 +564,21 @@ if ([LifecycleHarness]::IsWindowVisible($secondRecordWindow)) {
 }
 Write-Host "[OK] 录屏选区生命周期与取消路径自愈测试 PASS" -ForegroundColor Green
 
-# 2.3 剪贴板全矩阵注入与内存修剪零破坏审计 (由 CAT-TIA 调度时已由 Tools3000Tests_Capture 覆盖，免重复重跑)
+# 2.3 剪贴板全矩阵注入与内存修剪零破坏审计 (由 CAT-TIA 调度时已由 cargo test -p t3k-clipboard 覆盖，免重复重跑)
 if ($SkipEmbeddedUnitTests) {
-    Write-Host "  -> 已启用 -SkipEmbeddedUnitTests (由单元测试矩阵覆盖 ClipboardUtilsTest.*，免重复执行)" -ForegroundColor DarkGray
+    Write-Host "  -> 已启用 -SkipEmbeddedUnitTests (由 Rust 单元测试矩阵覆盖 t3k-clipboard，免重复执行)" -ForegroundColor DarkGray
 } else {
-    Write-Host "  -> 执行剪贴板全矩阵注入 (PNG/CF_DIBV5/CF_DIB/CF_BITMAP/CF_HDROP) 与内存修剪零破坏门禁" -ForegroundColor DarkGray
-    $testExeCandidates = @(
-        (Join-Path $TestBinDirectory "Tools3000Tests_Capture.exe"),
-        (Join-Path $ProjectRoot "build\bin\Release\Tools3000Tests_Capture.exe"),
-        (Join-Path $ProjectRoot "build\bin\Tools3000Tests_Capture.exe"),
-        (Join-Path $TestBinDirectory "Tools3000Tests.exe"),
-        (Join-Path $ProjectRoot "build\bin\Release\Tools3000Tests.exe"),
-        (Join-Path $ProjectRoot "build\bin\Tools3000Tests.exe")
-    )
-    $testExe = $testExeCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
-    if ($testExe) {
-        & $testExe --gtest_filter=ClipboardUtilsTest.*
+    Write-Host "  -> 执行剪贴板全矩阵单元测试 (cargo test -p t3k-clipboard) 与内存修剪零破坏门禁" -ForegroundColor DarkGray
+    Push-Location $ProjectRoot
+    try {
+        & cargo test -p t3k-clipboard --quiet
         if ($LASTEXITCODE -ne 0) {
-            throw "剪贴板多格式注入与物理内存修剪零破坏审计门禁失败！退出码: $LASTEXITCODE"
+            throw "t3k-clipboard 剪贴板单元测试与物理内存修剪门禁失败！退出码: $LASTEXITCODE"
         }
-        Write-Host "[OK] 剪贴板多矩阵注入与内存修剪零破坏门禁 PASS" -ForegroundColor Green
-    } else {
-        Write-Host "[WARN] 未检测到 Capture 单元测试可执行文件，跳过单测级剪贴板深度矩阵断言" -ForegroundColor Yellow
+    } finally {
+        Pop-Location
     }
+    Write-Host "[OK] t3k-clipboard 剪贴板多格式与内存修剪门禁 PASS" -ForegroundColor Green
 }
 
 # 3. 搜索窗口与索引服务按需唤醒生命周期
@@ -710,7 +745,7 @@ if (Get-Process -Id $proc.Id -ErrorAction SilentlyContinue) {
         $orphanGpui | Stop-Process -Force -ErrorAction SilentlyContinue
         exit 1
     }
-    $finalLogPath = Join-Path $HarnessDataRoot "logs\tools3000.log"
+    $finalLogPath = Resolve-HarnessLogPath
     Test-StartupLogCleanliness -LogPath $finalLogPath
 }
 

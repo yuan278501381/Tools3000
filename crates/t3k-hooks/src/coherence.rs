@@ -37,8 +37,8 @@ pub struct SharedInputCoherenceBlock {
     pub host_flags: AtomicU32,
     /// offset 16: 每次 WindowKit 消费 `Alt+*` 组合键即递增，同步熔断宿主 `Double+Alt` 误触。
     pub alt_combo_seq: AtomicU64,
-    /// offset 24: 预留扩展字段。
-    pub reserved1: AtomicU64,
+    /// offset 24: P1 原子写入的 `InputContextBits` 低 64 位镜像（供 P3 1ns 原子只读）。
+    pub host_context_bits: AtomicU64,
     /// offset 32..63: 缓存行填充至 64 字节。
     pub padding: [u8; 32],
 }
@@ -51,7 +51,7 @@ const _: () = {
     assert!(offset_of!(SharedInputCoherenceBlock, flags) == 8);
     assert!(offset_of!(SharedInputCoherenceBlock, host_flags) == 12);
     assert!(offset_of!(SharedInputCoherenceBlock, alt_combo_seq) == 16);
-    assert!(offset_of!(SharedInputCoherenceBlock, reserved1) == 24);
+    assert!(offset_of!(SharedInputCoherenceBlock, host_context_bits) == 24);
 };
 
 impl SharedInputCoherenceBlock {
@@ -63,7 +63,7 @@ impl SharedInputCoherenceBlock {
             flags: AtomicU32::new(0),
             host_flags: AtomicU32::new(0),
             alt_combo_seq: AtomicU64::new(0),
-            reserved1: AtomicU64::new(0),
+            host_context_bits: AtomicU64::new(0),
             padding: [0u8; 32],
         }
     }
@@ -168,7 +168,7 @@ impl SharedInputCoherence {
             (*blk).flags.store(0, Ordering::Relaxed);
             (*blk).host_flags.store(0, Ordering::Relaxed);
             (*blk).alt_combo_seq.store(0, Ordering::Relaxed);
-            (*blk).reserved1.store(0, Ordering::Relaxed);
+            (*blk).host_context_bits.store(0, Ordering::Relaxed);
             (*blk).magic.store(COHERENCE_MAGIC, Ordering::Release);
 
             self.active_block.store(blk, Ordering::Release);
@@ -367,6 +367,19 @@ impl SharedInputCoherence {
             blk.alt_combo_seq.fetch_add(1, Ordering::Release);
         }
     }
+
+    #[inline]
+    pub fn write_host_context_bits(&self, bits: u64) {
+        if let Some(blk) = self.current_valid_block() {
+            blk.host_context_bits.store(bits, Ordering::Release);
+        }
+    }
+
+    #[inline]
+    pub fn host_context_bits(&self) -> u64 {
+        self.current_valid_block()
+            .map_or(0, |b| b.host_context_bits.load(Ordering::Acquire))
+    }
 }
 
 impl Drop for SharedInputCoherence {
@@ -388,7 +401,7 @@ mod tests {
         assert_eq!(offset_of!(SharedInputCoherenceBlock, flags), 8);
         assert_eq!(offset_of!(SharedInputCoherenceBlock, host_flags), 12);
         assert_eq!(offset_of!(SharedInputCoherenceBlock, alt_combo_seq), 16);
-        assert_eq!(offset_of!(SharedInputCoherenceBlock, reserved1), 24);
+        assert_eq!(offset_of!(SharedInputCoherenceBlock, host_context_bits), 24);
         assert_eq!(
             mapping_name_for_host_pid(12345),
             r"Local\Tools3000_InputCoherence_12345"

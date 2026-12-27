@@ -148,6 +148,7 @@ pub(super) struct StepCatalogItem {
     pub keywords: &'static str,
 }
 
+#[allow(clippy::too_many_arguments)]
 const fn step_item(
     id: &'static str,
     category: StepCategory,
@@ -650,14 +651,13 @@ pub(super) fn workflow_token_label(tok: &str) -> Option<String> {
     if !matches!(
         trimmed,
         "selected_text" | "selected_files" | "clipboard" | "region_capture" | "smart_auto" | ""
-    ) {
-        if let Some((_, lbl)) = super::workflows_script::wf_all_step_options()
+    )
+        && let Some((_, lbl)) = super::workflows_script::wf_all_step_options()
             .into_iter()
             .find(|(k, _)| *k == trimmed)
         {
             return Some(lbl);
         }
-    }
     None
 }
 
@@ -1076,6 +1076,7 @@ impl SettingsAppView {
             }))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render_wf_picker_drawer(
         &self,
         picker_mode: PickerMode,
@@ -1395,6 +1396,7 @@ impl SettingsAppView {
     }
 
     /// 渲染三段式纵向因果流水线（① 触发来源 → ② 处理步骤 → ③ 输出结果，一屏零滚动低噪呈现）
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn render_workflow_composer_body(
         &mut self,
         draft_input: &str,

@@ -345,6 +345,23 @@ pub fn t3k_button(
     T3kButton::new(id, label, height)
 }
 
+/// 构造全站统一无文字幽灵图标按钮（带 tooltip 与 r_6 圆角，杜绝视图层裸写 `Button::new`）
+pub fn t3k_icon_button(
+    id: impl Into<SharedString>,
+    lucide_name: &str,
+    tip: impl Into<SharedString>,
+    size_px: f32,
+) -> Button {
+    let icon_token = size_px.clamp(16.0, BTN_SIZE_TOKEN_COMPACT_PX);
+    Button::new(id.into())
+        .ghost()
+        .with_size(Size::Size(spx(icon_token)))
+        .size(spx(size_px))
+        .rounded(spx(R_CONTROL))
+        .icon(t3k_btn_icon(lucide_name))
+        .tooltip(tip.into())
+}
+
 /// 统一单行带框输入框原语（消除 gpui-component 默认 `input_py(8px)` 挤压与 `11.375px` 偏小字号；
 /// 显式走 `Styled::h` 避开 `Input::h` 仅多行生效陷阱，并锁定 `items_center` 与 `relative(1.25)` 行高，
 /// 无论是否追加 `.cleanable(true)` / `.mask_toggle()` / `.prefix(...)` / `.suffix(...)`，
@@ -692,6 +709,7 @@ pub fn opaque_popover_shell(id: impl Into<ElementId>, pal: GpuiPalette) -> State
 ///   1. 基础轮廓体 `#F15B42`
 ///   2. 顶部受光高亮切面 `#FF8B62`
 ///   3. 竖干折影切面 `#D64132`
+///
 /// 任意字号与 100%~300% 高分屏下均具备数学级无损锐度，绝不使用字母方块占位。
 pub fn tools3000_brand_logo(size_px: f32) -> Div {
     const BASE_BODY: &[(f32, f32)] = &[
@@ -2484,15 +2502,19 @@ pub struct OfflineModelPackSpec {
     pub files: Vec<OfflineModelFileSpec>,
 }
 
+pub type OfflineModelStrActionFn = Rc<dyn Fn(String, &mut Window, &mut App)>;
+pub type OfflineModelVoidActionFn = Rc<dyn Fn(&mut Window, &mut App)>;
+pub type ClickCallback = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
 /// 离线模型面板交互回调集合（纯回调解耦，不反向依赖任何业务视图）
 pub struct OfflineModelPanelActions {
-    pub on_copy_url: Rc<dyn Fn(String, &mut Window, &mut App)>,
-    pub on_open_url: Rc<dyn Fn(String, &mut Window, &mut App)>,
-    pub on_copy_all_urls: Rc<dyn Fn(String, &mut Window, &mut App)>,
-    pub on_import_files: Rc<dyn Fn(&mut Window, &mut App)>,
-    pub on_import_folder: Rc<dyn Fn(&mut Window, &mut App)>,
-    pub on_rescan: Rc<dyn Fn(&mut Window, &mut App)>,
-    pub on_open_dir: Rc<dyn Fn(String, &mut Window, &mut App)>,
+    pub on_copy_url: OfflineModelStrActionFn,
+    pub on_open_url: OfflineModelStrActionFn,
+    pub on_copy_all_urls: OfflineModelStrActionFn,
+    pub on_import_files: OfflineModelVoidActionFn,
+    pub on_import_folder: OfflineModelVoidActionFn,
+    pub on_rescan: OfflineModelVoidActionFn,
+    pub on_open_dir: OfflineModelStrActionFn,
 }
 
 /// 将预期文件字节数格式化为清晰的约略体积字符串（如 `~73.1 MB`、`~512 KB`）
@@ -2877,7 +2899,8 @@ pub fn offline_model_manifest_panel(
                             let url_open = mirror.url.clone();
                             let on_copy = actions.on_copy_url.clone();
                             let on_open = actions.on_open_url.clone();
-                            let row = div()
+                            
+                            div()
                                 .w_full()
                                 .min_w_0()
                                 .flex()
@@ -2951,8 +2974,7 @@ pub fn offline_model_manifest_panel(
                                                 on_open(url_open.clone(), window, cx);
                                             }),
                                         ),
-                                );
-                            row
+                                )
                         }))
                 }))
                 .into_any_element()
@@ -3178,11 +3200,7 @@ pub fn neutral_checkbox_tile(
                 .truncate()
                 .text_start_dir()
                 .text_size(fpx(TYPE_CAPTION))
-                .font_weight(if checked {
-                    FontWeight::MEDIUM
-                } else {
-                    FontWeight::MEDIUM
-                })
+                .font_weight(FontWeight::MEDIUM)
                 .text_color(if checked {
                     pal.text_primary
                 } else {
@@ -3263,7 +3281,7 @@ fn decode_base64_icon_bytes(input: &str) -> Option<Vec<u8>> {
         .bytes()
         .filter(|b| !b.is_ascii_whitespace())
         .collect();
-    if clean.is_empty() || clean.len() % 4 != 0 {
+    if clean.is_empty() || !clean.len().is_multiple_of(4) {
         return None;
     }
     let val = |b: u8| -> Option<u8> {
@@ -3277,7 +3295,7 @@ fn decode_base64_icon_bytes(input: &str) -> Option<Vec<u8>> {
         }
     };
     let mut out = Vec::with_capacity((clean.len() / 4) * 3);
-    for chunk in clean.chunks_exact(4) {
+    for chunk in clean.as_chunks::<4>().0 {
         let a = val(chunk[0])?;
         let b = val(chunk[1])?;
         out.push((a << 2) | (b >> 4));
@@ -3358,12 +3376,11 @@ pub fn decode_or_get_cached_app_icon(cache_key: &str, data_uri: &str) -> Option<
     let uri_hash = hash_str_64(uri);
     if let Ok(mut guard) = app_icon_cache().lock() {
         let tick = guard.next_tick();
-        if let Some(entry) = guard.entries.get_mut(key) {
-            if entry.uri_hash == uri_hash {
+        if let Some(entry) = guard.entries.get_mut(key)
+            && entry.uri_hash == uri_hash {
                 entry.last_used = tick;
                 return entry.image.clone();
             }
-        }
     }
 
     let decoded = decode_icon_data_uri_raw(uri);
@@ -3538,6 +3555,7 @@ pub fn removable_entity_chip_with_icon(
 }
 
 /// Apple / Linear 风格 Inset Grouped 标准导航行（左图标 + 主副标题 + 右侧轻量徽章与方向箭头）
+#[allow(clippy::too_many_arguments)]
 pub fn inset_nav_row(
     id: impl Into<ElementId>,
     icon_name: &str,
@@ -3765,6 +3783,7 @@ pub fn collapsible_section_header(
 /// 通用可折叠分区卡片原语（纯净通用层，零业务反向依赖，供全站各子页面复用）：
 /// - 统一封装 `elevated_card(pal)` + `collapsible_section_header(...)` + 展开态 `flat_divider` + 子内容；
 /// - 折叠态仅渲染单行标题栏与计数摘要，调用方在折叠时可直接传 `body = None` 实现零子树构建开销。
+#[allow(clippy::too_many_arguments)]
 pub fn collapsible_section_card(
     id: impl Into<ElementId>,
     icon_name: &str,
@@ -3794,7 +3813,7 @@ pub fn dependent_group_banner(
     action_label: Option<SharedString>,
     show_top_divider: bool,
     pal: GpuiPalette,
-    on_action: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
+    on_action: Option<ClickCallback>,
 ) -> Div {
     let id_str: SharedString = id.into();
     let act_btn = action_label

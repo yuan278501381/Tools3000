@@ -124,10 +124,11 @@ fn connect_pipe_with_retry(pipe_name: &str, access: u32, timeout_ms: u64) -> Res
                 None,
             )
         };
-        if let Ok(handle) = h {
-            if handle != INVALID_HANDLE_VALUE && !handle.0.is_null() {
-                return Ok(PipeHandle(handle));
-            }
+        if let Ok(handle) = h
+            && handle != INVALID_HANDLE_VALUE
+            && !handle.0.is_null()
+        {
+            return Ok(PipeHandle(handle));
         }
         if start.elapsed() >= Duration::from_millis(timeout_ms) {
             return Err(format!("timed out connecting pipe: {pipe_name}"));
@@ -287,13 +288,14 @@ pub fn start_duplex_pipe_session(
         thread::Builder::new()
             .name("t3k-parent-watchdog".to_string())
             .spawn(move || unsafe {
-                if let Ok(proc_h) = OpenProcess(PROCESS_SYNCHRONIZE, false, parent_pid) {
-                    if !proc_h.is_invalid() && !proc_h.0.is_null() {
-                        let w = WaitForSingleObject(proc_h, windows::Win32::System::Threading::INFINITE);
-                        let _ = CloseHandle(proc_h);
-                        if w == WAIT_OBJECT_0 && running_p.swap(false, Ordering::AcqRel) {
-                            on_shutdown_p();
-                        }
+                if let Ok(proc_h) = OpenProcess(PROCESS_SYNCHRONIZE, false, parent_pid)
+                    && !proc_h.is_invalid()
+                    && !proc_h.0.is_null()
+                {
+                    let w = WaitForSingleObject(proc_h, windows::Win32::System::Threading::INFINITE);
+                    let _ = CloseHandle(proc_h);
+                    if w == WAIT_OBJECT_0 && running_p.swap(false, Ordering::AcqRel) {
+                        on_shutdown_p();
                     }
                 }
             })

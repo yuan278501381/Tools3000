@@ -19,11 +19,10 @@ pub(super) fn is_recordable_search_query(raw: &str) -> bool {
 pub(super) fn extract_dot_extension_lower(value: &str) -> String {
     let clean = value.replace('/', "\\");
     let base = clean.rsplit('\\').next().unwrap_or(&clean);
-    if let Some(pos) = base.rfind('.') {
-        if pos > 0 {
+    if let Some(pos) = base.rfind('.')
+        && pos > 0 {
             return base[pos..].to_ascii_lowercase();
         }
-    }
     String::new()
 }
 
@@ -841,8 +840,8 @@ impl SearchAppView {
                         cx.notify();
                         continue;
                     }
-                    if is_initial || was_initial_pending || applied_launch_scope {
-                        if should_warmup_service_on_window_show(
+                    if (is_initial || was_initial_pending || applied_launch_scope)
+                        && should_warmup_service_on_window_show(
                             &self.settings,
                             &self.query,
                             self.folder_scope.is_some(),
@@ -851,7 +850,6 @@ impl SearchAppView {
                         ) {
                             request_search_service_warmup();
                         }
-                    }
                     let is_bare_empty = self.query.trim().is_empty()
                         && self.folder_scope.is_none()
                         && self.category == "all";
@@ -928,11 +926,10 @@ impl SearchAppView {
                         self.viewport.reset();
                         self.results = hits;
                         self.elapsed_ms = elapsed_ms;
-                        if let Some(sel) = self.selected_idx {
-                            if sel >= self.results.len() {
+                        if let Some(sel) = self.selected_idx
+                            && sel >= self.results.len() {
                                 self.selected_idx = None;
                             }
-                        }
                         self.vscroll_row_pos = 0.0;
                         self.var_vscroll_px = 0.0;
                         need_icon_prefetch = true;
@@ -1037,20 +1034,15 @@ impl SearchAppView {
                         initial_page,
                     );
                     let total_now = self.total_row_count();
-                    if !silent {
-                        self.selected_idx = None;
-                        self.vscroll_row_pos = 0.0;
-                        self.var_vscroll_px = 0.0;
-                    } else if total_now == 0 {
+                    if !silent || total_now == 0 {
                         self.selected_idx = None;
                         self.vscroll_row_pos = 0.0;
                         self.var_vscroll_px = 0.0;
                     } else {
-                        if let Some(sel) = self.selected_idx {
-                            if sel >= total_now {
+                        if let Some(sel) = self.selected_idx
+                            && sel >= total_now {
                                 self.selected_idx = Some(total_now - 1);
                             }
-                        }
                         // 静默重开会话后若用户当前滚动位置不在第 0 页，立即预拉当前视口所在页，避免闪现空白骨架
                         let row_stride = table_row_stride(self.settings.density) as f64;
                         let vp_rows =
@@ -1294,11 +1286,10 @@ impl SearchAppView {
                                 self.results.iter().position(|h| h.path == prev_path);
                         } else if !silent {
                             self.selected_idx = None;
-                        } else if let Some(sel) = self.selected_idx {
-                            if sel >= self.results.len() {
+                        } else if let Some(sel) = self.selected_idx
+                            && sel >= self.results.len() {
                                 self.selected_idx = None;
                             }
-                        }
                         need_icon_prefetch = true;
                     }
                 }
@@ -1395,8 +1386,8 @@ impl SearchAppView {
                     new_name,
                     error,
                 } => {
-                    if let Some(edit) = &mut self.inline_rename {
-                        if edit.saving && edit.hit.path == old_path {
+                    if let Some(edit) = &mut self.inline_rename
+                        && edit.saving && edit.hit.path == old_path {
                             if ok {
                                 self.inline_rename = None;
                                 self.restore_query_focus = true;
@@ -1404,7 +1395,6 @@ impl SearchAppView {
                                 edit.saving = false;
                             }
                         }
-                    }
                     if ok {
                         if let Some(np) = new_path {
                             let apply_rename = |hit: &mut SearchHit| {
@@ -1504,8 +1494,8 @@ impl SearchAppView {
                     }
                 }
                 AsyncUiUpdate::ExcludeBrowseFolderPicked(dir) => {
-                    if let Some(norm) = normalize_folder_scope_path(&dir) {
-                        if !self
+                    if let Some(norm) = normalize_folder_scope_path(&dir)
+                        && !self
                             .settings
                             .custom_excluded_paths
                             .iter()
@@ -1530,7 +1520,6 @@ impl SearchAppView {
                                 ));
                             }
                         }
-                    }
                 }
                 AsyncUiUpdate::ActionNotice(note) => {
                     self.rebuilding_index = false;
@@ -1695,11 +1684,8 @@ impl SearchAppView {
             Instant::now(),
         );
 
-        if is_initial {
+        if is_initial || self.settings.default_search_mode != prev_default_mode {
             self.search_mode = canonical_backend_search_mode(&self.settings.default_search_mode);
-        } else if self.settings.default_search_mode != prev_default_mode {
-            self.search_mode =
-                canonical_backend_search_mode(&self.settings.default_search_mode);
         } else if self.search_mode == "both" && self.settings.default_search_mode == "name" {
             // 同步一次性迁移后的极速默认模式
             self.search_mode = "name";
@@ -1996,13 +1982,11 @@ impl SearchAppView {
                         let now = Instant::now();
                         let visible =
                             view.window_visible && is_own_window_visible(SEARCH_WINDOW_TITLE);
-                        if !visible && !view.warm_trimmed_after_hide {
-                            if let Some(since) = view.hidden_at {
-                                if since.elapsed() >= Duration::from_secs(SEARCH_HIDE_WARM_TRIM_SECS) {
+                        if !visible && !view.warm_trimmed_after_hide
+                            && let Some(since) = view.hidden_at
+                                && since.elapsed() >= Duration::from_secs(SEARCH_HIDE_WARM_TRIM_SECS) {
                                     view.trim_warm_hidden_caches(cx);
                                 }
-                            }
-                        }
                         if visible && view.try_dispatch_deferred_live_refresh(now, cx) {
                             return;
                         }
@@ -2031,8 +2015,8 @@ impl SearchAppView {
                 if !ok {
                     break;
                 }
-                if should_poll {
-                    if let Some(q) = queue_opt {
+                if should_poll
+                    && let Some(q) = queue_opt {
                         call_rpc("search", "search.getIndexGeneration", json!({}), move |val| {
                             let running =
                                 val.get("running").and_then(Value::as_bool).unwrap_or(false);
@@ -2050,7 +2034,6 @@ impl SearchAppView {
                             );
                         });
                     }
-                }
             }
         })
         .detach();
@@ -2493,13 +2476,10 @@ impl SearchAppView {
             && self.folder_scope.is_none()
             && self.category != "all"
             && self.category != "content"
-        {
-            if let Some(spec) = SEARCH_CATEGORIES.iter().find(|c| c.id == self.category) {
-                if !spec.prefix.is_empty() {
+            && let Some(spec) = SEARCH_CATEGORIES.iter().find(|c| c.id == self.category)
+                && !spec.prefix.is_empty() {
                     backend_q = spec.prefix.to_string();
                 }
-            }
-        }
 
         let is_content = is_effective_content_search(&backend_q, self.category, mode);
         let is_explicit_calc =
@@ -2757,6 +2737,7 @@ impl SearchAppView {
         );
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn dispatch_progressive_slice(
         &mut self,
         seq: u64,

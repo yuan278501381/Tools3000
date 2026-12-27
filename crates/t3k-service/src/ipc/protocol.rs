@@ -74,15 +74,13 @@ pub fn make_user_sid_pipe_name(client_sid: &str) -> Option<String> {
     ))
 }
 
-/// 构造便携/单用户模式 SDDL（SYSTEM 完全控制 + 指定客户端读写 + Medium-IL 强制标签阻断 Low/AppContainer）。
+/// 构造便携/单用户模式 SDDL（受保护 DACL `D:P` + 当前用户 + Admins + SYSTEM + Medium-IL 强制标签，
+/// 与 `t3k_isolation::build_current_user_pipe_sddl` 100% 单一事实源对齐）。
 pub fn make_user_pipe_sddl(client_sid: &str) -> Option<String> {
     if !t3k_isolation::is_valid_windows_sid(client_sid) {
         return None;
     }
-    Some(format!(
-        "D:(A;;GA;;;SY)(A;;GRGW;;;{})S:(ML;;NW;;;ME)",
-        client_sid.trim()
-    ))
+    Some(t3k_isolation::build_current_user_pipe_sddl(client_sid, true))
 }
 
 /// 构造 SCM LocalSystem 内核鉴权管道 SDDL（SYSTEM + Admins + Interactive Users + Medium-IL）。

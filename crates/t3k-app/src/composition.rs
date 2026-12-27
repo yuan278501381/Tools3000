@@ -1,16 +1,18 @@
 //! 域 1 主宿主 OCP 组合根 (`composition.rs`)。
 //!
 //! 核心架构职责：
-//! 1. 经 `t3k-extension-sdk::ModuleRegistry` / `t3k-ipc::MessageBridge` 统一注册全部 14 个
+//! 1. 经 `t3k-extension-sdk::ModuleRegistry` / `t3k-ipc::MessageBridge` 统一注册全部 20 个
 //!    已就绪纯 Rust 2024 业务 `FeatureModule`（`keycast`, `tray`, `text_expander`, `remapper`,
 //!    `clipboard`, `dialog`, `gesture`, `search`, `ocr_translate`, `update`, `backup`,
-//!    `translate`, `diagnostics`, `actions`），严格校验 0 重复模块、0 RPC 路由冲突；
+//!    `translate`, `diagnostics`, `actions`, `overlays`, `capture_grab`, `capture_markup`,
+//!    `capture_pin`, `capture_scroll`, `capture_record`），严格校验 0 重复模块、0 RPC 路由冲突；
 //! 2. 注册 10 组宿主核心 RPC 路由（`app.*`, `config.*`, `general.*`, `hotkey.*`, `i18n.*`,
-//!    `perf.*`, `plugins.*`, `stats.*`, `system.*`, `window.*`），全链路透传 `TraceId`；
+//!    `perf.*`, `plugins.*`, `stats.*`, `system.*`, `window.*`）、39 条 GPUI 设置兼容路由及
+//!    `rpc_domains` 400/400 对账补齐与 R3 合规路由（全量 483+ 条，全链路透传 `TraceId`）；
 //! 3. 预留极简 OCP 扩展点 `register_extension_module`，未来 `t3k-overlays` 与 `t3k-capture-*`
 //!    合入后仅需一行注册即可无入侵接入全局总装与诊断体系。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -24,7 +26,7 @@ use t3k_capture_markup::{CaptureMarkupModule, MarkupSidecarStore};
 use t3k_capture_pin::{CapturePinModule, PinManager};
 use t3k_capture_record::CaptureRecordFeatureModule;
 use t3k_capture_scroll::CaptureScrollFeatureModule;
-use t3k_clipboard::{ClipboardManager, ClipboardModule};
+use t3k_clipboard::ClipboardModule;
 use t3k_config::{ConfigDomainSyncBridge, ConfigStore};
 use t3k_diagnostics::{DiagnosticsFeatureModule, DiagnosticsService, FeedbackHistoryStore};
 use t3k_dialog::DialogFeatureModule;
@@ -33,14 +35,16 @@ use t3k_extension_sdk::{
     RpcResponse, RpcRouter,
 };
 use t3k_gesture::GestureFeatureModule;
-use t3k_hooks::{HookHotkeyCallback, HotkeyDef, HotkeyManager, OsHotkeyBackend, ShortcutScope};
+use t3k_hooks::{HotkeyDef, HotkeyManager, OsHotkeyBackend, ShortcutScope};
 use t3k_i18n::{I18nCatalogManager, UiLanguage, list_custom_language_packs};
 use t3k_ipc::{MessageBridge, resolve_action_code};
 use t3k_isolation::{RuntimeNamespace, probe_current_session_identity};
 use t3k_keycast::KeycastModule;
 use t3k_ocr::OcrTranslateModule;
 use t3k_overlays::OverlaysFeatureModule;
+use t3k_protocol::{ApprovalDraftStatus, MCP_TOOL_CATALOG, PROTOCOL_VERSION};
 use t3k_remapper::RemapperModule;
+use t3k_screen_selector::SelectorFeatureFlags;
 use t3k_search::SearchFeatureModule;
 use t3k_system::{AtomicInputStats, EventBus, RuntimeCapabilitiesHub};
 use t3k_text_expander::TextExpanderModule;
@@ -48,7 +52,11 @@ use t3k_translate::{TranslateFeatureModule, TranslateService};
 use t3k_tray::TrayModule;
 use t3k_update::{UpdateFeatureModule, UpdateService};
 
+use crate::compliance_guard::ComplianceGuard;
 use crate::constants::{APP_VERSION, HOST_CORE_OWNER_ID};
+use crate::managed_registry::ManagedChildRegistry;
+use crate::pin_session_ssot::OverlaySessionLedger;
+use crate::runtime_wiring::{P1RuntimeCoordinator, SwitchableOsHotkeyBackend};
 use crate::shutdown::HostShutdownController;
 use crate::supervisor::{HostSupervisor, resolve_host_bin_dir};
 
@@ -90,6 +98,8 @@ struct CompositionAuditState {
     modules: Vec<RegisteredModuleAudit>,
     host_rpc_methods: Vec<String>,
     all_methods_owner: BTreeMap<String, String>,
+    rpc_domains_sealed: bool,
+    rpc_domains_methods: BTreeSet<String>,
 }
 
 /// OCR 宿主装配适配器：在组合根层复用 `t3k-ocr` 全量 `ocr.*` 及独有策略路由，
@@ -147,34 +157,6 @@ impl FeatureModule for OcrHostModuleAdapter {
     }
 }
 
-/// 离线/默认热键后端（宿主创建消息窗后可切换至真实 `Win32HotkeyBackend`）。
-struct DeferredOsHotkeyBackend;
-
-impl OsHotkeyBackend for DeferredOsHotkeyBackend {
-    fn register_os_hotkey(&self, _id: i32, _def: &HotkeyDef) -> bool {
-        true
-    }
-    fn unregister_os_hotkey(&self, _id: i32) {}
-    fn probe_external_occupied(&self, _def: &HotkeyDef) -> bool {
-        false
-    }
-    fn register_hook_hotkey(
-        &self,
-        _id: i32,
-        _def: HotkeyDef,
-        _name: &str,
-        _callback: HookHotkeyCallback,
-        _high_priority: bool,
-        _allow_during_fullscreen: bool,
-    ) {
-    }
-    fn set_hook_allow_during_fullscreen(&self, _id: i32, _allow: bool) {}
-    fn unregister_hook_hotkey(&self, _id: i32) {}
-    fn set_hook_paused(&self, _paused: bool) {}
-    fn set_hook_fullscreen_suspended(&self, _suspended: bool) {}
-    fn set_hook_remote_suspended(&self, _suspended: bool) {}
-}
-
 /// 域 1 常驻主宿主组合根（单实例拥有全量底座服务、5 域监督器与统一 RPC 通信总线）。
 pub struct HostCompositionRoot {
     started_at: Instant,
@@ -187,14 +169,17 @@ pub struct HostCompositionRoot {
     i18n: Arc<I18nCatalogManager>,
     stats: Arc<AtomicInputStats>,
     hotkeys: Arc<HotkeyManager>,
+    update_svc: Arc<UpdateService>,
+    translate_svc: Arc<TranslateService>,
     shutdown: Arc<HostShutdownController>,
     supervisor: Arc<HostSupervisor>,
     bridge: Arc<MessageBridge>,
+    coordinator: Arc<P1RuntimeCoordinator>,
     audit: Arc<Mutex<CompositionAuditState>>,
 }
 
 impl HostCompositionRoot {
-    /// 组装完整主宿主组合根（注册全量 14 个业务模块 + 10 组宿主核心 RPC 路由，0 冲突校验）。
+    /// 组装完整主宿主组合根（注册全量 20 个业务模块 + 10 组宿主核心 RPC 路由 + M1 运行期协调器，0 冲突校验）。
     pub fn bootstrap(boot: HostBootConfig) -> Result<Self, String> {
         let config = Arc::new(ConfigStore::new());
         let domain_sync = Arc::new(ConfigDomainSyncBridge::new());
@@ -212,14 +197,42 @@ impl HostCompositionRoot {
             UiLanguage::ZhCN,
         ));
         let stats = Arc::new(AtomicInputStats::new());
-        let hotkeys = Arc::new(HotkeyManager::new(Arc::new(DeferredOsHotkeyBackend)));
+        let hotkey_switch = Arc::new(SwitchableOsHotkeyBackend::with_deferred());
+        let hotkeys = Arc::new(HotkeyManager::new(
+            Arc::clone(&hotkey_switch) as Arc<dyn OsHotkeyBackend>,
+        ));
+        let actions_bus = Arc::new(BuiltinCommandBus::new());
+        let update_svc = Arc::new(UpdateService::new(Arc::clone(&config)));
+        let translate_svc = Arc::new(TranslateService::new(Arc::clone(&config)));
         let shutdown = Arc::new(HostShutdownController::new());
-        let supervisor = Arc::new(HostSupervisor::new(
+        let supervisor = Arc::new(HostSupervisor::with_data_dir(
             boot.namespace.clone(),
             boot.bin_dir.clone(),
+            boot.data_dir.clone(),
             shutdown.coordinator(),
         ));
         let bridge = Arc::new(MessageBridge::new());
+        let coordinator = P1RuntimeCoordinator::bootstrap(
+            boot.namespace.clone(),
+            boot.bin_dir.clone(),
+            boot.data_dir.clone(),
+            Arc::clone(&config),
+            Arc::clone(&event_bus),
+            Arc::clone(&capabilities),
+            Arc::clone(&bridge),
+            Arc::clone(&stats),
+            Arc::clone(&hotkeys),
+            hotkey_switch,
+            actions_bus,
+            supervisor.managed_registry(),
+            boot.probe_mode,
+        )?;
+        update_svc.set_check_provider(Arc::new(crate::update_gateway::HttpUpdateCheckProvider::new(
+            Arc::clone(&config),
+            Arc::clone(coordinator.compliance()),
+            boot.data_dir.clone(),
+        )));
+        coordinator.set_update_service(Arc::clone(&update_svc));
         let audit = Arc::new(Mutex::new(CompositionAuditState::default()));
 
         let root = Self {
@@ -233,13 +246,16 @@ impl HostCompositionRoot {
             i18n,
             stats,
             hotkeys,
+            update_svc,
+            translate_svc,
             shutdown,
             supervisor,
             bridge,
+            coordinator,
             audit,
         };
 
-        // 1. 注册全部 14 个已就绪纯 Rust 2024 业务 FeatureModule
+        // 1. 注册全部 20 个已就绪纯 Rust 2024 业务 FeatureModule
         root.register_all_builtin_feature_modules(boot.probe_mode)?;
 
         // 2. 注册 10 组宿主核心 RPC 路由（严格校验与全部业务模块 0 冲突）
@@ -247,6 +263,27 @@ impl HostCompositionRoot {
 
         // 3. 注册全部 39 条 GPUI 设置中心协议闭环兼容路由
         crate::settings_compat_rpc::register_settings_compat_routes(&root)?;
+
+        // 4. 注册全部 204+ 条 main 400/400 对账补齐路由与 R3 合规/审批/拖拽路由
+        let before_rpc_domains: BTreeSet<String> = {
+            let audit = root.audit.lock().unwrap_or_else(|p| p.into_inner());
+            audit.all_methods_owner.keys().cloned().collect()
+        };
+        crate::rpc_domains::register_all(&root)?;
+        {
+            let mut audit = root.audit.lock().unwrap_or_else(|p| p.into_inner());
+            audit.rpc_domains_methods = audit
+                .all_methods_owner
+                .keys()
+                .filter(|k| !before_rpc_domains.contains(*k))
+                .cloned()
+                .collect();
+            audit.rpc_domains_sealed = true;
+        }
+
+        // 5. 全量模块就绪后同步手势 / 触发角与用户动态工作流热键
+        crate::runtime_inbound::sync_gesture_and_hotcorner_from_config(&root.coordinator);
+        crate::runtime_inbound::sync_workflow_hotkeys_from_config(&root.coordinator);
 
         Ok(root)
     }
@@ -316,54 +353,58 @@ impl HostCompositionRoot {
         Ok(descriptor)
     }
 
-    /// 组合根注册全量 14 个已就绪业务模块（遵循 OCP，按隔离域与职责有序装配）。
+    /// 组合根注册全量 20 个已就绪业务模块（全部共享 `coordinator` 单一事实源，消除 P1 内部脑裂）。
     fn register_all_builtin_feature_modules(&self, probe_mode: bool) -> Result<(), String> {
-        // 1. Keycast（按键回显）
-        self.register_extension_module(Box::new(KeycastModule::default()))
-            .map_err(|e| format!("注册 keycast 失败: {e}"))?;
+        // 1. Keycast（按键回显 — 共享 `coordinator.keycast_state()`）
+        self.register_extension_module(Box::new(KeycastModule::with_shared_state(Arc::clone(
+            self.coordinator.keycast_state(),
+        ))))
+        .map_err(|e| format!("注册 keycast 失败: {e}"))?;
 
-        // 2. Tray（系统托盘）
-        self.register_extension_module(Box::new(TrayModule::new()))
-            .map_err(|e| format!("注册 tray 失败: {e}"))?;
+        // 2. Tray（系统托盘 — 共享 `coordinator.tray()`）
+        self.register_extension_module(Box::new(TrayModule::with_controller(Arc::clone(
+            self.coordinator.tray(),
+        ))))
+        .map_err(|e| format!("注册 tray 失败: {e}"))?;
 
-        // 3. TextExpander（文本扩展器）
-        self.register_extension_module(Box::new(TextExpanderModule::default()))
-            .map_err(|e| format!("注册 text_expander 失败: {e}"))?;
+        // 3. TextExpander（文本扩展器 — 共享 `coordinator.text_expander_mgr()`）
+        self.register_extension_module(Box::new(TextExpanderModule::new(Arc::clone(
+            self.coordinator.text_expander_mgr(),
+        ))))
+        .map_err(|e| format!("注册 text_expander 失败: {e}"))?;
 
-        // 4. Remapper（键鼠统一映射）
-        self.register_extension_module(Box::new(RemapperModule::default()))
-            .map_err(|e| format!("注册 remapper 失败: {e}"))?;
+        // 4. Remapper（键鼠统一映射 — 共享 `coordinator.kbd_remapper()` & `mouse_remapper()`）
+        self.register_extension_module(Box::new(RemapperModule::new(
+            Arc::clone(self.coordinator.kbd_remapper()),
+            Arc::clone(self.coordinator.mouse_remapper()),
+        )))
+        .map_err(|e| format!("注册 remapper 失败: {e}"))?;
 
-        // 5. Clipboard（剪贴板历史与粘贴队列；探针模式走隔离临时子目录避免触碰生产数据）
-        let clip_dir = if probe_mode {
-            std::env::temp_dir().join(format!(
-                "t3k_probe_clip_{}_{}",
-                self.namespace.prefix,
-                std::process::id()
-            ))
-        } else {
-            self.data_dir.join("clipboard")
-        };
-        let clip_mgr = Arc::new(ClipboardManager::open(clip_dir, Arc::clone(&self.event_bus)));
-        self.register_extension_module(Box::new(ClipboardModule::new(clip_mgr)))
-            .map_err(|e| format!("注册 clipboard 失败: {e}"))?;
+        // 5. Clipboard（剪贴板历史与粘贴队列 — 共享 `coordinator.clipboard_mgr()`）
+        self.register_extension_module(Box::new(ClipboardModule::new(Arc::clone(
+            self.coordinator.clipboard_mgr(),
+        ))))
+        .map_err(|e| format!("注册 clipboard 失败: {e}"))?;
 
         // 6. Dialog（文件对话框增强）
         self.register_extension_module(Box::new(DialogFeatureModule::new()))
             .map_err(|e| format!("注册 dialog 失败: {e}"))?;
 
-        // 7. Gesture（鼠标手势与屏幕触发角）
-        self.register_extension_module(Box::new(GestureFeatureModule::new()))
-            .map_err(|e| format!("注册 gesture 失败: {e}"))?;
+        // 7. Gesture（鼠标手势与屏幕触发角 — 共享 `coordinator.gesture_shared()`）
+        self.register_extension_module(Box::new(GestureFeatureModule::with_shared_state(
+            Arc::clone(self.coordinator.gesture_shared()),
+        )))
+        .map_err(|e| format!("注册 gesture 失败: {e}"))?;
 
         // 8. Search（多源融合搜索，严守 DEMAND_START 红线）
         self.register_extension_module(Box::new(SearchFeatureModule::new()))
             .map_err(|e| format!("注册 search 失败: {e}"))?;
 
         // 9. Update（更新验签与灰度策略）
-        let update_svc = Arc::new(UpdateService::new(Arc::clone(&self.config)));
-        self.register_extension_module(Box::new(UpdateFeatureModule::new(update_svc)))
-            .map_err(|e| format!("注册 update 失败: {e}"))?;
+        self.register_extension_module(Box::new(UpdateFeatureModule::new(Arc::clone(
+            &self.update_svc,
+        ))))
+        .map_err(|e| format!("注册 update 失败: {e}"))?;
 
         // 10. Backup（.t3kpack v2 加密备份与云同步）
         let backup_svc = Arc::new(BackupService::new(Arc::clone(&self.config)));
@@ -371,9 +412,10 @@ impl HostCompositionRoot {
             .map_err(|e| format!("注册 backup 失败: {e}"))?;
 
         // 11. Translate（多引擎翻译与 AI 待办解析；先于 OCR 注册以确保 translate.* 单一事实源）
-        let translate_svc = Arc::new(TranslateService::new(Arc::clone(&self.config)));
-        self.register_extension_module(Box::new(TranslateFeatureModule::new(translate_svc)))
-            .map_err(|e| format!("注册 translate 失败: {e}"))?;
+        self.register_extension_module(Box::new(TranslateFeatureModule::new(Arc::clone(
+            &self.translate_svc,
+        ))))
+        .map_err(|e| format!("注册 translate 失败: {e}"))?;
 
         // 12. OCR & 条码（仅启用 client 特性，0 链接 onnxruntime / t3k-graphics；经适配器保 0 路由冲突）
         self.register_extension_module(Box::new(OcrHostModuleAdapter::new()))
@@ -396,13 +438,43 @@ impl HostCompositionRoot {
         self.register_extension_module(Box::new(DiagnosticsFeatureModule::new(diag_svc)))
             .map_err(|e| format!("注册 diagnostics 失败: {e}"))?;
 
-        // 14. Actions（60+ 内置命令总线、动作流、超级面板与智能滚动）
-        let actions_bus = Arc::new(BuiltinCommandBus::new());
+        // 14. Actions（60+ 内置命令总线、动作流、超级面板与智能滚动，绑定 L3 审批校验器）
         let actions_pipeline = Arc::new(ActionPipelineEngine::new(Arc::clone(&self.config)));
-        self.register_extension_module(Box::new(ActionsFeatureModule::new(
-            actions_bus,
-            actions_pipeline,
-        )))
+        let comp_l3 = Arc::clone(self.coordinator.compliance());
+        let l3_verifier = Arc::new(move |wf_id: &str, payload: &Value| -> Result<(), String> {
+            let draft_id = payload
+                .get("approvedDraftId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "E_APPROVAL_REQUIRED: missing 'approvedDraftId'".to_string())?;
+            let now = crate::rpc_domains::monotonic_now_ms();
+            let mut q = crate::rpc_domains::l3_approval_queue()
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            let Some(draft) = q.status_of(draft_id, now) else {
+                comp_l3.record_audit("workflow.execute", wf_id, "E_APPROVAL_REQUIRED", "L3");
+                return Err(format!(
+                    "E_APPROVAL_REQUIRED: draft '{draft_id}' not found or expired"
+                ));
+            };
+            if draft.status != ApprovalDraftStatus::Approved || draft.is_expired(now) {
+                let st = draft.status.as_str();
+                comp_l3.record_audit("workflow.execute", wf_id, "E_APPROVAL_REQUIRED", "L3");
+                return Err(format!(
+                    "E_APPROVAL_REQUIRED: draft '{draft_id}' status is '{st}'"
+                ));
+            }
+            comp_l3.record_audit("workflow.execute", wf_id, "approved", "L3");
+            Ok(())
+        });
+        self.register_extension_module(Box::new(
+            ActionsFeatureModule::new(
+                Arc::clone(self.coordinator.actions_bus()),
+                actions_pipeline,
+            )
+            .with_l3_approval_verifier(l3_verifier),
+        ))
         .map_err(|e| format!("注册 actions 失败: {e}"))?;
 
         // 15. Overlays（Toast / Spotlight / CinemaZoom / ScreenAnnotator / QuickLook / Locksmith）
@@ -446,12 +518,20 @@ impl HostCompositionRoot {
         Ok(())
     }
 
+    #[track_caller]
     pub(crate) fn register_host_fn<F>(&self, method: &str, func: F) -> Result<(), String>
     where
         F: Fn(&RpcRequest) -> Result<Value, RpcError> + Send + Sync + 'static,
     {
+        let caller_file = std::panic::Location::caller().file();
         {
             let audit = self.audit.lock().unwrap_or_else(|p| p.into_inner());
+            if audit.rpc_domains_sealed
+                && caller_file.contains("rpc_domains")
+                && audit.rpc_domains_methods.contains(method)
+            {
+                return Ok(());
+            }
             if let Some(existing) = audit.all_methods_owner.get(method) {
                 return Err(format!(
                     "宿主核心 RPC 路由 '{method}' 与已注册模块 '{existing}' 冲突"
@@ -483,6 +563,8 @@ impl HostCompositionRoot {
                 "dataDir": data_dir_str,
                 "luaRuntimeCompiled": cfg!(feature = "lua-runtime"),
                 "arch": std::env::consts::ARCH,
+                "protocolVersion": PROTOCOL_VERSION,
+                "mcpToolCount": MCP_TOOL_CATALOG.len(),
             }))
         })?;
 
@@ -524,6 +606,7 @@ impl HostCompositionRoot {
 
         let cfg_set = Arc::clone(&self.config);
         let sync_set = Arc::clone(&self.domain_sync);
+        let comp_set = self.compliance();
         self.register_host_fn("config.set", move |req| {
             let pointer = req
                 .payload
@@ -533,6 +616,10 @@ impl HostCompositionRoot {
                 .ok_or_else(|| RpcError::new("INVALID_PARAMS", "missing 'pointer' or 'key'"))?;
             let value = req.payload.get("value").cloned().unwrap_or(Value::Null);
             let normalized = normalize_json_pointer(pointer);
+            if let Err(err) = comp_set.check_write_pointer(&normalized) {
+                comp_set.record_audit("config.set", &normalized, err.error_code(), "L2");
+                return Err(RpcError::new(err.error_code(), err.to_string()));
+            }
             let changed = cfg_set
                 .set_value(&normalized, value)
                 .map_err(|e| RpcError::new("CONFIG_SET_FAILED", e))?;
@@ -544,8 +631,13 @@ impl HostCompositionRoot {
 
         let cfg_patch = Arc::clone(&self.config);
         let sync_patch = Arc::clone(&self.domain_sync);
+        let comp_patch = self.compliance();
         self.register_host_fn("config.patch", move |req| {
             let patch = req.payload.get("patch").unwrap_or(&req.payload);
+            if let Err(err) = comp_patch.check_merge_patch(patch) {
+                comp_patch.record_audit("config.patch", "*", err.error_code(), "L2");
+                return Err(RpcError::new(err.error_code(), err.to_string()));
+            }
             let changed = cfg_patch
                 .merge_patch(patch, "config.patch")
                 .map_err(|e| RpcError::new("CONFIG_PATCH_FAILED", e))?;
@@ -564,11 +656,23 @@ impl HostCompositionRoot {
         })?;
 
         let cfg_gen_upd = Arc::clone(&self.config);
+        let sync_gen_upd = Arc::clone(&self.domain_sync);
+        let comp_gen_upd = self.compliance();
+        let coord_gen_upd = Arc::clone(&self.coordinator);
         self.register_host_fn("general.updateSettings", move |req| {
             let patch = json!({ "general": req.payload });
+            if let Err(err) = comp_gen_upd.check_merge_patch(&patch) {
+                comp_gen_upd.record_audit("general.updateSettings", "/general", err.error_code(), "L2");
+                return Err(RpcError::new(err.error_code(), err.to_string()));
+            }
             let changed = cfg_gen_upd
                 .merge_patch(&patch, "/general")
                 .map_err(|e| RpcError::new("GENERAL_UPDATE_FAILED", e))?;
+            if changed {
+                sync_gen_upd.flush_pending();
+                coord_gen_upd.publish_visual_snapshot_and_broadcast();
+            }
+            comp_gen_upd.record_audit("general.updateSettings", "/general", "ok", "L2");
             Ok(json!({ "changed": changed, "version": cfg_gen_upd.version() }))
         })?;
 
@@ -772,6 +876,8 @@ impl HostCompositionRoot {
             Ok(json!({ "action": format!("{action:?}") }))
         })?;
 
+        let reg_win_act = Arc::clone(self.coordinator.registry());
+        let br_win_act = Arc::clone(&self.bridge);
         self.register_host_fn("window.execAction", move |req| {
             let action_name = req
                 .payload
@@ -784,7 +890,17 @@ impl HostCompositionRoot {
                     format!("unknown window action: {action_name}"),
                 )
             })?;
-            Ok(json!({ "action": action_name, "actionCode": code }))
+            let ov = crate::rpc_domains::notify_resident(
+                &reg_win_act,
+                &br_win_act,
+                crate::managed_registry::ResidentRole::OverlayHost,
+                "window",
+                "execAction",
+                req.payload.clone(),
+                true,
+                true,
+            );
+            Ok(json!({ "action": action_name, "actionCode": code, "overlay": ov }))
         })?;
 
         Ok(())
@@ -813,7 +929,7 @@ impl HostCompositionRoot {
             .clone()
     }
 
-    /// 返回全域已注册 RPC 路由总数（14 个业务模块 + 10 组宿主核心路由）。
+    /// 返回全域已注册 RPC 路由总数（20 个业务模块 + 10 组宿主核心 + settings_compat + rpc_domains 全量路由）。
     pub fn total_rpc_route_count(&self) -> usize {
         self.audit
             .lock()
@@ -832,6 +948,10 @@ impl HostCompositionRoot {
 
     pub fn domain_sync(&self) -> Arc<ConfigDomainSyncBridge> {
         Arc::clone(&self.domain_sync)
+    }
+
+    pub fn event_bus(&self) -> Arc<EventBus> {
+        Arc::clone(&self.event_bus)
     }
 
     pub fn capabilities(&self) -> Arc<RuntimeCapabilitiesHub> {
@@ -856,6 +976,46 @@ impl HostCompositionRoot {
 
     pub fn bridge(&self) -> Arc<MessageBridge> {
         Arc::clone(&self.bridge)
+    }
+
+    pub fn coordinator(&self) -> Arc<P1RuntimeCoordinator> {
+        Arc::clone(&self.coordinator)
+    }
+
+    pub fn compliance(&self) -> Arc<ComplianceGuard> {
+        Arc::clone(self.coordinator.compliance())
+    }
+
+    pub fn registry(&self) -> Arc<ManagedChildRegistry> {
+        Arc::clone(self.coordinator.registry())
+    }
+
+    pub fn ledger(&self) -> Arc<OverlaySessionLedger> {
+        Arc::clone(self.coordinator.ledger())
+    }
+
+    pub fn update_service(&self) -> Arc<UpdateService> {
+        Arc::clone(&self.update_svc)
+    }
+
+    pub fn translate_service(&self) -> Arc<TranslateService> {
+        Arc::clone(&self.translate_svc)
+    }
+
+    /// 读取 R3.1 独立开关状态供 `t3k-screen-selector` 平级取景底座联动使用。
+    pub fn selector_feature_flags(&self) -> SelectorFeatureFlags {
+        let read_flag = |ptr: &str, default_val: bool| -> bool {
+            self.config
+                .get_value(ptr)
+                .and_then(|v| v.as_bool())
+                .unwrap_or(default_val)
+        };
+        SelectorFeatureFlags {
+            screenshot_enabled: read_flag("/features/screenshot/enabled", true),
+            recording_enabled: read_flag("/features/recording/enabled", true),
+            pin_enabled: read_flag("/features/pin/enabled", true),
+            ocr_enabled: read_flag("/ocr/enabled", true),
+        }
     }
 }
 
@@ -949,10 +1109,10 @@ mod tests {
 
         // 冷启动 0 子进程拉起
         assert_eq!(root.supervisor().active_domain_count(), 0);
-        // 业务模块 + 宿主路由总数应超过 200 条
+        // 业务模块 + 宿主核心 + settings_compat + rpc_domains 全量路由总数应 >= 483（100% 覆盖 main 400/400）
         assert!(
-            root.total_rpc_route_count() >= 200,
-            "实际路由数: {}",
+            root.total_rpc_route_count() >= 483,
+            "实际路由数: {}（预期 >= 483）",
             root.total_rpc_route_count()
         );
 
@@ -1022,5 +1182,98 @@ mod tests {
         });
         assert!(resp.ok);
         assert_eq!(resp.data.unwrap()["pong"], true);
+    }
+
+    #[test]
+    fn composition_wires_coordinator_compliance_registry_and_ledger() {
+        let root = make_probe_root("Wiring");
+        let coord = root.coordinator();
+        assert!(Arc::ptr_eq(coord.compliance(), &root.compliance()));
+        assert!(Arc::ptr_eq(coord.registry(), &root.registry()));
+        assert!(Arc::ptr_eq(coord.ledger(), &root.ledger()));
+        assert_eq!(root.ledger().active_sticky_count(), 0);
+        assert_eq!(root.supervisor().active_domain_count(), 0);
+        assert!(root.selector_feature_flags().screenshot_enabled);
+        let rt_info = root.dispatch_rpc(RpcRequest {
+            method: "app.getRuntimeInfo".to_string(),
+            trace_id: "wiring-1".to_string(),
+            payload: json!({}),
+        });
+        assert!(rt_info.ok);
+        let data = rt_info.data.unwrap();
+        assert_eq!(data["protocolVersion"], json!(PROTOCOL_VERSION));
+        assert_eq!(data["mcpToolCount"], json!(15));
+    }
+
+    #[test]
+    fn p1_shared_state_unification_eliminates_split_brain() {
+        let root = make_probe_root("SplitBrain");
+        let coord = root.coordinator();
+
+        // 1. HotkeyManager 与 RPC 共享唯一 Arc：RPC 切换暂停状态，coordinator 立即感知
+        let _ = root.dispatch_rpc(RpcRequest {
+            method: "hotkey.setPaused".to_string(),
+            trace_id: "sb-hk".to_string(),
+            payload: json!({ "paused": true }),
+        });
+        assert!(coord.hotkey_manager().unwrap().is_paused());
+
+        // 2. GestureSharedState 与 RPC 共享：gesture.setPaused 立即反映到 1000Hz 热路径
+        let _ = root.dispatch_rpc(RpcRequest {
+            method: "gesture.setPaused".to_string(),
+            trace_id: "sb-gest".to_string(),
+            payload: json!({ "paused": true }),
+        });
+        assert!(coord.gesture_shared().is_paused_atomic());
+
+        // 3. KeycastStateMachine 与 RPC 共享
+        let _ = root.dispatch_rpc(RpcRequest {
+            method: "keycast.updateSettings".to_string(),
+            trace_id: "sb-kc".to_string(),
+            payload: json!({ "enabled": true, "fontSize": 22 }),
+        });
+        assert!(coord.keycast_state().lock().unwrap().settings().enabled);
+
+        // 4. TextExpanderManager 与 RPC 共享
+        let _ = root.dispatch_rpc(RpcRequest {
+            method: "textExpander.updateSettings".to_string(),
+            trace_id: "sb-te".to_string(),
+            payload: json!({ "enabled": true }),
+        });
+        assert!(coord.text_expander_mgr().get_settings().enabled);
+
+        // 5. Keyboard & Mouse Remapper 与 RPC 共享
+        let _ = root.dispatch_rpc(RpcRequest {
+            method: "keyboardRemapper.updateSettings".to_string(),
+            trace_id: "sb-kb".to_string(),
+            payload: json!({ "enabled": true }),
+        });
+        assert!(coord.kbd_remapper().is_enabled());
+        let _ = root.dispatch_rpc(RpcRequest {
+            method: "mouseRemapper.updateSettings".to_string(),
+            trace_id: "sb-ms".to_string(),
+            payload: json!({ "enabled": true }),
+        });
+        assert!(coord.mouse_remapper().is_enabled());
+
+        // 6. ClipboardManager 与 WM_CLIPBOARDUPDATE 唯一共享
+        let clip_id = coord
+            .clipboard_mgr()
+            .ingest_text("shared-clip-item", "", None, None);
+        assert!(clip_id > 0);
+        let pin_resp = root.dispatch_rpc(RpcRequest {
+            method: "clipboard.togglePin".to_string(),
+            trace_id: "sb-cb".to_string(),
+            payload: json!({ "id": clip_id }),
+        });
+        assert!(pin_resp.ok);
+        let item_json = coord.clipboard_mgr().get_item_json(clip_id).unwrap();
+        assert_eq!(item_json["pinned"], json!(true));
+
+        // 7. M1 修复：HostSupervisor 与 P1RuntimeCoordinator 共享唯一 ManagedChildRegistry
+        assert!(Arc::ptr_eq(&root.supervisor().managed_registry(), coord.registry()));
+        assert_eq!(root.supervisor().active_domain_count(), 0);
+        coord.registry().set_search_pipe_token(Some("tok123".to_string()));
+        assert!(Arc::ptr_eq(&root.registry(), coord.registry()));
     }
 }

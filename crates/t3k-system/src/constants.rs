@@ -98,3 +98,14 @@ pub const FAST_SHUTDOWN_TARGET_BUDGET_MS: u64 = 300;
 
 /// EventBus 退订排空默认超时（毫秒）。
 pub const EVENT_BUS_RETIRE_WAIT_TIMEOUT_MS: u64 = 2_000;
+
+/// 企业级 GPO/MDM 策略注册表子键 (`HKLM` / `HKCU`)。
+pub const GPO_POLICY_REG_SUBKEY: &str = r"SOFTWARE\Policies\Tools3000";
+
+/// 企业 JSONL 审计日志默认目录与文件名。
+pub const AUDIT_DIR_NAME: &str = "audit";
+pub const AUDIT_LOG_FILENAME: &str = "audit.jsonl";
+/// 单个审计日志文件轮转上限（10 MiB）。
+pub const AUDIT_DEFAULT_MAX_FILE_BYTES: u64 = 10 * 1024 * 1024;
+/// 审计日志历史归档最大保留份数。
+pub const AUDIT_DEFAULT_MAX_BACKUPS: usize = 5;

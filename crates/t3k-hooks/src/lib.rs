@@ -6,6 +6,7 @@
 //! - 原生兼容 Windows x64 与 ARM64；
 //! - 64B `SharedInputCoherenceBlock` 与 `Tools3000_WindowKit.exe` 100% 二进制对齐。
 
+pub mod arbitrator;
 pub mod coherence;
 pub mod conflict_advisor;
 pub mod constants;
@@ -19,8 +20,19 @@ pub mod scope_arbiter;
 pub mod shake_detector;
 pub mod spsc;
 
+pub use arbitrator::{
+    FixedVkTtlTable, InputArbitrator, KeyboardSlotDispatchResult, KeyboardSlotHandler,
+    KeyboardSlotKind, MouseSlotDispatchResult, MouseSlotHandler, MouseSlotKind,
+    RawInputStreamSinkFn, input_context_bits,
+};
 pub use coherence::{
     SharedInputCoherence, SharedInputCoherenceBlock, mapping_name_for_host_pid,
+};
+pub use constants::{
+    EXTENDED_NAMED_HOTKEY_NAMES, HOTKEY_DIALOG_INLINE_SEARCH, HOTKEY_DIALOG_QUICK_JUMP,
+    HOTKEY_PREFIX_QUICK_REGION, HOTKEY_PREFIX_WINDOWKIT, HOTKEY_PREFIX_WORKFLOW,
+    HOTKEY_QUICK_TRANSLATE_ZH_CONVERT, HOTKEY_SCREEN_ANNOTATOR, HotkeyFeatureGroup,
+    NAMED_GLOBAL_HOTKEY_CATALOG, NamedHotkeySpec,
 };
 pub use conflict_advisor::{
     APP_FINGERPRINTS, AppFingerprintEntry, HotkeyConflictAdvice, SYSTEM_RESERVED_FINGERPRINTS,
@@ -30,7 +42,8 @@ pub use conflict_advisor::{
 };
 pub use hotkey_manager::{
     HotkeyConflictInfo, HotkeyEntrySnapshot, HotkeyManager, HotkeyReconcileSummary,
-    OsHotkeyBackend, Win32HotkeyBackend,
+    OsHotkeyBackend, Win32HotkeyBackend, hotkey_feature_group_for_name,
+    resolve_r31_feature_switches_from_config,
 };
 pub use keyboard_hook::{
     DoubleTapModifier, HookHealthStatus, HookHotkeyCallback, HookLatencySeverity,

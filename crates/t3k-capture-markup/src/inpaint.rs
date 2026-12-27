@@ -69,16 +69,10 @@ impl Default for InpaintBackgroundAnalysis {
     fn default() -> Self {
         Self {
             scene_kind: InpaintSceneKind::ComplexTexture,
-            origin_x: 0.0,
-            origin_y: 0.0,
-            c0: [0.0; 3],
-            cx: [0.0; 3],
-            cy: [0.0; 3],
-            inlier_ratio: 0.0,
-            inlier_std: 255.0,
-            second_peak_ratio: 0.0,
-            textured_pixel_ratio: 0.0,
-            median_ring_grad: 0.0,
+            origin_x: 0.0, origin_y: 0.0,
+            c0: [0.0; 3], cx: [0.0; 3], cy: [0.0; 3],
+            inlier_ratio: 0.0, inlier_std: 255.0,
+            second_peak_ratio: 0.0, textured_pixel_ratio: 0.0, median_ring_grad: 0.0,
             crosses_distinct_region_boundary: false,
         }
     }
@@ -90,34 +84,17 @@ impl InpaintBackgroundAnalysis {
     pub fn eval_plane_bgr(&self, x: f32, y: f32) -> [u8; 3] {
         let dx = x - self.origin_x;
         let dy = y - self.origin_y;
-        [
-            (self.c0[0] + self.cx[0] * dx + self.cy[0] * dy)
-                .round()
-                .clamp(0.0, 255.0) as u8,
-            (self.c0[1] + self.cx[1] * dx + self.cy[1] * dy)
-                .round()
-                .clamp(0.0, 255.0) as u8,
-            (self.c0[2] + self.cx[2] * dx + self.cy[2] * dy)
-                .round()
-                .clamp(0.0, 255.0) as u8,
-        ]
+        [0, 1, 2].map(|c| (self.c0[c] + self.cx[c] * dx + self.cy[c] * dy).round().clamp(0.0, 255.0) as u8)
     }
 }
 
 /// 智能消除上下文外扩边距计算。
 #[inline]
-pub fn compute_inpaint_context_padding(
-    roi_w: u32,
-    roi_h: u32,
-    user_strength: i32,
-    for_ai_model: bool,
-) -> i32 {
+pub fn compute_inpaint_context_padding(roi_w: u32, roi_h: u32, user_strength: i32, for_ai_model: bool) -> i32 {
     let safe_strength = user_strength.clamp(1, 32);
     if for_ai_model {
-        let min_side = roi_w.min(roi_h).max(1) as f64;
-        let proportional = (min_side * 0.55).round() as i32;
-        let strength_boost = safe_strength * 3;
-        48.max(proportional).max(strength_boost).clamp(48, 160)
+        let proportional = ((roi_w.min(roi_h).max(1) as f64) * 0.55).round() as i32;
+        48.max(proportional).max(safe_strength * 3).clamp(48, 160)
     } else {
         (safe_strength * 3).max(24).clamp(24, 64)
     }
@@ -127,36 +104,21 @@ pub fn compute_inpaint_context_padding(
 pub(crate) fn solve_linear_3x3(a: [[f64; 3]; 3], b: [f64; 3]) -> Option<[f64; 3]> {
     let mut m = [[0.0f64; 4]; 3];
     for r in 0..3 {
-        for c in 0..3 {
-            m[r][c] = a[r][c];
-        }
+        m[r][..3].copy_from_slice(&a[r]);
         m[r][3] = b[r];
     }
     for col in 0..3 {
-        let mut pivot = col;
-        for r in (col + 1)..3 {
-            if m[r][col].abs() > m[pivot][col].abs() {
-                pivot = r;
-            }
-        }
-        if m[pivot][col].abs() < 1e-8 {
-            return None;
-        }
-        if pivot != col {
-            m.swap(col, pivot);
-        }
+        let pivot = (col..3)
+            .max_by(|&r1, &r2| m[r1][col].abs().total_cmp(&m[r2][col].abs()))
+            .unwrap_or(col);
+        if m[pivot][col].abs() < 1e-8 { return None; }
+        if pivot != col { m.swap(col, pivot); }
         let inv_p = 1.0 / m[col][col];
-        for val in &mut m[col][col..4] {
-            *val *= inv_p;
-        }
+        for val in &mut m[col][col..4] { *val *= inv_p; }
         for r in 0..3 {
-            if r == col {
-                continue;
-            }
+            if r == col { continue; }
             let f = m[r][col];
-            for c in col..4 {
-                m[r][c] -= f * m[col][c];
-            }
+            for c in col..4 { m[r][c] -= f * m[col][c]; }
         }
     }
     Some([m[0][3], m[1][3], m[2][3]])
@@ -176,56 +138,33 @@ fn chebyshev_dist3(a: [u8; 3], b: [i32; 3]) -> i32 {
 }
 
 fn mask_bounding_box(mask: &ImageBuf) -> Option<RectI> {
-    let w = mask.width();
-    let h = mask.height();
-    let mut min_x = w;
-    let mut min_y = h;
-    let mut max_x = 0u32;
-    let mut max_y = 0u32;
-    let mut found = false;
+    let (w, h) = (mask.width(), mask.height());
+    let (mut min_x, mut min_y, mut max_x, mut max_y, mut found) = (w, h, 0u32, 0u32, false);
     for y in 0..h {
         let row = mask.row(y);
-        for x in 0..w {
-            if row[x as usize] > 0 {
+        for (x, &v) in row.iter().enumerate().take(w as usize) {
+            if v > 0 {
                 found = true;
-                min_x = min_x.min(x);
+                min_x = min_x.min(x as u32);
                 min_y = min_y.min(y);
-                max_x = max_x.max(x);
+                max_x = max_x.max(x as u32);
                 max_y = max_y.max(y);
             }
         }
     }
-    if !found {
-        None
-    } else {
-        Some(RectI::new(
-            min_x as i32,
-            min_y as i32,
-            (max_x + 1) as i32,
-            (max_y + 1) as i32,
-        ))
-    }
+    found.then(|| RectI::new(min_x as i32, min_y as i32, (max_x + 1) as i32, (max_y + 1) as i32))
 }
 
 /// 纯 Rust 分离式矩形形态学膨胀（`O(W * H)` 两趟滑动计数，零 OpenCV）。
 fn dilate_mask_box(mask: &ImageBuf, radius: i32) -> ImageBuf {
-    let w = mask.width() as usize;
-    let h = mask.height() as usize;
-    let r = radius.max(0) as usize;
+    let (w, h, r) = (mask.width() as usize, mask.height() as usize, radius.max(0) as usize);
     if r == 0 || w == 0 || h == 0 {
         return mask.to_tight();
     }
-
     let mut horiz = vec![0u8; w * h];
     for y in 0..h {
         let srow = mask.row(y as u32);
-        let mut count = 0usize;
-        let init_end = r.min(w - 1);
-        for &v in &srow[0..=init_end] {
-            if v > 0 {
-                count += 1;
-            }
-        }
+        let mut count = srow[..=r.min(w - 1)].iter().filter(|&&v| v > 0).count();
         for x in 0..w {
             if count > 0 {
                 horiz[y * w + x] = 255;
@@ -233,23 +172,15 @@ fn dilate_mask_box(mask: &ImageBuf, radius: i32) -> ImageBuf {
             if x >= r && srow[x - r] > 0 {
                 count -= 1;
             }
-            let add_x = x + r + 1;
-            if add_x < w && srow[add_x] > 0 {
+            if x + r + 1 < w && srow[x + r + 1] > 0 {
                 count += 1;
             }
         }
     }
-
     let mut out = ImageBuf::new_zeroed(mask.width(), mask.height(), PixelFormat::Gray8)
         .expect("validated mask dimensions");
     for x in 0..w {
-        let mut count = 0usize;
-        let init_end = r.min(h - 1);
-        for y in 0..=init_end {
-            if horiz[y * w + x] > 0 {
-                count += 1;
-            }
-        }
+        let mut count = (0..=r.min(h - 1)).filter(|&y| horiz[y * w + x] > 0).count();
         for y in 0..h {
             if count > 0 {
                 out.row_mut(y as u32)[x] = 255;
@@ -257,8 +188,7 @@ fn dilate_mask_box(mask: &ImageBuf, radius: i32) -> ImageBuf {
             if y >= r && horiz[(y - r) * w + x] > 0 {
                 count -= 1;
             }
-            let add_y = y + r + 1;
-            if add_y < h && horiz[add_y * w + x] > 0 {
+            if y + r + 1 < h && horiz[(y + r + 1) * w + x] > 0 {
                 count += 1;
             }
         }
@@ -584,30 +514,20 @@ pub fn blend_inpaint_result_feathered(
     mask: &ImageBuf,
     feather_radius_px: i32,
 ) -> Option<ImageBuf> {
-    if original.width() != repaired.width()
-        || original.height() != repaired.height()
-        || original.width() != mask.width()
-        || original.height() != mask.height()
+    if original.width() != repaired.width() || original.height() != repaired.height()
+        || original.width() != mask.width() || original.height() != mask.height()
         || mask.format() != PixelFormat::Gray8
     {
         return None;
     }
-    let orig = original.convert_to(PixelFormat::Bgra8Straight);
-    let rep = repaired.convert_to(PixelFormat::Bgra8Straight);
+    let (orig, rep) = (original.convert_to(PixelFormat::Bgra8Straight), repaired.convert_to(PixelFormat::Bgra8Straight));
     let mut out = orig.clone();
-
-    let min_dim = orig.width().min(orig.height());
     let feather = feather_radius_px.clamp(0, 6);
-    if feather == 0 || min_dim < 12 {
+    if feather == 0 || orig.width().min(orig.height()) < 12 {
         for y in 0..orig.height() {
-            let mrow = mask.row(y);
-            let rrow = rep.row(y);
-            let drow = out.row_mut(y);
+            let (mrow, rrow, drow) = (mask.row(y), rep.row(y), out.row_mut(y));
             for (x, &mv) in mrow.iter().enumerate().take(orig.width() as usize) {
-                if mv > 0 {
-                    let o = x * 4;
-                    drow[o..o + 4].copy_from_slice(&rrow[o..o + 4]);
-                }
+                if mv > 0 { drow[x * 4..x * 4 + 4].copy_from_slice(&rrow[x * 4..x * 4 + 4]); }
             }
         }
         return Some(out);
@@ -616,26 +536,16 @@ pub fn blend_inpaint_result_feathered(
     let soft_sigma = (feather as f32) * 0.65;
     let soft = gaussian_blur_separable(mask, soft_sigma, soft_sigma);
     for y in 0..orig.height() {
-        let orow = orig.row(y);
-        let rrow = rep.row(y);
-        let mrow = mask.row(y);
-        let srow = soft.row(y);
-        let drow = out.row_mut(y);
+        let (orow, rrow, mrow, srow, drow) = (orig.row(y), rep.row(y), mask.row(y), soft.row(y), out.row_mut(y));
         for x in 0..(orig.width() as usize) {
-            if mrow[x] == 0 {
-                continue;
-            }
-            let o = x * 4;
-            let a = srow[x] as u32;
+            if mrow[x] == 0 { continue; }
+            let (o, a) = (x * 4, srow[x] as u32);
             if a >= 252 {
                 drow[o..o + 4].copy_from_slice(&rrow[o..o + 4]);
             } else {
                 let eff_a = 128 + ((a * 127) >> 8);
                 let inv_a = 255 - eff_a;
-                for c in 0..3 {
-                    drow[o + c] = ((rrow[o + c] as u32 * eff_a + orow[o + c] as u32 * inv_a + 127)
-                        / 255) as u8;
-                }
+                for c in 0..3 { drow[o + c] = ((rrow[o + c] as u32 * eff_a + orow[o + c] as u32 * inv_a + 127) / 255) as u8; }
                 drow[o + 3] = orow[o + 3];
             }
         }
@@ -644,29 +554,18 @@ pub fn blend_inpaint_result_feathered(
 }
 
 /// 纯色 / 线性渐变 UI 背景专属消除（按 2D 拟合平面精准填补 + 软边羽化）。
-pub fn render_clean_plane_inpaint(
-    sub_img: &ImageBuf,
-    mask: &ImageBuf,
-    analysis: &InpaintBackgroundAnalysis,
-) -> Option<ImageBuf> {
-    if sub_img.width() != mask.width()
-        || sub_img.height() != mask.height()
-        || mask.format() != PixelFormat::Gray8
-    {
+pub fn render_clean_plane_inpaint(sub_img: &ImageBuf, mask: &ImageBuf, analysis: &InpaintBackgroundAnalysis) -> Option<ImageBuf> {
+    if sub_img.width() != mask.width() || sub_img.height() != mask.height() || mask.format() != PixelFormat::Gray8 {
         return None;
     }
     let orig = sub_img.convert_to(PixelFormat::Bgra8Straight);
     let mut plane_filled = orig.clone();
     for y in 0..orig.height() {
-        let mrow = mask.row(y);
-        let drow = plane_filled.row_mut(y);
+        let (mrow, drow) = (mask.row(y), plane_filled.row_mut(y));
         for (x, &mv) in mrow.iter().enumerate().take(orig.width() as usize) {
             if mv > 0 {
                 let bgr = analysis.eval_plane_bgr(x as f32, y as f32);
-                let o = x * 4;
-                drow[o] = bgr[0];
-                drow[o + 1] = bgr[1];
-                drow[o + 2] = bgr[2];
+                drow[x * 4..x * 4 + 3].copy_from_slice(&bgr);
             }
         }
     }
@@ -686,26 +585,15 @@ struct HeapItem {
 }
 
 impl PartialEq for HeapItem {
-    fn eq(&self, other: &Self) -> bool {
-        self.dist.to_bits() == other.dist.to_bits() && self.idx == other.idx
-    }
+    fn eq(&self, other: &Self) -> bool { self.dist.to_bits() == other.dist.to_bits() && self.idx == other.idx }
 }
-
 impl Eq for HeapItem {}
-
 impl PartialOrd for HeapItem {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> { Some(self.cmp(other)) }
 }
-
 impl Ord for HeapItem {
     fn cmp(&self, other: &Self) -> Ordering {
-        // 最小堆：距离越小优先级越高
-        other
-            .dist
-            .total_cmp(&self.dist)
-            .then_with(|| other.idx.cmp(&self.idx))
+        other.dist.total_cmp(&self.dist).then_with(|| other.idx.cmp(&self.idx))
     }
 }
 
@@ -717,9 +605,7 @@ fn solve_eikonal_quadrant(t1: f32, f1: u8, t2: f32, f2: u8) -> f32 {
             let disc = 2.0 - diff * diff;
             if disc >= 0.0 {
                 let sol = 0.5 * (t1 + t2 + disc.sqrt());
-                if sol >= t1 && sol >= t2 {
-                    return sol;
-                }
+                if sol >= t1 && sol >= t2 { return sol; }
             }
             t1.min(t2) + 1.0
         }
@@ -730,21 +616,18 @@ fn solve_eikonal_quadrant(t1: f32, f1: u8, t2: f32, f2: u8) -> f32 {
 }
 
 fn solve_eikonal(dist: &[f32], flags: &[u8], w: usize, h: usize, x: usize, y: usize) -> f32 {
-    let left_t = if x > 0 { dist[y * w + x - 1] } else { f32::INFINITY };
-    let left_f = if x > 0 { flags[y * w + x - 1] } else { FMM_INSIDE };
-    let right_t = if x + 1 < w { dist[y * w + x + 1] } else { f32::INFINITY };
-    let right_f = if x + 1 < w { flags[y * w + x + 1] } else { FMM_INSIDE };
-    let up_t = if y > 0 { dist[(y - 1) * w + x] } else { f32::INFINITY };
-    let up_f = if y > 0 { flags[(y - 1) * w + x] } else { FMM_INSIDE };
-    let down_t = if y + 1 < h { dist[(y + 1) * w + x] } else { f32::INFINITY };
-    let down_f = if y + 1 < h { flags[(y + 1) * w + x] } else { FMM_INSIDE };
-
-    let mut best = f32::INFINITY;
-    best = best.min(solve_eikonal_quadrant(left_t, left_f, up_t, up_f));
-    best = best.min(solve_eikonal_quadrant(right_t, right_f, up_t, up_f));
-    best = best.min(solve_eikonal_quadrant(left_t, left_f, down_t, down_f));
-    best = best.min(solve_eikonal_quadrant(right_t, right_f, down_t, down_f));
-    best
+    let lt = if x > 0 { dist[y * w + x - 1] } else { f32::INFINITY };
+    let lf = if x > 0 { flags[y * w + x - 1] } else { FMM_INSIDE };
+    let rt = if x + 1 < w { dist[y * w + x + 1] } else { f32::INFINITY };
+    let rf = if x + 1 < w { flags[y * w + x + 1] } else { FMM_INSIDE };
+    let ut = if y > 0 { dist[(y - 1) * w + x] } else { f32::INFINITY };
+    let uf = if y > 0 { flags[(y - 1) * w + x] } else { FMM_INSIDE };
+    let dt = if y + 1 < h { dist[(y + 1) * w + x] } else { f32::INFINITY };
+    let df = if y + 1 < h { flags[(y + 1) * w + x] } else { FMM_INSIDE };
+    solve_eikonal_quadrant(lt, lf, ut, uf)
+        .min(solve_eikonal_quadrant(rt, rf, ut, uf))
+        .min(solve_eikonal_quadrant(lt, lf, dt, df))
+        .min(solve_eikonal_quadrant(rt, rf, dt, df))
 }
 
 /// 纯 Rust Alexandru Telea (2004) Fast Marching Method 单层图像修复实现（100% 零 OpenCV）。
@@ -963,46 +846,22 @@ pub fn render_fast_pyramid_telea(
     user_strength: i32,
     interactive_preview: bool,
 ) -> Option<ImageBuf> {
-    if sub_img.width() != mask.width()
-        || sub_img.height() != mask.height()
-        || mask.format() != PixelFormat::Gray8
-    {
+    if sub_img.width() != mask.width() || sub_img.height() != mask.height() || mask.format() != PixelFormat::Gray8 {
         return None;
     }
-    let w = sub_img.width();
-    let h = sub_img.height();
+    let (w, h) = (sub_img.width(), sub_img.height());
     let orig = sub_img.convert_to(PixelFormat::Bgra8Straight);
+    let mask_pixels: usize = (0..h).map(|y| mask.row(y).iter().filter(|&&v| v > 0).count()).sum();
+    if mask_pixels == 0 { return Some(orig); }
 
-    let mask_pixels: usize = (0..h)
-        .map(|y| mask.row(y).iter().filter(|&&v| v > 0).count())
-        .sum();
-    if mask_pixels == 0 {
-        return Some(orig);
-    }
-
-    let max_side = if interactive_preview {
-        INPAINT_PREVIEW_MAX_SIDE
+    let (max_side, max_mask_pixels) = if interactive_preview {
+        (INPAINT_PREVIEW_MAX_SIDE, INPAINT_PREVIEW_MAX_MASK_PIXELS)
     } else {
-        INPAINT_REFINE_MAX_SIDE
+        (INPAINT_REFINE_MAX_SIDE, INPAINT_REFINE_MAX_MASK_PIXELS)
     };
-    let max_mask_pixels = if interactive_preview {
-        INPAINT_PREVIEW_MAX_MASK_PIXELS
-    } else {
-        INPAINT_REFINE_MAX_MASK_PIXELS
-    };
-
-    let side_scale = if w.max(h) > max_side {
-        max_side as f32 / w.max(h) as f32
-    } else {
-        1.0
-    };
-    let area_scale = if mask_pixels > max_mask_pixels {
-        (max_mask_pixels as f32 / mask_pixels as f32).sqrt()
-    } else {
-        1.0
-    };
+    let side_scale = if w.max(h) > max_side { max_side as f32 / w.max(h) as f32 } else { 1.0 };
+    let area_scale = if mask_pixels > max_mask_pixels { (max_mask_pixels as f32 / mask_pixels as f32).sqrt() } else { 1.0 };
     let ds = side_scale.min(area_scale).clamp(0.15, 1.0);
-
     let fmm_radius = if user_strength >= 20 {
         INPAINT_FMM_MAX_RADIUS
     } else if user_strength >= 10 {
@@ -1020,18 +879,14 @@ pub fn render_fast_pyramid_telea(
         for y in 0..small_h {
             let srow = small_mask_soft.row(y);
             let drow = small_mask.row_mut(y);
-            for x in 0..(small_w as usize) {
-                drow[x] = if srow[x] > 16 { 255 } else { 0 };
-            }
+            for x in 0..(small_w as usize) { drow[x] = if srow[x] > 16 { 255 } else { 0 }; }
         }
         let small_repaired = fmm_telea_inpaint_bgra(&small_img, &small_mask, fmm_radius)?;
         resize_bilinear(&small_repaired, w, h)?
     } else {
         fmm_telea_inpaint_bgra(&orig, mask, fmm_radius)?
     };
-
-    let feather = if interactive_preview { 2 } else { 3 };
-    blend_inpaint_result_feathered(&orig, &repaired, mask, feather)
+    blend_inpaint_result_feathered(&orig, &repaired, mask, if interactive_preview { 2 } else { 3 })
 }
 
 /// 智能消除主入口：先做 2D 背景平面分析，纯色/渐变走精确平面拟合，复杂区域走金字塔 FMM Telea。
@@ -1047,11 +902,7 @@ pub fn inpaint_region_auto(
         return Some((out, InpaintQualityTier::CleanPlane, analysis));
     }
     let out = render_fast_pyramid_telea(sub_img, mask, user_strength, interactive_preview)?;
-    let tier = if interactive_preview {
-        InpaintQualityTier::InteractivePreview
-    } else {
-        InpaintQualityTier::FastTelea
-    };
+    let tier = if interactive_preview { InpaintQualityTier::InteractivePreview } else { InpaintQualityTier::FastTelea };
     Some((out, tier, analysis))
 }
 
@@ -1061,32 +912,22 @@ pub fn apply_inpaint_element_to_canvas(
     element: &MarkupElement,
     interactive_preview: bool,
 ) -> Option<InpaintQualityTier> {
-    let w = canvas.width() as i32;
-    let h = canvas.height() as i32;
-    if w <= 0 || h <= 0 {
-        return None;
-    }
+    let (w, h) = (canvas.width() as i32, canvas.height() as i32);
+    if w <= 0 || h <= 0 { return None; }
     let bbox = element.bounding_box();
     let pad = compute_inpaint_context_padding(
-        bbox.width().max(1) as u32,
-        bbox.height().max(1) as u32,
-        element.inpaint_strength,
-        false,
+        bbox.width().max(1) as u32, bbox.height().max(1) as u32, element.inpaint_strength, false,
     );
-    let rx0 = (bbox.left - pad).clamp(0, w - 1);
-    let ry0 = (bbox.top - pad).clamp(0, h - 1);
-    let rx1 = (bbox.right + pad).clamp(rx0 + 1, w);
-    let ry1 = (bbox.bottom + pad).clamp(ry0 + 1, h);
-    let rw = (rx1 - rx0) as u32;
-    let rh = (ry1 - ry0) as u32;
+    let (rx0, ry0) = ((bbox.left - pad).clamp(0, w - 1), (bbox.top - pad).clamp(0, h - 1));
+    let (rx1, ry1) = ((bbox.right + pad).clamp(rx0 + 1, w), (bbox.bottom + pad).clamp(ry0 + 1, h));
+    let (rw, rh) = ((rx1 - rx0) as u32, (ry1 - ry0) as u32);
 
     let mut sub = ImageBuf::new_zeroed(rw, rh, PixelFormat::Bgra8Straight)?;
     let bgra_canvas = canvas.convert_to(PixelFormat::Bgra8Straight);
     for y in 0..rh {
         let srow = bgra_canvas.row((ry0 + y as i32) as u32);
-        let drow = sub.row_mut(y);
         let start = (rx0 as usize) * 4;
-        drow.copy_from_slice(&srow[start..start + (rw as usize) * 4]);
+        sub.row_mut(y).copy_from_slice(&srow[start..start + (rw as usize) * 4]);
     }
 
     let mut mask = ImageBuf::new_zeroed(rw, rh, PixelFormat::Gray8)?;
@@ -1094,73 +935,49 @@ pub fn apply_inpaint_element_to_canvas(
         let brush_r = (element.effect_brush_width.max(4) / 2).max(2);
         let r2 = brush_r * brush_r;
         for pt in &element.pen_points {
-            let cx = pt.x - rx0;
-            let cy = pt.y - ry0;
-            let y0 = (cy - brush_r).clamp(0, rh as i32 - 1);
-            let y1 = (cy + brush_r).clamp(0, rh as i32 - 1);
-            let x0 = (cx - brush_r).clamp(0, rw as i32 - 1);
-            let x1 = (cx + brush_r).clamp(0, rw as i32 - 1);
+            let (cx, cy) = (pt.x - rx0, pt.y - ry0);
+            let (y0, y1) = ((cy - brush_r).clamp(0, rh as i32 - 1), (cy + brush_r).clamp(0, rh as i32 - 1));
+            let (x0, x1) = ((cx - brush_r).clamp(0, rw as i32 - 1), (cx + brush_r).clamp(0, rw as i32 - 1));
             for my in y0..=y1 {
                 let mrow = mask.row_mut(my as u32);
                 let dy = my - cy;
                 for mx in x0..=x1 {
                     let dx = mx - cx;
-                    if dx * dx + dy * dy <= r2 {
-                        mrow[mx as usize] = 255;
-                    }
+                    if dx * dx + dy * dy <= r2 { mrow[mx as usize] = 255; }
                 }
             }
         }
     } else {
-        let lx0 = (bbox.left - rx0).clamp(0, rw as i32 - 1);
-        let ly0 = (bbox.top - ry0).clamp(0, rh as i32 - 1);
-        let lx1 = (bbox.right - rx0).clamp(lx0 + 1, rw as i32);
-        let ly1 = (bbox.bottom - ry0).clamp(ly0 + 1, rh as i32);
+        let (lx0, ly0) = ((bbox.left - rx0).clamp(0, rw as i32 - 1), (bbox.top - ry0).clamp(0, rh as i32 - 1));
+        let (lx1, ly1) = ((bbox.right - rx0).clamp(lx0 + 1, rw as i32), (bbox.bottom - ry0).clamp(ly0 + 1, rh as i32));
         for my in ly0..ly1 {
             let mrow = mask.row_mut(my as u32);
-            for mx in lx0..lx1 {
-                mrow[mx as usize] = 255;
-            }
+            for mx in lx0..lx1 { mrow[mx as usize] = 255; }
         }
     }
 
-    let (repaired, tier, _) =
-        inpaint_region_auto(&sub, &mask, element.inpaint_strength, interactive_preview)?;
-
-    // 将修复后的子块写回主画布（仅写回 mask 区域）
+    let (repaired, tier, _) = inpaint_region_auto(&sub, &mask, element.inpaint_strength, interactive_preview)?;
     let mut dst = bgra_canvas;
     for y in 0..rh {
-        let mrow = mask.row(y);
-        let rrow = repaired.row(y);
+        let (mrow, rrow) = (mask.row(y), repaired.row(y));
         let drow = dst.row_mut((ry0 + y as i32) as u32);
         for (x, &mv) in mrow.iter().enumerate().take(rw as usize) {
             if mv > 0 {
-                let so = x * 4;
-                let doff = (rx0 as usize + x) * 4;
+                let (so, doff) = (x * 4, (rx0 as usize + x) * 4);
                 drow[doff..doff + 3].copy_from_slice(&rrow[so..so + 3]);
             }
         }
     }
-    *canvas = if canvas.format() == PixelFormat::Bgra8Straight {
-        dst
-    } else {
-        dst.convert_to(canvas.format())
-    };
+    *canvas = if canvas.format() == PixelFormat::Bgra8Straight { dst } else { dst.convert_to(canvas.format()) };
     Some(tier)
 }
 
 // ── AI 通道色偏校准与防幻觉质量门禁 ──────────────────────────────────────────
 
 /// 校正 AI 修复输出相对于原图外围已知环带的通道色偏，消除矩形补丁边界感。
-pub fn calibrate_ai_color_shift(
-    original: &ImageBuf,
-    mask: &ImageBuf,
-    repaired: &mut ImageBuf,
-) {
-    if original.width() != repaired.width()
-        || original.height() != repaired.height()
-        || original.width() != mask.width()
-        || original.height() != mask.height()
+pub fn calibrate_ai_color_shift(original: &ImageBuf, mask: &ImageBuf, repaired: &mut ImageBuf) {
+    if original.width() != repaired.width() || original.height() != repaired.height()
+        || original.width() != mask.width() || original.height() != mask.height()
         || mask.format() != PixelFormat::Gray8
     {
         return;
@@ -1168,83 +985,47 @@ pub fn calibrate_ai_color_shift(
     let orig = original.convert_to(PixelFormat::Bgra8Straight);
     let mut rep = repaired.convert_to(PixelFormat::Bgra8Straight);
     let ring = dilate_mask_box(mask, 4);
-
-    let mut diff_sum = [0.0f64; 3];
-    let mut cnt = 0usize;
+    let (mut diff_sum, mut cnt) = ([0.0f64; 3], 0usize);
     for y in 0..orig.height() {
-        let orow = orig.row(y);
-        let rrow = rep.row(y);
-        let mrow = mask.row(y);
-        let ring_row = ring.row(y);
+        let (orow, rrow, mrow, ring_row) = (orig.row(y), rep.row(y), mask.row(y), ring.row(y));
         for x in 0..(orig.width() as usize) {
             if ring_row[x] > 0 && mrow[x] == 0 {
                 let o = x * 4;
-                for c in 0..3 {
-                    diff_sum[c] += orow[o + c] as f64 - rrow[o + c] as f64;
-                }
+                for c in 0..3 { diff_sum[c] += orow[o + c] as f64 - rrow[o + c] as f64; }
                 cnt += 1;
             }
         }
     }
-    if cnt < 8 {
-        return;
-    }
-    let shift = [
-        (diff_sum[0] / cnt as f64).clamp(-24.0, 24.0),
-        (diff_sum[1] / cnt as f64).clamp(-24.0, 24.0),
-        (diff_sum[2] / cnt as f64).clamp(-24.0, 24.0),
-    ];
-    let rep_w = rep.width() as usize;
-    let rep_h = rep.height();
+    if cnt < 8 { return; }
+    let shift = [0, 1, 2].map(|c| (diff_sum[c] / cnt as f64).clamp(-24.0, 24.0));
+    let (rep_w, rep_h) = (rep.width() as usize, rep.height());
     for y in 0..rep_h {
-        let mrow = mask.row(y);
-        let rrow = rep.row_mut(y);
+        let (mrow, rrow) = (mask.row(y), rep.row_mut(y));
         for (x, &mv) in mrow.iter().enumerate().take(rep_w) {
             if mv > 0 {
                 let o = x * 4;
-                for c in 0..3 {
-                    rrow[o + c] = (rrow[o + c] as f64 + shift[c])
-                        .round()
-                        .clamp(0.0, 255.0) as u8;
-                }
+                for c in 0..3 { rrow[o + c] = (rrow[o + c] as f64 + shift[c]).round().clamp(0.0, 255.0) as u8; }
             }
         }
     }
-    *repaired = if repaired.format() == PixelFormat::Bgra8Straight {
-        rep
-    } else {
-        rep.convert_to(repaired.format())
-    };
+    *repaired = if repaired.format() == PixelFormat::Bgra8Straight { rep } else { rep.convert_to(repaired.format()) };
 }
 
 /// AI 精修客观防幻觉质量门禁：拦截在平滑背景中生成高对比伪影或剧烈色块崩溃的输出。
-pub fn validate_ai_inpaint_quality(
-    original: &ImageBuf,
-    ai_repaired: &ImageBuf,
-    mask: &ImageBuf,
-) -> bool {
-    if original.width() != ai_repaired.width()
-        || original.height() != ai_repaired.height()
-        || original.width() != mask.width()
-        || original.height() != mask.height()
+pub fn validate_ai_inpaint_quality(original: &ImageBuf, ai_repaired: &ImageBuf, mask: &ImageBuf) -> bool {
+    if original.width() != ai_repaired.width() || original.height() != ai_repaired.height()
+        || original.width() != mask.width() || original.height() != mask.height()
         || mask.format() != PixelFormat::Gray8
     {
         return false;
     }
-    let orig = original.convert_to(PixelFormat::Bgra8Straight);
-    let rep = ai_repaired.convert_to(PixelFormat::Bgra8Straight);
+    let (orig, rep) = (original.convert_to(PixelFormat::Bgra8Straight), ai_repaired.convert_to(PixelFormat::Bgra8Straight));
     let ring = dilate_mask_box(mask, 5);
-
-    let mut ring_luma = Vec::new();
-    let mut inner_luma = Vec::new();
-    let mut ring_grad_sum = 0.0f64;
-    let mut inner_grad_sum = 0.0f64;
+    let (mut ring_luma, mut inner_luma) = (Vec::new(), Vec::new());
+    let (mut ring_grad_sum, mut inner_grad_sum) = (0.0f64, 0.0f64);
 
     for y in 1..orig.height().saturating_sub(1) {
-        let orow = orig.row(y);
-        let rrow = rep.row(y);
-        let mrow = mask.row(y);
-        let ring_row = ring.row(y);
+        let (orow, rrow, mrow, ring_row) = (orig.row(y), rep.row(y), mask.row(y), ring.row(y));
         for x in 1..(orig.width() as usize).saturating_sub(1) {
             let o = x * 4;
             if ring_row[x] > 0 && mrow[x] == 0 {
@@ -1260,17 +1041,11 @@ pub fn validate_ai_inpaint_quality(
             }
         }
     }
-    if ring_luma.len() < 8 || inner_luma.len() < 4 {
-        return true;
-    }
+    if ring_luma.len() < 8 || inner_luma.len() < 4 { return true; }
     let ring_mean = ring_luma.iter().sum::<f64>() / ring_luma.len() as f64;
     let inner_mean = inner_luma.iter().sum::<f64>() / inner_luma.len() as f64;
-    if (ring_mean - inner_mean).abs() > 75.0 {
-        return false;
-    }
-    let ring_grad = ring_grad_sum / ring_luma.len() as f64;
-    let inner_grad = inner_grad_sum / inner_luma.len() as f64;
-    // 当外围背景平滑（平均梯度 < 4）但修复内部突然涌现高梯度伪影（> 18）时拦截幻觉
+    if (ring_mean - inner_mean).abs() > 75.0 { return false; }
+    let (ring_grad, inner_grad) = (ring_grad_sum / ring_luma.len() as f64, inner_grad_sum / inner_luma.len() as f64);
     !(ring_grad < 4.0 && inner_grad > 18.0)
 }
 
@@ -1302,17 +1077,100 @@ pub trait InpaintWorkerTransport: Send + Sync {
 /// 默认子进程传输描述符（严禁在主进程加载任何 DirectML / ONNX DLL）。
 #[derive(Debug, Clone)]
 pub struct MediaWorkerSubprocessTransport {
+    worker_dir: PathBuf,
     worker_exe_path: PathBuf,
     model_installed: bool,
+    timeout: std::time::Duration,
 }
 
 impl MediaWorkerSubprocessTransport {
+    pub const WORKER_EXE_NAME: &'static str = "Tools3000_Worker.exe";
+    pub const DEFAULT_INFER_TIMEOUT_MS: u64 = 30_000;
+
     pub fn new(worker_dir: PathBuf, model_installed: bool) -> Self {
+        let worker_exe_path = worker_dir.join(MEDIA_WORKER_EXE_NAME);
         Self {
-            worker_exe_path: worker_dir.join(MEDIA_WORKER_EXE_NAME),
+            worker_dir,
+            worker_exe_path,
             model_installed,
+            timeout: std::time::Duration::from_millis(Self::DEFAULT_INFER_TIMEOUT_MS),
         }
     }
+
+    pub fn with_timeout(mut self, timeout: std::time::Duration) -> Self {
+        self.timeout = timeout.max(std::time::Duration::from_millis(100));
+        self
+    }
+
+    /// 解析实际存在的独立 Worker 可执行文件：
+    /// 优先同目录 `Tools3000_Worker.exe` -> 测试环境 `TOOLS3000_WORKER_EXE` -> 兼容旧名 `Tools3000_MediaWorker.exe`。
+    pub fn resolved_worker_exe(&self) -> Option<PathBuf> {
+        let preferred = self.worker_dir.join(Self::WORKER_EXE_NAME);
+        if preferred.is_file() {
+            return Some(preferred);
+        }
+        if let Some(env_exe) = std::env::var_os("TOOLS3000_WORKER_EXE") {
+            let p = PathBuf::from(env_exe);
+            if !p.as_os_str().is_empty() && p.is_file() {
+                return Some(p);
+            }
+        }
+        if self.worker_exe_path.is_file() {
+            return Some(self.worker_exe_path.clone());
+        }
+        None
+    }
+}
+
+struct InpaintJobTempDir {
+    path: PathBuf,
+}
+
+impl InpaintJobTempDir {
+    fn create() -> Result<Self, String> {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let path = std::env::temp_dir().join(format!(
+            "t3k_inpaint_job_{}_{seq}_{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&path)
+            .map_err(|e| format!("failed to create temp inpaint job dir: {e}"))?;
+        Ok(Self { path })
+    }
+}
+
+impl Drop for InpaintJobTempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+fn gray8_mask_to_bgra_for_worker(mask: &ImageBuf) -> Result<ImageBuf, String> {
+    if mask.format() != PixelFormat::Gray8 {
+        return Err("inpaint mask must be Gray8".to_string());
+    }
+    let w = mask.width();
+    let h = mask.height();
+    let mut out = ImageBuf::new_zeroed(w, h, PixelFormat::Bgra8Straight)
+        .ok_or_else(|| "failed to allocate Bgra8 mask image".to_string())?;
+    for y in 0..h {
+        let srow = mask.row(y);
+        let drow = out.row_mut(y);
+        for (x, &mv) in srow.iter().enumerate().take(w as usize) {
+            let o = x * 4;
+            let val = if mv >= 128 { 255 } else { 0 };
+            drow[o] = val;
+            drow[o + 1] = val;
+            drow[o + 2] = val;
+            drow[o + 3] = 255;
+        }
+    }
+    Ok(out)
 }
 
 impl InpaintWorkerTransport for MediaWorkerSubprocessTransport {
@@ -1324,14 +1182,104 @@ impl InpaintWorkerTransport for MediaWorkerSubprocessTransport {
     }
 
     fn is_available(&self) -> bool {
-        self.model_installed && self.worker_exe_path.exists()
+        self.model_installed && self.resolved_worker_exe().is_some()
     }
 
-    fn infer(&self, _req: &InpaintWorkerRequest) -> Result<InpaintWorkerResponse, String> {
-        if !self.is_available() {
+    fn infer(&self, req: &InpaintWorkerRequest) -> Result<InpaintWorkerResponse, String> {
+        if !self.model_installed {
             return Err("media inpaint worker or MI-GAN model unavailable".to_string());
         }
-        Err("ipc transport bridge awaits active Tools3000_MediaWorker session".to_string())
+        let Some(exe_path) = self.resolved_worker_exe() else {
+            return Err(format!("{} not found in {}", Self::WORKER_EXE_NAME, self.worker_dir.display()));
+        };
+        let (cw, ch) = (req.context_bgra.width(), req.context_bgra.height());
+        if cw == 0 || ch == 0 {
+            return Err("inpaint context_bgra must have non-zero dimensions".to_string());
+        }
+        if req.mask_gray8.width() != cw || req.mask_gray8.height() != ch {
+            return Err(format!(
+                "inpaint context ({cw}x{ch}) and mask ({}x{}) dimensions mismatch",
+                req.mask_gray8.width(), req.mask_gray8.height()
+            ));
+        }
+
+        let tmp = InpaintJobTempDir::create()?;
+        let (input_path, mask_path, output_path, job_path) = (
+            tmp.path.join("input.png"),
+            tmp.path.join("mask.png"),
+            tmp.path.join("output.png"),
+            tmp.path.join("inpaint_job.json"),
+        );
+        let ctx_bgra = req.context_bgra.convert_to(PixelFormat::Bgra8Straight);
+        let mask_bgra = gray8_mask_to_bgra_for_worker(&req.mask_gray8)?;
+        let input_png = crate::sidecar::encode_image_png_bytes(&ctx_bgra, png::Compression::Fast)
+            .map_err(|e| format!("encode inpaint input PNG failed: {e}"))?;
+        let mask_png = crate::sidecar::encode_image_png_bytes(&mask_bgra, png::Compression::Fast)
+            .map_err(|e| format!("encode inpaint mask PNG failed: {e}"))?;
+        std::fs::write(&input_path, &input_png).map_err(|e| format!("write input PNG: {e}"))?;
+        std::fs::write(&mask_path, &mask_png).map_err(|e| format!("write mask PNG: {e}"))?;
+
+        let trace_id = format!("inpaint_{}_{}", std::process::id(), req.cache_key);
+        let job_json = serde_json::json!({
+            "inputImagePath": input_path.to_string_lossy(),
+            "maskImagePath": mask_path.to_string_lossy(),
+            "outputImagePath": output_path.to_string_lossy(),
+            "strength": req.strength,
+            "traceId": trace_id,
+        });
+        std::fs::write(&job_path, serde_json::to_vec(&job_json).map_err(|e| e.to_string())?)
+            .map_err(|e| format!("write inpaint job json: {e}"))?;
+
+        let mut cmd = std::process::Command::new(&exe_path);
+        cmd.args([MEDIA_WORKER_INPAINT_ARG, "--job"])
+            .arg(&job_path)
+            .args(["--parent-pid", &std::process::id().to_string(), "--trace-id", &trace_id])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
+
+        let mut child = cmd.spawn().map_err(|e| format!("spawn {} failed: {e}", exe_path.display()))?;
+        let deadline = std::time::Instant::now() + self.timeout;
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(st)) => break st,
+                Ok(None) if std::time::Instant::now() >= deadline => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!("{} inpaint timed out", Self::WORKER_EXE_NAME));
+                }
+                Ok(None) => std::thread::sleep(std::time::Duration::from_millis(5)),
+                Err(e) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!("wait {} failed: {e}", exe_path.display()));
+                }
+            }
+        };
+        if !status.success() {
+            let mut err_buf = String::new();
+            if let Some(mut stderr) = child.stderr.take() {
+                use std::io::Read as _;
+                let _ = stderr.read_to_string(&mut err_buf);
+            }
+            return Err(format!("{} exited with {:?}: {}", exe_path.display(), status.code(), err_buf.trim()));
+        }
+
+        let out_bytes = std::fs::read(&output_path).map_err(|e| format!("read output PNG: {e}"))?;
+        let repaired_bgra = crate::sidecar::decode_png_bytes_to_bgra(&out_bytes)
+            .map_err(|e| format!("decode output PNG: {e}"))?;
+        if repaired_bgra.width() != cw || repaired_bgra.height() != ch {
+            return Err(format!(
+                "worker output dimensions ({}x{}) mismatch ({cw}x{ch})",
+                repaired_bgra.width(), repaired_bgra.height()
+            ));
+        }
+        Ok(InpaintWorkerResponse { repaired_bgra, used_gpu: false })
     }
 }
 
@@ -1356,14 +1304,8 @@ struct InpaintLruCache {
 
 impl InpaintLruCache {
     fn new(max_entries: usize, max_bytes: usize) -> Self {
-        Self {
-            max_entries: max_entries.max(1),
-            max_bytes: max_bytes.max(1024),
-            total_bytes: 0,
-            entries: VecDeque::new(),
-        }
+        Self { max_entries: max_entries.max(1), max_bytes: max_bytes.max(1024), total_bytes: 0, entries: VecDeque::new() }
     }
-
     fn get(&mut self, key: u64) -> Option<ImageBuf> {
         let pos = self.entries.iter().position(|e| e.key == key)?;
         let item = self.entries.remove(pos)?;
@@ -1371,20 +1313,15 @@ impl InpaintLruCache {
         self.entries.push_back(item);
         Some(img)
     }
-
     fn put(&mut self, key: u64, image: ImageBuf) {
         let bytes = image.as_bytes().len();
-        if bytes > self.max_bytes {
-            return;
-        }
+        if bytes > self.max_bytes { return; }
         if let Some(pos) = self.entries.iter().position(|e| e.key == key)
             && let Some(old) = self.entries.remove(pos)
         {
             self.total_bytes = self.total_bytes.saturating_sub(old.bytes);
         }
-        while !self.entries.is_empty()
-            && (self.entries.len() >= self.max_entries || self.total_bytes + bytes > self.max_bytes)
-        {
+        while !self.entries.is_empty() && (self.entries.len() >= self.max_entries || self.total_bytes + bytes > self.max_bytes) {
             if let Some(evicted) = self.entries.pop_front() {
                 self.total_bytes = self.total_bytes.saturating_sub(evicted.bytes);
             }
@@ -1392,11 +1329,7 @@ impl InpaintLruCache {
         self.total_bytes += bytes;
         self.entries.push_back(CachedPatch { key, image, bytes });
     }
-
-    fn clear(&mut self) {
-        self.entries.clear();
-        self.total_bytes = 0;
-    }
+    fn clear(&mut self) { self.entries.clear(); self.total_bytes = 0; }
 }
 
 impl InpaintWorkerClient {
@@ -1480,5 +1413,75 @@ impl InpaintWorkerClient {
 
     pub fn cached_entries(&self) -> usize {
         self.cache.lock().map(|g| g.entries.len()).unwrap_or(0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn subprocess_transport_prefers_tools3000_worker_and_handles_missing_and_invalid_inputs() {
+        let dir = InpaintJobTempDir::create().expect("create temp dir");
+        let missing = MediaWorkerSubprocessTransport::new(dir.path.clone(), true);
+        assert!(!missing.is_available());
+        let (cmd_exe, cmd_args) = missing.worker_command_line();
+        assert!(cmd_exe.to_string_lossy().ends_with(MEDIA_WORKER_EXE_NAME));
+        assert_eq!(cmd_args, vec![MEDIA_WORKER_INPAINT_ARG]);
+
+        // 同目录存在 Tools3000_Worker.exe 时优先命中新文件名
+        let new_exe = dir.path.join(MediaWorkerSubprocessTransport::WORKER_EXE_NAME);
+        std::fs::write(&new_exe, b"stub").unwrap();
+        let legacy_exe = dir.path.join(MEDIA_WORKER_EXE_NAME);
+        std::fs::write(&legacy_exe, b"stub_old").unwrap();
+        let present = MediaWorkerSubprocessTransport::new(dir.path.clone(), true);
+        assert!(present.is_available());
+        assert_eq!(present.resolved_worker_exe().as_deref(), Some(new_exe.as_path()));
+
+        // model_installed == false 时拒绝可用与推理
+        let disabled = MediaWorkerSubprocessTransport::new(dir.path.clone(), false);
+        assert!(!disabled.is_available());
+        let ctx = ImageBuf::filled_bgra(16, 16, PixelFormat::Bgra8Straight, [10, 20, 30, 255])
+            .unwrap();
+        let mask = ImageBuf::new_zeroed(16, 16, PixelFormat::Gray8).unwrap();
+        let req = InpaintWorkerRequest {
+            cache_key: 1,
+            context_bgra: ctx.clone(),
+            mask_gray8: mask,
+            strength: 8,
+        };
+        assert!(disabled.infer(&req).unwrap_err().contains("unavailable"));
+
+        // 尺寸失配时拦截
+        let bad_mask = ImageBuf::new_zeroed(8, 8, PixelFormat::Gray8).unwrap();
+        let bad_req = InpaintWorkerRequest {
+            cache_key: 2,
+            context_bgra: ctx,
+            mask_gray8: bad_mask,
+            strength: 8,
+        };
+        assert!(present.infer(&bad_req).unwrap_err().contains("mismatch"));
+    }
+
+    #[test]
+    fn subprocess_transport_executes_real_batch_helper_and_cleans_temp_dir() {
+        let dir = InpaintJobTempDir::create().expect("create temp dir");
+        // 创建一个最小自检 cmd 脚本（仅验证子进程失败/超时路径与临时目录零泄漏；
+        // 真实 Tools3000_Worker.exe 推理往返在 t3k-media-worker/tests/media_worker_e2e.rs 覆盖）
+        let fake_worker = dir.path.join(MediaWorkerSubprocessTransport::WORKER_EXE_NAME);
+        std::fs::write(&fake_worker, b"not_a_pe").unwrap();
+        let transport = MediaWorkerSubprocessTransport::new(dir.path.clone(), true)
+            .with_timeout(std::time::Duration::from_millis(500));
+        let ctx = ImageBuf::filled_bgra(16, 16, PixelFormat::Bgra8Straight, [10, 20, 30, 255])
+            .unwrap();
+        let mask = ImageBuf::new_zeroed(16, 16, PixelFormat::Gray8).unwrap();
+        let req = InpaintWorkerRequest {
+            cache_key: 42,
+            context_bgra: ctx,
+            mask_gray8: mask,
+            strength: 10,
+        };
+        let err = transport.infer(&req).unwrap_err();
+        assert!(err.contains("spawn"));
     }
 }

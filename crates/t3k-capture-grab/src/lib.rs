@@ -9,6 +9,7 @@
 //! - `module`: `CaptureGrabFeatureModule` (`FeatureModule` 实现)。
 
 pub mod backend;
+pub mod capture_state;
 pub mod dirty_bounds;
 pub mod element_detector;
 pub mod focus_policy;
@@ -26,6 +27,12 @@ pub use backend::{
     compose_per_monitor_slices, compute_window_letterbox_rect, is_capturable_top_level_window_meta,
     is_synthetic_memory_backend_id, is_wgc_window_capture_supported,
     select_capture_backend_preference, tone_map_hdr_fp16_surface, tone_map_hdr_pq10_surface,
+};
+pub use capture_state::{
+    CaptureDeliveryPolicy, CaptureRecordSetupModel, CaptureSessionController,
+    CaptureSessionVariant, HistoryRecallSessionState, LiveScreenshotSessionState,
+    LongCanvasViewState, ModelessPinEditSessionState, RecordRegionSessionState,
+    RecordTargetKind, RecordingDeliveryPlan,
 };
 pub use dirty_bounds::{
     ActivePopupOverlayState, BeautyShellFingerprint, CaptureOverlaySceneState,

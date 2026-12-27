@@ -34,6 +34,7 @@ param(
     [string]$VersionLabel = "",
     [string]$ExePath = "",
     [string]$OutputDir = "",
+    [string]$Namespace = "Tools3000RustE2E",
     [switch]$CommitToBaseline,
     [switch]$DryRun
 )
@@ -61,7 +62,9 @@ if ([string]::IsNullOrWhiteSpace($VersionLabel)) {
     $VersionLabel = "v$verRaw"
 }
 if ([string]::IsNullOrWhiteSpace($ExePath)) {
-    $ExePath = Join-Path $ProjectRoot "deploy_dist\Tools3000.exe"
+    $c1 = Join-Path $ProjectRoot "deploy_dist\Tools3000.exe"
+    $c2 = Join-Path $ProjectRoot "target\release\Tools3000.exe"
+    $ExePath = if (Test-Path -LiteralPath $c1) { $c1 } elseif (Test-Path -LiteralPath $c2) { $c2 } else { $c1 }
 }
 if ([string]::IsNullOrWhiteSpace($OutputDir)) {
     $stamp = Get-Date -Format "yyyyMMdd_HHmmss"
@@ -494,7 +497,7 @@ function Read-Mp4Metadata {
         $ffprobeCandidates.Add((Join-Path $BinDir "ffprobe.exe"))
     }
     $ffprobeCandidates.Add((Join-Path $ProjectRoot "deploy_dist\ffprobe.exe"))
-    $ffprobeCandidates.Add((Join-Path $ProjectRoot "build\bin\Release\ffprobe.exe"))
+    $ffprobeCandidates.Add((Join-Path $ProjectRoot "target\release\ffprobe.exe"))
     $cmdFf = Get-Command ffprobe.exe -ErrorAction SilentlyContinue
     if ($cmdFf) { $ffprobeCandidates.Add($cmdFf.Source) }
 
@@ -1178,8 +1181,14 @@ function Get-ClipboardSnapshotSta {
         textSample = ""
         error      = ""
     }
-    Add-Type -AssemblyName System.Windows.Forms -ErrorAction SilentlyContinue
-    Add-Type -AssemblyName System.Drawing -ErrorAction SilentlyContinue
+    if ($PSVersionTable.PSVersion.Major -ge 6) {
+        foreach ($asmName in @("System.Drawing.Common", "System.Drawing.Primitives", "System.Windows.Forms", "System.Windows.Forms.Primitives", "System.ComponentModel.Primitives")) {
+            try { [void][System.Reflection.Assembly]::Load($asmName) } catch {}
+        }
+    } else {
+        Add-Type -AssemblyName System.Windows.Forms -ErrorAction SilentlyContinue
+        Add-Type -AssemblyName System.Drawing -ErrorAction SilentlyContinue
+    }
     $th = [System.Threading.Thread]::new([System.Threading.ThreadStart]{
         try {
             if ([System.Windows.Forms.Clipboard]::ContainsImage()) {
@@ -1225,7 +1234,13 @@ function Save-TargetProofSnapshot {
     if ([string]::IsNullOrWhiteSpace($Ctx.proofsDir)) { return "" }
     try {
         New-Item -ItemType Directory -Path $Ctx.proofsDir -Force | Out-Null
-        Add-Type -AssemblyName System.Drawing -ErrorAction Stop
+        if ($PSVersionTable.PSVersion.Major -ge 6) {
+            foreach ($asmName in @("System.Drawing.Common", "System.Drawing.Primitives")) {
+                [void][System.Reflection.Assembly]::Load($asmName)
+            }
+        } else {
+            Add-Type -AssemblyName System.Drawing -ErrorAction Stop
+        }
         $scr = [Tools3000AutoInput]::GetPrimaryScreenRect()
         $sw = [math]::Max(1, $scr.Right - $scr.Left)
         $sh = [math]::Max(1, $scr.Bottom - $scr.Top)
@@ -1489,8 +1504,14 @@ public static class T3kImgHostNative {
 "@
 try { [void][T3kImgHostNative]::SetProcessDpiAwarenessContext([IntPtr](-4)) } catch {}
 
-Add-Type -AssemblyName System.Windows.Forms
-Add-Type -AssemblyName System.Drawing
+if ($PSVersionTable.PSVersion.Major -ge 6) {
+    foreach ($asmName in @("System.Drawing.Common", "System.Drawing.Primitives", "System.Windows.Forms", "System.Windows.Forms.Primitives", "System.ComponentModel.Primitives")) {
+        try { [void][System.Reflection.Assembly]::Load($asmName) } catch {}
+    }
+} else {
+    Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -AssemblyName System.Drawing
+}
 
 $bytes = [System.IO.File]::ReadAllBytes($ImagePath)
 $ms = New-Object System.IO.MemoryStream(,$bytes)
@@ -1924,7 +1945,20 @@ $form.Add_FormClosed({
             $assetAbs = Join-Path $Ctx.assetsRoot (([string]$Step.asset) -replace '/', '\')
             $argList += "`"$assetAbs`""
         }
-        $p = Start-Process -FilePath $Ctx.exePath -ArgumentList $argList -PassThru -WindowStyle Hidden
+        $workerTarget = Join-Path (Split-Path -Parent $Ctx.exePath) "Tools3000_Worker.exe"
+        if (-not (Test-Path -LiteralPath $workerTarget -PathType Leaf)) { $workerTarget = $Ctx.exePath }
+        $wPsi = [System.Diagnostics.ProcessStartInfo]::new()
+        $wPsi.FileName = $workerTarget
+        $wPsi.Arguments = ($argList -join ' ')
+        $wPsi.WorkingDirectory = Split-Path -Parent $workerTarget
+        $wPsi.UseShellExecute = $false
+        $wPsi.CreateNoWindow = $true
+        $wPsi.EnvironmentVariables["TOOLS3000_RUNTIME_NS"] = $Namespace
+        $wPsi.EnvironmentVariables["TOOLS3000_DATA_DIR"] = $Ctx.dataRoot
+        $wPsi.EnvironmentVariables["TOOLS3000_DATA_ROOT"] = $Ctx.dataRoot
+        $wPsi.EnvironmentVariables["TOOLS3000_ALLOW_SCM_SERVICE"] = "0"
+        $wPsi.EnvironmentVariables["TOOLS3000_REPO_ISOLATION_ROOT"] = $ProjectRoot
+        $p = [System.Diagnostics.Process]::Start($wPsi)
         if (-not $p.WaitForExit($timeoutMs)) {
             try { $p.Kill($true) } catch {}
         }
@@ -2762,12 +2796,16 @@ if ($RunMode -eq "LeakSlope" -or $RunMode -eq "Both") {
 
         $psi = [System.Diagnostics.ProcessStartInfo]::new()
         $psi.FileName = $ExePath
-        $psi.Arguments = "--lifecycle-test-instance --no-elevate"
+        $psi.Arguments = "--lifecycle-test-instance --no-elevate --namespace $Namespace"
         $psi.WorkingDirectory = $binDir
         $psi.UseShellExecute = $false
         $psi.EnvironmentVariables["LOCALAPPDATA"] = $sandboxLocal
         $psi.EnvironmentVariables["APPDATA"] = $sandboxRoaming
+        $psi.EnvironmentVariables["TOOLS3000_RUNTIME_NS"] = $Namespace
+        $psi.EnvironmentVariables["TOOLS3000_DATA_DIR"] = $sandboxData
         $psi.EnvironmentVariables["TOOLS3000_DATA_ROOT"] = $sandboxData
+        $psi.EnvironmentVariables["TOOLS3000_ALLOW_SCM_SERVICE"] = "0"
+        $psi.EnvironmentVariables["TOOLS3000_REPO_ISOLATION_ROOT"] = $ProjectRoot
         $psi.EnvironmentVariables["TOOLS3000_TEST_MODE"] = "1"
         $psi.EnvironmentVariables["TOOLS3000_ALLOW_INJECTED_KEYBOARD"] = "1"
         $psi.EnvironmentVariables["TOOLS3000_ALLOW_INJECTED_MOUSE"] = "1"

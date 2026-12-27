@@ -11,6 +11,6 @@ name = "tools3000-cli"
 path = "src/main.rs"
 
 [dependencies]
-# 故意保持零 crates.io 第三方依赖：
-# 1. 编译耗时 < 1.5s，100% 支持离线环境与 x64/ARM64 交叉构建；
-# 2. 单文件体积约 250KB，冷启动 < 3ms，供应链审计 100% 透明。
+# 仅引入层 2 纯 std 零 crates.io 依赖控制契约 (0 第三方依赖)，
+# 保持编译 < 1.5s、单文件约 250KB、冷启动 < 3ms、供应链审计 100% 透明。
+t3k-protocol = { path = "../../crates/t3k-protocol", default-features = false }

@@ -12,7 +12,7 @@
 //! 7. 命名空间隔离隐藏消息窗安全接收同会话第二实例转发的激活与退出指令。
 
 use std::ptr::null_mut;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, RwLock};
 
 use t3k_config::ConfigDomainSyncBridge;
 use t3k_hooks::HotkeyManager;
@@ -31,9 +31,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GWLP_USERDATA,
     GetMessageW, GetWindowLongPtrW, KillTimer, MSG, PostQuitMessage, RegisterClassExW,
     SetTimer, SetWindowLongPtrW, TranslateMessage, UnregisterClassW, WINDOW_EX_STYLE,
-    WINDOW_STYLE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION, WM_HELP,
-    WM_HOTKEY, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_SETTINGCHANGE, WM_SYSCOMMAND, WM_TIMER,
-    WM_WTSSESSION_CHANGE, WNDCLASSEXW, WS_OVERLAPPED,
+    WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED,
+    WM_ENDSESSION, WM_HELP, WM_HOTKEY, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_SETTINGCHANGE,
+    WM_SYSCOMMAND, WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSEXW, WS_OVERLAPPED,
 };
 use windows::core::PCWSTR;
 
@@ -264,10 +264,21 @@ impl HostMessageContext {
                     should_quit_loop: false,
                 }
             }
-            WM_TOOLS3000_QUIT => {
+            WM_TOOLS3000_QUIT | WM_CLOSE => {
                 self.shutdown.request_manual_quit();
                 HostMessageDispatchResult::Handled {
                     lresult: 1,
+                    rearm_reconcile_timer_ms: None,
+                    power_isolation: None,
+                    capabilities_refreshed: false,
+                    activate_intent: None,
+                    should_quit_loop: true,
+                }
+            }
+            WM_COMMAND if (wparam & 0xFFFF) == 1099 => {
+                self.shutdown.request_manual_quit();
+                HostMessageDispatchResult::Handled {
+                    lresult: 0,
                     rearm_reconcile_timer_ms: None,
                     power_isolation: None,
                     capabilities_refreshed: false,
@@ -280,14 +291,41 @@ impl HostMessageContext {
     }
 }
 
+/// 剪贴板格式监听器 Win32 消息号 (`WM_CLIPBOARDUPDATE`)。
+pub const WM_CLIPBOARDUPDATE_MSG: u32 = 0x031D;
+
+/// 前景敏感密码区与共享协调块周期校验定时器 ID。
+pub const TIMER_ID_FOREGROUND_GUARD: usize = 0x455D;
+
+/// 托盘消息扩展回调类型别名（消除 clippy::type_complexity）。
+pub type TrayMessageCallback = Arc<dyn Fn(u32, usize, isize) -> bool + Send + Sync>;
+
+/// 可选运行时扩展回调集合（挂载至 `HostMessageWindow`，保持 `HostMessageContext` 既有字面量构造 100% 兼容）。
+#[derive(Default, Clone)]
+pub struct HostMessageExtensions {
+    pub on_clipboard_update: Option<Arc<dyn Fn() + Send + Sync>>,
+    pub on_tray_message: Option<TrayMessageCallback>,
+    pub on_capabilities_or_theme_changed: Option<Arc<dyn Fn() + Send + Sync>>,
+    pub on_custom_timer: Option<Arc<dyn Fn(usize) + Send + Sync>>,
+    pub on_fast_shutdown_extras: Option<Arc<dyn Fn(bool) + Send + Sync>>,
+    pub on_wm_hotkey: Option<Arc<dyn Fn(i32) -> bool + Send + Sync>>,
+    pub on_reconcile_timer: Option<Arc<dyn Fn() -> Option<u32> + Send + Sync>>,
+}
+
+struct HostWindowInner {
+    context: Arc<HostMessageContext>,
+    extensions: RwLock<HostMessageExtensions>,
+}
+
 /// 隐藏宿主消息窗句柄与生命周期封装（零可见顶层消息窗，可完整接收 `WM_POWERBROADCAST` /
-/// `WM_WTSSESSION_CHANGE` / `WM_SETTINGCHANGE` / `WM_DISPLAYCHANGE` / `WM_QUERYENDSESSION`）。
+/// `WM_WTSSESSION_CHANGE` / `WM_SETTINGCHANGE` / `WM_DISPLAYCHANGE` / `WM_QUERYENDSESSION` /
+/// `WM_CLIPBOARDUPDATE` / `TaskbarCreated`）。
 pub struct HostMessageWindow {
     hwnd: HWND,
     class_name: Vec<u16>,
     hinstance: HINSTANCE,
     wts_registered: bool,
-    ctx_ptr: *const HostMessageContext,
+    inner_ptr: *const HostWindowInner,
 }
 
 impl HostMessageWindow {
@@ -296,6 +334,16 @@ impl HostMessageWindow {
         ns: &RuntimeNamespace,
         role: &str,
         context: Arc<HostMessageContext>,
+    ) -> Result<Self, String> {
+        Self::create_with_extensions(ns, role, context, HostMessageExtensions::default())
+    }
+
+    /// 创建带运行期扩展回调（托盘 / `WM_CLIPBOARDUPDATE` / 视觉广播）的隐藏宿主消息窗。
+    pub fn create_with_extensions(
+        ns: &RuntimeNamespace,
+        role: &str,
+        context: Arc<HostMessageContext>,
+        extensions: HostMessageExtensions,
     ) -> Result<Self, String> {
         let _ = context.shutdown.register_host_shutdown_priority();
 
@@ -318,7 +366,10 @@ impl HostMessageWindow {
         // 同进程重复创建时 RegisterClassExW 可能返回 0（类已注册），继续尝试 CreateWindowExW。
         let _ = unsafe { RegisterClassExW(&wc) };
 
-        let ctx_ptr = Arc::into_raw(context);
+        let inner_ptr = Arc::into_raw(Arc::new(HostWindowInner {
+            context,
+            extensions: RwLock::new(extensions),
+        }));
         let hwnd = unsafe {
             CreateWindowExW(
                 WINDOW_EX_STYLE(0),
@@ -339,17 +390,17 @@ impl HostMessageWindow {
         let hwnd = match hwnd {
             Ok(h) if !h.0.is_null() => h,
             Ok(_) => {
-                unsafe { drop(Arc::from_raw(ctx_ptr)) };
+                unsafe { drop(Arc::from_raw(inner_ptr)) };
                 return Err("CreateWindowExW 返回空句柄".to_string());
             }
             Err(e) => {
-                unsafe { drop(Arc::from_raw(ctx_ptr)) };
+                unsafe { drop(Arc::from_raw(inner_ptr)) };
                 return Err(format!("CreateWindowExW 创建宿主消息窗失败: {e}"));
             }
         };
 
         unsafe {
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, ctx_ptr as isize);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, inner_ptr as isize);
         }
 
         let wts_registered =
@@ -365,12 +416,31 @@ impl HostMessageWindow {
             class_name,
             hinstance,
             wts_registered,
-            ctx_ptr,
+            inner_ptr,
         })
     }
 
     pub fn hwnd(&self) -> HWND {
         self.hwnd
+    }
+
+    /// 运行期动态更新隐藏消息窗扩展回调集合（供创建窗口后立即挂载托盘/剪贴板/热键/广播）。
+    pub fn set_extensions(&self, extensions: HostMessageExtensions) {
+        if !self.inner_ptr.is_null() {
+            let inner = unsafe { &*self.inner_ptr };
+            if let Ok(mut g) = inner.extensions.write() {
+                *g = extensions;
+            }
+        }
+    }
+
+    /// 安排前景敏感密码区与共享协调块周期守护定时器。
+    pub fn start_foreground_guard_timer(&self, interval_ms: u32) {
+        if interval_ms > 0 && !self.hwnd.0.is_null() {
+            unsafe {
+                let _ = SetTimer(Some(self.hwnd), TIMER_ID_FOREGROUND_GUARD, interval_ms, None);
+            }
+        }
     }
 
     /// 安排热键自愈定时器 (`WM_TIMER(0x455C)`)。
@@ -403,6 +473,7 @@ impl Drop for HostMessageWindow {
         if !self.hwnd.0.is_null() {
             unsafe {
                 let _ = KillTimer(Some(self.hwnd), TIMER_ID_HOTKEY_RECONCILE);
+                let _ = KillTimer(Some(self.hwnd), TIMER_ID_FOREGROUND_GUARD);
                 if self.wts_registered {
                     let _ = WTSUnRegisterSessionNotification(self.hwnd);
                 }
@@ -411,11 +482,11 @@ impl Drop for HostMessageWindow {
             }
             self.hwnd = HWND(null_mut());
         }
-        if !self.ctx_ptr.is_null() {
+        if !self.inner_ptr.is_null() {
             unsafe {
-                drop(Arc::from_raw(self.ctx_ptr));
+                drop(Arc::from_raw(self.inner_ptr));
             }
-            self.ctx_ptr = std::ptr::null();
+            self.inner_ptr = std::ptr::null();
         }
         let _ = unsafe { UnregisterClassW(PCWSTR(self.class_name.as_ptr()), Some(self.hinstance)) };
     }
@@ -432,23 +503,79 @@ unsafe extern "system" fn host_message_wnd_proc(
         return LRESULT(0);
     }
 
-    let raw_ctx = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const HostMessageContext;
-    if raw_ctx.is_null() {
+    let raw_inner = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const HostWindowInner;
+    if raw_inner.is_null() {
         return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
     }
 
     // SAFETY: `HostMessageWindow` 在 DestroyWindow 前将 GWLP_USERDATA 清零，保证指针有效。
-    let ctx = unsafe { &*raw_ctx };
-    match ctx.handle_message(msg, wparam.0, lparam.0) {
+    let inner = unsafe { &*raw_inner };
+    let ext_snapshot = inner.extensions.read().ok().map(|g| g.clone());
+
+    if let Some(ref ext) = ext_snapshot {
+        if msg == WM_CLIPBOARDUPDATE_MSG {
+            if let Some(ref cb) = ext.on_clipboard_update {
+                cb();
+            }
+            return LRESULT(0);
+        }
+        if let Some(ref tray_cb) = ext.on_tray_message
+            && tray_cb(msg, wparam.0, lparam.0)
+        {
+            return LRESULT(0);
+        }
+        if msg == WM_TIMER && wparam.0 != TIMER_ID_HOTKEY_RECONCILE {
+            if let Some(ref timer_cb) = ext.on_custom_timer {
+                timer_cb(wparam.0);
+            }
+            return LRESULT(0);
+        }
+        if msg == WM_HOTKEY
+            && let Some(ref hk_cb) = ext.on_wm_hotkey
+        {
+            let _ = hk_cb(wparam.0 as i32);
+            return LRESULT(0);
+        }
+        if msg == WM_TIMER
+            && wparam.0 == TIMER_ID_HOTKEY_RECONCILE
+            && let Some(ref rec_cb) = ext.on_reconcile_timer
+        {
+            unsafe {
+                let _ = KillTimer(Some(hwnd), TIMER_ID_HOTKEY_RECONCILE);
+            }
+            if let Some(delay) = rec_cb() {
+                unsafe {
+                    let _ = SetTimer(Some(hwnd), TIMER_ID_HOTKEY_RECONCILE, delay, None);
+                }
+            }
+            return LRESULT(0);
+        }
+    }
+
+    match inner.context.handle_message(msg, wparam.0, lparam.0) {
         HostMessageDispatchResult::PassThrough => {
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
         HostMessageDispatchResult::Handled {
             lresult,
             rearm_reconcile_timer_ms,
+            capabilities_refreshed,
             should_quit_loop,
             ..
         } => {
+            if capabilities_refreshed
+                && let Some(ref ext) = ext_snapshot
+                && let Some(ref cb) = ext.on_capabilities_or_theme_changed
+            {
+                cb();
+            }
+            if msg == WM_ENDSESSION
+                && wparam.0 != 0
+                && let Some(ref ext) = ext_snapshot
+                && let Some(ref cb) = ext.on_fast_shutdown_extras
+            {
+                cb(true);
+            }
             if msg == WM_TIMER && wparam.0 == TIMER_ID_HOTKEY_RECONCILE {
                 unsafe {
                     let _ = KillTimer(Some(hwnd), TIMER_ID_HOTKEY_RECONCILE);

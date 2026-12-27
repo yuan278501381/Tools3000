@@ -56,12 +56,12 @@ fn normalize_flag_equals(raw_args: &[String]) -> Vec<String> {
     ];
     let mut out = Vec::with_capacity(raw_args.len());
     for arg in raw_args {
-        if let Some((flag, val)) = arg.split_once('=') {
-            if VALUE_FLAGS.contains(&flag) {
-                out.push(flag.to_string());
-                out.push(val.to_string());
-                continue;
-            }
+        if let Some((flag, val)) = arg.split_once('=')
+            && VALUE_FLAGS.contains(&flag)
+        {
+            out.push(flag.to_string());
+            out.push(val.to_string());
+            continue;
         }
         out.push(arg.clone());
     }

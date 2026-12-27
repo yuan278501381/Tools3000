@@ -181,11 +181,10 @@ pub(super) fn decode_cached_thumbnail(cache_key: &str, raw_b64: &str) -> Option<
     if raw_b64.trim().is_empty() {
         return None;
     }
-    if let Ok(mut guard) = history_thumbnail_cache().lock() {
-        if let Some(hit) = guard.get(cache_key) {
+    if let Ok(mut guard) = history_thumbnail_cache().lock()
+        && let Some(hit) = guard.get(cache_key) {
             return Some(hit);
         }
-    }
     let (fmt, bytes) = decode_base64_image_bytes(raw_b64)?;
     let arc = Arc::new(Image::from_bytes(fmt, bytes));
     if let Ok(mut guard) = history_thumbnail_cache().lock() {
@@ -231,7 +230,7 @@ impl SettingsAppView {
             .filter(|s| !s.is_empty())
             .map(String::from);
         let shot_trigger_phrase = match &shot_hotkey_label {
-            Some(hk) => i18n::tr_zh_fmt_str("按下 {{hk}} ", &[("hk", &format!("{}", hk))]),
+            Some(hk) => i18n::tr_zh_fmt_str("按下 {{hk}} ", &[("hk", &hk.to_string())]),
             None => i18n::tr_zh_str("按下截图快捷键"),
         };
         let cap_dom = self.domains.get("capture");
@@ -507,7 +506,7 @@ impl SettingsAppView {
                             .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(pal.text_muted)
-                            .child(i18n::tr_zh_fmt_str("{{shot_trigger_phrase}}完成区域截图后将自动出现在此处，支持单击 QuickLook 大图预览、原坐标一键贴图、复制、另存与定位文件夹", &[("shot_trigger_phrase", &format!("{}", shot_trigger_phrase))])),
+                            .child(i18n::tr_zh_fmt_str("{{shot_trigger_phrase}}完成区域截图后将自动出现在此处，支持单击 QuickLook 大图预览、原坐标一键贴图、复制、另存与定位文件夹", &[("shot_trigger_phrase", &shot_trigger_phrase.to_string())])),
                     )
                     .when(total_cnt == 0, |c| {
                         c.child(

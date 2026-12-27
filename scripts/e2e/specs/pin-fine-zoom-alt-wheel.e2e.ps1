@@ -6,8 +6,8 @@
 # @t3k-e2e-profile: capture-studio
 # @t3k-e2e-tier: release
 # @t3k-e2e-order: 43
-# @t3k-e2e-depends: Tools3000, Tools3000Core, Plugin_Capture
-# @t3k-e2e-paths: src/capture/PinZoomPolicy.h, src/capture/PinWindowZoom.cpp, src/capture/PinZoomStage.h, src/capture/PinWindow.h, src/capture/PinWindow.cpp, src/capture/PinWindowInput.cpp, src/capture/PinWindowRender.cpp, src/capture/PinSessionStore.h, src/capture/PinSessionStore.cpp, src/window_kit/src/main.rs, scripts/e2e/specs/pin-fine-zoom-alt-wheel.e2e.ps1
+# @t3k-e2e-depends: t3k-app, t3k-overlay-host, t3k-capture-pin
+# @t3k-e2e-paths: crates/t3k-capture-pin, crates/t3k-overlay-host, scripts/e2e/specs/pin-fine-zoom-alt-wheel.e2e.ps1
 # @t3k-e2e-desktop: exclusive
 # @t3k-e2e-desc: 贴图跨进程非焦点悬停 Alt+滚轮 1% 原地直通微调、零抢焦、零菜单激活与常规 10% 粗缩放全闭环实机 E2E
 # -----------------------------------------------------------------------------

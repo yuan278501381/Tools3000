@@ -274,7 +274,7 @@ mod tests {
             .collect()
     }
 
-    fn write_legacy_v3_snapshot(dir: &PathBuf, entries: &[ClipboardEntry]) {
+    fn write_legacy_v3_snapshot(dir: &std::path::Path, entries: &[ClipboardEntry]) {
         const MAGIC: &[u8; 8] = b"T3KCLIP1";
         let mut payload = Vec::new();
         payload.extend_from_slice(MAGIC);

@@ -1649,11 +1649,10 @@ impl TodoAppView {
                 if let Some(u) = format_task_timestamp_full_zh(effective_updated_ms) {
                     tip_parts.push(i18n::tr_zh_fmt_str("更新于 {{time}}", &[("time", &u)]));
                 }
-                if task.completed {
-                    if let Some(d) = task.completed_at.and_then(format_task_timestamp_full_zh) {
+                if task.completed
+                    && let Some(d) = task.completed_at.and_then(format_task_timestamp_full_zh) {
                         tip_parts.push(i18n::tr_zh_fmt_str("完成于 {{time}}", &[("time", &d)]));
                     }
-                }
                 let footer_tip = if tip_parts.is_empty() {
                     None
                 } else {

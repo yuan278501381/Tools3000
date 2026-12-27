@@ -378,11 +378,10 @@ impl TodoAppView {
                         cx.notify();
                     }
                 }
-                InputEvent::Focus | InputEvent::Blur => {
-                    if !state.read(cx).is_composing() {
+                InputEvent::Focus | InputEvent::Blur
+                    if !state.read(cx).is_composing() => {
                         cx.notify();
                     }
-                }
                 _ => {}
             },
         ));
@@ -462,8 +461,8 @@ impl TodoAppView {
                         .replace("\r\n", "\n")
                         .replace('\r', "\n");
                     let trimmed = title.trim();
-                    if !trimmed.is_empty() {
-                        if let Some(tid) = this.selected_task_id.clone() {
+                    if !trimmed.is_empty()
+                        && let Some(tid) = this.selected_task_id.clone() {
                             let unchanged = this
                                 .store
                                 .get_task(&tid)
@@ -479,7 +478,6 @@ impl TodoAppView {
                                 cx.notify();
                             }
                         }
-                    }
                 }
             },
         ));
@@ -733,8 +731,7 @@ impl TodoAppView {
                         && !mods.alt
                         && !mods.shift
                         && key.eq_ignore_ascii_case("delete")
-                    {
-                        if let Some(tid) = view.selected_task_id.clone() {
+                        && let Some(tid) = view.selected_task_id.clone() {
                             match view.store.delete_task(&tid) {
                                 Ok(_) => {
                                     view.close_detail_pane(false, true, Some(window), cx);
@@ -745,7 +742,6 @@ impl TodoAppView {
                             cx.notify();
                             handled = true;
                         }
-                    }
                 }
             });
             if handled {
@@ -893,15 +889,14 @@ impl TodoAppView {
                 .query_tasks(&resolved_view, "")
                 .iter()
                 .any(|t| t.id == tid);
-            if !in_resolved {
-                if let Some(t) = store.get_task(tid) {
+            if !in_resolved
+                && let Some(t) = store.get_task(tid) {
                     resolved_view = if !t.list_id.trim().is_empty() {
                         t.list_id.clone()
                     } else {
                         LIST_ALL.to_string()
                     };
                 }
-            }
         }
         if selected_task_id.is_none() && std::env::args().any(|a| a == "--select-first") {
             let pick = store
@@ -1255,11 +1250,9 @@ impl TodoAppView {
             cx.spawn(async move |_, _| {
                 if let Some(saved) =
                     enter_compact_topmost_window(TODO_WINDOW_TITLE, COMPACT_WIDTH_DIP, COMPACT_HEIGHT_DIP)
-                {
-                    if let Ok(mut g) = slot.lock() {
+                    && let Ok(mut g) = slot.lock() {
                         *g = Some(saved);
                     }
-                }
             })
             .detach();
         } else {
@@ -3205,12 +3198,11 @@ impl TodoAppView {
             // 剥离 URL 末尾的孤立英文标点
             while end > start {
                 let tail = &line[start..end];
-                if let Some(last) = tail.chars().next_back() {
-                    if matches!(last, '.' | ',' | ';' | ')' | ']' | '!') {
+                if let Some(last) = tail.chars().next_back()
+                    && matches!(last, '.' | ',' | ';' | ')' | ']' | '!') {
                         end -= last.len_utf8();
                         continue;
                     }
-                }
                 break;
             }
             if end > start + 8 {
@@ -3724,8 +3716,8 @@ impl Render for TodoAppView {
         }
         if self.detail_sync_dirty {
             self.detail_sync_dirty = false;
-            if let Some(sel_id) = self.selected_task_id.clone() {
-                if let Some(task) = self.store.get_task(&sel_id).cloned() {
+            if let Some(sel_id) = self.selected_task_id.clone()
+                && let Some(task) = self.store.get_task(&sel_id).cloned() {
                     // 仅在输入框未处于聚焦编辑态时覆写详情内容，保护用户正在敲入的草稿不被外部热刷新清空
                     if !self.detail_title_input.focus_handle(cx).is_focused(window) {
                         let norm_title = normalize_line_breaks(&task.title);
@@ -3744,7 +3736,6 @@ impl Render for TodoAppView {
                         }
                     }
                 }
-            }
         }
 
         let pal = crate::window_shell::palette_for_main_window(self.dark, &self.accent, window);

@@ -107,6 +107,7 @@ pub const QUICKLOOK_WINDOW_TITLE: &str = "Tools3000 QuickLook";
 const SEARCH_WINDOW_TITLE_REF: &str = "Tools3000 搜索";
 const QUICKLOOK_HIDE_HEAVY_RELEASE_SECS: u64 = 10;
 
+#[allow(clippy::large_enum_variant)]
 enum AsyncQlMsg {
     PayloadReady {
         seq: u64,
@@ -480,14 +481,13 @@ impl QuickLookAppView {
                 "quicklook.stepSibling",
                 json!({ "path": base, "delta": delta }),
                 move |val| {
-                    if let Some(p) = val.get("path").and_then(Value::as_str) {
-                        if !p.is_empty() {
+                    if let Some(p) = val.get("path").and_then(Value::as_str)
+                        && !p.is_empty() {
                             let _ = tx.send(AsyncQlMsg::SiblingResolved {
                                 seq,
                                 path: p.to_string(),
                             });
                         }
-                    }
                 },
             );
         } else if let Some(next) = resolve_local_sibling(&self.current_path, delta) {
@@ -975,7 +975,7 @@ impl QuickLookAppView {
         self.prune_pdf_page_cache();
         self.request_pdf_page(clamped, cx);
         // 静默预加载下一页，翻页零等待！
-        if clamped + 1 <= max_idx {
+        if clamped < max_idx {
             self.request_pdf_page(clamped + 1, cx);
         }
         cx.notify();
@@ -1067,12 +1067,11 @@ impl QuickLookAppView {
         let mut notify = false;
 
         // 1. Toast 到期清理
-        if let Some((_, at)) = self.toast_notice {
-            if at.elapsed() >= Duration::from_millis(2200) {
+        if let Some((_, at)) = self.toast_notice
+            && at.elapsed() >= Duration::from_millis(2200) {
                 self.toast_notice = None;
                 notify = true;
             }
-        }
 
         // 2. 音频播放进度条实时刷新
         if self.payload.file_type == "audio" && self.audio_player.is_opened() {
@@ -1104,14 +1103,12 @@ impl QuickLookAppView {
         }
 
         // 3.5 隐藏满 10 秒自动温卸载重图/PDF/视频帧载荷（保留轻窗口壳供连按空格瞬开，由 memory_governor 45s/120s 回收窗口）
-        if !self.visible && !self.heavy_cache_released {
-            if let Some(since) = self.hidden_at {
-                if since.elapsed() >= Duration::from_secs(QUICKLOOK_HIDE_HEAVY_RELEASE_SECS) {
+        if !self.visible && !self.heavy_cache_released
+            && let Some(since) = self.hidden_at
+                && since.elapsed() >= Duration::from_secs(QUICKLOOK_HIDE_HEAVY_RELEASE_SECS) {
                     self.release_heavy_caches(cx);
                     return;
                 }
-            }
-        }
 
         if notify {
             cx.notify();
@@ -1577,13 +1574,12 @@ impl QuickLookAppView {
                     self.go_pdf_page(last, cx);
                     cx.stop_propagation();
                 } else if ft == "presentation" {
-                    if let Some(ref p) = self.payload.presentation {
-                        if !p.slides.is_empty() {
+                    if let Some(ref p) = self.payload.presentation
+                        && !p.slides.is_empty() {
                             self.active_slide_idx = p.slides.len() - 1;
                             reset_scroll_handle(&self.content_scroll);
                             cx.notify();
                         }
-                    }
                     cx.stop_propagation();
                 } else if self.is_vertically_scrollable_view() {
                     if apply_keyboard_scroll(&self.content_scroll, ScrollNavCommand::End) {
@@ -1621,13 +1617,12 @@ impl QuickLookAppView {
                     self.go_pdf_page(self.pdf_active_page + 1, cx);
                     cx.stop_propagation();
                 } else if ft == "presentation" {
-                    if let Some(ref p) = self.payload.presentation {
-                        if self.active_slide_idx + 1 < p.slides.len() {
+                    if let Some(ref p) = self.payload.presentation
+                        && self.active_slide_idx + 1 < p.slides.len() {
                             self.active_slide_idx += 1;
                             reset_scroll_handle(&self.content_scroll);
                             cx.notify();
                         }
-                    }
                     cx.stop_propagation();
                 } else if self.is_vertically_scrollable_view() {
                     if apply_keyboard_scroll(&self.content_scroll, ScrollNavCommand::PageDown) {
@@ -1668,13 +1663,12 @@ impl QuickLookAppView {
                     self.go_pdf_page(self.pdf_active_page + 1, cx);
                     cx.stop_propagation();
                 } else if ft == "presentation" {
-                    if let Some(ref p) = self.payload.presentation {
-                        if self.active_slide_idx + 1 < p.slides.len() {
+                    if let Some(ref p) = self.payload.presentation
+                        && self.active_slide_idx + 1 < p.slides.len() {
                             self.active_slide_idx += 1;
                             reset_scroll_handle(&self.content_scroll);
                             cx.notify();
                         }
-                    }
                     cx.stop_propagation();
                 } else if !ctrl && !alt && apply_keyboard_scroll(&self.content_scroll, ScrollNavCommand::StepRight) {
                     cx.notify();
@@ -1895,7 +1889,7 @@ impl QuickLookAppView {
             cx.listener(|this, _ev: &MouseUpEvent, _, _| this.code_pan.reset()),
             move |cx| {
                 if let Some(ent) = view_ent.upgrade() {
-                    let _ = ent.update(cx, |this, cx| this.reload_large_text(cx));
+                    ent.update(cx, |this, cx| this.reload_large_text(cx));
                 }
             },
         )
@@ -2556,7 +2550,7 @@ impl QuickLookAppView {
                                 move |code, cx| {
                                     cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(code));
                                     if let Some(ent) = view_entity.upgrade() {
-                                        let _ = ent.update(cx, |this, cx| {
+                                        ent.update(cx, |this, cx| {
                                             this.push_toast(i18n::tr_zh_str("已复制代码块内容"));
                                             cx.notify();
                                         });
@@ -2585,7 +2579,7 @@ impl QuickLookAppView {
                         move |cell, cx| {
                             cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(cell));
                             if let Some(ent) = view_entity.upgrade() {
-                                let _ = ent.update(cx, |this, cx| {
+                                ent.update(cx, |this, cx| {
                                     this.push_toast(i18n::tr_zh_str("已复制单元格内容"));
                                     cx.notify();
                                 });
@@ -2610,7 +2604,7 @@ impl QuickLookAppView {
                     pal,
                     move |idx, cx| {
                         if let Some(ent) = ent_sheet.upgrade() {
-                            let _ = ent.update(cx, |this, cx| {
+                            ent.update(cx, |this, cx| {
                                 this.active_sheet_idx = idx;
                                 reset_scroll_handle(&this.content_scroll);
                                 cx.notify();
@@ -2620,7 +2614,7 @@ impl QuickLookAppView {
                     move |cell, cx| {
                         cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(cell));
                         if let Some(ent) = ent_copy.upgrade() {
-                            let _ = ent.update(cx, |this, cx| {
+                            ent.update(cx, |this, cx| {
                                 this.push_toast(i18n::tr_zh_str("已复制单元格内容"));
                                 cx.notify();
                             });
@@ -2644,7 +2638,7 @@ impl QuickLookAppView {
                         pal,
                         move |idx, cx| {
                             if let Some(ent) = ent_sel.upgrade() {
-                                let _ = ent.update(cx, |this, cx| {
+                                ent.update(cx, |this, cx| {
                                     this.active_slide_idx = idx;
                                     reset_scroll_handle(&this.content_scroll);
                                     cx.notify();
@@ -2653,7 +2647,7 @@ impl QuickLookAppView {
                         },
                         move |cx| {
                             if let Some(ent) = ent_notes.upgrade() {
-                                let _ = ent.update(cx, |this, cx| {
+                                ent.update(cx, |this, cx| {
                                     this.show_slide_notes = !this.show_slide_notes;
                                     cx.notify();
                                 });
@@ -2679,12 +2673,12 @@ impl QuickLookAppView {
                     pal,
                     move |p, cx| {
                         if let Some(ent) = ent_go.upgrade() {
-                            let _ = ent.update(cx, |this, cx| this.go_pdf_page(p, cx));
+                            ent.update(cx, |this, cx| this.go_pdf_page(p, cx));
                         }
                     },
                     move |cx| {
                         if let Some(ent) = ent_open.upgrade() {
-                            let _ = ent.update(cx, |this, cx| this.open_default_and_hide(cx));
+                            ent.update(cx, |this, cx| this.open_default_and_hide(cx));
                         }
                     },
                 )
@@ -2704,14 +2698,14 @@ impl QuickLookAppView {
                     pal,
                     move |child_path, cx| {
                         if let Some(ent) = ent_open.upgrade() {
-                            let _ = ent.update(cx, |this, cx| {
+                            ent.update(cx, |this, cx| {
                                 this.load_file(child_path, true, true, cx);
                             });
                         }
                     },
                     move |sb, cx| {
                         if let Some(ent) = ent_sort.upgrade() {
-                            let _ = ent.update(cx, |this, cx| {
+                            ent.update(cx, |this, cx| {
                                 this.folder_sort = sb;
                                 reset_scroll_handle(&this.content_scroll);
                                 cx.notify();
@@ -2734,12 +2728,12 @@ impl QuickLookAppView {
                         pal,
                         move |cx| {
                             if let Some(ent) = ent_all.upgrade() {
-                                let _ = ent.update(cx, |this, cx| this.trigger_archive_extract(None, cx));
+                                ent.update(cx, |this, cx| this.trigger_archive_extract(None, cx));
                             }
                         },
                         move |entry, cx| {
                             if let Some(ent) = ent_one.upgrade() {
-                                let _ = ent.update(cx, |this, cx| this.trigger_archive_extract(Some(entry), cx));
+                                ent.update(cx, |this, cx| this.trigger_archive_extract(Some(entry), cx));
                             }
                         },
                     )
@@ -2759,7 +2753,7 @@ impl QuickLookAppView {
                         pal,
                         move |idx, cx| {
                             if let Some(ent) = ent_face.upgrade() {
-                                let _ = ent.update(cx, |this, cx| {
+                                ent.update(cx, |this, cx| {
                                     this.active_font_face = idx;
                                     reset_scroll_handle(&this.content_scroll);
                                     cx.notify();
@@ -2806,7 +2800,7 @@ impl QuickLookAppView {
                     pal,
                     move |cx| {
                         if let Some(ent) = ent_hex.upgrade() {
-                            let _ = ent.update(cx, |this, cx| {
+                            ent.update(cx, |this, cx| {
                                 this.show_hex_dump = !this.show_hex_dump;
                                 cx.notify();
                             });
@@ -2814,19 +2808,19 @@ impl QuickLookAppView {
                     },
                     move |target, cx| {
                         if let Some(ent) = ent_lnk.upgrade() {
-                            let _ = ent.update(cx, |this, cx| {
+                            ent.update(cx, |this, cx| {
                                 this.load_file(target, true, true, cx);
                             });
                         }
                     },
                     move |cx| {
                         if let Some(ent) = ent_open.upgrade() {
-                            let _ = ent.update(cx, |this, cx| this.open_default_and_hide(cx));
+                            ent.update(cx, |this, cx| this.open_default_and_hide(cx));
                         }
                     },
                     move |cx| {
                         if let Some(ent) = ent_lock.upgrade() {
-                            let _ = ent.update(cx, |this, cx| this.open_file_locksmith(cx));
+                            ent.update(cx, |this, cx| this.open_file_locksmith(cx));
                         }
                     },
                 )

@@ -65,10 +65,14 @@ use crate::theme_bridge::normalize_accent_id;
 
 use self::image_handles::ClipboardImageHandleCache;
 use self::native_drag::{
-    build_native_drag_finished_payload, build_pin_drag_outcome_event, run_same_thread_ole_drag,
-    run_same_thread_pin_drag_modal,
+    build_native_drag_finished_payload, build_pin_drag_outcome_event,
+    build_start_ole_drag_rpc_payload, parse_start_ole_drag_rpc_result,
+    run_same_thread_pin_drag_modal, NativeDragResult, NATIVE_DRAG_STATUS_CANCELLED,
 };
-use self::role_host::{emit_clipboard_action, record_native_drag_trigger};
+use self::role_host::{
+    dispatch_notify_drag_ended_from_bg, emit_clipboard_action, is_clipboard_ipc_connected,
+    record_native_drag_trigger,
+};
 
 pub const SEARCH_DEBOUNCE_MS: u64 = 40;
 pub const CLEAR_CONFIRM_TIMEOUT_MS: u64 = 3000;
@@ -625,15 +629,35 @@ impl ClipboardAppView {
             };
             record_native_drag_trigger();
             emit_clipboard_action("nativeDragStarted", json!({ "id": item_id }));
-            let outcome = run_same_thread_ole_drag(&item, &blobs_dir, hwnd);
-            emit_clipboard_action(
-                "nativeDragFinished",
-                build_native_drag_finished_payload(item_id, outcome),
-            );
-            let mut acx = app_drag.clone();
-            let _ = acx.update_window(win_h_drag, |_, _, cx| {
-                let _ = weak_drag.update(cx, |v, cx| v.on_drag_ended(cx));
-            });
+            let rpc_payload = build_start_ole_drag_rpc_payload(&item, &blobs_dir, hwnd);
+            if is_clipboard_ipc_connected() {
+                tools3000_ipc_client::call_rpc(
+                    "clipboard",
+                    "clipboard.startOleDrag",
+                    rpc_payload,
+                    move |res| {
+                        let outcome = parse_start_ole_drag_rpc_result(&res);
+                        emit_clipboard_action(
+                            "nativeDragFinished",
+                            build_native_drag_finished_payload(item_id, outcome),
+                        );
+                        dispatch_notify_drag_ended_from_bg();
+                    },
+                );
+            } else {
+                let outcome = NativeDragResult {
+                    status: NATIVE_DRAG_STATUS_CANCELLED,
+                    ..Default::default()
+                };
+                emit_clipboard_action(
+                    "nativeDragFinished",
+                    build_native_drag_finished_payload(item_id, outcome),
+                );
+                let mut acx = app_drag.clone();
+                let _ = acx.update_window(win_h_drag, |_, _, cx| {
+                    let _ = weak_drag.update(cx, |v, cx| v.on_drag_ended(cx));
+                });
+            }
         })));
 
         let weak_pin = cx.entity().downgrade();

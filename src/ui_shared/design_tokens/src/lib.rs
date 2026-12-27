@@ -210,8 +210,7 @@ pub mod ui_scale {
                 AUTO_LOGICAL_MID_FACTOR
             } else if long_edge >= AUTO_HIDPI_MIN_LONG_EDGE_PX
                 && short_edge >= AUTO_HIDPI_MIN_SHORT_EDGE_PX
-                && safe_dpi >= AUTO_HIDPI_MIN_DPI_SCALE
-                && safe_dpi < AUTO_HIDPI_MAX_DPI_SCALE
+                && (AUTO_HIDPI_MIN_DPI_SCALE..AUTO_HIDPI_MAX_DPI_SCALE).contains(&safe_dpi)
             {
                 AUTO_HIDPI_LAPTOP_FACTOR
             } else {
@@ -235,8 +234,11 @@ pub mod ui_scale {
         )
     }
 
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct InvalidUiScalePrefError;
+
     /// 解析 `/general/uiScale` 配置项：`None` 表示 `"auto"`，`Some(factor)` 表示用户固定倍率
-    pub fn parse_ui_scale_pref(raw: &str) -> Result<Option<f32>, ()> {
+    pub fn parse_ui_scale_pref(raw: &str) -> Result<Option<f32>, InvalidUiScalePrefError> {
         let trimmed = raw.trim().trim_end_matches('%').trim();
         if trimmed.is_empty()
             || trimmed.eq_ignore_ascii_case("auto")
@@ -245,13 +247,13 @@ pub mod ui_scale {
         {
             return Ok(None);
         }
-        let val: f32 = trimmed.parse().map_err(|_| ())?;
+        let val: f32 = trimmed.parse().map_err(|_| InvalidUiScalePrefError)?;
         if !val.is_finite() || val <= 0.0 {
-            return Err(());
+            return Err(InvalidUiScalePrefError);
         }
         let ratio = if val > 3.0 { val / 100.0 } else { val };
         if ratio < MIN_USER_SCALE - 0.001 || ratio > MAX_USER_SCALE + 0.001 {
-            return Err(());
+            return Err(InvalidUiScalePrefError);
         }
         Ok(Some(clamp_user_scale(ratio)))
     }
@@ -762,8 +764,8 @@ mod tests {
         assert!(dark.dark);
         assert_eq!(light.accent.id, "violet");
         assert_ne!(light.window_bg, dark.window_bg);
-        assert_eq!(typography::MIN_FONT_WEIGHT, 500);
-        assert!(typography::MIN_FONT_SIZE_PX >= 12.0);
+        const { assert!(typography::MIN_FONT_WEIGHT == 500) };
+        const { assert!(typography::MIN_FONT_SIZE_PX >= 12.0) };
     }
 
     #[test]

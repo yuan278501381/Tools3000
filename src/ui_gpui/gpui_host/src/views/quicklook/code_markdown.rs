@@ -315,13 +315,11 @@ fn compute_syntax_fg_slots(
         } else if up.contains("[DEBUG]") || up.contains("[TRACE]") {
             fg_slots.fill(colors.comment);
         }
-    } else if trimmed_start.starts_with('#')
-        && matches!(lang, CodeLang::Python | CodeLang::Shell | CodeLang::YamlToml)
+    } else if (trimmed_start.starts_with('#')
+        && matches!(lang, CodeLang::Python | CodeLang::Shell | CodeLang::YamlToml))
+        || (trimmed_start.starts_with("--") && matches!(lang, CodeLang::Sql | CodeLang::Lua))
+        || trimmed_start.starts_with("//")
     {
-        fg_slots.fill(colors.comment);
-    } else if trimmed_start.starts_with("--") && matches!(lang, CodeLang::Sql | CodeLang::Lua) {
-        fg_slots.fill(colors.comment);
-    } else if trimmed_start.starts_with("//") {
         fg_slots.fill(colors.comment);
     } else {
         // 常规逐 token 词法扫描（严格按 UTF-8 字符边界安全步进）
@@ -781,11 +779,11 @@ fn strip_inline_md(s: &str) -> String {
         let mut i = 0usize;
         while i < chars.len() {
             // 图片语法 ![alt](url) -> [alt]（忽略冗长外链 URL）
-            if chars[i] == '!' && i + 1 < chars.len() && chars[i + 1] == '[' {
-                if let Some(close_b) = chars[i + 2..].iter().position(|&c| c == ']') {
+            if chars[i] == '!' && i + 1 < chars.len() && chars[i + 1] == '['
+                && let Some(close_b) = chars[i + 2..].iter().position(|&c| c == ']') {
                     let b_end = i + 2 + close_b;
-                    if b_end + 1 < chars.len() && chars[b_end + 1] == '(' {
-                        if let Some(close_p) = chars[b_end + 2..].iter().position(|&c| c == ')') {
+                    if b_end + 1 < chars.len() && chars[b_end + 1] == '('
+                        && let Some(close_p) = chars[b_end + 2..].iter().position(|&c| c == ')') {
                             let alt: String = chars[i + 2..b_end].iter().collect();
                             if !alt.trim().is_empty() {
                                 out.push('[');
@@ -795,9 +793,7 @@ fn strip_inline_md(s: &str) -> String {
                             i = b_end + 2 + close_p + 1;
                             continue;
                         }
-                    }
                 }
-            }
             // 链接 [label](url) -> label（支持内部嵌套 ![...](...) 的平衡括号）
             if chars[i] == '[' {
                 let mut depth = 0i32;
@@ -813,16 +809,14 @@ fn strip_inline_md(s: &str) -> String {
                         }
                     }
                 }
-                if let Some(be) = b_end {
-                    if be + 1 < chars.len() && chars[be + 1] == '(' {
-                        if let Some(close_p) = chars[be + 2..].iter().position(|&c| c == ')') {
+                if let Some(be) = b_end
+                    && be + 1 < chars.len() && chars[be + 1] == '('
+                        && let Some(close_p) = chars[be + 2..].iter().position(|&c| c == ')') {
                             let label: String = chars[i + 1..be].iter().collect();
                             out.push_str(&label);
                             i = be + 2 + close_p + 1;
                             continue;
                         }
-                    }
-                }
             }
             if (chars[i] == '*' || chars[i] == '_') && i + 1 < chars.len() && chars[i + 1] == chars[i] {
                 i += 2;

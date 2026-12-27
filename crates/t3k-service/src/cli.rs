@@ -12,6 +12,10 @@ use crate::ipc::protocol::{
 pub const ENV_TOOLS3000_DATA_ROOT: &str = "TOOLS3000_DATA_ROOT";
 /// 环境变量：仅限自动化测试隔离扫描单个指定盘符。
 pub const ENV_TOOLS3000_TEST_ONLY_DRIVE: &str = "TOOLS3000_TEST_ONLY_DRIVE";
+/// 环境变量：E2E/便携隔离管道令牌（32 位小写十六进制）。
+pub const ENV_TOOLS3000_PIPE_TOKEN: &str = "TOOLS3000_PIPE_TOKEN";
+/// 环境变量：启用 E2E 测试端点兼容绑定。
+pub const ENV_TOOLS3000_E2E: &str = "TOOLS3000_E2E";
 /// 进程外短命 COM IFilter Worker 标志（最高优先级拦截）。
 pub const CLI_FLAG_IFILTER_WORKER: &str = "--ifilter-worker";
 /// 交互调试控制台模式标志。
@@ -25,6 +29,7 @@ pub struct ParsedCliArgs {
     pub ifilter_worker: bool,
     pub debug_console: bool,
     pub portable_isolated: bool,
+    pub e2e_mode: bool,
     pub pipe_token: Option<String>,
     pub has_pipe_token_arg: bool,
     pub client_sid: Option<String>,
@@ -85,6 +90,24 @@ where
             if !unquoted.is_empty() {
                 parsed.custom_db_dir = Some(PathBuf::from(unquoted));
             }
+        }
+    }
+
+    if let Some(e2e_env) = env_lookup(ENV_TOOLS3000_E2E) {
+        let t = e2e_env.trim();
+        if t == "1" || t.eq_ignore_ascii_case("true") || t.eq_ignore_ascii_case("yes") {
+            parsed.e2e_mode = true;
+        }
+    }
+
+    if parsed.pipe_token.is_none()
+        && (parsed.portable_isolated || parsed.e2e_mode)
+        && let Some(tok_env) = env_lookup(ENV_TOOLS3000_PIPE_TOKEN)
+    {
+        let trimmed = tok_env.trim();
+        if !trimmed.is_empty() {
+            parsed.has_pipe_token_arg = true;
+            parsed.pipe_token = Some(trimmed.to_string());
         }
     }
 
@@ -208,7 +231,7 @@ pub fn resolve_endpoint_config(
     };
     let primary_pipe = apply_ns_prefix(sid_pipe);
     let compat_pipe = token_pipe
-        .map(apply_ns_prefix)
+        .map(|p| if parsed.e2e_mode { p } else { apply_ns_prefix(p) })
         .filter(|p| p != &primary_pipe);
     let compat_sid = if compat_pipe.is_some() {
         Some(sid.clone())
@@ -227,4 +250,52 @@ pub fn resolve_endpoint_config(
         test_only_drive: parsed.test_only_drive,
         namespace,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn honors_env_pipe_token_when_e2e_or_portable_isolated() {
+        let tok = "0123456789abcdef0123456789abcdef";
+        let sid = "S-1-5-21-1000-2000-3000-1001";
+        let ns = RuntimeNamespace::from_lookup(|k| {
+            if k == "TOOLS3000_RUNTIME_NS" {
+                Some("Tools3000RustE2E".to_string())
+            } else {
+                None
+            }
+        });
+
+        // 1. --portable-isolated 从 TOOLS3000_PIPE_TOKEN 读取令牌
+        let iso = parse_cli_args(
+            [
+                "Tools3000_Service.exe",
+                "--portable-isolated",
+                &format!("--client-sid={sid}"),
+            ],
+            |k| match k {
+                "TOOLS3000_PIPE_TOKEN" => Some(tok.to_string()),
+                _ => None,
+            },
+        );
+        let ep_iso = resolve_endpoint_config(&iso, false, Some(sid), ns.clone(), true).unwrap();
+        assert_eq!(
+            ep_iso.primary_pipe_name,
+            format!(r"\\.\pipe\Tools3000SearchPipe-{tok}")
+        );
+
+        // 2. TOOLS3000_E2E=1 时即使未传 --portable-isolated，也直接监听 Tools3000SearchPipe-<token>
+        let e2e = parse_cli_args(["Tools3000_Service.exe"], |k| match k {
+            "TOOLS3000_E2E" => Some("1".to_string()),
+            "TOOLS3000_PIPE_TOKEN" => Some(tok.to_string()),
+            _ => None,
+        });
+        let ep_e2e = resolve_endpoint_config(&e2e, false, Some(sid), ns, true).unwrap();
+        assert_eq!(
+            ep_e2e.compat_pipe_name.as_deref(),
+            Some(r"\\.\pipe\Tools3000SearchPipe-0123456789abcdef0123456789abcdef")
+        );
+    }
 }

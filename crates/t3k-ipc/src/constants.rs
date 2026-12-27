@@ -42,8 +42,16 @@ pub const PIPE_TOKEN_HEX_LENGTH: usize = 32;
 pub const MAX_SEARCH_QUERY_UTF8_BYTES: usize = 1024;
 pub const MAX_DIALOG_PRIORITIES: usize = 32;
 
-/// WindowKit 控制窗口类名与消息码（与 `src/window_kit/src/core/constants.rs` 1:1 对齐）。
-pub const WINDOW_KIT_EXE_NAME: &str = "Tools3000_WindowKit.exe";
+/// P1–P6 终局隔离域可执行文件名常量（单一事实源）。
+pub const HOST_CORE_EXE_NAME: &str = "Tools3000.exe";
+pub const GPUI_HOST_EXE_NAME: &str = "Tools3000_GpuiHost.exe";
+pub const OVERLAY_HOST_EXE_NAME: &str = "Tools3000_Overlay.exe";
+pub const WORKER_EXE_NAME: &str = "Tools3000_Worker.exe";
+pub const SEARCH_SERVICE_EXE_NAME: &str = "Tools3000_Service.exe";
+pub const PICASA_VIEWER_EXE_NAME: &str = "Tools3000_Picasa_Viewer.exe";
+
+/// 兼容别名：原 WindowKit 已并入 P3 `Tools3000_Overlay.exe` (`OVERLAY_HOST_EXE_NAME`)。
+pub const WINDOW_KIT_EXE_NAME: &str = OVERLAY_HOST_EXE_NAME;
 pub const WINDOW_KIT_CONTROL_CLASS_NAME: &str = "Tools3000_WindowKit_Control";
 pub const WM_APP_BASE: u32 = 0x8000;
 pub const WINDOW_KIT_MSG_RELOAD_CONFIG: u32 = WM_APP_BASE + 1;
@@ -95,3 +103,19 @@ pub const WK_ACTION_LAUNCH_WORKSPACE_ITEM: usize = 27;
 /// 自启动计划任务默认目录名。
 pub const AUTOSTART_TASK_FOLDER_NAME: &str = "Tools3000";
 pub const AUTOSTART_TEST_MODE_ENV: &str = "TOOLS3000_TEST_MODE";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ipc_domain_executable_constants_match_contract() {
+        assert_eq!(HOST_CORE_EXE_NAME, "Tools3000.exe");
+        assert_eq!(GPUI_HOST_EXE_NAME, "Tools3000_GpuiHost.exe");
+        assert_eq!(OVERLAY_HOST_EXE_NAME, "Tools3000_Overlay.exe");
+        assert_eq!(WINDOW_KIT_EXE_NAME, OVERLAY_HOST_EXE_NAME);
+        assert_eq!(WORKER_EXE_NAME, "Tools3000_Worker.exe");
+        assert_eq!(SEARCH_SERVICE_EXE_NAME, "Tools3000_Service.exe");
+        assert_eq!(PICASA_VIEWER_EXE_NAME, "Tools3000_Picasa_Viewer.exe");
+    }
+}

@@ -1,4 +1,5 @@
 //! GPUI adapter. The native capture plugin compiles the same display transform.
+#[allow(clippy::needless_range_loop)]
 #[path = "../../../color/display.rs"]
 mod display;
 use display::{resolve_transform_for_device, DisplayColorTransform};

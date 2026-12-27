@@ -210,13 +210,11 @@ impl SearchAppView {
         if shift && !ctrl {
             rows.clear();
         }
-        if rows.is_empty() && ctrl && !shift {
-            if let Some(idx) = previous {
-                if let Some(src) = self.hit_at(idx).and_then(Source::from_hit) {
+        if rows.is_empty() && ctrl && !shift
+            && let Some(idx) = previous
+                && let Some(src) = self.hit_at(idx).and_then(Source::from_hit) {
                     rows.insert(idx, src);
                 }
-            }
-        }
         if shift && range.clone().count() > MAX_FILES {
             self.action_notice = Some(i18n::t_str("search.selectionLimit"));
             return;

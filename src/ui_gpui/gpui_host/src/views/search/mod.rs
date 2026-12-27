@@ -12,28 +12,28 @@
 //   - ../search_*.rs     : 虚拟表格、扩展属性、列管理弹窗、浮层抽屉与网页直达排序引擎
 // ─────────────────────────────────────────────────────────────────────────────
 
-pub(in self) use std::collections::{HashMap, HashSet, VecDeque};
-pub(in self) use std::ops::Range;
-pub(in self) use std::path::PathBuf;
-pub(in self) use std::sync::atomic::{AtomicU32, Ordering as AtomicOrdering};
-pub(in self) use std::sync::{Arc, Mutex};
-pub(in self) use std::time::{Duration, Instant};
+ use std::collections::{HashMap, HashSet, VecDeque};
+ use std::ops::Range;
+ use std::path::PathBuf;
+ use std::sync::atomic::{AtomicU32, Ordering as AtomicOrdering};
+ use std::sync::{Arc, Mutex};
+ use std::time::{Duration, Instant};
 
-pub(in self) use gpui_kit::component::button::ButtonVariants;
-pub(in self) use gpui_kit::component::input::{InputEvent, InputState};
-pub(in self) use gpui_kit::component::scroll::ScrollableElement;
-pub(in self) use gpui_kit::component::spinner::Spinner;
-pub(in self) use gpui_kit::component::{v_flex, TitleBar};
-pub(in self) use gpui_kit::prelude::FluentBuilder;
-pub(in self) use gpui_kit::{
+ use gpui_kit::component::button::ButtonVariants;
+ use gpui_kit::component::input::{InputEvent, InputState};
+ use gpui_kit::component::scroll::ScrollableElement;
+ use gpui_kit::component::spinner::Spinner;
+ use gpui_kit::component::{v_flex, TitleBar};
+ use gpui_kit::prelude::FluentBuilder;
+ use gpui_kit::{
     div, hsla, img, px, rgb, AppContext, ClipboardItem, Context, Entity, Focusable, FontWeight,
     HighlightStyle, Image, ImageFormat, ImageSource, InteractiveElement, IntoElement, KeyDownEvent,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, Render,
     ScrollHandle, SharedString, StatefulInteractiveElement, Styled, StyledImage, StyledText,
     Subscription, UnderlineStyle, Window,
 };
-pub(in self) use serde_json::{json, Value};
-pub(in self) use tools3000_ipc_client::{call_rpc, call_rpc_fire_and_forget};
+ use serde_json::{json, Value};
+ use tools3000_ipc_client::{call_rpc, call_rpc_fire_and_forget};
 
 #[path = "../search_table.rs"]
 mod search_table;
@@ -73,19 +73,19 @@ pub use model::{
     ContentSnippet, DbStatsInfo, DriveInfo, PinnedLaunchItem, PinnedSearchItem, SearchHit,
     SearchHistoryItem, SearchUserSettings,
 };
-pub(in self) use file_exclusions::{
+ use file_exclusions::{
     encode_file_exclusion_for_service, resolve_hit_file_exclusion_rule,
 };
-pub(in self) use pinned_categories::{
+ use pinned_categories::{
     derive_pinned_title_from_target, parse_keywords_input, ExternalDropDedupGate,
     PendingExternalDropState, PinnedCategoryContextMenuState, PinnedCategoryDrag,
     PinnedCategoryModalState,
 };
-pub(in self) use pinned_items::{
+ use pinned_items::{
     infer_pinned_item_kind, normalize_home_section_order, HomeSectionDrag, PinnedItemCardDrag,
     PinnedItemContextMenuState, PinnedItemEditorModalState, DEFAULT_HOME_SECTIONS,
 };
-pub(in self) use pinned_launch_guard::try_acquire_pinned_launch_guard;
+ use pinned_launch_guard::try_acquire_pinned_launch_guard;
 pub use query_guards::{query_requests_path_match, should_dismiss_on_escape};
 
 #[cfg(test)]
@@ -97,11 +97,11 @@ use query_pipeline::{
     tokenize_search_query,
 };
 
-pub(in self) use calculator::{
+ use calculator::{
     has_category_or_type_prefix, has_search_scope_prefix, normalize_fullwidth_colon,
 };
-pub(in self) use folder_scope::{apply_folder_scope_to_query, folder_scope_display_label};
-pub(in self) use model::{
+ use folder_scope::{apply_folder_scope_to_query, folder_scope_display_label};
+ use model::{
     add_custom_content_formats, apply_remote_settings_to_struct, can_run_as_admin_hit,
     compose_viewport_open_payload, current_local_timestamp_compact, format_relative_dir_in_scope,
     format_size, format_thousands_u64, is_initializing_error_text, is_pinnable_image_name,
@@ -111,7 +111,7 @@ pub(in self) use model::{
     SyntaxGuideItem, HOME_QUICK_EXAMPLES, PRIMARY_CATEGORY_VISIBLE_LIMIT, SEARCH_CATEGORIES,
     SYNTAX_GUIDE_ITEMS, SYNTAX_TABS,
 };
-pub(in self) use query_pipeline::{
+ use query_pipeline::{
     apply_local_window_topmost, build_results_csv_utf8_bom, detect_explicit_category_from_query,
     extract_sort_directive_from_query, is_effective_content_search, is_honest_empty_index_state,
     is_local_only_prefix_query, matches_preview_shortcut, normalize_category_order,
@@ -127,54 +127,54 @@ pub(in self) use query_pipeline::{
 #[cfg(test)]
 use query_guards::resolved_pinned_search_category;
 
-pub(in self) use search_column_modals::{ColumnManagerModalState, PropertyPickerModalState};
-pub(in self) use search_overlays::{
+ use search_column_modals::{ColumnManagerModalState, PropertyPickerModalState};
+ use search_overlays::{
     apply_syntax_completion_to_query, compute_syntax_completions, localized_category_label,
     CategoryContextMenu, CategoryReorderDrag, ContentScanPausedState, PinnedEditorModalState,
     SyntaxCompletionItem, SyntaxCompletionState, EXCLUDED_PATHS_MAX_ITEMS,
 };
-pub(in self) use search_properties::{
+ use search_properties::{
     PropertyCellValue, ViewportPropertyCache, PROPERTY_BATCH_MAX_FILES,
 };
-pub(in self) use search_table::{
+ use search_table::{
     canonical_sort_field, compute_resolved_column_widths, default_sort_direction_for_field,
     is_server_sortable_field, resolve_any_column_text, sort_hits_by_field, table_row_stride,
     ColumnMenuState, ColumnReorderDrag, ColumnResizeDrag, HScrollDrag, SearchColumnsConfig,
     TableColId, VScrollDrag, ViewportPageInsertOutcome, VirtualViewportStore, SCROLLBAR_GUTTER_W,
     TABLE_BODY_PAD_Y, VIEWPORT_PAGE_SIZE,
 };
-pub(in self) use search_web_rank::{
+ use search_web_rank::{
     default_result_type_order, detect_web_engine_trigger, engine_brand_hex,
     is_web_prioritized_before_files, normalize_disabled_result_types, normalize_result_type_order,
     WebEngineEditorState, WebSearchConfig, WebSearchEngine,
 };
 
-pub(in self) use crate::assets_icons::lucide_svg;
-pub(in self) use crate::host_router::is_ipc_connected;
-pub(in self) use crate::i18n::{
+ use crate::assets_icons::lucide_svg;
+ use crate::host_router::is_ipc_connected;
+ use crate::i18n::{
     self, h_dir, icon_chevron_forward, is_rtl, ltr_isolate, RtlStyledExt,
 };
-pub(in self) use crate::ipc_errors::friendly_backend_error;
-pub(in self) use crate::theme_bridge::{
+ use crate::ipc_errors::friendly_backend_error;
+ use crate::theme_bridge::{
     apply_appearance_ui_scale_update, apply_gpui_theme, format_ui_scale_toast_label, hex_alpha,
     sync_window_rem_size, GpuiPalette,
 };
-pub(in self) use crate::typography::{
+ use crate::typography::{
     current_ui_scale_factor, fpx, parse_ui_scale_shortcut_delta, scale_dim, spx, TYPE_BODY,
     TYPE_CAPTION, TYPE_DISPLAY, TYPE_TITLE,
 };
-pub(in self) use crate::floating_dropdown::{
+ use crate::floating_dropdown::{
     compute_floating_dropdown_layout, exact_rows_heights, render_floating_menu_scroll_body,
     FloatingDropdownInput, SCROLLBAR_GUTTER_PX,
 };
-pub(in self) use crate::ui_primitives::{
+ use crate::ui_primitives::{
     clear_search_capsule, desktop_status_bar, flat_divider, floating_shadows, kbd_cap_compact,
     kbd_combo_compact, menu_shortcut_hint, svg_squircle, t3k_btn_icon, t3k_button, t3k_input,
     t3k_input_bare, t3k_textarea, titlebar_clickable, titlebar_safe_content_row,
     tools3000_brand_logo, BTN_H_COMPACT, BTN_H_STANDARD, R_CARD, R_CHIP, R_CONTROL, R_OVERLAY,
     STATUSBAR_H, TITLEBAR_H,
 };
-pub(in self) use crate::window_shell::{
+ use crate::window_shell::{
     find_own_window_by_title, hide_own_window_by_title, is_foreground_exempt_from_search_blur,
     is_own_window_visible, save_search_window_placement, sync_ui_scale_for_window_title,
     toggle_own_window_maximized,
@@ -748,7 +748,7 @@ impl SearchAppView {
                         break;
                     };
                     let mut alive = false;
-                    let _ = cx.update(|app| {
+                    cx.update(|app| {
                         alive = drop_win_handle
                             .update(app, |_, window, app| {
                                 entity.update(app, |this, cx| {
@@ -872,8 +872,7 @@ impl SearchAppView {
                         if this.active_web_engine_id.is_none()
                             && this.category == "all"
                             && this.folder_scope.is_none()
-                        {
-                            if let Some((eng, rest)) =
+                            && let Some((eng, rest)) =
                                 detect_web_engine_trigger(&next, &this.settings.web_search)
                             {
                                 let eid = eng.id.clone();
@@ -889,10 +888,9 @@ impl SearchAppView {
                                 this.trigger_search(cx);
                                 return;
                             }
-                        }
                         // 裸粘贴/输入本地真实文件夹路径 + 空格 -> 自动转为目录作用域胶囊
-                        if this.active_web_engine_id.is_none() && this.folder_scope.is_none() {
-                            if let Some((dir, remaining)) =
+                        if this.active_web_engine_id.is_none() && this.folder_scope.is_none()
+                            && let Some((dir, remaining)) =
                                 extract_leading_existing_dir_scope(&next)
                             {
                                 let dir_lbl = folder_scope_display_label(&dir);
@@ -925,7 +923,6 @@ impl SearchAppView {
                                 cx.notify();
                                 return;
                             }
-                        }
                         this.query = next;
                         this.selected_idx = None;
                         this.syntax_completion_idx = 0;
@@ -937,20 +934,17 @@ impl SearchAppView {
                         this.column_menu = None;
                         this.cat_context_menu = None;
                         // 双向分类前缀联动：手动输入 `cmd:`/`content:`/`pic:`/`doc:` 等显式前缀时自动同步对应分类胶囊
-                        if this.active_web_engine_id.is_none() {
-                            if let Some(detected_cat) = detect_explicit_category_from_query(&this.query) {
-                                if detected_cat != "all" && this.category != detected_cat {
+                        if this.active_web_engine_id.is_none()
+                            && let Some(detected_cat) = detect_explicit_category_from_query(&this.query)
+                                && detected_cat != "all" && this.category != detected_cat {
                                     this.category = detected_cat;
                                 }
-                            }
-                        }
                         // 实时解析 `sort:<col>` 排序指令令牌
-                        if let Some((sf, sd)) = extract_sort_directive_from_query(&this.query) {
-                            if this.settings.sort_field != sf || this.settings.sort_direction != sd {
+                        if let Some((sf, sd)) = extract_sort_directive_from_query(&this.query)
+                            && (this.settings.sort_field != sf || this.settings.sort_direction != sd) {
                                 this.settings.sort_field = sf;
                                 this.settings.sort_direction = sd;
                             }
-                        }
                         this.schedule_debounced_search(cx);
                         this.schedule_auto_record_history(cx);
                     }
@@ -989,12 +983,11 @@ impl SearchAppView {
             &prop_search_input,
             window,
             |this, state, ev: &InputEvent, _, cx| {
-                if matches!(ev, InputEvent::Change) {
-                    if let Some(ref mut modal) = this.property_picker_modal {
+                if matches!(ev, InputEvent::Change)
+                    && let Some(ref mut modal) = this.property_picker_modal {
                         modal.filter_text = state.read(cx).value().to_string();
                         cx.notify();
                     }
-                }
             },
         ));
 
@@ -1337,12 +1330,11 @@ impl SearchAppView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if let Some(idx) = self.selected_idx {
-            if let Some(hit) = self.hit_cloned(idx) {
+        if let Some(idx) = self.selected_idx
+            && let Some(hit) = self.hit_cloned(idx) {
                 self.quick_look_hit(&hit, true, cx);
                 return true;
             }
-        }
         false
     }
 
@@ -1422,7 +1414,7 @@ impl SearchAppView {
                     self.pending_sync_query_input_and_placeholder = false;
                     let synced_q = self.query.clone();
                     self.query_input.update(cx, |st, cx| {
-                        if st.value().to_string() != synced_q {
+                        if st.value() != synced_q {
                             st.set_value(synced_q, window, cx);
                         }
                     });

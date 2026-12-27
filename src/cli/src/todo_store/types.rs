@@ -588,7 +588,7 @@ pub enum WalRecord {
         delete_tasks: bool,
     },
     UpsertTask {
-        task: TodoTask,
+        task: Box<TodoTask>,
     },
     DeleteTask {
         task_id: String,

@@ -1018,8 +1018,8 @@ unsafe fn clip_gpui_subclass_proc_inner(
                     }
                     return res;
                 }
-                if msg == WM_KEYDOWN {
-                    if let Some(shift_for_enter) =
+                if msg == WM_KEYDOWN
+                    && let Some(shift_for_enter) =
                         resolve_win32_enter_fallback_key(vk, ctrl, alt, shift, win_down)
                     {
                         ENTER_HANDLED_BY_GPUI.store(false, Ordering::Release);
@@ -1038,7 +1038,6 @@ unsafe fn clip_gpui_subclass_proc_inner(
                         }
                         return res;
                     }
-                }
                 if msg == WM_KEYDOWN && wparam.0 == VK_ESCAPE.0 as usize {
                     ESCAPE_HANDLED_BY_GPUI.store(false, Ordering::Release);
                     let res = DefSubclassProc(hwnd, msg, wparam, lparam);
@@ -1110,12 +1109,11 @@ unsafe fn clip_gpui_subclass_proc_inner(
             }
         }
         WM_NCCALCSIZE => {
-            if wparam.0 != 0 && lparam.0 != 0 && IsZoomed(hwnd).as_bool() {
-                if let Some(mi) = query_monitor_info(hwnd) {
+            if wparam.0 != 0 && lparam.0 != 0 && IsZoomed(hwnd).as_bool()
+                && let Some(mi) = query_monitor_info(hwnd) {
                     let params = &mut *(lparam.0 as *mut NCCALCSIZE_PARAMS);
                     params.rgrc[0] = mi.rcWork;
                 }
-            }
             return LRESULT(0);
         }
         WM_NCACTIVATE => {

@@ -331,8 +331,8 @@ pub(super) fn parse_action_value(val: &Value) -> ParsedHotCornerAction {
             }
         }
         _ => {
-            if let Some(idx) = obj.get("commandIndex").and_then(Value::as_i64) {
-                if (0..=MAX_BUILTIN_COMMAND_ID).contains(&idx) {
+            if let Some(idx) = obj.get("commandIndex").and_then(Value::as_i64)
+                && (0..=MAX_BUILTIN_COMMAND_ID).contains(&idx) {
                     return ParsedHotCornerAction {
                         kind: HotCornerActionKind::Builtin,
                         builtin_idx: idx,
@@ -340,7 +340,6 @@ pub(super) fn parse_action_value(val: &Value) -> ParsedHotCornerAction {
                         ..ParsedHotCornerAction::none()
                     };
                 }
-            }
             if let Some(raw_cmd) = obj
                 .get("action")
                 .or_else(|| obj.get("value"))
@@ -566,11 +565,10 @@ pub(super) fn build_zone_update_payload(
         "trigger": trigger_key,
         "action": action_json,
     });
-    if !scope_monitor_id.is_empty() && scope_monitor_id != SHARED_MONITOR_SCOPE {
-        if let Some(m) = zu.as_object_mut() {
+    if !scope_monitor_id.is_empty() && scope_monitor_id != SHARED_MONITOR_SCOPE
+        && let Some(m) = zu.as_object_mut() {
             m.insert("monitorId".into(), json!(scope_monitor_id));
         }
-    }
     json!({ "zoneUpdate": zu })
 }
 
@@ -584,22 +582,20 @@ pub(super) fn build_zone_batch_update_payload(
         "zone": zone_key,
         "triggers": triggers_obj,
     });
-    if !scope_monitor_id.is_empty() && scope_monitor_id != SHARED_MONITOR_SCOPE {
-        if let Some(m) = zbu.as_object_mut() {
+    if !scope_monitor_id.is_empty() && scope_monitor_id != SHARED_MONITOR_SCOPE
+        && let Some(m) = zbu.as_object_mut() {
             m.insert("monitorId".into(), json!(scope_monitor_id));
         }
-    }
     json!({ "zoneBatchUpdate": zbu })
 }
 
 /// 构造清空整个热区（6 模态全清空）的补丁
 pub(super) fn build_clear_zone_payload(scope_monitor_id: &str, zone_key: &str) -> Value {
     let mut cz = json!({ "zone": zone_key });
-    if !scope_monitor_id.is_empty() && scope_monitor_id != SHARED_MONITOR_SCOPE {
-        if let Some(m) = cz.as_object_mut() {
+    if !scope_monitor_id.is_empty() && scope_monitor_id != SHARED_MONITOR_SCOPE
+        && let Some(m) = cz.as_object_mut() {
             m.insert("monitorId".into(), json!(scope_monitor_id));
         }
-    }
     json!({ "clearZone": cz })
 }
 

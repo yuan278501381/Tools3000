@@ -13,14 +13,22 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
-use t3k_config::ConfigStore;
+use t3k_config::constants::{
+    FEATURE_PIN_ENABLED_POINTER, FEATURE_RECORDING_ENABLED_POINTER,
+    FEATURE_SCREENSHOT_ENABLED_POINTER, LEGACY_CAPTURE_PLUGIN_ENABLED_POINTER,
+    OCR_ENABLED_POINTER,
+};
+use t3k_config::{ConfigStore, FeatureSwitchSnapshot};
 use t3k_system::KeyPressRepeatFilter;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     HOT_KEY_MODIFIERS, RegisterHotKey, UnregisterHotKey,
 };
 
-use crate::constants::{WIN_MOD_NOREPEAT, WIN_MOD_WIN};
+use crate::constants::{
+    HOTKEY_PREFIX_QUICK_REGION, HotkeyFeatureGroup, NAMED_GLOBAL_HOTKEY_CATALOG, WIN_MOD_NOREPEAT,
+    WIN_MOD_WIN,
+};
 use crate::keyboard_hook::{HookHotkeyCallback, KeyboardHookEngine};
 use crate::policy::{
     FullscreenSuspendScope, HotkeyArmScope, HotkeyDef, HotkeyDesiredBindInput, HotkeySafetyLevel,
@@ -254,6 +262,39 @@ struct ManagerState {
     recording_active: bool,
 }
 
+/// 按热键名判定其 R3.1 独立开关归属域（含动态 `"Quick Region Capture <id>"`）。
+pub fn hotkey_feature_group_for_name(name: &str) -> HotkeyFeatureGroup {
+    if name.starts_with(HOTKEY_PREFIX_QUICK_REGION) {
+        return HotkeyFeatureGroup::Screenshot;
+    }
+    for spec in &NAMED_GLOBAL_HOTKEY_CATALOG {
+        if spec.name == name {
+            return spec.feature_group;
+        }
+    }
+    HotkeyFeatureGroup::CoreEfficiency
+}
+
+/// 从 `ConfigStore` 读取 R3.1 独立功能开关（缺失时自动回退继承 `/plugins/capture/enabled`）。
+pub fn resolve_r31_feature_switches_from_config(store: &ConfigStore) -> FeatureSwitchSnapshot {
+    let legacy_capture = store
+        .get_value(LEGACY_CAPTURE_PLUGIN_ENABLED_POINTER)
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let read_switch = |pointer: &str| -> bool {
+        store
+            .get_value(pointer)
+            .and_then(|v| v.as_bool())
+            .unwrap_or(legacy_capture)
+    };
+    FeatureSwitchSnapshot {
+        screenshot_enabled: read_switch(FEATURE_SCREENSHOT_ENABLED_POINTER),
+        recording_enabled: read_switch(FEATURE_RECORDING_ENABLED_POINTER),
+        pin_enabled: read_switch(FEATURE_PIN_ENABLED_POINTER),
+        ocr_enabled: read_switch(OCR_ENABLED_POINTER),
+    }
+}
+
 /// 统一期望状态对账全局快捷键管理器。
 pub struct HotkeyManager {
     backend: Arc<dyn OsHotkeyBackend>,
@@ -424,6 +465,11 @@ impl HotkeyManager {
     /// 主功能启停同步（支持先声明后注册）。
     pub fn set_hotkey_feature_enabled(&self, name: &str, enabled: bool) {
         let mut st = self.lock_state();
+        Self::apply_feature_enabled_locked(&mut st, name, enabled);
+        let _ = self.reconcile_all_locked(&mut st, "feature_enabled", false, false);
+    }
+
+    fn apply_feature_enabled_locked(st: &mut ManagerState, name: &str, enabled: bool) {
         if enabled {
             st.disabled_features.remove(name);
         } else {
@@ -432,7 +478,53 @@ impl HotkeyManager {
         if let Some(entry) = st.entries.get_mut(name) {
             entry.feature_enabled = enabled;
         }
-        let _ = self.reconcile_all_locked(&mut st, "feature_enabled", false, false);
+    }
+
+    /// R3.1 独立开关热切换即时对账（`features.screenshot.enabled` / `features.recording.enabled` /
+    /// `features.pin.enabled` / `ocr.enabled`）：禁用时即时 `unregister`，开启时即时恢复注册。
+    pub fn apply_r31_feature_switches(
+        &self,
+        switches: FeatureSwitchSnapshot,
+    ) -> HotkeyReconcileSummary {
+        let mut st = self.lock_state();
+        Self::apply_r31_switches_locked(&mut st, switches);
+        self.reconcile_all_locked(&mut st, "r31_feature_switches", false, false)
+    }
+
+    /// 从 `ConfigStore` 读取 R3.1 独立开关（含老配置继承）并即时同步全部对应全局热键。
+    pub fn sync_r31_feature_switches_from_config(
+        &self,
+        store: &ConfigStore,
+    ) -> HotkeyReconcileSummary {
+        let switches = resolve_r31_feature_switches_from_config(store);
+        self.apply_r31_feature_switches(switches)
+    }
+
+    fn apply_r31_switches_locked(st: &mut ManagerState, switches: FeatureSwitchSnapshot) {
+        let enabled_for_group = |group: HotkeyFeatureGroup| -> Option<bool> {
+            match group {
+                HotkeyFeatureGroup::Screenshot => Some(switches.screenshot_enabled),
+                HotkeyFeatureGroup::Recording => Some(switches.recording_enabled),
+                HotkeyFeatureGroup::Pin => Some(switches.pin_enabled),
+                HotkeyFeatureGroup::Ocr => Some(switches.ocr_enabled),
+                HotkeyFeatureGroup::CoreEfficiency | HotkeyFeatureGroup::GestureAndKeycast => None,
+            }
+        };
+
+        for spec in &NAMED_GLOBAL_HOTKEY_CATALOG {
+            if let Some(enabled) = enabled_for_group(spec.feature_group) {
+                Self::apply_feature_enabled_locked(st, spec.name, enabled);
+            }
+        }
+        let dynamic_names: Vec<String> = st
+            .entries
+            .keys()
+            .filter(|name| name.starts_with(HOTKEY_PREFIX_QUICK_REGION))
+            .cloned()
+            .collect();
+        for dyn_name in dynamic_names {
+            Self::apply_feature_enabled_locked(st, &dyn_name, switches.screenshot_enabled);
+        }
     }
 
     pub fn set_hotkey_scope(&self, name: &str, scope: impl Into<String>) -> bool {
@@ -686,11 +778,13 @@ impl HotkeyManager {
             }
         }
 
+        let r31_switches = resolve_r31_feature_switches_from_config(store);
         let mut st = self.lock_state();
         st.user_fullscreen_exempt = user_exempt;
         st.force_hook_hotkeys = force_hooks;
         st.global_excluded_apps = global_excluded;
         st.per_hotkey_excluded_apps = per_hotkey_excluded;
+        Self::apply_r31_switches_locked(&mut st, r31_switches);
         let names: Vec<String> = st.entries.keys().cloned().collect();
         for name in names {
             let is_forced = st.force_hook_hotkeys.contains(&name);
@@ -1389,5 +1483,68 @@ mod tests {
         // 离开 ssms.exe 恢复绑定
         mgr.update_foreground_process("notepad.exe");
         assert!(mgr.snapshot_entry("Translate").unwrap().registered);
+    }
+
+    #[test]
+    fn thirty_three_named_hotkeys_catalog_and_r31_switch_hot_reconcile() {
+        // 1. 验证 33 个具名全局热键目录精确无重复
+        assert_eq!(NAMED_GLOBAL_HOTKEY_CATALOG.len(), 33);
+        let unique_names: HashSet<&str> =
+            NAMED_GLOBAL_HOTKEY_CATALOG.iter().map(|s| s.name).collect();
+        assert_eq!(unique_names.len(), 33);
+
+        // 2. 验证 R3.1 独立开关热切换即时注销/恢复对应热键且绝不误伤平级域
+        let backend = Arc::new(MockOsBackend::new());
+        let mgr = HotkeyManager::new(backend);
+        let noop: HookHotkeyCallback = Arc::new(|| {});
+
+        for spec in &NAMED_GLOBAL_HOTKEY_CATALOG {
+            let def = if spec.default_shortcut.is_empty() {
+                HotkeyDef::default()
+            } else {
+                HotkeyDef::from_str_def(spec.default_shortcut).unwrap()
+            };
+            mgr.register_hotkey(spec.name, def, Arc::clone(&noop), spec.prefer_hook, false);
+        }
+        mgr.register_hotkey(
+            "Quick Region Capture region-1",
+            HotkeyDef::from_str_def("Ctrl+Alt+1").unwrap(),
+            noop,
+            false,
+            false,
+        );
+
+        assert!(mgr.snapshot_entry("Screenshot").unwrap().registered);
+        assert!(mgr.snapshot_entry("Quick Region Capture region-1").unwrap().registered);
+        assert!(mgr.snapshot_entry("Record").unwrap().registered);
+        assert!(mgr.snapshot_entry("Pin Paste").unwrap().registered);
+        assert!(mgr.snapshot_entry("OCR").unwrap().registered);
+
+        let store = ConfigStore::new();
+        // 关闭 screenshot，保留 recording / pin / ocr
+        store.set_value(FEATURE_SCREENSHOT_ENABLED_POINTER, serde_json::json!(false)).unwrap();
+        store.set_value(FEATURE_RECORDING_ENABLED_POINTER, serde_json::json!(true)).unwrap();
+        store.set_value(FEATURE_PIN_ENABLED_POINTER, serde_json::json!(true)).unwrap();
+        store.set_value(OCR_ENABLED_POINTER, serde_json::json!(true)).unwrap();
+        mgr.sync_r31_feature_switches_from_config(&store);
+
+        assert!(!mgr.snapshot_entry("Screenshot").unwrap().registered);
+        assert!(!mgr.snapshot_entry("Repeat Last Capture").unwrap().registered);
+        assert!(!mgr.snapshot_entry("Quick Region Capture region-1").unwrap().registered);
+        assert!(mgr.snapshot_entry("Record").unwrap().registered);
+        assert!(mgr.snapshot_entry("Pin Paste").unwrap().registered);
+        assert!(mgr.snapshot_entry("OCR").unwrap().registered);
+
+        // 关闭 ocr 仅卸下 OCR
+        store.set_value(OCR_ENABLED_POINTER, serde_json::json!(false)).unwrap();
+        mgr.sync_r31_feature_switches_from_config(&store);
+        assert!(!mgr.snapshot_entry("OCR").unwrap().registered);
+        assert!(mgr.snapshot_entry("Pin Paste").unwrap().registered);
+
+        // 重新打开 screenshot -> 即时恢复
+        store.set_value(FEATURE_SCREENSHOT_ENABLED_POINTER, serde_json::json!(true)).unwrap();
+        mgr.sync_r31_feature_switches_from_config(&store);
+        assert!(mgr.snapshot_entry("Screenshot").unwrap().registered);
+        assert!(mgr.snapshot_entry("Quick Region Capture region-1").unwrap().registered);
     }
 }

@@ -711,14 +711,13 @@ impl SuperPanelView {
                         cx.stop_propagation();
                     }
                 }
-            } else if let Some(digit_idx) = parse_superpanel_quick_digit_index(key, mods) {
-                if let Some(ent) = weak_self.upgrade() {
+            } else if let Some(digit_idx) = parse_superpanel_quick_digit_index(key, mods)
+                && let Some(ent) = weak_self.upgrade() {
                     let fired = ent.update(cx, |view, cx| view.execute_at_visible_index(digit_idx, cx));
                     if fired {
                         cx.stop_propagation();
                     }
                 }
-            }
         }));
 
         subs.push(cx.subscribe_in(
@@ -895,8 +894,8 @@ impl SuperPanelView {
     }
 
     fn drain_pending_workflows(&mut self) -> bool {
-        if let Ok(mut slot) = self.pending_workflows.lock() {
-            if let Some(list) = slot.take() {
+        if let Ok(mut slot) = self.pending_workflows.lock()
+            && let Some(list) = slot.take() {
                 self.actions = list;
                 self.loading_fallback = false;
                 if self.selected_idx >= self.actions.len() {
@@ -904,7 +903,6 @@ impl SuperPanelView {
                 }
                 return true;
             }
-        }
         false
     }
 
@@ -1008,11 +1006,10 @@ impl Render for SuperPanelView {
         let pal = GpuiPalette::from_tokens(self.dark, &self.accent);
         let categories = extract_superpanel_categories(&self.actions);
         let has_multi_categories = categories.len() >= 2;
-        if let Some(ref active_cat) = self.active_category {
-            if !categories.iter().any(|(c, _)| c == active_cat) {
+        if let Some(ref active_cat) = self.active_category
+            && !categories.iter().any(|(c, _)| c == active_cat) {
                 self.active_category = None;
             }
-        }
         let (app_specific_items, general_items, general_categories) = {
             let part = partition_visible_superpanel_actions(
                 &self.actions,

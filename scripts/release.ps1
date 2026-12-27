@@ -157,7 +157,17 @@ if ($CloudRelease) {
         throw "缺少非空双语发布说明文件：$NotesFile，请补齐并提交后再执行 -CloudRelease。"
     }
 
-    Write-Host "[CLOUD] 正在执行云发版前置版本与静态规范门禁 ($TargetTag)..." -ForegroundColor Cyan
+    Write-Host "[CLOUD] 正在执行云发版前置版本、节日开关锁死与静态规范门禁 ($TargetTag)..." -ForegroundColor Cyan
+    foreach ($guardRel in @("crates\t3k-graphics\src\seasonal.rs", "src\ui_gpui\gpui_host\src\views\search\seasonal_decorations.rs")) {
+        $guardAbs = Join-Path $ScriptDir $guardRel
+        if (-not (Test-Path -LiteralPath $guardAbs -PathType Leaf)) {
+            throw "缺少节日开关守卫文件: $guardRel"
+        }
+        $guardRaw = [System.IO.File]::ReadAllText($guardAbs, [System.Text.Encoding]::UTF8)
+        if ($guardRaw -notmatch 'pub\s+const\s+EXPOSE_SEASONAL_DEBUG_CONTROLS\s*:\s*bool\s*=\s*false\s*;') {
+            throw "安全门禁拦截: $guardRel 中 EXPOSE_SEASONAL_DEBUG_CONTROLS 必须锁死为 false，严禁触发云发版！"
+        }
+    }
     & pwsh -File (Join-Path $ScriptDir "scripts\verify-version.ps1") -Tag $TargetTag
     if ($LASTEXITCODE -ne 0) { throw "版本号单一事实源校验 (verify-version.ps1) 失败！" }
     & node (Join-Path $ScriptDir "scripts\gates\run-static-gates.mjs")
@@ -264,7 +274,17 @@ if ($CloudBeta) {
         throw "缺少非空双语发布说明文件：$NotesFile，请补齐并提交至当前分支后再执行 -CloudBeta。"
     }
 
-    Write-Host "[CLOUD-BETA] 正在执行云端 Beta 前置版本与静态规范门禁 ($TargetTag @ $OriginalBranch)..." -ForegroundColor Cyan
+    Write-Host "[CLOUD-BETA] 正在执行云端 Beta 前置版本、节日开关锁死与静态规范门禁 ($TargetTag @ $OriginalBranch)..." -ForegroundColor Cyan
+    foreach ($guardRel in @("crates\t3k-graphics\src\seasonal.rs", "src\ui_gpui\gpui_host\src\views\search\seasonal_decorations.rs")) {
+        $guardAbs = Join-Path $ScriptDir $guardRel
+        if (-not (Test-Path -LiteralPath $guardAbs -PathType Leaf)) {
+            throw "缺少节日开关守卫文件: $guardRel"
+        }
+        $guardRaw = [System.IO.File]::ReadAllText($guardAbs, [System.Text.Encoding]::UTF8)
+        if ($guardRaw -notmatch 'pub\s+const\s+EXPOSE_SEASONAL_DEBUG_CONTROLS\s*:\s*bool\s*=\s*false\s*;') {
+            throw "安全门禁拦截: $guardRel 中 EXPOSE_SEASONAL_DEBUG_CONTROLS 必须锁死为 false，严禁触发云端 Beta！"
+        }
+    }
     & pwsh -File (Join-Path $ScriptDir "scripts\verify-version.ps1") -Tag $TargetTag
     if ($LASTEXITCODE -ne 0) { throw "版本号单一事实源校验 (verify-version.ps1) 失败！" }
     & node (Join-Path $ScriptDir "scripts\gates\run-static-gates.mjs")
@@ -588,7 +608,7 @@ if (Test-Path -LiteralPath $RootCargoTomlPath) {
     Write-Host "[OK] Cargo.toml [workspace.package] version 已同步为: $TargetVersion" -ForegroundColor Green
 }
 
-$WorkspaceVersionedPkgPattern = '(?ms)(name\s*=\s*"tools3000_(?:picasa_viewer|window_kit|clipboard_ui|cli|gpui_host|design_tokens|ipc_client|settings_model|todo_engine|win32_shell)"\r?\nversion\s*=\s*")[^"]+(")'
+$WorkspaceVersionedPkgPattern = '(?ms)(name\s*=\s*"(?:t3k-[a-z0-9-]+|tools3000_[a-z0-9_]+)"\r?\nversion\s*=\s*")[^"]+(")'
 $RootCargoLockPath = Join-Path $ScriptDir "Cargo.lock"
 if (Test-Path -LiteralPath $RootCargoLockPath) {
     $rootLockRaw = [System.IO.File]::ReadAllText($RootCargoLockPath, [System.Text.Encoding]::UTF8)
@@ -597,7 +617,7 @@ if (Test-Path -LiteralPath $RootCargoLockPath) {
     Write-Host "[OK] Cargo.lock 全仓自有成员包 version 已同步为: $TargetVersion" -ForegroundColor Green
 }
 
-# 同步更新 Rust 各原生可执行/动态库 Windows 版本资源（.rc / .manifest）
+# 同步更新 Rust 各原生可执行文件 Windows 版本资源（.rc / .manifest）
 $ViewerRcPath = Join-Path $ScriptDir "src\viewer\viewer.rc"
 if (Test-Path -LiteralPath $ViewerRcPath) {
     $rcRaw = [System.IO.File]::ReadAllText($ViewerRcPath, [System.Text.Encoding]::UTF8)
@@ -624,43 +644,6 @@ if (Test-Path -LiteralPath $ViewerManifestPath) {
     }
     Write-TextIfChanged -Path $ViewerManifestPath -Original $manifestRaw -Updated $manifestUpdated -Encoding $Utf8NoBom
     Write-Host "[OK] src/viewer/viewer.manifest assemblyIdentity 版本已同步为: $TargetNumericCore.0" -ForegroundColor Green
-}
-
-$WindowKitRcPath = Join-Path $ScriptDir "src\window_kit\window_kit.rc"
-if (Test-Path -LiteralPath $WindowKitRcPath) {
-    $wkRcRaw = [System.IO.File]::ReadAllText($WindowKitRcPath, [System.Text.Encoding]::UTF8)
-    $wkRcUpdated = $wkRcRaw
-    $wkRcUpdated = [regex]::Replace($wkRcUpdated, '(?m)(^\s*FILEVERSION\s+)\d+,\d+,\d+,\d+', "`${1}$TargetMajor,$TargetMinor,$TargetPatch,0")
-    $wkRcUpdated = [regex]::Replace($wkRcUpdated, '(?m)(^\s*PRODUCTVERSION\s+)\d+,\d+,\d+,\d+', "`${1}$TargetMajor,$TargetMinor,$TargetPatch,0")
-    $wkRcUpdated = [regex]::Replace($wkRcUpdated, '(VALUE\s+"FileVersion"\s*,\s*")[^"]+(")', "`${1}$TargetNumericCore.0`${2}")
-    $wkRcUpdated = [regex]::Replace($wkRcUpdated, '(VALUE\s+"ProductVersion"\s*,\s*")[^"]+(")', "`${1}$TargetVersion`${2}")
-    Write-TextIfChanged -Path $WindowKitRcPath -Original $wkRcRaw -Updated $wkRcUpdated -Encoding $Utf8NoBom
-    Write-Host "[OK] src/window_kit/window_kit.rc 版本资源已同步为: $TargetVersion ($TargetNumericCore.0)" -ForegroundColor Green
-}
-
-$WindowKitManifestPath = Join-Path $ScriptDir "src\window_kit\window_kit.manifest"
-if (Test-Path -LiteralPath $WindowKitManifestPath) {
-    $wkManifestRaw = [System.IO.File]::ReadAllText($WindowKitManifestPath, [System.Text.Encoding]::UTF8)
-    $wkManifestUpdated = [regex]::Replace(
-        $wkManifestRaw,
-        '(<assemblyIdentity\s+version=")[^"]+("[^>]*name="Yy1\.Tools3000\.WindowKit")',
-        "`${1}$TargetNumericCore.0`${2}",
-        1
-    )
-    Write-TextIfChanged -Path $WindowKitManifestPath -Original $wkManifestRaw -Updated $wkManifestUpdated -Encoding $Utf8NoBom
-    Write-Host "[OK] src/window_kit/window_kit.manifest assemblyIdentity 版本已同步为: $TargetNumericCore.0" -ForegroundColor Green
-}
-
-$ClipboardUiRcPath = Join-Path $ScriptDir "src\clipboard_ui\clipboard_ui.rc"
-if (Test-Path -LiteralPath $ClipboardUiRcPath) {
-    $clipRcRaw = [System.IO.File]::ReadAllText($ClipboardUiRcPath, [System.Text.Encoding]::UTF8)
-    $clipRcUpdated = $clipRcRaw
-    $clipRcUpdated = [regex]::Replace($clipRcUpdated, '(?m)(^\s*FILEVERSION\s+)\d+,\d+,\d+,\d+', "`${1}$TargetMajor,$TargetMinor,$TargetPatch,0")
-    $clipRcUpdated = [regex]::Replace($clipRcUpdated, '(?m)(^\s*PRODUCTVERSION\s+)\d+,\d+,\d+,\d+', "`${1}$TargetMajor,$TargetMinor,$TargetPatch,0")
-    $clipRcUpdated = [regex]::Replace($clipRcUpdated, '(VALUE\s+"FileVersion"\s*,\s*")[^"]+(")', "`${1}$TargetNumericCore.0`${2}")
-    $clipRcUpdated = [regex]::Replace($clipRcUpdated, '(VALUE\s+"ProductVersion"\s*,\s*")[^"]+(")', "`${1}$TargetVersion`${2}")
-    Write-TextIfChanged -Path $ClipboardUiRcPath -Original $clipRcRaw -Updated $clipRcUpdated -Encoding $Utf8NoBom
-    Write-Host "[OK] src/clipboard_ui/clipboard_ui.rc 版本资源已同步为: $TargetVersion ($TargetNumericCore.0)" -ForegroundColor Green
 }
 
 $GpuiHostRcPath = Join-Path $ScriptDir "src\ui_gpui\gpui_host\gpui_host.rc"
@@ -707,9 +690,6 @@ if (Test-Path -LiteralPath $RootCargoTomlPath) { $FilesToStage += "Cargo.toml" }
 if (Test-Path -LiteralPath $RootCargoLockPath) { $FilesToStage += "Cargo.lock" }
 if (Test-Path -LiteralPath $ViewerRcPath) { $FilesToStage += "src/viewer/viewer.rc" }
 if (Test-Path -LiteralPath $ViewerManifestPath) { $FilesToStage += "src/viewer/viewer.manifest" }
-if (Test-Path -LiteralPath $WindowKitRcPath) { $FilesToStage += "src/window_kit/window_kit.rc" }
-if (Test-Path -LiteralPath $WindowKitManifestPath) { $FilesToStage += "src/window_kit/window_kit.manifest" }
-if (Test-Path -LiteralPath $ClipboardUiRcPath) { $FilesToStage += "src/clipboard_ui/clipboard_ui.rc" }
 if (Test-Path -LiteralPath $GpuiHostRcPath) { $FilesToStage += "src/ui_gpui/gpui_host/gpui_host.rc" }
 git add -- @FilesToStage
 if ($LASTEXITCODE -ne 0) { throw "暂存版本与发布说明失败！" }
@@ -808,27 +788,40 @@ if (-not (Test-Path -LiteralPath $ExpectedSetupExe)) {
 
 $SignedReleaseInputs = @(
     $ExpectedSetupExe
-) + @(Get-ChildItem "deploy_dist" -Include "*.exe", "*.dll" -Recurse -File | Select-Object -ExpandProperty FullName)
+) + @(Get-ChildItem "deploy_dist" -Include "*.exe" -Recurse -File | Select-Object -ExpandProperty FullName)
 & (Join-Path $ScriptDir "scripts\sign-artifacts.ps1") `
     -Paths $SignedReleaseInputs -VerifyOnly -Required
 if ($LASTEXITCODE -ne 0) {
     throw "正式发布批量签名校验失败！"
 }
-Write-Host "[OK] deploy_dist 全部可执行文件/动态库及外层安装包 Authenticode 签名与时间戳批量验证通过" -ForegroundColor Green
+Write-Host "[OK] deploy_dist 全部 7 大纯 Rust 可执行文件及外层安装包 Authenticode 签名与时间戳批量验证通过" -ForegroundColor Green
 
-# 8. 二进制版本强校验门禁（覆盖主程序、GPUI 桌面宿主、核心服务、Rust Picasa 看图器、Rust WindowKit 与 Rust/Slint 剪贴板动态库）
-foreach ($BuiltExe in @("deploy_dist\Tools3000.exe", "deploy_dist\Tools3000_GpuiHost.exe", "deploy_dist\Tools3000_Service.exe", "deploy_dist\Tools3000Core.dll", "deploy_dist\Tools3000_Picasa_Viewer.exe", "deploy_dist\Tools3000_WindowKit.exe", "deploy_dist\Tools3000_ClipboardUi.dll")) {
-    if (-not (Test-Path -LiteralPath $BuiltExe)) { throw "未找到编译产物: $BuiltExe" }
-    $VersionInfo = (Get-Item -LiteralPath $BuiltExe).VersionInfo
-    $ExeVersion = $VersionInfo.ProductVersion
-    $SemVerExeVersion = "$($VersionInfo.ProductMajorPart).$($VersionInfo.ProductMinorPart).$($VersionInfo.ProductBuildPart)"
-    if ($ExeVersion -ne $TargetVersion -and ($IsPreRelease -or $SemVerExeVersion -ne $TargetVersion)) {
-        throw "版本强校验失败！编译产物 $BuiltExe 版本 ($ExeVersion / $SemVerExeVersion) 与目标发版版本 ($TargetVersion) 不匹配！"
+# 8. 二进制存在性与版本强校验门禁（覆盖终局 7 大纯 Rust 可执行文件，默认本地保持 uiAccess="false"）
+$FinalRustBins = @(
+    "deploy_dist\Tools3000.exe",
+    "deploy_dist\Tools3000_GpuiHost.exe",
+    "deploy_dist\Tools3000_Overlay.exe",
+    "deploy_dist\Tools3000_Worker.exe",
+    "deploy_dist\Tools3000_Service.exe",
+    "deploy_dist\Tools3000_Picasa_Viewer.exe",
+    "deploy_dist\tools3000-cli.exe"
+)
+foreach ($BuiltExe in $FinalRustBins) {
+    if (-not (Test-Path -LiteralPath $BuiltExe -PathType Leaf)) {
+        throw "未找到纯 Rust 终局编译产物: $BuiltExe"
     }
-    Write-Host "[OK] 二进制版本强校验通过: $BuiltExe ProductVersion = $ExeVersion (SemVer: $SemVerExeVersion)" -ForegroundColor Green
+}
+foreach ($VersionedExe in $FinalRustBins) {
+    $VersionInfo = (Get-Item -LiteralPath $VersionedExe).VersionInfo
+    $ExeVersion = [string]$VersionInfo.ProductVersion
+    $SemVerExeVersion = "$($VersionInfo.ProductMajorPart).$($VersionInfo.ProductMinorPart).$($VersionInfo.ProductBuildPart)"
+    if ([string]::IsNullOrWhiteSpace($ExeVersion) -or ($ExeVersion -ne $TargetVersion -and ($IsPreRelease -or $SemVerExeVersion -ne $TargetVersion))) {
+        throw "版本强校验失败！编译产物 $VersionedExe 版本 ($ExeVersion / $SemVerExeVersion) 为空或与目标发版版本 ($TargetVersion) 不匹配！"
+    }
+    Write-Host "[OK] 二进制版本强校验通过: $VersionedExe ProductVersion = $ExeVersion (SemVer: $SemVerExeVersion)" -ForegroundColor Green
 }
 
-& pwsh -File (Join-Path $ScriptDir "scripts\verify-version.ps1") -Tag $TargetTag -RequireBinary
+& pwsh -File (Join-Path $ScriptDir "scripts\verify-version.ps1") -Tag $TargetTag -BinaryDir (Join-Path $ScriptDir "deploy_dist") -RequireBinary
 if ($LASTEXITCODE -ne 0) { throw "版本号单一事实源全链路校验 (verify-version.ps1) 失败！" }
 
 # 9. 资产归档与 SHA256 校验和生成（严格精简为规范 3 件套：带版本号安装包、便携包与 SHA256SUMS.txt）

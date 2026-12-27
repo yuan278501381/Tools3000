@@ -172,13 +172,11 @@ pub fn build_drag_payload_for_item(item: &ClipboardItemDto, blobs_dir: &Path) ->
             // 可选富文本 HTML Format 伴随文件（若存在 `<id>.html` 或在 detail 中可扩展）
             if item.has_rich_text && out.html_bytes.len() <= MAX_HTML_BYTES {
                 let html_cand = blobs_dir.join(format!("item_{}.html", item.id));
-                if let Ok(meta) = std::fs::metadata(&html_cand) {
-                    if meta.is_file() && (meta.len() as usize) <= MAX_HTML_BYTES {
-                        if let Ok(bytes) = std::fs::read(&html_cand) {
+                if let Ok(meta) = std::fs::metadata(&html_cand)
+                    && meta.is_file() && (meta.len() as usize) <= MAX_HTML_BYTES
+                        && let Ok(bytes) = std::fs::read(&html_cand) {
                             out.html_bytes = bytes;
                         }
-                    }
-                }
             }
         }
     }
@@ -857,7 +855,64 @@ unsafe extern "system" fn drag_watchdog_timer_proc(_: HWND, _: u32, _: usize, _:
     }
 }
 
-/// 在拥有剪贴板 HWND 的同一线程执行原生 COM OLE `DoDragDrop`
+/// 构造异步 `clipboard.startOleDrag` RPC 请求载荷（委派 P1 拉起 P4 `Tools3000_Worker.exe --worker=ole-drag` STA 通道执行，绝不在 GPUI UI 线程同步阻塞调用 `DoDragDrop`）
+pub fn build_start_ole_drag_rpc_payload(
+    item: &ClipboardItemDto,
+    blobs_dir: &Path,
+    source_hwnd: HWND,
+) -> serde_json::Value {
+    let payload = build_drag_payload_for_item(item, blobs_dir);
+    let html_utf8 = String::from_utf8_lossy(&payload.html_bytes).into_owned();
+    json!({
+        "id": item.id,
+        "kind": item.kind,
+        "sourceHwnd": source_hwnd.0 as isize as i64,
+        "unicodeText": payload.unicode_text,
+        "htmlFragment": html_utf8,
+        "filePaths": payload.file_paths,
+        "imagePath": payload
+            .lazy_image_path
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned()),
+        "hasAnyFormat": payload.has_any_format(),
+        "isPureText": payload.is_pure_text(),
+    })
+}
+
+/// 解析 P1->P4 `clipboard.startOleDrag` 返回结果为 `NativeDragResult`
+pub fn parse_start_ole_drag_rpc_result(res: &serde_json::Value) -> NativeDragResult {
+    let target_root_hwnd = res
+        .get("targetRootHwnd")
+        .and_then(serde_json::Value::as_i64)
+        .unwrap_or(0) as isize;
+    let status = res
+        .get("status")
+        .and_then(serde_json::Value::as_i64)
+        .map(|s| s as i32)
+        .unwrap_or(NATIVE_DRAG_STATUS_CANCELLED);
+    let drop_x = res
+        .get("dropX")
+        .and_then(serde_json::Value::as_i64)
+        .unwrap_or(0) as i32;
+    let drop_y = res
+        .get("dropY")
+        .and_then(serde_json::Value::as_i64)
+        .unwrap_or(0) as i32;
+    let need_smart_paste = res
+        .get("needSmartPaste")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(status == NATIVE_DRAG_STATUS_NEED_SMART_PASTE);
+    NativeDragResult {
+        status,
+        target_root_hwnd,
+        drop_x,
+        drop_y,
+        need_smart_paste,
+    }
+}
+
+/// 测试辅助：同步 COM OLE `DoDragDrop`（生产界面线程已全面迁移至 `clipboard.startOleDrag` 异步 P4 Worker 委派）
+#[allow(dead_code)]
 pub fn run_same_thread_ole_drag(
     item: &ClipboardItemDto,
     blobs_dir: &Path,
@@ -1203,5 +1258,34 @@ mod tests {
         );
         assert_eq!(m2, "pinDragCancelled");
         assert_eq!(p2["status"], PIN_DRAG_STATUS_CANCELLED_BY_ESCAPE);
+    }
+
+    #[test]
+    fn start_ole_drag_rpc_payload_serializes_item_and_parses_worker_result() {
+        let item = ClipboardItemDto {
+            id: 42,
+            kind: "text".into(),
+            text: Some("hello gpui host".into()),
+            ..Default::default()
+        };
+        let tmp = std::env::temp_dir();
+        let req = build_start_ole_drag_rpc_payload(&item, &tmp, HWND(std::ptr::null_mut()));
+        assert_eq!(req["id"], 42);
+        assert_eq!(req["unicodeText"], "hello gpui host");
+        assert_eq!(req["hasAnyFormat"], true);
+        assert_eq!(req["isPureText"], true);
+
+        let parsed = parse_start_ole_drag_rpc_result(&json!({
+            "status": NATIVE_DRAG_STATUS_DROPPED_BY_OLE,
+            "targetRootHwnd": 123456,
+            "dropX": 400,
+            "dropY": 320,
+            "needSmartPaste": false,
+        }));
+        assert_eq!(parsed.status, NATIVE_DRAG_STATUS_DROPPED_BY_OLE);
+        assert_eq!(parsed.target_root_hwnd, 123456);
+        assert_eq!(parsed.drop_x, 400);
+        assert_eq!(parsed.drop_y, 320);
+        assert!(!parsed.need_smart_paste);
     }
 }

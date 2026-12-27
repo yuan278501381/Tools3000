@@ -690,7 +690,7 @@ impl SettingsAppView {
                     &[
                         ("pw", &format!("{}", pw)),
                         ("ph", &format!("{}", ph)),
-                        ("aspect", &format!("{}", aspect)),
+                        ("aspect", &aspect.to_string()),
                     ],
                 ));
                 let mut grid_rows = Vec::with_capacity(KEYCAST_NINE_GRID_ROWS.len());
@@ -840,7 +840,7 @@ impl SettingsAppView {
                     .child(micro_tag(
                         i18n::tr_zh_fmt_str(
                             "位置：{{cur_pos_label}}",
-                            &[("cur_pos_label", &format!("{}", cur_pos_label))],
+                            &[("cur_pos_label", &cur_pos_label.to_string())],
                         ),
                         true,
                         pal,

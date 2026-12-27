@@ -707,6 +707,7 @@ mod tests {
             close_hover_anim: 0.0,
             play_hover_anim: 0.0,
             backdrop: BackdropMode::SoftLight,
+            visual_theme: crate::theme::ViewerVisualTheme::default(),
             simulated_desktop_bg: None,
             camera: &cam,
             image: Some(&light_img),

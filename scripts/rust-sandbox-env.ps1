@@ -13,9 +13,11 @@
 #>
 param(
     [string]$Namespace = "Tools3000RustDev",
+    [string]$DataDir = "",
     [switch]$Status = $false,
     [switch]$StopSandboxProcesses = $false,
-    [switch]$PrintEnv = $false
+    [switch]$PrintEnv = $false,
+    [switch]$Quiet = $false
 )
 
 $ErrorActionPreference = "Stop"
@@ -23,7 +25,11 @@ $ErrorActionPreference = "Stop"
 $OutputEncoding = [System.Text.Encoding]::UTF8
 
 $RepoRoot = (Resolve-Path (Split-Path -Parent $PSScriptRoot)).Path.TrimEnd('\')
-$SandboxDataDir = Join-Path $RepoRoot ".sandbox\appdata"
+$SandboxDataDir = if (-not [string]::IsNullOrWhiteSpace($DataDir)) {
+    [System.IO.Path]::GetFullPath($DataDir)
+} else {
+    Join-Path $RepoRoot ".sandbox\appdata"
+}
 
 function Test-PathInsideRepo {
     param([string]$CandidatePath, [string]$AllowedRoot)
@@ -55,13 +61,15 @@ if (-not (Test-Path $SandboxDataDir)) {
 # 注入当前进程作用域环境变量（若被 dot-source 调用，直接生效于调用方 Shell）
 $env:TOOLS3000_RUNTIME_NS = $Namespace
 $env:TOOLS3000_DATA_DIR = $SandboxDataDir
+$env:TOOLS3000_DATA_ROOT = $SandboxDataDir
 $env:TOOLS3000_ALLOW_SCM_SERVICE = "0"
 $env:TOOLS3000_REPO_ISOLATION_ROOT = $RepoRoot
 
-if ($PrintEnv -or (-not $Status -and -not $StopSandboxProcesses)) {
+if (-not $Quiet -and ($PrintEnv -or (-not $Status -and -not $StopSandboxProcesses))) {
     Write-Host "[OK] Tools3000Rust 同机物理隔离沙箱已就绪："
     Write-Host "  TOOLS3000_RUNTIME_NS          = $($env:TOOLS3000_RUNTIME_NS)"
     Write-Host "  TOOLS3000_DATA_DIR            = $($env:TOOLS3000_DATA_DIR)"
+    Write-Host "  TOOLS3000_DATA_ROOT           = $($env:TOOLS3000_DATA_ROOT)"
     Write-Host "  TOOLS3000_ALLOW_SCM_SERVICE   = $($env:TOOLS3000_ALLOW_SCM_SERVICE)"
     Write-Host "  TOOLS3000_REPO_ISOLATION_ROOT = $($env:TOOLS3000_REPO_ISOLATION_ROOT)"
 }

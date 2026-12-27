@@ -320,7 +320,7 @@ impl SettingsAppView {
                                                 json!({ "passthroughShortcuts": next }),
                                                 i18n::tr_zh_fmt_str(
                                                     "已将 {{c_str}} 加入透传白名单",
-                                                    &[("c_str", &format!("{}", c_str))],
+                                                    &[("c_str", c_str)],
                                                 ),
                                                 "keyboard_remapper",
                                                 cx,
@@ -601,7 +601,7 @@ impl SettingsAppView {
                                                             json!({ "excludedApps": next }),
                                                             i18n::tr_zh_fmt_str(
                                                                 "已将 {{p_val}} 加入键盘映射排除名单",
-                                                                &[("p_val", &format!("{}", p_val))],
+                                                                &[("p_val", &p_val.to_string())],
                                                             ),
                                                             "keyboard_remapper",
                                                             cx,
@@ -1211,7 +1211,7 @@ impl SettingsAppView {
                                                         this.invoke_host_action_and_refresh(
                                                             "keyboardRemapper.updateSettings",
                                                             json!({ "capsLayer": { "tapAction": next_tap } }),
-                                                            i18n::tr_zh_fmt_str("已将轻点 CapsLock 行为设为：{{tlbl}}", &[("tlbl", &format!("{}", tlbl))]),
+                                                            i18n::tr_zh_fmt_str("已将轻点 CapsLock 行为设为：{{tlbl}}", &[("tlbl", &tlbl.to_string())]),
                                                             "keyboard_remapper",
                                                             cx,
                                                         );
@@ -1279,7 +1279,7 @@ impl SettingsAppView {
                                                         this.invoke_host_action_and_refresh(
                                                             "keyboardRemapper.applyPreset",
                                                             json!({ "presetId": preset_id }),
-                                                            i18n::tr_zh_fmt_str("已套用「{{title_s}}」方向键映射方案", &[("title_s", &format!("{}", title_s))]),
+                                                            i18n::tr_zh_fmt_str("已套用「{{title_s}}」方向键映射方案", &[("title_s", &title_s.to_string())]),
                                                             "keyboard_remapper",
                                                             cx,
                                                         );
@@ -1856,7 +1856,7 @@ impl SettingsAppView {
                                                 // 校验 #1：拦截系统安全保护组合键
                                                 if is_protected_system_combo(&trigger) {
                                                     this.toast_text = Some((
-                                                        i18n::tr_zh_fmt_str("系统安全保护键 ({{trigger}}) 不可被重映射（Ctrl+Alt+Delete / Win+L 受 Windows 内核保护）", &[("trigger", &format!("{}", trigger))]),
+                                                        i18n::tr_zh_fmt_str("系统安全保护键 ({{trigger}}) 不可被重映射（Ctrl+Alt+Delete / Win+L 受 Windows 内核保护）", &[("trigger", &trigger.to_string())]),
                                                         true,
                                                     ));
                                                     cx.notify();
@@ -1899,16 +1899,15 @@ impl SettingsAppView {
                                                         .and_then(Value::as_str)
                                                         .map(|t| t.trim().eq_ignore_ascii_case(&trigger))
                                                         .unwrap_or(false)
-                                                }) {
-                                                    if editing_idx_opt != Some(dup_idx) {
+                                                })
+                                                    && editing_idx_opt != Some(dup_idx) {
                                                         this.toast_text = Some((
-                                                            i18n::tr_zh_fmt_str("当前作用域已存在触发键「{{trigger}}」的映射规则，请先编辑或删除旧规则", &[("trigger", &format!("{}", trigger))]),
+                                                            i18n::tr_zh_fmt_str("当前作用域已存在触发键「{{trigger}}」的映射规则，请先编辑或删除旧规则", &[("trigger", &trigger.to_string())]),
                                                             true,
                                                         ));
                                                         cx.notify();
                                                         return;
                                                     }
-                                                }
 
                                                 let ttype = this.rm_new_action_type;
                                                 let raw_label = lbl_save.read(cx).value().trim().to_string();
@@ -1983,11 +1982,10 @@ impl SettingsAppView {
                                                             "label": lbl,
                                                             "enabled": true,
                                                         });
-                                                        if !cparam.is_empty() {
-                                                            if let Some(m) = obj.as_object_mut() {
+                                                        if !cparam.is_empty()
+                                                            && let Some(m) = obj.as_object_mut() {
                                                                 m.insert("commandParam".into(), json!(cparam));
                                                             }
-                                                        }
                                                         obj
                                                     }
                                                     "text" | "macro" | "workflow" => {
@@ -2016,22 +2014,19 @@ impl SettingsAppView {
                                                     }
                                                 };
 
-                                                if tab_now == "key" && this.rm_new_only_no_mod {
-                                                    if let Some(m) = rule_obj.as_object_mut() {
+                                                if tab_now == "key" && this.rm_new_only_no_mod
+                                                    && let Some(m) = rule_obj.as_object_mut() {
                                                         m.insert("onlyWithoutModifiers".into(), json!(true));
                                                     }
-                                                }
                                                 if s_idx_now == 0
                                                     && this
                                                         .ui_flags
                                                         .get(UI_FLAG_ALLOW_IN_FULLSCREEN)
                                                         .copied()
                                                         .unwrap_or(false)
-                                                {
-                                                    if let Some(m) = rule_obj.as_object_mut() {
+                                                    && let Some(m) = rule_obj.as_object_mut() {
                                                         m.insert("allowInFullscreen".into(), json!(true));
                                                     }
-                                                }
 
                                                 let mut next_rules = rules_save.clone();
                                                 let unix_ms = std::time::SystemTime::now()
