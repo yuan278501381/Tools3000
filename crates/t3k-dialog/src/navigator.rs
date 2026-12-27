@@ -15,7 +15,7 @@ use t3k_system::safe_path::ProbeStatus;
 use crate::policy::{
     DialogArchitecture, DialogMode, NonStandardDialogKind, NonStandardEditRole,
     NonStandardEditSelection, SearchActionDecision, SearchActionKind,
-    can_use_modern_filename_box_fallback, decide_inline_search_action,
+    can_use_modern_filename_box_fallback, decide_inline_search_action, fold_lower_str,
 };
 use crate::tracker::{SafePathProber, SystemSafePathProber, parent_folder};
 
@@ -123,6 +123,31 @@ pub struct NavigationPlan {
 pub trait DialogNavigationBackend: Send + Sync {
     fn execute_plan(&self, dialog_hwnd: usize, plan: &NavigationPlan) -> Result<(), String>;
     fn inspect_standard_window(&self, dialog_hwnd: usize) -> Option<DialogControlSnapshot>;
+
+    fn inspect_non_standard_window(
+        &self,
+        _dialog_hwnd: usize,
+        _kind: NonStandardDialogKind,
+        _is_wps_office: bool,
+    ) -> Option<NonStandardDialogInspection> {
+        None
+    }
+
+    /// 当调用方未显式传入类名时，由后端探测窗口类名/进程名以识别非标准对话框类型。
+    fn detect_non_standard_candidate(
+        &self,
+        _dialog_hwnd: usize,
+    ) -> Option<(NonStandardDialogKind, bool)> {
+        None
+    }
+
+    fn get_current_dialog_folder(&self, _dialog_hwnd: usize) -> Option<String> {
+        None
+    }
+
+    fn get_selected_path(&self, _dialog_hwnd: usize) -> Option<String> {
+        None
+    }
 }
 
 /// 默认无副作用本地检查/协调后端（非 GUI 宿主或纯逻辑测试环境使用）。
@@ -580,4 +605,138 @@ impl DialogNavigator {
     pub fn inspect_window(&self, dialog_hwnd: usize) -> Option<DialogControlSnapshot> {
         self.backend.inspect_standard_window(dialog_hwnd)
     }
+
+    /// 当未显式传入类名时，通过后端自动探测非标准对话框候选类型。
+    pub fn detect_non_standard_candidate(
+        &self,
+        dialog_hwnd: usize,
+    ) -> Option<(NonStandardDialogKind, bool)> {
+        self.backend.detect_non_standard_candidate(dialog_hwnd)
+    }
+
+    /// 探测非标准对话框（WPS / Qt / JetBrains）的有界 UIA 快照。
+    pub fn inspect_non_standard_window(
+        &self,
+        dialog_hwnd: usize,
+        kind: NonStandardDialogKind,
+        is_wps_office: bool,
+    ) -> Option<NonStandardDialogInspection> {
+        self.backend
+            .inspect_non_standard_window(dialog_hwnd, kind, is_wps_office)
+    }
+
+    /// 读取标准对话框当前目录路径。
+    pub fn get_current_dialog_folder(&self, dialog_hwnd: usize) -> Option<String> {
+        self.backend.get_current_dialog_folder(dialog_hwnd)
+    }
+
+    /// 读取对话框当前选中文件或输入路径。
+    pub fn get_selected_path(&self, dialog_hwnd: usize) -> Option<String> {
+        self.backend.get_selected_path(dialog_hwnd)
+    }
+}
+
+/// 标准化比较用路径（仅词法规范，无磁盘 I/O）。
+pub fn normalize_compare_path(raw: &str) -> String {
+    let mut s = raw.trim().replace('/', "\\");
+    while s.len() > 3 && s.ends_with('\\') {
+        s.pop();
+    }
+    let b = s.as_bytes();
+    if b.len() == 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+        s.push('\\');
+    }
+    s
+}
+
+#[inline]
+pub fn paths_equal_ignore_case(a: &str, b: &str) -> bool {
+    let na = normalize_compare_path(a);
+    let nb = normalize_compare_path(b);
+    !na.is_empty() && na.eq_ignore_ascii_case(&nb)
+}
+
+#[inline]
+fn is_directional_mark(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+    )
+}
+
+/// 清洗 Shell 文本中的双向控制字符与尾部空白。
+pub(crate) fn sanitize_shell_text(raw: &str) -> String {
+    let mut out: String = raw.chars().filter(|&c| !is_directional_mark(c)).collect();
+    while out.ends_with(char::is_whitespace) {
+        out.pop();
+    }
+    out
+}
+
+/// 判断 UIA 控件类型是否属于需要立即剪枝的重型列表/树/菜单容器。
+#[inline]
+pub const fn is_heavy_pruned_uia_control_type_id(ct: i32) -> bool {
+    matches!(
+        ct,
+        50008 // List
+        | 50023 // Tree
+        | 50028 // DataGrid
+        | 50036 // Table
+        | 50007 // ListItem
+        | 50024 // TreeItem
+        | 50009 // Menu
+        | 50010 // MenuBar
+        | 50014 // ScrollBar
+        | 50035 // HeaderItem
+        | 50030 // Document
+    )
+}
+
+pub(crate) fn is_title_progress_keyword(title: &str) -> bool {
+    const KW: &[&str] = &[
+        "正在复制", "正在移动", "正在删除", "正在准备", "正在计算", "正在撤消", "正在还原",
+        "正在同步", "正在传输", "正在解压", "正在压缩", "正在清理", "文件复制", "文件移动",
+        "文件删除", "复制进度", "移动进度", "删除进度", "传输进度", "操作进度", "copying",
+        "moving", "deleting", "preparing to copy", "preparing to move", "calculating",
+        "transferring", "extracting", "operation status", "copy progress", "move progress",
+        "file transfer",
+    ];
+    let lower = fold_lower_str(title);
+    KW.iter().any(|k| lower.contains(k))
+}
+
+pub(crate) fn is_title_property_sheet_suffix(title: &str) -> bool {
+    const SUFFIXES: &[&str] = &[
+        " 属性", "属性", " properties", "properties", " property", "property", " 屬性", "屬性",
+        " 內容", "內容", " のプロパティ", " プロパティ", " 속성", " eigenschaften",
+        " propriétés", " propiedades", " proprietà", " propriedades", " свойства",
+    ];
+    let lower = fold_lower_str(title);
+    SUFFIXES.iter().any(|s| lower.ends_with(s))
+}
+
+pub(crate) fn is_title_wizard_keyword(title: &str) -> bool {
+    const KW: &[&str] = &[
+        "安装向导", "设置向导", "更新向导", "升级向导", "卸载向导", "安装程序", "卸载程序",
+        "setup wizard", "installation wizard", "update wizard", "installer", "uninstall",
+        "uninstaller", "destination folder", "select destination", "installation folder",
+        "install location", "安装目录", "安装位置", "安裝精靈", "安裝程式",
+    ];
+    let lower = fold_lower_str(title);
+    KW.iter().any(|k| lower.contains(k))
+}
+
+pub(crate) fn is_back_button_label(text: &str) -> bool {
+    let lower = fold_lower_str(text);
+    ["上一步", "back", "<", "戻る", "zurück", "précédent", "назад"]
+        .iter()
+        .any(|k| lower.contains(k))
+}
+
+pub(crate) fn is_progress_static_label(text: &str) -> bool {
+    const KW: &[&str] = &[
+        "正在复制", "正在移动", "正在删除", "正在准备", "正在计算", "正在传输", "正在解压",
+        "正在压缩", "Copying", "Moving", "Deleting", "Transferring", "Extracting",
+    ];
+    KW.iter().any(|k| text.contains(k))
 }

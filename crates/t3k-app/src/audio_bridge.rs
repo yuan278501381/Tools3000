@@ -1,0 +1,899 @@
+//! 录屏音频采集桥接器与前景应用/系统音量命令桥接器 (`audio_bridge.rs`)。
+//!
+//! 职责边界：
+//! 1. **零跨边界依赖**：仅依赖 `t3k-capture-record` 纯协议层 (`RecordSessionCoordinator` / `RecAudioChunkSink`)
+//!    与 `t3k-ipc` (`HostEnvelope`)，严禁引用 `t3k-media-worker` 或 `RecordEncodeHostClient`；
+//! 2. **冷启动零预载**：构造期不激活 COM/WASAPI、不加载任何重型 DLL，仅在录屏开始或触发音量命令时按需激活；
+//! 3. **录屏实时电平桥接 (`RecordingAudioBridge`)**：
+//!    协调采集启停/暂停/恢复，并通过回调发出 `recording.updateTimer` 契约载荷
+//!    (`{ "elapsedMs": u64, "micLevel": f32, "sysLevel": f32 }`) 供 M6 转发至 P3 悬浮窗；
+//! 4. **内置音量命令桥接 (`register_builtin_audio_commands`)**：
+//!    统一承接 `BuiltinCommand::AppVolumeUp/Down/Mute` 与 `VolumeUp/Down/Mute`，返回结构化反馈文本（零 Emoji）。
+
+use std::io::{Read, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use t3k_actions::{BuiltinCommand, BuiltinCommandBus, CommandExecutionContext};
+use t3k_capture_record::{
+    AppVolumeActionKind, AppVolumeController, AppVolumeResult, AudioCaptureOptions,
+    AudioCaptureSource, AudioCaptureStatus, AudioDeviceInfo, DEFAULT_APP_VOLUME_STEP_PERCENT,
+    RecAudioChunkSink, RecInitReplyWire, RecInitWire, RecordEncodeDuplexChannel,
+    RecordEncodePipeChannel, RecordSessionConfig, RecordSessionCoordinator,
+    RecordSessionMeterCallback, RecordSessionStatus, SharedAudioChunkSink,
+    SystemMasterVolumeResult, enumerate_audio_devices, format_feedback_text,
+};
+use t3k_ipc::HostEnvelope;
+
+/// 默认系统主音量步进百分比。
+pub const DEFAULT_SYSTEM_VOLUME_STEP_PERCENT: i32 = 2;
+
+/// 推送给 `recording.updateTimer` 的实时电平快照（字段与 P3 `ipc_dispatch.rs` 1:1 对齐）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordingAudioMeterPayload {
+    pub elapsed_ms: u64,
+    pub mic_level: f32,
+    pub sys_level: f32,
+    pub mixed_level: f32,
+    pub system_muted: bool,
+    pub microphone_muted: bool,
+}
+
+impl RecordingAudioMeterPayload {
+    pub fn from_session_status(st: &RecordSessionStatus) -> Self {
+        Self {
+            elapsed_ms: st.elapsed_ms,
+            mic_level: st.capture_status.microphone_peak.clamp(0.0, 1.0),
+            sys_level: st.capture_status.system_peak.clamp(0.0, 1.0),
+            mixed_level: st.capture_status.mixed_peak.clamp(0.0, 1.0),
+            system_muted: st.capture_status.system_muted,
+            microphone_muted: st.capture_status.microphone_muted,
+        }
+    }
+
+    /// 构造标准 `recording.updateTimer` JSON 载荷（含 `elapsedMs` / `micLevel` / `sysLevel`）。
+    pub fn to_update_timer_json(&self) -> Value {
+        json!({
+            "elapsedMs": self.elapsed_ms,
+            "micLevel": self.mic_level,
+            "sysLevel": self.sys_level,
+            "mixedLevel": self.mixed_level,
+            "systemMuted": self.system_muted,
+            "microphoneMuted": self.microphone_muted,
+        })
+    }
+
+    /// 构造可直接发送给 `OverlayHost` 的 `HostEnvelope`。
+    pub fn to_update_timer_envelope(&self) -> HostEnvelope {
+        build_recording_update_timer_envelope(self.elapsed_ms, self.mic_level, self.sys_level)
+    }
+}
+
+/// 构造 `recording.updateTimer` IPC 信封（供 M6 定时推送悬浮窗计时与双向音频电平）。
+pub fn build_recording_update_timer_envelope(
+    elapsed_ms: u64,
+    mic_level: f32,
+    sys_level: f32,
+) -> HostEnvelope {
+    HostEnvelope::cmd(
+        "recording",
+        "updateTimer",
+        json!({
+            "elapsedMs": elapsed_ms,
+            "micLevel": mic_level.clamp(0.0, 1.0),
+            "sysLevel": sys_level.clamp(0.0, 1.0),
+        }),
+    )
+}
+
+/// M6 可挂载的实时电平回调类型。
+pub type RecordingMeterForwarder = Arc<dyn Fn(RecordingAudioMeterPayload) + Send + Sync>;
+
+/// 音量调节 OSD 反馈回调类型。
+pub type AudioOsdFeedbackCallback = Arc<dyn Fn(String) + Send + Sync>;
+
+/// 动态语言判断谓词（返回 `true` 表示当前界面为简体/繁体中文）。
+pub type AudioIsZhPredicate = Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// 挂载双向 `record-encode` 管道时的可选 `T3RE v1 Init` 握手参数。
+#[derive(Debug, Clone)]
+pub struct RecordEncodeDuplexInit<'a> {
+    pub init_wire: RecInitWire,
+    pub shm_name: &'a str,
+    pub output_path_utf8: &'a str,
+    pub trace_id: &'a str,
+    pub blocked_codecs_csv: &'a str,
+}
+
+/// 已挂载的分体读写双向 `record-encode` 管道句柄（支持音频与外部视频共享同一通道并消费 `RecAckWire`）。
+pub struct AttachedRecordEncodeDuplex<R: Read + Send + 'static, W: Write + Send + 'static> {
+    pub channel: Arc<Mutex<RecordEncodePipeChannel<R, W>>>,
+    pub init_outcome: Option<(RecInitReplyWire, String, String)>,
+}
+
+impl<R: Read + Send + 'static, W: Write + Send + 'static> AttachedRecordEncodeDuplex<R, W> {
+    pub fn acks_consumed(&self) -> u64 {
+        self.channel
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .acks_consumed()
+    }
+
+    pub fn chunks_written(&self) -> u64 {
+        self.channel
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .chunks_written()
+    }
+
+    pub fn finalize(&self) -> Result<(bool, bool), String> {
+        self.channel
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .send_finalize()
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn abort(&self) -> Result<(), String> {
+        self.channel
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .send_abort()
+            .map_err(|e| e.to_string())
+    }
+}
+
+/// 已挂载的单一双向流 `record-encode` 管道句柄（用于 Win32 Named Pipe / `File`）。
+pub struct AttachedRecordEncodeStream<S: Read + Write + Send + 'static> {
+    pub channel: Arc<Mutex<RecordEncodeDuplexChannel<S>>>,
+    pub init_outcome: Option<(RecInitReplyWire, String, String)>,
+}
+
+impl<S: Read + Write + Send + 'static> AttachedRecordEncodeStream<S> {
+    pub fn acks_consumed(&self) -> u64 {
+        self.channel
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .acks_consumed()
+    }
+
+    pub fn chunks_written(&self) -> u64 {
+        self.channel
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .chunks_written()
+    }
+
+    pub fn finalize(&self) -> Result<(bool, bool), String> {
+        self.channel
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .send_finalize()
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn abort(&self) -> Result<(), String> {
+        self.channel
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .send_abort()
+            .map_err(|e| e.to_string())
+    }
+}
+
+/// 可热替换音频块接收端（支持先 `start_session(..., None, ...)` 后挂载 `record-encode` 双向管道）。
+#[derive(Clone, Default)]
+pub struct HotSwappableAudioSink(pub Arc<Mutex<Option<Box<dyn RecAudioChunkSink>>>>);
+
+impl HotSwappableAudioSink {
+    pub fn new(slot: Arc<Mutex<Option<Box<dyn RecAudioChunkSink>>>>) -> Self {
+        Self(slot)
+    }
+}
+
+impl RecAudioChunkSink for HotSwappableAudioSink {
+    fn send_audio_chunk(
+        &mut self,
+        samples_interleaved_f32: &[f32],
+        nb_samples: u32,
+        channels: u32,
+        pts_100ns: i64,
+    ) -> Result<bool, String> {
+        let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        match guard.as_mut() {
+            Some(inner) => {
+                inner.send_audio_chunk(samples_interleaved_f32, nb_samples, channels, pts_100ns)
+            }
+            None => Ok(true),
+        }
+    }
+
+    fn flush_sink(&mut self) -> Result<(), String> {
+        let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        match guard.as_mut() {
+            Some(inner) => inner.flush_sink(),
+            None => Ok(()),
+        }
+    }
+}
+
+/// 录屏音频会话桥接器（线程安全，供 `P1RuntimeCoordinator` / M6 直接持有）。
+pub struct RecordingAudioBridge {
+    session: Mutex<RecordSessionCoordinator>,
+    latest_meter: Arc<Mutex<RecordingAudioMeterPayload>>,
+    attached_sink: Arc<Mutex<Option<Box<dyn RecAudioChunkSink>>>>,
+}
+
+impl Default for RecordingAudioBridge {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl RecordingAudioBridge {
+    pub fn new() -> Self {
+        Self {
+            session: Mutex::new(RecordSessionCoordinator::new()),
+            latest_meter: Arc::new(Mutex::new(RecordingAudioMeterPayload::default())),
+            attached_sink: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    /// 使用可注入音频采集源构造桥接器（默认生产路径请使用 `RecordingAudioBridge::new()`）。
+    pub fn with_capture_source(source: Box<dyn AudioCaptureSource>) -> Self {
+        Self {
+            session: Mutex::new(RecordSessionCoordinator::with_capture_source(source)),
+            latest_meter: Arc::new(Mutex::new(RecordingAudioMeterPayload::default())),
+            attached_sink: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    /// 零流启动开销枚举当前可用音频输出/输入设备。
+    pub fn enumerate_devices() -> Vec<AudioDeviceInfo> {
+        enumerate_audio_devices()
+    }
+
+    /// 查询当前热替换槽位是否已挂载编码管道。
+    pub fn is_duplex_attached(&self) -> bool {
+        self.attached_sink
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
+    }
+
+    /// 挂载分离读写的双向 `record-encode` 管道（可选执行 `T3RE v1 Init` 握手），
+    /// 无论在 `start_session` 之前还是之后调用，运行中的采集泵都会即时切换到该管道发送 `AudioChunk` 并消费 `RecAckWire`。
+    pub fn attach_record_encode_duplex<R: Read + Send + 'static, W: Write + Send + 'static>(
+        &self,
+        reader: R,
+        writer: W,
+        init_req: Option<RecordEncodeDuplexInit<'_>>,
+    ) -> Result<AttachedRecordEncodeDuplex<R, W>, String> {
+        let mut ch = RecordEncodePipeChannel::new(reader, writer);
+        let init_outcome = if let Some(req) = init_req {
+            let res = ch
+                .send_init(
+                    &req.init_wire,
+                    req.shm_name,
+                    req.output_path_utf8,
+                    req.trace_id,
+                    req.blocked_codecs_csv,
+                )
+                .map_err(|e| e.to_string())?;
+            if res.0.ok == 0 {
+                return Err("record_encode_init_rejected".to_string());
+            }
+            Some(res)
+        } else {
+            None
+        };
+        let shared = Arc::new(Mutex::new(ch));
+        let prev = {
+            let mut guard = self.attached_sink.lock().unwrap_or_else(|e| e.into_inner());
+            guard.replace(Box::new(SharedAudioChunkSink(Arc::clone(&shared))))
+        };
+        drop(prev);
+        Ok(AttachedRecordEncodeDuplex {
+            channel: shared,
+            init_outcome,
+        })
+    }
+
+    /// 挂载单一双向 `Read + Write` 流作为 `record-encode` 通道（支持运行中热接入，自动消费 `RecAckWire` 防死锁）。
+    pub fn attach_record_encode_stream<S: Read + Write + Send + 'static>(
+        &self,
+        stream: S,
+        init_req: Option<RecordEncodeDuplexInit<'_>>,
+    ) -> Result<AttachedRecordEncodeStream<S>, String> {
+        let mut ch = RecordEncodeDuplexChannel::new(stream);
+        let init_outcome = if let Some(req) = init_req {
+            let res = ch
+                .send_init(
+                    &req.init_wire,
+                    req.shm_name,
+                    req.output_path_utf8,
+                    req.trace_id,
+                    req.blocked_codecs_csv,
+                )
+                .map_err(|e| e.to_string())?;
+            if res.0.ok == 0 {
+                return Err("record_encode_init_rejected".to_string());
+            }
+            Some(res)
+        } else {
+            None
+        };
+        let shared = Arc::new(Mutex::new(ch));
+        let prev = {
+            let mut guard = self.attached_sink.lock().unwrap_or_else(|e| e.into_inner());
+            guard.replace(Box::new(SharedAudioChunkSink(Arc::clone(&shared))))
+        };
+        drop(prev);
+        Ok(AttachedRecordEncodeStream {
+            channel: shared,
+            init_outcome,
+        })
+    }
+
+    /// 卸载当前挂接的编码管道接收端（安全在锁外释放旧句柄）。
+    pub fn detach_record_encode_duplex(&self) {
+        let prev = self
+            .attached_sink
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        drop(prev);
+    }
+
+    /// 启动录屏音频采集与纯协议管道推送；若未传入外部 `sink`，则挂载 `HotSwappableAudioSink`，
+    /// 支持在录屏启动后再由 `attach_record_encode_duplex` / `attach_record_encode_stream` 无缝热接入管道。
+    pub fn start_session(
+        &self,
+        config: RecordSessionConfig,
+        sink: Option<Box<dyn RecAudioChunkSink>>,
+        forwarder: Option<RecordingMeterForwarder>,
+    ) -> bool {
+        let sink_box: Box<dyn RecAudioChunkSink> = sink
+            .unwrap_or_else(|| Box::new(HotSwappableAudioSink(Arc::clone(&self.attached_sink))));
+        let latest = Arc::clone(&self.latest_meter);
+        let meter_cb: RecordSessionMeterCallback = Arc::new(move |status: &RecordSessionStatus| {
+            let payload = RecordingAudioMeterPayload::from_session_status(status);
+            *latest.lock().unwrap_or_else(|e| e.into_inner()) = payload;
+            if let Some(cb) = forwarder.as_ref() {
+                cb(payload);
+            }
+        });
+
+        let mut sess = self.session.lock().unwrap_or_else(|e| e.into_inner());
+        sess.start(config, sink_box, Some(meter_cb))
+    }
+
+    /// 使用通用参数快捷启动录屏音频采集。
+    pub fn start_with_options(
+        &self,
+        session_id: impl Into<String>,
+        audio_options: AudioCaptureOptions,
+        sink: Option<Box<dyn RecAudioChunkSink>>,
+        forwarder: Option<RecordingMeterForwarder>,
+    ) -> bool {
+        let cfg = RecordSessionConfig {
+            session_id: session_id.into(),
+            audio_options,
+            ..RecordSessionConfig::default()
+        };
+        self.start_session(cfg, sink, forwarder)
+    }
+
+    pub fn pause(&self) {
+        self.session.lock().unwrap_or_else(|e| e.into_inner()).pause();
+    }
+
+    pub fn resume(&self) {
+        self.session.lock().unwrap_or_else(|e| e.into_inner()).resume();
+    }
+
+    pub fn stop(&self) {
+        self.session.lock().unwrap_or_else(|e| e.into_inner()).stop();
+        self.detach_record_encode_duplex();
+    }
+
+    pub fn set_volumes(&self, system_volume: f32, microphone_volume: f32) {
+        self.session
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_volumes(system_volume, microphone_volume);
+    }
+
+    pub fn set_system_muted(&self, muted: bool) {
+        self.session
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_system_muted(muted);
+    }
+
+    pub fn set_microphone_muted(&self, muted: bool) {
+        self.session
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_microphone_muted(muted);
+    }
+
+    pub fn capture_status(&self) -> AudioCaptureStatus {
+        self.session
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .status()
+            .capture_status
+    }
+
+    pub fn session_status(&self) -> RecordSessionStatus {
+        self.session
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .status()
+    }
+
+    pub fn latest_meter(&self) -> RecordingAudioMeterPayload {
+        let st = self.session_status();
+        let payload = RecordingAudioMeterPayload::from_session_status(&st);
+        *self.latest_meter.lock().unwrap_or_else(|e| e.into_inner()) = payload;
+        payload
+    }
+}
+
+fn parse_step_param(param: &str, default_step: i32) -> i32 {
+    param
+        .trim()
+        .parse::<i32>()
+        .ok()
+        .filter(|&v| v > 0 && v <= 100)
+        .unwrap_or(default_step)
+}
+
+/// 统一执行音频相关 `BuiltinCommand`（`AppVolumeUp/Down/Mute` 与 `VolumeUp/Down/Mute`）。
+pub fn handle_audio_builtin_command(
+    cmd: BuiltinCommand,
+    ctx: &CommandExecutionContext,
+    app_vol: &Arc<AppVolumeController>,
+    is_zh: bool,
+    on_feedback: Option<&AudioOsdFeedbackCallback>,
+) -> Result<String, String> {
+    let target_hwnd = ctx.target_window_hwnd as isize;
+    match cmd {
+        BuiltinCommand::AppVolumeUp | BuiltinCommand::AppVolumeDown => {
+            let step = parse_step_param(&ctx.param, DEFAULT_APP_VOLUME_STEP_PERCENT);
+            let delta = if cmd == BuiltinCommand::AppVolumeUp {
+                step
+            } else {
+                -step
+            };
+            let cb_opt = on_feedback.map(|cb| {
+                let cb_cloned = Arc::clone(cb);
+                Arc::new(move |res: AppVolumeResult| {
+                    let msg = format_feedback_text(&res, is_zh);
+                    cb_cloned(msg);
+                }) as Arc<dyn Fn(AppVolumeResult) + Send + Sync>
+            });
+            app_vol.adjust_volume_async(target_hwnd, delta, cb_opt);
+            Ok(format!("app_volume_delta:{delta}"))
+        }
+        BuiltinCommand::AppVolumeMute => {
+            let cb_opt = on_feedback.map(|cb| {
+                let cb_cloned = Arc::clone(cb);
+                Arc::new(move |res: AppVolumeResult| {
+                    let msg = format_feedback_text(&res, is_zh);
+                    cb_cloned(msg);
+                }) as Arc<dyn Fn(AppVolumeResult) + Send + Sync>
+            });
+            app_vol.toggle_mute_async(target_hwnd, cb_opt);
+            Ok("app_volume_toggle_mute".to_string())
+        }
+        BuiltinCommand::VolumeUp | BuiltinCommand::VolumeDown => {
+            let step = parse_step_param(&ctx.param, DEFAULT_SYSTEM_VOLUME_STEP_PERCENT);
+            let delta = if cmd == BuiltinCommand::VolumeUp {
+                step
+            } else {
+                -step
+            };
+            let res: SystemMasterVolumeResult =
+                AppVolumeController::adjust_system_master_volume(delta);
+            if let Some(cb) = on_feedback {
+                let msg = if res.succeeded {
+                    if res.muted {
+                        if is_zh {
+                            "系统音量 - 已静音".to_string()
+                        } else {
+                            "System Volume - Muted".to_string()
+                        }
+                    } else if is_zh {
+                        format!("系统音量 - {}%", res.volume_percent)
+                    } else {
+                        format!("System Volume - {}%", res.volume_percent)
+                    }
+                } else if is_zh {
+                    "系统音量控制不可用".to_string()
+                } else {
+                    "System Volume Unavailable".to_string()
+                };
+                cb(msg);
+            }
+            Ok(format!("system_volume_percent:{}", res.volume_percent))
+        }
+        BuiltinCommand::VolumeMute => {
+            let res = AppVolumeController::toggle_system_master_mute();
+            if let Some(cb) = on_feedback {
+                let msg = if res.succeeded {
+                    if res.muted {
+                        if is_zh {
+                            "系统音量 - 已静音".to_string()
+                        } else {
+                            "System Volume - Muted".to_string()
+                        }
+                    } else if is_zh {
+                        format!("系统音量 - 已取消静音 ({}%)", res.volume_percent)
+                    } else {
+                        format!("System Volume - Unmuted ({}%)", res.volume_percent)
+                    }
+                } else if is_zh {
+                    "系统音量控制不可用".to_string()
+                } else {
+                    "System Volume Unavailable".to_string()
+                };
+                cb(msg);
+            }
+            Ok(format!("system_volume_muted:{}", res.muted))
+        }
+        _ => Err("unsupported_audio_builtin_command".to_string()),
+    }
+}
+
+/// 将 `AppVolumeUp/Down/Mute` 与 `VolumeUp/Down/Mute` 批量注册至 `BuiltinCommandBus`（固定语种兼容入口）。
+pub fn register_builtin_audio_commands(
+    bus: &BuiltinCommandBus,
+    app_vol: Arc<AppVolumeController>,
+    is_zh: bool,
+    on_feedback: Option<AudioOsdFeedbackCallback>,
+) {
+    register_builtin_audio_commands_dynamic(bus, app_vol, Arc::new(move || is_zh), on_feedback);
+}
+
+/// 将 `AppVolumeUp/Down/Mute` 与 `VolumeUp/Down/Mute` 批量注册至 `BuiltinCommandBus`（支持运行期热切语言谓词与 OSD 回调）。
+pub fn register_builtin_audio_commands_dynamic(
+    bus: &BuiltinCommandBus,
+    app_vol: Arc<AppVolumeController>,
+    is_zh_fn: AudioIsZhPredicate,
+    on_feedback: Option<AudioOsdFeedbackCallback>,
+) {
+    for cmd in [
+        BuiltinCommand::AppVolumeUp,
+        BuiltinCommand::AppVolumeDown,
+        BuiltinCommand::AppVolumeMute,
+        BuiltinCommand::VolumeUp,
+        BuiltinCommand::VolumeDown,
+        BuiltinCommand::VolumeMute,
+    ] {
+        let ctrl = Arc::clone(&app_vol);
+        let fb = on_feedback.clone();
+        let lang = Arc::clone(&is_zh_fn);
+        bus.register_fn(cmd, move |ctx| {
+            handle_audio_builtin_command(cmd, ctx, &ctrl, lang(), fb.as_ref())
+        });
+    }
+}
+
+/// 使用 `Arc<AtomicBool>` 实时语种标记注册音量命令（供 M6 热切语言联动）。
+pub fn register_builtin_audio_commands_with_flag(
+    bus: &BuiltinCommandBus,
+    app_vol: Arc<AppVolumeController>,
+    is_zh_flag: Arc<AtomicBool>,
+    on_feedback: Option<AudioOsdFeedbackCallback>,
+) {
+    register_builtin_audio_commands_dynamic(
+        bus,
+        app_vol,
+        Arc::new(move || is_zh_flag.load(Ordering::Acquire)),
+        on_feedback,
+    );
+}
+
+/// 同步执行应用音量调节（供测试或非异步调用点使用）。
+pub fn execute_app_volume_sync(
+    controller: &AppVolumeController,
+    target_hwnd: isize,
+    kind: AppVolumeActionKind,
+    delta_percent: i32,
+) -> AppVolumeResult {
+    controller.execute_sync(target_hwnd, kind, delta_percent)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recording_update_timer_envelope_contains_mic_and_sys_levels() {
+        let env = build_recording_update_timer_envelope(12_345, 0.42, 0.78);
+        assert_eq!(env.target, "recording");
+        assert_eq!(env.method, "updateTimer");
+        assert_eq!(env.payload["elapsedMs"], json!(12_345));
+        let mic = env.payload["micLevel"].as_f64().unwrap();
+        let sys = env.payload["sysLevel"].as_f64().unwrap();
+        assert!((mic - 0.42).abs() < 1e-4);
+        assert!((sys - 0.78).abs() < 1e-4);
+
+        let meter = RecordingAudioMeterPayload {
+            elapsed_ms: 500,
+            mic_level: 1.5, // 超界钳位校验
+            sys_level: -0.2,
+            ..RecordingAudioMeterPayload::default()
+        };
+        let env2 = meter.to_update_timer_envelope();
+        assert_eq!(env2.payload["micLevel"], json!(1.0));
+        assert_eq!(env2.payload["sysLevel"], json!(0.0));
+    }
+
+    #[test]
+    fn recording_audio_bridge_session_lifecycle_and_enumerate_devices() {
+        let devices = RecordingAudioBridge::enumerate_devices();
+        for d in &devices {
+            assert!(!d.id.is_empty());
+        }
+
+        let bridge = RecordingAudioBridge::new();
+        let _active = bridge.start_with_options(
+            "bridge_rec_1",
+            AudioCaptureOptions {
+                system_audio: false,
+                microphone: false,
+                ..AudioCaptureOptions::default()
+            },
+            None,
+            None,
+        );
+        assert!(bridge.session_status().running);
+        bridge.pause();
+        assert!(bridge.session_status().paused);
+        bridge.resume();
+        assert!(!bridge.session_status().paused);
+        bridge.stop();
+        assert!(!bridge.session_status().running);
+    }
+
+    #[test]
+    fn builtin_audio_commands_register_and_execute_without_panics() {
+        let bus = BuiltinCommandBus::new();
+        let ctrl = Arc::new(AppVolumeController::new());
+        register_builtin_audio_commands(&bus, Arc::clone(&ctrl), true, None);
+
+        let ctx = CommandExecutionContext {
+            target_window_hwnd: 0,
+            param: "5".to_string(),
+            ..CommandExecutionContext::default()
+        };
+        let r1 = bus.execute(BuiltinCommand::AppVolumeUp, &ctx);
+        assert!(r1.dispatched);
+        let r2 = bus.execute(BuiltinCommand::AppVolumeDown, &ctx);
+        assert!(r2.dispatched);
+        let r3 = bus.execute(BuiltinCommand::AppVolumeMute, &ctx);
+        assert!(r3.dispatched);
+
+        // 非音频命令应被安全拒绝
+        let err_res = handle_audio_builtin_command(
+            BuiltinCommand::ShowDesktop,
+            &ctx,
+            &ctrl,
+            true,
+            None,
+        );
+        assert!(err_res.is_err());
+        assert_eq!(parse_step_param("10", 5), 10);
+        assert_eq!(parse_step_param("999", 5), 5);
+        ctrl.shutdown();
+    }
+
+    #[test]
+    fn dynamic_language_predicate_updates_feedback_language_at_runtime() {
+        let bus = BuiltinCommandBus::new();
+        let ctrl = Arc::new(AppVolumeController::new());
+        let is_zh = Arc::new(AtomicBool::new(true));
+        let msgs = Arc::new(Mutex::new(Vec::<String>::new()));
+        let msgs_cb = Arc::clone(&msgs);
+        let fb: AudioOsdFeedbackCallback = Arc::new(move |text| {
+            msgs_cb.lock().unwrap().push(text);
+        });
+
+        register_builtin_audio_commands_with_flag(&bus, Arc::clone(&ctrl), Arc::clone(&is_zh), Some(fb));
+        let ctx = CommandExecutionContext {
+            target_window_hwnd: 0,
+            param: "5".to_string(),
+            ..CommandExecutionContext::default()
+        };
+        let _ = bus.execute(BuiltinCommand::AppVolumeUp, &ctx);
+        std::thread::sleep(std::time::Duration::from_millis(60));
+
+        is_zh.store(false, Ordering::Release);
+        let _ = bus.execute(BuiltinCommand::AppVolumeUp, &ctx);
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        ctrl.shutdown();
+
+        let captured = msgs.lock().unwrap();
+        assert_eq!(captured.len(), 2);
+        assert!(captured[0].contains("当前无活跃音频") || captured[0].contains("音量"));
+        assert!(captured[1].contains("No active audio") || captured[1].contains("Volume"));
+    }
+
+    #[test]
+    fn attach_record_encode_duplex_consumes_rec_ack_wire() {
+        let (host_read, mut worker_write) = std::io::pipe().unwrap();
+        let (mut worker_read, host_write) = std::io::pipe().unwrap();
+
+        let worker = std::thread::spawn(move || {
+            use t3k_capture_record::{RecAckWire, RecAudioChunkWire, RecCmdHeader, RecCommand};
+            let hdr = RecCmdHeader::read_from(&mut worker_read).unwrap();
+            assert_eq!(hdr.command, RecCommand::AudioChunk);
+            let ac = RecAudioChunkWire::read_from(&mut worker_read).unwrap();
+            let mut buf = vec![0u8; ac.byte_count as usize];
+            std::io::Read::read_exact(&mut worker_read, &mut buf).unwrap();
+            RecAckWire::ok(0).write_to(&mut worker_write).unwrap();
+        });
+
+        let bridge = RecordingAudioBridge::new();
+        let attached = bridge
+            .attach_record_encode_duplex(host_read, host_write, None)
+            .unwrap();
+        {
+            let mut ch = attached.channel.lock().unwrap();
+            assert!(ch.send_audio_chunk(&vec![0.25f32; 480 * 2], 480, 2, 0).unwrap());
+        }
+        assert_eq!(attached.chunks_written(), 1);
+        assert_eq!(attached.acks_consumed(), 1);
+        worker.join().unwrap();
+    }
+
+    struct TestSineAudioSource {
+        active: AtomicBool,
+        phase: Mutex<usize>,
+    }
+
+    impl TestSineAudioSource {
+        fn new() -> Self {
+            Self {
+                active: AtomicBool::new(false),
+                phase: Mutex::new(0),
+            }
+        }
+    }
+
+    impl AudioCaptureSource for TestSineAudioSource {
+        fn start_capture(&mut self, _options: AudioCaptureOptions) -> bool {
+            self.active.store(true, Ordering::Release);
+            true
+        }
+
+        fn stop_capture(&mut self) {
+            self.active.store(false, Ordering::Release);
+        }
+
+        fn set_paused(&self, _paused: bool) {}
+
+        fn reset_and_resume_for_sync_start(&self) {}
+
+        fn set_volumes(&self, _system_volume: f32, _microphone_volume: f32) {}
+
+        fn set_system_muted(&self, _muted: bool) {}
+
+        fn set_microphone_muted(&self, _muted: bool) {}
+
+        fn read_frames(&self, frame_count: usize, output: &mut Vec<f32>) -> bool {
+            if !self.active.load(Ordering::Acquire) {
+                return false;
+            }
+            let mut p = self.phase.lock().unwrap();
+            output.clear();
+            output.reserve(frame_count * 2);
+            for i in 0..frame_count {
+                let sample = (((*p + i) as f32) * 0.05).sin() * 0.3;
+                output.push(sample);
+                output.push(sample);
+            }
+            *p += frame_count;
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            true
+        }
+
+        fn status(&self) -> AudioCaptureStatus {
+            AudioCaptureStatus {
+                system_audio_active: self.active.load(Ordering::Acquire),
+                system_peak: 0.3,
+                mixed_peak: 0.3,
+                ..AudioCaptureStatus::default()
+            }
+        }
+    }
+
+    #[test]
+    fn hot_swappable_sink_attaches_after_start_with_options_without_deadlock() {
+        let bridge = RecordingAudioBridge::with_capture_source(Box::new(TestSineAudioSource::new()));
+
+        // 先收到 startConfirm 调用 start_with_options(..., None, ...)，此时尚未挂载管道
+        let active = bridge.start_with_options(
+            "late_attach_session",
+            AudioCaptureOptions {
+                system_audio: true,
+                microphone: false,
+                ..AudioCaptureOptions::default()
+            },
+            None,
+            None,
+        );
+        assert!(active);
+        assert!(!bridge.is_duplex_attached());
+
+        // 让泵线程在未挂载阶段先跑若干音频块（应由 HotSwappableAudioSink 安全静默消费）
+        let deadline_pre = std::time::Instant::now() + std::time::Duration::from_millis(500);
+        while bridge.session_status().audio_chunks_sent < 2
+            && std::time::Instant::now() < deadline_pre
+        {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(bridge.session_status().audio_chunks_sent >= 2);
+        assert!(bridge.session_status().sink_error.is_empty());
+
+        // 随后 Worker 管道就绪，调用 attach_record_encode_duplex 热接入正在运行的泵线程
+        let (host_read, mut worker_write) = std::io::pipe().unwrap();
+        let (mut worker_read, host_write) = std::io::pipe().unwrap();
+        let received_chunks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let received_ref = Arc::clone(&received_chunks);
+
+        let worker = std::thread::spawn(move || {
+            use t3k_capture_record::{RecAckWire, RecAudioChunkWire, RecCmdHeader, RecCommand};
+            while let Ok(hdr) = RecCmdHeader::read_from(&mut worker_read) {
+                match hdr.command {
+                    RecCommand::AudioChunk => {
+                        let ac = RecAudioChunkWire::read_from(&mut worker_read).unwrap();
+                        let mut buf = vec![0u8; ac.byte_count as usize];
+                        std::io::Read::read_exact(&mut worker_read, &mut buf).unwrap();
+                        received_ref.fetch_add(1, Ordering::AcqRel);
+                        if RecAckWire::ok(0).write_to(&mut worker_write).is_err() {
+                            break;
+                        }
+                    }
+                    RecCommand::Finalize => {
+                        let _ = RecAckWire::ok(1).write_to(&mut worker_write);
+                        break;
+                    }
+                    _ => break,
+                }
+            }
+        });
+
+        let attached = bridge
+            .attach_record_encode_duplex(host_read, host_write, None)
+            .unwrap();
+        assert!(bridge.is_duplex_attached());
+
+        // 验证热接入后实时音频块立即经管道送达 Worker 并成对消费 RecAckWire
+        let deadline_post = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while attached.acks_consumed() < 3 && std::time::Instant::now() < deadline_post {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(
+            attached.acks_consumed() >= 3,
+            "hot-attached duplex pipe should receive audio chunks and consume ACKs"
+        );
+        assert!(received_chunks.load(Ordering::Acquire) >= 3);
+
+        // 先从采集侧卸载槽位（泵线程无死锁继续跑或静默返回），再发 Finalize 优雅收尾并 stop
+        bridge.detach_record_encode_duplex();
+        assert!(!bridge.is_duplex_attached());
+        let (fin_ok, close_ok) = attached.finalize().unwrap();
+        assert!(fin_ok && close_ok);
+        bridge.stop();
+        assert!(!bridge.session_status().running);
+        assert!(bridge.session_status().sink_error.is_empty());
+        worker.join().unwrap();
+    }
+}

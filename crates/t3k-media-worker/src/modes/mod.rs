@@ -1,12 +1,16 @@
-//! `Tools3000_Worker` 9 大隔离工作模式实现与扩展槽集合。
+//! `Tools3000_Worker` 10 大隔离工作模式实现与扩展槽集合。
 
+pub mod archive_preview;
+pub mod cad_preview;
 pub mod extension_slots;
+pub mod font_preview;
 pub mod inpaint_worker;
 pub mod media_probe;
 pub mod ocr_worker;
 pub mod office_pdf;
 pub mod ole_drag;
 pub mod record_encode;
+pub mod rich_preview;
 pub mod shell_dialog;
 pub mod shell_menu;
 pub(crate) mod studio_compositor;
@@ -25,6 +29,9 @@ pub use record_encode::{
     DualTrackRecordEncoderFactory, EncodedSessionSummary, RecordEncodeHandler,
     RecordEncodeHostClient, RecordEncoderBackend, RecordEncoderFactory, RecordInitOutcome,
     RecordInitParams,
+};
+pub use rich_preview::{
+    RichPreviewAction, RichPreviewHandler, RichPreviewRequest, RichPreviewResponse,
 };
 pub use shell_dialog::{
     ShellDialogFilter, ShellDialogHandler, ShellDialogMode, ShellDialogRequest, ShellDialogResult,

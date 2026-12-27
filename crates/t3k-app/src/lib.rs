@@ -15,11 +15,13 @@
 //! - `runtime_wiring`：`P1RuntimeCoordinator` 运行期接线中枢；
 //! - `cli_probe`：`--probe-startup` 极速无副作用自检与 PE 静态导入表 0 重型 DLL 实锤校验。
 
+pub mod audio_bridge;
 pub mod cli;
 pub mod cli_probe;
 pub mod compliance_guard;
 pub mod composition;
 pub mod constants;
+pub mod dialog_win32_host;
 pub mod http_client;
 pub mod input_exec;
 pub mod managed_registry;
@@ -32,6 +34,8 @@ pub mod settings_compat_rpc;
 pub mod shutdown;
 pub mod single_instance;
 pub mod supervisor;
+pub mod translate_gateway;
+pub mod tts_player;
 pub mod update_gateway;
 
 pub use message_loop as message_window;

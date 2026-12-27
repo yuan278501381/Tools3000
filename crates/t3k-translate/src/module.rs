@@ -78,6 +78,24 @@ impl TranslateService {
         *g = exec;
     }
 
+    pub fn engine_executor(&self) -> Arc<dyn SingleEngineExecutor> {
+        match self.engine_executor.lock() {
+            Ok(g) => Arc::clone(&g),
+            Err(p) => Arc::clone(&p.into_inner()),
+        }
+    }
+
+    pub fn llm_executor(&self) -> Arc<dyn LlmCompletionExecutor> {
+        match self.llm_executor.lock() {
+            Ok(g) => Arc::clone(&g),
+            Err(p) => Arc::clone(&p.into_inner()),
+        }
+    }
+
+    pub fn config(&self) -> &Arc<ConfigStore> {
+        &self.config
+    }
+
     pub fn load_settings(&self) -> TranslationSettings {
         load_settings_from_store(&self.config)
     }

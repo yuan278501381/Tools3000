@@ -36,6 +36,7 @@ use crate::encoder_policy::{
     RecordEncoderMode, RecordEncoderProbeCache, RecordFormat, probe_full_recording_capabilities,
     probe_recording_encoder_capabilities,
 };
+use crate::wasapi_capture::enumerate_audio_devices;
 
 /// 录制运行态枚举。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -367,6 +368,21 @@ fn apply_settings_patch(settings: &mut RecordingSettings, obj: &serde_json::Map<
                     settings.capture_microphone = b;
                 }
             }
+            "systemAudioDeviceId" => {
+                if let Some(s) = value.as_str() {
+                    settings.system_audio_device_id = s.to_string();
+                }
+            }
+            "microphoneDeviceId" => {
+                if let Some(s) = value.as_str() {
+                    settings.microphone_device_id = s.to_string();
+                }
+            }
+            "experimentalGpuEncoding" => {
+                if let Some(b) = value.as_bool() {
+                    settings.experimental_gpu_encoding = b;
+                }
+            }
             "systemAudioVolume" => {
                 if let Some(v) = value.as_u64() {
                     settings.system_audio_volume = (v as u32).clamp(0, 200);
@@ -566,6 +582,99 @@ impl FeatureModule for CaptureRecordFeatureModule {
             )?;
         }
 
+        // 7. recording.getAudioDevices
+        {
+            router.register_fn(
+                CAPTURE_RECORD_MODULE_ID,
+                "recording.getAudioDevices",
+                move |_req| {
+                    let devices = enumerate_audio_devices();
+                    Ok(json!({ "devices": devices }))
+                },
+            )?;
+        }
+
+        // 8. captureRecord.startSession / pauseSession / resumeSession / stopSession / getStatus
+        {
+            let st = Arc::clone(&self.state);
+            router.register_fn(
+                CAPTURE_RECORD_MODULE_ID,
+                "captureRecord.startSession",
+                move |req| {
+                    let mut g = st.lock().unwrap_or_else(|e| e.into_inner());
+                    if matches!(g.record_state, RecordState::Recording | RecordState::Paused) {
+                        return Ok(json!({
+                            "success": false,
+                            "error": "recording_already_active"
+                        }));
+                    }
+                    if let Some(mode_str) = req.payload.get("mode").and_then(Value::as_str) {
+                        g.last_overlay_scope = Some(RecordScopeMode::parse_str(mode_str));
+                    }
+                    g.record_state = RecordState::Recording;
+                    Ok(json!({
+                        "success": true,
+                        "state": g.record_state,
+                        "settings": &g.settings,
+                    }))
+                },
+            )?;
+        }
+        {
+            let st = Arc::clone(&self.state);
+            router.register_fn(
+                CAPTURE_RECORD_MODULE_ID,
+                "captureRecord.pauseSession",
+                move |_req| {
+                    let mut g = st.lock().unwrap_or_else(|e| e.into_inner());
+                    if g.record_state == RecordState::Recording {
+                        g.record_state = RecordState::Paused;
+                    }
+                    Ok(json!({ "success": true, "state": g.record_state }))
+                },
+            )?;
+        }
+        {
+            let st = Arc::clone(&self.state);
+            router.register_fn(
+                CAPTURE_RECORD_MODULE_ID,
+                "captureRecord.resumeSession",
+                move |_req| {
+                    let mut g = st.lock().unwrap_or_else(|e| e.into_inner());
+                    if g.record_state == RecordState::Paused {
+                        g.record_state = RecordState::Recording;
+                    }
+                    Ok(json!({ "success": true, "state": g.record_state }))
+                },
+            )?;
+        }
+        {
+            let st = Arc::clone(&self.state);
+            router.register_fn(
+                CAPTURE_RECORD_MODULE_ID,
+                "captureRecord.stopSession",
+                move |_req| {
+                    let mut g = st.lock().unwrap_or_else(|e| e.into_inner());
+                    g.record_state = RecordState::Idle;
+                    Ok(json!({ "success": true, "state": g.record_state }))
+                },
+            )?;
+        }
+        {
+            let st = Arc::clone(&self.state);
+            router.register_fn(
+                CAPTURE_RECORD_MODULE_ID,
+                "captureRecord.getStatus",
+                move |_req| {
+                    let g = st.lock().unwrap_or_else(|e| e.into_inner());
+                    Ok(json!({
+                        "state": g.record_state,
+                        "scope": g.last_overlay_scope.map(RecordScopeMode::as_str),
+                    }))
+                },
+            )?;
+        }
+
         Ok(())
     }
 
@@ -578,5 +687,47 @@ impl FeatureModule for CaptureRecordFeatureModule {
         self.set_record_state(RecordState::Idle);
         t3k_info!("停用录屏与演播室模块 (t3k-capture-record)");
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use t3k_extension_sdk::{ModuleRegistry, RpcRequest};
+
+    use super::*;
+
+    #[test]
+    fn module_registers_audio_devices_and_capture_record_session_rpcs() {
+        let mut reg = ModuleRegistry::new();
+        reg.register(Box::new(CaptureRecordFeatureModule::new_in_memory()))
+            .unwrap();
+
+        let mut call = |method: &str, payload| {
+            reg.dispatch_rpc(&RpcRequest {
+                method: method.to_string(),
+                trace_id: "trace-mod".to_string(),
+                payload,
+            })
+        };
+
+        let devs = call("recording.getAudioDevices", json!({}));
+        assert!(devs.ok);
+        assert!(devs.data.unwrap()["devices"].is_array());
+
+        let start = call("captureRecord.startSession", json!({ "mode": "fullscreen" }));
+        assert!(start.ok);
+        assert_eq!(start.data.unwrap()["state"], json!("recording"));
+
+        let pause = call("captureRecord.pauseSession", json!({}));
+        assert_eq!(pause.data.unwrap()["state"], json!("paused"));
+
+        let resume = call("captureRecord.resumeSession", json!({}));
+        assert_eq!(resume.data.unwrap()["state"], json!("recording"));
+
+        let status = call("captureRecord.getStatus", json!({}));
+        assert_eq!(status.data.unwrap()["scope"], json!("fullscreen"));
+
+        let stop = call("captureRecord.stopSession", json!({}));
+        assert_eq!(stop.data.unwrap()["state"], json!("idle"));
     }
 }

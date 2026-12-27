@@ -15,6 +15,16 @@ pub mod types;
 pub mod ui;
 
 pub use engines::barcode::{detect_barcodes, detect_barcodes_cancellable, generate_qr_code_image};
+#[cfg(feature = "worker-ort")]
+pub use engines::deep_ocr_session::{
+    DeepOcrBackendKind, DeepOcrPageOutput, DeepOcrSession, OcrModelPack, OcrScriptPack,
+    OnnxModelProtoSummary, RecBatchPreprocessOutput, build_ctc_vocab_with_blank,
+    clamp_onnx_ir_version, compute_det_resize_dims_32_aligned, compute_rec_scaled_width_48,
+    decode_ctc_greedy_line, discover_ocr_model_pack, extract_embedded_character_dict_from_onnx,
+    inspect_onnx_model_proto, load_dictionary_file, load_ocr_dictionary,
+    normalize_script_language, preprocess_cls_bgr_nchw_f32, preprocess_det_bgr_nchw_f32,
+    preprocess_rec_batch_bgr_nchw_f32, rotate_image_180,
+};
 pub use engines::deep_postprocess::{
     Homography3x3, WarpedQuadCrop, analyze_det_probability_map, apply_homography,
     build_synthetic_ocr_canary_image, decode_ctc_greedy, order_quad_points_clockwise,
@@ -24,8 +34,17 @@ pub use engines::deep_postprocess::{
 };
 #[cfg(feature = "worker-ort")]
 pub use engines::ort_runtime::{
-    CanarySelfTestReport, DynamicOrtRuntime, ORT_API_VERSION_MIN, ORT_DEFAULT_DLL_NAME, OrtApiBase,
-    is_valid_onnx_buffer, run_canary_self_test,
+    CanarySelfTestReport, DynamicOrtRuntime, ExecutionMode, GraphOptimizationLevel,
+    ORT_API_VERSION_MIN, ORT_DEFAULT_DLL_NAME, ORT_DML_PROVIDER_DLL_NAME,
+    OnnxTensorElementDataType, OrtAllocator, OrtAllocatorType, OrtApiBase, OrtApiV16, OrtEnv,
+    OrtEnvGuard, OrtErrorCode, OrtLoggingLevel, OrtMemType, OrtMemoryInfo, OrtMemoryInfoGuard,
+    OrtModelMetadata, OrtModelMetadataGuard, OrtSession, OrtSessionGuard, OrtSessionOptions,
+    OrtSessionOptionsGuard, OrtStatus, OrtTensorTypeAndShapeInfo, OrtTensorTypeAndShapeInfoGuard,
+    OrtValue, OrtValueGuard, is_valid_onnx_buffer, run_canary_self_test,
+};
+pub use engines::tile_detector::{
+    DEFAULT_DET_MAX_SIDE_LEN, DeepOcrTileDetector, DeepOcrTilePlan, DeepOcrVerticalTile,
+    dedup_tiled_detections,
 };
 pub use engines::winrt_ocr::{
     WinRtOcrCapabilities, WindowsOcrScalePlan, apply_clahe_gray8, enhance_image_for_recognition,
@@ -34,13 +53,13 @@ pub use engines::winrt_ocr::{
 };
 pub use ipc::protocol::{
     OcrWorkerIdleSchedule, OcrWorkerResponse, PROTOCOL_MAGIC, PROTOCOL_VERSION, RecognizeMeta,
-    RequestHeader, StageEventFrame, WorkerCommand, build_scoped_ocr_worker_pipe_name,
-    compute_ocr_worker_idle_schedule, read_ocr_results_with_stages, read_recognize_meta,
-    read_request_header, resolve_adaptive_ocr_worker_idle_seconds,
-    resolve_adaptive_ocr_worker_soft_trim_seconds, resolve_backend_adjusted_ocr_worker_idle_seconds,
-    resolve_effective_ocr_worker_idle_seconds, resolve_policy_adjusted_ocr_worker_idle_seconds,
-    write_ocr_results, write_recognize_meta, write_request_header, write_stage_event,
-    write_stage_heartbeat,
+    RequestHeader, SetConfigPayload, StageEventFrame, WorkerCommand,
+    build_scoped_ocr_worker_pipe_name, compute_ocr_worker_idle_schedule,
+    read_ocr_results_with_stages, read_recognize_meta, read_request_header, read_set_config,
+    resolve_adaptive_ocr_worker_idle_seconds, resolve_adaptive_ocr_worker_soft_trim_seconds,
+    resolve_backend_adjusted_ocr_worker_idle_seconds, resolve_effective_ocr_worker_idle_seconds,
+    resolve_policy_adjusted_ocr_worker_idle_seconds, write_ocr_results, write_recognize_meta,
+    write_request_header, write_set_config, write_stage_event, write_stage_heartbeat,
 };
 pub use module::{OCR_MODULE_ID, OcrTranslateModule};
 pub use policy::compute::{

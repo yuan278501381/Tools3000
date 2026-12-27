@@ -31,7 +31,8 @@ fn unique_temp_dir(tag: &str) -> PathBuf {
 }
 
 #[test]
-fn cli_parser_supports_all_nine_modes_and_roundtrips() {
+fn cli_parser_supports_all_ten_modes_and_roundtrips() {
+    assert_eq!(WorkerMode::ALL.len(), 10);
     for &(flag, expected) in &[
         ("record-encode", WorkerMode::RecordEncode),
         ("studio-export", WorkerMode::StudioExport),
@@ -42,6 +43,7 @@ fn cli_parser_supports_all_nine_modes_and_roundtrips() {
         ("shell-menu", WorkerMode::ShellMenu),
         ("office-pdf", WorkerMode::OfficePdf),
         ("ole-drag", WorkerMode::OleDrag),
+        ("rich-preview", WorkerMode::RichPreview),
     ] {
         let args = WorkerCliArgs::parse_from_iter([
             format!("--worker={flag}"),
@@ -1137,6 +1139,51 @@ fn real_subprocess_tools3000_worker_shell_dialog_shell_menu_office_pdf_ole_drag(
         assert!((center_row[o] as i32 - 210).abs() <= 10);
         assert!((center_row[o + 1] as i32 - 150).abs() <= 10);
         assert!((center_row[o + 2] as i32 - 90).abs() <= 10);
+    }
+
+    // 6. rich-preview (--worker=rich-preview 真实子进程探测 SVG/OBJ/TAR.GZ 并解压)
+    {
+        let svg_p = dir.join("logo.svg");
+        std::fs::write(
+            &svg_p,
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48"><rect width="48" height="48" fill="#0088ff"/></svg>"##,
+        )
+        .unwrap();
+        let job_path = dir.join("rich_svg_job.json");
+        let out_json = dir.join("rich_svg_out.json");
+        std::fs::write(
+            &job_path,
+            serde_json::json!({
+                "action": "inspect",
+                "path": svg_p.to_string_lossy(),
+                "outputPath": out_json.to_string_lossy(),
+                "traceId": "trace-rich-svg"
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let status = Command::new(worker_exe)
+            .args(["--worker=rich-preview", "--parent-pid", &self_pid, "--job"])
+            .arg(&job_path)
+            .status()
+            .expect("spawn Tools3000_Worker rich-preview");
+        assert!(status.success());
+
+        let parsed: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&out_json).unwrap()).unwrap();
+        assert_eq!(parsed["ok"], serde_json::json!(true));
+        assert_eq!(parsed["exists"], serde_json::json!(true));
+        assert_eq!(parsed["type"], serde_json::json!("vector_design"));
+        assert!(
+            parsed["dataUri"]
+                .as_str()
+                .unwrap_or("")
+                .starts_with("data:image/png;base64,")
+        );
+        assert!(parsed.get("designMeta").is_some());
+        assert!(parsed.get("designFallback").is_some());
+        assert!(parsed.get("error").is_some());
     }
 
     let _ = std::fs::remove_dir_all(&dir);

@@ -13,6 +13,7 @@
 pub mod catalog;
 pub mod catalog_extras;
 pub mod constants;
+pub mod everything_ipc;
 pub mod folder_worker;
 pub mod matcher;
 pub mod module;
@@ -35,6 +36,12 @@ pub use catalog::{
     search_bookmarks, search_installed_apps, search_system_commands,
     should_mix_launcher_in_general_query, should_yield_to_native_everything,
     translate_external_everything_query,
+};
+pub use everything_ipc::{
+    AdminProbeHandler, EverythingIpcBridge, EverythingIpcQuery, EverythingIpcQueryReply,
+    EverythingIpcResultItem, EverythingIpcStatus, QueryHandler, parse_copydata_query,
+    serialize_list1_response, serialize_list2_response, sort_result_items, split_full_path,
+    translate_external_query,
 };
 pub use folder_worker::{
     ExternalFolderRecord, ExternalFolderSnapshot, FolderIndexPipeSender, FolderSnapshotError,

@@ -11,9 +11,11 @@ use t3k_system::auto_theme::{
     AutoThemeConfig, AutoThemeLocalDateTime, AutoThemeMode, AutoThemeScope,
     evaluate_auto_theme_schedule, format_auto_theme_hh_mm,
 };
+use t3k_system::data_dir_migration::{
+    DataDirInspectInput, DataDirMigrationJob, inspect_target, write_job_file,
+};
 use t3k_system::fs_atomic::atomic_write_str;
-use t3k_system::paths::{is_local_drive_subdirectory, validate_and_probe_custom_data_dir};
-use t3k_system::safe_path::{SafeProbeOptions, probe_path_safe};
+use t3k_system::{ShellContextConfig, ShellIntegrationManager};
 use windows::Win32::Foundation::HMODULE;
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::System::Threading::GetCurrentProcess;
@@ -551,26 +553,41 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
     })?;
 
     let cfg_tfm = root.config();
+    let dir_tfm = data_dir.clone();
     root.register_host_fn("general.testFileManager", move |req| {
-        let fm = get_domain_object(&cfg_tfm, "/general/fileManager");
-        let exe = req
-            .payload
-            .get("exePath")
-            .and_then(Value::as_str)
-            .or_else(|| fm.get("exePath").and_then(Value::as_str))
-            .unwrap_or("")
-            .trim();
-        if exe.is_empty() {
-            return Ok(json!({ "ok": false, "exists": false, "reason": "empty_exe_path" }));
+        let fm_val = cfg_tfm.get_value("/general/fileManager");
+        let mut fm_cfg = t3k_dialog::FileManagerLauncher::config_from_json(fm_val.as_ref());
+        if let Some(m) = req.payload.get("mode").and_then(Value::as_str) {
+            fm_cfg.mode = m.to_string();
         }
-        let probe = probe_path_safe(Path::new(exe), &SafeProbeOptions::default());
-        let exists = Path::new(exe).is_file();
-        Ok(json!({
-            "ok": exists && probe.is_ok(),
-            "exists": exists,
-            "safeToOpen": probe.is_ok(),
-            "exePath": exe,
-        }))
+        if let Some(p) = req.payload.get("presetId").and_then(Value::as_str) {
+            fm_cfg.preset_id = p.to_string();
+        }
+        if let Some(e) = req
+            .payload
+            .get("customExePath")
+            .or_else(|| req.payload.get("exePath"))
+            .and_then(Value::as_str)
+        {
+            fm_cfg.custom_exe_path = e.to_string();
+        }
+        if let Some(a) = req.payload.get("customOpenFolderArgs").and_then(Value::as_str) {
+            fm_cfg.custom_open_folder_args = a.to_string();
+        }
+        if let Some(a) = req.payload.get("customSelectFileArgs").and_then(Value::as_str) {
+            fm_cfg.custom_select_file_args = a.to_string();
+        }
+        let test_dir = req
+            .payload
+            .get("testDir")
+            .or_else(|| req.payload.get("path"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| dir_tfm.display().to_string());
+        let res = t3k_dialog::FileManagerLauncher::test_configured_manager(&fm_cfg, &test_dir);
+        serde_json::to_value(&res).map_err(|e| RpcError::new("SERIALIZE_FAILED", e.to_string()))
     })?;
 
     let cfg_at_upd = root.config();
@@ -648,6 +665,7 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
     // ── 5. system.* (11 条) ──────────────────────────────────────────────────
     let reg_bdata = root.registry();
     let dir_bdata = data_dir.clone();
+    let ns_bdata = root.namespace().clone();
     root.register_host_fn("system.browseDataDirTarget", move |req| {
         let mut job = json!({
             "mode": "pick_folder",
@@ -656,7 +674,65 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
         if let Some(p) = req.payload.get("autoSelectPathForTest") {
             job["autoSelectPathForTest"] = p.clone();
         }
-        Ok(dispatch_p4_worker_job(&reg_bdata, &dir_bdata, crate::managed_registry::WorkerMode::ShellDialog, job))
+        let res = dispatch_p4_worker_job(
+            &reg_bdata,
+            &dir_bdata,
+            crate::managed_registry::WorkerMode::ShellDialog,
+            job,
+        );
+        let cancelled = res
+            .get("cancelled")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let picked = res
+            .get("paths")
+            .and_then(Value::as_array)
+            .and_then(|arr| arr.first())
+            .and_then(Value::as_str)
+            .or_else(|| res.get("path").and_then(Value::as_str))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        if cancelled || picked.is_none() {
+            return Ok(json!({
+                "success": true,
+                "cancelled": true,
+            }));
+        }
+        let picked_path = picked.unwrap_or_default();
+        let default_dir = std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| dir_bdata.clone())
+            .join(&ns_bdata.prefix);
+        let exe_dir = crate::supervisor::resolve_host_bin_dir();
+        let detected_portable =
+            exe_dir.join("portable.flag").is_file() && !exe_dir.join("unins000.exe").is_file();
+        let input = DataDirInspectInput {
+            current_dir: dir_bdata.clone(),
+            raw_target_dir: PathBuf::from(&picked_path),
+            is_portable: detected_portable
+                || req
+                    .payload
+                    .get("isPortable")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            default_dir,
+            exe_dir,
+            reset_to_default: false,
+            windows_dir: std::env::var_os("SystemRoot").map(PathBuf::from),
+            protected_dirs: Vec::new(),
+            simulated_target_free_bytes_for_test: req
+                .payload
+                .get("simulatedTargetFreeBytesForTest")
+                .and_then(Value::as_u64),
+        };
+        let insp = inspect_target(&input);
+        Ok(json!({
+            "success": true,
+            "cancelled": false,
+            "path": picked_path,
+            "inspection": insp,
+        }))
     })?;
 
     let reg_bfl = root.registry();
@@ -703,94 +779,198 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
         Ok(caps_rt.snapshot().to_json())
     })?;
 
+    let dir_ins = data_dir.clone();
+    let ns_ins = root.namespace().clone();
     root.register_host_fn("system.inspectDataDirTarget", move |req| {
-        let target = req
+        let reset_to_default = req
+            .payload
+            .get("resetToDefault")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let raw_target = req
             .payload
             .get("path")
+            .or_else(|| req.payload.get("targetPath"))
             .and_then(Value::as_str)
-            .ok_or_else(|| RpcError::new("INVALID_PARAMS", "missing 'path'"))?;
-        let win_dir = std::env::var_os("SystemRoot").map(PathBuf::from);
-        let valid = validate_and_probe_custom_data_dir(std::path::Path::new(target), win_dir.as_deref());
-        let is_local = is_local_drive_subdirectory(target);
-        Ok(json!({
-            "path": target,
-            "valid": valid,
-            "isLocalSubdir": is_local,
-            "error": if valid { Value::Null } else { json!("target directory is not a writable local subdirectory") },
-        }))
+            .unwrap_or("");
+        if !reset_to_default && raw_target.trim().is_empty() {
+            return Err(RpcError::new("INVALID_PARAMS", "missing 'path'"));
+        }
+        let default_dir = std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| dir_ins.clone())
+            .join(&ns_ins.prefix);
+        let exe_dir = crate::supervisor::resolve_host_bin_dir();
+        let detected_portable =
+            exe_dir.join("portable.flag").is_file() && !exe_dir.join("unins000.exe").is_file();
+        let input = DataDirInspectInput {
+            current_dir: dir_ins.clone(),
+            raw_target_dir: PathBuf::from(raw_target),
+            is_portable: detected_portable
+                || req
+                    .payload
+                    .get("isPortable")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            default_dir,
+            exe_dir,
+            reset_to_default,
+            windows_dir: std::env::var_os("SystemRoot").map(PathBuf::from),
+            protected_dirs: Vec::new(),
+            simulated_target_free_bytes_for_test: req
+                .payload
+                .get("simulatedTargetFreeBytesForTest")
+                .and_then(Value::as_u64),
+        };
+        let res = inspect_target(&input);
+        serde_json::to_value(&res).map_err(|e| RpcError::new("SERIALIZE_FAILED", e.to_string()))
     })?;
 
     let comp_mig = root.compliance();
     let cfg_mig = root.config();
     let sync_mig = root.domain_sync();
     let dir_mig = data_dir.clone();
+    let ns_mig = root.namespace().clone();
+    let shutdown_mig = root.shutdown();
     root.register_host_fn("system.migrateDataDir", move |req| {
+        let requested_mode = req
+            .payload
+            .get("mode")
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_ascii_lowercase());
+        let reset_to_default = requested_mode.as_deref() == Some("reset_default")
+            || req
+                .payload
+                .get("resetToDefault")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+        let adopt_explicit = requested_mode.as_deref() == Some("adopt")
+            || req
+                .payload
+                .get("adoptExisting")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
         let target = req
             .payload
             .get("targetPath")
             .or_else(|| req.payload.get("path"))
             .and_then(Value::as_str)
-            .ok_or_else(|| RpcError::new("INVALID_PARAMS", "missing 'targetPath'"))?;
-        let dst_root = Path::new(target);
-        let win_dir = std::env::var_os("SystemRoot").map(PathBuf::from);
-        if !validate_and_probe_custom_data_dir(dst_root, win_dir.as_deref()) {
-            return Err(RpcError::new("INVALID_DATA_DIR", "invalid or unwritable custom data dir target"));
+            .unwrap_or("");
+        if !reset_to_default && target.trim().is_empty() {
+            return Err(RpcError::new("INVALID_PARAMS", "missing 'targetPath'"));
         }
-        if dst_root == dir_mig.as_path() {
-            return Err(RpcError::new("INVALID_DATA_DIR", "target directory equals current data directory"));
+        let default_dir = std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| dir_mig.clone())
+            .join(&ns_mig.prefix);
+        let exe_dir = crate::supervisor::resolve_host_bin_dir();
+        let detected_portable =
+            exe_dir.join("portable.flag").is_file() && !exe_dir.join("unins000.exe").is_file();
+        let input = DataDirInspectInput {
+            current_dir: dir_mig.clone(),
+            raw_target_dir: PathBuf::from(target),
+            is_portable: detected_portable
+                || req
+                    .payload
+                    .get("isPortable")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            default_dir,
+            exe_dir,
+            reset_to_default,
+            windows_dir: std::env::var_os("SystemRoot").map(PathBuf::from),
+            protected_dirs: Vec::new(),
+            simulated_target_free_bytes_for_test: req
+                .payload
+                .get("simulatedTargetFreeBytesForTest")
+                .and_then(Value::as_u64),
+        };
+        let insp = inspect_target(&input);
+        let mode = if reset_to_default {
+            "reset_default".to_string()
+        } else if adopt_explicit || (!insp.ok && insp.can_adopt) || (insp.can_adopt && !insp.can_migrate) {
+            "adopt".to_string()
+        } else {
+            "migrate".to_string()
+        };
+        let allowed_adopt = mode == "adopt" && insp.can_adopt;
+        if !insp.ok && !allowed_adopt {
+            let msg = if insp.reason_message.is_empty() {
+                insp.reason.clone()
+            } else {
+                insp.reason_message.clone()
+            };
+            return Err(RpcError::new("INVALID_DATA_DIR", msg));
         }
 
+        let resolved_target = if mode == "adopt" && !insp.adopt_dir.is_empty() {
+            PathBuf::from(&insp.adopt_dir)
+        } else {
+            PathBuf::from(&insp.effective_target_dir)
+        };
         let dry_run = req
             .payload
             .get("dryRunForTest")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        let mut migrated_files = 0usize;
+        let cleanup_source = if mode == "adopt" {
+            false
+        } else {
+            req.payload
+                .get("cleanupSource")
+                .and_then(Value::as_bool)
+                .unwrap_or(true)
+        };
+        let job_path =
+            std::env::temp_dir().join(format!("Tools3000_migrate_{}.json", std::process::id()));
+        let job = DataDirMigrationJob {
+            mode: mode.clone(),
+            source_dir: dir_mig.clone(),
+            target_dir: resolved_target.clone(),
+            parent_pid: std::process::id(),
+            relaunch_exe: std::env::current_exe().ok(),
+            cleanup_source,
+            wait_for_parent: !dry_run,
+            result_file_path: None,
+        };
+        write_job_file(&job_path, &job)
+            .map_err(|e| RpcError::new("MIGRATE_JOB_WRITE_FAILED", e))?;
+
         if !dry_run {
-            let _ = std::fs::create_dir_all(dst_root);
-            for sub in [
-                "config",
-                "clipboard",
-                "editable_layers",
-                "models",
-                "locales",
-                "backups",
-            ] {
-                let src_sub = dir_mig.join(sub);
-                if src_sub.is_dir() {
-                    migrated_files += copy_dir_for_migration(&src_sub, &dst_root.join(sub), 0)?;
-                }
-            }
-            for fname in [
-                "text_expander_rules.json",
-                "input_stats.json",
-                "translate_history.json",
-                "translate_vocab.json",
-                "feedback_history.json",
-                "overlay_session_ssot.json",
-            ] {
-                let sf = dir_mig.join(fname);
-                if sf.is_file() {
-                    std::fs::copy(&sf, dst_root.join(fname))
-                        .map_err(|e| RpcError::new("MIGRATE_COPY_FAILED", e.to_string()))?;
-                    migrated_files += 1;
-                }
-            }
-            let _ = cfg_mig.set_value("/general/customDataDir", json!(target));
+            let host_exe = std::env::current_exe()
+                .map_err(|e| RpcError::new("MIGRATE_SPAWN_FAILED", e.to_string()))?;
+            let mut cmd = std::process::Command::new(host_exe);
+            cmd.args([
+                "--migrate-data-dir",
+                &job_path.display().to_string(),
+                "--namespace",
+                &ns_mig.prefix,
+            ]);
+            cmd.spawn()
+                .map_err(|e| RpcError::new("MIGRATE_SPAWN_FAILED", e.to_string()))?;
+            let _ = cfg_mig.set_value(
+                "/general/customDataDir",
+                json!(resolved_target.display().to_string()),
+            );
             sync_mig.on_config_key_changed("/general/customDataDir");
+            shutdown_mig.request_manual_quit();
         }
+
         comp_mig.record_audit(
             "system.migrateDataDir",
-            target,
-            if dry_run { "dry_run" } else { "migrated" },
+            resolved_target.display().to_string(),
+            if dry_run { "dry_run" } else { "cold_job_spawned" },
             "L2",
         );
         Ok(json!({
             "success": true,
-            "targetPath": target,
-            "migratedFiles": migrated_files,
+            "mode": mode,
+            "targetDir": resolved_target.display().to_string(),
+            "targetPath": resolved_target.display().to_string(),
+            "jobFilePath": job_path.display().to_string(),
             "dryRun": dry_run,
             "restartRequired": true,
+            "inspect": insp,
         }))
     })?;
 
@@ -871,31 +1051,43 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
     Ok(())
 }
 
-fn copy_dir_for_migration(src: &Path, dst: &Path, depth: u8) -> Result<usize, RpcError> {
-    if depth > 16 || !src.is_dir() {
-        return Ok(0);
-    }
-    std::fs::create_dir_all(dst)
-        .map_err(|e| RpcError::new("MIGRATE_MKDIR_FAILED", e.to_string()))?;
-    let mut copied = 0usize;
-    let rd = std::fs::read_dir(src)
-        .map_err(|e| RpcError::new("MIGRATE_READDIR_FAILED", e.to_string()))?;
-    for entry in rd.flatten() {
-        let Ok(ft) = entry.file_type() else {
-            continue;
-        };
-        if ft.is_symlink() {
-            continue;
+/// 注册 `system.{getShellMenuConfig, updateShellMenuConfig}` 并与 `ShellIntegrationManager` 联动。
+pub(crate) fn register_shell_menu_routes(root: &HostCompositionRoot) -> Result<(), String> {
+    let cfg_get = root.config();
+    root.register_host_fn("system.getShellMenuConfig", move |_req| {
+        Ok(get_domain_object(&cfg_get, "/general/shellMenu"))
+    })?;
+
+    let cfg_upd = root.config();
+    let sync_upd = root.domain_sync();
+    let comp_upd = root.compliance();
+    let ns_upd = root.namespace().clone();
+    root.register_host_fn("system.updateShellMenuConfig", move |req| {
+        let dry_run = req
+            .payload
+            .get("dryRunForTest")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+            || ns_upd.prefix != t3k_isolation::constants::PROD_NAMESPACE_PREFIX;
+        let mut resp = patch_domain_object(
+            &comp_upd,
+            &cfg_upd,
+            &sync_upd,
+            "/general/shellMenu",
+            &req.payload,
+        )?;
+        let merged = get_domain_object(&cfg_upd, "/general/shellMenu");
+        let shell_cfg: ShellContextConfig = serde_json::from_value(merged).unwrap_or_default();
+        let exe_path =
+            crate::supervisor::resolve_host_bin_dir().join(crate::managed_registry::EXE_HOST_CORE);
+        if let Ok(report) =
+            ShellIntegrationManager::sync_all_for_config(&shell_cfg, &exe_path, None, dry_run)
+            && let Some(obj) = resp.as_object_mut()
+        {
+            obj.insert("shellSync".to_string(), json!(report));
         }
-        let sp = entry.path();
-        let dp = dst.join(entry.file_name());
-        if ft.is_dir() {
-            copied += copy_dir_for_migration(&sp, &dp, depth + 1)?;
-        } else if ft.is_file() {
-            std::fs::copy(&sp, &dp)
-                .map_err(|e| RpcError::new("MIGRATE_COPY_FAILED", e.to_string()))?;
-            copied += 1;
-        }
-    }
-    Ok(copied)
+        Ok(resp)
+    })?;
+
+    Ok(())
 }

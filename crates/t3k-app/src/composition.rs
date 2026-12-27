@@ -60,6 +60,28 @@ use crate::runtime_wiring::{P1RuntimeCoordinator, SwitchableOsHotkeyBackend};
 use crate::shutdown::HostShutdownController;
 use crate::supervisor::{HostSupervisor, resolve_host_bin_dir};
 
+struct SharedDialogModule(Arc<DialogFeatureModule>);
+
+impl FeatureModule for SharedDialogModule {
+    fn descriptor(&self) -> ModuleDescriptor {
+        self.0.descriptor()
+    }
+    fn register_rpc(&self, router: &mut RpcRouter) -> Result<(), RpcRegistrationError> {
+        self.0.register_rpc(router)
+    }
+}
+
+struct SharedSearchModule(Arc<SearchFeatureModule>);
+
+impl FeatureModule for SharedSearchModule {
+    fn descriptor(&self) -> ModuleDescriptor {
+        self.0.descriptor()
+    }
+    fn register_rpc(&self, router: &mut RpcRouter) -> Result<(), RpcRegistrationError> {
+        self.0.register_rpc(router)
+    }
+}
+
 /// 组合根构造选项（支持 `--probe-startup` 无副作用模式与正常持久化目录模式）。
 #[derive(Debug, Clone)]
 pub struct HostBootConfig {
@@ -227,6 +249,18 @@ impl HostCompositionRoot {
             supervisor.managed_registry(),
             boot.probe_mode,
         )?;
+        translate_svc.set_engine_executor(Arc::new(
+            crate::translate_gateway::WinHttpSingleEngineExecutor::new(
+                Arc::clone(&config),
+                Some(Arc::clone(coordinator.compliance())),
+            ),
+        ));
+        translate_svc.set_llm_executor(Arc::new(
+            crate::translate_gateway::WinHttpLlmExecutor::new(
+                Arc::clone(&config),
+                Some(Arc::clone(coordinator.compliance())),
+            ),
+        ));
         update_svc.set_check_provider(Arc::new(crate::update_gateway::HttpUpdateCheckProvider::new(
             Arc::clone(&config),
             Arc::clone(coordinator.compliance()),
@@ -386,8 +420,39 @@ impl HostCompositionRoot {
         ))))
         .map_err(|e| format!("注册 clipboard 失败: {e}"))?;
 
-        // 6. Dialog（文件对话框增强）
-        self.register_extension_module(Box::new(DialogFeatureModule::new()))
+        // 6. Dialog（文件对话框增强 + LNK 本地目标安全解析 + P4 ShellDialog 选文件夹）
+        let dlg_mem = if probe_mode {
+            Arc::new(t3k_dialog::PathMemoryManager::new())
+        } else {
+            Arc::new(t3k_dialog::PathMemoryManager::with_storage_path(
+                self.data_dir.join("dialog_path_memory.json"),
+            ))
+        };
+        let reg_dlg = self.registry();
+        let dir_dlg = self.data_dir.clone();
+        let browse_dir_fn: t3k_dialog::DirectoryBrowseFn = Arc::new(move || {
+            let res = crate::rpc_domains::dispatch_p4_worker_job(
+                &reg_dlg,
+                &dir_dlg,
+                crate::managed_registry::WorkerMode::ShellDialog,
+                json!({ "mode": "pick_folder", "title": "Select Folder" }),
+            );
+            res.get("paths")
+                .and_then(Value::as_array)
+                .and_then(|arr| arr.first())
+                .and_then(Value::as_str)
+                .or_else(|| res.get("path").and_then(Value::as_str))
+                .map(str::to_string)
+        });
+        let dialog_mod = Arc::new(DialogFeatureModule::new_win32(
+            dlg_mem,
+            Some(Arc::new(|p: &std::path::Path| {
+                t3k_system::lnk_parser::resolve_local_lnk_target(p).map(PathBuf::from)
+            })),
+            browse_dir_fn,
+        ));
+        self.coordinator.set_dialog_module(Arc::clone(&dialog_mod));
+        self.register_extension_module(Box::new(SharedDialogModule(dialog_mod)))
             .map_err(|e| format!("注册 dialog 失败: {e}"))?;
 
         // 7. Gesture（鼠标手势与屏幕触发角 — 共享 `coordinator.gesture_shared()`）
@@ -396,9 +461,34 @@ impl HostCompositionRoot {
         )))
         .map_err(|e| format!("注册 gesture 失败: {e}"))?;
 
-        // 8. Search（多源融合搜索，严守 DEMAND_START 红线）
-        self.register_extension_module(Box::new(SearchFeatureModule::new()))
+        // 8. Search（多源融合搜索，严守 DEMAND_START 红线；注入真实 UserSID 与管道路由标识，同步 Everything IPC 开关而不唤醒 SearchService）
+        let search_sid = t3k_system::query_current_process_user_sid().unwrap_or_default();
+        let search_token = self
+            .config
+            .get_value("/search/pipeToken")
+            .and_then(|v| v.as_str().map(str::to_string))
+            .unwrap_or_default();
+        let bin_dir_srch = resolve_host_bin_dir();
+        let search_portable = bin_dir_srch.join("portable.flag").is_file()
+            && !bin_dir_srch.join("unins000.exe").is_file();
+        let search_mod = Arc::new(SearchFeatureModule::with_pipe_identity(
+            search_sid.clone(),
+            search_token,
+            search_portable,
+        ));
+        self.coordinator.set_search_module(Arc::clone(&search_mod), search_sid, search_portable);
+        self.register_extension_module(Box::new(SharedSearchModule(search_mod)))
             .map_err(|e| format!("注册 search 失败: {e}"))?;
+        if !probe_mode
+            && let Some(search_cfg) = self.config.get_value("/search")
+            && search_cfg.is_object()
+        {
+            let _ = self.bridge.dispatch_sync(RpcRequest {
+                method: "search.updateSettings".to_string(),
+                trace_id: "boot-sync".to_string(),
+                payload: search_cfg,
+            });
+        }
 
         // 9. Update（更新验签与灰度策略）
         self.register_extension_module(Box::new(UpdateFeatureModule::new(Arc::clone(
@@ -512,7 +602,15 @@ impl HostCompositionRoot {
             .map_err(|e| format!("注册 capture_scroll 失败: {e}"))?;
 
         // 20. CaptureRecord（GPU 硬编录屏、演播室时间轴与毒丸恢复策略；重编码走域 4 MediaWorker）
-        self.register_extension_module(Box::new(CaptureRecordFeatureModule::new_in_memory()))
+        let cap_rec_mod = if probe_mode {
+            CaptureRecordFeatureModule::new_in_memory()
+        } else {
+            CaptureRecordFeatureModule::with_encoder_cache_path(
+                self.data_dir.join("encoder_probe_cache.json"),
+            )
+        }
+        .with_config_store(Arc::clone(&self.config));
+        self.register_extension_module(Box::new(cap_rec_mod))
             .map_err(|e| format!("注册 capture_record 失败: {e}"))?;
 
         Ok(())
@@ -649,10 +747,54 @@ impl HostCompositionRoot {
 
         // ── 3. general.* ─────────────────────────────────────────────────────
         let cfg_gen_get = Arc::clone(&self.config);
+        let ns_gen_get = self.namespace.clone();
+        let dir_gen_get = self.data_dir.clone();
         self.register_host_fn("general.getSettings", move |_req| {
-            Ok(cfg_gen_get
+            let mut obj = cfg_gen_get
                 .get_value("/general")
-                .unwrap_or_else(|| json!({ "language": "auto", "theme": "system" })))
+                .and_then(|v| v.as_object().cloned())
+                .unwrap_or_else(|| {
+                    let mut m = serde_json::Map::new();
+                    m.insert("language".to_string(), json!("auto"));
+                    m.insert("theme".to_string(), json!("system"));
+                    m
+                });
+            let bin_dir = resolve_host_bin_dir();
+            let is_portable =
+                bin_dir.join("portable.flag").is_file() && !bin_dir.join("unins000.exe").is_file();
+            let resolved = t3k_system::resolve_app_data_directory(&ns_gen_get);
+            let default_dir = std::env::var_os("LOCALAPPDATA")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| dir_gen_get.clone())
+                .join(&ns_gen_get.prefix);
+            let is_custom = !is_portable
+                && matches!(
+                    resolved.source,
+                    t3k_system::paths::DataDirSource::CustomRegistry
+                );
+            let configured_custom = if is_portable {
+                String::new()
+            } else {
+                resolved
+                    .configured_registry_dir
+                    .as_ref()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_default()
+            };
+            obj.insert("dataDirectory".to_string(), json!(dir_gen_get.display().to_string()));
+            obj.insert("defaultDataDirectory".to_string(), json!(default_dir.display().to_string()));
+            obj.insert("isPortableMode".to_string(), json!(is_portable));
+            obj.insert("isPortable".to_string(), json!(is_portable));
+            obj.insert("isCustomDataDir".to_string(), json!(is_custom));
+            obj.insert(
+                "customDataDirFallbackActive".to_string(),
+                json!(!is_portable && resolved.registry_fallback_active),
+            );
+            obj.insert(
+                "configuredCustomDataDirectory".to_string(),
+                json!(configured_custom),
+            );
+            Ok(Value::Object(obj))
         })?;
 
         let cfg_gen_upd = Arc::clone(&self.config);

@@ -1,24 +1,27 @@
 //! `--worker=ocr` 真实隔离推理处理器（方案 A+ 域 4）。
 //!
 //! 隔离边界红线：
-//! - 运行在独立短命进程 `Tools3000_MediaWorker.exe` 内，主进程 `Tools3000.exe` 0 链接 `worker-ort`；
-//! - 按需经 `DynamicOrtRuntime::load_from_application_dir` 探测本地 `onnxruntime.dll`，缺失时无缝退化
-//!   至纯 Rust `WinRT OCR` (`Windows.Media.Ocr`) + `rxing` 条码/二维码识别，绝不阻塞或崩溃；
-//! - 严格遵循 `T3OR v4` 小端二进制命名管道协议 (`Ping` / `Recognize` / `Shutdown`)。
+//! - 运行在独立短命进程 `Tools3000_Worker.exe` 内，主进程 `Tools3000.exe` 0 链接 `worker-ort`；
+//! - 优先按需经 `DeepOcrSession` (`onnxruntime.dll` + DirectML EP -> CPU EP + 96x320 Canary 自检)
+//!   执行 PP-OCRv4/v5/v6 三段式真推理；当 `onnxruntime.dll`、模型包缺失或 Canary 失败时，
+//!   无缝优雅降级至纯 Rust `WinRT OCR` (`Windows.Media.Ocr`) + `rxing` 条码/二维码识别；
+//! - 严格保持 `T3OR v4` (`RecognizeMeta` 24B) 向后兼容，并支持 `WorkerCommand::SetConfig = 4` 管道配置下发。
 
 use std::fs;
 use std::io::{Cursor, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use t3k_capture_markup::decode_png_bytes_to_bgra;
 use t3k_logging::{t3k_info, t3k_warn};
 use t3k_ocr::{
-    DeepOcrRunStats, DynamicOrtRuntime, ORT_API_VERSION_MIN, OcrImage, OcrPixelFormat, OcrResult,
-    WorkerCommand, build_synthetic_ocr_canary_image, detect_barcodes,
-    has_strong_text_like_edge_contrast, read_recognize_meta, read_request_header,
-    recognize_with_windows_ocr, write_ocr_results,
+    DeepOcrRunStats, DeepOcrSession, DynamicOrtRuntime, ORT_API_VERSION_MIN, OcrImage,
+    OcrPixelFormat, OcrResult, SetConfigPayload, WorkerCommand, build_synthetic_ocr_canary_image,
+    correct_line_ascii_homoglyphs, detect_barcodes, has_strong_text_like_edge_contrast,
+    read_recognize_meta, read_request_header, read_set_config, recognize_with_windows_ocr,
+    reconstruct_table, smart_merge_paragraphs_with_layout, write_ocr_results,
 };
 use t3k_system::atomic_write_str;
 
@@ -29,17 +32,59 @@ use crate::watchdog::IsolatedPipeStream;
 
 const MAX_RECOGNIZE_IMAGE_BYTES: u64 = 128 * 1024 * 1024;
 const PIPE_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+const FALLBACK_TIER_WINRT: &str = "winrt_ocr+rxing";
+
+static SHARED_DEEP_OCR_SESSION: OnceLock<Mutex<Option<DeepOcrSession>>> = OnceLock::new();
+
+fn shared_session_mutex() -> &'static Mutex<Option<DeepOcrSession>> {
+    SHARED_DEEP_OCR_SESSION.get_or_init(|| Mutex::new(None))
+}
+
+/// 解析默认 OCR 模型目录（`explicit` -> `TOOLS3000_DATA_ROOT/models/ocr` -> `<exe_dir>/models/ocr`）。
+pub fn resolve_default_ocr_model_dir(explicit: Option<&str>) -> Option<PathBuf> {
+    if let Some(raw) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(PathBuf::from(raw));
+    }
+    if let Some(root) = std::env::var_os("TOOLS3000_DATA_ROOT")
+        && !root.is_empty()
+    {
+        return Some(PathBuf::from(root).join("models").join("ocr"));
+    }
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join("models").join("ocr")))
+}
 
 /// 真实 `--worker=ocr` 隔离推理处理器。
 #[derive(Debug, Default)]
 pub struct OcrWorkerHandler;
 
 impl OcrWorkerHandler {
-    fn probe_active_tier() -> String {
-        match DynamicOrtRuntime::load_from_application_dir(ORT_API_VERSION_MIN) {
-            Ok(rt) => format!("ort_dynamic:{}", rt.version_string()),
-            Err(_) => "winrt_ocr+rxing".to_string(),
+    fn cached_session_matches_dir(cached_dir: Option<&Path>, requested_dir: Option<&Path>) -> bool {
+        matches!((cached_dir, requested_dir), (Some(cached), Some(req)) if cached == req)
+    }
+
+    fn probe_active_tier(model_dir: Option<&Path>) -> String {
+        if let Ok(mut guard) = shared_session_mutex().lock() {
+            if Self::cached_session_matches_dir(guard.as_ref().map(|s| s.model_dir()), model_dir)
+                && let Some(sess) = guard.as_ref()
+            {
+                return sess.active_tier().to_string();
+            }
+            *guard = None;
         }
+        if let Some(dir) = model_dir
+            && dir.is_dir()
+            && DynamicOrtRuntime::load_from_application_dir(ORT_API_VERSION_MIN).is_ok()
+            && let Ok(sess) = DeepOcrSession::try_open(dir, None, true)
+        {
+            let tier = sess.active_tier().to_string();
+            if let Ok(mut guard) = shared_session_mutex().lock() {
+                *guard = Some(sess);
+            }
+            return tier;
+        }
+        FALLBACK_TIER_WINRT.to_string()
     }
 
     fn decode_image_from_meta(
@@ -102,20 +147,64 @@ impl OcrWorkerHandler {
         })
     }
 
-    fn execute_recognize(image: &OcrImage) -> (Vec<OcrResult>, DeepOcrRunStats) {
-        Self::execute_recognize_with_lang(image, None)
-    }
-
-    fn execute_recognize_with_lang(
+    fn execute_recognize_with_config(
         image: &OcrImage,
         preferred_lang: Option<&str>,
-    ) -> (Vec<OcrResult>, DeepOcrRunStats) {
+        model_dir: Option<&Path>,
+    ) -> (Vec<OcrResult>, DeepOcrRunStats, String) {
         let start = Instant::now();
-        let mut lines = recognize_with_windows_ocr(image, preferred_lang).unwrap_or_default();
 
-        // 若文字结果为空，补充纯 Rust rxing 条码/二维码识别，确保双能力统一闭环
-        if lines.is_empty() {
-            for qr in detect_barcodes(image) {
+        // 1. 优先尝试 DeepOcrSession (PP-OCRv4/v5/v6 + DML/CPU EP)
+        if let Some(dir) = model_dir
+            && dir.is_dir()
+        {
+            let deep_attempt = (|| -> Result<(Vec<OcrResult>, DeepOcrRunStats, String), String> {
+                let mut guard = shared_session_mutex()
+                    .lock()
+                    .map_err(|_| "session mutex poisoned".to_string())?;
+                let needs_open = guard
+                    .as_ref()
+                    .is_none_or(|sess| sess.model_dir() != dir);
+                if needs_open {
+                    *guard = None;
+                    let sess = DeepOcrSession::try_open(dir, preferred_lang, true)
+                        .map_err(|e| e.to_string())?;
+                    *guard = Some(sess);
+                }
+                let sess = guard.as_mut().expect("session populated");
+                let page = sess
+                    .recognize(image, preferred_lang)
+                    .map_err(|e| e.to_string())?;
+                Ok((page.lines, page.stats, page.tier))
+            })();
+
+            match deep_attempt {
+                Ok((mut lines, mut stats, tier)) => {
+                    for qr in detect_barcodes(image) {
+                        if !lines.iter().any(|l| l.text == qr.text) {
+                            lines.push(OcrResult::new(qr.text, 1.0, qr.bounding_box));
+                        }
+                    }
+                    stats.detected_quads = lines.len() as u32;
+                    return (lines, stats, tier);
+                }
+                Err(reason) => {
+                    t3k_warn!(
+                        "OcrWorkerHandler DeepOcrSession 不可用或自检未通过，优雅降级至 WinRT OCR: {}",
+                        reason
+                    );
+                }
+            }
+        }
+
+        // 2. 优雅降级路径：纯 Rust WinRT OCR + rxing 条码/二维码 + 同形字纠偏
+        let mut lines = recognize_with_windows_ocr(image, preferred_lang).unwrap_or_default();
+        for line in &mut lines {
+            let _ = correct_line_ascii_homoglyphs(line, Some(image));
+        }
+
+        for qr in detect_barcodes(image) {
+            if !lines.iter().any(|l| l.text == qr.text) {
                 lines.push(OcrResult::new(qr.text, 1.0, qr.bounding_box));
             }
         }
@@ -123,9 +212,11 @@ impl OcrWorkerHandler {
         let stats = DeepOcrRunStats {
             detected_quads: lines.len() as u32,
             total_ms: start.elapsed().as_millis().min(i64::MAX as u128) as i64,
+            active_tier: FALLBACK_TIER_WINRT.to_string(),
+            active_backend: FALLBACK_TIER_WINRT.to_string(),
             ..DeepOcrRunStats::default()
         };
-        (lines, stats)
+        (lines, stats, FALLBACK_TIER_WINRT.to_string())
     }
 
     fn decode_image_bytes_to_ocr_image(bytes: &[u8]) -> Result<OcrImage, WorkerError> {
@@ -148,7 +239,9 @@ impl OcrWorkerHandler {
             });
         }
 
-        if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP"
+        if bytes.len() >= 12
+            && &bytes[0..4] == b"RIFF"
+            && &bytes[8..12] == b"WEBP"
             && let Ok(mut dec) = image_webp::WebPDecoder::new(Cursor::new(bytes))
         {
             let (w, h) = dec.dimensions();
@@ -224,13 +317,19 @@ impl OcrWorkerHandler {
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("auto"));
-        let (lines, stats) = Self::execute_recognize_with_lang(&image, preferred_lang);
-        let active_tier = Self::probe_active_tier();
+        let model_dir = resolve_default_ocr_model_dir(job.model_dir.as_deref());
+
+        let (lines, stats, active_tier) =
+            Self::execute_recognize_with_config(&image, preferred_lang, model_dir.as_deref());
+
         let text = lines
             .iter()
             .map(|l| l.text.as_str())
             .collect::<Vec<_>>()
             .join("\n");
+        let merged = smart_merge_paragraphs_with_layout(&lines, None);
+        let table_grid = reconstruct_table(&lines);
+
         let line_dtos = lines
             .into_iter()
             .map(|l| OcrLineDto {
@@ -268,9 +367,15 @@ impl OcrWorkerHandler {
             image_path: img_path_str.to_string(),
             output_path: out_path_str.clone(),
             text,
+            merged_text: merged.text,
+            is_table: table_grid.is_table,
+            table_tsv: table_grid.is_table.then(|| table_grid.to_tsv("\n")),
+            table_markdown: table_grid.is_table.then(|| table_grid.to_markdown()),
+            table_html: table_grid.is_table.then(|| table_grid.to_html_table()),
             line_count: line_dtos.len(),
             lines: line_dtos,
             tier: active_tier,
+            active_backend: stats.active_backend,
             total_ms: stats.total_ms,
         };
         let json_out = serde_json::to_string_pretty(&result)
@@ -284,7 +389,9 @@ impl OcrWorkerHandler {
     fn run_pipe_loop(&self, ctx: &WorkerContext, pipe_name: &str) -> Result<i32, WorkerError> {
         let mut stream = IsolatedPipeStream::connect_client(pipe_name, PIPE_CONNECT_TIMEOUT)
             .map_err(WorkerError::Io)?;
-        let active_tier = Self::probe_active_tier();
+        let mut current_lang: Option<String> = None;
+        let mut current_model_dir: Option<PathBuf> = resolve_default_ocr_model_dir(None);
+        let mut active_tier = Self::probe_active_tier(current_model_dir.as_deref());
         t3k_info!(
             "OcrWorkerHandler 已连接隔离管道: pipe={} tier={}",
             pipe_name,
@@ -302,7 +409,38 @@ impl OcrWorkerHandler {
 
             match header.command {
                 WorkerCommand::Ping => {
-                    let stats = DeepOcrRunStats::default();
+                    let stats = DeepOcrRunStats {
+                        active_tier: active_tier.clone(),
+                        active_backend: active_tier.clone(),
+                        ..DeepOcrRunStats::default()
+                    };
+                    write_ocr_results(&mut stream, &[], &stats, &active_tier)
+                        .map_err(|e| WorkerError::Protocol(e.to_string()))?;
+                    stream
+                        .flush()
+                        .map_err(|e| WorkerError::Io(e.to_string()))?;
+                }
+                WorkerCommand::SetConfig => {
+                    let cfg: SetConfigPayload = read_set_config(&mut stream)
+                        .map_err(|e| WorkerError::Protocol(e.to_string()))?;
+                    current_lang = cfg
+                        .language
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("auto"));
+                    if let Some(dir) = cfg
+                        .model_dir
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        current_model_dir = Some(PathBuf::from(dir));
+                    }
+                    active_tier = Self::probe_active_tier(current_model_dir.as_deref());
+                    let stats = DeepOcrRunStats {
+                        active_tier: active_tier.clone(),
+                        active_backend: active_tier.clone(),
+                        ..DeepOcrRunStats::default()
+                    };
                     write_ocr_results(&mut stream, &[], &stats, &active_tier)
                         .map_err(|e| WorkerError::Protocol(e.to_string()))?;
                     stream
@@ -330,7 +468,12 @@ impl OcrWorkerHandler {
                         meta.step_bytes,
                         &raw,
                     )?;
-                    let (lines, stats) = Self::execute_recognize(&img);
+                    let (lines, stats, used_tier) = Self::execute_recognize_with_config(
+                        &img,
+                        current_lang.as_deref(),
+                        current_model_dir.as_deref(),
+                    );
+                    active_tier = used_tier;
                     write_ocr_results(&mut stream, &lines, &stats, &active_tier)
                         .map_err(|e| WorkerError::Protocol(e.to_string()))?;
                     stream
@@ -377,7 +520,8 @@ impl OcrWorkerHandler {
             .map_err(|e| WorkerError::InvalidJob(format!("parse OcrJobContract: {e}")))?;
         let canary = build_synthetic_ocr_canary_image();
         let contrast_ok = has_strong_text_like_edge_contrast(&canary);
-        let active_tier = Self::probe_active_tier();
+        let default_dir = resolve_default_ocr_model_dir(None);
+        let active_tier = Self::probe_active_tier(default_dir.as_deref());
         t3k_info!(
             "OcrWorkerHandler Canary 自检完成: backend={} contrast_ok={} tier={}",
             contract.compute_backend,
@@ -406,6 +550,8 @@ pub struct OcrImageFileJob {
     pub output_path: Option<String>,
     #[serde(default)]
     pub language: Option<String>,
+    #[serde(default, rename = "modelDir")]
+    pub model_dir: Option<String>,
 }
 
 impl OcrImageFileJob {
@@ -448,17 +594,29 @@ pub struct OcrImageJobResult {
     pub image_path: String,
     pub output_path: String,
     pub text: String,
+    #[serde(default)]
+    pub merged_text: String,
+    #[serde(default)]
+    pub is_table: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table_tsv: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table_markdown: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table_html: Option<String>,
     pub line_count: usize,
     pub lines: Vec<OcrLineDto>,
     pub tier: String,
+    #[serde(default)]
+    pub active_backend: String,
     pub total_ms: i64,
 }
 
 #[cfg(windows)]
 fn decode_via_winrt_bitmap_decoder(bytes: &[u8]) -> Option<OcrImage> {
     use windows::Graphics::Imaging::{
-        BitmapAlphaMode, BitmapDecoder, BitmapPixelFormat, BitmapTransform,
-        ColorManagementMode, ExifOrientationMode,
+        BitmapAlphaMode, BitmapDecoder, BitmapPixelFormat, BitmapTransform, ColorManagementMode,
+        ExifOrientationMode,
     };
     use windows::Storage::Streams::{DataWriter, InMemoryRandomAccessStream};
     use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
@@ -546,14 +704,19 @@ mod tests {
 
     #[cfg(windows)]
     fn render_sample_text_rgba(text: &str, w: u32, h: u32) -> Vec<u8> {
+        render_cells_rgba(&[(text, 0, 0, w as i32, h as i32)], w, h)
+    }
+
+    #[cfg(windows)]
+    fn render_cells_rgba(cells: &[(&str, i32, i32, i32, i32)], w: u32, h: u32) -> Vec<u8> {
         use std::ffi::c_void;
         use windows::Win32::Foundation::{COLORREF, RECT};
         use windows::Win32::Graphics::Gdi::{
             BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS,
-            CreateCompatibleDC, CreateDIBSection, CreateFontW, CreateSolidBrush,
-            DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS, DT_CENTER, DT_SINGLELINE, DT_VCENTER,
-            DeleteDC, DeleteObject, DrawTextW, FF_SWISS, FillRect, GdiFlush, HGDIOBJ,
-            OUT_TT_PRECIS, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
+            CreateCompatibleDC, CreateDIBSection, CreateFontW, CreateSolidBrush, DEFAULT_CHARSET,
+            DEFAULT_PITCH, DIB_RGB_COLORS, DT_CENTER, DT_SINGLELINE, DT_VCENTER, DeleteDC,
+            DeleteObject, DrawTextW, FF_SWISS, FillRect, GdiFlush, HGDIOBJ, OUT_TT_PRECIS,
+            SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
         };
 
         let hdc = unsafe { CreateCompatibleDC(None) };
@@ -575,27 +738,26 @@ mod tests {
         let old_bm = unsafe { SelectObject(hdc, HGDIOBJ(hbm.0)) };
 
         let bg = unsafe { CreateSolidBrush(COLORREF(0x00FFFFFF)) };
-        let mut rc = RECT {
+        let rc_full = RECT {
             left: 0,
             top: 0,
             right: w as i32,
             bottom: h as i32,
         };
         unsafe {
-            let _ = FillRect(hdc, &rc, bg);
+            let _ = FillRect(hdc, &rc_full, bg);
             let _ = DeleteObject(HGDIOBJ(bg.0));
             SetBkMode(hdc, TRANSPARENT);
             SetTextColor(hdc, COLORREF(0x00101010));
         }
 
-        let mut face: Vec<u16> = "Segoe UI\0".encode_utf16().collect();
+        let face: Vec<u16> = "Segoe UI\0".encode_utf16().collect();
         let mut face_buf = [0u16; 32];
         let n = face.len().min(32);
         face_buf[..n].copy_from_slice(&face[..n]);
-        face.clear();
         let font = unsafe {
             CreateFontW(
-                -42,
+                -36,
                 0,
                 0,
                 0,
@@ -612,9 +774,24 @@ mod tests {
             )
         };
         let old_font = unsafe { SelectObject(hdc, HGDIOBJ(font.0)) };
-        let mut wide: Vec<u16> = text.encode_utf16().collect();
+        for &(text, x, y, cw, ch) in cells {
+            let mut wide: Vec<u16> = text.encode_utf16().collect();
+            let mut rc = RECT {
+                left: x,
+                top: y,
+                right: x + cw,
+                bottom: y + ch,
+            };
+            unsafe {
+                DrawTextW(
+                    hdc,
+                    &mut wide,
+                    &mut rc,
+                    DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                );
+            }
+        }
         unsafe {
-            DrawTextW(hdc, &mut wide, &mut rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
             let _ = GdiFlush();
         }
         let bgra = unsafe { std::slice::from_raw_parts(bits.cast::<u8>(), (w * h * 4) as usize) };
@@ -632,6 +809,18 @@ mod tests {
         rgba
     }
 
+    fn write_png(path: &Path, w: u32, h: u32, rgba: &[u8]) {
+        let mut png_bytes = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut png_bytes, w, h);
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_depth(png::BitDepth::Eight);
+            let mut writer = enc.write_header().unwrap();
+            writer.write_image_data(rgba).unwrap();
+        }
+        fs::write(path, &png_bytes).unwrap();
+    }
+
     #[test]
     fn ocr_worker_job_recognizes_image_path_and_writes_output_json() {
         let dir = temp_dir("img_job");
@@ -642,43 +831,105 @@ mod tests {
         #[cfg(not(windows))]
         let rgba = vec![255u8; (w * h * 4) as usize];
         let img_path = dir.join("sample_text.png");
-        let mut png_bytes = Vec::new();
-        {
-            let mut enc = png::Encoder::new(&mut png_bytes, w, h);
-            enc.set_color(png::ColorType::Rgba);
-            enc.set_depth(png::BitDepth::Eight);
-            let mut writer = enc.write_header().unwrap();
-            writer.write_image_data(&rgba).unwrap();
-        }
-        fs::write(&img_path, &png_bytes).unwrap();
+        write_png(&img_path, w, h, &rgba);
 
         let out_path = dir.join("ocr_out.json");
         let job_path = dir.join("ocr_job.json");
+        let missing_models = dir.join("absent_models");
         fs::write(
             &job_path,
             serde_json::json!({
                 "imagePath": img_path.to_string_lossy(),
                 "outputPath": out_path.to_string_lossy(),
-                "language": "auto"
+                "language": "auto",
+                "modelDir": missing_models.to_string_lossy()
             })
             .to_string(),
         )
         .unwrap();
 
         let handler = OcrWorkerHandler;
-        let rc = handler.run_job_or_canary(&job_path).expect("ocr image job succeeds");
+        let rc = handler
+            .run_job_or_canary(&job_path)
+            .expect("ocr image job succeeds");
         assert_eq!(rc, 0);
 
         let out_raw = fs::read_to_string(&out_path).unwrap();
         let out_json: serde_json::Value = serde_json::from_str(&out_raw).unwrap();
         assert_eq!(out_json["ok"], true);
         assert_eq!(out_json["success"], true);
+        assert_eq!(out_json["tier"], FALLBACK_TIER_WINRT);
+        assert!(out_json.get("mergedText").is_some());
+        assert!(out_json.get("isTable").is_some());
         let recognized = out_json["text"].as_str().unwrap_or("");
         assert!(
             recognized.to_ascii_uppercase().contains("OCR"),
             "expected recognized text to contain OCR, got: {out_raw}"
         );
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ocr_worker_reconstructs_table_when_grid_detected() {
+        let dir = temp_dir("table_job");
+        let w = 720u32;
+        let h = 220u32;
+        #[cfg(windows)]
+        let rgba = render_cells_rgba(
+            &[
+                ("ALPHA", 20, 20, 240, 70),
+                ("BETA", 420, 20, 240, 70),
+                ("100", 20, 120, 240, 70),
+                ("200", 420, 120, 240, 70),
+            ],
+            w,
+            h,
+        );
+        #[cfg(not(windows))]
+        let rgba = vec![255u8; (w * h * 4) as usize];
+        let img_path = dir.join("table.png");
+        write_png(&img_path, w, h, &rgba);
+
+        let out_path = dir.join("table_out.json");
+        let job_path = dir.join("table_job.json");
+        fs::write(
+            &job_path,
+            serde_json::json!({
+                "imagePath": img_path.to_string_lossy(),
+                "outputPath": out_path.to_string_lossy(),
+                "language": "en-US",
+                "modelDir": dir.join("missing").to_string_lossy()
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let handler = OcrWorkerHandler;
+        assert_eq!(handler.run_job_or_canary(&job_path).unwrap(), 0);
+        let out_json: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&out_path).unwrap()).unwrap();
+        assert_eq!(out_json["ok"], true);
+        if out_json["isTable"] == true {
+            assert!(
+                out_json["tableTsv"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains('\t')
+            );
+            assert!(
+                out_json["tableMarkdown"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains('|')
+            );
+            assert!(
+                out_json["tableHtml"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("<table")
+            );
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -696,5 +947,123 @@ mod tests {
         let handler = OcrWorkerHandler;
         assert_eq!(handler.run_job_or_canary(&job_path).unwrap(), 0);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ocr_worker_pipe_set_config_and_recognize_roundtrip() {
+        use std::thread;
+        use t3k_isolation::RuntimeNamespace;
+        use t3k_ocr::{
+            RecognizeMeta, RequestHeader, generate_qr_code_image, read_ocr_results_with_stages,
+            write_recognize_meta, write_request_header, write_set_config,
+        };
+
+        let ns = RuntimeNamespace::from_lookup(|_| None);
+        let endpoints =
+            crate::watchdog::IsolatedWorkerEndpoints::for_current_session(&ns, "ocr_cfg_test")
+                .unwrap();
+        let mut server =
+            IsolatedPipeStream::create_server(&endpoints.pipe_name, &endpoints.sddl).unwrap();
+
+        let pipe_clone = endpoints.pipe_name;
+        let worker = thread::spawn(move || {
+            let cli = crate::cli::WorkerCliArgs {
+                mode: WorkerMode::Ocr,
+                pipe_name: Some(pipe_clone),
+                parent_pid: None,
+                job_file: None,
+                cancel_event_name: None,
+                idle_seconds: Some(30),
+                trace_id: Some("trace-set-cfg".to_string()),
+                namespace: None,
+            };
+            let ctx = crate::build_worker_context(cli);
+            OcrWorkerHandler.run(&ctx)
+        });
+
+        server.accept().unwrap();
+
+        // 1. SetConfig 下发 language 与不存在的 modelDir -> 应干净切回 fallback tier 并正常应答
+        write_request_header(&mut server, RequestHeader::new(WorkerCommand::SetConfig)).unwrap();
+        write_set_config(
+            &mut server,
+            &SetConfigPayload {
+                language: Some("en-US".to_string()),
+                model_dir: Some(r"C:\nonexistent_t3k_models_dir_a".to_string()),
+            },
+        )
+        .unwrap();
+        server.flush().unwrap();
+        let (cfg_ack, _) = read_ocr_results_with_stages(&mut server, |_| {}).unwrap();
+        assert_eq!(cfg_ack.active_tier, FALLBACK_TIER_WINRT);
+
+        // 1b. 再次 SetConfig 切换不同 modelDir 与空 modelDir -> probe_active_tier 应重新探测且不滞后
+        write_request_header(&mut server, RequestHeader::new(WorkerCommand::SetConfig)).unwrap();
+        write_set_config(
+            &mut server,
+            &SetConfigPayload {
+                language: Some("zh-CN".to_string()),
+                model_dir: Some(r"C:\nonexistent_t3k_models_dir_b".to_string()),
+            },
+        )
+        .unwrap();
+        server.flush().unwrap();
+        let (cfg_ack_b, _) = read_ocr_results_with_stages(&mut server, |_| {}).unwrap();
+        assert_eq!(cfg_ack_b.active_tier, FALLBACK_TIER_WINRT);
+        assert_eq!(OcrWorkerHandler::probe_active_tier(None), FALLBACK_TIER_WINRT);
+
+        // 2. Recognize 二维码图片
+        let qr = generate_qr_code_image("https://tools3000.local/set-config-ok", 200).unwrap();
+        write_request_header(&mut server, RequestHeader::new(WorkerCommand::Recognize)).unwrap();
+        write_recognize_meta(
+            &mut server,
+            RecognizeMeta {
+                width: qr.width as i32,
+                height: qr.height as i32,
+                channels: qr.format.channels() as i32,
+                step_bytes: (qr.width as usize * qr.format.channels()) as i32,
+                image_bytes: qr.data.len() as u64,
+            },
+        )
+        .unwrap();
+        server.write_all(&qr.data).unwrap();
+        server.flush().unwrap();
+
+        let (rec_resp, _) = read_ocr_results_with_stages(&mut server, |_| {}).unwrap();
+        assert!(
+            rec_resp
+                .lines
+                .iter()
+                .any(|l| l.text.contains("https://tools3000.local/set-config-ok"))
+        );
+
+        // 3. Shutdown
+        write_request_header(&mut server, RequestHeader::new(WorkerCommand::Shutdown)).unwrap();
+        server.flush().unwrap();
+        drop(server);
+        assert_eq!(worker.join().unwrap().unwrap(), 0);
+    }
+
+    #[test]
+    fn probe_active_tier_cache_requires_exact_model_dir_match() {
+        let dir_a = Path::new(r"C:\models\ocr_a");
+        let dir_b = Path::new(r"C:\models\ocr_b");
+        assert!(OcrWorkerHandler::cached_session_matches_dir(
+            Some(dir_a),
+            Some(dir_a)
+        ));
+        assert!(!OcrWorkerHandler::cached_session_matches_dir(
+            Some(dir_a),
+            Some(dir_b)
+        ));
+        assert!(!OcrWorkerHandler::cached_session_matches_dir(
+            Some(dir_a),
+            None
+        ));
+        assert!(!OcrWorkerHandler::cached_session_matches_dir(
+            None,
+            Some(dir_a)
+        ));
+        assert!(!OcrWorkerHandler::cached_session_matches_dir(None, None));
     }
 }

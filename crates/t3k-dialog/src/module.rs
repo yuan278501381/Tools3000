@@ -21,10 +21,12 @@ use crate::constants::{
     RPC_DIALOG_REMOVE_APP_MEMORY, RPC_DIALOG_REMOVE_FAVORITE, RPC_DIALOG_SET_APP_FIXED_WORKSPACE,
     RPC_DIALOG_SET_BLACKLIST, RPC_DIALOG_SET_FAVORITES, RPC_DIALOG_UPDATE_CONFIG,
 };
-use crate::navigator::{DialogControlSnapshot, DialogNavigator};
+use crate::navigator::{DialogControlSnapshot, DialogNavigationBackend, DialogNavigator};
 use crate::path_memory::{DialogConfigSnapshot, PathMemoryManager};
-use crate::policy::DialogArchitecture;
-use crate::tracker::ExplorerTracker;
+use crate::policy::{DialogArchitecture, NonStandardDialogKind, classify_non_standard_dialog_candidate, is_wps_office_process_name};
+use crate::tracker::{ExplorerTracker, LnkTargetResolver, SafePathProber, SystemSafePathProber};
+use crate::win32_backend::Win32DialogNavigationBackend;
+use crate::win32_tracker::Win32ExplorerTracker;
 
 /// 目录选择对话框回调抽象（依赖倒置，支持短命子进程隔离选择器与单测注入）。
 pub type DirectoryBrowseFn = Arc<dyn Fn() -> Option<String> + Send + Sync>;
@@ -33,6 +35,7 @@ pub type DirectoryBrowseFn = Arc<dyn Fn() -> Option<String> + Send + Sync>;
 pub struct DialogFeatureModule {
     memory: Arc<PathMemoryManager>,
     tracker: Arc<ExplorerTracker>,
+    win32_tracker: Arc<Win32ExplorerTracker>,
     navigator: Arc<DialogNavigator>,
     browse_dir_fn: DirectoryBrowseFn,
 }
@@ -53,15 +56,46 @@ impl DialogFeatureModule {
         )
     }
 
+    /// 构造绑定真实 Win32/UIA 后端与 `Win32ExplorerTracker` 的生产级实例（支持注入 `LnkTargetResolver`）。
+    pub fn new_win32(
+        memory: Arc<PathMemoryManager>,
+        lnk_resolver: Option<LnkTargetResolver>,
+        browse_dir_fn: DirectoryBrowseFn,
+    ) -> Self {
+        let prober: Arc<dyn SafePathProber> = Arc::new(SystemSafePathProber);
+        let tracker = Arc::new(ExplorerTracker::with_prober(Arc::clone(&prober)));
+        let win32_tracker = Arc::new(Win32ExplorerTracker::with_deps(
+            Arc::clone(&tracker),
+            Arc::clone(&prober),
+            lnk_resolver,
+        ));
+        let backend: Arc<dyn DialogNavigationBackend> =
+            Arc::new(Win32DialogNavigationBackend::with_prober(Arc::clone(&prober)));
+        let navigator = Arc::new(DialogNavigator::with_deps(prober, backend));
+        Self {
+            memory,
+            tracker,
+            win32_tracker,
+            navigator,
+            browse_dir_fn,
+        }
+    }
+
     pub fn with_components(
         memory: Arc<PathMemoryManager>,
         tracker: Arc<ExplorerTracker>,
         navigator: Arc<DialogNavigator>,
         browse_dir_fn: DirectoryBrowseFn,
     ) -> Self {
+        let win32_tracker = Arc::new(Win32ExplorerTracker::with_deps(
+            Arc::clone(&tracker),
+            Arc::new(SystemSafePathProber),
+            None,
+        ));
         Self {
             memory,
             tracker,
+            win32_tracker,
             navigator,
             browse_dir_fn,
         }
@@ -73,6 +107,10 @@ impl DialogFeatureModule {
 
     pub fn tracker(&self) -> &Arc<ExplorerTracker> {
         &self.tracker
+    }
+
+    pub fn win32_tracker(&self) -> &Arc<Win32ExplorerTracker> {
+        &self.win32_tracker
     }
 
     pub fn navigator(&self) -> &Arc<DialogNavigator> {
@@ -497,6 +535,50 @@ impl FeatureModule for DialogFeatureModule {
                     has_address_toolbar: true,
                     ..DialogControlSnapshot::default()
                 });
+                if snap.architecture == DialogArchitecture::Unknown
+                    && !snap.is_installer_or_wizard
+                    && !snap.is_progress_or_transfer
+                    && !snap.is_property_sheet
+                {
+                    let proc_name = obj
+                        .get("processName")
+                        .and_then(Value::as_str)
+                        .unwrap_or(&snap.process_name);
+                    let non_std_target = match obj
+                        .get("className")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.trim().is_empty())
+                    {
+                        Some(class_name) => {
+                            let ns_kind =
+                                classify_non_standard_dialog_candidate(class_name, proc_name, true);
+                            (ns_kind != NonStandardDialogKind::None)
+                                .then(|| (ns_kind, is_wps_office_process_name(proc_name)))
+                        }
+                        None => nav.detect_non_standard_candidate(hwnd).or_else(|| {
+                            Some((
+                                NonStandardDialogKind::QtFileDialog,
+                                is_wps_office_process_name(proc_name),
+                            ))
+                        }),
+                    };
+                    if let Some((ns_kind, is_wps)) = non_std_target
+                        && let Some(insp) = nav.inspect_non_standard_window(hwnd, ns_kind, is_wps)
+                        && insp.verified
+                    {
+                        return match nav.navigate_non_standard(hwnd, &insp, path) {
+                            Ok(plan) => Ok(json!({
+                                "success": true,
+                                "strategy": plan.strategy,
+                                "targetFolder": plan.target_folder,
+                            })),
+                            Err(err) => Ok(json!({
+                                "success": false,
+                                "error": err,
+                            })),
+                        };
+                    }
+                }
                 match nav.navigate_standard(&snap, path) {
                     Ok(plan) => Ok(json!({
                         "success": true,
@@ -524,5 +606,146 @@ impl FeatureModule for DialogFeatureModule {
         self.navigator.cancel_pending_navigation();
         t3k_info!("停用文件对话框增强模块 (t3k-dialog)");
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+    use t3k_extension_sdk::{ModuleRegistry, RpcRequest};
+    use t3k_system::safe_path::{PathMediaClass, ProbeStatus, SafePathProbeResult};
+
+    use crate::navigator::{NavigationPlan, NonStandardDialogInspection};
+    use crate::policy::{NonStandardEditRole, NonStandardEditSelection};
+
+    struct FixedDirProber;
+    impl SafePathProber for FixedDirProber {
+        fn probe(&self, path: &str, _is_user_action: bool) -> SafePathProbeResult {
+            SafePathProbeResult {
+                status: ProbeStatus::Ok,
+                attributes: 0x10,
+                media_class: PathMediaClass::LocalFixed,
+                resolved_path: path.to_string(),
+                is_directory: true,
+                is_cloud_placeholder: false,
+                from_circuit_breaker: false,
+                used_elevated_unc_fallback: false,
+                win32_error: 0,
+                file_size: 0,
+            }
+        }
+    }
+
+    #[derive(Default)]
+    struct MockNonStdBackend {
+        detect_override: Option<(NonStandardDialogKind, bool)>,
+        executed: Mutex<Vec<NavigationPlan>>,
+    }
+
+    impl DialogNavigationBackend for MockNonStdBackend {
+        fn execute_plan(&self, _dialog_hwnd: usize, plan: &NavigationPlan) -> Result<(), String> {
+            self.executed.lock().unwrap().push(plan.clone());
+            Ok(())
+        }
+
+        fn inspect_standard_window(&self, dialog_hwnd: usize) -> Option<DialogControlSnapshot> {
+            Some(DialogControlSnapshot {
+                dialog_hwnd,
+                architecture: DialogArchitecture::Unknown,
+                ..DialogControlSnapshot::default()
+            })
+        }
+
+        fn detect_non_standard_candidate(
+            &self,
+            _dialog_hwnd: usize,
+        ) -> Option<(NonStandardDialogKind, bool)> {
+            self.detect_override
+        }
+
+        fn inspect_non_standard_window(
+            &self,
+            _dialog_hwnd: usize,
+            kind: NonStandardDialogKind,
+            is_wps_office: bool,
+        ) -> Option<NonStandardDialogInspection> {
+            Some(NonStandardDialogInspection {
+                kind,
+                verified: true,
+                is_wps_office,
+                has_file_list_or_tree: true,
+                has_button: true,
+                has_address_bar_edit: false,
+                has_file_name_edit: true,
+                has_breadcrumb_address_container: true,
+                best_edit: NonStandardEditSelection {
+                    index: 0,
+                    role: NonStandardEditRole::FileNameEdit,
+                    score: 100,
+                },
+                ..NonStandardDialogInspection::default()
+            })
+        }
+    }
+
+    #[test]
+    fn navigate_to_folder_falls_back_to_non_standard_without_class_name() {
+        // 场景 A：后端自动探测返回 JetBrains / WPS Qt 候选（未传 className）
+        let backend_detected = Arc::new(MockNonStdBackend {
+            detect_override: Some((NonStandardDialogKind::QtFileDialog, true)),
+            executed: Mutex::new(Vec::new()),
+        });
+        let mut module = DialogFeatureModule::new();
+        module.navigator = Arc::new(DialogNavigator::with_deps(
+            Arc::new(FixedDirProber),
+            backend_detected.clone(),
+        ));
+        let mut reg = ModuleRegistry::new();
+        reg.register(Box::new(module)).unwrap();
+
+        let resp = reg.dispatch_rpc(&RpcRequest {
+            method: RPC_DIALOG_NAVIGATE_TO_FOLDER.to_string(),
+            trace_id: "nav-no-classname-detected".to_string(),
+            payload: json!({
+                "hwnd": 0x1234,
+                "path": r"D:\TargetFolder"
+            }),
+        });
+        assert!(resp.ok);
+        let body = resp.data.unwrap();
+        assert_eq!(body["success"], json!(true));
+        assert_eq!(body["strategy"], json!("non_standard_uia_address_bar"));
+        assert_eq!(body["targetFolder"], json!(r"D:\TargetFolder"));
+        let plans = backend_detected.executed.lock().unwrap();
+        assert_eq!(plans.len(), 1);
+        assert!(plans[0].activate_wps_breadcrumb_first);
+
+        // 场景 B：未传 className 且后端未返回候选（None），仍尝试 inspect_non_standard_window 回退
+        let backend_fallback = Arc::new(MockNonStdBackend {
+            detect_override: None,
+            executed: Mutex::new(Vec::new()),
+        });
+        let mut module_fb = DialogFeatureModule::new();
+        module_fb.navigator = Arc::new(DialogNavigator::with_deps(
+            Arc::new(FixedDirProber),
+            backend_fallback.clone(),
+        ));
+        let mut reg_fb = ModuleRegistry::new();
+        reg_fb.register(Box::new(module_fb)).unwrap();
+
+        let resp_fb = reg_fb.dispatch_rpc(&RpcRequest {
+            method: RPC_DIALOG_NAVIGATE_TO_FOLDER.to_string(),
+            trace_id: "nav-no-classname-fallback".to_string(),
+            payload: json!({
+                "hwnd": 0x5678,
+                "path": r"D:\FallbackFolder"
+            }),
+        });
+        assert!(resp_fb.ok);
+        let body_fb = resp_fb.data.unwrap();
+        assert_eq!(body_fb["success"], json!(true));
+        assert_eq!(body_fb["strategy"], json!("non_standard_uia_file_name_edit"));
+        assert_eq!(backend_fallback.executed.lock().unwrap().len(), 1);
     }
 }

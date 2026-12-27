@@ -1,9 +1,12 @@
 //! `ocr.*` 15 条缺失路由补齐（P1 0 onnxruntime 链接，推理委托 P4 `ocr` Worker，结果窗委托 P3）。
 
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{Value, json};
-use t3k_extension_sdk::{RpcError, RpcRequest};
+
+static VLM_FB_SEQ: AtomicU64 = AtomicU64::new(1);
+use t3k_extension_sdk::RpcError;
 use t3k_system::fs_atomic::atomic_write_bytes;
 
 use crate::composition::HostCompositionRoot;
@@ -315,36 +318,119 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
         let raw = req
             .payload
             .get("path")
+            .or_else(|| req.payload.get("imagePath"))
             .and_then(Value::as_str)
             .ok_or_else(|| RpcError::new("INVALID_PARAMS", "missing 'path'"))?;
         let p = probe_local_path_nonblocking(raw)?;
+        let model_dir = dir_rec.join("models").join("ocr").display().to_string();
+        let language = req
+            .payload
+            .get("language")
+            .cloned()
+            .unwrap_or_else(|| json!("auto"));
         Ok(dispatch_p4_worker_job(
             &reg_rec,
             &dir_rec,
             WorkerMode::Ocr,
             json!({
                 "imagePath": p.display().to_string(),
-                "language": req.payload.get("language").cloned().unwrap_or_else(|| json!("auto")),
+                "language": language,
+                "modelDir": model_dir,
             }),
         ))
     })?;
 
-    // 11. ocr.recognizeVlm (受 airgap_mode 阻断外发，转发至 translate.parseVlmOcr)
+    // 11. ocr.recognizeVlm -> 真实 WinHTTP VLM Vision OCR，失败/推荐降级时自动无缝回退本地 P4 OCR
     let comp_vlm = root.compliance();
     let cfg_vlm = root.config();
-    let br_vlm = root.bridge();
+    let reg_vlm = root.registry();
+    let dir_vlm = data_dir.clone();
     root.register_host_fn("ocr.recognizeVlm", move |req| {
-        check_airgap(&comp_vlm, &cfg_vlm, "ocr.recognizeVlm", "vlm_endpoint")?;
-        let resp = br_vlm.dispatch_sync(RpcRequest {
-            method: "translate.parseVlmOcr".to_string(),
-            trace_id: req.trace_id.clone(),
-            payload: req.payload.clone(),
-        });
-        if resp.ok {
-            Ok(resp.data.unwrap_or_else(|| json!({ "success": true })))
-        } else {
-            Err(resp.error.unwrap_or_else(|| RpcError::new("OCR_VLM_FAILED", "vlm ocr failed")))
+        let outcome = crate::translate_gateway::execute_vlm_recognize(
+            &cfg_vlm,
+            Some(&comp_vlm),
+            &req.payload,
+        );
+        let explicit_fallback = req
+            .payload
+            .get("fallbackLocal")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if outcome.success {
+            return serde_json::to_value(&outcome)
+                .map_err(|e| RpcError::new("SERIALIZE_FAILED", e.to_string()));
         }
+        if matches!(
+            outcome.error_code.as_str(),
+            "E_AIRGAP_BLOCKED" | "airgap_blocked"
+        ) && !explicit_fallback
+        {
+            return Err(RpcError::new("E_AIRGAP_BLOCKED", outcome.error_detail));
+        }
+
+        if outcome.fallback_recommended || explicit_fallback {
+            let language = req
+                .payload
+                .get("language")
+                .cloned()
+                .unwrap_or_else(|| json!("auto"));
+            let model_dir = dir_vlm.join("models").join("ocr").display().to_string();
+            if let Some(raw_path) = req
+                .payload
+                .get("path")
+                .or_else(|| req.payload.get("imagePath"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+            {
+                let p = probe_local_path_nonblocking(raw_path)?;
+                let mut local = dispatch_p4_worker_job(
+                    &reg_vlm,
+                    &dir_vlm,
+                    WorkerMode::Ocr,
+                    json!({
+                        "imagePath": p.display().to_string(),
+                        "language": language,
+                        "modelDir": model_dir,
+                    }),
+                );
+                if let Some(obj) = local.as_object_mut() {
+                    obj.insert("fallbackUsed".to_string(), json!(true));
+                    obj.insert("fallbackReason".to_string(), json!(outcome.error_detail));
+                    obj.insert("vlmErrorCode".to_string(), json!(outcome.error_code));
+                }
+                return Ok(local);
+            }
+            if let Some(b64_raw) = req.payload.get("imageBase64").and_then(Value::as_str)
+                && let Some(bytes) = decode_base64_image_bytes(b64_raw)
+            {
+                let tmp_dir = dir_vlm.join("tmp_worker_jobs");
+                let _ = std::fs::create_dir_all(&tmp_dir);
+                let seq = VLM_FB_SEQ.fetch_add(1, Ordering::Relaxed);
+                let tmp_path = tmp_dir.join(format!("vlm_fb_{}_{}.png", std::process::id(), seq));
+                if std::fs::write(&tmp_path, &bytes).is_ok() {
+                    let mut local = dispatch_p4_worker_job(
+                        &reg_vlm,
+                        &dir_vlm,
+                        WorkerMode::Ocr,
+                        json!({
+                            "imagePath": tmp_path.display().to_string(),
+                            "language": language,
+                            "modelDir": model_dir,
+                        }),
+                    );
+                    let _ = std::fs::remove_file(&tmp_path);
+                    if let Some(obj) = local.as_object_mut() {
+                        obj.insert("fallbackUsed".to_string(), json!(true));
+                        obj.insert("fallbackReason".to_string(), json!(outcome.error_detail));
+                        obj.insert("vlmErrorCode".to_string(), json!(outcome.error_code));
+                    }
+                    return Ok(local);
+                }
+            }
+        }
+
+        serde_json::to_value(&outcome)
+            .map_err(|e| RpcError::new("SERIALIZE_FAILED", e.to_string()))
     })?;
 
     // 12-15. rescanModels / resetSafeCpuMode / selectResultRange / testCustomVlm
@@ -379,69 +465,47 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
     let comp_tv = root.compliance();
     let cfg_tv = root.config();
     root.register_host_fn("ocr.testCustomVlm", move |req| {
-        check_airgap(&comp_tv, &cfg_tv, "ocr.testCustomVlm", "custom_vlm")?;
-        let base_url = req
-            .payload
-            .get("baseUrl")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim()
-            .trim_end_matches('/');
-        let model = req
-            .payload
-            .get("model")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim();
-        let api_key = req
-            .payload
-            .get("apiKey")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim();
-        if !(base_url.starts_with("https://") || base_url.starts_with("http://")) || model.is_empty()
-        {
-            return Ok(json!({
-                "ok": false,
-                "baseUrl": base_url,
-                "model": model,
-                "error": "invalid baseUrl or empty model",
-            }));
+        let res = crate::translate_gateway::execute_vlm_test(&cfg_tv, Some(&comp_tv), &req.payload);
+        if res.get("errorCode").and_then(Value::as_str) == Some("E_AIRGAP_BLOCKED") {
+            return Err(RpcError::new(
+                "E_AIRGAP_BLOCKED",
+                res.get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("airgap mode blocks outbound VLM test"),
+            ));
         }
-        let probe_url = if base_url.ends_with("/models") {
-            base_url.to_string()
-        } else {
-            format!("{base_url}/models")
-        };
-        let mut headers = Vec::new();
-        if !api_key.is_empty() {
-            headers.push(("Authorization".to_string(), format!("Bearer {api_key}")));
-        }
-        let header_refs: Vec<(&str, &str)> =
-            headers.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-        let t0 = std::time::Instant::now();
-        match crate::http_client::http_request("GET", &probe_url, &header_refs, None, 8_000, 1024 * 1024) {
-            Ok(resp) => {
-                let elapsed_ms = t0.elapsed().as_millis() as u64;
-                let ok = (200..400).contains(&resp.status_code)
-                    || resp.status_code == 401
-                    || resp.status_code == 403;
-                Ok(json!({
-                    "ok": ok && resp.status_code < 400,
-                    "status": resp.status_code,
-                    "elapsedMs": elapsed_ms,
-                    "baseUrl": base_url,
-                    "model": model,
-                }))
-            }
-            Err(err) => Ok(json!({
-                "ok": false,
-                "baseUrl": base_url,
-                "model": model,
-                "error": err,
-            })),
-        }
+        Ok(res)
     })?;
 
     Ok(())
+}
+
+fn decode_base64_image_bytes(raw: &str) -> Option<Vec<u8>> {
+    let payload = raw
+        .trim()
+        .split_once(";base64,")
+        .map(|(_, b)| b)
+        .unwrap_or_else(|| raw.trim());
+    let mut out = Vec::with_capacity(payload.len() * 3 / 4);
+    let mut buf: u32 = 0;
+    let mut bits: u8 = 0;
+    for b in payload.bytes() {
+        let val = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' => break,
+            b' ' | b'\r' | b'\n' | b'\t' => continue,
+            _ => return None,
+        };
+        buf = (buf << 6) | (val as u32);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xFF) as u8);
+        }
+    }
+    if out.is_empty() { None } else { Some(out) }
 }

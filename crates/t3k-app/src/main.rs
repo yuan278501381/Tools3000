@@ -118,7 +118,11 @@ fn run_host() -> Result<i32, String> {
     let bin_dir = resolve_host_bin_dir();
     let base_ns = RuntimeNamespace::from_env();
     let namespace = cli.build_runtime_namespace(base_ns, &bin_dir);
-    let data_dir = namespace.resolve_data_dir(&bin_dir, &resolve_default_roaming_root());
+    let data_dir = if namespace.data_dir_override.is_some() || cli.portable {
+        namespace.resolve_data_dir(&bin_dir, &resolve_default_roaming_root())
+    } else {
+        t3k_system::resolve_app_data_directory(&namespace).path
+    };
     let role = cli.instance_role(std::process::id());
 
     // 极速无副作用启动诊断模式：绝不争抢单实例锁、绝不拉起任何子进程、绝不写入生产目录
@@ -135,6 +139,20 @@ fn run_host() -> Result<i32, String> {
         let forwarded =
             forward_command_to_running_instance(&namespace, &role, ForwardCommand::Quit);
         return Ok(if forwarded { 0 } else { 1 });
+    }
+
+    // `--migrate-data-dir <job.json>`：独立冷迁移执行入口，必须在获取单实例互斥锁之前运行
+    if let Some(ref job_path) = cli.migrate_data_dir {
+        let reg_subkey = if namespace.prefix == t3k_isolation::constants::PROD_NAMESPACE_PREFIX {
+            None
+        } else {
+            Some(format!("Software\\{}", namespace.prefix))
+        };
+        let exit_code = t3k_system::data_dir_migration::run_cold_migration_job(
+            job_path,
+            reg_subkey.as_deref(),
+        );
+        return Ok(exit_code);
     }
 
     // 会话级 `Local\` 单实例互斥锁（同机多用户 / WinServer 多并发 RDP 互不阻塞）

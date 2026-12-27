@@ -8,13 +8,24 @@
 //! - `module`：实现 `t3k-extension-sdk::FeatureModule` 并注册全部 15 项 `dialog.*` RPC。
 
 pub mod constants;
+pub mod file_manager;
 pub mod module;
 pub mod navigator;
 pub mod non_standard_policy;
 pub mod path_memory;
 pub mod policy;
+pub mod selection_provider;
 pub mod tracker;
+pub mod win32_backend;
+pub mod win32_tracker;
+pub mod win32_uia;
 
+pub use file_manager::{
+    CoreFileManagerKind, DetectedFileManager, EffectiveFileManagerInfo, FILE_MANAGER_DESCRIPTORS,
+    FileManagerAction, FileManagerAdapterRegistry, FileManagerConfig, FileManagerDescriptor,
+    FileManagerLaunchPlan, FileManagerLauncher, FileManagerTestResult, ProbeStrategy, SupportTier,
+    to_dialog_file_manager_kind,
+};
 pub use module::{DialogFeatureModule, DirectoryBrowseFn};
 pub use navigator::{
     DialogControlSnapshot, DialogNavigationBackend, DialogNavigator, DialogType,
@@ -49,12 +60,20 @@ pub use policy::{
     should_trigger_direct_type_search, validate_overlay_target_window_class,
     verify_non_standard_dialog_uia_signals,
 };
+pub use selection_provider::{
+    QuickLookAdapterSettings, QuickLookResolveResult, QuickLookResolveStatus,
+    QuickLookSelectionProvider,
+};
 pub use tracker::{
-    ExplorerTracker, OpenExplorerWindow, RecentFolderEntry, RecentFolderMenuModel,
-    RecentFolderSource, SafePathProber, ShellLinkIdListSlice, SystemRecentSnapshot,
-    SystemSafePathProber, build_recent_menu_model, find_shell_link_id_list, folder_key,
-    looks_available_safe, normalize_explorer_folder_path, parent_folder, parse_mru_list_ex,
-    same_process_name, split_last_visited_value, valid_id_list_size,
+    ExplorerTracker, LnkTargetResolver, OpenExplorerWindow, RecentFolderEntry,
+    RecentFolderMenuModel, RecentFolderSource, SafePathProber, ShellLinkIdListSlice,
+    SystemRecentSnapshot, SystemSafePathProber, build_recent_menu_model, find_shell_link_id_list,
+    folder_key, looks_available_safe, normalize_explorer_folder_path, parent_folder,
+    parse_mru_list_ex, same_process_name, split_last_visited_value, valid_id_list_size,
+};
+pub use win32_backend::Win32DialogNavigationBackend;
+pub use win32_tracker::{
+    ArkeStateSnapshot, DirectoryOpusSnapshot, SystemRecentFolders, Win32ExplorerTracker,
 };
 
 #[cfg(test)]

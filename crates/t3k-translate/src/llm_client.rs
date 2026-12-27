@@ -5,9 +5,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::constants::{
-    DEFAULT_CLAUDE_BASE_URL, DEFAULT_CLAUDE_MODEL, DEFAULT_OPENAI_BASE_URL, DEFAULT_OPENAI_MODEL,
+    DEFAULT_CLAUDE_BASE_URL, DEFAULT_CLAUDE_MODEL, DEFAULT_GEMINI_BASE_URL, DEFAULT_GEMINI_MODEL,
+    DEFAULT_OLLAMA_BASE_URL, DEFAULT_OLLAMA_MODEL, DEFAULT_OPENAI_BASE_URL, DEFAULT_OPENAI_MODEL,
     MAX_TODO_DRAFT_STEPS, MAX_TODO_DRAFT_TASKS, PROFILE_ID_CLAUDE_LEGACY, PROFILE_ID_OPENAI_LEGACY,
-    PROVIDER_CLAUDE, PROVIDER_OPENAI_COMPATIBLE,
+    PROVIDER_CLAUDE, PROVIDER_GEMINI, PROVIDER_OLLAMA, PROVIDER_OPENAI_COMPATIBLE,
 };
 use crate::policy::{
     is_keyless_public_openai_url, is_loopback_http_url, normalize_claude_messages_url,
@@ -16,9 +17,26 @@ use crate::policy::{
 use crate::profiles::{
     TranslationProfile, TranslationSettings, normalize_profile_kind, resolve_active_profile,
 };
+use crate::providers::{
+    normalize_gemini_generate_url, normalize_ollama_chat_url, parse_claude_single_response,
+    parse_claude_sse_line, parse_gemini_response, parse_gemini_sse_line,
+    parse_ollama_ndjson_line, parse_ollama_response, parse_openai_single_response,
+    strip_think_and_fences,
+};
 
 const MIN_LLM_TIMEOUT_MS: i32 = 8_000;
 const MAX_LLM_TIMEOUT_MS: i32 = 45_000;
+
+/// 通用大模型协议族。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LlmEndpointKind {
+    #[default]
+    OpenAiCompatible,
+    Claude,
+    Gemini,
+    Ollama,
+}
 
 /// 选出的通用大模型端点规格。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -26,6 +44,8 @@ const MAX_LLM_TIMEOUT_MS: i32 = 45_000;
 pub struct LlmEndpointSpec {
     pub available: bool,
     pub is_claude: bool,
+    #[serde(default)]
+    pub endpoint_kind: LlmEndpointKind,
     pub profile_id: String,
     pub display_name: String,
     pub full_url: String,
@@ -41,6 +61,7 @@ impl Default for LlmEndpointSpec {
         Self {
             available: false,
             is_claude: false,
+            endpoint_kind: LlmEndpointKind::OpenAiCompatible,
             profile_id: String::new(),
             display_name: String::new(),
             full_url: String::new(),
@@ -196,6 +217,7 @@ fn try_build_spec_from_profile(
         return Some(LlmEndpointSpec {
             available: true,
             is_claude: false,
+            endpoint_kind: LlmEndpointKind::OpenAiCompatible,
             profile_id: prof.id.clone(),
             display_name: if prof.display_name.trim().is_empty() {
                 "OpenAI Compatible".to_string()
@@ -215,18 +237,19 @@ fn try_build_spec_from_profile(
     }
 
     if kind == PROVIDER_CLAUDE {
-        if prof.api_key.trim().is_empty() {
-            return None;
-        }
         let raw_url = if prof.base_url.trim().is_empty() {
             DEFAULT_CLAUDE_BASE_URL
         } else {
             prof.base_url.trim()
         };
         let full_url = normalize_claude_messages_url(raw_url)?;
+        if prof.api_key.trim().is_empty() && !is_loopback_http_url(&full_url) {
+            return None;
+        }
         return Some(LlmEndpointSpec {
             available: true,
             is_claude: true,
+            endpoint_kind: LlmEndpointKind::Claude,
             profile_id: prof.id.clone(),
             display_name: if prof.display_name.trim().is_empty() {
                 "Claude".to_string()
@@ -236,6 +259,72 @@ fn try_build_spec_from_profile(
             full_url,
             model: if prof.model.trim().is_empty() {
                 DEFAULT_CLAUDE_MODEL.to_string()
+            } else {
+                prof.model.clone()
+            },
+            api_key: prof.api_key.clone(),
+            timeout_ms: default_timeout_ms.clamp(MIN_LLM_TIMEOUT_MS, MAX_LLM_TIMEOUT_MS),
+            unavailable_reason: String::new(),
+        });
+    }
+
+    if kind == PROVIDER_GEMINI {
+        let raw_url = if prof.base_url.trim().is_empty() {
+            DEFAULT_GEMINI_BASE_URL
+        } else {
+            prof.base_url.trim()
+        };
+        let model = if prof.model.trim().is_empty() {
+            DEFAULT_GEMINI_MODEL.to_string()
+        } else {
+            prof.model.trim().to_string()
+        };
+        let full_url = normalize_gemini_generate_url(raw_url, &model, &prof.api_key, false)?;
+        if prof.api_key.trim().is_empty() && !is_loopback_http_url(&full_url) {
+            return None;
+        }
+        return Some(LlmEndpointSpec {
+            available: true,
+            is_claude: false,
+            endpoint_kind: LlmEndpointKind::Gemini,
+            profile_id: prof.id.clone(),
+            display_name: if prof.display_name.trim().is_empty() {
+                "Gemini".to_string()
+            } else {
+                prof.display_name.clone()
+            },
+            full_url,
+            model,
+            api_key: prof.api_key.clone(),
+            timeout_ms: default_timeout_ms.clamp(MIN_LLM_TIMEOUT_MS, MAX_LLM_TIMEOUT_MS),
+            unavailable_reason: String::new(),
+        });
+    }
+
+    if kind == PROVIDER_OLLAMA {
+        let raw_url = if prof.base_url.trim().is_empty() {
+            DEFAULT_OLLAMA_BASE_URL
+        } else {
+            prof.base_url.trim()
+        };
+        let (full_url, is_oai) = normalize_ollama_chat_url(raw_url)?;
+        return Some(LlmEndpointSpec {
+            available: true,
+            is_claude: false,
+            endpoint_kind: if is_oai {
+                LlmEndpointKind::OpenAiCompatible
+            } else {
+                LlmEndpointKind::Ollama
+            },
+            profile_id: prof.id.clone(),
+            display_name: if prof.display_name.trim().is_empty() {
+                "Ollama".to_string()
+            } else {
+                prof.display_name.clone()
+            },
+            full_url,
+            model: if prof.model.trim().is_empty() {
+                DEFAULT_OLLAMA_MODEL.to_string()
             } else {
                 prof.model.clone()
             },
@@ -311,7 +400,7 @@ pub fn select_best_llm_profile(settings: &TranslationSettings) -> LlmEndpointSpe
     }
 }
 
-/// 构造 OpenAI 兼容或 Claude Messages 请求体与请求头（支持非流式与 `stream: true` 流式模式）。
+/// 构造 OpenAI 兼容、Claude Messages、Gemini 或 Ollama 请求体与请求头（支持流式与非流式模式）。
 pub fn build_llm_completion_request(
     spec: &LlmEndpointSpec,
     system_prompt: &str,
@@ -330,42 +419,165 @@ pub fn build_llm_completion_request(
         ),
     ];
 
-    let body = if spec.is_claude {
-        headers.push(("x-api-key".to_string(), spec.api_key.clone()));
-        headers.push(("anthropic-version".to_string(), "2023-06-01".to_string()));
-        json!({
-            "model": spec.model,
-            "max_tokens": 2048,
-            "temperature": 0.2,
-            "stream": stream,
-            "system": system_prompt,
-            "messages": [
-                { "role": "user", "content": user_prompt }
-            ],
-        })
+    let effective_kind = if spec.is_claude {
+        LlmEndpointKind::Claude
     } else {
-        if !spec.api_key.trim().is_empty() {
-            headers.push((
-                "Authorization".to_string(),
-                format!("Bearer {}", spec.api_key.trim()),
-            ));
+        spec.endpoint_kind
+    };
+
+    let mut url = spec.full_url.clone();
+    let body = match effective_kind {
+        LlmEndpointKind::Claude => {
+            if !spec.api_key.trim().is_empty() {
+                headers.push(("x-api-key".to_string(), spec.api_key.clone()));
+            }
+            headers.push(("anthropic-version".to_string(), "2023-06-01".to_string()));
+            json!({
+                "model": spec.model,
+                "max_tokens": 2048,
+                "temperature": 0.2,
+                "stream": stream,
+                "system": system_prompt,
+                "messages": [
+                    { "role": "user", "content": user_prompt }
+                ],
+            })
         }
-        json!({
-            "model": spec.model,
-            "temperature": 0.2,
-            "stream": stream,
-            "messages": [
-                { "role": "system", "content": system_prompt },
-                { "role": "user", "content": user_prompt },
-            ],
-        })
+        LlmEndpointKind::Gemini => {
+            if stream && url.contains(":generateContent") {
+                url = url.replace(":generateContent", ":streamGenerateContent?alt=sse");
+                if url.contains("?alt=sse?") {
+                    url = url.replacen("?alt=sse?", "?alt=sse&", 1);
+                }
+            }
+            if !spec.api_key.trim().is_empty() {
+                headers.push(("x-goog-api-key".to_string(), spec.api_key.trim().to_string()));
+            }
+            json!({
+                "systemInstruction": {
+                    "parts": [{ "text": system_prompt }]
+                },
+                "contents": [{
+                    "role": "user",
+                    "parts": [{ "text": user_prompt }]
+                }],
+                "generationConfig": {
+                    "temperature": 0.2
+                }
+            })
+        }
+        LlmEndpointKind::Ollama => {
+            if !spec.api_key.trim().is_empty() {
+                headers.push((
+                    "Authorization".to_string(),
+                    format!("Bearer {}", spec.api_key.trim()),
+                ));
+            }
+            json!({
+                "model": spec.model,
+                "stream": stream,
+                "options": { "temperature": 0.2 },
+                "messages": [
+                    { "role": "system", "content": system_prompt },
+                    { "role": "user", "content": user_prompt },
+                ],
+            })
+        }
+        LlmEndpointKind::OpenAiCompatible => {
+            if !spec.api_key.trim().is_empty() {
+                headers.push((
+                    "Authorization".to_string(),
+                    format!("Bearer {}", spec.api_key.trim()),
+                ));
+            }
+            json!({
+                "model": spec.model,
+                "temperature": 0.2,
+                "stream": stream,
+                "messages": [
+                    { "role": "system", "content": system_prompt },
+                    { "role": "user", "content": user_prompt },
+                ],
+            })
+        }
     };
 
     LlmHttpRequestSpec {
-        url: spec.full_url.clone(),
+        url,
         headers,
         body,
         stream,
+    }
+}
+
+/// 聚合 Claude SSE 流式响应文本。
+pub fn accumulate_claude_sse_stream(sse_body: &str) -> String {
+    let mut out = String::new();
+    for line in sse_body.lines() {
+        if let Some(delta) = parse_claude_sse_line(line) {
+            out.push_str(&delta);
+        }
+    }
+    out
+}
+
+/// 聚合 Gemini SSE 流式响应文本。
+pub fn accumulate_gemini_sse_stream(sse_body: &str) -> String {
+    let mut out = String::new();
+    for line in sse_body.lines() {
+        if let Some(delta) = parse_gemini_sse_line(line) {
+            out.push_str(&delta);
+        }
+    }
+    out
+}
+
+/// 聚合 Ollama NDJSON 流式响应文本。
+pub fn accumulate_ollama_ndjson_stream(ndjson_body: &str) -> String {
+    let mut out = String::new();
+    for line in ndjson_body.lines() {
+        if let Some((piece, done)) = parse_ollama_ndjson_line(line) {
+            out.push_str(&piece);
+            if done {
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// 统一提取非流式或流式 LLM 文本输出（自动剥离 `<think>` 与外层代码围栏）。
+pub fn extract_llm_completion_text(
+    kind: LlmEndpointKind,
+    body: &str,
+    is_sse_or_stream: bool,
+) -> Result<String, String> {
+    if is_sse_or_stream {
+        let raw = match kind {
+            LlmEndpointKind::Claude => accumulate_claude_sse_stream(body),
+            LlmEndpointKind::Gemini => accumulate_gemini_sse_stream(body),
+            LlmEndpointKind::Ollama => accumulate_ollama_ndjson_stream(body),
+            LlmEndpointKind::OpenAiCompatible => accumulate_openai_sse_stream(body),
+        };
+        let cleaned = strip_think_and_fences(&raw);
+        if !cleaned.is_empty() {
+            return Ok(cleaned);
+        }
+    }
+    match kind {
+        LlmEndpointKind::Claude => parse_claude_single_response(body),
+        LlmEndpointKind::Gemini => parse_gemini_response(body).map(|s| strip_think_and_fences(&s)),
+        LlmEndpointKind::Ollama => parse_ollama_response(body).map(|s| strip_think_and_fences(&s)),
+        LlmEndpointKind::OpenAiCompatible => parse_openai_single_response(body),
+    }
+}
+
+/// 解析 VLM 纯文本识别模式响应（OpenAI Vision / Claude Vision）。
+pub fn parse_vlm_text_response(is_claude: bool, body: &str) -> Result<String, String> {
+    if is_claude {
+        parse_claude_single_response(body)
+    } else {
+        parse_openai_single_response(body)
     }
 }
 

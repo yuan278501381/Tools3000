@@ -163,6 +163,11 @@ pub struct P1RuntimeCoordinator {
     input_stream_ring: Mutex<Option<InputStreamRingHost>>,
     cli_pipe_server: Mutex<Option<CliControlPipeServer>>,
     update_service: RwLock<Option<Arc<t3k_update::UpdateService>>>,
+    dialog_module: RwLock<Option<Arc<t3k_dialog::DialogFeatureModule>>>,
+    search_module: RwLock<Option<(Arc<t3k_search::SearchFeatureModule>, String, bool)>>,
+    dialog_win32_host: Mutex<Option<crate::dialog_win32_host::DialogWin32HostHandle>>,
+    app_volume: Arc<t3k_capture_record::AppVolumeController>,
+    audio_bridge: Arc<crate::audio_bridge::RecordingAudioBridge>,
     gesture_packet_count: AtomicU64,
     latest_cursor_xy: Mutex<Option<(i32, i32)>>,
     hot_corner_tracker: Mutex<HotCornerRuntimeTracker>,
@@ -318,6 +323,49 @@ impl P1RuntimeCoordinator {
         let keycast_state = Arc::new(Mutex::new(KeycastStateMachine::new(
             KeycastSettings::default(),
         )));
+        let app_volume = Arc::new(t3k_capture_record::AppVolumeController::new());
+        let audio_bridge = Arc::new(crate::audio_bridge::RecordingAudioBridge::new());
+        let cfg_lang = Arc::clone(&config_store);
+        let reg_osd = Arc::clone(&registry);
+        let br_osd = Arc::clone(&bridge);
+        let is_zh_fn: crate::audio_bridge::AudioIsZhPredicate = Arc::new(move || {
+            let lang = cfg_lang
+                .get_value("/general/language")
+                .and_then(|v| v.as_str().map(str::to_string))
+                .unwrap_or_else(|| "auto".to_string());
+            if t3k_i18n::is_follow_system_setting(&lang) {
+                #[cfg(windows)]
+                {
+                    #[link(name = "kernel32")]
+                    unsafe extern "system" { fn GetUserDefaultUILanguage() -> u16; }
+                    (unsafe { GetUserDefaultUILanguage() } & 0x03FF) == 0x0004
+                }
+                #[cfg(not(windows))]
+                { true }
+            } else {
+                matches!(
+                    t3k_i18n::parse_language_tag(&lang),
+                    t3k_i18n::UiLanguage::ZhCN | t3k_i18n::UiLanguage::ZhTW
+                )
+            }
+        });
+        let on_osd: crate::audio_bridge::AudioOsdFeedbackCallback = Arc::new(move |text| {
+            if reg_osd.resident_pid(ResidentRole::OverlayHost).is_some()
+                || reg_osd.ensure_resident(ResidentRole::OverlayHost, Some(Arc::clone(&br_osd)), None, true, monotonic_ms()).is_ok()
+            {
+                let _ = reg_osd.send_resident_envelope(
+                    ResidentRole::OverlayHost,
+                    &HostEnvelope::cmd("toast", "show", json!({ "text": text })),
+                    OutboundPriority::ControlHigh,
+                );
+            }
+        });
+        crate::audio_bridge::register_builtin_audio_commands_dynamic(
+            &actions_bus,
+            Arc::clone(&app_volume),
+            is_zh_fn,
+            Some(on_osd),
+        );
 
         let coord = Arc::new(Self {
             namespace,
@@ -353,6 +401,11 @@ impl P1RuntimeCoordinator {
             input_stream_ring: Mutex::new(input_stream_ring),
             cli_pipe_server: Mutex::new(None),
             update_service: RwLock::new(None),
+            dialog_module: RwLock::new(None),
+            search_module: RwLock::new(None),
+            dialog_win32_host: Mutex::new(None),
+            app_volume,
+            audio_bridge,
             gesture_packet_count: AtomicU64::new(0),
             latest_cursor_xy: Mutex::new(None),
             hot_corner_tracker: Mutex::new(HotCornerRuntimeTracker::default()),
@@ -413,6 +466,14 @@ impl P1RuntimeCoordinator {
                 || key == "/search/pipeToken"
             {
                 runtime_inbound::sync_gesture_and_hotcorner_from_config(&c_watch);
+            }
+            if key == WILDCARD_NOTIFICATION_KEY || key == "/search/pipeToken" {
+                c_watch.sync_search_pipe_token();
+            }
+            if (key == WILDCARD_NOTIFICATION_KEY || key.starts_with("/dialog"))
+                && let Some(h) = c_watch.dialog_win32_host.lock().unwrap_or_else(|p| p.into_inner()).as_ref()
+            {
+                h.notify_config_changed();
             }
             if key == WILDCARD_NOTIFICATION_KEY
                 || key.starts_with("/general/")
@@ -489,8 +550,27 @@ impl P1RuntimeCoordinator {
         // 4. 启动多客户端 CliControlPipeServer（严格不唤醒 SearchService）
         self.start_cli_control_pipe();
 
-        // 5. 安装 1000Hz WH_KEYBOARD_LL / WH_MOUSE_LL 低级钩子
+        // 5. 安装 1000Hz WH_KEYBOARD_LL / WH_MOUSE_LL 低级钩子与 DialogWin32Host
         self.install_win32_hooks();
+        if let Some(dlg_mod) = self.dialog_module.read().ok().and_then(|g| g.clone()) {
+            let reg_dlg = Arc::clone(&self.registry);
+            let br_dlg = Arc::clone(&self.bridge);
+            let sender: crate::dialog_win32_host::OverlayDialogEnvelopeSender = Arc::new(move |t, m, p| {
+                if m == "showRibbon" && reg_dlg.resident_pid(ResidentRole::OverlayHost).is_none() {
+                    let (r, b, t, m) = (Arc::clone(&reg_dlg), Arc::clone(&br_dlg), t.to_string(), m.to_string());
+                    let _ = thread::Builder::new().name("t3k-dlg-ribbon-wake".into()).spawn(move || {
+                        if r.ensure_resident(ResidentRole::OverlayHost, Some(b), None, true, monotonic_ms()).is_ok() {
+                            let _ = r.send_resident_envelope(ResidentRole::OverlayHost, &HostEnvelope::cmd(&t, &m, p), OutboundPriority::ControlHigh);
+                        }
+                    });
+                } else {
+                    let _ = reg_dlg.send_resident_envelope(ResidentRole::OverlayHost, &HostEnvelope::cmd(t, m, p), OutboundPriority::ControlHigh);
+                }
+            });
+            if let Ok(h) = crate::dialog_win32_host::DialogWin32HostHandle::start(dlg_mod, sender) {
+                *self.dialog_win32_host.lock().unwrap_or_else(|p| p.into_inner()) = Some(h);
+            }
+        }
 
         // 6. 后台延迟非阻塞触发更新检测（遵循 airgap_mode / TOOLS3000_DISABLE_UPDATE_CHECK / checkUpdates）
         if let Some(upd) = self.update_service.read().ok().and_then(|g| g.clone()) {
@@ -515,6 +595,25 @@ impl P1RuntimeCoordinator {
         *self.update_service.write().unwrap_or_else(|p| p.into_inner()) = Some(svc);
     }
 
+    pub fn set_dialog_module(&self, module: Arc<t3k_dialog::DialogFeatureModule>) {
+        *self.dialog_module.write().unwrap_or_else(|p| p.into_inner()) = Some(module);
+    }
+
+    pub fn set_search_module(&self, module: Arc<t3k_search::SearchFeatureModule>, sid: String, portable: bool) {
+        *self.search_module.write().unwrap_or_else(|p| p.into_inner()) = Some((module, sid, portable));
+    }
+
+    fn sync_search_pipe_token(&self) {
+        if let Some((m, sid, portable)) = self.search_module.read().ok().and_then(|g| g.clone()) {
+            let tok = self.config_store.get_value("/search/pipeToken").and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
+            m.configure_pipe_identity(sid, tok, portable);
+        }
+    }
+
+    pub(crate) fn audio_bridge(&self) -> &Arc<crate::audio_bridge::RecordingAudioBridge> {
+        &self.audio_bridge
+    }
+
     pub fn sync_workflow_hotkeys_from_config(self: &Arc<Self>) {
         runtime_inbound::sync_workflow_hotkeys_from_config(self);
     }
@@ -533,6 +632,10 @@ impl P1RuntimeCoordinator {
 
     pub(crate) fn data_dir(&self) -> &PathBuf {
         &self.data_dir
+    }
+
+    pub(crate) fn namespace_prefix(&self) -> &str {
+        &self.namespace.prefix
     }
 
     pub(crate) fn flush_persisted_config_now(&self) {
@@ -1599,6 +1702,11 @@ impl P1RuntimeCoordinator {
         }
         self.persist_input_stats_best_effort();
 
+        if let Some(h) = self.dialog_win32_host.lock().unwrap_or_else(|p| p.into_inner()).take() {
+            h.stop();
+        }
+        self.audio_bridge.stop();
+        self.app_volume.shutdown();
         if let Some(srv) = self
             .cli_pipe_server
             .lock()
@@ -2076,6 +2184,11 @@ mod tests {
             input_stream_ring: Mutex::new(None),
             cli_pipe_server: Mutex::new(None),
             update_service: RwLock::new(None),
+            dialog_module: RwLock::new(None),
+            search_module: RwLock::new(None),
+            dialog_win32_host: Mutex::new(None),
+            app_volume: Arc::new(t3k_capture_record::AppVolumeController::new()),
+            audio_bridge: Arc::new(crate::audio_bridge::RecordingAudioBridge::new()),
             gesture_packet_count: AtomicU64::new(0),
             latest_cursor_xy: Mutex::new(None),
             hot_corner_tracker: Mutex::new(HotCornerRuntimeTracker::default()),

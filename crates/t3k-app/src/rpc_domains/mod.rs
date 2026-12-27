@@ -237,6 +237,13 @@ pub(crate) fn dispatch_p4_worker_job_with_opts(
     if let Some(obj) = job_payload.as_object_mut() {
         obj.entry("outputPath".to_string())
             .or_insert_with(|| json!(out_path.display().to_string()));
+        if mode == WorkerMode::Ocr {
+            let model_dir = data_dir.join("models").join("ocr").display().to_string();
+            obj.entry("modelDir".to_string())
+                .or_insert_with(|| json!(model_dir));
+            obj.entry("language".to_string())
+                .or_insert_with(|| json!("auto"));
+        }
     }
     let resolved_out_path = job_payload
         .get("outputPath")
@@ -404,6 +411,15 @@ pub(crate) fn probe_local_path_nonblocking(raw: &str) -> Result<PathBuf, RpcErro
     Ok(path)
 }
 
+/// QuickLook 专用非阻塞路径校验：仅拒空路径，将网络离线/超时/云占位交给 `QuickLookPreviewPayload` / `RichPreview` 生成降级卡片。
+pub(crate) fn probe_local_path_for_quicklook(raw: &str) -> Result<PathBuf, RpcError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(RpcError::new("INVALID_PARAMS", "missing 'path'"));
+    }
+    Ok(PathBuf::from(trimmed))
+}
+
 /// 打开目录或选中文件（经 `explorer.exe` 独立外壳进程，0 `ShellExecute`）。
 pub(crate) fn open_folder_or_select(path: &Path, select_item: bool) -> Result<(), String> {
     let mut cmd = Command::new("explorer.exe");
@@ -415,6 +431,29 @@ pub(crate) fn open_folder_or_select(path: &Path, select_item: bool) -> Result<()
     cmd.spawn()
         .map(|_| ())
         .map_err(|e| format!("launch explorer failed: {e}"))
+}
+
+/// 依据 `/general/fileManager` 配置经 `FileManagerLauncher` 打开目录或在父目录定位文件，失败时安全回退 `explorer.exe`。
+pub(crate) fn open_folder_or_select_with_config(
+    cfg: Option<&t3k_config::ConfigStore>,
+    path: &Path,
+    select_item: bool,
+) -> Result<(), String> {
+    let fm_val = cfg.and_then(|c| c.get_value("/general/fileManager"));
+    let fm_cfg = t3k_dialog::FileManagerLauncher::config_from_json(fm_val.as_ref());
+    let target = path.display().to_string();
+    let launched = if select_item {
+        t3k_dialog::FileManagerLauncher::reveal_item_in_folder(&fm_cfg, &target)
+    } else if path.is_dir() {
+        t3k_dialog::FileManagerLauncher::open_directory(&fm_cfg, &target)
+    } else {
+        false
+    };
+    if launched {
+        Ok(())
+    } else {
+        open_folder_or_select(path, select_item)
+    }
 }
 
 /// 校验并安全打开白名单协议 URL（仅放行 `http://` / `https://` / `ms-settings:` / `mailto:`）。
@@ -773,5 +812,345 @@ mod tests {
         assert!(fail_res["error"].as_str().unwrap_or("").contains("non-zero"));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn m6_integration_contracts_quicklook_migration_ocr_shell_and_audio_work_end_to_end() {
+        let root = make_full_test_root("M6Contracts");
+        let tmp = std::env::temp_dir().join(format!("t3k_m6_rpc_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        // 1. quicklook.inspect 必须返回顶层扁平 GPUI 字段，禁止嵌套 "preview" 包装
+        let sample_txt = tmp.join("readme.txt");
+        std::fs::write(&sample_txt, "hello m6 quicklook").unwrap();
+        let ql = root.dispatch_rpc(RpcRequest {
+            method: "quicklook.inspect".to_string(),
+            trace_id: "m6-ql".to_string(),
+            payload: json!({ "path": sample_txt.display().to_string() }),
+        });
+        assert!(ql.ok);
+        let ql_data = ql.data.unwrap();
+        assert!(ql_data.get("preview").is_none(), "quicklook.inspect must be flat");
+        for req_key in [
+            "exists",
+            "path",
+            "name",
+            "extension",
+            "type",
+            "isDirectory",
+            "size",
+            "formattedSize",
+            "modified",
+            "dataUri",
+            "imageWidth",
+            "imageHeight",
+            "designMeta",
+            "designFallback",
+            "dxfData",
+            "meshData",
+            "archiveData",
+            "fontData",
+            "lnkInfo",
+            "error",
+        ] {
+            assert!(ql_data.get(req_key).is_some(), "missing flat key: {req_key}");
+        }
+        assert_eq!(ql_data["exists"], json!(true));
+        assert_eq!(ql_data["extension"], json!("txt"));
+        assert_eq!(ql_data["type"], json!("code"));
+        assert_eq!(ql_data["content"], json!("hello m6 quicklook"));
+
+        // 2. system.inspectDataDirTarget 必须返回完整 14 字段 + system.migrateDataDir dryRunForTest 写盘作业描述
+        let target_dir = tmp.join("custom_data_target");
+        let insp = root.dispatch_rpc(RpcRequest {
+            method: "system.inspectDataDirTarget".to_string(),
+            trace_id: "m6-insp".to_string(),
+            payload: json!({ "path": target_dir.display().to_string() }),
+        });
+        assert!(insp.ok);
+        let insp_data = insp.data.unwrap();
+        for f in [
+            "ok",
+            "reason",
+            "reasonMessage",
+            "currentDir",
+            "rawTargetDir",
+            "effectiveTargetDir",
+            "defaultDataDir",
+            "adoptDir",
+            "hasExistingData",
+            "requiresSubdir",
+            "canAdopt",
+            "canMigrate",
+            "sourceBytes",
+            "targetFreeBytes",
+        ] {
+            assert!(insp_data.get(f).is_some(), "missing inspect field: {f}");
+        }
+        assert_eq!(insp_data["ok"], json!(true));
+
+        let mig = root.dispatch_rpc(RpcRequest {
+            method: "system.migrateDataDir".to_string(),
+            trace_id: "m6-mig".to_string(),
+            payload: json!({
+                "targetPath": target_dir.display().to_string(),
+                "dryRunForTest": true,
+            }),
+        });
+        assert!(mig.ok);
+        let mig_data = mig.data.unwrap();
+        assert_eq!(mig_data["success"], json!(true));
+        assert_eq!(mig_data["dryRun"], json!(true));
+        let job_file = PathBuf::from(mig_data["jobFilePath"].as_str().unwrap());
+        assert!(job_file.is_file());
+        let _ = std::fs::remove_file(&job_file);
+
+        // 3. system.updateShellMenuConfig & picasaViewer.{associateAll, unassociateAll} 走 ShellIntegrationManager (sandbox dry_run)
+        let sh = root.dispatch_rpc(RpcRequest {
+            method: "system.updateShellMenuConfig".to_string(),
+            trace_id: "m6-shell".to_string(),
+            payload: json!({ "searchFolder": true, "dryRunForTest": true }),
+        });
+        assert!(sh.ok);
+        let sh_data = sh.data.unwrap();
+        assert_eq!(sh_data["shellSync"]["dryRun"], json!(true));
+        assert_eq!(sh_data["shellSync"]["ok"], json!(true));
+
+        let pa = root.dispatch_rpc(RpcRequest {
+            method: "picasaViewer.associateAll".to_string(),
+            trace_id: "m6-pa".to_string(),
+            payload: json!({ "dryRunForTest": true }),
+        });
+        assert!(pa.ok);
+        assert_eq!(pa.data.unwrap()["report"]["associated"], json!(true));
+
+        // 4. windowManager.getVirtualDesktops 经 VirtualDesktopController 返回结构化桌面集合
+        let vd = root.dispatch_rpc(RpcRequest {
+            method: "windowManager.getVirtualDesktops".to_string(),
+            trace_id: "m6-vd".to_string(),
+            payload: json!({}),
+        });
+        assert!(vd.ok);
+        let vd_data = vd.data.unwrap();
+        assert!(vd_data["count"].as_u64().unwrap_or(0) >= 1);
+
+        // 5. recording.getCapabilities 含 audioDevices + BuiltinCommandBus 已注册音频命令
+        let cap = root.dispatch_rpc(RpcRequest {
+            method: "recording.getCapabilities".to_string(),
+            trace_id: "m6-rec".to_string(),
+            payload: json!({}),
+        });
+        assert!(cap.ok);
+        assert!(cap.data.unwrap().get("audioDevices").is_some());
+
+        let bus_res = root.coordinator().actions_bus().execute(
+            t3k_actions::BuiltinCommand::AppVolumeMute,
+            &t3k_actions::CommandExecutionContext::default(),
+        );
+        assert!(bus_res.dispatched);
+
+        // 6. translate.lookupWord 断网阻断 + ocr.recognizeVlm 推荐回退本地 P4 OCR (含 modelDir)
+        let _ = root.config().set_value("/network/airgapMode", json!(true));
+        let lw = root.dispatch_rpc(RpcRequest {
+            method: "translate.lookupWord".to_string(),
+            trace_id: "m6-lw".to_string(),
+            payload: json!({ "word": "hello" }),
+        });
+        assert!(!lw.ok);
+        assert_eq!(lw.error.unwrap().code, "E_AIRGAP_BLOCKED");
+
+        let vlm_blocked = root.dispatch_rpc(RpcRequest {
+            method: "ocr.recognizeVlm".to_string(),
+            trace_id: "m6-vlm-block".to_string(),
+            payload: json!({
+                "path": sample_txt.display().to_string(),
+                "baseUrl": "https://api.example.com/v1",
+                "model": "gpt-4o-mini",
+            }),
+        });
+        assert!(!vlm_blocked.ok);
+        assert_eq!(vlm_blocked.error.unwrap().code, "E_AIRGAP_BLOCKED");
+
+        let vlm = root.dispatch_rpc(RpcRequest {
+            method: "ocr.recognizeVlm".to_string(),
+            trace_id: "m6-vlm".to_string(),
+            payload: json!({
+                "path": sample_txt.display().to_string(),
+                "baseUrl": "https://api.example.com/v1",
+                "model": "gpt-4o-mini",
+                "fallbackLocal": true,
+            }),
+        });
+        assert!(vlm.ok);
+        let vlm_data = vlm.data.unwrap();
+        assert_eq!(vlm_data["fallbackUsed"], json!(true));
+        assert!(matches!(
+            vlm_data["vlmErrorCode"].as_str(),
+            Some("airgap_blocked" | "E_AIRGAP_BLOCKED")
+        ));
+        let _ = root.config().set_value("/network/airgapMode", json!(false));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn m6_gate2_regression_contracts_all_tracks_work_end_to_end() {
+        let root = make_full_test_root("M6Gate2");
+        let tmp = std::env::temp_dir().join(format!("t3k_m6_g2_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        // 1. Track 1: translate.testConnection 必须脱敏 ?key=... 与 apiKey，绝不明文回显
+        let tc = root.dispatch_rpc(RpcRequest {
+            method: "translate.testConnection".to_string(),
+            trace_id: "g2-tc".to_string(),
+            payload: json!({
+                "engine": "google",
+                "endpoint": "http://127.0.0.1:9/v1/test?key=SUPER_SECRET_QKEY",
+                "apiKey": "SK_LIVE_SECRET_HEADER",
+            }),
+        });
+        assert!(tc.ok);
+        let tc_str = tc.data.unwrap().to_string();
+        assert!(!tc_str.contains("SUPER_SECRET_QKEY"), "query key leaked: {tc_str}");
+        assert!(!tc_str.contains("SK_LIVE_SECRET_HEADER"), "apiKey leaked: {tc_str}");
+
+        // 2. Track 2: general.getFileManagerConfig & general.testFileManager 返回完整结构并拦截无效自定义 exe
+        let fm_cfg = root.dispatch_rpc(RpcRequest {
+            method: "general.getFileManagerConfig".to_string(),
+            trace_id: "g2-fmc".to_string(),
+            payload: json!({}),
+        });
+        assert!(fm_cfg.ok);
+        let fm_data = fm_cfg.data.unwrap();
+        assert!(fm_data.get("detected").is_some());
+        assert!(fm_data.get("effective").is_some());
+        assert!(fm_data.get("systemDefaultPresetId").is_some());
+
+        let fm_test = root.dispatch_rpc(RpcRequest {
+            method: "general.testFileManager".to_string(),
+            trace_id: "g2-fmt".to_string(),
+            payload: json!({
+                "mode": "custom",
+                "customExePath": tmp.join("missing_fm.exe").display().to_string(),
+            }),
+        });
+        assert!(fm_test.ok);
+        let fmt_data = fm_test.data.unwrap();
+        assert_eq!(fmt_data["success"], json!(false));
+        assert_eq!(fmt_data["errorCode"], json!("CUSTOM_EXE_NOT_FOUND"));
+
+        // 3. Track 5: general.getSettings 必须含 GPUI 数据目录展示字段
+        let gen_set = root.dispatch_rpc(RpcRequest {
+            method: "general.getSettings".to_string(),
+            trace_id: "g2-gs".to_string(),
+            payload: json!({}),
+        });
+        assert!(gen_set.ok);
+        let gs_data = gen_set.data.unwrap();
+        for key in [
+            "dataDirectory",
+            "defaultDataDirectory",
+            "isPortableMode",
+            "isPortable",
+            "isCustomDataDir",
+            "customDataDirFallbackActive",
+            "configuredCustomDataDirectory",
+        ] {
+            assert!(gs_data.get(key).is_some(), "missing general.getSettings field: {key}");
+        }
+
+        // 4. Track 5: system.migrateDataDir 支持 mode="adopt"（低磁盘空间仍允许接管且 cleanup_source=false）与 mode="reset_default"
+        let adopt_dir = tmp.join("existing_data");
+        std::fs::create_dir_all(&adopt_dir).unwrap();
+        std::fs::write(adopt_dir.join("config.json"), b"{}").unwrap();
+        let adopt_res = root.dispatch_rpc(RpcRequest {
+            method: "system.migrateDataDir".to_string(),
+            trace_id: "g2-adopt".to_string(),
+            payload: json!({
+                "mode": "adopt",
+                "targetPath": adopt_dir.display().to_string(),
+                "simulatedTargetFreeBytesForTest": 1u64,
+                "dryRunForTest": true,
+            }),
+        });
+        assert!(adopt_res.ok, "adopt failed: {:?}", adopt_res.error);
+        let adopt_data = adopt_res.data.unwrap();
+        assert_eq!(adopt_data["mode"], json!("adopt"));
+        let adopt_job_path = PathBuf::from(adopt_data["jobFilePath"].as_str().unwrap());
+        let adopt_job_json: Value =
+            serde_json::from_str(&std::fs::read_to_string(&adopt_job_path).unwrap()).unwrap();
+        assert_eq!(adopt_job_json["mode"], json!("adopt"));
+        assert_eq!(adopt_job_json["cleanupSource"], json!(false));
+        let _ = std::fs::remove_file(&adopt_job_path);
+
+        let reset_res = root.dispatch_rpc(RpcRequest {
+            method: "system.migrateDataDir".to_string(),
+            trace_id: "g2-reset".to_string(),
+            payload: json!({
+                "mode": "reset_default",
+                "dryRunForTest": true,
+            }),
+        });
+        assert!(reset_res.ok, "reset_default failed: {:?}", reset_res.error);
+        let reset_data = reset_res.data.unwrap();
+        assert_eq!(reset_data["mode"], json!("reset_default"));
+        let reset_job_path = PathBuf::from(reset_data["jobFilePath"].as_str().unwrap());
+        let _ = std::fs::remove_file(&reset_job_path);
+
+        // 5. Track 5: quicklook.inspect 对不可达路径返回降级卡片而不是 Err(PATH_PROBE_FAILED)；extractArchive 空 entryPath 归一
+        let missing_ql = root.dispatch_rpc(RpcRequest {
+            method: "quicklook.inspect".to_string(),
+            trace_id: "g2-ql-miss".to_string(),
+            payload: json!({ "path": tmp.join("nonexistent_doc.md").display().to_string() }),
+        });
+        assert!(missing_ql.ok);
+        assert_eq!(missing_ql.data.unwrap()["exists"], json!(false));
+
+        let fake_zip = tmp.join("demo.zip");
+        std::fs::write(&fake_zip, b"PK\x05\x06\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0").unwrap();
+        let ext = root.dispatch_rpc(RpcRequest {
+            method: "quicklook.extractArchive".to_string(),
+            trace_id: "g2-ext".to_string(),
+            payload: json!({
+                "path": fake_zip.display().to_string(),
+                "entryPath": "",
+            }),
+        });
+        assert!(ext.ok);
+        assert!(ext.data.unwrap().get("outputDir").is_some());
+
+        // 6. Track 4: /recording 新字段 + overlay.delegateWorker(record-encode) 安全处理 + 动态语言切换
+        let _ = root.config().set_value(
+            "/recording",
+            json!({
+                "captureSystemAudio": false,
+                "captureMicrophone": false,
+                "systemAudioVolume": 150,
+                "microphoneVolume": 60,
+                "voiceEnhance": false,
+            }),
+        );
+        root.coordinator().handle_resident_inbound(
+            ResidentRole::OverlayHost,
+            &t3k_ipc::HostEnvelope::event("recording", "startConfirm", json!({ "sessionId": "g2_s1" })),
+        );
+        let st = root.coordinator().audio_bridge().session_status();
+        assert!(st.running);
+        assert_eq!(st.session_id, "g2_s1");
+        assert!(!st.capture_status.system_audio_active);
+        assert!(!st.capture_status.microphone_active);
+        root.coordinator().handle_resident_inbound(
+            ResidentRole::OverlayHost,
+            &t3k_ipc::HostEnvelope::event(
+                "host",
+                "overlay.delegateWorker",
+                json!({ "workerMode": "record-encode", "action": "stop" }),
+            ),
+        );
+        assert!(!root.coordinator().audio_bridge().session_status().running);
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

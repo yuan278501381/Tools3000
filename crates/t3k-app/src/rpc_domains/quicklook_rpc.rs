@@ -12,8 +12,106 @@ use crate::settings_compat_rpc::patch_domain_object;
 
 use super::{
     copy_unicode_text_safely, dispatch_p4_worker_job, encode_base64_bytes, monotonic_now_ms,
-    notify_resident, open_folder_or_select, probe_local_path_nonblocking,
+    notify_resident, open_folder_or_select, open_folder_or_select_with_config,
+    probe_local_path_for_quicklook, probe_local_path_nonblocking,
 };
+
+fn build_quicklook_adapter_settings(cfg: &t3k_config::ConfigStore) -> t3k_dialog::QuickLookAdapterSettings {
+    let ql = cfg.get_value("/quickLook").unwrap_or_else(|| json!({}));
+    let adapters = ql.get("adapters").unwrap_or(&ql);
+    let read_flag = |k: &str| -> bool {
+        adapters
+            .get(k)
+            .or_else(|| ql.get(k))
+            .and_then(Value::as_bool)
+            .unwrap_or(true)
+    };
+    t3k_dialog::QuickLookAdapterSettings {
+        total_commander: read_flag("totalCommander"),
+        coodesker: read_flag("coodesker"),
+        one_commander: read_flag("oneCommander"),
+        arke: read_flag("arke"),
+        directory_opus: read_flag("directoryOpus"),
+        desktop360: read_flag("desktop360"),
+        file_dialog: read_flag("fileDialog"),
+        xyplorer: read_flag("xyplorer"),
+    }
+}
+
+fn is_rich_preview_extension(ext: &str) -> bool {
+    matches!(
+        ext,
+        "lnk"
+            | "dwg"
+            | "dwt"
+            | "dws"
+            | "dwf"
+            | "dwfx"
+            | "dxf"
+            | "psd"
+            | "psb"
+            | "svg"
+            | "ai"
+            | "eps"
+            | "cdr"
+            | "stl"
+            | "obj"
+            | "zip"
+            | "jar"
+            | "apk"
+            | "whl"
+            | "nupkg"
+            | "vsix"
+            | "xpi"
+            | "epub"
+            | "tar"
+            | "tgz"
+            | "gz"
+            | "7z"
+            | "rar"
+            | "ttf"
+            | "otf"
+            | "ttc"
+            | "woff"
+            | "woff2"
+    )
+}
+
+fn normalize_flat_inspect_payload(obj: &mut serde_json::Map<String, Value>, path: &Path) {
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    let name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_string();
+    obj.entry("success".to_string()).or_insert_with(|| json!(true));
+    obj.entry("exists".to_string()).or_insert_with(|| json!(false));
+    obj.entry("path".to_string())
+        .or_insert_with(|| json!(path.display().to_string()));
+    obj.entry("name".to_string()).or_insert_with(|| json!(name));
+    obj.entry("extension".to_string()).or_insert_with(|| json!(ext));
+    obj.entry("type".to_string()).or_insert_with(|| json!("binary"));
+    obj.entry("isDirectory".to_string()).or_insert_with(|| json!(false));
+    obj.entry("size".to_string()).or_insert_with(|| json!(0));
+    obj.entry("formattedSize".to_string())
+        .or_insert_with(|| json!("-"));
+    obj.entry("modified".to_string()).or_insert_with(|| json!("-"));
+    obj.entry("dataUri".to_string()).or_insert_with(|| json!(""));
+    obj.entry("imageWidth".to_string()).or_insert_with(|| json!(0));
+    obj.entry("imageHeight".to_string()).or_insert_with(|| json!(0));
+    obj.entry("designMeta".to_string()).or_insert_with(|| json!(""));
+    obj.entry("designFallback".to_string()).or_insert_with(|| json!(false));
+    obj.entry("dxfData".to_string()).or_insert(Value::Null);
+    obj.entry("meshData".to_string()).or_insert(Value::Null);
+    obj.entry("archiveData".to_string()).or_insert(Value::Null);
+    obj.entry("fontData".to_string()).or_insert(Value::Null);
+    obj.entry("lnkInfo".to_string()).or_insert(Value::Null);
+    obj.entry("error".to_string()).or_insert_with(|| json!(""));
+}
 
 fn enrich_quicklook_page_render_result(res: &mut Value, fallback_img: &Path, input_pdf: &Path) {
     let img_path = res
@@ -61,7 +159,7 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
         Ok(json!({ "success": true, "path": p.display().to_string() }))
     })?;
 
-    // 2. quicklook.extractArchive -> P4 office-pdf / safe zip extract guard
+    // 2. quicklook.extractArchive -> P4 WorkerMode::RichPreview (支持 ZIP/7z/RAR/TAR/TAR.GZ，保持 office_pdf 兼容)
     let reg_ea = root.registry();
     let dir_ea = data_dir.clone();
     root.register_host_fn("quicklook.extractArchive", move |req| {
@@ -81,40 +179,111 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
                 let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("archive");
                 dir_ea.join("tmp").join(format!("extract_{stem}_{}", monotonic_now_ms()))
             });
-        Ok(dispatch_p4_worker_job(
+        let entry_path = req
+            .payload
+            .get("entryPath")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let mut res = dispatch_p4_worker_job(
             &reg_ea,
             &dir_ea,
-            WorkerMode::OfficePdf,
+            WorkerMode::RichPreview,
             json!({
                 "action": "extract_archive",
-                "inputPath": p.display().to_string(),
+                "path": p.display().to_string(),
                 "outputDir": out_dir.display().to_string(),
+                "entryPath": entry_path,
+                "traceId": req.trace_id,
             }),
-        ))
+        );
+        if let Some(obj) = res.as_object_mut() {
+            let ext_cloned = obj.get("extractResult").cloned();
+            if let Some(Value::Object(er)) = ext_cloned {
+                if let Some(v) = er.get("outputDir") {
+                    obj.insert("outputDir".to_string(), v.clone());
+                }
+                if let Some(v) = er.get("extractedFiles") {
+                    if let Some(first) = v.as_array().and_then(|a| a.first()) {
+                        obj.entry("extractedFile".to_string())
+                            .or_insert_with(|| first.clone());
+                    }
+                    obj.insert("extractedFiles".to_string(), v.clone());
+                }
+                for key in ["extractedCount", "format", "skippedEncrypted", "rejectedEntries"] {
+                    if let Some(v) = er.get(key) {
+                        obj.entry(key.to_string()).or_insert_with(|| v.clone());
+                    }
+                }
+            }
+            obj.entry("outputDir".to_string())
+                .or_insert_with(|| json!(out_dir.display().to_string()));
+        }
+        Ok(res)
     })?;
 
-    // 3. quicklook.inspect
+    // 3. quicklook.inspect -> RichPreview(CAD/设计/3D/压缩包/字体/LNK) + quicklook.preview（顶层扁平对齐 GPUI）
     let br_ins = root.bridge();
+    let reg_ins = root.registry();
+    let dir_ins = data_dir.clone();
+    let cfg_ins = root.config();
     root.register_host_fn("quicklook.inspect", move |req| {
-        let raw = req
+        let mut raw_owned = req
             .payload
             .get("path")
             .and_then(Value::as_str)
-            .ok_or_else(|| RpcError::new("INVALID_PARAMS", "missing 'path'"))?;
-        let p = probe_local_path_nonblocking(raw)?;
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        if raw_owned.is_none() {
+            let sel_provider = t3k_dialog::QuickLookSelectionProvider::new();
+            sel_provider.set_settings(build_quicklook_adapter_settings(&cfg_ins));
+            let sel = sel_provider.resolve_selected_file_for_foreground();
+            if sel.status == t3k_dialog::QuickLookResolveStatus::MatchedFile
+                && !sel.file_path.trim().is_empty()
+            {
+                raw_owned = Some(sel.file_path);
+            }
+        }
+        let raw = raw_owned.ok_or_else(|| RpcError::new("INVALID_PARAMS", "missing 'path'"))?;
+        let p = probe_local_path_for_quicklook(&raw)?;
+        let ext = p
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+
+        if is_rich_preview_extension(&ext) {
+            let mut rich_res = dispatch_p4_worker_job(
+                &reg_ins,
+                &dir_ins,
+                WorkerMode::RichPreview,
+                json!({
+                    "action": "inspect",
+                    "path": p.display().to_string(),
+                    "traceId": req.trace_id,
+                }),
+            );
+            if rich_res.get("exists").is_some()
+                && let Some(obj) = rich_res.as_object_mut()
+            {
+                normalize_flat_inspect_payload(obj, &p);
+                return Ok(rich_res);
+            }
+        }
+
         let resp = br_ins.dispatch_sync(RpcRequest {
             method: "quicklook.preview".to_string(),
             trace_id: req.trace_id.clone(),
             payload: json!({ "path": p.display().to_string() }),
         });
-        let meta = std::fs::metadata(&p).ok();
-        Ok(json!({
-            "success": true,
-            "path": p.display().to_string(),
-            "sizeBytes": meta.as_ref().map(|m| m.len()).unwrap_or(0),
-            "isDir": meta.as_ref().map(|m| m.is_dir()).unwrap_or(false),
-            "preview": resp.data,
-        }))
+        let mut flat_obj = match resp.data {
+            Some(Value::Object(m)) => m,
+            _ => serde_json::Map::new(),
+        };
+        normalize_flat_inspect_payload(&mut flat_obj, &p);
+        Ok(Value::Object(flat_obj))
     })?;
 
     // 4. quicklook.ocrImage -> P4 WorkerMode::Ocr
@@ -293,6 +462,7 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
         ))
     })?;
 
+    let cfg_sif = root.config();
     root.register_host_fn("quicklook.showInFolder", move |req| {
         let raw = req
             .payload
@@ -301,7 +471,8 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
             .ok_or_else(|| RpcError::new("INVALID_PARAMS", "missing 'path'"))?;
         let p = probe_local_path_nonblocking(raw)?;
         let is_file = Path::new(&p).is_file();
-        open_folder_or_select(&p, is_file).map_err(|e| RpcError::new("SHOW_IN_FOLDER_FAILED", e))?;
+        open_folder_or_select_with_config(Some(&cfg_sif), &p, is_file)
+            .map_err(|e| RpcError::new("SHOW_IN_FOLDER_FAILED", e))?;
         Ok(json!({ "success": true, "path": p.display().to_string() }))
     })?;
 
@@ -454,5 +625,34 @@ mod tests {
         assert!(!png.exists());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn quicklook_adapter_settings_reads_config_store_flags() {
+        let cfg = t3k_config::ConfigStore::new();
+        let _ = cfg.set_value(
+            "/quickLook",
+            json!({
+                "adapters": {
+                    "totalCommander": false,
+                    "coodesker": false,
+                    "oneCommander": true,
+                    "arke": false,
+                    "directoryOpus": false,
+                    "desktop360": false,
+                    "fileDialog": true,
+                    "xyplorer": false,
+                }
+            }),
+        );
+        let s = build_quicklook_adapter_settings(&cfg);
+        assert!(!s.total_commander);
+        assert!(!s.coodesker);
+        assert!(s.one_commander);
+        assert!(!s.arke);
+        assert!(!s.directory_opus);
+        assert!(!s.desktop360);
+        assert!(s.file_dialog);
+        assert!(!s.xyplorer);
     }
 }

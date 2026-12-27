@@ -586,7 +586,7 @@ pub enum QuickLookSemanticBadge {
     Offline,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QuickLookPreviewPayload {
     pub exists: bool,
@@ -598,12 +598,35 @@ pub struct QuickLookPreviewPayload {
     pub path: String,
     pub name: String,
     pub extension: String,
+    #[serde(rename = "type")]
     pub file_type: String,
     pub is_directory: bool,
     pub size: u64,
     pub formatted_size: String,
+    pub modified: String,
     pub content: String,
     pub should_read_file_content: bool,
+    pub error: String,
+    pub data_uri: String,
+    pub image_width: u32,
+    pub image_height: u32,
+    pub design_meta: String,
+    pub design_fallback: bool,
+    pub encrypted: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folder_children: Vec<serde_json::Value>,
+    pub folder_total_dirs: usize,
+    pub folder_total_files: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dxf_data: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mesh_data: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive_data: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_data: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lnk_info: Option<serde_json::Value>,
 }
 
 pub fn format_file_size_human(bytes: u64) -> String {
@@ -704,8 +727,11 @@ pub fn resolve_preview_payload_from_probe(
             is_directory: false,
             size: 0,
             formatted_size: "-".to_string(),
+            modified: "-".to_string(),
             content: content.to_string(),
             should_read_file_content: false,
+            error: "network path unavailable".to_string(),
+            ..Default::default()
         };
     }
 
@@ -729,8 +755,10 @@ pub fn resolve_preview_payload_from_probe(
             is_directory: false,
             size: probe.file_size,
             formatted_size: format_file_size_human(probe.file_size),
+            modified: "-".to_string(),
             content: content.to_string(),
             should_read_file_content: false,
+            ..Default::default()
         };
     }
 
@@ -749,8 +777,11 @@ pub fn resolve_preview_payload_from_probe(
             is_directory: false,
             size: 0,
             formatted_size: "-".to_string(),
+            modified: "-".to_string(),
             content: String::new(),
             should_read_file_content: false,
+            error: format!("path probe failed: {:?}", probe.status),
+            ..Default::default()
         };
     }
 
@@ -774,9 +805,78 @@ pub fn resolve_preview_payload_from_probe(
         } else {
             format_file_size_human(size)
         },
+        modified: "-".to_string(),
         content: String::new(),
         should_read_file_content: !probe.is_directory,
+        ..Default::default()
     }
+}
+
+fn format_mtime_local(st: std::time::SystemTime) -> String {
+    let Ok(dur) = st.duration_since(std::time::UNIX_EPOCH) else {
+        return "-".to_string();
+    };
+    let secs = dur.as_secs();
+    let sec_day = secs % 86_400;
+    let hour = sec_day / 3600;
+    let min = (sec_day % 3600) / 60;
+    let z = (secs / 86_400) as i64 + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = mp + if mp < 10 { 3 } else { -9 };
+    let year = y + if m <= 2 { 1 } else { 0 };
+    format!("{year:04}-{m:02}-{d:02} {hour:02}:{min:02}")
+}
+
+fn encode_base64_preview_bytes(data: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for chunk in data.chunks(3) {
+        let b0 = chunk[0] as usize;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as usize;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as usize;
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[(triple >> 18) & 0x3F] as char);
+        out.push(TABLE[(triple >> 12) & 0x3F] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[(triple >> 6) & 0x3F] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[triple & 0x3F] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+fn parse_basic_image_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    // PNG IHDR
+    if bytes.len() >= 24 && &bytes[..8] == b"\x89PNG\r\n\x1a\n" {
+        let w = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+        let h = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+        return Some((w, h));
+    }
+    // GIF
+    if bytes.len() >= 10 && (&bytes[..6] == b"GIF87a" || &bytes[..6] == b"GIF89a") {
+        let w = u16::from_le_bytes([bytes[6], bytes[7]]) as u32;
+        let h = u16::from_le_bytes([bytes[8], bytes[9]]) as u32;
+        return Some((w, h));
+    }
+    // BMP
+    if bytes.len() >= 26 && &bytes[..2] == b"BM" {
+        let w = i32::from_le_bytes([bytes[18], bytes[19], bytes[20], bytes[21]]).unsigned_abs();
+        let h = i32::from_le_bytes([bytes[22], bytes[23], bytes[24], bytes[25]]).unsigned_abs();
+        return Some((w, h));
+    }
+    None
 }
 
 /// 经 `t3k_system::safe_path::probe_path_safe` 执行真实安全探测并生成 QuickLook 预览载荷。
@@ -786,7 +886,93 @@ pub fn probe_and_build_preview_payload(
     is_zh: bool,
 ) -> QuickLookPreviewPayload {
     let probe = probe_path_safe(std::path::Path::new(raw_file_path), opts);
-    resolve_preview_payload_from_probe(raw_file_path, &probe, is_zh)
+    let mut payload = resolve_preview_payload_from_probe(raw_file_path, &probe, is_zh);
+    if !payload.exists || payload.cloud_placeholder || payload.network_unavailable {
+        return payload;
+    }
+
+    let eff = Path::new(&payload.path);
+    if let Ok(meta) = std::fs::metadata(eff) {
+        if !payload.is_directory {
+            payload.size = meta.len();
+            payload.formatted_size = format_file_size_human(meta.len());
+        }
+        if let Ok(mtime) = meta.modified() {
+            payload.modified = format_mtime_local(mtime);
+        }
+    }
+
+    if payload.is_directory {
+        if let Ok(rd) = std::fs::read_dir(eff) {
+            for entry in rd.flatten().take(500) {
+                let ep = entry.path();
+                let meta = entry.metadata().ok();
+                let is_dir = meta.as_ref().is_some_and(|m| m.is_dir());
+                let size = if is_dir {
+                    0
+                } else {
+                    meta.as_ref().map_or(0, |m| m.len())
+                };
+                let modified = meta
+                    .as_ref()
+                    .and_then(|m| m.modified().ok())
+                    .map(format_mtime_local)
+                    .unwrap_or_else(|| "-".to_string());
+                if is_dir {
+                    payload.folder_total_dirs += 1;
+                } else {
+                    payload.folder_total_files += 1;
+                }
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let ext = ep
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(|s| s.to_ascii_lowercase())
+                    .unwrap_or_default();
+                payload.folder_children.push(serde_json::json!({
+                    "name": name,
+                    "path": ep.to_string_lossy(),
+                    "isDirectory": is_dir,
+                    "extension": ext,
+                    "size": size,
+                    "formattedSize": if is_dir { "-".to_string() } else { format_file_size_human(size) },
+                    "modified": modified,
+                }));
+            }
+        }
+    } else if payload.should_read_file_content {
+        if matches!(
+            payload.file_type.as_str(),
+            "code" | "markdown" | "csv" | "html"
+        ) && payload.size <= 256 * 1024
+            && let Ok(bytes) = std::fs::read(eff)
+        {
+            payload.content = String::from_utf8_lossy(&bytes).into_owned();
+        } else if payload.file_type == "image"
+            && payload.extension != "svg"
+            && payload.size > 0
+            && payload.size <= 8 * 1024 * 1024
+            && let Ok(bytes) = std::fs::read(eff)
+        {
+            let mime = match payload.extension.as_str() {
+                "png" => "image/png",
+                "jpg" | "jpeg" | "jfif" => "image/jpeg",
+                "webp" => "image/webp",
+                "gif" => "image/gif",
+                "bmp" => "image/bmp",
+                "ico" => "image/x-icon",
+                "avif" => "image/avif",
+                _ => "application/octet-stream",
+            };
+            if let Some((w, h)) = parse_basic_image_dimensions(&bytes) {
+                payload.image_width = w;
+                payload.image_height = h;
+            }
+            payload.data_uri = format!("data:{mime};base64,{}", encode_base64_preview_bytes(&bytes));
+        }
+    }
+
+    payload
 }
 
 #[cfg(test)]

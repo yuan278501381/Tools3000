@@ -28,6 +28,43 @@ pub struct HttpResponse {
     pub body: Vec<u8>,
 }
 
+/// 扩展 HTTP 请求选项（支持自定义超时、User-Agent 与代理设置）。
+#[derive(Debug, Clone)]
+pub struct HttpRequestOptions {
+    pub timeout_ms: i32,
+    pub user_agent: Option<String>,
+    pub proxy_url: Option<String>,
+    pub max_response_bytes: usize,
+}
+
+impl Default for HttpRequestOptions {
+    fn default() -> Self {
+        Self {
+            timeout_ms: DEFAULT_HTTP_TIMEOUT_MS,
+            user_agent: None,
+            proxy_url: None,
+            max_response_bytes: MAX_HTTP_MEMORY_BODY_BYTES,
+        }
+    }
+}
+
+/// 完整 HTTP 响应（含多条 `Set-Cookie` 与 `Content-Type` 响应头）。
+#[derive(Debug, Clone, Default)]
+pub struct HttpFullResponse {
+    pub status_code: u16,
+    pub body: Vec<u8>,
+    pub set_cookies: Vec<String>,
+    pub content_type: String,
+}
+
+/// SSE 流式 POST 响应元信息（非 2xx 时附带受限错误体）。
+#[derive(Debug, Clone, Default)]
+pub struct HttpSseOutcome {
+    pub status_code: u16,
+    pub content_type: String,
+    pub error_body: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 struct ParsedUrl {
     is_https: bool,
@@ -46,8 +83,14 @@ fn parse_http_url(raw: &str) -> Result<ParsedUrl, String> {
         return Err(format!("unsupported URL scheme: {trimmed}"));
     };
 
-    let (authority, path_and_query) = match rest.find('/') {
-        Some(idx) => (&rest[..idx], rest[idx..].to_string()),
+    let (authority, path_and_query) = match rest.find(['/', '?']) {
+        Some(idx) => {
+            if rest.as_bytes()[idx] == b'?' {
+                (&rest[..idx], format!("/{}", &rest[idx..]))
+            } else {
+                (&rest[..idx], rest[idx..].to_string())
+            }
+        }
         None => (rest, "/".to_string()),
     };
     if authority.is_empty() {
@@ -103,11 +146,17 @@ mod winhttp_dyn {
     type HInternet = *mut c_void;
 
     const WINHTTP_ACCESS_TYPE_DEFAULT_PROXY: u32 = 0;
+    const WINHTTP_ACCESS_TYPE_NAMED_PROXY: u32 = 3;
+    const WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY: u32 = 4;
     const WINHTTP_FLAG_SECURE: u32 = 0x0080_0000;
+    const WINHTTP_QUERY_CONTENT_TYPE: u32 = 1;
     const WINHTTP_QUERY_STATUS_CODE: u32 = 19;
+    const WINHTTP_QUERY_SET_COOKIE: u32 = 43;
     const WINHTTP_QUERY_FLAG_NUMBER: u32 = 0x2000_0000;
     const WINHTTP_ADDREQ_FLAG_ADD: u32 = 0x2000_0000;
     const WINHTTP_ADDREQ_FLAG_REPLACE: u32 = 0x8000_0000;
+    const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
+    const ERROR_WINHTTP_HEADER_NOT_FOUND: u32 = 12150;
 
     type WinHttpOpenFn =
         unsafe extern "system" fn(*const u16, u32, *const u16, *const u16, u32) -> HInternet;
@@ -202,35 +251,186 @@ mod winhttp_dyn {
         }
     }
 
+    fn normalize_proxy_spec(raw: &str) -> Option<String> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("direct") {
+            return None;
+        }
+        let stripped = trimmed
+            .strip_prefix("http://")
+            .or_else(|| trimmed.strip_prefix("https://"))
+            .unwrap_or(trimmed)
+            .trim_end_matches('/');
+        if stripped.is_empty() {
+            None
+        } else {
+            Some(stripped.to_string())
+        }
+    }
+
+    fn query_single_string_header(
+        api: &'static WinHttpApi,
+        req: HInternet,
+        query_flag: u32,
+    ) -> String {
+        let mut buf_bytes: u32 = 0;
+        let mut idx: u32 = 0;
+        let _ = unsafe {
+            (api.query_headers)(
+                req,
+                query_flag,
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                &mut buf_bytes,
+                &mut idx,
+            )
+        };
+        let err = unsafe { windows::Win32::Foundation::GetLastError().0 };
+        if err != ERROR_INSUFFICIENT_BUFFER || buf_bytes < 2 {
+            return String::new();
+        }
+        let mut wide = vec![0u16; (buf_bytes as usize) / 2 + 1];
+        let mut actual_bytes = (wide.len() * 2) as u32;
+        if unsafe {
+            (api.query_headers)(
+                req,
+                query_flag,
+                std::ptr::null(),
+                wide.as_mut_ptr().cast(),
+                &mut actual_bytes,
+                &mut idx,
+            )
+        } == 0
+        {
+            return String::new();
+        }
+        let char_len = (actual_bytes as usize) / 2;
+        String::from_utf16_lossy(&wide[..char_len.min(wide.len())])
+            .trim_end_matches('\0')
+            .to_string()
+    }
+
+    fn query_all_set_cookies(api: &'static WinHttpApi, req: HInternet) -> Vec<String> {
+        let mut cookies = Vec::new();
+        let mut dw_index: u32 = 0;
+        for _ in 0..64 {
+            let mut buf_bytes: u32 = 0;
+            let mut probe_idx = dw_index;
+            let _ = unsafe {
+                (api.query_headers)(
+                    req,
+                    WINHTTP_QUERY_SET_COOKIE,
+                    std::ptr::null(),
+                    std::ptr::null_mut(),
+                    &mut buf_bytes,
+                    &mut probe_idx,
+                )
+            };
+            let err = unsafe { windows::Win32::Foundation::GetLastError().0 };
+            if err == ERROR_WINHTTP_HEADER_NOT_FOUND
+                || err != ERROR_INSUFFICIENT_BUFFER
+                || buf_bytes < 2
+            {
+                break;
+            }
+            let mut wide = vec![0u16; (buf_bytes as usize) / 2 + 1];
+            let mut actual_bytes = (wide.len() * 2) as u32;
+            let ok = unsafe {
+                (api.query_headers)(
+                    req,
+                    WINHTTP_QUERY_SET_COOKIE,
+                    std::ptr::null(),
+                    wide.as_mut_ptr().cast(),
+                    &mut actual_bytes,
+                    &mut dw_index,
+                )
+            };
+            if ok == 0 {
+                break;
+            }
+            let char_len = (actual_bytes as usize) / 2;
+            let val = String::from_utf16_lossy(&wide[..char_len.min(wide.len())])
+                .trim_end_matches('\0')
+                .to_string();
+            if !val.is_empty() {
+                cookies.push(val);
+            }
+        }
+        cookies
+    }
+
+    pub struct ResponseMeta {
+        pub status_code: u16,
+        pub set_cookies: Vec<String>,
+        pub content_type: String,
+    }
+
     pub fn execute_request_streaming<F>(
         method: &str,
         url: &str,
         headers: &[(&str, &str)],
         body: Option<&[u8]>,
-        timeout_ms: i32,
+        options: &HttpRequestOptions,
         mut on_chunk: F,
-    ) -> Result<u16, String>
+    ) -> Result<ResponseMeta, String>
     where
-        F: FnMut(&[u8]) -> Result<(), String>,
+        F: FnMut(u16, &str, &[u8]) -> Result<(), String>,
     {
         let api = api()?;
         let parsed = parse_http_url(url)?;
-        let ua_w = to_wide_null("Tools3000/1.7 (Windows)");
-        let session = unsafe {
-            (api.open)(
-                ua_w.as_ptr(),
-                WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-                std::ptr::null(),
-                std::ptr::null(),
-                0,
-            )
+        let ua_str = options
+            .user_agent
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Tools3000/1.7 (Windows)");
+        let ua_w = to_wide_null(ua_str);
+
+        let proxy_spec = options
+            .proxy_url
+            .as_deref()
+            .and_then(normalize_proxy_spec);
+        let session = if let Some(ref p) = proxy_spec {
+            let proxy_w = to_wide_null(p);
+            unsafe {
+                (api.open)(
+                    ua_w.as_ptr(),
+                    WINHTTP_ACCESS_TYPE_NAMED_PROXY,
+                    proxy_w.as_ptr(),
+                    std::ptr::null(),
+                    0,
+                )
+            }
+        } else {
+            let auto_s = unsafe {
+                (api.open)(
+                    ua_w.as_ptr(),
+                    WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    0,
+                )
+            };
+            if auto_s.is_null() {
+                unsafe {
+                    (api.open)(
+                        ua_w.as_ptr(),
+                        WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                        std::ptr::null(),
+                        std::ptr::null(),
+                        0,
+                    )
+                }
+            } else {
+                auto_s
+            }
         };
         if session.is_null() {
             return Err("WinHttpOpen failed".to_string());
         }
         let _s_guard = HandleGuard(api, session);
 
-        let t_ms = timeout_ms.clamp(1_000, 120_000);
+        let t_ms = options.timeout_ms.clamp(1_000, 120_000);
         unsafe {
             let _ = (api.set_timeouts)(session, t_ms, t_ms, t_ms, t_ms);
         }
@@ -293,12 +493,14 @@ mod winhttp_dyn {
             (api.send_request)(req, std::ptr::null(), 0, body_ptr, body_len, body_len, 0)
         };
         if send_ok == 0 {
-            return Err(format!("WinHttpSendRequest failed for {url}"));
+            let err = unsafe { windows::Win32::Foundation::GetLastError().0 };
+            return Err(format!("WinHttpSendRequest failed ({err}) for {url}"));
         }
 
         let recv_ok = unsafe { (api.receive_response)(req, std::ptr::null_mut()) };
         if recv_ok == 0 {
-            return Err(format!("WinHttpReceiveResponse failed for {url}"));
+            let err = unsafe { windows::Win32::Foundation::GetLastError().0 };
+            return Err(format!("WinHttpReceiveResponse failed ({err}) for {url}"));
         }
 
         let mut status_code: u32 = 0;
@@ -317,11 +519,16 @@ mod winhttp_dyn {
             return Err("WinHttpQueryHeaders(STATUS_CODE) failed".to_string());
         }
 
+        let set_cookies = query_all_set_cookies(api, req);
+        let content_type = query_single_string_header(api, req, WINHTTP_QUERY_CONTENT_TYPE);
+        let status_u16 = status_code as u16;
+
         let mut buf = [0u8; 64 * 1024];
         loop {
             let mut avail: u32 = 0;
             if unsafe { (api.query_data_available)(req, &mut avail) } == 0 {
-                return Err("WinHttpQueryDataAvailable failed".to_string());
+                let err = unsafe { windows::Win32::Foundation::GetLastError().0 };
+                return Err(format!("WinHttpQueryDataAvailable failed ({err})"));
             }
             if avail == 0 {
                 break;
@@ -332,15 +539,138 @@ mod winhttp_dyn {
                 (api.read_data)(req, buf.as_mut_ptr().cast(), to_read, &mut read_bytes)
             } == 0
             {
-                return Err("WinHttpReadData failed".to_string());
+                let err = unsafe { windows::Win32::Foundation::GetLastError().0 };
+                return Err(format!("WinHttpReadData failed ({err})"));
             }
             if read_bytes == 0 {
                 break;
             }
-            on_chunk(&buf[..read_bytes as usize])?;
+            on_chunk(status_u16, &content_type, &buf[..read_bytes as usize])?;
         }
 
-        Ok(status_code as u16)
+        Ok(ResponseMeta {
+            status_code: status_u16,
+            set_cookies,
+            content_type,
+        })
+    }
+}
+
+/// 发起带完整选项的同步 HTTP/HTTPS 请求并采集全部 `Set-Cookie` 与响应元信息。
+pub fn http_request_with_options(
+    method: &str,
+    url: &str,
+    headers: &[(&str, &str)],
+    body: Option<&[u8]>,
+    options: &HttpRequestOptions,
+) -> Result<HttpFullResponse, String> {
+    #[cfg(windows)]
+    {
+        let cap = options
+            .max_response_bytes
+            .clamp(1024, MAX_HTTP_MEMORY_BODY_BYTES);
+        let mut out = Vec::new();
+        let meta = winhttp_dyn::execute_request_streaming(
+            method,
+            url,
+            headers,
+            body,
+            options,
+            |_status, _ct, chunk| {
+                if out.len().saturating_add(chunk.len()) > cap {
+                    return Err(format!("HTTP response exceeds {cap} bytes"));
+                }
+                out.extend_from_slice(chunk);
+                Ok(())
+            },
+        )?;
+        Ok(HttpFullResponse {
+            status_code: meta.status_code,
+            body: out,
+            set_cookies: meta.set_cookies,
+            content_type: meta.content_type,
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (method, url, headers, body, options);
+        Err("WinHTTP client is only supported on Windows".to_string())
+    }
+}
+
+/// 流式 POST SSE/NDJSON 逐行回调请求（`2xx` 逐行回调 `on_line`；非 `2xx` 采集错误响应体至 `HttpSseOutcome`）。
+pub fn http_post_sse_stream<F>(
+    url: &str,
+    headers: &[(&str, &str)],
+    body: &[u8],
+    options: &HttpRequestOptions,
+    mut on_line: F,
+) -> Result<HttpSseOutcome, String>
+where
+    F: FnMut(&str) -> Result<(), String>,
+{
+    #[cfg(windows)]
+    {
+        let cap = options
+            .max_response_bytes
+            .clamp(1024, MAX_HTTP_MEMORY_BODY_BYTES);
+        let mut line_buf: Vec<u8> = Vec::new();
+        let mut err_buf: Vec<u8> = Vec::new();
+        let mut total_seen = 0usize;
+
+        let meta = winhttp_dyn::execute_request_streaming(
+            "POST",
+            url,
+            headers,
+            Some(body),
+            options,
+            |status, _ct, chunk| {
+                total_seen = total_seen.saturating_add(chunk.len());
+                if total_seen > cap {
+                    return Err(format!("HTTP stream exceeds {cap} bytes"));
+                }
+                if !(200..300).contains(&status) {
+                    if err_buf.len() < 64 * 1024 {
+                        let take = (64 * 1024 - err_buf.len()).min(chunk.len());
+                        err_buf.extend_from_slice(&chunk[..take]);
+                    }
+                    return Ok(());
+                }
+                line_buf.extend_from_slice(chunk);
+                while let Some(nl_pos) = line_buf.iter().position(|&b| b == b'\n') {
+                    let raw_line = String::from_utf8_lossy(&line_buf[..nl_pos])
+                        .trim_end_matches('\r')
+                        .to_string();
+                    line_buf.drain(..=nl_pos);
+                    on_line(&raw_line)?;
+                }
+                Ok(())
+            },
+        )?;
+
+        if (200..300).contains(&meta.status_code) && !line_buf.is_empty() {
+            let tail = String::from_utf8_lossy(&line_buf)
+                .trim_end_matches('\r')
+                .to_string();
+            on_line(&tail)?;
+        }
+
+        let error_body = if !(200..300).contains(&meta.status_code) {
+            Some(String::from_utf8_lossy(&err_buf).into_owned())
+        } else {
+            None
+        };
+
+        Ok(HttpSseOutcome {
+            status_code: meta.status_code,
+            content_type: meta.content_type,
+            error_body,
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (url, headers, body, options, &mut on_line);
+        Err("WinHTTP SSE stream is only supported on Windows".to_string())
     }
 }
 
@@ -353,34 +683,21 @@ pub fn http_request(
     timeout_ms: i32,
     max_response_bytes: usize,
 ) -> Result<HttpResponse, String> {
-    #[cfg(windows)]
-    {
-        let cap = max_response_bytes.clamp(1024, MAX_HTTP_MEMORY_BODY_BYTES);
-        let mut out = Vec::new();
-        let status = winhttp_dyn::execute_request_streaming(
-            method,
-            url,
-            headers,
-            body,
+    let full = http_request_with_options(
+        method,
+        url,
+        headers,
+        body,
+        &HttpRequestOptions {
             timeout_ms,
-            |chunk| {
-                if out.len().saturating_add(chunk.len()) > cap {
-                    return Err(format!("HTTP response exceeds {cap} bytes"));
-                }
-                out.extend_from_slice(chunk);
-                Ok(())
-            },
-        )?;
-        Ok(HttpResponse {
-            status_code: status,
-            body: out,
-        })
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = (method, url, headers, body, timeout_ms, max_response_bytes);
-        Err("WinHTTP client is only supported on Windows".to_string())
-    }
+            max_response_bytes,
+            ..Default::default()
+        },
+    )?;
+    Ok(HttpResponse {
+        status_code: full.status_code,
+        body: full.body,
+    })
 }
 
 /// 流式下载 HTTP/HTTPS 资源至临时 `.part` 文件并在 HTTP 2xx 时原子落盘至 `dest_path`。
@@ -407,14 +724,18 @@ pub fn download_to_file(
             .map_err(|e| format!("create part file '{}' failed: {e}", part_path.display()))?;
         let mut written = 0u64;
         let cap = max_bytes.min(MAX_DOWNLOAD_FILE_BYTES);
+        let opts = HttpRequestOptions {
+            timeout_ms,
+            ..Default::default()
+        };
 
-        let status_res = winhttp_dyn::execute_request_streaming(
+        let meta_res = winhttp_dyn::execute_request_streaming(
             "GET",
             url,
             &[],
             None,
-            timeout_ms,
-            |chunk| {
+            &opts,
+            |_status, _ct, chunk| {
                 written = written.saturating_add(chunk.len() as u64);
                 if written > cap {
                     return Err(format!("download exceeds limit {cap} bytes"));
@@ -426,8 +747,8 @@ pub fn download_to_file(
         );
 
         drop(file);
-        let status = match status_res {
-            Ok(st) => st,
+        let status = match meta_res {
+            Ok(m) => m.status_code,
             Err(e) => {
                 let _ = std::fs::remove_file(&part_path);
                 return Err(e);
@@ -497,6 +818,109 @@ mod tests {
         assert_eq!(bytes, b"BINARY_MODEL_PAYLOAD_0123456789".len() as u64);
         assert_eq!(std::fs::read(&tmp).unwrap(), b"BINARY_MODEL_PAYLOAD_0123456789");
         let _ = std::fs::remove_file(&tmp);
+
+        srv.join().unwrap();
+    }
+
+    #[test]
+    fn winhttp_multi_set_cookie_and_sse_streaming_work_against_loopback() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().unwrap();
+
+        let srv = thread::spawn(move || {
+            for idx in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                let mut req_buf = Vec::new();
+                let mut tmp = [0u8; 2048];
+                let mut expected_total = None;
+                while let Ok(n) = stream.read(&mut tmp) {
+                    if n == 0 {
+                        break;
+                    }
+                    req_buf.extend_from_slice(&tmp[..n]);
+                    if expected_total.is_none()
+                        && let Some(hdr_end) = String::from_utf8_lossy(&req_buf).find("\r\n\r\n")
+                    {
+                        let hdr = String::from_utf8_lossy(&req_buf[..hdr_end]);
+                        let cl = hdr
+                            .lines()
+                            .find_map(|l| {
+                                let (k, v) = l.split_once(':')?;
+                                if k.trim().eq_ignore_ascii_case("Content-Length") {
+                                    v.trim().parse::<usize>().ok()
+                                } else {
+                                    None
+                                }
+                            })
+                            .unwrap_or(0);
+                        expected_total = Some(hdr_end + 4 + cl);
+                    }
+                    if let Some(total) = expected_total
+                        && req_buf.len() >= total
+                    {
+                        break;
+                    }
+                }
+                if idx == 0 {
+                    let body = b"OK_COOKIES";
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nSet-Cookie: MUID=abc123; Path=/\r\nSet-Cookie: SRCHUID=V=2&GUID=999; HttpOnly\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    stream.write_all(resp.as_bytes()).unwrap();
+                    stream.write_all(body).unwrap();
+                } else {
+                    let body = "data: {\"choices\":[{\"delta\":{\"content\":\"Hi \"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"Rust\"}}]}\n\ndata: [DONE]\n";
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    stream.write_all(resp.as_bytes()).unwrap();
+                    stream.write_all(body.as_bytes()).unwrap();
+                }
+                let _ = stream.flush();
+                let _ = stream.shutdown(std::net::Shutdown::Write);
+            }
+        });
+
+        let cookie_url = format!("http://{addr}/translator");
+        let full = http_request_with_options(
+            "GET",
+            &cookie_url,
+            &[],
+            None,
+            &HttpRequestOptions {
+                timeout_ms: 5_000,
+                user_agent: Some("Tools3000-Test/1.0".to_string()),
+                ..Default::default()
+            },
+        )
+        .expect("cookie request");
+        assert_eq!(full.status_code, 200);
+        assert_eq!(full.set_cookies.len(), 2);
+        assert!(full.set_cookies.iter().any(|c| c.starts_with("MUID=abc123")));
+        assert!(full.set_cookies.iter().any(|c| c.starts_with("SRCHUID=")));
+        assert_eq!(full.content_type, "text/plain");
+
+        let sse_url = format!("http://{addr}/v1/chat/completions");
+        let mut lines = Vec::new();
+        let sse = http_post_sse_stream(
+            &sse_url,
+            &[("Content-Type", "application/json")],
+            b"{\"stream\":true}",
+            &HttpRequestOptions::default(),
+            |line| {
+                if !line.is_empty() {
+                    lines.push(line.to_string());
+                }
+                Ok(())
+            },
+        )
+        .expect("sse stream");
+        assert_eq!(sse.status_code, 200);
+        assert_eq!(lines.len(), 3);
+        assert!(lines[2].contains("[DONE]"));
 
         srv.join().unwrap();
     }

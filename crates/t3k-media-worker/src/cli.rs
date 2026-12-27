@@ -1,8 +1,8 @@
-//! `Tools3000_Worker.exe` 命令行参数解析器与 9 大隔离工作模式路由定义。
+//! `Tools3000_Worker.exe` 命令行参数解析器与 10 大隔离工作模式路由定义。
 
 use std::path::PathBuf;
 
-/// 方案 A+ 域 4 独立高危隔离进程支持的 9 大工作模式。
+/// 方案 A+ 域 4 独立高危隔离进程支持的 10 大工作模式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WorkerMode {
     /// `--worker=record-encode`: 录屏音视频硬编/软编短命隔离进程 (`T3RE v1` + SHM)。
@@ -23,11 +23,13 @@ pub enum WorkerMode {
     OfficePdf,
     /// `--worker=ole-drag`: 独立 STA COM 线程执行 `OleInitialize` + `IDataObject` + `IDropSource` + `DoDragDrop`。
     OleDrag,
+    /// `--worker=rich-preview`: 隔离 QuickLook CAD/设计/3D/压缩包/字体/LNK 探测与解压。
+    RichPreview,
 }
 
 impl WorkerMode {
-    /// 全部 9 大隔离工作模式列表（供遍历测试与自检）。
-    pub const ALL: [Self; 9] = [
+    /// 全部 10 大隔离工作模式列表（供遍历测试与自检）。
+    pub const ALL: [Self; 10] = [
         Self::RecordEncode,
         Self::StudioExport,
         Self::MediaProbe,
@@ -37,6 +39,7 @@ impl WorkerMode {
         Self::ShellMenu,
         Self::OfficePdf,
         Self::OleDrag,
+        Self::RichPreview,
     ];
 
     pub fn parse(raw: &str) -> Option<Self> {
@@ -50,6 +53,7 @@ impl WorkerMode {
             "shell-menu" => Some(Self::ShellMenu),
             "office-pdf" => Some(Self::OfficePdf),
             "ole-drag" => Some(Self::OleDrag),
+            "rich-preview" | "rich_preview" => Some(Self::RichPreview),
             _ => None,
         }
     }
@@ -65,6 +69,7 @@ impl WorkerMode {
             Self::ShellMenu => "shell-menu",
             Self::OfficePdf => "office-pdf",
             Self::OleDrag => "ole-drag",
+            Self::RichPreview => "rich-preview",
         }
     }
 }

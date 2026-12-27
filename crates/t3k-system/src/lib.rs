@@ -8,17 +8,21 @@ pub mod audit;
 pub mod auto_theme;
 pub mod capabilities;
 pub mod constants;
+pub mod data_dir_migration;
 pub mod dpapi;
 pub mod events;
 pub mod fs_atomic;
 pub mod game_policy;
 pub mod gpo_registry;
+pub mod lnk_parser;
 pub mod password_guard;
 pub mod paths;
 pub mod power_policy;
 pub mod safe_path;
+pub mod shell_integration;
 pub mod shutdown;
 pub mod stats;
+pub mod virtual_desktop;
 
 pub use audit::{
     AuditLogger, AuditLoggerConfig, AuditRecord, format_unix_millis_utc, format_utc_now_iso8601,
@@ -66,8 +70,33 @@ pub use game_policy::{
 pub use paths::{
     DataDirResolveInput, DataDirSource, KNOWN_DATA_ENTRIES, ResolvedDataDir,
     is_known_tools3000_data_entry, is_local_drive_subdirectory, is_unc_or_device_path,
-    read_configured_custom_data_dir_from_registry, resolve_app_data_directory,
-    resolve_data_dir_with_probe, trim_path_text, validate_and_probe_custom_data_dir,
+    read_configured_custom_data_dir_from_registry, read_portable_compat_custom_data_dir_txt,
+    resolve_app_data_directory, resolve_data_dir_with_probe, trim_path_text,
+    validate_and_probe_custom_data_dir,
+};
+pub use data_dir_migration::{
+    DataDirInspectInput, DataDirInspectResult, DataDirMigrationJob, DataDirMigrationResult,
+    MigrationPhase, clear_custom_data_dir_pointer, default_result_file_path,
+    execute_migration_job, inspect_target as inspect_data_dir_target,
+    read_custom_data_dir_pointer, read_job_file as read_migration_job_file,
+    read_result_file as read_migration_result_file, run_cold_migration_job,
+    write_custom_data_dir_pointer, write_job_file as write_migration_job_file,
+    write_result_file as write_migration_result_file,
+};
+pub use lnk_parser::{
+    LnkMetadata, LnkParseOptions, expand_env_vars, parse_lnk_bytes, parse_lnk_file,
+    resolve_local_lnk_target, resolve_local_lnk_target_dir,
+};
+pub use t3k_isolation::query_current_process_user_sid;
+pub use shell_integration::{
+    ALL_SHELL_ACTIONS, ALL_SHELL_SCOPES, PICASA_MANAGED_EXTENSIONS, PICASA_PROG_ID,
+    PicasaAssociationReport, ShellContextAction, ShellContextConfig, ShellIntegrationManager,
+    ShellMenuScope, ShellPlannedVerb, ShellScopeMenuPlan, ShellSyncReport,
+};
+pub use virtual_desktop::{
+    DEFAULT_VIRTUAL_DESKTOPS_REG_BASE, VDM_INTERNAL_CANDIDATES, VdmInternalCandidate,
+    VirtualDesktopController, VirtualDesktopMigrationDecision, VirtualDesktopSwitchPlan,
+    VirtualDesktopTopologySnapshot, format_guid_braced, guid_from_le_bytes, guid_to_le_bytes,
 };
 pub use power_policy::{
     InputIsolationOutcome, PBT_APM_POWER_STATUS_CHANGE, PBT_APM_RESUME_AUTOMATIC,

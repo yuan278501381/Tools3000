@@ -10,7 +10,9 @@ use t3k_config::ConfigStore;
 use zeroize::Zeroize;
 
 use crate::constants::{
-    ALL_SUPPORTED_PROFILE_KINDS, DEFAULT_CLAUDE_BASE_URL, DEFAULT_CLAUDE_MODEL,
+    ALL_SUPPORTED_PROFILE_KINDS, DEFAULT_ALI_TRANSLATE_REGION, DEFAULT_CLAUDE_BASE_URL,
+    DEFAULT_CLAUDE_MODEL, DEFAULT_GEMINI_BASE_URL, DEFAULT_GEMINI_MODEL,
+    DEFAULT_GOOGLE_API_BASE_URL, DEFAULT_OLLAMA_BASE_URL, DEFAULT_OLLAMA_MODEL,
     DEFAULT_OPENAI_BASE_URL, DEFAULT_OPENAI_MODEL, DEFAULT_PROVIDER,
     DEFAULT_SECONDARY_TARGET_LANG, DEFAULT_SELECTION_ICON_BLACKLIST, DEFAULT_TENCENT_TMT_REGION,
     DEFAULT_TIMEOUT_MS, DEFAULT_VOLC_TRANSLATE_REGION, DPAPI_SECRET_PREFIX, FREE_PRIMARY_EDGE,
@@ -18,9 +20,10 @@ use crate::constants::{
     MAX_TIMEOUT_MS, MAX_TRANSLATION_PROFILES, MIN_TIMEOUT_MS, PROFILE_ID_CLAUDE_LEGACY,
     PROFILE_ID_DEEPL_LEGACY, PROFILE_ID_EDGE_FREE, PROFILE_ID_GOOGLE_FREE,
     PROFILE_ID_INDEX_TRANSLATE, PROFILE_ID_OPENAI_LEGACY, PROMPT_PRESET_ACCURATE,
-    PROVIDER_AUTO_FREE, PROVIDER_AZURE_TRANSLATOR, PROVIDER_BAIDU, PROVIDER_CLAUDE,
-    PROVIDER_DEEPL, PROVIDER_EDGE_FREE, PROVIDER_GOOGLE_FREE, PROVIDER_INDEX_TRANSLATE,
-    PROVIDER_NIUTRANS, PROVIDER_OPENAI_COMPATIBLE, PROVIDER_TENCENT_TMT, PROVIDER_VOLC_TRANSLATE,
+    PROVIDER_ALI_TRANSLATE, PROVIDER_AUTO_FREE, PROVIDER_AZURE_TRANSLATOR, PROVIDER_BAIDU,
+    PROVIDER_CLAUDE, PROVIDER_DEEPL, PROVIDER_EDGE_FREE, PROVIDER_GEMINI, PROVIDER_GOOGLE_API,
+    PROVIDER_GOOGLE_FREE, PROVIDER_INDEX_TRANSLATE, PROVIDER_NIUTRANS, PROVIDER_OLLAMA,
+    PROVIDER_OPENAI_COMPATIBLE, PROVIDER_TENCENT_TMT, PROVIDER_VOLC_TRANSLATE, PROVIDER_YOUDAO,
     TARGET_LANG_AUTO,
 };
 use crate::policy::{
@@ -28,7 +31,7 @@ use crate::policy::{
     normalize_prompt_preset, sanitize_compare_engines,
 };
 
-/// 翻译提供方类型枚举（含 `AutoFree` 与全部 11 类独立槽位）。
+/// 翻译提供方类型枚举（含 `AutoFree` 与全部 16 类独立槽位）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TranslationProviderKind {
@@ -44,6 +47,11 @@ pub enum TranslationProviderKind {
     IndexTranslate = 9,
     EdgeFree = 10,
     GoogleFree = 11,
+    GoogleApi = 12,
+    AliTranslate = 13,
+    Youdao = 14,
+    Gemini = 15,
+    Ollama = 16,
 }
 
 impl TranslationProviderKind {
@@ -52,14 +60,19 @@ impl TranslationProviderKind {
             PROVIDER_OPENAI_COMPATIBLE => Self::OpenAiCompatible,
             PROVIDER_DEEPL => Self::DeepL,
             PROVIDER_CLAUDE => Self::Claude,
+            PROVIDER_GEMINI => Self::Gemini,
+            PROVIDER_OLLAMA => Self::Ollama,
             PROVIDER_NIUTRANS => Self::NiuTrans,
             PROVIDER_BAIDU => Self::Baidu,
+            PROVIDER_YOUDAO => Self::Youdao,
             PROVIDER_TENCENT_TMT => Self::TencentTmt,
             PROVIDER_VOLC_TRANSLATE => Self::VolcTranslate,
+            PROVIDER_ALI_TRANSLATE => Self::AliTranslate,
             PROVIDER_AZURE_TRANSLATOR => Self::AzureTranslator,
             PROVIDER_INDEX_TRANSLATE => Self::IndexTranslate,
             PROVIDER_EDGE_FREE => Self::EdgeFree,
             PROVIDER_GOOGLE_FREE => Self::GoogleFree,
+            PROVIDER_GOOGLE_API => Self::GoogleApi,
             _ => Self::AutoFree,
         }
     }
@@ -172,32 +185,39 @@ pub fn normalize_profile_kind(raw: &str) -> String {
         "free_auto" => PROVIDER_AUTO_FREE.to_string(),
         "edge" | "free_edge" | "microsoft_edge" => PROVIDER_EDGE_FREE.to_string(),
         "google" | "free_google" => PROVIDER_GOOGLE_FREE.to_string(),
+        "google_cloud" | "google_translate_api" => PROVIDER_GOOGLE_API.to_string(),
         "bilibili" => PROVIDER_INDEX_TRANSLATE.to_string(),
         "tencent" => PROVIDER_TENCENT_TMT.to_string(),
         "volc" | "volcengine" => PROVIDER_VOLC_TRANSLATE.to_string(),
+        "ali" | "aliyun" | "alimt" => PROVIDER_ALI_TRANSLATE.to_string(),
+        "youdao_v3" => PROVIDER_YOUDAO.to_string(),
+        "google_gemini" => PROVIDER_GEMINI.to_string(),
+        "local_ollama" => PROVIDER_OLLAMA.to_string(),
         "azure" => PROVIDER_AZURE_TRANSLATOR.to_string(),
         other => other.to_string(),
     }
 }
 
-/// 判断 kind 是否属于 11 类受支持的独立服务槽位。
+/// 判断 kind 是否属于 16 类受支持的独立服务槽位。
 pub fn is_supported_profile_kind(kind: &str) -> bool {
     ALL_SUPPORTED_PROFILE_KINDS.contains(&kind)
 }
 
-/// 判断 provider 是否合法（含 `auto_free` 与全部 11 类独立槽位）。
+/// 判断 provider 是否合法（含 `auto_free` 与全部 16 类独立槽位）。
 pub fn is_supported_provider_id(provider: &str) -> bool {
     provider == PROVIDER_AUTO_FREE || is_supported_profile_kind(provider)
 }
 
-/// 判断 kind 是否为 5 大区域/传统专业机翻引擎。
+/// 判断 kind 是否为区域/传统专业机翻引擎。
 pub fn is_regional_provider_kind(kind: &str) -> bool {
     matches!(
         kind,
         PROVIDER_NIUTRANS
             | PROVIDER_BAIDU
+            | PROVIDER_YOUDAO
             | PROVIDER_TENCENT_TMT
             | PROVIDER_VOLC_TRANSLATE
+            | PROVIDER_ALI_TRANSLATE
             | PROVIDER_AZURE_TRANSLATOR
     )
 }
@@ -207,6 +227,7 @@ pub fn default_region_for_kind(kind: &str) -> &'static str {
     match kind {
         PROVIDER_TENCENT_TMT => DEFAULT_TENCENT_TMT_REGION,
         PROVIDER_VOLC_TRANSLATE => DEFAULT_VOLC_TRANSLATE_REGION,
+        PROVIDER_ALI_TRANSLATE => DEFAULT_ALI_TRANSLATE_REGION,
         _ => "",
     }
 }
@@ -316,6 +337,27 @@ pub fn sanitize_profile_for_storage(raw: &TranslationProfile) -> TranslationProf
             if is_keyless_public_openai_url(&p.base_url) {
                 p.api_key.clear();
                 p.app_id.clear();
+            }
+        }
+        PROVIDER_GOOGLE_API => {
+            if p.base_url.is_empty() {
+                p.base_url = DEFAULT_GOOGLE_API_BASE_URL.to_string();
+            }
+        }
+        PROVIDER_GEMINI => {
+            if p.base_url.is_empty() {
+                p.base_url = DEFAULT_GEMINI_BASE_URL.to_string();
+            }
+            if p.model.is_empty() {
+                p.model = DEFAULT_GEMINI_MODEL.to_string();
+            }
+        }
+        PROVIDER_OLLAMA => {
+            if p.base_url.is_empty() {
+                p.base_url = DEFAULT_OLLAMA_BASE_URL.to_string();
+            }
+            if p.model.is_empty() {
+                p.model = DEFAULT_OLLAMA_MODEL.to_string();
             }
         }
         kind if is_regional_provider_kind(kind) && p.region.is_empty() => {

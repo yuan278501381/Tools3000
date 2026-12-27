@@ -36,6 +36,7 @@ use crate::constants::{
     HIGH_RES_HEVC_UPGRADE_AREA_PX, MF_D3D11_H264_ENCODER_ID, MF_D3D11_HEVC_ENCODER_ID,
 };
 use crate::mf_d3d11::probe_mf_d3d11_hardware_encoders;
+use crate::wasapi_capture::{AudioDeviceInfo, enumerate_audio_devices};
 use crate::worker_protocol::RecProbeStatusSlot;
 
 /// 录屏目标容器与编码格式。
@@ -826,6 +827,8 @@ pub struct RecordingEncoderCapabilityReport {
 pub struct RecordingCapabilitiesReport {
     pub capture_backends: Vec<String>,
     pub encoders: Vec<EncoderCapabilityItem>,
+    #[serde(default, rename = "audioDevices")]
+    pub audio_devices: Vec<AudioDeviceInfo>,
     pub gpu_encoding: RecordingGpuProbeReport,
     pub encoder_capabilities: RecordingEncoderCapabilityReport,
 }
@@ -1007,6 +1010,7 @@ pub fn probe_full_recording_capabilities(
             "gdi_bitblt_fallback".to_string(),
         ],
         encoders,
+        audio_devices: enumerate_audio_devices(),
         gpu_encoding: RecordingGpuProbeReport {
             d3d11_available: mf_probe.d3d11_available,
             d3d11_feature_level: mf_probe.d3d11_feature_level,
@@ -1029,5 +1033,27 @@ pub fn probe_full_recording_capabilities(
             ffmpeg_error: String::new(),
         },
         encoder_capabilities: enc_caps,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn capabilities_report_serializes_audio_devices_camel_case() {
+        let report = RecordingCapabilitiesReport {
+            audio_devices: vec![crate::wasapi_capture::AudioDeviceInfo {
+                id: "dev_1".to_string(),
+                name: "Speakers".to_string(),
+                system_audio: true,
+                default_device: true,
+            }],
+            ..RecordingCapabilitiesReport::default()
+        };
+        let v = serde_json::to_value(&report).unwrap();
+        assert_eq!(v["audioDevices"][0]["id"], "dev_1");
+        assert_eq!(v["audioDevices"][0]["systemAudio"], true);
+        assert_eq!(v["audioDevices"][0]["defaultDevice"], true);
     }
 }

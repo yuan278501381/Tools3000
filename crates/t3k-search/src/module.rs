@@ -35,6 +35,10 @@ use crate::constants::{
     RPC_SEARCH_UPDATE_SETTINGS, RPC_SEARCH_WINDOW_HIDDEN, RPC_SEARCH_WINDOW_SHOWN,
     SEARCH_CONFIG_POINTER, SEARCH_CONFIG_SCHEMA_VERSION, SEARCH_I18N_NAMESPACE, SEARCH_MODULE_ID,
 };
+use crate::everything_ipc::{
+    EverythingIpcBridge, EverythingIpcQuery, EverythingIpcQueryReply, EverythingIpcResultItem,
+    translate_external_query,
+};
 use crate::folder_worker::{
     UserFolderIndexWorker, parse_and_sanitize_indexed_folders_json,
 };
@@ -68,6 +72,8 @@ pub struct SearchSettingsSnapshot {
     pub pinned_items: Value,
     pub pinned_categories: Value,
     pub web_search: Value,
+    #[serde(default)]
+    pub everything_ipc_compat: bool,
 }
 
 impl Default for SearchSettingsSnapshot {
@@ -95,6 +101,7 @@ impl Default for SearchSettingsSnapshot {
             pinned_items: Value::Array(Vec::new()),
             pinned_categories: Value::Array(Vec::new()),
             web_search: json!({ "enabled": true, "showInResults": true }),
+            everything_ipc_compat: false,
         }
     }
 }
@@ -105,8 +112,9 @@ pub struct SearchFeatureModule {
     catalog: Arc<Mutex<SearchCatalog>>,
     history: Arc<Mutex<Vec<String>>>,
     folder_worker: Arc<UserFolderIndexWorker>,
-    pipe_client: Arc<SearchPipeClient>,
+    pipe_client: Arc<Mutex<Arc<SearchPipeClient>>>,
     next_query_id: Arc<AtomicU64>,
+    everything_bridge: Arc<Mutex<EverythingIpcBridge>>,
 }
 
 impl Default for SearchFeatureModule {
@@ -117,10 +125,24 @@ impl Default for SearchFeatureModule {
 
 impl SearchFeatureModule {
     pub fn new() -> Self {
+        let user_sid = t3k_system::query_current_process_user_sid().unwrap_or_default();
+        let pipe_token = std::env::var("TOOLS3000_SEARCH_PIPE_TOKEN")
+            .ok()
+            .or_else(|| std::env::var("TOOLS3000_PIPE_TOKEN").ok())
+            .unwrap_or_default();
+        Self::with_pipe_identity(user_sid, pipe_token, false)
+    }
+
+    /// 使用显式 UserSID / PipeToken / 便携模式构造（确保 EverythingIpcBridge 与 search.query 连接真实 SearchService 管道）。
+    pub fn with_pipe_identity(
+        client_sid: impl Into<String>,
+        pipe_token: impl Into<String>,
+        force_portable: bool,
+    ) -> Self {
         let pipe_client = Arc::new(SearchPipeClient::new(
-            "",
-            "",
-            false,
+            client_sid,
+            pipe_token,
+            force_portable,
             Arc::new(Win32SearchPipeTransport),
         ));
         Self::with_components(
@@ -140,9 +162,34 @@ impl SearchFeatureModule {
             catalog,
             history: Arc::new(Mutex::new(Vec::new())),
             folder_worker,
-            pipe_client,
+            pipe_client: Arc::new(Mutex::new(pipe_client)),
             next_query_id: Arc::new(AtomicU64::new(1)),
+            everything_bridge: Arc::new(Mutex::new(EverythingIpcBridge::new())),
         }
+    }
+
+    /// 运行时热更新 `SearchPipeClient` 端点身份（如写入 `pipe_token` / `client_sid`）。
+    pub fn configure_pipe_identity(
+        &self,
+        client_sid: impl Into<String>,
+        pipe_token: impl Into<String>,
+        force_portable: bool,
+    ) {
+        let next = Arc::new(SearchPipeClient::new(
+            client_sid,
+            pipe_token,
+            force_portable,
+            Arc::new(Win32SearchPipeTransport),
+        ));
+        *self.pipe_client.lock().unwrap_or_else(|e| e.into_inner()) = next;
+    }
+
+    pub fn set_pipe_client(&self, client: Arc<SearchPipeClient>) {
+        *self.pipe_client.lock().unwrap_or_else(|e| e.into_inner()) = client;
+    }
+
+    pub fn everything_bridge(&self) -> &Arc<Mutex<EverythingIpcBridge>> {
+        &self.everything_bridge
     }
 
     pub fn catalog(&self) -> &Arc<Mutex<SearchCatalog>> {
@@ -153,15 +200,72 @@ impl SearchFeatureModule {
         &self.folder_worker
     }
 
-    pub fn pipe_client(&self) -> &Arc<SearchPipeClient> {
-        &self.pipe_client
+    pub fn pipe_client(&self) -> Arc<SearchPipeClient> {
+        Arc::clone(&self.pipe_client.lock().unwrap_or_else(|e| e.into_inner()))
     }
+}
+
+fn build_ipc_query_handler(
+    pipe_client_slot: Arc<Mutex<Arc<SearchPipeClient>>>,
+    next_query_id: Arc<AtomicU64>,
+) -> crate::everything_ipc::QueryHandler {
+    Arc::new(move |ipc_q: &EverythingIpcQuery| {
+        let translated = translate_external_query(ipc_q);
+        if translated.query.trim().is_empty() {
+            return EverythingIpcQueryReply::default();
+        }
+        let qid = next_query_id.fetch_add(1, Ordering::AcqRel);
+        let max_results = (ipc_q.max_results as usize).clamp(1, 2000);
+        let pipe_client = Arc::clone(&pipe_client_slot.lock().unwrap_or_else(|e| e.into_inner()));
+        let resp = pipe_client.query_files(
+            &translated.query,
+            qid,
+            max_results,
+            false,
+            &[],
+            true,
+            true,
+            None,
+        );
+        let mut items = Vec::with_capacity(resp.items.len());
+        let mut total_folders = 0u32;
+        let mut total_files = 0u32;
+        for hit in resp.items {
+            if hit.is_directory {
+                total_folders += 1;
+            } else {
+                total_files += 1;
+            }
+            let (parent, name) = crate::everything_ipc::split_full_path(&hit.path);
+            let file_name = if name.is_empty() { hit.name } else { name };
+            items.push(EverythingIpcResultItem {
+                file_name,
+                path: parent,
+                full_path: hit.path,
+                is_directory: hit.is_directory,
+                file_size: hit.size,
+                date_created: 0,
+                date_modified: hit.last_write_time,
+                date_accessed: 0,
+                file_attributes: if hit.is_directory { 0x10 } else { 0x80 },
+            });
+        }
+        EverythingIpcQueryReply {
+            total_folders,
+            total_files,
+            total_items: items.len() as u32,
+            items,
+        }
+    })
 }
 
 fn apply_settings_update(
     settings_arc: &Arc<Mutex<SearchSettingsSnapshot>>,
     folder_worker: &Arc<UserFolderIndexWorker>,
     catalog: &Arc<Mutex<SearchCatalog>>,
+    everything_bridge: &Arc<Mutex<EverythingIpcBridge>>,
+    pipe_client_slot: &Arc<Mutex<Arc<SearchPipeClient>>>,
+    next_query_id: &Arc<AtomicU64>,
     params: &Value,
 ) -> Value {
     let Some(obj) = params.as_object() else {
@@ -241,6 +345,50 @@ fn apply_settings_update(
     if let Some(v) = obj.get("indexedFolders") {
         let parsed = parse_and_sanitize_indexed_folders_json(v);
         folder_worker.set_configs(parsed);
+    }
+    if obj.contains_key("clientSid") || obj.contains_key("pipeToken") || obj.contains_key("forcePortable") {
+        let sid = obj
+            .get("clientSid")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .unwrap_or_else(|| t3k_system::query_current_process_user_sid().unwrap_or_default());
+        let token = obj
+            .get("pipeToken")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let force_portable = obj
+            .get("forcePortable")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let next = Arc::new(SearchPipeClient::new(
+            sid,
+            token,
+            force_portable,
+            Arc::new(Win32SearchPipeTransport),
+        ));
+        *pipe_client_slot.lock().unwrap_or_else(|e| e.into_inner()) = next;
+    }
+    let mut sync_ipc_target: Option<bool> = None;
+    if let Some(v) = obj.get("everythingIpcCompat").and_then(Value::as_bool)
+        && cfg.everything_ipc_compat != v
+    {
+        cfg.everything_ipc_compat = v;
+        sync_ipc_target = Some(v);
+    }
+    drop(cfg);
+
+    if let Some(enable_ipc) = sync_ipc_target {
+        let mut bridge = everything_bridge.lock().unwrap_or_else(|e| e.into_inner());
+        if enable_ipc {
+            let handler = build_ipc_query_handler(
+                Arc::clone(pipe_client_slot),
+                Arc::clone(next_query_id),
+            );
+            let _ = bridge.start(handler, None, None);
+        } else {
+            bridge.stop();
+        }
     }
     json!({ "success": true })
 }
@@ -364,7 +512,8 @@ impl FeatureModule for SearchFeatureModule {
 
                 let qid = qid_gen.fetch_add(1, Ordering::AcqRel);
                 let only_folders = parsed.kind == QueryPrefixKind::FolderOnly;
-                let resp = pipe.query_files(
+                let pipe_snap = Arc::clone(&pipe.lock().unwrap_or_else(|e| e.into_inner()));
+                let resp = pipe_snap.query_files(
                     raw_query,
                     qid,
                     limit,
@@ -490,11 +639,18 @@ impl FeatureModule for SearchFeatureModule {
         // 4. search.getServiceStatus (纯只读探测，绝不拉起服务)
         {
             let pipe = Arc::clone(&self.pipe_client);
+            let bridge = Arc::clone(&self.everything_bridge);
             router.register_fn(SEARCH_MODULE_ID, RPC_SEARCH_GET_SERVICE_STATUS, move |_req| {
-                let running = pipe.is_service_running_now(1);
+                let pipe_snap = Arc::clone(&pipe.lock().unwrap_or_else(|e| e.into_inner()));
+                let running = pipe_snap.is_service_running_now(1);
+                let ev_status = bridge
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .status();
                 Ok(json!({
                     "running": running,
                     "status": if running { "ready" } else { "stopped" },
+                    "everythingIpc": ev_status,
                 }))
             })?;
         }
@@ -511,8 +667,19 @@ impl FeatureModule for SearchFeatureModule {
             let settings = Arc::clone(&self.settings);
             let fw = Arc::clone(&self.folder_worker);
             let cat = Arc::clone(&self.catalog);
+            let br = Arc::clone(&self.everything_bridge);
+            let pipe = Arc::clone(&self.pipe_client);
+            let qid = Arc::clone(&self.next_query_id);
             router.register_fn(SEARCH_MODULE_ID, method, move |req| {
-                Ok(apply_settings_update(&settings, &fw, &cat, &req.payload))
+                Ok(apply_settings_update(
+                    &settings,
+                    &fw,
+                    &cat,
+                    &br,
+                    &pipe,
+                    &qid,
+                    &req.payload,
+                ))
             })?;
         }
 
@@ -659,6 +826,10 @@ impl FeatureModule for SearchFeatureModule {
     }
 
     fn on_deactivate(&self) -> Result<(), String> {
+        self.everything_bridge
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .stop();
         self.folder_worker.shutdown();
         t3k_info!("停用搜索宿主模块 (t3k-search)");
         Ok(())

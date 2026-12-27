@@ -1,6 +1,7 @@
 //! `translate.*` (11) / `todo.*` (10) / `backup.*` (6) / `feedback.*` (7) / `history.*` (3) 补齐路由。
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde_json::{Value, json};
 use t3k_extension_sdk::{RpcError, RpcRequest};
@@ -110,15 +111,43 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
 
     let comp_lw = root.compliance();
     let cfg_lw = root.config();
-    let br_lw = root.bridge();
     root.register_host_fn("translate.lookupWord", move |req| {
-        check_airgap(&comp_lw, &cfg_lw, "translate.lookupWord", "translate_api")?;
-        let resp = br_lw.dispatch_sync(RpcRequest {
-            method: "translate.multiTranslate".to_string(),
-            trace_id: req.trace_id.clone(),
-            payload: req.payload.clone(),
-        });
-        Ok(resp.data.unwrap_or_else(|| json!({ "success": resp.ok })))
+        let word = req
+            .payload
+            .get("word")
+            .or_else(|| req.payload.get("text"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        if word.is_empty() {
+            return Err(RpcError::new("INVALID_PARAMS", "missing 'word'"));
+        }
+        let endpoint_ov = req
+            .payload
+            .get("endpointOverride")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let timeout_ms = req
+            .payload
+            .get("timeoutMs")
+            .and_then(Value::as_i64)
+            .unwrap_or(5_000) as i32;
+        let result = crate::translate_gateway::execute_dictionary_lookup(
+            &cfg_lw,
+            Some(&comp_lw),
+            word,
+            endpoint_ov,
+            timeout_ms,
+        );
+        if result.error == "E_AIRGAP_BLOCKED" {
+            return Err(RpcError::new(
+                "E_AIRGAP_BLOCKED",
+                "airgap mode blocks dictionary lookup",
+            ));
+        }
+        serde_json::to_value(&result)
+            .map_err(|e| RpcError::new("SERIALIZE_FAILED", e.to_string()))
     })?;
 
     let reg_ow = root.registry();
@@ -136,39 +165,73 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
         ))
     })?;
 
+    let tts_player = Arc::new(crate::tts_player::TtsPlayer::new(
+        root.config(),
+        Some(root.compliance()),
+    ));
     let comp_tts = root.compliance();
     let cfg_tts = root.config();
-    let reg_tts = root.registry();
-    let br_tts = root.bridge();
+    let tts_speak = Arc::clone(&tts_player);
     root.register_host_fn("translate.speakTts", move |req| {
-        if req.payload.get("online").and_then(Value::as_bool).unwrap_or(false) {
+        let online = req.payload.get("online").and_then(Value::as_bool).unwrap_or(false);
+        if online {
             check_airgap(&comp_tts, &cfg_tts, "translate.speakTts", "tts_online")?;
         }
-        Ok(notify_resident(
-            &reg_tts,
-            &br_tts,
-            ResidentRole::OverlayHost,
-            "translate",
-            "speakTts",
-            req.payload.clone(),
-            true,
-            false,
-        ))
+        let text = req
+            .payload
+            .get("text")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if text.is_empty() {
+            return Err(RpcError::new("INVALID_PARAMS", "missing 'text'"));
+        }
+        let tts_req = crate::tts_player::TtsRequest {
+            text,
+            lang_hint: req
+                .payload
+                .get("langHint")
+                .or_else(|| req.payload.get("lang"))
+                .and_then(Value::as_str)
+                .unwrap_or("auto")
+                .to_string(),
+            rate: req
+                .payload
+                .get("rate")
+                .and_then(Value::as_i64)
+                .unwrap_or(0)
+                .clamp(-10, 10) as i32,
+            online,
+            provider: req
+                .payload
+                .get("provider")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            endpoint_override: req
+                .payload
+                .get("endpointOverride")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            timeout_ms: req
+                .payload
+                .get("timeoutMs")
+                .and_then(Value::as_i64)
+                .unwrap_or(8_000) as i32,
+        };
+        let outcome = tts_speak.speak(&tts_req);
+        if outcome.error_code == "E_AIRGAP_BLOCKED" {
+            return Err(RpcError::new("E_AIRGAP_BLOCKED", outcome.error_message));
+        }
+        serde_json::to_value(&outcome)
+            .map_err(|e| RpcError::new("SERIALIZE_FAILED", e.to_string()))
     })?;
 
-    let reg_stts = root.registry();
-    let br_stts = root.bridge();
+    let tts_stop = Arc::clone(&tts_player);
     root.register_host_fn("translate.stopTts", move |_req| {
-        Ok(notify_resident(
-            &reg_stts,
-            &br_stts,
-            ResidentRole::OverlayHost,
-            "translate",
-            "stopTts",
-            json!({}),
-            true,
-            false,
-        ))
+        tts_stop.stop();
+        Ok(json!({ "success": true, "stopped": true }))
     })?;
 
     let comp_tc = root.compliance();
@@ -221,6 +284,7 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
         }
 
         let mut headers = Vec::new();
+        let mut secrets = Vec::<&str>::new();
         if let Some(key) = req
             .payload
             .get("apiKey")
@@ -229,23 +293,25 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
             .filter(|s| !s.is_empty())
         {
             headers.push(("Authorization".to_string(), format!("Bearer {key}")));
+            secrets.push(key);
         }
         let header_refs: Vec<(&str, &str)> =
             headers.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        let safe_url = t3k_translate::redact_sensitive_text(&probe_url, &secrets);
         let t0 = std::time::Instant::now();
         match crate::http_client::http_request("GET", &probe_url, &header_refs, None, 8_000, 1024 * 1024) {
             Ok(resp) => Ok(json!({
                 "ok": resp.status_code < 500,
                 "engine": engine,
-                "url": probe_url,
+                "url": safe_url,
                 "status": resp.status_code,
                 "elapsedMs": t0.elapsed().as_millis() as u64,
             })),
             Err(err) => Ok(json!({
                 "ok": false,
                 "engine": engine,
-                "url": probe_url,
-                "error": err,
+                "url": safe_url,
+                "error": t3k_translate::redact_sensitive_text(&err, &secrets),
             })),
         }
     })?;

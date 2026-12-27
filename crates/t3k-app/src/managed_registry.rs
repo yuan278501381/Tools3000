@@ -65,12 +65,12 @@ unsafe extern "system" {
     ) -> i32;
 }
 
-const EXE_HOST_CORE: &str = "Tools3000.exe";
+pub(crate) const EXE_HOST_CORE: &str = "Tools3000.exe";
 const EXE_GPUI_HOST: &str = "Tools3000_GpuiHost.exe";
 const EXE_OVERLAY_HOST: &str = "Tools3000_Overlay.exe";
 const EXE_WORKER: &str = "Tools3000_Worker.exe";
 const EXE_SEARCH_SERVICE: &str = "Tools3000_Service.exe";
-const EXE_VIEWER: &str = "Tools3000_Picasa_Viewer.exe";
+pub(crate) const EXE_VIEWER: &str = "Tools3000_Picasa_Viewer.exe";
 
 const EPHEMERAL_BREAKER_WINDOW_MS: u64 = 60_000;
 const EPHEMERAL_BREAKER_MAX_FAILURES: usize = 2;
@@ -113,7 +113,7 @@ impl ResidentRole {
     }
 }
 
-/// P4 短命 Worker 9 大受控模式（+ Search IFilter 沙箱）。
+/// P4 短命 Worker 10 大受控模式（+ Search IFilter 沙箱）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum WorkerMode {
@@ -126,6 +126,7 @@ pub enum WorkerMode {
     ShellMenu,
     OfficePdf,
     OleDrag,
+    RichPreview,
     SearchIFilter,
 }
 
@@ -141,6 +142,7 @@ impl WorkerMode {
             Self::ShellMenu => "shell-menu",
             Self::OfficePdf => "office-pdf",
             Self::OleDrag => "ole-drag",
+            Self::RichPreview => "rich-preview",
             Self::SearchIFilter => "ifilter-worker",
         }
     }
@@ -156,6 +158,7 @@ impl WorkerMode {
             "shell-menu" | "shell_menu" => Some(Self::ShellMenu),
             "office-pdf" | "office_pdf" => Some(Self::OfficePdf),
             "ole-drag" | "ole_drag" => Some(Self::OleDrag),
+            "rich-preview" | "rich_preview" => Some(Self::RichPreview),
             "ifilter-worker" | "ifilter_worker" => Some(Self::SearchIFilter),
             _ => None,
         }

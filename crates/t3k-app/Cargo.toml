@@ -60,6 +60,9 @@ serde.workspace = true
 serde_json.workspace = true
 windows = { package = "windows", version = "0.101.0", features = [
     "Win32_Foundation",
+    "Win32_Media_Audio",
+    "Win32_Media_Multimedia",
+    "Win32_Media_Speech",
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_System_Com",
@@ -69,6 +72,7 @@ windows = { package = "windows", version = "0.101.0", features = [
     "Win32_System_RemoteDesktop",
     "Win32_System_Threading",
     "Win32_System_Variant",
+    "Win32_UI_Accessibility",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",

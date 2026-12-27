@@ -141,3 +141,57 @@ impl WorkerDispatcher {
         handler.run(ctx)
     }
 }
+
+/// `--worker=rich-preview` 隔离作业载体（透传 `RichPreviewRequest` 字段与宿主要求的 `outputPath`）。
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RichPreviewWorkerJob {
+    #[serde(flatten)]
+    request: crate::modes::RichPreviewRequest,
+    #[serde(default)]
+    output_path: Option<String>,
+}
+
+/// `--worker=rich-preview` 的 `WorkerHandler` 适配器（M6 集成装配）。
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RichPreviewWorkerHandler;
+
+impl WorkerHandler for RichPreviewWorkerHandler {
+    fn mode(&self) -> WorkerMode {
+        WorkerMode::RichPreview
+    }
+
+    fn name(&self) -> &'static str {
+        "t3k_rich_preview_worker"
+    }
+
+    fn run(&self, ctx: &WorkerContext) -> Result<i32, WorkerError> {
+        let Some(job_path) = ctx.args.job_file.as_ref() else {
+            return Err(WorkerError::MissingRequiredArg("--job"));
+        };
+        let raw = std::fs::read_to_string(job_path)
+            .map_err(|e| WorkerError::Io(format!("read rich-preview job failed: {e}")))?;
+        let mut job: RichPreviewWorkerJob = serde_json::from_str(&raw)
+            .map_err(|e| WorkerError::InvalidJob(format!("invalid rich-preview job json: {e}")))?;
+        if job.request.trace_id.is_empty()
+            && let Some(tid) = ctx.args.trace_id.as_deref()
+        {
+            job.request.trace_id = tid.to_string();
+        }
+        if ctx.is_canceled() {
+            return Err(WorkerError::Canceled);
+        }
+
+        let resp = crate::modes::RichPreviewHandler::execute_request(&job.request);
+        let json_text = serde_json::to_string(&resp)
+            .map_err(|e| WorkerError::ExecutionFailed(format!("serialize rich-preview: {e}")))?;
+
+        if let Some(out_path) = job.output_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            t3k_system::atomic_write_str(std::path::Path::new(out_path), &json_text)
+                .map_err(|e| WorkerError::Io(format!("write rich-preview output failed: {e}")))?;
+        } else {
+            println!("{json_text}");
+        }
+        Ok(0)
+    }
+}

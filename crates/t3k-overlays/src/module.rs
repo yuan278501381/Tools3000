@@ -274,7 +274,11 @@ impl FeatureModule for OverlaysFeatureModule {
                 obj.get("workBottom").and_then(Value::as_i64).unwrap_or(1040) as i32,
             );
             let dpi = obj.get("dpiScale").and_then(Value::as_f64).unwrap_or(1.0) as f32;
-            let file_type = obj.get("fileType").and_then(Value::as_str).unwrap_or("document");
+            let file_type = obj
+                .get("type")
+                .or_else(|| obj.get("fileType"))
+                .and_then(Value::as_str)
+                .unwrap_or("document");
             let cw = obj.get("contentWidth").and_then(Value::as_i64).unwrap_or(0) as i32;
             let ch = obj.get("contentHeight").and_then(Value::as_i64).unwrap_or(0) as i32;
             let fallback = obj

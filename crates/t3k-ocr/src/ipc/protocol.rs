@@ -3,6 +3,7 @@
 
 use std::io::{Read, Write};
 
+use serde::{Deserialize, Serialize};
 use t3k_isolation::RuntimeNamespace;
 
 use crate::types::{DeepOcrRunStats, OcrError, OcrRecognitionStage, OcrResult, PixelRect};
@@ -38,13 +39,14 @@ pub const LOW_RAM_OCR_IDLE_THRESHOLD_BYTES: u64 = 10 * 1024 * 1024 * 1024;
 pub const SOFT_TRIM_HIGH_RAM_THRESHOLD_BYTES: u64 = 14 * 1024 * 1024 * 1024;
 pub const HIGH_RAM_OCR_IDLE_THRESHOLD_BYTES: u64 = 28 * 1024 * 1024 * 1024;
 
-/// 独立 OCR Worker 控制指令（与 `worker_proto::Command` 1:1 对齐）。
+/// 独立 OCR Worker 控制指令（与 `worker_proto::Command` 1:1 对齐，扩展 `SetConfig = 4`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
 pub enum WorkerCommand {
     Ping = 1,
     Recognize = 2,
     Shutdown = 3,
+    SetConfig = 4,
 }
 
 impl WorkerCommand {
@@ -53,9 +55,20 @@ impl WorkerCommand {
             1 => Some(Self::Ping),
             2 => Some(Self::Recognize),
             3 => Some(Self::Shutdown),
+            4 => Some(Self::SetConfig),
             _ => None,
         }
     }
+}
+
+/// `WorkerCommand::SetConfig` 可选配置载荷（UTF-8 JSON `{"language": ..., "modelDir": ...}`）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetConfigPayload {
+    #[serde(default)]
+    pub language: Option<String>,
+    #[serde(default)]
+    pub model_dir: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -238,6 +251,20 @@ pub fn read_recognize_meta<R: Read>(r: &mut R) -> Result<RecognizeMeta, OcrError
         step_bytes: read_i32_le(r)?,
         image_bytes: read_u64_le(r)?,
     })
+}
+
+/// 写入 `WorkerCommand::SetConfig` 载荷（4 字节小端长度 + UTF-8 JSON）。
+pub fn write_set_config<W: Write>(w: &mut W, cfg: &SetConfigPayload) -> Result<(), OcrError> {
+    let json =
+        serde_json::to_string(cfg).map_err(|e| OcrError::ProtocolError(e.to_string()))?;
+    write_string(w, &json)
+}
+
+/// 读取 `WorkerCommand::SetConfig` 载荷。
+pub fn read_set_config<R: Read>(r: &mut R) -> Result<SetConfigPayload, OcrError> {
+    let raw = read_string(r)?;
+    serde_json::from_str(&raw)
+        .map_err(|e| OcrError::ProtocolError(format!("invalid SetConfig JSON: {e}")))
 }
 
 /// 写入前导状态阶段事件帧（`status = 100`）。
@@ -739,5 +766,23 @@ mod tests {
         assert!(resident.enable_soft_trim);
         assert!(resident.disable_idle_exit);
         assert_eq!(resident.stage1_seconds, 90);
+    }
+
+    #[test]
+    fn set_config_command_roundtrip_preserves_language_and_model_dir() {
+        let mut wire = Vec::new();
+        write_request_header(&mut wire, RequestHeader::new(WorkerCommand::SetConfig)).unwrap();
+        let cfg = SetConfigPayload {
+            language: Some("cyrillic".to_string()),
+            model_dir: Some(r"D:\Tools3000Data\models\ocr".to_string()),
+        };
+        write_set_config(&mut wire, &cfg).unwrap();
+
+        let mut cur = Cursor::new(&wire);
+        let hdr = read_request_header(&mut cur).unwrap();
+        assert_eq!(hdr.command, WorkerCommand::SetConfig);
+        assert_eq!(hdr.version, PROTOCOL_VERSION);
+        let decoded = read_set_config(&mut cur).unwrap();
+        assert_eq!(decoded, cfg);
     }
 }

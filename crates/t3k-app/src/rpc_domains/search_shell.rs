@@ -13,7 +13,8 @@ use crate::managed_registry::{ResidentRole, WorkerMode};
 
 use super::{
     check_and_set_pointer, copy_unicode_text_safely, dispatch_p4_worker_job, monotonic_now_ms,
-    notify_resident, open_folder_or_select, probe_local_path_nonblocking,
+    notify_resident, open_folder_or_select, open_folder_or_select_with_config,
+    probe_local_path_nonblocking,
 };
 
 pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
@@ -276,6 +277,7 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
         ))
     })?;
 
+    let cfg_of = root.config();
     root.register_host_fn("search.openFolder", move |req| {
         let raw = req
             .payload
@@ -284,7 +286,8 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
             .ok_or_else(|| RpcError::new("INVALID_PARAMS", "missing 'path'"))?;
         let p = probe_local_path_nonblocking(raw)?;
         let dir = if p.is_file() { p.parent().unwrap_or(&p) } else { &p };
-        open_folder_or_select(dir, false).map_err(|e| RpcError::new("OPEN_FOLDER_FAILED", e))?;
+        open_folder_or_select_with_config(Some(&cfg_of), dir, false)
+            .map_err(|e| RpcError::new("OPEN_FOLDER_FAILED", e))?;
         Ok(json!({ "success": true, "path": dir.display().to_string() }))
     })?;
 

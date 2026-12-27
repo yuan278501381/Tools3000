@@ -7071,6 +7071,7 @@ dependencies = [
  "gif 0.13.3",
  "image-webp",
  "png 0.17.16",
+ "resvg",
  "serde",
  "serde_json",
  "t3k-capture-markup",
@@ -7080,6 +7081,8 @@ dependencies = [
  "t3k-logging",
  "t3k-ocr",
  "t3k-system",
+ "ttf-parser",
+ "usvg",
  "windows 0.101.0",
  "windows-core 0.101.0",
 ]
@@ -7230,8 +7233,12 @@ name = "t3k-translate"
 version = "1.7.25"
 dependencies = [
  "base64 0.23.1",
+ "hex",
+ "hmac",
+ "md-5",
  "serde",
  "serde_json",
+ "sha2",
  "t3k-config",
  "t3k-extension-sdk",
  "t3k-logging",

@@ -184,6 +184,20 @@ pub fn read_configured_custom_data_dir_from_registry(subkey: &str) -> Option<Pat
     }
 }
 
+/// 便携/历史只读兼容指针读取：仅当 `<exe_dir>\custom_data_dir.txt` 存在时只读解析首行本地路径，
+/// 标准安装模式下绝不向 `Program Files` 等安装目录写此文件。
+pub fn read_portable_compat_custom_data_dir_txt(exe_dir: &Path) -> Option<PathBuf> {
+    let txt_path = exe_dir.join("custom_data_dir.txt");
+    let content = fs::read_to_string(txt_path).ok()?;
+    let first_line = content.lines().next().unwrap_or("");
+    let cleaned = trim_path_text(first_line);
+    if cleaned.is_empty() {
+        return None;
+    }
+    let p = PathBuf::from(&cleaned);
+    (p.is_absolute() && is_local_drive_subdirectory(&cleaned)).then_some(p)
+}
+
 /// 4 级优先级数据目录核心解析函数（支持可注入可写校验器，100% 离线确定性单测）。
 pub fn resolve_data_dir_with_probe<F>(
     input: &DataDirResolveInput,
@@ -281,6 +295,7 @@ pub fn resolve_app_data_directory(ns: &RuntimeNamespace) -> ResolvedDataDir {
         format!(r"Software\{}", ns.prefix)
     };
     let registry_data_dir = read_configured_custom_data_dir_from_registry(&reg_subkey)
+        .or_else(|| read_portable_compat_custom_data_dir_txt(&exe_dir))
         .map(|p| p.to_string_lossy().to_string());
 
     let input = DataDirResolveInput {

@@ -289,10 +289,33 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
     let cfg_aa = root.config();
     let sync_aa = root.domain_sync();
     let comp_aa = root.compliance();
-    root.register_host_fn("picasaViewer.associateAll", move |_req| {
-        let spawned = reg_aa.spawn_viewer_demoted(&["--register-silent".to_string()]);
+    let ns_aa = root.namespace().clone();
+    root.register_host_fn("picasaViewer.associateAll", move |req| {
+        let dry_run = req
+            .payload
+            .get("dryRunForTest")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+            || ns_aa.prefix != t3k_isolation::constants::PROD_NAMESPACE_PREFIX;
+        let viewer_exe =
+            crate::supervisor::resolve_host_bin_dir().join(crate::managed_registry::EXE_VIEWER);
+        let assoc = t3k_system::ShellIntegrationManager::associate_picasa_viewer(
+            &viewer_exe,
+            None,
+            dry_run,
+        );
+        let spawned = if !dry_run && viewer_exe.is_file() {
+            reg_aa.spawn_viewer_demoted(&["--register-silent".to_string()]).ok()
+        } else {
+            None
+        };
         let _ = check_and_set_pointer(&comp_aa, &cfg_aa, &sync_aa, "picasaViewer.associateAll", "/picasa_viewer/enabled", json!(true));
-        Ok(json!({ "success": spawned.is_ok(), "pid": spawned.as_ref().ok().map(|o| o.pid) }))
+        Ok(json!({
+            "success": assoc.is_ok(),
+            "dryRun": dry_run,
+            "pid": spawned.as_ref().map(|o| o.pid),
+            "report": assoc.ok(),
+        }))
     })?;
 
     let reg_lv = root.registry();
@@ -326,10 +349,30 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
     let cfg_ua = root.config();
     let sync_ua = root.domain_sync();
     let comp_ua = root.compliance();
-    root.register_host_fn("picasaViewer.unassociateAll", move |_req| {
-        let spawned = reg_ua.spawn_viewer_demoted(&["--unregister-silent".to_string()]);
+    let ns_ua = root.namespace().clone();
+    root.register_host_fn("picasaViewer.unassociateAll", move |req| {
+        let dry_run = req
+            .payload
+            .get("dryRunForTest")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+            || ns_ua.prefix != t3k_isolation::constants::PROD_NAMESPACE_PREFIX;
+        let viewer_exe =
+            crate::supervisor::resolve_host_bin_dir().join(crate::managed_registry::EXE_VIEWER);
+        let unassoc =
+            t3k_system::ShellIntegrationManager::unassociate_picasa_viewer(None, dry_run);
+        let spawned = if !dry_run && viewer_exe.is_file() {
+            reg_ua.spawn_viewer_demoted(&["--unregister-silent".to_string()]).ok()
+        } else {
+            None
+        };
         let _ = check_and_set_pointer(&comp_ua, &cfg_ua, &sync_ua, "picasaViewer.unassociateAll", "/picasa_viewer/enabled", json!(false));
-        Ok(json!({ "success": spawned.is_ok(), "pid": spawned.as_ref().ok().map(|o| o.pid) }))
+        Ok(json!({
+            "success": unassoc.is_ok(),
+            "dryRun": dry_run,
+            "pid": spawned.as_ref().map(|o| o.pid),
+            "report": unassoc.ok(),
+        }))
     })?;
 
     // ── 4. remote.* (2 条) ───────────────────────────────────────────────────

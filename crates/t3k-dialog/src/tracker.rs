@@ -6,7 +6,7 @@
 //! - 完整移植 `ExplorerTracker` LRU 多管理器聚合去重与 `SystemRecentFolders` 越界安全二进制解析。
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
@@ -23,6 +23,9 @@ use crate::policy::{
     FileManagerKind, downgrade_archive_path_to_parent_dir, extract_directory_from_file_manager_text,
     resolve_quick_jump_directory_candidate,
 };
+
+/// 依赖倒置 `.lnk` 目标路径解析回调（由宿主组合根注入 `t3k_system::lnk_parser`，零循环依赖）。
+pub type LnkTargetResolver = Arc<dyn Fn(&Path) -> Option<PathBuf> + Send + Sync>;
 
 /// 依赖倒置路径探测抽象（默认生产实现直连 `t3k_system::safe_path::probe_path_safe`）。
 pub trait SafePathProber: Send + Sync {

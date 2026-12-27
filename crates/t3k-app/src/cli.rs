@@ -79,6 +79,7 @@ pub struct HostCliOptions {
     pub lifecycle_test_instance: bool,
     pub force_portable_search_service: bool,
     pub restart_pid: Option<u32>,
+    pub migrate_data_dir: Option<PathBuf>,
     pub unknown_args: Vec<String>,
 }
 
@@ -187,6 +188,13 @@ impl HostCliOptions {
                         .parse::<u32>()
                         .map_err(|_| CliParseError::InvalidRestartPid(val.to_string()))?;
                     opts.restart_pid = Some(pid);
+                }
+                "--migrate-data-dir" => {
+                    let val = take_option_value("--migrate-data-dir", inline_val, args, &mut i)?;
+                    if val.trim().is_empty() {
+                        return Err(CliParseError::MissingValue("--migrate-data-dir"));
+                    }
+                    opts.migrate_data_dir = Some(PathBuf::from(val.trim()));
                 }
                 _ => {
                     opts.unknown_args.push(raw.to_string());
@@ -358,5 +366,34 @@ mod tests {
             merged.data_dir_override,
             Some(PathBuf::from(r"D:\Tools3000Rust\bin\data"))
         );
+    }
+
+    #[test]
+    fn parses_migrate_data_dir_flag_forms_and_rejects_missing_value() {
+        let opts1 = HostCliOptions::parse_args(&[
+            "--migrate-data-dir",
+            r"C:\Temp\Tools3000_migrate_1.json",
+            "--namespace=Tools3000Test",
+        ])
+        .unwrap();
+        assert_eq!(
+            opts1.migrate_data_dir,
+            Some(PathBuf::from(r"C:\Temp\Tools3000_migrate_1.json"))
+        );
+        assert_eq!(opts1.namespace.as_deref(), Some("Tools3000Test"));
+
+        let opts2 = HostCliOptions::parse_args(&[
+            "--migrate-data-dir=C:\\Temp\\Tools3000_migrate_2.json",
+        ])
+        .unwrap();
+        assert_eq!(
+            opts2.migrate_data_dir,
+            Some(PathBuf::from(r"C:\Temp\Tools3000_migrate_2.json"))
+        );
+
+        assert!(matches!(
+            HostCliOptions::parse_args(&["--migrate-data-dir"]),
+            Err(CliParseError::MissingValue("--migrate-data-dir"))
+        ));
     }
 }

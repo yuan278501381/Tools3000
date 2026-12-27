@@ -77,49 +77,6 @@ unsafe extern "system" {
     fn GetMonitorInfoW(hMonitor: *mut c_void, lpmi: *mut MonitorInfoExW) -> BOOL;
 }
 
-#[cfg(windows)]
-#[link(name = "advapi32")]
-unsafe extern "system" {
-    fn RegOpenKeyExW(
-        hKey: isize,
-        lpSubKey: *const u16,
-        ulOptions: u32,
-        samDesired: u32,
-        phkResult: *mut isize,
-    ) -> i32;
-    fn RegQueryValueExW(
-        hKey: isize,
-        lpValueName: *const u16,
-        lpReserved: *mut u32,
-        lpType: *mut u32,
-        lpData: *mut u8,
-        lpcbData: *mut u32,
-    ) -> i32;
-    fn RegCloseKey(hKey: isize) -> i32;
-}
-
-#[cfg(windows)]
-#[link(name = "ole32")]
-unsafe extern "system" {
-    fn CoInitializeEx(pvReserved: *const c_void, dwCoInit: u32) -> i32;
-    fn CoUninitialize();
-    fn CoCreateInstance(
-        rclsid: *const GuidRaw,
-        pUnkOuter: *mut c_void,
-        dwClsContext: u32,
-        riid: *const GuidRaw,
-        ppv: *mut *mut c_void,
-    ) -> i32;
-}
-
-#[repr(C)]
-struct GuidRaw {
-    data1: u32,
-    data2: u16,
-    data3: u16,
-    data4: [u8; 8],
-}
-
 #[repr(C)]
 struct MonitorInfoExW {
     cb_size: u32,
@@ -129,27 +86,7 @@ struct MonitorInfoExW {
     sz_device: [u16; 32],
 }
 
-const HKEY_CURRENT_USER_RAW: isize = -2147483647isize; // 0x80000001
-const KEY_READ_RAW: u32 = 0x20019;
 const MONITORINFOF_PRIMARY_RAW: u32 = 1;
-const COINIT_APARTMENTTHREADED_RAW: u32 = 0x2;
-const CLSCTX_INPROC_SERVER_RAW: u32 = 0x1;
-
-// CLSID_VirtualDesktopManager: {aa509086-5ca9-4c25-8f95-589d3c07b48a}
-const CLSID_VIRTUAL_DESKTOP_MANAGER: GuidRaw = GuidRaw {
-    data1: 0xaa50_9086,
-    data2: 0x5ca9,
-    data3: 0x4c25,
-    data4: [0x8f, 0x95, 0x58, 0x9d, 0x3c, 0x07, 0xb4, 0x8a],
-};
-
-// IID_IVirtualDesktopManager: {a5cd92ff-29be-454c-8d04-d82879fb3f1b}
-const IID_IVIRTUAL_DESKTOP_MANAGER: GuidRaw = GuidRaw {
-    data1: 0xa5cd_92ff,
-    data2: 0x29be,
-    data3: 0x454c,
-    data4: [0x8d, 0x04, 0xd8, 0x28, 0x79, 0xfb, 0x3f, 0x1b],
-};
 
 fn to_wide_null(s: &str) -> Vec<u16> {
     OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
@@ -828,153 +765,8 @@ pub(crate) fn enumerate_system_monitors() -> Vec<Value> {
 
 // ── 5. 真实枚举虚拟桌面 (`windowManager.getVirtualDesktops`) ──────────────────
 
-#[cfg(windows)]
-fn read_hkcu_reg_value(subkey: &str, value_name: &str) -> Option<(u32, Vec<u8>)> {
-    let sub_w = to_wide_null(subkey);
-    let val_w = to_wide_null(value_name);
-    let mut hkey: isize = 0;
-    let status = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER_RAW, sub_w.as_ptr(), 0, KEY_READ_RAW, &mut hkey) };
-    if status != 0 || hkey == 0 {
-        return None;
-    }
-    let mut reg_type = 0u32;
-    let mut size = 0u32;
-    let q1 = unsafe {
-        RegQueryValueExW(hkey, val_w.as_ptr(), std::ptr::null_mut(), &mut reg_type, std::ptr::null_mut(), &mut size)
-    };
-    if q1 != 0 || size == 0 || size > 65_536 {
-        unsafe {
-            let _ = RegCloseKey(hkey);
-        }
-        return None;
-    }
-    let mut buf = vec![0u8; size as usize];
-    let q2 = unsafe {
-        RegQueryValueExW(hkey, val_w.as_ptr(), std::ptr::null_mut(), &mut reg_type, buf.as_mut_ptr(), &mut size)
-    };
-    unsafe {
-        let _ = RegCloseKey(hkey);
-    }
-    if q2 != 0 {
-        return None;
-    }
-    buf.truncate(size as usize);
-    Some((reg_type, buf))
-}
-
-fn format_guid_le_bytes(chunk: &[u8]) -> Option<String> {
-    if chunk.len() < 16 {
-        return None;
-    }
-    let d1 = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-    let d2 = u16::from_le_bytes([chunk[4], chunk[5]]);
-    let d3 = u16::from_le_bytes([chunk[6], chunk[7]]);
-    Some(format!(
-        "{{{d1:08X}-{d2:04X}-{d3:04X}-{:02X}{:02X}-{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}}}",
-        chunk[8], chunk[9], chunk[10], chunk[11], chunk[12], chunk[13], chunk[14], chunk[15]
-    ))
-}
-
-fn probe_ivirtual_desktop_manager_available() -> bool {
-    #[cfg(windows)]
-    {
-        let hr_init = unsafe { CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED_RAW) };
-        let should_uninit = hr_init >= 0;
-        let mut iface: *mut c_void = std::ptr::null_mut();
-        let hr = unsafe {
-            CoCreateInstance(
-                &CLSID_VIRTUAL_DESKTOP_MANAGER,
-                std::ptr::null_mut(),
-                CLSCTX_INPROC_SERVER_RAW,
-                &IID_IVIRTUAL_DESKTOP_MANAGER,
-                &mut iface,
-            )
-        };
-        if hr >= 0 && !iface.is_null() {
-            // IUnknown::Release via vtable[2]
-            unsafe {
-                let vtbl = *(iface as *const *const *const c_void);
-                let release: unsafe extern "system" fn(*mut c_void) -> u32 =
-                    std::mem::transmute(*vtbl.add(2));
-                release(iface);
-            }
-        }
-        if should_uninit {
-            unsafe { CoUninitialize() };
-        }
-        hr >= 0
-    }
-    #[cfg(not(windows))]
-    {
-        false
-    }
-}
-
 pub(crate) fn query_virtual_desktops() -> Value {
-    let vdm_available = probe_ivirtual_desktop_manager_available();
-    #[cfg(windows)]
-    {
-        const VD_BASE: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\VirtualDesktops";
-        let current_guid = read_hkcu_reg_value(VD_BASE, "CurrentVirtualDesktop")
-            .and_then(|(_, bytes)| format_guid_le_bytes(&bytes));
-
-        let mut desktops = Vec::new();
-        if let Some((_, bytes)) = read_hkcu_reg_value(VD_BASE, "VirtualDesktopIDs") {
-            for (idx, chunk) in bytes.as_chunks::<16>().0.iter().enumerate() {
-                if let Some(id) = format_guid_le_bytes(chunk) {
-                    let sub = format!(r"{VD_BASE}\Desktops\{id}");
-                    let custom_name = read_hkcu_reg_value(&sub, "Name").and_then(|(_, nb)| {
-                        let u16s: Vec<u16> = nb
-                            .as_chunks::<2>()
-                            .0
-                            .iter()
-                            .map(|c| u16::from_le_bytes([c[0], c[1]]))
-                            .take_while(|&u| u != 0)
-                            .collect();
-                        let s = String::from_utf16_lossy(&u16s);
-                        if s.trim().is_empty() { None } else { Some(s) }
-                    });
-                    let is_current = current_guid.as_deref() == Some(id.as_str());
-                    desktops.push(json!({
-                        "id": id,
-                        "index": idx,
-                        "name": custom_name.unwrap_or_else(|| format!("Desktop {}", idx + 1)),
-                        "isCurrent": is_current,
-                    }));
-                }
-            }
-        }
-        if desktops.is_empty() {
-            let fallback_id = current_guid.clone().unwrap_or_else(|| "default".to_string());
-            desktops.push(json!({
-                "id": fallback_id,
-                "index": 0,
-                "name": "Desktop 1",
-                "isCurrent": true,
-            }));
-        }
-        let current_index = desktops
-            .iter()
-            .position(|d| d.get("isCurrent").and_then(Value::as_bool).unwrap_or(false))
-            .unwrap_or(0);
-        json!({
-            "desktops": desktops,
-            "count": desktops.len(),
-            "currentIndex": current_index,
-            "currentId": current_guid.unwrap_or_else(|| "default".to_string()),
-            "vdmAvailable": vdm_available,
-        })
-    }
-    #[cfg(not(windows))]
-    {
-        json!({
-            "desktops": [{ "id": "default", "index": 0, "name": "Desktop 1", "isCurrent": true }],
-            "count": 1,
-            "currentIndex": 0,
-            "currentId": "default",
-            "vdmAvailable": vdm_available,
-        })
-    }
+    t3k_system::VirtualDesktopController::query_virtual_desktops_json(None)
 }
 
 fn pid_working_set_bytes(pid: u32) -> u64 {
@@ -1288,7 +1080,9 @@ pub(crate) fn register_settings_compat_routes(root: &HostCompositionRoot) -> Res
     // ── 3. general.* 扩展查询 ────────────────────────────────────────────────
     let cfg = root.config();
     root.register_host_fn("general.getFileManagerConfig", move |_req| {
-        Ok(get_domain_object(&cfg, "/general/fileManager"))
+        let fm_val = cfg.get_value("/general/fileManager");
+        let fm_cfg = t3k_dialog::FileManagerLauncher::config_from_json(fm_val.as_ref());
+        Ok(t3k_dialog::FileManagerLauncher::get_config_and_detected_json(&fm_cfg))
     })?;
 
     let cfg = root.config();
@@ -1567,12 +1361,7 @@ pub(crate) fn register_settings_compat_routes(root: &HostCompositionRoot) -> Res
     })?;
 
     // ── 12. system.{getShellMenuConfig,updateShellMenuConfig} ────────────────
-    register_domain_get_update(
-        root,
-        "system.getShellMenuConfig",
-        "system.updateShellMenuConfig",
-        "/general/shellMenu",
-    )?;
+    crate::rpc_domains::system_ops::register_shell_menu_routes(root)?;
 
     // ── 13. window.getOpenWindows & windowManager.* ──────────────────────────
     root.register_host_fn("window.getOpenWindows", move |_req| {

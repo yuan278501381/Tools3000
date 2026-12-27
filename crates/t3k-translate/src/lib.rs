@@ -1,22 +1,30 @@
-//! `t3k-translate` — 多引擎翻译策略、11 类 BYOK 独立槽位隔离、`#552` 反向互译、LLM 补全与 VLM OCR。
+//! `t3k-translate` — 多引擎翻译策略、16 类 BYOK/免 Key 独立槽位隔离、`#552` 反向互译、词典、LLM 补全与 VLM OCR。
 
 pub mod constants;
+pub mod dictionary;
 pub mod llm_client;
 pub mod module;
 pub mod policy;
 pub mod profiles;
+pub mod providers;
 
 pub use constants::{
     ALL_SUPPORTED_PROFILE_KINDS, MAX_COMPARE_ENGINES, MAX_GLOSSARY_ENTRIES, TRANSLATE_MODULE_ID,
 };
+pub use dictionary::{
+    DictMeaning, WordLookupResult, build_dictionary_ai_fallback_prompt, build_free_dictionary_url,
+    is_lookup_eligible_word, parse_dictionary_ai_fallback_json, parse_free_dictionary_api_json,
+};
 pub use llm_client::{
-    LlmCompletionExecutor, LlmCompletionResult, LlmEndpointSpec, LlmHttpRequestSpec,
-    OfflineLlmExecutor, ParsedTodoDraft, SseChunkEvent, VlmOcrMode, VlmRegionLine,
-    VlmStructuredOcrResult, accumulate_openai_sse_stream, build_claude_vision_payload,
-    build_llm_completion_request, build_openai_vision_payload, build_structured_region_prompt,
-    build_vlm_prompt_for_mode, extract_json_payload, parse_openai_sse_line,
-    parse_structured_regions_response, parse_todo_ai_breakdown_response,
-    parse_todo_ai_parse_response, select_best_llm_profile,
+    LlmCompletionExecutor, LlmCompletionResult, LlmEndpointKind, LlmEndpointSpec,
+    LlmHttpRequestSpec, OfflineLlmExecutor, ParsedTodoDraft, SseChunkEvent, VlmOcrMode,
+    VlmRegionLine, VlmStructuredOcrResult, accumulate_claude_sse_stream,
+    accumulate_gemini_sse_stream, accumulate_ollama_ndjson_stream, accumulate_openai_sse_stream,
+    build_claude_vision_payload, build_llm_completion_request, build_openai_vision_payload,
+    build_structured_region_prompt, build_vlm_prompt_for_mode, extract_json_payload,
+    extract_llm_completion_text, parse_openai_sse_line, parse_structured_regions_response,
+    parse_todo_ai_breakdown_response, parse_todo_ai_parse_response, parse_vlm_text_response,
+    select_best_llm_profile,
 };
 pub use module::{TranslateFeatureModule, TranslateService};
 pub use policy::{
@@ -39,6 +47,28 @@ pub use profiles::{
     sanitize_profile_for_storage, save_settings_to_store, serialize_profiles_for_ui_json,
     unprotect_secret_from_storage,
 };
+pub use providers::{
+    BingTranslatorCreds, EdgeParseOutcome, ParsedHttpEndpoint, ProviderHttpRequest,
+    build_ali_translate_request, build_azure_translator_request, build_baidu_request,
+    build_deepl_request, build_edge_translate_request, build_gemini_translate_request,
+    build_google_api_request, build_google_free_request, build_niutrans_request,
+    build_ollama_translate_request, build_tencent_tmt_request, build_volc_translate_request,
+    build_youdao_request, compute_baidu_sign, compute_youdao_input, compute_youdao_sign,
+    default_base_url_for_kind, hmac_sha1_bytes, is_regional_kind, join_google_sentinel_segments,
+    merge_cookie_header, normalize_gemini_generate_url, normalize_ollama_chat_url,
+    parse_ali_translate_response, parse_azure_translator_response, parse_baidu_response,
+    parse_bing_translator_credentials, parse_claude_single_response, parse_claude_sse_line,
+    parse_deepl_translate_response, parse_edge_translate_response, parse_gemini_response,
+    parse_gemini_sse_line, parse_google_api_response, parse_google_translate_response,
+    parse_niutrans_response, parse_ollama_ndjson_line, parse_ollama_response,
+    parse_openai_single_response, parse_safe_endpoint_url, parse_tencent_tmt_response,
+    parse_volc_translate_response, parse_youdao_response, percent_encode_utf8,
+    redact_sensitive_text, sha1_digest, split_google_sentinel_parts, split_long_text_into_chunks,
+    strip_think_and_fences, to_ali_lang_code, to_azure_lang_code, to_baidu_lang_code,
+    to_deepl_source_lang_code, to_deepl_target_lang_code, to_edge_lang_code, to_google_lang_code,
+    to_human_language_name, to_niutrans_lang_code, to_tencent_tmt_lang_code, to_volc_lang_code,
+    to_youdao_lang_code,
+};
 
 #[cfg(test)]
 mod tests {
@@ -51,11 +81,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn eleven_profile_kinds_isolation_dpapi_masking_and_empty_key_retention() {
-        assert_eq!(ALL_SUPPORTED_PROFILE_KINDS.len(), 11);
+    fn sixteen_profile_kinds_isolation_dpapi_masking_and_empty_key_retention() {
+        assert_eq!(ALL_SUPPORTED_PROFILE_KINDS.len(), 16);
         for kind in ALL_SUPPORTED_PROFILE_KINDS {
             assert!(is_supported_profile_kind(kind));
+            assert!(is_supported_provider_id(kind));
         }
+        assert!(is_supported_provider_id(constants::PROVIDER_AUTO_FREE));
+        assert_eq!(
+            TranslationProviderKind::parse("google_api"),
+            TranslationProviderKind::GoogleApi
+        );
+        assert_eq!(
+            TranslationProviderKind::parse("ali"),
+            TranslationProviderKind::AliTranslate
+        );
+        assert_eq!(
+            TranslationProviderKind::parse("youdao_v3"),
+            TranslationProviderKind::Youdao
+        );
+        assert_eq!(
+            TranslationProviderKind::parse("gemini"),
+            TranslationProviderKind::Gemini
+        );
+        assert_eq!(
+            TranslationProviderKind::parse("ollama"),
+            TranslationProviderKind::Ollama
+        );
 
         // DPAPI 密文存盘往返
         let secret = "sk-proj-test-key-2026-secret";

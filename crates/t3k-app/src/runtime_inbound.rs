@@ -410,12 +410,191 @@ pub(crate) fn handle_resident_inbound(
             trace_id: env.trace_id.clone().unwrap_or_default(),
             payload: env.payload.clone(),
         });
+
+        let rec_cfg = coord
+            .config_store()
+            .get_value("/recording")
+            .unwrap_or_else(|| json!({}));
+        let sys_audio = env
+            .payload
+            .get("captureSystemAudio")
+            .or_else(|| env.payload.get("systemAudio"))
+            .and_then(Value::as_bool)
+            .or_else(|| {
+                rec_cfg
+                    .get("captureSystemAudio")
+                    .or_else(|| rec_cfg.get("systemAudio"))
+                    .and_then(Value::as_bool)
+            })
+            .unwrap_or(true);
+        let mic_audio = env
+            .payload
+            .get("captureMicrophone")
+            .or_else(|| env.payload.get("microphone"))
+            .and_then(Value::as_bool)
+            .or_else(|| {
+                rec_cfg
+                    .get("captureMicrophone")
+                    .or_else(|| rec_cfg.get("microphone"))
+                    .and_then(Value::as_bool)
+            })
+            .unwrap_or(false);
+        let voice_enhance = env
+            .payload
+            .get("voiceEnhance")
+            .and_then(Value::as_bool)
+            .or_else(|| rec_cfg.get("voiceEnhance").and_then(Value::as_bool))
+            .unwrap_or(true);
+        let sys_vol = env
+            .payload
+            .get("systemAudioVolume")
+            .and_then(Value::as_f64)
+            .map(|v| (v / 100.0) as f32)
+            .or_else(|| {
+                rec_cfg
+                    .get("systemAudioVolume")
+                    .and_then(Value::as_f64)
+                    .map(|v| (v / 100.0) as f32)
+            })
+            .or_else(|| {
+                rec_cfg
+                    .get("systemVolume")
+                    .and_then(Value::as_f64)
+                    .map(|v| v as f32)
+            })
+            .unwrap_or(1.0);
+        let mic_vol = env
+            .payload
+            .get("microphoneVolume")
+            .and_then(Value::as_f64)
+            .map(|v| (v / 100.0) as f32)
+            .or_else(|| {
+                rec_cfg
+                    .get("microphoneVolume")
+                    .and_then(Value::as_f64)
+                    .map(|v| (v / 100.0) as f32)
+            })
+            .unwrap_or(1.0);
+        let audio_opts = t3k_capture_record::AudioCaptureOptions {
+            system_audio: sys_audio,
+            microphone: mic_audio,
+            voice_enhance,
+            system_device_id: env
+                .payload
+                .get("systemAudioDeviceId")
+                .and_then(Value::as_str)
+                .or_else(|| rec_cfg.get("systemAudioDeviceId").and_then(Value::as_str))
+                .unwrap_or("")
+                .to_string(),
+            microphone_device_id: env
+                .payload
+                .get("microphoneDeviceId")
+                .or_else(|| env.payload.get("micDeviceId"))
+                .and_then(Value::as_str)
+                .or_else(|| {
+                    rec_cfg
+                        .get("microphoneDeviceId")
+                        .or_else(|| rec_cfg.get("micDeviceId"))
+                        .and_then(Value::as_str)
+                })
+                .unwrap_or("")
+                .to_string(),
+            system_volume: sys_vol,
+            microphone_volume: mic_vol,
+            ..Default::default()
+        };
+        if let (Some(read_p), Some(write_p)) = (
+            env.payload.get("readPipeName").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()),
+            env.payload.get("writePipeName").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()),
+        ) && let (Ok(r), Ok(w)) = (
+            std::fs::OpenOptions::new().read(true).open(read_p),
+            std::fs::OpenOptions::new().write(true).open(write_p),
+        ) {
+            let _ = coord.audio_bridge().attach_record_encode_duplex(r, w, None);
+        } else if let Some(pipe_path) = env
+            .payload
+            .get("pipeName")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            && let Ok(stream) = std::fs::OpenOptions::new().read(true).write(true).open(pipe_path)
+        {
+            let _ = coord.audio_bridge().attach_record_encode_stream(stream, None);
+        }
+        let reg_meter = Arc::clone(coord.registry());
+        let forwarder: crate::audio_bridge::RecordingMeterForwarder = Arc::new(move |meter| {
+            let _ = reg_meter.send_resident_envelope(
+                ResidentRole::OverlayHost,
+                &meter.to_update_timer_envelope(),
+                OutboundPriority::Normal,
+            );
+        });
+        let session_id = env
+            .payload
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .unwrap_or("active_rec");
+        let _ = coord
+            .audio_bridge()
+            .start_with_options(session_id, audio_opts, None, Some(forwarder));
+
         coord.compliance().record_audit(
             "recording.startConfirm",
             "Tools3000_Overlay.exe",
             "confirmed",
             "L0",
         );
+        return;
+    }
+
+    if matches!(method, "recording.stop" | "recording.stopped")
+        || (target == "recording" && matches!(method, "stop" | "stopped"))
+    {
+        coord.audio_bridge().stop();
+        coord
+            .arbitrator()
+            .set_context_bit(input_context_bits::RECORDING, false);
+        let _ = coord.bridge().dispatch_sync(RpcRequest {
+            method: "captureRecord.stopSession".to_string(),
+            trace_id: env.trace_id.clone().unwrap_or_default(),
+            payload: env.payload.clone(),
+        });
+        return;
+    }
+
+    if method == "recording.pause" || (target == "recording" && method == "pause") {
+        coord.audio_bridge().pause();
+        let _ = coord.bridge().dispatch_sync(RpcRequest {
+            method: "captureRecord.pauseSession".to_string(),
+            trace_id: env.trace_id.clone().unwrap_or_default(),
+            payload: env.payload.clone(),
+        });
+        return;
+    }
+
+    if method == "recording.resume" || (target == "recording" && method == "resume") {
+        coord.audio_bridge().resume();
+        let _ = coord.bridge().dispatch_sync(RpcRequest {
+            method: "captureRecord.resumeSession".to_string(),
+            trace_id: env.trace_id.clone().unwrap_or_default(),
+            payload: env.payload.clone(),
+        });
+        return;
+    }
+
+    if method == "recording.setAudio" || (target == "recording" && method == "setAudio") {
+        if let (Some(sv), Some(mv)) = (
+            env.payload.get("systemVolume").and_then(Value::as_f64),
+            env.payload.get("microphoneVolume").and_then(Value::as_f64),
+        ) {
+            coord.audio_bridge().set_volumes(sv as f32, mv as f32);
+        }
+        if let Some(sm) = env.payload.get("systemMuted").and_then(Value::as_bool) {
+            coord.audio_bridge().set_system_muted(sm);
+        }
+        if let Some(mm) = env.payload.get("microphoneMuted").and_then(Value::as_bool) {
+            coord.audio_bridge().set_microphone_muted(mm);
+        }
         return;
     }
 
@@ -652,10 +831,82 @@ fn handle_overlay_delegate_worker(coord: &Arc<P1RuntimeCoordinator>, env: &HostE
 
     let reg = Arc::clone(coord.registry());
     let data_dir = coord.data_dir().to_path_buf();
+    if mode == WorkerMode::Ocr
+        && let Some(obj) = job_payload.as_object_mut()
+    {
+        let model_dir = data_dir.join("models").join("ocr").display().to_string();
+        obj.entry("modelDir".to_string())
+            .or_insert_with(|| json!(model_dir));
+        obj.entry("language".to_string())
+            .or_insert_with(|| json!("auto"));
+    }
     let rpc_id = env.id;
     let target = env.target.clone();
     let method = env.method.clone();
     let trace_id = env.trace_id.clone();
+
+    if mode == WorkerMode::RecordEncode {
+        let act_low = action_str.trim().to_ascii_lowercase();
+        if matches!(act_low.as_str(), "stop" | "abort" | "finalize") {
+            coord.audio_bridge().stop();
+            let active = active_record_encode_slot()
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .take();
+            if let Some(ref sess) = active
+                && let Some(ref stream_handle) = sess.stream
+            {
+                if act_low == "finalize" {
+                    let _ = stream_handle.finalize();
+                } else if act_low == "abort" {
+                    let _ = stream_handle.abort();
+                }
+            }
+            coord.audio_bridge().detach_record_encode_duplex();
+            drop(active);
+            if rpc_id != 0 {
+                let _ = reg.send_resident_envelope(
+                    ResidentRole::OverlayHost,
+                    &HostEnvelope {
+                        kind: "rpc_resp".to_string(),
+                        id: rpc_id,
+                        target,
+                        method,
+                        payload: json!({
+                            "success": true,
+                            "mode": "record-encode",
+                            "stopped": true,
+                            "finalized": act_low == "finalize",
+                        }),
+                        trace_id,
+                    },
+                    OutboundPriority::ControlHigh,
+                );
+            }
+            return;
+        }
+        let coord_rec = Arc::clone(coord);
+        let _ = thread::Builder::new()
+            .name(format!("t3k-p3-rec-{rpc_id}"))
+            .spawn(move || {
+                let result = dispatch_record_encode_pipe_worker(&coord_rec, &job_payload);
+                if rpc_id != 0 {
+                    let _ = reg.send_resident_envelope(
+                        ResidentRole::OverlayHost,
+                        &HostEnvelope {
+                            kind: "rpc_resp".to_string(),
+                            id: rpc_id,
+                            target,
+                            method,
+                            payload: result,
+                            trace_id,
+                        },
+                        OutboundPriority::ControlHigh,
+                    );
+                }
+            });
+        return;
+    }
 
     let _ = thread::Builder::new()
         .name(format!("t3k-p3-worker-{rpc_id}"))
@@ -677,6 +928,418 @@ fn handle_overlay_delegate_worker(coord: &Arc<P1RuntimeCoordinator>, env: &HostE
                 );
             }
         });
+}
+
+struct ActiveRecordEncodeSession {
+    _shm: Option<SharedMemoryMapping>,
+    stream: Option<crate::audio_bridge::AttachedRecordEncodeStream<std::fs::File>>,
+}
+
+static ACTIVE_RECORD_ENCODE_SESSION: std::sync::OnceLock<
+    std::sync::Mutex<Option<ActiveRecordEncodeSession>>,
+> = std::sync::OnceLock::new();
+
+fn active_record_encode_slot() -> &'static std::sync::Mutex<Option<ActiveRecordEncodeSession>> {
+    ACTIVE_RECORD_ENCODE_SESSION.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct RecordEncodeInitParams {
+    pub init_wire: t3k_capture_record::RecInitWire,
+    pub shm_name: String,
+    pub shm_total_bytes: usize,
+    pub output_path_utf8: String,
+    pub trace_id: String,
+    pub blocked_codecs_csv: String,
+}
+
+impl RecordEncodeInitParams {
+    pub(crate) fn as_duplex_init(&self) -> crate::audio_bridge::RecordEncodeDuplexInit<'_> {
+        crate::audio_bridge::RecordEncodeDuplexInit {
+            init_wire: self.init_wire,
+            shm_name: &self.shm_name,
+            output_path_utf8: &self.output_path_utf8,
+            trace_id: &self.trace_id,
+            blocked_codecs_csv: &self.blocked_codecs_csv,
+        }
+    }
+}
+
+pub(crate) fn build_record_encode_init_params(
+    namespace_prefix: &str,
+    data_dir: &std::path::Path,
+    rec_cfg: &Value,
+    job_payload: &Value,
+) -> RecordEncodeInitParams {
+    let rect = job_payload.get("rect");
+    let raw_w = rect
+        .and_then(|r| r.get("width"))
+        .or_else(|| job_payload.get("width"))
+        .and_then(Value::as_u64)
+        .unwrap_or(1280)
+        .clamp(16, 7680) as u32;
+    let raw_h = rect
+        .and_then(|r| r.get("height"))
+        .or_else(|| job_payload.get("height"))
+        .and_then(Value::as_u64)
+        .unwrap_or(720)
+        .clamp(16, 4320) as u32;
+    let width = raw_w & !1;
+    let height = raw_h & !1;
+
+    let fmt_str = job_payload
+        .get("format")
+        .and_then(Value::as_str)
+        .or_else(|| rec_cfg.get("format").and_then(Value::as_str))
+        .unwrap_or("mp4");
+    let record_fmt =
+        t3k_capture_record::RecordFormat::parse_str(fmt_str).unwrap_or(t3k_capture_record::RecordFormat::Mp4H264);
+    let fps = job_payload
+        .get("fps")
+        .and_then(Value::as_u64)
+        .or_else(|| rec_cfg.get("fps").and_then(Value::as_u64))
+        .unwrap_or(60)
+        .clamp(1, 120) as i32;
+    let bitrate_mbps = job_payload
+        .get("bitrate")
+        .and_then(Value::as_u64)
+        .or_else(|| rec_cfg.get("bitrate").and_then(Value::as_u64))
+        .unwrap_or(12)
+        .clamp(1, 200) as i32;
+    let enc_mode_str = job_payload
+        .get("encoderMode")
+        .and_then(Value::as_str)
+        .or_else(|| rec_cfg.get("encoderMode").and_then(Value::as_str))
+        .unwrap_or("auto");
+    let encoder_mode = t3k_capture_record::RecordEncoderMode::parse_str(enc_mode_str).to_wire_i32();
+
+    let session_id = job_payload
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("rec_active");
+    let shm_name = job_payload
+        .get("shmName")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            format!(
+                r"Local\{}_rec_shm_{}_{}",
+                namespace_prefix,
+                std::process::id(),
+                session_id
+            )
+        });
+    let (frame_slot_bytes, shm_total_bytes) =
+        t3k_capture_record::compute_shm_layout_with_probe_slot(width, height)
+            .unwrap_or((width as usize * height as usize * 4, width as usize * height as usize * 4 + 48));
+
+    let ext = match record_fmt {
+        t3k_capture_record::RecordFormat::Gif => "gif",
+        t3k_capture_record::RecordFormat::WebmVp9 => "webm",
+        t3k_capture_record::RecordFormat::Mp4H264
+        | t3k_capture_record::RecordFormat::Mp4H265 => "mp4",
+    };
+    let output_path_utf8 = job_payload
+        .get("outputPath")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            let dir = rec_cfg
+                .get("saveDirectory")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| data_dir.join("recordings"));
+            let _ = std::fs::create_dir_all(&dir);
+            dir.join(format!("{session_id}.{ext}"))
+                .display()
+                .to_string()
+        });
+
+    let trace_id = job_payload
+        .get("traceId")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let blocked_codecs_csv = job_payload
+        .get("blockedCodecsCsv")
+        .or_else(|| job_payload.get("blockedCodecs"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+
+    RecordEncodeInitParams {
+        init_wire: t3k_capture_record::RecInitWire {
+            format: record_fmt.to_wire_i32(),
+            width: width as i32,
+            height: height as i32,
+            fps,
+            bitrate_mbps,
+            enable_audio: 1,
+            audio_sample_rate: 48_000,
+            audio_channels: 2,
+            frame_slot_bytes: frame_slot_bytes as u64,
+            encoder_mode,
+            reserved: 0,
+        },
+        shm_name,
+        shm_total_bytes,
+        output_path_utf8,
+        trace_id,
+        blocked_codecs_csv,
+    }
+}
+
+fn dispatch_record_encode_pipe_worker(
+    coord: &Arc<P1RuntimeCoordinator>,
+    job_payload: &Value,
+) -> Value {
+    let bin_dir = crate::supervisor::resolve_host_bin_dir();
+    let worker_exe = bin_dir.join(crate::constants::EXE_WORKER);
+    let explicit_pipe = job_payload
+        .get("pipeName")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let ns_prefix = coord.namespace_prefix();
+    let pipe_name = explicit_pipe
+        .map(str::to_string)
+        .unwrap_or_else(|| format!(r"\\.\pipe\{}_rec_encode_{}", ns_prefix, std::process::id()));
+
+    if !worker_exe.is_file() {
+        return json!({
+            "success": false,
+            "ranOutOfProcess": false,
+            "workerAvailable": false,
+            "mode": "record-encode",
+            "pipeName": pipe_name,
+            "error": "Tools3000_Worker.exe not present in bin directory",
+        });
+    }
+
+    let rec_cfg = coord
+        .config_store()
+        .get_value("/recording")
+        .unwrap_or_else(|| json!({}));
+    let init_params =
+        build_record_encode_init_params(ns_prefix, coord.data_dir(), &rec_cfg, job_payload);
+    let shm_guard =
+        SharedMemoryMapping::create_named_rw(&init_params.shm_name, init_params.shm_total_bytes).ok();
+
+    let sid = t3k_isolation::query_current_process_user_sid().unwrap_or_default();
+    let sddl = if sid.is_empty() {
+        String::new()
+    } else {
+        t3k_isolation::build_current_user_pipe_sddl(&sid, true)
+    };
+    let extra = vec![format!("--pipe={pipe_name}")];
+
+    // 若目标命名管道尚不存在，由 P1 创建双工服务端供 Worker(--pipe=...) 连入，避免两端同时当客户端失败；
+    // 若外部已预先创建服务端，则 P1 作为客户端连入并发送 RecCommand::Init 完成编码器初始化。
+    match create_duplex_named_pipe_server(&pipe_name, &sddl) {
+        Ok(raw_pipe) => match coord.registry().spawn_ephemeral_worker(WorkerMode::RecordEncode, &extra) {
+            Ok(outcome) => match accept_duplex_named_pipe(raw_pipe) {
+                Ok(stream) => match coord
+                    .audio_bridge()
+                    .attach_record_encode_stream(stream, Some(init_params.as_duplex_init()))
+                {
+                    Ok(attached) => {
+                        *active_record_encode_slot()
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner()) = Some(ActiveRecordEncodeSession {
+                            _shm: shm_guard,
+                            stream: Some(attached),
+                        });
+                        json!({
+                            "success": true,
+                            "ranOutOfProcess": true,
+                            "workerPid": outcome.pid,
+                            "mode": "record-encode",
+                            "pipeName": pipe_name,
+                            "initSent": true,
+                        })
+                    }
+                    Err(err) => json!({
+                        "success": false,
+                        "ranOutOfProcess": true,
+                        "workerPid": outcome.pid,
+                        "mode": "record-encode",
+                        "pipeName": pipe_name,
+                        "error": err,
+                    }),
+                },
+                Err(err) => json!({
+                    "success": false,
+                    "ranOutOfProcess": true,
+                    "workerPid": outcome.pid,
+                    "mode": "record-encode",
+                    "pipeName": pipe_name,
+                    "error": err,
+                }),
+            },
+            Err(err) => {
+                unsafe { let _ = windows::Win32::Foundation::CloseHandle(raw_pipe); }
+                json!({
+                    "success": false,
+                    "ranOutOfProcess": false,
+                    "mode": "record-encode",
+                    "pipeName": pipe_name,
+                    "error": err,
+                })
+            }
+        },
+        Err(_) if explicit_pipe.is_some() => {
+            match coord.registry().spawn_ephemeral_worker(WorkerMode::RecordEncode, &extra) {
+                Ok(outcome) => {
+                    let mut attached_opt = None;
+                    let mut attach_err = None;
+                    if let Ok(stream) =
+                        std::fs::OpenOptions::new().read(true).write(true).open(&pipe_name)
+                    {
+                        match coord
+                            .audio_bridge()
+                            .attach_record_encode_stream(stream, Some(init_params.as_duplex_init()))
+                        {
+                            Ok(attached) => attached_opt = Some(attached),
+                            Err(e) => attach_err = Some(e),
+                        }
+                    }
+                    if let Some(attached) = attached_opt {
+                        *active_record_encode_slot()
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner()) = Some(ActiveRecordEncodeSession {
+                            _shm: shm_guard,
+                            stream: Some(attached),
+                        });
+                    }
+                    json!({
+                        "success": attach_err.is_none(),
+                        "ranOutOfProcess": true,
+                        "workerPid": outcome.pid,
+                        "mode": "record-encode",
+                        "pipeName": pipe_name,
+                        "initSent": attach_err.is_none(),
+                        "error": attach_err,
+                    })
+                }
+                Err(err) => json!({
+                    "success": false,
+                    "ranOutOfProcess": false,
+                    "mode": "record-encode",
+                    "pipeName": pipe_name,
+                    "error": err,
+                }),
+            }
+        }
+        Err(err) => json!({
+            "success": false,
+            "ranOutOfProcess": false,
+            "mode": "record-encode",
+            "pipeName": pipe_name,
+            "error": err,
+        }),
+    }
+}
+
+#[cfg(windows)]
+fn create_duplex_named_pipe_server(
+    pipe_name: &str,
+    sddl: &str,
+) -> Result<windows::Win32::Foundation::HANDLE, String> {
+    use windows::Win32::Foundation::{INVALID_HANDLE_VALUE, LocalFree};
+    use windows::Win32::Security::Authorization::{
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    };
+    use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateNamedPipeW(
+            lpName: *const u16,
+            dwOpenMode: u32,
+            dwPipeMode: u32,
+            nMaxInstances: u32,
+            nOutBufferSize: u32,
+            nInBufferSize: u32,
+            nDefaultTimeOut: u32,
+            lpSecurityAttributes: *const SECURITY_ATTRIBUTES,
+        ) -> windows::Win32::Foundation::HANDLE;
+    }
+
+    let wide_name: Vec<u16> = pipe_name.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut sd = PSECURITY_DESCRIPTOR::default();
+    let sa_opt = if !sddl.is_empty() {
+        let wide_sddl: Vec<u16> = sddl.encode_utf16().chain(std::iter::once(0)).collect();
+        if unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                PCWSTR(wide_sddl.as_ptr()),
+                SDDL_REVISION_1,
+                &mut sd,
+                None,
+            )
+        }
+        .is_ok()
+        {
+            Some(SECURITY_ATTRIBUTES {
+                nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+                lpSecurityDescriptor: sd.0,
+                bInheritHandle: windows::core::BOOL(0),
+            })
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    const PIPE_ACCESS_DUPLEX: u32 = 0x0000_0003;
+    const PIPE_TYPE_BYTE: u32 = 0x0000_0000;
+    const PIPE_READMODE_BYTE: u32 = 0x0000_0000;
+    const PIPE_WAIT: u32 = 0x0000_0000;
+    let h = unsafe {
+        CreateNamedPipeW(
+            wide_name.as_ptr(),
+            PIPE_ACCESS_DUPLEX,
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+            1,
+            256 * 1024,
+            256 * 1024,
+            5_000,
+            sa_opt.as_ref().map_or(std::ptr::null(), |a| a),
+        )
+    };
+    if !sd.0.is_null() {
+        unsafe { let _ = LocalFree(Some(windows::Win32::Foundation::HLOCAL(sd.0))); }
+    }
+    if h == INVALID_HANDLE_VALUE || h.is_invalid() {
+        return Err(format!("CreateNamedPipeW failed for {pipe_name}"));
+    }
+    Ok(h)
+}
+
+#[cfg(windows)]
+fn accept_duplex_named_pipe(h: windows::Win32::Foundation::HANDLE) -> Result<std::fs::File, String> {
+    use std::os::windows::io::FromRawHandle;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn ConnectNamedPipe(hNamedPipe: windows::Win32::Foundation::HANDLE, lpOverlapped: *mut c_void) -> i32;
+        fn GetLastError() -> u32;
+    }
+    const ERROR_PIPE_CONNECTED: u32 = 535;
+    let ok = unsafe { ConnectNamedPipe(h, std::ptr::null_mut()) };
+    if ok == 0 && unsafe { GetLastError() } != ERROR_PIPE_CONNECTED {
+        unsafe { let _ = windows::Win32::Foundation::CloseHandle(h); }
+        return Err("ConnectNamedPipe failed".to_string());
+    }
+    Ok(unsafe { std::fs::File::from_raw_handle(h.0) })
 }
 
 fn handle_paste_queue_button_click(coord: &Arc<P1RuntimeCoordinator>, payload: &Value) {
@@ -1460,6 +2123,64 @@ mod tests {
         );
         assert!(coord.ledger().is_pin_shm_alive(42));
         assert_eq!(coord.ledger().active_sticky_count(), 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn build_record_encode_duplex_init_populates_valid_init_wire_and_defaults() {
+        let dir = std::env::temp_dir().join(format!("t3k_rec_init_u_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // 1. 全缺省输入（无 panic，奇数字节边界自动偶数对齐）
+        let p_def = build_record_encode_init_params(
+            "T3kUnit",
+            &dir,
+            &json!({}),
+            &json!({ "rect": { "width": 1001, "height": 503 } }),
+        );
+        assert_eq!(p_def.init_wire.width, 1000);
+        assert_eq!(p_def.init_wire.height, 502);
+        assert_eq!(p_def.init_wire.fps, 60);
+        assert_eq!(p_def.init_wire.bitrate_mbps, 12);
+        assert_eq!(p_def.init_wire.enable_audio, 1);
+        assert_eq!(p_def.init_wire.audio_sample_rate, 48_000);
+        assert_eq!(p_def.init_wire.audio_channels, 2);
+        assert!(p_def.init_wire.frame_slot_bytes >= (1000 * 502 * 4) as u64);
+        assert!(p_def.shm_name.contains("T3kUnit"));
+        assert!(p_def.output_path_utf8.ends_with(".mp4"));
+        let duplex_def = p_def.as_duplex_init();
+        assert_eq!(duplex_def.init_wire.enable_audio, 1);
+        assert_eq!(duplex_def.shm_name, p_def.shm_name);
+
+        // 2. 从 /recording 与 payload 覆写参数
+        let custom_out = dir.join("custom.gif").display().to_string();
+        let p_custom = build_record_encode_init_params(
+            "T3kUnit",
+            &dir,
+            &json!({ "format": "gif", "fps": 24, "bitrate": 8, "encoderMode": "software" }),
+            &json!({
+                "sessionId": "s_custom",
+                "outputPath": custom_out,
+                "shmName": "Local\\custom_shm_1",
+                "rect": { "width": 640, "height": 360 },
+                "traceId": "tr-rec-1",
+                "blockedCodecsCsv": "h264_nvenc",
+            }),
+        );
+        assert_eq!(p_custom.init_wire.width, 640);
+        assert_eq!(p_custom.init_wire.height, 360);
+        assert_eq!(p_custom.init_wire.fps, 24);
+        assert_eq!(p_custom.init_wire.bitrate_mbps, 8);
+        assert_eq!(p_custom.init_wire.enable_audio, 1);
+        assert_eq!(p_custom.init_wire.audio_sample_rate, 48_000);
+        assert_eq!(p_custom.init_wire.audio_channels, 2);
+        assert_eq!(p_custom.output_path_utf8, custom_out);
+        assert_eq!(p_custom.shm_name, "Local\\custom_shm_1");
+        let duplex_c = p_custom.as_duplex_init();
+        assert_eq!(duplex_c.trace_id, "tr-rec-1");
+        assert_eq!(duplex_c.blocked_codecs_csv, "h264_nvenc");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
