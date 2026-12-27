@@ -8371,6 +8371,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 
 [[package]]
+name = "tld"
+version = "2.46.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bdef4f322793c140e712d98d5d5a48a2a5fdd9cbaa341a34feff1653a5918cd1"
+dependencies = [
+ "phf 0.11.3",
+ "phf_codegen",
+]
+
+[[package]]
 name = "tokio"
 version = "1.54.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8571,11 +8581,13 @@ dependencies = [
  "serde",
  "serde_json",
  "tiny-skia 0.12.0",
+ "tld",
  "tools3000_design_tokens",
  "tools3000_ipc_client",
  "tools3000_settings_model",
  "tools3000_todo_engine",
  "tools3000_win32_shell",
+ "url",
  "usvg 0.49.0",
  "windows 0.58.0",
 ]
@@ -10298,7 +10310,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d6f32a0ff4a9f6f01231eb2059cc85479330739333e0e58cadf03b6af2cca10"
 dependencies = [
  "cfg-if",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

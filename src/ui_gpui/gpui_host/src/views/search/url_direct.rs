@@ -6,59 +6,24 @@
 // 该网页，而不是把整串网址交给 Bing 当关键词搜索。
 //
 // 识别策略刻意保守（宁可漏报、绝不误报）：
-//   1. 以 http:// 或 https:// 开头且主机段合法的完整 URL → 原样直达；
-//   2. 无协议的裸域名仅当末段顶级域落在可信白名单内才识别，
-//      避免 `main.cpp`、`notes.txt`、`v1.7.0` 等常见文件名/版本号被误判成网址；
+//   1. 以 http:// 或 https:// 开头且主机段合法的完整 URL → 经 `url` crate 标准
+//      解析后原样直达（端口范围、域名结构等由解析器把关）；
+//   2. 无协议的裸域名仅在末段是真实公共顶级域（`tld` crate IANA 数据库，
+//      含 IDN 形如 例子.中国 的 punycode 项）时才识别为 https://，避免
+//      `main.cpp`、`notes.txt`、`v1.7.0` 等常见文件名/版本号被误判成网址；
 //   3. 任何含空白、反斜杠、控制字符或 URL 非法字符的输入一律不识别，
 //      让其照常走文件名检索与网页搜索次选路径。
 
-/// 裸域名识别信任的公共顶级域白名单（全小写）。列表覆盖通用与项目用户群高频 TLD。
-const BARE_DOMAIN_TRUSTED_TLDS: &[&str] = &[
-    "com", "org", "net", "edu", "gov", "mil", "int", //
-    "io", "dev", "app", "ai", "co", "me", "tv", "cc", "so", "to", //
-    "info", "biz", "xyz", "site", "online", "top", "tech", "cloud", "page", "blog", "shop",
-    "store", "live", "news", "wiki", "club", "fun", "pro", "plus", "one", "now", "new", //
-    "cn", "tw", "hk", "jp", "kr", "de", "fr", "it", "es", "pt", "nl", "be", "pl", "ru", "ua",
-    "cz", "se", "no", "fi", "dk", "at", "ch", "tr", "in", "id", "vn", "br", "mx", "ar", "ca",
-    "au", "nz", "za", "sg", "my", "th", "ph", "uk", "us", "eu",
-];
+use super::visual_category_for_ext;
+use url::Url;
 
-/// URL 主机段合法字符（字母数字、点、连字符、下划线；端口冒号在剥离后另行校验）
-fn is_host_char(ch: u8) -> bool {
-    ch.is_ascii_alphanumeric() || ch == b'.' || ch == b'-' || ch == b'_'
-}
+/// 输入中出现即绝不识别为网址的字符（反斜杠/引号/尖括号/竖线/花括号/反引号）
+const ILLEGAL_QUERY_CHARS: &[char] = &['\\', '"', '<', '>', '|', '{', '}', '`'];
 
-/// 校验剥离端口后的主机段：非空、字符合法、不以点/连字符开头结尾、无连续点
-fn is_valid_host(host: &str) -> bool {
-    let host = host.strip_prefix('[')
-        .and_then(|h| h.strip_suffix(']'))
-        .unwrap_or(host); // IPv6 字面量 [::1] 形式放行
-    if host.is_empty() || host.len() > 253 {
-        return false;
-    }
-    if !host.bytes().all(is_host_char) {
-        return false;
-    }
-    if host.starts_with('.') || host.ends_with('.') || host.contains("..") {
-        return false;
-    }
-    true
-}
-
-/// 校验带可选端口的主机段（`host[:port]`）
-fn is_valid_host_with_port(authority: &str) -> bool {
-    match authority.split_once(':') {
-        None => is_valid_host(authority),
-        Some((host, port)) => {
-            !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) && is_valid_host(host)
-        }
-    }
-}
-
-/// 校验完整 URL 的主机段：取到第一个 `/ ? #` 之前的部分
-fn is_valid_url_authority(rest: &str) -> bool {
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    !authority.is_empty() && is_valid_host_with_port(authority)
+/// 若输入以 http(s)://（大小写不敏感）开头，返回 scheme 之后的部分
+fn http_url_rest(input: &str) -> Option<&str> {
+    let (scheme, rest) = input.split_once("://")?;
+    (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")).then_some(rest)
 }
 
 /// 判定搜索框输入是否可作为“网址直达”，返回可直接交给默认浏览器打开的 http(s) URL。
@@ -68,48 +33,54 @@ pub fn parse_direct_url_query(raw: &str) -> Option<String> {
         return None;
     }
     // URL 非法字符与控制字符一律拒绝（空白天然拒绝粘贴整段文本）
-    if q.chars().any(|ch| {
-        ch.is_control()
-            || ch.is_whitespace()
-            || matches!(ch, '"' | '<' | '>' | '|' | '{' | '}' | '\\' | '`')
-    }) {
+    if q.contains(ILLEGAL_QUERY_CHARS) || q.chars().any(|ch| ch.is_control() || ch.is_whitespace())
+    {
         return None;
     }
-    let lower = q.to_ascii_lowercase();
 
-    // 1) 完整 URL：http(s):// 开头且主机段合法，原样直达（保留用户输入的大小写与路径）
-    if let Some(rest) = lower
-        .strip_prefix("https://")
-        .or_else(|| lower.strip_prefix("http://"))
-    {
-        if is_valid_url_authority(rest) {
-            return Some(q.to_string());
+    let explicit = http_url_rest(q);
+    let rest = explicit.unwrap_or(q);
+    // 不依赖 URL 解析器对缺失主机、多余斜杠等输入的自动修复，先做形态校验
+    let authority = rest.split(['/', '?', '#']).next()?;
+    if authority.is_empty() || authority.contains('@') || authority.ends_with(':') {
+        return None;
+    }
+
+    let url = if explicit.is_some() {
+        Url::parse(q).ok()?
+    } else {
+        // 只推断有公开顶级域名的地址，避免将普通关键词、文件名、版本号等交给浏览器。
+        if !authority.contains('.')
+            || (q == authority && visual_category_for_ext(q, false) != "file")
+        {
+            return None;
         }
-        return None;
-    }
-
-    // 2) 裸域名：`github.com/yuan278501381/Tools3000` / `www.bing.com/search?q=x`
-    //    仅当主机末段顶级域落在可信白名单内才识别，规范化为 https://
-    let authority = lower.split(['/', '?', '#']).next().unwrap_or("");
-    let tld = match authority.rsplit_once('.') {
-        Some((_, tld)) => tld,
-        None => return None,
+        let url = Url::parse(&format!("https://{q}")).ok()?;
+        let (_, suffix) = url.domain()?.trim_end_matches('.').rsplit_once('.')?;
+        if !tld::exist(suffix) {
+            return None;
+        }
+        url
     };
-    if !BARE_DOMAIN_TRUSTED_TLDS.iter().any(|t| *t == tld) {
-        return None;
+
+    // 域名结构逐标签校验（长度、空标签、连字符位置），杜绝 `-bad.com`、`bad..com` 等
+    if let Some(domain) = url.domain() {
+        let domain = domain.strip_suffix('.').unwrap_or(domain);
+        if domain.len() > 253
+            || !domain.split('.').all(|label| {
+                !label.is_empty()
+                    && label.len() <= 63
+                    && !label.starts_with('-')
+                    && !label.ends_with('-')
+                    && label
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            })
+        {
+            return None;
+        }
     }
-    if !is_valid_host_with_port(authority) {
-        return None;
-    }
-    // 其余部分（路径/查询）仅允许 URL 安全字符，杜绝把任意字符串包装成 https 链接
-    let tail = &q[authority.len()..];
-    if tail
-        .bytes()
-        .any(|b| !(b.is_ascii_alphanumeric() || b"-._~:/?#[]@!$&'()*+,;=%".contains(&b)))
-    {
-        return None;
-    }
-    Some(format!("https://{q}"))
+    Some(url.into())
 }
 
 #[cfg(test)]
@@ -118,70 +89,123 @@ mod tests {
 
     #[test]
     fn full_http_urls_open_directly() {
-        assert_eq!(
-            parse_direct_url_query("https://github.com/yuan278501381/Tools3000"),
-            Some("https://github.com/yuan278501381/Tools3000".to_string())
-        );
-        assert_eq!(
-            parse_direct_url_query("http://example.com"),
-            Some("http://example.com".to_string())
-        );
-        assert_eq!(
-            parse_direct_url_query("HTTPS://EXAMPLE.COM/PATH"),
-            Some("HTTPS://EXAMPLE.COM/PATH".to_string())
-        );
-        assert_eq!(
-            parse_direct_url_query("  https://www.bing.com/search?q=rust+gpui  "),
-            Some("https://www.bing.com/search?q=rust+gpui".to_string())
-        );
-        assert_eq!(
-            parse_direct_url_query("http://localhost:3000/preview"),
-            Some("http://localhost:3000/preview".to_string())
-        );
+        for (input, expected) in [
+            (
+                "https://github.com/yuan278501381/Tools3000",
+                "https://github.com/yuan278501381/Tools3000",
+            ),
+            ("http://example.com", "http://example.com/"),
+            // scheme 与主机统一规范化为小写，路径保留原样
+            ("HTTPS://EXAMPLE.COM/PATH", "https://example.com/PATH"),
+            (
+                "  https://www.bing.com/search?q=rust+gpui  ",
+                "https://www.bing.com/search?q=rust+gpui",
+            ),
+            (
+                "http://localhost:3000/preview",
+                "http://localhost:3000/preview",
+            ),
+            ("http://localhost:3000/docs", "http://localhost:3000/docs"),
+            ("http://[::1]:8080/", "http://[::1]:8080/"),
+            // 超范围端口被 url 解析器拒绝
+        ] {
+            assert_eq!(
+                parse_direct_url_query(input),
+                Some(expected.to_string()),
+                "{input}"
+            );
+        }
     }
 
     #[test]
     fn bare_trusted_domains_normalize_to_https() {
-        assert_eq!(
-            parse_direct_url_query("github.com/yuan278501381/Tools3000"),
-            Some("https://github.com/yuan278501381/Tools3000".to_string())
-        );
-        assert_eq!(
-            parse_direct_url_query("www.bing.com"),
-            Some("https://www.bing.com".to_string())
-        );
-        assert_eq!(
-            parse_direct_url_query("tools3000.dev"),
-            Some("https://tools3000.dev".to_string())
-        );
+        for (input, expected) in [
+            (
+                "github.com/yuan278501381/Tools3000",
+                "https://github.com/yuan278501381/Tools3000",
+            ),
+            ("www.bing.com", "https://www.bing.com/"),
+            ("tools3000.dev", "https://tools3000.dev/"),
+            ("example.org", "https://example.org/"),
+            (
+                "example.com:8443/a%20b?q=a+b&n=2#Top",
+                "https://example.com:8443/a%20b?q=a+b&n=2#Top",
+            ),
+            // IDN 国际化域名：tld 库 IANA 表含 punycode 项
+            (
+                "例子.中国/目录",
+                "https://xn--fsqu00a.xn--fiqs8s/%E7%9B%AE%E5%BD%95",
+            ),
+        ] {
+            assert_eq!(
+                parse_direct_url_query(input),
+                Some(expected.to_string()),
+                "{input}"
+            );
+        }
     }
 
     #[test]
     fn filenames_and_versions_are_never_treated_as_urls() {
-        assert_eq!(parse_direct_url_query("main.cpp"), None);
-        assert_eq!(parse_direct_url_query("notes.txt"), None);
-        assert_eq!(parse_direct_url_query("v1.7.0"), None);
-        assert_eq!(parse_direct_url_query("report 2026.docx"), None);
-        assert_eq!(parse_direct_url_query("配置说明.json"), None);
+        for input in [
+            "main.cpp",
+            "notes.txt",
+            "v1.7.0",
+            "report 2026.docx",
+            "配置说明.json",
+            "report.pdf",
+            "README.md",
+            "main.rs",
+            "archive.zip",
+        ] {
+            assert_eq!(parse_direct_url_query(input), None, "{input}");
+        }
     }
 
     #[test]
     fn search_keywords_and_paths_are_never_treated_as_urls() {
-        assert_eq!(parse_direct_url_query("rust gpui"), None);
-        assert_eq!(parse_direct_url_query("C:\\Users\\test\\file.txt"), None);
-        assert_eq!(parse_direct_url_query("ext:png"), None);
-        assert_eq!(parse_direct_url_query("192.168.1"), None); // 无可信 TLD
-        assert_eq!(parse_direct_url_query("a.b"), None);
+        for input in [
+            "rust gpui",
+            "C:\\Users\\test\\file.txt",
+            "C:/Docs/example.com",
+            "ext:png",
+            "192.168.1", // 末段非真实 TLD
+            "a.b",
+            "github",
+            "find example.com",
+            "1.2.3",
+            "*.com",
+            "file:example.com",
+            "bi github.com",
+            "ftp://example.com",
+            "javascript:alert(1)",
+            "file:///C:/example.com",
+            "\\\\server\\share",
+        ] {
+            assert_eq!(parse_direct_url_query(input), None, "{input}");
+        }
     }
 
     #[test]
     fn malformed_inputs_are_rejected() {
-        assert_eq!(parse_direct_url_query(""), None);
-        assert_eq!(parse_direct_url_query("https://"), None);
-        assert_eq!(parse_direct_url_query("http:// bad host"), None);
-        assert_eq!(parse_direct_url_query("https://exa\"mple.com"), None);
-        assert_eq!(parse_direct_url_query("github.com/a b"), None);
-        assert_eq!(parse_direct_url_query("https://host:port"), None);
-        assert_eq!(parse_direct_url_query("ftp://example.com"), None);
+        for input in [
+            "",
+            "https://",
+            "http:// bad host",
+            "https://exa\"mple.com",
+            "github.com/a b",
+            "https://host:port",
+            "https:///example.com",
+            "http://example.com:99999", // 端口超范围
+            "example.com:99999",        // 裸域名同样被端口范围拒绝
+            "example.com:abc",
+            "a@example.com", // userinfo 不交给浏览器
+            "https://a\nb.com",
+            "bad..com",
+            "-bad.com",
+            "https://example.com more",
+        ] {
+            assert_eq!(parse_direct_url_query(input), None, "{input:?}");
+        }
     }
 }
