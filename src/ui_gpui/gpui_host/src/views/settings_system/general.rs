@@ -219,7 +219,7 @@ impl SettingsAppView {
             i18n::tr_zh_str("标准模式")
         };
         let privacy_ping_on = self
-            .privacy_ping_preview
+            .stats_perf.privacy_ping_preview
             .get("anonymousPingEnabled")
             .and_then(Value::as_bool)
             .or_else(|| {
@@ -230,7 +230,7 @@ impl SettingsAppView {
             })
             .unwrap_or(true);
         let privacy_check_on = self
-            .privacy_ping_preview
+            .stats_perf.privacy_ping_preview
             .get("checkUpdatesEnabled")
             .and_then(Value::as_bool)
             .or_else(|| {
@@ -247,7 +247,7 @@ impl SettingsAppView {
         } else {
             i18n::t_or_str("", "透明运行中 · 零设备标识", "Transparent · Zero device ID")
         };
-        let excl_summary = i18n::tr_zh_fmt_str("{{count}} 个免打扰进程", &[("count", &format!("{}", self.global_exclusions.len()))]);
+        let excl_summary = i18n::tr_zh_fmt_str("{{count}} 个免打扰进程", &[("count", &format!("{}", self.hotkey_ui.global_exclusions.len()))]);
         let data_dir_quick = data_dir.clone();
         let privacy_collapsible_card = collapsible_section_card(
             "gen-privacy-toggle",
@@ -1566,7 +1566,7 @@ impl SettingsAppView {
         is_narrow: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let p = &self.privacy_ping_preview;
+        let p = &self.stats_perf.privacy_ping_preview;
         let has_live_preview = p.as_object().map(|o| !o.is_empty()).unwrap_or(false);
 
         let check_updates_enabled = p
@@ -2183,7 +2183,7 @@ impl SettingsAppView {
                                     )
                                     .child(status_pill(
                                         pal.text_muted,
-                                        i18n::tr_zh_fmt_str("{{count}} 个进程", &[("count", &format!("{}", self.global_exclusions.len()))]),
+                                        i18n::tr_zh_fmt_str("{{count}} 个进程", &[("count", &format!("{}", self.hotkey_ui.global_exclusions.len()))]),
                                         pal,
                                     )),
                             )
@@ -2280,15 +2280,15 @@ impl SettingsAppView {
                                 let mut added = 0usize;
                                 for proc_name in tokens {
                                     if !this
-                                        .global_exclusions
+                                        .hotkey_ui.global_exclusions
                                         .iter()
                                         .any(|p| p.eq_ignore_ascii_case(&proc_name))
                                     {
-                                        this.global_exclusions.push(proc_name);
+                                        this.hotkey_ui.global_exclusions.push(proc_name);
                                         added += 1;
                                     }
                                 }
-                                let next_list = this.global_exclusions.clone();
+                                let next_list = this.hotkey_ui.global_exclusions.clone();
                                 this.lazy_input(super::LazyInputSlot::GlobalExcl).update(cx, |s, cx| s.set_value("", window, cx));
                                 this.invoke_host_action(
                                     "hotkey.setGlobalExclusions",
@@ -2304,7 +2304,7 @@ impl SettingsAppView {
                             })),
                     ),
             )
-            .child(if self.global_exclusions.is_empty() {
+            .child(if self.hotkey_ui.global_exclusions.is_empty() {
                 div()
                     .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                     .text_color(pal.text_muted)
@@ -2314,7 +2314,7 @@ impl SettingsAppView {
                 h_dir()
                     .gap(px(6.0))
                     .flex_wrap()
-                    .children(self.global_exclusions.iter().enumerate().map(|(i, proc_name)| {
+                    .children(self.hotkey_ui.global_exclusions.iter().enumerate().map(|(i, proc_name)| {
                         let p_rm = proc_name.clone();
                         h_dir()
                             .h(px(26.0))
@@ -2351,8 +2351,8 @@ impl SettingsAppView {
                                     .hover(move |s| s.text_color(pal.danger))
                                     .child(lucide_svg("x", 11.5).text_color(pal.text_muted))
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.global_exclusions.retain(|x| !x.eq_ignore_ascii_case(&p_rm));
-                                        let next = this.global_exclusions.clone();
+                                        this.hotkey_ui.global_exclusions.retain(|x| !x.eq_ignore_ascii_case(&p_rm));
+                                        let next = this.hotkey_ui.global_exclusions.clone();
                                         this.invoke_host_action(
                                             "hotkey.setGlobalExclusions",
                                             json!({ "apps": next }),

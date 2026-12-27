@@ -16,7 +16,7 @@
 #include "ocr/OcrWorkerHost.h"
 #include "ocr/OcrWorkerProtocol.h"
 #include "ocr/DeepOcrEngine.h"
-#include "capture/CaptureWorkerCommon.h"
+#include "common/CaptureWorkerCommon.h"
 #include "core/utils/TraceId.h"
 #include "core/utils/WinUtils.h"
 

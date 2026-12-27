@@ -168,7 +168,7 @@ impl SettingsAppView {
     /// 采集当前动作流草稿的 `category` 字段
     pub(super) fn collect_workflow_category_draft(&self, cx: &Context<Self>) -> String {
         let from_input = self
-            .text_inputs
+            .inputs.text_inputs
             .get("wf-draft-category")
             .map(|e| normalize_workflow_category(&e.read(cx).value()))
             .unwrap_or_default();

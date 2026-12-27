@@ -67,7 +67,7 @@ impl SettingsAppView {
     // 3. OnboardingModal — 5 步豪华全景向导（实时热键同步 + 场景展厅 + 外观层级）
     // ═════════════════════════════════════════════════════════════════════════
     fn resolve_live_onboarding_hotkey(&self, aliases: &[&str], fallback: &str) -> String {
-        for item in &self.hotkeys_list {
+        for item in &self.hotkey_ui.hotkeys_list {
             if let Some(n) = item.get("name").and_then(Value::as_str) {
                 if aliases.iter().any(|a| n.eq_ignore_ascii_case(a)) {
                     let sc = item.get("shortcut").and_then(Value::as_str).unwrap_or("").trim();
@@ -87,17 +87,17 @@ impl SettingsAppView {
         cx: &mut Context<Self>,
     ) {
         if apply_appearance_choices {
-            self.view_mode = self.onboarding_view_mode;
+            self.view_mode = self.modal_feedback.onboarding_view_mode;
             self.advanced_expanded = matches!(self.view_mode, SettingsViewMode::Advanced);
-            self.theme_mode = self.onboarding_theme.clone();
-            self.surface_material = self.onboarding_material;
-            set_current_surface_material(self.onboarding_material);
+            self.theme_mode = self.modal_feedback.onboarding_theme.clone();
+            self.surface_material = self.modal_feedback.onboarding_material;
+            set_current_surface_material(self.modal_feedback.onboarding_material);
             let dark = match self.theme_mode.as_str() {
                 "dark" => true,
                 "light" => false,
                 _ => detect_system_dark_mode(),
             };
-            self.set_appearance(dark, self.onboarding_accent.clone(), window, cx);
+            self.set_appearance(dark, self.modal_feedback.onboarding_accent.clone(), window, cx);
             if is_ipc_connected() {
                 call_rpc_fire_and_forget(
                     "settings",
@@ -129,7 +129,7 @@ impl SettingsAppView {
                 json!({ "key": "/app/onboardingCompleted", "value": true }),
             );
         }
-        self.active_modal = None;
+        self.modal_feedback.active_modal = None;
         self.toast_text = Some((
             i18n::t_or_str(
                 "",
@@ -153,7 +153,7 @@ impl SettingsAppView {
         let mono_font = resolved_mono_font_family(cx);
         let rtl = is_rtl();
 
-        // 实时从 self.hotkeys_list 读取真实快捷键（按重要度与工作流关联性组织）
+        // 实时从 self.hotkey_ui.hotkeys_list 读取真实快捷键（按重要度与工作流关联性组织）
         let hk_search = self.resolve_live_onboarding_hotkey(&["Toggle Search", "Search"], "Alt+Space");
         let hk_clip = self.resolve_live_onboarding_hotkey(&["Toggle Clipboard", "Clipboard"], "Alt+V");
         let hk_cap = self.resolve_live_onboarding_hotkey(&["Screenshot", "Capture"], "F1");
@@ -183,7 +183,7 @@ impl SettingsAppView {
             .cloned()
             .unwrap_or_else(|| "windows".to_string());
 
-        let ob_accent_canonical = normalize_accent_id(&self.onboarding_accent);
+        let ob_accent_canonical = normalize_accent_id(&self.modal_feedback.onboarding_accent);
         let ob_accent_label =
             localized_accent_label(ob_accent_canonical, find_accent_spec(ob_accent_canonical).label_zh);
 
@@ -798,7 +798,7 @@ impl SettingsAppView {
                                     ]
                                     .into_iter()
                                     .map(|(vm, ic, title_zh, title_en, desc_zh, desc_en)| {
-                                        let active = self.onboarding_view_mode == vm;
+                                        let active = self.modal_feedback.onboarding_view_mode == vm;
                                         v_flex()
                                             .id(SharedString::from(format!("ob-vm-{}", vm.as_str())))
                                             .flex_1()
@@ -819,7 +819,7 @@ impl SettingsAppView {
                                             .text_center()
                                             .gap(px(5.0))
                                             .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.onboarding_view_mode = vm;
+                                                this.modal_feedback.onboarding_view_mode = vm;
                                                 cx.notify();
                                             }))
                                             .child(
@@ -875,7 +875,7 @@ impl SettingsAppView {
                                     ]
                                     .into_iter()
                                     .map(|(tid, label_zh, label_en)| {
-                                        let active = self.onboarding_theme == tid;
+                                        let active = self.modal_feedback.onboarding_theme == tid;
                                         let next_t = tid.to_string();
                                         let preview_half = |is_dark_half: bool| {
                                             h_flex()
@@ -928,14 +928,14 @@ impl SettingsAppView {
                                             .items_center()
                                             .gap(px(6.5))
                                             .on_click(cx.listener(move |this, _, window, cx| {
-                                                this.onboarding_theme = next_t.clone();
+                                                this.modal_feedback.onboarding_theme = next_t.clone();
                                                 let dark = match next_t.as_str() {
                                                     "dark" => true,
                                                     "light" => false,
                                                     _ => detect_system_dark_mode(),
                                                 };
                                                 this.theme_mode = next_t.clone();
-                                                this.set_appearance(dark, this.onboarding_accent.clone(), window, cx);
+                                                this.set_appearance(dark, this.modal_feedback.onboarding_accent.clone(), window, cx);
                                             }))
                                             .child(
                                                 h_flex()
@@ -1002,7 +1002,7 @@ impl SettingsAppView {
                                         .items_center()
                                         .flex_wrap()
                                         .children(MATERIAL_PRESETS.iter().map(|spec| {
-                                            let active = self.onboarding_material == spec.material;
+                                            let active = self.modal_feedback.onboarding_material == spec.material;
                                             let next_m = spec.material;
                                             let tip_s = localized_material_desc(spec.material);
                                             h_dir()
@@ -1026,7 +1026,7 @@ impl SettingsAppView {
                                                 })
                                                 .tooltip(move |w, cx| Tooltip::new(tip_s.clone()).build(w, cx))
                                                 .on_click(cx.listener(move |this, _, window, cx| {
-                                                    this.onboarding_material = next_m;
+                                                    this.modal_feedback.onboarding_material = next_m;
                                                     this.set_surface_material(next_m, window, cx);
                                                 }))
                                                 .child(
@@ -1101,7 +1101,7 @@ impl SettingsAppView {
                                                 })
                                                 .tooltip(move |w, cx| Tooltip::new(tip_s.clone()).build(w, cx))
                                                 .on_click(cx.listener(move |this, _, window, cx| {
-                                                    this.onboarding_accent = aid.clone();
+                                                    this.modal_feedback.onboarding_accent = aid.clone();
                                                     this.set_appearance(this.dark, aid.clone(), window, cx);
                                                 }))
                                                 .child(div().size(px(18.0)).rounded(px(99.0)).bg(dot_color))
@@ -1276,7 +1276,7 @@ impl SettingsAppView {
                                             .cursor_pointer()
                                             .bg(if cur { pal.accent } else { pal.border_strong })
                                             .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.active_modal = Some(ActiveModal::Onboarding { step: i });
+                                                this.modal_feedback.active_modal = Some(ActiveModal::Onboarding { step: i });
                                                 cx.notify();
                                             }))
                                     })),
@@ -1308,7 +1308,7 @@ impl SettingsAppView {
                                     std_button("ob-prev", i18n::t_or("", "上一步", "Back"), BTN_H_STANDARD)
                                         .ghost()
                                         .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.active_modal = Some(ActiveModal::Onboarding {
+                                            this.modal_feedback.active_modal = Some(ActiveModal::Onboarding {
                                                 step: (step_idx - 1) as u8,
                                             });
                                             cx.notify();
@@ -1328,7 +1328,7 @@ impl SettingsAppView {
                                     .items_center()
                                     .gap(px(5.0))
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.active_modal = Some(ActiveModal::Onboarding {
+                                        this.modal_feedback.active_modal = Some(ActiveModal::Onboarding {
                                             step: (step_idx + 1) as u8,
                                         });
                                         cx.notify();
@@ -1373,11 +1373,11 @@ impl SettingsAppView {
 
     pub(in crate::views::settings_view) fn open_onboarding_modal(&mut self, cx: &mut Context<Self>) {
         self.toast_text = None;
-        self.onboarding_view_mode = self.view_mode;
-        self.onboarding_theme = self.theme_mode.clone();
-        self.onboarding_accent = normalize_accent_id(&self.accent).to_string();
-        self.onboarding_material = self.surface_material;
-        self.active_modal = Some(ActiveModal::Onboarding { step: 0 });
+        self.modal_feedback.onboarding_view_mode = self.view_mode;
+        self.modal_feedback.onboarding_theme = self.theme_mode.clone();
+        self.modal_feedback.onboarding_accent = normalize_accent_id(&self.accent).to_string();
+        self.modal_feedback.onboarding_material = self.surface_material;
+        self.modal_feedback.active_modal = Some(ActiveModal::Onboarding { step: 0 });
         cx.notify();
     }
 }

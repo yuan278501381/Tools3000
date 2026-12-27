@@ -7,7 +7,7 @@
 # @t3k-e2e-tier: release
 # @t3k-e2e-order: 41
 # @t3k-e2e-depends: Tools3000, Tools3000Core, Plugin_Capture
-# @t3k-e2e-paths: src/capture/PinAutoFitPolicy.h, src/capture/PinBorderChromeWindow.h, src/capture/PinBorderChromeWindow.cpp, src/capture/CaptureFirstRunGuide.h, src/capture/PinWindow.cpp, src/capture/PinPasteCoordinator.cpp, scripts/e2e/specs/pin-autofit-border-and-guide.e2e.ps1
+# @t3k-e2e-paths: src/capture/pin/PinAutoFitPolicy.h, src/capture/pin/PinBorderChromeWindow.h, src/capture/pin/PinBorderChromeWindow.cpp, src/capture/core/CaptureFirstRunGuide.h, src/capture/pin/PinWindow.cpp, src/capture/pin/PinPasteCoordinator.cpp, scripts/e2e/specs/pin-autofit-border-and-guide.e2e.ps1
 # @t3k-e2e-desktop: exclusive
 # @t3k-e2e-desc: F1 首次截图覆盖层启停 + F3 超大 3840x2160 剪贴板图自动适配 85% 工作区不越界与 Esc 洁净关闭闭环 E2E
 # -----------------------------------------------------------------------------

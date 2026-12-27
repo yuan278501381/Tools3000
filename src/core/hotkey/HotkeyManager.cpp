@@ -5,6 +5,8 @@
 #include "core/hotkey/HotkeyManager.h"
 #include "core/hotkey/ContextualShortcutPolicy.h"
 #include "core/hotkey/HotkeyPolicy.h"
+#include "core/hotkey/InputArbitrator.h"
+#include "core/hotkey/InputContextBits.h"
 #include "core/hotkey/KeyboardHook.h"
 #include "core/config/ConfigManager.h"
 #include "core/events/MainThreadDispatcher.h"
@@ -1162,6 +1164,8 @@ void HotkeyManager::setCaptureModalSuspended(bool suspended) {
         return;
     }
 
+    InputArbitrator::instance().setContextBit(InputContextBits::kCaptureModalSuspended, suspended);
+
     std::lock_guard lock(m_mutex);
     const bool wasSuspended = m_captureModalSuspended.exchange(suspended, std::memory_order_acq_rel);
     if (wasSuspended == suspended) return;
@@ -1184,6 +1188,9 @@ void HotkeyManager::setCaptureTextEditingActive(bool active) {
                                [this, active]() { setCaptureTextEditingActive(active); });
         return;
     }
+
+    InputArbitrator::instance().setContextBit(InputContextBits::kCaptureTextEditing, active);
+
     std::lock_guard lock(m_mutex);
     const bool wasActive = m_captureTextEditingActive.exchange(active, std::memory_order_acq_rel);
     if (wasActive == active) return;
@@ -1470,6 +1477,12 @@ void HotkeyManager::initialize(HWND messageWindow) {
     KeyboardHook::instance().setPaused(false);
     KeyboardHook::instance().setFullscreenSuspended(false);
     KeyboardHook::instance().setRemoteSuspended(false);
+    InputArbitrator::instance().updateContextBits(
+        0ULL,
+        InputContextBits::kCaptureModalSuspended |
+            InputContextBits::kCaptureTextEditing |
+            InputContextBits::kSystemSessionLocked |
+            InputContextBits::kSystemPowerSuspended);
     LOG_INFO("快捷键管理器已初始化");
 }
 
@@ -1495,6 +1508,9 @@ void HotkeyManager::shutdown() {
     KeyboardHook::instance().setPaused(false);
     KeyboardHook::instance().setFullscreenSuspended(false);
     KeyboardHook::instance().setRemoteSuspended(false);
+    InputArbitrator::instance().updateContextBits(
+        0ULL,
+        InputContextBits::kCaptureModalSuspended | InputContextBits::kCaptureTextEditing);
     for (const auto& [name, entry] : m_hotkeys) {
         if (entry.registered) {
             if (entry.useHook) {

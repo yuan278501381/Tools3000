@@ -148,29 +148,29 @@ impl SettingsAppView {
     // ═══════════════════════════════════════════════════════════════════════════
     fn clipboard_stats_snapshot(&self) -> (u64, u64, u64, u64) {
         let total = self
-            .clipboard_stats
+            .media_todo.clipboard_stats
             .get("totalCount")
-            .or_else(|| self.clipboard_stats.get("total"))
+            .or_else(|| self.media_todo.clipboard_stats.get("total"))
             .and_then(Value::as_u64)
             .unwrap_or(0);
         let pinned = self
-            .clipboard_stats
+            .media_todo.clipboard_stats
             .get("pinnedCount")
-            .or_else(|| self.clipboard_stats.get("pinned"))
+            .or_else(|| self.media_todo.clipboard_stats.get("pinned"))
             .and_then(Value::as_u64)
             .unwrap_or(0);
         let images = self
-            .clipboard_stats
+            .media_todo.clipboard_stats
             .get("imageCount")
-            .or_else(|| self.clipboard_stats.get("images"))
+            .or_else(|| self.media_todo.clipboard_stats.get("images"))
             .and_then(Value::as_u64)
             .unwrap_or(0);
         let db_bytes = self
-            .clipboard_stats
+            .media_todo.clipboard_stats
             .get("diskBytes")
-            .or_else(|| self.clipboard_stats.get("contentBytes"))
-            .or_else(|| self.clipboard_stats.get("dbSizeBytes"))
-            .or_else(|| self.clipboard_stats.get("storageBytes"))
+            .or_else(|| self.media_todo.clipboard_stats.get("contentBytes"))
+            .or_else(|| self.media_todo.clipboard_stats.get("dbSizeBytes"))
+            .or_else(|| self.media_todo.clipboard_stats.get("storageBytes"))
             .and_then(Value::as_u64)
             .unwrap_or(0);
         (total, pinned, images, db_bytes)
@@ -187,13 +187,13 @@ impl SettingsAppView {
             "输入进程名（如 KeePass.exe，支持逗号批量添加）",
             "Enter process name (e.g. KeePass.exe, comma-separated)",
         );
-        if let Some(existing) = self.text_inputs.get(KEY).cloned() {
+        if let Some(existing) = self.inputs.text_inputs.get(KEY).cloned() {
             self.sync_cached_input_placeholder(KEY, &existing, ph, window, cx);
             return existing;
         }
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(ph.clone()));
-        self.text_inputs.insert(KEY.to_string(), input.clone());
-        self.text_input_placeholders.insert(KEY.to_string(), ph);
+        self.inputs.text_inputs.insert(KEY.to_string(), input.clone());
+        self.inputs.text_input_placeholders.insert(KEY.to_string(), ph);
         input
     }
 

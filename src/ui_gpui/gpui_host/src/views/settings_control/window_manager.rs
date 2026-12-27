@@ -212,23 +212,23 @@ impl SettingsAppView {
             .to_string();
         let selected_layout_exists = layouts
             .iter()
-            .any(|l| l.id == self.selected_snap_layout_id);
+            .any(|l| l.id == self.control_pages.selected_snap_layout_id);
         let effective_active_id = if !bound_layout_id.is_empty() {
             bound_layout_id.clone()
         } else if selected_layout_exists {
-            self.selected_snap_layout_id.clone()
+            self.control_pages.selected_snap_layout_id.clone()
         } else if !domain_active_layout_id.is_empty()
             && layouts.iter().any(|l| l.id == domain_active_layout_id)
         {
             // 删除当前布局后宿主已回退 activeLayoutId（前一个布局）；UI 选中态失效时据此恢复高亮
             domain_active_layout_id
         } else {
-            self.selected_snap_layout_id.clone()
+            self.control_pages.selected_snap_layout_id.clone()
         };
         let active_layout = layouts
             .iter()
             .find(|l| l.id == effective_active_id)
-            .or_else(|| layouts.iter().find(|l| l.id == self.selected_snap_layout_id))
+            .or_else(|| layouts.iter().find(|l| l.id == self.control_pages.selected_snap_layout_id))
             .or_else(|| layouts.first())
             .cloned();
         let active_is_builtin = active_layout
@@ -289,7 +289,7 @@ impl SettingsAppView {
                         let inp = self.get_or_create_input(&k, &i18n::tr_zh_str("启动参数（可选）"), window, cx);
                         let backend_args = app.get("args").and_then(Value::as_str).unwrap_or("");
                         sync_input_from_backend(
-                            &mut self.text_input_last_backend,
+                            &mut self.inputs.text_input_last_backend,
                             &k,
                             backend_args,
                             &inp,
@@ -1337,7 +1337,7 @@ impl SettingsAppView {
                                                 }
                                             }))
                                             .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.selected_snap_layout_id = lid.clone();
+                                                this.control_pages.selected_snap_layout_id = lid.clone();
                                                 this.ui_flags.insert("wm_new_grid_open".into(), false);
                                                 this.ui_flags.insert("wm_rename_lay_open".into(), false);
                                                 this.ui_strings.remove("wm_rename_lay_target");
@@ -1611,7 +1611,7 @@ impl SettingsAppView {
                             let px_val = format!("{}%", (zone.x_pct * 100.0).round() as i32);
                             let py_val = format!("{}%", (zone.y_pct * 100.0).round() as i32);
                             sync_input_from_backend(
-                                &mut self.text_input_last_backend,
+                                &mut self.inputs.text_input_last_backend,
                                 "wm-zone-w-input",
                                 &pw,
                                 &wm_zone_w_inp,
@@ -1619,7 +1619,7 @@ impl SettingsAppView {
                                 cx,
                             );
                             sync_input_from_backend(
-                                &mut self.text_input_last_backend,
+                                &mut self.inputs.text_input_last_backend,
                                 "wm-zone-h-input",
                                 &ph,
                                 &wm_zone_h_inp,
@@ -1627,7 +1627,7 @@ impl SettingsAppView {
                                 cx,
                             );
                             sync_input_from_backend(
-                                &mut self.text_input_last_backend,
+                                &mut self.inputs.text_input_last_backend,
                                 "wm-zone-x-input",
                                 &px_val,
                                 &wm_zone_x_inp,
@@ -1635,7 +1635,7 @@ impl SettingsAppView {
                                 cx,
                             );
                             sync_input_from_backend(
-                                &mut self.text_input_last_backend,
+                                &mut self.inputs.text_input_last_backend,
                                 "wm-zone-y-input",
                                 &py_val,
                                 &wm_zone_y_inp,
@@ -2275,7 +2275,7 @@ impl SettingsAppView {
                                                             }
                                                             let mut next_lays = raw_lays_create.clone();
                                                             next_lays.push(new_lay);
-                                                            this.selected_snap_layout_id = new_id.clone();
+                                                            this.control_pages.selected_snap_layout_id = new_id.clone();
                                                             this.ui_values.remove("wm_preview_sel");
                                                             this.ui_values.remove("wm_preview_drag");
                                                             this.ui_values.remove("wm_new_preview_layout");

@@ -402,8 +402,8 @@ impl SettingsAppView {
 
         let (lang_pill_label, _is_auto_lang, lang_has_custom_dot) =
             resolve_language_pill_info(&self.lang, &self.custom_lang_packs);
-        let lang_open = self.active_topbar_popover == Some(TopBarPopover::Lang);
-        let theme_open = self.active_topbar_popover == Some(TopBarPopover::Theme);
+        let lang_open = self.modal_feedback.active_topbar_popover == Some(TopBarPopover::Lang);
+        let theme_open = self.modal_feedback.active_topbar_popover == Some(TopBarPopover::Theme);
 
         let (theme_icon, theme_pill_label) = match self.theme_mode.as_str() {
             "dark" => ("moon", i18n::t_or("general.themeDark", "深色", "Dark")),
@@ -522,12 +522,12 @@ impl SettingsAppView {
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.close_choice_dropdown(cx);
-                    let next = if this.active_topbar_popover == Some(TopBarPopover::Lang) {
+                    let next = if this.modal_feedback.active_topbar_popover == Some(TopBarPopover::Lang) {
                         None
                     } else {
                         Some(TopBarPopover::Lang)
                     };
-                    this.active_topbar_popover = next;
+                    this.modal_feedback.active_topbar_popover = next;
                     if next.is_some() && is_ipc_connected() {
                         this.fetch_rpc_into("_custom_lang_packs", "i18n.listCustomPacks", json!({}), cx);
                     }
@@ -603,8 +603,8 @@ impl SettingsAppView {
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.close_choice_dropdown(cx);
-                    this.active_topbar_popover =
-                        if this.active_topbar_popover == Some(TopBarPopover::Theme) {
+                    this.modal_feedback.active_topbar_popover =
+                        if this.modal_feedback.active_topbar_popover == Some(TopBarPopover::Theme) {
                             None
                         } else {
                             Some(TopBarPopover::Theme)
@@ -663,7 +663,7 @@ impl SettingsAppView {
         window: &mut gpui_kit::Window,
         cx: &mut Context<Self>,
     ) {
-        self.active_topbar_popover = None;
+        self.modal_feedback.active_topbar_popover = None;
         self.lang = next_lang.clone();
         let custom_id = extract_custom_pack_id(&next_lang).map(str::to_string);
         let rtl_override = custom_id.as_deref().and_then(|cid| {
@@ -724,7 +724,7 @@ impl SettingsAppView {
         viewport_h: f32,
         cx: &mut Context<Self>,
     ) -> Option<gpui_kit::AnyElement> {
-        let kind = self.active_topbar_popover?;
+        let kind = self.modal_feedback.active_topbar_popover?;
         let tok = solid_popover_tokens(pal);
 
         let card_el: gpui_kit::AnyElement = match kind {
@@ -746,7 +746,7 @@ impl SettingsAppView {
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, _, cx| {
-                        this.active_topbar_popover = None;
+                        this.modal_feedback.active_topbar_popover = None;
                         cx.notify();
                     }),
                 )

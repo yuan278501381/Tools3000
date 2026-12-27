@@ -20,7 +20,7 @@ impl SettingsAppView {
             return;
         }
         let fill = norm.clone();
-        if let Some(inp) = self.text_inputs.get("fl-manual-path").cloned() {
+        if let Some(inp) = self.inputs.text_inputs.get("fl-manual-path").cloned() {
             inp.update(cx, |s, cx| s.set_value(fill, window, cx));
         }
         self.invoke_host_action(

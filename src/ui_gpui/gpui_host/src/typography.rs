@@ -851,8 +851,8 @@ mod tests {
                     if line.contains("Input::new(") {
                         raw_input_hits.push(format!("{rel}:{lineno} -> {}", line.trim()));
                     }
-                    // 仅允许 settings_view.rs 中的通用无文字 icon_button 原语直接封装 Button::new
-                    if line.contains("Button::new(") && rel != "settings_view.rs" {
+                    // 仅允许 settings_view/primitives.rs 中的通用无文字 icon_button 原语直接封装 Button::new
+                    if line.contains("Button::new(") && rel != "settings_view/primitives.rs" {
                         raw_button_hits.push(format!("{rel}:{lineno} -> {}", line.trim()));
                     }
                 }

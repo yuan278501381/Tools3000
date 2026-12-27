@@ -331,8 +331,8 @@ impl SettingsAppView {
             suggested_alternatives: Vec<String>,
         }
 
-        let raw_items: Vec<Value> = if !self.hotkeys_list.is_empty() {
-            self.hotkeys_list.clone()
+        let raw_items: Vec<Value> = if !self.hotkey_ui.hotkeys_list.is_empty() {
+            self.hotkey_ui.hotkeys_list.clone()
         } else if let Some(obj) = self.domains.get("hotkeys").and_then(Value::as_object) {
             obj.iter()
                 .map(|(k, v)| json!({ "name": k, "shortcut": v.as_str().unwrap_or("") }))
@@ -357,7 +357,7 @@ impl SettingsAppView {
                 let registered = item.get("registered").and_then(Value::as_bool);
                 let armed = item.get("armed").and_then(Value::as_bool).unwrap_or(true);
                 let raw_conflict = item.get("conflict").and_then(Value::as_bool).unwrap_or(false)
-                    || self.hotkey_conflicts.contains_key(&raw_name);
+                    || self.hotkey_ui.hotkey_conflicts.contains_key(&raw_name);
                 let conflict_type = item
                     .get("conflictType")
                     .and_then(Value::as_str)
@@ -371,7 +371,7 @@ impl SettingsAppView {
                     .get("conflictWith")
                     .and_then(Value::as_str)
                     .map(String::from)
-                    .or_else(|| self.hotkey_conflicts.get(&raw_name).cloned())
+                    .or_else(|| self.hotkey_ui.hotkey_conflicts.get(&raw_name).cloned())
                     .unwrap_or_default();
                 if conflict_external && conflict_with.trim().is_empty() {
                     conflict_with = i18n::tr_zh_str("已被其他系统或第三方程序占用");
@@ -475,7 +475,7 @@ impl SettingsAppView {
                 "domain",
                 i18n::t_or("filterBar.dimDomain", "功能域", "Domain"),
                 "all",
-                self.hotkey_filter_domain,
+                self.hotkey_ui.hotkey_filter_domain,
                 domain_options,
             ),
         ];
@@ -493,7 +493,7 @@ impl SettingsAppView {
                         this.ui_strings.insert("hk_health_filter".into(), val);
                     }
                     "domain" => {
-                        this.hotkey_filter_domain = HOTKEY_DOMAIN_SPECS
+                        this.hotkey_ui.hotkey_filter_domain = HOTKEY_DOMAIN_SPECS
                             .iter()
                             .map(|s| hotkey_domain_key(s.id))
                             .find(|&k| k == val.as_str())
@@ -541,8 +541,8 @@ impl SettingsAppView {
             .into_iter()
             .filter(|(dom_spec, _)| {
                 is_penetrating_search
-                    || self.hotkey_filter_domain == "all"
-                    || self.hotkey_filter_domain == hotkey_domain_key(dom_spec.id)
+                    || self.hotkey_ui.hotkey_filter_domain == "all"
+                    || self.hotkey_ui.hotkey_filter_domain == hotkey_domain_key(dom_spec.id)
             })
             .collect();
         let matched_global_count: usize = grouped.iter().map(|(_, rows)| rows.len()).sum();
@@ -943,7 +943,7 @@ impl SettingsAppView {
                                 let side_name = raw_name.clone();
                                 let nav_name = raw_name.clone();
                                 let is_recording =
-                                    self.recording_hotkey.as_deref() == Some(raw_name.as_str());
+                                    self.hotkey_ui.recording_hotkey.as_deref() == Some(raw_name.as_str());
                                 let show_bare_single_hint = !row.shortcut.is_empty()
                                     && !is_recording
                                     && !row.user_fullscreen_exempt
@@ -973,7 +973,7 @@ impl SettingsAppView {
                                 });
                                 let adv_name = raw_name.clone();
                                 let excl_apps: Vec<String> = self
-                                    .per_hotkey_exclusions
+                                    .hotkey_ui.per_hotkey_exclusions
                                     .get(&raw_name)
                                     .cloned()
                                     .unwrap_or_default();
@@ -1464,7 +1464,7 @@ impl SettingsAppView {
                                             "{{count}} 个进程",
                                             &[(
                                                 "count",
-                                                &format!("{}", self.global_exclusions.len()),
+                                                &format!("{}", self.hotkey_ui.global_exclusions.len()),
                                             )],
                                         ),
                                         pal,
@@ -1473,7 +1473,7 @@ impl SettingsAppView {
                             .child(
                                 std_button(
                                     "hk-toggle-gexcl",
-                                    if self.hotkey_exclusions_open {
+                                    if self.hotkey_ui.hotkey_exclusions_open {
                                         i18n::tr_zh_str("收起名单")
                                     } else {
                                         i18n::tr_zh_str("展开编辑")
@@ -1482,18 +1482,18 @@ impl SettingsAppView {
                                 )
                                 .ghost()
                                 .flex_shrink_0()
-                                .icon(t3k_btn_icon(if self.hotkey_exclusions_open {
+                                .icon(t3k_btn_icon(if self.hotkey_ui.hotkey_exclusions_open {
                                     "chevron-down"
                                 } else {
                                     icon_chevron_forward()
                                 }))
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.hotkey_exclusions_open = !this.hotkey_exclusions_open;
+                                    this.hotkey_ui.hotkey_exclusions_open = !this.hotkey_ui.hotkey_exclusions_open;
                                     cx.notify();
                                 })),
                             ),
                     )
-                    .when(self.hotkey_exclusions_open, |col| {
+                    .when(self.hotkey_ui.hotkey_exclusions_open, |col| {
                         col.child(flat_divider(pal))
                             .child(self.render_global_exclusions_body(pal, true, cx))
                     }),
@@ -1659,7 +1659,7 @@ impl SettingsAppView {
             } => {
                 let (cur, dft) = self.read_contextual_setting_pair(setting_id);
                 let target_key = format!("setting:{setting_id}");
-                let is_rec = self.inline_hotkey_target.as_deref() == Some(target_key.as_str());
+                let is_rec = self.hotkey_ui.inline_hotkey_target.as_deref() == Some(target_key.as_str());
                 let modified = !dft.is_empty() && cur != dft;
                 let dft_reset = dft.clone();
                 let slot_tip = if setting_id == "srch-preview-sc" {
@@ -1862,8 +1862,8 @@ impl SettingsAppView {
         exclude_name: &str,
     ) -> Vec<String> {
         let mut out = Vec::new();
-        if !self.hotkeys_list.is_empty() {
-            for item in &self.hotkeys_list {
+        if !self.hotkey_ui.hotkeys_list.is_empty() {
+            for item in &self.hotkey_ui.hotkeys_list {
                 let Some(name) = item.get("name").and_then(Value::as_str) else {
                     continue;
                 };
@@ -1896,7 +1896,7 @@ impl SettingsAppView {
     /// 判定指定热键是否属于「仅会话生效」（如录屏中才武装的暂停/抓拍/静音热键）
     pub(in crate::views::settings_view) fn is_hotkey_session_only(&self, hotkey_name: &str) -> bool {
         if let Some(item) = self
-            .hotkeys_list
+            .hotkey_ui.hotkeys_list
             .iter()
             .find(|it| it.get("name").and_then(Value::as_str) == Some(hotkey_name))
         {
@@ -1918,7 +1918,7 @@ impl SettingsAppView {
     /// 读取指定热键是否由用户显式开启「全屏游戏内强制生效」
     pub(in crate::views::settings_view) fn is_hotkey_user_fullscreen_exempt(&self, hotkey_name: &str) -> bool {
         if let Some(flag) = self
-            .hotkeys_list
+            .hotkey_ui.hotkeys_list
             .iter()
             .find(|it| it.get("name").and_then(Value::as_str) == Some(hotkey_name))
             .and_then(|it| it.get("userFullscreenExempt"))
@@ -1962,11 +1962,11 @@ impl SettingsAppView {
             def.field_path
         };
         let raw = val.as_str().map(str::trim).unwrap_or("");
-        let is_rec = self.recording_hotkey.as_deref() == Some(hk_name);
-        let conflict = self.hotkey_conflicts.get(hk_name).cloned();
+        let is_rec = self.hotkey_ui.recording_hotkey.as_deref() == Some(hk_name);
+        let conflict = self.hotkey_ui.hotkey_conflicts.get(hk_name).cloned();
         let supports_excl = hotkey_supports_app_exclusion(hk_name);
         let excl_apps: Vec<String> = self
-            .per_hotkey_exclusions
+            .hotkey_ui.per_hotkey_exclusions
             .get(hk_name)
             .cloned()
             .unwrap_or_default();

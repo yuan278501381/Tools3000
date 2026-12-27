@@ -101,17 +101,17 @@ impl SettingsAppView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let available = self
-            .ocr_status
+            .media_todo.ocr_status
             .get("available")
             .and_then(Value::as_bool)
             .unwrap_or(true);
         let ms = self
-            .ocr_status
+            .media_todo.ocr_status
             .get("modelStatus")
-            .unwrap_or(&self.ocr_status);
+            .unwrap_or(&self.media_todo.ocr_status);
         let deep_installed = ms.get("installed").and_then(Value::as_bool).unwrap_or(false)
             || self
-                .ocr_status
+                .media_todo.ocr_status
                 .get("deepOcrInstalled")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
@@ -131,12 +131,12 @@ impl SettingsAppView {
             .unwrap_or("auto");
         let custom_vlm_enabled = ocr_dom
             .and_then(|v| v.get("customVlmEnabled"))
-            .or_else(|| self.ocr_status.get("customVlmEnabled"))
+            .or_else(|| self.media_todo.ocr_status.get("customVlmEnabled"))
             .and_then(Value::as_bool)
             .unwrap_or(false);
         let custom_vlm_configured = ocr_dom
             .and_then(|v| v.get("customVlmConfigured"))
-            .or_else(|| self.ocr_status.get("customVlmConfigured"))
+            .or_else(|| self.media_todo.ocr_status.get("customVlmConfigured"))
             .and_then(Value::as_bool)
             .unwrap_or(false);
         let custom_vlm_fallback = ocr_dom
@@ -145,13 +145,13 @@ impl SettingsAppView {
             .unwrap_or(true);
         let custom_vlm_model = ocr_dom
             .and_then(|v| v.get("customVlmModel"))
-            .or_else(|| self.ocr_status.get("customVlmModel"))
+            .or_else(|| self.media_todo.ocr_status.get("customVlmModel"))
             .and_then(Value::as_str)
             .map(str::trim)
             .unwrap_or("")
             .to_string();
         let effective_engine = self
-            .ocr_status
+            .media_todo.ocr_status
             .get("effectiveEngine")
             .and_then(Value::as_str)
             .unwrap_or(if custom_vlm_enabled && custom_vlm_configured {
@@ -415,9 +415,9 @@ impl SettingsAppView {
                                             this.cancel_hotkey_recording(cx);
                                             this.active_sub_tab = "models".to_string();
                                             let already_dl = this
-                                                .ocr_status
+                                                .media_todo.ocr_status
                                                 .get("modelStatus")
-                                                .unwrap_or(&this.ocr_status)
+                                                .unwrap_or(&this.media_todo.ocr_status)
                                                 .get("downloading")
                                                 .and_then(Value::as_bool)
                                                 .unwrap_or(false);
@@ -430,7 +430,7 @@ impl SettingsAppView {
                                                     cx,
                                                     |view, resp, _, cx| {
                                                         if let Some(ms) = resp.get("modelStatus").cloned() {
-                                                            if let Some(obj) = view.ocr_status.as_object_mut() {
+                                                            if let Some(obj) = view.media_todo.ocr_status.as_object_mut() {
                                                                 obj.insert("modelStatus".into(), ms);
                                                             }
                                                         }
@@ -513,7 +513,7 @@ impl SettingsAppView {
         let timeout_sec = (timeout_ms / 1000).clamp(3, 60);
         let configured = ocr_dom
             .and_then(|v| v.get("customVlmConfigured"))
-            .or_else(|| self.ocr_status.get("customVlmConfigured"))
+            .or_else(|| self.media_todo.ocr_status.get("customVlmConfigured"))
             .and_then(Value::as_bool)
             .unwrap_or(false);
 
@@ -570,7 +570,7 @@ impl SettingsAppView {
                 ("ocr-custom-vlm-model", &model_inp, backend_model.as_str()),
             ] {
                 let prev = self
-                    .text_input_last_backend
+                    .inputs.text_input_last_backend
                     .get(k)
                     .map(String::as_str)
                     .unwrap_or("");
@@ -580,7 +580,7 @@ impl SettingsAppView {
                         let nv = bval.to_string();
                         ent.update(cx, |s, cx| s.set_value(nv, window, cx));
                     }
-                    self.text_input_last_backend
+                    self.inputs.text_input_last_backend
                         .insert(k.to_string(), bval.to_string());
                 }
             }

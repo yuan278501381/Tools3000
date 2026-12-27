@@ -144,7 +144,7 @@ impl SettingsAppView {
         ev: &gpui_kit::MouseDownEvent,
         cx: &mut Context<Self>,
     ) {
-        let Some(target) = self.inline_hotkey_target.clone() else {
+        let Some(target) = self.hotkey_ui.inline_hotkey_target.clone() else {
             return;
         };
         if let Some(combo) = format_inline_mouse_button_shortcut(&target, ev.button, ev.modifiers) {

@@ -12,6 +12,7 @@
 #include "core/utils/LnkBinaryParser.h"
 #include "core/utils/OutOfProcessShellWorker.h"
 #include "core/utils/ReapableThreadSlot.h"
+#include "core/utils/SystemPowerPolicy.h"
 #include "text_expander/TextExpanderClipboardPolicy.h"
 #include "ui/NativeUiHostClient.h"
 #include "ui/SelectionTranslateTrigger.h"
@@ -6529,11 +6530,15 @@ TEST(SessionIsolationTest, MultiSessionMutexAndConcurrentAtomicWrite) {
             probe = probe.parent_path();
         }
         if (!repoRoot.empty()) {
-            std::ifstream mainIfs(repoRoot / L"src" / L"main.cpp", std::ios::binary);
-            ASSERT_TRUE(mainIfs.is_open());
-            const std::string mainSrc((std::istreambuf_iterator<char>(mainIfs)), std::istreambuf_iterator<char>());
-            EXPECT_NE(mainSrc.find("Local\\\\Tools3000_SingleInstance_Mutex"), std::string::npos);
-            EXPECT_NE(mainSrc.find("SessionIsolation::buildSingleInstanceMutexName"), std::string::npos);
+            std::ifstream stateIfs(repoRoot / L"src" / L"host" / L"HostRuntimeState.h", std::ios::binary);
+            ASSERT_TRUE(stateIfs.is_open());
+            const std::string stateSrc((std::istreambuf_iterator<char>(stateIfs)), std::istreambuf_iterator<char>());
+            EXPECT_NE(stateSrc.find("Local\\\\Tools3000_SingleInstance_Mutex"), std::string::npos);
+
+            std::ifstream cliIfs(repoRoot / L"src" / L"host" / L"HostCliAndSingleInstance.cpp", std::ios::binary);
+            ASSERT_TRUE(cliIfs.is_open());
+            const std::string cliSrc((std::istreambuf_iterator<char>(cliIfs)), std::istreambuf_iterator<char>());
+            EXPECT_NE(cliSrc.find("SessionIsolation::buildSingleInstanceMutexName"), std::string::npos);
 
             std::ifstream issIfs(repoRoot / relIss, std::ios::binary);
             ASSERT_TRUE(issIfs.is_open());
@@ -25444,6 +25449,450 @@ TEST(ConfigManagerConcurrencyRegressionTest, RapidInitializeShutdownNeverLosesCo
     }
     EXPECT_TRUE(cfg.initialize(tempDir, "config.json"));
     EXPECT_EQ(cfg.get<int>("/general/stressCounter", -1), 117);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 阶段 2 Milestone 2A: InputArbitrator / InputContextBits / 无锁热路径防回退测试
+// ─────────────────────────────────────────────────────────────────────────────
+
+TEST(InputContextBitsAndSharedCoherenceMirrorTest, OrthogonalBitsConcurrencyAndInitialSync) {
+    using namespace tools3000::core;
+
+    auto& arb = InputArbitrator::instance();
+    auto& coherence = SharedInputCoherence::instance();
+    auto& kh = KeyboardHook::instance();
+
+    struct ScopedContextCleanup {
+        InputArbitrator& arb;
+        SharedInputCoherence& coherence;
+        KeyboardHook& kh;
+        ~ScopedContextCleanup() {
+            arb.updateContextBits(
+                0ULL,
+                InputContextBits::kCaptureFreezeWindow |
+                    InputContextBits::kCaptureOverlayVisible |
+                    InputContextBits::kScrollCaptureOverlayVisible |
+                    InputContextBits::kScreenAnnotatorDrawing |
+                    InputContextBits::kRecordingMode |
+                    InputContextBits::kKeyboardPaused |
+                    InputContextBits::kFullscreenKeyboard |
+                    InputContextBits::kRemoteSuspended |
+                    InputContextBits::kWindowPickerModal |
+                    InputContextBits::kSystemSessionLocked |
+                    InputContextBits::kSystemPowerSuspended);
+            coherence.bindExternalBlockForTesting(nullptr);
+            kh.resetPhysicalModifierStateForTesting();
+        }
+    } cleanup{arb, coherence, kh};
+
+    // 1. 绑块前预先置位 kCaptureOverlayVisible，绑定合法块时必须立即补齐初始 hostFlags
+    SharedInputCoherenceBlock blk{};
+    blk.version.store(kSharedInputCoherenceVersion, std::memory_order_relaxed);
+    blk.flags.store(0u, std::memory_order_relaxed);
+    blk.hostFlags.store(0u, std::memory_order_relaxed);
+    blk.altComboSeq.store(0u, std::memory_order_relaxed);
+    blk.magic.store(kSharedInputCoherenceMagic, std::memory_order_release);
+
+    arb.setContextBit(InputContextBits::kCaptureOverlayVisible, true);
+    coherence.bindExternalBlockForTesting(&blk);
+    EXPECT_EQ(blk.hostFlags.load(std::memory_order_acquire), kHostCoherenceFlagCaptureActive);
+    EXPECT_TRUE(coherence.isCaptureActive());
+
+    // 2. 正交叠加冻屏窗口与长截图可见位，逐个清零直到全部清除前 hostFlags 严格等于 bit 0
+    arb.setContextBit(InputContextBits::kCaptureFreezeWindow, true);
+    arb.setContextBit(InputContextBits::kScrollCaptureOverlayVisible, true);
+    EXPECT_EQ(blk.hostFlags.load(std::memory_order_acquire), kHostCoherenceFlagCaptureActive);
+
+    arb.setContextBit(InputContextBits::kCaptureOverlayVisible, false);
+    EXPECT_EQ(blk.hostFlags.load(std::memory_order_acquire), kHostCoherenceFlagCaptureActive);
+    arb.setContextBit(InputContextBits::kCaptureFreezeWindow, false);
+    EXPECT_EQ(blk.hostFlags.load(std::memory_order_acquire), kHostCoherenceFlagCaptureActive);
+    arb.setContextBit(InputContextBits::kScrollCaptureOverlayVisible, false);
+    EXPECT_EQ(blk.hostFlags.load(std::memory_order_acquire), 0u);
+    EXPECT_FALSE(coherence.isCaptureActive());
+
+    // 3. 多线程并发修改正交上下文位：零丢失更新，最终 hostFlags 精准收敛
+    constexpr uint64_t kWorkerBits[6] = {
+        InputContextBits::kCaptureFreezeWindow,
+        InputContextBits::kCaptureOverlayVisible,
+        InputContextBits::kScrollCaptureOverlayVisible,
+        InputContextBits::kScreenAnnotatorDrawing,
+        InputContextBits::kRecordingMode,
+        InputContextBits::kForegroundExcluded,
+    };
+    std::vector<std::thread> workers;
+    workers.reserve(6);
+    for (size_t t = 0; t < 6; ++t) {
+        workers.emplace_back([&arb, bit = kWorkerBits[t]]() {
+            for (int iter = 0; iter < 300; ++iter) {
+                arb.setContextBit(bit, (iter % 2) == 0);
+            }
+            // 偶数轮保留 bit 置位；仅 0..2 属于共享协同截屏位
+            arb.setContextBit(bit, true);
+        });
+    }
+    for (auto& w : workers) {
+        w.join();
+    }
+    for (uint64_t bit : kWorkerBits) {
+        EXPECT_TRUE(arb.hasContextBit(bit));
+    }
+    EXPECT_EQ(blk.hostFlags.load(std::memory_order_acquire), kHostCoherenceFlagCaptureActive);
+
+    arb.updateContextBits(
+        0ULL,
+        InputContextBits::kCaptureFreezeWindow |
+            InputContextBits::kCaptureOverlayVisible |
+            InputContextBits::kScrollCaptureOverlayVisible |
+            InputContextBits::kScreenAnnotatorDrawing |
+            InputContextBits::kRecordingMode |
+            InputContextBits::kForegroundExcluded);
+    EXPECT_EQ(blk.hostFlags.load(std::memory_order_acquire), 0u);
+
+    // 4. 上升沿 0->1 对称复位键盘瞬态修饰键状态
+    SetEnvironmentVariableW(L"TOOLS3000_ALLOW_INJECTED_KEYBOARD", L"1");
+    kh.resetPhysicalModifierStateForTesting();
+    EXPECT_FALSE(kh.dispatchRawKeyEventForTesting(VK_LCONTROL, 0x1D, false, 0, 0));
+    ASSERT_NE(kh.physicalModifierBitsForTesting() & KeyboardHook::kPhysBitLCtrl, 0u);
+    {
+        ScopedInputContextBit pickerGuard(InputContextBits::kWindowPickerModal);
+        EXPECT_TRUE(arb.hasContextBit(InputContextBits::kWindowPickerModal));
+        EXPECT_EQ(kh.physicalModifierBitsForTesting(), 0u);
+        EXPECT_EQ(kh.softReleasedModifierMaskForTesting(), 0u);
+    }
+    EXPECT_FALSE(arb.hasContextBit(InputContextBits::kWindowPickerModal));
+
+    // 5. SystemPowerPolicy 会话离开/恢复与 kSystemSessionLocked 对称契约
+    EXPECT_TRUE(SystemPowerPolicy::isSessionDepartureEvent(SystemPowerPolicy::kWtsSessionLock));
+    EXPECT_TRUE(SystemPowerPolicy::isSessionDepartureEvent(SystemPowerPolicy::kWtsSessionLogoff));
+    EXPECT_FALSE(SystemPowerPolicy::isSessionDepartureEvent(SystemPowerPolicy::kWtsSessionUnlock));
+    EXPECT_FALSE(SystemPowerPolicy::isSessionDepartureEvent(SystemPowerPolicy::kWtsSessionLogon));
+}
+
+TEST(InputArbitratorKeyboardAndMouseSlotPriorityTest, FixedPriorityBypassMasksAndExceptionIsolation) {
+    using namespace tools3000::core;
+
+    SetEnvironmentVariableW(L"TOOLS3000_ALLOW_INJECTED_KEYBOARD", L"1");
+    SetEnvironmentVariableW(L"TOOLS3000_ALLOW_INJECTED_MOUSE", L"1");
+
+    auto& arb = InputArbitrator::instance();
+    auto& kh = KeyboardHook::instance();
+    auto& mh = MouseHook::instance();
+
+    struct ScopedCleanup {
+        InputArbitrator& arb;
+        KeyboardHook& kh;
+        MouseHook& mh;
+        ~ScopedCleanup() {
+            kh.clearCallbacks();
+            mh.clearCallbacks();
+            arb.updateContextBits(
+                0ULL,
+                InputContextBits::kKeyboardPaused |
+                    InputContextBits::kMousePaused |
+                    InputContextBits::kFullscreenKeyboard |
+                    InputContextBits::kFullscreenGestures |
+                    InputContextBits::kRemoteSuspended |
+                    InputContextBits::kWindowPickerModal |
+                    InputContextBits::kSystemSessionLocked |
+                    InputContextBits::kSystemPowerSuspended |
+                    InputContextBits::kCaptureOverlayVisible);
+            kh.resetPhysicalModifierStateForTesting();
+        }
+    } cleanup{arb, kh, mh};
+
+    kh.clearCallbacks();
+    mh.clearCallbacks();
+    kh.resetPhysicalModifierStateForTesting();
+
+    // 1. 键盘固定槽位优先级 + 逐槽位异常隔离
+    std::vector<int> kbOrder;
+    arb.setKeyboardSlot(KeyboardSlotId::ScrollCaptureNav, [&](const KBDLLHOOKSTRUCT&, WPARAM, ModKey) -> bool {
+        kbOrder.push_back(0);
+        throw std::runtime_error("simulated slot 0 exception");
+    });
+    arb.setKeyboardSlot(KeyboardSlotId::OverlayNav, [&](const KBDLLHOOKSTRUCT&, WPARAM, ModKey) -> bool {
+        kbOrder.push_back(2);
+        return false;
+    });
+    arb.setKeyboardSlot(KeyboardSlotId::ContextPriority, [&](const KBDLLHOOKSTRUCT&, WPARAM, ModKey) -> bool {
+        kbOrder.push_back(4);
+        return false;
+    });
+    arb.setKeyboardSlot(KeyboardSlotId::DirectType, [&](const KBDLLHOOKSTRUCT&, WPARAM, ModKey) -> bool {
+        kbOrder.push_back(6);
+        return false;
+    });
+    std::atomic<bool> teConsume{false};
+    arb.setKeyboardSlot(KeyboardSlotId::TextExpanderObserve, [&](const KBDLLHOOKSTRUCT&, WPARAM, ModKey) -> bool {
+        kbOrder.push_back(9);
+        return teConsume.load(std::memory_order_acquire);
+    });
+
+    EXPECT_FALSE(kh.dispatchRawKeyEventForTesting('A', 0x1E, false, 0, 0));
+    ASSERT_EQ(kbOrder.size(), 5u);
+    EXPECT_EQ(kbOrder[0], 0);
+    EXPECT_EQ(kbOrder[1], 2);
+    EXPECT_EQ(kbOrder[2], 4);
+    EXPECT_EQ(kbOrder[3], 6);
+    EXPECT_EQ(kbOrder[4], 9);
+
+    // 2. TextExpanderObserve 不含 kLocalHotkeysSuspendedMask：全屏/远控下仍受观察，且消费 KeyDown 后 TTL 吞掉配对 KeyUp
+    kbOrder.clear();
+    teConsume.store(true, std::memory_order_release);
+    arb.setContextBit(InputContextBits::kFullscreenKeyboard, true);
+    EXPECT_TRUE(kh.dispatchRawKeyEventForTesting(VK_TAB, 0x0F, false, 0, 0));
+    // ContextPriority (4) 与 DirectType (6) 在 kFullscreenKeyboard 下被 bypass，仅 0, 2, 9 触发
+    ASSERT_EQ(kbOrder.size(), 3u);
+    EXPECT_EQ(kbOrder[0], 0);
+    EXPECT_EQ(kbOrder[1], 2);
+    EXPECT_EQ(kbOrder[2], 9);
+    // 配对 KeyUp 必须被 FixedVkTtlTable 消费
+    EXPECT_TRUE(kh.dispatchRawKeyEventForTesting(VK_TAB, 0x0F, true, 0, 0));
+    arb.setContextBit(InputContextBits::kFullscreenKeyboard, false);
+    teConsume.store(false, std::memory_order_release);
+
+    // 3. kWindowPickerModal 下全部键盘槽位均被旁路
+    kbOrder.clear();
+    {
+        ScopedInputContextBit modalGuard(InputContextBits::kWindowPickerModal);
+        EXPECT_FALSE(kh.dispatchRawKeyEventForTesting('B', 0x30, false, 0, 0));
+        EXPECT_TRUE(kbOrder.empty());
+    }
+
+    // 4. 鼠标固定槽位优先级 + 逐槽位异常隔离 + bypassContextMask
+    std::vector<int> mouseOrder;
+    arb.setMouseSlot(MouseSlotId::ScrollCaptureWheel, [&](int, WPARAM, const MSLLHOOKSTRUCT&) -> bool {
+        mouseOrder.push_back(0);
+        throw std::runtime_error("simulated mouse slot 0 exception");
+    });
+    arb.setMouseSlot(MouseSlotId::OverlayWheel, [&](int, WPARAM, const MSLLHOOKSTRUCT&) -> bool {
+        mouseOrder.push_back(2);
+        return false;
+    });
+    arb.setMouseSlot(MouseSlotId::HotZone, [&](int, WPARAM, const MSLLHOOKSTRUCT&) -> bool {
+        mouseOrder.push_back(3);
+        return false;
+    });
+    arb.setMouseSlot(MouseSlotId::Gesture, [&](int, WPARAM, const MSLLHOOKSTRUCT&) -> bool {
+        mouseOrder.push_back(7);
+        return true;
+    });
+
+    MSLLHOOKSTRUCT wheelEv{};
+    wheelEv.pt = POINT{100, 100};
+    EXPECT_TRUE(mh.injectRawEventForTesting(HC_ACTION, WM_MOUSEWHEEL, wheelEv));
+    ASSERT_EQ(mouseOrder.size(), 4u);
+    EXPECT_EQ(mouseOrder[0], 0);
+    EXPECT_EQ(mouseOrder[1], 2);
+    EXPECT_EQ(mouseOrder[2], 3);
+    EXPECT_EQ(mouseOrder[3], 7);
+
+    // kMousePaused 时 OverlayWheel(2) & HotZone(3) 仍运行，Gesture(7) 被旁路
+    mouseOrder.clear();
+    mh.setPaused(true);
+    EXPECT_FALSE(mh.injectRawEventForTesting(HC_ACTION, WM_MOUSEWHEEL, wheelEv));
+    ASSERT_EQ(mouseOrder.size(), 3u);
+    EXPECT_EQ(mouseOrder[0], 0);
+    EXPECT_EQ(mouseOrder[1], 2);
+    EXPECT_EQ(mouseOrder[2], 3);
+    mh.setPaused(false);
+}
+
+TEST(InputArbitratorRcuConcurrencyAndFixedVkTtlTest, ConcurrentSlotAndSnapshotUpdatesPlusTtlTable) {
+    using namespace tools3000::core;
+
+    SetEnvironmentVariableW(L"TOOLS3000_ALLOW_INJECTED_KEYBOARD", L"1");
+    SetEnvironmentVariableW(L"TOOLS3000_ALLOW_INJECTED_MOUSE", L"1");
+
+    // 1. FixedVkTtlTable 并发读写与代际 clear() 竞态测试
+    FixedVkTtlTable ttl;
+    EXPECT_FALSE(ttl.consumeIfAlive('A', 1000, 1500));
+    ttl.insert('A', 1000);
+    EXPECT_TRUE(ttl.isAlive('A', 2000, 1500));
+    EXPECT_FALSE(ttl.isAlive('A', 2600, 1500));
+    EXPECT_TRUE(ttl.consumeIfAlive('A', 2500, 1500));
+    EXPECT_FALSE(ttl.consumeIfAlive('A', 2500, 1500));
+    ttl.insert('B', 3000);
+    ttl.clear();
+    EXPECT_FALSE(ttl.consumeIfAlive('B', 3100, 1500));
+    EXPECT_FALSE(ttl.consumeIfPresent('B'));
+
+    auto& arb = InputArbitrator::instance();
+    auto& kh = KeyboardHook::instance();
+    auto& mh = MouseHook::instance();
+
+    struct ScopedCleanup {
+        KeyboardHook& kh;
+        MouseHook& mh;
+        ~ScopedCleanup() {
+            kh.clearCallbacks();
+            mh.clearCallbacks();
+            kh.resetPhysicalModifierStateForTesting();
+        }
+    } cleanup{kh, mh};
+
+    std::atomic<bool> stop{false};
+    std::atomic<uint64_t> kbDispatchCount{0};
+    std::atomic<uint64_t> msDispatchCount{0};
+
+    std::thread kbWriter([&]() {
+        for (int i = 0; i < 400 && !stop.load(std::memory_order_relaxed); ++i) {
+            kh.registerHookHotkey(8800 + (i % 4), HotkeyDef{ModKey::Ctrl, VK_F8, false}, "RcuStress", []() {});
+            arb.setKeyboardSlot(KeyboardSlotId::OverlayNav, [](const KBDLLHOOKSTRUCT&, WPARAM, ModKey) -> bool {
+                return false;
+            });
+            if ((i % 5) == 0) {
+                kh.unregisterHookHotkey(8800 + (i % 4));
+                arb.clearKeyboardSlot(KeyboardSlotId::OverlayNav);
+            }
+        }
+    });
+
+    std::thread msWriter([&]() {
+        for (int i = 0; i < 400 && !stop.load(std::memory_order_relaxed); ++i) {
+            arb.setMouseSlot(MouseSlotId::PreIntercept, [](int, WPARAM, const MSLLHOOKSTRUCT&) -> bool {
+                return false;
+            });
+            if ((i % 3) == 0) {
+                arb.clearMouseSlot(MouseSlotId::PreIntercept);
+            }
+        }
+    });
+
+    std::thread kbReader([&]() {
+        for (int i = 0; i < 1200; ++i) {
+            (void)kh.dispatchRawKeyEventForTesting('C', 0x2E, false, 0, 0);
+            kbDispatchCount.fetch_add(1, std::memory_order_relaxed);
+        }
+    });
+
+    std::thread msReader([&]() {
+        MSLLHOOKSTRUCT ev{};
+        ev.pt = POINT{50, 50};
+        for (int i = 0; i < 1200; ++i) {
+            (void)mh.injectRawEventForTesting(HC_ACTION, WM_MOUSEMOVE, ev);
+            msDispatchCount.fetch_add(1, std::memory_order_relaxed);
+        }
+    });
+
+    kbWriter.join();
+    msWriter.join();
+    stop.store(true, std::memory_order_release);
+    kbReader.join();
+    msReader.join();
+
+    EXPECT_EQ(kbDispatchCount.load(), 1200u);
+    EXPECT_EQ(msDispatchCount.load(), 1200u);
+
+    kh.clearCallbacks();
+    mh.clearCallbacks();
+    EXPECT_FALSE(arb.hasKeyboardSlot(KeyboardSlotId::OverlayNav));
+    EXPECT_FALSE(arb.hasMouseSlot(MouseSlotId::PreIntercept));
+
+    // 2. fastDetachForOsShutdown 零锁原子置位阻断后续派发
+    arb.fastDetachForOsShutdown();
+    EXPECT_TRUE(arb.hasContextBit(InputContextBits::kKeyboardPaused));
+    EXPECT_TRUE(arb.hasContextBit(InputContextBits::kMousePaused));
+    EXPECT_TRUE(arb.hasContextBit(InputContextBits::kSystemPowerSuspended));
+    arb.updateContextBits(
+        0ULL,
+        InputContextBits::kKeyboardPaused |
+            InputContextBits::kMousePaused |
+            InputContextBits::kSystemPowerSuspended);
+}
+
+TEST(KeyTranslatorFastFilterEquivalenceTest, ZeroAllocFastFilterMatchesResolveKeycastEvent) {
+    using namespace tools3000::core;
+
+    const std::pair<uint8_t, std::string> modes[] = {
+        {0u, "smart_shortcuts"},
+        {1u, "all_keys"},
+        {2u, "shortcuts_only"},
+        {3u, "with_single_modifiers"},
+    };
+    const DWORD testVks[] = {
+        'A', 'Z', '0', '8', VK_SPACE, VK_BACK, VK_RETURN, VK_ESCAPE, VK_TAB,
+        VK_DELETE, VK_F1, VK_F12, VK_OEM_PLUS, VK_OEM_COMMA, VK_CAPITAL,
+        VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN,
+    };
+
+    for (const auto& [modeIdx, modeStr] : modes) {
+        for (bool includeFn : {false, true}) {
+            for (DWORD vk : testVks) {
+                for (int modMask = 0; modMask < 16; ++modMask) {
+                    const bool hasCtrl  = (modMask & 1) != 0;
+                    const bool hasAlt   = (modMask & 2) != 0;
+                    const bool hasShift = (modMask & 4) != 0;
+                    const bool hasWin   = (modMask & 8) != 0;
+
+                    const bool fast = KeyTranslator::shouldDisplayKeycastFast(
+                        vk, hasCtrl, hasAlt, hasShift, hasWin, modeIdx, includeFn);
+                    const auto resolved = KeyTranslator::resolveKeycastEvent(
+                        vk, 0, hasCtrl, hasAlt, hasShift, hasWin, modeStr, includeFn);
+                    EXPECT_EQ(fast, resolved.shouldDisplay)
+                        << "mode=" << modeStr << " includeFn=" << includeFn
+                        << " vk=0x" << std::hex << vk << " modMask=" << modMask;
+                }
+            }
+        }
+    }
+}
+
+TEST(HotkeyManagerAndWindowPickerContextCoherenceTest, ReconcileSuspensionAndPickerEarlyExit) {
+    using namespace tools3000::core;
+
+    auto& arb = InputArbitrator::instance();
+    auto& hm = HotkeyManager::instance();
+    struct ScopedHmCleanup {
+        InputArbitrator& arb;
+        HotkeyManager& hm;
+        ~ScopedHmCleanup() {
+            hm.shutdown();
+            arb.updateContextBits(
+                0ULL,
+                InputContextBits::kKeyboardPaused |
+                    InputContextBits::kFullscreenKeyboard |
+                    InputContextBits::kRemoteSuspended |
+                    InputContextBits::kCaptureModalSuspended |
+                    InputContextBits::kCaptureTextEditing |
+                    InputContextBits::kWindowPickerModal);
+        }
+    } cleanup{arb, hm};
+
+    hm.initialize(nullptr);
+    hm.setCaptureModalSuspended(true);
+    EXPECT_TRUE(arb.hasContextBit(InputContextBits::kCaptureModalSuspended));
+    hm.setCaptureTextEditingActive(true);
+    EXPECT_TRUE(arb.hasContextBit(InputContextBits::kCaptureTextEditing));
+    hm.setCaptureTextEditingActive(false);
+    EXPECT_FALSE(arb.hasContextBit(InputContextBits::kCaptureTextEditing));
+    hm.setCaptureModalSuspended(false);
+    EXPECT_FALSE(arb.hasContextBit(InputContextBits::kCaptureModalSuspended));
+
+    // 验证有界退避常数 300/1200/3000ms 未回退
+    EXPECT_EQ(nextHotkeyReconcileBackoffMs(0), 300u);
+    EXPECT_EQ(nextHotkeyReconcileBackoffMs(1), 1200u);
+    EXPECT_EQ(nextHotkeyReconcileBackoffMs(2), 3000u);
+    EXPECT_EQ(nextHotkeyReconcileBackoffMs(3), 0u);
+
+    // ScreenWindowPicker 取消/早退路径保证 kWindowPickerModal 归零
+    auto& picker = ScreenWindowPicker::instance();
+    std::atomic<bool> finished{false};
+    ASSERT_TRUE(picker.start(
+        [&](const ScreenWindowPickResult&) { finished.store(true, std::memory_order_release); },
+        [&](const std::string&) { finished.store(true, std::memory_order_release); },
+        5000));
+    (void)picker.cancel("unit_test_early_exit");
+    for (int i = 0; i < 200 && picker.isActive(); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    EXPECT_FALSE(picker.isActive());
+    // 给工作线程退出后析构 ScopedInputContextBit 留足调度余裕
+    for (int i = 0; i < 100 && arb.hasContextBit(InputContextBits::kWindowPickerModal); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    EXPECT_FALSE(arb.hasContextBit(InputContextBits::kWindowPickerModal));
 }
 
 #include "test_i18n_overlay_v1722.inc"

@@ -9,6 +9,7 @@
  *   5. [Rule-R5] 翻译与 IPC UTF-8 防连坐契约守卫（守护 #425：error_handler_t::replace 与按码点安全脱敏绝不回退）
  *   6. [Rule-R6] 严禁在含 COM/Shell 语义的线程或函数块中调用 .detach()（0 容忍零豁免，根治游离 STA 线程引发 FAST_FAIL_SET_CONTEXT_DENIED 崩溃）
  *   7. [Rule-R7] 严禁新增裸 ShellExecuteW / ShellExecuteExW / SHOpenFolderAndSelectItems 调用（仅允许隔离子进程 Worker 与既有受控适配层精确棘轮，只降不升）
+ *   8. [Rule-R8] 全局低级键鼠钩子 (WH_KEYBOARD_LL / WH_MOUSE_LL) 单一归口守卫（仅允许 KeyboardHook/MouseHook/ScreenWindowPicker/window_kit）
  */
 
 import fs from 'node:fs';
@@ -34,10 +35,31 @@ const IGNORED_DIRS = new Set([
 
 // ── Rule-R1: 底层键鼠钩子热路径文件清单（零容忍阻塞调用）──────────────────────
 const HOOK_HOT_PATH_FILES = [
+  'src/core/hotkey/InputArbitrator.cpp',
   'src/core/hotkey/KeyboardHook.cpp',
   'src/core/hotkey/MouseHook.cpp',
   'src/gesture/MouseHook.cpp',
 ];
+
+// ── Rule-R8: 全局低级键鼠钩子 (WH_KEYBOARD_LL / WH_MOUSE_LL) 单一归口守卫 ──────
+// 仅允许以下 4 个文件存在全局低级钩子安装；其余任何文件一旦出现 WH_KEYBOARD_LL/WH_MOUSE_LL 或未授权全局钩子立即 Fail-Closed 拦截
+const ALLOWED_GLOBAL_LL_HOOK_FILES = new Set([
+  'src/core/hotkey/KeyboardHook.cpp',
+  'src/core/hotkey/MouseHook.cpp',
+  'src/core/utils/ScreenWindowPicker.cpp', // 唯一合法的有界会话模态钩子豁免项
+  'src/window_kit/src/main.rs', // 独立进程 Tools3000_WindowKit.exe
+]);
+
+const ALLOWED_LOCAL_HOOK_IDS = new Set([
+  'WH_MSGFILTER',
+  'WH_SYSMSGFILTER',
+  'WH_CBT',
+  'WH_GETMESSAGE',
+  'WH_CALLWNDPROC',
+  'WH_CALLWNDPROCRET',
+  'WH_MOUSE',
+  'WH_KEYBOARD',
+]);
 
 const HOOK_FORBIDDEN_PATTERNS = [
   { name: 'SendMessageW/A', re: /\bSendMessage[AW]?\s*\(/ },
@@ -55,15 +77,15 @@ const SAFE_SELF_CONTROL_MSG_RE =
   /\b(?:BM_|EM_|CB_|LB_|TBM_|TVM_|LVM_|WM_SETFONT|WM_SETICON|WM_GETFONT|WM_GETICON|WM_UPDATEUISTATE|WM_CHANGEUISTATE|WM_SETREDRAW|WM_NCLBUTTONDOWN|WM_SYSCOMMAND|STM_|PBM_|SB_|HDM_|UDM_|TB_|RB_|TTM_|SBM_|WM_APP\b)/;
 
 const LEGACY_SENDMESSAGE_CEILINGS = {
-  'src/capture/PinGroupBarOverlay.cpp': 1,
-  'src/capture/PinNotePopup.cpp': 1,
-  'src/capture/PinWindowZoom.cpp': 1,
+  'src/capture/pin/PinGroupBarOverlay.cpp': 1,
+  'src/capture/pin/PinNotePopup.cpp': 1,
+  'src/capture/pin/PinWindowZoom.cpp': 1,
 };
 
 const LEGACY_WAIT_INFINITE_CEILINGS = {
-  'src/capture/CaptureWorkerCommon.h': 1,
-  'src/capture/PinZoomStage.h': 1,
-  'src/capture/StudioTimeline.cpp': 1,
+  'src/common/CaptureWorkerCommon.h': 1,
+  'src/capture/pin/PinZoomStage.h': 1,
+  'src/capture/recorder/StudioTimeline.cpp': 1,
   'src/core/config/ConfigManager.cpp': 1,
   'src/core/ipc/MessageBridgeSystemHandlers.cpp': 1,
   'src/core/ipc/WindowKitController.cpp': 1,
@@ -93,7 +115,7 @@ const LEGACY_RAW_SHELLEXECUTE_CEILINGS = {
   'src/search/SearchPlugin.cpp': 1,
   'src/search/SystemCommandCatalog.cpp': 1,
   'src/ui/QuickLookWindow.cpp': 1,
-  'src/main.cpp': 4,
+  'src/host/ManagedChildRegistry.cpp': 2,
 };
 
 // ── Rule-R6: 零容忍禁令 — COM / Shell 语义线程块严禁 .detach()（不允许任何棘轮豁免）──
@@ -257,6 +279,161 @@ function stripRustCfgTestSection(src) {
   return idx === -1 ? src : src.slice(0, idx);
 }
 
+function stripCommentsAndStringsKeepLines(src, isRust = false) {
+  let out = '';
+  let i = 0;
+  let inStr = false;
+  let inChar = false;
+  let inBlock = false;
+  let rawHashes = -1;
+  const n = src.length;
+  while (i < n) {
+    if (inBlock) {
+      if (src[i] === '*' && src[i + 1] === '/') {
+        inBlock = false;
+        out += '  ';
+        i += 2;
+        continue;
+      }
+      out += src[i] === '\n' ? '\n' : ' ';
+      i++;
+      continue;
+    }
+    if (rawHashes >= 0) {
+      if (src[i] === '"') {
+        let ok = true;
+        for (let k = 0; k < rawHashes; k++) {
+          if (src[i + 1 + k] !== '#') {
+            ok = false;
+            break;
+          }
+        }
+        if (ok) {
+          out += ' ';
+          for (let k = 0; k < rawHashes; k++) out += ' ';
+          i += 1 + rawHashes;
+          rawHashes = -1;
+          continue;
+        }
+      }
+      out += src[i] === '\n' ? '\n' : ' ';
+      i++;
+      continue;
+    }
+    if (inStr) {
+      if (src[i] === '\\' && i + 1 < n) {
+        out += src[i + 1] === '\n' ? '\n' : '  ';
+        i += 2;
+        continue;
+      }
+      if (src[i] === '"') inStr = false;
+      out += src[i] === '\n' ? '\n' : ' ';
+      i++;
+      continue;
+    }
+    if (inChar) {
+      if (src[i] === '\\' && i + 1 < n) {
+        out += src[i + 1] === '\n' ? '\n' : '  ';
+        i += 2;
+        continue;
+      }
+      if (src[i] === '\'') inChar = false;
+      out += src[i] === '\n' ? '\n' : ' ';
+      i++;
+      continue;
+    }
+    if (src[i] === '/' && src[i + 1] === '/') {
+      while (i < n && src[i] !== '\n') i++;
+      continue;
+    }
+    if (src[i] === '/' && src[i + 1] === '*') {
+      inBlock = true;
+      out += '  ';
+      i += 2;
+      continue;
+    }
+    if (isRust && (src[i] === 'r' || (src[i] === 'b' && src[i + 1] === 'r')) && (i === 0 || !/[A-Za-z0-9_]/.test(src[i - 1]))) {
+      let p = src[i] === 'b' ? i + 2 : i + 1;
+      let hashes = 0;
+      while (p < n && src[p] === '#') {
+        hashes++;
+        p++;
+      }
+      if (src[p] === '"') {
+        rawHashes = hashes;
+        out += ' '.repeat(p - i + 1);
+        i = p + 1;
+        continue;
+      }
+    }
+    if (src[i] === '"') {
+      inStr = true;
+      out += ' ';
+      i++;
+      continue;
+    }
+    if (src[i] === '\'') {
+      if (isRust && i + 1 < n && /[A-Za-z_]/.test(src[i + 1]) && src[i + 2] !== '\'') {
+        out += src[i++];
+        continue;
+      }
+      inChar = true;
+      out += ' ';
+      i++;
+      continue;
+    }
+    out += src[i++];
+  }
+  return out;
+}
+
+function scanGlobalLowLevelHooks(rel, rawSrc, violations) {
+  if (ALLOWED_GLOBAL_LL_HOOK_FILES.has(rel)) return 0;
+  const isRust = rel.endsWith('.rs');
+  const codeOnly = stripCommentsAndStringsKeepLines(rawSrc, isRust);
+
+  let hits = 0;
+  const llHookIdRe = /\b(WH_KEYBOARD_LL|WH_MOUSE_LL)\b/g;
+  let m;
+  while ((m = llHookIdRe.exec(codeOnly)) !== null) {
+    hits++;
+    const lineNo = codeOnly.slice(0, m.index).split('\n').length;
+    violations.push(
+      `[Rule-R8-GlobalHookSingleOwner] ${rel}:${lineNo} 禁止在非归口白名单文件使用 ${m[1]}（所有全局低级输入钩子必须统一经 InputArbitrator 固定槽位接入）`,
+    );
+  }
+
+  const setHookRe = /\b(SetWindowsHookEx(?:[AW])?)\s*\(/g;
+  while ((m = setHookRe.exec(codeOnly)) !== null) {
+    const openIdx = m.index + m[0].length - 1;
+    let depth = 0;
+    let firstArgEnd = -1;
+    for (let k = openIdx; k < codeOnly.length; k++) {
+      const ch = codeOnly[k];
+      if (ch === '(') depth++;
+      else if (ch === ')') {
+        depth--;
+        if (depth === 0) {
+          firstArgEnd = k;
+          break;
+        }
+      } else if (ch === ',' && depth === 1) {
+        firstArgEnd = k;
+        break;
+      }
+    }
+    const firstArg = firstArgEnd > openIdx ? codeOnly.slice(openIdx + 1, firstArgEnd).trim() : '';
+    const lineNo = codeOnly.slice(0, m.index).split('\n').length;
+    if (!ALLOWED_LOCAL_HOOK_IDS.has(firstArg)) {
+      hits++;
+      violations.push(
+        `[Rule-R8-GlobalHookSingleOwner] ${rel}:${lineNo} 检测到未授权的 ${m[1]}(${firstArg || '...'}) 调用（仅允许 CaptureColorDialog 等局部线程消息钩子或 4 个归口文件）`,
+      );
+    }
+  }
+  return hits;
+}
+
 function isSimpleNumericOrConst(expr) {
   const t = expr.trim().replace(/\s+as\s+[a-z0-9_]+$/i, '').trim();
   return (
@@ -287,18 +464,21 @@ function main() {
   }
 
   // ── 2. Rule-R2 / Rule-R6 / Rule-R7: C++ 阻塞调用、游离 COM 线程与裸 ShellExecute 单向棘轮 ──
-  const cppFiles = walkFiles(SRC_ROOT, ['.cpp', '.h']);
+  const cppFiles = walkFiles(SRC_ROOT, ['.cpp', '.h', '.hpp']);
   let scannedCpp = 0;
   let totalSendMsg = 0;
   let totalWaitInf = 0;
   let totalDetachedCom = 0;
   let totalRawShellExec = 0;
+  let totalDisallowedGlobalHooks = 0;
   const totalRawShellExecCeiling = Object.values(LEGACY_RAW_SHELLEXECUTE_CEILINGS).reduce((a, b) => a + b, 0);
 
   for (const abs of cppFiles) {
     scannedCpp++;
     const rel = toRel(abs);
-    const clean = stripCppCommentsKeepLines(fs.readFileSync(abs, 'utf8'));
+    const raw = fs.readFileSync(abs, 'utf8');
+    totalDisallowedGlobalHooks += scanGlobalLowLevelHooks(rel, raw, violations);
+    const clean = stripCppCommentsKeepLines(raw);
     const lines = clean.split(/\r?\n/);
     let sendMsgCount = 0;
     let waitInfCount = 0;
@@ -448,6 +628,13 @@ function main() {
     }
   }
 
+  // ── 8. Rule-R8 (Rust): 全仓 Rust 源码全局低级钩子单一归口扫描 ─────────────────
+  const allRustFiles = walkFiles(SRC_ROOT, ['.rs']);
+  for (const abs of allRustFiles) {
+    const rel = toRel(abs);
+    totalDisallowedGlobalHooks += scanGlobalLowLevelHooks(rel, fs.readFileSync(abs, 'utf8'), violations);
+  }
+
   const elapsed = Date.now() - t0;
   if (violations.length > 0) {
     console.error(`[ERROR] 防连坐与防阻塞静态门禁拦截 ${violations.length} 处违规 (${elapsed}ms):`);
@@ -458,7 +645,7 @@ function main() {
   }
 
   console.log(
-    `[OK] 防连坐与防阻塞静态门禁通过 (${elapsed}ms): hooks=${HOOK_HOT_PATH_FILES.length}文件(0阻塞), cpp=${scannedCpp}文件(SendMessage棘轮=${totalSendMsg}/3, WaitInf棘轮=${totalWaitInf}/8, 0锁内回调, detachedCom=${totalDetachedCom}/0, rawShellExec棘轮=${totalRawShellExec}/${totalRawShellExecCeiling}), window_kit=${wkRustFiles.length}文件(0不安全动态clamp), utf8_isolation=OK`,
+    `[OK] 防连坐与防阻塞静态门禁通过 (${elapsed}ms): hooks=${HOOK_HOT_PATH_FILES.length}文件(0阻塞), globalHookOwner=${ALLOWED_GLOBAL_LL_HOOK_FILES.size}白名单/${cppFiles.length + allRustFiles.length}文件(${totalDisallowedGlobalHooks}越权), cpp=${scannedCpp}文件(SendMessage棘轮=${totalSendMsg}/3, WaitInf棘轮=${totalWaitInf}/8, 0锁内回调, detachedCom=${totalDetachedCom}/0, rawShellExec棘轮=${totalRawShellExec}/${totalRawShellExecCeiling}), window_kit=${wkRustFiles.length}文件(0不安全动态clamp), utf8_isolation=OK`,
   );
 }
 

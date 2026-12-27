@@ -3,7 +3,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "capture/PluginTranslateBridge.h"
-#include "capture/OcrPresentationPolicy.h"
+#include "capture/core/OcrPresentationPolicy.h"
 
 #include "core/config/ConfigManager.h"
 #include "core/i18n/UiI18n.h"

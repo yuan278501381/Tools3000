@@ -109,7 +109,7 @@ impl SettingsAppView {
                                             .size(px(28.0))
                                             .flex_shrink_0()
                                             .rounded(px(7.0))
-                                            .bg(if self.stats_enabled {
+                                            .bg(if self.stats_perf.stats_enabled {
                                                 pal.accent_soft
                                             } else {
                                                 pal.control_track
@@ -118,7 +118,7 @@ impl SettingsAppView {
                                             .items_center()
                                             .justify_center()
                                             .child(lucide_svg("activity", 14.0).text_color(
-                                                if self.stats_enabled {
+                                                if self.stats_perf.stats_enabled {
                                                     pal.accent_text
                                                 } else {
                                                     pal.text_muted
@@ -155,11 +155,11 @@ impl SettingsAppView {
                             .child(
                                 Switch::new("stats-enabled-switch")
                                     .small()
-                                    .checked(self.stats_enabled)
+                                    .checked(self.stats_perf.stats_enabled)
                                     .on_change(cx.listener(|this, checked, window, cx| {
                                         this.release_stats_control_focus_if_pointer(window, cx);
                                         let next = *checked;
-                                        this.stats_enabled = next;
+                                        this.stats_perf.stats_enabled = next;
                                         if is_ipc_connected() {
                                             call_rpc_fire_and_forget(
                                                 "settings",
@@ -193,7 +193,7 @@ impl SettingsAppView {
                             .items_center()
                             .justify_between()
                             .gap(px(12.0))
-                            .when(!self.stats_enabled, |el| el.opacity(0.55))
+                            .when(!self.stats_perf.stats_enabled, |el| el.opacity(0.55))
                             .child(
                                 h_dir()
                                     .flex_1()
@@ -205,7 +205,7 @@ impl SettingsAppView {
                                             .size(px(28.0))
                                             .flex_shrink_0()
                                             .rounded(px(7.0))
-                                            .bg(if self.stats_enabled && self.stats_count_key_repeat {
+                                            .bg(if self.stats_perf.stats_enabled && self.stats_perf.stats_count_key_repeat {
                                                 pal.accent_soft
                                             } else {
                                                 pal.control_track
@@ -214,7 +214,7 @@ impl SettingsAppView {
                                             .items_center()
                                             .justify_center()
                                             .child(lucide_svg("repeat", 14.0).text_color(
-                                                if self.stats_enabled && self.stats_count_key_repeat
+                                                if self.stats_perf.stats_enabled && self.stats_perf.stats_count_key_repeat
                                                 {
                                                     pal.accent_text
                                                 } else {
@@ -252,15 +252,15 @@ impl SettingsAppView {
                             .child(
                                 Switch::new("stats-count-repeat-switch")
                                     .small()
-                                    .checked(self.stats_count_key_repeat)
-                                    .disabled(!self.stats_enabled)
+                                    .checked(self.stats_perf.stats_count_key_repeat)
+                                    .disabled(!self.stats_perf.stats_enabled)
                                     .on_change(cx.listener(|this, checked, window, cx| {
                                         this.release_stats_control_focus_if_pointer(window, cx);
-                                        if !this.stats_enabled {
+                                        if !this.stats_perf.stats_enabled {
                                             return;
                                         }
                                         let next = *checked;
-                                        this.stats_count_key_repeat = next;
+                                        this.stats_perf.stats_count_key_repeat = next;
                                         if is_ipc_connected() {
                                             call_rpc_fire_and_forget(
                                                 "settings",
@@ -274,7 +274,7 @@ impl SettingsAppView {
                     ),
             )
             // 总开关关闭态柔和提示横幅
-            .when(!self.stats_enabled, |card| {
+            .when(!self.stats_perf.stats_enabled, |card| {
                 let banner_fg = if pal.dark {
                     srgb_hex(0xFDE68A)
                 } else {

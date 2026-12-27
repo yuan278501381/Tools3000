@@ -259,17 +259,17 @@ impl SettingsAppView {
 
     /// 重置键盘映射高阶动作草稿（多行文本模板 / 宏步骤 / 动作流选择）
     pub(super) fn reset_remapper_macro_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.remapper_macro_ui.steps.clear();
-        self.remapper_macro_ui.new_step_kind = "combo".to_string();
-        self.remapper_macro_ui.selected_workflow_id.clear();
+        self.control_pages.remapper_macro_ui.steps.clear();
+        self.control_pages.remapper_macro_ui.new_step_kind = "combo".to_string();
+        self.control_pages.remapper_macro_ui.selected_workflow_id.clear();
 
-        if let Some(area) = self.textarea_inputs.get("rm-text-template").cloned() {
+        if let Some(area) = self.inputs.textarea_inputs.get("rm-text-template").cloned() {
             area.update(cx, |s, cx| s.set_value("", window, cx));
         }
-        if let Some(inp) = self.text_inputs.get("rm-macro-step-val").cloned() {
+        if let Some(inp) = self.inputs.text_inputs.get("rm-macro-step-val").cloned() {
             inp.update(cx, |s, cx| s.set_value("", window, cx));
         }
-        if let Some(inp) = self.text_inputs.get("rm-wf-id-input").cloned() {
+        if let Some(inp) = self.inputs.text_inputs.get("rm-wf-id-input").cloned() {
             inp.update(cx, |s, cx| s.set_value("", window, cx));
         }
     }
@@ -304,7 +304,7 @@ impl SettingsAppView {
                 area.update(cx, |s, cx| s.set_value(text_val, window, cx));
             }
             "macro" => {
-                self.remapper_macro_ui.steps = parse_macro_steps_from_rule(rule);
+                self.control_pages.remapper_macro_ui.steps = parse_macro_steps_from_rule(rule);
             }
             "workflow" => {
                 let wf_id = rule
@@ -315,7 +315,7 @@ impl SettingsAppView {
                     .unwrap_or("")
                     .trim()
                     .to_string();
-                self.remapper_macro_ui.selected_workflow_id = wf_id.clone();
+                self.control_pages.remapper_macro_ui.selected_workflow_id = wf_id.clone();
                 let wf_inp = self.get_or_create_input(
                     "rm-wf-id-input",
                     &i18n::tr_zh_str("或手动输入动作流 ID（如 preset.clean_copy / workflow.xxx）"),
@@ -339,7 +339,7 @@ impl SettingsAppView {
         match ttype {
             "text" => {
                 let multi = self
-                    .textarea_inputs
+                    .inputs.textarea_inputs
                     .get("rm-text-template")
                     .map(|e| e.read(cx).value().to_string())
                     .unwrap_or_default();
@@ -379,13 +379,13 @@ impl SettingsAppView {
                 }))
             }
             "macro" => {
-                if self.remapper_macro_ui.steps.is_empty() {
+                if self.control_pages.remapper_macro_ui.steps.is_empty() {
                     self.toast_text = Some((i18n::tr_zh_str("请先至少添加 1 个键盘宏步骤后再保存"), true));
                     cx.notify();
                     return None;
                 }
-                let summary = format_macro_steps_summary_from_steps(&self.remapper_macro_ui.steps);
-                let steps_json = serialize_macro_steps_to_json(&self.remapper_macro_ui.steps);
+                let summary = format_macro_steps_summary_from_steps(&self.control_pages.remapper_macro_ui.steps);
+                let steps_json = serialize_macro_steps_to_json(&self.control_pages.remapper_macro_ui.steps);
                 let lbl = if raw_label.is_empty() {
                     summary.clone()
                 } else {
@@ -402,14 +402,14 @@ impl SettingsAppView {
             }
             "workflow" => {
                 let manual_id = self
-                    .text_inputs
+                    .inputs.text_inputs
                     .get("rm-wf-id-input")
                     .map(|e| e.read(cx).value().trim().to_string())
                     .unwrap_or_default();
                 let wf_id = if !manual_id.is_empty() {
                     manual_id
                 } else {
-                    self.remapper_macro_ui.selected_workflow_id.trim().to_string()
+                    self.control_pages.remapper_macro_ui.selected_workflow_id.trim().to_string()
                 };
                 if wf_id.is_empty() {
                     self.toast_text = Some((i18n::tr_zh_str("请先选择或填写要触发的动作流"), true));
@@ -544,14 +544,14 @@ impl SettingsAppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let cur_kind = normalize_macro_step_kind(&self.remapper_macro_ui.new_step_kind);
+        let cur_kind = normalize_macro_step_kind(&self.control_pages.remapper_macro_ui.new_step_kind);
         let step_val_inp = self.get_or_create_input(
             "rm-macro-step-val",
             &i18n::tr_zh_str("输入按键/组合键/文本或延迟毫秒数（如 Ctrl+C / Tab / 50）"),
             window,
             cx,
         );
-        let steps_snapshot = self.remapper_macro_ui.steps.clone();
+        let steps_snapshot = self.control_pages.remapper_macro_ui.steps.clone();
         let step_count = steps_snapshot.len();
         let delay_total = total_macro_delay_ms(&steps_snapshot);
 
@@ -628,7 +628,7 @@ impl SettingsAppView {
                                 .outline()
                                 .icon(t3k_btn_icon("sparkles"))
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.remapper_macro_ui.steps = vec![
+                                    this.control_pages.remapper_macro_ui.steps = vec![
                                         RemapperMacroDraftStep { kind: "combo".into(), value: "Ctrl+C".into(), delay_ms: 0 },
                                         RemapperMacroDraftStep { kind: "delay".into(), value: "60".into(), delay_ms: 60 },
                                         RemapperMacroDraftStep { kind: "combo".into(), value: "Alt+Tab".into(), delay_ms: 0 },
@@ -647,7 +647,7 @@ impl SettingsAppView {
                                 .outline()
                                 .icon(t3k_btn_icon("clock"))
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.remapper_macro_ui.steps = vec![
+                                    this.control_pages.remapper_macro_ui.steps = vec![
                                         RemapperMacroDraftStep { kind: "text".into(), value: "{{datetime}} ".into(), delay_ms: 0 },
                                         RemapperMacroDraftStep { kind: "delay".into(), value: "30".into(), delay_ms: 30 },
                                         RemapperMacroDraftStep { kind: "key".into(), value: "Enter".into(), delay_ms: 0 },
@@ -744,8 +744,8 @@ impl SettingsAppView {
                                                 BTN_H_COMPACT,
                                             )
                                             .on_click(cx.listener(move |this, _, _, cx| {
-                                                if si > 0 && si < this.remapper_macro_ui.steps.len() {
-                                                    this.remapper_macro_ui.steps.swap(si - 1, si);
+                                                if si > 0 && si < this.control_pages.remapper_macro_ui.steps.len() {
+                                                    this.control_pages.remapper_macro_ui.steps.swap(si - 1, si);
                                                     cx.notify();
                                                 }
                                             })),
@@ -760,8 +760,8 @@ impl SettingsAppView {
                                                 BTN_H_COMPACT,
                                             )
                                             .on_click(cx.listener(move |this, _, _, cx| {
-                                                if si + 1 < this.remapper_macro_ui.steps.len() {
-                                                    this.remapper_macro_ui.steps.swap(si, si + 1);
+                                                if si + 1 < this.control_pages.remapper_macro_ui.steps.len() {
+                                                    this.control_pages.remapper_macro_ui.steps.swap(si, si + 1);
                                                     cx.notify();
                                                 }
                                             })),
@@ -774,8 +774,8 @@ impl SettingsAppView {
                                             pal,
                                         )
                                         .on_click(cx.listener(move |this, _, _, cx| {
-                                            if si < this.remapper_macro_ui.steps.len() {
-                                                this.remapper_macro_ui.steps.remove(si);
+                                            if si < this.control_pages.remapper_macro_ui.steps.len() {
+                                                this.control_pages.remapper_macro_ui.steps.remove(si);
                                                 cx.notify();
                                             }
                                         })),
@@ -807,7 +807,7 @@ impl SettingsAppView {
                                     pal,
                                 )
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.remapper_macro_ui.new_step_kind = next_k.clone();
+                                    this.control_pages.remapper_macro_ui.new_step_kind = next_k.clone();
                                     cx.notify();
                                 }))
                             })))
@@ -819,7 +819,7 @@ impl SettingsAppView {
                                     .disabled(step_count >= MAX_MACRO_STEPS)
                                     .icon(t3k_btn_icon("plus"))
                                     .on_click(cx.listener(move |this, _, window, cx| {
-                                        if this.remapper_macro_ui.steps.len() >= MAX_MACRO_STEPS {
+                                        if this.control_pages.remapper_macro_ui.steps.len() >= MAX_MACRO_STEPS {
                                             this.toast_text = Some((i18n::tr_zh_str("单条宏最多支持 32 个步骤"), true));
                                             cx.notify();
                                             return;
@@ -828,13 +828,13 @@ impl SettingsAppView {
                                         let trimmed = raw_val.trim();
                                         if cur_kind_for_add == "delay" {
                                             let ms = trimmed.parse::<u32>().unwrap_or(50).clamp(1, MAX_MACRO_STEP_DELAY_MS);
-                                            let used = total_macro_delay_ms(&this.remapper_macro_ui.steps);
+                                            let used = total_macro_delay_ms(&this.control_pages.remapper_macro_ui.steps);
                                             if used.saturating_add(ms) > MAX_MACRO_TOTAL_DELAY_MS {
                                                 this.toast_text = Some((i18n::tr_zh_str("单条宏累计延迟不得超过 10000 毫秒"), true));
                                                 cx.notify();
                                                 return;
                                             }
-                                            this.remapper_macro_ui.steps.push(RemapperMacroDraftStep {
+                                            this.control_pages.remapper_macro_ui.steps.push(RemapperMacroDraftStep {
                                                 kind: "delay".into(),
                                                 value: ms.to_string(),
                                                 delay_ms: ms,
@@ -845,7 +845,7 @@ impl SettingsAppView {
                                                 cx.notify();
                                                 return;
                                             }
-                                            this.remapper_macro_ui.steps.push(RemapperMacroDraftStep {
+                                            this.control_pages.remapper_macro_ui.steps.push(RemapperMacroDraftStep {
                                                 kind: "text".into(),
                                                 value: raw_val,
                                                 delay_ms: 0,
@@ -861,7 +861,7 @@ impl SettingsAppView {
                                                 cx.notify();
                                                 return;
                                             }
-                                            this.remapper_macro_ui.steps.push(RemapperMacroDraftStep {
+                                            this.control_pages.remapper_macro_ui.steps.push(RemapperMacroDraftStep {
                                                 kind: cur_kind_for_add.clone(),
                                                 value: trimmed.to_string(),
                                                 delay_ms: 0,
@@ -966,7 +966,7 @@ impl SettingsAppView {
         let active_id = if !live_id.is_empty() {
             live_id
         } else {
-            self.remapper_macro_ui.selected_workflow_id.clone()
+            self.control_pages.remapper_macro_ui.selected_workflow_id.clone()
         };
         let wf_inp_pick = wf_inp.clone();
 
@@ -1040,7 +1040,7 @@ impl SettingsAppView {
                                     .child(name),
                             )
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                this.remapper_macro_ui.selected_workflow_id = id_click.clone();
+                                this.control_pages.remapper_macro_ui.selected_workflow_id = id_click.clone();
                                 inp.update(cx, |s, cx| s.set_value(id_click.clone(), window, cx));
                                 cx.notify();
                             }))

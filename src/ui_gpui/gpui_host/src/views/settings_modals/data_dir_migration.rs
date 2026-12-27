@@ -400,7 +400,7 @@ impl SettingsAppView {
     pub(in crate::views::settings_view) fn resolve_data_dir_display_info(
         &self,
     ) -> DataDirDisplayInfo {
-        resolve_data_dir_display_info_from_values(self.domains.get("general"), &self.system_info)
+        resolve_data_dir_display_info_from_values(self.domains.get("general"), &self.stats_perf.system_info)
     }
 
     pub(in crate::views::settings_view) fn consume_data_dir_rpc_results(
@@ -419,7 +419,7 @@ impl SettingsAppView {
                 DataDirInspectionOutcome::Ready(state) => {
                     self.ui_flags.insert(FLAG_DATA_DIR_MIGRATING.into(), false);
                     self.ui_strings.remove(STR_MIGRATING_MODE);
-                    self.active_modal = Some(ActiveModal::DataDirMigration(state));
+                    self.modal_feedback.active_modal = Some(ActiveModal::DataDirMigration(state));
                 }
             }
         }
@@ -434,7 +434,7 @@ impl SettingsAppView {
                 DataDirInspectionOutcome::Ready(state) => {
                     self.ui_flags.insert(FLAG_DATA_DIR_MIGRATING.into(), false);
                     self.ui_strings.remove(STR_MIGRATING_MODE);
-                    self.active_modal = Some(ActiveModal::DataDirMigration(state));
+                    self.modal_feedback.active_modal = Some(ActiveModal::DataDirMigration(state));
                 }
             }
         }
@@ -449,7 +449,7 @@ impl SettingsAppView {
                 .or_else(|| read_bool_opt(&res, "ok"))
                 .unwrap_or(false);
             if ok {
-                self.active_modal = None;
+                self.modal_feedback.active_modal = None;
                 let toast = match mode.as_str() {
                     "adopt" => i18n::tr_zh_str("已启动数据目录接管，Tools3000 将在切换后自动重启"),
                     "reset_default" => {
@@ -474,7 +474,7 @@ impl SettingsAppView {
                 let localized =
                     localize_data_dir_reason(&reason, &reason_msg, req_bytes, free_bytes, true);
                 self.toast_text = Some((localized.clone(), true));
-                if let Some(ActiveModal::DataDirMigration(ref mut state)) = self.active_modal {
+                if let Some(ActiveModal::DataDirMigration(ref mut state)) = self.modal_feedback.active_modal {
                     state.last_error = Some(localized);
                 }
             }
@@ -555,7 +555,7 @@ impl SettingsAppView {
         {
             return;
         }
-        if let Some(ActiveModal::DataDirMigration(ref mut st)) = self.active_modal {
+        if let Some(ActiveModal::DataDirMigration(ref mut st)) = self.modal_feedback.active_modal {
             st.last_error = None;
         }
         self.ui_flags.insert(FLAG_DATA_DIR_MIGRATING.into(), true);
@@ -963,7 +963,7 @@ impl SettingsAppView {
                                 .copied()
                                 .unwrap_or(false)
                             {
-                                this.active_modal = None;
+                                this.modal_feedback.active_modal = None;
                                 cx.notify();
                             }
                         })),
@@ -1266,7 +1266,7 @@ impl SettingsAppView {
                                 .copied()
                                 .unwrap_or(false)
                             {
-                                this.active_modal = None;
+                                this.modal_feedback.active_modal = None;
                                 cx.notify();
                             }
                         })),

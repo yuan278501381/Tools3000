@@ -651,13 +651,13 @@ impl SettingsAppView {
         ];
         for (key, placeholder, backend_val) in pairs {
             let changed = self
-                .text_input_last_backend
+                .inputs.text_input_last_backend
                 .get(key)
                 .is_none_or(|prev| prev != &backend_val);
             if changed {
                 let inp = self.get_or_create_input(key, placeholder, window, cx);
                 inp.update(cx, |st, cx| st.set_value(backend_val.clone(), window, cx));
-                self.text_input_last_backend
+                self.inputs.text_input_last_backend
                     .insert(key.to_string(), backend_val);
             }
         }
@@ -1288,9 +1288,9 @@ impl SettingsAppView {
                                         .update(cx, |st, cx| st.set_value(norm_l.clone(), window, cx));
                                     dark_for_save
                                         .update(cx, |st, cx| st.set_value(norm_d.clone(), window, cx));
-                                    this.text_input_last_backend
+                                    this.inputs.text_input_last_backend
                                         .insert("auto-theme-light-time".into(), norm_l.clone());
-                                    this.text_input_last_backend
+                                    this.inputs.text_input_last_backend
                                         .insert("auto-theme-dark-time".into(), norm_d.clone());
                                     this.submit_auto_theme_patch(
                                         json!({

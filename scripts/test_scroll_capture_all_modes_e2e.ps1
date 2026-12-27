@@ -5,7 +5,7 @@
 # @t3k-e2e-tier: release
 # @t3k-e2e-order: 44
 # @t3k-e2e-depends: Tools3000, Tools3000Core, Plugin_Capture
-# @t3k-e2e-paths: src/capture/ScrollCapture.h, src/capture/ScrollCapture.cpp, src/capture/ScrollCapturePan.cpp, src/capture/ScrollPanCanvas.h, src/capture/ScrollFilmstripDockPolicy.h, src/capture/ScrollCaptureOverlay.h, src/capture/ScrollCaptureOverlay.cpp, src/capture/ScrollCaptureOverlayControlBar.cpp, src/capture/ScrollCaptureOverlayDock.cpp, src/capture/ScrollCaptureOverlayLoupe.cpp, src/capture/CaptureInputCommands.cpp, scripts/test_scroll_capture_all_modes_e2e.ps1
+# @t3k-e2e-paths: src/capture/editor/ScrollCapture.h, src/capture/editor/ScrollCapture.cpp, src/capture/editor/ScrollCapturePan.cpp, src/capture/editor/ScrollPanCanvas.h, src/capture/editor/ScrollFilmstripDockPolicy.h, src/capture/editor/ScrollCaptureOverlay.h, src/capture/editor/ScrollCaptureOverlay.cpp, src/capture/editor/ScrollCaptureOverlayControlBar.cpp, src/capture/editor/ScrollCaptureOverlayDock.cpp, src/capture/editor/ScrollCaptureOverlayLoupe.cpp, src/capture/editor/CaptureInputCommands.cpp, scripts/test_scroll_capture_all_modes_e2e.ps1
 # @t3k-e2e-desktop: exclusive
 # @t3k-e2e-args: -ExePath {EXE}
 # @t3k-e2e-desc: 1键直进纵向手动、悬浮控制栏独立自动滚动开关、实时切换横向并触发双通道横向自动滚动、以及带固定UI干扰的2D全向与Ctrl+Z撤回实机 E2E

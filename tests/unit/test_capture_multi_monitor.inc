@@ -2,9 +2,9 @@
 // test_capture_multi_monitor.inc — 多屏独立覆盖层分窗架构 (#484 方案 B) 防回退单测
 // ─────────────────────────────────────────────────────────────────────────────
 
-#include "capture/CaptureFrameDirtyBounds.h"
-#include "capture/CaptureModelessPinHelper.h"
-#include "capture/ModelessCanvasExpandHelper.h"
+#include "capture/core/CaptureFrameDirtyBounds.h"
+#include "capture/editor/CaptureModelessPinHelper.h"
+#include "capture/editor/ModelessCanvasExpandHelper.h"
 #include <wincodec.h>
 
 TEST(CaptureMultiMonitorPolicyTest, Issue484TripleHeterogeneousPortraitMonitorsTopologyAndDeadVoidElimination) {
@@ -422,12 +422,11 @@ TEST(CaptureMultiMonitorPolicyTest, TransparentDirectCompositionHitRegionAndExpa
 
     // 2. 校验交互区矩形收集与连续拖拽解锁判定
     CaptureState state{};
-    state.modelessPinEdit = true;
+    state.enterModelessPinEditSession({}, {200, 160});
     state.state = OverlayState::Selected;
     state.dpiScale = 1.0f;
     state.dragStart = {200, 160};
     state.dragEnd = {560, 420};
-    state.pinEditOrigin = {200, 160};
     state.primaryToolbarRect = D2D1::RectF(180.0f, 440.0f, 780.0f, 484.0f);
     state.sizeHudRect = D2D1::RectF(200.0f, 118.0f, 340.0f, 148.0f);
     EXPECT_FALSE(modeless_pin_helper::shouldRelaxModelessHitRegion(state));
@@ -603,10 +602,10 @@ TEST(CaptureMultiMonitorPolicyTest, Issue541PopupDirtyBoundsCoverToolbarCustomiz
     const auto boundsIdle = collectDynamicHudBounds(state, canvas, monRect, monRect, nullptr);
 
     // 帧 1：展开「更多工具」/「自定义工具栏」弹层，右下角远远超出主工具栏与选区右/下边界
-    state.toolbarCustomizer.visible = true;
-    state.toolbarCustomizer.more = true;
-    state.toolbarCustomizer.scale = 1.0f;
-    state.toolbarCustomizer.panelRect = D2D1::RectF(740.0f, 482.0f, 1240.0f, 840.0f);
+    auto& cz = state.openOrReplacePopupChecked<ToolbarCustomizerPopoverState>();
+    cz.more = true;
+    cz.scale = 1.0f;
+    cz.panelRect = D2D1::RectF(740.0f, 482.0f, 1240.0f, 840.0f);
     state.lastTooltipRect = D2D1::RectF(1260.0f, 440.0f, 1410.0f, 466.0f);
 
     // 1. 校验 isPointBlockedByCapturePopup 通过同一 SSOT 精准拦截自定义浮卡
@@ -636,7 +635,7 @@ TEST(CaptureMultiMonitorPolicyTest, Issue541PopupDirtyBoundsCoverToolbarCustomiz
     EXPECT_TRUE(isPointCoveredByPlan(plansOpen[0], 1409, 465));
 
     // 3. 校验关闭过渡帧（Open -> Closed）：上一帧的 panelRect（含阴影）仍在脏区并集中被刷回暗幕，零残影！
-    state.toolbarCustomizer.resetPopover();
+    closeToolbarCustomizerPopover(state);
     state.lastTooltipRect = {};
     EXPECT_FALSE(state.isPointBlockedByCapturePopup(POINT{1200, 820}));
 
@@ -648,8 +647,8 @@ TEST(CaptureMultiMonitorPolicyTest, Issue541PopupDirtyBoundsCoverToolbarCustomiz
     EXPECT_TRUE(isPointCoveredByPlan(plansClosed[0], 1260, 875));
 
     // 4. 校验其他悬浮弹层（sizeMenu / stylePopover / dropdownMenu+childMenu / firstRunGuide）均经 SSOT 进入脏区
-    state.isSizeMenuOpen = true;
-    state.sizeMenuRect = D2D1::RectF(1400.0f, 120.0f, 1620.0f, 340.0f);
+    auto* sizePopup = openSizeMenuPopup(state, D2D1::RectF(1400.0f, 120.0f, 1620.0f, 340.0f));
+    ASSERT_NE(sizePopup, nullptr);
     state.firstRunGuide.activeInSession = true;
     state.firstRunGuide.panelRect = D2D1::RectF(500.0f, 16.0f, 1380.0f, 56.0f);
     EXPECT_TRUE(state.isPointBlockedByCapturePopup(POINT{1500, 200}));
@@ -662,14 +661,14 @@ TEST(CaptureMultiMonitorPolicyTest, Issue541PopupDirtyBoundsCoverToolbarCustomiz
 
     // 5. 校验非模态分层透明窗 computeLayeredDirtyRect 同步覆盖 toolbarCustomizer.panelRect + 底影与关闭过渡帧
     CaptureState modelessState{};
-    modelessState.modelessPinEdit = true;
+    modelessState.enterModelessPinEditSession({}, {});
     modelessState.state = OverlayState::Selected;
     modelessState.dpiScale = 1.0f;
     modelessState.dragStart = {200, 160};
     modelessState.dragEnd = {520, 380};
     modelessState.primaryToolbarRect = D2D1::RectF(200.0f, 390.0f, 700.0f, 434.0f);
-    modelessState.toolbarCustomizer.visible = true;
-    modelessState.toolbarCustomizer.panelRect = D2D1::RectF(680.0f, 442.0f, 1180.0f, 760.0f);
+    auto& mcz = modelessState.openOrReplacePopupChecked<ToolbarCustomizerPopoverState>();
+    mcz.panelRect = D2D1::RectF(680.0f, 442.0f, 1180.0f, 760.0f);
     modelessState.lastTooltipRect = D2D1::RectF(1200.0f, 400.0f, 1320.0f, 426.0f);
 
     RECT openBoundsLayered{};
@@ -679,7 +678,7 @@ TEST(CaptureMultiMonitorPolicyTest, Issue541PopupDirtyBoundsCoverToolbarCustomiz
     EXPECT_GE(openDirtyLayered.bottom, 760 + static_cast<LONG>(kGlassShadowPadBottomDip));
     EXPECT_GE(openDirtyLayered.right, 1320);
 
-    modelessState.toolbarCustomizer.resetPopover();
+    closeToolbarCustomizerPopover(modelessState);
     modelessState.lastTooltipRect = {};
     RECT closedBoundsLayered{};
     const RECT closedDirtyLayered = modeless_pin_helper::computeLayeredDirtyRect(
@@ -812,9 +811,9 @@ TEST(CaptureMultiMonitorPolicyTest, Issue547ToolbarDragSceneCachePolicyInvalidat
     EXPECT_FALSE(canUseToolbarDragSceneCache(state));
     state.isAdjustingSelection = false;
 
-    state.modelessPinEdit = true;
+    state.enterModelessPinEditSession({}, {});
     EXPECT_FALSE(canUseToolbarDragSceneCache(state));
-    state.modelessPinEdit = false;
+    state.enterLiveScreenshotSession();
 
     state.longCanvas.active = true;
     state.longCanvas.docWidth = 800;

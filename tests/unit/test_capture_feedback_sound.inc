@@ -2,7 +2,7 @@
 // test_capture_feedback_sound.inc — 截图流程音效反馈（开关判定 + 节流判定）单元测试
 // ─────────────────────────────────────────────────────────────────────────────
 
-#include "capture/CaptureFeedbackSound.h"
+#include "capture/core/CaptureFeedbackSound.h"
 
 #include <set>
 #include <string>

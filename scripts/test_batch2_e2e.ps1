@@ -5,7 +5,7 @@
 # @t3k-e2e-tier: release
 # @t3k-e2e-order: 45
 # @t3k-e2e-depends: Tools3000, Tools3000Core, Tools3000_Service, Plugin_Capture, Plugin_Gesture, Plugin_Search, ui
-# @t3k-e2e-paths: src/core/utils/RustyFilesFolderHelper.h, src/core/utils/ActiveFolderDetector.cpp, src/dialog/ExplorerTracker.cpp, src/gesture/GestureProfile.cpp, src/gesture/GestureEngine.cpp, src/gesture/GestureShapeLibrary.h, src/core/commands/ActionScriptRunner.h, src/core/commands/ActionPipelineEngine.cpp, src/keyboard_remapper/KeyboardRemapper.cpp, src/keyboard_remapper/KeyboardRemapperHelpers.h, src/keyboard_remapper/rust_engine/src/lib.rs, src/ui_gpui/gpui_host/src/views/settings_view.rs, scripts/test_batch2_e2e.ps1
+# @t3k-e2e-paths: src/core/utils/RustyFilesFolderHelper.h, src/core/utils/ActiveFolderDetector.cpp, src/dialog/ExplorerTracker.cpp, src/gesture/GestureProfile.cpp, src/gesture/GestureEngine.cpp, src/gesture/GestureShapeLibrary.h, src/core/commands/ActionScriptRunner.h, src/core/commands/ActionPipelineEngine.cpp, src/keyboard_remapper/KeyboardRemapper.cpp, src/keyboard_remapper/KeyboardRemapperHelpers.h, src/keyboard_remapper/rust_engine/src/lib.rs, src/ui_gpui/gpui_host/src/views/settings_view, scripts/test_batch2_e2e.ps1
 # @t3k-e2e-desktop: exclusive
 # @t3k-e2e-args: -ExePath {EXE}
 # @t3k-e2e-desc: 实机验证 RustyFiles 多通道目录探测、鼠标手势全局继承/覆盖/精准屏蔽/32点$1形状/一步静默OCR、动作流命名转换/内联Lua/UTF-8静默外部脚本、KeyboardRemapper多行模板无损粘贴/多步宏/触发动作流、设置页全局搜索点击左侧菜单清搜索并切换视图

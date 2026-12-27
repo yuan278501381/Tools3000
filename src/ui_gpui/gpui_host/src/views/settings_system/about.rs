@@ -45,64 +45,64 @@ impl SettingsAppView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let app_ver = self
-            .system_info
+            .stats_perf.system_info
             .get("appVersion")
-            .or_else(|| self.system_info.get("version"))
+            .or_else(|| self.stats_perf.system_info.get("version"))
             .and_then(Value::as_str)
             .filter(|s| !s.trim().is_empty())
             .unwrap_or(env!("CARGO_PKG_VERSION"))
             .to_string();
         let build_date = self
-            .system_info
+            .stats_perf.system_info
             .get("buildDate")
             .and_then(Value::as_str)
             .unwrap_or("2026")
             .to_string();
         let is_portable = self
-            .update_state
+            .stats_perf.update_state
             .get("isPortable")
             .and_then(Value::as_bool)
-            .or_else(|| self.system_info.get("isPortable").and_then(Value::as_bool))
+            .or_else(|| self.stats_perf.system_info.get("isPortable").and_then(Value::as_bool))
             .unwrap_or(false);
 
         // 严格对齐 UpdateChecker.cpp 更新通道状态机，100% 消灭裸英文枚举
         let upd_status_raw = self
-            .update_state
+            .stats_perf.update_state
             .get("status")
             .and_then(Value::as_str)
             .unwrap_or("idle");
         let has_update = self
-            .update_state
+            .stats_perf.update_state
             .get("hasUpdate")
             .and_then(Value::as_bool)
             .unwrap_or(false);
         let ready_flag = self
-            .update_state
+            .stats_perf.update_state
             .get("readyToInstall")
             .and_then(Value::as_bool)
             .unwrap_or(false);
         let latest_ver = self
-            .update_state
+            .stats_perf.update_state
             .get("latestVersion")
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
         let latest_ver_clean = latest_ver.trim_start_matches(['v', 'V']).to_string();
         let release_url = self
-            .update_state
+            .stats_perf.update_state
             .get("releaseUrl")
             .and_then(Value::as_str)
             .filter(|s| !s.trim().is_empty())
             .unwrap_or("https://github.com/yuan278501381/tools3000/releases")
             .to_string();
-        let asset_size = self.update_state.get("assetSize").and_then(Value::as_u64).unwrap_or(0);
+        let asset_size = self.stats_perf.update_state.get("assetSize").and_then(Value::as_u64).unwrap_or(0);
         let downloaded_bytes = self
-            .update_state
+            .stats_perf.update_state
             .get("downloadedBytes")
             .and_then(Value::as_u64)
             .unwrap_or(0);
         let progress_pct = self
-            .update_state
+            .stats_perf.update_state
             .get("progress")
             .and_then(Value::as_f64)
             .map(|p| if p <= 1.0 && p > 0.0 { p * 100.0 } else { p })
@@ -116,25 +116,25 @@ impl SettingsAppView {
             .unwrap_or(0.0)
             .clamp(0.0, 100.0);
         let upd_error_raw = self
-            .update_state
+            .stats_perf.update_state
             .get("error")
             .and_then(Value::as_str)
             .unwrap_or("")
             .trim();
         let upd_verify_detail = self
-            .update_state
+            .stats_perf.update_state
             .get("verificationDetail")
             .and_then(Value::as_str)
             .unwrap_or("")
             .trim();
         let manual_upgrade_recommended = self
-            .update_state
+            .stats_perf.update_state
             .get("manualUpgradeRecommended")
             .and_then(Value::as_bool)
             .unwrap_or(false)
             || upd_error_raw == "signatureInvalid";
         let blocked_latest_ver = self
-            .update_state
+            .stats_perf.update_state
             .get("blockedLatestVersion")
             .and_then(Value::as_str)
             .unwrap_or("")
@@ -142,7 +142,7 @@ impl SettingsAppView {
             .trim_start_matches(['v', 'V'])
             .to_string();
         let blocked_latest_url = self
-            .update_state
+            .stats_perf.update_state
             .get("blockedLatestReleaseUrl")
             .and_then(Value::as_str)
             .map(str::trim)
@@ -151,12 +151,12 @@ impl SettingsAppView {
             .to_string();
 
         let dismissed_flag = self
-            .update_state
+            .stats_perf.update_state
             .get("dismissed")
             .and_then(Value::as_bool)
             .unwrap_or(false);
         let dismissed_ver = self
-            .update_state
+            .stats_perf.update_state
             .get("dismissedVersion")
             .and_then(Value::as_str)
             .map(str::trim)
@@ -180,13 +180,13 @@ impl SettingsAppView {
         let is_unavailable = upd_status_raw.eq_ignore_ascii_case("unavailable");
 
         let current_is_prerelease =
-            update_channel::is_current_runtime_prerelease(&self.update_state, &self.system_info);
-        let latest_is_prerelease = update_channel::is_latest_update_prerelease(&self.update_state);
-        let beta_enabled = update_channel::is_beta_channel_enabled(&self.domains, &self.update_state);
-        let stable_ver_clean = update_channel::resolve_stable_latest_version_clean(&self.update_state);
-        let stable_release_url = update_channel::resolve_stable_release_url(&self.update_state);
+            update_channel::is_current_runtime_prerelease(&self.stats_perf.update_state, &self.stats_perf.system_info);
+        let latest_is_prerelease = update_channel::is_latest_update_prerelease(&self.stats_perf.update_state);
+        let beta_enabled = update_channel::is_beta_channel_enabled(&self.domains, &self.stats_perf.update_state);
+        let stable_ver_clean = update_channel::resolve_stable_latest_version_clean(&self.stats_perf.update_state);
+        let stable_release_url = update_channel::resolve_stable_release_url(&self.stats_perf.update_state);
         let pre_upgrade_backup_dir = self
-            .update_state
+            .stats_perf.update_state
             .get("preUpgradeBackupDir")
             .and_then(Value::as_str)
             .map(str::trim)
@@ -333,12 +333,12 @@ impl SettingsAppView {
                 .outline()
                 .icon(t3k_btn_icon("refresh-cw"))
                 .on_click(cx.listener(|this, _, _, cx| {
-                    if let Some(obj) = this.update_state.as_object_mut() {
+                    if let Some(obj) = this.stats_perf.update_state.as_object_mut() {
                         obj.insert("dismissed".into(), json!(false));
                         obj.insert("status".into(), json!("checking"));
                         obj.remove("error");
                     } else {
-                        this.update_state = json!({ "status": "checking", "dismissed": false });
+                        this.stats_perf.update_state = json!({ "status": "checking", "dismissed": false });
                     }
                     this.invoke_host_action_and_refresh(
                         "app.checkForUpdates",
@@ -644,12 +644,12 @@ impl SettingsAppView {
                                                             .outline()
                                                             .icon(t3k_btn_icon("refresh-cw"))
                                                             .on_click(cx.listener(|this, _, _, cx| {
-                                                                if let Some(obj) = this.update_state.as_object_mut() {
+                                                                if let Some(obj) = this.stats_perf.update_state.as_object_mut() {
                                                                     obj.insert("dismissed".into(), json!(false));
                                                                     obj.insert("status".into(), json!("checking"));
                                                                     obj.remove("error");
                                                                 } else {
-                                                                    this.update_state = json!({
+                                                                    this.stats_perf.update_state = json!({
                                                                         "status": "checking",
                                                                         "dismissed": false
                                                                     });
@@ -908,7 +908,7 @@ impl SettingsAppView {
                                             .ghost()
                                             .icon(t3k_btn_icon("sparkles"))
                                             .on_click(cx.listener(|this, _, _, cx| {
-                                                this.active_modal = Some(ActiveModal::WhatsNew);
+                                                this.modal_feedback.active_modal = Some(ActiveModal::WhatsNew);
                                                 cx.notify();
                                             })),
                                     )
@@ -917,7 +917,7 @@ impl SettingsAppView {
                                             .ghost()
                                             .icon(t3k_btn_icon("message-square-plus"))
                                             .on_click(cx.listener(|this, _, _, cx| {
-                                                this.active_modal = Some(ActiveModal::Feedback);
+                                                this.modal_feedback.active_modal = Some(ActiveModal::Feedback);
                                                 cx.notify();
                                             })),
                                     )

@@ -71,6 +71,8 @@ public:
     void setQuickSwitchFlags(bool active, bool searchLocked) noexcept;
     void clearQuickSwitchFlags() noexcept;
     void setCaptureActive(bool active) noexcept;
+    /// 仅供 InputArbitrator 控制侧写锁内单向同步 hostFlags（仅写入 WindowKit 消费位）
+    void syncHostContextFlags(uint32_t hostFlags) noexcept;
     void notifyAltComboConsumed() noexcept;
 
     void bindExternalBlockForTesting(SharedInputCoherenceBlock* block) noexcept;

@@ -347,13 +347,13 @@ impl SettingsAppView {
         cx: &mut Context<Self>,
     ) -> gpui_kit::Entity<InputState> {
         let ph = SharedString::from(placeholder.to_string());
-        if let Some(existing) = self.text_inputs.get(key).cloned() {
+        if let Some(existing) = self.inputs.text_inputs.get(key).cloned() {
             self.sync_cached_input_placeholder(key, &existing, ph, window, cx);
             return existing;
         }
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(ph.clone()).masked(true));
-        self.text_inputs.insert(key.to_string(), input.clone());
-        self.text_input_placeholders.insert(key.to_string(), ph);
+        self.inputs.text_inputs.insert(key.to_string(), input.clone());
+        self.inputs.text_input_placeholders.insert(key.to_string(), ph);
         input
     }
 

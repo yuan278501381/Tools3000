@@ -188,22 +188,22 @@ export function collectRequiredNativePairs(repoRoot = DEFAULT_REPO_ROOT) {
   }
 
   const arraySources = [
-    ['src/capture/CaptureDropdownMenu.cpp', 'bgNames', 'bgNamesEn'],
-    ['src/capture/CaptureDropdownMenu.cpp', 'qNames', 'qNamesEn'],
-    ['src/capture/CaptureDropdownMenu.cpp', 'zNamesZh', 'zNamesEn'],
-    ['src/capture/CaptureDropdownMenu.cpp', 'stNamesZh', 'stNamesEn'],
-    ['src/capture/CaptureInputCommands.cpp', 'ratioNamesZh', 'ratioNamesEn'],
-    ['src/capture/CaptureInputKeyboard.cpp', 'bgNamesZh', 'bgNamesEn'],
-    ['src/capture/StudioPreviewWindow.cpp', 'kZh', 'kEn'],
-    ['src/capture/StudioPreviewWindowDrawers.cpp', 'maskZh', 'maskEn'],
-    ['src/capture/StudioPreviewWindowDrawers.cpp', 'modeZh', 'modeEn'],
-    ['src/capture/StudioPreviewWindowDrawers.cpp', 'tokActZh', 'tokActEn'],
-    ['src/capture/StudioPreviewWindowDrawers.cpp', 'tokLblZh', 'tokLblEn'],
-    ['src/capture/StudioPreviewWindowDrawers.cpp', 'posZh', 'posEn'],
-    ['src/capture/StudioPreviewWindowDrawers.cpp', 'tabShortZh', 'tabShortEn'],
-    ['src/capture/StudioPreviewWindowDrawers.cpp', 'lblZh', 'lblEn'],
-    ['src/capture/StudioPreviewWindowDrawers.cpp', 'aspZh', 'aspEn'],
-    ['src/capture/StudioPreviewWindowDrawers.cpp', 'catZh', 'catEn'],
+    ['src/capture/editor/CaptureDropdownMenu.cpp', 'bgNames', 'bgNamesEn'],
+    ['src/capture/editor/CaptureDropdownMenu.cpp', 'qNames', 'qNamesEn'],
+    ['src/capture/editor/CaptureDropdownMenu.cpp', 'zNamesZh', 'zNamesEn'],
+    ['src/capture/editor/CaptureDropdownMenu.cpp', 'stNamesZh', 'stNamesEn'],
+    ['src/capture/editor/CaptureInputCommands.cpp', 'ratioNamesZh', 'ratioNamesEn'],
+    ['src/capture/editor/CaptureInputKeyboard.cpp', 'bgNamesZh', 'bgNamesEn'],
+    ['src/capture/recorder/StudioPreviewWindow.cpp', 'kZh', 'kEn'],
+    ['src/capture/recorder/StudioPreviewWindowDrawers.cpp', 'maskZh', 'maskEn'],
+    ['src/capture/recorder/StudioPreviewWindowDrawers.cpp', 'modeZh', 'modeEn'],
+    ['src/capture/recorder/StudioPreviewWindowDrawers.cpp', 'tokActZh', 'tokActEn'],
+    ['src/capture/recorder/StudioPreviewWindowDrawers.cpp', 'tokLblZh', 'tokLblEn'],
+    ['src/capture/recorder/StudioPreviewWindowDrawers.cpp', 'posZh', 'posEn'],
+    ['src/capture/recorder/StudioPreviewWindowDrawers.cpp', 'tabShortZh', 'tabShortEn'],
+    ['src/capture/recorder/StudioPreviewWindowDrawers.cpp', 'lblZh', 'lblEn'],
+    ['src/capture/recorder/StudioPreviewWindowDrawers.cpp', 'aspZh', 'aspEn'],
+    ['src/capture/recorder/StudioPreviewWindowDrawers.cpp', 'catZh', 'catEn'],
   ];
 
   for (const [rel, aZh, aEn] of arraySources) {
@@ -220,7 +220,7 @@ export function collectRequiredNativePairs(repoRoot = DEFAULT_REPO_ROOT) {
     }
   }
 
-  const sbc = fs.readFileSync(path.join(repoRoot, 'src/capture/StudioBackdropCatalog.cpp'), 'utf8');
+  const sbc = fs.readFileSync(path.join(repoRoot, 'src/capture/recorder/StudioBackdropCatalog.cpp'), 'utf8');
   for (const m of sbc.matchAll(/L"((?:[^"\\]|\\.)*)"\s*,\s*L"((?:[^"\\]|\\.)*)"/g)) {
     const z = unescapeCpp(m[1]);
     const e = unescapeCpp(m[2]);

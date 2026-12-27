@@ -31,8 +31,8 @@ impl SettingsAppView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let hw = self.perf_profile.get("hardware");
-        let budgets = self.perf_profile.get("budgets");
+        let hw = self.stats_perf.perf_profile.get("hardware");
+        let budgets = self.stats_perf.perf_profile.get("budgets");
 
         let mem_tier_raw = hw.and_then(|h| h.get("memoryTier")).and_then(Value::as_str).unwrap_or("standard");
         let total_gb = hw.and_then(|h| h.get("totalMemoryGB")).and_then(Value::as_f64).unwrap_or(0.0);
@@ -123,7 +123,7 @@ impl SettingsAppView {
             .get("window_manager")
             .and_then(|w| w.get("enabled").or_else(|| w.pointer("/settings/enabled")))
             .and_then(Value::as_bool)
-            .unwrap_or(self.wm_enabled);
+            .unwrap_or(self.control_pages.wm_enabled);
 
         // 单行极简 4 维跨硬件自适应画像文案
         let mem_tier_short = match mem_tier_raw.to_ascii_lowercase().as_str() {
@@ -223,15 +223,15 @@ impl SettingsAppView {
         };
 
         let host_ws = self
-            .perf_metrics
+            .stats_perf.perf_metrics
             .get("privateMemoryMB")
-            .or_else(|| self.perf_metrics.get("memoryMB"))
+            .or_else(|| self.stats_perf.perf_metrics.get("memoryMB"))
             .and_then(Value::as_f64)
             .unwrap_or(0.0);
         let cpu_pct = self
-            .perf_metrics
+            .stats_perf.perf_metrics
             .get("cpuUsage")
-            .or_else(|| self.perf_metrics.get("cpuPercent"))
+            .or_else(|| self.stats_perf.perf_metrics.get("cpuPercent"))
             .and_then(Value::as_f64)
             .unwrap_or(0.0);
         let gpui_ws = current_working_set_mb();
@@ -273,7 +273,7 @@ impl SettingsAppView {
             .and_then(Value::as_str)
             .filter(|s| !s.trim().is_empty())
             .or_else(|| {
-                self.perf_profile
+                self.stats_perf.perf_profile
                     .get("budgets")
                     .and_then(|b| b.get("gpuiMemoryPolicy"))
                     .and_then(Value::as_str)
@@ -506,8 +506,8 @@ impl SettingsAppView {
                 mech: "on_demand",
                 title: i18n::tr_zh_str("窗口管理 WindowKit 子进程按需托管"),
                 desc: if wm_enabled {
-                    if self.wm_running && self.wm_pid > 0 {
-                        i18n::tr_zh_fmt_str("已启用 WindowKit 独立轻量代理（PID {{v1}}），仅在拖拽吸附与工作区切换时响应", &[("v1", &format!("{}", self.wm_pid))])
+                    if self.control_pages.wm_running && self.control_pages.wm_pid > 0 {
+                        i18n::tr_zh_fmt_str("已启用 WindowKit 独立轻量代理（PID {{v1}}），仅在拖拽吸附与工作区切换时响应", &[("v1", &format!("{}", self.control_pages.wm_pid))])
                     } else {
                         i18n::tr_zh_str("已启用 WindowKit 独立轻量代理，仅在拖拽吸附与工作区切换时响应")
                     }
@@ -516,9 +516,9 @@ impl SettingsAppView {
                 },
                 param_badge: if !wm_enabled {
                     i18n::tr_zh_str("已停用 · 0 MB")
-                } else if self.wm_running && self.wm_ram_mb > 0.0 {
-                    i18n::tr_zh_fmt_str("运行中 · {{size}} MB", &[("size", &format!("{:.1}", self.wm_ram_mb))])
-                } else if self.wm_running {
+                } else if self.control_pages.wm_running && self.control_pages.wm_ram_mb > 0.0 {
+                    i18n::tr_zh_fmt_str("运行中 · {{size}} MB", &[("size", &format!("{:.1}", self.control_pages.wm_ram_mb))])
+                } else if self.control_pages.wm_running {
                     i18n::tr_zh_str("独立轻代理运行")
                 } else {
                     i18n::tr_zh_str("按需待机")
@@ -611,18 +611,18 @@ impl SettingsAppView {
                 i18n::t_or_str("", "已停用 · 零开销", "Disabled · 0 MB"),
                 true,
             )
-        } else if self.wm_running && self.wm_ram_mb > 0.0 {
-            let sub = if self.wm_pid > 0 {
+        } else if self.control_pages.wm_running && self.control_pages.wm_ram_mb > 0.0 {
+            let sub = if self.control_pages.wm_pid > 0 {
                 fmt_bilingual(
                     "运行中 · PID {{pid}}",
                     "Running · PID {{pid}}",
-                    &[("pid", &self.wm_pid.to_string())],
+                    &[("pid", &self.control_pages.wm_pid.to_string())],
                 )
             } else {
                 i18n::tr_zh_str("独立轻代理运行")
             };
-            (format!("{:.1} MB", self.wm_ram_mb), sub, false)
-        } else if self.wm_running {
+            (format!("{:.1} MB", self.control_pages.wm_ram_mb), sub, false)
+        } else if self.control_pages.wm_running {
             (
                 i18n::t_or_str("", "运行中", "Running"),
                 i18n::tr_zh_str("独立轻代理运行"),

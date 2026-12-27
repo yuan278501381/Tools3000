@@ -2,44 +2,54 @@
 // test_capture.inc — CAPTURE 模块化单元测试集
 // ─────────────────────────────────────────────────────────────────────────────
 
-#include "capture/CaptureState.h"
-#include "capture/CaptureInput.h"
-#include "capture/CaptureToolbarConfig.h"
-#include "capture/CaptureMarkupPreferences.h"
-#include "capture/CaptureRegionHistory.h"
-#include "capture/CaptureDropdownMenu.h"
-#include "capture/CaptureStylePopover.h"
-#include "capture/CaptureColorDialog.h"
-#include "capture/CaptureHoverMenuPolicy.h"
-#include "capture/PinGroupManager.h"
-#include "capture/PinGroupBarOverlay.h"
-#include "capture/PinInputController.h"
-#include "capture/ScrollCaptureOverlay.h"
-#include "capture/ScrollCaptureEditorOverlay.h"
-#include "capture/ScrollPanCanvas.h"
-#include "capture/CaptureVectorIcons.h"
-#include "capture/MarkupCurveGeometry.h"
-#include "capture/MarkupDashGeometry.h"
-#include "capture/MarkupArrowGeometry.h"
-#include "capture/MarkupCurvedText.h"
-#include "capture/MarkupFontCatalog.h"
-#include "capture/PinContextMenu.h"
-#include "capture/PinFloatingBarWindow.h"
-#include "capture/PinBorderChromeWindow.h"
-#include "capture/PinImageContextMenu.h"
-#include "capture/StudioSingleLineEditor.h"
-#include "capture/InPlaceTranslateEngine.h"
-#include "capture/CaptureFilenameTemplate.h"
-#include "capture/PinRecycleBin.h"
-#include "capture/PinSessionStore.h"
-#include "capture/PinGifDecoder.h"
-#include "capture/PinOleDragDrop.h"
-#include "capture/PinPasteCoordinator.h"
-#include "capture/RecordEncoderPolicy.h"
-#include "capture/NumberBadgeMetrics.h"
-#include "capture/StudioRenderRecoveryPolicy.h"
-#include "capture/ElementHierarchyPolicy.h"
-#include "capture/RegionWorkflowBridge.h"
+#include "capture/core/CaptureState.h"
+#include "core/hotkey/InputArbitrator.h"
+#include "core/hotkey/InputContextBits.h"
+#include "core/hotkey/KeyboardHook.h"
+#include "core/hotkey/MouseHook.h"
+#include "core/hotkey/SharedInputCoherence.h"
+#include "capture/editor/CaptureInput.h"
+#include "capture/core/CaptureToolbarConfig.h"
+#include "capture/core/CaptureMarkupPreferences.h"
+#include "capture/core/CaptureRegionHistory.h"
+#include "capture/editor/CaptureDropdownMenu.h"
+#include "capture/editor/CaptureStylePopover.h"
+#include "capture/core/CaptureColorDialog.h"
+#include "capture/editor/CaptureHoverMenuPolicy.h"
+#include "capture/pin/PinGroupManager.h"
+#include "capture/pin/PinGroupBarOverlay.h"
+#include "capture/pin/PinInputController.h"
+#include "capture/editor/ScrollCaptureOverlay.h"
+#include "capture/editor/ScrollCaptureEditorOverlay.h"
+#include "capture/editor/ScrollPanCanvas.h"
+#include "capture/core/CaptureVectorIcons.h"
+#include "capture/core/MarkupCurveGeometry.h"
+#include "capture/core/MarkupDashGeometry.h"
+#include "capture/core/MarkupArrowGeometry.h"
+#include "capture/core/MarkupCurvedText.h"
+#include "capture/core/MarkupFontCatalog.h"
+#include "capture/pin/PinContextMenu.h"
+#include "capture/pin/PinFloatingBarWindow.h"
+#include "capture/pin/PinBorderChromeWindow.h"
+#include "capture/pin/PinImageContextMenu.h"
+#include "capture/recorder/StudioSingleLineEditor.h"
+#include "capture/core/InPlaceTranslateEngine.h"
+#include "capture/core/CaptureFilenameTemplate.h"
+#include "capture/pin/PinRecycleBin.h"
+#include "capture/pin/PinSessionStore.h"
+#include "capture/core/PinGifDecoder.h"
+#include "capture/pin/PinOleDragDrop.h"
+#include "capture/pin/PinPasteCoordinator.h"
+#include "capture/recorder/RecordEncoderPolicy.h"
+#include "capture/core/NumberBadgeMetrics.h"
+#include "capture/recorder/StudioRenderRecoveryPolicy.h"
+#include "capture/core/ElementHierarchyPolicy.h"
+#include "capture/editor/RegionWorkflowBridge.h"
+#include "capture/core/CaptureAudioBridge.h"
+#include "capture/core/CaptureRecordTypes.h"
+#include "capture/core/CaptureWorkflowBridge.h"
+#include "capture/core/PinEditorBridge.h"
+#include "common/CaptureWorkerCommon.h"
 
 TEST(CaptureBackendTest, HdrDesktopRestoresFeishuSdrColorsAt240Nits) {
     // Reproduce Feishu's SDR palette on an HDR desktop without a live display.
@@ -1003,7 +1013,6 @@ TEST(CaptureToolbarTest, PanelCursorAndToggleCannotStartReordering) {
     using namespace tools3000::capture;
     CaptureState state;
     state.state = OverlayState::Selected;
-    state.mode = OverlayMode::Screenshot;
     state.dpiScale = 1.5f;
     state.isMarkupToolActive = true;
     const auto surface = D2D1::SizeF(1800, 1100);
@@ -1013,53 +1022,59 @@ TEST(CaptureToolbarTest, PanelCursorAndToggleCannotStartReordering) {
     const auto mid = [](D2D1_RECT_F rc) -> POINT {
         return {static_cast<LONG>((rc.left + rc.right) / 2), static_cast<LONG>((rc.top + rc.bottom) / 2)};
     };
-    auto& panel = state.toolbarCustomizer;
-    openToolbarCustomizerPopover(state, anchor, surface, &state.toolbarLayoutViewport, true);
-    ASSERT_TRUE(panel.more);
-    ASSERT_GE(panel.rows.size(), 3u);
-    EXPECT_LT(panel.headerRect.bottom, panel.rows.front().rowRect.top);
-    EXPECT_GT(panel.editRect.top, panel.rows.back().rowRect.bottom);
-    EXPECT_EQ(toolbarPanelCursor(panel, mid(panel.editRect)), IDC_HAND);
-    EXPECT_EQ(toolbarPanelCursor(panel, mid(panel.closeBtnRect)), IDC_HAND);
-    EXPECT_EQ(toolbarPanelCursor(panel, {0, 0}), IDC_ARROW);
-    const float menuWidth = panel.panelRect.right - panel.panelRect.left;
+    {
+        openToolbarCustomizerPopover(state, anchor, surface, &state.toolbarLayoutViewport, true);
+        const auto* panel = state.activePopupAs<ToolbarCustomizerPopoverState>();
+        ASSERT_NE(panel, nullptr);
+        ASSERT_TRUE(panel->more);
+        ASSERT_GE(panel->rows.size(), 3u);
+        EXPECT_LT(panel->headerRect.bottom, panel->rows.front().rowRect.top);
+        EXPECT_GT(panel->editRect.top, panel->rows.back().rowRect.bottom);
+        EXPECT_EQ(toolbarPanelCursor(*panel, mid(panel->editRect)), IDC_HAND);
+        EXPECT_EQ(toolbarPanelCursor(*panel, mid(panel->closeBtnRect)), IDC_HAND);
+        EXPECT_EQ(toolbarPanelCursor(*panel, {0, 0}), IDC_ARROW);
+        const float menuWidth = panel->panelRect.right - panel->panelRect.left;
 
-    openToolbarCustomizerPopover(state, anchor, surface, &state.toolbarLayoutViewport, false);
-    ASSERT_EQ(panel.rows.size(), defaultCaptureToolbarOrder().size());
-    EXPECT_LT(menuWidth, panel.panelRect.right - panel.panelRect.left);
-    EXPECT_GT(panel.resetBtnRect.top, panel.rows.back().rowRect.bottom);
-    EXPECT_EQ(toolbarPanelCursor(panel, mid(panel.presetRects[0])), IDC_HAND);
-    for (const auto& row : panel.rows) EXPECT_EQ(toolbarPanelCursor(panel, mid(row.toggleRect)), IDC_HAND);
+        openToolbarCustomizerPopover(state, anchor, surface, &state.toolbarLayoutViewport, false);
+        const auto* editPanel = state.activePopupAs<ToolbarCustomizerPopoverState>();
+        ASSERT_NE(editPanel, nullptr);
+        ASSERT_EQ(editPanel->rows.size(), defaultCaptureToolbarOrder().size());
+        EXPECT_LT(menuWidth, editPanel->panelRect.right - editPanel->panelRect.left);
+        EXPECT_GT(editPanel->resetBtnRect.top, editPanel->rows.back().rowRect.bottom);
+        EXPECT_EQ(toolbarPanelCursor(*editPanel, mid(editPanel->presetRects[0])), IDC_HAND);
+        for (const auto& row : editPanel->rows) EXPECT_EQ(toolbarPanelCursor(*editPanel, mid(row.toggleRect)), IDC_HAND);
 
-    bool changed = false, redraw = false;
-    const auto click = mid(panel.rows.front().toggleRect);
-    const auto adjacent = mid(panel.rows[1].rowRect);
-    ASSERT_TRUE(handleToolbarCustomizerMouseDown(state, click, changed, redraw));
-    ASSERT_TRUE(handleToolbarCustomizerMouseMove(state, adjacent, redraw));
-    EXPECT_FALSE(panel.dragging);
-    ASSERT_TRUE(handleToolbarCustomizerMouseUp(state, adjacent, changed, redraw));
-    EXPECT_FALSE(changed);
-    ASSERT_TRUE(handleToolbarCustomizerMouseDown(state, mid(panel.rows.front().rowRect), changed, redraw));
-    ASSERT_TRUE(handleToolbarCustomizerMouseMove(state, adjacent, redraw));
-    EXPECT_TRUE(panel.dragging);
-    EXPECT_EQ(toolbarPanelCursor(panel, adjacent), IDC_SIZEALL);
-    closeToolbarCustomizerPopover(state);
-    EXPECT_FALSE(panel.dragging);
+        bool changed = false, redraw = false;
+        const auto click = mid(editPanel->rows.front().toggleRect);
+        const auto adjacent = mid(editPanel->rows[1].rowRect);
+        ASSERT_TRUE(handleToolbarCustomizerMouseDown(state, click, changed, redraw));
+        ASSERT_TRUE(handleToolbarCustomizerMouseMove(state, adjacent, redraw));
+        EXPECT_FALSE(editPanel->dragging);
+        ASSERT_TRUE(handleToolbarCustomizerMouseUp(state, adjacent, changed, redraw));
+        EXPECT_FALSE(changed);
+        ASSERT_TRUE(handleToolbarCustomizerMouseDown(state, mid(editPanel->rows.front().rowRect), changed, redraw));
+        ASSERT_TRUE(handleToolbarCustomizerMouseMove(state, adjacent, redraw));
+        EXPECT_TRUE(editPanel->dragging);
+        EXPECT_EQ(toolbarPanelCursor(*editPanel, adjacent), IDC_SIZEALL);
+        closeToolbarCustomizerPopover(state);
+        EXPECT_EQ(state.activePopupAs<ToolbarCustomizerPopoverState>(), nullptr);
+    }
 }
 
 TEST(CaptureToolbarTest, ColorPanelClearsEntirePropertiesBar) {
     using namespace tools3000::capture;
     CaptureState state;
-    state.mode = OverlayMode::Screenshot;
     state.state = OverlayState::Selected;
     state.primaryToolbarRect = D2D1::RectF(50, 140, 780, 184);
     state.secondaryToolbarRect = D2D1::RectF(50, 192, 480, 236);
     openStylePopover(state, StylePopoverType::TextColor, D2D1::RectF(200, 198, 232, 230));
     layoutStylePopover(state, D2D1::SizeF(1024, 768), 1.f);
-    EXPECT_GE(state.stylePopover.popupRect.top, state.secondaryToolbarRect.bottom + 6.f);
-    ASSERT_EQ(state.stylePopover.hitItems.size(), 15u);
+    const auto* sp = state.activePopupAs<StylePopoverState>();
+    ASSERT_NE(sp, nullptr);
+    EXPECT_GE(sp->popupRect.top, state.secondaryToolbarRect.bottom + 6.f);
+    ASSERT_EQ(sp->hitItems.size(), 15u);
     for (size_t i = 0; i < 15; ++i) {
-        const auto& r = state.stylePopover.hitItems[i].rect;
+        const auto& r = sp->hitItems[i].rect;
         EXPECT_EQ(hitTestStylePopover(state, (r.left + r.right) / 2, (r.top + r.bottom) / 2), static_cast<int>(i));
     }
 }
@@ -1094,7 +1109,6 @@ TEST(CaptureToolbarTest, DisplayPaletteWorkerPublishesAndPreservesOpacity) {
 TEST(CaptureToolbarTest, MonitorScaleFollowsSelectionAndManualToolbarWithoutChangingMarkup) {
     using namespace tools3000::capture;
     CaptureState state;
-    state.mode = OverlayMode::Screenshot;
     state.monitorCanvasRects = {{0, 0, 1920, 1080}, {1920, 0, 5760, 2160}};
     state.monitorUiScales = {1.f, 2.25f};
     state.dpiScale = 1.f;
@@ -1115,7 +1129,6 @@ TEST(CaptureToolbarTest, DpiAdaptiveLayout) {
     using namespace tools3000::capture;
 
     CaptureState screenshot;
-    screenshot.mode = OverlayMode::Screenshot;
     screenshot.isMarkupToolActive = true;
     screenshot.dpiScale = 1.5f;  // Windows 150% / 144 DPI
     const D2D1_SIZE_F desktop150 = D2D1::SizeF(2304.0f, 1440.0f);
@@ -1156,7 +1169,6 @@ TEST(CaptureToolbarTest, DpiAdaptiveLayout) {
     EXPECT_EQ(screenshot.toolbarButtons.data(), cachedButtons);
 
     CaptureState wrapped;
-    wrapped.mode = OverlayMode::Screenshot;
     wrapped.isMarkupToolActive = true;
     wrapped.dpiScale = 2.0f;
     const D2D1_SIZE_F compact = D2D1::SizeF(1000.0f, 700.0f);
@@ -1167,18 +1179,20 @@ TEST(CaptureToolbarTest, DpiAdaptiveLayout) {
     const auto& menu = wrapped.toolbarButtons[wrapped.toolbarButtons.size() - 3];
     EXPECT_EQ(menu.command, ToolbarCommand::ToggleToolbarCustomizer);
     openToolbarCustomizerPopover(wrapped, menu.rect, compact, &wrapped.toolbarLayoutViewport, true);
-    EXPECT_TRUE(wrapped.toolbarCustomizer.more);
-    EXPECT_EQ(wrapped.toolbarCustomizer.rows.size(), wrapped.toolbarOverflowCount + 7u);
+    const auto* cz = wrapped.activePopupAs<ToolbarCustomizerPopoverState>();
+    ASSERT_NE(cz, nullptr);
+    EXPECT_TRUE(cz->more);
+    EXPECT_EQ(cz->rows.size(), wrapped.toolbarOverflowCount + 7u);
     for (const auto id : {"scroll", "record"}) {
         const auto onBar = std::count_if(wrapped.toolbarButtons.begin(), wrapped.toolbarButtons.end(),
             [&](const auto& btn) { return resolveCaptureToolbarCustomId(btn) == id; });
-        const auto inMenu = std::count_if(wrapped.toolbarCustomizer.rows.begin(), wrapped.toolbarCustomizer.rows.end(),
+        const auto inMenu = std::count_if(cz->rows.begin(), cz->rows.end(),
             [&](const auto& row) { return row.id == id; });
         EXPECT_EQ(onBar + inMenu, 1) << id;
     }
-    EXPECT_LE(wrapped.toolbarCustomizer.panelRect.right, compact.width);
-    EXPECT_LE(wrapped.toolbarCustomizer.panelRect.bottom, compact.height);
-    for (const auto& row : wrapped.toolbarCustomizer.rows) {
+    EXPECT_LE(cz->panelRect.right, compact.width);
+    EXPECT_LE(cz->panelRect.bottom, compact.height);
+    for (const auto& row : cz->rows) {
         ToolbarButton item{};
         ASSERT_TRUE(captureToolForId(wrapped, row.id, item));
         EXPECT_EQ(resolveCaptureToolbarCustomId(item), row.id);
@@ -1199,7 +1213,7 @@ TEST(CaptureToolbarTest, DpiAdaptiveLayout) {
     check_toolbar_inside_surface(wrapped, compact);
 
     CaptureState recording;
-    recording.mode = OverlayMode::RecordRegion;
+    recording.enterRecordRegionSession();
     recording.dpiScale = 1.5f;
     rebuildCaptureToolbar(recording, D2D1::RectF(200.0f, 100.0f, 1200.0f, 800.0f),
                           desktop150);
@@ -1226,7 +1240,6 @@ TEST(CaptureToolbarTest, DpiAdaptiveLayout) {
     check_toolbar_inside_surface(recording, desktop150);
 
     CaptureState extreme;
-    extreme.mode = OverlayMode::Screenshot;
     extreme.dpiScale = 5.0f;
     const D2D1_SIZE_F desktop500 = D2D1::SizeF(7680.0f, 4320.0f);
     rebuildCaptureToolbar(extreme, D2D1::RectF(500.0f, 400.0f, 7000.0f, 3600.0f),
@@ -1862,7 +1875,7 @@ TEST(CaptureSizeHudAndMenuTest, HudUnitsAndSwitches) {
     EXPECT_EQ(state.sizeUnit, CaptureState::SizeUnit::Pixel);
     EXPECT_TRUE(state.showPositionInHud);
     EXPECT_TRUE(state.showUnitInHud);
-    EXPECT_FALSE(state.isSizeMenuOpen);
+    EXPECT_FALSE(state.isPopupActive<SizeMenuPopupState>());
     EXPECT_FALSE(state.isSizeHudHovered);
 
     // 2. 状态切换
@@ -1876,8 +1889,8 @@ TEST(CaptureSizeHudAndMenuTest, HudUnitsAndSwitches) {
     EXPECT_FALSE(state.showUnitInHud);
 
     // 3. 菜单开关
-    state.isSizeMenuOpen = true;
-    EXPECT_TRUE(state.isSizeMenuOpen);
+    openSizeMenuPopup(state);
+    EXPECT_TRUE(state.isPopupActive<SizeMenuPopupState>());
 
     // 4. AccentColor 与 HEX 解析覆盖
     auto col = tools3000::core::getAccentColorRGB("coral");
@@ -1912,7 +1925,6 @@ TEST(CaptureTwoTierToolbarAndSubmenuTest, LayoutAndSecondaryProperties) {
     using namespace tools3000::capture;
     CaptureState state;
     state.dpiScale = 1.0f;
-    state.mode = OverlayMode::Screenshot;
     state.currentTool = MarkupTool::Rectangle;
     state.isMarkupToolActive = true;
 
@@ -2303,30 +2315,31 @@ TEST(CaptureSliderPopupTest, SteplessSliderAndWheelInteraction) {
     state.currentElementCornerRadius = 12.0f;
 
     // 1. 初始化线宽滑块弹窗
-    state.sliderPopup.type = SliderPopupType::StrokeWidth;
-    state.sliderPopup.minValue = 1;
-    state.sliderPopup.maxValue = 28;
-    state.sliderPopup.currentValue = state.currentStrokeWidth;
-    state.sliderPopup.trackRect = D2D1::RectF(100.0f, 200.0f, 300.0f, 206.0f);
+    auto* slider = openSliderPopup(state, SliderPopupType::StrokeWidth);
+    ASSERT_NE(slider, nullptr);
+    slider->minValue = 1;
+    slider->maxValue = 28;
+    slider->currentValue = state.currentStrokeWidth;
+    slider->trackRect = D2D1::RectF(100.0f, 200.0f, 300.0f, 206.0f);
     
-    EXPECT_EQ(state.sliderPopup.type, SliderPopupType::StrokeWidth);
-    EXPECT_EQ(state.sliderPopup.currentValue, 6);
+    EXPECT_EQ(slider->type, SliderPopupType::StrokeWidth);
+    EXPECT_EQ(slider->currentValue, 6);
 
     // 2. 模拟滑块拖拽映射
-    float trackW = state.sliderPopup.trackRect.right - state.sliderPopup.trackRect.left;
-    float clickX = state.sliderPopup.trackRect.left + trackW * 0.5f; // 50% 位置
-    float pct = std::clamp((clickX - state.sliderPopup.trackRect.left) / trackW, 0.0f, 1.0f);
-    int mappedVal = state.sliderPopup.minValue + static_cast<int>(std::round(pct * (state.sliderPopup.maxValue - state.sliderPopup.minValue)));
+    float trackW = slider->trackRect.right - slider->trackRect.left;
+    float clickX = slider->trackRect.left + trackW * 0.5f; // 50% 位置
+    float pct = std::clamp((clickX - slider->trackRect.left) / trackW, 0.0f, 1.0f);
+    int mappedVal = slider->minValue + static_cast<int>(std::round(pct * (slider->maxValue - slider->minValue)));
     EXPECT_NEAR(mappedVal, 15, 1);
 
     // 3. 模拟预设胶囊按钮配置
     std::vector<int> presets = { 2, 4, 6, 8, 14, 20 };
     for (size_t i = 0; i < presets.size(); ++i) {
-        float px = state.sliderPopup.trackRect.left + i * (trackW / presets.size());
-        state.sliderPopup.presetButtons.push_back({ presets[i], D2D1::RectF(px, 220.0f, px + 25.0f, 240.0f) });
+        float px = slider->trackRect.left + i * (trackW / presets.size());
+        slider->presetButtons.push_back({ presets[i], D2D1::RectF(px, 220.0f, px + 25.0f, 240.0f) });
     }
-    EXPECT_EQ(state.sliderPopup.presetButtons.size(), 6);
-    EXPECT_EQ(state.sliderPopup.presetButtons[2].first, 6);
+    EXPECT_EQ(slider->presetButtons.size(), 6);
+    EXPECT_EQ(slider->presetButtons[2].first, 6);
 
     // 4. 模拟滚轮调节步进
     int zDeltaUp = 120;
@@ -2340,12 +2353,13 @@ TEST(CaptureSliderPopupTest, SteplessSliderAndWheelInteraction) {
     EXPECT_EQ(state.currentStrokeWidth, 6);
 
     // 5. 切换到圆角滑块弹窗
-    state.sliderPopup.type = SliderPopupType::CornerRadius;
-    state.sliderPopup.minValue = 0;
-    state.sliderPopup.maxValue = 40;
-    state.sliderPopup.currentValue = static_cast<int>(state.currentElementCornerRadius);
-    EXPECT_EQ(state.sliderPopup.type, SliderPopupType::CornerRadius);
-    EXPECT_EQ(state.sliderPopup.currentValue, 12);
+    auto* cornerSlider = openSliderPopup(state, SliderPopupType::CornerRadius);
+    ASSERT_NE(cornerSlider, nullptr);
+    cornerSlider->minValue = 0;
+    cornerSlider->maxValue = 40;
+    cornerSlider->currentValue = static_cast<int>(state.currentElementCornerRadius);
+    EXPECT_EQ(cornerSlider->type, SliderPopupType::CornerRadius);
+    EXPECT_EQ(cornerSlider->currentValue, 12);
 }
 
 TEST(CaptureShiftConstraintTest, OrthogonalAndSquareAspectConstraints) {
@@ -2439,29 +2453,29 @@ TEST(CaptureHistoryTimeMachineTest, NavigationAndClampLogic) {
     using namespace tools3000::capture;
 
     CaptureState state;
-    state.historyMode = false;
-    state.historyIndex = 0;
+    state.enterLiveScreenshotSession();
 
     int totalHistory = 5;
     // 模拟逗号按键（上溯历史）
-    if (!state.historyMode) {
-        state.historyMode = true;
-        state.historyIndex = 0;
+    if (!state.isHistoryMode()) {
+        ASSERT_TRUE(state.enterHistoryRecallSession(0));
     }
-    EXPECT_TRUE(state.historyMode);
-    EXPECT_EQ(state.historyIndex, 0);
+    EXPECT_TRUE(state.isHistoryMode());
+    auto* hr = state.historyRecallState();
+    ASSERT_NE(hr, nullptr);
+    EXPECT_EQ(hr->historyIndex, 0);
 
     // 连续按逗号上溯
     for (int i = 0; i < 10; ++i) {
-        state.historyIndex = std::min(state.historyIndex + 1, totalHistory - 1);
+        hr->historyIndex = std::min(hr->historyIndex + 1, totalHistory - 1);
     }
-    EXPECT_EQ(state.historyIndex, 4); // 严格夹取在上限
+    EXPECT_EQ(hr->historyIndex, 4); // 严格夹取在上限
 
     // 连续按句号回溯
     for (int i = 0; i < 10; ++i) {
-        state.historyIndex = std::max(state.historyIndex - 1, 0);
+        hr->historyIndex = std::max(hr->historyIndex - 1, 0);
     }
-    EXPECT_EQ(state.historyIndex, 0); // 严格夹取在下限
+    EXPECT_EQ(hr->historyIndex, 0); // 严格夹取在下限
 }
 
 TEST(CaptureEmptyTextBoxResizeTest, MinimumBoundsAndResizeBeforeInput) {
@@ -2527,7 +2541,6 @@ TEST(CaptureSelectionSideMenuTest, PixPinSideMenuAndSliderInteraction) {
     using namespace tools3000::capture;
 
     CaptureState state;
-    state.mode = OverlayMode::Screenshot;
     state.dpiScale = 1.0f;
     state.cornerRadius = 16.0f;
 
@@ -2553,19 +2566,20 @@ TEST(CaptureSelectionSideMenuTest, PixPinSideMenuAndSliderInteraction) {
     EXPECT_LT(state.selectionSideRect.right, rightEdgeSel.left); // 智能翻转至左侧
 
     // 3. 模拟激活 SideToggleCornerRadius 展开 SelectionCornerRadius 滑块弹窗
-    state.sliderPopup.type = SliderPopupType::SelectionCornerRadius;
-    state.sliderPopup.minValue = 0;
-    state.sliderPopup.maxValue = 80;
-    state.sliderPopup.currentValue = static_cast<int>(state.cornerRadius);
-    state.sliderPopup.trackRect = D2D1::RectF(100.0f, 200.0f, 300.0f, 205.0f);
+    auto* slider = openSliderPopup(state, SliderPopupType::SelectionCornerRadius);
+    ASSERT_NE(slider, nullptr);
+    slider->minValue = 0;
+    slider->maxValue = 80;
+    slider->currentValue = static_cast<int>(state.cornerRadius);
+    slider->trackRect = D2D1::RectF(100.0f, 200.0f, 300.0f, 205.0f);
 
-    EXPECT_EQ(state.sliderPopup.currentValue, 16);
+    EXPECT_EQ(slider->currentValue, 16);
 
     // 4. 模拟在滑块轨道上点击 50% 位置
-    float trackW = state.sliderPopup.trackRect.right - state.sliderPopup.trackRect.left;
-    float clickX = state.sliderPopup.trackRect.left + trackW * 0.5f;
-    float pct = std::clamp((clickX - state.sliderPopup.trackRect.left) / trackW, 0.0f, 1.0f);
-    int mappedVal = state.sliderPopup.minValue + static_cast<int>(std::round(pct * (state.sliderPopup.maxValue - state.sliderPopup.minValue)));
+    float trackW = slider->trackRect.right - slider->trackRect.left;
+    float clickX = slider->trackRect.left + trackW * 0.5f;
+    float pct = std::clamp((clickX - slider->trackRect.left) / trackW, 0.0f, 1.0f);
+    int mappedVal = slider->minValue + static_cast<int>(std::round(pct * (slider->maxValue - slider->minValue)));
     state.cornerRadius = static_cast<float>(mappedVal);
     EXPECT_EQ(state.cornerRadius, 40.0f);
 
@@ -3213,7 +3227,6 @@ TEST(BeautyShellExclusiveStyleTest, SecondaryDropdownButtonsRenderNonBlankPixels
 
     auto verifyButtonsNonBlank = [&](BeautyShellStyle style, BeautyMacTheme macTheme, BeautyBackgroundType bgType) {
         CaptureState state;
-        state.mode = OverlayMode::Screenshot;
         state.state = OverlayState::Selected;
         state.dpiScale = 1.0f;
         state.isMarkupToolActive = false;
@@ -3607,7 +3620,6 @@ TEST(PolymorphicMarkupAndPinEnhancementTest, PolymorphicHandlersAndLineAndPinOpe
     // 6. 验证主栏直接选择矩形、椭圆和直线，属性栏不重复展示形状
     CaptureState tbState;
     tbState.dpiScale = 1.0f;
-    tbState.mode = OverlayMode::Screenshot;
     tbState.currentTool = MarkupTool::Rectangle;
     tbState.isMarkupToolActive = true;
     rebuildCaptureToolbar(tbState, D2D1::RectF(100, 100, 500, 400), D2D1::SizeF(1920, 1080));
@@ -4167,7 +4179,7 @@ TEST(CaptureOptimizationAndNewFeaturesTest, PreRecordingSetupHudAndWeChatGifCopy
 
     // 6. 验证录屏预置栏 (RecordRegion) 工具栏布局与无障碍语义交互
     CaptureState recState;
-    recState.mode = OverlayMode::RecordRegion;
+    recState.enterRecordRegionSession();
     recState.recordSetup.format = RecordFormat::GIF;
     recState.recordSetup.fps = 15;
     recState.recordSetup.qualityLevel = 2;
@@ -4313,16 +4325,20 @@ TEST(CapturePolymorphicFeaturesAndDevOpsTest, DropdownMenuStateMachineAndHoverPr
 
     // 1. 打开外壳质感背景下拉菜单 (BeautyShellBg)
     const D2D1_RECT_F anchor = D2D1::RectF(100.0f, 200.0f, 150.0f, 230.0f);
-    openDropdownMenu(state, DropdownType::BeautyShellBg, anchor);
-    EXPECT_EQ(state.dropdownMenu.type, DropdownType::BeautyShellBg);
-    EXPECT_EQ(state.dropdownMenu.items.size(), static_cast<size_t>(BeautyBackgroundType::COUNT));
-    EXPECT_EQ(state.dropdownMenu.originalBgType, BeautyBackgroundType::StudioSlate);
-    EXPECT_EQ(state.dropdownMenu.hoveredIndex, -1);
+    {
+        openDropdownMenu(state, DropdownType::BeautyShellBg, anchor);
+        const auto* dd = state.activePopupAs<DropdownMenuState>();
+        ASSERT_NE(dd, nullptr);
+        EXPECT_EQ(dd->type, DropdownType::BeautyShellBg);
+        EXPECT_EQ(dd->items.size(), static_cast<size_t>(BeautyBackgroundType::COUNT));
+        EXPECT_EQ(dd->originalBgType, BeautyBackgroundType::StudioSlate);
+        EXPECT_EQ(dd->hoveredIndex, -1);
 
-    // 2. 悬停质感实时预览 (Hover Preview: 移动到索引 3 - MidnightGraphite 曜石深邃)
-    updateDropdownHover(state, 3);
-    EXPECT_EQ(state.dropdownMenu.hoveredIndex, 3);
-    EXPECT_EQ(state.beautyShell.bgType, BeautyBackgroundType::MidnightGraphite);
+        // 2. 悬停质感实时预览 (Hover Preview: 移动到索引 3 - MidnightGraphite 曜石深邃)
+        updateDropdownHover(state, 3);
+        EXPECT_EQ(dd->hoveredIndex, 3);
+        EXPECT_EQ(state.beautyShell.bgType, BeautyBackgroundType::MidnightGraphite);
+    }
 
     // 2.1 悬停越界保护：传入非法负索引或超大索引，必须安全回退至 originalBgType
     updateDropdownHover(state, -1);
@@ -4335,14 +4351,13 @@ TEST(CapturePolymorphicFeaturesAndDevOpsTest, DropdownMenuStateMachineAndHoverPr
     // 3. 用户移出/取消选择 (closeDropdownMenu with restorePreview = true)
     updateDropdownHover(state, 2);
     closeDropdownMenu(state, true);
-    EXPECT_EQ(state.dropdownMenu.type, DropdownType::None);
-    EXPECT_TRUE(state.dropdownMenu.items.empty());
+    EXPECT_EQ(state.activePopupAs<DropdownMenuState>(), nullptr);
     EXPECT_EQ(state.beautyShell.bgType, BeautyBackgroundType::StudioSlate); // 100% 恢复原始主题
 
     // 4. 再次打开并提交新选择 (commit: 选择 2 - SilkMist 翡翠海)
     openDropdownMenu(state, DropdownType::BeautyShellBg, anchor);
     commitDropdownSelection(state, DropdownType::BeautyShellBg, 2);
-    EXPECT_EQ(state.dropdownMenu.type, DropdownType::None);
+    EXPECT_EQ(state.activePopupAs<DropdownMenuState>(), nullptr);
     EXPECT_EQ(state.beautyShell.bgType, BeautyBackgroundType::SilkMist);
     EXPECT_TRUE(state.beautyShell.enabled);
     EXPECT_EQ(tools3000::core::ConfigManager::instance().get<std::string>("/capture/beautyShellTheme", ""), "emerald_sea");
@@ -4350,11 +4365,17 @@ TEST(CapturePolymorphicFeaturesAndDevOpsTest, DropdownMenuStateMachineAndHoverPr
     EXPECT_FALSE(state.loupeToastMessage.empty());
 
     // 4.1 直接在已打开状态下切换到其他下拉类型 (无缝切换)
-    openDropdownMenu(state, DropdownType::BeautyShellBg, anchor);
-    EXPECT_EQ(state.dropdownMenu.type, DropdownType::BeautyShellBg);
-    openDropdownMenu(state, DropdownType::BeautyShellPadding, anchor);
-    EXPECT_EQ(state.dropdownMenu.type, DropdownType::BeautyShellPadding);
-    EXPECT_EQ(state.dropdownMenu.items.size(), 7u);
+    {
+        openDropdownMenu(state, DropdownType::BeautyShellBg, anchor);
+        const auto* ddBg = state.activePopupAs<DropdownMenuState>();
+        ASSERT_NE(ddBg, nullptr);
+        EXPECT_EQ(ddBg->type, DropdownType::BeautyShellBg);
+        openDropdownMenu(state, DropdownType::BeautyShellPadding, anchor);
+        const auto* ddPad = state.activePopupAs<DropdownMenuState>();
+        ASSERT_NE(ddPad, nullptr);
+        EXPECT_EQ(ddPad->type, DropdownType::BeautyShellPadding);
+        EXPECT_EQ(ddPad->items.size(), 7u);
+    }
 
     // 5. 验证外壳留白边距 (BeautyShellPadding)
     commitDropdownSelection(state, DropdownType::BeautyShellPadding, 48);
@@ -4362,25 +4383,37 @@ TEST(CapturePolymorphicFeaturesAndDevOpsTest, DropdownMenuStateMachineAndHoverPr
     EXPECT_EQ(tools3000::core::ConfigManager::instance().get<int>("/capture/beautyShellPadding", 0), 48);
 
     // 6. 验证外壳圆角 (BeautyShellRadius)
-    openDropdownMenu(state, DropdownType::BeautyShellRadius, anchor);
-    EXPECT_EQ(state.dropdownMenu.type, DropdownType::BeautyShellRadius);
-    EXPECT_EQ(state.dropdownMenu.items.size(), 7u);
+    {
+        openDropdownMenu(state, DropdownType::BeautyShellRadius, anchor);
+        const auto* ddRad = state.activePopupAs<DropdownMenuState>();
+        ASSERT_NE(ddRad, nullptr);
+        EXPECT_EQ(ddRad->type, DropdownType::BeautyShellRadius);
+        EXPECT_EQ(ddRad->items.size(), 7u);
+    }
     commitDropdownSelection(state, DropdownType::BeautyShellRadius, 24);
     EXPECT_FLOAT_EQ(state.beautyShell.cornerRadius, 24.0f);
     EXPECT_EQ(tools3000::core::ConfigManager::instance().get<int>("/capture/beautyShellRadius", 0), 24);
 
     // 7. 验证录屏格式 (RecordFormat: 切换至 GIF 并检查微信安全提示说明)
-    openDropdownMenu(state, DropdownType::RecordFormat, anchor);
-    EXPECT_EQ(state.dropdownMenu.type, DropdownType::RecordFormat);
-    EXPECT_EQ(state.dropdownMenu.items.size(), 2u);
+    {
+        openDropdownMenu(state, DropdownType::RecordFormat, anchor);
+        const auto* ddFmt = state.activePopupAs<DropdownMenuState>();
+        ASSERT_NE(ddFmt, nullptr);
+        EXPECT_EQ(ddFmt->type, DropdownType::RecordFormat);
+        EXPECT_EQ(ddFmt->items.size(), 2u);
+    }
     commitDropdownSelection(state, DropdownType::RecordFormat, 1);
     EXPECT_EQ(state.recordSetup.format, RecordFormat::GIF);
     EXPECT_EQ(tools3000::core::ConfigManager::instance().get<std::string>("/recording/format", ""), "gif");
 
     // 8. 验证录屏帧率 (RecordFps: 切换至 60 fps 极客高刷)
-    openDropdownMenu(state, DropdownType::RecordFps, anchor);
-    EXPECT_EQ(state.dropdownMenu.type, DropdownType::RecordFps);
-    EXPECT_EQ(state.dropdownMenu.items.size(), 3u);
+    {
+        openDropdownMenu(state, DropdownType::RecordFps, anchor);
+        const auto* ddFps = state.activePopupAs<DropdownMenuState>();
+        ASSERT_NE(ddFps, nullptr);
+        EXPECT_EQ(ddFps->type, DropdownType::RecordFps);
+        EXPECT_EQ(ddFps->items.size(), 3u);
+    }
     commitDropdownSelection(state, DropdownType::RecordFps, 60);
     EXPECT_EQ(state.recordSetup.fps, 60);
     EXPECT_EQ(tools3000::core::ConfigManager::instance().get<int>("/recording/fps", 0), 60);
@@ -4406,8 +4439,8 @@ TEST(CapturePolymorphicFeaturesAndDevOpsTest, DropdownMenuStateMachineAndHoverPr
     EXPECT_NE(state.recordSetup.zoomEffectMode, 0);
     EXPECT_TRUE(tools3000::core::ConfigManager::instance().get<bool>("/recording/studioAutoZoom", false));
     {
-        const auto origMode = state.mode;
-        state.mode = OverlayMode::RecordRegion;
+        const auto origSession = state.session;
+        ASSERT_TRUE(state.enterRecordRegionSession());
         rebuildCaptureToolbar(state, D2D1::RectF(100.0f, 100.0f, 500.0f, 400.0f), D2D1::SizeF(1920.0f, 1080.0f));
         bool foundAutoZoomBtn = false;
         for (const auto& btn : state.toolbarButtons) {
@@ -4417,7 +4450,7 @@ TEST(CapturePolymorphicFeaturesAndDevOpsTest, DropdownMenuStateMachineAndHoverPr
             }
         }
         EXPECT_TRUE(foundAutoZoomBtn);
-        state.mode = origMode;
+        state.session = origSession;
     }
 
     openDropdownMenu(state, DropdownType::RecordClickEffect, anchor);
@@ -4448,19 +4481,27 @@ TEST(CapturePolymorphicFeaturesAndDevOpsTest, DropdownMenuStateMachineAndHoverPr
     state.recordSetup.captureMicrophone = false;
     state.recordSetup.microphoneDeviceId.clear();
 
-    openDropdownMenu(state, DropdownType::RecordMoreSettings, anchor);
-    ASSERT_FALSE(state.dropdownMenu.items.empty());
-    EXPECT_EQ(state.dropdownMenu.items.front().id, 10); // 齿轮菜单首项保持纯粹的「自动运镜」
-    ASSERT_GE(state.dropdownMenu.items.size(), 3u);
-    EXPECT_EQ(state.dropdownMenu.items[state.dropdownMenu.items.size() - 2].id, 9001);
-    closeDropdownMenu(state, true);
+    {
+        openDropdownMenu(state, DropdownType::RecordMoreSettings, anchor);
+        const auto* ddGear = state.activePopupAs<DropdownMenuState>();
+        ASSERT_NE(ddGear, nullptr);
+        ASSERT_FALSE(ddGear->items.empty());
+        EXPECT_EQ(ddGear->items.front().id, 10); // 齿轮菜单首项保持纯粹的「自动运镜」
+        ASSERT_GE(ddGear->items.size(), 3u);
+        EXPECT_EQ(ddGear->items[ddGear->items.size() - 2].id, 9001);
+        closeDropdownMenu(state, true);
+    }
 
-    openDropdownMenu(state, DropdownType::RecordMicSource, anchor);
-    ASSERT_GE(state.dropdownMenu.items.size(), 3u);
-    EXPECT_EQ(state.dropdownMenu.items.front().id, 500);
-    EXPECT_FALSE(state.dropdownMenu.items.front().isSelected);
-    EXPECT_EQ(state.dropdownMenu.items.back().id, 499);
-    EXPECT_TRUE(state.dropdownMenu.items.back().isSelected);
+    {
+        openDropdownMenu(state, DropdownType::RecordMicSource, anchor);
+        const auto* ddMic = state.activePopupAs<DropdownMenuState>();
+        ASSERT_NE(ddMic, nullptr);
+        ASSERT_GE(ddMic->items.size(), 3u);
+        EXPECT_EQ(ddMic->items.front().id, 500);
+        EXPECT_FALSE(ddMic->items.front().isSelected);
+        EXPECT_EQ(ddMic->items.back().id, 499);
+        EXPECT_TRUE(ddMic->items.back().isSelected);
+    }
 
     // 注入双麦克风设备拓扑（内置麦 + USB 耳机麦），验证选择第 2 台耳机麦 (id=502) 自动开启麦克风并落盘
     state.recordSetup.cachedMicDevices = {
@@ -4482,8 +4523,12 @@ TEST(CapturePolymorphicFeaturesAndDevOpsTest, DropdownMenuStateMachineAndHoverPr
     EXPECT_EQ(tools3000::core::ConfigManager::instance().get<std::string>("/recording/microphoneDeviceId", "nonempty"), "");
 
     // 模拟点击底部「不使用麦克风」(id=499) 一键静音
-    openDropdownMenu(state, DropdownType::RecordMicSource, anchor);
-    EXPECT_TRUE(state.dropdownMenu.items.front().isSelected);
+    {
+        openDropdownMenu(state, DropdownType::RecordMicSource, anchor);
+        const auto* ddMic2 = state.activePopupAs<DropdownMenuState>();
+        ASSERT_NE(ddMic2, nullptr);
+        EXPECT_TRUE(ddMic2->items.front().isSelected);
+    }
     commitDropdownSelection(state, DropdownType::RecordMicSource, 499);
     EXPECT_FALSE(state.recordSetup.captureMicrophone);
     closeDropdownMenu(state, true);
@@ -4705,13 +4750,17 @@ TEST(CapturePolymorphicFeaturesAndDevOpsTest, TooltipAntiOverlapGeometryAvoidanc
 
     // 5.3 弹出层互斥收起状态机验证
     CaptureState popupState;
-    popupState.isSizeMenuOpen = true;
-    popupState.sliderPopup.type = SliderPopupType::SelectionCornerRadius;
-    popupState.openSubmenu = SubmenuType::ArrowType;
-    popupState.dropdownMenu.type = DropdownType::ShapeMode;
+    openSizeMenuPopup(popupState);
+    EXPECT_TRUE(hasAnyCapturePopupOpen(popupState));
+    openSliderPopup(popupState, SliderPopupType::SelectionCornerRadius);
+    EXPECT_TRUE(popupState.isPopupActive<SliderPopupState>());
+    openSubmenuPopup(popupState, SubmenuType::ArrowType);
+    EXPECT_TRUE(popupState.isPopupActive<SubmenuPopupState>());
+    openDropdownMenu(popupState, DropdownType::ShapeMode, D2D1::RectF(10, 10, 40, 40));
     EXPECT_TRUE(hasAnyCapturePopupOpen(popupState));
     closeAllCapturePopups(popupState);
     EXPECT_FALSE(hasAnyCapturePopupOpen(popupState));
+    EXPECT_FALSE(popupState.hasActivePopup());
 
     // 6. 提示文本字典覆盖度校验 (中文与英文 100% 对齐且非空)
     ToolbarButton rectBtn;
@@ -5173,15 +5222,14 @@ TEST(CaptureRecordTransitionTest, ModeSwitchAndStateSanitization) {
     using namespace tools3000::capture;
 
     CaptureState state;
-    state.mode = OverlayMode::Screenshot;
 
     // 添加一些临时标注
     cv::Mat dummy(100, 100, CV_8UC3, cv::Scalar(0, 0, 0));
     state.markup.setBaseImage(dummy);
     auto* rect = state.markup.drawRectangle(cv::Point(10, 10), cv::Point(50, 50), MarkupColor::Red(), 2.0f);
     state.activeElement = rect;
-    state.openSubmenu = SubmenuType::ShapeType;
-    state.sliderPopup.type = SliderPopupType::CornerRadius;
+    openSubmenuPopup(state, SubmenuType::ShapeType);
+    openSliderPopup(state, SliderPopupType::CornerRadius);
 
     ASSERT_EQ(state.markup.elementCount(), 1u);
     ASSERT_NE(state.activeElement, nullptr);
@@ -5190,11 +5238,11 @@ TEST(CaptureRecordTransitionTest, ModeSwitchAndStateSanitization) {
     transitionToRecordMode(state);
 
     // 契约：首次调用必须切换为 RecordRegion，清空所有标注与选中元素，关闭子菜单及滑块，使工具栏失效重绘
-    EXPECT_EQ(state.mode, OverlayMode::RecordRegion);
+    EXPECT_TRUE(state.isRecordMode());
     EXPECT_EQ(state.markup.elementCount(), 0u);
     EXPECT_EQ(state.activeElement, nullptr);
-    EXPECT_EQ(state.openSubmenu, SubmenuType::None);
-    EXPECT_EQ(state.sliderPopup.type, SliderPopupType::None);
+    EXPECT_EQ(state.activePopupAs<SubmenuPopupState>(), nullptr);
+    EXPECT_EQ(state.activePopupAs<SliderPopupState>(), nullptr);
     EXPECT_FALSE(state.toolbarLayoutValid);
 
     // 验证重新构建后的录屏主工具栏为 13 项规格（含常驻范围切换芯片、MP4/GIF、fps、画质、演播室单次开关、点击特效、按键回显、系统声音、麦克风开关左舱+选源右舱、录制快捷设置菜单、取消、开始录制）
@@ -5217,7 +5265,7 @@ TEST(CaptureRecordTransitionTest, ModeSwitchAndStateSanitization) {
 
     // 验证再次调用 transitionToRecordMode 为幂等保护（不重复触发清理）
     transitionToRecordMode(state);
-    EXPECT_EQ(state.mode, OverlayMode::RecordRegion);
+    EXPECT_TRUE(state.isRecordMode());
     EXPECT_TRUE(state.toolbarLayoutValid);
 }
 
@@ -5760,8 +5808,10 @@ TEST(CaptureHudAndCursorAndOutlineTest, TextOutlineToolbarLayoutAndCommandGenera
     openStylePopover(state, StylePopoverType::TextOutline, D2D1::RectF(300.0f, 500.0f, 340.0f, 530.0f), false);
     layoutStylePopover(state, D2D1::SizeF(1920.0f, 1080.0f), 1.0f);
     int outlineAutoCount = 0;
-    for (const auto& item : state.stylePopover.hitItems) {
-        if (item.kind == StylePopoverHitKind::AutoColor) outlineAutoCount++;
+    if (const auto* sp = state.activePopupAs<StylePopoverState>()) {
+        for (const auto& item : sp->hitItems) {
+            if (item.kind == StylePopoverHitKind::AutoColor) outlineAutoCount++;
+        }
     }
     EXPECT_EQ(outlineAutoCount, 1);
     closeStylePopover(state);
@@ -5866,8 +5916,8 @@ TEST(CaptureHudAndCursorAndOutlineTest, RecordRegionIgnoresCornerRadiusHandles) 
     state.dpiScale = 1.0f;
 
     // 1. 验证录屏模式下状态配置
-    state.mode = OverlayMode::RecordRegion;
-    EXPECT_EQ(state.mode, OverlayMode::RecordRegion);
+    ASSERT_TRUE(state.enterRecordRegionSession());
+    EXPECT_TRUE(state.isRecordMode());
 
     // 2. 选区几何尺寸
     float selW = 600.0f;
@@ -6519,7 +6569,6 @@ TEST(HudAvoidanceEngineTest, EscapesToOuterSideWhenTopAndBottomBlocked) {
 TEST(CaptureToolbarAvoidanceTest, FourTierIntelligentAvoidance) {
     using namespace tools3000::capture;
     CaptureState state;
-    state.mode = OverlayMode::Screenshot;
     state.dpiScale = 1.0f;
     const D2D1_SIZE_F surfaceSize = D2D1::SizeF(1920.0f, 1080.0f);
 
@@ -6571,7 +6620,6 @@ TEST(CaptureSelectionAdjustmentModeTest, InitialStateAndFlagControl) {
 TEST(CaptureToolbarAvoidanceTest, SecondaryToolbarSuppressionWhenNotMarking) {
     using namespace tools3000::capture;
     CaptureState state;
-    state.mode = OverlayMode::Screenshot;
     state.dpiScale = 1.0f;
     const D2D1_SIZE_F surfaceSize = D2D1::SizeF(1920.0f, 1080.0f);
     D2D1_RECT_F sel = D2D1::RectF(200.0f, 200.0f, 800.0f, 600.0f);
@@ -6610,7 +6658,6 @@ TEST(CaptureToolbarAvoidanceTest, PrimaryToolbarAndSideStripNeverJumpWhenTogglin
 
     for (const auto& sel : selections) {
         CaptureState state;
-        state.mode = OverlayMode::Screenshot;
         state.state = OverlayState::Selected;
         state.dpiScale = 1.0f;
         state.options.showShortcutHints = true;
@@ -8667,7 +8714,6 @@ TEST(CaptureLifecycleAndGhostWindowTest, ShortcutHintOverlayBottomLeftPositionAn
     {
         // 5a. 在确定性 1920x1040 宽屏画布上无条件严格验证避让数学（不受 CI 1024x720 虚拟分辨率与本机多屏坐标影响）
         CaptureState wideTbState;
-        wideTbState.mode = OverlayMode::Screenshot;
         wideTbState.state = OverlayState::Selected;
         wideTbState.dpiScale = 1.0f;
         wideTbState.options.showShortcutHints = true;
@@ -8701,7 +8747,6 @@ TEST(CaptureLifecycleAndGhostWindowTest, ShortcutHintOverlayBottomLeftPositionAn
 
         // 5b. 真实物理显示器联动校验：宽屏校验主工具栏右让且提示窗不跳变；窄屏 (如 CI 1024x720) 校验工具栏与提示窗安全留在屏内
         CaptureState tbState;
-        tbState.mode = OverlayMode::Screenshot;
         tbState.state = OverlayState::Selected;
         tbState.dpiScale = 1.0f;
         tbState.options.showShortcutHints = true;
@@ -8940,7 +8985,6 @@ TEST(CaptureLifecycleAndGhostWindowTest, ShortcutHintAndCaptureHudsDodgeCursorLo
     // 6. 验证选区右侧余量充足容纳侧边栏（如右侧余量 70px >= sideW + 16px）时，selectionSideRect 保持在选区外侧右方而不提前内嵌遮挡选区
     {
         CaptureState sideState;
-        sideState.mode = OverlayMode::Screenshot;
         sideState.state = OverlayState::Selected;
         sideState.dpiScale = 1.0f;
         D2D1_RECT_F wideSel = D2D1::RectF(10.0f, 100.0f, 1850.0f, 800.0f);
@@ -9017,7 +9061,6 @@ TEST(CaptureToolbarTest, StandaloneBeautyShellSecondaryToolbar) {
     using namespace tools3000::capture;
 
     CaptureState state;
-    state.mode = OverlayMode::Screenshot;
     state.dpiScale = 1.25f;
     state.isMarkupToolActive = false;
     state.beautyShell.enabled = false;
@@ -9183,7 +9226,6 @@ TEST(CaptureMagnifierTest, FirstClassToolbarAndOffsetCalloutLoupe) {
     using namespace tools3000::capture;
 
     CaptureState state;
-    state.mode = OverlayMode::Screenshot;
     state.state = OverlayState::Selected;
     state.dpiScale = 1.25f;
     state.isMarkupToolActive = true;
@@ -9252,7 +9294,6 @@ TEST(CaptureMagnifierTest, ZeroOcclusionSmartCalloutAndConcentricHandlePullOut) 
     using namespace tools3000::capture;
 
     CaptureState state;
-    state.mode = OverlayMode::Screenshot;
     state.state = OverlayState::Selected;
     state.dpiScale = 1.0f;
     state.isMarkupToolActive = true;
@@ -9335,7 +9376,6 @@ TEST(CaptureAntiAccidentalExitTest, DoubleClickNeverAutoExitsDuringAnnotationOrT
     using namespace tools3000::capture;
 
     CaptureState state;
-    state.mode = OverlayMode::Screenshot;
     state.state = OverlayState::Selected;
     state.dpiScale = 1.0f;
     state.dragStart = {100, 100};
@@ -9389,7 +9429,7 @@ TEST(CaptureAntiAccidentalExitTest, DoubleClickNeverAutoExitsDuringAnnotationOrT
               DoubleClickIntent::ConfirmSelectionAndCopy);
 }
 
-#include "capture/CaptureTextEditor.h"
+#include "capture/core/CaptureTextEditor.h"
 
 TEST(CaptureMagnifierTest, SingleAxisJewelLeaderZeroConePollutionAndCrispUpscale) {
     using namespace tools3000::capture;
@@ -10501,7 +10541,8 @@ TEST(RecordingAndBeautyShellParityTest, BitrateMappingEncoderMemoryAndPresetAlig
     CaptureState state;
 
     openDropdownMenu(state, DropdownType::RecordQuality, anchor);
-    ASSERT_EQ(state.dropdownMenu.items.size(), 4u);
+    ASSERT_NE(state.activePopupAs<DropdownMenuState>(), nullptr);
+    ASSERT_EQ(state.activePopupAs<DropdownMenuState>()->items.size(), 4u);
     for (int level = 0; level < 4; ++level) {
         const int expectedMbps = recordQualityLevelToBitrateMbps(level);
         openDropdownMenu(state, DropdownType::RecordQuality, anchor);
@@ -10521,9 +10562,13 @@ TEST(RecordingAndBeautyShellParityTest, BitrateMappingEncoderMemoryAndPresetAlig
         state.recordSetup.format = fmtEnum;
         state.recordSetup.preferredVideoFormat = fmtEnum;
 
-        openDropdownMenu(state, DropdownType::RecordFormat, anchor);
-        ASSERT_EQ(state.dropdownMenu.items.size(), 2u);
-        EXPECT_EQ(state.dropdownMenu.items[0].hint, expectedHint);
+        {
+            openDropdownMenu(state, DropdownType::RecordFormat, anchor);
+            const auto* ddFmt = state.activePopupAs<DropdownMenuState>();
+            ASSERT_NE(ddFmt, nullptr);
+            ASSERT_EQ(ddFmt->items.size(), 2u);
+            EXPECT_EQ(ddFmt->items[0].hint, expectedHint);
+        }
 
         // 切至 GIF
         commitDropdownSelection(state, DropdownType::RecordFormat, 1);
@@ -10551,23 +10596,33 @@ TEST(RecordingAndBeautyShellParityTest, BitrateMappingEncoderMemoryAndPresetAlig
     }};
     for (const auto& [idx, themeKey] : expectedThemes) {
         openDropdownMenu(state, DropdownType::BeautyShellBg, anchor);
-        ASSERT_EQ(state.dropdownMenu.items.size(), 8u);
+        const auto* ddTheme = state.activePopupAs<DropdownMenuState>();
+        ASSERT_NE(ddTheme, nullptr);
+        ASSERT_EQ(ddTheme->items.size(), 8u);
         commitDropdownSelection(state, DropdownType::BeautyShellBg, idx);
         EXPECT_EQ(config.get<std::string>("/capture/beautyShellTheme", ""), themeKey);
     }
 
-    openDropdownMenu(state, DropdownType::BeautyShellPadding, anchor);
-    ASSERT_EQ(state.dropdownMenu.items.size(), 7u);
-    const std::array<int, 7> expectedPaddings{kBeautyPaddingAuto, 4, 6, 12, 24, 48, 64};
-    for (size_t i = 0; i < expectedPaddings.size(); ++i) {
-        EXPECT_EQ(state.dropdownMenu.items[i].id, expectedPaddings[i]);
+    {
+        openDropdownMenu(state, DropdownType::BeautyShellPadding, anchor);
+        const auto* ddPad = state.activePopupAs<DropdownMenuState>();
+        ASSERT_NE(ddPad, nullptr);
+        ASSERT_EQ(ddPad->items.size(), 7u);
+        const std::array<int, 7> expectedPaddings{kBeautyPaddingAuto, 4, 6, 12, 24, 48, 64};
+        for (size_t i = 0; i < expectedPaddings.size(); ++i) {
+            EXPECT_EQ(ddPad->items[i].id, expectedPaddings[i]);
+        }
     }
 
-    openDropdownMenu(state, DropdownType::BeautyShellRadius, anchor);
-    ASSERT_EQ(state.dropdownMenu.items.size(), 7u);
-    const std::array<int, 7> expectedRadii{0, 8, 10, 12, 16, 24, 32};
-    for (size_t i = 0; i < expectedRadii.size(); ++i) {
-        EXPECT_EQ(state.dropdownMenu.items[i].id, expectedRadii[i]);
+    {
+        openDropdownMenu(state, DropdownType::BeautyShellRadius, anchor);
+        const auto* ddRad = state.activePopupAs<DropdownMenuState>();
+        ASSERT_NE(ddRad, nullptr);
+        ASSERT_EQ(ddRad->items.size(), 7u);
+        const std::array<int, 7> expectedRadii{0, 8, 10, 12, 16, 24, 32};
+        for (size_t i = 0; i < expectedRadii.size(); ++i) {
+            EXPECT_EQ(ddRad->items[i].id, expectedRadii[i]);
+        }
     }
 
     std::filesystem::remove_all(temp, ec);
@@ -11333,7 +11388,6 @@ TEST(CaptureToolbarLayoutTest, SecondaryToolbarAlwaysLeftAlignsWithPrimaryToolba
     for (const auto& sel : testSelections) {
         for (MarkupTool tool : toolsWithSecondary) {
             CaptureState state;
-            state.mode = OverlayMode::Screenshot;
             state.state = OverlayState::Marking;
             state.dpiScale = 1.0f;
             state.options.showShortcutHints = true;
@@ -11389,7 +11443,7 @@ TEST(CaptureToolbarLayoutTest, SizeMenuSegmentedLayoutAndRecordToolbarBreathingC
 
     // 2. 录屏准备栏（RecordRegion）：文字参数胶囊具备充裕水平呼吸空间，且主按钮不含高低错位的字体实心圆字符
     CaptureState recordState;
-    recordState.mode = OverlayMode::RecordRegion;
+    recordState.enterRecordRegionSession();
     recordState.state = OverlayState::Selected;
     recordState.dpiScale = 1.0f;
     rebuildCaptureToolbar(recordState, D2D1::RectF(200.0f, 200.0f, 1000.0f, 700.0f), surface);
@@ -11644,7 +11698,6 @@ TEST(CaptureToolbarLayoutTest, WidenedBeautyShellAndTripleDigitFontSizeButtonsCo
     cfg.set<std::string>("/general/language", "zh-CN");
     {
         CaptureState state;
-        state.mode = OverlayMode::Screenshot;
         state.state = OverlayState::Selected;
         state.dpiScale = 1.0f;
         state.beautyShell.enabled = true;
@@ -11663,7 +11716,6 @@ TEST(CaptureToolbarLayoutTest, WidenedBeautyShellAndTripleDigitFontSizeButtonsCo
     cfg.set<std::string>("/general/language", "en-US");
     {
         CaptureState state;
-        state.mode = OverlayMode::Screenshot;
         state.state = OverlayState::Selected;
         state.dpiScale = 1.0f;
         state.beautyShell.enabled = true;
@@ -12308,7 +12360,6 @@ TEST(CapturePixPinUpgradeTest, ToolbarSixDotGripFreeDragAndSpotlightDropdownLayo
     const D2D1_RECT_F selection = D2D1::RectF(300.0f, 220.0f, 1020.0f, 640.0f);
 
     CaptureState state;
-    state.mode = OverlayMode::Screenshot;
     state.state = OverlayState::Marking;
     state.dpiScale = 1.0f;
     state.isMarkupToolActive = true;
@@ -12353,9 +12404,13 @@ TEST(CapturePixPinUpgradeTest, ToolbarSixDotGripFreeDragAndSpotlightDropdownLayo
     EXPECT_TRUE(hasSpotlightDim);
 
     // 4. 验证 ShapeMode 下拉菜单切换几何图形与聚光灯，以及 NumberFormat 5 种序号制式下拉提交
-    openDropdownMenu(state, DropdownType::ShapeMode, state.toolbarButtons.front().rect);
-    EXPECT_EQ(state.dropdownMenu.type, DropdownType::ShapeMode);
-    ASSERT_EQ(state.dropdownMenu.items.size(), 2u);
+    {
+        openDropdownMenu(state, DropdownType::ShapeMode, state.toolbarButtons.front().rect);
+        const auto* ddShape = state.activePopupAs<DropdownMenuState>();
+        ASSERT_NE(ddShape, nullptr);
+        EXPECT_EQ(ddShape->type, DropdownType::ShapeMode);
+        ASSERT_EQ(ddShape->items.size(), 2u);
+    }
     commitDropdownSelection(state, DropdownType::ShapeMode, 1);
     EXPECT_EQ(state.currentTool, MarkupTool::Spotlight);
     EXPECT_TRUE(state.isMarkupToolActive);
@@ -12364,10 +12419,14 @@ TEST(CapturePixPinUpgradeTest, ToolbarSixDotGripFreeDragAndSpotlightDropdownLayo
     EXPECT_NE(state.currentTool, MarkupTool::Spotlight);
     EXPECT_TRUE(state.isMarkupToolActive);
 
-    openDropdownMenu(state, DropdownType::NumberFormat, state.toolbarButtons.front().rect);
-    ASSERT_EQ(state.dropdownMenu.items.size(), 7u);
-    EXPECT_TRUE(state.dropdownMenu.items[5].isSeparator);
-    EXPECT_EQ(state.dropdownMenu.items[6].id, kNumberFormatHideLabelMenuId);
+    {
+        openDropdownMenu(state, DropdownType::NumberFormat, state.toolbarButtons.front().rect);
+        const auto* ddNum = state.activePopupAs<DropdownMenuState>();
+        ASSERT_NE(ddNum, nullptr);
+        ASSERT_EQ(ddNum->items.size(), 7u);
+        EXPECT_TRUE(ddNum->items[5].isSeparator);
+        EXPECT_EQ(ddNum->items[6].id, kNumberFormatHideLabelMenuId);
+    }
     commitDropdownSelection(state, DropdownType::NumberFormat, static_cast<int>(NumberFormat::Chinese));
     EXPECT_EQ(state.currentNumberFormat, NumberFormat::Chinese);
     EXPECT_FALSE(state.currentNumberHideLabel);
@@ -12421,8 +12480,9 @@ TEST(CapturePixPinUpgradeTest, Issue336NumberBadgeHideLabelDotOnlyMode) {
 
     // 2. 选中已有序号后在下拉菜单开启「隐藏序号」，原地切换为圆点/方点且可撤销/重做
     openDropdownMenu(state, DropdownType::NumberFormat, state.toolbarButtons.front().rect);
-    ASSERT_EQ(state.dropdownMenu.items.size(), 7u);
-    EXPECT_FALSE(state.dropdownMenu.items[6].isSelected);
+    ASSERT_NE(state.activePopupAs<DropdownMenuState>(), nullptr);
+    ASSERT_EQ(state.activePopupAs<DropdownMenuState>()->items.size(), 7u);
+    EXPECT_FALSE(state.activePopupAs<DropdownMenuState>()->items[6].isSelected);
     commitDropdownSelection(state, DropdownType::NumberFormat, kNumberFormatHideLabelMenuId);
     EXPECT_TRUE(state.currentNumberHideLabel);
     EXPECT_TRUE(elem->hideNumberLabel);
@@ -12943,7 +13003,6 @@ TEST(CaptureToolbarLayoutTest, DualContrastCornerRadiusStepperAndVectorIconContr
     const D2D1_SIZE_F surface = D2D1_SIZE_F{1920.0f, 1080.0f};
 
     CaptureState state;
-    state.mode = OverlayMode::Screenshot;
     state.state = OverlayState::Selected;
     state.dpiScale = 1.0f;
     state.isMarkupToolActive = true;
@@ -13216,7 +13275,6 @@ TEST(LongImageSsotStudioTest, FullStandardToolbarTextMultiSequenceNumbersAndSmar
     using namespace tools3000::capture;
 
     CaptureState state;
-    state.mode = OverlayMode::Screenshot;
     state.state = OverlayState::Selected;
     state.dpiScale = 1.25f;
 
@@ -14054,7 +14112,6 @@ TEST(CaptureUsabilitySemanticsTest, ContextAwareTooltipsAndAccessibilityNamesEli
     const D2D1_SIZE_F surface = D2D1::SizeF(1920.0f, 1080.0f);
     for (const auto tool : allTools) {
         CaptureState state{};
-        state.mode = OverlayMode::Screenshot;
         state.dpiScale = 1.0f;
         state.isMarkupToolActive = true;
         state.currentTool = tool;
@@ -14075,7 +14132,6 @@ TEST(CaptureUsabilitySemanticsTest, ContextAwareTooltipsAndAccessibilityNamesEli
     // 5. 真实通过 rebuildCaptureToolbar 校验像素马赛克 vs 高斯模糊联动（杜绝手工伪造按钮掩盖死代码）
     {
         CaptureState mosaicState{};
-        mosaicState.mode = OverlayMode::Screenshot;
         mosaicState.dpiScale = 1.0f;
         mosaicState.isMarkupToolActive = true;
         mosaicState.currentTool = MarkupTool::Mosaic;
@@ -14091,7 +14147,6 @@ TEST(CaptureUsabilitySemanticsTest, ContextAwareTooltipsAndAccessibilityNamesEli
         EXPECT_EQ(toolbarButtonAccessibleName(mosaicState.secondaryToolbarButtons[4]), L"调节马赛克粒度");
 
         CaptureState blurState{};
-        blurState.mode = OverlayMode::Screenshot;
         blurState.dpiScale = 1.0f;
         blurState.isMarkupToolActive = true;
         blurState.currentTool = MarkupTool::Mosaic;
@@ -14118,7 +14173,6 @@ TEST(CaptureUsabilitySemanticsTest, ContextAwareTooltipsAndAccessibilityNamesEli
     }
 
     CaptureState beautyState{};
-    beautyState.mode = OverlayMode::Screenshot;
     beautyState.dpiScale = 1.0f;
     beautyState.isMarkupToolActive = false;
     beautyState.beautyShell.enabled = true;
@@ -14214,7 +14268,6 @@ TEST(PixPinParityAndEndpointSystemTest, PureWhiteTextCardThickDashedGapsAndEndpo
     // 3. 验证标注工具栏 2.0 直线与箭头去重：直线回归纯净折线/曲线无重复箭头开关，常规箭头完整承载双端 10 种端点下拉，且空心三角/空心圆环主线精准截断（内部镂空不穿心）
     {
         CaptureState lineState{};
-        lineState.mode = OverlayMode::Screenshot;
         lineState.dpiScale = 1.0f;
         lineState.isMarkupToolActive = true;
         lineState.currentTool = MarkupTool::Line;
@@ -14300,7 +14353,6 @@ TEST(PixPinParityAndEndpointSystemTest, SmoothCurveArchHitTestDegenerateDashAndS
     // 1. 验证 Pen 二级属性栏包含 ToggleCurveMode 平滑曲线开关按钮
     {
         CaptureState penState{};
-        penState.mode = OverlayMode::Screenshot;
         penState.dpiScale = 1.0f;
         penState.isMarkupToolActive = true;
         penState.currentTool = MarkupTool::Pen;
@@ -14370,27 +14422,28 @@ TEST(PixPinParityAndEndpointSystemTest, SmoothCurveArchHitTestDegenerateDashAndS
     // 5. 验证 StartCapStyle 与 EndCapStyle 下拉子菜单均生成完整的 10 种端点样式按钮 (0..9)
     {
         CaptureState state{};
-        state.mode = OverlayMode::Screenshot;
         state.state = OverlayState::Selected;
         state.dpiScale = 1.0f;
         state.isMarkupToolActive = true;
         state.currentTool = MarkupTool::Line;
         state.currentLineArrowEnabled = true;
 
-        state.openSubmenu = SubmenuType::StartCapStyle;
+        auto* subStart = openSubmenuPopup(state, SubmenuType::StartCapStyle);
+        ASSERT_NE(subStart, nullptr);
         rebuildCaptureToolbar(state, D2D1::RectF(100.0f, 100.0f, 600.0f, 400.0f), D2D1::SizeF(1200.0f, 800.0f));
-        ASSERT_EQ(state.submenuButtons.size(), 10u);
+        ASSERT_EQ(subStart->buttons.size(), 10u);
         for (int i = 0; i < 10; ++i) {
-            EXPECT_EQ(state.submenuButtons[static_cast<size_t>(i)].command, ToolbarCommand::SelectStartCap);
-            EXPECT_EQ(state.submenuButtons[static_cast<size_t>(i)].intParam, i);
+            EXPECT_EQ(subStart->buttons[static_cast<size_t>(i)].command, ToolbarCommand::SelectStartCap);
+            EXPECT_EQ(subStart->buttons[static_cast<size_t>(i)].intParam, i);
         }
 
-        state.openSubmenu = SubmenuType::EndCapStyle;
+        auto* subEnd = openSubmenuPopup(state, SubmenuType::EndCapStyle);
+        ASSERT_NE(subEnd, nullptr);
         rebuildCaptureToolbar(state, D2D1::RectF(100.0f, 100.0f, 600.0f, 400.0f), D2D1::SizeF(1200.0f, 800.0f));
-        ASSERT_EQ(state.submenuButtons.size(), 10u);
+        ASSERT_EQ(subEnd->buttons.size(), 10u);
         for (int i = 0; i < 10; ++i) {
-            EXPECT_EQ(state.submenuButtons[static_cast<size_t>(i)].command, ToolbarCommand::SelectEndCap);
-            EXPECT_EQ(state.submenuButtons[static_cast<size_t>(i)].intParam, i);
+            EXPECT_EQ(subEnd->buttons[static_cast<size_t>(i)].command, ToolbarCommand::SelectEndCap);
+            EXPECT_EQ(subEnd->buttons[static_cast<size_t>(i)].intParam, i);
         }
     }
 }
@@ -14837,7 +14890,6 @@ TEST(PixPinPaletteAndTextBgIconTest, RainbowIndicatorFirstPresetSwatchesTooltipA
     using namespace tools3000::capture;
 
     CaptureState state{};
-    state.mode = OverlayMode::Screenshot;
     state.state = OverlayState::Selected;
     state.dpiScale = 1.0f;
     state.dragStart = {100, 100};
@@ -15200,7 +15252,6 @@ TEST(CaptureMarkupBorderAndFillTest, IndependentFillAndBorderColorAndWidthWorkAc
     using namespace tools3000::capture;
 
     CaptureState state{};
-    state.mode = OverlayMode::Screenshot;
     state.dpiScale = 1.0f;
     state.dragStart = {100, 100};
     state.dragEnd = {700, 500};
@@ -15260,14 +15311,15 @@ TEST(CaptureMarkupBorderAndFillTest, IndependentFillAndBorderColorAndWidthWorkAc
 
     // 2. 验证 ArrowStyle 子菜单包含全部 8 种箭头样式（含 SweepFade / CubicRibbon / HollowTapered / 紧邻的 SolidTapered）
     state.currentTool = MarkupTool::Arrow;
-    state.openSubmenu = SubmenuType::ArrowStyle;
+    auto* subArrow = openSubmenuPopup(state, SubmenuType::ArrowStyle);
+    ASSERT_NE(subArrow, nullptr);
     state.toolbarLayoutValid = false;
     rebuildCaptureToolbar(state, sel, surface);
-    ASSERT_EQ(state.submenuButtons.size(), 8u);
-    EXPECT_EQ(state.submenuButtons[4].arrowStyleParam, ArrowStyle::SweepFade);
-    EXPECT_EQ(state.submenuButtons[5].arrowStyleParam, ArrowStyle::CubicRibbon);
-    EXPECT_EQ(state.submenuButtons[6].arrowStyleParam, ArrowStyle::HollowTapered);
-    EXPECT_EQ(state.submenuButtons[7].arrowStyleParam, ArrowStyle::SolidTapered);
+    ASSERT_EQ(subArrow->buttons.size(), 8u);
+    EXPECT_EQ(subArrow->buttons[4].arrowStyleParam, ArrowStyle::SweepFade);
+    EXPECT_EQ(subArrow->buttons[5].arrowStyleParam, ArrowStyle::CubicRibbon);
+    EXPECT_EQ(subArrow->buttons[6].arrowStyleParam, ArrowStyle::HollowTapered);
+    EXPECT_EQ(subArrow->buttons[7].arrowStyleParam, ArrowStyle::SolidTapered);
 
     // 3. 验证实心填充矩形 + 独立黄色粗边框 (6px) vs 0px 无边框实测像素渲染
     cv::Mat baseImg(300, 400, CV_8UC3, cv::Scalar(40, 40, 40));
@@ -15304,10 +15356,12 @@ TEST(CaptureMarkupBorderAndFillTest, IndependentFillAndBorderColorAndWidthWorkAc
     EXPECT_EQ(defaultMag->magnifierCalloutStyle, MagnifierCalloutStyle::DashedDirect);
 
     openDropdownMenu(state, DropdownType::MagnifierCalloutStyle, D2D1::RectF(150.0f, 520.0f, 206.0f, 552.0f));
-    ASSERT_EQ(state.dropdownMenu.items.size(), 4u);
-    EXPECT_EQ(state.dropdownMenu.items[0].id, static_cast<int>(MagnifierCalloutStyle::DashedDirect));
-    EXPECT_TRUE(state.dropdownMenu.items[0].isSelected);
-    for (const auto& item : state.dropdownMenu.items) {
+    const auto* ddCallout = state.activePopupAs<DropdownMenuState>();
+    ASSERT_NE(ddCallout, nullptr);
+    ASSERT_EQ(ddCallout->items.size(), 4u);
+    EXPECT_EQ(ddCallout->items[0].id, static_cast<int>(MagnifierCalloutStyle::DashedDirect));
+    EXPECT_TRUE(ddCallout->items[0].isSelected);
+    for (const auto& item : ddCallout->items) {
         EXPECT_TRUE(item.hint.empty());
     }
 }
@@ -15694,12 +15748,12 @@ TEST(FloatingGlassThemePaletteTest, FollowsLightDarkThemeAndCustomHexAccent) {
 // ─────────────────────────────────────────────────────────────────────────────
 // Batch 2 & Batch 3 回归门禁测试集 (P-06, U-10, V-05, V-07, V-08)
 // ─────────────────────────────────────────────────────────────────────────────
-#include "capture/CaptureHistory.h"
-#include "capture/CaptureShortcutPolicy.h"
-#include "capture/CaptureToolbarAccessibility.h"
-#include "capture/CaptureTextEditor.h"
-#include "capture/ScreenRecorder.h"
-#include "capture/PinWindow.h"
+#include "capture/core/CaptureHistory.h"
+#include "capture/core/CaptureShortcutPolicy.h"
+#include "capture/editor/CaptureToolbarAccessibility.h"
+#include "capture/core/CaptureTextEditor.h"
+#include "capture/recorder/ScreenRecorder.h"
+#include "capture/pin/PinWindow.h"
 #include "ocr/OcrEngine.h"
 
 TEST(CaptureBatch2MemoryHygieneTest, MarkupResetSessionAndCompressedHistoryLosslessRoundTrip) {
@@ -16297,7 +16351,6 @@ TEST(CaptureMarkupRegression20261116, MultiPointPolylineAndCentripetalSmoothCurv
 
     // 3. 验证 MultiPointLinePolicy 与二级栏双按钮 (折线 intParam=1 / 美感曲线 intParam=2) 端到端状态流转
     CaptureState state{};
-    state.mode = OverlayMode::Screenshot;
     state.state = OverlayState::Selected;
     state.dpiScale = 1.0f;
     state.dragStart = {50, 50};
@@ -17676,9 +17729,9 @@ TEST(PinWindowCrossRegionVerticalFlowSelectionTest, VerticalStackedRegionsKeepRi
 // ─────────────────────────────────────────────────────────────────────────────
 // WindowElementDetector MECE 四维截图自动捕捉引擎防回退回归测试
 // ─────────────────────────────────────────────────────────────────────────────
-#include "capture/WindowElementDetector.h"
-#include "capture/CaptureDetectionMotion.h"
-#include "capture/CaptureSelectionGeometry.h"
+#include "capture/core/WindowElementDetector.h"
+#include "capture/core/CaptureDetectionMotion.h"
+#include "capture/core/CaptureSelectionGeometry.h"
 
 TEST(WindowElementDetectorTest, IoUAndDeduplicationPrioritizesSemanticElement) {
     using namespace tools3000::capture;
@@ -18075,9 +18128,9 @@ TEST(CaptureSelectionGeometryTest, ShouldPanSelectionDuringDragBlocksZeroAndTiny
         st.hasSelAdjustStart = true;
         st.selAdjustHandle = HitArea::RB;
         st.isAdjustingCornerRadius = true;
-        st.sliderPopup.isDragging = true;
-        st.stylePopover.isDraggingSlider = true;
-        st.dropdownMenu.isDraggingSlider = true;
+        auto* sl = openSliderPopup(st, SliderPopupType::CornerRadius);
+        ASSERT_NE(sl, nullptr);
+        sl->isDragging = true;
 
         EXPECT_TRUE(resetCaptureTransientDragStatesOnCaptureLoss(st));
         EXPECT_FALSE(st.dragging);
@@ -18089,9 +18142,20 @@ TEST(CaptureSelectionGeometryTest, ShouldPanSelectionDuringDragBlocksZeroAndTiny
         EXPECT_FALSE(st.hasSelAdjustStart);
         EXPECT_EQ(st.selAdjustHandle, HitArea::None);
         EXPECT_FALSE(st.isAdjustingCornerRadius);
-        EXPECT_FALSE(st.sliderPopup.isDragging);
-        EXPECT_FALSE(st.stylePopover.isDraggingSlider);
-        EXPECT_FALSE(st.dropdownMenu.isDraggingSlider);
+        EXPECT_FALSE(sl->isDragging);
+
+        openStylePopover(st, StylePopoverType::TextColor, D2D1::RectF(10, 10, 40, 40));
+        if (auto* sp = st.activePopupMut<StylePopoverState>()) sp->isDraggingSlider = true;
+        st.dragging = true;
+        EXPECT_TRUE(resetCaptureTransientDragStatesOnCaptureLoss(st));
+        if (const auto* sp = st.activePopupAs<StylePopoverState>()) EXPECT_FALSE(sp->isDraggingSlider);
+
+        openDropdownMenu(st, DropdownType::BeautyShellPadding, D2D1::RectF(10, 10, 40, 40));
+        if (auto* dd = st.activePopupMut<DropdownMenuState>()) dd->isDraggingSlider = true;
+        st.dragging = true;
+        EXPECT_TRUE(resetCaptureTransientDragStatesOnCaptureLoss(st));
+        if (const auto* dd = st.activePopupAs<DropdownMenuState>()) EXPECT_FALSE(dd->isDraggingSlider);
+        st.closeActivePopup();
 
         // 模拟正常 WM_LBUTTONUP 先置 dragging=false 再 ReleaseCapture() 触发同步 WM_CAPTURECHANGED：选区完好无损
         st.state = OverlayState::Selecting;
@@ -18328,7 +18392,6 @@ TEST(CaptureQuickSaveRegressionTest, ToolbarLayoutDpi100And150ContainsZeroOverla
 
     for (const auto& [scale, surface] : scenarios) {
         CaptureState state;
-        state.mode = OverlayMode::Screenshot;
         state.state = OverlayState::Selected;
         state.dpiScale = scale;
         state.isMarkupToolActive = false;
@@ -18446,7 +18509,6 @@ TEST(CaptureQuickSaveRegressionTest, ShortcutRoutingCommandDispatchIconRenderAnd
 
         // 快速双击 QuickSave 按钮必须被终结按钮防重入守卫安全吞掉
         CaptureState dblState;
-        dblState.mode = OverlayMode::Screenshot;
         dblState.state = OverlayState::Selected;
         ToolbarButton qsBtn{};
         qsBtn.command = ToolbarCommand::QuickSave;
@@ -19444,7 +19506,7 @@ TEST(CaptureHistoryDiskBackedHydrationTest, DiskBackedZeroDuplicatePngAndLazyDec
     EXPECT_LE(history.totalMemoryBytes(), 32ull * 1024ull * 1024ull);
 }
 
-#include "capture/PinMemoryGovernor.h"
+#include "capture/pin/PinMemoryGovernor.h"
 
 TEST(PinMemoryGovernorTest, AutoWarmupPolicyDefers4KAndManyPins) {
     using namespace tools3000::capture;
@@ -20828,7 +20890,6 @@ TEST(CaptureSideToolbarZeroOverlapTest, NeverOverlapsToolbarsOrHudAcrossGridAndT
 
                     for (bool withSecondary : {false, true}) {
                         CaptureState state;
-                        state.mode = OverlayMode::Screenshot;
                         state.dpiScale = scale;
                         state.isMarkupToolActive = withSecondary;
                         state.currentTool = MarkupTool::Rectangle;
@@ -22139,7 +22200,9 @@ TEST(MarkupProTextFourChannelFontAndPresetsTest, RedFrameWhiteFillBlackTextAutoO
     st.markup.setBaseImage(darkBase);
     st.activeElement = st.markup.addText(cv::Point(30, 30), "Preset", MarkupColor::Red(), 20.0f);
     openDropdownMenu(st, DropdownType::TextStylePanel, D2D1::RectF(100, 100, 140, 130));
-    ASSERT_FALSE(st.dropdownMenu.items.empty());
+    const auto* ddTextStyle = st.activePopupAs<DropdownMenuState>();
+    ASSERT_NE(ddTextStyle, nullptr);
+    ASSERT_FALSE(ddTextStyle->items.empty());
     commitDropdownSelection(st, DropdownType::TextStylePanel, 12); // 红框白底黑字预设
     EXPECT_TRUE(st.currentTextBoxBorder);
     EXPECT_EQ(st.currentTextBoxBorderColor, MarkupColor::Red());
@@ -22472,7 +22535,6 @@ TEST(MarkupToolbar20WorldClassRegressionTest, ToolFamilyIsolationContextualDiscl
     // 2. 箭头按需能力裁剪 + 「外观 ▾」微面板 + 默认 0 阴影 0 描边像素级实测验证
     {
         CaptureState st{};
-        st.mode = OverlayMode::Screenshot;
         st.isMarkupToolActive = true;
         st.currentTool = MarkupTool::Arrow;
         st.dpiScale = 1.0f;
@@ -22511,11 +22573,16 @@ TEST(MarkupToolbar20WorldClassRegressionTest, ToolFamilyIsolationContextualDiscl
         }
 
         // 箭头「外观 ▾」微面板交互：点击柔和投影 & 箭头外描边后保持面板展开（keepMenuOpen），并即时写入状态
-        openDropdownMenu(st, DropdownType::ArrowAppearancePanel, D2D1::RectF(200, 500, 238, 532));
-        ASSERT_GE(st.dropdownMenu.items.size(), 4u);
+        {
+            openDropdownMenu(st, DropdownType::ArrowAppearancePanel, D2D1::RectF(200, 500, 238, 532));
+            const auto* ddArrow = st.activePopupAs<DropdownMenuState>();
+            ASSERT_NE(ddArrow, nullptr);
+            ASSERT_GE(ddArrow->items.size(), 4u);
+        }
         commitDropdownSelection(st, DropdownType::ArrowAppearancePanel, 10); // 开启柔和投影
         EXPECT_TRUE(st.currentArrowShadow);
-        EXPECT_EQ(st.dropdownMenu.type, DropdownType::ArrowAppearancePanel);
+        ASSERT_NE(st.activePopupAs<DropdownMenuState>(), nullptr);
+        EXPECT_EQ(st.activePopupAs<DropdownMenuState>()->type, DropdownType::ArrowAppearancePanel);
         commitDropdownSelection(st, DropdownType::ArrowAppearancePanel, 11); // 开启外描边 (2px)
         EXPECT_EQ(st.currentArrowOutlineWidth, 2);
         commitDropdownSelection(st, DropdownType::ArrowAppearancePanel, 203); // 调为 3px
@@ -22562,7 +22629,6 @@ TEST(MarkupToolbar20WorldClassRegressionTest, ToolFamilyIsolationContextualDiscl
     // 3. 直线回归纯净（无重复箭头复选框）+ 形状组含聚光灯 + 放大镜原位隐藏无效连线样式下拉
     {
         CaptureState st{};
-        st.mode = OverlayMode::Screenshot;
         st.isMarkupToolActive = true;
         st.dpiScale = 1.0f;
 
@@ -22620,7 +22686,6 @@ TEST(MarkupToolbar20WorldClassRegressionTest, ToolFamilyIsolationContextualDiscl
     // 4. 文字二级栏新按钮 Tooltip 全覆盖（中英双语均非空）+ 样式与预设菜单含「描边粗细」且 keepMenuOpen
     {
         CaptureState st{};
-        st.mode = OverlayMode::Screenshot;
         st.isMarkupToolActive = true;
         st.currentTool = MarkupTool::Text;
         st.currentTextColorTarget = TextColorTarget::Outline;
@@ -22639,8 +22704,10 @@ TEST(MarkupToolbar20WorldClassRegressionTest, ToolFamilyIsolationContextualDiscl
         EXPECT_EQ(textColorChips, 4);
 
         openDropdownMenu(st, DropdownType::TextStylePanel, D2D1::RectF(200, 500, 238, 532));
+        const auto* ddText = st.activePopupAs<DropdownMenuState>();
+        ASSERT_NE(ddText, nullptr);
         bool hasOutlineWidthChild = false;
-        for (const auto& item : st.dropdownMenu.items) {
+        for (const auto& item : ddText->items) {
             if (item.id == 90 && item.hasChildMenu && item.childItems.size() == 4u) {
                 hasOutlineWidthChild = true;
             }
@@ -22649,7 +22716,8 @@ TEST(MarkupToolbar20WorldClassRegressionTest, ToolFamilyIsolationContextualDiscl
         commitDropdownSelection(st, DropdownType::TextStylePanel, 903); // 设文字描边 3px
         EXPECT_EQ(st.currentOutlineWidth, 3);
         EXPECT_TRUE(st.currentTextOutline);
-        EXPECT_EQ(st.dropdownMenu.type, DropdownType::TextStylePanel); // 保持面板展开方便连点 B/I/U
+        ASSERT_NE(st.activePopupAs<DropdownMenuState>(), nullptr);
+        EXPECT_EQ(st.activePopupAs<DropdownMenuState>()->type, DropdownType::TextStylePanel); // 保持面板展开方便连点 B/I/U
     }
 }
 
@@ -23466,7 +23534,6 @@ TEST(CaptureStylePopoverPlan2Test, ShapeAndTextPopoversToggleAntiInvisibleAndZer
 
     // 1. 矩形边框与填充微面板：关闭边框时若填充未开自动保底开启填充，杜绝隐形幽灵图形；且二级栏按钮数 0 跳动
     CaptureState st{};
-    st.mode = OverlayMode::Screenshot;
     st.state = OverlayState::Selected;
     st.isMarkupToolActive = true;
     st.currentTool = MarkupTool::Rectangle;
@@ -23490,14 +23557,16 @@ TEST(CaptureStylePopoverPlan2Test, ShapeAndTextPopoversToggleAntiInvisibleAndZer
     openStylePopover(st, StylePopoverType::ShapeBorder, st.secondaryToolbarButtons[0].rect, false);
     EXPECT_TRUE(hasAnyCapturePopupOpen(st));
     layoutStylePopover(st, surface, 1.0f);
-    ASSERT_FALSE(st.stylePopover.hitItems.empty());
+    const auto* spBorder = st.activePopupAs<StylePopoverState>();
+    ASSERT_NE(spBorder, nullptr);
+    ASSERT_FALSE(spBorder->hitItems.empty());
 
     // 找到顶栏开关并点击关闭边框 -> 自动开启填充保底，同时保持微面板展开
     int switchIdx = -1;
     int lineDashedIdx = -1;
     int width6Idx = -1;
-    for (int i = 0; i < static_cast<int>(st.stylePopover.hitItems.size()); ++i) {
-        const auto& it = st.stylePopover.hitItems[static_cast<size_t>(i)];
+    for (int i = 0; i < static_cast<int>(spBorder->hitItems.size()); ++i) {
+        const auto& it = spBorder->hitItems[static_cast<size_t>(i)];
         if (it.kind == StylePopoverHitKind::EnableSwitch) switchIdx = i;
         if (it.kind == StylePopoverHitKind::LineStyleOption && it.intParam == static_cast<int>(LineStyle::Dashed)) lineDashedIdx = i;
         if (it.kind == StylePopoverHitKind::WidthOption && it.intParam == 6) width6Idx = i;
@@ -23513,7 +23582,8 @@ TEST(CaptureStylePopoverPlan2Test, ShapeAndTextPopoversToggleAntiInvisibleAndZer
     EXPECT_TRUE(st.currentFillMode); // 防双关隐形自动开启填充
     EXPECT_TRUE(rectElem->fill);
     EXPECT_FLOAT_EQ(rectElem->outlineThickness, 0.0f);
-    EXPECT_EQ(st.stylePopover.type, StylePopoverType::ShapeBorder); // 保持面板打开
+    ASSERT_NE(st.activePopupAs<StylePopoverState>(), nullptr);
+    EXPECT_EQ(st.activePopupAs<StylePopoverState>()->type, StylePopoverType::ShapeBorder); // 保持面板打开
 
     // 二级工具栏按钮数与粗细胶囊占位 0 跳动
     rebuildCaptureToolbar(st, sel, surface);
@@ -23532,8 +23602,10 @@ TEST(CaptureStylePopoverPlan2Test, ShapeAndTextPopoversToggleAntiInvisibleAndZer
     layoutStylePopover(st, surface, 1.0f);
     int op40Idx = -1;
     int customColorIdx = -1;
-    for (int i = 0; i < static_cast<int>(st.stylePopover.hitItems.size()); ++i) {
-        const auto& it = st.stylePopover.hitItems[static_cast<size_t>(i)];
+    const auto* spFill = st.activePopupAs<StylePopoverState>();
+    ASSERT_NE(spFill, nullptr);
+    for (int i = 0; i < static_cast<int>(spFill->hitItems.size()); ++i) {
+        const auto& it = spFill->hitItems[static_cast<size_t>(i)];
         if (it.kind == StylePopoverHitKind::OpacityOption && it.intParam == 40) op40Idx = i;
         if (it.kind == StylePopoverHitKind::CustomColor) customColorIdx = i;
     }
@@ -23552,17 +23624,21 @@ TEST(CaptureStylePopoverPlan2Test, ShapeAndTextPopoversToggleAntiInvisibleAndZer
     rebuildCaptureToolbar(st, sel, surface);
     openStylePopover(st, StylePopoverType::TextColor, st.secondaryToolbarButtons[4].rect, false);
     layoutStylePopover(st, surface, 1.0f);
-    for (const auto& it : st.stylePopover.hitItems) {
+    const auto* spText = st.activePopupAs<StylePopoverState>();
+    ASSERT_NE(spText, nullptr);
+    for (const auto& it : spText->hitItems) {
         EXPECT_NE(it.kind, StylePopoverHitKind::EnableSwitch); // 字色常开无关闭开关
     }
 
     openStylePopover(st, StylePopoverType::TextBoxBorder, st.secondaryToolbarButtons[6].rect, false);
     layoutStylePopover(st, surface, 1.0f);
     int rad12Idx = -1;
-    for (int i = 0; i < static_cast<int>(st.stylePopover.hitItems.size()); ++i) {
-        if (st.stylePopover.hitItems[static_cast<size_t>(i)].kind == StylePopoverHitKind::RadiusOption &&
-            st.stylePopover.hitItems[static_cast<size_t>(i)].intParam == 12) {
-            rad12Idx = i;
+    if (const auto* spBox = st.activePopupAs<StylePopoverState>()) {
+        for (int i = 0; i < static_cast<int>(spBox->hitItems.size()); ++i) {
+            if (spBox->hitItems[static_cast<size_t>(i)].kind == StylePopoverHitKind::RadiusOption &&
+                spBox->hitItems[static_cast<size_t>(i)].intParam == 12) {
+                rad12Idx = i;
+            }
         }
     }
     ASSERT_GE(rad12Idx, 0);
@@ -23592,7 +23668,6 @@ TEST(CaptureHoverMenuAndZeroOverlapTooltipTest, SafeCorridorAndZeroOverlapGuaran
     using namespace tools3000::capture;
 
     CaptureState st{};
-    st.mode = OverlayMode::Screenshot;
     st.isMarkupToolActive = true;
     st.currentTool = MarkupTool::Rectangle;
     st.dpiScale = 1.0f;
@@ -23614,15 +23689,16 @@ TEST(CaptureHoverMenuAndZeroOverlapTooltipTest, SafeCorridorAndZeroOverlapGuaran
     EXPECT_TRUE(isHoverExpandableToolbarButton(spotDimBtn, st));
 
     // 验证滑块面板活跃状态与边界回传
-    st.sliderPopup.type = SliderPopupType::CornerRadius;
-    st.sliderPopup.popupRect = D2D1::RectF(400.0f, 560.0f, 610.0f, 632.0f);
+    auto* slider = openSliderPopup(st, SliderPopupType::CornerRadius);
+    ASSERT_NE(slider, nullptr);
+    slider->popupRect = D2D1::RectF(400.0f, 560.0f, 610.0f, 632.0f);
     EXPECT_TRUE(isHoverMenuCurrentlyOpenForButton(st, cornerSliderBtn));
     EXPECT_FALSE(isHoverMenuCurrentlyOpenForButton(st, strokeSliderBtn));
     D2D1_RECT_F activePop{}, activeChild{};
     resolveActiveHoverMenuBounds(st, activePop, activeChild);
     EXPECT_NEAR(activePop.left, 400.0f, 0.01f);
     EXPECT_NEAR(activePop.right, 610.0f, 0.01f);
-    st.sliderPopup.type = SliderPopupType::None;
+    st.closeActivePopup();
 
     // 2. 双向安全走廊判定（上下弹出 + 侧边栏左右弹出）：按钮内、面板内、桥接间隙、级联子菜单桥接区全在安全区内；移到画布空白立刻离场
     const D2D1_RECT_F trigRc = D2D1::RectF(300.0f, 520.0f, 342.0f, 550.0f);
@@ -24343,7 +24419,7 @@ TEST(CaptureRecordScopeEntryTest, PersistentScopeChipAndThreeModePickers) {
 
     // 1. 即使未选中具体目标窗口 (targetWindowHwnd == nullptr)，录屏底栏最左侧仍常驻范围芯片且支持下拉
     CaptureState state;
-    state.mode = OverlayMode::RecordRegion;
+    ASSERT_TRUE(state.enterRecordRegionSession());
     state.state = OverlayState::Selected;
     state.dpiScale = 1.0f;
     state.recordSetup.scopeMode = RecordScopeMode::Region;
@@ -24395,9 +24471,13 @@ TEST(CaptureRecordScopeEntryTest, PersistentScopeChipAndThreeModePickers) {
     state.recordSetup.cachedMonitors = {mon1, mon2};
 
     const D2D1_RECT_F anchor = D2D1::RectF(300.0f, 40.0f, 420.0f, 76.0f);
-    openDropdownMenu(state, DropdownType::RecordWindowPicker, anchor);
-    EXPECT_EQ(state.dropdownMenu.type, DropdownType::RecordWindowPicker);
-    EXPECT_GE(state.dropdownMenu.items.size(), 3u); // 直接单击提示 + 分隔线 + 候选窗口
+    {
+        openDropdownMenu(state, DropdownType::RecordWindowPicker, anchor);
+        const auto* ddWin = state.activePopupAs<DropdownMenuState>();
+        ASSERT_NE(ddWin, nullptr);
+        EXPECT_EQ(ddWin->type, DropdownType::RecordWindowPicker);
+        EXPECT_GE(ddWin->items.size(), 3u); // 直接单击提示 + 分隔线 + 候选窗口
+    }
 
     commitDropdownSelection(state, DropdownType::RecordWindowPicker, 1000);
     EXPECT_EQ(state.state, OverlayState::Selected);
@@ -24412,9 +24492,13 @@ TEST(CaptureRecordScopeEntryTest, PersistentScopeChipAndThreeModePickers) {
     }
 
     // 3. 验证 RecordMonitorPicker 展开与多屏/合并虚拟桌面全屏切换
-    openDropdownMenu(state, DropdownType::RecordMonitorPicker, anchor);
-    EXPECT_EQ(state.dropdownMenu.type, DropdownType::RecordMonitorPicker);
-    EXPECT_GE(state.dropdownMenu.items.size(), 4u); // 当前屏 + 分隔线 + 2 显示器 + 全部合并
+    {
+        openDropdownMenu(state, DropdownType::RecordMonitorPicker, anchor);
+        const auto* ddMon = state.activePopupAs<DropdownMenuState>();
+        ASSERT_NE(ddMon, nullptr);
+        EXPECT_EQ(ddMon->type, DropdownType::RecordMonitorPicker);
+        EXPECT_GE(ddMon->items.size(), 4u); // 当前屏 + 分隔线 + 2 显示器 + 全部合并
+    }
 
     commitDropdownSelection(state, DropdownType::RecordMonitorPicker, 2001);
     EXPECT_EQ(state.state, OverlayState::Selected);
@@ -24427,9 +24511,13 @@ TEST(CaptureRecordScopeEntryTest, PersistentScopeChipAndThreeModePickers) {
     EXPECT_TRUE(state.toolbarButtons[0].boolParam);
 
     // 4. 验证底栏 RecordScopePicker：按当前框改为区域录制 (id=2) 与 重新自由框选区域 (id=1)
-    openDropdownMenu(state, DropdownType::RecordScopePicker, state.toolbarButtons[0].rect);
-    EXPECT_EQ(state.dropdownMenu.type, DropdownType::RecordScopePicker);
-    EXPECT_FALSE(state.dropdownMenu.items.empty());
+    {
+        openDropdownMenu(state, DropdownType::RecordScopePicker, state.toolbarButtons[0].rect);
+        const auto* ddScope = state.activePopupAs<DropdownMenuState>();
+        ASSERT_NE(ddScope, nullptr);
+        EXPECT_EQ(ddScope->type, DropdownType::RecordScopePicker);
+        EXPECT_FALSE(ddScope->items.empty());
+    }
 
     commitDropdownSelection(state, DropdownType::RecordScopePicker, 2);
     EXPECT_EQ(state.recordSetup.scopeMode, RecordScopeMode::Region);
@@ -24570,7 +24658,8 @@ TEST(CaptureToolbarLayoutTest, Issue69MixedDpiDualMonitorNeverDropsIntoLShapedHo
         state.overrideShortcutHintBounds = D2D1::RectF(1850.0f, 1140.0f, 2860.0f, 1780.0f);
         state.currentTool = MarkupTool::Pen;
         state.isMarkupToolActive = true;
-        state.openSubmenu = SubmenuType::ShapeType;
+        auto* subShape = openSubmenuPopup(state, SubmenuType::ShapeType);
+        ASSERT_NE(subShape, nullptr);
 
         rebuildCaptureToolbar(state, selRect, surfaceSize);
         ASSERT_TRUE(state.toolbarLayoutValid);
@@ -24582,9 +24671,9 @@ TEST(CaptureToolbarLayoutTest, Issue69MixedDpiDualMonitorNeverDropsIntoLShapedHo
             EXPECT_TRUE(containedInMonitor(btn.rect, primaryMon));
             EXPECT_FALSE(intersectsHole(btn.rect));
         }
-        if (state.openSubmenuRect.right > state.openSubmenuRect.left) {
-            EXPECT_TRUE(containedInMonitor(state.openSubmenuRect, primaryMon));
-            EXPECT_FALSE(intersectsHole(state.openSubmenuRect));
+        if (subShape->rect.right > subShape->rect.left) {
+            EXPECT_TRUE(containedInMonitor(subShape->rect, primaryMon));
+            EXPECT_FALSE(intersectsHole(subShape->rect));
         }
     }
 
@@ -25307,7 +25396,6 @@ TEST(CaptureQrToolbarTest, ExplicitQrButtonShortcutAndResultPopupLifecycle) {
 
     // 2. 标准布局从「更多」直接访问扫码。
     CaptureState state{};
-    state.mode = OverlayMode::Screenshot;
     state.state = OverlayState::Selected;
     state.dpiScale = 1.0f;
     rebuildCaptureToolbar(state, D2D1::RectF(180.0f, 120.0f, 1200.0f, 760.0f), D2D1::SizeF(1920.0f, 1080.0f));
@@ -25323,12 +25411,12 @@ TEST(CaptureQrToolbarTest, ExplicitQrButtonShortcutAndResultPopupLifecycle) {
 
     // 3. 多码结果浮窗纳入统一弹窗生命周期与双击防误退保护
     EXPECT_FALSE(hasAnyCapturePopupOpen(state));
-    state.qrResultPopup.visible = true;
-    state.qrResultPopup.panelRect = D2D1::RectF(240.0f, 200.0f, 540.0f, 320.0f);
-    CaptureState::QrResultPopupRow row{};
+    auto& qrPopup = state.openOrReplacePopupChecked<QrResultPopupState>();
+    qrPopup.panelRect = D2D1::RectF(240.0f, 200.0f, 540.0f, 320.0f);
+    QrResultPopupRow row{};
     row.text = "https://github.com/yuan278501381/Tools3000";
     row.isUrl = true;
-    state.qrResultPopup.rows.push_back(row);
+    qrPopup.rows.push_back(row);
     EXPECT_TRUE(hasAnyCapturePopupOpen(state));
 
     const auto dblIntent = resolveDoubleClickIntent(
@@ -25336,8 +25424,7 @@ TEST(CaptureQrToolbarTest, ExplicitQrButtonShortcutAndResultPopupLifecycle) {
     EXPECT_EQ(dblIntent, DoubleClickIntent::ConsumeNoOp);
 
     closeAllCapturePopups(state, false);
-    EXPECT_FALSE(state.qrResultPopup.visible);
-    EXPECT_TRUE(state.qrResultPopup.rows.empty());
+    EXPECT_EQ(state.activePopupAs<QrResultPopupState>(), nullptr);
     EXPECT_FALSE(hasAnyCapturePopupOpen(state));
 }
 
@@ -25807,8 +25894,8 @@ TEST(CaptureQrToolbarTest, QrVectorIconA2HasDistinctFinderCoresAndXCheckerDataQu
     DeleteDC(memDc);
 }
 
-#include "capture/OcrPresentationPolicy.h"
-#include "capture/TransientResultOverlay.h"
+#include "capture/core/OcrPresentationPolicy.h"
+#include "capture/editor/TransientResultOverlay.h"
 #include "ocr/OcrResultWindow.h"
 
 TEST(OcrPresentationPolicyTest, DefaultsDecoupleOcrAndTranslateFromPinAndSupportMigration) {
@@ -26024,7 +26111,7 @@ TEST(CaptureAndPinRegressionTest, Issues186And191PinLodUpgradeAndTimestampedSave
     EXPECT_NE(name1, name2);
 }
 
-#include "capture/PinGridLayout.h"
+#include "capture/pin/PinGridLayout.h"
 
 TEST(CaptureAndPinRegressionTest, AdaptiveGridTileLayoutZeroOverlapAndSilentQuickCaptureContracts) {
     using namespace tools3000::capture;
@@ -27132,7 +27219,6 @@ TEST(CaptureToolbarConfigTest, CustomOrderHideAndSmartSeparatorsPreserveSafetyIn
 
     CaptureState state;
     state.dpiScale = 1.0f;
-    state.mode = OverlayMode::Screenshot;
     const D2D1_RECT_F selRect = D2D1::RectF(120.0f, 120.0f, 920.0f, 620.0f);
     const D2D1_SIZE_F surface = D2D1::SizeF(1920.0f, 1080.0f);
     rebuildCaptureToolbar(state, selRect, surface);
@@ -27232,13 +27318,14 @@ TEST(CaptureToolbarConfigTest, CustomOrderHideAndSmartSeparatorsPreserveSafetyIn
     rebuildCaptureToolbar(state, selRect, surface);
     const D2D1_RECT_F vp = D2D1::RectF(0.0f, 0.0f, 1920.0f, 1080.0f);
     openToolbarCustomizerPopover(state, state.toolbarButtons[25].rect, surface, &vp);
-    ASSERT_TRUE(state.toolbarCustomizer.visible);
-    ASSERT_EQ(state.toolbarCustomizer.rows.size(), 25u);
-    EXPECT_GE(state.toolbarCustomizer.panelRect.left, 0.0f);
-    EXPECT_LE(state.toolbarCustomizer.panelRect.right, 1920.0f);
+    const auto* customizer = state.activePopupAs<ToolbarCustomizerPopoverState>();
+    ASSERT_NE(customizer, nullptr);
+    ASSERT_EQ(customizer->rows.size(), 25u);
+    EXPECT_GE(customizer->panelRect.left, 0.0f);
+    EXPECT_LE(customizer->panelRect.right, 1920.0f);
 
     // 点击第 1 项 (ellipse) 切换为隐藏
-    const auto& row1 = state.toolbarCustomizer.rows[1];
+    const auto& row1 = customizer->rows[1];
     POINT clickPt{static_cast<LONG>((row1.rowRect.left + row1.rowRect.right) * 0.5f),
                   static_cast<LONG>((row1.rowRect.top + row1.rowRect.bottom) * 0.5f)};
     bool cfgChanged = false, needsRedraw = false;
@@ -27251,15 +27338,15 @@ TEST(CaptureToolbarConfigTest, CustomOrderHideAndSmartSeparatorsPreserveSafetyIn
 
     // 拖拽第 0 项 (rect) 到第 2 项位置实时重排
     refreshToolbarCustomizerLayout(state, surface, &vp);
-    const auto& r0 = state.toolbarCustomizer.rows[0];
-    const auto& r2 = state.toolbarCustomizer.rows[2];
+    const auto& r0 = customizer->rows[0];
+    const auto& r2 = customizer->rows[2];
     POINT dragStart{static_cast<LONG>((r0.rowRect.left + r0.rowRect.right) * 0.5f),
                     static_cast<LONG>((r0.rowRect.top + r0.rowRect.bottom) * 0.5f)};
     POINT dragEnd{static_cast<LONG>((r2.rowRect.left + r2.rowRect.right) * 0.5f),
                   static_cast<LONG>((r2.rowRect.top + r2.rowRect.bottom) * 0.5f)};
     ASSERT_TRUE(handleToolbarCustomizerMouseDown(state, dragStart, cfgChanged, needsRedraw));
     ASSERT_TRUE(handleToolbarCustomizerMouseMove(state, dragEnd, needsRedraw));
-    EXPECT_TRUE(state.toolbarCustomizer.dragging);
+    EXPECT_TRUE(customizer->dragging);
     ASSERT_TRUE(handleToolbarCustomizerMouseUp(state, dragEnd, cfgChanged, needsRedraw));
     EXPECT_TRUE(cfgChanged);
     const auto reordered = loadCaptureToolbarOrderFromConfig();
@@ -27267,13 +27354,13 @@ TEST(CaptureToolbarConfigTest, CustomOrderHideAndSmartSeparatorsPreserveSafetyIn
     EXPECT_EQ(reordered[2], "rect");
 
     // Visibility presets preserve custom ordering. Reset alone restores the standard layout.
-    const auto& preset = state.toolbarCustomizer.presetRects[2];
+    const auto& preset = customizer->presetRects[2];
     POINT presetPt{static_cast<LONG>(preset.left + 3), static_cast<LONG>(preset.top + 3)};
     ASSERT_TRUE(handleToolbarCustomizerMouseDown(state, presetPt, cfgChanged, needsRedraw));
     EXPECT_EQ(loadCaptureToolbarOrderFromConfig(), reordered);
     EXPECT_EQ(loadCaptureToolbarHiddenFromConfig(), captureToolbarHiddenForPreset(CaptureToolbarPreset::Minimal));
     const auto compactHidden = loadCaptureToolbarHiddenFromConfig();
-    const auto& standard = state.toolbarCustomizer.presetRects[1];
+    const auto& standard = customizer->presetRects[1];
     POINT standardPt{static_cast<LONG>(standard.left + 3), static_cast<LONG>(standard.top + 3)};
     ASSERT_TRUE(handleToolbarCustomizerMouseDown(state, standardPt, cfgChanged, needsRedraw));
     EXPECT_EQ(loadCaptureToolbarOrderFromConfig(), reordered);
@@ -27282,7 +27369,7 @@ TEST(CaptureToolbarConfigTest, CustomOrderHideAndSmartSeparatorsPreserveSafetyIn
         EXPECT_EQ(std::count(compactHidden.begin(), compactHidden.end(), id), 1);
         EXPECT_EQ(std::count(standardHidden.begin(), standardHidden.end(), id), 0);
     }
-    const auto& resetRc = state.toolbarCustomizer.resetBtnRect;
+    const auto& resetRc = customizer->resetBtnRect;
     POINT resetPt{static_cast<LONG>((resetRc.left + resetRc.right) * 0.5f),
                   static_cast<LONG>((resetRc.top + resetRc.bottom) * 0.5f)};
     ASSERT_TRUE(handleToolbarCustomizerMouseDown(state, resetPt, cfgChanged, needsRedraw));
@@ -27290,7 +27377,7 @@ TEST(CaptureToolbarConfigTest, CustomOrderHideAndSmartSeparatorsPreserveSafetyIn
     EXPECT_EQ(loadCaptureToolbarOrderFromConfig(), defOrder);
     EXPECT_EQ(loadCaptureToolbarHiddenFromConfig(), captureToolbarHiddenForPreset(CaptureToolbarPreset::Standard));
     closeToolbarCustomizerPopover(state);
-    EXPECT_FALSE(state.toolbarCustomizer.visible);
+    EXPECT_EQ(state.activePopupAs<ToolbarCustomizerPopoverState>(), nullptr);
 }
 
 TEST(HollowTaperedArrowTest, SixVertexSymmetryDegeneracyHollowPixelsAndHitTest) {
@@ -27403,7 +27490,6 @@ TEST(HollowTaperedArrowTest, SixVertexSymmetryDegeneracyHollowPixelsAndHitTest) 
 
     // 5. 配置持久化往返 + 二级工具栏按需能力裁剪（自动隐藏曲线/线型/双端点）
     CaptureState st{};
-    st.mode = OverlayMode::Screenshot;
     st.isMarkupToolActive = true;
     st.currentTool = MarkupTool::Arrow;
     st.currentArrowStyle = ArrowStyle::HollowTapered;
@@ -30379,7 +30465,6 @@ TEST(CaptureModule4RegressionTest, Issue162SaveAsTemplateAndIssue377ScrollHoverA
 
     // 2. 长截图一键直入契约：彻底移除进入前 4 项悬停下拉，点击直入纵向手动就绪态（方向切至控制栏内 3 选 1）
     CaptureState st{};
-    st.mode = OverlayMode::Screenshot;
     ToolbarButton scrollBtn{};
     scrollBtn.command = ToolbarCommand::ScrollCapture;
     EXPECT_FALSE(isHoverExpandableToolbarButton(scrollBtn, st));
@@ -30578,7 +30663,7 @@ TEST(MarkupFreehandHighlightAndHandlesTest, FreehandHighlightPathHitTestAndResiz
     EXPECT_GT(elem->penPoints.back().y, 145);
 }
 
-#include "capture/CollageLayoutEngine.h"
+#include "capture/core/CollageLayoutEngine.h"
 
 TEST(CollageLayoutEngineTest, VerticalHorizontalGridFreeformRotationAndBackgrounds) {
     using namespace tools3000::capture;
@@ -30654,9 +30739,9 @@ TEST(CollageLayoutEngineTest, VerticalHorizontalGridFreeformRotationAndBackgroun
     EXPECT_FALSE(snapped.guides.empty());
 }
 
-#include "capture/PinNotePopup.h"
-#include "capture/PinNoteCaptionWindow.h"
-#include "capture/CaptureModelessPinHelper.h"
+#include "capture/pin/PinNotePopup.h"
+#include "capture/pin/PinNoteCaptionWindow.h"
+#include "capture/editor/CaptureModelessPinHelper.h"
 
 TEST(PinNotePopupPlacementTest, FiveTierAvoidanceClearsWorkAreaAndFloatingBarWithoutOverlap) {
     using namespace tools3000::capture;
@@ -30728,14 +30813,14 @@ TEST(CaptureModelessPinEditDirtyRectTest, DirtyRectUnionsPanelsPrevFrameAndOffse
     using namespace tools3000::capture;
 
     CaptureState st{};
-    st.modelessPinEdit = true;
+    st.enterModelessPinEditSession({}, {200, 150});
     st.dpiScale = 1.0f;
     st.dragStart = {200, 150};
     st.dragEnd = {520, 390};
-    st.pinEditOrigin = {200, 150};
     st.primaryToolbarRect = D2D1::RectF(180.0f, 404.0f, 760.0f, 444.0f);
-    st.stylePopover.type = StylePopoverType::TextColor;
-    st.stylePopover.popupRect = D2D1::RectF(420.0f, 452.0f, 680.0f, 560.0f);
+    auto& sp = st.openOrReplacePopupChecked<StylePopoverState>();
+    sp.type = StylePopoverType::TextColor;
+    sp.popupRect = D2D1::RectF(420.0f, 452.0f, 680.0f, 560.0f);
     const D2D1_RECT_F toastRc = D2D1::RectF(700.0f, 36.0f, 1180.0f, 76.0f);
 
     RECT curBounds{};
@@ -31655,7 +31740,7 @@ TEST(NumberBadgeMetricsTest, Issue402GhostCursorVisibilityAndEightHandleExclusio
 // -----------------------------------------------------------------------------
 // Issue #403 / #422 / 首次截图微晶引导胶囊回归单元测试
 // -----------------------------------------------------------------------------
-#include "capture/CaptureFirstRunGuide.h"
+#include "capture/core/CaptureFirstRunGuide.h"
 #include "core/config/MicroGuideState.h"
 
 TEST(WindowElementDetectorTest, Issue403StandardVsFineGranularityDefaultLayerAndWrapperDedup) {
@@ -32384,11 +32469,11 @@ TEST(SolidTaperedArrowTest, DefaultStaysTechGeometrySolidPixelsHitTestAndPrefsRo
 
     // 5. 二级栏按需能力裁剪 + 下拉菜单紧邻 HollowTapered + 持久化往返
     CaptureState st{};
-    st.mode = OverlayMode::Screenshot;
     st.isMarkupToolActive = true;
     st.currentTool = MarkupTool::Arrow;
     st.currentArrowStyle = ArrowStyle::SolidTapered;
-    st.openSubmenu = SubmenuType::ArrowStyle;
+    auto* subArrow = openSubmenuPopup(st, SubmenuType::ArrowStyle);
+    ASSERT_NE(subArrow, nullptr);
     st.dpiScale = 1.0f;
     rebuildCaptureToolbar(st, D2D1::RectF(100.0f, 100.0f, 900.0f, 650.0f), D2D1::SizeF(1920.0f, 1080.0f));
     for (const auto& b : st.secondaryToolbarButtons) {
@@ -32397,9 +32482,9 @@ TEST(SolidTaperedArrowTest, DefaultStaysTechGeometrySolidPixelsHitTestAndPrefsRo
         EXPECT_NE(b.command, ToolbarCommand::ToggleStartCapDropdown);
         EXPECT_NE(b.command, ToolbarCommand::ToggleEndCapDropdown);
     }
-    ASSERT_EQ(st.submenuButtons.size(), 8u);
-    EXPECT_EQ(st.submenuButtons[6].arrowStyleParam, ArrowStyle::HollowTapered);
-    EXPECT_EQ(st.submenuButtons[7].arrowStyleParam, ArrowStyle::SolidTapered);
+    ASSERT_EQ(subArrow->buttons.size(), 8u);
+    EXPECT_EQ(subArrow->buttons[6].arrowStyleParam, ArrowStyle::HollowTapered);
+    EXPECT_EQ(subArrow->buttons[7].arrowStyleParam, ArrowStyle::SolidTapered);
 
     const auto tmpDir = std::filesystem::temp_directory_path() / "tools3000_solid_tapered_prefs_test";
     std::error_code ec;
@@ -32496,7 +32581,6 @@ TEST(CaptureMarkupDpiScalingTest, TextFontSizeSymmetricAtHighDpiAndComfortEmptyB
     // 2. 在 2.0x (4K) 与 1.5x (2.8K) 高分屏下：物理字号 <-> 逻辑 DIP 显示与滚轮调节严格对称，彻底杜绝二次除 DPI 缩水
     for (float dpi : {1.5f, 2.0f}) {
         CaptureState st{};
-        st.mode = OverlayMode::Screenshot;
         st.state = OverlayState::Selected;
         st.dpiScale = dpi;
         st.isMarkupToolActive = true;
@@ -32559,7 +32643,6 @@ TEST(CaptureMarkupDpiScalingTest, TextFontSizeSymmetricAtHighDpiAndComfortEmptyB
 
     // 4. 校验重塑后的 StylePopover 开关瘦身 (32x18) 与高级语义 9 色盘（含纯白与曜石黑）及 Confirm 收敛宽度
     CaptureState popSt{};
-    popSt.mode = OverlayMode::Screenshot;
     popSt.state = OverlayState::Selected;
     popSt.dpiScale = 1.0f;
     popSt.isMarkupToolActive = true;
@@ -32572,11 +32655,13 @@ TEST(CaptureMarkupDpiScalingTest, TextFontSizeSymmetricAtHighDpiAndComfortEmptyB
 
     openStylePopover(popSt, StylePopoverType::ShapeBorder, popSt.secondaryToolbarButtons[0].rect, false);
     layoutStylePopover(popSt, D2D1::SizeF(1920, 1080), 1.0f);
-    EXPECT_NEAR(popSt.stylePopover.switchTrackRect.right - popSt.stylePopover.switchTrackRect.left, 32.0f, 0.2f);
-    EXPECT_NEAR(popSt.stylePopover.switchTrackRect.bottom - popSt.stylePopover.switchTrackRect.top, 18.0f, 0.2f);
+    const auto* spPop = popSt.activePopupAs<StylePopoverState>();
+    ASSERT_NE(spPop, nullptr);
+    EXPECT_NEAR(spPop->switchTrackRect.right - spPop->switchTrackRect.left, 32.0f, 0.2f);
+    EXPECT_NEAR(spPop->switchTrackRect.bottom - spPop->switchTrackRect.top, 18.0f, 0.2f);
     bool hasPureWhite = false;
     bool hasObsidianBlack = false;
-    for (const auto& it : popSt.stylePopover.hitItems) {
+    for (const auto& it : spPop->hitItems) {
         if (it.kind == StylePopoverHitKind::ColorSwatch) {
             if (it.color.r == 255 && it.color.g == 255 && it.color.b == 255) hasPureWhite = true;
             if (it.color.r == 24 && it.color.g == 24 && it.color.b == 27) hasObsidianBlack = true;
@@ -32741,7 +32826,6 @@ TEST(CaptureDoubleClickCopyPolicyTest, ToolDynamicsMatrixAndToggleGate) {
     // 2. 配置开关默认值必须为 true（开箱即用支持拖拽型标注后双击复制）
     CaptureState state{};
     EXPECT_TRUE(state.doubleClickCopyWhileMarking);
-    state.mode = OverlayMode::Screenshot;
     state.state = OverlayState::Selected;
     state.dpiScale = 1.0f;
     state.dragStart = {100, 100};
@@ -32834,7 +32918,6 @@ TEST(CaptureDoubleClickCopyPolicyTest, HollowShapeInteriorPassThroughVsBorderHan
     using namespace tools3000::capture;
 
     CaptureState state{};
-    state.mode = OverlayMode::Screenshot;
     state.state = OverlayState::Selected;
     state.dpiScale = 1.0f;
     state.dragStart = {100, 100};
@@ -32970,7 +33053,6 @@ TEST(CaptureDoubleClickCopyPolicyTest, FirstClickGhostMicroArtifactCleanupAndMul
     // 3. 端到端防污染验证：画布已有正常空心红框，随后自由荧光笔第一击误落单点圆斑，
     //    第二击触发确认复制前必须将幽灵圆斑原子回滚，确保最终合成图零噪点污染！
     CaptureState state{};
-    state.mode = OverlayMode::Screenshot;
     state.state = OverlayState::Marking;
     state.isMarkupToolActive = true;
     state.currentTool = MarkupTool::Highlight;
@@ -33639,7 +33721,7 @@ TEST(CaptureAspectRatioQuickPickerTest, Issue478PopupLayoutCenterAnchoredResizeO
     st.aspectRatio = AspectRatioPreset::Ratio_16_9;
     EXPECT_TRUE(isToolbarButtonSelected(aspectBtn, st));
     st.aspectRatio = AspectRatioPreset::Free;
-    st.aspectRatioPopup.visible = true;
+    st.openOrReplacePopupChecked<AspectRatioPopupState>();
     EXPECT_TRUE(isToolbarButtonSelected(aspectBtn, st));
 }
 
@@ -34537,10 +34619,12 @@ TEST(CaptureIssue551RegressionTest, PerToolFillIsolationAndCrossSessionPersisten
     openStylePopover(state, StylePopoverType::ShapeFill, D2D1::RectF(100, 100, 140, 128), false);
     layoutStylePopover(state, D2D1::SizeF(1920, 1080), 1.0f);
     int fillSwitchIdx = -1;
-    for (int i = 0; i < static_cast<int>(state.stylePopover.hitItems.size()); ++i) {
-        if (state.stylePopover.hitItems[static_cast<size_t>(i)].kind == StylePopoverHitKind::EnableSwitch) {
-            fillSwitchIdx = i;
-            break;
+    if (const auto* spFill2 = state.activePopupAs<StylePopoverState>()) {
+        for (int i = 0; i < static_cast<int>(spFill2->hitItems.size()); ++i) {
+            if (spFill2->hitItems[static_cast<size_t>(i)].kind == StylePopoverHitKind::EnableSwitch) {
+                fillSwitchIdx = i;
+                break;
+            }
         }
     }
     ASSERT_GE(fillSwitchIdx, 0);
@@ -34628,7 +34712,6 @@ TEST(CaptureIssue551RegressionTest, PerToolFillIsolationAndCrossSessionPersisten
     // 6. 端到端 ToggleFill 槽位切换与工具栏按钮高亮验证（Number / Rectangle / Ellipse 彻底独立隔离）
     {
         CaptureState cmdState{};
-        cmdState.mode = OverlayMode::Screenshot;
         cmdState.state = OverlayState::Selected;
         cmdState.isMarkupToolActive = true;
         cmdState.dragStart = {10, 10};
@@ -34955,7 +35038,7 @@ TEST(CaptureIssue568RegressionTest, CompositeSlotsSubmodesAndBeautyShellRoundTri
     EXPECT_TRUE(reloaded.currentSpotlightBorder);
 
     // 2. 主工具栏布局按钮直接反映记忆子工具（新会话尚未激活标注工具时，主栏画笔槽=Highlight、马赛克槽=Blur）
-    reloaded.mode = OverlayMode::Screenshot;
+    reloaded.enterLiveScreenshotSession();
     reloaded.state = OverlayState::Selected;
     reloaded.isMarkupToolActive = false;
     reloaded.currentTool = MarkupTool::Rectangle;
@@ -35043,7 +35126,7 @@ TEST(CaptureRecordingIssue565RegressionTest, SingleSessionStudioToggleDoesNotPol
     cfg.set<int>("/recording/studioZoomMode", 2);
 
     CaptureState state{};
-    state.mode = OverlayMode::RecordRegion;
+    ASSERT_TRUE(state.enterRecordRegionSession());
     state.state = OverlayState::Selected;
     state.recordSetup.format = RecordFormat::MP4_H264;
     state.recordSetup.initStudioSessionFromDefaults(
@@ -35181,4 +35264,970 @@ TEST(CaptureRecordingIssue565RegressionTest, VideoClipboardHdropPayloadValidityG
     EXPECT_NE(formatRecordingSavedToast(false, true, true).find(L"clipboard"), std::wstring::npos);
 
     std::filesystem::remove_all(tempDir, ec);
+}
+
+TEST(ScrollCaptureOverlayArbitratorTest, MountsArbitratorSlotsAndEnforcesAtomicHideCleanupOrder) {
+    using namespace tools3000::capture;
+    using namespace tools3000::core;
+
+    auto& arb = InputArbitrator::instance();
+    auto& overlay = ScrollCaptureOverlay::instance();
+
+    struct CleanupGuard {
+        ~CleanupGuard() {
+            ScrollCaptureOverlay::instance().hide();
+            InputArbitrator::instance().updateContextBits(
+                0ULL,
+                InputContextBits::kScrollCaptureOverlayVisible |
+                    InputContextBits::kCaptureFreezeWindow |
+                    InputContextBits::kCaptureOverlayVisible);
+            KeyboardHook::instance().uninstall();
+            MouseHook::instance().uninstall();
+        }
+    } guard;
+
+    overlay.hide();
+    EXPECT_FALSE(arb.hasMouseSlot(MouseSlotId::ScrollCaptureWheel));
+    EXPECT_FALSE(arb.hasKeyboardSlot(KeyboardSlotId::ScrollCaptureNav));
+    EXPECT_FALSE(arb.hasContextBit(InputContextBits::kScrollCaptureOverlayVisible));
+
+    const RECT capRect{100, 100, 500, 400};
+    overlay.show(capRect);
+    EXPECT_TRUE(arb.hasMouseSlot(MouseSlotId::ScrollCaptureWheel));
+    EXPECT_TRUE(arb.hasKeyboardSlot(KeyboardSlotId::ScrollCaptureNav));
+    EXPECT_TRUE(arb.hasContextBit(InputContextBits::kScrollCaptureOverlayVisible));
+    EXPECT_NE(overlay.controlWindowHandleForTest(), nullptr);
+    EXPECT_NE(overlay.dockWindowHandleForTest(), nullptr);
+
+    // 跨后台输入线程并发读取原子可见性与原子窗口句柄（0 崩溃 0 数据竞争）
+    std::atomic<bool> stopReader{false};
+    std::jthread reader([&](std::stop_token) {
+        while (!stopReader.load(std::memory_order_acquire)) {
+            (void)overlay.isPointInControlOrPopoverWindow(POINT{120, 120});
+            (void)overlay.tryDispatchActiveCropNudgeFromHook(VK_DOWN, false);
+            (void)overlay.controlWindowHandleForTest();
+            (void)overlay.dockWindowHandleForTest();
+            (void)overlay.isDockVisibleForTest();
+            (void)overlay.isPopoverVisibleForTest();
+        }
+    });
+
+    overlay.hide();
+    stopReader.store(true, std::memory_order_release);
+    reader.join();
+
+    // hide() 后严格确保槽位已摘除、原子可见性/句柄归零
+    EXPECT_FALSE(arb.hasMouseSlot(MouseSlotId::ScrollCaptureWheel));
+    EXPECT_FALSE(arb.hasKeyboardSlot(KeyboardSlotId::ScrollCaptureNav));
+    EXPECT_FALSE(arb.hasContextBit(InputContextBits::kScrollCaptureOverlayVisible));
+    EXPECT_FALSE(overlay.isDockVisibleForTest());
+    EXPECT_FALSE(overlay.isPopoverVisibleForTest());
+    EXPECT_EQ(overlay.controlWindowHandleForTest(), nullptr);
+    EXPECT_EQ(overlay.dockWindowHandleForTest(), nullptr);
+
+    // 验证 kCaptureFreezeWindow 与 kCaptureOverlayVisible 正交不互踩
+    SharedInputCoherenceBlock testBlock{};
+    testBlock.version.store(kSharedInputCoherenceVersion, std::memory_order_relaxed);
+    testBlock.magic.store(kSharedInputCoherenceMagic, std::memory_order_release);
+    SharedInputCoherence::instance().bindExternalBlockForTesting(&testBlock);
+    struct CoherenceUnbindGuard {
+        ~CoherenceUnbindGuard() {
+            SharedInputCoherence::instance().bindExternalBlockForTesting(nullptr);
+        }
+    } cohGuard;
+
+    arb.setContextBit(InputContextBits::kCaptureFreezeWindow, true);
+    EXPECT_EQ(testBlock.hostFlags.load(std::memory_order_acquire), kHostCoherenceFlagCaptureActive);
+    arb.setContextBit(InputContextBits::kCaptureOverlayVisible, true);
+    arb.setContextBit(InputContextBits::kCaptureFreezeWindow, false);
+    EXPECT_EQ(testBlock.hostFlags.load(std::memory_order_acquire), kHostCoherenceFlagCaptureActive);
+    arb.setContextBit(InputContextBits::kCaptureOverlayVisible, false);
+    EXPECT_EQ(testBlock.hostFlags.load(std::memory_order_acquire), 0u);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Milestone 3B 防回退回归测试：ActiveCapturePopup + CaptureSessionVariant + #464
+// ─────────────────────────────────────────────────────────────────────────────
+
+TEST(CaptureStateMilestone3BTest, EightPopupsStrictMutualExclusionNoHollowAndBeautyPreviewRollback) {
+    using namespace tools3000::capture;
+
+    CaptureState state{};
+    state.state = OverlayState::Selected;
+    state.dpiScale = 1.0f;
+    state.beautyShell.enabled = true;
+    state.beautyShell.bgType = BeautyBackgroundType::StudioSlate;
+
+    EXPECT_FALSE(state.hasActivePopup());
+    EXPECT_TRUE(std::holds_alternative<std::monostate>(state.activePopup));
+
+    // 1. 打开 BeautyShellBg 下拉并触发实时预览 -> 切换至其余 7 类弹窗时必须自动回退 BeautyShell 预览且强互斥切换
+    const D2D1_RECT_F anchor = D2D1::RectF(120.0f, 400.0f, 180.0f, 434.0f);
+    const D2D1_SIZE_F surface = D2D1::SizeF(1920.0f, 1080.0f);
+    openDropdownMenu(state, DropdownType::BeautyShellBg, anchor);
+    ASSERT_TRUE(state.isPopupActive<DropdownMenuState>());
+    updateDropdownHover(state, 3);
+    EXPECT_EQ(state.beautyShell.bgType, BeautyBackgroundType::MidnightGraphite);
+
+    // 直接切换到 ToolbarCustomizerPopoverState：必须先通过 closeAllCapturePopups 回退预览再 emplace
+    openToolbarCustomizerPopover(state, anchor, surface, nullptr, true);
+    const auto* customizer = state.activePopupAs<ToolbarCustomizerPopoverState>();
+    ASSERT_NE(customizer, nullptr);
+    EXPECT_TRUE(customizer->more);
+    EXPECT_TRUE(state.isPopupActive<ToolbarCustomizerPopoverState>());
+    EXPECT_EQ(state.activePopupAs<DropdownMenuState>(), nullptr);
+    EXPECT_EQ(state.beautyShell.bgType, BeautyBackgroundType::StudioSlate);
+
+    // 依次切换到 StylePopover / SliderPopup / SubmenuPopup / SizeMenuPopup / AspectRatioPopup / QrResultPopup
+    openStylePopover(state, StylePopoverType::TextColor, anchor, false);
+    ASSERT_NE(state.activePopupAs<StylePopoverState>(), nullptr);
+    EXPECT_TRUE(state.isPopupActive<StylePopoverState>());
+    EXPECT_EQ(state.activePopupAs<ToolbarCustomizerPopoverState>(), nullptr);
+
+    auto* sliderPop = openSliderPopup(state, SliderPopupType::CornerRadius);
+    ASSERT_NE(sliderPop, nullptr);
+    EXPECT_TRUE(state.isPopupActive<SliderPopupState>());
+    EXPECT_EQ(state.activePopupAs<StylePopoverState>(), nullptr);
+
+    auto* submenuPop = openSubmenuPopup(state, SubmenuType::ArrowStyle);
+    ASSERT_NE(submenuPop, nullptr);
+    EXPECT_TRUE(state.isPopupActive<SubmenuPopupState>());
+    EXPECT_EQ(state.activePopupAs<SliderPopupState>(), nullptr);
+
+    auto* sizePop = openSizeMenuPopup(state, D2D1::RectF(200.0f, 80.0f, 420.0f, 300.0f));
+    ASSERT_NE(sizePop, nullptr);
+    EXPECT_TRUE(state.isPopupActive<SizeMenuPopupState>());
+    EXPECT_EQ(state.activePopupAs<SubmenuPopupState>(), nullptr);
+
+    auto& aspectPop = state.openOrReplacePopupChecked<AspectRatioPopupState>();
+    aspectPop.panelRect = D2D1::RectF(300.0f, 320.0f, 520.0f, 560.0f);
+    EXPECT_TRUE(state.isPopupActive<AspectRatioPopupState>());
+    EXPECT_EQ(state.activePopupAs<SizeMenuPopupState>(), nullptr);
+
+    auto& qrPop = state.openOrReplacePopupChecked<QrResultPopupState>();
+    qrPop.panelRect = D2D1::RectF(400.0f, 220.0f, 700.0f, 340.0f);
+    QrResultPopupRow row{};
+    row.text = "https://tools3000.dev";
+    qrPop.rows.push_back(row);
+    EXPECT_TRUE(state.isPopupActive<QrResultPopupState>());
+    EXPECT_EQ(state.activePopupAs<AspectRatioPopupState>(), nullptr);
+
+    // 2. 防空壳不变量：任意 close 路径均必须原子归位 std::monostate
+    closeAllCapturePopups(state, true);
+    EXPECT_FALSE(state.hasActivePopup());
+    EXPECT_TRUE(std::holds_alternative<std::monostate>(state.activePopup));
+
+    openDropdownMenu(state, DropdownType::BeautyShellBg, anchor);
+    updateDropdownHover(state, 2);
+    closeDropdownMenu(state, true);
+    EXPECT_TRUE(std::holds_alternative<std::monostate>(state.activePopup));
+    EXPECT_EQ(state.beautyShell.bgType, BeautyBackgroundType::StudioSlate);
+
+    openStylePopover(state, StylePopoverType::ShapeBorder, anchor, false);
+    closeStylePopover(state);
+    EXPECT_TRUE(std::holds_alternative<std::monostate>(state.activePopup));
+
+    openToolbarCustomizerPopover(state, anchor, surface, nullptr, false);
+    closeToolbarCustomizerPopover(state);
+    EXPECT_TRUE(std::holds_alternative<std::monostate>(state.activePopup));
+}
+
+TEST(CaptureStateMilestone3BTest, ToolbarInlineDragOrthogonalAndRuleC1VisitParity) {
+    using namespace tools3000::capture;
+
+    CaptureState state{};
+    state.state = OverlayState::Selected;
+    state.toolbarInlineDrag.active = true;
+    state.toolbarInlineDrag.moved = true;
+    state.toolbarInlineDrag.toolId = "pen";
+    state.toolbarInlineDrag.dropTargetOrderIdx = 3;
+
+    // 1. 内联拖拽与 ActiveCapturePopup 正交，打开和关闭所有弹窗绝不破坏内联拖拽状态
+    openDropdownMenu(state, DropdownType::ShapeMode, D2D1::RectF(100.0f, 400.0f, 150.0f, 434.0f));
+    EXPECT_TRUE(state.isPopupActive<DropdownMenuState>());
+    EXPECT_TRUE(state.toolbarInlineDrag.active);
+    EXPECT_TRUE(state.toolbarInlineDrag.moved);
+    EXPECT_EQ(state.toolbarInlineDrag.toolId, "pen");
+    EXPECT_EQ(state.toolbarInlineDrag.dropTargetOrderIdx, 3);
+
+    closeAllCapturePopups(state, true);
+    EXPECT_FALSE(state.hasActivePopup());
+    EXPECT_TRUE(state.toolbarInlineDrag.active);
+    EXPECT_TRUE(state.toolbarInlineDrag.moved);
+    EXPECT_EQ(state.toolbarInlineDrag.toolId, "pen");
+
+    // 2. Rule-C1: forEachActivePopupRect / forEachActiveOverlayRect / isPointBlockedByCapturePopup 全 9 分支一致
+    auto countPopupRects = [&](const CaptureState& s) {
+        int count = 0;
+        s.forEachActivePopupRect([&](const D2D1_RECT_F&) { ++count; });
+        return count;
+    };
+    EXPECT_EQ(countPopupRects(state), 0);
+    EXPECT_FALSE(state.isPointBlockedByCapturePopup(POINT{250, 250}));
+
+    {
+        auto& p = state.openOrReplacePopupChecked<ToolbarCustomizerPopoverState>();
+        p.panelRect = D2D1::RectF(200.0f, 200.0f, 420.0f, 380.0f);
+        EXPECT_EQ(countPopupRects(state), 1);
+        EXPECT_TRUE(state.isPointBlockedByCapturePopup(POINT{250, 250}));
+    }
+    {
+        auto& p = state.openOrReplacePopupChecked<StylePopoverState>();
+        p.type = StylePopoverType::TextColor;
+        p.popupRect = D2D1::RectF(210.0f, 210.0f, 390.0f, 350.0f);
+        EXPECT_EQ(countPopupRects(state), 1);
+        EXPECT_TRUE(state.isPointBlockedByCapturePopup(POINT{250, 250}));
+    }
+    {
+        auto& p = state.openOrReplacePopupChecked<DropdownMenuState>();
+        p.type = DropdownType::TextStylePanel;
+        p.menuRect = D2D1::RectF(220.0f, 220.0f, 380.0f, 360.0f);
+        p.activeParentIndex = 0;
+        p.childMenuRect = D2D1::RectF(384.0f, 220.0f, 520.0f, 340.0f);
+        EXPECT_EQ(countPopupRects(state), 2);
+        EXPECT_TRUE(state.isPointBlockedByCapturePopup(POINT{250, 250}));
+        EXPECT_TRUE(state.isPointBlockedByCapturePopup(POINT{430, 260}));
+    }
+    {
+        auto& p = state.openOrReplacePopupChecked<SliderPopupState>();
+        p.type = SliderPopupType::CornerRadius;
+        p.popupRect = D2D1::RectF(200.0f, 200.0f, 400.0f, 280.0f);
+        EXPECT_EQ(countPopupRects(state), 1);
+        EXPECT_TRUE(state.isPointBlockedByCapturePopup(POINT{250, 250}));
+    }
+    {
+        auto& p = state.openOrReplacePopupChecked<SubmenuPopupState>();
+        p.type = SubmenuType::ArrowStyle;
+        p.rect = D2D1::RectF(200.0f, 200.0f, 400.0f, 260.0f);
+        EXPECT_EQ(countPopupRects(state), 1);
+        EXPECT_TRUE(state.isPointBlockedByCapturePopup(POINT{250, 250}));
+    }
+    {
+        auto& p = state.openOrReplacePopupChecked<SizeMenuPopupState>();
+        p.rect = D2D1::RectF(200.0f, 200.0f, 420.0f, 390.0f);
+        EXPECT_EQ(countPopupRects(state), 1);
+        EXPECT_TRUE(state.isPointBlockedByCapturePopup(POINT{250, 250}));
+    }
+    {
+        auto& p = state.openOrReplacePopupChecked<AspectRatioPopupState>();
+        p.panelRect = D2D1::RectF(200.0f, 200.0f, 420.0f, 380.0f);
+        EXPECT_EQ(countPopupRects(state), 1);
+        EXPECT_TRUE(state.isPointBlockedByCapturePopup(POINT{250, 250}));
+    }
+    {
+        auto& p = state.openOrReplacePopupChecked<QrResultPopupState>();
+        p.panelRect = D2D1::RectF(200.0f, 200.0f, 420.0f, 340.0f);
+        EXPECT_EQ(countPopupRects(state), 1);
+        EXPECT_TRUE(state.isPointBlockedByCapturePopup(POINT{250, 250}));
+    }
+
+    int overlayCount = 0;
+    state.forEachActiveOverlayRect([&](const D2D1_RECT_F&) { ++overlayCount; });
+    EXPECT_GE(overlayCount, 1);
+}
+
+TEST(CaptureStateMilestone3BTest, SessionVariantGuardsAndLongCanvas464Orthogonality) {
+    using namespace tools3000::capture;
+
+    // 1. 贴图会话与外部贴图编辑均严禁切换至录屏；长画布与录屏均严禁进入历史回溯
+    CaptureState state{};
+    EXPECT_TRUE(state.isLiveScreenshotMode());
+    EXPECT_FALSE(state.enterRecordRegionSession(/*isEditingPinned=*/true));
+    EXPECT_TRUE(state.isLiveScreenshotMode());
+
+    cv::Mat pinImg(80, 100, CV_8UC4, cv::Scalar(40, 80, 160, 255));
+    state.enterModelessPinEditSession(pinImg, POINT{200, 150});
+    EXPECT_TRUE(state.isModelessPinEditMode());
+    EXPECT_FALSE(state.enterRecordRegionSession());
+    EXPECT_TRUE(state.isModelessPinEditMode());
+    EXPECT_FALSE(state.enterHistoryRecallSession(0));
+    EXPECT_TRUE(state.isModelessPinEditMode());
+
+    // 关闭全部弹窗绝不破坏 ModelessPinEditSessionState 及底图原点
+    openDropdownMenu(state, DropdownType::ShapeMode, D2D1::RectF(200.0f, 400.0f, 250.0f, 434.0f));
+    closeAllCapturePopups(state, true);
+    EXPECT_TRUE(state.isModelessPinEditMode());
+    const auto* pinState = state.modelessPinState();
+    ASSERT_NE(pinState, nullptr);
+    EXPECT_EQ(pinState->origin.x, 200);
+    EXPECT_EQ(pinState->origin.y, 150);
+    EXPECT_FALSE(pinState->baseImage.empty());
+
+    // 2. 从 HistoryRecallSessionState 切换至 RecordRegionSessionState 时必须先还原 savedFrozenScreen/savedSourceApp/Title
+    state.enterLiveScreenshotSession();
+    state.frozenScreen = cv::Mat(240, 320, CV_8UC4, cv::Scalar(11, 22, 33, 255));
+    state.sourceApp = "LiveApp.exe";
+    state.sourceWindowTitle = "Live Window";
+    ASSERT_TRUE(state.enterHistoryRecallSession(2));
+    EXPECT_TRUE(state.isHistoryMode());
+
+    // 模拟历史回溯覆写画布与来源标题
+    state.frozenScreen.setTo(cv::Scalar(99, 99, 99, 255));
+    state.sourceApp = "HistoryOldApp.exe";
+    state.sourceWindowTitle = "History Old Window";
+
+    ASSERT_TRUE(state.enterRecordRegionSession());
+    EXPECT_TRUE(state.isRecordMode());
+    EXPECT_FALSE(state.isHistoryMode());
+    EXPECT_EQ(state.sourceApp, "LiveApp.exe");
+    EXPECT_EQ(state.sourceWindowTitle, "Live Window");
+    const cv::Vec4b restoredPx = state.frozenScreen.at<cv::Vec4b>(10, 10);
+    EXPECT_EQ(restoredPx[0], 11);
+    EXPECT_EQ(restoredPx[1], 22);
+    EXPECT_EQ(restoredPx[2], 33);
+    EXPECT_FALSE(state.enterHistoryRecallSession(0));
+
+    // 3. #464 超屏大图再标注：LiveScreenshotSessionState + 正交 longCanvas.active = true，严禁并入 variant
+    state.enterLiveScreenshotSession();
+    state.longCanvas.active = true;
+    state.longCanvas.docWidth = 900;
+    state.longCanvas.docHeight = 3600;
+    EXPECT_TRUE(state.isLiveScreenshotMode());
+    EXPECT_TRUE(state.isLongImageMode());
+    EXPECT_FALSE(state.isModelessPinEditMode());
+    EXPECT_FALSE(state.enterHistoryRecallSession(0));
+    EXPECT_TRUE(state.isLiveScreenshotMode());
+    EXPECT_TRUE(state.isLongImageMode());
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Milestone 4D 防回退回归测试：DIP 桥接、ShortcutHintOverlay 录屏检查器、
+// CaptureRecordTypes 契约与 CaptureWorkerCommon / Plugin_Capture.dll 导出一致性
+// ─────────────────────────────────────────────────────────────────────────────
+
+TEST(CaptureBridgeMilestone4DTest, PinEditorBridgeNullSafetyDispatchAndClear) {
+    using namespace tools3000::capture;
+
+    struct State {
+        bool overlayVisible = false;
+        int overlayVisibleCalls = 0;
+        int collageCalls = 0;
+        int lastCollageLayout = -1;
+        std::size_t lastCollageImageCount = 0;
+        int editCalls = 0;
+        CaptureRegion lastPinRect{};
+        std::size_t lastEditElementCount = 0;
+        int lastRectCalls = 0;
+    };
+    static State s_state;
+    s_state = State{};
+
+    struct PinEditorBridgeGuard {
+        ~PinEditorBridgeGuard() { PinEditorBridge::clear(); }
+    } guard;
+
+    // 1. 未注册状态下全部槽位必须空安全，不崩溃且返回预期安全默认值
+    PinEditorBridge::clear();
+    EXPECT_FALSE(PinEditorBridge::isCaptureOverlayVisible());
+    PinEditorBridge::openCollageWithImages(
+        {cv::Mat(12, 16, CV_8UC4, cv::Scalar(10, 20, 30, 255))}, 2);
+    PinEditorBridge::startEditPinnedMarkup(cv::Mat{}, {}, CaptureRegion{}, nullptr);
+
+    bool fallbackInvoked = false;
+    bool fallbackAccepted = true;
+    cv::Mat fallbackBase(4, 4, CV_8UC4);
+    cv::Mat fallbackComp(4, 4, CV_8UC4);
+    std::vector<MarkupElement> fallbackElems(1);
+    PinEditorBridge::startEditPinnedMarkup(
+        cv::Mat(8, 8, CV_8UC4, cv::Scalar(1, 2, 3, 255)),
+        {},
+        CaptureRegion{10, 20, 8, 8},
+        [&](bool accepted,
+            const cv::Mat& newBase,
+            const cv::Mat& composited,
+            std::vector<MarkupElement> updated) {
+            fallbackInvoked = true;
+            fallbackAccepted = accepted;
+            fallbackBase = newBase;
+            fallbackComp = composited;
+            fallbackElems = std::move(updated);
+        });
+    EXPECT_TRUE(fallbackInvoked);
+    EXPECT_FALSE(fallbackAccepted);
+    EXPECT_TRUE(fallbackBase.empty());
+    EXPECT_TRUE(fallbackComp.empty());
+    EXPECT_TRUE(fallbackElems.empty());
+
+    const CaptureRegion emptyRect = PinEditorBridge::lastEditPinnedScreenRect();
+    EXPECT_EQ(emptyRect.x, 0);
+    EXPECT_EQ(emptyRect.y, 0);
+    EXPECT_EQ(emptyRect.width, 0);
+    EXPECT_EQ(emptyRect.height, 0);
+
+    // 2. 注册转发实现后，所有槽位必须精确转发参数与返回值
+    PinEditorBridge::registerHandlers(
+        []() -> bool {
+            ++s_state.overlayVisibleCalls;
+            return s_state.overlayVisible;
+        },
+        [](std::vector<cv::Mat> images, int collageLayoutModeInt) {
+            ++s_state.collageCalls;
+            s_state.lastCollageImageCount = images.size();
+            s_state.lastCollageLayout = collageLayoutModeInt;
+        },
+        [](const cv::Mat& cleanBaseImage,
+           const std::vector<MarkupElement>& existingElements,
+           const CaptureRegion& pinScreenRect,
+           PinEditorBridge::EditPinnedMarkupCallback onFinished) {
+            ++s_state.editCalls;
+            s_state.lastPinRect = pinScreenRect;
+            s_state.lastEditElementCount = existingElements.size();
+            if (onFinished) {
+                cv::Mat nextBase = cleanBaseImage.clone();
+                cv::Mat nextComp(10, 14, CV_8UC4, cv::Scalar(90, 180, 240, 255));
+                std::vector<MarkupElement> outElems = existingElements;
+                MarkupElement added{};
+                added.tool = MarkupTool::Rectangle;
+                outElems.push_back(added);
+                onFinished(true, nextBase, nextComp, std::move(outElems));
+            }
+        },
+        []() -> CaptureRegion {
+            ++s_state.lastRectCalls;
+            return CaptureRegion{120, 240, 640, 480};
+        });
+
+    s_state.overlayVisible = true;
+    EXPECT_TRUE(PinEditorBridge::isCaptureOverlayVisible());
+    s_state.overlayVisible = false;
+    EXPECT_FALSE(PinEditorBridge::isCaptureOverlayVisible());
+    EXPECT_EQ(s_state.overlayVisibleCalls, 2);
+
+    PinEditorBridge::openCollageWithImages(
+        {cv::Mat(10, 10, CV_8UC4), cv::Mat(12, 12, CV_8UC4)}, 3);
+    EXPECT_EQ(s_state.collageCalls, 1);
+    EXPECT_EQ(s_state.lastCollageImageCount, 2u);
+    EXPECT_EQ(s_state.lastCollageLayout, 3);
+
+    bool forwardAccepted = false;
+    cv::Mat forwardedBase;
+    cv::Mat forwardedComp;
+    std::vector<MarkupElement> forwardedElems;
+    std::vector<MarkupElement> inputElems(2);
+    PinEditorBridge::startEditPinnedMarkup(
+        cv::Mat(10, 14, CV_8UC4, cv::Scalar(15, 25, 35, 255)),
+        inputElems,
+        CaptureRegion{40, 50, 14, 10},
+        [&](bool accepted,
+            const cv::Mat& newBase,
+            const cv::Mat& composited,
+            std::vector<MarkupElement> updated) {
+            forwardAccepted = accepted;
+            forwardedBase = newBase;
+            forwardedComp = composited;
+            forwardedElems = std::move(updated);
+        });
+    EXPECT_EQ(s_state.editCalls, 1);
+    EXPECT_EQ(s_state.lastPinRect.x, 40);
+    EXPECT_EQ(s_state.lastPinRect.y, 50);
+    EXPECT_EQ(s_state.lastEditElementCount, 2u);
+    EXPECT_TRUE(forwardAccepted);
+    EXPECT_EQ(forwardedBase.cols, 14);
+    EXPECT_EQ(forwardedComp.rows, 10);
+    EXPECT_EQ(forwardedElems.size(), 3u);
+
+    const CaptureRegion gotRect = PinEditorBridge::lastEditPinnedScreenRect();
+    EXPECT_EQ(s_state.lastRectCalls, 1);
+    EXPECT_EQ(gotRect.x, 120);
+    EXPECT_EQ(gotRect.y, 240);
+    EXPECT_EQ(gotRect.width, 640);
+    EXPECT_EQ(gotRect.height, 480);
+
+    // 3. 清理/置空后必须零悬空回调且恢复安全默认语义
+    PinEditorBridge::clear();
+    s_state.overlayVisibleCalls = 0;
+    s_state.collageCalls = 0;
+    s_state.editCalls = 0;
+    s_state.lastRectCalls = 0;
+
+    EXPECT_FALSE(PinEditorBridge::isCaptureOverlayVisible());
+    PinEditorBridge::openCollageWithImages({cv::Mat(8, 8, CV_8UC4)}, 1);
+    bool postClearInvoked = false;
+    bool postClearAccepted = true;
+    PinEditorBridge::startEditPinnedMarkup(
+        cv::Mat{}, {}, CaptureRegion{},
+        [&](bool accepted, const cv::Mat&, const cv::Mat&, std::vector<MarkupElement>) {
+            postClearInvoked = true;
+            postClearAccepted = accepted;
+        });
+    const CaptureRegion clearedRect = PinEditorBridge::lastEditPinnedScreenRect();
+
+    EXPECT_EQ(s_state.overlayVisibleCalls, 0);
+    EXPECT_EQ(s_state.collageCalls, 0);
+    EXPECT_EQ(s_state.editCalls, 0);
+    EXPECT_EQ(s_state.lastRectCalls, 0);
+    EXPECT_TRUE(postClearInvoked);
+    EXPECT_FALSE(postClearAccepted);
+    EXPECT_EQ(clearedRect.width, 0);
+    EXPECT_EQ(clearedRect.height, 0);
+}
+
+TEST(CaptureBridgeMilestone4DTest, CaptureAudioBridgeNullSafetyDispatchAndClear) {
+    using namespace tools3000::capture;
+
+    static int s_enumCalls = 0;
+    s_enumCalls = 0;
+
+    struct CaptureAudioBridgeGuard {
+        ~CaptureAudioBridgeGuard() { CaptureAudioBridge::clear(); }
+    } guard;
+
+    // 1. 未注册状态空安全
+    CaptureAudioBridge::clear();
+    EXPECT_FALSE(CaptureAudioBridge::isRegistered());
+    EXPECT_TRUE(CaptureAudioBridge::enumerateDevices().empty());
+
+    // 2. 注册后精确转发设备摘要列表
+    CaptureAudioBridge::registerEnumerateDevices([]() -> std::vector<AudioDeviceSummary> {
+        ++s_enumCalls;
+        return {
+            AudioDeviceSummary{"spk_default", "System Speaker", true, true},
+            AudioDeviceSummary{"mic_usb", "USB Microphone", false, false},
+        };
+    });
+    EXPECT_TRUE(CaptureAudioBridge::isRegistered());
+    const auto devs = CaptureAudioBridge::enumerateDevices();
+    EXPECT_EQ(s_enumCalls, 1);
+    ASSERT_EQ(devs.size(), 2u);
+    EXPECT_EQ(devs[0].id, "spk_default");
+    EXPECT_EQ(devs[0].name, "System Speaker");
+    EXPECT_TRUE(devs[0].systemAudio);
+    EXPECT_TRUE(devs[0].defaultDevice);
+    EXPECT_EQ(devs[1].id, "mic_usb");
+    EXPECT_FALSE(devs[1].systemAudio);
+    EXPECT_FALSE(devs[1].defaultDevice);
+
+    // 3. 置空后零悬空回调且返回空列表
+    CaptureAudioBridge::clear();
+    s_enumCalls = 0;
+    EXPECT_FALSE(CaptureAudioBridge::isRegistered());
+    EXPECT_TRUE(CaptureAudioBridge::enumerateDevices().empty());
+    EXPECT_EQ(s_enumCalls, 0);
+}
+
+TEST(CaptureBridgeMilestone4DTest, CaptureWorkflowBridgeNullSafetyDispatchAndClear) {
+    using namespace tools3000::capture;
+
+    struct State {
+        bool overlayVisible = false;
+        int startCalls = 0;
+        int setCallbackCalls = 0;
+        int isVisibleCalls = 0;
+        int cancelCalls = 0;
+        RecordScopeMode lastScope = RecordScopeMode::Region;
+        int lastDelaySec = -1;
+        RecordSelectionCallback storedCallback;
+    };
+    static State s_state;
+    s_state = State{};
+
+    struct CaptureWorkflowBridgeGuard {
+        ~CaptureWorkflowBridgeGuard() {
+            CaptureWorkflowBridge::clear();
+            s_state.storedCallback = nullptr;
+        }
+    } guard;
+
+    // 1. 未注册状态空安全
+    CaptureWorkflowBridge::clear();
+    EXPECT_FALSE(CaptureWorkflowBridge::isCaptureOverlayVisible());
+    CaptureWorkflowBridge::startRecordSelection(CaptureOptions{}, RecordScopeMode::Window, nullptr);
+    CaptureWorkflowBridge::setRecordSelectionCallback(nullptr);
+    CaptureWorkflowBridge::cancelCaptureOverlay();
+
+    // 2. 注册后转发正确性
+    CaptureWorkflowBridge::registerHandlers(
+        [](const CaptureOptions& opts, RecordScopeMode scope, RecordSelectionCallback cb) {
+            ++s_state.startCalls;
+            s_state.lastDelaySec = opts.captureDelaySeconds;
+            s_state.lastScope = scope;
+            if (cb) {
+                RecordSetupOptions setup{};
+                setup.scopeMode = scope;
+                setup.fps = 60;
+                cb(CaptureRegion{10, 20, 800, 600}, setup);
+            }
+        },
+        [](RecordSelectionCallback cb) {
+            ++s_state.setCallbackCalls;
+            s_state.storedCallback = std::move(cb);
+        },
+        []() -> bool {
+            ++s_state.isVisibleCalls;
+            return s_state.overlayVisible;
+        },
+        []() {
+            ++s_state.cancelCalls;
+            s_state.overlayVisible = false;
+        });
+
+    s_state.overlayVisible = true;
+    EXPECT_TRUE(CaptureWorkflowBridge::isCaptureOverlayVisible());
+    EXPECT_EQ(s_state.isVisibleCalls, 1);
+
+    CaptureOptions opts{};
+    opts.captureDelaySeconds = 5;
+    bool startCbInvoked = false;
+    CaptureRegion startCbRegion{};
+    int startCbFps = 0;
+    CaptureWorkflowBridge::startRecordSelection(
+        opts,
+        RecordScopeMode::Fullscreen,
+        [&](const CaptureRegion& reg, const RecordSetupOptions& setup) {
+            startCbInvoked = true;
+            startCbRegion = reg;
+            startCbFps = setup.fps;
+        });
+    EXPECT_EQ(s_state.startCalls, 1);
+    EXPECT_EQ(s_state.lastDelaySec, 5);
+    EXPECT_EQ(s_state.lastScope, RecordScopeMode::Fullscreen);
+    EXPECT_TRUE(startCbInvoked);
+    EXPECT_EQ(startCbRegion.width, 800);
+    EXPECT_EQ(startCbRegion.height, 600);
+    EXPECT_EQ(startCbFps, 60);
+
+    bool storedCbInvoked = false;
+    CaptureWorkflowBridge::setRecordSelectionCallback(
+        [&](const CaptureRegion& reg, const RecordSetupOptions&) {
+            storedCbInvoked = (reg.x == 7);
+        });
+    EXPECT_EQ(s_state.setCallbackCalls, 1);
+    ASSERT_TRUE(static_cast<bool>(s_state.storedCallback));
+    s_state.storedCallback(CaptureRegion{7, 8, 100, 100}, RecordSetupOptions{});
+    EXPECT_TRUE(storedCbInvoked);
+
+    CaptureWorkflowBridge::cancelCaptureOverlay();
+    EXPECT_EQ(s_state.cancelCalls, 1);
+    EXPECT_FALSE(CaptureWorkflowBridge::isCaptureOverlayVisible());
+
+    // 3. 置空后零悬空回调
+    CaptureWorkflowBridge::clear();
+    s_state.storedCallback = nullptr;
+    s_state.startCalls = 0;
+    s_state.setCallbackCalls = 0;
+    s_state.isVisibleCalls = 0;
+    s_state.cancelCalls = 0;
+
+    bool postClearCbCalled = false;
+    EXPECT_FALSE(CaptureWorkflowBridge::isCaptureOverlayVisible());
+    CaptureWorkflowBridge::startRecordSelection(
+        opts,
+        RecordScopeMode::Region,
+        [&](const CaptureRegion&, const RecordSetupOptions&) { postClearCbCalled = true; });
+    CaptureWorkflowBridge::setRecordSelectionCallback(
+        [&](const CaptureRegion&, const RecordSetupOptions&) { postClearCbCalled = true; });
+    CaptureWorkflowBridge::cancelCaptureOverlay();
+
+    EXPECT_EQ(s_state.startCalls, 0);
+    EXPECT_EQ(s_state.setCallbackCalls, 0);
+    EXPECT_EQ(s_state.isVisibleCalls, 0);
+    EXPECT_EQ(s_state.cancelCalls, 0);
+    EXPECT_FALSE(postClearCbCalled);
+}
+
+TEST(CaptureBridgeMilestone4DTest, PinGifLauncherNullSafetyDispatchAndClear) {
+    using namespace tools3000::capture;
+
+    static int s_launchCalls = 0;
+    static std::wstring s_lastGifPath;
+    s_launchCalls = 0;
+    s_lastGifPath.clear();
+
+    struct PinGifLauncherGuard {
+        ~PinGifLauncherGuard() { PinGifLauncher::registerHandler(nullptr); }
+    } guard;
+
+    // 1. 未注册状态空安全
+    PinGifLauncher::registerHandler(nullptr);
+    EXPECT_FALSE(PinGifLauncher::isRegistered());
+    EXPECT_FALSE(PinGifLauncher::launch(L"C:\\temp\\sample.gif"));
+    EXPECT_FALSE(PinGifLauncher::launch(L""));
+
+    // 2. 注册后：空路径前置阻断、有效路径精准转发
+    PinGifLauncher::registerHandler([](const std::wstring& gifPath) -> bool {
+        ++s_launchCalls;
+        s_lastGifPath = gifPath;
+        return true;
+    });
+    EXPECT_TRUE(PinGifLauncher::isRegistered());
+    EXPECT_FALSE(PinGifLauncher::launch(L""));
+    EXPECT_EQ(s_launchCalls, 0);
+    EXPECT_TRUE(PinGifLauncher::launch(L"C:\\temp\\demo_anim.gif"));
+    EXPECT_EQ(s_launchCalls, 1);
+    EXPECT_EQ(s_lastGifPath, L"C:\\temp\\demo_anim.gif");
+
+    // 3. 置空后零悬空回调
+    PinGifLauncher::registerHandler(nullptr);
+    s_launchCalls = 0;
+    EXPECT_FALSE(PinGifLauncher::isRegistered());
+    EXPECT_FALSE(PinGifLauncher::launch(L"C:\\temp\\demo_anim.gif"));
+    EXPECT_EQ(s_launchCalls, 0);
+}
+
+TEST(CaptureBridgeMilestone4DTest, ShortcutHintOverlayRecordingActiveCheckerLifecycle) {
+    using namespace tools3000::capture;
+
+    const auto prevCfgPath = tools3000::core::ConfigManager::instance().configFilePath();
+    const auto tempDir = std::filesystem::temp_directory_path() /
+        (L"Tools3000_ShortcutHintRecChecker_" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    std::filesystem::remove_all(tempDir, ec);
+    std::filesystem::create_directories(tempDir, ec);
+
+    struct EnvGuard {
+        std::filesystem::path prevCfg;
+        std::filesystem::path dir;
+        ~EnvGuard() {
+            auto& hint = ShortcutHintOverlay::instance();
+            hint.setRecordingActiveChecker(nullptr);
+            hint.setOwnerActiveChecker(nullptr);
+            hint.hide();
+            tools3000::core::ConfigManager::instance().shutdown();
+            if (!prevCfg.empty()) {
+                tools3000::core::ConfigManager::instance().initialize(
+                    prevCfg.parent_path(), prevCfg.filename().string());
+            }
+            std::error_code rmEc;
+            std::filesystem::remove_all(dir, rmEc);
+        }
+    } envGuard{prevCfgPath, tempDir};
+
+    ASSERT_TRUE(tools3000::core::ConfigManager::instance().initialize(tempDir));
+    tools3000::core::ConfigManager::instance().set<bool>("/capture/showShortcutHints", true);
+
+    static bool s_recActive = false;
+    static int s_recCalls = 0;
+    static int s_ownerCalls = 0;
+    s_recActive = false;
+    s_recCalls = 0;
+    s_ownerCalls = 0;
+
+    RecordingIndicator::instance().shutdown();
+    auto& hint = ShortcutHintOverlay::instance();
+    hint.setRecordingActiveChecker(nullptr);
+    hint.setOwnerActiveChecker(nullptr);
+    hint.hide();
+
+    const POINT anchor{200, 200};
+
+    // 1. 未注册任何显式 checker 时：hasExplicitCheckerFor(Recording) 为 false，
+    //    show(Recording) 不会因无宿主窗口而被守卫提前拦截
+    hint.show(ShortcutHintContext::Recording, anchor, {});
+    EXPECT_TRUE(hint.isVisible());
+    hint.hide();
+    EXPECT_FALSE(hint.isVisible());
+
+    // 2. 注册 setRecordingActiveChecker 返回 false：
+    //    hasExplicitCheckerFor(Recording / RecordingPaused) 为 true，触发守卫自动隐藏；
+    //    非录屏上下文 (CaptureSelecting) 仍不受 RecordingActiveChecker 影响
+    hint.setRecordingActiveChecker([]() -> bool {
+        ++s_recCalls;
+        return s_recActive;
+    });
+
+    s_recActive = false;
+    hint.show(ShortcutHintContext::Recording, anchor, {});
+    EXPECT_FALSE(hint.isVisible());
+    EXPECT_GE(s_recCalls, 1);
+
+    const int callsBeforePaused = s_recCalls;
+    hint.show(ShortcutHintContext::RecordingPaused, anchor, {});
+    EXPECT_FALSE(hint.isVisible());
+    EXPECT_GT(s_recCalls, callsBeforePaused);
+
+    const int callsBeforeCapture = s_recCalls;
+    hint.show(ShortcutHintContext::CaptureSelecting, anchor, {});
+    EXPECT_TRUE(hint.isVisible());
+    EXPECT_EQ(s_recCalls, callsBeforeCapture);
+    hint.hide();
+
+    // 3. 注册为 true 且同时存在返回 false 的 OwnerActiveChecker 时，
+    //    Recording/RecordingPaused 优先查询 RecordingActiveChecker；动态转为 false 后自动退场
+    hint.setOwnerActiveChecker([](ShortcutHintContext) -> bool {
+        ++s_ownerCalls;
+        return false;
+    });
+    s_recActive = true;
+    s_recCalls = 0;
+    s_ownerCalls = 0;
+
+    hint.show(ShortcutHintContext::Recording, anchor, {});
+    EXPECT_TRUE(hint.isVisible());
+    EXPECT_GE(s_recCalls, 1);
+    EXPECT_EQ(s_ownerCalls, 0);
+
+    s_recActive = false;
+    hint.updateAvoidance({});
+    EXPECT_FALSE(hint.isVisible());
+
+    // 4. 清除 RecordingActiveChecker (nullptr) 与 OwnerActiveChecker 后：
+    //    零悬空回调且 hasExplicitCheckerFor(Recording) 恢复为 false
+    hint.setOwnerActiveChecker(nullptr);
+    hint.setRecordingActiveChecker(nullptr);
+    s_recCalls = 0;
+    s_ownerCalls = 0;
+
+    hint.show(ShortcutHintContext::Recording, anchor, {});
+    EXPECT_TRUE(hint.isVisible());
+    EXPECT_EQ(s_recCalls, 0);
+    EXPECT_EQ(s_ownerCalls, 0);
+    hint.hide();
+}
+
+TEST(CaptureRecordTypesMilestone4DTest, RecordFormatAndAudioDefaultsMatchLegacyContract) {
+    using namespace tools3000::capture;
+
+    // 1. RecordFormat 枚举底层值与历史 ScreenRecorder.h 100% 一致
+    static_assert(std::is_enum_v<RecordFormat>);
+    static_assert(std::is_same_v<decltype(RecordSetupOptions::format), RecordFormat>);
+    static_assert(std::is_same_v<decltype(RecordOptions::format), RecordFormat>);
+    EXPECT_EQ(static_cast<int>(RecordFormat::MP4_H264), 0);
+    EXPECT_EQ(static_cast<int>(RecordFormat::MP4_H265), 1);
+    EXPECT_EQ(static_cast<int>(RecordFormat::WebM_VP9), 2);
+    EXPECT_EQ(static_cast<int>(RecordFormat::GIF), 3);
+
+    // 2. 音频默认采集常量（默认开启系统声音，默认关闭麦克风以保护用户隐私）
+    static_assert(kDefaultCaptureSystemAudio);
+    static_assert(!kDefaultCaptureMicrophone);
+    EXPECT_TRUE(kDefaultCaptureSystemAudio);
+    EXPECT_FALSE(kDefaultCaptureMicrophone);
+
+    // 3. RecordSetupOptions 默认常量与历史契约 100% 等价
+    const RecordSetupOptions setup{};
+    EXPECT_EQ(setup.scopeMode, RecordScopeMode::Region);
+    EXPECT_EQ(setup.format, RecordFormat::MP4_H264);
+    EXPECT_EQ(setup.preferredVideoFormat, RecordFormat::MP4_H264);
+    EXPECT_EQ(setup.fps, 30);
+    EXPECT_EQ(setup.qualityLevel, 1);
+    EXPECT_EQ(setup.bitrateMbps, 8);
+    EXPECT_FALSE(setup.showClickEffects);
+    EXPECT_TRUE(setup.showClickZoom);
+    EXPECT_TRUE(setup.includeKeycast);
+    EXPECT_EQ(setup.captureSystemAudio, kDefaultCaptureSystemAudio);
+    EXPECT_EQ(setup.captureMicrophone, kDefaultCaptureMicrophone);
+    EXPECT_TRUE(setup.microphoneDeviceId.empty());
+    EXPECT_EQ(setup.zoomEffectMode, 1);
+    EXPECT_EQ(setup.countdownSeconds, 3);
+    EXPECT_FALSE(setup.hideDesktopIcons);
+    EXPECT_FALSE(setup.hideTaskbar);
+    EXPECT_FALSE(setup.typingAutoZoom);
+    EXPECT_TRUE(setup.voiceEnhance);
+    EXPECT_TRUE(setup.studioMode);
+    EXPECT_EQ(setup.savedZoomEffectMode, 1);
+    EXPECT_FALSE(setup.requestOpenMoreSettings);
+    EXPECT_FALSE(setup.requestReselectRegion);
+    EXPECT_EQ(setup.targetWindowHwnd, nullptr);
+    EXPECT_FALSE(setup.lockTargetWindow);
+    EXPECT_TRUE(setup.captureTargetAppAudioOnly);
+
+    // 4. ScreenRecorder::RecordOptions 与 CaptureRecordTypes 单一事实源一致
+    const RecordOptions recOpts{};
+    EXPECT_EQ(recOpts.format, RecordFormat::MP4_H264);
+    EXPECT_EQ(recOpts.fps, 30);
+    EXPECT_EQ(recOpts.bitrateMbps, 8);
+    EXPECT_TRUE(recOpts.fullScreen);
+    EXPECT_EQ(recOpts.captureSystemAudio, kDefaultCaptureSystemAudio);
+    EXPECT_EQ(recOpts.captureMicrophone, kDefaultCaptureMicrophone);
+    EXPECT_EQ(recOpts.countdownSeconds, 3);
+}
+
+TEST(CaptureWorkerCommonMilestone4DTest, ConstantsAndPluginDllExportMatch) {
+    using namespace tools3000::worker;
+
+    // 1. CaptureWorkerCommon.h 核心常量契约
+    EXPECT_STREQ(Constants::kWorkerEntryExportName, "Tools3000RunCaptureWorker");
+    EXPECT_STREQ(Constants::kFlagWorkerMode, L"--worker=");
+    EXPECT_STREQ(Constants::kFlagPipeName, L"--pipe=");
+    EXPECT_STREQ(Constants::kFlagParentPid, L"--parent-pid=");
+    EXPECT_STREQ(Constants::kFlagJobFile, L"--job=");
+    EXPECT_STREQ(Constants::kModeOcr, L"ocr");
+    EXPECT_STREQ(Constants::kModeStudioExport, L"studio-export");
+    EXPECT_STREQ(Constants::kModeRecordEncode, L"record-encode");
+    EXPECT_STREQ(Constants::kModeMediaProbe, L"media-probe");
+
+    const wchar_t* argv[] = {
+        L"Tools3000.exe",
+        L"--worker=record-encode",
+        L"--parent-pid=4242",
+    };
+    EXPECT_EQ(findCliOptionValue(3, argv, Constants::kFlagWorkerMode), Constants::kModeRecordEncode);
+    EXPECT_EQ(findCliOptionValue(3, argv, Constants::kFlagParentPid), L"4242");
+
+    // 2. 与实际构建产出的 Plugin_Capture.dll 导出符号表 100% 一致
+    std::array<wchar_t, 4096> executablePath{};
+    const DWORD length = GetModuleFileNameW(
+        nullptr, executablePath.data(), static_cast<DWORD>(executablePath.size()));
+    ASSERT_GT(length, 0u);
+    ASSERT_LT(length, executablePath.size());
+
+    const auto executableDir = std::filesystem::path(executablePath.data()).parent_path();
+    const auto pluginDllPath =
+        executableDir.parent_path() / L"plugins" / executableDir.filename() / L"Plugin_Capture.dll";
+    ASSERT_TRUE(std::filesystem::exists(pluginDllPath)) << pluginDllPath.string();
+
+    HMODULE hMod = LoadLibraryExW(pluginDllPath.c_str(), nullptr, DONT_RESOLVE_DLL_REFERENCES);
+    ASSERT_NE(hMod, nullptr);
+    struct ModuleGuard {
+        HMODULE mod = nullptr;
+        ~ModuleGuard() {
+            if (mod) FreeLibrary(mod);
+        }
+    } modGuard{hMod};
+
+    EXPECT_NE(GetProcAddress(hMod, Constants::kWorkerEntryExportName), nullptr);
+    EXPECT_NE(GetProcAddress(hMod, "CreatePlugin"), nullptr);
+    EXPECT_NE(GetProcAddress(hMod, "GetPluginAbiVersion"), nullptr);
+    EXPECT_NE(GetProcAddress(hMod, "Tools3000CaptureEvalForegroundRestoreDecision"), nullptr);
+}
+
+TEST(CaptureSelectMilestone4ClosureTest, SynthesizedMoveWithoutPhysicalDragStartDoesNotAbortPostMessageDrag) {
+    using namespace tools3000::capture;
+
+    // 1. 真实物理拖拽（生产环境且确实物理按下主键起拖）：
+    //    WM_MOUSEMOVE 丢失 MK_LBUTTON 且队列无待派发 WM_LBUTTONUP 时必须保留 #580 自愈中止
+    EXPECT_TRUE(shouldAbortSelectionDragOnMoveWithoutLeftButton(
+        /*dragging=*/true,
+        /*leftButtonHeldInMsg=*/false,
+        /*hasQueuedLButtonUp=*/false,
+        /*dragStartedWithPhysicalPrimaryButton=*/true,
+        /*automatedTestOrE2eEnv=*/false));
+
+    // 持有 MK_LBUTTON、队列已有 WM_LBUTTONUP、或根本未处于拖拽中，均不得触发自愈中止
+    EXPECT_FALSE(shouldAbortSelectionDragOnMoveWithoutLeftButton(
+        true, true, false, true, false));
+    EXPECT_FALSE(shouldAbortSelectionDragOnMoveWithoutLeftButton(
+        true, false, true, true, false));
+    EXPECT_FALSE(shouldAbortSelectionDragOnMoveWithoutLeftButton(
+        false, false, false, true, false));
+
+    // 2. 合成 / PostMessageW 拖拽（起拖时未检测到物理主键按下）：
+    //    即使处于非测试环境，收到 Windows 合成 WM_MOUSEMOVE(0) 也绝不误杀选区拖拽
+    EXPECT_FALSE(shouldAbortSelectionDragOnMoveWithoutLeftButton(
+        /*dragging=*/true,
+        /*leftButtonHeldInMsg=*/false,
+        /*hasQueuedLButtonUp=*/false,
+        /*dragStartedWithPhysicalPrimaryButton=*/false,
+        /*automatedTestOrE2eEnv=*/false));
+
+    // 3. 自动化 / E2E 环境（如 TOOLS3000_E2E=1 / TOOLS3000_TEST_MODE=1）：
+    //    即便物理键位凑巧按下，也严禁在合成 WM_MOUSEMOVE(0) 抢先中断 E2E 拖拽
+    EXPECT_FALSE(shouldAbortSelectionDragOnMoveWithoutLeftButton(
+        /*dragging=*/true,
+        /*leftButtonHeldInMsg=*/false,
+        /*hasQueuedLButtonUp=*/false,
+        /*dragStartedWithPhysicalPrimaryButton=*/true,
+        /*automatedTestOrE2eEnv=*/true));
+
+    // 4. CaptureState 失去捕获复位守卫同步归零 dragStartedWithPhysicalPrimaryButton
+    CaptureState state{};
+    state.state = OverlayState::Selecting;
+    state.dragging = true;
+    state.dragSpacePanActive = true;
+    state.dragStartedWithPhysicalPrimaryButton = true;
+    state.dragStart = {10, 20};
+    state.dragEnd = {110, 120};
+    EXPECT_TRUE(resetCaptureTransientDragStatesOnCaptureLoss(state));
+    EXPECT_FALSE(state.dragging);
+    EXPECT_FALSE(state.dragSpacePanActive);
+    EXPECT_FALSE(state.dragStartedWithPhysicalPrimaryButton);
 }

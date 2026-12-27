@@ -14,6 +14,7 @@
 #include "PathMemoryManager.h"
 #include "common/SafePathProbe.h"
 #include "core/hotkey/HotkeyManager.h"
+#include "core/hotkey/InputArbitrator.h"
 #include "core/hotkey/KeyboardHook.h"
 #include "core/logger/Logger.h"
 #include "core/utils/DpiUtils.h"
@@ -378,13 +379,16 @@ void DialogEngine::syncDirectTypeInterceptor() {
 
     if (wantActive) {
         m_suppressedDirectTypeVk.store(0, std::memory_order_release);
-        tools3000::core::KeyboardHook::instance().setDirectTypeInterceptor(
-            [this](const KBDLLHOOKSTRUCT& data, WPARAM wParam) -> bool {
+        (void)tools3000::core::KeyboardHook::instance().install();
+        tools3000::core::InputArbitrator::instance().setKeyboardSlot(
+            tools3000::core::KeyboardSlotId::DirectType,
+            [this](const KBDLLHOOKSTRUCT& data, WPARAM wParam, tools3000::core::ModKey) -> bool {
                 return handleDirectTypeKey(data, wParam);
             });
     } else {
         m_suppressedDirectTypeVk.store(0, std::memory_order_release);
-        tools3000::core::KeyboardHook::instance().setDirectTypeInterceptor(nullptr);
+        tools3000::core::InputArbitrator::instance().clearKeyboardSlot(
+            tools3000::core::KeyboardSlotId::DirectType);
     }
 }
 
@@ -952,7 +956,8 @@ void DialogEngine::stop() {
     m_dynamicHooksWanted.store(false, std::memory_order_release);
     m_directTypeHookActive.store(false, std::memory_order_release);
     m_suppressedDirectTypeVk.store(0, std::memory_order_release);
-    tools3000::core::KeyboardHook::instance().setDirectTypeInterceptor(nullptr);
+    tools3000::core::InputArbitrator::instance().clearKeyboardSlot(
+        tools3000::core::KeyboardSlotId::DirectType);
     DialogNavigator::instance().cancelPendingNavigation();
 
     {

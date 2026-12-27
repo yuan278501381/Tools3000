@@ -868,7 +868,7 @@ mod tests {
         let ai_panel_src = include_str!("ai_panel.rs").replace("\r\n", "\n");
         let reminder_src = include_str!("reminder_popup.rs").replace("\r\n", "\n");
         let todo_settings_src = include_str!("../settings_media/todo_settings.rs").replace("\r\n", "\n");
-        let settings_view_src = include_str!("../settings_view.rs").replace("\r\n", "\n");
+        let settings_view_src = include_str!("../settings_view/row_renderer.rs").replace("\r\n", "\n");
 
         // 1. 48+ 列表绝不挤压顶部 8 个智能视图 + 详情抽屉防收缩保护
         assert!(todo_mod_src.contains(".id(\"todo-sidebar-scroll-body\")"));

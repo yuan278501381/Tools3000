@@ -177,17 +177,26 @@ bool MouseHook::shouldAcceptInjectedMouseEvent(ULONG_PTR extraInfo) const noexce
     }
 }
 
+MouseHook::MouseHook() {
+    InputArbitrator::instance().setMouseStatsResetHook(&MouseHook::onFullscreenGesturesChangedReset);
+}
+
 MouseHook& MouseHook::instance() {
     static MouseHook inst;
     return inst;
 }
 
 MouseHook::~MouseHook() {
+    InputArbitrator::instance().setMouseStatsResetHook(nullptr);
     uninstall();
 }
 
+void MouseHook::onFullscreenGesturesChangedReset() noexcept {
+    instance().m_hasLastStatsPt.store(false, std::memory_order_release);
+}
+
 bool MouseHook::isPaused() const {
-    return m_paused.load(std::memory_order_acquire);
+    return InputArbitrator::instance().hasContextBit(InputContextBits::kMousePaused);
 }
 
 bool MouseHook::isInstalled() const {
@@ -266,47 +275,20 @@ void MouseHook::inputThreadWorker(HANDLE readyEvent) {
     m_threadId.store(0, std::memory_order_release);
 }
 
-void MouseHook::reclaimRetiredCallbacksLocked() noexcept {
-    if (m_activeHookCalls.load(std::memory_order_seq_cst) == 0) {
-        m_retiredActivityCallbacks.clear();
-        m_retiredOverlayWheelInterceptors.clear();
-        m_retiredHotZoneInterceptors.clear();
-        m_retiredRegionDragInterceptors.clear();
-        m_retiredMouseRemapInterceptors.clear();
-        m_retiredPreInterceptors.clear();
-        m_retiredInterceptors.clear();
-        m_retiredRawMoveCallbacks.clear();
-    }
+void MouseHook::clearCallbacks() {
+    InputArbitrator::instance().clearMouseSlots();
 }
 
 void MouseHook::uninstall() {
-    // 1. 优先原子摘除回调可见指针并注销全局 Windows 鼠标底层钩子，切断新事件进入
-    {
-        std::lock_guard lock(m_callbackMutex);
-        m_hasActivityCallback.store(false, std::memory_order_release);
-        m_activityCallback.store(nullptr, std::memory_order_seq_cst);
-        m_hasOverlayWheelInterceptor.store(false, std::memory_order_release);
-        m_overlayWheelInterceptor.store(nullptr, std::memory_order_seq_cst);
-        m_hasHotZoneInterceptor.store(false, std::memory_order_release);
-        m_hotZoneInterceptor.store(nullptr, std::memory_order_seq_cst);
-        m_hasRegionDragInterceptor.store(false, std::memory_order_release);
-        m_regionDragInterceptor.store(nullptr, std::memory_order_seq_cst);
-        m_hasMouseRemapInterceptor.store(false, std::memory_order_release);
-        m_mouseRemapInterceptor.store(nullptr, std::memory_order_seq_cst);
-        m_hasPreInterceptor.store(false, std::memory_order_release);
-        m_preInterceptor.store(nullptr, std::memory_order_seq_cst);
-        m_hasInterceptor.store(false, std::memory_order_release);
-        m_interceptor.store(nullptr, std::memory_order_seq_cst);
-        m_hasRawMoveCallback.store(false, std::memory_order_release);
-        m_rawMoveCallback.store(nullptr, std::memory_order_seq_cst);
-    }
+    // 1. 优先原子摘除全部鼠标仲裁槽位并注销全局 Windows 鼠标底层钩子，切断新事件进入
+    InputArbitrator::instance().clearMouseSlots();
 
     if (HHOOK h = m_hookHandle.exchange(nullptr, std::memory_order_acq_rel)) {
         UnhookWindowsHookEx(h);
         LOG_INFO("全局独立输入线程鼠标钩子已卸载");
     }
 
-    // 2. 通知并安全等待独立输入线程完全退出后再释放闭包，彻底杜绝钩子线程 UAF
+    // 2. 通知并安全等待独立输入线程完全退出后再二次排空回收闭包，彻底杜绝钩子线程 UAF
     DWORD tid = m_threadId.exchange(0, std::memory_order_acq_rel);
     if (tid != 0) {
         PostThreadMessageW(tid, WM_QUIT, 0, 0);
@@ -315,57 +297,14 @@ void MouseHook::uninstall() {
         tools3000::core::joinWorkerWhilePumpingSentMessages(m_inputThread, 3000);
     }
 
-    // 3. 输入线程已停摆（或仅剩测试注入栈帧），安全回收回调资源
-    {
-        std::lock_guard lock(m_callbackMutex);
-        if (m_activityCallbackHolder) {
-            m_retiredActivityCallbacks.push_back(std::move(m_activityCallbackHolder));
-        }
-        if (m_overlayWheelInterceptorHolder) {
-            m_retiredOverlayWheelInterceptors.push_back(std::move(m_overlayWheelInterceptorHolder));
-        }
-        if (m_hotZoneInterceptorHolder) {
-            m_retiredHotZoneInterceptors.push_back(std::move(m_hotZoneInterceptorHolder));
-        }
-        if (m_regionDragInterceptorHolder) {
-            m_retiredRegionDragInterceptors.push_back(std::move(m_regionDragInterceptorHolder));
-        }
-        if (m_mouseRemapInterceptorHolder) {
-            m_retiredMouseRemapInterceptors.push_back(std::move(m_mouseRemapInterceptorHolder));
-        }
-        if (m_preInterceptorHolder) {
-            m_retiredPreInterceptors.push_back(std::move(m_preInterceptorHolder));
-        }
-        if (m_interceptorHolder) {
-            m_retiredInterceptors.push_back(std::move(m_interceptorHolder));
-        }
-        if (m_rawMoveCallbackHolder) {
-            m_retiredRawMoveCallbacks.push_back(std::move(m_rawMoveCallbackHolder));
-        }
-        reclaimRetiredCallbacksLocked();
-    }
+    // 3. 输入线程已停摆，安全回收全部退役回调闭包
+    clearCallbacks();
     m_lastRawMouseDevice.store(nullptr, std::memory_order_release);
     m_hasLastStatsPt.store(false, std::memory_order_release);
 }
 
 void MouseHook::fastDetachForOsShutdown() noexcept {
-    m_paused.store(true, std::memory_order_release);
-    m_hasActivityCallback.store(false, std::memory_order_release);
-    m_activityCallback.store(nullptr, std::memory_order_release);
-    m_hasOverlayWheelInterceptor.store(false, std::memory_order_release);
-    m_overlayWheelInterceptor.store(nullptr, std::memory_order_release);
-    m_hasHotZoneInterceptor.store(false, std::memory_order_release);
-    m_hotZoneInterceptor.store(nullptr, std::memory_order_release);
-    m_hasRegionDragInterceptor.store(false, std::memory_order_release);
-    m_regionDragInterceptor.store(nullptr, std::memory_order_release);
-    m_hasMouseRemapInterceptor.store(false, std::memory_order_release);
-    m_mouseRemapInterceptor.store(nullptr, std::memory_order_release);
-    m_hasPreInterceptor.store(false, std::memory_order_release);
-    m_preInterceptor.store(nullptr, std::memory_order_release);
-    m_hasInterceptor.store(false, std::memory_order_release);
-    m_interceptor.store(nullptr, std::memory_order_release);
-    m_hasRawMoveCallback.store(false, std::memory_order_release);
-    m_rawMoveCallback.store(nullptr, std::memory_order_release);
+    InputArbitrator::instance().fastDetachForOsShutdown();
 
     if (HHOOK h = m_hookHandle.exchange(nullptr, std::memory_order_acq_rel)) {
         UnhookWindowsHookEx(h);
@@ -377,115 +316,66 @@ void MouseHook::fastDetachForOsShutdown() noexcept {
 }
 
 void MouseHook::setPaused(bool paused) {
-    m_paused.store(paused, std::memory_order_release);
+    InputArbitrator::instance().setContextBit(InputContextBits::kMousePaused, paused);
 }
 
 void MouseHook::setFullscreenSuspended(bool suspended) {
-    const bool prev = m_fullscreenSuspended.exchange(suspended, std::memory_order_acq_rel);
-    if (prev != suspended) {
-        // 切入/切出全屏独占状态时复位坐标基准点，避免游戏回中或分辨率切换产生虚假跨屏位移
-        m_hasLastStatsPt.store(false, std::memory_order_release);
-    }
+    InputArbitrator::instance().setContextBit(InputContextBits::kFullscreenGestures, suspended);
 }
 
 bool MouseHook::isFullscreenSuspended() const {
-    return m_fullscreenSuspended.load(std::memory_order_relaxed);
+    return InputArbitrator::instance().hasContextBit(InputContextBits::kFullscreenGestures);
 }
 
 void MouseHook::setMouseActivityCallback(std::function<void(int, long, long)> cb) {
-    std::lock_guard lock(m_callbackMutex);
-    if (m_activityCallbackHolder) {
-        m_retiredActivityCallbacks.push_back(std::move(m_activityCallbackHolder));
+    auto& arb = InputArbitrator::instance();
+    if (!cb) {
+        arb.clearMouseSlot(MouseSlotId::MouseActivity);
+        return;
     }
-    if (cb) {
-        m_activityCallbackHolder = std::make_unique<std::function<void(int, long, long)>>(std::move(cb));
-        m_activityCallback.store(m_activityCallbackHolder.get(), std::memory_order_seq_cst);
-        m_hasActivityCallback.store(true, std::memory_order_release);
-    } else {
-        m_hasActivityCallback.store(false, std::memory_order_release);
-        m_activityCallback.store(nullptr, std::memory_order_seq_cst);
-    }
-    reclaimRetiredCallbacksLocked();
+    arb.setMouseSlot(
+        MouseSlotId::MouseActivity,
+        [fn = std::move(cb)](int, WPARAM wParam, const MSLLHOOKSTRUCT& data) -> bool {
+            int btn = -1;
+            switch (wParam) {
+                case WM_LBUTTONDOWN: btn = 0; break;
+                case WM_RBUTTONDOWN: btn = 1; break;
+                case WM_MBUTTONDOWN: btn = 2; break;
+                default: return false;
+            }
+            fn(btn, data.pt.x, data.pt.y);
+            return false;
+        });
 }
 
 void MouseHook::setRawMoveCallback(MouseRawMoveCallback cb) {
-    std::lock_guard lock(m_callbackMutex);
-    if (m_rawMoveCallbackHolder) {
-        m_retiredRawMoveCallbacks.push_back(std::move(m_rawMoveCallbackHolder));
+    auto& arb = InputArbitrator::instance();
+    if (!cb) {
+        arb.clearMouseSlot(MouseSlotId::RawMove);
+        return;
     }
-    if (cb) {
-        m_rawMoveCallbackHolder = std::make_unique<MouseRawMoveCallback>(std::move(cb));
-        m_rawMoveCallback.store(m_rawMoveCallbackHolder.get(), std::memory_order_seq_cst);
-        m_hasRawMoveCallback.store(true, std::memory_order_release);
-    } else {
-        m_hasRawMoveCallback.store(false, std::memory_order_release);
-        m_rawMoveCallback.store(nullptr, std::memory_order_seq_cst);
-    }
-    reclaimRetiredCallbacksLocked();
+    arb.setMouseSlot(
+        MouseSlotId::RawMove,
+        [fn = std::move(cb)](int, WPARAM, const MSLLHOOKSTRUCT& data) -> bool {
+            fn(data.pt.x, data.pt.y);
+            return false;
+        });
 }
 
 void MouseHook::setOverlayWheelInterceptor(MouseHookRawCallback interceptor) {
-    std::lock_guard lock(m_callbackMutex);
-    if (m_overlayWheelInterceptorHolder) {
-        m_retiredOverlayWheelInterceptors.push_back(std::move(m_overlayWheelInterceptorHolder));
-    }
-    if (interceptor) {
-        m_overlayWheelInterceptorHolder = std::make_unique<MouseHookRawCallback>(std::move(interceptor));
-        m_overlayWheelInterceptor.store(m_overlayWheelInterceptorHolder.get(), std::memory_order_seq_cst);
-        m_hasOverlayWheelInterceptor.store(true, std::memory_order_release);
-    } else {
-        m_hasOverlayWheelInterceptor.store(false, std::memory_order_release);
-        m_overlayWheelInterceptor.store(nullptr, std::memory_order_seq_cst);
-    }
-    reclaimRetiredCallbacksLocked();
+    InputArbitrator::instance().setMouseSlot(MouseSlotId::OverlayWheel, std::move(interceptor));
 }
 
 void MouseHook::setHotZoneInterceptor(MouseHookRawCallback interceptor) {
-    std::lock_guard lock(m_callbackMutex);
-    if (m_hotZoneInterceptorHolder) {
-        m_retiredHotZoneInterceptors.push_back(std::move(m_hotZoneInterceptorHolder));
-    }
-    if (interceptor) {
-        m_hotZoneInterceptorHolder = std::make_unique<MouseHookRawCallback>(std::move(interceptor));
-        m_hotZoneInterceptor.store(m_hotZoneInterceptorHolder.get(), std::memory_order_seq_cst);
-        m_hasHotZoneInterceptor.store(true, std::memory_order_release);
-    } else {
-        m_hasHotZoneInterceptor.store(false, std::memory_order_release);
-        m_hotZoneInterceptor.store(nullptr, std::memory_order_seq_cst);
-    }
-    reclaimRetiredCallbacksLocked();
+    InputArbitrator::instance().setMouseSlot(MouseSlotId::HotZone, std::move(interceptor));
 }
 
 void MouseHook::setRegionDragInterceptor(MouseHookRawCallback interceptor) {
-    std::lock_guard lock(m_callbackMutex);
-    if (m_regionDragInterceptorHolder) {
-        m_retiredRegionDragInterceptors.push_back(std::move(m_regionDragInterceptorHolder));
-    }
-    if (interceptor) {
-        m_regionDragInterceptorHolder = std::make_unique<MouseHookRawCallback>(std::move(interceptor));
-        m_regionDragInterceptor.store(m_regionDragInterceptorHolder.get(), std::memory_order_seq_cst);
-        m_hasRegionDragInterceptor.store(true, std::memory_order_release);
-    } else {
-        m_hasRegionDragInterceptor.store(false, std::memory_order_release);
-        m_regionDragInterceptor.store(nullptr, std::memory_order_seq_cst);
-    }
-    reclaimRetiredCallbacksLocked();
+    InputArbitrator::instance().setMouseSlot(MouseSlotId::RegionDrag, std::move(interceptor));
 }
 
 void MouseHook::setMouseRemapInterceptor(MouseHookRawCallback interceptor) {
-    std::lock_guard lock(m_callbackMutex);
-    if (m_mouseRemapInterceptorHolder) {
-        m_retiredMouseRemapInterceptors.push_back(std::move(m_mouseRemapInterceptorHolder));
-    }
-    if (interceptor) {
-        m_mouseRemapInterceptorHolder = std::make_unique<MouseHookRawCallback>(std::move(interceptor));
-        m_mouseRemapInterceptor.store(m_mouseRemapInterceptorHolder.get(), std::memory_order_seq_cst);
-        m_hasMouseRemapInterceptor.store(true, std::memory_order_release);
-    } else {
-        m_hasMouseRemapInterceptor.store(false, std::memory_order_release);
-        m_mouseRemapInterceptor.store(nullptr, std::memory_order_seq_cst);
-    }
-    reclaimRetiredCallbacksLocked();
+    InputArbitrator::instance().setMouseSlot(MouseSlotId::MouseRemap, std::move(interceptor));
 }
 
 void MouseHook::setLastRawMouseDevice(HANDLE hDevice) noexcept {
@@ -497,35 +387,11 @@ HANDLE MouseHook::lastRawMouseDevice() const noexcept {
 }
 
 void MouseHook::setPreInterceptor(MouseHookRawCallback interceptor) {
-    std::lock_guard lock(m_callbackMutex);
-    if (m_preInterceptorHolder) {
-        m_retiredPreInterceptors.push_back(std::move(m_preInterceptorHolder));
-    }
-    if (interceptor) {
-        m_preInterceptorHolder = std::make_unique<MouseHookRawCallback>(std::move(interceptor));
-        m_preInterceptor.store(m_preInterceptorHolder.get(), std::memory_order_seq_cst);
-        m_hasPreInterceptor.store(true, std::memory_order_release);
-    } else {
-        m_hasPreInterceptor.store(false, std::memory_order_release);
-        m_preInterceptor.store(nullptr, std::memory_order_seq_cst);
-    }
-    reclaimRetiredCallbacksLocked();
+    InputArbitrator::instance().setMouseSlot(MouseSlotId::PreIntercept, std::move(interceptor));
 }
 
 void MouseHook::setInterceptor(MouseHookRawCallback interceptor) {
-    std::lock_guard lock(m_callbackMutex);
-    if (m_interceptorHolder) {
-        m_retiredInterceptors.push_back(std::move(m_interceptorHolder));
-    }
-    if (interceptor) {
-        m_interceptorHolder = std::make_unique<MouseHookRawCallback>(std::move(interceptor));
-        m_interceptor.store(m_interceptorHolder.get(), std::memory_order_seq_cst);
-        m_hasInterceptor.store(true, std::memory_order_release);
-    } else {
-        m_hasInterceptor.store(false, std::memory_order_release);
-        m_interceptor.store(nullptr, std::memory_order_seq_cst);
-    }
-    reclaimRetiredCallbacksLocked();
+    InputArbitrator::instance().setMouseSlot(MouseSlotId::Gesture, std::move(interceptor));
 }
 
 void MouseHook::recordHookMessageStats(WPARAM wParam, POINT pt) noexcept {
@@ -571,7 +437,8 @@ LRESULT CALLBACK MouseHook::lowLevelMouseProc(int nCode, WPARAM wParam, LPARAM l
     // - 自身补发点击/拖放/长截图滚轮永远无条件放行防自环；
     // - 默认 Auto 模式在虚拟机 (VMware/VirtualBox/Hyper-V/QEMU) 或 RDP 会话自动兼容放行 (#141)，
     //   物理机保持零误触防线并支持用户在设置页显式切换 Always / Off。
-    if (data->flags & LLMHF_INJECTED) {
+    const bool isInjected = (data->flags & LLMHF_INJECTED) != 0;
+    if (isInjected) {
         if (!self.shouldAcceptInjectedMouseEvent(data->dwExtraInfo)) {
             return CallNextHookEx(h, nCode, wParam, lParam);
         }
@@ -594,167 +461,90 @@ LRESULT CALLBACK MouseHook::lowLevelMouseProc(int nCode, WPARAM wParam, LPARAM l
         EventBus::instance().publish(MouseActivityEvent{pressedButton, data->pt.x, data->pt.y});
     }
 
-    // 无焦点悬浮窗专属悬停滚轮拦截槽（仅 WM_MOUSEWHEEL / WM_MOUSEHWHEEL 执行单次原子读短路，
-    // 0 影响 1000Hz WM_MOUSEMOVE 热路径，且独立于手势暂停/全屏让位门控，杜绝无焦点浮窗悬停滚轮被连坐）。
-    if ((wParam == WM_MOUSEWHEEL || wParam == WM_MOUSEHWHEEL) &&
-        self.m_hasOverlayWheelInterceptor.load(std::memory_order_relaxed)) {
-        struct ActiveOverlayWheelGuard {
-            std::atomic<uint32_t>& counter;
-            explicit ActiveOverlayWheelGuard(std::atomic<uint32_t>& c) noexcept : counter(c) {
-                counter.fetch_add(1, std::memory_order_seq_cst);
-            }
-            ~ActiveOverlayWheelGuard() noexcept {
-                counter.fetch_sub(1, std::memory_order_release);
-            }
-        } wheelGuard{self.m_activeHookCalls};
+    auto& arb = InputArbitrator::instance();
+    struct ActiveMouseHookCallGuard {
+        InputArbitrator& arbitrator;
+        explicit ActiveMouseHookCallGuard(InputArbitrator& a) noexcept : arbitrator(a) {
+            arbitrator.enterMouseHookCall();
+        }
+        ~ActiveMouseHookCallGuard() noexcept {
+            arbitrator.leaveMouseHookCall();
+        }
+    } callGuard{arb};
 
-        auto* overlayWheel = self.m_overlayWheelInterceptor.load(std::memory_order_acquire);
-        if (overlayWheel && *overlayWheel) {
-            try {
-                if ((*overlayWheel)(nCode, wParam, *data)) {
-                    return 1;
-                }
-            } catch (const std::exception& e) {
-                LOG_ERROR("MouseHook overlay-wheel interceptor exception: {}", e.what());
-            } catch (...) {
-                LOG_ERROR("MouseHook overlay-wheel interceptor unknown exception");
-            }
+    const uint64_t ctx = arb.contextBits();
+
+    // 0. 长截图滚轮/点击手动接管观察（Slot 0：过滤注入，仅滚轮与左/右键按下）
+    if (!isInjected &&
+        (wParam == WM_MOUSEWHEEL || wParam == WM_MOUSEHWHEEL ||
+         wParam == WM_LBUTTONDOWN || wParam == WM_RBUTTONDOWN)) {
+        if (arb.dispatchMouseSlot(MouseSlotId::ScrollCaptureWheel, ctx, nCode, wParam, *data)) {
+            return 1;
         }
     }
 
-    // 屏幕触发角/贴边多模态交互拦截槽：仅离散按键与滚轮消息进入（WM_MOUSEMOVE 0 开销跳过），
-    // 独立于鼠标手势暂停门控，全屏避让由 HotCornerEngine 独立控制。
+    // 1. 划词双击/拖拽翻译触发观察（Slot 1：过滤注入）
+    if (!isInjected) {
+        if (arb.dispatchMouseSlot(MouseSlotId::SelectionTranslateMouse, ctx, nCode, wParam, *data)) {
+            return 1;
+        }
+    }
+
+    // 2. 无焦点悬浮窗专属悬停滚轮拦截槽（Slot 2：仅 WM_MOUSEWHEEL / WM_MOUSEHWHEEL）
+    if (wParam == WM_MOUSEWHEEL || wParam == WM_MOUSEHWHEEL) {
+        if (arb.dispatchMouseSlot(MouseSlotId::OverlayWheel, ctx, nCode, wParam, *data)) {
+            return 1;
+        }
+    }
+
+    // 3. 屏幕触发角/贴边多模态交互拦截槽（Slot 3：仅离散按键与滚轮消息进入，WM_MOUSEMOVE 0 开销跳过）
     const bool isHotZoneInteractiveMsg =
         wParam == WM_LBUTTONDOWN || wParam == WM_LBUTTONUP ||
         wParam == WM_RBUTTONDOWN || wParam == WM_RBUTTONUP ||
         wParam == WM_MBUTTONDOWN || wParam == WM_MBUTTONUP ||
         wParam == WM_MOUSEWHEEL;
-    if (isHotZoneInteractiveMsg &&
-        self.m_hasHotZoneInterceptor.load(std::memory_order_relaxed)) {
-        struct ActiveHotZoneGuard {
-            std::atomic<uint32_t>& counter;
-            explicit ActiveHotZoneGuard(std::atomic<uint32_t>& c) noexcept : counter(c) {
-                counter.fetch_add(1, std::memory_order_seq_cst);
-            }
-            ~ActiveHotZoneGuard() noexcept {
-                counter.fetch_sub(1, std::memory_order_release);
-            }
-        } hotZoneGuard{self.m_activeHookCalls};
-
-        auto* hotZone = self.m_hotZoneInterceptor.load(std::memory_order_acquire);
-        if (hotZone && *hotZone) {
-            try {
-                if ((*hotZone)(nCode, wParam, *data)) {
-                    return 1;
-                }
-            } catch (const std::exception& e) {
-                LOG_ERROR("MouseHook hot-zone interceptor exception: {}", e.what());
-            } catch (...) {
-                LOG_ERROR("MouseHook hot-zone interceptor unknown exception");
-            }
+    if (isHotZoneInteractiveMsg) {
+        if (arb.dispatchMouseSlot(MouseSlotId::HotZone, ctx, nCode, wParam, *data)) {
+            return 1;
         }
     }
 
-    if (!self.m_paused.load(std::memory_order_acquire) &&
-        !self.m_fullscreenSuspended.load(std::memory_order_acquire)) {
-        struct ActiveHookCallGuard {
-            std::atomic<uint32_t>& counter;
-            explicit ActiveHookCallGuard(std::atomic<uint32_t>& c) noexcept : counter(c) {
-                counter.fetch_add(1, std::memory_order_seq_cst);
-            }
-            ~ActiveHookCallGuard() noexcept {
-                counter.fetch_sub(1, std::memory_order_release);
-            }
-        } callGuard{self.m_activeHookCalls};
+    // 4. 动作流轻量透明直框鼠标拖拽拦截器（Slot 4）
+    if (arb.dispatchMouseSlot(MouseSlotId::RegionDrag, ctx, nCode, wParam, *data)) {
+        return 1;
+    }
 
-        // -1. 动作流轻量透明直框鼠标拖拽拦截器（无绑定规则时单次原子读短路，热路径 0 开销）
-        if (self.m_hasRegionDragInterceptor.load(std::memory_order_relaxed)) {
-            auto* regionDrag = self.m_regionDragInterceptor.load(std::memory_order_acquire);
-            if (regionDrag && *regionDrag) {
-                try {
-                    if ((*regionDrag)(nCode, wParam, *data)) {
-                        return 1;
-                    }
-                } catch (const std::exception& e) {
-                    LOG_ERROR("MouseHook region-drag interceptor exception: {}", e.what());
-                } catch (...) {
-                    LOG_ERROR("MouseHook region-drag interceptor unknown exception");
-                }
-            }
+    // 5. 统一鼠标按键映射拦截器（Slot 5：跳过 1000Hz WM_MOUSEMOVE）
+    if (wParam != WM_MOUSEMOVE) {
+        if (arb.dispatchMouseSlot(MouseSlotId::MouseRemap, ctx, nCode, wParam, *data)) {
+            return 1;
         }
+    }
 
-        // -0.5. 统一鼠标按键映射拦截器（位于 regionDrag 之后、preInterceptor 之前；跳过 1000Hz WM_MOUSEMOVE 保持零热路径损耗）
-        if (wParam != WM_MOUSEMOVE && self.m_hasMouseRemapInterceptor.load(std::memory_order_relaxed)) {
-            auto* mouseRemap = self.m_mouseRemapInterceptor.load(std::memory_order_acquire);
-            if (mouseRemap && *mouseRemap) {
-                try {
-                    if ((*mouseRemap)(nCode, wParam, *data)) {
-                        return 1;
-                    }
-                } catch (const std::exception& e) {
-                    LOG_ERROR("MouseHook mouse-remap interceptor exception: {}", e.what());
-                } catch (...) {
-                    LOG_ERROR("MouseHook mouse-remap interceptor unknown exception");
-                }
-            }
-        }
+    // 6. 高优先级前置拦截器（Slot 6：如电影放大活跃期 Ctrl+滚轮 调倍）
+    if (arb.dispatchMouseSlot(MouseSlotId::PreIntercept, ctx, nCode, wParam, *data)) {
+        return 1;
+    }
 
-        // 0. 高优先级前置拦截器（如电影放大活跃期 Ctrl+滚轮 调倍，平时单次原子读短路）
-        if (self.m_hasPreInterceptor.load(std::memory_order_relaxed)) {
-            auto* pre = self.m_preInterceptor.load(std::memory_order_acquire);
-            if (pre && *pre) {
-                try {
-                    if ((*pre)(nCode, wParam, *data)) {
-                        return 1;
-                    }
-                } catch (const std::exception& e) {
-                    LOG_ERROR("MouseHook pre-interceptor exception: {}", e.what());
-                } catch (...) {
-                    LOG_ERROR("MouseHook pre-interceptor unknown exception");
-                }
-            }
-        }
+    // 7. 上层鼠标手势引擎主拦截管线（Slot 7）
+    if (arb.dispatchMouseSlot(MouseSlotId::Gesture, ctx, nCode, wParam, *data)) {
+        return 1;
+    }
 
-        // 1. 优先调用上层拦截器 (如鼠标手势引擎识别管线) - 零锁争用原子派发 (<2ns)
-        if (self.m_hasInterceptor.load(std::memory_order_relaxed)) {
-            auto* interceptor = self.m_interceptor.load(std::memory_order_acquire);
-            if (interceptor && *interceptor) {
-                try {
-                    if ((*interceptor)(nCode, wParam, *data)) {
-                        return 1; // 彻底拦截，不传递给下层
-                    }
-                } catch (const std::exception& e) {
-                    LOG_ERROR("MouseHook 拦截器异常: {}", e.what());
-                } catch (...) {
-                    LOG_ERROR("MouseHook 拦截器未知异常");
-                }
-            }
-        }
+    // 8. 高频鼠标移动极速零阻塞通知（通用流核心 + Slot 8 RawMove）
+    constexpr uint64_t kMouseMotionBypassMask =
+        InputContextBits::kMousePaused |
+        InputContextBits::kFullscreenGestures |
+        InputContextBits::kWindowPickerModal |
+        InputContextBits::kSystemInterruptionMask;
+    if (wParam == WM_MOUSEMOVE && (ctx & kMouseMotionBypassMask) == 0ULL) {
+        tools3000::core::MouseStreamCore::instance().pushRawMove(data->pt.x, data->pt.y);
+        (void)arb.dispatchMouseSlot(MouseSlotId::RawMove, ctx, nCode, wParam, *data);
+    }
 
-        // 2. 高频鼠标移动极速零阻塞通知 (通用流核心纳秒级处理，0 内存分配，0 自旋锁)
-        if (wParam == WM_MOUSEMOVE) {
-            tools3000::core::MouseStreamCore::instance().pushRawMove(data->pt.x, data->pt.y);
-            if (self.m_hasRawMoveCallback.load(std::memory_order_relaxed)) {
-                auto* moveCb = self.m_rawMoveCallback.load(std::memory_order_acquire);
-                if (moveCb && *moveCb) {
-                    (*moveCb)(data->pt.x, data->pt.y);
-                }
-            }
-        }
-
-        // 3. 仅在按键按下时分发活动回调（保留 m_activityCallback 与暂停/全屏/拦截器原有门控语义）
-        if (pressedButton != -1 && self.m_hasActivityCallback.load(std::memory_order_relaxed)) {
-            auto* cb = self.m_activityCallback.load(std::memory_order_acquire);
-            if (cb && *cb) {
-                try {
-                    (*cb)(pressedButton, data->pt.x, data->pt.y);
-                } catch (const std::exception& e) {
-                    LOG_ERROR("MouseHook 活动事件分发异常: {}", e.what());
-                } catch (...) {
-                    LOG_ERROR("MouseHook 活动事件分发未知异常");
-                }
-            }
-        }
+    // 9. 按钮按下活动回调（Slot 9 MouseActivity）
+    if (pressedButton != -1) {
+        (void)arb.dispatchMouseSlot(MouseSlotId::MouseActivity, ctx, nCode, wParam, *data);
     }
 
     return CallNextHookEx(h, nCode, wParam, lParam);

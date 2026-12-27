@@ -154,19 +154,19 @@ impl BackupScopeDraft {
 impl SettingsAppView {
     fn current_backup_scope_draft(&self) -> BackupScopeDraft {
         BackupScopeDraft {
-            include_settings: self.backup_scope_settings,
-            include_gesture_scripts: self.backup_scope_gesture_scripts,
-            include_todo: self.backup_scope_todo,
-            include_clipboard: self.backup_scope_clipboard,
-            include_api_secrets: self.backup_scope_api_secrets,
-            preserve_machine_local_paths: self.backup_scope_preserve_local_paths,
-            clipboard_text: self.backup_scope_clip_text,
-            clipboard_color: self.backup_scope_clip_color,
-            clipboard_image: self.backup_scope_clip_image,
-            clipboard_file: self.backup_scope_clip_file,
-            clipboard_max_image_kb: self.backup_scope_clip_max_img_kb,
-            clipboard_max_total_image_mb: self.backup_scope_clip_max_total_mb,
-            clipboard_max_items: self.backup_scope_clip_max_items,
+            include_settings: self.backup_page.backup_scope_settings,
+            include_gesture_scripts: self.backup_page.backup_scope_gesture_scripts,
+            include_todo: self.backup_page.backup_scope_todo,
+            include_clipboard: self.backup_page.backup_scope_clipboard,
+            include_api_secrets: self.backup_page.backup_scope_api_secrets,
+            preserve_machine_local_paths: self.backup_page.backup_scope_preserve_local_paths,
+            clipboard_text: self.backup_page.backup_scope_clip_text,
+            clipboard_color: self.backup_page.backup_scope_clip_color,
+            clipboard_image: self.backup_page.backup_scope_clip_image,
+            clipboard_file: self.backup_page.backup_scope_clip_file,
+            clipboard_max_image_kb: self.backup_page.backup_scope_clip_max_img_kb,
+            clipboard_max_total_image_mb: self.backup_page.backup_scope_clip_max_total_mb,
+            clipboard_max_items: self.backup_page.backup_scope_clip_max_items,
         }
     }
 
@@ -179,47 +179,47 @@ impl SettingsAppView {
     pub(in crate::views::settings_view) fn hydrate_backup_scope(&mut self, settings: &Value) {
         let mut draft = self.current_backup_scope_draft();
         draft.apply_from_settings(settings);
-        self.backup_scope_settings = draft.include_settings;
-        self.backup_scope_gesture_scripts = draft.include_gesture_scripts;
-        self.backup_scope_todo = draft.include_todo;
-        self.backup_scope_clipboard = draft.include_clipboard;
-        self.backup_scope_api_secrets = draft.include_api_secrets;
-        self.backup_scope_preserve_local_paths = draft.preserve_machine_local_paths;
-        self.backup_scope_clip_text = draft.clipboard_text;
-        self.backup_scope_clip_color = draft.clipboard_color;
-        self.backup_scope_clip_image = draft.clipboard_image;
-        self.backup_scope_clip_file = draft.clipboard_file;
-        self.backup_scope_clip_max_img_kb = draft.clipboard_max_image_kb;
-        self.backup_scope_clip_max_total_mb = draft.clipboard_max_total_image_mb;
-        self.backup_scope_clip_max_items = draft.clipboard_max_items;
+        self.backup_page.backup_scope_settings = draft.include_settings;
+        self.backup_page.backup_scope_gesture_scripts = draft.include_gesture_scripts;
+        self.backup_page.backup_scope_todo = draft.include_todo;
+        self.backup_page.backup_scope_clipboard = draft.include_clipboard;
+        self.backup_page.backup_scope_api_secrets = draft.include_api_secrets;
+        self.backup_page.backup_scope_preserve_local_paths = draft.preserve_machine_local_paths;
+        self.backup_page.backup_scope_clip_text = draft.clipboard_text;
+        self.backup_page.backup_scope_clip_color = draft.clipboard_color;
+        self.backup_page.backup_scope_clip_image = draft.clipboard_image;
+        self.backup_page.backup_scope_clip_file = draft.clipboard_file;
+        self.backup_page.backup_scope_clip_max_img_kb = draft.clipboard_max_image_kb;
+        self.backup_page.backup_scope_clip_max_total_mb = draft.clipboard_max_total_image_mb;
+        self.backup_page.backup_scope_clip_max_items = draft.clipboard_max_items;
     }
 
     fn has_any_clipboard_subtype_selected(&self) -> bool {
-        self.backup_scope_clip_text
-            || self.backup_scope_clip_color
-            || self.backup_scope_clip_image
-            || self.backup_scope_clip_file
+        self.backup_page.backup_scope_clip_text
+            || self.backup_page.backup_scope_clip_color
+            || self.backup_page.backup_scope_clip_image
+            || self.backup_page.backup_scope_clip_file
     }
 
     pub(super) fn has_any_backup_scope_selected(&self) -> bool {
-        self.backup_scope_settings
-            || self.backup_scope_gesture_scripts
-            || self.backup_scope_todo
-            || (self.backup_scope_clipboard && self.has_any_clipboard_subtype_selected())
+        self.backup_page.backup_scope_settings
+            || self.backup_page.backup_scope_gesture_scripts
+            || self.backup_page.backup_scope_todo
+            || (self.backup_page.backup_scope_clipboard && self.has_any_clipboard_subtype_selected())
     }
 
     fn selected_scope_module_count(&self) -> usize {
         let mut n = 0usize;
-        if self.backup_scope_settings {
+        if self.backup_page.backup_scope_settings {
             n += 1;
         }
-        if self.backup_scope_gesture_scripts {
+        if self.backup_page.backup_scope_gesture_scripts {
             n += 1;
         }
-        if self.backup_scope_todo {
+        if self.backup_page.backup_scope_todo {
             n += 1;
         }
-        if self.backup_scope_clipboard && self.has_any_clipboard_subtype_selected() {
+        if self.backup_page.backup_scope_clipboard && self.has_any_clipboard_subtype_selected() {
             n += 1;
         }
         n
@@ -233,7 +233,7 @@ impl SettingsAppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.backup_local_busy = false;
+        self.backup_page.backup_local_busy = false;
         let cancelled = val
             .get("cancelled")
             .or_else(|| val.get("canceled"))
@@ -292,13 +292,13 @@ impl SettingsAppView {
                     .map(String::from);
 
                 if requires_pass {
-                    let was_prompting_same = self.backup_local_requires_passphrase
-                        && self.backup_local_inspect_path.as_deref() == file_path.as_deref();
+                    let was_prompting_same = self.backup_page.backup_local_requires_passphrase
+                        && self.backup_page.backup_local_inspect_path.as_deref() == file_path.as_deref();
                     if let Some(p) = file_path {
-                        self.backup_local_inspect_path = Some(p);
+                        self.backup_page.backup_local_inspect_path = Some(p);
                     }
-                    self.backup_local_requires_passphrase = true;
-                    self.backup_local_inspect_summary = val.get("summary").cloned();
+                    self.backup_page.backup_local_requires_passphrase = true;
+                    self.backup_page.backup_local_inspect_summary = val.get("summary").cloned();
                     if was_prompting_same {
                         let err = val
                             .get("error")
@@ -314,10 +314,10 @@ impl SettingsAppView {
                     }
                 } else if ok {
                     if let Some(p) = file_path {
-                        self.backup_local_inspect_path = Some(p);
+                        self.backup_page.backup_local_inspect_path = Some(p);
                     }
-                    self.backup_local_requires_passphrase = false;
-                    self.backup_local_inspect_summary = val.get("summary").cloned();
+                    self.backup_page.backup_local_requires_passphrase = false;
+                    self.backup_page.backup_local_inspect_summary = val.get("summary").cloned();
                     self.toast_text = Some((
                         i18n::tr_zh_str("备份包核验通过，请确认上方勾选范围后点击还原"),
                         false,
@@ -355,9 +355,9 @@ impl SettingsAppView {
                         ],
                     );
                     self.toast_text = Some((msg, false));
-                    self.backup_local_inspect_path = None;
-                    self.backup_local_inspect_summary = None;
-                    self.backup_local_requires_passphrase = false;
+                    self.backup_page.backup_local_inspect_path = None;
+                    self.backup_page.backup_local_inspect_summary = None;
+                    self.backup_page.backup_local_requires_passphrase = false;
                     if let Some(inp) = self.try_lazy_input(LazyInputSlot::BackupRestorePass).cloned() {
                         inp.update(cx, |st, cx| st.set_value("", window, cx));
                     }
@@ -410,7 +410,7 @@ impl SettingsAppView {
             .map(format_utc_iso_or_http_to_local)
             .unwrap_or_default();
 
-        let status_subtitle = if let Some(st) = &self.backup_last_status {
+        let status_subtitle = if let Some(st) = &self.backup_page.backup_last_status {
             st.clone()
         } else if !last_backup_at.is_empty() {
             i18n::tr_zh_fmt_str(
@@ -427,7 +427,7 @@ impl SettingsAppView {
             })
         };
 
-        let has_encrypted_snapshot = self.backup_snapshots.iter().any(|snap| {
+        let has_encrypted_snapshot = self.backup_page.backup_snapshots.iter().any(|snap| {
             let fname = snap
                 .get("fileName")
                 .or_else(|| snap.get("name"))
@@ -489,9 +489,9 @@ impl SettingsAppView {
                             )
                             .child(
                                 Switch::new("bak-master-en")
-                                    .checked(self.backup_enabled)
+                                    .checked(self.backup_page.backup_enabled)
                                     .on_change(cx.listener(|this, checked, _, cx| {
-                                        this.backup_enabled = *checked;
+                                        this.backup_page.backup_enabled = *checked;
                                         cx.notify();
                                     })),
                             ),
@@ -524,12 +524,12 @@ impl SettingsAppView {
                             ),
                     )
                     .child(status_pill(
-                        if self.backup_enabled {
+                        if self.backup_page.backup_enabled {
                             pal.success
                         } else {
                             pal.text_muted
                         },
-                        if self.backup_enabled {
+                        if self.backup_page.backup_enabled {
                             i18n::tr_zh_str("云端同步已开启")
                         } else {
                             i18n::tr_zh_str("未启用云端同步")
@@ -543,7 +543,7 @@ impl SettingsAppView {
                     .w_full()
                     .flex_wrap()
                     .children(providers.into_iter().map(|(pid, lbl)| {
-                        let active = self.backup_provider == pid;
+                        let active = self.backup_page.backup_provider == pid;
                         let next_p = pid.to_string();
                         segmented_item(
                             SharedString::from(format!("bak-prov-{pid}")),
@@ -554,13 +554,13 @@ impl SettingsAppView {
                         )
                         .flex_1()
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.backup_provider = next_p.clone();
+                            this.backup_page.backup_provider = next_p.clone();
                             cx.notify();
                         }))
                     })),
             )
             // 通道表单主体
-            .child(match self.backup_provider.as_str() {
+            .child(match self.backup_page.backup_provider.as_str() {
                 "folder" => v_flex()
                     .gap(px(10.0))
                     .child(
@@ -626,7 +626,7 @@ impl SettingsAppView {
                                     })),
                             ),
                     )
-                    .when(!self.backup_detected_folders.is_empty(), |col| {
+                    .when(!self.backup_page.backup_detected_folders.is_empty(), |col| {
                         col.child(
                             h_dir()
                                 .gap(px(6.0))
@@ -639,7 +639,7 @@ impl SettingsAppView {
                                         .text_color(pal.text_muted)
                                         .child(i18n::tr_zh_str("自动探测到的同步盘：")),
                                 )
-                                .children(self.backup_detected_folders.iter().enumerate().map(|(idx, f)| {
+                                .children(self.backup_page.backup_detected_folders.iter().enumerate().map(|(idx, f)| {
                                     let name = f
                                         .get("label")
                                         .or_else(|| f.get("name"))
@@ -858,9 +858,9 @@ impl SettingsAppView {
                             )
                             .child(
                                 Switch::new("bak-s3-pathstyle")
-                                    .checked(self.backup_s3_path_style)
+                                    .checked(self.backup_page.backup_s3_path_style)
                                     .on_change(cx.listener(|this, checked, _, cx| {
-                                        this.backup_s3_path_style = *checked;
+                                        this.backup_page.backup_s3_path_style = *checked;
                                         cx.notify();
                                     })),
                             ),
@@ -906,9 +906,9 @@ impl SettingsAppView {
                                     .child(
                                         std_button("bak-keep-dec", "-", BTN_H_COMPACT)
                                             .outline()
-                                            .disabled(self.backup_keep_count <= 1)
+                                            .disabled(self.backup_page.backup_keep_count <= 1)
                                             .on_click(cx.listener(|this, _, _, cx| {
-                                                this.backup_keep_count = (this.backup_keep_count - 1).clamp(1, 100);
+                                                this.backup_page.backup_keep_count = (this.backup_page.backup_keep_count - 1).clamp(1, 100);
                                                 cx.notify();
                                             })),
                                     )
@@ -930,15 +930,15 @@ impl SettingsAppView {
                                             .text_color(pal.text_primary)
                                             .child(i18n::tr_zh_fmt_str(
                                                 "{{v1}} 份",
-                                                &[("v1", &self.backup_keep_count.clamp(1, 100).to_string())],
+                                                &[("v1", &self.backup_page.backup_keep_count.clamp(1, 100).to_string())],
                                             )),
                                     )
                                     .child(
                                         std_button("bak-keep-inc", "+", BTN_H_COMPACT)
                                             .outline()
-                                            .disabled(self.backup_keep_count >= 100)
+                                            .disabled(self.backup_page.backup_keep_count >= 100)
                                             .on_click(cx.listener(|this, _, _, cx| {
-                                                this.backup_keep_count = (this.backup_keep_count + 1).clamp(1, 100);
+                                                this.backup_page.backup_keep_count = (this.backup_page.backup_keep_count + 1).clamp(1, 100);
                                                 cx.notify();
                                             })),
                                     ),
@@ -962,7 +962,7 @@ impl SettingsAppView {
                                             .child(i18n::tr_zh_str("AES-256-GCM 端到端加密备份")),
                                     )
                                     .child(saved_secret_badge(
-                                        (self.backup_encrypt || self.backup_local_export_encrypt) && has_enc_pass,
+                                        (self.backup_page.backup_encrypt || self.backup_page.backup_local_export_encrypt) && has_enc_pass,
                                     )),
                             )
                             .child(
@@ -983,9 +983,9 @@ impl SettingsAppView {
                                             )
                                             .child(
                                                 Switch::new("bak-auto-exit")
-                                                    .checked(self.backup_auto_on_exit)
+                                                    .checked(self.backup_page.backup_auto_on_exit)
                                                     .on_change(cx.listener(|this, checked, _, cx| {
-                                                        this.backup_auto_on_exit = *checked;
+                                                        this.backup_page.backup_auto_on_exit = *checked;
                                                         cx.notify();
                                                     })),
                                             ),
@@ -1003,16 +1003,16 @@ impl SettingsAppView {
                                             )
                                             .child(
                                                 Switch::new("bak-encrypt-sw")
-                                                    .checked(self.backup_encrypt)
+                                                    .checked(self.backup_page.backup_encrypt)
                                                     .on_change(cx.listener(|this, checked, _, cx| {
-                                                        this.backup_encrypt = *checked;
+                                                        this.backup_page.backup_encrypt = *checked;
                                                         cx.notify();
                                                     })),
                                             ),
                                     ),
                             ),
                     )
-                    .when(!self.backup_encrypt && has_encrypted_snapshot, |col| {
+                    .when(!self.backup_page.backup_encrypt && has_encrypted_snapshot, |col| {
                         col.child(notice_banner(
                             "lock",
                             pal.warning,
@@ -1022,12 +1022,12 @@ impl SettingsAppView {
                         ))
                     })
                     .when(
-                        self.backup_encrypt || self.backup_local_export_encrypt || has_encrypted_snapshot,
+                        self.backup_page.backup_encrypt || self.backup_page.backup_local_export_encrypt || has_encrypted_snapshot,
                         |col| {
                             col.child(
                                 v_flex()
                                     .gap(px(4.0))
-                                    .when(!self.backup_encrypt && has_encrypted_snapshot, |inner| {
+                                    .when(!self.backup_page.backup_encrypt && has_encrypted_snapshot, |inner| {
                                         inner.child(
                                             h_dir()
                                                 .items_center()
@@ -1093,7 +1093,7 @@ impl SettingsAppView {
                         std_button("bak-run-now-btn", i18n::t_or("", "立即上传备份", "Upload Backup"), BTN_H_STANDARD)
                             .primary()
                             .icon(t3k_btn_icon("upload"))
-                            .disabled(self.backup_sync_busy || !self.has_any_backup_scope_selected())
+                            .disabled(self.backup_page.backup_sync_busy || !self.has_any_backup_scope_selected())
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.trigger_backup_now(window, cx);
                             })),
@@ -1102,7 +1102,7 @@ impl SettingsAppView {
                         std_button("bak-list-snaps", i18n::t_or("", "从云端恢复", "Restore from Cloud"), BTN_H_STANDARD)
                             .outline()
                             .icon(t3k_btn_icon("download"))
-                            .disabled(self.backup_sync_busy || !self.has_any_backup_scope_selected())
+                            .disabled(self.backup_page.backup_sync_busy || !self.has_any_backup_scope_selected())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 let payload = this.build_backup_payload(cx);
                                 this.fetch_rpc_into("_backup_snapshots", "backup.listSnapshots", payload, cx);
@@ -1113,7 +1113,7 @@ impl SettingsAppView {
                     ),
             )
             // 已拉取的云端快照列表（兼容 .t3kpack / .enc.t3kpack / .t3kbak / .enc.t3kbak，恢复透传当前 scope）
-            .when(!self.backup_snapshots.is_empty(), |col| {
+            .when(!self.backup_page.backup_snapshots.is_empty(), |col| {
                 col.child(
                     v_flex()
                         .pt(px(4.0))
@@ -1132,7 +1132,7 @@ impl SettingsAppView {
                                         .text_color(pal.text_muted)
                                         .child(i18n::tr_zh_fmt_str(
                                             "可用云端快照 ({{count}})",
-                                            &[("count", &self.backup_snapshots.len().to_string())],
+                                            &[("count", &self.backup_page.backup_snapshots.len().to_string())],
                                         )),
                                 )
                                 .child(
@@ -1143,13 +1143,13 @@ impl SettingsAppView {
                                     )
                                     .ghost()
                                     .icon(t3k_btn_icon("download"))
-                                    .disabled(self.backup_sync_busy || !self.has_any_backup_scope_selected())
+                                    .disabled(self.backup_page.backup_sync_busy || !self.has_any_backup_scope_selected())
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.trigger_manual_sync("pull_latest", window, cx);
                                     })),
                                 ),
                         )
-                        .children(self.backup_snapshots.iter().enumerate().map(|(i, snap)| {
+                        .children(self.backup_page.backup_snapshots.iter().enumerate().map(|(i, snap)| {
                             let sid = snap
                                 .get("id")
                                 .or_else(|| snap.get("snapshotId"))
@@ -1287,7 +1287,7 @@ impl SettingsAppView {
     fn render_backup_scope_section(&self, pal: GpuiPalette, cx: &mut Context<Self>) -> Div {
         let selected_count = self.selected_scope_module_count();
         let any_scope = self.has_any_backup_scope_selected();
-        let clip_no_subtype = self.backup_scope_clipboard && !self.has_any_clipboard_subtype_selected();
+        let clip_no_subtype = self.backup_page.backup_scope_clipboard && !self.has_any_clipboard_subtype_selected();
 
         let render_scope_tile = |id: &'static str,
                                  icon: &'static str,
@@ -1364,10 +1364,10 @@ impl SettingsAppView {
             "bak-scope-settings",
             "settings",
             i18n::tr_zh_str("基础设置（通用偏好、快捷键、手势、动作流、超级面板、文本扩展短语、翻译生词本与 WindowKit）"),
-            self.backup_scope_settings,
+            self.backup_page.backup_scope_settings,
             cx,
             |this, cx| {
-                this.backup_scope_settings = !this.backup_scope_settings;
+                this.backup_page.backup_scope_settings = !this.backup_page.backup_scope_settings;
                 cx.notify();
             },
         );
@@ -1375,10 +1375,10 @@ impl SettingsAppView {
             "bak-scope-lua",
             "code",
             i18n::tr_zh_str("自定义手势 Lua 脚本"),
-            self.backup_scope_gesture_scripts,
+            self.backup_page.backup_scope_gesture_scripts,
             cx,
             |this, cx| {
-                this.backup_scope_gesture_scripts = !this.backup_scope_gesture_scripts;
+                this.backup_page.backup_scope_gesture_scripts = !this.backup_page.backup_scope_gesture_scripts;
                 cx.notify();
             },
         );
@@ -1386,10 +1386,10 @@ impl SettingsAppView {
             "bak-scope-todo",
             "square-check",
             i18n::tr_zh_str("待办清单 (To Do)"),
-            self.backup_scope_todo,
+            self.backup_page.backup_scope_todo,
             cx,
             |this, cx| {
-                this.backup_scope_todo = !this.backup_scope_todo;
+                this.backup_page.backup_scope_todo = !this.backup_page.backup_scope_todo;
                 cx.notify();
             },
         );
@@ -1397,10 +1397,10 @@ impl SettingsAppView {
             "bak-scope-clipboard",
             "clipboard-list",
             i18n::tr_zh_str("历史剪贴板"),
-            self.backup_scope_clipboard,
+            self.backup_page.backup_scope_clipboard,
             cx,
             |this, cx| {
-                this.backup_scope_clipboard = !this.backup_scope_clipboard;
+                this.backup_page.backup_scope_clipboard = !this.backup_page.backup_scope_clipboard;
                 cx.notify();
             },
         );
@@ -1472,7 +1472,7 @@ impl SettingsAppView {
                     .child(tile_clipboard),
             )
             // 剪贴板分类型细粒度子面板
-            .when(self.backup_scope_clipboard, |col| {
+            .when(self.backup_page.backup_scope_clipboard, |col| {
                 col.child(
                     v_flex()
                         .w_full()
@@ -1509,7 +1509,7 @@ impl SettingsAppView {
                                     pal.text_muted,
                                     i18n::tr_zh_fmt_str(
                                         "最多同步最近 {{count}} 条",
-                                        &[("count", &self.backup_scope_clip_max_items.clamp(10, 5000).to_string())],
+                                        &[("count", &self.backup_page.backup_scope_clip_max_items.clamp(10, 5000).to_string())],
                                     ),
                                     pal,
                                 )),
@@ -1523,11 +1523,11 @@ impl SettingsAppView {
                                     selectable_chip(
                                         "bak-clip-text",
                                         i18n::tr_zh_str("纯文本与富文本"),
-                                        self.backup_scope_clip_text,
+                                        self.backup_page.backup_scope_clip_text,
                                         pal,
                                     )
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.backup_scope_clip_text = !this.backup_scope_clip_text;
+                                        this.backup_page.backup_scope_clip_text = !this.backup_page.backup_scope_clip_text;
                                         cx.notify();
                                     })),
                                 )
@@ -1535,11 +1535,11 @@ impl SettingsAppView {
                                     selectable_chip(
                                         "bak-clip-color",
                                         i18n::tr_zh_str("颜色条目"),
-                                        self.backup_scope_clip_color,
+                                        self.backup_page.backup_scope_clip_color,
                                         pal,
                                     )
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.backup_scope_clip_color = !this.backup_scope_clip_color;
+                                        this.backup_page.backup_scope_clip_color = !this.backup_page.backup_scope_clip_color;
                                         cx.notify();
                                     })),
                                 )
@@ -1547,11 +1547,11 @@ impl SettingsAppView {
                                     selectable_chip(
                                         "bak-clip-image",
                                         i18n::tr_zh_str("图片媒体"),
-                                        self.backup_scope_clip_image,
+                                        self.backup_page.backup_scope_clip_image,
                                         pal,
                                     )
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.backup_scope_clip_image = !this.backup_scope_clip_image;
+                                        this.backup_page.backup_scope_clip_image = !this.backup_page.backup_scope_clip_image;
                                         cx.notify();
                                     })),
                                 )
@@ -1559,11 +1559,11 @@ impl SettingsAppView {
                                     selectable_chip(
                                         "bak-clip-file",
                                         i18n::tr_zh_str("文件路径引用（仅路径）"),
-                                        self.backup_scope_clip_file,
+                                        self.backup_page.backup_scope_clip_file,
                                         pal,
                                     )
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.backup_scope_clip_file = !this.backup_scope_clip_file;
+                                        this.backup_page.backup_scope_clip_file = !this.backup_page.backup_scope_clip_file;
                                         cx.notify();
                                     })),
                                 ),
@@ -1586,7 +1586,7 @@ impl SettingsAppView {
                                     ),
                             )
                         })
-                        .when(self.backup_scope_clip_image, |inner| {
+                        .when(self.backup_page.backup_scope_clip_image, |inner| {
                             inner
                                 .child(flat_divider(pal))
                                 .child(
@@ -1611,7 +1611,7 @@ impl SettingsAppView {
                                                 .child(
                                                     segmented_track(pal).children(
                                                         CLIP_MAX_IMAGE_KB_PRESETS.iter().map(|&(kb, lbl)| {
-                                                            let active = self.backup_scope_clip_max_img_kb == kb;
+                                                            let active = self.backup_page.backup_scope_clip_max_img_kb == kb;
                                                             segmented_item(
                                                                 SharedString::from(format!("bak-clip-imgkb-{kb}")),
                                                                 lbl,
@@ -1620,7 +1620,7 @@ impl SettingsAppView {
                                                                 pal,
                                                             )
                                                             .on_click(cx.listener(move |this, _, _, cx| {
-                                                                this.backup_scope_clip_max_img_kb = kb;
+                                                                this.backup_page.backup_scope_clip_max_img_kb = kb;
                                                                 cx.notify();
                                                             }))
                                                         }),
@@ -1642,7 +1642,7 @@ impl SettingsAppView {
                                                 .child(
                                                     segmented_track(pal).children(
                                                         CLIP_MAX_TOTAL_MB_PRESETS.iter().map(|&(mb, lbl)| {
-                                                            let active = self.backup_scope_clip_max_total_mb == mb;
+                                                            let active = self.backup_page.backup_scope_clip_max_total_mb == mb;
                                                             segmented_item(
                                                                 SharedString::from(format!("bak-clip-totmb-{mb}")),
                                                                 lbl,
@@ -1651,7 +1651,7 @@ impl SettingsAppView {
                                                                 pal,
                                                             )
                                                             .on_click(cx.listener(move |this, _, _, cx| {
-                                                                this.backup_scope_clip_max_total_mb = mb;
+                                                                this.backup_page.backup_scope_clip_max_total_mb = mb;
                                                                 cx.notify();
                                                             }))
                                                         }),
@@ -1721,7 +1721,7 @@ impl SettingsAppView {
             inp.update(cx, |st, cx| st.set_value("", window, cx));
         }
         self.ui_flags.insert("gen_simple_open_backup".into(), true);
-        self.backup_local_busy = true;
+        self.backup_page.backup_local_busy = true;
         let fname = path
             .file_name()
             .and_then(|n| n.to_str())
@@ -1756,7 +1756,7 @@ impl SettingsAppView {
     ) -> Stateful<Div> {
         let any_scope = self.has_any_backup_scope_selected();
         let preview_card = self
-            .backup_local_inspect_path
+            .backup_page.backup_local_inspect_path
             .as_ref()
             .map(|p| self.render_local_inspect_card(p, pal, has_enc_pass, cx));
 
@@ -1810,9 +1810,9 @@ impl SettingsAppView {
                             )
                             .child(
                                 Switch::new("bak-local-export-enc")
-                                    .checked(self.backup_local_export_encrypt)
+                                    .checked(self.backup_page.backup_local_export_encrypt)
                                     .on_change(cx.listener(|this, checked, _, cx| {
-                                        this.backup_local_export_encrypt = *checked;
+                                        this.backup_page.backup_local_export_encrypt = *checked;
                                         cx.notify();
                                     })),
                             ),
@@ -1832,7 +1832,7 @@ impl SettingsAppView {
                         )
                         .primary()
                         .icon(t3k_btn_icon("download"))
-                        .disabled(self.backup_local_busy || !any_scope)
+                        .disabled(self.backup_page.backup_local_busy || !any_scope)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if !is_ipc_connected() {
                                 this.toast_text = Some((
@@ -1850,7 +1850,7 @@ impl SettingsAppView {
                                 cx.notify();
                                 return;
                             }
-                            let pass = if this.backup_local_export_encrypt {
+                            let pass = if this.backup_page.backup_local_export_encrypt {
                                 let p = this
                                     .lazy_input_value(LazyInputSlot::BackupPassphrase, cx)
                                     .trim()
@@ -1867,13 +1867,13 @@ impl SettingsAppView {
                             } else {
                                 String::new()
                             };
-                            this.backup_local_busy = true;
+                            this.backup_page.backup_local_busy = true;
                             this.toast_text = Some((i18n::tr_zh_str("正在生成本地备份包..."), false));
                             let q = this.pending_action_results.clone();
                             let dirty = this.async_dirty.clone();
                             let payload = json!({
                                 "scope": this.build_backup_scope_json(),
-                                "encrypt": this.backup_local_export_encrypt,
+                                "encrypt": this.backup_page.backup_local_export_encrypt,
                                 "passphrase": pass,
                             });
                             call_rpc("settings", "backup.exportLocalPackage", payload, move |v| {
@@ -1893,7 +1893,7 @@ impl SettingsAppView {
                         )
                         .outline()
                         .icon(t3k_btn_icon("folder-open"))
-                        .disabled(self.backup_local_busy)
+                        .disabled(self.backup_page.backup_local_busy)
                         .on_click(cx.listener(|this, _, window, cx| {
                             if !is_ipc_connected() {
                                 this.toast_text = Some((
@@ -1906,7 +1906,7 @@ impl SettingsAppView {
                             if let Some(inp) = this.try_lazy_input(LazyInputSlot::BackupRestorePass).cloned() {
                                 inp.update(cx, |st, cx| st.set_value("", window, cx));
                             }
-                            this.backup_local_busy = true;
+                            this.backup_page.backup_local_busy = true;
                             let q = this.pending_action_results.clone();
                             let dirty = this.async_dirty.clone();
                             call_rpc("settings", "backup.inspectLocalFile", json!({ "path": "" }), move |v| {
@@ -1919,7 +1919,7 @@ impl SettingsAppView {
                         })),
                     ),
             )
-            .when(self.backup_local_export_encrypt && !has_enc_pass, |col| {
+            .when(self.backup_page.backup_local_export_encrypt && !has_enc_pass, |col| {
                 col.child(
                     h_dir()
                         .gap(px(6.0))
@@ -1953,9 +1953,9 @@ impl SettingsAppView {
         let base_name = extract_file_basename(inspect_path).to_string();
         let path_for_unlock = inspect_path.to_string();
         let path_for_import = inspect_path.to_string();
-        let summary = self.backup_local_inspect_summary.as_ref();
+        let summary = self.backup_page.backup_local_inspect_summary.as_ref();
 
-        let is_encrypted = self.backup_local_requires_passphrase
+        let is_encrypted = self.backup_page.backup_local_requires_passphrase
             || summary
                 .and_then(|s| s.get("encrypted"))
                 .and_then(Value::as_bool)
@@ -2055,8 +2055,8 @@ impl SettingsAppView {
             || gesture_scripts > 0
             || has_todo
             || has_clipboard;
-        let can_confirm_import = !self.backup_local_busy
-            && !self.backup_local_requires_passphrase
+        let can_confirm_import = !self.backup_page.backup_local_busy
+            && !self.backup_page.backup_local_requires_passphrase
             && self.has_any_backup_scope_selected()
             && has_any_content;
 
@@ -2106,9 +2106,9 @@ impl SettingsAppView {
                             .ghost()
                             .icon(t3k_btn_icon("x"))
                             .on_click(cx.listener(|this, _, window, cx| {
-                                this.backup_local_inspect_path = None;
-                                this.backup_local_inspect_summary = None;
-                                this.backup_local_requires_passphrase = false;
+                                this.backup_page.backup_local_inspect_path = None;
+                                this.backup_page.backup_local_inspect_summary = None;
+                                this.backup_page.backup_local_requires_passphrase = false;
                                 if let Some(inp) = this.try_lazy_input(LazyInputSlot::BackupRestorePass).cloned() {
                                     inp.update(cx, |st, cx| st.set_value("", window, cx));
                                 }
@@ -2135,7 +2135,7 @@ impl SettingsAppView {
                     ),
             )
             // 分支 1：加密包需要输入解密口令二次解包
-            .when(self.backup_local_requires_passphrase, |col| {
+            .when(self.backup_page.backup_local_requires_passphrase, |col| {
                 col.child(
                     v_flex()
                         .gap(px(8.0))
@@ -2171,7 +2171,7 @@ impl SettingsAppView {
                                     )
                                     .primary()
                                     .icon(t3k_btn_icon("lock-open"))
-                                    .disabled(self.backup_local_busy)
+                                    .disabled(self.backup_page.backup_local_busy)
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         let pass = this
                                             .lazy_input_value(LazyInputSlot::BackupRestorePass, cx)
@@ -2185,7 +2185,7 @@ impl SettingsAppView {
                                             cx.notify();
                                             return;
                                         }
-                                        this.backup_local_busy = true;
+                                        this.backup_page.backup_local_busy = true;
                                         let q = this.pending_action_results.clone();
                                         let dirty = this.async_dirty.clone();
                                         let payload = json!({
@@ -2205,7 +2205,7 @@ impl SettingsAppView {
                 )
             })
             // 分支 2：已解包预览摘要与一键确认还原
-            .when(!self.backup_local_requires_passphrase, |col| {
+            .when(!self.backup_page.backup_local_requires_passphrase, |col| {
                 col
                     // 来源设备 / 版本 / 导出时间
                     .when(
@@ -2406,7 +2406,7 @@ impl SettingsAppView {
                                             .trim()
                                             .to_string();
                                     }
-                                    this.backup_local_busy = true;
+                                    this.backup_page.backup_local_busy = true;
                                     this.toast_text =
                                         Some((i18n::tr_zh_str("正在按所选范围还原本地备份包..."), false));
                                     let q = this.pending_action_results.clone();
@@ -2429,9 +2429,9 @@ impl SettingsAppView {
                                 std_button("bak-import-cancel", i18n::tr_zh_str("取消"), BTN_H_STANDARD)
                                     .ghost()
                                     .on_click(cx.listener(|this, _, window, cx| {
-                                        this.backup_local_inspect_path = None;
-                                        this.backup_local_inspect_summary = None;
-                                        this.backup_local_requires_passphrase = false;
+                                        this.backup_page.backup_local_inspect_path = None;
+                                        this.backup_page.backup_local_inspect_summary = None;
+                                        this.backup_page.backup_local_requires_passphrase = false;
                                         if let Some(inp) = this.try_lazy_input(LazyInputSlot::BackupRestorePass).cloned() {
                                             inp.update(cx, |st, cx| st.set_value("", window, cx));
                                         }
@@ -2445,11 +2445,11 @@ impl SettingsAppView {
     pub(super) fn build_backup_payload(&self, cx: &Context<Self>) -> Value {
         use super::LazyInputSlot as S;
         json!({
-            "enabled": self.backup_enabled,
-            "provider": self.backup_provider,
-            "autoBackupOnExit": self.backup_auto_on_exit,
-            "keepCount": self.backup_keep_count.clamp(1, 100),
-            "encryptionEnabled": self.backup_encrypt,
+            "enabled": self.backup_page.backup_enabled,
+            "provider": self.backup_page.backup_provider,
+            "autoBackupOnExit": self.backup_page.backup_auto_on_exit,
+            "keepCount": self.backup_page.backup_keep_count.clamp(1, 100),
+            "encryptionEnabled": self.backup_page.backup_encrypt,
             "folderPath": self.lazy_input_value(S::BackupFolder, cx).trim().to_string(),
             "webdavUrl": self.lazy_input_value(S::BackupWebdavUrl, cx).trim().to_string(),
             "webdavUsername": self.lazy_input_value(S::BackupWebdavUser, cx).trim().to_string(),
@@ -2460,7 +2460,7 @@ impl SettingsAppView {
             "s3Prefix": self.lazy_input_value(S::BackupS3Prefix, cx).trim().to_string(),
             "s3AccessKeyId": self.lazy_input_value(S::BackupS3Ak, cx).trim().to_string(),
             "s3SecretKey": self.lazy_input_value(S::BackupS3Sk, cx),
-            "s3ForcePathStyle": self.backup_s3_path_style,
+            "s3ForcePathStyle": self.backup_page.backup_s3_path_style,
             "encryptionPassphrase": self.lazy_input_value(S::BackupPassphrase, cx),
             "scope": self.build_backup_scope_json(),
         })

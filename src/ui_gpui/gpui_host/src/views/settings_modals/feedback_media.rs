@@ -1366,8 +1366,8 @@ impl SettingsAppView {
         &self,
         key: &str,
     ) -> bool {
-        if !matches!(self.active_modal, Some(ActiveModal::Feedback))
-            || self.feedback_result.is_some()
+        if !matches!(self.modal_feedback.active_modal, Some(ActiveModal::Feedback))
+            || self.modal_feedback.feedback_result.is_some()
             || self.is_feedback_history_tab()
             || self
                 .ui_flags
@@ -1517,7 +1517,7 @@ impl SettingsAppView {
                     gpui_kit::MouseButton::Left,
                     cx.listener(|this, _, _, cx| {
                         cx.stop_propagation();
-                        this.modal_backdrop_guard.on_card_mouse_down();
+                        this.modal_feedback.modal_backdrop_guard.on_card_mouse_down();
                     }),
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -1570,7 +1570,7 @@ impl SettingsAppView {
                             gpui_kit::MouseButton::Left,
                             cx.listener(|this, _, _, cx| {
                                 cx.stop_propagation();
-                                this.modal_backdrop_guard.on_card_mouse_down();
+                                this.modal_feedback.modal_backdrop_guard.on_card_mouse_down();
                             }),
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -1615,12 +1615,12 @@ impl SettingsAppView {
                     gpui_kit::MouseButton::Left,
                     cx.listener(|this, _, _, cx| {
                         cx.stop_propagation();
-                        this.modal_backdrop_guard
+                        this.modal_feedback.modal_backdrop_guard
                             .on_backdrop_mouse_down(BACKDROP_TAG_FB_LIGHTBOX);
                     }),
                 )
                 .on_mouse_move(cx.listener(|this, ev: &gpui_kit::MouseMoveEvent, _, _| {
-                    this.modal_backdrop_guard
+                    this.modal_feedback.modal_backdrop_guard
                         .on_mouse_move(ev.pressed_button == Some(gpui_kit::MouseButton::Left));
                 }))
                 .on_mouse_up(
@@ -1628,7 +1628,7 @@ impl SettingsAppView {
                     cx.listener(|this, _, _, cx| {
                         cx.stop_propagation();
                         if this
-                            .modal_backdrop_guard
+                            .modal_feedback.modal_backdrop_guard
                             .consume_backdrop_mouse_up(BACKDROP_TAG_FB_LIGHTBOX)
                         {
                             set_feedback_lightbox_index(&mut this.ui_strings, None);
@@ -1639,7 +1639,7 @@ impl SettingsAppView {
                 .on_mouse_up_out(
                     gpui_kit::MouseButton::Left,
                     cx.listener(|this, _, _, _| {
-                        this.modal_backdrop_guard.on_mouse_up_outside();
+                        this.modal_feedback.modal_backdrop_guard.on_mouse_up_outside();
                     }),
                 )
                 // ── 顶部信息胶囊栏：序号 + 格式 + 文件名 | 分辨率/大小 + 关闭 ──
@@ -1661,14 +1661,14 @@ impl SettingsAppView {
                             gpui_kit::MouseButton::Left,
                             cx.listener(|this, _, _, cx| {
                                 cx.stop_propagation();
-                                this.modal_backdrop_guard.on_card_mouse_down();
+                                this.modal_feedback.modal_backdrop_guard.on_card_mouse_down();
                             }),
                         )
                         .on_mouse_up(
                             gpui_kit::MouseButton::Left,
                             cx.listener(|this, _, _, cx| {
                                 cx.stop_propagation();
-                                this.modal_backdrop_guard.on_card_mouse_up();
+                                this.modal_feedback.modal_backdrop_guard.on_card_mouse_up();
                             }),
                         )
                         .child(
@@ -1817,14 +1817,14 @@ impl SettingsAppView {
                                     gpui_kit::MouseButton::Left,
                                     cx.listener(|this, _, _, cx| {
                                         cx.stop_propagation();
-                                        this.modal_backdrop_guard.on_card_mouse_down();
+                                        this.modal_feedback.modal_backdrop_guard.on_card_mouse_down();
                                     }),
                                 )
                                 .on_mouse_up(
                                     gpui_kit::MouseButton::Left,
                                     cx.listener(|this, _, _, cx| {
                                         cx.stop_propagation();
-                                        this.modal_backdrop_guard.on_card_mouse_up();
+                                        this.modal_feedback.modal_backdrop_guard.on_card_mouse_up();
                                     }),
                                 )
                                 .child(if let Some(img_arc) = arc_img {
@@ -1854,14 +1854,14 @@ impl SettingsAppView {
                             gpui_kit::MouseButton::Left,
                             cx.listener(|this, _, _, cx| {
                                 cx.stop_propagation();
-                                this.modal_backdrop_guard.on_card_mouse_down();
+                                this.modal_feedback.modal_backdrop_guard.on_card_mouse_down();
                             }),
                         )
                         .on_mouse_up(
                             gpui_kit::MouseButton::Left,
                             cx.listener(|this, _, _, cx| {
                                 cx.stop_propagation();
-                                this.modal_backdrop_guard.on_card_mouse_up();
+                                this.modal_feedback.modal_backdrop_guard.on_card_mouse_up();
                             }),
                         )
                         .when(total > 1, |col| col.child(filmstrip))

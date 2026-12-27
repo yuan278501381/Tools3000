@@ -80,14 +80,14 @@ export const LEGACY_RAW_THREAD_CEILINGS = Object.freeze({
 // Rule-H3c: 无护栏成员 m_*.GetAddressOf() 单向棘轮（新文件默认 0 容忍）
 // ============================================================================
 export const LEGACY_UNGUARDED_MEMBER_GETADDRESSOF_CEILINGS = Object.freeze({
-  'src/capture/CaptureRenderer.cpp': 7,
-  'src/capture/PinContextMenu.cpp': 5,
-  'src/capture/PinFloatingBarWindow.cpp': 1,
-  'src/capture/PinFoldPreview.cpp': 1,
-  'src/capture/PinWindowLayeredAlpha.cpp': 2,
-  'src/capture/RecordingIndicator.cpp': 12,
-  'src/capture/StudioPreviewWindow.cpp': 6,
-  'src/capture/WgcWindowCaptureBackend.cpp': 1,
+  'src/capture/core/WgcWindowCaptureBackend.cpp': 1,
+  'src/capture/editor/CaptureRenderer.cpp': 7,
+  'src/capture/pin/PinContextMenu.cpp': 5,
+  'src/capture/pin/PinFloatingBarWindow.cpp': 1,
+  'src/capture/pin/PinFoldPreview.cpp': 1,
+  'src/capture/pin/PinWindowLayeredAlpha.cpp': 2,
+  'src/capture/recorder/RecordingIndicator.cpp': 12,
+  'src/capture/recorder/StudioPreviewWindow.cpp': 6,
   'src/core/mouse/MouseFeedbackOverlayBase.cpp': 5,
   'src/dialog/DialogNavigator.cpp': 1,
   'src/dialog/DialogRibbonOverlay.cpp': 12,

@@ -63,7 +63,7 @@ impl SettingsAppView {
         let excl_paths = parse_multi_windows_paths(&backend_excl);
         let is_advanced = matches!(self.view_mode, SettingsViewMode::Advanced);
 
-        let ipc_obj = self.search_service_status.get("everythingIpc");
+        let ipc_obj = self.control_pages.search_service_status.get("everythingIpc");
         let ipc_enabled = ipc_obj
             .and_then(|v| v.get("enabled"))
             .and_then(Value::as_bool)
@@ -82,19 +82,19 @@ impl SettingsAppView {
             .unwrap_or(0);
 
         let cli_installed = self
-            .search_cli_info
+            .control_pages.search_cli_info
             .get("installed")
             .and_then(Value::as_bool)
             .unwrap_or(false);
         let cli_version = self
-            .search_cli_info
+            .control_pages.search_cli_info
             .get("version")
             .and_then(Value::as_str)
             .unwrap_or("");
         let exe_path = self
-            .search_cli_info
+            .control_pages.search_cli_info
             .get("executablePath")
-            .or_else(|| self.search_cli_info.get("cliPath"))
+            .or_else(|| self.control_pages.search_cli_info.get("cliPath"))
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
             .unwrap_or("tools3000-cli.exe")

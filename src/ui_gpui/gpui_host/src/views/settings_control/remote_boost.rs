@@ -98,19 +98,19 @@ impl SettingsAppView {
 
         let rdom = self.domains.get("remote");
         let is_remote_fg = self
-            .remote_state
+            .control_pages.remote_state
             .get("isRemoteForeground")
             .and_then(Value::as_bool)
             .unwrap_or(false);
         let active_proc = self
-            .remote_state
+            .control_pages.remote_state
             .get("activeProcess")
             .and_then(Value::as_str)
             .unwrap_or("")
             .trim()
             .to_string();
         let ime_sanitized = self
-            .remote_state
+            .control_pages.remote_state
             .get("imeSanitized")
             .and_then(Value::as_bool)
             .unwrap_or(false);

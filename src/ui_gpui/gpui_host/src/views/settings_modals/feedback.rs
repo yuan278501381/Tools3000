@@ -67,8 +67,8 @@ impl SettingsAppView {
         }
 
         // 严格修正枚举（兼容兜底：杜绝历史 "suggestion" 泄漏）
-        if !matches!(self.feedback_type, "bug" | "feature" | "performance" | "other") {
-            self.feedback_type = "feature";
+        if !matches!(self.modal_feedback.feedback_type, "bug" | "feature" | "performance" | "other") {
+            self.modal_feedback.feedback_type = "feature";
         }
         let fb_types: &[(&str, &str, &str)] = &[
             ("bug", "功能缺陷", "Bug"),
@@ -112,7 +112,7 @@ impl SettingsAppView {
         let preview_open = self.ui_flags.get("fb_preview_open").copied().unwrap_or(false);
         let preview_loading = self.ui_flags.get("fb_preview_loading").copied().unwrap_or(false);
         let preview_val = self.ui_values.get("fb_preview").cloned();
-        let has_result = self.feedback_result.is_some();
+        let has_result = self.modal_feedback.feedback_result.is_some();
 
         // 专注「脱敏数据核验页」子视图
         if !has_result && preview_open {
@@ -131,14 +131,14 @@ impl SettingsAppView {
         );
         let flow_plan = resolve_feedback_flow_plan(
             selected_channel,
-            self.feedback_include_logs,
+            self.modal_feedback.feedback_include_logs,
             media_total_count,
         );
         let is_relay_channel = selected_channel == FeedbackSubmitChannel::Relay;
         let is_github_channel = !is_relay_channel;
 
         // 无日志无附件单步直达（mode == "github_direct"）时，自动触发一次浏览器打开预填 GitHub Issue
-        let pending_direct_open_url: Option<String> = self.feedback_result.as_ref().and_then(|res| {
+        let pending_direct_open_url: Option<String> = self.modal_feedback.feedback_result.as_ref().and_then(|res| {
             let mode = res.get("mode").and_then(Value::as_str).unwrap_or("");
             if mode != "github_direct" {
                 return None;
@@ -210,8 +210,8 @@ impl SettingsAppView {
             "10-Rule Local Privacy Redaction: strips usernames, paths, API keys, emails, and IPs locally before export or submission",
         );
         let is_beta_runtime = super::super::pages_system::is_current_runtime_prerelease(
-            &self.update_state,
-            &self.system_info,
+            &self.stats_perf.update_state,
+            &self.stats_perf.system_info,
         );
         let beta_feedback_tip = i18n::tr_zh(
             "当前处于测试版通道，提交反馈时将自动标记测试版标识，便于作者优先定位排查",
@@ -226,7 +226,7 @@ impl SettingsAppView {
             .gap(px(10.0))
             // 表单态 Ctrl+V 全局快捷粘贴媒体（剪贴板含纯文本时完全放行给输入框；图片或复制的媒体文件直接贴入）
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
-                if this.feedback_result.is_some()
+                if this.modal_feedback.feedback_result.is_some()
                     || this.is_feedback_history_tab()
                     || this.ui_flags.get("fb_preview_open").copied().unwrap_or(false)
                 {
@@ -337,7 +337,7 @@ impl SettingsAppView {
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.clear_feedback_heavy_cache();
-                            this.active_modal = None;
+                            this.modal_feedback.active_modal = None;
                             cx.notify();
                         })),
                     ),
@@ -670,7 +670,7 @@ impl SettingsAppView {
                                             .flex_wrap()
                                             .children(fb_types.iter().map(
                                                 |(tid, lbl_zh, lbl_en)| {
-                                                    let active = self.feedback_type == *tid;
+                                                    let active = self.modal_feedback.feedback_type == *tid;
                                                     let next_t = *tid;
                                                     segmented_item(
                                                         SharedString::from(format!(
@@ -684,7 +684,7 @@ impl SettingsAppView {
                                                     .flex_1()
                                                     .on_click(cx.listener(
                                                         move |this, _, _, cx| {
-                                                            this.feedback_type = next_t;
+                                                            this.modal_feedback.feedback_type = next_t;
                                                             cx.notify();
                                                         },
                                                     ))
@@ -924,9 +924,9 @@ impl SettingsAppView {
                                             .items_center()
                                             .child(
                                                 Switch::new("fb-inc-logs")
-                                                    .checked(self.feedback_include_logs)
+                                                    .checked(self.modal_feedback.feedback_include_logs)
                                                     .on_change(cx.listener(|this, checked, _, cx| {
-                                                        this.feedback_include_logs = *checked;
+                                                        this.modal_feedback.feedback_include_logs = *checked;
                                                         cx.notify();
                                                     })),
                                             )
@@ -1021,12 +1021,12 @@ impl SettingsAppView {
                                                 "__fb_preview_res",
                                                 "feedback.preview",
                                                 json!({
-                                                    "feedbackType": this.feedback_type,
+                                                    "feedbackType": this.modal_feedback.feedback_type,
                                                     "title": title,
                                                     "description": desc,
                                                     "stepsToReproduce": steps,
                                                     "contact": contact,
-                                                    "includeLogs": this.feedback_include_logs,
+                                                    "includeLogs": this.modal_feedback.feedback_include_logs,
                                                     "screenshotDataUri": first_uri,
                                                     "screenshots": media_arr,
                                                     "attachments": media_arr,
@@ -1087,7 +1087,7 @@ impl SettingsAppView {
                                     .outline()
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.clear_feedback_heavy_cache();
-                                        this.active_modal = None;
+                                        this.modal_feedback.active_modal = None;
                                         cx.notify();
                                     })),
                                 )
@@ -1095,7 +1095,7 @@ impl SettingsAppView {
                                     let (submit_icon, submit_label) = match flow_plan {
                                         FeedbackFlowPlan::RelaySingleStep => (
                                             "zap",
-                                            if self.feedback_submitting {
+                                            if self.modal_feedback.feedback_submitting {
                                                 i18n::t_or(
                                                     "",
                                                     "正在安全直提...",
@@ -1107,7 +1107,7 @@ impl SettingsAppView {
                                         ),
                                         FeedbackFlowPlan::GithubTwoStep => (
                                             "file-archive",
-                                            if self.feedback_submitting {
+                                            if self.modal_feedback.feedback_submitting {
                                                 i18n::t_or(
                                                     "",
                                                     "正在脱敏打包...",
@@ -1123,7 +1123,7 @@ impl SettingsAppView {
                                         ),
                                         FeedbackFlowPlan::GithubSingleDirect => (
                                             "external-link",
-                                            if self.feedback_submitting {
+                                            if self.modal_feedback.feedback_submitting {
                                                 i18n::t_or(
                                                     "",
                                                     "正在准备预填链接...",
@@ -1141,8 +1141,8 @@ impl SettingsAppView {
                                     let submit_channel = selected_channel.as_str();
                                     std_button("fb-submit-btn", submit_label, BTN_H_STANDARD)
                                         .primary()
-                                        .loading(self.feedback_submitting)
-                                        .disabled(self.feedback_submitting)
+                                        .loading(self.modal_feedback.feedback_submitting)
+                                        .disabled(self.modal_feedback.feedback_submitting)
                                         .icon(t3k_btn_icon(submit_icon))
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             let title_input = this
@@ -1210,14 +1210,14 @@ impl SettingsAppView {
                                                     cur_clip.as_ref(),
                                                 );
                                             let fb_type = if matches!(
-                                                this.feedback_type,
+                                                this.modal_feedback.feedback_type,
                                                 "bug" | "feature" | "performance" | "other"
                                             ) {
-                                                this.feedback_type
+                                                this.modal_feedback.feedback_type
                                             } else {
                                                 "feature"
                                             };
-                                            this.feedback_submitting = true;
+                                            this.modal_feedback.feedback_submitting = true;
                                             let q = this.pending_action_results.clone();
                                             let dirty = this.async_dirty.clone();
                                             call_rpc(
@@ -1230,7 +1230,7 @@ impl SettingsAppView {
                                                     "description": desc,
                                                     "stepsToReproduce": steps,
                                                     "contact": contact,
-                                                    "includeLogs": this.feedback_include_logs,
+                                                    "includeLogs": this.modal_feedback.feedback_include_logs,
                                                     "screenshotDataUri": first_uri,
                                                     "screenshots": media_arr,
                                                     "attachments": media_arr,

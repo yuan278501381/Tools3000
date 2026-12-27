@@ -167,103 +167,151 @@ target_link_libraries(Tools3000Core PUBLIC
 )
 
 # ── OBJECT 库定义 (消除 43 个核心源文件在单测中的二次编译) ───────────────────
-# 1. capture_objects (15 个源文件)
-set(CAPTURE_OBJECT_SOURCES
-    src/capture/AudioCapture.cpp
-    src/capture/VoiceEnhancer.cpp
-    src/capture/RecordingEnvironmentGuard.cpp
-    src/capture/CaptureBackend.cpp
-    src/capture/WgcWindowCaptureBackend.cpp
-    src/capture/CaptureToolbarLayout.cpp
-    src/capture/CaptureBindings.cpp
-    src/capture/CaptureBindingPopup.cpp
-    src/capture/CaptureToolbarCustomizer.cpp
-    src/capture/CaptureDisplayPalette.cpp
-    src/capture/CaptureDropdownMenu.cpp
-    src/capture/CaptureStylePopover.cpp
-    src/capture/CaptureColorDialog.cpp
-    src/capture/CaptureVectorIcons.cpp
-    src/capture/FloatingGlassBar.cpp
-    src/capture/CornerRadiusHelper.cpp
-    src/capture/BeautyShell.cpp
-    src/capture/CpuOffscreenRasterizer.cpp
-    src/capture/WatermarkRenderer.cpp
-    src/capture/TextReplaceEngine.cpp
-    src/capture/InPlaceTranslateEngine.cpp
-    src/capture/TransientResultOverlay.cpp
-    src/capture/MarkupEngine.cpp
-    src/capture/MarkupEngineEffects.cpp
-    src/capture/MarkupEngineShapes.cpp
-    src/capture/MarkupEngineArrows.cpp
-    src/capture/MarkupInpaintPipeline.cpp
-    src/capture/MarkupSidecarStore.cpp
-    src/capture/CursorOverlay.cpp
-    src/capture/RecordEncodeWorker.cpp
-    src/capture/MfD3d11Encoder.cpp
-    src/capture/ScreenRecorder.cpp
-    src/capture/StudioBackdropCatalog.cpp
-    src/capture/StudioExportWorker.cpp
-    src/capture/StudioSessionStore.cpp
-    src/capture/StudioTimeline.cpp
-    src/capture/StudioAudioPlayer.cpp
-    src/capture/StudioVideoCompositor.cpp
-    src/capture/StudioVideoCompositorAnnotations.cpp
-    src/capture/StudioVideoCompositorExport.cpp
-    src/capture/StudioPreviewWindow.cpp
-    src/capture/StudioPreviewWindowDrawers.cpp
-    src/capture/StudioPreviewWindowExport.cpp
-    src/capture/StudioPreviewWindowInput.cpp
-    src/capture/StudioPreviewWindowRender.cpp
-    src/capture/StudioPreviewWindowTimeline.cpp
-    src/capture/ClipboardUtils.cpp
-    src/capture/RecordingIndicator.cpp
-    src/capture/RecordingGpuProbe.cpp
-    src/capture/ScrollCapture.cpp
-    src/capture/ScrollCapturePan.cpp
-    src/capture/ScrollCaptureEditorOverlay.cpp
-    src/capture/ScrollCaptureOverlay.cpp
-    src/capture/ScrollCaptureOverlayControlBar.cpp
-    src/capture/ScrollCaptureOverlayDock.cpp
-    src/capture/ScrollCaptureOverlayLoupe.cpp
-    src/capture/ShortcutHintOverlay.cpp
-    src/capture/HudAvoidanceEngine.cpp
-    src/capture/WindowElementDetector.cpp
-    src/capture/PinSpawnCalculator.cpp
-    src/capture/PinPasteCoordinator.cpp
-    src/capture/PinInputController.cpp
-    src/capture/PinGroupManager.cpp
-    src/capture/PinContextMenuModel.cpp
-    src/capture/PinContextMenu.cpp
-    src/capture/PinFloatingBarWindow.cpp
-    src/capture/PinTranslateBarWindow.cpp
-    src/capture/PinFoldPeekWindow.cpp
-    src/capture/PinNotePopup.cpp
-    src/capture/PinNoteCaptionWindow.cpp
-    src/capture/PinBorderChromeWindow.cpp
-    src/capture/PinImageContextMenu.cpp
-    src/capture/PinMemoryGovernor.cpp
-    src/capture/PinSessionStore.cpp
-    src/capture/CaptureHistory.cpp
-    src/capture/CaptureFeedbackSound.cpp
+# 1. capture_*_objects (4 个子域 OBJECT 库，按单向 DAG 分层)
+set(CAPTURE_CORE_OBJECT_SOURCES
+    src/capture/core/CaptureBackend.cpp
+    src/capture/core/WgcWindowCaptureBackend.cpp
+    src/capture/core/CaptureBindings.cpp
+    src/capture/core/CaptureDisplayPalette.cpp
+    src/capture/core/CaptureColorDialog.cpp
+    src/capture/core/CaptureVectorIcons.cpp
+    src/capture/core/FloatingGlassBar.cpp
+    src/capture/core/CornerRadiusHelper.cpp
+    src/capture/core/BeautyShell.cpp
+    src/capture/core/CpuOffscreenRasterizer.cpp
+    src/capture/core/WatermarkRenderer.cpp
+    src/capture/core/TextReplaceEngine.cpp
+    src/capture/core/InPlaceTranslateEngine.cpp
+    src/capture/core/MarkupEngine.cpp
+    src/capture/core/MarkupEngineEffects.cpp
+    src/capture/core/MarkupEngineShapes.cpp
+    src/capture/core/MarkupEngineArrows.cpp
+    src/capture/core/MarkupInpaintPipeline.cpp
+    src/capture/core/MarkupSidecarStore.cpp
+    src/capture/core/CursorOverlay.cpp
+    src/capture/core/ClipboardUtils.cpp
+    src/capture/core/ShortcutHintOverlay.cpp
+    src/capture/core/HudAvoidanceEngine.cpp
+    src/capture/core/WindowElementDetector.cpp
+    src/capture/core/CaptureHistory.cpp
+    src/capture/core/CaptureFeedbackSound.cpp
 )
-add_library(capture_objects OBJECT ${CAPTURE_OBJECT_SOURCES})
-target_include_directories(capture_objects PUBLIC ${CMAKE_SOURCE_DIR}/src)
-if(FFMPEG_INCLUDE_DIR)
-    target_include_directories(capture_objects PUBLIC ${FFMPEG_INCLUDE_DIR})
-endif()
-if(WEBP_INCLUDE_DIR)
-    target_include_directories(capture_objects PUBLIC ${WEBP_INCLUDE_DIR})
-endif()
+add_library(capture_core_objects OBJECT ${CAPTURE_CORE_OBJECT_SOURCES})
+target_include_directories(capture_core_objects PUBLIC ${CMAKE_SOURCE_DIR}/src)
 if(OpenCV_FOUND)
-    target_include_directories(capture_objects PUBLIC ${OpenCV_INCLUDE_DIRS})
+    target_include_directories(capture_core_objects PUBLIC ${OpenCV_INCLUDE_DIRS})
 endif()
 if(MSVC)
-    target_compile_options(capture_objects PRIVATE /bigobj)
+    target_compile_options(capture_core_objects PRIVATE /bigobj)
 endif()
-target_link_libraries(capture_objects PUBLIC Tools3000Core
+target_link_libraries(capture_core_objects PUBLIC Tools3000Core
+    opencv_core opencv_imgproc opencv_imgcodecs opencv_photo opencv_dnn opencv_objdetect
+    d2d1 dwrite d3d11 dxgi dxguid dwmapi mfplat mfreadwrite mfuuid bcrypt
+    shlwapi shell32 user32 gdi32 ole32 oleaut32 advapi32 comctl32 windowscodecs winhttp windowsapp Shcore imm32 ws2_32
+)
+
+set(CAPTURE_PIN_OBJECT_SOURCES
+    src/capture/pin/PinSpawnCalculator.cpp
+    src/capture/pin/PinPasteCoordinator.cpp
+    src/capture/pin/PinInputController.cpp
+    src/capture/pin/PinGroupManager.cpp
+    src/capture/pin/PinContextMenuModel.cpp
+    src/capture/pin/PinContextMenu.cpp
+    src/capture/pin/PinFloatingBarWindow.cpp
+    src/capture/pin/PinTranslateBarWindow.cpp
+    src/capture/pin/PinFoldPeekWindow.cpp
+    src/capture/pin/PinNotePopup.cpp
+    src/capture/pin/PinNoteCaptionWindow.cpp
+    src/capture/pin/PinBorderChromeWindow.cpp
+    src/capture/pin/PinImageContextMenu.cpp
+    src/capture/pin/PinMemoryGovernor.cpp
+    src/capture/pin/PinSessionStore.cpp
+)
+add_library(capture_pin_objects OBJECT ${CAPTURE_PIN_OBJECT_SOURCES})
+target_include_directories(capture_pin_objects PUBLIC ${CMAKE_SOURCE_DIR}/src)
+if(OpenCV_FOUND)
+    target_include_directories(capture_pin_objects PUBLIC ${OpenCV_INCLUDE_DIRS})
+endif()
+if(MSVC)
+    target_compile_options(capture_pin_objects PRIVATE /bigobj)
+endif()
+target_link_libraries(capture_pin_objects PUBLIC Tools3000Core
+    opencv_core opencv_imgproc opencv_imgcodecs opencv_photo opencv_dnn opencv_objdetect
+    d2d1 dwrite d3d11 dxgi dxguid dwmapi mfplat mfreadwrite mfuuid bcrypt
+    shlwapi shell32 user32 gdi32 ole32 oleaut32 advapi32 comctl32 windowscodecs winhttp windowsapp Shcore imm32 ws2_32
+)
+
+set(CAPTURE_RECORDER_OBJECT_SOURCES
+    src/capture/recorder/AudioCapture.cpp
+    src/capture/recorder/VoiceEnhancer.cpp
+    src/capture/recorder/RecordingEnvironmentGuard.cpp
+    src/capture/recorder/RecordEncodeWorker.cpp
+    src/capture/recorder/MfD3d11Encoder.cpp
+    src/capture/recorder/ScreenRecorder.cpp
+    src/capture/recorder/StudioBackdropCatalog.cpp
+    src/capture/recorder/StudioExportWorker.cpp
+    src/capture/recorder/StudioSessionStore.cpp
+    src/capture/recorder/StudioTimeline.cpp
+    src/capture/recorder/StudioAudioPlayer.cpp
+    src/capture/recorder/StudioVideoCompositor.cpp
+    src/capture/recorder/StudioVideoCompositorAnnotations.cpp
+    src/capture/recorder/StudioVideoCompositorExport.cpp
+    src/capture/recorder/StudioPreviewWindow.cpp
+    src/capture/recorder/StudioPreviewWindowDrawers.cpp
+    src/capture/recorder/StudioPreviewWindowExport.cpp
+    src/capture/recorder/StudioPreviewWindowInput.cpp
+    src/capture/recorder/StudioPreviewWindowRender.cpp
+    src/capture/recorder/StudioPreviewWindowTimeline.cpp
+    src/capture/recorder/RecordingIndicator.cpp
+    src/capture/recorder/RecordingGpuProbe.cpp
+)
+add_library(capture_recorder_objects OBJECT ${CAPTURE_RECORDER_OBJECT_SOURCES})
+target_include_directories(capture_recorder_objects PUBLIC ${CMAKE_SOURCE_DIR}/src)
+if(FFMPEG_INCLUDE_DIR)
+    target_include_directories(capture_recorder_objects PUBLIC ${FFMPEG_INCLUDE_DIR})
+endif()
+if(WEBP_INCLUDE_DIR)
+    target_include_directories(capture_recorder_objects PUBLIC ${WEBP_INCLUDE_DIR})
+endif()
+if(OpenCV_FOUND)
+    target_include_directories(capture_recorder_objects PUBLIC ${OpenCV_INCLUDE_DIRS})
+endif()
+if(MSVC)
+    target_compile_options(capture_recorder_objects PRIVATE /bigobj)
+endif()
+target_link_libraries(capture_recorder_objects PUBLIC Tools3000Core
     opencv_core opencv_imgproc opencv_imgcodecs opencv_photo opencv_dnn opencv_objdetect
     ${AVCODEC_LIBRARY} ${AVFORMAT_LIBRARY} ${AVUTIL_LIBRARY} ${SWSCALE_LIBRARY} ${SWRESAMPLE_LIBRARY}
     ${WEBP_LIBRARY} ${WEBPMUX_LIBRARY}
+    d2d1 dwrite d3d11 dxgi dxguid dwmapi mfplat mfreadwrite mfuuid bcrypt
+    shlwapi shell32 user32 gdi32 ole32 oleaut32 advapi32 comctl32 windowscodecs winhttp windowsapp Shcore imm32 ws2_32
+)
+
+set(CAPTURE_EDITOR_OBJECT_SOURCES
+    src/capture/editor/CaptureToolbarLayout.cpp
+    src/capture/editor/CaptureBindingPopup.cpp
+    src/capture/editor/CaptureToolbarCustomizer.cpp
+    src/capture/editor/CaptureDropdownMenu.cpp
+    src/capture/editor/CaptureStylePopover.cpp
+    src/capture/editor/TransientResultOverlay.cpp
+    src/capture/editor/ScrollCapture.cpp
+    src/capture/editor/ScrollCapturePan.cpp
+    src/capture/editor/ScrollCaptureEditorOverlay.cpp
+    src/capture/editor/ScrollCaptureOverlay.cpp
+    src/capture/editor/ScrollCaptureOverlayControlBar.cpp
+    src/capture/editor/ScrollCaptureOverlayDock.cpp
+    src/capture/editor/ScrollCaptureOverlayLoupe.cpp
+)
+add_library(capture_editor_objects OBJECT ${CAPTURE_EDITOR_OBJECT_SOURCES})
+target_include_directories(capture_editor_objects PUBLIC ${CMAKE_SOURCE_DIR}/src)
+if(OpenCV_FOUND)
+    target_include_directories(capture_editor_objects PUBLIC ${OpenCV_INCLUDE_DIRS})
+endif()
+if(MSVC)
+    target_compile_options(capture_editor_objects PRIVATE /bigobj)
+endif()
+target_link_libraries(capture_editor_objects PUBLIC Tools3000Core
+    opencv_core opencv_imgproc opencv_imgcodecs opencv_photo opencv_dnn opencv_objdetect
     d2d1 dwrite d3d11 dxgi dxguid dwmapi mfplat mfreadwrite mfuuid bcrypt
     shlwapi shell32 user32 gdi32 ole32 oleaut32 advapi32 comctl32 windowscodecs winhttp windowsapp Shcore imm32 ws2_32
 )
@@ -335,7 +383,7 @@ add_custom_command(
     VERBATIM
 )
 add_custom_target(tools3000_display_rs_target DEPENDS "${RUST_DISPLAY_LIB}")
-add_dependencies(capture_objects tools3000_display_rs_target)
+add_dependencies(capture_core_objects tools3000_display_rs_target)
 
 set(RUST_CONTENT_LIB "${CMAKE_BINARY_DIR}/lib/tools3000_content_rs.lib")
 set(RUST_CONTENT_SRC "${CMAKE_SOURCE_DIR}/src/service/rust_content/src/lib.rs")
@@ -462,6 +510,38 @@ target_link_libraries(ui_objects PUBLIC "${RUST_CLIPBOARD_LIB}" "${RUST_KBD_REMA
     shlwapi shell32 user32 gdi32 ole32 oleaut32 advapi32 comctl32 shcore d2d1 dwrite wtsapi32 dwmapi windowscodecs version ${TOOLS3000_RUST_STD_WIN_LIBS}
 )
 
+# 6.5. host_core_objects 与 host_app_objects (宿主装配核心与 GUI 胶水双层解耦)
+set(HOST_CORE_OBJECT_SOURCES
+    src/host/HostRuntimeState.cpp
+    src/host/HostCliAndSingleInstance.cpp
+    src/host/ManagedChildRegistry.cpp
+    src/host/HostIpcRouteCatalog.cpp
+)
+add_library(host_core_objects OBJECT ${HOST_CORE_OBJECT_SOURCES})
+target_include_directories(host_core_objects PUBLIC ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(host_core_objects PUBLIC Tools3000Core
+    user32 shell32 advapi32 ole32 oleaut32 shlwapi comdlg32
+)
+
+set(HOST_APP_OBJECT_SOURCES
+    src/host/HostStartupBootstrap.cpp
+    src/host/HostMessageWindow.cpp
+    src/host/HostForegroundAndShortcuts.cpp
+    src/host/HostIpcRouter.cpp
+    src/host/HostIpcSystemRoutes.cpp
+    src/host/HostIpcQuickLookSearchRoutes.cpp
+    src/host/HostIpcInputOverlayRoutes.cpp
+    src/host/HostInputHookWiring.cpp
+    src/host/HostSubsystemCommandAndSearchWiring.cpp
+    src/host/HostSubsystemOverlayAndServiceWiring.cpp
+    src/host/HostSubsystemLifecycle.cpp
+)
+add_library(host_app_objects OBJECT ${HOST_APP_OBJECT_SOURCES})
+target_include_directories(host_app_objects PUBLIC ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(host_app_objects PUBLIC Tools3000Core ZLIB::ZLIB
+    shlwapi shell32 user32 gdi32 ole32 oleaut32 advapi32 comctl32 comdlg32 shcore d2d1 dwrite wtsapi32 dwmapi windowscodecs version propsys psapi
+)
+
 # 7. ocr_objects (13 个源文件 — 供 Plugin_Capture 与 Capture/OCR 单测零重复编译共享)
 set(OCR_OBJECT_SOURCES
     src/ocr/OcrEngine.cpp
@@ -521,49 +601,73 @@ target_link_libraries(Plugin_Gesture PRIVATE Tools3000Core
 set_target_properties(Plugin_Gesture PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/plugins")
 
 # ── 3. Plugin_Capture (动态库) ────────────────────────────────────────────────
-set(CAPTURE_OTHER_SOURCES
-    src/capture/CaptureInput.cpp
-    src/capture/CaptureInputCommands.cpp
-    src/capture/CaptureToolbarPanelInput.cpp
-    src/capture/CaptureInputKeyboard.cpp
-    src/capture/CaptureInputMouse.cpp
-    src/capture/CaptureInputBeautyAndPopovers.cpp
-    src/capture/CaptureCollageInput.cpp
+set(CAPTURE_CORE_PLUGIN_SOURCES
+    src/capture/core/SeasonalToolbarDecorator.cpp
+)
+set(CAPTURE_PIN_PLUGIN_SOURCES
+    src/capture/pin/PinGroupBarOverlay.cpp
+    src/capture/pin/PinWindow.cpp
+    src/capture/pin/PinFoldPreview.cpp
+    src/capture/pin/PinWindowInput.cpp
+    src/capture/pin/PinWindowContextMenuActions.cpp
+    src/capture/pin/PinWindowOcr.cpp
+    src/capture/pin/PinWindowRender.cpp
+    src/capture/pin/PinWindowLayeredAlpha.cpp
+    src/capture/pin/PinWindowTextReplace.cpp
+    src/capture/pin/PinWindowTranslate.cpp
+    src/capture/pin/PinWindowNote.cpp
+    src/capture/pin/PinWindowInlineAnnotate.cpp
+    src/capture/pin/PinWindowZoom.cpp
+)
+set(CAPTURE_RECORDER_PLUGIN_SOURCES
+    src/capture/recorder/MediaProbeWorker.cpp
+)
+set(CAPTURE_EDITOR_PLUGIN_SOURCES
+    src/capture/editor/CaptureInput.cpp
+    src/capture/editor/CaptureInputCommands.cpp
+    src/capture/editor/CaptureToolbarPanelInput.cpp
+    src/capture/editor/CaptureInputKeyboard.cpp
+    src/capture/editor/CaptureInputMouse.cpp
+    src/capture/editor/CaptureInputBeautyAndPopovers.cpp
+    src/capture/editor/CaptureCollageInput.cpp
+    src/capture/editor/CaptureOverlay.cpp
+    src/capture/editor/CaptureOverlayMultiMonitor.cpp
+    src/capture/editor/CaptureRenderer.cpp
+    src/capture/editor/CaptureRendererMultiMonitor.cpp
+    src/capture/editor/CaptureRendererHud.cpp
+    src/capture/editor/CaptureCollageRenderer.cpp
+    src/capture/editor/CollageEditorWindow.cpp
+    src/capture/editor/CaptureRendererMarkup.cpp
+    src/capture/editor/CaptureRendererToolbar.cpp
+    src/capture/editor/CaptureRendererPopovers.cpp
+    src/capture/editor/CaptureRendererBeautyPreview.cpp
+    src/capture/editor/CaptureRendererSizeHud.cpp
+    src/capture/editor/CaptureRendererAvoidance.cpp
+    src/capture/editor/ScreenCapture.cpp
+)
+set(CAPTURE_SHELL_SOURCES
     src/capture/CaptureDelayLoadHook.cpp
-    src/capture/CaptureOverlay.cpp
-    src/capture/CaptureOverlayMultiMonitor.cpp
     src/capture/CaptureWorkerEntry.cpp
-    src/capture/MediaProbeWorker.cpp
-    src/capture/CaptureRenderer.cpp
-    src/capture/CaptureRendererMultiMonitor.cpp
-    src/capture/CaptureRendererHud.cpp
-    src/capture/CaptureCollageRenderer.cpp
-    src/capture/CollageEditorWindow.cpp
-    src/capture/CaptureRendererMarkup.cpp
-    src/capture/CaptureRendererToolbar.cpp
-    src/capture/SeasonalToolbarDecorator.cpp
-    src/capture/CaptureRendererPopovers.cpp
-    src/capture/CaptureRendererBeautyPreview.cpp
-    src/capture/CaptureRendererSizeHud.cpp
-    src/capture/CaptureRendererAvoidance.cpp
-    src/capture/PinGroupBarOverlay.cpp
-    src/capture/PinWindow.cpp
-    src/capture/PinFoldPreview.cpp
-    src/capture/PinWindowInput.cpp
-    src/capture/PinWindowContextMenuActions.cpp
-    src/capture/PinWindowOcr.cpp
-    src/capture/PinWindowRender.cpp
-    src/capture/PinWindowLayeredAlpha.cpp
-    src/capture/PinWindowTextReplace.cpp
-    src/capture/PinWindowTranslate.cpp
-    src/capture/PinWindowNote.cpp
-    src/capture/PinWindowInlineAnnotate.cpp
-    src/capture/PinWindowZoom.cpp
     src/capture/PluginEntry.cpp
     src/capture/PluginTranslateBridge.cpp
-    src/capture/ScreenCapture.cpp
+    src/capture/CaptureCoreRegistrar.cpp
+    src/capture/CapturePinRegistrar.cpp
+    src/capture/CaptureRecorderRegistrar.cpp
+    src/capture/CaptureEditorRegistrar.cpp
+    src/capture/CaptureOcrRegistrar.cpp
 )
-add_library(Plugin_Capture SHARED ${CAPTURE_OTHER_SOURCES} $<TARGET_OBJECTS:capture_objects> $<TARGET_OBJECTS:ocr_objects>)
+add_library(Plugin_Capture SHARED
+    ${CAPTURE_CORE_PLUGIN_SOURCES}
+    ${CAPTURE_PIN_PLUGIN_SOURCES}
+    ${CAPTURE_RECORDER_PLUGIN_SOURCES}
+    ${CAPTURE_EDITOR_PLUGIN_SOURCES}
+    ${CAPTURE_SHELL_SOURCES}
+    $<TARGET_OBJECTS:capture_core_objects>
+    $<TARGET_OBJECTS:capture_pin_objects>
+    $<TARGET_OBJECTS:capture_recorder_objects>
+    $<TARGET_OBJECTS:capture_editor_objects>
+    $<TARGET_OBJECTS:ocr_objects>
+)
 tools3000_add_version_resource(Plugin_Capture "Tools3000 Capture Plugin" "Plugin_Capture.dll" VFT_DLL)
 tools3000_add_plugin_manifest(Plugin_Capture)
 target_compile_definitions(Plugin_Capture PRIVATE PLUGIN_EXPORTS)
@@ -665,7 +769,7 @@ set(HOST_OTHER_SOURCES
     src/Tools3000.rc
     src/Tools3000.manifest
 )
-add_executable(Tools3000 WIN32 ${HOST_OTHER_SOURCES} $<TARGET_OBJECTS:ui_objects>)
+add_executable(Tools3000 WIN32 ${HOST_OTHER_SOURCES} $<TARGET_OBJECTS:ui_objects> $<TARGET_OBJECTS:host_core_objects> $<TARGET_OBJECTS:host_app_objects>)
 add_dependencies(Tools3000 tools3000_clipboard_rs_target tools3000_kbd_remap_rs_target)
 set_target_properties(Tools3000 PROPERTIES OUTPUT_NAME "Tools3000")
 tools3000_add_version_resource(Tools3000 "Tools3000 Desktop Productivity Toolkit" "Tools3000.exe" VFT_APP)
@@ -733,13 +837,18 @@ if(TOOLS3000_ENABLE_PCH)
     set(PCH_TARGETS
         Tools3000Core
         gesture_objects
-        capture_objects
+        capture_core_objects
+        capture_pin_objects
+        capture_recorder_objects
+        capture_editor_objects
         ocr_objects
         search_objects
         keycast_objects
         service_objects
         dialog_objects
         ui_objects
+        host_core_objects
+        host_app_objects
         Plugin_Gesture
         Plugin_Capture
         Plugin_Keycast
@@ -952,24 +1061,26 @@ if(BUILD_TESTING)
         TARGET Tools3000Tests_Ui
         TIER fast
         DESKTOP_EXCLUSIVE
+        BIGOBJ
         SOURCES
             tests/unit/test_ui_lifecycle_suite.cpp
             tests/unit/test_remote_suite.cpp
             tests/unit/test_keycast_translator_suite.cpp
             tests/unit/test_text_expander_suite.cpp
-        OBJECT_LIBS ui_objects keycast_objects
+        OBJECT_LIBS ui_objects keycast_objects host_core_objects
         CMAKE_DEPS tools3000_clipboard_rs_target tools3000_kbd_remap_rs_target Plugin_Keycast
         LINK_LIBS
             "${RUST_CLIPBOARD_LIB}" "${RUST_KBD_REMAP_LIB}"
             user32 shell32 gdi32 msimg32 dwmapi windowscodecs d2d1 dwrite
-            ole32 oleaut32 shcore advapi32 shlwapi wtsapi32 version propsys uiautomationcore ${TOOLS3000_RUST_STD_WIN_LIBS}
-        OWNED_DIRS src/ui src/tray src/keycast src/text_expander src/core/remote src/keyboard_remapper
+            ole32 oleaut32 shcore advapi32 shlwapi comdlg32 wtsapi32 version propsys uiautomationcore ${TOOLS3000_RUST_STD_WIN_LIBS}
+        OWNED_DIRS src/ui src/tray src/keycast src/text_expander src/core/remote src/keyboard_remapper src/host
         TEST_SOURCES
             tests/unit/test_ui_lifecycle.inc
             tests/unit/test_screen_annotator.inc
             tests/unit/test_remote.inc
             tests/unit/test_keycast_translator.inc
             tests/unit/test_text_expander.inc
+            tests/unit/test_capture_transient_overlay.inc
         FALLBACK_DIRS src/ui src/tray src/keycast src/text_expander src/core/remote src/keyboard_remapper
     )
 
@@ -982,7 +1093,7 @@ if(BUILD_TESTING)
         BIGOBJ
         SOURCES
             tests/unit/test_capture_suite.cpp
-        OBJECT_LIBS capture_objects ocr_objects
+        OBJECT_LIBS capture_core_objects capture_pin_objects capture_recorder_objects capture_editor_objects ocr_objects
         CMAKE_DEPS Plugin_Capture Tools3000
         INCLUDE_DIRS ${FFMPEG_INCLUDE_DIR} ${WEBP_INCLUDE_DIR} ${OpenCV_INCLUDE_DIRS}
         LINK_LIBS
@@ -994,8 +1105,9 @@ if(BUILD_TESTING)
             ${AVCODEC_LIBRARY} ${AVFORMAT_LIBRARY} ${AVUTIL_LIBRARY}
             ${SWSCALE_LIBRARY} ${SWRESAMPLE_LIBRARY} ${WEBP_LIBRARY} ${WEBPMUX_LIBRARY} ${OpenCV_LIBS} ZXing::ZXing
         OWNED_DIRS src/capture
-        TEST_SOURCES tests/unit/test_capture.inc tests/unit/test_studio_recorder.inc tests/unit/test_capture_feedback_sound.inc tests/unit/test_hud_avoidance_h1.inc tests/unit/test_scroll_capture_v2.inc tests/unit/test_beauty_shell_443.inc tests/unit/test_pin_fold_drag.inc tests/unit/test_capture_multi_monitor.inc tests/unit/test_capture_window_frame_snap.inc tests/unit/test_pin_auto_fit.inc tests/unit/test_recorder_hw_v1722.inc tests/unit/test_markup_sidecar_v1722.inc tests/unit/test_color_a11y_compat.inc
+        TEST_SOURCES tests/unit/test_capture.inc tests/unit/test_capture_bindings.inc tests/unit/test_capture_collage.inc tests/unit/test_capture_detection_stability.inc tests/unit/test_scroll_pan.inc tests/unit/test_studio_recorder.inc tests/unit/test_capture_feedback_sound.inc tests/unit/test_hud_avoidance_h1.inc tests/unit/test_scroll_capture_v2.inc tests/unit/test_beauty_shell_443.inc tests/unit/test_pin_fold_drag.inc tests/unit/test_capture_multi_monitor.inc tests/unit/test_capture_window_frame_snap.inc tests/unit/test_pin_auto_fit.inc tests/unit/test_recorder_hw_v1722.inc tests/unit/test_markup_sidecar_v1722.inc tests/unit/test_color_a11y_compat.inc
         FALLBACK_DIRS src/capture src/ocr
+        FIXTURE_DIRS tests/visual/shortcut_hint_preview.cpp
     )
 
     # 7. Heavy ONNX DeepOcr & LiveOCR (独立剥离：未动 OCR/Capture 时 0 秒跳过重型模型推理！)
@@ -1007,7 +1119,7 @@ if(BUILD_TESTING)
         USES_OCR_MODELS
         SOURCES
             tests/unit/test_live_ocr_suite.cpp
-        OBJECT_LIBS ocr_objects capture_objects
+        OBJECT_LIBS capture_core_objects capture_pin_objects capture_recorder_objects capture_editor_objects ocr_objects
         CMAKE_DEPS Plugin_Capture Tools3000
         INCLUDE_DIRS ${FFMPEG_INCLUDE_DIR} ${WEBP_INCLUDE_DIR} ${OpenCV_INCLUDE_DIRS}
         LINK_LIBS
@@ -1043,14 +1155,17 @@ if(BUILD_TESTING)
     # objects. EXCLUDE_FROM_ALL keeps it out of normal builds and installers.
     add_executable(Tools3000ShortcutHintPreview EXCLUDE_FROM_ALL
         tests/visual/shortcut_hint_preview.cpp
-        src/capture/FloatingGlassBar.cpp
-        src/capture/ShortcutHintOverlay.cpp
+        src/capture/core/FloatingGlassBar.cpp
+        src/capture/core/ShortcutHintOverlay.cpp
+        src/capture/core/CaptureBindings.cpp
     )
+    add_dependencies(Tools3000ShortcutHintPreview tools3000_display_rs_target)
     target_include_directories(Tools3000ShortcutHintPreview PRIVATE ${CMAKE_SOURCE_DIR}/src)
     if(OpenCV_FOUND)
         target_include_directories(Tools3000ShortcutHintPreview PRIVATE ${OpenCV_INCLUDE_DIRS})
     endif()
     target_link_libraries(Tools3000ShortcutHintPreview PRIVATE Tools3000Core
+        "${RUST_DISPLAY_LIB}" ${TOOLS3000_RUST_STD_WIN_LIBS}
         opencv_core opencv_imgproc
         d2d1 dwrite shcore user32 gdi32 dwmapi)
 

@@ -2,8 +2,8 @@
 // test_markup_sidecar_v1722.inc — Issue #464 矢量 Sidecar 持久层与非模态外扩画布单测
 // ─────────────────────────────────────────────────────────────────────────────
 
-#include "capture/MarkupSidecarStore.h"
-#include "capture/ModelessCanvasExpandHelper.h"
+#include "capture/core/MarkupSidecarStore.h"
+#include "capture/editor/ModelessCanvasExpandHelper.h"
 #include <opencv2/imgcodecs.hpp>
 
 namespace {
@@ -400,9 +400,7 @@ TEST(MarkupSidecarV1722Test, ModelessCanvasExpandGeometryAndTransparentAlphaComp
 
     // 1. 选区外扩几何与工作区夹紧验证
     CaptureState state;
-    state.modelessPinEdit = true;
-    state.pinEditBaseImage = makeTestGradientBgr(100, 80, 33);
-    state.pinEditOrigin = {200, 150};
+    auto& pin = state.enterModelessPinEditSession(makeTestGradientBgr(100, 80, 33), {200, 150});
     state.dragStart = {200, 150};
     state.dragEnd = {300, 230};
     const RECT workClamp{10, 10, 600, 500};
@@ -444,7 +442,7 @@ TEST(MarkupSidecarV1722Test, ModelessCanvasExpandGeometryAndTransparentAlphaComp
     const auto allElems = state.markup.exportElements();
     cv::Mat outCleanBase, outComposited;
     ASSERT_TRUE(composeExpandedOutput(
-        state.pinEditBaseImage, state.pinEditOrigin, expandedRect, allElems, outCleanBase, outComposited));
+        pin.baseImage, pin.origin, expandedRect, allElems, outCleanBase, outComposited));
     ASSERT_EQ(outCleanBase.type(), CV_8UC4);
     ASSERT_EQ(outComposited.type(), CV_8UC4);
     EXPECT_EQ(outComposited.cols, expandedRect.width);
@@ -478,27 +476,26 @@ TEST(MarkupSidecarV1722Test, ModelessCanvasExpandCachedAlphaWorldAlignedBrushAnd
 
     // 1. O(1) pinEditBaseHasAlpha 缓存校验（覆盖 3 通道 / 全不透明 4 通道 / 含透明 4 通道 / 清空）
     CaptureState state;
-    state.modelessPinEdit = true;
-    state.setPinEditBaseImage(cv::Mat(40, 40, CV_8UC3, cv::Scalar(120, 130, 140)));
-    EXPECT_TRUE(state.pinEditBaseAlphaValid);
-    EXPECT_FALSE(state.pinEditBaseHasAlpha);
+    auto& pin = state.enterModelessPinEditSession(cv::Mat(40, 40, CV_8UC3, cv::Scalar(120, 130, 140)));
+    EXPECT_TRUE(pin.baseAlphaValid);
+    EXPECT_FALSE(pin.baseHasAlpha);
     EXPECT_FALSE(cachedPinEditBaseHasAlpha(state));
 
     cv::Mat opaqueBgra(40, 40, CV_8UC4, cv::Scalar(100, 110, 120, 255));
-    state.setPinEditBaseImage(opaqueBgra);
-    EXPECT_TRUE(state.pinEditBaseAlphaValid);
-    EXPECT_FALSE(state.pinEditBaseHasAlpha);
+    pin.setBaseImage(opaqueBgra);
+    EXPECT_TRUE(pin.baseAlphaValid);
+    EXPECT_FALSE(pin.baseHasAlpha);
     EXPECT_FALSE(cachedPinEditBaseHasAlpha(state));
 
     cv::Mat alphaBgra = opaqueBgra.clone();
     alphaBgra.at<cv::Vec4b>(12, 18)[3] = 128;
-    state.setPinEditBaseImage(alphaBgra);
-    EXPECT_TRUE(state.pinEditBaseAlphaValid);
-    EXPECT_TRUE(state.pinEditBaseHasAlpha);
+    pin.setBaseImage(alphaBgra);
+    EXPECT_TRUE(pin.baseAlphaValid);
+    EXPECT_TRUE(pin.baseHasAlpha);
     EXPECT_TRUE(cachedPinEditBaseHasAlpha(state));
 
-    state.clearPinEditBaseImage();
-    EXPECT_FALSE(state.pinEditBaseAlphaValid);
+    pin.clearBaseImage();
+    EXPECT_FALSE(pin.baseAlphaValid);
     EXPECT_FALSE(cachedPinEditBaseHasAlpha(state));
 
     // 2. 20×20 D2D 平铺位图画刷 1 次 Draw Call 世界坐标对齐且拖动零漂移校验
@@ -572,8 +569,8 @@ TEST(MarkupSidecarV1722Test, ModelessCanvasExpandCachedAlphaWorldAlignedBrushAnd
     DeleteDC(memDc);
 
     // 3. 拖拽期零重建 + 松手唯一 1 次同步精确平移闭环校验
-    state.setPinEditBaseImage(makeTestGradientBgr(120, 90, 77));
-    state.pinEditOrigin = {200, 150};
+    pin.setBaseImage(makeTestGradientBgr(120, 90, 77));
+    pin.origin = {200, 150};
     const cv::Rect origRect(200, 150, 120, 90);
     state.dragStart = {origRect.x, origRect.y};
     state.dragEnd = {origRect.x + origRect.width, origRect.y + origRect.height};
@@ -792,4 +789,27 @@ TEST(MarkupSidecarV1722Test, WatermarkedExportRestoresCleanWatermarkFreePinAndEd
     ASSERT_EQ(restoredElems.size(), origElems.size());
     EXPECT_EQ(restoredElems[0].tool, MarkupTool::Rectangle);
     EXPECT_EQ(restoredElems[1].tool, MarkupTool::Arrow);
+}
+
+TEST(MarkupSidecarV1722Test, Milestone3BModelessPinSessionPreservesTransparentExpandAfterPopupCycle) {
+    using namespace tools3000::capture;
+    using namespace tools3000::capture::modeless_canvas_expand;
+
+    CaptureState state{};
+    cv::Mat pinImg(80, 100, CV_8UC4, cv::Scalar(40, 80, 160, 255));
+    state.enterModelessPinEditSession(pinImg, POINT{200, 150});
+    EXPECT_TRUE(state.isModelessPinEditMode());
+
+    openDropdownMenu(state, DropdownType::ShapeMode, D2D1::RectF(200.0f, 400.0f, 250.0f, 434.0f));
+    closeAllCapturePopups(state, true);
+    EXPECT_TRUE(state.isModelessPinEditMode());
+    const auto* pinState = state.modelessPinState();
+    ASSERT_NE(pinState, nullptr);
+
+    const cv::Rect expandedRect(160, 120, 180, 140);
+    cv::Mat cleanOut, compOut;
+    ASSERT_TRUE(composeExpandedOutput(pinState->baseImage, pinState->origin, expandedRect, {}, cleanOut, compOut));
+    ASSERT_EQ(cleanOut.type(), CV_8UC4);
+    EXPECT_EQ(cleanOut.at<cv::Vec4b>(5, 5)[3], 0);
+    EXPECT_EQ(cleanOut.at<cv::Vec4b>(50, 50)[3], 255);
 }

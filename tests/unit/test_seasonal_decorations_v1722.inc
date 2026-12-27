@@ -3,7 +3,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "core/utils/SeasonalDecorations.h"
-#include "capture/SeasonalToolbarDecorator.h"
+#include "capture/core/SeasonalToolbarDecorator.h"
 
 namespace {
 

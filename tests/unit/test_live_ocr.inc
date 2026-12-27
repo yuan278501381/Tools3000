@@ -13,7 +13,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include <opencv2/objdetect.hpp>
-#include "capture/TextAnnotationHelper.h"
+#include "capture/core/TextAnnotationHelper.h"
 #include <opencv2/imgproc.hpp>
 
 TEST(LiveOcrCharBoxesTest, ProportionalCodepointSplittingAndXYCutSubBoxes) {
@@ -4129,7 +4129,7 @@ TEST(WorkerIsolationTest, RecordEncodeAndStudioExportWorkersOutOfProcessEndToEnd
     StudioVideoCompositor::clearGlobalCaches();
 }
 
-#include "capture/PinContextMenuModel.h"
+#include "capture/pin/PinContextMenuModel.h"
 #include "ocr/OcrWorkerProtocol.h"
 
 TEST(LiveTextOcrTest, MultilingualOcrFixtureCatalogIntegrity) {
@@ -4923,7 +4923,7 @@ TEST(CustomVlmOcrIssue261Test, PriorityRoutingDpapiPersistenceAndFallbackToLocal
     EXPECT_NE(noFallbackPage.fallbackReason.find("network"), std::string::npos);
 }
 
-#include "capture/OcrPresentationPolicy.h"
+#include "capture/core/OcrPresentationPolicy.h"
 #include "core/i18n/UiI18n.h"
 
 TEST(OcrLineBreakModeIssue259Test, NormalizeAndFormatAllThreeModes) {

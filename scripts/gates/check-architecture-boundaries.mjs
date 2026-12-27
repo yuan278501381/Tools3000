@@ -32,6 +32,7 @@ const IGNORED_DIRS = new Set([
 
 // ── 规则 1 配置：src/core/ 严禁反向依赖的业务域目录 ──────────────────────────
 const FORBIDDEN_CORE_TARGETS = new Set([
+  'host',
   'capture',
   'gesture',
   'search',
@@ -72,8 +73,6 @@ const ALLOWED_CROSS_PLUGIN_INCLUDES = new Map([
   ['capture->ocr', '*'],
   // 截图/录屏复用基础 UI 样式与键盘管线头
   ['capture->ui', new Set(['ui/ToastStyle.h', 'ui/KeyboardPipeline.h'])],
-  // OCR 独立工作进程复用共享 Worker 协议公共头（禁止反引其它 capture 私有实现）
-  ['ocr->capture', new Set(['capture/CaptureWorkerCommon.h'])],
   // 搜索插件复用搜索历史协议头
   ['search->service', new Set(['service/SearchHistoryProtocol.h'])],
   // 原生剪贴板 UI 宿主绑定剪贴板业务引擎
@@ -86,6 +85,32 @@ const ALLOWED_CROSS_PLUGIN_INCLUDES = new Map([
     ]),
   ],
 ]);
+
+// ── 规则 2b 配置：Plugin_Capture 子域单向 DAG 与最小白名单矩阵 ─────────────────
+const CAPTURE_SUBDOMAINS = new Set(['core', 'pin', 'recorder', 'editor']);
+
+const ALLOWED_CAPTURE_SUBDOMAIN_DEPS = Object.freeze({
+  core: {
+    captureSubdomains: new Set(['core']),
+    ocrAllow: new Set(['ocr/OcrEngine.h']),
+    uiAllow: new Set(),
+  },
+  pin: {
+    captureSubdomains: new Set(['pin', 'core']),
+    ocrAllow: '*',
+    uiAllow: new Set(),
+  },
+  recorder: {
+    captureSubdomains: new Set(['recorder', 'core']),
+    ocrAllow: new Set(),
+    uiAllow: new Set(['ui/KeyboardPipeline.h']),
+  },
+  editor: {
+    captureSubdomains: new Set(['editor', 'pin', 'core']),
+    ocrAllow: '*',
+    uiAllow: new Set(['ui/KeyboardPipeline.h', 'ui/ToastStyle.h']),
+  },
+});
 
 // ── 规则 3 配置：Rust 共享底座层 (src/ui_shared/) 严禁依赖的宿主应用 crate ──
 const FORBIDDEN_HOST_CRATES = [
@@ -113,9 +138,14 @@ const FORBIDDEN_HOST_PATH_SEGMENTS = new Set([
 // ── 规则 4 配置：单文件行数单向棘轮守卫 ──────────────────────────────────────
 const DEFAULT_MAX_LINES = 2500;
 const SPLIT_CORE_MAX_LINES = 2200;
+const THIN_ENTRY_CEILINGS = {
+  'src/main.cpp': 500,
+  'src/capture/PluginEntry.cpp': 500,
+};
 
 // 已完成模块化拆分的核心文件：强制锁死更严格的 2200 行上限，严防巨石复燃
 const STRICT_SPLIT_FILES = new Set([
+  'src/core/hotkey/InputArbitrator.cpp',
   'src/core/utils/WinUtils.cpp',
   'src/core/utils/WinUtilsPaths.cpp',
   'src/core/utils/WinUtilsWindowDwm.cpp',
@@ -125,12 +155,46 @@ const STRICT_SPLIT_FILES = new Set([
   'src/core/ipc/MessageBridgeConfigHandlers.cpp',
   'src/core/ipc/MessageBridgeBackupHandlers.cpp',
   'src/core/ipc/MessageBridgeSystemHandlers.cpp',
+  'src/main.cpp',
+  'src/host/HostRuntimeState.cpp',
+  'src/host/HostCliAndSingleInstance.cpp',
+  'src/host/ManagedChildRegistry.cpp',
+  'src/host/HostIpcRouteCatalog.cpp',
+  'src/host/HostStartupBootstrap.cpp',
+  'src/host/HostMessageWindow.cpp',
+  'src/host/HostForegroundAndShortcuts.cpp',
+  'src/host/HostIpcRouter.cpp',
+  'src/host/HostIpcSystemRoutes.cpp',
+  'src/host/HostIpcQuickLookSearchRoutes.cpp',
+  'src/host/HostIpcInputOverlayRoutes.cpp',
+  'src/host/HostInputHookWiring.cpp',
+  'src/host/HostSubsystemCommandAndSearchWiring.cpp',
+  'src/host/HostSubsystemOverlayAndServiceWiring.cpp',
+  'src/host/HostSubsystemLifecycle.cpp',
+  'src/ui_gpui/gpui_host/src/views/settings_view/mod.rs',
+  'src/ui_gpui/gpui_host/src/views/settings_view/state.rs',
+  'src/ui_gpui/gpui_host/src/views/settings_view/primitives.rs',
+  'src/ui_gpui/gpui_host/src/views/settings_view/ipc_sync.rs',
+  'src/ui_gpui/gpui_host/src/views/settings_view/async_drain.rs',
+  'src/ui_gpui/gpui_host/src/views/settings_view/hotkeys_and_input.rs',
+  'src/ui_gpui/gpui_host/src/views/settings_view/row_renderer.rs',
+  'src/capture/PluginEntry.cpp',
+  'src/capture/CaptureCoreRegistrar.cpp',
+  'src/capture/CapturePinRegistrar.cpp',
+  'src/capture/CaptureRecorderRegistrar.cpp',
+  'src/capture/CaptureEditorRegistrar.cpp',
+  'src/capture/CaptureOcrRegistrar.cpp',
+  'src/capture/core/CaptureState.h',
+  'src/capture/core/CaptureDeliveryPolicy.h',
+  'src/capture/core/CaptureRecordSetupModel.h',
+  'src/capture/core/CaptureToolbarModel.h',
+  'src/capture/core/CaptureSelectionGeometry.h',
+  'src/capture/editor/CaptureToolbarCustomizer.h',
 ]);
 
 // 尚未彻底拆完的历史大文件基线表（只降不升，严禁超过登记上限）
 const LEGACY_LINE_CEILINGS = {
   // GPUI 视图历史大文件与 7 个 2500~3400 行复杂子模块（其余 43 个拆分模块与全部新文件一律锁死 <= 2500 行）
-  'src/ui_gpui/gpui_host/src/views/settings_view.rs': 8200,
   'src/ui_gpui/gpui_host/src/views/search_table.rs': 5150,
   'src/ui_gpui/gpui_host/src/views/todo/mod.rs': 5050,
   'src/ui_gpui/gpui_host/src/views/settings_pages_wm_tabs.rs': 4800,
@@ -166,7 +230,6 @@ const LEGACY_LINE_CEILINGS = {
   'src/window_kit/src/core/project_resolver.rs': 2750,
 
   // C++ 主进程与核心层尚未拆分的既有大文件
-  'src/main.cpp': 6200,
   'src/core/update/UpdateChecker.cpp': 5200,
   'src/core/translate/TranslationService.cpp': 4050,
   'src/core/ipc/WindowKitController.cpp': 3650,
@@ -175,39 +238,38 @@ const LEGACY_LINE_CEILINGS = {
 
   // C++ 业务插件与搜索服务既有大文件
   'src/gesture/GestureEngine.cpp': 5550,
-  'src/capture/PluginEntry.cpp': 4850,
   'src/service/main.cpp': 4500,
   'src/ocr/DeepOcrEngine.cpp': 4300,
   'src/service/UnicodePinyinData.h': 4200,
   'src/clipboard/ClipboardManager.cpp': 4300,
   'src/ocr/OcrEngine.cpp': 4150,
-  'src/capture/PinWindow.cpp': 4080,
-  'src/capture/MarkupEngineEffects.cpp': 3900,
+  'src/capture/pin/PinWindow.cpp': 4080,
+  'src/capture/core/MarkupEngineEffects.cpp': 3900,
   'src/service/SearchExpression.cpp': 3800,
   'src/gesture/GestureTrailOverlay.cpp': 3800,
   'src/search/SearchPlugin.cpp': 3780,
   'src/ocr/OcrResultWindow.cpp': 3580,
   'src/dialog/DialogRibbonOverlay.cpp': 3480,
-  'src/capture/TextReplaceEngine.cpp': 3450,
-  'src/capture/CaptureInputMouse.cpp': 3280,
+  'src/capture/core/TextReplaceEngine.cpp': 3450,
+  'src/capture/editor/CaptureInputMouse.cpp': 3280,
   'src/service/MftParserQuery.cpp': 3250,
-  'src/capture/ScreenRecorder.cpp': 3250,
-  'src/capture/ScrollCapture.cpp': 3250,
+  'src/capture/recorder/ScreenRecorder.cpp': 3250,
+  'src/capture/editor/ScrollCapture.cpp': 3250,
   'src/ocr/OcrResultWindowWorkbench.cpp': 3150,
-  'src/capture/ScrollCaptureOverlay.cpp': 3120,
-  'src/capture/CaptureInput.cpp': 3120,
-  'src/capture/InPlaceTranslateEngine.cpp': 3080,
-  'src/capture/MarkupEngineShapes.cpp': 3060,
-  'src/capture/CaptureRendererMarkup.cpp': 3020,
-  'src/capture/PinWindowInput.cpp': 2880,
-  'src/capture/StudioVideoCompositorExport.cpp': 2800,
-  'src/capture/CaptureToolbarLayout.cpp': 2780,
-  'src/capture/CaptureRendererHud.cpp': 2740,
-  'src/capture/CaptureRendererToolbar.cpp': 2720,
+  'src/capture/editor/ScrollCaptureOverlay.cpp': 3120,
+  'src/capture/editor/CaptureInput.cpp': 3120,
+  'src/capture/core/InPlaceTranslateEngine.cpp': 3080,
+  'src/capture/core/MarkupEngineShapes.cpp': 3060,
+  'src/capture/editor/CaptureRendererMarkup.cpp': 3020,
+  'src/capture/pin/PinWindowInput.cpp': 2880,
+  'src/capture/recorder/StudioVideoCompositorExport.cpp': 2800,
+  'src/capture/editor/CaptureToolbarLayout.cpp': 2780,
+  'src/capture/editor/CaptureRendererHud.cpp': 2740,
+  'src/capture/editor/CaptureRendererToolbar.cpp': 2720,
   'src/dialog/DialogNavigator.cpp': 2700,
-  'src/capture/CaptureInputCommands.cpp': 2680,
-  'src/capture/RecordingIndicator.cpp': 2660,
-  'src/capture/MarkupEngine.cpp': 2580,
+  'src/capture/editor/CaptureInputCommands.cpp': 2680,
+  'src/capture/recorder/RecordingIndicator.cpp': 2660,
+  'src/capture/core/MarkupEngine.cpp': 2580,
 };
 
 function toRelPosix(absPath) {
@@ -391,6 +453,13 @@ function checkRule2PluginCrossCoupling(cppFiles, violations) {
         : normalized;
       const toDomain = resolvedFromSrc.split('/')[0];
 
+      if (toDomain === 'host') {
+        violations.push(
+          `[Rule2-PluginReverseHostDep] ${rel}:${inc.lineNum} 业务插件域 (${fromDomain}) 严禁反向依赖宿主目录 "host/" (#include "${inc.target}")`
+        );
+        continue;
+      }
+
       if (!PLUGIN_DOMAINS.has(toDomain) || toDomain === fromDomain) continue;
 
       const edgeKey = `${fromDomain}->${toDomain}`;
@@ -409,6 +478,79 @@ function checkRule2PluginCrossCoupling(cppFiles, violations) {
   }
 
   return { scannedPluginFiles, allowedCrossEdges };
+}
+
+function checkRule2bCaptureSubdomainDag(cppFiles, violations) {
+  let scannedSubdomainFiles = 0;
+  let checkedCaptureEdges = 0;
+
+  for (const file of cppFiles) {
+    const rel = toRelPosix(file);
+    if (!rel.startsWith('src/capture/')) continue;
+    const parts = rel.split('/');
+    // 顶层装配壳 (src/capture/*.{h,cpp}) 作为组合根合法编排各子域
+    if (parts.length < 4) continue;
+
+    const fromSub = parts[2];
+    if (!CAPTURE_SUBDOMAINS.has(fromSub)) {
+      violations.push(
+        `[Rule2b-CaptureSubdomainDag] ${rel} 位于未登记的 capture 子目录 "${fromSub}/"（仅允许 core/pin/recorder/editor）`
+      );
+      continue;
+    }
+
+    scannedSubdomainFiles += 1;
+    const policy = ALLOWED_CAPTURE_SUBDOMAIN_DEPS[fromSub];
+    const content = fs.readFileSync(file, 'utf8');
+    const includes = extractCppLocalIncludes(content);
+
+    for (const inc of includes) {
+      const normalized = inc.target.replace(/^\.\//, '');
+      const resolvedFromSrc = normalized.startsWith('../')
+        ? path.posix.normalize(path.posix.join(path.posix.dirname(rel.slice('src/'.length)), normalized))
+        : normalized;
+      const topDomain = resolvedFromSrc.split('/')[0];
+
+      if (topDomain === 'capture') {
+        checkedCaptureEdges += 1;
+        const toSub = resolvedFromSrc.split('/')[1] || '';
+        if (!CAPTURE_SUBDOMAINS.has(toSub)) {
+          violations.push(
+            `[Rule2b-CaptureSubdomainDag] ${rel}:${inc.lineNum} 子域 (${fromSub}) 严禁反向依赖顶层组合根外壳 (#include "${inc.target}")`
+          );
+          continue;
+        }
+        if (!policy.captureSubdomains.has(toSub)) {
+          violations.push(
+            `[Rule2b-CaptureSubdomainDag] ${rel}:${inc.lineNum} 违反 Capture 单向 DAG (${fromSub} -> ${toSub}): #include "${inc.target}"`
+          );
+        }
+        continue;
+      }
+
+      if (topDomain === 'ocr') {
+        checkedCaptureEdges += 1;
+        const ok = policy.ocrAllow === '*' || (policy.ocrAllow instanceof Set && policy.ocrAllow.has(resolvedFromSrc));
+        if (!ok) {
+          violations.push(
+            `[Rule2b-CaptureSubdomainDag] ${rel}:${inc.lineNum} 子域 (${fromSub}) 禁止引用未授权 OCR 头 (#include "${inc.target}")`
+          );
+        }
+        continue;
+      }
+
+      if (topDomain === 'ui') {
+        checkedCaptureEdges += 1;
+        if (!policy.uiAllow.has(resolvedFromSrc)) {
+          violations.push(
+            `[Rule2b-CaptureSubdomainDag] ${rel}:${inc.lineNum} 子域 (${fromSub}) 禁止引用未授权 UI 头 (#include "${inc.target}")`
+          );
+        }
+      }
+    }
+  }
+
+  return { scannedSubdomainFiles, checkedCaptureEdges };
 }
 
 function checkRule3RustSharedBoundaries(violations) {
@@ -493,6 +635,15 @@ function checkRule4LineRatchet(allSourceFiles, violations) {
     checkedFiles += 1;
 
     const lineCount = fs.readFileSync(file, 'utf8').split(/\r?\n/).length;
+
+    if (Object.prototype.hasOwnProperty.call(THIN_ENTRY_CEILINGS, rel)) {
+      const thinCeiling = THIN_ENTRY_CEILINGS[rel];
+      if (lineCount > thinCeiling) {
+        violations.push(
+          `[Rule4-ThinEntryCeiling] ${rel} 当前 ${lineCount} 行，超过薄入口严格上限 ${thinCeiling} 行（严禁将业务塞回入口文件）`
+        );
+      }
+    }
 
     // 4a. 已拆分核心单元强制严格 <= 2200 行
     if (STRICT_SPLIT_FILES.has(rel)) {
@@ -735,6 +886,7 @@ function main() {
 
   const r1 = checkRule1CoreBoundaries(cppFiles, violations);
   const r2 = checkRule2PluginCrossCoupling(cppFiles, violations);
+  const r2b = checkRule2bCaptureSubdomainDag(cppFiles, violations);
   const r3 = checkRule3RustSharedBoundaries(violations);
   const r4 = checkRule4LineRatchet(allSourceFiles, violations);
   const r5 = checkRule5GpuiOverlaySafety(rsFiles, violations);
@@ -754,6 +906,7 @@ function main() {
     `[OK] 架构反依赖与巨石行数棘轮门禁通过 (${elapsedMs}ms): ` +
       `core=${r1.scannedCoreFiles}文件/${r1.checkedIncludes}引用(0反向), ` +
       `plugins=${r2.scannedPluginFiles}文件(${r2.allowedCrossEdges}既有契约/0越权), ` +
+      `capture_dag=${r2b.scannedSubdomainFiles}文件/${r2b.checkedCaptureEdges}边(0逆向), ` +
       `ui_shared=${r3.scannedTomls}Manifest/${r3.scannedRsFiles}源码(0反向), ` +
       `ratchet=${r4.checkedFiles}源文件(${r4.strictSplitVerified}/${STRICT_SPLIT_FILES.size}拆分核心<=2200L), ` +
       `gpui_overlay=${r5.scannedGpuiFiles}文件(0绝对定位滚条同链), ` +

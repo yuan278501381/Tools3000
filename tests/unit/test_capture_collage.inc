@@ -1,7 +1,7 @@
-#include "capture/CaptureCollage.h"
-#include "capture/CaptureToolbarAccessibility.h"
-#include "capture/CaptureToolbarCustomizer.h"
-#include "capture/CaptureToolbarLayout.h"
+#include "capture/core/CaptureCollage.h"
+#include "capture/editor/CaptureToolbarAccessibility.h"
+#include "capture/editor/CaptureToolbarCustomizer.h"
+#include "capture/editor/CaptureToolbarLayout.h"
 #include <gtest/gtest.h>
 
 namespace tools3000::capture {
@@ -15,19 +15,21 @@ TEST(CaptureCollageTest, MoreMenuOffersCollageWithUnusedToolAtDoubleScale) {
     const auto desktop = D2D1::SizeF(3456, 2160);
     rebuildCaptureToolbar(state, D2D1::RectF(200, 200, 1300, 700), desktop);
     openToolbarCustomizerPopover(state, state.primaryToolbarRect, desktop, nullptr, true);
-    ASSERT_TRUE(state.toolbarCustomizer.more);
-    ASSERT_FALSE(state.toolbarCustomizer.rows.empty());
-    const auto& first = state.toolbarCustomizer.rows.front();
+    const auto* cz = state.activePopupAs<ToolbarCustomizerPopoverState>();
+    ASSERT_NE(cz, nullptr);
+    ASSERT_TRUE(cz->more);
+    ASSERT_FALSE(cz->rows.empty());
+    const auto& first = cz->rows.front();
     EXPECT_EQ(first.id, "collage");
     EXPECT_TRUE(first.enabled);
     ToolbarButton button{};
     ASSERT_TRUE(captureToolForId(state, first.id, button));
     EXPECT_EQ(button.command, ToolbarCommand::StartCollage);
     EXPECT_TRUE(isToolbarButtonEnabled(button, state));
-    state.mode = OverlayMode::RecordRegion;
+    ASSERT_TRUE(state.enterRecordRegionSession());
     EXPECT_FALSE(isToolbarButtonEnabled(button, state));
-    state.mode = OverlayMode::Screenshot;
-    state.historyMode = true;
+    state.enterLiveScreenshotSession();
+    ASSERT_TRUE(state.enterHistoryRecallSession(0));
     EXPECT_FALSE(isToolbarButtonEnabled(button, state));
 }
 

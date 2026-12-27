@@ -1,6 +1,6 @@
-#include "capture/ScrollPanCanvas.h"
-#include "capture/ScrollCapture.h"
-#include "capture/CaptureBackend.h"
+#include "capture/editor/ScrollPanCanvas.h"
+#include "capture/editor/ScrollCapture.h"
+#include "capture/core/CaptureBackend.h"
 #include <gtest/gtest.h>
 
 namespace tools3000::capture {

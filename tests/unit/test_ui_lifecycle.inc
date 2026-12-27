@@ -3,8 +3,12 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include <dxgi.h>
+#include "core/hotkey/InputArbitrator.h"
+#include "core/hotkey/InputContextBits.h"
+#include "host/HostRuntimeState.h"
 #include "ui/CinemaZoomInputPolicy.h"
 #include "ui/SelectionTranslatePolicy.h"
+#include "ui/SelectionTranslateTrigger.h"
 
 TEST(KeyboardPipelineTest, FiltersSystemMenuAndHelpMessages) {
     using tools3000::ui::KeyboardPipeline;
@@ -5915,4 +5919,238 @@ TEST(SelectionTranslatePolicyTest, DetectsForegroundAndTitleDriftDuringConfirmDe
     const SelectionContextSnapshot emptySnap{};
     EXPECT_TRUE(SelectionTranslatePolicy::hasContextDrifted(before, emptySnap));
     EXPECT_TRUE(SelectionTranslatePolicy::hasContextDrifted(emptySnap, before));
+}
+
+#include "host/HostRuntimeState.h"
+#include "host/HostCliAndSingleInstance.h"
+#include "host/ManagedChildRegistry.h"
+#include "host/HostIpcRouteCatalog.h"
+
+TEST(HostCoreCliAndStateTest, ParsesCliFlagsNamedArgsAndWindowPos) {
+    using namespace tools3000::host;
+
+    const auto args = ParsedCommandLine::parseArgsFromCommandLine(
+        L"\"C:\\Tools3000\\Tools3000.exe\" --SILENT --window-pos=-1280,120,960,640 "
+        L"--worker=file-dialog --job=\"D:\\temp\\a b.job.json\" --open-settings \"window_manager\"");
+    ASSERT_GE(args.size(), 6u);
+
+    EXPECT_TRUE(hasCommandLineFlagInArgs(args, L"--silent"));
+    EXPECT_FALSE(hasCommandLineFlagInArgs(args, L"--show-search"));
+
+    int x = 0, y = 0, w = 0, h = 0;
+    EXPECT_TRUE(parseWindowPosFromArgs(args, x, y, w, h));
+    EXPECT_EQ(x, -1280);
+    EXPECT_EQ(y, 120);
+    EXPECT_EQ(w, 960);
+    EXPECT_EQ(h, 640);
+
+    const auto worker = commandLineStringValueInArgs(args, L"--worker=");
+    ASSERT_TRUE(worker.has_value());
+    EXPECT_EQ(*worker, L"file-dialog");
+
+    const auto jobPath = commandLinePathValueInArgs(args, L"--job=");
+    ASSERT_TRUE(jobPath.has_value());
+    EXPECT_EQ(jobPath->wstring(), L"D:\\temp\\a b.job.json");
+
+    const auto openSettings = extractCliNamedArgInArgs(args, L"--open-settings");
+    ASSERT_TRUE(openSettings.has_value());
+    EXPECT_EQ(*openSettings, L"window_manager");
+
+    const std::vector<std::wstring> badPosArgs = {L"Tools3000.exe", L"--window-pos=10,bad,100,200"};
+    EXPECT_FALSE(parseWindowPosFromArgs(badPosArgs, x, y, w, h));
+
+    EXPECT_EQ(trimAsciiWhitespace("  \t hello \r\n "), "hello");
+    EXPECT_TRUE(isTranslateInPlacePresetId("preset.translate_replace"));
+    EXPECT_TRUE(isTranslateInPlacePresetId("preset.translate_inplace"));
+    EXPECT_FALSE(isTranslateInPlacePresetId("preset.other"));
+
+    const nlohmann::json obj = {{"s", "ok"}, {"n", 42}, {"b", true}};
+    EXPECT_EQ(jsonStringOr(obj, "s", "fallback"), "ok");
+    EXPECT_EQ(jsonStringOr(obj, "missing", "fallback"), "fallback");
+    EXPECT_EQ(jsonIntOr(obj, "n", -1), 42);
+    EXPECT_TRUE(jsonBoolOr(obj, "b", false));
+}
+
+TEST(HostManagedChildRegistryTest, EnforcesThreeCategoriesAndDemandStartGuard) {
+    using namespace tools3000::host;
+
+    EXPECT_FALSE(ManagedChildRegistry::allowsBlindRestartTree());
+    EXPECT_TRUE(ManagedChildRegistry::isDemandStartOnly("search_service"));
+    EXPECT_FALSE(ManagedChildRegistry::canAutoLaunchOnHostStartup("search_service"));
+    EXPECT_FALSE(ManagedChildRegistry::canAutoLaunchOnHostStartup("gpui_host"));
+    EXPECT_FALSE(ManagedChildRegistry::canAutoLaunchOnHostStartup("window_kit"));
+
+    const auto& all = ManagedChildRegistry::descriptors();
+    EXPECT_GE(all.size(), 7u);
+
+    bool seenResident = false;
+    bool seenWorker = false;
+    bool seenSuccessor = false;
+    for (const auto& d : all) {
+        EXPECT_FALSE(d.autoRestartAllowed) << "Child must never use blind auto-restart: " << d.id;
+        if (d.kind == ChildProcessKind::OnDemandResident) {
+            seenResident = true;
+            if (d.id == "search_service") {
+                EXPECT_EQ(d.binaryName, L"Tools3000_Service.exe");
+                EXPECT_EQ(d.policy, ResidentLaunchPolicy::DemandStartOnly);
+                EXPECT_EQ(d.maxWaitMs, 0u);
+            }
+        } else if (d.kind == ChildProcessKind::EphemeralWorker) {
+            seenWorker = true;
+            EXPECT_TRUE(d.jobObjectBound) << "Worker must be Job Object bound: " << d.id;
+            EXPECT_GT(d.maxWaitMs, 0u) << "Worker must have bounded wait timeout: " << d.id;
+        } else if (d.kind == ChildProcessKind::IntegritySuccessor) {
+            seenSuccessor = true;
+            EXPECT_EQ(d.policy, ResidentLaunchPolicy::HandoffSuccessor);
+        }
+    }
+    EXPECT_TRUE(seenResident);
+    EXPECT_TRUE(seenWorker);
+    EXPECT_TRUE(seenSuccessor);
+}
+
+TEST(HostIpcRouteCatalogTest, MatchesFullHostRouteTableSnapshot) {
+    using namespace tools3000::host;
+
+    const auto& routes = HostIpcRouteCatalog::allRoutes();
+    EXPECT_EQ(HostIpcRouteCatalog::count(), 104u);
+    EXPECT_EQ(routes.size(), 104u);
+
+    std::unordered_set<std::string_view> uniqueMethods;
+    for (const auto& r : routes) {
+        EXPECT_FALSE(r.method.empty());
+        EXPECT_TRUE(uniqueMethods.insert(r.method).second) << "Duplicate host IPC route: " << r.method;
+    }
+
+    const char* kRequiredRoutes[] = {
+        "search.toggle", "search.quickLook", "search.browseFolder",
+        "todo.browseAttachmentFiles", "todo.browseImportFile",
+        "quicklook.previewFile", "quicklook.inspect", "quicklook.videoState",
+        "workflow.getAll", "workflow.setHotkey", "superPanel.show",
+        "app.openLogDir", "app.exportLogs", "app.restart", "app.restartElevated", "app.restartDemoted",
+        "system.openFolder", "capture.startOcr", "tray.action",
+        "spotlight.getSettings", "spotlight.updateSettings",
+        "screenAnnotator.toggle", "screenAnnotator.updateSettings",
+        "remote.getSettings", "remote.updateSettings", "remote.resetDefaults", "remote.getState",
+        "clipboard.getSettings", "clipboard.updateSettings", "clipboard.openDataDir",
+        "textExpander.getSettings", "textExpander.testRule",
+        "keyboardRemapper.getSettings", "keyboardRemapper.applyPreset",
+        "windowManager.getSettings", "windowManager.execAction", "windowManager.browseExecutable",
+        "translate.openWindow"
+    };
+    for (const char* method : kRequiredRoutes) {
+        EXPECT_TRUE(HostIpcRouteCatalog::contains(method)) << "Missing route in catalog: " << method;
+    }
+
+    EXPECT_FALSE(HostIpcRouteCatalog::methodsForDomain(HostIpcDomain::System).empty());
+    EXPECT_FALSE(HostIpcRouteCatalog::methodsForDomain(HostIpcDomain::QuickLookSearch).empty());
+    EXPECT_FALSE(HostIpcRouteCatalog::methodsForDomain(HostIpcDomain::InputOverlay).empty());
+    EXPECT_EQ(HostIpcRouteCatalog::methodsForDomain(HostIpcDomain::PostPlugin).size(), 1u);
+}
+
+TEST(SelectionTranslateTriggerArbitratorTest, TripleSpaceSelfHealsAndShutdownGuardPreventsHookResurrection) {
+    using namespace tools3000::core;
+    using namespace tools3000::ui;
+
+    auto& arb = InputArbitrator::instance();
+    auto& trigger = SelectionTranslateTrigger::instance();
+
+    struct CleanupGuard {
+        ~CleanupGuard() {
+            auto& t = SelectionTranslateTrigger::instance();
+            t.setOnSelectionIconClicked(nullptr);
+            t.setOnTripleSpaceTriggered(nullptr);
+            t.configure(false, "", false);
+            t.resetTripleSpaceStateForTesting();
+            t.setShuttingDownForTesting(false);
+            InputArbitrator::instance().clearMouseSlot(MouseSlotId::SelectionTranslateMouse);
+            InputArbitrator::instance().clearKeyboardSlot(KeyboardSlotId::TripleSpaceObserve);
+            KeyboardHook::instance().uninstall();
+            MouseHook::instance().uninstall();
+        }
+    } guard;
+
+    // 1. 停机态守卫：m_shuttingDown=true 时异步 syncGlobalHooksOnUiThread 绝不复活槽位
+    trigger.shutdown();
+    trigger.configure(true, "", true);
+    trigger.syncGlobalHooksForTesting();
+    EXPECT_FALSE(arb.hasMouseSlot(MouseSlotId::SelectionTranslateMouse));
+    EXPECT_FALSE(arb.hasKeyboardSlot(KeyboardSlotId::TripleSpaceObserve));
+
+    // 2. 正常开启/关闭仅挂载与清空 InputArbitrator 槽位，不卸载共享 MouseHook/KeyboardHook
+    trigger.setShuttingDownForTesting(false);
+    trigger.configure(true, "", true);
+    EXPECT_TRUE(arb.hasMouseSlot(MouseSlotId::SelectionTranslateMouse));
+    EXPECT_TRUE(arb.hasKeyboardSlot(KeyboardSlotId::TripleSpaceObserve));
+    const bool mouseInstalledBefore = MouseHook::instance().isInstalled();
+    const bool kbInstalledBefore = KeyboardHook::instance().isInstalled();
+
+    trigger.configure(false, "", false);
+    EXPECT_FALSE(arb.hasMouseSlot(MouseSlotId::SelectionTranslateMouse));
+    EXPECT_FALSE(arb.hasKeyboardSlot(KeyboardSlotId::TripleSpaceObserve));
+    EXPECT_EQ(MouseHook::instance().isInstalled(), mouseInstalledBefore);
+    EXPECT_EQ(KeyboardHook::instance().isInstalled(), kbInstalledBefore);
+
+    // 3. m_spaceCurrentlyDown 多重自愈防卡死验证（epoch 复位 / 非空格键 / KeyUp / 超窗口跨度 + 长按抑制）
+    trigger.configure(false, "", true);
+    trigger.resetTripleSpaceStateForTesting();
+
+    // 3a. 卡住 KeyDown 后，经 configure(false) -> configure(true) epoch 自愈并完成三连空格
+    trigger.onGlobalKeyEvent(VK_SPACE, true, false);
+    EXPECT_TRUE(trigger.isSpaceCurrentlyDownForTesting());
+    trigger.configure(false, "", false);
+    trigger.configure(false, "", true);
+    trigger.onGlobalKeyEvent(VK_SPACE, true, false);
+    EXPECT_TRUE(trigger.isSpaceCurrentlyDownForTesting());
+    trigger.onGlobalKeyEvent(VK_SPACE, false, false);
+    EXPECT_FALSE(trigger.isSpaceCurrentlyDownForTesting());
+
+    // 3b. 卡住 KeyDown 后，收到任意非空格键立即自愈
+    trigger.onGlobalKeyEvent(VK_SPACE, true, false);
+    EXPECT_TRUE(trigger.isSpaceCurrentlyDownForTesting());
+    trigger.onGlobalKeyEvent('A', true, false);
+    EXPECT_FALSE(trigger.isSpaceCurrentlyDownForTesting());
+
+    // 3c. 卡住 KeyDown 后，收到 VK_SPACE KeyUp 自愈
+    trigger.onGlobalKeyEvent(VK_SPACE, true, false);
+    EXPECT_TRUE(trigger.isSpaceCurrentlyDownForTesting());
+    trigger.onGlobalKeyEvent(VK_SPACE, false, false);
+    EXPECT_FALSE(trigger.isSpaceCurrentlyDownForTesting());
+
+    // 3d. 长按自动重复 5 次不误触三连空格；超时 (> 650ms) 后卡住态自动自愈
+    trigger.resetTripleSpaceStateForTesting();
+    for (int i = 0; i < 5; ++i) {
+        trigger.onGlobalKeyEvent(VK_SPACE, true, false);
+    }
+    EXPECT_TRUE(trigger.isSpaceCurrentlyDownForTesting());
+    Sleep(static_cast<DWORD>(SelectionTranslateTrigger::kDefaultTripleSpaceMaxSpanMs + 30u));
+    // 超时后再次按下空格：自动自愈为第 1 击而非被吞成 auto-repeat
+    trigger.onGlobalKeyEvent(VK_SPACE, true, false);
+    EXPECT_TRUE(trigger.isSpaceCurrentlyDownForTesting());
+    trigger.onGlobalKeyEvent(VK_SPACE, false, false);
+    EXPECT_FALSE(trigger.isSpaceCurrentlyDownForTesting());
+}
+
+TEST(HostRuntimeStateArbitratorTest, ForegroundExclusionSynchronizesInputContextBits) {
+    using namespace tools3000::core;
+    using namespace tools3000::host;
+
+    auto& state = HostRuntimeState::instance();
+    auto& arb = InputArbitrator::instance();
+    const bool prevExcluded = state.foregroundGloballyExcluded.load(std::memory_order_acquire);
+
+    struct RestoreGuard {
+        bool prev;
+        ~RestoreGuard() {
+            (void)HostRuntimeState::instance().setForegroundGloballyExcluded(prev);
+        }
+    } guard{prevExcluded};
+
+    (void)state.setForegroundGloballyExcluded(true);
+    EXPECT_TRUE(state.isForegroundGloballyExcluded());
+    EXPECT_TRUE(arb.hasContextBit(InputContextBits::kForegroundExcluded));
+
+    (void)state.setForegroundGloballyExcluded(false);
+    EXPECT_FALSE(state.foregroundGloballyExcluded.load(std::memory_order_acquire));
+    EXPECT_FALSE(arb.hasContextBit(InputContextBits::kForegroundExcluded));
 }

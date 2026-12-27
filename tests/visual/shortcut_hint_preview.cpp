@@ -1,4 +1,4 @@
-﻿#include "capture/ShortcutHintOverlay.h"
+﻿#include "capture/core/ShortcutHintOverlay.h"
 #include "core/config/ConfigManager.h"
 #include "core/utils/WinUtils.h"
 

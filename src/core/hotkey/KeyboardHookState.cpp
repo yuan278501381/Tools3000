@@ -5,9 +5,99 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "core/hotkey/KeyboardHook.h"
+#include "core/hotkey/InputArbitrator.h"
+#include "core/hotkey/InputContextBits.h"
 #include "core/hotkey/SharedInputCoherence.h"
 
 namespace tools3000::core {
+
+FixedVkTtlTable::FixedVkTtlTable() noexcept = default;
+
+void FixedVkTtlTable::insert(DWORD vk, uint64_t nowMs) noexcept {
+    if (vk >= kSlotCount) {
+        return;
+    }
+    const uint32_t ep = m_epoch.load(std::memory_order_acquire) & kEpochMask;
+    const uint32_t safeEp = (ep == 0u) ? 1u : ep;
+    const uint64_t packed = (static_cast<uint64_t>(safeEp) << 44) | (nowMs & kTickMask);
+    m_slots[vk].store(packed, std::memory_order_release);
+}
+
+bool FixedVkTtlTable::consumeIfAlive(DWORD vk, uint64_t nowMs, uint64_t ttlMs) noexcept {
+    if (vk >= kSlotCount) {
+        return false;
+    }
+    const uint32_t ep = m_epoch.load(std::memory_order_acquire) & kEpochMask;
+    const uint64_t peek = m_slots[vk].load(std::memory_order_acquire);
+    if (peek == 0ULL || static_cast<uint32_t>(peek >> 44) != ep) {
+        return false;
+    }
+    const uint64_t raw = m_slots[vk].exchange(0ULL, std::memory_order_acq_rel);
+    if (raw == 0ULL || static_cast<uint32_t>(raw >> 44) != ep) {
+        return false;
+    }
+    const uint64_t storedTick = raw & kTickMask;
+    const uint64_t maskedNow = nowMs & kTickMask;
+    return maskedNow >= storedTick && (maskedNow - storedTick) <= ttlMs;
+}
+
+bool FixedVkTtlTable::consumeIfPresent(DWORD vk) noexcept {
+    if (vk >= kSlotCount) {
+        return false;
+    }
+    const uint32_t ep = m_epoch.load(std::memory_order_acquire) & kEpochMask;
+    const uint64_t peek = m_slots[vk].load(std::memory_order_acquire);
+    if (peek == 0ULL || static_cast<uint32_t>(peek >> 44) != ep) {
+        return false;
+    }
+    const uint64_t raw = m_slots[vk].exchange(0ULL, std::memory_order_acq_rel);
+    return raw != 0ULL && static_cast<uint32_t>(raw >> 44) == ep;
+}
+
+bool FixedVkTtlTable::isAlive(DWORD vk, uint64_t nowMs, uint64_t ttlMs) const noexcept {
+    if (vk >= kSlotCount) {
+        return false;
+    }
+    const uint32_t ep = m_epoch.load(std::memory_order_acquire) & kEpochMask;
+    const uint64_t raw = m_slots[vk].load(std::memory_order_acquire);
+    if (raw == 0ULL || static_cast<uint32_t>(raw >> 44) != ep) {
+        return false;
+    }
+    const uint64_t storedTick = raw & kTickMask;
+    const uint64_t maskedNow = nowMs & kTickMask;
+    return maskedNow >= storedTick && (maskedNow - storedTick) <= ttlMs;
+}
+
+bool FixedVkTtlTable::peekTickIfPresent(DWORD vk, uint64_t& outTickMs) const noexcept {
+    if (vk >= kSlotCount) {
+        return false;
+    }
+    const uint32_t ep = m_epoch.load(std::memory_order_acquire) & kEpochMask;
+    const uint64_t raw = m_slots[vk].load(std::memory_order_acquire);
+    if (raw == 0ULL || static_cast<uint32_t>(raw >> 44) != ep) {
+        return false;
+    }
+    outTickMs = raw & kTickMask;
+    return true;
+}
+
+void FixedVkTtlTable::clearKey(DWORD vk) noexcept {
+    if (vk < kSlotCount) {
+        m_slots[vk].store(0ULL, std::memory_order_release);
+    }
+}
+
+void FixedVkTtlTable::clear() noexcept {
+    uint32_t cur = m_epoch.load(std::memory_order_acquire);
+    uint32_t next = 1u;
+    do {
+        next = (cur + 1u) & kEpochMask;
+        if (next == 0u) {
+            next = 1u;
+        }
+    } while (!m_epoch.compare_exchange_weak(
+        cur, next, std::memory_order_release, std::memory_order_acquire));
+}
 
 namespace {
 constexpr ULONG_PTR kInternalRemapperInjectedTag = 0x54334B52u;     // "T3KR"
@@ -119,9 +209,7 @@ bool KeyboardHook::isConsumedTextExpanderVkAlive(uint64_t consumedTickMs, uint64
 }
 
 void KeyboardHook::clearConsumedTextExpanderVks() noexcept {
-    std::lock_guard teLock(m_textExpanderConsumeMutex);
-    m_consumedTextExpanderVks.clear();
-    m_hasConsumedTextExpanderVk.store(false, std::memory_order_release);
+    m_consumedTextExpanderTable.clear();
 }
 
 uint8_t KeyboardHook::computeStalePhysicalModBitsToHeal(
@@ -205,120 +293,71 @@ void KeyboardHook::resetPhysicalModifierStateForTesting() noexcept {
     m_syntheticAltGrCtrlDown.store(false, std::memory_order_relaxed);
     m_realLCtrlDown.store(false, std::memory_order_relaxed);
     m_realRCtrlDown.store(false, std::memory_order_relaxed);
-    {
-        std::lock_guard lock(m_hookHotkeyMutex);
-        m_pressedHookVks.clear();
-        m_pressedHookVkTickMs.clear();
-    }
+    m_pressedHookVkTable.clear();
     m_lastSeenSidecarAltComboSeq.store(SharedInputCoherence::instance().altComboSeq(), std::memory_order_release);
     m_doubleTapResetPending.store(true, std::memory_order_release);
     m_statsRepeatFilter.resetAll();
 }
 
+void KeyboardHook::onContextTransientReset() noexcept {
+    instance().resetTransientKeyState();
+}
+
+void KeyboardHook::resetTransientKeyState() noexcept {
+    m_physicalModBits.store(0, std::memory_order_release);
+    m_softReleasedModMask.store(0, std::memory_order_release);
+    m_softReleasedTickMs.store(0, std::memory_order_release);
+    m_pendingModifierVk.store(0, std::memory_order_relaxed);
+    m_comboTriggered.store(false, std::memory_order_relaxed);
+    m_doubleTapResetPending.store(true, std::memory_order_release);
+    m_pressedHookVkTable.clear();
+    m_consumedContextTable.clear();
+    m_consumedTextExpanderTable.clear();
+    m_statsRepeatFilter.resetAll();
+}
+
 void KeyboardHook::setPaused(bool paused) {
-    m_paused.store(paused, std::memory_order_relaxed);
-    if (paused) {
-        m_physicalModBits.store(0, std::memory_order_release);
-        m_softReleasedModMask.store(0, std::memory_order_release);
-        m_softReleasedTickMs.store(0, std::memory_order_release);
-        m_pendingModifierVk.store(0, std::memory_order_relaxed);
-        m_comboTriggered.store(false, std::memory_order_relaxed);
-        m_doubleTapResetPending.store(true, std::memory_order_release);
-        {
-            std::lock_guard hookLock(m_hookHotkeyMutex);
-            m_pressedHookVks.clear();
-        }
-        {
-            std::lock_guard ctxLock(m_contextConsumeMutex);
-            m_consumedContextVks.clear();
-            m_hasConsumedContextVk.store(false, std::memory_order_release);
-        }
-        clearConsumedTextExpanderVks();
-        m_statsRepeatFilter.resetAll();
-    }
+    InputArbitrator::instance().setContextBit(InputContextBits::kKeyboardPaused, paused);
 }
 
 bool KeyboardHook::isPaused() const {
-    return m_paused.load(std::memory_order_relaxed);
+    return InputArbitrator::instance().hasContextBit(InputContextBits::kKeyboardPaused);
 }
 
 void KeyboardHook::setFullscreenSuspended(bool suspended) {
-    const bool prev = m_fullscreenSuspended.exchange(suspended, std::memory_order_acq_rel);
-    if (prev == suspended) {
-        return;
-    }
-    if (suspended) {
-        m_physicalModBits.store(0, std::memory_order_release);
-        m_softReleasedModMask.store(0, std::memory_order_release);
-        m_softReleasedTickMs.store(0, std::memory_order_release);
-        m_pendingModifierVk.store(0, std::memory_order_relaxed);
-        m_comboTriggered.store(false, std::memory_order_relaxed);
-        m_doubleTapResetPending.store(true, std::memory_order_release);
-        {
-            std::lock_guard hookLock(m_hookHotkeyMutex);
-            m_pressedHookVks.clear();
-            m_pressedHookVkTickMs.clear();
-        }
-        {
-            std::lock_guard ctxLock(m_contextConsumeMutex);
-            m_consumedContextVks.clear();
-            m_hasConsumedContextVk.store(false, std::memory_order_release);
-        }
-        clearConsumedTextExpanderVks();
-        m_statsRepeatFilter.resetAll();
-    }
+    InputArbitrator::instance().setContextBit(InputContextBits::kFullscreenKeyboard, suspended);
 }
 
 bool KeyboardHook::isFullscreenSuspended() const {
-    return m_fullscreenSuspended.load(std::memory_order_relaxed);
+    return InputArbitrator::instance().hasContextBit(InputContextBits::kFullscreenKeyboard);
 }
 
 void KeyboardHook::setRemoteSuspended(bool suspended) {
-    m_remoteSuspended.store(suspended, std::memory_order_relaxed);
-    if (suspended) {
-        m_physicalModBits.store(0, std::memory_order_release);
-        m_softReleasedModMask.store(0, std::memory_order_release);
-        m_softReleasedTickMs.store(0, std::memory_order_release);
-        m_pendingModifierVk.store(0, std::memory_order_relaxed);
-        m_comboTriggered.store(false, std::memory_order_relaxed);
-        m_doubleTapResetPending.store(true, std::memory_order_release);
-        {
-            std::lock_guard hookLock(m_hookHotkeyMutex);
-            m_pressedHookVks.clear();
-        }
-        {
-            std::lock_guard ctxLock(m_contextConsumeMutex);
-            m_consumedContextVks.clear();
-            m_hasConsumedContextVk.store(false, std::memory_order_release);
-        }
-        clearConsumedTextExpanderVks();
-        m_statsRepeatFilter.resetAll();
-    }
+    InputArbitrator::instance().setContextBit(InputContextBits::kRemoteSuspended, suspended);
 }
 
 bool KeyboardHook::isRemoteSuspended() const {
-    return m_remoteSuspended.load(std::memory_order_relaxed);
+    return InputArbitrator::instance().hasContextBit(InputContextBits::kRemoteSuspended);
 }
 
 void KeyboardHook::setCaptureOverlayVisible(bool visible) noexcept {
-    m_captureOverlayVisible.store(visible, std::memory_order_release);
+    InputArbitrator::instance().setContextBit(InputContextBits::kCaptureOverlayVisible, visible);
 }
 
 void KeyboardHook::setScrollCaptureOverlayVisible(bool visible) noexcept {
-    m_scrollCaptureOverlayVisible.store(visible, std::memory_order_release);
+    InputArbitrator::instance().setContextBit(InputContextBits::kScrollCaptureOverlayVisible, visible);
 }
 
 bool KeyboardHook::isAnyCaptureOverlayVisible() const noexcept {
-    return m_captureOverlayVisible.load(std::memory_order_acquire) ||
-           m_scrollCaptureOverlayVisible.load(std::memory_order_acquire);
+    return InputArbitrator::instance().hasContextBit(InputContextBits::kAnyCaptureOverlayMask);
 }
 
 void KeyboardHook::setScreenAnnotatorDrawing(bool drawing) noexcept {
-    m_screenAnnotatorDrawing.store(drawing, std::memory_order_release);
+    InputArbitrator::instance().setContextBit(InputContextBits::kScreenAnnotatorDrawing, drawing);
 }
 
 bool KeyboardHook::isScreenAnnotatorDrawing() const noexcept {
-    return m_screenAnnotatorDrawing.load(std::memory_order_acquire);
+    return InputArbitrator::instance().hasContextBit(InputContextBits::kScreenAnnotatorDrawing);
 }
 
 void KeyboardHook::resetStatsRepeatFilter() noexcept {

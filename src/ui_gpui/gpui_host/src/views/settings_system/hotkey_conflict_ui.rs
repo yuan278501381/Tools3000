@@ -36,7 +36,7 @@ pub(super) fn parse_suggested_alternatives(item: &Value) -> Vec<String> {
 impl SettingsAppView {
     /// 读取指定热键是否已开启底层键盘钩子强制接管
     pub(in crate::views::settings_view) fn is_hotkey_force_hook(&self, hotkey_name: &str) -> bool {
-        self.hotkeys_list
+        self.hotkey_ui.hotkeys_list
             .iter()
             .find(|it| it.get("name").and_then(Value::as_str) == Some(hotkey_name))
             .and_then(|it| it.get("forceHook"))
@@ -51,7 +51,7 @@ impl SettingsAppView {
         enabled: bool,
         cx: &mut Context<Self>,
     ) {
-        for item in &mut self.hotkeys_list {
+        for item in &mut self.hotkey_ui.hotkeys_list {
             if item.get("name").and_then(Value::as_str) == Some(hotkey_name) {
                 if let Some(obj) = item.as_object_mut() {
                     obj.insert("forceHook".into(), json!(enabled));
@@ -64,7 +64,7 @@ impl SettingsAppView {
             }
         }
         if enabled {
-            self.hotkey_conflicts.remove(hotkey_name);
+            self.hotkey_ui.hotkey_conflicts.remove(hotkey_name);
         }
         let msg = if enabled {
             i18n::tr_zh_str("已开启底层键盘钩子强制接管")

@@ -378,9 +378,9 @@ impl SettingsAppView {
                             pal,
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.rm_selected_profile_idx = 0;
-                            this.rm_new_rule_open = false;
-                            this.rm_editing_rule_id = None;
+                            this.control_pages.rm_selected_profile_idx = 0;
+                            this.control_pages.rm_new_rule_open = false;
+                            this.control_pages.rm_editing_rule_id = None;
                             this.ui_strings.remove("rm_editing_idx");
                             this.clear_rm_group_transient_ui();
                             cx.notify();
@@ -424,9 +424,9 @@ impl SettingsAppView {
                                     .child(label_text),
                             )
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.rm_selected_profile_idx = pi + 1;
-                                this.rm_new_rule_open = false;
-                                this.rm_editing_rule_id = None;
+                                this.control_pages.rm_selected_profile_idx = pi + 1;
+                                this.control_pages.rm_new_rule_open = false;
+                                this.control_pages.rm_editing_rule_id = None;
                                 this.ui_strings.remove("rm_editing_idx");
                                 this.clear_rm_group_transient_ui();
                                 cx.notify();
@@ -445,16 +445,16 @@ impl SettingsAppView {
                     .child(
                         std_button(
                             "rm-toggle-add-prof",
-                            if self.rm_add_profile_open { i18n::tr_zh_str("收起表单") } else { i18n::t_or_str("", "添加应用 / 分组", "Add App / Group") },
+                            if self.control_pages.rm_add_profile_open { i18n::tr_zh_str("收起表单") } else { i18n::t_or_str("", "添加应用 / 分组", "Add App / Group") },
                             BTN_H_COMPACT,
                         )
-                        .outline().icon(t3k_btn_icon(if self.rm_add_profile_open { "x" } else { "plus" }))
+                        .outline().icon(t3k_btn_icon(if self.control_pages.rm_add_profile_open { "x" } else { "plus" }))
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.rm_add_profile_open = !this.rm_add_profile_open;
-                            if this.rm_add_profile_open && this.open_windows.is_empty() {
+                            this.control_pages.rm_add_profile_open = !this.control_pages.rm_add_profile_open;
+                            if this.control_pages.rm_add_profile_open && this.open_windows.is_empty() {
                                 this.fetch_rpc_into("_open_windows", "window.getOpenWindows", json!({}), cx);
                             }
-                            if !this.rm_add_profile_open { this.ui_strings.remove(UI_STR_CREATE_COPY_SRC); }
+                            if !this.control_pages.rm_add_profile_open { this.ui_strings.remove(UI_STR_CREATE_COPY_SRC); }
                             cx.notify();
                         })),
                     ),
@@ -592,9 +592,9 @@ impl SettingsAppView {
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             let mut next = profs_del.clone();
                                             if pidx < next.len() { next.remove(pidx); }
-                                            this.rm_selected_profile_idx = 0;
-                                            this.rm_new_rule_open = false;
-                                            this.rm_editing_rule_id = None;
+                                            this.control_pages.rm_selected_profile_idx = 0;
+                                            this.control_pages.rm_new_rule_open = false;
+                                            this.control_pages.rm_editing_rule_id = None;
                                             this.ui_strings.remove("rm_editing_idx");
                                             this.clear_rm_group_transient_ui();
                                             this.invoke_host_action_and_refresh(
@@ -742,7 +742,7 @@ impl SettingsAppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if !self.rm_add_profile_open {
+        if !self.control_pages.rm_add_profile_open {
             return None;
         }
         // 复用既有输入槽 key，100% 兼容 async_queue.rs 的屏幕抓窗回调
@@ -846,8 +846,8 @@ impl SettingsAppView {
                                             let ep = profile_process_names(p);
                                             ep.len() == 1 && ep[0].eq_ignore_ascii_case(&procs[0])
                                         }) {
-                                            this.rm_selected_profile_idx = existing_idx + 1;
-                                            this.rm_add_profile_open = false;
+                                            this.control_pages.rm_selected_profile_idx = existing_idx + 1;
+                                            this.control_pages.rm_add_profile_open = false;
                                             this.clear_rm_group_transient_ui();
                                             this.toast_text = Some((i18n::tr_zh_fmt_str("已切换至现有应用配置：{{proc_norm}}", &[("proc_norm", &procs[0])]), false));
                                             cx.notify();
@@ -891,8 +891,8 @@ impl SettingsAppView {
                                         "shortcutRules": sc_rules,
                                         "capsRules": caps_rules,
                                     }));
-                                    this.rm_selected_profile_idx = next.len();
-                                    this.rm_add_profile_open = false;
+                                    this.control_pages.rm_selected_profile_idx = next.len();
+                                    this.control_pages.rm_add_profile_open = false;
                                     this.ui_strings.remove(UI_STR_CREATE_COPY_SRC);
                                     this.clear_rm_group_transient_ui();
                                     prof_name_save.update(cx, |s, cx| s.set_value("", window, cx));

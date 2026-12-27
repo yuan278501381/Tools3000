@@ -743,9 +743,9 @@ impl SettingsAppView {
         let custom_excluded_procs =
             extract_string_list(te_dom.and_then(|v| v.get("excludedProcesses")));
 
-        let q = self.te_filter.trim().to_ascii_lowercase();
+        let q = self.media_todo.te_filter.trim().to_ascii_lowercase();
         let filtered: Vec<Value> = self
-            .te_rules
+            .media_todo.te_rules
             .iter()
             .filter(|r| {
                 if q.is_empty() {
@@ -771,7 +771,7 @@ impl SettingsAppView {
 
         // 最多 5 个已启用规则的快捷试打触发词芯片
         let sample_triggers: Vec<(String, String, String)> = self
-            .te_rules
+            .media_todo.te_rules
             .iter()
             .filter(|r| r.get("enabled").and_then(Value::as_bool).unwrap_or(true))
             .filter_map(|r| {
@@ -854,7 +854,7 @@ impl SettingsAppView {
                         .primary()
                         .icon(t3k_btn_icon("plus"))
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.te_editing_id = None;
+                            this.media_todo.te_editing_id = None;
                             this.ui_strings.insert("te_draft_mode".into(), "immediate".into());
                             this.ui_strings.insert("te_draft_match_mode".into(), "exact".into());
                             this.ui_strings.insert("te_draft_content_mode".into(), "text".into());
@@ -879,7 +879,7 @@ impl SettingsAppView {
                             sample_for_new.update(cx, |s, cx| s.set_value("", window, cx));
                             scope_inp_for_new.update(cx, |s, cx| s.set_value("", window, cx));
                             this.reset_text_expander_modal_position();
-                            this.te_form_open = true;
+                            this.media_todo.te_form_open = true;
                             cx.notify();
                         })),
                     )
@@ -1086,7 +1086,7 @@ impl SettingsAppView {
                                                     if let Some(arr) =
                                                         resp.get("rules").and_then(Value::as_array)
                                                     {
-                                                        view.te_rules = arr.clone();
+                                                        view.media_todo.te_rules = arr.clone();
                                                     }
                                                     imp_clr.update(cx, |s, cx| {
                                                         s.set_value("", window, cx)
@@ -1513,8 +1513,8 @@ impl SettingsAppView {
                                             )
                                             .flex_shrink_0()
                                             .on_click(cx.listener(move |this, _, window, cx| {
-                                                this.te_editing_id = Some(id_e.clone());
-                                                this.te_form_open = true;
+                                                this.media_todo.te_editing_id = Some(id_e.clone());
+                                                this.media_todo.te_form_open = true;
                                                 this.ui_strings.insert("te_draft_mode".into(), mode.to_string());
                                                 this.ui_strings.insert("te_draft_match_mode".into(), match_mode.to_string());
                                                 this.ui_strings.insert("te_draft_content_mode".into(), content_mode.to_string());

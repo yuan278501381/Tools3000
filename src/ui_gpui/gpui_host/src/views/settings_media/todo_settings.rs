@@ -124,7 +124,7 @@ impl SettingsAppView {
             Ok(store) => match export_todo_database_markdown_file(store.database()) {
                 Ok(path) => {
                     let p = path.display().to_string();
-                    self.todo_last_export_path = Some(path);
+                    self.media_todo.todo_last_export_path = Some(path);
                     self.toast_text = Some((
                         i18n::tr_zh_fmt_str("已导出全库至 {{path}}", &[("path", p.as_str())]),
                         false,
@@ -161,7 +161,7 @@ impl SettingsAppView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let (my_day, important, planned, completed) = self.todo_counts;
+        let (my_day, important, planned, completed) = self.media_todo.todo_counts;
         let backup_dir_str = todo_backup_dir().display().to_string();
         let backup_dir_tip = SharedString::from(backup_dir_str.clone());
         let backup_dir_display = ltr_isolate(&backup_dir_str);
@@ -441,7 +441,7 @@ impl SettingsAppView {
                                 })),
                             ),
                     )
-                    .when_some(self.todo_last_export_path.clone(), |col, exported_path| {
+                    .when_some(self.media_todo.todo_last_export_path.clone(), |col, exported_path| {
                         let path_str = exported_path.display().to_string();
                         let path_tip = SharedString::from(path_str.clone());
                         let path_for_reveal = exported_path.clone();
@@ -544,7 +544,7 @@ impl SettingsAppView {
                             .child(
                                 std_button(
                                     "todo-browse-import",
-                                    if self.todo_importing {
+                                    if self.media_todo.todo_importing {
                                         i18n::tr_zh_str("正在选择文件...")
                                     } else {
                                         i18n::tr_zh_str("选择文件导入")
@@ -553,14 +553,14 @@ impl SettingsAppView {
                                 )
                                 .outline()
                                 .flex_shrink_0()
-                                .disabled(self.todo_importing)
+                                .disabled(self.media_todo.todo_importing)
                                 .icon(t3k_btn_icon("folder-open"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.browse_and_import_todo_file(cx);
                                 })),
                             ),
                     )
-                    .child(if self.todo_detected_ms_dbs.is_empty() {
+                    .child(if self.media_todo.todo_detected_ms_dbs.is_empty() {
                         div()
                             .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                             .font_weight(FontWeight::MEDIUM)
@@ -578,9 +578,9 @@ impl SettingsAppView {
                                     .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.text_muted)
-                                    .child(i18n::tr_zh_fmt_str("已自动探测到 {{count}} 个本机 Microsoft To Do 客户端数据文件", &[("count", &format!("{}", self.todo_detected_ms_dbs.len()))])),
+                                    .child(i18n::tr_zh_fmt_str("已自动探测到 {{count}} 个本机 Microsoft To Do 客户端数据文件", &[("count", &format!("{}", self.media_todo.todo_detected_ms_dbs.len()))])),
                             )
-                            .children(self.todo_detected_ms_dbs.iter().enumerate().map(|(idx, db)| {
+                            .children(self.media_todo.todo_detected_ms_dbs.iter().enumerate().map(|(idx, db)| {
                                 let size_str = format_bytes_human(db.size_bytes);
                                 let db_short_label = fmt_bilingual(
                                     "Microsoft To Do 本机数据库 · {{size}}",
@@ -647,7 +647,7 @@ impl SettingsAppView {
                             }))
                             .into_any_element()
                     })
-                    .when_some(self.todo_last_import_summary.clone(), |col, msg| {
+                    .when_some(self.media_todo.todo_last_import_summary.clone(), |col, msg| {
                         col.child(
                             h_dir()
                                 .px(px(10.0))

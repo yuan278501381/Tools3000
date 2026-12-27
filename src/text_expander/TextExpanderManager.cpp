@@ -10,6 +10,7 @@
 #include "core/config/ConfigManager.h"
 #include "core/events/EventBus.h"
 #include "core/hotkey/HotkeyManager.h"
+#include "core/hotkey/InputArbitrator.h"
 #include "core/hotkey/KeyboardHook.h"
 #include "core/ipc/MessageBridge.h"
 #include "core/logger/Logger.h"
@@ -1279,16 +1280,18 @@ void TextExpanderManager::startRuntimeWorkers() {
 
     // 统一复用宿主唯一高优先级 KeyboardHook 独立输入线程，彻底消除进程内第 2 条 WH_KEYBOARD_LL 钩子
     auto& kbHook = tools3000::core::KeyboardHook::instance();
-    kbHook.setTextExpanderObserver([this](const KBDLLHOOKSTRUCT& data, WPARAM wParam) -> bool {
-        if ((wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN) &&
-            m_enabled.load(std::memory_order_acquire) &&
-            !m_expanding.load(std::memory_order_acquire) &&
-            (data.flags & LLKHF_INJECTED) == 0 &&
-            data.dwExtraInfo != kInjectedExtraInfoTag) {
-            return handleLowLevelKeyDown(data);
-        }
-        return false;
-    });
+    tools3000::core::InputArbitrator::instance().setKeyboardSlot(
+        tools3000::core::KeyboardSlotId::TextExpanderObserve,
+        [this](const KBDLLHOOKSTRUCT& data, WPARAM wParam, tools3000::core::ModKey) -> bool {
+            if ((wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN) &&
+                m_enabled.load(std::memory_order_acquire) &&
+                !m_expanding.load(std::memory_order_acquire) &&
+                (data.flags & LLKHF_INJECTED) == 0 &&
+                data.dwExtraInfo != kInjectedExtraInfoTag) {
+                return handleLowLevelKeyDown(data);
+            }
+            return false;
+        });
     if (!kbHook.isInstalled()) {
         if (!kbHook.install()) {
             LOG_ERROR("TextExpander failed to ensure shared KeyboardHook active");
@@ -1301,7 +1304,8 @@ void TextExpanderManager::stopRuntimeWorkers() {
     uint64_t subToUnsub = 0;
 
     // 优先解除共享 KeyboardHook 观察者绑定，避免新按键进入
-    tools3000::core::KeyboardHook::instance().setTextExpanderObserver(nullptr);
+    tools3000::core::InputArbitrator::instance().clearKeyboardSlot(
+        tools3000::core::KeyboardSlotId::TextExpanderObserve);
 
     {
         std::lock_guard lifecycleLock(m_lifecycleMutex);

@@ -865,7 +865,7 @@ impl SettingsAppView {
             .unwrap_or(true);
         // 单一事实源：实时从全局热键列表读取 Toggle Screen Annotator 当前绑定，杜绝硬编码写死 Ctrl+Alt+D
         let annotator_shortcut: String = self
-            .hotkeys_list
+            .hotkey_ui.hotkeys_list
             .iter()
             .find(|item| item.get("name").and_then(Value::as_str) == Some("Toggle Screen Annotator"))
             .and_then(|item| item.get("shortcut").and_then(Value::as_str))

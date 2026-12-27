@@ -174,7 +174,7 @@ impl SettingsAppView {
 
         // 解析硬件能力与音频设备（兼容 systemAudio / isInput / direction 全字段）
         let backends = self
-            .rec_capabilities
+            .media_todo.rec_capabilities
             .get("captureBackends")
             .and_then(Value::as_array);
         let (backend_val, backend_sub) = if let Some(arr) = backends.filter(|a| !a.is_empty()) {
@@ -210,7 +210,7 @@ impl SettingsAppView {
             )
         };
 
-        let encoders = self.rec_capabilities.get("encoders").and_then(Value::as_array);
+        let encoders = self.media_todo.rec_capabilities.get("encoders").and_then(Value::as_array);
         let (enc_val, enc_sub) = if let Some(arr) = encoders.filter(|a| !a.is_empty()) {
             let hw_list: Vec<&str> = arr
                 .iter()
@@ -248,7 +248,7 @@ impl SettingsAppView {
         let mut sys_devices: Vec<(String, String, bool)> = Vec::new();
         let mut mic_devices: Vec<(String, String, bool)> = Vec::new();
         if let Some(arr) = self
-            .rec_capabilities
+            .media_todo.rec_capabilities
             .get("audioDevices")
             .and_then(Value::as_array)
         {
@@ -1520,12 +1520,12 @@ impl SettingsAppView {
                                                                             "watermarkText",
                                                                             json!(next),
                                                                         );
-                                                                        this.text_input_last_backend.insert(
+                                                                        this.inputs.text_input_last_backend.insert(
                                                                             "stu-wm-text".into(),
                                                                             next.clone(),
                                                                         );
                                                                         if let Some(inp) = this
-                                                                            .text_inputs
+                                                                            .inputs.text_inputs
                                                                             .get("stu-wm-text")
                                                                             .cloned()
                                                                         {
@@ -1574,12 +1574,12 @@ impl SettingsAppView {
                                                                     "watermarkText",
                                                                     json!(next),
                                                                 );
-                                                                this.text_input_last_backend.insert(
+                                                                this.inputs.text_input_last_backend.insert(
                                                                     "stu-wm-text".into(),
                                                                     next.clone(),
                                                                 );
                                                                 if let Some(inp) = this
-                                                                    .text_inputs
+                                                                    .inputs.text_inputs
                                                                     .get("stu-wm-text")
                                                                     .cloned()
                                                                 {
@@ -1724,10 +1724,10 @@ impl SettingsAppView {
                                                         "studioWatermarkOpacity",
                                                         json!(opacity),
                                                     );
-                                                    this.text_input_last_backend
+                                                    this.inputs.text_input_last_backend
                                                         .insert("stu-wm-rec-text".into(), text.clone());
                                                     if let Some(inp) =
-                                                        this.text_inputs.get("stu-wm-rec-text").cloned()
+                                                        this.inputs.text_inputs.get("stu-wm-rec-text").cloned()
                                                     {
                                                         let v = text.clone();
                                                         inp.update(cx, |s, cx| s.set_value(v, window, cx));
@@ -1919,10 +1919,10 @@ impl SettingsAppView {
                                                                 "studioWatermarkText",
                                                                 json!(next),
                                                             );
-                                                            this.text_input_last_backend
+                                                            this.inputs.text_input_last_backend
                                                                 .insert("stu-wm-rec-text".into(), next.clone());
                                                             if let Some(inp) =
-                                                                this.text_inputs.get("stu-wm-rec-text").cloned()
+                                                                this.inputs.text_inputs.get("stu-wm-rec-text").cloned()
                                                             {
                                                                 let v = next.clone();
                                                                 inp.update(cx, |s, cx| {
@@ -1954,10 +1954,10 @@ impl SettingsAppView {
                                                                 "studioWatermarkText",
                                                                 json!(next),
                                                             );
-                                                            this.text_input_last_backend
+                                                            this.inputs.text_input_last_backend
                                                                 .insert("stu-wm-rec-text".into(), next.clone());
                                                             if let Some(inp) =
-                                                                this.text_inputs.get("stu-wm-rec-text").cloned()
+                                                                this.inputs.text_inputs.get("stu-wm-rec-text").cloned()
                                                             {
                                                                 let v = next.clone();
                                                                 inp.update(cx, |s, cx| {

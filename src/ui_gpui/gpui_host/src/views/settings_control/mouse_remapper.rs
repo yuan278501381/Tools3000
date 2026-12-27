@@ -1296,8 +1296,8 @@ impl SettingsAppView {
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.ui_strings
                                         .insert("kbd_remap_subtab".into(), "keyboard".into());
-                                    this.rm_active_tab = "key";
-                                    this.rm_new_rule_open = true;
+                                    this.control_pages.rm_active_tab = "key";
+                                    this.control_pages.rm_new_rule_open = true;
                                     this.ui_flags.insert("rm_f13_from_open".into(), true);
                                     cx.notify();
                                 })),
@@ -1488,7 +1488,7 @@ impl SettingsAppView {
                                                     "superpanel".into(),
                                                 );
                                                 if let Some(inp) =
-                                                    this.text_inputs.get("mr-rule-label").cloned()
+                                                    this.inputs.text_inputs.get("mr-rule-label").cloned()
                                                 {
                                                     inp.update(cx, |s, cx| {
                                                         s.set_value(

@@ -2,12 +2,15 @@
 #define TOOLS3000_CORE_HOTKEY_KEYBOARDHOOK_H
 
 #include "core/utils/Export.h"
+#include "core/hotkey/InputArbitrator.h"
+#include "core/hotkey/InputContextBits.h"
 #include "core/hotkey/KeyTranslator.h"
 #include "core/hotkey/HotkeyManager.h"
 #include "core/hotkey/ModifierDoubleTapDetector.h"
 #include "core/stats/KeyPressRepeatFilter.h"
 
 #include <windows.h>
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <functional>
@@ -16,10 +19,32 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 namespace tools3000::core {
+
+/// 256 槽无锁固定虚键 TTL 表：将 (20-bit 非零世代号, 44-bit tickMs) 打包为单字 atomic<uint64_t>，
+/// clear() 仅递增世代号，彻底消除读写撕裂与热路径互斥锁。
+class TOOLS3000CORE_API FixedVkTtlTable {
+public:
+    static constexpr size_t kSlotCount = 256;
+    static constexpr uint64_t kTickMask = (1ULL << 44) - 1ULL;
+    static constexpr uint32_t kEpochMask = 0xFFFFFu;
+
+    FixedVkTtlTable() noexcept;
+
+    void insert(DWORD vk, uint64_t nowMs) noexcept;
+    bool consumeIfAlive(DWORD vk, uint64_t nowMs, uint64_t ttlMs) noexcept;
+    bool consumeIfPresent(DWORD vk) noexcept;
+    bool isAlive(DWORD vk, uint64_t nowMs, uint64_t ttlMs) const noexcept;
+    bool peekTickIfPresent(DWORD vk, uint64_t& outTickMs) const noexcept;
+    void clearKey(DWORD vk) noexcept;
+    void clear() noexcept;
+
+private:
+    std::array<std::atomic<uint64_t>, kSlotCount> m_slots{};
+    std::atomic<uint32_t> m_epoch{1u};
+};
 
 class TOOLS3000CORE_API KeyboardHook {
 public:
@@ -312,6 +337,8 @@ private:
     ~KeyboardHook();
 
     static LRESULT CALLBACK lowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam);
+    static void onContextTransientReset() noexcept;
+    void resetTransientKeyState() noexcept;
     void inputThreadWorker(HANDLE readyEvent);
     void uninstallInternal(bool clearDesiredInstalled);
     bool tryAcquireAutoReinstallCooldown(uint64_t nowMs) noexcept;
@@ -322,7 +349,8 @@ private:
         WPARAM wParam,
         uint64_t nowTickMs) noexcept;
     void reclaimRetiredCallbacksLocked() noexcept;
-    void rebuildHookHotkeyIndicesLocked() noexcept;
+    void reclaimRetiredHotkeySnapshotsLocked() noexcept;
+    void rebuildHookHotkeySnapshotLocked();
     void clearConsumedTextExpanderVks() noexcept;
 
     struct HookHotkeyEntry {
@@ -334,22 +362,28 @@ private:
         bool allowDuringFullscreen = false;
     };
 
+    struct HookHotkeySnapshot {
+        std::vector<HookHotkeyEntry> entries;
+        std::array<uint64_t, 4> vkBitmap{};
+        uint8_t doubleTapMask = 0;
+        uint8_t fullscreenAllowedDoubleTapMask = 0;
+        bool hasAny = false;
+        bool hasNonDouble = false;
+        bool hasFullscreenAllowedNonDouble = false;
+
+        bool hasVk(DWORD vk) const noexcept {
+            return vk < 256u && ((vkBitmap[vk >> 6] >> (vk & 63u)) & 1ULL) != 0ULL;
+        }
+    };
+
     using KeycastCallbackFn = std::function<void(const std::string&)>;
     using KeycastKeyInfoCallbackFn = std::function<void(const KeycastKeyInfo&)>;
-    using KeyInterceptorFn = std::function<bool(DWORD, WPARAM)>;
-    using ContextPriorityInterceptorFn = std::function<bool(DWORD, WPARAM, ModKey)>;
-    using LowLevelKeyInterceptorFn = std::function<bool(const KBDLLHOOKSTRUCT&, WPARAM)>;
-    using ActivityCallbackFn = std::function<void(DWORD, WPARAM)>;
-    using TextExpanderObserverFn = std::function<bool(const KBDLLHOOKSTRUCT&, WPARAM)>;
     using NativeCaptureCallbackFn = std::function<void(const std::string&)>;
-    using OverlayNavInterceptorFn = std::function<bool(DWORD, WPARAM, ModKey)>;
-    using DirectTypeInterceptorFn = std::function<bool(const KBDLLHOOKSTRUCT&, WPARAM)>;
 
     std::atomic<HHOOK> m_hookHandle{nullptr};
     std::atomic<DWORD> m_threadId{0};
     std::jthread m_inputThread;
     std::atomic<bool> m_desiredInstalled{false};
-    std::atomic<uint32_t> m_activeHookCalls{0};
     std::atomic<bool> m_reinstalling{false};
     std::atomic<uint64_t> m_reinstallCount{0};
     std::atomic<uint64_t> m_lastHookEventTickMs{0};
@@ -365,14 +399,6 @@ private:
     std::mutex m_healthProbeMutex;
     std::mutex m_lifecycleMutex;
 
-    std::atomic<bool> m_paused{false};
-    std::atomic<bool> m_nativeCaptureActive{false};
-    std::atomic<bool> m_fullscreenSuspended{false};
-    std::atomic<bool> m_remoteSuspended{false};
-    std::atomic<bool> m_recordingMode{false};
-    std::atomic<bool> m_captureOverlayVisible{false};
-    std::atomic<bool> m_scrollCaptureOverlayVisible{false};
-    std::atomic<bool> m_screenAnnotatorDrawing{false};
     std::atomic<bool> m_realLCtrlDown{false};
     std::atomic<bool> m_realRCtrlDown{false};
     std::atomic<bool> m_syntheticAltGrCtrlDown{false};
@@ -384,11 +410,11 @@ private:
     std::atomic<uint64_t> m_lastPhysicalModDownTickMs{0};
     std::atomic<uint64_t> m_winStartMenuSuppressCount{0};
     std::atomic<uint8_t> m_testModifierMask{0}; // 0x01:Ctrl, 0x02:Alt, 0x04:Shift, 0x08:Win
-    std::atomic<uint8_t> m_filterMode{0}; // 0: smart_shortcuts, 1: all_keys, 2: shortcuts_only
+    std::atomic<uint8_t> m_filterMode{0}; // 0: smart_shortcuts, 1: all_keys, 2: shortcuts_only, 3: with_single_modifiers
     std::atomic<bool> m_includeFunctionKeys{false};
     std::atomic<bool> m_keycastAutoBypassFullscreen{true};
 
-    // 零锁热路径原子回调指针 + RCU 延迟回收容器（避免高并发打字/输入法路径争抢互斥锁）
+    // 零锁热路径原子回调指针 + RCU 延迟回收容器（非槽位独占回调：Keycast 与原生录键）
     std::atomic<KeycastCallbackFn*> m_keycastCallbackPtr{nullptr};
     std::unique_ptr<KeycastCallbackFn> m_keycastCallbackHolder;
     std::vector<std::unique_ptr<KeycastCallbackFn>> m_retiredKeycastCallbacks;
@@ -397,53 +423,19 @@ private:
     std::unique_ptr<KeycastKeyInfoCallbackFn> m_keycastKeyInfoCallbackHolder;
     std::vector<std::unique_ptr<KeycastKeyInfoCallbackFn>> m_retiredKeycastKeyInfoCallbacks;
 
-    std::atomic<KeyInterceptorFn*> m_keyInterceptorPtr{nullptr};
-    std::unique_ptr<KeyInterceptorFn> m_keyInterceptorHolder;
-    std::vector<std::unique_ptr<KeyInterceptorFn>> m_retiredKeyInterceptors;
-
-    std::atomic<ContextPriorityInterceptorFn*> m_contextPriorityInterceptorPtr{nullptr};
-    std::unique_ptr<ContextPriorityInterceptorFn> m_contextPriorityInterceptorHolder;
-    std::vector<std::unique_ptr<ContextPriorityInterceptorFn>> m_retiredContextPriorityInterceptors;
-    std::atomic<bool> m_hasConsumedContextVk{false};
-    std::unordered_map<DWORD, uint64_t> m_consumedContextVks;
-    std::mutex m_contextConsumeMutex;
-    std::atomic<uint64_t> m_packedSearchPreviewShortcut{0};
-
-    std::atomic<LowLevelKeyInterceptorFn*> m_lowLevelKeyInterceptorPtr{nullptr};
-    std::unique_ptr<LowLevelKeyInterceptorFn> m_lowLevelKeyInterceptorHolder;
-    std::vector<std::unique_ptr<LowLevelKeyInterceptorFn>> m_retiredLowLevelKeyInterceptors;
-
-    std::atomic<ActivityCallbackFn*> m_activityCallbackPtr{nullptr};
-    std::unique_ptr<ActivityCallbackFn> m_activityCallbackHolder;
-    std::vector<std::unique_ptr<ActivityCallbackFn>> m_retiredActivityCallbacks;
-
-    std::atomic<TextExpanderObserverFn*> m_textExpanderObserverPtr{nullptr};
-    std::unique_ptr<TextExpanderObserverFn> m_textExpanderObserverHolder;
-    std::vector<std::unique_ptr<TextExpanderObserverFn>> m_retiredTextExpanderObservers;
-    std::atomic<bool> m_hasConsumedTextExpanderVk{false};
-    std::unordered_map<DWORD, uint64_t> m_consumedTextExpanderVks;
-    std::mutex m_textExpanderConsumeMutex;
-
     std::atomic<NativeCaptureCallbackFn*> m_nativeCaptureCallbackPtr{nullptr};
     std::unique_ptr<NativeCaptureCallbackFn> m_nativeCaptureCallbackHolder;
     std::vector<std::unique_ptr<NativeCaptureCallbackFn>> m_retiredNativeCaptureCallbacks;
 
-    std::atomic<OverlayNavInterceptorFn*> m_overlayNavInterceptorPtr{nullptr};
-    std::unique_ptr<OverlayNavInterceptorFn> m_overlayNavInterceptorHolder;
-    std::vector<std::unique_ptr<OverlayNavInterceptorFn>> m_retiredOverlayNavInterceptors;
+    std::atomic<uint64_t> m_packedSearchPreviewShortcut{0};
 
-    std::atomic<DirectTypeInterceptorFn*> m_directTypeInterceptorPtr{nullptr};
-    std::unique_ptr<DirectTypeInterceptorFn> m_directTypeInterceptorHolder;
-    std::vector<std::unique_ptr<DirectTypeInterceptorFn>> m_retiredDirectTypeInterceptors;
-
-    std::atomic<DirectTypeInterceptorFn*> m_explorerDirectTypeInterceptorPtr{nullptr};
-    std::unique_ptr<DirectTypeInterceptorFn> m_explorerDirectTypeInterceptorHolder;
-    std::vector<std::unique_ptr<DirectTypeInterceptorFn>> m_retiredExplorerDirectTypeInterceptors;
+    // 无锁固定 256 槽 TTL 表（彻底消除热路径 3 把消费互斥锁）
+    FixedVkTtlTable m_nativeCaptureConsumedTable;
+    FixedVkTtlTable m_consumedContextTable;
+    FixedVkTtlTable m_consumedTextExpanderTable;
+    FixedVkTtlTable m_pressedHookVkTable;
 
     mutable std::mutex m_callbackMutex;
-    std::atomic<bool> m_hasNativeCaptureConsumedVks{false};
-    std::unordered_map<DWORD, uint64_t> m_nativeCaptureConsumedVks;
-    std::mutex m_nativeCaptureMutex;
     std::atomic<bool> m_nativeCaptureSystemCombos{false};
     std::atomic<DWORD> m_nativeCapturePendingSoloWinVk{0};
     std::atomic<bool> m_nativeCaptureSawOtherKeyDuringWin{false};
@@ -451,19 +443,18 @@ private:
     std::atomic<DWORD> m_pendingModifierVk{0};
     std::atomic<bool> m_comboTriggered{false};
 
-    std::atomic<bool> m_hasHookHotkeys{false};
-    std::atomic<bool> m_hasFullscreenAllowedHookHotkeys{false};
-    std::atomic<uint8_t> m_doubleTapMask{0};
-    std::atomic<uint8_t> m_fullscreenAllowedDoubleTapMask{0};
     std::atomic<bool> m_doubleTapMouseAbort{false};
     std::atomic<bool> m_doubleTapResetPending{false};
     std::atomic<uint64_t> m_lastSeenSidecarAltComboSeq{0};
     ModifierDoubleTapDetector m_doubleTapDetector;
+
+    // RCU 不可变钩子热键快照（热路径 1ns acquire 读，写侧 seq_cst 发布，彻底消除热路径 m_hookHotkeyMutex）
+    std::atomic<HookHotkeySnapshot*> m_hotkeySnapshotPtr{nullptr};
+    std::unique_ptr<HookHotkeySnapshot> m_hotkeySnapshotHolder;
+    std::vector<std::unique_ptr<HookHotkeySnapshot>> m_retiredHotkeySnapshots;
     std::unordered_map<int, HookHotkeyEntry> m_hookHotkeys;
-    std::unordered_set<DWORD> m_registeredHookVks;
-    std::unordered_set<DWORD> m_pressedHookVks;
-    std::unordered_map<DWORD, uint64_t> m_pressedHookVkTickMs;
-    mutable std::mutex m_hookHotkeyMutex;
+    mutable std::mutex m_hookHotkeyWriteMutex;
+
     KeyPressRepeatFilter m_statsRepeatFilter;
 };
 

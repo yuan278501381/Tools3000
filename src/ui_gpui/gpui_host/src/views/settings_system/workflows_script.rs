@@ -445,27 +445,27 @@ impl SettingsAppView {
     /// 采集当前表单中的内联 Lua 代码与外部脚本规范 JSON（供 workflow.save 持久化）
     pub(super) fn collect_workflow_script_payload(&self, cx: &Context<Self>) -> (String, Value) {
         let lua_script = self
-            .textarea_inputs
+            .inputs.textarea_inputs
             .get("wf-lua-script")
             .map(|e| e.read(cx).value().to_string())
             .unwrap_or_default();
         let interp_path = self
-            .text_inputs
+            .inputs.text_inputs
             .get("wf-ext-interp-path")
             .map(|e| e.read(cx).value().trim().to_string())
             .unwrap_or_default();
         let script_path = self
-            .text_inputs
+            .inputs.text_inputs
             .get("wf-ext-script-path")
             .map(|e| e.read(cx).value().trim().to_string())
             .unwrap_or_default();
         let args = self
-            .text_inputs
+            .inputs.text_inputs
             .get("wf-ext-script-args")
             .map(|e| e.read(cx).value().trim().to_string())
             .unwrap_or_default();
         let script_code = self
-            .textarea_inputs
+            .inputs.textarea_inputs
             .get("wf-ext-script-code")
             .map(|e| e.read(cx).value().to_string())
             .unwrap_or_default();
@@ -488,7 +488,7 @@ impl SettingsAppView {
     /// 发起编辑器内联草稿脚本一键试跑（直通后端 `workflow.dryRun` 草稿参数契约）
     fn trigger_workflow_script_draft_test(&mut self, cx: &mut Context<Self>) {
         let raw_sample = self
-            .text_inputs
+            .inputs.text_inputs
             .get("wf-script-test-sample")
             .map(|e| e.read(cx).value().to_string())
             .unwrap_or_default();

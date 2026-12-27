@@ -9,6 +9,7 @@
 #include "core/commands/ActionPipelineEngine.h"
 #include "core/config/ConfigManager.h"
 #include "core/events/MainThreadDispatcher.h"
+#include "core/hotkey/InputArbitrator.h"
 #include "core/hotkey/KeyboardHook.h"
 #include "core/hotkey/MouseHook.h"
 #include "core/ipc/MessageBridge.h"
@@ -1271,7 +1272,8 @@ void MouseRemapper::attachMouseHook() {
     if (m_hookAttached.exchange(true, std::memory_order_acq_rel)) {
         return;
     }
-    tools3000::core::MouseHook::instance().setMouseRemapInterceptor(
+    tools3000::core::InputArbitrator::instance().setMouseSlot(
+        tools3000::core::MouseSlotId::MouseRemap,
         [this](int nCode, WPARAM wParam, const MSLLHOOKSTRUCT& data) -> bool {
             return handleRawMouseEvent(nCode, wParam, data);
         });
@@ -1282,7 +1284,8 @@ void MouseRemapper::detachMouseHook() {
     if (!m_hookAttached.exchange(false, std::memory_order_acq_rel)) {
         return;
     }
-    tools3000::core::MouseHook::instance().setMouseRemapInterceptor(nullptr);
+    tools3000::core::InputArbitrator::instance().clearMouseSlot(
+        tools3000::core::MouseSlotId::MouseRemap);
     LOG_INFO("[MouseRemapper] Detached mouse remap interceptor from MouseHook");
 }
 

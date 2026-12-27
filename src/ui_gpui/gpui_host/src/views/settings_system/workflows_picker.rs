@@ -880,13 +880,13 @@ impl SettingsAppView {
         cx: &mut Context<Self>,
     ) -> Entity<InputState> {
         let ph = placeholder.resolve_shared();
-        if let Some(existing) = self.text_inputs.get(key).cloned() {
+        if let Some(existing) = self.inputs.text_inputs.get(key).cloned() {
             self.sync_cached_input_placeholder(key, &existing, ph, window, cx);
             return existing;
         }
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(ph.clone()));
-        self.text_inputs.insert(key.to_string(), input.clone());
-        self.text_input_placeholders.insert(key.to_string(), ph);
+        self.inputs.text_inputs.insert(key.to_string(), input.clone());
+        self.inputs.text_input_placeholders.insert(key.to_string(), ph);
         input
     }
 
@@ -943,7 +943,7 @@ impl SettingsAppView {
         self.ui_strings.insert("wf_picker_query".into(), String::new());
         self.ui_flags.insert("wf_picker_show_all".into(), false);
 
-        if let Some(search_inp) = self.text_inputs.get("wf-picker-search").cloned() {
+        if let Some(search_inp) = self.inputs.text_inputs.get("wf-picker-search").cloned() {
             search_inp.update(cx, |s, cx| s.set_value("", window, cx));
         }
         let pat_inp = self.get_or_create_wf_input(
@@ -970,12 +970,12 @@ impl SettingsAppView {
     ) -> (String, String, String, String) {
         let drag_trigger = self.collect_workflow_drag_trigger(input_source);
         let step_pattern = self
-            .text_inputs
+            .inputs.text_inputs
             .get("wf-step-pattern")
             .map(|e| e.read(cx).value().to_string())
             .unwrap_or_default();
         let step_replacement = self
-            .text_inputs
+            .inputs.text_inputs
             .get("wf-step-replacement")
             .map(|e| e.read(cx).value().to_string())
             .unwrap_or_default();
@@ -1012,7 +1012,7 @@ impl SettingsAppView {
         self.ui_flags.insert("wf_category_open".into(), false);
 
         for key in ["wf-picker-search", "wf-step-pattern", "wf-step-replacement", "wf-drag-blacklist"] {
-            if let Some(inp) = self.text_inputs.get(key).cloned() {
+            if let Some(inp) = self.inputs.text_inputs.get(key).cloned() {
                 inp.update(cx, |s, cx| s.set_value("", window, cx));
             }
         }
@@ -1255,7 +1255,7 @@ impl SettingsAppView {
                                 this.reconcile_workflow_draft_output();
                                 this.ui_strings.insert("wf_picker_mode".into(), String::new());
                                 this.ui_strings.insert("wf_picker_query".into(), String::new());
-                                if let Some(inp) = this.text_inputs.get("wf-picker-search").cloned() {
+                                if let Some(inp) = this.inputs.text_inputs.get("wf-picker-search").cloned() {
                                     inp.update(cx, |s, cx| s.set_value("", window, cx));
                                 }
                                 cx.notify();
@@ -1306,7 +1306,7 @@ impl SettingsAppView {
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.ui_strings.insert("wf_picker_mode".into(), String::new());
                                     this.ui_strings.insert("wf_picker_query".into(), String::new());
-                                    if let Some(inp) = this.text_inputs.get("wf-picker-search").cloned() {
+                                    if let Some(inp) = this.inputs.text_inputs.get("wf-picker-search").cloned() {
                                         inp.update(cx, |s, cx| s.set_value("", window, cx));
                                     }
                                     cx.notify();
@@ -1352,7 +1352,7 @@ impl SettingsAppView {
                                     this.ui_strings.insert("wf_picker_cat".into(), cat_id.clone());
                                     if !this.ui_strings.get("wf_picker_query").map(|s| s.is_empty()).unwrap_or(true) {
                                         this.ui_strings.insert("wf_picker_query".into(), String::new());
-                                        if let Some(inp) = this.text_inputs.get("wf-picker-search").cloned() {
+                                        if let Some(inp) = this.inputs.text_inputs.get("wf-picker-search").cloned() {
                                             inp.update(cx, |s, cx| s.set_value("", window, cx));
                                         }
                                     }
@@ -1586,7 +1586,7 @@ impl SettingsAppView {
                 this.ui_strings.insert("wf_picker_cat".into(), StepCategory::Recommended.id().to_string());
                 this.ui_strings.insert("wf_picker_query".into(), String::new());
                 this.ui_flags.insert("wf_picker_show_all".into(), false);
-                if let Some(inp) = this.text_inputs.get("wf-picker-search").cloned() {
+                if let Some(inp) = this.inputs.text_inputs.get("wf-picker-search").cloned() {
                     inp.update(cx, |s, cx| s.set_value("", window, cx));
                 }
                 cx.notify();
@@ -1720,7 +1720,7 @@ impl SettingsAppView {
                                             this.ui_strings.insert("wf_picker_cat".into(), StepCategory::Recommended.id().to_string());
                                             this.ui_strings.insert("wf_picker_query".into(), String::new());
                                             this.ui_flags.insert("wf_picker_show_all".into(), false);
-                                            if let Some(inp) = this.text_inputs.get("wf-picker-search").cloned() {
+                                            if let Some(inp) = this.inputs.text_inputs.get("wf-picker-search").cloned() {
                                                 inp.update(cx, |s, cx| s.set_value("", window, cx));
                                             }
                                             cx.notify();

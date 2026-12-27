@@ -502,7 +502,7 @@ export function discoverStaticGateUnits(projectRoot) {
       path.join(projectRoot, 'src', 'ui_shared', 'settings_model', 'src', 'schema.rs'),
       path.join(projectRoot, 'src', 'core', 'config', 'ConfigDomainSyncBridge.cpp'),
       path.join(projectRoot, 'src', 'ui_gpui', 'gpui_host', 'src', 'views', 'settings_domain_sync.rs'),
-      path.join(projectRoot, 'src', 'ui_gpui', 'gpui_host', 'src', 'views', 'settings_view.rs'),
+      ...walkFiles(path.join(projectRoot, 'src', 'ui_gpui', 'gpui_host', 'src', 'views', 'settings_view'), { extensions: RUST_SOURCE_EXTS }),
       ...cppSourceFiles,
       ...rustSourceFiles,
     ].filter((p) => fs.existsSync(p)),
@@ -668,7 +668,7 @@ export function discoverE2eUnits(projectRoot, { arch = 'x64', config = 'Release'
       if (!anyTlog) {
         // 安全回退：映射到对应逻辑目录
         const dirGuess = {
-          Tools3000: ['src/main.cpp', 'src/ui', 'src/tray', 'src/core', 'src/clipboard', 'src/keyboard_remapper', 'src/text_expander'],
+          Tools3000: ['src/main.cpp', 'src/host', 'src/ui', 'src/tray', 'src/core', 'src/clipboard', 'src/keyboard_remapper', 'src/text_expander'],
           Tools3000_GpuiHost: ['src/ui_gpui', 'src/ui_shared', 'i18n'],
           Tools3000Core: ['src/core', 'src/common'],
           Tools3000_Service: ['src/service'],
@@ -790,6 +790,34 @@ export function analyzeImpactAndSafety(projectRoot, units, changedRelFiles) {
       if (unitRelSets.get(u.id).has(rel)) {
         affectedUnitIds.add(u.id);
         matchedAny = true;
+      }
+    }
+
+    if (!matchedAny) {
+      const absChanged = path.join(projectRoot, rel);
+      if (!fs.existsSync(absChanged)) {
+        const parentDir = path.posix.dirname(rel);
+        const canMatchSiblingDir = parentDir && parentDir !== '.' && parentDir.includes('/');
+        const prefix = canMatchSiblingDir ? `${parentDir}/` : '';
+        for (const u of units) {
+          const uSet = unitRelSets.get(u.id);
+          const matchedByCrate = Boolean(
+            u.relCrateDir && (rel === u.relCrateDir || rel.startsWith(`${u.relCrateDir}/`))
+          );
+          let matchedBySibling = false;
+          if (!matchedByCrate && prefix) {
+            for (const fRel of uSet) {
+              if (fRel.startsWith(prefix)) {
+                matchedBySibling = true;
+                break;
+              }
+            }
+          }
+          if (matchedByCrate || matchedBySibling) {
+            affectedUnitIds.add(u.id);
+            matchedAny = true;
+          }
+        }
       }
     }
 

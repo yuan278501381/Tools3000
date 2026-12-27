@@ -264,10 +264,10 @@ impl SettingsAppView {
                     self.toast_text = Some((err_msg, true));
                 }
             } else if tag == "wm_runtime_stats_full" {
-                self.wm_running = val.get("running").and_then(Value::as_bool).unwrap_or(self.wm_running);
-                self.wm_pid = val.get("pid").and_then(Value::as_i64).unwrap_or(self.wm_pid);
+                self.control_pages.wm_running = val.get("running").and_then(Value::as_bool).unwrap_or(self.control_pages.wm_running);
+                self.control_pages.wm_pid = val.get("pid").and_then(Value::as_i64).unwrap_or(self.control_pages.wm_pid);
                 if let Some(wb) = val.get("workingSetBytes").and_then(Value::as_f64) {
-                    self.wm_ram_mb = wb / 1_048_576.0;
+                    self.control_pages.wm_ram_mb = wb / 1_048_576.0;
                 }
                 self.ui_values.insert("wm_runtime_stats".into(), val);
             } else if let Some(ws_id) = tag.strip_prefix("wm_browse_exe:") {
@@ -472,7 +472,7 @@ impl SettingsAppView {
                     .unwrap_or("")
                     .trim();
                 let current_matches = self
-                    .gesture_sandbox
+                    .control_pages.gesture_sandbox
                     .result
                     .as_ref()
                     .map(|r| resp_code.is_empty() || r.code.eq_ignore_ascii_case(resp_code))
@@ -490,7 +490,7 @@ impl SettingsAppView {
                         .and_then(Value::as_str)
                         .filter(|s| !s.trim().is_empty())
                         .map(String::from)
-                        .unwrap_or_else(|| self.gesture_sandbox.profile_name.clone());
+                        .unwrap_or_else(|| self.control_pages.gesture_sandbox.profile_name.clone());
                     let (aname, adet) = if let Some(act_obj) = val.get("action").filter(|v| v.is_object()) {
                         let (n, b, d) = format_gesture_action_summary(act_obj, &self.domains);
                         (n, if d.is_empty() { b } else { d })
@@ -511,7 +511,7 @@ impl SettingsAppView {
                             .to_string();
                         (n, d)
                     };
-                    if let Some(res) = self.gesture_sandbox.result.as_mut() {
+                    if let Some(res) = self.control_pages.gesture_sandbox.result.as_mut() {
                         res.matched = matched;
                         if matched {
                             if !aname.is_empty() {
@@ -534,7 +534,7 @@ impl SettingsAppView {
             let meta = self.ui_values.remove("picked_app_meta:gesture_scope");
             let norm = normalize_exe_name(&proc_raw);
             if !norm.is_empty() && !super::settings_modals::is_tools3000_suite_process(&norm) {
-                self.gesture_add_scope_open = true;
+                self.control_pages.gesture_add_scope_open = true;
                 let meta_title = meta
                     .as_ref()
                     .and_then(|m| m.get("title").and_then(Value::as_str))
@@ -634,12 +634,12 @@ impl SettingsAppView {
         if let Some(proc_raw) = self.ui_strings.remove("picked_app:rm_profile") {
             let norm = normalize_exe_name(&proc_raw);
             if !norm.is_empty() {
-                self.rm_add_profile_open = true;
-                if let Some(inp) = self.text_inputs.get("rm-add-prof-proc").cloned() {
+                self.control_pages.rm_add_profile_open = true;
+                if let Some(inp) = self.inputs.text_inputs.get("rm-add-prof-proc").cloned() {
                     let v = norm.clone();
                     inp.update(cx, |s, cx| s.set_value(v, window, cx));
                 }
-                if let Some(ninp) = self.text_inputs.get("rm-add-prof-name").cloned() {
+                if let Some(ninp) = self.inputs.text_inputs.get("rm-add-prof-name").cloned() {
                     if ninp.read(cx).value().trim().is_empty() {
                         let v = norm.clone();
                         ninp.update(cx, |s, cx| s.set_value(v, window, cx));
@@ -674,7 +674,7 @@ impl SettingsAppView {
             let _ = self.ui_values.remove("picked_app_meta:dlg_blacklist");
             let parsed = parse_multi_process_names(&proc_raw);
             if !parsed.is_empty() {
-                let mut next = self.dialog_blacklist.clone();
+                let mut next = self.control_pages.dialog_blacklist.clone();
                 let mut added: Vec<String> = Vec::new();
                 for p in parsed {
                     if !next.iter().any(|x| x.eq_ignore_ascii_case(&p)) {
@@ -685,7 +685,7 @@ impl SettingsAppView {
                 if added.is_empty() {
                     self.toast_text = Some((i18n::tr_zh_str("所选进程已在对话框黑名单中"), false));
                 } else {
-                    self.dialog_blacklist = next.clone();
+                    self.control_pages.dialog_blacklist = next.clone();
                     let label = added.join("、");
                     self.invoke_host_action_and_refresh(
                         "dialog.setBlacklist",
@@ -851,7 +851,7 @@ impl SettingsAppView {
 
         // 3. 消费通用内联录键器返回结果 (`recorded_hk:<target>`)
         if let Some(combo) = self.ui_strings.remove("recorded_hk:gst-hotkey") {
-            if let Some(inp) = self.text_inputs.get("gst-edit-keystroke").cloned() {
+            if let Some(inp) = self.inputs.text_inputs.get("gst-edit-keystroke").cloned() {
                 inp.update(cx, |s, cx| s.set_value(combo, window, cx));
             }
         }
@@ -871,7 +871,7 @@ impl SettingsAppView {
             }
         }
         if let Some(combo) = self.ui_strings.remove("recorded_hk:rm-pt") {
-            if let Some(inp) = self.text_inputs.get("rm-passthrough-input").cloned() {
+            if let Some(inp) = self.inputs.text_inputs.get("rm-passthrough-input").cloned() {
                 inp.update(cx, |s, cx| s.set_value(combo, window, cx));
             }
         }

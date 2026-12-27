@@ -3,6 +3,8 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "core/hotkey/SharedInputCoherence.h"
+#include "core/hotkey/InputArbitrator.h"
+#include "core/hotkey/InputContextBits.h"
 #include "core/logger/Logger.h"
 
 #include <cstring>
@@ -29,48 +31,56 @@ bool SharedInputCoherence::ensureHostCreated() {
         return true;
     }
 
-    std::lock_guard lock(m_lifecycleMutex);
-    if (m_mappedBlock != nullptr) {
-        m_activeBlock.store(m_mappedBlock, std::memory_order_release);
-        return true;
+    bool createdOrReady = false;
+    {
+        std::lock_guard lock(m_lifecycleMutex);
+        if (m_mappedBlock != nullptr) {
+            m_activeBlock.store(m_mappedBlock, std::memory_order_release);
+            createdOrReady = true;
+        } else {
+            const std::wstring name = mappingNameForHostPid(GetCurrentProcessId());
+            HANDLE hMap = CreateFileMappingW(
+                INVALID_HANDLE_VALUE,
+                nullptr,
+                PAGE_READWRITE,
+                0,
+                static_cast<DWORD>(sizeof(SharedInputCoherenceBlock)),
+                name.c_str());
+            if (!hMap) {
+                LOG_WARN("[InputCoherence] CreateFileMappingW failed, error={}", GetLastError());
+                return false;
+            }
+
+            void* view = MapViewOfFile(hMap, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(SharedInputCoherenceBlock));
+            if (!view) {
+                const DWORD err = GetLastError();
+                CloseHandle(hMap);
+                LOG_WARN("[InputCoherence] MapViewOfFile failed, error={}", err);
+                return false;
+            }
+
+            std::memset(view, 0, sizeof(SharedInputCoherenceBlock));
+            auto* block = reinterpret_cast<SharedInputCoherenceBlock*>(view);
+            block->version.store(kSharedInputCoherenceVersion, std::memory_order_relaxed);
+            block->flags.store(0u, std::memory_order_relaxed);
+            block->hostFlags.store(0u, std::memory_order_relaxed);
+            block->altComboSeq.store(0u, std::memory_order_relaxed);
+            block->reserved1.store(0u, std::memory_order_relaxed);
+            block->magic.store(kSharedInputCoherenceMagic, std::memory_order_release);
+
+            m_mappingHandle = hMap;
+            m_mappedBlock = block;
+            m_activeBlock.store(block, std::memory_order_release);
+            LOG_DEBUG("[InputCoherence] Created 64B lock-free shared input coherence mapping for pid={}",
+                      GetCurrentProcessId());
+            createdOrReady = true;
+        }
     }
 
-    const std::wstring name = mappingNameForHostPid(GetCurrentProcessId());
-    HANDLE hMap = CreateFileMappingW(
-        INVALID_HANDLE_VALUE,
-        nullptr,
-        PAGE_READWRITE,
-        0,
-        static_cast<DWORD>(sizeof(SharedInputCoherenceBlock)),
-        name.c_str());
-    if (!hMap) {
-        LOG_WARN("[InputCoherence] CreateFileMappingW failed, error={}", GetLastError());
-        return false;
+    if (createdOrReady) {
+        InputArbitrator::instance().resyncSharedCoherence();
     }
-
-    void* view = MapViewOfFile(hMap, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(SharedInputCoherenceBlock));
-    if (!view) {
-        const DWORD err = GetLastError();
-        CloseHandle(hMap);
-        LOG_WARN("[InputCoherence] MapViewOfFile failed, error={}", err);
-        return false;
-    }
-
-    std::memset(view, 0, sizeof(SharedInputCoherenceBlock));
-    auto* block = reinterpret_cast<SharedInputCoherenceBlock*>(view);
-    block->version.store(kSharedInputCoherenceVersion, std::memory_order_relaxed);
-    block->flags.store(0u, std::memory_order_relaxed);
-    block->hostFlags.store(0u, std::memory_order_relaxed);
-    block->altComboSeq.store(0u, std::memory_order_relaxed);
-    block->reserved1.store(0u, std::memory_order_relaxed);
-    block->magic.store(kSharedInputCoherenceMagic, std::memory_order_release);
-
-    m_mappingHandle = hMap;
-    m_mappedBlock = block;
-    m_activeBlock.store(block, std::memory_order_release);
-    LOG_DEBUG("[InputCoherence] Created 64B lock-free shared input coherence mapping for pid={}",
-              GetCurrentProcessId());
-    return true;
+    return createdOrReady;
 }
 
 void SharedInputCoherence::shutdown() {
@@ -163,15 +173,15 @@ void SharedInputCoherence::clearQuickSwitchFlags() noexcept {
 }
 
 void SharedInputCoherence::setCaptureActive(bool active) noexcept {
+    InputArbitrator::instance().setContextBit(InputContextBits::kCaptureFreezeWindow, active);
+}
+
+void SharedInputCoherence::syncHostContextFlags(uint32_t hostFlags) noexcept {
     auto* blk = activeBlockMut();
     if (!blk || blk->magic.load(std::memory_order_acquire) != kSharedInputCoherenceMagic) {
         return;
     }
-    if (active) {
-        blk->hostFlags.fetch_or(kHostCoherenceFlagCaptureActive, std::memory_order_release);
-    } else {
-        blk->hostFlags.fetch_and(~kHostCoherenceFlagCaptureActive, std::memory_order_release);
-    }
+    blk->hostFlags.store(hostFlags & kHostCoherenceFlagCaptureActive, std::memory_order_release);
 }
 
 void SharedInputCoherence::notifyAltComboConsumed() noexcept {
@@ -184,6 +194,9 @@ void SharedInputCoherence::notifyAltComboConsumed() noexcept {
 
 void SharedInputCoherence::bindExternalBlockForTesting(SharedInputCoherenceBlock* block) noexcept {
     m_testOverride.store(block, std::memory_order_release);
+    if (block && block->magic.load(std::memory_order_acquire) == kSharedInputCoherenceMagic) {
+        InputArbitrator::instance().resyncSharedCoherence();
+    }
 }
 
 } // namespace tools3000::core

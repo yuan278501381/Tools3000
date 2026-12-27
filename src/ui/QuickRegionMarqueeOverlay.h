@@ -21,6 +21,7 @@
 #include "core/commands/ActionPipelineEngine.h"
 #include "core/events/EventBus.h"
 #include "core/events/MainThreadDispatcher.h"
+#include "core/hotkey/InputArbitrator.h"
 #include "core/hotkey/KeyboardHook.h"
 #include "core/hotkey/MouseHook.h"
 #include "core/i18n/UiI18n.h"
@@ -927,7 +928,8 @@ public:
     }
 
     void shutdown() {
-        tools3000::core::MouseHook::instance().setRegionDragInterceptor(nullptr);
+        tools3000::core::InputArbitrator::instance().clearMouseSlot(
+            tools3000::core::MouseSlotId::RegionDrag);
         if (m_cancelSubRegistered.exchange(false, std::memory_order_acq_rel) && m_cancelSubId != 0) {
             tools3000::core::EventBus::instance().unsubscribe(m_cancelSubId);
             m_cancelSubId = 0;
@@ -983,7 +985,8 @@ public:
 
         if (!shouldAttach) {
             if (wasAttached) {
-                tools3000::core::MouseHook::instance().setRegionDragInterceptor(nullptr);
+                tools3000::core::InputArbitrator::instance().clearMouseSlot(
+                    tools3000::core::MouseSlotId::RegionDrag);
                 tools3000::core::MainThreadDispatcher::instance().post([]() {
                     QuickRegionMarqueeOverlay::instance().hideImmediate();
                 });
@@ -993,7 +996,8 @@ public:
         }
 
         if (!wasAttached) {
-            tools3000::core::MouseHook::instance().setRegionDragInterceptor(
+            tools3000::core::InputArbitrator::instance().setMouseSlot(
+                tools3000::core::MouseSlotId::RegionDrag,
                 [this](int /*nCode*/, WPARAM wParam, const MSLLHOOKSTRUCT& data) -> bool {
                     return onRawMouseEvent(wParam, data);
                 });

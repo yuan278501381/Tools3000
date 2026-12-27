@@ -134,7 +134,7 @@ impl SettingsAppView {
                                 )
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.clear_feedback_heavy_cache();
-                                    this.active_modal = None;
+                                    this.modal_feedback.active_modal = None;
                                     cx.notify();
                                 })),
                             ),
@@ -312,13 +312,13 @@ impl SettingsAppView {
         media_total_count: usize,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let res = self.feedback_result.as_ref()?;
+        let res = self.modal_feedback.feedback_result.as_ref()?;
         let issue_opened = self
             .ui_flags
             .get(FB_ISSUE_OPENED_KEY)
             .copied()
             .unwrap_or(false);
-        let include_logs_now = self.feedback_include_logs;
+        let include_logs_now = self.modal_feedback.feedback_include_logs;
 
         let mode = res
             .get("mode")
@@ -621,7 +621,7 @@ impl SettingsAppView {
                                         .outline()
                                         .icon(t3k_btn_icon("message-square-text"))
                                         .on_click(cx.listener(|this, _, _, cx| {
-                                            this.feedback_result = None;
+                                            this.modal_feedback.feedback_result = None;
                                             this.switch_to_feedback_history_tab(cx);
                                         })),
                                     )
@@ -658,8 +658,8 @@ impl SettingsAppView {
                                         .icon(t3k_btn_icon("check"))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.clear_feedback_heavy_cache();
-                                            this.feedback_result = None;
-                                            this.active_modal = None;
+                                            this.modal_feedback.feedback_result = None;
+                                            this.modal_feedback.active_modal = None;
                                             cx.notify();
                                         })),
                                     ),
@@ -674,7 +674,7 @@ impl SettingsAppView {
                                 .icon(t3k_btn_icon("rotate-ccw"))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.clear_feedback_heavy_cache();
-                                    this.feedback_result = None;
+                                    this.modal_feedback.feedback_result = None;
                                     if let Some(inp) = this
                                         .try_lazy_input(super::LazyInputSlot::FeedbackTitle)
                                         .cloned()
@@ -691,8 +691,8 @@ impl SettingsAppView {
                                             s.set_value(String::new(), window, cx)
                                         });
                                     }
-                                    this.textarea_inputs.remove("fb-desc-area");
-                                    this.textarea_inputs.remove("fb-steps-area");
+                                    this.inputs.textarea_inputs.remove("fb-desc-area");
+                                    this.inputs.textarea_inputs.remove("fb-steps-area");
                                     cx.notify();
                                 })),
                             ),
@@ -1238,7 +1238,7 @@ impl SettingsAppView {
                             .ghost()
                             .icon(t3k_btn_icon("rotate-ccw"))
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.feedback_result = None;
+                                this.modal_feedback.feedback_result = None;
                                 this.ui_flags.remove(FB_AUTO_OPENED_URL_KEY);
                                 this.ui_flags.remove(FB_ISSUE_OPENED_KEY);
                                 cx.notify();

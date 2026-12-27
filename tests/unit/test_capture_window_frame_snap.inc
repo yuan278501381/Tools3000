@@ -3,9 +3,9 @@
 //                                       整窗吸附与 4 DIP 外扩宽容吸附防回退单测
 // ─────────────────────────────────────────────────────────────────────────────
 
-#include "capture/CaptureDetectionMotion.h"
-#include "capture/ElementHierarchyPolicy.h"
-#include "capture/WindowElementDetector.h"
+#include "capture/core/CaptureDetectionMotion.h"
+#include "capture/core/ElementHierarchyPolicy.h"
+#include "capture/core/WindowElementDetector.h"
 
 #include <limits>
 #include <vector>

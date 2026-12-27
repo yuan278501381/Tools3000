@@ -379,7 +379,7 @@ export function checkGate1CaptureOverlayDirtySsot(repoRoot) {
   const violations = [];
   let checkedContracts = 0;
 
-  const stateRel = 'src/capture/CaptureState.h';
+  const stateRel = 'src/capture/core/CaptureState.h';
   const stateAbs = path.join(repoRoot, stateRel);
   if (!fs.existsSync(stateAbs)) {
     violations.push(`[Rule-C1-CaptureOverlayDirtySSOT] 缺失核心头文件: ${stateRel}`);
@@ -419,7 +419,7 @@ export function checkGate1CaptureOverlayDirtySsot(repoRoot) {
     }
   }
 
-  const dirtyBoundsRel = 'src/capture/CaptureFrameDirtyBounds.h';
+  const dirtyBoundsRel = 'src/capture/core/CaptureFrameDirtyBounds.h';
   const dirtyBoundsAbs = path.join(repoRoot, dirtyBoundsRel);
   if (!fs.existsSync(dirtyBoundsAbs)) {
     violations.push(`[Rule-C1-CaptureOverlayDirtySSOT] 缺失脏区包络头文件: ${dirtyBoundsRel}`);
@@ -438,7 +438,7 @@ export function checkGate1CaptureOverlayDirtySsot(repoRoot) {
     }
   }
 
-  const modelessRel = 'src/capture/CaptureModelessPinHelper.h';
+  const modelessRel = 'src/capture/editor/CaptureModelessPinHelper.h';
   const modelessAbs = path.join(repoRoot, modelessRel);
   if (!fs.existsSync(modelessAbs)) {
     violations.push(`[Rule-C1-CaptureOverlayDirtySSOT] 缺失非模态贴图辅助头文件: ${modelessRel}`);

@@ -435,7 +435,7 @@ impl SettingsAppView {
         cx: &Context<Self>,
     ) -> Vec<String> {
         if input_source.trim() == "region_capture" {
-            if let Some(inp) = self.text_inputs.get("wf-drag-blacklist") {
+            if let Some(inp) = self.inputs.text_inputs.get("wf-drag-blacklist") {
                 return parse_app_blacklist_csv(&inp.read(cx).value());
             }
         }

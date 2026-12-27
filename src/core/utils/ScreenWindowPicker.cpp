@@ -1,5 +1,7 @@
 #include "core/utils/ScreenWindowPicker.h"
 
+#include "core/hotkey/InputArbitrator.h"
+#include "core/hotkey/InputContextBits.h"
 #include "core/i18n/UiI18n.h"
 #include "core/logger/Logger.h"
 #include "core/utils/ThemeUtils.h"
@@ -855,6 +857,10 @@ void ScreenWindowPicker::workerMain(uint64_t sessionId,
                                     HWND originHostHwnd,
                                     bool hidOriginHost,
                                     uint32_t timeoutMs) {
+    // 在函数最顶部（早于 m_cancelRequested 早退判断）置位模态吸窗互斥位，
+    // 确保任意路径退出（含提前取消、钩子初始化失败、超时或确认）100% 清零。
+    ScopedInputContextBit windowPickerModalGuard(InputContextBits::kWindowPickerModal);
+
     // 强制创建线程消息队列，确保外部 cancel() 的 PostThreadMessageW 不会丢失
     MSG dummyMsg{};
     PeekMessageW(&dummyMsg, nullptr, WM_USER, WM_USER, PM_NOREMOVE);

@@ -8,7 +8,7 @@
 #ifndef TOOLS3000_OCR_OCRWORKERPROTOCOL_H
 #define TOOLS3000_OCR_OCRWORKERPROTOCOL_H
 
-#include "capture/CaptureWorkerCommon.h"
+#include "common/CaptureWorkerCommon.h"
 #include "ocr/DeepOcrEngine.h"
 
 #include <cstdint>

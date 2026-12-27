@@ -545,7 +545,7 @@ impl SettingsAppView {
                     .gap(px(2.0))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.ui_strings.insert("wn_focus_ver".into(), v_click.clone());
-                        this.whats_new_scroll.set_offset(point(px(0.0), px(0.0)));
+                        this.modal_feedback.whats_new_scroll.set_offset(point(px(0.0), px(0.0)));
                         cx.notify();
                     }))
                     .child(
@@ -1205,7 +1205,7 @@ impl SettingsAppView {
                                     json!({}),
                                 );
                             }
-                            this.active_modal = None;
+                            this.modal_feedback.active_modal = None;
                             cx.notify();
                         })),
                     ),
@@ -1282,7 +1282,7 @@ impl SettingsAppView {
                             .h_full()
                             .min_h_0()
                             .bg(pal.paper_bg)
-                            .track_scroll(&self.whats_new_scroll)
+                            .track_scroll(&self.modal_feedback.whats_new_scroll)
                             .overflow_y_scrollbar()
                             .child(detail_canvas),
                     ),
@@ -1385,7 +1385,7 @@ impl SettingsAppView {
                                             json!({}),
                                         );
                                     }
-                                    this.active_modal = None;
+                                    this.modal_feedback.active_modal = None;
                                     cx.notify();
                                 })),
                             ),

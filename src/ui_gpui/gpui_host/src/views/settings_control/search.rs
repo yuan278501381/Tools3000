@@ -53,7 +53,7 @@ impl SettingsAppView {
 
         match self.active_sub_tab.as_str() {
             "general" | "" => {
-                let st = &self.search_service_status;
+                let st = &self.control_pages.search_service_status;
                 let running = st.get("running").and_then(Value::as_bool).unwrap_or(false);
                 let top_banner = elevated_card(pal)
                     .px(px(14.0))
@@ -154,7 +154,7 @@ impl SettingsAppView {
                     cx,
                 );
 
-                let st = &self.search_service_status;
+                let st = &self.control_pages.search_service_status;
                 let running = st.get("running").and_then(Value::as_bool).unwrap_or(false);
                 let ws_bytes = st.get("workingSetBytes").and_then(Value::as_u64).unwrap_or(0);
                 let priv_bytes = st.get("privateBytes").and_then(Value::as_u64).unwrap_or(0);
@@ -235,7 +235,7 @@ impl SettingsAppView {
                     .trim()
                     .to_string();
                 let mut all_drive_letters: Vec<String> = Vec::new();
-                for d in &self.search_drives {
+                for d in &self.control_pages.search_drives {
                     if d.get("isMountPoint").and_then(Value::as_bool).unwrap_or(false) {
                         continue;
                     }
@@ -561,7 +561,7 @@ impl SettingsAppView {
                                 } else {
                                     i18n::tr_zh_fmt_str(
                                         "{{count}} 个本机分区",
-                                        &[("count", &format!("{}", self.search_drives.len()))],
+                                        &[("count", &format!("{}", self.control_pages.search_drives.len()))],
                                     )
                                 };
                                 let vol_sub = if scm_installed {
@@ -694,7 +694,7 @@ impl SettingsAppView {
                                                     .child(i18n::tr_zh_str("左侧勾选控制搜索查询范围；右侧按钮可一键排除底层索引并释放坏道盘/冷盘句柄")),
                                             ),
                                     )
-                                    .when(!self.search_drives.is_empty(), |r| {
+                                    .when(!self.control_pages.search_drives.is_empty(), |r| {
                                         r.child(
                                             h_dir()
                                                 .flex_shrink_0()
@@ -744,7 +744,7 @@ impl SettingsAppView {
                                         )
                                     }),
                             )
-                            .child(if self.search_drives.is_empty() {
+                            .child(if self.control_pages.search_drives.is_empty() {
                                 div()
                                     .px(px(16.0))
                                     .py(px(12.0))
@@ -756,7 +756,7 @@ impl SettingsAppView {
                                     .into_any_element()
                             } else {
                                 v_flex()
-                                    .children(self.search_drives.iter().enumerate().map(|(di, d)| {
+                                    .children(self.control_pages.search_drives.iter().enumerate().map(|(di, d)| {
                                         let is_mount_point = d.get("isMountPoint").and_then(Value::as_bool).unwrap_or(false);
                                         let is_network_drive = d.get("isNetworkDrive").and_then(Value::as_bool).unwrap_or(false)
                                             || d.get("type").and_then(Value::as_str).is_some_and(|t| t.eq_ignore_ascii_case("remote"));

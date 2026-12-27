@@ -102,13 +102,13 @@ const TRANSIENT_OR_INTERNAL_KEY_PATTERNS = [
 // Rule S4 函数级 Schema 迁移探针白名单（严格限定到具体文件 + 具体函数体 + 具体路径）
 const MIGRATION_PROBE_FUNCTIONS = [
   {
-    file: 'src/capture/PluginEntry.cpp',
+    file: 'src/capture/CaptureCoreRegistrar.cpp',
     fnName: 'ensureCaptureBeautyDefaultsV2',
     paths: new Set(['/capture/beautyShellTheme']),
     reason: 'v2 截图美化主题一次性迁移探针（探测空串或旧主题后升级写入 sunrise_coral）',
   },
   {
-    file: 'src/capture/PluginEntry.cpp',
+    file: 'src/capture/CaptureRecorderRegistrar.cpp',
     fnName: 'ensureStudioStageDefaultsV3',
     paths: new Set([
       '/recording/studioInsetBorder',
@@ -120,7 +120,7 @@ const MIGRATION_PROBE_FUNCTIONS = [
     reason: 'v3 演播室舞台参数一次性迁移探针（探测旧默认值阈值后平滑升级至 v3 默认值）',
   },
   {
-    file: 'src/capture/CaptureMarkupPreferences.h',
+    file: 'src/capture/core/CaptureMarkupPreferences.h',
     fnName: 'loadBeautyShellPreferencesFromConfig',
     paths: new Set(['/capture/beautyShellTheme']),
     onlyValue: '""',
@@ -131,12 +131,12 @@ const MIGRATION_PROBE_FUNCTIONS = [
 // Rule S4 窄审计空串回退探针白名单（每条均经源码核实：读 "" 后立即判空/比对并回落至规范默认值）
 const EMPTY_STRING_PROBE_WHITELIST = [
   {
-    file: 'src/capture/ScreenCapture.cpp',
+    file: 'src/capture/editor/ScreenCapture.cpp',
     keyPath: '/capture/filenameTemplate',
     reason: '空串探测覆盖：非空时覆盖 m_activeOptions.filenameTemplate，空时回落 "Tools3000_{datetime}"',
   },
   {
-    file: 'src/capture/ScreenRecorder.cpp',
+    file: 'src/capture/recorder/ScreenRecorder.cpp',
     keyPath: '/capture/filenameTemplate',
     reason: '录屏命名模板二级回退探针：/recording/filenameTemplate 为空时再探测 /capture/filenameTemplate，最终回落 "Tools3000_Rec_{datetime}"',
   },
@@ -831,14 +831,58 @@ function parseSchemaRs(rawSchemaSrc) {
   return { pageIds, pageTabs, choiceConsts, settings, parseErrors };
 }
 
-// ── 2. settings_view.rs::fetch_domain_for_page 解析器 ───────────────────────
+// ── 2. settings_view/*.rs::fetch_domain_for_page 与单文件定义约束解析器 ──────
 
-function parseFetchDomainForPage(rawSettingsViewSrc) {
-  const clean = maskRustCfgTestBlocks(stripCommentsKeepLines(rawSettingsViewSrc, 'rust'));
-  const fnBlock = extractFunctionBody(clean, /\bfn\s+fetch_domain_for_page\s*\(/);
-  if (!fnBlock) {
-    return { ok: false, pageMap: new Map(), cleanSrc: clean };
+function loadSettingsViewModuleFiles(repoRoot) {
+  const dirRel = 'src/ui_gpui/gpui_host/src/views/settings_view';
+  const dirAbs = path.join(repoRoot, dirRel);
+  if (!fs.existsSync(dirAbs) || !fs.statSync(dirAbs).isDirectory()) {
+    return [];
   }
+  return fs
+    .readdirSync(dirAbs, { withFileTypes: true })
+    .filter((d) => d.isFile() && d.name.endsWith('.rs'))
+    .map((d) => d.name)
+    .sort()
+    .map((name) => {
+      const rel = `${dirRel}/${name}`;
+      const raw = fs.readFileSync(path.join(dirAbs, name), 'utf8');
+      const clean = maskRustCfgTestBlocks(stripCommentsKeepLines(raw, 'rust'));
+      return { name, rel, raw, clean };
+    });
+}
+
+function findUniqueFunctionInSettingsView(settingsViewFiles, fnRegex) {
+  const matches = [];
+  for (const file of settingsViewFiles) {
+    const rx = new RegExp(fnRegex.source, fnRegex.flags.includes('g') ? fnRegex.flags : `${fnRegex.flags}g`);
+    let m;
+    while ((m = rx.exec(file.clean)) !== null) {
+      const subClean = file.clean.slice(m.index);
+      const localRx = new RegExp(fnRegex.source, fnRegex.flags.replace('g', ''));
+      const fnBlock = extractFunctionBody(subClean, localRx);
+      if (fnBlock) {
+        matches.push({ file, fnBlock });
+      }
+    }
+  }
+  return matches;
+}
+
+function parseFetchDomainForPageFromModules(settingsViewFiles) {
+  const matches = findUniqueFunctionInSettingsView(
+    settingsViewFiles,
+    /\bfn\s+fetch_domain_for_page\s*\(/,
+  );
+  if (matches.length !== 1) {
+    return {
+      ok: false,
+      matchCount: matches.length,
+      matchedFiles: matches.map((m) => m.file.rel),
+      pageMap: new Map(),
+    };
+  }
+  const fnBlock = matches[0].fnBlock;
 
   const matchIdx = fnBlock.body.search(/\bmatch\s+page\s*\{/);
   if (matchIdx === -1) {
@@ -906,7 +950,12 @@ function parseFetchDomainForPage(rawSettingsViewSrc) {
     pos = nextPos;
   }
 
-  return { ok: true, pageMap, cleanSrc: clean };
+  return {
+    ok: true,
+    matchCount: 1,
+    matchedFiles: [matches[0].file.rel],
+    pageMap,
+  };
 }
 
 // ── 3. ConfigDomainSyncBridge.cpp 解析器 ─────────────────────────────────────
@@ -1305,8 +1354,8 @@ function extractBackendEnumContracts(repoRoot) {
     }
   };
 
-  // 1. src/capture/PluginEntry.cpp — capture.updateSettings (inSv), recording.updateSettings (unordered_set), ocr.updateSettings (if !=)
-  const capRel = 'src/capture/PluginEntry.cpp';
+  // 1. CaptureCoreRegistrar / CaptureRecorderRegistrar / CaptureOcrRegistrar — capture/recording/ocr.updateSettings
+  const capRel = 'src/capture/CaptureCoreRegistrar.cpp';
   const capRaw = readUtf8Safe(repoRoot, capRel);
   if (capRaw) {
     const clean = stripCommentsKeepLines(capRaw, 'cpp');
@@ -1325,6 +1374,13 @@ function extractBackendEnumContracts(repoRoot) {
         addContract(`capture.${field}`, capRel, line, vals);
       });
     }
+  }
+
+  const recRel = 'src/capture/CaptureRecorderRegistrar.cpp';
+  const recRaw = readUtf8Safe(repoRoot, recRel);
+  if (recRaw) {
+    const clean = stripCommentsKeepLines(recRaw, 'cpp');
+    const lineStarts = buildLineStarts(clean);
 
     const recHandler = extractHandlerBody(clean, 'recording.updateSettings');
     if (recHandler) {
@@ -1337,10 +1393,17 @@ function extractBackendEnumContracts(repoRoot) {
         const vals = sets.get(cm[1]);
         if (vals && vals.length > 0) {
           const line = lineNumberAt(lineStarts, recHandler.startOffset + offset);
-          addContract(`recording.${km[1]}`, capRel, line, vals);
+          addContract(`recording.${km[1]}`, recRel, line, vals);
         }
       });
     }
+  }
+
+  const ocrRel = 'src/capture/CaptureOcrRegistrar.cpp';
+  const ocrRaw = readUtf8Safe(repoRoot, ocrRel);
+  if (ocrRaw) {
+    const clean = stripCommentsKeepLines(ocrRaw, 'cpp');
+    const lineStarts = buildLineStarts(clean);
 
     const ocrHandler = extractHandlerBody(clean, 'ocr.updateSettings');
     if (ocrHandler) {
@@ -1355,7 +1418,7 @@ function extractBackendEnumContracts(repoRoot) {
         if (cmpVarM) {
           const vals = parseComparisonValues(bText, cmpVarM[1]);
           const line = lineNumberAt(lineStarts, ocrHandler.startOffset + m.index);
-          addContract(`ocr.${field}`, capRel, line, vals);
+          addContract(`ocr.${field}`, ocrRel, line, vals);
         }
       }
     }
@@ -1428,8 +1491,8 @@ function extractBackendEnumContracts(repoRoot) {
     }
   }
 
-  // 5. src/capture/OcrPresentationPolicy.h — ocr.capturePresentation / translate.capturePresentation
-  const ocrPresRel = 'src/capture/OcrPresentationPolicy.h';
+  // 5. src/capture/core/OcrPresentationPolicy.h — ocr.capturePresentation / translate.capturePresentation
+  const ocrPresRel = 'src/capture/core/OcrPresentationPolicy.h';
   const ocrPresRaw = readUtf8Safe(repoRoot, ocrPresRel);
   if (ocrPresRaw) {
     const clean = stripCommentsKeepLines(ocrPresRaw, 'cpp');
@@ -1906,16 +1969,18 @@ export function runSettingsContractAudit(repoRoot = DEFAULT_REPO_ROOT) {
   };
 
   const schemaRaw = readUtf8Safe(repoRoot, 'src/ui_shared/settings_model/src/schema.rs');
-  const settingsViewRaw = readUtf8Safe(repoRoot, 'src/ui_gpui/gpui_host/src/views/settings_view.rs');
+  const settingsViewFiles = loadSettingsViewModuleFiles(repoRoot);
   const bridgeRaw = readUtf8Safe(repoRoot, 'src/core/config/ConfigDomainSyncBridge.cpp');
   const domainSyncRaw = readUtf8Safe(repoRoot, 'src/ui_gpui/gpui_host/src/views/settings_domain_sync.rs');
 
   if (!schemaRaw) violationsByRule.S1.push('缺少单一事实源文件: src/ui_shared/settings_model/src/schema.rs');
-  if (!settingsViewRaw) violationsByRule.S1.push('缺少页面拉取文件: src/ui_gpui/gpui_host/src/views/settings_view.rs');
+  if (settingsViewFiles.length === 0) {
+    violationsByRule.S1.push('缺少页面拉取目录模块: src/ui_gpui/gpui_host/src/views/settings_view/*.rs');
+  }
   if (!bridgeRaw) violationsByRule.S2.push('缺少 C++ 脏域同步桥: src/core/config/ConfigDomainSyncBridge.cpp');
   if (!domainSyncRaw) violationsByRule.S2.push('缺少 Rust 脏域消费路由: src/ui_gpui/gpui_host/src/views/settings_domain_sync.rs');
 
-  if (!schemaRaw || !settingsViewRaw || !bridgeRaw || !domainSyncRaw) {
+  if (!schemaRaw || settingsViewFiles.length === 0 || !bridgeRaw || !domainSyncRaw) {
     const violations = Object.values(violationsByRule).flat();
     return { passed: false, elapsedMs: Date.now() - startMs, stats: {}, violationsByRule, violations };
   }
@@ -1930,10 +1995,14 @@ export function runSettingsContractAudit(repoRoot = DEFAULT_REPO_ROOT) {
     );
   }
 
-  const pageFetch = parseFetchDomainForPage(settingsViewRaw);
-  if (!pageFetch.ok || pageFetch.pageMap.size < 10) {
+  const pageFetch = parseFetchDomainForPageFromModules(settingsViewFiles);
+  if (pageFetch.matchCount !== 1) {
     violationsByRule.S1.push(
-      `Fail-Closed 守卫触发：settings_view.rs::fetch_domain_for_page 解析异常（命中页数=${pageFetch.pageMap.size}）`,
+      `Fail-Closed 守卫触发：settings_view/*.rs 中 fn fetch_domain_for_page 必须有且仅有 1 处定义（实际=${pageFetch.matchCount}，命中=[${pageFetch.matchedFiles.join(', ')}]）`,
+    );
+  } else if (!pageFetch.ok || pageFetch.pageMap.size < 10) {
+    violationsByRule.S1.push(
+      `Fail-Closed 守卫触发：settings_view/*.rs::fetch_domain_for_page 解析异常（命中页数=${pageFetch.pageMap.size}）`,
     );
   }
 
@@ -2257,41 +2326,65 @@ export function runSettingsContractAudit(repoRoot = DEFAULT_REPO_ROOT) {
     }
   }
 
-  // S5c: settings_view.rs 全局搜索/已修改筛选按需域水合防回退
-  const renderFn = extractFunctionBody(pageFetch.cleanSrc, /\bfn\s+render\s*\(/);
-  const hasRenderHydration = Boolean(
-    renderFn &&
-      /\bensure_domains_hydrated_for_global_query\s*\([^)]*modified_only[^)]*\)/.test(renderFn.body),
+  // S5c: settings_view/*.rs 全局搜索/已修改筛选按需域水合防回退（逐文件独立定位并校验唯一定义）
+  const renderImplFiles = settingsViewFiles.filter((f) =>
+    /\bimpl\s+Render\s+for\s+SettingsAppView\b/.test(f.clean),
   );
-  if (!hasRenderHydration) {
+  if (renderImplFiles.length !== 1) {
     violationsByRule.S5.push(
-      '[S5c 全局搜索域水合缺失] settings_view.rs::render 未调用 ensure_domains_hydrated_for_global_query(..., self.modified_only, cx)（会导致搜索未访问页设置时显示假默认值）',
+      `[S5c 全局搜索域水合缺失] settings_view/*.rs 中含 impl Render for SettingsAppView 的文件必须有且仅有 1 个（实际=${renderImplFiles.length}）`,
     );
+  } else {
+    const renderBlock = extractFunctionBody(
+      renderImplFiles[0].clean.slice(
+        renderImplFiles[0].clean.search(/\bimpl\s+Render\s+for\s+SettingsAppView\b/),
+      ),
+      /\bfn\s+render\s*\(/,
+    );
+    const hasRenderHydration = Boolean(
+      renderBlock &&
+        /\bensure_domains_hydrated_for_global_query\s*\([^)]*modified_only[^)]*\)/.test(
+          renderBlock.body,
+        ),
+    );
+    if (!hasRenderHydration) {
+      violationsByRule.S5.push(
+        `[S5c 全局搜索域水合缺失] ${renderImplFiles[0].rel}::render 未调用 ensure_domains_hydrated_for_global_query(..., self.modified_only, cx)（会导致搜索未访问页设置时显示假默认值）`,
+      );
+    }
   }
-  const reopenFn = extractFunctionBody(
-    pageFetch.cleanSrc,
+
+  const reopenMatches = findUniqueFunctionInSettingsView(
+    settingsViewFiles,
     /\bfn\s+refresh_current_page_on_reopen\s*\(/,
   );
-  if (
-    !reopenFn ||
-    !reopenFn.body.includes('clear_domain_hydration_flags') ||
-    !reopenFn.body.includes('ensure_domains_hydrated_for_global_query')
+  if (reopenMatches.length !== 1) {
+    violationsByRule.S5.push(
+      `[S5c 重开窗域水合缺失] settings_view/*.rs 中 fn refresh_current_page_on_reopen 必须有且仅有 1 处定义（实际=${reopenMatches.length}）`,
+    );
+  } else if (
+    !reopenMatches[0].fnBlock.body.includes('clear_domain_hydration_flags') ||
+    !reopenMatches[0].fnBlock.body.includes('ensure_domains_hydrated_for_global_query')
   ) {
     violationsByRule.S5.push(
-      '[S5c 重开窗域水合缺失] settings_view.rs::refresh_current_page_on_reopen 必须重置水合标记并按需补拉全局搜索/已修改域',
+      `[S5c 重开窗域水合缺失] ${reopenMatches[0].file.rel}::refresh_current_page_on_reopen 必须重置水合标记并按需补拉全局搜索/已修改域`,
     );
   }
-  const reloadFn = extractFunctionBody(
-    pageFetch.cleanSrc,
+
+  const reloadMatches = findUniqueFunctionInSettingsView(
+    settingsViewFiles,
     /\bfn\s+reload_all_domains_for_config_changed\s*\(/,
   );
-  if (
-    !reloadFn ||
-    !reloadFn.body.includes('clear_domain_hydration_flags') ||
-    !reloadFn.body.includes('ensure_domains_hydrated_for_global_query')
+  if (reloadMatches.length !== 1) {
+    violationsByRule.S5.push(
+      `[S5c 重载域水合缺失] settings_view/*.rs 中 fn reload_all_domains_for_config_changed 必须有且仅有 1 处定义（实际=${reloadMatches.length}）`,
+    );
+  } else if (
+    !reloadMatches[0].fnBlock.body.includes('clear_domain_hydration_flags') ||
+    !reloadMatches[0].fnBlock.body.includes('ensure_domains_hydrated_for_global_query')
   ) {
     violationsByRule.S5.push(
-      '[S5c 重载域水合缺失] settings_view.rs::reload_all_domains_for_config_changed 必须重置水合标记并按需补拉全局搜索/已修改域',
+      `[S5c 重载域水合缺失] ${reloadMatches[0].file.rel}::reload_all_domains_for_config_changed 必须重置水合标记并按需补拉全局搜索/已修改域`,
     );
   }
   if (!domainSync.ensureFnValid) {

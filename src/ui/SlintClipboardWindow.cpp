@@ -13,6 +13,7 @@
 #include "core/events/EventBus.h"
 #include "core/events/MainThreadDispatcher.h"
 #include "core/hotkey/HotkeyManager.h"
+#include "core/hotkey/InputArbitrator.h"
 #include "core/hotkey/KeyboardHook.h"
 #include "core/hotkey/MouseHook.h"
 #include "core/i18n/UiI18n.h"
@@ -865,7 +866,8 @@ void SlintClipboardWindow::installOverlayWheelInterceptor() {
     // 绑定于剪贴板窗口可见生命周期（覆盖初始无焦点保护态以及钉住后切走焦点的可见态）：
     // 彻底绕开 Windows「悬停非活动窗口滚动(MouseWheelRouting=0)」关闭、第三方鼠标驱动接管与远程桌面限制，
     // 保持零抢焦点且绝不触发双倍滚动或误滚背后应用。
-    tools3000::core::MouseHook::instance().setOverlayWheelInterceptor(
+    tools3000::core::InputArbitrator::instance().setMouseSlot(
+        tools3000::core::MouseSlotId::OverlayWheel,
         [this](int, WPARAM wParam, const MSLLHOOKSTRUCT& data) -> bool {
             if (wParam != WM_MOUSEWHEEL && wParam != WM_MOUSEHWHEEL) {
                 return false;
@@ -931,7 +933,8 @@ void SlintClipboardWindow::installOverlayWheelInterceptor() {
 }
 
 void SlintClipboardWindow::uninstallOverlayWheelInterceptor() {
-    tools3000::core::MouseHook::instance().setOverlayWheelInterceptor(nullptr);
+    tools3000::core::InputArbitrator::instance().clearMouseSlot(
+        tools3000::core::MouseSlotId::OverlayWheel);
 }
 
 void CALLBACK SlintClipboardWindow::foregroundWinEventProc(
@@ -962,8 +965,11 @@ void SlintClipboardWindow::enterFocusPreservingMode() {
         m_api.setNoActivate(1);
     }
 
-    tools3000::core::KeyboardHook::instance().setOverlayNavInterceptor(
-        [this](DWORD vk, WPARAM wParam, tools3000::core::ModKey mods) -> bool {
+    (void)tools3000::core::KeyboardHook::instance().install();
+    tools3000::core::InputArbitrator::instance().setKeyboardSlot(
+        tools3000::core::KeyboardSlotId::OverlayNav,
+        [this](const KBDLLHOOKSTRUCT& data, WPARAM wParam, tools3000::core::ModKey mods) -> bool {
+            const DWORD vk = data.vkCode;
             if (!m_visible.load(std::memory_order_acquire)) {
                 return false;
             }
@@ -1104,7 +1110,8 @@ void SlintClipboardWindow::enterFocusPreservingMode() {
 }
 
 void SlintClipboardWindow::clearKeyboardNavInterceptor() {
-    tools3000::core::KeyboardHook::instance().setOverlayNavInterceptor(nullptr);
+    tools3000::core::InputArbitrator::instance().clearKeyboardSlot(
+        tools3000::core::KeyboardSlotId::OverlayNav);
     {
         std::lock_guard<std::mutex> lock(m_navMutex);
         m_consumedNavVks.clear();

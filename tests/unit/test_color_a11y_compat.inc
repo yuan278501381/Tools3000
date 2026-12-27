@@ -2,7 +2,7 @@
 // test_color_a11y_compat.inc — 色彩管线 HDR 能力闭环与 C++ 原生浮层高对比度保护单元测试
 // ─────────────────────────────────────────────────────────────────────────────
 
-#include "capture/FloatingGlassBar.h"
+#include "capture/core/FloatingGlassBar.h"
 #include "core/utils/RuntimeCapabilities.h"
 #include "core/utils/SharedGpuContext.h"
 #include "ui/ToastStyle.h"

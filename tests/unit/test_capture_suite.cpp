@@ -21,56 +21,56 @@ extern "C" {
 #include <libavformat/avformat.h>
 }
 
-#include "capture/ClipboardUtils.h"
-#include "capture/CaptureBackend.h"
-#include "capture/WgcWindowCaptureBackend.h"
-#include "capture/RecordingEnvironmentGuard.h"
-#include "capture/AudioCapture.h"
-#include "capture/CursorOverlay.h"
-#include "capture/ScreenRecorder.h"
-#include "capture/RecordingIndicator.h"
-#include "capture/RecordingIndicatorMetrics.h"
-#include "capture/FloatingGlassBar.h"
-#include "capture/ScrollCapture.h"
-#include "capture/ScrollCaptureStorage.h"
-#include "capture/ShortcutHintOverlay.h"
-#include "capture/ShortcutHintStyle.h"
-#include "capture/CaptureVectorIcons.h"
-#include "capture/BeautyShell.h"
-#include "capture/MarkupEngine.h"
-#include "capture/MarkupTransform2D.h"
-#include "capture/MarkupInpaintPipeline.h"
-#include "capture/TextReplaceEngine.h"
-#include "capture/MarkupBaseHelper.h"
-#include "capture/CornerRadiusHelper.h"
-#include "capture/HudAvoidanceEngine.h"
-#include "capture/CaptureOverlayFocusPolicy.h"
-#include "capture/CaptureMultiMonitorPolicy.h"
-#include "capture/PinFoldThumbnailPolicy.h"
-#include "capture/PinFoldSaliency.h"
-#include "capture/PinFoldPeekWindow.h"
-#include "capture/PinFileNamingPolicy.h"
-#include "capture/PinSpawnCalculator.h"
-#include "capture/PinPasteCoordinator.h"
-#include "capture/PinInputController.h"
-#include "capture/PinAlphaUtils.h"
-#include "capture/PinZoomStage.h"
-#include "capture/PinSnapPolicy.h"
-#include "capture/CaptureHistory.h"
-#include "capture/CaptureHistoryRecallHelper.h"
+#include "capture/core/ClipboardUtils.h"
+#include "capture/core/CaptureBackend.h"
+#include "capture/core/WgcWindowCaptureBackend.h"
+#include "capture/recorder/RecordingEnvironmentGuard.h"
+#include "capture/recorder/AudioCapture.h"
+#include "capture/core/CursorOverlay.h"
+#include "capture/recorder/ScreenRecorder.h"
+#include "capture/recorder/RecordingIndicator.h"
+#include "capture/recorder/RecordingIndicatorMetrics.h"
+#include "capture/core/FloatingGlassBar.h"
+#include "capture/editor/ScrollCapture.h"
+#include "capture/editor/ScrollCaptureStorage.h"
+#include "capture/core/ShortcutHintOverlay.h"
+#include "capture/core/ShortcutHintStyle.h"
+#include "capture/core/CaptureVectorIcons.h"
+#include "capture/core/BeautyShell.h"
+#include "capture/core/MarkupEngine.h"
+#include "capture/core/MarkupTransform2D.h"
+#include "capture/core/MarkupInpaintPipeline.h"
+#include "capture/core/TextReplaceEngine.h"
+#include "capture/core/MarkupBaseHelper.h"
+#include "capture/core/CornerRadiusHelper.h"
+#include "capture/core/HudAvoidanceEngine.h"
+#include "capture/editor/CaptureOverlayFocusPolicy.h"
+#include "capture/core/CaptureMultiMonitorPolicy.h"
+#include "capture/pin/PinFoldThumbnailPolicy.h"
+#include "capture/pin/PinFoldSaliency.h"
+#include "capture/pin/PinFoldPeekWindow.h"
+#include "capture/pin/PinFileNamingPolicy.h"
+#include "capture/pin/PinSpawnCalculator.h"
+#include "capture/pin/PinPasteCoordinator.h"
+#include "capture/pin/PinInputController.h"
+#include "capture/pin/PinAlphaUtils.h"
+#include "capture/pin/PinZoomStage.h"
+#include "capture/pin/PinSnapPolicy.h"
+#include "capture/core/CaptureHistory.h"
+#include "capture/editor/CaptureHistoryRecallHelper.h"
 #include "core/commands/BuiltinCommandBus.h"
-#include "capture/StudioExportWorker.h"
-#include "capture/StudioSessionStore.h"
-#include "capture/RecordEncodeWorker.h"
-#include "capture/StudioPreviewWindow.h"
-#include "capture/CaptureToolbarLayout.h"
-#include "capture/CaptureDropdownMenu.h"
-#include "capture/CaptureToolbarAccessibility.h"
-#include "capture/CaptureInteractionPolicy.h"
-#include "capture/CaptureShortcutPolicy.h"
-#include "capture/PinZoomPolicy.h"
-#include "capture/CaptureHudRimStyle.h"
-#include "capture/CaptureHudPalette.h"
+#include "capture/recorder/StudioExportWorker.h"
+#include "capture/recorder/StudioSessionStore.h"
+#include "capture/recorder/RecordEncodeWorker.h"
+#include "capture/recorder/StudioPreviewWindow.h"
+#include "capture/editor/CaptureToolbarLayout.h"
+#include "capture/editor/CaptureDropdownMenu.h"
+#include "capture/editor/CaptureToolbarAccessibility.h"
+#include "capture/core/CaptureInteractionPolicy.h"
+#include "capture/core/CaptureShortcutPolicy.h"
+#include "capture/pin/PinZoomPolicy.h"
+#include "capture/core/CaptureHudRimStyle.h"
+#include "capture/core/CaptureHudPalette.h"
 #include "ocr/OcrResultStyle.h"
 #include "ocr/OcrResultWindow.h"
 #include "ocr/OcrEngine.h"
@@ -136,7 +136,7 @@ static void check_toolbar_inside_surface(const tools3000::capture::CaptureState&
     }
 }
 
-#include "capture/CaptureDisplayPalette.h"
+#include "capture/core/CaptureDisplayPalette.h"
 #include "test_capture_bindings.inc"
 #include "test_capture_collage.inc"
 #include "test_scroll_pan.inc"
@@ -539,7 +539,6 @@ TEST(CaptureHistoryRecallTest, Issue437LiveEditableCanvasMountCropFullResAndRest
     } cleanup{history, normId, tallId, prevPersist};
 
     CaptureState state{};
-    state.mode = OverlayMode::Screenshot;
     state.state = OverlayState::Selecting;
     state.dpiScale = 1.0f;
     state.currentCursor = {200, 200};
@@ -549,10 +548,12 @@ TEST(CaptureHistoryRecallTest, Issue437LiveEditableCanvasMountCropFullResAndRest
 
     // 1. 载入最新历史（index=0）为活画布：原位 1:1 复现且进入 OverlayState::Selected
     ASSERT_TRUE(mountHistoryEntryAsLiveCanvas(state, nullptr, 0));
-    EXPECT_TRUE(state.historyMode);
-    EXPECT_EQ(state.historyIndex, 0);
+    EXPECT_TRUE(state.isHistoryMode());
+    const auto* hr0 = state.historyRecallState();
+    ASSERT_NE(hr0, nullptr);
+    EXPECT_EQ(hr0->historyIndex, 0);
     EXPECT_EQ(state.state.load(), OverlayState::Selected);
-    EXPECT_FALSE(state.historyRecall.isDownscaled);
+    EXPECT_FALSE(hr0->recall.isDownscaled);
     EXPECT_EQ(state.dragStart.x, 120);
     EXPECT_EQ(state.dragStart.y, 140);
     EXPECT_EQ(state.dragEnd.x, 440);
@@ -568,7 +569,7 @@ TEST(CaptureHistoryRecallTest, Issue437LiveEditableCanvasMountCropFullResAndRest
     EXPECT_EQ(outsidePx[2], 180);
 
     // 2. 8 向控点二次裁剪严格夹取在历史图物理边界内，绝不越界露底桌面
-    const RECT fullBounds = state.historyRecall.imageBounds;
+    const RECT fullBounds = hr0->recall.imageBounds;
     const RECT outwardAttempt = clampSelectionAdjustToHistoryBounds(state, fullBounds, HitArea::LT, -200, -200);
     EXPECT_EQ(outwardAttempt.left, fullBounds.left);
     EXPECT_EQ(outwardAttempt.top, fullBounds.top);
@@ -580,10 +581,12 @@ TEST(CaptureHistoryRecallTest, Issue437LiveEditableCanvasMountCropFullResAndRest
 
     // 3. 切换到超屏长图（index=1）：等比缩放预览、无上一张残影、未编辑确认自动无损直出 1200x3600 全分辨率原图
     ASSERT_TRUE(mountHistoryEntryAsLiveCanvas(state, nullptr, 1));
-    EXPECT_EQ(state.historyIndex, 1);
-    EXPECT_TRUE(state.historyRecall.isDownscaled);
-    EXPECT_EQ(state.historyRecall.originalImage.cols, 1200);
-    EXPECT_EQ(state.historyRecall.originalImage.rows, 3600);
+    const auto* hr1 = state.historyRecallState();
+    ASSERT_NE(hr1, nullptr);
+    EXPECT_EQ(hr1->historyIndex, 1);
+    EXPECT_TRUE(hr1->recall.isDownscaled);
+    EXPECT_EQ(hr1->recall.originalImage.cols, 1200);
+    EXPECT_EQ(hr1->recall.originalImage.rows, 3600);
     const int dispW = state.dragEnd.x - state.dragStart.x;
     const int dispH = state.dragEnd.y - state.dragStart.y;
     EXPECT_GT(dispW, 0);
@@ -604,9 +607,9 @@ TEST(CaptureHistoryRecallTest, Issue437LiveEditableCanvasMountCropFullResAndRest
 
     // 4. 退出历史回溯：零重捕瞬间还原原始冻结桌面并清零大图缓存
     ASSERT_TRUE(restoreLiveScreenFromHistoryRecall(state));
-    EXPECT_FALSE(state.historyMode);
+    EXPECT_FALSE(state.isHistoryMode());
     EXPECT_EQ(state.state.load(), OverlayState::Selecting);
-    EXPECT_TRUE(state.historyRecall.originalImage.empty());
+    EXPECT_EQ(state.historyRecallState(), nullptr);
     EXPECT_EQ(cv::norm(state.frozenScreen, origSnapshot, cv::NORM_INF), 0);
 }
 
@@ -665,11 +668,13 @@ TEST(CaptureHistoryRecallTest, Issue437ShortcutsAllowFullEditingAndHierarchicalE
 
     // 顶部交互式历史回溯条命中测试
     CaptureState st{};
-    st.historyMode = true;
-    st.historyRecall.panelRect = D2D1::RectF(100, 10, 420, 48);
-    st.historyRecall.prevBtnRect = D2D1::RectF(110, 16, 136, 42);
-    st.historyRecall.nextBtnRect = D2D1::RectF(260, 16, 286, 42);
-    st.historyRecall.exitBtnRect = D2D1::RectF(300, 16, 410, 42);
+    ASSERT_TRUE(st.enterHistoryRecallSession(0));
+    auto* hrSt = st.historyRecallState();
+    ASSERT_NE(hrSt, nullptr);
+    hrSt->recall.panelRect = D2D1::RectF(100, 10, 420, 48);
+    hrSt->recall.prevBtnRect = D2D1::RectF(110, 16, 136, 42);
+    hrSt->recall.nextBtnRect = D2D1::RectF(260, 16, 286, 42);
+    hrSt->recall.exitBtnRect = D2D1::RectF(300, 16, 410, 42);
     EXPECT_TRUE(isPointInHistoryRecallBar(st, POINT{200, 25}));
     EXPECT_EQ(hitTestHistoryRecallBarButton(st, POINT{120, 25}), 0);
     EXPECT_EQ(hitTestHistoryRecallBarButton(st, POINT{270, 25}), 1);
@@ -1691,7 +1696,7 @@ TEST(PinToolbarTriggerModeTest, ConfigDefaultAndFloatingBarStickyContract) {
     }
 }
 
-#include "capture/CaptureFirstRunGuide.h"
+#include "capture/core/CaptureFirstRunGuide.h"
 
 TEST(CaptureFirstRunGuideContrastTest, ActiveButtonNeverInvisibleOnLightOrDarkPanels) {
     using namespace tools3000::capture;

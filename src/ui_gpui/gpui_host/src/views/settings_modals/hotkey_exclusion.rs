@@ -15,10 +15,10 @@ impl SettingsAppView {
         msg: String,
         cx: &mut Context<Self>,
     ) {
-        self.per_hotkey_exclusions
+        self.hotkey_ui.per_hotkey_exclusions
             .insert(hotkey_name.to_string(), next_apps.clone());
         // 同步更新内存热键列表里的 excludedApps 便于即刻显示数量
-        for item in &mut self.hotkeys_list {
+        for item in &mut self.hotkey_ui.hotkeys_list {
             if item.get("name").and_then(Value::as_str) == Some(hotkey_name) {
                 if let Some(obj) = item.as_object_mut() {
                     obj.insert("excludedApps".into(), json!(next_apps));
@@ -43,7 +43,7 @@ impl SettingsAppView {
         cx: &mut Context<Self>,
     ) {
         // 乐观更新内存热键列表及兜底豁免集合，保障开关即点即响应
-        for item in &mut self.hotkeys_list {
+        for item in &mut self.hotkey_ui.hotkeys_list {
             if item.get("name").and_then(Value::as_str) == Some(hotkey_name) {
                 if let Some(obj) = item.as_object_mut() {
                     obj.insert("userFullscreenExempt".into(), json!(exempt));
@@ -122,13 +122,13 @@ impl SettingsAppView {
 
         // 优先读 per_hotkey_exclusions，缺失时兜底读 hotkeys_list 中该条目的 excludedApps
         let mut apps: Vec<String> = self
-            .per_hotkey_exclusions
+            .hotkey_ui.per_hotkey_exclusions
             .get(&hotkey_name)
             .cloned()
             .unwrap_or_default();
         if apps.is_empty() {
             if let Some(arr) = self
-                .hotkeys_list
+                .hotkey_ui.hotkeys_list
                 .iter()
                 .find(|it| it.get("name").and_then(Value::as_str) == Some(hotkey_name.as_str()))
                 .and_then(|it| it.get("excludedApps"))
@@ -159,7 +159,7 @@ impl SettingsAppView {
         let disp_for_pick = disp_name.clone();
         let user_fs_exempt = self.is_hotkey_user_fullscreen_exempt(&hotkey_name);
         let cur_shortcut = self
-            .hotkeys_list
+            .hotkey_ui.hotkeys_list
             .iter()
             .find(|it| it.get("name").and_then(Value::as_str) == Some(hotkey_name.as_str()))
             .and_then(|it| it.get("shortcut"))
@@ -274,7 +274,7 @@ impl SettingsAppView {
                         .child(
                             icon_button("close-hk-excl", "x", i18n::t_or("", "关闭 (Esc)", "Close (Esc)"), BTN_H_COMPACT)
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.active_modal = None;
+                                    this.modal_feedback.active_modal = None;
                                     cx.notify();
                                 })),
                         ),
@@ -752,7 +752,7 @@ impl SettingsAppView {
                         std_button("hk-excl-done", i18n::t_or("", "完成", "Done"), BTN_H_STANDARD)
                             .primary()
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.active_modal = None;
+                                this.modal_feedback.active_modal = None;
                                 cx.notify();
                             })),
                     ),

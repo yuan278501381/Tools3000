@@ -360,7 +360,7 @@ impl SettingsAppView {
 
     /// 统一打开反馈弹窗：若有未读进展直达「我的反馈」并自动标记已读，否则默认进入「提交新反馈」
     pub(in crate::views::settings_view) fn open_feedback_modal(&mut self, cx: &mut Context<Self>) {
-        self.feedback_result = None;
+        self.modal_feedback.feedback_result = None;
         self.ui_flags.remove(FB_HISTORY_CLEAR_CONFIRM_KEY);
         self.clear_feedback_history_sync_feedback();
         let snap = parse_feedback_history_value(self.domains.get(FB_HISTORY_DOMAIN_KEY));
@@ -379,7 +379,7 @@ impl SettingsAppView {
                 self.fetch_rpc_into(FB_HISTORY_DOMAIN_KEY, "feedback.getHistory", json!({}), cx);
             }
         }
-        self.active_modal = Some(ActiveModal::Feedback);
+        self.modal_feedback.active_modal = Some(ActiveModal::Feedback);
         cx.notify();
     }
 
@@ -1364,7 +1364,7 @@ impl SettingsAppView {
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.clear_feedback_history_sync_feedback();
                             this.clear_feedback_heavy_cache();
-                            this.active_modal = None;
+                            this.modal_feedback.active_modal = None;
                             cx.notify();
                         })),
                     ),

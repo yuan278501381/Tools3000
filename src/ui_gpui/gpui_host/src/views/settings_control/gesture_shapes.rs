@@ -607,7 +607,7 @@ impl SettingsAppView {
                 "cat",
                 i18n::tr_zh("触发方式"),
                 "all",
-                self.gesture_filter_cat,
+                self.control_pages.gesture_filter_cat,
                 opts,
             )],
             FacetBarMode::ExceptionOnlyWithMenu,
@@ -615,7 +615,7 @@ impl SettingsAppView {
             pal,
             cx,
             Rc::new(|_dim_id, val, this, _window, cx| {
-                this.gesture_filter_cat = match val.as_str() {
+                this.control_pages.gesture_filter_cat = match val.as_str() {
                     "right" => "right",
                     "shape" => "shape",
                     "rocker" => "rocker",
@@ -638,7 +638,7 @@ impl SettingsAppView {
         mappings: &[Value],
     ) -> GestureRulesTableView {
         let global_mappings: Vec<Value> = self
-            .gesture_profiles
+            .control_pages.gesture_profiles
             .iter()
             .find(|p| p.get("name").and_then(Value::as_str) == Some("default"))
             .and_then(|p| p.get("mappings"))
@@ -655,8 +655,8 @@ impl SettingsAppView {
         };
         let inherit_summary =
             compute_inheritance_summary_counts(active_profile_name, mappings, &global_mappings);
-        let search_q = self.gesture_search_query.trim().to_ascii_lowercase();
-        let filter_cat = self.gesture_filter_cat;
+        let search_q = self.control_pages.gesture_search_query.trim().to_ascii_lowercase();
+        let filter_cat = self.control_pages.gesture_filter_cat;
         let matches_cat_and_search = |m: &Value| -> bool {
             let code = m.get("gestureCode").and_then(Value::as_str).unwrap_or("");
             if !gesture_mapping_matches_category(code, filter_cat) {
@@ -713,19 +713,19 @@ impl SettingsAppView {
 
         for (tag, val) in items {
             if tag == "gst_shapes_list" {
-                self.gesture_shapes_state.loading = false;
-                self.gesture_shapes_state.loaded = true;
+                self.control_pages.gesture_shapes_state.loading = false;
+                self.control_pages.gesture_shapes_state.loaded = true;
                 if let Some(arr) = val.get("builtin").and_then(Value::as_array) {
                     let parsed: Vec<GestureShapeItem> = arr
                         .iter()
                         .filter_map(|item| parse_shape_item_from_json(item, true))
                         .collect();
                     if !parsed.is_empty() {
-                        self.gesture_shapes_state.builtin_shapes = parsed;
+                        self.control_pages.gesture_shapes_state.builtin_shapes = parsed;
                     }
                 }
                 if let Some(arr) = val.get("custom").and_then(Value::as_array) {
-                    self.gesture_shapes_state.custom_shapes = arr
+                    self.control_pages.gesture_shapes_state.custom_shapes = arr
                         .iter()
                         .filter_map(|item| parse_shape_item_from_json(item, false))
                         .collect();
@@ -740,16 +740,16 @@ impl SettingsAppView {
                         let code_new = shape.code.clone();
                         let name_new = shape.name.clone();
                         if let Some(pos) = self
-                            .gesture_shapes_state
+                            .control_pages.gesture_shapes_state
                             .custom_shapes
                             .iter()
                             .position(|x| x.id == shape.id)
                         {
-                            self.gesture_shapes_state.custom_shapes[pos] = shape;
+                            self.control_pages.gesture_shapes_state.custom_shapes[pos] = shape;
                         } else {
-                            self.gesture_shapes_state.custom_shapes.push(shape);
+                            self.control_pages.gesture_shapes_state.custom_shapes.push(shape);
                         }
-                        if let Some(code_inp) = self.text_inputs.get("gst-edit-code").cloned() {
+                        if let Some(code_inp) = self.inputs.text_inputs.get("gst-edit-code").cloned() {
                             let cur = code_inp.read(cx).value().to_string();
                             let (edge, btn, mods, _) = parse_gesture_code_parts(&cur);
                             let next_code = rebuild_gesture_code(
@@ -761,12 +761,12 @@ impl SettingsAppView {
                             );
                             code_inp.update(cx, |s, cx| s.set_value(next_code, window, cx));
                         }
-                        if let Some(name_inp) = self.text_inputs.get("gst-custom-shape-name").cloned() {
+                        if let Some(name_inp) = self.inputs.text_inputs.get("gst-custom-shape-name").cloned() {
                             name_inp.update(cx, |s, cx| s.set_value("", window, cx));
                         }
-                        self.gesture_shapes_state.draw_points.clear();
-                        self.gesture_shapes_state.normalized_preview.clear();
-                        self.gesture_shapes_state.recorder_open = false;
+                        self.control_pages.gesture_shapes_state.draw_points.clear();
+                        self.control_pages.gesture_shapes_state.normalized_preview.clear();
+                        self.control_pages.gesture_shapes_state.recorder_open = false;
                         self.toast_text = Some((
                             i18n::tr_zh_fmt_str(
                                 "已保存自定义形状「{{name}}」并填入当前手势",
@@ -787,7 +787,7 @@ impl SettingsAppView {
                 let ok = val.get("success").and_then(Value::as_bool).unwrap_or(false);
                 if ok {
                     if let Some(del_id) = val.get("deletedId").and_then(Value::as_str) {
-                        self.gesture_shapes_state
+                        self.control_pages.gesture_shapes_state
                             .custom_shapes
                             .retain(|s| !s.id.eq_ignore_ascii_case(del_id));
                     }
@@ -801,10 +801,10 @@ impl SettingsAppView {
 
     /// 按需向后端拉取内置与用户自定义形状列表
     pub(super) fn ensure_gesture_shapes_loaded(&mut self, _cx: &mut Context<Self>) {
-        if self.gesture_shapes_state.loaded || self.gesture_shapes_state.loading || !is_ipc_connected() {
+        if self.control_pages.gesture_shapes_state.loaded || self.control_pages.gesture_shapes_state.loading || !is_ipc_connected() {
             return;
         }
-        self.gesture_shapes_state.loading = true;
+        self.control_pages.gesture_shapes_state.loading = true;
         let dirty = self.async_dirty.clone();
         call_rpc("settings", "gesture.listShapes", json!({}), move |v| {
             push_shapes_async("gst_shapes_list", v, &dirty);
@@ -816,7 +816,7 @@ impl SettingsAppView {
     pub(super) fn find_shape_preview_info(&self, code: &str) -> Option<(String, Vec<(f32, f32)>)> {
         let shape_id = extract_shape_id(code)?;
         if let Some(item) = self
-            .gesture_shapes_state
+            .control_pages.gesture_shapes_state
             .builtin_shapes
             .iter()
             .find(|s| s.id.eq_ignore_ascii_case(&shape_id))
@@ -825,7 +825,7 @@ impl SettingsAppView {
             return Some((name, item.points.clone()));
         }
         if let Some(item) = self
-            .gesture_shapes_state
+            .control_pages.gesture_shapes_state
             .custom_shapes
             .iter()
             .find(|s| s.id.eq_ignore_ascii_case(&shape_id))
@@ -883,17 +883,17 @@ impl SettingsAppView {
             cx,
         );
         let active_shape_id = extract_shape_id(cur_code);
-        let is_open = self.gesture_shapes_state.library_open || active_shape_id.is_some();
-        let recorder_open = self.gesture_shapes_state.recorder_open;
-        let builtin_snap = self.gesture_shapes_state.builtin_shapes.clone();
-        let custom_snap = self.gesture_shapes_state.custom_shapes.clone();
-        let draw_pts_snap = self.gesture_shapes_state.draw_points.clone();
-        let norm_prev_snap = self.gesture_shapes_state.normalized_preview.clone();
-        let is_drawing = self.gesture_shapes_state.drawing;
-        let origin_paint = self.gesture_shapes_state.canvas_origin.clone();
-        let origin_down_l = self.gesture_shapes_state.canvas_origin.clone();
-        let origin_down_r = self.gesture_shapes_state.canvas_origin.clone();
-        let origin_move = self.gesture_shapes_state.canvas_origin.clone();
+        let is_open = self.control_pages.gesture_shapes_state.library_open || active_shape_id.is_some();
+        let recorder_open = self.control_pages.gesture_shapes_state.recorder_open;
+        let builtin_snap = self.control_pages.gesture_shapes_state.builtin_shapes.clone();
+        let custom_snap = self.control_pages.gesture_shapes_state.custom_shapes.clone();
+        let draw_pts_snap = self.control_pages.gesture_shapes_state.draw_points.clone();
+        let norm_prev_snap = self.control_pages.gesture_shapes_state.normalized_preview.clone();
+        let is_drawing = self.control_pages.gesture_shapes_state.drawing;
+        let origin_paint = self.control_pages.gesture_shapes_state.canvas_origin.clone();
+        let origin_down_l = self.control_pages.gesture_shapes_state.canvas_origin.clone();
+        let origin_down_r = self.control_pages.gesture_shapes_state.canvas_origin.clone();
+        let origin_move = self.control_pages.gesture_shapes_state.canvas_origin.clone();
         let cin_builtin = code_inp.clone();
         let cin_custom = code_inp.clone();
 
@@ -954,7 +954,7 @@ impl SettingsAppView {
                         .ghost()
                         .icon(t3k_btn_icon(if is_open { "chevron-up" } else { "chevron-down" }))
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.gesture_shapes_state.library_open = !this.gesture_shapes_state.library_open;
+                            this.control_pages.gesture_shapes_state.library_open = !this.control_pages.gesture_shapes_state.library_open;
                             cx.notify();
                         })),
                     ),
@@ -1112,7 +1112,7 @@ impl SettingsAppView {
                                                                 );
                                                                 this.notify_async_dirty();
                                                             } else {
-                                                                this.gesture_shapes_state
+                                                                this.control_pages.gesture_shapes_state
                                                                     .custom_shapes
                                                                     .retain(|s| s.id != del_id);
                                                                 cx.notify();
@@ -1152,7 +1152,7 @@ impl SettingsAppView {
                             .outline()
                             .icon(t3k_btn_icon("pencil"))
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.gesture_shapes_state.recorder_open = !this.gesture_shapes_state.recorder_open;
+                                this.control_pages.gesture_shapes_state.recorder_open = !this.control_pages.gesture_shapes_state.recorder_open;
                                 cx.notify();
                             })),
                         ),
@@ -1160,12 +1160,12 @@ impl SettingsAppView {
                 .when(recorder_open, |box_c| {
                     let draw_pts_empty = draw_pts_snap.is_empty();
                     let finish_draw = |this: &mut SettingsAppView, cx: &mut Context<SettingsAppView>| {
-                        if !this.gesture_shapes_state.drawing {
+                        if !this.control_pages.gesture_shapes_state.drawing {
                             return;
                         }
-                        this.gesture_shapes_state.drawing = false;
-                        this.gesture_shapes_state.normalized_preview =
-                            resample_and_normalize_shape_32(&this.gesture_shapes_state.draw_points);
+                        this.control_pages.gesture_shapes_state.drawing = false;
+                        this.control_pages.gesture_shapes_state.normalized_preview =
+                            resample_and_normalize_shape_32(&this.control_pages.gesture_shapes_state.draw_points);
                         cx.notify();
                     };
                     box_c.child(
@@ -1195,10 +1195,10 @@ impl SettingsAppView {
                                             cx.stop_propagation();
                                             let (ox, oy) = origin_down_l.get();
                                             let pt = (f32::from(ev.position.x) - ox, f32::from(ev.position.y) - oy);
-                                            this.gesture_shapes_state.drawing = true;
-                                            this.gesture_shapes_state.draw_points.clear();
-                                            this.gesture_shapes_state.draw_points.push(pt);
-                                            this.gesture_shapes_state.normalized_preview.clear();
+                                            this.control_pages.gesture_shapes_state.drawing = true;
+                                            this.control_pages.gesture_shapes_state.draw_points.clear();
+                                            this.control_pages.gesture_shapes_state.draw_points.push(pt);
+                                            this.control_pages.gesture_shapes_state.normalized_preview.clear();
                                             cx.notify();
                                         }),
                                     )
@@ -1208,26 +1208,26 @@ impl SettingsAppView {
                                             cx.stop_propagation();
                                             let (ox, oy) = origin_down_r.get();
                                             let pt = (f32::from(ev.position.x) - ox, f32::from(ev.position.y) - oy);
-                                            this.gesture_shapes_state.drawing = true;
-                                            this.gesture_shapes_state.draw_points.clear();
-                                            this.gesture_shapes_state.draw_points.push(pt);
-                                            this.gesture_shapes_state.normalized_preview.clear();
+                                            this.control_pages.gesture_shapes_state.drawing = true;
+                                            this.control_pages.gesture_shapes_state.draw_points.clear();
+                                            this.control_pages.gesture_shapes_state.draw_points.push(pt);
+                                            this.control_pages.gesture_shapes_state.normalized_preview.clear();
                                             cx.notify();
                                         }),
                                     )
                                     .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
-                                        if !this.gesture_shapes_state.drawing {
+                                        if !this.control_pages.gesture_shapes_state.drawing {
                                             return;
                                         }
                                         let (ox, oy) = origin_move.get();
                                         let pt = (f32::from(ev.position.x) - ox, f32::from(ev.position.y) - oy);
-                                        if let Some(&last) = this.gesture_shapes_state.draw_points.last() {
+                                        if let Some(&last) = this.control_pages.gesture_shapes_state.draw_points.last() {
                                             if (pt.0 - last.0).hypot(pt.1 - last.1) < 3.0 {
                                                 return;
                                             }
                                         }
-                                        if this.gesture_shapes_state.draw_points.len() < 400 {
-                                            this.gesture_shapes_state.draw_points.push(pt);
+                                        if this.control_pages.gesture_shapes_state.draw_points.len() < 400 {
+                                            this.control_pages.gesture_shapes_state.draw_points.push(pt);
                                         }
                                         cx.notify();
                                     }))
@@ -1288,9 +1288,9 @@ impl SettingsAppView {
                                         std_button("gst-shape-rec-clear", i18n::tr_zh_str("清空重画"), BTN_H_COMPACT)
                                             .ghost()
                                             .on_click(cx.listener(|this, _, _, cx| {
-                                                this.gesture_shapes_state.drawing = false;
-                                                this.gesture_shapes_state.draw_points.clear();
-                                                this.gesture_shapes_state.normalized_preview.clear();
+                                                this.control_pages.gesture_shapes_state.drawing = false;
+                                                this.control_pages.gesture_shapes_state.draw_points.clear();
+                                                this.control_pages.gesture_shapes_state.normalized_preview.clear();
                                                 cx.notify();
                                             })),
                                     )
@@ -1306,7 +1306,7 @@ impl SettingsAppView {
                                                     cx.notify();
                                                     return;
                                                 }
-                                                let pts = this.gesture_shapes_state.draw_points.clone();
+                                                let pts = this.control_pages.gesture_shapes_state.draw_points.clone();
                                                 if pts.len() < 4 {
                                                     this.toast_text = Some((i18n::tr_zh_str("请先在画板上完整绘制一笔形状轨迹"), true));
                                                     cx.notify();
@@ -1327,7 +1327,7 @@ impl SettingsAppView {
                                                     let norm32 = resample_and_normalize_shape_32(&pts);
                                                     let id = format!("custom_{}", now_epoch_ms());
                                                     let code = format!("SHAPE:{id}");
-                                                    this.gesture_shapes_state.custom_shapes.push(GestureShapeItem {
+                                                    this.control_pages.gesture_shapes_state.custom_shapes.push(GestureShapeItem {
                                                         id,
                                                         code: code.clone(),
                                                         name: nm,
@@ -1335,10 +1335,10 @@ impl SettingsAppView {
                                                         is_closed_loop: false,
                                                         points: norm32,
                                                     });
-                                                    if let Some(ci) = this.text_inputs.get("gst-edit-code").cloned() {
+                                                    if let Some(ci) = this.inputs.text_inputs.get("gst-edit-code").cloned() {
                                                         ci.update(cx, |s, cx| s.set_value(code, window, cx));
                                                     }
-                                                    this.gesture_shapes_state.recorder_open = false;
+                                                    this.control_pages.gesture_shapes_state.recorder_open = false;
                                                     cx.notify();
                                                 }
                                             })),
@@ -1513,7 +1513,7 @@ impl SettingsAppView {
             .unwrap_or(false);
         // 复用无损回填流程，再将 editing_idx 清为 None，确保保存时作为新覆盖项 upsert 到当前应用 Profile
         self.open_edit_gesture_editor(0, code, action, instant, silent, window, cx);
-        self.gesture_editing_idx = None;
+        self.control_pages.gesture_editing_idx = None;
         cx.notify();
     }
 

@@ -15,7 +15,7 @@ impl SettingsAppView {
             return;
         }
         let mut existing_paths: Vec<String> = self
-            .dialog_favorites
+            .control_pages.dialog_favorites
             .iter()
             .filter_map(|f| {
                 f.as_str()
@@ -50,7 +50,7 @@ impl SettingsAppView {
             cx.notify();
             return;
         }
-        self.dialog_favorites = existing_paths
+        self.control_pages.dialog_favorites = existing_paths
             .iter()
             .map(|s| Value::String(s.clone()))
             .collect();
@@ -116,9 +116,9 @@ impl SettingsAppView {
             return div().hidden().into_any_element();
         }
 
-        let favs = self.dialog_favorites.clone();
-        let mems = self.dialog_app_memories.clone();
-        let blist = self.dialog_blacklist.clone();
+        let favs = self.control_pages.dialog_favorites.clone();
+        let mems = self.control_pages.dialog_app_memories.clone();
+        let blist = self.control_pages.dialog_blacklist.clone();
         let fixed_count = mems
             .iter()
             .filter(|m| m.get("isFixed").and_then(Value::as_bool).unwrap_or(false))
@@ -679,7 +679,7 @@ impl SettingsAppView {
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         let mut next = cur_list.clone();
                                         next.retain(|x| !x.eq_ignore_ascii_case(&p_rm));
-                                        this.dialog_blacklist = next.clone();
+                                        this.control_pages.dialog_blacklist = next.clone();
                                         this.invoke_host_action_and_refresh(
                                             "dialog.setBlacklist",
                                             json!({ "blacklist": next }),
@@ -743,7 +743,7 @@ impl SettingsAppView {
                                             cx.notify();
                                             return;
                                         }
-                                        this.dialog_blacklist = next.clone();
+                                        this.control_pages.dialog_blacklist = next.clone();
                                         let toast_msg = if added.len() == 1 {
                                             i18n::tr_zh_fmt_str("已将 {{v1}} 加入对话框黑名单", &[("v1", &format!("{}", added[0]))])
                                         } else {
@@ -894,7 +894,7 @@ impl SettingsAppView {
                                                             next.push(proc_s.to_string());
                                                             this.request_process_icons_for([proc_s.to_string()], cx);
                                                         }
-                                                        this.dialog_blacklist = next.clone();
+                                                        this.control_pages.dialog_blacklist = next.clone();
                                                         this.invoke_host_action_and_refresh(
                                                             "dialog.setBlacklist",
                                                             json!({ "blacklist": next }),

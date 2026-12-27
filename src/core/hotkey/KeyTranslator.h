@@ -34,6 +34,20 @@ public:
     static std::string translateKeyToUnicode(DWORD vkCode, UINT scanCode, bool hasShift, HKL hkl = nullptr);
 
     /**
+     * @brief 1000Hz 热路径零堆分配前置快滤：等价于 resolveKeycastEvent().shouldDisplay
+     * @param filterMode 0=smart_shortcuts, 1=all_keys, 2=shortcuts_only, 3=with_single_modifiers
+     */
+    static bool shouldDisplayKeycastFast(
+        DWORD vkCode,
+        bool hasCtrl,
+        bool hasAlt,
+        bool hasShift,
+        bool hasWin,
+        uint8_t filterMode,
+        bool includeFunctionKeys
+    ) noexcept;
+
+    /**
      * @brief 权威按键意图裁决与 Shift 折叠算法
      * @param vkCode 虚拟键码
      * @param scanCode 硬件扫描码

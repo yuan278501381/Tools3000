@@ -159,10 +159,10 @@ impl SettingsAppView {
             .and_then(Value::as_str)
             .filter(|s| !s.trim().is_empty())
             .or_else(|| {
-                if self.keycast_position.trim().is_empty() {
+                if self.control_pages.keycast_position.trim().is_empty() {
                     None
                 } else {
-                    Some(self.keycast_position.as_str())
+                    Some(self.control_pages.keycast_position.as_str())
                 }
             });
         let cur_pos = normalize_keycast_position(raw_pos).to_string();
@@ -384,7 +384,7 @@ impl SettingsAppView {
                     .border_color(pal.accent)
                 })
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.keycast_position = slot_id.to_string();
+                    this.control_pages.keycast_position = slot_id.to_string();
                     let dom = this
                         .domains
                         .entry("keycast".into())

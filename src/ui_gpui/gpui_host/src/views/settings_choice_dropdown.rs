@@ -253,11 +253,11 @@ impl SettingsAppView {
     }
 
     pub(super) fn should_intercept_choice_dropdown_key(&self, key: &str) -> bool {
-        self.active_modal.is_none()
-            && !self.gesture_editor_open
+        self.modal_feedback.active_modal.is_none()
+            && !self.control_pages.gesture_editor_open
             && !self.wf_create_open
-            && !self.te_form_open
-            && self.active_topbar_popover.is_none()
+            && !self.media_todo.te_form_open
+            && self.modal_feedback.active_topbar_popover.is_none()
             && self.open_choice_dropdown_id().is_some()
             && matches!(
                 key.to_ascii_lowercase().as_str(),
@@ -338,7 +338,7 @@ impl SettingsAppView {
             self.close_choice_dropdown(cx);
             return;
         }
-        self.active_topbar_popover = None;
+        self.modal_feedback.active_topbar_popover = None;
         self.facet_portal_host.open_menu_id = None;
         self.ui_strings
             .insert(OPEN_CHOICE_DROPDOWN_KEY.to_string(), setting_id.to_string());
@@ -400,7 +400,7 @@ impl SettingsAppView {
             self.close_facet_menu(cx);
             return;
         }
-        self.active_topbar_popover = None;
+        self.modal_feedback.active_topbar_popover = None;
         self.ui_strings.remove(OPEN_CHOICE_DROPDOWN_KEY);
         self.choice_dropdown_highlight_idx = None;
         self.facet_portal_host.open_menu_id = Some(menu_id);
@@ -493,11 +493,11 @@ impl SettingsAppView {
         viewport_h: f32,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if self.active_modal.is_some()
-            || self.gesture_editor_open
+        if self.modal_feedback.active_modal.is_some()
+            || self.control_pages.gesture_editor_open
             || self.wf_create_open
-            || self.te_form_open
-            || self.active_topbar_popover.is_some()
+            || self.media_todo.te_form_open
+            || self.modal_feedback.active_topbar_popover.is_some()
             || self.open_choice_dropdown_id().is_some()
         {
             return None;
@@ -939,11 +939,11 @@ impl SettingsAppView {
         viewport_h: f32,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if self.active_modal.is_some()
-            || self.gesture_editor_open
+        if self.modal_feedback.active_modal.is_some()
+            || self.control_pages.gesture_editor_open
             || self.wf_create_open
-            || self.te_form_open
-            || self.active_topbar_popover.is_some()
+            || self.media_todo.te_form_open
+            || self.modal_feedback.active_topbar_popover.is_some()
         {
             return None;
         }

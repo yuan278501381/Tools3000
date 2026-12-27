@@ -1288,7 +1288,7 @@ impl SettingsAppView {
                                                 // 进入独立编辑页前默认折叠所有应用手风琴行、清空悬停态并滚回页顶，确保面包屑与吸顶舞台完整露出
                                                 let prefix = format!("ws_app_exp:{wsid_edit}:");
                                                 this.ui_flags.retain(|k, _| !k.starts_with(&prefix));
-                                                this.ws_hovered_app_idx = None;
+                                                this.stats_perf.ws_hovered_app_idx = None;
                                                 this.ui_strings
                                                     .insert("wm_ws_editing_id".into(), wsid_edit.clone());
                                                 edit_name_inp.update(cx, |s, cx| {
@@ -1449,7 +1449,7 @@ impl SettingsAppView {
             })
             .collect();
 
-        let hovered_idx = self.ws_hovered_app_idx.filter(|&idx| idx < apps.len());
+        let hovered_idx = self.stats_perf.ws_hovered_app_idx.filter(|&idx| idx < apps.len());
         let hovered_is_minimized = hovered_idx
             .and_then(|idx| apps.get(idx))
             .and_then(|a| a.get("minimized").and_then(Value::as_bool))
@@ -1485,7 +1485,7 @@ impl SettingsAppView {
                             .ghost()
                             .icon(t3k_btn_icon(icon_arrow_back()))
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.ws_hovered_app_idx = None;
+                                this.stats_perf.ws_hovered_app_idx = None;
                                 this.ui_strings.remove("wm_ws_editing_id");
                                 this.scroll_main_to_top();
                                 cx.notify();
@@ -1587,7 +1587,7 @@ impl SettingsAppView {
                                     .entry("window_manager".into())
                                     .or_insert_with(|| json!({}));
                                 write_dotted_value(dom, "settings.workspaces.items", json!(next));
-                                this.ws_hovered_app_idx = None;
+                                this.stats_perf.ws_hovered_app_idx = None;
                                 this.ui_strings.remove("wm_ws_editing_id");
                                 this.scroll_main_to_top();
                                 this.invoke_host_action_and_refresh(
@@ -1707,12 +1707,12 @@ impl SettingsAppView {
                                 .shadow(pill_shadows(pal.dark))
                                 .on_hover(cx.listener(move |this, entered, _, cx| {
                                     if *entered {
-                                        if this.ws_hovered_app_idx != Some(ai) {
-                                            this.ws_hovered_app_idx = Some(ai);
+                                        if this.stats_perf.ws_hovered_app_idx != Some(ai) {
+                                            this.stats_perf.ws_hovered_app_idx = Some(ai);
                                             cx.notify();
                                         }
-                                    } else if this.ws_hovered_app_idx == Some(ai) {
-                                        this.ws_hovered_app_idx = None;
+                                    } else if this.stats_perf.ws_hovered_app_idx == Some(ai) {
+                                        this.stats_perf.ws_hovered_app_idx = None;
                                         cx.notify();
                                     }
                                 }))
@@ -1871,12 +1871,12 @@ impl SettingsAppView {
                                         })
                                         .on_hover(cx.listener(move |this, entered, _, cx| {
                                             if *entered {
-                                                if this.ws_hovered_app_idx != Some(ai) {
-                                                    this.ws_hovered_app_idx = Some(ai);
+                                                if this.stats_perf.ws_hovered_app_idx != Some(ai) {
+                                                    this.stats_perf.ws_hovered_app_idx = Some(ai);
                                                     cx.notify();
                                                 }
-                                            } else if this.ws_hovered_app_idx == Some(ai) {
-                                                this.ws_hovered_app_idx = None;
+                                            } else if this.stats_perf.ws_hovered_app_idx == Some(ai) {
+                                                this.stats_perf.ws_hovered_app_idx = None;
                                                 cx.notify();
                                             }
                                         }))
@@ -2539,8 +2539,8 @@ impl SettingsAppView {
             .min_w_0()
             .gap(px(9.0))
             .on_hover(cx.listener(|this, entered: &bool, _, cx| {
-                if !*entered && this.ws_hovered_app_idx.is_some() {
-                    this.ws_hovered_app_idx = None;
+                if !*entered && this.stats_perf.ws_hovered_app_idx.is_some() {
+                    this.stats_perf.ws_hovered_app_idx = None;
                     cx.notify();
                 }
             }))
@@ -2655,12 +2655,12 @@ impl SettingsAppView {
             .when(is_hovered, |r| r.bg(pal.accent_soft))
             .on_hover(cx.listener(move |this, entered, _, cx| {
                 if *entered {
-                    if this.ws_hovered_app_idx != Some(ai) {
-                        this.ws_hovered_app_idx = Some(ai);
+                    if this.stats_perf.ws_hovered_app_idx != Some(ai) {
+                        this.stats_perf.ws_hovered_app_idx = Some(ai);
                         cx.notify();
                     }
-                } else if this.ws_hovered_app_idx == Some(ai) {
-                    this.ws_hovered_app_idx = None;
+                } else if this.stats_perf.ws_hovered_app_idx == Some(ai) {
+                    this.stats_perf.ws_hovered_app_idx = None;
                     cx.notify();
                 }
             }))
@@ -2863,8 +2863,8 @@ impl SettingsAppView {
                                             arr.remove(ai);
                                         }
                                     }
-                                    if this.ws_hovered_app_idx == Some(ai) {
-                                        this.ws_hovered_app_idx = None;
+                                    if this.stats_perf.ws_hovered_app_idx == Some(ai) {
+                                        this.stats_perf.ws_hovered_app_idx = None;
                                     }
                                     let dom = this
                                         .domains
@@ -3429,7 +3429,7 @@ impl SettingsAppView {
             .and_then(Value::as_str)
             .unwrap_or("Alt+`")
             .to_string();
-        let same_app_rec = self.inline_hotkey_target.as_deref() == Some("wm-hk:sameAppHotkey");
+        let same_app_rec = self.hotkey_ui.inline_hotkey_target.as_deref() == Some("wm-hk:sameAppHotkey");
         let qs_obj_reset = wm_dom_snap
             .pointer("/settings/quickSwitch")
             .and_then(Value::as_object)
@@ -3582,7 +3582,7 @@ impl SettingsAppView {
                                                     .build(w, cx)
                                             })
                                             .on_click(cx.listener(|this, _, window, cx| {
-                                                if this.inline_hotkey_target.as_deref()
+                                                if this.hotkey_ui.inline_hotkey_target.as_deref()
                                                     == Some("wm-hk:sameAppHotkey")
                                                 {
                                                     this.cancel_hotkey_recording(cx);
@@ -4375,7 +4375,7 @@ impl SettingsAppView {
             });
 
         // 4.6 底部窗口管理全局快捷键（14 项 2 列均衡网格，未启用功能柔灰显示）
-        let cur_rec_target = self.inline_hotkey_target.clone().unwrap_or_default();
+        let cur_rec_target = self.hotkey_ui.inline_hotkey_target.clone().unwrap_or_default();
         let ws_hub_resolved = find_setting_by_id("wm-hk-ws-hub")
             .and_then(|d| resolve_domain_value(&self.domains, d).as_str().map(String::from));
 
@@ -4448,7 +4448,7 @@ impl SettingsAppView {
                             })
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 let tid = format!("wm-hk:{hk_key}");
-                                if this.inline_hotkey_target.as_deref() == Some(tid.as_str()) {
+                                if this.hotkey_ui.inline_hotkey_target.as_deref() == Some(tid.as_str()) {
                                     this.cancel_hotkey_recording(cx);
                                 } else {
                                     this.begin_inline_hotkey_recording(tid, false, window, cx);

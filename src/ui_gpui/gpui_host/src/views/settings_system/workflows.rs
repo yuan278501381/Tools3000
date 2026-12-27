@@ -520,7 +520,7 @@ impl SettingsAppView {
                 .map(str::trim)
                 .map(String::from);
             let list_item = self
-                .hotkeys_list
+                .hotkey_ui.hotkeys_list
                 .iter()
                 .find(|it| it.get("name").and_then(Value::as_str) == Some(hk_name));
             let shortcut = from_domain
@@ -531,7 +531,7 @@ impl SettingsAppView {
                         .map(String::from)
                 })
                 .unwrap_or_default();
-            let conflict = self.hotkey_conflicts.contains_key(hk_name)
+            let conflict = self.hotkey_ui.hotkey_conflicts.contains_key(hk_name)
                 || list_item
                     .map(|it| {
                         let c = it.get("conflict").and_then(Value::as_bool).unwrap_or(false);
@@ -547,7 +547,7 @@ impl SettingsAppView {
         };
 
         let (super_panel_hk, super_panel_conflict) = read_real_hotkey("Super Panel");
-        let super_panel_rec = self.recording_hotkey.as_deref() == Some("Super Panel");
+        let super_panel_rec = self.hotkey_ui.recording_hotkey.as_deref() == Some("Super Panel");
         let recording_drag_id = self
             .ui_strings
             .get("wf_recording_drag_id")
@@ -1378,7 +1378,7 @@ impl SettingsAppView {
                         let inline_target = format!("workflow:{id}");
                         let (row_hk, row_hk_rec, row_hk_conflict) = if let Some(hk_name) = linked_hk_name {
                             let (real_hk, real_conflict) = read_real_hotkey(hk_name);
-                            let real_rec = self.recording_hotkey.as_deref() == Some(hk_name);
+                            let real_rec = self.hotkey_ui.recording_hotkey.as_deref() == Some(hk_name);
                             let hk = if !real_hk.is_empty() || is_ipc_connected() {
                                 real_hk
                             } else {
@@ -1395,7 +1395,7 @@ impl SettingsAppView {
                                 .trim()
                                 .to_string();
                             let hk = if !catalog_hk.is_empty() { catalog_hk } else { reg_hk };
-                            let rec = self.inline_hotkey_target.as_deref() == Some(inline_target.as_str());
+                            let rec = self.hotkey_ui.inline_hotkey_target.as_deref() == Some(inline_target.as_str());
                             (hk, rec, reg_conflict)
                         };
 

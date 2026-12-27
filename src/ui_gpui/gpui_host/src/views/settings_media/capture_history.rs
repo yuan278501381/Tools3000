@@ -249,34 +249,34 @@ impl SettingsAppView {
             .and_then(Value::as_bool)
             == Some(false);
 
-        let total_cnt = self.history_items.len();
+        let total_cnt = self.media_todo.history_items.len();
         let starred_cnt = self
-            .history_items
+            .media_todo.history_items
             .iter()
             .filter(|it| it.get("starred").and_then(Value::as_bool).unwrap_or(false))
             .count();
-        let source_apps = collect_history_source_apps(&self.history_items);
-        let effective_app_filter = if !self.history_app_filter.is_empty()
+        let source_apps = collect_history_source_apps(&self.media_todo.history_items);
+        let effective_app_filter = if !self.media_todo.history_app_filter.is_empty()
             && source_apps
                 .iter()
-                .any(|(app, _)| app.eq_ignore_ascii_case(&self.history_app_filter))
+                .any(|(app, _)| app.eq_ignore_ascii_case(&self.media_todo.history_app_filter))
         {
-            self.history_app_filter.clone()
+            self.media_todo.history_app_filter.clone()
         } else {
             String::new()
         };
-        let has_active_filter = !self.history_filter.trim().is_empty()
-            || self.history_starred_only
+        let has_active_filter = !self.media_todo.history_filter.trim().is_empty()
+            || self.media_todo.history_starred_only
             || !effective_app_filter.is_empty();
 
         let filtered: Vec<(usize, Value)> = filter_history_indices(
-            &self.history_items,
-            &self.history_filter,
-            self.history_starred_only,
+            &self.media_todo.history_items,
+            &self.media_todo.history_filter,
+            self.media_todo.history_starred_only,
             &effective_app_filter,
         )
         .into_iter()
-        .filter_map(|pos| self.history_items.get(pos).cloned().map(|v| (pos, v)))
+        .filter_map(|pos| self.media_todo.history_items.get(pos).cloned().map(|v| (pos, v)))
         .collect();
 
         let cols: usize = if is_narrow { 2 } else { 3 };
@@ -302,7 +302,7 @@ impl SettingsAppView {
                     "starred",
                     i18n::t_or("filterBar.dimStarred", "收藏", "Favorites"),
                     "all",
-                    if self.history_starred_only { "starred" } else { "all" },
+                    if self.media_todo.history_starred_only { "starred" } else { "all" },
                     vec![
                         FacetOptionSpec::always("all", i18n::tr_zh("全部"), Some(total_cnt)),
                         FacetOptionSpec::when_non_empty(
@@ -328,10 +328,10 @@ impl SettingsAppView {
             Rc::new(|dim_id, val, this, _window, cx| {
                 match dim_id {
                     "starred" => {
-                        this.history_starred_only = val == "starred";
+                        this.media_todo.history_starred_only = val == "starred";
                     }
                     "app" => {
-                        this.history_app_filter = val;
+                        this.media_todo.history_app_filter = val;
                     }
                     _ => {}
                 }
@@ -536,9 +536,9 @@ impl SettingsAppView {
                             .flex_shrink_0()
                             .icon(t3k_btn_icon("rotate-ccw"))
                             .on_click(cx.listener(|this, _, window, cx| {
-                                this.history_filter.clear();
-                                this.history_starred_only = false;
-                                this.history_app_filter.clear();
+                                this.media_todo.history_filter.clear();
+                                this.media_todo.history_starred_only = false;
+                                this.media_todo.history_app_filter.clear();
                                 let search_inp =
                                     this.lazy_input(super::LazyInputSlot::HistorySearch).clone();
                                 search_inp.update(cx, |s, cx| s.set_value("", window, cx));
@@ -801,7 +801,7 @@ impl SettingsAppView {
                                                                     let next_starred = !is_starred;
                                                                     // 1. 乐观更新本地列表，确保点击瞬间零延迟切换星标态
                                                                     let target_slot = if id > 0 {
-                                                                        this.history_items
+                                                                        this.media_todo.history_items
                                                                             .iter_mut()
                                                                             .find(|entry| {
                                                                                 entry
@@ -812,7 +812,7 @@ impl SettingsAppView {
                                                                                     == Some(id)
                                                                             })
                                                                     } else {
-                                                                        this.history_items
+                                                                        this.media_todo.history_items
                                                                             .get_mut(orig_pos_val)
                                                                     };
                                                                     if let Some(Value::Object(obj)) =
@@ -849,7 +849,7 @@ impl SettingsAppView {
                                                                                             obj,
                                                                                         ),
                                                                                     ) = view
-                                                                                        .history_items
+                                                                                        .media_todo.history_items
                                                                                         .iter_mut()
                                                                                         .find(|e| {
                                                                                             e.get("id")

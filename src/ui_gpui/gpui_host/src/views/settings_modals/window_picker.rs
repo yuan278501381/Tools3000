@@ -38,11 +38,11 @@ impl SettingsAppView {
         }
         if target_tag == "global_excl" {
             for p in &procs {
-                if !self.global_exclusions.iter().any(|e| e.eq_ignore_ascii_case(p)) {
-                    self.global_exclusions.push(p.clone());
+                if !self.hotkey_ui.global_exclusions.iter().any(|e| e.eq_ignore_ascii_case(p)) {
+                    self.hotkey_ui.global_exclusions.push(p.clone());
                 }
             }
-            let next_list = self.global_exclusions.clone();
+            let next_list = self.hotkey_ui.global_exclusions.clone();
             let joined = procs.join(", ");
             self.invoke_host_action(
                 "hotkey.setGlobalExclusions",
@@ -54,10 +54,10 @@ impl SettingsAppView {
                 ),
                 cx,
             );
-            self.active_modal = None;
+            self.modal_feedback.active_modal = None;
         } else if let Some(hk_name) = target_tag.strip_prefix("hotkey_excl:") {
             let entry = self
-                .per_hotkey_exclusions
+                .hotkey_ui.per_hotkey_exclusions
                 .entry(hk_name.to_string())
                 .or_default();
             for p in &procs {
@@ -82,7 +82,7 @@ impl SettingsAppView {
                 cx,
             );
             self.fetch_rpc_into("_hotkey_exclusions", "hotkey.getExclusions", json!({}), cx);
-            self.active_modal = Some(ActiveModal::HotkeyExclusion {
+            self.modal_feedback.active_modal = Some(ActiveModal::HotkeyExclusion {
                 hotkey_name: hk_name.to_string(),
             });
         } else {
@@ -97,7 +97,7 @@ impl SettingsAppView {
                 ),
                 false,
             ));
-            self.active_modal = None;
+            self.modal_feedback.active_modal = None;
         }
         cx.notify();
     }
@@ -288,9 +288,9 @@ impl SettingsAppView {
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.cancel_native_screen_window_pick(cx);
                                     if let Some(hk_name) = return_hk.clone() {
-                                        this.active_modal = Some(ActiveModal::HotkeyExclusion { hotkey_name: hk_name });
+                                        this.modal_feedback.active_modal = Some(ActiveModal::HotkeyExclusion { hotkey_name: hk_name });
                                     } else {
-                                        this.active_modal = None;
+                                        this.modal_feedback.active_modal = None;
                                     }
                                     cx.notify();
                                 }))

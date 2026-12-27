@@ -956,7 +956,10 @@
             .ancestors()
             .nth(3)
             .expect("repo root");
-        let main_cpp = std::fs::read_to_string(repo_root.join("src/main.cpp")).expect("src/main.cpp");
+        let main_cpp = std::fs::read_to_string(
+            repo_root.join("src/host/HostIpcInputOverlayRoutes.cpp"),
+        )
+        .expect("src/host/HostIpcInputOverlayRoutes.cpp");
         let clip_get_pos = main_cpp.find("\"clipboard.getSettings\"").expect("clipboard.getSettings");
         let clip_upd_pos = main_cpp.find("\"clipboard.updateSettings\"").expect("clipboard.updateSettings");
         let clip_upd_end = main_cpp[clip_upd_pos + 32..]

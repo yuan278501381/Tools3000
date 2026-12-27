@@ -3,8 +3,8 @@
 //                         单张贴图右键强开边框 (#492-1) 防回退单元测试
 // ─────────────────────────────────────────────────────────────────────────────
 
-#include "capture/PinAutoFitPolicy.h"
-#include "capture/PinContextMenuModel.h"
+#include "capture/pin/PinAutoFitPolicy.h"
+#include "capture/pin/PinContextMenuModel.h"
 
 namespace pin_auto_fit_test_detail {
 

@@ -103,14 +103,14 @@ pub(super) fn format_remap_target_summary(
 impl SettingsAppView {
     /// 统一重置键盘映射新增/编辑规则表单（单点维护，消除多处重复清空样板）
     fn reset_rm_rule_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.rm_editing_rule_id = None;
+        self.control_pages.rm_editing_rule_id = None;
         self.ui_strings.remove("rm_editing_idx");
-        self.rm_new_action_type = "key";
-        self.rm_new_only_no_mod = false;
+        self.control_pages.rm_new_action_type = "key";
+        self.control_pages.rm_new_only_no_mod = false;
         self.ui_flags
             .insert(UI_FLAG_ALLOW_IN_FULLSCREEN.into(), false);
-        self.rm_new_prog_hide = true;
-        self.rm_new_prog_admin = false;
+        self.control_pages.rm_new_prog_hide = true;
+        self.control_pages.rm_new_prog_admin = false;
         self.ui_strings
             .insert("rm_new_prog_run_mode".into(), "activate_or_run".into());
         self.lazy_input(super::LazyInputSlot::RmFromKey)
@@ -124,7 +124,7 @@ impl SettingsAppView {
             "rm-new-prog-args",
             "rm-new-prog-workdir",
         ] {
-            if let Some(inp) = self.text_inputs.get(key).cloned() {
+            if let Some(inp) = self.inputs.text_inputs.get(key).cloned() {
                 inp.update(cx, |s, cx| s.set_value("", window, cx));
             }
         }
@@ -182,7 +182,7 @@ impl SettingsAppView {
                 window,
                 cx,
             );
-            let rec_pt = self.inline_hotkey_target.as_deref() == Some("rm-pt");
+            let rec_pt = self.hotkey_ui.inline_hotkey_target.as_deref() == Some("rm-pt");
             let running_procs = unique_running_processes(&self.open_windows);
 
             let pt_len = passthrough_shortcuts.len();
@@ -361,7 +361,7 @@ impl SettingsAppView {
                                                     .when(!rec_pt, |b| b.outline())
                                                     .icon(t3k_btn_icon("keyboard"))
                                                     .on_click(cx.listener(|this, _, window, cx| {
-                                                        if this.inline_hotkey_target.as_deref() == Some("rm-pt") {
+                                                        if this.hotkey_ui.inline_hotkey_target.as_deref() == Some("rm-pt") {
                                                             this.cancel_hotkey_recording(cx);
                                                         } else {
                                                             this.begin_inline_hotkey_recording("rm-pt", true, window, cx);
@@ -728,12 +728,12 @@ impl SettingsAppView {
             .cloned()
             .unwrap_or_default();
 
-        let scope_idx = if self.rm_selected_profile_idx <= app_profiles.len() {
-            self.rm_selected_profile_idx
+        let scope_idx = if self.control_pages.rm_selected_profile_idx <= app_profiles.len() {
+            self.control_pages.rm_selected_profile_idx
         } else {
             0
         };
-        let active_tab = match self.rm_active_tab {
+        let active_tab = match self.control_pages.rm_active_tab {
             "key" => "key",
             "shortcut" => "shortcut",
             _ => "caps",
@@ -776,15 +776,15 @@ impl SettingsAppView {
         // 冲突/安全检测 #5：表单内正在将 Esc 绑定到窗口管理内置命令
         let live_from_key = self.lazy_input(super::LazyInputSlot::RmFromKey).read(cx).value().trim().to_string();
         let live_to_bid = self.lazy_input(super::LazyInputSlot::RmToVal).read(cx).value().trim().parse::<i64>().unwrap_or(-1);
-        let esc_wm_warning = self.rm_new_rule_open
-            && self.rm_new_action_type == "builtin"
+        let esc_wm_warning = self.control_pages.rm_new_rule_open
+            && self.control_pages.rm_new_action_type == "builtin"
             && (live_from_key.eq_ignore_ascii_case("Esc") || live_from_key.eq_ignore_ascii_case("Escape"))
             && live_to_bid >= 0
             && is_window_management_command(live_to_bid as usize);
 
         // 提前构建内置功能选择器（避免在 closure 中重复借用 &mut self）
         let rm_to_inp_clone = self.lazy_input(super::LazyInputSlot::RmToVal).clone();
-        let rm_builtin_picker_el = if self.rm_new_rule_open && self.rm_new_action_type == "builtin" {
+        let rm_builtin_picker_el = if self.control_pages.rm_new_rule_open && self.control_pages.rm_new_action_type == "builtin" {
             Some(self.render_builtin_command_picker(
                 "rm",
                 live_to_bid,
@@ -800,12 +800,12 @@ impl SettingsAppView {
         } else {
             None
         };
-        let rm_ext_editor_el = if self.rm_new_rule_open {
-            self.render_remapper_extended_target_editor(self.rm_new_action_type, pal, is_narrow, window, cx)
+        let rm_ext_editor_el = if self.control_pages.rm_new_rule_open {
+            self.render_remapper_extended_target_editor(self.control_pages.rm_new_action_type, pal, is_narrow, window, cx)
         } else {
             None
         };
-        let f13_from_bar = if self.rm_new_rule_open && active_tab != "caps" {
+        let f13_from_bar = if self.control_pages.rm_new_rule_open && active_tab != "caps" {
             Some(self.render_f13_f24_quick_bar(
                 "rm-from",
                 "rm_f13_from_open",
@@ -816,7 +816,7 @@ impl SettingsAppView {
         } else {
             None
         };
-        let f13_to_bar = if self.rm_new_rule_open && self.rm_new_action_type == "key" {
+        let f13_to_bar = if self.control_pages.rm_new_rule_open && self.control_pages.rm_new_action_type == "key" {
             Some(self.render_f13_f24_quick_bar(
                 "rm-to",
                 "rm_f13_to_open",
@@ -828,8 +828,8 @@ impl SettingsAppView {
             None
         };
 
-        let rec_from = self.inline_hotkey_target.as_deref() == Some("rm-from");
-        let rec_to = self.inline_hotkey_target.as_deref() == Some("rm-to");
+        let rec_from = self.hotkey_ui.inline_hotkey_target.as_deref() == Some("rm-from");
+        let rec_to = self.hotkey_ui.inline_hotkey_target.as_deref() == Some("rm-to");
         let domains_for_list = self.domains.clone();
 
         let presets: [(&'static str, String, String); 3] = [
@@ -1028,9 +1028,9 @@ impl SettingsAppView {
                                         pal,
                                     )
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.rm_active_tab = next_tab;
-                                        this.rm_new_rule_open = false;
-                                        this.rm_editing_rule_id = None;
+                                        this.control_pages.rm_active_tab = next_tab;
+                                        this.control_pages.rm_new_rule_open = false;
+                                        this.control_pages.rm_editing_rule_id = None;
                                         this.ui_strings.remove("rm_editing_idx");
                                         this.clear_rm_group_transient_ui();
                                         cx.notify();
@@ -1064,7 +1064,7 @@ impl SettingsAppView {
                                                 this.ui_flags.insert(UI_FLAG_IMPORT_OPEN.into(), next_open);
                                                 this.ui_strings.remove(UI_STR_IMPORT_SEL);
                                                 if next_open {
-                                                    this.rm_new_rule_open = false;
+                                                    this.control_pages.rm_new_rule_open = false;
                                                 }
                                                 cx.notify();
                                             })),
@@ -1073,16 +1073,16 @@ impl SettingsAppView {
                                     .child(
                                         std_button(
                                             "rm-toggle-add",
-                                            if self.rm_new_rule_open { i18n::tr_zh_str("收起表单") } else { i18n::tr_zh_str("新增映射规则") },
+                                            if self.control_pages.rm_new_rule_open { i18n::tr_zh_str("收起表单") } else { i18n::tr_zh_str("新增映射规则") },
                                             BTN_H_COMPACT,
                                         )
                                         .flex_shrink_0()
-                                        .when(!self.rm_new_rule_open, |b| b.primary())
-                                        .when(self.rm_new_rule_open, |b| b.outline())
-                                        .icon(t3k_btn_icon(if self.rm_new_rule_open { "x" } else { "plus" }))
+                                        .when(!self.control_pages.rm_new_rule_open, |b| b.primary())
+                                        .when(self.control_pages.rm_new_rule_open, |b| b.outline())
+                                        .icon(t3k_btn_icon(if self.control_pages.rm_new_rule_open { "x" } else { "plus" }))
                                         .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.rm_new_rule_open = !this.rm_new_rule_open;
-                                            if this.rm_new_rule_open {
+                                            this.control_pages.rm_new_rule_open = !this.control_pages.rm_new_rule_open;
+                                            if this.control_pages.rm_new_rule_open {
                                                 this.ui_flags.insert(UI_FLAG_IMPORT_OPEN.into(), false);
                                             }
                                             this.reset_rm_rule_form(window, cx);
@@ -1290,9 +1290,9 @@ impl SettingsAppView {
                         )
                     })
                     // 完整新增 / 编辑规则表单（接入录键器 + 动态内置命令数 + 5 项校验保护 + 无 id 索引修复）
-                    .when(self.rm_new_rule_open, |col| {
-                        let is_edit = self.rm_editing_rule_id.is_some();
-                        let cur_ttype = self.rm_new_action_type;
+                    .when(self.control_pages.rm_new_rule_open, |col| {
+                        let is_edit = self.control_pages.rm_editing_rule_id.is_some();
+                        let cur_ttype = self.control_pages.rm_new_action_type;
                         let allow_fs_now = self
                             .ui_flags
                             .get(UI_FLAG_ALLOW_IN_FULLSCREEN)
@@ -1348,8 +1348,8 @@ impl SettingsAppView {
                                             std_button("rm-form-cancel", i18n::tr_zh_str("取消"), BTN_H_COMPACT)
                                                 .ghost()
                                                 .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.rm_new_rule_open = false;
-                                                    this.rm_editing_rule_id = None;
+                                                    this.control_pages.rm_new_rule_open = false;
+                                                    this.control_pages.rm_editing_rule_id = None;
                                                     this.ui_strings.remove("rm_editing_idx");
                                                     cx.notify();
                                                 })),
@@ -1391,7 +1391,7 @@ impl SettingsAppView {
                                                             .when(!rec_from, |b| b.outline())
                                                             .icon(t3k_btn_icon("keyboard"))
                                                             .on_click(cx.listener(move |this, _, window, cx| {
-                                                                if this.inline_hotkey_target.as_deref() == Some("rm-from") {
+                                                                if this.hotkey_ui.inline_hotkey_target.as_deref() == Some("rm-from") {
                                                                     this.cancel_hotkey_recording(cx);
                                                                 } else {
                                                                     this.begin_inline_hotkey_recording("rm-from", tab_now != "shortcut", window, cx);
@@ -1438,9 +1438,9 @@ impl SettingsAppView {
                                             .items_center()
                                             .child(
                                                 Switch::new("rm-only-no-mod")
-                                                    .checked(self.rm_new_only_no_mod)
+                                                    .checked(self.control_pages.rm_new_only_no_mod)
                                                     .on_change(cx.listener(|this, v, _, cx| {
-                                                        this.rm_new_only_no_mod = *v;
+                                                        this.control_pages.rm_new_only_no_mod = *v;
                                                         cx.notify();
                                                     })),
                                             )
@@ -1518,7 +1518,7 @@ impl SettingsAppView {
                                                 pal,
                                             )
                                             .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.rm_new_action_type = next_at;
+                                                this.control_pages.rm_new_action_type = next_at;
                                                 cx.notify();
                                             }))
                                         })),
@@ -1550,7 +1550,7 @@ impl SettingsAppView {
                                                             .when(!rec_to, |b| b.outline())
                                                             .icon(t3k_btn_icon("keyboard"))
                                                             .on_click(cx.listener(|this, _, window, cx| {
-                                                                if this.inline_hotkey_target.as_deref() == Some("rm-to") {
+                                                                if this.hotkey_ui.inline_hotkey_target.as_deref() == Some("rm-to") {
                                                                     this.cancel_hotkey_recording(cx);
                                                                 } else {
                                                                     this.begin_inline_hotkey_recording("rm-to", true, window, cx);
@@ -1604,7 +1604,7 @@ impl SettingsAppView {
                                                             .when(!rec_to, |b| b.outline())
                                                             .icon(t3k_btn_icon("keyboard"))
                                                             .on_click(cx.listener(|this, _, window, cx| {
-                                                                if this.inline_hotkey_target.as_deref() == Some("rm-to") {
+                                                                if this.hotkey_ui.inline_hotkey_target.as_deref() == Some("rm-to") {
                                                                     this.cancel_hotkey_recording(cx);
                                                                 } else {
                                                                     this.begin_inline_hotkey_recording("rm-to", false, window, cx);
@@ -1716,8 +1716,8 @@ impl SettingsAppView {
                                                                             "path": path,
                                                                             "args": args,
                                                                             "workingDir": workdir,
-                                                                            "hideWindow": this.rm_new_prog_hide,
-                                                                            "runAsAdmin": this.rm_new_prog_admin,
+                                                                            "hideWindow": this.control_pages.rm_new_prog_hide,
+                                                                            "runAsAdmin": this.control_pages.rm_new_prog_admin,
                                                                             "runMode": run_mode,
                                                                         }
                                                                     }),
@@ -1778,9 +1778,9 @@ impl SettingsAppView {
                                                             .items_center()
                                                             .child(
                                                                 Switch::new("rm-prog-hide")
-                                                                    .checked(self.rm_new_prog_hide)
+                                                                    .checked(self.control_pages.rm_new_prog_hide)
                                                                     .on_change(cx.listener(|this, v, _, cx| {
-                                                                        this.rm_new_prog_hide = *v;
+                                                                        this.control_pages.rm_new_prog_hide = *v;
                                                                         cx.notify();
                                                                     })),
                                                             )
@@ -1798,9 +1798,9 @@ impl SettingsAppView {
                                                             .items_center()
                                                             .child(
                                                                 Switch::new("rm-prog-admin")
-                                                                    .checked(self.rm_new_prog_admin)
+                                                                    .checked(self.control_pages.rm_new_prog_admin)
                                                                     .on_change(cx.listener(|this, v, _, cx| {
-                                                                        this.rm_new_prog_admin = *v;
+                                                                        this.control_pages.rm_new_prog_admin = *v;
                                                                         cx.notify();
                                                                     })),
                                                             )
@@ -1873,7 +1873,7 @@ impl SettingsAppView {
                                                 }
 
                                                 // 解析正在编辑的目标索引（修复无 id 历史规则重复 Bug）
-                                                let editing_id = this.rm_editing_rule_id.clone();
+                                                let editing_id = this.control_pages.rm_editing_rule_id.clone();
                                                 let editing_idx_opt: Option<usize> = editing_id
                                                     .as_deref()
                                                     .and_then(|eid| {
@@ -1910,7 +1910,7 @@ impl SettingsAppView {
                                                     }
                                                 }
 
-                                                let ttype = this.rm_new_action_type;
+                                                let ttype = this.control_pages.rm_new_action_type;
                                                 let raw_label = lbl_save.read(cx).value().trim().to_string();
                                                 let mut rule_obj = match ttype {
                                                     "disabled" => {
@@ -1944,8 +1944,8 @@ impl SettingsAppView {
                                                                 "path": ppath,
                                                                 "args": pargs,
                                                                 "workingDir": pdir,
-                                                                "hideWindow": this.rm_new_prog_hide,
-                                                                "runAsAdmin": this.rm_new_prog_admin,
+                                                                "hideWindow": this.control_pages.rm_new_prog_hide,
+                                                                "runAsAdmin": this.control_pages.rm_new_prog_admin,
                                                                 "runMode": prun_mode,
                                                             },
                                                             "label": lbl,
@@ -2016,7 +2016,7 @@ impl SettingsAppView {
                                                     }
                                                 };
 
-                                                if tab_now == "key" && this.rm_new_only_no_mod {
+                                                if tab_now == "key" && this.control_pages.rm_new_only_no_mod {
                                                     if let Some(m) = rule_obj.as_object_mut() {
                                                         m.insert("onlyWithoutModifiers".into(), json!(true));
                                                     }
@@ -2059,7 +2059,7 @@ impl SettingsAppView {
                                                 }
 
                                                 this.reset_rm_rule_form(window, cx);
-                                                this.rm_new_rule_open = false;
+                                                this.control_pages.rm_new_rule_open = false;
 
                                                 let patch = build_remap_rules_patch(s_idx_now, tab_now, next_rules, &profs_save);
                                                 this.invoke_host_action_and_refresh(
@@ -2136,7 +2136,7 @@ impl SettingsAppView {
                                         ),
                                     }),
                             )
-                            .when(!self.rm_new_rule_open, |col| {
+                            .when(!self.control_pages.rm_new_rule_open, |col| {
                                 col.child(
                                     h_dir()
                                         .pt(px(4.0))
@@ -2153,7 +2153,7 @@ impl SettingsAppView {
                                             .primary()
                                             .icon(t3k_btn_icon("plus"))
                                             .on_click(cx.listener(move |this, _, window, cx| {
-                                                this.rm_new_rule_open = true;
+                                                this.control_pages.rm_new_rule_open = true;
                                                 this.reset_rm_rule_form(window, cx);
                                                 cx.notify();
                                             })),
@@ -2172,9 +2172,9 @@ impl SettingsAppView {
                                                 .outline()
                                                 .icon(t3k_btn_icon("sparkles"))
                                                 .on_click(cx.listener(move |this, _, window, cx| {
-                                                    this.rm_new_rule_open = true;
+                                                    this.control_pages.rm_new_rule_open = true;
                                                     this.reset_rm_rule_form(window, cx);
-                                                    this.rm_new_only_no_mod = true;
+                                                    this.control_pages.rm_new_only_no_mod = true;
                                                     this.lazy_input(super::LazyInputSlot::RmFromKey)
                                                         .update(cx, |s, cx| s.set_value("Insert", window, cx));
                                                     this.lazy_input(super::LazyInputSlot::RmToVal)
@@ -2477,18 +2477,18 @@ impl SettingsAppView {
                                                             BTN_H_COMPACT,
                                                         )
                                                         .on_click(cx.listener(move |this, _, window, cx| {
-                                                            this.rm_editing_rule_id = Some(if rid.is_empty() {
+                                                            this.control_pages.rm_editing_rule_id = Some(if rid.is_empty() {
                                                                 format!("idx-{i}")
                                                             } else {
                                                                 rid.clone()
                                                             });
                                                             this.ui_strings.insert("rm_editing_idx".into(), i.to_string());
-                                                            this.rm_new_rule_open = true;
-                                                            this.rm_new_action_type = ttype_static;
-                                                            this.rm_new_only_no_mod = only_no_mod;
+                                                            this.control_pages.rm_new_rule_open = true;
+                                                            this.control_pages.rm_new_action_type = ttype_static;
+                                                            this.control_pages.rm_new_only_no_mod = only_no_mod;
                                                             this.ui_flags.insert(UI_FLAG_ALLOW_IN_FULLSCREEN.into(), allow_in_fs);
-                                                            this.rm_new_prog_hide = prog_hide;
-                                                            this.rm_new_prog_admin = prog_admin;
+                                                            this.control_pages.rm_new_prog_hide = prog_hide;
+                                                            this.control_pages.rm_new_prog_admin = prog_admin;
                                                             this.ui_strings.insert("rm_new_prog_run_mode".into(), prog_run_mode.into());
                                                             this.lazy_input(super::LazyInputSlot::RmFromKey).update(cx, |s, cx| s.set_value(trig_ed.clone(), window, cx));
                                                             this.lazy_input(super::LazyInputSlot::RmToVal).update(cx, |s, cx| s.set_value(tval_ed.clone(), window, cx));

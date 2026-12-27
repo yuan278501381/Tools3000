@@ -3,6 +3,9 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 
+#include "core/hotkey/InputArbitrator.h"
+#include "core/hotkey/InputContextBits.h"
+
 // 喂入一串轨迹点, 返回识别出的方向编码 (无效手势返回空串)。
 static std::string recognize(std::initializer_list<TrackPoint> pts) {
     GestureRecognizer r;  // 默认配置: minSegmentDistance=14, samplingInterval=2
@@ -13806,4 +13809,90 @@ TEST(SystemPowerPolicyTest, MouseHookPendingStateDrivesResumeFlushPrecision) {
     EXPECT_TRUE(suspendOutcome.stateReset);
     EXPECT_TRUE(suspendOutcome.emergencyFlushed);
     EXPECT_EQ(flushCount, 2);
+}
+
+TEST(InputArbitratorGestureSlotTest, GestureHotCornerAndSlotPriorityEquivalence) {
+    using namespace tools3000::core;
+    using namespace tools3000::gesture;
+
+    auto& arb = InputArbitrator::instance();
+    struct CleanupGuard {
+        ~CleanupGuard() {
+            tools3000::gesture::MouseHook::instance().uninstall();
+            HotCornerEngine::instance().stop();
+            auto& a = InputArbitrator::instance();
+            a.clearMouseSlots();
+            a.updateContextBits(
+                0ULL,
+                InputContextBits::kMousePaused |
+                    InputContextBits::kFullscreenGestures |
+                    InputContextBits::kWindowPickerModal |
+                    InputContextBits::kSystemSessionLocked |
+                    InputContextBits::kSystemPowerSuspended);
+            tools3000::core::MouseHook::instance().uninstall();
+        }
+    } guard;
+
+    // 1. gesture::MouseHook 与 HotCornerEngine 直连 InputArbitrator 槽位校验
+    EXPECT_TRUE(tools3000::gesture::MouseHook::instance().install());
+    EXPECT_TRUE(arb.hasMouseSlot(MouseSlotId::Gesture));
+    tools3000::gesture::MouseHook::instance().uninstall();
+    EXPECT_FALSE(arb.hasMouseSlot(MouseSlotId::Gesture));
+
+    HotCornerEngine::instance().start();
+    EXPECT_TRUE(arb.hasMouseSlot(MouseSlotId::HotZone));
+    HotCornerEngine::instance().stop();
+    EXPECT_FALSE(arb.hasMouseSlot(MouseSlotId::HotZone));
+
+    // 2. 验证 OverlayWheel -> HotZone -> RegionDrag -> MouseRemap -> Gesture 静态优先级与上下文门控
+    std::vector<int> trace;
+    bool consumeOverlayWheel = true;
+    arb.setMouseSlot(MouseSlotId::OverlayWheel, [&](int, WPARAM, const MSLLHOOKSTRUCT&) -> bool {
+        trace.push_back(2);
+        return consumeOverlayWheel;
+    });
+    arb.setMouseSlot(MouseSlotId::HotZone, [&](int, WPARAM, const MSLLHOOKSTRUCT&) -> bool {
+        trace.push_back(3);
+        return false;
+    });
+    arb.setMouseSlot(MouseSlotId::RegionDrag, [&](int, WPARAM, const MSLLHOOKSTRUCT&) -> bool {
+        trace.push_back(4);
+        return false;
+    });
+    arb.setMouseSlot(MouseSlotId::MouseRemap, [&](int, WPARAM, const MSLLHOOKSTRUCT&) -> bool {
+        trace.push_back(5);
+        return false;
+    });
+    arb.setMouseSlot(MouseSlotId::Gesture, [&](int, WPARAM, const MSLLHOOKSTRUCT&) -> bool {
+        trace.push_back(7);
+        return false;
+    });
+
+    MSLLHOOKSTRUCT wheelEv{};
+    wheelEv.pt = POINT{320, 240};
+    wheelEv.mouseData = static_cast<DWORD>(WHEEL_DELTA) << 16;
+
+    // 2a. OverlayWheel 命中消费时严格截断后续低优先级槽位
+    EXPECT_TRUE(tools3000::core::MouseHook::instance().injectRawEventForTesting(HC_ACTION, WM_MOUSEWHEEL, wheelEv));
+    EXPECT_EQ(trace, (std::vector<int>{2}));
+
+    // 2b. OverlayWheel 放行时严格按 2 -> 3 -> 4 -> 5 -> 7 顺序评估
+    trace.clear();
+    consumeOverlayWheel = false;
+    EXPECT_FALSE(tools3000::core::MouseHook::instance().injectRawEventForTesting(HC_ACTION, WM_MOUSEWHEEL, wheelEv));
+    EXPECT_EQ(trace, (std::vector<int>{2, 3, 4, 5, 7}));
+
+    // 2c. 全屏手势静默 / 鼠标暂停下，OverlayWheel 与 HotZone 不受连坐，RegionDrag/MouseRemap/Gesture 被短路
+    trace.clear();
+    arb.setContextBit(InputContextBits::kFullscreenGestures, true);
+    EXPECT_FALSE(tools3000::core::MouseHook::instance().injectRawEventForTesting(HC_ACTION, WM_MOUSEWHEEL, wheelEv));
+    EXPECT_EQ(trace, (std::vector<int>{2, 3}));
+    arb.setContextBit(InputContextBits::kFullscreenGestures, false);
+
+    // 2d. 模态抓窗或系统锁屏下，全部 5 个槽位均被安全短路
+    trace.clear();
+    arb.setContextBit(InputContextBits::kWindowPickerModal, true);
+    EXPECT_FALSE(tools3000::core::MouseHook::instance().injectRawEventForTesting(HC_ACTION, WM_MOUSEWHEEL, wheelEv));
+    EXPECT_TRUE(trace.empty());
+    arb.setContextBit(InputContextBits::kWindowPickerModal, false);
 }

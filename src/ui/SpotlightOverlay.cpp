@@ -307,6 +307,11 @@ void SpotlightOverlay::shutdown() {
         }
     }
     m_needMouseMove.store(false, std::memory_order_release);
+    m_fullscreenOverlayBypass.store(false, std::memory_order_release);
+    m_cachedForegroundHwnd.store(0, std::memory_order_release);
+    m_fgProbePending.store(false, std::memory_order_release);
+    m_hotkeyManagedByManager.store(false, std::memory_order_release);
+    m_pendingAnimStartReanchor.store(false, std::memory_order_release);
 
     if (m_themeSub != 0) {
         tools3000::core::EventBus::instance().unsubscribeAndWait(m_themeSub);
@@ -505,6 +510,10 @@ void SpotlightOverlay::resetDefaults() {
     m_firstCtrlDownTime = {};
     m_firstCtrlUpTime = {};
     m_ctrlIsPhysicallyDown = false;
+    m_fullscreenOverlayBypass.store(false, std::memory_order_release);
+    m_cachedForegroundHwnd.store(0, std::memory_order_release);
+    m_fgProbePending.store(false, std::memory_order_release);
+    m_pendingAnimStartReanchor.store(false, std::memory_order_release);
     updateNeedMouseMoveLocked();
     tools3000::core::MouseStreamCore::instance().clear();
 }

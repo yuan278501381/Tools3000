@@ -38,7 +38,7 @@ impl SettingsAppView {
             "mr-target-text",
             "mr-rule-label",
         ] {
-            if let Some(inp) = self.text_inputs.get(key).cloned() {
+            if let Some(inp) = self.inputs.text_inputs.get(key).cloned() {
                 inp.update(cx, |s, cx| s.set_value("", window, cx));
             }
         }
@@ -489,7 +489,7 @@ impl SettingsAppView {
         let capture_zone =
             self.render_mouse_capture_slot(capturing, draft_btn, &draft_mods, draft_mode, pal, cx);
         let is_wheel_btn = is_wheel_tilt_button(draft_btn);
-        let rec_mr_combo = self.inline_hotkey_target.as_deref() == Some("mr-combo");
+        let rec_mr_combo = self.hotkey_ui.inline_hotkey_target.as_deref() == Some("mr-combo");
         let live_wf_id = {
             let typed = wf_id_inp.read(cx).value().trim().to_string();
             if !typed.is_empty() {
@@ -1113,7 +1113,7 @@ impl SettingsAppView {
                                                 .when(!rec_mr_combo, |b| b.outline())
                                                 .icon(t3k_btn_icon("keyboard"))
                                                 .on_click(cx.listener(|this, _, window, cx| {
-                                                    if this.inline_hotkey_target.as_deref()
+                                                    if this.hotkey_ui.inline_hotkey_target.as_deref()
                                                         == Some("mr-combo")
                                                     {
                                                         this.cancel_hotkey_recording(cx);

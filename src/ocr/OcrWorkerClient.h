@@ -14,7 +14,7 @@
 #ifndef TOOLS3000_OCR_OCRWORKERCLIENT_H
 #define TOOLS3000_OCR_OCRWORKERCLIENT_H
 
-#include "capture/CaptureWorkerCommon.h"
+#include "common/CaptureWorkerCommon.h"
 #include "core/utils/ReapableThreadSlot.h"
 #include "ocr/DeepOcrEngine.h"
 #include "ocr/OcrComputePolicy.h"

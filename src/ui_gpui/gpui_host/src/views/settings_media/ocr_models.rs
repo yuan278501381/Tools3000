@@ -208,11 +208,11 @@ impl SettingsAppView {
                 .cloned()
             {
                 if is_ai_inpaint {
-                    view.inpaint_status = st;
-                } else if let Some(obj) = view.ocr_status.as_object_mut() {
+                    view.media_todo.inpaint_status = st;
+                } else if let Some(obj) = view.media_todo.ocr_status.as_object_mut() {
                     obj.insert("modelStatus".into(), st);
                 } else {
-                    view.ocr_status = json!({ "modelStatus": st });
+                    view.media_todo.ocr_status = json!({ "modelStatus": st });
                 }
             }
             if cancelled {
@@ -273,11 +273,11 @@ impl SettingsAppView {
                 .cloned()
             {
                 if is_ai_inpaint {
-                    view.inpaint_status = st;
-                } else if let Some(obj) = view.ocr_status.as_object_mut() {
+                    view.media_todo.inpaint_status = st;
+                } else if let Some(obj) = view.media_todo.ocr_status.as_object_mut() {
                     obj.insert("modelStatus".into(), st);
                 } else {
-                    view.ocr_status = json!({ "modelStatus": st });
+                    view.media_todo.ocr_status = json!({ "modelStatus": st });
                 }
             }
             if is_ai_inpaint {
@@ -341,10 +341,10 @@ impl SettingsAppView {
                                 .or_else(|| resp.get("status"))
                                 .cloned()
                             {
-                                if let Some(obj) = view.ocr_status.as_object_mut() {
+                                if let Some(obj) = view.media_todo.ocr_status.as_object_mut() {
                                     obj.insert("modelStatus".into(), st);
                                 } else {
-                                    view.ocr_status = json!({ "modelStatus": st });
+                                    view.media_todo.ocr_status = json!({ "modelStatus": st });
                                 }
                             }
                             view.fetch_rpc_into("_ocr_status", "ocr.getStatus", json!({}), cx);
@@ -398,16 +398,16 @@ impl SettingsAppView {
                 let alive = this
                     .update(cx, |view, cx| {
                         let was_server = view
-                            .ocr_status
+                            .media_todo.ocr_status
                             .get("modelStatus")
-                            .unwrap_or(&view.ocr_status)
+                            .unwrap_or(&view.media_todo.ocr_status)
                             .get("downloadingServer")
                             .and_then(Value::as_bool)
                             .unwrap_or(false);
                         let was_script = view
-                            .ocr_status
+                            .media_todo.ocr_status
                             .get("modelStatus")
-                            .unwrap_or(&view.ocr_status)
+                            .unwrap_or(&view.media_todo.ocr_status)
                             .get("downloadingScriptPack")
                             .and_then(Value::as_str)
                             .unwrap_or("")
@@ -420,10 +420,10 @@ impl SettingsAppView {
                         if downloading {
                             saw_downloading = true;
                         }
-                        if let Some(obj) = view.ocr_status.as_object_mut() {
+                        if let Some(obj) = view.media_todo.ocr_status.as_object_mut() {
                             obj.insert("modelStatus".into(), next_ms.clone());
                         } else {
-                            view.ocr_status = json!({ "modelStatus": next_ms.clone() });
+                            view.media_todo.ocr_status = json!({ "modelStatus": next_ms.clone() });
                         }
 
                         if !downloading && (saw_downloading || tick >= 2) {
@@ -524,7 +524,7 @@ impl SettingsAppView {
                         if downloading {
                             saw_downloading = true;
                         }
-                        view.inpaint_status = next.clone();
+                        view.media_todo.inpaint_status = next.clone();
                         if !downloading && (saw_downloading || tick >= 2) {
                             should_stop = true;
                             view.ui_flags.insert("poll_inpaint_active".into(), false);
@@ -690,11 +690,11 @@ impl SettingsAppView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let ms = self
-            .ocr_status
+            .media_todo.ocr_status
             .get("modelStatus")
-            .unwrap_or(&self.ocr_status)
+            .unwrap_or(&self.media_todo.ocr_status)
             .clone();
-        let inpaint = self.inpaint_status.clone();
+        let inpaint = self.media_todo.inpaint_status.clone();
 
         let ocr_dom = self.domains.get("ocr");
         let engine_cfg = ocr_dom
@@ -982,7 +982,7 @@ impl SettingsAppView {
                                 cx,
                                 |view, resp, _, cx| {
                                     if let Some(m) = resp.get("modelStatus").cloned() {
-                                        if let Some(obj) = view.ocr_status.as_object_mut() {
+                                        if let Some(obj) = view.media_todo.ocr_status.as_object_mut() {
                                             obj.insert("modelStatus".into(), m);
                                         }
                                     }
@@ -1032,7 +1032,7 @@ impl SettingsAppView {
                                 cx,
                                 move |view, resp, _, cx| {
                                     if let Some(m) = resp.get("modelStatus").cloned() {
-                                        if let Some(obj) = view.ocr_status.as_object_mut() {
+                                        if let Some(obj) = view.media_todo.ocr_status.as_object_mut() {
                                             obj.insert("modelStatus".into(), m);
                                         }
                                     }
@@ -1225,7 +1225,7 @@ impl SettingsAppView {
                                                                                 .cloned()
                                                                             {
                                                                                 if let Some(obj) = view
-                                                                                    .ocr_status
+                                                                                    .media_todo.ocr_status
                                                                                     .as_object_mut()
                                                                                 {
                                                                                     obj.insert(
@@ -1396,7 +1396,7 @@ impl SettingsAppView {
                                                                                 .cloned()
                                                                             {
                                                                                 if let Some(obj) = view
-                                                                                    .ocr_status
+                                                                                    .media_todo.ocr_status
                                                                                     .as_object_mut()
                                                                                 {
                                                                                     obj.insert(
@@ -1629,7 +1629,7 @@ impl SettingsAppView {
                                                                                 .get("modelStatus")
                                                                                 .cloned()
                                                                             {
-                                                                                view.inpaint_status = m;
+                                                                                view.media_todo.inpaint_status = m;
                                                                             }
                                                                             view.toast_text = Some((
                                                                                 i18n::tr_zh_str("已开始下载 AI 局部修补模型 (~27 MB)"),
@@ -1824,7 +1824,7 @@ impl SettingsAppView {
                                                 cx,
                                                 |view, resp, _, cx| {
                                                     if let Some(m) = resp.get("modelStatus").cloned() {
-                                                        if let Some(obj) = view.ocr_status.as_object_mut() {
+                                                        if let Some(obj) = view.media_todo.ocr_status.as_object_mut() {
                                                             obj.insert("modelStatus".into(), m);
                                                         }
                                                     }
@@ -2058,7 +2058,7 @@ impl SettingsAppView {
                                                                                 .cloned()
                                                                             {
                                                                                 if let Some(obj) = view
-                                                                                    .ocr_status
+                                                                                    .media_todo.ocr_status
                                                                                     .as_object_mut()
                                                                                 {
                                                                                     obj.insert(

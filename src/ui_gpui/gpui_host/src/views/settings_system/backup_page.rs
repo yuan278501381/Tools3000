@@ -36,12 +36,12 @@ impl SettingsAppView {
             .get("general")
             .and_then(|v| v.get("dataDirectory"))
             .and_then(Value::as_str)
-            .or_else(|| self.system_info.get("dataDirectory").and_then(Value::as_str))
+            .or_else(|| self.stats_perf.system_info.get("dataDirectory").and_then(Value::as_str))
             .unwrap_or("%APPDATA%\\Tools3000")
             .to_string();
 
-        let (sync_color, sync_label) = if self.backup_enabled {
-            let lbl = match self.backup_provider.as_str() {
+        let (sync_color, sync_label) = if self.backup_page.backup_enabled {
+            let lbl = match self.backup_page.backup_provider.as_str() {
                 "webdav" => i18n::tr_zh_str("已启用 · WebDAV 网盘"),
                 "s3" => i18n::tr_zh_str("已启用 · S3 对象存储"),
                 _ => i18n::tr_zh_str("已启用 · 本地同步盘"),
@@ -51,7 +51,7 @@ impl SettingsAppView {
             (pal.text_muted, i18n::tr_zh_str("未启用云端同步"))
         };
 
-        let e2ee_active = self.backup_encrypt || self.backup_local_export_encrypt;
+        let e2ee_active = self.backup_page.backup_encrypt || self.backup_page.backup_local_export_encrypt;
         let (enc_color, enc_label) = if e2ee_active {
             (pal.accent_text, i18n::tr_zh_str("AES-256-GCM 端到端加密已开启"))
         } else {

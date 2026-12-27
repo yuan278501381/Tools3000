@@ -51,7 +51,7 @@ impl SettingsAppView {
             {
                 let owned = code_str.to_string();
                 gst_code_inp.update(cx, |s, cx| s.set_value(owned, window, cx));
-                self.gesture_editor_open = true;
+                self.control_pages.gesture_editor_open = true;
             }
         }
 
@@ -85,13 +85,13 @@ impl SettingsAppView {
         );
 
         let live_search = gst_search_inp.read(cx).value().to_string();
-        if live_search != self.gesture_search_query {
-            self.gesture_search_query = live_search;
+        if live_search != self.control_pages.gesture_search_query {
+            self.control_pages.gesture_search_query = live_search;
         }
 
         let gdom = self.domains.get("gesture");
         let (paused, pause_rem_secs, ignore_next_active) =
-            resolve_gesture_pause_status(gdom, self.gesture_state_synced_ms, now_epoch_ms());
+            resolve_gesture_pause_status(gdom, self.control_pages.gesture_state_synced_ms, now_epoch_ms());
         if pause_rem_secs > 0 {
             self.ensure_gesture_pause_countdown_ticker(cx);
         }
@@ -124,7 +124,7 @@ impl SettingsAppView {
         let selected_rule_pair: Option<(usize, Value)> = selected_target
             .strip_prefix("rule:")
             .and_then(|rid| {
-                self.gesture_scope_rules
+                self.control_pages.gesture_scope_rules
                     .iter()
                     .enumerate()
                     .find(|(_, r)| r.get("id").and_then(Value::as_str) == Some(rid))
@@ -232,12 +232,12 @@ impl SettingsAppView {
                 )
             };
 
-        if !is_disabled_target && self.gesture_active_profile_name != target_profile_name {
-            self.gesture_active_profile_name = target_profile_name.clone();
+        if !is_disabled_target && self.control_pages.gesture_active_profile_name != target_profile_name {
+            self.control_pages.gesture_active_profile_name = target_profile_name.clone();
         }
 
         let active_profile = self
-            .gesture_profiles
+            .control_pages.gesture_profiles
             .iter()
             .find(|p| p.get("name").and_then(Value::as_str) == Some(target_profile_name.as_str()))
             .cloned();
@@ -280,7 +280,7 @@ impl SettingsAppView {
         } = self.prepare_gesture_rules_table_view(&active_profile_name, &mappings);
 
         let running_procs = unique_running_processes(&self.open_windows);
-        let rules_all = self.gesture_scope_rules.clone();
+        let rules_all = self.control_pages.gesture_scope_rules.clone();
         let disabled_rules: Vec<(usize, Value)> = rules_all
             .iter()
             .enumerate()
@@ -293,11 +293,11 @@ impl SettingsAppView {
             .filter(|(_, r)| r.get("effect").and_then(Value::as_i64).unwrap_or(1) != 1)
             .map(|(i, r)| (i, r.clone()))
             .collect();
-        let has_browser_profile = profile_count_of(&self.gesture_profiles, "browser").is_some();
-        let global_cnt = profile_count_of(&self.gesture_profiles, "default").unwrap_or(0);
-        let browser_cnt = profile_count_of(&self.gesture_profiles, "browser").unwrap_or(0);
-        let desktop_cnt = profile_count_of(&self.gesture_profiles, "special_desktop");
-        let taskbar_cnt = profile_count_of(&self.gesture_profiles, "special_taskbar");
+        let has_browser_profile = profile_count_of(&self.control_pages.gesture_profiles, "browser").is_some();
+        let global_cnt = profile_count_of(&self.control_pages.gesture_profiles, "default").unwrap_or(0);
+        let browser_cnt = profile_count_of(&self.control_pages.gesture_profiles, "browser").unwrap_or(0);
+        let desktop_cnt = profile_count_of(&self.control_pages.gesture_profiles, "special_desktop");
+        let taskbar_cnt = profile_count_of(&self.control_pages.gesture_profiles, "special_taskbar");
 
         let cat_specs: [(&'static str, String); 9] = [
             ("all", i18n::tr_zh_str("全部")),
@@ -470,8 +470,8 @@ impl SettingsAppView {
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.ui_strings.insert("gst_selected_target".into(), "global".into());
-                            this.gesture_active_profile_name = "default".into();
-                            if this.gesture_editor_open {
+                            this.control_pages.gesture_active_profile_name = "default".into();
+                            if this.control_pages.gesture_editor_open {
                                 this.close_gesture_editor(cx);
                             } else {
                                 cx.notify();
@@ -499,8 +499,8 @@ impl SettingsAppView {
                             .child(
                                 icon_button("gst-tree-add-dnd", "plus", i18n::tr_zh_str("添加免打扰应用（禁用手势）"), 22.0)
                                     .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.gesture_add_scope_effect = 1;
-                                        this.gesture_add_scope_open = true;
+                                        this.control_pages.gesture_add_scope_effect = 1;
+                                        this.control_pages.gesture_add_scope_open = true;
                                         this.ui_strings.remove("gst_edit_scope_rule_id");
                                         this.ui_flags.insert("gst_scope_adv_open".into(), false);
                                         this.ui_flags.insert("gst_scope_use_regex".into(), false);
@@ -588,7 +588,7 @@ impl SettingsAppView {
                                             next.remove(del_idx);
                                         }
                                         this.ui_strings.insert("gst_selected_target".into(), "global".into());
-                                        this.gesture_active_profile_name = "default".into();
+                                        this.control_pages.gesture_active_profile_name = "default".into();
                                         this.invoke_host_action_and_refresh(
                                             "gesture.updateScopeRules",
                                             json!({ "rules": next }),
@@ -601,7 +601,7 @@ impl SettingsAppView {
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.ui_strings.insert("gst_selected_target".into(), tid_clk.clone());
-                            if this.gesture_editor_open {
+                            if this.control_pages.gesture_editor_open {
                                 this.close_gesture_editor(cx);
                             } else {
                                 cx.notify();
@@ -623,8 +623,8 @@ impl SettingsAppView {
                                 .border_color(pal.border_hairline)
                                 .hover(move |s| s.bg(pal.wash).border_color(pal.accent_border))
                                 .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.gesture_add_scope_effect = 1;
-                                    this.gesture_add_scope_open = true;
+                                    this.control_pages.gesture_add_scope_effect = 1;
+                                    this.control_pages.gesture_add_scope_open = true;
                                     this.ui_strings.remove("gst_edit_scope_rule_id");
                                     this.ui_flags.insert("gst_scope_adv_open".into(), false);
                                     this.ui_flags.insert("gst_scope_use_regex".into(), false);
@@ -670,8 +670,8 @@ impl SettingsAppView {
                             .child(
                                 icon_button("gst-tree-add-app", "plus", i18n::tr_zh_str("添加应用专属手势配置"), 22.0)
                                     .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.gesture_add_scope_effect = 2;
-                                        this.gesture_add_scope_open = true;
+                                        this.control_pages.gesture_add_scope_effect = 2;
+                                        this.control_pages.gesture_add_scope_open = true;
                                         this.ui_strings.remove("gst_edit_scope_rule_id");
                                         this.ui_flags.insert("gst_scope_adv_open".into(), false);
                                         this.ui_flags.insert("gst_scope_use_regex".into(), false);
@@ -698,8 +698,8 @@ impl SettingsAppView {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.ui_strings
                                     .insert("gst_selected_target".into(), "profile:browser".into());
-                                this.gesture_active_profile_name = "browser".into();
-                                if this.gesture_editor_open {
+                                this.control_pages.gesture_active_profile_name = "browser".into();
+                                if this.control_pages.gesture_editor_open {
                                     this.close_gesture_editor(cx);
                                 } else {
                                     cx.notify();
@@ -747,7 +747,7 @@ impl SettingsAppView {
                         } else {
                             Some(parts.join(" · "))
                         };
-                        let cnt = profile_count_of(&self.gesture_profiles, &prof_ref).unwrap_or(0);
+                        let cnt = profile_count_of(&self.control_pages.gesture_profiles, &prof_ref).unwrap_or(0);
                         let tid = format!("rule:{rid}");
                         let active = selected_target == tid;
                         let tid_clk = tid.clone();
@@ -785,7 +785,7 @@ impl SettingsAppView {
                                             next.remove(del_idx);
                                         }
                                         this.ui_strings.insert("gst_selected_target".into(), "global".into());
-                                        this.gesture_active_profile_name = "default".into();
+                                        this.control_pages.gesture_active_profile_name = "default".into();
                                         this.invoke_host_action_and_refresh(
                                             "gesture.updateScopeRules",
                                             json!({ "rules": next }),
@@ -799,9 +799,9 @@ impl SettingsAppView {
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.ui_strings.insert("gst_selected_target".into(), tid_clk.clone());
                             if !prof_clk.is_empty() {
-                                this.gesture_active_profile_name = prof_clk.clone();
+                                this.control_pages.gesture_active_profile_name = prof_clk.clone();
                             }
-                            if this.gesture_editor_open {
+                            if this.control_pages.gesture_editor_open {
                                 this.close_gesture_editor(cx);
                             } else {
                                 cx.notify();
@@ -835,7 +835,7 @@ impl SettingsAppView {
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.ui_strings
                                 .insert("gst_selected_target".into(), "special:desktop".into());
-                            this.gesture_active_profile_name = "special_desktop".into();
+                            this.control_pages.gesture_active_profile_name = "special_desktop".into();
                             if desktop_cnt.is_none() {
                                 this.invoke_host_action_and_refresh(
                                     "gesture.updateProfile",
@@ -848,7 +848,7 @@ impl SettingsAppView {
                                     "gesture",
                                     cx,
                                 );
-                            } else if this.gesture_editor_open {
+                            } else if this.control_pages.gesture_editor_open {
                                 this.close_gesture_editor(cx);
                             } else {
                                 cx.notify();
@@ -868,7 +868,7 @@ impl SettingsAppView {
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.ui_strings
                                 .insert("gst_selected_target".into(), "special:taskbar".into());
-                            this.gesture_active_profile_name = "special_taskbar".into();
+                            this.control_pages.gesture_active_profile_name = "special_taskbar".into();
                             if taskbar_cnt.is_none() {
                                 this.invoke_host_action_and_refresh(
                                     "gesture.updateProfile",
@@ -881,7 +881,7 @@ impl SettingsAppView {
                                     "gesture",
                                     cx,
                                 );
-                            } else if this.gesture_editor_open {
+                            } else if this.control_pages.gesture_editor_open {
                                 this.close_gesture_editor(cx);
                             } else {
                                 cx.notify();
@@ -927,7 +927,7 @@ impl SettingsAppView {
             .min_w_0()
             .gap(px(12.0))
             // 添加应用规则折叠表单
-            .when(self.gesture_add_scope_open, |col| {
+            .when(self.control_pages.gesture_add_scope_open, |col| {
                 col.child(
                     elevated_card(pal)
                         .p(px(15.0))
@@ -952,7 +952,7 @@ impl SettingsAppView {
                                                         "编辑应用作用域匹配条件",
                                                         "Edit Application Scope Rule",
                                                     )
-                                                } else if self.gesture_add_scope_effect == 1 {
+                                                } else if self.control_pages.gesture_add_scope_effect == 1 {
                                                     i18n::tr_zh_str("添加免打扰应用（前台自动禁用手势）")
                                                 } else {
                                                     i18n::tr_zh_str("添加指定应用专属手势配置")
@@ -970,7 +970,7 @@ impl SettingsAppView {
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.cancel_native_screen_window_pick(cx);
                                             this.ui_strings.remove("gst_edit_scope_rule_id");
-                                            this.gesture_add_scope_open = false;
+                                            this.control_pages.gesture_add_scope_open = false;
                                             cx.notify();
                                         })),
                                 ),
@@ -1262,12 +1262,12 @@ impl SettingsAppView {
                                                         segmented_item(
                                                             SharedString::from(format!("gst-sc-eff-{eff}")),
                                                             lbl,
-                                                            self.gesture_add_scope_effect == eff,
+                                                            self.control_pages.gesture_add_scope_effect == eff,
                                                             24.0,
                                                             pal,
                                                         )
                                                         .on_click(cx.listener(move |this, _, _, cx| {
-                                                            this.gesture_add_scope_effect = eff;
+                                                            this.control_pages.gesture_add_scope_effect = eff;
                                                             cx.notify();
                                                         }))
                                                     }),
@@ -1342,7 +1342,7 @@ impl SettingsAppView {
                                                 &raw_cls,
                                                 &raw_title,
                                             );
-                                            let eff = if this.gesture_add_scope_effect == 2 { 2 } else { 1 };
+                                            let eff = if this.control_pages.gesture_add_scope_effect == 2 { 2 } else { 1 };
                                             let seed_src = if !proc_norm.is_empty() && !raw_title.is_empty() {
                                                 format!("{proc_norm}_{raw_title}")
                                             } else if !proc_norm.is_empty() {
@@ -1379,7 +1379,7 @@ impl SettingsAppView {
                                             };
                                             let init_profile_opt = if eff == 2 {
                                                 build_app_initial_profile(
-                                                    &this.gesture_profiles,
+                                                    &this.control_pages.gesture_profiles,
                                                     &prof_name,
                                                     &proc_norm,
                                                 )
@@ -1387,7 +1387,7 @@ impl SettingsAppView {
                                                 None
                                             };
                                             if let Some(ref ip) = init_profile_opt {
-                                                this.gesture_profiles.push(ip.clone());
+                                                this.control_pages.gesture_profiles.push(ip.clone());
                                             }
                                             let mut next_rules = rules_for_add.clone();
                                             let new_id = edit_id_opt
@@ -1445,9 +1445,9 @@ impl SettingsAppView {
                                                 format!("rule:{target_rule_id}"),
                                             );
                                             if eff == 2 {
-                                                this.gesture_active_profile_name = prof_name.clone();
+                                                this.control_pages.gesture_active_profile_name = prof_name.clone();
                                             }
-                                            this.gesture_add_scope_open = false;
+                                            this.control_pages.gesture_add_scope_open = false;
                                             this.ui_flags.insert("gst_scope_use_regex".into(), false);
                                             proc_in_save.update(cx, |s, cx| s.set_value("", window, cx));
                                             cls_in_save.update(cx, |s, cx| s.set_value("", window, cx));
@@ -1593,8 +1593,8 @@ impl SettingsAppView {
                                             26.0,
                                         )
                                         .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.gesture_add_scope_effect = if cur_eff == 1 { 1 } else { 2 };
-                                            this.gesture_add_scope_open = true;
+                                            this.control_pages.gesture_add_scope_effect = if cur_eff == 1 { 1 } else { 2 };
+                                            this.control_pages.gesture_add_scope_open = true;
                                             this.ui_strings.insert("gst_edit_scope_rule_id".into(), rid_edit.clone());
                                             this.ui_flags.insert("gst_scope_use_regex".into(), is_regex_rule);
                                             this.ui_flags.insert("gst_scope_adv_open".into(), !cls_e.trim().is_empty());
@@ -1681,19 +1681,19 @@ impl SettingsAppView {
                                                             format!("app_{}", sanitize_scope_rule_key_seed(&proc_a))
                                                         };
                                                         let init_profile_opt = build_app_initial_profile(
-                                                            &this.gesture_profiles,
+                                                            &this.control_pages.gesture_profiles,
                                                             &next_prof,
                                                             &proc_a,
                                                         );
                                                         if let Some(ref ip) = init_profile_opt {
-                                                            this.gesture_profiles.push(ip.clone());
+                                                            this.control_pages.gesture_profiles.push(ip.clone());
                                                         }
                                                         let mut next = rules_a.clone();
                                                         if let Some(obj) = next.get_mut(rule_idx).and_then(Value::as_object_mut) {
                                                             obj.insert("effect".into(), json!(2));
                                                             obj.insert("profileName".into(), json!(next_prof));
                                                         }
-                                                        this.gesture_active_profile_name = next_prof;
+                                                        this.control_pages.gesture_active_profile_name = next_prof;
                                                         this.invoke_host_action_and_refresh(
                                                             "gesture.updateScopeRules",
                                                             build_update_scope_rules_payload(next, init_profile_opt),
@@ -1807,19 +1807,19 @@ impl SettingsAppView {
                                                 format!("app_{}", normalize_exe_name(&proc_s))
                                             };
                                             let init_profile_opt = build_app_initial_profile(
-                                                &this.gesture_profiles,
+                                                &this.control_pages.gesture_profiles,
                                                 &next_prof,
                                                 &proc_s,
                                             );
                                             if let Some(ref ip) = init_profile_opt {
-                                                this.gesture_profiles.push(ip.clone());
+                                                this.control_pages.gesture_profiles.push(ip.clone());
                                             }
                                             let mut next = rules_restore.clone();
                                             if let Some(obj) = next.get_mut(ridx).and_then(Value::as_object_mut) {
                                                 obj.insert("effect".into(), json!(2));
                                                 obj.insert("profileName".into(), json!(next_prof));
                                             }
-                                            this.gesture_active_profile_name = next_prof;
+                                            this.control_pages.gesture_active_profile_name = next_prof;
                                             this.invoke_host_action_and_refresh(
                                                 "gesture.updateScopeRules",
                                                 build_update_scope_rules_payload(next, init_profile_opt),
@@ -1956,7 +1956,7 @@ impl SettingsAppView {
                                     })
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         let next_state = if on { "disabled" } else { "enabled" };
-                                        if let Some(prof) = this.gesture_profiles.iter_mut().find(|p| {
+                                        if let Some(prof) = this.control_pages.gesture_profiles.iter_mut().find(|p| {
                                             p.get("name").and_then(Value::as_str) == Some(prof_t.as_str())
                                         }) {
                                             write_dotted_value(
@@ -2046,7 +2046,7 @@ impl SettingsAppView {
                                                 })
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     let next_state = if on { "disabled" } else { "enabled" };
-                                                    if let Some(prof) = this.gesture_profiles.iter_mut().find(|p| {
+                                                    if let Some(prof) = this.control_pages.gesture_profiles.iter_mut().find(|p| {
                                                         p.get("name").and_then(Value::as_str) == Some(prof_t.as_str())
                                                     }) {
                                                         write_dotted_value(
@@ -2184,7 +2184,7 @@ impl SettingsAppView {
                     // 按需浮现当前激活的触发方式可关闭筛选 Chip（常态 0 行噪音）
                     .when_some(gst_facet_ui.signal_strip, |card, el| card.child(el))
                     // 仅在「摇杆」分类视图下展开：经典鼠标摇杆方案一键套用卡片区（其他分类零噪点）
-                    .when(self.gesture_filter_cat == "rocker", |card| {
+                    .when(self.control_pages.gesture_filter_cat == "rocker", |card| {
                         let prof_dis = active_profile_name.clone();
                         let maps_dis = mappings.clone();
                         let trigs_dis = active_trigger_states.clone();
@@ -2287,7 +2287,7 @@ impl SettingsAppView {
                                                     return;
                                                 }
                                                 if let Some(prof) =
-                                                    this.gesture_profiles.iter_mut().find(|p| {
+                                                    this.control_pages.gesture_profiles.iter_mut().find(|p| {
                                                         p.get("name").and_then(Value::as_str)
                                                             == Some(prof_dis.as_str())
                                                     })
@@ -2412,7 +2412,7 @@ impl SettingsAppView {
                                                                 }
                                                             }
                                                             if let Some(prof) = this
-                                                                .gesture_profiles
+                                                                .control_pages.gesture_profiles
                                                                 .iter_mut()
                                                                 .find(|p| {
                                                                     p.get("name")
@@ -3185,7 +3185,7 @@ impl SettingsAppView {
                                     write_dotted_value(dom, "pauseRemainingMs", json!(0));
                                     write_dotted_value(dom, "pausedUntilMs", json!(0));
                                     write_dotted_value(dom, "ignoreNext", json!(false));
-                                    this.gesture_state_synced_ms = now_epoch_ms();
+                                    this.control_pages.gesture_state_synced_ms = now_epoch_ms();
                                     this.invoke_host_action_and_refresh(
                                         "gesture.pauseForMinutes",
                                         json!({ "minutes": 0 }),
@@ -3259,7 +3259,7 @@ impl SettingsAppView {
                                                 write_dotted_value(dom, "pauseRemainingSec", json!(mins * 60));
                                                 write_dotted_value(dom, "pauseRemainingSeconds", json!(mins * 60));
                                                 write_dotted_value(dom, "ignoreNext", json!(false));
-                                                this.gesture_state_synced_ms = now_epoch_ms();
+                                                this.control_pages.gesture_state_synced_ms = now_epoch_ms();
                                                 this.ensure_gesture_pause_countdown_ticker(cx);
                                                 this.invoke_host_action_and_refresh(
                                                     "gesture.pauseForMinutes",

@@ -8564,7 +8564,7 @@ TEST(SearchServiceExitLinkageAndIdleStopBoundsTest, StopServiceOnExitDefaultsFal
     {
         const fs::path repoRoot = fs::path(__FILE__).parent_path().parent_path().parent_path();
         const fs::path pluginSrcPath = repoRoot / "src" / "search" / "SearchPlugin.cpp";
-        const fs::path mainSrcPath = repoRoot / "src" / "main.cpp";
+        const fs::path mainSrcPath = repoRoot / "src" / "host" / "HostSubsystemLifecycle.cpp";
         ASSERT_TRUE(fs::exists(pluginSrcPath));
         ASSERT_TRUE(fs::exists(mainSrcPath));
 

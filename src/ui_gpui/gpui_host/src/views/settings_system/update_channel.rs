@@ -359,7 +359,7 @@ impl SettingsAppView {
             *gen_entry = json!({ "receiveBetaUpdates": enable_beta });
         }
         let ch_name = if enable_beta { "beta" } else { "stable" };
-        if let Some(obj) = self.update_state.as_object_mut() {
+        if let Some(obj) = self.stats_perf.update_state.as_object_mut() {
             obj.insert("receiveBetaUpdates".into(), json!(enable_beta));
             obj.insert("updateChannel".into(), json!(ch_name));
             if trigger_check {
@@ -368,7 +368,7 @@ impl SettingsAppView {
                 obj.remove("error");
             }
         } else {
-            self.update_state = if trigger_check {
+            self.stats_perf.update_state = if trigger_check {
                 json!({
                     "receiveBetaUpdates": enable_beta,
                     "updateChannel": ch_name,
@@ -464,7 +464,7 @@ impl SettingsAppView {
         pal: GpuiPalette,
         cx: &mut Context<Self>,
     ) -> Div {
-        let beta_enabled = is_beta_channel_enabled(&self.domains, &self.update_state);
+        let beta_enabled = is_beta_channel_enabled(&self.domains, &self.stats_perf.update_state);
         let confirm_open = !beta_enabled
             && self
                 .ui_flags
@@ -472,7 +472,7 @@ impl SettingsAppView {
                 .copied()
                 .unwrap_or(false);
         let current_is_prerelease =
-            is_current_runtime_prerelease(&self.update_state, &self.system_info);
+            is_current_runtime_prerelease(&self.stats_perf.update_state, &self.stats_perf.system_info);
 
         let desc_text = if beta_enabled {
             i18n::tr_zh_str(
@@ -568,7 +568,7 @@ impl SettingsAppView {
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     let cur_beta = is_beta_channel_enabled(
                                         &this.domains,
-                                        &this.update_state,
+                                        &this.stats_perf.update_state,
                                     );
                                     match plan_update_channel_switch(cur_beta, false) {
                                         ChannelSwitchIntent::SwitchDirectlyToStable => {
@@ -603,7 +603,7 @@ impl SettingsAppView {
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     let cur_beta = is_beta_channel_enabled(
                                         &this.domains,
-                                        &this.update_state,
+                                        &this.stats_perf.update_state,
                                     );
                                     if matches!(
                                         plan_update_channel_switch(cur_beta, true),

@@ -511,7 +511,7 @@ impl SettingsAppView {
             obj.insert("builtin".into(), json!(false));
         }
         next_lays.push(cloned);
-        self.selected_snap_layout_id = new_id.clone();
+        self.control_pages.selected_snap_layout_id = new_id.clone();
         self.ui_flags.insert("wm_rename_lay_open".into(), false);
         self.ui_strings.remove("wm_rename_lay_target");
         write_dotted_value(dom, "settings.snapZones.layouts", json!(next_lays));
@@ -605,10 +605,10 @@ impl SettingsAppView {
             .unwrap_or(0.0)
             .round() as i32;
         let display_text = format!("{actual_pct}%");
-        if let Some(inp) = self.text_inputs.get(key).cloned() {
+        if let Some(inp) = self.inputs.text_inputs.get(key).cloned() {
             inp.update(cx, |s, cx| s.set_value(display_text.clone(), window, cx));
         }
-        self.text_input_last_backend
+        self.inputs.text_input_last_backend
             .insert(key.to_string(), display_text);
         cx.notify();
     }

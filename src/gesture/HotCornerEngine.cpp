@@ -1,5 +1,6 @@
 #include "gesture/HotCornerEngine.h"
 
+#include "core/hotkey/InputArbitrator.h"
 #include "core/hotkey/MouseHook.h"
 #include "core/ipc/MessageBridge.h"
 #include "core/logger/Logger.h"
@@ -98,7 +99,8 @@ void HotCornerEngine::installHookInterceptorIfNeeded() {
     if (m_hookAttached.exchange(true, std::memory_order_acq_rel)) {
         return;
     }
-    tools3000::core::MouseHook::instance().setHotZoneInterceptor(
+    tools3000::core::InputArbitrator::instance().setMouseSlot(
+        tools3000::core::MouseSlotId::HotZone,
         [this](int nCode, WPARAM wParam, const MSLLHOOKSTRUCT& data) -> bool {
             return handleRawMouseEvent(nCode, wParam, data);
         });
@@ -108,7 +110,8 @@ void HotCornerEngine::uninstallHookInterceptor() {
     if (!m_hookAttached.exchange(false, std::memory_order_acq_rel)) {
         return;
     }
-    tools3000::core::MouseHook::instance().setHotZoneInterceptor(nullptr);
+    tools3000::core::InputArbitrator::instance().clearMouseSlot(
+        tools3000::core::MouseSlotId::HotZone);
     m_swallowUpMask.store(0, std::memory_order_release);
 }
 

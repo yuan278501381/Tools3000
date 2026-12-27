@@ -274,6 +274,49 @@ std::string KeyTranslator::formatCombo(const std::vector<std::string>& tokens) {
     return result;
 }
 
+bool KeyTranslator::shouldDisplayKeycastFast(
+    DWORD vkCode,
+    bool hasCtrl,
+    bool hasAlt,
+    bool hasShift,
+    bool hasWin,
+    uint8_t filterMode,
+    bool includeFunctionKeys
+) noexcept {
+    if (isModifierKey(vkCode)) {
+        return false;
+    }
+
+    const bool hasMainMod = hasCtrl || hasAlt || hasWin;
+    if (hasMainMod) {
+        return true;
+    }
+
+    if (hasShift) {
+        if (isActionFunctionalKey(vkCode)) {
+            return true;
+        }
+        // 0=smart_shortcuts, 2=shortcuts_only -> 静默；1=all_keys, 3=with_single_modifiers -> 展示
+        return (filterMode == 1u || filterMode == 3u);
+    }
+
+    if (isFunctionalKey(vkCode)) {
+        if (filterMode == 1u || filterMode == 3u) {
+            return true;
+        }
+        const bool isTypingCompanion =
+            (vkCode == VK_SPACE || vkCode == VK_BACK ||
+             vkCode == VK_CAPITAL || vkCode == VK_NUMLOCK ||
+             vkCode == VK_SCROLL);
+        if (isTypingCompanion) {
+            return false;
+        }
+        return (filterMode == 0u) && includeFunctionKeys;
+    }
+
+    return (filterMode == 1u || filterMode == 3u);
+}
+
 KeycastKeyInfo KeyTranslator::resolveKeycastEvent(
     DWORD vkCode,
     UINT scanCode,

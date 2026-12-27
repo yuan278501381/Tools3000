@@ -1,6 +1,6 @@
-#include "capture/CaptureBindings.h"
-#include "capture/CaptureToolbarConfig.h"
-#include "capture/ScrollCaptureOverlay.h"
+#include "capture/core/CaptureBindings.h"
+#include "capture/core/CaptureToolbarConfig.h"
+#include "capture/editor/ScrollCaptureOverlay.h"
 #include <set>
 #include <map>
 

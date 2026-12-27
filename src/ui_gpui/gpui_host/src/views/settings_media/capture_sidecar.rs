@@ -23,7 +23,7 @@ impl SettingsAppView {
         pal: GpuiPalette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let (entry_count, total_bytes) = extract_editable_layers_stats(&self.editable_layers_stats);
+        let (entry_count, total_bytes) = extract_editable_layers_stats(&self.media_todo.editable_layers_stats);
         let size_str = format_bytes_human(total_bytes);
         let count_str = entry_count.to_string();
         let summary_text = if entry_count > 0 || total_bytes > 0 {
@@ -107,7 +107,7 @@ impl SettingsAppView {
                                 .get("clearedBytes")
                                 .and_then(Value::as_u64)
                                 .unwrap_or(0);
-                            view.editable_layers_stats = json!({
+                            view.media_todo.editable_layers_stats = json!({
                                 "entryCount": 0,
                                 "totalBytes": 0,
                             });

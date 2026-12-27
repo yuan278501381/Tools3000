@@ -22,7 +22,7 @@ impl SettingsAppView {
         color_prevalence_active: bool,
         cx: &mut Context<Self>,
     ) {
-        self.active_modal = Some(ActiveModal::AutoThemeRegistryConfirm(
+        self.modal_feedback.active_modal = Some(ActiveModal::AutoThemeRegistryConfirm(
             AutoThemeRegistryConfirmModalState {
                 action,
                 target_scope,
@@ -181,7 +181,7 @@ impl SettingsAppView {
                 )
                 .outline()
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.active_modal = None;
+                    this.modal_feedback.active_modal = None;
                     cx.notify();
                 })),
             );
@@ -195,7 +195,7 @@ impl SettingsAppView {
                 )
                 .outline()
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.active_modal = None;
+                    this.modal_feedback.active_modal = None;
                     match &alt_action {
                         AutoThemeRegistryConfirmAction::EnableWithScope { .. } => {
                             this.submit_auto_theme_patch(
@@ -239,7 +239,7 @@ impl SettingsAppView {
             )
             .primary()
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.active_modal = None;
+                this.modal_feedback.active_modal = None;
                 match &confirm_action {
                     AutoThemeRegistryConfirmAction::EnableWithScope { scope } => {
                         this.submit_auto_theme_patch(

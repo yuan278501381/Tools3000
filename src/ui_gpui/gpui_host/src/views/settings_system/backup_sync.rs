@@ -446,10 +446,10 @@ impl SettingsAppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.backup_hydrated {
+        if !self.backup_page.backup_hydrated {
             if let Some(cached) = self.backup_settings_cached().cloned() {
                 if self.hydrate_backup_inputs_from_settings(&cached, false, window, cx) {
-                    self.backup_hydrated = true;
+                    self.backup_page.backup_hydrated = true;
                 }
             } else if is_ipc_connected()
                 && !self
@@ -472,7 +472,7 @@ impl SettingsAppView {
         cx: &mut Context<Self>,
     ) {
         if let Some(folders) = v.get("detectedFolders").and_then(Value::as_array) {
-            self.backup_detected_folders = folders.clone();
+            self.backup_page.backup_detected_folders = folders.clone();
         }
         self.ui_values.insert("backup_meta".into(), v);
         if let Some(s) = self.backup_settings_cached().cloned() {
@@ -511,7 +511,7 @@ impl SettingsAppView {
             cx.notify();
             return;
         }
-        self.backup_sync_busy = true;
+        self.backup_page.backup_sync_busy = true;
         let tip = match direction {
             "push" => i18n::tr_zh_str("正在保存配置并将本机最新快照推送至云端..."),
             "pull_latest" => i18n::tr_zh_str("正在拉取云端最新快照并安全合并至本机..."),
@@ -521,7 +521,7 @@ impl SettingsAppView {
 
         let payload = self.build_backup_payload(cx);
         match plan_backup_sync_save(
-            &self.backup_provider,
+            &self.backup_page.backup_provider,
             payload,
             self.ui_values.get("backup_meta"),
         ) {
@@ -537,7 +537,7 @@ impl SettingsAppView {
                 if rehydrate_from_cache {
                     if let Some(cached) = self.backup_settings_cached().cloned() {
                         if self.hydrate_backup_inputs_from_settings(&cached, true, window, cx) {
-                            self.backup_hydrated = true;
+                            self.backup_page.backup_hydrated = true;
                         }
                     }
                 } else {
@@ -572,12 +572,12 @@ impl SettingsAppView {
             cx.notify();
             return;
         }
-        self.backup_sync_busy = true;
+        self.backup_page.backup_sync_busy = true;
         self.toast_text = Some((i18n::tr_zh_str("正在保存草稿并执行云端快照备份..."), false));
 
         let payload = self.build_backup_payload(cx);
         match plan_backup_sync_save(
-            &self.backup_provider,
+            &self.backup_page.backup_provider,
             payload,
             self.ui_values.get("backup_meta"),
         ) {
@@ -588,7 +588,7 @@ impl SettingsAppView {
                 if rehydrate_from_cache {
                     if let Some(cached) = self.backup_settings_cached().cloned() {
                         if self.hydrate_backup_inputs_from_settings(&cached, true, window, cx) {
-                            self.backup_hydrated = true;
+                            self.backup_page.backup_hydrated = true;
                         }
                     }
                 } else {
@@ -610,7 +610,7 @@ impl SettingsAppView {
         match key {
             "__bak_save_then_run" => {
                 if !v.get("success").and_then(Value::as_bool).unwrap_or(false) {
-                    self.backup_sync_busy = false;
+                    self.backup_page.backup_sync_busy = false;
                     let err = v
                         .get("errorCode")
                         .or_else(|| v.get("error"))
@@ -627,7 +627,7 @@ impl SettingsAppView {
             | "__bak_save_then_sync_push"
             | "__bak_save_then_sync_pull" => {
                 if !v.get("success").and_then(Value::as_bool).unwrap_or(false) {
-                    self.backup_sync_busy = false;
+                    self.backup_page.backup_sync_busy = false;
                     let err = v
                         .get("errorCode")
                         .or_else(|| v.get("error"))
@@ -654,11 +654,11 @@ impl SettingsAppView {
                 true
             }
             "_backup_sync_status" => {
-                self.backup_sync_busy = false;
+                self.backup_page.backup_sync_busy = false;
                 if v.get("success").and_then(Value::as_bool).unwrap_or(false) {
-                    self.backup_sync_status = Some(v.clone());
+                    self.backup_page.backup_sync_status = Some(v.clone());
                     if let Some(arr) = v.get("snapshots").and_then(Value::as_array) {
-                        self.backup_snapshots = arr.clone();
+                        self.backup_page.backup_snapshots = arr.clone();
                     }
                     let state = v.get("syncState").and_then(Value::as_str).unwrap_or("");
                     let (_, label_zh) = sync_state_meta(state);
@@ -698,7 +698,7 @@ impl SettingsAppView {
     ) -> bool {
         match tag {
             "_backup_now_done" => {
-                self.backup_sync_busy = false;
+                self.backup_page.backup_sync_busy = false;
                 let ok = val.get("success").and_then(Value::as_bool).unwrap_or(false);
                 if ok {
                     let snap = val
@@ -710,7 +710,7 @@ impl SettingsAppView {
                         "云端备份完成：{{name}}（{{size}}）",
                         &[("name", snap), ("size", &format_bytes_human(bytes))],
                     );
-                    self.backup_last_status = Some(msg.clone());
+                    self.backup_page.backup_last_status = Some(msg.clone());
                     self.toast_text = Some((msg, false));
                     self.fetch_rpc_into("_backup_settings", "backup.getSettings", json!({}), cx);
                     self.fetch_rpc_into("_backup_snapshots", "backup.listSnapshots", json!({}), cx);
@@ -721,18 +721,18 @@ impl SettingsAppView {
                         .and_then(Value::as_str)
                         .map(friendly_backend_error)
                         .unwrap_or_else(|| i18n::tr_zh_str("云端备份失败"));
-                    self.backup_last_status = Some(err.clone());
+                    self.backup_page.backup_last_status = Some(err.clone());
                     self.toast_text = Some((err, true));
                 }
                 true
             }
             "_backup_sync_done" => {
-                self.backup_sync_busy = false;
+                self.backup_page.backup_sync_busy = false;
                 let ok = val.get("success").and_then(Value::as_bool).unwrap_or(false);
                 let state = val.get("syncState").and_then(Value::as_str).unwrap_or("");
                 let direction = val.get("syncDirection").and_then(Value::as_str).unwrap_or("");
                 if state == "conflict" {
-                    self.backup_sync_status = Some(val.clone());
+                    self.backup_page.backup_sync_status = Some(val.clone());
                     self.toast_text = Some((
                         i18n::tr_zh_str("检测到本机与云端均有新改动，请在同步卡片中选择覆盖方向"),
                         true,
@@ -740,7 +740,7 @@ impl SettingsAppView {
                     return true;
                 }
                 if ok {
-                    self.backup_sync_status = Some(val.clone());
+                    self.backup_page.backup_sync_status = Some(val.clone());
                     let msg = match direction {
                         "push" => {
                             let snap = val.get("snapshotName").and_then(Value::as_str).unwrap_or(".t3kpack");
@@ -761,7 +761,7 @@ impl SettingsAppView {
                         }
                         _ => i18n::tr_zh_str("本机与云端配置已是最新一致状态，无需重复传输"),
                     };
-                    self.backup_last_status = Some(msg.clone());
+                    self.backup_page.backup_last_status = Some(msg.clone());
                     self.toast_text = Some((msg, false));
                     if direction == "pull" {
                         self.fetch_domain_for_page("general", cx);
@@ -776,7 +776,7 @@ impl SettingsAppView {
                         .and_then(Value::as_str)
                         .map(friendly_backend_error)
                         .unwrap_or_else(|| i18n::tr_zh_str("手动同步失败，请检查云端连接与加密口令"));
-                    self.backup_last_status = Some(err.clone());
+                    self.backup_page.backup_last_status = Some(err.clone());
                     self.toast_text = Some((err, true));
                 }
                 true
@@ -791,7 +791,7 @@ impl SettingsAppView {
         pal: GpuiPalette,
         cx: &mut Context<Self>,
     ) -> Div {
-        let enc_ready = self.backup_encrypt || self.backup_local_export_encrypt;
+        let enc_ready = self.backup_page.backup_encrypt || self.backup_page.backup_local_export_encrypt;
         v_flex()
             .w_full()
             .gap(px(8.0))
@@ -836,19 +836,19 @@ impl SettingsAppView {
                             } else {
                                 i18n::tr_zh_str("同步翻译/OCR 大模型 API 密钥（需先启用端到端加密）")
                             },
-                            self.backup_scope_api_secrets && enc_ready,
+                            self.backup_page.backup_scope_api_secrets && enc_ready,
                             pal,
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            if !this.backup_encrypt && !this.backup_local_export_encrypt {
-                                this.backup_encrypt = true;
-                                this.backup_scope_api_secrets = true;
+                            if !this.backup_page.backup_encrypt && !this.backup_page.backup_local_export_encrypt {
+                                this.backup_page.backup_encrypt = true;
+                                this.backup_page.backup_scope_api_secrets = true;
                                 this.toast_text = Some((
                                     i18n::tr_zh_str("已自动开启端到端 AES-256 加密以安全同步大模型密钥，请填写加密口令"),
                                     false,
                                 ));
                             } else {
-                                this.backup_scope_api_secrets = !this.backup_scope_api_secrets;
+                                this.backup_page.backup_scope_api_secrets = !this.backup_page.backup_scope_api_secrets;
                             }
                             cx.notify();
                         })),
@@ -857,11 +857,11 @@ impl SettingsAppView {
                         selectable_chip(
                             "bak-scope-preserve-paths",
                             i18n::tr_zh_str("恢复时保留本机专属保存目录（防跨盘符覆盖）"),
-                            self.backup_scope_preserve_local_paths,
+                            self.backup_page.backup_scope_preserve_local_paths,
                             pal,
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.backup_scope_preserve_local_paths = !this.backup_scope_preserve_local_paths;
+                            this.backup_page.backup_scope_preserve_local_paths = !this.backup_page.backup_scope_preserve_local_paths;
                             cx.notify();
                         })),
                     ),
@@ -889,7 +889,7 @@ impl SettingsAppView {
     /// 渲染一键手动同步操作栏与双端冲突裁决横幅（嵌入云同步卡片操作区）
     pub(super) fn render_manual_sync_bar(&self, pal: GpuiPalette, cx: &mut Context<Self>) -> Div {
         let sync_state = self
-            .backup_sync_status
+            .backup_page.backup_sync_status
             .as_ref()
             .and_then(|v| v.get("syncState"))
             .and_then(Value::as_str)
@@ -909,20 +909,20 @@ impl SettingsAppView {
             .unwrap_or_default();
         let is_conflict = sync_state == "conflict";
         let remote_machine = self
-            .backup_sync_status
+            .backup_page.backup_sync_status
             .as_ref()
             .and_then(|v| v.get("remoteLatestMachine"))
             .and_then(Value::as_str)
             .unwrap_or("");
         let remote_time = self
-            .backup_sync_status
+            .backup_page.backup_sync_status
             .as_ref()
             .and_then(|v| v.get("remoteLatestModifiedAt"))
             .and_then(Value::as_str)
             .map(format_utc_iso_or_http_to_local)
             .unwrap_or_default();
         let remote_version = self
-            .backup_sync_status
+            .backup_page.backup_sync_status
             .as_ref()
             .and_then(|v| v.get("remoteLatestAppVersion"))
             .and_then(Value::as_str)
@@ -996,9 +996,9 @@ impl SettingsAppView {
                             .ghost()
                             .flex_shrink_0()
                             .icon(t3k_btn_icon("activity"))
-                            .disabled(self.backup_sync_busy)
+                            .disabled(self.backup_page.backup_sync_busy)
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.backup_sync_busy = true;
+                                this.backup_page.backup_sync_busy = true;
                                 let payload = this.build_backup_payload(cx);
                                 this.fetch_rpc_into("_backup_sync_status", "backup.checkSyncStatus", payload, cx);
                                 cx.notify();
@@ -1034,7 +1034,7 @@ impl SettingsAppView {
                                     std_button("bak-conflict-push", i18n::tr_zh_str("以本机为准推送云端"), BTN_H_COMPACT)
                                         .outline()
                                         .icon(t3k_btn_icon("upload"))
-                                        .disabled(self.backup_sync_busy)
+                                        .disabled(self.backup_page.backup_sync_busy)
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.trigger_manual_sync("push", window, cx);
                                         })),
@@ -1043,7 +1043,7 @@ impl SettingsAppView {
                                     std_button("bak-conflict-pull", i18n::tr_zh_str("拉取云端最新合并本机"), BTN_H_COMPACT)
                                         .outline()
                                         .icon(t3k_btn_icon("download"))
-                                        .disabled(self.backup_sync_busy)
+                                        .disabled(self.backup_page.backup_sync_busy)
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.trigger_manual_sync("pull_latest", window, cx);
                                         })),

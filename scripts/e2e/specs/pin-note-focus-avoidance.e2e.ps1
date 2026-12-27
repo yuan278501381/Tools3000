@@ -7,7 +7,7 @@
 # @t3k-e2e-tier: release
 # @t3k-e2e-order: 42
 # @t3k-e2e-depends: Tools3000, Tools3000Core, Plugin_Capture
-# @t3k-e2e-paths: src/capture/PinNotePopup.h, src/capture/PinNotePopup.cpp, src/capture/PinNoteCaptionWindow.h, src/capture/PinNoteCaptionWindow.cpp, src/capture/PinWindowInlineAnnotate.cpp, src/capture/CaptureOverlay.cpp, src/capture/CaptureRenderer.cpp, src/capture/PinWindowRender.cpp, src/capture/PinFloatingBarWindow.cpp, src/capture/PinWindowNote.cpp, scripts/e2e/specs/pin-note-focus-avoidance.e2e.ps1
+# @t3k-e2e-paths: src/capture/pin/PinNotePopup.h, src/capture/pin/PinNotePopup.cpp, src/capture/pin/PinNoteCaptionWindow.h, src/capture/pin/PinNoteCaptionWindow.cpp, src/capture/pin/PinWindowInlineAnnotate.cpp, src/capture/editor/CaptureOverlay.cpp, src/capture/editor/CaptureRenderer.cpp, src/capture/pin/PinWindowRender.cpp, src/capture/pin/PinFloatingBarWindow.cpp, src/capture/pin/PinWindowNote.cpp, scripts/e2e/specs/pin-note-focus-avoidance.e2e.ps1
 # @t3k-e2e-desktop: exclusive
 # @t3k-e2e-desc: 贴图备注现代弹窗与正下方字幕胶囊 + 非模态复用 F1 截屏工具栏穿透交互全闭环 E2E
 # -----------------------------------------------------------------------------

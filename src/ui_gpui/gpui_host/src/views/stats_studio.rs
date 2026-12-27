@@ -733,9 +733,9 @@ impl SettingsAppView {
     ) -> impl IntoElement {
         let agg = self.aggregate_stats_view();
         let all_time_keys = self
-            .stats_total
+            .stats_perf.stats_total
             .get("totalKeystrokes")
-            .or_else(|| self.stats_total.get("totalKeys"))
+            .or_else(|| self.stats_perf.stats_total.get("totalKeys"))
             .and_then(Value::as_u64)
             .unwrap_or(0)
             .max(agg.period_keys);
@@ -760,7 +760,7 @@ impl SettingsAppView {
             .map(|(_, name, c)| format!("{} ({})", ltr_isolate(name), format_thousands(*c)))
             .unwrap_or_else(|| i18n::t_or_str("", "暂无记录", "No records yet"));
 
-        let period_kpi_label = match self.stats_range {
+        let period_kpi_label = match self.stats_perf.stats_range {
             "7d" => i18n::t_or("", "近 7 天敲击", "7-Day Keystrokes"),
             "month" => i18n::t_or("", "本月敲击", "Monthly Keystrokes"),
             "year" => i18n::t_or("", "本年敲击", "Yearly Keystrokes"),
@@ -768,12 +768,12 @@ impl SettingsAppView {
         };
 
         let (trend_points, natural_days) =
-            build_trend_series_calendar_filled(&self.stats_history, &self.stats_today, self.stats_range);
+            build_trend_series_calendar_filled(&self.stats_perf.stats_history, &self.stats_perf.stats_today, self.stats_perf.stats_range);
         let trend_total: u64 = trend_points.iter().map(|p| p.keys).sum();
         let denom_days = natural_days.max(1);
         let trend_avg: u64 = (trend_total + denom_days / 2) / denom_days;
         let trend_peak: u64 = trend_points.iter().map(|p| p.keys).max().unwrap_or(0);
-        let trend_title = match self.stats_range {
+        let trend_title = match self.stats_perf.stats_range {
             "year" => i18n::t_or("", "本年 12 个月敲击趋势", "12-Month Keystroke Trend"),
             "month" => i18n::t_or("", "本月每日敲击趋势", "Daily Keystroke Trend This Month"),
             _ => i18n::t_or("", "近 7 个自然日敲击趋势", "7-Day Keystroke Trend"),
@@ -794,7 +794,7 @@ impl SettingsAppView {
         };
 
         let hovered_trend_pt = self
-            .stats_trend_hover_idx
+            .stats_perf.stats_trend_hover_idx
             .and_then(|idx| trend_points.get(idx));
 
         let mono = cached_mono_font_family();
@@ -818,7 +818,7 @@ impl SettingsAppView {
                             ]
                             .into_iter()
                             .map(|(rid, lbl_zh, lbl_en)| {
-                                let active = self.stats_range == rid;
+                                let active = self.stats_perf.stats_range == rid;
                                 segmented_item(
                                     SharedString::from(format!("stats-rng-{rid}")),
                                     i18n::t_or("", lbl_zh, lbl_en),
@@ -827,10 +827,10 @@ impl SettingsAppView {
                                     pal,
                                 )
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.stats_range = rid;
-                                    this.stats_clear_confirm = false;
-                                    this.stats_selected_vk = None;
-                                    this.stats_trend_hover_idx = None;
+                                    this.stats_perf.stats_range = rid;
+                                    this.stats_perf.stats_clear_confirm = false;
+                                    this.stats_perf.stats_selected_vk = None;
+                                    this.stats_perf.stats_trend_hover_idx = None;
                                     this.fetch_domain_for_page("stats", cx);
                                     cx.notify();
                                 }))
@@ -1167,21 +1167,21 @@ impl SettingsAppView {
                                     100,
                                     100,
                                     KeyRole::Alpha,
-                                    self.stats_heatmap_palette,
+                                    self.stats_perf.stats_heatmap_palette,
                                     pal,
                                 );
                                 let top_visual_mid = compute_keycap_visual(
                                     55,
                                     100,
                                     KeyRole::Alpha,
-                                    self.stats_heatmap_palette,
+                                    self.stats_perf.stats_heatmap_palette,
                                     pal,
                                 );
                                 let top_visual_low = compute_keycap_visual(
                                     32,
                                     100,
                                     KeyRole::Alpha,
-                                    self.stats_heatmap_palette,
+                                    self.stats_perf.stats_heatmap_palette,
                                     pal,
                                 );
                                 v_flex()
@@ -1196,7 +1196,7 @@ impl SettingsAppView {
                                                 0.0
                                             };
                                             let is_top3 = rank < 3;
-                                            let is_selected = self.stats_selected_vk == Some(*canon_vk);
+                                            let is_selected = self.stats_perf.stats_selected_vk == Some(*canon_vk);
                                             let click_vk = *canon_vk;
                                             let bar_col = if rank == 0 {
                                                 top_visual_peak.face_top
@@ -1228,10 +1228,10 @@ impl SettingsAppView {
                                                 })
                                                 .hover(|s| s.bg(pal.wash))
                                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                                    if this.stats_selected_vk == Some(click_vk) {
-                                                        this.stats_selected_vk = None;
+                                                    if this.stats_perf.stats_selected_vk == Some(click_vk) {
+                                                        this.stats_perf.stats_selected_vk = None;
                                                     } else {
-                                                        this.stats_selected_vk = Some(click_vk);
+                                                        this.stats_perf.stats_selected_vk = Some(click_vk);
                                                     }
                                                     cx.notify();
                                                 }))
@@ -1329,8 +1329,8 @@ impl SettingsAppView {
         pal: GpuiPalette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let layout = self.stats_layout;
-        let palette_mode = self.stats_heatmap_palette;
+        let layout = self.stats_perf.stats_layout;
+        let palette_mode = self.stats_perf.stats_heatmap_palette;
         let show_f_and_nav = layout != "60";
         let show_numpad = layout == "104";
         let geo = compute_keyboard_geometry(stage_w, layout);
@@ -1339,7 +1339,7 @@ impl SettingsAppView {
         let mut max_hits = 0u64;
         let mut peak_key: Option<(u32, &'static str, &'static str, u64)> = None;
         let mut selected_key_info: Option<(&'static str, &'static str, u64, usize)> = None;
-        let selected_vk = self.stats_selected_vk;
+        let selected_vk = self.stats_perf.stats_selected_vk;
 
         let rank_of_vks = |vks: &[u32]| -> usize {
             for vk in vks {
@@ -1401,9 +1401,9 @@ impl SettingsAppView {
         inspect_spec(KB_NUMPAD_ENTER);
 
         let peak_full_name = peak_key.map(|(_, _, full, _)| full);
-        let lock_num = self.stats_lock_states.get("numLock").and_then(Value::as_bool).unwrap_or(false);
-        let lock_caps = self.stats_lock_states.get("capsLock").and_then(Value::as_bool).unwrap_or(false);
-        let lock_scr = self.stats_lock_states.get("scrollLock").and_then(Value::as_bool).unwrap_or(false);
+        let lock_num = self.stats_perf.stats_lock_states.get("numLock").and_then(Value::as_bool).unwrap_or(false);
+        let lock_caps = self.stats_perf.stats_lock_states.get("capsLock").and_then(Value::as_bool).unwrap_or(false);
+        let lock_scr = self.stats_perf.stats_lock_states.get("scrollLock").and_then(Value::as_bool).unwrap_or(false);
 
         let show_inline_counts = geo.key_h >= 34.0 && geo.unit_px >= 28.0;
 
@@ -1549,10 +1549,10 @@ impl SettingsAppView {
                 .hover(|s| s.border_color(pal.accent))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    if this.stats_selected_vk == Some(primary_canon) {
-                        this.stats_selected_vk = None;
+                    if this.stats_perf.stats_selected_vk == Some(primary_canon) {
+                        this.stats_perf.stats_selected_vk = None;
                     } else {
-                        this.stats_selected_vk = Some(primary_canon);
+                        this.stats_perf.stats_selected_vk = Some(primary_canon);
                     }
                     cx.notify();
                 }))
@@ -1762,7 +1762,7 @@ impl SettingsAppView {
                                             })
                                             .when(!active, |el| el.hover(|s| s.bg(pal.wash)))
                                             .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.stats_heatmap_palette = pid;
+                                                this.stats_perf.stats_heatmap_palette = pid;
                                                 if is_ipc_connected() {
                                                     call_rpc_fire_and_forget(
                                                         "settings",
@@ -1808,7 +1808,7 @@ impl SettingsAppView {
                                     ]
                                         .into_iter()
                                         .map(|(lid, lbl_zh, lbl_en)| {
-                                            let active = self.stats_layout == lid;
+                                            let active = self.stats_perf.stats_layout == lid;
                                             segmented_item(
                                                 SharedString::from(format!("stats-kb-lay-{lid}")),
                                                 i18n::t_or("", lbl_zh, lbl_en),
@@ -1817,7 +1817,7 @@ impl SettingsAppView {
                                                 pal,
                                             )
                                             .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.stats_layout = lid;
+                                                this.stats_perf.stats_layout = lid;
                                                 if is_ipc_connected() {
                                                     call_rpc_fire_and_forget(
                                                         "settings",
@@ -2162,7 +2162,7 @@ impl SettingsAppView {
                                     .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
                                     .text_color(pal.text_muted)
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.stats_selected_vk = None;
+                                        this.stats_perf.stats_selected_vk = None;
                                         cx.notify();
                                     }))
                                     .child(i18n::t_or("", "取消选中", "Clear")),
@@ -2275,7 +2275,7 @@ impl SettingsAppView {
         } else {
             None
         };
-        let hover_idx = self.stats_trend_hover_idx.filter(|&i| i < n);
+        let hover_idx = self.stats_perf.stats_trend_hover_idx.filter(|&i| i < n);
 
         let stroke_col = pal.accent;
         let fill_top = hex_alpha(pal.accent_hex, if pal.dark { 0x48 } else { 0x2E });
@@ -2528,8 +2528,8 @@ impl SettingsAppView {
                             .flex_1()
                             .h_full()
                             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                                if !*hovered && this.stats_trend_hover_idx.is_some() {
-                                    this.stats_trend_hover_idx = None;
+                                if !*hovered && this.stats_perf.stats_trend_hover_idx.is_some() {
+                                    this.stats_perf.stats_trend_hover_idx = None;
                                     cx.notify();
                                 }
                             }))
@@ -2554,12 +2554,12 @@ impl SettingsAppView {
                                             .justify_start()
                                             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                                                 if *hovered {
-                                                    if this.stats_trend_hover_idx != Some(idx) {
-                                                        this.stats_trend_hover_idx = Some(idx);
+                                                    if this.stats_perf.stats_trend_hover_idx != Some(idx) {
+                                                        this.stats_perf.stats_trend_hover_idx = Some(idx);
                                                         cx.notify();
                                                     }
-                                                } else if this.stats_trend_hover_idx == Some(idx) {
-                                                    this.stats_trend_hover_idx = None;
+                                                } else if this.stats_perf.stats_trend_hover_idx == Some(idx) {
+                                                    this.stats_perf.stats_trend_hover_idx = None;
                                                     cx.notify();
                                                 }
                                             }))
@@ -2637,33 +2637,33 @@ impl SettingsAppView {
 
     pub(super) fn aggregate_stats_view(&self) -> StatsAggregate {
         let mut agg = StatsAggregate::default();
-        match self.stats_range {
+        match self.stats_perf.stats_range {
             "today" => {
-                accumulate_day_stats(&self.stats_today, &mut agg);
+                accumulate_day_stats(&self.stats_perf.stats_today, &mut agg);
                 if agg.period_keys == 0 && agg.left_clicks == 0 && agg.right_clicks == 0 {
-                    if let Some(last) = self.stats_history.last() {
+                    if let Some(last) = self.stats_perf.stats_history.last() {
                         accumulate_day_stats(last, &mut agg);
                     }
                 }
             }
             "7d" => {
-                let start = self.stats_history.len().saturating_sub(7);
-                for day in &self.stats_history[start..] {
+                let start = self.stats_perf.stats_history.len().saturating_sub(7);
+                for day in &self.stats_perf.stats_history[start..] {
                     accumulate_day_stats(day, &mut agg);
                 }
-                if self.stats_history.is_empty() {
-                    accumulate_day_stats(&self.stats_today, &mut agg);
+                if self.stats_perf.stats_history.is_empty() {
+                    accumulate_day_stats(&self.stats_perf.stats_today, &mut agg);
                 }
             }
             "month" => {
                 let ym_prefix = self
-                    .stats_history
+                    .stats_perf.stats_history
                     .last()
                     .and_then(|d| d.get("date").and_then(Value::as_str))
                     .and_then(|s| s.get(..7))
                     .unwrap_or("");
                 let mut matched = 0usize;
-                for day in &self.stats_history {
+                for day in &self.stats_perf.stats_history {
                     let dstr = day.get("date").and_then(Value::as_str).unwrap_or("");
                     if ym_prefix.is_empty() || dstr.starts_with(ym_prefix) {
                         accumulate_day_stats(day, &mut agg);
@@ -2671,18 +2671,18 @@ impl SettingsAppView {
                     }
                 }
                 if matched == 0 {
-                    accumulate_day_stats(&self.stats_today, &mut agg);
+                    accumulate_day_stats(&self.stats_perf.stats_today, &mut agg);
                 }
             }
             "year" => {
                 let y_prefix = self
-                    .stats_history
+                    .stats_perf.stats_history
                     .last()
                     .and_then(|d| d.get("date").and_then(Value::as_str))
                     .and_then(|s| s.get(..4))
                     .unwrap_or("");
                 let mut matched = 0usize;
-                for day in &self.stats_history {
+                for day in &self.stats_perf.stats_history {
                     let dstr = day.get("date").and_then(Value::as_str).unwrap_or("");
                     if y_prefix.is_empty() || dstr.starts_with(y_prefix) {
                         accumulate_day_stats(day, &mut agg);
@@ -2690,11 +2690,11 @@ impl SettingsAppView {
                     }
                 }
                 if matched == 0 {
-                    accumulate_day_stats(&self.stats_today, &mut agg);
+                    accumulate_day_stats(&self.stats_perf.stats_today, &mut agg);
                 }
             }
             _ => {
-                for day in &self.stats_history {
+                for day in &self.stats_perf.stats_history {
                     accumulate_day_stats(day, &mut agg);
                 }
             }

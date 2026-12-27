@@ -247,8 +247,8 @@ impl SettingsAppView {
     /// Tab 3 (`recording`): 真实可用录屏硬件/软件视频编码器探测状态胶囊卡（严禁伪报硬编）
     fn render_recording_encoder_status_card(&self, pal: GpuiPalette, cx: &mut Context<Self>) -> impl IntoElement {
         let rec_mode = self.domains.get("recording").and_then(|v| v.get("encoderMode")).and_then(Value::as_str).unwrap_or("auto");
-        let cap_obj = self.rec_capabilities.get("encoderCapabilities");
-        let enc_arr = self.rec_capabilities.get("encoders").and_then(Value::as_array);
+        let cap_obj = self.media_todo.rec_capabilities.get("encoderCapabilities");
+        let enc_arr = self.media_todo.rec_capabilities.get("encoders").and_then(Value::as_array);
         let probed = cap_obj.is_some() || enc_arr.map(|a| !a.is_empty()).unwrap_or(false);
         let has_enc_hw = |id: &str| enc_arr.map(|a| a.iter().any(|e| e.get("name").and_then(Value::as_str) == Some(id) && e.get("hardware").and_then(Value::as_bool).unwrap_or(false))).unwrap_or(false);
         let native_h264 = cap_obj.and_then(|o| o.get("nativeD3d11H264")).and_then(Value::as_bool).unwrap_or_else(|| has_enc_hw("h264_d3d11_mf"));
@@ -451,10 +451,10 @@ impl SettingsAppView {
                                             DEFAULT_CAPTURE_ACTION_SHORTCUTS
                                         {
                                             write_dotted_value(dom, field, json!(dft));
-                                            this.text_input_last_backend
+                                            this.inputs.text_input_last_backend
                                                 .insert(setting_id.to_string(), dft.to_string());
                                             if let Some(inp) =
-                                                this.text_inputs.get(setting_id).cloned()
+                                                this.inputs.text_inputs.get(setting_id).cloned()
                                             {
                                                 let val = dft.to_string();
                                                 inp.update(cx, |s, cx| {
@@ -637,20 +637,20 @@ impl SettingsAppView {
         id: &str,
     ) -> u64 {
         if id == "cap-saveas-tmpl" {
-            self.cap_saveas_tmpl_debounce_seq = self.cap_saveas_tmpl_debounce_seq.wrapping_add(1);
-            self.cap_saveas_tmpl_debounce_seq
+            self.media_todo.cap_saveas_tmpl_debounce_seq = self.media_todo.cap_saveas_tmpl_debounce_seq.wrapping_add(1);
+            self.media_todo.cap_saveas_tmpl_debounce_seq
         } else {
-            self.cap_tmpl_debounce_seq = self.cap_tmpl_debounce_seq.wrapping_add(1);
-            self.cap_tmpl_debounce_seq
+            self.media_todo.cap_tmpl_debounce_seq = self.media_todo.cap_tmpl_debounce_seq.wrapping_add(1);
+            self.media_todo.cap_tmpl_debounce_seq
         }
     }
 
     /// 读取指定截图文件名模板项的当前独立防抖序列号
     pub(in crate::views::settings_view) fn capture_template_debounce_seq(&self, id: &str) -> u64 {
         if id == "cap-saveas-tmpl" {
-            self.cap_saveas_tmpl_debounce_seq
+            self.media_todo.cap_saveas_tmpl_debounce_seq
         } else {
-            self.cap_tmpl_debounce_seq
+            self.media_todo.cap_tmpl_debounce_seq
         }
     }
 
@@ -683,12 +683,12 @@ impl SettingsAppView {
                 .and_then(Value::as_str)
                 .unwrap_or("");
             let live_auto_tmpl = self
-                .text_inputs
+                .inputs.text_inputs
                 .get("cap-filename-tmpl")
                 .map(|inp| {
                     let ui_val = inp.read(cx).value().to_string();
                     let last_synced = self
-                        .text_input_last_backend
+                        .inputs.text_input_last_backend
                         .get("cap-filename-tmpl")
                         .map(String::as_str)
                         .unwrap_or("");
@@ -850,7 +850,7 @@ impl SettingsAppView {
                                 DEFAULT_CAPTURE_FILENAME_TEMPLATE.to_string()
                             };
                             this.bump_capture_template_debounce_seq(def.id);
-                            this.text_input_last_backend
+                            this.inputs.text_input_last_backend
                                 .insert(def.id.to_string(), target.clone());
                             inp_for_reset
                                 .update(cx, |st, cx| st.set_value(target.clone(), window, cx));
@@ -897,7 +897,7 @@ impl SettingsAppView {
                                     let cur = inp_chip.read(cx).value().to_string();
                                     let next = append_capture_filename_token(&cur, tok);
                                     this.bump_capture_template_debounce_seq(def.id);
-                                    this.text_input_last_backend
+                                    this.inputs.text_input_last_backend
                                         .insert(def.id.to_string(), next.clone());
                                     inp_chip.update(cx, |st, cx| {
                                         st.set_value(next.clone(), window, cx)
@@ -1052,33 +1052,33 @@ impl SettingsAppView {
         let reg_w_inp = self.get_or_create_input("cap-reg-w", &i18n::tr_zh_str("宽 >=4"), window, cx);
         let reg_h_inp = self.get_or_create_input("cap-reg-h", &i18n::tr_zh_str("高 >=4"), window, cx);
 
-        let total_regions = self.saved_regions.len();
+        let total_regions = self.media_todo.saved_regions.len();
         let pinned_regions = self
-            .saved_regions
+            .media_todo.saved_regions
             .iter()
             .filter(|r| r.get("pinned").and_then(Value::as_bool).unwrap_or(false))
             .count();
         let unpinned_regions = total_regions.saturating_sub(pinned_regions);
-        let regions_snapshot = self.saved_regions.clone();
+        let regions_snapshot = self.media_todo.saved_regions.clone();
 
         // ── 2. 贴图 32 组状态构造（零截断，无后端数据时构建 1..=6 默认目录） ──
         let total_pins = self
-            .pin_group_state
+            .media_todo.pin_group_state
             .get("totalCount")
             .and_then(Value::as_i64)
             .unwrap_or(0);
         let ungrouped = self
-            .pin_group_state
+            .media_todo.pin_group_state
             .get("ungroupedCount")
             .and_then(Value::as_i64)
             .unwrap_or(0);
         let all_hidden = self
-            .pin_group_state
+            .media_todo.pin_group_state
             .get("allHidden")
             .and_then(Value::as_bool)
             .unwrap_or(false);
         let max_group_id = self
-            .pin_group_state
+            .media_todo.pin_group_state
             .get("maxGroupId")
             .and_then(Value::as_i64)
             .unwrap_or(32)
@@ -1086,7 +1086,7 @@ impl SettingsAppView {
 
         let catalog_entries: Vec<Value> = {
             if let Some(arr) = self
-                .pin_group_state
+                .media_todo.pin_group_state
                 .get("catalog")
                 .and_then(Value::as_array)
                 .filter(|a| !a.is_empty())
@@ -1117,7 +1117,7 @@ impl SettingsAppView {
                         }),
                     );
                 }
-                if let Some(arr) = self.pin_group_state.get("groups").and_then(Value::as_array) {
+                if let Some(arr) = self.media_todo.pin_group_state.get("groups").and_then(Value::as_array) {
                     for g in arr {
                         if let Some(id) = g.get("id").and_then(Value::as_i64) {
                             map.insert(id, g.clone());
@@ -1156,7 +1156,7 @@ impl SettingsAppView {
             window,
             cx,
         );
-        let editing_gid = self.editing_pin_group_id;
+        let editing_gid = self.media_todo.editing_pin_group_id;
         let region_history_key = self
             .domains
             .get("capture")
@@ -1537,7 +1537,7 @@ impl SettingsAppView {
                                                                 .or_else(|| resp.get("regions"))
                                                                 .and_then(Value::as_array)
                                                             {
-                                                                view.saved_regions = arr.clone();
+                                                                view.media_todo.saved_regions = arr.clone();
                                                             }
                                                             view.ui_flags.insert(
                                                                 "cap_reg_editor_open".into(),
@@ -1895,7 +1895,7 @@ impl SettingsAppView {
                                                 cx,
                                                 move |view, resp, _, cx| {
                                                     if resp.is_object() {
-                                                        view.pin_group_state = resp;
+                                                        view.media_todo.pin_group_state = resp;
                                                     }
                                                     view.toast_text = Some((
                                                         i18n::tr_zh_fmt_str("已添加贴图分组 #{{next_id}}", &[("next_id", &format!("{}", next_id))]),
@@ -1943,7 +1943,7 @@ impl SettingsAppView {
                                             .disabled(!any_group_customized)
                                             .icon(t3k_btn_icon("rotate-ccw"))
                                             .on_click(cx.listener(|this, _, window, cx| {
-                                                this.editing_pin_group_id = None;
+                                                this.media_todo.editing_pin_group_id = None;
                                                 this.call_rpc_media_cb(
                                                     "capture.pinGroupControl",
                                                     json!({ "resetAllGroupMeta": true }),
@@ -1952,7 +1952,7 @@ impl SettingsAppView {
                                                     cx,
                                                     |view, resp, _, cx| {
                                                         if resp.is_object() {
-                                                            view.pin_group_state = resp;
+                                                            view.media_todo.pin_group_state = resp;
                                                         }
                                                         view.toast_text = Some((
                                                             i18n::tr_zh_str("已将全部贴图分组名称与配色重置为默认"),
@@ -1991,7 +1991,7 @@ impl SettingsAppView {
                                             std_button("pin-grp-ed-close", i18n::tr_zh_str("收起"), BTN_H_COMPACT)
                                                 .ghost()
                                                 .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.editing_pin_group_id = None;
+                                                    this.media_todo.editing_pin_group_id = None;
                                                     cx.notify();
                                                 })),
                                         ),
@@ -2043,9 +2043,9 @@ impl SettingsAppView {
                                                                 cx,
                                                                 move |view, resp, _, cx| {
                                                                     if resp.is_object() {
-                                                                        view.pin_group_state = resp;
+                                                                        view.media_todo.pin_group_state = resp;
                                                                     }
-                                                                    view.editing_pin_group_id = None;
+                                                                    view.media_todo.editing_pin_group_id = None;
                                                                     view.toast_text = Some((
                                                                         i18n::tr_zh_fmt_str("已更新贴图分组 #{{gid}} 名称", &[("gid", &format!("{}", gid))]),
                                                                         false,
@@ -2106,7 +2106,7 @@ impl SettingsAppView {
                                                                 cx,
                                                                 move |view, resp, _, cx| {
                                                                     if resp.is_object() {
-                                                                        view.pin_group_state = resp;
+                                                                        view.media_todo.pin_group_state = resp;
                                                                     }
                                                                     view.toast_text = Some((
                                                                         i18n::tr_zh_fmt_str("已将分组 #{{gid}} 配色设为 {{norm}}", &[("gid", &format!("{}", gid)), ("norm", &format!("{}", norm))]),
@@ -2306,7 +2306,7 @@ impl SettingsAppView {
                                                                             cx,
                                                                             move |view, resp, _, cx| {
                                                                                 if resp.is_object() {
-                                                                                    view.pin_group_state = resp;
+                                                                                    view.media_todo.pin_group_state = resp;
                                                                                 }
                                                                                 view.fetch_domain_for_page("capture", cx);
                                                                             },
@@ -2331,7 +2331,7 @@ impl SettingsAppView {
                                                     24.0,
                                                 )
                                                 .on_click(cx.listener(move |this, _, window, cx| {
-                                                    this.editing_pin_group_id = Some(gid);
+                                                    this.media_todo.editing_pin_group_id = Some(gid);
                                                     this.lazy_input(super::LazyInputSlot::PinGroupName).update(
                                                         cx,
                                                         |s, cx| {
@@ -2365,7 +2365,7 @@ impl SettingsAppView {
                                                         cx,
                                                         move |view, resp, _, cx| {
                                                             if resp.is_object() {
-                                                                view.pin_group_state = resp;
+                                                                view.media_todo.pin_group_state = resp;
                                                             }
                                                             view.toast_text = Some((
                                                                 i18n::tr_zh_fmt_str("已重置贴图分组 #{{gid}} 为默认名称与配色", &[("gid", &format!("{}", gid))]),
@@ -2448,7 +2448,7 @@ impl SettingsAppView {
                     let cur = this.ui_flags.get("cap_pin_groups_open").copied().unwrap_or(false);
                     this.ui_flags.insert("cap_pin_groups_open".into(), !cur);
                     if cur {
-                        this.editing_pin_group_id = None;
+                        this.media_todo.editing_pin_group_id = None;
                     }
                     cx.notify();
                 }),

@@ -8,11 +8,11 @@
 //   4. 迷你地图 / 胶片舱实时视口雷达几何映射与反向扩展脉冲状态契约
 // ─────────────────────────────────────────────────────────────────────────────
 
-#include "capture/CaptureBackend.h"
-#include "capture/ScrollCapture.h"
-#include "capture/ScrollFilmstripDockPolicy.h"
-#include "capture/ScrollPanCanvas.h"
-#include "capture/ScrollStitchGuards.h"
+#include "capture/core/CaptureBackend.h"
+#include "capture/editor/ScrollCapture.h"
+#include "capture/editor/ScrollFilmstripDockPolicy.h"
+#include "capture/editor/ScrollPanCanvas.h"
+#include "capture/editor/ScrollStitchGuards.h"
 
 #include <gtest/gtest.h>
 #include <opencv2/imgproc.hpp>

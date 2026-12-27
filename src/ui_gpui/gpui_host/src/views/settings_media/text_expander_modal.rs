@@ -230,8 +230,8 @@ impl SettingsAppView {
 
     /// 优雅关闭快捷短语编辑弹窗（清理草稿编辑 ID、试跑回显与拖动位置，绝不改变底层短语列表滚动位置）
     pub(crate) fn close_text_expander_modal(&mut self, cx: &mut Context<Self>) {
-        self.te_form_open = false;
-        self.te_editing_id = None;
+        self.media_todo.te_form_open = false;
+        self.media_todo.te_editing_id = None;
         self.ui_strings.remove("te_test_result_json");
         self.ui_flags.insert("te_test_running".into(), false);
         self.reset_text_expander_modal_position();
@@ -246,7 +246,7 @@ impl SettingsAppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if !self.te_form_open || self.active_page != "text_expander" {
+        if !self.media_todo.te_form_open || self.active_page != "text_expander" {
             return None;
         }
 
@@ -314,7 +314,7 @@ impl SettingsAppView {
         let lbl_inp = self.ensure_lazy_input(LazyInputSlot::TeLabel, window, cx);
 
         let is_simple_mode = matches!(self.view_mode, SettingsViewMode::Simple);
-        let is_editing = self.te_editing_id.is_some();
+        let is_editing = self.media_todo.te_editing_id.is_some();
         let draft_mode = self
             .ui_strings
             .get("te_draft_mode")
@@ -1803,7 +1803,7 @@ impl SettingsAppView {
                                                 }
                                             }
                                             let rule_payload = build_te_rule_payload(
-                                                this.te_editing_id.as_deref().unwrap_or(""),
+                                                this.media_todo.te_editing_id.as_deref().unwrap_or(""),
                                                 &trig,
                                                 &rep,
                                                 &lbl,
@@ -2058,7 +2058,7 @@ impl SettingsAppView {
                                     cx.notify();
                                     return;
                                 }
-                                let eid = this.te_editing_id.clone().unwrap_or_default();
+                                let eid = this.media_todo.te_editing_id.clone().unwrap_or_default();
                                 let payload = build_te_rule_payload(
                                     &eid,
                                     &trig,
@@ -2106,7 +2106,7 @@ impl SettingsAppView {
                                         if let Some(arr) =
                                             resp.get("rules").and_then(Value::as_array)
                                         {
-                                            view.te_rules = arr.clone();
+                                            view.media_todo.te_rules = arr.clone();
                                         }
                                         view.lazy_input(LazyInputSlot::TeTrigger)
                                             .update(cx, |s, cx| s.set_value("", window, cx));

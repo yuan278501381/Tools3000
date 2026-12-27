@@ -464,7 +464,7 @@ impl SettingsAppView {
             .get(UI_KEY_ZONE)
             .cloned()
             .filter(|k| HOT_ZONES.iter().any(|z| z.key == k))
-            .unwrap_or_else(|| self.selected_hotcorner.to_string());
+            .unwrap_or_else(|| self.control_pages.selected_hotcorner.to_string());
         let zone_spec = find_zone_spec(&sel_zone_key);
         let sel_zone: &'static str = zone_spec.key;
         let sel_zone_title = i18n::t_or_str("", zone_spec.label_zh, zone_spec.label_en);
@@ -489,7 +489,7 @@ impl SettingsAppView {
         } else {
             -1
         };
-        let hk_recording_hc = self.inline_hotkey_target.as_deref() == Some("hc-hotkey");
+        let hk_recording_hc = self.hotkey_ui.inline_hotkey_target.as_deref() == Some("hc-hotkey");
 
         let mode_state_key = format!("hc_mode:{slot_sync_key}");
         let active_mode = self
@@ -500,7 +500,7 @@ impl SettingsAppView {
 
         // 按当前作用域 + 热区 + 模态水合各输入框（不打断用户输入）
         sync_input_from_backend(
-            &mut self.text_input_last_backend,
+            &mut self.inputs.text_input_last_backend,
             &format!("hc-cmd-param:{slot_sync_key}"),
             if sel_parsed.kind == HotCornerActionKind::Builtin {
                 &sel_parsed.param
@@ -512,7 +512,7 @@ impl SettingsAppView {
             cx,
         );
         sync_input_from_backend(
-            &mut self.text_input_last_backend,
+            &mut self.inputs.text_input_last_backend,
             &format!("hc-run-path:{slot_sync_key}"),
             &sel_parsed.program_path,
             &hc_run_path_inp,
@@ -520,7 +520,7 @@ impl SettingsAppView {
             cx,
         );
         sync_input_from_backend(
-            &mut self.text_input_last_backend,
+            &mut self.inputs.text_input_last_backend,
             &format!("hc-run-args:{slot_sync_key}"),
             if sel_parsed.kind == HotCornerActionKind::Run {
                 &sel_parsed.param
@@ -532,7 +532,7 @@ impl SettingsAppView {
             cx,
         );
         sync_input_from_backend(
-            &mut self.text_input_last_backend,
+            &mut self.inputs.text_input_last_backend,
             &format!("hc-shell-cmd:{slot_sync_key}"),
             &sel_parsed.shell_cmd,
             &hc_shell_inp,
@@ -540,7 +540,7 @@ impl SettingsAppView {
             cx,
         );
         sync_textarea_from_backend(
-            &mut self.text_input_last_backend,
+            &mut self.inputs.text_input_last_backend,
             &format!("hc-lua-script:{slot_sync_key}"),
             &sel_parsed.lua_script,
             &hc_lua_area,
@@ -1190,19 +1190,19 @@ impl SettingsAppView {
                                         lua_t.update(cx, |s, cx| {
                                             s.set_value(parsed_t.lua_script.clone(), window, cx)
                                         });
-                                        this.text_input_last_backend
+                                        this.inputs.text_input_last_backend
                                             .insert(format!("hc-cmd-param:{next_slot}"), b_p);
-                                        this.text_input_last_backend.insert(
+                                        this.inputs.text_input_last_backend.insert(
                                             format!("hc-run-path:{next_slot}"),
                                             parsed_t.program_path.clone(),
                                         );
-                                        this.text_input_last_backend
+                                        this.inputs.text_input_last_backend
                                             .insert(format!("hc-run-args:{next_slot}"), r_a);
-                                        this.text_input_last_backend.insert(
+                                        this.inputs.text_input_last_backend.insert(
                                             format!("hc-shell-cmd:{next_slot}"),
                                             parsed_t.shell_cmd.clone(),
                                         );
-                                        this.text_input_last_backend.insert(
+                                        this.inputs.text_input_last_backend.insert(
                                             format!("hc-lua-script:{next_slot}"),
                                             parsed_t.lua_script.clone(),
                                         );
@@ -1439,7 +1439,7 @@ impl SettingsAppView {
                                                                 "keyStroke": "",
                                                                 "commandParam": param_val,
                                                             });
-                                                            this.text_input_last_backend.insert(
+                                                            this.inputs.text_input_last_backend.insert(
                                                                 format!("hc-cmd-param:{slot_key_param}"),
                                                                 param_val.clone(),
                                                             );
@@ -1623,7 +1623,7 @@ impl SettingsAppView {
                                                     .when(!hk_recording_hc, |b| b.outline())
                                                     .icon(t3k_btn_icon("keyboard"))
                                                     .on_click(cx.listener(|this, _, window, cx| {
-                                                        if this.inline_hotkey_target.as_deref() == Some("hc-hotkey") {
+                                                        if this.hotkey_ui.inline_hotkey_target.as_deref() == Some("hc-hotkey") {
                                                             this.cancel_hotkey_recording(cx);
                                                         } else {
                                                             this.begin_inline_hotkey_recording("hc-hotkey", true, window, cx);
@@ -1779,11 +1779,11 @@ impl SettingsAppView {
                                                     "programPath": path,
                                                     "commandParam": args,
                                                 });
-                                                this.text_input_last_backend.insert(
+                                                this.inputs.text_input_last_backend.insert(
                                                     format!("hc-run-path:{slot_key_run}"),
                                                     path.clone(),
                                                 );
-                                                this.text_input_last_backend.insert(
+                                                this.inputs.text_input_last_backend.insert(
                                                     format!("hc-run-args:{slot_key_run}"),
                                                     args.clone(),
                                                 );
@@ -1867,7 +1867,7 @@ impl SettingsAppView {
                                                     "actionType": "shell",
                                                     "shellCommand": cmd,
                                                 });
-                                                this.text_input_last_backend.insert(
+                                                this.inputs.text_input_last_backend.insert(
                                                     format!("hc-shell-cmd:{slot_key_shell}"),
                                                     cmd.clone(),
                                                 );
@@ -2028,7 +2028,7 @@ impl SettingsAppView {
                                                     "actionType": "lua",
                                                     "luaScript": script,
                                                 });
-                                                this.text_input_last_backend.insert(
+                                                this.inputs.text_input_last_backend.insert(
                                                     format!("hc-lua-script:{slot_key_lua}"),
                                                     script.clone(),
                                                 );

@@ -3,7 +3,7 @@
 //                              极简白底防粘连 / FastStone 撕裂边缘 防回退单测
 // ─────────────────────────────────────────────────────────────────────────────
 
-#include "capture/CaptureMarkupPreferences.h"
+#include "capture/core/CaptureMarkupPreferences.h"
 
 TEST(BeautyShell443Test, ThinLinePaddingPresetsDimensionsCleanColorAndPalettesUnchanged) {
     using namespace tools3000::capture;
@@ -396,23 +396,29 @@ TEST(BeautyShell443Test, StyleEnumStringRoundTripDropdownAndConfigPersistence) {
     const D2D1_RECT_F anchor = D2D1::RectF(100.0f, 100.0f, 180.0f, 132.0f);
 
     openDropdownMenu(state, DropdownType::BeautyShellStyle, anchor);
-    ASSERT_EQ(state.dropdownMenu.items.size(), 4u);
+    const auto* ddStyle = state.activePopupAs<DropdownMenuState>();
+    ASSERT_NE(ddStyle, nullptr);
+    ASSERT_EQ(ddStyle->items.size(), 4u);
     commitDropdownSelection(state, DropdownType::BeautyShellStyle, static_cast<int>(BeautyShellStyle::MinimalFrame));
     EXPECT_EQ(state.beautyShell.style, BeautyShellStyle::MinimalFrame);
 
     openDropdownMenu(state, DropdownType::BeautyShellPadding, anchor);
-    ASSERT_EQ(state.dropdownMenu.items.size(), kBeautyPaddingPresets.size());
-    EXPECT_TRUE(state.dropdownMenu.hasEmbeddedSlider);
-    EXPECT_EQ(state.dropdownMenu.sliderMin, 0);
-    EXPECT_EQ(state.dropdownMenu.sliderMax, 96);
+    const auto* ddPadding = state.activePopupAs<DropdownMenuState>();
+    ASSERT_NE(ddPadding, nullptr);
+    ASSERT_EQ(ddPadding->items.size(), kBeautyPaddingPresets.size());
+    EXPECT_TRUE(ddPadding->hasEmbeddedSlider);
+    EXPECT_EQ(ddPadding->sliderMin, 0);
+    EXPECT_EQ(ddPadding->sliderMax, 96);
     for (size_t i = 0; i < kBeautyPaddingPresets.size(); ++i) {
-        EXPECT_EQ(state.dropdownMenu.items[i].id, kBeautyPaddingPresets[i]);
+        EXPECT_EQ(ddPadding->items[i].id, kBeautyPaddingPresets[i]);
     }
     commitDropdownSelection(state, DropdownType::BeautyShellPadding, 4);
     EXPECT_EQ(state.beautyShell.padding, 4);
 
     openDropdownMenu(state, DropdownType::BeautyShellTornEdges, anchor);
-    ASSERT_GE(state.dropdownMenu.items.size(), 8u);
+    const auto* ddTorn = state.activePopupAs<DropdownMenuState>();
+    ASSERT_NE(ddTorn, nullptr);
+    ASSERT_GE(ddTorn->items.size(), 8u);
     commitDropdownSelection(state, DropdownType::BeautyShellTornEdges, 100 + static_cast<int>(kBeautyTornAll));
     EXPECT_EQ(state.beautyShell.style, BeautyShellStyle::TornEdge);
     EXPECT_EQ(state.beautyShell.tornEdgesMask, kBeautyTornAll);
@@ -420,7 +426,8 @@ TEST(BeautyShell443Test, StyleEnumStringRoundTripDropdownAndConfigPersistence) {
     // 独立开关切换（保持面板不关，且自动记忆）
     openDropdownMenu(state, DropdownType::BeautyShellTornEdges, anchor);
     commitDropdownSelection(state, DropdownType::BeautyShellTornEdges, 200); // 关闭 Top -> Bottom|Left|Right
-    EXPECT_EQ(state.dropdownMenu.type, DropdownType::BeautyShellTornEdges);
+    ASSERT_NE(state.activePopupAs<DropdownMenuState>(), nullptr);
+    EXPECT_EQ(state.activePopupAs<DropdownMenuState>()->type, DropdownType::BeautyShellTornEdges);
     EXPECT_EQ(state.beautyShell.tornEdgesMask, static_cast<uint8_t>(kBeautyTornBottom | kBeautyTornLeft | kBeautyTornRight));
     closeDropdownMenu(state, false);
 }

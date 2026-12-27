@@ -5,7 +5,7 @@
 # @t3k-e2e-tier: release
 # @t3k-e2e-order: 48
 # @t3k-e2e-depends: Tools3000, Tools3000Core, Tools3000_Service, Plugin_Capture, Plugin_Gesture, Plugin_Search, ui
-# @t3k-e2e-paths: src/search/EverythingIpcBridge.cpp, src/search/SearchPlugin.cpp, src/service/SearchExpression.cpp, src/gesture/HotCornerConfigCodec.h, src/capture/PinBorderChromeWindow.cpp, src/capture/PinWindow.cpp, src/capture/CaptureInputMouse.cpp, src/core/commands/ActionPipelineEngine.cpp, src/core/update/UpdateChecker.cpp, src/ui_gpui/gpui_host/src/window_placement.rs, src/viewer/src/print.rs, scripts/test_v1_7_14_e2e.ps1
+# @t3k-e2e-paths: src/search/EverythingIpcBridge.cpp, src/search/SearchPlugin.cpp, src/service/SearchExpression.cpp, src/gesture/HotCornerConfigCodec.h, src/capture/pin/PinBorderChromeWindow.cpp, src/capture/pin/PinWindow.cpp, src/capture/editor/CaptureInputMouse.cpp, src/core/commands/ActionPipelineEngine.cpp, src/core/update/UpdateChecker.cpp, src/ui_gpui/gpui_host/src/window_placement.rs, src/viewer/src/print.rs, scripts/test_v1_7_14_e2e.ps1
 # @t3k-e2e-desktop: exclusive
 # @t3k-e2e-args: -ExePath {EXE}
 # @t3k-e2e-desc: 实机验证 #416 触发角清空冷重启不复活、#418 Directory Opus Everything 1.4 IPC 兼容桥 (WM_USER 零唤醒 + WM_COPYDATA 查询)、独立翻译窗居中记忆、动作流 2.0 新积木与 #417 无边框贴图 B 键速切、#414 Picasa 看图器与设置中心渲染

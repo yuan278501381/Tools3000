@@ -777,7 +777,7 @@ impl SettingsAppView {
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.ui_strings.insert(UI_KEY_ZONE.into(), zkey.to_string());
                     if matches!(zkey, "topLeft" | "topRight" | "bottomLeft" | "bottomRight") {
-                        this.selected_hotcorner = zkey;
+                        this.control_pages.selected_hotcorner = zkey;
                     }
                     let (_, first_b) = summarize_zone_bindings(&domains_click, &scope_click, zkey);
                     let next_trig = first_b
@@ -817,15 +817,15 @@ impl SettingsAppView {
                     inputs_click
                         .lua
                         .update(cx, |s, cx| s.set_value(parsed.lua_script.clone(), window, cx));
-                    this.text_input_last_backend
+                    this.inputs.text_input_last_backend
                         .insert(format!("hc-cmd-param:{next_slot}"), b_p);
-                    this.text_input_last_backend
+                    this.inputs.text_input_last_backend
                         .insert(format!("hc-run-path:{next_slot}"), parsed.program_path);
-                    this.text_input_last_backend
+                    this.inputs.text_input_last_backend
                         .insert(format!("hc-run-args:{next_slot}"), r_a);
-                    this.text_input_last_backend
+                    this.inputs.text_input_last_backend
                         .insert(format!("hc-shell-cmd:{next_slot}"), parsed.shell_cmd);
-                    this.text_input_last_backend
+                    this.inputs.text_input_last_backend
                         .insert(format!("hc-lua-script:{next_slot}"), parsed.lua_script);
                     cx.notify();
                 }))

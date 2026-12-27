@@ -583,8 +583,8 @@ impl SettingsAppView {
                                             // 清理该槽位的本地输入句柄与测速缓存，严防凭据残留
                                             for suffix in ["name", "url", "model", "region", "appid", "apikey"] {
                                                 let key = format!("tr-prof-{pid_del}-{suffix}");
-                                                this.text_inputs.remove(&key);
-                                                this.text_input_last_backend.remove(&key);
+                                                this.inputs.text_inputs.remove(&key);
+                                                this.inputs.text_input_last_backend.remove(&key);
                                             }
                                             this.ui_flags.remove(&format!("tr_prof_testing:{pid_del}"));
                                             this.ui_values.remove(&format!("tr_prof_test_res:{pid_del}"));
@@ -682,10 +682,10 @@ impl SettingsAppView {
                                         mid,
                                     );
                                     let model_inp_key = format!("tr-prof-{pid_c}-model");
-                                    if let Some(ent) = this.text_inputs.get(&model_inp_key).cloned() {
+                                    if let Some(ent) = this.inputs.text_inputs.get(&model_inp_key).cloned() {
                                         ent.update(cx, |s, cx| s.set_value(mid, window, cx));
                                     }
-                                    this.text_input_last_backend
+                                    this.inputs.text_input_last_backend
                                         .insert(model_inp_key, mid.to_string());
                                     this.ui_values
                                         .remove(&format!("tr_prof_test_res:{pid_c}"));
@@ -1267,7 +1267,7 @@ impl SettingsAppView {
             (k_region.as_str(), &region_inp, prof.region.as_str()),
         ] {
             let prev = self
-                .text_input_last_backend
+                .inputs.text_input_last_backend
                 .get(key)
                 .map(String::as_str)
                 .unwrap_or("");
@@ -1277,7 +1277,7 @@ impl SettingsAppView {
                     let nv = bval.to_string();
                     ent.update(cx, |s, cx| s.set_value(nv, window, cx));
                 }
-                self.text_input_last_backend
+                self.inputs.text_input_last_backend
                     .insert(key.to_string(), bval.to_string());
             }
         }

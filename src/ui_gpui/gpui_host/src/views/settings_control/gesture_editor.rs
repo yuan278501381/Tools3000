@@ -408,7 +408,7 @@ impl SettingsAppView {
     ) -> Result<Value, String> {
         let raw_name = inp.name.read(cx).value().trim().to_string();
         let raw_desc = inp.desc.read(cx).value().trim().to_string();
-        let atype = self.gesture_edit_action_type;
+        let atype = self.control_pages.gesture_edit_action_type;
         let cur_bcmd_str = inp.builtin_cmd.read(cx).value().trim().to_string();
         let desc = if is_edit {
             let orig_type = self
@@ -566,7 +566,7 @@ impl SettingsAppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if !self.gesture_editor_open {
+        if !self.control_pages.gesture_editor_open {
             return None;
         }
         self.drain_gesture_shapes_async(window, cx);
@@ -578,7 +578,7 @@ impl SettingsAppView {
                 let next_mode = detect_trigger_mode_from_code(&owned);
                 self.ui_strings.insert("gst_trigger_mode".into(), next_mode.as_str().into());
                 if next_mode == GestureTriggerMode::Shape {
-                    self.gesture_shapes_state.library_open = true;
+                    self.control_pages.gesture_shapes_state.library_open = true;
                 }
                 inp.code.update(cx, |s, cx| s.set_value(owned, window, cx));
             }
@@ -588,16 +588,16 @@ impl SettingsAppView {
         let was_screen_recording = self.ui_flags.get("gst_prev_screen_recording").copied().unwrap_or(false);
         self.ui_flags.insert("gst_prev_screen_recording".into(), is_screen_recording);
         let active_profile = self
-            .gesture_profiles
+            .control_pages.gesture_profiles
             .iter()
-            .find(|p| p.get("name").and_then(Value::as_str) == Some(self.gesture_active_profile_name.as_str()))
-            .or_else(|| self.gesture_profiles.iter().find(|p| p.get("name").and_then(Value::as_str) == Some("default")))
-            .or_else(|| self.gesture_profiles.first())
+            .find(|p| p.get("name").and_then(Value::as_str) == Some(self.control_pages.gesture_active_profile_name.as_str()))
+            .or_else(|| self.control_pages.gesture_profiles.iter().find(|p| p.get("name").and_then(Value::as_str) == Some("default")))
+            .or_else(|| self.control_pages.gesture_profiles.first())
             .cloned();
         let active_profile_name = active_profile
             .as_ref()
             .and_then(|p| p.get("name").and_then(Value::as_str))
-            .unwrap_or(if self.gesture_active_profile_name.is_empty() { "default" } else { self.gesture_active_profile_name.as_str() })
+            .unwrap_or(if self.control_pages.gesture_active_profile_name.is_empty() { "default" } else { self.control_pages.gesture_active_profile_name.as_str() })
             .to_string();
         let active_trigger_states = active_profile.as_ref().and_then(|p| p.get("triggerStates")).cloned().unwrap_or_else(|| json!({}));
         let mappings: Vec<Value> = active_profile.as_ref().and_then(|p| p.get("mappings")).and_then(Value::as_array).cloned().unwrap_or_default();
@@ -612,14 +612,14 @@ impl SettingsAppView {
             &cur_code_preview,
         );
         if trigger_mode == GestureTriggerMode::Shape {
-            self.gesture_shapes_state.library_open = true;
+            self.control_pages.gesture_shapes_state.library_open = true;
         }
 
         let vp = window.viewport_size();
         let gst_expanded = *self.ui_flags.get("gst_editor_expanded").unwrap_or(&false);
         let (modal_w, modal_h) = resolve_gesture_editor_modal_bounds(f32::from(vp.width), f32::from(vp.height), gst_expanded);
         let is_narrow = modal_w < 540.0;
-        let is_edit = self.gesture_editing_idx.is_some();
+        let is_edit = self.control_pages.gesture_editing_idx.is_some();
 
         let trigger_hero_card = self.render_gesture_trigger_hero_card(
             &inp, trigger_mode, &cur_code_preview, &mappings, is_screen_recording, is_narrow, pal, window, cx,
@@ -737,19 +737,19 @@ impl SettingsAppView {
                                         };
                                         let mut next_mappings = mappings_for_save.clone();
                                         let keep_enabled = this
-                                            .gesture_editing_idx
+                                            .control_pages.gesture_editing_idx
                                             .and_then(|ei| next_mappings.get(ei))
                                             .and_then(|m| m.get("enabled"))
                                             .and_then(Value::as_bool)
                                             .unwrap_or(true);
                                         let new_entry = json!({
                                             "enabled": keep_enabled,
-                                            "instantExecute": this.gesture_edit_instant,
-                                            "silentToast": this.gesture_edit_silent,
+                                            "instantExecute": this.control_pages.gesture_edit_instant,
+                                            "silentToast": this.control_pages.gesture_edit_silent,
                                             "gestureCode": code,
                                             "action": action_obj,
                                         });
-                                        if let Some(ei) = this.gesture_editing_idx.take() {
+                                        if let Some(ei) = this.control_pages.gesture_editing_idx.take() {
                                             if ei < next_mappings.len() { next_mappings[ei] = new_entry; } else { next_mappings.push(new_entry); }
                                         } else if let Some(pos) = next_mappings.iter().position(|m| {
                                             m.get("gestureCode").and_then(Value::as_str).map(|c| c.eq_ignore_ascii_case(&code)).unwrap_or(false)
@@ -821,7 +821,7 @@ impl SettingsAppView {
         let (cur_track, cur_suffix) = split_gesture_suffix(&cur_bare);
         let has_dir_track = is_direction_track_code(cur_track);
         let (exact_conflict, prefix_conflicts) =
-            detect_gesture_conflicts(cur_code, mappings, self.gesture_editing_idx, self.gesture_edit_instant);
+            detect_gesture_conflicts(cur_code, mappings, self.control_pages.gesture_editing_idx, self.control_pages.gesture_edit_instant);
 
         let mode_tabs: [(GestureTriggerMode, String); 4] = [
             (GestureTriggerMode::Draw, i18n::t_or_str("", "画轨迹", "Draw Stroke")),
@@ -870,7 +870,7 @@ impl SettingsAppView {
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.ui_strings.insert("gst_trigger_mode".into(), m.as_str().into());
                             if m == GestureTriggerMode::Shape {
-                                this.gesture_shapes_state.library_open = true;
+                                this.control_pages.gesture_shapes_state.library_open = true;
                             }
                             cx.notify();
                         }))
@@ -1102,7 +1102,7 @@ impl SettingsAppView {
         let is_rocker_code = is_rocker_gesture_code(cur_code);
         let rocker_globally_enabled = self
             .domains.get("gesture").and_then(|v| v.get("enableRockerGestures")).and_then(Value::as_bool).unwrap_or(true);
-        let cur_atype = self.gesture_edit_action_type;
+        let cur_atype = self.control_pages.gesture_edit_action_type;
         let cur_ks_preview = inp.keystroke.read(cx).value().trim().to_string();
         let cur_bcmd_id = inp.builtin_cmd.read(cx).value().trim().parse::<i64>().unwrap_or(-1);
         let rocker_quick_actions = rocker_quick_actions_for(cur_code);
@@ -1211,11 +1211,11 @@ impl SettingsAppView {
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     match act_tpl {
                                         RockerActionTemplate::SendKeys(ks) => {
-                                            this.gesture_edit_action_type = 0;
+                                            this.control_pages.gesture_edit_action_type = 0;
                                             ks_in.update(cx, |s, cx| s.set_value(ks.to_string(), window, cx));
                                         }
                                         RockerActionTemplate::BuiltinCommand(idx) => {
-                                            this.gesture_edit_action_type = 2;
+                                            this.control_pages.gesture_edit_action_type = 2;
                                             bcmd_in.update(cx, |s, cx| s.set_value(idx.to_string(), window, cx));
                                             this.ui_flags.insert("gst_builtin_picker_open".into(), false);
                                         }
@@ -1432,7 +1432,7 @@ impl SettingsAppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let cur_atype = self.gesture_edit_action_type;
+        let cur_atype = self.control_pages.gesture_edit_action_type;
         let action_tabs: [(i64, &'static str, String); 7] = [
             (2, "sparkles", i18n::tr_zh_str("内置功能")),
             (0, "keyboard", i18n::t_or_str("", "快捷键", "Shortcut")),
@@ -1495,7 +1495,7 @@ impl SettingsAppView {
                                     .hover(move |s| if active { s } else { s.bg(pal.wash) })
                                     .tooltip(move |w, cx| Tooltip::new(tip_lbl.clone()).build(w, cx))
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.gesture_edit_action_type = tid;
+                                        this.control_pages.gesture_edit_action_type = tid;
                                         cx.notify();
                                     }))
                                     .child(lucide_svg(icon_name, 13.0).flex_shrink_0().text_color(if active { pal.accent_text } else { pal.text_muted }))
@@ -1828,11 +1828,11 @@ impl SettingsAppView {
         cx: &mut Context<Self>,
     ) -> Div {
         let meta_adv_open = self.ui_flags.get("gst_meta_adv_open").copied().unwrap_or(DEFAULT_META_ADV_OPEN);
-        let active_adv_count = usize::from(self.gesture_edit_instant) + usize::from(self.gesture_edit_silent);
+        let active_adv_count = usize::from(self.control_pages.gesture_edit_instant) + usize::from(self.control_pages.gesture_edit_silent);
         let cur_bcmd_id = inp.builtin_cmd.read(cx).value().trim().parse::<i64>().unwrap_or(-1);
         let effective_name = resolve_effective_action_display_name(
             &inp.name.read(cx).value(),
-            self.gesture_edit_action_type,
+            self.control_pages.gesture_edit_action_type,
             cur_bcmd_id,
             &inp.keystroke.read(cx).value(),
             &inp.prog_path.read(cx).value(),
@@ -1902,8 +1902,8 @@ impl SettingsAppView {
                                         )
                                         .child(editor_caption(i18n::tr_zh_str("划完轨迹瞬间即执行，适合音量调节、连续切歌或快速切窗；开启后请避免与更长手势重叠"), pal.text_muted)),
                                 )
-                                .child(Switch::new("gst-ed-instant").checked(self.gesture_edit_instant).on_change(cx.listener(|this, v, _, cx| {
-                                    this.gesture_edit_instant = *v;
+                                .child(Switch::new("gst-ed-instant").checked(self.control_pages.gesture_edit_instant).on_change(cx.listener(|this, v, _, cx| {
+                                    this.control_pages.gesture_edit_instant = *v;
                                     cx.notify();
                                 }))),
                         )
@@ -1919,8 +1919,8 @@ impl SettingsAppView {
                                         )
                                         .child(editor_caption(i18n::tr_zh_str("触发该手势时不显示屏幕中央的动作名称气泡，保持专注零打扰"), pal.text_muted)),
                                 )
-                                .child(Switch::new("gst-ed-silent").checked(self.gesture_edit_silent).on_change(cx.listener(|this, v, _, cx| {
-                                    this.gesture_edit_silent = *v;
+                                .child(Switch::new("gst-ed-silent").checked(self.control_pages.gesture_edit_silent).on_change(cx.listener(|this, v, _, cx| {
+                                    this.control_pages.gesture_edit_silent = *v;
                                     cx.notify();
                                 }))),
                         ),
@@ -1953,7 +1953,7 @@ impl SettingsAppView {
         if let Some(prof) = target_profile {
             let trimmed = prof.trim();
             if !trimmed.is_empty() {
-                self.gesture_active_profile_name = trimmed.to_string();
+                self.control_pages.gesture_active_profile_name = trimmed.to_string();
             }
         }
         let inp = self.acquire_gesture_editor_inputs(window, cx);
@@ -1966,7 +1966,7 @@ impl SettingsAppView {
         for area in [&inp.shell_cmd, &inp.lua, &inp.send_text] {
             area.update(cx, |s, cx| s.set_value("", window, cx));
         }
-        if let Some(search_inp) = self.text_inputs.get("gst-bcmd-search").cloned() {
+        if let Some(search_inp) = self.inputs.text_inputs.get("gst-bcmd-search").cloned() {
             search_inp.update(cx, |s, cx| s.set_value("", window, cx));
         }
         let trimmed_preset = preset_code.trim();
@@ -1976,13 +1976,13 @@ impl SettingsAppView {
         inp.builtin_cmd.update(cx, |s, cx| s.set_value("10", window, cx));
 
         let init_mode = detect_trigger_mode_from_code(trimmed_preset);
-        self.gesture_editing_idx = None;
-        self.gesture_edit_action_type = 2;
-        self.gesture_edit_instant = false;
-        self.gesture_edit_silent = false;
+        self.control_pages.gesture_editing_idx = None;
+        self.control_pages.gesture_edit_action_type = 2;
+        self.control_pages.gesture_edit_instant = false;
+        self.control_pages.gesture_edit_silent = false;
         self.ui_strings.insert("gst_trigger_mode".into(), init_mode.as_str().into());
         if init_mode == GestureTriggerMode::Shape {
-            self.gesture_shapes_state.library_open = true;
+            self.control_pages.gesture_shapes_state.library_open = true;
         }
         self.ui_strings.insert("gst_auto_filled_name".into(), String::new());
         self.ui_flags.insert("gst_screen_recording".into(), false);
@@ -2001,7 +2001,7 @@ impl SettingsAppView {
         self.ui_flags.insert("gst_edit_shell_wt".into(), false);
         self.ui_flags.insert("gst_edit_shell_admin".into(), false);
         self.ui_values.insert("gst_edit_lua_perms".into(), json!(DEFAULT_LUA_PERMISSIONS));
-        self.gesture_editor_open = true;
+        self.control_pages.gesture_editor_open = true;
         if is_ipc_connected() {
             call_rpc_fire_and_forget("settings", "gesture.setRecordingMode", json!({ "recording": true }));
         }
@@ -2022,11 +2022,11 @@ impl SettingsAppView {
     ) {
         let inp = self.acquire_gesture_editor_inputs(window, cx);
         let init_mode = detect_trigger_mode_from_code(&code_edit);
-        self.gesture_editing_idx = Some(orig_idx);
-        self.gesture_editor_open = true;
+        self.control_pages.gesture_editing_idx = Some(orig_idx);
+        self.control_pages.gesture_editor_open = true;
         self.ui_strings.insert("gst_trigger_mode".into(), init_mode.as_str().into());
         if init_mode == GestureTriggerMode::Shape {
-            self.gesture_shapes_state.library_open = true;
+            self.control_pages.gesture_shapes_state.library_open = true;
         }
         self.ui_flags.insert("gst_screen_recording".into(), false);
         self.ui_flags.insert("gst_manual_tweak_open".into(), false);
@@ -2037,13 +2037,13 @@ impl SettingsAppView {
         self.ui_flags.insert("gst_builtin_picker_open".into(), DEFAULT_BUILTIN_PICKER_OPEN);
         self.ui_flags.insert("gst_bcmd_picker_open".into(), DEFAULT_BUILTIN_PICKER_OPEN);
         self.ui_strings.insert("gst_bcmd_group".into(), "all".into());
-        if let Some(search_inp) = self.text_inputs.get("gst-bcmd-search").cloned() {
+        if let Some(search_inp) = self.inputs.text_inputs.get("gst-bcmd-search").cloned() {
             search_inp.update(cx, |s, cx| s.set_value("", window, cx));
         }
 
-        self.gesture_edit_action_type = action_edit.get("type").and_then(Value::as_i64).unwrap_or(0);
-        self.gesture_edit_instant = instant;
-        self.gesture_edit_silent = silent;
+        self.control_pages.gesture_edit_action_type = action_edit.get("type").and_then(Value::as_i64).unwrap_or(0);
+        self.control_pages.gesture_edit_instant = instant;
+        self.control_pages.gesture_edit_silent = silent;
 
         self.ui_strings.insert("gst_edit_run_mode".into(), action_edit.get("runMode").and_then(Value::as_str).unwrap_or("always_new").into());
         self.ui_strings.insert("gst_edit_shell_type".into(), action_edit.get("shellType").and_then(Value::as_str).unwrap_or("powershell").into());
@@ -2058,15 +2058,15 @@ impl SettingsAppView {
         let bcmd_str = bcmd_id_opt.map(|n| n.to_string()).unwrap_or_else(|| "10".into());
         let orig_name = str_field("name");
         let orig_desc = str_field("description");
-        let auto_seed = if self.gesture_edit_action_type == 2 {
+        let auto_seed = if self.control_pages.gesture_edit_action_type == 2 {
             let def_lbl = bcmd_id_opt.map(builtin_command_label).unwrap_or_default();
             if orig_name.trim().is_empty() || orig_name.trim() == def_lbl.trim() { orig_name.trim().to_string() } else { String::new() }
         } else {
             String::new()
         };
         self.ui_strings.insert("gst_auto_filled_name".into(), auto_seed);
-        self.ui_strings.insert("gst_edit_orig_type".into(), self.gesture_edit_action_type.to_string());
-        self.ui_strings.insert("gst_edit_orig_bcmd".into(), if self.gesture_edit_action_type == 2 { bcmd_str.clone() } else { String::new() });
+        self.ui_strings.insert("gst_edit_orig_type".into(), self.control_pages.gesture_edit_action_type.to_string());
+        self.ui_strings.insert("gst_edit_orig_bcmd".into(), if self.control_pages.gesture_edit_action_type == 2 { bcmd_str.clone() } else { String::new() });
         self.ui_strings.insert("gst_edit_orig_desc".into(), orig_desc.clone());
 
         inp.code.update(cx, |s, cx| s.set_value(code_edit, window, cx));

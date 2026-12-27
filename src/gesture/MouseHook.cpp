@@ -5,6 +5,7 @@
 #include "gesture/MouseHook.h"
 #include "gesture/GestureAction.h"
 #include "gesture/GestureInputPolicy.h"
+#include "core/hotkey/InputArbitrator.h"
 #include "core/hotkey/MouseHook.h"
 #include "core/logger/Logger.h"
 #include "core/utils/DpiUtils.h"
@@ -28,9 +29,11 @@ bool MouseHook::install() {
         return false;
     }
 
-    coreHook.setInterceptor([this](int nCode, WPARAM wParam, const MSLLHOOKSTRUCT& data) -> bool {
-        return handleRawMouseEvent(nCode, wParam, data);
-    });
+    tools3000::core::InputArbitrator::instance().setMouseSlot(
+        tools3000::core::MouseSlotId::Gesture,
+        [this](int nCode, WPARAM wParam, const MSLLHOOKSTRUCT& data) -> bool {
+            return handleRawMouseEvent(nCode, wParam, data);
+        });
 
     m_installed.store(true, std::memory_order_release);
     LOG_INFO("手势低级鼠标钩子已接入全局单一输入源 (线程隔离 + 无锁 SPSC 环形队列已就绪)");
@@ -39,7 +42,8 @@ bool MouseHook::install() {
 
 void MouseHook::uninstall() {
     if (m_installed.load(std::memory_order_relaxed)) {
-        tools3000::core::MouseHook::instance().setInterceptor(nullptr);
+        tools3000::core::InputArbitrator::instance().clearMouseSlot(
+            tools3000::core::MouseSlotId::Gesture);
         m_installed.store(false, std::memory_order_release);
         LOG_INFO("手势低级鼠标钩子已卸载拦截器");
     }

@@ -165,7 +165,7 @@ impl SettingsAppView {
         let current_page = self.active_page.clone();
         if current_page != target_page {
             let saved_search_query = self
-                .text_inputs
+                .inputs.text_inputs
                 .get("hk-search")
                 .map(|inp| inp.read(cx).value().to_string())
                 .or_else(|| self.ui_strings.get(HK_SAVED_SEARCH_UI_KEY).cloned())
@@ -175,7 +175,7 @@ impl SettingsAppView {
                 .get(HK_ACTIVE_TAB_UI_KEY)
                 .cloned()
                 .unwrap_or_else(|| "global".to_string());
-            let saved_hotkey_domain = self.hotkey_filter_domain.to_string();
+            let saved_hotkey_domain = self.hotkey_ui.hotkey_filter_domain.to_string();
 
             let mut stack = parse_nav_return_stack(self.ui_values.get(NAV_RETURN_STACK_UI_KEY));
             push_nav_return_entry(
@@ -222,7 +222,7 @@ impl SettingsAppView {
             };
             self.ui_strings
                 .insert(HK_ACTIVE_TAB_UI_KEY.into(), next_tab.to_string());
-            self.hotkey_filter_domain = resolve_static_hotkey_domain(&entry.saved_hotkey_domain);
+            self.hotkey_ui.hotkey_filter_domain = resolve_static_hotkey_domain(&entry.saved_hotkey_domain);
             self.ui_strings.insert(
                 HK_SAVED_SEARCH_UI_KEY.into(),
                 entry.saved_search_query.clone(),

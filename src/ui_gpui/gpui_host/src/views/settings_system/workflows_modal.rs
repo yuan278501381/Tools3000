@@ -343,7 +343,7 @@ impl SettingsAppView {
         let wf_desc_input = self.lazy_input(LazyInputSlot::WfDesc).clone();
         let desc_value = wf_desc_input.read(cx).value().to_string();
         let blacklist_count = self
-            .text_inputs
+            .inputs.text_inputs
             .get("wf-drag-blacklist")
             .map(|e| parse_app_blacklist_csv(&e.read(cx).value()).len())
             .unwrap_or(0);

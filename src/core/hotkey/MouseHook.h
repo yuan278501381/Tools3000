@@ -2,16 +2,15 @@
 #define TOOLS3000_CORE_HOTKEY_MOUSEHOOK_H
 
 #include "core/utils/Export.h"
+#include "core/hotkey/InputArbitrator.h"
+#include "core/hotkey/InputContextBits.h"
 
 #include <windows.h>
 #include <atomic>
 #include <cstdint>
 #include <functional>
-#include <memory>
-#include <mutex>
 #include <string_view>
 #include <thread>
-#include <vector>
 
 namespace tools3000::core {
 
@@ -81,6 +80,9 @@ public:
     void setPreInterceptor(MouseHookRawCallback interceptor);
     void setInterceptor(MouseHookRawCallback interceptor);
 
+    /// 清空并回收全部鼠标槽位回调闭包（供插件 DLL 卸载前安全排空）
+    void clearCallbacks();
+
     /// 无锁原子记录/读取最近活动的 Raw Input 鼠标设备句柄（由被动 RIDEV_INPUTSINK 消息窗更新，0 拦截 0 延迟）
     void setLastRawMouseDevice(HANDLE hDevice) noexcept;
     HANDLE lastRawMouseDevice() const noexcept;
@@ -91,69 +93,25 @@ public:
     bool injectRawEventForTesting(int nCode, WPARAM wParam, const MSLLHOOKSTRUCT& data);
 
 private:
-    MouseHook() = default;
+    MouseHook();
     ~MouseHook();
 
     static LRESULT CALLBACK lowLevelMouseProc(int nCode, WPARAM wParam, LPARAM lParam);
+    static void onFullscreenGesturesChangedReset() noexcept;
     void recordHookMessageStats(WPARAM wParam, POINT pt) noexcept;
     void inputThreadWorker(HANDLE readyEvent);
-    void reclaimRetiredCallbacksLocked() noexcept;
 
     std::atomic<HHOOK> m_hookHandle{nullptr};
     std::atomic<DWORD> m_threadId{0};
     std::jthread m_inputThread;
-    std::atomic<bool> m_paused{false};
-    std::atomic<bool> m_fullscreenSuspended{false};
     std::atomic<uint8_t> m_injectedMousePolicy{static_cast<uint8_t>(InjectedMousePolicy::Auto)};
     std::atomic<bool> m_vmDetected{false};
     std::atomic<bool> m_vmProbed{false};
     std::atomic<int> m_vmOverrideForTest{-1};
-    std::atomic<uint32_t> m_activeHookCalls{0};
     std::atomic<bool> m_hasLastStatsPt{false};
     POINT m_lastStatsPt{0, 0};
 
-    std::atomic<bool> m_hasRawMoveCallback{false};
-    std::atomic<MouseRawMoveCallback*> m_rawMoveCallback{nullptr};
-    std::unique_ptr<MouseRawMoveCallback> m_rawMoveCallbackHolder;
-    std::vector<std::unique_ptr<MouseRawMoveCallback>> m_retiredRawMoveCallbacks;
-
-    std::atomic<bool> m_hasOverlayWheelInterceptor{false};
-    std::atomic<MouseHookRawCallback*> m_overlayWheelInterceptor{nullptr};
-    std::unique_ptr<MouseHookRawCallback> m_overlayWheelInterceptorHolder;
-    std::vector<std::unique_ptr<MouseHookRawCallback>> m_retiredOverlayWheelInterceptors;
-
-    std::atomic<bool> m_hasHotZoneInterceptor{false};
-    std::atomic<MouseHookRawCallback*> m_hotZoneInterceptor{nullptr};
-    std::unique_ptr<MouseHookRawCallback> m_hotZoneInterceptorHolder;
-    std::vector<std::unique_ptr<MouseHookRawCallback>> m_retiredHotZoneInterceptors;
-
-    std::atomic<bool> m_hasRegionDragInterceptor{false};
-    std::atomic<MouseHookRawCallback*> m_regionDragInterceptor{nullptr};
-    std::unique_ptr<MouseHookRawCallback> m_regionDragInterceptorHolder;
-    std::vector<std::unique_ptr<MouseHookRawCallback>> m_retiredRegionDragInterceptors;
-
-    std::atomic<bool> m_hasMouseRemapInterceptor{false};
-    std::atomic<MouseHookRawCallback*> m_mouseRemapInterceptor{nullptr};
-    std::unique_ptr<MouseHookRawCallback> m_mouseRemapInterceptorHolder;
-    std::vector<std::unique_ptr<MouseHookRawCallback>> m_retiredMouseRemapInterceptors;
-
     std::atomic<HANDLE> m_lastRawMouseDevice{nullptr};
-
-    std::atomic<bool> m_hasPreInterceptor{false};
-    std::atomic<MouseHookRawCallback*> m_preInterceptor{nullptr};
-    std::unique_ptr<MouseHookRawCallback> m_preInterceptorHolder;
-    std::vector<std::unique_ptr<MouseHookRawCallback>> m_retiredPreInterceptors;
-
-    std::atomic<bool> m_hasInterceptor{false};
-    std::atomic<MouseHookRawCallback*> m_interceptor{nullptr};
-    std::unique_ptr<MouseHookRawCallback> m_interceptorHolder;
-    std::vector<std::unique_ptr<MouseHookRawCallback>> m_retiredInterceptors;
-
-    std::atomic<bool> m_hasActivityCallback{false};
-    std::atomic<std::function<void(int, long, long)>*> m_activityCallback{nullptr};
-    std::unique_ptr<std::function<void(int, long, long)>> m_activityCallbackHolder;
-    std::vector<std::unique_ptr<std::function<void(int, long, long)>>> m_retiredActivityCallbacks;
-    mutable std::mutex m_callbackMutex;
 };
 
 } // namespace tools3000::core

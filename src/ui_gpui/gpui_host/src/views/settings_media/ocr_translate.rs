@@ -105,7 +105,7 @@ impl SettingsAppView {
             ("tr-glossary-area", &glossary_area, backend_glossary.as_str()),
         ] {
             let prev = self
-                .text_input_last_backend
+                .inputs.text_input_last_backend
                 .get(k)
                 .map(String::as_str)
                 .unwrap_or("");
@@ -115,7 +115,7 @@ impl SettingsAppView {
                     let nv = bval.to_string();
                     area.update(cx, |s, cx| s.set_value(nv, window, cx));
                 }
-                self.text_input_last_backend
+                self.inputs.text_input_last_backend
                     .insert(k.to_string(), bval.to_string());
             }
         }
@@ -392,7 +392,7 @@ impl SettingsAppView {
                                             .on_click(cx.listener(
                                                 move |this, _, _, cx| {
                                                     let val = p_save.read(cx).value().to_string();
-                                                    this.text_input_last_backend.insert(
+                                                    this.inputs.text_input_last_backend.insert(
                                                         "tr-custom-prompt-area".into(),
                                                         val.clone(),
                                                     );
@@ -489,7 +489,7 @@ impl SettingsAppView {
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         let val =
                                             glossary_area_save.read(cx).value().to_string();
-                                        this.text_input_last_backend.insert(
+                                        this.inputs.text_input_last_backend.insert(
                                             "tr-glossary-area".into(),
                                             val.clone(),
                                         );

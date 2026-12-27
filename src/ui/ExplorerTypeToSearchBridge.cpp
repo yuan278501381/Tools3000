@@ -3,6 +3,7 @@
 #include "common/search_protocol/ExplorerTypeToSearchPolicy.h"
 #include "core/config/ConfigManager.h"
 #include "core/events/EventBus.h"
+#include "core/hotkey/InputArbitrator.h"
 #include "core/hotkey/KeyboardHook.h"
 #include "core/ipc/MessageBridge.h"
 #include "core/logger/Logger.h"
@@ -114,8 +115,10 @@ void ExplorerTypeToSearchBridge::install(bool searchFeatureEnabledAtLaunch) {
             }
         });
 
-    tools3000::core::KeyboardHook::instance().setExplorerDirectTypeInterceptor(
-        [this](const KBDLLHOOKSTRUCT& data, WPARAM wParam) -> bool {
+    (void)tools3000::core::KeyboardHook::instance().install();
+    tools3000::core::InputArbitrator::instance().setKeyboardSlot(
+        tools3000::core::KeyboardSlotId::ExplorerDirectType,
+        [this](const KBDLLHOOKSTRUCT& data, WPARAM wParam, tools3000::core::ModKey) -> bool {
             return handleLowLevelKey(data, wParam);
         });
 }
@@ -128,7 +131,8 @@ void ExplorerTypeToSearchBridge::uninstall() {
         tools3000::core::ConfigManager::instance().removeOnChange(m_configChangeListenerId);
         m_configChangeListenerId = 0;
     }
-    tools3000::core::KeyboardHook::instance().setExplorerDirectTypeInterceptor(nullptr);
+    tools3000::core::InputArbitrator::instance().clearKeyboardSlot(
+        tools3000::core::KeyboardSlotId::ExplorerDirectType);
     for (auto& slot : m_suppressedVks) {
         slot.store(0, std::memory_order_release);
     }

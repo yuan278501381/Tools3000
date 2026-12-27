@@ -2,17 +2,17 @@
 // test_studio_recorder.inc — Screen Studio 级自动运镜、光标平滑、壁纸合成与转码回归测试
 // ─────────────────────────────────────────────────────────────────────────────
 
-#include "capture/SafeSwsScale.h"
-#include "capture/ScreenRecorder.h"
-#include "capture/StudioBackdropCatalog.h"
-#include "capture/StudioRenderRecoveryPolicy.h"
-#include "capture/StudioSessionStore.h"
-#include "capture/StudioTimeline.h"
-#include "capture/StudioVideoCompositor.h"
-#include "capture/StudioPreviewWindow.h"
-#include "capture/VoiceEnhancer.h"
-#include "capture/WatermarkRenderer.h"
-#include "capture/CpuOffscreenRasterizer.h"
+#include "capture/recorder/SafeSwsScale.h"
+#include "capture/recorder/ScreenRecorder.h"
+#include "capture/recorder/StudioBackdropCatalog.h"
+#include "capture/recorder/StudioRenderRecoveryPolicy.h"
+#include "capture/recorder/StudioSessionStore.h"
+#include "capture/recorder/StudioTimeline.h"
+#include "capture/recorder/StudioVideoCompositor.h"
+#include "capture/recorder/StudioPreviewWindow.h"
+#include "capture/recorder/VoiceEnhancer.h"
+#include "capture/core/WatermarkRenderer.h"
+#include "capture/core/CpuOffscreenRasterizer.h"
 
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -2523,7 +2523,7 @@ TEST(StudioRecorderTest, StudioBackdropCatalogFullCoverageAndZeroCopyrightLeak) 
     EXPECT_GT(solidMean[2], 235.0);
 
     // 合规门禁：彻底移除扫描外部商业软件 FocuSee / iMobie 路径的残留代码
-    const auto previewCpp = repoRoot / L"src" / L"capture" / L"StudioPreviewWindow.cpp";
+    const auto previewCpp = repoRoot / L"src" / L"capture" / L"recorder" / L"StudioPreviewWindow.cpp";
     ASSERT_TRUE(std::filesystem::exists(previewCpp, ec));
     std::ifstream ifs(previewCpp, std::ios::binary);
     ASSERT_TRUE(ifs.is_open());

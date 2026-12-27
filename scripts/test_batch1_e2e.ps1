@@ -5,7 +5,7 @@
 # @t3k-e2e-tier: release
 # @t3k-e2e-order: 44
 # @t3k-e2e-depends: Tools3000, Tools3000Core, Tools3000_Service, Plugin_Capture, Plugin_Search, ui
-# @t3k-e2e-paths: src/capture/WatermarkRenderer.cpp, src/capture/NumberBadgeMetrics.h, src/capture/CaptureRenderer.cpp, src/capture/MarkupEngineEffects.cpp, src/capture/WindowElementDetector.cpp, src/capture/ElementHierarchyPolicy.h, src/capture/StudioRenderRecoveryPolicy.h, src/capture/StudioPreviewWindowRender.cpp, src/capture/StudioPreviewWindowExport.cpp, src/capture/StudioPreviewWindowInput.cpp, src/core/utils/DirectoryOpusHelper.cpp, src/core/utils/ActiveFolderDetector.cpp, src/ui_gpui/gpui_host/src/views/search_table.rs, scripts/test_batch1_e2e.ps1
+# @t3k-e2e-paths: src/capture/core/WatermarkRenderer.cpp, src/capture/core/NumberBadgeMetrics.h, src/capture/editor/CaptureRenderer.cpp, src/capture/core/MarkupEngineEffects.cpp, src/capture/core/WindowElementDetector.cpp, src/capture/core/ElementHierarchyPolicy.h, src/capture/recorder/StudioRenderRecoveryPolicy.h, src/capture/recorder/StudioPreviewWindowRender.cpp, src/capture/recorder/StudioPreviewWindowExport.cpp, src/capture/recorder/StudioPreviewWindowInput.cpp, src/core/utils/DirectoryOpusHelper.cpp, src/core/utils/ActiveFolderDetector.cpp, src/ui_gpui/gpui_host/src/views/search_table.rs, scripts/test_batch1_e2e.ps1
 # @t3k-e2e-desktop: exclusive
 # @t3k-e2e-args: -ExePath {EXE}
 # @t3k-e2e-desc: 实机验证水印开关SSOT、空心透明序号像素、多层元素吸附滚轮切换、演播室防白屏与Esc逃生门、DOpus文件夹内搜索与搜索结果双击路径列定位文件

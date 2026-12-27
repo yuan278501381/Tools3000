@@ -138,6 +138,7 @@ impl ModalBackdropDismissGuard {
         matched
     }
 
+    #[cfg(test)]
     pub(in crate::views::settings_view) fn is_armed(&self) -> bool {
         self.armed_tag.is_some()
     }
@@ -310,7 +311,7 @@ impl SettingsAppView {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         self.consume_data_dir_rpc_results(cx);
-        let modal = self.active_modal.clone()?;
+        let modal = self.modal_feedback.active_modal.clone()?;
         let is_whats_new = matches!(modal, ActiveModal::WhatsNew);
         let is_feedback = matches!(modal, ActiveModal::Feedback);
         let is_onboarding = matches!(modal, ActiveModal::Onboarding { .. });
@@ -405,7 +406,7 @@ impl SettingsAppView {
                                 )
                                     .outline()
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.active_modal = None;
+                                        this.modal_feedback.active_modal = None;
                                         cx.notify();
                                     })),
                             )
@@ -414,7 +415,7 @@ impl SettingsAppView {
                                     .when(danger, |b| b.danger())
                                     .when(!danger, |b| b.primary())
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.active_modal = None;
+                                        this.modal_feedback.active_modal = None;
                                         if refresh_page.is_empty() {
                                             this.invoke_host_action(
                                                 rpc_method.clone(),
@@ -477,12 +478,12 @@ impl SettingsAppView {
                     gpui_kit::MouseButton::Left,
                     cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
-                        this.modal_backdrop_guard
+                        this.modal_feedback.modal_backdrop_guard
                             .on_backdrop_mouse_down(backdrop_tag);
                     }),
                 )
                 .on_mouse_move(cx.listener(|this, ev: &gpui_kit::MouseMoveEvent, _, _| {
-                    this.modal_backdrop_guard
+                    this.modal_feedback.modal_backdrop_guard
                         .on_mouse_move(ev.pressed_button == Some(gpui_kit::MouseButton::Left));
                 }))
                 .on_mouse_up(
@@ -490,7 +491,7 @@ impl SettingsAppView {
                     cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         if !this
-                            .modal_backdrop_guard
+                            .modal_feedback.modal_backdrop_guard
                             .consume_backdrop_mouse_up(backdrop_tag)
                         {
                             return;
@@ -504,7 +505,7 @@ impl SettingsAppView {
                         {
                             return;
                         }
-                        if is_feedback && this.feedback_submitting {
+                        if is_feedback && this.modal_feedback.feedback_submitting {
                             return;
                         }
                         if is_whats_new && is_ipc_connected() {
@@ -519,11 +520,11 @@ impl SettingsAppView {
                         }
                         if let Some(hk_name) = return_hk_excl_on_dismiss.clone() {
                             this.cancel_native_screen_window_pick(cx);
-                            this.active_modal = Some(ActiveModal::HotkeyExclusion {
+                            this.modal_feedback.active_modal = Some(ActiveModal::HotkeyExclusion {
                                 hotkey_name: hk_name,
                             });
                         } else {
-                            this.active_modal = None;
+                            this.modal_feedback.active_modal = None;
                         }
                         cx.notify();
                     }),
@@ -531,7 +532,7 @@ impl SettingsAppView {
                 .on_mouse_up_out(
                     gpui_kit::MouseButton::Left,
                     cx.listener(|this, _, _, _| {
-                        this.modal_backdrop_guard.on_mouse_up_outside();
+                        this.modal_feedback.modal_backdrop_guard.on_mouse_up_outside();
                     }),
                 )
                 .child(
@@ -554,14 +555,14 @@ impl SettingsAppView {
                             gpui_kit::MouseButton::Left,
                             cx.listener(|this, _, _, cx| {
                                 cx.stop_propagation();
-                                this.modal_backdrop_guard.on_card_mouse_down();
+                                this.modal_feedback.modal_backdrop_guard.on_card_mouse_down();
                             }),
                         )
                         .on_mouse_up(
                             gpui_kit::MouseButton::Left,
                             cx.listener(|this, _, _, cx| {
                                 cx.stop_propagation();
-                                this.modal_backdrop_guard.on_card_mouse_up();
+                                this.modal_feedback.modal_backdrop_guard.on_card_mouse_up();
                             }),
                         )
                         .on_mouse_down(gpui_kit::MouseButton::Right, |_, _, cx| {

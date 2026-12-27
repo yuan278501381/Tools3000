@@ -11,11 +11,11 @@
 //      实机调用不变量核验；本机存在真实硬件 H.264 MFT 时追加原生 D3D11 MP4+AAC 端到端冒烟验证。
 // ─────────────────────────────────────────────────────────────────────────────
 
-#include "capture/HdrToneMapGpu.h"
-#include "capture/MfD3d11Encoder.h"
-#include "capture/RecordEncodeWorker.h"
-#include "capture/RecordEncoderPolicy.h"
-#include "capture/ScreenRecorder.h"
+#include "capture/core/HdrToneMapGpu.h"
+#include "capture/recorder/MfD3d11Encoder.h"
+#include "capture/recorder/RecordEncodeWorker.h"
+#include "capture/recorder/RecordEncoderPolicy.h"
+#include "capture/recorder/ScreenRecorder.h"
 
 #include <d3d11.h>
 #include <wrl/client.h>

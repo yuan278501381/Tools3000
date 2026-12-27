@@ -827,7 +827,7 @@ test('12. 兼容红线静态门禁 (check-compat-invariants): 4 重红线正反�
   try {
     // 1. 构造合规最小仓库骨架 -> 4 重红线应全部绿灯通过
     writeFile(
-      path.join(tmp, 'src', 'capture', 'CaptureState.h'),
+      path.join(tmp, 'src', 'capture', 'core', 'CaptureState.h'),
       `
         class CaptureState {
           template <typename Fn>
@@ -843,7 +843,7 @@ test('12. 兼容红线静态门禁 (check-compat-invariants): 4 重红线正反�
       `
     );
     writeFile(
-      path.join(tmp, 'src', 'capture', 'CaptureFrameDirtyBounds.h'),
+      path.join(tmp, 'src', 'capture', 'core', 'CaptureFrameDirtyBounds.h'),
       `
         inline CaptureFrameVisualBounds collectDynamicHudBounds(const CaptureState& state) {
           CaptureFrameVisualBounds b{};
@@ -853,7 +853,7 @@ test('12. 兼容红线静态门禁 (check-compat-invariants): 4 重红线正反�
       `
     );
     writeFile(
-      path.join(tmp, 'src', 'capture', 'CaptureModelessPinHelper.h'),
+      path.join(tmp, 'src', 'capture', 'editor', 'CaptureModelessPinHelper.h'),
       `
         inline RECT computeLayeredDirtyRect(const CaptureState& state) noexcept {
           state.forEachActiveOverlayRect([&](const D2D1_RECT_F&) {});
@@ -935,11 +935,11 @@ test('12. 兼容红线静态门禁 (check-compat-invariants): 4 重红线正反�
 
     // 2. Gate 1 负用例：绕过 forEachActiveOverlayRect / forEachActivePopupRect 必须精准拦截
     writeFile(
-      path.join(tmp, 'src', 'capture', 'CaptureFrameDirtyBounds.h'),
+      path.join(tmp, 'src', 'capture', 'core', 'CaptureFrameDirtyBounds.h'),
       'inline CaptureFrameVisualBounds collectDynamicHudBounds(const CaptureState&) { return {}; }\n'
     );
     writeFile(
-      path.join(tmp, 'src', 'capture', 'CaptureModelessPinHelper.h'),
+      path.join(tmp, 'src', 'capture', 'editor', 'CaptureModelessPinHelper.h'),
       'inline RECT computeLayeredDirtyRect(const CaptureState&) noexcept { return RECT{}; }\n'
     );
 

@@ -8,10 +8,10 @@
 //   4. #488 窗口外缘磁性整窗带 10/16 DIP 施密特触发器迟滞与空间死区联动。
 // ─────────────────────────────────────────────────────────────────────────────
 
-#include "capture/CaptureDetectionMotion.h"
-#include "capture/ElementHierarchyPolicy.h"
-#include "capture/FrozenFrameEdgeSnap.h"
-#include "capture/WindowElementDetector.h"
+#include "capture/core/CaptureDetectionMotion.h"
+#include "capture/core/ElementHierarchyPolicy.h"
+#include "capture/core/FrozenFrameEdgeSnap.h"
+#include "capture/core/WindowElementDetector.h"
 
 #include <opencv2/imgproc.hpp>
 #include <vector>

@@ -15,7 +15,7 @@ impl SettingsAppView {
         pal: GpuiPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let hk_rec = self.inline_hotkey_target.as_deref() == Some("gst-hotkey");
+        let hk_rec = self.hotkey_ui.inline_hotkey_target.as_deref() == Some("gst-hotkey");
         let cur_ks = inp.keystroke.read(cx).value().trim().to_string();
         let quick_ks = ["Alt+Left", "Alt+Right", "Ctrl+W", "Ctrl+Shift+T", "Ctrl+T", "Ctrl+C", "Ctrl+V", "Win+D", "Win+Tab", "Alt+F4"];
         let ks_in_quick = inp.keystroke.clone();
@@ -37,7 +37,7 @@ impl SettingsAppView {
                                     .build(w, cx)
                                 })
                                 .on_click(cx.listener(|this, _, window, cx| {
-                                    if this.inline_hotkey_target.as_deref() == Some("gst-hotkey") {
+                                    if this.hotkey_ui.inline_hotkey_target.as_deref() == Some("gst-hotkey") {
                                         this.cancel_hotkey_recording(cx);
                                     } else {
                                         this.begin_inline_hotkey_recording("gst-hotkey", true, window, cx);
@@ -63,7 +63,7 @@ impl SettingsAppView {
                                     pal,
                                 )
                                 .on_click(cx.listener(move |this, _, window, cx| {
-                                    if this.inline_hotkey_target.as_deref() == Some("gst-hotkey") {
+                                    if this.hotkey_ui.inline_hotkey_target.as_deref() == Some("gst-hotkey") {
                                         this.cancel_hotkey_recording(cx);
                                     }
                                     ks_in_clear.update(cx, |s, cx| s.set_value(String::new(), window, cx));

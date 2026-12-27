@@ -18,6 +18,10 @@
 #define TOOLS3000_UI_SELECTIONTRANSLATETRIGGER_H
 
 #include "core/events/MainThreadDispatcher.h"
+#include "core/hotkey/InputArbitrator.h"
+#include "core/hotkey/InputContextBits.h"
+#include "core/hotkey/KeyboardHook.h"
+#include "core/hotkey/MouseHook.h"
 #include "core/logger/Logger.h"
 #include "core/utils/DpiUtils.h"
 #include "core/utils/ThemeUtils.h"
@@ -147,14 +151,28 @@ public:
             stopProbeWorker();
         }
         if (!tripleSpaceEnabled) {
-            std::lock_guard<std::mutex> lock(m_keyMutex);
-            m_spaceCount = 0;
-            m_spaceCurrentlyDown = false;
+            m_tripleSpaceResetEpoch.fetch_add(1u, std::memory_order_acq_rel);
         }
-        if (!m_shuttingDown.load(std::memory_order_acquire)) {
-            tools3000::core::MainThreadDispatcher::instance().post([this]() {
+
+        auto& arb = tools3000::core::InputArbitrator::instance();
+        if (m_shuttingDown.load(std::memory_order_acquire)) {
+            arb.clearMouseSlot(tools3000::core::MouseSlotId::SelectionTranslateMouse);
+            arb.clearKeyboardSlot(tools3000::core::KeyboardSlotId::TripleSpaceObserve);
+            return;
+        }
+        if (!selectionIconEnabled) {
+            arb.clearMouseSlot(tools3000::core::MouseSlotId::SelectionTranslateMouse);
+            if (!tripleSpaceEnabled) {
+                arb.clearKeyboardSlot(tools3000::core::KeyboardSlotId::TripleSpaceObserve);
+            }
+        }
+        auto& dispatcher = tools3000::core::MainThreadDispatcher::instance();
+        if (dispatcher.isInitialized()) {
+            dispatcher.post([this]() {
                 syncGlobalHooksOnUiThread();
             });
+        } else {
+            syncGlobalHooksOnUiThread();
         }
     }
 
@@ -276,54 +294,74 @@ public:
             return;
         }
 
-        bool triggerNow = false;
-        {
-            std::lock_guard<std::mutex> lock(m_keyMutex);
-            if (!isKeyDown) {
-                if (vkCode == VK_SPACE) {
-                    m_spaceCurrentlyDown = false;
-                }
-                return;
-            }
+        const uint64_t epochNow = m_tripleSpaceResetEpoch.load(std::memory_order_acquire);
+        if (m_observedResetEpoch != epochNow) {
+            m_observedResetEpoch = epochNow;
+            m_spaceCount = 0;
+            m_spaceCurrentlyDown = false;
+            m_lastSpaceDownTick = 0;
+        }
 
-            if (hasModifier || vkCode != VK_SPACE) {
-                m_spaceCount = 0;
+        if (!isKeyDown) {
+            if (vkCode == VK_SPACE) {
                 m_spaceCurrentlyDown = false;
-                return;
+                m_lastSpaceDownTick = 0;
             }
+            return;
+        }
 
-            // 过滤按住空格不放产生的硬件自动重复 keydown，仅计真实分立敲击
-            if (m_spaceCurrentlyDown) {
-                return;
-            }
-            m_spaceCurrentlyDown = true;
+        if (hasModifier || vkCode != VK_SPACE) {
+            m_spaceCount = 0;
+            m_spaceCurrentlyDown = false;
+            m_lastSpaceDownTick = 0;
+            return;
+        }
 
-            const uint64_t now = GetTickCount64();
-            if (m_lastTripleTriggerTick > 0u && now >= m_lastTripleTriggerTick &&
-                (now - m_lastTripleTriggerTick) < 400u) {
+        const uint64_t now = GetTickCount64();
+        // 过滤按住空格不放产生的硬件自动重复 keydown；若超时 > kDefaultTripleSpaceMaxSpanMs 则自愈防卡死
+        if (m_spaceCurrentlyDown) {
+            if (m_lastSpaceDownTick > 0u && now >= m_lastSpaceDownTick &&
+                (now - m_lastSpaceDownTick) > static_cast<uint64_t>(kDefaultTripleSpaceMaxSpanMs)) {
+                m_spaceCurrentlyDown = false;
                 m_spaceCount = 0;
-                return;
-            }
-
-            if (m_spaceCount < 3u) {
-                m_spaceTimes[m_spaceCount++] = now;
             } else {
-                m_spaceTimes[0] = m_spaceTimes[1];
-                m_spaceTimes[1] = m_spaceTimes[2];
-                m_spaceTimes[2] = now;
+                m_lastSpaceDownTick = now;
+                return;
             }
+        }
+        m_spaceCurrentlyDown = true;
+        m_lastSpaceDownTick = now;
 
-            if (m_spaceCount == 3u && isTripleSpaceDetected(m_spaceTimes, kDefaultTripleSpaceMaxSpanMs)) {
-                triggerNow = true;
-                m_spaceCount = 0;
-                m_lastTripleTriggerTick = now;
-            }
+        if (m_lastTripleTriggerTick > 0u && now >= m_lastTripleTriggerTick &&
+            (now - m_lastTripleTriggerTick) < 400u) {
+            m_spaceCount = 0;
+            return;
+        }
+
+        if (m_spaceCount < 3u) {
+            m_spaceTimes[m_spaceCount++] = now;
+        } else {
+            m_spaceTimes[0] = m_spaceTimes[1];
+            m_spaceTimes[1] = m_spaceTimes[2];
+            m_spaceTimes[2] = now;
+        }
+
+        bool triggerNow = false;
+        if (m_spaceCount == 3u && isTripleSpaceDetected(m_spaceTimes, kDefaultTripleSpaceMaxSpanMs)) {
+            triggerNow = true;
+            m_spaceCount = 0;
+            m_lastTripleTriggerTick = now;
         }
 
         if (triggerNow) {
-            tools3000::core::MainThreadDispatcher::instance().post([this]() {
+            auto& dispatcher = tools3000::core::MainThreadDispatcher::instance();
+            if (dispatcher.isInitialized()) {
+                dispatcher.post([this]() {
+                    maybeTriggerTripleSpaceOnUiThread();
+                });
+            } else {
                 maybeTriggerTripleSpaceOnUiThread();
-            });
+            }
         }
     }
 
@@ -345,15 +383,14 @@ public:
         m_shuttingDown.store(true, std::memory_order_release);
         m_selectionIconEnabled.store(false, std::memory_order_release);
         m_tripleSpaceEnabled.store(false, std::memory_order_release);
+        m_tripleSpaceResetEpoch.fetch_add(1u, std::memory_order_acq_rel);
         m_showSeq.fetch_add(1u, std::memory_order_acq_rel);
         {
             std::lock_guard<std::mutex> lock(m_cbMutex);
             m_onSelectionIconClicked = nullptr;
             m_onTripleSpaceTriggered = nullptr;
         }
-        if (m_mouseHook || m_keyboardHook) {
-            uninstallGlobalHooksOnUiThread();
-        }
+        uninstallGlobalHooksOnUiThread();
         stopProbeWorker();
         if (m_iconHwnd.load(std::memory_order_acquire) ||
             m_helperOwnerHwnd ||
@@ -377,6 +414,28 @@ public:
                 });
             }
         }
+    }
+
+    inline bool isSpaceCurrentlyDownForTesting() const noexcept {
+        return m_spaceCurrentlyDown;
+    }
+
+    inline void syncGlobalHooksForTesting() {
+        syncGlobalHooksOnUiThread();
+    }
+
+    inline void setShuttingDownForTesting(bool shuttingDown) noexcept {
+        m_shuttingDown.store(shuttingDown, std::memory_order_release);
+    }
+
+    inline void resetTripleSpaceStateForTesting() noexcept {
+        m_tripleSpaceResetEpoch.fetch_add(1u, std::memory_order_acq_rel);
+        m_observedResetEpoch = m_tripleSpaceResetEpoch.load(std::memory_order_acquire);
+        m_spaceCount = 0;
+        m_spaceCurrentlyDown = false;
+        m_lastSpaceDownTick = 0;
+        m_lastTripleTriggerTick = 0;
+        m_spaceTimes = {0, 0, 0};
     }
 
 private:
@@ -1475,71 +1534,65 @@ private:
     std::function<void(POINT anchorPt, HWND sourceHwnd)> m_onSelectionIconClicked;
     std::function<void(POINT anchorPt, HWND sourceHwnd)> m_onTripleSpaceTriggered;
 
-    // 三连空格状态机
-    std::mutex m_keyMutex;
+    // 三连空格状态机（无锁热路径 + epoch 自愈复位）
+    std::atomic<uint64_t> m_tripleSpaceResetEpoch{0};
+    uint64_t m_observedResetEpoch = 0;
     std::array<uint64_t, 3> m_spaceTimes{0, 0, 0};
     size_t m_spaceCount = 0;
     bool m_spaceCurrentlyDown = false;
+    uint64_t m_lastSpaceDownTick = 0;
     uint64_t m_lastTripleTriggerTick = 0;
 
-    static inline LRESULT CALLBACK lowLevelMouseProc(int nCode, WPARAM wParam, LPARAM lParam) {
-        if (nCode == HC_ACTION && lParam != 0) {
-            const auto* info = reinterpret_cast<const MSLLHOOKSTRUCT*>(lParam);
-            if ((info->flags & LLMHF_INJECTED) == 0) {
-                instance().onGlobalMouseEvent(static_cast<UINT>(wParam), info->pt);
-            }
-        }
-        return CallNextHookEx(nullptr, nCode, wParam, lParam);
-    }
-
-    static inline LRESULT CALLBACK lowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
-        if (nCode == HC_ACTION && lParam != 0) {
-            const auto* info = reinterpret_cast<const KBDLLHOOKSTRUCT*>(lParam);
-            if ((info->flags & LLKHF_INJECTED) == 0) {
-                const bool isDown = (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN);
-                const bool isUp = (wParam == WM_KEYUP || wParam == WM_SYSKEYUP);
-                if (isDown || isUp) {
-                    const bool hasMod =
-                        (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0 ||
-                        (GetAsyncKeyState(VK_MENU) & 0x8000) != 0 ||
-                        (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0 ||
-                        (GetAsyncKeyState(VK_LWIN) & 0x8000) != 0 ||
-                        (GetAsyncKeyState(VK_RWIN) & 0x8000) != 0;
-                    instance().onGlobalKeyEvent(info->vkCode, isDown, hasMod);
-                }
-            }
-        }
-        return CallNextHookEx(nullptr, nCode, wParam, lParam);
-    }
-
     inline void syncGlobalHooksOnUiThread() {
-        const bool needMouse = !m_shuttingDown.load(std::memory_order_acquire) &&
-                               m_selectionIconEnabled.load(std::memory_order_acquire);
-        const bool needKey = !m_shuttingDown.load(std::memory_order_acquire) &&
-                             m_tripleSpaceEnabled.load(std::memory_order_acquire);
-        if (needMouse && !m_mouseHook) {
-            m_mouseHook = SetWindowsHookExW(WH_MOUSE_LL, lowLevelMouseProc, GetModuleHandleW(nullptr), 0);
-        } else if (!needMouse && m_mouseHook) {
-            UnhookWindowsHookEx(m_mouseHook);
-            m_mouseHook = nullptr;
+        auto& arb = tools3000::core::InputArbitrator::instance();
+        if (m_shuttingDown.load(std::memory_order_acquire)) {
+            arb.clearMouseSlot(tools3000::core::MouseSlotId::SelectionTranslateMouse);
+            arb.clearKeyboardSlot(tools3000::core::KeyboardSlotId::TripleSpaceObserve);
+            return;
         }
-        if (needKey && !m_keyboardHook) {
-            m_keyboardHook = SetWindowsHookExW(WH_KEYBOARD_LL, lowLevelKeyboardProc, GetModuleHandleW(nullptr), 0);
-        } else if (!needKey && m_keyboardHook) {
-            UnhookWindowsHookEx(m_keyboardHook);
-            m_keyboardHook = nullptr;
+
+        const bool needMouse = m_selectionIconEnabled.load(std::memory_order_acquire);
+        const bool needKey = needMouse || m_tripleSpaceEnabled.load(std::memory_order_acquire);
+
+        if (needMouse) {
+            (void)tools3000::core::MouseHook::instance().install();
+            arb.setMouseSlot(
+                tools3000::core::MouseSlotId::SelectionTranslateMouse,
+                [](int, WPARAM wParam, const MSLLHOOKSTRUCT& data) -> bool {
+                    if ((data.flags & LLMHF_INJECTED) == 0) {
+                        instance().onGlobalMouseEvent(static_cast<UINT>(wParam), data.pt);
+                    }
+                    return false;
+                });
+        } else {
+            arb.clearMouseSlot(tools3000::core::MouseSlotId::SelectionTranslateMouse);
+        }
+
+        if (needKey) {
+            (void)tools3000::core::KeyboardHook::instance().install();
+            arb.setKeyboardSlot(
+                tools3000::core::KeyboardSlotId::TripleSpaceObserve,
+                [](const KBDLLHOOKSTRUCT& data, WPARAM wParam, tools3000::core::ModKey) -> bool {
+                    if ((data.flags & LLKHF_INJECTED) == 0) {
+                        const bool isDown = (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN);
+                        const bool isUp = (wParam == WM_KEYUP || wParam == WM_SYSKEYUP);
+                        if (isDown || isUp) {
+                            const bool hasMod =
+                                tools3000::core::KeyboardHook::instance().effectiveModifierMask() != 0;
+                            instance().onGlobalKeyEvent(data.vkCode, isDown, hasMod);
+                        }
+                    }
+                    return false;
+                });
+        } else {
+            arb.clearKeyboardSlot(tools3000::core::KeyboardSlotId::TripleSpaceObserve);
         }
     }
 
     inline void uninstallGlobalHooksOnUiThread() noexcept {
-        if (m_mouseHook) {
-            UnhookWindowsHookEx(m_mouseHook);
-            m_mouseHook = nullptr;
-        }
-        if (m_keyboardHook) {
-            UnhookWindowsHookEx(m_keyboardHook);
-            m_keyboardHook = nullptr;
-        }
+        auto& arb = tools3000::core::InputArbitrator::instance();
+        arb.clearMouseSlot(tools3000::core::MouseSlotId::SelectionTranslateMouse);
+        arb.clearKeyboardSlot(tools3000::core::KeyboardSlotId::TripleSpaceObserve);
     }
 
     // 后台串行 UIA 选区探针线程状态（按需懒启，shutdown/关闭开关时优雅 join 回收）
@@ -1554,8 +1607,6 @@ private:
     std::atomic<bool> m_hasPendingConfirmTimer{false};
     UINT_PTR m_pendingConfirmTimerId = 0;
     PendingGestureCandidate m_pendingCandidate{};
-    HHOOK m_mouseHook = nullptr;
-    HHOOK m_keyboardHook = nullptr;
     HWND m_helperOwnerHwnd = nullptr;
     bool m_classRegistered = false;
     POINT m_anchorPt{0, 0};

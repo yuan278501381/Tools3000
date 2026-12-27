@@ -814,8 +814,8 @@ TEST(PinDragOutIssue557Test, RightDragOutThresholdDistinguishesShortClickFromDra
     EXPECT_TRUE(hasExceededRightDragOutThreshold(POINT{100, 100}, POINT{106, 100}, 0.5f));
 }
 
-#include "capture/PinTranslateBarWindow.h"
-#include "capture/TransientResultOverlay.h"
+#include "capture/pin/PinTranslateBarWindow.h"
+#include "capture/editor/TransientResultOverlay.h"
 
 TEST(PinTranslateBarExternalIssue571Test, ExternalPlacementZeroOverlapAvoidsNoteCaptionFloatingBarAndScreenEdges) {
     using namespace tools3000::capture;

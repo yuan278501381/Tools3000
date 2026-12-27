@@ -29,7 +29,7 @@ impl SettingsAppView {
             return div().into_any_element();
         }
 
-        let expanded = self.gesture_pro_apps_expanded;
+        let expanded = self.control_pages.gesture_pro_apps_expanded;
         let pro_cnt = pro_preset_apps.len();
         v_flex()
             .gap(px(12.0))
@@ -54,7 +54,7 @@ impl SettingsAppView {
                                 .items_center()
                                 .justify_between()
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.gesture_pro_apps_expanded = !this.gesture_pro_apps_expanded;
+                                    this.control_pages.gesture_pro_apps_expanded = !this.control_pages.gesture_pro_apps_expanded;
                                     cx.notify();
                                 }))
                                 .child(
@@ -199,11 +199,11 @@ impl SettingsAppView {
 
             // 初始化/校准微缩桌面舞台的明暗底纹与目标规则集
             if !self.ui_flags.contains_key("gst_sandbox_bg_touched") {
-                self.gesture_sandbox.dark_bg = pal.dark;
+                self.control_pages.gesture_sandbox.dark_bg = pal.dark;
             }
             let sandbox_profiles: Vec<String> = {
                 let mut names: Vec<String> = vec!["default".to_string()];
-                for p in &self.gesture_profiles {
+                for p in &self.control_pages.gesture_profiles {
                     if let Some(n) = p.get("name").and_then(Value::as_str) {
                         if !n.is_empty() && !names.iter().any(|x| x == n) {
                             names.push(n.to_string());
@@ -212,11 +212,11 @@ impl SettingsAppView {
                 }
                 names
             };
-            if !sandbox_profiles.iter().any(|n| n == &self.gesture_sandbox.profile_name) {
-                self.gesture_sandbox.profile_name = "default".to_string();
+            if !sandbox_profiles.iter().any(|n| n == &self.control_pages.gesture_sandbox.profile_name) {
+                self.control_pages.gesture_sandbox.profile_name = "default".to_string();
             }
             let practice_mode = *self.ui_flags.get("gst_stage_practice").unwrap_or(&false);
-            let sb_dark = self.gesture_sandbox.dark_bg;
+            let sb_dark = self.control_pages.gesture_sandbox.dark_bg;
             let sb_use_adaptive = color_mode == "auto" || custom_follows_theme;
             let sb_eff_hex = if sb_use_adaptive {
                 if sb_dark {
@@ -239,15 +239,15 @@ impl SettingsAppView {
                 outline_width: outline_w,
                 dark_bg: sb_dark,
             };
-            let sb_origin_for_paint = self.gesture_sandbox.canvas_origin.clone();
-            let sb_origin_for_down_l = self.gesture_sandbox.canvas_origin.clone();
-            let sb_origin_for_down_r = self.gesture_sandbox.canvas_origin.clone();
-            let sb_origin_for_move = self.gesture_sandbox.canvas_origin.clone();
-            let sb_points_snap = self.gesture_sandbox.points.clone();
-            let sb_is_drawing = self.gesture_sandbox.drawing;
-            let sb_live_code = self.gesture_sandbox.live_code.clone();
-            let sb_result = self.gesture_sandbox.result.clone();
-            let sb_profile_now = self.gesture_sandbox.profile_name.clone();
+            let sb_origin_for_paint = self.control_pages.gesture_sandbox.canvas_origin.clone();
+            let sb_origin_for_down_l = self.control_pages.gesture_sandbox.canvas_origin.clone();
+            let sb_origin_for_down_r = self.control_pages.gesture_sandbox.canvas_origin.clone();
+            let sb_origin_for_move = self.control_pages.gesture_sandbox.canvas_origin.clone();
+            let sb_points_snap = self.control_pages.gesture_sandbox.points.clone();
+            let sb_is_drawing = self.control_pages.gesture_sandbox.drawing;
+            let sb_live_code = self.control_pages.gesture_sandbox.live_code.clone();
+            let sb_result = self.control_pages.gesture_sandbox.result.clone();
+            let sb_profile_now = self.control_pages.gesture_sandbox.profile_name.clone();
             let sb_last_pt = sb_points_snap.last().copied();
             let hud_pos_label = match hud_pos.as_str() {
                 "center" => i18n::t_or_str("", "浮标：屏幕居中", "HUD: Center"),
@@ -403,28 +403,28 @@ impl SettingsAppView {
 
             let finish_sandbox_stroke =
                 move |this: &mut SettingsAppView, cx: &mut Context<SettingsAppView>| {
-                    if !this.gesture_sandbox.drawing {
+                    if !this.control_pages.gesture_sandbox.drawing {
                         return;
                     }
-                    this.gesture_sandbox.drawing = false;
+                    this.control_pages.gesture_sandbox.drawing = false;
                     let code = recognize_sandbox_stroke(
-                        &this.gesture_sandbox.points,
+                        &this.control_pages.gesture_sandbox.points,
                         min_seg_dist,
                     );
-                    this.gesture_sandbox.live_code = code.clone();
+                    this.control_pages.gesture_sandbox.live_code = code.clone();
                     if code.is_empty() {
-                        this.gesture_sandbox.result = None;
+                        this.control_pages.gesture_sandbox.result = None;
                         cx.notify();
                         return;
                     }
-                    let prof = this.gesture_sandbox.profile_name.clone();
+                    let prof = this.control_pages.gesture_sandbox.profile_name.clone();
                     let local_hit = lookup_local_gesture_match(
-                        &this.gesture_profiles,
+                        &this.control_pages.gesture_profiles,
                         &this.domains,
                         &prof,
                         &code,
                     );
-                    this.gesture_sandbox.result = Some(local_hit);
+                    this.control_pages.gesture_sandbox.result = Some(local_hit);
                     if is_ipc_connected() {
                         let dirty = this.async_dirty.clone();
                         call_rpc(
@@ -527,7 +527,7 @@ impl SettingsAppView {
                                                     )
                                                     .on_click(cx.listener(|this, _, _, cx| {
                                                         this.ui_flags.insert("gst_stage_practice".into(), false);
-                                                        this.gesture_sandbox.drawing = false;
+                                                        this.control_pages.gesture_sandbox.drawing = false;
                                                         cx.notify();
                                                     })),
                                                 )
@@ -558,7 +558,7 @@ impl SettingsAppView {
                                                     )
                                                     .on_click(cx.listener(|this, _, _, cx| {
                                                         this.ui_flags.insert("gst_sandbox_bg_touched".into(), true);
-                                                        this.gesture_sandbox.dark_bg = false;
+                                                        this.control_pages.gesture_sandbox.dark_bg = false;
                                                         cx.notify();
                                                     })),
                                                 )
@@ -572,7 +572,7 @@ impl SettingsAppView {
                                                     )
                                                     .on_click(cx.listener(|this, _, _, cx| {
                                                         this.ui_flags.insert("gst_sandbox_bg_touched".into(), true);
-                                                        this.gesture_sandbox.dark_bg = true;
+                                                        this.control_pages.gesture_sandbox.dark_bg = true;
                                                         cx.notify();
                                                     })),
                                                 ),
@@ -587,10 +587,10 @@ impl SettingsAppView {
                                                 .ghost()
                                                 .icon(t3k_btn_icon("rotate-ccw"))
                                                 .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.gesture_sandbox.drawing = false;
-                                                    this.gesture_sandbox.points.clear();
-                                                    this.gesture_sandbox.live_code.clear();
-                                                    this.gesture_sandbox.result = None;
+                                                    this.control_pages.gesture_sandbox.drawing = false;
+                                                    this.control_pages.gesture_sandbox.points.clear();
+                                                    this.control_pages.gesture_sandbox.live_code.clear();
+                                                    this.control_pages.gesture_sandbox.result = None;
                                                     cx.notify();
                                                 })),
                                             )
@@ -621,16 +621,16 @@ impl SettingsAppView {
                                             pal,
                                         )
                                         .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.gesture_sandbox.profile_name = next_p.clone();
-                                            if let Some(prev) = this.gesture_sandbox.result.as_ref() {
+                                            this.control_pages.gesture_sandbox.profile_name = next_p.clone();
+                                            if let Some(prev) = this.control_pages.gesture_sandbox.result.as_ref() {
                                                 let code_re = prev.code.clone();
                                                 let local_hit = lookup_local_gesture_match(
-                                                    &this.gesture_profiles,
+                                                    &this.control_pages.gesture_profiles,
                                                     &this.domains,
                                                     &next_p,
                                                     &code_re,
                                                 );
-                                                this.gesture_sandbox.result = Some(local_hit);
+                                                this.control_pages.gesture_sandbox.result = Some(local_hit);
                                                 if is_ipc_connected() {
                                                     let dirty = this.async_dirty.clone();
                                                     call_rpc(
@@ -676,11 +676,11 @@ impl SettingsAppView {
                                         let (ox, oy) = sb_origin_for_down_l.get();
                                         let rel = (f32::from(ev.position.x) - ox, f32::from(ev.position.y) - oy);
                                         this.ui_flags.insert("gst_stage_practice".into(), true);
-                                        this.gesture_sandbox.drawing = true;
-                                        this.gesture_sandbox.points.clear();
-                                        this.gesture_sandbox.points.push(rel);
-                                        this.gesture_sandbox.live_code.clear();
-                                        this.gesture_sandbox.result = None;
+                                        this.control_pages.gesture_sandbox.drawing = true;
+                                        this.control_pages.gesture_sandbox.points.clear();
+                                        this.control_pages.gesture_sandbox.points.push(rel);
+                                        this.control_pages.gesture_sandbox.live_code.clear();
+                                        this.control_pages.gesture_sandbox.result = None;
                                         cx.notify();
                                     }),
                                 )
@@ -691,32 +691,32 @@ impl SettingsAppView {
                                         let (ox, oy) = sb_origin_for_down_r.get();
                                         let rel = (f32::from(ev.position.x) - ox, f32::from(ev.position.y) - oy);
                                         this.ui_flags.insert("gst_stage_practice".into(), true);
-                                        this.gesture_sandbox.drawing = true;
-                                        this.gesture_sandbox.points.clear();
-                                        this.gesture_sandbox.points.push(rel);
-                                        this.gesture_sandbox.live_code.clear();
-                                        this.gesture_sandbox.result = None;
+                                        this.control_pages.gesture_sandbox.drawing = true;
+                                        this.control_pages.gesture_sandbox.points.clear();
+                                        this.control_pages.gesture_sandbox.points.push(rel);
+                                        this.control_pages.gesture_sandbox.live_code.clear();
+                                        this.control_pages.gesture_sandbox.result = None;
                                         cx.notify();
                                     }),
                                 )
                                 .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
-                                    if !this.gesture_sandbox.drawing {
+                                    if !this.control_pages.gesture_sandbox.drawing {
                                         return;
                                     }
                                     let (ox, oy) = sb_origin_for_move.get();
                                     let rel = (f32::from(ev.position.x) - ox, f32::from(ev.position.y) - oy);
-                                    if let Some(&last) = this.gesture_sandbox.points.last() {
+                                    if let Some(&last) = this.control_pages.gesture_sandbox.points.last() {
                                         let dx = rel.0 - last.0;
                                         let dy = rel.1 - last.1;
                                         if dx * dx + dy * dy < 9.0 {
                                             return;
                                         }
                                     }
-                                    if this.gesture_sandbox.points.len() < 420 {
-                                        this.gesture_sandbox.points.push(rel);
+                                    if this.control_pages.gesture_sandbox.points.len() < 420 {
+                                        this.control_pages.gesture_sandbox.points.push(rel);
                                     }
-                                    this.gesture_sandbox.live_code = recognize_sandbox_stroke(
-                                        &this.gesture_sandbox.points,
+                                    this.control_pages.gesture_sandbox.live_code = recognize_sandbox_stroke(
+                                        &this.control_pages.gesture_sandbox.points,
                                         min_seg_dist,
                                     );
                                     cx.notify();
@@ -1151,26 +1151,26 @@ impl SettingsAppView {
 
     /// 按需启动轻量 1 秒倒计时刷新器（仅定时暂停态活跃，恢复或离页即停，零常驻空转）
     pub(super) fn ensure_gesture_pause_countdown_ticker(&mut self, cx: &mut Context<Self>) {
-        if self.gesture_pause_ticker_seq > 0 {
+        if self.control_pages.gesture_pause_ticker_seq > 0 {
             return;
         }
-        self.gesture_pause_ticker_seq = 1;
+        self.control_pages.gesture_pause_ticker_seq = 1;
         cx.spawn(async move |weak, cx| loop {
             cx.background_executor().timer(Duration::from_secs(1)).await;
             let keep_going = weak
                 .update(cx, |this, cx| {
                     if this.active_page != "gesture" {
-                        this.gesture_pause_ticker_seq = 0;
+                        this.control_pages.gesture_pause_ticker_seq = 0;
                         return false;
                     }
                     let (_, rem_secs, _) = resolve_gesture_pause_status(
                         this.domains.get("gesture"),
-                        this.gesture_state_synced_ms,
+                        this.control_pages.gesture_state_synced_ms,
                         now_epoch_ms(),
                     );
                     cx.notify();
                     if rem_secs == 0 {
-                        this.gesture_pause_ticker_seq = 0;
+                        this.control_pages.gesture_pause_ticker_seq = 0;
                         if is_ipc_connected() {
                             this.fetch_rpc_into("gesture", "gesture.getState", json!({}), cx);
                         }
