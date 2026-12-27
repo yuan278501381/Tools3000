@@ -1140,6 +1140,10 @@ pub fn handle_toolbar_invoke(id: usize) {
             let payload = extract_selected_capture_image();
             close_capture_overlay_with_reason("commit");
             if let Some((sel, img)) = payload {
+                if crate::capture::collage_editor::is_waiting_capture_return() {
+                    let _ = crate::capture::collage_editor::deliver_captured_image_to_collage(img);
+                    return;
+                }
                 let save_dir = resolve_capture_save_dir();
                 let saved_path = write_image_png_to_dir(&img, &save_dir, "screenshot").ok();
                 let copied = write_image_to_clipboard_dib(&img);
@@ -1203,6 +1207,7 @@ pub fn handle_toolbar_invoke(id: usize) {
                         .join(format!("record_{session_id}.mp4"))
                         .display()
                         .to_string();
+                    let sid_for_shm = session_id.clone();
                     let _ = OverlayIpcClient::global().delegate_to_worker(
                         "record-encode",
                         "start",
@@ -1216,7 +1221,30 @@ pub fn handle_toolbar_invoke(id: usize) {
                                 "height": sel_rect.height()
                             }
                         }),
-                        |_| {},
+                        move |resp| {
+                            if resp.get("success") == Some(&serde_json::Value::Bool(true))
+                                && let Some(shm) = resp.get("shmName").and_then(serde_json::Value::as_str)
+                                && let Some(slot_bytes) = resp.get("frameSlotBytes").and_then(serde_json::Value::as_u64)
+                            {
+                                let w = resp.get("width").and_then(serde_json::Value::as_u64).unwrap_or(sel_rect.width().max(16) as u64) as u32;
+                                let h = resp.get("height").and_then(serde_json::Value::as_u64).unwrap_or(sel_rect.height().max(16) as u64) as u32;
+                                let fps = resp.get("fps").and_then(serde_json::Value::as_u64).unwrap_or(30) as u32;
+                                crate::studio_ocr::recording_indicator::attach_record_encode_shm(
+                                    &sid_for_shm,
+                                    shm,
+                                    slot_bytes as usize,
+                                    w,
+                                    h,
+                                    fps,
+                                );
+                            } else {
+                                t3k_logging::t3k_warn!(
+                                    "RecordEncodeWorker start 失败: session={}, resp={}",
+                                    sid_for_shm,
+                                    resp
+                                );
+                            }
+                        },
                     );
                 }
                 t3k_logging::t3k_info!(
@@ -1244,6 +1272,10 @@ pub fn handle_toolbar_invoke(id: usize) {
             let pin_payload = extract_selected_capture_image();
             close_capture_overlay_with_reason("commit");
             if let Some((sel, img)) = pin_payload {
+                if crate::capture::collage_editor::is_waiting_capture_return() {
+                    let _ = crate::capture::collage_editor::deliver_captured_image_to_collage(img);
+                    return;
+                }
                 let _ = create_pin_from_image(
                     None,
                     img,
@@ -1269,12 +1301,29 @@ pub fn handle_toolbar_invoke(id: usize) {
                 mon.bounds.right as i32,
                 mon.bounds.bottom as i32,
             );
+            let obstacles = crate::capture::scroll_overlay::ScrollCaptureOverlay::global()
+                .lock()
+                .ok()
+                .map(|ov| {
+                    [ov.capture_frame_rect, ov.control_bar_rect, ov.thumbnail_rect]
+                        .into_iter()
+                        .filter(|r| r.width() > 0 && r.height() > 0)
+                        .map(|r| ShortcutObstacle {
+                            rect: r.to_rect_f(),
+                            priority: ShortcutAvoidPriority::Hard,
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
             show_shortcut_hint_context(
                 ShortcutHintContext::ScrollCapture,
                 work_i,
                 mon.dpi_scale,
-                &[],
+                &obstacles,
             );
+            if let Ok(ov) = crate::capture::scroll_overlay::ScrollCaptureOverlay::global().lock() {
+                crate::capture::scroll_overlay::enforce_scroll_z_order(&ov);
+            }
         }
         14 => {
             if let Ok(mut g) = CaptureOverlayMultiMonitor::global().lock() {
@@ -1495,6 +1544,13 @@ pub fn handle_toolbar_invoke(id: usize) {
             let payload = extract_selected_capture_image();
             close_capture_overlay_with_reason("commit");
             if let Some((_sel, img)) = payload {
+                if !is_rec
+                    && modeless_pin == 0
+                    && crate::capture::collage_editor::is_waiting_capture_return()
+                {
+                    let _ = crate::capture::collage_editor::deliver_captured_image_to_collage(img);
+                    return;
+                }
                 let save_dir = resolve_capture_save_dir();
                 let _ = write_image_png_to_dir(&img, &save_dir, "screenshot");
             }
@@ -1503,6 +1559,13 @@ pub fn handle_toolbar_invoke(id: usize) {
             let payload = extract_selected_capture_image();
             close_capture_overlay_with_reason("commit");
             if let Some((_sel, img)) = payload {
+                if !is_rec
+                    && modeless_pin == 0
+                    && crate::capture::collage_editor::is_waiting_capture_return()
+                {
+                    let _ = crate::capture::collage_editor::deliver_captured_image_to_collage(img);
+                    return;
+                }
                 let _ = write_image_to_clipboard_dib(&img);
             }
         }

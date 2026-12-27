@@ -27,7 +27,7 @@ use t3k_overlays::{AnnotatorTool, PasteQueueSnapshot};
 use t3k_system::safe_path::{PathMediaClass, ProbeStatus, SafePathProbeResult};
 use tools3000_ipc_client::HostEnvelope;
 
-use crate::capture::collage_editor::CollageEditorWindow;
+use crate::capture::collage_editor::{CollageEditorWindow, decode_image_file_wic};
 use crate::capture::live_window::{
     hide_capture_overlay_live, show_capture_overlay_live, switch_capture_to_recording_live,
 };
@@ -94,13 +94,14 @@ pub enum OverlayUiCommand {
     ScrollPushFrame,
     ScrollToggleDir,
     ScrollPause,
-    CollageOpen { mode: CollageLayoutMode },
+    CollageOpen { mode: CollageLayoutMode, paths: Vec<String> },
     CollageSetMode { mode: CollageLayoutMode },
     CollageClose,
-    StudioOpenPreview { path: String, w: u32, h: u32 },
+    StudioOpenPreview { path: String, w: u32, h: u32, fast_preview: bool },
     StudioClosePreview,
     StudioSaveRecovery { dir: String },
     StudioRestoreRecovery { dir: String },
+    StudioExportProgress { progress01: f32, state: String, error: String },
     RecordingStart { session_id: String, rect: RectI, countdown: u32 },
     RecordingStop,
     RecordingSnapshot,
@@ -109,7 +110,16 @@ pub enum OverlayUiCommand {
     RecordingToggleMic,
     RecordingToggleSys,
     RecordingKeycastToggle { enabled: Option<bool> },
-    OcrShowResult { text: String, width: u32, height: u32 },
+    OcrShowResult {
+        text: String,
+        width: u32,
+        height: u32,
+        image_path: String,
+        image_base64: String,
+        lines: Vec<OcrResult>,
+        active_engine: String,
+        elapsed_ms: i64,
+    },
     OcrSetViewMode { mode: OcrViewMode, inplace_style: Option<OcrInPlaceStyle> },
     OcrReplaceText { query: String, replacement: String },
     OcrCloseResult,
@@ -373,12 +383,11 @@ pub fn dispatch_host_command(env: &HostEnvelope) {
         }
 
         ("scroll", "start") | (_, "scroll.start") => {
-            let rect = parse_rect(payload.get("rect"), RectI::new(200, 140, 820, 740));
-            let mode = if payload.get("mode").and_then(|v| v.as_str()) == Some("2d") {
-                ScrollOverlayMode::PanCanvas2D
-            } else {
-                ScrollOverlayMode::Vertical1D
-            };
+            let rect = parse_rect(
+                payload.get("rect").or_else(|| payload.get("frameRect")),
+                RectI::new(200, 140, 820, 740),
+            );
+            let mode = parse_scroll_mode_str(payload.get("mode").and_then(|v| v.as_str()));
             push_ui_command(OverlayUiCommand::ScrollStart { rect, mode });
         }
         ("scroll", "stop") | (_, "scroll.stop") => push_ui_command(OverlayUiCommand::ScrollStop),
@@ -391,30 +400,35 @@ pub fn dispatch_host_command(env: &HostEnvelope) {
         ("scroll", "pause") | (_, "scroll.pause") => push_ui_command(OverlayUiCommand::ScrollPause),
 
         ("collage", "open") | (_, "collage.open") => {
-            let mode = match payload.get("mode").and_then(|v| v.as_str()) {
-                Some("grid4") => CollageLayoutMode::Grid4,
-                Some("horizontal") => CollageLayoutMode::Horizontal,
-                Some("vertical") => CollageLayoutMode::Vertical,
-                _ => CollageLayoutMode::Grid2,
-            };
-            push_ui_command(OverlayUiCommand::CollageOpen { mode });
+            let mode = parse_collage_mode_str(payload.get("mode").and_then(|v| v.as_str()));
+            let paths = extract_string_array(payload, &["imagePaths", "paths", "files", "images"]);
+            push_ui_command(OverlayUiCommand::CollageOpen { mode, paths });
         }
         ("collage", "setMode") | (_, "collage.setMode") => {
-            let mode = match payload.get("mode").and_then(|v| v.as_str()) {
-                Some("grid4") => CollageLayoutMode::Grid4,
-                Some("horizontal") => CollageLayoutMode::Horizontal,
-                Some("vertical") => CollageLayoutMode::Vertical,
-                _ => CollageLayoutMode::Grid2,
-            };
+            let mode = parse_collage_mode_str(payload.get("mode").and_then(|v| v.as_str()));
             push_ui_command(OverlayUiCommand::CollageSetMode { mode });
         }
         ("collage", "close") | (_, "collage.close") => push_ui_command(OverlayUiCommand::CollageClose),
 
         ("studio", "openPreview") | (_, "studio.openPreview") => {
-            let path = payload.get("rawVideoPath").and_then(|v| v.as_str()).unwrap_or("recording.mp4").to_string();
+            let path = payload
+                .get("rawVideoPath")
+                .or_else(|| payload.get("path"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("recording.mp4")
+                .to_string();
             let w = payload.get("width").and_then(|v| v.as_u64()).unwrap_or(1280) as u32;
             let h = payload.get("height").and_then(|v| v.as_u64()).unwrap_or(720) as u32;
-            push_ui_command(OverlayUiCommand::StudioOpenPreview { path, w, h });
+            let fast_preview = payload
+                .get("fastPreview")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            push_ui_command(OverlayUiCommand::StudioOpenPreview {
+                path,
+                w,
+                h,
+                fast_preview,
+            });
         }
         ("studio", "closePreview") | (_, "studio.closePreview") => {
             push_ui_command(OverlayUiCommand::StudioClosePreview);
@@ -426,6 +440,16 @@ pub fn dispatch_host_command(env: &HostEnvelope) {
         ("studio", "restoreRecovery") | (_, "studio.restoreRecovery") => {
             let dir = payload.get("dir").and_then(|v| v.as_str()).unwrap_or("").to_string();
             push_ui_command(OverlayUiCommand::StudioRestoreRecovery { dir });
+        }
+        ("studio", "exportProgress") | (_, "studio.exportProgress") => {
+            let progress01 = payload.get("progress01").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+            let state = payload.get("state").and_then(|v| v.as_str()).unwrap_or("running").to_string();
+            let error = payload.get("error").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            push_ui_command(OverlayUiCommand::StudioExportProgress {
+                progress01,
+                state,
+                error,
+            });
         }
 
         ("recording", "start" | "countdown") | (_, "recording.start" | "recording.countdown") => {
@@ -457,7 +481,39 @@ pub fn dispatch_host_command(env: &HostEnvelope) {
             let text = payload.get("text").and_then(|v| v.as_str()).unwrap_or("").to_string();
             let w = payload.get("width").and_then(|v| v.as_u64()).unwrap_or(640) as u32;
             let h = payload.get("height").and_then(|v| v.as_u64()).unwrap_or(480) as u32;
-            push_ui_command(OverlayUiCommand::OcrShowResult { text, width: w, height: h });
+            let image_path = payload
+                .get("imagePath")
+                .or_else(|| payload.get("path"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let image_base64 = payload
+                .get("bgraBase64")
+                .or_else(|| payload.get("imageBase64"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let lines = parse_ocr_lines_payload(payload, &text);
+            let active_engine = payload
+                .get("activeEngine")
+                .or_else(|| payload.get("engine"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let elapsed_ms = payload
+                .get("elapsedMs")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0);
+            push_ui_command(OverlayUiCommand::OcrShowResult {
+                text,
+                width: w,
+                height: h,
+                image_path,
+                image_base64,
+                lines,
+                active_engine,
+                elapsed_ms,
+            });
         }
         ("ocr", "closeResult") | (_, "ocr.closeResult") => push_ui_command(OverlayUiCommand::OcrCloseResult),
         ("ocr", "setViewMode") | (_, "ocr.setViewMode") => {
@@ -881,12 +937,18 @@ pub fn process_ui_command_on_main_thread(cmd: OverlayUiCommand) {
                 g.toggle_pause();
             }
         }
-        OverlayUiCommand::CollageOpen { mode } => {
+        OverlayUiCommand::CollageOpen { mode, paths } => {
             if let Ok(mut g) = CollageEditorWindow::global().lock() {
-                let sample = ImageBuf::new_zeroed(320, 240, PixelFormat::Bgra8Straight)
-                    .into_iter()
+                let mut tiles: Vec<ImageBuf> = paths
+                    .iter()
+                    .filter_map(|p| decode_image_file_wic(p))
                     .collect();
-                g.open_with_tiles(sample, mode);
+                if tiles.is_empty()
+                    && let Some(sample) = ImageBuf::new_zeroed(320, 240, PixelFormat::Bgra8Straight)
+                {
+                    tiles.push(sample);
+                }
+                g.open_with_tiles(tiles, mode);
             }
         }
         OverlayUiCommand::CollageSetMode { mode } => {
@@ -899,9 +961,14 @@ pub fn process_ui_command_on_main_thread(cmd: OverlayUiCommand) {
                 g.close();
             }
         }
-        OverlayUiCommand::StudioOpenPreview { path, w, h } => {
+        OverlayUiCommand::StudioOpenPreview {
+            path,
+            w,
+            h,
+            fast_preview,
+        } => {
             if let Ok(mut g) = global_studio_preview().lock() {
-                g.open_session(path, w, h, true);
+                g.open_session(path, w, h, fast_preview);
             }
         }
         OverlayUiCommand::StudioClosePreview => {
@@ -923,12 +990,37 @@ pub fn process_ui_command_on_main_thread(cmd: OverlayUiCommand) {
                 let _ = g.evaluate_startup_recovery(std::path::Path::new(&dir));
             }
         }
+        OverlayUiCommand::StudioExportProgress {
+            progress01,
+            state,
+            error,
+        } => {
+            if let Ok(mut g) = global_studio_preview().lock() {
+                let pct = (progress01.clamp(0.0, 1.0)) * 100.0;
+                let norm_state = match state.as_str() {
+                    "cancelled" | "canceled" => "canceled",
+                    other => other,
+                };
+                let finished = match norm_state {
+                    "done_ok" => Some((true, g.export_result_path.clone(), String::new())),
+                    "done_fail" => Some((false, String::new(), error)),
+                    "canceled" => Some((false, g.export_result_path.clone(), String::new())),
+                    _ => None,
+                };
+                g.on_export_progress(pct, norm_state, finished);
+            }
+        }
         OverlayUiCommand::RecordingStart { session_id, rect, countdown } => {
+            let rec_state = if countdown > 0 {
+                RecordState::Countdown
+            } else {
+                RecordState::Recording
+            };
             let _ = start_or_update_recording_indicator(
                 session_id,
                 rect,
                 RecordScopeMode::Region,
-                RecordState::Recording,
+                rec_state,
                 countdown,
             );
         }
@@ -962,19 +1054,34 @@ pub fn process_ui_command_on_main_thread(cmd: OverlayUiCommand) {
                 }
             }
         }
-        OverlayUiCommand::OcrShowResult { text, width, height } => {
+        OverlayUiCommand::OcrShowResult {
+            text,
+            width,
+            height,
+            image_path,
+            image_base64,
+            lines,
+            active_engine,
+            elapsed_ms,
+        } => {
             if let Ok(mut g) = global_ocr_result_window().lock() {
-                let img = OcrImage {
-                    width: width.max(16),
-                    height: height.max(16),
-                    format: OcrPixelFormat::Bgra8,
-                    data: vec![240; (width.max(16) * height.max(16) * 4) as usize],
+                let img = build_ocr_image_from_payload(width, height, &image_path, &image_base64);
+                let final_lines = if !lines.is_empty() {
+                    lines
+                } else if !text.is_empty() {
+                    text.lines()
+                        .map(|ln| OcrResult {
+                            text: ln.to_string(),
+                            ..Default::default()
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
                 };
                 let page = OcrPageExtraction {
-                    lines: vec![OcrResult {
-                        text,
-                        ..Default::default()
-                    }],
+                    lines: final_lines,
+                    active_engine,
+                    elapsed_ms,
                     ..Default::default()
                 };
                 let _ = g.open_with_extraction(img, page);
@@ -1252,5 +1359,203 @@ pub fn process_ui_command_on_main_thread(cmd: OverlayUiCommand) {
             let _ = activate_runtime_on_main_thread;
             dispatch_runtime_command_on_main_thread(&method, &payload);
         }
+    }
+}
+
+fn parse_scroll_mode_str(raw: Option<&str>) -> ScrollOverlayMode {
+    match raw.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("2d" | "omni" | "pan" | "pan2d" | "pancasvas2d" | "pancanvas2d") => {
+            ScrollOverlayMode::PanCanvas2D
+        }
+        Some("horizontal" | "horizontal1d" | "horiz" | "h1d" | "1d_h") => {
+            ScrollOverlayMode::Horizontal1D
+        }
+        _ => ScrollOverlayMode::Vertical1D,
+    }
+}
+
+fn parse_collage_mode_str(raw: Option<&str>) -> CollageLayoutMode {
+    match raw.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("grid3" | "grid_3") => CollageLayoutMode::Grid3,
+        Some("grid4" | "grid_4") => CollageLayoutMode::Grid4,
+        Some("horizontal" | "horiz") => CollageLayoutMode::Horizontal,
+        Some("vertical" | "vert") => CollageLayoutMode::Vertical,
+        Some("freeform" | "free") => CollageLayoutMode::Freeform,
+        _ => CollageLayoutMode::Grid2,
+    }
+}
+
+fn extract_string_array(payload: &Value, keys: &[&str]) -> Vec<String> {
+    for k in keys {
+        if let Some(arr) = payload.get(*k).and_then(Value::as_array) {
+            let out: Vec<String> = arr
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect();
+            if !out.is_empty() {
+                return out;
+            }
+        }
+    }
+    Vec::new()
+}
+
+fn decode_base64_bytes(input: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(input.len() * 3 / 4);
+    let mut buf = 0u32;
+    let mut bits = 0u8;
+    for b in input.bytes() {
+        if b.is_ascii_whitespace() || b == b'=' {
+            continue;
+        }
+        let val = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            _ => return None,
+        };
+        buf = (buf << 6) | (val as u32);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xFF) as u8);
+        }
+    }
+    Some(out)
+}
+
+fn parse_pixel_rect_value(v: &Value) -> PixelRect {
+    if let (Some(x), Some(y), Some(w), Some(h)) = (
+        v.get("x").and_then(Value::as_i64),
+        v.get("y").and_then(Value::as_i64),
+        v.get("width").and_then(Value::as_i64),
+        v.get("height").and_then(Value::as_i64),
+    ) {
+        return PixelRect::new(x as i32, y as i32, w.max(0) as i32, h.max(0) as i32);
+    }
+    if let (Some(l), Some(t), Some(r), Some(b)) = (
+        v.get("left").and_then(Value::as_i64),
+        v.get("top").and_then(Value::as_i64),
+        v.get("right").and_then(Value::as_i64),
+        v.get("bottom").and_then(Value::as_i64),
+    ) {
+        return PixelRect::new(l as i32, t as i32, (r - l).max(0) as i32, (b - t).max(0) as i32);
+    }
+    PixelRect::default()
+}
+
+fn parse_ocr_lines_payload(payload: &Value, fallback_text: &str) -> Vec<OcrResult> {
+    if let Some(arr) = payload.get("lines").and_then(Value::as_array) {
+        let mut out = Vec::with_capacity(arr.len());
+        for item in arr {
+            let text = item
+                .get("text")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let conf = item
+                .get("confidence")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.95) as f32;
+            let rect = item
+                .get("boxRect")
+                .or_else(|| item.get("rect"))
+                .map(parse_pixel_rect_value)
+                .unwrap_or_default();
+            out.push(OcrResult::new(text, conf, rect));
+        }
+        return out;
+    }
+    if !fallback_text.is_empty() {
+        return fallback_text
+            .lines()
+            .enumerate()
+            .map(|(idx, line)| {
+                OcrResult::new(
+                    line.to_string(),
+                    0.95,
+                    PixelRect::new(24, 24 + (idx as i32) * 32, 320, 24),
+                )
+            })
+            .collect();
+    }
+    Vec::new()
+}
+
+fn build_ocr_image_from_payload(
+    width: u32,
+    height: u32,
+    image_path: &str,
+    image_base64: &str,
+) -> OcrImage {
+    if !image_path.trim().is_empty()
+        && let Some(buf) = decode_image_file_wic(image_path.trim())
+    {
+        let straight = buf.convert_to(PixelFormat::Bgra8Straight);
+        return OcrImage {
+            width: straight.width(),
+            height: straight.height(),
+            format: OcrPixelFormat::Bgra8,
+            data: straight.as_bytes().to_vec(),
+        };
+    }
+    let w = width.max(16);
+    let h = height.max(16);
+    let expected = (w as usize) * (h as usize) * 4;
+    if !image_base64.trim().is_empty()
+        && let Some(raw) = decode_base64_bytes(image_base64.trim())
+        && raw.len() >= expected
+    {
+        return OcrImage {
+            width: w,
+            height: h,
+            format: OcrPixelFormat::Bgra8,
+            data: raw[..expected].to_vec(),
+        };
+    }
+    OcrImage {
+        width: w,
+        height: h,
+        format: OcrPixelFormat::Bgra8,
+        data: vec![240; expected],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn phase3_payload_parsers_support_full_modes_and_ocr_lines() {
+        assert_eq!(parse_scroll_mode_str(Some("horizontal")), ScrollOverlayMode::Horizontal1D);
+        assert_eq!(parse_scroll_mode_str(Some("horizontal1d")), ScrollOverlayMode::Horizontal1D);
+        assert_eq!(parse_scroll_mode_str(Some("2d")), ScrollOverlayMode::PanCanvas2D);
+        assert_eq!(parse_scroll_mode_str(Some("vertical")), ScrollOverlayMode::Vertical1D);
+
+        assert_eq!(parse_collage_mode_str(Some("grid3")), CollageLayoutMode::Grid3);
+        assert_eq!(parse_collage_mode_str(Some("freeform")), CollageLayoutMode::Freeform);
+
+        let payload = json!({
+            "activeEngine": "ppocr_v6_medium",
+            "elapsedMs": 42,
+            "lines": [
+                { "text": "Line A", "confidence": 0.99, "boxRect": { "x": 10, "y": 20, "width": 100, "height": 24 } },
+                { "text": "Line B", "confidence": 0.91, "rect": { "left": 10, "top": 52, "right": 140, "bottom": 76 } }
+            ]
+        });
+        let lines = parse_ocr_lines_payload(&payload, "");
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].text, "Line A");
+        assert_eq!(lines[0].box_rect, PixelRect::new(10, 20, 100, 24));
+        assert_eq!(lines[1].box_rect, PixelRect::new(10, 52, 130, 24));
+
+        // 4x4 BGRA = 64 bytes -> base64
+        let raw_b64 = "Zm9vYmFy";
+        assert_eq!(decode_base64_bytes(raw_b64).as_deref(), Some(b"foobar".as_slice()));
     }
 }

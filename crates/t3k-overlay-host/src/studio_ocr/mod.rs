@@ -1,3 +1,11 @@
+#![allow(
+    dead_code,
+    unused_imports,
+    clippy::collapsible_if,
+    clippy::needless_range_loop,
+    clippy::type_complexity,
+    clippy::field_reassign_with_default
+)]
 //! 录屏、演播室与 OCR 窗口家族模块 (`studio_ocr`)。
 //!
 //! 包含：

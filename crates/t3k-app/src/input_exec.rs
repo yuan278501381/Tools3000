@@ -32,6 +32,7 @@ use t3k_hooks::constants::{
     VK_LSHIFT, VK_LWIN, VK_MENU, VK_NEXT, VK_PRIOR, VK_RCONTROL, VK_RETURN, VK_RIGHT, VK_RMENU,
     VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
+use t3k_hooks::{KeyboardHookEngine, KeyboardHookEvent, MouseHookEngine, MouseHookEvent};
 use t3k_ipc::{AutoStartPolicy, FrameShmHeader, MessageBridge, SharedMemoryMapping};
 use t3k_logging::t3k_warn;
 use t3k_remapper::{
@@ -40,11 +41,12 @@ use t3k_remapper::{
     parse_key_name_to_vk,
 };
 use t3k_text_expander::{LocalDateTime, TextExpanderRule};
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Com::{
     CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
     DISPATCH_PROPERTYGET, DISPPARAMS, IDispatch,
 };
+use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::System::Threading::{
     CREATE_NO_WINDOW, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
     QueryFullProcessImageNameW,
@@ -59,8 +61,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::{IShellWindows, ShellWindows};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, GetClassNameW, GetForegroundWindow, GetWindowTextW,
-    GetWindowThreadProcessId,
+    CallNextHookEx, EnumChildWindows, GetClassNameW, GetForegroundWindow, GetMessageTime,
+    GetWindowTextW, GetWindowThreadProcessId, KBDLLHOOKSTRUCT, KF_EXTENDED, KF_UP, LLKHF_INJECTED,
+    LLMHF_INJECTED, MSLLHOOKSTRUCT, WM_KEYUP, WM_SYSKEYUP,
 };
 use windows::core::{BOOL, GUID, PCWSTR, PWSTR};
 
@@ -97,6 +100,7 @@ unsafe extern "system" {
     fn RegisterClipboardFormatW(lpszFormat: *const u16) -> u32;
     fn IsClipboardFormatAvailable(format: u32) -> i32;
     fn GetClipboardData(uFormat: u32) -> *mut c_void;
+    fn GetKeyState(nVirtKey: i32) -> i16;
 }
 
 fn to_wide_null(s: &str) -> Vec<u16> {
@@ -1794,6 +1798,109 @@ pub fn decode_base64_bytes(input: &str) -> Result<Vec<u8>, String> {
         }
     }
     Ok(out)
+}
+
+/// 全局实时钩子引擎槽（供 Win32 `WH_KEYBOARD_LL` / `WH_MOUSE_LL` 回调 0 锁访问）。
+pub(crate) struct LiveHookDispatchTarget {
+    pub(crate) keyboard: Arc<KeyboardHookEngine>,
+    pub(crate) mouse: Arc<MouseHookEngine>,
+}
+
+static LIVE_HOOK_TARGET: OnceLock<Mutex<Option<LiveHookDispatchTarget>>> = OnceLock::new();
+
+pub(crate) fn live_hook_slot() -> &'static Mutex<Option<LiveHookDispatchTarget>> {
+    LIVE_HOOK_TARGET.get_or_init(|| Mutex::new(None))
+}
+
+pub(crate) unsafe extern "system" fn low_level_keyboard_proc(
+    code: i32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if code >= 0 && lparam.0 != 0 {
+        let info = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
+        let msg = wparam.0 as u32;
+        let is_key_up = msg == WM_KEYUP || msg == WM_SYSKEYUP || (info.flags.0 & KF_UP) != 0;
+        let _is_ext = (info.flags.0 & KF_EXTENDED) != 0;
+        let is_injected = (info.flags.0 & LLKHF_INJECTED.0) != 0;
+        let mut live_mod = 0u8;
+        unsafe {
+            if GetKeyState(0x11) < 0 {
+                live_mod |= APP_MOD_MASK_CTRL;
+            }
+            if GetKeyState(0x12) < 0 {
+                live_mod |= APP_MOD_MASK_ALT;
+            }
+            if GetKeyState(0x10) < 0 {
+                live_mod |= APP_MOD_MASK_SHIFT;
+            }
+            if GetKeyState(0x5B) < 0 || GetKeyState(0x5C) < 0 {
+                live_mod |= APP_MOD_MASK_WIN;
+            }
+        }
+        let ev = KeyboardHookEvent {
+            vk_code: info.vkCode,
+            scan_code: info.scanCode,
+            is_key_up,
+            is_injected,
+            extra_info: info.dwExtraInfo,
+            now_tick_ms: monotonic_ms(),
+            live_logical_mod_mask: live_mod,
+        };
+        if let Ok(guard) = live_hook_slot().try_lock()
+            && let Some(ref target) = *guard
+        {
+            let outcome = target.keyboard.dispatch_event(ev);
+            if matches!(
+                outcome,
+                t3k_hooks::KeyboardDispatchOutcome::ConsumedByRemapper
+                    | t3k_hooks::KeyboardDispatchOutcome::ConsumedByArbitrator(_)
+                    | t3k_hooks::KeyboardDispatchOutcome::ConsumedByHotkey(_)
+            ) {
+                return LRESULT(1);
+            }
+        }
+    }
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+pub(crate) unsafe extern "system" fn low_level_mouse_proc(
+    code: i32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if code >= 0 && lparam.0 != 0 {
+        let info = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
+        let ev = MouseHookEvent {
+            msg: wparam.0 as u32,
+            x: info.pt.x,
+            y: info.pt.y,
+            mouse_data: info.mouseData,
+            is_injected: (info.flags & LLMHF_INJECTED) != 0,
+            extra_info: info.dwExtraInfo,
+            timestamp_ms: unsafe { GetMessageTime() } as u32,
+        };
+        if let Ok(guard) = live_hook_slot().try_lock()
+            && let Some(ref target) = *guard
+            && target.mouse.dispatch_event(ev)
+        {
+            return LRESULT(1);
+        }
+    }
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+#[inline]
+pub(crate) fn monotonic_ms() -> u64 {
+    unsafe { GetTickCount64() }
+}
+
+#[inline]
+pub(crate) fn monotonic_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 #[cfg(test)]

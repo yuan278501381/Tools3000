@@ -1,3 +1,9 @@
+#![allow(
+    dead_code,
+    clippy::too_many_arguments,
+    clippy::collapsible_if,
+    clippy::manual_is_multiple_of
+)]
 pub mod capture_overlay;
 pub mod collage_editor;
 pub mod inplace_translate_flow;

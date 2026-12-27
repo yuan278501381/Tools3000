@@ -419,6 +419,7 @@ impl PriorityOutboundQueue {
 }
 
 pub type InboundHostCallback = Arc<dyn Fn(&HostEnvelope) + Send + Sync + 'static>;
+pub type InboundHostRpcInterceptor = Arc<dyn Fn(&HostEnvelope) -> bool + Send + Sync + 'static>;
 
 /// 1:1 对齐 `src/ui_shared/ipc_client/src/pipe_transport.rs` 的双单向 `OVERLAPPED` 宿主会话。
 pub struct DuplexPipeHostSession {
@@ -443,6 +444,16 @@ impl DuplexPipeHostSession {
         bridge: Arc<MessageBridge>,
         frame_limit: FrameLimit,
         on_inbound: Option<InboundHostCallback>,
+    ) -> Result<Self, String> {
+        Self::start_with_interceptor(names, bridge, frame_limit, on_inbound, None)
+    }
+
+    pub fn start_with_interceptor(
+        names: DuplexPipeNames,
+        bridge: Arc<MessageBridge>,
+        frame_limit: FrameLimit,
+        on_inbound: Option<InboundHostCallback>,
+        rpc_interceptor: Option<InboundHostRpcInterceptor>,
     ) -> Result<Self, String> {
         let c2h = create_overlapped_pipe(
             &names.c2h_pipe,
@@ -559,6 +570,9 @@ impl DuplexPipeHostSession {
                             }
                         }
                         "rpc" => {
+                            if rpc_interceptor.as_ref().is_some_and(|f| f(&env)) {
+                                continue;
+                            }
                             // 绝不在 Reader 线程同步阻塞处理 RPC：全部走异步工作池
                             let trace_id = env
                                 .trace_id
@@ -1033,6 +1047,42 @@ mod tests {
         let f2 = client.recv(FrameLimit::Ui32MiB).unwrap();
         let methods = [f1.method.as_str(), f2.method.as_str()];
         assert!(methods.contains(&"evt:normal") && methods.contains(&"cmd:urgent"));
+
+        // 3b. rpc_interceptor 拦截的自定义 RPC 绝不再回退 MessageBridge 发送重复 UNKNOWN_METHOD 回包
+        let seq2 = HOST_SEQ.fetch_add(1, Ordering::AcqRel);
+        let ns2 = RuntimeNamespace::from_lookup(|_| None);
+        let names2 = DuplexPipeNames::for_current_session(&ns2, &format!("duplex_int_{seq2}"), true).unwrap();
+        let bridge2 = Arc::new(MessageBridge::new());
+        let saw_intercept = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let saw_c = Arc::clone(&saw_intercept);
+        let sess2 = DuplexPipeHostSession::start_with_interceptor(
+            names2.clone(),
+            bridge2,
+            FrameLimit::Ui32MiB,
+            None,
+            Some(Arc::new(move |env| {
+                if env.method == "overlay.delegateWorker" {
+                    saw_c.store(true, Ordering::Release);
+                    true
+                } else {
+                    false
+                }
+            })),
+        )
+        .unwrap();
+        let cli2 = DuplexPipeClient::connect(&names2, Duration::from_secs(3)).unwrap();
+        cli2.send(
+            &HostEnvelope::rpc(77, "host", "overlay.delegateWorker", json!({})),
+            FrameLimit::Ui32MiB,
+        )
+        .unwrap();
+        // 再发一条普通 ping，若先收到 pong 即可证明前面的 rpc 未产出重复 UNKNOWN_METHOD rpc_resp
+        cli2.send(&HostEnvelope::ping(78), FrameLimit::Ui32MiB).unwrap();
+        let first = cli2.recv(FrameLimit::Ui32MiB).unwrap();
+        assert_eq!(first.kind, "pong");
+        assert_eq!(first.id, 78);
+        assert!(saw_intercept.load(Ordering::Acquire));
+        sess2.stop();
 
         // 4. 在 Reader 悬停等待 ReadFile 期间调用 stop()，验证 CancelIoEx 毫秒停机不阻塞
         let t0 = Instant::now();

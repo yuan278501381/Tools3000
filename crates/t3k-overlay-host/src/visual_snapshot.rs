@@ -110,7 +110,7 @@ use crate::theme_sync::{OverlayThemeHub, to_graphics_material};
 /// 在内存 D2D `ID2D1DCRenderTarget` 离屏表面执行真实 D2D 绘制，返回 `Bgra8Premul` 像素缓冲。
 ///
 /// 每次绘制前严格 `Clear(0, 0, 0, 0)`，精确还原 Win32 `UpdateLayeredWindow(ULW_ALPHA)` 逐像素透明外区与柔影。
-fn render_d2d_offscreen_premul<F>(gfx: &SharedGraphics, w: u32, h: u32, draw_fn: F) -> Result<ImageBuf, String>
+pub(crate) fn render_d2d_offscreen_premul<F>(gfx: &SharedGraphics, w: u32, h: u32, draw_fn: F) -> Result<ImageBuf, String>
 where
     F: FnOnce(&ID2D1RenderTarget),
 {
@@ -216,7 +216,7 @@ where
 }
 
 /// 将预乘 `Bgra8Premul` 透明浮层安全混合到不透明桌面背景 `ImageBuf` 上（精确检验透明圆角与柔影零白框/零黑边）。
-fn composite_premul_onto(dst: &mut ImageBuf, src: &ImageBuf, dst_x: i32, dst_y: i32) {
+pub(crate) fn composite_premul_onto(dst: &mut ImageBuf, src: &ImageBuf, dst_x: i32, dst_y: i32) {
     let dw = dst.width() as i32;
     let dh = dst.height() as i32;
     let sw = src.width() as i32;
@@ -254,7 +254,7 @@ fn composite_premul_onto(dst: &mut ImageBuf, src: &ImageBuf, dst_x: i32, dst_y: 
     }
 }
 
-fn save_image_png(img: &ImageBuf, path: &Path) -> Result<u64, String> {
+pub(crate) fn save_image_png(img: &ImageBuf, path: &Path) -> Result<u64, String> {
     let straight = img.convert_to(PixelFormat::Bgra8Straight);
     let bytes = encode_image_png_bytes(&straight, png::Compression::Default)?;
     if let Some(parent) = path.parent() {
@@ -264,7 +264,7 @@ fn save_image_png(img: &ImageBuf, path: &Path) -> Result<u64, String> {
     Ok(bytes.len() as u64)
 }
 
-fn apply_snapshot_theme(dark: bool, material: SurfaceMaterialKind, style_str: &str) {
+pub(crate) fn apply_snapshot_theme(dark: bool, material: SurfaceMaterialKind, style_str: &str) {
     let hub = OverlayThemeHub::global();
     let mut snap = hub.snapshot();
     snap.effective_dark = dark;
@@ -280,7 +280,7 @@ fn apply_snapshot_theme(dark: bool, material: SurfaceMaterialKind, style_str: &s
 }
 
 /// 构造拟真桌面背景（含多色壁纸光晕、桌面矢量快捷图标、代码/分析窗口与图表块），用于真实检验毛玻璃折射与透明阴影。
-fn build_simulated_desktop_bg(
+pub(crate) fn build_simulated_desktop_bg(
     gfx: &SharedGraphics,
     w: u32,
     h: u32,
@@ -688,7 +688,7 @@ fn build_simulated_desktop_bg(
     })
 }
 
-fn build_frosted_ctx_for_region(
+pub(crate) fn build_frosted_ctx_for_region(
     rt: &ID2D1RenderTarget,
     desktop: &ImageBuf,
     region: RectI,

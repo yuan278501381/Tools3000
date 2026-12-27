@@ -24,6 +24,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_MBUTTONUP, WM_NCHITTEST,
 };
 
+use crate::capture::inplace_translate_flow::{InPlaceTranslateMode, TranslateSessionState};
 use crate::capture::pin_windows::apply_restored_pins_from_ledger;
 use crate::ledger_restore::{LedgerPinRecord, LedgerRectDto, RestoredPinEntry};
 use crate::native_win::{
@@ -116,6 +117,48 @@ fn open_snapshot_in_workbench(snap: &PromotionSnapshot) -> bool {
     };
     if let Ok(mut guard) = global_ocr_result_window().lock() {
         let _ = guard.open_with_extraction(snap.source_image.clone(), page);
+        let has_translation = snap.showing_translation
+            || snap.translated_image.is_some()
+            || !snap.translated_text.trim().is_empty();
+        if has_translation {
+            let rendered_translated = snap.translated_image.as_ref().and_then(|img| {
+                let bgra = img.to_bgra8();
+                let w = bgra.width.max(1);
+                let h = bgra.height.max(1);
+                ImageBuf::from_vec(w, h, (w as usize) * 4, PixelFormat::Bgra8Straight, bgra.data)
+            });
+            let mut tr_lines: Vec<String> = snap
+                .translated_text
+                .lines()
+                .map(|s| s.to_string())
+                .collect();
+            if tr_lines.is_empty() && !snap.ocr_lines.is_empty() {
+                tr_lines = vec![snap.translated_text.clone()];
+            }
+            guard.translate_state = TranslateSessionState {
+                mode: if snap.showing_translation {
+                    InPlaceTranslateMode::Translated
+                } else {
+                    InPlaceTranslateMode::Source
+                },
+                source_lang: guard.source_lang_label.clone(),
+                target_lang: snap.target_lang.clone(),
+                line_boxes: guard.ocr_line_boxes.clone(),
+                translated_lines: tr_lines,
+                rendered_translated,
+                rendered_bilingual: None,
+                pending: false,
+                last_error: None,
+            };
+            guard.showing_translated = snap.showing_translation;
+            guard.peeking_original = false;
+            if !snap.target_lang.trim().is_empty() {
+                guard.target_lang_label = snap.target_lang.clone();
+            }
+            if guard.visible {
+                let _ = guard.render_workbench_window();
+            }
+        }
         return true;
     }
     false
@@ -412,5 +455,48 @@ mod tests {
 
         let expected_id = (220u64 & 0xFFFF).wrapping_mul(1_000_003);
         let _ = close_pin_window(expected_id);
+    }
+
+    #[test]
+    fn open_snapshot_in_workbench_preserves_image_boxes_and_translation() {
+        let _ui_guard = crate::native_win::lock_test_ui();
+        use t3k_ocr::types::{OcrPixelFormat, OcrResult};
+        let src_img = OcrImage {
+            width: 64,
+            height: 48,
+            format: OcrPixelFormat::Bgra8,
+            data: vec![210; 64 * 48 * 4],
+        };
+        let tr_img = OcrImage {
+            width: 64,
+            height: 48,
+            format: OcrPixelFormat::Bgra8,
+            data: vec![140; 64 * 48 * 4],
+        };
+        let snap = PromotionSnapshot {
+            source_image: src_img,
+            screen_rect: PixelRect::new(100, 100, 64, 48),
+            ocr_lines: vec![OcrResult::new("Hello World", 0.99, PixelRect::new(4, 6, 50, 16))],
+            qr_codes: vec![],
+            engine_sources: vec![],
+            ocr_elapsed_ms: 19,
+            translated_image: Some(tr_img),
+            translated_text: "你好世界".to_string(),
+            target_lang: "zh-CN".to_string(),
+            provider_used: "mock".to_string(),
+            showing_translation: true,
+        };
+        assert!(open_snapshot_in_workbench(&snap));
+        if let Ok(mut g) = global_ocr_result_window().lock() {
+            assert_eq!(g.image.as_ref().map(|i| (i.width, i.height)), Some((64, 48)));
+            assert_eq!(g.ocr_line_boxes.len(), 1);
+            assert_eq!(g.ocr_line_boxes[0].text, "Hello World");
+            assert!(g.showing_translated);
+            assert_eq!(g.target_lang_label, "zh-CN");
+            assert_eq!(g.translate_state.translated_lines, vec!["你好世界".to_string()]);
+            assert!(g.translate_state.rendered_translated.is_some());
+            g.close();
+            crate::native_win::destroy_native_window("ocr_result_window", &mut g.hwnd_raw);
+        }
     }
 }

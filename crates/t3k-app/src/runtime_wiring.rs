@@ -15,9 +15,8 @@
 use std::ffi::c_void;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::json;
 use t3k_actions::BuiltinCommandBus;
@@ -35,9 +34,8 @@ use t3k_hooks::constants::{
 };
 use t3k_hooks::{
     HookHotkeyCallback, HotkeyDef, HotkeyManager, InputArbitrator, KeyboardHookEngine,
-    KeyboardHookEvent, KeyboardSlotKind, MouseHookEngine, MouseHookEvent, MouseSlotKind,
-    MouseStreamCore, NAMED_GLOBAL_HOTKEY_CATALOG, SharedInputCoherence, Win32HotkeyBackend,
-    input_context_bits,
+    KeyboardSlotKind, MouseHookEngine, MouseSlotKind, MouseStreamCore,
+    NAMED_GLOBAL_HOTKEY_CATALOG, SharedInputCoherence, Win32HotkeyBackend, input_context_bits,
 };
 use t3k_ipc::{
     CliControlPipeNames, CliControlPipeServer, FrameLimit, HostEnvelope, InputStreamRingView,
@@ -61,21 +59,19 @@ use t3k_text_expander::{
     evaluate_rule_expansion,
 };
 use t3k_tray::{TrayIconController, TrayLeftClickFeature, TrayWindowEvent};
-use windows::Win32::Foundation::{
-    CloseHandle, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, WAIT_OBJECT_0, WPARAM,
-};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HINSTANCE, HWND, WAIT_OBJECT_0};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::System::Threading::WaitForSingleObject;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, GetMessageTime, HHOOK, KBDLLHOOKSTRUCT, KF_EXTENDED, KF_UP, LLKHF_INJECTED,
-    LLMHF_INJECTED, MSLLHOOKSTRUCT, SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL,
-    WH_MOUSE_LL, WM_KEYUP, WM_SYSKEYUP,
+    HHOOK, SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL,
 };
 use windows::core::PCWSTR;
 
 use super::compliance_guard::ComplianceGuard;
-use super::input_exec;
+use super::input_exec::{
+    self, LiveHookDispatchTarget, live_hook_slot, low_level_keyboard_proc, low_level_mouse_proc,
+};
+pub(crate) use super::input_exec::{monotonic_epoch_ms, monotonic_ms};
 use super::managed_registry::{ManagedChildRegistry, ResidentExitAction, ResidentRole};
 use super::pin_session_ssot::OverlaySessionLedger;
 use super::runtime_inbound::{
@@ -101,19 +97,6 @@ unsafe extern "system" {
     fn AddClipboardFormatListener(hwnd: HWND) -> i32;
     fn RemoveClipboardFormatListener(hwnd: HWND) -> i32;
     fn GetClipboardSequenceNumber() -> u32;
-    fn GetKeyState(nVirtKey: i32) -> i16;
-}
-
-/// 全局实时钩子引擎槽（供 Win32 `WH_KEYBOARD_LL` / `WH_MOUSE_LL` 回调 0 锁访问）。
-struct LiveHookDispatchTarget {
-    keyboard: Arc<KeyboardHookEngine>,
-    mouse: Arc<MouseHookEngine>,
-}
-
-static LIVE_HOOK_TARGET: OnceLock<Mutex<Option<LiveHookDispatchTarget>>> = OnceLock::new();
-
-fn live_hook_slot() -> &'static Mutex<Option<LiveHookDispatchTarget>> {
-    LIVE_HOOK_TARGET.get_or_init(|| Mutex::new(None))
 }
 
 #[derive(Default)]
@@ -429,6 +412,11 @@ impl P1RuntimeCoordinator {
             .registry
             .set_resident_inbound_handler(Arc::new(move |role, env| {
                 c_in.handle_resident_inbound(role, env);
+            }));
+        coord
+            .registry
+            .set_resident_rpc_interceptor(Arc::new(move |_role, env| {
+                runtime_inbound::is_resident_inbound_handled_rpc(env)
             }));
 
         let c_sp = Arc::clone(&coord);
@@ -1761,101 +1749,10 @@ impl Drop for P1RuntimeCoordinator {
     }
 }
 
-unsafe extern "system" fn low_level_keyboard_proc(
-    code: i32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
-    if code >= 0 && lparam.0 != 0 {
-        let info = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
-        let msg = wparam.0 as u32;
-        let is_key_up = msg == WM_KEYUP || msg == WM_SYSKEYUP || (info.flags.0 & KF_UP) != 0;
-        let _is_ext = (info.flags.0 & KF_EXTENDED) != 0;
-        let is_injected = (info.flags.0 & LLKHF_INJECTED.0) != 0;
-        let mut live_mod = 0u8;
-        unsafe {
-            if GetKeyState(0x11) < 0 {
-                live_mod |= t3k_hooks::constants::APP_MOD_MASK_CTRL;
-            }
-            if GetKeyState(0x12) < 0 {
-                live_mod |= t3k_hooks::constants::APP_MOD_MASK_ALT;
-            }
-            if GetKeyState(0x10) < 0 {
-                live_mod |= t3k_hooks::constants::APP_MOD_MASK_SHIFT;
-            }
-            if GetKeyState(0x5B) < 0 || GetKeyState(0x5C) < 0 {
-                live_mod |= t3k_hooks::constants::APP_MOD_MASK_WIN;
-            }
-        }
-        let ev = KeyboardHookEvent {
-            vk_code: info.vkCode,
-            scan_code: info.scanCode,
-            is_key_up,
-            is_injected,
-            extra_info: info.dwExtraInfo,
-            now_tick_ms: monotonic_ms(),
-            live_logical_mod_mask: live_mod,
-        };
-        if let Ok(guard) = live_hook_slot().try_lock()
-            && let Some(ref target) = *guard
-        {
-            let outcome = target.keyboard.dispatch_event(ev);
-            if matches!(
-                outcome,
-                t3k_hooks::KeyboardDispatchOutcome::ConsumedByRemapper
-                    | t3k_hooks::KeyboardDispatchOutcome::ConsumedByArbitrator(_)
-                    | t3k_hooks::KeyboardDispatchOutcome::ConsumedByHotkey(_)
-            ) {
-                return LRESULT(1);
-            }
-        }
-    }
-    unsafe { CallNextHookEx(None, code, wparam, lparam) }
-}
-
-unsafe extern "system" fn low_level_mouse_proc(
-    code: i32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
-    if code >= 0 && lparam.0 != 0 {
-        let info = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
-        let ev = MouseHookEvent {
-            msg: wparam.0 as u32,
-            x: info.pt.x,
-            y: info.pt.y,
-            mouse_data: info.mouseData,
-            is_injected: (info.flags & LLMHF_INJECTED) != 0,
-            extra_info: info.dwExtraInfo,
-            timestamp_ms: unsafe { GetMessageTime() } as u32,
-        };
-        if let Ok(guard) = live_hook_slot().try_lock()
-            && let Some(ref target) = *guard
-            && target.mouse.dispatch_event(ev)
-        {
-            return LRESULT(1);
-        }
-    }
-    unsafe { CallNextHookEx(None, code, wparam, lparam) }
-}
-
-#[inline]
-pub(crate) fn monotonic_ms() -> u64 {
-    unsafe { GetTickCount64() }
-}
-
-#[inline]
-pub(crate) fn monotonic_epoch_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use t3k_hooks::OsHotkeyBackend;
+    use t3k_hooks::{KeyboardHookEvent, OsHotkeyBackend};
 
     #[test]
     fn coordinator_bootstraps_persisted_config_r31_migration_and_33_hotkeys() {

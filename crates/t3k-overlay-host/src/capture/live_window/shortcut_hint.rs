@@ -18,10 +18,11 @@ use t3k_graphics::{
 };
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Direct2D::ID2D1RenderTarget;
+use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, DestroyWindow, GetCursorPos, IDC_ARROW, SW_HIDE, SW_SHOWNOACTIVATE,
-    SWP_NOACTIVATE, SWP_SHOWWINDOW, SetLayeredWindowAttributes, SetWindowPos, ShowWindow,
-    LWA_ALPHA, WM_CLOSE, WM_DESTROY, WM_LBUTTONUP, WM_MOUSEMOVE,
+    DefWindowProcW, DestroyWindow, GetCursorPos, HTCLIENT, HTTRANSPARENT, IDC_ARROW, SW_HIDE,
+    SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetLayeredWindowAttributes, SetWindowPos,
+    ShowWindow, LWA_ALPHA, WM_CLOSE, WM_DESTROY, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST,
 };
 
 use crate::native_win::{
@@ -774,6 +775,24 @@ unsafe extern "system" fn hint_overlay_wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
+        WM_NCHITTEST => {
+            let mut pt = POINT {
+                x: (lparam.0 & 0xFFFF) as i16 as i32,
+                y: ((lparam.0 >> 16) & 0xFFFF) as i16 as i32,
+            };
+            unsafe {
+                let _ = ScreenToClient(hwnd, &mut pt);
+            }
+            let hit_toggle = hint_state()
+                .lock()
+                .ok()
+                .is_some_and(|st| st.toggle_chip_local.contains_point(PointF::new(pt.x as f32, pt.y as f32)));
+            if hit_toggle {
+                LRESULT(HTCLIENT as isize)
+            } else {
+                LRESULT(HTTRANSPARENT as isize)
+            }
+        }
         WM_MOUSEMOVE => {
             let mut pt = POINT::default();
             if unsafe { GetCursorPos(&mut pt) }.is_ok() {

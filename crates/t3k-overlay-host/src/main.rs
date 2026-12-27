@@ -24,6 +24,7 @@ mod surface_host;
 mod theme_sync;
 mod ui_native;
 mod visual_snapshot;
+mod visual_snapshot_phase3;
 mod window_manager;
 
 use std::sync::Arc;
@@ -72,6 +73,7 @@ fn run_message_loop(
 ) {
     let mut msg = MSG::default();
     let mut last_parent_check = Instant::now();
+    let mut last_scroll_z_ms = 0u64;
 
     loop {
         if exit_flag.load(Ordering::Acquire) || OverlayIpcClient::global().is_shutdown_requested() {
@@ -126,12 +128,29 @@ fn run_message_loop(
             {
                 let _ = gt.consume_stream_points(&stream_slots);
             }
+            if let Ok(mut sc) = crate::capture::scroll_overlay::ScrollCaptureOverlay::global().try_lock()
+                && sc.visible
+            {
+                sc.handle_input_stream_slots(&stream_slots);
+            }
         }
 
         // 驱动需要动画步进的轻量浮窗、贴图 GIF 帧调度与 QuickLook 播放计时
         let ts = now_epoch_ms();
         let _ = crate::capture::pin_windows::tick_gif_animations(16);
         crate::studio_ocr::recording_indicator::tick_recording_countdown_and_telemetry(ts);
+        if let Ok(mut sc) = crate::capture::scroll_overlay::ScrollCaptureOverlay::global().try_lock()
+            && sc.visible
+        {
+            sc.tick_poll_and_auto_scroll();
+            if !sc.control_dragging
+                && !sc.dock_dragging_scroll
+                && ts.saturating_sub(last_scroll_z_ms) >= 100
+            {
+                last_scroll_z_ms = ts;
+                crate::capture::scroll_overlay::enforce_scroll_z_order(&sc);
+            }
+        }
         if let Ok(mut toast) = crate::overlays::toast_and_queue::global_toast_overlay().try_lock() {
             let _ = toast.tick();
         }
@@ -171,6 +190,13 @@ fn run_message_loop(
     unsafe { PostQuitMessage(0) };
 }
 
+fn release_all_tls_caches_and_cold_path() {
+    crate::studio_ocr::ocr_result::render::release_ocr_thread_local_caches();
+    crate::capture::collage_editor::render::release_collage_icon_cache();
+    crate::studio_ocr::studio_preview::release_studio_thread_local_caches();
+    on_all_windows_closed_cold_path();
+}
+
 fn main() {
     let raw_args: Vec<String> = std::env::args().collect();
     let parsed = parse_overlay_startup_args(raw_args.iter().map(String::as_str));
@@ -182,7 +208,7 @@ fn main() {
 
     if parsed.headless_smoke {
         let code = probe::run_headless_smoke();
-        on_all_windows_closed_cold_path();
+        release_all_tls_caches_and_cold_path();
         flush_global_logger();
         std::process::exit(code);
     }
@@ -191,15 +217,21 @@ fn main() {
         let rep = probe::run_probe_window(kind);
         let json_str = serde_json::to_string_pretty(&rep).unwrap_or_else(|_| "{}".to_string());
         println!("{json_str}");
-        on_all_windows_closed_cold_path();
+        release_all_tls_caches_and_cold_path();
         flush_global_logger();
         std::process::exit(if rep.ok { 0 } else { 1 });
     }
 
     if let Some(ref out_dir) = parsed.snapshot_phase2 {
         let code = visual_snapshot::run_snapshot_phase2(std::path::Path::new(out_dir));
-        crate::capture::markup_d2d::clear_roi_bitmap_cache();
-        on_all_windows_closed_cold_path();
+        release_all_tls_caches_and_cold_path();
+        flush_global_logger();
+        std::process::exit(code);
+    }
+
+    if let Some(ref out_dir) = parsed.snapshot_phase3 {
+        let code = visual_snapshot_phase3::run_snapshot_phase3(std::path::Path::new(out_dir));
+        release_all_tls_caches_and_cold_path();
         flush_global_logger();
         std::process::exit(code);
     }

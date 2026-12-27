@@ -1,0 +1,1446 @@
+//! OCR 原位对比与富文本编辑工作台 (`studio_ocr/ocr_result/` — `Tools3000_OcrResultWindow`)。
+//!
+//! 1:1 复刻原版 C++ 工作台核心能力并满足 Phase 3 全部规格契约：
+//! - 标准可调大小无边框窗 (`WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN` + `WS_THICKFRAME`)；
+//! - 动态加载 `dwmapi.dll` (`DwmExtendFrameIntoClientArea`)、`DwmBackdropCache` 5 档材质与 4 参数通用圆角；
+//! - 顶栏 44px：左 `[原位 | 对照 | 文本]` + `[底图 | 版面]` + OCR 引擎/语种状态徽章；右矢量三连控 + 置顶开关 + 自适应功能胶囊；
+//! - 左侧画布 (`canvas_view.rs`)：50%~500% 光标中心缩放平移、底部微晶缩放胶囊、双模式原位渲染、拖拽划选、P1 RPC 原位翻译；
+//! - 右侧工作台 (`workbench_pane.rs`)：30px 行号槽、实时编辑/IME/Undo-Redo、悬浮查找替换 (`Ctrl+F/H`)、逐块复制、译文对照、`OcrTableGrid` 表格预览与 CSV/MD 导出；
+//! - 导出 `render_ocr_workbench_snapshot_to_d2d` 供 M4 `--snapshot-phase3` 离线像素级快照共用同一套渲染管线。
+
+pub mod canvas_view;
+pub mod input;
+pub mod render;
+pub mod workbench_pane;
+
+use std::collections::HashMap;
+use std::ffi::c_void;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
+
+use serde_json::{Value, json};
+use t3k_graphics::{ImageBuf, PixelFormat, RectF, RectI, ThemePalette};
+use t3k_logging::{t3k_info, t3k_warn};
+use t3k_ocr::policy::paragraph_merge::{OcrLineBreakMode, OcrTextSource};
+use t3k_ocr::policy::table::OcrTableGrid;
+use t3k_ocr::types::{FloatRect, OcrImage, OcrPageExtraction, OcrResult, PixelRect};
+use t3k_ocr::ui::result_window::{
+    OcrCanvasImageMetrics, OcrCanvasZoomBarLayout, OcrInPlaceStyle, OcrResultViewMath, OcrViewMode,
+    OcrZoomBarButton, WindowChromeButton, WindowChromeButtonsLayout,
+};
+use t3k_ocr::ui::workbench_doc::{DocumentTextPos, OcrWorkbenchDocument};
+use t3k_system::fs_atomic::atomic_write_str;
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::Graphics::Direct2D::ID2D1RenderTarget;
+use windows::Win32::UI::WindowsAndMessaging::{
+    HWND_NOTOPMOST, HWND_TOPMOST, IsWindow, IsZoomed, PostMessageW, SW_MAXIMIZE, SW_MINIMIZE,
+    SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, ShowWindow,
+};
+
+use crate::capture::inplace_translate_flow::{
+    OcrLineBox, TranslateSessionState, run_inplace_translate_with_boxes,
+};
+use crate::capture::pin_window_native::write_unicode_text_to_clipboard;
+use crate::capture::pin_windows::apply_restored_pins_from_ledger;
+use crate::ipc_client::OverlayIpcClient;
+use crate::ledger_restore::{LedgerPinRecord, LedgerRectDto, RestoredPinEntry};
+use crate::native_win::{hide_native_window, now_epoch_ms, resolve_capture_save_dir};
+use crate::overlay_i18n::OverlayI18n;
+use crate::render::d2d::SharedGraphics;
+use crate::theme_sync::{OverlayThemeHub, apply_overlay_rounded_corners};
+
+pub const CLASS_OCR_RESULT: &str = "Tools3000_OcrResultWindow";
+pub const MIN_WINDOW_W_DIP: i32 = 560;
+pub const MIN_WINDOW_H_DIP: i32 = 360;
+pub const HEADER_HEIGHT_BASE: f32 = 44.0;
+pub const FOOTER_HEIGHT_BASE: f32 = 42.0;
+pub const SPLIT_GAP_BASE: f32 = 12.0;
+pub const WM_APP_OCR_TRANSLATE_DONE: u32 = 0x8000 + 0x261;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeaderAction {
+    ViewInPlace,
+    ViewSplit,
+    ViewText,
+    ToggleInPlaceStyle,
+    CopyAll,
+    ExportMd,
+    ToggleTable,
+    ExportCsv,
+    Pin,
+    MergeLines,
+    Translate,
+    ToggleFindReplace,
+    PinTop,
+    Minimize,
+    MaximizeRestore,
+    Close,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubBarAction {
+    Undo,
+    Redo,
+    RestoreOriginal,
+    StripBlanks,
+    CollapseSpaces,
+    ToggleTable,
+    CopyTableTsv,
+    CopyTableMd,
+    ExportCsv,
+    ToggleFindReplace,
+    FindPrev,
+    FindNext,
+    ReplaceOne,
+    ReplaceAll,
+    CloseFind,
+    CopyBlock(usize),
+}
+
+#[derive(Debug, Clone)]
+pub struct HeaderHitItem {
+    pub action: HeaderAction,
+    pub rect: FloatRect,
+    pub label: String,
+    pub active: bool,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct SubHitItem {
+    pub action: SubBarAction,
+    pub rect: FloatRect,
+    pub label: String,
+    pub active: bool,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FindMatchSpan {
+    pub row_idx: usize,
+    pub byte_start: usize,
+    pub byte_end: usize,
+}
+
+/// 异步原位翻译结果暂存表（按 `(generation_token, req_id)` 隔离，杜绝跨代并发覆盖或错配）。
+static PENDING_TRANSLATE_RESULTS: OnceLock<
+    Mutex<HashMap<(u64, u64), Result<TranslateSessionState, String>>>,
+> = OnceLock::new();
+
+fn pending_translate_map()
+-> &'static Mutex<HashMap<(u64, u64), Result<TranslateSessionState, String>>> {
+    PENDING_TRANSLATE_RESULTS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub(crate) fn store_pending_translate_result(
+    generation_token: u64,
+    req_id: u64,
+    res: Result<TranslateSessionState, String>,
+) {
+    if let Ok(mut map) = pending_translate_map().lock() {
+        if map.len() >= 32 {
+            let cutoff = generation_token.saturating_sub(4);
+            map.retain(|&(tok, _), _| tok >= cutoff);
+        }
+        map.insert((generation_token, req_id), res);
+    }
+}
+
+pub(crate) fn prune_pending_translate_before(min_active_token: u64) {
+    if let Ok(mut map) = pending_translate_map().lock() {
+        map.retain(|&(tok, _), _| tok >= min_active_token);
+    }
+}
+
+fn take_pending_translate_result(
+    generation_token: u64,
+    req_id: u64,
+) -> Option<Result<TranslateSessionState, String>> {
+    let mut map = pending_translate_map().lock().ok()?;
+    map.retain(|&(tok, _), _| tok >= generation_token);
+    map.remove(&(generation_token, req_id))
+}
+
+fn escape_ci_literal_regex(query: &str) -> String {
+    let mut out = String::with_capacity(query.len() + 12);
+    out.push_str("(?i)");
+    for ch in query.chars() {
+        if matches!(
+            ch,
+            '\\' | '.' | '+' | '*' | '?' | '(' | ')' | '|' | '[' | ']' | '{' | '}' | '^' | '$'
+        ) {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn escape_regex_replacement_literal(rep: &str) -> String {
+    rep.replace('$', "$$")
+}
+
+/// OCR 结果工作台原生窗口实例。
+#[derive(Debug, Clone)]
+pub struct OcrResultWindow {
+    pub visible: bool,
+    pub maximized: bool,
+    pub view_mode: OcrViewMode,
+    pub inplace_style: OcrInPlaceStyle,
+    pub window_rect: PixelRect,
+    pub restore_rect: PixelRect,
+    pub zoom: f32,
+    pub pan_x: f32,
+    pub pan_y: f32,
+    pub dpi_scale: f32,
+    pub image: Option<OcrImage>,
+    pub document: OcrWorkbenchDocument,
+    pub search_query: String,
+    pub replace_pattern: String,
+    pub generation_token: u64,
+    pub hwnd_raw: usize,
+
+    // Phase 3 工作台扩展状态
+    pub always_on_top: bool,
+    pub active_engine: String,
+    pub source_lang_label: String,
+    pub target_lang_label: String,
+    pub elapsed_ms: i64,
+    pub merge_paragraphs: bool,
+    pub table_preview_mode: bool,
+    pub show_find_bar: bool,
+    pub find_focus_field: u8,
+    pub find_cursor_char: usize,
+    pub replace_cursor_char: usize,
+    pub find_matches: Vec<FindMatchSpan>,
+    pub find_active_idx: usize,
+
+    pub ocr_lines: Vec<OcrResult>,
+    pub ocr_line_boxes: Vec<OcrLineBox>,
+    pub canvas_sel_anchor: Option<(usize, usize)>,
+    pub canvas_sel_caret: Option<(usize, usize)>,
+    pub selected_canvas_lines: Vec<usize>,
+    pub hover_canvas_line: Option<usize>,
+    pub is_panning_canvas: bool,
+    pub pan_start_pt: (f32, f32),
+    pub pan_start_offset: (f32, f32),
+    pub is_marquee_selecting: bool,
+    pub marquee_start: (f32, f32),
+    pub marquee_curr: (f32, f32),
+
+    pub translate_state: TranslateSessionState,
+    pub showing_translated: bool,
+    pub peeking_original: bool,
+    pub translate_in_flight: bool,
+
+    pub text_anchor: DocumentTextPos,
+    pub text_caret: DocumentTextPos,
+    pub has_caret: bool,
+    pub is_selecting_text: bool,
+    pub selected_row_anchor: i32,
+    pub selected_row_end: i32,
+    pub is_selecting_rows: bool,
+    pub text_scroll_y: f32,
+    pub text_max_scroll: f32,
+    pub text_total_height: f32,
+
+    pub ime_composing: bool,
+    pub ime_comp_str: String,
+    pub ime_comp_cursor_chars: usize,
+    pub pending_high_surrogate: Option<u16>,
+
+    pub hover_header_action: Option<HeaderAction>,
+    pub hover_zoom_btn: OcrZoomBarButton,
+    pub hover_sub_action: Option<SubBarAction>,
+    pub hover_line_index: Option<usize>,
+    pub hover_line_copy_btn: Option<usize>,
+    pub copied_line_index: Option<usize>,
+    pub copied_feedback_until_ms: u64,
+    pub transient_notice: String,
+    pub transient_notice_until_ms: u64,
+    pub dragging_scrollbar: bool,
+    pub scrollbar_drag_offset: f32,
+
+    pub(crate) cached_source_bgra: Option<ImageBuf>,
+    pub(crate) cached_header_items: Vec<HeaderHitItem>,
+    pub(crate) cached_sub_items: Vec<SubHitItem>,
+    pub(crate) cached_block_copy_rects: Vec<(usize, FloatRect)>,
+    pub(crate) cached_row_rects: Vec<(usize, FloatRect)>,
+    pub(crate) cached_find_rect: FloatRect,
+    pub(crate) cached_replace_rect: FloatRect,
+    pub(crate) cached_scrollbar_track: FloatRect,
+    pub(crate) cached_scrollbar_thumb: FloatRect,
+    pub(crate) cached_footer_copy_rect: FloatRect,
+    pub(crate) cached_footer_md_rect: FloatRect,
+    pub(crate) cached_footer_close_rect: FloatRect,
+}
+
+impl Default for OcrResultWindow {
+    fn default() -> Self {
+        let initial = PixelRect::new(160, 100, 1040, 680);
+        Self {
+            visible: false,
+            maximized: false,
+            view_mode: OcrViewMode::Split,
+            inplace_style: OcrInPlaceStyle::Overlay,
+            window_rect: initial,
+            restore_rect: initial,
+            zoom: OcrResultViewMath::DEFAULT_CANVAS_ZOOM,
+            pan_x: 0.0,
+            pan_y: 0.0,
+            dpi_scale: 1.0,
+            image: None,
+            document: OcrWorkbenchDocument::new(),
+            search_query: String::new(),
+            replace_pattern: String::new(),
+            generation_token: 0,
+            hwnd_raw: 0,
+
+            always_on_top: false,
+            active_engine: String::new(),
+            source_lang_label: "Auto".to_string(),
+            target_lang_label: String::new(),
+            elapsed_ms: 0,
+            merge_paragraphs: false,
+            table_preview_mode: false,
+            show_find_bar: false,
+            find_focus_field: 0,
+            find_cursor_char: 0,
+            replace_cursor_char: 0,
+            find_matches: Vec::new(),
+            find_active_idx: 0,
+
+            ocr_lines: Vec::new(),
+            ocr_line_boxes: Vec::new(),
+            canvas_sel_anchor: None,
+            canvas_sel_caret: None,
+            selected_canvas_lines: Vec::new(),
+            hover_canvas_line: None,
+            is_panning_canvas: false,
+            pan_start_pt: (0.0, 0.0),
+            pan_start_offset: (0.0, 0.0),
+            is_marquee_selecting: false,
+            marquee_start: (0.0, 0.0),
+            marquee_curr: (0.0, 0.0),
+
+            translate_state: TranslateSessionState::default(),
+            showing_translated: false,
+            peeking_original: false,
+            translate_in_flight: false,
+
+            text_anchor: DocumentTextPos::default(),
+            text_caret: DocumentTextPos::default(),
+            has_caret: false,
+            is_selecting_text: false,
+            selected_row_anchor: -1,
+            selected_row_end: -1,
+            is_selecting_rows: false,
+            text_scroll_y: 0.0,
+            text_max_scroll: 0.0,
+            text_total_height: 0.0,
+
+            ime_composing: false,
+            ime_comp_str: String::new(),
+            ime_comp_cursor_chars: 0,
+            pending_high_surrogate: None,
+
+            hover_header_action: None,
+            hover_zoom_btn: OcrZoomBarButton::None,
+            hover_sub_action: None,
+            hover_line_index: None,
+            hover_line_copy_btn: None,
+            copied_line_index: None,
+            copied_feedback_until_ms: 0,
+            transient_notice: String::new(),
+            transient_notice_until_ms: 0,
+            dragging_scrollbar: false,
+            scrollbar_drag_offset: 0.0,
+
+            cached_source_bgra: None,
+            cached_header_items: Vec::new(),
+            cached_sub_items: Vec::new(),
+            cached_block_copy_rects: Vec::new(),
+            cached_row_rects: Vec::new(),
+            cached_find_rect: FloatRect::default(),
+            cached_replace_rect: FloatRect::default(),
+            cached_scrollbar_track: FloatRect::default(),
+            cached_scrollbar_thumb: FloatRect::default(),
+            cached_footer_copy_rect: FloatRect::default(),
+            cached_footer_md_rect: FloatRect::default(),
+            cached_footer_close_rect: FloatRect::default(),
+        }
+    }
+}
+
+impl OcrResultWindow {
+    /// 载入新一轮截图与识别结果并打开对比工作台（更新代数令牌防旧异步回调幽灵重弹）。
+    pub fn open_with_extraction(&mut self, image: OcrImage, page: OcrPageExtraction) -> u64 {
+        self.generation_token = self.generation_token.wrapping_add(1);
+        prune_pending_translate_before(self.generation_token);
+        let raw_text = page
+            .lines
+            .iter()
+            .map(|l| l.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        self.ocr_lines = page.lines.clone();
+        self.ocr_line_boxes = canvas_view::build_ocr_line_boxes(&self.ocr_lines);
+        self.document.load(
+            page.lines,
+            raw_text,
+            OcrTextSource::Body,
+            OcrLineBreakMode::Preserve,
+            self.merge_paragraphs,
+        );
+        self.active_engine = if page.active_engine.trim().is_empty() {
+            "windows_ocr".to_string()
+        } else {
+            page.active_engine
+        };
+        self.elapsed_ms = page.elapsed_ms;
+        self.source_lang_label = self
+            .ocr_line_boxes
+            .first()
+            .map(|b| b.detected_lang.clone())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "Auto".to_string());
+        self.target_lang_label = OverlayI18n::global().dwrite_locale().to_string();
+
+        self.cached_source_bgra = ocr_image_to_bgra_buf(&image);
+        self.image = Some(image);
+        self.zoom = OcrResultViewMath::DEFAULT_CANVAS_ZOOM;
+        self.pan_x = 0.0;
+        self.pan_y = 0.0;
+        self.visible = true;
+
+        self.translate_state = TranslateSessionState::default();
+        self.showing_translated = false;
+        self.peeking_original = false;
+        self.translate_in_flight = false;
+        self.table_preview_mode = false;
+        self.canvas_sel_anchor = None;
+        self.canvas_sel_caret = None;
+        self.selected_canvas_lines.clear();
+        self.hover_canvas_line = None;
+        self.text_anchor = DocumentTextPos::default();
+        self.text_caret = DocumentTextPos::default();
+        self.has_caret = false;
+        self.selected_row_anchor = -1;
+        self.selected_row_end = -1;
+        self.text_scroll_y = 0.0;
+        self.hover_line_index = None;
+        self.hover_line_copy_btn = None;
+        self.copied_line_index = None;
+        self.transient_notice.clear();
+        workbench_pane::recompute_find_matches(self);
+
+        let font_min_px = OverlayThemeHub::global().scaled_font_px(12.0);
+        let _ = self.render_workbench_window();
+        t3k_info!(
+            "OCR 工作台打开: gen={}, mode={:?}, font_min_px={:.1}",
+            self.generation_token,
+            self.view_mode,
+            font_min_px
+        );
+        self.generation_token
+    }
+
+    pub fn render_workbench_window(&mut self) -> Result<(), String> {
+        render::render_live_window(self)
+    }
+
+    pub fn set_view_mode(&mut self, mode: OcrViewMode) {
+        self.view_mode = mode;
+        if self.visible {
+            let _ = self.render_workbench_window();
+        }
+    }
+
+    pub fn set_inplace_style(&mut self, style: OcrInPlaceStyle) {
+        self.inplace_style = style;
+        if self.visible {
+            let _ = self.render_workbench_window();
+        }
+    }
+
+    pub fn apply_search_replace(&mut self, query: &str, replacement: &str) -> usize {
+        self.search_query = query.to_string();
+        self.replace_pattern = replacement.to_string();
+        self.find_cursor_char = self.search_query.chars().count();
+        self.replace_cursor_char = self.replace_pattern.chars().count();
+        let trimmed = self.search_query.trim();
+        if trimmed.is_empty() {
+            self.find_matches.clear();
+            return 0;
+        }
+        let count = workbench_pane::count_literal_matches_in_doc(&self.document, trimmed);
+        let escaped_pat = escape_ci_literal_regex(trimmed);
+        let escaped_rep = escape_regex_replacement_literal(&self.replace_pattern);
+        let (mut changed, _) = self.document.regex_replace(&escaped_pat, &escaped_rep);
+        if !changed && count > 0 {
+            // 若 Unicode 大小写折叠跨度与简单大小写不同（如 'ß' vs 'ẞ'），按字面匹配跨度逐行逆序替换
+            let mut spans = Vec::new();
+            for (r_idx, row) in self.document.rows().iter().enumerate() {
+                for (b0, b1) in workbench_pane::find_literal_matches_in_str(&row.text, trimmed) {
+                    spans.push((r_idx, b0, b1));
+                }
+            }
+            for (r_idx, b0, b1) in spans.into_iter().rev() {
+                if let Some(row) = self.document.rows().get(r_idx) {
+                    let c0 = workbench_pane::byte_to_char_idx(&row.text, b0);
+                    let c1 = workbench_pane::byte_to_char_idx(&row.text, b1);
+                    let out = self.document.insert_text(
+                        DocumentTextPos::new(r_idx as i32, c0),
+                        DocumentTextPos::new(r_idx as i32, c1),
+                        &self.replace_pattern,
+                    );
+                    if out.changed {
+                        changed = true;
+                    }
+                }
+            }
+        }
+        workbench_pane::recompute_find_matches(self);
+        if changed && self.visible {
+            let _ = self.render_workbench_window();
+        }
+        count
+    }
+
+    /// 计算右上角原生三连控矢量按钮布局（最小化 / 最大化还原 / 关闭）。
+    pub fn chrome_buttons_layout(&self) -> WindowChromeButtonsLayout {
+        let header_h = HEADER_HEIGHT_BASE * self.dpi_scale.max(1.0);
+        OcrResultViewMath::compute_window_chrome_buttons(
+            self.window_rect.width as f32,
+            0.0,
+            header_h,
+            self.dpi_scale,
+        )
+    }
+
+    /// 处理顶栏三连控点击：最小化、安全多屏最大化/还原或关闭。
+    pub fn handle_chrome_button(
+        &mut self,
+        x: f32,
+        y: f32,
+        work_area: PixelRect,
+    ) -> WindowChromeButton {
+        let btn = self.chrome_buttons_layout().hit_test(x, y);
+        match btn {
+            WindowChromeButton::MaximizeRestore => self.toggle_maximize_restore(work_area),
+            WindowChromeButton::Minimize => self.minimize_window(),
+            WindowChromeButton::Close => self.close(),
+            WindowChromeButton::None => {}
+        }
+        btn
+    }
+
+    pub fn toggle_maximize_restore(&mut self, work_area: PixelRect) {
+        if self.maximized {
+            self.maximized = false;
+            self.window_rect = OcrResultViewMath::compute_restored_window_rect(
+                self.restore_rect,
+                work_area,
+                MIN_WINDOW_W_DIP,
+                MIN_WINDOW_H_DIP,
+                1040,
+                680,
+            );
+            if !cfg!(test) && self.hwnd_raw != 0 {
+                let hwnd = HWND(self.hwnd_raw as *mut c_void);
+                if unsafe { IsWindow(Some(hwnd)).as_bool() } {
+                    unsafe {
+                        let _ = ShowWindow(hwnd, SW_RESTORE);
+                    }
+                    let radius = (10.0 * self.dpi_scale.max(1.0)).round() as i32;
+                    let _ = apply_overlay_rounded_corners(
+                        hwnd,
+                        self.window_rect.width,
+                        self.window_rect.height,
+                        radius,
+                    );
+                }
+            }
+        } else {
+            self.restore_rect = self.window_rect;
+            self.maximized = true;
+            self.window_rect = OcrResultViewMath::compute_maximized_work_area_rect(
+                work_area,
+                MIN_WINDOW_W_DIP,
+                MIN_WINDOW_H_DIP,
+            );
+            if !cfg!(test) && self.hwnd_raw != 0 {
+                let hwnd = HWND(self.hwnd_raw as *mut c_void);
+                if unsafe { IsWindow(Some(hwnd)).as_bool() } {
+                    unsafe {
+                        let _ = ShowWindow(hwnd, SW_MAXIMIZE);
+                    }
+                    let _ = apply_overlay_rounded_corners(
+                        hwnd,
+                        self.window_rect.width,
+                        self.window_rect.height,
+                        0,
+                    );
+                }
+            }
+        }
+        if self.visible {
+            let _ = self.render_workbench_window();
+        }
+    }
+
+    pub fn minimize_window(&mut self) {
+        if !cfg!(test) && self.hwnd_raw != 0 {
+            let hwnd = HWND(self.hwnd_raw as *mut c_void);
+            if unsafe { IsWindow(Some(hwnd)).as_bool() } {
+                unsafe {
+                    let _ = ShowWindow(hwnd, SW_MINIMIZE);
+                }
+            }
+        }
+    }
+
+    pub fn toggle_always_on_top(&mut self) {
+        self.always_on_top = !self.always_on_top;
+        if !cfg!(test) && self.hwnd_raw != 0 {
+            let hwnd = HWND(self.hwnd_raw as *mut c_void);
+            if unsafe { IsWindow(Some(hwnd)).as_bool() } {
+                let z = if self.always_on_top {
+                    HWND_TOPMOST
+                } else {
+                    HWND_NOTOPMOST
+                };
+                unsafe {
+                    let _ = SetWindowPos(
+                        hwnd,
+                        Some(z),
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                    );
+                }
+            }
+        }
+        let i18n = OverlayI18n::global();
+        let notice = if self.always_on_top {
+            i18n.tr("窗口已置顶", "Window pinned on top")
+        } else {
+            i18n.tr("已取消窗口置顶", "Window unpinned")
+        };
+        self.set_transient_notice(notice, 1600);
+        if self.visible {
+            let _ = self.render_workbench_window();
+        }
+    }
+
+    pub fn toggle_merge_paragraphs(&mut self) {
+        self.merge_paragraphs = !self.merge_paragraphs;
+        let _ = self.document.set_merge_paragraphs(self.merge_paragraphs);
+        self.text_scroll_y = 0.0;
+        self.has_caret = false;
+        workbench_pane::recompute_find_matches(self);
+        if self.visible {
+            let _ = self.render_workbench_window();
+        }
+    }
+
+    pub fn toggle_table_preview(&mut self) {
+        if self.document.has_table() {
+            self.table_preview_mode = !self.table_preview_mode;
+            if self.table_preview_mode && self.view_mode == OcrViewMode::InPlace {
+                self.view_mode = OcrViewMode::Split;
+            }
+            if self.visible {
+                let _ = self.render_workbench_window();
+            }
+        }
+    }
+
+    /// 当前画布区域矩形（依 `view_mode` 自动拆分左画布 / 全画布 / 纯文本模式无画布）。
+    pub fn canvas_pane_rect(&self) -> FloatRect {
+        canvas_view::canvas_pane_rect(self)
+    }
+
+    /// 计算 50%~500% 缩放后图像布局与防越界平移包络。
+    pub fn current_canvas_metrics(&self) -> OcrCanvasImageMetrics {
+        canvas_view::current_canvas_metrics(self)
+    }
+
+    /// 以鼠标指针为锚点进行无级滚轮缩放（保持锚点原图像素坐标原地不动）。
+    pub fn zoom_at_cursor(&mut self, anchor_x: f32, anchor_y: f32, wheel_delta: i32) {
+        let Some(ref img) = self.image else {
+            return;
+        };
+        let old_zoom = self.zoom;
+        let new_zoom = OcrResultViewMath::step_wheel_zoom(old_zoom, wheel_delta);
+        let new_pan = OcrResultViewMath::compute_centered_zoom_pan(
+            self.canvas_pane_rect(),
+            img.width as i32,
+            img.height as i32,
+            old_zoom,
+            new_zoom,
+            self.pan_x,
+            self.pan_y,
+            anchor_x,
+            anchor_y,
+            self.dpi_scale,
+            44.0,
+        );
+        self.zoom = new_zoom;
+        self.pan_x = new_pan.x;
+        self.pan_y = new_pan.y;
+        if self.visible {
+            let _ = self.render_workbench_window();
+        }
+    }
+
+    /// 底部悬浮微晶缩放条几何布局（兼容外部视图与测试）。
+    pub fn zoom_bar_layout(&self) -> OcrCanvasZoomBarLayout {
+        canvas_view::zoom_bar_layout(self)
+    }
+
+    pub fn set_transient_notice(&mut self, msg: impl Into<String>, duration_ms: u64) {
+        self.transient_notice = msg.into();
+        self.transient_notice_until_ms = now_epoch_ms().saturating_add(duration_ms);
+    }
+
+    pub fn copy_all_or_selection(&mut self) -> bool {
+        let i18n = OverlayI18n::global();
+        let text = self.resolve_effective_copy_text();
+        if text.is_empty() {
+            self.set_transient_notice(i18n.tr("未识别到文字", "No text recognized"), 1600);
+            return false;
+        }
+        let ok = write_unicode_text_to_clipboard(&text);
+        let msg = if ok {
+            self.copied_feedback_until_ms = now_epoch_ms().saturating_add(1600);
+            i18n.tr("已复制到剪贴板", "Copied")
+        } else {
+            i18n.tr("复制失败", "Copy failed")
+        };
+        self.set_transient_notice(msg, 1600);
+        if self.visible {
+            let _ = self.render_workbench_window();
+        }
+        ok
+    }
+
+    pub fn resolve_effective_copy_text(&self) -> String {
+        if self.view_mode == OcrViewMode::InPlace && self.showing_translated {
+            let joined = self.translate_state.translated_lines.join("\n");
+            if !joined.trim().is_empty() {
+                return joined;
+            }
+        }
+        let canvas_sel = canvas_view::selected_canvas_text(self);
+        if !canvas_sel.is_empty()
+            && (self.view_mode == OcrViewMode::InPlace
+                || (self.view_mode == OcrViewMode::Split && !self.has_text_selection()))
+        {
+            return canvas_sel;
+        }
+        let text_sel = workbench_pane::selected_text_or_rows_utf8(self);
+        if !text_sel.is_empty() {
+            return text_sel;
+        }
+        if self.showing_translated
+            && self.document.translation_pane.showing_translated
+            && !self.document.translation_pane.translated_text.is_empty()
+        {
+            return self.document.translation_pane.translated_text.clone();
+        }
+        self.document.text_utf8().to_string()
+    }
+
+    #[inline]
+    pub fn has_text_selection(&self) -> bool {
+        (self.has_caret && self.text_anchor != self.text_caret) || self.selected_row_anchor >= 0
+    }
+
+    /// 0ms 升格当前图像（含原位译文图）为常驻桌面贴图。
+    pub fn promote_to_pin(&mut self) -> bool {
+        let active = self.active_canvas_image_buf().cloned();
+        let Some(buf) = active else {
+            return false;
+        };
+        let w = buf.width().max(1);
+        let h = buf.height().max(1);
+        let pin_id = (self.window_rect.x as u64 & 0xFFFF)
+            .wrapping_mul(1_000_003)
+            .wrapping_add(self.generation_token)
+            .max(1);
+        let entry = RestoredPinEntry {
+            record: LedgerPinRecord {
+                pin_id,
+                rect: LedgerRectDto {
+                    x: self.window_rect.x + 24,
+                    y: self.window_rect.y + 48,
+                    width: w as i32,
+                    height: h as i32,
+                },
+                dpi: (96.0 * self.dpi_scale.max(1.0)).round() as u32,
+                opacity: 1.0,
+                zoom_scale: 1.0,
+                collapsed: false,
+                locked: false,
+                click_through: false,
+                group_id: String::new(),
+                note_text: if self.showing_translated {
+                    self.translate_state.translated_lines.join(" ")
+                } else {
+                    String::new()
+                },
+                shm_mapping_name: String::new(),
+                sidecar_key: String::new(),
+                width: w,
+                height: h,
+                stride: w * 4,
+                color_profile_crc: 0,
+                ..Default::default()
+            },
+            image: buf,
+            no_activate: true,
+        };
+        apply_restored_pins_from_ledger(&[entry]);
+        self.close();
+        true
+    }
+
+    pub fn active_canvas_image_buf(&self) -> Option<&ImageBuf> {
+        if self.showing_translated && !self.peeking_original {
+            if let Some(ref tr) = self.translate_state.rendered_translated {
+                return Some(tr);
+            }
+        }
+        self.cached_source_bgra.as_ref()
+    }
+
+    /// 触发或切换 P1 RPC `"overlay.translateBatch"` 原位批量翻译（携带 `generation_token` 防过期覆盖）。
+    pub fn trigger_translate(&mut self) {
+        let i18n = OverlayI18n::global();
+        if self.showing_translated {
+            self.showing_translated = false;
+            self.peeking_original = false;
+            self.document.translation_pane.showing_translated = false;
+            self.set_transient_notice(
+                i18n.tr("原图对照 (Tab 切译图)", "Original (Tab: Translated)"),
+                1800,
+            );
+            if self.visible {
+                let _ = self.render_workbench_window();
+            }
+            return;
+        }
+        if !self.translate_state.translated_lines.is_empty() {
+            self.showing_translated = true;
+            self.peeking_original = false;
+            self.document.translation_pane.showing_translated = true;
+            self.set_transient_notice(
+                i18n.tr("译图模式 (Tab 切原图)", "Translated (Tab: Original)"),
+                1800,
+            );
+            if self.visible {
+                let _ = self.render_workbench_window();
+            }
+            return;
+        }
+        if self.translate_in_flight {
+            return;
+        }
+        let Some(img) = self.cached_source_bgra.clone() else {
+            return;
+        };
+        if self.ocr_line_boxes.is_empty() {
+            self.set_transient_notice(i18n.tr("无可翻译文字", "No text to translate"), 1600);
+            return;
+        }
+        if !OverlayIpcClient::global().has_pipe_session() {
+            self.set_transient_notice(
+                i18n.tr("翻译失败，请稍后重试", "Translation failed"),
+                2000,
+            );
+            if self.visible {
+                let _ = self.render_workbench_window();
+            }
+            return;
+        }
+
+        let token = self.generation_token;
+        let boxes = self.ocr_line_boxes.clone();
+        let target_lang = i18n.dwrite_locale().to_string();
+        let hwnd_raw = self.hwnd_raw;
+        let cur_doc_text = self.document.text_utf8().to_string();
+        let req_id = self
+            .document
+            .translation_pane
+            .begin_request(cur_doc_text);
+        self.translate_in_flight = true;
+        self.set_transient_notice(i18n.tr("正在翻译...", "Translating..."), 10_000);
+        if self.visible {
+            let _ = self.render_workbench_window();
+        }
+
+        let _ = std::thread::Builder::new()
+            .name("t3k-ocr-wb-tr".to_string())
+            .spawn(move || {
+                let res = run_inplace_translate_with_boxes(&img, boxes, &target_lang, None);
+                store_pending_translate_result(token, req_id, res);
+                if hwnd_raw != 0 {
+                    unsafe {
+                        let _ = PostMessageW(
+                            Some(HWND(hwnd_raw as *mut c_void)),
+                            WM_APP_OCR_TRANSLATE_DONE,
+                            WPARAM(req_id as usize),
+                            LPARAM(token as isize),
+                        );
+                    }
+                }
+            });
+    }
+
+    pub fn consume_pending_translate_result(&mut self, req_id: u64) {
+        self.consume_pending_translate_result_with_token(req_id, None);
+    }
+
+    pub fn consume_pending_translate_result_with_token(
+        &mut self,
+        req_id: u64,
+        posted_token: Option<u64>,
+    ) {
+        if let Some(tok) = posted_token
+            && tok != self.generation_token
+        {
+            if let Ok(mut map) = pending_translate_map().lock() {
+                map.remove(&(tok, req_id));
+                map.retain(|&(t, _), _| t >= self.generation_token);
+            }
+            return;
+        }
+        let Some(res) = take_pending_translate_result(self.generation_token, req_id) else {
+            return;
+        };
+        if !self.visible {
+            return;
+        }
+        if req_id != self.document.translation_pane.request_id {
+            return;
+        }
+        self.translate_in_flight = false;
+        let i18n = OverlayI18n::global();
+        match res {
+            Ok(state) => {
+                let joined = state.translated_lines.join("\n");
+                if !state.source_lang.trim().is_empty() {
+                    self.source_lang_label = state.source_lang.clone();
+                }
+                if !state.target_lang.trim().is_empty() {
+                    self.target_lang_label = state.target_lang.clone();
+                }
+                let _ = self.document.translation_pane.complete_request(
+                    req_id,
+                    joined,
+                    self.target_lang_label.clone(),
+                );
+                self.translate_state = state;
+                self.showing_translated = true;
+                self.peeking_original = false;
+                self.set_transient_notice(
+                    i18n.tr("译图模式 (Tab 切原图)", "Translated (Tab: Original)"),
+                    2000,
+                );
+            }
+            Err(err) => {
+                let _ = self.document.translation_pane.fail_request(req_id);
+                t3k_warn!("OCR 工作台原位翻译失败: {err}");
+                self.set_transient_notice(
+                    i18n.tr("翻译失败，请稍后重试", "Translation failed"),
+                    2400,
+                );
+            }
+        }
+        let _ = self.render_workbench_window();
+    }
+
+    /// 经 P4 `"shell-dialog"` Worker 导出 Markdown 文档（Rule H1 严禁进程内文件对话框）。
+    pub fn export_markdown_via_worker(&mut self) {
+        let i18n = OverlayI18n::global();
+        let md_content = self.build_markdown_export_string();
+        if md_content.trim().is_empty() {
+            self.set_transient_notice(i18n.tr("未识别到文字", "No text recognized"), 1600);
+            return;
+        }
+        let default_name = format!("Tools3000_OCR_{}.md", now_epoch_ms());
+        let init_dir = resolve_capture_save_dir();
+        if !OverlayIpcClient::global().has_pipe_session() {
+            let out_path = init_dir.join(&default_name);
+            let ok = atomic_write_str(&out_path, &md_content).is_ok();
+            let msg = if ok {
+                i18n.tr("已导出 Markdown", "Markdown exported")
+            } else {
+                i18n.tr("导出 Markdown 失败", "Markdown export failed")
+            };
+            self.set_transient_notice(msg, 2200);
+            if self.visible {
+                let _ = self.render_workbench_window();
+            }
+            return;
+        }
+
+        let token = self.generation_token;
+        let hwnd_raw = self.hwnd_raw;
+        let params = json!({
+            "mode": "saveFile",
+            "title": i18n.tr("导出 MD", "Export MD"),
+            "ownerHwnd": hwnd_raw as u64,
+            "initialDirectory": init_dir.display().to_string(),
+            "defaultFileName": default_name,
+            "defaultExtension": "md",
+            "filters": [
+                { "label": "Markdown (*.md)", "pattern": "*.md" }
+            ]
+        });
+        let _ = OverlayIpcClient::global().delegate_to_worker(
+            "shell-dialog",
+            "saveFile",
+            params,
+            move |resp| {
+                let accepted = resp.get("accepted").and_then(Value::as_bool) == Some(true);
+                let selected = resp
+                    .get("selectedPath")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("");
+                if !accepted || selected.is_empty() {
+                    return;
+                }
+                let mut out_path = PathBuf::from(selected);
+                if out_path.extension().is_none() {
+                    out_path.set_extension("md");
+                }
+                let ok = atomic_write_str(&out_path, &md_content).is_ok();
+                if let Ok(mut g) = global_ocr_result_window().try_lock()
+                    && g.generation_token == token
+                {
+                    let msg = if ok {
+                        OverlayI18n::global().tr("已导出 Markdown", "Markdown exported")
+                    } else {
+                        OverlayI18n::global().tr("导出 Markdown 失败", "Markdown export failed")
+                    };
+                    g.set_transient_notice(msg, 2200);
+                }
+                if hwnd_raw != 0 {
+                    unsafe {
+                        let _ = PostMessageW(
+                            Some(HWND(hwnd_raw as *mut c_void)),
+                            windows::Win32::UI::WindowsAndMessaging::WM_PAINT,
+                            WPARAM(0),
+                            LPARAM(0),
+                        );
+                    }
+                }
+            },
+        );
+    }
+
+    pub fn build_markdown_export_string(&self) -> String {
+        let table = self.document.effective_table();
+        if self.table_preview_mode && table.is_table {
+            return table.to_markdown();
+        }
+        let body = self.document.text_utf8();
+        if self.showing_translated && !self.translate_state.translated_lines.is_empty() {
+            let mut out = String::new();
+            for (idx, line) in self.ocr_lines.iter().enumerate() {
+                if !out.is_empty() {
+                    out.push_str("\n\n");
+                }
+                out.push_str(&line.text);
+                if let Some(tr) = self.translate_state.translated_lines.get(idx)
+                    && !tr.trim().is_empty()
+                {
+                    out.push_str("\n> ");
+                    out.push_str(tr.trim());
+                }
+            }
+            if !out.is_empty() {
+                return out;
+            }
+        }
+        body.to_string()
+    }
+
+    /// 经 P4 `"shell-dialog"` Worker 导出 UTF-8 BOM CSV 表格（Rule H1 合规）。
+    pub fn export_csv_via_worker(&mut self) {
+        let i18n = OverlayI18n::global();
+        let table: OcrTableGrid = self.document.effective_table();
+        if !table.is_table {
+            return;
+        }
+        let csv_content = table.to_csv(true);
+        let default_name = format!("Tools3000_Table_{}.csv", now_epoch_ms());
+        let init_dir = resolve_capture_save_dir();
+
+        if !OverlayIpcClient::global().has_pipe_session() {
+            let out_path = init_dir.join(&default_name);
+            let ok = atomic_write_str(&out_path, &csv_content).is_ok();
+            let msg = if ok {
+                i18n.tr("CSV 表格已导出", "CSV exported")
+            } else {
+                i18n.tr("CSV 导出失败", "CSV export failed")
+            };
+            self.set_transient_notice(msg, 2200);
+            if self.visible {
+                let _ = self.render_workbench_window();
+            }
+            return;
+        }
+
+        let token = self.generation_token;
+        let hwnd_raw = self.hwnd_raw;
+        let params = json!({
+            "mode": "saveFile",
+            "title": i18n.tr("导出 CSV", "Export CSV"),
+            "ownerHwnd": hwnd_raw as u64,
+            "initialDirectory": init_dir.display().to_string(),
+            "defaultFileName": default_name,
+            "defaultExtension": "csv",
+            "filters": [
+                { "label": i18n.tr("CSV 表格 (*.csv)", "CSV Spreadsheet (*.csv)"), "pattern": "*.csv" }
+            ]
+        });
+        let _ = OverlayIpcClient::global().delegate_to_worker(
+            "shell-dialog",
+            "saveFile",
+            params,
+            move |resp| {
+                let accepted = resp.get("accepted").and_then(Value::as_bool) == Some(true);
+                let selected = resp
+                    .get("selectedPath")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("");
+                if !accepted || selected.is_empty() {
+                    return;
+                }
+                let mut out_path = PathBuf::from(selected);
+                if out_path.extension().is_none() {
+                    out_path.set_extension("csv");
+                }
+                let ok = atomic_write_str(&out_path, &csv_content).is_ok();
+                if let Ok(mut g) = global_ocr_result_window().try_lock()
+                    && g.generation_token == token
+                {
+                    let msg = if ok {
+                        OverlayI18n::global().tr("CSV 表格已导出", "CSV exported")
+                    } else {
+                        OverlayI18n::global().tr("CSV 导出失败", "CSV export failed")
+                    };
+                    g.set_transient_notice(msg, 2200);
+                }
+                if hwnd_raw != 0 {
+                    unsafe {
+                        let _ = PostMessageW(
+                            Some(HWND(hwnd_raw as *mut c_void)),
+                            windows::Win32::UI::WindowsAndMessaging::WM_PAINT,
+                            WPARAM(0),
+                            LPARAM(0),
+                        );
+                    }
+                }
+            },
+        );
+    }
+
+    pub fn close(&mut self) {
+        self.generation_token = self.generation_token.wrapping_add(1);
+        prune_pending_translate_before(self.generation_token);
+        self.translate_in_flight = false;
+        if self.visible {
+            self.visible = false;
+            hide_native_window("ocr_result_window", self.hwnd_raw);
+        }
+    }
+
+    pub fn bounding_rect_i(&self) -> RectI {
+        RectI::new(
+            self.window_rect.x,
+            self.window_rect.y,
+            self.window_rect.right(),
+            self.window_rect.bottom(),
+        )
+    }
+
+    #[inline]
+    pub fn is_window_zoomed_or_maximized(&self) -> bool {
+        if !cfg!(test) && self.hwnd_raw != 0 {
+            let hwnd = HWND(self.hwnd_raw as *mut c_void);
+            if unsafe { IsWindow(Some(hwnd)).as_bool() } {
+                return unsafe { IsZoomed(hwnd).as_bool() } || self.maximized;
+            }
+        }
+        self.maximized
+    }
+}
+
+pub fn ocr_image_to_bgra_buf(image: &OcrImage) -> Option<ImageBuf> {
+    let bgra = image.to_bgra8();
+    let mut out = ImageBuf::new_zeroed(bgra.width.max(1), bgra.height.max(1), PixelFormat::Bgra8Straight)?;
+    let n = out.as_bytes().len().min(bgra.data.len());
+    out.as_bytes_mut()[..n].copy_from_slice(&bgra.data[..n]);
+    Some(out)
+}
+
+/// M4 `--snapshot-phase3` 专用离屏 D2D 渲染导出入口（与实机 `HwndRenderSurface` 共用同一份 `draw_ocr_workbench_scene_d2d` 管线）。
+pub fn render_ocr_workbench_snapshot_to_d2d(
+    gfx: &SharedGraphics,
+    rt: &ID2D1RenderTarget,
+    rect: RectF,
+    win: &mut OcrResultWindow,
+    palette: &ThemePalette,
+) {
+    render::render_ocr_workbench_snapshot_to_d2d_impl(gfx, rt, rect, win, palette);
+}
+
+static OCR_WORKBENCH: OnceLock<Mutex<OcrResultWindow>> = OnceLock::new();
+
+pub fn global_ocr_result_window() -> &'static Mutex<OcrResultWindow> {
+    OCR_WORKBENCH.get_or_init(|| Mutex::new(OcrResultWindow::default()))
+}
+
+pub(crate) fn next_generation_guard() -> u64 {
+    static SEQ: AtomicU64 = AtomicU64::new(1);
+    SEQ.fetch_add(1, Ordering::Relaxed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use t3k_ocr::types::OcrPixelFormat;
+
+    #[test]
+    fn three_views_zoom_500_percent_and_work_area_maximize_work() {
+        let _ui_guard = crate::native_win::lock_test_ui();
+        let mut win = OcrResultWindow::default();
+        let img = OcrImage {
+            width: 800,
+            height: 600,
+            format: OcrPixelFormat::Bgra8,
+            data: vec![255; 800 * 600 * 4],
+        };
+        let page = OcrPageExtraction {
+            lines: vec![OcrResult {
+                text: "Tools3000 OCR Test".to_string(),
+                box_rect: PixelRect::new(20, 20, 220, 28),
+                ..Default::default()
+            }],
+            active_engine: "windows_ocr".to_string(),
+            elapsed_ms: 14,
+            ..Default::default()
+        };
+        let gen1 = win.open_with_extraction(img, page);
+        assert!(win.visible && gen1 >= 1);
+        assert_eq!(win.ocr_line_boxes.len(), 1);
+        assert_eq!(
+            win.ocr_line_boxes[0].char_boxes.len(),
+            "Tools3000 OCR Test".chars().count()
+        );
+
+        win.set_view_mode(OcrViewMode::InPlace);
+        assert!(win.canvas_pane_rect().width() > 900.0);
+
+        for _ in 0..16 {
+            win.zoom_at_cursor(400.0, 300.0, 120);
+        }
+        assert_eq!(OcrResultViewMath::zoom_percent(win.zoom), 500);
+
+        let work = PixelRect::new(0, 0, 1920, 1040);
+        let btns = win.chrome_buttons_layout();
+        let hit = win.handle_chrome_button(
+            (btns.maximize_rect.left + btns.maximize_rect.right) * 0.5,
+            (btns.maximize_rect.top + btns.maximize_rect.bottom) * 0.5,
+            work,
+        );
+        assert_eq!(hit, WindowChromeButton::MaximizeRestore);
+        assert!(win.maximized);
+        assert_eq!(win.window_rect, work);
+
+        // 验证翻译防幽灵重弹：close 后递增 generation_token，旧 token 回调静默丢弃
+        let prev_gen = win.generation_token;
+        win.close();
+        assert!(win.generation_token > prev_gen);
+        assert!(!win.visible);
+        crate::native_win::destroy_native_window("ocr_result_window", &mut win.hwnd_raw);
+    }
+
+    #[test]
+    fn find_replace_table_csv_and_offscreen_d2d_snapshot_work() {
+        let _ui_guard = crate::native_win::lock_test_ui();
+        let mut win = OcrResultWindow::default();
+        let img = OcrImage {
+            width: 640,
+            height: 400,
+            format: OcrPixelFormat::Bgra8,
+            data: vec![242; 640 * 400 * 4],
+        };
+        let page = OcrPageExtraction {
+            lines: vec![
+                OcrResult::new("Item", 0.99, PixelRect::new(20, 20, 80, 24)),
+                OcrResult::new("Price", 0.99, PixelRect::new(180, 20, 80, 24)),
+                OcrResult::new("Apple", 0.99, PixelRect::new(20, 60, 80, 24)),
+                OcrResult::new("10.0", 0.99, PixelRect::new(180, 60, 80, 24)),
+            ],
+            active_engine: "ppocr_v6_medium".to_string(),
+            elapsed_ms: 28,
+            ..Default::default()
+        };
+        win.open_with_extraction(img, page);
+        assert!(win.document.has_table());
+        let csv = win.document.effective_table().to_csv(true);
+        assert!(csv.starts_with('\u{FEFF}'));
+        assert!(csv.contains("Item,Price"));
+
+        let replaced = win.apply_search_replace("Apple", "Orange");
+        assert_eq!(replaced, 1);
+        assert!(win.document.text_utf8().contains("Orange"));
+
+        // 验证离屏 D2D 快照渲染管线零报错
+        let gfx = SharedGraphics::new().expect("SharedGraphics::new");
+        let dc_rt = gfx.create_dc_target().expect("create_dc_target");
+        let pal = OverlayThemeHub::global().current_palette();
+        unsafe {
+            use windows::Win32::Foundation::RECT;
+            use windows::Win32::Graphics::Gdi::{
+                BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection,
+                DIB_RGB_COLORS, DeleteDC, DeleteObject, SelectObject,
+            };
+            use windows::core::Interface;
+
+            let mem_dc = CreateCompatibleDC(None);
+            let bmi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: 1160,
+                    biHeight: -740,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut bits: *mut c_void = std::ptr::null_mut();
+            let dib = CreateDIBSection(Some(mem_dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0)
+                .expect("CreateDIBSection");
+            let old = SelectObject(mem_dc, dib.into());
+            let rc = RECT {
+                left: 0,
+                top: 0,
+                right: 1160,
+                bottom: 740,
+            };
+            dc_rt.BindDC(mem_dc, &rc).expect("BindDC");
+            let rt: ID2D1RenderTarget = dc_rt.cast().expect("cast rt");
+            rt.BeginDraw();
+            render_ocr_workbench_snapshot_to_d2d(
+                &gfx,
+                &rt,
+                RectF::new(0.0, 0.0, 1160.0, 740.0),
+                &mut win,
+                &pal,
+            );
+            rt.EndDraw(None, None).expect("EndDraw");
+            let _ = SelectObject(mem_dc, old);
+            let _ = DeleteObject(dib.into());
+            let _ = DeleteDC(mem_dc);
+        }
+        win.close();
+        crate::native_win::destroy_native_window("ocr_result_window", &mut win.hwnd_raw);
+    }
+
+    #[test]
+    fn generation_token_map_isolates_concurrent_translation_results() {
+        let _ui_guard = crate::native_win::lock_test_ui();
+        let mut win = OcrResultWindow::default();
+        let img = OcrImage {
+            width: 320,
+            height: 200,
+            format: OcrPixelFormat::Bgra8,
+            data: vec![245; 320 * 200 * 4],
+        };
+        let page1 = OcrPageExtraction {
+            lines: vec![OcrResult::new("First session", 0.99, PixelRect::new(10, 10, 120, 22))],
+            ..Default::default()
+        };
+        let gen1 = win.open_with_extraction(img.clone(), page1);
+        let req1 = win
+            .document
+            .translation_pane
+            .begin_request(win.document.text_utf8().to_string());
+        win.translate_in_flight = true;
+
+        // 会话 1 尚未完成即打开会话 2
+        let page2 = OcrPageExtraction {
+            lines: vec![OcrResult::new("Second session", 0.99, PixelRect::new(10, 10, 130, 22))],
+            ..Default::default()
+        };
+        let gen2 = win.open_with_extraction(img, page2);
+        assert!(gen2 > gen1);
+        let req2 = win
+            .document
+            .translation_pane
+            .begin_request(win.document.text_utf8().to_string());
+        win.translate_in_flight = true;
+
+        // 会话 2 与过期会话 1 并发写入映射，绝不互相覆盖或错配
+        let state2 = TranslateSessionState {
+            translated_lines: vec!["第二会话译文".to_string()],
+            source_lang: "en".to_string(),
+            target_lang: "zh-CN".to_string(),
+            ..Default::default()
+        };
+        let state1 = TranslateSessionState {
+            translated_lines: vec!["STALE_SESSION_1".to_string()],
+            source_lang: "en".to_string(),
+            target_lang: "zh-CN".to_string(),
+            ..Default::default()
+        };
+        store_pending_translate_result(gen2, req2, Ok(state2));
+        store_pending_translate_result(gen1, req1, Ok(state1));
+
+        // 即使跨会话 req_id 相同 (均从 1 起始)，LPARAM 携带的 gen1 也能精确拦截过期会话 1，绝不误消费会话 2
+        win.consume_pending_translate_result_with_token(req1, Some(gen1));
+        assert!(win.translate_in_flight);
+        assert!(!win.showing_translated);
+
+        // 同会话内若后续发起了更新的 req2_newer，旧 req2 不得打断或清除 in-flight
+        let req2_newer = win
+            .document
+            .translation_pane
+            .begin_request(win.document.text_utf8().to_string());
+        assert_ne!(req2, req2_newer);
+        store_pending_translate_result(gen2, req2_newer, Ok(TranslateSessionState {
+            translated_lines: vec!["最新请求译文".to_string()],
+            source_lang: "en".to_string(),
+            target_lang: "zh-CN".to_string(),
+            ..Default::default()
+        }));
+        win.consume_pending_translate_result(req2);
+        assert!(win.translate_in_flight);
+        assert!(!win.showing_translated);
+
+        // 最新会话 2 请求完整消费
+        win.consume_pending_translate_result_with_token(req2_newer, Some(gen2));
+        assert!(!win.translate_in_flight);
+        assert!(win.showing_translated);
+        assert_eq!(
+            win.translate_state.translated_lines,
+            vec!["最新请求译文".to_string()]
+        );
+
+        win.close();
+        crate::native_win::destroy_native_window("ocr_result_window", &mut win.hwnd_raw);
+    }
+}

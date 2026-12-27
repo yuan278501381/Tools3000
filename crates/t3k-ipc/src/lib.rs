@@ -27,8 +27,8 @@ pub use bridge::{
 };
 pub use duplex_host::{
     CliControlPipeNames, CliControlPipeServer, CliRequestHandler, ControlTransport,
-    DuplexPipeHostSession, InboundHostCallback, ManualResetEvent, OutboundPriority,
-    Win32CliPipeTransport,
+    DuplexPipeHostSession, InboundHostCallback, InboundHostRpcInterceptor, ManualResetEvent,
+    OutboundPriority, Win32CliPipeTransport,
 };
 pub use envelope::{
     HostEnvelope, HostPipeArgs, handoff_foreground_if_own_process_active, parse_host_pipe_args,

@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use t3k_ipc::{
     DuplexPipeHostSession, DuplexPipeNames, FrameLimit, HostEnvelope, InboundHostCallback,
-    JobObjectGuard, MessageBridge, OutboundPriority,
+    InboundHostRpcInterceptor, JobObjectGuard, MessageBridge, OutboundPriority,
 };
 use t3k_isolation::{
     RuntimeNamespace, build_medium_il_demoted_token, probe_current_process_privilege,
@@ -617,6 +617,7 @@ pub enum ResidentExitAction {
 }
 
 pub type ResidentInboundHandler = Arc<dyn Fn(ResidentRole, &HostEnvelope) + Send + Sync>;
+pub type ResidentRpcInterceptor = Arc<dyn Fn(ResidentRole, &HostEnvelope) -> bool + Send + Sync>;
 pub type ResidentSpawnListener = Arc<dyn Fn(ResidentRole, u32) + Send + Sync>;
 
 type PendingRpcMap = Arc<Mutex<HashMap<u64, Arc<(Mutex<Option<Value>>, Condvar)>>>>;
@@ -637,6 +638,7 @@ struct RegistryInner {
     active_workers: HashMap<u32, WorkerMode>,
     successor_pid: Option<u32>,
     resident_inbound_handler: Option<ResidentInboundHandler>,
+    resident_rpc_interceptor: Option<ResidentRpcInterceptor>,
     resident_spawn_listener: Option<ResidentSpawnListener>,
     pending_rpcs: PendingRpcMap,
 }
@@ -681,6 +683,7 @@ impl ManagedChildRegistry {
                 active_workers: HashMap::new(),
                 successor_pid: None,
                 resident_inbound_handler: None,
+                resident_rpc_interceptor: None,
                 resident_spawn_listener: None,
                 pending_rpcs: Arc::new(Mutex::new(HashMap::new())),
             }),
@@ -692,6 +695,13 @@ impl ManagedChildRegistry {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .resident_inbound_handler = Some(handler);
+    }
+
+    pub fn set_resident_rpc_interceptor(&self, interceptor: ResidentRpcInterceptor) {
+        self.inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .resident_rpc_interceptor = Some(interceptor);
     }
 
     pub fn set_resident_spawn_listener(&self, listener: ResidentSpawnListener) {
@@ -761,7 +771,7 @@ impl ManagedChildRegistry {
             }
         }
 
-        let (req, pipe_names_opt, inbound_opt, pending_rpcs) = {
+        let (req, pipe_names_opt, inbound_opt, rpc_intercept_opt, pending_rpcs) = {
             let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             g.manually_stopped_residents.remove(&role);
             if let Some(st) = g.residents.get(&role)
@@ -848,7 +858,8 @@ impl ManagedChildRegistry {
                 executable: g.bin_dir.join(role.executable_name()),
                 args,
                 env_vars: Self::base_env_vars(&g.namespace, &g.data_dir),
-                require_medium_il_demotion: role != ResidentRole::SearchService,
+                // 仅 GpuiHost 需强制降回 Medium-IL（保障原生 OLE 拖放）；OverlayHost 与宿主同级以支持跨提权窗口抓帧与 SendInput 自动滚动
+                require_medium_il_demotion: role == ResidentRole::GpuiHost,
                 attach_job_object: false,
                 grant_foreground_to_child: !preserve_focus && role == ResidentRole::GpuiHost,
             };
@@ -856,6 +867,7 @@ impl ManagedChildRegistry {
                 req,
                 pipe_prefix_opt.map(|(_, names)| names),
                 g.resident_inbound_handler.clone(),
+                g.resident_rpc_interceptor.clone(),
                 Arc::clone(&g.pending_rpcs),
             )
         };
@@ -883,11 +895,17 @@ impl ManagedChildRegistry {
                     handler(role, env);
                 }
             });
-            Some(DuplexPipeHostSession::start(
+            let rpc_interceptor: Option<InboundHostRpcInterceptor> = rpc_intercept_opt.map(|ic| {
+                let intercept_cb = ic;
+                Arc::new(move |env: &HostEnvelope| intercept_cb(role, env))
+                    as InboundHostRpcInterceptor
+            });
+            Some(DuplexPipeHostSession::start_with_interceptor(
                 names,
                 msg_bridge,
                 FrameLimit::Ui32MiB,
                 Some(on_inbound),
+                rpc_interceptor,
             )?)
         } else {
             None

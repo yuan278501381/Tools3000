@@ -16,8 +16,8 @@ pub mod render;
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -201,6 +201,210 @@ fn state_lock() -> &'static Mutex<RecordingIndicator> {
     INDICATOR_STATE.get_or_init(|| Mutex::new(RecordingIndicator::default()))
 }
 
+struct VideoFrameProducerHandle {
+    stop: Arc<AtomicBool>,
+    join: Option<std::thread::JoinHandle<()>>,
+}
+
+static VIDEO_FRAME_PRODUCER: OnceLock<Mutex<Option<VideoFrameProducerHandle>>> = OnceLock::new();
+
+fn video_producer_slot() -> &'static Mutex<Option<VideoFrameProducerHandle>> {
+    VIDEO_FRAME_PRODUCER.get_or_init(|| Mutex::new(None))
+}
+
+fn fast_bgra_sample_hash(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let step = (bytes.len() / 512).max(16);
+    let mut i = 0usize;
+    while i + 4 <= bytes.len() {
+        let px = u32::from_le_bytes([bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]]);
+        h ^= px as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        i += step;
+    }
+    h ^ (bytes.len() as u64)
+}
+
+pub fn stop_video_frame_producer() {
+    let handle = video_producer_slot()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .take();
+    if let Some(mut h) = handle {
+        h.stop.store(true, Ordering::Release);
+        if let Some(j) = h.join.take() {
+            let _ = j.join();
+        }
+    }
+}
+
+/// 绑定 P1 返回的 `record-encode` 共享内存槽并启动真实桌面 BGRA 推流线程。
+pub fn attach_record_encode_shm(
+    session_id: &str,
+    shm_name: &str,
+    frame_slot_bytes: usize,
+    enc_w: u32,
+    enc_h: u32,
+    fps: u32,
+) {
+    if cfg!(test) || shm_name.trim().is_empty() || frame_slot_bytes < 64 || enc_w < 16 || enc_h < 16 {
+        return;
+    }
+    stop_video_frame_producer();
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_t = Arc::clone(&stop);
+    let sid = session_id.to_string();
+    let shm_str = shm_name.to_string();
+    let safe_fps = fps.clamp(5, 60);
+
+    let join = std::thread::Builder::new()
+        .name("t3k-p3-vid-pump".to_string())
+        .spawn(move || {
+            use windows::Win32::Foundation::CloseHandle;
+            use windows::Win32::System::Memory::{
+                FILE_MAP_ALL_ACCESS, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile, OpenFileMappingW,
+                UnmapViewOfFile,
+            };
+            use windows::core::PCWSTR;
+
+            struct MappedShm {
+                handle: windows::Win32::Foundation::HANDLE,
+                view: MEMORY_MAPPED_VIEW_ADDRESS,
+            }
+            impl Drop for MappedShm {
+                fn drop(&mut self) {
+                    unsafe {
+                        if !self.view.Value.is_null() {
+                            let _ = UnmapViewOfFile(self.view);
+                        }
+                        if !self.handle.is_invalid() {
+                            let _ = CloseHandle(self.handle);
+                        }
+                    }
+                }
+            }
+
+            let wide_shm = crate::native_win::to_wide_null(&shm_str);
+            let hmap = match unsafe { OpenFileMappingW(FILE_MAP_ALL_ACCESS.0, false, PCWSTR(wide_shm.as_ptr())) } {
+                Ok(h) => h,
+                Err(err) => {
+                    t3k_logging::t3k_warn!("OpenFileMappingW({}) 失败: {}", shm_str, err);
+                    return;
+                }
+            };
+            let view = unsafe { MapViewOfFile(hmap, FILE_MAP_ALL_ACCESS, 0, 0, frame_slot_bytes) };
+            if view.Value.is_null() {
+                t3k_logging::t3k_warn!("MapViewOfFile({}) 返回空指针 (slot_bytes={})", shm_str, frame_slot_bytes);
+                unsafe { let _ = CloseHandle(hmap); }
+                return;
+            }
+            let _shm_guard = MappedShm { handle: hmap, view };
+            let slot_ptr = view.Value as *mut u8;
+
+            let stride = enc_w * 4;
+            let frame_bytes = (stride as usize).saturating_mul(enc_h as usize);
+            if frame_bytes > frame_slot_bytes {
+                return;
+            }
+
+            let mut active_elapsed = std::time::Duration::ZERO;
+            let mut active_segment_start: Option<std::time::Instant> = None;
+            let interval = std::time::Duration::from_millis((1000 / safe_fps as u64).max(15));
+            let in_flight = Arc::new(AtomicBool::new(false));
+            let mut prev_hash: Option<u64> = None;
+            let mut frame_idx: u64 = 0;
+            let mut last_pts: i64 = -1;
+
+            while !stop_t.load(Ordering::Acquire) {
+                let (active, is_recording, rect) = {
+                    let g = state_lock().lock().unwrap_or_else(|p| p.into_inner());
+                    let same = g.visible && g.session_id == sid;
+                    let running = matches!(g.state, RecordState::Recording);
+                    let ended = matches!(g.state, RecordState::Idle | RecordState::Stopping);
+                    (same && !ended, running, g.border.target_rect)
+                };
+                if !active {
+                    break;
+                }
+                if !is_recording {
+                    if let Some(seg) = active_segment_start.take() {
+                        active_elapsed += seg.elapsed();
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                    continue;
+                }
+                if active_segment_start.is_none() {
+                    active_segment_start = Some(std::time::Instant::now());
+                }
+                if in_flight.load(Ordering::Acquire) {
+                    std::thread::sleep(std::time::Duration::from_millis(4));
+                    continue;
+                }
+
+                let cap_rect = RectI::from_xywh(rect.left, rect.top, enc_w as i32, enc_h as i32);
+                if let Some(img) = capture_virtual_screen_bgra(cap_rect) {
+                    let bytes = img.as_bytes();
+                    if bytes.len() >= frame_bytes {
+                        let hash = fast_bgra_sample_hash(&bytes[..frame_bytes]);
+                        let reuse_prev = frame_idx > 0 && prev_hash == Some(hash);
+                        if !reuse_prev {
+                            unsafe {
+                                std::ptr::copy_nonoverlapping(bytes.as_ptr(), slot_ptr, frame_bytes);
+                            }
+                            std::sync::atomic::fence(Ordering::SeqCst);
+                            prev_hash = Some(hash);
+                        }
+                        let cur_elapsed = active_elapsed
+                            + active_segment_start
+                                .map(|s| s.elapsed())
+                                .unwrap_or(std::time::Duration::ZERO);
+                        let elapsed_pts = (cur_elapsed.as_secs_f64() * (safe_fps as f64)).round() as i64;
+                        let pts = elapsed_pts.max(last_pts + 1);
+                        last_pts = pts;
+                        let is_key = frame_idx.is_multiple_of((safe_fps as u64) * 2);
+                        frame_idx += 1;
+
+                        in_flight.store(true, Ordering::Release);
+                        let fl_cb = Arc::clone(&in_flight);
+                        let sent = OverlayIpcClient::global().delegate_to_worker(
+                            "record-encode",
+                            "video-frame",
+                            json!({
+                                "sessionId": sid,
+                                "pts": pts,
+                                "width": enc_w,
+                                "height": enc_h,
+                                "stride": stride,
+                                "pixelFormat": "bgra32",
+                                "isKeyFrame": is_key,
+                                "reusePreviousFrame": reuse_prev
+                            }),
+                            move |_| {
+                                fl_cb.store(false, Ordering::Release);
+                            },
+                        );
+                        if sent == 0 {
+                            in_flight.store(false, Ordering::Release);
+                        } else if let Ok(mut g) = state_lock().lock()
+                            && g.visible
+                            && g.session_id == sid
+                        {
+                            g.frame_count = frame_idx;
+                        }
+                    }
+                }
+                std::thread::sleep(interval);
+            }
+        })
+        .ok();
+
+    *video_producer_slot().lock().unwrap_or_else(|p| p.into_inner()) = Some(VideoFrameProducerHandle {
+        stop,
+        join,
+    });
+}
+
 fn render_recording_windows_locked(guard: &mut RecordingIndicator, now_ms: u64) {
     if !guard.visible {
         return;
@@ -262,13 +466,18 @@ pub fn start_or_update_recording_indicator(
             guard.collapsed_mini = false;
             guard.pulse_origin_ms = now;
         }
+        let effective_state = if countdown_remaining_sec > 0 {
+            RecordState::Countdown
+        } else {
+            state
+        };
         guard.visible = true;
         guard.scope = scope;
-        guard.state = state;
+        guard.state = effective_state;
         guard.window_capture_mode = matches!(scope, RecordScopeMode::Window);
         guard.border = LivePassthroughBorderSpec::from_rect(
             target_rect,
-            matches!(state, RecordState::Recording),
+            matches!(effective_state, RecordState::Recording),
         );
         guard.floating_bar.countdown_remaining_sec = countdown_remaining_sec;
         if countdown_remaining_sec > 0 {
@@ -287,7 +496,7 @@ pub fn start_or_update_recording_indicator(
         COUNTDOWN_LAST_TICK_MS.store(now, Ordering::Release);
         LAST_COUNTDOWN_FRAME_MS.store(now, Ordering::Release);
         LAST_PULSE_FRAME_MS.store(now, Ordering::Release);
-        if countdown_remaining_sec == 0 && matches!(state, RecordState::Recording) {
+        if countdown_remaining_sec == 0 && matches!(effective_state, RecordState::Recording) {
             RECORDING_STARTED_MS.store(now, Ordering::Release);
         }
 
@@ -566,6 +775,8 @@ pub fn stop_recording_and_hide() -> bool {
         guard.clone()
     };
 
+    stop_video_frame_producer();
+
     let safe_id = if snap.session_id.is_empty() {
         format!("rec_{}", now_epoch_ms())
     } else {
@@ -598,15 +809,19 @@ pub fn stop_recording_and_hide() -> bool {
 
     if has_pipe {
         let wait_start = std::time::Instant::now();
-        while wait_start.elapsed() < std::time::Duration::from_millis(300) {
-            if is_valid_mp4_file(&expected_out_path) {
+        let mut finalized_seen_at: Option<std::time::Instant> = None;
+        while wait_start.elapsed() < std::time::Duration::from_millis(6000) {
+            let fin = finalize_done.load(Ordering::Acquire);
+            if fin && is_valid_mp4_file(&expected_out_path) {
                 break;
             }
-            if finalize_done.load(Ordering::Acquire) {
-                std::thread::sleep(std::time::Duration::from_millis(20));
-                break;
+            if fin {
+                let first = finalized_seen_at.get_or_insert_with(std::time::Instant::now);
+                if first.elapsed() >= std::time::Duration::from_millis(500) {
+                    break;
+                }
             }
-            std::thread::sleep(std::time::Duration::from_millis(15));
+            std::thread::sleep(std::time::Duration::from_millis(20));
         }
     }
 
@@ -837,26 +1052,6 @@ fn ensure_recording_mp4_output_in_dir(rec_dir: &Path, session_id: &str) -> std::
     let out_path = rec_dir.join(format!("record_{safe_id}.mp4"));
     if is_valid_mp4_file(&out_path) {
         return out_path;
-    }
-
-    if let Ok(entries) = std::fs::read_dir(rec_dir) {
-        let mut newest: Option<(std::time::SystemTime, std::path::PathBuf)> = None;
-        for entry in entries.flatten() {
-            let p = entry.path();
-            if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("mp4"))
-                && is_valid_mp4_file(&p)
-                && let Ok(meta) = entry.metadata()
-                && let Ok(mtime) = meta.modified()
-            {
-                let replace = newest.as_ref().is_none_or(|(t, _)| mtime > *t);
-                if replace {
-                    newest = Some((mtime, p));
-                }
-            }
-        }
-        if let Some((_, p)) = newest {
-            return p;
-        }
     }
 
     let mp4 = build_fallback_recording_mp4_bytes();
@@ -1445,8 +1640,9 @@ mod tests {
         let tmp = std::env::temp_dir().join(format!("t3k_rec_mp4_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp).unwrap();
-        // 放入一个 <1024B 的损坏/小文件，确保不会被误复用
+        // 放入一个 <1024B 的损坏/小文件，以及一个无关历史合法 MP4，确保两者都不会被误复用或串片
         std::fs::write(tmp.join("record_old_small.mp4"), vec![0u8; 652]).unwrap();
+        std::fs::write(tmp.join("record_old_valid.mp4"), &bytes).unwrap();
 
         let generated = ensure_recording_mp4_output_in_dir(&tmp, "sess_new");
         assert_eq!(
@@ -1458,5 +1654,15 @@ mod tests {
         assert_eq!(&written[4..8], b"ftyp");
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn fast_bgra_sample_hash_detects_static_and_changed_frames() {
+        let f1 = vec![42u8; 64 * 64 * 4];
+        let mut f2 = f1.clone();
+        assert_eq!(fast_bgra_sample_hash(&f1), fast_bgra_sample_hash(&f2));
+        f2[256] = 250;
+        assert_ne!(fast_bgra_sample_hash(&f1), fast_bgra_sample_hash(&f2));
+        stop_video_frame_producer();
     }
 }

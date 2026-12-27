@@ -1,0 +1,780 @@
+//! `CollageEditorWindow` — 原生无边框窗口消息协议、8 向缩放与全交互输入处理 (`input.rs`)。
+
+use std::ffi::c_void;
+use std::mem::size_of;
+
+use t3k_capture_scroll::{CollageLayoutEngine, CollageLayoutMode};
+use t3k_graphics::{RectF, RectI};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    BeginPaint, EndPaint, GetMonitorInfoW, InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO,
+    MonitorFromRect, MonitorFromWindow, PAINTSTRUCT, ScreenToClient,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyState, ReleaseCapture, SetCapture, VK_BACK, VK_CONTROL, VK_DELETE, VK_ESCAPE, VK_MENU,
+    VK_RETURN,
+};
+use windows::Win32::UI::Shell::{DragFinish, DragQueryFileW, HDROP};
+use windows::Win32::UI::WindowsAndMessaging::{
+    DefWindowProcW, GetWindowRect, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT,
+    HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IsZoomed, KillTimer, MINMAXINFO, MNC_CLOSE,
+    NCCALCSIZE_PARAMS, SC_CONTEXTHELP, SC_KEYMENU, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
+    SWP_NOACTIVATE, SWP_NOZORDER, SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow,
+    WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_DROPFILES, WM_DWMCOMPOSITIONCHANGED, WM_ERASEBKGND,
+    WM_GETMINMAXINFO, WM_HELP, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MENUCHAR, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCACTIVATE,
+    WM_NCCALCSIZE, WM_NCHITTEST, WM_NCPAINT, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOMMAND, WM_THEMECHANGED, WM_TIMER,
+};
+
+use crate::capture::live_window::show_capture_overlay_live;
+use crate::overlay_i18n::OverlayI18n;
+use crate::theme_sync::{
+    DwmBackdropCache, OverlayThemeHub, apply_overlay_rounded_corners, handle_overlay_nc_message,
+};
+
+use super::render::{
+    CollageBtnId, bg_style_by_index, compute_canvas_transform, compute_stage_layout,
+};
+use super::{CollageEditorWindow, decode_image_file_wic, render_window_surface};
+
+pub const MIN_WIN_DIP_W: i32 = 680;
+pub const MIN_WIN_DIP_H: i32 = 480;
+pub const TIMER_ADD_CAPTURE_WATCH: usize = 1002;
+
+fn pt_in(r: RectF, x: f32, y: f32) -> bool {
+    r.width() > 0.0 && r.height() > 0.0 && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom
+}
+
+fn cycle_step(cur: i32, presets: &[i32]) -> i32 {
+    for &v in presets {
+        if v > cur {
+            return v;
+        }
+    }
+    presets[0]
+}
+
+fn hit_test_tile(editor: &CollageEditorWindow, stage_rect: RectF, x: f32, y: f32) -> Option<usize> {
+    if !pt_in(stage_rect, x, y) {
+        return None;
+    }
+    let lay = editor.last_layout.as_ref()?;
+    let (sc, ox, oy) = compute_canvas_transform(editor, stage_rect, editor.dpi_scale);
+    let cx = (x - ox) / sc;
+    let cy = (y - oy) / sc;
+    for i in (0..lay.tile_rects.len()).rev() {
+        let r = lay.tile_rects[i];
+        if cx >= r.left as f32 && cx <= r.right as f32 && cy >= r.top as f32 && cy <= r.bottom as f32 {
+            return Some(i);
+        }
+    }
+    None
+}
+
+fn invalidate(hwnd: HWND) {
+    if !hwnd.is_invalid() {
+        unsafe {
+            let _ = InvalidateRect(Some(hwnd), None, false);
+        }
+    }
+}
+
+fn handle_button_click(editor: &mut CollageEditorWindow, hwnd: HWND, id: CollageBtnId) {
+    match id {
+        CollageBtnId::WinMin => unsafe {
+            let _ = ShowWindow(hwnd, SW_MINIMIZE);
+        },
+        CollageBtnId::WinMax => unsafe {
+            let zoomed = IsZoomed(hwnd).as_bool();
+            let _ = ShowWindow(hwnd, if zoomed { SW_RESTORE } else { SW_MAXIMIZE });
+            editor.maximized = !zoomed;
+            invalidate(hwnd);
+        },
+        CollageBtnId::WinClose => editor.close(),
+        CollageBtnId::ModeVertical => editor.set_mode(CollageLayoutMode::Vertical),
+        CollageBtnId::ModeHorizontal => editor.set_mode(CollageLayoutMode::Horizontal),
+        CollageBtnId::ModeGrid2 => editor.set_mode(CollageLayoutMode::Grid2),
+        CollageBtnId::ModeGrid3 => editor.set_mode(CollageLayoutMode::Grid3),
+        CollageBtnId::ModeGrid4 => editor.set_mode(CollageLayoutMode::Grid4),
+        CollageBtnId::ModeFreeform => editor.set_mode(CollageLayoutMode::Freeform),
+        CollageBtnId::ToggleUniform => {
+            editor.options.uniform_align = !editor.options.uniform_align;
+            editor.recompute_layout();
+            invalidate(hwnd);
+        }
+        CollageBtnId::CycleGap => {
+            editor.options.gap_px = cycle_step(editor.options.gap_px, &[0, 8, 16, 24, 32]);
+            editor.recompute_layout();
+            invalidate(hwnd);
+        }
+        CollageBtnId::CyclePad => {
+            editor.options.padding_px = cycle_step(editor.options.padding_px, &[0, 12, 24, 36]);
+            editor.recompute_layout();
+            invalidate(hwnd);
+        }
+        CollageBtnId::CycleRadius => {
+            editor.options.corner_radius_px =
+                cycle_step(editor.options.corner_radius_px, &[0, 8, 16, 24]);
+            editor.recompute_layout();
+            invalidate(hwnd);
+        }
+        CollageBtnId::ToggleShadow => {
+            editor.options.drop_shadow = !editor.options.drop_shadow;
+            invalidate(hwnd);
+        }
+        CollageBtnId::BgSwatch(idx) => {
+            editor.set_background(bg_style_by_index(idx));
+        }
+        CollageBtnId::AddCapture => {
+            editor.waiting_capture_return = true;
+            unsafe {
+                let _ = ShowWindow(hwnd, windows::Win32::UI::WindowsAndMessaging::SW_HIDE);
+                let _ = SetTimer(Some(hwnd), TIMER_ADD_CAPTURE_WATCH, 120, None);
+            }
+            let _ = show_capture_overlay_live(false);
+        }
+        CollageBtnId::PasteClip => {
+            editor.action_paste_clipboard();
+            invalidate(hwnd);
+        }
+        CollageBtnId::PickImages => {
+            editor.action_pick_images();
+        }
+        CollageBtnId::EnterMarkup => {
+            editor.action_enter_markup();
+        }
+        CollageBtnId::Pin => {
+            editor.action_pin_to_desktop();
+        }
+        CollageBtnId::SaveAs => {
+            editor.action_save_as();
+        }
+        CollageBtnId::CopyDone => {
+            editor.action_copy_and_close();
+        }
+    }
+}
+
+pub unsafe extern "system" fn collage_editor_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_ERASEBKGND => LRESULT(1),
+        WM_SYSCOMMAND => {
+            let cmd = (wparam.0 & 0xFFF0) as u32;
+            if cmd == SC_KEYMENU || cmd == SC_CONTEXTHELP {
+                return LRESULT(0);
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        WM_MENUCHAR => LRESULT((MNC_CLOSE << 16) as isize),
+        WM_HELP => LRESULT(1),
+        // 必须在 handle_overlay_nc_message 之前先处理 WM_NCCALCSIZE，防止最大化溢出任务栏
+        WM_NCCALCSIZE => {
+            if wparam.0 != 0 && lparam.0 != 0 {
+                unsafe {
+                    let params = &mut *(lparam.0 as *mut NCCALCSIZE_PARAMS);
+                    if IsZoomed(hwnd).as_bool() {
+                        let mon = MonitorFromRect(&params.rgrc[0], MONITOR_DEFAULTTONEAREST);
+                        let mut mi = MONITORINFO {
+                            cbSize: size_of::<MONITORINFO>() as u32,
+                            ..Default::default()
+                        };
+                        if GetMonitorInfoW(mon, &mut mi).as_bool() {
+                            params.rgrc[0] = mi.rcWork;
+                        }
+                    }
+                }
+            }
+            LRESULT(0)
+        }
+        WM_GETMINMAXINFO => {
+            if lparam.0 != 0 {
+                let s = CollageEditorWindow::global()
+                    .try_lock()
+                    .map(|g| g.dpi_scale.max(1.0))
+                    .unwrap_or(1.0);
+                unsafe {
+                    let mmi = &mut *(lparam.0 as *mut MINMAXINFO);
+                    mmi.ptMinTrackSize.x = (MIN_WIN_DIP_W as f32 * s).round() as i32;
+                    mmi.ptMinTrackSize.y = (MIN_WIN_DIP_H as f32 * s).round() as i32;
+                    let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                    let mut mi = MONITORINFO {
+                        cbSize: size_of::<MONITORINFO>() as u32,
+                        ..Default::default()
+                    };
+                    if GetMonitorInfoW(mon, &mut mi).as_bool() {
+                        mmi.ptMaxPosition.x = mi.rcWork.left - mi.rcMonitor.left;
+                        mmi.ptMaxPosition.y = mi.rcWork.top - mi.rcMonitor.top;
+                        mmi.ptMaxSize.x = mi.rcWork.right - mi.rcWork.left;
+                        mmi.ptMaxSize.y = mi.rcWork.bottom - mi.rcWork.top;
+                    }
+                }
+                return LRESULT(0);
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        WM_NCHITTEST => {
+            let sx = (lparam.0 & 0xFFFF) as i16 as i32;
+            let sy = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            let mut wr = RECT::default();
+            let _ = unsafe { GetWindowRect(hwnd, &mut wr) };
+            let zoomed = unsafe { IsZoomed(hwnd).as_bool() };
+            let s = CollageEditorWindow::global()
+                .try_lock()
+                .map(|g| g.dpi_scale.max(1.0))
+                .unwrap_or(1.0);
+
+            if !zoomed {
+                let edge_px = (6.0 * s).round() as i32;
+                let corner_px = (10.0 * s).round() as i32;
+                let on_l = sx - wr.left < edge_px;
+                let on_r = wr.right - sx < edge_px;
+                let on_t = sy - wr.top < edge_px;
+                let on_b = wr.bottom - sy < edge_px;
+                let near_l = sx - wr.left < corner_px;
+                let near_r = wr.right - sx < corner_px;
+                let near_t = sy - wr.top < corner_px;
+                let near_b = wr.bottom - sy < corner_px;
+
+                if near_t && near_l && (on_t || on_l) {
+                    return LRESULT(HTTOPLEFT as isize);
+                }
+                if near_t && near_r && (on_t || on_r) {
+                    return LRESULT(HTTOPRIGHT as isize);
+                }
+                if near_b && near_l && (on_b || on_l) {
+                    return LRESULT(HTBOTTOMLEFT as isize);
+                }
+                if near_b && near_r && (on_b || on_r) {
+                    return LRESULT(HTBOTTOMRIGHT as isize);
+                }
+                if on_l {
+                    return LRESULT(HTLEFT as isize);
+                }
+                if on_r {
+                    return LRESULT(HTRIGHT as isize);
+                }
+                if on_t {
+                    return LRESULT(HTTOP as isize);
+                }
+                if on_b {
+                    return LRESULT(HTBOTTOM as isize);
+                }
+            }
+
+            let mut cpt = POINT { x: sx, y: sy };
+            let _ = unsafe { ScreenToClient(hwnd, &mut cpt) };
+            let fx = cpt.x as f32;
+            let fy = cpt.y as f32;
+            if let Ok(g) = CollageEditorWindow::global().try_lock() {
+                let lay = compute_stage_layout(
+                    g.window_rect.width().max(320) as f32,
+                    g.window_rect.height().max(240) as f32,
+                    g.dpi_scale,
+                    &g,
+                );
+                if pt_in(lay.header_rect, fx, fy) {
+                    for b in &lay.buttons {
+                        if pt_in(b.rect, fx, fy) {
+                            return LRESULT(HTCLIENT as isize);
+                        }
+                    }
+                    return LRESULT(HTCAPTION as isize);
+                }
+            }
+            LRESULT(HTCLIENT as isize)
+        }
+        WM_NCACTIVATE | WM_NCPAINT | WM_DWMCOMPOSITIONCHANGED => {
+            if let Some(res) = handle_overlay_nc_message(hwnd, msg, wparam, lparam) {
+                return res;
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        WM_SIZE => {
+            let w = (lparam.0 & 0xFFFF) as i16 as i32;
+            let h = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            let mut wr = RECT::default();
+            let _ = unsafe { GetWindowRect(hwnd, &mut wr) };
+            let zoomed = unsafe { IsZoomed(hwnd).as_bool() };
+            let snap = OverlayThemeHub::global().snapshot();
+            let s = CollageEditorWindow::global()
+                .try_lock()
+                .map(|mut g| {
+                    g.maximized = zoomed;
+                    if wr.right > wr.left && wr.bottom > wr.top {
+                        g.window_rect = RectI::new(wr.left, wr.top, wr.right, wr.bottom);
+                    }
+                    g.dpi_scale.max(1.0)
+                })
+                .unwrap_or(1.0);
+            let rad = if zoomed { 0 } else { (10.0 * s).round() as i32 };
+            let _ = apply_overlay_rounded_corners(hwnd, w.max(1), h.max(1), rad);
+            DwmBackdropCache::global().sync_window(hwnd, &snap);
+            super::resize_window_surface(hwnd, w.max(1) as u32, h.max(1) as u32, 96);
+            invalidate(hwnd);
+            LRESULT(0)
+        }
+        WM_DPICHANGED => {
+            let new_dpi = (wparam.0 & 0xFFFF) as u32;
+            let new_s = if new_dpi > 0 {
+                (new_dpi as f32 / 96.0).clamp(1.0, 4.0)
+            } else {
+                1.0
+            };
+            let suggested = if lparam.0 != 0 {
+                Some(unsafe { *(lparam.0 as *const RECT) })
+            } else {
+                None
+            };
+            let (sw, sh) = if let Some(sr) = suggested {
+                let req_w = (sr.right - sr.left).max(1);
+                let req_h = (sr.bottom - sr.top).max(1);
+                unsafe {
+                    let _ = SetWindowPos(
+                        hwnd,
+                        None,
+                        sr.left,
+                        sr.top,
+                        req_w,
+                        req_h,
+                        SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                }
+                if let Ok(mut g) = CollageEditorWindow::global().lock() {
+                    g.dpi_scale = new_s;
+                    g.window_rect = RectI::new(sr.left, sr.top, sr.right, sr.bottom);
+                }
+                (req_w, req_h)
+            } else {
+                let mut wr = RECT::default();
+                let _ = unsafe { GetWindowRect(hwnd, &mut wr) };
+                if let Ok(mut g) = CollageEditorWindow::global().lock() {
+                    g.dpi_scale = new_s;
+                }
+                ((wr.right - wr.left).max(1), (wr.bottom - wr.top).max(1))
+            };
+            let zoomed = unsafe { IsZoomed(hwnd).as_bool() };
+            let rad = if zoomed { 0 } else { (10.0 * new_s).round() as i32 };
+            let _ = apply_overlay_rounded_corners(hwnd, sw, sh, rad);
+            super::resize_window_surface(hwnd, sw as u32, sh as u32, 96);
+            let snap = OverlayThemeHub::global().refresh_local_environment();
+            DwmBackdropCache::global().sync_window(hwnd, &snap);
+            invalidate(hwnd);
+            LRESULT(0)
+        }
+        WM_THEMECHANGED | WM_SETTINGCHANGE => {
+            let snap = OverlayThemeHub::global().refresh_local_environment();
+            DwmBackdropCache::global().sync_window(hwnd, &snap);
+            invalidate(hwnd);
+            LRESULT(0)
+        }
+        WM_PAINT => {
+            let mut ps = PAINTSTRUCT::default();
+            unsafe {
+                let _ = BeginPaint(hwnd, &mut ps);
+            }
+            render_window_surface(hwnd);
+            unsafe {
+                let _ = EndPaint(hwnd, &ps);
+            }
+            LRESULT(0)
+        }
+        WM_DROPFILES => {
+            let hdrop = HDROP(wparam.0 as *mut c_void);
+            let count = unsafe { DragQueryFileW(hdrop, 0xFFFF_FFFF, None) };
+            let mut loaded = Vec::new();
+            let mut skipped = 0usize;
+            for i in 0..count.min(36) {
+                let len = unsafe { DragQueryFileW(hdrop, i, None) };
+                if len == 0 {
+                    continue;
+                }
+                let mut buf = vec![0u16; (len as usize) + 1];
+                let got = unsafe { DragQueryFileW(hdrop, i, Some(&mut buf)) };
+                if got > 0 {
+                    let path = String::from_utf16_lossy(&buf[..got as usize]);
+                    if let Some(img) = decode_image_file_wic(&path) {
+                        loaded.push(img);
+                    } else {
+                        skipped += 1;
+                    }
+                }
+            }
+            unsafe { DragFinish(hdrop) };
+            if let Ok(mut g) = CollageEditorWindow::global().lock() {
+                if !loaded.is_empty() {
+                    g.append_tiles(loaded);
+                }
+                if skipped > 0 {
+                    let msg = OverlayI18n::global().tr_fmt(
+                        "已跳过 {0} 个损坏或不支持的文件",
+                        "Skipped {0} invalid image file(s)",
+                        &[&skipped.to_string()],
+                    );
+                    g.show_toast(msg);
+                }
+                invalidate(hwnd);
+            }
+            LRESULT(0)
+        }
+        WM_MOUSEWHEEL => {
+            let delta = ((wparam.0 >> 16) as i16) as f32;
+            let factor = if delta > 0.0 { 1.12 } else { 1.0 / 1.12 };
+            if let Ok(mut g) = CollageEditorWindow::global().lock() {
+                g.view_zoom = (g.view_zoom * factor).clamp(0.04, 6.0);
+                invalidate(hwnd);
+            }
+            LRESULT(0)
+        }
+        WM_LBUTTONDBLCLK => {
+            let fx = (lparam.0 & 0xFFFF) as i16 as f32;
+            let fy = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
+            if let Ok(mut g) = CollageEditorWindow::global().lock() {
+                let lay = compute_stage_layout(
+                    g.window_rect.width().max(320) as f32,
+                    g.window_rect.height().max(240) as f32,
+                    g.dpi_scale,
+                    &g,
+                );
+                if pt_in(lay.stage_rect, fx, fy) {
+                    g.view_zoom = 1.0;
+                    g.view_pan_x = 0.0;
+                    g.view_pan_y = 0.0;
+                    invalidate(hwnd);
+                } else if pt_in(lay.header_rect, fx, fy) {
+                    let on_btn = lay.buttons.iter().any(|b| pt_in(b.rect, fx, fy));
+                    if !on_btn {
+                        handle_button_click(&mut g, hwnd, CollageBtnId::WinMax);
+                    }
+                }
+            }
+            LRESULT(0)
+        }
+        WM_RBUTTONDOWN | WM_MBUTTONDOWN => {
+            let fx = (lparam.0 & 0xFFFF) as i16 as f32;
+            let fy = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
+            if let Ok(mut g) = CollageEditorWindow::global().lock() {
+                let lay = compute_stage_layout(
+                    g.window_rect.width().max(320) as f32,
+                    g.window_rect.height().max(240) as f32,
+                    g.dpi_scale,
+                    &g,
+                );
+                if pt_in(lay.stage_rect, fx, fy) {
+                    g.panning = true;
+                    g.pan_start_x = fx;
+                    g.pan_start_y = fy;
+                    g.pan_orig_x = g.view_pan_x;
+                    g.pan_orig_y = g.view_pan_y;
+                    unsafe {
+                        let _ = SetCapture(hwnd);
+                    }
+                }
+            }
+            LRESULT(0)
+        }
+        WM_RBUTTONUP | WM_MBUTTONUP => {
+            if let Ok(mut g) = CollageEditorWindow::global().lock()
+                && g.panning
+            {
+                g.panning = false;
+                unsafe {
+                    let _ = ReleaseCapture();
+                }
+            }
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN => {
+            let fx = (lparam.0 & 0xFFFF) as i16 as f32;
+            let fy = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
+            if let Ok(mut g) = CollageEditorWindow::global().lock() {
+                let lay = compute_stage_layout(
+                    g.window_rect.width().max(320) as f32,
+                    g.window_rect.height().max(240) as f32,
+                    g.dpi_scale,
+                    &g,
+                );
+                for b in &lay.buttons {
+                    if pt_in(b.rect, fx, fy) {
+                        g.pressed_btn = Some(b.id);
+                        unsafe {
+                            let _ = SetCapture(hwnd);
+                        }
+                        invalidate(hwnd);
+                        return LRESULT(0);
+                    }
+                }
+
+                if let Some(ti) = g.hover_action.tile_index
+                    && ti < g.tiles.len()
+                {
+                    if pt_in(g.hover_action.rot_left_rect, fx, fy) {
+                        g.tiles[ti].rotation_quarter = (g.tiles[ti].rotation_quarter + 3).rem_euclid(4);
+                        g.recompute_layout();
+                        invalidate(hwnd);
+                        return LRESULT(0);
+                    }
+                    if pt_in(g.hover_action.rot_right_rect, fx, fy) {
+                        g.tiles[ti].rotation_quarter = (g.tiles[ti].rotation_quarter + 1).rem_euclid(4);
+                        g.recompute_layout();
+                        invalidate(hwnd);
+                        return LRESULT(0);
+                    }
+                    if g.tiles.len() > 1 && pt_in(g.hover_action.remove_rect, fx, fy) {
+                        g.tiles.remove(ti);
+                        g.hover_tile = None;
+                        g.selected_tile = None;
+                        g.recompute_layout();
+                        invalidate(hwnd);
+                        return LRESULT(0);
+                    }
+                    if g.options.mode == CollageLayoutMode::Freeform
+                        && pt_in(g.hover_action.free_resize_rect, fx, fy)
+                    {
+                        let (sc, ox, oy) = compute_canvas_transform(&g, lay.stage_rect, g.dpi_scale);
+                        g.free_drag_locked = true;
+                        g.locked_scale = sc.max(0.05);
+                        g.locked_origin_x = ox;
+                        g.locked_origin_y = oy;
+                        g.resizing_tile = Some(ti);
+                        g.selected_tile = Some(ti);
+                        g.drag_start_x = fx;
+                        g.drag_start_y = fy;
+                        g.drag_orig_scale = g.tiles[ti].free_scale;
+                        unsafe {
+                            let _ = SetCapture(hwnd);
+                        }
+                        return LRESULT(0);
+                    }
+                }
+
+                if let Some(hit_i) = hit_test_tile(&g, lay.stage_rect, fx, fy) {
+                    g.selected_tile = Some(hit_i);
+                    g.dragging_tile = Some(hit_i);
+                    g.drag_start_x = fx;
+                    g.drag_start_y = fy;
+                    if g.options.mode == CollageLayoutMode::Freeform {
+                        g.ensure_freeform_positions_initialized();
+                        let (sc, ox, oy) = compute_canvas_transform(&g, lay.stage_rect, g.dpi_scale);
+                        g.free_drag_locked = true;
+                        g.locked_scale = sc.max(0.05);
+                        g.locked_origin_x = ox;
+                        g.locked_origin_y = oy;
+                        g.drag_orig_free_x = g.tiles[hit_i].free_x;
+                        g.drag_orig_free_y = g.tiles[hit_i].free_y;
+                    }
+                    unsafe {
+                        let _ = SetCapture(hwnd);
+                    }
+                    invalidate(hwnd);
+                }
+            }
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE => {
+            let fx = (lparam.0 & 0xFFFF) as i16 as f32;
+            let fy = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
+            if let Ok(mut g) = CollageEditorWindow::global().lock() {
+                if g.panning {
+                    g.view_pan_x = g.pan_orig_x + (fx - g.pan_start_x);
+                    g.view_pan_y = g.pan_orig_y + (fy - g.pan_start_y);
+                    invalidate(hwnd);
+                    return LRESULT(0);
+                }
+                if let Some(ri) = g.resizing_tile
+                    && ri < g.tiles.len()
+                {
+                    let delta = (fx - g.drag_start_x + fy - g.drag_start_y) / (260.0 * g.locked_scale.max(0.1));
+                    g.tiles[ri].free_scale = (g.drag_orig_scale + delta).clamp(0.2, 3.0);
+                    g.recompute_layout();
+                    invalidate(hwnd);
+                    return LRESULT(0);
+                }
+                if let Some(di) = g.dragging_tile
+                    && di < g.tiles.len()
+                    && g.options.mode == CollageLayoutMode::Freeform
+                {
+                    let ds = g
+                        .last_layout
+                        .as_ref()
+                        .map(|l| l.down_scale.max(0.05) as f32)
+                        .unwrap_or(1.0);
+                    let raw_x = g.drag_orig_free_x + (fx - g.drag_start_x) / (g.locked_scale * ds);
+                    let raw_y = g.drag_orig_free_y + (fy - g.drag_start_y) / (g.locked_scale * ds);
+                    let alt_held = unsafe { (GetKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0 };
+                    if alt_held {
+                        g.tiles[di].free_x = raw_x;
+                        g.tiles[di].free_y = raw_y;
+                        g.snap_guides.clear();
+                    } else if let Some(ref lay) = g.last_layout {
+                        let (rw, rh) = CollageLayoutEngine::rotated_size(&g.tiles[di]);
+                        let tw = (rw as f32) * g.tiles[di].free_scale;
+                        let th = (rh as f32) * g.tiles[di].free_scale;
+                        let outcome = CollageLayoutEngine::snap_freeform_position(
+                            raw_x,
+                            raw_y,
+                            tw,
+                            th,
+                            di,
+                            &lay.tile_rects,
+                            lay.free_shift_x,
+                            lay.free_shift_y,
+                            lay.down_scale,
+                            g.options.gap_px,
+                            8.0 / g.locked_scale.max(0.1),
+                        );
+                        g.tiles[di].free_x = outcome.x;
+                        g.tiles[di].free_y = outcome.y;
+                        g.snap_guides = outcome.guides;
+                    }
+                    g.recompute_layout();
+                    invalidate(hwnd);
+                    return LRESULT(0);
+                }
+
+                let lay = compute_stage_layout(
+                    g.window_rect.width().max(320) as f32,
+                    g.window_rect.height().max(240) as f32,
+                    g.dpi_scale,
+                    &g,
+                );
+                let next_btn = lay.buttons.iter().find(|b| pt_in(b.rect, fx, fy)).map(|b| b.id);
+                let next_tile = if next_btn.is_some() {
+                    None
+                } else if g.hover_action.tile_index.is_some()
+                    && (pt_in(g.hover_action.rot_left_rect, fx, fy)
+                        || pt_in(g.hover_action.rot_right_rect, fx, fy)
+                        || pt_in(g.hover_action.remove_rect, fx, fy)
+                        || pt_in(g.hover_action.free_resize_rect, fx, fy))
+                {
+                    g.hover_action.tile_index
+                } else {
+                    hit_test_tile(&g, lay.stage_rect, fx, fy)
+                };
+                if next_btn != g.hover_btn || next_tile != g.hover_tile {
+                    g.hover_btn = next_btn;
+                    g.hover_tile = next_tile;
+                    invalidate(hwnd);
+                }
+            }
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            let fx = (lparam.0 & 0xFFFF) as i16 as f32;
+            let fy = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
+            unsafe {
+                let _ = ReleaseCapture();
+            }
+            if let Ok(mut g) = CollageEditorWindow::global().lock() {
+                let lay = compute_stage_layout(
+                    g.window_rect.width().max(320) as f32,
+                    g.window_rect.height().max(240) as f32,
+                    g.dpi_scale,
+                    &g,
+                );
+                if let Some(pressed) = g.pressed_btn.take() {
+                    let released = lay.buttons.iter().find(|b| pt_in(b.rect, fx, fy)).map(|b| b.id);
+                    if released == Some(pressed) {
+                        handle_button_click(&mut g, hwnd, pressed);
+                    }
+                    invalidate(hwnd);
+                    return LRESULT(0);
+                }
+                if g.resizing_tile.take().is_some() {
+                    g.free_drag_locked = false;
+                    g.snap_guides.clear();
+                    g.recompute_layout();
+                    invalidate(hwnd);
+                    return LRESULT(0);
+                }
+                if let Some(src) = g.dragging_tile.take() {
+                    g.free_drag_locked = false;
+                    g.snap_guides.clear();
+                    if g.options.mode != CollageLayoutMode::Freeform
+                        && let Some(dst) = hit_test_tile(&g, lay.stage_rect, fx, fy)
+                        && src != dst
+                        && src < g.tiles.len()
+                        && dst < g.tiles.len()
+                    {
+                        g.tiles.swap(src, dst);
+                        g.selected_tile = Some(dst);
+                    }
+                    g.recompute_layout();
+                    invalidate(hwnd);
+                }
+            }
+            LRESULT(0)
+        }
+        WM_KEYDOWN => {
+            let vk = wparam.0 as u16;
+            let ctrl = unsafe { (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0 };
+            if let Ok(mut g) = CollageEditorWindow::global().lock() {
+                if vk == VK_ESCAPE.0 {
+                    g.close();
+                } else if ctrl && vk == b'V' as u16 {
+                    g.action_paste_clipboard();
+                    invalidate(hwnd);
+                } else if ctrl && vk == b'S' as u16 {
+                    g.action_save_as();
+                } else if vk == VK_RETURN.0 {
+                    g.action_copy_and_close();
+                } else if (vk == VK_DELETE.0 || vk == VK_BACK.0)
+                    && let Some(si) = g.selected_tile
+                    && g.tiles.len() > 1
+                    && si < g.tiles.len()
+                {
+                    g.tiles.remove(si);
+                    g.selected_tile = None;
+                    g.hover_tile = None;
+                    g.recompute_layout();
+                    invalidate(hwnd);
+                }
+            }
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == TIMER_ADD_CAPTURE_WATCH => {
+            let cap_active = crate::capture::capture_overlay::CaptureOverlayMultiMonitor::global()
+                .try_lock()
+                .map(|c| c.active)
+                .unwrap_or(true);
+            if !cap_active {
+                unsafe {
+                    let _ = KillTimer(Some(hwnd), TIMER_ADD_CAPTURE_WATCH);
+                }
+                let need_restore = CollageEditorWindow::global()
+                    .lock()
+                    .map(|mut g| {
+                        let w = g.waiting_capture_return;
+                        g.waiting_capture_return = false;
+                        w
+                    })
+                    .unwrap_or(false);
+                if need_restore {
+                    unsafe {
+                        let _ = ShowWindow(hwnd, SW_SHOW);
+                        let _ = SetForegroundWindow(hwnd);
+                    }
+                    invalidate(hwnd);
+                }
+            }
+            LRESULT(0)
+        }
+        WM_CLOSE => {
+            if let Ok(mut g) = CollageEditorWindow::global().lock() {
+                g.close();
+            }
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            super::release_window_surface(hwnd);
+            DwmBackdropCache::global().forget_window(hwnd);
+            LRESULT(0)
+        }
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}

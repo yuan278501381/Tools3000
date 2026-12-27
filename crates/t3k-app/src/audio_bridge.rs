@@ -20,7 +20,8 @@ use t3k_actions::{BuiltinCommand, BuiltinCommandBus, CommandExecutionContext};
 use t3k_capture_record::{
     AppVolumeActionKind, AppVolumeController, AppVolumeResult, AudioCaptureOptions,
     AudioCaptureSource, AudioCaptureStatus, AudioDeviceInfo, DEFAULT_APP_VOLUME_STEP_PERCENT,
-    RecAudioChunkSink, RecInitReplyWire, RecInitWire, RecordEncodeDuplexChannel,
+    RecAudioChunkSink, RecCmdHeader, RecCommand, RecAckWire, RecInitReplyWire, RecInitWire,
+    RecVideoFrameWire, RecWirePixelFormat, RecordEncodeDuplexChannel,
     RecordEncodePipeChannel, RecordSessionConfig, RecordSessionCoordinator,
     RecordSessionMeterCallback, RecordSessionStatus, SharedAudioChunkSink,
     SystemMasterVolumeResult, enumerate_audio_devices, format_feedback_text,
@@ -181,6 +182,267 @@ impl<S: Read + Write + Send + 'static> AttachedRecordEncodeStream<S> {
             .unwrap_or_else(|e| e.into_inner())
             .send_abort()
             .map_err(|e| e.to_string())
+    }
+
+    /// 向已连接的 `record-encode` 管道发送一帧 `RecCommand::VideoFrame` 元数据并等待 `RecAckWire`。
+    pub fn send_video_frame(&self, frame: &RecVideoFrameWire) -> Result<bool, String> {
+        let mut ch = self.channel.lock().unwrap_or_else(|e| e.into_inner());
+        let stream = ch.stream_mut();
+        RecCmdHeader::new(RecCommand::VideoFrame)
+            .write_to(stream)
+            .map_err(|e| e.to_string())?;
+        frame.write_to(stream).map_err(|e| e.to_string())?;
+        stream.flush().map_err(|e| e.to_string())?;
+        let ack = RecAckWire::read_from(stream).map_err(|e| e.to_string())?;
+        Ok(ack.ok != 0)
+    }
+}
+
+/// 从 `overlay.delegateWorker("record-encode", "video-frame", payload)` 解析 32 字节帧描述头。
+pub(crate) fn parse_video_frame_wire(payload: &Value) -> RecVideoFrameWire {
+    let pts = payload
+        .get("pts")
+        .or_else(|| payload.get("ptsUs"))
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    let width = payload.get("width").and_then(Value::as_i64).unwrap_or(0) as i32;
+    let height = payload.get("height").and_then(Value::as_i64).unwrap_or(0) as i32;
+    let stride = payload
+        .get("stride")
+        .and_then(Value::as_i64)
+        .unwrap_or((width.max(0) as i64) * 4) as i32;
+    let pf_val = payload.get("pixelFormat");
+    let pixel_format = match pf_val.and_then(Value::as_i64) {
+        Some(n) => n as i32,
+        None => match pf_val
+            .and_then(Value::as_str)
+            .unwrap_or("bgra32")
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "bgr24" | "bgr8" => RecWirePixelFormat::Bgr24 as i32,
+            _ => RecWirePixelFormat::Bgra32 as i32,
+        },
+    };
+    let is_key_frame = if payload
+        .get("isKeyFrame")
+        .and_then(|v| v.as_bool().or_else(|| v.as_i64().map(|n| n != 0)))
+        .unwrap_or(false)
+    {
+        1
+    } else {
+        0
+    };
+    let reuse_previous_frame = if payload
+        .get("reusePreviousFrame")
+        .or_else(|| payload.get("reusedStatic"))
+        .and_then(|v| v.as_bool().or_else(|| v.as_i64().map(|n| n != 0)))
+        .unwrap_or(false)
+    {
+        1
+    } else {
+        0
+    };
+    RecVideoFrameWire {
+        pts,
+        width,
+        height,
+        stride,
+        pixel_format,
+        is_key_frame,
+        reuse_previous_frame,
+    }
+}
+
+pub(crate) fn send_record_encode_video_frame_rpc<S: Read + Write + Send + 'static>(
+    stream: Option<&AttachedRecordEncodeStream<S>>,
+    payload: &Value,
+) -> Value {
+    let wf = parse_video_frame_wire(payload);
+    if wf.width <= 0 || wf.height <= 0 || wf.stride <= 0 {
+        return json!({
+            "success": false,
+            "mode": "record-encode",
+            "action": "video-frame",
+            "error": "invalid video frame dimensions",
+        });
+    }
+    match stream {
+        Some(s) => match s.send_video_frame(&wf) {
+            Ok(ok) => json!({
+                "success": ok,
+                "mode": "record-encode",
+                "action": "video-frame",
+                "pts": wf.pts,
+            }),
+            Err(err) => json!({
+                "success": false,
+                "mode": "record-encode",
+                "action": "video-frame",
+                "error": err,
+            }),
+        },
+        None => json!({
+            "success": false,
+            "mode": "record-encode",
+            "action": "video-frame",
+            "error": "no active record-encode session",
+        }),
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct RecordEncodeInitParams {
+    pub init_wire: RecInitWire,
+    pub shm_name: String,
+    pub shm_total_bytes: usize,
+    pub output_path_utf8: String,
+    pub trace_id: String,
+    pub blocked_codecs_csv: String,
+}
+
+impl RecordEncodeInitParams {
+    pub(crate) fn as_duplex_init(&self) -> RecordEncodeDuplexInit<'_> {
+        RecordEncodeDuplexInit {
+            init_wire: self.init_wire,
+            shm_name: &self.shm_name,
+            output_path_utf8: &self.output_path_utf8,
+            trace_id: &self.trace_id,
+            blocked_codecs_csv: &self.blocked_codecs_csv,
+        }
+    }
+}
+
+pub(crate) fn build_record_encode_init_params(
+    namespace_prefix: &str,
+    data_dir: &std::path::Path,
+    rec_cfg: &Value,
+    job_payload: &Value,
+) -> RecordEncodeInitParams {
+    let rect = job_payload.get("rect");
+    let raw_w = rect
+        .and_then(|r| r.get("width"))
+        .or_else(|| job_payload.get("width"))
+        .and_then(Value::as_u64)
+        .unwrap_or(1280)
+        .clamp(16, 7680) as u32;
+    let raw_h = rect
+        .and_then(|r| r.get("height"))
+        .or_else(|| job_payload.get("height"))
+        .and_then(Value::as_u64)
+        .unwrap_or(720)
+        .clamp(16, 4320) as u32;
+    let width = raw_w & !1;
+    let height = raw_h & !1;
+
+    let fmt_str = job_payload
+        .get("format")
+        .and_then(Value::as_str)
+        .or_else(|| rec_cfg.get("format").and_then(Value::as_str))
+        .unwrap_or("mp4");
+    let record_fmt =
+        t3k_capture_record::RecordFormat::parse_str(fmt_str).unwrap_or(t3k_capture_record::RecordFormat::Mp4H264);
+    let fps = job_payload
+        .get("fps")
+        .and_then(Value::as_u64)
+        .or_else(|| rec_cfg.get("fps").and_then(Value::as_u64))
+        .unwrap_or(60)
+        .clamp(1, 120) as i32;
+    let bitrate_mbps = job_payload
+        .get("bitrate")
+        .and_then(Value::as_u64)
+        .or_else(|| rec_cfg.get("bitrate").and_then(Value::as_u64))
+        .unwrap_or(12)
+        .clamp(1, 200) as i32;
+    let enc_mode_str = job_payload
+        .get("encoderMode")
+        .and_then(Value::as_str)
+        .or_else(|| rec_cfg.get("encoderMode").and_then(Value::as_str))
+        .unwrap_or("auto");
+    let encoder_mode = t3k_capture_record::RecordEncoderMode::parse_str(enc_mode_str).to_wire_i32();
+
+    let session_id = job_payload
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("rec_active");
+    let shm_name = job_payload
+        .get("shmName")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            format!(
+                r"Local\{}_rec_shm_{}_{}",
+                namespace_prefix,
+                std::process::id(),
+                session_id
+            )
+        });
+    let (frame_slot_bytes, shm_total_bytes) =
+        t3k_capture_record::compute_shm_layout_with_probe_slot(width, height)
+            .unwrap_or((width as usize * height as usize * 4, width as usize * height as usize * 4 + 48));
+
+    let ext = match record_fmt {
+        t3k_capture_record::RecordFormat::Gif => "gif",
+        t3k_capture_record::RecordFormat::WebmVp9 => "webm",
+        t3k_capture_record::RecordFormat::Mp4H264
+        | t3k_capture_record::RecordFormat::Mp4H265 => "mp4",
+    };
+    let output_path_utf8 = job_payload
+        .get("outputPath")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            let dir = rec_cfg
+                .get("saveDirectory")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| data_dir.join("recordings"));
+            let _ = std::fs::create_dir_all(&dir);
+            dir.join(format!("{session_id}.{ext}"))
+                .display()
+                .to_string()
+        });
+
+    let trace_id = job_payload
+        .get("traceId")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let blocked_codecs_csv = job_payload
+        .get("blockedCodecsCsv")
+        .or_else(|| job_payload.get("blockedCodecs"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+
+    RecordEncodeInitParams {
+        init_wire: RecInitWire {
+            format: record_fmt.to_wire_i32(),
+            width: width as i32,
+            height: height as i32,
+            fps,
+            bitrate_mbps,
+            enable_audio: 1,
+            audio_sample_rate: 48_000,
+            audio_channels: 2,
+            frame_slot_bytes: frame_slot_bytes as u64,
+            encoder_mode,
+            reserved: 0,
+        },
+        shm_name,
+        shm_total_bytes,
+        output_path_utf8,
+        trace_id,
+        blocked_codecs_csv,
     }
 }
 
@@ -895,5 +1157,38 @@ mod tests {
         assert!(!bridge.session_status().running);
         assert!(bridge.session_status().sink_error.is_empty());
         worker.join().unwrap();
+    }
+
+    #[test]
+    fn attached_stream_sends_video_frame_and_parses_wire_payload() {
+        let wf = parse_video_frame_wire(&json!({
+            "pts": 42,
+            "width": 1280,
+            "height": 720,
+            "stride": 5120,
+            "pixelFormat": "bgra32",
+            "isKeyFrame": true,
+            "reusePreviousFrame": false
+        }));
+        assert_eq!(wf.pts, 42);
+        assert_eq!(wf.width, 1280);
+        assert_eq!(wf.height, 720);
+        assert_eq!(wf.stride, 5120);
+        assert_eq!(wf.pixel_format, RecWirePixelFormat::Bgra32 as i32);
+        assert_eq!(wf.is_key_frame, 1);
+        assert_eq!(wf.reuse_previous_frame, 0);
+
+        let wf_reuse = parse_video_frame_wire(&json!({
+            "pts": 43,
+            "width": 1280,
+            "height": 720,
+            "reusePreviousFrame": true
+        }));
+        assert_eq!(wf_reuse.reuse_previous_frame, 1);
+
+        let bad = send_record_encode_video_frame_rpc::<std::fs::File>(None, &json!({
+            "width": 0, "height": 720
+        }));
+        assert_eq!(bad["success"], json!(false));
     }
 }

@@ -291,6 +291,7 @@ pub struct OverlayStartupArgs {
     pub headless_smoke: bool,
     pub namespace: Option<String>,
     pub snapshot_phase2: Option<String>,
+    pub snapshot_phase3: Option<String>,
 }
 
 pub fn parse_overlay_startup_args<I, S>(args: I) -> OverlayStartupArgs
@@ -312,6 +313,7 @@ where
         headless_smoke: false,
         namespace: None,
         snapshot_phase2: None,
+        snapshot_phase3: None,
     };
 
     let mut i = 0;
@@ -354,6 +356,24 @@ where
                 if !val.is_empty() {
                     out.snapshot_phase2 = Some(val.to_string());
                 }
+                i += 1;
+            }
+            "--snapshot-phase3" => {
+                if i + 1 < list.len() && !list[i + 1].starts_with("--") {
+                    out.snapshot_phase3 = Some(list[i + 1].clone());
+                    i += 2;
+                } else {
+                    out.snapshot_phase3 = Some(r".sandbox\phase3_visual_check".to_string());
+                    i += 1;
+                }
+            }
+            s if s.starts_with("--snapshot-phase3=") => {
+                let val = s.trim_start_matches("--snapshot-phase3=");
+                out.snapshot_phase3 = Some(if val.is_empty() {
+                    r".sandbox\phase3_visual_check".to_string()
+                } else {
+                    val.to_string()
+                });
                 i += 1;
             }
             _ => i += 1,
@@ -835,5 +855,32 @@ mod tests {
         set_outbound_sender(None);
         assert_eq!(resp["ok"], json!(true));
         assert_eq!(resp["translations"], json!(["你好"]));
+    }
+
+    #[test]
+    fn parse_snapshot_phase3_cli_flags_works() {
+        let a = parse_overlay_startup_args(["Tools3000_Overlay.exe", "--snapshot-phase3"]);
+        assert_eq!(a.snapshot_phase3.as_deref(), Some(r".sandbox\phase3_visual_check"));
+
+        let b = parse_overlay_startup_args([
+            "Tools3000_Overlay.exe",
+            "--snapshot-phase3",
+            "--headless-smoke",
+        ]);
+        assert_eq!(b.snapshot_phase3.as_deref(), Some(r".sandbox\phase3_visual_check"));
+        assert!(b.headless_smoke);
+
+        let c = parse_overlay_startup_args([
+            "Tools3000_Overlay.exe",
+            "--snapshot-phase3",
+            r"D:\out\p3",
+        ]);
+        assert_eq!(c.snapshot_phase3.as_deref(), Some(r"D:\out\p3"));
+
+        let d = parse_overlay_startup_args([
+            "Tools3000_Overlay.exe",
+            r"--snapshot-phase3=D:\out\p3_eq",
+        ]);
+        assert_eq!(d.snapshot_phase3.as_deref(), Some(r"D:\out\p3_eq"));
     }
 }

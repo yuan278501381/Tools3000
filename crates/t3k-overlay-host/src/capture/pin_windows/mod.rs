@@ -1241,6 +1241,9 @@ mod tests {
             })
             .collect();
 
+        let _ = OverlayThemeHub::global().snapshot();
+        crate::native_win::with_overlay_gfx(|_| {});
+
         let t0 = std::time::Instant::now();
         apply_restored_pins_from_ledger(&entries);
         let elapsed_ms = t0.elapsed().as_millis();

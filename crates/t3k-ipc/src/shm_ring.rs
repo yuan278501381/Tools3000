@@ -10,7 +10,12 @@ use std::os::windows::ffi::OsStrExt;
 use std::ptr::{NonNull, null_mut};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
-use windows::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
+use t3k_isolation::{build_current_user_pipe_sddl, query_current_process_user_sid};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, INVALID_HANDLE_VALUE, LocalFree};
+use windows::Win32::Security::Authorization::{
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+};
+use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
 use windows::Win32::System::Memory::{
     CreateFileMappingW, FILE_MAP_ALL_ACCESS, FILE_MAP_READ, MEMORY_MAPPED_VIEW_ADDRESS,
     MapViewOfFile, OpenFileMappingW, PAGE_READWRITE, UnmapViewOfFile,
@@ -375,7 +380,7 @@ unsafe impl Send for SharedMemoryMapping {}
 unsafe impl Sync for SharedMemoryMapping {}
 
 impl SharedMemoryMapping {
-    /// P1 创建读写命名共享内存段（`CreateFileMappingW` + `MapViewOfFile`）。
+    /// P1 创建读写命名共享内存段（`CreateFileMappingW` + `MapViewOfFile`，自动附加当前用户 + Medium-IL SACL 允许降权子进程读写）。
     pub fn create_named_rw(name: &str, size: usize) -> Result<Self, String> {
         if size == 0 {
             return Err("shared memory size must be > 0".to_string());
@@ -386,10 +391,52 @@ impl SharedMemoryMapping {
             .collect();
         let size_hi = ((size as u64) >> 32) as u32;
         let size_lo = (size as u64 & 0xffff_ffff) as u32;
+
+        struct ScopedSd(PSECURITY_DESCRIPTOR);
+        impl Drop for ScopedSd {
+            fn drop(&mut self) {
+                if !self.0.0.is_null() {
+                    unsafe {
+                        let _ = LocalFree(Some(HLOCAL(self.0.0)));
+                    }
+                    self.0.0 = null_mut();
+                }
+            }
+        }
+
+        let mut scoped_sd = ScopedSd(PSECURITY_DESCRIPTOR::default());
+        let mut sa_opt: Option<SECURITY_ATTRIBUTES> = None;
+        if let Ok(sid) = query_current_process_user_sid() {
+            let sddl = build_current_user_pipe_sddl(&sid, true);
+            let wide_sddl: Vec<u16> = OsStr::new(&sddl)
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect();
+            let mut raw_sd = PSECURITY_DESCRIPTOR::default();
+            if unsafe {
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    PCWSTR(wide_sddl.as_ptr()),
+                    SDDL_REVISION_1,
+                    &mut raw_sd,
+                    None,
+                )
+            }
+            .is_ok()
+                && !raw_sd.0.is_null()
+            {
+                scoped_sd.0 = raw_sd;
+                sa_opt = Some(SECURITY_ATTRIBUTES {
+                    nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+                    lpSecurityDescriptor: scoped_sd.0.0,
+                    bInheritHandle: false.into(),
+                });
+            }
+        }
+
         let hmap = unsafe {
             CreateFileMappingW(
                 INVALID_HANDLE_VALUE,
-                None,
+                sa_opt.as_ref().map(|sa| sa as *const SECURITY_ATTRIBUTES),
                 PAGE_READWRITE,
                 size_hi,
                 size_lo,

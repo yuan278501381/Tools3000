@@ -130,6 +130,7 @@ pub fn register_all(root: &HostCompositionRoot) -> Result<(), String> {
     ] {
         bridge.mark_method_async(async_method);
     }
+    register_studio_cancel_rpc(root)?;
     Ok(())
 }
 
@@ -274,11 +275,119 @@ pub(crate) fn dispatch_p4_worker_job_with_opts(
         });
     }
 
-    let extra_args = vec![
+    let mut extra_args = vec![
         "--job".to_string(),
         job_path.display().to_string(),
     ];
-    let spawn_res = reg.spawn_ephemeral_worker(mode, &extra_args);
+
+    struct CancelEvGuard(Option<usize>);
+    impl Drop for CancelEvGuard {
+        fn drop(&mut self) {
+            if let Some(raw) = self.0.take() {
+                unregister_studio_cancel_event(raw);
+                unsafe {
+                    let _ = windows::Win32::Foundation::CloseHandle(
+                        windows::Win32::Foundation::HANDLE(raw as *mut c_void),
+                    );
+                }
+            }
+        }
+    }
+    let mut _cancel_ev_guard = CancelEvGuard(None);
+    let mut studio_pipe_setup: Option<(usize, String)> = None;
+    #[cfg(windows)]
+    if mode == WorkerMode::StudioExport {
+        let pipe_name = format!(r"\\.\pipe\t3k_studio_export_{}_{}", std::process::id(), seq);
+        let cancel_name = format!(r"Local\t3k_studio_export_cancel_{}_{}", std::process::id(), seq);
+        let sid = t3k_isolation::query_current_process_user_sid().unwrap_or_default();
+        let sddl = if sid.is_empty() {
+            String::new()
+        } else {
+            t3k_isolation::build_current_user_pipe_sddl(&sid, true)
+        };
+        if let Ok(raw_pipe) = crate::runtime_inbound::create_duplex_named_pipe_server(&pipe_name, &sddl) {
+            extra_args.push("--pipe".to_string());
+            extra_args.push(pipe_name.clone());
+            _cancel_ev_guard.0 = create_studio_cancel_event(&cancel_name, &sddl);
+            if let Some(raw_ev) = _cancel_ev_guard.0 {
+                register_studio_cancel_event(raw_ev);
+                extra_args.push("--cancel-event".to_string());
+                extra_args.push(cancel_name);
+            }
+            studio_pipe_setup = Some((raw_pipe.0 as usize, pipe_name));
+        }
+    }
+
+    let (spawn_res, wait_res, studio_pipe_summary) = std::thread::scope(|scope| {
+        let mut reader_handle = None;
+        let mut pipe_unblock: Option<(String, Arc<std::sync::atomic::AtomicBool>)> = None;
+
+        #[cfg(windows)]
+        if let Some((raw_pipe_val, pipe_name)) = studio_pipe_setup {
+            let connected = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let conn_c = Arc::clone(&connected);
+            reader_handle = Some(scope.spawn(move || {
+                let h = windows::Win32::Foundation::HANDLE(raw_pipe_val as *mut c_void);
+                let Ok(mut stream) = crate::runtime_inbound::accept_duplex_named_pipe(h) else {
+                    return (None, String::new(), 0.0);
+                };
+                conn_c.store(true, Ordering::Release);
+                let mut last_state = None;
+                let mut last_err = String::new();
+                let mut last_pct = 0.0f64;
+                while let Ok((pkt, detail)) = t3k_capture_record::ExportProgressPacket::read_with_error(&mut stream) {
+                    last_pct = pkt.progress01;
+                    last_state = Some(pkt.state);
+                    if !detail.is_empty() {
+                        last_err = detail.clone();
+                    }
+                    let state_str = match pkt.state {
+                        t3k_capture_record::ExportProgressState::Running => "running",
+                        t3k_capture_record::ExportProgressState::DoneOk => "done_ok",
+                        t3k_capture_record::ExportProgressState::DoneFail => "done_fail",
+                        t3k_capture_record::ExportProgressState::Canceled => "canceled",
+                    };
+                    let _ = reg.send_resident_envelope(
+                        ResidentRole::OverlayHost,
+                        &HostEnvelope {
+                            kind: "event".to_string(),
+                            id: 0,
+                            target: "studio".to_string(),
+                            method: "studio.exportProgress".to_string(),
+                            payload: json!({
+                                "progress01": pkt.progress01,
+                                "state": state_str,
+                                "error": detail,
+                            }),
+                            trace_id: Some(String::new()),
+                        },
+                        OutboundPriority::Normal,
+                    );
+                    if pkt.state != t3k_capture_record::ExportProgressState::Running {
+                        break;
+                    }
+                }
+                (last_state, last_err, last_pct)
+            }));
+            pipe_unblock = Some((pipe_name, connected));
+        }
+
+        let spawn_res = reg.spawn_ephemeral_worker(mode, &extra_args);
+        let wait_res = match &spawn_res {
+            Ok(o) => Some(reg.wait_for_pid_exit(o.pid, timeout_ms)),
+            Err(_) => None,
+        };
+        if let Some((pipe_name, connected)) = pipe_unblock
+            && !connected.load(Ordering::Acquire)
+        {
+            // Worker 在建连前即已退出或超时：主动触发一次空连接并立即关闭，解阻 accept 并让读取线程遇到 EOF 安全退出；
+            // 若 Worker 已经连入并写完包，则绝不提前截断，让 reader_handle 读尽内核缓冲直到 EOF。
+            let _ = std::fs::OpenOptions::new().read(true).write(true).open(&pipe_name);
+        }
+        let summary = reader_handle.and_then(|h| h.join().ok());
+        (spawn_res, wait_res, summary)
+    });
+
     let outcome = match spawn_res {
         Ok(o) => o,
         Err(err) => {
@@ -291,8 +400,7 @@ pub(crate) fn dispatch_p4_worker_job_with_opts(
             });
         }
     };
-
-    let wait_res = reg.wait_for_pid_exit(outcome.pid, timeout_ms);
+    let wait_res = wait_res.expect("wait_res populated when spawn succeeded");
     let mut base = serde_json::Map::new();
     base.insert("ranOutOfProcess".to_string(), json!(true));
     base.insert("workerPid".to_string(), json!(outcome.pid));
@@ -321,9 +429,13 @@ pub(crate) fn dispatch_p4_worker_job_with_opts(
         }
         Ok(Some(exit_code)) => {
             base.insert("exitCode".to_string(), json!(exit_code));
-            let parsed_out = std::fs::read_to_string(&resolved_out_path)
-                .ok()
-                .and_then(|s| serde_json::from_str::<Value>(&s).ok());
+            let parsed_out = if mode == WorkerMode::StudioExport {
+                None
+            } else {
+                std::fs::read_to_string(&resolved_out_path)
+                    .ok()
+                    .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            };
             if let Some(Value::Object(out_map)) = parsed_out {
                 for (k, v) in out_map {
                     if !matches!(
@@ -338,6 +450,32 @@ pub(crate) fn dispatch_p4_worker_job_with_opts(
                     ) {
                         base.insert(k, v);
                     }
+                }
+            }
+            if let Some((st_opt, pipe_err, pct)) = studio_pipe_summary {
+                base.insert("progress01".to_string(), json!(pct));
+                if let Some(st) = st_opt {
+                    let st_name = match st {
+                        t3k_capture_record::ExportProgressState::Running => "running",
+                        t3k_capture_record::ExportProgressState::DoneOk => "done_ok",
+                        t3k_capture_record::ExportProgressState::DoneFail => "done_fail",
+                        t3k_capture_record::ExportProgressState::Canceled => "canceled",
+                    };
+                    base.insert("exportState".to_string(), json!(st_name));
+                    if st == t3k_capture_record::ExportProgressState::Canceled {
+                        base.insert("cancelled".to_string(), json!(true));
+                    }
+                }
+                if !pipe_err.is_empty() {
+                    base.insert("error".to_string(), json!(pipe_err));
+                }
+            }
+            if mode == WorkerMode::StudioExport
+                && let Some(final_p) = job_payload.get("finalOutputPathUtf8").and_then(Value::as_str)
+            {
+                base.insert("outputPath".to_string(), json!(final_p));
+                if let Ok(m) = std::fs::metadata(final_p) {
+                    base.insert("fileBytes".to_string(), json!(m.len()));
                 }
             }
             if exit_code != 0 {
@@ -357,6 +495,122 @@ pub(crate) fn dispatch_p4_worker_job_with_opts(
         let _ = std::fs::remove_file(&out_path);
     }
     result_val
+}
+
+static ACTIVE_STUDIO_CANCEL_EVENTS: OnceLock<Mutex<Vec<usize>>> = OnceLock::new();
+
+fn studio_cancel_events_slot() -> &'static Mutex<Vec<usize>> {
+    ACTIVE_STUDIO_CANCEL_EVENTS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn register_studio_cancel_event(raw: usize) {
+    if raw == 0 {
+        return;
+    }
+    let mut g = studio_cancel_events_slot()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    if !g.contains(&raw) {
+        g.push(raw);
+    }
+}
+
+fn unregister_studio_cancel_event(raw: usize) {
+    let mut g = studio_cancel_events_slot()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    g.retain(|&h| h != raw);
+}
+
+/// 触发当前所有活跃 `StudioExport` 任务的取消事件，供 `overlay.cancelStudioExport` 调用。
+pub(crate) fn cancel_active_studio_exports() -> usize {
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn SetEvent(hEvent: isize) -> i32;
+        }
+        let handles: Vec<usize> = studio_cancel_events_slot()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        let mut count = 0usize;
+        for raw in handles {
+            if raw != 0 && unsafe { SetEvent(raw as isize) } != 0 {
+                count += 1;
+            }
+        }
+        count
+    }
+    #[cfg(not(windows))]
+    {
+        0
+    }
+}
+
+fn register_studio_cancel_rpc(root: &HostCompositionRoot) -> Result<(), String> {
+    root.register_host_fn("overlay.cancelStudioExport", |_req| {
+        let signaled = cancel_active_studio_exports();
+        Ok(json!({ "success": true, "signaledCount": signaled }))
+    })
+}
+
+#[cfg(windows)]
+fn create_studio_cancel_event(name: &str, sddl: &str) -> Option<usize> {
+    use windows::Win32::Foundation::{HLOCAL, LocalFree};
+    use windows::Win32::Security::Authorization::{
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    };
+    use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+    use windows::core::PCWSTR;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateEventW(
+            lpEventAttributes: *const c_void,
+            bManualReset: i32,
+            bInitialState: i32,
+            lpName: *const u16,
+        ) -> isize;
+    }
+
+    let wide: Vec<u16> = OsStr::new(name).encode_wide().chain(std::iter::once(0)).collect();
+    let mut sd = PSECURITY_DESCRIPTOR::default();
+    let sa_opt = if !sddl.trim().is_empty() {
+        let wide_sddl: Vec<u16> = OsStr::new(sddl).encode_wide().chain(std::iter::once(0)).collect();
+        if unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                PCWSTR(wide_sddl.as_ptr()),
+                SDDL_REVISION_1,
+                &mut sd,
+                None,
+            )
+        }
+        .is_ok()
+            && !sd.0.is_null()
+        {
+            Some(SECURITY_ATTRIBUTES {
+                nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+                lpSecurityDescriptor: sd.0,
+                bInheritHandle: windows::core::BOOL(0),
+            })
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let sa_ptr = sa_opt
+        .as_ref()
+        .map_or(std::ptr::null(), |sa| (sa as *const SECURITY_ATTRIBUTES).cast::<c_void>());
+    let raw = unsafe { CreateEventW(sa_ptr, 1, 0, wide.as_ptr()) };
+    if !sd.0.is_null() {
+        unsafe {
+            let _ = LocalFree(Some(HLOCAL(sd.0)));
+        }
+    }
+    if raw == 0 { None } else { Some(raw as usize) }
 }
 
 /// 经 `t3k_clipboard::ScopedClipboardSession` 安全写入 Unicode 文本（绝不裸调 `OpenClipboard`）。
@@ -1152,5 +1406,188 @@ mod tests {
         assert!(!root.coordinator().audio_bridge().session_status().running);
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn studio_export_passes_pipe_and_cancel_event_and_collects_progress() {
+        use std::sync::atomic::{AtomicU32, Ordering as AtomicOrdering};
+        use crate::managed_registry::{
+            ManagedProcessBackend, ManagedSpawnOutcome, ManagedSpawnRequest,
+        };
+
+        struct StudioPipeMock {
+            next_pid: AtomicU32,
+        }
+        impl ManagedProcessBackend for StudioPipeMock {
+            fn is_current_process_elevated(&self) -> bool { false }
+            fn spawn(&self, req: &ManagedSpawnRequest) -> Result<ManagedSpawnOutcome, String> {
+                let pid = self.next_pid.fetch_add(1, AtomicOrdering::Relaxed);
+                let pipe_idx = req.args.iter().position(|a| a == "--pipe").expect("--pipe passed");
+                let cancel_idx = req.args.iter().position(|a| a == "--cancel-event").expect("--cancel-event passed");
+                assert!(req.args.iter().any(|a| a == "--job"));
+                let pipe_name = req.args[pipe_idx + 1].clone();
+                assert!(!req.args[cancel_idx + 1].is_empty());
+                std::thread::spawn(move || {
+                    if let Ok(mut f) = std::fs::OpenOptions::new().read(true).write(true).open(&pipe_name) {
+                        use std::io::Write;
+                        let _ = t3k_capture_record::ExportProgressPacket::write_with_error(
+                            &mut f, 0.5, t3k_capture_record::ExportProgressState::Running, "",
+                        );
+                        let _ = t3k_capture_record::ExportProgressPacket::write_with_error(
+                            &mut f, 1.0, t3k_capture_record::ExportProgressState::DoneOk, "",
+                        );
+                        let _ = f.flush();
+                    }
+                });
+                Ok(ManagedSpawnOutcome {
+                    pid,
+                    launched_demoted_medium_il: true,
+                    bound_to_job_object: true,
+                    foreground_granted: true,
+                })
+            }
+            fn is_pid_alive(&self, _pid: u32) -> bool { false }
+            fn terminate_pid(&self, _pid: u32) -> bool { true }
+            fn allow_set_foreground(&self, _pid: u32) -> bool { true }
+            fn wait_for_exit(&self, _pid: u32, _timeout_ms: u32) -> Result<Option<u32>, String> {
+                std::thread::sleep(std::time::Duration::from_millis(80));
+                Ok(Some(0))
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!("t3k_studio_export_test_{}", std::process::id()));
+        let bin_dir = dir.join("bin");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        std::fs::write(bin_dir.join(EXE_WORKER), b"stub").unwrap();
+        let out_mp4 = dir.join("out.mp4");
+        std::fs::write(&out_mp4, vec![1u8; 2048]).unwrap();
+
+        let mut ns = RuntimeNamespace::from_lookup(|_| None);
+        ns.prefix = format!("T3kStudioPipe_{}", std::process::id());
+        ns.allow_scm_service = false;
+        let reg = ManagedChildRegistry::with_backend(
+            ns,
+            bin_dir.clone(),
+            dir.clone(),
+            Arc::new(StudioPipeMock { next_pid: AtomicU32::new(9100) }),
+        );
+        let resp = dispatch_p4_worker_job_with_opts(
+            &reg,
+            &bin_dir,
+            &dir,
+            WorkerMode::StudioExport,
+            json!({
+                "rawInputPathUtf8": dir.join("raw.mp4").display().to_string(),
+                "finalOutputPathUtf8": out_mp4.display().to_string(),
+            }),
+            5000,
+        );
+        assert_eq!(resp["success"], json!(true));
+        assert_eq!(resp["exportState"], json!("done_ok"));
+        assert_eq!(resp["progress01"], json!(1.0));
+        assert_eq!(resp["fileBytes"], json!(2048));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn studio_export_drains_buffered_packets_after_fast_worker_exit_and_cancel_event_is_openable() {
+        use std::sync::atomic::AtomicU32;
+        use t3k_isolation::RuntimeNamespace;
+        use crate::managed_registry::{ManagedChildRegistry, ManagedProcessBackend, ManagedSpawnOutcome, ManagedSpawnRequest};
+
+        // 1. 验证 Medium-IL SDDL 取消事件可创建、被 OpenEventW 打开，且 cancel_active_studio_exports 可触发它
+        let sid = t3k_isolation::query_current_process_user_sid().unwrap_or_default();
+        let sddl = if sid.is_empty() {
+            String::new()
+        } else {
+            t3k_isolation::build_current_user_pipe_sddl(&sid, true)
+        };
+        let ev_name = format!(r"Local\t3k_studio_cancel_unit_{}", std::process::id());
+        let raw_ev = create_studio_cancel_event(&ev_name, &sddl).expect("create cancel event with SDDL");
+        register_studio_cancel_event(raw_ev);
+
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn OpenEventW(dwDesiredAccess: u32, bInheritHandle: i32, lpName: *const u16) -> isize;
+            fn WaitForSingleObject(hHandle: isize, dwMilliseconds: u32) -> u32;
+        }
+        let ev_w: Vec<u16> = OsStr::new(&ev_name).encode_wide().chain(std::iter::once(0)).collect();
+        let opened = unsafe { OpenEventW(0x0010_0002, 0, ev_w.as_ptr()) }; // SYNCHRONIZE | EVENT_MODIFY_STATE
+        assert_ne!(opened, 0, "OpenEventW must succeed with Medium-IL user SDDL");
+        assert_eq!(unsafe { WaitForSingleObject(opened, 0) }, 0x0000_0102); // WAIT_TIMEOUT
+        assert!(cancel_active_studio_exports() >= 1);
+        assert_eq!(unsafe { WaitForSingleObject(opened, 0) }, 0); // WAIT_OBJECT_0
+        unregister_studio_cancel_event(raw_ev);
+        unsafe {
+            let _ = windows::Win32::Foundation::CloseHandle(windows::Win32::Foundation::HANDLE(opened as *mut c_void));
+            let _ = windows::Win32::Foundation::CloseHandle(windows::Win32::Foundation::HANDLE(raw_ev as *mut c_void));
+        }
+
+        // 2. 验证 Worker 写完 ExportProgressPacket 后立即零延迟退出，reader_handle 仍能完整读取不丢包
+        struct FastExitStudioMock { next_pid: AtomicU32 }
+        impl ManagedProcessBackend for FastExitStudioMock {
+            fn is_current_process_elevated(&self) -> bool { false }
+            fn spawn(&self, req: &ManagedSpawnRequest) -> Result<ManagedSpawnOutcome, String> {
+                let pid = self.next_pid.fetch_add(1, Ordering::Relaxed);
+                let pipe = req.args.windows(2).find(|w| w[0] == "--pipe").map(|w| w[1].clone()).unwrap();
+                let mut f = std::fs::OpenOptions::new().read(true).write(true).open(&pipe).unwrap();
+                use std::io::Write;
+                let _ = t3k_capture_record::ExportProgressPacket::write_with_error(
+                    &mut f,
+                    1.0,
+                    t3k_capture_record::ExportProgressState::DoneOk,
+                    "",
+                );
+                let _ = f.flush();
+                drop(f);
+                Ok(ManagedSpawnOutcome {
+                    pid,
+                    launched_demoted_medium_il: true,
+                    bound_to_job_object: true,
+                    foreground_granted: true,
+                })
+            }
+            fn is_pid_alive(&self, _pid: u32) -> bool { false }
+            fn terminate_pid(&self, _pid: u32) -> bool { true }
+            fn allow_set_foreground(&self, _pid: u32) -> bool { true }
+            fn wait_for_exit(&self, _pid: u32, _timeout_ms: u32) -> Result<Option<u32>, String> {
+                Ok(Some(0)) // 零延迟立即返回退出，模拟极快结束竞态
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!("t3k_studio_fast_exit_{}", std::process::id()));
+        let bin_dir = dir.join("bin");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        std::fs::write(bin_dir.join(EXE_WORKER), b"stub").unwrap();
+        let out_mp4 = dir.join("out_fast.mp4");
+        std::fs::write(&out_mp4, vec![2u8; 4096]).unwrap();
+
+        let mut ns = RuntimeNamespace::from_lookup(|_| None);
+        ns.prefix = format!("T3kStudioFast_{}", std::process::id());
+        ns.allow_scm_service = false;
+        let reg = ManagedChildRegistry::with_backend(
+            ns,
+            bin_dir.clone(),
+            dir.clone(),
+            Arc::new(FastExitStudioMock { next_pid: AtomicU32::new(9200) }),
+        );
+        let resp = dispatch_p4_worker_job_with_opts(
+            &reg,
+            &bin_dir,
+            &dir,
+            WorkerMode::StudioExport,
+            json!({
+                "rawInputPathUtf8": dir.join("raw.mp4").display().to_string(),
+                "finalOutputPathUtf8": out_mp4.display().to_string(),
+            }),
+            5000,
+        );
+        assert_eq!(resp["success"], json!(true));
+        assert_eq!(resp["exportState"], json!("done_ok"));
+        assert_eq!(resp["progress01"], json!(1.0));
+        assert_eq!(resp["fileBytes"], json!(4096));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -812,8 +812,8 @@ pub fn draw_image_buf_d2d(
         return;
     }
     let premul: ImageBuf;
-    let src_bytes = match img.format() {
-        PixelFormat::Bgra8Premul => img.as_bytes(),
+    let (src_bytes, src_stride) = match img.format() {
+        PixelFormat::Bgra8Premul => (img.as_bytes(), img.stride()),
         PixelFormat::Bgra8Straight => {
             let mut tmp = img.clone();
             let px = tmp.as_bytes_mut();
@@ -824,11 +824,11 @@ pub fn draw_image_buf_d2d(
                 chunk[2] = ((chunk[2] as u16 * a + 127) / 255) as u8;
             }
             premul = tmp;
-            premul.as_bytes()
+            (premul.as_bytes(), premul.stride())
         }
         PixelFormat::Bgr8 | PixelFormat::Gray8 => {
             premul = img.convert_to(PixelFormat::Bgra8Premul);
-            premul.as_bytes()
+            (premul.as_bytes(), premul.stride())
         }
     };
     let props = D2D1_BITMAP_PROPERTIES {
@@ -847,7 +847,7 @@ pub fn draw_image_buf_d2d(
         rt.CreateBitmap(
             size,
             Some(src_bytes.as_ptr().cast()),
-            img.stride() as u32,
+            src_stride as u32,
             &props,
         )
     }) else {

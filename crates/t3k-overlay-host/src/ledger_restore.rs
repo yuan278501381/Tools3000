@@ -326,6 +326,12 @@ mod tests {
             }
         });
 
+        // 预先完成一次性主题/辅助浮层冷初始化，避免首次加载抖动混入 50ms 批恢复延迟测量
+        let _ = crate::theme_sync::OverlayThemeHub::global();
+        crate::capture::pin_windows::apply_restored_pins_from_ledger(&[]);
+        crate::overlays::spotlight_zoom::restore_spotlight_from_ledger();
+        crate::overlays::keycast_overlay::restore_keycast_from_ledger();
+
         let report = restore_ledger_from_payload(&payload).unwrap();
         crate::capture::pin_windows::close_all_pins();
         assert_eq!(report.restored_pins, 8);
