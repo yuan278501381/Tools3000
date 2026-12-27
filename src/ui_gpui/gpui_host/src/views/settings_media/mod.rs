@@ -75,6 +75,7 @@ mod capture;
 mod capture_history;
 mod capture_pin_anchor;
 mod capture_recording_studio;
+mod capture_selection_color;
 mod capture_sidecar;
 pub(super) mod capture_toolbar;
 mod clipboard;

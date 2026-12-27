@@ -392,12 +392,7 @@ void CaptureOverlay::loadUserMarkupPreferences(bool preserveSavedOutputFrame) {
         m_state.cornerRadius = 0.0f;
     }
 
-    const std::string savedSizeUnit = config.get<std::string>("/capture/sizeUnit", "px");
-    m_state.sizeUnit = (savedSizeUnit == "dp")
-        ? CaptureState::SizeUnit::DeviceIndependentPixel
-        : CaptureState::SizeUnit::Pixel;
-    m_state.showPositionInHud = config.get<bool>("/capture/showSizePosition", true);
-    m_state.showUnitInHud = config.get<bool>("/capture/showSizeUnit", true);
+    loadSelectionHudPreferencesFromConfig(m_state, preserveSavedOutputFrame);
     m_state.doubleClickCopyWhileMarking = config.get<bool>("/capture/doubleClickCopyWhileMarking", true);
 }
 

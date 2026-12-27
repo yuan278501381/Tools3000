@@ -117,6 +117,7 @@ private:
 
     void drawCollage(CaptureState& state);
     void drawDimOverlay(const D2D1_RECT_F& selectionRect, CaptureState& state);
+    ID2D1SolidColorBrush* selectionBorderBrush(const CaptureState& state, float opacity);
     void drawSelection(const D2D1_RECT_F& rect, CaptureState& state);
     void drawSizeInfo(const D2D1_RECT_F& rect, CaptureState& state);
     void drawSizeMenu(const D2D1_RECT_F& hudRect, CaptureState& state);
