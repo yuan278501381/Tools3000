@@ -1,41 +1,91 @@
-//! 手势轨迹纯 Direct2D 渲染管线 (`overlays/gesture_hotzone/trail_render.rs`)。
+//! 手势轨迹与动作卡片纯 Direct2D 渲染核心 (`overlays/gesture_hotzone/trail_render.rs`)。
 //!
-//! 1:1 复刻原 C++ `GestureTrailOverlay.cpp` 视觉管线：
-//! - C1 连续二次 Bézier 中点平滑曲线 (`ID2D1PathGeometry`) + 圆头圆拐角 `ID2D1StrokeStyle`；
-//! - 柔和多层外发光晕 (Outer Glow Halo) + 锐利白边包络 + 尾迹渐细渐变笔锋 (Tapered Brush)；
-//! - 起点能量核与终点能量晶体；
-//! - 居中/随行微晶玻璃 HUD 胶囊：矢量方向箭头 (`VectorIconId::ActionArrowUp/Down/Left/Right`) +
-//!   本地化手势动作名 / 已取消态 (`OverlayI18n::tr`) + 5 档材质 + WCAG AAA + RTL 镜像。
+//! 1:1 像素级复刻原正式版 `v1.7.25` (`src/gesture/GestureTrailOverlay.cpp`):
+//! - **流畅饱满恒定细线**（默认线宽 `2.5` DIP、`coreW = max(lineWidth * dpi, 4.0)`，默认白护边 `1.5` DIP）：
+//!   C1 连续二次 Bézier 中点平滑曲线 (`ID2D1PathGeometry`) + 圆头圆拐角 `ID2D1StrokeStyle` +
+//!   柔和霓虹光晕 + 白色最外护边 + 起点圆润光晕核心 + 终点高亮能量晶体（无渐细发虚拖尾）；
+//! - **大号清晰圆角动作提示卡片**：`24.0 * ui_scale` SemiBold 居中大字、`16dp` 圆角、最小 `136×58dp`、
+//!   水平 `36dp` / 垂直 `16dp` 留白；划动期透亮奶白/高级炭黑配主题色细边；
+//!   松手命中瞬间播放 **110ms 满额高光 + 80ms 二次衰减高光成功脉冲 (Success Flash Pulse)**
+//!   （卡片背景向白提亮 25% + 38% 纯白微晶呼吸冲刷 + 白色微晶边框微胀 + 纯白大字）；
+//! - **未识别不乱弹占位框**：严格执行 `should_show_gesture_result_toast` 门控；
+//! - **8 秒连续乱画无语彩蛋**：红底白边 `128×58dp` (`18dp` 圆角) + 3 个水平居中纯白圆点；
+//! - 供 DirectComposition 硬件合成管线、GDI 兼容降级管线与 `--snapshot-phase4` 离屏自检共用。
 
-use t3k_gesture::TrackPoint;
+use t3k_gesture::{
+    DEFAULT_TRAIL_OUTLINE_WIDTH_DIP, DEFAULT_TRAIL_WIDTH_DIP, GestureHudPosition, ScreenRect,
+    TrackPoint, clamp_trail_outline_width, clamp_trail_width, compute_gesture_hud_center,
+    compute_success_pulse_bg_rgb, compute_success_pulse_border_width,
+    compute_success_pulse_flash_alpha, is_gesture_speechless_marker, parse_hex_rgb_f32,
+    should_show_gesture_result_toast, trail_outline_widen_width,
+};
 use t3k_graphics::{
     ColorF, FloatingOverlayStyle, GlassBackdropContext, PointF, RectF, ThemePalette, VectorIconId,
 };
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_OPEN,
+    D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_OPEN, D2D_RECT_F,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_ELLIPSE, D2D1_QUADRATIC_BEZIER_SEGMENT, ID2D1Brush, ID2D1PathGeometry, ID2D1RenderTarget,
-    ID2D1StrokeStyle,
+    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_QUADRATIC_BEZIER_SEGMENT, D2D1_ROUNDED_RECT,
+    ID2D1Brush, ID2D1PathGeometry, ID2D1RenderTarget, ID2D1StrokeStyle,
+};
+use windows::Win32::Graphics::DirectWrite::{
+    DWRITE_TEXT_METRICS, DWRITE_WORD_WRAPPING_NO_WRAP, IDWriteFactory, IDWriteTextFormat,
 };
 use windows::core::Interface;
 use windows_numerics::Vector2;
 
-use crate::native_win::{color_to_d2d, render_vector_icon_d2d};
 use crate::overlay_i18n::OverlayI18n;
-use crate::overlays::shared_ui::{
-    create_solid_brush, draw_dwrite_text, draw_glass_capsule_d2d, fill_ellipse,
-    measure_text_width_dip, overlay_text_format, resolve_wcag_accessible_fg, rtl_x,
-};
+use crate::overlays::shared_ui::{create_solid_brush, fill_ellipse, overlay_text_format};
 use crate::render::d2d::{SharedGraphics, TextAlign, TextParaAlign, TextWeight};
 
-/// 默认手势轨迹核心线宽 (DIP) 与外轮廓线宽 (DIP)。
-pub const DEFAULT_TRAIL_LINE_WIDTH_DIP: f32 = 5.0;
-pub const DEFAULT_TRAIL_OUTLINE_WIDTH_DIP: f32 = 1.4;
-/// HUD 胶囊与轨迹点集的安全间距 (DIP)。
-pub const HUD_BOTTOM_RESERVE_DIP: f32 = 52.0;
+/// 默认手势轨迹核心线宽 (DIP) 与外轮廓白边宽度 (DIP) — 1:1 对齐 `v1.7.25`。
+pub const DEFAULT_TRAIL_LINE_WIDTH_DIP: f32 = DEFAULT_TRAIL_WIDTH_DIP;
+pub const DEFAULT_TRAIL_OUTLINE_DIP: f32 = DEFAULT_TRAIL_OUTLINE_WIDTH_DIP;
+/// 兼容保留常量（供旧局部包围盒单测使用）。
+pub const HUD_BOTTOM_RESERVE_DIP: f32 = 76.0;
+/// 原版 `v1.7.25` 动作卡片基线字号 (DIP)。
+pub const RESULT_CARD_FONT_SIZE_DIP: f32 = 24.0;
 
-/// 手势轨迹场景渲染参数（供实机 HWND 与 `--snapshot-phase4` 共享同一管线）。
+/// 手势轨迹与提示卡片用户样式配置（实时与 P1 `/gesture` 配置保持 1:1 同步）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct GestureTrailVisualStyle {
+    pub show_trail: bool,
+    pub show_action_hint: bool,
+    pub fade_enabled: bool,
+    pub hud_position: GestureHudPosition,
+    pub trail_color_mode: String,
+    pub trail_color_hex: String,
+    pub line_width_dip: f32,
+    pub outline_width_dip: f32,
+}
+
+impl Default for GestureTrailVisualStyle {
+    fn default() -> Self {
+        Self {
+            show_trail: true,
+            show_action_hint: true,
+            fade_enabled: true,
+            hud_position: GestureHudPosition::Bottom,
+            trail_color_mode: "auto".to_string(),
+            trail_color_hex: "#3B82F6".to_string(),
+            line_width_dip: DEFAULT_TRAIL_WIDTH_DIP,
+            outline_width_dip: DEFAULT_TRAIL_OUTLINE_WIDTH_DIP,
+        }
+    }
+}
+
+/// 根据 `trailColorMode` (`"auto"` / `"custom"`) 与当前全局强调色解析轨迹 RGB (`0.0..=1.0`)。
+pub fn resolve_trail_rgb(style: &GestureTrailVisualStyle, palette: &ThemePalette) -> (f32, f32, f32) {
+    if style.trail_color_mode.eq_ignore_ascii_case("custom")
+        && let Some(rgb) = parse_hex_rgb_f32(&style.trail_color_hex)
+    {
+        return rgb;
+    }
+    (palette.accent.r, palette.accent.g, palette.accent.b)
+}
+
+/// 手势轨迹场景渲染参数（供 `--snapshot-phase4` 与统一离屏/分层兼容场景复用）。
 #[derive(Debug, Clone, Copy)]
 pub struct GestureTrailRenderParams<'a> {
     pub points: &'a [TrackPoint],
@@ -45,10 +95,16 @@ pub struct GestureTrailRenderParams<'a> {
     pub hud_label: &'a str,
     pub gesture_code: &'a str,
     pub is_recognized: bool,
+    pub is_fading: bool,
     pub cancelled: bool,
     pub fade_alpha: f32,
+    pub pulse_intensity: f32,
     pub line_width_dip: f32,
     pub outline_width_dip: f32,
+    pub hud_position: GestureHudPosition,
+    pub custom_rgb: Option<(f32, f32, f32)>,
+    pub show_trail: bool,
+    pub show_action_hint: bool,
 }
 
 impl<'a> GestureTrailRenderParams<'a> {
@@ -61,15 +117,22 @@ impl<'a> GestureTrailRenderParams<'a> {
             hud_label: "",
             gesture_code: "",
             is_recognized: true,
+            is_fading: false,
             cancelled: false,
             fade_alpha: 1.0,
+            pulse_intensity: 0.0,
             line_width_dip: DEFAULT_TRAIL_LINE_WIDTH_DIP,
-            outline_width_dip: DEFAULT_TRAIL_OUTLINE_WIDTH_DIP,
+            outline_width_dip: DEFAULT_TRAIL_OUTLINE_DIP,
+            hud_position: GestureHudPosition::Bottom,
+            custom_rgb: None,
+            show_trail: true,
+            show_action_hint: true,
         }
     }
 }
 
-/// 从手势码（如 `"R-D"`、`"U-L"`、`"UP"`）或 HUD 前缀中解析方向矢量图标序列。
+/// 兼容工具函数：从手势码或 HUD 文本中解析方向矢量图标序列（供外部单测/预览复用）。
+#[allow(dead_code)]
 pub fn parse_gesture_direction_icons(gesture_code: &str, hud_label: &str) -> Vec<VectorIconId> {
     let mut icons = Vec::with_capacity(6);
     let source = if !gesture_code.trim().is_empty() {
@@ -80,8 +143,6 @@ pub fn parse_gesture_direction_icons(gesture_code: &str, hud_label: &str) -> Vec
     if source.is_empty() {
         return icons;
     }
-
-    // 支持 "R-D" / "U-D-L-R" / "RIGHT-DOWN" 分隔符格式
     for part in source.split(['-', '>', ' ', '/']) {
         let token = part.trim().to_ascii_uppercase();
         if token.is_empty() {
@@ -104,8 +165,8 @@ pub fn parse_gesture_direction_icons(gesture_code: &str, hud_label: &str) -> Vec
     icons
 }
 
-/// 构建平滑 C1 连续二次 Bézier 样条几何 (`ID2D1PathGeometry`)。
-fn build_smooth_quadratic_path(
+/// 构建平滑 C1 连续二次 Bézier 中点样条几何 (`ID2D1PathGeometry`)。
+pub fn build_smooth_quadratic_path(
     gfx: &SharedGraphics,
     local_pts: &[PointF],
 ) -> Option<ID2D1PathGeometry> {
@@ -141,324 +202,490 @@ fn build_smooth_quadratic_path(
     }
 }
 
-/// 将平滑控制点序列细分采样为等分段用于渐变线宽与尾迹透明度笔锋绘制。
-fn build_smoothed_polyline_samples(local_pts: &[PointF]) -> Vec<PointF> {
-    if local_pts.len() <= 2 {
-        return local_pts.to_vec();
-    }
-    let mut out = Vec::with_capacity(local_pts.len() * 4);
-    out.push(local_pts[0]);
-    let mut prev_mid = PointF::new(
-        (local_pts[0].x + local_pts[1].x) * 0.5,
-        (local_pts[0].y + local_pts[1].y) * 0.5,
-    );
-    out.push(prev_mid);
-
-    for i in 1..(local_pts.len() - 1) {
-        let ctrl = local_pts[i];
-        let next = local_pts[i + 1];
-        let next_mid = PointF::new((ctrl.x + next.x) * 0.5, (ctrl.y + next.y) * 0.5);
-        const SUB_STEPS: usize = 4;
-        for step in 1..=SUB_STEPS {
-            let t = (step as f32) / (SUB_STEPS as f32);
-            let omt = 1.0 - t;
-            let x = omt * omt * prev_mid.x + 2.0 * omt * t * ctrl.x + t * t * next_mid.x;
-            let y = omt * omt * prev_mid.y + 2.0 * omt * t * ctrl.y + t * t * next_mid.y;
-            out.push(PointF::new(x, y));
+/// 精确测量原版 `v1.7.25` 动作卡片尺寸 `(box_w, box_h)`（含水平 `36dp`、垂直 `16dp` 留白与最小 `136×58dp` 下限）。
+pub fn measure_result_card_box_size(
+    dwrite_factory: &IDWriteFactory,
+    fmt: &IDWriteTextFormat,
+    text: &str,
+    ui_scale: f32,
+    max_box_w: f32,
+) -> (f32, f32) {
+    let scale = ui_scale.clamp(0.5, 4.0);
+    let mut box_w = 140.0 * scale;
+    let mut box_h = 58.0 * scale;
+    let wide: Vec<u16> = text.encode_utf16().collect();
+    if !wide.is_empty()
+        && let Ok(layout) =
+            unsafe { dwrite_factory.CreateTextLayout(&wide, fmt, 10_000.0, 1_000.0) }
+    {
+        unsafe {
+            let _ = layout.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            let mut metrics = DWRITE_TEXT_METRICS::default();
+            if layout.GetMetrics(&mut metrics).is_ok() {
+                let pad_x = 36.0 * scale;
+                let pad_y = 16.0 * scale;
+                box_w = (metrics.width.ceil() + pad_x * 2.0).max(136.0 * scale);
+                box_h = (metrics.height.ceil() + pad_y * 2.0).max(58.0 * scale);
+            }
         }
-        prev_mid = next_mid;
     }
-    out.push(local_pts[local_pts.len() - 1]);
-    out
+    let safe_max_w = max_box_w.max(136.0 * scale);
+    (box_w.min(safe_max_w), box_h)
 }
 
-/// 计算手势轨迹 HUD 胶囊的局部视口矩形（居中底部停靠，无轨迹点时水平垂直居中）。
+/// 兼容外部旧单测的 HUD 胶囊局部视口矩形计算（按原版 82% 底部水平居中定位）。
+#[allow(dead_code)]
 pub fn compute_hud_capsule_rect(
     viewport_size: (f32, f32),
     dpi_scale: f32,
     text_w: f32,
-    icon_count: usize,
+    _icon_count: usize,
     has_trail_points: bool,
 ) -> RectF {
     let scale = dpi_scale.clamp(1.0, 4.0);
     let vw = viewport_size.0.max(48.0);
     let vh = viewport_size.1.max(36.0);
-    let pad_x = 14.0 * scale;
-    let icon_sz = 14.0 * scale;
-    let icon_gap = 4.0 * scale;
-    let icons_w = if icon_count > 0 {
-        (icon_count as f32) * icon_sz + ((icon_count.saturating_sub(1)) as f32) * icon_gap + 8.0 * scale
-    } else {
-        0.0
-    };
-    let dot_w = if icon_count == 0 { 14.0 * scale } else { 0.0 };
-    let cap_h = (34.0 * scale).min((vh - 8.0).max(28.0));
-    let desired_w = (pad_x * 2.0 + icons_w + dot_w + text_w).max(112.0 * scale);
-    let cap_w = desired_w.min((vw - 12.0 * scale).max(64.0));
+    let pad_x = 36.0 * scale;
+    let cap_h = (58.0 * scale).min((vh - 12.0).max(36.0));
+    let cap_w = (text_w + pad_x * 2.0)
+        .max(136.0 * scale)
+        .min((vw - 16.0 * scale).max(64.0));
     let left = ((vw - cap_w) * 0.5).max(4.0);
     let top = if has_trail_points {
-        (vh - cap_h - 8.0 * scale).max(4.0)
+        (vh * 0.82 - cap_h * 0.5).clamp(4.0, (vh - cap_h - 8.0 * scale).max(4.0))
     } else {
         ((vh - cap_h) * 0.5).max(4.0)
     };
     RectF::from_xywh(left, top, cap_w, cap_h)
 }
 
-/// 解析 HUD 显示文案与状态色调。
-fn resolve_hud_display_text(
-    hud_label: &str,
-    cancelled: bool,
-    i18n: &OverlayI18n,
-) -> String {
-    let trimmed = hud_label.trim();
-    if cancelled {
-        let cancel_txt = i18n.tr("已取消", "Cancelled");
-        if trimmed.is_empty() {
-            cancel_txt
-        } else {
-            i18n.tr_fmt("{0} · {1}", "{0} · {1}", &[trimmed, &cancel_txt])
-        }
-    } else if trimmed.is_empty() {
-        i18n.tr("手势轨迹", "Gesture Trail")
-    } else {
-        trimmed.to_string()
-    }
-}
-
-/// 统一 D2D 手势轨迹与 HUD 胶囊渲染入口（实机 HWND 与 `--snapshot-phase4` 共用）。
-pub fn render_gesture_trail_scene_d2d(
+/// 1:1 复刻原正式版 `GestureTrailOverlay::drawTrailGeometryDirect`。
+///
+/// 彻底摒弃渐细发虚拖尾，还原原版通体饱满锐利、白边包络、柔光微晕与起终点能量核的经典手感！
+#[allow(clippy::too_many_arguments)]
+pub fn draw_trail_geometry_v1725(
     gfx: &SharedGraphics,
     rt: &ID2D1RenderTarget,
-    params: &GestureTrailRenderParams<'_>,
-    palette: &ThemePalette,
-    floating_style: FloatingOverlayStyle,
-    backdrop: Option<&GlassBackdropContext>,
-    i18n: &OverlayI18n,
+    points: &[TrackPoint],
+    origin: (i32, i32),
+    dpi_scale: f32,
+    trail_rgb: (f32, f32, f32),
+    is_light_theme: bool,
+    is_high_contrast: bool,
+    line_width_dip: f32,
+    outline_width_dip: f32,
+    is_recognized: bool,
+    fade_alpha: f32,
 ) {
-    let scale = params.dpi_scale.clamp(1.0, 4.0);
-    let fade = params.fade_alpha.clamp(0.0, 1.0);
-    if fade <= 0.005 {
+    let fade = fade_alpha.clamp(0.0, 1.0);
+    if points.is_empty() || fade <= 0.005 {
         return;
     }
+    let scale = dpi_scale.clamp(0.5, 4.0);
+    let line_w_cfg = clamp_trail_width(line_width_dip);
+    let outline_w_cfg = clamp_trail_outline_width(outline_width_dip);
 
-    let local_pts: Vec<PointF> = params
-        .points
-        .iter()
-        .map(|p| PointF::new((p.x - params.origin.0) as f32, (p.y - params.origin.1) as f32))
-        .collect();
-
-    let core_w = (params.line_width_dip.max(2.5) * scale).max(3.5);
-    let outline_w = (params.outline_width_dip.clamp(0.0, 3.0) * scale).max(0.8);
-
-    let (line_color, glow_color) = if params.cancelled {
-        (
-            ColorF::from_hex(0xEF4444, 0.90 * fade),
-            ColorF::from_hex(0xEF4444, 0.24 * fade),
-        )
-    } else if params.is_recognized || local_pts.len() < 4 {
-        (
-            palette.accent.with_alpha(0.96 * fade),
-            palette.accent.with_alpha(0.28 * fade),
-        )
-    } else if palette.is_dark {
-        (
-            ColorF::rgba(0.60, 0.65, 0.75, 0.85 * fade),
-            ColorF::rgba(0.40, 0.45, 0.55, 0.25 * fade),
-        )
+    let (line_color, glow_color) = if !is_recognized && points.len() >= 4 {
+        if is_light_theme {
+            (
+                ColorF::rgba(0.28, 0.31, 0.38, 0.96 * fade),
+                ColorF::rgba(0.40, 0.44, 0.52, 0.28 * fade),
+            )
+        } else {
+            (
+                ColorF::rgba(0.60, 0.65, 0.75, 0.85 * fade),
+                ColorF::rgba(0.40, 0.45, 0.55, 0.28 * fade),
+            )
+        }
     } else {
         (
-            ColorF::rgba(0.28, 0.31, 0.38, 0.92 * fade),
-            ColorF::rgba(0.40, 0.44, 0.52, 0.24 * fade),
+            ColorF::rgba(trail_rgb.0, trail_rgb.1, trail_rgb.2, 0.96 * fade),
+            ColorF::rgba(trail_rgb.0, trail_rgb.1, trail_rgb.2, 0.28 * fade),
         )
     };
-    let rim_color = if palette.is_high_contrast {
-        palette.panel_outer_border.with_alpha(fade)
-    } else {
-        ColorF::rgba(1.0, 1.0, 1.0, 0.92 * fade)
-    };
+    let outline_color = ColorF::rgba(1.0, 1.0, 1.0, 0.96 * fade);
     let head_core_color = ColorF::rgba(1.0, 1.0, 1.0, fade);
 
-    // 1. 绘制平滑 Bézier 轨迹、柔和外发光与尾迹渐变笔锋
+    let local_pts: Vec<PointF> = points
+        .iter()
+        .map(|p| PointF::new((p.x - origin.0) as f32, (p.y - origin.1) as f32))
+        .collect();
+
+    let core_w = (line_w_cfg * scale).max(4.0);
+    let outline_w = outline_w_cfg * scale;
+    let white_w = trail_outline_widen_width(core_w, outline_w);
+    let cap_r = (line_w_cfg * scale * 0.55).max(3.0);
+
     if local_pts.len() >= 2 {
         let round_style: Option<ID2D1StrokeStyle> = gfx.get_or_create_round_stroke_style();
         if let Some(path) = build_smooth_quadratic_path(gfx, &local_pts) {
             unsafe {
-                if !palette.is_high_contrast {
-                    // 多层外发光晕 (Soft Outer Glow Halo)
-                    if let Some(glow_br) = create_solid_brush(rt, glow_color.scale_alpha(0.55)) {
-                        let b: ID2D1Brush = glow_br.cast().unwrap();
-                        rt.DrawGeometry(&path, &b, core_w * 2.5, round_style.as_ref());
+                if white_w > 0.0 {
+                    if let Some(outline_br) = create_solid_brush(rt, outline_color) {
+                        let b: ID2D1Brush = outline_br.cast().unwrap();
+                        rt.DrawGeometry(&path, &b, white_w, round_style.as_ref());
                     }
-                    if let Some(glow_br) = create_solid_brush(rt, glow_color) {
+                    if !is_high_contrast
+                        && let Some(glow_br) =
+                            create_solid_brush(rt, glow_color.with_alpha(0.22 * fade))
+                    {
                         let b: ID2D1Brush = glow_br.cast().unwrap();
-                        rt.DrawGeometry(&path, &b, core_w * 1.55, round_style.as_ref());
+                        rt.DrawGeometry(&path, &b, core_w * 1.35, round_style.as_ref());
                     }
+                } else if !is_high_contrast
+                    && let Some(glow_br) =
+                        create_solid_brush(rt, glow_color.with_alpha(0.28 * fade))
+                {
+                    let b: ID2D1Brush = glow_br.cast().unwrap();
+                    rt.DrawGeometry(&path, &b, core_w * 2.4, round_style.as_ref());
                 }
-                //  crisp 外轮廓护边
-                if let Some(rim_br) = create_solid_brush(rt, rim_color) {
-                    let b: ID2D1Brush = rim_br.cast().unwrap();
-                    rt.DrawGeometry(&path, &b, core_w + outline_w * 2.0, round_style.as_ref());
+                if let Some(line_br) = create_solid_brush(rt, line_color) {
+                    let b: ID2D1Brush = line_br.cast().unwrap();
+                    rt.DrawGeometry(&path, &b, core_w, round_style.as_ref());
                 }
             }
         }
 
-        // 尾迹渐细渐变笔锋 (Tapered Brush + Tail Fade-Out Gradient)
-        let samples = build_smoothed_polyline_samples(&local_pts);
-        if samples.len() >= 2
-            && let Some(seg_br) = create_solid_brush(rt, line_color)
-        {
-            let seg_count = (samples.len() - 1) as f32;
-            unsafe {
-                for (idx, pair) in samples.windows(2).enumerate() {
-                    let t = ((idx as f32) + 0.5) / seg_count.max(1.0);
-                    let taper_ratio = 0.38 + 0.62 * t.powf(0.75);
-                    let seg_w = (core_w * taper_ratio).max(1.5);
-                    let seg_alpha = line_color.a * (0.28 + 0.72 * t.powf(0.65));
-                    seg_br.SetColor(&color_to_d2d(line_color.with_alpha(seg_alpha)));
-                    rt.DrawLine(
-                        pair[0].to_vector2(),
-                        pair[1].to_vector2(),
-                        &seg_br,
-                        seg_w,
-                        round_style.as_ref(),
+        // 起点圆头笔刷与柔光晕
+        let start_pt = local_pts[0];
+        if !is_high_contrast {
+            fill_ellipse(
+                rt,
+                start_pt,
+                cap_r * 2.2,
+                cap_r * 2.2,
+                glow_color.with_alpha(0.25 * fade),
+            );
+        }
+        if outline_w > 0.0 {
+            fill_ellipse(
+                rt,
+                start_pt,
+                cap_r + outline_w,
+                cap_r + outline_w,
+                outline_color,
+            );
+        }
+        fill_ellipse(rt, start_pt, cap_r, cap_r, line_color);
+
+        // 终点头部能量晶体
+        let end_pt = local_pts[local_pts.len() - 1];
+        let active_head = if is_recognized || local_pts.len() < 4 {
+            head_core_color
+        } else {
+            line_color
+        };
+        if outline_w > 0.0 {
+            fill_ellipse(
+                rt,
+                end_pt,
+                cap_r + outline_w,
+                cap_r + outline_w,
+                outline_color,
+            );
+        }
+        fill_ellipse(rt, end_pt, cap_r, cap_r, active_head);
+    } else {
+        // 单点起始能量点
+        let p0 = local_pts[0];
+        if !is_high_contrast {
+            fill_ellipse(
+                rt,
+                p0,
+                cap_r * 2.2,
+                cap_r * 2.2,
+                glow_color.with_alpha(0.28 * fade),
+            );
+        }
+        if outline_w > 0.0 {
+            fill_ellipse(rt, p0, cap_r + outline_w, cap_r + outline_w, outline_color);
+        }
+        fill_ellipse(rt, p0, cap_r, cap_r, line_color);
+    }
+}
+
+/// 1:1 复刻原正式版 `GestureTrailOverlay::drawToastContentDirect`：
+/// 大号圆角动作卡片 (`24px SemiBold` + `16dp` 圆角 + 松手主题色高光脉冲 + 8 秒红底三白点彩蛋)。
+#[allow(clippy::too_many_arguments)]
+pub fn draw_hud_card_v1725(
+    gfx: &SharedGraphics,
+    rt: &ID2D1RenderTarget,
+    center: PointF,
+    max_width: f32,
+    text: &str,
+    ui_scale: f32,
+    trail_rgb: (f32, f32, f32),
+    palette: &ThemePalette,
+    is_recognized: bool,
+    is_fading: bool,
+    excessive: bool,
+    fade_alpha: f32,
+    pulse_intensity: f32,
+    i18n: &OverlayI18n,
+) {
+    let fade = fade_alpha.clamp(0.0, 1.0);
+    if fade <= 0.005 {
+        return;
+    }
+    let scale = ui_scale.clamp(0.5, 4.0);
+    let is_light = !palette.is_dark;
+
+    if excessive {
+        let bg_color = if is_light {
+            ColorF::rgba(0.90, 0.16, 0.24, 0.95 * fade)
+        } else {
+            ColorF::rgba(0.84, 0.14, 0.22, 0.94 * fade)
+        };
+        let border_color = if is_light {
+            ColorF::rgba(0.74, 0.08, 0.15, 0.88 * fade)
+        } else {
+            ColorF::rgba(1.0, 0.42, 0.48, 0.86 * fade)
+        };
+        let dot_color = ColorF::rgba(1.0, 1.0, 1.0, fade);
+
+        let box_w = 128.0 * scale;
+        let box_h = 58.0 * scale;
+        let rrect = D2D1_ROUNDED_RECT {
+            rect: D2D_RECT_F {
+                left: center.x - box_w * 0.5,
+                top: center.y - box_h * 0.5,
+                right: center.x + box_w * 0.5,
+                bottom: center.y + box_h * 0.5,
+            },
+            radiusX: 18.0 * scale,
+            radiusY: 18.0 * scale,
+        };
+        unsafe {
+            if let Some(bg_br) = create_solid_brush(rt, bg_color) {
+                rt.FillRoundedRectangle(&rrect, &bg_br);
+            }
+            if let Some(bd_br) = create_solid_brush(rt, border_color) {
+                rt.DrawRoundedRectangle(&rrect, &bd_br, 1.5 * scale, None);
+            }
+            if let Some(dot_br) = create_solid_brush(rt, dot_color) {
+                let r = 6.5 * scale;
+                let sp = 22.0 * scale;
+                for dx in [-sp, 0.0, sp] {
+                    rt.FillEllipse(
+                        &D2D1_ELLIPSE {
+                            point: Vector2 {
+                                x: center.x + dx,
+                                y: center.y,
+                            },
+                            radiusX: r,
+                            radiusY: r,
+                        },
+                        &dot_br,
                     );
                 }
             }
         }
-
-        // 起点能量核 & 终点头部高亮晶体
-        let start_pt = local_pts[0];
-        let start_r = (core_w * 0.42).max(2.2);
-        if !palette.is_high_contrast {
-            fill_ellipse(rt, start_pt, start_r * 1.9, start_r * 1.9, glow_color.scale_alpha(0.6));
-        }
-        fill_ellipse(rt, start_pt, start_r + outline_w * 0.5, start_r + outline_w * 0.5, rim_color);
-        fill_ellipse(rt, start_pt, start_r, start_r, line_color.scale_alpha(0.65));
-
-        let head_pt = local_pts[local_pts.len() - 1];
-        let head_r = (core_w * 0.60).max(3.4);
-        if !palette.is_high_contrast {
-            fill_ellipse(rt, head_pt, head_r * 2.2, head_r * 2.2, glow_color);
-        }
-        fill_ellipse(rt, head_pt, head_r + outline_w, head_r + outline_w, line_color);
-        fill_ellipse(rt, head_pt, head_r * 0.65, head_r * 0.65, head_core_color);
-    } else if local_pts.len() == 1 {
-        let pt = local_pts[0];
-        let r = (core_w * 0.60).max(3.5);
-        if !palette.is_high_contrast {
-            fill_ellipse(rt, pt, r * 2.2, r * 2.2, glow_color);
-        }
-        fill_ellipse(rt, pt, r + outline_w, r + outline_w, rim_color);
-        fill_ellipse(rt, pt, r, r, line_color);
-        let ell = D2D1_ELLIPSE {
-            point: Vector2 { x: pt.x, y: pt.y },
-            radiusX: r * 0.42,
-            radiusY: r * 0.42,
-        };
-        if let Some(br) = create_solid_brush(rt, head_core_color) {
-            unsafe {
-                rt.FillEllipse(&ell, &br);
-            }
-        }
-    }
-
-    // 2. 绘制居中/随行微晶玻璃 HUD 胶囊
-    let show_hud = !params.hud_label.trim().is_empty()
-        || !params.gesture_code.trim().is_empty()
-        || params.cancelled;
-    if !show_hud {
         return;
     }
 
-    let hud_text = resolve_hud_display_text(params.hud_label, params.cancelled, i18n);
-    let icons = if params.cancelled {
-        vec![VectorIconId::ActionClose]
-    } else {
-        parse_gesture_direction_icons(params.gesture_code, params.hud_label)
-    };
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return;
+    }
 
-    let font_px = (13.0 * scale).max(11.8);
+    let font_px = (RESULT_CARD_FONT_SIZE_DIP * scale).max(12.0);
     let Ok(fmt) = overlay_text_format(
         &gfx.dwrite_factory,
         None,
         font_px,
         TextWeight::SemiBold,
-        TextAlign::Leading,
+        TextAlign::Center,
         TextParaAlign::Center,
         false,
         i18n,
     ) else {
         return;
     };
-    let text_w = measure_text_width_dip(&gfx.dwrite_factory, &hud_text, &fmt);
-    let cap_rect = compute_hud_capsule_rect(
-        params.viewport_size,
+
+    let (box_w, box_h) = measure_result_card_box_size(
+        &gfx.dwrite_factory,
+        &fmt,
+        trimmed,
         scale,
-        text_w,
-        icons.len(),
-        !local_pts.is_empty(),
+        (max_width - 12.0 * scale).max(136.0 * scale),
     );
-
-    draw_glass_capsule_d2d(
-        rt,
-        cap_rect,
-        cap_rect.height() * 0.5,
-        palette,
-        floating_style,
-        backdrop,
-        true,
-    );
-
-    let is_rtl = i18n.is_rtl();
-    let pad_x = 12.0 * scale;
-    let icon_sz = 14.0 * scale;
-    let icon_gap = 3.5 * scale;
-    let fg_text = resolve_wcag_accessible_fg(palette.primary_text, palette.panel_bg, palette)
-        .scale_alpha(fade);
-    let accent_fg = if params.cancelled {
-        resolve_wcag_accessible_fg(palette.danger_text, palette.panel_bg, palette).scale_alpha(fade)
-    } else {
-        resolve_wcag_accessible_fg(palette.accent_text, palette.panel_bg, palette).scale_alpha(fade)
+    let corner_r = 16.0 * scale;
+    let rrect = D2D1_ROUNDED_RECT {
+        rect: D2D_RECT_F {
+            left: center.x - box_w * 0.5,
+            top: center.y - box_h * 0.5,
+            right: center.x + box_w * 0.5,
+            bottom: center.y + box_h * 0.5,
+        },
+        radiusX: corner_r,
+        radiusY: corner_r,
     };
 
-    let mut cursor_ltr = cap_rect.left + pad_x;
-    if !icons.is_empty() {
-        let cy = cap_rect.top + (cap_rect.height() - icon_sz) * 0.5;
-        for icon in &icons {
-            let draw_x = rtl_x(cap_rect.left, cap_rect.width(), cursor_ltr, icon_sz, is_rtl);
-            render_vector_icon_d2d(
-                gfx,
-                rt,
-                *icon,
-                RectF::from_xywh(draw_x, cy, icon_sz, icon_sz),
-                accent_fg,
-                Some(2.0),
-            );
-            cursor_ltr += icon_sz + icon_gap;
-        }
-        cursor_ltr += 4.5 * scale;
+    let pulse = pulse_intensity.clamp(0.0, 1.0);
+    let (bg_color, border_color, text_color) = if palette.is_high_contrast {
+        (
+            palette.panel_bg.with_alpha(fade),
+            palette.panel_outer_border.with_alpha(fade),
+            palette.primary_text.with_alpha(fade),
+        )
+    } else if is_fading && is_recognized {
+        let p_rgb = compute_success_pulse_bg_rgb(trail_rgb, pulse);
+        (
+            ColorF::rgba(p_rgb.0, p_rgb.1, p_rgb.2, (0.95 + 0.03 * pulse) * fade),
+            ColorF::rgba(1.0, 1.0, 1.0, (0.38 + 0.50 * pulse) * fade),
+            ColorF::rgba(1.0, 1.0, 1.0, fade),
+        )
+    } else if is_light {
+        (
+            ColorF::rgba(0.97, 0.98, 0.99, 0.94 * fade),
+            if is_recognized {
+                ColorF::rgba(trail_rgb.0, trail_rgb.1, trail_rgb.2, 0.55 * fade)
+            } else {
+                ColorF::rgba(0.10, 0.12, 0.18, 0.18 * fade)
+            },
+            ColorF::rgba(0.09, 0.11, 0.16, 0.98 * fade),
+        )
     } else {
-        let dot_r = 4.0 * scale;
-        let dot_x_ltr = cursor_ltr + dot_r;
-        let dot_x = rtl_x(
-            cap_rect.left,
-            cap_rect.width(),
-            dot_x_ltr - dot_r,
-            dot_r * 2.0,
-            is_rtl,
-        ) + dot_r;
-        let dot_y = cap_rect.top + cap_rect.height() * 0.5;
-        fill_ellipse(rt, PointF::new(dot_x, dot_y), dot_r, dot_r, accent_fg);
-        cursor_ltr += dot_r * 2.0 + 7.0 * scale;
+        (
+            ColorF::rgba(0.12, 0.14, 0.18, 0.88 * fade),
+            if is_recognized {
+                ColorF::rgba(trail_rgb.0, trail_rgb.1, trail_rgb.2, 0.62 * fade)
+            } else {
+                ColorF::rgba(1.0, 1.0, 1.0, 0.28 * fade)
+            },
+            ColorF::rgba(1.0, 1.0, 1.0, fade),
+        )
+    };
+
+    let flash_alpha = if !palette.is_high_contrast && is_fading && is_recognized {
+        compute_success_pulse_flash_alpha(pulse, fade)
+    } else {
+        0.0
+    };
+    let border_w = if is_fading && is_recognized {
+        compute_success_pulse_border_width(1.2, pulse, scale)
+    } else {
+        1.2 * scale
+    };
+
+    unsafe {
+        if let Some(bg_br) = create_solid_brush(rt, bg_color) {
+            rt.FillRoundedRectangle(&rrect, &bg_br);
+        }
+        if flash_alpha > 0.005
+            && let Some(fl_br) =
+                create_solid_brush(rt, ColorF::rgba(1.0, 1.0, 1.0, flash_alpha))
+        {
+            rt.FillRoundedRectangle(&rrect, &fl_br);
+        }
+        if let Some(bd_br) = create_solid_brush(rt, border_color) {
+            rt.DrawRoundedRectangle(&rrect, &bd_br, border_w, None);
+        }
+        if let Some(tx_br) = create_solid_brush(rt, text_color) {
+            let pad = 14.0 * scale;
+            let text_rc = D2D_RECT_F {
+                left: rrect.rect.left + pad,
+                top: rrect.rect.top,
+                right: rrect.rect.right - pad,
+                bottom: rrect.rect.bottom,
+            };
+            let wide: Vec<u16> = trimmed.encode_utf16().collect();
+            let brush: ID2D1Brush = tx_br.cast().unwrap();
+            rt.DrawText(
+                &wide,
+                &fmt,
+                &text_rc,
+                &brush,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
+            );
+        }
+    }
+}
+
+/// 统一 D2D 手势轨迹与大号圆角提示卡片场景渲染入口（供 `--snapshot-phase4` 与兼容层复用）。
+pub fn render_gesture_trail_scene_d2d(
+    gfx: &SharedGraphics,
+    rt: &ID2D1RenderTarget,
+    params: &GestureTrailRenderParams<'_>,
+    palette: &ThemePalette,
+    _floating_style: FloatingOverlayStyle,
+    _backdrop: Option<&GlassBackdropContext>,
+    i18n: &OverlayI18n,
+) {
+    let scale = params.dpi_scale.clamp(0.5, 4.0);
+    let fade = params.fade_alpha.clamp(0.0, 1.0);
+    if fade <= 0.005 {
+        return;
+    }
+    let trail_rgb = params
+        .custom_rgb
+        .unwrap_or((palette.accent.r, palette.accent.g, palette.accent.b));
+
+    if params.show_trail && !params.points.is_empty() {
+        draw_trail_geometry_v1725(
+            gfx,
+            rt,
+            params.points,
+            params.origin,
+            scale,
+            trail_rgb,
+            !palette.is_dark,
+            palette.is_high_contrast,
+            params.line_width_dip,
+            params.outline_width_dip,
+            params.is_recognized && !params.cancelled,
+            fade,
+        );
     }
 
-    let avail_text_w = (cap_rect.right - pad_x - cursor_ltr).max(20.0);
-    let text_x = rtl_x(cap_rect.left, cap_rect.width(), cursor_ltr, avail_text_w, is_rtl);
-    draw_dwrite_text(
+    let excessive = is_gesture_speechless_marker(params.hud_label);
+    let show_toast = params.show_action_hint
+        && should_show_gesture_result_toast(
+            params.is_recognized && !params.cancelled,
+            !params.hud_label.trim().is_empty(),
+            excessive,
+        );
+    if !show_toast {
+        return;
+    }
+
+    let work_rect = ScreenRect::new(
+        0,
+        0,
+        params.viewport_size.0.max(48.0).round() as i32,
+        params.viewport_size.1.max(36.0).round() as i32,
+    );
+    let cursor_local = params
+        .points
+        .last()
+        .map(|p| TrackPoint::new(p.x - params.origin.0, p.y - params.origin.1))
+        .unwrap_or_else(|| TrackPoint::new(work_rect.width() / 2, work_rect.height() / 2));
+    let est_w = (240.0 * scale).ceil() as i32;
+    let est_h = (72.0 * scale).ceil() as i32;
+    let center = compute_gesture_hud_center(
+        params.hud_position,
+        work_rect,
+        cursor_local,
+        est_w,
+        est_h,
+        scale,
+    );
+
+    draw_hud_card_v1725(
+        gfx,
         rt,
-        &hud_text,
-        &fmt,
-        RectF::from_xywh(text_x, cap_rect.top, avail_text_w, cap_rect.height()),
-        fg_text,
+        PointF::new(center.x as f32, center.y as f32),
+        params.viewport_size.0.max(160.0),
+        params.hud_label,
+        scale,
+        trail_rgb,
+        palette,
+        params.is_recognized && !params.cancelled,
+        params.is_fading,
+        excessive,
+        fade,
+        params.pulse_intensity,
+        i18n,
     );
 }

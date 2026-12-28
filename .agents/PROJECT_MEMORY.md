@@ -28,6 +28,18 @@
 
 ## 1. 近期核心架构决策与业务暗坑记录 (`v1.7.18` ~ `v1.7.25+`)
 
+### [2026-12-28] 鼠标手势 1:1 复刻原版视觉、AGY/Argus 提权窗贯通与 CPU 100% 满载 MMCSS+DComp 硬件引擎 (`feat/rust-full-rewrite`)
+- **1. AGY (`Antigravity.exe`) / Argus (`argus-admin.exe`) 无法使用鼠标手势且看不到轨迹的根因与根治 (`t3k-app/{elevation.rs,main.rs,composition.rs,input_exec.rs,rpc_domains/system_ops.rs,settings_compat_rpc.rs}`)**:
+  - **实机根因**：`Antigravity.exe` 与 `argus-admin.exe` 均运行于 `ELEVATED` 管理员完整性级别，而此前重构版 `main.rs` 遗漏了原版 `src/main.cpp:1374` 的启动自动提权逻辑，且 `app.restartElevated` / `app.restartDemoted` 未走真实 UAC `ShellExecuteExW("runas")` 与 Medium-IL 降权令牌，导致安装器以 `runasoriginaluser` 拉起的 `Tools3000.exe` 与 `Tools3000_Overlay.exe` 停留在 `MEDIUM`，被 Windows UIPI 静默阻断鼠标钩子与置顶层级；
+  - **系统修复**：新增单一职责 `crates/t3k-app/src/elevation.rs` 1:1 复刻 `ElevationPolicy.h` 与真实 `ShellExecuteExW(runas)` / `CreateProcessAsUserW(Medium-IL)` 继任启动器，严格隔离测试/沙箱命名空间与 `--no-elevate`；`main.rs` 生产冷启按 `/general/runAsAdmin`（默认 `true`）自动提权移交（UAC 取消则优雅降级不死循环），`OverlayHost` 同级继承管理员权（稳压提权窗口置顶），`GpuiHost` 保持 Medium-IL 守护原生 OLE 拖放；同步修复 `apply_windows_autostart_with_privilege`（`/RL HIGHEST` vs `/RL LIMITED`）与设置页 `runAsAdmin` 切换联动。
+- **2. 1:1 像素级复刻原版 `v1.7.25` 轨迹与大号圆角动作卡片 (`t3k-gesture/{input_policy,module}.rs`, `t3k-app/gesture_runtime/{engine,mod}.rs`, `t3k-overlay-host/overlays/gesture_hotzone/trail_render.rs`)**:
+  - **视觉还原**：废除 5.0px 渐细发虚毛笔尾巴与迷你 13px 小胶囊，严格复刻原版 `drawTrailGeometryDirect`（默认 `2.5` DIP 均匀饱满曲线 + `1.5` DIP 白护边 + 柔光微晕 + 起终点能量核）与 `drawToastContentDirect`（`24px SemiBold` 居中大字、`16dp` 圆角、最小 `136×58dp`、工作区 `Bottom 82%` / `Center` / `Cursor` 独立定位、未识别不乱弹占位框、松手 110ms+80ms 主题色高光成功脉冲 + 150ms 停留 + 180ms 二次缓出、8 秒连续乱画红底三白点无语彩蛋）；
+  - **配置与防抖对齐**：补齐 `trailColorMode` / `trailColor` / `trailWidth` / `trailOutlineWidth` 全链路实时配置同步与原版 `120ms` `keep_live_gesture_match` 拐点防抖保持。
+- **3. CPU 100% 满负荷零卡段硬件渲染架构 (`t3k-overlay-host/overlays/gesture_hotzone/{pacer.rs,engine_dcomp.rs}`, `ipc_dispatch.rs`, `overlay-host/src/main.rs`, `ipc_client/pipe_transport.rs`)**:
+  - **端到端高优反节流**：P1/P3 启动均显式关闭 Windows 11 EcoQoS (`PROCESS_POWER_THROTTLING_EXECUTION_SPEED`)，P1 提升 `ABOVE_NORMAL_PRIORITY_CLASS`，P3 管道接收线程 `t3k-ipc-reader` 提升 `THREAD_PRIORITY_ABOVE_NORMAL` 且收到 `gesture.*` 指令直投独立渲染引擎（0 经过 P3 主 UI 消息循环排队）；
+  - **独立 MMCSS + DirectComposition 局部滞回 SwapChain**：新增 `t3k-gesture-render` (`THREAD_PRIORITY_HIGHEST`) 活跃期动态挂载 MMCSS (`DisplayPostProcessing`/`Games`, `AVRT_PRIORITY_HIGH`) + `timeBeginPeriod(1)`，驱动 `NativeGesturePacer`（60~360Hz + `CREATE_WAITABLE_TIMER_HIGH_RESOLUTION`）与原生 DComp 双图层（`trail_visual` `plan_local_trail_viewport` 1024px 起步离屏原子切换 SwapChain + `toast_visual` 独立双缓冲表面 `SetOffsetX/Y` + `IDCompositionEffectGroup` 0 重绘硬件淡出，失败平滑回退 GDI Layered）；活跃绘制态每帧直采 `GetCursorPos` 补齐物理光标尖端，配合生产态轻预热与冷路径 15s/60s 显存回收，彻底消灭 CPU 100% 满载卡段；
+  - **实机量化实测**：16 逻辑核 CPU 100% 满载双进程压测 `1002` 次钩子回调耗时 **`615 µs`**（0 吞移动）、满载下 DComp 轨迹窗口 **`19 ms`** 即刻呈屏、450ms 停顿持续可见、松手 100% 零残留；全量核心单测 273/273 通过，16/16 静态门禁全绿。
+
 ### [2026-12-28] 鼠标手势全链路对标 `v1.7.25` 深度审计与四线程无锁系统级重构 (`feat/rust-full-rewrite`)
 - **1. 导致「右键卡死 / 动两下卡死 / 轨迹停顿误杀与抽搐」的 6 重核心根因**：
   - ① 旧 `runtime_wiring.rs` 在 `MouseSlotKind::Gesture` 回调末尾返回 `ev.msg == 0x0200`，按住右键移动鼠标即直接吞掉 Windows `WM_MOUSEMOVE` 将物理光标钉死；

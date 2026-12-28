@@ -31,8 +31,9 @@ use crate::constants::{
 use crate::geometry::{ShapeSamplePoint, TrackPoint};
 use crate::hot_corner::HotCornerState;
 use crate::input_policy::{
-    CloseTabFallbackPolicy, DEFAULT_PAUSE_CANCEL_MS, GestureBypassModifier, GestureHudPosition,
-    GestureTargetMode,
+    CloseTabFallbackPolicy, DEFAULT_PAUSE_CANCEL_MS, DEFAULT_TRAIL_OUTLINE_WIDTH_DIP,
+    DEFAULT_TRAIL_WIDTH_DIP, GestureBypassModifier, GestureHudPosition, GestureTargetMode,
+    clamp_trail_outline_width, clamp_trail_width,
 };
 use crate::profile::{
     GestureProfile, TriggerModeState, compute_active_trigger_mask,
@@ -88,6 +89,14 @@ pub struct GestureSettingsSnapshot {
     #[serde(default)]
     pub close_tab_fallback_policy: CloseTabFallbackPolicy,
     pub hud_position: GestureHudPosition,
+    #[serde(default = "default_trail_color_mode")]
+    pub trail_color_mode: String,
+    #[serde(default = "default_trail_color")]
+    pub trail_color: String,
+    #[serde(default = "default_trail_width")]
+    pub trail_width: f32,
+    #[serde(default = "default_trail_outline_width")]
+    pub trail_outline_width: f32,
 }
 
 const fn default_true() -> bool {
@@ -96,6 +105,22 @@ const fn default_true() -> bool {
 
 const fn default_pause_cancel_ms() -> i32 {
     DEFAULT_PAUSE_CANCEL_MS
+}
+
+fn default_trail_color_mode() -> String {
+    "auto".to_string()
+}
+
+fn default_trail_color() -> String {
+    "#3B82F6".to_string()
+}
+
+const fn default_trail_width() -> f32 {
+    DEFAULT_TRAIL_WIDTH_DIP
+}
+
+const fn default_trail_outline_width() -> f32 {
+    DEFAULT_TRAIL_OUTLINE_WIDTH_DIP
 }
 
 impl Default for GestureSettingsSnapshot {
@@ -125,6 +150,10 @@ impl Default for GestureSettingsSnapshot {
             bypass_modifier: GestureBypassModifier::None,
             close_tab_fallback_policy: CloseTabFallbackPolicy::Passthrough,
             hud_position: GestureHudPosition::Bottom,
+            trail_color_mode: default_trail_color_mode(),
+            trail_color: default_trail_color(),
+            trail_width: DEFAULT_TRAIL_WIDTH_DIP,
+            trail_outline_width: DEFAULT_TRAIL_OUTLINE_WIDTH_DIP,
         }
     }
 }
@@ -567,6 +596,26 @@ fn apply_settings_patch_to_snapshot(
     }
     if let Some(v) = obj.get("hudPosition").and_then(Value::as_str) {
         s.hud_position = GestureHudPosition::parse(v);
+    }
+    if let Some(v) = obj.get("trailColorMode").and_then(Value::as_str) {
+        let trimmed = v.trim().to_ascii_lowercase();
+        s.trail_color_mode = if trimmed == "custom" {
+            "custom".to_string()
+        } else {
+            "auto".to_string()
+        };
+    }
+    if let Some(v) = obj.get("trailColor").and_then(Value::as_str) {
+        let trimmed = v.trim();
+        if !trimmed.is_empty() {
+            s.trail_color = trimmed.to_string();
+        }
+    }
+    if let Some(v) = obj.get("trailWidth").and_then(Value::as_f64) {
+        s.trail_width = clamp_trail_width(v as f32);
+    }
+    if let Some(v) = obj.get("trailOutlineWidth").and_then(Value::as_f64) {
+        s.trail_outline_width = clamp_trail_outline_width(v as f32);
     }
     if let Some(tm_val) = obj
         .get("triggerMode")

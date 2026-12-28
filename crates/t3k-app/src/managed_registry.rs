@@ -822,6 +822,16 @@ impl ManagedChildRegistry {
             .resident_spawn_listener = Some(listener);
     }
 
+    /// 返回当前受管注册表所属命名空间前缀。
+    pub fn namespace_prefix(&self) -> String {
+        self.inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .namespace
+            .prefix
+            .clone()
+    }
+
     /// 显式开启隔离便携搜索服务模式（供 `--force-portable-search-service` 生命周期测试与绿色便携按需拉起同目录服务使用）。
     pub fn set_force_portable_search_service(&self, enabled: bool) {
         self.inner

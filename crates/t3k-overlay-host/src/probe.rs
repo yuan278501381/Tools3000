@@ -559,19 +559,10 @@ pub fn verify_phase4_offscreen_d2d_scenes() -> Result<usize, String> {
         TrackPoint::new(140, 180),
     ];
     let img_gt = render_d2d_offscreen_premul(&gfx, 320, 260, |rt| {
-        let p = gesture_hotzone::GestureTrailRenderParams {
-            points: &gt_pts,
-            origin: (0, 0),
-            viewport_size: (320.0, 260.0),
-            dpi_scale: 1.0,
-            hud_label: "关闭标签",
-            gesture_code: "R-D",
-            is_recognized: true,
-            cancelled: false,
-            fade_alpha: 1.0,
-            line_width_dip: 5.0,
-            outline_width_dip: 1.4,
-        };
+        let mut p = gesture_hotzone::GestureTrailRenderParams::new(&gt_pts, (0, 0), (320.0, 260.0));
+        p.hud_label = "关闭标签";
+        p.gesture_code = "R-D";
+        p.is_recognized = true;
         gesture_hotzone::render_gesture_trail_scene_d2d(&gfx, rt, &p, &palette, style, None, i18n);
     })?;
     if !has_rendered_pixels(&img_gt) {

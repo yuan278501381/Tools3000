@@ -20,17 +20,19 @@ use t3k_gesture::{
     ActionType, BuiltinCommand, CloseTabFallbackPolicy, CompiledDirectionTemplate,
     CompiledNamedShapeTemplate, Direction, GESTURE_SPEECHLESS_MARKER,
     GESTURE_SPEECHLESS_THRESHOLD_MS, GestureAction, GestureHookFilter, GestureMapping,
-    GestureRecognizer, GestureSpatialContext, GestureTargetMode, MouseEventType,
-    PAUSE_CANCEL_JITTER_RADIUS_SQ, ProfileRecognitionHints, ROCKER_CODE_LEFT_MIDDLE,
-    ROCKER_CODE_LEFT_RIGHT, ROCKER_CODE_RIGHT_LEFT, ROCKER_CODE_RIGHT_MIDDLE, RecognizerConfig,
-    ScreenEdgeZone, TrackPoint, TrackingSecondaryButtonDecision, TrackingWheelDecision,
-    TriggerMode, allows_bare_right_code_fallback, builtin_gesture_shapes,
-    cancels_gesture_tracking, compile_direction_templates, compile_named_shape_template,
+    GestureRecognizer, GestureSpatialContext, GestureTargetMode, LIVE_GESTURE_MATCH_HOLD_MS,
+    MouseEventType, PAUSE_CANCEL_JITTER_RADIUS_SQ, ProfileRecognitionHints,
+    ROCKER_CODE_LEFT_MIDDLE, ROCKER_CODE_LEFT_RIGHT, ROCKER_CODE_RIGHT_LEFT,
+    ROCKER_CODE_RIGHT_MIDDLE, RecognizerConfig, ScreenEdgeZone, TrackPoint,
+    TrackingSecondaryButtonDecision, TrackingWheelDecision, TriggerMode,
+    allows_bare_right_code_fallback, builtin_gesture_shapes, cancels_gesture_tracking,
+    compile_direction_templates, compile_named_shape_template,
     decide_tracking_secondary_button_down, decide_tracking_wheel_event, directions_to_code,
     expand_single_diagonal_code, format_full_gesture_code, format_shape_gesture_code,
     has_moved_beyond_pause_anchor, is_desktop_switch_throttled, is_gesture_trigger_down,
-    is_within_rocker_left_move_limit, match_best_compiled_direction_template,
-    match_best_named_shape_template, should_clear_stale_left_hold, should_ignore_tracking_move,
+    is_within_rocker_left_move_limit, keep_live_gesture_match,
+    match_best_compiled_direction_template, match_best_named_shape_template,
+    should_clear_stale_left_hold, should_ignore_tracking_move,
     should_reinject_suppressed_rocker_miss, should_trigger_initial_timeout,
     should_trigger_pause_cancel, should_watchdog_abort_gesture, stroke_suffix_code_for_event,
     trigger_up_for,
@@ -77,6 +79,13 @@ pub(crate) enum EngineEffect {
         hud_label: String,
         recognized: bool,
         hud_position: String,
+        show_trail: bool,
+        show_action_hint: bool,
+        fade_enabled: bool,
+        trail_color_mode: String,
+        trail_color: String,
+        trail_width: f32,
+        trail_outline_width: f32,
     },
     TrailPoint {
         epoch: u64,
@@ -231,6 +240,9 @@ pub(crate) struct GestureEngineState {
     speechless_shown: bool,
     entered_higher_integrity: bool,
     last_live_code: String,
+    last_live_matched_hud: String,
+    last_live_matched_code: String,
+    last_live_matched_at: Option<Instant>,
     last_recognized_dirs: Vec<Direction>,
     last_live_eval_pt: TrackPoint,
     last_live_eval_time: Instant,
@@ -294,6 +306,9 @@ impl GestureEngineState {
             speechless_shown: false,
             entered_higher_integrity: false,
             last_live_code: String::new(),
+            last_live_matched_hud: String::new(),
+            last_live_matched_code: String::new(),
+            last_live_matched_at: None,
             last_recognized_dirs: Vec::new(),
             last_live_eval_pt: TrackPoint::default(),
             last_live_eval_time: now,
@@ -694,6 +709,9 @@ impl GestureEngineState {
         self.speechless_shown = false;
         self.entered_higher_integrity = false;
         self.last_live_code.clear();
+        self.last_live_matched_hud.clear();
+        self.last_live_matched_code.clear();
+        self.last_live_matched_at = None;
         self.last_recognized_dirs.clear();
         self.has_live_eval_pt = false;
         self.last_live_eval_time = now;
@@ -750,8 +768,8 @@ impl GestureEngineState {
         out: &mut Vec<EngineEffect>,
     ) {
         let now = Instant::now();
-        if now.duration_since(self.tracking_start_time) > Duration::from_secs(15) {
-            t3k_warn!("手势追踪超过 15 秒未完成，自动重置状态机");
+        if now.duration_since(self.tracking_start_time) > Duration::from_secs(30) {
+            t3k_warn!("手势追踪超过 30 秒未完成，自动重置状态机");
             self.cancel_tracking(out);
             return;
         }
@@ -850,7 +868,8 @@ impl GestureEngineState {
         out: &mut Vec<EngineEffect>,
         settings: &t3k_gesture::GestureSettingsSnapshot,
     ) {
-        if self.trail_overlay_activated || (!settings.show_trail && !settings.screen_recording) {
+        let has_visual = settings.show_trail || settings.show_action_hint || settings.screen_recording;
+        if self.trail_overlay_activated || !has_visual {
             return;
         }
         self.trail_overlay_activated = true;
@@ -872,6 +891,13 @@ impl GestureEngineState {
             hud_label: String::new(),
             recognized: false,
             hud_position: settings.hud_position.as_str().to_string(),
+            show_trail: settings.show_trail || settings.screen_recording,
+            show_action_hint: settings.show_action_hint || settings.screen_recording,
+            fade_enabled: settings.trail_fade_enabled,
+            trail_color_mode: settings.trail_color_mode.clone(),
+            trail_color: settings.trail_color.clone(),
+            trail_width: settings.trail_width,
+            trail_outline_width: settings.trail_outline_width,
         });
     }
 
@@ -981,12 +1007,16 @@ impl GestureEngineState {
                 live_cancelled = true;
                 live_code.clear();
                 self.last_live_code.clear();
+                self.last_live_matched_hud.clear();
+                self.last_live_matched_code.clear();
+                self.last_live_matched_at = None;
             } else {
                 let dirs = self.recognizer.current_directions_simplified();
                 let bare = directions_to_code(&dirs);
                 self.last_live_code = bare.clone();
                 self.last_recognized_dirs = dirs;
                 live_code = bare.clone();
+                let mut matched_now = false;
                 if !bare.is_empty() && !settings.screen_recording {
                     let prefix = format_full_gesture_code(
                         self.gesture_edge_zone,
@@ -1005,10 +1035,14 @@ impl GestureEngineState {
                             settings.trigger_mode,
                         )
                     {
+                        matched_now = true;
                         live_recognized = true;
                         if !mapping.silent_toast && settings.show_action_hint {
                             live_hud = action_hud_label(&mapping.action);
                         }
+                        self.last_live_matched_hud = live_hud.clone();
+                        self.last_live_matched_code = bare.clone();
+                        self.last_live_matched_at = Some(now);
                         if !is_shape_fallback
                             && mapping.instant_execute
                             && mapping.action.action_type != ActionType::None
@@ -1018,7 +1052,31 @@ impl GestureEngineState {
                         }
                     }
                 }
+                if !matched_now {
+                    let unmatched_elapsed = self
+                        .last_live_matched_at
+                        .map_or(u64::MAX, |t| now.duration_since(t).as_millis() as u64);
+                    if keep_live_gesture_match(
+                        false,
+                        self.last_live_matched_at.is_some(),
+                        unmatched_elapsed,
+                        LIVE_GESTURE_MATCH_HOLD_MS,
+                    ) {
+                        live_recognized = true;
+                        live_hud = self.last_live_matched_hud.clone();
+                        if !self.last_live_matched_code.is_empty() {
+                            live_code = self.last_live_matched_code.clone();
+                        }
+                    } else {
+                        self.last_live_matched_hud.clear();
+                        self.last_live_matched_code.clear();
+                        self.last_live_matched_at = None;
+                    }
+                }
             }
+        } else if self.last_live_matched_at.is_some() {
+            live_recognized = true;
+            live_hud = self.last_live_matched_hud.clone();
         }
 
         if self.trail_overlay_activated
@@ -1719,6 +1777,9 @@ impl GestureEngineState {
         self.speechless_shown = false;
         self.entered_higher_integrity = false;
         self.last_live_code.clear();
+        self.last_live_matched_hud.clear();
+        self.last_live_matched_code.clear();
+        self.last_live_matched_at = None;
         self.last_recognized_dirs.clear();
     }
 }

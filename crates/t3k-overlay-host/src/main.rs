@@ -62,6 +62,39 @@ use crate::window_manager::runtime::{shutdown_runtime_on_main_thread, tick_runti
 
 const IDLE_PURGE_GRACE_MS: u64 = 25_000;
 
+/// 关闭 Windows 11 后台 EcoQoS 电源降频节流，确保 CPU 100% 满载下手势 DComp 渲染线程不被系统锁入能效小核。
+fn disable_eco_qos_for_overlay() {
+    #[cfg(windows)]
+    unsafe {
+        #[repr(C)]
+        struct ProcessPowerThrottlingState {
+            version: u32,
+            control_mask: u32,
+            state_mask: u32,
+        }
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn SetProcessInformation(
+                hProcess: windows::Win32::Foundation::HANDLE,
+                ProcessInformationClass: i32,
+                ProcessInformation: *const core::ffi::c_void,
+                ProcessInformationSize: u32,
+            ) -> i32;
+        }
+        let state = ProcessPowerThrottlingState {
+            version: 1,
+            control_mask: 0x1,
+            state_mask: 0,
+        };
+        let _ = SetProcessInformation(
+            windows::Win32::System::Threading::GetCurrentProcess(),
+            4, // ProcessPowerThrottling
+            (&state as *const ProcessPowerThrottlingState).cast(),
+            std::mem::size_of::<ProcessPowerThrottlingState>() as u32,
+        );
+    }
+}
+
 fn is_parent_alive(parent_pid: u32) -> bool {
     if parent_pid == 0 {
         return true;
@@ -115,6 +148,7 @@ fn run_message_loop(
     let mut msg = MSG::default();
     let mut last_parent_check = Instant::now();
     let mut last_scroll_z_ms = 0u64;
+    let mut cold_trimmed_for_warm_idle = false;
 
     loop {
         if exit_flag.load(Ordering::Acquire) || OverlayIpcClient::global().is_shutdown_requested() {
@@ -238,10 +272,25 @@ fn run_message_loop(
             break;
         }
         let has_live_pins = crate::capture::pin_windows::live_pin_count() > 0;
-        if !standalone_locksmith && should_purge_idle_and_exit(ts, IDLE_PURGE_GRACE_MS, has_live_pins) {
-            on_all_windows_closed_cold_path();
-            t3k_info!("全部原生窗口关闭且满足闲置门禁，已执行冷路径内存修剪并优雅退场");
-            break;
+        let gesture_engine = crate::overlays::gesture_hotzone::GestureRenderEngine::global();
+        let gesture_active = gesture_engine.is_visible();
+        if !standalone_locksmith
+            && !gesture_active
+            && should_purge_idle_and_exit(ts, IDLE_PURGE_GRACE_MS, has_live_pins)
+        {
+            if gesture_engine.is_keep_warm() {
+                if !cold_trimmed_for_warm_idle {
+                    on_all_windows_closed_cold_path();
+                    cold_trimmed_for_warm_idle = true;
+                    t3k_info!("手势轻待命模式：已执行冷路径显存与工作集修剪，保持低占待机（0% CPU）");
+                }
+            } else {
+                on_all_windows_closed_cold_path();
+                t3k_info!("全部原生窗口关闭且满足闲置门禁，已执行冷路径内存修剪并优雅退场");
+                break;
+            }
+        } else if visible_window_count() > 0 || has_live_pins || gesture_active {
+            cold_trimmed_for_warm_idle = false;
         }
 
         if last_parent_check.elapsed() >= Duration::from_millis(1000) {
@@ -275,6 +324,7 @@ fn release_all_tls_caches_and_cold_path() {
 }
 
 fn main() {
+    disable_eco_qos_for_overlay();
     let raw_args: Vec<String> = std::env::args().collect();
     let parsed = parse_overlay_startup_args(raw_args.iter().map(String::as_str));
 
@@ -399,6 +449,7 @@ fn main() {
     if let Ok(mut an) = crate::overlays::annotator_overlay::global_screen_annotator().lock() {
         an.dismiss();
     }
+    crate::overlays::gesture_hotzone::GestureRenderEngine::global().shutdown();
     shutdown_runtime_on_main_thread();
     crate::capture::live_window::destroy_live_capture_windows();
     crate::capture::pin_windows::close_all_pins();

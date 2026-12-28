@@ -193,11 +193,13 @@ fn run_host() -> Result<i32, String> {
     }
     if cli.register_autostart {
         let current_exe = std::env::current_exe().unwrap_or_else(|_| bin_dir.join("Tools3000.exe"));
-        let ok = t3k_app::input_exec::apply_windows_autostart(
+        let run_as_admin = t3k_app::elevation::read_persisted_run_as_admin_preference(&data_dir);
+        let ok = t3k_app::input_exec::apply_windows_autostart_with_privilege(
             true,
             &current_exe,
             &namespace.prefix,
             false,
+            run_as_admin,
         )
         .is_ok();
         persist_autostart_flag_in_config(&data_dir, ok);
@@ -230,6 +232,28 @@ fn run_host() -> Result<i32, String> {
     if let Some(prev_pid) = cli.restart_pid {
         wait_for_restarting_pid(prev_pid);
     }
+
+    // 1:1 对齐原版 src/main.cpp 启动自动提权：生产命名空间且 `/general/runAsAdmin == true`（默认开启）
+    // 且当前为 Medium-IL 时，自动经 `ShellExecuteExW(runas)` 移交管理员实例，确保鼠标手势与浮层完整覆盖
+    // Antigravity / Argus / 任务管理器等提权窗口；若用户取消 UAC 则优雅降级以普通权限继续运行。
+    let elevate_suppressed = t3k_app::elevation::is_auto_elevate_suppressed(
+        &namespace.prefix,
+        cli.no_elevate,
+        cli.lifecycle_test_instance,
+    );
+    let want_admin = t3k_app::elevation::read_persisted_run_as_admin_preference(&data_dir);
+    let currently_elevated = t3k_app::elevation::is_current_process_elevated();
+    if t3k_app::elevation::should_auto_elevate_on_startup(
+        want_admin,
+        currently_elevated,
+        elevate_suppressed,
+    ) && t3k_app::elevation::launch_elevated_successor(&[], true).is_ok()
+    {
+        return Ok(0);
+    }
+
+    // 关闭 Windows 11 后台 EcoQoS 降频并提升主宿主优先级至 ABOVE_NORMAL，保障 100% CPU 满载下手势输入零卡顿
+    t3k_app::elevation::disable_eco_qos_and_boost_host_priority(true);
 
     // 会话级 `Local\` 单实例互斥锁（同机多用户 / WinServer 多并发 RDP 互不阻塞）
     let mut single_guard = match try_acquire_single_instance(&namespace, &role)? {

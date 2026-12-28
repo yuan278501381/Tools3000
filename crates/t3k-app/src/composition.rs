@@ -923,6 +923,7 @@ impl HostCompositionRoot {
         let comp_gen_upd = self.compliance();
         let coord_gen_upd = Arc::clone(&self.coordinator);
         let i18n_gen_upd = Arc::clone(&self.i18n);
+        let ns_gen_upd = self.namespace.prefix.clone();
         self.register_host_fn("general.updateSettings", move |req| {
             let patch = json!({ "general": req.payload });
             if let Err(err) = comp_gen_upd.check_merge_patch(&patch) {
@@ -935,12 +936,47 @@ impl HostCompositionRoot {
             let changed = cfg_gen_upd
                 .merge_patch(&patch, "/general")
                 .map_err(|e| RpcError::new("GENERAL_UPDATE_FAILED", e))?;
+            let mut restart_action = "none";
+            if let Some(want_admin) = req.payload.get("runAsAdmin").and_then(Value::as_bool) {
+                let currently_elevated = crate::elevation::is_current_process_elevated();
+                restart_action = match crate::elevation::elevation_restart_after_setting(
+                    want_admin,
+                    currently_elevated,
+                ) {
+                    crate::elevation::ElevationRestartAction::Elevate => "elevate",
+                    crate::elevation::ElevationRestartAction::DropElevation => "dropElevation",
+                    crate::elevation::ElevationRestartAction::None => "none",
+                };
+                // 若已开启开机自启，同步刷新计划任务 HighestAvailable / Limited 权限等级
+                if cfg_gen_upd
+                    .get_value("/general/autoStart")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false)
+                {
+                    let exe_path = std::env::current_exe().unwrap_or_else(|_| {
+                        resolve_host_bin_dir().join(crate::constants::EXE_HOST_CORE)
+                    });
+                    let _ = crate::input_exec::apply_windows_autostart_with_privilege(
+                        true,
+                        &exe_path,
+                        &ns_gen_upd,
+                        false,
+                        want_admin,
+                    );
+                }
+            }
             if changed {
                 sync_gen_upd.flush_pending();
                 coord_gen_upd.publish_visual_snapshot_and_broadcast();
             }
             comp_gen_upd.record_audit("general.updateSettings", "/general", "ok", "L2");
-            Ok(json!({ "ok": true, "success": true, "changed": changed, "version": cfg_gen_upd.version() }))
+            Ok(json!({
+                "ok": true,
+                "success": true,
+                "changed": changed,
+                "version": cfg_gen_upd.version(),
+                "restartAction": restart_action,
+            }))
         })?;
 
         // ── 4. hotkey.* ──────────────────────────────────────────────────────

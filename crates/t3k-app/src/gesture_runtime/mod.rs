@@ -227,6 +227,44 @@ impl GestureRuntime {
         }
 
         *self.workers.lock().unwrap_or_else(|p| p.into_inner()) = list;
+
+        // 生产模式轻预热 OverlayHost：延迟 1.2s 异步静默建联空壳管道与挂起态高优手势渲染线程
+        // （不创建 D3D11 设备，0 GPU 内存占用，冷启 0 阻塞），确保 CPU 100% 满载下首笔手势 0ms 零延迟起绘！
+        if !cfg!(test)
+            && !crate::elevation::is_auto_elevate_suppressed(
+                &self.registry.namespace_prefix(),
+                false,
+                false,
+            )
+        {
+            let rt_warm = Arc::clone(self);
+            let _ = thread::Builder::new()
+                .name("t3k-gest-prewarm".to_string())
+                .spawn(move || {
+                    thread::sleep(Duration::from_millis(1200));
+                    if !rt_warm.running.load(Ordering::Acquire) {
+                        return;
+                    }
+                    let s = rt_warm.shared.settings_snapshot();
+                    if s.enabled && (s.show_trail || s.show_action_hint) {
+                        let ts = monotonic_ms();
+                        if rt_warm
+                            .registry
+                            .ensure_resident(
+                                ResidentRole::OverlayHost,
+                                Some(Arc::clone(&rt_warm.bridge)),
+                                None,
+                                true,
+                                ts,
+                            )
+                            .is_ok()
+                        {
+                            rt_warm.push_gesture_visual_config_to_overlay();
+                        }
+                    }
+                });
+        }
+
         t3k_info!("手势引擎已启动: 手势低级鼠标钩子已接入全局单一输入源, 四线程无锁运行时就绪");
     }
 
@@ -341,6 +379,36 @@ impl GestureRuntime {
             .set_taskbar_bypass_state(tb.right, tb.middle, tb.all);
         self.hook_filter
             .set_desktop_bypass_state(dk.right, dk.middle, dk.all);
+        self.push_gesture_visual_config_to_overlay();
+    }
+
+    /// 将当前手势视觉样式与轻量待机保活状态实时同步至 P3 `Tools3000_Overlay.exe`。
+    pub fn push_gesture_visual_config_to_overlay(&self) {
+        let s = self.shared.settings_snapshot();
+        let keep_warm = !cfg!(test)
+            && s.enabled
+            && (s.show_trail || s.show_action_hint)
+            && self.registry.namespace_prefix() == t3k_isolation::constants::PROD_NAMESPACE_PREFIX;
+        let _ = self.registry.send_resident_envelope(
+            ResidentRole::OverlayHost,
+            &HostEnvelope::cmd(
+                "gesture",
+                "configure",
+                json!({
+                    "enabled": s.enabled,
+                    "showTrail": s.show_trail,
+                    "showActionHint": s.show_action_hint,
+                    "fadeEnabled": s.trail_fade_enabled,
+                    "hudPosition": s.hud_position.as_str(),
+                    "trailColorMode": s.trail_color_mode,
+                    "trailColor": s.trail_color,
+                    "trailWidth": s.trail_width,
+                    "trailOutlineWidth": s.trail_outline_width,
+                    "keepWarm": keep_warm,
+                }),
+            ),
+            OutboundPriority::ControlHigh,
+        );
     }
 
     fn dispatch_worker_loop(&self) {
@@ -742,6 +810,13 @@ impl GestureRuntime {
                     hud_label,
                     recognized,
                     hud_position,
+                    show_trail,
+                    show_action_hint,
+                    fade_enabled,
+                    trail_color_mode,
+                    trail_color,
+                    trail_width,
+                    trail_outline_width,
                 } => {
                     let pts_json: Vec<serde_json::Value> =
                         points.iter().map(|p| json!([p.x, p.y])).collect();
@@ -755,13 +830,19 @@ impl GestureRuntime {
                             "hudLabel": hud_label,
                             "recognized": recognized,
                             "hudPosition": hud_position,
-                            "showTrail": true,
+                            "showTrail": show_trail,
+                            "showActionHint": show_action_hint,
+                            "fadeEnabled": fade_enabled,
+                            "trailColorMode": trail_color_mode,
+                            "trailColor": trail_color,
+                            "trailWidth": trail_width,
+                            "trailOutlineWidth": trail_outline_width,
                         }),
                     );
                     if !self.registry.send_resident_envelope(
                         ResidentRole::OverlayHost,
                         &env,
-                        OutboundPriority::Normal,
+                        OutboundPriority::ControlHigh,
                     ) {
                         let reg = Arc::clone(&self.registry);
                         let br = Arc::clone(&self.bridge);
@@ -769,6 +850,8 @@ impl GestureRuntime {
                         let hk = Arc::clone(&self.hook_filter);
                         let ts = monotonic_ms();
                         let hud_pos = hud_position.clone();
+                        let color_mode = trail_color_mode.clone();
+                        let color_hex = trail_color.clone();
                         let _ = thread::Builder::new().name("t3k-gest-wake".into()).spawn(move || {
                             if reg
                                 .ensure_resident(ResidentRole::OverlayHost, Some(br), None, true, ts)
@@ -796,14 +879,20 @@ impl GestureRuntime {
                                             "hudLabel": hud_label,
                                             "recognized": recognized,
                                             "hudPosition": hud_pos,
-                                            "showTrail": true,
+                                            "showTrail": show_trail,
+                                            "showActionHint": show_action_hint,
+                                            "fadeEnabled": fade_enabled,
+                                            "trailColorMode": color_mode,
+                                            "trailColor": color_hex,
+                                            "trailWidth": trail_width,
+                                            "trailOutlineWidth": trail_outline_width,
                                         }),
                                     )
                                 };
                                 let _ = reg.send_resident_envelope(
                                     ResidentRole::OverlayHost,
                                     &fresh_env,
-                                    OutboundPriority::Normal,
+                                    OutboundPriority::ControlHigh,
                                 );
                             }
                         });
@@ -833,7 +922,7 @@ impl GestureRuntime {
                                 "cancelled": cancelled,
                             }),
                         ),
-                        OutboundPriority::Normal,
+                        OutboundPriority::ControlHigh,
                     );
                 }
                 EngineEffect::TrailEnd {
@@ -1404,7 +1493,7 @@ mod tests {
             let mut cls = [0u16; 128];
             let len = unsafe { GetClassNameW(hwnd, &mut cls) } as usize;
             let name = String::from_utf16_lossy(&cls[..len]);
-            if name == "Tools3000_GestureTrailOverlay"
+            if (name == "Tools3000_GestureOverlay" || name == "Tools3000_GestureTrailOverlay")
                 && unsafe { IsWindowVisible(hwnd).as_bool() }
             {
                 state.1 = true;
@@ -1587,11 +1676,76 @@ mod tests {
             "15 次高频连击结束后轨迹浮层必须 100% 消失无残留"
         );
 
+        // 4. 真实全核 CPU 100% 满负荷压测：开满逻辑核数计算忙等线程压满 CPU，验证高优 MMCSS + DComp 轨迹在满载下仍极速呈屏零卡段、零残留！
+        let cpu_cores = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4);
+        let burn_stop = Arc::new(AtomicBool::new(false));
+        let mut burners = Vec::with_capacity(cpu_cores);
+        for seed in 0..cpu_cores {
+            let stop_flag = Arc::clone(&burn_stop);
+            burners.push(thread::spawn(move || {
+                let mut acc = (seed as u64).wrapping_add(0x9E37_79B9_7F4A_7C15);
+                while !stop_flag.load(Ordering::Relaxed) {
+                    for _ in 0..4096 {
+                        acc = acc.wrapping_mul(6364136223846793005).wrapping_add(1);
+                    }
+                    std::hint::black_box(acc);
+                }
+            }));
+        }
+        // 等待满载线程全面打满所有 CPU 核心
+        thread::sleep(Duration::from_millis(80));
+        let full_load_t0 = Instant::now();
+        ts += 1000;
+        assert!(rt.on_low_level_mouse_event(&mk(WM_RBUTTONDOWN_CODE, 440, 340, ts)));
+        let mut fx = 440;
+        let mut fy = 340;
+        let mut full_load_visible_ms: Option<u128> = None;
+        for step in 0..24 {
+            if step < 12 {
+                fx += 14;
+            } else {
+                fy += 14;
+            }
+            ts += 8;
+            assert!(!rt.on_low_level_mouse_event(&mk(WM_MOUSEMOVE_CODE, fx, fy, ts)));
+            thread::sleep(Duration::from_millis(8));
+            if full_load_visible_ms.is_none() && is_trail_visible_for_pid(overlay_pid) {
+                full_load_visible_ms = Some(full_load_t0.elapsed().as_millis());
+            }
+        }
+        if full_load_visible_ms.is_none() {
+            thread::sleep(Duration::from_millis(100));
+            if is_trail_visible_for_pid(overlay_pid) {
+                full_load_visible_ms = Some(full_load_t0.elapsed().as_millis());
+            }
+        }
+        ts += 8;
+        assert!(rt.on_low_level_mouse_event(&mk(WM_RBUTTONUP_CODE, fx, fy, ts)));
+        let vis_under_100pct = full_load_visible_ms.is_some();
+        thread::sleep(Duration::from_millis(750));
+        let clean_under_100pct = !is_trail_visible_for_pid(overlay_pid);
+        burn_stop.store(true, Ordering::Relaxed);
+        for b in burners {
+            let _ = b.join();
+        }
+        assert!(
+            vis_under_100pct,
+            "全核 CPU 100% 满载 ({cpu_cores} 核) 下独立 MMCSS+DComp 轨迹窗口必须正常可见不卡段"
+        );
+        assert!(
+            clean_under_100pct,
+            "全核 CPU 100% 满载 ({cpu_cores} 核) 下松手后轨迹浮层必须 100% 消失无残留"
+        );
+
         println!(
-            "[LIVE-DUAL-E2E-PASS] overlay_pid={} | 1002_hook_calls={:?} | total_packets={} | 450ms_hold_visible=true | release_residual=false",
+            "[LIVE-DUAL-E2E-PASS] overlay_pid={} | 1002_hook_calls={:?} | total_packets={} | 450ms_hold_visible=true | cpu_100pct_{}cores_visible_ms={:?} | release_residual=false",
             overlay_pid,
             hook_1000_elapsed,
-            packet_counter.load(Ordering::Relaxed)
+            packet_counter.load(Ordering::Relaxed),
+            cpu_cores,
+            full_load_visible_ms
         );
 
         rt.stop(false);

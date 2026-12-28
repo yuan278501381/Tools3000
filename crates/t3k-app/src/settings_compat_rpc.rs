@@ -893,8 +893,18 @@ pub(crate) fn register_settings_compat_routes(root: &HostCompositionRoot) -> Res
         let exe_path = std::env::current_exe().unwrap_or_else(|_| {
             resolve_host_bin_dir().join(crate::constants::EXE_HOST_CORE)
         });
-        let outcome = crate::input_exec::apply_windows_autostart(enabled, &exe_path, &ns_auto, dry_run)
-            .map_err(|e| RpcError::new("AUTOSTART_APPLY_FAILED", e))?;
+        let run_as_admin = cfg
+            .get_value("/general/runAsAdmin")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        let outcome = crate::input_exec::apply_windows_autostart_with_privilege(
+            enabled,
+            &exe_path,
+            &ns_auto,
+            dry_run,
+            run_as_admin,
+        )
+        .map_err(|e| RpcError::new("AUTOSTART_APPLY_FAILED", e))?;
         cfg.set_value("/general/autoStart", json!(enabled))
             .map_err(|e| RpcError::new("AUTOSTART_SET_FAILED", e))?;
         sync.on_config_key_changed("/general/autoStart");

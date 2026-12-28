@@ -1490,6 +1490,16 @@ pub fn apply_windows_autostart(
     namespace_prefix: &str,
     probe_mode: bool,
 ) -> Result<AutoStartApplyOutcome, String> {
+    apply_windows_autostart_with_privilege(enabled, current_exe, namespace_prefix, probe_mode, true)
+}
+
+pub fn apply_windows_autostart_with_privilege(
+    enabled: bool,
+    current_exe: &Path,
+    namespace_prefix: &str,
+    probe_mode: bool,
+    run_as_admin: bool,
+) -> Result<AutoStartApplyOutcome, String> {
     let user = std::env::var("USERNAME").unwrap_or_else(|_| "CurrentUser".to_string());
     let task_path = AutoStartPolicy::full_task_path_for_user(&user);
 
@@ -1523,7 +1533,12 @@ pub fn apply_windows_autostart(
     #[cfg(windows)]
     {
         if enabled {
-            let tr_cmd = format!("\"{}\" --minimized", target_exe.display());
+            let tr_cmd = if run_as_admin {
+                format!("\"{}\" --minimized", target_exe.display())
+            } else {
+                format!("\"{}\" --minimized --no-elevate", target_exe.display())
+            };
+            let rl = if run_as_admin { "HIGHEST" } else { "LIMITED" };
             let out = Command::new("schtasks.exe")
                 .creation_flags(CREATE_NO_WINDOW.0)
                 .args([
@@ -1535,7 +1550,7 @@ pub fn apply_windows_autostart(
                     "/SC",
                     "ONLOGON",
                     "/RL",
-                    "HIGHEST",
+                    rl,
                     "/F",
                 ])
                 .output()

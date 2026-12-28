@@ -51,7 +51,10 @@ use crate::overlays::dialog_and_tools::{
     global_dialog_ribbon, global_file_locksmith, global_quick_translate_popup,
     global_quicklook_host, global_screen_window_picker, global_selection_translate_badge,
 };
-use crate::overlays::gesture_hotzone::{global_gesture_trail, global_hot_zone_indicator};
+use crate::overlays::gesture_hotzone::{
+    GestureRenderCmd, GestureRenderEngine, GestureTrailVisualStyle, global_gesture_trail,
+    global_hot_zone_indicator,
+};
 use crate::overlays::keycast_overlay::global_keycast_overlay;
 use crate::overlays::spotlight_zoom::global_spotlight_overlay;
 use crate::overlays::toast_and_queue::{
@@ -150,6 +153,7 @@ pub enum OverlayUiCommand {
     AnnotatorClear,
     AnnotatorSetTool { tool: AnnotatorTool },
     AnnotatorSelectLaser,
+    #[allow(dead_code)]
     GestureTrailBegin {
         epoch: u64,
         points: Vec<TrackPoint>,
@@ -157,6 +161,7 @@ pub enum OverlayUiCommand {
         label: String,
         trigger_vk: u16,
     },
+    #[allow(dead_code)]
     GestureTrailPoint {
         epoch: u64,
         points: Vec<TrackPoint>,
@@ -165,6 +170,7 @@ pub enum OverlayUiCommand {
         recognized: bool,
         cancelled: bool,
     },
+    #[allow(dead_code)]
     GestureTrailEnd {
         epoch: u64,
         code: String,
@@ -173,6 +179,7 @@ pub enum OverlayUiCommand {
         cancelled: bool,
         fade_enabled: bool,
     },
+    #[allow(dead_code)]
     GestureTrailClear {
         epoch: u64,
     },
@@ -292,6 +299,41 @@ fn parse_string_vec(v: Option<&Value>) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+fn parse_gesture_visual_style_from_payload(payload: &Value) -> GestureTrailVisualStyle {
+    let mut style = GestureTrailVisualStyle::default();
+    if let Some(v) = payload.get("showTrail").and_then(Value::as_bool) {
+        style.show_trail = v;
+    }
+    if let Some(v) = payload.get("showActionHint").and_then(Value::as_bool) {
+        style.show_action_hint = v;
+    }
+    if let Some(v) = payload.get("fadeEnabled").and_then(Value::as_bool) {
+        style.fade_enabled = v;
+    }
+    if let Some(v) = payload.get("hudPosition").and_then(Value::as_str) {
+        style.hud_position = t3k_gesture::GestureHudPosition::parse(v);
+    }
+    if let Some(v) = payload.get("trailColorMode").and_then(Value::as_str) {
+        style.trail_color_mode = if v.trim().eq_ignore_ascii_case("custom") {
+            "custom".to_string()
+        } else {
+            "auto".to_string()
+        };
+    }
+    if let Some(v) = payload.get("trailColor").and_then(Value::as_str)
+        && !v.trim().is_empty()
+    {
+        style.trail_color_hex = v.trim().to_string();
+    }
+    if let Some(v) = payload.get("trailWidth").and_then(Value::as_f64) {
+        style.line_width_dip = t3k_gesture::clamp_trail_width(v as f32);
+    }
+    if let Some(v) = payload.get("trailOutlineWidth").and_then(Value::as_f64) {
+        style.outline_width_dip = t3k_gesture::clamp_trail_outline_width(v as f32);
+    }
+    style
 }
 
 fn query_cursor_pos_or(fallback: (i32, i32)) -> (i32, i32) {
@@ -768,6 +810,14 @@ pub fn dispatch_host_command(env: &HostEnvelope) {
             }
         }
 
+        ("gesture", "configure") | (_, "gesture.configure") => {
+            let style = parse_gesture_visual_style_from_payload(payload);
+            let keep_warm = payload
+                .get("keepWarm")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            GestureRenderEngine::global().send(GestureRenderCmd::Configure { style, keep_warm });
+        }
         ("gesture", "trailBegin") | (_, "gesture.trailBegin") => {
             let pts: Vec<TrackPoint> = payload
                 .get("points")
@@ -786,14 +836,25 @@ pub fn dispatch_host_command(env: &HostEnvelope) {
                 .unwrap_or_default();
             let epoch = payload.get("epoch").and_then(|v| v.as_u64()).unwrap_or(0);
             let code = payload.get("code").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let label = payload.get("hudLabel").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let trigger_vk = payload.get("triggerVk").and_then(|v| v.as_u64()).unwrap_or(0) as u16;
-            push_ui_command(OverlayUiCommand::GestureTrailBegin {
+            let hud_label = payload.get("hudLabel").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let recognized = payload
+                .get("recognized")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(!hud_label.trim().is_empty());
+            let has_style_fields = payload.get("trailWidth").is_some()
+                || payload.get("trailColorMode").is_some()
+                || payload.get("hudPosition").is_some()
+                || payload.get("showTrail").is_some()
+                || payload.get("showActionHint").is_some();
+            let style_override = has_style_fields.then(|| parse_gesture_visual_style_from_payload(payload));
+            // 零主循环排队：从高优管道读线程直投独立 MMCSS + DComp 手势渲染线程！
+            GestureRenderEngine::global().send(GestureRenderCmd::Begin {
                 epoch,
                 points: pts,
                 code,
-                label,
-                trigger_vk,
+                hud_label,
+                recognized,
+                style_override,
             });
         }
         ("gesture", "trailPoint") | (_, "gesture.trailPoint") => {
@@ -814,14 +875,14 @@ pub fn dispatch_host_command(env: &HostEnvelope) {
                 .unwrap_or_default();
             let epoch = payload.get("epoch").and_then(|v| v.as_u64()).unwrap_or(0);
             let code = payload.get("code").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let label = payload.get("hudLabel").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let hud_label = payload.get("hudLabel").and_then(|v| v.as_str()).unwrap_or("").to_string();
             let recognized = payload.get("recognized").and_then(|v| v.as_bool()).unwrap_or(false);
             let cancelled = payload.get("cancelled").and_then(|v| v.as_bool()).unwrap_or(false);
-            push_ui_command(OverlayUiCommand::GestureTrailPoint {
+            GestureRenderEngine::global().send(GestureRenderCmd::Points {
                 epoch,
                 points: pts,
                 code,
-                label,
+                hud_label,
                 recognized,
                 cancelled,
             });
@@ -844,7 +905,7 @@ pub fn dispatch_host_command(env: &HostEnvelope) {
                 .get("fadeEnabled")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(true);
-            push_ui_command(OverlayUiCommand::GestureTrailEnd {
+            GestureRenderEngine::global().send(GestureRenderCmd::End {
                 epoch,
                 code,
                 hud_label,
@@ -853,10 +914,14 @@ pub fn dispatch_host_command(env: &HostEnvelope) {
                 fade_enabled,
             });
         }
-        ("gesture", "trailCancel" | "trailHideImmediate")
-        | (_, "gesture.trailCancel" | "gesture.trailHideImmediate") => {
+        ("gesture", "trailHideImmediate") | (_, "gesture.trailHideImmediate") => {
             let epoch = payload.get("epoch").and_then(|v| v.as_u64()).unwrap_or(0);
-            push_ui_command(OverlayUiCommand::GestureTrailClear { epoch });
+            GestureRenderEngine::global().hide_immediate_and_sync(epoch, 80);
+        }
+        ("gesture", "trailCancel" | "clear" | "hide")
+        | (_, "gesture.trailCancel" | "gesture.clear" | "gesture.hide") => {
+            let epoch = payload.get("epoch").and_then(|v| v.as_u64()).unwrap_or(0);
+            GestureRenderEngine::global().send(GestureRenderCmd::Cancel { epoch });
         }
         ("gesture", "hotZoneShow") | (_, "gesture.hotZoneShow") => {
             let zstr = payload.get("zone").and_then(|v| v.as_str()).unwrap_or("topRight");

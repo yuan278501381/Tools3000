@@ -22,7 +22,10 @@ use windows::Win32::Storage::FileSystem::{
     CreateFileW, ReadFile, WriteFile, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_READ,
     FILE_GENERIC_WRITE, FILE_SHARE_NONE, OPEN_EXISTING,
 };
-use windows::Win32::System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE};
+use windows::Win32::System::Threading::{
+    GetCurrentThread, OpenProcess, PROCESS_SYNCHRONIZE, SetThreadPriority,
+    THREAD_PRIORITY_ABOVE_NORMAL, WaitForSingleObject,
+};
 
 use crate::envelope::{dispatch_inbound_json, set_outbound_sender};
 
@@ -250,6 +253,10 @@ pub fn start_duplex_pipe_session(
     thread::Builder::new()
         .name("t3k-ipc-reader".to_string())
         .spawn(move || {
+            // 提升管道下行接收线程优先级，确保高 CPU 满载下手势控制帧与实时点流第一时间送达
+            unsafe {
+                let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+            }
             let pipe = c2h;
             let mut len_buf = [0u8; 4];
             while running_r.load(Ordering::Acquire) {

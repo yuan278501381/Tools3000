@@ -364,24 +364,64 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
         Ok(json!({ "accepted": true, "successorPid": pid, "mode": "standard" }))
     })?;
 
-    let reg_dem = root.registry();
+    let cfg_dem = root.config();
+    let sync_dem = root.domain_sync();
     let sd_dem = root.shutdown();
     root.register_host_fn("app.restartDemoted", move |_req| {
-        let pid = reg_dem
-            .spawn_elevated_successor(&["--demoted".to_string()])
-            .ok();
-        sd_dem.request_manual_quit();
-        Ok(json!({ "accepted": true, "successorPid": pid, "mode": "demoted" }))
+        let _ = cfg_dem.set_value("/general/runAsAdmin", json!(false));
+        sync_dem.flush_pending();
+        match crate::elevation::launch_unelevated_successor(&[]) {
+            Ok(pid) => {
+                sd_dem.request_manual_quit();
+                Ok(json!({
+                    "ok": true,
+                    "success": true,
+                    "accepted": true,
+                    "successorPid": pid,
+                    "mode": "demoted",
+                }))
+            }
+            Err(err) => Ok(json!({
+                "ok": false,
+                "success": false,
+                "cancelled": false,
+                "error": err.to_string(),
+                "mode": "demoted",
+            })),
+        }
     })?;
 
-    let reg_elv = root.registry();
+    let cfg_elv = root.config();
+    let sync_elv = root.domain_sync();
     let sd_elv = root.shutdown();
     root.register_host_fn("app.restartElevated", move |_req| {
-        let pid = reg_elv
-            .spawn_elevated_successor(&["--elevated".to_string()])
-            .ok();
-        sd_elv.request_manual_quit();
-        Ok(json!({ "accepted": true, "successorPid": pid, "mode": "elevated" }))
+        match crate::elevation::launch_elevated_successor(&[], false) {
+            Ok(()) => {
+                let _ = cfg_elv.set_value("/general/runAsAdmin", json!(true));
+                sync_elv.flush_pending();
+                sd_elv.request_manual_quit();
+                Ok(json!({
+                    "ok": true,
+                    "success": true,
+                    "accepted": true,
+                    "mode": "elevated",
+                }))
+            }
+            Err(crate::elevation::ElevationLaunchError::Cancelled) => Ok(json!({
+                "ok": false,
+                "success": false,
+                "cancelled": true,
+                "error": "user_cancelled_uac",
+                "mode": "elevated",
+            })),
+            Err(err) => Ok(json!({
+                "ok": false,
+                "success": false,
+                "cancelled": false,
+                "error": err.to_string(),
+                "mode": "elevated",
+            })),
+        }
     })?;
 
     // ── 2. config.* (3 条) ───────────────────────────────────────────────────

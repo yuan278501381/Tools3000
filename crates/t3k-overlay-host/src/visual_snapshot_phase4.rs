@@ -600,19 +600,18 @@ fn generate_gesture_and_keycast(gfx: &SharedGraphics, out_dir: &Path) -> Result<
                 trail_rect.height() as f32,
                 PointF::new(0.0, 0.0),
             );
-            let params = GestureTrailRenderParams {
-                points: &points,
-                origin: (trail_rect.left, trail_rect.top),
-                viewport_size: (trail_rect.width() as f32, trail_rect.height() as f32),
-                dpi_scale: 1.0,
-                hud_label: "关闭当前标签页",
-                gesture_code: "R-D",
-                is_recognized: true,
-                cancelled: false,
-                fade_alpha: 1.0,
-                line_width_dip: 5.2,
-                outline_width_dip: 1.5,
-            };
+            let mut params = GestureTrailRenderParams::new(
+                &points,
+                (trail_rect.left, trail_rect.top),
+                (trail_rect.width() as f32, trail_rect.height() as f32),
+            );
+            params.dpi_scale = 1.0;
+            params.hud_label = "关闭当前标签页";
+            params.gesture_code = "R-D";
+            params.is_recognized = true;
+            params.is_fading = true;
+            params.pulse_intensity = 0.85;
+            params.fade_alpha = 1.0;
             render_gesture_trail_scene_d2d(
                 gfx,
                 rt,

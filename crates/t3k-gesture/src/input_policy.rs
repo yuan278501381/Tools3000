@@ -198,12 +198,377 @@ pub const MIN_PAUSE_CANCEL_MS: i32 = 400;
 pub const MAX_PAUSE_CANCEL_MS: i32 = 2000;
 pub const DEFAULT_PAUSE_CANCEL_MS: i32 = 700;
 pub const PAUSE_CANCEL_JITTER_RADIUS_SQ: i64 = 36;
-/// 15 秒追踪超时看门狗熔断阈值（ms）。
-pub const WATCHDOG_MAX_TRACKING_MS: i64 = 15_000;
-pub const WATCHDOG_IDLE_ABORT_MS: i64 = 8_000;
-/// 连续乱画 10 秒拟人无语彩蛋阈值（ms）。
-pub const GESTURE_SPEECHLESS_THRESHOLD_MS: i64 = 10_000;
-pub const GESTURE_SPEECHLESS_MARKER: &str = "__SPEECHLESS__";
+/// 看门狗超时看护阈值（与原版 `GestureInputPolicy.h` 1:1 对齐，绝不提前误杀 8 秒无语彩蛋）。
+pub const WATCHDOG_MAX_TRACKING_MS: i64 = 30_000;
+pub const WATCHDOG_IDLE_ABORT_MS: i64 = 10_000;
+/// 连续乱画 8 秒拟人「无语红底三白点」彩蛋阈值（ms）与淡出节奏。
+pub const GESTURE_SPEECHLESS_THRESHOLD_MS: i64 = 8_000;
+pub const GESTURE_SPEECHLESS_MARKER: &str = "\u{2022}\u{2022}\u{2022}";
+pub const SPEECHLESS_FADE_HOLD_MS: u32 = 680;
+pub const SPEECHLESS_FADE_OUT_MS: u32 = 260;
+/// 实时命中防抖保持窗口（ms）：避免拐点瞬间闪灰灭卡。
+pub const LIVE_GESTURE_MATCH_HOLD_MS: u64 = 120;
+/// 原版 `v1.7.25` 轨迹默认几何与淡出节奏常量。
+pub const DEFAULT_TRAIL_WIDTH_DIP: f32 = 2.5;
+pub const DEFAULT_TRAIL_OUTLINE_WIDTH_DIP: f32 = 1.5;
+pub const DEFAULT_TRAIL_FADE_HOLD_MS: u32 = 150;
+pub const DEFAULT_TRAIL_FADE_OUT_MS: u32 = 180;
+pub const DEFAULT_PULSE_HOLD_MS: u32 = 110;
+pub const DEFAULT_PULSE_FADE_MS: u32 = 80;
+/// 原版局部滞回 DirectComposition 视口规划常量。
+pub const LOCAL_TRAIL_DEFAULT_SPAN: i32 = 1024;
+pub const LOCAL_TRAIL_GROWTH_PAD: i32 = 192;
+pub const LOCAL_TRAIL_GROWTH_QUANT: i32 = 512;
+pub const LOCAL_TRAIL_MAX_REUSABLE_SPAN: i32 = 1280;
+
+/// 判定给定动作文本是否为 8 秒乱画「无语红底三白点」彩蛋标记（兼容 UTF-8 三圆点与旧 `__SPEECHLESS__`）。
+#[inline]
+pub fn is_gesture_speechless_marker(text: &str) -> bool {
+    let t = text.trim();
+    t == GESTURE_SPEECHLESS_MARKER || t == "__SPEECHLESS__"
+}
+
+/// 实时命中保持纯策略（原版 `keepLiveGestureMatch`）：刚命中过的动作在 `hold_ms` 内不因拐点闪灰。
+#[inline]
+pub const fn keep_live_gesture_match(
+    has_new_match: bool,
+    had_match: bool,
+    unmatched_elapsed_ms: u64,
+    hold_ms: u64,
+) -> bool {
+    if has_new_match {
+        return true;
+    }
+    if !had_match {
+        return false;
+    }
+    unmatched_elapsed_ms < hold_ms
+}
+
+/// 提示框显示门控（原版 `shouldShowGestureResultToast`）：未命中动作时不乱弹占位框。
+#[inline]
+pub const fn should_show_gesture_result_toast(
+    recognized: bool,
+    has_result_text: bool,
+    excessive: bool,
+) -> bool {
+    excessive || (recognized && has_result_text)
+}
+
+#[inline]
+pub fn clamp_trail_width(width: f32) -> f32 {
+    if !width.is_finite() {
+        DEFAULT_TRAIL_WIDTH_DIP
+    } else {
+        width.clamp(1.0, 24.0)
+    }
+}
+
+#[inline]
+pub fn clamp_trail_outline_width(width: f32) -> f32 {
+    if !width.is_finite() || width <= 0.0 {
+        0.0
+    } else {
+        width.min(8.0)
+    }
+}
+
+/// 白色描边作为最外圈：核心宽度 + 两侧描边。
+#[inline]
+pub fn trail_outline_widen_width(core_width: f32, outline_width: f32) -> f32 {
+    if core_width <= 0.0 || outline_width <= 0.0 {
+        0.0
+    } else {
+        core_width + outline_width * 2.0
+    }
+}
+
+/// 淡出结束判定：仅在首帧真实呈屏 (`clock_started == true`) 后计入停留与渐隐时长。
+#[inline]
+pub const fn gesture_fade_should_finish(
+    clock_started: bool,
+    elapsed_ms: u32,
+    fade_hold_ms: u32,
+    fade_out_ms: u32,
+) -> bool {
+    if !clock_started {
+        return false;
+    }
+    elapsed_ms >= fade_hold_ms.saturating_add(fade_out_ms)
+}
+
+/// 原版平滑二次缓出淡出透明度 (`(1 - progress)^2`)。
+#[inline]
+pub fn gesture_fade_alpha(
+    clock_started: bool,
+    elapsed_ms: u32,
+    fade_hold_ms: u32,
+    fade_out_ms: u32,
+) -> f32 {
+    if !clock_started || elapsed_ms <= fade_hold_ms {
+        return 1.0;
+    }
+    if fade_out_ms == 0 {
+        return 0.0;
+    }
+    let progress = ((elapsed_ms - fade_hold_ms) as f32 / (fade_out_ms as f32)).clamp(0.0, 1.0);
+    let ease = 1.0 - progress;
+    ease * ease
+}
+
+/// 松手命中成功高光脉冲强度 (`0.0..=1.0`，前 `110ms` 满额高光 + 后 `80ms` 二次衰减)。
+#[inline]
+pub fn gesture_success_pulse_intensity(
+    is_fading: bool,
+    is_success: bool,
+    clock_started: bool,
+    elapsed_ms: u32,
+    pulse_hold_ms: u32,
+    pulse_fade_ms: u32,
+) -> f32 {
+    if !is_fading || !is_success {
+        return 0.0;
+    }
+    if !clock_started || elapsed_ms <= pulse_hold_ms {
+        return 1.0;
+    }
+    if pulse_fade_ms == 0 || elapsed_ms >= pulse_hold_ms.saturating_add(pulse_fade_ms) {
+        return 0.0;
+    }
+    let progress = ((elapsed_ms - pulse_hold_ms) as f32 / (pulse_fade_ms as f32)).clamp(0.0, 1.0);
+    let ease = 1.0 - progress;
+    ease * ease
+}
+
+/// 高光脉冲背景 RGB（向纯白适度提亮 25%）。
+#[inline]
+pub fn compute_success_pulse_bg_rgb(base: (f32, f32, f32), pulse_intensity: f32) -> (f32, f32, f32) {
+    let p = pulse_intensity.clamp(0.0, 1.0);
+    (
+        (base.0 + (1.0 - base.0) * 0.25 * p).min(1.0),
+        (base.1 + (1.0 - base.1) * 0.25 * p).min(1.0),
+        (base.2 + (1.0 - base.2) * 0.25 * p).min(1.0),
+    )
+}
+
+/// 高光脉冲纯白微晶呼吸冲刷透明度（峰值 `0.38`）。
+#[inline]
+pub fn compute_success_pulse_flash_alpha(pulse_intensity: f32, fade_alpha: f32) -> f32 {
+    0.38 * pulse_intensity.clamp(0.0, 1.0) * fade_alpha.clamp(0.0, 1.0)
+}
+
+/// 高光脉冲微晶边框宽度（基线 + `0.8 * pulse` 膨胀并随 DPI 缩放）。
+#[inline]
+pub fn compute_success_pulse_border_width(base_width: f32, pulse_intensity: f32, scale: f32) -> f32 {
+    (base_width + 0.8 * pulse_intensity.clamp(0.0, 1.0)) * scale
+}
+
+/// 物理光标尖端原子同步插值策略（抹平跨进程与 DWM 合成相位差，CPU 满载时保持 100% 跟手）。
+#[inline]
+pub fn gesture_should_interpolate_cursor_tip(
+    is_fading: bool,
+    has_points: bool,
+    cursor_x: f32,
+    cursor_y: f32,
+    last_x: f32,
+    last_y: f32,
+    min_distance_sq: f32,
+) -> bool {
+    if is_fading || !has_points {
+        return false;
+    }
+    let dx = cursor_x - last_x;
+    let dy = cursor_y - last_y;
+    dx * dx + dy * dy >= min_distance_sq
+}
+
+/// 解析 `#RRGGBB` 十六进制颜色字符串为 `(r, g, b)` (`0.0..=1.0`)。
+pub fn parse_hex_rgb_f32(raw: &str) -> Option<(f32, f32, f32)> {
+    let hex = raw.trim().strip_prefix('#').unwrap_or(raw.trim());
+    if hex.len() != 6 {
+        return None;
+    }
+    let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+    Some((r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0))
+}
+
+/// 原版 DirectComposition 局部滞回视口原子规划结果 (`planLocalTrailViewport`)。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LocalTrailViewportPlan {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+    pub requires_surface_replace: bool,
+    pub requires_offset_or_bind_commit: bool,
+}
+
+/// 1:1 复刻原版 `planLocalTrailViewport`：
+/// 1024px 起步、192px 前瞻裕量、512px 越界量化、1280px 可复用上限、零原地 `ResizeBuffers` 闪烁。
+#[allow(clippy::too_many_arguments)]
+pub fn plan_local_trail_viewport(
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+    cur_x: i32,
+    cur_y: i32,
+    cur_w: i32,
+    cur_h: i32,
+    has_surface: bool,
+    content_bound: bool,
+    live_stroke: bool,
+    virtual_x: i32,
+    virtual_y: i32,
+    virtual_w: i32,
+    virtual_h: i32,
+    max_texture_dim: i32,
+) -> LocalTrailViewportPlan {
+    let safe_vw = virtual_w.max(64);
+    let safe_vh = virtual_h.max(64);
+    let safe_max = max_texture_dim.max(64);
+    let max_w = safe_vw.min(safe_max).max(64);
+    let max_h = safe_vh.min(safe_max).max(64);
+    let v_right = virtual_x.saturating_add(safe_vw);
+    let v_bottom = virtual_y.saturating_add(safe_vh);
+
+    let clamped_l = left.clamp(virtual_x, v_right - 1);
+    let clamped_t = top.clamp(virtual_y, v_bottom - 1);
+    let clamped_r = right.clamp(clamped_l + 1, v_right);
+    let clamped_b = bottom.clamp(clamped_t + 1, v_bottom);
+
+    // 1. 稳态命中：当前局部视口完全容纳本帧包围盒，直接零重建复用
+    if has_surface
+        && cur_w > 0
+        && cur_h > 0
+        && clamped_l >= cur_x
+        && clamped_t >= cur_y
+        && clamped_r <= cur_x.saturating_add(cur_w)
+        && clamped_b <= cur_y.saturating_add(cur_h)
+        && (live_stroke
+            || (cur_w <= LOCAL_TRAIL_MAX_REUSABLE_SPAN && cur_h <= LOCAL_TRAIL_MAX_REUSABLE_SPAN))
+    {
+        return LocalTrailViewportPlan {
+            x: cur_x,
+            y: cur_y,
+            width: cur_w,
+            height: cur_h,
+            requires_surface_replace: false,
+            requires_offset_or_bind_commit: !content_bound,
+        };
+    }
+
+    // 2. 新笔划起步 (!live_stroke)：以起点居中构建 1024x1024 局部视口，已解绑同尺轻量表零重建瞬移
+    if !live_stroke {
+        let needed_w = (clamped_r - clamped_l).saturating_add(LOCAL_TRAIL_GROWTH_PAD * 2);
+        let needed_h = (clamped_b - clamped_t).saturating_add(LOCAL_TRAIL_GROWTH_PAD * 2);
+        let mut want_w = max_w.min(LOCAL_TRAIL_DEFAULT_SPAN.max(((needed_w + 255) / 256) * 256));
+        let mut want_h = max_h.min(LOCAL_TRAIL_DEFAULT_SPAN.max(((needed_h + 255) / 256) * 256));
+
+        if has_surface
+            && cur_w >= want_w
+            && cur_h >= want_h
+            && cur_w <= LOCAL_TRAIL_MAX_REUSABLE_SPAN
+            && cur_h <= LOCAL_TRAIL_MAX_REUSABLE_SPAN
+        {
+            want_w = cur_w;
+            want_h = cur_h;
+        }
+
+        let cx = (clamped_l + clamped_r) / 2;
+        let cy = (clamped_t + clamped_b) / 2;
+        let max_vx = virtual_x.max(v_right - want_w);
+        let max_vy = virtual_y.max(v_bottom - want_h);
+        let mut vx = (cx - want_w / 2).clamp(virtual_x, max_vx);
+        let mut vy = (cy - want_h / 2).clamp(virtual_y, max_vy);
+        if clamped_l < vx {
+            vx = clamped_l.clamp(virtual_x, max_vx);
+        }
+        if clamped_r > vx + want_w {
+            vx = (clamped_r - want_w).clamp(virtual_x, max_vx);
+        }
+        if clamped_t < vy {
+            vy = clamped_t.clamp(virtual_y, max_vy);
+        }
+        if clamped_b > vy + want_h {
+            vy = (clamped_b - want_h).clamp(virtual_y, max_vy);
+        }
+
+        let same_size = has_surface && cur_w == want_w && cur_h == want_h;
+        let origin_changed = !has_surface || vx != cur_x || vy != cur_y;
+        let must_replace = !same_size || (content_bound && origin_changed);
+
+        return LocalTrailViewportPlan {
+            x: vx,
+            y: vy,
+            width: want_w,
+            height: want_h,
+            requires_surface_replace: must_replace,
+            requires_offset_or_bind_commit: must_replace || !content_bound || origin_changed,
+        };
+    }
+
+    // 3. 活态划动越界扩容：旧视口与新包围盒求并集，512px 大步进量化，离屏原子替换
+    let mut target_l = clamped_l.saturating_sub(LOCAL_TRAIL_GROWTH_PAD);
+    let mut target_t = clamped_t.saturating_sub(LOCAL_TRAIL_GROWTH_PAD);
+    let mut target_r = clamped_r.saturating_add(LOCAL_TRAIL_GROWTH_PAD);
+    let mut target_b = clamped_b.saturating_add(LOCAL_TRAIL_GROWTH_PAD);
+    if has_surface && cur_w > 0 && cur_h > 0 {
+        target_l = target_l.min(cur_x);
+        target_t = target_t.min(cur_y);
+        target_r = target_r.max(cur_x.saturating_add(cur_w));
+        target_b = target_b.max(cur_y.saturating_add(cur_h));
+    }
+
+    let raw_w = (target_r - target_l).max(1);
+    let raw_h = (target_b - target_t).max(1);
+    let mut new_w = max_w.min(
+        ((raw_w + LOCAL_TRAIL_GROWTH_QUANT - 1) / LOCAL_TRAIL_GROWTH_QUANT)
+            * LOCAL_TRAIL_GROWTH_QUANT,
+    );
+    let mut new_h = max_h.min(
+        ((raw_h + LOCAL_TRAIL_GROWTH_QUANT - 1) / LOCAL_TRAIL_GROWTH_QUANT)
+            * LOCAL_TRAIL_GROWTH_QUANT,
+    );
+    new_w = new_w.max(max_w.min(LOCAL_TRAIL_DEFAULT_SPAN));
+    new_h = new_h.max(max_h.min(LOCAL_TRAIL_DEFAULT_SPAN));
+    if has_surface {
+        new_w = max_w.min(new_w.max(cur_w));
+        new_h = max_h.min(new_h.max(cur_h));
+    }
+
+    let max_vx = virtual_x.max(v_right - new_w);
+    let max_vy = virtual_y.max(v_bottom - new_h);
+    let mut vx = target_l.clamp(virtual_x, max_vx);
+    let mut vy = target_t.clamp(virtual_y, max_vy);
+    if clamped_l < vx {
+        vx = clamped_l.clamp(virtual_x, max_vx);
+    }
+    if clamped_r > vx + new_w {
+        vx = (clamped_r - new_w).clamp(virtual_x, max_vx);
+    }
+    if clamped_t < vy {
+        vy = clamped_t.clamp(virtual_y, max_vy);
+    }
+    if clamped_b > vy + new_h {
+        vy = (clamped_b - new_h).clamp(virtual_y, max_vy);
+    }
+
+    let same_size = has_surface && cur_w == new_w && cur_h == new_h;
+    let origin_changed = !has_surface || vx != cur_x || vy != cur_y;
+    let must_replace = !same_size || (content_bound && origin_changed);
+
+    LocalTrailViewportPlan {
+        x: vx,
+        y: vy,
+        width: new_w,
+        height: new_h,
+        requires_surface_replace: must_replace,
+        requires_offset_or_bind_commit: must_replace || !content_bound || origin_changed,
+    }
+}
 
 #[inline]
 pub const fn is_within_rocker_left_move_limit(start: TrackPoint, cur: TrackPoint) -> bool {
