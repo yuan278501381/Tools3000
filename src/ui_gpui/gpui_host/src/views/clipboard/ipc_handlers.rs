@@ -64,6 +64,12 @@ impl ClipboardAppView {
                 payload.rect.bottom,
                 topmost,
             );
+        } else if !self.maximized {
+            let scale = (self.dpi.max(96) as f32) / 96.0;
+            let w = (760.0 * scale).round() as i32;
+            let h = (560.0 * scale).round() as i32;
+            let (l, t) = win32_bridge::compute_fallback_centered_origin(w, h);
+            win32_bridge::apply_window_rect_two_stage(hwnd, l, t, l + w, t + h, topmost);
         }
         if self.maximized {
             win32_bridge::set_window_maximized(hwnd, true);

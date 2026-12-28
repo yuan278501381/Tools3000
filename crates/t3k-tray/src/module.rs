@@ -18,10 +18,14 @@ use crate::win32_icon::{TrayIconController, TrayNotificationIcon, TraySettings, 
 /// 托盘动作外部宿主执行器回调（依赖倒置，零业务反向依赖）。
 pub type TrayActionHandler = Arc<dyn Fn(&str, &Value) -> Result<Value, String> + Send + Sync>;
 
+/// 托盘多域聚合快照外部提供器（依赖倒置，供宿主组合根注入 8 域原子聚合，消除重复路由）。
+pub type TraySnapshotHandler = Arc<dyn Fn(&str) -> Value + Send + Sync>;
+
 /// 系统托盘功能模块（归属 `FaultDomain::CoreHost`，冷启极轻 `ActivationPolicy::EagerTiny`）。
 pub struct TrayModule {
     controller: Arc<TrayIconController>,
     action_handler: Arc<Mutex<Option<TrayActionHandler>>>,
+    snapshot_handler: Arc<Mutex<Option<TraySnapshotHandler>>>,
     last_actions: Arc<Mutex<Vec<String>>>,
 }
 
@@ -39,6 +43,7 @@ impl TrayModule {
         Self {
             controller,
             action_handler: Arc::new(Mutex::new(None)),
+            snapshot_handler: Arc::new(Mutex::new(None)),
             last_actions: Arc::new(Mutex::new(Vec::new())),
         }
     }
@@ -50,6 +55,13 @@ impl TrayModule {
     pub fn set_action_handler(&self, handler: TrayActionHandler) {
         *self
             .action_handler
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(handler);
+    }
+
+    pub fn set_snapshot_handler(&self, handler: TraySnapshotHandler) {
+        *self
+            .snapshot_handler
             .lock()
             .unwrap_or_else(|p| p.into_inner()) = Some(handler);
     }
@@ -188,16 +200,31 @@ impl FeatureModule for TrayModule {
         })?;
 
         let ctrl = Arc::clone(&self.controller);
-        router.register_fn(MODULE_ID, "tray.getSnapshot", move |_req| {
+        let snap_slot = Arc::clone(&self.snapshot_handler);
+        router.register_fn(MODULE_ID, "tray.getSnapshot", move |req| {
             let settings = ctrl.settings();
-            Ok(json!({
+            let mut base = json!({
                 "success": true,
+                "ok": true,
                 "created": ctrl.is_created(),
                 "recreateCount": ctrl.recreate_count(),
                 "gesturePaused": ctrl.is_gesture_paused(),
                 "tooltip": ctrl.resolved_tooltip(),
                 "settings": Self::settings_to_json(&settings),
-            }))
+            });
+            let provider = snap_slot
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone();
+            if let Some(cb) = provider {
+                let extra = cb(&req.trace_id);
+                if let (Some(dst), Some(src)) = (base.as_object_mut(), extra.as_object()) {
+                    for (k, v) in src {
+                        dst.insert(k.clone(), v.clone());
+                    }
+                }
+            }
+            Ok(base)
         })?;
 
         let ctrl = Arc::clone(&self.controller);

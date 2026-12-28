@@ -71,7 +71,7 @@ fn collapse_preview_single_line(raw: &str, max_chars: usize) -> String {
 fn kind_icon_name(kind: &str) -> &'static str {
     match kind {
         "image" => "image",
-        "files" => "files",
+        "files" => "folder",
         "color" => "palette",
         _ => "file-text",
     }
@@ -114,7 +114,7 @@ fn inline_action_btn(
             })
             .text_color(if danger { pal.danger } else { pal.text_primary })
         })
-        .child(lucide_svg(icon, (size_px * 0.58).round()))
+        .child(lucide_svg(icon, (size_px * 0.58).round()).text_color(fg))
 }
 
 /// 渲染定高虚拟化列表 + 独立 14px 三态自绘微晶滚槽
@@ -132,7 +132,7 @@ pub fn render_list_pane(
         } else if view.trash.trash_mode {
             ("trash-2", view.tr("trashEmptyHint"))
         } else {
-            ("clipboard", view.tr("emptyHint"))
+            ("clipboard-list", view.tr("emptyHint"))
         };
         return v_flex()
             .id("clip-list-empty")
@@ -143,14 +143,15 @@ pub fn render_list_pane(
             .px(spx(24.0))
             .child(
                 div()
-                    .size(px(view.sc(40.0)))
+                    .size(px(view.sc(48.0)))
                     .rounded_full()
-                    .bg(pal.bg_elevated)
+                    .bg(pal.bg_surface)
+                    .border_1()
+                    .border_color(pal.border_subtle)
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_color(pal.text_muted)
-                    .child(lucide_svg(icon_name, view.sc(20.0))),
+                    .child(lucide_svg(icon_name, view.sc(22.0)).text_color(pal.text_muted)),
             )
             .child(
                 div()
@@ -485,7 +486,7 @@ fn render_card_row(
                                             this.start_pin_reorder_drag(row, cx);
                                         }),
                                     )
-                                    .child(lucide_svg("grip-vertical", view.sc(13.0))),
+                                    .child(lucide_svg("grip-vertical", view.sc(13.0)).text_color(pal.text_muted)),
                             )
                         })
                         // 融合式有序多选正圆珠 / 常规态 Alt+1..9 快捷角标
@@ -576,20 +577,22 @@ fn render_card_row(
                                 .into_any_element()
                         } else {
                             let iw = view.sc(if is_compact { 18.0 } else { 24.0 });
+                            let icon_fg = if item.pinned {
+                                pal.accent
+                            } else {
+                                pal.text_secondary
+                            };
                             div()
                                 .size(px(iw))
                                 .flex_shrink_0()
                                 .rounded(px(R_CHIP))
                                 .bg(pal.bg_elevated)
+                                .border_1()
+                                .border_color(pal.border_subtle)
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .text_color(if item.pinned {
-                                    pal.accent
-                                } else {
-                                    pal.text_secondary
-                                })
-                                .child(lucide_svg(kind_icon_name(&item.kind), view.sc(13.0)))
+                                .child(lucide_svg(kind_icon_name(&item.kind), view.sc(13.5)).text_color(icon_fg))
                                 .into_any_element()
                         })
                         // 主文与元数据区
@@ -611,7 +614,7 @@ fn render_card_row(
                                                 div()
                                                     .flex_shrink_0()
                                                     .text_color(pal.accent)
-                                                    .child(lucide_svg("pin", view.sc(12.0))),
+                                                    .child(lucide_svg("pin", view.sc(12.0)).text_color(pal.accent)),
                                             )
                                         })
                                         .when(!queue_badge.is_empty(), |r| {

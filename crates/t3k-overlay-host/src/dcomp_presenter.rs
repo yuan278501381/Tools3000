@@ -44,6 +44,7 @@ pub struct DCompPresenter {
     hwnd: HWND,
     spec: CompositionSwapChainSpec,
     swap_chain: IDXGISwapChain1,
+    dcomp_dev: IDCompositionDevice,
     dcomp_target: IDCompositionTarget,
     visual: IDCompositionVisual,
     d2d_context: ID2D1DeviceContext,
@@ -155,6 +156,7 @@ impl DCompPresenter {
             hwnd,
             spec,
             swap_chain,
+            dcomp_dev,
             dcomp_target,
             visual,
             d2d_context,
@@ -357,10 +359,8 @@ impl DCompPresenter {
     }
 
     pub fn commit_dcomp_tree(&self) {
-        if let Ok(dcomp) = SharedGpuContext::global().acquire_dcomposition_device() {
-            unsafe {
-                let _ = dcomp.Commit();
-            }
+        unsafe {
+            let _ = self.dcomp_dev.Commit();
         }
     }
 }

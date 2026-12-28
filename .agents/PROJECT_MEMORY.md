@@ -28,6 +28,20 @@
 
 ## 1. 近期核心架构决策与业务暗坑记录 (`v1.7.18` ~ `v1.7.25+`)
 
+### [2026-12-28] 实机试装阻断缺陷根治、RPC 无锁重入防死锁与截图/剪贴板 1:1 高定视觉重塑 (`feat/rust-full-rewrite`)
+- **1. 跨进程 RPC 线协议解包、GPUI 全量契约对齐与无锁重入防死锁 (`duplex_host.rs`, `t3k-extension-sdk/{rpc,registry}.rs`, `t3k-ipc/bridge.rs`, `settings_compat_rpc.rs`, `composition.rs`, `t3k-tray/module.rs`, `t3k-gesture/module.rs`, `system_ops.rs`)**：
+  - **线协议解包**：`duplex_host.rs::unwrap_rpc_response_payload` 对齐原版 `NativeUiHostClient.cpp:1259-1274` 直接解包 `rpc_resp.data`，彻底根治设置中心全部回退默认浅色/云母/`1/8` 的跨进程外层包壳失配；
+  - **无锁执行防重入死锁与连坐阻塞**：`RpcRouter::resolve_handler` + `ModuleRegistry::resolve_rpc_handler` 让 `MessageBridge::dispatch_sync` 在锁内仅完成按需激活与 `Arc<dyn RpcHandler>` 克隆后立即释锁、锁外执行，从架构层永久消除模块 RPC 嵌套调用（如 `tray.getSnapshot` 聚合 8 域、`capture.pinGroupControl`、`tray.action`）引起的同线程重入死锁与长耗时 RPC 锁死全局总线的连坐风险；
+  - **10+ 处 GPUI 契约对齐**：`plugins.getAll` / `hotkey.getAll` / `gesture.getProfiles` 统一返回标准数组；`hotkey.rebind` 补读 `"hotkey"` 字段防清空快捷键；`hotkey.getExclusions` 返回 `{global, globalApps, perHotkey, fullscreenExempt}`；`quicklook.getSettings` 修正 `/quicklook` 大小写；`patch_domain_object` 升级 RFC 7396 `deep_merge_json` 防擦除兄弟键；补齐 `config.update` 别名与 `runtime_wiring.rs` 非 `/` 指针落盘监听。
+- **2. 剪贴板/托盘总线闭环与安装器短命 CLI 毫秒退出 (`clipboard_ui_bridge.rs`, `cli.rs`, `main.rs`, `runtime_wiring.rs`, `runtime_inbound/mod.rs`, `installer.iss`)**：
+  - 新建 `clipboard_ui_bridge.rs` 打通 P1 <-> P2 剪贴板 25+ 动作、托盘 16 项动作与 `SuperPanel`；`main.rs` 在单实例锁前独立处理 `--update-shortcuts` / `--register-autostart` / `--unregister-autostart` / `--unlock` 短命退出（实测 37ms `ExitCode=0`，彻底消除 Inno Setup `ewWaitUntilTerminated` 卡死）；`installer.iss` `[InstallDelete]` 补清旧版 `opencv_*.dll` 残留。
+- **3. F1 截图白屏三重根治 (`render/d2d.rs`, `dcomp_presenter.rs`, `surface_host.rs`, `live_window/mod.rs`)**：
+  - 根因：`SharedGraphics::new()` 另建独立 `ID2D1Factory` 与 `SharedGpuContext` 失配引发 `D2DERR_WRONG_FACTORY (0x88990012)`，叠加 `surface_host::mark_window_visible` 对 `WS_EX_NOREDIRECTIONBITMAP` 截图窗误涂 DWM 云母白板。已改为全量复用 `SharedGpuContext::global().acquire_d2d_factory()`、同源持有 `dcomp_dev`、跳过无重定向截图窗 DWM 涂刷并补齐 `WS_EX_LAYERED` 降级兜底；实机 Intel UHD 验证 `SharedGpuContext` 仅初始化 1 次、0 `WRONG_FACTORY`、0 白屏。
+- **4. 历史剪贴板图标隐形与全屏撑爆根治 (`views/clipboard/*.rs`, `assets_icons.rs`)**：
+  - 根因：GPUI 0.3 `svg()` 不继承父级 `.text_color(...)`，新建剪贴板视图 28 处 `lucide_svg(...)` 全漏链式着色且缺失 `"clipboard"` / `"files"` 别名，且空/无效 `rect` 未落位默认尺寸。全量补齐 28+ 处 `.text_color(...)`、11 枚顶栏按钮 16 语种 Tooltip、建筑级三层表面令牌与 `760×560` DIP 光标所在屏居中安全落位（实机 150% DPI 精准 `1140×840`）。
+- **5. 截图工具栏微晶玻璃与 10 款展开子菜单 1:1 高定重构 (`popover_widgets.rs`, `popovers.rs`, `toolbar_layout.rs`, `live_window/mod.rs`, `visual_snapshot.rs`)**：
+  - 新建 `popover_widgets.rs` 实现实时冻屏高斯模糊背板缓存（关闭即释显存）与全套高定 D2D 矢量原语（Apple Segmented Control 内凹轨+悬浮白卡、圆润胶囊 Switch、主题色数值胶囊、8 款双色渐变圆球、5 线型/8 箭头/4 美化外壳/4 放大镜引出/11 比例线框矢量预览、发光白钮滑块、按钮微下拉三角），重写全部 8 类弹出层布局与防遮挡主工具栏翻转策略，修复 `SubmenuPopup` 点击误隐藏工具缺陷，并以 6 张生产真图 + 5 项隔离沙箱实机 + 6/6 截图录屏演播室 E2E 全面过验。
+
 ### [2026-12-28] 全量纯 Rust 2024 分期深度补齐与 L1–L4 终极验收收官 (`feat/rust-full-rewrite`, Phase 1–4 100% 闭环)
 - **分期攻坚与源码反作弊机制**：针对初版重写后发现的「5 大后端骨架化」与「原生覆盖层原型化」缺口，按 4 个独立专项分期逐域 1:1 复刻并逐期锁定本地 Commit（均严禁 `git push`），全仓纯 Rust 2024 代码增至 **49 个 Workspace 成员、865 个 `.rs` 源文件、701,954 行纯 Rust 代码**（对比 `main` `e3fb5d09` C+++Rust 合计 `875,228` 行精简 `-19.8%`，C++/Slint/CMake/vcpkg `100%` 清零），全量 **13 张高清真渲染 PNG**（Phase 2 5 张 + Phase 3 4 张 + Phase 4 4 张）均经主控逐张独立审图通过：
   - **Phase 1 (`d7f3968b`, +43.8K LOC)**：补齐 5 大核心真实后端——动态 `winhttp.dll` 16+ 翻译源/LLM/TTS/VLM 网关、Win32 五类标准+有界 `<=96` 节点 UIA 对话框与 16 类文件管理器、P4 隔离 `OrtApiV16` PP-OCRv4/v5/v6（缺失时优雅回退 WinRT OCR + `rxing`）、WASAPI 系统声 Loopback + 麦克风双路采音/回放/单应用音量、P4 隔离 CAD/压缩包/字体预览 + MS-SHLLINK + Everything IPC + 数据迁移 + 虚拟桌面 + Shell 集成；

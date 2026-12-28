@@ -1,9 +1,10 @@
 //! 统一功能模块生命周期接口 (`FeatureModule`) 与 OCP 注册表 (`ModuleRegistry`)。
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use crate::domain::{DescriptorError, FaultDomain, ModuleDescriptor};
-use crate::rpc::{RpcRegistrationError, RpcRequest, RpcResponse, RpcRouter};
+use crate::rpc::{RpcError, RpcHandler, RpcRegistrationError, RpcRequest, RpcResponse, RpcRouter};
 
 /// 模块运行期生命周期状态。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -172,16 +173,31 @@ impl ModuleRegistry {
 
     /// 将 RPC 请求分发至对应模块（自动按需触发归属模块首次激活）。
     pub fn dispatch_rpc(&mut self, req: &RpcRequest) -> RpcResponse {
-        if let Some(owner_id) = self.router.owner_of(&req.method).map(str::to_string)
-            && self.state_of(&owner_id) == Some(ModuleState::Registered)
+        match self.resolve_rpc_handler(&req.method) {
+            Ok(Some(handler)) => RpcRouter::invoke_handler(handler.as_ref(), req),
+            Ok(None) => RpcResponse::err(
+                req.trace_id.clone(),
+                RpcError::method_not_found(&req.method),
+            ),
+            Err(err) => RpcResponse::err(req.trace_id.clone(), err),
+        }
+    }
+
+    /// 锁内按需激活归属模块并返回其 `Arc<dyn RpcHandler>`，供调用方在释放 `ModuleRegistry` 锁后无锁执行，
+    /// 彻底杜绝模块内嵌套调 `dispatch_sync` 引发的同线程重入死锁与跨请求阻塞连坐。
+    pub fn resolve_rpc_handler(
+        &mut self,
+        method: &str,
+    ) -> Result<Option<Arc<dyn RpcHandler>>, RpcError> {
+        let Some(owner_id) = self.router.owner_of(method).map(str::to_string) else {
+            return Ok(None);
+        };
+        if self.state_of(&owner_id) == Some(ModuleState::Registered)
             && let Err(err) = self.activate(&owner_id)
         {
-            return RpcResponse::err(
-                req.trace_id.clone(),
-                crate::rpc::RpcError::new("MODULE_ACTIVATION_FAILED", err.to_string()),
-            );
+            return Err(RpcError::new("MODULE_ACTIVATION_FAILED", err.to_string()));
         }
-        self.router.dispatch(req)
+        Ok(self.router.resolve_handler(method))
     }
 
     /// 只读引用内部 RPC 路由器（供自检与测试使用）。

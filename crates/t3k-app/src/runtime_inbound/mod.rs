@@ -390,6 +390,7 @@ pub(crate) fn handle_resident_inbound(
             }
             return;
         }
+        crate::clipboard_ui_bridge::handle_gpui_inbound_event(coord, env);
         return;
     }
     if role != ResidentRole::OverlayHost {
@@ -1797,22 +1798,7 @@ pub(crate) fn dispatch_named_hotkey_action(coord: &Arc<P1RuntimeCoordinator>, na
                     OutboundPriority::ControlHigh,
                 );
             } else {
-                let _ = coord.registry().ensure_resident(
-                    ResidentRole::GpuiHost,
-                    Some(Arc::clone(coord.bridge())),
-                    None,
-                    false,
-                    now_ms,
-                );
-                let _ = coord.registry().send_resident_envelope(
-                    ResidentRole::GpuiHost,
-                    &HostEnvelope::cmd(
-                        "clipboard",
-                        "show",
-                        json!({ "source": "hotkey", "preserveFocus": false }),
-                    ),
-                    OutboundPriority::ControlHigh,
-                );
+                crate::clipboard_ui_bridge::show_clipboard_window_with_sync(coord, "hotkey", false);
             }
         }
         "Paste Queue Next" => {

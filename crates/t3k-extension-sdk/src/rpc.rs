@@ -184,14 +184,25 @@ impl RpcRouter {
     /// 按请求方法执行 O(1) 多态分发，始终回传原 `trace_id`。
     pub fn dispatch(&self, req: &RpcRequest) -> RpcResponse {
         match self.routes.get(&req.method) {
-            Some(entry) => match entry.handler.handle(req) {
-                Ok(data) => RpcResponse::ok(req.trace_id.clone(), data),
-                Err(err) => RpcResponse::err(req.trace_id.clone(), err),
-            },
+            Some(entry) => Self::invoke_handler(entry.handler.as_ref(), req),
             None => RpcResponse::err(
                 req.trace_id.clone(),
                 RpcError::method_not_found(&req.method),
             ),
+        }
+    }
+
+    /// 无锁执行前提取处理器 `Arc`：允许调用方先释放路由表互斥锁，再在锁外执行回调，
+    /// 从根本上消除 RPC 重入死锁与长耗时 RPC 阻塞同进程其他并发请求的连坐风险。
+    pub fn resolve_handler(&self, method: &str) -> Option<Arc<dyn RpcHandler>> {
+        self.routes.get(method).map(|e| Arc::clone(&e.handler))
+    }
+
+    /// 使用已解析的处理器在锁外执行 RPC 并封装标准响应。
+    pub fn invoke_handler(handler: &dyn RpcHandler, req: &RpcRequest) -> RpcResponse {
+        match handler.handle(req) {
+            Ok(data) => RpcResponse::ok(req.trace_id.clone(), data),
+            Err(err) => RpcResponse::err(req.trace_id.clone(), err),
         }
     }
 

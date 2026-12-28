@@ -80,6 +80,11 @@ pub struct HostCliOptions {
     pub force_portable_search_service: bool,
     pub restart_pid: Option<u32>,
     pub migrate_data_dir: Option<PathBuf>,
+    pub register_autostart: bool,
+    pub unregister_autostart: bool,
+    pub update_shortcuts: bool,
+    pub unlock_path: Option<PathBuf>,
+    pub open_settings_page: Option<String>,
     pub unknown_args: Vec<String>,
 }
 
@@ -135,7 +140,21 @@ impl HostCliOptions {
                 "--settings" => {
                     opts.open_settings = true;
                 }
-                "--search" => {
+                "--open-settings" => {
+                    opts.open_settings = true;
+                    if let Some(v) = inline_val {
+                        if !v.trim().is_empty() {
+                            opts.open_settings_page = Some(v.trim().to_string());
+                        }
+                    } else if i + 1 < args.len() && !args[i + 1].as_ref().starts_with('-') {
+                        i += 1;
+                        let v = args[i].as_ref().trim();
+                        if !v.is_empty() {
+                            opts.open_settings_page = Some(v.to_string());
+                        }
+                    }
+                }
+                "--search" | "--show-search" => {
                     opts.open_search = true;
                 }
                 "--clipboard" => {
@@ -144,8 +163,30 @@ impl HostCliOptions {
                 "--todo" => {
                     opts.open_todo = true;
                 }
+                "--todo-list" => {
+                    opts.open_todo = true;
+                    if inline_val.is_none() && i + 1 < args.len() && !args[i + 1].as_ref().starts_with('-') {
+                        i += 1;
+                    }
+                }
                 "--translate" => {
                     opts.open_translate = true;
+                }
+                "--register-autostart" => {
+                    opts.register_autostart = true;
+                }
+                "--unregister-autostart" => {
+                    opts.unregister_autostart = true;
+                }
+                "--update-shortcuts" => {
+                    opts.update_shortcuts = true;
+                }
+                "--unlock" => {
+                    let val = take_option_value("--unlock", inline_val, args, &mut i)?;
+                    if val.trim().is_empty() {
+                        return Err(CliParseError::MissingValue("--unlock"));
+                    }
+                    opts.unlock_path = Some(PathBuf::from(val.trim()));
                 }
                 "--portable" => {
                     opts.portable = true;
@@ -395,5 +436,32 @@ mod tests {
             HostCliOptions::parse_args(&["--migrate-data-dir"]),
             Err(CliParseError::MissingValue("--migrate-data-dir"))
         ));
+    }
+
+    #[test]
+    fn parses_installer_short_lived_flags_and_settings_page() {
+        let up = HostCliOptions::parse_args(&["--update-shortcuts"]).unwrap();
+        assert!(up.update_shortcuts);
+        assert!(!up.register_autostart);
+
+        let reg = HostCliOptions::parse_args(&["--register-autostart"]).unwrap();
+        assert!(reg.register_autostart);
+
+        let unreg = HostCliOptions::parse_args(&["--unregister-autostart"]).unwrap();
+        assert!(unreg.unregister_autostart);
+
+        let unlock = HostCliOptions::parse_args(&["--unlock", r"C:\Temp\locked.txt"]).unwrap();
+        assert_eq!(unlock.unlock_path, Some(PathBuf::from(r"C:\Temp\locked.txt")));
+
+        let page = HostCliOptions::parse_args(&["--open-settings", "capture"]).unwrap();
+        assert!(page.open_settings);
+        assert_eq!(page.open_settings_page.as_deref(), Some("capture"));
+        assert_eq!(page.launch_intent(), StartupLaunchIntent::Settings);
+
+        let show_search = HostCliOptions::parse_args(&["--show-search"]).unwrap();
+        assert_eq!(show_search.launch_intent(), StartupLaunchIntent::Search);
+
+        let todo_list = HostCliOptions::parse_args(&["--todo-list", "work"]).unwrap();
+        assert_eq!(todo_list.launch_intent(), StartupLaunchIntent::Todo);
     }
 }

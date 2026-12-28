@@ -224,6 +224,8 @@ pub fn t3k_icon_path(name: &str) -> SharedString {
         "close" => "x",
         "maximize2" => "maximize-2",
         "minimize2" => "minimize-2",
+        "clipboard" => "clipboard-list",
+        "files" => "folder",
         other => other,
     };
     SharedString::from(format!("t3k-icons/{canonical}.svg"))

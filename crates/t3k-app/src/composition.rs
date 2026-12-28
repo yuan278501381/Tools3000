@@ -315,7 +315,15 @@ impl HostCompositionRoot {
             audit.rpc_domains_sealed = true;
         }
 
-        // 5. 全量模块就绪后同步手势 / 触发角与用户动态工作流热键
+        // 5. 全量模块就绪后同步语言、视觉快照、手势 / 触发角与用户动态工作流热键
+        if let Some(lang) = root
+            .config
+            .get_value("/general/language")
+            .and_then(|v| v.as_str().map(str::to_string))
+        {
+            root.i18n.set_language(&lang);
+        }
+        root.coordinator.publish_visual_snapshot_and_broadcast();
         crate::runtime_inbound::sync_gesture_and_hotcorner_from_config(&root.coordinator);
         crate::runtime_inbound::sync_workflow_hotkeys_from_config(&root.coordinator);
 
@@ -395,11 +403,39 @@ impl HostCompositionRoot {
         ))))
         .map_err(|e| format!("注册 keycast 失败: {e}"))?;
 
-        // 2. Tray（系统托盘 — 共享 `coordinator.tray()`）
-        self.register_extension_module(Box::new(TrayModule::with_controller(Arc::clone(
-            self.coordinator.tray(),
-        ))))
-        .map_err(|e| format!("注册 tray 失败: {e}"))?;
+        // 2. Tray（系统托盘 — 共享 `coordinator.tray()`，绑定真实 16 项托盘菜单动作执行器与 8 域聚合快照）
+        let tray_mod = TrayModule::with_controller(Arc::clone(self.coordinator.tray()));
+        let coord_tray_act = Arc::clone(&self.coordinator);
+        tray_mod.set_action_handler(Arc::new(move |action, payload| {
+            crate::clipboard_ui_bridge::execute_tray_or_panel_action(
+                &coord_tray_act,
+                action,
+                payload,
+            )
+        }));
+        let br_tray_snap = Arc::clone(&self.bridge);
+        tray_mod.set_snapshot_handler(Arc::new(move |trace_id| {
+            let call = |method: &str, payload: Value| -> Value {
+                let r = br_tray_snap.dispatch_sync(RpcRequest {
+                    method: method.to_string(),
+                    trace_id: trace_id.to_string(),
+                    payload,
+                });
+                r.data.unwrap_or_else(|| json!({}))
+            };
+            json!({
+                "general": call("general.getSettings", json!({})),
+                "plugins": call("plugins.getAll", json!({})),
+                "hotkeys": call("hotkey.getAll", json!({})),
+                "updateState": call("app.getUpdateState", json!({})),
+                "gestureState": call("gesture.getState", json!({})),
+                "pinGroups": call("capture.pinGroupControl", json!({ "action": "status" })),
+                "remoteSettings": call("remote.getSettings", json!({})),
+                "screenAnnotator": call("screenAnnotator.getSettings", json!({})),
+            })
+        }));
+        self.register_extension_module(Box::new(tray_mod))
+            .map_err(|e| format!("注册 tray 失败: {e}"))?;
 
         // 3. TextExpander（文本扩展器 — 共享 `coordinator.text_expander_mgr()`）
         self.register_extension_module(Box::new(TextExpanderModule::new(Arc::clone(
@@ -672,9 +708,11 @@ impl HostCompositionRoot {
         })?;
 
         let shutdown_quit = Arc::clone(&self.shutdown);
+        let coord_quit = Arc::clone(&self.coordinator);
         self.register_host_fn("app.requestQuit", move |_req| {
             shutdown_quit.request_manual_quit();
-            Ok(json!({ "accepted": true }))
+            coord_quit.post_close_to_bound_hwnd();
+            Ok(json!({ "accepted": true, "ok": true, "success": true }))
         })?;
 
         // ── 2. config.* ──────────────────────────────────────────────────────
@@ -724,41 +762,114 @@ impl HostCompositionRoot {
             if changed {
                 sync_set.flush_pending();
             }
-            Ok(json!({ "changed": changed, "version": cfg_set.version() }))
+            Ok(json!({ "ok": true, "success": true, "changed": changed, "version": cfg_set.version() }))
         })?;
 
-        let cfg_patch = Arc::clone(&self.config);
-        let sync_patch = Arc::clone(&self.domain_sync);
-        let comp_patch = self.compliance();
-        self.register_host_fn("config.patch", move |req| {
-            let patch = req.payload.get("patch").unwrap_or(&req.payload);
-            if let Err(err) = comp_patch.check_merge_patch(patch) {
-                comp_patch.record_audit("config.patch", "*", err.error_code(), "L2");
-                return Err(RpcError::new(err.error_code(), err.to_string()));
-            }
-            let changed = cfg_patch
-                .merge_patch(patch, "config.patch")
-                .map_err(|e| RpcError::new("CONFIG_PATCH_FAILED", e))?;
-            if changed {
-                sync_patch.flush_pending();
-            }
-            Ok(json!({ "changed": changed, "version": cfg_patch.version() }))
-        })?;
+        for method in ["config.patch", "config.update"] {
+            let cfg_patch = Arc::clone(&self.config);
+            let sync_patch = Arc::clone(&self.domain_sync);
+            let comp_patch = self.compliance();
+            let coord_patch = Arc::clone(&self.coordinator);
+            self.register_host_fn(method, move |req| {
+                let patch = req.payload.get("patch").unwrap_or(&req.payload);
+                if let Err(err) = comp_patch.check_merge_patch(patch) {
+                    comp_patch.record_audit(method, "*", err.error_code(), "L2");
+                    return Err(RpcError::new(err.error_code(), err.to_string()));
+                }
+                let changed = cfg_patch
+                    .merge_patch(patch, t3k_config::constants::WILDCARD_NOTIFICATION_KEY)
+                    .map_err(|e| RpcError::new("CONFIG_PATCH_FAILED", e))?;
+                if changed {
+                    sync_patch.flush_pending();
+                    if patch.get("general").is_some() {
+                        coord_patch.publish_visual_snapshot_and_broadcast();
+                    }
+                }
+                Ok(json!({ "ok": true, "success": true, "changed": changed, "version": cfg_patch.version() }))
+            })?;
+        }
 
         // ── 3. general.* ─────────────────────────────────────────────────────
         let cfg_gen_get = Arc::clone(&self.config);
         let ns_gen_get = self.namespace.clone();
         let dir_gen_get = self.data_dir.clone();
+        let caps_gen_get = Arc::clone(&self.capabilities);
+        let i18n_gen_get = Arc::clone(&self.i18n);
         self.register_host_fn("general.getSettings", move |_req| {
-            let mut obj = cfg_gen_get
+            let mut obj = serde_json::Map::new();
+            // 1:1 对齐原版 e3fb5d09:MessageBridgeConfigHandlers.cpp 默认值基线，再覆写磁盘真实配置
+            obj.insert("autoStart".to_string(), json!(false));
+            obj.insert("regionPreference".to_string(), json!("auto"));
+            obj.insert("runAsAdmin".to_string(), json!(true));
+            obj.insert("minimizeToTray".to_string(), json!(true));
+            obj.insert("checkUpdates".to_string(), json!(true));
+            obj.insert("autoDownloadUpdates".to_string(), json!(true));
+            obj.insert("receiveBetaUpdates".to_string(), json!(false));
+            obj.insert("updateMirrorEnabled".to_string(), json!(true));
+            obj.insert("anonymousUpdatePing".to_string(), json!(true));
+            obj.insert("showChangelogOnUpdate".to_string(), json!(true));
+            obj.insert("autoReleaseSettingsMemory".to_string(), json!(true));
+            obj.insert("gpuiMemoryPolicy".to_string(), json!("balanced"));
+            obj.insert("fullscreenMode".to_string(), json!("smart"));
+            obj.insert("keycastEnabled".to_string(), json!(true));
+            obj.insert("showOnboarding".to_string(), json!(false));
+            obj.insert("language".to_string(), json!("auto"));
+            obj.insert("fontFamily".to_string(), json!("auto"));
+            obj.insert("uiScale".to_string(), json!("auto"));
+            obj.insert("logLevel".to_string(), json!("info"));
+            obj.insert("logRetentionDays".to_string(), json!(7));
+            obj.insert("theme".to_string(), json!("system"));
+            obj.insert("accentColor".to_string(), json!("blue"));
+            obj.insert("surfaceMaterial".to_string(), json!("mica"));
+            obj.insert("trayIconTheme".to_string(), json!("system"));
+            obj.insert("trayLeftClickAction".to_string(), json!("open_settings"));
+            obj.insert("trayLeftClickFeature".to_string(), json!("screenshot"));
+            obj.insert("seasonalDecorations".to_string(), json!("auto"));
+            obj.insert("seasonalMotionMode".to_string(), json!("soft_enter"));
+            obj.insert("seasonalPreviewTheme".to_string(), json!(""));
+
+            if let Some(stored) = cfg_gen_get
                 .get_value("/general")
                 .and_then(|v| v.as_object().cloned())
-                .unwrap_or_else(|| {
-                    let mut m = serde_json::Map::new();
-                    m.insert("language".to_string(), json!("auto"));
-                    m.insert("theme".to_string(), json!("system"));
-                    m
-                });
+            {
+                for (k, v) in stored {
+                    obj.insert(k, v);
+                }
+            }
+
+            let theme_mode = obj
+                .get("theme")
+                .and_then(Value::as_str)
+                .unwrap_or("system");
+            let vis_snap = caps_gen_get.visual_theme_snapshot();
+            let effective_dark = match theme_mode {
+                "dark" => true,
+                "light" => false,
+                _ => vis_snap.effective_dark,
+            };
+            let caps_snap = caps_gen_get.snapshot();
+            let resolved_lang = i18n_gen_get.effective_language().canonical_tag();
+            let active_custom_pack = i18n_gen_get
+                .active_custom_pack_meta()
+                .map(|m| m.id)
+                .unwrap_or_default();
+            let auto_region = if resolved_lang.eq_ignore_ascii_case("zh-CN") {
+                "cn"
+            } else {
+                "global"
+            };
+            let region_pref = obj
+                .get("regionPreference")
+                .and_then(Value::as_str)
+                .unwrap_or("auto");
+            let resolved_region = if region_pref.eq_ignore_ascii_case("cn")
+                || region_pref.eq_ignore_ascii_case("global")
+            {
+                region_pref.to_string()
+            } else {
+                auto_region.to_string()
+            };
+
             let bin_dir = resolve_host_bin_dir();
             let is_portable =
                 bin_dir.join("portable.flag").is_file() && !bin_dir.join("unins000.exe").is_file();
@@ -781,6 +892,16 @@ impl HostCompositionRoot {
                     .map(|p| p.display().to_string())
                     .unwrap_or_default()
             };
+
+            obj.insert("elevated".to_string(), json!(caps_snap.is_elevated));
+            obj.insert("dark".to_string(), json!(effective_dark));
+            obj.insert("systemLanguage".to_string(), json!(resolved_lang));
+            obj.insert("rawSystemLanguage".to_string(), json!(resolved_lang));
+            obj.insert("resolvedLanguage".to_string(), json!(resolved_lang));
+            obj.insert("activeCustomPackId".to_string(), json!(active_custom_pack));
+            obj.insert("isRtl".to_string(), json!(i18n_gen_get.is_rtl()));
+            obj.insert("automaticRegion".to_string(), json!(auto_region));
+            obj.insert("resolvedRegion".to_string(), json!(resolved_region));
             obj.insert("dataDirectory".to_string(), json!(dir_gen_get.display().to_string()));
             obj.insert("defaultDataDirectory".to_string(), json!(default_dir.display().to_string()));
             obj.insert("isPortableMode".to_string(), json!(is_portable));
@@ -801,11 +922,15 @@ impl HostCompositionRoot {
         let sync_gen_upd = Arc::clone(&self.domain_sync);
         let comp_gen_upd = self.compliance();
         let coord_gen_upd = Arc::clone(&self.coordinator);
+        let i18n_gen_upd = Arc::clone(&self.i18n);
         self.register_host_fn("general.updateSettings", move |req| {
             let patch = json!({ "general": req.payload });
             if let Err(err) = comp_gen_upd.check_merge_patch(&patch) {
                 comp_gen_upd.record_audit("general.updateSettings", "/general", err.error_code(), "L2");
                 return Err(RpcError::new(err.error_code(), err.to_string()));
+            }
+            if let Some(lang) = req.payload.get("language").and_then(Value::as_str) {
+                i18n_gen_upd.set_language(lang);
             }
             let changed = cfg_gen_upd
                 .merge_patch(&patch, "/general")
@@ -815,7 +940,7 @@ impl HostCompositionRoot {
                 coord_gen_upd.publish_visual_snapshot_and_broadcast();
             }
             comp_gen_upd.record_audit("general.updateSettings", "/general", "ok", "L2");
-            Ok(json!({ "changed": changed, "version": cfg_gen_upd.version() }))
+            Ok(json!({ "ok": true, "success": true, "changed": changed, "version": cfg_gen_upd.version() }))
         })?;
 
         // ── 4. hotkey.* ──────────────────────────────────────────────────────

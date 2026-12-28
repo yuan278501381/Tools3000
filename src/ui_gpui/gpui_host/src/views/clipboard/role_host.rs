@@ -412,6 +412,7 @@ pub(crate) struct ClipboardRoleState {
 
 fn build_clipboard_window_options(show: Option<&ShowPayload>) -> WindowOptions {
     let (w, h) = show
+        .filter(|s| s.rect.width() >= 300 && s.rect.height() >= 240)
         .map(|s| {
             let scale = (s.dpi.max(96) as f32) / 96.0;
             let lw = (s.rect.width() as f32 / scale).clamp(380.0, 2200.0);

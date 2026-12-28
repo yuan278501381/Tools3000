@@ -17,15 +17,18 @@ use t3k_capture_markup::{
     TextColorTarget,
 };
 use t3k_graphics::{
-    ButtonPillState, CaptureHudPalette, ColorF, FloatingOverlayStyle, GlassPanelStyle,
-    HudAvoidanceEngine, HudPlacementConfig, MonitorWorkArea, PointF, RectF, SurfaceMaterial,
-    ThemePalette, VectorIconId, draw_button_pill, draw_glass_panel, draw_separator,
+    ButtonPillState, CaptureHudPalette, ColorF, FloatingOverlayStyle, GlassBackdropContext,
+    GlassPanelStyle, HudAvoidanceEngine, HudPlacementConfig, MonitorWorkArea, PointF, RectF,
+    SurfaceMaterial, ThemePalette, VectorIconId, draw_button_pill, draw_glass_panel, draw_separator,
 };
 use t3k_graphics::vector_icons::{draw_custom_color_indicator, draw_preset_color_swatch};
 use t3k_system::RuntimeCapabilitiesSnapshot;
 use windows::Win32::Graphics::Direct2D::ID2D1RenderTarget;
 
 use crate::capture::inplace_translate_flow::InPlaceTranslateMode;
+use crate::capture::live_window::popover_widgets::{
+    draw_dropdown_chevron_d2d, draw_segmented_active_card_d2d, draw_segmented_track_d2d,
+};
 use crate::ipc_client::OverlayIpcClient;
 use crate::native_win::{
     color_to_d2d, draw_themed_text_with_options_d2d, load_sandbox_config, rect_f_to_d2d,
@@ -1472,18 +1475,34 @@ fn build_beauty_secondary_specs(input: &ToolbarLayoutInput<'_>) -> Vec<ToolbarBu
 }
 
 fn measure_button_width(btn: &ToolbarButtonItem, scale: f32) -> f32 {
+    let has_chevron = button_has_dropdown_indicator(&btn.command);
     if !btn.label.is_empty() {
-        let char_w = (btn.label.chars().count() as f32) * 7.6 + 16.0;
+        let char_w = (btn.label.chars().count() as f32) * 7.8 + 16.0;
         let icon_extra = if btn.icon.is_some() { 18.0 } else { 0.0 };
-        return ((char_w + icon_extra).max(38.0)) * scale;
+        let chev_extra = if has_chevron { 8.0 } else { 0.0 };
+        return ((char_w + icon_extra + chev_extra).max(40.0)) * scale;
     }
     if btn.swatch_color.is_some() || btn.is_palette_indicator {
-        return 22.0 * scale;
+        return 24.0 * scale;
     }
     if btn.is_confirm {
-        return 36.0 * scale;
+        return 38.0 * scale;
     }
-    31.0 * scale
+    if has_chevron {
+        return 35.0 * scale;
+    }
+    32.0 * scale
+}
+
+#[inline]
+fn button_has_dropdown_indicator(cmd: &ToolbarCommand) -> bool {
+    matches!(
+        cmd,
+        ToolbarCommand::OpenDropdown(_)
+            | ToolbarCommand::OpenStylePopover(_)
+            | ToolbarCommand::OpenSlider(_)
+            | ToolbarCommand::ToggleAspectRatioPopup
+    )
 }
 
 /// 计算双行微晶工具栏精确排版（支持 `HudAvoidanceEngine::solve_placement_multi_monitor` 与 RTL 镜像）。
@@ -1509,13 +1528,13 @@ pub fn solve_toolbar_layout_with_session(
     let scale = target_mon.dpi_scale.clamp(0.85, 6.0);
     let is_rtl = OverlayI18n::global().is_rtl();
 
-    let pad_x = 8.0 * scale;
+    let pad_x = 8.5 * scale;
     let pad_y = 5.0 * scale;
     let grip_w = 14.0 * scale;
     let btn_gap = 2.5 * scale;
-    let sep_gap = 7.0 * scale;
-    let primary_h = 40.0 * scale;
-    let secondary_h = 34.0 * scale;
+    let sep_gap = 8.0 * scale;
+    let primary_h = 42.0 * scale;
+    let secondary_h = 36.0 * scale;
 
     let calc_row_width = |items: &[ToolbarButtonItem], with_grip: bool| -> f32 {
         let mut w = pad_x * 2.0 + if with_grip { grip_w + 4.0 * scale } else { 0.0 };
@@ -1667,6 +1686,7 @@ pub fn draw_dual_toolbar_d2d(
     palette: &ThemePalette,
     floating_style: FloatingOverlayStyle,
     material: SurfaceMaterial,
+    backdrop: Option<&GlassBackdropContext>,
     caps: &RuntimeCapabilitiesSnapshot,
     prefs: &MarkupPreferences,
 ) {
@@ -1698,7 +1718,7 @@ pub fn draw_dual_toolbar_d2d(
         12.5 * scale,
         &gp_style,
         palette,
-        None,
+        backdrop,
         caps.transparency_enabled,
     );
 
@@ -1730,19 +1750,44 @@ pub fn draw_dual_toolbar_d2d(
 
     let mut hovered_tip: Option<(RectF, String)> = None;
     let draw_buttons = |buttons: &[ToolbarButtonItem], hovered_tip: &mut Option<(RectF, String)>| {
+        // 为连续的模式切换按钮（如画笔/荧光笔、马赛克/模糊、文本模式等）绘制 Apple Segmented Control 内凹轨道
+        let mut seg_start: Option<usize> = None;
+        for i in 0..=buttons.len() {
+            let is_seg = i < buttons.len()
+                && buttons[i].is_secondary
+                && matches!(buttons[i].command, ToolbarCommand::SelectTool(_));
+            if is_seg {
+                if seg_start.is_none() {
+                    seg_start = Some(i);
+                }
+            } else if let Some(s) = seg_start.take() {
+                if i - s >= 2 {
+                    let first = to_local(buttons[s].rect);
+                    let last = to_local(buttons[i - 1].rect);
+                    let track = RectF::new(
+                        first.left.min(last.left) - 2.0 * scale,
+                        first.top.min(last.top) - 1.5 * scale,
+                        first.right.max(last.right) + 2.0 * scale,
+                        first.bottom.max(last.bottom) + 1.5 * scale,
+                    );
+                    draw_segmented_track_d2d(rt, track, 7.8 * scale, scale, palette.is_dark);
+                }
+            }
+        }
+
         for (idx, btn) in buttons.iter().enumerate() {
             let local_rc = to_local(btn.rect);
             if btn.separator_before && idx > 0 {
                 let sep_x = if OverlayI18n::global().is_rtl() {
-                    local_rc.right + 3.5 * scale
+                    local_rc.right + 4.0 * scale
                 } else {
-                    local_rc.left - 3.5 * scale
+                    local_rc.left - 4.0 * scale
                 };
                 draw_separator(
                     rt,
                     sep_x,
-                    local_rc.top + 5.0 * scale,
-                    local_rc.bottom - 5.0 * scale,
+                    local_rc.top + 5.5 * scale,
+                    local_rc.bottom - 5.5 * scale,
                     1.0,
                     palette.is_dark,
                 );
@@ -1758,7 +1803,7 @@ pub fn draw_dual_toolbar_d2d(
                     rt,
                     local_rc,
                     swatch.to_color_f(),
-                    scale * 0.85,
+                    scale * 0.88,
                     is_hovered || btn.is_active,
                     None,
                 );
@@ -1769,26 +1814,32 @@ pub fn draw_dual_toolbar_d2d(
                     rt,
                     local_rc,
                     prefs.current_color.to_color_f(),
-                    scale * 0.9,
+                    scale * 0.92,
                     palette.is_dark,
                     prefs.has_custom_color,
                 );
                 continue;
             }
 
-            draw_button_pill(
-                rt,
-                local_rc,
-                7.5 * scale,
-                &ButtonPillState {
-                    is_hovered,
-                    is_active: btn.is_active,
-                    is_danger: btn.is_danger,
-                    is_confirm: btn.is_confirm,
-                    alpha: if btn.is_disabled { 0.35 } else { 1.0 },
-                },
-                palette,
-            );
+            let in_secondary_seg =
+                btn.is_secondary && matches!(btn.command, ToolbarCommand::SelectTool(_));
+            if in_secondary_seg && btn.is_active {
+                draw_segmented_active_card_d2d(rt, local_rc, 6.5 * scale, scale, palette.is_dark);
+            } else {
+                draw_button_pill(
+                    rt,
+                    local_rc,
+                    7.5 * scale,
+                    &ButtonPillState {
+                        is_hovered,
+                        is_active: btn.is_active,
+                        is_danger: btn.is_danger,
+                        is_confirm: btn.is_confirm,
+                        alpha: if btn.is_disabled { 0.35 } else { 1.0 },
+                    },
+                    palette,
+                );
+            }
 
             let fg = if btn.is_disabled {
                 palette.muted_text.with_alpha(0.42)
@@ -1804,29 +1855,41 @@ pub fn draw_dual_toolbar_d2d(
                 palette.icon_default
             };
 
+            let has_chevron = button_has_dropdown_indicator(&btn.command);
             if let Some(icon) = btn.icon {
                 let icon_rc = if btn.label.is_empty() {
-                    local_rc.inset(4.0 * scale, 4.0 * scale)
+                    // 1:1 对齐 CaptureRendererToolbar.cpp 黄金光学留白（17.5px 居中，不撑爆按钮）
+                    let opt = (17.5 * scale)
+                        .min(local_rc.width() - 8.0 * scale)
+                        .min(local_rc.height() - 8.0 * scale)
+                        .max(12.0 * scale);
+                    let shift_x = if has_chevron { -2.2 * scale } else { 0.0 };
+                    let cx = (local_rc.left + local_rc.right) * 0.5 + shift_x;
+                    let cy = (local_rc.top + local_rc.bottom) * 0.5;
+                    RectF::from_xywh(cx - opt * 0.5, cy - opt * 0.5, opt, opt)
                 } else {
-                    RectF::new(
-                        local_rc.left + 5.0 * scale,
-                        local_rc.top + 4.0 * scale,
-                        local_rc.left + 21.0 * scale,
-                        local_rc.bottom - 4.0 * scale,
-                    )
+                    let opt = (15.5 * scale).min(local_rc.height() - 8.0 * scale).max(11.0 * scale);
+                    let cy = (local_rc.top + local_rc.bottom) * 0.5;
+                    RectF::from_xywh(local_rc.left + 6.0 * scale, cy - opt * 0.5, opt, opt)
                 };
                 render_vector_icon_d2d(gfx, rt, icon, icon_rc, fg, None);
             }
             if !btn.label.is_empty() {
+                let right_pad = if has_chevron { 11.0 * scale } else { 4.5 * scale };
                 let text_rc = if btn.icon.is_some() {
                     RectF::new(
-                        local_rc.left + 20.0 * scale,
+                        local_rc.left + 22.0 * scale,
                         local_rc.top,
-                        local_rc.right - 4.0 * scale,
+                        local_rc.right - right_pad,
                         local_rc.bottom,
                     )
                 } else {
-                    local_rc
+                    RectF::new(
+                        local_rc.left + 4.0 * scale,
+                        local_rc.top,
+                        local_rc.right - right_pad,
+                        local_rc.bottom,
+                    )
                 };
                 draw_themed_text_with_options_d2d(
                     gfx,
@@ -1846,6 +1909,21 @@ pub fn draw_dual_toolbar_d2d(
                     },
                 );
             }
+            if has_chevron {
+                let chev_col = if is_hovered || btn.is_active {
+                    fg
+                } else {
+                    palette.muted_text
+                };
+                draw_dropdown_chevron_d2d(
+                    gfx,
+                    rt,
+                    local_rc.right - 6.0 * scale,
+                    (local_rc.top + local_rc.bottom) * 0.5 + 1.0 * scale,
+                    scale,
+                    chev_col,
+                );
+            }
         }
     };
 
@@ -1856,27 +1934,56 @@ pub fn draw_dual_toolbar_d2d(
         draw_glass_panel(
             rt,
             sec_local,
-            11.5 * scale,
+            12.0 * scale,
             &gp_style,
             palette,
-            None,
+            backdrop,
             caps.transparency_enabled,
         );
         draw_buttons(&layout.secondary_buttons, &mut hovered_tip);
     }
 
-    // 悬停按钮气泡 Tooltip
+    // 高定悬停气泡 Tooltip（1px 细高光边框 + 柔和底影 + 顶部不越界）
     if let Some((btn_rc, tip)) = hovered_tip {
-        let tip_w = ((tip.chars().count() as f32) * 11.5 + 20.0).clamp(54.0, 220.0) * scale;
-        let tip_h = 24.0 * scale;
+        let tip_w = ((tip.chars().count() as f32) * 11.8 + 22.0).clamp(56.0, 240.0) * scale;
+        let tip_h = 26.0 * scale;
         let tip_x = (btn_rc.left + btn_rc.right - tip_w) * 0.5;
-        let tip_y = btn_rc.top - tip_h - 8.0 * scale;
-        let tip_rc = RectF::from_xywh(tip_x, tip_y, tip_w, tip_h);
+        let tip_y = if btn_rc.top - tip_h - 9.0 * scale >= 6.0 * scale {
+            btn_rc.top - tip_h - 9.0 * scale
+        } else {
+            btn_rc.bottom + 9.0 * scale
+        };
+        let tip_rc = RectF::from_xywh(tip_x.max(6.0 * scale), tip_y, tip_w, tip_h);
+        if let Ok(sh) = unsafe {
+            rt.CreateSolidColorBrush(&color_to_d2d(ColorF::rgba(0.0, 0.0, 0.0, 0.24)), None)
+        } {
+            let sh_rc = RectF::new(
+                tip_rc.left - 1.0 * scale,
+                tip_rc.top + 1.5 * scale,
+                tip_rc.right + 1.0 * scale,
+                tip_rc.bottom + 2.5 * scale,
+            );
+            unsafe {
+                rt.FillRoundedRectangle(&rounded_rect(rect_f_to_d2d(sh_rc), 7.5 * scale), &sh);
+            }
+        }
         if let Ok(bg) = unsafe {
             rt.CreateSolidColorBrush(&color_to_d2d(CaptureHudPalette::SHORTCUT_PANEL_BG), None)
         } {
             unsafe {
-                rt.FillRoundedRectangle(&rounded_rect(rect_f_to_d2d(tip_rc), 6.0 * scale), &bg);
+                rt.FillRoundedRectangle(&rounded_rect(rect_f_to_d2d(tip_rc), 7.0 * scale), &bg);
+            }
+            if let Ok(rim) = unsafe {
+                rt.CreateSolidColorBrush(&color_to_d2d(ColorF::rgba(1.0, 1.0, 1.0, 0.16)), None)
+            } {
+                unsafe {
+                    rt.DrawRoundedRectangle(
+                        &rounded_rect(rect_f_to_d2d(tip_rc), 7.0 * scale),
+                        &rim,
+                        0.9 * scale,
+                        None,
+                    );
+                }
             }
             draw_themed_text_with_options_d2d(
                 gfx,

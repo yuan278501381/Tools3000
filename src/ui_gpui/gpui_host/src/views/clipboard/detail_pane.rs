@@ -93,7 +93,7 @@ fn detail_action_pill(
                 pal.card_hover_bg
             })
         })
-        .child(lucide_svg(icon, (h_px * 0.50).round()))
+        .child(lucide_svg(icon, (h_px * 0.50).round()).text_color(fg))
         .when(!compact_icon_only && !lbl.is_empty(), |el| el.child(lbl))
 }
 
@@ -108,12 +108,19 @@ pub fn render_detail_pane(
             .size_full()
             .items_center()
             .justify_center()
-            .gap(spx(8.0))
+            .gap(spx(10.0))
             .px(spx(20.0))
             .child(
                 div()
-                    .text_color(pal.text_muted)
-                    .child(lucide_svg("clipboard", view.sc(24.0))),
+                    .size(px(view.sc(48.0)))
+                    .rounded_full()
+                    .bg(pal.bg_surface)
+                    .border_1()
+                    .border_color(pal.border_subtle)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(lucide_svg("clipboard-list", view.sc(22.0)).text_color(pal.text_muted)),
             )
             .child(
                 div()
@@ -228,7 +235,7 @@ fn render_detail_header(
                                 this.cancel_hover_preview_now();
                                 cx.notify();
                             }))
-                            .child(lucide_svg("folder", view.sc(12.0)))
+                            .child(lucide_svg("folder", view.sc(12.0)).text_color(pal.text_secondary))
                             .child(g_lbl),
                     )
                 }),
@@ -275,7 +282,13 @@ fn render_detail_header(
                             } else {
                                 pal.text_muted
                             })
-                            .child(lucide_svg("file-pen-line", view.sc(13.0))),
+                            .child(
+                                lucide_svg("file-pen-line", view.sc(13.0)).text_color(if has_note {
+                                    pal.accent
+                                } else {
+                                    pal.text_muted
+                                }),
+                            ),
                     )
                     .child(
                         div()
@@ -349,7 +362,7 @@ fn render_image_detail(
                 } else {
                     div()
                         .text_color(pal.text_muted)
-                        .child(lucide_svg("image", view.sc(28.0)))
+                        .child(lucide_svg("image", view.sc(28.0)).text_color(pal.text_muted))
                         .into_any_element()
                 })
                 // #464 可编辑图层徽章
@@ -368,7 +381,7 @@ fn render_image_detail(
                             .text_color(pal.text_on_accent)
                             .text_size(fpx(TYPE_CAPTION))
                             .font_weight(WEIGHT_STRONG)
-                            .child(lucide_svg("layers", view.sc(11.0)))
+                            .child(lucide_svg("layers", view.sc(11.0)).text_color(pal.text_on_accent))
                             .child(view.tr("editableLayersBadge")),
                     )
                 }),
@@ -569,7 +582,7 @@ fn render_color_detail(
                 .child(
                     div()
                         .text_color(pal.text_muted)
-                        .child(lucide_svg("copy", view.sc(13.0))),
+                        .child(lucide_svg("copy", view.sc(13.0)).text_color(pal.text_muted)),
                 )
         }))
         .into_any_element()
@@ -678,17 +691,19 @@ fn render_files_detail(
                 .child(
                     div()
                         .flex_shrink_0()
-                        .text_color(if missing {
-                            pal.danger
-                        } else if f.is_dir {
-                            pal.accent
-                        } else {
-                            pal.text_secondary
-                        })
-                        .child(lucide_svg(
-                            if f.is_dir { "folder" } else { "file-text" },
-                            view.sc(14.0),
-                        )),
+                        .child(
+                            lucide_svg(
+                                if f.is_dir { "folder" } else { "file-text" },
+                                view.sc(14.0),
+                            )
+                            .text_color(if missing {
+                                pal.danger
+                            } else if f.is_dir {
+                                pal.accent
+                            } else {
+                                pal.text_secondary
+                            }),
+                        ),
                 )
                 .child(
                     v_flex()

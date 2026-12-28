@@ -37,7 +37,7 @@ use windows::Win32::Graphics::Dwm::{
 };
 use windows::Win32::Graphics::Gdi::{
     CreateRoundRectRgn, CreateSolidBrush, DeleteObject, FillRect, GetMonitorInfoW,
-    MonitorFromWindow, ScreenToClient, SetWindowRgn, HDC, MONITORINFO,
+    MonitorFromPoint, MonitorFromWindow, ScreenToClient, SetWindowRgn, HDC, MONITORINFO,
     MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
@@ -1285,4 +1285,24 @@ unsafe fn clip_gpui_subclass_proc_inner(
     }
     DefSubclassProc(hwnd, msg, wparam, lparam)
     }
+}
+
+/// 当宿主未下发有效落位矩形时，基于光标所在显示器工作区计算 760×560 居中安全起点（防止撑爆全屏）。
+pub fn compute_fallback_centered_origin(width_px: i32, height_px: i32) -> (i32, i32) {
+    unsafe {
+        let mut pt = POINT::default();
+        let _ = GetCursorPos(&mut pt);
+        let hmon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+            let w = mi.rcWork;
+            let cx = w.left + ((w.right - w.left) - width_px) / 2;
+            let cy = w.top + ((w.bottom - w.top) - height_px) / 2;
+            return (cx.max(w.left + 8), cy.max(w.top + 8));
+        }
+    }
+    (240, 140)
 }

@@ -37,8 +37,9 @@ fn resolve_default_roaming_root() -> PathBuf {
 
 fn dispatch_launch_intent(
     root: &HostCompositionRoot,
-    coordinator: &P1RuntimeCoordinator,
+    coordinator: &Arc<P1RuntimeCoordinator>,
     intent: StartupLaunchIntent,
+    settings_page: Option<&str>,
 ) {
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -58,14 +59,19 @@ fn dispatch_launch_intent(
             ) {
                 t3k_error!("按需拉起 P2 GpuiHost 失败: {err}");
             } else {
-                let (target, target_cmd) = match intent {
-                    StartupLaunchIntent::Todo => ("todo", "show"),
-                    StartupLaunchIntent::Translate => ("translator", "show"),
-                    _ => ("settings", "show"),
+                let (target, target_cmd, payload) = match intent {
+                    StartupLaunchIntent::Todo => ("todo", "show", serde_json::json!({})),
+                    StartupLaunchIntent::Translate => ("translator", "show", serde_json::json!({})),
+                    _ => match settings_page {
+                        Some(p) if !p.trim().is_empty() => {
+                            ("settings", "navigate", serde_json::json!({ "page": p.trim() }))
+                        }
+                        _ => ("settings", "show", serde_json::json!({})),
+                    },
                 };
                 let _ = coordinator.registry().send_resident_envelope(
                     ResidentRole::GpuiHost,
-                    &t3k_ipc::HostEnvelope::cmd(target, target_cmd, serde_json::json!({})),
+                    &t3k_ipc::HostEnvelope::cmd(target, target_cmd, payload),
                     OutboundPriority::ControlHigh,
                 );
             }
@@ -88,21 +94,46 @@ fn dispatch_launch_intent(
             }
         }
         StartupLaunchIntent::Clipboard => {
-            if let Err(err) = coordinator.registry().ensure_resident(
-                ResidentRole::GpuiHost,
-                Some(root.bridge()),
-                None,
+            t3k_app::clipboard_ui_bridge::show_clipboard_window_with_sync(
+                coordinator,
+                "cli",
                 false,
-                now_ms,
-            ) {
-                t3k_error!("按需拉起 P2 GpuiHost(Clipboard) 失败: {err}");
-            } else {
-                let _ = coordinator.registry().send_resident_envelope(
-                    ResidentRole::GpuiHost,
-                    &t3k_ipc::HostEnvelope::cmd("clipboard", "show", serde_json::json!({})),
-                    OutboundPriority::ControlHigh,
-                );
-            }
+            );
+        }
+    }
+}
+
+fn notify_shell_icon_cache_refresh() {
+    unsafe {
+        windows::Win32::UI::Shell::SHChangeNotify(
+            windows::Win32::UI::Shell::SHCNE_ASSOCCHANGED,
+            windows::Win32::UI::Shell::SHCNF_IDLIST,
+            None,
+            None,
+        );
+    }
+}
+
+fn persist_autostart_flag_in_config(data_dir: &std::path::Path, enabled: bool) {
+    let config_dir = data_dir.join("config");
+    if let Ok((mgr, _)) = t3k_config::PersistedConfigManager::open(&config_dir) {
+        let _ = mgr.set_value("/general/autoStart", serde_json::json!(enabled));
+        let _ = mgr.flush();
+    }
+}
+
+fn wait_for_restarting_pid(pid: u32) {
+    if pid == 0 || pid == std::process::id() {
+        return;
+    }
+    unsafe {
+        if let Ok(h) = windows::Win32::System::Threading::OpenProcess(
+            windows::Win32::System::Threading::PROCESS_SYNCHRONIZE,
+            false,
+            pid,
+        ) {
+            let _ = windows::Win32::System::Threading::WaitForSingleObject(h, 5_000);
+            let _ = windows::Win32::Foundation::CloseHandle(h);
         }
     }
 }
@@ -155,11 +186,60 @@ fn run_host() -> Result<i32, String> {
         return Ok(exit_code);
     }
 
+    // 安装包与运维脚本同步调用的短命命令（ewWaitUntilTerminated），绝不争抢单实例锁或常驻！
+    if cli.update_shortcuts {
+        notify_shell_icon_cache_refresh();
+        return Ok(0);
+    }
+    if cli.register_autostart {
+        let current_exe = std::env::current_exe().unwrap_or_else(|_| bin_dir.join("Tools3000.exe"));
+        let ok = t3k_app::input_exec::apply_windows_autostart(
+            true,
+            &current_exe,
+            &namespace.prefix,
+            false,
+        )
+        .is_ok();
+        persist_autostart_flag_in_config(&data_dir, ok);
+        notify_shell_icon_cache_refresh();
+        return Ok(if ok { 0 } else { 1 });
+    }
+    if cli.unregister_autostart {
+        let current_exe = std::env::current_exe().unwrap_or_else(|_| bin_dir.join("Tools3000.exe"));
+        let ok = t3k_app::input_exec::apply_windows_autostart(
+            false,
+            &current_exe,
+            &namespace.prefix,
+            false,
+        )
+        .is_ok();
+        persist_autostart_flag_in_config(&data_dir, false);
+        return Ok(if ok { 0 } else { 1 });
+    }
+    if let Some(ref unlock_target) = cli.unlock_path {
+        let overlay_exe = bin_dir.join("Tools3000_Overlay.exe");
+        if overlay_exe.is_file() {
+            let _ = std::process::Command::new(&overlay_exe)
+                .arg("--locksmith")
+                .arg(unlock_target)
+                .spawn();
+            return Ok(0);
+        }
+        return Ok(1);
+    }
+    if let Some(prev_pid) = cli.restart_pid {
+        wait_for_restarting_pid(prev_pid);
+    }
+
     // 会话级 `Local\` 单实例互斥锁（同机多用户 / WinServer 多并发 RDP 互不阻塞）
     let mut single_guard = match try_acquire_single_instance(&namespace, &role)? {
         SingleInstanceOutcome::Acquired(guard) => guard,
         SingleInstanceOutcome::AlreadyRunning { .. } => {
-            let intent = cli.launch_intent();
+            let mut intent = cli.launch_intent();
+            // 已运行时用户再次双击主程序快捷方式（无 --minimized）自动唤起设置中心
+            if !cli.minimized && intent == StartupLaunchIntent::Background {
+                intent = StartupLaunchIntent::Settings;
+            }
             let _ = forward_command_to_running_instance(
                 &namespace,
                 &role,
@@ -224,7 +304,7 @@ fn run_host() -> Result<i32, String> {
             let _ = coord_for_cancel.ledger().restore_all_tray_minimized_hwnds();
         })),
         on_activate_intent: Some(Arc::new(move |intent| {
-            dispatch_launch_intent(&root_for_activate, &coord_for_activate, intent);
+            dispatch_launch_intent(&root_for_activate, &coord_for_activate, intent, None);
         })),
         on_fast_shutdown_detach: Some(Arc::new(move || {
             coord_for_detach.shutdown_and_flush(true);
@@ -243,6 +323,7 @@ fn run_host() -> Result<i32, String> {
     let c_tray = Arc::clone(&coordinator);
     let c_vis = Arc::clone(&coordinator);
     let c_timer = Arc::clone(&coordinator);
+    let sd_timer = root.shutdown();
     let c_exit = Arc::clone(&coordinator);
     let c_hk = Arc::clone(&coordinator);
     let c_rec = Arc::clone(&coordinator);
@@ -259,6 +340,10 @@ fn run_host() -> Result<i32, String> {
         })),
         on_custom_timer: Some(Arc::new(move |timer_id| {
             if timer_id == TIMER_ID_FOREGROUND_GUARD {
+                if sd_timer.is_manual_quit_requested() {
+                    c_timer.post_close_to_bound_hwnd();
+                    return;
+                }
                 c_timer.poll_foreground_input_guards();
             }
         })),
@@ -288,7 +373,12 @@ fn run_host() -> Result<i32, String> {
     // 若非静默启动且用户带显式交互参数，按需分发至对应隔离域
     let intent = cli.launch_intent();
     if !cli.minimized && intent != StartupLaunchIntent::Background {
-        dispatch_launch_intent(&root, &coordinator, intent);
+        dispatch_launch_intent(
+            &root,
+            &coordinator,
+            intent,
+            cli.open_settings_page.as_deref(),
+        );
     }
 
     let exit_code = msg_window.run_message_loop();

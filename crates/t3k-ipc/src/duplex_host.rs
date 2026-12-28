@@ -418,6 +418,24 @@ impl PriorityOutboundQueue {
     }
 }
 
+/// 将 `MessageBridge` 返回的 `RpcResponse` 转为与原版 `NativeUiHostClient.cpp` 1:1 一致的下行 `rpc_resp.payload`：
+/// - 成功时直接解包裸 `data`（避免 `Tools3000_GpuiHost.exe` 全站回调在顶层找不到业务字段）；
+/// - 失败时封装 `{ "ok": false, "success": false, "error": ... }`。
+pub fn unwrap_rpc_response_payload(rpc_resp: &t3k_extension_sdk::RpcResponse) -> Value {
+    if rpc_resp.ok {
+        rpc_resp
+            .data
+            .clone()
+            .unwrap_or_else(|| serde_json::json!({ "ok": true, "success": true }))
+    } else {
+        serde_json::json!({
+            "ok": false,
+            "success": false,
+            "error": rpc_resp.error,
+        })
+    }
+}
+
 pub type InboundHostCallback = Arc<dyn Fn(&HostEnvelope) + Send + Sync + 'static>;
 pub type InboundHostRpcInterceptor = Arc<dyn Fn(&HostEnvelope) -> bool + Send + Sync + 'static>;
 
@@ -602,9 +620,7 @@ impl DuplexPipeHostSession {
                             bridge.dispatch_async(
                                 req,
                                 Box::new(move |rpc_resp| {
-                                    let resp_val = serde_json::to_value(&rpc_resp).unwrap_or_else(|_| {
-                                        serde_json::json!({ "ok": false })
-                                    });
+                                    let resp_val = unwrap_rpc_response_payload(&rpc_resp);
                                     let resp_env = HostEnvelope::rpc_resp(
                                         env_id,
                                         env_target,
@@ -1014,7 +1030,7 @@ mod tests {
         assert_eq!(pong.kind, "pong");
         assert_eq!(pong.id, 11);
 
-        // 2. 异步 RPC + 顶层 traceId 透传
+        // 2. 异步 RPC + 顶层 traceId 透传 + 裸 result 解包（对齐 NativeUiHostClient.cpp 协议）
         client
             .send(
                 &HostEnvelope::rpc(22, "settings", "slow.add", json!({ "a": 13, "b": 29 }))
@@ -1026,8 +1042,23 @@ mod tests {
         assert_eq!(resp.kind, "rpc_resp");
         assert_eq!(resp.id, 22);
         assert_eq!(resp.trace_id.as_deref(), Some("tr-ov-22"));
-        assert_eq!(resp.payload["ok"], true);
-        assert_eq!(resp.payload["data"]["sum"], 42);
+        assert_eq!(resp.payload["sum"], 42);
+        assert_eq!(resp.payload["trace"], "tr-ov-22");
+        assert!(resp.payload.get("data").is_none());
+
+        // 2b. 错误 RPC 必须携带 ok=false/success=false 与结构化 error 对象
+        client
+            .send(
+                &HostEnvelope::rpc(23, "settings", "nonexistent.method", json!({})),
+                FrameLimit::Ui32MiB,
+            )
+            .unwrap();
+        let err_resp = client.recv(FrameLimit::Ui32MiB).unwrap();
+        assert_eq!(err_resp.kind, "rpc_resp");
+        assert_eq!(err_resp.id, 23);
+        assert_eq!(err_resp.payload["ok"], false);
+        assert_eq!(err_resp.payload["success"], false);
+        assert!(err_resp.payload["error"].is_object());
 
         // 3. 优先级出站帧（Normal 先入队，ControlHigh 后入队优先出站）
         session

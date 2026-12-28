@@ -18,6 +18,7 @@
 pub mod audio_bridge;
 pub mod cli;
 pub mod cli_probe;
+pub mod clipboard_ui_bridge;
 pub mod compliance_guard;
 pub mod composition;
 pub mod constants;

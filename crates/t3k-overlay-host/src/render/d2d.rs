@@ -211,20 +211,32 @@ impl SharedGraphics {
     pub fn new() -> Result<Self, String> {
         #[cfg(test)]
         pin_test_d2d_runtime();
-        unsafe {
-            let options = D2D1_FACTORY_OPTIONS::default();
-            let d2d_factory: ID2D1Factory =
+        let gpu = t3k_graphics::SharedGpuContext::global();
+        let d2d_factory: ID2D1Factory = match gpu
+            .acquire_d2d_factory()
+            .ok()
+            .and_then(|f1| f1.cast::<ID2D1Factory>().ok())
+        {
+            Some(shared) => shared,
+            None => unsafe {
+                let options = D2D1_FACTORY_OPTIONS::default();
                 D2D1CreateFactory(D2D1_FACTORY_TYPE_MULTI_THREADED, Some(&options))
-                    .map_err(|e| format!("D2D1CreateFactory failed: {e}"))?;
-            let dwrite_factory: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)
-                .map_err(|e| format!("DWriteCreateFactory failed: {e}"))?;
-            Ok(Self {
-                d2d_factory,
-                dwrite_factory,
-                dc_target: RefCell::new(None),
-                round_stroke: RefCell::new(None),
-            })
-        }
+                    .map_err(|e| format!("D2D1CreateFactory failed: {e}"))?
+            },
+        };
+        let dwrite_factory: IDWriteFactory = match gpu.acquire_dwrite_factory() {
+            Ok(shared) => shared,
+            Err(_) => unsafe {
+                DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)
+                    .map_err(|e| format!("DWriteCreateFactory failed: {e}"))?
+            },
+        };
+        Ok(Self {
+            d2d_factory,
+            dwrite_factory,
+            dc_target: RefCell::new(None),
+            round_stroke: RefCell::new(None),
+        })
     }
 
     pub fn create_dc_target(&self) -> Result<ID2D1DCRenderTarget, String> {
@@ -1156,5 +1168,20 @@ mod tests {
         assert_eq!(&bgra_out[0..4], &[0, 128, 255, 255]);
         assert_eq!(&bgra_out[4..8], &[25, 50, 100, 128]);
         assert_eq!(&bgra_out[8..12], &[0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn shared_graphics_reuses_shared_gpu_context_d2d_factory_no_wrong_factory() {
+        let gpu_fac = t3k_graphics::SharedGpuContext::global()
+            .acquire_d2d_factory()
+            .expect("SharedGpuContext d2d factory");
+        let gpu_fac_base: ID2D1Factory = gpu_fac.cast().expect("cast ID2D1Factory1 -> ID2D1Factory");
+        let sg = SharedGraphics::new().expect("SharedGraphics::new");
+        // 同源 COM 对象指针必须一致，永久根治 D2DERR_WRONG_FACTORY 导致 F1 截图全白屏
+        assert_eq!(
+            windows::core::Interface::as_raw(&sg.d2d_factory),
+            windows::core::Interface::as_raw(&gpu_fac_base),
+            "SharedGraphics must reuse SharedGpuContext ID2D1Factory to prevent D2DERR_WRONG_FACTORY"
+        );
     }
 }

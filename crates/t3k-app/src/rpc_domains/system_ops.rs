@@ -644,8 +644,9 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
     let sync_plug = root.domain_sync();
     let comp_plug = root.compliance();
     let coord_plug = root.coordinator();
+    let reg_plug = root.registry();
     root.register_host_fn("plugins.setEnabled", move |req| {
-        let id = req
+        let raw_id = req
             .payload
             .get("id")
             .or_else(|| req.payload.get("pluginId"))
@@ -656,10 +657,56 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
             .get("enabled")
             .and_then(Value::as_bool)
             .unwrap_or(true);
-        let ptr = format!("/plugins/{id}/enabled");
+        let canonical_id = match raw_id.trim().to_ascii_lowercase().as_str() {
+            "dialogenhancer" | "dialog_enhancer" => "dialog_enhancer",
+            "quicklook" | "quick_look" => "quick_look",
+            "remote" | "remote_boost" => "remote_boost",
+            "textexpander" | "text_expander" => "text_expander",
+            "windowmanager" | "window_manager" => "window_manager",
+            "keyboardremapper" | "keyboard_remapper" => "keyboard_remapper",
+            "filelocksmith" | "file_locksmith" => "file_locksmith",
+            "picasaviewer" | "picasa_viewer" => "picasa_viewer",
+            _ => raw_id.trim(),
+        };
+        let ptr = format!("/plugins/{canonical_id}/enabled");
         check_and_set_pointer(&comp_plug, &cfg_plug, &sync_plug, "plugins.setEnabled", &ptr, json!(enabled))?;
+        // 同步兼容历史别名键（dialogenhancer / remote）及对应域总开关，防止新旧键位脑裂
+        match canonical_id {
+            "dialog_enhancer" => {
+                let _ = cfg_plug.set_value("/plugins/dialogenhancer/enabled", json!(enabled));
+            }
+            "remote_boost" => {
+                let _ = cfg_plug.set_value("/plugins/remote/enabled", json!(enabled));
+                let _ = cfg_plug.set_value("/remote_boost/enabled", json!(enabled));
+            }
+            "spotlight" => {
+                let _ = cfg_plug.set_value("/spotlight/enabled", json!(enabled));
+            }
+            "clipboard" => {
+                let _ = cfg_plug.set_value("/clipboard/enabled", json!(enabled));
+            }
+            "quick_look" => {
+                let _ = cfg_plug.set_value("/quicklook/enabled", json!(enabled));
+            }
+            "text_expander" => {
+                let _ = cfg_plug.set_value("/textExpander/enabled", json!(enabled));
+            }
+            "window_manager" => {
+                let _ = cfg_plug.set_value("/windowManager/enabled", json!(enabled));
+            }
+            _ => {}
+        }
         coord_plug.sync_hotkeys_from_config();
-        Ok(json!({ "success": true, "id": id, "enabled": enabled }))
+        let _ = reg_plug.send_resident_envelope(
+            crate::managed_registry::ResidentRole::GpuiHost,
+            &t3k_ipc::HostEnvelope::event(
+                "settings",
+                "plugins:changed",
+                json!({ "id": canonical_id, "enabled": enabled }),
+            ),
+            t3k_ipc::OutboundPriority::Normal,
+        );
+        Ok(json!({ "success": true, "ok": true, "id": canonical_id, "enabled": enabled, "restartRequired": false }))
     })?;
 
     // ── 5. system.* (11 条) ──────────────────────────────────────────────────

@@ -26,7 +26,9 @@ use t3k_graphics::{
     GLASS_SHADOW_PAD_BOTTOM_DIP, RectF, RectI, SharedGpuContext, expand_rect_for_glass_shadow,
 };
 use windows::Win32::Foundation::HWND;
-use windows::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, GetWindowLongW, WS_EX_LAYERED};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GWL_EXSTYLE, GetWindowLongW, WS_EX_LAYERED, WS_EX_NOREDIRECTIONBITMAP,
+};
 
 use crate::dcomp_presenter::DCompPresenter;
 use crate::layered_presenter::LayeredPresenter;
@@ -187,9 +189,9 @@ pub fn mark_window_visible(tag: &str, hwnd: HWND, width: i32, height: i32, radiu
         let mut g = tracker().lock().unwrap_or_else(|p| p.into_inner());
         g.record_visible(tag, now_ms);
     }
-    if !hwnd.is_invalid() {
+    if !hwnd.is_invalid() && tag != "capture_overlay" {
         let ex_style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
-        if (ex_style & WS_EX_LAYERED.0) == 0 {
+        if (ex_style & (WS_EX_LAYERED.0 | WS_EX_NOREDIRECTIONBITMAP.0)) == 0 {
             let snap = OverlayThemeHub::global().snapshot();
             DwmBackdropCache::global().sync_window(hwnd, &snap);
             let _ = apply_overlay_rounded_corners(hwnd, width, height, radius_px);

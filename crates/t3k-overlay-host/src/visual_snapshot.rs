@@ -19,10 +19,11 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use t3k_capture_grab::{AspectRatioPreset, HitArea, OverlayLifecycleState, OverlayModeKind};
 use t3k_capture_markup::{
-    ActiveCapturePopup, ArrowStyle, BeautyShellOptions, MarkupColor, MarkupDocument,
-    MarkupElement, MarkupRasterizer, MarkupTool, NumberBadgeShape, NumberFormat, PointI,
-    StylePopoverPopupState, StylePopoverType, TextMarkupMode, WatermarkConfig, WatermarkContext,
-    encode_image_png_bytes,
+    ActiveCapturePopup, ArrowStyle, AspectRatioPopupState, BeautyShellOptions, DropdownMenuPopupState,
+    DropdownType, MarkupColor, MarkupDocument, MarkupElement, MarkupRasterizer, MarkupTool,
+    NumberBadgeShape, NumberFormat, PointI, SizeMenuPopupState, StylePopoverPopupState,
+    StylePopoverType, SubmenuKind, SubmenuPopupState, TextMarkupMode, ToolbarCustomizerPopupState,
+    WatermarkConfig, WatermarkContext, encode_image_png_bytes,
 };
 use t3k_capture_pin::{
     PinFoldSaliencyOptions, PinFoldThumbnailMode, compute_fold_peek_placement,
@@ -63,6 +64,7 @@ use crate::capture::inplace_translate_flow::{
 use crate::capture::live_window::hud_renderer::{
     CaptureSceneRenderInput, draw_capture_backdrop_and_selection, draw_loupe_hud, draw_size_hud,
 };
+use crate::capture::live_window::popover_widgets::acquire_capture_frosted_backdrop;
 use crate::capture::live_window::popovers::draw_active_popup_d2d;
 use crate::capture::live_window::shortcut_hint::{
     ShortcutHintContext, compact_items_for_context, draw_shortcut_hint_scene_d2d,
@@ -1008,7 +1010,7 @@ fn generate_capture_overlay_toolbar_hud(
         ..Default::default()
     };
     ov.preferences.current_tool = MarkupTool::Rectangle;
-    ov.preferences.current_color = MarkupColor::BLUE;
+    ov.preferences.current_color = MarkupColor::rgba(59, 130, 246, 255);
     ov.preferences.current_stroke_width = 4;
     ov.preferences.current_element_corner_radius = 8.0;
     ov.active_popup = ActiveCapturePopup::StylePopover(StylePopoverPopupState {
@@ -1041,6 +1043,8 @@ fn generate_capture_overlay_toolbar_hud(
         record_mic: true,
         record_sys: true,
     });
+    ov.scene.primary_toolbar_rect = tb_layout.primary_rect;
+    ov.scene.secondary_toolbar_rect = tb_layout.secondary_rect;
 
     let palette = OverlayThemeHub::global().current_palette();
     let caps = OverlayThemeHub::global().capabilities();
@@ -1087,6 +1091,13 @@ fn generate_capture_overlay_toolbar_hud(
         draw_capture_backdrop_and_selection(gfx, rt, &scene_input, &palette);
         let _ = draw_size_hud(gfx, rt, &scene_input, &palette);
         let _ = draw_loupe_hud(gfx, rt, &scene_input);
+        let backdrop = acquire_capture_frosted_backdrop(
+            rt,
+            Some(&frozen),
+            ov.virtual_bounds,
+            palette.is_dark,
+            false,
+        );
         draw_dual_toolbar_d2d(
             gfx,
             rt,
@@ -1096,6 +1107,7 @@ fn generate_capture_overlay_toolbar_hud(
             &palette,
             FloatingOverlayStyle::Frosted,
             SurfaceMaterial::Acrylic,
+            backdrop.as_ref(),
             &caps,
             &ov.preferences,
         );
@@ -1117,6 +1129,7 @@ fn generate_capture_overlay_toolbar_hud(
             &palette,
             FloatingOverlayStyle::Frosted,
             SurfaceMaterial::Acrylic,
+            backdrop.as_ref(),
             &caps,
         );
     })?;
@@ -1950,7 +1963,160 @@ fn generate_pin_window_family(gfx: &SharedGraphics, out_dir: &Path) -> Result<(u
     Ok((bytes, w, h))
 }
 
-/// `--snapshot-phase2 <out_dir>` 主入口：输出全部 5 张真实 D2D / FloatingGlassBar / Rasterizer 视觉验证 PNG。
+/// 快照 6：`capture_popovers_gallery.png` — 全套高定子菜单微晶玻璃对照画廊（浅色 4 款 + 深色 4 款）
+fn generate_capture_popovers_gallery(
+    gfx: &SharedGraphics,
+    out_dir: &Path,
+) -> Result<(u64, u32, u32), String> {
+    let w = 1600u32;
+    let h = 920u32;
+    let half_h = h / 2;
+    let light_bg = build_simulated_desktop_bg(gfx, w, half_h, false)?;
+    let dark_bg = build_simulated_desktop_bg(gfx, w, half_h, true)?;
+
+    let render_half = |bg_img: &ImageBuf,
+                       is_dark: bool,
+                       popups: &[(f32, ActiveCapturePopup)]|
+     -> Result<ImageBuf, String> {
+        apply_snapshot_theme(is_dark, SurfaceMaterialKind::Acrylic, "acrylic");
+        let palette = OverlayThemeHub::global().current_palette();
+        let caps = OverlayThemeHub::global().capabilities();
+        let bounds = RectI::new(0, 0, w as i32, half_h as i32);
+        let mon = MonitorWorkArea::new(RectF::new(0.0, 0.0, w as f32, half_h as f32), 1.0);
+        let mut ov = CaptureOverlayMultiMonitor {
+            virtual_bounds: bounds,
+            monitor_works: vec![mon],
+            frozen_canvas: Some(bg_img.clone()),
+            active_tool: Some(MarkupTool::Rectangle),
+            toolbar_order: normalize_toolbar_order(&[]),
+            toolbar_hidden: hidden_ids_for_preset(CaptureToolbarPreset::Standard),
+            aspect_ratio: AspectRatioPreset::Ratio16x9,
+            ..Default::default()
+        };
+        ov.preferences.current_tool = MarkupTool::Rectangle;
+        ov.preferences.current_color = MarkupColor::rgba(59, 130, 246, 255);
+        ov.preferences.current_stroke_width = 4;
+
+        render_d2d_offscreen_premul(gfx, w, half_h, |rt| {
+            if let Ok(bmp) = upload_backdrop_bitmap(rt, bg_img) {
+                let dst = windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F {
+                    left: 0.0,
+                    top: 0.0,
+                    right: w as f32,
+                    bottom: half_h as f32,
+                };
+                unsafe {
+                    rt.DrawBitmap(
+                        &bmp,
+                        Some(&dst),
+                        1.0,
+                        windows::Win32::Graphics::Direct2D::D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                        None,
+                    );
+                }
+            }
+            let backdrop =
+                acquire_capture_frosted_backdrop(rt, Some(bg_img), bounds, is_dark, false);
+            for (ax, pop) in popups {
+                ov.active_popup = pop.clone();
+                let anchor = RectF::from_xywh(*ax, 12.0, 44.0, 26.0);
+                let _ = draw_active_popup_d2d(
+                    gfx,
+                    rt,
+                    (0.0, 0.0),
+                    &ov,
+                    anchor,
+                    mon,
+                    (0, 0),
+                    &palette,
+                    FloatingOverlayStyle::Frosted,
+                    SurfaceMaterial::Acrylic,
+                    backdrop.as_ref(),
+                    &caps,
+                );
+            }
+        })
+    };
+
+    let light_popups = [
+        (
+            120.0,
+            ActiveCapturePopup::StylePopover(StylePopoverPopupState {
+                kind: StylePopoverType::ShapeBorder,
+                ..Default::default()
+            }),
+        ),
+        (
+            405.0,
+            ActiveCapturePopup::DropdownMenu(DropdownMenuPopupState {
+                kind: DropdownType::ArrowStyle,
+                ..Default::default()
+            }),
+        ),
+        (
+            675.0,
+            ActiveCapturePopup::DropdownMenu(DropdownMenuPopupState {
+                kind: DropdownType::BeautyShellBg,
+                ..Default::default()
+            }),
+        ),
+        (
+            1000.0,
+            ActiveCapturePopup::AspectRatioPopup(AspectRatioPopupState::default()),
+        ),
+        (
+            1320.0,
+            ActiveCapturePopup::SubmenuPopup(SubmenuPopupState {
+                kind: SubmenuKind::Shapes,
+                ..Default::default()
+            }),
+        ),
+    ];
+    let dark_popups = [
+        (
+            100.0,
+            ActiveCapturePopup::DropdownMenu(DropdownMenuPopupState {
+                kind: DropdownType::LineStyle,
+                ..Default::default()
+            }),
+        ),
+        (
+            320.0,
+            ActiveCapturePopup::DropdownMenu(DropdownMenuPopupState {
+                kind: DropdownType::BeautyShellStyle,
+                ..Default::default()
+            }),
+        ),
+        (
+            560.0,
+            ActiveCapturePopup::DropdownMenu(DropdownMenuPopupState {
+                kind: DropdownType::MagnifierCalloutStyle,
+                ..Default::default()
+            }),
+        ),
+        (
+            945.0,
+            ActiveCapturePopup::ToolbarCustomizer(ToolbarCustomizerPopupState::default()),
+        ),
+        (
+            1410.0,
+            ActiveCapturePopup::SizeMenuPopup(SizeMenuPopupState::default()),
+        ),
+    ];
+
+    let top = render_half(&light_bg, false, &light_popups)?;
+    let bottom = render_half(&dark_bg, true, &dark_popups)?;
+    let mut canvas = ImageBuf::new_zeroed(w, h, PixelFormat::Bgra8Premul)
+        .ok_or_else(|| "alloc gallery canvas failed".to_string())?;
+    composite_premul_onto(&mut canvas, &top, 0, 0);
+    composite_premul_onto(&mut canvas, &bottom, 0, half_h as i32);
+
+    let path = out_dir.join("capture_popovers_gallery.png");
+    let bytes = save_image_png(&canvas, &path)?;
+    Ok((bytes, w, h))
+}
+
+/// `--snapshot-phase2 <out_dir>` 主入口：输出全部 6 张真实 D2D / FloatingGlassBar / Rasterizer 视觉验证 PNG。
 pub fn run_snapshot_phase2(out_dir: &Path) -> i32 {
     OverlayI18n::global().set_language("zh-CN");
     if let Err(e) = std::fs::create_dir_all(out_dir) {
@@ -1967,12 +2133,13 @@ pub fn run_snapshot_phase2(out_dir: &Path) -> i32 {
     };
 
     type SnapshotJobFn = fn(&SharedGraphics, &Path) -> Result<(u64, u32, u32), String>;
-    let jobs: [(&str, SnapshotJobFn); 5] = [
+    let jobs: [(&str, SnapshotJobFn); 6] = [
         ("rec_bar_dark_acrylic.png", generate_rec_bar_dark_acrylic),
         ("rec_bar_light_solid.png", generate_rec_bar_light_solid),
         ("capture_overlay_toolbar_hud.png", generate_capture_overlay_toolbar_hud),
         ("capture_markup_inplace_translate.png", generate_capture_markup_inplace_translate),
         ("pin_window_family.png", generate_pin_window_family),
+        ("capture_popovers_gallery.png", generate_capture_popovers_gallery),
     ];
 
     for (name, func) in jobs {

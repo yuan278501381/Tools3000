@@ -202,8 +202,10 @@ impl P1RuntimeCoordinator {
             let mgr_sync = Arc::clone(&mgr_arc);
             let cfg_src = Arc::clone(&config_store);
             let _ = config_store.on_change(move |key| {
-                if key == WILDCARD_NOTIFICATION_KEY {
-                    let _ = mgr_sync.store().replace_root(cfg_src.snapshot(), key);
+                if key == WILDCARD_NOTIFICATION_KEY || !key.starts_with('/') {
+                    let _ = mgr_sync
+                        .store()
+                        .replace_root(cfg_src.snapshot(), WILDCARD_NOTIFICATION_KEY);
                     let _ = mgr_sync.flush();
                     return;
                 }
@@ -480,6 +482,21 @@ impl P1RuntimeCoordinator {
 
     /// 返回当前已绑定的 `HostMessageWindow` 原始句柄（未绑定或探针态返回 0）。
     pub(crate) fn bound_hwnd_raw(&self) -> isize { self.bound_hwnd.load(Ordering::Acquire) }
+
+    /// 向已绑定 `HostMessageWindow` 投递 `WM_CLOSE`，立即唤醒阻塞中的 `GetMessageW` 完成优雅退出。
+    pub fn post_close_to_bound_hwnd(&self) {
+        let raw = self.bound_hwnd.load(Ordering::Acquire);
+        if raw != 0 {
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                    Some(HWND(raw as *mut c_void)),
+                    windows::Win32::UI::WindowsAndMessaging::WM_CLOSE,
+                    windows::Win32::Foundation::WPARAM(0),
+                    windows::Win32::Foundation::LPARAM(0),
+                );
+            }
+        }
+    }
 
     /// 绑定 `HostMessageWindow` 句柄，激活托盘图标、剪贴板监听、33 全局热键、1000Hz 钩子与 CLI 管道。
     pub fn start_with_host_window(self: &Arc<Self>, hwnd: HWND) -> Result<(), String> {
@@ -1341,7 +1358,12 @@ impl P1RuntimeCoordinator {
     }
 
     /// 处理托盘与 `TaskbarCreated` 消息。
-    pub fn handle_tray_window_message(&self, msg: u32, wparam: usize, lparam: isize) -> bool {
+    pub fn handle_tray_window_message(
+        self: &Arc<Self>,
+        msg: u32,
+        wparam: usize,
+        lparam: isize,
+    ) -> bool {
         let ev = self
             .tray
             .handle_window_message(msg, wparam, lparam, monotonic_ms(), 500);
@@ -1366,33 +1388,26 @@ impl P1RuntimeCoordinator {
                         );
                     }
                     TrayClickOutcome::TriggerQuickFeature(plan) => {
-                        let reg = Arc::clone(&self.registry);
-                        let br = Arc::clone(&self.bridge);
+                        let coord = Arc::clone(self);
                         let _ = self.tray.dispatch_quick_feature_async(plan.feature, move |f| {
-                            let now = monotonic_ms();
-                            match f {
-                                TrayLeftClickFeature::Clipboard => {
-                                    let _ = reg.ensure_resident(
-                                        ResidentRole::GpuiHost,
-                                        Some(br),
-                                        None,
-                                        false,
-                                        now,
-                                    );
-                                }
-                                _ => {
-                                    let _ = reg.ensure_resident(
-                                        ResidentRole::OverlayHost,
-                                        Some(br),
-                                        None,
-                                        true,
-                                        now,
-                                    );
-                                }
-                            }
+                            let action = match f {
+                                TrayLeftClickFeature::Clipboard => "clipboard",
+                                TrayLeftClickFeature::Search => "search",
+                                TrayLeftClickFeature::Screenshot => "screenshot",
+                                TrayLeftClickFeature::Recording => "recording",
+                                TrayLeftClickFeature::Ocr => "ocr",
+                                TrayLeftClickFeature::PinPaste => "pin_paste",
+                                TrayLeftClickFeature::Translate => "translate",
+                                TrayLeftClickFeature::PauseGesture => "pauseGesture",
+                            };
+                            let _ = crate::clipboard_ui_bridge::execute_tray_or_panel_action(
+                                &coord,
+                                action,
+                                &json!({ "source": "trayLeftClick" }),
+                            );
                         });
                     }
-                    TrayClickOutcome::OpenContextMenu { .. } => {
+                    TrayClickOutcome::OpenContextMenu { requested_pt } => {
                         let _ = self.registry.ensure_resident(
                             ResidentRole::GpuiHost,
                             Some(Arc::clone(&self.bridge)),
@@ -1400,9 +1415,14 @@ impl P1RuntimeCoordinator {
                             false,
                             monotonic_ms(),
                         );
+                        let (anchor_x, anchor_y) = requested_pt
+                            .map(|pt| (pt.x, pt.y))
+                            .unwrap_or((0, 0));
+                        let anchor_payload =
+                            crate::clipboard_ui_bridge::build_tray_anchor_payload(anchor_x, anchor_y);
                         let _ = self.registry.send_resident_envelope(
                             ResidentRole::GpuiHost,
-                            &HostEnvelope::cmd("tray", "toggle", json!({})),
+                            &HostEnvelope::cmd("tray", "toggle", anchor_payload),
                             t3k_ipc::OutboundPriority::ControlHigh,
                         );
                     }
@@ -1412,7 +1432,7 @@ impl P1RuntimeCoordinator {
                     TrayClickOutcome::HideTrayCardOnly => {
                         let _ = self.registry.send_resident_envelope(
                             ResidentRole::GpuiHost,
-                            &HostEnvelope::cmd("tray", "hideCard", json!({})),
+                            &HostEnvelope::cmd("tray", "hide", json!({})),
                             t3k_ipc::OutboundPriority::Normal,
                         );
                     }

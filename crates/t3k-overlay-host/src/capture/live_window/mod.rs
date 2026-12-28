@@ -10,6 +10,7 @@
 
 pub mod hud_renderer;
 pub mod input_handler;
+pub mod popover_widgets;
 pub mod popovers;
 pub mod screen_grab;
 pub mod shortcut_hint;
@@ -50,10 +51,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     HTTRANSPARENT, IDC_CROSS, IsWindow, LoadCursorW, MSG, PM_NOREMOVE, PM_REMOVE,
     PeekMessageW, RegisterClassExW, SW_HIDE, SW_SHOW, SWP_NOACTIVATE, SWP_NOZORDER,
     SetForegroundWindow, SetWindowPos, ShowWindow, TranslateMessage,
-    WINDOW_EX_STYLE, WNDCLASSEXW, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_IME_CHAR, WM_IME_COMPOSITION,
-    WM_IME_ENDCOMPOSITION, WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT, WM_RBUTTONUP, WM_SYSKEYDOWN,
-    WS_EX_LAYERED, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    WINDOW_EX_STYLE, WNDCLASSEXW, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_IME_CHAR,
+    WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION,
+    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT,
+    WM_RBUTTONUP, WM_SYSKEYDOWN, WS_EX_LAYERED, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{Interface, PCWSTR};
 
@@ -416,6 +418,14 @@ pub fn show_capture_overlay_live(is_recording: bool) -> Result<(), String> {
     let bounds = query_virtual_screen_avoidance_rect();
     let topology = enumerate_monitor_topology(bounds);
 
+    // 冻屏前确保旧的覆盖窗先处于隐藏态，彻底杜绝自拍白窗或残影
+    let prev_hwnd_raw = CAPTURE_HWND.load(Ordering::Acquire);
+    if prev_hwnd_raw != 0 {
+        unsafe {
+            let _ = ShowWindow(HWND(prev_hwnd_raw as *mut _), SW_HIDE);
+        }
+    }
+
     // 1. 截屏态执行 Per-Monitor HDR / GDI 切片冻屏；录屏态采用 LivePassthrough
     let freeze_out = if !is_recording {
         capture_frozen_virtual_desktop(bounds, &topology)
@@ -607,6 +617,7 @@ pub fn close_capture_overlay_with_reason(reason: &str) {
         );
     }
     hide_shortcut_hint_window();
+    popover_widgets::clear_capture_frosted_backdrop();
     CAPTURE_PRESENTER.with(|c| {
         if let Some(p) = c.borrow_mut().as_mut() {
             p.release_cold_resources();
@@ -915,7 +926,14 @@ fn render_capture_overlay_frame() {
         out_size_hud = draw_size_hud(gfx, rt, &scene_in, &palette);
 
         let origin_offset = (-(bounds.left as f32), -(bounds.top as f32));
-        if sel.is_some() {
+        let backdrop_ctx = popover_widgets::acquire_capture_frosted_backdrop(
+            rt,
+            frozen.as_ref(),
+            bounds,
+            palette.is_dark,
+            caps.is_software_adapter,
+        );
+        if sel.is_some() && !dragging_sel {
             draw_dual_toolbar_d2d(
                 gfx,
                 rt,
@@ -925,6 +943,7 @@ fn render_capture_overlay_frame() {
                 &palette,
                 fstyle,
                 material,
+                backdrop_ctx.as_ref(),
                 &caps,
                 &prefs,
             );
@@ -949,6 +968,7 @@ fn render_capture_overlay_frame() {
                 &palette,
                 fstyle,
                 material,
+                backdrop_ctx.as_ref(),
                 &caps,
             );
         }
@@ -958,6 +978,7 @@ fn render_capture_overlay_frame() {
         }
     };
 
+    let mut need_recreate_layered = false;
     CAPTURE_PRESENTER.with(|cell| {
         let mut slot = cell.borrow_mut();
         let Some(presenter) = slot.as_mut() else {
@@ -970,21 +991,49 @@ fn render_capture_overlay_frame() {
                         let _ = with_overlay_gfx(|gfx| draw_all(gfx, &rt));
                     }
                 });
-                if res.is_err() {
+                if let Err(err) = res {
+                    t3k_logging::t3k_warn!(
+                        "CaptureOverlay DComp render_and_present failed ({err}), recreating WS_EX_LAYERED fallback"
+                    );
                     presenter.downgrade_to_layered(bounds, true);
+                    need_recreate_layered = true;
                 } else {
                     dcomp.commit_dcomp_tree();
                 }
             }
             UnifiedSurfacePresenter::Layered(layered) => {
                 let _ = with_overlay_gfx(|gfx| {
-                    let _ = layered.present_rect(gfx, bounds, 255, None, None, |rt, _| {
+                    if let Err(err) = layered.present_rect(gfx, bounds, 255, None, None, |rt, _| {
                         draw_all(gfx, rt);
-                    });
+                    }) {
+                        t3k_logging::t3k_warn!("CaptureOverlay LayeredPresenter failed: {err}");
+                    }
                 });
             }
         }
     });
+
+    if need_recreate_layered
+        && let Ok(hinst) = ensure_capture_class_registered()
+        && let Ok(new_hwnd) = create_or_recreate_capture_hwnd(hinst, bounds, false)
+    {
+        if let Ok(mut guard) = CaptureOverlayMultiMonitor::global().lock() {
+            guard.hwnd_raw = new_hwnd.0 as usize;
+        }
+        CAPTURE_PRESENTER.with(|cell| {
+            let mut slot = cell.borrow_mut();
+            let mut layered = LayeredPresenter::new(new_hwnd);
+            let _ = with_overlay_gfx(|gfx| {
+                let _ = layered.present_rect(gfx, bounds, 255, None, None, |rt, _| {
+                    draw_all(gfx, rt);
+                });
+            });
+            *slot = Some(UnifiedSurfacePresenter::Layered(layered));
+        });
+        unsafe {
+            let _ = ShowWindow(new_hwnd, SW_SHOW);
+        }
+    }
 
     if let Ok(mut guard) = CaptureOverlayMultiMonitor::global().lock() {
         guard.scene.size_hud_rect = out_size_hud.outer_rect;
@@ -1930,13 +1979,16 @@ unsafe extern "system" fn capture_overlay_wnd_proc(
             let _ = unsafe { DestroyWindow(hwnd) };
             LRESULT(0)
         }
+        WM_ERASEBKGND => LRESULT(1),
         WM_PAINT => {
             let mut ps = windows::Win32::Graphics::Gdi::PAINTSTRUCT::default();
             let _ = unsafe { windows::Win32::Graphics::Gdi::BeginPaint(hwnd, &mut ps) };
             unsafe {
                 let _ = windows::Win32::Graphics::Gdi::EndPaint(hwnd, &ps);
             }
-            render_capture_overlay_frame();
+            if is_capture_overlay_active() {
+                render_capture_overlay_frame();
+            }
             LRESULT(0)
         }
         WM_DESTROY => {

@@ -378,12 +378,20 @@ impl FeatureModule for GestureFeatureModule {
             })?;
         }
 
-        // 2. gesture.getProfiles
+        // 2. gesture.getProfiles（1:1 对齐原版 C++ 返回 JSON Array，global 置首）
         {
             let shared = Arc::clone(&self.shared);
             router.register_fn(GESTURE_MODULE_ID, RPC_GESTURE_GET_PROFILES, move |_req| {
                 let g = shared.inner.lock().unwrap_or_else(|e| e.into_inner());
-                Ok(serde_json::to_value(&g.profiles).unwrap_or_else(|_| json!({})))
+                let mut profiles: Vec<&GestureProfile> = g.profiles.values().collect();
+                profiles.sort_by(|a, b| {
+                    let a_global = a.name.eq_ignore_ascii_case("global");
+                    let b_global = b.name.eq_ignore_ascii_case("global");
+                    b_global
+                        .cmp(&a_global)
+                        .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+                });
+                Ok(serde_json::to_value(&profiles).unwrap_or_else(|_| json!([])))
             })?;
         }
 

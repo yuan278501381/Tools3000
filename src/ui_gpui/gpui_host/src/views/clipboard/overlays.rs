@@ -105,14 +105,15 @@ fn ctx_menu_row(
         .child(
             div()
                 .flex_shrink_0()
-                .text_color(if disabled {
-                    pal.text_muted
-                } else if danger {
-                    pal.danger
-                } else {
-                    pal.text_secondary
-                })
-                .child(lucide_svg(icon, (row_h * 0.50).round())),
+                .child(
+                    lucide_svg(icon, (row_h * 0.50).round()).text_color(if disabled {
+                        pal.text_muted
+                    } else if danger {
+                        pal.danger
+                    } else {
+                        pal.text_secondary
+                    }),
+                ),
         )
         .child(div().flex_1().min_w_0().truncate().child(label))
 }
@@ -454,8 +455,7 @@ fn render_group_picker_modal(
                                 .gap(spx(6.0))
                                 .child(
                                     div()
-                                        .text_color(pal.accent)
-                                        .child(lucide_svg("folder", view.sc(15.0))),
+                                        .child(lucide_svg("folder", view.sc(15.0)).text_color(pal.accent)),
                                 )
                                 .child(
                                     div()
@@ -480,7 +480,7 @@ fn render_group_picker_modal(
                                             this.group_picker_mode = 0;
                                             cx.notify();
                                         }))
-                                        .child(lucide_svg("x", view.sc(13.0))),
+                                        .child(lucide_svg("x", view.sc(13.0)).text_color(pal.text_muted)),
                                 ),
                         )
                         // 内层独立滚动容器（Rule 5 物理分层）
@@ -574,8 +574,7 @@ fn render_note_editor_modal(
                                 .gap(spx(6.0))
                                 .child(
                                     div()
-                                        .text_color(pal.accent)
-                                        .child(lucide_svg("file-pen-line", view.sc(15.0))),
+                                        .child(lucide_svg("file-pen-line", view.sc(15.0)).text_color(pal.accent)),
                                 )
                                 .child(
                                     div()
@@ -707,7 +706,7 @@ fn render_undo_toast(
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.dismiss_undo_toast(cx);
                         }))
-                        .child(lucide_svg("x", view.sc(11.0))),
+                        .child(lucide_svg("x", view.sc(11.0)).text_color(pal.text_muted)),
                 ),
         )
         .into_any_element()

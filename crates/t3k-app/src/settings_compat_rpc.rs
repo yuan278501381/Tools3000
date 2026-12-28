@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, c_void};
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock};
 
 use serde_json::{Map, Value, json};
 use t3k_config::{ConfigDomainSyncBridge, ConfigStore};
@@ -100,6 +100,27 @@ pub(crate) fn get_domain_object(cfg: &ConfigStore, pointer: &str) -> Value {
     }
 }
 
+/// 递归深合并 JSON 对象（防止嵌套设置更新如 `windowManager.updateSettings({settings:{features:{...}}})` 擦除同级兄弟键）。
+pub(crate) fn deep_merge_json(dst: &mut Value, src: &Value) {
+    match (dst, src) {
+        (Value::Object(dmap), Value::Object(smap)) => {
+            for (k, v) in smap {
+                if let Some(existing) = dmap.get_mut(k)
+                    && existing.is_object()
+                    && v.is_object()
+                {
+                    deep_merge_json(existing, v);
+                } else {
+                    dmap.insert(k.clone(), v.clone());
+                }
+            }
+        }
+        (target, replacement) => {
+            *target = replacement.clone();
+        }
+    }
+}
+
 #[allow(dead_code)]
 pub(crate) fn patch_domain_object(
     comp: &crate::compliance_guard::ComplianceGuard,
@@ -123,16 +144,17 @@ pub(crate) fn patch_domain_object(
     }
 
     let mut current = get_domain_object(cfg, pointer);
-    if let (Some(dst), Some(src)) = (current.as_object_mut(), payload.as_object()) {
-        for (k, v) in src {
-            dst.insert(k.clone(), v.clone());
-        }
-    }
+    deep_merge_json(&mut current, payload);
     cfg.set_value(pointer, current.clone())
         .map_err(|e| RpcError::new("CONFIG_PATCH_FAILED", e))?;
     domain_sync.on_config_key_changed(pointer);
     comp.record_audit("config.domain_patch", pointer, "ok", "L2");
-    Ok(current)
+    let mut resp = current;
+    if let Some(obj) = resp.as_object_mut() {
+        obj.entry("ok".to_string()).or_insert_with(|| json!(true));
+        obj.entry("success".to_string()).or_insert_with(|| json!(true));
+    }
+    Ok(resp)
 }
 
 fn register_domain_get_update(
@@ -162,17 +184,18 @@ fn register_domain_get_update(
             }
         }
         let mut current = get_domain_object(&cfg_upd, pointer);
-        if let (Some(dst), Some(src)) = (current.as_object_mut(), req.payload.as_object()) {
-            for (k, v) in src {
-                dst.insert(k.clone(), v.clone());
-            }
-        }
+        deep_merge_json(&mut current, &req.payload);
         cfg_upd
             .set_value(pointer, current.clone())
             .map_err(|e| RpcError::new("CONFIG_PATCH_FAILED", e))?;
         sync_upd.on_config_key_changed(pointer);
         comp_upd.record_audit("config.domain_update", pointer, "ok", "L2");
-        Ok(current)
+        let mut resp = current;
+        if let Some(obj) = resp.as_object_mut() {
+            obj.entry("ok".to_string()).or_insert_with(|| json!(true));
+            obj.entry("success".to_string()).or_insert_with(|| json!(true));
+        }
+        Ok(resp)
     })?;
     Ok(())
 }
@@ -1107,39 +1130,136 @@ pub(crate) fn register_settings_compat_routes(root: &HostCompositionRoot) -> Res
         }))
     })?;
 
-    // ── 4. hotkey.{getAll,getExclusions,rebind} ──────────────────────────────
+    // ── 4. hotkey.{getAll,getExclusions,rebind}（1:1 对齐原版 e3fb5d09 数组与结构契约）──
     let cfg = root.config();
     let hk = root.hotkeys();
     root.register_host_fn("hotkey.getAll", move |_req| {
-        let bound: Vec<Value> = hk
-            .snapshot_all()
-            .into_iter()
-            .map(|e| {
-                json!({
-                    "name": e.name,
-                    "shortcut": e.def.to_display_string(),
-                    "registered": e.registered,
-                    "armed": e.armed,
-                    "useHook": e.use_hook,
+        const PRIORITY_ORDER: &[&str] = &[
+            "Screenshot",
+            "Repeat Last Capture",
+            "Quick Fullscreen Capture",
+            "Quick Window Capture",
+            "Toggle Clipboard",
+            "Toggle Search",
+            "Search In Current Folder",
+            "Takeover Win+S Search",
+            "Paste Queue Next",
+            "Toggle Paste Queue Recording",
+            "Paste Queue Auto-Fill Tab",
+            "Pin Paste",
+            "Pin Toggle",
+            "Pin Hide All",
+            "Pin Arrange",
+            "OCR",
+            "Translate Selection",
+            "Record",
+            "Record Pause",
+            "Record Snapshot",
+            "Mute System Audio",
+            "Mute Microphone",
+            "Dialog Quick Jump",
+            "Dialog Inline Search",
+            "WindowKit: Open Workspace Hub",
+            "Toggle Spotlight",
+            "Toggle Screen Annotator",
+            "Toggle Keycast",
+            "Quick Add Todo",
+            "Pause Gestures",
+        ];
+        let snap = hk.snapshot_all();
+        let mut rows: Vec<Value> = if !snap.is_empty() {
+            snap.into_iter()
+                .filter(|e| !(e.name == "Takeover Win+S Search" && e.def.to_display_string().is_empty()))
+                .map(|e| {
+                    json!({
+                        "name": e.name,
+                        "shortcut": e.def.to_display_string(),
+                        "registered": e.registered,
+                        "armed": e.armed,
+                        "scope": "global",
+                        "suspendedByApp": false,
+                        "excludedApps": [],
+                        "fullscreenExempt": false,
+                        "userFullscreenExempt": false,
+                        "forceHook": e.use_hook,
+                        "conflict": !e.registered && !e.def.to_display_string().is_empty() && e.armed,
+                        "conflictType": if !e.registered && !e.def.to_display_string().is_empty() && e.armed { "external" } else { "" },
+                        "conflictWith": "",
+                    })
                 })
-            })
-            .collect();
-        let configured = get_domain_object(&cfg, "/hotkeys");
-        Ok(json!({ "hotkeys": configured, "registered": bound }))
+                .collect()
+        } else {
+            t3k_hooks::NAMED_GLOBAL_HOTKEY_CATALOG
+                .iter()
+                .filter_map(|spec| {
+                    let shortcut = cfg
+                        .get_value(&format!("/hotkeys/{}", spec.name))
+                        .and_then(|v| v.as_str().map(str::to_string))
+                        .unwrap_or_else(|| spec.default_shortcut.to_string());
+                    if spec.name == "Takeover Win+S Search" && shortcut.trim().is_empty() {
+                        return None;
+                    }
+                    Some(json!({
+                        "name": spec.name,
+                        "shortcut": shortcut,
+                        "registered": !shortcut.trim().is_empty(),
+                        "armed": !shortcut.trim().is_empty(),
+                        "scope": "global",
+                        "suspendedByApp": false,
+                        "excludedApps": [],
+                        "fullscreenExempt": false,
+                        "userFullscreenExempt": false,
+                        "forceHook": spec.prefer_hook,
+                        "conflict": false,
+                        "conflictType": "",
+                        "conflictWith": "",
+                    }))
+                })
+                .collect()
+        };
+        let rank_of = |name: &str| -> usize {
+            PRIORITY_ORDER
+                .iter()
+                .position(|p| *p == name)
+                .unwrap_or(10_000)
+        };
+        rows.sort_by(|a, b| {
+            let na = a.get("name").and_then(Value::as_str).unwrap_or("");
+            let nb = b.get("name").and_then(Value::as_str).unwrap_or("");
+            rank_of(na).cmp(&rank_of(nb)).then_with(|| na.cmp(nb))
+        });
+        Ok(Value::Array(rows))
     })?;
 
     let cfg = root.config();
     root.register_host_fn("hotkey.getExclusions", move |_req| {
-        let list = cfg
-            .get_value("/hotkeys/excludedProcesses")
+        let global = cfg
+            .get_value("/hotkeys/globalExcludedApps")
+            .or_else(|| cfg.get_value("/hotkeys/excludedProcesses"))
+            .filter(Value::is_array)
             .unwrap_or_else(|| json!([]));
-        Ok(json!({ "excludedProcesses": list }))
+        let per_hotkey = cfg
+            .get_value("/hotkeys/perHotkeyExcludedApps")
+            .or_else(|| cfg.get_value("/hotkeys/perHotkey"))
+            .filter(Value::is_object)
+            .unwrap_or_else(|| json!({}));
+        let fullscreen_exempt = cfg
+            .get_value("/hotkeys/fullscreenExempt")
+            .filter(Value::is_array)
+            .unwrap_or_else(|| json!([]));
+        Ok(json!({
+            "global": global.clone(),
+            "globalApps": global,
+            "perHotkey": per_hotkey,
+            "fullscreenExempt": fullscreen_exempt,
+        }))
     })?;
 
     let cfg = root.config();
     let sync = root.domain_sync();
     let hk = root.hotkeys();
     let comp_hk = root.compliance();
+    let reg_hk = root.registry();
     root.register_host_fn("hotkey.rebind", move |req| {
         let name = req
             .payload
@@ -1149,7 +1269,8 @@ pub(crate) fn register_settings_compat_routes(root: &HostCompositionRoot) -> Res
             .unwrap_or("");
         let shortcut = req
             .payload
-            .get("shortcut")
+            .get("hotkey")
+            .or_else(|| req.payload.get("shortcut"))
             .or_else(|| req.payload.get("value"))
             .and_then(Value::as_str)
             .unwrap_or("");
@@ -1161,12 +1282,23 @@ pub(crate) fn register_settings_compat_routes(root: &HostCompositionRoot) -> Res
             }
             let _ = cfg.set_value(&ptr, json!(shortcut));
             sync.on_config_key_changed(&ptr);
-            if let Some(def) = HotkeyDef::from_str_def(shortcut) {
+            if shortcut.trim().is_empty() {
+                let _ = hk.rebind_hotkey(name, HotkeyDef::default(), false);
+            } else if let Some(def) = HotkeyDef::from_str_def(shortcut) {
                 let _ = hk.rebind_hotkey(name, def, false);
             }
             comp_hk.record_audit("hotkey.rebind", &ptr, "ok", "L2");
+            let _ = reg_hk.send_resident_envelope(
+                ResidentRole::GpuiHost,
+                &t3k_ipc::HostEnvelope::event(
+                    "settings",
+                    "hotkeys:changed",
+                    json!({ "name": name, "shortcut": shortcut }),
+                ),
+                t3k_ipc::OutboundPriority::Normal,
+            );
         }
-        Ok(json!({ "ok": true, "name": name, "shortcut": shortcut }))
+        Ok(json!({ "ok": true, "success": true, "name": name, "shortcut": shortcut, "hotkey": shortcut }))
     })?;
 
     // ── 5. ocr.{getSettings,updateSettings,getStatus} ────────────────────────
@@ -1214,20 +1346,77 @@ pub(crate) fn register_settings_compat_routes(root: &HostCompositionRoot) -> Res
         patch_domain_object(&comp_pv, &cfg, &sync, "/picasa_viewer", &req.payload)
     })?;
 
-    // ── 8. plugins.getAll & quicklook.getSettings ────────────────────────────
+    // ── 8. plugins.getAll（1:1 对齐原版 15 模块标准数组）& quicklook.getSettings ──
     let cfg = root.config();
-    let mod_root_bridge = Arc::new(root.registered_modules());
     root.register_host_fn("plugins.getAll", move |_req| {
-        let states = get_domain_object(&cfg, "/plugins");
-        Ok(json!({
-            "plugins": states,
-            "modules": *mod_root_bridge,
-        }))
+        const BUILTINS: &[(&str, &str, &[&str], &str, bool)] = &[
+            ("capture", "截图、贴图与录屏", &["/capture/enabled"], "Tools3000_Overlay.exe", true),
+            ("clipboard", "历史剪贴板", &["/clipboard/enabled"], "Tools3000.exe", true),
+            ("todo", "待办清单 (To Do)", &["/todo/enabled"], "Tools3000_GpuiHost.exe", true),
+            ("gesture", "鼠标手势与触发角", &["/gesture/enabled"], "Tools3000.exe", true),
+            ("text_expander", "快捷短语", &["/textExpander/enabled"], "Tools3000.exe", true),
+            ("window_manager", "窗口管理 (WindowKit)", &["/windowManager/enabled"], "Tools3000_WindowKit.exe", false),
+            ("keyboard_remapper", "键鼠映射", &["/keyboardRemapper/enabled"], "Tools3000.exe", true),
+            ("search", "全局搜索", &["/search/enabled"], "Tools3000_Service.exe", true),
+            ("dialog_enhancer", "对话框助手", &["/plugins/dialogenhancer/enabled", "/dialog/enabled"], "Tools3000.exe", true),
+            ("file_locksmith", "文件占用解锁", &["/fileLocksmith/enabled"], "Tools3000_Overlay.exe", true),
+            ("quick_look", "空格快速预览 (QuickLook)", &["/plugins/quicklook/enabled", "/quicklook/enabled"], "Tools3000_GpuiHost.exe", true),
+            ("picasa_viewer", "Picasa 看图器", &["/picasa_viewer/enabled"], "Tools3000_Picasa_Viewer.exe", false),
+            ("keycast", "按键回显 (Keycast)", &["/keycast/enabled", "/general/keycastEnabled"], "Tools3000_Overlay.exe", true),
+            ("spotlight", "聚光灯与鼠标特效", &["/spotlight/enabled"], "Tools3000.exe", true),
+            ("remote_boost", "远程控制增强", &["/plugins/remote/enabled", "/remote_boost/enabled"], "Tools3000.exe", false),
+        ];
+        let picasa_installed = resolve_host_bin_dir()
+            .join("Tools3000_Picasa_Viewer.exe")
+            .is_file();
+        let mut out = Vec::with_capacity(BUILTINS.len());
+        for (id, name, fallbacks, file_name, default_on) in BUILTINS {
+            let mut enabled = cfg
+                .get_value(&format!("/plugins/{id}/enabled"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or_else(|| {
+                    for ptr in *fallbacks {
+                        if let Some(b) = cfg.get_value(ptr).and_then(|v| v.as_bool()) {
+                            return b;
+                        }
+                    }
+                    *default_on
+                });
+            let mut state = if enabled { "running" } else { "disabled" };
+            let mut error = "";
+            if *id == "picasa_viewer" && !picasa_installed {
+                enabled = false;
+                state = "unavailable";
+                error = "Tools3000_Picasa_Viewer.exe not found";
+            }
+            out.push(json!({
+                "id": id,
+                "name": name,
+                "version": crate::constants::APP_VERSION,
+                "fileName": file_name,
+                "abiVersion": 1,
+                "capabilities": [],
+                "permissions": [],
+                "executionModel": "trusted-native-in-process",
+                "enabled": enabled,
+                "active": enabled,
+                "restartRequired": false,
+                "state": state,
+                "error": error,
+                "isExtension": false,
+            }));
+        }
+        Ok(Value::Array(out))
     })?;
 
     let cfg = root.config();
     root.register_host_fn("quicklook.getSettings", move |_req| {
-        Ok(get_domain_object(&cfg, "/quickLook"))
+        let primary = get_domain_object(&cfg, "/quicklook");
+        if primary.as_object().is_some_and(|m| !m.is_empty()) {
+            Ok(primary)
+        } else {
+            Ok(get_domain_object(&cfg, "/quickLook"))
+        }
     })?;
 
     // ── 9. remote.{getSettings,updateSettings,getState} ──────────────────────
@@ -1368,12 +1557,63 @@ pub(crate) fn register_settings_compat_routes(root: &HostCompositionRoot) -> Res
         Ok(json!({ "windows": enumerate_open_windows() }))
     })?;
 
-    register_domain_get_update(
-        root,
-        "windowManager.getSettings",
-        "windowManager.updateSettings",
-        "/windowManager",
-    )?;
+    let cfg_wmg = root.config();
+    let reg_wmg = root.registry();
+    root.register_host_fn("windowManager.getSettings", move |_req| {
+        let mut raw = get_domain_object(&cfg_wmg, "/windowManager");
+        let enabled = raw
+            .get("enabled")
+            .and_then(Value::as_bool)
+            .or_else(|| {
+                cfg_wmg
+                    .get_value("/plugins/window_manager/enabled")
+                    .and_then(|v| v.as_bool())
+            })
+            .unwrap_or(false);
+        let running = reg_wmg.resident_pid(ResidentRole::OverlayHost).is_some() && enabled;
+        if let Some(obj) = raw.as_object_mut() {
+            obj.insert("enabled".to_string(), json!(enabled));
+            obj.insert("running".to_string(), json!(running));
+            if !obj.contains_key("settings") {
+                let mut inner = Map::new();
+                for key in ["features", "snapZones", "workspaces", "altDrag", "focusBorder", "multiMonitor", "quickSwitch", "hotkeys"] {
+                    if let Some(v) = obj.get(key) {
+                        inner.insert(key.to_string(), v.clone());
+                    }
+                }
+                obj.insert("settings".to_string(), Value::Object(inner));
+            }
+        }
+        Ok(raw)
+    })?;
+
+    let cfg_wmu = root.config();
+    let sync_wmu = root.domain_sync();
+    let comp_wmu = root.compliance();
+    let reg_wmu = root.registry();
+    root.register_host_fn("windowManager.updateSettings", move |req| {
+        let resp = patch_domain_object(&comp_wmu, &cfg_wmu, &sync_wmu, "/windowManager", &req.payload)?;
+        if let Some(en) = req.payload.get("enabled").and_then(Value::as_bool) {
+            let _ = cfg_wmu.set_value("/plugins/window_manager/enabled", json!(en));
+        }
+        let _ = reg_wmu.send_resident_envelope(
+            ResidentRole::GpuiHost,
+            &t3k_ipc::HostEnvelope::event("settings", "windowManager:stateChanged", resp.clone()),
+            t3k_ipc::OutboundPriority::Normal,
+        );
+        Ok(resp)
+    })?;
+
+    // ── 14. tray.getStatus（tray.getSnapshot 已归口 TrayModule 单一事实源，零重复路由）──
+    let caps_tray = root.capabilities();
+    root.register_host_fn("tray.getStatus", move |_req| {
+        Ok(json!({
+            "ok": true,
+            "success": true,
+            "visible": true,
+            "elevated": caps_tray.snapshot().is_elevated,
+        }))
+    })?;
 
     let cfg_wms = root.config();
     let reg_wms = root.registry();
@@ -1571,5 +1811,125 @@ mod tests {
 
         // 清理测试账本状态
         clear_stats_all_in_ledger(root.supervisor().data_dir(), &root.stats());
+    }
+
+    #[test]
+    fn gpui_settings_and_tray_rpc_contracts_match_e3fb5d09_shapes() {
+        let root = make_test_root("Contracts");
+
+        // 1. plugins.getAll 返回 15 模块标准数组，plugins.setEnabled 同步别名且回显生效
+        let p_resp = root.dispatch_rpc(RpcRequest {
+            method: "plugins.getAll".to_string(),
+            trace_id: "c-1".to_string(),
+            payload: json!({}),
+        });
+        assert!(p_resp.ok);
+        let plugins = p_resp.data.unwrap();
+        let arr = plugins.as_array().expect("plugins.getAll must return JSON array");
+        assert_eq!(arr.len(), 15);
+        assert!(arr.iter().any(|p| p["id"] == "capture" && p["enabled"] == true));
+
+        // 2. hotkey.getAll 返回数组；hotkey.rebind 兼容 "hotkey" 键；hotkey.getExclusions 返回 global/globalApps/perHotkey/fullscreenExempt
+        let hk_resp = root.dispatch_rpc(RpcRequest {
+            method: "hotkey.getAll".to_string(),
+            trace_id: "c-2".to_string(),
+            payload: json!({}),
+        });
+        assert!(hk_resp.ok);
+        let hk_arr = hk_resp.data.unwrap();
+        assert!(hk_arr.as_array().expect("hotkey.getAll must return JSON array").len() >= 10);
+
+        let rebind_resp = root.dispatch_rpc(RpcRequest {
+            method: "hotkey.rebind".to_string(),
+            trace_id: "c-3".to_string(),
+            payload: json!({ "name": "Screenshot", "hotkey": "Ctrl+Shift+A" }),
+        });
+        assert!(rebind_resp.ok);
+        assert_eq!(rebind_resp.data.unwrap()["shortcut"], "Ctrl+Shift+A");
+
+        let ex_resp = root.dispatch_rpc(RpcRequest {
+            method: "hotkey.getExclusions".to_string(),
+            trace_id: "c-4".to_string(),
+            payload: json!({}),
+        });
+        assert!(ex_resp.ok);
+        let ex = ex_resp.data.unwrap();
+        assert!(ex["global"].is_array());
+        assert!(ex["globalApps"].is_array());
+        assert!(ex["perHotkey"].is_object());
+        assert!(ex["fullscreenExempt"].is_array());
+
+        // 3. general.getSettings 含完整默认值 + elevated + dark + resolvedLanguage
+        let gen_resp = root.dispatch_rpc(RpcRequest {
+            method: "general.getSettings".to_string(),
+            trace_id: "c-5".to_string(),
+            payload: json!({}),
+        });
+        assert!(gen_resp.ok);
+        let general_data = gen_resp.data.unwrap();
+        assert!(general_data.get("elevated").and_then(Value::as_bool).is_some());
+        assert!(general_data.get("dark").and_then(Value::as_bool).is_some());
+        assert!(general_data.get("surfaceMaterial").and_then(Value::as_str).is_some());
+        assert!(general_data.get("resolvedLanguage").and_then(Value::as_str).is_some());
+
+        // 4. windowManager.updateSettings 必须深合并，绝不擦除同级兄弟键
+        let _ = root.dispatch_rpc(RpcRequest {
+            method: "windowManager.updateSettings".to_string(),
+            trace_id: "c-6a".to_string(),
+            payload: json!({ "settings": { "snapZones": { "gap": 12 }, "features": { "snapZones": true } } }),
+        });
+        let _ = root.dispatch_rpc(RpcRequest {
+            method: "windowManager.updateSettings".to_string(),
+            trace_id: "c-6b".to_string(),
+            payload: json!({ "settings": { "features": { "focusBorder": true } } }),
+        });
+        let wm_resp = root.dispatch_rpc(RpcRequest {
+            method: "windowManager.getSettings".to_string(),
+            trace_id: "c-6c".to_string(),
+            payload: json!({}),
+        });
+        assert!(wm_resp.ok);
+        let wm = wm_resp.data.unwrap();
+        assert_eq!(wm.pointer("/settings/snapZones/gap"), Some(&json!(12)));
+        assert_eq!(wm.pointer("/settings/features/snapZones"), Some(&json!(true)));
+        assert_eq!(wm.pointer("/settings/features/focusBorder"), Some(&json!(true)));
+
+        // 5. gesture.getProfiles 必须返回数组；tray.getSnapshot 聚合 8 域；config.update 可用
+        let gp_resp = root.dispatch_rpc(RpcRequest {
+            method: "gesture.getProfiles".to_string(),
+            trace_id: "c-7".to_string(),
+            payload: json!({}),
+        });
+        assert!(gp_resp.ok);
+        assert!(gp_resp.data.unwrap().is_array());
+
+        let snap_resp = root.dispatch_rpc(RpcRequest {
+            method: "tray.getSnapshot".to_string(),
+            trace_id: "c-8".to_string(),
+            payload: json!({}),
+        });
+        assert!(snap_resp.ok);
+        let snap = snap_resp.data.unwrap();
+        assert_eq!(snap["success"], json!(true));
+        assert!(snap["plugins"].is_array());
+        assert!(snap["hotkeys"].is_array());
+        assert!(snap["general"].is_object());
+
+        let cu_resp = root.dispatch_rpc(RpcRequest {
+            method: "config.update".to_string(),
+            trace_id: "c-9".to_string(),
+            payload: json!({ "patch": { "general": { "surfaceMaterial": "acrylic" } } }),
+        });
+        assert!(cu_resp.ok);
+        assert_eq!(root.config().get_value("/general/surfaceMaterial"), Some(json!("acrylic")));
+
+        // 6. tray.action("exit") 必须立即可触发 manual_quit
+        let exit_resp = root.dispatch_rpc(RpcRequest {
+            method: "tray.action".to_string(),
+            trace_id: "c-10".to_string(),
+            payload: json!({ "action": "exit" }),
+        });
+        assert!(exit_resp.ok);
+        assert!(root.shutdown().is_manual_quit_requested());
     }
 }

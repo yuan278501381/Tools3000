@@ -305,20 +305,30 @@ impl MessageBridge {
             );
         }
 
-        // 1. 优先命中 ModuleRegistry（自动按需激活归属模块）
-        {
+        // 1. 优先命中 ModuleRegistry（锁内仅做按需激活与句柄克隆，严格在锁外执行防重入死锁与连坐阻塞）
+        let mod_handler = {
             let mut reg = self.registry.lock().unwrap_or_else(|p| p.into_inner());
-            if reg.router().owner_of(&req.method).is_some() {
-                return reg.dispatch_rpc(&req);
+            match reg.resolve_rpc_handler(&req.method) {
+                Ok(h) => h,
+                Err(err) => return RpcResponse::err(trace_id, err),
             }
+        };
+        if let Some(handler) = mod_handler {
+            return RpcRouter::invoke_handler(handler.as_ref(), &req);
         }
 
-        // 2. 命中独立宿主路由表
-        let router = self
-            .standalone_router
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        router.dispatch(&req)
+        // 2. 命中独立宿主路由表（同样先释锁再执行，杜绝重入死锁与跨请求锁内阻塞）
+        let host_handler = {
+            let router = self
+                .standalone_router
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            router.resolve_handler(&req.method)
+        };
+        match host_handler {
+            Some(handler) => RpcRouter::invoke_handler(handler.as_ref(), &req),
+            None => RpcResponse::err(trace_id, RpcError::method_not_found(&req.method)),
+        }
     }
 
     /// 异步分发 `RpcRequest`：方法已标记为异步时自动在工作线程池中执行并回调 `responder`，
@@ -638,6 +648,34 @@ mod tests {
         bridge.push_event("theme:changed", &json!({ "dark": true }));
         assert_eq!(seen.load(Ordering::Acquire), 1);
 
+        bridge.shutdown();
+    }
+
+    #[test]
+    fn reentrant_dispatch_sync_never_deadlocks_across_module_and_host_routes() {
+        let bridge = Arc::new(MessageBridge::new());
+        bridge
+            .register_fn("host", "host.inner", |_req| Ok(json!({ "from": "host" })))
+            .unwrap();
+        let b_clone = Arc::clone(&bridge);
+        bridge
+            .register_fn("host", "host.outer", move |req| {
+                let inner = b_clone.dispatch_sync(RpcRequest {
+                    method: "host.inner".to_string(),
+                    trace_id: req.trace_id.clone(),
+                    payload: json!({}),
+                });
+                Ok(json!({ "inner": inner.data }))
+            })
+            .unwrap();
+
+        let resp = bridge.dispatch_sync(RpcRequest {
+            method: "host.outer".to_string(),
+            trace_id: "tr-reentrant".to_string(),
+            payload: json!({}),
+        });
+        assert!(resp.ok);
+        assert_eq!(resp.data.unwrap()["inner"]["from"], json!("host"));
         bridge.shutdown();
     }
 }

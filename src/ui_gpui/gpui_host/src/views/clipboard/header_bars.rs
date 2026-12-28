@@ -11,6 +11,7 @@
 
 use std::time::Instant;
 
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, px, Context, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
@@ -68,7 +69,7 @@ fn header_icon_btn(
             })
             .text_color(if danger { pal.danger } else { pal.text_primary })
         })
-        .child(lucide_svg(icon, (size_px * 0.56).round()))
+        .child(lucide_svg(icon, (size_px * 0.56).round()).text_color(fg))
 }
 
 /// 48px 顶栏：拖拽区 + 搜索框 + 队列/多选/密度/清空/回收站/预览/简洁/固定/置顶/最大化/关闭
@@ -79,7 +80,7 @@ pub fn render_top_bar(
     cx: &mut Context<ClipboardAppView>,
 ) -> impl IntoElement {
     let bar_h = view.sc(48.0);
-    let btn_sz = view.sc(26.0);
+    let btn_sz = view.sc(28.0);
     let density = view.effective_density();
     let density_icon = match density {
         "compact" => "rows-4",
@@ -88,6 +89,18 @@ pub fn render_top_bar(
     };
     let show_preview = view.show_preview_pane_effective();
     let has_clearable = !view.trash.trash_mode && view.total_count > view.pinned_count;
+
+    let tip_queue = view.tr(if view.queue_state.recording { "queueStopRecordTip" } else { "queueBtn" });
+    let tip_multi = view.tr("multiSelectTip");
+    let tip_density = view.tr("tooltipListDensity");
+    let tip_clear = view.tr("clearHistoryBtn");
+    let tip_trash = view.tr(if view.trash.trash_mode { "trashExitTooltip" } else { "trashTooltip" });
+    let tip_preview = view.tr(if show_preview { "tipHidePreviewPane" } else { "tipShowPreviewPane" });
+    let tip_minimal = view.tr(if view.settings.minimal_mode { "tipDisableMinimalMode" } else { "tipEnableMinimalMode" });
+    let tip_fixed = view.tr(if view.fixed_locked { "unpinWindow" } else { "pinWindow" });
+    let tip_pin = view.tr(if view.pinned { "unpinWindow" } else { "pinWindow" });
+    let tip_max = view.tr("maximizeWindow");
+    let tip_close = view.tr("closeWindow");
 
     h_dir()
         .w_full()
@@ -114,19 +127,19 @@ pub fn render_top_bar(
                 .id("clip-search-box")
                 .flex_1()
                 .min_w(spx(120.0))
-                .h(px(view.sc(30.0)))
-                .px(spx(8.0))
-                .gap(spx(6.0))
+                .h(px(view.sc(34.0)))
+                .px(spx(10.0))
+                .gap(spx(7.0))
                 .items_center()
                 .rounded(px(R_CONTROL))
                 .bg(pal.bg_elevated)
                 .border_1()
-                .border_color(pal.border_subtle)
+                .border_color(pal.border_strong)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(
                     div()
-                        .text_color(pal.text_muted)
-                        .child(lucide_svg("search", view.sc(14.0))),
+                        .flex_shrink_0()
+                        .child(lucide_svg("search", view.sc(14.5)).text_color(pal.text_muted)),
                 )
                 .child(div().flex_1().min_w_0().h_full().child(t3k_input_bare(&view.search_input)))
                 .when(!view.search_query.is_empty(), |row| {
@@ -144,7 +157,7 @@ pub fn render_top_bar(
                             .on_click(cx.listener(|this, _, win, cx| {
                                 this.clear_search_query(win, cx);
                             }))
-                            .child(lucide_svg("x", view.sc(12.0))),
+                            .child(lucide_svg("x", view.sc(12.0)).text_color(pal.text_muted)),
                     )
                 }),
         )
@@ -165,6 +178,7 @@ pub fn render_top_bar(
                             pal,
                             btn_sz,
                         )
+                        .tooltip(move |w, cx| Tooltip::new(tip_queue.clone()).build(w, cx))
                         .on_click(cx.listener(|_, _, _, _| {
                             emit_clipboard_action(
                                 "queueToggleRecord",
@@ -182,6 +196,7 @@ pub fn render_top_bar(
                             pal,
                             btn_sz,
                         )
+                        .tooltip(move |w, cx| Tooltip::new(tip_multi.clone()).build(w, cx))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.multi_select_mode = !this.multi_select_mode;
                             if !this.multi_select_mode {
@@ -193,6 +208,7 @@ pub fn render_top_bar(
                     // 三档列表密度轮切
                     .child(
                         header_icon_btn("clip-btn-density", density_icon, false, false, pal, btn_sz)
+                            .tooltip(move |w, cx| Tooltip::new(tip_density.clone()).build(w, cx))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.cycle_list_density(cx);
                             })),
@@ -223,6 +239,7 @@ pub fn render_top_bar(
                     } else {
                         row.child(
                             header_icon_btn("clip-btn-clear", "trash-2", false, false, pal, btn_sz)
+                                .tooltip(move |w, cx| Tooltip::new(tip_clear.clone()).build(w, cx))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.click_clear_history(cx);
                                 })),
@@ -232,11 +249,16 @@ pub fn render_top_bar(
                 // 回收站入口 + 角标
                 .when(view.trash.retention_days > 0, |row| {
                     let badge = trash_badge.to_string();
+                    let trash_fg = if view.trash.trash_mode {
+                        pal.accent
+                    } else {
+                        pal.text_secondary
+                    };
                     row.child(
                         div()
                             .id("clip-btn-trash")
                             .h(px(btn_sz))
-                            .px(spx(if badge.is_empty() { 5.0 } else { 7.0 }))
+                            .px(spx(if badge.is_empty() { 6.0 } else { 7.0 }))
                             .gap(spx(3.0))
                             .rounded(px(R_CONTROL))
                             .flex()
@@ -248,19 +270,19 @@ pub fn render_top_bar(
                             } else {
                                 gpui_kit::hsla(0.0, 0.0, 0.0, 0.0)
                             })
-                            .text_color(if view.trash.trash_mode {
-                                pal.accent
-                            } else {
-                                pal.text_secondary
-                            })
+                            .text_color(trash_fg)
                             .hover(move |s| s.bg(pal.card_hover_bg).text_color(pal.text_primary))
+                            .tooltip(move |w, cx| Tooltip::new(tip_trash.clone()).build(w, cx))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.toggle_trash_mode(cx);
                             }))
-                            .child(lucide_svg(
-                                if view.trash.trash_mode { "rotate-ccw" } else { "trash-2" },
-                                view.sc(14.0),
-                            ))
+                            .child(
+                                lucide_svg(
+                                    if view.trash.trash_mode { "rotate-ccw" } else { "trash-2" },
+                                    view.sc(14.5),
+                                )
+                                .text_color(trash_fg),
+                            )
                             .when(!badge.is_empty(), |b| {
                                 b.child(
                                     div()
@@ -282,6 +304,7 @@ pub fn render_top_bar(
                         pal,
                         btn_sz,
                     )
+                    .tooltip(move |w, cx| Tooltip::new(tip_preview.clone()).build(w, cx))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.toggle_preview_pane(cx);
                     })),
@@ -296,12 +319,13 @@ pub fn render_top_bar(
                         pal,
                         btn_sz,
                     )
+                    .tooltip(move |w, cx| Tooltip::new(tip_minimal.clone()).build(w, cx))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.toggle_minimal_mode(cx);
                     })),
                 )
                 // 分隔竖线
-                .child(div().w(px(1.0)).h(px(view.sc(14.0))).mx(spx(2.0)).bg(pal.border_subtle))
+                .child(div().w(px(1.0)).h(px(view.sc(14.0))).mx(spx(2.0)).bg(pal.border_strong))
                 // 固定落位切换
                 .child(
                     header_icon_btn(
@@ -312,6 +336,7 @@ pub fn render_top_bar(
                         pal,
                         btn_sz,
                     )
+                    .tooltip(move |w, cx| Tooltip::new(tip_fixed.clone()).build(w, cx))
                     .on_click(cx.listener(|_, _, _, _| {
                         emit_clipboard_action("toggleFixedPlacement", json!({}));
                     })),
@@ -326,6 +351,7 @@ pub fn render_top_bar(
                         pal,
                         btn_sz,
                     )
+                    .tooltip(move |w, cx| Tooltip::new(tip_pin.clone()).build(w, cx))
                     .on_click(cx.listener(|this, _, _, _| {
                         emit_clipboard_action("setWindowPinned", json!({ "pinned": !this.pinned }));
                     })),
@@ -341,6 +367,7 @@ pub fn render_top_bar(
                             pal,
                             btn_sz,
                         )
+                        .tooltip(move |w, cx| Tooltip::new(tip_max.clone()).build(w, cx))
                         .on_click(cx.listener(|_, _, _, _| {
                             emit_clipboard_action("toggleMaximize", json!({}));
                         })),
@@ -348,11 +375,11 @@ pub fn render_top_bar(
                 })
                 // 关闭 (0ms 隐藏)
                 .child(
-                    header_icon_btn("clip-btn-close", "x", false, false, pal, btn_sz).on_click(
-                        cx.listener(|this, _, _, cx| {
+                    header_icon_btn("clip-btn-close", "x", false, false, pal, btn_sz)
+                        .tooltip(move |w, cx| Tooltip::new(tip_close.clone()).build(w, cx))
+                        .on_click(cx.listener(|this, _, _, cx| {
                             this.request_hide_window(cx);
-                        }),
-                    ),
+                        })),
                 ),
         )
 }
@@ -409,7 +436,13 @@ pub fn render_filter_bar(
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.select_filter_kind(&k_owned, cx);
                 }))
-                .child(lucide_svg(icon, view.sc(12.0)))
+                .child(
+                    lucide_svg(icon, view.sc(12.5)).text_color(if active {
+                        pal.accent
+                    } else {
+                        pal.text_secondary
+                    }),
+                )
                 .child(label)
         }))
         .child(div().flex_1())
@@ -432,7 +465,10 @@ pub fn render_filter_bar(
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.toggle_hide_pinned(cx);
                     }))
-                    .child(lucide_svg(if active { "eye-off" } else { "eye" }, view.sc(12.0)))
+                    .child(
+                        lucide_svg(if active { "eye-off" } else { "eye" }, view.sc(12.0))
+                            .text_color(if active { pal.accent } else { pal.text_muted }),
+                    )
                     .child(label),
             )
         })
@@ -463,8 +499,7 @@ pub fn render_density_scope_hint_bar(
         .border_color(pal.border_subtle)
         .child(
             div()
-                .text_color(pal.accent)
-                .child(lucide_svg("sparkles", view.sc(14.0))),
+                .child(lucide_svg("sparkles", view.sc(14.0)).text_color(pal.accent)),
         )
         .child(
             div()
@@ -646,7 +681,7 @@ pub fn render_group_bar_opt(
                                             json!({ "id": gid_del }),
                                         );
                                     }))
-                                    .child(lucide_svg("x", view.sc(10.0))),
+                                    .child(lucide_svg("x", view.sc(10.0)).text_color(pal.accent)),
                             )
                         })
                         .into_any_element()
@@ -687,7 +722,7 @@ pub fn render_group_bar_opt(
                         this.new_group_input.update(cx, |s, cx| s.focus(win, cx));
                         cx.notify();
                     }))
-                    .child(lucide_svg("folder-plus", view.sc(12.0))),
+                    .child(lucide_svg("folder-plus", view.sc(12.0)).text_color(pal.text_secondary)),
             ),
     )
 }
@@ -717,8 +752,7 @@ pub fn render_trash_banner(
         .border_color(pal.border_subtle)
         .child(
             div()
-                .text_color(pal.warning)
-                .child(lucide_svg("trash-2", view.sc(14.0))),
+                .child(lucide_svg("trash-2", view.sc(14.0)).text_color(pal.warning)),
         )
         .child(
             div()
@@ -813,11 +847,13 @@ pub fn render_queue_bar(
         .border_color(pal.border_subtle)
         .child(
             div()
-                .text_color(pal.accent)
-                .child(lucide_svg(
-                    if q.recording { "circle-dot" } else { "list-ordered" },
-                    view.sc(14.0),
-                )),
+                .child(
+                    lucide_svg(
+                        if q.recording { "circle-dot" } else { "list-ordered" },
+                        view.sc(14.0),
+                    )
+                    .text_color(pal.accent),
+                ),
         )
         .child(
             div()
@@ -847,7 +883,7 @@ pub fn render_queue_bar(
                         json!({ "hideAfter": !this.pinned, "wasFocused": this.window_focused }),
                     );
                 }))
-                .child(lucide_svg("play", view.sc(11.0)))
+                .child(lucide_svg("play", view.sc(11.0)).text_color(pal.text_on_accent))
                 .child(view.tr("queuePasteNext")),
         )
         .child(
