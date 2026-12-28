@@ -58,6 +58,31 @@ impl SettingsAppView {
             .and_then(Value::as_str)
             .unwrap_or("2026")
             .to_string();
+        let runtime_arch = self
+            .system_info
+            .get("cpuArch")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|arch| {
+                arch.eq_ignore_ascii_case("x64")
+                    || arch.eq_ignore_ascii_case("ARM64")
+                    || arch.eq_ignore_ascii_case("x86")
+            })
+            .map(|arch| {
+                if arch.eq_ignore_ascii_case("ARM64") {
+                    "ARM64"
+                } else if arch.eq_ignore_ascii_case("x86") {
+                    "x86"
+                } else {
+                    "x64"
+                }
+            })
+            .unwrap_or("unknown");
+        let runtime_arch_badge = if runtime_arch == "unknown" {
+            i18n::tr_zh_str("Windows 架构检测中")
+        } else {
+            format!("Windows {runtime_arch}")
+        };
         let is_portable = self
             .update_state
             .get("isPortable")
@@ -885,7 +910,7 @@ impl SettingsAppView {
                                 cx,
                             )),
                     )
-                    // 底栏轻操作条：4 枚清爽幽灵按钮 + 右侧低调极简双架构胶囊
+                    // 底栏轻操作条：4 枚清爽幽灵按钮 + 右侧当前运行架构胶囊
                     .child(
                         h_dir()
                             .w_full()
@@ -981,7 +1006,7 @@ impl SettingsAppView {
                                     .font_weight(FontWeight::MEDIUM)
                                     .whitespace_nowrap()
                                     .text_color(pal.text_muted)
-                                    .child(ltr_isolate("Windows x64 / ARM64")),
+                                    .child(ltr_isolate(&runtime_arch_badge)),
                             ),
                     ),
             )

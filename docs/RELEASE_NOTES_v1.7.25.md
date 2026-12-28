@@ -23,6 +23,9 @@ Welcome to **Tools3000 v1.7.25** (compared against **v1.7.24**). This release fo
 4. **Accurate Keyboard Statistics for Remapped Keys (`#578`)**
    - **Count Remapped Physical Key Presses**: Keys remapped via Keyboard Remapper are now accurately recorded in Keyboard Statistics when physically pressed, while still preventing remapped output events from being double-counted.
 
+5. **Correct Runtime Architecture Label in the About Page**
+   - **Show the Detected Runtime Architecture**: The About page now consumes `cpuArch` from `app.getSystemInfo` and displays the current `Windows x64`, `Windows ARM64`, or `Windows x86` architecture instead of a static dual-architecture capability label.
+
 **Upgrade**: In-app via `Settings -> Insights & About -> About -> Check for Updates`, overwrite with `Tools3000-v1.7.25-Setup.exe` / `Tools3000-v1.7.25-win-x64-portable.zip`, or run `scoop update tools3000`.
 
 ---
@@ -45,6 +48,9 @@ Welcome to **Tools3000 v1.7.25** (compared against **v1.7.24**). This release fo
 
 ### 4. 修复键位映射后在按键统计中看不到次数的问题（`#578`）
 - **精准记录真实物理按键次数**：将按键统计前置到真实物理源键按压阶段，映射后的按键现可正常计入按键统计与热力图，同时继续严格过滤映射衍生事件，确保绝不重复计数。
+
+### 5. 修正关于与更新页的当前架构显示
+- **显示实际运行架构**：关于页现读取 `app.getSystemInfo` 返回的 `cpuArch`，将底部架构胶囊显示为当前的 `Windows x64`、`Windows ARM64` 或 `Windows x86`。未知值会显示“Windows 架构检测中”，技术栈区域的双架构支持说明继续保留。
 
 ---
 

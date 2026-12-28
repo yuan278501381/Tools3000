@@ -12,9 +12,9 @@
         "summary": "欢迎升级至 **Tools3000 v1.7.25**（以已发布的 **v1.7.24** 为对比基线）。本次版本重点解决近期社区高频反馈的 **CAD 图纸预览失败**、**截图框选偶发停在 0×0**、**全局搜索偶发打不开文件或程序** 以及 **键位映射后按键统计漏记** 四大核心问题（**`#578`**、**`#579`**、**`#580`**、**`#581`**）：",
         "counts": {
           "feature": 0,
-          "improvement": 2,
+          "improvement": 3,
           "fix": 2,
-          "total": 4
+          "total": 5
         },
         "sections": [
           {
@@ -63,6 +63,13 @@
             "items": [
               "**精准记录真实物理按键次数**：将按键统计前置到真实物理源键按压阶段，映射后的按键现可正常计入按键统计与热力图，同时继续严格过滤映射衍生事件，确保绝不重复计数。"
             ]
+          },
+          {
+            "title": "修正关于与更新页的当前架构显示",
+            "category": "improvement",
+            "items": [
+              "**显示实际运行架构**：关于页现读取 `app.getSystemInfo` 返回的 `cpuArch`，将底部架构胶囊显示为当前的 `Windows x64`、`Windows ARM64` 或 `Windows x86`。未知值会显示“Windows 架构检测中”，技术栈区域的双架构支持说明继续保留。"
+            ]
           }
         ]
       },
@@ -70,9 +77,9 @@
         "summary": "Welcome to **Tools3000 v1.7.25** (compared against **v1.7.24**). This release focuses on real-world reliability across **CAD QuickLook Previews**, **Screenshot Drag Selection**, **Global Search File/App Launching**, and **Keyboard Statistics** (**`#578`**, **`#579`**, **`#580`**, **`#581`**):",
         "counts": {
           "feature": 0,
-          "improvement": 4,
+          "improvement": 5,
           "fix": 0,
-          "total": 4
+          "total": 5
         },
         "sections": [
           {
@@ -120,6 +127,13 @@
             },
             "items": [
               "**Count Remapped Physical Key Presses**: Keys remapped via Keyboard Remapper are now accurately recorded in Keyboard Statistics when physically pressed, while still preventing remapped output events from being double-counted."
+            ]
+          },
+          {
+            "title": "Correct Runtime Architecture Label in the About Page",
+            "category": "improvement",
+            "items": [
+              "**Show the Detected Runtime Architecture**: The About page now consumes `cpuArch` from `app.getSystemInfo` and displays the current `Windows x64`, `Windows ARM64`, or `Windows x86` architecture instead of a static dual-architecture capability label."
             ]
           }
         ]
