@@ -10,7 +10,7 @@
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
 use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
@@ -225,6 +225,9 @@ pub struct MouseHookEvent {
 pub type MouseInterceptorFn = Arc<dyn Fn(&MouseHookEvent) -> bool + Send + Sync + 'static>;
 
 /// 底层鼠标钩子调度引擎（严格分层拦截槽 + 1000Hz `MouseStreamCore` 零分配推入）。
+///
+/// 热路径零锁快车道：每个拦截槽均配备 `AtomicBool` 活跃位（未注册槽 1ns 短路 0 互斥锁），
+/// 主业务拦截优先走 `InputArbitrator` 无锁 RCU 10 槽表。
 pub struct MouseHookEngine {
     paused: AtomicBool,
     fullscreen_suspended: AtomicBool,
@@ -232,6 +235,12 @@ pub struct MouseHookEngine {
     vm_detected: AtomicBool,
     vm_probed: AtomicBool,
     vm_override_for_test: AtomicI32,
+    has_overlay_wheel: AtomicBool,
+    has_hot_zone: AtomicBool,
+    has_region_drag: AtomicBool,
+    has_mouse_remap: AtomicBool,
+    has_pre_interceptor: AtomicBool,
+    has_interceptor: AtomicBool,
     overlay_wheel_interceptor: Mutex<Option<MouseInterceptorFn>>,
     hot_zone_interceptor: Mutex<Option<MouseInterceptorFn>>,
     region_drag_interceptor: Mutex<Option<MouseInterceptorFn>>,
@@ -264,6 +273,12 @@ impl MouseHookEngine {
             vm_detected: AtomicBool::new(false),
             vm_probed: AtomicBool::new(false),
             vm_override_for_test: AtomicI32::new(-1),
+            has_overlay_wheel: AtomicBool::new(false),
+            has_hot_zone: AtomicBool::new(false),
+            has_region_drag: AtomicBool::new(false),
+            has_mouse_remap: AtomicBool::new(false),
+            has_pre_interceptor: AtomicBool::new(false),
+            has_interceptor: AtomicBool::new(false),
             overlay_wheel_interceptor: Mutex::new(None),
             hot_zone_interceptor: Mutex::new(None),
             region_drag_interceptor: Mutex::new(None),
@@ -330,7 +345,9 @@ impl MouseHookEngine {
     }
 
     pub fn should_accept_injected_mouse_event(&self, extra_info: usize) -> bool {
-        let env_allow = std::env::var_os("TOOLS3000_ALLOW_INJECTED_MOUSE").is_some();
+        static ENV_ALLOW: OnceLock<bool> = OnceLock::new();
+        let env_allow = *ENV_ALLOW
+            .get_or_init(|| std::env::var_os("TOOLS3000_ALLOW_INJECTED_MOUSE").is_some());
         let is_vm_or_rdp = match self.injected_mouse_policy() {
             InjectedMousePolicy::Auto => self.is_virtual_or_remote_environment(),
             _ => false,
@@ -344,27 +361,39 @@ impl MouseHookEngine {
     }
 
     pub fn set_overlay_wheel_interceptor(&self, cb: Option<MouseInterceptorFn>) {
+        let active = cb.is_some();
         *self.overlay_wheel_interceptor.lock().unwrap_or_else(|p| p.into_inner()) = cb;
+        self.has_overlay_wheel.store(active, Ordering::Release);
     }
 
     pub fn set_hot_zone_interceptor(&self, cb: Option<MouseInterceptorFn>) {
+        let active = cb.is_some();
         *self.hot_zone_interceptor.lock().unwrap_or_else(|p| p.into_inner()) = cb;
+        self.has_hot_zone.store(active, Ordering::Release);
     }
 
     pub fn set_region_drag_interceptor(&self, cb: Option<MouseInterceptorFn>) {
+        let active = cb.is_some();
         *self.region_drag_interceptor.lock().unwrap_or_else(|p| p.into_inner()) = cb;
+        self.has_region_drag.store(active, Ordering::Release);
     }
 
     pub fn set_mouse_remap_interceptor(&self, cb: Option<MouseInterceptorFn>) {
+        let active = cb.is_some();
         *self.mouse_remap_interceptor.lock().unwrap_or_else(|p| p.into_inner()) = cb;
+        self.has_mouse_remap.store(active, Ordering::Release);
     }
 
     pub fn set_pre_interceptor(&self, cb: Option<MouseInterceptorFn>) {
+        let active = cb.is_some();
         *self.pre_interceptor.lock().unwrap_or_else(|p| p.into_inner()) = cb;
+        self.has_pre_interceptor.store(active, Ordering::Release);
     }
 
     pub fn set_interceptor(&self, cb: Option<MouseInterceptorFn>) {
+        let active = cb.is_some();
         *self.interceptor.lock().unwrap_or_else(|p| p.into_inner()) = cb;
+        self.has_interceptor.store(active, Ordering::Release);
     }
 
     /// 派发低级鼠标钩子事件；返回 `true` 表示事件已被吞噬消费（不向下游透传）。
@@ -383,11 +412,12 @@ impl MouseHookEngine {
             return false;
         }
 
-        // 独立于暂停/全屏门控的无焦点悬停滚轮槽
+        // 独立于暂停/全屏门控的无焦点悬停滚轮槽（未注册时 1ns 原子读 0 锁跳过）
         if matches!(event.msg, WM_MOUSEWHEEL | WM_MOUSEHWHEEL)
+            && self.has_overlay_wheel.load(Ordering::Acquire)
             && let Some(cb) = self
                 .overlay_wheel_interceptor
-                .lock()
+                .try_lock()
                 .ok()
                 .and_then(|g| g.clone())
             && cb(&event)
@@ -395,9 +425,14 @@ impl MouseHookEngine {
             return true;
         }
 
-        // 独立于手势暂停门控的触发角离散交互槽（跳过 WM_MOUSEMOVE）
+        // 独立于手势暂停门控的触发角离散交互槽（跳过 1000Hz WM_MOUSEMOVE，未注册 0 锁跳过）
         if event.msg != WM_MOUSEMOVE
-            && let Some(cb) = self.hot_zone_interceptor.lock().ok().and_then(|g| g.clone())
+            && self.has_hot_zone.load(Ordering::Acquire)
+            && let Some(cb) = self
+                .hot_zone_interceptor
+                .try_lock()
+                .ok()
+                .and_then(|g| g.clone())
             && cb(&event)
         {
             return true;
@@ -412,7 +447,7 @@ impl MouseHookEngine {
             return false;
         }
 
-        // 无锁 RCU 10 槽固定优先级仲裁总线分发
+        // 无锁 RCU 10 槽固定优先级仲裁总线分发（主业务拦截全走此无锁通道）
         if matches!(
             self.arbitrator.dispatch_mouse_slots(&event),
             MouseSlotDispatchResult::ConsumedBy(_)
@@ -420,32 +455,40 @@ impl MouseHookEngine {
             return true;
         }
 
-        // 分层拦截器管线：region_drag -> mouse_remap (非移动) -> pre -> gesture interceptor
-        if let Some(cb) = self
-            .region_drag_interceptor
-            .lock()
-            .ok()
-            .and_then(|g| g.clone())
-            && cb(&event)
-        {
-            return true;
-        }
-        if event.msg != WM_MOUSEMOVE
+        // 兼容分层拦截器管线：全部配备 AtomicBool 1ns 短路与 try_lock 防阻塞
+        if self.has_region_drag.load(Ordering::Acquire)
             && let Some(cb) = self
-                .mouse_remap_interceptor
-                .lock()
+                .region_drag_interceptor
+                .try_lock()
                 .ok()
                 .and_then(|g| g.clone())
             && cb(&event)
         {
             return true;
         }
-        if let Some(cb) = self.pre_interceptor.lock().ok().and_then(|g| g.clone())
+        if event.msg != WM_MOUSEMOVE
+            && self.has_mouse_remap.load(Ordering::Acquire)
+            && let Some(cb) = self
+                .mouse_remap_interceptor
+                .try_lock()
+                .ok()
+                .and_then(|g| g.clone())
             && cb(&event)
         {
             return true;
         }
-        if let Some(cb) = self.interceptor.lock().ok().and_then(|g| g.clone())
+        if self.has_pre_interceptor.load(Ordering::Acquire)
+            && let Some(cb) = self
+                .pre_interceptor
+                .try_lock()
+                .ok()
+                .and_then(|g| g.clone())
+            && cb(&event)
+        {
+            return true;
+        }
+        if self.has_interceptor.load(Ordering::Acquire)
+            && let Some(cb) = self.interceptor.try_lock().ok().and_then(|g| g.clone())
             && cb(&event)
         {
             return true;
@@ -499,6 +542,358 @@ impl MouseHookEngine {
         }
 
         false
+    }
+}
+
+// ── 独立高优先级低级键鼠钩子输入线程 (`DedicatedInputHookThread`) ─────────────
+// 严格对齐原版 `src/core/hotkey/MouseHook.cpp` 架构红线：
+// 1. `WH_MOUSE_LL` / `WH_KEYBOARD_LL` 绝不挂载在主 UI / 托盘 / 剪贴板消息循环线程上，
+//    彻底杜绝主线程重任务触发 `LowLevelHooksTimeout (300ms)` 导致的卡顿与静默脱钩；
+// 2. 独立 OS 线程设为 `THREAD_PRIORITY_TIME_CRITICAL`，仅运行纯净 `GetMessageW` 泵；
+// 3. 热路径通过 `AtomicPtr<LockFreeHookTarget>` + `HOOK_ACTIVE_CALLS` 无锁分派，0 锁 0 堆分配；
+// 4. 集中收口于 `t3k-hooks`，同时受 Rule-R1（零阻塞）与 Rule-R8（全局唯一钩子）静态门禁永久守护。
+
+struct LockFreeHookTarget {
+    keyboard: Arc<crate::keyboard_hook::KeyboardHookEngine>,
+    mouse: Arc<MouseHookEngine>,
+}
+
+static DEDICATED_HOOK_TARGET_PTR: std::sync::atomic::AtomicPtr<LockFreeHookTarget> =
+    std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+static DEDICATED_HOOK_ACTIVE_CALLS: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(0);
+static DEDICATED_HOOK_DISPATCH_ENABLED: AtomicBool = AtomicBool::new(false);
+static DEDICATED_KB_HHOOK_RAW: std::sync::atomic::AtomicIsize =
+    std::sync::atomic::AtomicIsize::new(0);
+static DEDICATED_MOUSE_HHOOK_RAW: std::sync::atomic::AtomicIsize =
+    std::sync::atomic::AtomicIsize::new(0);
+
+struct DedicatedHookActiveCallGuard;
+
+impl DedicatedHookActiveCallGuard {
+    #[inline]
+    fn enter() -> Self {
+        DEDICATED_HOOK_ACTIVE_CALLS.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for DedicatedHookActiveCallGuard {
+    #[inline]
+    fn drop(&mut self) {
+        DEDICATED_HOOK_ACTIVE_CALLS.fetch_sub(1, Ordering::Release);
+    }
+}
+
+unsafe extern "system" fn dedicated_low_level_keyboard_proc(
+    code: i32,
+    wparam: windows::Win32::Foundation::WPARAM,
+    lparam: windows::Win32::Foundation::LPARAM,
+) -> windows::Win32::Foundation::LRESULT {
+    use crate::constants::{
+        APP_MOD_MASK_ALT, APP_MOD_MASK_CTRL, APP_MOD_MASK_SHIFT, APP_MOD_MASK_WIN,
+    };
+    use crate::keyboard_hook::{KeyboardDispatchOutcome, KeyboardHookEvent};
+    use windows::Win32::System::SystemInformation::GetTickCount64;
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CallNextHookEx, HHOOK, KBDLLHOOKSTRUCT, KF_EXTENDED, KF_UP, LLKHF_INJECTED, WM_KEYUP,
+        WM_SYSKEYUP,
+    };
+
+    if code >= 0
+        && lparam.0 != 0
+        && DEDICATED_HOOK_DISPATCH_ENABLED.load(Ordering::Acquire)
+    {
+        let _guard = DedicatedHookActiveCallGuard::enter();
+        let ptr = DEDICATED_HOOK_TARGET_PTR.load(Ordering::Acquire);
+        if !ptr.is_null() {
+            let target = unsafe { &*ptr };
+            let info = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
+            let msg = wparam.0 as u32;
+            let is_key_up = msg == WM_KEYUP || msg == WM_SYSKEYUP || (info.flags.0 & KF_UP) != 0;
+            let _is_ext = (info.flags.0 & KF_EXTENDED) != 0;
+            let is_injected = (info.flags.0 & LLKHF_INJECTED.0) != 0;
+            let mut live_mod = 0u8;
+            unsafe {
+                if GetKeyState(0x11) < 0 {
+                    live_mod |= APP_MOD_MASK_CTRL;
+                }
+                if GetKeyState(0x12) < 0 {
+                    live_mod |= APP_MOD_MASK_ALT;
+                }
+                if GetKeyState(0x10) < 0 {
+                    live_mod |= APP_MOD_MASK_SHIFT;
+                }
+                if GetKeyState(0x5B) < 0 || GetKeyState(0x5C) < 0 {
+                    live_mod |= APP_MOD_MASK_WIN;
+                }
+            }
+            let ev = KeyboardHookEvent {
+                vk_code: info.vkCode,
+                scan_code: info.scanCode,
+                is_key_up,
+                is_injected,
+                extra_info: info.dwExtraInfo,
+                now_tick_ms: unsafe { GetTickCount64() },
+                live_logical_mod_mask: live_mod,
+            };
+            let outcome = target.keyboard.dispatch_event(ev);
+            if matches!(
+                outcome,
+                KeyboardDispatchOutcome::ConsumedByRemapper
+                    | KeyboardDispatchOutcome::ConsumedByArbitrator(_)
+                    | KeyboardDispatchOutcome::ConsumedByHotkey(_)
+            ) {
+                return windows::Win32::Foundation::LRESULT(1);
+            }
+        }
+    }
+    let hk = DEDICATED_KB_HHOOK_RAW.load(Ordering::Relaxed);
+    let hhook = (hk != 0).then_some(HHOOK(hk as *mut std::ffi::c_void));
+    unsafe { CallNextHookEx(hhook, code, wparam, lparam) }
+}
+
+unsafe extern "system" fn dedicated_low_level_mouse_proc(
+    code: i32,
+    wparam: windows::Win32::Foundation::WPARAM,
+    lparam: windows::Win32::Foundation::LPARAM,
+) -> windows::Win32::Foundation::LRESULT {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CallNextHookEx, GetMessageTime, HHOOK, LLMHF_INJECTED, MSLLHOOKSTRUCT,
+    };
+
+    if code >= 0
+        && lparam.0 != 0
+        && DEDICATED_HOOK_DISPATCH_ENABLED.load(Ordering::Acquire)
+    {
+        let _guard = DedicatedHookActiveCallGuard::enter();
+        let ptr = DEDICATED_HOOK_TARGET_PTR.load(Ordering::Acquire);
+        if !ptr.is_null() {
+            let target = unsafe { &*ptr };
+            let info = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
+            let ev = MouseHookEvent {
+                msg: wparam.0 as u32,
+                x: info.pt.x,
+                y: info.pt.y,
+                mouse_data: info.mouseData,
+                is_injected: (info.flags & LLMHF_INJECTED) != 0,
+                extra_info: info.dwExtraInfo,
+                timestamp_ms: unsafe { GetMessageTime() } as u32,
+            };
+            if target.mouse.dispatch_event(ev) {
+                return windows::Win32::Foundation::LRESULT(1);
+            }
+        }
+    }
+    let hk = DEDICATED_MOUSE_HHOOK_RAW.load(Ordering::Relaxed);
+    let hhook = (hk != 0).then_some(HHOOK(hk as *mut std::ffi::c_void));
+    unsafe { CallNextHookEx(hhook, code, wparam, lparam) }
+}
+
+/// 独立高优先级低级键鼠钩子输入线程 (`THREAD_PRIORITY_TIME_CRITICAL`)。
+pub struct DedicatedInputHookThread {
+    thread_id: Arc<std::sync::atomic::AtomicU32>,
+    join_handle: Option<std::thread::JoinHandle<()>>,
+    retired_target: *mut LockFreeHookTarget,
+}
+
+// SAFETY: `retired_target` 仅在输入线程彻底停止退出且 `DEDICATED_HOOK_ACTIVE_CALLS == 0` 后回收。
+unsafe impl Send for DedicatedInputHookThread {}
+
+impl DedicatedInputHookThread {
+    /// 启动独立 `THREAD_PRIORITY_TIME_CRITICAL` 线程安装 `WH_KEYBOARD_LL` 与 `WH_MOUSE_LL`。
+    pub fn start(
+        keyboard: Arc<crate::keyboard_hook::KeyboardHookEngine>,
+        mouse: Arc<MouseHookEngine>,
+    ) -> Result<Self, String> {
+        use windows::Win32::Foundation::{CloseHandle, HANDLE, HINSTANCE};
+        use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+        use windows::Win32::System::Threading::{
+            CreateEventW, GetCurrentThread, GetCurrentThreadId, SetEvent, SetThreadPriority,
+            THREAD_PRIORITY_TIME_CRITICAL, WaitForSingleObject,
+        };
+        use windows::Win32::UI::WindowsAndMessaging::{
+            DispatchMessageW, GetMessageW, HHOOK, MSG, SetWindowsHookExW, TranslateMessage,
+            UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL,
+        };
+
+        let target_box = Box::new(LockFreeHookTarget { keyboard, mouse });
+        let target_ptr = Box::into_raw(target_box);
+        let prev = DEDICATED_HOOK_TARGET_PTR.swap(target_ptr, Ordering::SeqCst);
+        if !prev.is_null() && DEDICATED_HOOK_ACTIVE_CALLS.load(Ordering::SeqCst) == 0 {
+            unsafe {
+                drop(Box::from_raw(prev));
+            }
+        }
+        DEDICATED_HOOK_DISPATCH_ENABLED.store(true, Ordering::Release);
+
+        let ready_ev = unsafe { CreateEventW(None, true, false, PCWSTR::null()) }
+            .map_err(|e| format!("CreateEventW 失败: {e}"))?;
+        let ready_raw = ready_ev.0 as usize;
+        let thread_id = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let tid_bg = Arc::clone(&thread_id);
+
+        let handle = std::thread::Builder::new()
+            .name("t3k-ll-input-hook".to_string())
+            .spawn(move || unsafe {
+                let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+                tid_bg.store(GetCurrentThreadId(), Ordering::Release);
+
+                let hinst = GetModuleHandleW(PCWSTR::null())
+                    .ok()
+                    .map(|m| HINSTANCE(m.0));
+                match SetWindowsHookExW(
+                    WH_KEYBOARD_LL,
+                    Some(dedicated_low_level_keyboard_proc),
+                    hinst,
+                    0,
+                ) {
+                    Ok(hk) => DEDICATED_KB_HHOOK_RAW.store(hk.0 as isize, Ordering::Release),
+                    Err(err) => {
+                        t3k_logging::t3k_error!("独立输入线程安装 WH_KEYBOARD_LL 失败: {err}")
+                    }
+                }
+                match SetWindowsHookExW(
+                    WH_MOUSE_LL,
+                    Some(dedicated_low_level_mouse_proc),
+                    hinst,
+                    0,
+                ) {
+                    Ok(hk) => DEDICATED_MOUSE_HHOOK_RAW.store(hk.0 as isize, Ordering::Release),
+                    Err(err) => {
+                        t3k_logging::t3k_error!("独立输入线程安装 WH_MOUSE_LL 失败: {err}")
+                    }
+                }
+
+                let _ = SetEvent(HANDLE(ready_raw as *mut std::ffi::c_void));
+
+                let mut msg = MSG::default();
+                while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+
+                let kb = DEDICATED_KB_HHOOK_RAW.swap(0, Ordering::AcqRel);
+                if kb != 0 {
+                    let _ = UnhookWindowsHookEx(HHOOK(kb as *mut std::ffi::c_void));
+                }
+                let ms = DEDICATED_MOUSE_HHOOK_RAW.swap(0, Ordering::AcqRel);
+                if ms != 0 {
+                    let _ = UnhookWindowsHookEx(HHOOK(ms as *mut std::ffi::c_void));
+                }
+                tid_bg.store(0, Ordering::Release);
+            })
+            .map_err(|e| format!("启动独立输入钩子线程失败: {e}"))?;
+
+        unsafe {
+            let _ = WaitForSingleObject(ready_ev, 3_000);
+            let _ = CloseHandle(ready_ev);
+        }
+
+        let kb_ok = DEDICATED_KB_HHOOK_RAW.load(Ordering::Acquire) != 0;
+        let ms_ok = DEDICATED_MOUSE_HHOOK_RAW.load(Ordering::Acquire) != 0;
+        t3k_logging::t3k_info!(
+            "全局独立高优先级输入线程已启动 (THREAD_PRIORITY_TIME_CRITICAL, kb_hook={}, mouse_hook={}, tid={})",
+            kb_ok,
+            ms_ok,
+            thread_id.load(Ordering::Acquire)
+        );
+
+        Ok(Self {
+            thread_id,
+            join_handle: Some(handle),
+            retired_target: target_ptr,
+        })
+    }
+
+    /// OS 关机快车道：零锁、零 join 阻塞，瞬间原子停发、脱钩并投递 `WM_QUIT`。
+    pub fn fast_detach_for_os_shutdown(&self) {
+        use windows::Win32::Foundation::{LPARAM, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            HHOOK, PostThreadMessageW, UnhookWindowsHookEx, WM_QUIT,
+        };
+
+        DEDICATED_HOOK_DISPATCH_ENABLED.store(false, Ordering::Release);
+        let kb = DEDICATED_KB_HHOOK_RAW.swap(0, Ordering::AcqRel);
+        if kb != 0 {
+            unsafe {
+                let _ = UnhookWindowsHookEx(HHOOK(kb as *mut std::ffi::c_void));
+            }
+        }
+        let ms = DEDICATED_MOUSE_HHOOK_RAW.swap(0, Ordering::AcqRel);
+        if ms != 0 {
+            unsafe {
+                let _ = UnhookWindowsHookEx(HHOOK(ms as *mut std::ffi::c_void));
+            }
+        }
+        let tid = self.thread_id.swap(0, Ordering::AcqRel);
+        if tid != 0 {
+            unsafe {
+                let _ = PostThreadMessageW(tid, WM_QUIT, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+
+    /// 正常优雅停止并回收目标指针（杜绝钩子线程 UAF）。
+    pub fn stop(mut self) {
+        self.stop_inner();
+    }
+
+    fn stop_inner(&mut self) {
+        use windows::Win32::Foundation::{LPARAM, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            HHOOK, PostThreadMessageW, UnhookWindowsHookEx, WM_QUIT,
+        };
+
+        DEDICATED_HOOK_DISPATCH_ENABLED.store(false, Ordering::Release);
+        let kb = DEDICATED_KB_HHOOK_RAW.swap(0, Ordering::AcqRel);
+        if kb != 0 {
+            unsafe {
+                let _ = UnhookWindowsHookEx(HHOOK(kb as *mut std::ffi::c_void));
+            }
+        }
+        let ms = DEDICATED_MOUSE_HHOOK_RAW.swap(0, Ordering::AcqRel);
+        if ms != 0 {
+            unsafe {
+                let _ = UnhookWindowsHookEx(HHOOK(ms as *mut std::ffi::c_void));
+            }
+        }
+        let tid = self.thread_id.swap(0, Ordering::AcqRel);
+        if tid != 0 {
+            unsafe {
+                let _ = PostThreadMessageW(tid, WM_QUIT, WPARAM(0), LPARAM(0));
+            }
+        }
+        if let Some(jh) = self.join_handle.take() {
+            let _ = jh.join();
+        }
+        if !self.retired_target.is_null() {
+            let _ = DEDICATED_HOOK_TARGET_PTR.compare_exchange(
+                self.retired_target,
+                std::ptr::null_mut(),
+                Ordering::SeqCst,
+                Ordering::Relaxed,
+            );
+            for _ in 0..100 {
+                if DEDICATED_HOOK_ACTIVE_CALLS.load(Ordering::SeqCst) == 0 {
+                    break;
+                }
+                std::hint::spin_loop();
+            }
+            if DEDICATED_HOOK_ACTIVE_CALLS.load(Ordering::SeqCst) == 0 {
+                unsafe {
+                    drop(Box::from_raw(self.retired_target));
+                }
+                self.retired_target = std::ptr::null_mut();
+            }
+        }
+    }
+}
+
+impl Drop for DedicatedInputHookThread {
+    fn drop(&mut self) {
+        self.stop_inner();
     }
 }
 

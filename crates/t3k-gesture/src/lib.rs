@@ -12,6 +12,7 @@ pub mod action;
 pub mod constants;
 pub mod double_click;
 pub mod geometry;
+pub mod hook_state;
 pub mod hot_corner;
 pub mod input_policy;
 pub mod module;
@@ -49,15 +50,36 @@ pub use hot_corner::{
     hotcorner_action_to_json, is_shared_monitor_boundary, parse_hotcorner_action_json,
     resolve_effective_hot_zone_profile, scale_hot_zone_dip,
 };
+pub use hook_state::{
+    GestureHookFilter, GestureHookPointClass, HookPlatformProbe, RAW_GESTURE_RING_CAPACITY,
+    RAW_PACKET_DOWN_SUPPRESSED_FLAG, RAW_PACKET_HAS_LEFT_TRUTH_FLAG,
+    RAW_PACKET_LEFT_HOLD_TRUTH_FLAG, RAW_PACKET_MESSAGE_MASK, RawGesturePacket, RawGestureRing,
+};
 pub use input_policy::{
-    GestureHudPosition, GesturePowerIsolationState, StrokeSuffixMask,
+    CloseTabFallbackPolicy, DEFAULT_PAUSE_CANCEL_MS, GESTURE_SPEECHLESS_MARKER,
+    GESTURE_SPEECHLESS_THRESHOLD_MS, GestureBypassModifier, GestureHudPosition,
+    GesturePowerIsolationState, GestureTargetMode, PAUSE_CANCEL_JITTER_RADIUS_SQ,
+    PRO_RIGHT_CLICK_APP_PROCESSES, ROCKER_CODE_LEFT_MIDDLE, ROCKER_CODE_LEFT_RIGHT,
+    ROCKER_CODE_RIGHT_LEFT, ROCKER_CODE_RIGHT_MIDDLE, StrokeSuffixMask,
     TrackingSecondaryButtonDecision, TrackingWheelDecision, allows_bare_right_code_fallback,
-    cancels_gesture_tracking, canonical_stroke_suffix_code, compute_gesture_hud_center,
+    can_trigger_left_middle_rocker, can_trigger_left_right_rocker, can_trigger_right_left_rocker,
+    can_trigger_right_middle_rocker, can_trigger_stroke_suffix, cancels_gesture_tracking,
+    canonical_stroke_suffix_code, compute_gesture_hud_center, compute_stepped_trail_surface_bounds,
     decide_tracking_secondary_button_down, decide_tracking_wheel_event,
-    extract_stroke_suffix_from_code, format_full_gesture_code, is_direction_track_segment,
-    is_edge_middle_click_allowed, is_gesture_exempt_interactive_class_name,
-    is_gesture_trigger_down, is_in_place_wheel_rocker_combo_active,
-    is_left_button_gesture_allowed, is_system_transient_shell_menu_class_name, trigger_up_for,
+    edge_middle_click_mask_for_zone, edge_slide_mask_for_zone, edge_wheel_mask_for_zone,
+    extract_stroke_suffix_from_code, format_full_gesture_code, has_moved_beyond_pause_anchor,
+    is_desktop_switch_throttled, is_direction_track_segment, is_edge_middle_click_allowed,
+    is_edge_middle_slide_allowed, is_gesture_exempt_interactive_class_name,
+    is_gesture_pass_through_class_name, is_gesture_trigger_down,
+    is_in_place_wheel_rocker_combo_active, is_left_button_gesture_allowed,
+    is_productivity_toolkit_class_name, is_professional_right_click_app_process,
+    is_remote_or_vm_client_process, is_system_transient_shell_menu_class_name,
+    is_taskbar_host_class_name, is_within_rocker_left_move_limit, key_stroke_should_close_window,
+    required_edge_trigger_key_for_upper_code, should_bypass_foreground_event_mask,
+    should_bypass_hook_for_target_window, should_ignore_tracking_move,
+    should_trigger_initial_timeout, should_trigger_pause_cancel, should_watchdog_abort_gesture,
+    stroke_suffix_code_for_event, stroke_suffix_mask_bit_for_event,
+    stroke_suffix_mask_bit_for_name, trigger_up_for,
 };
 pub use module::{GestureFeatureModule, GestureSettingsSnapshot};
 pub use pacer::{
@@ -65,7 +87,9 @@ pub use pacer::{
 };
 pub use profile::{
     EffectiveMappingOrigin, EffectiveMappingResult, GestureProfile, TriggerModeState,
+    compute_active_trigger_mask, compute_bound_stroke_suffix_mask, compute_rocker_bound_flags,
     migrate_legacy_browser_profile_dr, resolve_effective_action, resolve_effective_mapping,
+    resolve_special_target_bypass,
 };
 pub use recognizer::{
     CompiledDirectionTemplate, Direction, GestureRecognizer, GestureResult, GestureSpatialContext,

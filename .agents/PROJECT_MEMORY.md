@@ -28,6 +28,20 @@
 
 ## 1. 近期核心架构决策与业务暗坑记录 (`v1.7.18` ~ `v1.7.25+`)
 
+### [2026-12-28] 鼠标手势全链路对标 `v1.7.25` 深度审计与四线程无锁系统级重构 (`feat/rust-full-rewrite`)
+- **1. 导致「右键卡死 / 动两下卡死 / 轨迹停顿误杀与抽搐」的 6 重核心根因**：
+  - ① 旧 `runtime_wiring.rs` 在 `MouseSlotKind::Gesture` 回调末尾返回 `ev.msg == 0x0200`，按住右键移动鼠标即直接吞掉 Windows `WM_MOUSEMOVE` 将物理光标钉死；
+  - ② `WH_MOUSE_LL` / `WH_KEYBOARD_LL` 错误挂载在主 UI / 托盘 / 剪贴板消息循环线程而非原版独立 `THREAD_PRIORITY_TIME_CRITICAL` 输入线程，且 `WH_MOUSE_LL` 热路径同步抢多把 `Mutex`、拼 JSON、调 NamedPipe IPC、在 `MouseActivity` 中调用 `EnumDisplayMonitors`；`hot_corner.rs` 未命中触发角动作时误返回 `show_zone_indicator (true)` 吞掉鼠标右键；
+  - ③ 缺失原版两阶段 `DOWN -> 10ms -> UP` 重放（Win11 XAML/InputSite 丢弃 0ms 同帧双包）、缺失 `#331 ReinjectFailureGuard` 熔断自动恢复原生右键，且缺失任务栏/桌面/系统托盘菜单/自身浮层/全屏游戏/远控 VM/32 款专业 CAD·UG·EDA·3D 应用 0ms 原生放行；
+  - ④ `BuiltinCommand` 与老用户 `config.json` / GPUI 设置页数值编号（`0..=62`）错位且仅加载部分设置字段；
+  - ⑤ P3 轨迹热路径违规在 `WH_MOUSE_LL` 吞掉按键态下使用 `GetAsyncKeyState(trigger_vk)` 220ms 误杀正在画的手势（违背 `GestureInputPolicy.h:113` 内核不更新 `gafAsyncKeyState` 铁律），且每收到 1 点即全屏截屏跑 CPU 高斯模糊并移动窗口原点引起严重掉帧与抽搐。
+- **2. 系统级无锁重构与 1:1 特性对齐 (`t3k-gesture/{hook_state,input_policy,reinject_guard,action,profile,module}.rs`, `t3k-hooks/mouse_hook.rs`, `t3k-app/gesture_runtime/{mod,engine,win32_probe}.rs`, `runtime_wiring.rs`, `hot_corner.rs`, `t3k-overlay-host/{main,ipc_dispatch,overlays/gesture_hotzone/mod}.rs`)**：
+  - **独立高优先级输入线程收口 (`DedicatedInputHookThread` @ `t3k-hooks/mouse_hook.rs`)**：`WH_KEYBOARD_LL` + `WH_MOUSE_LL` 独立运行于 `THREAD_PRIORITY_TIME_CRITICAL` 线程，热路径走 `AtomicPtr` + `HOOK_ACTIVE_CALLS` 无锁分派（0 锁 0 堆分配），天然受 Rule-R1（零阻塞）与 Rule-R8（全局唯一钩子）静态门禁双重守护；6 槽位全加 `AtomicBool` 1ns 快路径短路 + `try_lock()`、`TOOLS3000_ALLOW_INJECTED_MOUSE` 改为 `OnceLock<bool>` 缓存；
+  - **Wait-Free SPSC + 四线程异步运行时 (`GestureHookFilter` + `GestureRuntime`)**：4096 槽缓存行对齐无锁环形缓冲将 24B 事件包极速送往 `t3k-gesture-dispatch` (`HIGHEST`) / `t3k-gesture-action` / `t3k-gesture-context` (`HIGHEST`) / `t3k-gesture-watchdog` 四条独立后台线程；`WM_MOUSEMOVE` 恒返回 `false`；完整复刻 4 组摇杆 + 6px 防误伤 + `#332` 权威左键快照自愈、7 种轨迹末端后缀 + 成对 UP 吞噬、临时绕行修饰键、`ignoreNext`、四边 4dp 边缘滑动/滚轮/中键单击、120ms 虚拟桌面防抖、两阶段重放 + `#331` 熔断、40ms 关窗闭环、`VK_F24` 防 `SC_KEYMENU`、无标签窗 `Ctrl+W` 升格关窗、32 款 CAD/UG/EDA/3D + 远控 VM 0ms 放行、10s 无语彩蛋、停顿取消 (`400..=2000ms`, 默认 `700ms`) 与 `BuiltinCommand` `from_cpp_index`/`from_json_compat` 无损兼容；
+  - **P3 零截屏阶梯表面与乱序代际防残影**：彻底删除 `GetAsyncKeyState` 220ms 误杀看门狗与每帧截屏高斯模糊，改用零截屏 `present_layered_d2d_window` + `compute_stepped_trail_surface_bounds` 1024×1024 阶梯预分配原点锁定 + 主循环单帧合批 `flush_dirty_render()`；引入 `ended_epoch` 与冷启 `t3k-gest-wake` 同代际校验，从数学上杜绝冷启期间提前松手导致的迟到 `TrailBegin` 幽灵残留。
+- **3. 实机双进程量化实测基线**：
+  - 零打扰全真双进程压测（`GestureRuntime` 4 线程 + 真实 Release `Tools3000_Overlay.exe` + OVERLAPPED 双工管道）：`1002` 次无锁底层钩子回调总耗时 **`376.8 µs`**（均值 `0.37 µs/次`、`WM_MOUSEMOVE` 0 吞移动）、`450ms` 中途停顿期轨迹窗 100% 持续可见、松手与 1000Hz 千点圆周及 15 次连击后均 100% 零残留；独立靶窗实测 8/8 右键单击精准重放、0 轨迹闪点、前台 `vmware.exe` 0ms 自动直通；`Tools3000.exe --probe-startup` 实锤 0 重型 DLL 预载，16/16 静态门禁、`clippy -D warnings` 及全部核心单测全绿。
+
 ### [2026-12-28] 实机性能/内存/手势驻留专项根治 (`feat/rust-full-rewrite`)
 - **1. 鼠标手势轨迹永远驻留不消失根治 (`overlays/gesture_hotzone/mod.rs`, `ipc_dispatch.rs`, `overlay-host/src/main.rs`, `runtime_wiring.rs`)**：
   - 彻底移除 `overlay-host/src/main.rs` 主循环在 `gt.visible` 期间将普通无按键 `MouseMove` 输入流灌入 `GestureTrailOverlay::consume_stream_points` 的致命缺陷（该缺陷在淡出期间持续清零 `fade_started_ms` 使轨迹永不消失）；

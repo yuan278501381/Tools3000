@@ -36,7 +36,7 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetSystemMetrics, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
     IDI_APPLICATION, IMAGE_ICON, IsWindowVisible, LR_DEFAULTCOLOR, LR_SHARED, LoadIconW,
-    LoadImageW, SM_CXSMICON, SM_CYSMICON, WM_LBUTTONDOWN, WM_MOUSEHWHEEL, WM_MOUSEWHEEL,
+    LoadImageW, SM_CXSMICON, SM_CYSMICON, WM_LBUTTONDOWN, WM_MOUSEWHEEL,
     WM_RBUTTONDOWN,
 };
 use windows::core::{BOOL, PCWSTR};

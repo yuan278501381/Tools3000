@@ -11,8 +11,7 @@ use t3k_actions::BuiltinCommandBus;
 use t3k_clipboard::{ClipboardManager, DebounceDecision, ScopedClipboardSession};
 use t3k_config::{ConfigStore, PersistedConfigManager, constants::WILDCARD_NOTIFICATION_KEY};
 use t3k_gesture::{
-    GestureRecognizer, HotZone, MonitorRectInfo, MouseEventType, RecognizerConfig,
-    WindowScopeContext, module::GestureSharedState,
+    HotZone, MonitorRectInfo, module::GestureSharedState,
 };
 use t3k_hooks::constants::*;
 use t3k_hooks::{
@@ -31,18 +30,13 @@ use t3k_remapper::*;
 use t3k_system::{AtomicInputStats, EventBus, RuntimeCapabilitiesHub};
 use t3k_text_expander::*;
 use t3k_tray::{TrayIconController, TrayLeftClickFeature, TrayWindowEvent};
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HINSTANCE, HWND, WAIT_OBJECT_0};
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, WAIT_OBJECT_0};
 use windows::Win32::System::Threading::WaitForSingleObject;
-use windows::Win32::UI::WindowsAndMessaging::{
-    HHOOK, SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL,
-};
-use windows::core::PCWSTR;
 
 use super::compliance_guard::ComplianceGuard;
-use super::input_exec::{
-    self, LiveHookDispatchTarget, live_hook_slot, low_level_keyboard_proc, low_level_mouse_proc,
-};
+use super::gesture_runtime::GestureRuntime;
+use super::input_exec;
+use t3k_hooks::DedicatedInputHookThread;
 pub(crate) use super::input_exec::{monotonic_epoch_ms, monotonic_ms};
 use super::managed_registry::{ManagedChildRegistry, ResidentExitAction, ResidentRole};
 use super::pin_session_ssot::OverlaySessionLedger;
@@ -71,19 +65,8 @@ unsafe extern "system" {
     fn GetClipboardSequenceNumber() -> u32;
 }
 
-#[derive(Default)]
-struct GestureHookSession {
-    active_trigger: Option<MouseEventType>,
-    start_x: i32,
-    start_y: i32,
-    trail_started: bool,
-    trail_epoch: u64,
-    last_trail_ms: u64,
-    profile_name: Option<String>,
-}
-
-/// P1 全量运行时接线协调器（承载真实配置持久化、托盘、剪贴板监听、33 全局热键、1000Hz 钩子、
-/// 合规保护、受管子进程注册表、贴图 SSOT、视觉广播与多客户端 CLI 控制管道）。
+/// P1 全量运行时接线协调器（承载真实配置持久化、托盘、剪贴板监听、33 全局热键、1000Hz 独立线程钩子、
+/// 四线程无锁手势运行时、合规保护、受管子进程注册表、贴图 SSOT、视觉广播与多客户端 CLI 控制管道）。
 pub struct P1RuntimeCoordinator {
     namespace: RuntimeNamespace,
     data_dir: PathBuf,
@@ -112,8 +95,8 @@ pub struct P1RuntimeCoordinator {
     text_expander_mgr: Arc<TextExpanderManager>,
     text_expander_matcher: Arc<Mutex<(u64, TextExpanderMatcher)>>,
     gesture_shared: Arc<GestureSharedState>,
-    gesture_recognizer: Arc<Mutex<GestureRecognizer>>,
-    gesture_session: Arc<Mutex<GestureHookSession>>,
+    gesture_runtime: Mutex<Option<Arc<GestureRuntime>>>,
+    input_hook_thread: Mutex<Option<DedicatedInputHookThread>>,
     keycast_state: Arc<Mutex<KeycastStateMachine>>,
     cached_fg_context: Arc<Mutex<(usize, String, String)>>,
     input_stream_ring: Mutex<Option<InputStreamRingHost>>,
@@ -124,14 +107,12 @@ pub struct P1RuntimeCoordinator {
     dialog_win32_host: Mutex<Option<crate::dialog_win32_host::DialogWin32HostHandle>>,
     app_volume: Arc<t3k_capture_record::AppVolumeController>,
     audio_bridge: Arc<crate::audio_bridge::RecordingAudioBridge>,
-    gesture_packet_count: AtomicU64,
+    gesture_packet_count: Arc<AtomicU64>,
     latest_cursor_xy: Mutex<Option<(i32, i32)>>,
     hot_corner_tracker: Mutex<HotCornerRuntimeTracker>,
     cached_monitors: Mutex<(u64, Vec<MonitorRectInfo>)>,
     bound_hwnd: AtomicIsize,
     clipboard_listener_installed: AtomicBool,
-    kb_hhook: AtomicIsize,
-    mouse_hhook: AtomicIsize,
     last_visual_rev: AtomicU64,
     overlay_watcher_gen: AtomicU64,
     shutting_down: AtomicBool,
@@ -275,9 +256,6 @@ impl P1RuntimeCoordinator {
         init_matcher.set_rules(init_rules);
 
         let gesture_shared = Arc::new(GestureSharedState::new());
-        let gesture_recognizer = Arc::new(Mutex::new(GestureRecognizer::new(
-            RecognizerConfig::default(),
-        )));
         let keycast_state = Arc::new(Mutex::new(KeycastStateMachine::new(
             KeycastSettings::default(),
         )));
@@ -352,8 +330,8 @@ impl P1RuntimeCoordinator {
             text_expander_mgr,
             text_expander_matcher: Arc::new(Mutex::new((init_fp, init_matcher))),
             gesture_shared,
-            gesture_recognizer,
-            gesture_session: Arc::new(Mutex::new(GestureHookSession::default())),
+            gesture_runtime: Mutex::new(None),
+            input_hook_thread: Mutex::new(None),
             keycast_state,
             cached_fg_context: Arc::new(Mutex::new((0, String::new(), String::new()))),
             input_stream_ring: Mutex::new(input_stream_ring),
@@ -364,20 +342,29 @@ impl P1RuntimeCoordinator {
             dialog_win32_host: Mutex::new(None),
             app_volume,
             audio_bridge,
-            gesture_packet_count: AtomicU64::new(0),
+            gesture_packet_count: Arc::new(AtomicU64::new(0)),
             latest_cursor_xy: Mutex::new(None),
             hot_corner_tracker: Mutex::new(HotCornerRuntimeTracker::default()),
             cached_monitors: Mutex::new((0, Vec::new())),
             bound_hwnd: AtomicIsize::new(0),
             clipboard_listener_installed: AtomicBool::new(false),
-            kb_hhook: AtomicIsize::new(0),
-            mouse_hhook: AtomicIsize::new(0),
             last_visual_rev: AtomicU64::new(0),
             overlay_watcher_gen: AtomicU64::new(0),
             shutting_down: AtomicBool::new(false),
             cf_html_id: register_clipboard_fmt("HTML Format"),
             cf_rtf_id: register_clipboard_fmt("Rich Text Format"),
         });
+
+        let c_hk_cb = Arc::clone(&coord);
+        let gesture_rt = GestureRuntime::new(
+            Arc::clone(&coord.gesture_shared),
+            Arc::clone(&coord.registry),
+            Arc::clone(&coord.bridge),
+            Arc::clone(&coord.actions_bus),
+            Arc::new(move |hk_name| c_hk_cb.dispatch_named_hotkey_action(hk_name)),
+            Arc::clone(&coord.gesture_packet_count),
+        );
+        *coord.gesture_runtime.lock().unwrap_or_else(|p| p.into_inner()) = Some(gesture_rt);
 
         coord.register_thirty_three_global_hotkeys(&coord.hotkeys);
         coord.hotkeys.sync_policies_from_config(&coord.config_store);
@@ -538,7 +525,15 @@ impl P1RuntimeCoordinator {
         // 4. 启动多客户端 CliControlPipeServer（严格不唤醒 SearchService）
         self.start_cli_control_pipe();
 
-        // 5. 安装 1000Hz WH_KEYBOARD_LL / WH_MOUSE_LL 低级钩子与 DialogWin32Host
+        // 5. 启动四线程无锁手势运行时 + 独立 TIME_CRITICAL WH_KEYBOARD_LL/WH_MOUSE_LL 输入线程 + DialogWin32Host
+        if let Some(rt) = self
+            .gesture_runtime
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+        {
+            rt.start();
+        }
         self.install_win32_hooks();
         if let Some(dlg_mod) = self.dialog_module.read().ok().and_then(|g| g.clone()) {
             let reg_dlg = Arc::clone(&self.registry);
@@ -640,6 +635,24 @@ impl P1RuntimeCoordinator {
         &self,
     ) -> std::sync::MutexGuard<'_, HotCornerRuntimeTracker> {
         self.hot_corner_tracker.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// 供 `WH_MOUSE_LL` 触发角热路径非阻塞读取当前活跃热区（0 阻塞、`try_lock` 瞬退）。
+    pub(crate) fn try_read_active_hot_zone_fast(&self) -> Option<(HotZone, String)> {
+        let g = self.hot_corner_tracker.try_lock().ok()?;
+        if g.active_zone == HotZone::None {
+            return None;
+        }
+        Some((g.active_zone, g.active_monitor_id.clone()))
+    }
+
+    /// 休眠/会话变更时立即取消活跃手势追踪，防止锁屏唤醒后钩子残留触发态。
+    pub fn cancel_active_gesture(&self) {
+        if let Ok(g) = self.gesture_runtime.lock()
+            && let Some(ref rt) = *g
+        {
+            rt.cancel_active_gesture();
+        }
     }
 
     pub(crate) fn cached_monitors_snapshot<F>(&self, fetch: F) -> Vec<MonitorRectInfo>
@@ -925,7 +938,7 @@ impl P1RuntimeCoordinator {
             })),
         );
 
-        // 鼠标槽 5 (MouseRemap)：共享 MouseRemapperController + 真实鼠标/键鼠/程序执行
+        // 鼠标槽 5 (MouseRemap)：共享 MouseRemapperController（try_lock 非阻塞快路径，杜绝钩子线程抢锁）
         let m_remap = Arc::clone(&self.mouse_remapper);
         let fg_ms = Arc::clone(&self.cached_fg_context);
         let bus_ms = Arc::clone(&self.actions_bus);
@@ -934,11 +947,14 @@ impl P1RuntimeCoordinator {
             MouseSlotKind::MouseRemap,
             input_context_bits::DEFAULT_MOUSE_BYPASS_MASK,
             Some(Arc::new(move |ev| {
-                if ev.extra_info == TAG_INTERNAL_MOUSE || ev.extra_info == TAG_REMAPPER_OUTPUT {
+                if ev.msg == 0x0200
+                    || ev.extra_info == TAG_INTERNAL_MOUSE
+                    || ev.extra_info == TAG_REMAPPER_OUTPUT
+                {
                     return false;
                 }
                 let (_, fg_exe, _) = fg_ms
-                    .lock()
+                    .try_lock()
                     .map(|g| g.clone())
                     .unwrap_or_else(|_| (0, String::new(), String::new()));
                 let dec = m_remap.on_mouse_message(
@@ -956,356 +972,35 @@ impl P1RuntimeCoordinator {
             })),
         );
 
-        // 鼠标槽 7 (Gesture)：共享 GestureSharedState 触发阈值/轨迹推送到 P3 + 识别动作执行
-        let g_shared = Arc::clone(&self.gesture_shared);
-        let g_rec = Arc::clone(&self.gesture_recognizer);
-        let g_sess = Arc::clone(&self.gesture_session);
-        let fg_g = Arc::clone(&self.cached_fg_context);
-        let reg_g = Arc::clone(&self.registry);
-        let br_g = Arc::clone(&self.bridge);
-        let bus_g = Arc::clone(&self.actions_bus);
-        let hk_self = Arc::clone(self);
-        self.arbitrator.set_mouse_slot(
-            MouseSlotKind::Gesture,
-            input_context_bits::DEFAULT_MOUSE_BYPASS_MASK
-                | input_context_bits::CAPTURE_OVERLAY
-                | input_context_bits::SCROLL_OVERLAY,
-            Some(Arc::new(move |ev| {
-                if ev.extra_info == TAG_INTERNAL_MOUSE || ev.extra_info == TAG_REMAPPER_OUTPUT {
-                    return false;
-                }
-                hk_self.gesture_packet_count.fetch_add(1, Ordering::Relaxed);
-                if !g_shared.is_enabled_atomic() || g_shared.is_effectively_paused(monotonic_epoch_ms()) {
-                    return false;
-                }
-                let settings = g_shared.settings_snapshot();
-                let ev_kind = input_exec::win32_msg_to_gesture_event(ev.msg, ev.mouse_data);
-                let (hwnd, fg_exe, fg_cls) = fg_g
-                    .lock()
-                    .map(|g| g.clone())
-                    .unwrap_or_else(|_| (0, String::new(), String::new()));
-
-                // 左键首击中断正在进行的手势：强制自愈并放行左键点击
-                if ev.msg == 0x0201 {
-                    let interrupted = if let Ok(mut sess) = g_sess.lock()
-                        && sess.active_trigger.is_some()
-                    {
-                        sess.active_trigger = None;
-                        sess.trail_started = false;
-                        sess.profile_name = None;
-                        true
-                    } else {
-                        false
-                    };
-                    if interrupted {
-                        if let Ok(mut rec) = g_rec.lock() {
-                            rec.reset();
-                        }
-                        let _ = reg_g.send_resident_envelope(
-                            ResidentRole::OverlayHost,
-                            &HostEnvelope::cmd("gesture", "trailCancel", json!({})),
-                            OutboundPriority::ControlHigh,
-                        );
-                        t3k_info!("手势追踪已取消: 左键首击打断并还原为普通点击");
-                    }
-                    return false;
-                }
-
-                if let Some(down_kind) = ev_kind
-                    && input_exec::is_gesture_trigger_down(down_kind, settings.trigger_mode)
-                {
-                    if g_shared.reinject_guard().is_button_tripped(down_kind) {
+        // 鼠标槽 7 (Gesture)：100% 纯原子无锁直通 GestureHookFilter -> Wait-Free SPSC 环形缓冲，
+        // 彻底与 4 条后台手势线程隔离，0 互斥锁、0 堆分配、0 IPC、WM_MOUSEMOVE 恒返回 false！
+        if let Some(gesture_rt) = self
+            .gesture_runtime
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+        {
+            self.arbitrator.set_mouse_slot(
+                MouseSlotKind::Gesture,
+                input_context_bits::DEFAULT_MOUSE_BYPASS_MASK
+                    | input_context_bits::CAPTURE_OVERLAY
+                    | input_context_bits::SCROLL_OVERLAY,
+                Some(Arc::new(move |ev| {
+                    if ev.extra_info == TAG_INTERNAL_MOUSE || ev.extra_info == TAG_REMAPPER_OUTPUT {
                         return false;
                     }
-                    let scope_ctx = WindowScopeContext {
-                        hwnd,
-                        process_name: fg_exe.clone(),
-                        class_name: fg_cls,
-                        ..Default::default()
-                    };
-                    let Some(profile_name) = g_shared.scope_engine().evaluate(&scope_ctx) else {
-                        return false;
-                    };
-                    let profile_opt = (!profile_name.is_empty()).then_some(profile_name);
-                    if let Ok(mut sess) = g_sess.lock() {
-                        sess.active_trigger = Some(down_kind);
-                        sess.start_x = ev.x;
-                        sess.start_y = ev.y;
-                        sess.trail_started = false;
-                        sess.trail_epoch = sess.trail_epoch.saturating_add(1).max(1);
-                        sess.last_trail_ms = u64::from(ev.timestamp_ms);
-                        sess.profile_name = profile_opt;
-                    }
-                    if let Ok(mut rec) = g_rec.lock() {
-                        let rcfg = RecognizerConfig {
-                            min_segment_distance: settings.min_segment_distance.max(6),
-                            enable_scribble_cancel: settings.enable_scribble_cancel,
-                            ..Default::default()
-                        };
-                        rec.set_config(rcfg);
-                        rec.reset();
-                        rec.add_point(ev.x, ev.y);
-                    }
-                    return true;
-                }
-
-                let mut active_down = None;
-                let mut should_send_begin = false;
-                let mut should_send_point = false;
-                let mut start_pt = (0, 0);
-                let mut cur_epoch = 0u64;
-                let mut cur_profile: Option<String> = None;
-                let mut release_info: Option<(bool, Option<String>)> = None;
-
-                if let Ok(mut sess) = g_sess.lock()
-                    && let Some(down) = sess.active_trigger
-                {
-                    active_down = Some(down);
-                    cur_epoch = sess.trail_epoch;
-                    cur_profile = sess.profile_name.clone();
-                    if ev.msg == 0x0200 {
-                        let dx = (ev.x - sess.start_x) as f64;
-                        let dy = (ev.y - sess.start_y) as f64;
-                        let threshold = f64::from(settings.min_segment_distance.max(6));
-                        if !sess.trail_started && dx.hypot(dy) >= threshold {
-                            sess.trail_started = true;
-                            should_send_begin = true;
-                            start_pt = (sess.start_x, sess.start_y);
-                        } else if sess.trail_started
-                            && u64::from(ev.timestamp_ms).saturating_sub(sess.last_trail_ms) >= 8
-                        {
-                            sess.last_trail_ms = u64::from(ev.timestamp_ms);
-                            should_send_point = true;
-                        }
-                    } else if let Some(up_kind) = ev_kind
-                        && input_exec::is_matching_gesture_up(down, up_kind)
-                    {
-                        let started = sess.trail_started;
-                        let prof = sess.profile_name.take();
-                        sess.active_trigger = None;
-                        sess.trail_started = false;
-                        release_info = Some((started, prof));
-                    }
-                }
-
-                if active_down.is_none() {
-                    return false;
-                }
-
-                let trigger_vk: u16 = match active_down {
-                    Some(MouseEventType::RightDown) => 0x02,  // VK_RBUTTON
-                    Some(MouseEventType::MiddleDown) => 0x04, // VK_MBUTTON
-                    Some(MouseEventType::X1Down) => 0x05,     // VK_XBUTTON1
-                    Some(MouseEventType::X2Down) => 0x06,     // VK_XBUTTON2
-                    _ => 0x02,
-                };
-
-                if should_send_begin {
-                    t3k_info!("手势追踪开始: x={}, y={}", start_pt.0, start_pt.1);
-                }
-                let mut live_code = String::new();
-                let mut live_hud = String::new();
-                let mut live_cancelled = false;
-                if (ev.msg == 0x0200 || should_send_begin)
-                    && let Ok(mut rec) = g_rec.lock()
-                {
-                    rec.add_point(ev.x, ev.y);
-                    if should_send_begin || should_send_point {
-                        live_cancelled = rec.is_scribble_canceled();
-                        let dirs = rec.current_directions_simplified();
-                        if !dirs.is_empty() {
-                            live_code = t3k_gesture::directions_to_code(&dirs);
-                            if !live_cancelled
-                                && let Some(act) = g_shared.resolve_action(cur_profile.as_deref(), &live_code)
-                            {
-                                live_hud = if !act.description.trim().is_empty() {
-                                    act.description.trim().to_string()
-                                } else {
-                                    act.name.trim().to_string()
-                                };
-                            }
-                        }
-                    }
-                }
-                if should_send_begin && settings.show_trail {
-                    let env = HostEnvelope::cmd(
-                        "gesture",
-                        "trailBegin",
-                        json!({
-                            "epoch": cur_epoch,
-                            "points": [[start_pt.0, start_pt.1], [ev.x, ev.y]],
-                            "code": live_code,
-                            "hudLabel": live_hud,
-                            "triggerVk": trigger_vk,
-                            "showTrail": true,
-                        }),
-                    );
-                    if !reg_g.send_resident_envelope(
-                        ResidentRole::OverlayHost,
-                        &env,
-                        OutboundPriority::Normal,
-                    ) {
-                        let reg_bg = Arc::clone(&reg_g);
-                        let br_bg = Arc::clone(&br_g);
-                        let sess_bg = Arc::clone(&g_sess);
-                        let rec_bg = Arc::clone(&g_rec);
-                        let ts = u64::from(ev.timestamp_ms);
-                        let _ = thread::Builder::new().name("t3k-gest-wake".into()).spawn(move || {
-                            if reg_bg
-                                .ensure_resident(ResidentRole::OverlayHost, Some(br_bg), None, true, ts)
-                                .is_ok()
-                            {
-                                // 代际守卫：仅当同一笔手势仍处于按住绘制中才补发全量点位，严禁向已松开的手势迟发孤儿 trailBegin！
-                                let still_active = sess_bg.lock().ok().is_some_and(|s| {
-                                    s.trail_epoch == cur_epoch
-                                        && s.active_trigger.is_some()
-                                        && s.trail_started
-                                });
-                                if still_active {
-                                    let pts_json: Vec<serde_json::Value> = rec_bg
-                                        .lock()
-                                        .ok()
-                                        .map(|r| {
-                                            r.points()
-                                                .iter()
-                                                .map(|p| json!([p.x, p.y]))
-                                                .collect()
-                                        })
-                                        .unwrap_or_else(|| vec![json!([start_pt.0, start_pt.1])]);
-                                    let replay = HostEnvelope::cmd(
-                                        "gesture",
-                                        "trailBegin",
-                                        json!({
-                                            "epoch": cur_epoch,
-                                            "points": pts_json,
-                                            "code": "",
-                                            "hudLabel": "",
-                                            "triggerVk": trigger_vk,
-                                            "showTrail": true,
-                                        }),
-                                    );
-                                    let _ = reg_bg.send_resident_envelope(
-                                        ResidentRole::OverlayHost,
-                                        &replay,
-                                        OutboundPriority::Normal,
-                                    );
-                                }
-                            }
-                        });
-                    }
-                }
-                if should_send_point && settings.show_trail {
-                    let _ = reg_g.send_resident_envelope(
-                        ResidentRole::OverlayHost,
-                        &HostEnvelope::cmd(
-                            "gesture",
-                            "trailPoint",
-                            json!({
-                                "epoch": cur_epoch,
-                                "points": [[ev.x, ev.y]],
-                                "code": live_code,
-                                "hudLabel": live_hud,
-                                "cancelled": live_cancelled,
-                            }),
-                        ),
-                        OutboundPriority::Normal,
-                    );
-                }
-
-                if let Some((trail_started, prof_opt)) = release_info {
-                    if !trail_started {
-                        if let Ok(mut rec) = g_rec.lock() {
-                            rec.reset();
-                        }
-                        if let Some(down) = active_down {
-                            thread::spawn(move || input_exec::reinject_gesture_trigger_click(down));
-                        }
-                        return true;
-                    }
-                    let finalized = if let Ok(mut rec) = g_rec.lock() {
-                        let res = rec.finalize();
-                        rec.reset();
-                        res
-                    } else {
-                        None
-                    };
-                    if let Some(res) = finalized
-                        && !g_shared.consume_ignore_next()
-                    {
-                        let prof_str = prof_opt.as_deref().unwrap_or("default");
-                        let action_opt = g_shared.resolve_action(prof_opt.as_deref(), &res.code);
-                        let hud_label = action_opt
-                            .as_ref()
-                            .map(|a| {
-                                if !a.description.trim().is_empty() {
-                                    a.description.trim().to_string()
-                                } else {
-                                    a.name.trim().to_string()
-                                }
-                            })
-                            .filter(|s| !s.is_empty())
-                            .unwrap_or_else(|| res.code.clone());
-                        t3k_info!(
-                            "手势识别成功: code={}, profile={}, overlayPoints={}",
-                            res.code,
-                            prof_str,
-                            res.raw_points.len()
-                        );
-                        let _ = reg_g.send_resident_envelope(
-                            ResidentRole::OverlayHost,
-                            &HostEnvelope::cmd(
-                                "gesture",
-                                "trailEnd",
-                                json!({
-                                    "epoch": cur_epoch,
-                                    "code": res.code,
-                                    "hudLabel": hud_label,
-                                    "cancelled": false,
-                                }),
-                            ),
-                            OutboundPriority::ControlHigh,
-                        );
-                        if let Some(action) = action_opt {
-                            let hk_cb = Arc::clone(&hk_self);
-                            input_exec::execute_gesture_action(
-                                action,
-                                &bus_g,
-                                &br_g,
-                                move |hk_name| {
-                                    hk_cb.dispatch_named_hotkey_action(hk_name);
-                                },
-                            );
-                        }
-                    } else {
-                        let _ = reg_g.send_resident_envelope(
-                            ResidentRole::OverlayHost,
-                            &HostEnvelope::cmd(
-                                "gesture",
-                                "trailEnd",
-                                json!({
-                                    "epoch": cur_epoch,
-                                    "code": "",
-                                    "hudLabel": "",
-                                    "cancelled": true,
-                                }),
-                            ),
-                            OutboundPriority::ControlHigh,
-                        );
-                    }
-                    return true;
-                }
-                ev.msg == 0x0200
-            })),
-        );
+                    gesture_rt.on_low_level_mouse_event(ev)
+                })),
+            );
+        }
 
         let st_mouse = Arc::clone(&self.stats);
         let c_act = Arc::clone(self);
-        let last_hc_eval_ms = AtomicU64::new(0);
         self.arbitrator.set_mouse_slot(
             MouseSlotKind::MouseActivity,
             input_context_bits::SENSITIVE_PASSWORD_FIELD | input_context_bits::SESSION_LOCKED,
             Some(Arc::new(move |ev| {
-                c_act.gesture_packet_count.fetch_add(1, Ordering::Relaxed);
+                // 纯零阻塞活动统计（触发角悬停已由 80ms 主线程定时器安全评估，严禁在 WH_MOUSE_LL 热路径里调 EnumDisplayMonitors 或跨进程发管道！）
                 match ev.msg {
                     0x0201 => st_mouse.record_left_click(),
                     0x0204 => st_mouse.record_right_click(),
@@ -1314,15 +1009,6 @@ impl P1RuntimeCoordinator {
                         st_mouse.record_mouse_distance(1.0);
                         if let Ok(mut pt) = c_act.latest_cursor_xy.try_lock() {
                             *pt = Some((ev.x, ev.y));
-                        }
-                        let ts = u64::from(ev.timestamp_ms);
-                        let prev = last_hc_eval_ms.load(Ordering::Relaxed);
-                        if ts.saturating_sub(prev) >= 35
-                            && last_hc_eval_ms
-                                .compare_exchange(prev, ts, Ordering::AcqRel, Ordering::Relaxed)
-                                .is_ok()
-                        {
-                            runtime_inbound::poll_hot_corner_hover_tick(&c_act);
                         }
                     }
                     _ => {}
@@ -1687,49 +1373,35 @@ impl P1RuntimeCoordinator {
     }
 
     fn install_win32_hooks(&self) {
-        {
-            let mut slot = live_hook_slot().lock().unwrap_or_else(|p| p.into_inner());
-            *slot = Some(LiveHookDispatchTarget {
-                keyboard: Arc::clone(&self.keyboard_hook),
-                mouse: Arc::clone(&self.mouse_hook),
-            });
+        let mut slot = self
+            .input_hook_thread
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if slot.is_some() {
+            return;
         }
-
-        let hmod = unsafe { GetModuleHandleW(PCWSTR::null()) }.ok();
-        let hinst = hmod.map(|m| HINSTANCE(m.0));
-
-        if let Ok(hk_kb) =
-            unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(low_level_keyboard_proc), hinst, 0) }
-        {
-            self.kb_hhook.store(hk_kb.0 as isize, Ordering::Release);
-        } else {
-            t3k_error!("安装 WH_KEYBOARD_LL 低级钩子失败");
-        }
-
-        if let Ok(hk_ms) =
-            unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(low_level_mouse_proc), hinst, 0) }
-        {
-            self.mouse_hhook.store(hk_ms.0 as isize, Ordering::Release);
-        } else {
-            t3k_error!("安装 WH_MOUSE_LL 低级钩子失败");
+        match DedicatedInputHookThread::start(
+            Arc::clone(&self.keyboard_hook),
+            Arc::clone(&self.mouse_hook),
+        ) {
+            Ok(handle) => *slot = Some(handle),
+            Err(err) => t3k_error!("启动独立低级输入钩子线程失败: {err}"),
         }
     }
 
-    fn uninstall_win32_hooks(&self) {
-        let kb = self.kb_hhook.swap(0, Ordering::AcqRel);
-        if kb != 0 {
-            unsafe {
-                let _ = UnhookWindowsHookEx(HHOOK(kb as *mut c_void));
+    fn uninstall_win32_hooks(&self, is_os_shutdown: bool) {
+        let handle = self
+            .input_hook_thread
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take();
+        if let Some(h) = handle {
+            if is_os_shutdown {
+                h.fast_detach_for_os_shutdown();
+                std::mem::forget(h);
+            } else {
+                h.stop();
             }
-        }
-        let ms = self.mouse_hhook.swap(0, Ordering::AcqRel);
-        if ms != 0 {
-            unsafe {
-                let _ = UnhookWindowsHookEx(HHOOK(ms as *mut c_void));
-            }
-        }
-        if let Ok(mut slot) = live_hook_slot().lock() {
-            *slot = None;
         }
     }
 
@@ -1737,7 +1409,15 @@ impl P1RuntimeCoordinator {
     pub fn shutdown_and_flush(&self, is_os_shutdown: bool) {
         self.shutting_down.store(true, Ordering::Release);
         self.overlay_watcher_gen.fetch_add(1, Ordering::AcqRel);
-        self.uninstall_win32_hooks();
+        self.uninstall_win32_hooks(is_os_shutdown);
+        if let Some(rt) = self
+            .gesture_runtime
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+        {
+            rt.stop(is_os_shutdown);
+        }
 
         if self.clipboard_listener_installed.swap(false, Ordering::AcqRel) {
             let raw_hwnd = self.bound_hwnd.load(Ordering::Acquire);
@@ -1813,7 +1493,12 @@ impl P1RuntimeCoordinator {
 
 impl Drop for P1RuntimeCoordinator {
     fn drop(&mut self) {
-        self.uninstall_win32_hooks();
+        self.uninstall_win32_hooks(false);
+        if let Ok(mut g) = self.gesture_runtime.lock()
+            && let Some(rt) = g.take()
+        {
+            rt.stop(false);
+        }
         self.arbitrator.clear_stream_sink();
     }
 }
@@ -2145,8 +1830,8 @@ mod tests {
             text_expander_mgr: Arc::new(TextExpanderManager::default()),
             text_expander_matcher: Arc::new(Mutex::new((0, TextExpanderMatcher::new()))),
             gesture_shared: Arc::new(GestureSharedState::new()),
-            gesture_recognizer: Arc::new(Mutex::new(GestureRecognizer::new(RecognizerConfig::default()))),
-            gesture_session: Arc::new(Mutex::new(GestureHookSession::default())),
+            gesture_runtime: Mutex::new(None),
+            input_hook_thread: Mutex::new(None),
             keycast_state: Arc::new(Mutex::new(KeycastStateMachine::new(KeycastSettings::default()))),
             cached_fg_context: Arc::new(Mutex::new((0, String::new(), String::new()))),
             input_stream_ring: Mutex::new(None),
@@ -2157,14 +1842,12 @@ mod tests {
             dialog_win32_host: Mutex::new(None),
             app_volume: Arc::new(t3k_capture_record::AppVolumeController::new()),
             audio_bridge: Arc::new(crate::audio_bridge::RecordingAudioBridge::new()),
-            gesture_packet_count: AtomicU64::new(0),
+            gesture_packet_count: Arc::new(AtomicU64::new(0)),
             latest_cursor_xy: Mutex::new(None),
             hot_corner_tracker: Mutex::new(HotCornerRuntimeTracker::default()),
             cached_monitors: Mutex::new((0, Vec::new())),
             bound_hwnd: AtomicIsize::new(0),
             clipboard_listener_installed: AtomicBool::new(false),
-            kb_hhook: AtomicIsize::new(0),
-            mouse_hhook: AtomicIsize::new(0),
             last_visual_rev: AtomicU64::new(0),
             overlay_watcher_gen: AtomicU64::new(0),
             shutting_down: AtomicBool::new(false),

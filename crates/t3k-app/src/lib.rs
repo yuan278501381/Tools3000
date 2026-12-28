@@ -23,6 +23,7 @@ pub mod compliance_guard;
 pub mod composition;
 pub mod constants;
 pub mod dialog_win32_host;
+pub mod gesture_runtime;
 pub mod http_client;
 pub mod input_exec;
 pub mod managed_registry;

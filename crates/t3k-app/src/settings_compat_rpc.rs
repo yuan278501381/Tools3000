@@ -74,7 +74,7 @@ unsafe extern "system" {
         lpfnEnum: Option<unsafe extern "system" fn(*mut c_void, *mut c_void, *mut RECT, LPARAM) -> BOOL>,
         dwData: LPARAM,
     ) -> BOOL;
-    fn GetMonitorInfoW(hMonitor: *mut c_void, lpmi: *mut MonitorInfoExW) -> BOOL;
+    fn GetMonitorInfoW(hMonitor: *mut c_void, lpmi: *mut c_void) -> BOOL;
 }
 
 #[repr(C)]
@@ -731,7 +731,7 @@ unsafe extern "system" fn enum_monitors_proc(
         dw_flags: 0,
         sz_device: [0; 32],
     };
-    if !unsafe { GetMonitorInfoW(hmon, &mut mi) }.as_bool() {
+    if !unsafe { GetMonitorInfoW(hmon, (&mut mi as *mut MonitorInfoExW).cast()) }.as_bool() {
         return BOOL(1);
     }
     let dev_len = mi.sz_device.iter().position(|&c| c == 0).unwrap_or(mi.sz_device.len());

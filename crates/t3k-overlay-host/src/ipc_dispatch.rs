@@ -162,15 +162,20 @@ pub enum OverlayUiCommand {
         points: Vec<TrackPoint>,
         code: String,
         label: String,
+        recognized: bool,
         cancelled: bool,
     },
     GestureTrailEnd {
         epoch: u64,
         code: String,
         hud_label: String,
+        recognized: bool,
         cancelled: bool,
+        fade_enabled: bool,
     },
-    GestureTrailClear,
+    GestureTrailClear {
+        epoch: u64,
+    },
     HotZoneShow {
         zone: HotZone,
         monitor_rect: Option<RectI>,
@@ -810,12 +815,14 @@ pub fn dispatch_host_command(env: &HostEnvelope) {
             let epoch = payload.get("epoch").and_then(|v| v.as_u64()).unwrap_or(0);
             let code = payload.get("code").and_then(|v| v.as_str()).unwrap_or("").to_string();
             let label = payload.get("hudLabel").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let recognized = payload.get("recognized").and_then(|v| v.as_bool()).unwrap_or(false);
             let cancelled = payload.get("cancelled").and_then(|v| v.as_bool()).unwrap_or(false);
             push_ui_command(OverlayUiCommand::GestureTrailPoint {
                 epoch,
                 points: pts,
                 code,
                 label,
+                recognized,
                 cancelled,
             });
         }
@@ -831,16 +838,25 @@ pub fn dispatch_host_command(env: &HostEnvelope) {
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string();
+            let recognized = payload.get("recognized").and_then(|v| v.as_bool()).unwrap_or(true);
             let cancelled = payload.get("cancelled").and_then(|v| v.as_bool()).unwrap_or(false);
+            let fade_enabled = payload
+                .get("fadeEnabled")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
             push_ui_command(OverlayUiCommand::GestureTrailEnd {
                 epoch,
                 code,
                 hud_label,
+                recognized,
                 cancelled,
+                fade_enabled,
             });
         }
-        ("gesture", "trailCancel") | (_, "gesture.trailCancel") => {
-            push_ui_command(OverlayUiCommand::GestureTrailClear);
+        ("gesture", "trailCancel" | "trailHideImmediate")
+        | (_, "gesture.trailCancel" | "gesture.trailHideImmediate") => {
+            let epoch = payload.get("epoch").and_then(|v| v.as_u64()).unwrap_or(0);
+            push_ui_command(OverlayUiCommand::GestureTrailClear { epoch });
         }
         ("gesture", "hotZoneShow") | (_, "gesture.hotZoneShow") => {
             let zstr = payload.get("zone").and_then(|v| v.as_str()).unwrap_or("topRight");
@@ -1572,25 +1588,44 @@ pub fn process_ui_command_on_main_thread(cmd: OverlayUiCommand) {
             points,
             code,
             label,
+            recognized,
             cancelled,
         } => {
             if let Ok(mut g) = global_gesture_trail().lock() {
-                g.append_points(epoch, &points, &code, &label, cancelled, now_epoch_ms());
+                g.append_points_deferred(
+                    epoch,
+                    &points,
+                    &code,
+                    &label,
+                    recognized,
+                    cancelled,
+                    now_epoch_ms(),
+                );
             }
         }
         OverlayUiCommand::GestureTrailEnd {
             epoch,
             code,
             hud_label,
+            recognized,
             cancelled,
+            fade_enabled,
         } => {
             if let Ok(mut g) = global_gesture_trail().lock() {
-                g.end_trail_with_epoch(epoch, &code, &hud_label, cancelled, now_epoch_ms());
+                g.end_trail_with_options(
+                    epoch,
+                    &code,
+                    &hud_label,
+                    recognized,
+                    cancelled,
+                    fade_enabled,
+                    now_epoch_ms(),
+                );
             }
         }
-        OverlayUiCommand::GestureTrailClear => {
+        OverlayUiCommand::GestureTrailClear { epoch } => {
             if let Ok(mut g) = global_gesture_trail().lock() {
-                g.clear();
+                g.clear_with_epoch(epoch);
             }
         }
         OverlayUiCommand::HotZoneShow { zone, monitor_rect, dpi_scale } => {

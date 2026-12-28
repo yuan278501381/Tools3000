@@ -81,7 +81,7 @@ pub(crate) fn sync_workflow_hotkeys_from_config(coord: &Arc<P1RuntimeCoordinator
     flush_global_logger();
 }
 
-/// 将 `ConfigStore` 的 `/gesture`、`/plugins/gesture/enabled` 与 `/gesture/hotCorners` 同步至共享手势与触发角状态。
+/// 将 `ConfigStore` 的 `/gesture`、`/plugins/gesture/enabled` 与 `/gesture/hotCorners` 全量同步至共享手势与触发角状态。
 pub(crate) fn sync_gesture_and_hotcorner_from_config(coord: &P1RuntimeCoordinator) {
     let mut gesture_patch = coord
         .config_store()
@@ -97,11 +97,7 @@ pub(crate) fn sync_gesture_and_hotcorner_from_config(coord: &P1RuntimeCoordinato
             .or_insert_with(|| json!(plugin_enabled));
     }
     if gesture_patch.is_object() {
-        let _ = coord.bridge().dispatch_sync(RpcRequest {
-            method: "gesture.updateSettings".to_string(),
-            trace_id: String::new(),
-            payload: gesture_patch,
-        });
+        coord.gesture_shared().load_from_config_json(&gesture_patch);
     }
 
     if let Some(hc_val) = coord
@@ -213,42 +209,13 @@ fn dispatch_hot_corner_action(coord: &Arc<P1RuntimeCoordinator>, cfg: HotCornerC
     });
 }
 
-/// 挂接屏幕触发角点击/滚轮拦截器（零焦点提示条交互不穿透底层窗）并评估悬停热区。
+/// 挂接屏幕触发角点击/滚轮拦截器（零锁热路径快退，仅当光标确在已绑定动作的触发角且命中对应按键时才拦截；
+/// 绝不在未绑定动作时误吞右键/左键！）。
 pub(crate) fn wire_hot_corner_interceptor(coord: &Arc<P1RuntimeCoordinator>) {
     let c_hz = Arc::clone(coord);
     coord
         .mouse_hook()
         .set_hot_zone_interceptor(Some(Arc::new(move |ev: &MouseHookEvent| {
-            let state = c_hz.gesture_shared().hot_corner_snapshot();
-            if !state.enabled {
-                return false;
-            }
-            let monitors = c_hz.cached_monitors_snapshot(collect_monitor_rects);
-            if monitors.is_empty() {
-                return false;
-            }
-            let fullscreen = c_hz
-                .arbitrator()
-                .is_silenced(input_context_bits::FULLSCREEN);
-            let params = HotZoneGeometryParams::default();
-            let mut tracker = c_hz.hot_corner_tracker_lock();
-            let mut eval_state = state.clone();
-            eval_state.active_zone = tracker.active_zone;
-            eval_state.active_monitor_id = tracker.active_monitor_id.clone();
-            eval_state.entered_at_ms = tracker.entered_at_ms;
-            eval_state.hover_fired_for_entry = tracker.hover_fired_for_entry;
-            let _ = eval_state.on_pointer_tick(
-                TrackPoint::new(ev.x, ev.y),
-                monotonic_epoch_ms(),
-                &monitors,
-                fullscreen,
-                &params,
-            );
-            tracker.active_zone = eval_state.active_zone;
-            tracker.active_monitor_id = eval_state.active_monitor_id.clone();
-            tracker.entered_at_ms = eval_state.entered_at_ms;
-            tracker.hover_fired_for_entry = eval_state.hover_fired_for_entry;
-
             let trigger_opt = match ev.msg {
                 WM_LBUTTONDOWN => Some(HotZoneTrigger::LeftClick),
                 WM_RBUTTONDOWN => Some(HotZoneTrigger::RightClick),
@@ -262,30 +229,39 @@ pub(crate) fn wire_hot_corner_interceptor(coord: &Arc<P1RuntimeCoordinator>) {
                         None
                     }
                 }
-                WM_MOUSEHWHEEL => None,
                 _ => None,
             };
             let Some(trig) = trigger_opt else {
                 return false;
             };
-            if eval_state.active_zone == HotZone::None {
+
+            // 1ns 非阻塞检查：如果触发角模块未开启或当前悬停巡检未命中任何热区，直接 0 阻塞放行
+            let Some(active_zone_and_mon) = c_hz.try_read_active_hot_zone_fast() else {
+                return false;
+            };
+            let (active_zone, active_monitor_id) = active_zone_and_mon;
+            if active_zone == HotZone::None {
+                return false;
+            }
+            let state = c_hz.gesture_shared().hot_corner_snapshot();
+            if !state.enabled {
                 return false;
             }
             let prof = t3k_gesture::resolve_effective_hot_zone_profile(
-                &eval_state.shared,
-                &eval_state.monitors,
-                &eval_state.active_monitor_id,
+                &state.shared,
+                &state.monitors,
+                &active_monitor_id,
             );
-            if let Some(cfg) = prof.and_then(|p| p.get(eval_state.active_zone, trig))
+            if let Some(cfg) = prof.and_then(|p| p.get(active_zone, trig))
                 && !cfg.is_empty()
             {
                 let cfg_owned = cfg.clone();
-                drop(tracker);
                 let c_exec = Arc::clone(&c_hz);
                 thread::spawn(move || dispatch_hot_corner_action(&c_exec, cfg_owned));
                 return true;
             }
-            eval_state.show_zone_indicator
+            // 铁律：未绑定触发角动作时必须返回 false 原生放行，严禁吞掉右键/左键！
+            false
         })));
 }
 

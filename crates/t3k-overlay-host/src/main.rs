@@ -124,6 +124,10 @@ fn run_message_loop(
         while let Ok(cmd) = cmd_rx.try_recv() {
             process_ui_command_on_main_thread(cmd);
         }
+        // 单帧批处理刷出高频手势轨迹点（避免 1000Hz 移动产生管道积压卡顿）
+        if let Ok(mut gt) = crate::overlays::gesture_hotzone::global_gesture_trail().try_lock() {
+            gt.flush_dirty_render();
+        }
 
         while unsafe { PeekMessageW(&mut msg, Some(HWND::default()), 0, 0, PM_REMOVE) }.as_bool() {
             if msg.message == WM_QUIT {

@@ -58,8 +58,8 @@ pub use keyboard_hook::{
     should_auto_heal_stale_pressed_hook_vk, suppress_alt_menu_activation, suppress_win_start_menu,
 };
 pub use mouse_hook::{
-    InjectedMousePolicy, MouseHookEngine, MouseHookEvent, MouseInterceptorFn,
-    is_internal_synthetic_mouse_extra_info, is_virtual_machine_bios_strings,
+    DedicatedInputHookThread, InjectedMousePolicy, MouseHookEngine, MouseHookEvent,
+    MouseInterceptorFn, is_internal_synthetic_mouse_extra_info, is_virtual_machine_bios_strings,
     probe_virtual_machine_guest_from_registry, should_accept_injected_mouse_event_pure,
 };
 pub use mouse_stream::{

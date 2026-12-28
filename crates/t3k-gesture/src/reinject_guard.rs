@@ -84,6 +84,20 @@ impl GestureTriggerMask {
     pub const EDGE_BOTTOM_MIDDLE_CLICK: u32 = 1 << 17;
     pub const EDGE_LEFT_MIDDLE_CLICK: u32 = 1 << 18;
     pub const EDGE_RIGHT_MIDDLE_CLICK: u32 = 1 << 19;
+    pub const ANY_EDGE_SLIDE: u32 =
+        Self::EDGE_TOP_SLIDE | Self::EDGE_BOTTOM_SLIDE | Self::EDGE_LEFT_SLIDE | Self::EDGE_RIGHT_SLIDE;
+    pub const ANY_EDGE_WHEEL: u32 =
+        Self::EDGE_TOP_WHEEL | Self::EDGE_BOTTOM_WHEEL | Self::EDGE_LEFT_WHEEL | Self::EDGE_RIGHT_WHEEL;
+    pub const ANY_EDGE_MIDDLE_CLICK: u32 = Self::EDGE_TOP_MIDDLE_CLICK
+        | Self::EDGE_BOTTOM_MIDDLE_CLICK
+        | Self::EDGE_LEFT_MIDDLE_CLICK
+        | Self::EDGE_RIGHT_MIDDLE_CLICK;
+    pub const ANY_EDGE: u32 = Self::ANY_EDGE_SLIDE
+        | Self::ANY_EDGE_WHEEL
+        | Self::ANY_EDGE_MIDDLE_CLICK
+        | Self::EDGE_TOP_RIGHT
+        | Self::EDGE_TOP_MIDDLE
+        | Self::EDGE_TOP_LEFT;
     pub const ALL_TRIGGERS: u32 = 0xFFFF_FFFF;
 }
 

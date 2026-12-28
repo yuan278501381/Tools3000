@@ -291,11 +291,13 @@ fn run_host() -> Result<i32, String> {
         domain_sync: root.domain_sync(),
         hotkeys: root.hotkeys(),
         on_emergency_input_flush: Some(Arc::new(move || {
+            coord_for_em.cancel_active_gesture();
             coord_for_em
                 .arbitrator()
                 .set_context_bit(input_context_bits::POWER_SUSPENDED, true);
         })),
         on_soft_input_flush: Some(Arc::new(move || {
+            coord_for_soft.cancel_active_gesture();
             coord_for_soft
                 .arbitrator()
                 .set_context_bit(input_context_bits::POWER_SUSPENDED, false);

@@ -78,6 +78,831 @@ impl GestureHudPosition {
     }
 }
 
+/// 临时绕行修饰键（按住该键时手势钩子 0ms 原生放行，优先于一切手势与摇杆）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[repr(u8)]
+pub enum GestureBypassModifier {
+    #[default]
+    None = 0,
+    Ctrl = 1,
+    Alt = 2,
+    Shift = 3,
+    Win = 4,
+}
+
+impl GestureBypassModifier {
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "ctrl" | "control" => Self::Ctrl,
+            "alt" | "menu" => Self::Alt,
+            "shift" => Self::Shift,
+            "win" | "meta" | "super" => Self::Win,
+            _ => Self::None,
+        }
+    }
+
+    pub const fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Ctrl,
+            2 => Self::Alt,
+            3 => Self::Shift,
+            4 => Self::Win,
+            _ => Self::None,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Ctrl => "ctrl",
+            Self::Alt => "alt",
+            Self::Shift => "shift",
+            Self::Win => "win",
+        }
+    }
+
+    pub const fn is_active_in_mask(self, mods: u8) -> bool {
+        match self {
+            Self::Ctrl => (mods & MOUSE_MOD_CTRL) != 0,
+            Self::Alt => (mods & MOUSE_MOD_ALT) != 0,
+            Self::Shift => (mods & MOUSE_MOD_SHIFT) != 0,
+            Self::None | Self::Win => false,
+        }
+    }
+}
+
+/// 手势作用目标窗口策略（默认 `UnderPointer`，1:1 对齐原版）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum GestureTargetMode {
+    #[default]
+    UnderPointer,
+    Foreground,
+    EndPointer,
+}
+
+impl GestureTargetMode {
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "foreground" => Self::Foreground,
+            "endpointer" | "end_pointer" => Self::EndPointer,
+            _ => Self::UnderPointer,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::UnderPointer => "underPointer",
+            Self::Foreground => "foreground",
+            Self::EndPointer => "endPointer",
+        }
+    }
+}
+
+/// 无标签窗口收到 `Ctrl+W` 时的降级策略。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CloseTabFallbackPolicy {
+    #[default]
+    Passthrough,
+    SmartClose,
+}
+
+impl CloseTabFallbackPolicy {
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "smartclose" | "smart_close" | "closewindow" | "close_window" => Self::SmartClose,
+            _ => Self::Passthrough,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Passthrough => "passthrough",
+            Self::SmartClose => "smartClose",
+        }
+    }
+}
+
+/// 摇杆双键固定编码常量（SSOT）。
+pub const ROCKER_CODE_RIGHT_LEFT: &str = "RButton+LClick";
+pub const ROCKER_CODE_LEFT_RIGHT: &str = "LButton+RClick";
+pub const ROCKER_CODE_RIGHT_MIDDLE: &str = "RButton+MClick";
+pub const ROCKER_CODE_LEFT_MIDDLE: &str = "LButton+MClick";
+
+/// 左键起手摇杆最大允许位移（6px 护栏，超过即判为框选/拖拽，绝不误触发摇杆）。
+pub const ROCKER_LEFT_MAX_MOVE_PX: i64 = 6;
+/// 停顿取消默认时长与抗抖半径平方。
+pub const MIN_PAUSE_CANCEL_MS: i32 = 400;
+pub const MAX_PAUSE_CANCEL_MS: i32 = 2000;
+pub const DEFAULT_PAUSE_CANCEL_MS: i32 = 700;
+pub const PAUSE_CANCEL_JITTER_RADIUS_SQ: i64 = 36;
+/// 15 秒追踪超时看门狗熔断阈值（ms）。
+pub const WATCHDOG_MAX_TRACKING_MS: i64 = 15_000;
+pub const WATCHDOG_IDLE_ABORT_MS: i64 = 8_000;
+/// 连续乱画 10 秒拟人无语彩蛋阈值（ms）。
+pub const GESTURE_SPEECHLESS_THRESHOLD_MS: i64 = 10_000;
+pub const GESTURE_SPEECHLESS_MARKER: &str = "__SPEECHLESS__";
+
+#[inline]
+pub const fn is_within_rocker_left_move_limit(start: TrackPoint, cur: TrackPoint) -> bool {
+    let dx = (cur.x as i64) - (start.x as i64);
+    let dy = (cur.y as i64) - (start.y as i64);
+    dx * dx + dy * dy < ROCKER_LEFT_MAX_MOVE_PX * ROCKER_LEFT_MAX_MOVE_PX
+}
+
+#[inline]
+pub const fn can_trigger_right_left_rocker(
+    rocker_enabled: bool,
+    rl_bound: bool,
+    right_tracking: bool,
+    moved_beyond: bool,
+    already_blocked: bool,
+) -> bool {
+    rocker_enabled && rl_bound && right_tracking && !moved_beyond && !already_blocked
+}
+
+#[inline]
+pub const fn can_trigger_right_middle_rocker(
+    rocker_enabled: bool,
+    rm_bound: bool,
+    right_tracking: bool,
+    moved_beyond: bool,
+    already_blocked: bool,
+) -> bool {
+    rocker_enabled && rm_bound && right_tracking && !moved_beyond && !already_blocked
+}
+
+#[inline]
+pub const fn can_trigger_left_right_rocker(
+    rocker_enabled: bool,
+    lr_bound: bool,
+    left_held: bool,
+    within_limit: bool,
+    already_blocked: bool,
+) -> bool {
+    rocker_enabled && lr_bound && left_held && within_limit && !already_blocked
+}
+
+#[inline]
+pub const fn can_trigger_left_middle_rocker(
+    rocker_enabled: bool,
+    lm_bound: bool,
+    left_held: bool,
+    within_limit: bool,
+    already_blocked: bool,
+) -> bool {
+    rocker_enabled && lm_bound && left_held && within_limit && !already_blocked
+}
+
+#[inline]
+pub const fn stroke_suffix_code_for_event(ev: MouseEventType) -> Option<&'static str> {
+    match ev {
+        MouseEventType::LeftDown => Some("LClick"),
+        MouseEventType::MiddleDown => Some("MClick"),
+        MouseEventType::RightDown => Some("RClick"),
+        MouseEventType::X1Down => Some("X1Click"),
+        MouseEventType::X2Down => Some("X2Click"),
+        MouseEventType::WheelUp => Some("WheelUp"),
+        MouseEventType::WheelDown => Some("WheelDown"),
+        _ => None,
+    }
+}
+
+#[inline]
+pub fn stroke_suffix_mask_bit_for_name(name: &str) -> u32 {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "lclick" => StrokeSuffixMask::LCLICK,
+        "mclick" => StrokeSuffixMask::MCLICK,
+        "rclick" => StrokeSuffixMask::RCLICK,
+        "wheelup" => StrokeSuffixMask::WHEEL_UP,
+        "wheeldown" => StrokeSuffixMask::WHEEL_DOWN,
+        "x1click" => StrokeSuffixMask::X1CLICK,
+        "x2click" => StrokeSuffixMask::X2CLICK,
+        _ => StrokeSuffixMask::NONE,
+    }
+}
+
+#[inline]
+pub const fn stroke_suffix_mask_bit_for_event(ev: MouseEventType) -> u32 {
+    match ev {
+        MouseEventType::LeftDown => StrokeSuffixMask::LCLICK,
+        MouseEventType::MiddleDown => StrokeSuffixMask::MCLICK,
+        MouseEventType::RightDown => StrokeSuffixMask::RCLICK,
+        MouseEventType::WheelUp => StrokeSuffixMask::WHEEL_UP,
+        MouseEventType::WheelDown => StrokeSuffixMask::WHEEL_DOWN,
+        MouseEventType::X1Down => StrokeSuffixMask::X1CLICK,
+        MouseEventType::X2Down => StrokeSuffixMask::X2CLICK,
+        _ => StrokeSuffixMask::NONE,
+    }
+}
+
+#[inline]
+pub const fn can_trigger_stroke_suffix(
+    bound_suffix_mask: u32,
+    active_trigger: MouseEventType,
+    secondary_down: MouseEventType,
+    moved_beyond_stroke: bool,
+    in_screen_record: bool,
+) -> bool {
+    if !moved_beyond_stroke || matches!(active_trigger, MouseEventType::Move) {
+        return false;
+    }
+    let bit = stroke_suffix_mask_bit_for_event(secondary_down);
+    if bit == StrokeSuffixMask::NONE {
+        return false;
+    }
+    in_screen_record || (bound_suffix_mask & bit) != 0
+}
+
+#[inline]
+pub const fn edge_middle_click_mask_for_zone(edge: ScreenEdgeZone) -> u32 {
+    match edge {
+        ScreenEdgeZone::Top => GestureTriggerMask::EDGE_TOP_MIDDLE_CLICK,
+        ScreenEdgeZone::Bottom => GestureTriggerMask::EDGE_BOTTOM_MIDDLE_CLICK,
+        ScreenEdgeZone::Left => GestureTriggerMask::EDGE_LEFT_MIDDLE_CLICK,
+        ScreenEdgeZone::Right => GestureTriggerMask::EDGE_RIGHT_MIDDLE_CLICK,
+        ScreenEdgeZone::None => GestureTriggerMask::NONE,
+    }
+}
+
+#[inline]
+pub const fn edge_slide_mask_for_zone(edge: ScreenEdgeZone) -> u32 {
+    match edge {
+        ScreenEdgeZone::Top => GestureTriggerMask::EDGE_TOP_SLIDE,
+        ScreenEdgeZone::Bottom => GestureTriggerMask::EDGE_BOTTOM_SLIDE,
+        ScreenEdgeZone::Left => GestureTriggerMask::EDGE_LEFT_SLIDE,
+        ScreenEdgeZone::Right => GestureTriggerMask::EDGE_RIGHT_SLIDE,
+        ScreenEdgeZone::None => GestureTriggerMask::NONE,
+    }
+}
+
+#[inline]
+pub const fn edge_wheel_mask_for_zone(edge: ScreenEdgeZone) -> u32 {
+    match edge {
+        ScreenEdgeZone::Top => GestureTriggerMask::EDGE_TOP_WHEEL,
+        ScreenEdgeZone::Bottom => GestureTriggerMask::EDGE_BOTTOM_WHEEL,
+        ScreenEdgeZone::Left => GestureTriggerMask::EDGE_LEFT_WHEEL,
+        ScreenEdgeZone::Right => GestureTriggerMask::EDGE_RIGHT_WHEEL,
+        ScreenEdgeZone::None => GestureTriggerMask::NONE,
+    }
+}
+
+#[inline]
+pub const fn is_edge_middle_slide_allowed(trigger_mask: u32, edge: ScreenEdgeZone) -> bool {
+    match edge {
+        ScreenEdgeZone::Top => {
+            (trigger_mask
+                & (GestureTriggerMask::EDGE_TOP_SLIDE | GestureTriggerMask::EDGE_TOP_MIDDLE))
+                != 0
+        }
+        ScreenEdgeZone::Bottom | ScreenEdgeZone::Left | ScreenEdgeZone::Right => {
+            (trigger_mask & edge_slide_mask_for_zone(edge)) != 0
+        }
+        ScreenEdgeZone::None => false,
+    }
+}
+
+#[inline]
+pub const fn is_desktop_switch_throttled(elapsed_ms: i64, min_interval_ms: i64) -> bool {
+    elapsed_ms >= 0 && elapsed_ms < min_interval_ms
+}
+
+#[inline]
+pub const fn should_trigger_initial_timeout(
+    moved_beyond_threshold: bool,
+    has_directions: bool,
+    elapsed_ms: i64,
+    initial_timeout_ms: i32,
+) -> bool {
+    initial_timeout_ms > 0
+        && !moved_beyond_threshold
+        && !has_directions
+        && elapsed_ms >= initial_timeout_ms as i64
+}
+
+#[inline]
+pub const fn should_trigger_pause_cancel(
+    pause_cancel_enabled: bool,
+    moved_beyond_threshold: bool,
+    instant_executed: bool,
+    non_stroke_executed: bool,
+    already_pause_canceled: bool,
+    paused_elapsed_ms: i64,
+    pause_cancel_ms: i32,
+) -> bool {
+    pause_cancel_enabled
+        && pause_cancel_ms > 0
+        && moved_beyond_threshold
+        && !instant_executed
+        && !non_stroke_executed
+        && !already_pause_canceled
+        && paused_elapsed_ms >= pause_cancel_ms as i64
+}
+
+#[inline]
+pub const fn has_moved_beyond_pause_anchor(
+    cur_x: i32,
+    cur_y: i32,
+    anchor_x: i32,
+    anchor_y: i32,
+    jitter_radius_sq: i64,
+) -> bool {
+    let dx = (cur_x as i64) - (anchor_x as i64);
+    let dy = (cur_y as i64) - (anchor_y as i64);
+    dx * dx + dy * dy > jitter_radius_sq
+}
+
+#[inline]
+pub const fn should_ignore_tracking_move(
+    instant_executed: bool,
+    pause_canceled: bool,
+    wheel_executed: bool,
+    rocker_executed: bool,
+    suffix_executed: bool,
+) -> bool {
+    instant_executed || pause_canceled || wheel_executed || rocker_executed || suffix_executed
+}
+
+#[inline]
+pub const fn should_watchdog_abort_gesture(elapsed_ms: i64, idle_since_last_event_ms: i64) -> bool {
+    elapsed_ms >= WATCHDOG_MAX_TRACKING_MS || idle_since_last_event_ms >= WATCHDOG_IDLE_ABORT_MS
+}
+
+/// 识别 Windows 主/副屏任务栏主体宿主及子控件类名。
+pub fn is_taskbar_host_class_name(cls: &str) -> bool {
+    matches!(
+        cls,
+        "Shell_TrayWnd"
+            | "Shell_SecondaryTrayWnd"
+            | "TrayNotifyWnd"
+            | "MSTaskListWClass"
+            | "MSTaskSwWClass"
+            | "TrayClockWClass"
+    )
+}
+
+/// 识别 Tools3000 透明穿透覆盖层类名（钩子命中检测须穿透它们找到下方真实窗口）。
+pub fn is_gesture_pass_through_class_name(cls: &str) -> bool {
+    matches!(
+        cls,
+        "Tools3000_GestureOverlay"
+            | "Tools3000_GestureTrailOverlay"
+            | "Tools3000_ToastOverlay"
+            | "Tools3000_ShortcutHintOverlay"
+            | "Tools3000_KeycastOverlay"
+            | "Tools3000_HotZoneIndicator"
+    )
+}
+
+/// 识别常见生产力工具包顶层类名（全屏/无边框最大化时不应被当成全屏游戏误伤免打扰）。
+pub fn is_productivity_toolkit_class_name(cls: &str) -> bool {
+    cls.starts_with("Chrome_WidgetWin")
+        || cls.starts_with("MozillaWindowClass")
+        || cls.starts_with("Qt")
+        || cls.starts_with("HwndWrapper[")
+        || cls.starts_with("SunAwtFrame")
+        || cls.starts_with("CASCADIA_HOSTING_WINDOW_CLASS")
+        || cls.starts_with("CabinetWClass")
+        || cls.starts_with("ApplicationFrameWindow")
+        || cls.starts_with("Tools3000_")
+}
+
+/// 纯策略判定：在 `WH_MOUSE_LL` 按下/滚轮瞬间是否应当 0ms 原生放行该事件。
+#[allow(clippy::too_many_arguments)]
+pub const fn should_bypass_hook_for_target_window(
+    is_exempt_overlay: bool,
+    is_transient_shell_menu: bool,
+    is_taskbar_host: bool,
+    msg: u32,
+    bypass_taskbar_right: bool,
+    bypass_taskbar_middle: bool,
+    bypass_taskbar_all: bool,
+    is_desktop_host: bool,
+    bypass_desktop_right: bool,
+    bypass_desktop_middle: bool,
+    bypass_desktop_all: bool,
+    is_recent_bypassed_game: bool,
+) -> bool {
+    if is_exempt_overlay || is_recent_bypassed_game {
+        return true;
+    }
+    if is_transient_shell_menu {
+        return matches!(msg, 0x0204 | 0x0207 | 0x020B | 0x0201);
+    }
+    if is_taskbar_host {
+        if bypass_taskbar_all {
+            return true;
+        }
+        if msg == 0x0204 && bypass_taskbar_right {
+            return true;
+        }
+        if msg == 0x0207 && bypass_taskbar_middle {
+            return true;
+        }
+    }
+    if is_desktop_host {
+        if bypass_desktop_all {
+            return true;
+        }
+        if msg == 0x0204 && bypass_desktop_right {
+            return true;
+        }
+        if msg == 0x0207 && bypass_desktop_middle {
+            return true;
+        }
+    }
+    false
+}
+
+/// 纯策略判定：在 `WH_MOUSE_LL` 入口结合全量绕行与按位绕行掩码（支持多屏窗口矩形限定）。
+pub const fn should_bypass_foreground_event_mask(
+    bypass_all: bool,
+    bypass_button_mask: u32,
+    restrict_to_rect: bool,
+    pt: TrackPoint,
+    rect: ScreenRect,
+    msg: u32,
+    mouse_data: u32,
+) -> bool {
+    let in_region = !restrict_to_rect
+        || (pt.x >= rect.left && pt.x < rect.right && pt.y >= rect.top && pt.y < rect.bottom);
+    if !in_region {
+        return false;
+    }
+    if bypass_all {
+        return true;
+    }
+    if bypass_button_mask == 0 {
+        return false;
+    }
+    if (msg == 0x0204 || msg == 0x0205) && (bypass_button_mask & GestureTriggerMask::RIGHT) != 0 {
+        return true;
+    }
+    if (msg == 0x0207 || msg == 0x0208) && (bypass_button_mask & GestureTriggerMask::MIDDLE) != 0 {
+        return true;
+    }
+    if msg == 0x020B || msg == 0x020C {
+        let xbtn = ((mouse_data >> 16) & 0xFFFF) as u16;
+        let bit = if xbtn == 2 {
+            GestureTriggerMask::X2
+        } else {
+            GestureTriggerMask::X1
+        };
+        if (bypass_button_mask & bit) != 0 {
+            return true;
+        }
+    }
+    (msg == 0x0201 || msg == 0x0202) && (bypass_button_mask & GestureTriggerMask::LEFT) != 0
+}
+
+/// 专业右键密集软件内置避让清单（CAD / UG / EDA / 3D 建模单一事实源，与原版 1:1 对齐）。
+pub const PRO_RIGHT_CLICK_APP_PROCESSES: &[&str] = &[
+    "acad.exe",
+    "zwcad.exe",
+    "gcad.exe",
+    "caxa*.exe",
+    "ugraf.exe",
+    "sldworks.exe",
+    "cnext.exe",
+    "xtop.exe",
+    "inventor.exe",
+    "fusion360.exe",
+    "rhino.exe",
+    "revit.exe",
+    "sketchup.exe",
+    "microstation.exe",
+    "mastercam.exe",
+    "x2.exe",
+    "lceda-pro.exe",
+    "pcbnew.exe",
+    "eeschema.exe",
+    "kicad.exe",
+    "allegro.exe",
+    "powerpcb.exe",
+    "blender.exe",
+    "maya.exe",
+    "3dsmax.exe",
+    "cinema 4d.exe",
+    "houdini.exe",
+    "houdinifx.exe",
+    "zbrush.exe",
+    "unrealeditor.exe",
+    "ue4editor.exe",
+    "unity.exe",
+    "adobe substance 3d painter.exe",
+];
+
+/// 判断进程名是否命中专业右键/中键密集软件清单（支持单 `*` 通配符如 `caxa*.exe`）。
+pub fn is_professional_right_click_app_process(exe_name: &str) -> bool {
+    let base = exe_name
+        .rsplit_once(['\\', '/'])
+        .map_or(exe_name, |(_, f)| f)
+        .trim();
+    if base.is_empty() {
+        return false;
+    }
+    let lower = base.to_ascii_lowercase();
+    for &pat in PRO_RIGHT_CLICK_APP_PROCESSES {
+        if let Some((pre, suf)) = pat.split_once('*') {
+            if lower.len() >= pre.len() + suf.len()
+                && lower.starts_with(pre)
+                && lower.ends_with(suf)
+            {
+                return true;
+            }
+        } else if lower == pat {
+            return true;
+        }
+    }
+    false
+}
+
+/// 识别远程桌面 / 虚拟机客户端窗口进程名（默认 0ms 直通普通右键，保留边缘滚轮逃生切回宿主机）。
+pub fn is_remote_or_vm_client_process(exe_name: &str) -> bool {
+    let base = exe_name
+        .rsplit_once(['\\', '/'])
+        .map_or(exe_name, |(_, f)| f)
+        .trim()
+        .to_ascii_lowercase();
+    matches!(
+        base.as_str(),
+        "mstsc.exe"
+            | "msrdc.exe"
+            | "vmware.exe"
+            | "vmware-vmx.exe"
+            | "vmplayer.exe"
+            | "virtualboxvm.exe"
+            | "vmconnect.exe"
+            | "todesk.exe"
+            | "sunloginclient.exe"
+            | "anydesk.exe"
+            | "teamviewer.exe"
+            | "parsecd.exe"
+            | "moonlight.exe"
+            | "rustdesk.exe"
+            | "vncviewer.exe"
+    )
+}
+
+/// 从已大写化手势编码推导所需屏幕边缘触发键名（与前端同构 SSOT）。
+pub fn required_edge_trigger_key_for_upper_code(upper: &str) -> Option<&'static str> {
+    let (edge, mut rest) = if let Some(r) = upper.strip_prefix("TOPEDGE+") {
+        (ScreenEdgeZone::Top, r)
+    } else if let Some(r) = upper.strip_prefix("BOTTOMEDGE+") {
+        (ScreenEdgeZone::Bottom, r)
+    } else if let Some(r) = upper.strip_prefix("LEFTEDGE+") {
+        (ScreenEdgeZone::Left, r)
+    } else {
+        let r = upper.strip_prefix("RIGHTEDGE+")?;
+        (ScreenEdgeZone::Right, r)
+    };
+
+    let mut is_middle = false;
+    loop {
+        if let Some(r) = rest.strip_prefix("CTRL+") {
+            rest = r;
+            continue;
+        }
+        if let Some(r) = rest.strip_prefix("ALT+") {
+            rest = r;
+            continue;
+        }
+        if let Some(r) = rest.strip_prefix("SHIFT+") {
+            rest = r;
+            continue;
+        }
+        if let Some(r) = rest.strip_prefix("MIDDLE+") {
+            is_middle = true;
+            rest = r;
+            continue;
+        }
+        if let Some(r) = rest.strip_prefix("LEFT+") {
+            rest = r;
+            continue;
+        }
+        if let Some(r) = rest.strip_prefix("RIGHT+") {
+            rest = r;
+            continue;
+        }
+        if let Some(r) = rest.strip_prefix("X1+") {
+            rest = r;
+            continue;
+        }
+        if let Some(r) = rest.strip_prefix("X2+") {
+            rest = r;
+            continue;
+        }
+        break;
+    }
+
+    let is_wheel = rest == "WHEELUP" || rest == "WHEELDOWN";
+    let is_mclick = is_middle && rest == "CLICK";
+    Some(match edge {
+        ScreenEdgeZone::Top => {
+            if is_wheel {
+                "edge_top_wheel"
+            } else if is_mclick {
+                "edge_top_middle_click"
+            } else {
+                "edge_top_slide"
+            }
+        }
+        ScreenEdgeZone::Bottom => {
+            if is_wheel {
+                "edge_bottom_wheel"
+            } else if is_mclick {
+                "edge_bottom_middle_click"
+            } else {
+                "edge_bottom_slide"
+            }
+        }
+        ScreenEdgeZone::Left => {
+            if is_wheel {
+                "edge_left_wheel"
+            } else if is_mclick {
+                "edge_left_middle_click"
+            } else {
+                "edge_left_slide"
+            }
+        }
+        ScreenEdgeZone::Right => {
+            if is_wheel {
+                "edge_right_wheel"
+            } else if is_mclick {
+                "edge_right_middle_click"
+            } else {
+                "edge_right_slide"
+            }
+        }
+        ScreenEdgeZone::None => return None,
+    })
+}
+
+/// 判断无标签宿主收到 `Ctrl+W` 时是否应升格为关闭窗口（对齐 `docs/gesture-input.md`）。
+pub fn key_stroke_should_close_window(
+    modifiers: u8,
+    virtual_key: u16,
+    target_class: &str,
+    policy: CloseTabFallbackPolicy,
+) -> bool {
+    const VK_F4: u16 = 0x73;
+    const VK_W: u16 = b'W' as u16;
+    if (modifiers & MOUSE_MOD_ALT) != 0 && virtual_key == VK_F4 {
+        return true;
+    }
+    if modifiers == MOUSE_MOD_CTRL && virtual_key == VK_W {
+        if target_class == "OrpheusBrowserHost"
+            || target_class.starts_with("Qt")
+            || target_class.starts_with("Tools3000_")
+        {
+            return true;
+        }
+        if policy == CloseTabFallbackPolicy::SmartClose {
+            let is_tabbed = target_class.starts_with("Chrome_WidgetWin")
+                || target_class.starts_with("MozillaWindowClass")
+                || target_class == "CabinetWClass"
+                || target_class == "CASCADIA_HOSTING_WINDOW_CLASS";
+            return !is_tabbed;
+        }
+    }
+    false
+}
+
+#[inline]
+const fn snap_down(val: i32, grid: i32) -> i32 {
+    if grid <= 0 {
+        return val;
+    }
+    if val >= 0 {
+        (val / grid) * grid
+    } else {
+        -(((-val + grid - 1) / grid) * grid)
+    }
+}
+
+#[inline]
+const fn snap_up(val: i32, grid: i32) -> i32 {
+    if grid <= 0 {
+        return val;
+    }
+    if val >= 0 {
+        ((val + grid - 1) / grid) * grid
+    } else {
+        -((-val / grid) * grid)
+    }
+}
+
+/// 原版 1024×1024 阶梯预分配 + 绘制态死锁原点防抽搐包围盒计算（兼顾 1px Focus Assist 全屏避让）。
+///
+/// 彻底消除“每移动几像素就 `SetWindowPos` 挪窗口原点并重建全窗位图”的卡顿与闪烁！
+pub fn compute_stepped_trail_surface_bounds(
+    points_rect: ScreenRect,
+    current_surface: Option<ScreenRect>,
+    is_live: bool,
+    virtual_screen: ScreenRect,
+    monitors: &[ScreenRect],
+) -> ScreenRect {
+    const PAD: i32 = 128;
+    const MIN_SPAN: i32 = 1024;
+    const STEP: i32 = 512;
+
+    let max_vw = if virtual_screen.width() > 1 {
+        virtual_screen.width() - 1
+    } else {
+        1
+    };
+    let max_vh = if virtual_screen.height() > 1 {
+        virtual_screen.height() - 1
+    } else {
+        1
+    };
+    let clamp_right_limit = virtual_screen.left + max_vw;
+    let clamp_bottom_limit = virtual_screen.top + max_vh;
+
+    let (exp_l, exp_t, mut exp_r, mut exp_b) = match current_surface {
+        Some(cur) if is_live && cur.is_valid() => {
+            let mut l = cur.left;
+            let mut t = cur.top;
+            let mut r = cur.right;
+            let mut b = cur.bottom;
+            if points_rect.left - PAD < l {
+                l = snap_down(points_rect.left - PAD, STEP).max(virtual_screen.left);
+            }
+            if points_rect.top - PAD < t {
+                t = snap_down(points_rect.top - PAD, STEP).max(virtual_screen.top);
+            }
+            if points_rect.right + PAD > r {
+                r = snap_up(points_rect.right + PAD, STEP).min(clamp_right_limit);
+            }
+            if points_rect.bottom + PAD > b {
+                b = snap_up(points_rect.bottom + PAD, STEP).min(clamp_bottom_limit);
+            }
+            (l, t, r, b)
+        }
+        _ => {
+            let cx = (points_rect.left + points_rect.right) / 2;
+            let cy = (points_rect.top + points_rect.bottom) / 2;
+            let span_w = MIN_SPAN.min(max_vw).max(256.min(max_vw));
+            let span_h = MIN_SPAN.min(max_vh).max(256.min(max_vh));
+            let mut l = cx - span_w / 2;
+            let mut t = cy - span_h / 2;
+            let mut r = l + span_w;
+            let mut b = t + span_h;
+            if l < virtual_screen.left {
+                let d = virtual_screen.left - l;
+                l = virtual_screen.left;
+                r = (r + d).min(clamp_right_limit);
+            }
+            if r > clamp_right_limit {
+                let d = r - clamp_right_limit;
+                r = clamp_right_limit;
+                l = (l - d).max(virtual_screen.left);
+            }
+            if t < virtual_screen.top {
+                let d = virtual_screen.top - t;
+                t = virtual_screen.top;
+                b = (b + d).min(clamp_bottom_limit);
+            }
+            if b > clamp_bottom_limit {
+                let d = b - clamp_bottom_limit;
+                b = clamp_bottom_limit;
+                t = (t - d).max(virtual_screen.top);
+            }
+            (l, t, r, b)
+        }
+    };
+
+    // 专注助手与任务栏 Z 序保护：绝不严格覆盖任意单块物理显示器
+    for mon in monitors {
+        if !mon.is_valid() {
+            continue;
+        }
+        if exp_l <= mon.left
+            && exp_t <= mon.top
+            && exp_r >= mon.right
+            && exp_b >= mon.bottom
+            && (exp_r - exp_l) == mon.width()
+            && (exp_b - exp_t) == mon.height()
+        {
+            if exp_r - exp_l > 1 {
+                exp_r -= 1;
+            }
+            if exp_b - exp_t > 1 {
+                exp_b -= 1;
+            }
+        }
+    }
+
+    ScreenRect::new(
+        exp_l.clamp(virtual_screen.left, clamp_right_limit - 1),
+        exp_t.clamp(virtual_screen.top, clamp_bottom_limit - 1),
+        exp_r.clamp(exp_l + 1, clamp_right_limit),
+        exp_b.clamp(exp_t + 1, clamp_bottom_limit),
+    )
+}
+
 /// 左键手势触发合法性校验。
 #[inline]
 pub const fn is_left_button_gesture_allowed(
