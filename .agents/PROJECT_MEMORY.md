@@ -28,6 +28,20 @@
 
 ## 1. 近期核心架构决策与业务暗坑记录 (`v1.7.18` ~ `v1.7.25+`)
 
+### [2026-12-28] 实机性能/内存/手势驻留专项根治 (`feat/rust-full-rewrite`)
+- **1. 鼠标手势轨迹永远驻留不消失根治 (`overlays/gesture_hotzone/mod.rs`, `ipc_dispatch.rs`, `overlay-host/src/main.rs`, `runtime_wiring.rs`)**：
+  - 彻底移除 `overlay-host/src/main.rs` 主循环在 `gt.visible` 期间将普通无按键 `MouseMove` 输入流灌入 `GestureTrailOverlay::consume_stream_points` 的致命缺陷（该缺陷在淡出期间持续清零 `fade_started_ms` 使轨迹永不消失）；
+  - 拆分 `GestureTrailBegin` / `GestureTrailPoint` / `GestureTrailEnd` 携带单调递增 `trail_epoch` 代际守卫与 `is_drawing` 状态机，`t3k-gest-wake` 异步唤醒 `OverlayHost` 后重验同代际仍在按住才补发，杜绝迟到孤儿 `trailBegin`；
+  - 对齐原版 `e3fb5d09` `150ms hold + 180ms fade` 利落淡出与实时动作名预览，并在 P3 叠加 `GetAsyncKeyState(trigger_vk)` 220ms 抬起 / 2500ms 超时兜底看门狗，实测淡出期剧烈晃动鼠标 0 残留。
+- **2. 截图 110FPS+ 流畅度重构与 `Overlay` 冷态内存/CPU 归零 (`capture_overlay.rs`, `popover_widgets.rs`, `hud_renderer.rs`, `live_window/{mod,input_handler}.rs`, `overlay-host/src/main.rs`)**：
+  - `frozen_canvas` 升级为 `Option<Arc<ImageBuf>>` 并一次性转为 `Bgra8Premul` 零拷贝共享，新增 `draw_cached_frozen_canvas_d2d` 每会话仅上传 30MB 冻屏 GPU 位图 1 次（消灭每帧 30MB 堆克隆、750 万像素 CPU 预乘与 30MB GPU 重传）；
+  - 仅工具栏/弹层可见时才按需计算 1 次高斯模糊背板（缓存命中率 0% -> 100%），未选区窗口探测加 45ms 节流，40 帧高频悬停+拖拽实测 692ms（~9ms/帧）；
+  - 关闭截图时立即销毁 `CAPTURE_PRESENTER` 释放双缓冲 SwapChain 并执行冷路径回收（WorkingSet 从 130.8MB 秒降至 12.24MB -> 25s 归 0MB）；纯空闲主循环改用 `MsgWaitForMultipleObjectsEx` + `PostThreadMessageW(WM_NULL)` 0ms 唤醒，闲置 CPU 从 0.5% 降至 `0.0ms` (`0.0%`)。
+- **3. `Tools3000_Service` SCM 优先唤醒与内存收敛 (`managed_registry.rs`, `search_shell.rs`, `t3k-service/{mft_usn,dispatch}.rs`)**：
+  - 修正 `search_shell.rs` 服务名拼写为权威 `Tools3000_SearchService`；标准安装模式 `ensure_resident(SearchService)` 优先经 Win32 SCM `StartServiceW("Tools3000_SearchService")` 唤醒 LocalSystem 服务直读 NTFS MFT，杜绝非管理员权限退化全盘暴力目录遍历消耗 334MB 内存与 168s CPU；降级目录扫描改为 16,384 条分批入库降 50% 峰值内存并在建库收官执行冷路径 `perform_process_memory_trim`。
+- **4. 历史剪贴板 `"auto"` 语言退化英文与图片预览按钮裁切修复 (`clipboard_ui_bridge.rs`, `views/clipboard/{ipc_handlers,detail_pane}.rs`)**：
+  - P1/P2 双端把 `"auto"` / 空串解析为真实系统语言（实机复现 `language="auto"` 全中文呈现）；图片预览高度改随窗口高度响应式计算 `(window_height - 392).clamp(132, 240)`，560px 默认窗口一屏完整露出全部 6 枚操作按钮零裁切。
+
 ### [2026-12-28] 实机试装阻断缺陷根治、RPC 无锁重入防死锁与截图/剪贴板 1:1 高定视觉重塑 (`feat/rust-full-rewrite`)
 - **1. 跨进程 RPC 线协议解包、GPUI 全量契约对齐与无锁重入防死锁 (`duplex_host.rs`, `t3k-extension-sdk/{rpc,registry}.rs`, `t3k-ipc/bridge.rs`, `settings_compat_rpc.rs`, `composition.rs`, `t3k-tray/module.rs`, `t3k-gesture/module.rs`, `system_ops.rs`)**：
   - **线协议解包**：`duplex_host.rs::unwrap_rpc_response_payload` 对齐原版 `NativeUiHostClient.cpp:1259-1274` 直接解包 `rpc_resp.data`，彻底根治设置中心全部回退默认浅色/云母/`1/8` 的跨进程外层包壳失配；

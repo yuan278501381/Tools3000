@@ -528,11 +528,19 @@ impl VolumeIndex {
         }
         let mut stack: Vec<(String, u64)> = vec![(root_dir.to_string_lossy().into_owned(), 5)];
         let mut next_synthetic_frn: u64 = 100;
-        let mut collected = Vec::with_capacity(1024);
+        const BATCH_FLUSH_SIZE: usize = 16_384;
+        let mut collected = Vec::with_capacity(4096);
+        let mut total_inserted: usize = 0;
+        let mut dirs_visited: usize = 0;
+        self.with_store_write(FileIndexStore::clear);
 
         while let Some((dir_path, parent_frn)) = stack.pop() {
             if self.stop_listening.load(Ordering::Acquire) {
                 break;
+            }
+            dirs_visited += 1;
+            if dirs_visited.is_multiple_of(512) {
+                std::thread::yield_now();
             }
             if should_skip_metadata_handle_touch("", &dir_path) {
                 continue;
@@ -601,19 +609,34 @@ impl VolumeIndex {
             unsafe {
                 let _ = FindClose(h_find);
             }
+            if collected.len() >= BATCH_FLUSH_SIZE {
+                let batch_len = collected.len();
+                self.with_store_write(|store| {
+                    for item in &collected {
+                        store.upsert(item, true, true);
+                    }
+                });
+                collected.clear();
+                total_inserted += batch_len;
+                self.scanned_records.store(total_inserted as u64, Ordering::Release);
+            }
         }
 
-        let total = collected.len();
-        self.with_store_write(|store| {
-            store.clear();
-            for item in &collected {
-                store.upsert(item, true, true);
-            }
-            store.recompute_hierarchy_metadata();
-        });
-        self.scanned_records.store(total as u64, Ordering::Release);
+        if !collected.is_empty() {
+            let batch_len = collected.len();
+            self.with_store_write(|store| {
+                for item in &collected {
+                    store.upsert(item, true, true);
+                }
+            });
+            collected.clear();
+            collected.shrink_to_fit();
+            total_inserted += batch_len;
+        }
+        self.with_store_write(FileIndexStore::recompute_hierarchy_metadata);
+        self.scanned_records.store(total_inserted as u64, Ordering::Release);
         self.bump_generation();
-        total
+        total_inserted
     }
 
     /// 执行一次非阻塞增量 USN Journal 追平 (`FSCTL_READ_USN_JOURNAL`)。

@@ -73,6 +73,7 @@ pub struct CaptureInteractionState {
     pub pen_points: Vec<PointI>,
     pub last_probed_pt: (i32, i32),
     pub last_probed_hwnd: usize,
+    pub last_probe_ms: u64,
     pub was_frame_edge_snapped: bool,
     pub last_size_hud: SizeHudLayout,
     pub last_toolbar_layout: CaptureToolbarLayoutResult,
@@ -142,6 +143,11 @@ pub fn probe_window_elements_at_cursor(
     ) {
         return;
     }
+    let now_ms = now_epoch_ms();
+    if st.last_probe_ms != 0 && now_ms.saturating_sub(st.last_probe_ms) < 45 {
+        return;
+    }
+    st.last_probe_ms = now_ms;
     st.last_probed_pt = pt;
 
     struct TopEnumCtx {
@@ -299,7 +305,7 @@ pub fn probe_window_elements_at_cursor(
         {
             let local_pt = (pt.0 - v_origin.0, pt.1 - v_origin.1);
             let local_frame = to_local_rc(top_ctx.frame_rect);
-            if let Some(card) = detect_visual_card_region_at_point(frozen, local_pt, local_frame) {
+            if let Some(card) = detect_visual_card_region_at_point(frozen.as_ref(), local_pt, local_frame) {
                 raw_cands.push(DetectedElementCandidate {
                     rect: card,
                     kind: DetectedCandidateKind::VisionRegion,
@@ -1006,10 +1012,10 @@ pub fn handle_key_down(ov: &mut CaptureOverlayMultiMonitor, vk: u16) -> KeyOutco
                 detected_lang: box_item.detected_lang.clone(),
             };
             if let Some(canvas) = ov.frozen_canvas.clone() {
-                match run_text_replace_apply(&canvas, &box_local, &draft, TextReplaceBgMode::Auto) {
+                match run_text_replace_apply(canvas.as_ref(), &box_local, &draft, TextReplaceBgMode::Auto) {
                     Ok((mut elem, updated_canvas)) => {
                         elem.translate(origin.0, origin.1);
-                        ov.frozen_canvas = Some(updated_canvas);
+                        ov.frozen_canvas = Some(std::sync::Arc::new(updated_canvas));
                         ov.push_annotation(elem);
                         if let Some(ref mut sess) = ov.text_replace_session {
                             if active_idx < sess.line_boxes.len() {
@@ -1067,7 +1073,7 @@ pub fn handle_key_down(ov: &mut CaptureOverlayMultiMonitor, vk: u16) -> KeyOutco
 
     // `C` 复制放大镜像素色值并触发薄荷绿反馈
     if !ctrl && vk == b'C' as u16 {
-        let px = sample_frozen_pixel_bgra(ov.frozen_canvas.as_ref(), ov.virtual_bounds, ov.cursor_pos);
+        let px = sample_frozen_pixel_bgra(ov.frozen_canvas.as_deref(), ov.virtual_bounds, ov.cursor_pos);
         let (tag, val) = format_loupe_color_entry(px, ov.loupe_color_format);
         if copy_text_to_clipboard(&val) {
             let copied_prefix = OverlayI18n::global().tr("已复制", "Color Copied");
@@ -1503,7 +1509,7 @@ mod tests {
         assert!(ov.document.can_undo());
 
         // 4) TextReplace 命中行盒 -> 输入草稿 -> Enter 提交替换
-        ov.frozen_canvas = t3k_graphics::ImageBuf::new_zeroed(1920, 1080, t3k_graphics::PixelFormat::Bgra8Straight);
+        ov.frozen_canvas = t3k_graphics::ImageBuf::new_zeroed(1920, 1080, t3k_graphics::PixelFormat::Bgra8Straight).map(std::sync::Arc::new);
         ov.select_markup_tool(MarkupTool::TextReplace);
         ov.text_replace_session = Some(crate::capture::inplace_translate_flow::TextReplaceSessionState {
             line_boxes: vec![OcrLineBox {

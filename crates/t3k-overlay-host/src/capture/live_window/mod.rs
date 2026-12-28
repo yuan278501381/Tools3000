@@ -1,12 +1,4 @@
 //! P3 实时 Win32 原生多屏取景覆盖层与 HUD 协调总控 (`capture/live_window/mod.rs`)。
-//!
-//! 职责拆分（1:1 对照原 `CaptureOverlay*.cpp`、`CaptureRenderer*.cpp`、`ShortcutHintOverlay.cpp`）：
-//! - `screen_grab`: Per-Monitor 枚举、Mixed-DPI `effectiveUiScale` 与 DXGI `DuplicateOutput1` HDR 色调映射；
-//! - `hud_renderer`: 暗色蒙层开孔、双层选区框与 8 向手柄、`27×13` 1:1 放大镜 HUD 与宽高尺寸徽章；
-//! - `toolbar_layout`: 双行微晶工具栏布局、智能避让、`Alt` 栏内直拖自定义与 config 持久化；
-//! - `popovers`: 9 分支强互斥 `ActiveCapturePopup`（含 `CaptureToolbarCustomizer` 与 11 项比例预设）；
-//! - `shortcut_hint`: 10 上下文 `Tools3000_ShortcutHintOverlay` + 光标 `<24 DIP` 幽灵淡化 + 16 语种；
-//! - `input_handler`: `WindowElementDetector` 吸附/滚轮穿透、键盘微调、图元选中/移动/缩放/撤销重做。
 
 pub mod hud_renderer;
 pub mod input_handler;
@@ -37,26 +29,12 @@ use t3k_system::RuntimeCapabilitiesHub;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Direct2D::{ID2D1DeviceContext, ID2D1RenderTarget};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
-use windows::Win32::UI::Input::Ime::{
-    CPS_CANCEL, HIMC, IACE_DEFAULT, ISC_SHOWUIALLCANDIDATEWINDOW, ISC_SHOWUICOMPOSITIONWINDOW,
-    ImmAssociateContextEx, ImmGetContext, ImmGetVirtualKey, ImmNotifyIME, ImmReleaseContext,
-    NI_COMPOSITIONSTR,
-};
+use windows::Win32::UI::Input::Ime::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     MAPVK_VSC_TO_VK, MAPVK_VSC_TO_VK_EX, MapVirtualKeyW, VK_CONTROL, VK_ESCAPE, VK_LCONTROL,
     VK_LMENU, VK_LSHIFT, VK_MENU, VK_PROCESSKEY, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_SHIFT,
 };
-use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, HTCLIENT,
-    HTTRANSPARENT, IDC_CROSS, IsWindow, LoadCursorW, MSG, PM_NOREMOVE, PM_REMOVE,
-    PeekMessageW, RegisterClassExW, SW_HIDE, SW_SHOW, SWP_NOACTIVATE, SWP_NOZORDER,
-    SetForegroundWindow, SetWindowPos, ShowWindow, TranslateMessage,
-    WINDOW_EX_STYLE, WNDCLASSEXW, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_IME_CHAR,
-    WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION,
-    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT,
-    WM_RBUTTONUP, WM_SYSKEYDOWN, WS_EX_LAYERED, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP,
-};
+use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{Interface, PCWSTR};
 
 use crate::capture::capture_overlay::CaptureOverlayMultiMonitor;
@@ -618,10 +596,9 @@ pub fn close_capture_overlay_with_reason(reason: &str) {
     }
     hide_shortcut_hint_window();
     popover_widgets::clear_capture_frosted_backdrop();
+    // 立即释放整屏 DComp 双缓冲 SwapChain / D2D DeviceContext（约 90~120MB），杜绝关窗滞留 130MB
     CAPTURE_PRESENTER.with(|c| {
-        if let Some(p) = c.borrow_mut().as_mut() {
-            p.release_cold_resources();
-        }
+        *c.borrow_mut() = None;
     });
     let cap_raw = CAPTURE_HWND.load(Ordering::Acquire);
     if cap_raw != 0 {
@@ -630,6 +607,11 @@ pub fn close_capture_overlay_with_reason(reason: &str) {
             let _ = ShowWindow(h, SW_HIDE);
         }
         mark_window_hidden("capture_overlay", h, now_epoch_ms());
+    }
+    if crate::surface_host::visible_window_count() == 0
+        && crate::capture::pin_windows::live_pin_count() == 0
+    {
+        crate::surface_host::on_all_windows_closed_cold_path();
     }
 }
 
@@ -897,7 +879,7 @@ fn render_capture_overlay_frame() {
             watermark_enabled: wm_enabled,
             watermark_config: &wm_config,
             watermark_context: &wm_ctx,
-            frozen: frozen.as_ref(),
+            frozen: frozen.as_deref(),
             elements: &elements,
             selected_element_id: selected_id,
             inline_text_edit: inline_edit.as_ref(),
@@ -926,14 +908,24 @@ fn render_capture_overlay_frame() {
         out_size_hud = draw_size_hud(gfx, rt, &scene_in, &palette);
 
         let origin_offset = (-(bounds.left as f32), -(bounds.top as f32));
-        let backdrop_ctx = popover_widgets::acquire_capture_frosted_backdrop(
-            rt,
-            frozen.as_ref(),
-            bounds,
-            palette.is_dark,
-            caps.is_software_adapter,
-        );
-        if sel.is_some() && !dragging_sel {
+        let draw_toolbar = sel.is_some() && !dragging_sel;
+        let popup_open = CaptureOverlayMultiMonitor::global()
+            .lock()
+            .ok()
+            .is_some_and(|g| g.active_popup.is_open());
+        // 仅当工具栏或弹出层可见时才按需构建 1 次高斯模糊背板（未选区与拖拽选区期间 0 模糊计算）
+        let backdrop_ctx = if draw_toolbar || popup_open {
+            popover_widgets::acquire_capture_frosted_backdrop(
+                rt,
+                frozen.as_deref(),
+                bounds,
+                palette.is_dark,
+                caps.is_software_adapter,
+            )
+        } else {
+            None
+        };
+        if draw_toolbar {
             draw_dual_toolbar_d2d(
                 gfx,
                 rt,
@@ -949,7 +941,8 @@ fn render_capture_overlay_frame() {
             );
         }
 
-        if let Ok(guard) = CaptureOverlayMultiMonitor::global().lock()
+        if popup_open
+            && let Ok(guard) = CaptureOverlayMultiMonitor::global().lock()
             && guard.active_popup.is_open()
         {
             let anchor = if popup_anchor.is_valid() {
@@ -1109,7 +1102,7 @@ pub(crate) fn compose_modeless_pin_commit_image(
     ov: &CaptureOverlayMultiMonitor,
     sel: RectI,
 ) -> Option<ImageBuf> {
-    let base = ov.frozen_canvas.as_ref()?;
+    let base = ov.frozen_canvas.as_deref()?;
     let brc = ov.modeless_base_rect.unwrap_or(sel);
     let local_target = RectI::new(0, 0, sel.width(), sel.height());
     let base_origin = PointI::new(brc.left - sel.left, brc.top - sel.top);
@@ -1136,7 +1129,7 @@ pub(crate) fn extract_selected_capture_image_from_state(
     );
     let cropped = ov
         .frozen_canvas
-        .as_ref()
+        .as_deref()
         .and_then(|fc| crop_image_buf(fc, rel))
         .or_else(|| {
             ImageBuf::new_zeroed(

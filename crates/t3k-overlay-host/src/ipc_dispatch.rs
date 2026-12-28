@@ -150,8 +150,26 @@ pub enum OverlayUiCommand {
     AnnotatorClear,
     AnnotatorSetTool { tool: AnnotatorTool },
     AnnotatorSelectLaser,
-    GestureTrailPoints { points: Vec<TrackPoint>, label: String },
-    GestureTrailEnd { code: String, hud_label: String },
+    GestureTrailBegin {
+        epoch: u64,
+        points: Vec<TrackPoint>,
+        code: String,
+        label: String,
+        trigger_vk: u16,
+    },
+    GestureTrailPoint {
+        epoch: u64,
+        points: Vec<TrackPoint>,
+        code: String,
+        label: String,
+        cancelled: bool,
+    },
+    GestureTrailEnd {
+        epoch: u64,
+        code: String,
+        hud_label: String,
+        cancelled: bool,
+    },
     GestureTrailClear,
     HotZoneShow {
         zone: HotZone,
@@ -190,6 +208,12 @@ pub enum OverlayUiCommand {
 }
 
 static UI_CMD_TX: OnceLock<Mutex<Option<Sender<OverlayUiCommand>>>> = OnceLock::new();
+static MAIN_UI_THREAD_ID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// 注册 P3 主消息泵线程 ID，使后台 IPC 投递指令时可即时通过 `WM_NULL` 0ms 唤醒空闲睡眠。
+pub fn register_main_ui_thread_id(tid: u32) {
+    MAIN_UI_THREAD_ID.store(tid, std::sync::atomic::Ordering::Release);
+}
 
 pub fn init_ui_command_channel() -> Receiver<OverlayUiCommand> {
     let (tx, rx) = mpsc::channel();
@@ -206,6 +230,17 @@ pub fn push_ui_command(cmd: OverlayUiCommand) {
         && let Some(tx) = g.as_ref()
     {
         let _ = tx.send(cmd);
+        let tid = MAIN_UI_THREAD_ID.load(std::sync::atomic::Ordering::Acquire);
+        if tid != 0 {
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::PostThreadMessageW(
+                    tid,
+                    windows::Win32::UI::WindowsAndMessaging::WM_NULL,
+                    windows::Win32::Foundation::WPARAM(0),
+                    windows::Win32::Foundation::LPARAM(0),
+                );
+            }
+        }
     }
 }
 
@@ -728,7 +763,7 @@ pub fn dispatch_host_command(env: &HostEnvelope) {
             }
         }
 
-        ("gesture", "trailBegin" | "trailPoint") | (_, "gesture.trailBegin" | "gesture.trailPoint") => {
+        ("gesture", "trailBegin") | (_, "gesture.trailBegin") => {
             let pts: Vec<TrackPoint> = payload
                 .get("points")
                 .and_then(|v| v.as_array())
@@ -744,10 +779,48 @@ pub fn dispatch_host_command(env: &HostEnvelope) {
                         .collect()
                 })
                 .unwrap_or_default();
+            let epoch = payload.get("epoch").and_then(|v| v.as_u64()).unwrap_or(0);
+            let code = payload.get("code").and_then(|v| v.as_str()).unwrap_or("").to_string();
             let label = payload.get("hudLabel").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            push_ui_command(OverlayUiCommand::GestureTrailPoints { points: pts, label });
+            let trigger_vk = payload.get("triggerVk").and_then(|v| v.as_u64()).unwrap_or(0) as u16;
+            push_ui_command(OverlayUiCommand::GestureTrailBegin {
+                epoch,
+                points: pts,
+                code,
+                label,
+                trigger_vk,
+            });
+        }
+        ("gesture", "trailPoint") | (_, "gesture.trailPoint") => {
+            let pts: Vec<TrackPoint> = payload
+                .get("points")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|p| {
+                            let pair = p.as_array()?;
+                            Some(TrackPoint {
+                                x: pair.first()?.as_i64()? as i32,
+                                y: pair.get(1)?.as_i64()? as i32,
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let epoch = payload.get("epoch").and_then(|v| v.as_u64()).unwrap_or(0);
+            let code = payload.get("code").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let label = payload.get("hudLabel").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let cancelled = payload.get("cancelled").and_then(|v| v.as_bool()).unwrap_or(false);
+            push_ui_command(OverlayUiCommand::GestureTrailPoint {
+                epoch,
+                points: pts,
+                code,
+                label,
+                cancelled,
+            });
         }
         ("gesture", "trailEnd") | (_, "gesture.trailEnd") => {
+            let epoch = payload.get("epoch").and_then(|v| v.as_u64()).unwrap_or(0);
             let code = payload
                 .get("code")
                 .and_then(|v| v.as_str())
@@ -758,7 +831,13 @@ pub fn dispatch_host_command(env: &HostEnvelope) {
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string();
-            push_ui_command(OverlayUiCommand::GestureTrailEnd { code, hud_label });
+            let cancelled = payload.get("cancelled").and_then(|v| v.as_bool()).unwrap_or(false);
+            push_ui_command(OverlayUiCommand::GestureTrailEnd {
+                epoch,
+                code,
+                hud_label,
+                cancelled,
+            });
         }
         ("gesture", "trailCancel") | (_, "gesture.trailCancel") => {
             push_ui_command(OverlayUiCommand::GestureTrailClear);
@@ -1477,17 +1556,36 @@ pub fn process_ui_command_on_main_thread(cmd: OverlayUiCommand) {
                 g.select_laser();
             }
         }
-        OverlayUiCommand::GestureTrailPoints { points, label } => {
+        OverlayUiCommand::GestureTrailBegin {
+            epoch,
+            points,
+            code,
+            label,
+            trigger_vk,
+        } => {
             if let Ok(mut g) = global_gesture_trail().lock() {
-                if !label.is_empty() {
-                    g.set_hud_label(label);
-                }
-                g.push_points_and_resize(&points);
+                g.begin_trail(epoch, &points, &code, &label, trigger_vk, now_epoch_ms());
             }
         }
-        OverlayUiCommand::GestureTrailEnd { code, hud_label } => {
+        OverlayUiCommand::GestureTrailPoint {
+            epoch,
+            points,
+            code,
+            label,
+            cancelled,
+        } => {
             if let Ok(mut g) = global_gesture_trail().lock() {
-                g.end_trail(&code, &hud_label, false, now_epoch_ms());
+                g.append_points(epoch, &points, &code, &label, cancelled, now_epoch_ms());
+            }
+        }
+        OverlayUiCommand::GestureTrailEnd {
+            epoch,
+            code,
+            hud_label,
+            cancelled,
+        } => {
+            if let Ok(mut g) = global_gesture_trail().lock() {
+                g.end_trail_with_epoch(epoch, &code, &hud_label, cancelled, now_epoch_ms());
             }
         }
         OverlayUiCommand::GestureTrailClear => {

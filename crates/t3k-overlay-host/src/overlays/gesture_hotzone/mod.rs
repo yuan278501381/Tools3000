@@ -21,6 +21,7 @@ use t3k_graphics::RectI;
 use t3k_ipc::InputStreamEventKind;
 use t3k_ipc::shm_ring::InputStreamSlot;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, HTTRANSPARENT, IDC_ARROW, MA_NOACTIVATE, SW_HIDE, ShowWindow, WM_CLOSE,
     WM_MOUSEACTIVATE, WM_NCHITTEST,
@@ -170,6 +171,10 @@ pub fn compute_trail_bounds_with_hud(
 #[derive(Debug, Clone)]
 pub struct GestureTrailOverlay {
     pub visible: bool,
+    pub is_drawing: bool,
+    pub active_epoch: u64,
+    pub last_point_ms: u64,
+    pub trigger_vk: u16,
     pub points: Vec<TrackPoint>,
     pub hud_label: String,
     pub bounds: Option<LocalTrailBounds>,
@@ -185,6 +190,10 @@ impl Default for GestureTrailOverlay {
     fn default() -> Self {
         Self {
             visible: false,
+            is_drawing: false,
+            active_epoch: 0,
+            last_point_ms: 0,
+            trigger_vk: 0,
             points: Vec::new(),
             hud_label: String::new(),
             bounds: None,
@@ -199,8 +208,73 @@ impl Default for GestureTrailOverlay {
 }
 
 const MAX_TRAIL_POINTS: usize = 2048;
+/// 原版 `e3fb5d09` 利落淡出节拍：`150ms` 停留展示结果 + `180ms` 平滑淡出。
+const TRAIL_FADE_HOLD_MS: f32 = 150.0;
+const TRAIL_FADE_OUT_MS: f32 = 180.0;
+/// 跨进程极端丢包兜底看门狗：触发键已抬起超过 220ms 或无新点超过 2500ms 自动收尾清窗。
+const TRAIL_RELEASED_WATCHDOG_MS: u64 = 220;
+const TRAIL_STALE_WATCHDOG_MS: u64 = 2500;
 
 impl GestureTrailOverlay {
+    /// 开始新一笔手势轨迹：严格清空上一笔残留点集与状态，进入 `is_drawing = true` 绘制态。
+    pub fn begin_trail(
+        &mut self,
+        epoch: u64,
+        pts: &[TrackPoint],
+        code: &str,
+        hud_label: &str,
+        trigger_vk: u16,
+        now_ms: u64,
+    ) {
+        if epoch != 0 && self.active_epoch != 0 && epoch < self.active_epoch {
+            return;
+        }
+        self.points.clear();
+        self.active_epoch = epoch.max(self.active_epoch);
+        self.is_drawing = true;
+        self.last_point_ms = now_ms;
+        self.trigger_vk = trigger_vk;
+        self.gesture_code = code.trim().to_string();
+        self.hud_label = hud_label.trim().to_string();
+        self.cancelled = false;
+        self.fade_alpha = 1.0;
+        self.fade_started_ms = None;
+        if !pts.is_empty() {
+            self.push_points_and_resize(pts);
+        }
+    }
+
+    /// 绘制态追加轨迹点（若已结束/正在淡出或代际过期则严格丢弃，绝不复活已淡出轨迹）。
+    pub fn append_points(
+        &mut self,
+        epoch: u64,
+        pts: &[TrackPoint],
+        code: &str,
+        hud_label: &str,
+        cancelled: bool,
+        now_ms: u64,
+    ) {
+        if !self.is_drawing {
+            return;
+        }
+        if epoch != 0 && self.active_epoch != 0 && epoch < self.active_epoch {
+            return;
+        }
+        self.last_point_ms = now_ms;
+        if !code.trim().is_empty() {
+            self.gesture_code = code.trim().to_string();
+        }
+        if !hud_label.trim().is_empty() || cancelled {
+            self.hud_label = hud_label.trim().to_string();
+        }
+        self.cancelled = cancelled;
+        if !pts.is_empty() {
+            self.push_points_and_resize(pts);
+        } else if self.visible {
+            let _ = self.render_trail();
+        }
+    }
+
     pub fn push_points_and_resize(&mut self, pts: &[TrackPoint]) {
         if pts.is_empty() {
             return;
@@ -210,7 +284,6 @@ impl GestureTrailOverlay {
             let overflow = self.points.len() - MAX_TRAIL_POINTS;
             self.points.drain(..overflow);
         }
-        self.cancelled = false;
         self.fade_alpha = 1.0;
         self.fade_started_ms = None;
 
@@ -236,6 +309,7 @@ impl GestureTrailOverlay {
         let _ = self.render_trail();
     }
 
+    #[allow(dead_code)]
     pub fn set_hud_label(&mut self, label: String) {
         self.hud_label = label;
         if self.visible && !self.points.is_empty() {
@@ -340,7 +414,12 @@ impl GestureTrailOverlay {
         )
     }
 
+    #[allow(dead_code)]
     pub fn consume_stream_points(&mut self, slots: &[InputStreamSlot]) -> usize {
+        // 严禁在非绘制态或淡出期消费全局 MouseMove，杜绝手势松开后移动鼠标永久复活轨迹！
+        if !self.is_drawing || self.fade_started_ms.is_some() {
+            return 0;
+        }
         let mut pts = Vec::new();
         for s in slots {
             if s.event_kind == InputStreamEventKind::MouseMove as u32 {
@@ -354,8 +433,24 @@ impl GestureTrailOverlay {
         n
     }
 
-    /// 结束手势轨迹绘制并启动 ~400ms 平滑渐隐（保留最终识别码与动作 HUD 标签）。
+    /// 结束手势轨迹绘制并启动原版节奏平滑渐隐（150ms 停留展示动作名 + 180ms 淡出，期间绝不收新点）。
+    pub fn end_trail_with_epoch(
+        &mut self,
+        epoch: u64,
+        code: &str,
+        hud_label: &str,
+        cancelled: bool,
+        now_ms: u64,
+    ) {
+        if epoch != 0 && self.active_epoch != 0 && epoch < self.active_epoch {
+            return;
+        }
+        self.end_trail(code, hud_label, cancelled, now_ms);
+    }
+
+    /// 结束手势轨迹绘制并启动平滑渐隐（保留最终识别码与动作 HUD 标签）。
     pub fn end_trail(&mut self, code: &str, hud_label: &str, cancelled: bool, now_ms: u64) {
+        self.is_drawing = false;
         if !self.visible && self.points.is_empty() {
             return;
         }
@@ -389,19 +484,48 @@ impl GestureTrailOverlay {
         let _ = self.render_trail();
     }
 
-    /// 步进手势轨迹 ~400ms 渐隐动画，结束后自动清空并隐藏浮窗。
+    /// 步进手势轨迹渐隐动画 + 孤儿轨迹安全看门狗（彻底杜绝轨迹滞留屏幕不消失）。
     pub fn tick_fade(&mut self, now_ms: u64) -> bool {
+        if !self.visible {
+            return false;
+        }
+        // 双重看门狗：若处于 drawing 态但触发键早已抬起或超时无新点（例如跨进程丢包），自动收尾淡出
+        if self.is_drawing && self.fade_started_ms.is_none() {
+            let silent_ms = now_ms.saturating_sub(self.last_point_ms);
+            let key_released = if self.trigger_vk != 0 && silent_ms >= TRAIL_RELEASED_WATCHDOG_MS {
+                let state = unsafe { GetAsyncKeyState(i32::from(self.trigger_vk)) };
+                (state as u16 & 0x8000) == 0
+            } else {
+                false
+            };
+            if key_released || silent_ms >= TRAIL_STALE_WATCHDOG_MS {
+                self.is_drawing = false;
+                self.fade_started_ms = Some(now_ms);
+            } else {
+                return true;
+            }
+        }
+
         let Some(started) = self.fade_started_ms else {
             return false;
         };
-        const TRAIL_FADE_MS: f32 = 400.0;
+        let hold_ms = if self.cancelled || (self.hud_label.trim().is_empty() && self.gesture_code.trim().is_empty()) {
+            0.0
+        } else {
+            TRAIL_FADE_HOLD_MS
+        };
+        let total_ms = hold_ms + TRAIL_FADE_OUT_MS;
         let elapsed = now_ms.saturating_sub(started) as f32;
-        if elapsed >= TRAIL_FADE_MS {
+        if elapsed >= total_ms {
             self.clear();
             return false;
         }
-        let next_alpha = (1.0 - elapsed / TRAIL_FADE_MS).clamp(0.0, 1.0);
-        if (self.fade_alpha - next_alpha).abs() >= 0.02 {
+        if elapsed <= hold_ms {
+            return true;
+        }
+        let fade_progress = ((elapsed - hold_ms) / TRAIL_FADE_OUT_MS).clamp(0.0, 1.0);
+        let next_alpha = (1.0 - fade_progress).clamp(0.0, 1.0);
+        if (self.fade_alpha - next_alpha).abs() >= 0.03 {
             self.fade_alpha = next_alpha;
             if self.visible {
                 let _ = self.render_trail();
@@ -411,6 +535,7 @@ impl GestureTrailOverlay {
     }
 
     pub fn clear(&mut self) {
+        self.is_drawing = false;
         self.points.clear();
         self.hud_label.clear();
         self.gesture_code.clear();
@@ -743,5 +868,60 @@ mod tests {
         })
         .expect("offscreen gesture_hotzone render");
         assert_eq!((img.width(), img.height()), (640, 420));
+    }
+
+    #[test]
+    fn gesture_trail_never_revives_during_fade_and_watchdog_auto_clears_orphan_trail() {
+        let _ui_guard = crate::native_win::lock_test_ui();
+        let mut trail = GestureTrailOverlay::default();
+
+        // 1. 新手势 epoch=1 开始 -> 收到 trailEnd 进入淡出 -> 后续普通鼠标流或迟到 trailPoint 绝不可复活淡出！
+        trail.begin_trail(
+            1,
+            &[TrackPoint { x: 200, y: 200 }, TrackPoint { x: 300, y: 200 }],
+            "R",
+            "前进",
+            0,
+            1000,
+        );
+        assert!(trail.visible && trail.is_drawing);
+        trail.end_trail_with_epoch(1, "R", "前进", false, 1100);
+        assert!(trail.visible && !trail.is_drawing && trail.fade_started_ms == Some(1100));
+
+        // 模拟淡出期间收到全局 MouseMove 与迟到 trailPoint
+        let fake_move = InputStreamSlot {
+            event_kind: InputStreamEventKind::MouseMove as u32,
+            x: 500,
+            y: 500,
+            ..Default::default()
+        };
+        assert_eq!(trail.consume_stream_points(&[fake_move]), 0);
+        trail.append_points(1, &[TrackPoint { x: 520, y: 520 }], "R", "前进", false, 1150);
+        assert_eq!(trail.fade_started_ms, Some(1100));
+
+        // 到达 hold(150ms) + fade(180ms) 后自动彻底清窗消失
+        assert!(!trail.tick_fade(1500));
+        assert!(!trail.visible && trail.points.is_empty());
+
+        // 2. 孤儿 trailBegin 无 trailEnd -> 超过看门狗时限自动淡出并清窗
+        trail.begin_trail(
+            2,
+            &[TrackPoint { x: 220, y: 220 }, TrackPoint { x: 260, y: 260 }],
+            "",
+            "",
+            0,
+            2000,
+        );
+        assert!(trail.visible && trail.is_drawing);
+        assert!(trail.tick_fade(5000)); // 触发 stale watchdog 进入淡出
+        assert!(!trail.is_drawing && trail.fade_started_ms == Some(5000));
+        assert!(!trail.tick_fade(5300)); // 淡出结束清窗
+        assert!(!trail.visible);
+
+        // 3. 过期旧代际 epoch=1 的 trailBegin 绝不可覆盖新代际 epoch=2
+        trail.begin_trail(1, &[TrackPoint { x: 100, y: 100 }], "L", "后退", 0, 6000);
+        assert!(!trail.visible);
+
+        crate::native_win::destroy_native_window("gesture_trail_overlay", &mut trail.hwnd_raw);
     }
 }

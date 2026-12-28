@@ -245,7 +245,11 @@ pub fn draw_capture_backdrop_and_selection(
 
     if !input.modeless {
         if let Some(img) = input.frozen {
-            draw_image_buf_d2d(rt, img, RectF::new(0.0, 0.0, w, h), 1.0);
+            crate::capture::live_window::popover_widgets::draw_cached_frozen_canvas_d2d(
+                rt,
+                img,
+                RectF::new(0.0, 0.0, w, h),
+            );
         }
         let dim_a = if input.is_rec { 0.24 } else { 0.46 };
         if let Ok(dim_br) = unsafe {

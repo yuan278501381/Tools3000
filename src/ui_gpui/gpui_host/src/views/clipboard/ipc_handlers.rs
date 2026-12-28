@@ -111,12 +111,19 @@ impl ClipboardAppView {
         self.high_contrast = tools3000_win32_shell::runtime_capabilities().high_contrast;
         self.recompute_effective_ui_scale();
 
-        let tag = if payload.language_tag.trim().is_empty() {
-            self.last_synced_lang_tag.clone()
+        let raw_tag = payload.language_tag.trim();
+        let tag = if raw_tag.is_empty() || raw_tag.eq_ignore_ascii_case("auto") {
+            let resolved = crate::i18n::locale_code();
+            if !resolved.trim().is_empty() && !resolved.eq_ignore_ascii_case("auto") {
+                resolved
+            } else {
+                self.last_synced_lang_tag.clone()
+            }
         } else {
-            payload.language_tag.clone()
+            raw_tag.to_string()
         };
-        self.locale = LocaleBundle::new(&tag, payload.is_rtl, payload.custom_overrides);
+        let is_rtl = payload.is_rtl.or_else(|| tag.eq_ignore_ascii_case("ar").then_some(true));
+        self.locale = LocaleBundle::new(&tag, is_rtl, payload.custom_overrides);
         self.sync_cached_input_placeholders(&tag, window, cx);
 
         apply_gpui_theme(self.dark, &self.accent_id, Some(window), cx);

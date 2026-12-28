@@ -278,15 +278,42 @@ fn build_clipboard_appearance_payload(coord: &P1RuntimeCoordinator) -> Value {
         .get_value("/general/accentColor")
         .and_then(|v| v.as_str().map(str::to_string))
         .unwrap_or_else(|| "blue".to_string());
-    let lang = cfg
+    let raw_lang = cfg
         .get_value("/general/language")
         .and_then(|v| v.as_str().map(str::to_string))
         .unwrap_or_else(|| "auto".to_string());
+    let (resolved_lang, is_rtl) = if raw_lang.trim().is_empty()
+        || raw_lang.eq_ignore_ascii_case("auto")
+    {
+        let i18n_resp = coord.bridge().dispatch_sync(RpcRequest {
+            method: "i18n.getState".to_string(),
+            trace_id: "clip-appear".to_string(),
+            payload: json!({}),
+        });
+        let data = i18n_resp.data.unwrap_or_else(|| json!({}));
+        let tag = data
+            .get("resolvedLanguage")
+            .or_else(|| data.get("currentLanguage"))
+            .or_else(|| data.get("language"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty() && !s.eq_ignore_ascii_case("auto"))
+            .unwrap_or("zh-CN")
+            .to_string();
+        let rtl = data
+            .get("isRtl")
+            .and_then(Value::as_bool)
+            .unwrap_or_else(|| tag.eq_ignore_ascii_case("ar"));
+        (tag, rtl)
+    } else {
+        let rtl = raw_lang.eq_ignore_ascii_case("ar");
+        (raw_lang, rtl)
+    };
     json!({
         "dark": dark,
         "accentColor": accent,
         "fontFamily": "auto",
-        "languageTag": lang,
+        "languageTag": resolved_lang,
+        "isRtl": is_rtl,
     })
 }
 

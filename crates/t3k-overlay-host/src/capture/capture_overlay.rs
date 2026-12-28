@@ -11,7 +11,7 @@
 //   - 统一渲染管线：SurfacePresenterKind (DComp FLIP_SEQUENTIAL <-> Layered 回退)。
 // ─────────────────────────────────────────────────────────────────────────────
 
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use t3k_capture_grab::{
     AspectRatioPreset, CaptureFrameVisualBounds, CaptureNormalizedModifiers,
@@ -72,7 +72,7 @@ pub struct CaptureOverlayMultiMonitor {
     pub preferences: MarkupPreferences,
     pub rasterizer: MarkupRasterizer,
     pub presenter_kind: SurfacePresenterKind,
-    pub frozen_canvas: Option<ImageBuf>,
+    pub frozen_canvas: Option<Arc<ImageBuf>>,
     pub scene: CaptureOverlaySceneState,
     pub visual_bounds: CaptureFrameVisualBounds,
     pub canvas_size: (i32, i32),
@@ -261,7 +261,15 @@ impl CaptureOverlayMultiMonitor {
             virtual_bounds.width().max(1),
             virtual_bounds.height().max(1),
         );
-        self.frozen_canvas = frozen_bgra;
+        self.frozen_canvas = frozen_bgra.map(|img| {
+            // 一次性转为 Bgra8Premul（桌面截屏 Alpha=255 等价，避免每帧 30MB CPU 预乘循环）并 Arc 零拷贝共享
+            let ready = if img.format() == t3k_graphics::PixelFormat::Bgra8Premul {
+                img
+            } else {
+                img.convert_to(t3k_graphics::PixelFormat::Bgra8Premul)
+            };
+            Arc::new(ready)
+        });
         self.active = true;
         self.document = MarkupDocument::new();
         self.selected_element_id = None;
@@ -329,7 +337,7 @@ impl CaptureOverlayMultiMonitor {
         self.scene.drag_end = (canvas_rect.right, canvas_rect.bottom);
         self.scene.modeless_pin_edit = true;
         self.modeless_base_rect = Some(canvas_rect);
-        self.frozen_canvas = Some(image);
+        self.frozen_canvas = Some(Arc::new(image));
         self.document = MarkupDocument::new();
         self.selected_element_id = None;
         self.inline_text_edit = None;

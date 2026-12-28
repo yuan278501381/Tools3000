@@ -217,6 +217,13 @@ pub trait ManagedProcessBackend: Send + Sync {
         Ok(Some(0))
     }
 
+    /// 标准安装模式优先经 Windows SCM 唤醒已安装的 LocalSystem `Tools3000_SearchService`
+    /// （安装包已为普通用户授予 `SERVICE_START` + `SERVICE_QUERY_STATUS`，LocalSystem 1~2 秒直读 NTFS MFT，
+    /// 彻底避免非管理员权限退化为全盘暴力目录遍历消耗数百 MB 内存与磁盘 I/O）。
+    fn try_start_installed_scm_search_service(&self) -> Option<u32> {
+        None
+    }
+
     /// 显式回收并释放受管后端中保留的子进程句柄。
     fn reap_pid(&self, _pid: u32) {}
 }
@@ -479,6 +486,110 @@ impl ManagedProcessBackend for Win32ManagedProcessBackend {
 
     fn clone_process_handle(&self, pid: u32) -> Option<isize> {
         self.duplicate_wait_handle(pid).map(|h| h.0 as isize)
+    }
+
+    fn try_start_installed_scm_search_service(&self) -> Option<u32> {
+        #[repr(C)]
+        #[derive(Default)]
+        struct ServiceStatusProcess {
+            service_type: u32,
+            current_state: u32,
+            controls_accepted: u32,
+            win32_exit_code: u32,
+            service_specific_exit_code: u32,
+            check_point: u32,
+            wait_hint: u32,
+            process_id: u32,
+            service_flags: u32,
+        }
+        #[link(name = "advapi32")]
+        unsafe extern "system" {
+            fn OpenSCManagerW(machine: *const u16, db: *const u16, access: u32) -> isize;
+            fn OpenServiceW(scm: isize, name: *const u16, access: u32) -> isize;
+            fn StartServiceW(svc: isize, num_args: u32, args: *const *const u16) -> i32;
+            fn QueryServiceStatusEx(
+                svc: isize,
+                info_level: u32,
+                buf: *mut u8,
+                buf_size: u32,
+                bytes_needed: *mut u32,
+            ) -> i32;
+            fn CloseServiceHandle(handle: isize) -> i32;
+        }
+        const SC_MANAGER_CONNECT: u32 = 0x0001;
+        const SERVICE_QUERY_STATUS: u32 = 0x0004;
+        const SERVICE_START: u32 = 0x0010;
+        const SC_STATUS_PROCESS_INFO: u32 = 0;
+        const SERVICE_RUNNING: u32 = 4;
+        const SERVICE_START_PENDING: u32 = 2;
+
+        let scm = unsafe { OpenSCManagerW(std::ptr::null(), std::ptr::null(), SC_MANAGER_CONNECT) };
+        if scm == 0 {
+            return None;
+        }
+        let svc_name: Vec<u16> = "Tools3000_SearchService"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let svc = unsafe {
+            OpenServiceW(scm, svc_name.as_ptr(), SERVICE_START | SERVICE_QUERY_STATUS)
+        };
+        if svc == 0 {
+            unsafe {
+                let _ = CloseServiceHandle(scm);
+            }
+            return None;
+        }
+
+        let query_status = |h: isize| -> Option<ServiceStatusProcess> {
+            let mut ssp = ServiceStatusProcess::default();
+            let mut needed = 0u32;
+            let ok = unsafe {
+                QueryServiceStatusEx(
+                    h,
+                    SC_STATUS_PROCESS_INFO,
+                    (&mut ssp as *mut ServiceStatusProcess).cast::<u8>(),
+                    std::mem::size_of::<ServiceStatusProcess>() as u32,
+                    &mut needed,
+                )
+            };
+            if ok != 0 { Some(ssp) } else { None }
+        };
+
+        let mut resolved_pid: Option<u32> = None;
+        if let Some(st) = query_status(svc) {
+            if st.current_state == SERVICE_RUNNING && st.process_id != 0 {
+                resolved_pid = Some(st.process_id);
+            } else {
+                if st.current_state != SERVICE_START_PENDING {
+                    unsafe {
+                        let _ = StartServiceW(svc, 0, std::ptr::null());
+                    }
+                }
+                for _ in 0..20 {
+                    if let Some(cur) = query_status(svc)
+                        && (cur.current_state == SERVICE_RUNNING
+                            || cur.current_state == SERVICE_START_PENDING)
+                        && cur.process_id != 0
+                    {
+                        resolved_pid = Some(cur.process_id);
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+        }
+
+        unsafe {
+            let _ = CloseServiceHandle(svc);
+            let _ = CloseServiceHandle(scm);
+        }
+        if let Some(pid) = resolved_pid {
+            t3k_info!(
+                "已通过 Windows SCM 按需唤醒 LocalSystem 搜索服务 Tools3000_SearchService (pid={pid})"
+            );
+        }
+        resolved_pid
     }
 
     fn wait_for_exit(&self, pid: u32, timeout_ms: u32) -> Result<Option<u32>, String> {
@@ -752,9 +863,13 @@ impl ManagedChildRegistry {
     ) -> Result<u32, String> {
         if role == ResidentRole::SearchService {
             let trig = search_trigger.unwrap_or(SearchLifecycleTrigger::AppStartup);
-            let (ns_allow, force_portable) = {
+            let (ns_allow, force_portable, is_prod_ns) = {
                 let g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-                (g.namespace.allow_scm_service, g.force_portable_search_service)
+                (
+                    g.namespace.allow_scm_service,
+                    g.force_portable_search_service,
+                    g.namespace.prefix == t3k_isolation::constants::PROD_NAMESPACE_PREFIX,
+                )
             };
             let decision = evaluate_demand_start_guard(
                 trig,
@@ -768,6 +883,15 @@ impl ManagedChildRegistry {
                     "DEMAND_START 拦截非显式搜索触发启动 Tools3000_Service.exe: {}",
                     decision.reason
                 ));
+            }
+            // 标准安装版优先经 Windows SCM 唤醒 LocalSystem `Tools3000_SearchService`，
+            // 秒级直读 NTFS MFT 与 ProgramData DB，彻底避免普通权限退化全盘暴力遍历！
+            if ns_allow
+                && !force_portable
+                && is_prod_ns
+                && let Some(scm_pid) = self.backend.try_start_installed_scm_search_service()
+            {
+                return Ok(scm_pid);
             }
         }
 

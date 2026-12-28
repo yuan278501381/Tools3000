@@ -331,6 +331,8 @@ fn render_image_detail(
     let item_id = item.id;
     let preview_handle = view.image_handles.get_preview_for_item(item_id);
     let btn_h = view.sc(26.0);
+    // 根据窗口总高度自适应图片预览盒高度：在 560px 默认窗口下约 168px，确保下方 6 枚操作按钮一屏完整露出零裁切
+    let preview_h = (view.window_height - view.sc(392.0)).clamp(view.sc(132.0), view.sc(240.0));
     let meta = format!(
         "{} x {} px · {}",
         item.image_width,
@@ -340,12 +342,13 @@ fn render_image_detail(
 
     v_flex()
         .w_full()
-        .gap(spx(10.0))
+        .gap(spx(8.0))
+        .pb(spx(6.0))
         .child(
             div()
                 .relative()
                 .w_full()
-                .h(px(view.sc(230.0)))
+                .h(px(preview_h))
                 .rounded(px(R_CARD))
                 .bg(pal.bg_elevated)
                 .border_1()

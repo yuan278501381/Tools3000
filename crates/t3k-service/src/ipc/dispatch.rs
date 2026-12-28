@@ -1012,6 +1012,8 @@ pub fn bootstrap_local_volumes(state: &Arc<ServiceRuntimeState>, only_drive: Opt
         let _ = h.join();
     }
     state.search_index_ready.store(true, Ordering::Release);
+    // 建库收官冷路径：温和紧缩堆与工作集，立即归还索引初始化期暂态内存峰值
+    let _ = crate::lifecycle::memory_policy::perform_process_memory_trim(false, false);
 }
 
 #[allow(dead_code)]

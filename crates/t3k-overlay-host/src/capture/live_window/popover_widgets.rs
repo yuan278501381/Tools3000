@@ -13,16 +13,20 @@ use t3k_capture_markup::{
     ArrowStyle, BeautyBackgroundType, BeautyShellStyle, LineStyle, MagnifierCalloutStyle,
 };
 use t3k_graphics::{
-    BACKDROP_MAX_LONG_EDGE, BackdropPreset, ColorF, GlassBackdropContext, ImageBuf, PointF, RectF,
-    RectI, SizeF, ThemePalette, build_frosted_backdrop, d2d_ellipse, upload_backdrop_bitmap,
+    BACKDROP_MAX_LONG_EDGE, BackdropPreset, ColorF, GlassBackdropContext, ImageBuf, PixelFormat,
+    PointF, RectF, RectI, SizeF, ThemePalette, build_frosted_backdrop, d2d_ellipse,
+    upload_backdrop_bitmap,
 };
-use windows::Win32::Graphics::Direct2D::Common::D2D1_GRADIENT_STOP;
+use windows::Win32::Graphics::Direct2D::Common::{
+    D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT,
+};
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_CAP_STYLE_ROUND, D2D1_DASH_STYLE_CUSTOM, D2D1_DASH_STYLE_DASH,
-    D2D1_DASH_STYLE_DASH_DOT, D2D1_DASH_STYLE_DOT, D2D1_GAMMA_2_2,
-    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_LINE_JOIN_ROUND, D2D1_STROKE_STYLE_PROPERTIES,
-    ID2D1Bitmap, ID2D1RenderTarget, ID2D1StrokeStyle,
+    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_PROPERTIES, D2D1_CAP_STYLE_ROUND,
+    D2D1_DASH_STYLE_CUSTOM, D2D1_DASH_STYLE_DASH, D2D1_DASH_STYLE_DASH_DOT, D2D1_DASH_STYLE_DOT,
+    D2D1_GAMMA_2_2, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_LINE_JOIN_ROUND,
+    D2D1_STROKE_STYLE_PROPERTIES, ID2D1Bitmap, ID2D1RenderTarget, ID2D1StrokeStyle,
 };
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::core::Interface;
 use windows_numerics::Vector2;
 
@@ -37,8 +41,15 @@ struct CachedCaptureBackdrop {
     bitmap: Option<ID2D1Bitmap>,
 }
 
+struct CachedFrozenCanvasBitmap {
+    frozen_key: u64,
+    rt_ptr: usize,
+    bitmap: ID2D1Bitmap,
+}
+
 thread_local! {
     static CAPTURE_FROSTED_BACKDROP: RefCell<Option<CachedCaptureBackdrop>> = const { RefCell::new(None) };
+    static CAPTURE_FROZEN_BITMAP: RefCell<Option<CachedFrozenCanvasBitmap>> = const { RefCell::new(None) };
 }
 
 fn compute_frozen_cache_key(img: &ImageBuf) -> u64 {
@@ -53,6 +64,77 @@ fn compute_frozen_cache_key(img: &ImageBuf) -> u64 {
         ^ len.wrapping_shl(7)
         ^ (head << 16)
         ^ mid
+}
+
+/// 同一截图会话内将整屏冻屏底图仅上传 GPU 显存 1 次 (`ID2D1Bitmap`)，后续 1000Hz 交互帧
+/// 全走 0 CPU 拷贝、0 像素预乘、0 显存重传硬件直绘 (`< 0.15ms`)，彻底根治截图卡顿。
+pub fn draw_cached_frozen_canvas_d2d(
+    rt: &ID2D1RenderTarget,
+    img: &ImageBuf,
+    dst: RectF,
+) {
+    if img.width() == 0 || img.height() == 0 || dst.width() <= 0.0 || dst.height() <= 0.0 {
+        return;
+    }
+    let key = compute_frozen_cache_key(img);
+    let rt_ptr = rt.as_raw() as usize;
+
+    let bmp_opt: Option<ID2D1Bitmap> = CAPTURE_FROZEN_BITMAP.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if let Some(cached) = slot.as_ref()
+            && cached.frozen_key == key
+            && cached.rt_ptr == rt_ptr
+        {
+            return Some(cached.bitmap.clone());
+        }
+
+        let converted;
+        let (src_bytes, src_stride) = if img.format() == PixelFormat::Bgra8Premul {
+            (img.as_bytes(), img.stride())
+        } else {
+            converted = img.convert_to(PixelFormat::Bgra8Premul);
+            (converted.as_bytes(), converted.stride())
+        };
+        let props = D2D1_BITMAP_PROPERTIES {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+        };
+        let created = unsafe {
+            rt.CreateBitmap(
+                D2D_SIZE_U {
+                    width: img.width(),
+                    height: img.height(),
+                },
+                Some(src_bytes.as_ptr().cast()),
+                src_stride as u32,
+                &props,
+            )
+            .ok()
+        }?;
+        *slot = Some(CachedFrozenCanvasBitmap {
+            frozen_key: key,
+            rt_ptr,
+            bitmap: created.clone(),
+        });
+        Some(created)
+    });
+
+    if let Some(bmp) = bmp_opt {
+        let dst_d2d = rect_f_to_d2d(dst);
+        unsafe {
+            rt.DrawBitmap(
+                &bmp,
+                Some(&dst_d2d),
+                1.0,
+                D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                None,
+            );
+        }
+    }
 }
 
 /// 为当前冻屏画面按需构建并缓存实时高斯模糊微晶背板（同一冻屏会话内 O(1) 零重复模糊）。
@@ -108,9 +190,12 @@ pub fn acquire_capture_frosted_backdrop(
     })
 }
 
-/// 隐藏或关闭截图浮层时立即释放微晶模糊背板 `ID2D1Bitmap` 与 CPU 缓冲，确保冷态 0 显存残留。
+/// 隐藏或关闭截图浮层时立即释放微晶模糊背板与整屏冻屏 GPU `ID2D1Bitmap`，确保冷态 0 显存残留。
 pub fn clear_capture_frosted_backdrop() {
     CAPTURE_FROSTED_BACKDROP.with(|cell| {
+        *cell.borrow_mut() = None;
+    });
+    CAPTURE_FROZEN_BITMAP.with(|cell| {
         *cell.borrow_mut() = None;
     });
 }

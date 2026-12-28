@@ -1,16 +1,4 @@
 //! P1 主核运行期真实接线中枢 (`runtime_wiring.rs` — `P1RuntimeCoordinator`)。
-//!
-//! 职责闭环：
-//! 1. 真实磁盘配置加载 (`PersistedConfigManager` 含 R3.1 迁移与 `.bak` 恢复 + 退出/`0x280` 刷盘)；
-//! 2. `Shell_NotifyIconW` 系统托盘（含 `TaskbarCreated` 与高 DPI 图标）；
-//! 3. `AddClipboardFormatListener` (`WM_CLIPBOARDUPDATE` 经唯一 `ScopedClipboardSession` 入库，遵守 Bit 13 & DLP)；
-//! 4. 真实 `Win32HotkeyBackend` 绑定 `HostMessageWindow` + **33 全局热键**分发 + R3.1 热切换即时注销/恢复；
-//! 5. 1000Hz `WH_KEYBOARD_LL` / `WH_MOUSE_LL` 钩子接入 `InputArbitrator`、单向写入 `SharedInputCoherenceBlock`
-//!    与 `t3k_ipc::shm_ring::InputStreamRingView`，并路由至 `t3k-remapper` / `t3k-text-expander` /
-//!    `t3k-gesture` / `t3k-keycast` / `AtomicInputStats`；
-//! 6. `RuntimeCapabilitiesHub` `WM_SETTINGCHANGE`/`WM_DISPLAYCHANGE`/`WM_DPICHANGED` 实时广播
-//!    `theme:snapshotChanged` 与 `capabilities:changed` 至 P2/P3；
-//! 7. `CliControlPipeServer` 多客户端命名管道接入与 `t3k-service` 严守 `DEMAND_START`。
 
 use std::ffi::c_void;
 use std::path::PathBuf;
@@ -21,17 +9,12 @@ use std::thread;
 use serde_json::json;
 use t3k_actions::BuiltinCommandBus;
 use t3k_clipboard::{ClipboardManager, DebounceDecision, ScopedClipboardSession};
-use t3k_config::constants::WILDCARD_NOTIFICATION_KEY;
-use t3k_config::{ConfigStore, PersistedConfigManager};
-use t3k_gesture::module::GestureSharedState;
+use t3k_config::{ConfigStore, PersistedConfigManager, constants::WILDCARD_NOTIFICATION_KEY};
 use t3k_gesture::{
     GestureRecognizer, HotZone, MonitorRectInfo, MouseEventType, RecognizerConfig,
-    WindowScopeContext,
+    WindowScopeContext, module::GestureSharedState,
 };
-use t3k_hooks::constants::{
-    TAG_INTERNAL_KB, TAG_INTERNAL_MOUSE, TAG_INTERNAL_TEXT_EXPANDER, TAG_REMAPPER_OUTPUT,
-    VK_BACK,
-};
+use t3k_hooks::constants::*;
 use t3k_hooks::{
     HookHotkeyCallback, HotkeyDef, HotkeyManager, InputArbitrator, KeyboardHookEngine,
     KeyboardSlotKind, MouseHookEngine, MouseSlotKind, MouseStreamCore,
@@ -42,19 +25,11 @@ use t3k_ipc::{
     MessageBridge, OutboundPriority,
 };
 use t3k_isolation::RuntimeNamespace;
-use t3k_keycast::{
-    KeycastForegroundContext, KeycastKeyEvent, KeycastSettings, KeycastStateMachine, PushKeyOutcome,
-};
+use t3k_keycast::*;
 use t3k_logging::{flush_global_logger, t3k_error, t3k_info, t3k_warn};
-use t3k_remapper::{
-    KeyboardRemapperController, KeyboardRemapperSettings, MouseRemapContext,
-    MouseRemapperController, MouseRemapperSettings,
-};
+use t3k_remapper::*;
 use t3k_system::{AtomicInputStats, EventBus, RuntimeCapabilitiesHub};
-use t3k_text_expander::{
-    ExpandedOutput, TextExpanderManager, TextExpanderMatcher, apply_delimiter_retention,
-    evaluate_rule_expansion,
-};
+use t3k_text_expander::*;
 use t3k_tray::{TrayIconController, TrayLeftClickFeature, TrayWindowEvent};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HINSTANCE, HWND, WAIT_OBJECT_0};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -102,6 +77,7 @@ struct GestureHookSession {
     start_x: i32,
     start_y: i32,
     trail_started: bool,
+    trail_epoch: u64,
     last_trail_ms: u64,
     profile_name: Option<String>,
 }
@@ -1028,7 +1004,7 @@ impl P1RuntimeCoordinator {
                         let _ = reg_g.send_resident_envelope(
                             ResidentRole::OverlayHost,
                             &HostEnvelope::cmd("gesture", "trailCancel", json!({})),
-                            OutboundPriority::Normal,
+                            OutboundPriority::ControlHigh,
                         );
                         t3k_info!("手势追踪已取消: 左键首击打断并还原为普通点击");
                     }
@@ -1056,6 +1032,7 @@ impl P1RuntimeCoordinator {
                         sess.start_x = ev.x;
                         sess.start_y = ev.y;
                         sess.trail_started = false;
+                        sess.trail_epoch = sess.trail_epoch.saturating_add(1).max(1);
                         sess.last_trail_ms = u64::from(ev.timestamp_ms);
                         sess.profile_name = profile_opt;
                     }
@@ -1076,12 +1053,16 @@ impl P1RuntimeCoordinator {
                 let mut should_send_begin = false;
                 let mut should_send_point = false;
                 let mut start_pt = (0, 0);
+                let mut cur_epoch = 0u64;
+                let mut cur_profile: Option<String> = None;
                 let mut release_info: Option<(bool, Option<String>)> = None;
 
                 if let Ok(mut sess) = g_sess.lock()
                     && let Some(down) = sess.active_trigger
                 {
                     active_down = Some(down);
+                    cur_epoch = sess.trail_epoch;
+                    cur_profile = sess.profile_name.clone();
                     if ev.msg == 0x0200 {
                         let dx = (ev.x - sess.start_x) as f64;
                         let dy = (ev.y - sess.start_y) as f64;
@@ -1111,16 +1092,51 @@ impl P1RuntimeCoordinator {
                     return false;
                 }
 
+                let trigger_vk: u16 = match active_down {
+                    Some(MouseEventType::RightDown) => 0x02,  // VK_RBUTTON
+                    Some(MouseEventType::MiddleDown) => 0x04, // VK_MBUTTON
+                    Some(MouseEventType::X1Down) => 0x05,     // VK_XBUTTON1
+                    Some(MouseEventType::X2Down) => 0x06,     // VK_XBUTTON2
+                    _ => 0x02,
+                };
+
                 if should_send_begin {
                     t3k_info!("手势追踪开始: x={}, y={}", start_pt.0, start_pt.1);
+                }
+                let mut live_code = String::new();
+                let mut live_hud = String::new();
+                let mut live_cancelled = false;
+                if (ev.msg == 0x0200 || should_send_begin)
+                    && let Ok(mut rec) = g_rec.lock()
+                {
+                    rec.add_point(ev.x, ev.y);
+                    if should_send_begin || should_send_point {
+                        live_cancelled = rec.is_scribble_canceled();
+                        let dirs = rec.current_directions_simplified();
+                        if !dirs.is_empty() {
+                            live_code = t3k_gesture::directions_to_code(&dirs);
+                            if !live_cancelled
+                                && let Some(act) = g_shared.resolve_action(cur_profile.as_deref(), &live_code)
+                            {
+                                live_hud = if !act.description.trim().is_empty() {
+                                    act.description.trim().to_string()
+                                } else {
+                                    act.name.trim().to_string()
+                                };
+                            }
+                        }
+                    }
                 }
                 if should_send_begin && settings.show_trail {
                     let env = HostEnvelope::cmd(
                         "gesture",
                         "trailBegin",
                         json!({
-                            "points": [[start_pt.0, start_pt.1]],
-                            "hudLabel": "",
+                            "epoch": cur_epoch,
+                            "points": [[start_pt.0, start_pt.1], [ev.x, ev.y]],
+                            "code": live_code,
+                            "hudLabel": live_hud,
+                            "triggerVk": trigger_vk,
                             "showTrail": true,
                         }),
                     );
@@ -1131,25 +1147,52 @@ impl P1RuntimeCoordinator {
                     ) {
                         let reg_bg = Arc::clone(&reg_g);
                         let br_bg = Arc::clone(&br_g);
+                        let sess_bg = Arc::clone(&g_sess);
+                        let rec_bg = Arc::clone(&g_rec);
                         let ts = u64::from(ev.timestamp_ms);
                         let _ = thread::Builder::new().name("t3k-gest-wake".into()).spawn(move || {
                             if reg_bg
                                 .ensure_resident(ResidentRole::OverlayHost, Some(br_bg), None, true, ts)
                                 .is_ok()
                             {
-                                let _ = reg_bg.send_resident_envelope(
-                                    ResidentRole::OverlayHost,
-                                    &env,
-                                    OutboundPriority::Normal,
-                                );
+                                // 代际守卫：仅当同一笔手势仍处于按住绘制中才补发全量点位，严禁向已松开的手势迟发孤儿 trailBegin！
+                                let still_active = sess_bg.lock().ok().is_some_and(|s| {
+                                    s.trail_epoch == cur_epoch
+                                        && s.active_trigger.is_some()
+                                        && s.trail_started
+                                });
+                                if still_active {
+                                    let pts_json: Vec<serde_json::Value> = rec_bg
+                                        .lock()
+                                        .ok()
+                                        .map(|r| {
+                                            r.points()
+                                                .iter()
+                                                .map(|p| json!([p.x, p.y]))
+                                                .collect()
+                                        })
+                                        .unwrap_or_else(|| vec![json!([start_pt.0, start_pt.1])]);
+                                    let replay = HostEnvelope::cmd(
+                                        "gesture",
+                                        "trailBegin",
+                                        json!({
+                                            "epoch": cur_epoch,
+                                            "points": pts_json,
+                                            "code": "",
+                                            "hudLabel": "",
+                                            "triggerVk": trigger_vk,
+                                            "showTrail": true,
+                                        }),
+                                    );
+                                    let _ = reg_bg.send_resident_envelope(
+                                        ResidentRole::OverlayHost,
+                                        &replay,
+                                        OutboundPriority::Normal,
+                                    );
+                                }
                             }
                         });
                     }
-                }
-                if (ev.msg == 0x0200 || should_send_begin)
-                    && let Ok(mut rec) = g_rec.lock()
-                {
-                    rec.add_point(ev.x, ev.y);
                 }
                 if should_send_point && settings.show_trail {
                     let _ = reg_g.send_resident_envelope(
@@ -1158,8 +1201,11 @@ impl P1RuntimeCoordinator {
                             "gesture",
                             "trailPoint",
                             json!({
+                                "epoch": cur_epoch,
                                 "points": [[ev.x, ev.y]],
-                                "hudLabel": "",
+                                "code": live_code,
+                                "hudLabel": live_hud,
+                                "cancelled": live_cancelled,
                             }),
                         ),
                         OutboundPriority::Normal,
@@ -1210,9 +1256,14 @@ impl P1RuntimeCoordinator {
                             &HostEnvelope::cmd(
                                 "gesture",
                                 "trailEnd",
-                                json!({ "code": res.code, "hudLabel": hud_label }),
+                                json!({
+                                    "epoch": cur_epoch,
+                                    "code": res.code,
+                                    "hudLabel": hud_label,
+                                    "cancelled": false,
+                                }),
                             ),
-                            OutboundPriority::Normal,
+                            OutboundPriority::ControlHigh,
                         );
                         if let Some(action) = action_opt {
                             let hk_cb = Arc::clone(&hk_self);
@@ -1228,8 +1279,17 @@ impl P1RuntimeCoordinator {
                     } else {
                         let _ = reg_g.send_resident_envelope(
                             ResidentRole::OverlayHost,
-                            &HostEnvelope::cmd("gesture", "trailCancel", json!({})),
-                            OutboundPriority::Normal,
+                            &HostEnvelope::cmd(
+                                "gesture",
+                                "trailEnd",
+                                json!({
+                                    "epoch": cur_epoch,
+                                    "code": "",
+                                    "hudLabel": "",
+                                    "cancelled": true,
+                                }),
+                            ),
+                            OutboundPriority::ControlHigh,
                         );
                     }
                     return true;

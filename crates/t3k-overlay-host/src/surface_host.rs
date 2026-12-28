@@ -86,14 +86,6 @@ impl UnifiedSurfacePresenter {
         SharedGpuContext::global().invalidate_device();
         *self = Self::Layered(LayeredPresenter::new(hwnd));
     }
-
-    /// 窗口隐藏/销毁冷路径清理表面资源。
-    pub fn release_cold_resources(&mut self) {
-        match self {
-            Self::DComp(_) => {}
-            Self::Layered(l) => l.release_cold_resources(),
-        }
-    }
 }
 
 /// 根据 `ActivePopupOverlayState` 与当前屏幕视口集合计算 `EndDraw()` 前后并集脏矩形计划 (SSOT)。

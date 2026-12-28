@@ -203,12 +203,12 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
         let out = std::process::Command::new("sc.exe")
             .args([
                 "create",
-                "Tools3000SearchService",
+                "Tools3000_SearchService",
                 &bin_arg,
                 "start=",
                 "demand",
                 "DisplayName=",
-                "Tools3000 Search Index Service",
+                "Tools3000 Search Service",
             ])
             .output()
             .map_err(|e| RpcError::new("SCM_CREATE_FAILED", e.to_string()))?;
@@ -460,7 +460,7 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
             .unwrap_or(false);
         let scm_stopped = if ns_stop.allow_scm_service && !dry_run {
             std::process::Command::new("sc.exe")
-                .args(["stop", "Tools3000SearchService"])
+                .args(["stop", "Tools3000_SearchService"])
                 .output()
                 .map(|o| o.status.success())
                 .unwrap_or(false)

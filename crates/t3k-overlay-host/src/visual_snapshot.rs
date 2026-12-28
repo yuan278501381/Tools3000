@@ -1001,7 +1001,7 @@ fn generate_capture_overlay_toolbar_hud(
     let mut ov = CaptureOverlayMultiMonitor {
         virtual_bounds: bounds,
         monitor_works: vec![mon],
-        frozen_canvas: Some(frozen.clone()),
+        frozen_canvas: Some(Arc::new(frozen.clone())),
         active_tool: Some(MarkupTool::Rectangle),
         toolbar_order: normalize_toolbar_order(&[]),
         toolbar_hidden: hidden_ids_for_preset(CaptureToolbarPreset::Standard),
@@ -1986,7 +1986,7 @@ fn generate_capture_popovers_gallery(
         let mut ov = CaptureOverlayMultiMonitor {
             virtual_bounds: bounds,
             monitor_works: vec![mon],
-            frozen_canvas: Some(bg_img.clone()),
+            frozen_canvas: Some(Arc::new(bg_img.clone())),
             active_tool: Some(MarkupTool::Rectangle),
             toolbar_order: normalize_toolbar_order(&[]),
             toolbar_hidden: hidden_ids_for_preset(CaptureToolbarPreset::Standard),
