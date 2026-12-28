@@ -36,15 +36,20 @@ use std::time::{Duration, Instant};
 use t3k_logging::{
     LogLevel, RotatingSinkConfig, flush_global_logger, init_global_logger, t3k_info, t3k_warn,
 };
-use windows::Win32::Foundation::{CloseHandle, HWND};
+use windows::Win32::Foundation::{CloseHandle, HWND, RECT};
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+};
 use windows::Win32::System::Threading::{
     GetCurrentThreadId, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
     PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW, WaitForSingleObject,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, GetForegroundWindow, GetWindowThreadProcessId, MSG, MWMO_INPUTAVAILABLE,
+    DispatchMessageW, GWL_STYLE, GetClassNameW, GetForegroundWindow, GetWindowLongPtrW,
+    GetWindowRect, GetWindowThreadProcessId, IsWindowVisible, MSG, MWMO_INPUTAVAILABLE,
     MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, PostQuitMessage, QS_ALLINPUT,
-    TranslateMessage, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_QUIT, WM_SETTINGCHANGE,
+    TranslateMessage, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_QUIT, WM_SETTINGCHANGE, WS_CAPTION,
+    WS_POPUP,
 };
 use windows::core::PWSTR;
 
@@ -109,33 +114,98 @@ fn is_parent_alive(parent_pid: u32) -> bool {
     wait.0 == 0x0000_0102 // WAIT_TIMEOUT -> 父进程依然存活
 }
 
-fn probe_foreground_process_name() -> String {
+fn probe_foreground_window_for_mouse_stream(
+    want_process: bool,
+    want_fullscreen: bool,
+) -> (String, String, bool) {
     let hwnd = unsafe { GetForegroundWindow() };
     if hwnd.0.is_null() {
-        return String::new();
+        return (String::new(), String::new(), false);
     }
-    let mut pid = 0u32;
-    unsafe {
-        let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
-    }
-    if pid == 0 {
-        return String::new();
-    }
-    let Ok(h) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }) else {
-        return String::new();
+
+    let mut cls_buf = [0u16; 128];
+    let cls_len = unsafe { GetClassNameW(hwnd, &mut cls_buf) };
+    let cls = if cls_len > 0 {
+        String::from_utf16_lossy(&cls_buf[..cls_len as usize])
+    } else {
+        String::new()
     };
-    let mut buf = [0u16; 260];
-    let mut len = buf.len() as u32;
-    let ok = unsafe { QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len) }
-        .is_ok();
-    unsafe {
-        let _ = CloseHandle(h);
-    }
-    if !ok || len == 0 {
-        return String::new();
-    }
-    let full = String::from_utf16_lossy(&buf[..len as usize]);
-    full.rsplit(['\\', '/']).next().unwrap_or("").to_string()
+
+    let exe = if want_process {
+        let mut pid = 0u32;
+        unsafe {
+            let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        }
+        if pid != 0
+            && let Ok(h) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) })
+        {
+            let mut buf = [0u16; 260];
+            let mut len = buf.len() as u32;
+            let ok = unsafe {
+                QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len)
+            }
+            .is_ok();
+            unsafe {
+                let _ = CloseHandle(h);
+            }
+            if ok && len > 0 {
+                let full = String::from_utf16_lossy(&buf[..len as usize]);
+                full.rsplit(['\\', '/']).next().unwrap_or("").to_string()
+            } else {
+                String::new()
+            }
+        } else {
+            String::new()
+        }
+    } else {
+        String::new()
+    };
+
+    let is_ppt_slideshow = cls.eq_ignore_ascii_case("screenClass")
+        || cls.eq_ignore_ascii_case("WPPFrameClass")
+        || ((exe.eq_ignore_ascii_case("powerpnt.exe") || exe.eq_ignore_ascii_case("wpp.exe"))
+            && (cls.to_ascii_lowercase().contains("slide")
+                || cls.to_ascii_lowercase().contains("screen")));
+
+    let is_fullscreen = if want_fullscreen
+        && unsafe { IsWindowVisible(hwnd) }.as_bool()
+        && !t3k_keycast::is_allowed_overlay_window_class(&cls)
+        && !is_ppt_slideshow
+        && !matches!(
+            cls.as_str(),
+            "Shell_TrayWnd"
+                | "Shell_SecondaryTrayWnd"
+                | "Progman"
+                | "WorkerW"
+                | "Chrome_WidgetWin_1"
+                | "MozillaWindowClass"
+        ) {
+        let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32;
+        let borderless = (style & WS_POPUP.0) != 0 || (style & WS_CAPTION.0) != WS_CAPTION.0;
+        if borderless {
+            let mut wrc = RECT::default();
+            let mon = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+            let mut mi = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            unsafe {
+                GetWindowRect(hwnd, &mut wrc).is_ok()
+                    && !mon.is_invalid()
+                    && GetMonitorInfoW(mon, &mut mi).as_bool()
+                    && wrc.left <= mi.rcMonitor.left + 1
+                    && wrc.top <= mi.rcMonitor.top + 1
+                    && wrc.right >= mi.rcMonitor.right - 1
+                    && wrc.bottom >= mi.rcMonitor.bottom - 1
+            }
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+
+    (exe, cls, is_fullscreen)
 }
 
 fn run_message_loop(
@@ -191,15 +261,28 @@ fn run_message_loop(
         let stream_slots = OverlayIpcClient::global().drain_input_stream(64);
         if !stream_slots.is_empty() {
             let work = crate::native_win::query_primary_work_area();
-            if let Ok(mut kc) = crate::overlays::keycast_overlay::global_keycast_overlay().try_lock() {
-                let mut fg = kc.last_foreground_context().clone();
-                if kc.machine.settings().enabled && kc.machine.settings().auto_mute_privacy_apps {
-                    let live_exe = probe_foreground_process_name();
-                    if !live_exe.is_empty() {
-                        fg.process_name = live_exe;
+            if let Ok(mut kc) = crate::overlays::keycast_overlay::global_keycast_overlay().try_lock()
+            {
+                let ks = kc.machine.settings();
+                let want_mouse = (ks.enabled || kc.machine.is_docked()) && ks.show_mouse;
+                if want_mouse {
+                    let has_discrete_mouse = stream_slots.iter().any(|s| {
+                        s.event_kind == t3k_ipc::InputStreamEventKind::MouseButtonDown as u32
+                            || (s.event_kind == t3k_ipc::InputStreamEventKind::MouseWheel as u32
+                                && s.vk_or_button == 0)
+                    });
+                    if has_discrete_mouse {
+                        let (live_exe, live_cls, live_fs) =
+                            probe_foreground_window_for_mouse_stream(
+                                ks.auto_mute_privacy_apps || !ks.privacy_excluded_apps.is_empty(),
+                                ks.auto_bypass_fullscreen,
+                            );
+                        // 实时写回 last_fg_context，杜绝离开隐私应用后下一帧 MouseMove 沿用陈旧进程名误清鼠标回显
+                        kc.update_foreground_context(live_exe, live_cls, live_fs);
                     }
+                    let fg = kc.last_foreground_context().clone();
+                    let _ = kc.consume_stream_and_update(&stream_slots, &fg, work);
                 }
-                let _ = kc.consume_stream_and_update(&stream_slots, &fg, work);
             }
             if let Ok(mut sp) = crate::overlays::spotlight_zoom::global_spotlight_overlay().try_lock()
                 && sp.is_any_active()

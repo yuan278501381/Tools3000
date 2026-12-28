@@ -3743,7 +3743,15 @@
     "animOptSlide": "阻尼滑入",
     "animOptPop": "氣泡彈出",
     "animOptFade": "柔和淡入",
-    "animOptNone": "無動效"
+    "animOptNone": "無動效",
+    "showMouse": "滑鼠回顯（擬物向量滑鼠）",
+    "showMouseDesc": "透過純向量擬物滑鼠即時顯示左鍵、右鍵、中鍵點擊與滾輪上滑/下滑。",
+    "bothMutedShort": "雙通道靜默",
+    "bothChannelsMutedTip": "鍵盤回顯與滑鼠回顯目前已全部關閉，桌面將保持靜默（總開關仍維持開啟）；開啟任一項即可立即恢復顯示。",
+    "testBothMutedToast": "鍵盤回顯與滑鼠回顯目前已全部關閉，請至少開啟其中一項後再測試",
+    "channelSummaryBoth": "通道：鍵盤 + 滑鼠",
+    "channelSummaryKeyboardOnly": "通道：僅鍵盤",
+    "channelSummaryMouseOnly": "通道：僅滑鼠"
   },
   "quicklook": {
     "emptyTitle": "在檔案總管中選取檔案並按空白鍵",

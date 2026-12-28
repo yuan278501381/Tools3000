@@ -791,7 +791,7 @@ fn render_resize_edge_hotzones(cx: &mut Context<ClipboardAppView>) -> Vec<AnyEle
             .bottom(corner)
             .w(edge)
             .cursor_ew_resize()
-            .on_mouse_down(MouseButton::Left, bind(1))
+            .on_mouse_down(MouseButton::Left, bind(win32_bridge::RESIZE_DIR_W))
             .into_any_element(),
         div()
             .id("clip-rz-e")
@@ -801,7 +801,7 @@ fn render_resize_edge_hotzones(cx: &mut Context<ClipboardAppView>) -> Vec<AnyEle
             .bottom(corner)
             .w(edge)
             .cursor_ew_resize()
-            .on_mouse_down(MouseButton::Left, bind(2))
+            .on_mouse_down(MouseButton::Left, bind(win32_bridge::RESIZE_DIR_E))
             .into_any_element(),
         div()
             .id("clip-rz-n")
@@ -811,7 +811,7 @@ fn render_resize_edge_hotzones(cx: &mut Context<ClipboardAppView>) -> Vec<AnyEle
             .right(corner)
             .h(edge)
             .cursor_ns_resize()
-            .on_mouse_down(MouseButton::Left, bind(3))
+            .on_mouse_down(MouseButton::Left, bind(win32_bridge::RESIZE_DIR_N))
             .into_any_element(),
         div()
             .id("clip-rz-s")
@@ -821,7 +821,7 @@ fn render_resize_edge_hotzones(cx: &mut Context<ClipboardAppView>) -> Vec<AnyEle
             .right(corner)
             .h(edge)
             .cursor_ns_resize()
-            .on_mouse_down(MouseButton::Left, bind(6))
+            .on_mouse_down(MouseButton::Left, bind(win32_bridge::RESIZE_DIR_S))
             .into_any_element(),
         div()
             .id("clip-rz-nw")
@@ -830,7 +830,7 @@ fn render_resize_edge_hotzones(cx: &mut Context<ClipboardAppView>) -> Vec<AnyEle
             .left(px(0.0))
             .size(corner)
             .cursor_nwse_resize()
-            .on_mouse_down(MouseButton::Left, bind(4))
+            .on_mouse_down(MouseButton::Left, bind(win32_bridge::RESIZE_DIR_NW))
             .into_any_element(),
         div()
             .id("clip-rz-ne")
@@ -839,7 +839,7 @@ fn render_resize_edge_hotzones(cx: &mut Context<ClipboardAppView>) -> Vec<AnyEle
             .right(px(0.0))
             .size(corner)
             .cursor_nesw_resize()
-            .on_mouse_down(MouseButton::Left, bind(5))
+            .on_mouse_down(MouseButton::Left, bind(win32_bridge::RESIZE_DIR_NE))
             .into_any_element(),
         div()
             .id("clip-rz-sw")
@@ -848,7 +848,7 @@ fn render_resize_edge_hotzones(cx: &mut Context<ClipboardAppView>) -> Vec<AnyEle
             .left(px(0.0))
             .size(corner)
             .cursor_nesw_resize()
-            .on_mouse_down(MouseButton::Left, bind(7))
+            .on_mouse_down(MouseButton::Left, bind(win32_bridge::RESIZE_DIR_SW))
             .into_any_element(),
         div()
             .id("clip-rz-se")
@@ -857,7 +857,7 @@ fn render_resize_edge_hotzones(cx: &mut Context<ClipboardAppView>) -> Vec<AnyEle
             .right(px(0.0))
             .size(corner)
             .cursor_nwse_resize()
-            .on_mouse_down(MouseButton::Left, bind(8))
+            .on_mouse_down(MouseButton::Left, bind(win32_bridge::RESIZE_DIR_SE))
             .into_any_element(),
     ]
 }

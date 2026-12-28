@@ -240,6 +240,10 @@ pub enum HighContrastPolicy {
 #[serde(rename_all = "camelCase", default)]
 pub struct KeycastSettings {
     pub enabled: bool,
+    /// 键盘按键与组合快捷键回显子开关（默认 true，与老配置 100% 兼容）。
+    pub show_keyboard: bool,
+    /// 拟物矢量鼠标点击与滚轮回显子开关（默认 true，与老配置 100% 兼容）。
+    pub show_mouse: bool,
     pub auto_bypass_fullscreen: bool,
     pub filter_mode: String,
     pub include_function_keys: bool,
@@ -277,6 +281,8 @@ impl Default for KeycastSettings {
     fn default() -> Self {
         Self {
             enabled: true,
+            show_keyboard: true,
+            show_mouse: true,
             auto_bypass_fullscreen: true,
             filter_mode: "smart_shortcuts".to_string(),
             include_function_keys: false,

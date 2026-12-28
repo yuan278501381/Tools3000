@@ -1020,6 +1020,13 @@ impl ClipboardAppView {
         self.search_input.read(cx).focus_handle(cx).is_focused(window)
     }
 
+    fn is_detail_viewer_focused(&self, window: &Window, cx: &Context<Self>) -> bool {
+        self.detail_viewer
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window)
+    }
+
     pub fn handle_nav_key_payload(
         &mut self,
         nav: NavKeyPayload,
@@ -1075,28 +1082,33 @@ impl ClipboardAppView {
                 is_bare_arrow,
             } => {
                 let search_focused = self.is_search_focused(window, cx);
-                if should_trigger_group_switch_key(
-                    self.is_typing_in_editor(),
-                    !self.groups.is_empty(),
-                    search_focused,
-                    self.search_query.is_empty(),
-                    !is_bare_arrow,
-                ) && !self.trash.trash_mode
+                let viewer_focused = self.is_detail_viewer_focused(window, cx);
+                if !viewer_focused
+                    && should_trigger_group_switch_key(
+                        self.is_typing_in_editor(),
+                        !self.groups.is_empty(),
+                        search_focused,
+                        self.search_query.is_empty(),
+                        !is_bare_arrow,
+                    )
+                    && !self.trash.trash_mode
                 {
                     self.step_group(step, cx);
                 }
             }
             LocalWin32Event::EnterFallback { shift } => {
-                if should_dispatch_enter_fallback(
-                    self.visible,
-                    self.ime_composing,
-                    false,
-                    self.detail_is_editing,
-                    self.creating_group,
-                    !self.renaming_group_id.is_empty(),
-                    self.group_picker_mode != 0,
-                    self.ctx_menu.open,
-                ) {
+                if !self.is_detail_viewer_focused(window, cx)
+                    && should_dispatch_enter_fallback(
+                        self.visible,
+                        self.ime_composing,
+                        false,
+                        self.detail_is_editing,
+                        self.creating_group,
+                        !self.renaming_group_id.is_empty(),
+                        self.group_picker_mode != 0,
+                        self.ctx_menu.open,
+                    )
+                {
                     self.dispatch_keyboard_command("Enter", 0, shift, window, cx);
                 }
             }
@@ -1236,7 +1248,10 @@ impl ClipboardAppView {
                     }
             }
             "SelectAll" => {
-                if !self.is_typing_in_editor() && !search_focused {
+                if !self.is_typing_in_editor()
+                    && !search_focused
+                    && !self.is_detail_viewer_focused(window, cx)
+                {
                     self.selection = apply_select_all(&self.selection, &ordered);
                     if !self.selection.selected_ids.is_empty() {
                         self.multi_select_mode = true;
@@ -1245,7 +1260,10 @@ impl ClipboardAppView {
                 }
             }
             "Space" => {
-                if !self.is_typing_in_editor() && !search_focused {
+                if !self.is_typing_in_editor()
+                    && !search_focused
+                    && !self.is_detail_viewer_focused(window, cx)
+                {
                     self.selection = apply_toggle_active_selection(&self.selection, &ordered);
                     if !self.selection.selected_ids.is_empty() {
                         self.multi_select_mode = true;
@@ -1253,7 +1271,11 @@ impl ClipboardAppView {
                     cx.notify();
                 }
             }
-            "Delete" if !self.is_typing_in_editor() && !search_focused => {
+            "Delete"
+                if !self.is_typing_in_editor()
+                    && !search_focused
+                    && !self.is_detail_viewer_focused(window, cx) =>
+            {
                 if !self.selection.selected_ids.is_empty() {
                     self.batch_delete_selected(cx);
                 } else if let Some(it) = self.active_item().cloned() {
@@ -1313,21 +1335,52 @@ impl ClipboardAppView {
             self.commit_detail_text_edit(cx);
             return;
         }
+        let viewer_focused = self.is_detail_viewer_focused(window, cx);
         if !ctrl && !alt {
             match k {
-                "up" => self.dispatch_keyboard_command("ArrowUp", 0, shift, window, cx),
-                "down" => self.dispatch_keyboard_command("ArrowDown", 0, shift, window, cx),
-                "pageup" => self.dispatch_keyboard_command("PageUp", 0, shift, window, cx),
-                "pagedown" => self.dispatch_keyboard_command("PageDown", 0, shift, window, cx),
+                "up" => {
+                    if !viewer_focused || !shift {
+                        if viewer_focused {
+                            window.focus(&self.focus_handle, cx);
+                        }
+                        self.dispatch_keyboard_command("ArrowUp", 0, shift, window, cx);
+                    }
+                }
+                "down" => {
+                    if !viewer_focused || !shift {
+                        if viewer_focused {
+                            window.focus(&self.focus_handle, cx);
+                        }
+                        self.dispatch_keyboard_command("ArrowDown", 0, shift, window, cx);
+                    }
+                }
+                "pageup" => {
+                    if !viewer_focused || !shift {
+                        self.dispatch_keyboard_command("PageUp", 0, shift, window, cx);
+                    }
+                }
+                "pagedown" => {
+                    if !viewer_focused || !shift {
+                        self.dispatch_keyboard_command("PageDown", 0, shift, window, cx);
+                    }
+                }
                 "enter" => {
-                    if !self.is_typing_in_editor() {
+                    if !self.is_typing_in_editor() && !viewer_focused {
                         self.dispatch_keyboard_command("Enter", 0, shift, window, cx);
                     }
                 }
                 "escape" => self.dispatch_keyboard_command("Escape", 0, false, window, cx),
-                "space" => self.dispatch_keyboard_command("Space", 0, false, window, cx),
-                "delete" => self.dispatch_keyboard_command("Delete", 0, false, window, cx),
-                "left" | "right" => {
+                "space" => {
+                    if !viewer_focused {
+                        self.dispatch_keyboard_command("Space", 0, false, window, cx);
+                    }
+                }
+                "delete" => {
+                    if !viewer_focused {
+                        self.dispatch_keyboard_command("Delete", 0, false, window, cx);
+                    }
+                }
+                "left" | "right" if !viewer_focused => {
                     win32_bridge::mark_group_nav_handled();
                     let search_focused = self.is_search_focused(window, cx);
                     if should_trigger_group_switch_key(
@@ -1343,7 +1396,7 @@ impl ClipboardAppView {
                 }
                 _ => {}
             }
-        } else if ctrl && !alt && !shift && k.eq_ignore_ascii_case("a") {
+        } else if ctrl && !alt && !shift && k.eq_ignore_ascii_case("a") && !viewer_focused {
             self.dispatch_keyboard_command("SelectAll", 0, false, window, cx);
         } else if ctrl
             && !alt

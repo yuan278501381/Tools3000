@@ -28,9 +28,8 @@ use t3k_gesture::{
 use t3k_hooks::constants::{
     APP_MOD_MASK_ALT, APP_MOD_MASK_CTRL, APP_MOD_MASK_SHIFT, APP_MOD_MASK_WIN, TAG_INTERNAL_MOUSE,
     TAG_INTERNAL_REMAPPER, TAG_INTERNAL_TEXT_EXPANDER, TAG_REMAPPER_OUTPUT, VK_BACK, VK_CAPITAL,
-    VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LCONTROL, VK_LEFT, VK_LMENU,
-    VK_LSHIFT, VK_LWIN, VK_MENU, VK_NEXT, VK_PRIOR, VK_RCONTROL, VK_RETURN, VK_RIGHT, VK_RMENU,
-    VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
+    VK_ESCAPE, VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_RCONTROL, VK_RETURN,
+    VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_TAB,
 };
 use t3k_ipc::{AutoStartPolicy, FrameShmHeader, MessageBridge, SharedMemoryMapping};
 use t3k_logging::t3k_warn;
@@ -776,75 +775,7 @@ fn send_gesture_keystroke(ks: &GestureKeyStroke) {
 // ── 3. Keycast 组合键格式化 & TextExpander 键盘布局字符翻译 ─────────────────────
 
 pub fn format_keycast_combo_from_vk(vk: u32, mod_mask: u8) -> String {
-    let main_owned: String;
-    let mut parts: Vec<&str> = Vec::with_capacity(5);
-    let is_mod_vk = matches!(
-        vk,
-        VK_CONTROL | VK_LCONTROL | VK_RCONTROL | VK_MENU | VK_LMENU | VK_RMENU | VK_SHIFT
-            | VK_LSHIFT | VK_RSHIFT | VK_LWIN | VK_RWIN
-    );
-    if !is_mod_vk {
-        if (mod_mask & APP_MOD_MASK_CTRL) != 0 {
-            parts.push("Ctrl");
-        }
-        if (mod_mask & APP_MOD_MASK_ALT) != 0 {
-            parts.push("Alt");
-        }
-        if (mod_mask & APP_MOD_MASK_SHIFT) != 0 {
-            parts.push("Shift");
-        }
-        if (mod_mask & APP_MOD_MASK_WIN) != 0 {
-            parts.push("Win");
-        }
-    }
-    let main_tok = match vk {
-        VK_CONTROL | VK_LCONTROL | VK_RCONTROL => "Ctrl",
-        VK_MENU | VK_LMENU | VK_RMENU => "Alt",
-        VK_SHIFT | VK_LSHIFT | VK_RSHIFT => "Shift",
-        VK_LWIN | VK_RWIN => "Win",
-        VK_ESCAPE => "Escape",
-        VK_RETURN => "Return",
-        VK_TAB => "Tab",
-        VK_SPACE => "Space",
-        VK_BACK => "Backspace",
-        VK_DELETE => "Delete",
-        VK_HOME => "Home",
-        VK_END => "End",
-        VK_PRIOR => "PageUp",
-        VK_NEXT => "PageDown",
-        VK_LEFT => "Left",
-        VK_UP => "Up",
-        VK_RIGHT => "Right",
-        VK_DOWN => "Down",
-        VK_CAPITAL => "CapsLock",
-        0x70..=0x87 => {
-            main_owned = format!("F{}", vk - 0x6F);
-            &main_owned
-        }
-        v if (b'0' as u32..=b'9' as u32).contains(&v)
-            || (b'A' as u32..=b'Z' as u32).contains(&v) =>
-        {
-            main_owned = ((v as u8) as char).to_string();
-            &main_owned
-        }
-        0xBA => ";",
-        0xBB => "=",
-        0xBC => ",",
-        0xBD => "-",
-        0xBE => ".",
-        0xBF => "/",
-        0xC0 => "`",
-        0xDB => "[",
-        0xDC => "\\",
-        0xDD => "]",
-        0xDE => "'",
-        other => {
-            main_owned = format!("VK_{other:02X}");
-            &main_owned
-        }
-    };
-    parts.push(main_tok);
-    parts.join(" + ")
+    crate::keycast_bridge::format_keycast_combo_complete(vk, mod_mask)
 }
 
 /// 将虚拟键码按当前键盘布局与修饰态转换为实际输入字符（Ctrl/Alt/Win 组合热键不进入文本扩展缓冲）。

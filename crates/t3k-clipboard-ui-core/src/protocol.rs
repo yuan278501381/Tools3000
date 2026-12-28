@@ -344,6 +344,8 @@ pub struct ClipboardItemDto {
     pub kind: String, // "text" | "image" | "files" | "color"
     pub preview: String,
     pub text: Option<String>,
+    pub html_file: String,
+    pub rtf_file: String,
     pub has_rich_text: bool,
     pub group_id: String,
     pub note: String,

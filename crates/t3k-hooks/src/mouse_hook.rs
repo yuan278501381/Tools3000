@@ -23,7 +23,7 @@ use windows::core::PCWSTR;
 use crate::arbitrator::{InputArbitrator, MouseSlotDispatchResult, input_context_bits};
 use crate::constants::{
     MOUSE_STREAM_FLAG_LCLICK, MOUSE_STREAM_FLAG_MCLICK, MOUSE_STREAM_FLAG_MOVE,
-    MOUSE_STREAM_FLAG_RCLICK, TAG_INTERNAL_MOUSE, TAG_SCROLL_CAPTURE_WHEEL,
+    MOUSE_STREAM_FLAG_RCLICK, TAG_INTERNAL_MOUSE, TAG_REMAPPER_OUTPUT, TAG_SCROLL_CAPTURE_WHEEL,
 };
 use crate::mouse_stream::{MouseStreamCore, MouseStreamPoint};
 
@@ -76,6 +76,32 @@ impl InjectedMousePolicy {
 #[inline]
 pub const fn is_internal_synthetic_mouse_extra_info(extra_info: usize) -> bool {
     extra_info == TAG_INTERNAL_MOUSE || extra_info == TAG_SCROLL_CAPTURE_WHEEL
+}
+
+/// 将低级鼠标消息分类为跨进程 Channel 2 SHM 鼠标流 `(event_kind, vk_or_button)`。
+///
+/// 规则：
+/// - 无条件跳过 `TAG_INTERNAL_MOUSE`、`TAG_SCROLL_CAPTURE_WHEEL` 与 `TAG_REMAPPER_OUTPUT`，
+///   防止手势取消回放右键、映射输出及长截图滚动触发 Keycast 鼠标回显误闪；
+/// - `kind=4` 中用 `vk_or_button=0` 表示纵向 `WM_MOUSEWHEEL`、`1` 表示横向 `WM_MOUSEHWHEEL`，
+///   在不改动 32B `InputStreamSlot` ABI 的前提下彻底杜绝横向滚轮误报上滑/下滑。
+#[inline]
+pub const fn classify_mouse_stream_event(msg: u32, extra_info: usize) -> Option<(u32, u32)> {
+    if is_internal_synthetic_mouse_extra_info(extra_info) || extra_info == TAG_REMAPPER_OUTPUT {
+        return None;
+    }
+    match msg {
+        WM_MOUSEMOVE => Some((1u32, 0u32)),
+        WM_LBUTTONDOWN => Some((2u32, 1u32)),
+        WM_RBUTTONDOWN => Some((2u32, 2u32)),
+        WM_MBUTTONDOWN => Some((2u32, 3u32)),
+        WM_LBUTTONUP => Some((3u32, 1u32)),
+        WM_RBUTTONUP => Some((3u32, 2u32)),
+        WM_MBUTTONUP => Some((3u32, 3u32)),
+        WM_MOUSEWHEEL => Some((4u32, 0u32)),
+        WM_MOUSEHWHEEL => Some((4u32, 1u32)),
+        _ => None,
+    }
 }
 
 /// 纯函数：根据系统 BIOS / 主板标识判断当前是否运行在真实虚拟机客机中。
@@ -494,19 +520,10 @@ impl MouseHookEngine {
             return true;
         }
 
-        // 1000Hz 指针与点击单向零分配写入跨进程输入流（MouseMove=1, Down=2, Up=3, Wheel=4）
-        let (stream_kind, btn_or_delta) = match event.msg {
-            WM_MOUSEMOVE => (Some(1u32), 0u32),
-            WM_LBUTTONDOWN => (Some(2u32), 1u32),
-            WM_RBUTTONDOWN => (Some(2u32), 2u32),
-            WM_MBUTTONDOWN => (Some(2u32), 3u32),
-            WM_LBUTTONUP => (Some(3u32), 1u32),
-            WM_RBUTTONUP => (Some(3u32), 2u32),
-            WM_MBUTTONUP => (Some(3u32), 3u32),
-            WM_MOUSEWHEEL | WM_MOUSEHWHEEL => (Some(4u32), 0u32),
-            _ => (None, 0u32),
-        };
-        if let Some(kind) = stream_kind {
+        // 1000Hz 指针与点击单向零分配写入跨进程输入流（跳过内部回放/映射包；kind=4 以 0=纵向/1=横向区分滚轮）
+        if let Some((kind, btn_or_axis)) =
+            classify_mouse_stream_event(event.msg, event.extra_info)
+        {
             let wheel_delta = if kind == 4 {
                 ((event.mouse_data >> 16) as i16) as i32
             } else {
@@ -514,7 +531,7 @@ impl MouseHookEngine {
             };
             self.arbitrator.emit_stream_event(
                 kind,
-                btn_or_delta,
+                btn_or_axis,
                 event.x,
                 event.y,
                 wheel_delta,
@@ -523,7 +540,10 @@ impl MouseHookEngine {
         }
 
         // 1000Hz 鼠标移动与点击直推 SPSC 鼠标流（零堆分配、零 trimWorkingSet）
-        if let Some(ref stream) = self.stream {
+        if let Some(ref stream) = self.stream
+            && !is_internal_synthetic_mouse_extra_info(event.extra_info)
+            && event.extra_info != TAG_REMAPPER_OUTPUT
+        {
             let flags = match event.msg {
                 WM_MOUSEMOVE => Some(MOUSE_STREAM_FLAG_MOVE),
                 WM_LBUTTONDOWN => Some(MOUSE_STREAM_FLAG_LCLICK),
@@ -998,5 +1018,21 @@ mod tests {
         assert_eq!(InjectedMousePolicy::parse("OFF"), InjectedMousePolicy::Off);
         assert_eq!(InjectedMousePolicy::parse("auto"), InjectedMousePolicy::Auto);
         assert!(!engine.is_virtual_or_remote_environment());
+    }
+
+    #[test]
+    fn mouse_stream_filters_internal_and_remapper_tags_and_distinguishes_horizontal_wheel() {
+        // 内部回放右键 / 映射输出 / 滚屏滚动 均绝不可污染 SHM 鼠标流
+        assert_eq!(classify_mouse_stream_event(WM_RBUTTONDOWN, TAG_INTERNAL_MOUSE), None);
+        assert_eq!(classify_mouse_stream_event(WM_RBUTTONUP, TAG_INTERNAL_MOUSE), None);
+        assert_eq!(classify_mouse_stream_event(WM_LBUTTONDOWN, TAG_REMAPPER_OUTPUT), None);
+        assert_eq!(classify_mouse_stream_event(WM_MOUSEWHEEL, TAG_SCROLL_CAPTURE_WHEEL), None);
+
+        // 正常物理事件保留精确编码，且纵向滚轮=0 / 横向滚轮=1 严格区分
+        assert_eq!(classify_mouse_stream_event(WM_LBUTTONDOWN, 0), Some((2, 1)));
+        assert_eq!(classify_mouse_stream_event(WM_RBUTTONDOWN, 0), Some((2, 2)));
+        assert_eq!(classify_mouse_stream_event(WM_MBUTTONDOWN, 0), Some((2, 3)));
+        assert_eq!(classify_mouse_stream_event(WM_MOUSEWHEEL, 0), Some((4, 0)));
+        assert_eq!(classify_mouse_stream_event(WM_MOUSEHWHEEL, 0), Some((4, 1)));
     }
 }

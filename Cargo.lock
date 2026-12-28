@@ -6755,6 +6755,7 @@ dependencies = [
 name = "t3k-app"
 version = "1.7.25"
 dependencies = [
+ "png 0.17.16",
  "serde",
  "serde_json",
  "t3k-actions",

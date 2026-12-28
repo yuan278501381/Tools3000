@@ -12,7 +12,7 @@ pub mod privacy;
 pub mod state;
 pub mod style;
 
-pub use module::KeycastModule;
+pub use module::{KeycastHostHooks, KeycastModule};
 pub use privacy::{
     KeycastForegroundContext, PrivacyMuteDecision, evaluate_privacy_mute,
     is_allowed_overlay_window_class, is_password_input_focused, is_privacy_excluded_app,
@@ -316,5 +316,52 @@ mod tests {
                 "built-in privacy app {proc_name} must be muted"
             );
         }
+    }
+
+    #[test]
+    fn dual_switches_default_true_legacy_compat_independent_control_and_prefilter() {
+        // 1. 老配置无 showKeyboard/showMouse 时反序列化默认双开
+        let legacy: KeycastSettings =
+            serde_json::from_value(json!({ "enabled": true, "fontSize": 42 })).unwrap();
+        assert!(legacy.show_keyboard);
+        assert!(legacy.show_mouse);
+
+        // 2. 独立关闭 show_keyboard：键盘过滤，但总开关与 show_mouse 保持开启
+        let mut sm = KeycastStateMachine::new(KeycastSettings {
+            show_keyboard: false,
+            show_mouse: true,
+            ..Default::default()
+        });
+        let fg = KeycastForegroundContext::default();
+        let sc = KeycastKeyEvent::from_combo_str("Ctrl + S");
+        assert_eq!(sm.push_key(&sc, 1000, &fg), PushKeyOutcome::FilteredOut);
+        assert!(sm.settings().enabled);
+        assert!(sm.settings().show_mouse);
+
+        // 3. push_key_pre_filtered 跳过二次 passes_filter（解决 P1/P3 双状态机冲突误吞），但仍守密码框底线
+        let mut sm_p3 = KeycastStateMachine::new(KeycastSettings {
+            filter_mode: "shortcuts_only".to_string(),
+            ..Default::default()
+        });
+        let plain_a = KeycastKeyEvent {
+            raw_key: "A".to_string(),
+            tokens: vec!["A".to_string()],
+            is_shortcut: false,
+            is_single_modifier: false,
+            is_function_key: false,
+        };
+        assert_eq!(sm_p3.push_key(&plain_a, 1000, &fg), PushKeyOutcome::FilteredOut);
+        assert!(matches!(
+            sm_p3.push_key_pre_filtered(&plain_a, 1050, &fg),
+            PushKeyOutcome::StartedNewRow { total_rows: 1 }
+        ));
+        let pw_fg = KeycastForegroundContext {
+            uia_is_password: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            sm_p3.push_key_pre_filtered(&plain_a, 1100, &pw_fg),
+            PushKeyOutcome::Muted(PrivacyMuteDecision::PasswordFieldFocused)
+        );
     }
 }

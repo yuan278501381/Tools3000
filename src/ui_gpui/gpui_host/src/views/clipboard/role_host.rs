@@ -181,6 +181,7 @@ pub(crate) fn decode_clipboard_appearance_payload(p: &Value) -> AppearancePayloa
     app
 }
 
+#[allow(dead_code)]
 pub(crate) fn dispatch_notify_drag_ended_from_bg() {
     if crate::host_router::is_ipc_connected() {
         crate::host_router::push_host_command(crate::host_router::HostUiCommand::Clipboard(

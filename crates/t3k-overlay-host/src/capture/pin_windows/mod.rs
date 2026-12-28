@@ -208,6 +208,8 @@ pub struct PinHostInstance {
     pub all_hidden: bool,
     pub group_id: String,
     pub sidecar_key: String,
+    pub clipboard_item_id: u64,
+    pub content_hash: String,
     pub image: ImageBuf,
     pub transformed_cache: Option<ImageBuf>,
     pub rotation_deg: i32,
@@ -379,6 +381,8 @@ pub struct PinClosedSnapshot {
     pub group_id: String,
     pub note_text: String,
     pub sidecar_key: String,
+    pub clipboard_item_id: u64,
+    pub content_hash: String,
     pub image: ImageBuf,
     pub rotation_deg: i32,
     pub flip_h: bool,
@@ -566,6 +570,8 @@ pub(crate) fn build_pin_host_instance_with_defaults(
         all_hidden: false,
         group_id,
         sidecar_key,
+        clipboard_item_id: 0,
+        content_hash: String::new(),
         image,
         transformed_cache: None,
         rotation_deg: 0,
@@ -663,6 +669,84 @@ pub(crate) fn build_pin_host_instance_with_defaults(
     }
 }
 
+/// 将剪贴板文本或色值条目离线渲染为高分 D2D 卡片 `ImageBuf`，供屏幕贴图直接上屏。
+fn render_clipboard_text_or_color_pin_card(
+    kind: &str,
+    text: &str,
+    color_hex: Option<&str>,
+    source_app: &str,
+) -> Option<ImageBuf> {
+    use crate::overlays::clipboard_hover_preview::{
+        ClipboardHoverPreviewItem, ClipboardHoverPreviewSceneModel, HoverPreviewKind,
+        render_clipboard_hover_preview_scene_d2d,
+    };
+    use crate::overlays::shared_ui::overlay_theme_parts;
+    use crate::visual_snapshot::render_d2d_offscreen_premul;
+
+    let is_color = kind.eq_ignore_ascii_case("color")
+        || color_hex.is_some_and(|c| !c.trim().is_empty());
+    let (card_w, card_h, item) = if is_color {
+        let hex = color_hex
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| text.trim());
+        (
+            320u32,
+            228u32,
+            ClipboardHoverPreviewItem {
+                kind: HoverPreviewKind::Color,
+                content: text.to_string(),
+                color_hex: hex.to_string(),
+                source_app: source_app.to_string(),
+                ..Default::default()
+            },
+        )
+    } else {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let line_count = trimmed.lines().count().max(1);
+        let wrapped: usize = trimmed
+            .lines()
+            .take(28)
+            .map(|ln| ln.chars().count().max(1).div_ceil(48))
+            .sum();
+        let h = ((108 + wrapped.max(line_count).clamp(2, 22) * 20) as u32).clamp(156, 520);
+        (
+            460u32,
+            h,
+            ClipboardHoverPreviewItem {
+                kind: HoverPreviewKind::Text,
+                content: trimmed.to_string(),
+                source_app: source_app.to_string(),
+                char_count: trimmed.chars().count(),
+                line_count,
+                ..Default::default()
+            },
+        )
+    };
+
+    let (_, palette, style) = overlay_theme_parts();
+    let model = ClipboardHoverPreviewSceneModel { item, scale: 1.0 };
+    crate::native_win::with_overlay_gfx(|gfx| {
+        render_d2d_offscreen_premul(gfx, card_w, card_h, |rt| {
+            render_clipboard_hover_preview_scene_d2d(
+                gfx,
+                rt,
+                card_w as f32,
+                card_h as f32,
+                &model,
+                &palette,
+                style,
+                None,
+            );
+        })
+        .ok()
+    })
+    .flatten()
+}
+
 /// 从内存图像创建真实 `Tools3000_PinWindow` HWND（支持 85% 自动适配缩放并通知 P1 上账 SHM）。
 pub fn create_pin_from_image(
     requested_pin_id: Option<u64>,
@@ -670,6 +754,30 @@ pub fn create_pin_from_image(
     rect: RectI,
     note_text: String,
     sidecar_key: String,
+    notify_p1: bool,
+) -> Result<u64, String> {
+    create_pin_from_image_with_clipboard_meta(
+        requested_pin_id,
+        image,
+        rect,
+        note_text,
+        sidecar_key,
+        0,
+        String::new(),
+        notify_p1,
+    )
+}
+
+/// 从内存图像创建真实 `Tools3000_PinWindow` 并绑定剪贴板来源元数据（支撑剪贴板 <-> 贴图双向备注同步）。
+#[allow(clippy::too_many_arguments)]
+pub fn create_pin_from_image_with_clipboard_meta(
+    requested_pin_id: Option<u64>,
+    image: ImageBuf,
+    rect: RectI,
+    note_text: String,
+    sidecar_key: String,
+    clipboard_item_id: u64,
+    content_hash: String,
     notify_p1: bool,
 ) -> Result<u64, String> {
     let pin_id = requested_pin_id
@@ -732,6 +840,8 @@ pub fn create_pin_from_image(
         image,
         floating_style,
     );
+    inst.clipboard_item_id = clipboard_item_id;
+    inst.content_hash = content_hash;
     sync_pin_main_window(&mut inst, false)?;
     if notify_p1 {
         notify_host_upsert_pin_bgra(&inst);
@@ -746,15 +856,39 @@ pub fn create_pin_from_image(
     Ok(pin_id)
 }
 
-/// 从 P1 SHM 映射或本地剪贴板贴图创建真实 `Tools3000_PinWindow`。
+/// 从 P1 SHM 映射、磁盘图片路径、剪贴板文本/色卡或系统剪贴板 DIB 创建真实 `Tools3000_PinWindow`。
 pub fn create_pin_from_shm_or_clipboard(payload: &serde_json::Value) -> Result<u64, String> {
     let pin_id = payload.get("pinId").and_then(|v| v.as_u64());
     let shm_name = payload
         .get("shmMappingName")
         .and_then(|v| v.as_str())
         .unwrap_or("");
+    let image_path = payload
+        .get("imagePath")
+        .or_else(|| payload.get("path"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or("");
+    let kind = payload
+        .get("kind")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let text = payload
+        .get("text")
+        .or_else(|| payload.get("content"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let color_hex = payload
+        .get("colorHex")
+        .or_else(|| payload.get("color"))
+        .and_then(|v| v.as_str());
+    let source_app = payload
+        .get("sourceApp")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
     let note = payload
         .get("noteText")
+        .or_else(|| payload.get("note"))
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
@@ -763,20 +897,52 @@ pub fn create_pin_from_shm_or_clipboard(payload: &serde_json::Value) -> Result<u
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
+    let clipboard_item_id = payload
+        .get("clipboardItemId")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    let content_hash = payload
+        .get("contentHash")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let auto_ocr = payload
+        .get("autoOcr")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let auto_translate = payload
+        .get("autoTranslate")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
 
     let (img, already_in_shm) = if !shm_name.is_empty() {
         let mapped = read_bgra_frame_from_shm(shm_name)?;
         (mapped.image, true)
+    } else if !image_path.is_empty() {
+        let decoded = crate::capture::collage_editor::decode_image_file_wic(image_path)
+            .ok_or_else(|| format!("decode_image_file_wic failed for {image_path}"))?;
+        (decoded, false)
+    } else if color_hex.is_some_and(|c| !c.trim().is_empty())
+        || kind.eq_ignore_ascii_case("color")
+        || !text.trim().is_empty()
+    {
+        let card = render_clipboard_text_or_color_pin_card(kind, text, color_hex, source_app)
+            .ok_or_else(|| "render clipboard text/color pin card failed".to_string())?;
+        (card, false)
     } else if let Some(clip) = read_clipboard_dib_as_image_buf() {
         (clip, false)
     } else {
-        return Err("no SHM mapping and no CF_DIB bitmap in clipboard".to_string());
+        return Err("no SHM mapping, imagePath, text/color or CF_DIB bitmap available".to_string());
     };
 
+    let drop_x = payload.get("dropX").and_then(|v| v.as_i64()).map(|v| v as i32);
+    let drop_y = payload.get("dropY").and_then(|v| v.as_i64()).map(|v| v as i32);
     let work = if let Some(r) = payload.get("rect") {
         let rx = r.get("x").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
         let ry = r.get("y").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
         query_work_area_for_rect(RectI::from_xywh(rx, ry, 1, 1))
+    } else if let (Some(dx), Some(dy)) = (drop_x, drop_y) {
+        query_work_area_for_rect(RectI::from_xywh(dx, dy, 1, 1))
     } else {
         let mut pt = windows::Win32::Foundation::POINT::default();
         if unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt) }.is_ok() {
@@ -795,11 +961,31 @@ pub fn create_pin_from_shm_or_clipboard(payload: &serde_json::Value) -> Result<u
         let rw = r.get("width").and_then(|v| v.as_i64()).unwrap_or(w as i64) as i32;
         let rh = r.get("height").and_then(|v| v.as_i64()).unwrap_or(h as i64) as i32;
         RectI::new(x, y, x + rw.max(32), y + rh.max(32))
+    } else if let (Some(dx), Some(dy)) = (drop_x, drop_y) {
+        let x = dx - w / 2;
+        let y = dy - h / 2;
+        RectI::new(x, y, x + w, y + h)
     } else {
         RectI::new(default_x, default_y, default_x + w, default_y + h)
     };
 
-    create_pin_from_image(pin_id, img, rect, note, sidecar_key, !already_in_shm)
+    let created_id = create_pin_from_image_with_clipboard_meta(
+        pin_id,
+        img,
+        rect,
+        note,
+        sidecar_key,
+        clipboard_item_id,
+        content_hash,
+        !already_in_shm,
+    )?;
+
+    if auto_ocr {
+        actions::toggle_pin_ocr_mode(created_id);
+    } else if auto_translate {
+        actions::start_pin_inplace_translate(created_id, None);
+    }
+    Ok(created_id)
 }
 
 pub fn toggle_all_pins_visibility() {
@@ -915,6 +1101,8 @@ pub fn undo_close_last_pin() -> Option<u64> {
         snap.image,
         floating_style,
     );
+    inst.clipboard_item_id = snap.clipboard_item_id;
+    inst.content_hash = snap.content_hash;
     inst.rotation_deg = snap.rotation_deg;
     inst.flip_h = snap.flip_h;
     inst.flip_v = snap.flip_v;
@@ -968,6 +1156,8 @@ pub fn close_pin_window(pin_id: u64) -> bool {
             group_id: inst.group_id.clone(),
             note_text: inst.note_caption.caption.clone(),
             sidecar_key: inst.sidecar_key.clone(),
+            clipboard_item_id: inst.clipboard_item_id,
+            content_hash: inst.content_hash.clone(),
             image: inst.image.clone(),
             rotation_deg: inst.rotation_deg,
             flip_h: inst.flip_h,
@@ -1267,6 +1457,8 @@ mod tests {
                     inverted: idx == 3,
                     translate_mode: "bilingual".to_string(),
                     translate_target_lang: "en".to_string(),
+                    clipboard_item_id: 700 + idx,
+                    content_hash: format!("hash_{idx}"),
                 },
                 image: img.clone(),
                 no_activate: true,
@@ -1305,6 +1497,56 @@ mod tests {
             assert!(reg.instances.get(&9003).unwrap().inverted);
             assert_ne!(p1.note_caption.hwnd_raw, 0);
             assert_ne!(p1.translate_bar.hwnd_raw, 0);
+            assert_eq!(p1.clipboard_item_id, 701);
+            assert_eq!(p1.content_hash, "hash_1");
+        }
+    }
+
+    #[test]
+    fn create_pin_from_clipboard_color_and_text_preserves_drop_anchor_and_note_meta() {
+        let _ui_guard = lock_test_ui();
+        close_all_pins();
+
+        struct CleanupPins;
+        impl Drop for CleanupPins {
+            fn drop(&mut self) {
+                close_all_pins();
+            }
+        }
+        let _cleanup = CleanupPins;
+
+        let color_pin = create_pin_from_shm_or_clipboard(&json!({
+            "kind": "color",
+            "colorHex": "#10B981",
+            "text": "#10B981",
+            "note": "品牌主色",
+            "clipboardItemId": 4201,
+            "contentHash": "sha256_color_4201",
+            "dropX": 480,
+            "dropY": 360
+        }))
+        .expect("create color pin");
+        {
+            let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+            let inst = reg.instances.get(&color_pin).expect("color pin exists");
+            assert_eq!(inst.clipboard_item_id, 4201);
+            assert_eq!(inst.content_hash, "sha256_color_4201");
+            assert_eq!(inst.note_caption.caption, "品牌主色");
+            assert!(inst.rect.width() >= 200);
+        }
+
+        let text_pin = create_pin_from_shm_or_clipboard(&json!({
+            "kind": "text",
+            "text": "第一行剪贴板内容\n第二行待参考内容",
+            "clipboardItemId": 4202,
+            "contentHash": "sha256_text_4202"
+        }))
+        .expect("create text pin");
+        {
+            let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+            let inst = reg.instances.get(&text_pin).expect("text pin exists");
+            assert_eq!(inst.clipboard_item_id, 4202);
+            assert_eq!(inst.content_hash, "sha256_text_4202");
         }
     }
 }

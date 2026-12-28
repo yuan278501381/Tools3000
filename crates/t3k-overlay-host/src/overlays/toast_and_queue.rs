@@ -8,7 +8,7 @@ use std::ffi::c_void;
 use std::sync::{Mutex, OnceLock};
 
 use t3k_graphics::{
-    ColorF, FloatingOverlayStyle, GlassBackdropContext, ImageBuf, PointF, RectF, RectI,
+    ColorF, FloatingOverlayStyle, GlassBackdropContext, PointF, RectF, RectI,
     ShortcutHintMetrics, ThemePalette, VectorIconId,
 };
 use t3k_overlays::{
@@ -19,32 +19,39 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Direct2D::ID2D1RenderTarget;
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, VK_ESCAPE};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, GetCursorPos, IDC_ARROW, IDC_HAND, KillTimer, SWP_NOACTIVATE, SWP_NOSIZE,
-    SWP_NOZORDER, SetTimer, SetWindowPos, WM_CLOSE, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_TIMER,
+    DefWindowProcW, GetCursorPos, IDC_ARROW, IDC_HAND, SWP_NOACTIVATE, SWP_NOSIZE,
+    SWP_NOZORDER, SetWindowPos, WM_CLOSE, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE,
 };
 
 use crate::ipc_client::OverlayIpcClient;
 use crate::native_win::{
-    color_to_d2d, draw_image_buf_d2d, draw_themed_text_d2d, ensure_layered_popup_window,
+    color_to_d2d, draw_themed_text_d2d, ensure_layered_popup_window,
     hide_native_window, make_backdrop_query, now_epoch_ms, present_layered_d2d_window,
     present_layered_glass_d2d_window, render_vector_icon_d2d,
 };
 use crate::overlay_i18n::OverlayI18n;
 use crate::overlays::shared_ui::{
-    IconPillButtonParams, clamp_popup_rect_to_work_area, draw_badge_pill_d2d, draw_dwrite_text,
+    IconPillButtonParams, clamp_popup_rect_to_work_area, draw_dwrite_text,
     draw_glass_capsule_d2d, draw_icon_pill_button_d2d, draw_rounded_rect,
-    draw_themed_window_card_d2d, fill_ellipse, fill_rounded_rect, measure_text_size_dip,
+    fill_ellipse, fill_rounded_rect,
     overlay_effective_scale, overlay_effective_scale_for_point, overlay_scaled_font_px,
     overlay_text_format, query_monitor_work_area_at_point, resolve_wcag_accessible_fg, rtl_rect,
 };
 use crate::render::d2d::{SharedGraphics, TextAlign, TextParaAlign, TextWeight, rect_f, rounded_rect};
 use crate::theme_sync::OverlayThemeHub;
 
+#[allow(unused_imports)]
+pub use super::clipboard_hover_preview::{
+    CLASS_CLIPBOARD_HOVER_PREVIEW, ClipboardHoverPreviewItem, ClipboardHoverPreviewPolicy,
+    ClipboardHoverPreviewSceneModel, ClipboardHoverPreviewWindow, DynamicImageBoxBounds,
+    HoverImageLayout, HoverImageLayoutKind, HoverPreviewKind, global_clipboard_hover_preview,
+    render_clipboard_hover_preview_scene_d2d,
+};
+
 pub const CLASS_TOAST_OVERLAY: &str = "Tools3000_ToastOverlay";
 pub const CLASS_PASTE_QUEUE_OVERLAY: &str = "Tools3000_PasteQueueOverlay";
 pub const CLASS_MARQUEE_OVERLAY: &str = "Tools3000_QuickRegionMarqueeOverlay";
-pub const CLASS_CLIPBOARD_HOVER_PREVIEW: &str = "Tools3000_ClipboardHoverPreviewWnd";
 
 /// Toast 语义级别（在剥离 `[OK]`/`[WARN]`/`[ERROR]` 前缀前识别）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -747,603 +754,6 @@ pub fn render_paste_queue_scene_d2d(
     }
 }
 
-/// 剪贴板悬停富媒体预览类型。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum HoverPreviewKind {
-    #[default]
-    Text,
-    Code,
-    Image,
-    FileList,
-}
-
-/// 剪贴板悬停预览数据载荷。
-#[derive(Debug, Clone, Default)]
-pub struct ClipboardHoverPreviewItem {
-    pub id: u64,
-    pub kind: HoverPreviewKind,
-    pub title: String,
-    pub content: String,
-    pub source_app: String,
-    pub timestamp_label: String,
-    pub language_hint: String,
-    pub char_count: usize,
-    pub line_count: usize,
-    pub image_width: u32,
-    pub image_height: u32,
-    pub image_path: Option<String>,
-    pub image_buf: Option<ImageBuf>,
-    pub file_paths: Vec<String>,
-}
-
-impl ClipboardHoverPreviewItem {
-    pub fn from_json(val: &serde_json::Value) -> Self {
-        let raw_kind = val
-            .get("kind")
-            .or_else(|| val.get("contentType"))
-            .or_else(|| val.get("type"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("text")
-            .to_ascii_lowercase();
-        let mut file_paths: Vec<String> = val
-            .get("filePaths")
-            .or_else(|| val.get("files"))
-            .and_then(|v| v.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|x| x.as_str().map(str::to_string))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let content = val
-            .get("content")
-            .or_else(|| val.get("text"))
-            .or_else(|| val.get("preview"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        let kind = if raw_kind.contains("image") || raw_kind.contains("png") {
-            HoverPreviewKind::Image
-        } else if raw_kind.contains("file") || !file_paths.is_empty() {
-            HoverPreviewKind::FileList
-        } else if raw_kind.contains("code") || raw_kind.contains("html") || raw_kind.contains("json")
-        {
-            HoverPreviewKind::Code
-        } else {
-            HoverPreviewKind::Text
-        };
-        if kind == HoverPreviewKind::FileList && file_paths.is_empty() && !content.is_empty() {
-            file_paths = content
-                .lines()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-                .collect();
-        }
-        let char_count = val
-            .get("charCount")
-            .and_then(|v| v.as_u64())
-            .map(|n| n as usize)
-            .unwrap_or_else(|| content.chars().count());
-        let line_count = val
-            .get("lineCount")
-            .and_then(|v| v.as_u64())
-            .map(|n| n as usize)
-            .unwrap_or_else(|| {
-                if content.is_empty() {
-                    0
-                } else {
-                    content.lines().count().max(1)
-                }
-            });
-        let image_path = val
-            .get("imagePath")
-            .or_else(|| val.get("imageFile"))
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
-        let image_buf = image_path
-            .as_deref()
-            .and_then(crate::capture::collage_editor::decode_image_file_wic);
-        let image_width = val
-            .get("imageWidth")
-            .and_then(|v| v.as_u64())
-            .map(|n| n as u32)
-            .or_else(|| image_buf.as_ref().map(|b| b.width()))
-            .unwrap_or(0);
-        let image_height = val
-            .get("imageHeight")
-            .and_then(|v| v.as_u64())
-            .map(|n| n as u32)
-            .or_else(|| image_buf.as_ref().map(|b| b.height()))
-            .unwrap_or(0);
-
-        Self {
-            id: val.get("id").and_then(|v| v.as_u64()).unwrap_or(0),
-            kind,
-            title: val
-                .get("title")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string(),
-            content,
-            source_app: val
-                .get("sourceApp")
-                .or_else(|| val.get("appName"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string(),
-            timestamp_label: val
-                .get("timestamp")
-                .or_else(|| val.get("timeLabel"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string(),
-            language_hint: val
-                .get("language")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string(),
-            char_count,
-            line_count,
-            image_width,
-            image_height,
-            image_path,
-            image_buf,
-            file_paths,
-        }
-    }
-}
-
-/// 纯渲染场景模型：剪贴板悬停富媒体预览卡。
-#[derive(Debug, Clone, Default)]
-pub struct ClipboardHoverPreviewSceneModel {
-    pub item: ClipboardHoverPreviewItem,
-    pub scale: f32,
-}
-
-/// 剪贴板悬停富媒体预览窗 (`Tools3000_ClipboardHoverPreviewWnd`)。
-#[derive(Debug, Clone, Default)]
-pub struct ClipboardHoverPreviewWindow {
-    pub visible: bool,
-    pub item: ClipboardHoverPreviewItem,
-    pub rect: RectI,
-    pub anchor_popup_rect: RectI,
-    pub dpi_scale: f32,
-    pub hwnd_raw: usize,
-}
-
-const TIMER_ID_HOVER_WATCHDOG: usize = 0x30A1;
-
-impl ClipboardHoverPreviewWindow {
-    pub const BASE_WIDTH_DIP: f32 = 368.0;
-    pub const BASE_MAX_HEIGHT_DIP: f32 = 320.0;
-    pub const DOCK_GAP_DIP: f32 = 10.0;
-
-    /// 计算悬停预览浮窗在主列表窗口左侧或右侧的停靠矩形（支持负坐标多屏工作区安全限位）。
-    pub fn compute_dock_rect(
-        item: &ClipboardHoverPreviewItem,
-        popup_rect: RectI,
-        anchor_y_px: i32,
-        work_area: RectI,
-        scale: f32,
-    ) -> RectI {
-        let s = scale.clamp(0.75, 4.0);
-        let w = (Self::BASE_WIDTH_DIP * s)
-            .round()
-            .min((work_area.width() - 24).max(240) as f32) as i32;
-        let h = match item.kind {
-            HoverPreviewKind::Image => (264.0 * s).round() as i32,
-            HoverPreviewKind::FileList => {
-                let rows = item.file_paths.len().clamp(1, 7) as f32;
-                ((88.0 + rows * 24.0) * s)
-                    .clamp(140.0 * s, Self::BASE_MAX_HEIGHT_DIP * s)
-                    .round() as i32
-            }
-            HoverPreviewKind::Text | HoverPreviewKind::Code => {
-                let lines = item.content.lines().count().clamp(2, 10) as f32;
-                ((84.0 + lines * 20.0) * s)
-                    .clamp(136.0 * s, Self::BASE_MAX_HEIGHT_DIP * s)
-                    .round() as i32
-            }
-        }
-        .min((work_area.height() - 24).max(120));
-
-        let gap = (Self::DOCK_GAP_DIP * s).round() as i32;
-        let left_candidate = popup_rect.left - w - gap;
-        let right_candidate = popup_rect.right + gap;
-        let prefer_x = if left_candidate >= work_area.left + 6 {
-            left_candidate
-        } else if right_candidate + w <= work_area.right - 6 {
-            right_candidate
-        } else if (popup_rect.left - work_area.left) >= (work_area.right - popup_rect.right) {
-            work_area.left + 8
-        } else {
-            work_area.right - w - 8
-        };
-        let prefer_y = anchor_y_px - h / 3;
-        clamp_popup_rect_to_work_area(
-            RectI::from_xywh(prefer_x, prefer_y, w, h),
-            Some(popup_rect),
-            work_area,
-            8,
-        )
-    }
-
-    pub fn show_preview(
-        &mut self,
-        item: ClipboardHoverPreviewItem,
-        popup_rect: RectI,
-        anchor_y_px: i32,
-        work_area: RectI,
-    ) {
-        let s = overlay_effective_scale_for_point((
-            popup_rect.left + popup_rect.width() / 2,
-            anchor_y_px,
-        ));
-        self.dpi_scale = s;
-        self.anchor_popup_rect = popup_rect;
-        self.rect = Self::compute_dock_rect(&item, popup_rect, anchor_y_px, work_area, s);
-        self.item = item;
-        self.visible = true;
-        let _ = self.render_preview();
-        if self.hwnd_raw != 0 {
-            let hwnd = HWND(self.hwnd_raw as *mut c_void);
-            unsafe {
-                let _ = SetTimer(Some(hwnd), TIMER_ID_HOVER_WATCHDOG, 180, None);
-            }
-        }
-    }
-
-    pub fn show_from_json(
-        &mut self,
-        item_json: &serde_json::Value,
-        popup_rect: RectI,
-        anchor_y_px: i32,
-        work_area: RectI,
-    ) {
-        let item = ClipboardHoverPreviewItem::from_json(item_json);
-        self.show_preview(item, popup_rect, anchor_y_px, work_area);
-    }
-
-    pub fn to_scene_model(&self, scale: f32) -> ClipboardHoverPreviewSceneModel {
-        ClipboardHoverPreviewSceneModel {
-            item: self.item.clone(),
-            scale: scale.max(0.75),
-        }
-    }
-
-    fn render_preview(&mut self) -> Result<(), String> {
-        let rect = self.rect;
-        // 悬停预览：无焦点、置顶、工具窗且鼠标穿透 (click_through = true)
-        let hwnd = ensure_layered_popup_window(
-            &mut self.hwnd_raw,
-            CLASS_CLIPBOARD_HOVER_PREVIEW,
-            "Tools3000 Clipboard Preview",
-            Some(hover_preview_wnd_proc),
-            IDC_ARROW,
-            rect,
-            true,
-            true,
-            true,
-            0,
-        )?;
-        let snap = OverlayThemeHub::global().snapshot();
-        let bq = make_backdrop_query(rect, &snap);
-        let s = overlay_effective_scale(Some(hwnd));
-        let model = self.to_scene_model(s);
-        let corner = (14.0 * s).round() as i32;
-        present_layered_glass_d2d_window(
-            "clipboard_hover_preview",
-            hwnd,
-            rect,
-            corner.max(10),
-            250,
-            true,
-            Some(&bq),
-            |gfx, rt, palette, style, bg_ctx| {
-                let w = rect.width().max(1) as f32;
-                let h = rect.height().max(1) as f32;
-                render_clipboard_hover_preview_scene_d2d(
-                    gfx, rt, w, h, &model, palette, style, bg_ctx,
-                );
-            },
-        )
-    }
-
-    pub fn should_watchdog_auto_hide(&self, cursor_x: i32, cursor_y: i32) -> bool {
-        if !self.visible {
-            return false;
-        }
-        let in_box = |r: RectI, pad: i32| -> bool {
-            r.width() > 0
-                && r.height() > 0
-                && cursor_x >= r.left - pad
-                && cursor_x <= r.right + pad
-                && cursor_y >= r.top - pad
-                && cursor_y <= r.bottom + pad
-        };
-        !in_box(self.rect, 16) && !in_box(self.anchor_popup_rect, 24)
-    }
-
-    pub fn hide(&mut self) {
-        if self.hwnd_raw != 0 {
-            let hwnd = HWND(self.hwnd_raw as *mut c_void);
-            unsafe {
-                let _ = KillTimer(Some(hwnd), TIMER_ID_HOVER_WATCHDOG);
-            }
-        }
-        if self.visible {
-            self.visible = false;
-            hide_native_window("clipboard_hover_preview", self.hwnd_raw);
-        }
-    }
-}
-
-/// 纯 D2D 渲染剪贴板悬停富媒体预览卡（供运行时与 M4 `--snapshot-phase4` 离线快拍共用）。
-#[allow(clippy::too_many_arguments)]
-pub fn render_clipboard_hover_preview_scene_d2d(
-    gfx: &SharedGraphics,
-    rt: &ID2D1RenderTarget,
-    rect_w: f32,
-    rect_h: f32,
-    model: &ClipboardHoverPreviewSceneModel,
-    palette: &ThemePalette,
-    style: FloatingOverlayStyle,
-    bg_ctx: Option<&GlassBackdropContext>,
-) {
-    let s = model.scale.max(0.75);
-    let container = RectF::new(0.0, 0.0, rect_w, rect_h);
-    let i18n = OverlayI18n::global();
-    let rtl = i18n.is_rtl();
-    let item = &model.item;
-
-    let corner = 14.0 * s;
-    draw_themed_window_card_d2d(rt, container, corner, palette, style, bg_ctx, true);
-
-    let pad = 14.0 * s;
-    let header_h = 26.0 * s;
-    let kind_label = match item.kind {
-        HoverPreviewKind::Text => i18n.tr("文本", "Text"),
-        HoverPreviewKind::Code => {
-            if item.language_hint.is_empty() {
-                "Code".to_string()
-            } else {
-                item.language_hint.clone()
-            }
-        }
-        HoverPreviewKind::Image => i18n.tr("预览图像", "Preview Image"),
-        HoverPreviewKind::FileList => i18n.tr("文件", "Files"),
-    };
-
-    // Header 徽章 + 来源应用/时间戳
-    let badge_raw = RectF::new(pad, pad, pad + 88.0 * s, pad + header_h);
-    let badge_rect = rtl_rect(container, badge_raw, rtl);
-    draw_badge_pill_d2d(
-        gfx,
-        rt,
-        badge_rect,
-        header_h * 0.5,
-        &kind_label,
-        palette.accent_soft_bg,
-        Some(palette.accent_border),
-        palette.accent_text,
-        overlay_scaled_font_px(11.8),
-        i18n,
-    );
-
-    let meta_right = if !item.source_app.is_empty() && !item.timestamp_label.is_empty() {
-        format!("{} · {}", item.source_app, item.timestamp_label)
-    } else if !item.source_app.is_empty() {
-        item.source_app.clone()
-    } else {
-        item.timestamp_label.clone()
-    };
-    if !meta_right.is_empty() {
-        let meta_raw = RectF::new(badge_raw.right + 8.0 * s, pad, rect_w - pad, pad + header_h);
-        let meta_rect = rtl_rect(container, meta_raw, rtl);
-        let meta_fg =
-            resolve_wcag_accessible_fg(palette.secondary_text, palette.panel_bg, palette);
-        if let Ok(fmt) = overlay_text_format(
-            &gfx.dwrite_factory,
-            None,
-            overlay_scaled_font_px(11.8),
-            TextWeight::Medium,
-            if rtl { TextAlign::Leading } else { TextAlign::Trailing },
-            TextParaAlign::Center,
-            false,
-            i18n,
-        ) {
-            draw_dwrite_text(rt, &meta_right, &fmt, meta_rect, meta_fg);
-        }
-    }
-
-    let footer_h = 24.0 * s;
-    let body_top = pad + header_h + 10.0 * s;
-    let body_bottom = (rect_h - pad - footer_h - 8.0 * s).max(body_top + 36.0 * s);
-    let body_rect = RectF::new(pad, body_top, (rect_w - pad).max(pad + 60.0), body_bottom);
-    fill_rounded_rect(rt, body_rect, 10.0 * s, palette.chip_bg);
-    draw_rounded_rect(rt, body_rect, 10.0 * s, 1.0, palette.chip_border);
-
-    let body_fg = resolve_wcag_accessible_fg(palette.primary_text, palette.panel_bg, palette);
-    let mut text_align = if rtl { TextAlign::Trailing } else { TextAlign::Leading };
-
-    match item.kind {
-        HoverPreviewKind::Image => {
-            let img_pad = 8.0 * s;
-            let img_box = RectF::new(
-                body_rect.left + img_pad,
-                body_rect.top + img_pad,
-                body_rect.right - img_pad,
-                body_rect.bottom - img_pad,
-            );
-            if let Some(ref img) = item.image_buf {
-                let iw = img.width().max(1) as f32;
-                let ih = img.height().max(1) as f32;
-                let scale = (img_box.width() / iw).min(img_box.height() / ih).min(1.0);
-                let dw = iw * scale;
-                let dh = ih * scale;
-                let dx = img_box.left + (img_box.width() - dw) * 0.5;
-                let dy = img_box.top + (img_box.height() - dh) * 0.5;
-                draw_image_buf_d2d(rt, img, RectF::new(dx, dy, dx + dw, dy + dh), 1.0);
-            } else {
-                let icon_sz = 32.0 * s;
-                let cx = img_box.left + img_box.width() * 0.5;
-                let cy = img_box.top + img_box.height() * 0.5 - 10.0 * s;
-                render_vector_icon_d2d(
-                    gfx,
-                    rt,
-                    VectorIconId::ActionSnapshot,
-                    RectF::new(
-                        cx - icon_sz * 0.5,
-                        cy - icon_sz * 0.5,
-                        cx + icon_sz * 0.5,
-                        cy + icon_sz * 0.5,
-                    ),
-                    palette.accent,
-                    None,
-                );
-                let label = item
-                    .image_path
-                    .as_deref()
-                    .and_then(|p| p.rsplit(['\\', '/']).next())
-                    .filter(|n| !n.is_empty())
-                    .map(str::to_string)
-                    .unwrap_or_else(|| i18n.tr("剪贴板图像", "Clipboard Image"));
-                if let Ok(fmt) = overlay_text_format(
-                    &gfx.dwrite_factory,
-                    None,
-                    overlay_scaled_font_px(12.0),
-                    TextWeight::Medium,
-                    TextAlign::Center,
-                    TextParaAlign::Near,
-                    false,
-                    i18n,
-                ) {
-                    draw_dwrite_text(
-                        rt,
-                        &label,
-                        &fmt,
-                        RectF::new(img_box.left, cy + 20.0 * s, img_box.right, img_box.bottom),
-                        body_fg,
-                    );
-                }
-            }
-        }
-        HoverPreviewKind::FileList => {
-            let row_h = 22.0 * s;
-            let mut y = body_rect.top + 8.0 * s;
-            let fmt_row = overlay_text_format(
-                &gfx.dwrite_factory,
-                None,
-                overlay_scaled_font_px(12.0),
-                TextWeight::Medium,
-                text_align,
-                TextParaAlign::Center,
-                false,
-                i18n,
-            )
-            .ok();
-            for path in item.file_paths.iter().take(7) {
-                if y + row_h > body_rect.bottom - 4.0 * s {
-                    break;
-                }
-                let icon_raw = RectF::new(
-                    body_rect.left + 10.0 * s,
-                    y + 3.0 * s,
-                    body_rect.left + 26.0 * s,
-                    y + 19.0 * s,
-                );
-                let icon_r = rtl_rect(container, icon_raw, rtl);
-                render_vector_icon_d2d(
-                    gfx,
-                    rt,
-                    VectorIconId::ActionOpenFolder,
-                    icon_r,
-                    palette.accent,
-                    None,
-                );
-                let name = path.rsplit(['\\', '/']).next().unwrap_or(path);
-                let label_raw = RectF::new(
-                    icon_raw.right + 8.0 * s,
-                    y,
-                    body_rect.right - 10.0 * s,
-                    y + row_h,
-                );
-                let label_r = rtl_rect(container, label_raw, rtl);
-                if let Some(ref fmt) = fmt_row {
-                    draw_dwrite_text(rt, name, fmt, label_r, body_fg);
-                }
-                y += row_h;
-            }
-        }
-        HoverPreviewKind::Text | HoverPreviewKind::Code => {
-            if item.kind == HoverPreviewKind::Code {
-                text_align = TextAlign::Leading;
-            }
-            let inner = RectF::new(
-                body_rect.left + 10.0 * s,
-                body_rect.top + 8.0 * s,
-                body_rect.right - 10.0 * s,
-                body_rect.bottom - 8.0 * s,
-            );
-            let clipped: String = item.content.chars().take(600).collect();
-            if let Ok(fmt) = overlay_text_format(
-                &gfx.dwrite_factory,
-                if item.kind == HoverPreviewKind::Code {
-                    Some("Cascadia Code")
-                } else {
-                    None
-                },
-                overlay_scaled_font_px(12.0),
-                TextWeight::Medium,
-                text_align,
-                TextParaAlign::Near,
-                true,
-                i18n,
-            ) {
-                draw_dwrite_text(rt, &clipped, &fmt, inner, body_fg);
-            }
-        }
-    }
-
-    // Footer 元信息栏 (`{0} chars · {1} lines` / `{0} files` / `WxH`)
-    let footer_text = match item.kind {
-        HoverPreviewKind::FileList => {
-            let count_s = item.file_paths.len().to_string();
-            i18n.tr_fmt("{0} 个文件", "{0} files", &[&count_s])
-        }
-        HoverPreviewKind::Image => {
-            if item.image_width > 0 && item.image_height > 0 {
-                format!("{}×{} px", item.image_width, item.image_height)
-            } else {
-                i18n.tr("预览图像", "Preview Image")
-            }
-        }
-        HoverPreviewKind::Text | HoverPreviewKind::Code => {
-            let cc = item.char_count.to_string();
-            let lc = item.line_count.to_string();
-            i18n.tr_fmt("{0} 字符 · {1} 行", "{0} chars · {1} lines", &[&cc, &lc])
-        }
-    };
-    let footer_rect = RectF::new(pad, rect_h - pad - footer_h, rect_w - pad, rect_h - pad);
-    let footer_fg =
-        resolve_wcag_accessible_fg(palette.secondary_text, palette.panel_bg, palette);
-    if let Ok(fmt) = overlay_text_format(
-        &gfx.dwrite_factory,
-        None,
-        overlay_scaled_font_px(11.8),
-        TextWeight::Medium,
-        if rtl { TextAlign::Trailing } else { TextAlign::Leading },
-        TextParaAlign::Center,
-        false,
-        i18n,
-    ) {
-        let _ = measure_text_size_dip(&gfx.dwrite_factory, &footer_text, &fmt, rect_w - pad * 2.0);
-        draw_dwrite_text(rt, &footer_text, &fmt, footer_rect, footer_fg);
-    }
-}
-
 /// 3. 快捷键提示 HUD 胶囊窗 (`ShortcutHintOverlay`)。
 #[derive(Debug, Clone, Default)]
 pub struct ShortcutHintOverlay {
@@ -1500,7 +910,6 @@ static TOAST_HOST: OnceLock<Mutex<ToastHostOverlay>> = OnceLock::new();
 static PASTE_QUEUE_HOST: OnceLock<Mutex<PasteQueueHostOverlay>> = OnceLock::new();
 static SHORTCUT_HINT_HOST: OnceLock<Mutex<ShortcutHintOverlay>> = OnceLock::new();
 static MARQUEE_HOST: OnceLock<Mutex<QuickRegionMarqueeHostOverlay>> = OnceLock::new();
-static CLIPBOARD_HOVER_PREVIEW: OnceLock<Mutex<ClipboardHoverPreviewWindow>> = OnceLock::new();
 
 pub fn global_toast_overlay() -> &'static Mutex<ToastHostOverlay> {
     TOAST_HOST.get_or_init(|| Mutex::new(ToastHostOverlay::default()))
@@ -1518,10 +927,6 @@ pub fn global_quick_region_marquee() -> &'static Mutex<QuickRegionMarqueeHostOve
     MARQUEE_HOST.get_or_init(|| Mutex::new(QuickRegionMarqueeHostOverlay::default()))
 }
 
-pub fn global_clipboard_hover_preview() -> &'static Mutex<ClipboardHoverPreviewWindow> {
-    CLIPBOARD_HOVER_PREVIEW.get_or_init(|| Mutex::new(ClipboardHoverPreviewWindow::default()))
-}
-
 unsafe extern "system" fn passive_toast_wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -1534,31 +939,6 @@ unsafe extern "system" fn passive_toast_wnd_proc(
                 hwnd,
                 windows::Win32::UI::WindowsAndMessaging::SW_HIDE,
             );
-        }
-        return LRESULT(0);
-    }
-    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
-}
-
-unsafe extern "system" fn hover_preview_wnd_proc(
-    hwnd: HWND,
-    msg: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
-    if msg == WM_TIMER && wparam.0 == TIMER_ID_HOVER_WATCHDOG {
-        let mut pt = POINT::default();
-        if unsafe { GetCursorPos(&mut pt) }.is_ok()
-            && let Ok(mut g) = global_clipboard_hover_preview().lock()
-            && g.should_watchdog_auto_hide(pt.x, pt.y)
-        {
-            g.hide();
-        }
-        return LRESULT(0);
-    }
-    if msg == WM_CLOSE {
-        if let Ok(mut g) = global_clipboard_hover_preview().lock() {
-            g.hide();
         }
         return LRESULT(0);
     }

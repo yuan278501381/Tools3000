@@ -6,8 +6,11 @@
 //! - `VisualThemeSnapshot` 五档材质与 WCAG AAA 高对比度 / `TextScaleFactor >= 11.8px` 实时响应。
 
 pub mod annotator_overlay;
+pub mod clipboard_hover_preview;
 pub mod dialog_and_tools;
 pub mod gesture_hotzone;
+pub mod keycast_glyphs;
+pub mod keycast_mouse_widget;
 pub mod keycast_overlay;
 pub mod spotlight_zoom;
 pub mod toast_and_queue;

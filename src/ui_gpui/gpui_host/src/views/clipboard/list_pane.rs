@@ -1,11 +1,12 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// views/clipboard/list_pane.rs — 剪贴板 5000 条定高虚拟化列表、三档密度卡片、
-//                                融合式有序多选徽章、#543 行内操作条、置顶排序把手与三态滚槽
+// views/clipboard/list_pane.rs — 剪贴板 5000 条定高虚拟化列表、三档独立密度卡片
+//                               （comfortable 116px 三行 / standard 68px 双行 / compact 34px 单行）、
+//                               融合式有序多选徽章、#543 行内操作条、置顶排序把手与三态滚槽
 //
 // 严格遵守：
 //   - 严禁绕过 `ui_primitives.rs` 裸写 `Input::new(`/`Textarea::new(`/`Button::new(`；
 //   - 全部字号 `fpx(TYPE_*)`，字重 >= `WEIGHT_BODY`（0 `FontWeight::NORMAL`）；
-//   - 严守 `#464`：重新标注入口严格使用 `"pencil"`；
+//   - 严守 `#464`：重新标注入口严格使用 `"pencil"`，备注胶囊严格使用 `"file-pen-line"`；
 //   - 严守 `#543`：行内悬浮操作条固定顺序 `copy -> pinItem -> reannotate -> pin | delete`
 //     与卡片内容尾端 `dx=0px` 锚点（RTL 自动镜像）；
 //   - 严守 Rule-C2（绝不无保护组合 `.flex_shrink_0()` + `.whitespace_nowrap()`）。
@@ -15,9 +16,11 @@ use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, hsla, img, px, AnyElement, ClickEvent, Context, ImageSource, InteractiveElement as _,
-    IntoElement, MouseButton, MouseDownEvent, ObjectFit, ParentElement as _, ScrollDelta,
-    ScrollEvent, SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _,
+    IntoElement, MouseButton, MouseDownEvent, ObjectFit, ParentElement as _, RenderImage,
+    ScrollDelta, ScrollEvent, SharedString, StatefulInteractiveElement as _, Styled as _,
+    StyledImage as _,
 };
+use std::sync::Arc;
 use t3k_clipboard_ui_core::domain::{
     format_bytes_compact, format_relative_time, parse_color_formats,
 };
@@ -32,14 +35,15 @@ use t3k_clipboard_ui_core::trash_ops::format_trash_remaining_label;
 
 use crate::assets_icons::lucide_svg;
 use crate::i18n::h_dir;
+use crate::theme_bridge::cached_mono_font_family;
 use crate::typography::{
-    fpx, spx, TypographyExt, TYPE_BODY, TYPE_CAPTION, WEIGHT_BODY, WEIGHT_STRONG,
+    fpx, lh_body_px, spx, TypographyExt, TYPE_BODY, TYPE_CAPTION, WEIGHT_BODY, WEIGHT_STRONG,
 };
 use crate::ui_primitives::{R_CARD, R_CHIP, R_CONTROL};
 
 use super::{now_unix_ms, ClipPalette, ClipboardAppView, PendingCardDrag};
 
-/// 将换行/多余空白折叠为单行预览摘要，避免卡片文字溢出
+/// 将换行/多余空白折叠为单行预览摘要（用于 standard / compact 单行标题）
 fn collapse_preview_single_line(raw: &str, max_chars: usize) -> String {
     let mut out = String::with_capacity(raw.len().min(max_chars * 3));
     let mut prev_space = false;
@@ -66,6 +70,33 @@ fn collapse_preview_single_line(raw: &str, max_chars: usize) -> String {
         }
     }
     out.trim().to_string()
+}
+
+/// 保留多行结构但限制最大字符数与最多 2 行，供 `comfortable` 116px 卡片清晰折行展示
+fn format_multiline_card_preview(raw: &str, max_chars: usize) -> String {
+    let mut lines: Vec<String> = Vec::with_capacity(2);
+    let mut total = 0usize;
+    for raw_line in raw.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let remain = max_chars.saturating_sub(total);
+        if remain == 0 {
+            break;
+        }
+        let taken: String = trimmed.chars().take(remain).collect();
+        total += taken.chars().count();
+        lines.push(taken);
+        if lines.len() >= 2 {
+            break;
+        }
+    }
+    if lines.is_empty() {
+        collapse_preview_single_line(raw, max_chars)
+    } else {
+        lines.join("\n")
+    }
 }
 
 fn kind_icon_name(kind: &str) -> &'static str {
@@ -234,15 +265,875 @@ pub fn render_list_pane(
                 .min_w_0()
                 .h_full()
                 .overflow_hidden()
-                .child(
-                    v_flex()
-                        .w_full()
-                        .mt(px(top_offset))
-                        .children(visible_rows),
-                ),
+                .child(v_flex().w_full().mt(px(top_offset)).children(visible_rows)),
         )
         .when(show_scrollbar, |row| {
             row.child(render_custom_scrollbar(view, max_scroll, pal, cx))
+        })
+        .into_any_element()
+}
+
+/// 卡片渲染公共数据快照，避免三档密度渲染函数传参膨胀
+struct CardDisplayData {
+    row: usize,
+    rtl: bool,
+    is_selected: bool,
+    sel_order: Option<usize>,
+    show_inline_actions: bool,
+    show_multi_circle: bool,
+    show_quick_slot: bool,
+    show_grip: bool,
+    is_image: bool,
+    is_color: bool,
+    preview_raw: String,
+    single_line: String,
+    multiline: String,
+    app_name: String,
+    app_icon: Option<Arc<RenderImage>>,
+    group_name: String,
+    queue_badge: String,
+    copy_count_label: String,
+    note_trimmed: String,
+    time_str: String,
+    size_meta: String,
+    thumb_handle: Option<Arc<RenderImage>>,
+    color_swatch: Option<gpui_kit::Hsla>,
+    mono: SharedString,
+}
+
+fn render_selection_or_slot_badge(
+    view: &ClipboardAppView,
+    d: &CardDisplayData,
+    compact: bool,
+    pal: ClipPalette,
+    cx: &mut Context<ClipboardAppView>,
+) -> Option<AnyElement> {
+    if !d.show_multi_circle && !d.show_quick_slot {
+        return None;
+    }
+    let badge_sz = view.sc(if compact { 16.0 } else { 19.0 });
+    let row = d.row;
+    if d.show_multi_circle {
+        Some(
+            div()
+                .id(SharedString::from(format!("clip-sel-dot-{row}")))
+                .size(px(badge_sz))
+                .flex_shrink_0()
+                .rounded_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .bg(if d.is_selected {
+                    pal.accent
+                } else {
+                    hsla(0.0, 0.0, 0.0, 0.0)
+                })
+                .border_1()
+                .border_color(if d.is_selected {
+                    pal.accent
+                } else {
+                    pal.border_strong
+                })
+                .text_color(pal.text_on_accent)
+                .font_family(d.mono.clone())
+                .text_size(fpx(TYPE_CAPTION))
+                .font_weight(WEIGHT_STRONG)
+                .tabular_nums()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.handle_card_checkbox_click(row, cx);
+                }))
+                .when_some(d.sel_order, |el, ord| el.child(ord.to_string()))
+                .into_any_element(),
+        )
+    } else {
+        Some(
+            div()
+                .size(px(badge_sz))
+                .flex_shrink_0()
+                .rounded_full()
+                .bg(pal.bg_elevated)
+                .border_1()
+                .border_color(pal.border_subtle)
+                .flex()
+                .items_center()
+                .justify_center()
+                .font_family(d.mono.clone())
+                .text_color(pal.text_muted)
+                .text_size(fpx(TYPE_CAPTION))
+                .font_weight(WEIGHT_STRONG)
+                .tabular_nums()
+                .child((row + 1).to_string())
+                .into_any_element(),
+        )
+    }
+}
+
+fn render_pin_grip(
+    view: &ClipboardAppView,
+    row: usize,
+    pal: ClipPalette,
+    cx: &mut Context<ClipboardAppView>,
+) -> AnyElement {
+    div()
+        .id(SharedString::from(format!("clip-pin-grip-{row}")))
+        .w(px(view.sc(14.0)))
+        .h_full()
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_grab()
+        .text_color(pal.text_muted)
+        .hover(move |s| s.text_color(pal.accent))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.start_pin_reorder_drag(row, cx);
+            }),
+        )
+        .child(lucide_svg("grip-vertical", view.sc(13.0)).text_color(pal.text_muted))
+        .into_any_element()
+}
+
+/// 档位 1：舒适三行卡片 (116px，1:1 复刻 `main:list_pane.slint`)
+fn render_comfortable_card_body(
+    view: &ClipboardAppView,
+    item: &ClipboardItemDto,
+    d: &CardDisplayData,
+    pal: ClipPalette,
+    cx: &mut Context<ClipboardAppView>,
+) -> AnyElement {
+    let show_note_pill = !d.note_trimmed.is_empty() && item.kind == "text";
+
+    h_dir()
+        .size_full()
+        .gap(spx(4.0))
+        .items_center()
+        .when(d.rtl, |r| r.flex_row_reverse())
+        .when(d.show_grip, |r| r.child(render_pin_grip(view, d.row, pal, cx)))
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .justify_between()
+                .gap(px(4.0))
+                // ── Row 1: 编号/复选框 + 类型小标 + 来源应用彩色胶囊 + 富文本/分组/自定义备注胶囊 + 右侧 Q1 / ×N ──
+                .child(
+                    h_dir()
+                        .w_full()
+                        .h(px(view.sc(22.0)))
+                        .gap(spx(6.0))
+                        .items_center()
+                        .when(d.rtl, |r| r.flex_row_reverse())
+                        .child(
+                            h_dir()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(spx(5.0))
+                                .items_center()
+                                .overflow_hidden()
+                                .when(d.rtl, |r| r.flex_row_reverse())
+                                .children(render_selection_or_slot_badge(view, d, false, pal, cx))
+                                .child(
+                                    div().flex_shrink_0().child(
+                                        lucide_svg(kind_icon_name(&item.kind), view.sc(13.0))
+                                            .text_color(if item.pinned {
+                                                pal.accent
+                                            } else {
+                                                pal.text_secondary
+                                            }),
+                                    ),
+                                )
+                                // 来源应用彩色胶囊（真实 14x14 应用图标 + 友好名）
+                                .when(!d.app_name.is_empty(), |r| {
+                                    r.child(
+                                        h_dir()
+                                            .h(px(view.sc(20.0)))
+                                            .px(spx(6.0))
+                                            .gap(spx(4.0))
+                                            .items_center()
+                                            .rounded(px(R_CHIP))
+                                            .bg(pal.bg_elevated)
+                                            .border_1()
+                                            .border_color(pal.border_subtle)
+                                            .child(if let Some(icon_h) = d.app_icon.clone() {
+                                                img(ImageSource::Render(icon_h))
+                                                    .size(px(view.sc(13.5)))
+                                                    .flex_shrink_0()
+                                                    .object_fit(ObjectFit::Contain)
+                                                    .into_any_element()
+                                            } else {
+                                                lucide_svg("app-window", view.sc(12.5))
+                                                    .text_color(pal.text_secondary)
+                                                    .into_any_element()
+                                            })
+                                            .child(
+                                                div()
+                                                    .max_w(spx(110.0))
+                                                    .truncate()
+                                                    .text_size(fpx(TYPE_CAPTION))
+                                                    .font_weight(WEIGHT_STRONG)
+                                                    .text_color(pal.text_primary)
+                                                    .child(d.app_name.clone()),
+                                            ),
+                                    )
+                                })
+                                // 富文本保留标识
+                                .when(item.has_rich_text, |r| {
+                                    r.child(
+                                        h_dir()
+                                            .h(px(view.sc(19.0)))
+                                            .px(spx(5.0))
+                                            .gap(px(3.0))
+                                            .items_center()
+                                            .rounded(px(R_CHIP))
+                                            .bg(pal.accent_soft)
+                                            .child(
+                                                lucide_svg("sparkles", view.sc(10.5))
+                                                    .text_color(pal.accent),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(fpx(TYPE_CAPTION))
+                                                    .font_weight(WEIGHT_STRONG)
+                                                    .text_color(pal.accent)
+                                                    .child(view.tr("richTextBadge")),
+                                            ),
+                                    )
+                                })
+                                // 分组标签
+                                .when(!d.group_name.is_empty(), |r| {
+                                    r.child(
+                                        div()
+                                            .max_w(spx(84.0))
+                                            .h(px(view.sc(19.0)))
+                                            .px(spx(6.0))
+                                            .flex()
+                                            .items_center()
+                                            .rounded(px(R_CHIP))
+                                            .bg(pal.bg_elevated)
+                                            .border_1()
+                                            .border_color(pal.border_subtle)
+                                            .truncate()
+                                            .text_size(fpx(TYPE_CAPTION))
+                                            .font_weight(WEIGHT_BODY)
+                                            .text_color(pal.text_secondary)
+                                            .child(d.group_name.clone()),
+                                    )
+                                })
+                                // 自定义备注微胶囊 (#464 file-pen-line)
+                                .when(show_note_pill, |r| {
+                                    r.child(
+                                        h_dir()
+                                            .max_w(spx(120.0))
+                                            .h(px(view.sc(19.0)))
+                                            .px(spx(5.0))
+                                            .gap(px(3.0))
+                                            .items_center()
+                                            .rounded(px(R_CHIP))
+                                            .bg(pal.accent_soft)
+                                            .border_1()
+                                            .border_color(pal.accent)
+                                            .child(
+                                                lucide_svg("file-pen-line", view.sc(10.5))
+                                                    .text_color(pal.accent),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .text_size(fpx(TYPE_CAPTION))
+                                                    .font_weight(WEIGHT_STRONG)
+                                                    .text_color(pal.accent)
+                                                    .child(d.note_trimmed.clone()),
+                                            ),
+                                    )
+                                }),
+                        )
+                        // 右侧徽标簇（Q1 队列顺位 / ×N 重复计数，悬停操作条出现时自动让位）
+                        .when(!d.show_inline_actions, |r| {
+                            r.child(
+                                h_dir()
+                                    .gap(spx(4.0))
+                                    .items_center()
+                                    .when(!d.queue_badge.is_empty(), |b| {
+                                        b.child(
+                                            div()
+                                                .h(px(view.sc(18.0)))
+                                                .px(spx(5.5))
+                                                .rounded_full()
+                                                .bg(pal.accent)
+                                                .text_color(pal.text_on_accent)
+                                                .font_family(d.mono.clone())
+                                                .text_size(fpx(TYPE_CAPTION))
+                                                .font_weight(WEIGHT_STRONG)
+                                                .tabular_nums()
+                                                .flex()
+                                                .items_center()
+                                                .child(d.queue_badge.clone()),
+                                        )
+                                    })
+                                    .when(!d.copy_count_label.is_empty(), |b| {
+                                        b.child(
+                                            div()
+                                                .h(px(view.sc(18.0)))
+                                                .px(spx(5.5))
+                                                .rounded(px(R_CHIP))
+                                                .bg(pal.bg_elevated)
+                                                .border_1()
+                                                .border_color(pal.border_subtle)
+                                                .font_family(d.mono.clone())
+                                                .text_size(fpx(TYPE_CAPTION))
+                                                .font_weight(WEIGHT_STRONG)
+                                                .tabular_nums()
+                                                .text_color(pal.text_secondary)
+                                                .flex()
+                                                .items_center()
+                                                .child(d.copy_count_label.clone()),
+                                        )
+                                    }),
+                            )
+                        }),
+                )
+                // ── Row 2: 预览主体（图片 56×40 缩略图 / 色块 + 等宽 HEX + 原文并排 / 多行折行正文） ──
+                .child(if d.is_image {
+                    h_dir()
+                        .flex_1()
+                        .w_full()
+                        .min_h_0()
+                        .gap(spx(10.0))
+                        .items_center()
+                        .when(d.rtl, |r| r.flex_row_reverse())
+                        .child(
+                            div()
+                                .w(px(view.sc(56.0)))
+                                .h(px(view.sc(40.0)))
+                                .flex_shrink_0()
+                                .rounded(px(R_CHIP))
+                                .overflow_hidden()
+                                .bg(pal.bg_elevated)
+                                .border_1()
+                                .border_color(pal.border_subtle)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(if let Some(handle) = d.thumb_handle.clone() {
+                                    img(ImageSource::Render(handle))
+                                        .size_full()
+                                        .object_fit(ObjectFit::Cover)
+                                        .into_any_element()
+                                } else {
+                                    lucide_svg("image", view.sc(18.0))
+                                        .text_color(pal.text_muted)
+                                        .into_any_element()
+                                }),
+                        )
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(px(3.0))
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(fpx(TYPE_BODY))
+                                        .font_weight(WEIGHT_BODY)
+                                        .text_color(pal.text_primary)
+                                        .child(if !d.note_trimmed.is_empty() {
+                                            d.note_trimmed.clone()
+                                        } else if !d.single_line.is_empty() {
+                                            d.single_line.clone()
+                                        } else {
+                                            format!("{} x {}", item.image_width, item.image_height)
+                                        }),
+                                )
+                                .when(item.has_sidecar, |col| {
+                                    col.child(
+                                        div()
+                                            .px(spx(5.0))
+                                            .rounded(px(R_CHIP))
+                                            .bg(pal.accent_soft)
+                                            .text_size(fpx(TYPE_CAPTION))
+                                            .font_weight(WEIGHT_STRONG)
+                                            .text_color(pal.accent)
+                                            .child(view.tr("editableLayersBadge")),
+                                    )
+                                }),
+                        )
+                        .into_any_element()
+                } else if d.is_color {
+                    let swatch = d.color_swatch.unwrap_or(pal.accent);
+                    let show_raw = !d.preview_raw.is_empty()
+                        && !d.preview_raw.eq_ignore_ascii_case(&item.color_hex);
+                    h_dir()
+                        .flex_1()
+                        .w_full()
+                        .min_h_0()
+                        .gap(spx(10.0))
+                        .items_center()
+                        .when(d.rtl, |r| r.flex_row_reverse())
+                        .child(
+                            div()
+                                .size(px(view.sc(26.0)))
+                                .flex_shrink_0()
+                                .rounded(px(R_CHIP))
+                                .bg(swatch)
+                                .border_1()
+                                .border_color(pal.border_strong),
+                        )
+                        .child(
+                            div()
+                                .font_family(d.mono.clone())
+                                .text_size(fpx(TYPE_BODY))
+                                .font_weight(WEIGHT_STRONG)
+                                .tabular_nums()
+                                .text_color(pal.text_primary)
+                                .child(item.color_hex.clone()),
+                        )
+                        .when(show_raw, |r| {
+                            r.child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_family(d.mono.clone())
+                                    .text_size(fpx(TYPE_CAPTION))
+                                    .font_weight(WEIGHT_BODY)
+                                    .text_color(pal.text_secondary)
+                                    .child(d.single_line.clone()),
+                            )
+                        })
+                        .into_any_element()
+                } else {
+                    div()
+                        .flex_1()
+                        .w_full()
+                        .min_h_0()
+                        .overflow_hidden()
+                        .text_size(fpx(TYPE_BODY))
+                        .line_height(lh_body_px())
+                        .font_weight(WEIGHT_BODY)
+                        .text_color(pal.text_primary)
+                        .child(d.multiline.clone())
+                        .into_any_element()
+                })
+                // ── Row 3: 底部元信息（尺寸/大小/字符数 + 静态置顶图钉 + 相对时间） ──
+                .child(
+                    h_dir()
+                        .w_full()
+                        .h(px(view.sc(18.0)))
+                        .gap(spx(6.0))
+                        .items_center()
+                        .justify_between()
+                        .when(d.rtl, |r| r.flex_row_reverse())
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(fpx(TYPE_CAPTION))
+                                .font_weight(WEIGHT_BODY)
+                                .text_color(pal.text_muted)
+                                .tabular_nums()
+                                .child(d.size_meta.clone()),
+                        )
+                        .child(
+                            h_dir()
+                                .gap(spx(5.0))
+                                .items_center()
+                                .when(item.pinned && !view.trash.trash_mode, |r| {
+                                    r.child(
+                                        lucide_svg("pin", view.sc(11.5)).text_color(pal.accent),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .font_family(d.mono.clone())
+                                        .text_size(fpx(TYPE_CAPTION))
+                                        .font_weight(if view.trash.trash_mode {
+                                            WEIGHT_STRONG
+                                        } else {
+                                            WEIGHT_BODY
+                                        })
+                                        .tabular_nums()
+                                        .text_color(if view.trash.trash_mode {
+                                            pal.warning
+                                        } else {
+                                            pal.text_muted
+                                        })
+                                        .child(d.time_str.clone()),
+                                ),
+                        ),
+                ),
+        )
+        .into_any_element()
+}
+
+/// 档位 2：标准双行卡片 (68px，1:1 复刻 `main:list_pane.slint`)
+fn render_standard_card_body(
+    view: &ClipboardAppView,
+    item: &ClipboardItemDto,
+    d: &CardDisplayData,
+    pal: ClipPalette,
+    cx: &mut Context<ClipboardAppView>,
+) -> AnyElement {
+    let show_color_raw = d.is_color
+        && !d.single_line.is_empty()
+        && !d.single_line.eq_ignore_ascii_case(&item.color_hex);
+
+    h_dir()
+        .size_full()
+        .gap(spx(4.0))
+        .items_center()
+        .when(d.rtl, |r| r.flex_row_reverse())
+        .when(d.show_grip, |r| r.child(render_pin_grip(view, d.row, pal, cx)))
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .justify_center()
+                .gap(px(4.0))
+                // Row 1: 序号/复选框 + 32x32 缩略图 / 16x16 色块 / 14px 图标 + 单行精炼内容 + Q1 / ×N
+                .child(
+                    h_dir()
+                        .w_full()
+                        .h(px(view.sc(30.0)))
+                        .gap(spx(6.0))
+                        .items_center()
+                        .when(d.rtl, |r| r.flex_row_reverse())
+                        .children(render_selection_or_slot_badge(view, d, false, pal, cx))
+                        .child(if d.is_image {
+                            div()
+                                .size(px(view.sc(30.0)))
+                                .flex_shrink_0()
+                                .rounded(px(R_CHIP))
+                                .overflow_hidden()
+                                .bg(pal.bg_elevated)
+                                .border_1()
+                                .border_color(pal.border_subtle)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(if let Some(handle) = d.thumb_handle.clone() {
+                                    img(ImageSource::Render(handle))
+                                        .size_full()
+                                        .object_fit(ObjectFit::Cover)
+                                        .into_any_element()
+                                } else {
+                                    lucide_svg("image", view.sc(14.0))
+                                        .text_color(pal.text_muted)
+                                        .into_any_element()
+                                })
+                                .into_any_element()
+                        } else if let Some(swatch) = d.color_swatch {
+                            div()
+                                .size(px(view.sc(16.0)))
+                                .flex_shrink_0()
+                                .rounded(px(4.0))
+                                .bg(swatch)
+                                .border_1()
+                                .border_color(pal.border_strong)
+                                .into_any_element()
+                        } else {
+                            div()
+                                .flex_shrink_0()
+                                .child(
+                                    lucide_svg(kind_icon_name(&item.kind), view.sc(14.0))
+                                        .text_color(if item.pinned {
+                                            pal.accent
+                                        } else {
+                                            pal.text_secondary
+                                        }),
+                                )
+                                .into_any_element()
+                        })
+                        .child(if d.is_color {
+                            h_dir()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(spx(6.0))
+                                .items_center()
+                                .child(
+                                    div()
+                                        .font_family(d.mono.clone())
+                                        .text_size(fpx(TYPE_BODY))
+                                        .font_weight(WEIGHT_STRONG)
+                                        .text_color(pal.text_primary)
+                                        .child(item.color_hex.clone()),
+                                )
+                                .when(show_color_raw, |r| {
+                                    r.child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .font_family(d.mono.clone())
+                                            .text_size(fpx(TYPE_CAPTION))
+                                            .font_weight(WEIGHT_BODY)
+                                            .text_color(pal.text_secondary)
+                                            .child(d.single_line.clone()),
+                                    )
+                                })
+                                .into_any_element()
+                        } else {
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(fpx(TYPE_BODY))
+                                .font_weight(WEIGHT_BODY)
+                                .text_color(pal.text_primary)
+                                .child(if d.single_line.is_empty() {
+                                    item.color_hex.clone()
+                                } else {
+                                    d.single_line.clone()
+                                })
+                                .into_any_element()
+                        })
+                        .when(!d.show_inline_actions, |r| {
+                            r.when(!d.queue_badge.is_empty(), |b| {
+                                b.child(
+                                    div()
+                                        .h(px(view.sc(17.0)))
+                                        .px(spx(5.0))
+                                        .rounded_full()
+                                        .bg(pal.accent)
+                                        .text_color(pal.text_on_accent)
+                                        .font_family(d.mono.clone())
+                                        .text_size(fpx(TYPE_CAPTION))
+                                        .font_weight(WEIGHT_STRONG)
+                                        .flex()
+                                        .items_center()
+                                        .child(d.queue_badge.clone()),
+                                )
+                            })
+                            .when(!d.copy_count_label.is_empty(), |b| {
+                                b.child(
+                                    div()
+                                        .h(px(view.sc(17.0)))
+                                        .px(spx(5.0))
+                                        .rounded(px(R_CHIP))
+                                        .bg(pal.bg_elevated)
+                                        .font_family(d.mono.clone())
+                                        .text_size(fpx(TYPE_CAPTION))
+                                        .font_weight(WEIGHT_STRONG)
+                                        .text_color(pal.text_secondary)
+                                        .flex()
+                                        .items_center()
+                                        .child(d.copy_count_label.clone()),
+                                )
+                            })
+                        }),
+                )
+                // Row 2: 来源应用图标+名称 + 置顶/备注/分组/富文本 + 右侧元信息与时间
+                .child(
+                    h_dir()
+                        .w_full()
+                        .h(px(view.sc(18.0)))
+                        .gap(spx(5.0))
+                        .items_center()
+                        .when(d.rtl, |r| r.flex_row_reverse())
+                        .when_some(d.app_icon.clone(), |r, icon_h| {
+                            r.child(
+                                img(ImageSource::Render(icon_h))
+                                    .size(px(view.sc(12.5)))
+                                    .flex_shrink_0()
+                                    .object_fit(ObjectFit::Contain),
+                            )
+                        })
+                        .when(!d.app_name.is_empty(), |r| {
+                            r.child(
+                                div()
+                                    .max_w(spx(104.0))
+                                    .truncate()
+                                    .text_size(fpx(TYPE_CAPTION))
+                                    .font_weight(WEIGHT_BODY)
+                                    .text_color(pal.text_secondary)
+                                    .child(d.app_name.clone()),
+                            )
+                        })
+                        .when(item.pinned && !view.trash.trash_mode, |r| {
+                            r.child(lucide_svg("pin", view.sc(11.0)).text_color(pal.accent))
+                        })
+                        .when(!d.note_trimmed.is_empty() && item.kind == "text", |r| {
+                            r.child(
+                                h_dir()
+                                    .max_w(spx(90.0))
+                                    .px(spx(4.0))
+                                    .gap(px(2.0))
+                                    .items_center()
+                                    .rounded(px(R_CHIP))
+                                    .bg(pal.accent_soft)
+                                    .child(
+                                        lucide_svg("file-pen-line", view.sc(9.5))
+                                            .text_color(pal.accent),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_size(fpx(TYPE_CAPTION))
+                                            .font_weight(WEIGHT_BODY)
+                                            .text_color(pal.accent)
+                                            .child(d.note_trimmed.clone()),
+                                    ),
+                            )
+                        })
+                        .when(!d.group_name.is_empty(), |r| {
+                            r.child(
+                                div()
+                                    .max_w(spx(72.0))
+                                    .px(spx(4.5))
+                                    .rounded(px(R_CHIP))
+                                    .bg(pal.bg_elevated)
+                                    .truncate()
+                                    .text_size(fpx(TYPE_CAPTION))
+                                    .font_weight(WEIGHT_BODY)
+                                    .text_color(pal.text_secondary)
+                                    .child(d.group_name.clone()),
+                            )
+                        })
+                        .when(item.has_rich_text, |r| {
+                            r.child(
+                                div()
+                                    .px(spx(4.0))
+                                    .rounded(px(R_CHIP))
+                                    .bg(pal.accent_soft)
+                                    .text_size(fpx(TYPE_CAPTION))
+                                    .font_weight(WEIGHT_BODY)
+                                    .text_color(pal.accent)
+                                    .child(view.tr("richTextBadge")),
+                            )
+                        })
+                        .child(div().flex_1())
+                        .child(
+                            div()
+                                .font_family(d.mono.clone())
+                                .text_size(fpx(TYPE_CAPTION))
+                                .font_weight(WEIGHT_BODY)
+                                .tabular_nums()
+                                .text_color(pal.text_muted)
+                                .child(format!("{} · {}", d.size_meta, d.time_str)),
+                        ),
+                ),
+        )
+        .into_any_element()
+}
+
+/// 档位 3：紧凑单行卡片 (34px，超高密度一屏速览)
+fn render_compact_card_body(
+    view: &ClipboardAppView,
+    item: &ClipboardItemDto,
+    d: &CardDisplayData,
+    pal: ClipPalette,
+    cx: &mut Context<ClipboardAppView>,
+) -> AnyElement {
+    h_dir()
+        .size_full()
+        .gap(spx(6.0))
+        .items_center()
+        .when(d.rtl, |r| r.flex_row_reverse())
+        .when(d.show_grip, |r| r.child(render_pin_grip(view, d.row, pal, cx)))
+        .children(render_selection_or_slot_badge(view, d, true, pal, cx))
+        .child(if let Some(handle) = d.thumb_handle.clone() {
+            div()
+                .w(px(view.sc(24.0)))
+                .h(px(view.sc(20.0)))
+                .flex_shrink_0()
+                .rounded(px(4.0))
+                .overflow_hidden()
+                .bg(pal.bg_elevated)
+                .child(
+                    img(ImageSource::Render(handle))
+                        .size_full()
+                        .object_fit(ObjectFit::Cover),
+                )
+                .into_any_element()
+        } else if let Some(swatch) = d.color_swatch {
+            div()
+                .size(px(view.sc(14.0)))
+                .flex_shrink_0()
+                .rounded(px(3.0))
+                .bg(swatch)
+                .border_1()
+                .border_color(pal.border_strong)
+                .into_any_element()
+        } else {
+            div()
+                .flex_shrink_0()
+                .child(
+                    lucide_svg(kind_icon_name(&item.kind), view.sc(13.0)).text_color(
+                        if item.pinned {
+                            pal.accent
+                        } else {
+                            pal.text_secondary
+                        },
+                    ),
+                )
+                .into_any_element()
+        })
+        .when(item.pinned && !view.trash.trash_mode, |r| {
+            r.child(
+                div()
+                    .flex_shrink_0()
+                    .child(lucide_svg("pin", view.sc(11.0)).text_color(pal.accent)),
+            )
+        })
+        .when(!d.queue_badge.is_empty(), |r| {
+            r.child(
+                div()
+                    .px(spx(4.0))
+                    .rounded(px(R_CHIP))
+                    .bg(pal.accent)
+                    .text_color(pal.text_on_accent)
+                    .font_family(d.mono.clone())
+                    .text_size(fpx(TYPE_CAPTION))
+                    .font_weight(WEIGHT_STRONG)
+                    .child(d.queue_badge.clone()),
+            )
+        })
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(fpx(TYPE_BODY))
+                .font_weight(WEIGHT_BODY)
+                .text_color(pal.text_primary)
+                .child(if d.is_color || d.single_line.is_empty() {
+                    item.color_hex.clone()
+                } else {
+                    d.single_line.clone()
+                }),
+        )
+        .when(!d.copy_count_label.is_empty() && !d.show_inline_actions, |r| {
+            r.child(
+                div()
+                    .font_family(d.mono.clone())
+                    .text_size(fpx(TYPE_CAPTION))
+                    .font_weight(WEIGHT_STRONG)
+                    .text_color(pal.text_secondary)
+                    .child(d.copy_count_label.clone()),
+            )
+        })
+        .when(!d.show_inline_actions, |r| {
+            r.child(
+                div()
+                    .font_family(d.mono.clone())
+                    .text_size(fpx(TYPE_CAPTION))
+                    .font_weight(WEIGHT_BODY)
+                    .text_color(pal.text_muted)
+                    .tabular_nums()
+                    .child(d.time_str.clone()),
+            )
         })
         .into_any_element()
 }
@@ -281,8 +1172,9 @@ fn render_card_row(
     let is_comfortable = density == "comfortable";
     let is_pinnable = is_item_screen_pinnable(item);
     let is_image = item.kind == "image";
+    let is_color = item.kind == "color";
     let item_id = item.id;
-    let anchor_y_dip = ((row as f32) * rh - view.list_scroll_y + rh * 0.5).max(16.0);
+    let anchor_y_dip = (view.compute_top_chrome_height_px() + (row as f32) * rh - view.list_scroll_y + rh * 0.5).max(16.0);
 
     let card_bg = if is_selected {
         pal.card_selected_bg
@@ -298,11 +1190,18 @@ fn render_card_row(
     };
 
     let preview_raw = format_item_display_preview(item);
-    let preview_line = collapse_preview_single_line(&preview_raw, if is_comfortable { 140 } else { 88 });
+    let single_line = collapse_preview_single_line(&preview_raw, 108);
+    let multiline = format_multiline_card_preview(&preview_raw, 180);
     let app_name = view.app_display_name(&item.source_app);
     let app_icon = view.image_handles.get_cached_app_icon(&item.source_app);
     let group_name = view.group_name_by_id(&item.group_id);
     let queue_badge = view.queue_badge_for_item(item.id);
+    let copy_count_label = if item.copy_count > 1 {
+        format!("×{}", item.copy_count)
+    } else {
+        String::new()
+    };
+    let note_trimmed = item.note.trim().to_string();
     let time_str = if view.trash.trash_mode {
         format_trash_remaining_label(
             item.deleted_at_ms,
@@ -315,13 +1214,16 @@ fn render_card_row(
     };
     let size_meta = if is_image && item.image_width > 0 && item.image_height > 0 {
         format!(
-            "{}x{} · {}",
+            "{}×{} · {}",
             item.image_width,
             item.image_height,
             format_bytes_compact(item.byte_size)
         )
     } else if item.kind == "files" {
-        view.tr_fmt("filesCountBadge", &[("count", &item.line_count.max(1).to_string())])
+        view.tr_fmt(
+            "filesCountBadge",
+            &[("count", &item.line_count.max(1).to_string())],
+        )
     } else if item.char_count > 0 {
         format!("{} {}", item.char_count, view.tr("charsUnit"))
     } else {
@@ -339,7 +1241,7 @@ fn render_card_row(
         None
     };
 
-    let color_swatch = if item.kind == "color" {
+    let color_swatch = if is_color {
         parse_color_formats(&item.color_hex).map(|c| {
             let hex_val = ((c.r as u32) << 16) | ((c.g as u32) << 8) | (c.b as u32);
             super::hex_to_hsla(hex_val, (c.a as f32) / 255.0)
@@ -352,8 +1254,42 @@ fn render_card_row(
         && (view.multi_select_mode || !view.selection.selected_ids.is_empty() || is_hovered);
     let show_quick_slot = !view.trash.trash_mode && row < 9 && !show_multi_circle;
     let show_grip = can_reorder && item.pinned;
-    let badge_sz = view.sc(18.0);
     let act_btn_sz = view.sc(if is_compact { 22.0 } else { 24.0 });
+
+    let display = CardDisplayData {
+        row,
+        rtl,
+        is_selected,
+        sel_order,
+        show_inline_actions,
+        show_multi_circle,
+        show_quick_slot,
+        show_grip,
+        is_image,
+        is_color,
+        preview_raw,
+        single_line,
+        multiline,
+        app_name,
+        app_icon,
+        group_name,
+        queue_badge,
+        copy_count_label,
+        note_trimmed,
+        time_str,
+        size_meta,
+        thumb_handle,
+        color_swatch,
+        mono: cached_mono_font_family(),
+    };
+
+    let card_inner = if is_comfortable {
+        render_comfortable_card_body(view, item, &display, pal, cx)
+    } else if is_compact {
+        render_compact_card_body(view, item, &display, pal, cx)
+    } else {
+        render_standard_card_body(view, item, &display, pal, cx)
+    };
 
     div()
         .id(SharedString::from(format!("clip-row-{row}")))
@@ -365,7 +1301,6 @@ fn render_card_row(
         .flex()
         .flex_col()
         .justify_center()
-        // 置顶拖拽插入指示线（顶边）
         .when(show_drop_top, |el| {
             el.child(
                 div()
@@ -378,7 +1313,6 @@ fn render_card_row(
                     .bg(pal.accent),
             )
         })
-        // 置顶拖拽插入指示线（底边）
         .when(show_drop_bottom, |el| {
             el.child(
                 div()
@@ -396,8 +1330,14 @@ fn render_card_row(
                 .id(SharedString::from(format!("clip-card-{row}")))
                 .relative()
                 .size_full()
-                .px(spx(if is_compact { 8.0 } else { 10.0 }))
-                .py(px(if is_compact { 2.0 } else { 6.0 }))
+                .px(spx(if is_compact { 8.0 } else { 11.0 }))
+                .py(px(if is_compact {
+                    2.0
+                } else if is_comfortable {
+                    7.0
+                } else {
+                    5.0
+                }))
                 .rounded(px(if is_compact { R_CONTROL } else { R_CARD }))
                 .bg(card_bg)
                 .border_1()
@@ -452,289 +1392,10 @@ fn render_card_row(
                     }),
                 )
                 .on_click(cx.listener(move |this, ev: &ClickEvent, _w, cx| {
-                    this.handle_card_click(
-                        row,
-                        ev.modifiers().control,
-                        ev.modifiers().shift,
-                        cx,
-                    );
+                    this.handle_card_click(row, ev.modifiers().control, ev.modifiers().shift, cx);
                 }))
-                .child(
-                    h_dir()
-                        .size_full()
-                        .gap(spx(8.0))
-                        .items_center()
-                        .when(rtl, |r| r.flex_row_reverse())
-                        // 左侧置顶拖拽排序把手
-                        .when(show_grip, |r| {
-                            r.child(
-                                div()
-                                    .id(SharedString::from(format!("clip-pin-grip-{row}")))
-                                    .w(px(view.sc(14.0)))
-                                    .h_full()
-                                    .flex_shrink_0()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .cursor_grab()
-                                    .text_color(pal.text_muted)
-                                    .hover(move |s| s.text_color(pal.accent))
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |this, _, _, cx| {
-                                            cx.stop_propagation();
-                                            this.start_pin_reorder_drag(row, cx);
-                                        }),
-                                    )
-                                    .child(lucide_svg("grip-vertical", view.sc(13.0)).text_color(pal.text_muted)),
-                            )
-                        })
-                        // 融合式有序多选正圆珠 / 常规态 Alt+1..9 快捷角标
-                        .when(show_multi_circle || show_quick_slot, |r| {
-                            if show_multi_circle {
-                                r.child(
-                                    div()
-                                        .id(SharedString::from(format!("clip-sel-dot-{row}")))
-                                        .size(px(badge_sz))
-                                        .flex_shrink_0()
-                                        .rounded_full()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .cursor_pointer()
-                                        .bg(if is_selected {
-                                            pal.accent
-                                        } else {
-                                            hsla(0.0, 0.0, 0.0, 0.0)
-                                        })
-                                        .border_1()
-                                        .border_color(if is_selected {
-                                            pal.accent
-                                        } else {
-                                            pal.border_strong
-                                        })
-                                        .text_color(pal.text_on_accent)
-                                        .text_size(fpx(TYPE_CAPTION))
-                                        .font_weight(WEIGHT_STRONG)
-                                        .tabular_nums()
-                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                            cx.stop_propagation();
-                                        })
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            cx.stop_propagation();
-                                            this.handle_card_checkbox_click(row, cx);
-                                        }))
-                                        .when_some(sel_order, |d, ord| d.child(ord.to_string())),
-                                )
-                            } else {
-                                r.child(
-                                    div()
-                                        .size(px(badge_sz))
-                                        .flex_shrink_0()
-                                        .rounded_full()
-                                        .bg(pal.bg_elevated)
-                                        .border_1()
-                                        .border_color(pal.border_subtle)
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .text_color(pal.text_muted)
-                                        .text_size(fpx(TYPE_CAPTION))
-                                        .font_weight(WEIGHT_BODY)
-                                        .tabular_nums()
-                                        .child((row + 1).to_string()),
-                                )
-                            }
-                        })
-                        // 图片缩略图 / 色值色块 / 类型小图标
-                        .child(if let Some(handle) = thumb_handle {
-                            let tw = view.sc(if is_compact { 28.0 } else { 52.0 });
-                            let th = view.sc(if is_compact { 22.0 } else { 38.0 });
-                            div()
-                                .w(px(tw))
-                                .h(px(th))
-                                .flex_shrink_0()
-                                .rounded(px(R_CHIP))
-                                .overflow_hidden()
-                                .bg(pal.bg_elevated)
-                                .border_1()
-                                .border_color(pal.border_subtle)
-                                .child(
-                                    img(ImageSource::Render(handle))
-                                        .size_full()
-                                        .object_fit(ObjectFit::Cover),
-                                )
-                                .into_any_element()
-                        } else if let Some(swatch) = color_swatch {
-                            let sw = view.sc(if is_compact { 18.0 } else { 28.0 });
-                            div()
-                                .size(px(sw))
-                                .flex_shrink_0()
-                                .rounded(px(R_CHIP))
-                                .bg(swatch)
-                                .border_1()
-                                .border_color(pal.border_strong)
-                                .into_any_element()
-                        } else {
-                            let iw = view.sc(if is_compact { 18.0 } else { 24.0 });
-                            let icon_fg = if item.pinned {
-                                pal.accent
-                            } else {
-                                pal.text_secondary
-                            };
-                            div()
-                                .size(px(iw))
-                                .flex_shrink_0()
-                                .rounded(px(R_CHIP))
-                                .bg(pal.bg_elevated)
-                                .border_1()
-                                .border_color(pal.border_subtle)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(lucide_svg(kind_icon_name(&item.kind), view.sc(13.5)).text_color(icon_fg))
-                                .into_any_element()
-                        })
-                        // 主文与元数据区
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .gap(px(if is_compact { 0.0 } else { 3.0 }))
-                                .justify_center()
-                                .child(
-                                    h_dir()
-                                        .w_full()
-                                        .min_w_0()
-                                        .gap(spx(6.0))
-                                        .items_center()
-                                        .when(rtl, |r| r.flex_row_reverse())
-                                        .when(item.pinned && !view.trash.trash_mode, |r| {
-                                            r.child(
-                                                div()
-                                                    .flex_shrink_0()
-                                                    .text_color(pal.accent)
-                                                    .child(lucide_svg("pin", view.sc(12.0)).text_color(pal.accent)),
-                                            )
-                                        })
-                                        .when(!queue_badge.is_empty(), |r| {
-                                            r.child(
-                                                div()
-                                                    .px(spx(4.0))
-                                                    .rounded(px(R_CHIP))
-                                                    .bg(pal.accent)
-                                                    .text_color(pal.text_on_accent)
-                                                    .text_size(fpx(TYPE_CAPTION))
-                                                    .font_weight(WEIGHT_STRONG)
-                                                    .tabular_nums()
-                                                    .child(queue_badge),
-                                            )
-                                        })
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .truncate()
-                                                .text_size(fpx(TYPE_BODY))
-                                                .font_weight(WEIGHT_BODY)
-                                                .text_color(pal.text_primary)
-                                                .child(if preview_line.is_empty() {
-                                                    item.color_hex.clone()
-                                                } else {
-                                                    preview_line
-                                                }),
-                                        )
-                                        .when(is_compact, |r| {
-                                            r.child(
-                                                div()
-                                                    .text_size(fpx(TYPE_CAPTION))
-                                                    .font_weight(WEIGHT_BODY)
-                                                    .text_color(pal.text_muted)
-                                                    .tabular_nums()
-                                                    .child(time_str.clone()),
-                                            )
-                                        }),
-                                )
-                                .when(!is_compact, |col| {
-                                    col.child(
-                                        h_dir()
-                                            .w_full()
-                                            .min_w_0()
-                                            .gap(spx(6.0))
-                                            .items_center()
-                                            .when(rtl, |r| r.flex_row_reverse())
-                                            .when_some(app_icon, |r, icon_h| {
-                                                r.child(
-                                                    img(ImageSource::Render(icon_h))
-                                                        .size(px(view.sc(13.0)))
-                                                        .flex_shrink_0()
-                                                        .object_fit(ObjectFit::Contain),
-                                                )
-                                            })
-                                            .when(!app_name.is_empty(), |r| {
-                                                r.child(
-                                                    div()
-                                                        .max_w(spx(110.0))
-                                                        .truncate()
-                                                        .text_size(fpx(TYPE_CAPTION))
-                                                        .font_weight(WEIGHT_BODY)
-                                                        .text_color(pal.text_secondary)
-                                                        .child(app_name),
-                                                )
-                                            })
-                                            .when(!group_name.is_empty(), |r| {
-                                                r.child(
-                                                    div()
-                                                        .max_w(spx(96.0))
-                                                        .px(spx(5.0))
-                                                        .rounded(px(R_CHIP))
-                                                        .bg(pal.accent_soft)
-                                                        .truncate()
-                                                        .text_size(fpx(TYPE_CAPTION))
-                                                        .font_weight(WEIGHT_BODY)
-                                                        .text_color(pal.accent)
-                                                        .child(group_name),
-                                                )
-                                            })
-                                            .when(item.has_rich_text, |r| {
-                                                r.child(
-                                                    div()
-                                                        .px(spx(4.0))
-                                                        .rounded(px(R_CHIP))
-                                                        .bg(pal.bg_elevated)
-                                                        .text_size(fpx(TYPE_CAPTION))
-                                                        .font_weight(WEIGHT_BODY)
-                                                        .text_color(pal.text_secondary)
-                                                        .child(view.tr("richTextBadge")),
-                                                )
-                                            })
-                                            .when(is_image && item.has_sidecar, |r| {
-                                                r.child(
-                                                    div()
-                                                        .px(spx(4.0))
-                                                        .rounded(px(R_CHIP))
-                                                        .bg(pal.accent_soft)
-                                                        .text_size(fpx(TYPE_CAPTION))
-                                                        .font_weight(WEIGHT_BODY)
-                                                        .text_color(pal.accent)
-                                                        .child(view.tr("editableLayersBadge")),
-                                                )
-                                            })
-                                            .child(div().flex_1())
-                                            .child(
-                                                div()
-                                                    .text_size(fpx(TYPE_CAPTION))
-                                                    .font_weight(WEIGHT_BODY)
-                                                    .text_color(pal.text_muted)
-                                                    .tabular_nums()
-                                                    .child(format!("{size_meta} · {time_str}")),
-                                            ),
-                                    )
-                                }),
-                        ),
-                )
+                .child(card_inner)
                 // #543 行内悬浮操作条：固定顺序 copy -> pinItem -> reannotate("pencil") -> pin | delete
-                // 严格锚定卡片内容尾端 dx=0px（RTL 自动镜像至左侧）
                 .when(show_inline_actions, |card| {
                     let bar = h_dir()
                         .id(SharedString::from(format!("clip-inline-bar-{row}")))
@@ -928,7 +1589,7 @@ fn render_custom_scrollbar(
             cx.listener(move |this, ev: &MouseDownEvent, _w, cx| {
                 cx.stop_propagation();
                 let my = f32::from(ev.position.y);
-                let top_origin = this.window_height - this.list_viewport_h - this.sc(24.0);
+                let top_origin = this.compute_top_chrome_height_px();
                 this.scrollbar_grab_offset = top_origin;
                 this.scrollbar_dragging = true;
                 let next_ratio = ((my - top_origin) / track_h).clamp(0.0, 1.0);

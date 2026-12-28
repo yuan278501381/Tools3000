@@ -177,7 +177,7 @@ impl PasteQueueEngine {
 
     fn sync_fast_flags_locked(&self, g: &QueueInner) {
         let has_pending = !g.items.is_empty() && g.current_index < g.items.len();
-        let active = g.recording || has_pending;
+        let active = g.recording || has_pending || g.auto_filling;
         self.active_fast.store(active, Ordering::Release);
         self.recording_fast.store(g.recording, Ordering::Release);
         self.has_pending_fast.store(has_pending, Ordering::Release);
@@ -188,7 +188,7 @@ impl PasteQueueEngine {
     fn build_snapshot_locked(g: &QueueInner) -> PasteQueueSnapshot {
         let has_pending = !g.items.is_empty() && g.current_index < g.items.len();
         PasteQueueSnapshot {
-            active: g.recording || has_pending,
+            active: g.recording || has_pending || g.auto_filling,
             recording: g.recording,
             loop_mode: g.loop_mode,
             auto_filling: g.auto_filling,

@@ -47,7 +47,6 @@ const CF_HDROP: u32 = 15;
 #[cfg(windows)]
 #[link(name = "user32")]
 unsafe extern "system" {
-    fn RegisterClipboardFormatW(lpszFormat: *const u16) -> u32;
     fn IsClipboardFormatAvailable(format: u32) -> i32;
     fn GetClipboardData(uFormat: u32) -> *mut c_void;
     fn GetClipboardSequenceNumber() -> u32;
@@ -240,11 +239,6 @@ pub(crate) fn resolve_high_dpi_tray_icon_handle() -> usize {
     }
 }
 
-pub(crate) fn register_clipboard_fmt(name: &str) -> u32 {
-    let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
-    unsafe { RegisterClipboardFormatW(wide.as_ptr()) }
-}
-
 pub(crate) fn read_clipboard_unicode_text_locked() -> Option<String> {
     unsafe {
         if IsClipboardFormatAvailable(CF_UNICODETEXT) == 0 {
@@ -268,31 +262,6 @@ pub(crate) fn read_clipboard_unicode_text_locked() -> Option<String> {
         let text = String::from_utf16_lossy(&slice[..len]);
         let _ = GlobalUnlock(h);
         if text.is_empty() { None } else { Some(text) }
-    }
-}
-
-pub(crate) fn read_clipboard_bytes_locked(fmt: u32) -> Option<Vec<u8>> {
-    unsafe {
-        if IsClipboardFormatAvailable(fmt) == 0 {
-            return None;
-        }
-        let h = GetClipboardData(fmt);
-        if h.is_null() {
-            return None;
-        }
-        let size = GlobalSize(h);
-        if size == 0 || size > 4 * 1024 * 1024 {
-            return None;
-        }
-        let ptr = GlobalLock(h) as *const u8;
-        if ptr.is_null() {
-            return None;
-        }
-        let slice = std::slice::from_raw_parts(ptr, size);
-        let end = slice.iter().position(|&b| b == 0).unwrap_or(size);
-        let out = slice[..end].to_vec();
-        let _ = GlobalUnlock(h);
-        Some(out)
     }
 }
 
@@ -414,6 +383,10 @@ pub(crate) fn handle_resident_inbound(
         if let Some(line) = env.payload.get("line").and_then(Value::as_str).filter(|s| s.starts_with("[PinZoom] ")) {
             t3k_info!("{line}");
         }
+        return;
+    }
+    if method == "keycast.positionDragged" || (target == "keycast" && method == "positionDragged") {
+        crate::keycast_bridge::handle_keycast_position_dragged_from_overlay(coord, &env.payload);
         return;
     }
 
@@ -807,6 +780,51 @@ pub(crate) fn handle_resident_inbound(
         return;
     }
 
+    if method == "capture.clipboardImageCopied"
+        || (target == "capture" && method == "clipboardImageCopied")
+    {
+        // 截图直通旁路：先登记系统剪贴板序列号避免 WM_CLIPBOARDUPDATE 争锁，再直接入库已落盘 PNG
+        let seq = env
+            .payload
+            .get("sequenceNumber")
+            .and_then(Value::as_u64)
+            .map(|v| v as u32)
+            .unwrap_or_else(|| unsafe { GetClipboardSequenceNumber() });
+        if seq != 0 {
+            coord.clipboard_mgr().begin_internal_clipboard_bypass();
+            coord.clipboard_mgr().end_internal_clipboard_bypass(seq);
+        }
+        let source_app = env
+            .payload
+            .get("sourceApp")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("Tools3000.exe");
+        let group_key = env
+            .payload
+            .get("sourceGroupKey")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if let Some(path) = env
+            .payload
+            .get("path")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            && let Ok(bytes) = std::fs::read(path)
+            && bytes.len() >= 24
+            && &bytes[0..8] == b"\x89PNG\r\n\x1a\n"
+        {
+            let w = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+            let h = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+            if w > 0 && h > 0 {
+                let _ = coord
+                    .clipboard_mgr()
+                    .ingest_image_png(&bytes, w, h, source_app, group_key, None);
+            }
+        }
+        return;
+    }
+
     if method == "pasteQueue.buttonClick" || (target == "pasteQueue" && method == "buttonClick") {
         handle_paste_queue_button_click(coord, &env.payload);
         return;
@@ -887,9 +905,39 @@ pub(crate) fn handle_resident_inbound(
             color_profile_crc: p
                 .get("colorProfileCrc")
                 .and_then(Value::as_u64)
-                .unwrap_or(0) as u32, ..Default::default() };
+                .unwrap_or(0) as u32,
+            clipboard_item_id: p
+                .get("clipboardItemId")
+                .and_then(Value::as_u64)
+                .unwrap_or(0),
+            content_hash: p
+                .get("contentHash")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            ..Default::default()
+        };
+        let prev_note_for_pin = coord
+            .ledger()
+            .snapshot()
+            .pins
+            .into_iter()
+            .find(|r| r.pin_id == pin_id)
+            .map(|r| r.note_text);
+        let sync_clip_id = record.clipboard_item_id;
+        let sync_hash = record.content_hash.clone();
+        let sync_note = record.note_text.clone();
         match coord.ledger().upsert_pin_with_bgra(record, &pixels, now) {
             Ok(mapping_name) => {
+                if prev_note_for_pin.as_deref().is_some_and(|old| old != sync_note) {
+                    crate::pin_ledger_bridge::sync_pin_note_to_clipboard_and_siblings(
+                        coord,
+                        pin_id,
+                        sync_clip_id,
+                        &sync_hash,
+                        &sync_note,
+                    );
+                }
                 let staging_shm_name = p.get("stagingShmName").and_then(Value::as_str).unwrap_or("");
                 let _ = coord.registry().send_resident_envelope(
                     ResidentRole::OverlayHost,
@@ -931,13 +979,23 @@ pub(crate) fn handle_resident_inbound(
                 .into_iter()
                 .find(|r| r.pin_id == pin_id)
         {
-            rec.note_text = env
+            let next_note = env
                 .payload
                 .get("noteText")
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_string();
+            let clip_id = rec.clipboard_item_id;
+            let content_hash = rec.content_hash.clone();
+            rec.note_text = next_note.clone();
             let _ = coord.ledger().update_pin_metadata(rec, now);
+            crate::pin_ledger_bridge::sync_pin_note_to_clipboard_and_siblings(
+                coord,
+                pin_id,
+                clip_id,
+                &content_hash,
+                &next_note,
+            );
         }
         return;
     }
@@ -1583,8 +1641,12 @@ fn handle_paste_queue_button_click(coord: &Arc<P1RuntimeCoordinator>, payload: &
         .to_ascii_lowercase();
     if action == "skip" {
         let _ = coord.clipboard_mgr().paste_queue().skip_next();
-        let snap = coord.clipboard_mgr().paste_queue().to_json();
-        push_paste_queue_overlay_sync(coord, Some(snap));
+        let _ = crate::clipboard_ui_bridge::sync_paste_queue_state_everywhere(coord);
+        return;
+    }
+    if action == "step_back" || action == "prev" || action == "back" {
+        let _ = coord.clipboard_mgr().paste_queue().step_back();
+        let _ = crate::clipboard_ui_bridge::sync_paste_queue_state_everywhere(coord);
         return;
     }
     if action == "close" {
@@ -1595,73 +1657,31 @@ fn handle_paste_queue_button_click(coord: &Arc<P1RuntimeCoordinator>, payload: &
         );
         return;
     }
-    let rpc_method = match action.as_str() {
-        "next" | "paste_next" | "pastenext" => Some("clipboard.pasteQueueNext"),
+    match action.as_str() {
+        "next" | "paste_next" | "pastenext" => {
+            let _ = crate::clipboard_ui_bridge::execute_paste_queue_next(coord, payload);
+        }
         "toggle" | "toggle_recording" | "record" | "pause" | "resume" | "badge" => {
-            Some("clipboard.togglePasteQueueRecording")
+            let _ = coord.clipboard_mgr().paste_queue().toggle_recording();
+            let _ = crate::clipboard_ui_bridge::sync_paste_queue_state_everywhere(coord);
         }
         "auto_fill" | "autofill" | "auto_fill_tab" | "autofilltab" => {
-            Some("clipboard.pasteQueueAutoFillTab")
+            let _ = crate::clipboard_ui_bridge::execute_paste_queue_auto_fill_tab(coord, payload);
         }
-        "stop" | "clear" => Some("clipboard.clearPasteQueue"),
-        _ => None,
-    };
-    if let Some(m) = rpc_method {
-        let resp = coord.bridge().dispatch_sync(RpcRequest {
-            method: m.to_string(),
-            trace_id: String::new(),
-            payload: payload.clone(),
-        });
-        push_paste_queue_overlay_sync(coord, resp.data);
+        "stop_auto_fill" | "stopautofill" => {
+            let _ = crate::clipboard_ui_bridge::stop_paste_queue_auto_fill(coord);
+        }
+        "stop" | "clear" => {
+            let _ = crate::clipboard_ui_bridge::stop_paste_queue_auto_fill(coord);
+            coord.clipboard_mgr().paste_queue().clear();
+            let _ = crate::clipboard_ui_bridge::sync_paste_queue_state_everywhere(coord);
+        }
+        _ => {}
     }
 }
 
-fn push_paste_queue_overlay_sync(coord: &Arc<P1RuntimeCoordinator>, state_opt: Option<Value>) {
-    let state = state_opt.unwrap_or_else(|| {
-        coord
-            .bridge()
-            .dispatch_sync(RpcRequest {
-                method: "clipboard.getPasteQueueState".to_string(),
-                trace_id: String::new(),
-                payload: json!({}),
-            })
-            .data
-            .unwrap_or_else(|| json!({ "active": false }))
-    });
-    let active = state
-        .get("active")
-        .and_then(Value::as_bool)
-        .unwrap_or_else(|| {
-            state
-                .get("recording")
-                .and_then(Value::as_bool)
-                .unwrap_or(false)
-                || state
-                    .get("count")
-                    .and_then(Value::as_u64)
-                    .is_some_and(|c| c > 0)
-        });
-    let now_ms = monotonic_ms();
-    if active {
-        let _ = coord.registry().ensure_resident(
-            ResidentRole::OverlayHost,
-            Some(Arc::clone(coord.bridge())),
-            None,
-            true,
-            now_ms,
-        );
-        let _ = coord.registry().send_resident_envelope(
-            ResidentRole::OverlayHost,
-            &HostEnvelope::cmd("pasteQueue", "show", state),
-            OutboundPriority::ControlHigh,
-        );
-    } else {
-        let _ = coord.registry().send_resident_envelope(
-            ResidentRole::OverlayHost,
-            &HostEnvelope::cmd("pasteQueue", "hide", json!({})),
-            OutboundPriority::Normal,
-        );
-    }
+fn push_paste_queue_overlay_sync(coord: &Arc<P1RuntimeCoordinator>, _state_opt: Option<Value>) {
+    let _ = crate::clipboard_ui_bridge::sync_paste_queue_state_everywhere(coord);
 }
 
 struct FindTitleCtx {
@@ -1792,11 +1812,7 @@ pub(crate) fn dispatch_named_hotkey_action(coord: &Arc<P1RuntimeCoordinator>, na
         "Toggle Clipboard" => {
             let gpui_pid = coord.registry().resident_pid(ResidentRole::GpuiHost);
             if is_clipboard_window_currently_visible(gpui_pid) {
-                let _ = coord.registry().send_resident_envelope(
-                    ResidentRole::GpuiHost,
-                    &HostEnvelope::cmd("clipboard", "hide", json!({ "source": "hotkey" })),
-                    OutboundPriority::ControlHigh,
-                );
+                crate::clipboard_ui_bridge::hide_clipboard_window_and_mark(coord, "hotkey");
             } else {
                 crate::clipboard_ui_bridge::show_clipboard_window_with_sync(coord, "hotkey", false);
             }
@@ -1852,6 +1868,9 @@ pub(crate) fn dispatch_named_hotkey_action(coord: &Arc<P1RuntimeCoordinator>, na
             coord
                 .arbitrator()
                 .set_context_bit(input_context_bits::PAUSED, next);
+        }
+        "Toggle Keycast" | "Keycast Toggle" => {
+            crate::keycast_bridge::toggle_keycast_from_hotkey(coord);
         }
         _ if name.starts_with("Workflow: ") || name.starts_with(HOTKEY_PREFIX_WORKFLOW) => {
             let wf_id = name

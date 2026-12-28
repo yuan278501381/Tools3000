@@ -3743,7 +3743,15 @@
     "animOptSlide": "Trượt",
     "animOptPop": "Bật nổi",
     "animOptFade": "Hiện dần",
-    "animOptNone": "Không"
+    "animOptNone": "Không",
+    "showMouse": "Hiển thị thao tác chuột (chuột vector)",
+    "showMouseDesc": "Hiển thị nhấn chuột trái, phải, giữa và cuộn lên/xuống bằng biểu tượng chuột vector trực quan.",
+    "bothMutedShort": "Đều đang tắt",
+    "bothChannelsMutedTip": "Cả hiển thị bàn phím và chuột hiện đều đang tắt. Lớp phủ sẽ im lặng trong khi mô-đun vẫn bật; hãy bật một trong hai để tiếp tục.",
+    "testBothMutedToast": "Cả hiển thị bàn phím và chuột đều đang tắt. Hãy bật ít nhất một mục để thử nghiệm.",
+    "channelSummaryBoth": "Kênh: Bàn phím + Chuột",
+    "channelSummaryKeyboardOnly": "Kênh: Chỉ bàn phím",
+    "channelSummaryMouseOnly": "Kênh: Chỉ chuột"
   },
   "quicklook": {
     "emptyTitle": "Chọn một tệp trong File Explorer và nhấn Space",

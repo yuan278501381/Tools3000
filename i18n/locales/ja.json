@@ -3743,7 +3743,15 @@
     "animOptSlide": "スライド",
     "animOptPop": "ポップ",
     "animOptFade": "フェード",
-    "animOptNone": "なし"
+    "animOptNone": "なし",
+    "showMouse": "マウス表示（ベクターマウス）",
+    "showMouseDesc": "立体ベクターマウスで左・右・中クリックと上下スクロールをリアルタイム表示します。",
+    "bothMutedShort": "両方オフ",
+    "bothChannelsMutedTip": "キーボード表示とマウス表示の両方がオフのため画面は非表示になります（モジュール自体は有効のまま）。いずれかをオンにすると再開します。",
+    "testBothMutedToast": "キーボード表示とマウス表示の両方がオフです。どちらかを有効にしてからテストしてください。",
+    "channelSummaryBoth": "表示: キーボード + マウス",
+    "channelSummaryKeyboardOnly": "表示: キーボードのみ",
+    "channelSummaryMouseOnly": "表示: マウスのみ"
   },
   "quicklook": {
     "emptyTitle": "エクスプローラーでファイルを選び Space キーを押してください",

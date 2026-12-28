@@ -14,8 +14,8 @@ use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, img, px, AnyElement, Context, ImageSource, InteractiveElement as _, IntoElement,
-    ObjectFit, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
-    StyledImage as _,
+    MouseButton, MouseDownEvent, ObjectFit, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _,
 };
 use serde_json::json;
 use t3k_clipboard_ui_core::domain::{
@@ -28,8 +28,7 @@ use crate::assets_icons::lucide_svg;
 use crate::i18n::h_dir;
 use crate::theme_bridge::cached_mono_font_family;
 use crate::typography::{
-    fpx, lh_body_px, spx, TypographyExt, TYPE_BODY, TYPE_CAPTION, TYPE_SUBHEAD, WEIGHT_BODY,
-    WEIGHT_STRONG,
+    fpx, spx, TypographyExt, TYPE_BODY, TYPE_CAPTION, TYPE_SUBHEAD, WEIGHT_BODY, WEIGHT_STRONG,
 };
 use crate::ui_primitives::{t3k_textarea, R_CARD, R_CHIP, R_CONTROL};
 
@@ -346,6 +345,7 @@ fn render_image_detail(
         .pb(spx(6.0))
         .child(
             div()
+                .id("clip-detail-img-box")
                 .relative()
                 .w_full()
                 .h(px(preview_h))
@@ -354,9 +354,18 @@ fn render_image_detail(
                 .border_1()
                 .border_color(pal.border_subtle)
                 .overflow_hidden()
+                .cursor_pointer()
                 .flex()
                 .items_center()
                 .justify_center()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |_, ev: &MouseDownEvent, _, _| {
+                        if ev.click_count >= 2 {
+                            emit_clipboard_action("openImageViewer", json!({ "id": item_id }));
+                        }
+                    }),
+                )
                 .child(if let Some(handle) = preview_handle {
                     img(ImageSource::Render(handle))
                         .size_full()
@@ -896,17 +905,28 @@ fn render_text_detail(
         })
         .child(
             div()
+                .id("clip-detail-readonly-text")
                 .w_full()
-                .p(spx(10.0))
+                .min_h(px(view.sc(180.0)))
+                .h(px((view.window_height - view.sc(280.0)).max(view.sc(180.0))))
+                .p(spx(6.0))
                 .rounded(px(R_CARD))
                 .bg(pal.bg_elevated)
                 .border_1()
                 .border_color(pal.border_subtle)
-                .text_size(fpx(TYPE_BODY))
-                .line_height(lh_body_px())
-                .font_weight(WEIGHT_BODY)
-                .text_color(pal.text_primary)
-                .child(raw_text),
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, _| {
+                        this.request_interactive_focus();
+                    }),
+                )
+                .child(
+                    t3k_textarea(&view.detail_viewer)
+                        .readonly(true)
+                        .appearance(false)
+                        .bordered(false)
+                        .size_full(),
+                ),
         )
         .into_any_element()
 }

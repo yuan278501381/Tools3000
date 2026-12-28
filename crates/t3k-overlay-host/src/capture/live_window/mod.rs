@@ -1222,6 +1222,19 @@ pub fn handle_toolbar_invoke(id: usize) {
                 let save_dir = resolve_capture_save_dir();
                 let saved_path = write_image_png_to_dir(&img, &save_dir, "screenshot").ok();
                 let copied = write_image_to_clipboard_dib(&img);
+                let clip_seq = unsafe {
+                    windows::Win32::System::DataExchange::GetClipboardSequenceNumber()
+                };
+                if copied && let Some(ref p) = saved_path && OverlayIpcClient::global().has_pipe_session() {
+                    let _ = OverlayIpcClient::global().notify_host(
+                        "capture.clipboardImageCopied",
+                        serde_json::json!({
+                            "path": p.to_string_lossy(),
+                            "sourceApp": "Tools3000.exe",
+                            "sequenceNumber": clip_seq,
+                        }),
+                    );
+                }
                 t3k_logging::t3k_info!(
                     "[Capture] 截图已完成: area={}x{}, copied={}, file={}",
                     sel.width(),

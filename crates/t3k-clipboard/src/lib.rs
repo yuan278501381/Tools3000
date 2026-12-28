@@ -16,7 +16,7 @@ pub mod policy;
 pub mod session;
 
 pub use events::{ClipboardHistoryChangedEvent, ClipboardImagesDeletedEvent};
-pub use manager::{ClipboardManager, ClipboardModule, ClipboardSettings};
+pub use manager::{ClipboardHostHooks, ClipboardManager, ClipboardModule, ClipboardSettings};
 pub use paste_queue::{
     AutoFillStep, PasteQueueEngine, PasteQueueItem, PasteQueueSnapshot, make_single_line_preview,
     snapshot_to_json, split_non_empty_lines,
@@ -188,6 +188,14 @@ mod tests {
         assert!(steps[1].send_tab_after);
         assert!(!steps[2].send_tab_after);
         assert_eq!(steps[0].tab_delay_ms, 80);
+        assert!(!pq.is_active_fast());
+
+        // 4b. 自动连填运行期间即使队列最后一项已出队，active 仍保持 true 供界面保留「停止连填」入口
+        pq.set_auto_filling(true);
+        assert!(pq.is_active_fast());
+        assert!(pq.snapshot().active);
+        assert!(pq.snapshot().auto_filling);
+        pq.set_auto_filling(false);
         assert!(!pq.is_active_fast());
 
         // 5. 录制态 650ms 内同 history_id 合并就地刷新

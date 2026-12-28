@@ -600,7 +600,7 @@ pub fn verify_phase4_offscreen_d2d_scenes() -> Result<usize, String> {
     let img_kc = render_d2d_offscreen_premul(&gfx, 420, 180, |rt| {
         let p = keycast_overlay::KeycastSceneRenderParams {
             rows: kc_m.rows(),
-            mouse_events: &[],
+            mouse_widget: None,
             status_banner: None,
             settings: &kc_settings,
             tokens: &kc_tokens,
@@ -608,7 +608,6 @@ pub fn verify_phase4_offscreen_d2d_scenes() -> Result<usize, String> {
             viewport_size: (420.0, 180.0),
             dpi_scale: 1.0,
             docked: false,
-            is_password_muted: false,
         };
         keycast_overlay::render_keycast_scene_d2d(&gfx, rt, &p, &palette, style, None, i18n);
     })?;

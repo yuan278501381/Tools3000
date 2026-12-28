@@ -74,6 +74,60 @@ pub(crate) fn try_handle_inbound(coord: &Arc<P1RuntimeCoordinator>, env: &HostEn
     false
 }
 
+/// 统一 `ClipboardNoteSync`（贴图 -> 剪贴板及同源兄弟贴图双向回流）：
+/// 优先按 `clipboard_item_id` 更新，找不到条目时回退按 `content_hash` 批量匹配，并同步同源其余屏幕贴图。
+pub(crate) fn sync_pin_note_to_clipboard_and_siblings(
+    coord: &P1RuntimeCoordinator,
+    origin_pin_id: u64,
+    clip_id: u64,
+    content_hash: &str,
+    note: &str,
+) {
+    let mut synced_clip = false;
+    if clip_id != 0 {
+        let already_same = coord
+            .clipboard_mgr()
+            .get_item_json(clip_id)
+            .and_then(|it| it.get("note").and_then(Value::as_str).map(str::to_string))
+            .is_some_and(|n| n == note);
+        if already_same || coord.clipboard_mgr().set_item_note(clip_id, note) {
+            synced_clip = true;
+        }
+    }
+    if !synced_clip && !content_hash.trim().is_empty() {
+        let _ = coord
+            .clipboard_mgr()
+            .set_note_by_content_hash(content_hash, note);
+    }
+
+    // 同步其余共享同一剪贴板来源或内容哈希的同屏贴图
+    let now = monotonic_ms();
+    for mut sibling in coord.ledger().snapshot().pins {
+        if sibling.pin_id == origin_pin_id || sibling.note_text == note {
+            continue;
+        }
+        let matched = (clip_id != 0 && sibling.clipboard_item_id == clip_id)
+            || (!content_hash.trim().is_empty() && sibling.content_hash == content_hash);
+        if !matched {
+            continue;
+        }
+        let pid = sibling.pin_id;
+        sibling.note_text = note.to_string();
+        let _ = coord.ledger().update_pin_metadata(sibling, now);
+        if coord
+            .registry()
+            .resident_pid(ResidentRole::OverlayHost)
+            .is_some()
+        {
+            let _ = coord.registry().send_resident_envelope(
+                ResidentRole::OverlayHost,
+                &HostEnvelope::cmd("pin", "setNote", json!({ "pinId": pid, "noteText": note })),
+                OutboundPriority::Normal,
+            );
+        }
+    }
+}
+
 /// 处理 `pin.updateMetadata` 轻量上账（合并现有 SHM 与未传入字段）。
 pub(crate) fn handle_pin_update_metadata(coord: &Arc<P1RuntimeCoordinator>, env: &HostEnvelope) {
     let p = &env.payload;
@@ -126,11 +180,26 @@ pub(crate) fn handle_pin_update_metadata(coord: &Arc<P1RuntimeCoordinator>, env:
     if let Some(v) = p.get("clickThrough").and_then(Value::as_bool) {
         rec.click_through = v;
     }
+    let prev_note = rec.note_text.clone();
+    let mut note_updated = false;
     if let Some(v) = p.get("groupId").and_then(Value::as_str) {
         rec.group_id = v.to_string();
     }
     if let Some(v) = p.get("noteText").and_then(Value::as_str) {
+        if rec.note_text != v {
+            note_updated = true;
+        }
         rec.note_text = v.to_string();
+    }
+    if let Some(v) = p.get("clipboardItemId").and_then(Value::as_u64)
+        && v != 0
+    {
+        rec.clipboard_item_id = v;
+    }
+    if let Some(v) = p.get("contentHash").and_then(Value::as_str)
+        && !v.trim().is_empty()
+    {
+        rec.content_hash = v.trim().to_string();
     }
     if let Some(v) = p.get("sidecarKey").and_then(Value::as_str) {
         rec.sidecar_key = v.to_string();
@@ -157,7 +226,19 @@ pub(crate) fn handle_pin_update_metadata(coord: &Arc<P1RuntimeCoordinator>, env:
         rec.translate_target_lang = v.to_string();
     }
 
+    let has_note_field = p.get("noteText").and_then(Value::as_str).is_some();
+    let sync_clip_id = rec.clipboard_item_id;
+    let sync_hash = rec.content_hash.clone();
+    let sync_note = rec.note_text.clone();
     let existed = coord.ledger().update_pin_metadata(rec, now);
+
+    // ClipboardNoteSync（贴图 -> 剪贴板双向备注同步）：即使先前已通过 upsertBgraFrame 刷新账本，
+    // 只要本次载荷显式携带 noteText 且存在剪贴板关联，均以幂等比对写回剪贴板与同源兄弟贴图。
+    if (note_updated && sync_note != prev_note)
+        || (has_note_field && (sync_clip_id != 0 || !sync_hash.is_empty()))
+    {
+        sync_pin_note_to_clipboard_and_siblings(coord, pin_id, sync_clip_id, &sync_hash, &sync_note);
+    }
     if env.kind == "rpc" && env.id != 0 {
         let _ = coord.registry().send_resident_envelope(
             ResidentRole::OverlayHost,
@@ -174,35 +255,32 @@ pub(crate) fn handle_pin_update_metadata(coord: &Arc<P1RuntimeCoordinator>, env:
     }
 }
 
-/// 处理 `recording.keycastToggle`：同步按键回显开关与账本辅助状态。
+/// 处理 `recording.keycastToggle`：同步按键回显开关、写盘、广播 P2/P3 与账本辅助状态。
 pub(crate) fn handle_recording_keycast_toggle(
     coord: &Arc<P1RuntimeCoordinator>,
     env: &HostEnvelope,
 ) {
     let explicit = env.payload.get("enabled").and_then(Value::as_bool);
-    let next_enabled = if let Ok(mut kc) = coord.keycast_state().lock() {
+    let next_settings = if let Ok(mut kc) = coord.keycast_state().lock() {
         let mut settings = kc.settings().clone();
         settings.enabled = explicit.unwrap_or(!settings.enabled);
-        let eff = settings.enabled;
         kc.update_settings(settings);
-        eff
+        kc.settings().clone()
     } else {
-        explicit.unwrap_or(false)
+        let mut settings = crate::keycast_bridge::hydrate_keycast_settings_from_config(
+            coord.config_store(),
+        );
+        settings.enabled = explicit.unwrap_or(!settings.enabled);
+        settings
     };
+    let next_enabled = next_settings.enabled;
 
-    let now = monotonic_ms();
-    let mut aux = coord.ledger().snapshot().auxiliary_overlays;
-    aux.keycast_active = next_enabled;
-    coord.ledger().set_auxiliary_state(aux, now);
-
-    let _ = coord.registry().send_resident_envelope(
-        ResidentRole::OverlayHost,
-        &HostEnvelope::cmd(
-            "keycast",
-            "updateSettings",
-            json!({ "enabled": next_enabled }),
-        ),
-        OutboundPriority::Normal,
+    crate::keycast_bridge::persist_and_broadcast_keycast_settings(
+        coord,
+        &next_settings,
+        false,
+        None,
+        None,
     );
 
     if env.kind == "rpc" && env.id != 0 {

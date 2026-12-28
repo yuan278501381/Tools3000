@@ -468,9 +468,15 @@ impl ClipboardAppView {
         };
         let img_id = if active.kind == "image" { active.id } else { 0 };
         emit_clipboard_action("setActivePreviewTarget", json!({ "imageItemId": img_id }));
+        let same_active_id = self.detail_item.as_ref().is_some_and(|d| d.id == active.id);
         let need_fetch_detail = active.text.is_none() && active.kind != "image";
+        if same_active_id && self.detail_is_editing {
+            return;
+        }
         self.detail_item = Some(active.clone());
-        self.detail_is_editing = false;
+        if !same_active_id {
+            self.detail_is_editing = false;
+        }
         self.trigger_detail_media_and_files();
         if need_fetch_detail {
             emit_clipboard_action("getItem", json!({ "id": active.id }));

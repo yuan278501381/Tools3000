@@ -71,6 +71,10 @@ pub struct PinSessionRecord {
     pub translate_mode: String,
     #[serde(default)]
     pub translate_target_lang: String,
+    #[serde(default)]
+    pub clipboard_item_id: u64,
+    #[serde(default)]
+    pub content_hash: String,
 }
 
 impl Default for PinSessionRecord {
@@ -99,6 +103,8 @@ impl Default for PinSessionRecord {
             inverted: false,
             translate_mode: String::new(),
             translate_target_lang: String::new(),
+            clipboard_item_id: 0,
+            content_hash: String::new(),
         }
     }
 }

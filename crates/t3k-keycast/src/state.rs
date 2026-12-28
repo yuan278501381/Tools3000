@@ -214,8 +214,17 @@ pub fn is_function_key_token(tok: &str) -> bool {
             | "NumLock"
             | "CapsLock"
             | "Caps"
+            | "Up"
+            | "Down"
+            | "Left"
+            | "Right"
+            | "Menu"
+            | "Sleep"
+            | "PlayPause"
     ) || tok.starts_with("Volume")
         || tok.starts_with("Media")
+        || tok.starts_with("Browser")
+        || tok.starts_with("Launch")
 }
 
 /// 按当前字号与 DPI 估算单胶囊排版宽度（用于合批换行判定，无需 DirectWrite 依赖）。
@@ -341,6 +350,15 @@ impl KeycastStateMachine {
         self.last_raw_key.clear();
     }
 
+    /// `Alt + 左键` 拖拽定位期间刷新所有活跃行的时间戳并冻结退场，松手后平稳继续停留。
+    pub fn hold_rows_during_drag(&mut self, now_ms: u64) {
+        for row in &mut self.rows {
+            row.last_active_time_ms = now_ms;
+            row.is_exiting = false;
+            row.opacity = 1.0;
+        }
+    }
+
     fn passes_filter(&self, event: &KeycastKeyEvent) -> bool {
         if event.tokens.is_empty() && event.raw_key.is_empty() {
             return false;
@@ -368,6 +386,27 @@ impl KeycastStateMachine {
         now_ms: u64,
         fg_ctx: &KeycastForegroundContext,
     ) -> PushKeyOutcome {
+        self.push_key_inner(event, now_ms, fg_ctx, false)
+    }
+
+    /// 推入已由 P1 权威过滤完成的按键事件（跳过二次 `passes_filter`，杜绝 P1/P3 双状态机冲突误吞；
+    /// 仍严格执行密码框/隐私进程安全静音护盾与 `show_keyboard` 子开关检查）。
+    pub fn push_key_pre_filtered(
+        &mut self,
+        event: &KeycastKeyEvent,
+        now_ms: u64,
+        fg_ctx: &KeycastForegroundContext,
+    ) -> PushKeyOutcome {
+        self.push_key_inner(event, now_ms, fg_ctx, true)
+    }
+
+    fn push_key_inner(
+        &mut self,
+        event: &KeycastKeyEvent,
+        now_ms: u64,
+        fg_ctx: &KeycastForegroundContext,
+        skip_filter: bool,
+    ) -> PushKeyOutcome {
         let docked = self.is_docked();
         let privacy = evaluate_privacy_mute(&self.settings, fg_ctx, docked);
         if !privacy.is_allowed() {
@@ -377,7 +416,11 @@ impl KeycastStateMachine {
             return PushKeyOutcome::Muted(privacy);
         }
 
-        if !self.passes_filter(event) {
+        if !self.settings.show_keyboard {
+            return PushKeyOutcome::FilteredOut;
+        }
+
+        if !skip_filter && !self.passes_filter(event) {
             return PushKeyOutcome::FilteredOut;
         }
 

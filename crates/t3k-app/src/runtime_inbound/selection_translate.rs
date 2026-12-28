@@ -253,13 +253,18 @@ pub(crate) fn sync_overlay_tool_settings_from_config(coord: &P1RuntimeCoordinato
             OutboundPriority::ControlHigh,
         );
     }
-    if let Some(keycast_val) = cfg.get_value("/keycast") {
-        let _ = coord.registry().send_resident_envelope(
-            ResidentRole::OverlayHost,
-            &HostEnvelope::cmd("keycast", "updateSettings", keycast_val),
-            OutboundPriority::ControlHigh,
-        );
-    }
+    let keycast_val = if let Ok(guard) = coord.keycast_state().lock() {
+        t3k_keycast::KeycastModule::settings_to_rpc_json(guard.settings())
+    } else if let Some(val) = cfg.get_value("/keycast") {
+        val
+    } else {
+        t3k_keycast::KeycastModule::settings_to_rpc_json(&t3k_keycast::KeycastSettings::default())
+    };
+    let _ = coord.registry().send_resident_envelope(
+        ResidentRole::OverlayHost,
+        &HostEnvelope::cmd("keycast", "updateSettings", keycast_val),
+        OutboundPriority::ControlHigh,
+    );
 }
 
 /// 零剪贴板污染异步探测当前选区文本与 I-Beam 光标状态（供 `MouseSlotKind::SelectionTranslate` 放行前核验）。

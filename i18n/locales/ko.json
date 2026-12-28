@@ -3743,7 +3743,15 @@
     "animOptSlide": "슬라이드",
     "animOptPop": "팝",
     "animOptFade": "페이드",
-    "animOptNone": "없음"
+    "animOptNone": "없음",
+    "showMouse": "마우스 표시 (벡터 마우스)",
+    "showMouseDesc": "벡터 마우스 그래픽으로 왼쪽/오른쪽/가운데 클릭과 위/아래 스크롤을 실시간 표시합니다.",
+    "bothMutedShort": "모두 꺼짐",
+    "bothChannelsMutedTip": "키보드 표시와 마우스 표시가 모두 꺼져 있어 화면에 표시되지 않습니다(모듈 스위치는 유지됨). 하나 이상 켜면 즉시 재개됩니다.",
+    "testBothMutedToast": "키보드 표시와 마우스 표시가 모두 꺼져 있습니다. 하나 이상 켠 후 테스트해 주세요.",
+    "channelSummaryBoth": "채널: 키보드 + 마우스",
+    "channelSummaryKeyboardOnly": "채널: 키보드만",
+    "channelSummaryMouseOnly": "채널: 마우스만"
   },
   "quicklook": {
     "emptyTitle": "파일 탐색기에서 파일을 선택하고 Space 키를 누르세요",

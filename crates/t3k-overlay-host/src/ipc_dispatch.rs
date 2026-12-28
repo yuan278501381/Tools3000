@@ -17,7 +17,7 @@ use t3k_config::ConfigStore;
 use t3k_dialog::DialogMode;
 use t3k_gesture::{HotZone, TrackPoint};
 use t3k_graphics::{ImageBuf, PixelFormat, RectI};
-use t3k_keycast::{KeycastKeyEvent, KeycastSettings};
+use t3k_keycast::KeycastRect;
 use t3k_logging::t3k_warn;
 use t3k_ocr::policy::geometry::TransientCloseConfig;
 use t3k_ocr::types::{OcrImage, OcrPageExtraction, OcrPixelFormat, OcrResult, PixelRect};
@@ -58,8 +58,8 @@ use crate::overlays::gesture_hotzone::{
 use crate::overlays::keycast_overlay::global_keycast_overlay;
 use crate::overlays::spotlight_zoom::global_spotlight_overlay;
 use crate::overlays::toast_and_queue::{
-    global_clipboard_hover_preview, global_paste_queue_overlay, global_quick_region_marquee,
-    global_shortcut_hint_overlay, global_toast_overlay,
+    ClipboardHoverPreviewItem, global_clipboard_hover_preview, global_paste_queue_overlay,
+    global_quick_region_marquee, global_shortcut_hint_overlay, global_toast_overlay,
 };
 use crate::studio_ocr::ocr_result::global_ocr_result_window;
 use crate::studio_ocr::recording_indicator::{
@@ -135,12 +135,11 @@ pub enum OverlayUiCommand {
     ShortcutHintShow { combo: String, desc: String },
     MarqueeShow { rect: RectI, label: String },
     MarqueeHide,
-    KeycastPushKey {
-        combo: String,
-        ts_ms: u64,
-        process_name: String,
-    },
+    KeycastPushKey { payload: Value },
     KeycastUpdateSettings { payload: Value },
+    KeycastPreviewPosition { payload: Value },
+    KeycastTrigger { payload: Value },
+    KeycastSetDockingRegion { payload: Value },
     KeycastClear,
     KeycastToggle,
     SpotlightToggle,
@@ -206,6 +205,13 @@ pub enum OverlayUiCommand {
     TranslateTogglePin,
     TranslateHidePopup,
     ClipboardHoverPreviewShow { payload: Value },
+    ClipboardHoverPreviewReady {
+        req_seq: u64,
+        item: Box<ClipboardHoverPreviewItem>,
+        popup_rect: RectI,
+        anchor_y_px: i32,
+        work_area: RectI,
+    },
     ClipboardHoverPreviewHide,
     FileLocksmithShow { path: String },
     FileLocksmithClose,
@@ -708,23 +714,19 @@ pub fn dispatch_host_command(env: &HostEnvelope) {
         ("pasteQueue", "hide") | (_, "pasteQueue.hide") => push_ui_command(OverlayUiCommand::PasteQueueHide),
 
         ("keycast", "pushKey") | (_, "keycast.pushKey") => {
-            let combo = payload.get("combo").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let ts_ms = payload.get("timestampMs").and_then(|v| v.as_u64()).unwrap_or_else(now_epoch_ms);
-            let process_name = payload
-                .get("processName")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            if !combo.is_empty() {
-                push_ui_command(OverlayUiCommand::KeycastPushKey {
-                    combo,
-                    ts_ms,
-                    process_name,
-                });
-            }
+            push_ui_command(OverlayUiCommand::KeycastPushKey { payload: payload.clone() });
         }
         ("keycast", "updateSettings") | (_, "keycast.updateSettings") => {
             push_ui_command(OverlayUiCommand::KeycastUpdateSettings { payload: payload.clone() });
+        }
+        ("keycast", "previewPosition") | (_, "keycast.previewPosition") => {
+            push_ui_command(OverlayUiCommand::KeycastPreviewPosition { payload: payload.clone() });
+        }
+        ("keycast", "trigger") | (_, "keycast.trigger") => {
+            push_ui_command(OverlayUiCommand::KeycastTrigger { payload: payload.clone() });
+        }
+        ("keycast", "setDockingRegion") | (_, "keycast.setDockingRegion") => {
+            push_ui_command(OverlayUiCommand::KeycastSetDockingRegion { payload: payload.clone() });
         }
         ("keycast", "clear") | (_, "keycast.clear") => push_ui_command(OverlayUiCommand::KeycastClear),
         ("keycast", "toggle") | (_, "keycast.toggle") => push_ui_command(OverlayUiCommand::KeycastToggle),
@@ -1254,6 +1256,27 @@ pub fn process_ui_command_on_main_thread(cmd: OverlayUiCommand) {
                     let _ = restore_pin_sidecar_for_f3(&store, pin_id);
                 }
                 crate::capture::pin_windows::handle_pin_edit_shortcut(pin_id);
+            } else if payload
+                .get("imagePath")
+                .or_else(|| payload.get("path"))
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| !s.trim().is_empty())
+            {
+                match create_pin_from_shm_or_clipboard(&payload) {
+                    Ok(pin_id) => {
+                        if let Some(dir) = payload.get("sidecarDir").and_then(|v| v.as_str()) {
+                            let store = MarkupSidecarStore::new(
+                                PathBuf::from(dir),
+                                std::sync::Arc::new(ConfigStore::new()),
+                            );
+                            let _ = restore_pin_sidecar_for_f3(&store, pin_id);
+                        }
+                        crate::capture::pin_windows::handle_pin_edit_shortcut(pin_id);
+                    }
+                    Err(err) => {
+                        t3k_warn!("P3 EditPinWithSidecar from imagePath failed: {err}");
+                    }
+                }
             } else {
                 let _ = show_capture_overlay_live(false);
             }
@@ -1537,31 +1560,62 @@ pub fn process_ui_command_on_main_thread(cmd: OverlayUiCommand) {
                 g.hide();
             }
         }
-        OverlayUiCommand::KeycastPushKey {
-            combo,
-            ts_ms,
-            process_name,
-        } => {
-            if let Ok(mut g) = global_keycast_overlay().lock() {
+        OverlayUiCommand::KeycastPushKey { payload } => {
+            let combo = payload.get("combo").and_then(|v| v.as_str()).unwrap_or("");
+            if !combo.is_empty()
+                && let Ok(mut g) = global_keycast_overlay().lock()
+            {
                 let mut fg = g.last_foreground_context().clone();
-                if !process_name.is_empty() {
-                    fg.process_name = process_name;
+                if let Some(p) = payload.get("processName").and_then(|v| v.as_str())
+                    && !p.is_empty()
+                {
+                    fg.process_name = p.to_string();
                 }
-                let ev = KeycastKeyEvent::from_combo_str(&combo);
-                let _ = g.push_key_event(&ev, ts_ms, &fg, work);
+                if let Some(cls) = payload.get("windowClass").and_then(|v| v.as_str())
+                    && !cls.is_empty()
+                {
+                    fg.window_class = cls.to_string();
+                }
+                if let Some(fs) = payload.get("isFullscreenExclusive").and_then(|v| v.as_bool()) {
+                    fg.is_fullscreen_exclusive = fs;
+                }
+                // P3 动画时钟统一使用本进程 epoch 时钟 (now_epoch_ms)，杜绝与 P1 GetTickCount64 跨时钟域差 56 年致首帧瞬淡
+                let ts_ms = now_epoch_ms();
+                let pre_filtered = payload.get("preFiltered").and_then(|v| v.as_bool()).unwrap_or(false);
+                let ev = crate::overlays::keycast_overlay::build_keycast_event_from_ipc_payload(combo, &payload);
+                let _ = g.push_key_event_with_filter_hint(&ev, ts_ms, &fg, work, pre_filtered);
             }
         }
         OverlayUiCommand::KeycastUpdateSettings { payload } => {
             if let Ok(mut g) = global_keycast_overlay().lock() {
-                let mut merged = serde_json::to_value(g.machine.settings()).unwrap_or_else(|_| json!({}));
-                if let (Some(dst), Some(src)) = (merged.as_object_mut(), payload.as_object()) {
-                    for (k, v) in src {
-                        dst.insert(k.clone(), v.clone());
-                    }
-                }
-                if let Ok(settings) = serde_json::from_value::<KeycastSettings>(merged) {
-                    g.machine.update_settings(settings);
-                }
+                g.apply_settings_patch(&payload, work);
+            }
+        }
+        OverlayUiCommand::KeycastPreviewPosition { payload } => {
+            if let Ok(mut g) = global_keycast_overlay().lock() {
+                let _ = g.preview_position(&payload, work);
+            }
+        }
+        OverlayUiCommand::KeycastTrigger { payload } => {
+            if let Ok(mut g) = global_keycast_overlay().lock() {
+                let combo = payload.get("combo").and_then(|v| v.as_str()).unwrap_or("Win + E");
+                let force = payload.get("force").and_then(|v| v.as_bool()).unwrap_or(true);
+                let _ = g.trigger_demo(combo, force, work);
+            }
+        }
+        OverlayUiCommand::KeycastSetDockingRegion { payload } => {
+            if let Ok(mut g) = global_keycast_overlay().lock() {
+                let active = payload.get("active").and_then(|v| v.as_bool()).unwrap_or(false);
+                let region = if active {
+                    let x = payload.get("x").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+                    let y = payload.get("y").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+                    let w = payload.get("width").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+                    let h = payload.get("height").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+                    Some(KeycastRect::new(x, y, x + w, y + h))
+                } else {
+                    None
+                };
+                g.set_docking_region(region, work);
             }
         }
         OverlayUiCommand::KeycastClear => {
@@ -1803,6 +1857,17 @@ pub fn process_ui_command_on_main_thread(cmd: OverlayUiCommand) {
                         popup_rect.top + (dip * scale).round() as i32
                     });
                 g.show_from_json(item_val, popup_rect, anchor_y_px, work_area);
+            }
+        }
+        OverlayUiCommand::ClipboardHoverPreviewReady {
+            req_seq,
+            item,
+            popup_rect,
+            anchor_y_px,
+            work_area,
+        } => {
+            if let Ok(mut g) = global_clipboard_hover_preview().lock() {
+                g.show_decoded_if_current(req_seq, *item, popup_rect, anchor_y_px, work_area);
             }
         }
         OverlayUiCommand::ClipboardHoverPreviewHide => {

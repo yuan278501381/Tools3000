@@ -45,9 +45,10 @@ use crate::overlays::gesture_hotzone::{
     GestureTrailRenderParams, HotZoneRenderParams, render_gesture_trail_scene_d2d,
     render_hotzone_scene_d2d,
 };
-use crate::overlays::keycast_overlay::{
-    KeycastMouseFeedback, KeycastMouseKind, KeycastSceneRenderParams, render_keycast_scene_d2d,
+use crate::overlays::keycast_mouse_widget::{
+    KeycastMouseWidgetState, measure_mouse_widget_capsule, render_skeuomorphic_mouse_capsule_d2d,
 };
+use crate::overlays::keycast_overlay::{KeycastSceneRenderParams, render_keycast_scene_d2d};
 use crate::overlays::spotlight_zoom::{
     SpotlightRenderScene, render_cinemazoom_scene_d2d, render_spotlight_scene_d2d,
 };
@@ -702,48 +703,43 @@ fn generate_gesture_and_keycast(gfx: &SharedGraphics, out_dir: &Path) -> Result<
     )?;
     composite_premul_onto(&mut canvas, &hz_left_img, hz_left_rect.left, hz_left_rect.top);
 
-    // 3. Keycast 3D 键帽胶囊 + 鼠标点击波纹 & 滚轮方向 HUD（右下角完整展示区）
+    // 3. Keycast 1:1 键帽胶囊（含 12 种矢量图标、连击 ×N、用户配色）+ 拟物鼠标四态对比展示区
     let settings = KeycastSettings {
         enabled: true,
         text_color: "#F8FAFC".to_string(),
         background_color: "#0F172A".to_string(),
         modifier_keycap_color: "#2563EB".to_string(),
         modifier_text_color: "#FFFFFF".to_string(),
-        opacity: 94,
+        opacity: 92,
+        font_size: 40,
         ..Default::default()
     };
     let mut machine = KeycastStateMachine::new(settings.clone());
     let fg = KeycastForegroundContext::default();
-    let _ = machine.push_key(&KeycastKeyEvent::from_combo_str("Win + Shift + S"), 1000, &fg);
-    let _ = machine.push_key(&KeycastKeyEvent::from_combo_str("Ctrl + K"), 1350, &fg);
-    for step in 1..=20 {
-        let _ = machine.tick(1350 + step * 16, 0.016);
+    let ev_combo = KeycastKeyEvent::from_combo_str("Ctrl + Shift + K");
+    let _ = machine.push_key(&ev_combo, 1000, &fg);
+    let _ = machine.push_key(&ev_combo, 1090, &fg);
+    let _ = machine.push_key(&ev_combo, 1180, &fg);
+    let _ = machine.push_key(&KeycastKeyEvent::from_combo_str("Win + Backspace"), 2600, &fg);
+    let _ = machine.push_key(&KeycastKeyEvent::from_combo_str("Alt + VolumeUp"), 2850, &fg);
+    for step in 1..=26 {
+        let _ = machine.tick(2850 + step * 16, 0.016);
     }
     let tokens = resolve_style_tokens(&settings, "#3B82F6", false, false);
 
-    let kc_rect = RectI::from_xywh(860, 410, 680, 480);
-    let mouse_events = vec![
-        KeycastMouseFeedback {
-            kind: KeycastMouseKind::LeftClick,
-            screen_x: 240,
-            screen_y: 230,
-            start_ms: 1200,
-            pressed: true,
-            repeat_count: 1,
-            ripple_progress: 0.42,
-            opacity: 0.95,
-        },
-        KeycastMouseFeedback {
-            kind: KeycastMouseKind::ScrollUp,
-            screen_x: 340,
-            screen_y: 230,
-            start_ms: 1250,
-            pressed: false,
-            repeat_count: 2,
-            ripple_progress: 0.30,
-            opacity: 0.92,
-        },
-    ];
+    let mut live_mouse = KeycastMouseWidgetState::default();
+    live_mouse.left.pressed = true;
+    live_mouse.left.intensity = 1.0;
+    live_mouse.wheel.direction = 1;
+    live_mouse.wheel.intensity = 1.0;
+    live_mouse.wheel.arrow_pulse = 0.72;
+    live_mouse.opacity = 1.0;
+    live_mouse.scale = 1.0;
+    live_mouse.badge_repeat_count = 2;
+    live_mouse.badge_scale = 1.0;
+    live_mouse.badge_opacity = 1.0;
+
+    let kc_rect = RectI::from_xywh(820, 390, 740, 520);
     let kc_img = render_d2d_offscreen_premul(
         gfx,
         kc_rect.width() as u32,
@@ -758,17 +754,17 @@ fn generate_gesture_and_keycast(gfx: &SharedGraphics, out_dir: &Path) -> Result<
                 kc_rect.height() as f32,
                 PointF::new(0.0, 0.0),
             );
+            // 上半区：真实多行键盘胶囊 + 并发拟物鼠标（左键 + 上滑 ×2）
             let params = KeycastSceneRenderParams {
                 rows: machine.rows(),
-                mouse_events: &mouse_events,
+                mouse_widget: Some(&live_mouse),
                 status_banner: None,
                 settings: &settings,
                 tokens: &tokens,
-                anchor: KeycastAnchor::BottomRight,
-                viewport_size: (kc_rect.width() as f32, kc_rect.height() as f32),
+                anchor: KeycastAnchor::TopRight,
+                viewport_size: (kc_rect.width() as f32, 340.0),
                 dpi_scale: 1.0,
                 docked: false,
-                is_password_muted: false,
             };
             render_keycast_scene_d2d(
                 gfx,
@@ -779,6 +775,79 @@ fn generate_gesture_and_keycast(gfx: &SharedGraphics, out_dir: &Path) -> Result<
                 bg_ctx.as_ref(),
                 i18n,
             );
+
+            // 下半区：独立清晰展示拟物鼠标 5 通道状态（左键蓝 / 右键暖琥珀 / 中键翠绿 / 上滑箭头 / 下滑箭头）
+            let metrics = t3k_keycast::compute_capsule_metrics(48, 1.0);
+            let mut m_left = KeycastMouseWidgetState {
+                opacity: 1.0,
+                scale: 1.0,
+                badge_repeat_count: 2,
+                badge_scale: 1.0,
+                badge_opacity: 1.0,
+                ..Default::default()
+            };
+            m_left.left.pressed = true;
+            m_left.left.intensity = 1.0;
+
+            let mut m_right = KeycastMouseWidgetState {
+                opacity: 1.0,
+                scale: 1.0,
+                ..Default::default()
+            };
+            m_right.right.pressed = true;
+            m_right.right.intensity = 1.0;
+
+            let mut m_mid = KeycastMouseWidgetState {
+                opacity: 1.0,
+                scale: 1.0,
+                ..Default::default()
+            };
+            m_mid.middle.pressed = true;
+            m_mid.middle.intensity = 1.0;
+
+            let mut m_up = KeycastMouseWidgetState {
+                opacity: 1.0,
+                scale: 1.0,
+                ..Default::default()
+            };
+            m_up.wheel.direction = 1;
+            m_up.wheel.intensity = 1.0;
+            m_up.wheel.arrow_pulse = 0.85;
+
+            let mut m_down = KeycastMouseWidgetState {
+                opacity: 1.0,
+                scale: 1.0,
+                ..Default::default()
+            };
+            m_down.wheel.direction = -1;
+            m_down.wheel.intensity = 1.0;
+            m_down.wheel.arrow_pulse = 0.85;
+
+            let states = [&m_left, &m_right, &m_mid, &m_up, &m_down];
+            let dims: Vec<(f32, f32)> = states
+                .iter()
+                .map(|st| measure_mouse_widget_capsule(gfx, st, &metrics, 1.0, i18n))
+                .collect();
+            let gap = 14.0_f32;
+            let row_w: f32 =
+                dims.iter().map(|(w, _)| *w).sum::<f32>() + ((states.len() - 1) as f32) * gap;
+            let mut sx = (kc_rect.width() as f32 - 12.0 - row_w).max(12.0);
+            let sy = 380.0_f32;
+            for (st, (mw, mh)) in states.iter().zip(dims.iter()) {
+                render_skeuomorphic_mouse_capsule_d2d(
+                    gfx,
+                    rt,
+                    st,
+                    RectF::from_xywh(sx, sy, *mw, *mh),
+                    &metrics,
+                    &settings,
+                    &tokens,
+                    &palette,
+                    1.0,
+                    i18n,
+                );
+                sx += *mw + gap;
+            }
         },
     )?;
     composite_premul_onto(&mut canvas, &kc_img, kc_rect.left, kc_rect.top);
@@ -1201,6 +1270,7 @@ fn generate_locksmith_queue_toast(
             image_path: None,
             image_buf: None,
             file_paths: Vec::new(),
+            ..Default::default()
         },
         scale: 1.0,
     };

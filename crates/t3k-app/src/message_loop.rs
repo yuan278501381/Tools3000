@@ -379,6 +379,8 @@ pub const WM_CLIPBOARDUPDATE_MSG: u32 = 0x031D;
 
 /// 前景敏感密码区与共享协调块周期校验定时器 ID。
 pub const TIMER_ID_FOREGROUND_GUARD: usize = 0x455D;
+/// 剪贴板 85ms 后缘去抖补采一次性定时器 ID。
+pub const TIMER_ID_CLIPBOARD_DEBOUNCE: usize = 0x455E;
 
 /// 托盘消息扩展回调类型别名（消除 clippy::type_complexity）。
 pub type TrayMessageCallback = Arc<dyn Fn(u32, usize, isize) -> bool + Send + Sync>;
@@ -619,6 +621,7 @@ impl Drop for HostMessageWindow {
             unsafe {
                 let _ = KillTimer(Some(self.hwnd), TIMER_ID_HOTKEY_RECONCILE);
                 let _ = KillTimer(Some(self.hwnd), TIMER_ID_FOREGROUND_GUARD);
+                let _ = KillTimer(Some(self.hwnd), TIMER_ID_CLIPBOARD_DEBOUNCE);
                 if let Some(h) = self.display_power_notify.take() {
                     let _ = UnregisterPowerSettingNotification(h);
                 }

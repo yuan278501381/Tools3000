@@ -420,7 +420,7 @@ pub fn handle_pin_f2_shortcut(pin_id: u64) {
     }
 }
 
-pub fn handle_pin_note_commit(pin_id: u64, note_text: String) {
+fn apply_pin_note_internal(pin_id: u64, note_text: String, notify_host: bool) {
     let trimmed = note_text.trim().to_string();
     let popup_hwnd = {
         let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
@@ -430,8 +430,9 @@ pub fn handle_pin_note_commit(pin_id: u64, note_text: String) {
             inst.note_caption.caption = trimmed.clone();
             inst.note_caption.visible = !trimmed.is_empty();
             let _ = sync_pin_note_caption_window(inst);
-            notify_host_upsert_pin_bgra(inst);
-            sync_pin_metadata_throttled(inst, true);
+            if notify_host {
+                sync_pin_metadata_throttled(inst, true);
+            }
             inst.note_popup.hwnd_raw
         } else {
             0
@@ -441,6 +442,10 @@ pub fn handle_pin_note_commit(pin_id: u64, note_text: String) {
         mark_pin_note_popup_closed(popup_hwnd);
         hide_native_window(&format!("pin_note_popup_{pin_id}"), popup_hwnd);
     }
+}
+
+pub fn handle_pin_note_commit(pin_id: u64, note_text: String) {
+    apply_pin_note_internal(pin_id, note_text, true);
 }
 
 pub fn hide_pin_note_popup_by_id(pin_id: u64) {
@@ -756,8 +761,9 @@ pub fn set_pin_zoom(pin_id: u64, zoom_scale: f32) {
     }
 }
 
+/// 响应 P1 下发的 `pin.setNote`（剪贴板 -> 贴图反向同步），仅静默刷新本地备注字幕条，避免重复回传与无谓 BGRA SHM 重传。
 pub fn set_pin_note(pin_id: u64, note: String) {
-    handle_pin_note_commit(pin_id, note);
+    apply_pin_note_internal(pin_id, note, false);
 }
 
 pub fn copy_pin_image_to_clipboard(pin_id: u64) -> bool {

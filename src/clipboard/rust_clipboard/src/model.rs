@@ -190,6 +190,8 @@ impl ClipboardEntry {
             push_json_str(&self.html_rel_path, &mut out);
             out.push_str(",\"rtfFile\":");
             push_json_str(&self.rtf_rel_path, &mut out);
+            out.push_str(",\"contentHash\":");
+            push_json_str(&self.content_hash, &mut out);
         }
         out.push_str(",\"hasRichText\":");
         out.push_str(if self.has_rich_text() { "true" } else { "false" });

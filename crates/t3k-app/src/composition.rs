@@ -397,10 +397,45 @@ impl HostCompositionRoot {
 
     /// 组合根注册全量 20 个已就绪业务模块（全部共享 `coordinator` 单一事实源，消除 P1 内部脑裂）。
     fn register_all_builtin_feature_modules(&self, probe_mode: bool) -> Result<(), String> {
-        // 1. Keycast（按键回显 — 共享 `coordinator.keycast_state()`）
-        self.register_extension_module(Box::new(KeycastModule::with_shared_state(Arc::clone(
-            self.coordinator.keycast_state(),
-        ))))
+        // 1. Keycast（按键回显 — 共享 `coordinator.keycast_state()` 并注入 DIP 单源写盘与广播钩子）
+        let c_kc_upd = Arc::downgrade(&self.coordinator);
+        let c_kc_prev = Arc::downgrade(&self.coordinator);
+        let c_kc_trig = Arc::downgrade(&self.coordinator);
+        let c_kc_dock = Arc::downgrade(&self.coordinator);
+        let kc_hooks = t3k_keycast::KeycastHostHooks {
+            on_settings_changed: Some(Arc::new(move |settings, want_preview, sample, dur| {
+                if let Some(c) = c_kc_upd.upgrade() {
+                    crate::keycast_bridge::persist_and_broadcast_keycast_settings(
+                        &c,
+                        settings,
+                        want_preview,
+                        sample,
+                        dur,
+                    );
+                }
+            })),
+            on_preview_position: Some(Arc::new(move |settings, sample, dur, force| {
+                if let Some(c) = c_kc_prev.upgrade() {
+                    crate::keycast_bridge::broadcast_keycast_preview_position(
+                        &c, settings, sample, dur, force,
+                    );
+                }
+            })),
+            on_trigger_demo: Some(Arc::new(move |settings, combo| {
+                if let Some(c) = c_kc_trig.upgrade() {
+                    crate::keycast_bridge::broadcast_keycast_trigger_demo(&c, settings, combo);
+                }
+            })),
+            on_docking_region_changed: Some(Arc::new(move |region| {
+                if let Some(c) = c_kc_dock.upgrade() {
+                    crate::keycast_bridge::broadcast_keycast_docking_region(&c, region);
+                }
+            })),
+        };
+        self.register_extension_module(Box::new(
+            KeycastModule::with_shared_state(Arc::clone(self.coordinator.keycast_state()))
+                .with_host_hooks(kc_hooks),
+        ))
         .map_err(|e| format!("注册 keycast 失败: {e}"))?;
 
         // 2. Tray（系统托盘 — 共享 `coordinator.tray()`，绑定真实 16 项托盘菜单动作执行器与 8 域聚合快照）
@@ -450,10 +485,64 @@ impl HostCompositionRoot {
         )))
         .map_err(|e| format!("注册 remapper 失败: {e}"))?;
 
-        // 5. Clipboard（剪贴板历史与粘贴队列 — 共享 `coordinator.clipboard_mgr()`）
-        self.register_extension_module(Box::new(ClipboardModule::new(Arc::clone(
-            self.coordinator.clipboard_mgr(),
-        ))))
+        // 5. Clipboard（剪贴板历史与粘贴队列 — 共享 `coordinator.clipboard_mgr()` 并注入 DIP 宿主钩子）
+        let c_clip_upd = Arc::downgrade(&self.coordinator);
+        let c_clip_show = Arc::downgrade(&self.coordinator);
+        let c_clip_cap = Arc::downgrade(&self.coordinator);
+        let c_clip_note = Arc::downgrade(&self.coordinator);
+        let c_clip_pq_next = Arc::downgrade(&self.coordinator);
+        let c_clip_pq_af = Arc::downgrade(&self.coordinator);
+        let c_clip_pq_chg = Arc::downgrade(&self.coordinator);
+        let clip_hooks = t3k_clipboard::ClipboardHostHooks {
+            on_settings_updated: Some(Arc::new(move |settings| {
+                if let Some(c) = c_clip_upd.upgrade() {
+                    crate::clipboard_ui_bridge::persist_and_broadcast_clipboard_settings(&c, settings);
+                }
+            })),
+            on_show_window: Some(Arc::new(move || {
+                if let Some(c) = c_clip_show.upgrade() {
+                    crate::clipboard_ui_bridge::show_clipboard_window_with_sync(&c, "rpc", false);
+                }
+            })),
+            on_open_data_dir: Some(Arc::new(|dir| {
+                crate::clipboard_win32::open_folder_and_select(&dir.display().to_string())
+            })),
+            on_capture_fixed_placement: Some(Arc::new(move || {
+                if let Some(c) = c_clip_cap.upgrade() {
+                    crate::clipboard_ui_bridge::capture_fixed_placement_from_live_window(&c)
+                } else {
+                    (false, t3k_clipboard::ClipboardSettings::default())
+                }
+            })),
+            on_item_note_changed: Some(Arc::new(move |id, note| {
+                if let Some(c) = c_clip_note.upgrade() {
+                    crate::clipboard_ui_bridge::sync_clipboard_note_to_pins(&c, id, note);
+                }
+            })),
+            on_paste_queue_next: Some(Arc::new(move |payload| {
+                if let Some(c) = c_clip_pq_next.upgrade() {
+                    crate::clipboard_ui_bridge::execute_paste_queue_next(&c, payload)
+                } else {
+                    json!({ "active": false })
+                }
+            })),
+            on_paste_queue_auto_fill_tab: Some(Arc::new(move |payload| {
+                if let Some(c) = c_clip_pq_af.upgrade() {
+                    crate::clipboard_ui_bridge::execute_paste_queue_auto_fill_tab(&c, payload)
+                } else {
+                    json!({ "active": false })
+                }
+            })),
+            on_paste_queue_state_changed: Some(Arc::new(move |_state| {
+                if let Some(c) = c_clip_pq_chg.upgrade() {
+                    let _ = crate::clipboard_ui_bridge::sync_paste_queue_state_everywhere(&c);
+                }
+            })),
+        };
+        self.register_extension_module(Box::new(
+            ClipboardModule::new(Arc::clone(self.coordinator.clipboard_mgr()))
+                .with_host_hooks(clip_hooks),
+        ))
         .map_err(|e| format!("注册 clipboard 失败: {e}"))?;
 
         // 6. Dialog（文件对话框增强 + LNK 本地目标安全解析 + P4 ShellDialog 选文件夹）

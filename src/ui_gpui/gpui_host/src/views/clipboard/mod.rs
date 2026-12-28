@@ -65,14 +65,10 @@ use crate::theme_bridge::normalize_accent_id;
 
 use self::image_handles::ClipboardImageHandleCache;
 use self::native_drag::{
-    build_native_drag_finished_payload, build_pin_drag_outcome_event,
-    build_start_ole_drag_rpc_payload, parse_start_ole_drag_rpc_result,
-    run_same_thread_pin_drag_modal, NativeDragResult, NATIVE_DRAG_STATUS_CANCELLED,
+    build_native_drag_finished_payload, build_pin_drag_outcome_event, run_same_thread_ole_drag,
+    run_same_thread_pin_drag_modal,
 };
-use self::role_host::{
-    dispatch_notify_drag_ended_from_bg, emit_clipboard_action, is_clipboard_ipc_connected,
-    record_native_drag_trigger,
-};
+use self::role_host::{emit_clipboard_action, record_native_drag_trigger};
 
 pub const SEARCH_DEBOUNCE_MS: u64 = 40;
 pub const CLEAR_CONFIRM_TIMEOUT_MS: u64 = 3000;
@@ -326,6 +322,9 @@ pub struct ClipboardAppView {
     pub rename_group_input: Entity<InputState>,
     pub note_input: Entity<InputState>,
     pub detail_editor: Entity<TextareaState>,
+    pub detail_viewer: Entity<TextareaState>,
+    pub detail_viewer_synced_id: u64,
+    pub detail_viewer_synced_text: String,
     pub last_synced_lang_tag: String,
     _subscriptions: Vec<Subscription>,
 }
@@ -370,6 +369,7 @@ impl ClipboardAppView {
         let rename_group_input = cx.new(|cx| InputState::new(window, cx));
         let note_input = cx.new(|cx| InputState::new(window, cx).placeholder(note_ph));
         let detail_editor = cx.new(|cx| TextareaState::new(window, cx));
+        let detail_viewer = cx.new(|cx| TextareaState::new(window, cx));
 
         let mut subs = Vec::new();
         subs.push(cx.subscribe_in(
@@ -501,6 +501,9 @@ impl ClipboardAppView {
             rename_group_input,
             note_input,
             detail_editor,
+            detail_viewer,
+            detail_viewer_synced_id: 0,
+            detail_viewer_synced_text: String::new(),
             last_synced_lang_tag: "zh-CN".to_string(),
             _subscriptions: subs,
         };
@@ -629,35 +632,17 @@ impl ClipboardAppView {
             };
             record_native_drag_trigger();
             emit_clipboard_action("nativeDragStarted", json!({ "id": item_id }));
-            let rpc_payload = build_start_ole_drag_rpc_payload(&item, &blobs_dir, hwnd);
-            if is_clipboard_ipc_connected() {
-                tools3000_ipc_client::call_rpc(
-                    "clipboard",
-                    "clipboard.startOleDrag",
-                    rpc_payload,
-                    move |res| {
-                        let outcome = parse_start_ole_drag_rpc_result(&res);
-                        emit_clipboard_action(
-                            "nativeDragFinished",
-                            build_native_drag_finished_payload(item_id, outcome),
-                        );
-                        dispatch_notify_drag_ended_from_bg();
-                    },
-                );
-            } else {
-                let outcome = NativeDragResult {
-                    status: NATIVE_DRAG_STATUS_CANCELLED,
-                    ..Default::default()
-                };
-                emit_clipboard_action(
-                    "nativeDragFinished",
-                    build_native_drag_finished_payload(item_id, outcome),
-                );
-                let mut acx = app_drag.clone();
-                let _ = acx.update_window(win_h_drag, |_, _, cx| {
-                    let _ = weak_drag.update(cx, |v, cx| v.on_drag_ended(cx));
-                });
+            // 方案 A：恢复 GPUI 同线程原生 COM OLE DoDragDrop（含 AttachThreadInput、右键取消、全格式与 25+ 宿主智能落点粘贴）
+            let outcome = run_same_thread_ole_drag(&item, &blobs_dir, hwnd);
+            let mut finished_payload = build_native_drag_finished_payload(item_id, outcome);
+            if let Some(obj) = finished_payload.as_object_mut() {
+                obj.insert("sourceHwnd".to_string(), json!(hwnd.0 as isize));
             }
+            emit_clipboard_action("nativeDragFinished", finished_payload);
+            let mut acx = app_drag.clone();
+            let _ = acx.update_window(win_h_drag, |_, _, cx| {
+                let _ = weak_drag.update(cx, |v, cx| v.on_drag_ended(cx));
+            });
         })));
 
         let weak_pin = cx.entity().downgrade();
@@ -716,7 +701,58 @@ impl ClipboardAppView {
     }
 
     pub fn show_preview_pane_effective(&self) -> bool {
-        self.settings.show_preview_pane && !self.settings.minimal_mode
+        self.settings.show_preview_pane
+            && !self.settings.minimal_mode
+            && self.window_width > 540.0
+    }
+
+    /// 精确动态计算列表区上方的全部顶栏/筛选/引导/回收站/分组/队列/批量栏高度（消除滚动条与置顶拖拽 Y 偏移）
+    pub fn compute_top_chrome_height_px(&self) -> f32 {
+        let mut top = self.sc(48.0); // 顶栏
+        if !self.settings.minimal_mode && !self.trash.trash_mode {
+            top += self.sc(38.0); // 筛选栏
+        }
+        if self.density_scope_hint_visible && !self.trash.trash_mode && !self.settings.minimal_mode {
+            top += self.sc(34.0); // #450 密度微引导条
+        }
+        if self.trash.trash_mode {
+            top += self.sc(38.0); // 回收站横幅
+        }
+        if !self.trash.trash_mode
+            && t3k_clipboard_ui_core::protocol::should_show_group_bar(
+                self.groups.len(),
+                self.creating_group,
+                &self.active_group_id,
+            )
+        {
+            let editing_group = self.creating_group || !self.renaming_group_id.is_empty();
+            top += self.sc(if self.settings.minimal_mode {
+                if editing_group { 34.0 } else { 28.0 }
+            } else {
+                38.0
+            });
+        }
+        if self.queue_state.active && !self.trash.trash_mode {
+            top += self.sc(if self.queue_state.items.is_empty() {
+                38.0
+            } else {
+                72.0
+            });
+        }
+        if !self.selection.selected_ids.is_empty() && !self.trash.trash_mode {
+            top += self.sc(38.0);
+        }
+        top
+    }
+
+    pub fn compute_footer_height_px(&self) -> f32 {
+        if self.settings.minimal_mode {
+            0.0
+        } else if self.window_width < 660.0 {
+            self.sc(52.0)
+        } else {
+            self.sc(34.0)
+        }
     }
 
     pub fn is_typing_in_editor(&self) -> bool {
@@ -796,6 +832,24 @@ impl Render for ClipboardAppView {
         self.window_width = w;
         self.window_height = h;
 
+        // 保持详情只读可划词文本域与当前选中文本同步
+        if let Some(item) = self.detail_item.as_ref().filter(|i| i.kind == "text") {
+            let raw_text = item
+                .text
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(item.preview.as_str());
+            if self.detail_viewer_synced_id != item.id
+                || self.detail_viewer_synced_text != raw_text
+            {
+                let owned = raw_text.to_string();
+                self.detail_viewer_synced_id = item.id;
+                self.detail_viewer_synced_text = owned.clone();
+                self.detail_viewer
+                    .update(cx, |state, cx| state.set_value(owned, window, cx));
+            }
+        }
+
         let pal = self.palette();
         let show_preview = self.show_preview_pane_effective();
         let split_w = if show_preview {
@@ -804,12 +858,9 @@ impl Render for ClipboardAppView {
             w
         };
         self.list_viewport_w = (split_w - 14.0).max(160.0);
-        let chrome_overhead = self.sc(if self.settings.minimal_mode { 84.0 } else { 132.0 })
-            + if self.density_scope_hint_visible { self.sc(34.0) } else { 0.0 }
-            + if self.trash.trash_mode { self.sc(38.0) } else { 0.0 }
-            + if self.queue_state.active { self.sc(42.0) } else { 0.0 }
-            + if !self.selection.selected_ids.is_empty() { self.sc(38.0) } else { 0.0 };
-        self.list_viewport_h = (h - chrome_overhead).max(120.0);
+        let top_chrome = self.compute_top_chrome_height_px();
+        let footer_h = self.compute_footer_height_px();
+        self.list_viewport_h = (h - top_chrome - footer_h).max(120.0);
 
         let show_hide_pinned = should_show_hide_pinned_toggle(
             &self.filter_kind,
@@ -860,7 +911,7 @@ impl Render for ClipboardAppView {
                     return;
                 }
                 if this.pin_order.drag_source_row.is_some() {
-                    let local_y = my - (this.window_height - this.list_viewport_h - this.sc(24.0));
+                    let local_y = my - this.compute_top_chrome_height_px();
                     this.update_pin_reorder_drag(local_y, cx);
                     return;
                 }
@@ -895,13 +946,20 @@ impl Render for ClipboardAppView {
                     this.pending_card_drag = None;
                 }),
             )
-            .child(header_bars::render_top_bar(self, pal, &trash_badge, cx))
+            .child(header_bars::render_top_bar(self, pal, &trash_badge, window, cx))
             .when(!self.settings.minimal_mode && !self.trash.trash_mode, |el| {
-                el.child(header_bars::render_filter_bar(self, pal, show_hide_pinned, cx))
+                el.child(header_bars::render_filter_bar(
+                    self,
+                    pal,
+                    show_hide_pinned,
+                    &trash_badge,
+                    cx,
+                ))
             })
-            .when(self.density_scope_hint_visible && !self.trash.trash_mode, |el| {
-                el.child(header_bars::render_density_scope_hint_bar(self, pal, cx))
-            })
+            .when(
+                self.density_scope_hint_visible && !self.trash.trash_mode && !self.settings.minimal_mode,
+                |el| el.child(header_bars::render_density_scope_hint_bar(self, pal, cx)),
+            )
             .when(self.trash.trash_mode, |el| {
                 el.child(header_bars::render_trash_banner(self, pal, &trash_summary, cx))
             })
@@ -960,7 +1018,7 @@ impl Render for ClipboardAppView {
                     }),
             )
             .when(!self.settings.minimal_mode, |el| {
-                el.child(header_bars::render_footer_hints(self, pal))
+                el.child(header_bars::render_footer_hints(self, pal, cx))
             })
             .children(overlays::render_all_overlays(self, pal, &undo_text, cx))
     }
@@ -1001,5 +1059,77 @@ mod tests {
         assert!(detail_src.contains("file-pen-line"));
         assert!(detail_src.contains("\"pencil\""));
         assert!(list_src.contains("\"pencil\""));
+    }
+
+    #[test]
+    fn zero_group_filter_bar_entry_and_i18n_keys_are_valid() {
+        let header_src = include_str!("header_bars.rs");
+        // P0 0 分组死锁守卫：筛选栏必须包含无分组新建入口
+        assert!(header_src.contains("clip-filter-new-group"));
+        assert!(header_src.contains("folder-plus"));
+        assert!(t3k_clipboard_ui_core::protocol::should_show_group_bar(0, true, ""));
+        assert!(!t3k_clipboard_ui_core::protocol::should_show_group_bar(0, false, ""));
+
+        // 5 处曾拼错的 i18n key 绝不可复燃，且所有修复后的 key 在中英文词典中均为非空真实译文
+        for stale in [
+            "hidePinnedToggle",
+            "queuePasteNext",
+            "batchSelectedCount",
+            "batchEnqueueQueue",
+            "actionSetGroup",
+        ] {
+            let tr_call = format!("tr(\"{stale}\")");
+            let tr_fmt_call = format!("tr_fmt(\"{stale}\"");
+            assert!(
+                !header_src.contains(&tr_call) && !header_src.contains(&tr_fmt_call),
+                "stale misspelled i18n key resurfaced: {stale}"
+            );
+        }
+        assert!(header_src.contains("tr(\"queuePasteNextBtn\")"));
+        let zh = LocaleBundle::new("zh-CN", Some(false), HashMap::new());
+        let en = LocaleBundle::new("en-US", Some(false), HashMap::new());
+        for key in [
+            "hidePinnedBtn",
+            "showPinnedBtn",
+            "queuePasteNextBtn",
+            "selectedCount",
+            "selectAll",
+            "sepNewline",
+            "sepBlankLine",
+            "sepSpace",
+            "batchPasteQueue",
+            "batchMoveToGroup",
+            "fixPlacement",
+            "unfixPlacement",
+            "persistedBadge",
+            "hintPlainText",
+            "hintDragKey",
+            "hintDragPaste",
+        ] {
+            assert!(!zh.tr(key).is_empty(), "zh-CN missing key {key}");
+            assert!(!en.tr(key).is_empty(), "en-US missing key {key}");
+        }
+    }
+
+    #[test]
+    fn detail_pane_uses_readonly_ui_primitive_and_list_pane_has_three_densities() {
+        let detail_src = include_str!("detail_pane.rs");
+        assert!(detail_src.contains("t3k_textarea(&view.detail_viewer)"));
+        assert!(detail_src.contains(".readonly(true)"));
+        assert!(detail_src.contains("openImageViewer"));
+        assert!(!detail_src.contains("Textarea::new("));
+
+        let list_src = include_str!("list_pane.rs");
+        assert!(list_src.contains("render_comfortable_card_body"));
+        assert!(list_src.contains("render_standard_card_body"));
+        assert!(list_src.contains("render_compact_card_body"));
+        assert!(list_src.contains("file-pen-line"));
+        assert!(list_src.contains("view.compute_top_chrome_height_px() + (row as f32) * rh"));
+
+        let actions_src = include_str!("actions.rs");
+        assert!(actions_src.contains("is_detail_viewer_focused"));
+
+        let header_src = include_str!("header_bars.rs");
+        assert!(header_src.contains("clip-filter-pills-scroll"));
     }
 }

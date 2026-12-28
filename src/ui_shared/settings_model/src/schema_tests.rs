@@ -468,13 +468,21 @@
         assert_eq!(pic_win.domain, "picasa");
         assert_eq!(default_value(pic_win), json!("overlay"));
 
-        // Keycast 范围与默认值
+        // Keycast 双开关、键盘依赖链与范围默认值
+        assert_eq!(default_value(find_setting_by_id("kc-show-keyboard").unwrap()), json!(true));
+        assert_eq!(default_value(find_setting_by_id("kc-show-mouse").unwrap()), json!(true));
         let kc_font = find_setting_by_id("kc-fontsize").unwrap();
         assert_eq!((kc_font.min_val, kc_font.max_val), (12, 64));
         assert_eq!(default_value(kc_font), json!(36));
         assert_eq!(default_value(find_setting_by_id("kc-duration").unwrap()), json!(2500));
         assert_eq!(default_value(find_setting_by_id("kc-opacity").unwrap()), json!(80));
         assert_eq!(default_value(find_setting_by_id("kc-fn").unwrap()), json!(false));
+        let mut kc_doms = HashMap::new();
+        kc_doms.insert("keycast".to_string(), json!({ "showKeyboard": false, "showMouse": true }));
+        assert!(matches!(evaluate_dependency(&kc_doms, find_setting_by_id("kc-filter").unwrap()), DependencyEval::Disabled(_)));
+        assert_eq!(evaluate_dependency(&kc_doms, find_setting_by_id("kc-fn").unwrap()), DependencyEval::Hidden);
+        assert!(matches!(evaluate_dependency(&kc_doms, find_setting_by_id("kc-merge").unwrap()), DependencyEval::Disabled(_)));
+        assert_eq!(evaluate_dependency(&kc_doms, find_setting_by_id("kc-show-mouse").unwrap()), DependencyEval::Met);
 
         // Spotlight 已去重（模式/波纹/轨迹由可视化工作台呈现），保留热键与域级联动校验
         assert!(find_setting_by_id("spot-mode").is_none());

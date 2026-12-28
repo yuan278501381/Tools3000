@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use t3k_app::constants::APP_VERSION;
 use t3k_app::message_loop::{
-    HostMessageExtensions, TIMER_ID_FOREGROUND_GUARD,
+    HostMessageExtensions, TIMER_ID_CLIPBOARD_DEBOUNCE, TIMER_ID_FOREGROUND_GUARD,
 };
 use t3k_app::{
     ForwardCommand, HostBootConfig, HostCliOptions, HostCompositionRoot, HostMessageContext,
@@ -391,6 +391,8 @@ fn run_host() -> Result<i32, String> {
                     return;
                 }
                 c_timer.poll_foreground_input_guards();
+            } else if timer_id == TIMER_ID_CLIPBOARD_DEBOUNCE {
+                c_timer.on_clipboard_debounce_timer();
             }
         })),
         on_fast_shutdown_extras: Some(Arc::new(move |is_os| {

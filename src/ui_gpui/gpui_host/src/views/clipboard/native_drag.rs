@@ -169,9 +169,17 @@ pub fn build_drag_payload_for_item(item: &ClipboardItemDto, blobs_dir: &Path) ->
                 .filter(|s| !s.is_empty())
                 .unwrap_or(item.preview.as_str());
             out.unicode_text = text.to_string();
-            // 可选富文本 HTML Format 伴随文件（若存在 `<id>.html` 或在 detail 中可扩展）
+            // 可选富文本 HTML Format 伴随文件（优先消费 item.html_file 真实哈希文件名，兼容回退 item_<id>.html）
             if item.has_rich_text && out.html_bytes.len() <= MAX_HTML_BYTES {
-                let html_cand = blobs_dir.join(format!("item_{}.html", item.id));
+                let html_cand = if !item.html_file.is_empty()
+                    && !item.html_file.contains("..")
+                    && !item.html_file.contains('\\')
+                    && !item.html_file.contains('/')
+                {
+                    blobs_dir.join(&item.html_file)
+                } else {
+                    blobs_dir.join(format!("item_{}.html", item.id))
+                };
                 if let Ok(meta) = std::fs::metadata(&html_cand)
                     && meta.is_file() && (meta.len() as usize) <= MAX_HTML_BYTES
                         && let Ok(bytes) = std::fs::read(&html_cand) {
@@ -856,6 +864,7 @@ unsafe extern "system" fn drag_watchdog_timer_proc(_: HWND, _: u32, _: usize, _:
 }
 
 /// 构造异步 `clipboard.startOleDrag` RPC 请求载荷（委派 P1 拉起 P4 `Tools3000_Worker.exe --worker=ole-drag` STA 通道执行，绝不在 GPUI UI 线程同步阻塞调用 `DoDragDrop`）
+#[allow(dead_code)]
 pub fn build_start_ole_drag_rpc_payload(
     item: &ClipboardItemDto,
     blobs_dir: &Path,
@@ -880,6 +889,7 @@ pub fn build_start_ole_drag_rpc_payload(
 }
 
 /// 解析 P1->P4 `clipboard.startOleDrag` 返回结果为 `NativeDragResult`
+#[allow(dead_code)]
 pub fn parse_start_ole_drag_rpc_result(res: &serde_json::Value) -> NativeDragResult {
     let target_root_hwnd = res
         .get("targetRootHwnd")
@@ -911,8 +921,8 @@ pub fn parse_start_ole_drag_rpc_result(res: &serde_json::Value) -> NativeDragRes
     }
 }
 
-/// 测试辅助：同步 COM OLE `DoDragDrop`（生产界面线程已全面迁移至 `clipboard.startOleDrag` 异步 P4 Worker 委派）
-#[allow(dead_code)]
+/// 方案 A：GPUI 同线程原生 COM OLE `DoDragDrop`（含 `AttachThreadInput` 零失焦、16ms 看门狗右键取消、
+/// `HTML`/`PNG`/`CF_UNICODETEXT`/`CF_TEXT`/`CF_HDROP` 全格式与 25+ Web/Electron 宿主智能落点粘贴判定）
 pub fn run_same_thread_ole_drag(
     item: &ClipboardItemDto,
     blobs_dir: &Path,
@@ -1287,5 +1297,27 @@ mod tests {
         assert_eq!(parsed.drop_x, 400);
         assert_eq!(parsed.drop_y, 320);
         assert!(!parsed.need_smart_paste);
+    }
+
+    #[test]
+    fn build_drag_payload_reads_real_hashed_html_file_when_present() {
+        let dir = std::env::temp_dir().join(format!("t3k_drag_html_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let html_bytes = b"Version:0.9\r\nStartFragment:00000032\r\nEndFragment:00000045\r\n<b>hello</b>";
+        std::fs::write(dir.join("abcdef123456.html"), html_bytes).unwrap();
+
+        let item = ClipboardItemDto {
+            id: 99,
+            kind: "text".into(),
+            text: Some("hello".into()),
+            html_file: "abcdef123456.html".into(),
+            has_rich_text: true,
+            ..Default::default()
+        };
+        let payload = build_drag_payload_for_item(&item, &dir);
+        assert_eq!(payload.html_bytes, html_bytes);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -543,7 +543,33 @@ pub fn begin_window_drag_move(hwnd: HWND) {
     }
 }
 
-/// 异步触发 8 向原生 `SC_SIZE` 拖拽缩放（1=N,2=S,3=W,4=E,5=NW,6=NE,7=SW,8=SE）
+/// 8 向无边框缩放方向单一事实源常量（与 Win32 `SC_SIZE + WMSZ_*` 1:1 对齐：
+/// 1=W(0xF001), 2=E(0xF002), 3=N(0xF003), 4=NW(0xF004), 5=NE(0xF005), 6=S(0xF006), 7=SW(0xF007), 8=SE(0xF008)）
+pub const RESIZE_DIR_W: i32 = 1;
+pub const RESIZE_DIR_E: i32 = 2;
+pub const RESIZE_DIR_N: i32 = 3;
+pub const RESIZE_DIR_NW: i32 = 4;
+pub const RESIZE_DIR_NE: i32 = 5;
+pub const RESIZE_DIR_S: i32 = 6;
+pub const RESIZE_DIR_SW: i32 = 7;
+pub const RESIZE_DIR_SE: i32 = 8;
+
+/// 纯函数：将 8 向缩放方向码映射为 Win32 `WM_SYSCOMMAND` `SC_SIZE` `WPARAM`（严格对齐 `WMSZ_*` 1..=8）。
+pub const fn sc_size_wparam_for_resize_dir(dir_code: i32) -> Option<usize> {
+    match dir_code {
+        RESIZE_DIR_W => Some(0xF001),
+        RESIZE_DIR_E => Some(0xF002),
+        RESIZE_DIR_N => Some(0xF003),
+        RESIZE_DIR_NW => Some(0xF004),
+        RESIZE_DIR_NE => Some(0xF005),
+        RESIZE_DIR_S => Some(0xF006),
+        RESIZE_DIR_SW => Some(0xF007),
+        RESIZE_DIR_SE => Some(0xF008),
+        _ => None,
+    }
+}
+
+/// 异步触发 8 向原生 `SC_SIZE` 拖拽缩放（1=W,2=E,3=N,4=NW,5=NE,6=S,7=SW,8=SE）
 pub fn begin_window_drag_resize(hwnd: HWND, dir_code: i32) {
     if hwnd.0.is_null() || !unsafe { IsWindow(Some(hwnd)).as_bool() } || is_window_maximized(hwnd) {
         return;
@@ -551,16 +577,8 @@ pub fn begin_window_drag_resize(hwnd: HWND, dir_code: i32) {
     if !is_primary_mouse_button_down() {
         return;
     }
-    let sc_size: usize = match dir_code {
-        1 => 0xF003,
-        2 => 0xF006,
-        3 => 0xF001,
-        4 => 0xF002,
-        5 => 0xF004,
-        6 => 0xF005,
-        7 => 0xF007,
-        8 => 0xF008,
-        _ => return,
+    let Some(sc_size) = sc_size_wparam_for_resize_dir(dir_code) else {
+        return;
     };
     set_no_activate_mode(hwnd, false);
     emit_host("requestFocus", json!({}));
@@ -1227,7 +1245,7 @@ unsafe fn clip_gpui_subclass_proc_inner(
             if active {
                 if should_emit_window_activated(active, no_activate) {
                     emit_local(LocalWin32Event::FocusChanged(true));
-                    emit_host("windowActivated", json!({}));
+                    emit_host("windowActivated", json!({ "prevHwnd": lparam.0 }));
                 }
             } else {
                 emit_local(LocalWin32Event::FocusChanged(false));
@@ -1305,4 +1323,24 @@ pub fn compute_fallback_centered_origin(width_px: i32, height_px: i32) -> (i32, 
         }
     }
     (240, 140)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn eight_way_resize_codes_match_win32_sc_size_wmsz_constants() {
+        assert_eq!(sc_size_wparam_for_resize_dir(RESIZE_DIR_W), Some(0xF001));
+        assert_eq!(sc_size_wparam_for_resize_dir(RESIZE_DIR_E), Some(0xF002));
+        assert_eq!(sc_size_wparam_for_resize_dir(RESIZE_DIR_N), Some(0xF003));
+        assert_eq!(sc_size_wparam_for_resize_dir(RESIZE_DIR_NW), Some(0xF004));
+        assert_eq!(sc_size_wparam_for_resize_dir(RESIZE_DIR_NE), Some(0xF005));
+        assert_eq!(sc_size_wparam_for_resize_dir(RESIZE_DIR_S), Some(0xF006));
+        assert_eq!(sc_size_wparam_for_resize_dir(RESIZE_DIR_SW), Some(0xF007));
+        assert_eq!(sc_size_wparam_for_resize_dir(RESIZE_DIR_SE), Some(0xF008));
+        assert_eq!(sc_size_wparam_for_resize_dir(0), None);
+        assert_eq!(sc_size_wparam_for_resize_dir(9), None);
+        assert_eq!(sc_size_wparam_for_resize_dir(-1), None);
+    }
 }

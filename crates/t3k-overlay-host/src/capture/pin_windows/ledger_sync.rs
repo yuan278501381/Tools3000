@@ -180,6 +180,8 @@ pub fn notify_host_upsert_pin_bgra(inst: &PinHostInstance) {
         "groupId": inst.group_id,
         "noteText": inst.note_caption.caption,
         "sidecarKey": inst.sidecar_key,
+        "clipboardItemId": inst.clipboard_item_id,
+        "contentHash": inst.content_hash,
         "width": w,
         "height": h,
         "stride": stride,
@@ -261,6 +263,8 @@ pub fn notify_host_update_pin_metadata(inst: &PinHostInstance, force: bool) {
             "groupId": inst.group_id,
             "noteText": inst.note_caption.caption,
             "sidecarKey": inst.sidecar_key,
+            "clipboardItemId": inst.clipboard_item_id,
+            "contentHash": inst.content_hash,
             "rotationDeg": inst.rotation_deg,
             "flipH": inst.flip_h,
             "flipV": inst.flip_v,
@@ -320,6 +324,8 @@ pub fn apply_restored_pins_from_ledger(entries: &[RestoredPinEntry]) {
             &defaults,
         );
         inst.hwnd_raw = existing_hwnd;
+        inst.clipboard_item_id = rec.clipboard_item_id;
+        inst.content_hash = rec.content_hash.clone();
         inst.rotation_deg = rec.rotation_deg.rem_euclid(360);
         inst.flip_h = rec.flip_h;
         inst.flip_v = rec.flip_v;

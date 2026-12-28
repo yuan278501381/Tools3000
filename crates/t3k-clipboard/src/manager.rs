@@ -76,6 +76,7 @@ pub struct ClipboardSettings {
     pub last_y: i32,
     pub last_monitor_device: String,
     pub lock_window_bounds: bool,
+    pub split_ratio: f32,
     pub excluded_apps: String,
     /// 同底图再标注图片入库策略：`append` 或 `replace_base`。
     pub same_base_image_policy: SameBaseImagePolicy,
@@ -130,6 +131,7 @@ impl Default for ClipboardSettings {
             last_y: 0,
             last_monitor_device: String::new(),
             lock_window_bounds: false,
+            split_ratio: 0.56,
             excluded_apps: DEFAULT_EXCLUDED_APPS_CSV.to_string(),
             same_base_image_policy: SameBaseImagePolicy::ReplaceBase,
             paste_queue_paste_hotkey: "Alt+Q".to_string(),
@@ -195,6 +197,15 @@ impl ClipboardManager {
             .clone()
     }
 
+    /// 从配置存储的 `/clipboard` JSON 对象增量回灌设置并同步至底层存储策略。
+    pub fn hydrate_from_config_value(&self, config_val: &Value) -> ClipboardSettings {
+        let mut next = self.get_settings();
+        if config_val.is_object() {
+            ClipboardModule::apply_settings_patch(&mut next, config_val);
+        }
+        self.update_settings(next)
+    }
+
     pub fn update_settings(&self, mut next: ClipboardSettings) -> ClipboardSettings {
         next.max_items = next
             .max_items
@@ -205,6 +216,15 @@ impl ClipboardManager {
         next.window_position_mode = normalize_window_position_mode(&next.window_position_mode);
         next.list_density_by_category =
             normalize_density_by_category(&next.list_density_by_category);
+        next.split_ratio = if next.split_ratio.is_finite() {
+            next.split_ratio.clamp(0.30, 0.75)
+        } else {
+            0.56
+        };
+        next.window_width_dip = next.window_width_dip.clamp(380, 2400);
+        next.single_pane_width_dip = next.single_pane_width_dip.clamp(380, 1200);
+        next.split_pane_width_dip = next.split_pane_width_dip.clamp(540, 2400);
+        next.window_height_dip = next.window_height_dip.clamp(360, 1600);
 
         {
             let mut store = self.store.lock().unwrap_or_else(|p| p.into_inner());
@@ -506,31 +526,98 @@ impl ClipboardManager {
     }
 
     pub fn move_pinned_item(&self, id: u64, action: i32, visible_pinned_ids: &[u64]) -> bool {
-        self.store
+        let ok = self
+            .store
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .move_pinned_item(id, action, visible_pinned_ids)
+            .move_pinned_item(id, action, visible_pinned_ids);
+        if ok {
+            self.event_bus.publish(&ClipboardHistoryChangedEvent {
+                reason: "move_pinned_item".to_string(),
+                item_id: Some(id),
+            });
+        }
+        ok
     }
 
     pub fn reorder_pinned_item(&self, drag_id: u64, target_id: u64, insert_after: bool) -> bool {
-        self.store
+        let ok = self
+            .store
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .reorder_pinned_item(drag_id, target_id, insert_after)
+            .reorder_pinned_item(drag_id, target_id, insert_after);
+        if ok {
+            self.event_bus.publish(&ClipboardHistoryChangedEvent {
+                reason: "reorder_pinned_item".to_string(),
+                item_id: Some(drag_id),
+            });
+        }
+        ok
+    }
+
+    /// 将指定条目浮顶刷新时间戳（用于 `promoteOnPaste` 粘贴后浮顶契约）。
+    pub fn touch_item(&self, id: u64, now_ms: u64) -> bool {
+        let ok = self
+            .store
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .touch_item(id, now_ms);
+        if ok {
+            self.event_bus.publish(&ClipboardHistoryChangedEvent {
+                reason: "touch_item".to_string(),
+                item_id: Some(id),
+            });
+        }
+        ok
     }
 
     pub fn update_item_text(&self, id: u64, new_text: &str) -> bool {
-        self.store
+        let ok = self
+            .store
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .update_item_text(id, new_text)
+            .update_item_text(id, new_text);
+        if ok {
+            self.event_bus.publish(&ClipboardHistoryChangedEvent {
+                reason: "update_item_text".to_string(),
+                item_id: Some(id),
+            });
+        }
+        ok
     }
 
     pub fn set_item_note(&self, id: u64, note: &str) -> bool {
-        self.store
+        let ok = self
+            .store
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .set_item_note(id, note)
+            .set_item_note(id, note);
+        if ok {
+            self.event_bus.publish(&ClipboardHistoryChangedEvent {
+                reason: "set_item_note".to_string(),
+                item_id: Some(id),
+            });
+        }
+        ok
+    }
+
+    /// 按图片内容哈希批量同步备注（供屏幕贴图 -> 剪贴板 `ClipboardNoteSync` 双向回流）。
+    pub fn set_note_by_content_hash(&self, content_hash: &str, note: &str) -> u32 {
+        if content_hash.trim().is_empty() {
+            return 0;
+        }
+        let updated = self
+            .store
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .set_note_by_content_hash(content_hash, note);
+        if updated > 0 {
+            self.event_bus.publish(&ClipboardHistoryChangedEvent {
+                reason: "set_note_by_content_hash".to_string(),
+                item_id: None,
+            });
+        }
+        updated
     }
 
     /// 删除单条记录，并通过 `EventBus` 发布 `ClipboardImagesDeletedEvent` 联动清理 Sidecar。
@@ -600,17 +687,33 @@ impl ClipboardManager {
     }
 
     pub fn restore_trash_items(&self, ids: &[u64]) -> u32 {
-        self.store
+        let count = self
+            .store
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .restore_trash_items(ids)
+            .restore_trash_items(ids);
+        if count > 0 {
+            self.event_bus.publish(&ClipboardHistoryChangedEvent {
+                reason: "restore_trash_items".to_string(),
+                item_id: None,
+            });
+        }
+        count
     }
 
     pub fn restore_all_trash(&self) -> u32 {
-        self.store
+        let count = self
+            .store
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .restore_all_trash()
+            .restore_all_trash();
+        if count > 0 {
+            self.event_bus.publish(&ClipboardHistoryChangedEvent {
+                reason: "restore_all_trash".to_string(),
+                item_id: None,
+            });
+        }
+        count
     }
 
     pub fn purge_trash_items(&self, ids: &[u64]) -> u32 {
@@ -684,10 +787,18 @@ impl ClipboardManager {
     }
 
     pub fn set_items_group(&self, ids: &[u64], group_id: &str) -> u32 {
-        self.store
+        let updated = self
+            .store
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .set_items_group(ids, group_id)
+            .set_items_group(ids, group_id);
+        if updated > 0 {
+            self.event_bus.publish(&ClipboardHistoryChangedEvent {
+                reason: "set_items_group".to_string(),
+                item_id: None,
+            });
+        }
+        updated
     }
 
     pub fn get_stats_json(&self) -> Value {
@@ -752,14 +863,44 @@ impl ClipboardManager {
     }
 }
 
+pub type SettingsUpdatedHook = Arc<dyn Fn(&ClipboardSettings) + Send + Sync>;
+pub type ShowWindowHook = Arc<dyn Fn() + Send + Sync>;
+pub type OpenDataDirHook = Arc<dyn Fn(&Path) -> bool + Send + Sync>;
+pub type CaptureFixedPlacementHook = Arc<dyn Fn() -> (bool, ClipboardSettings) + Send + Sync>;
+pub type ItemNoteChangedHook = Arc<dyn Fn(u64, &str) + Send + Sync>;
+pub type PasteQueueActionHook = Arc<dyn Fn(&Value) -> Value + Send + Sync>;
+pub type PasteQueueStateChangedHook = Arc<dyn Fn(&Value) + Send + Sync>;
+
+/// 宿主注入回调契约（遵循依赖倒置原则 DIP：`t3k-clipboard` 零反向依赖 `t3k-app`/UI/IPC）。
+#[derive(Clone, Default)]
+pub struct ClipboardHostHooks {
+    pub on_settings_updated: Option<SettingsUpdatedHook>,
+    pub on_show_window: Option<ShowWindowHook>,
+    pub on_open_data_dir: Option<OpenDataDirHook>,
+    pub on_capture_fixed_placement: Option<CaptureFixedPlacementHook>,
+    pub on_item_note_changed: Option<ItemNoteChangedHook>,
+    pub on_paste_queue_next: Option<PasteQueueActionHook>,
+    pub on_paste_queue_auto_fill_tab: Option<PasteQueueActionHook>,
+    pub on_paste_queue_state_changed: Option<PasteQueueStateChangedHook>,
+}
+
 /// `t3k-clipboard` OCP 功能模块扩展接入（注册 `clipboard.*` 与 `history.*` 全套强类型 RPC）。
 pub struct ClipboardModule {
     manager: Arc<ClipboardManager>,
+    hooks: ClipboardHostHooks,
 }
 
 impl ClipboardModule {
     pub fn new(manager: Arc<ClipboardManager>) -> Self {
-        Self { manager }
+        Self {
+            manager,
+            hooks: ClipboardHostHooks::default(),
+        }
+    }
+
+    pub fn with_host_hooks(mut self, hooks: ClipboardHostHooks) -> Self {
+        self.hooks = hooks;
+        self
     }
 
     pub fn open_in(data_dir: PathBuf, event_bus: Arc<EventBus>) -> Self {
@@ -770,7 +911,7 @@ impl ClipboardModule {
         &self.manager
     }
 
-    fn apply_settings_patch(cur: &mut ClipboardSettings, payload: &Value) {
+    pub fn apply_settings_patch(cur: &mut ClipboardSettings, payload: &Value) {
         if let Some(v) = payload.get("enabled").and_then(Value::as_bool) {
             cur.enabled = v;
         }
@@ -876,6 +1017,23 @@ impl ClipboardModule {
         if let Some(v) = payload.get("fixedMonitorDevice").and_then(Value::as_str) {
             cur.fixed_monitor_device = v.to_string();
         }
+        if let Some(v) = payload.get("lastX").and_then(Value::as_i64) {
+            cur.last_x = v as i32;
+        }
+        if let Some(v) = payload.get("lastY").and_then(Value::as_i64) {
+            cur.last_y = v as i32;
+        }
+        if let Some(v) = payload.get("hasLastAnchor").and_then(Value::as_bool) {
+            cur.has_last_anchor = v;
+        }
+        if let Some(v) = payload.get("lastMonitorDevice").and_then(Value::as_str) {
+            cur.last_monitor_device = v.to_string();
+        }
+        if let Some(v) = payload.get("splitRatio").and_then(Value::as_f64)
+            && v.is_finite()
+        {
+            cur.split_ratio = (v as f32).clamp(0.30, 0.75);
+        }
         if let Some(v) = payload.get("listDensity").and_then(Value::as_str) {
             cur.list_density = normalize_list_density(v);
         }
@@ -884,6 +1042,25 @@ impl ClipboardModule {
             .and_then(Value::as_bool)
         {
             cur.remember_density_per_category = v;
+        }
+        if let Some(obj) = payload
+            .get("listDensityByCategory")
+            .and_then(Value::as_object)
+        {
+            let mut next_map = HashMap::new();
+            for (k, v) in obj {
+                if let Some(s) = v.as_str() {
+                    next_map.insert(k.clone(), s.to_string());
+                }
+            }
+            cur.list_density_by_category = normalize_density_by_category(&next_map);
+        }
+        if payload
+            .get("resetListDensityByCategory")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
+            cur.list_density_by_category.clear();
         }
         if let Some(v) = payload.get("hoverPreviewMode").and_then(Value::as_str) {
             cur.hover_preview_mode = normalize_hover_preview_mode(v);
@@ -896,6 +1073,21 @@ impl ClipboardModule {
         }
         if let Some(v) = payload.get("sameBaseImagePolicy").and_then(Value::as_str) {
             cur.same_base_image_policy = SameBaseImagePolicy::parse_loose(v);
+        }
+        if let Some(v) = payload.get("pasteQueuePasteHotkey").and_then(Value::as_str) {
+            cur.paste_queue_paste_hotkey = v.to_string();
+        }
+        if let Some(v) = payload
+            .get("pasteQueueRecordHotkey")
+            .and_then(Value::as_str)
+        {
+            cur.paste_queue_record_hotkey = v.to_string();
+        }
+        if let Some(v) = payload
+            .get("pasteQueueAutoFillHotkey")
+            .and_then(Value::as_str)
+        {
+            cur.paste_queue_auto_fill_hotkey = v.to_string();
         }
         if let Some(v) = payload.get("pasteQueueHijackCtrlV").and_then(Value::as_bool) {
             cur.paste_queue_hijack_ctrl_v = v;
@@ -963,6 +1155,7 @@ impl FeatureModule for ClipboardModule {
         })?;
 
         let mgr = Arc::clone(&self.manager);
+        let on_settings_upd = self.hooks.on_settings_updated.clone();
         router.register_fn(MODULE_ID, "clipboard.updateSettings", move |req| {
             if !req.payload.is_object() {
                 return Err(RpcError::new("INVALID_PARAMS", "invalid payload"));
@@ -970,6 +1163,9 @@ impl FeatureModule for ClipboardModule {
             let mut next = mgr.get_settings();
             Self::apply_settings_patch(&mut next, &req.payload);
             let updated = mgr.update_settings(next);
+            if let Some(cb) = &on_settings_upd {
+                cb(&updated);
+            }
             Ok(json!({ "success": true, "settings": updated }))
         })?;
 
@@ -1050,6 +1246,7 @@ impl FeatureModule for ClipboardModule {
         })?;
 
         let mgr = Arc::clone(&self.manager);
+        let on_note = self.hooks.on_item_note_changed.clone();
         router.register_fn(MODULE_ID, "clipboard.setNote", move |req| {
             let id = req.payload.get("id").and_then(Value::as_u64).unwrap_or(0);
             let note = req
@@ -1058,39 +1255,77 @@ impl FeatureModule for ClipboardModule {
                 .and_then(Value::as_str)
                 .unwrap_or_default();
             let ok = mgr.set_item_note(id, note);
+            if ok && let Some(cb) = &on_note {
+                cb(id, note);
+            }
             Ok(json!({ "success": ok, "id": id }))
         })?;
 
         let mgr = Arc::clone(&self.manager);
+        let on_show = self.hooks.on_show_window.clone();
         router.register_fn(MODULE_ID, "clipboard.showWindow", move |_req| {
+            if let Some(cb) = &on_show {
+                cb();
+            }
             Ok(json!({ "success": true, "enabled": mgr.get_settings().enabled }))
         })?;
 
         let mgr = Arc::clone(&self.manager);
+        let on_open_dir = self.hooks.on_open_data_dir.clone();
         router.register_fn(MODULE_ID, "clipboard.openDataDir", move |_req| {
+            let dir = mgr.data_dir();
+            let opened = on_open_dir.as_ref().map(|cb| cb(dir)).unwrap_or(true);
             Ok(json!({
-                "success": true,
-                "dataDir": mgr.data_dir().to_string_lossy(),
+                "success": opened,
+                "dataDir": dir.to_string_lossy(),
             }))
         })?;
 
         let mgr = Arc::clone(&self.manager);
+        let on_cap_fixed = self.hooks.on_capture_fixed_placement.clone();
         router.register_fn(MODULE_ID, "clipboard.captureFixedPlacement", move |_req| {
+            if let Some(cb) = &on_cap_fixed {
+                let (captured, settings) = cb();
+                return Ok(json!({
+                    "success": true,
+                    "captured": captured,
+                    "windowPositionMode": settings.window_position_mode,
+                    "hasFixedAnchor": settings.has_fixed_anchor,
+                    "settings": settings,
+                }));
+            }
             let s = mgr.get_settings();
             Ok(json!({
                 "success": true,
+                "captured": false,
                 "windowPositionMode": s.window_position_mode,
                 "hasFixedAnchor": s.has_fixed_anchor,
+                "settings": s,
             }))
         })?;
 
         let mgr = Arc::clone(&self.manager);
+        let on_reset_upd = self.hooks.on_settings_updated.clone();
         router.register_fn(MODULE_ID, "clipboard.resetPlacement", move |_req| {
             let mut s = mgr.get_settings();
             s.window_position_mode = "follow_mouse".to_string();
             s.has_fixed_anchor = false;
             s.has_last_anchor = false;
+            s.fixed_x = 0;
+            s.fixed_y = 0;
+            s.fixed_monitor_device.clear();
+            s.last_x = 0;
+            s.last_y = 0;
+            s.last_monitor_device.clear();
+            s.lock_window_bounds = false;
+            s.window_width_dip = 760;
+            s.single_pane_width_dip = 420;
+            s.split_pane_width_dip = 760;
+            s.window_height_dip = 560;
             let updated = mgr.update_settings(s);
+            if let Some(cb) = &on_reset_upd {
+                cb(&updated);
+            }
             Ok(json!({ "success": true, "settings": updated }))
         })?;
 
@@ -1100,6 +1335,12 @@ impl FeatureModule for ClipboardModule {
         })?;
 
         let mgr = Arc::clone(&self.manager);
+        router.register_fn(MODULE_ID, "clipboard.getPasteQueueState", move |_req| {
+            Ok(mgr.paste_queue().to_json())
+        })?;
+
+        let mgr = Arc::clone(&self.manager);
+        let on_pq_change = self.hooks.on_paste_queue_state_changed.clone();
         router.register_fn(MODULE_ID, "clipboard.pasteQueue.enqueueSplitLines", move |req| {
             let text = req
                 .payload
@@ -1112,19 +1353,75 @@ impl FeatureModule for ClipboardModule {
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
             let added = mgr.paste_queue().enqueue_split_lines(text, append);
-            Ok(json!({ "success": true, "added": added, "state": mgr.paste_queue().to_json() }))
+            let state = mgr.paste_queue().to_json();
+            if let Some(cb) = &on_pq_change {
+                cb(&state);
+            }
+            Ok(json!({ "success": true, "added": added, "state": state }))
         })?;
 
         let mgr = Arc::clone(&self.manager);
+        let on_pq_change = self.hooks.on_paste_queue_state_changed.clone();
         router.register_fn(MODULE_ID, "clipboard.pasteQueue.toggleRecording", move |_req| {
             let recording = mgr.paste_queue().toggle_recording();
-            Ok(json!({ "success": true, "recording": recording, "state": mgr.paste_queue().to_json() }))
+            let state = mgr.paste_queue().to_json();
+            if let Some(cb) = &on_pq_change {
+                cb(&state);
+            }
+            Ok(json!({ "success": true, "recording": recording, "state": state }))
         })?;
 
         let mgr = Arc::clone(&self.manager);
+        let on_pq_change = self.hooks.on_paste_queue_state_changed.clone();
+        router.register_fn(MODULE_ID, "clipboard.togglePasteQueueRecording", move |_req| {
+            let _ = mgr.paste_queue().toggle_recording();
+            let state = mgr.paste_queue().to_json();
+            if let Some(cb) = &on_pq_change {
+                cb(&state);
+            }
+            Ok(state)
+        })?;
+
+        let mgr = Arc::clone(&self.manager);
+        let on_pq_change = self.hooks.on_paste_queue_state_changed.clone();
         router.register_fn(MODULE_ID, "clipboard.pasteQueue.clear", move |_req| {
             mgr.paste_queue().clear();
-            Ok(json!({ "success": true, "state": mgr.paste_queue().to_json() }))
+            let state = mgr.paste_queue().to_json();
+            if let Some(cb) = &on_pq_change {
+                cb(&state);
+            }
+            Ok(json!({ "success": true, "state": state }))
+        })?;
+
+        let mgr = Arc::clone(&self.manager);
+        let on_pq_change = self.hooks.on_paste_queue_state_changed.clone();
+        router.register_fn(MODULE_ID, "clipboard.clearPasteQueue", move |_req| {
+            mgr.paste_queue().clear();
+            let state = mgr.paste_queue().to_json();
+            if let Some(cb) = &on_pq_change {
+                cb(&state);
+            }
+            Ok(state)
+        })?;
+
+        let mgr = Arc::clone(&self.manager);
+        let on_pq_next = self.hooks.on_paste_queue_next.clone();
+        router.register_fn(MODULE_ID, "clipboard.pasteQueueNext", move |req| {
+            if let Some(cb) = &on_pq_next {
+                return Ok(cb(&req.payload));
+            }
+            let _ = mgr.paste_queue().consume_next();
+            Ok(mgr.paste_queue().to_json())
+        })?;
+
+        let mgr = Arc::clone(&self.manager);
+        let on_pq_af = self.hooks.on_paste_queue_auto_fill_tab.clone();
+        router.register_fn(MODULE_ID, "clipboard.pasteQueueAutoFillTab", move |req| {
+            if let Some(cb) = &on_pq_af {
+                return Ok(cb(&req.payload));
+            }
+            let _ = mgr.drain_paste_queue_auto_fill_tab();
+            Ok(mgr.paste_queue().to_json())
         })?;
 
         // ── history.* ──

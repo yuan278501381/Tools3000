@@ -3743,7 +3743,15 @@
     "animOptSlide": "Scorri",
     "animOptPop": "Pop",
     "animOptFade": "Dissolvenza",
-    "animOptNone": "Nessuna"
+    "animOptNone": "Nessuna",
+    "showMouse": "Mostra input del mouse (mouse vettoriale)",
+    "showMouseDesc": "Mostra clic sinistro, destro e centrale e scorrimento su/giù con un mouse vettoriale.",
+    "bothMutedShort": "Entrambi disattivi",
+    "bothChannelsMutedTip": "Sia la tastiera sia il mouse sono disattivati. L'overlay resta silenzioso mentre il modulo rimane attivo; attiva almeno uno dei due per riprendere.",
+    "testBothMutedToast": "Tastiera e mouse sono entrambi disattivati. Attivane almeno uno prima di testare.",
+    "channelSummaryBoth": "Canali: Tastiera + Mouse",
+    "channelSummaryKeyboardOnly": "Canale: Solo tastiera",
+    "channelSummaryMouseOnly": "Canale: Solo mouse"
   },
   "quicklook": {
     "emptyTitle": "Seleziona un file in Esplora file e premi Spazio",

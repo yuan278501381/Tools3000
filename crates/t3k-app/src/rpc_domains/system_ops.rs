@@ -706,6 +706,9 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
             "keyboardremapper" | "keyboard_remapper" => "keyboard_remapper",
             "filelocksmith" | "file_locksmith" => "file_locksmith",
             "picasaviewer" | "picasa_viewer" => "picasa_viewer",
+            "keycast" => "keycast",
+            "clipboard" => "clipboard",
+            "spotlight" => "spotlight",
             _ => raw_id.trim(),
         };
         let ptr = format!("/plugins/{canonical_id}/enabled");
@@ -721,6 +724,12 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
             }
             "spotlight" => {
                 let _ = cfg_plug.set_value("/spotlight/enabled", json!(enabled));
+            }
+            "keycast" => {
+                let _ = cfg_plug.set_value("/keycast/enabled", json!(enabled));
+                let _ = cfg_plug.set_value("/general/keycastEnabled", json!(enabled));
+                sync_plug.on_config_key_changed("/keycast/enabled");
+                coord_plug.flush_persisted_config_now();
             }
             "clipboard" => {
                 let _ = cfg_plug.set_value("/clipboard/enabled", json!(enabled));
