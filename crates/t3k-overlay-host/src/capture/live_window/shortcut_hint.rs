@@ -676,7 +676,7 @@ fn present_hint_window(
         rect,
         false,
         true,
-        true,
+        false, // WDA_NONE: 1:1 对齐 ShortcutHintOverlay.cpp:549-550 零隐私防截策略，杜绝黑框
         0,
     )?;
     HINT_HWND.store(hwnd.0 as isize, Ordering::Release);

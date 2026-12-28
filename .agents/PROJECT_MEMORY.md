@@ -28,6 +28,16 @@
 
 ## 1. 近期核心架构决策与业务暗坑记录 (`v1.7.18` ~ `v1.7.25+`)
 
+### [2026-12-28] 历史剪贴板 1:1 界面与全量功能重构、方案 A 同线程 OLE 拖拽、按键回显 1:1 还原及拟物鼠标与双开关 (`feat/rust-full-rewrite`)
+- **1. 历史剪贴板 1:1 对齐 `main` (`v1.7.25`) + 方案 A 同线程原生 COM OLE 拖放 (`t3k-clipboard`, `t3k-clipboard-ui-core`, `t3k-app/{clipboard_ui_bridge/,clipboard_win32.rs,pin_ledger_bridge.rs,runtime_wiring.rs}`, `t3k-overlay-host/overlays/clipboard_hover_preview.rs`, `gpui_host/views/clipboard/*`)**:
+  - **P0 协议/采集/写回/持久化闭环**：修复 8 向缩放 `RESIZE_DIR_*` 单源常量对齐 `0xF001..0xF008` 彻底消除 6 方向错乱；修复 0 分组死锁（筛选栏露出新建分组与窄窗可滚动防裁切）及 5 处拼错 i18n Key；打通图片采集（无损保留原生 PNG Alpha、32bpp DIB 白底合成、`CF_SYLK`/`CF_DIF` 表格保护、截图直通精准 `sequenceNumber`）、真实 `source_app` 采集与隐私排除、85ms 后缘去抖补采 (`TIMER_ID_CLIPBOARD_DEBOUNCE=0x455E`)、全格式写回（24bpp 白底 `CF_DIB` + `PNG` + `CF_HDROP` + `HTML`/`RTF` + `CF_UNICODETEXT`）及 `autoPaste:false`/`plainText`/`promoteOnPaste`；补齐全部 38 条前后端协议断链、`showEpoch` 竞态防误关、P4 `ShellDialogRequest` 另存为协议对齐 + `hideOnBlur` 抑制、真实 `MarkupSidecarStore` SHA-256 探测、`queueAutoFillTab` 逐条消费进度与急停保留、剪贴板 <-> 屏幕贴图双向 `ClipboardNoteSync`（覆盖 F2 先 `upsertBgraFrame` 后 `updateMetadata` 时序）及 `/clipboard` <-> `/plugins/clipboard/enabled` 双向防回滚；
+  - **方案 A 原生拖放**：回归 `Tools3000_GpuiHost.exe`（Medium-IL 物理独立进程）同线程 COM OLE `DoDragDrop`（含 `AttachThreadInput`、16ms 看门狗、右键取消、真实哈希 `html_file` 富文本拖出），修复 `nativeDragFinished` 状态码 (`1=CANCELLED/2=DROPPED_BY_OLE/3=NEED_SMART_PASTE`) + `sourceHwnd` 自粘防呆与 25 款浏览器/AI IDE 智能落点粘贴；
+  - **视觉与交互还原**：1:1 恢复顶栏拖窗手柄带与精简布局、三档独立密度卡片（含多行折行、备注胶囊、`×N`、色块 HEX+原文、来源应用胶囊）、队列芯片条、多选全选与本地化分隔符、`detail_viewer` 只读框选复制并隔离列表快捷键、动态右优先三分型悬停大图窗（后台异步解码+双线性降采样+补加顶栏偏移）。
+- **2. 按键回显 1:1 还原 + 纯 D2D 矢量拟物鼠标回显 + 键盘/鼠标独立双开关 (`t3k-keycast`, `t3k-hooks/mouse_hook.rs`, `t3k-app/{keycast_bridge.rs,runtime_wiring.rs,rpc_domains/system_ops.rs}`, `t3k-overlay-host/overlays/{keycast_overlay.rs,keycast_glyphs.rs,keycast_mouse_widget.rs}`, `settings_model/schema.rs`, `gpui_host/views/settings_control/keycast.rs`, `i18n/locales/*.json` 16 语种)**:
+  - **配置单源与双开关**：总开关严格仅保留在「功能模块」页（修通 `plugins.setEnabled("keycast")` 大小写归一化 + 写盘 + 广播 P3）；新增 `showKeyboard` / `showMouse`（默认 `true`，兼容老配置双开、支持各自单独关闭、键盘专属项依赖 `kc-show-keyboard`）；启动从 `/keycast` 回灌，`keycast.*` RPC 全量写盘并广播 P3；修复 `onlyShortcuts` 覆写 `filterMode`、P1/P3 跨进程时钟域 56 年差（统一 P3 本地 `now_epoch_ms()`）与双状态机冲突；
+  - **键盘 1:1 还原**：修复胶囊按用户 `backgroundColor`/`opacity` 与行级 `alpha` 同步淡出、主键无底框视觉层次、12 种手绘 D2D 矢量图标（`keycast_glyphs.rs`）、连击 `×N` 弹簧缩放、完整 VK/AltGr（按 `0x21D`/`0x02xx` 扫描码，不误伤注入 `Ctrl+Alt+T`）、纯双修饰组合松手发射（消除三键幽灵胶囊）、多屏 `Alt + 左键` 拖拽按目标显示器夹紧与行寿命续期、全屏游戏与录屏停靠；
+  - **纯 D2D 矢量拟物鼠标 (`keycast_mouse_widget.rs`)**：单一实时多通道并发状态机替代旧波纹队列，纯矢量垂直人体工学鼠身（左键主题主色、右键暖琥珀 `#F59E0B`、中键翠绿 `#10B981`、滚轮上滑/下滑滑块位移+双层矢量箭头脉冲、连击 `×N`、高对比 WCAG AAA）；`mouse_hook.rs` 跳过 `TAG_INTERNAL_MOUSE`/`TAG_REMAPPER_OUTPUT` 防手势回放误闪并区分纵/横滚轮；P1 无锁 64 位单调时钟 CAS 纯鼠标冷唤醒 P3；P3 补齐 `host_context_bits` Bit 5/6/11/12/16 截屏静默、切离隐私应用同步刷新前景上下文、触控板微 delta 防抖、`GetAsyncKeyState` 物理电平防卡键、`dirty` 末帧清残影及精准自拖拽屏蔽；设置页九宫格沙盘联动展示迷你键帽与迷你拟物鼠标并完成 16 语种全量门禁与视觉快照验收。
+
 ### [2026-12-28] 根治开机/锁屏/待机后全仓手势不可见 P0 锁死与 DComp/Layered/冷唤醒 7 项隐患 (`feat/rust-full-rewrite`)
 - **P0 决定性根因（锁屏/Modern Standby/唤醒导致 `POWER_SUSPENDED` 永久锁死）**：
   - 原 `t3k-app/src/main.rs` 的 `on_emergency_input_flush` 错误将 `POWER_SUSPENDED` 置为 `true`，而 `WM_WTSSESSION_CHANGE(WTS_SESSION_LOCK)` 先清 0 后调用 `emergency_flush` 置 `true`、`WTS_SESSION_UNLOCK` 直接空返回永不清零；`WM_POWERBROADCAST` 唤醒分支又硬编码 `had_active=true` 导致唤醒瞬间再次触发 `emergency_flush` 反手重锁，造成实机开机 44s 首次经历安全桌面/S0ix 后所有 `WH_MOUSE_LL`/`WH_KEYBOARD_LL` 永久旁路（仅 `RegisterHotKey` 幸存）。
@@ -465,3 +475,26 @@
 7. **To Do 世界级 UI/UX 双层融合待办汇总驾驶舱与智能视图补强**：
    - 第一层补齐所有跨清单智能视图三要素（所属客户/清单微胶囊 + 子步骤进度 + 含星期几/精准逾期天数到期日）、「已计划」完整 5 段 MECE 折叠（含「未来」）、以及「全部任务」有排期优先按客户折叠分组；
    - 第二层顶栏 `导入待办` 左侧新增不挤占侧栏的 `汇总` 按钮进入驾驶舱，采用「左 4 大盘状态 | 右 5 完整 MECE 时间轴（已逾期/今天/明天/一周内/未来 + 可点组头已计划）」双区 Bento 数字卡、下方按客户/时间/状态三视角可切折叠分组与原位勾选/详情编辑。
+
+
+### 10. `v1.7.25` 纯 Rust 全栈重构 (`feat/rust-full-rewrite`) 面向 5000 名线上用户的全量 1:1 对齐、根因修复与 8/8 签名交付（2026-12-29）
+1. **硬件分级治理与零残留 GPU/内存水位控制 (`t3k-system`, `t3k-graphics`, `t3k-app`, `src/viewer`)**：
+   - 新增 `SystemResourceProfileSnapshot`（低内存 <=8GB=15s / 均衡 16GB=25s / 高配 >=32GB=45s）、`keep_warm` 保活策略、低内存资源通知、HDD 零换页保护（覆盖 `t3k-app` 与 P6 看图器 `src/viewer/src/app.rs` 调用 `trim_working_set_guarded(false, false)`）及静默水位守卫；
+   - `SharedGpuContext::release_idle_devices_if_unused` 严格在 5 个接口（`d2d_device` / `d2d_context` / `d3d_device` / `d3d_context` / `dxgi_device`）引用归 0 后方彻底释放 D2D/D3D 闲置设备。
+2. **历史剪贴板 (`Tools3000_GpuiHost.exe` + `t3k-app`)**：
+   - 修复遮挡场景下复按全局热键（`Alt+V`）Z-Order 重举问题（`TopMost` 强制重申 + 置前唤醒）；
+   - 引入 `Condvar` 握手消除首次冷启并发竞态；建立 `TopBarLayoutPlan` 防首次唤起顶栏控件遮挡，保持 Medium-IL 原生 OLE 拖放。
+3. **截图工具栏、箭头交互、长截图与 OCR/翻译 1:1 对齐 (`t3k-overlay-host`)**：
+   - 消除工具栏图标渲染双重 `0.63x` 缩水，恢复 1:1 清晰矢量图标；抽离 `cursor_policy.rs` 统一接管 `WM_SETCURSOR` 精确区分选区外/角点手柄/选区内拖拽/工具栏手型；
+   - 补齐选中箭头后在选区内/手柄的拖拽移动与滚轮交互；加固长截图 4 模式（手动垂直、自动滚动、横向、全向 + 撤销）与贴图二次标注；对齐截图原位翻译、QR 码弹窗、独立 OCR 结果窗及贴图翻译条。
+4. **按键回显 (`Keycast`) 零黑框、零内存暴涨与文本截断根治 (`t3k-keycast`, `t3k-overlay-host`)**：
+   - 4 处 `ULW_ALPHA` 分层窗统一设为 `WDA_NONE`（`keycast_overlay` / `annotator_overlay` / `gesture_hotzone` / `recording_countdown`），根治 `1804x376` 纯黑矩形遮罩与录屏/截屏冻屏残留（冻屏期自动隐藏）；
+   - 修复高频连按 `Ctrl+F` 单次重绘分配大尺寸位图导致的 60MB 内存暴涨（R7 实测基准 `274.58 MB`，连按峰值 `275.22 MB` 增量仅 `+0.64 MB`，淡出后回落至 `233 MB`）；
+   - 引入 DirectWrite `SetTrimming` 省略号（`...`）根治超长按键组合文本溢出裁切。
+5. **全功能对齐、托管日志与本地统计 Schema 1:1 修复 (`t3k-app`, `t3k-service`, `t3k-translate`, `t3k-hooks`, `t3k-window-manager`, `gpui_host`)**：
+   - WindowKit 已并入 `Tools3000_Overlay.exe`（清理残留 `Tools3000_WindowKit.exe` 探测/提示），补齐托管日志 `window_kit.log`（含 `TraceId` 链路与 0 ERROR/WARN）；
+   - 1:1 对齐 `stats/stats.json` 顶层 `<YYYY-MM-DD>` 本地日期 Schema（Win32 `kernel32!GetLocalTime` 消除 UTC+8 凌晨跨天差）与统一 `flush_stats_ledger_to_disk` 落盘入口（修复 `record_key_down` / `record_key_up` 匹配与旧版 `stats.json` / `input_stats.json` 三级回退读取）；
+   - 补齐 `hotkey.rebind` 先验后落盘与域镜像联动、`quicklook` 第 9 适配器 `contextMenuPreview` 联动、`plugins.setEnabled` 同步 `gesture`/`search`/`capture` 与热键 `feature_enabled`、`translate.convertChineseScript` 双向契约、翻译工作台目标语永不回落 `"auto"`、`t3k-service` 有界无句柄打开元数据分析与 `sizedupe:` 命中修复。
+6. **Final Gate 1 全绿实测与本地 8/8 签名交付**：
+   - Gate 1 全量验证（8/8 PASS）：16 重静态门禁 `16/16` (`2940 ms`)、全仓 `cargo clippy --workspace --all-targets -- -D warnings` 0 警告、全仓单测 `1954 passed / 0 failed / 1 ignored` (`105 suites`)、Release 7 二进制版本 `1.7.25` 一致性、`verify-packaged-smoke.ps1` (`maxStall=0ms, closeMs=313ms, forbiddenDlls=0, DEMAND_START=OK`)、R7 18 域沙箱 E2E `7/7 PASS`（`179.68 s`，29 张 PNG，0 熔断重启）、长截图 4 模式 E2E `4/4 PASS`、WindowKit Live E2E `100% PASS`（`16.29 s`）、`test_v1_7_21_e2e.ps1` `4/4 PASS`（`61.97 s`，`records=3504810`）及零孤儿进程（`RepoSandboxProcessCount=0`）；
+   - 本地生产命名空间签名打包（`deploy.ps1 -Configuration Release -Arch x64 -ProdNamespace -RequireSigning -SkipSymbolsArchive -Quick`）：`deploy_dist\*.exe`（7 个）与 `release_assets\Tools3000-v1.7.25-Setup.exe`（1 个）**8/8 全部 `Valid`**；同步产出 `release_assets\{Tools3000-v1.7.25-Setup.exe, Tools3000-v1.7.25-win-x64-portable.zip, SHA256SUMS.txt}`（具体实测证据见协作态 `GATE_RESULT.md`）。

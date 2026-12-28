@@ -1194,11 +1194,13 @@ pub fn draw_size_hud(
     };
     let chip_local = if is_rtl {
         let mut cur_r = local.right - pad_x;
+        let slot_sz = icon_sz / t3k_graphics::ICON_OPTICAL_VIEWPORT_RATIO;
+        let icx = cur_r - icon_sz * 0.5;
         render_vector_icon_d2d(
             gfx,
             rt,
             VectorIconId::PropAspectRatio,
-            RectF::new(cur_r - icon_sz, cy - icon_sz * 0.5, cur_r, cy + icon_sz * 0.5),
+            RectF::from_xywh(icx - slot_sz * 0.5, cy - slot_sz * 0.5, slot_sz, slot_sz),
             palette.accent,
             None,
         );
@@ -1253,11 +1255,13 @@ pub fn draw_size_hud(
         )
     } else {
         let mut cur_x = local.left + pad_x;
+        let slot_sz = icon_sz / t3k_graphics::ICON_OPTICAL_VIEWPORT_RATIO;
+        let icx = cur_x + icon_sz * 0.5;
         render_vector_icon_d2d(
             gfx,
             rt,
             VectorIconId::PropAspectRatio,
-            RectF::new(cur_x, cy - icon_sz * 0.5, cur_x + icon_sz, cy + icon_sz * 0.5),
+            RectF::from_xywh(icx - slot_sz * 0.5, cy - slot_sz * 0.5, slot_sz, slot_sz),
             palette.accent,
             None,
         );

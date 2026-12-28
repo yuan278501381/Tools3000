@@ -11,6 +11,7 @@ name = "Tools3000_Picasa_Viewer"
 path = "src/main.rs"
 
 [dependencies]
+t3k-system = { path = "../../crates/t3k-system" }
 # 纯 Rust 内存安全动图与现代格式解码器（零 C 运行时依赖）
 flate2 = "1"
 gif = "0.13"

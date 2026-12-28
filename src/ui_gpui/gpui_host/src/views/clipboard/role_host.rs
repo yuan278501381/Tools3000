@@ -40,9 +40,10 @@ use crate::host_router::{
 };
 use crate::memory_governor::trim_own_working_set;
 use crate::theme_bridge::{
-    apply_gpui_theme, detect_system_dark_mode, has_preferred_cjk_font_installed,
-    normalize_accent_id, read_bundled_font_bytes, register_bundled_font_bytes,
-    set_current_surface_material, SurfaceMaterial,
+    apply_gpui_theme, current_effective_accent_id, current_effective_dark_mode,
+    detect_system_dark_mode, has_preferred_cjk_font_installed, normalize_accent_id,
+    read_bundled_font_bytes, register_bundled_font_bytes, set_current_surface_material,
+    sync_window_rem_size, SurfaceMaterial,
 };
 use crate::window_shell::{find_own_window_by_title, GpuiHostDiagnostics};
 
@@ -408,7 +409,28 @@ pub(crate) struct ClipboardRoleState {
     pub(crate) pending_trash: Option<(TrashSnapshotDto, u64)>,
     pub(crate) pending_app_meta: HashMap<String, AppMetaDto>,
     pub(crate) pending_show: Option<ShowPayload>,
+    pub(crate) cancelled_during_open: bool,
     pub(crate) deferred_after_open: Vec<ClipboardHostCommand>,
+}
+
+impl ClipboardRoleState {
+    pub(crate) fn record_show_while_opening(&mut self, show: ShowPayload) {
+        self.pending_show = Some(show);
+        self.cancelled_during_open = false;
+    }
+
+    pub(crate) fn cancel_pending_show_on_hide(&mut self) {
+        self.pending_show = None;
+        self.cancelled_during_open = true;
+        self.deferred_after_open.retain(|c| {
+            !matches!(
+                c,
+                ClipboardHostCommand::Show(_)
+                    | ClipboardHostCommand::Hide
+                    | ClipboardHostCommand::FocusSearch
+            )
+        });
+    }
 }
 
 fn build_clipboard_window_options(show: Option<&ShowPayload>) -> WindowOptions {
@@ -511,6 +533,20 @@ fn make_standalone_demo_items() -> QuerySnapshotDto {
     }
 }
 
+fn refresh_surface_appearance(
+    v: &mut ClipboardAppView,
+    window: &mut gpui_kit::Window,
+    cx: &mut gpui_kit::Context<ClipboardAppView>,
+) {
+    sync_window_rem_size(window);
+    window.set_background_appearance(WindowBackgroundAppearance::Opaque);
+    v.high_contrast = tools3000_win32_shell::runtime_capabilities().high_contrast;
+    v.recompute_effective_ui_scale();
+    apply_gpui_theme(v.dark, &v.accent_id, Some(window), cx);
+    let hwnd = win32_bridge::active_hwnd();
+    win32_bridge::apply_popup_chrome(hwnd, v.dark, 12, v.maximized);
+}
+
 pub(crate) fn ensure_clipboard_window_and_show(
     state: Rc<RefCell<ClipboardRoleState>>,
     show: ShowPayload,
@@ -519,11 +555,26 @@ pub(crate) fn ensure_clipboard_window_and_show(
 ) {
     let show_start = Instant::now();
 
-    let existing = state.borrow().window.clone();
+    let (existing, pending_app) = {
+        let st = state.borrow();
+        (st.window.clone(), st.pending_appearance.clone())
+    };
     if let Some((handle, view)) = existing {
         let ok = handle
             .update(cx, |_, window, cx| {
-                view.update(cx, |v, cx| v.apply_show_payload(show.clone(), window, cx));
+                sync_window_rem_size(window);
+                view.update(cx, |v, cx| {
+                    if let Some(a) = pending_app.clone() {
+                        v.apply_appearance(a, window, cx);
+                    } else {
+                        v.dark = current_effective_dark_mode(v.dark);
+                        v.accent_id =
+                            normalize_accent_id(&current_effective_accent_id(&v.accent_id))
+                                .to_string();
+                    }
+                    refresh_surface_appearance(v, window, cx);
+                    v.apply_show_payload(show.clone(), window, cx);
+                });
             })
             .is_ok();
         if ok {
@@ -535,7 +586,7 @@ pub(crate) fn ensure_clipboard_window_and_show(
 
     {
         let mut st = state.borrow_mut();
-        st.pending_show = Some(show.clone());
+        st.record_show_while_opening(show.clone());
         if st.opening {
             return;
         }
@@ -583,7 +634,8 @@ pub(crate) fn ensure_clipboard_window_and_show(
                 items_opt,
                 trash_opt,
                 app_meta,
-                latest_show,
+                pending_show_opt,
+                cancelled_open,
                 deferred,
             ) = {
                 let mut st = state.borrow_mut();
@@ -598,10 +650,13 @@ pub(crate) fn ensure_clipboard_window_and_show(
                     st.pending_items.take(),
                     st.pending_trash.take(),
                     std::mem::take(&mut st.pending_app_meta),
-                    st.pending_show.take().unwrap_or(show_for_open),
+                    st.pending_show.take(),
+                    std::mem::replace(&mut st.cancelled_during_open, false),
                     std::mem::take(&mut st.deferred_after_open),
                 )
             };
+            let should_hide_after_open = cancelled_open || pending_show_opt.is_none();
+            let latest_show = pending_show_opt.unwrap_or(show_for_open);
 
             // 绑定 Win32 HWND 子类与上报 `windowReady`
             if let Some(hwnd) = find_own_window_by_title(CLIPBOARD_WINDOW_TITLE) {
@@ -609,11 +664,15 @@ pub(crate) fn ensure_clipboard_window_and_show(
                 win32_bridge::set_active_hwnd(raw_hwnd);
                 win32_bridge::ensure_window_subclass(hwnd);
                 win32_bridge::sanitize_frameless_window_styles(hwnd);
-                win32_bridge::set_no_activate_mode(hwnd, latest_show.preserve_focus);
+                win32_bridge::set_no_activate_mode(
+                    hwnd,
+                    should_hide_after_open || latest_show.preserve_focus,
+                );
                 emit_clipboard_action("windowReady", json!({ "hwnd": raw_hwnd as i64 }));
             }
 
             let _ = handle.update(cx, |_, window, cx| {
+                sync_window_rem_size(window);
                 view.update(cx, |v, cx| {
                     v.attach_win32_sinks(window, cx);
                     if let Some(a) = app_opt {
@@ -642,7 +701,13 @@ pub(crate) fn ensure_clipboard_window_and_show(
                     if let Some((tsnap, seq)) = trash_opt {
                         v.apply_trash_snapshot(tsnap, seq, cx);
                     }
-                    v.apply_show_payload(latest_show, window, cx);
+                    refresh_surface_appearance(v, window, cx);
+                    if should_hide_after_open {
+                        // 开窗异步途中已收到 Hide/Purge：保持隐藏零闪烁，绝不先显后隐
+                        v.apply_hide(cx);
+                    } else {
+                        v.apply_show_payload(latest_show, window, cx);
+                    }
                     for cmd in deferred {
                         dispatch_command_to_view(v, cmd, window, cx);
                     }
@@ -675,6 +740,7 @@ pub(crate) fn apply_clipboard_host_command(
         ClipboardHostCommand::PurgeWindow => {
             let handle_opt = {
                 let mut st = st_rc.borrow_mut();
+                st.cancel_pending_show_on_hide();
                 st.window.take().map(|(h, _)| h)
             };
             win32_bridge::set_active_hwnd(0);
@@ -736,6 +802,10 @@ pub(crate) fn apply_clipboard_host_command(
                     _ => {}
                 }
                 if st.window.is_none() {
+                    if matches!(other, ClipboardHostCommand::Hide) {
+                        st.cancel_pending_show_on_hide();
+                        return false;
+                    }
                     if matches!(other, ClipboardHostCommand::RequestDiagnostics) {
                         emit_idle_diagnostics(&st);
                     } else if st.opening {
@@ -780,9 +850,10 @@ pub(crate) fn sync_clipboard_appearance_from_host(
     };
     if let (Some((handle, view)), payload) = slot {
         let _ = handle.update(cx, |_, window, cx| {
-            crate::theme_bridge::sync_window_rem_size(window);
+            sync_window_rem_size(window);
             view.update(cx, |v, cx| {
                 v.apply_appearance(payload, window, cx);
+                refresh_surface_appearance(v, window, cx);
             });
         });
     }
@@ -1169,5 +1240,32 @@ mod tests {
             }),
             Some(ClipboardHostCommand::SetAppearance(a)) if a.dark && a.accent_color == "mint"
         ));
+    }
+
+    #[test]
+    fn opening_window_hide_cancels_pending_show_without_flash() {
+        let mut st = ClipboardRoleState {
+            opening: true,
+            ..Default::default()
+        };
+        st.record_show_while_opening(ShowPayload {
+            show_epoch: 10,
+            ..Default::default()
+        });
+        assert!(st.pending_show.is_some());
+        assert!(!st.cancelled_during_open);
+
+        // 开窗异步过程中收到 Hide -> 清除 pending_show 并标记取消，绝不在打开后先显再隐
+        st.cancel_pending_show_on_hide();
+        assert!(st.pending_show.is_none());
+        assert!(st.cancelled_during_open);
+
+        // 随后若又收到新的 Show -> 恢复显示最新 epoch
+        st.record_show_while_opening(ShowPayload {
+            show_epoch: 11,
+            ..Default::default()
+        });
+        assert_eq!(st.pending_show.as_ref().map(|s| s.show_epoch), Some(11));
+        assert!(!st.cancelled_during_open);
     }
 }

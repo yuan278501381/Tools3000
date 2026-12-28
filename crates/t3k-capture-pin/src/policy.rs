@@ -1269,7 +1269,7 @@ pub fn apply_invert_bgra(src: &ImageBuf) -> Option<ImageBuf> {
     Some(dst)
 }
 
-/// 按变换状态（正交旋转 -> 水平/垂直翻转 -> 灰度 -> 反色）无损派生贴图显示像素。
+/// 按变换状态（正交旋转 -> 水平/垂直翻转 -> 灰度 -> 反色）单遍无损派生贴图显示像素（0 中间缓冲）。
 pub fn apply_image_transforms_bgra(
     src: &ImageBuf,
     rotation_deg: i32,
@@ -1282,24 +1282,134 @@ pub fn apply_image_transforms_bgra(
     if norm_rot == 0 && !flip_h && !flip_v && !grayscale && !inverted {
         return Some(src.clone());
     }
-    let mut cur = if norm_rot != 0 {
-        rotate_image_orthogonal(src, norm_rot)?
-    } else {
-        src.convert_to(PixelFormat::Bgra8Straight)
+    let sw = src.width() as usize;
+    let sh = src.height() as usize;
+    if sw == 0 || sh == 0 {
+        return None;
+    }
+    let (dw, dh) = match norm_rot {
+        90 | 270 => (sh, sw),
+        180 | 0 => (sw, sh),
+        _ => return None,
     };
-    if flip_h {
-        cur = flip_image_axis(&cur, true)?;
+
+    let src_fmt = src.format();
+    let keep_premul = !grayscale && !inverted && src_fmt == PixelFormat::Bgra8Premul;
+    let dst_fmt = if keep_premul {
+        PixelFormat::Bgra8Premul
+    } else {
+        PixelFormat::Bgra8Straight
+    };
+
+    let need_unpremul = !keep_premul && src_fmt == PixelFormat::Bgra8Premul;
+    let mut dst = ImageBuf::new_zeroed(dw as u32, dh as u32, dst_fmt)?;
+    let s_stride = src.stride();
+    let d_stride = dst.stride();
+    let s_bytes = src.as_bytes();
+    let d_bytes = dst.as_bytes_mut();
+
+    let need_4byte_src =
+        src_fmt == PixelFormat::Bgra8Straight || src_fmt == PixelFormat::Bgra8Premul;
+    if !need_4byte_src {
+        let straight = src.convert_to(PixelFormat::Bgra8Straight);
+        return apply_image_transforms_bgra(
+            &straight,
+            norm_rot,
+            flip_h,
+            flip_v,
+            grayscale,
+            inverted,
+        );
     }
-    if flip_v {
-        cur = flip_image_axis(&cur, false)?;
+
+    for dy in 0..dh {
+        let y2 = if flip_v { dh - 1 - dy } else { dy };
+        let d_row = &mut d_bytes[dy * d_stride..dy * d_stride + dw * 4];
+        if norm_rot == 0 && !flip_h {
+            let s_row = &s_bytes[y2 * s_stride..y2 * s_stride + sw * 4];
+            if !grayscale && !inverted && !need_unpremul {
+                d_row.copy_from_slice(s_row);
+                continue;
+            }
+            for x in 0..dw {
+                let o = x * 4;
+                let mut b = s_row[o];
+                let mut g = s_row[o + 1];
+                let mut r = s_row[o + 2];
+                let a = s_row[o + 3];
+                if need_unpremul && a > 0 && a < 255 {
+                    b = (((b as u16) * 255 + (a as u16 / 2)) / (a as u16)).min(255) as u8;
+                    g = (((g as u16) * 255 + (a as u16 / 2)) / (a as u16)).min(255) as u8;
+                    r = (((r as u16) * 255 + (a as u16 / 2)) / (a as u16)).min(255) as u8;
+                } else if need_unpremul && a == 0 {
+                    b = 0;
+                    g = 0;
+                    r = 0;
+                }
+                if grayscale {
+                    let y_val =
+                        (((r as u32) * 77 + (g as u32) * 150 + (b as u32) * 29 + 128) >> 8)
+                            .min(255) as u8;
+                    b = y_val;
+                    g = y_val;
+                    r = y_val;
+                }
+                if inverted {
+                    b = 255 - b;
+                    g = 255 - g;
+                    r = 255 - r;
+                }
+                d_row[o] = b;
+                d_row[o + 1] = g;
+                d_row[o + 2] = r;
+                d_row[o + 3] = a;
+            }
+            continue;
+        }
+
+        for dx in 0..dw {
+            let x1 = if flip_h { dw - 1 - dx } else { dx };
+            let (sx, sy) = match norm_rot {
+                0 => (x1, y2),
+                90 => (y2, sh - 1 - x1),
+                180 => (sw - 1 - x1, sh - 1 - y2),
+                270 => (sw - 1 - y2, x1),
+                _ => unreachable!(),
+            };
+            let so = sy * s_stride + sx * 4;
+            let doff = dx * 4;
+            let mut b = s_bytes[so];
+            let mut g = s_bytes[so + 1];
+            let mut r = s_bytes[so + 2];
+            let a = s_bytes[so + 3];
+            if need_unpremul && a > 0 && a < 255 {
+                b = (((b as u16) * 255 + (a as u16 / 2)) / (a as u16)).min(255) as u8;
+                g = (((g as u16) * 255 + (a as u16 / 2)) / (a as u16)).min(255) as u8;
+                r = (((r as u16) * 255 + (a as u16 / 2)) / (a as u16)).min(255) as u8;
+            } else if need_unpremul && a == 0 {
+                b = 0;
+                g = 0;
+                r = 0;
+            }
+            if grayscale {
+                let y_val = (((r as u32) * 77 + (g as u32) * 150 + (b as u32) * 29 + 128) >> 8)
+                    .min(255) as u8;
+                b = y_val;
+                g = y_val;
+                r = y_val;
+            }
+            if inverted {
+                b = 255 - b;
+                g = 255 - g;
+                r = 255 - r;
+            }
+            d_row[doff] = b;
+            d_row[doff + 1] = g;
+            d_row[doff + 2] = r;
+            d_row[doff + 3] = a;
+        }
     }
-    if grayscale {
-        cur = apply_grayscale_bgra(&cur)?;
-    }
-    if inverted {
-        cur = apply_invert_bgra(&cur)?;
-    }
-    Some(cur)
+    Some(dst)
 }
 
 // ── 7. 贴图家族窗口纯几何智能布局与避让计算 (SSOT) ────────────────────────────
@@ -1622,4 +1732,345 @@ pub fn slider_x_from_opacity(opacity: f32, track_left: f32, track_right: f32) ->
     let span = (track_right - track_left).max(1.0);
     let t = ((opacity.clamp(PIN_MIN_OPACITY, PIN_MAX_OPACITY) - 0.10) / 0.90).clamp(0.0, 1.0);
     track_left + t * span
+}
+
+// ── 7. PinInputController::resolve_pin_key_down (1:1 对齐 main) ───────────────
+
+/// 贴图窗口键盘快捷键语义动作（1:1 对齐 `main:PinInputController.h::PinShortcutAction`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PinShortcutAction {
+    None,
+    EscapeOrClose,
+    ClosePin,
+    EditMarkup,
+    UndoPinMarkup,
+    RedoPinMarkup,
+    InvertColors,
+    ToggleGrayscale,
+    ToggleFold,
+    ToggleClickThrough,
+    ToggleAlwaysOnTop,
+    ToggleBorderlessPure,
+    RotateClockwise90,
+    RotateCounterClockwise90,
+    FlipHorizontal,
+    FlipVertical,
+    SetOpacity,
+    AdjustOpacity,
+    ResetScaleAndOpacity,
+    ZoomIn,
+    ZoomOut,
+    Nudge,
+    CopySelectedOrImage,
+    CopyAllText,
+    SelectAllText,
+    PasteHistoryOrClipboard,
+    HistoryPrev,
+    HistoryNext,
+    ExtractText,
+    TranslateInPlace,
+    ToggleTranslationOverlay,
+    AnnotateSelectedHighlight,
+    AnnotateSelectedWavy,
+    AnnotateSelectedUnderline,
+    SaveImage,
+    AssignOrToggleGroup,
+    RemoveFromGroup,
+    AutoGroupUngrouped,
+    FilterByGroup,
+    ShowAllGroups,
+}
+
+/// 贴图键盘快捷键求解结果。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PinShortcutDecision {
+    pub action: PinShortcutAction,
+    pub rotate_degrees: i32,
+    pub opacity_value: f32,
+    pub opacity_delta: f32,
+    pub scale_factor: f32,
+    pub fine_zoom: bool,
+    pub nudge_dx: i32,
+    pub nudge_dy: i32,
+    pub group_index: i32,
+}
+
+impl Default for PinShortcutDecision {
+    fn default() -> Self {
+        Self {
+            action: PinShortcutAction::None,
+            rotate_degrees: 0,
+            opacity_value: 1.0,
+            opacity_delta: 0.0,
+            scale_factor: 1.0,
+            fine_zoom: false,
+            nudge_dx: 0,
+            nudge_dy: 0,
+            group_index: 0,
+        }
+    }
+}
+
+/// 1:1 对齐 `main:PinInputController::resolveKeyDown` 求解贴图快捷键。
+pub fn resolve_pin_key_down(
+    vk: u16,
+    ctrl: bool,
+    shift: bool,
+    alt: bool,
+    has_active_text_context: bool,
+) -> PinShortcutDecision {
+    const VK_TAB: u16 = 0x09;
+    const VK_ESCAPE: u16 = 0x1B;
+    const VK_LEFT: u16 = 0x25;
+    const VK_UP: u16 = 0x26;
+    const VK_RIGHT: u16 = 0x27;
+    const VK_DOWN: u16 = 0x28;
+    const VK_DELETE: u16 = 0x2E;
+    const VK_NUMPAD0: u16 = 0x60;
+    const VK_NUMPAD1: u16 = 0x61;
+    const VK_NUMPAD2: u16 = 0x62;
+    const VK_NUMPAD3: u16 = 0x63;
+    const VK_NUMPAD4: u16 = 0x64;
+    const VK_NUMPAD5: u16 = 0x65;
+    const VK_NUMPAD9: u16 = 0x69;
+    const VK_ADD: u16 = 0x6B;
+    const VK_SUBTRACT: u16 = 0x6D;
+    const VK_F4: u16 = 0x73;
+    const VK_OEM_PLUS: u16 = 0xBB;
+    const VK_OEM_COMMA: u16 = 0xBC;
+    const VK_OEM_MINUS: u16 = 0xBD;
+    const VK_OEM_PERIOD: u16 = 0xBE;
+    const VK_OEM_4: u16 = 0xDB; // '['
+    const VK_OEM_6: u16 = 0xDD; // ']'
+
+    let mut d = PinShortcutDecision::default();
+
+    // 1. Ctrl/Alt + Left/Right -> 逆时针 / 顺时针 90°
+    if (ctrl || alt) && vk == VK_LEFT {
+        d.action = PinShortcutAction::RotateCounterClockwise90;
+        d.rotate_degrees = -90;
+        return d;
+    }
+    if (ctrl || alt) && vk == VK_RIGHT {
+        d.action = PinShortcutAction::RotateClockwise90;
+        d.rotate_degrees = 90;
+        return d;
+    }
+    if alt && vk == VK_F4 {
+        d.action = PinShortcutAction::ClosePin;
+        return d;
+    }
+
+    // 1.1 Alt 组合：精细缩放 & 分组过滤
+    if alt {
+        if !ctrl {
+            if vk == VK_OEM_PLUS || vk == VK_ADD || vk == b'=' as u16 {
+                d.action = PinShortcutAction::ZoomIn;
+                d.scale_factor = 1.01;
+                d.fine_zoom = true;
+                return d;
+            }
+            if vk == VK_OEM_MINUS || vk == VK_SUBTRACT || vk == b'-' as u16 {
+                d.action = PinShortcutAction::ZoomOut;
+                d.scale_factor = 0.99;
+                d.fine_zoom = true;
+                return d;
+            }
+        }
+        if !ctrl && !shift {
+            if vk == b'0' as u16 || vk == VK_NUMPAD0 {
+                d.action = PinShortcutAction::ShowAllGroups;
+                d.group_index = -1;
+                return d;
+            }
+            if (b'1' as u16..=b'9' as u16).contains(&vk)
+                || (VK_NUMPAD1..=VK_NUMPAD9).contains(&vk)
+            {
+                d.action = PinShortcutAction::FilterByGroup;
+                d.group_index = if vk >= VK_NUMPAD1 {
+                    (vk - VK_NUMPAD0) as i32
+                } else {
+                    (vk - b'0' as u16) as i32
+                };
+                return d;
+            }
+        }
+        return d;
+    }
+
+    // 1.2 Ctrl 分组与批注撤销重做快捷键：Ctrl+Z/Y, Ctrl+1..9 归组, Ctrl+0 移出, Ctrl+Shift+G 一键编组
+    if ctrl && !alt {
+        if !shift && vk == b'Z' as u16 {
+            d.action = PinShortcutAction::UndoPinMarkup;
+            return d;
+        }
+        if (shift && vk == b'Z' as u16) || (!shift && vk == b'Y' as u16) {
+            d.action = PinShortcutAction::RedoPinMarkup;
+            return d;
+        }
+        if shift && vk == b'G' as u16 {
+            d.action = PinShortcutAction::AutoGroupUngrouped;
+            return d;
+        }
+        if !shift && (vk == b'0' as u16 || vk == VK_NUMPAD0) {
+            d.action = PinShortcutAction::RemoveFromGroup;
+            d.group_index = 0;
+            return d;
+        }
+        if !shift
+            && ((b'1' as u16..=b'9' as u16).contains(&vk)
+                || (VK_NUMPAD1..=VK_NUMPAD9).contains(&vk))
+        {
+            d.action = PinShortcutAction::AssignOrToggleGroup;
+            d.group_index = if vk >= VK_NUMPAD1 {
+                (vk - VK_NUMPAD0) as i32
+            } else {
+                (vk - b'0' as u16) as i32
+            };
+            return d;
+        }
+    }
+
+    // 1.5 文字划选模式或已有选中文字块时：单键 H / W / U 施加荧光笔 / 波浪线 / 直线，并保护 B / R / L 免受误触破坏
+    if has_active_text_context {
+        if !ctrl && !shift && !alt {
+            if vk == b'H' as u16 {
+                d.action = PinShortcutAction::AnnotateSelectedHighlight;
+                return d;
+            }
+            if vk == b'W' as u16 {
+                d.action = PinShortcutAction::AnnotateSelectedWavy;
+                return d;
+            }
+            if vk == b'U' as u16 {
+                d.action = PinShortcutAction::AnnotateSelectedUnderline;
+                return d;
+            }
+            if vk == b'B' as u16 {
+                return d;
+            }
+        }
+        if vk == b'R' as u16 || (!ctrl && vk == b'L' as u16) {
+            return d;
+        }
+    }
+
+    // 2. R / Shift+R -> 旋转 90°
+    if vk == b'R' as u16 {
+        d.action = if shift {
+            PinShortcutAction::RotateCounterClockwise90
+        } else {
+            PinShortcutAction::RotateClockwise90
+        };
+        d.rotate_degrees = if shift { -90 } else { 90 };
+        return d;
+    }
+
+    // 3. 5~9 -> 快速设置不透明度 50%~90%
+    if !ctrl
+        && !shift
+        && ((b'5' as u16..=b'9' as u16).contains(&vk)
+            || (VK_NUMPAD5..=VK_NUMPAD9).contains(&vk))
+    {
+        let digit = if vk >= VK_NUMPAD5 {
+            (vk - VK_NUMPAD0) as f32
+        } else {
+            (vk - b'0' as u16) as f32
+        };
+        d.action = PinShortcutAction::SetOpacity;
+        d.opacity_value = (digit / 10.0).clamp(PIN_MIN_OPACITY, PIN_MAX_OPACITY);
+        return d;
+    }
+
+    // 4. 方向键 / WASD -> 1px / Shift 10px 精准微调
+    if !ctrl
+        && (vk == VK_LEFT
+            || vk == VK_RIGHT
+            || vk == VK_UP
+            || vk == VK_DOWN
+            || vk == b'W' as u16
+            || vk == b'A' as u16
+            || vk == b'S' as u16
+            || vk == b'D' as u16)
+    {
+        let step = if shift { 10 } else { 1 };
+        d.action = PinShortcutAction::Nudge;
+        if vk == VK_LEFT || vk == b'A' as u16 {
+            d.nudge_dx = -step;
+        } else if vk == VK_RIGHT || vk == b'D' as u16 {
+            d.nudge_dx = step;
+        } else if vk == VK_UP || vk == b'W' as u16 {
+            d.nudge_dy = -step;
+        } else {
+            d.nudge_dy = step;
+        }
+        return d;
+    }
+
+    // 5. 常规命令表（1:1 对齐 kActionTable）
+    if vk == VK_ESCAPE {
+        d.action = PinShortcutAction::EscapeOrClose;
+    } else if (ctrl && !shift && vk == b'W' as u16) || (!ctrl && !shift && vk == VK_DELETE) {
+        d.action = PinShortcutAction::ClosePin;
+    } else if !ctrl && vk == b'E' as u16 {
+        d.action = PinShortcutAction::EditMarkup;
+    } else if !ctrl && vk == b'I' as u16 {
+        d.action = PinShortcutAction::InvertColors;
+    } else if !ctrl && vk == b'G' as u16 {
+        d.action = PinShortcutAction::ToggleGrayscale;
+    } else if !ctrl && vk == b'M' as u16 {
+        d.action = PinShortcutAction::ToggleFold;
+    } else if (!ctrl && !shift && vk == b'T' as u16) || (!ctrl && !shift && vk == VK_F4) {
+        d.action = PinShortcutAction::ToggleClickThrough;
+    } else if !shift && vk == b'P' as u16 {
+        d.action = PinShortcutAction::ToggleAlwaysOnTop;
+    } else if !ctrl && !shift && vk == b'B' as u16 {
+        d.action = PinShortcutAction::ToggleBorderlessPure;
+    } else if !ctrl && (vk == b'L' as u16 || (!shift && (vk == b'1' as u16 || vk == VK_NUMPAD1))) {
+        d.action = PinShortcutAction::RotateCounterClockwise90;
+        d.rotate_degrees = -90;
+    } else if !ctrl && !shift && (vk == b'2' as u16 || vk == VK_NUMPAD2) {
+        d.action = PinShortcutAction::RotateClockwise90;
+        d.rotate_degrees = 90;
+    } else if !ctrl && (vk == b'H' as u16 || (!shift && (vk == b'3' as u16 || vk == VK_NUMPAD3))) {
+        d.action = PinShortcutAction::FlipHorizontal;
+    } else if !ctrl && (vk == b'V' as u16 || (!shift && (vk == b'4' as u16 || vk == VK_NUMPAD4))) {
+        d.action = PinShortcutAction::FlipVertical;
+    } else if ctrl && !shift && vk == b'V' as u16 {
+        d.action = PinShortcutAction::PasteHistoryOrClipboard;
+    } else if ctrl && !shift && vk == b'A' as u16 {
+        d.action = PinShortcutAction::SelectAllText;
+    } else if ctrl && shift && vk == b'C' as u16 {
+        d.action = PinShortcutAction::CopyAllText;
+    } else if ctrl && !shift && vk == b'C' as u16 {
+        d.action = PinShortcutAction::CopySelectedOrImage;
+    } else if ctrl && shift && vk == b'T' as u16 {
+        d.action = PinShortcutAction::TranslateInPlace;
+    } else if ctrl && !shift && vk == b'T' as u16 {
+        d.action = PinShortcutAction::ExtractText;
+    } else if !ctrl && !shift && vk == VK_TAB {
+        d.action = PinShortcutAction::ToggleTranslationOverlay;
+    } else if ctrl && vk == b'S' as u16 {
+        d.action = PinShortcutAction::SaveImage;
+    } else if vk == VK_OEM_PLUS || vk == VK_ADD || vk == b'=' as u16 {
+        d.action = PinShortcutAction::ZoomIn;
+        d.scale_factor = 1.1;
+    } else if vk == VK_OEM_MINUS || vk == VK_SUBTRACT || vk == b'-' as u16 {
+        d.action = PinShortcutAction::ZoomOut;
+        d.scale_factor = 0.9;
+    } else if vk == VK_OEM_4 {
+        d.action = PinShortcutAction::AdjustOpacity;
+        d.opacity_delta = -0.10;
+    } else if vk == VK_OEM_6 {
+        d.action = PinShortcutAction::AdjustOpacity;
+        d.opacity_delta = 0.10;
+    } else if !ctrl && (vk == b'0' as u16 || vk == VK_NUMPAD0) {
+        d.action = PinShortcutAction::ResetScaleAndOpacity;
+    } else if !ctrl && vk == VK_OEM_COMMA {
+        d.action = PinShortcutAction::HistoryPrev;
+    } else if !ctrl && vk == VK_OEM_PERIOD {
+        d.action = PinShortcutAction::HistoryNext;
+    }
+
+    d
 }

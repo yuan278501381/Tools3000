@@ -7,13 +7,85 @@
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use t3k_isolation::{RuntimeNamespace, sanitize_namespace_prefix};
+use t3k_system::shell_integration::ShellIntegrationManager;
 
 use crate::constants::{
     ACTIVATE_ACTION_SHOW_CLIPBOARD, ACTIVATE_ACTION_SHOW_SEARCH, ACTIVATE_ACTION_SHOW_SETTINGS,
     ACTIVATE_ACTION_SHOW_TODO, ACTIVATE_ACTION_SHOW_TRANSLATE, HOST_INSTANCE_ROLE,
     LIFECYCLE_TEST_ROLE_PREFIX,
 };
+
+/// 跨实例 Shell 右键 / CLI 动作广播消息名（1:1 对齐 `main:src/ui/ShellActionCliDispatcher.h`）。
+pub const SHELL_ACTION_BROADCAST_NAME: &str = "Tools3000_ShellAction_Request";
+
+/// Shell 右键 / CLI 动作临时 JSON 文件名。
+pub const CLI_SHELL_ACTION_FILE_NAME: &str = "cli_shell_action.json";
+
+/// `cli_shell_action.json` 载荷。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShellActionCliRequest {
+    pub action: String,
+    pub target_path: String,
+    #[serde(default)]
+    pub timestamp_ms: u64,
+}
+
+/// 将资源管理器右键 / CLI 动作写入 `<config_dir>/cli_shell_action.json`（原子写盘）。
+pub fn write_cli_shell_action_request(
+    config_dir: &Path,
+    action: &str,
+    raw_target_path: &str,
+) -> Result<(), String> {
+    let act = action.trim();
+    if act.is_empty() {
+        return Err("shell action 不能为空".to_string());
+    }
+    let normalized = ShellIntegrationManager::normalize_shell_target_path(raw_target_path);
+    if normalized.is_empty() {
+        return Err("shell action 目标路径为空".to_string());
+    }
+    std::fs::create_dir_all(config_dir)
+        .map_err(|e| format!("创建 cli_shell_action 目录失败: {e}"))?;
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
+    let payload = json!({
+        "action": act,
+        "targetPath": normalized,
+        "timestampMs": now_ms,
+    });
+    let text = serde_json::to_string(&payload)
+        .map_err(|e| format!("序列化 cli_shell_action.json 失败: {e}"))?;
+    t3k_system::fs_atomic::atomic_write_str(&config_dir.join(CLI_SHELL_ACTION_FILE_NAME), &text)
+        .map_err(|e| format!("写入 cli_shell_action.json 失败: {e}"))
+}
+
+/// 读取并原子消费 `<config_dir>/cli_shell_action.json`（限 <= 64 KiB，消费后立即删除）。
+pub fn consume_cli_shell_action_request(config_dir: &Path) -> Option<ShellActionCliRequest> {
+    const MAX_BYTES: u64 = 64 * 1024;
+    let path = config_dir.join(CLI_SHELL_ACTION_FILE_NAME);
+    let meta = std::fs::metadata(&path).ok()?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_BYTES {
+        let _ = std::fs::remove_file(&path);
+        return None;
+    }
+    let raw = std::fs::read_to_string(&path).ok();
+    let _ = std::fs::remove_file(&path);
+    let parsed: ShellActionCliRequest = serde_json::from_str(&raw?).ok()?;
+    let action = parsed.action.trim().to_string();
+    let target_path = ShellIntegrationManager::normalize_shell_target_path(&parsed.target_path);
+    if action.is_empty() || target_path.is_empty() {
+        return None;
+    }
+    Some(ShellActionCliRequest {
+        action,
+        target_path,
+        timestamp_ms: parsed.timestamp_ms,
+    })
+}
 
 /// 启动时需向本实例或已运行实例转发的初始交互视图意图。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -84,6 +156,11 @@ pub struct HostCliOptions {
     pub unregister_autostart: bool,
     pub update_shortcuts: bool,
     pub unlock_path: Option<PathBuf>,
+    pub quicklook_path: Option<PathBuf>,
+    pub search_folder_path: Option<PathBuf>,
+    pub dialog_add_favorite_path: Option<PathBuf>,
+    pub picasa_open_path: Option<PathBuf>,
+    pub no_keep_warm: bool,
     pub open_settings_page: Option<String>,
     pub unknown_args: Vec<String>,
 }
@@ -188,6 +265,37 @@ impl HostCliOptions {
                     }
                     opts.unlock_path = Some(PathBuf::from(val.trim()));
                 }
+                "--quicklook" => {
+                    let val = take_option_value("--quicklook", inline_val, args, &mut i)?;
+                    if val.trim().is_empty() {
+                        return Err(CliParseError::MissingValue("--quicklook"));
+                    }
+                    opts.quicklook_path = Some(PathBuf::from(val.trim()));
+                }
+                "--search-folder" => {
+                    let val = take_option_value("--search-folder", inline_val, args, &mut i)?;
+                    if val.trim().is_empty() {
+                        return Err(CliParseError::MissingValue("--search-folder"));
+                    }
+                    opts.search_folder_path = Some(PathBuf::from(val.trim()));
+                }
+                "--dialog-add-favorite" => {
+                    let val = take_option_value("--dialog-add-favorite", inline_val, args, &mut i)?;
+                    if val.trim().is_empty() {
+                        return Err(CliParseError::MissingValue("--dialog-add-favorite"));
+                    }
+                    opts.dialog_add_favorite_path = Some(PathBuf::from(val.trim()));
+                }
+                "--picasa-open" => {
+                    let val = take_option_value("--picasa-open", inline_val, args, &mut i)?;
+                    if val.trim().is_empty() {
+                        return Err(CliParseError::MissingValue("--picasa-open"));
+                    }
+                    opts.picasa_open_path = Some(PathBuf::from(val.trim()));
+                }
+                "--no-keep-warm" => {
+                    opts.no_keep_warm = true;
+                }
                 "--portable" => {
                     opts.portable = true;
                 }
@@ -262,6 +370,21 @@ impl HostCliOptions {
             StartupLaunchIntent::Settings
         } else {
             StartupLaunchIntent::Background
+        }
+    }
+
+    /// 提取资源管理器右键 / CLI 触发的路径级受控动作 `(action, target_path)`。
+    pub fn shell_action_request(&self) -> Option<(&'static str, &Path)> {
+        if let Some(ref p) = self.search_folder_path {
+            Some(("search_folder", p.as_path()))
+        } else if let Some(ref p) = self.quicklook_path {
+            Some(("quicklook", p.as_path()))
+        } else if let Some(ref p) = self.dialog_add_favorite_path {
+            Some(("dialog_add_favorite", p.as_path()))
+        } else if let Some(ref p) = self.picasa_open_path {
+            Some(("picasa_open", p.as_path()))
+        } else {
+            None
         }
     }
 
@@ -463,5 +586,36 @@ mod tests {
 
         let todo_list = HostCliOptions::parse_args(&["--todo-list", "work"]).unwrap();
         assert_eq!(todo_list.launch_intent(), StartupLaunchIntent::Todo);
+
+        let ql = HostCliOptions::parse_args(&[
+            "--quicklook",
+            r"D:\Docs\readme.md",
+            "--no-keep-warm",
+        ])
+        .unwrap();
+        assert_eq!(ql.quicklook_path, Some(PathBuf::from(r"D:\Docs\readme.md")));
+        assert!(ql.no_keep_warm);
+        assert_eq!(
+            ql.shell_action_request(),
+            Some(("quicklook", Path::new(r"D:\Docs\readme.md")))
+        );
+
+        let sf = HostCliOptions::parse_args(&[r#"--search-folder=D:""#]).unwrap();
+        assert_eq!(
+            sf.shell_action_request(),
+            Some(("search_folder", Path::new(r#"D:""#)))
+        );
+    }
+
+    #[test]
+    fn shell_action_cli_request_roundtrips_and_normalizes_drive_root() {
+        let dir = std::env::temp_dir().join(format!("t3k_cli_shell_act_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        write_cli_shell_action_request(&dir, "quicklook", r#"D:""#).unwrap();
+        let req = consume_cli_shell_action_request(&dir).expect("consume quicklook req");
+        assert_eq!(req.action, "quicklook");
+        assert_eq!(req.target_path, r"D:\");
+        assert!(consume_cli_shell_action_request(&dir).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

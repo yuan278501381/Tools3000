@@ -15,7 +15,7 @@ use crate::content::policy::{
     is_heavy_content_extension,
 };
 use crate::index::exclude_store::{PathExclusionMatcher, normalize_drive_json};
-use crate::index::mft_usn::VolumeIndex;
+use crate::index::mft_usn::{VolumeIndex, query_disk_file_metadata_no_open};
 use crate::index::store::SearchResultItem;
 use crate::ipc::auth::{
     PipeClientAuthSession, ScopedImpersonationGuard, expand_query_env_for_client,
@@ -716,6 +716,29 @@ where
     }
 
     if expr.has_duplicate_filter() {
+        if expr.duplicate_mode() == SearchDuplicateMode::FileSize && results.len() <= 4096 {
+            let started = Instant::now();
+            for (idx, item) in results.iter_mut().enumerate() {
+                if is_cancelled() {
+                    break;
+                }
+                if (idx & 0x03) == 0 && started.elapsed().as_millis() >= 150 {
+                    break;
+                }
+                if !item.is_directory
+                    && item.file_size == 0
+                    && let Some((sz, ct, mt)) = query_disk_file_metadata_no_open(&item.full_path)
+                {
+                    item.file_size = sz;
+                    if item.creation_time == 0 {
+                        item.creation_time = ct;
+                    }
+                    if item.last_write_time == 0 {
+                        item.last_write_time = mt;
+                    }
+                }
+            }
+        }
         let _ = filter_duplicates_with_acl_guard(
             &mut results,
             expr.duplicate_mode(),

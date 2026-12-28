@@ -379,9 +379,19 @@ try {
     $monOut = Join-Path $TempRoot "monitors.json"
     $rcMon = Invoke-WindowKitCli "--dump-monitors `"$monOut`""
     if ($rcMon -ne 0 -or -not (Test-Path -LiteralPath $monOut)) { throw "--dump-monitors failed (rc=$rcMon)" }
-    $monJson = Get-Content -LiteralPath $monOut -Raw | ConvertFrom-Json
-    if ($monJson.count -lt 1) { throw "--dump-monitors returned 0 monitors" }
-    Write-Host "[OK] --dump-monitors returned $($monJson.count) monitor(s), primary=$($monJson.monitors[0].width)x$($monJson.monitors[0].height) @ $($monJson.monitors[0].dpi) DPI" -ForegroundColor Green
+    $monJson = Get-Content -LiteralPath $monOut -Raw | ConvertFrom-Json -NoEnumerate
+    # 对齐 main:src/window_kit/src/main.rs (monitors_to_json 返回顶层 JSON 数组)，同时兼容 { count, monitors } 与 PowerShell 单元素解包
+    $monList = if ($monJson -is [System.Array]) {
+        @($monJson)
+    } elseif ($null -ne $monJson -and $monJson.PSObject.Properties.Match("monitors").Count -gt 0) {
+        @($monJson.monitors)
+    } elseif ($null -ne $monJson -and $monJson.PSObject.Properties.Match("width").Count -gt 0) {
+        @($monJson)
+    } else {
+        @()
+    }
+    if ($monList.Count -lt 1) { throw "--dump-monitors returned 0 monitors" }
+    Write-Host "[OK] --dump-monitors returned $($monList.Count) monitor(s), primary=$($monList[0].width)x$($monList[0].height) @ $($monList[0].dpi) DPI" -ForegroundColor Green
 
     # ── 准备两个独立隔离的真实 Win32 靶标窗口（绝不碰用户现有窗口） ─────────
     $TestFormA = New-Object System.Windows.Forms.Form

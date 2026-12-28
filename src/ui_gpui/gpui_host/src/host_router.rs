@@ -431,10 +431,15 @@ fn handle_envelope(env: HostEnvelope) {
             push_host_command(HostUiCommand::HideTranslator);
         }
         (_, "setMemoryPolicy") => {
-            let default_policy = crate::memory_governor::GpuiMemoryPolicy::default_for_tier(
-                crate::memory_governor::detect_host_memory_tier(),
-            )
-            .as_str();
+            let ov = crate::memory_governor::current_host_resource_profile();
+            let default_policy = if ov.received {
+                ov.default_policy.as_str()
+            } else {
+                crate::memory_governor::GpuiMemoryPolicy::default_for_tier(
+                    crate::memory_governor::detect_host_memory_tier(),
+                )
+                .as_str()
+            };
             let policy = env
                 .payload
                 .get("policy")
@@ -451,15 +456,24 @@ fn handle_envelope(env: HostEnvelope) {
                 .payload
                 .get("isHdd")
                 .and_then(Value::as_bool)
-                .unwrap_or(false);
+                .unwrap_or(ov.is_hdd);
             push_host_command(HostUiCommand::SetMemoryPolicy {
                 policy,
                 keep_search_resident,
                 is_hdd,
             });
         }
-        (_, "trimMemory") => {
+        (_, "trimMemory")
+        | (_, "perf:trimMemoryRequested")
+        | (_, "perf.trimMemoryRequested") => {
             push_host_command(HostUiCommand::TrimMemory);
+        }
+        (_, "system:resourceProfile") | (_, "system.resourceProfile") => {
+            let _ = crate::memory_governor::apply_host_resource_profile_json(&env.payload);
+            push_host_command(HostUiCommand::HostEvent {
+                event: "system:resourceProfile".to_string(),
+                payload: env.payload,
+            });
         }
         (_, ev_name) if env.kind == "event" => {
             push_host_command(HostUiCommand::HostEvent {
@@ -580,6 +594,8 @@ pub fn try_connect_parent_pipe_detailed(diag: &GpuiHostDiagnostics) -> PipeConne
         "translator",
         "clipboard",
         "workflow",
+        "system",
+        "perf",
         "*",
     ] {
         register_target_handler(target, Arc::clone(&handler));
@@ -983,5 +999,50 @@ mod tests {
             HostUiCommand::ShowWorkflowApproval { .. }
         ));
         let _ = rx.try_recv();
+
+        handle_envelope(HostEnvelope {
+            id: 4,
+            kind: "event".into(),
+            target: "system".into(),
+            method: "system:resourceProfile".into(),
+            payload: json!({
+                "hardware": {
+                    "memoryTier": "constrained",
+                    "totalMemoryGB": 8.0,
+                    "appDataOnHdd": true
+                },
+                "budgets": {
+                    "gpuiMemoryPolicy": "auto_exit",
+                    "hddPagefileGuardActive": true,
+                    "overlayCompositorIdleReleaseMs": 15000,
+                    "gpuiIdleExitHddSec": 600
+                }
+            }),
+            ..Default::default()
+        });
+        match rx.try_recv().expect("HostEvent resourceProfile") {
+            HostUiCommand::HostEvent { event, .. } => {
+                assert_eq!(event, "system:resourceProfile");
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+        let ov = crate::memory_governor::current_host_resource_profile();
+        assert!(ov.received);
+        assert_eq!(ov.memory_tier, crate::memory_governor::MemoryTier::Constrained);
+        assert!(ov.is_hdd);
+        assert_eq!(ov.overlay_compositor_idle_release_ms, 15_000);
+
+        handle_envelope(HostEnvelope {
+            id: 5,
+            kind: "event".into(),
+            target: "perf".into(),
+            method: "perf:trimMemoryRequested".into(),
+            payload: json!({ "source": "settings" }),
+            ..Default::default()
+        });
+        assert!(matches!(
+            rx.try_recv().expect("TrimMemory"),
+            HostUiCommand::TrimMemory
+        ));
     }
 }

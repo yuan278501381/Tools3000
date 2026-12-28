@@ -10,20 +10,22 @@ use windows::Win32::Graphics::Gdi::{
     BeginPaint, EndPaint, GetMonitorInfoW, InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO,
     MonitorFromRect, MonitorFromWindow, PAINTSTRUCT, ScreenToClient,
 };
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, ReleaseCapture, SetCapture, VK_BACK, VK_CONTROL, VK_DELETE, VK_ESCAPE, VK_MENU,
-    VK_RETURN,
+    GetKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_BACK,
+    VK_CONTROL, VK_DELETE, VK_ESCAPE, VK_MENU, VK_RETURN,
 };
 use windows::Win32::UI::Shell::{DragFinish, DragQueryFileW, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, GetWindowRect, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT,
-    HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IsZoomed, KillTimer, MINMAXINFO, MNC_CLOSE,
-    NCCALCSIZE_PARAMS, SC_CONTEXTHELP, SC_KEYMENU, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
-    SWP_NOACTIVATE, SWP_NOZORDER, SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow,
-    WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_DROPFILES, WM_DWMCOMPOSITIONCHANGED, WM_ERASEBKGND,
+    DefWindowProcW, GetCursorPos, GetWindowRect, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION,
+    HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IDC_ARROW, IDC_HAND, IDC_SIZEALL,
+    IDC_SIZENWSE, IsZoomed, KillTimer, LoadCursorW, MINMAXINFO, MNC_CLOSE, NCCALCSIZE_PARAMS,
+    SC_CONTEXTHELP, SC_KEYMENU, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SWP_NOACTIVATE,
+    SWP_NOZORDER, SetCursor, SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow, WM_CLOSE,
+    WM_DESTROY, WM_DPICHANGED, WM_DROPFILES, WM_DWMCOMPOSITIONCHANGED, WM_ERASEBKGND,
     WM_GETMINMAXINFO, WM_HELP, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
     WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MENUCHAR, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCACTIVATE,
-    WM_NCCALCSIZE, WM_NCHITTEST, WM_NCPAINT, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    WM_NCCALCSIZE, WM_NCHITTEST, WM_NCPAINT, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR,
     WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOMMAND, WM_THEMECHANGED, WM_TIMER,
 };
 
@@ -78,6 +80,31 @@ fn invalidate(hwnd: HWND) {
             let _ = InvalidateRect(Some(hwnd), None, false);
         }
     }
+}
+
+/// 纯逻辑光标求解（1:1 对齐 `main:CollageEditorWindow.cpp:1421`）。
+pub(crate) fn resolve_collage_cursor_kind(editor: &CollageEditorWindow, fx: f32, fy: f32) -> windows::core::PCWSTR {
+    if editor.resizing_tile.is_some()
+        || (editor.options.mode == CollageLayoutMode::Freeform
+            && editor.hover_action.tile_index.is_some()
+            && pt_in(editor.hover_action.free_resize_rect, fx, fy))
+    {
+        return IDC_SIZENWSE;
+    }
+    if editor.hover_btn.is_some() {
+        return IDC_HAND;
+    }
+    if editor.hover_action.tile_index.is_some()
+        && (pt_in(editor.hover_action.rot_left_rect, fx, fy)
+            || pt_in(editor.hover_action.rot_right_rect, fx, fy)
+            || pt_in(editor.hover_action.remove_rect, fx, fy))
+    {
+        return IDC_HAND;
+    }
+    if editor.panning || editor.dragging_tile.is_some() || editor.hover_tile.is_some() {
+        return IDC_SIZEALL;
+    }
+    IDC_ARROW
 }
 
 fn handle_button_click(editor: &mut CollageEditorWindow, hwnd: HWND, id: CollageBtnId) {
@@ -576,9 +603,36 @@ pub unsafe extern "system" fn collage_editor_wnd_proc(
             }
             LRESULT(0)
         }
+        WM_SETCURSOR => {
+            if (lparam.0 & 0xFFFF) as u16 as u32 == HTCLIENT {
+                let mut cur_id = IDC_ARROW;
+                let mut pt = POINT::default();
+                if unsafe { GetCursorPos(&mut pt).is_ok() && ScreenToClient(hwnd, &mut pt).as_bool() }
+                    && let Ok(g) = CollageEditorWindow::global().try_lock()
+                {
+                    cur_id = resolve_collage_cursor_kind(&g, pt.x as f32, pt.y as f32);
+                }
+                if let Ok(cur) = unsafe { LoadCursorW(None, cur_id) } {
+                    unsafe {
+                        let _ = SetCursor(Some(cur));
+                    }
+                }
+                return LRESULT(1);
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
         WM_MOUSEMOVE => {
             let fx = (lparam.0 & 0xFFFF) as i16 as f32;
             let fy = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
+            unsafe {
+                let mut tme = TRACKMOUSEEVENT {
+                    cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: hwnd,
+                    dwHoverTime: 0,
+                };
+                let _ = TrackMouseEvent(&mut tme);
+            }
             if let Ok(mut g) = CollageEditorWindow::global().lock() {
                 if g.panning {
                     g.view_pan_x = g.pan_orig_x + (fx - g.pan_start_x);
@@ -664,6 +718,16 @@ pub unsafe extern "system" fn collage_editor_wnd_proc(
             }
             LRESULT(0)
         }
+        WM_MOUSELEAVE => {
+            if let Ok(mut g) = CollageEditorWindow::global().lock()
+                && (g.hover_btn.is_some() || g.hover_tile.is_some())
+            {
+                g.hover_btn = None;
+                g.hover_tile = None;
+                invalidate(hwnd);
+            }
+            LRESULT(0)
+        }
         WM_LBUTTONUP => {
             let fx = (lparam.0 & 0xFFFF) as i16 as f32;
             let fy = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
@@ -719,8 +783,14 @@ pub unsafe extern "system" fn collage_editor_wnd_proc(
                 } else if ctrl && vk == b'V' as u16 {
                     g.action_paste_clipboard();
                     invalidate(hwnd);
+                } else if ctrl && vk == b'C' as u16 {
+                    g.action_copy_and_close();
                 } else if ctrl && vk == b'S' as u16 {
                     g.action_save_as();
+                } else if ctrl && vk == b'T' as u16 {
+                    g.action_pin_to_desktop();
+                } else if ctrl && vk == b'E' as u16 {
+                    g.action_enter_markup();
                 } else if vk == VK_RETURN.0 {
                     g.action_copy_and_close();
                 } else if (vk == VK_DELETE.0 || vk == VK_BACK.0)
@@ -776,5 +846,22 @@ pub unsafe extern "system" fn collage_editor_wnd_proc(
             LRESULT(0)
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn collage_cursor_policy_matches_main_precedence() {
+        let mut ed = CollageEditorWindow::default();
+        assert_eq!(resolve_collage_cursor_kind(&ed, 10.0, 10.0), IDC_ARROW);
+        ed.hover_tile = Some(0);
+        assert_eq!(resolve_collage_cursor_kind(&ed, 10.0, 10.0), IDC_SIZEALL);
+        ed.hover_btn = Some(CollageBtnId::SaveAs);
+        assert_eq!(resolve_collage_cursor_kind(&ed, 10.0, 10.0), IDC_HAND);
+        ed.resizing_tile = Some(0);
+        assert_eq!(resolve_collage_cursor_kind(&ed, 10.0, 10.0), IDC_SIZENWSE);
     }
 }

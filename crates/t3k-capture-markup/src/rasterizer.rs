@@ -466,12 +466,18 @@ pub fn build_sweep_fade_arrow_mesh(
     }
 
     let t = thickness.max(2.0);
-    let head_len = (t * 5.2).max(22.0).clamp(14.0, total_len * 0.44);
+    let head_max = (total_len * 0.44).max(2.0);
+    let head_min = 14.0f32.min(head_max);
+    let head_len = (t * 5.2).max(22.0).clamp(head_min, head_max);
     let head_wing_half_w = head_len * 0.56;
     let neck_back_dist = head_len * 0.64;
     let shaft_end_dist = (total_len - neck_back_dist).max(2.0);
-    let tail_half_w = (t * 2.75).max(11.0).clamp(8.0, total_len * 0.20);
-    let neck_half_w = (t * 0.62).max(2.2).clamp(1.8, head_wing_half_w * 0.34);
+    let tail_max = (total_len * 0.20).max(1.0);
+    let tail_min = 8.0f32.min(tail_max);
+    let tail_half_w = (t * 2.75).max(11.0).clamp(tail_min, tail_max);
+    let neck_max = (head_wing_half_w * 0.34).max(0.5);
+    let neck_min = 1.8f32.min(neck_max);
+    let neck_half_w = (t * 0.62).max(2.2).clamp(neck_min, neck_max);
 
     let steps = 32usize;
     let mut left_track = Vec::with_capacity(steps + 1);
@@ -586,12 +592,18 @@ pub fn build_cubic_ribbon_arrow_mesh(
     }
 
     let t = thickness.max(2.0);
-    let head_len = (t * 5.6).max(24.0).clamp(14.0, total_len * 0.42);
+    let head_max = (total_len * 0.42).max(2.0);
+    let head_min = 14.0f32.min(head_max);
+    let head_len = (t * 5.6).max(24.0).clamp(head_min, head_max);
     let head_wing_half_w = head_len * 0.56;
     let neck_back_dist = head_len * 0.66;
     let shaft_end_dist = (total_len - neck_back_dist).max(2.0);
-    let tail_half_w = (t * 2.55).max(10.0).clamp(6.5, total_len * 0.16);
-    let neck_half_w = (t * 1.05).max(3.6).clamp(2.6, head_wing_half_w * 0.42);
+    let tail_max = (total_len * 0.16).max(1.0);
+    let tail_min = 6.5f32.min(tail_max);
+    let tail_half_w = (t * 2.55).max(10.0).clamp(tail_min, tail_max);
+    let neck_max = (head_wing_half_w * 0.42).max(0.5);
+    let neck_min = 2.6f32.min(neck_max);
+    let neck_half_w = (t * 1.05).max(3.6).clamp(neck_min, neck_max);
 
     let steps = 40usize;
     let mut left_track = Vec::with_capacity(steps + 1);

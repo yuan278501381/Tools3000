@@ -375,3 +375,197 @@ pub fn sniff_clipboard_file_paths_safe(paths: &[String]) -> Vec<SafeFileSniffRep
 pub const fn is_file_attrs_blocked_by_cloud_guard(win32_file_attributes: u32) -> bool {
     is_cloud_placeholder_attributes(win32_file_attributes)
 }
+
+/// 剪贴板热键 Toggle 显隐裁决结果（1:1 复刻 `main:ClipboardPopupPolicy::shouldHideOnToggle`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClipboardToggleAction {
+    /// 窗口当前真正处于最前可交互态或无遮挡置顶悬停态 -> 本次 Toggle 执行隐藏。
+    Hide,
+    /// 窗口隐藏、最小化、非当前虚拟桌面、或虽可见但被其他前置窗口遮挡/失焦 -> 抬升并前置显示。
+    RaiseAndShow,
+}
+
+/// 剪贴板热键 Toggle 判定输入快照（纯数据，零 Win32 HWND 依赖）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ClipboardToggleState {
+    pub visible: bool,
+    pub minimized: bool,
+    pub pending_reveal: bool,
+    pub on_current_virtual_desktop: bool,
+    pub foreground_active: bool,
+    pub top_z_order_or_unoccluded: bool,
+    pub focus_preserving: bool,
+}
+
+/// 1:1 复刻并增强 `main:ClipboardPopupPolicy::shouldHideOnToggle`：
+/// 仅当窗口真正可见、未最小化、不处于冷启等待、位于当前虚拟桌面、
+/// 且处于前台激活（未被遮挡）或未遮挡的无焦点悬停态时，`Toggle` 才隐藏；
+/// 若可见但被其他窗口遮挡、最小化、或停留在其他虚拟桌面，必须返回 `false`（重新抬升前置）。
+#[inline]
+pub const fn should_hide_on_toggle(state: ClipboardToggleState) -> bool {
+    state.visible
+        && !state.minimized
+        && !state.pending_reveal
+        && state.on_current_virtual_desktop
+        && ((state.foreground_active && state.top_z_order_or_unoccluded)
+            || (state.focus_preserving && state.top_z_order_or_unoccluded))
+}
+
+/// 剪贴板热键 Toggle 纯函数策略裁决入口。
+#[inline]
+pub const fn decide_clipboard_toggle_action(state: ClipboardToggleState) -> ClipboardToggleAction {
+    if should_hide_on_toggle(state) {
+        ClipboardToggleAction::Hide
+    } else {
+        ClipboardToggleAction::RaiseAndShow
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clipboard_toggle_policy_covers_full_state_matrix() {
+        // 1. 隐藏态 -> RaiseAndShow
+        assert_eq!(
+            decide_clipboard_toggle_action(ClipboardToggleState {
+                visible: false,
+                minimized: false,
+                pending_reveal: false,
+                on_current_virtual_desktop: true,
+                foreground_active: false,
+                top_z_order_or_unoccluded: false,
+                focus_preserving: false,
+            }),
+            ClipboardToggleAction::RaiseAndShow
+        );
+
+        // 2. 最小化态（即便 Win32 仍标 visible）-> RaiseAndShow
+        assert_eq!(
+            decide_clipboard_toggle_action(ClipboardToggleState {
+                visible: true,
+                minimized: true,
+                pending_reveal: false,
+                on_current_virtual_desktop: true,
+                foreground_active: true,
+                top_z_order_or_unoccluded: true,
+                focus_preserving: true,
+            }),
+            ClipboardToggleAction::RaiseAndShow
+        );
+
+        // 3. 冷启等待挂起 -> RaiseAndShow
+        assert_eq!(
+            decide_clipboard_toggle_action(ClipboardToggleState {
+                visible: true,
+                minimized: false,
+                pending_reveal: true,
+                on_current_virtual_desktop: true,
+                foreground_active: true,
+                top_z_order_or_unoccluded: true,
+                focus_preserving: false,
+            }),
+            ClipboardToggleAction::RaiseAndShow
+        );
+
+        // 4. 不在当前虚拟桌面 -> RaiseAndShow（避免跨桌面隐藏错觉）
+        assert_eq!(
+            decide_clipboard_toggle_action(ClipboardToggleState {
+                visible: true,
+                minimized: false,
+                pending_reveal: false,
+                on_current_virtual_desktop: false,
+                foreground_active: true,
+                top_z_order_or_unoccluded: true,
+                focus_preserving: true,
+            }),
+            ClipboardToggleAction::RaiseAndShow
+        );
+
+        // 5. 可见、未最小化、当前桌面且在前台未遮挡 -> Hide
+        assert_eq!(
+            decide_clipboard_toggle_action(ClipboardToggleState {
+                visible: true,
+                minimized: false,
+                pending_reveal: false,
+                on_current_virtual_desktop: true,
+                foreground_active: true,
+                top_z_order_or_unoccluded: true,
+                focus_preserving: false,
+            }),
+            ClipboardToggleAction::Hide
+        );
+
+        // 6. 可见但失焦/被其他窗口压在下面（非 preserve_focus）-> RaiseAndShow 重新抬升前置
+        assert_eq!(
+            decide_clipboard_toggle_action(ClipboardToggleState {
+                visible: true,
+                minimized: false,
+                pending_reveal: false,
+                on_current_virtual_desktop: true,
+                foreground_active: false,
+                top_z_order_or_unoccluded: false,
+                focus_preserving: false,
+            }),
+            ClipboardToggleAction::RaiseAndShow
+        );
+
+        // 7. 可见且未遮挡但已切到其他应用（例如固定置顶或失焦保持，foreground_active=false, focus_preserving=false）
+        // 再次按热键应抬升并激活剪贴板而非误隐藏
+        assert_eq!(
+            decide_clipboard_toggle_action(ClipboardToggleState {
+                visible: true,
+                minimized: false,
+                pending_reveal: false,
+                on_current_virtual_desktop: true,
+                foreground_active: false,
+                top_z_order_or_unoccluded: true,
+                focus_preserving: false,
+            }),
+            ClipboardToggleAction::RaiseAndShow
+        );
+
+        // 8. preserve_focus 悬停态且未遮挡 -> Hide
+        assert_eq!(
+            decide_clipboard_toggle_action(ClipboardToggleState {
+                visible: true,
+                minimized: false,
+                pending_reveal: false,
+                on_current_virtual_desktop: true,
+                foreground_active: false,
+                top_z_order_or_unoccluded: true,
+                focus_preserving: true,
+            }),
+            ClipboardToggleAction::Hide
+        );
+
+        // 9. preserve_focus 悬停态但被前置/置顶窗口遮挡 -> RaiseAndShow
+        assert_eq!(
+            decide_clipboard_toggle_action(ClipboardToggleState {
+                visible: true,
+                minimized: false,
+                pending_reveal: false,
+                on_current_virtual_desktop: true,
+                foreground_active: false,
+                top_z_order_or_unoccluded: false,
+                focus_preserving: true,
+            }),
+            ClipboardToggleAction::RaiseAndShow
+        );
+
+        // 10. 即使有 foreground_active 但被更高 Z-Order 窗口遮挡 -> RaiseAndShow
+        assert_eq!(
+            decide_clipboard_toggle_action(ClipboardToggleState {
+                visible: true,
+                minimized: false,
+                pending_reveal: false,
+                on_current_virtual_desktop: true,
+                foreground_active: true,
+                top_z_order_or_unoccluded: false,
+                focus_preserving: false,
+            }),
+            ClipboardToggleAction::RaiseAndShow
+        );
+    }
+}

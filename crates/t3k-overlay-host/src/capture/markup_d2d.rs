@@ -677,8 +677,12 @@ fn draw_arrow_d2d(
                 if has_shadow {
                     with_offset_shadow(rt, 2.0 * eff_dpi, 3.0 * eff_dpi, || {
                         brush.SetColor(&shadow_c);
-                        rt.DrawGeometry(&geo, brush, w, stroke.as_ref());
+                        rt.DrawGeometry(&geo, brush, w + border_w * 2.0, stroke.as_ref());
                     });
+                }
+                if border_w > 0.05 {
+                    brush.SetColor(&mc_to_d2d(elem.arrow_outline_color));
+                    rt.DrawGeometry(&geo, brush, w + border_w * 2.0, stroke.as_ref());
                 }
                 brush.SetColor(&mc_to_d2d(elem.color));
                 rt.DrawGeometry(&geo, brush, w, stroke.as_ref());
@@ -690,8 +694,12 @@ fn draw_arrow_d2d(
             if has_shadow {
                 with_offset_shadow(rt, 2.0 * eff_dpi, 3.0 * eff_dpi, || {
                     brush.SetColor(&shadow_c);
-                    rt.DrawLine(pt2f(p0.0, p0.1), pt2f(p1.0, p1.1), brush, w, stroke.as_ref());
+                    rt.DrawLine(pt2f(p0.0, p0.1), pt2f(p1.0, p1.1), brush, w + border_w * 2.0, stroke.as_ref());
                 });
+            }
+            if border_w > 0.05 {
+                brush.SetColor(&mc_to_d2d(elem.arrow_outline_color));
+                rt.DrawLine(pt2f(p0.0, p0.1), pt2f(p1.0, p1.1), brush, w + border_w * 2.0, stroke.as_ref());
             }
             brush.SetColor(&mc_to_d2d(elem.color));
             rt.DrawLine(pt2f(p0.0, p0.1), pt2f(p1.0, p1.1), brush, w, stroke.as_ref());
@@ -704,6 +712,12 @@ fn draw_arrow_d2d(
         ArrowStyle::Standard => LineCapStyle::SolidTriangle,
         _ => LineCapStyle::StealthArrow,
     };
+    if border_w > 0.05 {
+        draw_line_cap_d2d(gfx, rt, brush, &D2dLineCapSpec { tip: p1, dir: end_dir, cap: end_cap, thickness: w + border_w * 2.0, color: elem.arrow_outline_color });
+        if elem.arrow_style == ArrowStyle::DoubleEnded {
+            draw_line_cap_d2d(gfx, rt, brush, &D2dLineCapSpec { tip: p0, dir: start_dir, cap: end_cap, thickness: w + border_w * 2.0, color: elem.arrow_outline_color });
+        }
+    }
     draw_line_cap_d2d(gfx, rt, brush, &D2dLineCapSpec { tip: p1, dir: end_dir, cap: end_cap, thickness: w, color: elem.color });
     if elem.arrow_style == ArrowStyle::DoubleEnded {
         draw_line_cap_d2d(gfx, rt, brush, &D2dLineCapSpec { tip: p0, dir: start_dir, cap: end_cap, thickness: w, color: elem.color });

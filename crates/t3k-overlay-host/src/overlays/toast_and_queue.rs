@@ -207,7 +207,7 @@ impl ToastHostOverlay {
             rect,
             true,
             true,
-            true,
+            false,
             0,
         )?;
         let snap = OverlayThemeHub::global().snapshot();
@@ -462,7 +462,7 @@ impl PasteQueueHostOverlay {
             rect,
             false,
             true,
-            true,
+            false,
             0,
         )?;
         let snap = OverlayThemeHub::global().snapshot();
@@ -1246,5 +1246,34 @@ mod tests {
         assert!(!win.should_watchdog_auto_hide(200, 200));
         assert!(!win.should_watchdog_auto_hide(600, 300));
         assert!(win.should_watchdog_auto_hide(20, 20));
+    }
+
+    #[test]
+    fn toast_and_paste_queue_windows_use_wda_none() {
+        use windows::Win32::UI::WindowsAndMessaging::{GetWindowDisplayAffinity, WDA_NONE};
+
+        let _ui_guard = crate::native_win::lock_test_ui();
+        let wa = RectI::new(0, 0, 1920, 1040);
+
+        let mut toast = ToastHostOverlay::default();
+        assert!(toast.show("[OK] WDA check", wa));
+        let mut toast_aff = 0xFFFFu32;
+        unsafe {
+            GetWindowDisplayAffinity(HWND(toast.hwnd_raw as *mut c_void), &mut toast_aff)
+                .expect("GetWindowDisplayAffinity(toast)");
+        }
+        assert_eq!(toast_aff, WDA_NONE.0);
+        crate::native_win::destroy_native_window("toast_overlay", &mut toast.hwnd_raw);
+
+        let mut pq = PasteQueueHostOverlay::default();
+        pq.update_and_show(PasteQueueSnapshot::default(), wa);
+        let mut pq_aff = 0xFFFFu32;
+        unsafe {
+            GetWindowDisplayAffinity(HWND(pq.hwnd_raw as *mut c_void), &mut pq_aff)
+                .expect("GetWindowDisplayAffinity(paste_queue)");
+        }
+        assert_eq!(pq_aff, WDA_NONE.0);
+        pq.hide();
+        crate::native_win::destroy_native_window("paste_queue_overlay", &mut pq.hwnd_raw);
     }
 }

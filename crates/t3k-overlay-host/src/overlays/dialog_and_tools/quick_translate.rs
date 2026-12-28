@@ -19,23 +19,28 @@ use t3k_graphics::{
     VectorIconId,
 };
 use t3k_overlays::{LanguagePair, QuickTranslatePopup, QuickTranslatePopupState};
-use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE;
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
 };
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
 use windows::Win32::System::Ole::CF_UNICODETEXT;
-use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyState, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_CONTROL, VK_ESCAPE,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, IDC_ARROW, IDC_HAND, MNC_CLOSE, SC_CONTEXTHELP, SC_KEYMENU, WM_CLOSE,
-    WM_HELP, WM_KEYDOWN, WM_LBUTTONUP, WM_MENUCHAR, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_SYSCOMMAND,
+    DefWindowProcW, GetCursorPos, GetWindowRect, IDC_ARROW, IDC_HAND, LoadCursorW, MNC_CLOSE,
+    SC_CONTEXTHELP, SC_KEYMENU, SetCursor, WM_CLOSE, WM_HELP, WM_KEYDOWN, WM_LBUTTONUP,
+    WM_MENUCHAR, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_SETCURSOR, WM_SYSCOMMAND,
 };
 
 use super::{global_quick_translate_popup, global_selection_translate_badge};
 use crate::ipc_client::OverlayIpcClient;
 use crate::native_win::{
     ensure_layered_popup_window, hide_native_window, make_backdrop_query,
-    present_layered_glass_d2d_window, render_vector_icon_d2d,
+    present_layered_glass_d2d_window, rect_f_to_d2d, render_vector_icon_d2d,
 };
 use crate::overlay_i18n::OverlayI18n;
 use crate::overlays::shared_ui::{
@@ -285,6 +290,8 @@ pub struct QuickTranslatePopupWindow {
     pub spinner_phase: f32,
     pub last_cursor_pt: (i32, i32),
     pub last_work_area: RectI,
+    pub scroll_offset_dip: f32,
+    pub max_scroll_dip: f32,
 }
 
 impl Default for QuickTranslatePopupWindow {
@@ -316,6 +323,8 @@ impl Default for QuickTranslatePopupWindow {
             spinner_phase: 0.35,
             last_cursor_pt: (480, 320),
             last_work_area: RectI::new(0, 0, 1920, 1040),
+            scroll_offset_dip: 0.0,
+            max_scroll_dip: 0.0,
         }
     }
 }
@@ -418,6 +427,8 @@ impl QuickTranslatePopupWindow {
         self.dictionary_entry = None;
         self.copied_feedback = false;
         self.tts_speaking = false;
+        self.scroll_offset_dip = 0.0;
+        self.max_scroll_dip = 0.0;
         self.state = QuickTranslatePopupState::Loading;
         self.request_seq = self.request_seq.wrapping_add(1);
         self.last_cursor_pt = cursor_pt;
@@ -513,6 +524,7 @@ impl QuickTranslatePopupWindow {
     pub fn apply_translation(&mut self, translated: impl Into<String>) {
         self.translated_text = translated.into();
         self.error_message.clear();
+        self.scroll_offset_dip = 0.0;
         self.state = QuickTranslatePopupState::Ready;
         let scale = overlay_effective_scale_for_point(self.last_cursor_pt);
         let (pw, ph) = self.compute_desired_size(scale);
@@ -815,6 +827,26 @@ impl QuickTranslatePopupWindow {
         Some(hit)
     }
 
+    pub fn scroll_by(&mut self, delta_dip: f32) -> bool {
+        let cap = if self.max_scroll_dip > 0.0 {
+            self.max_scroll_dip
+        } else {
+            // 未发生 D2D 光栅前（如纯逻辑单元测试），对长文本提供合理保底上限
+            let line_est = (self.translated_text.chars().count() as f32 / 32.0).ceil() * 20.0;
+            (line_est - 120.0).max(0.0)
+        };
+        let next = (self.scroll_offset_dip + delta_dip).clamp(0.0, cap);
+        if (next - self.scroll_offset_dip).abs() > 0.1 {
+            self.scroll_offset_dip = next;
+            if self.state != QuickTranslatePopupState::Hidden {
+                let _ = self.render_popup();
+            }
+            true
+        } else {
+            false
+        }
+    }
+
     fn render_popup(&mut self) -> Result<(), String> {
         let rect = self.rect;
         let hwnd = ensure_layered_popup_window(
@@ -833,8 +865,10 @@ impl QuickTranslatePopupWindow {
         let bq = make_backdrop_query(rect, &snap);
         let scale = overlay_effective_scale_for_point((rect.left, rect.top));
         let model = self.to_scene_model(scale);
+        let scroll_off = self.scroll_offset_dip;
         let i18n = OverlayI18n::global();
         let mut boxes = Vec::new();
+        let mut max_scroll = 0.0f32;
         let res = present_layered_glass_d2d_window(
             "quick_translate_popup",
             hwnd,
@@ -845,7 +879,7 @@ impl QuickTranslatePopupWindow {
             Some(&bq),
             |gfx, rt, palette, style, bg_ctx| {
                 let bounds = RectF::from_xywh(0.0, 0.0, rect.width().max(1) as f32, rect.height().max(1) as f32);
-                boxes = render_quick_translate_scene_d2d(
+                let (b, ms) = render_quick_translate_scene_with_scroll_d2d(
                     gfx,
                     rt,
                     bounds,
@@ -854,10 +888,15 @@ impl QuickTranslatePopupWindow {
                     style,
                     bg_ctx,
                     i18n,
+                    scroll_off,
                 );
+                boxes = b;
+                max_scroll = ms;
             },
         );
         self.hit_boxes = boxes;
+        self.max_scroll_dip = max_scroll;
+        self.scroll_offset_dip = self.scroll_offset_dip.clamp(0.0, max_scroll.max(0.0));
         res
     }
 
@@ -1001,9 +1040,36 @@ pub fn render_quick_translate_scene_d2d(
     backdrop: Option<&GlassBackdropContext>,
     i18n: &OverlayI18n,
 ) -> Vec<QuickTranslateHitBox> {
+    render_quick_translate_scene_with_scroll_d2d(
+        gfx,
+        rt,
+        bounds,
+        model,
+        palette,
+        floating_style,
+        backdrop,
+        i18n,
+        0.0,
+    )
+    .0
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_quick_translate_scene_with_scroll_d2d(
+    gfx: &SharedGraphics,
+    rt: &windows::Win32::Graphics::Direct2D::ID2D1RenderTarget,
+    bounds: RectF,
+    model: &QuickTranslateSceneModel,
+    palette: &ThemePalette,
+    floating_style: FloatingOverlayStyle,
+    backdrop: Option<&GlassBackdropContext>,
+    i18n: &OverlayI18n,
+    scroll_offset_dip: f32,
+) -> (Vec<QuickTranslateHitBox>, f32) {
     let mut hits = Vec::new();
+    let mut max_scroll_dip = 0.0f32;
     if !bounds.is_valid() {
-        return hits;
+        return (hits, max_scroll_dip);
     }
     let s = model.scale.clamp(0.85, 3.0);
     let pad = 14.0 * s;
@@ -1278,10 +1344,26 @@ pub fn render_quick_translate_scene_d2d(
                 i18n,
             ) {
                 let (_, th) = measure_text_size_dip(&gfx.dwrite_factory, out_txt, &fmt, body_w);
-                let h = (th + 12.0 * s).clamp(38.0 * s, max_trans_h);
+                let full_h = th + 12.0 * s;
+                let h = full_h.clamp(38.0 * s, max_trans_h);
+                let overflow = (full_h - h).max(0.0);
+                max_scroll_dip = overflow;
+                let clamped_scroll = scroll_offset_dip.clamp(0.0, overflow);
                 let trans_rect = RectF::new(body_left, cur_y, body_left + body_w, cur_y + h);
+                let draw_rect = RectF::new(
+                    body_left,
+                    cur_y - clamped_scroll,
+                    body_left + body_w,
+                    cur_y - clamped_scroll + full_h.max(h),
+                );
                 let body_fg = resolve_wcag_accessible_fg(palette.primary_text, palette.panel_bg, palette);
-                draw_dwrite_text(rt, out_txt, &fmt, trans_rect, body_fg);
+                unsafe {
+                    rt.PushAxisAlignedClip(&rect_f_to_d2d(trans_rect), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                }
+                draw_dwrite_text(rt, out_txt, &fmt, draw_rect, body_fg);
+                unsafe {
+                    rt.PopAxisAlignedClip();
+                }
                 h
             } else {
                 42.0 * s
@@ -1505,7 +1587,7 @@ pub fn render_quick_translate_scene_d2d(
         rect: copy_rc,
     });
 
-    hits
+    (hits, max_scroll_dip)
 }
 
 pub(super) unsafe extern "system" fn selection_badge_wnd_proc(
@@ -1515,12 +1597,38 @@ pub(super) unsafe extern "system" fn selection_badge_wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
+        WM_SETCURSOR => {
+            if let Ok(cur) = unsafe { LoadCursorW(None, IDC_HAND) } {
+                unsafe { SetCursor(Some(cur)) };
+            }
+            LRESULT(1)
+        }
         WM_MOUSEMOVE => {
+            unsafe {
+                let mut tme = TRACKMOUSEEVENT {
+                    cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: hwnd,
+                    dwHoverTime: 0,
+                };
+                let _ = TrackMouseEvent(&mut tme);
+            }
             if let Ok(mut g) = global_selection_translate_badge().lock()
                 && !g.hovered
             {
                 g.hovered = true;
                 let _ = g.render_badge();
+            }
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            if let Ok(mut g) = global_selection_translate_badge().lock()
+                && g.hovered
+            {
+                g.hovered = false;
+                if g.visible {
+                    let _ = g.render_badge();
+                }
             }
             LRESULT(0)
         }
@@ -1574,7 +1682,35 @@ pub(super) unsafe extern "system" fn quick_translate_wnd_proc(
         }
         WM_MENUCHAR => LRESULT(((MNC_CLOSE as usize) << 16) as isize),
         WM_HELP => LRESULT(1),
+        WM_SETCURSOR => {
+            let mut pt = POINT::default();
+            let mut over_hit = false;
+            if unsafe { GetCursorPos(&mut pt) }.is_ok() {
+                let mut rc = RECT::default();
+                if unsafe { GetWindowRect(hwnd, &mut rc) }.is_ok() {
+                    let x = (pt.x - rc.left) as f32;
+                    let y = (pt.y - rc.top) as f32;
+                    if let Ok(g) = global_quick_translate_popup().lock() {
+                        over_hit = g.hit_test(x, y).is_some();
+                    }
+                }
+            }
+            let cid = if over_hit { IDC_HAND } else { IDC_ARROW };
+            if let Ok(cur) = unsafe { LoadCursorW(None, cid) } {
+                unsafe { SetCursor(Some(cur)) };
+            }
+            LRESULT(1)
+        }
         WM_MOUSEMOVE => {
+            unsafe {
+                let mut tme = TRACKMOUSEEVENT {
+                    cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: hwnd,
+                    dwHoverTime: 0,
+                };
+                let _ = TrackMouseEvent(&mut tme);
+            }
             let x = (lparam.0 & 0xFFFF) as i16 as f32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
             if let Ok(mut g) = global_quick_translate_popup().lock() {
@@ -1586,6 +1722,15 @@ pub(super) unsafe extern "system" fn quick_translate_wnd_proc(
             }
             LRESULT(0)
         }
+        WM_MOUSELEAVE => {
+            if let Ok(mut g) = global_quick_translate_popup().lock()
+                && g.hovered_target.take().is_some()
+                && g.state != QuickTranslatePopupState::Hidden
+            {
+                let _ = g.render_popup();
+            }
+            LRESULT(0)
+        }
         WM_LBUTTONUP => {
             let x = (lparam.0 & 0xFFFF) as i16 as f32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
@@ -1594,12 +1739,31 @@ pub(super) unsafe extern "system" fn quick_translate_wnd_proc(
             }
             LRESULT(0)
         }
-        WM_MOUSEWHEEL => LRESULT(0),
-        WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 => {
-            if let Ok(mut g) = global_quick_translate_popup().lock() {
-                g.force_hide();
+        WM_MOUSEWHEEL => {
+            let delta = ((wparam.0 >> 16) as i16) as f32 / 120.0;
+            if delta.abs() > f32::EPSILON
+                && let Ok(mut g) = global_quick_translate_popup().lock()
+            {
+                let _ = g.scroll_by(-delta * 28.0);
             }
             LRESULT(0)
+        }
+        WM_KEYDOWN => {
+            let vk = wparam.0 as u16;
+            if vk == VK_ESCAPE.0 {
+                if let Ok(mut g) = global_quick_translate_popup().lock() {
+                    g.force_hide();
+                }
+                return LRESULT(0);
+            }
+            let ctrl = unsafe { (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0 };
+            if ctrl && vk == b'C' as u16 {
+                if let Ok(mut g) = global_quick_translate_popup().lock() {
+                    let _ = g.copy_translation();
+                }
+                return LRESULT(0);
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
         WM_CLOSE => {
             if let Ok(mut g) = global_quick_translate_popup().lock() {
@@ -1793,5 +1957,65 @@ mod tests {
                 text: "pipeline".to_string(),
             }
         );
+    }
+
+    #[test]
+    fn quick_translate_wheel_scroll_and_badge_hover_leave_work() {
+        let _ui = crate::native_win::lock_test_ui();
+        {
+            {
+                let mut b = global_selection_translate_badge().lock().unwrap();
+                b.hovered = false;
+                b.visible = false;
+            }
+            unsafe {
+                let _ = selection_badge_wnd_proc(HWND::default(), WM_MOUSEMOVE, WPARAM(0), LPARAM(0));
+            }
+            assert!(global_selection_translate_badge().lock().unwrap().hovered);
+            unsafe {
+                let _ = selection_badge_wnd_proc(HWND::default(), WM_MOUSELEAVE, WPARAM(0), LPARAM(0));
+            }
+            assert!(!global_selection_translate_badge().lock().unwrap().hovered);
+            let mut b = global_selection_translate_badge().lock().unwrap();
+            b.hide();
+            crate::native_win::destroy_native_window("selection_translate_badge", &mut b.hwnd_raw);
+        }
+
+        {
+            let mut qt = global_quick_translate_popup().lock().unwrap();
+            qt.show_at_cursor("long", (400, 300), RectI::new(0, 0, 1920, 1040));
+            let long_tr = "Line\n".repeat(48);
+            qt.apply_translation(long_tr);
+            assert_eq!(qt.scroll_offset_dip, 0.0);
+            drop(qt);
+
+            // 向下滚轮 (wparam delta = -120) -> scroll_offset_dip 增加
+            let wheel_down = (-120i16 as u16 as usize) << 16;
+            unsafe {
+                let _ = quick_translate_wnd_proc(
+                    HWND::default(),
+                    WM_MOUSEWHEEL,
+                    WPARAM(wheel_down),
+                    LPARAM(0),
+                );
+            }
+            let scrolled = global_quick_translate_popup().lock().unwrap().scroll_offset_dip;
+            assert!(scrolled > 0.0, "expected scroll_offset_dip > 0 after wheel down");
+
+            // 向上滚轮回到 0
+            let wheel_up = (240i16 as u16 as usize) << 16;
+            unsafe {
+                let _ = quick_translate_wnd_proc(
+                    HWND::default(),
+                    WM_MOUSEWHEEL,
+                    WPARAM(wheel_up),
+                    LPARAM(0),
+                );
+            }
+            let mut qt = global_quick_translate_popup().lock().unwrap();
+            assert_eq!(qt.scroll_offset_dip, 0.0);
+            qt.force_hide();
+            crate::native_win::destroy_native_window("quick_translate_popup", &mut qt.hwnd_raw);
+        }
     }
 }

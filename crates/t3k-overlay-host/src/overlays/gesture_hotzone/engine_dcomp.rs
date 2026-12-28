@@ -29,8 +29,12 @@ use t3k_gesture::{
     gesture_success_pulse_intensity, is_gesture_speechless_marker,
     should_show_gesture_result_toast,
 };
-use t3k_graphics::{PointF, RectI};
+use t3k_graphics::{PointF, RectI, SharedGpuContext};
 use t3k_logging::{t3k_info, t3k_warn};
+use t3k_system::memory::{
+    close_low_memory_notification, create_low_memory_notification, query_low_memory_notification,
+    trim_working_set_guarded,
+};
 use windows::Win32::Foundation::{
     CloseHandle, FreeLibrary, HANDLE, HWND, LPARAM, LRESULT, POINT, WPARAM,
 };
@@ -44,6 +48,7 @@ use windows::Win32::System::LibraryLoader::{
 };
 use windows::Win32::System::Threading::{
     CreateEventW, GetCurrentThread, SetEvent, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
+    WaitForSingleObject,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos,
@@ -79,8 +84,118 @@ pub const CLASS_GESTURE_DCOMP_OVERLAY: &str = "Tools3000_GestureOverlay";
 
 const MAX_TRAIL_POINTS: usize = 4096;
 const IDLE_SURFACE_RELEASE_DELAY: Duration = Duration::from_secs(15);
-const IDLE_COMPOSITOR_RELEASE_DELAY: Duration = Duration::from_secs(60);
 const STALE_DRAWING_WATCHDOG_MS: u64 = 10_000;
+
+static LOW_MEMORY_SIGNAL_EPOCH: AtomicU64 = AtomicU64::new(0);
+static TRIM_MEMORY_SIGNAL_EPOCH: AtomicU64 = AtomicU64::new(0);
+static OBSERVERS_INSTALLED: OnceLock<()> = OnceLock::new();
+
+/// 读取硬件分档后的阶段 2 合成器空闲释放阈值（8GB=15s / 16GB=25s / 32GB+=45s）。
+#[inline]
+pub fn current_compositor_idle_release_delay() -> Duration {
+    Duration::from_millis(
+        crate::ipc_dispatch::overlay_compositor_idle_release_ms().clamp(1_000, 120_000),
+    )
+}
+
+/// 读取当前全局低内存通知代际序号。
+#[inline]
+pub fn current_low_memory_epoch() -> u64 {
+    LOW_MEMORY_SIGNAL_EPOCH.load(Ordering::Acquire)
+}
+
+/// 按消费端独立代际检查是否收到新的低内存通知（绝不吞掉其他线程/模块待消费的低内存信号）。
+#[inline]
+pub fn consume_low_memory_epoch(last_seen: &mut u64) -> bool {
+    let cur = LOW_MEMORY_SIGNAL_EPOCH.load(Ordering::Acquire);
+    if cur > *last_seen {
+        *last_seen = cur;
+        true
+    } else {
+        false
+    }
+}
+
+/// 读取当前全局主动清理内存通知代际序号。
+#[inline]
+pub fn current_trim_memory_epoch() -> u64 {
+    TRIM_MEMORY_SIGNAL_EPOCH.load(Ordering::Acquire)
+}
+
+/// 按消费端独立代际检查是否收到新的主动清理内存信号（避免多线程重复 `swap` 互相吞掉信号）。
+#[inline]
+pub fn consume_trim_memory_epoch(last_seen: &mut u64) -> bool {
+    let cur = TRIM_MEMORY_SIGNAL_EPOCH.load(Ordering::Acquire);
+    if cur > *last_seen {
+        *last_seen = cur;
+        true
+    } else {
+        false
+    }
+}
+
+/// 进程级一次性安装 `T3kLowMemObserver` 低内存观察线程与设置页 `trimMemoryRequested` / `resourceProfile` 回调。
+pub fn ensure_memory_governance_observers_installed() {
+    OBSERVERS_INSTALLED.get_or_init(|| {
+        crate::ipc_dispatch::register_trim_memory_hook(Arc::new(|| {
+            TRIM_MEMORY_SIGNAL_EPOCH.fetch_add(1, Ordering::AcqRel);
+            GestureRenderEngine::global().request_stage2_release();
+            crate::ipc_dispatch::wake_main_ui_thread();
+        }));
+        crate::ipc_dispatch::register_resource_profile_hook(Arc::new(|_snap| {
+            GestureRenderEngine::global().wake();
+            crate::ipc_dispatch::wake_main_ui_thread();
+        }));
+
+        if let Some(low_mem_raw) = create_low_memory_notification() {
+            let _ = thread::Builder::new()
+                .name("T3kLowMemObserver".to_string())
+                .spawn(move || {
+                    let h = HANDLE(low_mem_raw as usize as *mut c_void);
+                    loop {
+                        let wait_res = unsafe { WaitForSingleObject(h, u32::MAX) };
+                        if wait_res.0 != 0 {
+                            break;
+                        }
+                        LOW_MEMORY_SIGNAL_EPOCH.fetch_add(1, Ordering::AcqRel);
+                        t3k_info!(
+                            "[INFO] T3kLowMemObserver signaled: triggering stage 2 GPU release and waking main UI thread"
+                        );
+                        GestureRenderEngine::global().request_stage2_release();
+                        crate::ipc_dispatch::wake_main_ui_thread();
+
+                        // 电平退避：若系统仍处于低内存持续状态，5s 间隔检查直到水位回落，严防自旋空转
+                        while query_low_memory_notification(low_mem_raw) {
+                            thread::sleep(Duration::from_secs(5));
+                        }
+                    }
+                    close_low_memory_notification(low_mem_raw);
+                });
+        }
+    });
+}
+
+/// 阶段 2 闲置/低内存冷路径释放：释放合成器全部表面与对象，联动 `SharedGpuContext::release_idle_devices_if_unused()`
+/// 使 D3D11/D2D/DComp COM 引用计数归 0，并调用静默水位守卫冷路径 `trim_working_set_guarded(false, false)` (HDD 零换页)。
+fn release_idle_compositor_and_trim_cold_path(
+    compositor: &mut Option<DCompCompositorState>,
+    gfx: &SharedGraphics,
+    low_memory: bool,
+) {
+    if let Some(mut c) = compositor.take() {
+        c.release_surfaces_and_trim();
+        drop(c);
+    }
+    gfx.invalidate_dc_target();
+    let released_gpu = SharedGpuContext::global().release_idle_devices_if_unused();
+    let trimmed = trim_working_set_guarded(false, false);
+    t3k_info!(
+        "[INFO] GestureRenderEngine stage-2 release: low_memory={} gpu_devices_zeroed={} ws_trimmed={}",
+        low_memory,
+        released_gpu,
+        trimmed
+    );
+}
 
 fn to_wide_null(s: &str) -> Vec<u16> {
     OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
@@ -285,8 +400,10 @@ pub struct GestureRenderEngine {
     wake_event_raw: AtomicU64,
     running: Arc<AtomicBool>,
     visible: Arc<AtomicBool>,
-    /// 覆盖已入队（尚未 Commit 首帧）/ 正在绘制 / 正在淡出全生命周期，杜绝 25s 冷修剪在首帧前误打断 D2D 管线。
+    /// 覆盖已入队（尚未 Commit 首帧）/ 正在绘制 / 正在淡出全生命周期，杜绝冷修剪在首帧前误打断 D2D 管线。
     active_or_pending: Arc<AtomicBool>,
+    /// 低内存通知 / 设置页「立即清理内存」触发的阶段 2 立即释放信号。
+    stage2_release_requested: Arc<AtomicBool>,
     /// 协调 P3 主循环冷路径 `trim_cold_path` 与独立渲染线程帧提交的零竞争互斥门禁（主循环仅 `try_lock` 绝不阻塞渲染）。
     cold_trim_gate: Arc<Mutex<()>>,
     keep_warm: Arc<AtomicBool>,
@@ -307,11 +424,18 @@ impl GestureRenderEngine {
             running: Arc::new(AtomicBool::new(false)),
             visible: Arc::new(AtomicBool::new(false)),
             active_or_pending: Arc::new(AtomicBool::new(false)),
+            stage2_release_requested: Arc::new(AtomicBool::new(false)),
             cold_trim_gate: Arc::new(Mutex::new(())),
             keep_warm: Arc::new(AtomicBool::new(false)),
             started: AtomicBool::new(false),
             thread_handle: Mutex::new(None),
         }
+    }
+
+    /// 触发阶段 2 释放信号（销毁合成器与空闲 GPU 设备），并立即唤醒渲染线程。
+    pub fn request_stage2_release(&self) {
+        self.stage2_release_requested.store(true, Ordering::Release);
+        self.wake();
     }
 
     #[allow(dead_code)]
@@ -353,6 +477,7 @@ impl GestureRenderEngine {
         if self.started.swap(true, Ordering::AcqRel) {
             return;
         }
+        ensure_memory_governance_observers_installed();
         let wake_h = unsafe { CreateEventW(None, false, false, PCWSTR::null()) }
             .unwrap_or_default();
         let wake_raw = wake_h.0 as usize as u64;
@@ -363,6 +488,7 @@ impl GestureRenderEngine {
         let running = Arc::clone(&self.running);
         let visible = Arc::clone(&self.visible);
         let active_or_pending = Arc::clone(&self.active_or_pending);
+        let stage2_release_requested = Arc::clone(&self.stage2_release_requested);
         let cold_trim_gate = Arc::clone(&self.cold_trim_gate);
         let builder = thread::Builder::new().name("t3k-gesture-render".to_string());
         match builder.spawn(move || {
@@ -371,6 +497,7 @@ impl GestureRenderEngine {
                 running,
                 visible,
                 active_or_pending,
+                stage2_release_requested,
                 cold_trim_gate,
                 HANDLE(wake_raw as usize as *mut c_void),
             );
@@ -708,6 +835,7 @@ fn run_gesture_render_thread(
     running: Arc<AtomicBool>,
     visible_flag: Arc<AtomicBool>,
     active_or_pending: Arc<AtomicBool>,
+    stage2_release_requested: Arc<AtomicBool>,
     cold_trim_gate: Arc<Mutex<()>>,
     wake_event: HANDLE,
 ) {
@@ -742,6 +870,8 @@ fn run_gesture_render_thread(
     let mut st = RenderStrokeState::default();
     let mut idle_surface_since: Option<Instant> = None;
     let mut idle_comp_since: Option<Instant> = None;
+    let mut last_low_mem_epoch = current_low_memory_epoch();
+    let mut last_trim_mem_epoch = current_trim_memory_epoch();
     let mut local_cmds: Vec<GestureRenderCmd> = Vec::with_capacity(64);
 
     let hide_all = |st: &mut RenderStrokeState,
@@ -989,10 +1119,24 @@ fn run_gesture_render_thread(
             mmcss.leave();
             pacer.set_idle();
 
-            // 闲置显存与合成器分级自动回收（15s 释表面 / 60s 释 DComp 设备）
+            // 阶段 1 (15s 无绘制空闲释放表面) + 阶段 2 (硬件分档 15s/25s/45s 或低内存/手动清理彻底销毁合成器并归零 GPU 引用计数)
             let now_inst = Instant::now();
+            let comp_release_delay = current_compositor_idle_release_delay();
+            let explicit_stage2 = stage2_release_requested.swap(false, Ordering::AcqRel)
+                || consume_trim_memory_epoch(&mut last_trim_mem_epoch);
+            let low_mem_now = consume_low_memory_epoch(&mut last_low_mem_epoch);
             let mut wait_ms = u32::MAX;
-            if let Some(ref mut c) = compositor {
+
+            if explicit_stage2 || low_mem_now {
+                let _trim_guard = cold_trim_gate.lock().unwrap_or_else(|p| p.into_inner());
+                release_idle_compositor_and_trim_cold_path(
+                    &mut compositor,
+                    &gfx,
+                    low_mem_now,
+                );
+                idle_comp_since = None;
+                idle_surface_since = None;
+            } else if let Some(ref mut c) = compositor {
                 if c.has_allocated_surfaces {
                     let since = *idle_surface_since.get_or_insert(now_inst);
                     if now_inst.duration_since(since) >= IDLE_SURFACE_RELEASE_DELAY {
@@ -1010,13 +1154,13 @@ fn run_gesture_render_thread(
                     idle_surface_since = None;
                 }
                 let comp_since = *idle_comp_since.get_or_insert(now_inst);
-                if now_inst.duration_since(comp_since) >= IDLE_COMPOSITOR_RELEASE_DELAY {
+                if now_inst.duration_since(comp_since) >= comp_release_delay {
                     let _trim_guard = cold_trim_gate.lock().unwrap_or_else(|p| p.into_inner());
-                    compositor = None;
+                    release_idle_compositor_and_trim_cold_path(&mut compositor, &gfx, false);
                     idle_comp_since = None;
                     idle_surface_since = None;
                 } else {
-                    let rem = IDLE_COMPOSITOR_RELEASE_DELAY
+                    let rem = comp_release_delay
                         .saturating_sub(now_inst.duration_since(comp_since))
                         .as_millis()
                         .max(1000) as u32;
@@ -1507,5 +1651,27 @@ mod tests {
         // 彻底回到空闲后才允许执行冷路径修剪
         assert!(engine.try_run_cold_trim_if_idle(|| trim_runs += 1));
         assert_eq!(trim_runs, 2);
+    }
+
+    #[test]
+    fn low_memory_signal_epoch_notifies_multiple_consumers_independently() {
+        let mut gesture_epoch = current_low_memory_epoch();
+        let mut keycast_epoch = gesture_epoch;
+        let mut main_epoch = gesture_epoch;
+
+        assert!(!consume_low_memory_epoch(&mut gesture_epoch));
+        assert!(!consume_low_memory_epoch(&mut keycast_epoch));
+        assert!(!consume_low_memory_epoch(&mut main_epoch));
+
+        // 模拟 T3kLowMemObserver 触发低内存事件：高优手势线程先消费后，Keycast 与主循环仍必须各自收到
+        LOW_MEMORY_SIGNAL_EPOCH.fetch_add(1, Ordering::AcqRel);
+        assert!(consume_low_memory_epoch(&mut gesture_epoch));
+        assert!(!consume_low_memory_epoch(&mut gesture_epoch));
+
+        assert!(consume_low_memory_epoch(&mut keycast_epoch));
+        assert!(!consume_low_memory_epoch(&mut keycast_epoch));
+
+        assert!(consume_low_memory_epoch(&mut main_epoch));
+        assert!(!consume_low_memory_epoch(&mut main_epoch));
     }
 }

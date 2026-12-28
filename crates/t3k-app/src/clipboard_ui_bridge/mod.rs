@@ -24,8 +24,8 @@ use t3k_clipboard::{ClipboardSettings, PasteQueueItem};
 use t3k_extension_sdk::RpcRequest;
 use t3k_ipc::{HostEnvelope, OutboundPriority};
 use t3k_logging::t3k_warn;
-use windows::Win32::Foundation::POINT;
-use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetForegroundWindow};
+use windows::Win32::Foundation::{HWND, POINT};
+use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetForegroundWindow, GetWindowTextW};
 
 use crate::clipboard_win32::{
     build_app_meta_map_for_sources, open_folder_and_select, open_image_in_viewer,
@@ -40,6 +40,7 @@ use crate::settings_compat_rpc::enumerate_system_monitors;
 
 const CLIPBOARD_DEFAULT_QUERY_LIMIT: usize = 200;
 const PASTE_AFTER_HIDE_DELAY_MS: u64 = 90;
+const CLIPBOARD_PENDING_REVEAL_TIMEOUT_MS: u64 = 1500;
 
 static CLIPBOARD_SHOW_EPOCH: AtomicU64 = AtomicU64::new(1);
 
@@ -48,6 +49,8 @@ static CLIPBOARD_SHOW_EPOCH: AtomicU64 = AtomicU64::new(1);
 struct ClipboardBridgeUiState {
     visible: bool,
     focused: bool,
+    pending_reveal: bool,
+    pending_reveal_since_ms: u64,
     pinned: bool,
     maximized: bool,
     trash_mode: bool,
@@ -72,6 +75,8 @@ impl Default for ClipboardBridgeUiState {
         Self {
             visible: false,
             focused: false,
+            pending_reveal: false,
+            pending_reveal_since_ms: 0,
             pinned: false,
             maximized: false,
             trash_mode: false,
@@ -119,68 +124,159 @@ pub fn should_exclude_pinned_for_query(
     explicit_override.unwrap_or(hide_pinned_in_other_categories)
 }
 
+/// 纯函数：判断显示载荷是否允许自动聚焦搜索框（`preserve_focus = true` 时严禁抢焦）。
+#[inline]
+pub const fn should_auto_focus_search_on_show(
+    auto_focus_search_setting: bool,
+    preserve_focus: bool,
+) -> bool {
+    auto_focus_search_setting && !preserve_focus
+}
+
+/// 查询当前是否处于 `show` 指令在途、尚未收到 P2 `showAck`/`windowActivated`/`windowReady` 的挂起阶段。
+pub(crate) fn is_clipboard_pending_reveal() -> bool {
+    let now = monotonic_ms();
+    let Ok(mut g) = bridge_ui_state().lock() else {
+        return false;
+    };
+    if !g.pending_reveal {
+        return false;
+    }
+    if now.saturating_sub(g.pending_reveal_since_ms) >= CLIPBOARD_PENDING_REVEAL_TIMEOUT_MS {
+        g.pending_reveal = false;
+        return false;
+    }
+    true
+}
+
+pub(crate) fn clear_clipboard_pending_reveal(epoch_opt: Option<u64>) {
+    if let Ok(mut g) = bridge_ui_state().lock() {
+        let should_clear = match epoch_opt {
+            Some(ep) if ep != 0 && g.current_show_epoch != 0 => ep >= g.current_show_epoch,
+            _ => true,
+        };
+        if should_clear {
+            g.pending_reveal = false;
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MonitorGeometry {
+    pub(crate) device_name: String,
+    pub(crate) rect: (i32, i32, i32, i32),
+    pub(crate) work_area: (i32, i32, i32, i32),
+    pub(crate) dpi: u32,
+}
+
+/// 解析 `enumerate_system_monitors()` 返回的监视器描述（兼容嵌套 `rect`/`workArea.{x,y,w,h}` 与旧扁平键）。
+pub(crate) fn parse_monitor_geometry(m: &Value) -> Option<MonitorGeometry> {
+    let rect_obj = m.get("rect").filter(|v| v.is_object());
+    let l = rect_obj
+        .and_then(|r| r.get("x").or_else(|| r.get("left")))
+        .or_else(|| m.get("left"))
+        .and_then(Value::as_i64)
+        .unwrap_or(0) as i32;
+    let t = rect_obj
+        .and_then(|r| r.get("y").or_else(|| r.get("top")))
+        .or_else(|| m.get("top"))
+        .and_then(Value::as_i64)
+        .unwrap_or(0) as i32;
+    let w = rect_obj
+        .and_then(|r| r.get("w").or_else(|| r.get("width")))
+        .or_else(|| m.get("width"))
+        .and_then(Value::as_i64)
+        .unwrap_or(0) as i32;
+    let h = rect_obj
+        .and_then(|r| r.get("h").or_else(|| r.get("height")))
+        .or_else(|| m.get("height"))
+        .and_then(Value::as_i64)
+        .unwrap_or(0) as i32;
+    if w <= 0 || h <= 0 {
+        return None;
+    }
+
+    let wa_obj = m.get("workArea").filter(|v| v.is_object());
+    let wl = wa_obj
+        .and_then(|wa| wa.get("x").or_else(|| wa.get("left")))
+        .or_else(|| m.get("workLeft"))
+        .and_then(Value::as_i64)
+        .map(|v| v as i32)
+        .unwrap_or(l);
+    let wt = wa_obj
+        .and_then(|wa| wa.get("y").or_else(|| wa.get("top")))
+        .or_else(|| m.get("workTop"))
+        .and_then(Value::as_i64)
+        .map(|v| v as i32)
+        .unwrap_or(t);
+    let wr = wa_obj
+        .and_then(|wa| wa.get("right").and_then(Value::as_i64).map(|v| v as i32))
+        .or_else(|| {
+            wa_obj
+                .and_then(|wa| wa.get("w").or_else(|| wa.get("width")))
+                .and_then(Value::as_i64)
+                .map(|vw| wl + (vw as i32))
+        })
+        .or_else(|| m.get("workRight").and_then(Value::as_i64).map(|v| v as i32))
+        .or_else(|| {
+            m.get("workWidth")
+                .and_then(Value::as_i64)
+                .map(|vw| wl + (vw as i32))
+        })
+        .unwrap_or(l + w);
+    let wb = wa_obj
+        .and_then(|wa| wa.get("bottom").and_then(Value::as_i64).map(|v| v as i32))
+        .or_else(|| {
+            wa_obj
+                .and_then(|wa| wa.get("h").or_else(|| wa.get("height")))
+                .and_then(Value::as_i64)
+                .map(|vh| wt + (vh as i32))
+        })
+        .or_else(|| m.get("workBottom").and_then(Value::as_i64).map(|v| v as i32))
+        .or_else(|| {
+            m.get("workHeight")
+                .and_then(Value::as_i64)
+                .map(|vh| wt + (vh as i32))
+        })
+        .unwrap_or(t + h);
+    let dpi = m
+        .get("dpi")
+        .and_then(Value::as_u64)
+        .map(|v| v as u32)
+        .or_else(|| {
+            m.get("scale")
+                .and_then(Value::as_f64)
+                .map(|s| (s * 96.0).round() as u32)
+        })
+        .unwrap_or(96)
+        .max(96);
+    let device_name = m
+        .get("deviceName")
+        .or_else(|| m.get("name"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+
+    Some(MonitorGeometry {
+        device_name,
+        rect: (l, t, l + w, t + h),
+        work_area: (wl, wt, wr.max(wl + 1), wb.max(wt + 1)),
+        dpi,
+    })
+}
+
 /// 查询当前光标位置、所在监视器工作区 (`left, top, right, bottom`) 与有效 DPI（零额外 DLL 导入）。
 pub(crate) fn query_cursor_monitor_metrics() -> ((i32, i32), (i32, i32, i32, i32), u32) {
     let mut pt = POINT::default();
     let _ = unsafe { GetCursorPos(&mut pt) };
     let monitors = enumerate_system_monitors();
-    let mut chosen: Option<&Value> = None;
-    for m in &monitors {
-        let l = m.get("left").and_then(Value::as_i64).unwrap_or(0) as i32;
-        let t = m.get("top").and_then(Value::as_i64).unwrap_or(0) as i32;
-        let w = m.get("width").and_then(Value::as_i64).unwrap_or(0) as i32;
-        let h = m.get("height").and_then(Value::as_i64).unwrap_or(0) as i32;
-        if pt.x >= l && pt.x < l + w && pt.y >= t && pt.y < t + h {
-            chosen = Some(m);
-            break;
-        }
-    }
-    let mon = chosen.or_else(|| monitors.first());
-    if let Some(m) = mon {
-        let wl = m
-            .get("workLeft")
-            .or_else(|| m.get("left"))
-            .and_then(Value::as_i64)
-            .unwrap_or(0) as i32;
-        let wt = m
-            .get("workTop")
-            .or_else(|| m.get("top"))
-            .and_then(Value::as_i64)
-            .unwrap_or(0) as i32;
-        let wr = m
-            .get("workRight")
-            .and_then(Value::as_i64)
-            .map(|v| v as i32)
-            .unwrap_or_else(|| {
-                wl + m
-                    .get("workWidth")
-                    .or_else(|| m.get("width"))
-                    .and_then(Value::as_i64)
-                    .unwrap_or(1920) as i32
-            });
-        let wb = m
-            .get("workBottom")
-            .and_then(Value::as_i64)
-            .map(|v| v as i32)
-            .unwrap_or_else(|| {
-                wt + m
-                    .get("workHeight")
-                    .or_else(|| m.get("height"))
-                    .and_then(Value::as_i64)
-                    .unwrap_or(1040) as i32
-            });
-        let dpi = m
-            .get("dpi")
-            .and_then(Value::as_u64)
-            .map(|v| v as u32)
-            .or_else(|| {
-                m.get("scale")
-                    .and_then(Value::as_f64)
-                    .map(|s| (s * 96.0).round() as u32)
-            })
-            .unwrap_or(96)
-            .max(96);
-        return ((pt.x, pt.y), (wl, wt, wr, wb), dpi);
+    let parsed: Vec<MonitorGeometry> = monitors.iter().filter_map(parse_monitor_geometry).collect();
+    let chosen = parsed
+        .iter()
+        .find(|g| pt.x >= g.rect.0 && pt.x < g.rect.2 && pt.y >= g.rect.1 && pt.y < g.rect.3)
+        .or_else(|| parsed.first());
+    if let Some(g) = chosen {
+        return ((pt.x, pt.y), g.work_area, g.dpi);
     }
     ((pt.x, pt.y), (0, 0, 1920, 1040), 96)
 }
@@ -188,31 +284,13 @@ pub(crate) fn query_cursor_monitor_metrics() -> ((i32, i32), (i32, i32, i32, i32
 fn resolve_monitor_device_for_point(x: i32, y: i32) -> (String, (i32, i32, i32, i32), u32) {
     let monitors = enumerate_system_monitors();
     for m in &monitors {
-        let l = m.get("left").and_then(Value::as_i64).unwrap_or(0) as i32;
-        let t = m.get("top").and_then(Value::as_i64).unwrap_or(0) as i32;
-        let w = m.get("width").and_then(Value::as_i64).unwrap_or(0) as i32;
-        let h = m.get("height").and_then(Value::as_i64).unwrap_or(0) as i32;
-        if x >= l && x < l + w && y >= t && y < t + h {
-            let dev = m
-                .get("deviceName")
-                .or_else(|| m.get("name"))
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-            let wl = m.get("workLeft").and_then(Value::as_i64).unwrap_or(i64::from(l)) as i32;
-            let wt = m.get("workTop").and_then(Value::as_i64).unwrap_or(i64::from(t)) as i32;
-            let wr = m
-                .get("workRight")
-                .and_then(Value::as_i64)
-                .map(|v| v as i32)
-                .unwrap_or(wl + w);
-            let wb = m
-                .get("workBottom")
-                .and_then(Value::as_i64)
-                .map(|v| v as i32)
-                .unwrap_or(wt + h);
-            let dpi = m.get("dpi").and_then(Value::as_u64).unwrap_or(96).max(96) as u32;
-            return (dev, (wl, wt, wr, wb), dpi);
+        if let Some(g) = parse_monitor_geometry(m)
+            && x >= g.rect.0
+            && x < g.rect.2
+            && y >= g.rect.1
+            && y < g.rect.3
+        {
+            return (g.device_name, g.work_area, g.dpi);
         }
     }
     let (_, work, dpi) = query_cursor_monitor_metrics();
@@ -686,30 +764,49 @@ pub fn on_clipboard_history_changed_live(coord: &P1RuntimeCoordinator) {
     push_groups_snapshot(coord);
 }
 
+fn is_clipboard_self_window(hwnd: HWND) -> bool {
+    if hwnd.0.is_null() {
+        return false;
+    }
+    let mut buf = [0u16; 64];
+    let len = unsafe { GetWindowTextW(hwnd, &mut buf) };
+    if len <= 0 {
+        return false;
+    }
+    String::from_utf16_lossy(&buf[..len as usize]) == "Tools3000_ClipboardUi"
+}
+
 /// 呼出并全量同步 P2 GPUI 剪贴板窗口（推 blobsDir/外观/配置/分组/完整队列/应用元数据/实时历史快照 + 屏幕安全定位）。
 pub fn show_clipboard_window_with_sync(
     coord: &Arc<P1RuntimeCoordinator>,
     source: &str,
     preserve_focus: bool,
 ) {
-    let fg_before = unsafe { GetForegroundWindow() }.0 as isize;
+    let now_ms = monotonic_ms();
+    let fg_hwnd = unsafe { GetForegroundWindow() };
+    let fg_before = fg_hwnd.0 as isize;
     if let Ok(mut g) = bridge_ui_state().lock() {
         g.visible = true;
-        if fg_before != 0 {
+        g.pending_reveal = true;
+        g.pending_reveal_since_ms = now_ms;
+        if fg_before != 0 && !is_clipboard_self_window(fg_hwnd) {
             g.previous_foreground_hwnd = fg_before;
         }
         g.drag_session_hold = false;
         g.sent_app_keys.clear();
     }
 
-    let now_ms = monotonic_ms();
     if let Err(err) = coord.registry().ensure_resident(
         ResidentRole::GpuiHost,
         Some(Arc::clone(coord.bridge())),
         None,
-        false,
+        preserve_focus,
         now_ms,
     ) {
+        if let Ok(mut g) = bridge_ui_state().lock() {
+            g.visible = false;
+            g.pending_reveal = false;
+        }
         t3k_warn!("拉起 GpuiHost 以显示剪贴板失败: {err}");
         return;
     }
@@ -767,6 +864,11 @@ pub fn show_clipboard_window_with_sync(
         })
         .unwrap_or((false, false));
     let fixed_locked = s.window_position_mode == "fixed" && s.has_fixed_anchor;
+    if !preserve_focus {
+        let _ = coord
+            .registry()
+            .grant_foreground_if_needed(ResidentRole::GpuiHost, false);
+    }
     send_clipboard_cmd(
         coord,
         "show",
@@ -775,7 +877,7 @@ pub fn show_clipboard_window_with_sync(
             "rect": { "left": left, "top": top, "right": right, "bottom": bottom },
             "dpi": dpi,
             "preserveFocus": preserve_focus,
-            "autoFocusSearch": s.auto_focus_search_on_show,
+            "autoFocusSearch": should_auto_focus_search_on_show(s.auto_focus_search_on_show, preserve_focus),
             "pinned": pinned,
             "maximized": maximized,
             "positionMode": s.window_position_mode,
@@ -850,6 +952,7 @@ pub fn hide_clipboard_window_and_mark(coord: &P1RuntimeCoordinator, source: &str
     if let Ok(mut g) = bridge_ui_state().lock() {
         g.visible = false;
         g.focused = false;
+        g.pending_reveal = false;
     }
     send_clipboard_cmd(coord, "hide", json!({ "source": source }));
 }

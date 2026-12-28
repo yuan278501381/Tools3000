@@ -26,7 +26,9 @@ pub use llm_client::{
     parse_todo_ai_breakdown_response, parse_todo_ai_parse_response, parse_vlm_text_response,
     select_best_llm_profile,
 };
-pub use module::{TranslateFeatureModule, TranslateService};
+pub use module::{
+    TranslateFeatureModule, TranslateHistoryRecord, TranslateHistoryRecorder, TranslateService,
+};
 pub use policy::{
     MultiEngineTranslateResult, OpenAiBatchPolicy, ScriptStats, SingleEngineExecutor,
     SingleEngineTranslateResult, analyze_script_stats, build_ai_system_prompt,
@@ -373,5 +375,111 @@ mod tests {
         });
         assert!(bd.ok);
         assert_eq!(bd.data.unwrap()["steps"], json!(["第一步", "第二步"]));
+    }
+
+    #[test]
+    fn multi_translate_emits_success_text_error_preset_and_records_history() {
+        use std::sync::Mutex;
+        struct MockExec {
+            captured_presets: Mutex<Vec<String>>,
+        }
+        impl SingleEngineExecutor for MockExec {
+            fn translate_single(
+                &self,
+                engine_id: &str,
+                text: &str,
+                _source_lang: &str,
+                target_lang: &str,
+                settings: &TranslationSettings,
+            ) -> SingleEngineTranslateResult {
+                self.captured_presets
+                    .lock()
+                    .unwrap()
+                    .push(settings.prompt_preset.clone());
+                if engine_id.contains("edge") {
+                    return SingleEngineTranslateResult {
+                        provider_id: engine_id.to_string(),
+                        display_name: "Edge".to_string(),
+                        success: false,
+                        error_code: "rate_limited".to_string(),
+                        error_detail: "429 busy".to_string(),
+                        ..Default::default()
+                    };
+                }
+                SingleEngineTranslateResult {
+                    provider_id: engine_id.to_string(),
+                    display_name: "Google".to_string(),
+                    success: true,
+                    translated_text: format!("[{target_lang}] {text}"),
+                    detected_source_lang: "en".to_string(),
+                    ..Default::default()
+                }
+            }
+        }
+
+        let store = Arc::new(ConfigStore::new());
+        let svc = Arc::new(TranslateService::new(store));
+        let exec = Arc::new(MockExec {
+            captured_presets: Mutex::new(Vec::new()),
+        });
+        svc.set_engine_executor(exec.clone());
+
+        let recorded: Arc<Mutex<Vec<TranslateHistoryRecord>>> = Arc::new(Mutex::new(Vec::new()));
+        let rec_clone = Arc::clone(&recorded);
+        svc.set_history_recorder(Arc::new(move |entry| {
+            rec_clone.lock().unwrap().push(entry.clone());
+        }));
+
+        let mut reg = ModuleRegistry::new();
+        reg.register(Box::new(TranslateFeatureModule::new(svc))).unwrap();
+
+        let resp = reg.dispatch_rpc(&RpcRequest {
+            method: "translate.multiTranslate".to_string(),
+            trace_id: "trace-multi-1".to_string(),
+            payload: json!({
+                "text": "hello",
+                "sourceLang": "auto",
+                "targetLang": "zh",
+                "promptPreset": "academic",
+                "engines": ["google_free", "edge_free"]
+            }),
+        });
+        assert!(resp.ok);
+        let data = resp.data.unwrap();
+        assert_eq!(data["success"], json!(true));
+        assert_eq!(data["anySuccess"], json!(true));
+        let results = data["results"].as_array().unwrap();
+        assert_eq!(results.len(), 2);
+        let g = results
+            .iter()
+            .find(|r| r["providerId"].as_str().unwrap_or("").contains("google"))
+            .unwrap();
+        let e = results
+            .iter()
+            .find(|r| r["providerId"].as_str().unwrap_or("").contains("edge"))
+            .unwrap();
+        assert_eq!(g["text"], json!("[zh-CN] hello"));
+        assert_eq!(e["success"], json!(false));
+        assert_eq!(e["error"], json!("429 busy"));
+
+        let presets = exec.captured_presets.lock().unwrap();
+        assert!(presets.iter().all(|p| p == "academic"));
+
+        let hist = recorded.lock().unwrap();
+        assert_eq!(hist.len(), 1);
+        assert_eq!(hist[0].source_text, "hello");
+        assert_eq!(hist[0].translated_text, "[zh-CN] hello");
+        assert_eq!(hist[0].prompt_preset, "academic");
+
+        // 默认 targetLang="auto" 序列化给 UI 时必须按界面语种解析为有效目标语（如 zh-Hans / en），绝不回显 "auto"
+        let get_st = reg.dispatch_rpc(&RpcRequest {
+            method: "translate.getSettings".to_string(),
+            trace_id: "trace-get-st-1".to_string(),
+            payload: json!({}),
+        });
+        assert!(get_st.ok);
+        let st_data = get_st.data.unwrap();
+        assert_eq!(st_data["targetLang"], json!("zh-Hans"));
+        assert_ne!(st_data["targetLang"], json!("auto"));
     }
 }

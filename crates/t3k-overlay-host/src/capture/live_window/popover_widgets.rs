@@ -26,6 +26,7 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_GAMMA_2_2, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_LINE_JOIN_ROUND,
     D2D1_STROKE_STYLE_PROPERTIES, ID2D1Bitmap, ID2D1RenderTarget, ID2D1StrokeStyle,
 };
+use windows::Win32::Graphics::Direct2D::Common::{D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED};
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::core::Interface;
 use windows_numerics::Vector2;
@@ -629,7 +630,7 @@ fn make_dash_stroke(
     unsafe { gfx.d2d_factory.CreateStrokeStyle(&props, custom).ok() }
 }
 
-/// 绘制 8 种箭头风格的真实 D2D 矢量微缩预览。
+/// 绘制 8 种箭头风格的真实 D2D 矢量微缩预览（实心箭头填充几何）。
 pub fn draw_arrow_style_preview_d2d(
     gfx: &SharedGraphics,
     rt: &ID2D1RenderTarget,
@@ -645,66 +646,150 @@ pub fn draw_arrow_style_preview_d2d(
     let cy = (rc.top + rc.bottom) * 0.5;
     let x0 = rc.left + 1.0 * scale;
     let x1 = rc.right - 1.5 * scale;
-    let head = 4.4 * scale;
+    let head = 4.6 * scale;
+
+    let fill_poly = |pts: &[Vector2]| {
+        if pts.len() < 3 {
+            return;
+        }
+        if let Ok(geo) = unsafe { gfx.d2d_factory.CreatePathGeometry() }
+            && let Ok(sink) = unsafe { geo.Open() }
+        {
+            unsafe {
+                sink.BeginFigure(pts[0], D2D1_FIGURE_BEGIN_FILLED);
+                for &pt in &pts[1..] {
+                    sink.AddLine(pt);
+                }
+                sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                if sink.Close().is_ok() {
+                    rt.FillGeometry(&geo, &br, None);
+                }
+            }
+        }
+    };
+    let stroke_poly = |pts: &[Vector2], sw: f32| {
+        if pts.len() < 3 {
+            return;
+        }
+        if let Ok(geo) = unsafe { gfx.d2d_factory.CreatePathGeometry() }
+            && let Ok(sink) = unsafe { geo.Open() }
+        {
+            unsafe {
+                sink.BeginFigure(pts[0], D2D1_FIGURE_BEGIN_FILLED);
+                for &pt in &pts[1..] {
+                    sink.AddLine(pt);
+                }
+                sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                if sink.Close().is_ok() {
+                    rt.DrawGeometry(&geo, &br, sw, round.as_ref());
+                }
+            }
+        }
+    };
 
     match style {
         ArrowStyle::Thin => unsafe {
-            rt.DrawLine(Vector2 { x: x0, y: cy }, Vector2 { x: x1, y: cy }, &br, 1.3 * scale, round.as_ref());
-            rt.DrawLine(Vector2 { x: x1 - head, y: cy - head * 0.65 }, Vector2 { x: x1, y: cy }, &br, 1.3 * scale, round.as_ref());
-            rt.DrawLine(Vector2 { x: x1 - head, y: cy + head * 0.65 }, Vector2 { x: x1, y: cy }, &br, 1.3 * scale, round.as_ref());
+            rt.DrawLine(Vector2 { x: x0, y: cy }, Vector2 { x: x1, y: cy }, &br, 1.35 * scale, round.as_ref());
+            rt.DrawLine(Vector2 { x: x1 - head, y: cy - head * 0.65 }, Vector2 { x: x1, y: cy }, &br, 1.35 * scale, round.as_ref());
+            rt.DrawLine(Vector2 { x: x1 - head, y: cy + head * 0.65 }, Vector2 { x: x1, y: cy }, &br, 1.35 * scale, round.as_ref());
         },
-        ArrowStyle::DoubleEnded => unsafe {
-            rt.DrawLine(Vector2 { x: x0, y: cy }, Vector2 { x: x1, y: cy }, &br, 1.75 * scale, round.as_ref());
-            rt.DrawLine(Vector2 { x: x0 + head, y: cy - head * 0.65 }, Vector2 { x: x0, y: cy }, &br, 1.75 * scale, round.as_ref());
-            rt.DrawLine(Vector2 { x: x0 + head, y: cy + head * 0.65 }, Vector2 { x: x0, y: cy }, &br, 1.75 * scale, round.as_ref());
-            rt.DrawLine(Vector2 { x: x1 - head, y: cy - head * 0.65 }, Vector2 { x: x1, y: cy }, &br, 1.75 * scale, round.as_ref());
-            rt.DrawLine(Vector2 { x: x1 - head, y: cy + head * 0.65 }, Vector2 { x: x1, y: cy }, &br, 1.75 * scale, round.as_ref());
-        },
+        ArrowStyle::DoubleEnded => {
+            unsafe {
+                rt.DrawLine(
+                    Vector2 { x: x0 + head * 0.55, y: cy },
+                    Vector2 { x: x1 - head * 0.55, y: cy },
+                    &br,
+                    1.75 * scale,
+                    round.as_ref(),
+                );
+            }
+            fill_poly(&[
+                Vector2 { x: x0, y: cy },
+                Vector2 { x: x0 + head * 0.95, y: cy - head * 0.62 },
+                Vector2 { x: x0 + head * 0.68, y: cy },
+                Vector2 { x: x0 + head * 0.95, y: cy + head * 0.62 },
+            ]);
+            fill_poly(&[
+                Vector2 { x: x1, y: cy },
+                Vector2 { x: x1 - head * 0.95, y: cy - head * 0.62 },
+                Vector2 { x: x1 - head * 0.68, y: cy },
+                Vector2 { x: x1 - head * 0.95, y: cy + head * 0.62 },
+            ]);
+        }
         ArrowStyle::SweepFade | ArrowStyle::CubicRibbon => {
             let steps = 8usize;
-            let mut prev = Vector2 { x: x0, y: cy + 2.5 * scale };
+            let mut prev = Vector2 { x: x0, y: cy + 2.4 * scale };
             for i in 1..=steps {
                 let t = (i as f32) / (steps as f32);
-                let x = x0 + (x1 - x0) * t;
+                let x = x0 + (x1 - head * 0.45 - x0) * t;
                 let y = if style == ArrowStyle::SweepFade {
-                    cy + 2.5 * scale - (t * std::f32::consts::FRAC_PI_2).sin() * 4.5 * scale
+                    cy + 2.4 * scale - (t * std::f32::consts::FRAC_PI_2).sin() * 4.2 * scale
                 } else {
-                    cy + (t * std::f32::consts::TAU).sin() * 2.8 * scale
+                    cy + (t * std::f32::consts::TAU).sin() * 2.6 * scale
                 };
                 let next = Vector2 { x, y };
-                let sw = (1.1 + t * 1.4) * scale;
+                let sw = (1.1 + t * 1.35) * scale;
                 unsafe {
                     rt.DrawLine(prev, next, &br, sw, round.as_ref());
                 }
                 prev = next;
             }
-            unsafe {
-                rt.DrawLine(Vector2 { x: prev.x - head, y: prev.y - head * 0.55 }, prev, &br, 1.8 * scale, round.as_ref());
-                rt.DrawLine(Vector2 { x: prev.x - head * 0.7, y: prev.y + head * 0.65 }, prev, &br, 1.8 * scale, round.as_ref());
+            let tip = Vector2 { x: x1, y: prev.y - 0.5 * scale };
+            fill_poly(&[
+                tip,
+                Vector2 { x: tip.x - head, y: tip.y - head * 0.58 },
+                Vector2 { x: tip.x - head * 0.68, y: tip.y },
+                Vector2 { x: tip.x - head * 0.92, y: tip.y + head * 0.64 },
+            ]);
+        }
+        ArrowStyle::HollowTapered | ArrowStyle::SolidTapered => {
+            let pts = [
+                Vector2 { x: x0, y: cy },
+                Vector2 { x: x1 - head * 0.88, y: cy - 1.6 * scale },
+                Vector2 { x: x1 - head * 1.15, y: cy - head * 0.72 },
+                Vector2 { x: x1, y: cy },
+                Vector2 { x: x1 - head * 1.15, y: cy + head * 0.72 },
+                Vector2 { x: x1 - head * 0.88, y: cy + 1.6 * scale },
+            ];
+            if style == ArrowStyle::SolidTapered {
+                fill_poly(&pts);
+            } else {
+                stroke_poly(&pts, 1.35 * scale);
             }
         }
-        ArrowStyle::HollowTapered | ArrowStyle::SolidTapered | ArrowStyle::Tech => {
-            let sw = if style == ArrowStyle::SolidTapered { 2.6 * scale } else { 1.75 * scale };
+        ArrowStyle::Tech => {
             unsafe {
-                rt.DrawLine(Vector2 { x: x0, y: cy }, Vector2 { x: x1 - head * 0.5, y: cy }, &br, sw, round.as_ref());
-                rt.DrawLine(Vector2 { x: x1 - head * 1.1, y: cy - head * 0.72 }, Vector2 { x: x1, y: cy }, &br, 1.75 * scale, round.as_ref());
-                rt.DrawLine(Vector2 { x: x1 - head * 1.1, y: cy + head * 0.72 }, Vector2 { x: x1, y: cy }, &br, 1.75 * scale, round.as_ref());
-                if style != ArrowStyle::Tech {
-                    rt.DrawLine(
-                        Vector2 { x: x1 - head * 1.1, y: cy - head * 0.72 },
-                        Vector2 { x: x1 - head * 1.1, y: cy + head * 0.72 },
-                        &br,
-                        1.4 * scale,
-                        round.as_ref(),
-                    );
-                }
+                rt.DrawLine(
+                    Vector2 { x: x0, y: cy },
+                    Vector2 { x: x1 - head * 0.65, y: cy },
+                    &br,
+                    1.8 * scale,
+                    round.as_ref(),
+                );
             }
+            fill_poly(&[
+                Vector2 { x: x1, y: cy },
+                Vector2 { x: x1 - head * 1.15, y: cy - head * 0.70 },
+                Vector2 { x: x1 - head * 0.72, y: cy },
+                Vector2 { x: x1 - head * 1.15, y: cy + head * 0.70 },
+            ]);
         }
-        ArrowStyle::Standard => unsafe {
-            rt.DrawLine(Vector2 { x: x0, y: cy }, Vector2 { x: x1, y: cy }, &br, 1.95 * scale, round.as_ref());
-            rt.DrawLine(Vector2 { x: x1 - head, y: cy - head * 0.72 }, Vector2 { x: x1, y: cy }, &br, 1.95 * scale, round.as_ref());
-            rt.DrawLine(Vector2 { x: x1 - head, y: cy + head * 0.72 }, Vector2 { x: x1, y: cy }, &br, 1.95 * scale, round.as_ref());
-        },
+        ArrowStyle::Standard => {
+            unsafe {
+                rt.DrawLine(
+                    Vector2 { x: x0, y: cy },
+                    Vector2 { x: x1 - head * 0.75, y: cy },
+                    &br,
+                    1.95 * scale,
+                    round.as_ref(),
+                );
+            }
+            fill_poly(&[
+                Vector2 { x: x1, y: cy },
+                Vector2 { x: x1 - head, y: cy - head * 0.72 },
+                Vector2 { x: x1 - head, y: cy + head * 0.72 },
+            ]);
+        }
     }
 }
 

@@ -76,6 +76,8 @@ const EPHEMERAL_BREAKER_WINDOW_MS: u64 = 60_000;
 const EPHEMERAL_BREAKER_MAX_FAILURES: usize = 2;
 const RESIDENT_STARTUP_GRACE_MS: u64 = 3_000;
 const RESIDENT_RECOVERY_COOLDOWN_MS: u64 = 15_000;
+const GPUI_PIPE_HANDSHAKE_TIMEOUT_MS: u64 = 2_500;
+const GPUI_PIPE_HANDSHAKE_POLL_MS: u64 = 40;
 
 /// 三类受管子进程语义。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -226,6 +228,11 @@ pub trait ManagedProcessBackend: Send + Sync {
 
     /// 显式回收并释放受管后端中保留的子进程句柄。
     fn reap_pid(&self, _pid: u32) {}
+
+    /// 是否在拉起携带双工命名管道的 `GpuiHost` 后同步等待首次 `hello` 握手就绪。
+    fn supports_pipe_handshake_wait(&self) -> bool {
+        false
+    }
 }
 
 enum TrackedProcessHandle {
@@ -659,6 +666,10 @@ impl ManagedProcessBackend for Win32ManagedProcessBackend {
             .unwrap_or_else(|p| p.into_inner())
             .remove(&pid);
     }
+
+    fn supports_pipe_handshake_wait(&self) -> bool {
+        true
+    }
 }
 
 /// 短命 Worker 熔断器（崩溃绝不自动重启，连续失败超限后熔断并阻断后续重拉直至显式重置）。
@@ -758,7 +769,13 @@ struct RegistryInner {
 pub struct ManagedChildRegistry {
     backend: Arc<dyn ManagedProcessBackend>,
     inner: Mutex<RegistryInner>,
+    gpui_launch_gate: Mutex<()>,
+    overlay_launch_gate: Mutex<()>,
+    search_launch_gate: Mutex<()>,
 }
+
+/// 兼容跨模块引用别名（`rpc_domains/hotkey_i18n_stats.rs` 等引用旧名 `ManagedProcessRegistry`）。
+pub type ManagedProcessRegistry = ManagedChildRegistry;
 
 impl ManagedChildRegistry {
     pub fn new(namespace: RuntimeNamespace, bin_dir: PathBuf, data_dir: PathBuf) -> Self {
@@ -798,6 +815,17 @@ impl ManagedChildRegistry {
                 resident_spawn_listener: None,
                 pending_rpcs: Arc::new(Mutex::new(HashMap::new())),
             }),
+            gpui_launch_gate: Mutex::new(()),
+            overlay_launch_gate: Mutex::new(()),
+            search_launch_gate: Mutex::new(()),
+        }
+    }
+
+    fn launch_gate(&self, role: ResidentRole) -> &Mutex<()> {
+        match role {
+            ResidentRole::GpuiHost => &self.gpui_launch_gate,
+            ResidentRole::OverlayHost => &self.overlay_launch_gate,
+            ResidentRole::SearchService => &self.search_launch_gate,
         }
     }
 
@@ -871,6 +899,8 @@ impl ManagedChildRegistry {
         preserve_focus: bool,
         now_ms: u64,
     ) -> Result<u32, String> {
+        let _launch_guard = self.launch_gate(role).lock().unwrap_or_else(|p| p.into_inner());
+
         if role == ResidentRole::SearchService {
             let trig = search_trigger.unwrap_or(SearchLifecycleTrigger::AppStartup);
             let (ns_allow, force_portable, is_prod_ns) = {
@@ -911,11 +941,18 @@ impl ManagedChildRegistry {
             if let Some(st) = g.residents.get(&role)
                 && let Some(pid) = st.pid
                 && self.backend.is_pid_alive(pid)
+                && g.resident_pipes
+                    .get(&role)
+                    .is_none_or(DuplexPipeHostSession::is_running)
             {
                 if !preserve_focus {
                     let _ = self.backend.allow_set_foreground(pid);
                 }
                 return Ok(pid);
+            }
+            // 若旧管道已断而进程残余，回收旧管道句柄确保新建会话干净
+            if let Some(old_sess) = g.resident_pipes.remove(&role) {
+                old_sess.stop();
             }
 
             let pipe_prefix_opt = if matches!(role, ResidentRole::GpuiHost | ResidentRole::OverlayHost)
@@ -1007,11 +1044,27 @@ impl ManagedChildRegistry {
             )
         };
 
+        let handshake_ready = if matches!(role, ResidentRole::GpuiHost | ResidentRole::OverlayHost)
+        {
+            Some(Arc::new((Mutex::new(false), Condvar::new())))
+        } else {
+            None
+        };
+
         // 先启动双工 OVERLAPPED 命名管道服务端再拉起子进程
         let pipe_session = if let (Some(names), Some(msg_bridge)) = (pipe_names_opt, bridge) {
             let pending_cb = Arc::clone(&pending_rpcs);
             let inbound_cb = inbound_opt;
+            let handshake_cb = handshake_ready.clone();
             let on_inbound: InboundHostCallback = Arc::new(move |env| {
+                if let Some(ref sig) = handshake_cb {
+                    let (lock, cv) = &**sig;
+                    let mut ready = lock.lock().unwrap_or_else(|p| p.into_inner());
+                    if !*ready {
+                        *ready = true;
+                        cv.notify_all();
+                    }
+                }
                 if env.kind == "rpc_resp" && env.id != 0 {
                     let waiter = {
                         pending_cb
@@ -1046,6 +1099,7 @@ impl ManagedChildRegistry {
             None
         };
 
+        let has_pipe = pipe_session.is_some();
         let outcome = self.backend.spawn(&req)?;
         let spawn_listener = {
             let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
@@ -1058,6 +1112,37 @@ impl ManagedChildRegistry {
             }
             g.resident_spawn_listener.clone()
         };
+
+        // 冷启 GpuiHost / OverlayHost 后同步等待双工管道 hello 握手就绪，彻底杜绝首条指令竞态丢失与冷启授焦失效
+        if has_pipe
+            && matches!(role, ResidentRole::GpuiHost | ResidentRole::OverlayHost)
+            && self.backend.supports_pipe_handshake_wait()
+            && let Some(ref sig) = handshake_ready
+        {
+            let wait_res = wait_for_resident_pipe_handshake(
+                sig,
+                Duration::from_millis(GPUI_PIPE_HANDSHAKE_TIMEOUT_MS),
+                || self.backend.is_pid_alive(outcome.pid),
+                || {
+                    self.inner
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .resident_pipes
+                        .get(&role)
+                        .is_some_and(DuplexPipeHostSession::is_running)
+                },
+            );
+            if let Err(reason) = wait_res {
+                t3k_warn!(
+                    "{:?} (pid={}) 双工管道就绪等待未常规收敛: {reason}",
+                    role,
+                    outcome.pid
+                );
+            } else if !preserve_focus {
+                let _ = self.backend.allow_set_foreground(outcome.pid);
+            }
+        }
+
         t3k_info!(
             "拉起常驻域 {:?} 成功: pid={}, demoted_medium_il={}",
             role,
@@ -1509,6 +1594,39 @@ fn build_unicode_environment_block(overrides: &[(String, String)]) -> Vec<u16> {
     wide
 }
 
+fn wait_for_resident_pipe_handshake<FAlive, FRunning>(
+    ready_signal: &(Mutex<bool>, Condvar),
+    timeout: Duration,
+    mut is_pid_alive: FAlive,
+    mut is_pipe_running: FRunning,
+) -> Result<(), String>
+where
+    FAlive: FnMut() -> bool,
+    FRunning: FnMut() -> bool,
+{
+    let (lock, cv) = ready_signal;
+    let deadline = Instant::now() + timeout;
+    let mut guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+    while !*guard {
+        if !is_pipe_running() {
+            return Err("双工管道会话在握手完成前已中止".to_string());
+        }
+        if !is_pid_alive() {
+            return Err("子进程在管道握手完成前已退出".to_string());
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return Err(format!("等待双工管道 hello 握手超时 ({}ms)", timeout.as_millis()));
+        }
+        let slice = (deadline - now).min(Duration::from_millis(GPUI_PIPE_HANDSHAKE_POLL_MS));
+        let (next_g, _) = cv
+            .wait_timeout(guard, slice)
+            .unwrap_or_else(|p| p.into_inner());
+        guard = next_g;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -1769,5 +1887,56 @@ mod tests {
                 .unwrap()
                 .contains_key(&out.pid)
         );
+    }
+
+    #[test]
+    fn resident_pipe_handshake_wait_succeeds_aborts_on_exit_and_deduplicates_concurrent_spawn() {
+        // 1. 收到异步握手唤醒时毫秒级返回 Ok(())
+        let sig = Arc::new((Mutex::new(false), Condvar::new()));
+        let sig_bg = Arc::clone(&sig);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            let (lock, cv) = &*sig_bg;
+            *lock.lock().unwrap() = true;
+            cv.notify_all();
+        });
+        assert!(
+            wait_for_resident_pipe_handshake(&sig, Duration::from_millis(500), || true, || true)
+                .is_ok()
+        );
+
+        // 2. 子进程早退时立即中止等待，不空等超时
+        let dead_sig = (Mutex::new(false), Condvar::new());
+        let err = wait_for_resident_pipe_handshake(
+            &dead_sig,
+            Duration::from_millis(1000),
+            || false,
+            || true,
+        )
+        .unwrap_err();
+        assert!(err.contains("已退出"));
+
+        // 3. 并发调用 ensure_resident(GpuiHost) 只会拉起一次常驻进程
+        let mut ns = RuntimeNamespace::from_lookup(|_| None);
+        ns.prefix = "T3kConcurrentLaunchTest".to_string();
+        ns.allow_scm_service = false;
+        let backend = Arc::new(MockManagedBackend::new(false));
+        let reg = Arc::new(ManagedChildRegistry::with_backend(
+            ns,
+            PathBuf::from(r"C:\bin"),
+            PathBuf::from(r"C:\data"),
+            backend.clone(),
+        ));
+        let mut handles = Vec::new();
+        for _ in 0..4 {
+            let r = Arc::clone(&reg);
+            handles.push(std::thread::spawn(move || {
+                r.ensure_resident(ResidentRole::GpuiHost, None, None, false, 1000)
+                    .unwrap()
+            }));
+        }
+        let pids: Vec<u32> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        assert!(pids.windows(2).all(|w| w[0] == w[1]));
+        assert_eq!(backend.spawns.lock().unwrap().len(), 1);
     }
 }

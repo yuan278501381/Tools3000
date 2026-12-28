@@ -412,7 +412,10 @@ impl SettingsAppView {
                                                         .text_size(crate::typography::fpx(crate::typography::TYPE_BODY))
                                                         .font_weight(FontWeight::SEMIBOLD)
                                                         .text_color(pal.text_primary)
-                                                        .child(i18n::tr_zh_str("未检测到 WindowKit 引擎组件 (Tools3000_WindowKit.exe)")),
+                                                        .child(
+                                                            i18n::tr_zh_str("未检测到 WindowKit 引擎组件 (Tools3000_WindowKit.exe)")
+                                                                .replace("Tools3000_WindowKit.exe", "Tools3000_Overlay.exe"),
+                                                        ),
                                                 )
                                                 .child(
                                                     div()

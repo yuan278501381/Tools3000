@@ -758,6 +758,92 @@ impl FileIndexStore {
         }
     }
 
+    /// 增量回填单条记录的磁盘元数据（大小、创建时间、修改时间）并打上 `FLAG_METADATA_HYDRATED`，
+    /// 若记录仅位于只读基线层则自动 CoW 提升至 Delta 层；返回更新后的逻辑槽位索引。
+    pub fn update_metadata(
+        &mut self,
+        frn: u64,
+        file_size: u64,
+        creation_time: u64,
+        last_write_time: u64,
+    ) -> Option<u32> {
+        if frn == 0 {
+            return None;
+        }
+        let base_count = self.baseline_record_count();
+        if let Some(delta_idx) = self.find_delta_slot(frn) {
+            {
+                let rec = self.records.get_mut(delta_idx)?;
+                if rec.is_deleted() {
+                    return None;
+                }
+                rec.add_flags(StoredFileRecord::FLAG_METADATA_HYDRATED);
+                if file_size >= StoredFileRecord::LARGE_SIZE_SENTINEL as u64 {
+                    rec.file_size32 = StoredFileRecord::LARGE_SIZE_SENTINEL;
+                    self.large_sizes.insert(frn, file_size);
+                } else {
+                    rec.file_size32 = file_size as u32;
+                    self.large_sizes.remove(&frn);
+                }
+                if last_write_time > 0 {
+                    rec.last_write_sec = filetime_to_unix_sec(last_write_time);
+                }
+                let c_sec = filetime_to_unix_sec(creation_time);
+                if c_sec > 0 && self.creation_times.len() < MAX_CREATION_TIME_CACHE_ENTRIES {
+                    self.creation_times.insert(frn, c_sec);
+                    rec.add_flags(StoredFileRecord::FLAG_HAS_CREATION_TIME);
+                }
+            }
+            return Some((base_count + delta_idx) as u32);
+        }
+
+        // 若当前仅存在于只读基线层，CoW 提升为 Delta 记录后更新元数据
+        let promoted = if let Some(ref base) = self.baseline
+            && let Some(base_idx) = base.find_base_index(frn)
+            && !self.is_base_masked(base_idx as usize)
+        {
+            let b_rec = &base.records[base_idx as usize];
+            if b_rec.is_deleted() {
+                None
+            } else {
+                let name = base.get_name(b_rec);
+                let orig_ctime = self.creation_times.get(&frn).copied().unwrap_or(0) as u64;
+                let ctime = if creation_time > 0 {
+                    creation_time
+                } else if orig_ctime > 0 {
+                    unix_sec_to_filetime(orig_ctime as u32)
+                } else {
+                    0
+                };
+                let mtime = if last_write_time > 0 {
+                    last_write_time
+                } else {
+                    unix_sec_to_filetime(b_rec.last_write_sec)
+                };
+                Some(FileRecordInit {
+                    frn: b_rec.frn,
+                    parent_frn: b_rec.parent_frn,
+                    file_name: name,
+                    is_directory: b_rec.is_directory(),
+                    file_attributes: b_rec.unpack_attributes(),
+                    file_size,
+                    creation_time: ctime,
+                    last_write_time: mtime,
+                })
+            }
+        } else {
+            None
+        };
+
+        if let Some(init) = promoted {
+            self.upsert(&init, true, true);
+            return self
+                .find_delta_slot(frn)
+                .map(|d| (self.baseline_record_count() + d) as u32);
+        }
+        None
+    }
+
     /// 逻辑删除记录（同时掩蔽基线与标记 Delta 删除位）。
     pub fn erase(&mut self, frn: u64) -> bool {
         let mut removed = false;

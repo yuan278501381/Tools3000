@@ -432,6 +432,7 @@ pub(crate) fn reap_if_idle_hidden<V>(
 
 /// 执行显式 L3 立即修剪：释放全部重视图缓存、销毁允许回收的隐藏窗口（严格尊重搜索常驻开关与 HDD 防抖），并收缩物理工作集
 pub(crate) fn run_explicit_memory_trim(wins: &Rc<RefCell<OpenWindows>>, cfg: GpuiMemoryConfig, cx: &mut App) {
+    let cfg = crate::memory_governor::effective_gpui_memory_config(cfg);
     let (settings_slot, search_slot, quicklook_slot, translator_slot) = {
         let g = wins.borrow();
         (g.settings.clone(), g.search.clone(), g.quicklook.clone(), g.translator.clone())
@@ -511,13 +512,15 @@ pub(crate) fn run_memory_governance_tick(
     ipc_managed: bool,
     cx: &mut App,
 ) -> bool {
+    let cfg = crate::memory_governor::effective_gpui_memory_config(cfg);
+    let delays = crate::memory_governor::resolve_gpui_memory_delays(cfg);
     let now = Instant::now();
     let display_off = power_monitor::is_display_power_off();
     let _ = power_monitor::take_display_power_transition();
     // 息屏期间不等 45s/120s，立即销毁所有隐藏浮窗/次级窗口的 D3D11 SwapChain，杜绝无 vblank 下的 DWM 单核满载 (#367)
-    let popup_delay = if display_off { Duration::ZERO } else { cfg.popup_idle_destroy_delay() };
-    let quicklook_delay = if display_off { Duration::ZERO } else { cfg.quicklook_idle_destroy_delay() };
-    let search_delay = if display_off { Some(Duration::ZERO) } else { cfg.search_idle_destroy_delay() };
+    let popup_delay = if display_off { Duration::ZERO } else { delays.popup_idle_destroy_delay };
+    let quicklook_delay = if display_off { Duration::ZERO } else { delays.quicklook_idle_destroy_delay };
+    let search_delay = if display_off { Some(Duration::ZERO) } else { delays.search_idle_destroy_delay };
     let reminder_delay = if display_off { Duration::ZERO } else { Duration::from_secs(REMINDER_IDLE_DESTROY_SECS) };
 
     // 探测设置窗是否持有外部交互租约（屏幕准星抓窗 / 全屏画手势 / 快捷键录制 / 二级模态窗 / 反馈提交中），
@@ -585,7 +588,7 @@ pub(crate) fn run_memory_governance_tick(
             if display_off && !power_monitor::has_suspended_visible_windows() {
                 should_graceful_exit = true;
             } else {
-                match cfg.zero_window_exit_delay() {
+                match delays.zero_window_exit_delay {
                     Some(exit_delay) => {
                         if now.duration_since(gone_since) >= exit_delay {
                             should_graceful_exit = true;

@@ -39,9 +39,18 @@ use windows_numerics::Matrix3x2;
 use crate::overlay_i18n::OverlayI18n;
 use crate::overlays::shared_ui::{
     create_solid_brush, draw_dwrite_text, draw_line, draw_rounded_rect, fill_rounded_rect,
-    measure_text_width_dip, overlay_text_format, rtl_x,
+    measure_text_width_dip, overlay_text_format_with_ellipsis, rtl_x,
 };
 use crate::render::d2d::{SharedGraphics, TextAlign, TextParaAlign, TextWeight};
+
+/// 拟物鼠标连击角标 `×N` 额外 overhang 安全余量（至少 >= 6.0px，彻底消灭零余量省略号或右边缘裁切）。
+const MOUSE_BADGE_SAFE_OVERHANG_DIP: f32 = 8.0;
+
+#[inline]
+fn compute_mouse_badge_safe_box(measured_width_dip: f32, scale: f32) -> f32 {
+    let safe_overhang = (MOUSE_BADGE_SAFE_OVERHANG_DIP * scale.max(1.0)).max(6.0);
+    measured_width_dip + safe_overhang
+}
 
 /// 按键松开后保留的高亮余晖时长（毫秒）。
 const MOUSE_BUTTON_GLOW_MS: u64 = 460;
@@ -565,7 +574,7 @@ pub fn measure_mouse_widget_capsule(
     if state.badge_repeat_count > 1 {
         let badge_txt = format!("×{}", state.badge_repeat_count);
         let badge_font = (metrics.scaled_font_size * 0.75).max(11.8 * scale);
-        let tw = overlay_text_format(
+        let tw = overlay_text_format_with_ellipsis(
             &gfx.dwrite_factory,
             None,
             badge_font,
@@ -573,11 +582,13 @@ pub fn measure_mouse_widget_capsule(
             TextAlign::Center,
             TextParaAlign::Center,
             false,
+            false,
             i18n,
         )
         .map(|fmt| measure_text_width_dip(&gfx.dwrite_factory, &badge_txt, &fmt))
         .unwrap_or(badge_font * 1.4);
-        total_w += metrics.scaled_font_size * 0.24 + tw;
+        let badge_box_w = compute_mouse_badge_safe_box(tw, scale);
+        total_w += metrics.scaled_font_size * 0.24 + badge_box_w;
     }
     (total_w.ceil(), cap_h)
 }
@@ -677,11 +688,11 @@ pub fn render_skeuomorphic_mouse_capsule_d2d(
         alpha,
     );
 
-    // 3. 连击角标 `×2` / `×3`（紧靠鼠身右侧，RTL 自动镜像至左侧，带二阶弹簧缩放）
+    // 3. 连击角标 `×2` / `×3`（紧靠鼠身右侧，RTL 自动镜像至左侧，禁用省略号并预留 >= 6px 安全余量）
     if state.badge_repeat_count > 1 && state.badge_opacity > 0.02 {
         let badge_txt = format!("×{}", state.badge_repeat_count);
         let badge_font = (metrics.scaled_font_size * 0.75).max(11.8 * scale);
-        if let Ok(badge_fmt) = overlay_text_format(
+        if let Ok(badge_fmt) = overlay_text_format_with_ellipsis(
             &gfx.dwrite_factory,
             None,
             badge_font,
@@ -689,12 +700,20 @@ pub fn render_skeuomorphic_mouse_capsule_d2d(
             TextAlign::Center,
             TextParaAlign::Center,
             false,
+            false,
             i18n,
         ) {
             let tw = measure_text_width_dip(&gfx.dwrite_factory, &badge_txt, &badge_fmt);
+            let badge_box_w = compute_mouse_badge_safe_box(tw, scale);
             let badge_ltr_x = mouse_ltr_x + body_w + metrics.scaled_font_size * 0.22;
-            let bx = rtl_x(capsule_rect.left, capsule_rect.width(), badge_ltr_x, tw, is_rtl);
-            let brect = RectF::from_xywh(bx, capsule_rect.top, tw, capsule_rect.height());
+            let bx = rtl_x(
+                capsule_rect.left,
+                capsule_rect.width(),
+                badge_ltr_x,
+                badge_box_w,
+                is_rtl,
+            );
+            let brect = RectF::from_xywh(bx, capsule_rect.top, badge_box_w, capsule_rect.height());
             let mut b_old = Matrix3x2::default();
             let has_b_scale = (state.badge_scale - 1.0).abs() > 0.01;
             if has_b_scale {
@@ -1446,5 +1465,60 @@ mod tests {
 
         host.clear_all();
         crate::native_win::destroy_native_window("keycast_overlay", &mut host.hwnd_raw);
+    }
+
+    #[test]
+    fn mouse_repeat_badge_disables_ellipsis_and_keeps_safe_overhang_margin() {
+        use windows::Win32::Graphics::DirectWrite::{
+            DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_NONE, IDWriteInlineObject,
+        };
+
+        let i18n = OverlayI18n::global();
+        crate::native_win::with_overlay_gfx(|gfx| {
+            let mut st = KeycastMouseWidgetState::default();
+            let metrics = t3k_keycast::compute_capsule_metrics(16, 1.0);
+            let (base_w, _) = measure_mouse_widget_capsule(gfx, &st, &metrics, 1.0, i18n);
+
+            for count in [2u32, 3, 12, 99, 999] {
+                st.badge_repeat_count = count;
+                st.badge_opacity = 1.0;
+                let badge_txt = format!("×{}", count);
+                let badge_font = (metrics.scaled_font_size * 0.75).max(11.8);
+                let fmt = overlay_text_format_with_ellipsis(
+                    &gfx.dwrite_factory,
+                    None,
+                    badge_font,
+                    TextWeight::Bold,
+                    TextAlign::Center,
+                    TextParaAlign::Center,
+                    false,
+                    false,
+                    i18n,
+                )
+                .expect("create mouse badge text format");
+
+                let mut trimming = DWRITE_TRIMMING::default();
+                let mut sign: Option<IDWriteInlineObject> = None;
+                unsafe {
+                    fmt.GetTrimming(&mut trimming, &mut sign)
+                        .expect("GetTrimming");
+                }
+                assert_eq!(trimming.granularity, DWRITE_TRIMMING_GRANULARITY_NONE);
+                assert!(sign.is_none(), "鼠标连击角标绝不允许挂载省略号 TrimmingSign");
+
+                let tw = measure_text_width_dip(&gfx.dwrite_factory, &badge_txt, &fmt);
+                let safe_w = compute_mouse_badge_safe_box(tw, 1.0);
+                assert!(
+                    safe_w >= tw + 6.0,
+                    "×{count} 安全文本盒宽度 {safe_w} 必须保留 >= 6.0px overhang 余量 (tw={tw})"
+                );
+
+                let (full_w, _) = measure_mouse_widget_capsule(gfx, &st, &metrics, 1.0, i18n);
+                assert!(
+                    full_w >= base_w + metrics.scaled_font_size * 0.24 + safe_w - 1.0,
+                    "鼠标胶囊总宽 {full_w} 必须完整容纳 ×{count} 安全余量"
+                );
+            }
+        });
     }
 }

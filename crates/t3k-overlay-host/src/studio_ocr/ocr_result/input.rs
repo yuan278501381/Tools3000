@@ -7,6 +7,7 @@
 
 use std::cell::RefCell;
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use t3k_ocr::types::FloatRect;
 use t3k_ocr::ui::result_window::{OcrInPlaceStyle, OcrResultViewMath, OcrViewMode, OcrZoomBarButton};
@@ -22,18 +23,21 @@ use windows::Win32::UI::Input::Ime::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
-    VIRTUAL_KEY, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F3, VK_HOME,
-    VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
+    VIRTUAL_KEY, VK_ADD, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F3,
+    VK_F11, VK_HOME, VK_LEFT, VK_NUMPAD0, VK_OEM_MINUS, VK_OEM_PLUS, VK_RETURN, VK_RIGHT,
+    VK_SHIFT, VK_SPACE, VK_SUBTRACT, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, GetClientRect, GetWindowRect, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION,
-    HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IsZoomed, MINMAXINFO, MNC_CLOSE,
-    NCCALCSIZE_PARAMS, SC_KEYMENU, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos, WM_CHAR, WM_CLOSE,
-    WM_DESTROY, WM_DPICHANGED, WM_DWMCOMPOSITIONCHANGED, WM_GETMINMAXINFO, WM_HELP,
-    WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP,
-    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MENUCHAR,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCPAINT, WM_PAINT,
-    WM_RBUTTONUP, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOMMAND, WM_THEMECHANGED,
+    HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IDC_ARROW, IDC_CROSS, IDC_HAND,
+    IDC_IBEAM, IDC_SIZEALL, IsZoomed, LoadCursorW, MINMAXINFO, MNC_CLOSE, NCCALCSIZE_PARAMS,
+    PostMessageW, SC_CONTEXTHELP, SC_KEYMENU, SW_HIDE, SWP_NOACTIVATE, SWP_NOZORDER, SetCursor,
+    SetWindowPos, ShowWindow, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_DPICHANGED,
+    WM_DWMCOMPOSITIONCHANGED, WM_GETMINMAXINFO, WM_HELP, WM_IME_COMPOSITION,
+    WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MENUCHAR, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCPAINT, WM_PAINT,
+    WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOMMAND, WM_THEMECHANGED,
 };
 
 const WM_MOUSELEAVE_MSG: u32 = 0x02A3;
@@ -46,9 +50,12 @@ use super::{
 use crate::capture::pin_window_native::write_unicode_text_to_clipboard;
 use crate::native_win::{compute_effective_ui_scale, now_epoch_ms, query_primary_work_area};
 use crate::overlay_i18n::OverlayI18n;
+use crate::surface_host::mark_window_hidden;
 use crate::theme_sync::{
     DwmBackdropCache, apply_overlay_rounded_corners, handle_overlay_nc_message,
 };
+
+static PENDING_OCR_CLOSE: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     static TRACKING_MOUSE_LEAVE: RefCell<bool> = const { RefCell::new(false) };
@@ -111,6 +118,31 @@ pub fn classify_nchittest(
     HTCLIENT
 }
 
+/// 纯策略：求解 OCR 结果工作台客户区鼠标光标。
+pub fn classify_ocr_cursor(win: &OcrResultWindow, cx: f32, cy: f32) -> windows::core::PCWSTR {
+    if win.is_panning_canvas {
+        return IDC_SIZEALL;
+    }
+    if win.is_marquee_selecting {
+        return IDC_CROSS;
+    }
+    if win.hover_header_action.is_some()
+        || win.hover_zoom_btn != OcrZoomBarButton::None
+        || win.hover_sub_action.is_some()
+        || win.hover_line_copy_btn.is_some()
+    {
+        return IDC_HAND;
+    }
+    if win.hover_canvas_line.is_some() || win.hover_line_index.is_some() {
+        return IDC_IBEAM;
+    }
+    let wp = workbench_pane::workbench_pane_rect(win);
+    if wp.contains_point(cx, cy) {
+        return IDC_IBEAM;
+    }
+    IDC_ARROW
+}
+
 fn monitor_work_area_for_hwnd(hwnd: HWND) -> t3k_ocr::types::PixelRect {
     unsafe {
         let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
@@ -133,6 +165,15 @@ pub unsafe extern "system" fn ocr_result_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    if msg != WM_DESTROY
+        && msg != WM_CLOSE
+        && PENDING_OCR_CLOSE.load(Ordering::Acquire)
+        && let Ok(mut win) = global_ocr_result_window().try_lock()
+        && PENDING_OCR_CLOSE.swap(false, Ordering::AcqRel)
+    {
+        win.close();
+        return LRESULT(0);
+    }
     match msg {
         WM_NCCALCSIZE => {
             if wparam.0 != 0 {
@@ -198,8 +239,29 @@ pub unsafe extern "system" fn ocr_result_wnd_proc(
             };
             LRESULT(code as isize)
         }
+        WM_SETCURSOR => {
+            if (lparam.0 & 0xFFFF) as u16 as u32 == HTCLIENT {
+                let mut cur_id = IDC_ARROW;
+                let mut pt = POINT::default();
+                if unsafe {
+                    windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt).is_ok()
+                        && ScreenToClient(hwnd, &mut pt).as_bool()
+                } && let Ok(win) = global_ocr_result_window().try_lock()
+                {
+                    cur_id = classify_ocr_cursor(&win, pt.x as f32, pt.y as f32);
+                }
+                if let Ok(cur) = unsafe { LoadCursorW(None, cur_id) } {
+                    unsafe {
+                        let _ = SetCursor(Some(cur));
+                    }
+                }
+                return LRESULT(1);
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
         WM_SYSCOMMAND => {
-            if (wparam.0 & 0xFFF0) == SC_KEYMENU as usize {
+            let cmd = wparam.0 & 0xFFF0;
+            if cmd == SC_KEYMENU as usize || cmd == SC_CONTEXTHELP as usize {
                 return LRESULT(0);
             }
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
@@ -503,7 +565,18 @@ pub unsafe extern "system" fn ocr_result_wnd_proc(
         }
         WM_CLOSE => {
             if let Ok(mut win) = global_ocr_result_window().try_lock() {
+                PENDING_OCR_CLOSE.store(false, Ordering::Release);
                 win.close();
+            } else {
+                // 锁被后台渲染/翻译暂时占用时绝不静默丢弃：立即隐藏并标记延迟关闭后重投 WM_CLOSE
+                PENDING_OCR_CLOSE.store(true, Ordering::Release);
+                if !hwnd.is_invalid() && !hwnd.0.is_null() {
+                    unsafe {
+                        let _ = ShowWindow(hwnd, SW_HIDE);
+                        let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+                    }
+                    mark_window_hidden("ocr_result_window", hwnd, now_epoch_ms());
+                }
             }
             LRESULT(0)
         }
@@ -1082,6 +1155,22 @@ fn handle_key_down(win: &mut OcrResultWindow, vk: VIRTUAL_KEY) {
                 let _ = win.copy_all_or_selection();
                 return;
             }
+            0x58 => {
+                // Ctrl+X
+                let _ = win.copy_all_or_selection();
+                if workbench_pane::handle_text_delete(win) || workbench_pane::handle_text_backspace(win) {
+                    workbench_pane::recompute_find_matches(win);
+                }
+                if win.visible {
+                    let _ = win.render_workbench_window();
+                }
+                return;
+            }
+            0x57 => {
+                // Ctrl+W -> 关闭结果工作台
+                win.close();
+                return;
+            }
             0x41 => {
                 // Ctrl+A
                 let rows = win.document.rows();
@@ -1106,8 +1195,13 @@ fn handle_key_down(win: &mut OcrResultWindow, vk: VIRTUAL_KEY) {
                 return;
             }
             0x5A => {
-                // Ctrl+Z
-                if win.document.undo() {
+                // Ctrl+Z / Ctrl+Shift+Z
+                let changed = if shift {
+                    win.document.redo()
+                } else {
+                    win.document.undo()
+                };
+                if changed {
                     workbench_pane::recompute_find_matches(win);
                     if win.visible {
                         let _ = win.render_workbench_window();
@@ -1127,9 +1221,42 @@ fn handle_key_down(win: &mut OcrResultWindow, vk: VIRTUAL_KEY) {
             }
             _ => {}
         }
+        if win.image.is_some() && !matches!(win.view_mode, OcrViewMode::Text) {
+            if vk == VK_OEM_PLUS || vk == VK_ADD {
+                let cp = canvas_view::canvas_pane_rect(win);
+                let target = OcrResultViewMath::step_zoom_in(win.zoom);
+                apply_zoom_centered(win, cp, target);
+                return;
+            }
+            if vk == VK_OEM_MINUS || vk == VK_SUBTRACT {
+                let cp = canvas_view::canvas_pane_rect(win);
+                let target = OcrResultViewMath::step_zoom_out(win.zoom);
+                apply_zoom_centered(win, cp, target);
+                return;
+            }
+            if vk.0 == 0x30 || vk == VK_NUMPAD0 {
+                win.zoom = OcrResultViewMath::DEFAULT_CANVAS_ZOOM;
+                win.pan_x = 0.0;
+                win.pan_y = 0.0;
+                if win.visible {
+                    let _ = win.render_workbench_window();
+                }
+                return;
+            }
+        }
     }
 
     match vk {
+        VK_F11 => {
+            let hw = HWND(win.hwnd_raw as *mut c_void);
+            let work = if !hw.is_invalid() && !hw.0.is_null() {
+                monitor_work_area_for_hwnd(hw)
+            } else {
+                let r = query_primary_work_area();
+                t3k_ocr::types::PixelRect::new(r.left, r.top, r.width(), r.height())
+            };
+            win.toggle_maximize_restore(work);
+        }
         VK_ESCAPE => {
             if win.show_find_bar {
                 win.show_find_bar = false;
@@ -1307,5 +1434,55 @@ mod tests {
         assert_eq!(classify_nchittest(&win, 500.0, 20.0, 1040.0, 680.0, false), HTCAPTION);
         assert_eq!(classify_nchittest(&win, 1010.0, 20.0, 1040.0, 680.0, false), HTCLIENT);
         assert_eq!(classify_nchittest(&win, 2.0, 2.0, 1040.0, 680.0, true), HTCAPTION);
+    }
+
+    #[test]
+    fn ocr_cursor_policy_prioritizes_buttons_pan_and_text_ibeam() {
+        let mut win = OcrResultWindow::default();
+        assert_eq!(classify_ocr_cursor(&win, 10.0, 10.0), IDC_ARROW);
+        win.hover_header_action = Some(HeaderAction::Close);
+        assert_eq!(classify_ocr_cursor(&win, 10.0, 10.0), IDC_HAND);
+        win.is_panning_canvas = true;
+        assert_eq!(classify_ocr_cursor(&win, 10.0, 10.0), IDC_SIZEALL);
+    }
+
+    #[test]
+    fn ocr_syscommand_blocks_contexthelp_and_f11_toggles_maximize() {
+        let res = unsafe {
+            ocr_result_wnd_proc(
+                HWND::default(),
+                WM_SYSCOMMAND,
+                WPARAM(SC_CONTEXTHELP as usize),
+                LPARAM(0),
+            )
+        };
+        assert_eq!(res, LRESULT(0));
+
+        let mut win = OcrResultWindow::default();
+        win.visible = false;
+        assert!(!win.maximized);
+        handle_key_down(&mut win, VK_F11);
+        assert!(win.maximized);
+        handle_key_down(&mut win, VK_F11);
+        assert!(!win.maximized);
+    }
+
+    #[test]
+    fn ocr_wm_close_never_drops_under_lock_contention() {
+        let _ui_guard = crate::native_win::lock_test_ui();
+        {
+            let mut win = global_ocr_result_window().lock().unwrap();
+            win.visible = true;
+            PENDING_OCR_CLOSE.store(false, Ordering::Release);
+
+            // 持锁模拟锁竞争期间收到 WM_CLOSE：必须置 PENDING_OCR_CLOSE 而非静默丢弃
+            let _ = unsafe { ocr_result_wnd_proc(HWND::default(), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+            assert!(PENDING_OCR_CLOSE.load(Ordering::Acquire));
+        }
+
+        // 释放锁后重投 WM_CLOSE：必须消费 PENDING_OCR_CLOSE 并关闭窗口
+        let _ = unsafe { ocr_result_wnd_proc(HWND::default(), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+        assert!(!PENDING_OCR_CLOSE.load(Ordering::Acquire));
+        assert!(!global_ocr_result_window().lock().unwrap().visible);
     }
 }

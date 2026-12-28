@@ -40,15 +40,16 @@ use windows::Win32::System::Threading::WaitForSingleObjectEx;
 use windows::core::Interface;
 
 /// DirectComposition 物理视口呈现表面。
+/// 字段按「子资源 -> 父设备」顺序声明，保证 `Drop` 阶段先释放表面/可视化树再归还 D2D/DComp 设备引用。
 pub struct DCompPresenter {
     hwnd: HWND,
     spec: CompositionSwapChainSpec,
+    target_bitmap: ID2D1Bitmap1,
+    d2d_context: ID2D1DeviceContext,
+    visual: IDCompositionVisual,
+    dcomp_target: IDCompositionTarget,
     swap_chain: IDXGISwapChain1,
     dcomp_dev: IDCompositionDevice,
-    dcomp_target: IDCompositionTarget,
-    visual: IDCompositionVisual,
-    d2d_context: ID2D1DeviceContext,
-    target_bitmap: ID2D1Bitmap1,
     waitable_handle: HANDLE,
     has_presented_once: bool,
     dpi: u32,
@@ -155,12 +156,12 @@ impl DCompPresenter {
         Ok(Self {
             hwnd,
             spec,
+            target_bitmap,
+            d2d_context,
+            visual,
+            dcomp_target,
             swap_chain,
             dcomp_dev,
-            dcomp_target,
-            visual,
-            d2d_context,
-            target_bitmap,
             waitable_handle,
             has_presented_once: false,
             dpi: safe_dpi,

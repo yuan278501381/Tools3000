@@ -14,7 +14,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
@@ -46,7 +46,10 @@ use t3k_protocol::{ApprovalDraftStatus, MCP_TOOL_CATALOG, PROTOCOL_VERSION};
 use t3k_remapper::RemapperModule;
 use t3k_screen_selector::SelectorFeatureFlags;
 use t3k_search::SearchFeatureModule;
-use t3k_system::{AtomicInputStats, EventBus, RuntimeCapabilitiesHub};
+use t3k_system::{
+    AtomicInputStats, EventBus, ResourceProfileSnapshot, RuntimeCapabilitiesHub,
+    normalize_gpui_memory_policy_id, sample_process_cpu_percent, sample_process_memory_counters,
+};
 use t3k_text_expander::TextExpanderModule;
 use t3k_translate::{TranslateFeatureModule, TranslateService};
 use t3k_tray::TrayModule;
@@ -184,6 +187,9 @@ pub struct HostCompositionRoot {
     started_at: Instant,
     namespace: RuntimeNamespace,
     data_dir: PathBuf,
+    probe_mode: bool,
+    pub resource_profile: Arc<ResourceProfileSnapshot>,
+    full_resource_profile_cache: Arc<OnceLock<Arc<ResourceProfileSnapshot>>>,
     config: Arc<ConfigStore>,
     domain_sync: Arc<ConfigDomainSyncBridge>,
     event_bus: Arc<EventBus>,
@@ -234,6 +240,9 @@ impl HostCompositionRoot {
             shutdown.coordinator(),
         ));
         let bridge = Arc::new(MessageBridge::new());
+        let resource_profile = Arc::new(ResourceProfileSnapshot::probe_base_for_data_dir(
+            &boot.data_dir,
+        ));
         let coordinator = P1RuntimeCoordinator::bootstrap(
             boot.namespace.clone(),
             boot.bin_dir.clone(),
@@ -241,6 +250,7 @@ impl HostCompositionRoot {
             Arc::clone(&config),
             Arc::clone(&event_bus),
             Arc::clone(&capabilities),
+            Arc::clone(&resource_profile),
             Arc::clone(&bridge),
             Arc::clone(&stats),
             Arc::clone(&hotkeys),
@@ -273,6 +283,9 @@ impl HostCompositionRoot {
             started_at: Instant::now(),
             namespace: boot.namespace,
             data_dir: boot.data_dir,
+            probe_mode: boot.probe_mode,
+            resource_profile,
+            full_resource_profile_cache: Arc::new(OnceLock::new()),
             config,
             domain_sync,
             event_bus,
@@ -884,8 +897,13 @@ impl HostCompositionRoot {
         let dir_gen_get = self.data_dir.clone();
         let caps_gen_get = Arc::clone(&self.capabilities);
         let i18n_gen_get = Arc::clone(&self.i18n);
+        let profile_gen_get = Arc::clone(&self.resource_profile);
         self.register_host_fn("general.getSettings", move |_req| {
             let mut obj = serde_json::Map::new();
+            let default_policy = profile_gen_get
+                .budgets
+                .default_gpui_memory_policy_id
+                .as_str();
             // 1:1 对齐原版 e3fb5d09:MessageBridgeConfigHandlers.cpp 默认值基线，再覆写磁盘真实配置
             obj.insert("autoStart".to_string(), json!(false));
             obj.insert("regionPreference".to_string(), json!("auto"));
@@ -898,7 +916,7 @@ impl HostCompositionRoot {
             obj.insert("anonymousUpdatePing".to_string(), json!(true));
             obj.insert("showChangelogOnUpdate".to_string(), json!(true));
             obj.insert("autoReleaseSettingsMemory".to_string(), json!(true));
-            obj.insert("gpuiMemoryPolicy".to_string(), json!("balanced"));
+            obj.insert("gpuiMemoryPolicy".to_string(), json!(default_policy));
             obj.insert("fullscreenMode".to_string(), json!("smart"));
             obj.insert("keycastEnabled".to_string(), json!(true));
             obj.insert("showOnboarding".to_string(), json!(false));
@@ -925,6 +943,15 @@ impl HostCompositionRoot {
                     obj.insert(k, v);
                 }
             }
+            let raw_policy = obj
+                .get("gpuiMemoryPolicy")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let normalized_policy = normalize_gpui_memory_policy_id(
+                raw_policy,
+                profile_gen_get.budgets.memory_tier,
+            );
+            obj.insert("gpuiMemoryPolicy".to_string(), json!(normalized_policy));
 
             let theme_mode = obj
                 .get("theme")
@@ -1175,10 +1202,18 @@ impl HostCompositionRoot {
         let started_at = self.started_at;
         let sup_perf = Arc::clone(&self.supervisor);
         self.register_host_fn("perf.getMetrics", move |_req| {
+            let mem = sample_process_memory_counters();
+            let cpu_pct = sample_process_cpu_percent();
             Ok(json!({
                 "uptimeMs": started_at.elapsed().as_millis() as u64,
                 "activeDomains": sup_perf.active_domain_count(),
                 "pid": std::process::id(),
+                "privateMemoryMB": mem.private_mb,
+                "memoryMB": mem.working_set_mb,
+                "workingSetBytes": mem.working_set_bytes,
+                "privateBytes": mem.private_bytes,
+                "cpuUsage": cpu_pct,
+                "cpuPercent": cpu_pct,
             }))
         })?;
 
@@ -1334,6 +1369,39 @@ impl HostCompositionRoot {
         &self.namespace
     }
 
+    pub fn resource_profile(&self) -> Arc<ResourceProfileSnapshot> {
+        Arc::clone(&self.resource_profile)
+    }
+
+    /// 按需获取含 DXGI 显卡能力的完整资源画像（`probe_mode` 下保持 0 GPU DLL，正式运行期懒加载一次）。
+    pub fn full_resource_profile(&self) -> Arc<ResourceProfileSnapshot> {
+        if self.probe_mode {
+            return Arc::clone(&self.resource_profile);
+        }
+        Arc::clone(self.full_resource_profile_cache.get_or_init(|| {
+            Arc::new(ResourceProfileSnapshot::probe_full_for_data_dir(
+                &self.data_dir,
+            ))
+        }))
+    }
+
+    pub fn resource_profile_lazy_resolver(
+        &self,
+    ) -> Arc<dyn Fn() -> Arc<ResourceProfileSnapshot> + Send + Sync> {
+        let base = Arc::clone(&self.resource_profile);
+        let cache = Arc::clone(&self.full_resource_profile_cache);
+        let data_dir = self.data_dir.clone();
+        let probe_mode = self.probe_mode;
+        Arc::new(move || {
+            if probe_mode {
+                return Arc::clone(&base);
+            }
+            Arc::clone(cache.get_or_init(|| {
+                Arc::new(ResourceProfileSnapshot::probe_full_for_data_dir(&data_dir))
+            }))
+        })
+    }
+
     pub fn config(&self) -> Arc<ConfigStore> {
         Arc::clone(&self.config)
     }
@@ -1420,6 +1488,53 @@ fn normalize_json_pointer(raw: &str) -> String {
         trimmed.to_string()
     } else {
         format!("/{trimmed}")
+    }
+}
+
+pub(crate) fn build_resident_resource_profile_envelopes(
+    config: &ConfigStore,
+    profile: &ResourceProfileSnapshot,
+    role: crate::managed_registry::ResidentRole,
+) -> Vec<t3k_ipc::HostEnvelope> {
+    let raw_policy = config
+        .get_value("/general/gpuiMemoryPolicy")
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_default();
+    let active_policy =
+        normalize_gpui_memory_policy_id(&raw_policy, profile.budgets.memory_tier);
+    let ocr_idle_minutes = config
+        .get_value("/ocr/workerIdleMinutes")
+        .and_then(|v| v.as_i64())
+        .map(|v| v as i32);
+    let ocr_compute_backend = config
+        .get_value("/ocr/computeBackend")
+        .and_then(|v| v.as_str().map(str::to_string));
+    let keep_search_resident = config
+        .get_value("/search/keepWindowResident")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let payload = profile.to_ipc_payload(
+        Some(active_policy),
+        ocr_idle_minutes,
+        ocr_compute_backend.as_deref(),
+    );
+    match role {
+        crate::managed_registry::ResidentRole::GpuiHost => vec![
+            t3k_ipc::HostEnvelope::event("*", "system:resourceProfile", payload),
+            t3k_ipc::HostEnvelope::cmd(
+                "settings",
+                "setMemoryPolicy",
+                json!({
+                    "policy": active_policy,
+                    "keepSearchResident": keep_search_resident,
+                    "isHdd": profile.hdd_pagefile_guard_active,
+                }),
+            ),
+        ],
+        crate::managed_registry::ResidentRole::OverlayHost => vec![
+            t3k_ipc::HostEnvelope::event("overlay", "system:resourceProfile", payload),
+        ],
+        _ => Vec::new(),
     }
 }
 

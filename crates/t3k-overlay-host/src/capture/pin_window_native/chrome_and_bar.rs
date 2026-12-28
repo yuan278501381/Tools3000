@@ -13,8 +13,9 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, GetClientRect, GetCursorPos, IDC_ARROW, IDC_HAND, SW_HIDE, ShowWindow,
-    WM_CLOSE, WM_DESTROY, WM_LBUTTONUP, WM_MOUSEMOVE,
+    DefWindowProcW, GetClientRect, GetCursorPos, GetWindowRect, IDC_ARROW, IDC_HAND, LoadCursorW,
+    SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetCursor, SetWindowPos, ShowWindow, WM_CLOSE,
+    WM_DESTROY, WM_LBUTTONUP, WM_MOUSEMOVE, WM_SETCURSOR,
 };
 
 use super::{
@@ -65,7 +66,7 @@ fn floating_btn_tooltip(idx: usize) -> String {
         3 => i18n.tr("原位翻译", "Translate In-Place"),
         4 => i18n.tr("原位改字", "In-Place Text Edit"),
         5 => i18n.tr("贴图备注 (F2)", "Pin Note (F2)"),
-        6 => i18n.tr("始终置顶", "Always on Top"),
+        6 => i18n.tr("锁定位置与缩放", "Lock Position & Zoom"),
         7 => i18n.tr("鼠标穿透 (幽灵模式)", "Click-Through (Ghost)"),
         8 => i18n.tr("折叠胶囊 (M)", "Fold Capsule (M)"),
         9 => i18n.tr("关闭贴图 (Esc)", "Close Pin (Esc)"),
@@ -161,11 +162,11 @@ pub fn sync_pin_border_chrome(inst: &mut PinHostInstance) -> Result<(), String> 
         b_rect,
         true,
         true,
-        false,
+        true, // WDA_EXCLUDEFROMCAPTURE：对齐 main:PinBorderChromeWindow.cpp:420 截屏硬件隐身
         inst.pin_id as isize,
     )?;
     register_hwnd_pin_id(hwnd, inst.pin_id);
-    present_layered_d2d_window(
+    let res = present_layered_d2d_window(
         &format!("pin_border_{}", inst.pin_id),
         hwnd,
         b_rect,
@@ -178,7 +179,23 @@ pub fn sync_pin_border_chrome(inst: &mut PinHostInstance) -> Result<(), String> 
             let h = b_rect.height().max(1) as f32;
             draw_pin_border_chrome_scene_d2d(rt, palette, w, h);
         },
-    )
+    );
+    // 锚定于宿主贴图紧下方，确保永不盖住贴图本体/外置浮条/右键菜单
+    if !cfg!(test) && inst.hwnd_raw != 0 {
+        let owner = HWND(inst.hwnd_raw as *mut std::ffi::c_void);
+        unsafe {
+            let _ = SetWindowPos(
+                hwnd,
+                Some(owner),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
+    }
+    res
 }
 
 pub(crate) fn compute_floating_bar_dimensions(ui_scale: f32) -> (i32, i32) {
@@ -282,9 +299,7 @@ pub(crate) fn draw_pin_floating_bar_scene_d2d(
         } else {
             palette.primary_text
         };
-        let pad_in = 5.0 * ui_scale;
-        let icon_rc = shifted.inset(pad_in, pad_in);
-        render_vector_icon_d2d(gfx, rt, spec.icon, icon_rc, icon_col, Some(1.65 * ui_scale));
+        render_vector_icon_d2d(gfx, rt, spec.icon, shifted, icon_col, Some(1.65 * ui_scale));
     }
 
     if let Some(hi) = hover_idx
@@ -527,7 +542,7 @@ pub fn sync_pin_fold_peek_window(inst: &mut PinHostInstance) -> Result<(), Strin
         rect,
         true,
         true,
-        false,
+        true, // WDA_EXCLUDEFROMCAPTURE：对齐 main:PinFoldPeekWindow.cpp:198 截屏隐身
         inst.pin_id as isize,
     )?;
     register_hwnd_pin_id(hwnd, inst.pin_id);
@@ -565,6 +580,32 @@ unsafe extern "system" fn pin_floating_bar_wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
+        WM_SETCURSOR => {
+            let mut cur_id = IDC_ARROW;
+            let mut pt = POINT::default();
+            if unsafe { GetCursorPos(&mut pt).is_ok() } {
+                let mut rc = RECT::default();
+                let mut wr = RECT::default();
+                if unsafe { GetClientRect(hwnd, &mut rc).is_ok() && GetWindowRect(hwnd, &mut wr).is_ok() } {
+                    let x = (pt.x - wr.left) as f32;
+                    let y = (pt.y - wr.top) as f32;
+                    let bw = (rc.right - rc.left).max(1) as f32;
+                    let ui_scale = compute_effective_ui_scale_for_point((pt.x, pt.y)).clamp(1.0, 2.5);
+                    let bar_h = (38.0 * ui_scale).round();
+                    let rtl = OverlayI18n::global().is_rtl();
+                    let (btn_rects, _) = compute_floating_bar_button_rects(bw, bar_h, ui_scale, rtl);
+                    if btn_rects.iter().any(|r| x >= r.left && x <= r.right && y >= 0.0 && y <= (rc.bottom - rc.top) as f32) {
+                        cur_id = IDC_HAND;
+                    }
+                }
+            }
+            if let Ok(cur) = unsafe { LoadCursorW(None, cur_id) } {
+                unsafe {
+                    let _ = SetCursor(Some(cur));
+                }
+            }
+            LRESULT(1)
+        }
         WM_MOUSEMOVE => {
             unsafe {
                 let mut tme = TRACKMOUSEEVENT {

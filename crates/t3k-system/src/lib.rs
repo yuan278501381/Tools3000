@@ -15,9 +15,11 @@ pub mod fs_atomic;
 pub mod game_policy;
 pub mod gpo_registry;
 pub mod lnk_parser;
+pub mod memory;
 pub mod password_guard;
 pub mod paths;
 pub mod power_policy;
+pub mod resource_profile;
 pub mod safe_path;
 pub mod shell_integration;
 pub mod shutdown;
@@ -86,6 +88,22 @@ pub use data_dir_migration::{
 pub use lnk_parser::{
     LnkMetadata, LnkParseOptions, expand_env_vars, parse_lnk_bytes, parse_lnk_file,
     resolve_local_lnk_target, resolve_local_lnk_target_dir,
+};
+pub use memory::{
+    ProcessMemorySample, QuietIdleWatermarkGuard, close_low_memory_notification,
+    compact_process_heaps, create_low_memory_notification, is_system_drive_rotational,
+    query_low_memory_notification, reset_trim_throttle_for_testing, sample_process_cpu_percent,
+    sample_process_memory_counters, should_evict_working_set_to_pagefile,
+    should_trim_descendant_process, trim_working_set_guarded,
+};
+pub use resource_profile::{
+    AdaptiveResourceBudgets, DiskAwarePopupPolicy, DiskAwarePrewarmMode, GpuAdapterClass,
+    HostHardwareSnapshot, InpaintExecutionPlan, MemoryTier, ResourceGovernanceConstants,
+    ResourceProfileSnapshot, StorageMediaKind, apply_sandbox_ram_simulation_with_lookup,
+    build_resource_profile_snapshot, classify_memory_tier, compute_adaptive_resource_budgets,
+    default_gpui_memory_policy_id, normalize_gpui_memory_policy_id,
+    overlay_compositor_idle_release_ms, resolve_disk_aware_popup_policy,
+    resolve_inpaint_execution_plan, resolve_policy_adjusted_ocr_worker_idle_seconds,
 };
 pub use t3k_isolation::query_current_process_user_sid;
 pub use shell_integration::{

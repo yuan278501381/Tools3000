@@ -15,6 +15,9 @@ crate-type = ["rlib"]
 default = ["windows-pal"]
 windows-pal = ["dep:windows"]
 
+[dependencies]
+t3k-system = { path = "../t3k-system" }
+
 [dependencies.windows]
 workspace = true
 optional = true

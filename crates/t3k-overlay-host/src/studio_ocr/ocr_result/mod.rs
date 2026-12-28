@@ -1158,8 +1158,8 @@ impl OcrResultWindow {
         self.generation_token = self.generation_token.wrapping_add(1);
         prune_pending_translate_before(self.generation_token);
         self.translate_in_flight = false;
-        if self.visible {
-            self.visible = false;
+        self.visible = false;
+        if self.hwnd_raw != 0 {
             hide_native_window("ocr_result_window", self.hwnd_raw);
         }
     }

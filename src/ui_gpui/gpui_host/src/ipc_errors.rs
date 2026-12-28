@@ -28,12 +28,14 @@ pub fn friendly_backend_error(raw: &str) -> String {
     }
     if lower.contains("window_kit_binary_missing")
         || lower.contains("tools3000_windowkit.exe not found")
+        || lower.contains("tools3000_overlay.exe not found")
     {
         return i18n::t_or_str(
             "",
             "未找到 Tools3000_WindowKit.exe，请重新安装或修复组件",
             "Tools3000_WindowKit.exe was not found. Please reinstall or repair the component.",
-        );
+        )
+        .replace("Tools3000_WindowKit.exe", "Tools3000_Overlay.exe");
     }
     if lower.contains("window_kit_launch_failed") {
         return i18n::t_or_str(
@@ -235,8 +237,16 @@ mod tests {
         let _guard = crate::i18n::TEST_LOCALE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::i18n::set_locale_state("zh-CN", None, None, Some(""), Some(std::collections::HashMap::new()));
         assert!(friendly_backend_error("window kit is not running").contains("窗口引擎"));
+        let missing_zh = friendly_backend_error("window_kit_binary_missing");
+        assert!(missing_zh.contains("Tools3000_Overlay.exe"));
+        assert!(!missing_zh.contains("Tools3000_WindowKit.exe"));
         assert!(
-            friendly_backend_error("window_kit_binary_missing").contains("Tools3000_WindowKit.exe")
+            friendly_backend_error("Tools3000_WindowKit.exe not found")
+                .contains("Tools3000_Overlay.exe")
+        );
+        assert!(
+            friendly_backend_error("Tools3000_Overlay.exe not found")
+                .contains("Tools3000_Overlay.exe")
         );
         assert!(friendly_backend_error("search service initializing").contains("索引服务"));
         assert!(friendly_backend_error("invalid_webdav_url").contains("WebDAV"));
@@ -249,6 +259,9 @@ mod tests {
         // 切至英文时返回对应英文友好错误提示
         crate::i18n::set_locale_state("en", None, None, Some(""), Some(std::collections::HashMap::new()));
         assert!(friendly_backend_error("window kit is not running").contains("Window Manager engine"));
+        assert!(
+            friendly_backend_error("window_kit_binary_missing").contains("Tools3000_Overlay.exe")
+        );
         assert!(friendly_backend_error("empty_scope_apps").contains("target app"));
         assert!(friendly_backend_error("duplicate_trigger").contains("same app scope"));
         assert!(friendly_backend_error("").contains("try again"));

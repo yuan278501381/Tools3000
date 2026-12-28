@@ -109,8 +109,12 @@ pub struct CaptureOverlayMultiMonitor {
     pub record_fps: u32,
     pub record_bitrate_mbps: u32,
     pub record_studio_mode: bool,
+    pub record_show_click_effects: bool,
+    pub record_zoom_effect_mode: i32,
+    pub record_include_keycast: bool,
     pub record_mic: bool,
     pub record_sys: bool,
+    pub dropdown_scroll_offset: usize,
     pub active: bool,
     pub hwnd_raw: usize,
 }
@@ -190,8 +194,12 @@ impl Default for CaptureOverlayMultiMonitor {
             record_fps: 30,
             record_bitrate_mbps: 8,
             record_studio_mode: false,
+            record_show_click_effects: false,
+            record_zoom_effect_mode: 0,
+            record_include_keycast: true,
             record_mic: true,
             record_sys: true,
+            dropdown_scroll_offset: 0,
             active: false,
             hwnd_raw: 0,
         }
@@ -405,6 +413,7 @@ impl CaptureOverlayMultiMonitor {
 
     /// 9 分支互斥子弹窗开关（同一时刻至多展开 1 项，防止菜单重叠遮挡；同步 dirty_bounds SSOT）。
     pub fn set_active_popup(&mut self, next: ActiveCapturePopup) {
+        self.dropdown_scroll_offset = 0;
         self.toolbar.active_popup = next.clone();
         self.active_popup = next;
         self.sync_active_popups_dirty_ssot();
@@ -453,8 +462,18 @@ impl CaptureOverlayMultiMonitor {
         }
     }
 
-    /// 切换当前标注工具并同步 `#551` 独立工具参数槽位。
+    /// 切换当前标注工具并同步 `#551` 独立工具参数槽位；切至异工具时清除不匹配的选中图元。
     pub fn select_markup_tool(&mut self, tool: MarkupTool) {
+        if let Some(sel_id) = self.selected_element_id
+            && self
+                .document
+                .elements()
+                .iter()
+                .find(|e| e.id == sel_id)
+                .is_some_and(|e| e.tool != tool)
+        {
+            self.selected_element_id = None;
+        }
         self.set_active_popup(ActiveCapturePopup::None);
         self.preferences.select_tool(tool);
         self.toolbar.preferences = self.preferences.clone();

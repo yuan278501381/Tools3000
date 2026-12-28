@@ -36,7 +36,9 @@ use crate::constants::EXE_WORKER;
 use crate::managed_registry::ResidentRole;
 use crate::supervisor::resolve_host_bin_dir;
 
-const STATS_PERSIST_FILENAME: &str = "input_stats.json";
+const STATS_SUBDIR: &str = "stats";
+const STATS_PERSIST_FILENAME: &str = "stats.json";
+const LEGACY_STATS_PERSIST_FILENAME: &str = "input_stats.json";
 const INPAINT_MODEL_DEFAULT_NAME: &str = "migan_512.onnx";
 const DWMWA_CLOAKED_ATTR: u32 = 14;
 const MDT_EFFECTIVE_DPI_VAL: u32 = 0;
@@ -67,7 +69,6 @@ unsafe extern "system" {
 #[cfg(windows)]
 #[link(name = "user32")]
 unsafe extern "system" {
-    fn GetKeyState(nVirtKey: i32) -> i16;
     fn EnumDisplayMonitors(
         hdc: *mut c_void,
         lprcClip: *const RECT,
@@ -202,42 +203,77 @@ fn register_domain_get_update(
 
 // ── 真实本地磁盘统计账本聚合辅助（供 stats.* 与 rpc_domains 共用） ────────────
 
-static STATS_LEDGER_LOCK: OnceLock<Mutex<StatsLedger>> = OnceLock::new();
+pub(crate) static STATS_LEDGER_LOCK: OnceLock<Mutex<StatsLedger>> = OnceLock::new();
 
 #[derive(Default)]
-struct StatsDayBucket {
-    total_keys: u64,
-    left_clicks: u64,
-    right_clicks: u64,
-    scrolls: u64,
-    mouse_distance: f64,
-    key_map: BTreeMap<String, u64>,
+pub(crate) struct StatsDayBucket {
+    pub(crate) total_keys: u64,
+    pub(crate) left_clicks: u64,
+    pub(crate) right_clicks: u64,
+    pub(crate) scrolls: u64,
+    pub(crate) mouse_distance: f64,
+    pub(crate) key_map: BTreeMap<String, u64>,
 }
 
 #[derive(Default)]
-struct StatsLedger {
+pub(crate) struct StatsLedger {
     loaded_dir: Option<std::path::PathBuf>,
-    days: BTreeMap<String, StatsDayBucket>,
+    pub(crate) days: BTreeMap<String, StatsDayBucket>,
 }
 
 #[allow(dead_code)]
 pub(crate) fn current_local_date_ymd() -> String {
-    let days_since_epoch = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() / 86_400)
-        .unwrap_or(0);
-    // Howard Hinnant civil_from_days (UTC)
-    let z = days_since_epoch as i64 + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = mp + if mp < 10 { 3 } else { -9 };
-    let year = y + if m <= 2 { 1 } else { 0 };
-    format!("{year:04}-{m:02}-{d:02}")
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        #[derive(Default)]
+        struct SystemTimeRaw {
+            w_year: u16,
+            w_month: u16,
+            w_day_of_week: u16,
+            w_day: u16,
+            w_hour: u16,
+            w_minute: u16,
+            w_second: u16,
+            w_milliseconds: u16,
+        }
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetLocalTime(lp_system_time: *mut SystemTimeRaw);
+        }
+        let mut st = SystemTimeRaw::default();
+        // SAFETY: st 为有效可写栈内存，GetLocalTime 填充本地系统年月日。
+        unsafe { GetLocalTime(&mut st); }
+        format!("{:04}-{:02}-{:02}", st.w_year, st.w_month, st.w_day)
+    }
+    #[cfg(not(windows))]
+    {
+        let days_since_epoch = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() / 86_400)
+            .unwrap_or(0);
+        let z = days_since_epoch as i64 + 719_468;
+        let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+        let doe = z - era * 146_097;
+        let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+        let y = yoe + era * 400;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let d = doy - (153 * mp + 2) / 5 + 1;
+        let m = mp + if mp < 10 { 3 } else { -9 };
+        let year = y + if m <= 2 { 1 } else { 0 };
+        format!("{year:04}-{m:02}-{d:02}")
+    }
+}
+
+fn is_ymd_date_key(k: &str) -> bool {
+    let b = k.as_bytes();
+    b.len() == 10
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && b[..4].iter().all(u8::is_ascii_digit)
+        && b[5..7].iter().all(u8::is_ascii_digit)
+        && b[8..10].iter().all(u8::is_ascii_digit)
 }
 
 fn parse_day_bucket(val: &Value) -> StatsDayBucket {
@@ -269,7 +305,7 @@ fn parse_day_bucket(val: &Value) -> StatsDayBucket {
     b
 }
 
-fn day_bucket_to_json(date: &str, b: &StatsDayBucket) -> Value {
+pub(crate) fn day_bucket_to_json(date: &str, b: &StatsDayBucket) -> Value {
     let km: Map<String, Value> = b
         .key_map
         .iter()
@@ -288,30 +324,23 @@ fn day_bucket_to_json(date: &str, b: &StatsDayBucket) -> Value {
 }
 
 fn persist_stats_ledger(data_dir: &Path, ledger: &StatsLedger) {
-    let path = data_dir.join(STATS_PERSIST_FILENAME);
-    let mut days_obj = Map::new();
-    let mut total_keys = 0u64;
-    let mut left_clicks = 0u64;
-    let mut right_clicks = 0u64;
-    let mut scrolls = 0u64;
-    let mut mouse_distance = 0.0f64;
-    for (date, b) in &ledger.days {
-        days_obj.insert(date.clone(), day_bucket_to_json(date, b));
-        total_keys = total_keys.saturating_add(b.total_keys);
-        left_clicks = left_clicks.saturating_add(b.left_clicks);
-        right_clicks = right_clicks.saturating_add(b.right_clicks);
-        scrolls = scrolls.saturating_add(b.scrolls);
-        mouse_distance += b.mouse_distance;
-    }
-    let payload = json!({
-        "totalKeys": total_keys,
-        "leftClicks": left_clicks,
-        "rightClicks": right_clicks,
-        "scrolls": scrolls,
-        "mouseDistance": mouse_distance,
-        "days": Value::Object(days_obj),
+    let path = data_dir.join(STATS_SUBDIR).join(STATS_PERSIST_FILENAME);
+    let mut root_obj: Map<String, Value> = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    root_obj.retain(|k, _| {
+        !is_ymd_date_key(k)
+            && !matches!(
+                k.as_str(),
+                "days" | "totalKeys" | "leftClicks" | "rightClicks" | "scrolls" | "mouseDistance"
+            )
     });
-    if let Ok(text) = serde_json::to_string_pretty(&payload) {
+    for (date, b) in &ledger.days {
+        root_obj.insert(date.clone(), day_bucket_to_json(date, b));
+    }
+    if let Ok(text) = serde_json::to_string_pretty(&Value::Object(root_obj)) {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
@@ -319,7 +348,7 @@ fn persist_stats_ledger(data_dir: &Path, ledger: &StatsLedger) {
     }
 }
 
-fn ensure_stats_ledger_synced<'a>(
+pub(crate) fn ensure_stats_ledger_synced<'a>(
     ledger: &'a mut StatsLedger,
     data_dir: &Path,
     stats: &t3k_system::AtomicInputStats,
@@ -328,15 +357,34 @@ fn ensure_stats_ledger_synced<'a>(
     if ledger.loaded_dir.as_deref() != Some(data_dir) {
         ledger.days.clear();
         ledger.loaded_dir = Some(data_dir.to_path_buf());
-        let file_path = data_dir.join(STATS_PERSIST_FILENAME);
+        let sub_path = data_dir.join(STATS_SUBDIR).join(STATS_PERSIST_FILENAME);
+        let root_stats_path = data_dir.join(STATS_PERSIST_FILENAME);
+        let file_path = if sub_path.is_file() {
+            sub_path
+        } else if root_stats_path.is_file() {
+            root_stats_path
+        } else {
+            data_dir.join(LEGACY_STATS_PERSIST_FILENAME)
+        };
         if let Ok(raw) = std::fs::read_to_string(&file_path)
             && let Ok(parsed) = serde_json::from_str::<Value>(&raw)
+            && let Some(root_map) = parsed.as_object()
         {
-            if let Some(days_obj) = parsed.get("days").and_then(Value::as_object) {
-                for (date, dv) in days_obj {
+            for (date, dv) in root_map {
+                if is_ymd_date_key(date) && dv.is_object() {
                     ledger.days.insert(date.clone(), parse_day_bucket(dv));
                 }
-            } else if parsed.get("totalKeys").is_some() || parsed.get("leftClicks").is_some() {
+            }
+            if let Some(days_obj) = root_map.get("days").and_then(Value::as_object) {
+                for (date, dv) in days_obj {
+                    if dv.is_object() {
+                        ledger.days.entry(date.clone()).or_insert_with(|| parse_day_bucket(dv));
+                    }
+                }
+            }
+            if ledger.days.is_empty()
+                && (root_map.contains_key("totalKeys") || root_map.contains_key("leftClicks"))
+            {
                 ledger.days.insert(today.clone(), parse_day_bucket(&parsed));
             }
         }
@@ -386,9 +434,35 @@ pub(crate) fn clear_stats_all_in_ledger(
     persist_stats_ledger(data_dir, &ledger);
 }
 
+#[allow(dead_code)]
+pub(crate) fn flush_stats_ledger_to_disk(data_dir: &Path, stats: &t3k_system::AtomicInputStats) {
+    let lock = STATS_LEDGER_LOCK.get_or_init(|| Mutex::new(StatsLedger::default()));
+    let mut ledger = lock.lock().unwrap_or_else(|p| p.into_inner());
+    let ledger = ensure_stats_ledger_synced(&mut ledger, data_dir, stats);
+    let sub_path = data_dir.join(STATS_SUBDIR).join(STATS_PERSIST_FILENAME);
+    if !sub_path.is_file() && (!ledger.days.is_empty() || stats.is_collection_enabled()) {
+        if ledger.days.is_empty() && stats.is_collection_enabled() {
+            ledger.days.entry(current_local_date_ymd()).or_default();
+        }
+        persist_stats_ledger(data_dir, ledger);
+    }
+}
+
 // ── 1. 真实扫描 AI 擦除模型目录 (`capture.getInpaintModelStatus`) ─────────────
 
 pub(crate) fn query_inpaint_model_status_value(data_dir: &Path) -> Value {
+    let profile = if cfg!(test) {
+        t3k_system::ResourceProfileSnapshot::probe_base_for_data_dir(data_dir)
+    } else {
+        t3k_system::ResourceProfileSnapshot::probe_full_for_data_dir(data_dir)
+    };
+    query_inpaint_model_status_value_with_profile(data_dir, &profile)
+}
+
+pub(crate) fn query_inpaint_model_status_value_with_profile(
+    data_dir: &Path,
+    profile: &t3k_system::ResourceProfileSnapshot,
+) -> Value {
     let model_dir = data_dir.join("models").join("inpaint");
     let mut model_file = String::new();
     let mut file_bytes = 0u64;
@@ -434,7 +508,10 @@ pub(crate) fn query_inpaint_model_status_value(data_dir: &Path) -> Value {
         "engine": if installed { "migan_512_onnx_worker" } else { "pure_rust_fmm_telea" },
         "workerBinary": EXE_WORKER,
         "workerAvailable": worker_available,
-        "usingGpu": false,
+        "usingGpu": profile.budgets.inpaint_use_directml_gpu,
+        "maxInferSide": profile.budgets.inpaint_max_infer_side,
+        "gpuClass": profile.hardware.gpu_class.as_str(),
+        "idleUnloadSec": profile.budgets.inpaint_plan.idle_unload_timeout_ms / 1000,
         "error": "",
     })
 }
@@ -923,8 +1000,10 @@ pub(crate) fn register_settings_compat_routes(root: &HostCompositionRoot) -> Res
     register_domain_get_update(root, "capture.getSettings", "capture.updateSettings", "/capture")?;
 
     let data_dir_inpaint = root.supervisor().data_dir().to_path_buf();
+    let resolve_inpaint_profile = root.resource_profile_lazy_resolver();
     root.register_host_fn("capture.getInpaintModelStatus", move |_req| {
-        Ok(query_inpaint_model_status_value(&data_dir_inpaint))
+        let profile = resolve_inpaint_profile();
+        Ok(query_inpaint_model_status_value_with_profile(&data_dir_inpaint, &profile))
     })?;
 
     let bridge_ref = root.bridge();
@@ -1177,25 +1256,61 @@ pub(crate) fn register_settings_compat_routes(root: &HostCompositionRoot) -> Res
             "Pause Gestures",
         ];
         let snap = hk.snapshot_all();
+        let mut advisor_procs: Option<Vec<String>> = None;
+        let internal_used: Vec<HotkeyDef> = snap
+            .iter()
+            .filter(|e| !e.def.is_empty())
+            .map(|e| e.def)
+            .collect();
+        let prefer_zh = cfg
+            .get_value("/general/language")
+            .and_then(|v| v.as_str().map(|s| s.to_ascii_lowercase().starts_with("zh") || s == "auto"))
+            .unwrap_or(true);
         let mut rows: Vec<Value> = if !snap.is_empty() {
             snap.into_iter()
                 .filter(|e| !(e.name == "Takeover Win+S Search" && e.def.to_display_string().is_empty()))
                 .map(|e| {
-                    json!({
+                    let shortcut_str = e.def.to_display_string();
+                    let is_conflict = !e.registered
+                        && !shortcut_str.is_empty()
+                        && e.armed
+                        && !e.suspended_by_pause
+                        && !e.suspended_by_remote
+                        && !e.suspended_by_fullscreen
+                        && !e.suspended_by_capture_modal
+                        && !e.suspended_by_app;
+                    let mut row = json!({
                         "name": e.name,
-                        "shortcut": e.def.to_display_string(),
+                        "shortcut": shortcut_str,
                         "registered": e.registered,
                         "armed": e.armed,
-                        "scope": "global",
-                        "suspendedByApp": false,
-                        "excludedApps": [],
-                        "fullscreenExempt": false,
-                        "userFullscreenExempt": false,
-                        "forceHook": e.use_hook,
-                        "conflict": !e.registered && !e.def.to_display_string().is_empty() && e.armed,
-                        "conflictType": if !e.registered && !e.def.to_display_string().is_empty() && e.armed { "external" } else { "" },
+                        "scope": if e.scope.is_empty() { "global".to_string() } else { e.scope },
+                        "suspendedByApp": e.suspended_by_app,
+                        "excludedApps": e.excluded_apps,
+                        "fullscreenExempt": e.fullscreen_exempt,
+                        "userFullscreenExempt": e.user_fullscreen_exempt,
+                        "forceHook": e.force_hook,
+                        "conflict": is_conflict,
+                        "conflictType": if is_conflict { "external" } else { "" },
                         "conflictWith": "",
-                    })
+                    });
+                    if is_conflict && !e.def.is_empty() {
+                        let procs = advisor_procs.get_or_insert_with(
+                            t3k_hooks::snapshot_running_process_names_lower,
+                        );
+                        let advice = t3k_hooks::diagnose_external_conflict_default(
+                            &e.def,
+                            &internal_used,
+                            procs,
+                            |_cand| false,
+                            prefer_zh,
+                        );
+                        if let Some(obj) = row.as_object_mut() {
+                            obj.insert("suspectedOccupant".to_string(), json!(advice.suspected_occupant));
+                            obj.insert("suggestedAlternatives".to_string(), json!(advice.suggested_alternatives));
+                        }
+                    }
+                    row
                 })
                 .collect()
         } else {
@@ -1265,51 +1380,7 @@ pub(crate) fn register_settings_compat_routes(root: &HostCompositionRoot) -> Res
         }))
     })?;
 
-    let cfg = root.config();
-    let sync = root.domain_sync();
-    let hk = root.hotkeys();
-    let comp_hk = root.compliance();
-    let reg_hk = root.registry();
-    root.register_host_fn("hotkey.rebind", move |req| {
-        let name = req
-            .payload
-            .get("name")
-            .or_else(|| req.payload.get("id"))
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        let shortcut = req
-            .payload
-            .get("hotkey")
-            .or_else(|| req.payload.get("shortcut"))
-            .or_else(|| req.payload.get("value"))
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        if !name.is_empty() {
-            let ptr = format!("/hotkeys/{name}");
-            if let Err(err) = comp_hk.check_write_pointer(&ptr) {
-                comp_hk.record_audit("hotkey.rebind", &ptr, err.error_code(), "L2");
-                return Err(RpcError::new(err.error_code(), err.to_string()));
-            }
-            let _ = cfg.set_value(&ptr, json!(shortcut));
-            sync.on_config_key_changed(&ptr);
-            if shortcut.trim().is_empty() {
-                let _ = hk.rebind_hotkey(name, HotkeyDef::default(), false);
-            } else if let Some(def) = HotkeyDef::from_str_def(shortcut) {
-                let _ = hk.rebind_hotkey(name, def, false);
-            }
-            comp_hk.record_audit("hotkey.rebind", &ptr, "ok", "L2");
-            let _ = reg_hk.send_resident_envelope(
-                ResidentRole::GpuiHost,
-                &t3k_ipc::HostEnvelope::event(
-                    "settings",
-                    "hotkeys:changed",
-                    json!({ "name": name, "shortcut": shortcut }),
-                ),
-                t3k_ipc::OutboundPriority::Normal,
-            );
-        }
-        Ok(json!({ "ok": true, "success": true, "name": name, "shortcut": shortcut, "hotkey": shortcut }))
-    })?;
+    crate::rpc_domains::hotkey_i18n_stats::register_hotkey_rebind(root)?;
 
     // ── 5. ocr.{getSettings,updateSettings,getStatus} ────────────────────────
     register_domain_get_update(root, "ocr.getSettings", "ocr.updateSettings", "/ocr")?;
@@ -1327,13 +1398,32 @@ pub(crate) fn register_settings_compat_routes(root: &HostCompositionRoot) -> Res
     // ── 6. perf.getResourceProfile ───────────────────────────────────────────
     let caps = root.capabilities();
     let sup = root.supervisor();
+    let cfg_perf = root.config();
+    let resolve_perf_profile = root.resource_profile_lazy_resolver();
     root.register_host_fn("perf.getResourceProfile", move |_req| {
-        Ok(json!({
-            "activeDomains": sup.active_domain_count(),
-            "workingSetBytes": current_process_working_set_bytes(),
-            "capabilities": caps.snapshot().to_json(),
-            "architecture": "pure_rust_6_domain_bulkhead",
-        }))
+        let profile = resolve_perf_profile();
+        let policy = cfg_perf
+            .get_value("/general/gpuiMemoryPolicy")
+            .and_then(|v| v.as_str().map(str::to_string));
+        let ocr_idle_minutes = cfg_perf
+            .get_value("/ocr/workerIdleMinutes")
+            .and_then(|v| v.as_i64())
+            .map(|v| v as i32);
+        let ocr_compute_backend = cfg_perf
+            .get_value("/ocr/computeBackend")
+            .and_then(|v| v.as_str().map(str::to_string));
+        let mut out = profile.to_ipc_payload(
+            policy.as_deref(),
+            ocr_idle_minutes,
+            ocr_compute_backend.as_deref(),
+        );
+        if let Some(obj) = out.as_object_mut() {
+            obj.insert("activeDomains".to_string(), json!(sup.active_domain_count()));
+            obj.insert("workingSetBytes".to_string(), json!(current_process_working_set_bytes()));
+            obj.insert("capabilities".to_string(), caps.snapshot().to_json());
+            obj.insert("architecture".to_string(), json!("pure_rust_6_domain_bulkhead"));
+        }
+        Ok(out)
     })?;
 
     // ── 7. picasaViewer.{getStatus,updateSettings} ───────────────────────────
@@ -1365,19 +1455,23 @@ pub(crate) fn register_settings_compat_routes(root: &HostCompositionRoot) -> Res
             ("todo", "待办清单 (To Do)", &["/todo/enabled"], "Tools3000_GpuiHost.exe", true),
             ("gesture", "鼠标手势与触发角", &["/gesture/enabled"], "Tools3000.exe", true),
             ("text_expander", "快捷短语", &["/textExpander/enabled"], "Tools3000.exe", true),
-            ("window_manager", "窗口管理 (WindowKit)", &["/windowManager/enabled"], "Tools3000_WindowKit.exe", false),
-            ("keyboard_remapper", "键鼠映射", &["/keyboardRemapper/enabled"], "Tools3000.exe", true),
+            ("window_manager", "窗口管理 (WindowKit)", &["/windowManager/enabled"], "Tools3000_Overlay.exe", false),
+            ("keyboard_remapper", "键鼠映射", &["/keyboardRemapper/enabled"], "Tools3000.exe", false),
             ("search", "全局搜索", &["/search/enabled"], "Tools3000_Service.exe", true),
             ("dialog_enhancer", "对话框助手", &["/plugins/dialogenhancer/enabled", "/dialog/enabled"], "Tools3000.exe", true),
-            ("file_locksmith", "文件占用解锁", &["/fileLocksmith/enabled"], "Tools3000_Overlay.exe", true),
+            ("file_locksmith", "文件占用解锁", &["/general/shellMenuLocksmithEnabled", "/fileLocksmith/enabled"], "Tools3000_Overlay.exe", true),
             ("quick_look", "空格快速预览 (QuickLook)", &["/plugins/quicklook/enabled", "/quicklook/enabled"], "Tools3000_GpuiHost.exe", true),
             ("picasa_viewer", "Picasa 看图器", &["/picasa_viewer/enabled"], "Tools3000_Picasa_Viewer.exe", false),
             ("keycast", "按键回显 (Keycast)", &["/keycast/enabled", "/general/keycastEnabled"], "Tools3000_Overlay.exe", true),
             ("spotlight", "聚光灯与鼠标特效", &["/spotlight/enabled"], "Tools3000.exe", true),
             ("remote_boost", "远程控制增强", &["/plugins/remote/enabled", "/remote_boost/enabled"], "Tools3000.exe", false),
         ];
-        let picasa_installed = resolve_host_bin_dir()
+        let bin_dir = resolve_host_bin_dir();
+        let picasa_installed = bin_dir
             .join("Tools3000_Picasa_Viewer.exe")
+            .is_file();
+        let overlay_installed = bin_dir
+            .join("Tools3000_Overlay.exe")
             .is_file();
         let mut out = Vec::with_capacity(BUILTINS.len());
         for (id, name, fallbacks, file_name, default_on) in BUILTINS {
@@ -1398,6 +1492,10 @@ pub(crate) fn register_settings_compat_routes(root: &HostCompositionRoot) -> Res
                 enabled = false;
                 state = "unavailable";
                 error = "Tools3000_Picasa_Viewer.exe not found";
+            } else if *id == "window_manager" && !overlay_installed {
+                enabled = false;
+                state = "unavailable";
+                error = "Tools3000_Overlay.exe not found";
             }
             out.push(json!({
                 "id": id,
@@ -1420,13 +1518,56 @@ pub(crate) fn register_settings_compat_routes(root: &HostCompositionRoot) -> Res
     })?;
 
     let cfg = root.config();
+    let ns_ql = root.namespace().clone();
     root.register_host_fn("quicklook.getSettings", move |_req| {
-        let primary = get_domain_object(&cfg, "/quicklook");
-        if primary.as_object().is_some_and(|m| !m.is_empty()) {
-            Ok(primary)
+        let mut merged = get_domain_object(&cfg, "/quickLook");
+        let lower = get_domain_object(&cfg, "/quicklook");
+        let enabled = cfg
+            .get_value("/plugins/quick_look/enabled")
+            .or_else(|| cfg.get_value("/quicklook/enabled"))
+            .or_else(|| cfg.get_value("/quickLook/enabled"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        let ctx_reg = t3k_system::ShellIntegrationManager::is_action_registered_in_registry(
+            t3k_system::ShellContextAction::QuickLookPreview,
+            None,
+        )
+        .is_some();
+        let ctx_preview = if ns_ql.prefix == t3k_isolation::constants::PROD_NAMESPACE_PREFIX {
+            ctx_reg
         } else {
-            Ok(get_domain_object(&cfg, "/quickLook"))
+            cfg.get_value("/quickLook/adapters/contextMenuPreview")
+                .or_else(|| cfg.get_value("/general/shellMenu/quickLookPreview"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(ctx_reg)
+        };
+        if let Some(obj) = merged.as_object_mut() {
+            if let Some(lmap) = lower.as_object() {
+                for (k, v) in lmap {
+                    obj.entry(k.clone()).or_insert_with(|| v.clone());
+                }
+            }
+            obj.insert("enabled".to_string(), json!(enabled));
+            let adapters_val = obj
+                .entry("adapters".to_string())
+                .or_insert_with(|| Value::Object(Map::new()));
+            if let Some(ad) = adapters_val.as_object_mut() {
+                for key in [
+                    "fileDialog",
+                    "totalCommander",
+                    "coodesker",
+                    "oneCommander",
+                    "arke",
+                    "directoryOpus",
+                    "xyplorer",
+                    "desktop360",
+                ] {
+                    ad.entry(key.to_string()).or_insert_with(|| json!(true));
+                }
+                ad.insert("contextMenuPreview".to_string(), json!(ctx_preview));
+            }
         }
+        Ok(merged)
     })?;
 
     // ── 9. remote.{getSettings,updateSettings,getState} ──────────────────────
@@ -1456,108 +1597,7 @@ pub(crate) fn register_settings_compat_routes(root: &HostCompositionRoot) -> Res
     })?;
 
     // ── 11. stats.{getSettings,getToday,getHistory,getTotal,getKeyboardLockStates} ──
-    let cfg = root.config();
-    root.register_host_fn("stats.getSettings", move |_req| {
-        Ok(get_domain_object(&cfg, "/stats"))
-    })?;
-
-    let stats_today = root.stats();
-    let dir_today = root.supervisor().data_dir().to_path_buf();
-    root.register_host_fn("stats.getToday", move |_req| {
-        let lock = STATS_LEDGER_LOCK.get_or_init(|| Mutex::new(StatsLedger::default()));
-        let mut ledger = lock.lock().unwrap_or_else(|p| p.into_inner());
-        ensure_stats_ledger_synced(&mut ledger, &dir_today, &stats_today);
-        let today = current_local_date_ymd();
-        let bucket = ledger.days.get(&today);
-        let mut out = bucket
-            .map(|b| day_bucket_to_json(&today, b))
-            .unwrap_or_else(|| day_bucket_to_json(&today, &StatsDayBucket::default()));
-        if let Some(obj) = out.as_object_mut() {
-            obj.insert("collectionEnabled".to_string(), json!(stats_today.is_collection_enabled()));
-            obj.insert("countKeyRepeat".to_string(), json!(stats_today.is_count_key_repeat()));
-        }
-        Ok(out)
-    })?;
-
-    let stats_hist = root.stats();
-    let dir_hist = root.supervisor().data_dir().to_path_buf();
-    root.register_host_fn("stats.getHistory", move |req| {
-        let max_days = req
-            .payload
-            .get("days")
-            .and_then(Value::as_u64)
-            .unwrap_or(366) as usize;
-        let lock = STATS_LEDGER_LOCK.get_or_init(|| Mutex::new(StatsLedger::default()));
-        let mut ledger = lock.lock().unwrap_or_else(|p| p.into_inner());
-        ensure_stats_ledger_synced(&mut ledger, &dir_hist, &stats_hist);
-        let total_days = ledger.days.len();
-        let skip = total_days.saturating_sub(max_days);
-        let mut result_map = Map::new();
-        for (date, bucket) in ledger.days.iter().skip(skip) {
-            result_map.insert(date.clone(), day_bucket_to_json(date, bucket));
-        }
-        Ok(Value::Object(result_map))
-    })?;
-
-    let stats_total = root.stats();
-    let dir_total = root.supervisor().data_dir().to_path_buf();
-    root.register_host_fn("stats.getTotal", move |_req| {
-        let lock = STATS_LEDGER_LOCK.get_or_init(|| Mutex::new(StatsLedger::default()));
-        let mut ledger = lock.lock().unwrap_or_else(|p| p.into_inner());
-        ensure_stats_ledger_synced(&mut ledger, &dir_total, &stats_total);
-        let mut total_keys = 0u64;
-        let mut left_clicks = 0u64;
-        let mut right_clicks = 0u64;
-        let mut scrolls = 0u64;
-        let mut mouse_distance = 0.0f64;
-        let mut merged_km: BTreeMap<String, u64> = BTreeMap::new();
-        for b in ledger.days.values() {
-            total_keys = total_keys.saturating_add(b.total_keys);
-            left_clicks = left_clicks.saturating_add(b.left_clicks);
-            right_clicks = right_clicks.saturating_add(b.right_clicks);
-            scrolls = scrolls.saturating_add(b.scrolls);
-            mouse_distance += b.mouse_distance;
-            for (k, v) in &b.key_map {
-                let c = merged_km.entry(k.clone()).or_insert(0);
-                *c = c.saturating_add(*v);
-            }
-        }
-        let km_json: Map<String, Value> = merged_km
-            .into_iter()
-            .map(|(k, v)| (k, json!(v)))
-            .collect();
-        Ok(json!({
-            "collectionEnabled": stats_total.is_collection_enabled(),
-            "totalKeyPresses": total_keys,
-            "totalKeys": total_keys,
-            "leftClicks": left_clicks,
-            "rightClicks": right_clicks,
-            "totalClicks": left_clicks.saturating_add(right_clicks),
-            "scrolls": scrolls,
-            "totalMouseDistancePx": mouse_distance,
-            "mouseDistance": mouse_distance,
-            "daysRecorded": ledger.days.len(),
-            "keyMap": Value::Object(km_json),
-        }))
-    })?;
-
-    root.register_host_fn("stats.getKeyboardLockStates", move |_req| {
-        #[cfg(windows)]
-        let (caps, num, scroll) = unsafe {
-            (
-                (GetKeyState(0x14) & 1) != 0,
-                (GetKeyState(0x90) & 1) != 0,
-                (GetKeyState(0x91) & 1) != 0,
-            )
-        };
-        #[cfg(not(windows))]
-        let (caps, num, scroll) = (false, false, false);
-        Ok(json!({
-            "capsLock": caps,
-            "numLock": num,
-            "scrollLock": scroll,
-        }))
-    })?;
+    crate::rpc_domains::hotkey_i18n_stats::register_stats_read_routes(root)?;
 
     // ── 12. system.{getShellMenuConfig,updateShellMenuConfig} ────────────────
     crate::rpc_domains::system_ops::register_shell_menu_routes(root)?;
@@ -1581,9 +1621,13 @@ pub(crate) fn register_settings_compat_routes(root: &HostCompositionRoot) -> Res
             })
             .unwrap_or(false);
         let running = reg_wmg.resident_pid(ResidentRole::OverlayHost).is_some() && enabled;
+        let exe_available = resolve_host_bin_dir()
+            .join("Tools3000_Overlay.exe")
+            .is_file();
         if let Some(obj) = raw.as_object_mut() {
             obj.insert("enabled".to_string(), json!(enabled));
             obj.insert("running".to_string(), json!(running));
+            obj.insert("exeAvailable".to_string(), json!(exe_available));
             if !obj.contains_key("settings") {
                 let mut inner = Map::new();
                 for key in ["features", "snapZones", "workspaces", "altDrag", "focusBorder", "multiMonitor", "quickSwitch", "hotkeys"] {
@@ -1745,11 +1789,11 @@ pub(crate) fn register_settings_compat_routes(root: &HostCompositionRoot) -> Res
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use t3k_isolation::RuntimeNamespace;
 
-    fn make_test_root(tag: &str) -> HostCompositionRoot {
+    pub(crate) fn make_test_root(tag: &str) -> HostCompositionRoot {
         let mut ns = RuntimeNamespace::from_lookup(|_| None);
         ns.prefix = format!("T3kCompatRpc_{tag}_{}", std::process::id());
         ns.allow_scm_service = false;
@@ -1810,14 +1854,68 @@ mod tests {
         assert!(locks_resp.ok);
         assert!(locks_resp.data.unwrap().get("capsLock").is_some());
 
-        // Inpaint 状态真实字段齐全且 0 GPU
+        // Inpaint 状态真实字段齐全且与硬件分档执行计划 1:1 一致
         let inp_resp = root.dispatch_rpc(RpcRequest {
             method: "capture.getInpaintModelStatus".to_string(),
             trace_id: "t-inpaint".to_string(),
             payload: json!({}),
         });
         assert!(inp_resp.ok);
-        assert_eq!(inp_resp.data.unwrap()["usingGpu"], json!(false));
+        let inp_data = inp_resp.data.unwrap();
+        assert_eq!(
+            inp_data["usingGpu"],
+            json!(root.resource_profile().budgets.inpaint_use_directml_gpu)
+        );
+        assert!(inp_data["maxInferSide"].as_u64().unwrap_or(0) >= 256);
+
+        // perf.getResourceProfile 与 perf.getMetrics 返回完整硬件分级治理字段
+        let rp_resp = root.dispatch_rpc(RpcRequest {
+            method: "perf.getResourceProfile".to_string(),
+            trace_id: "t-rp".to_string(),
+            payload: json!({}),
+        });
+        assert!(rp_resp.ok);
+        let rp = rp_resp.data.unwrap();
+        assert!(rp["hardware"]["memoryTier"].is_string());
+        assert!(rp["hardware"]["totalMemoryGB"].as_u64().unwrap_or(0) >= 1);
+        assert!(rp["hardware"]["storageType"].is_string());
+        assert!(rp["hardware"]["osGeneration"].is_string());
+        assert!(rp["hardware"]["gpuClass"].is_string());
+        for field in [
+            "pinHotPixelBudgetMB",
+            "captureHistoryMaxMemoryMB",
+            "ocrWorkerIdleExitSec",
+            "clipboardIdleDestroyMin",
+            "idlePrivateWsWatermarkMB",
+            "hddPagefileGuardActive",
+            "inpaintUseDirectMlGpu",
+            "inpaintMaxInferSide",
+            "overlayCompositorIdleReleaseSec",
+            "gpuiMemoryPolicy",
+            "gpuiIdleExitSsdSec",
+            "gpuiIdleExitHddSec",
+            "gpuiPopupIdleDestroySsdSec",
+            "gpuiPopupIdleDestroyHddSec",
+            "gpuiSearchIdleDestroySsdSec",
+            "gpuiSearchIdleDestroyHddSec",
+            "gpuiQuickLookIdleDestroySsdSec",
+            "gpuiQuickLookIdleDestroyHddSec",
+        ] {
+            assert!(rp["budgets"].get(field).is_some(), "missing budget field: {field}");
+        }
+
+        let pm_resp = root.dispatch_rpc(RpcRequest {
+            method: "perf.getMetrics".to_string(),
+            trace_id: "t-pm".to_string(),
+            payload: json!({}),
+        });
+        assert!(pm_resp.ok);
+        let pm = pm_resp.data.unwrap();
+        assert!(pm["workingSetBytes"].as_u64().unwrap_or(0) > 0);
+        assert!(pm["memoryMB"].as_f64().unwrap_or(0.0) > 0.0);
+        assert!(pm["privateMemoryMB"].as_f64().unwrap_or(0.0) > 0.0);
+        assert!(pm["cpuUsage"].is_number());
+        assert!(pm["cpuPercent"].is_number());
 
         // 清理测试账本状态
         clear_stats_all_in_ledger(root.supervisor().data_dir(), &root.stats());
@@ -1838,6 +1936,33 @@ mod tests {
         let arr = plugins.as_array().expect("plugins.getAll must return JSON array");
         assert_eq!(arr.len(), 15);
         assert!(arr.iter().any(|p| p["id"] == "capture" && p["enabled"] == true));
+        let wm_plug = arr.iter().find(|p| p["id"] == "window_manager").unwrap();
+        assert_eq!(wm_plug["fileName"], json!("Tools3000_Overlay.exe"));
+        assert!(!plugins.to_string().contains("Tools3000_WindowKit.exe"));
+        let kr_plug = arr.iter().find(|p| p["id"] == "keyboard_remapper").unwrap();
+        assert_eq!(kr_plug["enabled"], json!(false));
+
+        // quicklook.getSettings 在 plugins.setEnabled 写入 /quicklook/enabled 后仍保留 /quickLook/adapters
+        let _ = root.dispatch_rpc(RpcRequest {
+            method: "quicklook.updateSettings".to_string(),
+            trace_id: "c-1q0".to_string(),
+            payload: json!({ "adapters": { "totalCommander": false } }),
+        });
+        let _ = root.dispatch_rpc(RpcRequest {
+            method: "plugins.setEnabled".to_string(),
+            trace_id: "c-1q".to_string(),
+            payload: json!({ "id": "quick_look", "enabled": false }),
+        });
+        let ql_resp = root.dispatch_rpc(RpcRequest {
+            method: "quicklook.getSettings".to_string(),
+            trace_id: "c-1q2".to_string(),
+            payload: json!({}),
+        });
+        assert!(ql_resp.ok);
+        let ql = ql_resp.data.unwrap();
+        assert_eq!(ql["enabled"], json!(false));
+        assert_eq!(ql.pointer("/adapters/fileDialog"), Some(&json!(true)));
+        assert_eq!(ql.pointer("/adapters/totalCommander"), Some(&json!(false)));
 
         // 2. hotkey.getAll 返回数组；hotkey.rebind 兼容 "hotkey" 键；hotkey.getExclusions 返回 global/globalApps/perHotkey/fullscreenExempt
         let hk_resp = root.dispatch_rpc(RpcRequest {
@@ -1903,6 +2028,7 @@ mod tests {
         assert_eq!(wm.pointer("/settings/snapZones/gap"), Some(&json!(12)));
         assert_eq!(wm.pointer("/settings/features/snapZones"), Some(&json!(true)));
         assert_eq!(wm.pointer("/settings/features/focusBorder"), Some(&json!(true)));
+        assert!(wm.get("exeAvailable").and_then(Value::as_bool).is_some());
 
         // 5. gesture.getProfiles 必须返回数组；tray.getSnapshot 聚合 8 域；config.update 可用
         let gp_resp = root.dispatch_rpc(RpcRequest {
@@ -1941,5 +2067,71 @@ mod tests {
         });
         assert!(exit_resp.ok);
         assert!(root.shutdown().is_manual_quit_requested());
+    }
+
+    #[test]
+    fn stats_ledger_persists_to_stats_json_and_falls_back_to_legacy_input_stats() {
+        let dir = std::env::temp_dir().join(format!("t3k_stats_json_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let stats = t3k_system::AtomicInputStats::new();
+        assert!(stats.record_key_down(133));
+        stats.record_key_up(133);
+        stats.record_left_click();
+        let mut ledger = StatsLedger::default();
+        let today = current_local_date_ymd();
+        let synced = ensure_stats_ledger_synced(&mut ledger, &dir, &stats);
+        assert_eq!(synced.days.get(&today).map(|d| d.left_clicks), Some(1));
+        assert_eq!(synced.days.get(&today).and_then(|d| d.key_map.get("133")).copied(), Some(1));
+        let sub_file = dir.join("stats").join("stats.json");
+        assert!(sub_file.is_file());
+        assert!(!dir.join("stats.json").is_file());
+        assert!(!dir.join("input_stats.json").is_file());
+        let written: Value = serde_json::from_str(&std::fs::read_to_string(&sub_file).unwrap()).unwrap();
+        assert!(written.get(&today).is_some(), "top-level date key missing");
+        assert!(written.get("days").is_none(), "must not wrap with top-level days");
+        assert_eq!(written.pointer(&format!("/{today}/keyMap/133")), Some(&json!(1)));
+
+        // 顶层日期 Schema、根目录旧 stats.json（含旧 days 包装）、legacy input_stats.json 三级兼容加载
+        let top_dir = dir.join("top_date_schema");
+        std::fs::create_dir_all(top_dir.join("stats")).unwrap();
+        std::fs::write(top_dir.join("stats").join("stats.json"), serde_json::to_string(&json!({
+            today.clone(): { "totalKeys": 9, "leftClicks": 4, "keyMap": { "133": 2 } },
+            "_meta": { "version": 2 }
+        })).unwrap()).unwrap();
+        let mut top_ledger = StatsLedger::default();
+        let top_synced = ensure_stats_ledger_synced(&mut top_ledger, &top_dir, &t3k_system::AtomicInputStats::new());
+        assert_eq!(top_synced.days.get(&today).and_then(|d| d.key_map.get("133")).copied(), Some(2));
+        persist_stats_ledger(&top_dir, top_synced);
+        let preserved: Value = serde_json::from_str(&std::fs::read_to_string(top_dir.join("stats").join("stats.json")).unwrap()).unwrap();
+        assert_eq!(preserved.pointer("/_meta/version"), Some(&json!(2)));
+
+        let root_fb = dir.join("root_stats_only");
+        std::fs::create_dir_all(&root_fb).unwrap();
+        std::fs::write(root_fb.join("stats.json"), serde_json::to_string(&json!({
+            "days": { today.clone(): { "totalKeys": 15, "leftClicks": 3, "keyMap": {} } }
+        })).unwrap()).unwrap();
+        let mut rf_ledger = StatsLedger::default();
+        assert_eq!(ensure_stats_ledger_synced(&mut rf_ledger, &root_fb, &t3k_system::AtomicInputStats::new()).days.get(&today).map(|d| d.total_keys), Some(15));
+
+        let legacy_dir = dir.join("legacy_only");
+        std::fs::create_dir_all(&legacy_dir).unwrap();
+        std::fs::write(legacy_dir.join("input_stats.json"), serde_json::to_string(&json!({
+            "days": { today.clone(): { "totalKeys": 42, "leftClicks": 7, "keyMap": { "65": 42 } } }
+        })).unwrap()).unwrap();
+        let mut legacy_ledger = StatsLedger::default();
+        let lb = ensure_stats_ledger_synced(&mut legacy_ledger, &legacy_dir, &t3k_system::AtomicInputStats::new()).days.get(&today).expect("legacy");
+        assert_eq!((lb.total_keys, lb.left_clicks), (42, 7));
+
+        let flush_dir = dir.join("flush_entry");
+        let fs_stats = t3k_system::AtomicInputStats::new();
+        assert!(fs_stats.record_key_down(133));
+        fs_stats.record_key_up(133);
+        flush_stats_ledger_to_disk(&flush_dir, &fs_stats);
+        let flushed: Value = serde_json::from_str(&std::fs::read_to_string(flush_dir.join("stats").join("stats.json")).unwrap()).unwrap();
+        assert_eq!(flushed.pointer(&format!("/{today}/keyMap/133")), Some(&json!(1)));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

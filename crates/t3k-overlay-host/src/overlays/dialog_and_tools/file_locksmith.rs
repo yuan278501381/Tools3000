@@ -22,14 +22,20 @@ use t3k_overlays::{
     FileLockProcessInfo, FileLockScanResult, LockProcessRisk, can_terminate_process_safely,
     classify_process_risk, scan_target_locks_via_restart_manager,
 };
-use windows::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, GetLastError, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_ACCESS_DENIED, GetLastError, HWND, LPARAM, LRESULT, POINT, WPARAM,
+};
+use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
-use windows::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_F5};
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_ESCAPE, VK_F5,
+};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, IDC_ARROW, MNC_CLOSE, PostMessageW, SC_CONTEXTHELP, SC_KEYMENU, SW_SHOWNORMAL,
-    WM_APP, WM_CLOSE, WM_HELP, WM_KEYDOWN, WM_LBUTTONUP, WM_MENUCHAR, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_SYSCOMMAND,
+    DefWindowProcW, GetCursorPos, IDC_ARROW, IDC_HAND, LoadCursorW, MNC_CLOSE, PostMessageW,
+    SC_CONTEXTHELP, SC_KEYMENU, SW_SHOWNORMAL, SetCursor, WM_APP, WM_CLOSE, WM_HELP, WM_KEYDOWN,
+    WM_LBUTTONUP, WM_MENUCHAR, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_SETCURSOR, WM_SYSCOMMAND,
 };
 use windows::core::PCWSTR;
 
@@ -1117,15 +1123,49 @@ pub(super) unsafe extern "system" fn file_locksmith_wnd_proc(
             }
             LRESULT(0)
         }
+        WM_SETCURSOR => {
+            let mut cur_id = IDC_ARROW;
+            let mut pt = POINT::default();
+            if unsafe { GetCursorPos(&mut pt).is_ok() && ScreenToClient(hwnd, &mut pt).as_bool() }
+                && let Ok(g) = global_file_locksmith().lock()
+                && g.hit_test(pt.x as f32, pt.y as f32).is_some()
+            {
+                cur_id = IDC_HAND;
+            }
+            if let Ok(cur) = unsafe { LoadCursorW(None, cur_id) } {
+                unsafe {
+                    let _ = SetCursor(Some(cur));
+                }
+            }
+            LRESULT(1)
+        }
         WM_MOUSEMOVE => {
             let x = (lparam.0 & 0xFFFF) as i16 as f32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
+            unsafe {
+                let mut tme = TRACKMOUSEEVENT {
+                    cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: hwnd,
+                    dwHoverTime: 0,
+                };
+                let _ = TrackMouseEvent(&mut tme);
+            }
             if let Ok(mut g) = global_file_locksmith().lock() {
                 let hit = g.hit_test(x, y);
                 if hit != g.hovered_target {
                     g.hovered_target = hit;
                     let _ = g.render_window();
                 }
+            }
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            if let Ok(mut g) = global_file_locksmith().lock()
+                && g.hovered_target.is_some()
+            {
+                g.hovered_target = None;
+                let _ = g.render_window();
             }
             LRESULT(0)
         }

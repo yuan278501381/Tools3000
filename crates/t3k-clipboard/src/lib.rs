@@ -22,13 +22,14 @@ pub use paste_queue::{
     snapshot_to_json, split_non_empty_lines,
 };
 pub use policy::{
-    ClipboardCaptureDecision, ClipboardDebounceGate, ClipboardFormatSummary, DebounceDecision,
-    SafeFileSniffReport, SameBaseImagePolicy, decide_clipboard_capture_policy,
+    ClipboardCaptureDecision, ClipboardDebounceGate, ClipboardFormatSummary,
+    ClipboardToggleAction, ClipboardToggleState, DebounceDecision, SafeFileSniffReport,
+    SameBaseImagePolicy, decide_clipboard_capture_policy, decide_clipboard_toggle_action,
     is_excluded_process_name, is_file_attrs_blocked_by_cloud_guard, is_spreadsheet_format_name,
     is_spreadsheet_process_name, is_valid_cf_html_payload, normalize_density_by_category,
     normalize_density_category, normalize_hover_preview_mode, normalize_list_density,
-    normalize_process_key, normalize_window_position_mode, should_prefer_text_over_delayed_dib,
-    sniff_clipboard_file_paths_safe,
+    normalize_process_key, normalize_window_position_mode, should_hide_on_toggle,
+    should_prefer_text_over_delayed_dib, sniff_clipboard_file_paths_safe,
 };
 #[cfg(windows)]
 pub use session::Win32ClipboardOsOps;

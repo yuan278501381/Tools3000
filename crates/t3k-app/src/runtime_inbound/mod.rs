@@ -31,15 +31,13 @@ use t3k_ipc::{
 };
 use t3k_logging::{flush_global_logger, t3k_info, t3k_warn};
 use t3k_search::SearchLifecycleTrigger;
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, RECT};
+use windows::Win32::Foundation::HINSTANCE;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetSystemMetrics, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
-    IDI_APPLICATION, IMAGE_ICON, IsWindowVisible, LR_DEFAULTCOLOR, LR_SHARED, LoadIconW,
-    LoadImageW, SM_CXSMICON, SM_CYSMICON, WM_LBUTTONDOWN, WM_MOUSEWHEEL,
-    WM_RBUTTONDOWN,
+    GetSystemMetrics, IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTCOLOR, LR_SHARED, LoadIconW,
+    LoadImageW, SM_CXSMICON, SM_CYSMICON, WM_LBUTTONDOWN, WM_MOUSEWHEEL, WM_RBUTTONDOWN,
 };
-use windows::core::{BOOL, PCWSTR};
+use windows::core::PCWSTR;
 
 const CF_UNICODETEXT: u32 = 13;
 const CF_HDROP: u32 = 15;
@@ -299,7 +297,10 @@ use super::managed_registry::{ResidentRole, WorkerMode};
 use super::pin_session_ssot::{AlwaysOnTopRecord, LedgerRect, PinSessionRecord};
 use super::rpc_domains::dispatch_p4_worker_job;
 use super::runtime_wiring::{P1RuntimeCoordinator, monotonic_epoch_ms, monotonic_ms};
+#[allow(unused_imports)]
 use super::settings_compat_rpc::enumerate_system_monitors;
+#[cfg(test)]
+use clipboard_toggle::build_clipboard_hover_forward_payload;
 
 /// 判断 `kind == "rpc"` 的上行信封是否已由 `handle_resident_inbound` 接管并自回 `rpc_resp`，
 /// 避免 `DuplexPipeHostSession` 再次落入 `MessageBridge::dispatch_async` 抢发 `UNKNOWN_METHOD`。
@@ -339,7 +340,7 @@ pub(crate) fn handle_resident_inbound(
             || (target == "clipboard"
                 && (method == "hoverPreviewShow" || action_hint == "hoverPreviewShow"))
         {
-            handle_clipboard_hover_preview_show(coord, &env.payload);
+            clipboard_toggle::handle_clipboard_hover_preview_show(coord, &env.payload);
             return;
         }
         if method == "clipboard.hoverPreviewHide"
@@ -1460,75 +1461,6 @@ pub(crate) fn accept_duplex_named_pipe(h: windows::Win32::Foundation::HANDLE) ->
     Ok(unsafe { std::fs::File::from_raw_handle(h.0) })
 }
 
-fn resolve_hover_work_area_and_scale(popup_rect: (i32, i32, i32, i32)) -> ((i32, i32, i32, i32), f64) {
-    let cx = popup_rect.0.saturating_add(popup_rect.2) / 2;
-    let cy = popup_rect.1.saturating_add(popup_rect.3) / 2;
-    let monitors = enumerate_system_monitors();
-    let picked = monitors
-        .iter()
-        .find(|m| {
-            let Some(rc) = m.get("rect") else {
-                return false;
-            };
-            let x = rc.get("x").and_then(Value::as_i64).unwrap_or(0) as i32;
-            let y = rc.get("y").and_then(Value::as_i64).unwrap_or(0) as i32;
-            let w = rc.get("w").and_then(Value::as_i64).unwrap_or(0) as i32;
-            let h = rc.get("h").and_then(Value::as_i64).unwrap_or(0) as i32;
-            cx >= x && cx < x + w && cy >= y && cy < y + h
-        })
-        .or_else(|| {
-            monitors
-                .iter()
-                .find(|m| m.get("isPrimary").and_then(Value::as_bool).unwrap_or(false))
-        })
-        .or_else(|| monitors.first());
-    if let Some(m) = picked {
-        let scale = m
-            .get("scale")
-            .and_then(Value::as_f64)
-            .unwrap_or(1.0)
-            .clamp(0.75, 4.0);
-        if let Some(wa) = m.get("workArea") {
-            let x = wa.get("x").and_then(Value::as_i64).unwrap_or(0) as i32;
-            let y = wa.get("y").and_then(Value::as_i64).unwrap_or(0) as i32;
-            let w = wa.get("w").and_then(Value::as_i64).unwrap_or(1920) as i32;
-            let h = wa.get("h").and_then(Value::as_i64).unwrap_or(1040) as i32;
-            return ((x, y, x + w.max(1), y + h.max(1)), scale);
-        }
-    }
-    ((0, 0, 1920, 1040), 1.0)
-}
-
-fn build_clipboard_hover_forward_payload(
-    item_json: Value,
-    popup_rect: (i32, i32, i32, i32),
-    anchor_y_dip: f64,
-    anchor_y_px_override: Option<i32>,
-    work_area: (i32, i32, i32, i32),
-    dpi_scale: f64,
-) -> Value {
-    let anchor_y_px = anchor_y_px_override
-        .unwrap_or_else(|| popup_rect.1 + (anchor_y_dip * dpi_scale).round() as i32);
-    json!({
-        "item": item_json,
-        "popupRect": {
-            "left": popup_rect.0,
-            "top": popup_rect.1,
-            "right": popup_rect.2,
-            "bottom": popup_rect.3,
-        },
-        "anchorYDip": anchor_y_dip,
-        "anchorYPx": anchor_y_px,
-        "workArea": {
-            "left": work_area.0,
-            "top": work_area.1,
-            "right": work_area.2,
-            "bottom": work_area.3,
-        },
-        "dpiScale": dpi_scale,
-    })
-}
-
 fn capture_selection_text_nondestructive(coord: &P1RuntimeCoordinator) -> String {
     coord.clipboard_mgr().begin_internal_clipboard_bypass();
     let backup_text = {
@@ -1562,73 +1494,6 @@ fn capture_selection_text_nondestructive(coord: &P1RuntimeCoordinator) -> String
     let final_seq = unsafe { GetClipboardSequenceNumber() };
     coord.clipboard_mgr().end_internal_clipboard_bypass(final_seq);
     captured
-}
-
-fn hydrate_clipboard_hover_item_paths(mut item_json: Value, blobs_dir: &std::path::Path) -> Value {
-    if let Some(obj) = item_json.as_object_mut()
-        && obj
-            .get("imagePath")
-            .and_then(Value::as_str)
-            .is_none_or(|s| s.trim().is_empty())
-        && let Some(rel) = obj
-            .get("imageFile")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-    {
-        let p = std::path::Path::new(rel);
-        let resolved = if p.is_absolute() {
-            p.to_path_buf()
-        } else {
-            blobs_dir.join(p)
-        };
-        obj.insert("imagePath".to_string(), json!(resolved.to_string_lossy()));
-    }
-    item_json
-}
-
-fn handle_clipboard_hover_preview_show(coord: &Arc<P1RuntimeCoordinator>, payload: &Value) {
-    let Some(item_id) = payload
-        .get("id")
-        .and_then(|v| v.as_u64().or_else(|| v.as_i64().filter(|&n| n >= 0).map(|n| n as u64)))
-    else {
-        return;
-    };
-    let Some(raw_item_json) = coord.clipboard_mgr().get_item_json(item_id) else {
-        return;
-    };
-    let item_json = hydrate_clipboard_hover_item_paths(raw_item_json, &coord.clipboard_mgr().blobs_dir());
-    let gpui_pid = coord.registry().resident_pid(ResidentRole::GpuiHost);
-    let popup_rect = query_clipboard_window_rect(gpui_pid).unwrap_or((120, 120, 540, 680));
-    let (work_area, scale) = resolve_hover_work_area_and_scale(popup_rect);
-    let anchor_y_dip = payload
-        .get("anchorYDip")
-        .and_then(Value::as_f64)
-        .unwrap_or(96.0);
-    let anchor_y_px_override = payload
-        .get("anchorYPx")
-        .and_then(Value::as_i64)
-        .map(|v| v as i32);
-    let forward = build_clipboard_hover_forward_payload(
-        item_json,
-        popup_rect,
-        anchor_y_dip,
-        anchor_y_px_override,
-        work_area,
-        scale,
-    );
-    let _ = coord.registry().ensure_resident(
-        ResidentRole::OverlayHost,
-        Some(Arc::clone(coord.bridge())),
-        None,
-        true,
-        monotonic_ms(),
-    );
-    let _ = coord.registry().send_resident_envelope(
-        ResidentRole::OverlayHost,
-        &HostEnvelope::cmd("clipboard", "hoverPreviewShow", forward),
-        OutboundPriority::ControlHigh,
-    );
 }
 
 fn handle_paste_queue_button_click(coord: &Arc<P1RuntimeCoordinator>, payload: &Value) {
@@ -1684,73 +1549,11 @@ fn push_paste_queue_overlay_sync(coord: &Arc<P1RuntimeCoordinator>, _state_opt: 
     let _ = crate::clipboard_ui_bridge::sync_paste_queue_state_everywhere(coord);
 }
 
-struct FindTitleCtx {
-    target_pid: u32,
-    title_utf16: Vec<u16>,
-    found: bool,
-    rect: Option<(i32, i32, i32, i32)>,
-}
-
-unsafe extern "system" fn find_visible_title_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
-    let ctx = unsafe { &mut *(lparam.0 as *mut FindTitleCtx) };
-    if ctx.found {
-        return BOOL(0);
-    }
-    if !unsafe { IsWindowVisible(hwnd) }.as_bool() {
-        return BOOL(1);
-    }
-    if ctx.target_pid != 0 {
-        let mut pid = 0u32;
-        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
-        if pid != ctx.target_pid {
-            return BOOL(1);
-        }
-    }
-    let mut buf = [0u16; 128];
-    let len = unsafe { GetWindowTextW(hwnd, &mut buf) };
-    if len > 0 && buf[..len as usize] == ctx.title_utf16[..] {
-        let mut rc = RECT::default();
-        if unsafe { GetWindowRect(hwnd, &mut rc) }.is_ok() {
-            ctx.rect = Some((rc.left, rc.top, rc.right, rc.bottom));
-        }
-        ctx.found = true;
-        return BOOL(0);
-    }
-    BOOL(1)
-}
-
-fn query_clipboard_window_rect(gpui_pid: Option<u32>) -> Option<(i32, i32, i32, i32)> {
-    let pid = gpui_pid?;
-    let mut ctx = FindTitleCtx {
-        target_pid: pid,
-        title_utf16: "Tools3000_ClipboardUi".encode_utf16().collect(),
-        found: false,
-        rect: None,
-    };
-    let ptr = (&mut ctx as *mut FindTitleCtx) as isize;
-    let _ = unsafe { EnumWindows(Some(find_visible_title_proc), LPARAM(ptr)) };
-    ctx.rect
-}
-
-fn is_clipboard_window_currently_visible(gpui_pid: Option<u32>) -> bool {
-    let Some(pid) = gpui_pid else {
-        return false;
-    };
-    let mut ctx = FindTitleCtx {
-        target_pid: pid,
-        title_utf16: "Tools3000_ClipboardUi".encode_utf16().collect(),
-        found: false,
-        rect: None,
-    };
-    let ptr = (&mut ctx as *mut FindTitleCtx) as isize;
-    let _ = unsafe { EnumWindows(Some(find_visible_title_proc), LPARAM(ptr)) };
-    ctx.found
-}
-
 /// 判断归属 P3 `OverlayHost` 的全局热键是否需要前台键盘交互焦点。
 ///
-/// 仅截图、录屏、OCR、屏幕标注、滚动截屏及窗口管理模态弹窗返回 `true`；
-/// 聚光灯、按键回显、贴图粘贴等被动/防抢焦动作严格返回 `false`，严守 `preserve_focus=true` 契约。
+/// 截图、录屏、OCR、屏幕标注（`Screen Annotator` / `Toggle Screen Annotator`）、聚光灯（`Toggle Spotlight`）、
+/// 滚动截屏及窗口管理模态弹窗返回 `true`，在唤起前授予 `AllowSetForegroundWindow(overlay_pid)` 以支持合法夺焦及直接按 `Esc` 退出；
+/// 按键回显、贴图粘贴/显隐切换等被动/防抢焦动作严格返回 `false`，严守 `preserve_focus=true` 契约。
 pub(crate) fn overlay_hotkey_requires_foreground(name: &str) -> bool {
     matches!(
         name,
@@ -1765,6 +1568,8 @@ pub(crate) fn overlay_hotkey_requires_foreground(name: &str) -> bool {
             | "Screen Annotator"
             | "Toggle Screen Annotator"
             | "Annotator Toggle"
+            | "Toggle Spotlight"
+            | "Spotlight Toggle"
             | "Capture Scroll"
             | "Quick Switch"
             | "Snap Zones Toggle"
@@ -1772,6 +1577,31 @@ pub(crate) fn overlay_hotkey_requires_foreground(name: &str) -> bool {
             | "Workspace Hub"
             | "Window Pick"
     )
+}
+
+/// 分发 P3 `OverlayHost` 模态/非模态热键前的统一进程常驻与 `AllowSetForegroundWindow` 前台授权对齐入口。
+pub(crate) fn prepare_overlay_hotkey_resident(
+    registry: &crate::managed_registry::ManagedChildRegistry,
+    bridge: Option<Arc<t3k_ipc::MessageBridge>>,
+    hotkey_name: &str,
+    now_ms: u64,
+) -> bool {
+    let requires_fg = overlay_hotkey_requires_foreground(hotkey_name);
+    let preserve_focus = !requires_fg;
+    if requires_fg && registry.resident_pid(ResidentRole::OverlayHost).is_some() {
+        let _ = registry.grant_foreground_if_needed(ResidentRole::OverlayHost, false);
+    }
+    let _ = registry.ensure_resident(
+        ResidentRole::OverlayHost,
+        bridge,
+        None,
+        preserve_focus,
+        now_ms,
+    );
+    if requires_fg {
+        let _ = registry.grant_foreground_if_needed(ResidentRole::OverlayHost, false);
+    }
+    requires_fg
 }
 
 /// 全局具名热键 + 动态 `"Workflow: <id>"` 触发路由（严格按 P2/P3/P5 隔离域分发）。
@@ -1810,12 +1640,7 @@ pub(crate) fn dispatch_named_hotkey_action(coord: &Arc<P1RuntimeCoordinator>, na
             );
         }
         "Toggle Clipboard" => {
-            let gpui_pid = coord.registry().resident_pid(ResidentRole::GpuiHost);
-            if is_clipboard_window_currently_visible(gpui_pid) {
-                crate::clipboard_ui_bridge::hide_clipboard_window_and_mark(coord, "hotkey");
-            } else {
-                crate::clipboard_ui_bridge::show_clipboard_window_with_sync(coord, "hotkey", false);
-            }
+            clipboard_toggle::handle_clipboard_hotkey_toggle(coord);
         }
         "Paste Queue Next" => {
             let resp = coord.bridge().dispatch_sync(RpcRequest {
@@ -1893,20 +1718,12 @@ pub(crate) fn dispatch_named_hotkey_action(coord: &Arc<P1RuntimeCoordinator>, na
             }
         }
         _ => {
-            let requires_fg = overlay_hotkey_requires_foreground(name);
-            let preserve_focus = !requires_fg;
-            let _ = coord.registry().ensure_resident(
-                ResidentRole::OverlayHost,
+            let _requires_fg = prepare_overlay_hotkey_resident(
+                coord.registry(),
                 Some(Arc::clone(coord.bridge())),
-                None,
-                preserve_focus,
+                name,
                 now_ms,
             );
-            if requires_fg {
-                let _ = coord
-                    .registry()
-                    .grant_foreground_if_needed(ResidentRole::OverlayHost, false);
-            }
             if matches!(
                 name,
                 "Toggle Spotlight"
@@ -1944,6 +1761,8 @@ pub(crate) fn dispatch_named_hotkey_action(coord: &Arc<P1RuntimeCoordinator>, na
         .record_audit("hotkey.triggered", name, "dispatched", "L0");
 }
 
+mod clipboard_toggle;
+
 mod hot_corner;
 pub(crate) use hot_corner::{
     poll_hot_corner_hover_tick, sync_gesture_and_hotcorner_from_config,
@@ -1974,7 +1793,7 @@ mod tests {
             "kind": "image",
             "imageFile": "shot_hover.png"
         });
-        let hydrated = hydrate_clipboard_hover_item_paths(item, &blobs);
+        let hydrated = clipboard_toggle::hydrate_clipboard_hover_item_paths(item, &blobs);
         let resolved = hydrated["imagePath"].as_str().expect("imagePath injected");
         let p = std::path::Path::new(resolved);
         assert!(p.is_absolute(), "imagePath must be absolute: {resolved}");
@@ -1997,6 +1816,8 @@ mod tests {
             "Screen Annotator",
             "Toggle Screen Annotator",
             "Annotator Toggle",
+            "Toggle Spotlight",
+            "Spotlight Toggle",
             "Capture Scroll",
             "Quick Switch",
             "Snap Zones Toggle",
@@ -2011,8 +1832,6 @@ mod tests {
         }
 
         for passive_hotkey in [
-            "Toggle Spotlight",
-            "Spotlight Toggle",
             "Toggle Keycast",
             "Keycast Toggle",
             "Pin Paste",
@@ -2027,5 +1846,95 @@ mod tests {
                 "{passive_hotkey} must preserve focus"
             );
         }
+    }
+
+    #[test]
+    fn modal_overlay_hotkeys_grant_foreground_and_passive_preserve_focus() {
+        use std::path::PathBuf;
+        use std::sync::Mutex;
+        use std::sync::atomic::{AtomicU32, Ordering};
+        use t3k_isolation::RuntimeNamespace;
+        use crate::managed_registry::{
+            ManagedChildRegistry, ManagedProcessBackend, ManagedSpawnOutcome, ManagedSpawnRequest,
+        };
+
+        struct FakeOverlayBackend {
+            next_pid: AtomicU32,
+            spawns: Mutex<Vec<ManagedSpawnRequest>>,
+            grants: Mutex<Vec<u32>>,
+        }
+
+        impl ManagedProcessBackend for FakeOverlayBackend {
+            fn is_current_process_elevated(&self) -> bool {
+                false
+            }
+            fn spawn(&self, req: &ManagedSpawnRequest) -> Result<ManagedSpawnOutcome, String> {
+                let pid = self.next_pid.fetch_add(1, Ordering::Relaxed);
+                self.spawns.lock().unwrap().push(req.clone());
+                if req.grant_foreground_to_child {
+                    self.grants.lock().unwrap().push(pid);
+                }
+                Ok(ManagedSpawnOutcome {
+                    pid,
+                    launched_demoted_medium_il: false,
+                    bound_to_job_object: false,
+                    foreground_granted: req.grant_foreground_to_child,
+                })
+            }
+            fn is_pid_alive(&self, _pid: u32) -> bool {
+                true
+            }
+            fn terminate_pid(&self, _pid: u32) -> bool {
+                true
+            }
+            fn allow_set_foreground(&self, pid: u32) -> bool {
+                self.grants.lock().unwrap().push(pid);
+                true
+            }
+        }
+
+        let ns = RuntimeNamespace::from_lookup(|_| None);
+        let backend = Arc::new(FakeOverlayBackend {
+            next_pid: AtomicU32::new(7000),
+            spawns: Mutex::new(Vec::new()),
+            grants: Mutex::new(Vec::new()),
+        });
+        let reg = ManagedChildRegistry::with_backend(
+            ns,
+            PathBuf::from(r"C:\bin"),
+            PathBuf::from(r"C:\data"),
+            backend.clone(),
+        );
+
+        // 1. 被动热键冷启 OverlayHost 严禁抢焦
+        assert!(!prepare_overlay_hotkey_resident(&reg, None, "Pin Toggle All", 100));
+        assert!(backend.grants.lock().unwrap().is_empty());
+        assert!(!backend.spawns.lock().unwrap()[0].grant_foreground_to_child);
+
+        // 2. Screen Annotator / Toggle Screen Annotator / Toggle Spotlight 必须授予 AllowSetForegroundWindow
+        for hk in ["Screen Annotator", "Toggle Screen Annotator", "Toggle Spotlight"] {
+            let before = backend.grants.lock().unwrap().len();
+            assert!(prepare_overlay_hotkey_resident(&reg, None, hk, 200));
+            assert!(
+                backend.grants.lock().unwrap().len() > before,
+                "{hk} must grant AllowSetForegroundWindow to OverlayHost"
+            );
+        }
+
+        // 3. 模态热键冷启路径同样在 spawn 期就标记 grant_foreground_to_child=true
+        let cold_backend = Arc::new(FakeOverlayBackend {
+            next_pid: AtomicU32::new(8000),
+            spawns: Mutex::new(Vec::new()),
+            grants: Mutex::new(Vec::new()),
+        });
+        let cold_reg = ManagedChildRegistry::with_backend(
+            RuntimeNamespace::from_lookup(|_| None),
+            PathBuf::from(r"C:\bin"),
+            PathBuf::from(r"C:\data"),
+            cold_backend.clone(),
+        );
+        assert!(prepare_overlay_hotkey_resident(&cold_reg, None, "Toggle Screen Annotator", 300));
+        assert!(cold_backend.spawns.lock().unwrap()[0].grant_foreground_to_child);
+        assert!(cold_backend.grants.lock().unwrap().contains(&8000));
     }
 }

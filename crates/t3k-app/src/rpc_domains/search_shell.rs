@@ -1,11 +1,16 @@
 //! `search.*` 29 条缺失路由补齐（严守 `DEMAND_START` 与 P4 Shell 隔离红线）。
 
+use std::collections::HashMap;
+use std::ffi::{OsStr, c_void};
+use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 use std::process::Command;
+use std::sync::{Arc, Mutex, OnceLock};
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use t3k_extension_sdk::{RpcError, RpcRequest};
-use t3k_search::SearchLifecycleTrigger;
+use t3k_ipc::{SearchPipeClient, Win32SearchPipeTransport};
+use t3k_search::{SearchLifecycleTrigger, exchange_running_service_action};
 use t3k_system::safe_path::{SafeProbeOptions, probe_path_safe};
 
 use crate::composition::HostCompositionRoot;
@@ -17,11 +22,187 @@ use super::{
     probe_local_path_nonblocking,
 };
 
+#[cfg(windows)]
+#[repr(C)]
+struct ShFileInfoW {
+    h_icon: *mut c_void,
+    i_icon: i32,
+    dw_attributes: u32,
+    sz_display_name: [u16; 260],
+    sz_type_name: [u16; 80],
+}
+
+#[cfg(windows)]
+impl Default for ShFileInfoW {
+    fn default() -> Self {
+        Self {
+            h_icon: std::ptr::null_mut(),
+            i_icon: 0,
+            dw_attributes: 0,
+            sz_display_name: [0; 260],
+            sz_type_name: [0; 80],
+        }
+    }
+}
+
+#[cfg(windows)]
+#[link(name = "shell32")]
+unsafe extern "system" {
+    fn SHGetFileInfoW(
+        psz_path: *const u16,
+        dw_file_attributes: u32,
+        psfi: *mut ShFileInfoW,
+        cb_file_info: u32,
+        u_flags: u32,
+    ) -> usize;
+}
+
+#[cfg(windows)]
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn DestroyIcon(hIcon: *mut c_void) -> i32;
+}
+
+fn extract_shell_small_icon_data_url(path_or_ext: &str, is_dir: bool) -> String {
+    #[cfg(windows)]
+    {
+        const SHGFI_ICON: u32 = 0x0000_0100;
+        const SHGFI_SMALLICON: u32 = 0x0000_0001;
+        const SHGFI_USEFILEATTRIBUTES: u32 = 0x0000_0010;
+        const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x0000_0010;
+        const FILE_ATTRIBUTE_NORMAL: u32 = 0x0000_0080;
+
+        let target = if is_dir {
+            "folder".to_string()
+        } else if path_or_ext.trim().is_empty() {
+            "file.bin".to_string()
+        } else if path_or_ext.starts_with('.') {
+            format!("dummy{path_or_ext}")
+        } else {
+            path_or_ext.to_string()
+        };
+        let wide: Vec<u16> = OsStr::new(&target).encode_wide().chain(std::iter::once(0)).collect();
+        let attrs = if is_dir {
+            FILE_ATTRIBUTE_DIRECTORY
+        } else {
+            FILE_ATTRIBUTE_NORMAL
+        };
+        let use_attrs = is_dir || path_or_ext.starts_with('.') || !Path::new(&target).exists();
+        let flags = SHGFI_ICON | SHGFI_SMALLICON | if use_attrs { SHGFI_USEFILEATTRIBUTES } else { 0 };
+        let mut sfi = ShFileInfoW::default();
+        let ok = unsafe {
+            SHGetFileInfoW(
+                wide.as_ptr(),
+                attrs,
+                &mut sfi,
+                std::mem::size_of::<ShFileInfoW>() as u32,
+                flags,
+            )
+        };
+        if ok == 0 || sfi.h_icon.is_null() {
+            return String::new();
+        }
+        let res = super::system_ops::hicon_to_png_data_url(sfi.h_icon);
+        unsafe {
+            let _ = DestroyIcon(sfi.h_icon);
+        }
+        res.unwrap_or_default()
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (path_or_ext, is_dir);
+        String::new()
+    }
+}
+
+fn build_read_only_search_pipe_client(cfg: &t3k_config::ConfigStore) -> SearchPipeClient {
+    let sid = t3k_system::query_current_process_user_sid().unwrap_or_default();
+    let token = cfg
+        .get_value("/search/pipeToken")
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_default();
+    let bin_dir = crate::supervisor::resolve_host_bin_dir();
+    let portable = bin_dir.join("portable.flag").is_file() && !bin_dir.join("unins000.exe").is_file();
+    SearchPipeClient::new(sid, token, portable, Arc::new(Win32SearchPipeTransport))
+}
+
 pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
     let data_dir = root.supervisor().data_dir().to_path_buf();
 
-    // 1. search.batchGetIcons (仅扩展名安全元数据，0 进程内加载第三方 Shell 缩略图扩展)
+    // 注入 DEMAND_START 显式拉起回调给 t3k-search（仅在 evaluate_demand_start_guard 放行时调用）
+    let reg_hook = root.registry();
+    let br_hook = root.bridge();
+    t3k_search::set_global_demand_start_hook(Arc::new(move || {
+        reg_hook
+            .ensure_resident(
+                ResidentRole::SearchService,
+                Some(Arc::clone(&br_hook)),
+                Some(SearchLifecycleTrigger::ExplicitUserQuery),
+                true,
+                monotonic_now_ms(),
+            )
+            .is_ok()
+    }));
+
+    // 1. search.batchGetIcons (支持 GPUI `items` 对象映射与兼容 `paths` 数组，0 进程内加载三方缩略图扩展)
     root.register_host_fn("search.batchGetIcons", move |req| {
+        static ICON_CACHE: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+        let cache_lock = ICON_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+
+        if let Some(items) = req.payload.get("items").and_then(Value::as_array) {
+            let mut icons_map = Map::new();
+            for item in items.iter().take(48) {
+                let key = item
+                    .get("key")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let ext = item.get("ext").and_then(Value::as_str).unwrap_or("");
+                let is_dir = item
+                    .get("isDirectory")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let path = item.get("path").and_then(Value::as_str).unwrap_or("");
+                let resolved_key = if !key.is_empty() {
+                    key
+                } else if is_dir {
+                    "::dir::".to_string()
+                } else if !path.is_empty() {
+                    format!("path:{}", path.replace('/', "\\").to_ascii_lowercase())
+                } else {
+                    ext.to_string()
+                };
+                if resolved_key.is_empty() || icons_map.contains_key(&resolved_key) {
+                    continue;
+                }
+                let cached = {
+                    cache_lock
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .get(&resolved_key)
+                        .cloned()
+                };
+                let uri = match cached {
+                    Some(u) => u,
+                    None => {
+                        let target = if !path.is_empty() { path } else { ext };
+                        let extracted = extract_shell_small_icon_data_url(target, is_dir);
+                        if !extracted.is_empty() {
+                            let mut c = cache_lock.lock().unwrap_or_else(|p| p.into_inner());
+                            if c.len() >= 512 {
+                                c.clear();
+                            }
+                            c.insert(resolved_key.clone(), extracted.clone());
+                        }
+                        extracted
+                    }
+                };
+                icons_map.insert(resolved_key, json!(uri));
+            }
+            return Ok(json!({ "icons": Value::Object(icons_map), "truncated": items.len() > 48 }));
+        }
+
         let paths = req
             .payload
             .get("paths")
@@ -49,8 +230,59 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
         Ok(json!({ "icons": items }))
     })?;
 
-    // 2. search.batchGetProperties (经 safe_path 阻断云盘离线占位符下载阻塞)
+    // 2. search.batchGetProperties (支持 GPUI `items`+`properties` 与兼容 `paths`，经 safe_path 阻断云盘离线占位符)
     root.register_host_fn("search.batchGetProperties", move |req| {
+        if let Some(items) = req.payload.get("items").and_then(Value::as_array) {
+            let props: Vec<String> = req
+                .payload
+                .get("properties")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let mut values = Map::new();
+            for item in items.iter().take(64) {
+                let Some(path_str) = item.get("path").and_then(Value::as_str) else {
+                    continue;
+                };
+                let probe = probe_path_safe(Path::new(path_str), &SafeProbeOptions::default());
+                let meta = if probe.is_ok() {
+                    std::fs::metadata(path_str).ok()
+                } else {
+                    None
+                };
+                let is_dir = meta
+                    .as_ref()
+                    .map(|m| m.is_dir())
+                    .unwrap_or_else(|| item.get("isDirectory").and_then(Value::as_bool).unwrap_or(probe.is_directory));
+                let size_bytes = meta
+                    .as_ref()
+                    .map(|m| m.len())
+                    .unwrap_or_else(|| item.get("size").and_then(Value::as_u64).unwrap_or(probe.file_size));
+                let ext = Path::new(path_str)
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_ascii_uppercase();
+                let mut prop_map = Map::new();
+                for pid in &props {
+                    let cell = match pid.as_str() {
+                        "System.FileExtension" | "extension" => json!({ "d": ext }),
+                        "System.Size" | "size" => json!({ "d": size_bytes.to_string(), "n": size_bytes as f64 }),
+                        "System.ItemTypeText" | "type" => json!({ "d": if is_dir { "Folder" } else if ext.is_empty() { "File" } else { ext.as_str() } }),
+                        _ => json!({ "d": "" }),
+                    };
+                    prop_map.insert(pid.clone(), cell);
+                }
+                values.insert(path_str.to_string(), Value::Object(prop_map));
+            }
+            return Ok(json!({ "values": Value::Object(values) }));
+        }
+
         let paths = req
             .payload
             .get("paths")
@@ -111,6 +343,14 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
     let dir_stats = data_dir.clone();
     let cfg_stats = root.config();
     root.register_host_fn("search.getDbStats", move |req| {
+        let pipe_client = build_read_only_search_pipe_client(&cfg_stats);
+        if let Some(mut live) = exchange_running_service_action(&pipe_client, &json!({ "action": "getDbStats" })) {
+            if let Some(obj) = live.as_object_mut() {
+                obj.entry("serviceRunning".to_string()).or_insert_with(|| json!(true));
+                obj.entry("demandStartGuarded".to_string()).or_insert_with(|| json!(true));
+            }
+            return Ok(live);
+        }
         let st = br_stats.dispatch_sync(RpcRequest {
             method: "search.getServiceStatus".to_string(),
             trace_id: req.trace_id.clone(),
@@ -141,22 +381,47 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
             .or_else(|| cfg_stats.get_value("/search/lastIndexedFolders").and_then(|v| v.as_u64()))
             .unwrap_or(0);
         Ok(json!({
+            "running": running,
             "serviceRunning": running,
             "demandStartGuarded": true,
             "dbDir": db_dir.display().to_string(),
             "dbBytes": db_bytes,
+            "dbSize": db_bytes,
             "indexedFiles": indexed_files,
+            "totalFiles": indexed_files,
+            "totalRecords": indexed_files,
             "indexedFolders": indexed_folders,
         }))
     })?;
 
     let cfg_gen = root.config();
     root.register_host_fn("search.getIndexGeneration", move |_req| {
+        let pipe_client = build_read_only_search_pipe_client(&cfg_gen);
+        if let Some(mut live) = exchange_running_service_action(&pipe_client, &json!({ "action": "getIndexGeneration" })) {
+            if let Some(obj) = live.as_object_mut() {
+                let gen_val = obj
+                    .get("indexGeneration")
+                    .or_else(|| obj.get("generation"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(1);
+                obj.entry("running".to_string()).or_insert_with(|| json!(true));
+                obj.entry("ready".to_string()).or_insert_with(|| json!(true));
+                obj.entry("indexGeneration".to_string()).or_insert_with(|| json!(gen_val));
+                obj.entry("generation".to_string()).or_insert_with(|| json!(gen_val));
+            }
+            return Ok(live);
+        }
         let generation = cfg_gen
             .get_value("/search/indexGeneration")
             .and_then(|v| v.as_u64())
             .unwrap_or(1);
-        Ok(json!({ "generation": generation }))
+        Ok(json!({
+            "running": false,
+            "ready": false,
+            "indexGeneration": 0,
+            "generation": generation,
+            "totalIndexedFiles": 0,
+        }))
     })?;
 
     // 9-11. search.getMaximized / installSystemService / isPinned
@@ -551,4 +816,69 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
     })?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use serde_json::json;
+    use t3k_extension_sdk::RpcRequest;
+
+    use crate::managed_registry::ResidentRole;
+    use crate::settings_compat_rpc::tests::make_test_root;
+
+    #[test]
+    fn search_shell_icons_properties_and_readonly_stats_respect_demand_start() {
+        let root = make_test_root("SearchShell");
+        let sys_exe = r"C:\Windows\System32\notepad.exe";
+
+        let icons_resp = root.dispatch_rpc(RpcRequest {
+            method: "search.batchGetIcons".to_string(),
+            trace_id: "ss-icons".to_string(),
+            payload: json!({
+                "items": [{ "key": "k1", "path": sys_exe, "isFolder": false }]
+            }),
+        });
+        assert!(icons_resp.ok);
+        let icons_data = icons_resp.data.unwrap();
+        assert!(icons_data["icons"].is_object());
+        if Path::new(sys_exe).exists() {
+            let url = icons_data["icons"]["k1"].as_str().unwrap_or("");
+            assert!(url.starts_with("data:image/png;base64,"));
+        }
+
+        let props_resp = root.dispatch_rpc(RpcRequest {
+            method: "search.batchGetProperties".to_string(),
+            trace_id: "ss-props".to_string(),
+            payload: json!({
+                "items": [{ "path": sys_exe, "isFolder": false }],
+                "properties": ["size", "mtime"]
+            }),
+        });
+        assert!(props_resp.ok);
+        let props_data = props_resp.data.unwrap();
+        assert!(props_data["values"].is_object());
+        assert!(props_data["values"][sys_exe].is_object());
+
+        let db_resp = root.dispatch_rpc(RpcRequest {
+            method: "search.getDbStats".to_string(),
+            trace_id: "ss-db".to_string(),
+            payload: json!({}),
+        });
+        assert!(db_resp.ok);
+        let db = db_resp.data.unwrap();
+        assert_eq!(db["running"], json!(false));
+        assert_eq!(db["serviceRunning"], json!(false));
+        assert_eq!(db["demandStartGuarded"], json!(true));
+
+        let gen_resp = root.dispatch_rpc(RpcRequest {
+            method: "search.getIndexGeneration".to_string(),
+            trace_id: "ss-gen".to_string(),
+            payload: json!({}),
+        });
+        assert!(gen_resp.ok);
+        assert_eq!(gen_resp.data.unwrap()["running"], json!(false));
+        assert!(root.registry().resident_pid(ResidentRole::SearchService).is_none());
+    }
 }

@@ -7,20 +7,28 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::path::PathBuf;
+use std::cell::RefCell;
+use std::ffi::OsStr;
+use std::os::windows::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use t3k_app::constants::APP_VERSION;
+use t3k_app::cli::{
+    SHELL_ACTION_BROADCAST_NAME, consume_cli_shell_action_request, write_cli_shell_action_request,
+};
+use t3k_app::constants::{APP_VERSION, EXE_OVERLAY_HOST, EXE_VIEWER, SINGLE_INSTANCE_FORWARD_TIMEOUT_MS};
 use t3k_app::message_loop::{
     HostMessageExtensions, TIMER_ID_CLIPBOARD_DEBOUNCE, TIMER_ID_FOREGROUND_GUARD,
 };
+use t3k_app::single_instance::find_existing_host_window;
 use t3k_app::{
     ForwardCommand, HostBootConfig, HostCliOptions, HostCompositionRoot, HostMessageContext,
     HostMessageWindow, P1RuntimeCoordinator, ResidentRole, SingleInstanceOutcome,
     StartupLaunchIntent, forward_command_to_running_instance, resolve_host_bin_dir,
     run_startup_probe, try_acquire_single_instance,
 };
+use t3k_extension_sdk::RpcRequest;
 use t3k_hooks::input_context_bits;
 use t3k_ipc::OutboundPriority;
 use t3k_isolation::RuntimeNamespace;
@@ -28,6 +36,169 @@ use t3k_logging::{
     LogLevel, RotatingSinkConfig, init_global_logger, shutdown_global_logger, t3k_error, t3k_info,
 };
 use t3k_search::SearchLifecycleTrigger;
+use t3k_system::shell_integration::ShellIntegrationManager;
+use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CallWindowProcW, ChangeWindowMessageFilterEx, GWLP_WNDPROC, MSGFLT_ALLOW,
+    RegisterWindowMessageW, SMTO_ABORTIFHUNG, SendMessageTimeoutW, SetWindowLongPtrW, WNDPROC,
+};
+use windows::core::PCWSTR;
+
+fn encode_wide_nul(text: &str) -> Vec<u16> {
+    OsStr::new(text)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect()
+}
+
+fn register_shell_action_window_message() -> u32 {
+    let wide = encode_wide_nul(SHELL_ACTION_BROADCAST_NAME);
+    unsafe { RegisterWindowMessageW(PCWSTR(wide.as_ptr())) }
+}
+
+struct ShellActionSubclassState {
+    wm_shell_action: u32,
+    prev_wnd_proc: isize,
+    on_shell_action: Box<dyn Fn()>,
+}
+
+thread_local! {
+    static SHELL_ACTION_SUBCLASS: RefCell<Option<ShellActionSubclassState>> = const { RefCell::new(None) };
+}
+
+unsafe extern "system" fn shell_action_subclass_wnd_proc(
+    hwnd: windows::Win32::Foundation::HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let mut handled = false;
+    let mut prev_proc = 0isize;
+    SHELL_ACTION_SUBCLASS.with(|cell| {
+        if let Ok(g) = cell.try_borrow()
+            && let Some(ref st) = *g
+        {
+            prev_proc = st.prev_wnd_proc;
+            if st.wm_shell_action != 0 && msg == st.wm_shell_action {
+                (st.on_shell_action)();
+                handled = true;
+            }
+        }
+    });
+    if handled {
+        return LRESULT(1);
+    }
+    if prev_proc != 0 {
+        let orig: WNDPROC = unsafe { std::mem::transmute::<isize, WNDPROC>(prev_proc) };
+        return unsafe { CallWindowProcW(orig, hwnd, msg, wparam, lparam) };
+    }
+    unsafe { windows::Win32::UI::WindowsAndMessaging::DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+fn dispatch_shell_action(
+    root: &HostCompositionRoot,
+    coordinator: &Arc<P1RuntimeCoordinator>,
+    bin_dir: &Path,
+    action: &str,
+    raw_target_path: &str,
+) {
+    let norm_path = ShellIntegrationManager::normalize_shell_target_path(raw_target_path);
+    if norm_path.is_empty() {
+        return;
+    }
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(1, |d| d.as_millis() as u64);
+
+    match action {
+        "search_folder" => {
+            if let Err(err) = coordinator.registry().ensure_resident(
+                ResidentRole::GpuiHost,
+                Some(root.bridge()),
+                Some(SearchLifecycleTrigger::ExplicitUserQuery),
+                false,
+                now_ms,
+            ) {
+                t3k_error!("ShellAction(search_folder) 拉起 GpuiHost 失败: {err}");
+            } else {
+                let _ = coordinator.registry().send_resident_envelope(
+                    ResidentRole::GpuiHost,
+                    &t3k_ipc::HostEnvelope::cmd(
+                        "search",
+                        "show",
+                        serde_json::json!({
+                            "initialQuery": "",
+                            "folderScope": norm_path,
+                            "syncFolderScope": true,
+                        }),
+                    ),
+                    OutboundPriority::ControlHigh,
+                );
+            }
+        }
+        "quicklook" => {
+            if let Err(err) = coordinator.registry().ensure_resident(
+                ResidentRole::GpuiHost,
+                Some(root.bridge()),
+                None,
+                false,
+                now_ms,
+            ) {
+                t3k_error!("ShellAction(quicklook) 拉起 GpuiHost 失败: {err}");
+            } else {
+                let _ = coordinator.registry().send_resident_envelope(
+                    ResidentRole::GpuiHost,
+                    &t3k_ipc::HostEnvelope::cmd(
+                        "quicklook",
+                        "show",
+                        serde_json::json!({ "path": norm_path }),
+                    ),
+                    OutboundPriority::ControlHigh,
+                );
+            }
+        }
+        "dialog_add_favorite" => {
+            let _ = root.bridge().dispatch_sync(RpcRequest {
+                method: "dialog.addFavorite".to_string(),
+                trace_id: String::new(),
+                payload: serde_json::json!({ "path": norm_path }),
+            });
+        }
+        "picasa_open" => {
+            let viewer_picasa = bin_dir.join(EXE_VIEWER);
+            let viewer_alt = bin_dir.join("Tools3000_Viewer.exe");
+            let viewer_exe = if viewer_picasa.is_file() {
+                Some(viewer_picasa)
+            } else if viewer_alt.is_file() {
+                Some(viewer_alt)
+            } else {
+                None
+            };
+            if let Some(exe) = viewer_exe
+                && std::process::Command::new(&exe).arg(&norm_path).spawn().is_ok()
+            {
+                return;
+            }
+            let _ = root.bridge().dispatch_sync(RpcRequest {
+                method: "picasaViewer.launchViewer".to_string(),
+                trace_id: String::new(),
+                payload: serde_json::json!({ "path": norm_path }),
+            });
+        }
+        "locksmith" | "file_locksmith" => {
+            let overlay_exe = bin_dir.join(EXE_OVERLAY_HOST);
+            if overlay_exe.is_file() {
+                let _ = std::process::Command::new(&overlay_exe)
+                    .arg("--file-locksmith")
+                    .arg(&norm_path)
+                    .spawn();
+            }
+        }
+        other => {
+            t3k_info!("忽略未知 ShellAction 请求: action={other}");
+        }
+    }
+}
 
 fn resolve_default_roaming_root() -> PathBuf {
     std::env::var_os("APPDATA")
@@ -219,11 +390,19 @@ fn run_host() -> Result<i32, String> {
         return Ok(if ok { 0 } else { 1 });
     }
     if let Some(ref unlock_target) = cli.unlock_path {
-        let overlay_exe = bin_dir.join("Tools3000_Overlay.exe");
+        let overlay_exe = bin_dir.join(EXE_OVERLAY_HOST);
         if overlay_exe.is_file() {
+            let norm = ShellIntegrationManager::normalize_shell_target_path(
+                &unlock_target.to_string_lossy(),
+            );
+            let target_arg = if norm.is_empty() {
+                unlock_target.to_string_lossy().into_owned()
+            } else {
+                norm
+            };
             let _ = std::process::Command::new(&overlay_exe)
-                .arg("--locksmith")
-                .arg(unlock_target)
+                .arg("--file-locksmith")
+                .arg(target_arg)
                 .spawn();
             return Ok(0);
         }
@@ -241,6 +420,35 @@ fn run_host() -> Result<i32, String> {
     let mut single_guard = match try_acquire_single_instance(&namespace, &role)? {
         SingleInstanceOutcome::Acquired(guard) => guard,
         SingleInstanceOutcome::AlreadyRunning { .. } => {
+            if let Some((action, target_path)) = cli.shell_action_request() {
+                let config_dir = data_dir.join("config");
+                if write_cli_shell_action_request(
+                    &config_dir,
+                    action,
+                    &target_path.to_string_lossy(),
+                )
+                .is_ok()
+                {
+                    let wm_shell = register_shell_action_window_message();
+                    if wm_shell != 0
+                        && let Some(hwnd) = find_existing_host_window(&namespace, &role)
+                    {
+                        let mut res = 0usize;
+                        let _ = unsafe {
+                            SendMessageTimeoutW(
+                                hwnd,
+                                wm_shell,
+                                WPARAM(0),
+                                LPARAM(0),
+                                SMTO_ABORTIFHUNG,
+                                SINGLE_INSTANCE_FORWARD_TIMEOUT_MS,
+                                Some(&mut res),
+                            )
+                        };
+                    }
+                    return Ok(0);
+                }
+            }
             let mut intent = cli.launch_intent();
             // 已运行时用户再次双击主程序快捷方式（无 --minimized）自动唤起设置中心
             if !cli.minimized && intent == StartupLaunchIntent::Background {
@@ -297,12 +505,13 @@ fn run_host() -> Result<i32, String> {
 
     let root = Arc::new(HostCompositionRoot::bootstrap(HostBootConfig {
         namespace: namespace.clone(),
-        data_dir,
-        bin_dir,
+        data_dir: data_dir.clone(),
+        bin_dir: bin_dir.clone(),
         probe_mode: false,
     })?);
 
     let coordinator = root.coordinator();
+    coordinator.set_force_no_keep_warm(cli.no_keep_warm);
     coordinator
         .registry()
         .set_force_portable_search_service(cli.force_portable_search_service);
@@ -418,6 +627,44 @@ fn run_host() -> Result<i32, String> {
     });
     msg_window.start_foreground_guard_timer(80);
 
+    let wm_shell_action = register_shell_action_window_message();
+    let mut prev_wnd_proc = 0isize;
+    if wm_shell_action != 0 && !msg_window.hwnd().0.is_null() {
+        unsafe {
+            let _ = ChangeWindowMessageFilterEx(msg_window.hwnd(), wm_shell_action, MSGFLT_ALLOW, None);
+        }
+        let config_dir_shell = data_dir.join("config");
+        let root_shell = Arc::clone(&root);
+        let coord_shell = Arc::clone(&coordinator);
+        let bin_shell = bin_dir.clone();
+        SHELL_ACTION_SUBCLASS.with(|cell| {
+            *cell.borrow_mut() = Some(ShellActionSubclassState {
+                wm_shell_action,
+                prev_wnd_proc: 0,
+                on_shell_action: Box::new(move || {
+                    if let Some(req) = consume_cli_shell_action_request(&config_dir_shell) {
+                        dispatch_shell_action(
+                            &root_shell,
+                            &coord_shell,
+                            &bin_shell,
+                            &req.action,
+                            &req.target_path,
+                        );
+                    }
+                }),
+            });
+        });
+        let hook_ptr = shell_action_subclass_wnd_proc as *const () as usize as isize;
+        prev_wnd_proc = unsafe { SetWindowLongPtrW(msg_window.hwnd(), GWLP_WNDPROC, hook_ptr) };
+        SHELL_ACTION_SUBCLASS.with(|cell| {
+            if let Ok(mut g) = cell.try_borrow_mut()
+                && let Some(ref mut st) = *g
+            {
+                st.prev_wnd_proc = prev_wnd_proc;
+            }
+        });
+    }
+
     // 若非静默启动且用户带显式交互参数，按需分发至对应隔离域
     let intent = cli.launch_intent();
     if !cli.minimized && intent != StartupLaunchIntent::Background {
@@ -428,8 +675,34 @@ fn run_host() -> Result<i32, String> {
             cli.open_settings_page.as_deref(),
         );
     }
+    if let Some((action, target_path)) = cli.shell_action_request() {
+        dispatch_shell_action(
+            &root,
+            &coordinator,
+            &bin_dir,
+            action,
+            &target_path.to_string_lossy(),
+        );
+    } else if let Some(req) = consume_cli_shell_action_request(&data_dir.join("config")) {
+        dispatch_shell_action(
+            &root,
+            &coordinator,
+            &bin_dir,
+            &req.action,
+            &req.target_path,
+        );
+    }
 
     let exit_code = msg_window.run_message_loop();
+
+    if prev_wnd_proc != 0 && !msg_window.hwnd().0.is_null() {
+        unsafe {
+            SetWindowLongPtrW(msg_window.hwnd(), GWLP_WNDPROC, prev_wnd_proc);
+        }
+    }
+    SHELL_ACTION_SUBCLASS.with(|cell| {
+        *cell.borrow_mut() = None;
+    });
 
     coordinator.shutdown_and_flush(false);
     root.supervisor().shutdown_managed_domains();

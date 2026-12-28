@@ -262,7 +262,7 @@ pub fn hit_test_element(
     check_handles: bool,
 ) -> Option<SelectionHandle> {
     let tol = tolerance_px.max(4) as f32;
-    let handle_r = tol.clamp(5.0, 14.0);
+    let handle_r = tol.clamp(6.0, 18.0);
     let eff_dpi = elem.dpi_scale.clamp(1.0, 4.0);
     let stroke_w = elem.thickness.max(elem.shape_border_width).max(2.0) * eff_dpi;
 
@@ -280,18 +280,32 @@ pub fn hit_test_element(
         if is_endpoint_handle_tool(elem) {
             let p0 = (elem.start_pt.x as f32, elem.start_pt.y as f32);
             let p1 = (elem.end_pt.x as f32, elem.end_pt.y as f32);
-            if (local_pt.0 - p1.0).abs() <= handle_r && (local_pt.1 - p1.1).abs() <= handle_r {
-                return Some(SelectionHandle::RightBottom);
-            }
-            if (local_pt.0 - p0.0).abs() <= handle_r && (local_pt.1 - p0.1).abs() <= handle_r {
-                return Some(SelectionHandle::LeftTop);
-            }
+            let span = (p1.0 - p0.0).hypot(p1.1 - p0.1);
             if elem.tool == MarkupTool::CurvedArrow && elem.pen_points.len() == 3 {
                 let c = elem.pen_points[1];
                 if (local_pt.0 - c.x as f32).abs() <= handle_r
                     && (local_pt.1 - c.y as f32).abs() <= handle_r
                 {
                     return Some(SelectionHandle::Top);
+                }
+            }
+            if span < 8.0 {
+                // 极短箭头 (< 8px) 时避免 p1 吞掉 p0 与主体中段，确保既可拖拽终点也能整体移动或拖起点
+                let d0_sq = dist_sq(local_pt, p0);
+                let d1_sq = dist_sq(local_pt, p1);
+                let short_r_sq = (handle_r * 0.65).powi(2);
+                if d1_sq <= short_r_sq && d1_sq + 1.5 < d0_sq {
+                    return Some(SelectionHandle::RightBottom);
+                }
+                if d0_sq <= short_r_sq && d0_sq + 1.5 < d1_sq {
+                    return Some(SelectionHandle::LeftTop);
+                }
+            } else {
+                if (local_pt.0 - p1.0).abs() <= handle_r && (local_pt.1 - p1.1).abs() <= handle_r {
+                    return Some(SelectionHandle::RightBottom);
+                }
+                if (local_pt.0 - p0.0).abs() <= handle_r && (local_pt.1 - p0.1).abs() <= handle_r {
+                    return Some(SelectionHandle::LeftTop);
                 }
             }
         } else if elem.tool == MarkupTool::Number && elem.has_leader_arrow {
@@ -346,23 +360,38 @@ pub fn hit_test_element(
         }
         MarkupTool::Arrow | MarkupTool::CurvedArrow => {
             let w = (elem.thickness * eff_dpi).max(2.0 * eff_dpi);
+            let border_pad = elem.arrow_outline_width.clamp(0.0, 12.0) * eff_dpi;
+            let body_tol = tol + border_pad;
             if elem.arrow_style == ArrowStyle::SweepFade {
                 let pts = resolve_sweep_fade_points(elem);
                 let mesh = build_sweep_fade_arrow_mesh(pts[0], pts[1], pts[2], w);
-                mesh.valid
-                    && (point_in_or_near_polygon(local_pt, &mesh.outline, tol)
-                        || hit_test_polyline_dist_sq(local_pt, &mesh.spine, tol + w * 0.5))
+                if mesh.valid {
+                    point_in_or_near_polygon(local_pt, &mesh.outline, body_tol)
+                        || hit_test_polyline_dist_sq(local_pt, &mesh.spine, body_tol + w * 0.5)
+                } else {
+                    let r = body_tol + w * 0.5;
+                    point_to_segment_dist_sq(local_pt, pts[0], pts[2]) <= r * r
+                }
             } else if elem.arrow_style == ArrowStyle::CubicRibbon {
                 let pts = resolve_cubic_ribbon_points(elem);
                 let mesh = build_cubic_ribbon_arrow_mesh(pts[0], pts[1], pts[2], pts[3], w);
-                mesh.valid
-                    && (point_in_or_near_polygon(local_pt, &mesh.outline, tol)
-                        || hit_test_polyline_dist_sq(local_pt, &mesh.spine, tol + w * 0.5))
+                if mesh.valid {
+                    point_in_or_near_polygon(local_pt, &mesh.outline, body_tol)
+                        || hit_test_polyline_dist_sq(local_pt, &mesh.spine, body_tol + w * 0.5)
+                } else {
+                    let r = body_tol + w * 0.5;
+                    point_to_segment_dist_sq(local_pt, pts[0], pts[3]) <= r * r
+                }
             } else if elem.arrow_style.is_tapered() {
                 let p0 = (elem.start_pt.x as f32, elem.start_pt.y as f32);
                 let p1 = (elem.end_pt.x as f32, elem.end_pt.y as f32);
                 let mesh = build_tapered_arrow_mesh(p0, p1, w);
-                mesh.valid && point_in_or_near_polygon(local_pt, &mesh.vertices, tol + w * 0.5)
+                if mesh.valid {
+                    point_in_or_near_polygon(local_pt, &mesh.vertices, body_tol + w * 0.5)
+                } else {
+                    let r = body_tol + w * 0.5;
+                    point_to_segment_dist_sq(local_pt, p0, p1) <= r * r
+                }
             } else if elem.tool == MarkupTool::CurvedArrow
                 || elem.smooth_curve
                 || elem.pen_points.len() >= 3
@@ -377,12 +406,36 @@ pub fn hit_test_element(
                         u * u * p0.1 + 2.0 * u * t * ctrl.1 + t * t * p2.1,
                     ));
                 }
-                hit_test_polyline_dist_sq(local_pt, &samples, tol + w * 0.5)
+                let head_len = (w * 3.6).clamp(10.0, 36.0);
+                let head_w = head_len * 0.58;
+                let head_r = body_tol + head_w.max(w * 1.4);
+                hit_test_polyline_dist_sq(local_pt, &samples, body_tol + w * 0.5)
+                    || dist_sq(local_pt, p2) <= head_r * head_r
+                    || (elem.arrow_style == ArrowStyle::DoubleEnded
+                        && dist_sq(local_pt, p0) <= head_r * head_r)
             } else {
                 let p0 = (elem.start_pt.x as f32, elem.start_pt.y as f32);
                 let p1 = (elem.end_pt.x as f32, elem.end_pt.y as f32);
-                let r = tol + (w * 1.4).max(6.0);
-                point_to_segment_dist_sq(local_pt, p0, p1) <= r * r
+                let dx = p1.0 - p0.0;
+                let dy = p1.1 - p0.1;
+                let len = dx.hypot(dy);
+                let shaft_r = body_tol + (w * 1.2).max(5.0);
+                let shaft_hit = point_to_segment_dist_sq(local_pt, p0, p1) <= shaft_r * shaft_r;
+                if shaft_hit || len < 1e-4 {
+                    shaft_hit
+                } else {
+                    let (ux, uy) = (dx / len, dy / len);
+                    let head_len = (w * 3.6).clamp(10.0, 36.0);
+                    let head_w = head_len * 0.58;
+                    let head_mid = (p1.0 - ux * head_len * 0.5, p1.1 - uy * head_len * 0.5);
+                    let head_r = body_tol + (head_len * 0.55).max(head_w);
+                    let end_hit = dist_sq(local_pt, head_mid) <= head_r * head_r;
+                    let start_hit = elem.arrow_style == ArrowStyle::DoubleEnded && {
+                        let start_mid = (p0.0 + ux * head_len * 0.5, p0.1 + uy * head_len * 0.5);
+                        dist_sq(local_pt, start_mid) <= head_r * head_r
+                    };
+                    end_hit || start_hit
+                }
             }
         }
         MarkupTool::Pen => {
@@ -878,5 +931,119 @@ mod tests {
         pen.pen_points = vec![PointI::new(100, 100), PointI::new(200, 200)];
         let scaled_pen = apply_element_drag_handle(&pen, SelectionHandle::Right, 100, 0);
         assert!(scaled_pen.pen_points[1].x > 200);
+    }
+
+    #[test]
+    fn hit_test_covers_all_8_arrow_styles_and_endpoints() {
+        let all_styles = [
+            ArrowStyle::Standard,
+            ArrowStyle::Thin,
+            ArrowStyle::Tech,
+            ArrowStyle::DoubleEnded,
+            ArrowStyle::SweepFade,
+            ArrowStyle::CubicRibbon,
+            ArrowStyle::HollowTapered,
+            ArrowStyle::SolidTapered,
+        ];
+        for (idx, style) in all_styles.into_iter().enumerate() {
+            let mut arrow = MarkupElement::new(100 + idx as u64, MarkupTool::Arrow);
+            arrow.arrow_style = style;
+            arrow.start_pt = PointI::new(40, 120);
+            arrow.end_pt = PointI::new(220, 120);
+            arrow.thickness = 4.0;
+            arrow.dpi_scale = 1.25;
+
+            // 1) 起点与终点手柄必须精确命中
+            let hit_start = hit_test_elements(std::slice::from_ref(&arrow), PointI::new(42, 121), 10)
+                .unwrap_or_else(|| panic!("start handle missed for {style:?}"));
+            assert_eq!(hit_start.handle, SelectionHandle::LeftTop, "style={style:?}");
+
+            let hit_end = hit_test_elements(std::slice::from_ref(&arrow), PointI::new(218, 119), 10)
+                .unwrap_or_else(|| panic!("end handle missed for {style:?}"));
+            assert_eq!(hit_end.handle, SelectionHandle::RightBottom, "style={style:?}");
+
+            // 2) 矢身中心点（对曲线矢身采样中点）必须命中 Body
+            let body_pt = match style {
+                ArrowStyle::SweepFade => {
+                    let pts = resolve_sweep_fade_points(&arrow);
+                    PointI::new(
+                        (0.25 * pts[0].0 + 0.5 * pts[1].0 + 0.25 * pts[2].0).round() as i32,
+                        (0.25 * pts[0].1 + 0.5 * pts[1].1 + 0.25 * pts[2].1).round() as i32,
+                    )
+                }
+                ArrowStyle::CubicRibbon => {
+                    let pts = resolve_cubic_ribbon_points(&arrow);
+                    let m = build_cubic_ribbon_arrow_mesh(pts[0], pts[1], pts[2], pts[3], 5.0);
+                    let mid = m.spine[m.spine.len() / 2];
+                    PointI::new(mid.0.round() as i32, mid.1.round() as i32)
+                }
+                _ => PointI::new(130, 120),
+            };
+            let hit_body = hit_test_elements(std::slice::from_ref(&arrow), body_pt, 10)
+                .unwrap_or_else(|| panic!("body missed for {style:?} at {body_pt:?}"));
+            assert_eq!(hit_body.handle, SelectionHandle::Body, "style={style:?}");
+
+            // 3) 远离区域不能误命中
+            assert_eq!(
+                hit_test_elements(std::slice::from_ref(&arrow), PointI::new(130, 300), 10),
+                None,
+                "far point must miss for {style:?}"
+            );
+
+            // 4) 拖动 Body 与 RightBottom 必须正确更新起终点
+            let moved = apply_element_drag_handle(&arrow, SelectionHandle::Body, 15, -10);
+            assert_eq!(moved.start_pt, PointI::new(55, 110));
+            assert_eq!(moved.end_pt, PointI::new(235, 110));
+            let stretched = apply_element_drag_handle(&arrow, SelectionHandle::RightBottom, 20, 30);
+            assert_eq!(stretched.start_pt, PointI::new(40, 120));
+            assert_eq!(stretched.end_pt, PointI::new(240, 150));
+        }
+    }
+
+    #[test]
+    fn short_arrows_4_to_34px_all_8_styles_never_panic_and_preserve_body_vs_endpoint_priority() {
+        let all_styles = [
+            ArrowStyle::Standard,
+            ArrowStyle::Thin,
+            ArrowStyle::Tech,
+            ArrowStyle::DoubleEnded,
+            ArrowStyle::SweepFade,
+            ArrowStyle::CubicRibbon,
+            ArrowStyle::HollowTapered,
+            ArrowStyle::SolidTapered,
+        ];
+        for len in [4, 6, 8, 12, 18, 26, 33, 34] {
+            for (idx, style) in all_styles.into_iter().enumerate() {
+                let mut arrow = MarkupElement::new(200 + idx as u64, MarkupTool::Arrow);
+                arrow.arrow_style = style;
+                arrow.start_pt = PointI::new(100, 100);
+                arrow.end_pt = PointI::new(100 + len, 100);
+                arrow.thickness = 4.0;
+                arrow.dpi_scale = 1.5;
+
+                // 确保 SweepFade / CubicRibbon 等在 4..34px 短弦长下不发生 clamp panic 且能命中
+                let mid = PointI::new(100 + len / 2, 100);
+                let hit = hit_test_elements(std::slice::from_ref(&arrow), mid, 8);
+                assert!(hit.is_some(), "short arrow len={len} style={style:?} should hit at midpoint");
+                if len < 8 {
+                    // < 8px 极短箭头点击中点应优先命中 Body（允许整体拖拽），点击远端外侧命中 RightBottom，起点外侧命中 LeftTop
+                    assert_eq!(hit.unwrap().handle, SelectionHandle::Body, "len={len} style={style:?}");
+                    let tip_hit = hit_test_elements(
+                        std::slice::from_ref(&arrow),
+                        PointI::new(100 + len + 4, 100),
+                        8,
+                    )
+                    .expect("tip hit");
+                    assert_eq!(tip_hit.handle, SelectionHandle::RightBottom);
+                    let start_hit = hit_test_elements(
+                        std::slice::from_ref(&arrow),
+                        PointI::new(96, 100),
+                        8,
+                    )
+                    .expect("start hit");
+                    assert_eq!(start_hit.handle, SelectionHandle::LeftTop);
+                }
+            }
+        }
     }
 }

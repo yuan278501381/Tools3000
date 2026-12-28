@@ -774,13 +774,7 @@ pub fn draw_collage_editor_scene_d2d(
                             &rounded_rect(rect_f(brc.left, brc.top, brc.right, brc.bottom), 6.0 * s),
                             &bg_br,
                         );
-                        let inner = RectF::new(
-                            brc.left + 4.5 * s,
-                            brc.top + 4.5 * s,
-                            brc.right - 4.5 * s,
-                            brc.bottom - 4.5 * s,
-                        );
-                        render_vector_icon_d2d(gfx, rt, icon_id, inner, fg_col, Some(1.4 * s));
+                        render_vector_icon_d2d(gfx, rt, icon_id, brc, fg_col, Some(1.4 * s));
                     }
                     if can_del {
                         rt.FillRoundedRectangle(

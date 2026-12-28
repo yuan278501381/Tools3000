@@ -13,29 +13,24 @@
 use serde_json::{Value, json};
 use t3k_capture_grab::{AspectRatioPreset, OverlayLifecycleState, OverlayModeKind};
 use t3k_capture_markup::{
-    DropdownType, MarkupColor, MarkupPreferences, MarkupTool, SliderPopupType, StylePopoverType,
-    TextColorTarget,
+    ArrowStyle, DropdownType, MarkupColor, MarkupPreferences, MarkupTool, SliderPopupType,
+    StylePopoverType, TextColorTarget, TextMarkupMode,
 };
 use t3k_graphics::{
-    ButtonPillState, CaptureHudPalette, ColorF, FloatingOverlayStyle, GlassBackdropContext,
-    GlassPanelStyle, HudAvoidanceEngine, HudPlacementConfig, MonitorWorkArea, PointF, RectF,
-    SurfaceMaterial, ThemePalette, VectorIconId, draw_button_pill, draw_glass_panel, draw_separator,
+    HudAvoidanceEngine, HudPlacementConfig, MonitorWorkArea, PointF, RectF, VectorIconId,
 };
-use t3k_graphics::vector_icons::{draw_custom_color_indicator, draw_preset_color_swatch};
-use t3k_system::RuntimeCapabilitiesSnapshot;
-use windows::Win32::Graphics::Direct2D::ID2D1RenderTarget;
 
 use crate::capture::inplace_translate_flow::InPlaceTranslateMode;
-use crate::capture::live_window::popover_widgets::{
-    draw_dropdown_chevron_d2d, draw_segmented_active_card_d2d, draw_segmented_track_d2d,
-};
 use crate::ipc_client::OverlayIpcClient;
-use crate::native_win::{
-    color_to_d2d, draw_themed_text_with_options_d2d, load_sandbox_config, rect_f_to_d2d,
-    render_vector_icon_d2d, TextDrawOptions,
-};
+use crate::native_win::load_sandbox_config;
 use crate::overlay_i18n::OverlayI18n;
-use crate::render::d2d::{SharedGraphics, TextAlign, TextParaAlign, TextWeight, rounded_rect};
+
+use crate::capture::live_window::toolbar_render::button_has_dropdown_indicator;
+#[cfg(test)]
+use crate::capture::live_window::toolbar_render::compute_toolbar_icon_target_rect;
+pub use crate::capture::live_window::toolbar_render::{
+    draw_dual_toolbar_d2d, hit_test_toolbar_button,
+};
 
 pub const DEFAULT_TOOLBAR_ORDER: &[&str] = &[
     "rect",
@@ -88,6 +83,8 @@ pub enum ToolbarCommand {
     OpenDropdown(DropdownType),
     SelectMosaicType(i32),
     ToggleEffectFreehand(bool),
+    SelectTextMarkupMode(TextMarkupMode),
+    ToggleCurveMode,
     ToggleTextBold,
     ToggleTextItalic,
     ToggleTextUnderline,
@@ -117,9 +114,33 @@ pub enum ToolbarCommand {
     RecordCycleFps,
     RecordCycleQuality,
     RecordToggleStudio,
+    RecordCycleClickEffect,
+    RecordToggleKeycast,
     RecordToggleMic,
     RecordToggleSys,
     RecordStartConfirm,
+}
+
+/// 录屏选区工具栏与美化额外实时会话状态（兼容既有 `ToolbarLayoutInput` 签名）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RecordToolbarExtras {
+    pub scope_idx: usize,
+    pub show_click_effects: bool,
+    pub zoom_effect_mode: i32,
+    pub include_keycast: bool,
+    pub beauty_shadow: bool,
+}
+
+impl Default for RecordToolbarExtras {
+    fn default() -> Self {
+        Self {
+            scope_idx: 0,
+            show_click_effects: false,
+            zoom_effect_mode: 0,
+            include_keycast: true,
+            beauty_shadow: true,
+        }
+    }
 }
 
 /// 工具栏可见按钮渲染与命中项。
@@ -428,7 +449,7 @@ pub fn localized_label_for_tool_id(id: &str) -> String {
 
 fn build_primary_specs(
     input: &ToolbarLayoutInput<'_>,
-    record_scope_idx: usize,
+    record_extras: RecordToolbarExtras,
 ) -> Vec<ToolbarButtonItem> {
     let i18n = OverlayI18n::global();
     if input.mode == OverlayModeKind::RecordRegion {
@@ -438,12 +459,24 @@ fn build_primary_specs(
             3 => "GIF",
             _ => "MP4",
         };
-        let scope_label = match record_scope_idx % 3 {
+        let scope_label = match record_extras.scope_idx % 3 {
             1 => i18n.tr("窗口", "Window"),
             2 => i18n.tr("全屏录", "Screen"),
             _ => i18n.tr("区域", "Region"),
         };
         let is_gif = input.record_format_idx == 3;
+        let auto_zoom_on = input.record_studio_mode && record_extras.zoom_effect_mode != 0;
+        let click_label = if !input.record_studio_mode {
+            i18n.tr("原样直出", "Raw Direct")
+        } else if auto_zoom_on && record_extras.show_click_effects {
+            i18n.tr("波纹+运镜", "Ripple+Zoom")
+        } else if auto_zoom_on {
+            i18n.tr("自动运镜", "Auto Zoom")
+        } else if record_extras.show_click_effects {
+            i18n.tr("点击波纹", "Click Ripple")
+        } else {
+            i18n.tr("演播室·无特效", "Studio · Raw")
+        };
         return vec![
             ToolbarButtonItem {
                 custom_id: "rec_scope",
@@ -524,6 +557,40 @@ fn build_primary_specs(
                 is_disabled: is_gif,
                 is_secondary: false,
                 separator_before: true,
+            },
+            ToolbarButtonItem {
+                custom_id: "rec_click_effect",
+                command: ToolbarCommand::RecordCycleClickEffect,
+                icon: None,
+                label: click_label,
+                tooltip: i18n.tr("鼠标自动运镜与点击波纹", "Auto Zoom & Click Ripple"),
+                swatch_color: None,
+                is_palette_indicator: false,
+                rect: RectF::default(),
+                is_active: input.record_studio_mode
+                    && (record_extras.show_click_effects || auto_zoom_on)
+                    && !is_gif,
+                is_confirm: false,
+                is_danger: false,
+                is_disabled: is_gif,
+                is_secondary: false,
+                separator_before: false,
+            },
+            ToolbarButtonItem {
+                custom_id: "rec_keycast",
+                command: ToolbarCommand::RecordToggleKeycast,
+                icon: Some(VectorIconId::ActionKeycast),
+                label: String::new(),
+                tooltip: i18n.tr("按键回显 (Keycast)", "Keycast Overlay"),
+                swatch_color: None,
+                is_palette_indicator: false,
+                rect: RectF::default(),
+                is_active: record_extras.include_keycast,
+                is_confirm: false,
+                is_danger: false,
+                is_disabled: false,
+                is_secondary: false,
+                separator_before: false,
             },
             ToolbarButtonItem {
                 custom_id: "rec_mic",
@@ -802,6 +869,7 @@ fn build_primary_specs(
 fn build_secondary_specs(
     input: &ToolbarLayoutInput<'_>,
     translate_mode: Option<InPlaceTranslateMode>,
+    beauty_shadow: bool,
 ) -> Vec<ToolbarButtonItem> {
     if input.mode == OverlayModeKind::RecordRegion {
         return Vec::new();
@@ -810,7 +878,7 @@ fn build_secondary_specs(
         if !input.beauty_enabled {
             return Vec::new();
         }
-        return build_beauty_secondary_specs(input);
+        return build_beauty_secondary_specs(input, beauty_shadow);
     };
 
     let i18n = OverlayI18n::global();
@@ -950,13 +1018,79 @@ fn build_secondary_specs(
             }
         }
         MarkupTool::Arrow | MarkupTool::CurvedArrow => {
-            push_palette(&mut specs);
+            let arrow_icon = match p.current_arrow_style {
+                ArrowStyle::Standard => VectorIconId::ToolArrowStandard,
+                ArrowStyle::Thin => VectorIconId::ToolArrowThin,
+                ArrowStyle::Tech => VectorIconId::ToolArrowWing,
+                ArrowStyle::DoubleEnded => VectorIconId::ToolArrowDouble,
+                ArrowStyle::SweepFade => VectorIconId::ToolArrowSweepFade,
+                ArrowStyle::CubicRibbon => VectorIconId::ToolArrowCubicRibbon,
+                ArrowStyle::HollowTapered => VectorIconId::ToolArrowHollowTapered,
+                ArrowStyle::SolidTapered => VectorIconId::ToolArrowSolidTapered,
+            };
+            let is_art_or_tapered = matches!(
+                p.current_arrow_style,
+                ArrowStyle::SweepFade
+                    | ArrowStyle::CubicRibbon
+                    | ArrowStyle::HollowTapered
+                    | ArrowStyle::SolidTapered
+            );
             specs.push(ToolbarButtonItem {
                 custom_id: "sec_arrow_style",
                 command: ToolbarCommand::OpenDropdown(DropdownType::ArrowStyle),
-                icon: Some(VectorIconId::ToolArrowStandard),
+                icon: Some(arrow_icon),
                 label: String::new(),
                 tooltip: i18n.tr("箭头样式", "Arrow Style"),
+                swatch_color: None,
+                is_palette_indicator: false,
+                rect: RectF::default(),
+                is_active: false,
+                is_confirm: false,
+                is_danger: false,
+                is_disabled: false,
+                is_secondary: true,
+                separator_before: false,
+            });
+            if !is_art_or_tapered {
+                specs.push(ToolbarButtonItem {
+                    custom_id: "sec_curve_mode",
+                    command: ToolbarCommand::ToggleCurveMode,
+                    icon: Some(VectorIconId::PropSmoothCurve),
+                    label: String::new(),
+                    tooltip: i18n.tr("平滑曲线", "Smooth Curve"),
+                    swatch_color: None,
+                    is_palette_indicator: false,
+                    rect: RectF::default(),
+                    is_active: p.current_smooth_curve || tool == MarkupTool::CurvedArrow,
+                    is_confirm: false,
+                    is_danger: false,
+                    is_disabled: false,
+                    is_secondary: true,
+                    separator_before: false,
+                });
+                specs.push(ToolbarButtonItem {
+                    custom_id: "sec_line_style",
+                    command: ToolbarCommand::OpenDropdown(DropdownType::LineStyle),
+                    icon: Some(VectorIconId::PropDashedLine),
+                    label: String::new(),
+                    tooltip: i18n.tr("线条样式", "Line Style"),
+                    swatch_color: None,
+                    is_palette_indicator: false,
+                    rect: RectF::default(),
+                    is_active: false,
+                    is_confirm: false,
+                    is_danger: false,
+                    is_disabled: false,
+                    is_secondary: true,
+                    separator_before: false,
+                });
+            }
+            specs.push(ToolbarButtonItem {
+                custom_id: "sec_stroke_w",
+                command: ToolbarCommand::OpenSlider(SliderPopupType::StrokeWidth),
+                icon: Some(VectorIconId::PropStrokeWidth),
+                label: format!("{}px", p.current_stroke_width.clamp(1, 32)),
+                tooltip: i18n.tr("调节线条粗细", "Adjust Stroke Width"),
                 swatch_color: None,
                 is_palette_indicator: false,
                 rect: RectF::default(),
@@ -983,6 +1117,41 @@ fn build_secondary_specs(
                 is_secondary: true,
                 separator_before: false,
             });
+            push_palette(&mut specs);
+        }
+        MarkupTool::Line | MarkupTool::DashedLine => {
+            specs.push(ToolbarButtonItem {
+                custom_id: "sec_curve_mode",
+                command: ToolbarCommand::ToggleCurveMode,
+                icon: Some(VectorIconId::PropSmoothCurve),
+                label: String::new(),
+                tooltip: i18n.tr("平滑曲线", "Smooth Curve"),
+                swatch_color: None,
+                is_palette_indicator: false,
+                rect: RectF::default(),
+                is_active: p.current_smooth_curve,
+                is_confirm: false,
+                is_danger: false,
+                is_disabled: false,
+                is_secondary: true,
+                separator_before: false,
+            });
+            specs.push(ToolbarButtonItem {
+                custom_id: "sec_line_style",
+                command: ToolbarCommand::OpenDropdown(DropdownType::LineStyle),
+                icon: Some(VectorIconId::PropDashedLine),
+                label: String::new(),
+                tooltip: i18n.tr("线条样式", "Line Style"),
+                swatch_color: None,
+                is_palette_indicator: false,
+                rect: RectF::default(),
+                is_active: false,
+                is_confirm: false,
+                is_danger: false,
+                is_disabled: false,
+                is_secondary: true,
+                separator_before: false,
+            });
             specs.push(ToolbarButtonItem {
                 custom_id: "sec_stroke_w",
                 command: ToolbarCommand::OpenSlider(SliderPopupType::StrokeWidth),
@@ -999,9 +1168,9 @@ fn build_secondary_specs(
                 is_secondary: true,
                 separator_before: false,
             });
-        }
-        MarkupTool::Line | MarkupTool::DashedLine | MarkupTool::Pen | MarkupTool::Highlight => {
             push_palette(&mut specs);
+        }
+        MarkupTool::Pen | MarkupTool::Highlight => {
             specs.push(ToolbarButtonItem {
                 custom_id: "sec_pen",
                 command: ToolbarCommand::SelectTool(MarkupTool::Pen),
@@ -1016,7 +1185,7 @@ fn build_secondary_specs(
                 is_danger: false,
                 is_disabled: false,
                 is_secondary: true,
-                separator_before: true,
+                separator_before: false,
             });
             specs.push(ToolbarButtonItem {
                 custom_id: "sec_highlight",
@@ -1034,6 +1203,105 @@ fn build_secondary_specs(
                 is_secondary: true,
                 separator_before: false,
             });
+            if tool == MarkupTool::Highlight {
+                specs.push(ToolbarButtonItem {
+                    custom_id: "sec_hl_text",
+                    command: ToolbarCommand::SelectTextMarkupMode(TextMarkupMode::Highlight),
+                    icon: Some(VectorIconId::TextMarkupHighlight),
+                    label: String::new(),
+                    tooltip: i18n.tr("文字荧光笔", "Text Highlight"),
+                    swatch_color: None,
+                    is_palette_indicator: false,
+                    rect: RectF::default(),
+                    is_active: p.current_text_markup_mode == TextMarkupMode::Highlight,
+                    is_confirm: false,
+                    is_danger: false,
+                    is_disabled: false,
+                    is_secondary: true,
+                    separator_before: true,
+                });
+                specs.push(ToolbarButtonItem {
+                    custom_id: "sec_hl_wavy",
+                    command: ToolbarCommand::SelectTextMarkupMode(TextMarkupMode::WavyUnderline),
+                    icon: Some(VectorIconId::TextMarkupWavy),
+                    label: String::new(),
+                    tooltip: i18n.tr("波浪线", "Wavy Underline"),
+                    swatch_color: None,
+                    is_palette_indicator: false,
+                    rect: RectF::default(),
+                    is_active: p.current_text_markup_mode == TextMarkupMode::WavyUnderline,
+                    is_confirm: false,
+                    is_danger: false,
+                    is_disabled: false,
+                    is_secondary: true,
+                    separator_before: false,
+                });
+                specs.push(ToolbarButtonItem {
+                    custom_id: "sec_hl_line",
+                    command: ToolbarCommand::SelectTextMarkupMode(TextMarkupMode::StraightUnderline),
+                    icon: Some(VectorIconId::TextMarkupUnderline),
+                    label: String::new(),
+                    tooltip: i18n.tr("下划线", "Underline"),
+                    swatch_color: None,
+                    is_palette_indicator: false,
+                    rect: RectF::default(),
+                    is_active: p.current_text_markup_mode == TextMarkupMode::StraightUnderline,
+                    is_confirm: false,
+                    is_danger: false,
+                    is_disabled: false,
+                    is_secondary: true,
+                    separator_before: false,
+                });
+                specs.push(ToolbarButtonItem {
+                    custom_id: "sec_hl_rect",
+                    command: ToolbarCommand::SelectTextMarkupMode(TextMarkupMode::RectRegion),
+                    icon: Some(VectorIconId::ToolRectangle),
+                    label: String::new(),
+                    tooltip: i18n.tr("矩形高亮", "Rect Highlight"),
+                    swatch_color: None,
+                    is_palette_indicator: false,
+                    rect: RectF::default(),
+                    is_active: p.current_text_markup_mode == TextMarkupMode::RectRegion,
+                    is_confirm: false,
+                    is_danger: false,
+                    is_disabled: false,
+                    is_secondary: true,
+                    separator_before: false,
+                });
+            } else {
+                specs.push(ToolbarButtonItem {
+                    custom_id: "sec_curve_mode",
+                    command: ToolbarCommand::ToggleCurveMode,
+                    icon: Some(VectorIconId::PropSmoothCurve),
+                    label: String::new(),
+                    tooltip: i18n.tr("平滑曲线", "Smooth Curve"),
+                    swatch_color: None,
+                    is_palette_indicator: false,
+                    rect: RectF::default(),
+                    is_active: p.current_smooth_curve,
+                    is_confirm: false,
+                    is_danger: false,
+                    is_disabled: false,
+                    is_secondary: true,
+                    separator_before: true,
+                });
+                specs.push(ToolbarButtonItem {
+                    custom_id: "sec_line_style",
+                    command: ToolbarCommand::OpenDropdown(DropdownType::LineStyle),
+                    icon: Some(VectorIconId::PropDashedLine),
+                    label: String::new(),
+                    tooltip: i18n.tr("线条样式", "Line Style"),
+                    swatch_color: None,
+                    is_palette_indicator: false,
+                    rect: RectF::default(),
+                    is_active: false,
+                    is_confirm: false,
+                    is_danger: false,
+                    is_disabled: false,
+                    is_secondary: true,
+                    separator_before: false,
+                });
+            }
             specs.push(ToolbarButtonItem {
                 custom_id: "sec_stroke_w",
                 command: ToolbarCommand::OpenSlider(SliderPopupType::StrokeWidth),
@@ -1050,6 +1318,7 @@ fn build_secondary_specs(
                 is_secondary: true,
                 separator_before: true,
             });
+            push_palette(&mut specs);
         }
         MarkupTool::Text | MarkupTool::CurvedText | MarkupTool::TextReplace => {
             specs.push(ToolbarButtonItem {
@@ -1354,22 +1623,96 @@ fn build_secondary_specs(
                 separator_before: false,
             });
         }
-        _ => {
+        MarkupTool::Inpaint => {
             specs.push(ToolbarButtonItem {
-                custom_id: "sec_clear",
-                command: ToolbarCommand::ClearAnnotations,
-                icon: Some(VectorIconId::ActionClear),
+                custom_id: "sec_eff_rect",
+                command: ToolbarCommand::ToggleEffectFreehand(false),
+                icon: Some(VectorIconId::ToolRectangle),
                 label: String::new(),
-                tooltip: i18n.tr("清空标注", "Clear Annotations"),
+                tooltip: i18n.tr("矩形框", "Rectangle"),
+                swatch_color: None,
+                is_palette_indicator: false,
+                rect: RectF::default(),
+                is_active: !p.effect_freehand_mode,
+                is_confirm: false,
+                is_danger: false,
+                is_disabled: false,
+                is_secondary: true,
+                separator_before: false,
+            });
+            specs.push(ToolbarButtonItem {
+                custom_id: "sec_eff_brush",
+                command: ToolbarCommand::ToggleEffectFreehand(true),
+                icon: Some(VectorIconId::PropEffectBrush),
+                label: String::new(),
+                tooltip: i18n.tr("自由涂抹", "Freehand"),
+                swatch_color: None,
+                is_palette_indicator: false,
+                rect: RectF::default(),
+                is_active: p.effect_freehand_mode,
+                is_confirm: false,
+                is_danger: false,
+                is_disabled: false,
+                is_secondary: true,
+                separator_before: false,
+            });
+            let disp_w = if p.effect_freehand_mode {
+                p.effect_brush_width.clamp(8, 64)
+            } else {
+                p.current_stroke_width.clamp(2, 32)
+            };
+            specs.push(ToolbarButtonItem {
+                custom_id: "sec_inpaint_sz",
+                command: ToolbarCommand::OpenSlider(SliderPopupType::MosaicBlockSize),
+                icon: Some(VectorIconId::PropStrokeWidth),
+                label: format!("{disp_w}px"),
+                tooltip: i18n.tr("消除笔半径", "Inpaint Radius"),
                 swatch_color: None,
                 is_palette_indicator: false,
                 rect: RectF::default(),
                 is_active: false,
                 is_confirm: false,
-                is_danger: true,
-                is_disabled: !input.has_annotations,
+                is_danger: false,
+                is_disabled: false,
+                is_secondary: true,
+                separator_before: true,
+            });
+        }
+        MarkupTool::Eraser => {
+            specs.push(ToolbarButtonItem {
+                custom_id: "sec_eraser_sz",
+                command: ToolbarCommand::OpenSlider(SliderPopupType::StrokeWidth),
+                icon: Some(VectorIconId::ToolEraser),
+                label: format!("{}px", p.eraser_radius.clamp(8, 60)),
+                tooltip: i18n.tr("橡皮擦半径", "Eraser Radius"),
+                swatch_color: None,
+                is_palette_indicator: false,
+                rect: RectF::default(),
+                is_active: false,
+                is_confirm: false,
+                is_danger: false,
+                is_disabled: false,
                 is_secondary: true,
                 separator_before: false,
+            });
+        }
+        MarkupTool::Watermark => {
+            push_palette(&mut specs);
+            specs.push(ToolbarButtonItem {
+                custom_id: "sec_wm_sz",
+                command: ToolbarCommand::OpenSlider(SliderPopupType::StrokeWidth),
+                icon: Some(VectorIconId::PropFontSize),
+                label: format!("{}px", p.current_stroke_width.clamp(8, 64)),
+                tooltip: i18n.tr("水印大小", "Watermark Size"),
+                swatch_color: None,
+                is_palette_indicator: false,
+                rect: RectF::default(),
+                is_active: false,
+                is_confirm: false,
+                is_danger: false,
+                is_disabled: false,
+                is_secondary: true,
+                separator_before: true,
             });
         }
     }
@@ -1399,12 +1742,15 @@ fn build_secondary_specs(
     }
 
     if input.beauty_enabled {
-        specs.extend(build_beauty_secondary_specs(input));
+        specs.extend(build_beauty_secondary_specs(input, beauty_shadow));
     }
     specs
 }
 
-fn build_beauty_secondary_specs(input: &ToolbarLayoutInput<'_>) -> Vec<ToolbarButtonItem> {
+fn build_beauty_secondary_specs(
+    input: &ToolbarLayoutInput<'_>,
+    beauty_shadow: bool,
+) -> Vec<ToolbarButtonItem> {
     let i18n = OverlayI18n::global();
     vec![
         ToolbarButtonItem {
@@ -1464,7 +1810,7 @@ fn build_beauty_secondary_specs(input: &ToolbarLayoutInput<'_>) -> Vec<ToolbarBu
             swatch_color: None,
             is_palette_indicator: false,
             rect: RectF::default(),
-            is_active: true,
+            is_active: beauty_shadow,
             is_confirm: false,
             is_danger: false,
             is_disabled: false,
@@ -1474,40 +1820,9 @@ fn build_beauty_secondary_specs(input: &ToolbarLayoutInput<'_>) -> Vec<ToolbarBu
     ]
 }
 
-fn measure_button_width(btn: &ToolbarButtonItem, scale: f32) -> f32 {
-    let has_chevron = button_has_dropdown_indicator(&btn.command);
-    if !btn.label.is_empty() {
-        let char_w = (btn.label.chars().count() as f32) * 7.8 + 16.0;
-        let icon_extra = if btn.icon.is_some() { 18.0 } else { 0.0 };
-        let chev_extra = if has_chevron { 8.0 } else { 0.0 };
-        return ((char_w + icon_extra + chev_extra).max(40.0)) * scale;
-    }
-    if btn.swatch_color.is_some() || btn.is_palette_indicator {
-        return 24.0 * scale;
-    }
-    if btn.is_confirm {
-        return 38.0 * scale;
-    }
-    if has_chevron {
-        return 35.0 * scale;
-    }
-    32.0 * scale
-}
-
-#[inline]
-fn button_has_dropdown_indicator(cmd: &ToolbarCommand) -> bool {
-    matches!(
-        cmd,
-        ToolbarCommand::OpenDropdown(_)
-            | ToolbarCommand::OpenStylePopover(_)
-            | ToolbarCommand::OpenSlider(_)
-            | ToolbarCommand::ToggleAspectRatioPopup
-    )
-}
-
 /// 计算双行微晶工具栏精确排版（支持 `HudAvoidanceEngine::solve_placement_multi_monitor` 与 RTL 镜像）。
 pub fn solve_toolbar_layout(input: &ToolbarLayoutInput<'_>) -> CaptureToolbarLayoutResult {
-    solve_toolbar_layout_with_session(input, 0, None)
+    solve_toolbar_layout_with_record_extras(input, RecordToolbarExtras::default(), None)
 }
 
 /// 携带录屏作用域索引与原位译文三态模式的工具栏布局求解器。
@@ -1516,8 +1831,24 @@ pub fn solve_toolbar_layout_with_session(
     record_scope_idx: usize,
     translate_mode: Option<InPlaceTranslateMode>,
 ) -> CaptureToolbarLayoutResult {
-    let mut primary = build_primary_specs(input, record_scope_idx);
-    let mut secondary = build_secondary_specs(input, translate_mode);
+    solve_toolbar_layout_with_record_extras(
+        input,
+        RecordToolbarExtras {
+            scope_idx: record_scope_idx,
+            ..Default::default()
+        },
+        translate_mode,
+    )
+}
+
+/// 携带完整录屏会话特效/Keycast 状态与原位译文三态模式的工具栏布局求解器。
+pub fn solve_toolbar_layout_with_record_extras(
+    input: &ToolbarLayoutInput<'_>,
+    record_extras: RecordToolbarExtras,
+    translate_mode: Option<InPlaceTranslateMode>,
+) -> CaptureToolbarLayoutResult {
+    let mut primary = build_primary_specs(input, record_extras);
+    let mut secondary = build_secondary_specs(input, translate_mode, record_extras.beauty_shadow);
     if primary.is_empty() {
         return CaptureToolbarLayoutResult::default();
     }
@@ -1675,359 +2006,30 @@ pub fn solve_toolbar_layout_with_session(
     }
 }
 
-/// 使用 `FloatingGlassBar` 与 `VectorIconGeometryCache` 在 D2D RenderTarget 上渲染双行微晶工具栏与悬停提示。
-#[allow(clippy::too_many_arguments)]
-pub fn draw_dual_toolbar_d2d(
-    gfx: &SharedGraphics,
-    rt: &ID2D1RenderTarget,
-    origin_offset: (f32, f32),
-    layout: &CaptureToolbarLayoutResult,
-    cursor_screen: (i32, i32),
-    palette: &ThemePalette,
-    floating_style: FloatingOverlayStyle,
-    material: SurfaceMaterial,
-    backdrop: Option<&GlassBackdropContext>,
-    caps: &RuntimeCapabilitiesSnapshot,
-    prefs: &MarkupPreferences,
-) {
-    if !layout.primary_rect.is_valid() {
-        return;
+fn measure_button_width(btn: &ToolbarButtonItem, scale: f32) -> f32 {
+    let has_chevron = button_has_dropdown_indicator(&btn.command);
+    if !btn.label.is_empty() {
+        let char_w = (btn.label.chars().count() as f32) * 7.8 + 16.0;
+        let icon_extra = if btn.icon.is_some() { 18.0 } else { 0.0 };
+        let chev_extra = if has_chevron { 8.0 } else { 0.0 };
+        return ((char_w + icon_extra + chev_extra).max(40.0)) * scale;
     }
-    let scale = layout.ui_scale.max(1.0);
-    let to_local = |r: RectF| -> RectF {
-        RectF::new(
-            r.left + origin_offset.0,
-            r.top + origin_offset.1,
-            r.right + origin_offset.0,
-            r.bottom + origin_offset.1,
-        )
-    };
-
-    let gp_style = GlassPanelStyle {
-        is_dark: palette.is_dark,
-        shadow_scale: scale,
-        fast_interactive_mode: caps.is_software_adapter,
-        overlay_style: floating_style,
-        material,
-    };
-
-    let primary_local = to_local(layout.primary_rect);
-    draw_glass_panel(
-        rt,
-        primary_local,
-        12.5 * scale,
-        &gp_style,
-        palette,
-        backdrop,
-        caps.transparency_enabled,
-    );
-
-    // 2x3 拖拽手柄六点
-    let grip_local = to_local(layout.grip_rect);
-    let cursor_pt = PointF::new(cursor_screen.0 as f32, cursor_screen.1 as f32);
-    let grip_hover = layout.grip_rect.contains_point(cursor_pt);
-    let grip_col = if grip_hover {
-        palette.grip_dot_hover
-    } else {
-        palette.grip_dot_idle
-    };
-    if let Ok(br) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(grip_col), None) } {
-        let cx = (grip_local.left + grip_local.right) * 0.5;
-        let cy = (grip_local.top + grip_local.bottom) * 0.5;
-        let r = 1.15 * scale;
-        for row in [-1, 0, 1] {
-            let dy = cy + (row as f32) * 4.8 * scale;
-            for col in [-1.0f32, 1.0f32] {
-                unsafe {
-                    rt.FillEllipse(
-                        &t3k_graphics::d2d_ellipse(PointF::new(cx + col * 2.2 * scale, dy), r, r),
-                        &br,
-                    );
-                }
-            }
-        }
+    if btn.swatch_color.is_some() || btn.is_palette_indicator {
+        return 24.0 * scale;
     }
-
-    let mut hovered_tip: Option<(RectF, String)> = None;
-    let draw_buttons = |buttons: &[ToolbarButtonItem], hovered_tip: &mut Option<(RectF, String)>| {
-        // 为连续的模式切换按钮（如画笔/荧光笔、马赛克/模糊、文本模式等）绘制 Apple Segmented Control 内凹轨道
-        let mut seg_start: Option<usize> = None;
-        for i in 0..=buttons.len() {
-            let is_seg = i < buttons.len()
-                && buttons[i].is_secondary
-                && matches!(buttons[i].command, ToolbarCommand::SelectTool(_));
-            if is_seg {
-                if seg_start.is_none() {
-                    seg_start = Some(i);
-                }
-            } else if let Some(s) = seg_start.take() {
-                if i - s >= 2 {
-                    let first = to_local(buttons[s].rect);
-                    let last = to_local(buttons[i - 1].rect);
-                    let track = RectF::new(
-                        first.left.min(last.left) - 2.0 * scale,
-                        first.top.min(last.top) - 1.5 * scale,
-                        first.right.max(last.right) + 2.0 * scale,
-                        first.bottom.max(last.bottom) + 1.5 * scale,
-                    );
-                    draw_segmented_track_d2d(rt, track, 7.8 * scale, scale, palette.is_dark);
-                }
-            }
-        }
-
-        for (idx, btn) in buttons.iter().enumerate() {
-            let local_rc = to_local(btn.rect);
-            if btn.separator_before && idx > 0 {
-                let sep_x = if OverlayI18n::global().is_rtl() {
-                    local_rc.right + 4.0 * scale
-                } else {
-                    local_rc.left - 4.0 * scale
-                };
-                draw_separator(
-                    rt,
-                    sep_x,
-                    local_rc.top + 5.5 * scale,
-                    local_rc.bottom - 5.5 * scale,
-                    1.0,
-                    palette.is_dark,
-                );
-            }
-
-            let is_hovered = !btn.is_disabled && btn.rect.contains_point(cursor_pt);
-            if is_hovered && !btn.tooltip.is_empty() {
-                *hovered_tip = Some((local_rc, btn.tooltip.clone()));
-            }
-
-            if let Some(swatch) = btn.swatch_color {
-                draw_preset_color_swatch(
-                    rt,
-                    local_rc,
-                    swatch.to_color_f(),
-                    scale * 0.88,
-                    is_hovered || btn.is_active,
-                    None,
-                );
-                continue;
-            }
-            if btn.is_palette_indicator {
-                draw_custom_color_indicator(
-                    rt,
-                    local_rc,
-                    prefs.current_color.to_color_f(),
-                    scale * 0.92,
-                    palette.is_dark,
-                    prefs.has_custom_color,
-                );
-                continue;
-            }
-
-            let in_secondary_seg =
-                btn.is_secondary && matches!(btn.command, ToolbarCommand::SelectTool(_));
-            if in_secondary_seg && btn.is_active {
-                draw_segmented_active_card_d2d(rt, local_rc, 6.5 * scale, scale, palette.is_dark);
-            } else {
-                draw_button_pill(
-                    rt,
-                    local_rc,
-                    7.5 * scale,
-                    &ButtonPillState {
-                        is_hovered,
-                        is_active: btn.is_active,
-                        is_danger: btn.is_danger,
-                        is_confirm: btn.is_confirm,
-                        alpha: if btn.is_disabled { 0.35 } else { 1.0 },
-                    },
-                    palette,
-                );
-            }
-
-            let fg = if btn.is_disabled {
-                palette.muted_text.with_alpha(0.42)
-            } else if btn.is_confirm {
-                palette.on_accent
-            } else if btn.is_danger && is_hovered {
-                palette.danger_text
-            } else if btn.is_active {
-                palette.accent_text
-            } else if is_hovered {
-                palette.icon_hover
-            } else {
-                palette.icon_default
-            };
-
-            let has_chevron = button_has_dropdown_indicator(&btn.command);
-            if let Some(icon) = btn.icon {
-                let icon_rc = if btn.label.is_empty() {
-                    // 1:1 对齐 CaptureRendererToolbar.cpp 黄金光学留白（17.5px 居中，不撑爆按钮）
-                    let opt = (17.5 * scale)
-                        .min(local_rc.width() - 8.0 * scale)
-                        .min(local_rc.height() - 8.0 * scale)
-                        .max(12.0 * scale);
-                    let shift_x = if has_chevron { -2.2 * scale } else { 0.0 };
-                    let cx = (local_rc.left + local_rc.right) * 0.5 + shift_x;
-                    let cy = (local_rc.top + local_rc.bottom) * 0.5;
-                    RectF::from_xywh(cx - opt * 0.5, cy - opt * 0.5, opt, opt)
-                } else {
-                    let opt = (15.5 * scale).min(local_rc.height() - 8.0 * scale).max(11.0 * scale);
-                    let cy = (local_rc.top + local_rc.bottom) * 0.5;
-                    RectF::from_xywh(local_rc.left + 6.0 * scale, cy - opt * 0.5, opt, opt)
-                };
-                render_vector_icon_d2d(gfx, rt, icon, icon_rc, fg, None);
-            }
-            if !btn.label.is_empty() {
-                let right_pad = if has_chevron { 11.0 * scale } else { 4.5 * scale };
-                let text_rc = if btn.icon.is_some() {
-                    RectF::new(
-                        local_rc.left + 22.0 * scale,
-                        local_rc.top,
-                        local_rc.right - right_pad,
-                        local_rc.bottom,
-                    )
-                } else {
-                    RectF::new(
-                        local_rc.left + 4.0 * scale,
-                        local_rc.top,
-                        local_rc.right - right_pad,
-                        local_rc.bottom,
-                    )
-                };
-                draw_themed_text_with_options_d2d(
-                    gfx,
-                    rt,
-                    &btn.label,
-                    text_rc,
-                    fg,
-                    11.8,
-                    TextWeight::SemiBold,
-                    TextAlign::Center,
-                    TextParaAlign::Center,
-                    &TextDrawOptions {
-                        respect_text_scale: false,
-                        wrap: false,
-                        ellipsis: true,
-                        ..Default::default()
-                    },
-                );
-            }
-            if has_chevron {
-                let chev_col = if is_hovered || btn.is_active {
-                    fg
-                } else {
-                    palette.muted_text
-                };
-                draw_dropdown_chevron_d2d(
-                    gfx,
-                    rt,
-                    local_rc.right - 6.0 * scale,
-                    (local_rc.top + local_rc.bottom) * 0.5 + 1.0 * scale,
-                    scale,
-                    chev_col,
-                );
-            }
-        }
-    };
-
-    draw_buttons(&layout.primary_buttons, &mut hovered_tip);
-
-    if layout.secondary_rect.is_valid() && !layout.secondary_buttons.is_empty() {
-        let sec_local = to_local(layout.secondary_rect);
-        draw_glass_panel(
-            rt,
-            sec_local,
-            12.0 * scale,
-            &gp_style,
-            palette,
-            backdrop,
-            caps.transparency_enabled,
-        );
-        draw_buttons(&layout.secondary_buttons, &mut hovered_tip);
+    if btn.is_confirm {
+        return 38.0 * scale;
     }
-
-    // 高定悬停气泡 Tooltip（1px 细高光边框 + 柔和底影 + 顶部不越界）
-    if let Some((btn_rc, tip)) = hovered_tip {
-        let tip_w = ((tip.chars().count() as f32) * 11.8 + 22.0).clamp(56.0, 240.0) * scale;
-        let tip_h = 26.0 * scale;
-        let tip_x = (btn_rc.left + btn_rc.right - tip_w) * 0.5;
-        let tip_y = if btn_rc.top - tip_h - 9.0 * scale >= 6.0 * scale {
-            btn_rc.top - tip_h - 9.0 * scale
-        } else {
-            btn_rc.bottom + 9.0 * scale
-        };
-        let tip_rc = RectF::from_xywh(tip_x.max(6.0 * scale), tip_y, tip_w, tip_h);
-        if let Ok(sh) = unsafe {
-            rt.CreateSolidColorBrush(&color_to_d2d(ColorF::rgba(0.0, 0.0, 0.0, 0.24)), None)
-        } {
-            let sh_rc = RectF::new(
-                tip_rc.left - 1.0 * scale,
-                tip_rc.top + 1.5 * scale,
-                tip_rc.right + 1.0 * scale,
-                tip_rc.bottom + 2.5 * scale,
-            );
-            unsafe {
-                rt.FillRoundedRectangle(&rounded_rect(rect_f_to_d2d(sh_rc), 7.5 * scale), &sh);
-            }
-        }
-        if let Ok(bg) = unsafe {
-            rt.CreateSolidColorBrush(&color_to_d2d(CaptureHudPalette::SHORTCUT_PANEL_BG), None)
-        } {
-            unsafe {
-                rt.FillRoundedRectangle(&rounded_rect(rect_f_to_d2d(tip_rc), 7.0 * scale), &bg);
-            }
-            if let Ok(rim) = unsafe {
-                rt.CreateSolidColorBrush(&color_to_d2d(ColorF::rgba(1.0, 1.0, 1.0, 0.16)), None)
-            } {
-                unsafe {
-                    rt.DrawRoundedRectangle(
-                        &rounded_rect(rect_f_to_d2d(tip_rc), 7.0 * scale),
-                        &rim,
-                        0.9 * scale,
-                        None,
-                    );
-                }
-            }
-            draw_themed_text_with_options_d2d(
-                gfx,
-                rt,
-                &tip,
-                tip_rc,
-                ColorF::WHITE,
-                11.8,
-                TextWeight::Medium,
-                TextAlign::Center,
-                TextParaAlign::Center,
-                &TextDrawOptions {
-                    respect_text_scale: false,
-                    wrap: false,
-                    ellipsis: true,
-                    ..Default::default()
-                },
-            );
-        }
+    if has_chevron {
+        return 35.0 * scale;
     }
-}
-
-/// 命中测试工具栏按钮索引（返回按钮的 `ToolbarCommand`）。
-pub fn hit_test_toolbar_button(
-    layout: &CaptureToolbarLayoutResult,
-    pt_screen: (i32, i32),
-) -> Option<(usize, ToolbarButtonItem)> {
-    let p = PointF::new(pt_screen.0 as f32, pt_screen.1 as f32);
-    for (idx, btn) in layout.primary_buttons.iter().enumerate() {
-        if !btn.is_disabled && btn.rect.contains_point(p) {
-            return Some((idx, btn.clone()));
-        }
-    }
-    for (idx, btn) in layout.secondary_buttons.iter().enumerate() {
-        if !btn.is_disabled && btn.rect.contains_point(p) {
-            return Some((idx, btn.clone()));
-        }
-    }
-    None
+    32.0 * scale
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use t3k_graphics::vector_icons::VectorIconGeometryCache;
 
     #[test]
     fn toolbar_custom_order_presets_and_rtl_layout_work() {
@@ -2072,5 +2074,79 @@ mod tests {
         assert!(layout.secondary_rect.is_valid());
         assert!(!layout.primary_buttons.is_empty());
         assert!(!layout.secondary_buttons.is_empty());
+
+        // 校验工具栏图标不再双重乘 0.63 缩水，实际光学边长 >= 16.0 * scale
+        for btn in &layout.primary_buttons {
+            if btn.icon.is_some() {
+                let target = compute_toolbar_icon_target_rect(
+                    btn.rect,
+                    !btn.label.is_empty(),
+                    button_has_dropdown_indicator(&btn.command),
+                    layout.ui_scale,
+                );
+                let optical = VectorIconGeometryCache::optical_icon_side(target);
+                assert!(
+                    optical >= 16.0 * layout.ui_scale,
+                    "button {} optical size {} < 16.0 * scale",
+                    btn.custom_id,
+                    optical
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn record_region_toolbar_includes_click_effect_and_keycast_buttons() {
+        let prefs = MarkupPreferences::default();
+        let monitors = [MonitorWorkArea::new(RectF::new(0.0, 0.0, 1920.0, 1040.0), 1.0)];
+        let layout = solve_toolbar_layout_with_record_extras(
+            &ToolbarLayoutInput {
+                selection: t3k_graphics::RectI::new(200, 150, 1000, 750),
+                mode: OverlayModeKind::RecordRegion,
+                lifecycle: OverlayLifecycleState::Selected,
+                active_tool: None,
+                prefs: &prefs,
+                can_undo: false,
+                can_redo: false,
+                has_annotations: false,
+                beauty_enabled: false,
+                watermark_enabled: false,
+                aspect_ratio: AspectRatioPreset::Free,
+                toolbar_order: &[],
+                toolbar_hidden: &[],
+                has_custom_origin: false,
+                custom_origin: PointF::default(),
+                monitors: &monitors,
+                is_customizer_open: false,
+                record_format_idx: 0,
+                record_fps: 30,
+                record_bitrate_mbps: 8,
+                record_studio_mode: true,
+                record_mic: true,
+                record_sys: true,
+            },
+            RecordToolbarExtras {
+                scope_idx: 0,
+                show_click_effects: true,
+                zoom_effect_mode: 1,
+                include_keycast: true,
+                beauty_shadow: true,
+            },
+            None,
+        );
+        assert!(
+            layout
+                .primary_buttons
+                .iter()
+                .any(|b| b.command == ToolbarCommand::RecordCycleClickEffect),
+            "RecordRegion must include RecordCycleClickEffect button"
+        );
+        assert!(
+            layout
+                .primary_buttons
+                .iter()
+                .any(|b| b.command == ToolbarCommand::RecordToggleKeycast && b.is_active),
+            "RecordRegion must include active RecordToggleKeycast button"
+        );
     }
 }

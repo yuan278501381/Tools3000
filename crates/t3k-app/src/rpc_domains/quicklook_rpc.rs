@@ -5,10 +5,11 @@ use std::process::Command;
 
 use serde_json::{Value, json};
 use t3k_extension_sdk::{RpcError, RpcRequest};
+use t3k_system::shell_integration::{ShellContextConfig, ShellIntegrationManager};
 
 use crate::composition::HostCompositionRoot;
 use crate::managed_registry::{ResidentRole, WorkerMode};
-use crate::settings_compat_rpc::patch_domain_object;
+use crate::settings_compat_rpc::{get_domain_object, patch_domain_object};
 
 use super::{
     copy_unicode_text_safely, dispatch_p4_worker_job, encode_base64_bytes, monotonic_now_ms,
@@ -530,8 +531,36 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
     let cfg_upd = root.config();
     let sync_upd = root.domain_sync();
     let comp_upd = root.compliance();
+    let ns_upd = root.namespace().clone();
     root.register_host_fn("quicklook.updateSettings", move |req| {
-        patch_domain_object(&comp_upd, &cfg_upd, &sync_upd, "/quickLook", &req.payload)
+        let mut resp = patch_domain_object(&comp_upd, &cfg_upd, &sync_upd, "/quickLook", &req.payload)?;
+        let ctx_preview_req = req
+            .payload
+            .pointer("/adapters/contextMenuPreview")
+            .and_then(Value::as_bool);
+        if let Some(enabled) = ctx_preview_req {
+            let _ = cfg_upd.set_value("/general/shellMenu/quickLookPreview", json!(enabled));
+            sync_upd.on_config_key_changed("/general/shellMenu/quickLookPreview");
+            let merged = get_domain_object(&cfg_upd, "/general/shellMenu");
+            let mut shell_cfg: ShellContextConfig = serde_json::from_value(merged).unwrap_or_default();
+            shell_cfg.quick_look_preview = enabled;
+            let dry_run = req
+                .payload
+                .get("dryRunForTest")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+                || ns_upd.prefix != t3k_isolation::constants::PROD_NAMESPACE_PREFIX;
+            let exe_path =
+                crate::supervisor::resolve_host_bin_dir().join(crate::managed_registry::EXE_HOST_CORE);
+            if let Ok(report) =
+                ShellIntegrationManager::sync_all_for_config(&shell_cfg, &exe_path, None, dry_run)
+                && let Some(obj) = resp.as_object_mut()
+            {
+                obj.insert("contextMenuPreview".to_string(), json!(enabled));
+                obj.insert("shellSync".to_string(), json!(report));
+            }
+        }
+        Ok(resp)
     })?;
 
     let reg_vc = root.registry();
@@ -654,5 +683,37 @@ mod tests {
         assert!(!s.desktop360);
         assert!(s.file_dialog);
         assert!(!s.xyplorer);
+    }
+
+    #[test]
+    fn quicklook_context_menu_preview_adapter_roundtrips_with_shell_integration() {
+        let root = crate::settings_compat_rpc::tests::make_test_root("QlCtxPreview");
+        let upd = root.dispatch_rpc(RpcRequest {
+            method: "quicklook.updateSettings".to_string(),
+            trace_id: "ql-ctx-1".to_string(),
+            payload: json!({
+                "adapters": { "contextMenuPreview": true },
+                "dryRunForTest": true,
+            }),
+        });
+        assert!(upd.ok);
+        let udata = upd.data.unwrap();
+        assert_eq!(udata["contextMenuPreview"], json!(true));
+        assert!(udata["shellSync"].is_object());
+        assert_eq!(
+            root.config().get_value("/general/shellMenu/quickLookPreview"),
+            Some(json!(true))
+        );
+
+        let get_res = root.dispatch_rpc(RpcRequest {
+            method: "quicklook.getSettings".to_string(),
+            trace_id: "ql-ctx-2".to_string(),
+            payload: json!({}),
+        });
+        assert!(get_res.ok);
+        assert_eq!(
+            get_res.data.unwrap().pointer("/adapters/contextMenuPreview"),
+            Some(&json!(true))
+        );
     }
 }

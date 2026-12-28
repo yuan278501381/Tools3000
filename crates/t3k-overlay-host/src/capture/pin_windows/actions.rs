@@ -26,11 +26,13 @@ use crate::capture::inplace_translate_flow::{
     run_text_replace_apply, spawn_inplace_translate_async,
 };
 use crate::capture::pin_window_native::{
-    destroy_pin_host_windows, hide_pin_context_menu_window, mark_pin_note_popup_closed,
-    refresh_global_group_bar_window, show_pin_note_popup_window, sync_pin_border_chrome,
-    sync_pin_context_menu, sync_pin_floating_bar, sync_pin_fold_peek_window, sync_pin_main_window,
-    sync_pin_note_caption_window, sync_pin_translate_bar_window, write_unicode_text_to_clipboard,
+    context_menu::sync_pin_context_menu_with_counts, destroy_pin_host_windows,
+    hide_pin_context_menu_window, mark_pin_note_popup_closed, refresh_global_group_bar_window,
+    show_pin_note_popup_window, sync_pin_border_chrome, sync_pin_floating_bar,
+    sync_pin_fold_peek_window, sync_pin_main_window, sync_pin_note_caption_window,
+    sync_pin_note_caption_window_fast, sync_pin_translate_bar_window, write_unicode_text_to_clipboard,
 };
+use crate::ipc_client::OverlayIpcClient;
 use crate::native_win::{
     compute_effective_ui_scale_for_point, hide_native_window, now_epoch_ms,
     resolve_capture_save_dir, write_image_to_clipboard_dib,
@@ -115,6 +117,12 @@ pub fn handle_pin_drag_move_with_mods(
         }
         if inst.translate_bar.visible && !inst.collapsed {
             let _ = sync_pin_translate_bar_window(inst);
+        }
+        if inst.note_caption.visible
+            && !inst.note_caption.caption.trim().is_empty()
+            && !inst.collapsed
+        {
+            let _ = sync_pin_note_caption_window_fast(inst);
         }
         sync_pin_metadata_throttled(inst, false);
     }
@@ -566,12 +574,20 @@ pub fn finish_modeless_pin_edit(pin_id: u64, updated_image: Option<ImageBuf>) {
 
 pub fn open_pin_context_menu(pin_id: u64, x: i32, y: i32) {
     let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+    let mut counts = [0usize; 7];
+    for p in reg.instances.values() {
+        if let Ok(g) = p.group_id.parse::<usize>()
+            && (1..=6).contains(&g)
+        {
+            counts[g] += 1;
+        }
+    }
     if let Some(inst) = reg.instances.get_mut(&pin_id) {
         inst.context_menu.screen_x = x;
         inst.context_menu.screen_y = y;
         inst.context_menu.visible = true;
         inst.context_menu.active_submenu.visible = false;
-        let _ = sync_pin_context_menu(inst);
+        let _ = sync_pin_context_menu_with_counts(inst, &counts);
     }
 }
 
@@ -584,7 +600,7 @@ pub fn execute_pin_context_menu_item(pin_id: u64, idx: usize) {
         1 => handle_pin_edit_shortcut(pin_id),
         2 => handle_pin_f2_shortcut(pin_id),
         3 => toggle_pin_fold(pin_id),
-        4 => toggle_pin_lock(pin_id),
+        4 => toggle_pin_always_on_top(pin_id),
         5 => toggle_pin_click_through(pin_id),
         6 => toggle_pin_translate_bar(pin_id),
         7 => {
@@ -594,6 +610,123 @@ pub fn execute_pin_context_menu_item(pin_id: u64, idx: usize) {
     }
 }
 
+/// 1:1 复刻 `PinWindow::syncPinZOrderPool`：协调贴图本体、柔和光边与附属悬浮浮条/菜单的同池 Z-Order。
+pub(crate) fn sync_pin_zorder_pool_locked(
+    reg: &super::PinHostRegistry,
+    raised_pin_id: Option<u64>,
+) {
+    use std::ffi::c_void;
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IsWindow, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        SetWindowPos,
+    };
+
+    let apply_band = |raw: usize, insert_after: HWND| {
+        if raw == 0 {
+            return;
+        }
+        let hw = HWND(raw as *mut c_void);
+        if unsafe { IsWindow(Some(hw)).as_bool() } {
+            unsafe {
+                let _ = SetWindowPos(
+                    hw,
+                    Some(insert_after),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                );
+            }
+        }
+    };
+
+    for inst in reg.instances.values() {
+        if inst.all_hidden || inst.hwnd_raw == 0 {
+            continue;
+        }
+        let owner = HWND(inst.hwnd_raw as *mut c_void);
+        if !unsafe { IsWindow(Some(owner)).as_bool() } {
+            continue;
+        }
+        let is_raised = raised_pin_id == Some(inst.pin_id);
+        if inst.always_on_top {
+            if is_raised {
+                apply_band(inst.hwnd_raw, HWND_TOPMOST);
+            } else {
+                // 非当前激活贴图仅在尚未置顶时补设 HWND_TOPMOST，避免抢占 raised 贴图 Z-Order
+                use windows::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, GetWindowLongW, WS_EX_TOPMOST};
+                let ex = unsafe { GetWindowLongW(owner, GWL_EXSTYLE) } as u32;
+                if (ex & WS_EX_TOPMOST.0) == 0 {
+                    apply_band(inst.hwnd_raw, HWND_TOPMOST);
+                }
+            }
+        } else {
+            apply_band(inst.hwnd_raw, HWND_NOTOPMOST);
+            if is_raised {
+                apply_band(inst.hwnd_raw, HWND_TOP);
+            }
+        }
+        // 光边装饰锚定于宿主贴图正下方，绝不遮挡贴图本体或浮条
+        if inst.border_chrome.visible && inst.border_chrome.hwnd_raw != 0 {
+            if !inst.always_on_top {
+                apply_band(inst.border_chrome.hwnd_raw, HWND_NOTOPMOST);
+            }
+            apply_band(inst.border_chrome.hwnd_raw, owner);
+        }
+        // 附属交互浮条（悬浮工具栏 / 备注字幕 / 翻译条 / 折叠偷窥卡）随宿主同池升降
+        let aux_band = if inst.always_on_top {
+            HWND_TOPMOST
+        } else {
+            HWND_NOTOPMOST
+        };
+        if inst.floating_bar.visible {
+            apply_band(inst.floating_bar.hwnd_raw, aux_band);
+        }
+        if inst.note_caption.visible {
+            apply_band(inst.note_caption.hwnd_raw, aux_band);
+        }
+        if inst.translate_bar.visible {
+            apply_band(inst.translate_bar.hwnd_raw, aux_band);
+        }
+        if inst.fold_peek.visible {
+            apply_band(inst.fold_peek.hwnd_raw, aux_band);
+        }
+        if inst.context_menu.visible {
+            apply_band(inst.context_menu.hwnd_raw, HWND_TOPMOST);
+            if inst.context_menu.active_submenu.visible {
+                apply_band(inst.context_menu.submenu_hwnd_raw, HWND_TOPMOST);
+            }
+        }
+    }
+}
+
+#[allow(dead_code)]
+pub fn sync_pin_zorder_pool(raised_pin_id: Option<u64>) {
+    let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+    sync_pin_zorder_pool_locked(&reg, raised_pin_id);
+}
+
+/// 切换贴图始终置顶状态 (`P`)：真实切换 `HWND_TOPMOST` <-> `HWND_NOTOPMOST` 并协调同池 Z-Order。
+pub fn toggle_pin_always_on_top(pin_id: u64) {
+    let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+    let updated = if let Some(inst) = reg.instances.get_mut(&pin_id) {
+        inst.always_on_top = !inst.always_on_top;
+        if inst.floating_bar.visible && !inst.note_popup.open {
+            let _ = sync_pin_floating_bar(inst);
+        }
+        sync_pin_metadata_throttled(inst, true);
+        true
+    } else {
+        false
+    };
+    if updated {
+        sync_pin_zorder_pool_locked(&reg, Some(pin_id));
+    }
+}
+
+/// 仅锁定贴图拖动与滚轮缩放 (`L`)，严禁修改 `HWND_TOPMOST` Z-Order 状态。
 pub fn toggle_pin_lock(pin_id: u64) {
     let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
     if let Some(inst) = reg.instances.get_mut(&pin_id) {
@@ -1287,4 +1420,196 @@ pub fn close_group_pins(group_id: i32) {
 
 pub fn close_other_pins_action(keep_pin_id: u64) {
     close_other_pins(keep_pin_id);
+}
+
+pub fn nudge_pin_position(pin_id: u64, dx: i32, dy: i32) {
+    let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(inst) = reg.instances.get_mut(&pin_id) {
+        if inst.locked {
+            return;
+        }
+        inst.rect = RectI::from_xywh(
+            inst.rect.left + dx,
+            inst.rect.top + dy,
+            inst.rect.width().max(1),
+            inst.rect.height().max(1),
+        );
+        if inst.collapsed && (dx != 0 || dy != 0) {
+            inst.fold_capsule_moved = true;
+        }
+        let _ = sync_pin_main_window(inst, false);
+        if inst.border_chrome.visible && !inst.collapsed {
+            let _ = sync_pin_border_chrome(inst);
+        }
+        if inst.floating_bar.visible && !inst.note_popup.open && !inst.collapsed {
+            let _ = sync_pin_floating_bar(inst);
+        }
+        if inst.translate_bar.visible && !inst.collapsed {
+            let _ = sync_pin_translate_bar_window(inst);
+        }
+        if inst.note_caption.visible
+            && !inst.note_caption.caption.trim().is_empty()
+            && !inst.collapsed
+        {
+            let _ = sync_pin_note_caption_window_fast(inst);
+        }
+        sync_pin_metadata_throttled(inst, true);
+    }
+}
+
+pub fn adjust_pin_zoom_by_factor(pin_id: u64, factor: f32) {
+    let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(inst) = reg.instances.get_mut(&pin_id) {
+        if inst.locked || inst.collapsed {
+            return;
+        }
+        let next = (inst.zoom_scale * factor).clamp(0.15, 10.0);
+        inst.zoom_scale = next;
+        let nw = ((inst.base_width as f32) * next).round().max(40.0) as i32;
+        let nh = ((inst.base_height as f32) * next).round().max(40.0) as i32;
+        let cx = inst.rect.left + inst.rect.width() / 2;
+        let cy = inst.rect.top + inst.rect.height() / 2;
+        inst.rect = RectI::from_xywh(cx - nw / 2, cy - nh / 2, nw, nh);
+        let _ = sync_pin_main_window(inst, false);
+        if inst.border_chrome.visible {
+            let _ = sync_pin_border_chrome(inst);
+        }
+        if inst.floating_bar.visible && !inst.note_popup.open {
+            let _ = sync_pin_floating_bar(inst);
+        }
+        if inst.translate_bar.visible {
+            let _ = sync_pin_translate_bar_window(inst);
+        }
+        sync_pin_metadata_throttled(inst, true);
+    }
+}
+
+pub fn adjust_pin_opacity_by_delta(pin_id: u64, delta: f32) {
+    let cur = {
+        let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+        reg.instances.get(&pin_id).map(|i| i.opacity)
+    };
+    if let Some(op) = cur {
+        set_pin_opacity(pin_id, op + delta);
+    }
+}
+
+pub fn toggle_pin_border_chrome(pin_id: u64) {
+    let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(inst) = reg.instances.get_mut(&pin_id) {
+        inst.border_chrome.visible = !inst.border_chrome.visible;
+        let _ = sync_pin_border_chrome(inst);
+    }
+}
+
+pub fn select_all_pin_ocr_text(pin_id: u64) {
+    let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(inst) = reg.instances.get_mut(&pin_id)
+        && !inst.ocr_lines.is_empty()
+    {
+        inst.ocr_selection_mode = true;
+        inst.ocr_selected_rects = inst.ocr_lines.iter().map(|l| l.rect).collect();
+        inst.ocr_selected_text = inst
+            .ocr_lines
+            .iter()
+            .map(|l| l.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\r\n");
+        let _ = sync_pin_main_window(inst, false);
+    }
+}
+
+pub fn copy_all_pin_ocr_text(pin_id: u64) -> bool {
+    let text = {
+        let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+        let Some(inst) = reg.instances.get(&pin_id) else {
+            return false;
+        };
+        if !inst.ocr_lines.is_empty() {
+            inst.ocr_lines
+                .iter()
+                .map(|l| l.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\r\n")
+        } else {
+            inst.ocr_selected_text.clone()
+        }
+    };
+    if !text.is_empty() {
+        write_unicode_text_to_clipboard(&text)
+    } else {
+        copy_pin_image_to_clipboard(pin_id)
+    }
+}
+
+pub fn auto_group_ungrouped_pins(pin_id: u64) {
+    let ungrouped: Vec<u64> = {
+        let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+        reg.instances
+            .iter()
+            .filter(|(_, inst)| inst.group_id.trim().is_empty() || inst.group_id == "0")
+            .map(|(id, _)| *id)
+            .collect()
+    };
+    if ungrouped.is_empty() {
+        return;
+    }
+    let gid = create_new_group_and_assign(if ungrouped.contains(&pin_id) {
+        pin_id
+    } else {
+        ungrouped[0]
+    });
+    for id in ungrouped {
+        assign_pin_to_group(id, gid);
+    }
+}
+
+pub fn undo_pin_markup(pin_id: u64) {
+    if OverlayIpcClient::global().has_pipe_session() {
+        let _ = OverlayIpcClient::global()
+            .notify_host("pin.undoMarkup", serde_json::json!({ "pinId": pin_id }));
+    }
+}
+
+pub fn redo_pin_markup(pin_id: u64) {
+    if OverlayIpcClient::global().has_pipe_session() {
+        let _ = OverlayIpcClient::global()
+            .notify_host("pin.redoMarkup", serde_json::json!({ "pinId": pin_id }));
+    }
+}
+
+pub fn paste_pin_history_or_clipboard(pin_id: u64) {
+    if OverlayIpcClient::global().has_pipe_session() {
+        let _ = OverlayIpcClient::global()
+            .notify_host("pin.pasteHistoryOrClipboard", serde_json::json!({ "pinId": pin_id }));
+    }
+}
+
+pub fn navigate_pin_history(pin_id: u64, delta: i32) {
+    if OverlayIpcClient::global().has_pipe_session() {
+        let _ = OverlayIpcClient::global().notify_host(
+            "pin.historyStep",
+            serde_json::json!({ "pinId": pin_id, "delta": delta }),
+        );
+    }
+}
+
+pub fn annotate_pin_selected_text(pin_id: u64, style_kind: &str) {
+    let text = {
+        let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+        reg.instances
+            .get(&pin_id)
+            .map(|i| i.ocr_selected_text.clone())
+            .unwrap_or_default()
+    };
+    if OverlayIpcClient::global().has_pipe_session() {
+        let _ = OverlayIpcClient::global().notify_host(
+            "pin.annotateSelectedText",
+            serde_json::json!({
+                "pinId": pin_id,
+                "style": style_kind,
+                "text": text,
+            }),
+        );
+    }
 }

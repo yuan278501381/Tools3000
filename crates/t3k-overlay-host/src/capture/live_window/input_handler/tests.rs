@@ -1,0 +1,426 @@
+use super::*;
+use t3k_capture_markup::{MarkupColor, SliderPopupType};
+
+#[test]
+fn keyboard_esc_closes_popup_first_and_nudge_or_hit_test_work() {
+    let mut ov = CaptureOverlayMultiMonitor {
+        virtual_bounds: RectI::new(0, 0, 1920, 1080),
+        ..Default::default()
+    };
+    set_selection_rect(&mut ov, RectI::new(100, 100, 500, 400));
+
+    // 1) Esc 优先收起二级 Popover，第二次 Esc 才退出覆盖层
+    ov.set_active_popup(ActiveCapturePopup::SliderPopup(SliderPopupState {
+        kind: SliderPopupType::StrokeWidth,
+        rect: PopupRect::default(),
+        value: 4.0,
+    }));
+    assert_eq!(handle_key_down(&mut ov, VK_ESCAPE.0), KeyOutcome::Redraw);
+    assert!(!ov.active_popup.is_open());
+    assert_eq!(handle_key_down(&mut ov, VK_ESCAPE.0), KeyOutcome::CloseOverlay);
+
+    // 2) 方向键微调移动选区
+    assert_eq!(handle_key_down(&mut ov, VK_RIGHT.0), KeyOutcome::Redraw);
+    let sel = current_selection_rect(&ov).expect("selection rect");
+    assert!(sel.left >= 101);
+
+    // 3) 图元添加 + `t3k_capture_markup::hit_test` 命中 + Delete 删除
+    let mut el = MarkupElement::new(0, MarkupTool::Rectangle);
+    el.start_pt = PointI::new(150, 150);
+    el.end_pt = PointI::new(260, 240);
+    el.color = MarkupColor::rgba(255, 60, 60, 255);
+    let eid = ov.push_annotation(el);
+    let hit = hit_test_markup_elements(ov.document.elements(), PointI::new(150, 150), 8);
+    assert_eq!(hit.map(|h| h.0), Some(eid));
+
+    ov.selected_element_id = Some(eid);
+    assert_eq!(handle_key_down(&mut ov, VK_DELETE.0), KeyOutcome::Redraw);
+    assert!(ov.document.is_empty());
+    assert!(ov.document.can_undo());
+}
+
+#[test]
+fn inline_text_edit_isolates_keys_and_copies_preferences_styles() {
+    let mut ov = CaptureOverlayMultiMonitor {
+        virtual_bounds: RectI::new(0, 0, 1920, 1080),
+        ..Default::default()
+    };
+    set_selection_rect(&mut ov, RectI::new(100, 100, 700, 500));
+    ov.select_markup_tool(MarkupTool::Text);
+    ov.preferences.current_text_outline = true;
+    ov.preferences.current_text_outline_color = MarkupColor::rgba(10, 20, 30, 255);
+    ov.preferences.current_text_box_fill = true;
+    ov.preferences.current_text_box_fill_color = MarkupColor::rgba(240, 240, 240, 220);
+    ov.preferences.current_text_box_border = true;
+    ov.preferences.current_text_box_border_color = MarkupColor::rgba(255, 0, 0, 255);
+    ov.preferences.current_text_shadow = true;
+
+    let mut st = CaptureInteractionState::default();
+    let _ = handle_left_button_down(&mut ov, &mut st, (220, 220));
+    assert!(ov.inline_text_edit.is_some());
+    assert_eq!(ov.document.len(), 1);
+    let el = &ov.document.elements()[0];
+    assert!(el.text_outline);
+    assert!(el.text_box_fill);
+    assert!(el.text_box_border);
+    assert!(el.text_shadow);
+    assert_eq!(el.text_align, ov.preferences.current_text_align);
+
+    // 内联编辑态下输入字符与 Enter 换行、w/a/s/d/Delete 绝不穿透关闭或微调选区
+    let sel_before = current_selection_rect(&ov).unwrap();
+    assert!(handle_char_input(&mut ov, 'a' as u32));
+    assert!(handle_char_input(&mut ov, 'b' as u32));
+    assert_eq!(handle_key_down(&mut ov, VK_RETURN.0), KeyOutcome::Redraw);
+    assert!(handle_char_input(&mut ov, 'c' as u32));
+    assert_eq!(handle_key_down(&mut ov, VK_LEFT.0), KeyOutcome::Redraw);
+    assert_eq!(handle_key_down(&mut ov, VK_DELETE.0), KeyOutcome::Redraw);
+    assert_eq!(handle_key_down(&mut ov, b'W' as u16), KeyOutcome::Redraw);
+    assert_eq!(handle_key_down(&mut ov, b'C' as u16), KeyOutcome::Redraw);
+    assert_eq!(handle_key_down(&mut ov, 0x31), KeyOutcome::Redraw);
+    assert_eq!(ov.document.len(), 1);
+    assert_eq!(ov.document.elements()[0].text, "ab\n");
+    assert_eq!(current_selection_rect(&ov).unwrap(), sel_before);
+
+    assert_eq!(handle_key_down(&mut ov, VK_ESCAPE.0), KeyOutcome::Redraw);
+    assert!(ov.inline_text_edit.is_none());
+}
+
+#[test]
+fn eraser_deletes_hit_element_and_scan_qr_record_text_replace_work() {
+    let mut ov = CaptureOverlayMultiMonitor {
+        virtual_bounds: RectI::new(0, 0, 1920, 1080),
+        ..Default::default()
+    };
+    set_selection_rect(&mut ov, RectI::new(50, 50, 450, 350));
+
+    // 1) ScanQrCode (31) 与 TextReplace (19) 不再撞车
+    assert_eq!(apply_toolbar_command(&mut ov, ToolbarCommand::ScanQrCode), Some(31));
+    assert_eq!(
+        apply_toolbar_command(&mut ov, ToolbarCommand::SelectTool(MarkupTool::TextReplace)),
+        Some(19)
+    );
+
+    // 2) RecordRegion 7 按钮真实更新状态
+    let scope0 = ov.record_scope_idx;
+    let fmt0 = ov.record_format_idx;
+    let fps0 = ov.record_fps;
+    let q0 = ov.record_bitrate_mbps;
+    let st0 = ov.record_studio_mode;
+    let mic0 = ov.record_mic;
+    let sys0 = ov.record_sys;
+    let _ = apply_toolbar_command(&mut ov, ToolbarCommand::RecordCycleScope);
+    let _ = apply_toolbar_command(&mut ov, ToolbarCommand::RecordCycleFormat);
+    let _ = apply_toolbar_command(&mut ov, ToolbarCommand::RecordCycleFps);
+    let _ = apply_toolbar_command(&mut ov, ToolbarCommand::RecordCycleQuality);
+    let _ = apply_toolbar_command(&mut ov, ToolbarCommand::RecordToggleStudio);
+    let _ = apply_toolbar_command(&mut ov, ToolbarCommand::RecordToggleMic);
+    let _ = apply_toolbar_command(&mut ov, ToolbarCommand::RecordToggleSys);
+    assert_ne!(ov.record_scope_idx, scope0);
+    assert_ne!(ov.record_format_idx, fmt0);
+    assert_ne!(ov.record_fps, fps0);
+    assert_ne!(ov.record_bitrate_mbps, q0);
+    assert_ne!(ov.record_studio_mode, st0);
+    assert_ne!(ov.record_mic, mic0);
+    assert_ne!(ov.record_sys, sys0);
+
+    // 3) Eraser 沿路径删除命中图元且不压入空图元
+    let mut r = MarkupElement::new(0, MarkupTool::Rectangle);
+    r.start_pt = PointI::new(120, 120);
+    r.end_pt = PointI::new(220, 200);
+    ov.push_annotation(r);
+    assert_eq!(ov.document.len(), 1);
+
+    ov.select_markup_tool(MarkupTool::Eraser);
+    let mut st = CaptureInteractionState::default();
+    let _ = handle_left_button_down(&mut ov, &mut st, (120, 120));
+    handle_left_button_up(&mut ov, &mut st, (130, 120));
+    assert!(ov.document.is_empty());
+    assert!(ov.document.can_undo());
+
+    // 4) TextReplace 命中行盒 -> 输入草稿 -> Enter 提交替换
+    ov.frozen_canvas = t3k_graphics::ImageBuf::new_zeroed(1920, 1080, t3k_graphics::PixelFormat::Bgra8Straight).map(std::sync::Arc::new);
+    ov.select_markup_tool(MarkupTool::TextReplace);
+    ov.text_replace_session = Some(crate::capture::inplace_translate_flow::TextReplaceSessionState {
+        line_boxes: vec![OcrLineBox {
+            rect: RectI::new(140, 140, 280, 172),
+            text: "Hello".into(),
+            char_boxes: vec![],
+            detected_lang: "en".into(),
+        }],
+        ..Default::default()
+    });
+    let _ = handle_left_button_down(&mut ov, &mut st, (160, 155));
+    assert_eq!(ov.text_replace_session.as_ref().unwrap().active_index, Some(0));
+    assert_eq!(handle_key_down(&mut ov, VK_BACK.0), KeyOutcome::Redraw);
+    assert!(handle_char_input(&mut ov, '!' as u32));
+    assert_eq!(ov.text_replace_session.as_ref().unwrap().draft_text, "Hell!");
+    assert_eq!(handle_key_down(&mut ov, VK_RETURN.0), KeyOutcome::Redraw);
+    assert!(ov.text_replace_session.as_ref().unwrap().active_index.is_none());
+    assert_eq!(ov.document.len(), 1);
+    assert_eq!(ov.document.elements()[0].tool, MarkupTool::TextReplace);
+}
+
+#[test]
+fn drag_selection_ignores_hovered_snap_rect_and_updates_cursor_pos() {
+    let mut ov = CaptureOverlayMultiMonitor {
+        virtual_bounds: RectI::new(0, 0, 1920, 1080),
+        ..Default::default()
+    };
+    ov.active = true;
+    ov.hovered_snap_rect = Some(RectI::new(100, 100, 160, 140));
+    let mut st = CaptureInteractionState::default();
+
+    let _ = handle_left_button_down(&mut ov, &mut st, (200, 180));
+    handle_mouse_move(&mut ov, &mut st, (400, 330));
+    handle_mouse_move(&mut ov, &mut st, (600, 480));
+    handle_left_button_up(&mut ov, &mut st, (600, 480));
+
+    assert_eq!(ov.cursor_pos, (600, 480));
+    assert_eq!(ov.scene.current_cursor, (600, 480));
+    let sel = current_selection_rect(&ov).expect("dragged selection rect");
+    assert_eq!(sel, RectI::new(200, 180, 600, 480));
+    assert_eq!(sel.width(), 400);
+    assert_eq!(sel.height(), 300);
+}
+
+#[test]
+fn active_arrow_tool_selects_drags_existing_arrow_and_wheel_updates_document() {
+    let mut ov = CaptureOverlayMultiMonitor {
+        virtual_bounds: RectI::new(0, 0, 1920, 1080),
+        ..Default::default()
+    };
+    ov.active = true;
+    ov.monitor_works = vec![t3k_graphics::MonitorWorkArea::new(
+        t3k_graphics::RectF::from_xywh(0.0, 0.0, 1920.0, 1080.0),
+        1.0,
+    )];
+    set_selection_rect(&mut ov, RectI::new(50, 50, 900, 700));
+
+    let mut arrow = MarkupElement::new(0, MarkupTool::Arrow);
+    arrow.arrow_style = ArrowStyle::Standard;
+    arrow.start_pt = PointI::new(200, 220);
+    arrow.end_pt = PointI::new(420, 220);
+    arrow.thickness = 4.0;
+    arrow.arrow_outline_width = 0.0;
+    let arrow_id = ov.push_annotation(arrow);
+
+    // 即使当前仍激活 Arrow 工具且先取消选中，点击已有箭头仍应立刻选中并可整体/端点拖拽
+    ov.select_markup_tool(MarkupTool::Arrow);
+    ov.selected_element_id = None;
+    let mut st = CaptureInteractionState::default();
+
+    // 1) 整体拖拽（多帧 move 静默预览，仅在松手时写入 1 次撤销快照）
+    assert_eq!(
+        handle_left_button_down(&mut ov, &mut st, (310, 220)),
+        MouseDownOutcome::Handled
+    );
+    assert_eq!(ov.selected_element_id, Some(arrow_id));
+    assert_eq!(st.dragging_element_id, Some(arrow_id));
+    handle_mouse_move(&mut ov, &mut st, (320, 225));
+    handle_mouse_move(&mut ov, &mut st, (330, 232));
+    handle_mouse_move(&mut ov, &mut st, (340, 240));
+    handle_left_button_up(&mut ov, &mut st, (340, 240));
+    let moved = ov
+        .document
+        .elements()
+        .iter()
+        .find(|e| e.id == arrow_id)
+        .expect("arrow exists");
+    assert_eq!(moved.start_pt, PointI::new(230, 240));
+    assert_eq!(moved.end_pt, PointI::new(450, 240));
+
+    // 撤销 1 次即恢复拖拽前起点，绝不每帧压入一条撤销栈
+    assert!(ov.undo_annotation());
+    let undone = ov
+        .document
+        .elements()
+        .iter()
+        .find(|e| e.id == arrow_id)
+        .expect("arrow exists");
+    assert_eq!(undone.start_pt, PointI::new(200, 220));
+    assert!(ov.redo_annotation());
+
+    // 2) 端点拖拽
+    assert_eq!(
+        handle_left_button_down(&mut ov, &mut st, (450, 240)),
+        MouseDownOutcome::Handled
+    );
+    assert_eq!(st.dragging_element_handle, Some(SelectionHandle::RightBottom));
+    handle_mouse_move(&mut ov, &mut st, (475, 255));
+    handle_left_button_up(&mut ov, &mut st, (475, 255));
+    let resized = ov
+        .document
+        .elements()
+        .iter()
+        .find(|e| e.id == arrow_id)
+        .expect("arrow exists");
+    assert_eq!(resized.start_pt, PointI::new(230, 240));
+    assert_eq!(resized.end_pt, PointI::new(475, 255));
+
+    // 3) 滚轮改粗细 + Ctrl+滚轮改外描边并实时回写 ov.document（静默预览不污染撤销栈）
+    handle_mouse_wheel_with_mods(&mut ov, &mut st, 120, (475, 255), false, false);
+    assert_eq!(ov.preferences.current_stroke_width, 5);
+    assert!(!ov.loupe_toast_text.is_empty());
+    let wheeled = ov
+        .document
+        .elements()
+        .iter()
+        .find(|e| e.id == arrow_id)
+        .expect("arrow exists");
+    assert_eq!(wheeled.thickness, 5.0);
+
+    handle_mouse_wheel_with_mods(&mut ov, &mut st, 120, (475, 255), true, false);
+    assert_eq!(ov.preferences.current_arrow_outline_width, 1);
+    let outlined = ov
+        .document
+        .elements()
+        .iter()
+        .find(|e| e.id == arrow_id)
+        .expect("arrow exists");
+    assert_eq!(outlined.arrow_outline_width, 1.0);
+}
+
+#[test]
+fn mouse_wheel_adjusts_number_dropdown_and_selection_corner_radius() {
+    let mut ov = CaptureOverlayMultiMonitor {
+        virtual_bounds: RectI::new(0, 0, 1920, 1080),
+        ..Default::default()
+    };
+    ov.active = true;
+    set_selection_rect(&mut ov, RectI::new(80, 80, 680, 480));
+    let mut st = CaptureInteractionState::default();
+
+    // 无工具下 Ctrl+滚轮调节选区圆角
+    ov.active_tool = None;
+    ov.selected_element_id = None;
+    handle_mouse_wheel_with_mods(&mut ov, &mut st, 120, (200, 200), true, false);
+    assert!(ov.scene.corner_radius >= 2.0);
+
+    // 美化外壳开启时 Ctrl+滚轮调节美化圆角
+    ov.beauty_shell.enabled = true;
+    let b0 = ov.beauty_shell.corner_radius;
+    handle_mouse_wheel_with_mods(&mut ov, &mut st, 120, (200, 200), true, false);
+    assert_eq!(ov.beauty_shell.corner_radius, b0 + 2.0);
+    ov.beauty_shell.enabled = false;
+
+    // 字体下拉长列表滚轮滚动；SliderPopup / 非字体下拉拦截滚轮防穿透改画布
+    ov.set_active_popup(ActiveCapturePopup::DropdownMenu(
+        t3k_capture_markup::DropdownMenuPopupState {
+            kind: t3k_capture_markup::DropdownType::TextFontFamily,
+            rect: PopupRect::default(),
+            child_menu_rect: None,
+        },
+    ));
+    handle_mouse_wheel_with_mods(&mut ov, &mut st, -120, (200, 200), false, false);
+    assert_eq!(ov.dropdown_scroll_offset, 1);
+
+    ov.select_markup_tool(MarkupTool::Rectangle);
+    let w_before = ov.preferences.current_stroke_width;
+    ov.set_active_popup(ActiveCapturePopup::SliderPopup(SliderPopupState {
+        kind: SliderPopupType::StrokeWidth,
+        rect: PopupRect::default(),
+        value: 4.0,
+    }));
+    handle_mouse_wheel_with_mods(&mut ov, &mut st, 120, (200, 200), false, false);
+    assert_eq!(ov.preferences.current_stroke_width, w_before);
+    ov.set_active_popup(ActiveCapturePopup::None);
+
+    // Number 工具 Ctrl+滚轮切换起始序号
+    ov.select_markup_tool(MarkupTool::Number);
+    ov.selected_element_id = None;
+    let before_num = ov.document.peek_next_number();
+    handle_mouse_wheel_with_mods(&mut ov, &mut st, 120, (200, 200), true, false);
+    assert_eq!(ov.document.peek_next_number(), before_num + 1);
+}
+
+#[test]
+fn curved_arrow_control_point_toggle_curve_magnifier_eraser_and_inpaint_wheel_work() {
+    let mut ov = CaptureOverlayMultiMonitor {
+        virtual_bounds: RectI::new(0, 0, 1920, 1080),
+        ..Default::default()
+    };
+    ov.active = true;
+    ov.monitor_works = vec![t3k_graphics::MonitorWorkArea::new(
+        t3k_graphics::RectF::from_xywh(0.0, 0.0, 1920.0, 1080.0),
+        1.0,
+    )];
+    set_selection_rect(&mut ov, RectI::new(50, 50, 900, 700));
+    let mut st = CaptureInteractionState::default();
+
+    // 1) 提交 CurvedArrow 时保留曲线中点控制点 (pen_points.len() == 3) 并可拖动 SelectionHandle::Top
+    ov.select_markup_tool(MarkupTool::CurvedArrow);
+    let _ = handle_left_button_down(&mut ov, &mut st, (150, 200));
+    handle_mouse_move(&mut ov, &mut st, (350, 200));
+    handle_left_button_up(&mut ov, &mut st, (350, 200));
+    assert_eq!(ov.document.len(), 1);
+    let curved = ov.document.elements()[0].clone();
+    assert_eq!(curved.pen_points.len(), 3);
+    let ctrl_pt = curved.pen_points[1];
+    assert_eq!(
+        handle_left_button_down(&mut ov, &mut st, (ctrl_pt.x, ctrl_pt.y)),
+        MouseDownOutcome::Handled
+    );
+    assert_eq!(st.dragging_element_handle, Some(SelectionHandle::Top));
+    handle_mouse_move(&mut ov, &mut st, (ctrl_pt.x, ctrl_pt.y - 30));
+    handle_left_button_up(&mut ov, &mut st, (ctrl_pt.x, ctrl_pt.y - 30));
+    assert_eq!(ov.document.elements()[0].pen_points[1].y, ctrl_pt.y - 30);
+
+    // 2) Pen 下 ToggleCurveMode 仅切换 current_smooth_curve，不强切为 CurvedArrow；异工具切换清选中
+    ov.select_markup_tool(MarkupTool::Pen);
+    assert!(ov.selected_element_id.is_none());
+    let smooth0 = ov.preferences.current_smooth_curve;
+    let _ = apply_toolbar_command(&mut ov, ToolbarCommand::ToggleCurveMode);
+    assert_eq!(ov.active_tool, Some(MarkupTool::Pen));
+    assert_eq!(ov.preferences.current_smooth_curve, !smooth0);
+
+    // 3) Magnifier 直接滚轮=倍率，Ctrl+滚轮=半径
+    ov.select_markup_tool(MarkupTool::Magnifier);
+    let s0 = ov.preferences.dynamic_magnifier_scale;
+    let r0 = ov.preferences.dynamic_magnifier_radius;
+    handle_mouse_wheel_with_mods(&mut ov, &mut st, 120, (200, 200), false, false);
+    assert!(ov.preferences.dynamic_magnifier_scale > s0);
+    assert_eq!(ov.preferences.dynamic_magnifier_radius, r0);
+    handle_mouse_wheel_with_mods(&mut ov, &mut st, 120, (200, 200), true, false);
+    assert!(ov.preferences.dynamic_magnifier_radius > r0);
+
+    // 4) Eraser 滚轮改 eraser_radius；Inpaint 自由涂抹普通滚轮改 effect_brush_width
+    ov.select_markup_tool(MarkupTool::Eraser);
+    let e0 = ov.preferences.eraser_radius;
+    handle_mouse_wheel_with_mods(&mut ov, &mut st, 120, (200, 200), false, false);
+    assert_eq!(ov.preferences.eraser_radius, e0 + 2);
+
+    ov.select_markup_tool(MarkupTool::Inpaint);
+    ov.preferences.effect_freehand_mode = true;
+    let bw0 = ov.preferences.effect_brush_width;
+    handle_mouse_wheel_with_mods(&mut ov, &mut st, 120, (200, 200), false, false);
+    assert_eq!(ov.preferences.effect_brush_width, bw0 + 4);
+}
+
+#[test]
+fn vk_return_dispatches_by_overlay_role_and_mode() {
+    let mut ov = CaptureOverlayMultiMonitor {
+        virtual_bounds: RectI::new(0, 0, 1920, 1080),
+        ..Default::default()
+    };
+    set_selection_rect(&mut ov, RectI::new(80, 80, 480, 360));
+
+    // 1) Screenshot 默认模式 -> 11 (完成截图)
+    ov.selector.role = SelectorClientRole::Screenshot;
+    ov.scene.mode = OverlayModeKind::Screenshot;
+    assert_eq!(handle_key_down(&mut ov, VK_RETURN.0), KeyOutcome::InvokeCommand(11));
+
+    // 2) OCR 独立热键模式 -> 17 (OCR 提取)
+    ov.selector.role = SelectorClientRole::Ocr;
+    ov.scene.mode = OverlayModeKind::Screenshot;
+    assert_eq!(handle_key_down(&mut ov, VK_RETURN.0), KeyOutcome::InvokeCommand(17));
+
+    // 3) 录屏选区模式 -> 12 (开始录屏)
+    ov.selector.role = SelectorClientRole::Recording;
+    ov.scene.mode = OverlayModeKind::RecordRegion;
+    assert_eq!(handle_key_down(&mut ov, VK_RETURN.0), KeyOutcome::InvokeCommand(12));
+
+    // 4) 滚动长截图模式 -> 13 (开始长截图)
+    ov.selector.role = SelectorClientRole::Screenshot;
+    ov.scene.mode = OverlayModeKind::LongImage;
+    assert_eq!(handle_key_down(&mut ov, VK_RETURN.0), KeyOutcome::InvokeCommand(13));
+}

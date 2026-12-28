@@ -23,7 +23,6 @@ use windows::Win32::Graphics::Gdi::{
     MONITORINFOEXW, MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
-use windows::Win32::System::Memory::{GetProcessHeap, HeapCompact, HEAP_FLAGS};
 use windows::Win32::System::ProcessStatus::{
     GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
 };
@@ -33,7 +32,7 @@ use windows::Win32::System::Registry::{
 };
 use windows::Win32::System::Threading::{
     AttachThreadInput, GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId, GetGuiResources,
-    GetProcessHandleCount, OpenProcess, SetProcessWorkingSetSize,
+    GetProcessHandleCount, OpenProcess,
     TerminateProcess, GR_GDIOBJECTS, GR_USEROBJECTS, PROCESS_TERMINATE,
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
@@ -923,14 +922,10 @@ pub fn is_foreground_fullscreen() -> bool {
 // 5. 冷路径物理内存修剪与实时进程观测指标（Action 18）
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// 仅在冷路径退场延迟 2000ms 后调用：紧缩进程堆并将闲置工作集归还操作系统
+/// 仅在冷路径退场延迟 2000ms 后调用：统一委托 `t3k_system::memory::trim_working_set_guarded(false, false)`，
+/// 确保受 HDD 零换页保护与静默策略约束，不绕过安全门禁直接强排工作集。
 pub fn trim_working_set_cold_path() {
-    unsafe {
-        if let Ok(heap) = GetProcessHeap() {
-            let _ = HeapCompact(heap, HEAP_FLAGS(0));
-        }
-        let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
-    }
+    let _ = t3k_system::memory::trim_working_set_guarded(false, false);
 }
 
 /// 采集当前进程精确内存、句柄、GDI/USER 对象与业务运行时状态 JSON
@@ -1135,4 +1130,19 @@ unsafe extern "system" {
 }
 pub fn apply_child_process_shutdown_priority() -> bool {
     unsafe { SetProcessShutdownParameters(CHILD_UI_SHUTDOWN_LEVEL, SHUTDOWN_NORETRY_FLAG) != 0 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::trim_working_set_cold_path;
+
+    #[test]
+    fn trim_working_set_cold_path_respects_guarded_hdd_contract() {
+        // 验证冷路径委托至 t3k_system::memory::trim_working_set_guarded(false, false) 可安全执行且不 panic
+        let guarded = t3k_system::memory::trim_working_set_guarded(false, false);
+        trim_working_set_cold_path();
+        if t3k_system::memory::is_system_drive_rotational() {
+            assert!(!guarded, "HDD 机械盘下非强制冷路径不得强排工作集");
+        }
+    }
 }

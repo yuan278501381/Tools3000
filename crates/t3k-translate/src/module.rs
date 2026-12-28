@@ -16,8 +16,8 @@ use crate::llm_client::{
     parse_todo_ai_breakdown_response, parse_todo_ai_parse_response, select_best_llm_profile,
 };
 use crate::policy::{
-    SingleEngineExecutor, SingleEngineTranslateResult, execute_multi_engine_parallel,
-    resolve_multi_engine_effective_target_language,
+    SingleEngineExecutor, SingleEngineTranslateResult, canonicalize_language_code,
+    execute_multi_engine_parallel, resolve_multi_engine_effective_target_language,
 };
 use crate::profiles::{
     TranslationSettings, load_settings_from_store, mask_api_key_for_ui,
@@ -46,11 +46,26 @@ impl SingleEngineExecutor for OfflineSingleEngineExecutor {
     }
 }
 
+/// 单条翻译历史记录输入（供 `TranslateHistoryRecorder` 持久化至本地账本）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TranslateHistoryRecord {
+    pub source_text: String,
+    pub translated_text: String,
+    pub source_lang: String,
+    pub target_lang: String,
+    pub provider_id: String,
+    pub prompt_preset: String,
+}
+
+/// 翻译历史持久化回调（依赖倒置）。
+pub type TranslateHistoryRecorder = Arc<dyn Fn(&TranslateHistoryRecord) + Send + Sync>;
+
 /// 翻译与通用大模型领域门面服务（严格按需联网，零后台静默流量）。
 pub struct TranslateService {
     config: Arc<ConfigStore>,
     engine_executor: Mutex<Arc<dyn SingleEngineExecutor>>,
     llm_executor: Mutex<Arc<dyn LlmCompletionExecutor>>,
+    history_recorder: Mutex<Option<TranslateHistoryRecorder>>,
 }
 
 impl TranslateService {
@@ -59,7 +74,16 @@ impl TranslateService {
             config,
             engine_executor: Mutex::new(Arc::new(OfflineSingleEngineExecutor)),
             llm_executor: Mutex::new(Arc::new(OfflineLlmExecutor)),
+            history_recorder: Mutex::new(None),
         }
+    }
+
+    pub fn set_history_recorder(&self, recorder: TranslateHistoryRecorder) {
+        let mut g = match self.history_recorder.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        *g = Some(recorder);
     }
 
     pub fn set_engine_executor(&self, exec: Arc<dyn SingleEngineExecutor>) {
@@ -104,14 +128,37 @@ impl TranslateService {
         save_settings_to_store(&self.config, settings)
     }
 
+    /// 将内部配置语种码（含 `"auto"`）解析为 UI 下拉框可呈现的有效目标语种（对齐 `main:PluginTranslateBridge::langToUi`）。
+    fn lang_to_ui(raw_lang: &str, fallback_ui_lang: &str) -> String {
+        let mut canon = canonicalize_language_code(raw_lang);
+        if canon.is_empty() || canon == "auto" {
+            canon = canonicalize_language_code(fallback_ui_lang);
+        }
+        match canon.as_str() {
+            "zh-CN" | "auto" | "" => "zh-Hans".to_string(),
+            "zh-TW" => "zh-Hant".to_string(),
+            "pt-BR" => "pt".to_string(),
+            _ => canon,
+        }
+    }
+
     /// 序列化脱敏设置供前端消费（严禁输出明文密钥或 DPAPI 密文）。
     pub fn get_ui_settings_json(&self) -> Value {
         let s = self.load_settings();
+        let ui_lang = self
+            .config
+            .get_value("/general/language")
+            .and_then(|v| v.as_str().map(str::to_string))
+            .filter(|v| !v.trim().is_empty() && v != "auto")
+            .unwrap_or_else(|| "zh-CN".to_string());
+        let target_ui = Self::lang_to_ui(&s.target_lang, &ui_lang);
+        let sec_fallback = if target_ui == "en" { "zh-CN" } else { "en" };
+        let secondary_ui = Self::lang_to_ui(&s.secondary_target_lang, sec_fallback);
         json!({
             "provider": s.provider,
             "freePrimary": s.free_primary,
-            "targetLang": s.target_lang,
-            "secondaryTargetLang": s.secondary_target_lang,
+            "targetLang": target_ui,
+            "secondaryTargetLang": secondary_ui,
             "openaiBaseUrl": s.openai_base_url,
             "openaiModel": s.openai_model,
             "hasOpenaiApiKey": !s.openai_api_key.is_empty(),
@@ -270,8 +317,22 @@ impl FeatureModule for TranslateFeatureModule {
                 .get("uiLanguage")
                 .and_then(Value::as_str)
                 .unwrap_or("zh-CN");
+            let record_history = req
+                .payload
+                .get("recordHistory")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
 
-            let settings = svc.load_settings();
+            let mut settings = svc.load_settings();
+            if let Some(preset) = req
+                .payload
+                .get("promptPreset")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                settings.prompt_preset = preset.to_string();
+            }
             let exec = match svc.engine_executor.lock() {
                 Ok(g) => Arc::clone(&g),
                 Err(p) => Arc::clone(&p.into_inner()),
@@ -285,7 +346,66 @@ impl FeatureModule for TranslateFeatureModule {
                 &settings,
                 exec.as_ref(),
             );
-            serde_json::to_value(res).map_err(|e| RpcError::new("SERIALIZE_ERROR", e.to_string()))
+
+            let mut first_ok_text = String::new();
+            let mut first_ok_provider = String::new();
+            let mut items_json = Vec::with_capacity(res.results.len());
+            for item in &res.results {
+                if item.success && first_ok_text.is_empty() && !item.translated_text.trim().is_empty() {
+                    first_ok_text = item.translated_text.clone();
+                    first_ok_provider = item.provider_id.clone();
+                }
+                let err_text = if item.error_detail.is_empty() {
+                    item.error_code.clone()
+                } else {
+                    item.error_detail.clone()
+                };
+                items_json.push(json!({
+                    "providerId": item.provider_id,
+                    "displayName": item.display_name,
+                    "success": item.success,
+                    "text": item.translated_text,
+                    "translatedText": item.translated_text,
+                    "detectedSourceLang": item.detected_source_lang,
+                    "elapsedMs": item.elapsed_ms,
+                    "errorCode": item.error_code,
+                    "error": err_text,
+                    "errorDetail": item.error_detail,
+                }));
+            }
+
+            if record_history && !first_ok_text.is_empty() {
+                let rec_opt = match svc.history_recorder.lock() {
+                    Ok(g) => g.clone(),
+                    Err(p) => p.into_inner().clone(),
+                };
+                if let Some(rec) = rec_opt {
+                    rec(&TranslateHistoryRecord {
+                        source_text: text.to_string(),
+                        translated_text: first_ok_text,
+                        source_lang: if res.detected_source_lang.is_empty() {
+                            src.to_string()
+                        } else {
+                            res.detected_source_lang.clone()
+                        },
+                        target_lang: if res.effective_target_lang.is_empty() {
+                            dst.to_string()
+                        } else {
+                            res.effective_target_lang.clone()
+                        },
+                        provider_id: first_ok_provider,
+                        prompt_preset: settings.prompt_preset.clone(),
+                    });
+                }
+            }
+
+            Ok(json!({
+                "success": res.any_success,
+                "anySuccess": res.any_success,
+                "detectedSourceLang": res.detected_source_lang,
+                "effectiveTargetLang": res.effective_target_lang,
+                "results": items_json,
+            }))
         })?;
 
         let svc = Arc::clone(&self.service);

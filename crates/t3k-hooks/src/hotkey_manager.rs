@@ -779,12 +779,26 @@ impl HotkeyManager {
         }
 
         let r31_switches = resolve_r31_feature_switches_from_config(store);
+        let gesture_enabled = store
+            .get_value("/gesture/enabled")
+            .or_else(|| store.get_value("/plugins/gesture/enabled"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        let search_enabled = store
+            .get_value("/search/enabled")
+            .or_else(|| store.get_value("/plugins/search/enabled"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
         let mut st = self.lock_state();
         st.user_fullscreen_exempt = user_exempt;
         st.force_hook_hotkeys = force_hooks;
         st.global_excluded_apps = global_excluded;
         st.per_hotkey_excluded_apps = per_hotkey_excluded;
         Self::apply_r31_switches_locked(&mut st, r31_switches);
+        Self::apply_feature_enabled_locked(&mut st, "Pause Gestures", gesture_enabled);
+        Self::apply_feature_enabled_locked(&mut st, "Toggle Search", search_enabled);
+        Self::apply_feature_enabled_locked(&mut st, "Search In Current Folder", search_enabled);
+        Self::apply_feature_enabled_locked(&mut st, "Takeover Win+S Search", search_enabled);
         let names: Vec<String> = st.entries.keys().cloned().collect();
         for name in names {
             let is_forced = st.force_hook_hotkeys.contains(&name);
@@ -1546,5 +1560,28 @@ mod tests {
         mgr.sync_r31_feature_switches_from_config(&store);
         assert!(mgr.snapshot_entry("Screenshot").unwrap().registered);
         assert!(mgr.snapshot_entry("Quick Region Capture region-1").unwrap().registered);
+
+        // 3. 验证 gesture / search 插件启停联动 Pause Gestures / Toggle Search / Search In Current Folder / Takeover Win+S Search
+        assert!(mgr.snapshot_entry("Pause Gestures").unwrap().registered);
+        assert!(mgr.snapshot_entry("Toggle Search").unwrap().registered);
+        store.set_value("/gesture/enabled", serde_json::json!(false)).unwrap();
+        store.set_value("/search/enabled", serde_json::json!(false)).unwrap();
+        mgr.sync_policies_from_config(&store);
+        assert!(!mgr.snapshot_entry("Pause Gestures").unwrap().feature_enabled);
+        assert!(!mgr.snapshot_entry("Pause Gestures").unwrap().registered);
+        assert!(!mgr.snapshot_entry("Toggle Search").unwrap().feature_enabled);
+        assert!(!mgr.snapshot_entry("Toggle Search").unwrap().registered);
+        assert!(!mgr.snapshot_entry("Search In Current Folder").unwrap().feature_enabled);
+        assert!(!mgr.snapshot_entry("Takeover Win+S Search").unwrap().feature_enabled);
+
+        store.set_value("/gesture/enabled", serde_json::json!(true)).unwrap();
+        store.set_value("/search/enabled", serde_json::json!(true)).unwrap();
+        mgr.sync_policies_from_config(&store);
+        assert!(mgr.snapshot_entry("Pause Gestures").unwrap().feature_enabled);
+        assert!(mgr.snapshot_entry("Pause Gestures").unwrap().registered);
+        assert!(mgr.snapshot_entry("Toggle Search").unwrap().feature_enabled);
+        assert!(mgr.snapshot_entry("Toggle Search").unwrap().registered);
+        assert!(mgr.snapshot_entry("Search In Current Folder").unwrap().feature_enabled);
+        assert!(mgr.snapshot_entry("Takeover Win+S Search").unwrap().feature_enabled);
     }
 }

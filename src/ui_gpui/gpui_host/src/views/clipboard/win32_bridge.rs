@@ -41,25 +41,28 @@ use windows::Win32::Graphics::Gdi::{
     MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
+use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetKeyState, ReleaseCapture, VK_CONTROL, VK_ESCAPE, VK_LBUTTON, VK_LWIN,
-    VK_MBUTTON, VK_MENU, VK_RBUTTON, VK_RWIN, VK_SHIFT,
+    GetAsyncKeyState, GetKeyState, ReleaseCapture, SetActiveWindow, SetFocus, VK_CONTROL,
+    VK_ESCAPE, VK_LBUTTON, VK_LWIN, VK_MBUTTON, VK_MENU, VK_RBUTTON, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, GetClientRect, GetCursorPos, GetForegroundWindow, GetSystemMetrics,
-    GetWindowLongPtrW, GetWindowRect, IsIconic, IsWindow, IsWindowVisible, IsZoomed, PostMessageW,
-    SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, ASFW_ANY, GWL_EXSTYLE,
-    GWL_STYLE, HWND_NOTOPMOST, HWND_TOPMOST, MA_NOACTIVATE, MINMAXINFO, MNC_CLOSE,
-    NCCALCSIZE_PARAMS, SC_CONTEXTHELP, SC_KEYMENU, SIZE_MINIMIZED, SM_REMOTESESSION,
-    SM_SWAPBUTTON, STYLESTRUCT, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_NOZORDER, SW_HIDE, SW_MAXIMIZE, SW_RESTORE, SW_SHOWNOACTIVATE, WA_INACTIVE, WM_ACTIVATE,
-    WM_APP, WM_CLOSE, WM_DPICHANGED, WM_DWMCOMPOSITIONCHANGED, WM_ENDSESSION, WM_ENTERSIZEMOVE,
+    AllowSetForegroundWindow, BringWindowToTop, GetClientRect, GetCursorPos, GetForegroundWindow,
+    GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsChild,
+    IsIconic, IsWindow, IsWindowVisible, IsZoomed, LockSetForegroundWindow, PostMessageW,
+    SendMessageTimeoutW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    SwitchToThisWindow, ASFW_ANY, GWL_EXSTYLE, GWL_STYLE, HWND_NOTOPMOST, HWND_TOPMOST,
+    LSFW_UNLOCK, MA_NOACTIVATE, MINMAXINFO, MNC_CLOSE, NCCALCSIZE_PARAMS, SC_CONTEXTHELP,
+    SC_KEYMENU, SIZE_MINIMIZED, SMTO_ABORTIFHUNG, SM_REMOTESESSION, SM_SWAPBUTTON, STYLESTRUCT,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+    SW_HIDE, SW_MAXIMIZE, SW_RESTORE, SW_SHOWNOACTIVATE, WA_INACTIVE, WM_ACTIVATE, WM_APP,
+    WM_CLOSE, WM_DPICHANGED, WM_DWMCOMPOSITIONCHANGED, WM_ENDSESSION, WM_ENTERSIZEMOVE,
     WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_HELP, WM_KEYDOWN, WM_MENUCHAR,
-    WM_MOUSEACTIVATE, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCPAINT, WM_QUERYENDSESSION,
-    WM_SETTINGCHANGE, WM_SIZE, WM_STYLECHANGING, WM_SYSCOMMAND, WM_SYSKEYDOWN, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WM_MOUSEACTIVATE, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCPAINT, WM_NULL,
+    WM_QUERYENDSESSION, WM_SETTINGCHANGE, WM_SIZE, WM_STYLECHANGING, WM_SYSCOMMAND, WM_SYSKEYDOWN,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
 };
 
 const CLIP_SUBCLASS_ID: usize = 0x5433_4743; // "T3GC"
@@ -334,7 +337,162 @@ pub fn show_hwnd_no_activate(hwnd: HWND, topmost: bool) {
     }
     set_window_topmost(hwnd, topmost);
     unsafe {
+        let insert_after = if topmost { HWND_TOPMOST } else { HWND_NOTOPMOST };
+        let _ = SetWindowPos(
+            hwnd,
+            Some(insert_after),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    }
+}
+
+#[inline]
+unsafe fn is_clipboard_foreground_owned(hwnd: HWND) -> bool {
+    let fg = unsafe { GetForegroundWindow() };
+    !fg.0.is_null() && (fg == hwnd || unsafe { IsChild(hwnd, fg).as_bool() })
+}
+
+/// 若窗口处于最小化态：
+/// - `preserve_focus == false` 时执行 `SW_RESTORE`；
+/// - `preserve_focus == true` 时严禁调用会激活窗口的 `SW_RESTORE`，改为非激活 `SW_SHOWNOACTIVATE`。
+pub fn restore_hwnd_if_iconic(hwnd: HWND, preserve_focus: bool) {
+    if hwnd.0.is_null() || !unsafe { IsWindow(Some(hwnd)).as_bool() } {
+        return;
+    }
+    if unsafe { IsIconic(hwnd).as_bool() } {
+        if preserve_focus {
+            set_no_activate_mode(hwnd, true);
+        }
+        unsafe {
+            let _ = ShowWindow(
+                hwnd,
+                if preserve_focus {
+                    SW_SHOWNOACTIVATE
+                } else {
+                    SW_RESTORE
+                },
+            );
+        }
+    }
+}
+
+/// 统一恢复、置顶 (`HWND_TOPMOST`) 并显示剪贴板窗口；
+/// 当 `preserve_focus == false` 时摘除 `WS_EX_NOACTIVATE`，执行 `SWP_SHOWWINDOW` +
+/// `SetWindowPos(HWND_TOPMOST)` + 前台激活自愈（`BringWindowToTop` + `SetForegroundWindow` +
+/// 失败时执行原版前景锁兜底：`LockSetForegroundWindow` / 安全 `AttachThreadInput` / `SwitchToThisWindow`）。
+/// 返回是否成功取得前景焦点。
+pub fn restore_and_show_clipboard_hwnd(
+    hwnd: HWND,
+    preserve_focus: bool,
+    topmost: bool,
+) -> bool {
+    if hwnd.0.is_null() || !unsafe { IsWindow(Some(hwnd)).as_bool() } {
+        return false;
+    }
+    let _ = tools3000_win32_shell::ensure_window_on_current_virtual_desktop(hwnd);
+    set_no_activate_mode(hwnd, preserve_focus);
+    restore_hwnd_if_iconic(hwnd, preserve_focus);
+
+    if preserve_focus {
+        show_hwnd_no_activate(hwnd, topmost);
+        return false;
+    }
+
+    set_window_topmost(hwnd, topmost);
+    let insert_after = if topmost { HWND_TOPMOST } else { HWND_NOTOPMOST };
+    unsafe {
+        let _ = SetWindowPos(
+            hwnd,
+            Some(insert_after),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+        );
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+        let _ = LockSetForegroundWindow(LSFW_UNLOCK);
+        let _ = BringWindowToTop(hwnd);
+        let _ = SetForegroundWindow(hwnd);
+
+        if !is_clipboard_foreground_owned(hwnd) {
+            let fg = GetForegroundWindow();
+            let cur_tid = GetCurrentThreadId();
+            let fg_tid = if !fg.0.is_null() {
+                GetWindowThreadProcessId(fg, None)
+            } else {
+                0
+            };
+            let mut probe_res: usize = 0;
+            let fg_healthy = !fg.0.is_null()
+                && fg_tid != 0
+                && fg_tid != cur_tid
+                && SendMessageTimeoutW(
+                    fg,
+                    WM_NULL,
+                    WPARAM(0),
+                    LPARAM(0),
+                    SMTO_ABORTIFHUNG,
+                    50,
+                    Some(&mut probe_res),
+                )
+                .0 != 0;
+            let attached = if fg_healthy {
+                AttachThreadInput(cur_tid, fg_tid, true).as_bool()
+            } else {
+                false
+            };
+
+            let _ = SetWindowPos(
+                hwnd,
+                Some(insert_after),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+            );
+            let _ = BringWindowToTop(hwnd);
+            let _ = SetForegroundWindow(hwnd);
+            let _ = SetActiveWindow(hwnd);
+            let _ = SetFocus(Some(hwnd));
+
+            if attached {
+                let _ = AttachThreadInput(cur_tid, fg_tid, false);
+            }
+            if !is_clipboard_foreground_owned(hwnd) {
+                SwitchToThisWindow(hwnd, true);
+                let _ = SetWindowPos(
+                    hwnd,
+                    Some(insert_after),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+                );
+                let _ = BringWindowToTop(hwnd);
+                let _ = SetForegroundWindow(hwnd);
+            }
+        }
+
+        if topmost {
+            let _ = SetWindowPos(
+                hwnd,
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
+        is_clipboard_foreground_owned(hwnd)
     }
 }
 
@@ -414,6 +572,8 @@ pub fn activate_window_for_typing(hwnd: HWND) {
     set_no_activate_mode(hwnd, false);
     if !hwnd.0.is_null() && unsafe { IsWindow(Some(hwnd)).as_bool() } {
         unsafe {
+            let _ = AllowSetForegroundWindow(ASFW_ANY);
+            let _ = BringWindowToTop(hwnd);
             let _ = SetForegroundWindow(hwnd);
         }
     }

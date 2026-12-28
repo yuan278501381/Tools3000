@@ -43,7 +43,7 @@ use windows::Win32::Graphics::Dxgi::{
     IDXGIDevice, IDXGIDevice3, IDXGIFactory1, IDXGIFactory2, IDXGIFactory6,
 };
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
-use windows::core::{GUID, HRESULT, Interface, PCSTR, PCWSTR};
+use windows::core::{GUID, HRESULT, IUnknown_Vtbl, Interface, PCSTR, PCWSTR};
 
 use crate::types::GraphicsError;
 
@@ -295,9 +295,51 @@ impl SharedD2dDeviceBundle {
     }
 }
 
+/// 只读 COM 生命周期与设备释放引用计数归 0 探针（供单测与 E2E 日志断言）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct GpuDeviceReleaseProbe {
+    pub device_generation: u64,
+    pub has_live_devices: bool,
+    pub dcomp_release_refcnt: Option<u32>,
+    pub d2d_device_release_refcnt: Option<u32>,
+    pub d3d_context_release_refcnt: Option<u32>,
+    pub dxgi_factory_release_refcnt: Option<u32>,
+    pub d3d_device_release_refcnt: Option<u32>,
+    pub all_zero_released: bool,
+}
+
+#[inline]
+unsafe fn peek_com_refcount<T: Interface>(obj: &T) -> u32 {
+    let raw = obj.as_raw();
+    if raw.is_null() {
+        return 0;
+    }
+    // SAFETY: 所有 COM 接口首部 vtable 均为 IUnknown_Vtbl；直接借用原始指针而不 cast，避免额外 QueryInterface AddRef。
+    unsafe {
+        let vtbl = *(raw as *const *const IUnknown_Vtbl);
+        ((*vtbl).AddRef)(raw);
+        ((*vtbl).Release)(raw)
+    }
+}
+
+#[inline]
+unsafe fn release_com_final<T: Interface>(obj: T) -> u32 {
+    let raw = obj.into_raw();
+    if raw.is_null() {
+        return 0;
+    }
+    // SAFETY: into_raw 转移所有权且不减引用，随后调用一次 Release() 返还真实剩余引用计数。
+    unsafe {
+        let vtbl = *(raw as *const *const IUnknown_Vtbl);
+        ((*vtbl).Release)(raw)
+    }
+}
+
 struct SharedGpuState {
     shutting_down: bool,
     force_warp_override: Option<bool>,
+    device_generation: u64,
+    last_release_probe: GpuDeviceReleaseProbe,
     d2d_factory: Option<SendCom<ID2D1Factory1>>,
     d3d_device: Option<SendCom<ID3D11Device>>,
     d3d_context: Option<SendCom<ID3D11DeviceContext>>,
@@ -305,6 +347,10 @@ struct SharedGpuState {
     dxgi_factory: Option<SendCom<IDXGIFactory2>>,
     dcomp_device: Option<SendCom<IDCompositionDevice>>,
     dwrite_factory: Option<SendCom<IDWriteFactory>>,
+    baseline_d3d_context_rc: u32,
+    baseline_d2d_device_rc: u32,
+    baseline_dxgi_factory_rc: u32,
+    baseline_dcomp_device_rc: u32,
     adapter_description: String,
     backend_kind: GpuBackendKind,
 }
@@ -314,6 +360,8 @@ impl SharedGpuState {
         Self {
             shutting_down: false,
             force_warp_override,
+            device_generation: 0,
+            last_release_probe: GpuDeviceReleaseProbe::default(),
             d2d_factory: None,
             d3d_device: None,
             d3d_context: None,
@@ -321,9 +369,137 @@ impl SharedGpuState {
             dxgi_factory: None,
             dcomp_device: None,
             dwrite_factory: None,
+            baseline_d3d_context_rc: 1,
+            baseline_d2d_device_rc: 1,
+            baseline_dxgi_factory_rc: 1,
+            baseline_dcomp_device_rc: 1,
             adapter_description: "uninitialized".to_string(),
             backend_kind: GpuBackendKind::HardwareActiveOutput,
         }
+    }
+
+    #[inline]
+    fn has_live_devices(&self) -> bool {
+        self.d3d_device.is_some()
+            || self.d3d_context.is_some()
+            || self.d2d_device.is_some()
+            || self.dxgi_factory.is_some()
+            || self.dcomp_device.is_some()
+    }
+
+    fn are_devices_unused(&self) -> bool {
+        let mut dcomp_rc = 0u32;
+        let mut d2d_rc = 0u32;
+
+        if let Some(ref dcomp) = self.dcomp_device {
+            // SAFETY: 只读检测外部是否仍持有 IDCompositionDevice 强引用（含 Visual/Target/Surface）。
+            dcomp_rc = unsafe { peek_com_refcount(&dcomp.0) };
+            if dcomp_rc > self.baseline_dcomp_device_rc {
+                t3k_info!(
+                    "[INFO] SharedGpuContext release deferred (dcomp busy): dcomp={}/{} d2d={}/{}",
+                    dcomp_rc,
+                    self.baseline_dcomp_device_rc,
+                    self.d2d_device
+                        .as_ref()
+                        .map(|c| unsafe { peek_com_refcount(&c.0) })
+                        .unwrap_or(0),
+                    self.baseline_d2d_device_rc,
+                );
+                return false;
+            }
+        }
+        if let Some(ref d2d) = self.d2d_device {
+            // SAFETY: 只读检测外部是否仍持有 ID2D1Device / ID2D1DeviceContext 强引用。
+            d2d_rc = unsafe { peek_com_refcount(&d2d.0) };
+            if d2d_rc > self.baseline_d2d_device_rc {
+                t3k_info!(
+                    "[INFO] SharedGpuContext release deferred (d2d busy): dcomp={}/{} d2d={}/{}",
+                    dcomp_rc,
+                    self.baseline_dcomp_device_rc,
+                    d2d_rc,
+                    self.baseline_d2d_device_rc,
+                );
+                return false;
+            }
+        }
+
+        // 检查 d3d_context / dxgi_factory 前，先在空闲前提下刷出 D2D/D3D11/DComp/DXGI 内部延迟释放队列，
+        // 避免 SwapChain::Present 或 BeginDraw/EndDraw 归还后滞留的临时内部引用误判。
+        let need_flush_trim = self
+            .d3d_context
+            .as_ref()
+            .is_some_and(|c| unsafe { peek_com_refcount(&c.0) } > self.baseline_d3d_context_rc)
+            || self
+                .dxgi_factory
+                .as_ref()
+                .is_some_and(|f| unsafe { peek_com_refcount(&f.0) } > self.baseline_dxgi_factory_rc);
+        if need_flush_trim {
+            if let Some(ref dcomp) = self.dcomp_device {
+                // SAFETY: 提交挂起 DComp 删除事务。
+                unsafe {
+                    let _ = dcomp.0.Commit();
+                }
+            }
+            if let Some(ref d2d) = self.d2d_device {
+                // SAFETY: 清退 D2D1 内部资源池，归还对 DXGI/D3D11 的临时引用。
+                unsafe { d2d.0.ClearResources(0) };
+            }
+            if let Some(ref ctx) = self.d3d_context {
+                // SAFETY: 清空管线状态并刷出已完成命令，清理延迟销毁队列。
+                unsafe {
+                    ctx.0.ClearState();
+                    ctx.0.Flush();
+                }
+            }
+            if let Some(ref d3d) = self.d3d_device {
+                trim_d3d11_device_resources(&d3d.0, None);
+            }
+        }
+
+        let mut ctx_rc = 0u32;
+        if let Some(ref ctx) = self.d3d_context {
+            // SAFETY: 只读检测外部是否仍持有 ID3D11DeviceContext 强引用。
+            ctx_rc = unsafe { peek_com_refcount(&ctx.0) };
+            if ctx_rc > self.baseline_d3d_context_rc {
+                t3k_info!(
+                    "[INFO] SharedGpuContext release deferred (d3d_context busy): dcomp={}/{} d2d={}/{} ctx={}/{} fac={}/{}",
+                    dcomp_rc,
+                    self.baseline_dcomp_device_rc,
+                    d2d_rc,
+                    self.baseline_d2d_device_rc,
+                    ctx_rc,
+                    self.baseline_d3d_context_rc,
+                    self.dxgi_factory
+                        .as_ref()
+                        .map(|f| unsafe { peek_com_refcount(&f.0) })
+                        .unwrap_or(0),
+                    self.baseline_dxgi_factory_rc,
+                );
+                return false;
+            }
+        }
+        if let Some(ref fac) = self.dxgi_factory {
+            // SAFETY: 只读检测外部是否仍持有 IDXGIFactory2 / SwapChain 父工厂强引用。
+            let fac_rc = unsafe { peek_com_refcount(&fac.0) };
+            if fac_rc > self.baseline_dxgi_factory_rc {
+                t3k_info!(
+                    "[INFO] SharedGpuContext release deferred (dxgi_factory busy): dcomp={}/{} d2d={}/{} ctx={}/{} fac={}/{}",
+                    dcomp_rc,
+                    self.baseline_dcomp_device_rc,
+                    d2d_rc,
+                    self.baseline_d2d_device_rc,
+                    ctx_rc,
+                    self.baseline_d3d_context_rc,
+                    fac_rc,
+                    self.baseline_dxgi_factory_rc,
+                );
+                return false;
+            }
+        }
+        // 注：ID3D11Device 在首次 D2D1 BeginDraw/EndDraw 后会被 D2D1 内部管线/着色器状态池持有少量懒加载子引用
+        // （仅在 reset_d2d_device 销毁 d2d_device 时一并归零，实测不阻止 d3d_dev_rc == 0）。
+        let _ = (dcomp_rc, d2d_rc, ctx_rc);
+        true
     }
 
     fn effective_force_warp(&self) -> bool {
@@ -366,30 +542,83 @@ impl SharedGpuState {
         Ok(fac)
     }
 
-    fn reset_d2d_device(&mut self) {
-        if let Some(dcomp) = self.dcomp_device.take() {
+    fn reset_d2d_device(&mut self) -> GpuDeviceReleaseProbe {
+        let had_live = self.has_live_devices();
+        if let Some(ref dcomp) = self.dcomp_device {
             // SAFETY: 释放前提交未决 DComp 事务，防止悬空可视化树。
             let _ = unsafe { dcomp.0.Commit() };
         }
-        if let Some(d2d_dev) = &self.d2d_device {
+        if let Some(ref d2d_dev) = self.d2d_device {
             // SAFETY: 冷路径清退 D2D1 内部纹理资源池。
             unsafe { d2d_dev.0.ClearResources(0) };
         }
-        if let Some(ctx) = &self.d3d_context {
-            // SAFETY: 清空管线状态并刷出挂起命令。
+        if let Some(ref ctx) = self.d3d_context {
+            // SAFETY: 清空管线状态并刷出挂起命令，避免延迟销毁队列滞留 ID3D11Device 引用。
             unsafe {
                 ctx.0.ClearState();
                 ctx.0.Flush();
             }
         }
-        if let Some(dev) = &self.d3d_device {
+        if let Some(ref dev) = self.d3d_device {
             trim_d3d11_device_resources(&dev.0, None);
         }
-        self.dxgi_factory = None;
-        self.d2d_device = None;
-        self.d3d_context = None;
-        self.d3d_device = None;
+
+        // 严格按「子级 -> 父级」顺序释放，并记录每项最终 Release() 返还引用计数
+        let dcomp_rc = self
+            .dcomp_device
+            .take()
+            .map(|c| unsafe { release_com_final(c.0) });
+        let d2d_rc = self
+            .d2d_device
+            .take()
+            .map(|c| unsafe { release_com_final(c.0) });
+        let d3d_ctx_rc = self
+            .d3d_context
+            .take()
+            .map(|c| unsafe { release_com_final(c.0) });
+        let dxgi_rc = self
+            .dxgi_factory
+            .take()
+            .map(|c| unsafe { release_com_final(c.0) });
+        let d3d_dev_rc = self
+            .d3d_device
+            .take()
+            .map(|c| unsafe { release_com_final(c.0) });
+        self.baseline_d3d_context_rc = 1;
+        self.baseline_d2d_device_rc = 1;
+        self.baseline_dxgi_factory_rc = 1;
+        self.baseline_dcomp_device_rc = 1;
         self.adapter_description = "uninitialized".to_string();
+
+        let all_zero = dcomp_rc.unwrap_or(0) == 0
+            && d2d_rc.unwrap_or(0) == 0
+            && d3d_ctx_rc.unwrap_or(0) == 0
+            && d3d_dev_rc.unwrap_or(0) == 0;
+        let probe = GpuDeviceReleaseProbe {
+            device_generation: self.device_generation,
+            has_live_devices: self.has_live_devices(),
+            dcomp_release_refcnt: dcomp_rc,
+            d2d_device_release_refcnt: d2d_rc,
+            d3d_context_release_refcnt: d3d_ctx_rc,
+            dxgi_factory_release_refcnt: dxgi_rc,
+            d3d_device_release_refcnt: d3d_dev_rc,
+            all_zero_released: all_zero,
+        };
+        if had_live {
+            self.last_release_probe = probe;
+            t3k_info!(
+                "[INFO] SharedGpuContext released devices gen={} has_live_devices={} dcomp_rc={:?} d2d_rc={:?} d3d_ctx_rc={:?} dxgi_rc={:?} d3d_dev_rc={:?} all_zero={}",
+                probe.device_generation,
+                probe.has_live_devices,
+                probe.dcomp_release_refcnt,
+                probe.d2d_device_release_refcnt,
+                probe.d3d_context_release_refcnt,
+                probe.dxgi_factory_release_refcnt,
+                probe.d3d_device_release_refcnt,
+                probe.all_zero_released
+            );
+        }
+        probe
     }
 
     fn ensure_d2d_device(&mut self) -> Result<SharedD2dDeviceBundle, GraphicsError> {
@@ -467,8 +696,10 @@ impl SharedGpuState {
             RuntimeCapabilitiesHub::global().update_detected_software_adapter(is_sw);
         }
 
+        self.device_generation = self.device_generation.saturating_add(1);
         t3k_info!(
-            "[INFO] SharedGpuContext initialized adapter={} backend={:?}",
+            "[INFO] SharedGpuContext initialized gen={} adapter={} backend={:?}",
+            self.device_generation,
             desc_text,
             backend_kind
         );
@@ -479,6 +710,17 @@ impl SharedGpuState {
         self.d3d_context = Some(SendCom(ctx.clone()));
         self.d2d_device = Some(SendCom(d2d_dev.clone()));
         self.dxgi_factory = Some(SendCom(dxgi_fac.clone()));
+
+        // 丢弃临时中介 COM 包装后再采样纯闲置基线引用计数（此时仅 SharedGpuState 自身持有强引用）
+        drop(dxgi_device);
+        drop(adapter);
+        // SAFETY: 全部对象为刚建成的有效 COM 接口；仅读取当前闲置基线引用计数。
+        unsafe {
+            self.baseline_d3d_context_rc = peek_com_refcount(&ctx).saturating_sub(1);
+            self.baseline_d2d_device_rc = peek_com_refcount(&d2d_dev).saturating_sub(1);
+            self.baseline_dxgi_factory_rc = peek_com_refcount(&dxgi_fac).saturating_sub(1);
+            self.baseline_dcomp_device_rc = 1;
+        }
 
         Ok(SharedD2dDeviceBundle {
             d3d_device: d3d,
@@ -500,6 +742,24 @@ impl SharedGpuState {
         // SAFETY: 符号签名与 Windows SDK dcomp.h 中 DCompositionCreateDevice 一致。
         let create_fn: FnDCompositionCreateDevice = unsafe { std::mem::transmute(proc) };
 
+        // 在调用 DCompositionCreateDevice 前后采样引用增量，精准叠加 DComp 内部持有的设备基线
+        let (before_ctx, before_d2d, before_dxgi) = unsafe {
+            (
+                self.d3d_context
+                    .as_ref()
+                    .map(|c| peek_com_refcount(&c.0))
+                    .unwrap_or(0),
+                self.d2d_device
+                    .as_ref()
+                    .map(|c| peek_com_refcount(&c.0))
+                    .unwrap_or(0),
+                self.dxgi_factory
+                    .as_ref()
+                    .map(|c| peek_com_refcount(&c.0))
+                    .unwrap_or(0),
+            )
+        };
+
         let dxgi_device: IDXGIDevice = bundle
             .d3d_device
             .cast()
@@ -513,6 +773,38 @@ impl SharedGpuState {
         // SAFETY: raw 经 DCompositionCreateDevice 创建且所有权已转移给 Rust。
         let dcomp = unsafe { IDCompositionDevice::from_raw(raw) };
         self.dcomp_device = Some(SendCom(dcomp.clone()));
+        drop(dxgi_device);
+
+        // SAFETY: bundle 与 before_* 期间保持完全一致的外部克隆数量，差值仅代表 DComp 内部新增引用。
+        unsafe {
+            let after_ctx = self
+                .d3d_context
+                .as_ref()
+                .map(|c| peek_com_refcount(&c.0))
+                .unwrap_or(0);
+            let after_d2d = self
+                .d2d_device
+                .as_ref()
+                .map(|c| peek_com_refcount(&c.0))
+                .unwrap_or(0);
+            let after_dxgi = self
+                .dxgi_factory
+                .as_ref()
+                .map(|c| peek_com_refcount(&c.0))
+                .unwrap_or(0);
+            self.baseline_d3d_context_rc = self
+                .baseline_d3d_context_rc
+                .saturating_add(after_ctx.saturating_sub(before_ctx));
+            self.baseline_d2d_device_rc = self
+                .baseline_d2d_device_rc
+                .saturating_add(after_d2d.saturating_sub(before_d2d));
+            self.baseline_dxgi_factory_rc = self
+                .baseline_dxgi_factory_rc
+                .saturating_add(after_dxgi.saturating_sub(before_dxgi));
+            // dcomp 当前仅被 self.dcomp_device 与局部变量 dcomp 各持有 1 份，去掉局部变量后基线为 1
+            self.baseline_dcomp_device_rc = peek_com_refcount(&dcomp).saturating_sub(1).max(1);
+        }
+
         Ok(dcomp)
     }
 
@@ -728,7 +1020,42 @@ impl SharedGpuContext {
     /// 下次 `acquire_d2d_device()` 自动重建干净设备（仍复用 `ID2D1Factory1`）。
     pub fn invalidate_device(&self) {
         let mut guard = self.lock_state();
-        guard.reset_d2d_device();
+        let _ = guard.reset_d2d_device();
+    }
+
+    /// 只读探针：当前是否仍持有活跃的 D3D11/D2D/DXGI/DComp 设备实例。
+    pub fn has_live_devices(&self) -> bool {
+        self.lock_state().has_live_devices()
+    }
+
+    /// 只读探针：当前已创建的设备代次（每次重建单调递增）。
+    pub fn device_generation(&self) -> u64 {
+        self.lock_state().device_generation
+    }
+
+    /// 只读探针：最近一次设备释放的 COM 引用计数归 0 快照。
+    pub fn last_release_probe(&self) -> GpuDeviceReleaseProbe {
+        self.lock_state().last_release_probe
+    }
+
+    /// 强制销毁并复位进程共享 D3D11 / D2D / DXGI / DComp 设备对象（保留 `ID2D1Factory1` / `IDWriteFactory` 以便按需无缝重建）。
+    pub fn reset_d3d_d2d_dcomp(&self) -> GpuDeviceReleaseProbe {
+        let mut guard = self.lock_state();
+        guard.reset_d2d_device()
+    }
+
+    /// 阶段 2 冷路径空闲设备释放：仅当没有任何外部叠加层仍持有 D2D/DComp 设备引用时，
+    /// 销毁全部 D3D11 / D2D / DXGI / DComp 设备使 COM 引用计数归 0；下次调用按需无缝重建。
+    pub fn release_idle_devices_if_unused(&self) -> bool {
+        let mut guard = self.lock_state();
+        if !guard.has_live_devices() {
+            return true;
+        }
+        if !guard.are_devices_unused() {
+            return false;
+        }
+        let probe = guard.reset_d2d_device();
+        !probe.has_live_devices
     }
 
     /// **冷路径专用**显存修剪（释放 SwapChain / 隐藏重型浮窗 / 截屏退场后调用；严禁在渲染热路径调用）。
@@ -757,7 +1084,7 @@ impl SharedGpuContext {
     pub fn release_for_shutdown(&self) {
         let mut guard = self.lock_state();
         guard.shutting_down = true;
-        guard.reset_d2d_device();
+        let _ = guard.reset_d2d_device();
         guard.dwrite_factory = None;
         guard.d2d_factory = None;
     }
@@ -962,5 +1289,240 @@ mod tests {
         assert!(warp_bundle.adapter_description.contains("[WARP]"));
         warp_ctx.trim_cold_path();
         warp_ctx.release_for_shutdown();
+    }
+
+    #[test]
+    fn release_idle_devices_if_unused_guards_active_consumers_then_zeros_refcounts_and_rebuilds() {
+        let ctx = SharedGpuContext::new_isolated(Some(true));
+        assert!(!ctx.has_live_devices());
+        assert_eq!(ctx.device_generation(), 0);
+
+        let bundle = ctx
+            .acquire_d2d_device()
+            .expect("WARP D3D11/D2D device must succeed");
+        let dcomp = ctx.acquire_dcomposition_device();
+        assert!(ctx.has_live_devices());
+        assert_eq!(ctx.device_generation(), 1);
+
+        // 外部仍持有 bundle.d2d_device / dcomp 强引用时，release_idle_devices_if_unused 绝不能误拆
+        assert!(!ctx.release_idle_devices_if_unused());
+        assert!(ctx.has_live_devices());
+
+        // 归还全部外部引用后，空闲释放必须销毁全部设备且 D3D11/D2D/DComp Release() 计数归 0
+        drop(dcomp);
+        drop(bundle);
+        assert!(ctx.release_idle_devices_if_unused());
+        assert!(!ctx.has_live_devices());
+
+        let probe = ctx.last_release_probe();
+        assert_eq!(probe.device_generation, 1);
+        assert!(!probe.has_live_devices);
+        assert_eq!(probe.d2d_device_release_refcnt, Some(0));
+        assert_eq!(probe.d3d_context_release_refcnt, Some(0));
+        assert_eq!(probe.d3d_device_release_refcnt, Some(0));
+        if let Some(dcomp_rc) = probe.dcomp_release_refcnt {
+            assert_eq!(dcomp_rc, 0);
+        }
+        assert!(probe.all_zero_released);
+
+        // 下次按需使用时无缝重建为第 2 代设备，进程壳保持可用
+        let rebuilt = ctx
+            .acquire_d2d_device()
+            .expect("seamless rebuild after idle release");
+        assert!(ctx.has_live_devices());
+        assert_eq!(ctx.device_generation(), 2);
+        drop(rebuilt);
+        // 外部仅持有 ID2D1Device / D3D11DeviceContext / IDXGIFactory2 / SwapChain 时同样禁止误拆
+        let held_d2d = ctx.acquire_d2d_device().expect("reacquire").d2d_device;
+        assert!(
+            !ctx.release_idle_devices_if_unused(),
+            "外部仅持有 ID2D1Device 时不得释放共享 GPU 设备"
+        );
+        drop(held_d2d);
+
+        let held_ctx = ctx.acquire_d2d_device().expect("reacquire").d3d_context;
+        assert!(
+            !ctx.release_idle_devices_if_unused(),
+            "外部仅持有 ID3D11DeviceContext 时不得释放共享 GPU 设备"
+        );
+        drop(held_ctx);
+
+        let held_fac = ctx.acquire_d2d_device().expect("reacquire").dxgi_factory;
+        assert!(
+            !ctx.release_idle_devices_if_unused(),
+            "外部仅持有 IDXGIFactory2 时不得释放共享 GPU 设备"
+        );
+        drop(held_fac);
+
+        assert!(ctx.release_idle_devices_if_unused());
+        assert!(!ctx.has_live_devices());
+        let probe3 = ctx.last_release_probe();
+        assert_eq!(probe3.device_generation, 2);
+        assert!(probe3.all_zero_released);
+
+        ctx.release_for_shutdown();
+    }
+
+    #[test]
+    fn real_hardware_dcomp_and_swapchain_drop_releases_idle_devices_to_zero() {
+        use windows::Win32::Graphics::Direct2D::Common::{
+            D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
+        };
+        use windows::Win32::Graphics::Direct2D::{
+            D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET,
+            D2D1_BITMAP_PROPERTIES1, D2D1_DEVICE_CONTEXT_OPTIONS_NONE,
+        };
+        use windows::Win32::Graphics::Dxgi::Common::{
+            DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
+        };
+        use windows::Win32::Graphics::Dxgi::{
+            DXGI_PRESENT, DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1,
+            DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT, DXGI_SWAP_EFFECT_FLIP_DISCARD,
+            DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGISurface, IDXGISwapChain2,
+        };
+
+        let ctx = SharedGpuContext::new_isolated(Some(false));
+        let bundle = ctx.acquire_d2d_device().expect("acquire hardware/fallback d2d");
+        let dcomp = ctx.acquire_dcomposition_device();
+
+        let d2d_ctx = unsafe {
+            bundle
+                .d2d_device
+                .CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)
+                .expect("CreateDeviceContext")
+        };
+
+        let sc_desc = DXGI_SWAP_CHAIN_DESC1 {
+            Width: 64,
+            Height: 64,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            Stereo: false.into(),
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+            BufferCount: 2,
+            Scaling: DXGI_SCALING_STRETCH,
+            SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
+            AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
+            Flags: DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT.0 as u32,
+        };
+        let swap_chain = unsafe {
+            bundle
+                .dxgi_factory
+                .CreateSwapChainForComposition(&bundle.d3d_device, &sc_desc, None)
+        };
+        let waitable = swap_chain.as_ref().ok().and_then(|sc| {
+            let sc2 = sc.cast::<IDXGISwapChain2>().ok()?;
+            unsafe {
+                let _ = sc2.SetMaximumFrameLatency(1);
+                Some(sc2.GetFrameLatencyWaitableObject())
+            }
+        });
+        if let Ok(ref sc) = swap_chain
+            && let Ok(back_buf) = unsafe { sc.GetBuffer::<IDXGISurface>(0) }
+        {
+            let bp = D2D1_BITMAP_PROPERTIES1 {
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                },
+                dpiX: 96.0,
+                dpiY: 96.0,
+                bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+                ..Default::default()
+            };
+            if let Ok(bmp) = unsafe { d2d_ctx.CreateBitmapFromDxgiSurface(&back_buf, Some(&bp)) } {
+                unsafe {
+                    d2d_ctx.SetTarget(&bmp);
+                    d2d_ctx.BeginDraw();
+                    d2d_ctx.Clear(Some(&D2D1_COLOR_F {
+                        r: 0.0,
+                        g: 0.0,
+                        b: 0.0,
+                        a: 0.0,
+                    }));
+                    let _ = d2d_ctx.EndDraw(None, None);
+                    d2d_ctx.SetTarget(None);
+                    let _ = sc.Present(0, DXGI_PRESENT(0));
+                }
+                drop(bmp);
+            }
+            drop(back_buf);
+        }
+
+        let dcomp_surf = dcomp.as_ref().ok().and_then(|dc| unsafe {
+            dc.CreateSurface(
+                64,
+                64,
+                DXGI_FORMAT_B8G8R8A8_UNORM,
+                DXGI_ALPHA_MODE_PREMULTIPLIED,
+            )
+            .ok()
+        });
+        let eff = dcomp
+            .as_ref()
+            .ok()
+            .and_then(|dc| unsafe { dc.CreateEffectGroup().ok() });
+        let visual = dcomp.as_ref().ok().and_then(|dc| unsafe {
+            let v = dc.CreateVisual().ok()?;
+            if let Ok(ref sc) = swap_chain {
+                let _ = v.SetContent(sc);
+            }
+            if let Some(ref e) = eff {
+                let _ = v.SetEffect(e);
+            }
+            let _ = dc.Commit();
+            Some(v)
+        });
+
+        // 外部持有 D2D DeviceContext / SwapChain / Visual 时绝不可释放
+        assert!(!ctx.release_idle_devices_if_unused());
+
+        if let (Ok(dc), Some(v)) = (&dcomp, visual) {
+            unsafe {
+                let _ = v.SetContent(None);
+                let _ = dc.Commit();
+            }
+            drop(v);
+            drop(eff);
+            drop(dcomp_surf);
+            unsafe {
+                let _ = dc.Commit();
+            }
+        }
+        if let Some(h) = waitable
+            && !h.is_invalid()
+            && !h.0.is_null()
+        {
+            unsafe {
+                let _ = windows::Win32::Foundation::CloseHandle(h);
+            }
+        }
+        // 即使仅剩 SwapChain 仍存活，也必须阻止释放共享 GPU 设备
+        drop(d2d_ctx);
+        drop(dcomp);
+        drop(bundle);
+        if swap_chain.is_ok() {
+            assert!(
+                !ctx.release_idle_devices_if_unused(),
+                "外部仍持有 IDXGISwapChain1 时不得释放共享 GPU 设备"
+            );
+        }
+        drop(swap_chain);
+
+        let released = ctx.release_idle_devices_if_unused();
+        assert!(released, "释放全部 DComp/SwapChain/DeviceContext 后必须成功释放空闲 GPU 设备");
+        let probe = ctx.last_release_probe();
+        assert!(!ctx.has_live_devices());
+        assert_eq!(probe.d2d_device_release_refcnt, Some(0));
+        assert_eq!(probe.d3d_context_release_refcnt, Some(0));
+        assert_eq!(probe.d3d_device_release_refcnt, Some(0));
+        if let Some(dcomp_rc) = probe.dcomp_release_refcnt {
+            assert_eq!(dcomp_rc, 0);
+        }
+        assert!(probe.all_zero_released);
+        ctx.release_for_shutdown();
     }
 }

@@ -25,6 +25,9 @@ use t3k_capture_grab::{
 use t3k_graphics::{
     GLASS_SHADOW_PAD_BOTTOM_DIP, RectF, RectI, SharedGpuContext, expand_rect_for_glass_shadow,
 };
+use t3k_system::memory::{
+    QuietIdleWatermarkGuard, sample_process_memory_counters, trim_working_set_guarded,
+};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{
     GWL_EXSTYLE, GetWindowLongW, WS_EX_LAYERED, WS_EX_NOREDIRECTIONBITMAP,
@@ -158,10 +161,58 @@ fn tracker() -> &'static Mutex<VisibleWindowTracker> {
     INST.get_or_init(|| Mutex::new(VisibleWindowTracker::default()))
 }
 
+struct IdleWatermarkState {
+    idle_threshold_ms: u64,
+    watermark_bytes: u64,
+    guard: QuietIdleWatermarkGuard,
+}
+
+fn idle_watermark_state() -> &'static Mutex<IdleWatermarkState> {
+    static INST: OnceLock<Mutex<IdleWatermarkState>> = OnceLock::new();
+    INST.get_or_init(|| {
+        let budgets = crate::ipc_client::current_resource_profile_budgets();
+        let is_hdd = crate::ipc_client::is_system_drive_rotational();
+        let guard = QuietIdleWatermarkGuard::from_budgets(&budgets, is_hdd);
+        guard.set_baseline_private_ws(sample_process_memory_counters().private_bytes);
+        Mutex::new(IdleWatermarkState {
+            idle_threshold_ms: u64::from(budgets.overlay_compositor_idle_release_ms),
+            watermark_bytes: budgets.idle_private_ws_watermark_bytes,
+            guard,
+        })
+    })
+}
+
+fn sync_idle_watermark_guard_locked(st: &mut IdleWatermarkState) {
+    let budgets = crate::ipc_client::current_resource_profile_budgets();
+    let new_idle_ms = u64::from(budgets.overlay_compositor_idle_release_ms);
+    let new_wm = budgets.idle_private_ws_watermark_bytes;
+    if st.idle_threshold_ms != new_idle_ms || st.watermark_bytes != new_wm {
+        let baseline = st.guard.baseline_private_ws();
+        let is_hdd = crate::ipc_client::is_system_drive_rotational();
+        let guard = QuietIdleWatermarkGuard::from_budgets(&budgets, is_hdd);
+        guard.set_baseline_private_ws(baseline);
+        st.idle_threshold_ms = new_idle_ms;
+        st.watermark_bytes = new_wm;
+        st.guard = guard;
+    }
+}
+
+/// 记录主线程或任意叠加层最近活跃时间戳至静默水位守卫。
+pub fn record_idle_watermark_activity(now_ms: u64) {
+    let mut st = idle_watermark_state()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    sync_idle_watermark_guard_locked(&mut st);
+    st.guard.record_activity(now_ms);
+}
+
 /// 标记已知为 `WS_EX_LAYERED` 的原生窗体进入可见活跃态（跳过冗余 `GetWindowLongW` / DWM 同步）。
 pub fn mark_layered_window_visible(tag: &str, now_ms: u64) {
-    let mut g = tracker().lock().unwrap_or_else(|p| p.into_inner());
-    g.record_visible(tag, now_ms);
+    {
+        let mut g = tracker().lock().unwrap_or_else(|p| p.into_inner());
+        g.record_visible(tag, now_ms);
+    }
+    record_idle_watermark_activity(now_ms);
 }
 
 /// 批量标记多个 `WS_EX_LAYERED` 原生窗体进入可见活跃态（单锁提交）。
@@ -169,10 +220,13 @@ pub(crate) fn mark_layered_windows_visible_batch(tags: &[String], now_ms: u64) {
     if tags.is_empty() {
         return;
     }
-    let mut g = tracker().lock().unwrap_or_else(|p| p.into_inner());
-    for tag in tags {
-        g.record_visible(tag, now_ms);
+    {
+        let mut g = tracker().lock().unwrap_or_else(|p| p.into_inner());
+        for tag in tags {
+            g.record_visible(tag, now_ms);
+        }
     }
+    record_idle_watermark_activity(now_ms);
 }
 
 /// 标记某个原生窗体进入可见活跃态，并同步主题与通用圆角。
@@ -197,6 +251,7 @@ pub fn mark_window_hidden(tag: &str, hwnd: HWND, now_ms: u64) {
         let mut g = tracker().lock().unwrap_or_else(|p| p.into_inner());
         g.record_hidden(tag, now_ms);
     }
+    record_idle_watermark_activity(now_ms);
     if !hwnd.is_invalid() {
         DwmBackdropCache::global().forget_window(hwnd);
     }
@@ -218,14 +273,39 @@ pub fn should_purge_idle_and_exit(now_ms: u64, idle_grace_ms: u64, has_live_pins
     g.can_purge_idle(now_ms, idle_grace_ms, has_live_pins)
 }
 
-/// 冷路径内存回收与优雅退场前物理工作集修剪（严禁在任何渲染/钩子/定时器热路径直接调用 `trim_working_set`）。
+/// 冷路径内存回收与空闲工作集修剪（受 `QuietIdleWatermarkGuard` 与 HDD 零换页保护约束）。
 pub fn on_all_windows_closed_cold_path() {
+    on_all_windows_closed_cold_path_inner(false);
+}
+
+/// 低内存或主动清理触发的冷路径内存回收（强制释放闲置设备并调用 `trim_working_set_guarded(false, false)`，仍严守 HDD 零换页）。
+pub fn on_all_windows_closed_explicit_cold_path() {
+    on_all_windows_closed_cold_path_inner(true);
+}
+
+fn on_all_windows_closed_cold_path_inner(force_explicit: bool) {
     crate::ui_native::purge_idle_windows();
     crate::capture::markup_d2d::clear_roi_bitmap_cache();
     crate::native_win::release_native_shared_gfx_cold_path();
     crate::window_manager::graphics_renderer::release_wm_shared_graphics_cold_path();
-    SharedGpuContext::global().trim_cold_path();
-    t3k_window_manager::core::win_utils::trim_working_set_cold_path();
+    let gpu_zeroed = SharedGpuContext::global().release_idle_devices_if_unused();
+    let now_ms = crate::native_win::now_epoch_ms();
+    let private_bytes = sample_process_memory_counters().private_bytes;
+    let ws_trimmed = if force_explicit {
+        trim_working_set_guarded(false, false)
+    } else {
+        let mut st = idle_watermark_state()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        sync_idle_watermark_guard_locked(&mut st);
+        st.guard.maybe_trim(now_ms, private_bytes, false)
+    };
+    t3k_logging::t3k_info!(
+        "[INFO] surface_host cold path release: explicit={} gpu_devices_zeroed={} ws_trimmed={}",
+        force_explicit,
+        gpu_zeroed,
+        ws_trimmed
+    );
 }
 
 #[cfg(test)]
@@ -291,5 +371,21 @@ mod tests {
         // 若仍有活跃贴图 (has_live_pins = true)，绝不退场归 0 MB
         assert!(!local.can_purge_idle(30_000, 25_000, true));
         assert!(local.can_purge_idle(30_000, 25_000, false));
+    }
+
+    #[test]
+    fn on_all_windows_closed_cold_path_releases_idle_shared_gpu_devices_to_zero() {
+        let _ui_guard = crate::native_win::lock_test_ui();
+        let bundle = SharedGpuContext::global()
+            .acquire_d2d_device()
+            .expect("acquire SharedGpuContext");
+        assert!(SharedGpuContext::global().has_live_devices());
+        drop(bundle);
+
+        on_all_windows_closed_cold_path();
+        if !SharedGpuContext::global().has_live_devices() {
+            let probe = SharedGpuContext::global().last_release_probe();
+            assert!(probe.all_zero_released);
+        }
     }
 }

@@ -5,6 +5,7 @@
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use serde_json::{Map, Value, json};
 use t3k_extension_sdk::{RpcError, RpcRequest};
@@ -25,6 +26,23 @@ use super::{
 
 pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
     let data_dir = root.supervisor().data_dir().to_path_buf();
+
+    // 注入 keyboardRemapper.browseProgram 的 P4 ShellDialog 处理回调
+    let reg_kbd_browse = root.registry();
+    let dir_kbd_browse = data_dir.clone();
+    root.coordinator()
+        .kbd_remapper()
+        .set_browse_program_handler(Arc::new(move |payload| {
+            let mut job = json!({
+                "mode": "open_file",
+                "title": "Select Application Executable",
+                "filters": [{ "label": "Executables (*.exe;*.lnk;*.bat;*.cmd)", "pattern": "*.exe;*.lnk;*.bat;*.cmd" }],
+            });
+            if let Some(p) = payload.get("autoSelectPathForTest") {
+                job["autoSelectPathForTest"] = p.clone();
+            }
+            dispatch_p4_worker_job(&reg_kbd_browse, &dir_kbd_browse, WorkerMode::ShellDialog, job)
+        }));
 
     // ── 1. window.* (2 条) ───────────────────────────────────────────────────
     let coord_csp = root.coordinator();

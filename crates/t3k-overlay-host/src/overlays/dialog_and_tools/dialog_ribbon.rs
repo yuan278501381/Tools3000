@@ -18,13 +18,18 @@ use t3k_dialog::{DialogMode, ScreenRect as DialogScreenRect, compute_safe_ribbon
 use t3k_graphics::{
     ColorF, FloatingOverlayStyle, GlassBackdropContext, RectF, RectI, ThemePalette, VectorIconId,
 };
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::UI::Input::KeyboardAndMouse::{SetFocus, VK_BACK, VK_ESCAPE, VK_RETURN};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Graphics::Gdi::ScreenToClient;
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_BACK, VK_ESCAPE, VK_RETURN,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, GWL_EXSTYLE, GetWindowLongW, IDC_HAND, MNC_CLOSE, SC_CONTEXTHELP, SC_KEYMENU,
-    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow,
-    SetWindowLongW, SetWindowPos, WM_CHAR, WM_CLOSE, WM_HELP, WM_KEYDOWN, WM_KILLFOCUS,
-    WM_LBUTTONUP, WM_MENUCHAR, WM_MOUSEMOVE, WM_SYSCOMMAND, WS_EX_NOACTIVATE,
+    DefWindowProcW, GWL_EXSTYLE, GetCursorPos, GetWindowLongW, IDC_ARROW, IDC_HAND, LoadCursorW,
+    MNC_CLOSE, SC_CONTEXTHELP, SC_KEYMENU, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_NOZORDER, SetCursor, SetForegroundWindow, SetWindowLongW, SetWindowPos,
+    WM_CHAR, WM_CLOSE, WM_HELP, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONUP, WM_MENUCHAR, WM_MOUSEMOVE,
+    WM_SETCURSOR, WM_SYSCOMMAND, WS_EX_NOACTIVATE,
 };
 
 use super::global_dialog_ribbon;
@@ -1128,15 +1133,49 @@ pub(super) unsafe extern "system" fn dialog_ribbon_wnd_proc(
         }
         WM_MENUCHAR => LRESULT(((MNC_CLOSE as usize) << 16) as isize),
         WM_HELP => LRESULT(1),
+        WM_SETCURSOR => {
+            let mut cur_id = IDC_ARROW;
+            let mut pt = POINT::default();
+            if unsafe { GetCursorPos(&mut pt).is_ok() && ScreenToClient(hwnd, &mut pt).as_bool() }
+                && let Ok(g) = global_dialog_ribbon().lock()
+                && g.hit_test(pt.x as f32, pt.y as f32).is_some()
+            {
+                cur_id = IDC_HAND;
+            }
+            if let Ok(cur) = unsafe { LoadCursorW(None, cur_id) } {
+                unsafe {
+                    let _ = SetCursor(Some(cur));
+                }
+            }
+            LRESULT(1)
+        }
         WM_MOUSEMOVE => {
             let x = (lparam.0 & 0xFFFF) as i16 as f32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
+            unsafe {
+                let mut tme = TRACKMOUSEEVENT {
+                    cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: hwnd,
+                    dwHoverTime: 0,
+                };
+                let _ = TrackMouseEvent(&mut tme);
+            }
             if let Ok(mut g) = global_dialog_ribbon().lock() {
                 let hit = g.hit_test(x, y);
                 if hit != g.hovered_button {
                     g.hovered_button = hit;
                     let _ = g.render_ribbon();
                 }
+            }
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            if let Ok(mut g) = global_dialog_ribbon().lock()
+                && g.hovered_button.is_some()
+            {
+                g.hovered_button = None;
+                let _ = g.render_ribbon();
             }
             LRESULT(0)
         }

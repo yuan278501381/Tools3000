@@ -178,9 +178,30 @@ pub struct GestureRuntime {
     watchdog_cv: Arc<(Mutex<()>, Condvar)>,
     bypass_cache: Arc<Mutex<BypassEvalCache>>,
     cold_wake_barrier: Arc<Mutex<ColdWakeTrailBarrier>>,
+    keep_warm_enabled: Arc<AtomicBool>,
     packet_counter: Arc<AtomicU64>,
     running: Arc<AtomicBool>,
     workers: Mutex<Vec<JoinHandle<()>>>,
+}
+
+/// 裁决当前手势运行时是否向 P3 `OverlayHost` 开启 `keepWarm` 轻量待机保活（生产与 `Tools3000RustE2E` 沙箱同享）。
+pub fn should_enable_gesture_keep_warm(
+    is_test_build: bool,
+    namespace_prefix: &str,
+    gesture_enabled: bool,
+    show_trail: bool,
+    show_action_hint: bool,
+    keep_warm_pref: bool,
+) -> bool {
+    if is_test_build
+        || !keep_warm_pref
+        || !gesture_enabled
+        || !(show_trail || show_action_hint)
+    {
+        return false;
+    }
+    let ns = namespace_prefix.trim();
+    ns == t3k_isolation::constants::PROD_NAMESPACE_PREFIX || ns == "Tools3000RustE2E"
 }
 
 impl GestureRuntime {
@@ -216,6 +237,7 @@ impl GestureRuntime {
             watchdog_cv: Arc::new((Mutex::new(()), Condvar::new())),
             bypass_cache: Arc::new(Mutex::new(BypassEvalCache::default())),
             cold_wake_barrier: Arc::new(Mutex::new(ColdWakeTrailBarrier::default())),
+            keep_warm_enabled: Arc::new(AtomicBool::new(true)),
             packet_counter,
             running: Arc::new(AtomicBool::new(false)),
             workers: Mutex::new(Vec::new()),
@@ -456,13 +478,22 @@ impl GestureRuntime {
         self.push_gesture_visual_config_to_overlay();
     }
 
+    /// 动态更新 `/gesture/keepWarm` 与 `--no-keep-warm` 解析后的有效保活开关。
+    pub fn set_keep_warm_enabled(&self, enabled: bool) {
+        self.keep_warm_enabled.store(enabled, Ordering::Release);
+    }
+
     /// 将当前手势视觉样式与轻量待机保活状态实时同步至 P3 `Tools3000_Overlay.exe`。
     pub fn push_gesture_visual_config_to_overlay(&self) {
         let s = self.shared.settings_snapshot();
-        let keep_warm = !cfg!(test)
-            && s.enabled
-            && (s.show_trail || s.show_action_hint)
-            && self.registry.namespace_prefix() == t3k_isolation::constants::PROD_NAMESPACE_PREFIX;
+        let keep_warm = should_enable_gesture_keep_warm(
+            cfg!(test),
+            &self.registry.namespace_prefix(),
+            s.enabled,
+            s.show_trail,
+            s.show_action_hint,
+            self.keep_warm_enabled.load(Ordering::Acquire),
+        );
         let _ = self.registry.send_resident_envelope(
             ResidentRole::OverlayHost,
             &HostEnvelope::cmd(
@@ -1917,5 +1948,59 @@ mod tests {
         assert!(cancelled2);
         assert!(pts2.is_empty());
         assert!(end2.is_none());
+    }
+
+    #[test]
+    fn sandbox_e2e_and_prod_keep_warm_respect_config_and_cli_override() {
+        assert!(should_enable_gesture_keep_warm(
+            false,
+            t3k_isolation::constants::PROD_NAMESPACE_PREFIX,
+            true,
+            true,
+            false,
+            true,
+        ));
+        assert!(should_enable_gesture_keep_warm(
+            false,
+            "Tools3000RustE2E",
+            true,
+            false,
+            true,
+            true,
+        ));
+        // /gesture/keepWarm = false 或 --no-keep-warm 必须同时压制生产与 E2E 沙箱保活
+        assert!(!should_enable_gesture_keep_warm(
+            false,
+            "Tools3000RustE2E",
+            true,
+            true,
+            true,
+            false,
+        ));
+        assert!(!should_enable_gesture_keep_warm(
+            false,
+            t3k_isolation::constants::PROD_NAMESPACE_PREFIX,
+            true,
+            true,
+            true,
+            false,
+        ));
+        // 单元测试进程与无关沙箱保持关闭，禁用手势时关闭
+        assert!(!should_enable_gesture_keep_warm(
+            true,
+            "Tools3000RustE2E",
+            true,
+            true,
+            true,
+            true,
+        ));
+        assert!(!should_enable_gesture_keep_warm(
+            false,
+            "Tools3000RustE2E",
+            false,
+            true,
+            true,
+            true,
+        ));
     }
 }

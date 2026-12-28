@@ -582,10 +582,15 @@ pub(crate) fn handle_gpui_inbound_event(coord: &Arc<P1RuntimeCoordinator>, env: 
             let prev_hwnd = p.get("prevHwnd").and_then(Value::as_i64).unwrap_or(0) as isize;
             if let Ok(mut g) = bridge_ui_state().lock() {
                 g.focused = true;
+                g.pending_reveal = false;
                 if prev_hwnd != 0 {
                     g.previous_foreground_hwnd = prev_hwnd;
                 }
             }
+        }
+        "showAck" => {
+            let ack_epoch = p.get("showEpoch").and_then(Value::as_u64);
+            clear_clipboard_pending_reveal(ack_epoch);
         }
         "windowDeactivated" => {
             let event_epoch = p.get("showEpoch").and_then(Value::as_u64).unwrap_or(0);
@@ -596,6 +601,7 @@ pub(crate) fn handle_gpui_inbound_event(coord: &Arc<P1RuntimeCoordinator>, env: 
                     false
                 } else {
                     g.focused = false;
+                    g.pending_reveal = false;
                     s.hide_on_blur
                         && g.visible
                         && !g.pinned
@@ -855,7 +861,10 @@ pub(crate) fn handle_gpui_inbound_event(coord: &Arc<P1RuntimeCoordinator>, env: 
                 hide_clipboard_window_and_mark(coord, "ui");
             }
         }
-        "windowReady" | "requestFocus" | "undoToastDismissed" => {}
+        "windowReady" => {
+            clear_clipboard_pending_reveal(None);
+        }
+        "requestFocus" | "undoToastDismissed" => {}
         _ => {}
     }
 }
@@ -1260,5 +1269,54 @@ mod tests {
         assert!(sidecar_exists_for_image(&coord, &item));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn monitor_geometry_parses_nested_rect_and_work_area_and_auto_focus_respects_preserve_focus() {
+        let secondary = json!({
+            "deviceName": "\\\\.\\DISPLAY2",
+            "dpi": 144,
+            "scale": 1.5,
+            "rect": { "x": -1920, "y": 0, "w": 1920, "h": 1080 },
+            "workArea": { "x": -1920, "y": 0, "w": 1920, "h": 1032 }
+        });
+        let geom = parse_monitor_geometry(&secondary).expect("nested rect/workArea parsed");
+        assert_eq!(geom.device_name, "\\\\.\\DISPLAY2");
+        assert_eq!(geom.rect, (-1920, 0, 0, 1080));
+        assert_eq!(geom.work_area, (-1920, 0, 0, 1032));
+        assert_eq!(geom.dpi, 144);
+
+        let legacy = json!({
+            "name": "DISPLAY1",
+            "left": 0,
+            "top": 0,
+            "width": 2560,
+            "height": 1440,
+            "workLeft": 0,
+            "workTop": 40,
+            "workRight": 2560,
+            "workBottom": 1440,
+            "scale": 1.25
+        });
+        let legacy_geom = parse_monitor_geometry(&legacy).expect("legacy flat monitor parsed");
+        assert_eq!(legacy_geom.work_area, (0, 40, 2560, 1440));
+        assert_eq!(legacy_geom.dpi, 120);
+
+        assert!(should_auto_focus_search_on_show(true, false));
+        assert!(!should_auto_focus_search_on_show(true, true));
+        assert!(!should_auto_focus_search_on_show(false, false));
+
+        // pending_reveal 置位后可通过 showAck 精准清除，且旧 epoch 不可误清当前 epoch
+        {
+            let mut g = bridge_ui_state().lock().unwrap();
+            g.current_show_epoch = 42;
+            g.pending_reveal = true;
+            g.pending_reveal_since_ms = monotonic_ms();
+        }
+        assert!(is_clipboard_pending_reveal());
+        clear_clipboard_pending_reveal(Some(41));
+        assert!(is_clipboard_pending_reveal());
+        clear_clipboard_pending_reveal(Some(42));
+        assert!(!is_clipboard_pending_reveal());
     }
 }

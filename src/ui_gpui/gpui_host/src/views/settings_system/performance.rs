@@ -34,7 +34,7 @@ impl SettingsAppView {
         let hw = self.perf_profile.get("hardware");
         let budgets = self.perf_profile.get("budgets");
 
-        let mem_tier_raw = hw.and_then(|h| h.get("memoryTier")).and_then(Value::as_str).unwrap_or("standard");
+        let mem_tier_raw = hw.and_then(|h| h.get("memoryTier")).and_then(Value::as_str).unwrap_or("balanced");
         let total_gb = hw.and_then(|h| h.get("totalMemoryGB")).and_then(Value::as_f64).unwrap_or(0.0);
         let storage_raw = hw.and_then(|h| h.get("storageType")).and_then(Value::as_str).unwrap_or("ssd");
         let app_data_hdd = hw.and_then(|h| h.get("appDataOnHdd")).and_then(Value::as_bool).unwrap_or(false);
@@ -44,13 +44,13 @@ impl SettingsAppView {
         let vram_mb = hw.and_then(|h| h.get("dedicatedVramMB")).and_then(Value::as_u64).unwrap_or(0);
 
         let pin_budget_mb = budgets.and_then(|b| b.get("pinHotPixelBudgetMB")).and_then(Value::as_u64).unwrap_or(96);
-        let hist_budget_mb = budgets.and_then(|b| b.get("captureHistoryMaxMemoryMB")).and_then(Value::as_u64).unwrap_or(64);
+        let hist_budget_mb = budgets.and_then(|b| b.get("captureHistoryMaxMemoryMB")).and_then(Value::as_u64).unwrap_or(32);
         let ocr_idle_sec = budgets.and_then(|b| b.get("ocrWorkerIdleExitSec")).and_then(Value::as_u64).unwrap_or(180);
-        let clip_idle_min = budgets.and_then(|b| b.get("clipboardIdleDestroyMin")).and_then(Value::as_u64).unwrap_or(15);
-        let idle_ws_mb = budgets.and_then(|b| b.get("idlePrivateWsWatermarkMB")).and_then(Value::as_u64).unwrap_or(64);
+        let clip_idle_min = budgets.and_then(|b| b.get("clipboardIdleDestroyMin")).and_then(Value::as_u64).unwrap_or(5);
+        let idle_ws_mb = budgets.and_then(|b| b.get("idlePrivateWsWatermarkMB")).and_then(Value::as_u64).unwrap_or(14);
         let hdd_guard = budgets.and_then(|b| b.get("hddPagefileGuardActive")).and_then(Value::as_bool).unwrap_or(false);
-        let inpaint_dml = budgets.and_then(|b| b.get("inpaintUseDirectMlGpu")).and_then(Value::as_bool).unwrap_or(true);
-        let inpaint_side = budgets.and_then(|b| b.get("inpaintMaxInferSide")).and_then(Value::as_u64).unwrap_or(1024);
+        let inpaint_dml = budgets.and_then(|b| b.get("inpaintUseDirectMlGpu")).and_then(Value::as_bool).unwrap_or(false);
+        let inpaint_side = budgets.and_then(|b| b.get("inpaintMaxInferSide")).and_then(Value::as_u64).unwrap_or(256);
         let reduced_gpu = hw
             .and_then(|h| {
                 h.get("reducedGpuEffects")
@@ -87,11 +87,11 @@ impl SettingsAppView {
         let gpui_ql_destroy_ssd_sec = budgets
             .and_then(|b| b.get("gpuiQuickLookIdleDestroySsdSec"))
             .and_then(Value::as_u64)
-            .unwrap_or(60);
+            .unwrap_or(45);
         let gpui_ql_destroy_hdd_sec = budgets
             .and_then(|b| b.get("gpuiQuickLookIdleDestroyHddSec"))
             .and_then(Value::as_u64)
-            .unwrap_or(180);
+            .unwrap_or(120);
 
         // 实时联动用户设置域（严格对齐 search.memoryMode 真实后端协议：full_resident / idle_trim / idle_stop）
         let search_dom = self.domains.get("search");
@@ -287,6 +287,23 @@ impl SettingsAppView {
         let eff_popup_destroy_sec = if use_hdd_tier { gpui_popup_destroy_hdd_sec } else { gpui_popup_destroy_ssd_sec };
         let eff_search_destroy_sec = if use_hdd_tier { gpui_search_destroy_hdd_sec } else { gpui_search_destroy_ssd_sec };
         let eff_ql_destroy_sec = if use_hdd_tier { gpui_ql_destroy_hdd_sec } else { gpui_ql_destroy_ssd_sec };
+        let overlay_idle_release_sec = budgets
+            .and_then(|b| b.get("overlayCompositorIdleReleaseSec"))
+            .and_then(Value::as_u64)
+            .filter(|&v| v > 0)
+            .or_else(|| {
+                budgets
+                    .and_then(|b| b.get("overlayCompositorIdleReleaseMs"))
+                    .and_then(Value::as_u64)
+                    .filter(|&v| v > 0)
+                    .map(|ms| ms.div_ceil(1000))
+            })
+            .unwrap_or(match host_mem_tier {
+                crate::memory_governor::MemoryTier::Constrained => 15,
+                crate::memory_governor::MemoryTier::Balanced => 25,
+                crate::memory_governor::MemoryTier::HighCapacity => 45,
+            });
+        let overlay_release_hint = format_duration_zh(overlay_idle_release_sec);
         let gpui_exit_hint = i18n::tr_zh_fmt_str("{{time}}自动归零", &[("time", &format_duration_zh(eff_idle_exit_sec).to_string())]);
         let popup_destroy_hint = format_duration_zh(eff_popup_destroy_sec);
         let search_gpui_destroy_hint = format_duration_zh(eff_search_destroy_sec);
@@ -325,7 +342,11 @@ impl SettingsAppView {
                 mech: "release_on_close",
                 title: i18n::tr_zh_str("浮窗 SwapChain 精准销毁与重图瞬释"),
                 desc: i18n::tr_zh_fmt_str("托盘与超级面板隐藏 {{popup_destroy_hint}} 后自动销毁 D3D11 SwapChain；离开截图历史或隐藏搜索后分层温瘦身并按需释放纹理（当前宿主：{{gpui_ws}} MB）", &[("popup_destroy_hint", &popup_destroy_hint.to_string()), ("gpui_ws", &format!("{:.1}", gpui_ws))]),
-                param_badge: i18n::tr_zh_fmt_str("浮窗 {{popup_destroy_hint}} 销毁", &[("popup_destroy_hint", &popup_destroy_hint.to_string())]),
+                param_badge: format!(
+                    "{} · DComp {}",
+                    i18n::tr_zh_fmt_str("浮窗 {{popup_destroy_hint}} 销毁", &[("popup_destroy_hint", &popup_destroy_hint.to_string())]),
+                    overlay_release_hint
+                ),
                 nav_target: Some(("general", "", i18n::tr_zh_str("渲染引擎"))),
             },
             PerfPolicyItem {

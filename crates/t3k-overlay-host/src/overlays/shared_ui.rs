@@ -275,6 +275,9 @@ pub fn place_popup_near_cursor(
 // ── 3. DirectWrite 16 语种 & RTL 排版原语 ──────────────────────────────────────
 
 /// 构造严格遵守无障碍底线 (`>= 11.8px`, `weight >= Medium(500)`, locale, RTL 方向与行高) 的 `IDWriteTextFormat`。
+///
+/// 当 `wrap == false` 时默认启用末尾字符级 `...` 省略号裁剪；若需彻底禁用省略号（如 Keycast 键帽与 `×N` 连击徽章），
+/// 请调用 [`overlay_text_format_with_ellipsis`] 并传入 `ellipsis = false`。
 #[allow(clippy::too_many_arguments)]
 pub fn overlay_text_format(
     dwrite: &IDWriteFactory,
@@ -284,6 +287,32 @@ pub fn overlay_text_format(
     align: TextAlign,
     para_align: TextParaAlign,
     wrap: bool,
+    i18n: &OverlayI18n,
+) -> Result<IDWriteTextFormat, String> {
+    overlay_text_format_with_ellipsis(
+        dwrite,
+        family,
+        size_dip,
+        weight,
+        align,
+        para_align,
+        wrap,
+        !wrap,
+        i18n,
+    )
+}
+
+/// 带显式 `ellipsis` 开关的 `IDWriteTextFormat` 构造器（Keycast 严禁挂载省略号裁剪标志）。
+#[allow(clippy::too_many_arguments)]
+pub fn overlay_text_format_with_ellipsis(
+    dwrite: &IDWriteFactory,
+    family: Option<&str>,
+    size_dip: f32,
+    weight: TextWeight,
+    align: TextAlign,
+    para_align: TextParaAlign,
+    wrap: bool,
+    ellipsis: bool,
     i18n: &OverlayI18n,
 ) -> Result<IDWriteTextFormat, String> {
     let safe_size = if size_dip.is_finite() {
@@ -307,6 +336,7 @@ pub fn overlay_text_format(
         align,
         para_align,
         wrap,
+        ellipsis,
         is_rtl,
     )
     .or_else(|_| {
@@ -319,6 +349,7 @@ pub fn overlay_text_format(
             align,
             para_align,
             wrap,
+            ellipsis,
             is_rtl,
         )
     })
@@ -334,6 +365,7 @@ fn create_text_format_core(
     align: TextAlign,
     para_align: TextParaAlign,
     wrap: bool,
+    ellipsis: bool,
     is_rtl: bool,
 ) -> Result<IDWriteTextFormat, String> {
     let fam_w = to_wide_null(family);
@@ -379,7 +411,9 @@ fn create_text_format_core(
             let line_spacing = safe_size * MIN_ACCESSIBLE_LINE_HEIGHT_RATIO;
             let baseline = safe_size * 1.12;
             let _ = fmt.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, line_spacing, baseline);
-        } else if let Ok(sign) = dwrite.CreateEllipsisTrimmingSign(&fmt) {
+        } else if ellipsis
+            && let Ok(sign) = dwrite.CreateEllipsisTrimmingSign(&fmt)
+        {
             let trimming = DWRITE_TRIMMING {
                 granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
                 delimiter: 0,

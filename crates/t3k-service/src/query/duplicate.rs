@@ -71,6 +71,38 @@ where
 
     match mode {
         SearchDuplicateMode::FileSize => {
+            const SMALL_DUPE_HYDRATE_THRESHOLD: usize = 4096;
+            const SMALL_DUPE_HYDRATE_BUDGET_MS: u64 = 150;
+            if n <= SMALL_DUPE_HYDRATE_THRESHOLD {
+                for (vi, vol) in volumes.iter().enumerate() {
+                    if is_cancelled() {
+                        hits.clear();
+                        return outcome;
+                    }
+                    if vol.is_external_folder || vol.is_rotational_disk() {
+                        continue;
+                    }
+                    let mut hit_indices = Vec::new();
+                    let mut slots_to_check = Vec::new();
+                    for (idx, h) in hits.iter().enumerate() {
+                        if (h.volume_idx as usize) == vi && (h.flags & 1) == 0 {
+                            hit_indices.push(idx);
+                            slots_to_check.push(h.slot_idx);
+                        }
+                    }
+                    if !slots_to_check.is_empty() {
+                        vol.hydrate_small_unhydrated_sizes_bounded(
+                            &mut slots_to_check,
+                            SMALL_DUPE_HYDRATE_BUDGET_MS,
+                            &is_cancelled,
+                        );
+                        for (k, &orig_idx) in hit_indices.iter().enumerate() {
+                            hits[orig_idx].slot_idx = slots_to_check[k];
+                        }
+                    }
+                }
+            }
+
             let mut hit_sizes = vec![0u64; n];
             let mut size_counts: HashMap<u64, u32> = HashMap::with_capacity(n.min(65_536));
 
@@ -257,4 +289,104 @@ where
         results.retain(|r| is_path_allowed(&r.full_path));
     }
     filter_and_sort_duplicate_results(results, mode)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::index::store::FileRecordInit;
+    use crate::index::volume_mount::VolumeDescriptor;
+
+    #[test]
+    fn sizedupe_hydrates_unhydrated_mft_records_from_disk_and_matches_same_size_files() {
+        let dir = std::env::temp_dir().join(format!("t3k_sizedupe_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let p_a = dir.join("alpha.bin");
+        let p_b = dir.join("beta.bin");
+        let p_u = dir.join("unique.txt");
+        std::fs::write(&p_a, vec![b'A'; 1357]).unwrap();
+        std::fs::write(&p_b, vec![b'B'; 1357]).unwrap();
+        std::fs::write(&p_u, vec![b'U'; 97]).unwrap();
+
+        let desc = VolumeDescriptor {
+            mount_root: format!("{}\\", dir.display()),
+            volume_key: "test_sizedupe".to_string(),
+            file_system: "NTFS".to_string(),
+            ..Default::default()
+        };
+        let vol = Arc::new(VolumeIndex::new_local(desc));
+        let mut s_a = 0u32;
+        let mut s_b = 0u32;
+        let mut s_u = 0u32;
+        // 模拟真实 NTFS MFT/USN 初始扫描：file_size=0 且 metadata_hydrated=false
+        vol.with_store_write(|store| {
+            store.upsert(
+                &FileRecordInit {
+                    frn: 1001,
+                    parent_frn: 5,
+                    file_name: "alpha.bin".to_string(),
+                    is_directory: false,
+                    file_attributes: 0x20,
+                    file_size: 0,
+                    creation_time: 0,
+                    last_write_time: 0,
+                },
+                false,
+                true,
+            );
+            store.upsert(
+                &FileRecordInit {
+                    frn: 1002,
+                    parent_frn: 5,
+                    file_name: "beta.bin".to_string(),
+                    is_directory: false,
+                    file_attributes: 0x20,
+                    file_size: 0,
+                    creation_time: 0,
+                    last_write_time: 0,
+                },
+                false,
+                true,
+            );
+            store.upsert(
+                &FileRecordInit {
+                    frn: 1003,
+                    parent_frn: 5,
+                    file_name: "unique.txt".to_string(),
+                    is_directory: false,
+                    file_attributes: 0x20,
+                    file_size: 0,
+                    creation_time: 0,
+                    last_write_time: 0,
+                },
+                false,
+                true,
+            );
+            s_a = store.find_slot(1001).unwrap().0;
+            s_b = store.find_slot(1002).unwrap().0;
+            s_u = store.find_slot(1003).unwrap().0;
+        });
+
+        let mut hits = vec![
+            ViewportSlotHit { volume_idx: 0, slot_idx: s_a, flags: 0 },
+            ViewportSlotHit { volume_idx: 0, slot_idx: s_b, flags: 0 },
+            ViewportSlotHit { volume_idx: 0, slot_idx: s_u, flags: 0 },
+        ];
+        let vols = vec![Arc::clone(&vol)];
+        let outcome = filter_duplicate_viewport_hits(&vols, SearchDuplicateMode::FileSize, &mut hits, || false);
+        assert_eq!(outcome.total_groups, 1);
+        assert_eq!(hits.len(), 2);
+
+        let names: Vec<String> = hits
+            .iter()
+            .filter_map(|h| vol.with_store_read(|s| s.materialize_slot(h.slot_idx as usize)).map(|m| m.file_name))
+            .collect();
+        assert!(names.contains(&"alpha.bin".to_string()));
+        assert!(names.contains(&"beta.bin".to_string()));
+        assert!(!names.contains(&"unique.txt".to_string()));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

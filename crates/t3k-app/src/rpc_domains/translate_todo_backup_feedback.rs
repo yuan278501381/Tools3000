@@ -32,6 +32,62 @@ fn write_json_array_file(path: &Path, items: &[Value]) -> Result<(), RpcError> {
     atomic_write_str(path, &raw).map_err(|e| RpcError::new("FILE_WRITE_FAILED", e.to_string()))
 }
 
+fn csv_escape_cell(raw: &str) -> String {
+    let sanitized = if raw.starts_with(['=', '+', '-', '@']) {
+        format!("'{raw}")
+    } else {
+        raw.to_string()
+    };
+    if sanitized.contains([',', '"', '\r', '\n']) {
+        format!("\"{}\"", sanitized.replace('"', "\"\""))
+    } else {
+        sanitized
+    }
+}
+
+fn format_vocab_as_csv(items: &[Value]) -> String {
+    let mut out = String::from("\u{FEFF}word,phonetic,translation,note,timestamp\r\n");
+    for it in items {
+        let word = it.get("word").and_then(Value::as_str).unwrap_or("");
+        let phonetic = it.get("phonetic").and_then(Value::as_str).unwrap_or("");
+        let translation = it.get("translation").and_then(Value::as_str).unwrap_or("");
+        let note = it.get("note").and_then(Value::as_str).unwrap_or("");
+        let ts = it.get("timestamp").and_then(Value::as_str).unwrap_or("");
+        out.push_str(&format!(
+            "{},{},{},{},{}\r\n",
+            csv_escape_cell(word),
+            csv_escape_cell(phonetic),
+            csv_escape_cell(translation),
+            csv_escape_cell(note),
+            csv_escape_cell(ts),
+        ));
+    }
+    out
+}
+
+fn format_vocab_as_anki_tsv(items: &[Value]) -> String {
+    let clean_tab = |s: &str| s.replace(['\t', '\r', '\n'], " ");
+    let mut out = String::new();
+    for it in items {
+        let word = clean_tab(it.get("word").and_then(Value::as_str).unwrap_or(""));
+        let phonetic = clean_tab(it.get("phonetic").and_then(Value::as_str).unwrap_or(""));
+        let translation = clean_tab(it.get("translation").and_then(Value::as_str).unwrap_or(""));
+        let note = clean_tab(it.get("note").and_then(Value::as_str).unwrap_or(""));
+        let front = if phonetic.is_empty() {
+            word
+        } else {
+            format!("{word} {phonetic}")
+        };
+        let back = if note.is_empty() {
+            translation
+        } else {
+            format!("{translation} ({note})")
+        };
+        out.push_str(&format!("{front}\t{back}\n"));
+    }
+    out
+}
+
 pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
     let data_dir = root.supervisor().data_dir().to_path_buf();
 
@@ -39,9 +95,64 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
     let tr_hist_path = data_dir.join("translate_history.json");
     let tr_vocab_path = data_dir.join("translate_vocab.json");
 
+    let tr_hist_lock = Arc::new(std::sync::Mutex::new(()));
+    {
+        let hist_path_rec = tr_hist_path.clone();
+        let hist_lock_rec = Arc::clone(&tr_hist_lock);
+        let reg_rec = root.registry();
+        root.translate_service().set_history_recorder(Arc::new(move |rec| {
+            let now_unix = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let entry_id = super::monotonic_now_ms();
+            let _guard = hist_lock_rec.lock().unwrap_or_else(|p| p.into_inner());
+            let mut items = read_json_array_file(&hist_path_rec);
+            items.insert(
+                0,
+                json!({
+                    "id": entry_id,
+                    "sourceText": rec.source_text,
+                    "translatedText": rec.translated_text,
+                    "sourceLang": rec.source_lang,
+                    "targetLang": rec.target_lang,
+                    "providerId": rec.provider_id,
+                    "promptPreset": rec.prompt_preset,
+                    "timestamp": now_unix.to_string(),
+                    "timestampUnix": now_unix,
+                }),
+            );
+            items.truncate(200);
+            let _ = write_json_array_file(&hist_path_rec, &items);
+            let _ = reg_rec.send_resident_envelope(
+                ResidentRole::GpuiHost,
+                &t3k_ipc::HostEnvelope::event(
+                    "translator",
+                    "translate:historyChanged",
+                    json!({ "action": "add", "id": entry_id }),
+                ),
+                t3k_ipc::OutboundPriority::Normal,
+            );
+        }));
+    }
+
     let p_ch = tr_hist_path.clone();
+    let hist_lock_ch = Arc::clone(&tr_hist_lock);
+    let reg_ch = root.registry();
     root.register_host_fn("translate.clearHistory", move |_req| {
-        write_json_array_file(&p_ch, &[])?;
+        {
+            let _guard = hist_lock_ch.lock().unwrap_or_else(|p| p.into_inner());
+            write_json_array_file(&p_ch, &[])?;
+        }
+        let _ = reg_ch.send_resident_envelope(
+            ResidentRole::GpuiHost,
+            &t3k_ipc::HostEnvelope::event(
+                "translator",
+                "translate:historyChanged",
+                json!({ "action": "clear" }),
+            ),
+            t3k_ipc::OutboundPriority::Normal,
+        );
         Ok(json!({ "success": true }))
     })?;
 
@@ -49,12 +160,47 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
     let br_cs = root.bridge();
     root.register_host_fn("translate.convertChineseScript", move |req| {
         let text = req.payload.get("text").and_then(Value::as_str).unwrap_or("");
-        let to_trad = req
+        let direction_raw = req
             .payload
-            .get("toTraditional")
-            .and_then(Value::as_bool)
-            .unwrap_or(true);
+            .get("direction")
+            .and_then(Value::as_str)
+            .unwrap_or("auto")
+            .trim()
+            .to_ascii_lowercase();
+        let to_trad = if let Some(explicit) = req.payload.get("toTraditional").and_then(Value::as_bool)
+        {
+            explicit
+        } else {
+            match direction_raw.as_str() {
+                "s2t" | "simplified_to_traditional" | "traditional" => true,
+                "t2s" | "traditional_to_simplified" | "simplified" => false,
+                _ => {
+                    let s2t_out = crate::input_exec::convert_chinese_script_win32(text, true);
+                    let t2s_out = crate::input_exec::convert_chinese_script_win32(text, false);
+                    let s2t_diff = text
+                        .chars()
+                        .zip(s2t_out.chars())
+                        .filter(|(a, b)| a != b)
+                        .count();
+                    let t2s_diff = text
+                        .chars()
+                        .zip(t2s_out.chars())
+                        .filter(|(a, b)| a != b)
+                        .count();
+                    t2s_diff <= s2t_diff
+                }
+            }
+        };
         let converted = crate::input_exec::convert_chinese_script_win32(text, to_trad);
+        let source_script = if to_trad { "simplified" } else { "traditional" };
+        let target_script = if to_trad { "traditional" } else { "simplified" };
+        let changed = converted != text;
+        let changed_chars = text
+            .chars()
+            .zip(converted.chars())
+            .filter(|(a, b)| a != b)
+            .count()
+            + text.chars().count().abs_diff(converted.chars().count());
         let copy_cb = req
             .payload
             .get("copyToClipboard")
@@ -80,6 +226,11 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
         Ok(json!({
             "success": true,
             "toTraditional": to_trad,
+            "direction": if to_trad { "s2t" } else { "t2s" },
+            "sourceScript": source_script,
+            "targetScript": target_script,
+            "changed": changed,
+            "changedChars": changed_chars,
             "text": converted,
             "convertedText": converted,
             "ui": ui,
@@ -87,26 +238,106 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
     })?;
 
     let p_ev = tr_vocab_path.clone();
+    let reg_ev = root.registry();
+    let dir_ev = data_dir.clone();
     root.register_host_fn("translate.exportVocab", move |req| {
         let items = read_json_array_file(&p_ev);
-        let out_path = req
+        let fmt = req
+            .payload
+            .get("format")
+            .and_then(Value::as_str)
+            .unwrap_or("csv")
+            .trim()
+            .to_ascii_lowercase();
+        let is_anki = fmt == "anki" || fmt == "txt";
+        let is_json = fmt == "json";
+
+        let out_path = if let Some(explicit_p) = req
             .payload
             .get("path")
             .and_then(Value::as_str)
-            .map(PathBuf::from)
-            .unwrap_or_else(|| p_ev.with_extension("export.json"));
-        write_json_array_file(&out_path, &items)?;
-        Ok(json!({ "success": true, "count": items.len(), "path": out_path.display().to_string() }))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            PathBuf::from(explicit_p)
+        } else {
+            let dlg = dispatch_p4_worker_job(
+                &reg_ev,
+                &dir_ev,
+                WorkerMode::ShellDialog,
+                json!({
+                    "mode": "save_file",
+                    "title": if is_anki { "Export Vocabulary for Anki" } else { "Export Vocabulary as CSV" },
+                    "defaultFileName": if is_anki { "Tools3000_Vocabulary_Anki.txt" } else { "Tools3000_Vocabulary.csv" },
+                    "defaultExtension": if is_anki { "txt" } else { "csv" },
+                    "filters": if is_anki {
+                        json!([{ "label": "Anki Text (*.txt)", "pattern": "*.txt" }])
+                    } else {
+                        json!([{ "label": "CSV (*.csv)", "pattern": "*.csv" }])
+                    },
+                }),
+            );
+            let picked = dlg
+                .get("path")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from);
+            let cancelled = dlg
+                .get("cancelled")
+                .and_then(Value::as_bool)
+                .unwrap_or(picked.is_none());
+            if cancelled || picked.is_none() {
+                return Ok(json!({
+                    "success": true,
+                    "cancelled": true,
+                    "path": "",
+                    "count": items.len(),
+                }));
+            }
+            picked.unwrap()
+        };
+
+        if let Some(parent) = out_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let body = if is_json {
+            serde_json::to_string_pretty(&Value::Array(items.clone()))
+                .map_err(|e| RpcError::new("JSON_SERIALIZE_FAILED", e.to_string()))?
+        } else if is_anki {
+            format_vocab_as_anki_tsv(&items)
+        } else {
+            format_vocab_as_csv(&items)
+        };
+        atomic_write_str(&out_path, &body)
+            .map_err(|e| RpcError::new("FILE_WRITE_FAILED", e.to_string()))?;
+        Ok(json!({
+            "success": true,
+            "cancelled": false,
+            "count": items.len(),
+            "path": out_path.display().to_string(),
+            "error": "",
+        }))
     })?;
 
     let p_gh = tr_hist_path;
-    root.register_host_fn("translate.getHistory", move |_req| {
-        Ok(json!({ "items": read_json_array_file(&p_gh) }))
+    let hist_lock_gh = Arc::clone(&tr_hist_lock);
+    root.register_host_fn("translate.getHistory", move |req| {
+        let limit = req
+            .payload
+            .get("limit")
+            .and_then(Value::as_u64)
+            .unwrap_or(50)
+            .clamp(1, 200) as usize;
+        let _guard = hist_lock_gh.lock().unwrap_or_else(|p| p.into_inner());
+        let mut items = read_json_array_file(&p_gh);
+        items.truncate(limit);
+        Ok(json!({ "success": true, "items": items }))
     })?;
 
     let p_gv = tr_vocab_path.clone();
     root.register_host_fn("translate.getVocab", move |_req| {
-        Ok(json!({ "items": read_json_array_file(&p_gv) }))
+        Ok(json!({ "success": true, "items": read_json_array_file(&p_gv) }))
     })?;
 
     let comp_lw = root.compliance();
@@ -146,8 +377,19 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
                 "airgap mode blocks dictionary lookup",
             ));
         }
-        serde_json::to_value(&result)
-            .map_err(|e| RpcError::new("SERIALIZE_FAILED", e.to_string()))
+        let mut val = serde_json::to_value(&result)
+            .map_err(|e| RpcError::new("SERIALIZE_FAILED", e.to_string()))?;
+        if let Some(arr) = val.get_mut("meanings").and_then(Value::as_array_mut) {
+            for m in arr {
+                if let Some(obj) = m.as_object_mut()
+                    && !obj.contains_key("pos")
+                    && let Some(pos_val) = obj.get("partOfSpeech").cloned()
+                {
+                    obj.insert("pos".to_string(), pos_val);
+                }
+            }
+        }
+        Ok(val)
     })?;
 
     let reg_ow = root.registry();
@@ -236,15 +478,73 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
 
     let comp_tc = root.compliance();
     let cfg_tc = root.config();
+    let tr_svc_tc = root.translate_service();
     root.register_host_fn("translate.testConnection", move |req| {
         let engine = req
             .payload
-            .get("engine")
+            .get("profileId")
+            .or_else(|| req.payload.get("engine"))
             .and_then(Value::as_str)
-            .unwrap_or("builtin");
+            .unwrap_or("edge");
         check_airgap(&comp_tc, &cfg_tc, "translate.testConnection", engine)?;
 
-        let explicit_url = req
+        let mut candidate = tr_svc_tc.load_settings();
+        if let Some(t) = req.payload.get("targetLang").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+            candidate.target_lang = t.trim().to_string();
+        }
+        if let Some(s) = req.payload.get("secondaryTargetLang").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+            candidate.secondary_target_lang = s.trim().to_string();
+        }
+        if let Some(sec) = req.payload.get("timeoutSec").and_then(Value::as_i64) {
+            candidate.timeout_ms = (sec.clamp(2, 120) as i32) * 1000;
+        } else if let Some(ms) = req.payload.get("timeoutMs").and_then(Value::as_i64) {
+            candidate.timeout_ms = ms.clamp(2000, 120_000) as i32;
+        }
+
+        let mut target_profile_id = req
+            .payload
+            .get("profileId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_default();
+
+        if let Some(draft) = req.payload.get("profile").filter(|v| v.is_object()) {
+            let mut merged_list = serde_json::from_value::<Vec<Value>>(
+                t3k_translate::serialize_profiles_for_ui_json(&candidate.profiles),
+            )
+            .unwrap_or_default();
+            let draft_id = draft
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(if target_profile_id.is_empty() { engine } else { target_profile_id.as_str() })
+                .to_string();
+            let mut draft_obj = draft.clone();
+            if let Some(m) = draft_obj.as_object_mut() {
+                m.insert("id".to_string(), json!(draft_id));
+            }
+            if let Some(slot) = merged_list.iter_mut().find(|p| p.get("id").and_then(Value::as_str) == Some(draft_id.as_str())) {
+                *slot = draft_obj;
+            } else {
+                merged_list.push(draft_obj);
+            }
+            target_profile_id = draft_id;
+            match t3k_translate::merge_profiles_from_ui_json(&Value::Array(merged_list), &candidate.profiles) {
+                Ok(merged) => candidate.profiles = merged,
+                Err(err) => {
+                    return Ok(json!({
+                        "success": false,
+                        "ok": false,
+                        "errorCode": "invalid_params",
+                        "errorMessage": err,
+                        "error": err,
+                    }));
+                }
+            }
+        } else if let Some(explicit_url) = req
             .payload
             .get("endpoint")
             .or_else(|| req.payload.get("baseUrl"))
@@ -252,86 +552,126 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .or_else(|| {
-                cfg_tc
-                    .get_value("/translate/customBaseUrl")
-                    .and_then(|v| v.as_str().map(str::to_string))
-                    .filter(|s| !s.trim().is_empty())
-            });
-        let probe_url = match explicit_url {
-            Some(u) => u,
-            None => match engine.to_ascii_lowercase().as_str() {
-                "google" => "https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=zh-CN&dt=t&q=ok".to_string(),
-                "bing" => "https://www.bing.com/translator".to_string(),
-                "deepl" => "https://api-free.deepl.com/v2/usage".to_string(),
-                "openai" | "llm" => "https://api.openai.com/v1/models".to_string(),
-                _ => {
-                    return Ok(json!({
-                        "ok": true,
-                        "engine": engine,
-                        "mode": "local_ready",
-                    }));
+        {
+            if !(explicit_url.starts_with("http://") || explicit_url.starts_with("https://")) {
+                return Ok(json!({
+                    "success": false,
+                    "ok": false,
+                    "engine": engine,
+                    "errorCode": "invalid_params",
+                    "errorMessage": "invalid endpoint URL scheme",
+                    "error": "invalid endpoint URL scheme",
+                }));
+            }
+            if let Some(prof) = candidate.profiles.iter_mut().find(|p| p.id.eq_ignore_ascii_case(engine)) {
+                prof.base_url = explicit_url.to_string();
+                if let Some(k) = req.payload.get("apiKey").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                    prof.api_key = k.to_string();
                 }
-            },
-        };
-        if !(probe_url.starts_with("http://") || probe_url.starts_with("https://")) {
-            return Ok(json!({
-                "ok": false,
-                "engine": engine,
-                "error": "invalid endpoint URL scheme",
-            }));
+                target_profile_id = prof.id.clone();
+            }
         }
 
-        let mut headers = Vec::new();
-        let mut secrets = Vec::<&str>::new();
-        if let Some(key) = req
-            .payload
-            .get("apiKey")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            headers.push(("Authorization".to_string(), format!("Bearer {key}")));
-            secrets.push(key);
+        if target_profile_id.is_empty() {
+            target_profile_id = if !engine.is_empty() {
+                engine.to_string()
+            } else {
+                candidate.active_profile_id.clone()
+            };
         }
-        let header_refs: Vec<(&str, &str)> =
-            headers.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-        let safe_url = t3k_translate::redact_sensitive_text(&probe_url, &secrets);
-        let t0 = std::time::Instant::now();
-        match crate::http_client::http_request("GET", &probe_url, &header_refs, None, 8_000, 1024 * 1024) {
-            Ok(resp) => Ok(json!({
-                "ok": resp.status_code < 500,
-                "engine": engine,
-                "url": safe_url,
-                "status": resp.status_code,
-                "elapsedMs": t0.elapsed().as_millis() as u64,
-            })),
-            Err(err) => Ok(json!({
-                "ok": false,
-                "engine": engine,
-                "url": safe_url,
-                "error": t3k_translate::redact_sensitive_text(&err, &secrets),
-            })),
-        }
+        candidate.active_profile_id = target_profile_id.clone();
+
+        let ui_lang = cfg_tc
+            .get_value("/general/language")
+            .and_then(|v| v.as_str().map(str::to_string))
+            .unwrap_or_else(|| "zh-CN".to_string());
+        let resolved_target = t3k_translate::resolve_effective_target_language(
+            &["Hello, Tools3000!".to_string()],
+            &candidate.target_lang,
+            &candidate.secondary_target_lang,
+            &ui_lang,
+        );
+        let exec = tr_svc_tc.engine_executor();
+        let res = exec.translate_single(
+            &target_profile_id,
+            "Hello, Tools3000!",
+            "auto",
+            &resolved_target,
+            &candidate,
+        );
+        Ok(json!({
+            "success": res.success,
+            "ok": res.success,
+            "engine": res.provider_id,
+            "providerUsed": res.provider_id,
+            "resolvedTargetLang": resolved_target,
+            "elapsedMs": res.elapsed_ms,
+            "sampleOutput": res.translated_text,
+            "errorCode": res.error_code,
+            "errorMessage": res.error_detail,
+            "error": if res.error_detail.is_empty() { res.error_code } else { res.error_detail },
+        }))
     })?;
 
     let p_tv = tr_vocab_path;
+    let reg_tv = root.registry();
     root.register_host_fn("translate.toggleVocab", move |req| {
         let word = req
             .payload
             .get("word")
             .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
             .ok_or_else(|| RpcError::new("INVALID_PARAMS", "missing 'word'"))?;
         let mut items = read_json_array_file(&p_tv);
         let prev_len = items.len();
-        items.retain(|v| v.get("word").and_then(Value::as_str) != Some(word));
+        items.retain(|v| {
+            !v.get("word")
+                .and_then(Value::as_str)
+                .is_some_and(|w| w.trim().eq_ignore_ascii_case(word))
+        });
         let added = items.len() == prev_len;
         if added {
-            items.push(json!({ "word": word, "translation": req.payload.get("translation").cloned().unwrap_or(Value::Null) }));
+            let now_unix = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let entry_id = super::monotonic_now_ms();
+            items.insert(
+                0,
+                json!({
+                    "id": entry_id,
+                    "word": word,
+                    "phonetic": req.payload.get("phonetic").and_then(Value::as_str).unwrap_or(""),
+                    "translation": req.payload.get("translation").cloned().unwrap_or(Value::Null),
+                    "note": req.payload.get("note").and_then(Value::as_str).unwrap_or(""),
+                    "timestamp": now_unix.to_string(),
+                    "createdAtUnix": now_unix,
+                }),
+            );
         }
         write_json_array_file(&p_tv, &items)?;
-        Ok(json!({ "success": true, "word": word, "saved": added }))
+        let count = items.len();
+        let _ = reg_tv.send_resident_envelope(
+            ResidentRole::GpuiHost,
+            &t3k_ipc::HostEnvelope::event(
+                "translator",
+                "translate:vocabChanged",
+                json!({
+                    "action": if added { "add" } else { "remove" },
+                    "word": word,
+                    "saved": added,
+                    "count": count,
+                }),
+            ),
+            t3k_ipc::OutboundPriority::Normal,
+        );
+        Ok(json!({
+            "success": true,
+            "word": word,
+            "saved": added,
+            "count": count,
+        }))
     })?;
 
     // ── 2. todo.* (10 条) ────────────────────────────────────────────────────
@@ -627,4 +967,121 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
     })?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+    use t3k_extension_sdk::RpcRequest;
+
+    use crate::settings_compat_rpc::tests::make_test_root;
+
+    #[test]
+    fn translate_vocab_csv_anki_export_and_history_work() {
+        let root = make_test_root("TranslateRpc");
+        let tmp_dir = std::env::temp_dir().join(format!("t3k_tr_export_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp_dir);
+
+        let tv = root.dispatch_rpc(RpcRequest {
+            method: "translate.toggleVocab".to_string(),
+            trace_id: "tr-v1".to_string(),
+            payload: json!({
+                "word": "ephemeral",
+                "phonetic": "/ɪˈfɛmərəl/",
+                "translation": "短暂的",
+                "note": "=test_formula"
+            }),
+        });
+        assert!(tv.ok);
+        let tv_data = tv.data.unwrap();
+        assert_eq!(tv_data["saved"], json!(true));
+        assert_eq!(tv_data["count"], json!(1));
+
+        let gv = root.dispatch_rpc(RpcRequest {
+            method: "translate.getVocab".to_string(),
+            trace_id: "tr-v2".to_string(),
+            payload: json!({}),
+        });
+        assert!(gv.ok);
+        assert_eq!(gv.data.unwrap()["items"][0]["phonetic"], json!("/ɪˈfɛmərəl/"));
+
+        let csv_path = tmp_dir.join("vocab.csv");
+        let exp_csv = root.dispatch_rpc(RpcRequest {
+            method: "translate.exportVocab".to_string(),
+            trace_id: "tr-v3".to_string(),
+            payload: json!({ "format": "csv", "path": csv_path.display().to_string() }),
+        });
+        assert!(exp_csv.ok);
+        let csv_bytes = std::fs::read(&csv_path).unwrap();
+        assert!(csv_bytes.starts_with(&[0xEF, 0xBB, 0xBF]));
+        let csv_text = String::from_utf8_lossy(&csv_bytes);
+        assert!(csv_text.contains("ephemeral"));
+        assert!(csv_text.contains("'=test_formula"));
+
+        let anki_path = tmp_dir.join("vocab.txt");
+        let exp_anki = root.dispatch_rpc(RpcRequest {
+            method: "translate.exportVocab".to_string(),
+            trace_id: "tr-v4".to_string(),
+            payload: json!({ "format": "anki", "path": anki_path.display().to_string() }),
+        });
+        assert!(exp_anki.ok);
+        let anki_text = std::fs::read_to_string(&anki_path).unwrap();
+        assert!(anki_text.contains("ephemeral /ɪˈfɛmərəl/\t短暂的 (=test_formula)"));
+
+        let clr = root.dispatch_rpc(RpcRequest {
+            method: "translate.clearHistory".to_string(),
+            trace_id: "tr-h1".to_string(),
+            payload: json!({}),
+        });
+        assert!(clr.ok);
+        let gh = root.dispatch_rpc(RpcRequest {
+            method: "translate.getHistory".to_string(),
+            trace_id: "tr-h2".to_string(),
+            payload: json!({}),
+        });
+        assert!(gh.ok);
+        assert_eq!(gh.data.unwrap()["items"], json!([]));
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn convert_chinese_script_supports_auto_s2t_t2s_and_returns_script_stats() {
+        let root = make_test_root("ConvertZhScript");
+
+        let auto_s2t = root.dispatch_rpc(RpcRequest {
+            method: "translate.convertChineseScript".to_string(),
+            trace_id: "zh-1".to_string(),
+            payload: json!({ "text": "简体中文软件设置", "direction": "auto" }),
+        });
+        assert!(auto_s2t.ok);
+        let d1 = auto_s2t.data.unwrap();
+        assert_eq!(d1["toTraditional"], json!(true));
+        assert_eq!(d1["sourceScript"], json!("simplified"));
+        assert_eq!(d1["targetScript"], json!("traditional"));
+        assert_eq!(d1["changed"], json!(true));
+        assert!(d1["changedChars"].as_u64().unwrap_or(0) > 0);
+        assert_eq!(d1["text"], json!("簡體中文軟件設置"));
+
+        let auto_t2s = root.dispatch_rpc(RpcRequest {
+            method: "translate.convertChineseScript".to_string(),
+            trace_id: "zh-2".to_string(),
+            payload: json!({ "text": "簡體中文軟件設置", "direction": "auto" }),
+        });
+        assert!(auto_t2s.ok);
+        let d2 = auto_t2s.data.unwrap();
+        assert_eq!(d2["toTraditional"], json!(false));
+        assert_eq!(d2["sourceScript"], json!("traditional"));
+        assert_eq!(d2["targetScript"], json!("simplified"));
+        assert_eq!(d2["changed"], json!(true));
+        assert_eq!(d2["text"], json!("简体中文软件设置"));
+
+        let explicit_t2s = root.dispatch_rpc(RpcRequest {
+            method: "translate.convertChineseScript".to_string(),
+            trace_id: "zh-3".to_string(),
+            payload: json!({ "text": "軟體設定", "direction": "t2s" }),
+        });
+        assert!(explicit_t2s.ok);
+        assert_eq!(explicit_t2s.data.unwrap()["toTraditional"], json!(false));
+    }
 }

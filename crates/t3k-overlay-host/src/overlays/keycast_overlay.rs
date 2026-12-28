@@ -15,25 +15,23 @@
 //!   - 消费 `machine.docking_region()` 实现录屏选区停靠与窄选区防裁剪等比缩放；
 //!   - 真实 `Instant` `dt` 物理步进；密码框隐私静音直接静默丢弃并隐藏浮窗（绝不弹出泄密提示）。
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use t3k_graphics::{
-    ColorF, FloatingOverlayStyle, GlassBackdropContext, RectF, RectI, ThemePalette, VectorIconId,
-};
+use t3k_graphics::{RectI, SharedGpuContext};
 use t3k_ipc::InputStreamEventKind;
 use t3k_ipc::shm_ring::InputStreamSlot;
 use t3k_keycast::{
-    KeycastAnchor, KeycastCapsuleMetrics, KeycastForegroundContext, KeycastHorizontalAlign,
-    KeycastItem, KeycastKeyEvent, KeycastModule, KeycastRect, KeycastRow, KeycastSettings,
-    KeycastStateMachine, KeycastStyleTokens, KeycastVerticalAlign, PrivacyMuteDecision,
-    PushKeyOutcome, RgbaColor, compute_capsule_metrics, compute_overlay_placement,
-    evaluate_privacy_mute, format_display_label, format_repeat_badge, is_function_key_token,
-    is_modifier_token, resolve_style_tokens,
+    KeycastAnchor, KeycastForegroundContext, KeycastHorizontalAlign, KeycastKeyEvent,
+    KeycastModule, KeycastRect, KeycastSettings, KeycastStyleTokens, KeycastVerticalAlign,
+    PrivacyMuteDecision, PushKeyOutcome, compute_overlay_placement, evaluate_privacy_mute,
+    is_function_key_token, is_modifier_token, resolve_style_tokens,
 };
+use t3k_system::memory::trim_working_set_guarded;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
-use windows::Win32::Graphics::Direct2D::ID2D1RenderTarget;
+use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, ReleaseCapture, SetCapture, VK_MENU,
 };
@@ -44,28 +42,25 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_CAPTURECHANGED, WM_CLOSE, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
     WM_NCHITTEST, WM_SETCURSOR, WS_EX_TRANSPARENT,
 };
-use windows_numerics::Matrix3x2;
 
 use crate::ipc_client::OverlayIpcClient;
 use crate::native_win::{
-    ensure_layered_popup_window, hide_native_window, make_backdrop_query, now_epoch_ms,
-    present_layered_glass_d2d_window, query_primary_work_area, render_vector_icon_d2d,
+    ensure_layered_popup_window, hide_native_window, now_epoch_ms,
+    present_layered_glass_d2d_window, query_primary_work_area, release_native_presenter_for_hwnd,
+    with_overlay_gfx,
 };
 use crate::overlay_i18n::OverlayI18n;
-use crate::overlays::keycast_glyphs::{
-    KeycastGlyphKind, draw_keycast_vector_glyph_d2d, draw_windows_logo_d2d,
-    resolve_keycast_glyph_kind,
+use crate::overlays::gesture_hotzone::engine_dcomp::{
+    consume_low_memory_epoch, current_low_memory_epoch, ensure_memory_governance_observers_installed,
 };
 use crate::overlays::keycast_mouse_widget::{
-    KeycastMouseWidgetState, measure_mouse_widget_capsule, query_physical_mouse_buttons_win32,
-    render_skeuomorphic_mouse_capsule_d2d,
+    KeycastMouseWidgetState, query_physical_mouse_buttons_win32,
 };
+use crate::overlays::keycast_render::{clear_keycast_render_caches, measure_keycast_compact_size};
+pub use crate::overlays::keycast_render::{KeycastSceneRenderParams, render_keycast_scene_d2d};
 use crate::overlays::shared_ui::{
-    draw_dwrite_text, draw_rounded_rect, fill_rounded_rect, measure_text_width_dip,
-    overlay_effective_scale_for_point, overlay_text_format, query_monitor_work_area_at_point,
-    resolve_wcag_accessible_fg, rtl_x,
+    overlay_effective_scale_for_point, query_monitor_work_area_at_point,
 };
-use crate::render::d2d::{SharedGraphics, TextAlign, TextParaAlign, TextWeight};
 use crate::theme_sync::OverlayThemeHub;
 
 pub const CLASS_KEYCAST_OVERLAY: &str = "Tools3000_KeycastOverlay";
@@ -112,6 +107,69 @@ pub fn build_keycast_event_from_ipc_payload(combo: &str, payload: &Value) -> Key
 
 const STATUS_BANNER_HOLD_MS: u64 = 1200;
 const STATUS_BANNER_FADE_MS: u64 = 320;
+const POST_FADE_CLEANUP_DELAY: Duration = Duration::from_millis(1500);
+
+static CAPTURE_FROZEN_HIDDEN: AtomicBool = AtomicBool::new(false);
+static KEYCAST_TRIM_PENDING: AtomicBool = AtomicBool::new(false);
+static KEYCAST_TRIM_HOOK_INSTALLED: OnceLock<()> = OnceLock::new();
+
+fn ensure_keycast_memory_hooks() {
+    if cfg!(test) {
+        return;
+    }
+    ensure_memory_governance_observers_installed();
+    KEYCAST_TRIM_HOOK_INSTALLED.get_or_init(|| {
+        crate::ipc_dispatch::register_trim_memory_hook(std::sync::Arc::new(|| {
+            KEYCAST_TRIM_PENDING.store(true, Ordering::Release);
+            crate::ipc_dispatch::wake_main_ui_thread();
+        }));
+    });
+}
+
+/// 供 M3 截图冻屏前隐藏 Keycast 按键回显浮窗，退出截图或切录屏时恢复。
+#[allow(dead_code)]
+pub fn set_capture_frozen_hidden(hidden: bool) {
+    let host_bits = if cfg!(test) {
+        0
+    } else {
+        OverlayIpcClient::global().read_host_context_bits()
+    };
+    set_capture_frozen_hidden_with_bits(hidden, host_bits);
+}
+
+fn set_capture_frozen_hidden_with_bits(hidden: bool, host_bits: u64) {
+    CAPTURE_FROZEN_HIDDEN.store(hidden, Ordering::Release);
+    if let Ok(mut g) = global_keycast_overlay().lock() {
+        if hidden {
+            if g.visible && !g.machine.is_docked() {
+                g.restore_after_capture_freeze = true;
+                g.hide_and_reset_drag();
+                if !cfg!(test) {
+                    unsafe {
+                        let _ = DwmFlush();
+                    }
+                }
+            }
+        } else if g.restore_after_capture_freeze
+            && !is_capture_overlay_active(host_bits, g.machine.is_docked())
+        {
+            g.restore_after_capture_freeze = false;
+            let has_content = !g.machine.rows().is_empty()
+                || g.mouse_widget.is_visible()
+                || g.status_banner.is_some();
+            if has_content {
+                let wa = g.last_work_area;
+                g.refresh_placement_and_show(wa, now_epoch_ms());
+            }
+        }
+    }
+}
+
+/// 只读查询当前是否处于截图冻屏隐藏锁定态。
+#[allow(dead_code)]
+pub fn is_capture_frozen_hidden() -> bool {
+    CAPTURE_FROZEN_HIDDEN.load(Ordering::Acquire)
+}
 
 /// `recording.keycastToggle` / `Toggle Keycast` 瞬态开启/关闭状态胶囊。
 #[derive(Debug, Clone, PartialEq)]
@@ -134,7 +192,7 @@ struct AltDragState {
 /// 按键回显原生浮层宿主 (`Tools3000_KeycastOverlay`)。
 pub struct KeycastHostOverlay {
     pub visible: bool,
-    pub machine: KeycastStateMachine,
+    pub machine: t3k_keycast::KeycastStateMachine,
     pub placement_rect: RectI,
     pub dpi_scale: f32,
     pub hwnd_raw: usize,
@@ -144,7 +202,12 @@ pub struct KeycastHostOverlay {
     pub last_work_area: RectI,
     pub is_password_muted: bool,
     pub last_fg_context: KeycastForegroundContext,
+    pub restore_after_capture_freeze: bool,
     last_anim_tick: Option<Instant>,
+    last_hidden_at: Option<Instant>,
+    last_low_mem_epoch: u64,
+    post_fade_cold_cleaned: bool,
+    needs_final_steady_frame: bool,
     alt_drag: AltDragState,
 }
 
@@ -152,8 +215,8 @@ impl Default for KeycastHostOverlay {
     fn default() -> Self {
         Self {
             visible: false,
-            machine: KeycastStateMachine::new(KeycastSettings::default()),
-            placement_rect: RectI::new(40, 880, 440, 1020),
+            machine: t3k_keycast::KeycastStateMachine::new(KeycastSettings::default()),
+            placement_rect: RectI::new(40, 880, 320, 960),
             dpi_scale: 1.0,
             hwnd_raw: 0,
             mouse_widget: KeycastMouseWidgetState::default(),
@@ -162,63 +225,24 @@ impl Default for KeycastHostOverlay {
             last_work_area: RectI::new(0, 0, 1920, 1040),
             is_password_muted: false,
             last_fg_context: KeycastForegroundContext::default(),
+            restore_after_capture_freeze: false,
             last_anim_tick: None,
+            last_hidden_at: None,
+            last_low_mem_epoch: current_low_memory_epoch(),
+            post_fade_cold_cleaned: false,
+            needs_final_steady_frame: false,
             alt_drag: AltDragState::default(),
         }
     }
 }
 
 #[inline]
-fn rgba_to_color_f(c: RgbaColor) -> ColorF {
-    ColorF::rgba(c.r, c.g, c.b, c.a)
-}
-
-#[inline]
-fn is_special_keycap_token(tok: &str) -> bool {
-    if is_modifier_token(tok)
-        || is_function_key_token(tok)
-        || resolve_keycast_glyph_kind(tok).is_some()
-    {
-        return true;
+fn is_capture_overlay_active(host_context_bits: u64, is_docked: bool) -> bool {
+    if is_docked {
+        return false;
     }
-    matches!(
-        tok,
-        "Space"
-            | "Up"
-            | "Down"
-            | "Left"
-            | "Right"
-            | "Menu"
-            | "Sleep"
-            | "PlayPause"
-            | "Enter"
-            | "Return"
-            | "Tab"
-            | "Esc"
-            | "Escape"
-            | "Delete"
-            | "Del"
-            | "Insert"
-            | "Ins"
-            | "Home"
-            | "End"
-            | "PageUp"
-            | "PgUp"
-            | "PageDown"
-            | "PgDn"
-            | "PrintScreen"
-            | "PrtSc"
-            | "PrtScn"
-            | "ScrollLock"
-            | "ScrLk"
-            | "Pause"
-            | "NumLock"
-            | "CapsLock"
-            | "Caps"
-    ) || tok.starts_with("Volume")
-        || tok.starts_with("Media")
-        || tok.starts_with("Browser")
-        || tok.starts_with("Launch")
+    CAPTURE_FROZEN_HIDDEN.load(Ordering::Acquire)
+        || (host_context_bits & CONTEXT_BIT_CAPTURE_OVERLAY) != 0
 }
 
 fn is_sensitive_password_context(fg: &KeycastForegroundContext, host_context_bits: u64) -> bool {
@@ -370,10 +394,17 @@ impl KeycastHostOverlay {
         }
         let bits = OverlayIpcClient::global().read_host_context_bits();
         let (eff_fg, bit13_sensitive, hard_silenced) = apply_host_context_bits_to_fg(fg, bits);
-        if bit13_sensitive || hard_silenced {
+        if bit13_sensitive
+            || hard_silenced
+            || is_capture_overlay_active(bits, self.machine.is_docked())
+        {
             self.is_password_muted = bit13_sensitive;
-            self.machine.clear();
-            self.mouse_widget.clear();
+            if bit13_sensitive || hard_silenced {
+                self.machine.clear();
+                self.mouse_widget.clear();
+            } else {
+                self.restore_after_capture_freeze = true;
+            }
             if self.visible {
                 self.hide_and_reset_drag();
             }
@@ -618,7 +649,22 @@ impl KeycastHostOverlay {
         self.mouse_widget.suppress_drag_left_click = false;
         self.visible = false;
         self.last_anim_tick = None;
+        self.needs_final_steady_frame = false;
+        self.last_hidden_at = Some(Instant::now());
+        self.post_fade_cold_cleaned = false;
         hide_native_window("keycast_overlay", self.hwnd_raw);
+    }
+
+    /// 淡出完成 1.5s 后或低内存/手动清理信号到来时的冷路径资源回收（严禁热路径调用）。
+    fn run_post_fade_cold_cleanup(&mut self) {
+        if self.visible {
+            return;
+        }
+        clear_keycast_render_caches();
+        release_native_presenter_for_hwnd(self.hwnd_raw);
+        let _ = SharedGpuContext::global().release_idle_devices_if_unused();
+        let _ = trim_working_set_guarded(false, false);
+        self.post_fade_cold_cleaned = true;
     }
 
     /// 同步 `Alt + 左键` 自由拖拽命中穿透态（对齐 `main:KeycastOverlay::syncAltDragHitTestMode`）。
@@ -701,7 +747,7 @@ impl KeycastHostOverlay {
         (nearest, clamped_x, clamped_y)
     }
 
-    /// 帧率无关真实 `Instant` `dt` 动画步进、物理按键防卡键兜底与淡出隐藏。
+    /// 帧率无关真实 `Instant` `dt` 动画步进、截图冻屏自动隐身轮询、物理按键防卡键兜底与淡出隐藏。
     pub fn tick_fade(&mut self, ts_ms: u64) -> bool {
         let now_inst = Instant::now();
         let dt_sec = match self.last_anim_tick {
@@ -709,6 +755,46 @@ impl KeycastHostOverlay {
             None => 1.0 / 60.0,
         };
         self.last_anim_tick = Some(now_inst);
+        self.tick_fade_with_dt(ts_ms, dt_sec)
+    }
+
+    /// 按显式 `dt_sec` 步进动画状态与画布收缩（供 `tick_fade` 与确定性单元测试复用）。
+    pub(crate) fn tick_fade_with_dt(&mut self, ts_ms: u64, dt_sec: f32) -> bool {
+        let host_bits = if cfg!(test) {
+            0
+        } else {
+            OverlayIpcClient::global().read_host_context_bits()
+        };
+        self.tick_fade_with_dt_and_bits(ts_ms, dt_sec, host_bits)
+    }
+
+    /// 显式注入 `host_bits` 步进动画状态（用于覆盖 `CONTEXT_BIT_CAPTURE_OVERLAY` 与停靠豁免实测）。
+    pub(crate) fn tick_fade_with_dt_and_bits(
+        &mut self,
+        ts_ms: u64,
+        dt_sec: f32,
+        host_bits: u64,
+    ) -> bool {
+        // 轮询共享上下文位 CONTEXT_BIT_CAPTURE_OVERLAY 与冻屏标志：截图遮罩活跃即刻隐身暂停渲染（录屏停靠态豁免）
+        let capture_active = is_capture_overlay_active(host_bits, self.machine.is_docked());
+        if capture_active {
+            if self.visible {
+                self.restore_after_capture_freeze = true;
+                self.hide_and_reset_drag();
+            }
+            return !self.machine.rows().is_empty()
+                || self.mouse_widget.is_visible()
+                || self.status_banner.is_some();
+        } else if self.restore_after_capture_freeze {
+            self.restore_after_capture_freeze = false;
+            if !self.machine.rows().is_empty()
+                || self.mouse_widget.is_visible()
+                || self.status_banner.is_some()
+            {
+                let wa = self.last_work_area;
+                self.refresh_placement_and_show(wa, ts_ms);
+            }
+        }
 
         if self.visible {
             self.sync_alt_drag_hit_test_mode(ts_ms);
@@ -751,42 +837,74 @@ impl KeycastHostOverlay {
 
         let alive = rows_alive || mouse_alive || self.status_banner.is_some();
         if alive && self.visible {
-            let mut needs_render =
+            let mut animating =
                 self.mouse_widget.take_dirty() || self.mouse_widget.has_active_animation();
             if let Some(ref b) = self.status_banner
                 && b.opacity < 0.995
             {
-                needs_render = true;
+                animating = true;
             }
-            if !needs_render {
+            if !animating {
                 for r in self.machine.rows() {
                     if r.opacity < 0.995 || r.offset_y.abs() > 0.05 || r.is_exiting {
-                        needs_render = true;
+                        animating = true;
                         break;
                     }
                     for it in &r.items {
+                        // 必须收敛至 1.0 终值（严禁早停于 0.995 导致连击徽章停在 0.994 被裁）
                         if (it.scale - 1.0).abs() > 0.005
                             || it.opacity < 0.995
                             || it.offset_x.abs() > 0.05
                             || it.offset_y.abs() > 0.05
                             || (it.repeat_count > 1
-                                && (it.badge_width_progress < 0.995
+                                && (it.badge_width_progress < 0.9999
                                     || (it.badge_scale - 1.0).abs() > 0.01))
                         {
-                            needs_render = true;
+                            animating = true;
                             break;
                         }
                     }
-                    if needs_render {
+                    if animating {
                         break;
                     }
                 }
             }
+
+            // 宽组合退场/滑入完成后，若画布比紧致内容明显过大，自动紧致收缩画布并重绘终态稳态帧
+            let mut needs_render = animating;
+            if animating {
+                self.needs_final_steady_frame = true;
+            } else if self.needs_final_steady_frame {
+                needs_render = true;
+                self.needs_final_steady_frame = false;
+            }
+
             if needs_render {
+                if !self.alt_drag.is_dragging {
+                    let compact = self.compute_compact_placement_rect();
+                    let dw = (self.placement_rect.width() - compact.width()).abs();
+                    let dh = (self.placement_rect.height() - compact.height()).abs();
+                    if dw > 24
+                        || dh > 16
+                        || compact.width() > self.placement_rect.width()
+                        || compact.height() > self.placement_rect.height()
+                    {
+                        self.placement_rect = compact;
+                    }
+                }
                 let _ = self.render_keycast_window();
             }
         } else if !alive && self.visible {
             self.hide_and_reset_drag();
+        } else if !self.visible && !self.post_fade_cold_cleaned {
+            let trim_req = KEYCAST_TRIM_PENDING.swap(false, Ordering::AcqRel)
+                || (!cfg!(test) && consume_low_memory_epoch(&mut self.last_low_mem_epoch));
+            let fade_timeout = self
+                .last_hidden_at
+                .is_some_and(|t| t.elapsed() >= POST_FADE_CLEANUP_DELAY);
+            if trim_req || fade_timeout {
+                self.run_post_fade_cold_cleanup();
+            }
         }
         alive
     }
@@ -849,13 +967,14 @@ impl KeycastHostOverlay {
         self.machine.set_viewport(placed.width.max(160), scale);
     }
 
-    fn refresh_placement_and_show(&mut self, work_area: RectI, _ts_ms: u64) {
-        self.sync_dpi_and_viewport(work_area);
+    /// 按当前活跃内容精确计算紧致窗口外框（保持对齐锚点一致，不常驻 `1804×376` 超大画布）。
+    pub fn compute_compact_placement_rect(&self) -> RectI {
         let target = self.effective_target_bounds(self.last_work_area);
         let settings = self.machine.settings();
+        let scale = self.dpi_scale.clamp(1.0, 4.0);
         let placed = compute_overlay_placement(
             target,
-            self.dpi_scale.max(1.0),
+            scale,
             settings.font_size,
             &settings.position,
             settings.offset_x,
@@ -865,13 +984,71 @@ impl KeycastHostOverlay {
             settings.custom_y,
             self.machine.is_docked(),
         );
-        self.placement_rect = RectI::new(
-            placed.x,
-            placed.y,
-            placed.x + placed.width,
-            placed.y + placed.height,
-        );
+        let rows = self.machine.rows();
+        let mouse_opt = if self.mouse_widget.is_visible() {
+            Some(&self.mouse_widget)
+        } else {
+            None
+        };
+        let banner_opt = self.status_banner.as_ref();
+        let docked = self.machine.is_docked();
+        let (cw, ch) = with_overlay_gfx(|gfx| {
+            measure_keycast_compact_size(
+                gfx,
+                rows,
+                mouse_opt,
+                banner_opt,
+                settings,
+                scale,
+                docked,
+                (placed.width, placed.height),
+                OverlayI18n::global(),
+            )
+        })
+        .unwrap_or((placed.width.min(360), placed.height.min(120)));
+
+        let compact_w = cw.clamp(110, placed.width.max(110));
+        let compact_h = ch.clamp(60, placed.height.max(60));
+
+        if !docked && settings.has_custom_position {
+            let max_x = target.left.max(target.right - compact_w);
+            let max_y = target.top.max(target.bottom - compact_h);
+            let x = placed.x.clamp(target.left, max_x);
+            let y = placed.y.clamp(target.top, max_y);
+            return RectI::new(x, y, x + compact_w, y + compact_h);
+        }
+
+        let is_rtl = OverlayI18n::global().is_rtl();
+        let h_align = match (placed.anchor.horizontal_align(), is_rtl) {
+            (KeycastHorizontalAlign::Left, true) => KeycastHorizontalAlign::Right,
+            (KeycastHorizontalAlign::Right, true) => KeycastHorizontalAlign::Left,
+            (other, _) => other,
+        };
+        let v_align = placed.anchor.vertical_align();
+
+        let x = match h_align {
+            KeycastHorizontalAlign::Left => placed.x,
+            KeycastHorizontalAlign::Center => placed.x + (placed.width - compact_w) / 2,
+            KeycastHorizontalAlign::Right => placed.x + placed.width - compact_w,
+        };
+        let y = if docked || v_align == KeycastVerticalAlign::Bottom {
+            placed.y + placed.height - compact_h
+        } else if v_align == KeycastVerticalAlign::Middle {
+            placed.y + (placed.height - compact_h) / 2
+        } else {
+            placed.y
+        };
+        RectI::new(x, y, x + compact_w, y + compact_h)
+    }
+
+    fn refresh_placement_and_show(&mut self, work_area: RectI, _ts_ms: u64) {
+        ensure_keycast_memory_hooks();
+        self.sync_dpi_and_viewport(work_area);
+        self.placement_rect = self.compute_compact_placement_rect();
         self.visible = true;
+        self.last_hidden_at = None;
+        self.post_fade_cold_cleaned = false;
+        self.needs_final_steady_frame = true;
         if self.last_anim_tick.is_none() {
             self.last_anim_tick = Some(Instant::now());
         }
@@ -883,6 +1060,7 @@ impl KeycastHostOverlay {
         if !rect.is_valid() {
             return Ok(());
         }
+        // 1:1 对齐 main:KeycastOverlay.cpp:225 — 零隐私防截黑框 (exclude_from_capture = false -> WDA_NONE)
         let hwnd = ensure_layered_popup_window(
             &mut self.hwnd_raw,
             CLASS_KEYCAST_OVERLAY,
@@ -892,7 +1070,7 @@ impl KeycastHostOverlay {
             rect,
             true,
             true,
-            true,
+            false,
             0,
         )?;
 
@@ -904,10 +1082,8 @@ impl KeycastHostOverlay {
         let docked = self.machine.is_docked();
         let anchor = KeycastAnchor::parse_or_default(&settings.position);
         let dpi_scale = self.dpi_scale.clamp(1.0, 4.0);
-        let hub = OverlayThemeHub::global();
-        let snap = hub.snapshot();
-        let bq = make_backdrop_query(rect, &snap);
 
+        // 严禁传入 backdrop_query (None)：Keycast 为纯矢量微晶胶囊，消除每次按键整窗抓屏模糊与 GPU 位图暴涨！
         // 严格对齐原正式版：整窗全局 alpha 恒为 255，由像素级预乘 alpha 控制胶囊透明与同步淡出，
         // 彻底保障文字永久 ~98% 锐利不发虚且淡出零跳闪！
         present_layered_glass_d2d_window(
@@ -917,7 +1093,7 @@ impl KeycastHostOverlay {
             10,
             255u8,
             true,
-            Some(&bq),
+            None,
             |gfx, rt, palette, style, bg_ctx| {
                 let params = KeycastSceneRenderParams {
                     rows: &rows,
@@ -934,772 +1110,6 @@ impl KeycastHostOverlay {
                 render_keycast_scene_d2d(gfx, rt, &params, palette, style, bg_ctx, i18n);
             },
         )
-    }
-}
-
-/// 纯 D2D Keycast 场景渲染参数（供实机 `Tools3000_KeycastOverlay` 与 `--snapshot-phase4` 共用）。
-pub struct KeycastSceneRenderParams<'a> {
-    pub rows: &'a [KeycastRow],
-    pub mouse_widget: Option<&'a KeycastMouseWidgetState>,
-    pub status_banner: Option<&'a KeycastStatusBanner>,
-    pub settings: &'a KeycastSettings,
-    pub tokens: &'a KeycastStyleTokens,
-    pub anchor: KeycastAnchor,
-    pub viewport_size: (f32, f32),
-    pub dpi_scale: f32,
-    pub docked: bool,
-}
-
-/// 用 DirectWrite 精确测量单个 `KeycastItem` 的胶囊渲染总宽度（与 `main:calculateItemWidthLocked` 1:1 对齐）。
-fn measure_keycast_item_dwrite(
-    gfx: &SharedGraphics,
-    item: &KeycastItem,
-    metrics: &KeycastCapsuleMetrics,
-    settings: &KeycastSettings,
-    i18n: &OverlayI18n,
-) -> f32 {
-    let Ok(main_fmt) = overlay_text_format(
-        &gfx.dwrite_factory,
-        None,
-        metrics.scaled_font_size,
-        TextWeight::SemiBold,
-        TextAlign::Center,
-        TextParaAlign::Center,
-        false,
-        i18n,
-    ) else {
-        return t3k_keycast::estimate_item_width_px(item, settings, 1.0);
-    };
-    let Ok(cap_fmt) = overlay_text_format(
-        &gfx.dwrite_factory,
-        None,
-        metrics.keycap_font_size,
-        TextWeight::SemiBold,
-        TextAlign::Center,
-        TextParaAlign::Center,
-        false,
-        i18n,
-    ) else {
-        return t3k_keycast::estimate_item_width_px(item, settings, 1.0);
-    };
-    let Ok(rep_fmt) = overlay_text_format(
-        &gfx.dwrite_factory,
-        None,
-        (metrics.scaled_font_size * 0.75).max(11.8),
-        TextWeight::Bold,
-        TextAlign::Center,
-        TextParaAlign::Center,
-        false,
-        i18n,
-    ) else {
-        return t3k_keycast::estimate_item_width_px(item, settings, 1.0);
-    };
-
-    let has_mod_bg = (settings.modifier_keycap_opacity as f32 / 100.0) > 0.01;
-    let has_box = |tok: &str| -> bool {
-        if tok == "Win" || is_modifier_token(tok) {
-            has_mod_bg
-        } else {
-            is_special_keycap_token(tok)
-        }
-    };
-
-    let mut total_w = metrics.padding_x;
-    for (idx, tok) in item.tokens.iter().enumerate() {
-        let disp = format_display_label(tok);
-        let cur_has_box = has_box(tok);
-        let tok_w = if tok == "Win" {
-            if cur_has_box {
-                metrics.win_width
-            } else {
-                metrics.scaled_font_size * 1.20
-            }
-        } else if is_modifier_token(tok) {
-            let tw = measure_text_width_dip(&gfx.dwrite_factory, disp, &cap_fmt);
-            if cur_has_box {
-                (tw + metrics.scaled_font_size * 0.85).max(metrics.win_width)
-            } else {
-                tw + metrics.scaled_font_size * 0.25
-            }
-        } else if let Some(glyph) = resolve_keycast_glyph_kind(tok) {
-            if matches!(glyph, KeycastGlyphKind::Backspace | KeycastGlyphKind::MediaPlayPause) {
-                metrics.win_width * 1.12
-            } else {
-                metrics.win_width
-            }
-        } else if is_special_keycap_token(tok) {
-            let tw = measure_text_width_dip(&gfx.dwrite_factory, disp, &cap_fmt);
-            let min_w = if tok == "Space" {
-                metrics.scaled_font_size * 2.2
-            } else {
-                metrics.win_width
-            };
-            (tw + metrics.scaled_font_size * 0.70).max(min_w)
-        } else {
-            let tw = measure_text_width_dip(&gfx.dwrite_factory, disp, &main_fmt);
-            (tw + metrics.scaled_font_size * 0.40).max(metrics.scaled_font_size * 0.85)
-        };
-        total_w += tok_w;
-        if idx + 1 < item.tokens.len() {
-            let next_has_box = has_box(&item.tokens[idx + 1]);
-            let lg = if cur_has_box {
-                metrics.scaled_font_size * 0.22
-            } else {
-                metrics.scaled_font_size * 0.16
-            };
-            let rg = if next_has_box {
-                metrics.scaled_font_size * 0.22
-            } else {
-                metrics.scaled_font_size * 0.18
-            };
-            total_w += lg + metrics.plus_width + rg;
-        }
-    }
-
-    if item.repeat_count > 1 {
-        let badge = format!("×{}", item.repeat_count);
-        let bw = measure_text_width_dip(&gfx.dwrite_factory, &badge, &rep_fmt);
-        let prog = if item.badge_width_progress > 0.0 {
-            item.badge_width_progress.clamp(0.0, 1.0)
-        } else {
-            1.0
-        };
-        total_w += (metrics.scaled_font_size * 0.18 + bw) * prog;
-        let _ = format_repeat_badge(item.repeat_count);
-    }
-
-    (total_w + metrics.padding_x).ceil()
-}
-
-/// 1:1 复刻 `main:KeycastOverlay::drawKeycapCapsule`：
-/// - 严格使用用户 `backgroundColor` + `opacity` 绘制胶囊底座并乘以 `alpha` 同步淡出；
-/// - 修饰键主题色微晶框、功能/矢量图标键半透微框、普通字符键无底框纯高亮悬浮；
-/// - 12 种纯 D2D 手绘矢量图标 + 连击 `×N` 二阶弹簧缩放高对比文字。
-#[allow(clippy::too_many_arguments)]
-fn draw_keycast_item_capsule(
-    gfx: &SharedGraphics,
-    rt: &ID2D1RenderTarget,
-    item: &KeycastItem,
-    capsule_rect: RectF,
-    metrics: &KeycastCapsuleMetrics,
-    settings: &KeycastSettings,
-    tokens: &KeycastStyleTokens,
-    palette: &ThemePalette,
-    i18n: &OverlayI18n,
-    scale: f32,
-    alpha: f32,
-) {
-    if alpha <= 0.01 || !capsule_rect.is_valid() {
-        return;
-    }
-
-    let mut old_xform = Matrix3x2::default();
-    let has_scale = (item.scale - 1.0).abs() > 0.005;
-    if has_scale {
-        unsafe {
-            rt.GetTransform(&mut old_xform);
-            let cx = capsule_rect.left + capsule_rect.width() * 0.5;
-            let cy = capsule_rect.top + capsule_rect.height() * 0.5;
-            let s = item.scale.clamp(0.45, 1.35);
-            let scale_mat = Matrix3x2::translation(-cx, -cy)
-                * Matrix3x2::scale(s, s)
-                * Matrix3x2::translation(cx, cy);
-            rt.SetTransform(&(scale_mat * old_xform));
-        }
-    }
-
-    // 1. 胶囊托盘背景（严格按用户 backgroundColor + opacity + 同步淡出 item_alpha 绘制，高对比切 2px 实底框）
-    let high_contrast = tokens.high_contrast_aaa || palette.is_high_contrast;
-    let user_bg_alpha = if high_contrast {
-        1.0
-    } else {
-        (settings.opacity.clamp(20, 100) as f32) / 100.0
-    };
-    let cap_bg = rgba_to_color_f(tokens.capsule_bg).with_alpha(user_bg_alpha * alpha);
-    let cap_border_alpha = if high_contrast {
-        alpha
-    } else {
-        (user_bg_alpha * 0.40).min(0.35) * alpha
-    };
-    let cap_border = rgba_to_color_f(tokens.capsule_border).with_alpha(cap_border_alpha);
-    let cap_border_w = if high_contrast {
-        (2.0 * scale).max(2.0)
-    } else {
-        metrics.border_width
-    };
-    fill_rounded_rect(rt, capsule_rect, metrics.capsule_radius, cap_bg);
-    draw_rounded_rect(
-        rt,
-        capsule_rect,
-        metrics.capsule_radius,
-        cap_border_w,
-        cap_border,
-    );
-
-    let Ok(main_fmt) = overlay_text_format(
-        &gfx.dwrite_factory,
-        None,
-        metrics.scaled_font_size,
-        TextWeight::SemiBold,
-        TextAlign::Center,
-        TextParaAlign::Center,
-        false,
-        i18n,
-    ) else {
-        if has_scale {
-            unsafe { rt.SetTransform(&old_xform); }
-        }
-        return;
-    };
-    let Ok(cap_fmt) = overlay_text_format(
-        &gfx.dwrite_factory,
-        None,
-        metrics.keycap_font_size,
-        TextWeight::SemiBold,
-        TextAlign::Center,
-        TextParaAlign::Center,
-        false,
-        i18n,
-    ) else {
-        if has_scale {
-            unsafe { rt.SetTransform(&old_xform); }
-        }
-        return;
-    };
-    let Ok(plus_fmt) = overlay_text_format(
-        &gfx.dwrite_factory,
-        None,
-        metrics.plus_font_size,
-        TextWeight::Medium,
-        TextAlign::Center,
-        TextParaAlign::Center,
-        false,
-        i18n,
-    ) else {
-        if has_scale {
-            unsafe { rt.SetTransform(&old_xform); }
-        }
-        return;
-    };
-    let Ok(rep_fmt) = overlay_text_format(
-        &gfx.dwrite_factory,
-        None,
-        (metrics.scaled_font_size * 0.75).max(11.8),
-        TextWeight::Bold,
-        TextAlign::Center,
-        TextParaAlign::Center,
-        false,
-        i18n,
-    ) else {
-        if has_scale {
-            unsafe { rt.SetTransform(&old_xform); }
-        }
-        return;
-    };
-
-    let is_rtl = i18n.is_rtl();
-    let cap_h = metrics.cap_height;
-    let center_y = capsule_rect.top + capsule_rect.height() * 0.5;
-    let keycap_alpha = (settings.modifier_keycap_opacity as f32 / 100.0).clamp(0.0, 1.0);
-    let has_mod_bg = high_contrast || keycap_alpha > 0.01;
-    let has_box = |tok: &str| -> bool {
-        if tok == "Win" || is_modifier_token(tok) {
-            has_mod_bg
-        } else {
-            is_special_keycap_token(tok)
-        }
-    };
-
-    let mod_fill_a = if high_contrast {
-        alpha
-    } else {
-        keycap_alpha * alpha
-    };
-    let mod_bg = rgba_to_color_f(tokens.modifier_keycap_bg).with_alpha(mod_fill_a);
-    let mod_border_a = if high_contrast {
-        alpha
-    } else {
-        (keycap_alpha * 1.5 + 0.08).min(1.0) * alpha
-    };
-    let mod_border = rgba_to_color_f(tokens.modifier_keycap_border).with_alpha(mod_border_a);
-    let mod_fg = rgba_to_color_f(tokens.modifier_text_color).with_alpha(0.96 * alpha);
-
-    let func_bg = rgba_to_color_f(tokens.func_key_bg).scale_alpha(alpha);
-    let func_border = rgba_to_color_f(tokens.func_key_border).scale_alpha(alpha);
-    let main_fg = rgba_to_color_f(tokens.text_color).with_alpha(0.98 * alpha);
-    let plus_fg = rgba_to_color_f(tokens.plus_color).scale_alpha(0.85 * alpha);
-    let logo_size = cap_h * 0.58;
-
-    let mut cur_ltr = capsule_rect.left + metrics.padding_x;
-
-    for (idx, tok) in item.tokens.iter().enumerate() {
-        let disp = format_display_label(tok);
-        let cur_has_box = has_box(tok);
-
-        if tok == "Win" {
-            let btn_w = if cur_has_box {
-                metrics.win_width
-            } else {
-                metrics.scaled_font_size * 1.20
-            };
-            let draw_x = rtl_x(capsule_rect.left, capsule_rect.width(), cur_ltr, btn_w, is_rtl);
-            let krect = RectF::from_xywh(draw_x, center_y - cap_h * 0.5, btn_w, cap_h);
-            if cur_has_box {
-                fill_rounded_rect(rt, krect, metrics.cap_radius, mod_bg);
-                draw_rounded_rect(rt, krect, metrics.cap_radius, metrics.border_width, mod_border);
-            }
-            draw_windows_logo_d2d(
-                gfx,
-                rt,
-                krect.left + krect.width() * 0.5,
-                center_y,
-                logo_size,
-                if cur_has_box { mod_fg } else { main_fg },
-            );
-            cur_ltr += btn_w;
-        } else if is_modifier_token(tok) {
-            let tw = measure_text_width_dip(&gfx.dwrite_factory, disp, &cap_fmt);
-            let btn_w = if cur_has_box {
-                (tw + metrics.scaled_font_size * 0.85).max(metrics.win_width)
-            } else {
-                tw + metrics.scaled_font_size * 0.25
-            };
-            let draw_x = rtl_x(capsule_rect.left, capsule_rect.width(), cur_ltr, btn_w, is_rtl);
-            let krect = RectF::from_xywh(draw_x, center_y - cap_h * 0.5, btn_w, cap_h);
-            if cur_has_box {
-                fill_rounded_rect(rt, krect, metrics.cap_radius, mod_bg);
-                draw_rounded_rect(rt, krect, metrics.cap_radius, metrics.border_width, mod_border);
-            }
-            draw_dwrite_text(
-                rt,
-                disp,
-                &cap_fmt,
-                krect,
-                if cur_has_box { mod_fg } else { main_fg },
-            );
-            cur_ltr += btn_w;
-        } else if let Some(glyph) = resolve_keycast_glyph_kind(tok) {
-            let btn_w = if matches!(
-                glyph,
-                KeycastGlyphKind::Backspace | KeycastGlyphKind::MediaPlayPause
-            ) {
-                metrics.win_width * 1.12
-            } else {
-                metrics.win_width
-            };
-            let draw_x = rtl_x(capsule_rect.left, capsule_rect.width(), cur_ltr, btn_w, is_rtl);
-            let krect = RectF::from_xywh(draw_x, center_y - cap_h * 0.5, btn_w, cap_h);
-            fill_rounded_rect(rt, krect, metrics.cap_radius, func_bg);
-            draw_rounded_rect(rt, krect, metrics.cap_radius, metrics.border_width, func_border);
-            let glyph_sz = (logo_size * 1.05).max(metrics.keycap_font_size * 0.92);
-            let g_rect = RectF::from_xywh(
-                krect.left + (btn_w - glyph_sz) * 0.5,
-                center_y - glyph_sz * 0.5,
-                glyph_sz,
-                glyph_sz,
-            );
-            let sw = (glyph_sz * 0.095).max(1.6 * scale);
-            draw_keycast_vector_glyph_d2d(
-                gfx,
-                rt,
-                glyph,
-                g_rect,
-                sw,
-                main_fg.with_alpha(0.95 * alpha),
-            );
-            cur_ltr += btn_w;
-        } else if is_special_keycap_token(tok) {
-            let tw = measure_text_width_dip(&gfx.dwrite_factory, disp, &cap_fmt);
-            let min_w = if tok == "Space" {
-                metrics.scaled_font_size * 2.2
-            } else {
-                metrics.win_width
-            };
-            let btn_w = (tw + metrics.scaled_font_size * 0.70).max(min_w);
-            let draw_x = rtl_x(capsule_rect.left, capsule_rect.width(), cur_ltr, btn_w, is_rtl);
-            let krect = RectF::from_xywh(draw_x, center_y - cap_h * 0.5, btn_w, cap_h);
-            fill_rounded_rect(rt, krect, metrics.cap_radius, func_bg);
-            draw_rounded_rect(rt, krect, metrics.cap_radius, metrics.border_width, func_border);
-            draw_dwrite_text(rt, disp, &cap_fmt, krect, main_fg);
-            cur_ltr += btn_w;
-        } else {
-            // 1:1 对齐原版：普通字符键无底框纯高亮悬浮，清秀锐利
-            let tw = measure_text_width_dip(&gfx.dwrite_factory, disp, &main_fmt);
-            let btn_w = (tw + metrics.scaled_font_size * 0.40).max(metrics.scaled_font_size * 0.85);
-            let draw_x = rtl_x(capsule_rect.left, capsule_rect.width(), cur_ltr, btn_w, is_rtl);
-            let krect = RectF::from_xywh(draw_x, center_y - cap_h * 0.5, btn_w, cap_h);
-            draw_dwrite_text(rt, disp, &main_fmt, krect, main_fg);
-            cur_ltr += btn_w;
-        }
-
-        if idx + 1 < item.tokens.len() {
-            let next_has_box = has_box(&item.tokens[idx + 1]);
-            let lg = if cur_has_box {
-                metrics.scaled_font_size * 0.22
-            } else {
-                metrics.scaled_font_size * 0.16
-            };
-            let rg = if next_has_box {
-                metrics.scaled_font_size * 0.22
-            } else {
-                metrics.scaled_font_size * 0.18
-            };
-            cur_ltr += lg;
-            let plus_x = rtl_x(
-                capsule_rect.left,
-                capsule_rect.width(),
-                cur_ltr,
-                metrics.plus_width,
-                is_rtl,
-            );
-            draw_dwrite_text(
-                rt,
-                "+",
-                &plus_fmt,
-                RectF::from_xywh(plus_x, center_y - cap_h * 0.5, metrics.plus_width, cap_h),
-                plus_fg,
-            );
-            cur_ltr += metrics.plus_width + rg;
-        }
-    }
-
-    // 2. 连击 `×N` 徽章（1:1 对齐原版：胶囊内右侧高对比强调色文字 + 二阶弹簧缩放 `badge_scale`）
-    if item.repeat_count > 1 {
-        let prog = if item.badge_width_progress > 0.05 {
-            item.badge_width_progress.clamp(0.0, 1.0)
-        } else {
-            1.0
-        };
-        let badge_op = if item.badge_opacity > 0.05 {
-            item.badge_opacity.clamp(0.0, 1.0)
-        } else {
-            1.0
-        };
-        let final_a = (alpha * badge_op * 0.98).clamp(0.0, 1.0);
-        let badge_txt = format!("×{}", item.repeat_count);
-        let rep_tw = measure_text_width_dip(&gfx.dwrite_factory, &badge_txt, &rep_fmt);
-        let badge_w = rep_tw * prog;
-        cur_ltr += metrics.scaled_font_size * 0.18 * prog;
-
-        if final_a > 0.01 && badge_w > 1.0 {
-            let bx = rtl_x(capsule_rect.left, capsule_rect.width(), cur_ltr, badge_w, is_rtl);
-            let brect = RectF::from_xywh(bx, center_y - cap_h * 0.5, badge_w, cap_h);
-            let mut b_old = Matrix3x2::default();
-            let has_b_scale = (item.badge_scale - 1.0).abs() > 0.01;
-            if has_b_scale {
-                unsafe {
-                    rt.GetTransform(&mut b_old);
-                    let bcx = brect.left + brect.width() * 0.5;
-                    let bcy = center_y;
-                    let bs = item.badge_scale.clamp(0.45, 1.50);
-                    let s_mat = Matrix3x2::translation(-bcx, -bcy)
-                        * Matrix3x2::scale(bs, bs)
-                        * Matrix3x2::translation(bcx, bcy);
-                    rt.SetTransform(&(s_mat * b_old));
-                }
-            }
-            let badge_fg = if high_contrast {
-                rgba_to_color_f(tokens.plus_color).with_alpha(final_a)
-            } else {
-                rgba_to_color_f(tokens.repeat_badge_text).with_alpha(final_a)
-            };
-            draw_dwrite_text(rt, &badge_txt, &rep_fmt, brect, badge_fg);
-            if has_b_scale {
-                unsafe {
-                    rt.SetTransform(&b_old);
-                }
-            }
-        }
-    }
-
-    if has_scale {
-        unsafe {
-            rt.SetTransform(&old_xform);
-        }
-    }
-}
-
-/// 统一 D2D Keycast 场景渲染入口（实机 `Tools3000_KeycastOverlay` 与 `--snapshot-phase4` 共用）。
-pub fn render_keycast_scene_d2d(
-    gfx: &SharedGraphics,
-    rt: &ID2D1RenderTarget,
-    params: &KeycastSceneRenderParams<'_>,
-    palette: &ThemePalette,
-    _floating_style: FloatingOverlayStyle,
-    _backdrop: Option<&GlassBackdropContext>,
-    i18n: &OverlayI18n,
-) {
-    let scale = params.dpi_scale.clamp(1.0, 4.0);
-    let vw = params.viewport_size.0.max(48.0);
-    let vh = params.viewport_size.1.max(36.0);
-    let metrics = compute_capsule_metrics(params.settings.font_size, scale);
-    let is_rtl = i18n.is_rtl();
-
-    let h_align = match (params.anchor.horizontal_align(), is_rtl) {
-        (KeycastHorizontalAlign::Left, true) => KeycastHorizontalAlign::Right,
-        (KeycastHorizontalAlign::Right, true) => KeycastHorizontalAlign::Left,
-        (other, _) => other,
-    };
-    let v_align = params.anchor.vertical_align();
-    let is_bottom = v_align == KeycastVerticalAlign::Bottom || params.docked;
-    let is_middle = !params.docked && v_align == KeycastVerticalAlign::Middle;
-    let edge_pad = if params.docked { 6.0 } else { 12.0 } * scale;
-    let top_safe_pad = if params.docked { 8.0 } else { 14.0 } * scale;
-    let item_gap = (metrics.scaled_font_size * 0.45).max(8.0 * scale);
-    let max_avail = (vw - edge_pad * 2.0).max(48.0);
-    let high_contrast = params.tokens.high_contrast_aaa || palette.is_high_contrast;
-
-    // 1. `Toggle Keycast` / `recording.keycastToggle` 瞬态状态胶囊
-    if let Some(banner) = params.status_banner
-        && banner.opacity > 0.02
-    {
-        if let Ok(fmt) = overlay_text_format(
-            &gfx.dwrite_factory,
-            None,
-            (13.0 * scale).max(11.8),
-            TextWeight::SemiBold,
-            TextAlign::Leading,
-            TextParaAlign::Center,
-            false,
-            i18n,
-        ) {
-            let tw = measure_text_width_dip(&gfx.dwrite_factory, &banner.text, &fmt);
-            let icon_sz = 15.0 * scale;
-            let cap_w = (24.0 * scale + icon_sz + 8.0 * scale + tw).min(max_avail.max(80.0));
-            let cap_h = (36.0 * scale).max(30.0);
-            let cx = match h_align {
-                KeycastHorizontalAlign::Left => edge_pad,
-                KeycastHorizontalAlign::Center => (vw - cap_w) * 0.5,
-                KeycastHorizontalAlign::Right => vw - edge_pad - cap_w,
-            };
-            let cy = match v_align {
-                KeycastVerticalAlign::Top => top_safe_pad,
-                KeycastVerticalAlign::Middle => (vh - cap_h) * 0.5,
-                KeycastVerticalAlign::Bottom => (vh - cap_h - 10.0 * scale).max(4.0),
-            };
-            let rect = RectF::from_xywh(cx, cy, cap_w, cap_h);
-            let user_a = if high_contrast {
-                1.0
-            } else {
-                (params.settings.opacity.clamp(20, 100) as f32) / 100.0
-            };
-            fill_rounded_rect(
-                rt,
-                rect,
-                cap_h * 0.5,
-                rgba_to_color_f(params.tokens.capsule_bg).with_alpha(user_a * banner.opacity),
-            );
-            draw_rounded_rect(
-                rt,
-                rect,
-                cap_h * 0.5,
-                if high_contrast {
-                    (2.0 * scale).max(2.0)
-                } else {
-                    metrics.border_width
-                },
-                rgba_to_color_f(params.tokens.capsule_border).with_alpha(
-                    (if high_contrast { 1.0 } else { 0.35 }) * banner.opacity,
-                ),
-            );
-            let ix = rtl_x(rect.left, rect.width(), rect.left + 12.0 * scale, icon_sz, is_rtl);
-            let icon_col = if banner.enabled {
-                rgba_to_color_f(params.tokens.modifier_keycap_bg).with_alpha(banner.opacity)
-            } else {
-                rgba_to_color_f(params.tokens.plus_color).with_alpha(banner.opacity)
-            };
-            render_vector_icon_d2d(
-                gfx,
-                rt,
-                VectorIconId::ActionKeycast,
-                RectF::from_xywh(ix, rect.top + (cap_h - icon_sz) * 0.5, icon_sz, icon_sz),
-                icon_col,
-                Some(1.8),
-            );
-            let tx_ltr = rect.left + 12.0 * scale + icon_sz + 8.0 * scale;
-            let tx_w = (rect.right - 12.0 * scale - tx_ltr).max(16.0);
-            let tx = rtl_x(rect.left, rect.width(), tx_ltr, tx_w, is_rtl);
-            let fg = resolve_wcag_accessible_fg(
-                rgba_to_color_f(params.tokens.text_color),
-                rgba_to_color_f(params.tokens.capsule_bg),
-                palette,
-            )
-            .with_alpha(0.98 * banner.opacity);
-            draw_dwrite_text(rt, &banner.text, &fmt, RectF::from_xywh(tx, rect.top, tx_w, cap_h), fg);
-        }
-        return;
-    }
-
-    let visible_rows: Vec<&KeycastRow> = params
-        .rows
-        .iter()
-        .filter(|r| r.opacity >= 0.02)
-        .collect();
-    let active_mouse = params.mouse_widget.filter(|m| m.is_visible());
-    let mouse_dims =
-        active_mouse.map(|m| measure_mouse_widget_capsule(gfx, m, &metrics, scale, i18n));
-
-    // 纯鼠标活跃（无键盘行）
-    if visible_rows.is_empty() {
-        if let (Some(mouse), Some((mw, mh))) = (active_mouse, mouse_dims) {
-            let eff_w = mw.min(max_avail);
-            let mx = match h_align {
-                KeycastHorizontalAlign::Left => edge_pad,
-                KeycastHorizontalAlign::Center => ((vw - eff_w) * 0.5).max(edge_pad),
-                KeycastHorizontalAlign::Right => (vw - edge_pad - eff_w).max(edge_pad),
-            };
-            let my = if is_bottom {
-                (vh - mh - metrics.scaled_font_size * 0.35).max(4.0 * scale)
-            } else if is_middle {
-                ((vh - mh) * 0.5).max(4.0 * scale)
-            } else {
-                top_safe_pad
-            };
-            render_skeuomorphic_mouse_capsule_d2d(
-                gfx,
-                rt,
-                mouse,
-                RectF::from_xywh(mx, my, eff_w, mh),
-                &metrics,
-                params.settings,
-                params.tokens,
-                palette,
-                scale,
-                i18n,
-            );
-        }
-        return;
-    }
-
-    // 键盘行 + 可选并发拟物鼠标部件协同排版：
-    // 若拟物鼠标同时活跃，优先与最新一行键盘胶囊横向并排（如 Ctrl + 鼠标上滑），超宽时自动等比缩放适配
-    let visible_count = visible_rows.len();
-    let latest_row_idx = visible_count - 1;
-    let middle_total_h =
-        ((visible_count.saturating_sub(1)) as f32) * metrics.row_step + metrics.capsule_height;
-    let middle_base_y = ((vh - middle_total_h) * 0.5).max(4.0 * scale);
-    let mut current_y = top_safe_pad;
-
-    for (r_idx, row) in visible_rows.iter().enumerate() {
-        let attach_mouse = r_idx == latest_row_idx && active_mouse.is_some();
-        let item_widths: Vec<f32> = row
-            .items
-            .iter()
-            .map(|it| measure_keycast_item_dwrite(gfx, it, &metrics, params.settings, i18n))
-            .collect();
-        let kb_row_w: f32 = item_widths.iter().sum::<f32>()
-            + (item_widths.len().saturating_sub(1) as f32) * item_gap;
-        let combined_row_w = if let (true, Some((mw, _))) = (attach_mouse, mouse_dims) {
-            kb_row_w + item_gap + mw
-        } else {
-            kb_row_w
-        };
-
-        // 窄录屏选区防裁剪保护：超宽时按对齐锚点等比缩放
-        let row_fit_scale = if combined_row_w > max_avail && combined_row_w > 1.0 {
-            max_avail / combined_row_w
-        } else {
-            1.0
-        };
-
-        let (start_x, pivot_x) = match h_align {
-            KeycastHorizontalAlign::Left => (edge_pad, edge_pad),
-            KeycastHorizontalAlign::Center => ((vw - combined_row_w) * 0.5, vw * 0.5),
-            KeycastHorizontalAlign::Right => (vw - edge_pad - combined_row_w, vw - edge_pad),
-        };
-
-        let actual_y = if is_bottom {
-            let base_y = vh - metrics.capsule_height - metrics.scaled_font_size * 0.35;
-            base_y - ((visible_count - 1 - r_idx) as f32) * metrics.row_step + row.offset_y * scale
-        } else if is_middle {
-            let max_y = (vh - metrics.capsule_height - 4.0 * scale).max(4.0 * scale);
-            (middle_base_y + (r_idx as f32) * metrics.row_step + row.offset_y * scale)
-                .clamp(4.0 * scale, max_y)
-        } else {
-            (current_y + row.offset_y * scale).max(4.0 * scale)
-        };
-
-        let mut row_base_xform = Matrix3x2::default();
-        if row_fit_scale < 0.999 {
-            unsafe {
-                rt.GetTransform(&mut row_base_xform);
-                let py = actual_y + metrics.capsule_height * 0.5;
-                let mat = Matrix3x2::translation(-pivot_x, -py)
-                    * Matrix3x2::scale(row_fit_scale, row_fit_scale)
-                    * Matrix3x2::translation(pivot_x, py);
-                rt.SetTransform(&(mat * row_base_xform));
-            }
-        }
-
-        let mut cur_x = start_x;
-        for (item, &iw) in row.items.iter().zip(item_widths.iter()) {
-            let item_alpha = (row.opacity * item.opacity).clamp(0.0, 1.0);
-            if item_alpha < 0.01 {
-                cur_x += iw + item_gap;
-                continue;
-            }
-            let draw_x = if is_rtl {
-                rtl_x(start_x, combined_row_w, cur_x, iw, true) + item.offset_x * scale
-            } else {
-                cur_x + item.offset_x * scale
-            };
-            let mut draw_y = actual_y + item.offset_y * scale;
-            if !is_bottom {
-                draw_y = draw_y.max(3.0 * scale);
-            }
-            let cap_rect = RectF::from_xywh(draw_x, draw_y, iw, metrics.capsule_height);
-            draw_keycast_item_capsule(
-                gfx,
-                rt,
-                item,
-                cap_rect,
-                &metrics,
-                params.settings,
-                params.tokens,
-                palette,
-                i18n,
-                scale,
-                item_alpha,
-            );
-            cur_x += iw + item_gap;
-        }
-
-        if attach_mouse
-            && let (Some(mouse), Some((mw, mh))) = (active_mouse, mouse_dims)
-        {
-            let mouse_x = if is_rtl {
-                rtl_x(start_x, combined_row_w, cur_x, mw, true)
-            } else {
-                cur_x
-            };
-            let mouse_y = actual_y + (metrics.capsule_height - mh) * 0.5;
-            let clamped_my = if !is_bottom {
-                mouse_y.max(3.0 * scale)
-            } else {
-                mouse_y
-            };
-            render_skeuomorphic_mouse_capsule_d2d(
-                gfx,
-                rt,
-                mouse,
-                RectF::from_xywh(mouse_x, clamped_my, mw, mh),
-                &metrics,
-                params.settings,
-                params.tokens,
-                palette,
-                scale,
-                i18n,
-            );
-        }
-
-        if row_fit_scale < 0.999 {
-            unsafe {
-                rt.SetTransform(&row_base_xform);
-            }
-        }
-        if !is_bottom {
-            current_y += metrics.row_step;
-        }
     }
 }
 
@@ -1841,9 +1251,14 @@ unsafe extern "system" fn keycast_wnd_proc(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::overlays::keycast_glyphs::{KeycastGlyphKind, resolve_keycast_glyph_kind};
     use std::path::PathBuf;
-    use t3k_graphics::{SurfaceMaterial, wcag_contrast_ratio};
+    use t3k_graphics::{FloatingOverlayStyle, RectF, SurfaceMaterial, ThemePalette, wcag_contrast_ratio};
     use t3k_i18n::UiLanguage;
+    use t3k_keycast::KeycastStateMachine;
+    use windows::Win32::Graphics::DirectWrite::{
+        DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_NONE, IDWriteInlineObject,
+    };
 
     fn test_i18n(lang: UiLanguage) -> OverlayI18n {
         let cat = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -2184,5 +1599,324 @@ mod tests {
         );
         assert!(placed.x >= dock.left && placed.x + placed.width <= dock.right);
         assert!(placed.y >= dock.top && placed.y + placed.height <= dock.bottom);
+    }
+
+    #[test]
+    fn keycast_disables_ellipsis_and_keeps_full_width_across_repeat_animation() {
+        let gfx = crate::render::d2d::SharedGraphics::new().expect("SharedGraphics");
+        let i18n_zh = test_i18n(UiLanguage::ZhCN);
+
+        // 1. Keycast 使用的 TextFormat 严禁挂载任何省略号修剪符号 (ellipsis = false)
+        let fmt = crate::overlays::shared_ui::overlay_text_format_with_ellipsis(
+            &gfx.dwrite_factory,
+            None,
+            24.0,
+            crate::render::d2d::TextWeight::Bold,
+            crate::render::d2d::TextAlign::Center,
+            crate::render::d2d::TextParaAlign::Center,
+            false,
+            false,
+            &i18n_zh,
+        )
+        .expect("rep_fmt");
+        let mut trimming = DWRITE_TRIMMING::default();
+        let mut sign: Option<IDWriteInlineObject> = None;
+        unsafe {
+            fmt.GetTrimming(&mut trimming, &mut sign)
+                .expect("GetTrimming");
+        }
+        assert_eq!(trimming.granularity, DWRITE_TRIMMING_GRANULARITY_NONE);
+        assert!(sign.is_none(), "Keycast 文本格式绝不允许挂载 CreateEllipsisTrimmingSign");
+
+        // 2. Ctrl+F 连击 x2 在动画 0.25 / 0.5 / 0.994 / 1.0 各阶段，brect 宽度恒为 rep_tw + >=6px，绝不压窄
+        let badge_txt = "×2";
+        let rep_tw = crate::overlays::shared_ui::measure_text_width_dip(
+            &gfx.dwrite_factory,
+            badge_txt,
+            &fmt,
+        );
+        let cap_rect = RectF::from_xywh(12.0, 12.0, 220.0, 48.0);
+        for &prog in &[0.25f32, 0.5, 0.994, 1.0] {
+            let layout = crate::overlays::keycast_render::compute_repeat_badge_layout_rects(
+                cap_rect,
+                140.0,
+                rep_tw,
+                prog,
+                27.0,
+                34.0,
+                36.0,
+                1.0,
+                false,
+            );
+            assert!(layout.safe_overhang_px >= 6.0);
+            assert!(
+                layout.text_layout_rect.width() >= rep_tw + 6.0 - 1e-3,
+                "prog={prog}: text_layout_rect width {} < rep_tw + 6.0 ({})",
+                layout.text_layout_rect.width(),
+                rep_tw + 6.0
+            );
+            if (prog - 1.0).abs() < 1e-5 {
+                assert!(
+                    layout.clip_slot_rect.width() >= rep_tw + 6.0 - 1e-3,
+                    "prog=1.0 时裁剪槽位必须完全展开"
+                );
+            }
+        }
+
+        // 3. 验证连续按两次 Ctrl+F 渲染无异常且各动画阶段完整收敛到 1.0
+        let settings = KeycastSettings::default();
+        let mut machine = KeycastStateMachine::new(settings.clone());
+        let fg = KeycastForegroundContext::default();
+        let ev = KeycastKeyEvent::from_combo_str("Ctrl + F");
+        assert_eq!(
+            machine.push_key(&ev, 1000, &fg),
+            PushKeyOutcome::StartedNewRow { total_rows: 1 }
+        );
+        assert_eq!(
+            machine.push_key(&ev, 1120, &fg),
+            PushKeyOutcome::Repeated { repeat_count: 2 }
+        );
+        let pal = ThemePalette::resolve_for_state(true, false, SurfaceMaterial::Mica, "blue");
+        let tokens = resolve_style_tokens(&settings, "blue", false, false);
+        for &prog in &[0.25f32, 0.5, 0.994, 1.0] {
+            let mut rows = machine.rows().to_vec();
+            rows[0].opacity = 1.0;
+            rows[0].items[0].opacity = 1.0;
+            rows[0].items[0].badge_width_progress = prog;
+            rows[0].items[0].badge_opacity = 1.0;
+            rows[0].items[0].badge_scale = 1.0;
+            let img = crate::visual_snapshot::render_d2d_offscreen_premul(&gfx, 360, 120, |rt| {
+                let params = KeycastSceneRenderParams {
+                    rows: &rows,
+                    mouse_widget: None,
+                    status_banner: None,
+                    settings: &settings,
+                    tokens: &tokens,
+                    anchor: KeycastAnchor::TopLeft,
+                    viewport_size: (360.0, 120.0),
+                    dpi_scale: 1.0,
+                    docked: false,
+                };
+                render_keycast_scene_d2d(
+                    &gfx,
+                    rt,
+                    &params,
+                    &pal,
+                    FloatingOverlayStyle::Solid,
+                    None,
+                    &i18n_zh,
+                );
+            })
+            .expect("render ctrl+f x2");
+            assert!(img.as_bytes().as_chunks::<4>().0.iter().any(|px| px[3] > 20));
+        }
+
+        // 4. 验证紧致画布收缩：单条 Ctrl+F 绝不分配 1804x376 超大画布，且宽组合退场后可紧致回缩
+        let _ui_guard = crate::native_win::lock_test_ui();
+        let mut host = KeycastHostOverlay::default();
+        let wa_2k = RectI::new(0, 0, 2560, 1400);
+        assert!(host.push_key_event(&ev, 2000, &fg, wa_2k));
+        let scale = host.dpi_scale.clamp(1.0, 4.0);
+        assert!(
+            host.placement_rect.width() < (360.0 * scale).ceil() as i32
+                && host.placement_rect.height() < (140.0 * scale).ceil() as i32,
+            "Ctrl+F 必须紧致收缩画布 (scale={scale})，实际为 {:?}",
+            host.placement_rect
+        );
+        // 滑入动画收敛后画布应进一步收紧（去除 slide 预留偏置）
+        for step in 1..=60u64 {
+            let _ = host.tick_fade_with_dt(2000 + step * 16, 0.016);
+        }
+        assert!(
+            host.placement_rect.width() < (260.0 * scale).ceil() as i32,
+            "稳态 Ctrl+F 紧致画布宽度应进一步收紧 (scale={scale})，实际={:?}",
+            host.placement_rect
+        );
+        host.clear_all();
+        crate::native_win::destroy_native_window("keycast_overlay", &mut host.hwnd_raw);
+    }
+
+    #[test]
+    fn keycast_capture_freeze_hides_and_restores_without_leaking() {
+        let _ui_guard = crate::native_win::lock_test_ui();
+        {
+            let mut g = global_keycast_overlay().lock().unwrap();
+            g.clear_all();
+            let wa = RectI::new(0, 0, 1920, 1040);
+            let fg = KeycastForegroundContext::default();
+            assert!(g.push_key_event(&KeycastKeyEvent::from_combo_str("Ctrl + F"), 1000, &fg, wa));
+            assert!(g.visible);
+        }
+
+        set_capture_frozen_hidden(true);
+        {
+            let g = global_keycast_overlay().lock().unwrap();
+            assert!(!g.visible);
+            assert!(g.restore_after_capture_freeze);
+        }
+
+        set_capture_frozen_hidden(false);
+        {
+            let mut g = global_keycast_overlay().lock().unwrap();
+            assert!(g.visible);
+            assert!(!g.restore_after_capture_freeze);
+
+            // 验证 Keycast 窗口强制保持 WDA_NONE (0)，绝不触发黑框
+            let mut aff: u32 = 0xFFFF;
+            let ok = unsafe {
+                windows::Win32::UI::WindowsAndMessaging::GetWindowDisplayAffinity(
+                    HWND(g.hwnd_raw as *mut std::ffi::c_void),
+                    &mut aff,
+                )
+            };
+            assert!(ok.is_ok());
+            assert_eq!(aff, windows::Win32::UI::WindowsAndMessaging::WDA_NONE.0);
+
+            g.clear_all();
+            crate::native_win::destroy_native_window("keycast_overlay", &mut g.hwnd_raw);
+        }
+    }
+
+    #[test]
+    fn keycast_tick_fade_converges_repeat_badge_to_1_0_and_renders_steady_final_frame() {
+        let _ui_guard = crate::native_win::lock_test_ui();
+        let mut host = KeycastHostOverlay::default();
+        let wa = RectI::new(0, 0, 1920, 1040);
+        let fg = KeycastForegroundContext::default();
+        let ev = KeycastKeyEvent::from_combo_str("Ctrl + F");
+        assert!(host.push_key_event(&ev, 1000, &fg, wa));
+        assert!(host.push_key_event(&ev, 1100, &fg, wa));
+        assert_eq!(host.machine.rows()[0].items[0].repeat_count, 2);
+
+        // 连续步进 16ms 帧直至所有参数包括 badge_width_progress 精确收敛到 1.0，并验证额外终态稳态帧提交
+        for step in 1..=90u64 {
+            assert!(host.tick_fade_with_dt(1100 + step * 16, 0.016));
+            if !host.needs_final_steady_frame
+                && host.machine.rows()[0].items[0].badge_width_progress >= 1.0
+            {
+                break;
+            }
+        }
+        let item = &host.machine.rows()[0].items[0];
+        assert!(
+            (item.badge_width_progress - 1.0).abs() < 1e-6,
+            "badge_width_progress 必须精确收敛到 1.0，实际={}",
+            item.badge_width_progress
+        );
+        // 终态稳态帧必须已提交且清除 pending 标志
+        assert!(!host.needs_final_steady_frame);
+
+        host.clear_all();
+        crate::native_win::destroy_native_window("keycast_overlay", &mut host.hwnd_raw);
+    }
+
+    #[test]
+    fn capture_overlay_context_bit_hides_floating_keycast_and_exempts_docked_mode() {
+        let _ui_guard = crate::native_win::lock_test_ui();
+        set_capture_frozen_hidden_with_bits(false, 0);
+
+        // 1. 悬浮态下 CONTEXT_BIT_CAPTURE_OVERLAY 置位时，tick_fade_with_dt_and_bits 必须立即隐身并标记待恢复
+        let mut host = KeycastHostOverlay::default();
+        let wa = RectI::new(0, 0, 1920, 1040);
+        let fg = KeycastForegroundContext::default();
+        let ev = KeycastKeyEvent::from_combo_str("Ctrl + F");
+        assert!(host.push_key_event(&ev, 1000, &fg, wa));
+        assert!(host.visible);
+
+        assert!(host.tick_fade_with_dt_and_bits(1016, 0.016, CONTEXT_BIT_CAPTURE_OVERLAY));
+        assert!(!host.visible);
+        assert!(host.restore_after_capture_freeze);
+
+        // 全局静态锁若解除冻屏但 host_bits 仍带 CONTEXT_BIT_CAPTURE_OVERLAY，绝不抢跑闪现
+        {
+            let mut g = global_keycast_overlay().lock().unwrap();
+            *g = KeycastHostOverlay::default();
+            assert!(g.push_key_event(&ev, 1000, &fg, wa));
+        }
+        set_capture_frozen_hidden_with_bits(true, CONTEXT_BIT_CAPTURE_OVERLAY);
+        set_capture_frozen_hidden_with_bits(false, CONTEXT_BIT_CAPTURE_OVERLAY);
+        {
+            let g = global_keycast_overlay().lock().unwrap();
+            assert!(
+                !g.visible && g.restore_after_capture_freeze,
+                "CONTEXT_BIT_CAPTURE_OVERLAY 未清除前解冻不得闪现 Keycast"
+            );
+        }
+        set_capture_frozen_hidden_with_bits(false, 0);
+        {
+            let mut g = global_keycast_overlay().lock().unwrap();
+            assert!(g.visible);
+            g.clear_all();
+            crate::native_win::destroy_native_window("keycast_overlay", &mut g.hwnd_raw);
+        }
+
+        // 上下文位清零后，tick_fade_with_dt_and_bits 自动恢复显示
+        assert!(host.tick_fade_with_dt_and_bits(1032, 0.016, 0));
+        assert!(host.visible);
+        assert!(!host.restore_after_capture_freeze);
+
+        // 2. 切入录屏停靠区域后，即使 host_bits 仍携带 CONTEXT_BIT_CAPTURE_OVERLAY 也不得误隐 Keycast
+        host.set_docking_region(Some(KeycastRect::new(200, 120, 900, 620)), wa);
+        assert!(host.tick_fade_with_dt_and_bits(1048, 0.016, CONTEXT_BIT_CAPTURE_OVERLAY));
+        assert!(
+            host.visible,
+            "录屏停靠模式下 CONTEXT_BIT_CAPTURE_OVERLAY 不得误隐 Keycast"
+        );
+
+        host.clear_all();
+        crate::native_win::destroy_native_window("keycast_overlay", &mut host.hwnd_raw);
+    }
+
+    #[test]
+    fn repeat_badge_frame_zero_and_height_expansion_behave_smoothly() {
+        let _ui_guard = crate::native_win::lock_test_ui();
+        let mut host = KeycastHostOverlay::default();
+        let wa = RectI::new(0, 0, 1920, 1040);
+        let fg = KeycastForegroundContext::default();
+        let ev_f = KeycastKeyEvent::from_combo_str("Ctrl + F");
+
+        assert!(host.push_key_event(&ev_f, 1000, &fg, wa));
+        assert!(host.push_key_event(&ev_f, 1080, &fg, wa));
+        let frame0_prog = host.machine.rows()[0].items[0].badge_width_progress;
+        assert!(
+            frame0_prog > 0.05 && frame0_prog < 0.25,
+            "第 0 帧连击进度必须以连续小初值起步（>0.05），实测={frame0_prog}"
+        );
+        assert_eq!(
+            crate::overlays::keycast_render::effective_repeat_badge_width_progress(frame0_prog),
+            frame0_prog
+        );
+
+        // 第 1 帧步进必须单调递增，不得出现 1.0 -> 0.27 的回跳
+        assert!(host.tick_fade_with_dt_and_bits(1096, 0.016, 0));
+        let frame1_prog = host.machine.rows()[0].items[0].badge_width_progress;
+        assert!(
+            frame1_prog > frame0_prog,
+            "badge_width_progress 必须单调展开: frame0={frame0_prog} frame1={frame1_prog}"
+        );
+
+        // 增高检测：新行触发高度增加即便宽度未变且差值 <= 16px，也必须立即随 compact.height() 扩窗
+        let mut prev_h = host.placement_rect.height();
+        let new_row_ts = 1096 + host.machine.settings().merge_timeout_ms.max(400) + 50;
+        let ev_s = KeycastKeyEvent::from_combo_str("Ctrl + S");
+        assert!(host.push_key_event(&ev_s, new_row_ts, &fg, wa));
+        assert!(host.machine.rows().len() >= 2);
+        assert!(host.tick_fade_with_dt_and_bits(new_row_ts + 16, 0.016, 0));
+        assert!(
+            host.placement_rect.height() > prev_h,
+            "新行加入后窗口高度必须扩展: prev={prev_h} now={}",
+            host.placement_rect.height()
+        );
+        // 人为将 placement_rect 压矮 12px（<= 16px 阈值）验证 compact.height() > placement_rect.height() 仍可立即扩窗
+        host.placement_rect.bottom = host.placement_rect.bottom.saturating_sub(12);
+        prev_h = host.placement_rect.height();
+        assert!(host.tick_fade_with_dt_and_bits(new_row_ts + 32, 0.016, 0));
+        assert!(
+            host.placement_rect.height() > prev_h,
+            "compact.height() > placement_rect.height() 即便差值 <= 16px 也必须立即扩高"
+        );
+
+        host.clear_all();
+        crate::native_win::destroy_native_window("keycast_overlay", &mut host.hwnd_raw);
     }
 }

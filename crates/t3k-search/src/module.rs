@@ -8,7 +8,7 @@
 //!   `t3k_ipc::SearchPipeClient` 按需唤醒。
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -16,8 +16,74 @@ use t3k_extension_sdk::{
     ActivationPolicy, CompatDimension, ConfigSectionSpec, FaultDomain, FeatureModule, HotkeySpec,
     ModuleDescriptor, RpcRegistrationError, RpcRouter,
 };
-use t3k_ipc::{SearchPipeClient, SearchPipeStatus, Win32SearchPipeTransport};
+use t3k_ipc::{
+    SearchPipeClient, SearchPipeStatus, SearchPipeTransport, Win32SearchPipeTransport,
+};
 use t3k_logging::t3k_info;
+
+/// 全局按需拉起搜索服务回调（仅在 `DEMAND_START` 守卫全部放行时由显式查询触发）。
+pub type SearchDemandStartHook = Arc<dyn Fn() -> bool + Send + Sync>;
+
+static GLOBAL_DEMAND_START_HOOK: OnceLock<Mutex<Option<SearchDemandStartHook>>> = OnceLock::new();
+
+/// 注册全局按需拉起搜索服务回调（供 P1 宿主在 `rpc_domains::search_shell` 绑定 `ResidentRole::SearchService`）。
+pub fn set_global_demand_start_hook(hook: SearchDemandStartHook) {
+    let slot = GLOBAL_DEMAND_START_HOOK.get_or_init(|| Mutex::new(None));
+    *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(hook);
+}
+
+fn try_invoke_demand_start_hook() -> bool {
+    let Some(slot) = GLOBAL_DEMAND_START_HOOK.get() else {
+        return false;
+    };
+    let cb = slot.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    cb.is_some_and(|f| f())
+}
+
+/// 在绝不唤醒服务 (`auto_start = false`) 的前提下向已运行的 `Tools3000_Service.exe` 发送只读/同步指令。
+pub fn exchange_running_service_action(
+    pipe_client: &SearchPipeClient,
+    payload: &Value,
+) -> Option<Value> {
+    let endpoint = pipe_client.resolve_active_endpoint(1)?;
+    let bytes = serde_json::to_vec(payload).ok()?;
+    let raw = Win32SearchPipeTransport
+        .exchange_frame(&endpoint.pipe_name, &bytes)
+        .ok()?;
+    serde_json::from_slice::<Value>(&raw).ok()
+}
+
+fn exchange_service_action_with_demand(
+    pipe_client: &SearchPipeClient,
+    payload: &Value,
+    allow_start: bool,
+) -> Result<Value, String> {
+    let mut endpoint = pipe_client.resolve_active_endpoint(if allow_start { 40 } else { 1 });
+    if endpoint.is_none() && allow_start && try_invoke_demand_start_hook() {
+        for _ in 0..10 {
+            endpoint = pipe_client.resolve_active_endpoint(40);
+            if endpoint.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(35));
+        }
+    }
+    let Some(ep) = endpoint else {
+        if allow_start {
+            return Ok(json!({
+                "success": true,
+                "available": false,
+                "status": "starting",
+                "initializing": true,
+                "results": [],
+            }));
+        }
+        return Err("search service not running".to_string());
+    };
+    let bytes = serde_json::to_vec(payload).map_err(|e| format!("serialize failed: {e}"))?;
+    let raw = Win32SearchPipeTransport.exchange_frame(&ep.pipe_name, &bytes)?;
+    serde_json::from_slice::<Value>(&raw).map_err(|e| format!("invalid service JSON: {e}"))
+}
 
 use crate::catalog::{
     RankingProfile, SearchCatalog, normalize_excluded_file_pattern_list_json,
@@ -513,6 +579,9 @@ impl FeatureModule for SearchFeatureModule {
                 let qid = qid_gen.fetch_add(1, Ordering::AcqRel);
                 let only_folders = parsed.kind == QueryPrefixKind::FolderOnly;
                 let pipe_snap = Arc::clone(&pipe.lock().unwrap_or_else(|e| e.into_inner()));
+                if guard.allow_start_service && pipe_snap.resolve_active_endpoint(20).is_none() {
+                    let _ = try_invoke_demand_start_hook();
+                }
                 let resp = pipe_snap.query_files(
                     raw_query,
                     qid,
@@ -584,7 +653,9 @@ impl FeatureModule for SearchFeatureModule {
         {
             let settings = Arc::clone(&self.settings);
             let catalog = Arc::clone(&self.catalog);
+            let pipe = Arc::clone(&self.pipe_client);
             router.register_fn(SEARCH_MODULE_ID, RPC_SEARCH_OPEN_VIEWPORT, move |req| {
+                let started = std::time::Instant::now();
                 let raw_query = req
                     .payload
                     .get("query")
@@ -595,46 +666,156 @@ impl FeatureModule for SearchFeatureModule {
                     .get("folderScope")
                     .and_then(Value::as_str)
                     .is_some_and(|s| !s.trim().is_empty());
+                let auto_start = req
+                    .payload
+                    .get("autoStart")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                let explicit_user = req
+                    .payload
+                    .get("explicitUserTyped")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+
                 let cfg = settings.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                let parsed = parse_quick_prefix(raw_query);
                 let vp_opts = resolve_viewport_filter_options(
                     &req.payload,
                     &cfg.disabled_result_types,
                     cfg.max_results,
+                );
+                let local_only_prefix = matches!(
+                    parsed.kind,
+                    QueryPrefixKind::App
+                        | QueryPrefixKind::Bookmark
+                        | QueryPrefixKind::Command
+                        | QueryPrefixKind::Setting
                 );
                 let guard = evaluate_demand_start_guard(
                     SearchLifecycleTrigger::ExplicitUserQuery,
                     raw_query,
                     has_scope,
                     &vp_opts,
-                    false,
+                    auto_start && explicit_user,
                 );
-                let cat = catalog.lock().unwrap_or_else(|e| e.into_inner());
-                let local_hits = cat.query_local_instant(
-                    raw_query,
-                    vp_opts.max_results.max(50),
-                    cfg.pinyin_enabled,
-                    true,
-                    &cfg.disabled_result_types,
-                );
-                Ok(json!({
-                    "viewportId": 1,
-                    "bypassedFileService": guard.bypass_to_local_only,
-                    "totalCount": local_hits.len(),
-                    "items": local_hits,
-                }))
+
+                if local_only_prefix || (!raw_query.trim().is_empty() && guard.bypass_to_local_only && !has_scope) {
+                    let cat = catalog.lock().unwrap_or_else(|e| e.into_inner());
+                    let local_hits = cat.query_local_instant(
+                        if parsed.explicit { &parsed.clean_query } else { raw_query },
+                        vp_opts.max_results.max(50),
+                        cfg.pinyin_enabled,
+                        true,
+                        &cfg.disabled_result_types,
+                    );
+                    let elapsed_ms = started.elapsed().as_millis() as u64;
+                    return Ok(json!({
+                        "success": true,
+                        "available": true,
+                        "status": "ready",
+                        "sessionId": 0,
+                        "sessionMode": "local_offline",
+                        "totalMatched": local_hits.len(),
+                        "offset": 0,
+                        "pinnedResults": [],
+                        "results": local_hits,
+                        "elapsedMs": elapsed_ms,
+                    }));
+                }
+
+                let pipe_snap = Arc::clone(&pipe.lock().unwrap_or_else(|e| e.into_inner()));
+                let mut svc_req = req.payload.clone();
+                if let Some(obj) = svc_req.as_object_mut() {
+                    obj.insert("action".to_string(), json!("openViewport"));
+                } else {
+                    svc_req = json!({ "action": "openViewport", "query": raw_query });
+                }
+
+                match exchange_service_action_with_demand(
+                    &pipe_snap,
+                    &svc_req,
+                    guard.allow_start_service,
+                ) {
+                    Ok(mut svc_resp) => {
+                        if let Some(obj) = svc_resp.as_object_mut() {
+                            obj.entry("success".to_string()).or_insert_with(|| json!(true));
+                            obj.entry("available".to_string()).or_insert_with(|| json!(true));
+                            obj.entry("status".to_string()).or_insert_with(|| json!("ready"));
+                            obj.entry("pinnedResults".to_string()).or_insert_with(|| json!([]));
+                            obj.entry("results".to_string()).or_insert_with(|| json!([]));
+                        }
+                        Ok(svc_resp)
+                    }
+                    Err(err_msg) => {
+                        let cat = catalog.lock().unwrap_or_else(|e| e.into_inner());
+                        let local_hits = cat.query_local_instant(
+                            raw_query,
+                            vp_opts.max_results.max(50),
+                            cfg.pinyin_enabled,
+                            true,
+                            &cfg.disabled_result_types,
+                        );
+                        let elapsed_ms = started.elapsed().as_millis() as u64;
+                        Ok(json!({
+                            "success": true,
+                            "available": false,
+                            "status": "local_offline",
+                            "sessionId": 0,
+                            "sessionMode": "local_offline",
+                            "totalMatched": local_hits.len(),
+                            "offset": 0,
+                            "pinnedResults": [],
+                            "results": local_hits,
+                            "elapsedMs": elapsed_ms,
+                            "serviceError": err_msg,
+                        }))
+                    }
+                }
             })?;
         }
 
-        router.register_fn(
-            SEARCH_MODULE_ID,
-            RPC_SEARCH_FETCH_VIEWPORT_PAGE,
-            move |_req| Ok(json!({ "items": [], "hasMore": false })),
-        )?;
-        router.register_fn(
-            SEARCH_MODULE_ID,
-            RPC_SEARCH_CLOSE_VIEWPORT,
-            move |_req| Ok(json!({ "success": true })),
-        )?;
+        {
+            let pipe = Arc::clone(&self.pipe_client);
+            router.register_fn(
+                SEARCH_MODULE_ID,
+                RPC_SEARCH_FETCH_VIEWPORT_PAGE,
+                move |req| {
+                    let pipe_snap = Arc::clone(&pipe.lock().unwrap_or_else(|e| e.into_inner()));
+                    let mut svc_req = req.payload.clone();
+                    if let Some(obj) = svc_req.as_object_mut() {
+                        obj.insert("action".to_string(), json!("fetchViewportPage"));
+                    } else {
+                        svc_req = json!({ "action": "fetchViewportPage" });
+                    }
+                    if let Some(mut resp) = exchange_running_service_action(&pipe_snap, &svc_req) {
+                        if let Some(obj) = resp.as_object_mut() {
+                            obj.entry("success".to_string()).or_insert_with(|| json!(true));
+                            obj.entry("results".to_string()).or_insert_with(|| json!([]));
+                        }
+                        return Ok(resp);
+                    }
+                    Ok(json!({ "success": false, "stale": true, "results": [], "hasMore": false }))
+                },
+            )?;
+        }
+        {
+            let pipe = Arc::clone(&self.pipe_client);
+            router.register_fn(
+                SEARCH_MODULE_ID,
+                RPC_SEARCH_CLOSE_VIEWPORT,
+                move |req| {
+                    let sid = req.payload.get("sessionId").and_then(Value::as_u64).unwrap_or(0);
+                    if sid != 0 {
+                        let pipe_snap = Arc::clone(&pipe.lock().unwrap_or_else(|e| e.into_inner()));
+                        let _ = exchange_running_service_action(
+                            &pipe_snap,
+                            &json!({ "action": "closeViewport", "sessionId": sid }),
+                        );
+                    }
+                    Ok(json!({ "success": true }))
+                },
+            )?;
+        }
 
         // 4. search.getServiceStatus (纯只读探测，绝不拉起服务)
         {
@@ -686,6 +867,7 @@ impl FeatureModule for SearchFeatureModule {
         // 6. search.recordRun / recordSearch / history CRUD
         {
             let cat = Arc::clone(&self.catalog);
+            let pipe = Arc::clone(&self.pipe_client);
             router.register_fn(SEARCH_MODULE_ID, RPC_SEARCH_RECORD_RUN, move |req| {
                 if let Some(key) = req
                     .payload
@@ -699,12 +881,18 @@ impl FeatureModule for SearchFeatureModule {
                     cat.lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .record_run(key, now_ms);
+                    let pipe_snap = Arc::clone(&pipe.lock().unwrap_or_else(|e| e.into_inner()));
+                    let _ = exchange_running_service_action(
+                        &pipe_snap,
+                        &json!({ "action": "recordRun", "path": key }),
+                    );
                 }
                 Ok(json!({ "success": true }))
             })?;
         }
         {
             let history = Arc::clone(&self.history);
+            let pipe = Arc::clone(&self.pipe_client);
             router.register_fn(SEARCH_MODULE_ID, RPC_SEARCH_RECORD_SEARCH, move |req| {
                 if let Some(q) = req
                     .payload
@@ -719,19 +907,54 @@ impl FeatureModule for SearchFeatureModule {
                     if guard.len() > 50 {
                         guard.truncate(50);
                     }
+                    let pipe_snap = Arc::clone(&pipe.lock().unwrap_or_else(|e| e.into_inner()));
+                    let _ = exchange_running_service_action(
+                        &pipe_snap,
+                        &json!({ "action": "recordSearch", "query": q }),
+                    );
                 }
                 Ok(json!({ "success": true }))
             })?;
         }
         {
             let history = Arc::clone(&self.history);
-            router.register_fn(SEARCH_MODULE_ID, RPC_SEARCH_GET_SEARCH_HISTORY, move |_req| {
+            let pipe = Arc::clone(&self.pipe_client);
+            router.register_fn(SEARCH_MODULE_ID, RPC_SEARCH_GET_SEARCH_HISTORY, move |req| {
+                let limit = req
+                    .payload
+                    .get("limit")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(50)
+                    .clamp(1, 200);
+                let pipe_snap = Arc::clone(&pipe.lock().unwrap_or_else(|e| e.into_inner()));
+                if let Some(mut resp) = exchange_running_service_action(
+                    &pipe_snap,
+                    &json!({ "action": "getSearchHistory", "limit": limit }),
+                ) && resp.get("history").and_then(Value::as_array).is_some()
+                {
+                    if let Some(obj) = resp.as_object_mut() {
+                        obj.entry("success".to_string()).or_insert_with(|| json!(true));
+                    }
+                    return Ok(resp);
+                }
                 let guard = history.lock().unwrap_or_else(|e| e.into_inner());
-                Ok(json!(*guard))
+                let items: Vec<Value> = guard
+                    .iter()
+                    .take(limit as usize)
+                    .map(|q| {
+                        json!({
+                            "search": q,
+                            "searchCount": 1,
+                            "lastSearchDate": 0,
+                        })
+                    })
+                    .collect();
+                Ok(json!({ "success": true, "history": items }))
             })?;
         }
         {
             let history = Arc::clone(&self.history);
+            let pipe = Arc::clone(&self.pipe_client);
             router.register_fn(
                 SEARCH_MODULE_ID,
                 RPC_SEARCH_REMOVE_SEARCH_HISTORY,
@@ -740,9 +963,15 @@ impl FeatureModule for SearchFeatureModule {
                         .payload
                         .as_str()
                         .or_else(|| req.payload.get("query").and_then(Value::as_str))
+                        .or_else(|| req.payload.get("search").and_then(Value::as_str))
                     {
                         let mut guard = history.lock().unwrap_or_else(|e| e.into_inner());
                         guard.retain(|item| !item.eq_ignore_ascii_case(q));
+                        let pipe_snap = Arc::clone(&pipe.lock().unwrap_or_else(|e| e.into_inner()));
+                        let _ = exchange_running_service_action(
+                            &pipe_snap,
+                            &json!({ "action": "removeSearchHistory", "query": q }),
+                        );
                     }
                     Ok(json!({ "success": true }))
                 },
@@ -750,11 +979,17 @@ impl FeatureModule for SearchFeatureModule {
         }
         {
             let history = Arc::clone(&self.history);
+            let pipe = Arc::clone(&self.pipe_client);
             router.register_fn(
                 SEARCH_MODULE_ID,
                 RPC_SEARCH_CLEAR_SEARCH_HISTORY,
                 move |_req| {
                     history.lock().unwrap_or_else(|e| e.into_inner()).clear();
+                    let pipe_snap = Arc::clone(&pipe.lock().unwrap_or_else(|e| e.into_inner()));
+                    let _ = exchange_running_service_action(
+                        &pipe_snap,
+                        &json!({ "action": "clearSearchHistory" }),
+                    );
                     Ok(json!({ "success": true }))
                 },
             )?;

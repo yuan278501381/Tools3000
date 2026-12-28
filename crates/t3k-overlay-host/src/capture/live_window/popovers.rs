@@ -22,7 +22,9 @@ use t3k_capture_markup::{
     LineStyle, MagnifierCalloutStyle, MarkupColor, MarkupTool, NumberFormat, PopupRect,
     SliderPopupType, StylePopoverType, SubmenuKind,
 };
-use t3k_graphics::vector_icons::{draw_custom_color_indicator, draw_preset_color_swatch};
+use t3k_graphics::vector_icons::{
+    ICON_OPTICAL_VIEWPORT_RATIO, draw_custom_color_indicator, draw_preset_color_swatch,
+};
 use t3k_graphics::{
     ButtonPillState, ColorF, FloatingOverlayStyle, GlassBackdropContext, GlassPanelStyle,
     HudAvoidanceEngine, MonitorWorkArea, PointF, RectF, RectI, SurfaceMaterial, ThemePalette,
@@ -34,6 +36,7 @@ use windows::Win32::Graphics::Direct2D::ID2D1RenderTarget;
 
 use crate::capture::capture_overlay::CaptureOverlayMultiMonitor;
 use crate::capture::live_window::hud_renderer::copy_text_to_clipboard;
+use crate::capture::live_window::input_handler::sync_selected_element_from_preferences;
 use crate::capture::live_window::popover_widgets::{
     draw_arrow_style_preview_d2d, draw_aspect_ratio_preview_d2d, draw_beauty_bg_swatch_d2d,
     draw_beauty_style_preview_d2d, draw_capsule_switch_d2d, draw_checkmark_d2d,
@@ -67,6 +70,29 @@ pub const POPOVER_COLOR_PALETTE: [MarkupColor; 9] = [
 ];
 
 const STYLE_POPOVER_WIDTH_PRESETS: [i32; 5] = [2, 4, 6, 9, 14];
+const ARROW_OUTLINE_WIDTH_PRESETS: [i32; 5] = [0, 1, 2, 4, 6];
+pub const DROPDOWN_FONT_VISIBLE_ROWS: usize = 8;
+pub const DROPDOWN_FONT_FAMILIES: &[&str] = &[
+    "",
+    "Microsoft YaHei UI",
+    "Microsoft JhengHei UI",
+    "Segoe UI",
+    "Segoe UI Variable",
+    "Inter",
+    "PingFang SC",
+    "SimSun",
+    "SimHei",
+    "KaiTi",
+    "Cascadia Mono",
+    "Consolas",
+    "JetBrains Mono",
+];
+
+#[inline]
+fn icon_slot_for_optical_size(center: PointF, desired_optical_side: f32) -> RectF {
+    let slot = desired_optical_side / ICON_OPTICAL_VIEWPORT_RATIO;
+    RectF::from_xywh(center.x - slot * 0.5, center.y - slot * 0.5, slot, slot)
+}
 
 /// 单条可命中 Popover 控件区域。
 #[derive(Debug, Clone)]
@@ -228,7 +254,7 @@ pub fn layout_active_popup(
             (panel.into(), hits)
         }
 
-        ActiveCapturePopup::StylePopover(_) => {
+        ActiveCapturePopup::StylePopover(st) => {
             // 高定样式微面板：标题 + Switch + 9色+自定义环(5x2) + Apple Segmented 粗细渐变圆点条
             let panel_w = 256.0 * scale;
             let panel_h = 204.0 * scale;
@@ -263,10 +289,15 @@ pub fn layout_active_popup(
             }
 
             // Apple Segmented Control 粗细圆点档位（5 档平滑渐变圆点）
+            let presets = if st.kind == StylePopoverType::ArrowAppearance {
+                ARROW_OUTLINE_WIDTH_PRESETS
+            } else {
+                STYLE_POPOVER_WIDTH_PRESETS
+            };
             let seg_y = panel.bottom - 12.0 * scale - 30.0 * scale;
             let seg_w = panel_w - pad * 2.0;
-            let item_w = seg_w / (STYLE_POPOVER_WIDTH_PRESETS.len() as f32);
-            for (idx, &w_val) in STYLE_POPOVER_WIDTH_PRESETS.iter().enumerate() {
+            let item_w = seg_w / (presets.len() as f32);
+            for (idx, &w_val) in presets.iter().enumerate() {
                 let x = if is_rtl {
                     panel.right - pad - ((idx + 1) as f32) * item_w
                 } else {
@@ -330,14 +361,15 @@ pub fn layout_active_popup(
                     PopoverAction::SelectMagnifierStyle(MagnifierCalloutStyle::DashedDirect),
                     PopoverAction::SelectMagnifierStyle(MagnifierCalloutStyle::CenterPointer),
                 ],
-                DropdownType::TextFontFamily => vec![
-                    PopoverAction::SelectFontFamily(String::new()),
-                    PopoverAction::SelectFontFamily("Microsoft YaHei UI".into()),
-                    PopoverAction::SelectFontFamily("Segoe UI".into()),
-                    PopoverAction::SelectFontFamily("Cascadia Mono".into()),
-                    PopoverAction::SelectFontFamily("Consolas".into()),
-                    PopoverAction::SelectFontFamily("SimSun".into()),
-                ],
+                DropdownType::TextFontFamily => {
+                    let max_off = DROPDOWN_FONT_FAMILIES.len().saturating_sub(DROPDOWN_FONT_VISIBLE_ROWS);
+                    let off = ov.dropdown_scroll_offset.min(max_off);
+                    let end = (off + DROPDOWN_FONT_VISIBLE_ROWS).min(DROPDOWN_FONT_FAMILIES.len());
+                    DROPDOWN_FONT_FAMILIES[off..end]
+                        .iter()
+                        .map(|f| PopoverAction::SelectFontFamily((*f).to_string()))
+                        .collect()
+                }
                 DropdownType::BeautyShellStyle => vec![
                     PopoverAction::SelectBeautyStyle(BeautyShellStyle::Canvas),
                     PopoverAction::SelectBeautyStyle(BeautyShellStyle::MacOsWindow),
@@ -676,7 +708,7 @@ pub fn draw_active_popup_d2d(
                             gfx,
                             rt,
                             VectorIconId::ActionClose,
-                            lr.inset(5.0 * scale, 5.0 * scale),
+                            lr,
                             if hovered { palette.danger_text } else { palette.icon_default },
                             None,
                         );
@@ -778,14 +810,14 @@ pub fn draw_active_popup_d2d(
                             }
                         }
 
-                        let icon_sz = 15.0 * scale;
+                        let icon_sz = 16.0 * scale;
                         let icon_x = if is_rtl { chk_x - 5.0 * scale - icon_sz } else { chk_rc.right + 6.0 * scale };
                         let icon_rc = RectF::from_xywh(icon_x, (lr.top + lr.bottom - icon_sz) * 0.5, icon_sz, icon_sz);
                         render_vector_icon_d2d(
                             gfx,
                             rt,
                             icon_for_tool_id(id),
-                            icon_rc,
+                            icon_slot_for_optical_size(icon_rc.center(), icon_sz),
                             if visible { palette.accent_text } else { palette.secondary_text },
                             None,
                         );
@@ -857,10 +889,20 @@ pub fn draw_active_popup_d2d(
                 scale,
                 palette.is_dark,
             );
+            let width_label = if st.kind == StylePopoverType::ArrowAppearance {
+                i18n.tr("描边", "Outline")
+            } else {
+                i18n.tr("粗细", "Width")
+            };
+            let width_val = if st.kind == StylePopoverType::ArrowAppearance {
+                ov.preferences.current_arrow_outline_width.clamp(0, 12)
+            } else {
+                ov.preferences.current_stroke_width.clamp(1, 32)
+            };
             draw_themed_text_with_options_d2d(
                 gfx,
                 rt,
-                &i18n.tr("粗细", "Width"),
+                &width_label,
                 RectF::new(local_rc.left + 12.0 * scale, cap_y, local_rc.right - 68.0 * scale, cap_y + 20.0 * scale),
                 palette.secondary_text,
                 11.8,
@@ -873,7 +915,7 @@ pub fn draw_active_popup_d2d(
                 gfx,
                 rt,
                 RectF::from_xywh(local_rc.right - 56.0 * scale, cap_y + 1.0 * scale, 44.0 * scale, 18.0 * scale),
-                &format!("{} px", ov.preferences.current_stroke_width.clamp(1, 32)),
+                &format!("{width_val} px"),
                 scale,
                 palette,
             );
@@ -902,6 +944,7 @@ pub fn draw_active_popup_d2d(
                     PopoverAction::SelectColor(c) => {
                         let active_col = match st.kind {
                             StylePopoverType::ShapeFill => ov.preferences.current_shape_fill_color,
+                            StylePopoverType::ArrowAppearance => ov.preferences.current_arrow_outline_color,
                             _ => ov.preferences.current_color,
                         };
                         let is_selected = active_col.r == c.r
@@ -937,7 +980,11 @@ pub fn draw_active_popup_d2d(
                         }
                     }
                     PopoverAction::SelectStrokeWidth(w_val) => {
-                        let active = ov.preferences.current_stroke_width == w_val;
+                        let active = if st.kind == StylePopoverType::ArrowAppearance {
+                            ov.preferences.current_arrow_outline_width == w_val
+                        } else {
+                            ov.preferences.current_stroke_width == w_val
+                        };
                         if active {
                             draw_segmented_active_card_d2d(rt, lr, 6.0 * scale, scale, palette.is_dark);
                         } else if hovered {
@@ -949,14 +996,30 @@ pub fn draw_active_popup_d2d(
                                 palette,
                             );
                         }
-                        let dot_r = match w_val {
-                            0..=2 => 2.2,
-                            3..=4 => 3.3,
-                            5..=6 => 4.4,
-                            7..=10 => 5.6,
-                            _ => 7.0,
+                        let dot_r = if st.kind == StylePopoverType::ArrowAppearance {
+                            match w_val {
+                                0 => 1.5,
+                                1 => 2.3,
+                                2 => 3.3,
+                                3..=4 => 4.6,
+                                _ => 6.0,
+                            }
+                        } else {
+                            match w_val {
+                                0..=2 => 2.2,
+                                3..=4 => 3.3,
+                                5..=6 => 4.4,
+                                7..=10 => 5.6,
+                                _ => 7.0,
+                            }
                         } * scale;
-                        let dot_col = if active { palette.accent } else { palette.primary_text };
+                        let dot_col = if active {
+                            palette.accent
+                        } else if w_val == 0 {
+                            palette.secondary_text
+                        } else {
+                            palette.primary_text
+                        };
                         if let Ok(br) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(dot_col), None) } {
                             unsafe {
                                 rt.FillEllipse(
@@ -1548,7 +1611,14 @@ pub fn draw_active_popup_d2d(
                         icon_sz,
                         icon_sz,
                     );
-                    render_vector_icon_d2d(gfx, rt, icon_for_tool_id(id), icon_rc, fg, None);
+                    render_vector_icon_d2d(
+                        gfx,
+                        rt,
+                        icon_for_tool_id(id),
+                        icon_slot_for_optical_size(icon_rc.center(), icon_sz),
+                        fg,
+                        None,
+                    );
                     let lbl_rc = if is_rtl {
                         RectF::new(lr.left + 26.0 * scale, lr.top, icon_rc.left - 8.0 * scale, lr.bottom)
                     } else {
@@ -1582,7 +1652,14 @@ pub fn draw_active_popup_d2d(
 
         ActiveCapturePopup::QrResultPopup(st) => {
             let icon_rc = RectF::from_xywh(local_rc.left + 12.0 * scale, local_rc.top + 11.0 * scale, 16.0 * scale, 16.0 * scale);
-            render_vector_icon_d2d(gfx, rt, VectorIconId::PropQrCode, icon_rc, palette.accent_text, None);
+            render_vector_icon_d2d(
+                gfx,
+                rt,
+                VectorIconId::PropQrCode,
+                icon_slot_for_optical_size(icon_rc.center(), 16.0 * scale),
+                palette.accent_text,
+                None,
+            );
             draw_themed_text_with_options_d2d(
                 gfx,
                 rt,
@@ -1711,13 +1788,46 @@ pub fn handle_active_popup_click(
                 save_toolbar_custom_config(&ov.toolbar_order, &ov.toolbar_hidden);
             }
             PopoverAction::SelectColor(col) => {
-                ov.preferences.current_color = col;
+                if let ActiveCapturePopup::StylePopover(st) = ov.active_popup {
+                    match st.kind {
+                        StylePopoverType::ShapeFill => {
+                            ov.preferences.set_current_shape_fill_style(
+                                true,
+                                ov.preferences.current_shape_border_enabled,
+                                col,
+                            );
+                        }
+                        StylePopoverType::ArrowAppearance => {
+                            ov.preferences.current_arrow_outline_color = col;
+                        }
+                        _ => {
+                            ov.preferences.current_color = col;
+                        }
+                    }
+                } else {
+                    ov.preferences.current_color = col;
+                }
                 ov.preferences.commit_active_to_slots();
+                sync_selected_element_from_preferences(ov);
                 ov.set_active_popup(ActiveCapturePopup::None);
             }
             PopoverAction::SelectStrokeWidth(w_val) => {
-                ov.preferences.current_stroke_width = w_val.clamp(1, 32);
+                if matches!(
+                    ov.active_popup,
+                    ActiveCapturePopup::StylePopover(st) if st.kind == StylePopoverType::ArrowAppearance
+                ) {
+                    ov.preferences.current_arrow_outline_width = w_val.clamp(0, 12);
+                } else {
+                    ov.preferences.current_stroke_width = w_val.clamp(1, 32);
+                    if matches!(
+                        ov.active_popup,
+                        ActiveCapturePopup::StylePopover(st) if st.kind == StylePopoverType::ShapeBorder
+                    ) {
+                        ov.preferences.current_shape_border_width = w_val.clamp(1, 32);
+                    }
+                }
                 ov.preferences.commit_active_to_slots();
+                sync_selected_element_from_preferences(ov);
             }
             PopoverAction::TogglePopoverBool => {
                 if let ActiveCapturePopup::StylePopover(st) = ov.active_popup {
@@ -1744,25 +1854,31 @@ pub fn handle_active_popup_click(
                         _ => {}
                     }
                 }
+                sync_selected_element_from_preferences(ov);
             }
             PopoverAction::SelectLineStyle(ls) => {
                 ov.preferences.current_line_style = ls;
+                sync_selected_element_from_preferences(ov);
                 ov.set_active_popup(ActiveCapturePopup::None);
             }
             PopoverAction::SelectArrowStyle(ar) => {
                 ov.preferences.current_arrow_style = ar;
+                sync_selected_element_from_preferences(ov);
                 ov.set_active_popup(ActiveCapturePopup::None);
             }
             PopoverAction::SelectNumberFormat(nf) => {
                 ov.preferences.current_number_format = nf;
+                sync_selected_element_from_preferences(ov);
                 ov.set_active_popup(ActiveCapturePopup::None);
             }
             PopoverAction::SelectMagnifierStyle(ms) => {
                 ov.preferences.current_magnifier_callout_style = ms;
+                sync_selected_element_from_preferences(ov);
                 ov.set_active_popup(ActiveCapturePopup::None);
             }
             PopoverAction::SelectFontFamily(f) => {
                 ov.preferences.current_text_font_family = f;
+                sync_selected_element_from_preferences(ov);
                 ov.set_active_popup(ActiveCapturePopup::None);
             }
             PopoverAction::SelectBeautyStyle(bs) => {
@@ -1804,6 +1920,7 @@ pub fn handle_active_popup_click(
                         }
                     }
                     ov.preferences.commit_active_to_slots();
+                    sync_selected_element_from_preferences(ov);
                 }
             }
             PopoverAction::SetSizeUnitDp(dp) => {

@@ -954,6 +954,11 @@ impl MarkupDocument {
         self.next_number_value = 1;
     }
 
+    /// 设置下一个自动序号起始值（最小为 1）。
+    pub fn set_next_number(&mut self, next: i32) {
+        self.next_number_value = next.max(1);
+    }
+
     /// 添加新标注图元并压入 Undo 栈（若 `id == 0` 自动分配 ID；若为 `Number` 自动推进序号）。
     pub fn push_element(&mut self, mut element: MarkupElement) -> u64 {
         if element.id == 0 {
@@ -991,6 +996,40 @@ impl MarkupDocument {
             index,
             before: Box::new(before),
             after: Box::new(updated),
+        });
+        true
+    }
+
+    /// 拖拽预览期间静默原位更新图元（不压入 Undo 栈，松手时由 `commit_element_update` 合并为单条撤销快照）。
+    pub fn update_element_silent(&mut self, id: u64, updated: MarkupElement) -> bool {
+        let Some(index) = self.elements.iter().position(|e| e.id == id) else {
+            return false;
+        };
+        if self.elements[index] == updated {
+            return false;
+        }
+        self.elements[index] = updated;
+        true
+    }
+
+    /// 将拖拽起止快照合并为单条 `MarkupCommand::Update` 压入 Undo 栈。
+    pub fn commit_element_update(
+        &mut self,
+        id: u64,
+        before: MarkupElement,
+        after: MarkupElement,
+    ) -> bool {
+        let Some(index) = self.elements.iter().position(|e| e.id == id) else {
+            return false;
+        };
+        if before == after {
+            return false;
+        }
+        self.elements[index] = after.clone();
+        self.record_command(MarkupCommand::Update {
+            index,
+            before: Box::new(before),
+            after: Box::new(after),
         });
         true
     }

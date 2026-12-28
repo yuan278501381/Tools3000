@@ -45,8 +45,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::PCWSTR;
 
 use super::{
-    CLASS_PIN_GROUP_BAR, CLASS_PIN_NOTE_CAPTION, CLASS_PIN_NOTE_POPUP, lookup_pin_id_by_hwnd,
-    register_hwnd_pin_id, unregister_hwnd_pin_id,
+    CLASS_PIN_GROUP_BAR, CLASS_PIN_NOTE_CAPTION, CLASS_PIN_NOTE_POPUP, PinBatchRestoreCtx,
+    lookup_pin_id_by_hwnd, register_hwnd_pin_id, unregister_hwnd_pin_id,
 };
 use crate::capture::pin_windows::{
     PinGroupBarDisplayMode, PinHostInstance, arrange_all_pins, create_new_group_and_assign,
@@ -287,7 +287,7 @@ pub fn sync_pin_note_caption_window_ex(
         rect,
         false,
         true,
-        false,
+        true, // WDA_EXCLUDEFROMCAPTURE：对齐 main:PinNoteCaptionWindow.cpp:117 截屏自动隐身
         inst.pin_id as isize,
     )?;
     register_hwnd_pin_id(hwnd, inst.pin_id);
@@ -355,10 +355,48 @@ pub(crate) fn sync_pin_note_caption_window_fast_with_work(
         rect,
         false,
         true,
-        false,
+        true, // WDA_EXCLUDEFROMCAPTURE：对齐 main:PinNoteCaptionWindow.cpp:117 截屏自动隐身
         inst.pin_id as isize,
     )?;
     register_hwnd_pin_id(hwnd, inst.pin_id);
+
+    unsafe {
+        let _ = PostMessageW(Some(hwnd), WM_APP_DEFERRED_CAPTION_D2D, WPARAM(0), LPARAM(0));
+    }
+    Ok(())
+}
+
+/// 批量账本恢复专用：零类查锁 + 批量 HWND 注册的备注字幕窗高速建窗入口。
+pub(crate) fn sync_pin_note_caption_window_fast_batch_ctx(
+    inst: &mut PinHostInstance,
+    work_override: Option<RectI>,
+    ctx: &mut PinBatchRestoreCtx,
+) -> Result<(), String> {
+    if !inst.note_caption.visible
+        || inst.note_caption.caption.trim().is_empty()
+        || inst.collapsed
+        || inst.all_hidden
+    {
+        hide_native_window(
+            &format!("pin_caption_{}", inst.pin_id),
+            inst.note_caption.hwnd_raw,
+        );
+        return Ok(());
+    }
+    let cap_w = inst.rect.width().clamp(156, 420);
+    let cap_h = 30;
+    let work = work_override.unwrap_or_else(|| query_work_area_for_rect(inst.rect));
+    let rect = compute_note_caption_placement(inst.rect, work, None, cap_w, cap_h, 6);
+    inst.note_caption.rect = rect;
+
+    let hwnd = ctx.ensure_window(
+        1,
+        &mut inst.note_caption.hwnd_raw,
+        rect,
+        false,
+        true, // WDA_EXCLUDEFROMCAPTURE：对齐 main:PinNoteCaptionWindow.cpp:117 截屏自动隐身
+        inst.pin_id,
+    )?;
 
     unsafe {
         let _ = PostMessageW(Some(hwnd), WM_APP_DEFERRED_CAPTION_D2D, WPARAM(0), LPARAM(0));
@@ -692,7 +730,7 @@ fn render_note_popup_d2d(hwnd: HWND) {
                         gfx,
                         rt,
                         VectorIconId::ActionClose,
-                        layout.clear_btn.inset(4.5 * ui_scale, 4.5 * ui_scale),
+                        layout.clear_btn,
                         palette.secondary_text,
                         Some(1.5 * ui_scale),
                     );
@@ -716,7 +754,7 @@ fn render_note_popup_d2d(hwnd: HWND) {
                     gfx,
                     rt,
                     VectorIconId::ActionCheck,
-                    layout.confirm_btn.inset(9.0 * ui_scale, 9.0 * ui_scale),
+                    layout.confirm_btn,
                     palette.on_accent,
                     Some(2.0 * ui_scale),
                 );
@@ -1265,6 +1303,15 @@ pub fn begin_group_inline_rename(group_id: i32, chip_screen_rect: RectI) {
 }
 
 // ── Win32 窗口过程 ────────────────────────────────────────────────────────────
+
+pub(crate) unsafe extern "system" fn pin_note_caption_wnd_proc_pub(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    unsafe { pin_note_caption_wnd_proc(hwnd, msg, wparam, lparam) }
+}
 
 unsafe extern "system" fn pin_note_caption_wnd_proc(
     hwnd: HWND,

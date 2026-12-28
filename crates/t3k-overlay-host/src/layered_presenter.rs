@@ -57,13 +57,113 @@ fn resolve_update_layered_window_indirect() -> Option<FnUpdateLayeredWindowIndir
     Some(unsafe { std::mem::transmute::<usize, FnUpdateLayeredWindowIndirect>(addr) })
 }
 
+/// 持久缓存的内存 DC + Top-Down 32bpp DIB（仅尺寸变化或冷路径隐藏时重建/销毁，消除 60FPS 反复建毁 DIB 开销）。
+struct CachedLayeredSurface {
+    mem_dc: HDC,
+    dib: HBITMAP,
+    old_obj: HGDIOBJ,
+    bits: *mut c_void,
+    width: i32,
+    height: i32,
+}
+
+impl CachedLayeredSurface {
+    fn ensure(&mut self, width: i32, height: i32) -> Result<(HDC, *mut c_void), String> {
+        unsafe {
+            if self.mem_dc.is_invalid() {
+                self.mem_dc = CreateCompatibleDC(None);
+                if self.mem_dc.is_invalid() {
+                    return Err("CreateCompatibleDC failed".to_string());
+                }
+            }
+            if self.width == width
+                && self.height == height
+                && !self.dib.is_invalid()
+                && !self.bits.is_null()
+            {
+                return Ok((self.mem_dc, self.bits));
+            }
+
+            self.release_dib();
+            let bmi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: width,
+                    biHeight: -height,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut bits: *mut c_void = std::ptr::null_mut();
+            let dib = CreateDIBSection(Some(self.mem_dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0)
+                .map_err(|e| format!("CreateDIBSection failed: {e}"))?;
+            if bits.is_null() {
+                let _ = DeleteObject(dib.into());
+                return Err("CreateDIBSection bits null".to_string());
+            }
+            self.old_obj = SelectObject(self.mem_dc, dib.into());
+            self.dib = dib;
+            self.bits = bits;
+            self.width = width;
+            self.height = height;
+            Ok((self.mem_dc, self.bits))
+        }
+    }
+
+    fn release_dib(&mut self) {
+        unsafe {
+            if !self.mem_dc.is_invalid() && !self.old_obj.is_invalid() {
+                let _ = SelectObject(self.mem_dc, self.old_obj);
+                self.old_obj = HGDIOBJ::default();
+            }
+            if !self.dib.is_invalid() {
+                let _ = DeleteObject(self.dib.into());
+                self.dib = HBITMAP::default();
+            }
+        }
+        self.bits = std::ptr::null_mut();
+        self.width = 0;
+        self.height = 0;
+    }
+}
+
+impl Default for CachedLayeredSurface {
+    fn default() -> Self {
+        Self {
+            mem_dc: HDC::default(),
+            dib: HBITMAP::default(),
+            old_obj: HGDIOBJ::default(),
+            bits: std::ptr::null_mut(),
+            width: 0,
+            height: 0,
+        }
+    }
+}
+
+impl Drop for CachedLayeredSurface {
+    fn drop(&mut self) {
+        self.release_dib();
+        unsafe {
+            if !self.mem_dc.is_invalid() {
+                let _ = DeleteDC(self.mem_dc);
+                self.mem_dc = HDC::default();
+            }
+        }
+    }
+}
+
 /// 严格 RAII 生命周期守卫：无论绘制、cast 或早退均 100% 还原旧位图并销毁 DIB 与内存 DC。
+#[cfg(test)]
 struct LayeredDibGuard {
     mem_dc: HDC,
     dib: HBITMAP,
     old_obj: HGDIOBJ,
 }
 
+#[cfg(test)]
 impl LayeredDibGuard {
     unsafe fn create(width: i32, height: i32) -> Result<(Self, *mut c_void), String> {
         let mem_dc = unsafe { CreateCompatibleDC(None) };
@@ -106,6 +206,7 @@ impl LayeredDibGuard {
     }
 }
 
+#[cfg(test)]
 impl Drop for LayeredDibGuard {
     fn drop(&mut self) {
         unsafe {
@@ -122,11 +223,12 @@ impl Drop for LayeredDibGuard {
     }
 }
 
-/// 分层表面呈现器（支持 `UpdateLayeredWindowIndirect` 局部脏区提交 + `GlassBackdropCache`）。
+/// 分层表面呈现器（支持 `UpdateLayeredWindowIndirect` 局部脏区提交 + `GlassBackdropCache` + 持久 DIB 复用）。
 pub struct LayeredPresenter {
     hwnd: HWND,
     backdrop_cache: GlassBackdropCache,
     dc_target: Option<ID2D1DCRenderTarget>,
+    cached_surface: Option<CachedLayeredSurface>,
 }
 
 impl LayeredPresenter {
@@ -135,6 +237,7 @@ impl LayeredPresenter {
             hwnd,
             backdrop_cache: GlassBackdropCache::new(),
             dc_target: None,
+            cached_surface: None,
         }
     }
 
@@ -142,15 +245,28 @@ impl LayeredPresenter {
         self.hwnd
     }
 
-    /// 窗口隐藏/退场冷路径立即释放毛玻璃 GPU 位图缓存与 DC RenderTarget。
+    /// 窗口隐藏/退场冷路径立即释放毛玻璃 GPU 位图缓存、缓存 DIBSection 与 DC RenderTarget。
     pub fn release_cold_resources(&mut self) {
         self.backdrop_cache.on_window_hidden();
         self.dc_target = None;
+        self.cached_surface = None;
     }
 
     #[allow(dead_code)]
     pub fn has_frosted_backdrop(&self) -> bool {
         self.backdrop_cache.has_gpu_bitmap()
+    }
+
+    #[cfg(test)]
+    pub fn cached_surface_info(&self) -> Option<(usize, usize, i32, i32)> {
+        self.cached_surface.as_ref().map(|s| {
+            (
+                s.mem_dc.0 as usize,
+                s.dib.0 as usize,
+                s.width,
+                s.height,
+            )
+        })
     }
 
     fn ensure_dc_target(&mut self, gfx: &SharedGraphics) -> Result<ID2D1DCRenderTarget, String> {
@@ -198,10 +314,12 @@ impl LayeredPresenter {
         }
 
         let dc_rt = self.ensure_dc_target(gfx)?;
+        let surface = self
+            .cached_surface
+            .get_or_insert_with(CachedLayeredSurface::default);
+        let (mem_dc, _bits) = surface.ensure(width, height)?;
 
         unsafe {
-            let (gdi_guard, _bits) = LayeredDibGuard::create(width, height)?;
-            let mem_dc = gdi_guard.mem_dc;
             let bind_rect = RECT {
                 left: 0,
                 top: 0,
@@ -355,5 +473,31 @@ mod tests {
             |_, _| {},
         );
         assert!(res.is_ok());
+    }
+
+    #[test]
+    fn layered_presenter_caches_and_reuses_dib_for_same_size_and_frees_on_cold_release() {
+        let mut presenter = LayeredPresenter::new(HWND::default());
+        assert!(presenter.cached_surface_info().is_none());
+
+        let surf = presenter
+            .cached_surface
+            .get_or_insert_with(CachedLayeredSurface::default);
+        let (dc1, bits1) = surf.ensure(180, 64).expect("first alloc");
+        let dib1 = surf.dib.0 as usize;
+        let (dc2, bits2) = surf.ensure(180, 64).expect("second same-size reuse");
+        assert_eq!(dc1.0 as usize, dc2.0 as usize);
+        assert_eq!(bits1, bits2);
+        assert_eq!(surf.dib.0 as usize, dib1);
+
+        // 尺寸收缩/变更时才重建 DIB，DC 复用
+        let (dc3, _bits3) = surf.ensure(120, 48).expect("resize realloc");
+        assert_eq!(dc1.0 as usize, dc3.0 as usize);
+        assert_ne!(surf.dib.0 as usize, dib1);
+        assert_eq!((surf.width, surf.height), (120, 48));
+
+        // 隐藏/冷释放立即清零 DIB 缓存
+        presenter.release_cold_resources();
+        assert!(presenter.cached_surface_info().is_none());
     }
 }

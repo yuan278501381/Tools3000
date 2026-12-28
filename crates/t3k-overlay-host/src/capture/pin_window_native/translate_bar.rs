@@ -9,18 +9,19 @@
 use t3k_graphics::{
     ButtonPillState, ColorF, RectF, RectI, VectorIconId, draw_button_pill, draw_separator,
 };
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, GetCursorPos, IDC_HAND, PostMessageW, SW_HIDE, ShowWindow, WM_CLOSE,
-    WM_DESTROY, WM_LBUTTONUP, WM_MOUSEMOVE,
+    DefWindowProcW, GetCursorPos, GetWindowRect, IDC_ARROW, IDC_HAND, LoadCursorW, PostMessageW,
+    SW_HIDE, SetCursor, ShowWindow, WM_CLOSE, WM_DESTROY, WM_LBUTTONUP, WM_MOUSEMOVE, WM_SETCURSOR,
 };
 
 const WM_APP_DEFERRED_TRANSLATE_BAR_D2D: u32 = 0x8000 + 0x252;
 
 use super::{
-    CLASS_PIN_TRANSLATE_BAR, lookup_pin_id_by_hwnd, register_hwnd_pin_id, unregister_hwnd_pin_id,
+    CLASS_PIN_TRANSLATE_BAR, PinBatchRestoreCtx, lookup_pin_id_by_hwnd, register_hwnd_pin_id,
+    unregister_hwnd_pin_id,
 };
 use crate::capture::inplace_translate_flow::InPlaceTranslateMode;
 use crate::capture::pin_windows::{
@@ -264,12 +265,11 @@ pub(crate) fn draw_pin_translate_bar_scene_d2d(
             palette.primary_text
         };
         if let Some(icon) = btn.icon {
-            let pad = 4.5 * ui_scale;
             render_vector_icon_d2d(
                 gfx,
                 rt,
                 icon,
-                btn.rect.inset(pad, pad),
+                btn.rect,
                 fg,
                 Some(1.55 * ui_scale),
             );
@@ -418,6 +418,53 @@ pub(crate) fn sync_pin_translate_bar_window_fast_with_work(
     Ok(())
 }
 
+/// 批量账本恢复专用：零类查锁 + 批量 HWND 注册的翻译条高速建窗入口。
+pub(crate) fn sync_pin_translate_bar_window_fast_batch_ctx(
+    inst: &mut PinHostInstance,
+    work_override: Option<RectI>,
+    ctx: &mut PinBatchRestoreCtx,
+) -> Result<(), String> {
+    if !inst.translate_bar.visible || inst.collapsed || inst.all_hidden {
+        hide_native_window(
+            &format!("pin_tr_{}", inst.pin_id),
+            inst.translate_bar.hwnd_raw,
+        );
+        return Ok(());
+    }
+    let bar_w = 280;
+    let bar_h = 30;
+    let rect = compute_translate_bar_placement(inst, bar_w, bar_h, work_override);
+    inst.translate_bar.rect = rect;
+
+    let hwnd = ctx.ensure_window(
+        2,
+        &mut inst.translate_bar.hwnd_raw,
+        rect,
+        false,
+        false,
+        inst.pin_id,
+    )?;
+
+    unsafe {
+        let _ = PostMessageW(
+            Some(hwnd),
+            WM_APP_DEFERRED_TRANSLATE_BAR_D2D,
+            WPARAM(0),
+            LPARAM(0),
+        );
+    }
+    Ok(())
+}
+
+pub(crate) unsafe extern "system" fn pin_translate_bar_wnd_proc_pub(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    unsafe { pin_translate_bar_wnd_proc(hwnd, msg, wparam, lparam) }
+}
+
 unsafe extern "system" fn pin_translate_bar_wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -433,6 +480,38 @@ unsafe extern "system" fn pin_translate_bar_wnd_proc(
                 }
             }
             LRESULT(0)
+        }
+        WM_SETCURSOR => {
+            let mut over_btn = false;
+            if let Some(pin_id) = lookup_pin_id_by_hwnd(hwnd) {
+                let mut pt = POINT::default();
+                let mut rc = RECT::default();
+                if unsafe { GetCursorPos(&mut pt) }.is_ok()
+                    && unsafe { GetWindowRect(hwnd, &mut rc) }.is_ok()
+                {
+                    let x = (pt.x - rc.left) as f32;
+                    let y = (pt.y - rc.top) as f32;
+                    let ui_scale =
+                        compute_effective_ui_scale_for_point((pt.x, pt.y)).clamp(1.0, 2.5);
+                    let rtl = OverlayI18n::global().is_rtl();
+                    if let Ok(reg) = pin_registry().lock()
+                        && let Some(inst) = reg.instances.get(&pin_id)
+                    {
+                        let (btns, _, _, _) = compute_translate_bar_buttons(inst, ui_scale, rtl);
+                        over_btn = btns.iter().any(|b| {
+                            x >= b.rect.left
+                                && x <= b.rect.right
+                                && y >= b.rect.top
+                                && y <= b.rect.bottom
+                        });
+                    }
+                }
+            }
+            let cid = if over_btn { IDC_HAND } else { IDC_ARROW };
+            if let Ok(cur) = unsafe { LoadCursorW(None, cid) } {
+                unsafe { SetCursor(Some(cur)) };
+            }
+            LRESULT(1)
         }
         WM_MOUSEMOVE => {
             unsafe {

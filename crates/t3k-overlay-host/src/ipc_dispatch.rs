@@ -30,7 +30,7 @@ use tools3000_ipc_client::HostEnvelope;
 use crate::capture::collage_editor::{CollageEditorWindow, decode_image_file_wic};
 use crate::capture::live_window::screen_grab::enumerate_monitor_topology;
 use crate::capture::live_window::{
-    hide_capture_overlay_live, show_capture_overlay_live, switch_capture_to_recording_live,
+    hide_capture_overlay_live, show_capture_overlay_live_for_role, switch_capture_to_recording_live,
 };
 use crate::capture::pin_windows::{
     arrange_all_pins, close_all_pins, close_pin_window, create_pin_from_shm_or_clipboard,
@@ -73,7 +73,7 @@ use crate::window_manager::runtime::{
 };
 
 pub enum OverlayUiCommand {
-    ShowCaptureOverlay { is_recording: bool },
+    ShowCaptureOverlay { is_recording: bool, is_ocr: bool },
     CancelCaptureOverlay,
     CaptureSwitchToRecord,
     EditPinWithSidecar { payload: Value },
@@ -242,23 +242,35 @@ pub fn init_ui_command_channel() -> Receiver<OverlayUiCommand> {
     rx
 }
 
+/// 唤醒正在等待消息的 P3 主消息泵线程。
+pub fn wake_main_ui_thread() {
+    let tid = MAIN_UI_THREAD_ID.load(std::sync::atomic::Ordering::Acquire);
+    if tid != 0 {
+        unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::PostThreadMessageW(
+                tid,
+                windows::Win32::UI::WindowsAndMessaging::WM_NULL,
+                windows::Win32::Foundation::WPARAM(0),
+                windows::Win32::Foundation::LPARAM(0),
+            );
+        }
+    }
+}
+
+#[allow(unused_imports)]
+pub use crate::ipc_client::{
+    current_resource_profile_budgets, current_resource_profile_snapshot,
+    is_system_drive_rotational, overlay_compositor_idle_release_ms,
+    register_resource_profile_hook, register_trim_memory_hook, take_trim_memory_requested,
+};
+
 pub fn push_ui_command(cmd: OverlayUiCommand) {
     if let Some(slot) = UI_CMD_TX.get()
         && let Ok(g) = slot.lock()
         && let Some(tx) = g.as_ref()
     {
         let _ = tx.send(cmd);
-        let tid = MAIN_UI_THREAD_ID.load(std::sync::atomic::Ordering::Acquire);
-        if tid != 0 {
-            unsafe {
-                let _ = windows::Win32::UI::WindowsAndMessaging::PostThreadMessageW(
-                    tid,
-                    windows::Win32::UI::WindowsAndMessaging::WM_NULL,
-                    windows::Win32::Foundation::WPARAM(0),
-                    windows::Win32::Foundation::LPARAM(0),
-                );
-            }
-        }
+        wake_main_ui_thread();
     }
 }
 
@@ -393,12 +405,10 @@ pub fn dispatch_host_command(env: &HostEnvelope) {
     // 3. 完整 `(target, method)` + 兼容点分 `method` 路由
     match (target, method) {
         ("capture", "start" | "triggerScreenshot") | (_, "capture.start" | "capture.triggerScreenshot") => {
-            let is_rec = payload
-                .get("mode")
-                .and_then(|v| v.as_str())
-                .is_some_and(|m| m.eq_ignore_ascii_case("record"));
+            let mode = payload.get("mode").and_then(|v| v.as_str()).unwrap_or("");
             push_ui_command(OverlayUiCommand::ShowCaptureOverlay {
-                is_recording: is_rec,
+                is_recording: mode.eq_ignore_ascii_case("record"),
+                is_ocr: mode.eq_ignore_ascii_case("ocr"),
             });
         }
         ("capture", "cancel") | (_, "capture.cancel") => {
@@ -421,9 +431,7 @@ pub fn dispatch_host_command(env: &HostEnvelope) {
             });
         }
         ("capture", "showHistory") | (_, "capture.showHistory") => {
-            push_ui_command(OverlayUiCommand::ShowCaptureOverlay {
-                is_recording: false,
-            });
+            push_ui_command(OverlayUiCommand::ShowCaptureOverlay { is_recording: false, is_ocr: false });
         }
         ("capture", "pinGroupControl") | (_, "capture.pinGroupControl") => {
             if payload.get("arrangeAll").and_then(|v| v.as_bool()).unwrap_or(false) {
@@ -1116,11 +1124,11 @@ fn dispatch_named_hotkey_from_host(name: &str, payload: &Value) {
         | "Repeat Last Capture"
         | "Delayed Capture"
         | "Quick Fullscreen Capture"
-        | "Quick Window Capture"
-        | "OCR" => {
-            push_ui_command(OverlayUiCommand::ShowCaptureOverlay {
-                is_recording: false,
-            });
+        | "Quick Window Capture" => {
+            push_ui_command(OverlayUiCommand::ShowCaptureOverlay { is_recording: false, is_ocr: false });
+        }
+        "OCR" => {
+            push_ui_command(OverlayUiCommand::ShowCaptureOverlay { is_recording: false, is_ocr: true });
         }
         _ if name.starts_with("Quick Region Capture") => {
             push_ui_command(OverlayUiCommand::MarqueeShow {
@@ -1132,7 +1140,10 @@ fn dispatch_named_hotkey_from_host(name: &str, payload: &Value) {
             if crate::studio_ocr::recording_indicator::is_recording_active() {
                 push_ui_command(OverlayUiCommand::RecordingStop);
             } else {
-                push_ui_command(OverlayUiCommand::ShowCaptureOverlay { is_recording: true });
+                push_ui_command(OverlayUiCommand::ShowCaptureOverlay {
+                    is_recording: true,
+                    is_ocr: false,
+                });
             }
         }
         "Record Pause" => push_ui_command(OverlayUiCommand::RecordingPauseToggle),
@@ -1163,6 +1174,20 @@ fn dispatch_named_hotkey_from_host(name: &str, payload: &Value) {
         | "Translate Selection"
         | "Translate In-Place"
         | "QuickTranslateZhConvert" => {
+            let mut cursor_pt = windows::Win32::Foundation::POINT { x: 560, y: 360 };
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut cursor_pt);
+            }
+            let x = payload
+                .get("x")
+                .and_then(|v| v.as_i64())
+                .map(|v| v as i32)
+                .unwrap_or(cursor_pt.x);
+            let y = payload
+                .get("y")
+                .and_then(|v| v.as_i64())
+                .map(|v| v as i32)
+                .unwrap_or(cursor_pt.y);
             push_ui_command(OverlayUiCommand::TranslateShowPopup {
                 source: payload
                     .get("text")
@@ -1170,8 +1195,8 @@ fn dispatch_named_hotkey_from_host(name: &str, payload: &Value) {
                     .unwrap_or("Translate")
                     .to_string(),
                 translated: String::new(),
-                x: 560,
-                y: 360,
+                x,
+                y,
             });
         }
         "Spotlight Toggle" | "Toggle Spotlight" => {
@@ -1237,8 +1262,8 @@ fn dispatch_named_hotkey_from_host(name: &str, payload: &Value) {
 pub fn process_ui_command_on_main_thread(cmd: OverlayUiCommand) {
     let work = query_primary_work_area();
     match cmd {
-        OverlayUiCommand::ShowCaptureOverlay { is_recording } => {
-            if let Err(err) = show_capture_overlay_live(is_recording) {
+        OverlayUiCommand::ShowCaptureOverlay { is_recording, is_ocr } => {
+            if let Err(err) = show_capture_overlay_live_for_role(is_recording, is_ocr) {
                 t3k_warn!("P3 Overlay display failed: {err}");
             }
         }
@@ -1278,7 +1303,7 @@ pub fn process_ui_command_on_main_thread(cmd: OverlayUiCommand) {
                     }
                 }
             } else {
-                let _ = show_capture_overlay_live(false);
+                let _ = show_capture_overlay_live_for_role(false, false);
             }
         }
         OverlayUiCommand::PinCreateOrPaste { payload } => {

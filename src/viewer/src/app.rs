@@ -59,7 +59,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize, INFINITE};
+use windows::Win32::System::Threading::INFINITE;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::{
     AdjustWindowRectExForDpi, GetDpiForWindow, GetSystemMetricsForDpi,
@@ -988,9 +988,7 @@ impl ViewerApp {
         if let Some(r) = self.renderer.as_ref() {
             r.trim_gpu_memory();
         }
-        unsafe {
-            let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
-        }
+        t3k_system::memory::trim_working_set_guarded(false, false);
         self.memory_trim_dirty = false;
         self.last_memory_trim_at = Some(Instant::now());
     }

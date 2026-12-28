@@ -21,14 +21,16 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, GetClientRect, GetWindowRect, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT,
-    HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IsZoomed, KillTimer,
-    MINMAXINFO, MNC_CLOSE, NCCALCSIZE_PARAMS, SC_CONTEXTHELP, SC_KEYMENU, SW_MAXIMIZE,
-    SW_MINIMIZE, SW_RESTORE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos,
-    ShowWindow, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_DWMCOMPOSITIONCHANGED,
-    WM_GETMINMAXINFO, WM_HELP, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MENUCHAR, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCHITTEST,
-    WM_NCPAINT, WM_PAINT, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOMMAND, WM_THEMECHANGED, WM_TIMER,
+    DefWindowProcW, GetClientRect, GetCursorPos, GetWindowRect, HTBOTTOM, HTBOTTOMLEFT,
+    HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IDC_ARROW,
+    IDC_HAND, IDC_SIZEALL, IDC_SIZEWE, IsZoomed, KillTimer, LoadCursorW, MINMAXINFO, MNC_CLOSE,
+    NCCALCSIZE_PARAMS, SC_CONTEXTHELP, SC_KEYMENU, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER, SetCursor, SetWindowPos, ShowWindow, WM_CHAR,
+    WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_DWMCOMPOSITIONCHANGED, WM_GETMINMAXINFO, WM_HELP,
+    WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MENUCHAR, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCPAINT, WM_PAINT,
+    WM_RBUTTONDOWN, WM_SETCURSOR, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOMMAND, WM_THEMECHANGED,
+    WM_TIMER,
 };
 
 use crate::overlay_i18n::OverlayI18n;
@@ -128,6 +130,35 @@ fn is_shift_down() -> bool {
 fn slider_ratio_in_rect(r: D2D_RECT_F, lx: f32) -> f32 {
     let w = (r.right - r.left).max(1.0);
     safe_clamp_f32((lx - r.left) / w, 0.0, 1.0)
+}
+
+pub(crate) fn classify_studio_cursor(drag: &DragState, hov: &HoverPart) -> windows::core::PCWSTR {
+    match drag {
+        DragState::ClipTrimLeft { .. }
+        | DragState::ClipTrimRight { .. }
+        | DragState::ZoomSegLeft { .. }
+        | DragState::ZoomSegRight { .. } => return IDC_SIZEWE,
+        DragState::StageAnnotMove { .. }
+        | DragState::StageZoomFocus { .. }
+        | DragState::StageWatermarkMove
+        | DragState::ZoomSegMove { .. } => return IDC_SIZEALL,
+        DragState::ScrubTimeline
+        | DragState::TimelineZoomSlider
+        | DragState::AvVolumeSlider
+        | DragState::DrawerSlider(_) => return IDC_HAND,
+        DragState::None => {}
+    }
+    match hov {
+        HoverPart::TimelineClipHandleL(_)
+        | HoverPart::TimelineClipHandleR(_)
+        | HoverPart::TimelineZoomHandleL(_)
+        | HoverPart::TimelineZoomHandleR(_) => IDC_SIZEWE,
+        HoverPart::TimelineClip(_) | HoverPart::TimelineZoomSeg(_) | HoverPart::TimelineAnnotSeg(_) => {
+            IDC_SIZEALL
+        }
+        HoverPart::None | HoverPart::ModalBackdrop => IDC_ARROW,
+        _ => IDC_HAND,
+    }
 }
 
 // ── Win32 窗口过程 ─────────────────────────────────────────────────────────────
@@ -251,6 +282,21 @@ pub(crate) unsafe extern "system" fn studio_preview_wnd_proc(
             LRESULT(HTCLIENT as isize)
         },
 
+        WM_SETCURSOR => {
+            if (lparam.0 & 0xFFFF) as u16 as u32 == HTCLIENT {
+                let mut cur_id = IDC_ARROW;
+                if let Ok(guard) = global_studio_preview().try_lock() {
+                    cur_id = classify_studio_cursor(&guard.drag_state, &guard.hovered_part);
+                }
+                if let Ok(cur) = unsafe { LoadCursorW(None, cur_id) } {
+                    unsafe {
+                        let _ = SetCursor(Some(cur));
+                    }
+                }
+                return LRESULT(1);
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
         WM_SYSCOMMAND => {
             let cmd = wparam.0 & 0xFFF0;
             if cmd == SC_KEYMENU as usize || cmd == SC_CONTEXTHELP as usize {
@@ -368,6 +414,17 @@ pub(crate) unsafe extern "system" fn studio_preview_wnd_proc(
             let (lx, ly) = client_lparam_to_dip(hwnd, lparam);
             if let Ok(mut guard) = global_studio_preview().try_lock() {
                 guard.handle_mouse_dblclick(hwnd, lx, ly);
+            }
+            unsafe {
+                let _ = InvalidateRect(Some(hwnd), None, false);
+            }
+            LRESULT(0)
+        }
+
+        WM_RBUTTONDOWN => {
+            let (lx, ly) = client_lparam_to_dip(hwnd, lparam);
+            if let Ok(mut guard) = global_studio_preview().try_lock() {
+                guard.handle_right_mouse_down(hwnd, lx, ly);
             }
             unsafe {
                 let _ = InvalidateRect(Some(hwnd), None, false);
@@ -715,6 +772,41 @@ impl StudioPreviewWindow {
                     }
                 }
             }
+        }
+    }
+
+    fn handle_right_mouse_down(&mut self, hwnd: HWND, lx: f32, ly: f32) {
+        if self.export_modal_open || self.export_active || self.close_confirm_open {
+            return;
+        }
+        let lo = self.current_hit_layout(hwnd);
+        let Some(hit) = hit_test_timeline(&lo.timeline, lx, ly) else {
+            return;
+        };
+        match hit {
+            HoverPart::TimelineAnnotSeg(idx) if idx < self.timeline.annotations.len() => {
+                self.push_undo_snapshot();
+                self.timeline.annotations.remove(idx);
+                self.selected_annot_idx = None;
+                self.inline_edit.cancel();
+                self.has_unsaved_edits = true;
+            }
+            HoverPart::TimelineZoomSeg(idx) if idx < self.timeline.zoom_segments.len() => {
+                self.push_undo_snapshot();
+                self.timeline.zoom_segments.remove(idx);
+                self.selected_zoom_idx = None;
+                self.has_unsaved_edits = true;
+            }
+            HoverPart::TimelineClip(idx)
+                if self.video_clips.len() > 1 && idx < self.video_clips.len() =>
+            {
+                self.push_undo_snapshot();
+                self.video_clips.remove(idx);
+                self.selected_clip_idx = Some(idx.min(self.video_clips.len() - 1));
+                self.sync_cut_segments_from_video_clips();
+                self.has_unsaved_edits = true;
+            }
+            _ => {}
         }
     }
 
@@ -1645,6 +1737,7 @@ impl StudioPreviewWindow {
         }
 
         if self.export_modal_open {
+            let ctrl = is_ctrl_down();
             match vk {
                 VK_ESCAPE => {
                     if self.export_active {
@@ -1652,6 +1745,11 @@ impl StudioPreviewWindow {
                     }
                     self.export_modal_open = false;
                     self.export_completed_card = false;
+                }
+                0x43 if ctrl && self.export_completed_card && !self.export_result_path.is_empty() => {
+                    let _ = crate::capture::pin_window_native::write_unicode_text_to_clipboard(
+                        &self.export_result_path,
+                    );
                 }
                 VK_RETURN => {
                     if self.export_completed_card {
@@ -1679,7 +1777,11 @@ impl StudioPreviewWindow {
                 let _ = self.delete_selected_item();
             }
             0x5A if ctrl => {
-                let _ = self.undo_timeline();
+                if shift {
+                    let _ = self.redo_timeline();
+                } else {
+                    let _ = self.undo_timeline();
+                }
             }
             0x59 if ctrl => {
                 let _ = self.redo_timeline();
@@ -1751,4 +1853,25 @@ pub(crate) fn now_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn studio_right_click_deletes_zoom_segment_with_undo_support() {
+        let mut win = StudioPreviewWindow::default();
+        win.decoder.duration_sec = 4.0;
+        win.add_zoom_at_playhead(0.5, 0.5);
+        assert_eq!(win.timeline.zoom_segments.len(), 1);
+        let lo = win.current_hit_layout(HWND::default());
+        let zrect = lo.timeline.zoom_rects[0].rect;
+        let cx = (zrect.left + zrect.right) * 0.5;
+        let cy = (zrect.top + zrect.bottom) * 0.5;
+        win.handle_right_mouse_down(HWND::default(), cx, cy);
+        assert!(win.timeline.zoom_segments.is_empty());
+        assert!(win.undo_timeline());
+        assert_eq!(win.timeline.zoom_segments.len(), 1);
+    }
 }

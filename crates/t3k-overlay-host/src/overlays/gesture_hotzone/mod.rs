@@ -14,7 +14,11 @@ pub mod pacer;
 pub mod trail_render;
 
 #[allow(unused_imports)]
-pub use engine_dcomp::{CLASS_GESTURE_DCOMP_OVERLAY, GestureRenderCmd, GestureRenderEngine};
+pub use engine_dcomp::{
+    CLASS_GESTURE_DCOMP_OVERLAY, GestureRenderCmd, GestureRenderEngine, consume_low_memory_epoch,
+    consume_trim_memory_epoch, current_low_memory_epoch, current_trim_memory_epoch,
+    ensure_memory_governance_observers_installed,
+};
 #[allow(unused_imports)]
 pub use trail_render::GestureTrailVisualStyle;
 
@@ -496,7 +500,7 @@ impl GestureTrailOverlay {
             rect,
             true,
             true,
-            true,
+            false,
             0,
         )?;
         let pts = self.points.clone();
@@ -1075,5 +1079,48 @@ mod tests {
         assert!(!trail.visible && !trail.is_drawing);
 
         crate::native_win::destroy_native_window("gesture_trail_overlay", &mut trail.hwnd_raw);
+    }
+
+    #[test]
+    fn gesture_trail_uses_wda_none_while_hotzone_indicator_keeps_safe_exclusion() {
+        use windows::Win32::UI::WindowsAndMessaging::{GetWindowDisplayAffinity, WDA_NONE};
+
+        let _ui_guard = crate::native_win::lock_test_ui();
+        let mut trail = GestureTrailOverlay::default();
+        trail.push_points_and_resize(&[
+            TrackPoint { x: 200, y: 200 },
+            TrackPoint { x: 320, y: 260 },
+        ]);
+        let mut trail_aff = 0xFFFFu32;
+        unsafe {
+            GetWindowDisplayAffinity(
+                HWND(trail.hwnd_raw as *mut std::ffi::c_void),
+                &mut trail_aff,
+            )
+            .expect("GetWindowDisplayAffinity(gesture_trail)");
+        }
+        assert_eq!(trail_aff, WDA_NONE.0);
+        trail.clear();
+        crate::native_win::destroy_native_window("gesture_trail_overlay", &mut trail.hwnd_raw);
+
+        let mut hz = HotZoneIndicatorOverlay::default();
+        hz.show_zone(HotZone::TopRight, RectI::new(0, 0, 1920, 1080));
+        let mut hz_aff = 0xFFFFu32;
+        unsafe {
+            GetWindowDisplayAffinity(
+                HWND(hz.hwnd_raw as *mut std::ffi::c_void),
+                &mut hz_aff,
+            )
+            .expect("GetWindowDisplayAffinity(hot_zone_indicator)");
+        }
+        let caps = t3k_system::RuntimeCapabilitiesHub::global().snapshot();
+        let expected = crate::native_win::resolve_safe_display_affinity(
+            true,
+            caps.is_remote_session,
+            caps.os_build,
+        );
+        assert_eq!(hz_aff, expected.0);
+        hz.hide();
+        crate::native_win::destroy_native_window("hot_zone_indicator", &mut hz.hwnd_raw);
     }
 }

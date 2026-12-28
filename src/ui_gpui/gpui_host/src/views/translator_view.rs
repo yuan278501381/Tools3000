@@ -182,6 +182,23 @@ pub fn is_translate_settings_dirty_event(event: &str, payload: &Value) -> bool {
     false
 }
 
+pub fn resolve_workbench_target_lang(raw: &str, ui_lang_tag: &str) -> String {
+    let norm = canonical_lang_key(raw);
+    if !norm.is_empty() && norm != "auto" {
+        return norm;
+    }
+    let ui_norm = canonical_lang_key(ui_lang_tag);
+    if !ui_norm.is_empty()
+        && ui_norm != "auto"
+        && SOURCE_LANG_OPTIONS
+            .iter()
+            .any(|opt| opt.code.eq_ignore_ascii_case(&ui_norm) && opt.code != "auto")
+    {
+        return ui_norm;
+    }
+    "zh-Hans".to_string()
+}
+
 fn lang_display_name(code: &str) -> String {
     let norm = canonical_lang_key(code);
     for opt in SOURCE_LANG_OPTIONS {
@@ -379,7 +396,14 @@ pub fn parse_lookup_word_response(val: &Value) -> Option<DictLookupData> {
         .map(|arr| {
             arr.iter()
                 .filter_map(|m| {
-                    let pos = trim_str(m, "pos");
+                    let pos = {
+                        let p = trim_str(m, "pos");
+                        if p.is_empty() {
+                            trim_str(m, "partOfSpeech")
+                        } else {
+                            p
+                        }
+                    };
                     let definitions = trim_vec(m, "definitions");
                     let examples = trim_vec(m, "examples");
                     (!definitions.is_empty() || !examples.is_empty()).then_some(DictMeaning { pos, definitions, examples })
@@ -1270,7 +1294,7 @@ impl TranslatorAppView {
                     let prev_secondary = canonical_lang_key(&self.secondary_target_lang);
                     let mut lang_pref_changed = false;
                     if let Some(t) = val.get("targetLang").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
-                        let norm = canonical_lang_key(t);
+                        let norm = resolve_workbench_target_lang(t, &i18n::locale_code());
                         if !was_loaded || norm != prev_cfg_target {
                             self.target_lang = norm.clone();
                             lang_pref_changed = was_loaded && norm != prev_cfg_target;
@@ -4064,5 +4088,11 @@ mod tests {
         assert!(is_translate_settings_dirty_event("settings:domainsInvalidated", &json!({ "domains": ["ocr", "translate"] })));
         assert!(!is_translate_settings_dirty_event("settings:domainsInvalidated", &json!({ "domains": ["clipboard", "search"] })));
         assert!(!is_translate_settings_dirty_event("translate:historyChanged", &json!({})));
+
+        // 5. 工作台目标语言绝不允许回落为 "auto"（避免下拉显示“自动检测”）
+        assert_eq!(resolve_workbench_target_lang("auto", "zh-CN"), "zh-Hans");
+        assert_eq!(resolve_workbench_target_lang("auto", "en-US"), "en");
+        assert_eq!(resolve_workbench_target_lang("", "auto"), "zh-Hans");
+        assert_eq!(resolve_workbench_target_lang("ja", "zh-CN"), "ja");
     }
 }

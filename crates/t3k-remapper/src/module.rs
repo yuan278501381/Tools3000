@@ -108,12 +108,9 @@ impl FeatureModule for RemapperModule {
             },
         )?;
 
-        router.register_fn(MODULE_ID, "keyboardRemapper.browseProgram", |_req| {
-            Ok(json!({
-                "success": true,
-                "cancelled": true,
-                "path": "",
-            }))
+        let kb = Arc::clone(&self.keyboard);
+        router.register_fn(MODULE_ID, "keyboardRemapper.browseProgram", move |req| {
+            Ok(kb.browse_program(&req.payload))
         })?;
 
         let kb = Arc::clone(&self.keyboard);
@@ -161,5 +158,41 @@ impl FeatureModule for RemapperModule {
         self.mouse.reset_runtime_state();
         t3k_info!("[Remapper] 键鼠统一映射模块已优雅停用并复位按住键状态机");
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use t3k_extension_sdk::{ModuleRegistry, RpcRequest};
+
+    #[test]
+    fn browse_program_delegates_to_registered_handler() {
+        let kb = Arc::new(KeyboardRemapperController::default());
+        kb.set_browse_program_handler(Arc::new(|payload| {
+            let picked = payload
+                .get("autoSelectPathForTest")
+                .and_then(Value::as_str)
+                .unwrap_or(r"C:\Windows\notepad.exe");
+            json!({
+                "success": true,
+                "cancelled": false,
+                "path": picked,
+            })
+        }));
+        let ms = Arc::new(MouseRemapperController::default());
+        let mut reg = ModuleRegistry::new();
+        reg.register(Box::new(RemapperModule::new(kb, ms)))
+            .unwrap();
+
+        let resp = reg.dispatch_rpc(&RpcRequest {
+            method: "keyboardRemapper.browseProgram".to_string(),
+            trace_id: "rm-browse-1".to_string(),
+            payload: json!({ "autoSelectPathForTest": r"D:\Tools\app.exe" }),
+        });
+        assert!(resp.ok);
+        let data = resp.data.unwrap();
+        assert_eq!(data["cancelled"], json!(false));
+        assert_eq!(data["path"], json!(r"D:\Tools\app.exe"));
     }
 }

@@ -29,13 +29,14 @@ use super::{
     CLASS_PIN_CONTEXT_MENU, lookup_pin_id_by_hwnd, register_hwnd_pin_id, unregister_hwnd_pin_id,
 };
 use crate::capture::pin_windows::{
-    PinHostInstance,PinSubmenuKind, arrange_all_pins, assign_pin_to_group, close_all_pins,
+    PinHostInstance, PinSubmenuKind, arrange_all_pins, assign_pin_to_group, close_all_pins,
     close_other_pins_action, close_pin_window, copy_pin_ocr_or_image, create_new_group_and_assign,
     fit_pin_to_screen, flip_pin_horizontal, flip_pin_vertical, handle_pin_edit_shortcut,
     handle_pin_f2_shortcut, pin_registry, query_work_area_for_rect, reset_pin_scale,
     rotate_pin_ccw, rotate_pin_cw, save_pin_image_to_disk, set_pin_double_click_action,
-    set_pin_opacity, toggle_pin_click_through, toggle_pin_fold, toggle_pin_grayscale,
-    toggle_pin_invert, toggle_pin_lock, toggle_pin_ocr_mode, toggle_pin_translate_bar,
+    set_pin_opacity, toggle_pin_always_on_top, toggle_pin_click_through, toggle_pin_fold,
+    toggle_pin_grayscale, toggle_pin_invert, toggle_pin_lock, toggle_pin_ocr_mode,
+    toggle_pin_translate_bar,
 };
 use crate::native_win::{
     color_to_d2d, compute_effective_ui_scale_for_point, draw_themed_card_with_backdrop_d2d,
@@ -60,6 +61,7 @@ const SUB_W_DIP: f32 = 248.0;
 #[derive(Clone, Copy)]
 pub(crate) enum MenuActionKind {
     Separator,
+    ToggleAlwaysOnTop,
     ToggleLock,
     ToggleClickThrough,
     ToggleFold,
@@ -119,10 +121,20 @@ pub(crate) fn build_root_rows(inst: &PinHostInstance, group_counts: &[usize; 7])
     };
     let mut rows = vec![
         MenuRow {
+            action: MenuActionKind::ToggleAlwaysOnTop,
+            icon: Some(VectorIconId::ActionPin),
+            dot_color: None,
+            label: i18n.tr("始终置顶", "Always on Top"),
+            shortcut: "P".into(),
+            checked: inst.always_on_top,
+            danger: false,
+            has_submenu: false,
+        },
+        MenuRow {
             action: MenuActionKind::ToggleLock,
             icon: Some(VectorIconId::ActionLock),
             dot_color: None,
-            label: i18n.tr("始终置顶", "Always on Top"),
+            label: i18n.tr("锁定位置与缩放", "Lock Position & Zoom"),
             shortcut: "L".into(),
             checked: inst.locked,
             danger: false,
@@ -232,13 +244,18 @@ pub(crate) fn build_root_rows(inst: &PinHostInstance, group_counts: &[usize; 7])
             has_submenu: false,
         },
     ];
-    let _ = group_counts;
+    let cur_gid = inst.group_id.parse::<usize>().unwrap_or(0);
     for r in &mut rows {
-        if matches!(r.action, MenuActionKind::OpenSubmenu(PinSubmenuKind::Group))
-            && let Ok(g) = inst.group_id.parse::<usize>()
-            && (1..=12).contains(&g)
-        {
-            r.dot_color = parse_hex_color(GROUP_PALETTE_HEXES[g - 1]);
+        if matches!(r.action, MenuActionKind::OpenSubmenu(PinSubmenuKind::Group)) {
+            if (1..=6).contains(&cur_gid) {
+                r.dot_color = parse_hex_color(GROUP_PALETTE_HEXES[cur_gid - 1]);
+                let cnt = group_counts[cur_gid];
+                if cnt > 0 {
+                    r.shortcut = format!("{cnt}");
+                }
+            } else if (1..=12).contains(&cur_gid) {
+                r.dot_color = parse_hex_color(GROUP_PALETTE_HEXES[cur_gid - 1]);
+            }
         }
     }
     rows
@@ -686,8 +703,23 @@ pub(crate) fn draw_pin_context_menu_scene_d2d(
     draw_menu_rows_d2d(gfx, rt, &metrics.row_rects, hovered_item, ui_scale, rtl, palette);
 }
 
+fn try_collect_group_counts() -> [usize; 7] {
+    pin_registry()
+        .try_lock()
+        .map(|reg| collect_group_counts_locked(&reg.instances))
+        .unwrap_or([0usize; 7])
+}
+
 /// 同步贴图 16 语种微晶右键菜单 `Tools3000_PinContextMenu`。
 pub fn sync_pin_context_menu(inst: &mut PinHostInstance) -> Result<(), String> {
+    let counts = try_collect_group_counts();
+    sync_pin_context_menu_with_counts(inst, &counts)
+}
+
+pub(crate) fn sync_pin_context_menu_with_counts(
+    inst: &mut PinHostInstance,
+    counts: &[usize; 7],
+) -> Result<(), String> {
     if !inst.context_menu.visible {
         hide_pin_context_menu_window(inst);
         return Ok(());
@@ -697,8 +729,7 @@ pub fn sync_pin_context_menu(inst: &mut PinHostInstance) -> Result<(), String> {
         compute_effective_ui_scale_for_point((inst.context_menu.screen_x, inst.context_menu.screen_y))
             .clamp(1.0, 2.5);
     let rtl = OverlayI18n::global().is_rtl();
-    let counts = [0usize; 7];
-    let rows = build_root_rows(inst, &counts);
+    let rows = build_root_rows(inst, counts);
     let metrics = compute_root_layout(rows, ui_scale, rtl);
     let work = query_work_area_for_rect(RectI::from_xywh(
         inst.context_menu.screen_x,
@@ -762,7 +793,7 @@ pub fn sync_pin_context_menu(inst: &mut PinHostInstance) -> Result<(), String> {
     )?;
 
     if inst.context_menu.active_submenu.visible {
-        let _ = sync_pin_context_submenu(inst, rect);
+        let _ = sync_pin_context_submenu(inst, rect, counts);
     } else {
         hide_native_window(
             &format!("pin_submenu_{}", inst.pin_id),
@@ -772,7 +803,11 @@ pub fn sync_pin_context_menu(inst: &mut PinHostInstance) -> Result<(), String> {
     Ok(())
 }
 
-fn sync_pin_context_submenu(inst: &mut PinHostInstance, parent_rect: RectI) -> Result<(), String> {
+fn sync_pin_context_submenu(
+    inst: &mut PinHostInstance,
+    parent_rect: RectI,
+    counts: &[usize; 7],
+) -> Result<(), String> {
     let kind = inst.context_menu.active_submenu.kind;
     if !inst.context_menu.active_submenu.visible || kind == PinSubmenuKind::None {
         hide_native_window(
@@ -784,8 +819,7 @@ fn sync_pin_context_submenu(inst: &mut PinHostInstance, parent_rect: RectI) -> R
     let ui_scale =
         compute_effective_ui_scale_for_point((parent_rect.left, parent_rect.top)).clamp(1.0, 2.5);
     let rtl = OverlayI18n::global().is_rtl();
-    let counts = [0usize; 7];
-    let rows = build_submenu_rows(inst, kind, &counts);
+    let rows = build_submenu_rows(inst, kind, counts);
     let metrics = compute_submenu_layout(rows, ui_scale);
     let work = query_work_area_for_rect(parent_rect);
     let anchor_y = inst.context_menu.active_submenu.rect.top.max(parent_rect.top);
@@ -995,6 +1029,7 @@ fn draw_menu_rows_d2d(
 fn dispatch_menu_action(pin_id: u64, action: MenuActionKind) {
     match action {
         MenuActionKind::Separator | MenuActionKind::OpenSubmenu(_) => {}
+        MenuActionKind::ToggleAlwaysOnTop => toggle_pin_always_on_top(pin_id),
         MenuActionKind::ToggleLock => toggle_pin_lock(pin_id),
         MenuActionKind::ToggleClickThrough => toggle_pin_click_through(pin_id),
         MenuActionKind::ToggleFold => toggle_pin_fold(pin_id),
@@ -1071,8 +1106,9 @@ unsafe extern "system" fn pin_context_menu_wnd_proc(
                         drop(reg);
                         set_pin_opacity(pin_id, op);
                         let mut reg2 = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+                        let counts2 = collect_group_counts_locked(&reg2.instances);
                         if let Some(inst2) = reg2.instances.get_mut(&pin_id) {
-                            let _ = sync_pin_context_menu(inst2);
+                            let _ = sync_pin_context_menu_with_counts(inst2, &counts2);
                         }
                         return LRESULT(0);
                     }
@@ -1109,7 +1145,7 @@ unsafe extern "system" fn pin_context_menu_wnd_proc(
                         }
                     }
                     if changed {
-                        let _ = sync_pin_context_menu(inst);
+                        let _ = sync_pin_context_menu_with_counts(inst, &counts);
                     }
                 }
             }
@@ -1118,13 +1154,14 @@ unsafe extern "system" fn pin_context_menu_wnd_proc(
         WM_MOUSELEAVE => {
             if let Some(pin_id) = lookup_pin_id_by_hwnd(hwnd) {
                 let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+                let counts = collect_group_counts_locked(&reg.instances);
                 if let Some(inst) = reg.instances.get_mut(&pin_id)
                     && (inst.context_menu.hovered_header.is_some()
                         || inst.context_menu.hovered_item.is_some())
                 {
                     inst.context_menu.hovered_header = None;
                     inst.context_menu.hovered_item = None;
-                    let _ = sync_pin_context_menu(inst);
+                    let _ = sync_pin_context_menu_with_counts(inst, &counts);
                 }
             }
             LRESULT(0)
@@ -1162,8 +1199,9 @@ unsafe extern "system" fn pin_context_menu_wnd_proc(
                         drop(reg);
                         set_pin_opacity(pin_id, op);
                         let mut reg2 = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+                        let counts2 = collect_group_counts_locked(&reg2.instances);
                         if let Some(inst2) = reg2.instances.get_mut(&pin_id) {
-                            let _ = sync_pin_context_menu(inst2);
+                            let _ = sync_pin_context_menu_with_counts(inst2, &counts2);
                         }
                     }
                 }
@@ -1260,8 +1298,9 @@ unsafe extern "system" fn pin_context_menu_wnd_proc(
                 if let Some(op) = new_op {
                     set_pin_opacity(pin_id, op);
                     let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+                    let counts = collect_group_counts_locked(&reg.instances);
                     if let Some(inst) = reg.instances.get_mut(&pin_id) {
-                        let _ = sync_pin_context_menu(inst);
+                        let _ = sync_pin_context_menu_with_counts(inst, &counts);
                     }
                 }
             }
@@ -1351,7 +1390,7 @@ unsafe extern "system" fn pin_context_submenu_wnd_proc(
                     if inst.context_menu.active_submenu.hovered_index != hi {
                         inst.context_menu.active_submenu.hovered_index = hi;
                         let parent_rc = inst.context_menu.active_submenu.rect;
-                        let _ = sync_pin_context_submenu(inst, parent_rc);
+                        let _ = sync_pin_context_submenu(inst, parent_rc, &counts);
                     }
                 }
             }
@@ -1442,5 +1481,52 @@ unsafe extern "system" fn pin_context_submenu_wnd_proc(
             LRESULT(0)
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::capture::pin_windows::build_pin_host_instance;
+    use t3k_graphics::{ImageBuf, PixelFormat};
+
+    #[test]
+    fn context_menu_root_decouples_always_on_top_and_lock_with_real_group_counts() {
+        let img = ImageBuf::new_zeroed(32, 32, PixelFormat::Bgra8Straight).unwrap();
+        let mut inst = build_pin_host_instance(
+            77,
+            RectI::from_xywh(100, 100, 32, 32),
+            96,
+            1.0,
+            1.0,
+            false,
+            true,
+            false,
+            "2".to_string(),
+            String::new(),
+            "ctx_test".to_string(),
+            img,
+            OverlayThemeHub::global().current_floating_style(),
+        );
+        inst.always_on_top = false;
+        let counts = [0, 1, 4, 0, 0, 0, 0];
+        let rows = build_root_rows(&inst, &counts);
+        let top_row = rows
+            .iter()
+            .find(|r| matches!(r.action, MenuActionKind::ToggleAlwaysOnTop))
+            .expect("ToggleAlwaysOnTop row");
+        assert_eq!(top_row.shortcut, "P");
+        assert!(!top_row.checked);
+        let lock_row = rows
+            .iter()
+            .find(|r| matches!(r.action, MenuActionKind::ToggleLock))
+            .expect("ToggleLock row");
+        assert_eq!(lock_row.shortcut, "L");
+        assert!(lock_row.checked);
+        let group_row = rows
+            .iter()
+            .find(|r| matches!(r.action, MenuActionKind::OpenSubmenu(PinSubmenuKind::Group)))
+            .expect("Group submenu row");
+        assert_eq!(group_row.shortcut, "4");
     }
 }

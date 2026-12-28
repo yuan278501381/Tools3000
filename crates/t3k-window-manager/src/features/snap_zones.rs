@@ -758,17 +758,45 @@ mod win_impl {
             cfg: &WindowKitConfig,
             trace_id: &str,
         ) -> bool {
-            let fg = resolve_foreground_or_target_hwnd();
+            self.move_window_relative(HWND::default(), delta, cfg, trace_id)
+        }
+
+        /// 将指定 HWND（或空时回退当前前台窗）循环移至下一个 (+1) 或上一个 (-1) 分区
+        pub fn move_window_relative(
+            &mut self,
+            hwnd: HWND,
+            delta: i32,
+            cfg: &WindowKitConfig,
+            trace_id: &str,
+        ) -> bool {
+            self.move_window_relative_inner(hwnd, delta, cfg, trace_id, false)
+        }
+
+        pub(super) fn move_window_relative_inner(
+            &mut self,
+            hwnd: HWND,
+            delta: i32,
+            cfg: &WindowKitConfig,
+            trace_id: &str,
+            allow_self_pid_in_test: bool,
+        ) -> bool {
+            let target = if !hwnd.0.is_null() {
+                hwnd
+            } else {
+                resolve_foreground_or_target_hwnd()
+            };
             let excluded = cfg.combined_excluded_apps(&cfg.snap_zones.excluded_apps);
-            if fg.0.is_null() || !is_manageable_window(fg, false, &excluded) {
+            if target.0.is_null()
+                || (!allow_self_pid_in_test && !is_manageable_window(target, false, &excluded))
+            {
                 return false;
             }
             let monitors = enumerate_monitors();
-            let Some(mon) = monitor_for_hwnd(fg, &monitors) else {
+            let Some(mon) = monitor_for_hwnd(target, &monitors) else {
                 return false;
             };
             let desktop_id = if cfg.snap_zones.per_virtual_desktop {
-                resolve_window_or_current_desktop_id(fg)
+                resolve_window_or_current_desktop_id(target)
             } else {
                 None
             };
@@ -782,7 +810,7 @@ mod win_impl {
                 return false;
             }
     
-            let key = fg.0 as isize;
+            let key = target.0 as isize;
             let current = self.current_zone_by_hwnd.get(&key).copied();
             let next_pos = match current {
                 Some(cur_idx) => {
@@ -801,7 +829,7 @@ mod win_impl {
                 }
             };
             let target_zone = &zones[next_pos];
-            self.snap_hwnd_to_zone_rect(fg, target_zone.index, target_zone.rect, cfg, trace_id)
+            self.snap_hwnd_to_zone_rect(target, target_zone.index, target_zone.rect, cfg, trace_id)
         }
     
         /// Action 7: 将当前前台窗口精准停靠到 0-based 指定分区索引
@@ -811,17 +839,45 @@ mod win_impl {
             cfg: &WindowKitConfig,
             trace_id: &str,
         ) -> bool {
-            let fg = resolve_foreground_or_target_hwnd();
+            self.move_window_to_zone_index(HWND::default(), zone_index, cfg, trace_id)
+        }
+
+        /// 将指定 HWND（或空时回退当前前台窗）精准停靠到 0-based 指定分区索引
+        pub fn move_window_to_zone_index(
+            &mut self,
+            hwnd: HWND,
+            zone_index: usize,
+            cfg: &WindowKitConfig,
+            trace_id: &str,
+        ) -> bool {
+            self.move_window_to_zone_index_inner(hwnd, zone_index, cfg, trace_id, false)
+        }
+
+        pub(super) fn move_window_to_zone_index_inner(
+            &mut self,
+            hwnd: HWND,
+            zone_index: usize,
+            cfg: &WindowKitConfig,
+            trace_id: &str,
+            allow_self_pid_in_test: bool,
+        ) -> bool {
+            let target = if !hwnd.0.is_null() {
+                hwnd
+            } else {
+                resolve_foreground_or_target_hwnd()
+            };
             let excluded = cfg.combined_excluded_apps(&cfg.snap_zones.excluded_apps);
-            if fg.0.is_null() || !is_manageable_window(fg, false, &excluded) {
+            if target.0.is_null()
+                || (!allow_self_pid_in_test && !is_manageable_window(target, false, &excluded))
+            {
                 return false;
             }
             let monitors = enumerate_monitors();
-            let Some(mon) = monitor_for_hwnd(fg, &monitors) else {
+            let Some(mon) = monitor_for_hwnd(target, &monitors) else {
                 return false;
             };
             let desktop_id = if cfg.snap_zones.per_virtual_desktop {
-                resolve_window_or_current_desktop_id(fg)
+                resolve_window_or_current_desktop_id(target)
             } else {
                 None
             };
@@ -834,22 +890,48 @@ mod win_impl {
             let Some(rect) = resolve_zone_by_index(&zones, zone_index) else {
                 return false;
             };
-            self.snap_hwnd_to_zone_rect(fg, zone_index, rect, cfg, trace_id)
+            self.snap_hwnd_to_zone_rect(target, zone_index, rect, cfg, trace_id)
         }
     
         /// Action 8: 将当前前台窗口从分区还原至停靠前原始大小与坐标
         pub fn restore_foreground_from_zone(&mut self, cfg: &WindowKitConfig, trace_id: &str) -> bool {
-            let fg = resolve_foreground_or_target_hwnd();
+            self.restore_window_from_zone(HWND::default(), cfg, trace_id)
+        }
+
+        /// 将指定 HWND（或空时回退当前前台窗）从分区还原至停靠前原始大小与坐标
+        pub fn restore_window_from_zone(
+            &mut self,
+            hwnd: HWND,
+            cfg: &WindowKitConfig,
+            trace_id: &str,
+        ) -> bool {
+            self.restore_window_from_zone_inner(hwnd, cfg, trace_id, false)
+        }
+
+        pub(super) fn restore_window_from_zone_inner(
+            &mut self,
+            hwnd: HWND,
+            cfg: &WindowKitConfig,
+            trace_id: &str,
+            allow_self_pid_in_test: bool,
+        ) -> bool {
+            let target = if !hwnd.0.is_null() {
+                hwnd
+            } else {
+                resolve_foreground_or_target_hwnd()
+            };
             let excluded = cfg.combined_excluded_apps(&cfg.snap_zones.excluded_apps);
-            if fg.0.is_null() || !is_manageable_window(fg, false, &excluded) {
+            if target.0.is_null()
+                || (!allow_self_pid_in_test && !is_manageable_window(target, false, &excluded))
+            {
                 return false;
             }
-            let key = fg.0 as isize;
+            let key = target.0 as isize;
             self.current_zone_by_hwnd.remove(&key);
             let Some(orig) = self.pre_snap_rects.remove(&key) else {
                 return false;
             };
-            let ok = place_window_visual_rect(fg, orig);
+            let ok = place_window_visual_rect(target, orig);
             if ok {
                 wk_info!(
                     trace_id,
@@ -1368,5 +1450,124 @@ mod tests {
         assert!(mgr.take_pending_layout_sync());
         assert!(!mgr.take_pending_layout_sync());
         assert!(!HOOK_SNAP_OVERLAY_VISIBLE.load(Ordering::Acquire));
+    }
+
+    #[cfg(feature = "windows-pal")]
+    #[test]
+    fn explicit_target_snap_move_and_restore_work_for_non_foreground_window() {
+        use std::ffi::c_void;
+        use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+        use windows::Win32::UI::HiDpi::{
+            DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+            SetThreadDpiAwarenessContext,
+        };
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassExW, SWP_NOACTIVATE,
+            SWP_SHOWWINDOW, SetWindowPos, WNDCLASSEXW, WS_EX_APPWINDOW, WS_OVERLAPPEDWINDOW,
+        };
+        use windows::core::PCWSTR;
+
+        struct DpiCtxGuard(DPI_AWARENESS_CONTEXT);
+        impl Drop for DpiCtxGuard {
+            fn drop(&mut self) {
+                unsafe {
+                    let _ = SetThreadDpiAwarenessContext(self.0);
+                }
+            }
+        }
+        let _dpi_guard = DpiCtxGuard(unsafe {
+            SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
+        });
+
+        unsafe extern "system" fn test_wnd_proc(
+            h: HWND,
+            m: u32,
+            w: WPARAM,
+            l: LPARAM,
+        ) -> LRESULT {
+            unsafe { DefWindowProcW(h, m, w, l) }
+        }
+
+        let cls = crate::core::win_utils::to_wide("T3kSnapTargetTestWnd");
+        let title = crate::core::win_utils::to_wide("SnapTargetTest");
+        let hinst = unsafe { GetModuleHandleW(None) }.unwrap_or_default();
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(test_wnd_proc),
+            hInstance: hinst.into(),
+            lpszClassName: PCWSTR(cls.as_ptr()),
+            ..Default::default()
+        };
+        unsafe {
+            let _ = RegisterClassExW(&wc);
+        }
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WS_EX_APPWINDOW,
+                PCWSTR(cls.as_ptr()),
+                PCWSTR(title.as_ptr()),
+                WS_OVERLAPPEDWINDOW,
+                160,
+                140,
+                420,
+                320,
+                None,
+                None,
+                Some(hinst.into()),
+                None,
+            )
+        }
+        .expect("create snap target window");
+        unsafe {
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                160,
+                140,
+                420,
+                320,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+        }
+        struct Cleanup(HWND);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                unsafe {
+                    let _ = DestroyWindow(self.0);
+                }
+            }
+        }
+        let _guard = Cleanup(hwnd);
+
+        let mut cfg = WindowKitConfig {
+            enabled: true,
+            ui_lang: "en-US".to_string(),
+            ..Default::default()
+        };
+        cfg.features.snap_zones = true;
+
+        let mut mgr = SnapZonesManager::new();
+        let orig_vis = get_window_visual_rect(hwnd).expect("orig visual rect");
+        // 生产公开接口对同进程自身窗口保持过滤拦截
+        assert!(!mgr.move_window_to_zone_index(hwnd, 0, &cfg, "snap_self_guard"));
+        // 显式非前台目标 HWND 绕过 GetForegroundWindow() 锁定，直接搬移/顺移/还原
+        assert!(mgr.move_window_to_zone_index_inner(hwnd, 0, &cfg, "snap_test", true));
+        let snapped_vis = get_window_visual_rect(hwnd).expect("snapped visual rect");
+        assert_ne!(
+            snapped_vis, orig_vis,
+            "explicit target window must move to zone 0 even without SetForegroundWindow"
+        );
+
+        assert!(mgr.move_window_relative_inner(hwnd, 1, &cfg, "snap_test", true));
+        let next_vis = get_window_visual_rect(hwnd).expect("next visual rect");
+        assert_ne!(
+            next_vis, snapped_vis,
+            "move_window_relative(+1) must move explicit target to zone 1"
+        );
+
+        assert!(mgr.restore_window_from_zone_inner(hwnd, &cfg, "snap_test", true));
+        let restored_vis = get_window_visual_rect(hwnd).expect("restored visual rect");
+        assert_eq!(restored_vis, orig_vis);
+        let _ = std::ptr::null::<c_void>();
     }
 }

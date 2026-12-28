@@ -30,10 +30,10 @@ use t3k_overlays::{
 };
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GWL_EXSTYLE, GetWindowLongPtrW, HWND_TOPMOST, IDC_ARROW, IDC_CROSS, IsWindow,
-    IsWindowVisible, KillTimer, SW_HIDE, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos,
-    ShowWindow, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT,
+    GWL_EXSTYLE, GetForegroundWindow, GetWindowLongPtrW, HWND_TOPMOST, IDC_ARROW, IDC_CROSS,
+    IsWindow, IsWindowVisible, KillTimer, SW_HIDE, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT,
 };
 
 use crate::ipc_client::OverlayIpcClient;
@@ -120,6 +120,8 @@ pub struct ScreenAnnotatorHostOverlay {
     pub status_feedback: Option<(String, u64)>,
     pub passthrough_on_empty: bool,
     pub active_pen_pressure: Option<f32>,
+    pub(crate) pending_foreground_claim: bool,
+    pub(crate) foreground_claim_count: u32,
 }
 
 impl Default for ScreenAnnotatorHostOverlay {
@@ -171,6 +173,8 @@ impl Default for ScreenAnnotatorHostOverlay {
             status_feedback: None,
             passthrough_on_empty: false,
             active_pen_pressure: None,
+            pending_foreground_claim: false,
+            foreground_claim_count: 0,
         }
     }
 }
@@ -248,6 +252,7 @@ impl ScreenAnnotatorHostOverlay {
                 return next;
             }
             self.sync_canvas_ex_style(false);
+            self.pending_foreground_claim = true;
             let _ = self.render_canvas();
             if self.show_toolbar {
                 let _ = self.render_toolbar();
@@ -261,6 +266,7 @@ impl ScreenAnnotatorHostOverlay {
         } else {
             if next == AnnotatorMode::Drawing {
                 self.sync_canvas_ex_style(false);
+                self.pending_foreground_claim = true;
             } else {
                 self.sync_canvas_ex_style(true);
             }
@@ -301,6 +307,9 @@ impl ScreenAnnotatorHostOverlay {
 
         let passthrough = next == AnnotatorMode::Passthrough;
         self.sync_canvas_ex_style(passthrough);
+        if !passthrough {
+            self.pending_foreground_claim = true;
+        }
         let _ = self.render_canvas();
         if self.show_toolbar {
             let _ = self.render_toolbar();
@@ -325,6 +334,7 @@ impl ScreenAnnotatorHostOverlay {
 
     fn cleanup_on_exit(&mut self) {
         self.passthrough_on_empty = false;
+        self.pending_foreground_claim = false;
         self.active_pen_pressure = None;
         self.is_editing_text = false;
         self.editing_stroke_id = None;
@@ -1074,6 +1084,11 @@ impl ScreenAnnotatorHostOverlay {
     pub fn render_canvas(&mut self) -> Result<(), String> {
         let rect = self.safe_canvas_rect;
         let passthrough = self.effective_mode() == AnnotatorMode::Passthrough;
+        let was_visible = self.hwnd_raw != 0
+            && unsafe { IsWindowVisible(HWND(self.hwnd_raw as *mut c_void)).as_bool() };
+        let entering_drawing =
+            !passthrough && (self.pending_foreground_claim || (!cfg!(test) && !was_visible));
+
         let hwnd = ensure_layered_popup_window(
             &mut self.hwnd_raw,
             CLASS_SCREEN_ANNOTATOR,
@@ -1100,11 +1115,39 @@ impl ScreenAnnotatorHostOverlay {
                 render_annotator_scene_d2d(gfx, rt, &scene, palette, i18n);
             },
         );
-        if !cfg!(test) && !passthrough {
+        self.pending_foreground_claim = false;
+        let raise_toolbar_topmost = |tb_raw: usize| {
+            if tb_raw == 0 {
+                return;
+            }
+            let tb = HWND(tb_raw as *mut c_void);
             unsafe {
-                let _ = SetForegroundWindow(hwnd);
+                if IsWindow(Some(tb)).as_bool() && IsWindowVisible(tb).as_bool() {
+                    let _ = SetWindowPos(
+                        tb,
+                        Some(HWND_TOPMOST),
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                    );
+                }
+            }
+        };
+        if entering_drawing {
+            let fg_is_canvas = unsafe { GetForegroundWindow() == hwnd };
+            if !fg_is_canvas {
+                self.foreground_claim_count = self.foreground_claim_count.saturating_add(1);
+                if !cfg!(test) {
+                    raise_toolbar_topmost(self.toolbar_hwnd_raw);
+                    let _ = crate::native_win::claim_modal_overlay_foreground(hwnd);
+                    raise_toolbar_topmost(self.toolbar_hwnd_raw);
+                }
             }
         }
+        // 只要工具栏可见，保证其 Z-Order 恒浮于画布上方，绝不因画布提升/重绘反超遮挡
+        raise_toolbar_topmost(self.toolbar_hwnd_raw);
         res
     }
 
@@ -1144,7 +1187,7 @@ impl ScreenAnnotatorHostOverlay {
             rect,
             false,
             true,
-            true,
+            false, // WDA_NONE：对齐 main:ScreenAnnotatorOverlay.cpp:81，允许截图/录屏捕获画板与工具栏
             0,
         )?;
         sync_window_ime_enabled(hwnd, false);
@@ -1575,6 +1618,16 @@ mod tests {
                 "Annotator canvas must NOT exclude annotations from capture/screenshots"
             );
         }
+        if host.toolbar_hwnd_raw != 0 {
+            let tb_hwnd = HWND(host.toolbar_hwnd_raw as *mut c_void);
+            let mut tb_affinity: u32 = 0;
+            if unsafe { GetWindowDisplayAffinity(tb_hwnd, &mut tb_affinity) }.is_ok() {
+                assert_ne!(
+                    tb_affinity, WDA_EXCLUDEFROMCAPTURE.0,
+                    "Annotator toolbar must stay WDA_NONE and never set WDA_EXCLUDEFROMCAPTURE"
+                );
+            }
+        }
 
         // 切到 Passthrough 后应当加上 WS_EX_TRANSPARENT，但仍允许截图捕获标注内容
         assert_eq!(host.toggle_passthrough(), AnnotatorMode::Passthrough);
@@ -1584,6 +1637,76 @@ mod tests {
         if unsafe { GetWindowDisplayAffinity(hwnd, &mut pass_affinity) }.is_ok() {
             assert_ne!(pass_affinity, WDA_EXCLUDEFROMCAPTURE.0);
         }
+
+        host.dismiss();
+        crate::native_win::destroy_native_window("screen_annotator", &mut host.hwnd_raw);
+        crate::native_win::destroy_native_window("annotator_toolbar", &mut host.toolbar_hwnd_raw);
+    }
+
+    #[test]
+    fn annotator_toolbar_escape_dismisses_active_annotator() {
+        use windows::Win32::Foundation::{LPARAM, WPARAM};
+        use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
+        use windows::Win32::UI::WindowsAndMessaging::WM_KEYDOWN;
+
+        let _ui_guard = crate::native_win::lock_test_ui();
+        {
+            let mut g = global_screen_annotator().lock().unwrap();
+            g.update_virtual_desktop(RectI::new(0, 0, 1920, 1080));
+            assert_eq!(g.toggle(), AnnotatorMode::Drawing);
+            assert_ne!(g.toolbar_hwnd_raw, 0);
+        }
+        let tb_hwnd = HWND(global_screen_annotator().lock().unwrap().toolbar_hwnd_raw as *mut c_void);
+        unsafe {
+            let _ = input::annotator_toolbar_wnd_proc(
+                tb_hwnd,
+                WM_KEYDOWN,
+                WPARAM(VK_ESCAPE.0 as usize),
+                LPARAM(0),
+            );
+        }
+        let mut g = global_screen_annotator().lock().unwrap();
+        assert_eq!(g.inner.mode(), AnnotatorMode::Inactive);
+        crate::native_win::destroy_native_window("screen_annotator", &mut g.hwnd_raw);
+        crate::native_win::destroy_native_window("annotator_toolbar", &mut g.toolbar_hwnd_raw);
+    }
+
+    #[test]
+    fn annotator_canvas_redraw_claims_foreground_once_on_entry_and_keeps_toolbar_above_canvas() {
+        use windows::Win32::UI::WindowsAndMessaging::{GW_HWNDNEXT, GetWindow};
+
+        let _ui_guard = crate::native_win::lock_test_ui();
+        let mut host = ScreenAnnotatorHostOverlay::default();
+        host.update_virtual_desktop(RectI::new(0, 0, 1920, 1080));
+        assert_eq!(host.toggle(), AnnotatorMode::Drawing);
+        let claims_on_entry = host.foreground_claim_count;
+        assert_eq!(claims_on_entry, 1);
+
+        // 连续多次画布重绘：不应重复触发授焦，且工具栏恒在画布之上
+        for _ in 0..3 {
+            let _ = host.render_canvas();
+        }
+        assert_eq!(host.foreground_claim_count, claims_on_entry);
+
+        // 校验 Z-Order 链上 toolbar 排在 canvas 之前（即浮于画布上方）
+        let canvas_hwnd = HWND(host.hwnd_raw as *mut c_void);
+        let toolbar_hwnd = HWND(host.toolbar_hwnd_raw as *mut c_void);
+        let mut toolbar_above_canvas = false;
+        let mut cur = toolbar_hwnd;
+        for _ in 0..64 {
+            cur = unsafe { GetWindow(cur, GW_HWNDNEXT) }.unwrap_or_default();
+            if cur.0.is_null() {
+                break;
+            }
+            if cur == canvas_hwnd {
+                toolbar_above_canvas = true;
+                break;
+            }
+        }
+        assert!(
+            toolbar_above_canvas,
+            "toolbar must stay above annotator canvas in Win32 Z-Order"
+        );
 
         host.dismiss();
         crate::native_win::destroy_native_window("screen_annotator", &mut host.hwnd_raw);

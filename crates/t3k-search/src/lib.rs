@@ -61,7 +61,10 @@ pub use matcher::{
     lookup_hanzi_primary_pinyin, match_word_boundary_prefix, score_text_relevance,
     score_word_boundary_match,
 };
-pub use module::{SearchFeatureModule, SearchSettingsSnapshot};
+pub use module::{
+    SearchDemandStartHook, SearchFeatureModule, SearchSettingsSnapshot,
+    exchange_running_service_action, set_global_demand_start_hook,
+};
 pub use query_utils::{
     ParsedQuickPrefix, QueryPrefixKind, ResultTypeSyncPatch, ResultTypeSyncState,
     ViewportFilterOptions, any_query_token, default_pinyin_enabled_for_ui_language,
@@ -507,5 +510,53 @@ mod tests {
         assert_eq!(data["status"], json!("ready"));
         assert_eq!(data["results"][0]["name"], json!("42"));
         assert_eq!(transport.start_calls.load(Ordering::Acquire), 0);
+
+        // openViewport 本地前缀零唤醒返回 ready，math 在 autoStart=false 时降级 local_offline 返回 results，fetchViewportPage 离线返回 stale
+        let vp_local = reg.dispatch_rpc(&RpcRequest {
+            method: "search.openViewport".to_string(),
+            trace_id: "s-vp-local".to_string(),
+            payload: json!({ "query": "cmd:settings", "limit": 10 }),
+        });
+        assert!(vp_local.ok);
+        assert_eq!(vp_local.data.unwrap()["status"], json!("ready"));
+        assert_eq!(transport.start_calls.load(Ordering::Acquire), 0);
+
+        let vp = reg.dispatch_rpc(&RpcRequest {
+            method: "search.openViewport".to_string(),
+            trace_id: "s-vp".to_string(),
+            payload: json!({ "query": "10 + 5", "limit": 10, "autoStart": false }),
+        });
+        assert!(vp.ok);
+        let vp_data = vp.data.unwrap();
+        assert_eq!(vp_data["status"], json!("ready"));
+        assert_eq!(vp_data["sessionMode"], json!("local_offline"));
+        assert_eq!(vp_data["results"][0]["name"], json!("15"));
+        assert_eq!(transport.start_calls.load(Ordering::Acquire), 0);
+
+        let page = reg.dispatch_rpc(&RpcRequest {
+            method: "search.fetchViewportPage".to_string(),
+            trace_id: "s-page".to_string(),
+            payload: json!({ "generation": 1, "offset": 0, "limit": 20 }),
+        });
+        assert!(page.ok);
+        assert_eq!(page.data.unwrap()["stale"], json!(true));
+
+        // recordSearch / getSearchHistory 返回 { search, searchCount, lastSearchDate }
+        let _ = reg.dispatch_rpc(&RpcRequest {
+            method: "search.recordSearch".to_string(),
+            trace_id: "s-rec".to_string(),
+            payload: json!({ "query": "cargo.toml" }),
+        });
+        let hist = reg.dispatch_rpc(&RpcRequest {
+            method: "search.getSearchHistory".to_string(),
+            trace_id: "s-hist".to_string(),
+            payload: json!({}),
+        });
+        assert!(hist.ok);
+        let h_items = hist.data.unwrap()["history"].as_array().cloned().unwrap();
+        assert_eq!(h_items.len(), 1);
+        assert_eq!(h_items[0]["search"], json!("cargo.toml"));
+        assert_eq!(h_items[0]["searchCount"], json!(1));
+        assert!(h_items[0]["lastSearchDate"].as_i64().is_some());
     }
 }

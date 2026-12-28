@@ -16,11 +16,14 @@ use std::mem::size_of;
 use std::os::windows::ffi::OsStrExt;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use t3k_graphics::{ImageBuf, PixelFormat};
+use t3k_system::resource_profile::{
+    AdaptiveResourceBudgets, HostHardwareSnapshot, ResourceProfileSnapshot,
+};
 use t3k_ipc::{
     FRAME_PIXEL_FORMAT_BGRA8, FrameShmHeader, InputStreamRingView, InputStreamSlot,
     SharedInputCoherenceBlock, SharedMemoryMapping, input_stream_shm_name,
@@ -39,6 +42,99 @@ use windows::Win32::System::Memory::{
 use windows::core::PCWSTR;
 
 use crate::theme_sync::OverlayThemeHub;
+
+pub type TrimMemoryHook = Arc<dyn Fn() + Send + Sync>;
+pub type ResourceProfileHook = Arc<dyn Fn(&ResourceProfileSnapshot) + Send + Sync>;
+
+static P3_RESOURCE_PROFILE: OnceLock<RwLock<ResourceProfileSnapshot>> = OnceLock::new();
+static P3_TRIM_MEMORY_REQUESTED: AtomicBool = AtomicBool::new(false);
+static P3_TRIM_MEMORY_HOOKS: OnceLock<Mutex<Vec<TrimMemoryHook>>> = OnceLock::new();
+static P3_RESOURCE_PROFILE_HOOKS: OnceLock<Mutex<Vec<ResourceProfileHook>>> = OnceLock::new();
+
+fn p3_resource_profile_slot() -> &'static RwLock<ResourceProfileSnapshot> {
+    P3_RESOURCE_PROFILE.get_or_init(|| {
+        let hw = HostHardwareSnapshot::probe_base();
+        let app_data_on_hdd = hw.system_drive_rotational;
+        RwLock::new(ResourceProfileSnapshot::from_hardware(&hw, app_data_on_hdd))
+    })
+}
+
+/// 读取当前 P3 进程缓存的硬件自适应资源档位快照。
+pub fn current_resource_profile_snapshot() -> ResourceProfileSnapshot {
+    p3_resource_profile_slot()
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_else(|p| p.into_inner().clone())
+}
+
+/// 读取当前 P3 进程生效的资源预算阈值（含 `overlay_compositor_idle_release_ms` 等）。
+pub fn current_resource_profile_budgets() -> AdaptiveResourceBudgets {
+    current_resource_profile_snapshot().budgets
+}
+
+/// 读取 DComp / D3D11 合成器闲置释放阈值（毫秒：15_000 / 25_000 / 45_000）。
+pub fn overlay_compositor_idle_release_ms() -> u64 {
+    u64::from(current_resource_profile_budgets().overlay_compositor_idle_release_ms)
+}
+
+/// 查询当前宿主是否命中旋转磁盘（HDD）零换页护栏。
+#[allow(dead_code)]
+pub fn is_system_drive_rotational() -> bool {
+    let snap = current_resource_profile_snapshot();
+    snap.hardware.system_drive_rotational
+        || snap.app_data_on_hdd
+        || snap.budgets.hdd_pagefile_guard_active
+}
+
+/// 注册 P3 资源档位更新回调（`system:resourceProfile` 到达时由 IPC 线程触发）。
+pub fn register_resource_profile_hook(hook: ResourceProfileHook) {
+    let slot = P3_RESOURCE_PROFILE_HOOKS.get_or_init(|| Mutex::new(Vec::new()));
+    if let Ok(mut g) = slot.lock() {
+        g.push(hook);
+    }
+}
+
+/// 注册 P3 冷清理回调（`perf:trimMemoryRequested` 到达时触发）。
+pub fn register_trim_memory_hook(hook: TrimMemoryHook) {
+    let slot = P3_TRIM_MEMORY_HOOKS.get_or_init(|| Mutex::new(Vec::new()));
+    if let Ok(mut g) = slot.lock() {
+        g.push(hook);
+    }
+}
+
+/// 原子消费挂起的冷清理请求标志。
+pub fn take_trim_memory_requested() -> bool {
+    P3_TRIM_MEMORY_REQUESTED.swap(false, Ordering::AcqRel)
+}
+
+/// 解析 P1 下发的 `system:resourceProfile` 载荷并刷新进程级缓存与回调。
+pub fn apply_resource_profile_payload(payload: &Value) -> Option<ResourceProfileSnapshot> {
+    let snap = ResourceProfileSnapshot::from_ipc_payload(payload)?;
+    if let Ok(mut g) = p3_resource_profile_slot().write() {
+        *g = snap.clone();
+    }
+    if let Some(slot) = P3_RESOURCE_PROFILE_HOOKS.get()
+        && let Ok(g) = slot.lock()
+    {
+        for hook in g.iter() {
+            hook(&snap);
+        }
+    }
+    Some(snap)
+}
+
+/// 触发一次 P3 冷清理信号并唤醒 P3 主 UI 消息泵线程。
+pub fn trigger_trim_memory_requested() {
+    P3_TRIM_MEMORY_REQUESTED.store(true, Ordering::Release);
+    if let Some(slot) = P3_TRIM_MEMORY_HOOKS.get()
+        && let Ok(g) = slot.lock()
+    {
+        for hook in g.iter() {
+            hook();
+        }
+    }
+    crate::ipc_dispatch::wake_main_ui_thread();
+}
 
 /// 从 P1 BGRA 共享内存段零拷贝读取的帧元数据与像素载荷。
 #[allow(dead_code)]
@@ -420,7 +516,7 @@ where
                 });
                 i += 1;
             }
-            "--file-locksmith" => {
+            "--file-locksmith" | "--locksmith" => {
                 if i + 1 < list.len() && !list[i + 1].starts_with("--") {
                     out.file_locksmith_path = Some(list[i + 1].clone());
                     i += 2;
@@ -429,8 +525,11 @@ where
                     i += 1;
                 }
             }
-            s if s.starts_with("--file-locksmith=") => {
-                let val = s.trim_start_matches("--file-locksmith=");
+            s if s.starts_with("--file-locksmith=") || s.starts_with("--locksmith=") => {
+                let val = s
+                    .strip_prefix("--file-locksmith=")
+                    .or_else(|| s.strip_prefix("--locksmith="))
+                    .unwrap_or("");
                 out.file_locksmith_path = Some(val.to_string());
                 i += 1;
             }
@@ -576,6 +675,8 @@ impl OverlayIpcClient {
             "general",
             "ui",
             "host",
+            "system",
+            "perf",
         ] {
             register_target_handler(target, Arc::clone(&handler));
         }
@@ -713,6 +814,20 @@ pub fn handle_inbound_envelope(env: &HostEnvelope) {
         }
         "capabilities:changed" => {
             OverlayThemeHub::global().apply_capabilities_json(&env.payload);
+        }
+        "system:resourceProfile" | "system.resourceProfile" => {
+            if let Some(snap) = apply_resource_profile_payload(&env.payload) {
+                t3k_info!(
+                    "P3 applied system:resourceProfile tier={} overlay_idle_release_ms={} hdd_guard={}",
+                    snap.hardware.memory_tier().as_str(),
+                    snap.budgets.overlay_compositor_idle_release_ms,
+                    snap.budgets.hdd_pagefile_guard_active
+                );
+                crate::ipc_dispatch::wake_main_ui_thread();
+            }
+        }
+        "perf:trimMemoryRequested" | "perf.trimMemoryRequested" | "trimMemory" => {
+            trigger_trim_memory_requested();
         }
         "overlay.restoreLedger" => {
             if let Err(err) = crate::ledger_restore::restore_ledger_from_payload(&env.payload) {
@@ -985,5 +1100,80 @@ mod tests {
             r"--snapshot-phase3=D:\out\p3_eq",
         ]);
         assert_eq!(d.snapshot_phase3.as_deref(), Some(r"D:\out\p3_eq"));
+
+        let fl1 = parse_overlay_startup_args([
+            "Tools3000_Overlay.exe",
+            "--file-locksmith",
+            r"C:\Temp\a.txt",
+        ]);
+        assert_eq!(fl1.file_locksmith_path.as_deref(), Some(r"C:\Temp\a.txt"));
+
+        let fl2 = parse_overlay_startup_args([
+            "Tools3000_Overlay.exe",
+            "--locksmith",
+            r"C:\Temp\b.txt",
+        ]);
+        assert_eq!(fl2.file_locksmith_path.as_deref(), Some(r"C:\Temp\b.txt"));
+
+        let fl3 = parse_overlay_startup_args([
+            "Tools3000_Overlay.exe",
+            r"--locksmith=C:\Temp\c.txt",
+        ]);
+        assert_eq!(fl3.file_locksmith_path.as_deref(), Some(r"C:\Temp\c.txt"));
+    }
+
+    #[test]
+    fn resource_profile_and_trim_memory_events_update_p3_governance_state() {
+        use std::sync::atomic::AtomicUsize;
+        use t3k_system::resource_profile::MemoryTier;
+
+        let hook_hits = Arc::new(AtomicUsize::new(0));
+        let hook_hits_clone = Arc::clone(&hook_hits);
+        register_trim_memory_hook(Arc::new(move || {
+            hook_hits_clone.fetch_add(1, Ordering::Relaxed);
+        }));
+
+        let _ = take_trim_memory_requested();
+        handle_inbound_envelope(&HostEnvelope {
+            id: 101,
+            kind: "event".into(),
+            target: "system".into(),
+            method: "system:resourceProfile".into(),
+            payload: json!({
+                "hardware": {
+                    "memoryTier": "high_capacity",
+                    "totalMemoryGB": 32.0,
+                    "storageType": "hdd",
+                    "appDataOnHdd": true,
+                    "gpuClass": "discrete",
+                    "dedicatedVramMB": 8192
+                },
+                "budgets": {
+                    "overlayCompositorIdleReleaseMs": 45000,
+                    "overlayCompositorIdleReleaseSec": 45,
+                    "hddPagefileGuardActive": true,
+                    "gpuiMemoryPolicy": "warm_standby",
+                    "inpaintUseDirectMlGpu": true,
+                    "inpaintMaxInferSide": 1024
+                }
+            }),
+            trace_id: None,
+        });
+        let snap = current_resource_profile_snapshot();
+        assert_eq!(snap.hardware.memory_tier(), MemoryTier::HighCapacity);
+        assert_eq!(overlay_compositor_idle_release_ms(), 45_000);
+        assert!(is_system_drive_rotational());
+
+        handle_inbound_envelope(&HostEnvelope {
+            id: 102,
+            kind: "event".into(),
+            target: "perf".into(),
+            method: "perf:trimMemoryRequested".into(),
+            payload: json!({ "source": "settings" }),
+            trace_id: None,
+        });
+        assert!(take_trim_memory_requested());
+        assert!(!take_trim_memory_requested());
+        assert!(hook_hits.load(Ordering::Relaxed) >= 1);
     }
 }

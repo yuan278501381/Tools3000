@@ -17,7 +17,9 @@ pub mod note_and_group;
 pub mod translate_bar;
 
 pub use chrome_and_bar::{sync_pin_border_chrome, sync_pin_floating_bar, sync_pin_fold_peek_window};
-pub use context_menu::{hide_pin_context_menu_window, sync_pin_context_menu};
+pub use context_menu::hide_pin_context_menu_window;
+#[allow(unused_imports)]
+pub use context_menu::sync_pin_context_menu;
 #[allow(unused_imports)]
 pub use note_and_group::{
     mark_pin_note_popup_closed, refresh_global_group_bar_window, refresh_global_group_bar_window_ex,
@@ -32,12 +34,12 @@ use std::ffi::c_void;
 use std::mem::size_of;
 use std::sync::{Mutex, OnceLock};
 
-use t3k_capture_pin::{PinEscapeAction, resolve_pin_escape_action};
+use t3k_capture_pin::{PinEscapeAction, PinShortcutAction, resolve_pin_escape_action, resolve_pin_key_down};
 use t3k_graphics::{
     ColorF, ImageBuf, PixelFormat, RectF, RectI, VectorIconId, resize_area, resize_bilinear,
 };
 use windows::Win32::Foundation::{
-    GlobalFree, HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
+    GlobalFree, HANDLE, HGLOBAL, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
 };
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_PIXEL_FORMAT,
@@ -66,38 +68,47 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
     KEYEVENTF_KEYUP, MAPVK_VSC_TO_VK, MAPVK_VSC_TO_VK_EX, MapVirtualKeyW, SendInput,
     SetActiveWindow, SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VIRTUAL_KEY,
-    VK_CONTROL, VK_ESCAPE, VK_F2, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_MENU, VK_PROCESSKEY,
+    VK_CONTROL, VK_F2, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_MENU, VK_PROCESSKEY,
     VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, DefWindowProcW, GetCursorPos, GetForegroundWindow, GetWindowRect,
-    GetWindowThreadProcessId, IDC_IBEAM, IDC_SIZEALL, IsWindow, KillTimer, LoadCursorW,
-    MA_ACTIVATE, SC_CONTEXTHELP, SC_KEYMENU, SW_HIDE, SetCursor, SetForegroundWindow, SetTimer,
-    ShowWindow, WM_CLOSE, WM_CREATE, WM_DESTROY, WM_IME_CHAR, WM_IME_COMPOSITION,
-    WM_IME_ENDCOMPOSITION, WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION, WM_KEYDOWN,
-    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_RBUTTONUP, WM_SETFOCUS, WM_SYSCHAR, WM_SYSCOMMAND, WM_SYSKEYDOWN,
-    WM_SYSKEYUP, WM_TIMER,
+    BringWindowToTop, CreateWindowExW, DefWindowProcW, GetCursorPos, GetForegroundWindow,
+    GetSystemMetrics, GetWindowRect, GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST,
+    IDC_HAND, IDC_IBEAM, IDC_SIZEALL, IsWindow, KillTimer, LoadCursorW, MA_ACTIVATE,
+    SC_CONTEXTHELP, SC_KEYMENU, SM_REMOTESESSION, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SetCursor, SetForegroundWindow, SetTimer,
+    SetWindowDisplayAffinity, SetWindowPos, ShowWindow, WDA_EXCLUDEFROMCAPTURE, WM_CLOSE,
+    WM_CREATE, WM_DESTROY, WM_IME_CHAR, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION,
+    WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONUP,
+    WM_SETFOCUS, WM_SYSCHAR, WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
-use windows::core::Interface;
+use windows::core::{Interface, PCWSTR};
 
 use crate::capture::pin_windows::{
-    PinHostInstance, WM_APP_PIN_OCR_DONE, WM_APP_PIN_TRANSLATE_DONE, close_pin_window,
-    consume_pending_pin_ocr, consume_pending_pin_translate, copy_pin_ocr_or_image,
+    PinHostInstance, WM_APP_PIN_OCR_DONE, WM_APP_PIN_TRANSLATE_DONE, adjust_pin_opacity_by_delta,
+    adjust_pin_zoom_by_factor, annotate_pin_selected_text, assign_pin_to_group,
+    auto_group_ungrouped_pins, close_pin_window, consume_pending_pin_ocr,
+    consume_pending_pin_translate, copy_all_pin_ocr_text, copy_pin_ocr_or_image,
     flip_pin_horizontal, flip_pin_vertical, handle_pin_click_action, handle_pin_double_click,
     handle_pin_drag_end, handle_pin_drag_move_with_mods, handle_pin_edit_shortcut,
     handle_pin_f2_shortcut, handle_pin_middle_click, handle_pin_opacity_wheel_fine,
-    handle_pin_zoom_wheel_at, open_pin_context_menu, pin_registry, reset_pin_scale, rotate_pin_cw,
-    save_pin_image_to_disk, toggle_pin_fold, toggle_pin_grayscale, toggle_pin_invert,
-    toggle_pin_lock, toggle_pin_ocr_mode, toggle_pin_translate_bar, update_pin_fold_peek_hover,
-    update_pin_ocr_drag_selection,
+    handle_pin_zoom_wheel_at, navigate_pin_history, nudge_pin_position, open_pin_context_menu,
+    paste_pin_history_or_clipboard, pin_registry, redo_pin_markup, reset_pin_scale, rotate_pin_ccw,
+    rotate_pin_cw, save_pin_image_to_disk, select_all_pin_ocr_text, set_global_group_filter,
+    set_pin_opacity, start_pin_inplace_translate, toggle_pin_always_on_top,
+    toggle_pin_border_chrome, toggle_pin_click_through, toggle_pin_fold, toggle_pin_grayscale,
+    toggle_pin_invert, toggle_pin_ocr_mode, toggle_pin_translate_bar, undo_pin_markup,
+    update_pin_fold_peek_hover, update_pin_ocr_drag_selection,
 };
 use crate::native_win::{
     color_to_d2d, crop_image_buf, destroy_native_window, draw_themed_text_d2d,
-    ensure_layered_popup_window, hide_native_window, now_epoch_ms, present_bgra_layered_fast,
-    present_bgra_layered_fast_untracked, present_layered_d2d_window, rect_f_to_d2d,
-    render_vector_icon_d2d,
+    ensure_class_registered, ensure_layered_popup_window, hide_native_window, now_epoch_ms,
+    present_bgra_layered_fast, present_bgra_layered_fast_untracked, present_layered_d2d_window,
+    rect_f_to_d2d, render_vector_icon_d2d, to_wide_null,
 };
+use t3k_system::RuntimeCapabilitiesHub;
 use crate::render::d2d::{TextAlign, TextParaAlign, TextWeight, rect_f, rounded_rect};
 
 pub const CLASS_PIN_WINDOW: &str = "Tools3000_PinWindow";
@@ -327,6 +338,156 @@ pub fn register_hwnd_pin_id(hwnd: HWND, pin_id: u64) {
         && let Ok(mut g) = hwnd_to_pin_map().lock()
     {
         g.insert(hwnd.0 as isize, pin_id);
+    }
+}
+
+pub(crate) fn register_hwnd_pin_ids_batch(pairs: &[(isize, u64)]) {
+    if pairs.is_empty() {
+        return;
+    }
+    if let Ok(mut g) = hwnd_to_pin_map().lock() {
+        g.reserve(pairs.len());
+        for &(hwnd_raw, pin_id) in pairs {
+            if hwnd_raw != 0 {
+                g.insert(hwnd_raw, pin_id);
+            }
+        }
+    }
+}
+
+pub(crate) struct PinBatchClassCache {
+    hinst: HINSTANCE,
+    cls_w: Vec<u16>,
+    title_w: Vec<u16>,
+}
+
+impl PinBatchClassCache {
+    fn new(
+        class_name: &str,
+        title: &str,
+        wnd_proc: windows::Win32::UI::WindowsAndMessaging::WNDPROC,
+        cursor_id: PCWSTR,
+    ) -> Result<Self, String> {
+        let hinst = ensure_class_registered(class_name, wnd_proc, cursor_id)?;
+        Ok(Self {
+            hinst,
+            cls_w: to_wide_null(class_name),
+            title_w: to_wide_null(title),
+        })
+    }
+}
+
+pub(crate) struct PinBatchRestoreCtx {
+    pub(crate) main_cls: PinBatchClassCache,
+    pub(crate) note_cls: PinBatchClassCache,
+    pub(crate) tr_cls: PinBatchClassCache,
+    cur_tid: u32,
+    wda_exclude_supported: bool,
+    pub(crate) hwnd_pins: Vec<(isize, u64)>,
+}
+
+impl PinBatchRestoreCtx {
+    pub(crate) fn new(expected_pins: usize) -> Result<Self, String> {
+        let caps = RuntimeCapabilitiesHub::global().snapshot();
+        let is_remote = caps.is_remote_session || unsafe { GetSystemMetrics(SM_REMOTESESSION) != 0 };
+        Ok(Self {
+            main_cls: PinBatchClassCache::new(
+                CLASS_PIN_WINDOW,
+                "Tools3000 Pin",
+                Some(pin_window_wnd_proc),
+                IDC_SIZEALL,
+            )?,
+            note_cls: PinBatchClassCache::new(
+                CLASS_PIN_NOTE_CAPTION,
+                "Tools3000 Pin Note Caption",
+                Some(note_and_group::pin_note_caption_wnd_proc_pub),
+                IDC_HAND,
+            )?,
+            tr_cls: PinBatchClassCache::new(
+                CLASS_PIN_TRANSLATE_BAR,
+                "Tools3000 Pin Translate",
+                Some(translate_bar::pin_translate_bar_wnd_proc_pub),
+                IDC_HAND,
+            )?,
+            cur_tid: unsafe { GetCurrentThreadId() },
+            wda_exclude_supported: !is_remote && caps.os_build >= 19041,
+            hwnd_pins: Vec::with_capacity(expected_pins * 3),
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn ensure_window(
+        &mut self,
+        which: u8,
+        existing: &mut usize,
+        rect: RectI,
+        click_through: bool,
+        exclude_from_capture: bool,
+        pin_id: u64,
+    ) -> Result<HWND, String> {
+        let cache = match which {
+            0 => &self.main_cls,
+            1 => &self.note_cls,
+            _ => &self.tr_cls,
+        };
+        let mut ex = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_NOACTIVATE;
+        if click_through {
+            ex |= WS_EX_TRANSPARENT;
+        }
+        let hwnd = if *existing != 0 {
+            let h = HWND(*existing as *mut c_void);
+            let owner_tid = unsafe { GetWindowThreadProcessId(h, None) };
+            if unsafe { IsWindow(Some(h)).as_bool() } && owner_tid == self.cur_tid {
+                h
+            } else {
+                *existing = 0;
+                HWND::default()
+            }
+        } else {
+            HWND::default()
+        };
+        let w = rect.width().max(1);
+        let h = rect.height().max(1);
+        let was_created = hwnd.0.is_null();
+        let hwnd = if was_created {
+            let created = unsafe {
+                CreateWindowExW(
+                    ex,
+                    PCWSTR(cache.cls_w.as_ptr()),
+                    PCWSTR(cache.title_w.as_ptr()),
+                    WS_POPUP,
+                    rect.left,
+                    rect.top,
+                    w,
+                    h,
+                    None,
+                    None,
+                    Some(cache.hinst),
+                    Some((pin_id as isize) as *const c_void),
+                )
+            }
+            .map_err(|e| format!("CreateWindowExW(batch:{which}) failed: {e}"))?;
+            *existing = created.0 as usize;
+            created
+        } else {
+            let flags = if cfg!(test) {
+                SWP_NOACTIVATE | SWP_NOZORDER
+            } else {
+                SWP_NOACTIVATE | SWP_NOOWNERZORDER
+            };
+            let insert_after = if cfg!(test) { None } else { Some(HWND_TOPMOST) };
+            unsafe {
+                let _ = SetWindowPos(hwnd, insert_after, rect.left, rect.top, w, h, flags);
+            }
+            hwnd
+        };
+        if exclude_from_capture && self.wda_exclude_supported {
+            unsafe {
+                let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+            }
+        }
+        self.hwnd_pins.push((hwnd.0 as isize, pin_id));
+        Ok(hwnd)
     }
 }
 
@@ -574,6 +735,33 @@ pub fn sync_pin_main_window_fast(inst: &mut PinHostInstance) -> Result<(), Strin
     sync_pin_main_window_fast_inner(inst, true)
 }
 
+pub(crate) fn sync_pin_main_window_fast_batch_ctx(
+    inst: &mut PinHostInstance,
+    ctx: &mut PinBatchRestoreCtx,
+) -> Result<(), String> {
+    let rect = inst.rect;
+    let hwnd = ctx.ensure_window(
+        0,
+        &mut inst.hwnd_raw,
+        rect,
+        inst.click_through,
+        false,
+        inst.pin_id,
+    )?;
+    if inst.text_replace_mode {
+        sync_pin_ime_state(hwnd, true, false);
+    }
+    if inst.all_hidden {
+        hide_native_window(&format!("pin_{}", inst.pin_id), inst.hwnd_raw);
+        return Ok(());
+    }
+    let alpha = (inst.opacity.clamp(0.1, 1.0) * 255.0).round() as u8;
+    inst.with_active_render_image(|img| {
+        present_bgra_layered_fast_untracked(hwnd, rect, alpha, true, img)
+    })
+}
+
+#[allow(dead_code)]
 pub(crate) fn sync_pin_main_window_fast_batch(inst: &mut PinHostInstance) -> Result<(), String> {
     sync_pin_main_window_fast_inner(inst, false)
 }
@@ -642,7 +830,7 @@ pub(crate) fn draw_pin_collapsed_scene_d2d(
         gfx,
         rt,
         VectorIconId::ActionPin,
-        badge.inset(3.0, 3.0),
+        badge,
         palette.accent,
         Some(1.4),
     );
@@ -856,6 +1044,19 @@ pub fn sync_pin_main_window(inst: &mut PinHostInstance, no_activate: bool) -> Re
     )?;
 
     sync_pin_note_caption_window(inst)?;
+    if !inst.always_on_top {
+        unsafe {
+            let _ = SetWindowPos(
+                hwnd,
+                Some(HWND_NOTOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
+    }
     Ok(())
 }
 
@@ -1137,59 +1338,125 @@ unsafe extern "system" fn pin_window_wnd_proc(
                     GetKeyState(VK_CONTROL.0 as i32) < 0
                         || GetAsyncKeyState(VK_CONTROL.0 as i32) < 0
                 };
-                if vk == VK_ESCAPE.0 {
-                    let esc_action = {
-                        let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
-                        reg.instances.get(&pin_id).map(|inst| {
-                            resolve_pin_escape_action(
-                                !inst.ocr_selected_text.is_empty(),
-                                inst.ocr_selection_mode,
-                                false,
-                            )
-                        })
+                let shift = unsafe {
+                    GetKeyState(VK_SHIFT.0 as i32) < 0
+                        || GetAsyncKeyState(VK_SHIFT.0 as i32) < 0
+                };
+                let alt = msg == WM_SYSKEYDOWN
+                    || unsafe {
+                        GetKeyState(VK_MENU.0 as i32) < 0
+                            || GetAsyncKeyState(VK_MENU.0 as i32) < 0
                     };
-                    match esc_action {
-                        Some(PinEscapeAction::ClearTextSelection) => {
-                            let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
-                            if let Some(inst) = reg.instances.get_mut(&pin_id) {
-                                inst.ocr_selected_rects.clear();
-                                inst.ocr_selected_text.clear();
-                                let _ = sync_pin_main_window(inst, false);
+                if !ctrl && !alt && !shift && vk == VK_F2.0 {
+                    handle_pin_f2_shortcut(pin_id);
+                    return LRESULT(0);
+                }
+                let has_text_ctx = {
+                    let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+                    reg.instances
+                        .get(&pin_id)
+                        .is_some_and(|i| i.ocr_selection_mode || !i.ocr_selected_text.is_empty())
+                };
+                let decision = resolve_pin_key_down(vk, ctrl, shift, alt, has_text_ctx);
+                match decision.action {
+                    PinShortcutAction::EscapeOrClose => {
+                        let esc_action = {
+                            let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+                            reg.instances.get(&pin_id).map(|inst| {
+                                resolve_pin_escape_action(
+                                    !inst.ocr_selected_text.is_empty(),
+                                    inst.ocr_selection_mode,
+                                    false,
+                                )
+                            })
+                        };
+                        match esc_action {
+                            Some(PinEscapeAction::ClearTextSelection) => {
+                                let mut reg =
+                                    pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+                                if let Some(inst) = reg.instances.get_mut(&pin_id) {
+                                    inst.ocr_selected_rects.clear();
+                                    inst.ocr_selected_text.clear();
+                                    let _ = sync_pin_main_window(inst, false);
+                                }
+                            }
+                            Some(PinEscapeAction::ExitTextSelectionMode) => {
+                                toggle_pin_ocr_mode(pin_id);
+                            }
+                            _ => {
+                                let _ = close_pin_window(pin_id);
                             }
                         }
-                        Some(PinEscapeAction::ExitTextSelectionMode) => {
-                            toggle_pin_ocr_mode(pin_id);
-                        }
-                        _ => {
-                            let _ = close_pin_window(pin_id);
-                        }
                     }
-                } else if vk == VK_F2.0 {
-                    handle_pin_f2_shortcut(pin_id);
-                } else if vk == b'E' as u16 && !ctrl {
-                    handle_pin_edit_shortcut(pin_id);
-                } else if vk == b'C' as u16 && ctrl {
-                    let _ = copy_pin_ocr_or_image(pin_id);
-                } else if vk == b'S' as u16 && ctrl {
-                    let _ = save_pin_image_to_disk(pin_id);
-                } else if vk == b'R' as u16 && !ctrl {
-                    rotate_pin_cw(pin_id);
-                } else if vk == b'H' as u16 && !ctrl {
-                    flip_pin_horizontal(pin_id);
-                } else if vk == b'V' as u16 && !ctrl {
-                    flip_pin_vertical(pin_id);
-                } else if vk == b'G' as u16 && !ctrl {
-                    toggle_pin_grayscale(pin_id);
-                } else if vk == b'I' as u16 && !ctrl {
-                    toggle_pin_invert(pin_id);
-                } else if vk == b'M' as u16 && !ctrl {
-                    toggle_pin_fold(pin_id);
-                } else if vk == b'L' as u16 && !ctrl {
-                    toggle_pin_lock(pin_id);
-                } else if vk == b'T' as u16 && !ctrl {
-                    toggle_pin_translate_bar(pin_id);
-                } else if vk == b'0' as u16 && !ctrl {
-                    reset_pin_scale(pin_id);
+                    PinShortcutAction::ClosePin => {
+                        let _ = close_pin_window(pin_id);
+                    }
+                    PinShortcutAction::EditMarkup => handle_pin_edit_shortcut(pin_id),
+                    PinShortcutAction::UndoPinMarkup => undo_pin_markup(pin_id),
+                    PinShortcutAction::RedoPinMarkup => redo_pin_markup(pin_id),
+                    PinShortcutAction::InvertColors => toggle_pin_invert(pin_id),
+                    PinShortcutAction::ToggleGrayscale => toggle_pin_grayscale(pin_id),
+                    PinShortcutAction::ToggleFold => toggle_pin_fold(pin_id),
+                    PinShortcutAction::ToggleClickThrough => toggle_pin_click_through(pin_id),
+                    PinShortcutAction::ToggleAlwaysOnTop => toggle_pin_always_on_top(pin_id),
+                    PinShortcutAction::ToggleBorderlessPure => toggle_pin_border_chrome(pin_id),
+                    PinShortcutAction::RotateClockwise90 => rotate_pin_cw(pin_id),
+                    PinShortcutAction::RotateCounterClockwise90 => rotate_pin_ccw(pin_id),
+                    PinShortcutAction::FlipHorizontal => flip_pin_horizontal(pin_id),
+                    PinShortcutAction::FlipVertical => flip_pin_vertical(pin_id),
+                    PinShortcutAction::SetOpacity => set_pin_opacity(pin_id, decision.opacity_value),
+                    PinShortcutAction::AdjustOpacity => {
+                        adjust_pin_opacity_by_delta(pin_id, decision.opacity_delta);
+                    }
+                    PinShortcutAction::ResetScaleAndOpacity => {
+                        reset_pin_scale(pin_id);
+                        set_pin_opacity(pin_id, 1.0);
+                    }
+                    PinShortcutAction::ZoomIn | PinShortcutAction::ZoomOut => {
+                        adjust_pin_zoom_by_factor(pin_id, decision.scale_factor);
+                    }
+                    PinShortcutAction::Nudge => {
+                        nudge_pin_position(pin_id, decision.nudge_dx, decision.nudge_dy);
+                    }
+                    PinShortcutAction::CopySelectedOrImage => {
+                        let _ = copy_pin_ocr_or_image(pin_id);
+                    }
+                    PinShortcutAction::CopyAllText => {
+                        let _ = copy_all_pin_ocr_text(pin_id);
+                    }
+                    PinShortcutAction::SelectAllText => select_all_pin_ocr_text(pin_id),
+                    PinShortcutAction::PasteHistoryOrClipboard => {
+                        paste_pin_history_or_clipboard(pin_id);
+                    }
+                    PinShortcutAction::HistoryPrev => navigate_pin_history(pin_id, -1),
+                    PinShortcutAction::HistoryNext => navigate_pin_history(pin_id, 1),
+                    PinShortcutAction::ExtractText => toggle_pin_ocr_mode(pin_id),
+                    PinShortcutAction::TranslateInPlace => {
+                        start_pin_inplace_translate(pin_id, None);
+                    }
+                    PinShortcutAction::ToggleTranslationOverlay => toggle_pin_translate_bar(pin_id),
+                    PinShortcutAction::AnnotateSelectedHighlight => {
+                        annotate_pin_selected_text(pin_id, "highlight");
+                    }
+                    PinShortcutAction::AnnotateSelectedWavy => {
+                        annotate_pin_selected_text(pin_id, "wavy");
+                    }
+                    PinShortcutAction::AnnotateSelectedUnderline => {
+                        annotate_pin_selected_text(pin_id, "underline");
+                    }
+                    PinShortcutAction::SaveImage => {
+                        let _ = save_pin_image_to_disk(pin_id);
+                    }
+                    PinShortcutAction::AssignOrToggleGroup => {
+                        assign_pin_to_group(pin_id, decision.group_index);
+                    }
+                    PinShortcutAction::RemoveFromGroup => assign_pin_to_group(pin_id, 0),
+                    PinShortcutAction::AutoGroupUngrouped => auto_group_ungrouped_pins(pin_id),
+                    PinShortcutAction::FilterByGroup => {
+                        set_global_group_filter(decision.group_index);
+                    }
+                    PinShortcutAction::ShowAllGroups => set_global_group_filter(-1),
+                    PinShortcutAction::None => {}
                 }
             }
             LRESULT(0)
@@ -1268,5 +1535,141 @@ mod tests {
         let resolved_scan =
             resolve_pin_shortcut_vk_from_process_key(VK_PROCESSKEY.0, 0x0012_0001, 0, false);
         assert_eq!(resolved_scan, b'E' as u16);
+    }
+
+    #[test]
+    fn pin_chrome_windows_honor_main_wda_policy() {
+        use crate::capture::pin_windows::{close_pin_window, create_pin_from_image};
+        use crate::native_win::resolve_safe_display_affinity;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE,
+        };
+
+        let _ui = crate::native_win::lock_test_ui();
+        let img = ImageBuf::new_zeroed(48, 48, PixelFormat::Bgra8Straight).unwrap();
+        let pin_id = create_pin_from_image(
+            None,
+            img,
+            RectI::from_xywh(120, 120, 48, 48),
+            "memo note".to_string(),
+            "wda_test".to_string(),
+            false,
+        )
+        .expect("create_pin_from_image");
+
+        let (main_raw, border_raw, bar_raw, caption_raw) = {
+            let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+            let inst = reg.instances.get_mut(&pin_id).expect("pin exists");
+            inst.border_chrome.visible = true;
+            inst.floating_bar.visible = true;
+            inst.note_caption.visible = true;
+            inst.note_caption.caption = "memo note".to_string();
+            let _ = sync_pin_main_window(inst, true);
+            let _ = sync_pin_border_chrome(inst);
+            let _ = sync_pin_floating_bar(inst);
+            let _ = sync_pin_note_caption_window(inst);
+            (
+                inst.hwnd_raw,
+                inst.border_chrome.hwnd_raw,
+                inst.floating_bar.hwnd_raw,
+                inst.note_caption.hwnd_raw,
+            )
+        };
+
+        let caps = t3k_system::RuntimeCapabilitiesHub::global().snapshot();
+        let expect_excl =
+            resolve_safe_display_affinity(true, caps.is_remote_session, caps.os_build).0;
+
+        let check_aff = |raw: usize| -> Option<u32> {
+            if raw == 0 {
+                return None;
+            }
+            let mut aff = 0u32;
+            unsafe {
+                GetWindowDisplayAffinity(HWND(raw as *mut c_void), &mut aff)
+                    .ok()
+                    .map(|_| aff)
+            }
+        };
+
+        if let Some(a) = check_aff(main_raw) {
+            assert_ne!(a, WDA_EXCLUDEFROMCAPTURE.0, "PinWindow main must be WDA_NONE");
+        }
+        if let Some(a) = check_aff(bar_raw) {
+            assert_ne!(
+                a, WDA_EXCLUDEFROMCAPTURE.0,
+                "PinFloatingBarWindow must be WDA_NONE"
+            );
+        }
+        if let Some(a) = check_aff(border_raw) {
+            assert_eq!(a, expect_excl, "PinBorderChromeWindow must exclude capture");
+        }
+        if let Some(a) = check_aff(caption_raw) {
+            assert_eq!(a, expect_excl, "PinNoteCaptionWindow must exclude capture");
+        }
+
+        let _ = close_pin_window(pin_id);
+    }
+
+    #[test]
+    fn pin_always_on_top_and_lock_are_decoupled_with_topmost_and_lock_guards() {
+        use crate::capture::pin_windows::{
+            close_pin_window, create_pin_from_image, toggle_pin_always_on_top, toggle_pin_lock,
+        };
+        use windows::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, GetWindowLongW};
+
+        let _ui = crate::native_win::lock_test_ui();
+        let img = ImageBuf::new_zeroed(64, 64, PixelFormat::Bgra8Straight).unwrap();
+        let start_rect = RectI::from_xywh(160, 160, 64, 64);
+        let pin_id = create_pin_from_image(
+            None,
+            img,
+            start_rect,
+            String::new(),
+            "topmost_lock_decouple".to_string(),
+            false,
+        )
+        .expect("create pin");
+
+        // 1) 切换 AlwaysOnTop 不得影响 locked，且真实清除/恢复 WS_EX_TOPMOST
+        toggle_pin_always_on_top(pin_id);
+        let hwnd_raw = {
+            let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+            let inst = reg.instances.get(&pin_id).unwrap();
+            assert!(!inst.always_on_top);
+            assert!(!inst.locked);
+            inst.hwnd_raw
+        };
+        let ex1 = unsafe { GetWindowLongW(HWND(hwnd_raw as *mut c_void), GWL_EXSTYLE) } as u32;
+        assert_eq!(ex1 & WS_EX_TOPMOST.0, 0, "HWND_NOTOPMOST must clear WS_EX_TOPMOST");
+
+        toggle_pin_always_on_top(pin_id);
+        {
+            let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+            let inst = reg.instances.get(&pin_id).unwrap();
+            assert!(inst.always_on_top);
+            assert!(!inst.locked);
+        }
+        let ex2 = unsafe { GetWindowLongW(HWND(hwnd_raw as *mut c_void), GWL_EXSTYLE) } as u32;
+        assert_ne!(ex2 & WS_EX_TOPMOST.0, 0, "HWND_TOPMOST must restore WS_EX_TOPMOST");
+
+        // 2) 切换 Lock 不得影响 always_on_top，但阻断拖动与缩放
+        toggle_pin_lock(pin_id);
+        {
+            let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+            let inst = reg.instances.get(&pin_id).unwrap();
+            assert!(inst.locked);
+            assert!(inst.always_on_top);
+        }
+        handle_pin_drag_move_with_mods(pin_id, start_rect, 40, 30, false);
+        adjust_pin_zoom_by_factor(pin_id, 1.5);
+        {
+            let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+            let inst = reg.instances.get(&pin_id).unwrap();
+            assert_eq!(inst.rect, start_rect);
+            assert!((inst.zoom_scale - 1.0).abs() < 1e-4);
+        }
+
+        let _ = close_pin_window(pin_id);
     }
 }

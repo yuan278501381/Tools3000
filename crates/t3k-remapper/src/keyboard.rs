@@ -6,7 +6,7 @@
 //! 3. 分应用专属规则天然全屏放行，且全局排除名单 (`excludedApps`) 优先级严格更高；
 //! 4. 切入 / 切出全屏原子复位按住键状态机与软释放追踪器，彻底杜绝粘滞卡键。
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
@@ -361,11 +361,15 @@ impl EngineBundle {
     }
 }
 
+/// 浏览外部程序文件路径的宿主回调（依赖倒置，由 P1 接入 P4 `ShellDialog`）。
+pub type BrowseProgramHandler = Arc<dyn Fn(&Value) -> Value + Send + Sync>;
+
 /// 统一键盘映射宿主控制器（零 FFI 直连 `tools3000_kbd_remap_rs::RemapperEngine`）。
 pub struct KeyboardRemapperController {
     settings: Mutex<KeyboardRemapperSettings>,
     bundle: Mutex<EngineBundle>,
     cached_fg_exe: Mutex<String>,
+    browse_program_handler: Mutex<Option<BrowseProgramHandler>>,
     enabled: AtomicBool,
     fullscreen_suspended: AtomicBool,
     has_fullscreen_allowed_rules: AtomicBool,
@@ -386,6 +390,7 @@ impl KeyboardRemapperController {
             settings: Mutex::new(initial),
             bundle: Mutex::new(EngineBundle::new()),
             cached_fg_exe: Mutex::new(String::new()),
+            browse_program_handler: Mutex::new(None),
             enabled: AtomicBool::new(false),
             fullscreen_suspended: AtomicBool::new(false),
             has_fullscreen_allowed_rules: AtomicBool::new(false),
@@ -400,6 +405,29 @@ impl KeyboardRemapperController {
         };
         ctrl.rebuild_engine_from_settings();
         ctrl
+    }
+
+    pub fn set_browse_program_handler(&self, handler: BrowseProgramHandler) {
+        *self
+            .browse_program_handler
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(handler);
+    }
+
+    pub fn browse_program(&self, payload: &Value) -> Value {
+        let handler = self
+            .browse_program_handler
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        if let Some(cb) = handler {
+            return cb(payload);
+        }
+        json!({
+            "success": true,
+            "cancelled": true,
+            "path": "",
+        })
     }
 
     #[inline]

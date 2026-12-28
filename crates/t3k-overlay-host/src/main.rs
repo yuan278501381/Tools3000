@@ -56,16 +56,26 @@ use windows::core::PWSTR;
 use crate::ipc_client::{OverlayIpcClient, OverlayStartupArgs, parse_overlay_startup_args};
 use crate::ipc_dispatch::{
     OverlayUiCommand, dispatch_host_command, init_ui_command_channel,
-    process_ui_command_on_main_thread, register_main_ui_thread_id,
+    overlay_compositor_idle_release_ms, process_ui_command_on_main_thread,
+    register_main_ui_thread_id, take_trim_memory_requested,
 };
 use crate::native_win::now_epoch_ms;
+use crate::overlays::gesture_hotzone::{
+    consume_low_memory_epoch, consume_trim_memory_epoch, current_low_memory_epoch,
+    current_trim_memory_epoch, ensure_memory_governance_observers_installed,
+};
 use crate::surface_host::{
-    on_all_windows_closed_cold_path, should_purge_idle_and_exit, visible_window_count,
+    on_all_windows_closed_cold_path, on_all_windows_closed_explicit_cold_path,
+    record_idle_watermark_activity, should_purge_idle_and_exit, visible_window_count,
 };
 use crate::theme_sync::OverlayThemeHub;
 use crate::window_manager::runtime::{shutdown_runtime_on_main_thread, tick_runtime_on_main_thread};
 
-const IDLE_PURGE_GRACE_MS: u64 = 25_000;
+/// 计算 P3 主消息循环动态空闲设备释放阈值（毫秒，对齐 8GB=15s / 16GB=25s / 32GB+=45s 硬件分档）。
+#[inline]
+fn current_idle_release_grace_ms() -> u64 {
+    overlay_compositor_idle_release_ms().clamp(1_000, 120_000)
+}
 
 /// 关闭 Windows 11 后台 EcoQoS 电源降频节流，确保 CPU 100% 满载下手势 DComp 渲染线程不被系统锁入能效小核。
 fn disable_eco_qos_for_overlay() {
@@ -219,6 +229,8 @@ fn run_message_loop(
     let mut last_parent_check = Instant::now();
     let mut last_scroll_z_ms = 0u64;
     let mut cold_trimmed_for_warm_idle = false;
+    let mut last_low_mem_epoch = current_low_memory_epoch();
+    let mut last_trim_mem_epoch = current_trim_memory_epoch();
 
     loop {
         if exit_flag.load(Ordering::Acquire) || OverlayIpcClient::global().is_shutdown_requested() {
@@ -357,23 +369,48 @@ fn run_message_loop(
         let has_live_pins = crate::capture::pin_windows::live_pin_count() > 0;
         let gesture_engine = crate::overlays::gesture_hotzone::GestureRenderEngine::global();
         let gesture_active = gesture_engine.has_active_or_pending_work();
-        if !standalone_locksmith
-            && !gesture_active
-            && should_purge_idle_and_exit(ts, IDLE_PURGE_GRACE_MS, has_live_pins)
-        {
-            if gesture_engine.is_keep_warm() {
-                if !cold_trimmed_for_warm_idle
-                    && gesture_engine.try_run_cold_trim_if_idle(on_all_windows_closed_cold_path)
+        let any_active =
+            visible_window_count() > 0 || has_live_pins || gesture_active || !stream_slots.is_empty();
+        if any_active {
+            cold_trimmed_for_warm_idle = false;
+            record_idle_watermark_activity(ts);
+        }
+
+        let explicit_trim_now = take_trim_memory_requested()
+            || consume_trim_memory_epoch(&mut last_trim_mem_epoch);
+        let low_mem_now = consume_low_memory_epoch(&mut last_low_mem_epoch);
+        let idle_grace_ms = current_idle_release_grace_ms();
+
+        if !standalone_locksmith && !any_active {
+            if explicit_trim_now || low_mem_now {
+                if gesture_engine.try_run_cold_trim_if_idle(on_all_windows_closed_explicit_cold_path)
                 {
                     cold_trimmed_for_warm_idle = true;
-                    t3k_info!("手势轻待命模式：已执行冷路径显存与工作集修剪，保持低占待机（0% CPU）");
+                    t3k_info!(
+                        "[INFO] P3 主循环响应低内存/主动清理事件 (low_memory={})：已释放闲置 GPU 设备并修剪工作集，保持 keep_warm 进程壳待机",
+                        low_mem_now
+                    );
                 }
-            } else if gesture_engine.try_run_cold_trim_if_idle(on_all_windows_closed_cold_path) {
-                t3k_info!("全部原生窗口关闭且满足闲置门禁，已执行冷路径内存修剪并优雅退场");
-                break;
+            } else if !cold_trimmed_for_warm_idle
+                && should_purge_idle_and_exit(ts, idle_grace_ms, has_live_pins)
+            {
+                if gesture_engine.is_keep_warm() || args.managed_wm_mode {
+                    if gesture_engine.try_run_cold_trim_if_idle(on_all_windows_closed_cold_path) {
+                        cold_trimmed_for_warm_idle = true;
+                        t3k_info!(
+                            "[INFO] P3 全部浮层关闭且空闲达 {}ms：已释放闲置 GPU 设备并执行静默水位修剪，保持 keep_warm 进程壳待机（0% CPU）",
+                            idle_grace_ms
+                        );
+                    }
+                } else if gesture_engine.try_run_cold_trim_if_idle(on_all_windows_closed_cold_path)
+                {
+                    t3k_info!(
+                        "[INFO] P3 全部浮层关闭且空闲达 {}ms（keep_warm=false）：已释放闲置 GPU 设备与工作集并优雅退场",
+                        idle_grace_ms
+                    );
+                    break;
+                }
             }
-        } else if visible_window_count() > 0 || has_live_pins || gesture_active {
-            cold_trimmed_for_warm_idle = false;
         }
 
         if last_parent_check.elapsed() >= Duration::from_millis(1000) {
@@ -468,9 +505,10 @@ fn main() {
         std::process::exit(code);
     }
 
-    // 向 t3k-window-manager 注册 P3 原生 D2D/DW 五窗宿主与 P4 图标提取委托
+    // 向 t3k-window-manager 注册 P3 原生 D2D/DW 五窗宿主与 P4 图标提取委托，并无条件安装进程级低内存与清理监听
     window_manager::register_window_manager_pal();
     OverlayThemeHub::global().refresh_local_environment();
+    ensure_memory_governance_observers_installed();
 
     let cmd_rx = init_ui_command_channel();
     let exit_flag = Arc::new(AtomicBool::new(false));

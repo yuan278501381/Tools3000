@@ -24,20 +24,23 @@ use gpui_kit::{
 };
 use serde_json::json;
 use t3k_clipboard_ui_core::protocol::should_show_group_bar;
-use t3k_clipboard_ui_core::selection::apply_select_all;
 
 use crate::assets_icons::lucide_svg;
 use crate::i18n::h_dir;
 use crate::theme_bridge::cached_mono_font_family;
 use crate::typography::{
-    fpx, spx, TypographyExt, TYPE_BODY, TYPE_CAPTION, TYPE_SUBHEAD, WEIGHT_BODY, WEIGHT_STRONG,
+    fpx, spx, TypographyExt, TYPE_CAPTION, TYPE_SUBHEAD, WEIGHT_BODY, WEIGHT_STRONG,
 };
 use crate::ui_primitives::{t3k_input_bare, R_CHIP, R_CONTROL};
 
 use super::role_host::emit_clipboard_action;
-use super::{win32_bridge, ClipPalette, ClipboardAppView, MERGE_SEPARATORS};
+use super::{win32_bridge, ClipPalette, ClipboardAppView};
 
-fn header_icon_btn(
+#[path = "header_bars_secondary.rs"]
+mod secondary;
+pub use secondary::{render_batch_selection_bar, render_footer_hints, render_trash_banner};
+
+pub(super) fn header_icon_btn(
     id: impl Into<SharedString>,
     icon: &str,
     active: bool,
@@ -143,6 +146,223 @@ fn filter_tool_pill(
         .when(!label.is_empty(), |r| r.child(label))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct TopBarLayoutPlan {
+    pub(crate) show_title_text: bool,
+    pub(crate) title_max_w: f32,
+    pub(crate) show_fixed_btn: bool,
+    pub(crate) show_right_divider: bool,
+    pub(crate) btn_sz: f32,
+    pub(crate) pad_x: f32,
+    pub(crate) row_gap: f32,
+    pub(crate) btn_gap: f32,
+    pub(crate) confirm_clear_max_w: f32,
+    pub(crate) trash_pad_x: f32,
+    pub(crate) trash_gap: f32,
+    pub(crate) trash_icon_sz: f32,
+    pub(crate) trash_btn_est_w: f32,
+    pub(crate) search_box_pad_x: f32,
+    pub(crate) search_box_gap: f32,
+    pub(crate) search_icon_sz: f32,
+    pub(crate) search_min_w: f32,
+    pub(crate) search_slot_budget_px: f32,
+    pub(crate) left_cluster_est_w: f32,
+    pub(crate) right_cluster_est_w: f32,
+    pub(crate) total_min_required_w: f32,
+}
+
+fn estimate_trash_badge_chars(trash_count: u64) -> usize {
+    if trash_count == 0 {
+        0
+    } else if trash_count < 10 {
+        1
+    } else if trash_count <= 99 {
+        2
+    } else {
+        3 // "99+"
+    }
+}
+
+/// 纯函数计算顶栏弹性尺寸计划：确保高缩放 (`1.5x`) + 极窄 (`380px`) + 长标题 (`pt-BR`) +
+/// `minimal_mode` 含回收站角标 (`"99"` / `"99+"`) + 确认清空状态下，右侧固定/关闭按钮 100% 不被裁切。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn resolve_top_bar_layout_plan(
+    window_width: f32,
+    effective_scale: f32,
+    show_preview_btn: bool,
+    clear_confirm: bool,
+    has_clearable: bool,
+    show_minimal_trash: bool,
+    trash_count: u64,
+    size_locked: bool,
+) -> TopBarLayoutPlan {
+    let scale = effective_scale.max(1.0);
+    let eff_logical_w = window_width / scale;
+    let ultra_compact = eff_logical_w < 360.0;
+
+    let pad_x = if eff_logical_w < 460.0 {
+        if ultra_compact { 5.0 } else { 8.0 }
+    } else {
+        12.0 * scale
+    };
+    let row_gap = if eff_logical_w < 460.0 {
+        if ultra_compact { 4.0 } else { 6.0 }
+    } else {
+        8.0 * scale
+    };
+    let btn_gap = if ultra_compact { 2.0 } else { 3.0 * scale };
+    let btn_sz = if ultra_compact {
+        if eff_logical_w < 300.0 {
+            26.0
+        } else {
+            (26.0 * scale).min(28.0)
+        }
+    } else {
+        (28.0 * scale).round()
+    };
+
+    let show_title_text = eff_logical_w >= 480.0 && !clear_confirm;
+    let title_max_w = if eff_logical_w >= 640.0 {
+        (132.0 * scale).round()
+    } else {
+        (92.0 * scale).round()
+    };
+    let show_fixed_btn = eff_logical_w >= 430.0;
+    let confirm_clear_max_w = if ultra_compact && show_minimal_trash && trash_count > 0 {
+        56.0
+    } else if eff_logical_w < 460.0 {
+        68.0
+    } else {
+        (108.0 * scale).round()
+    };
+
+    let icon_w = (16.0 * scale).round().min(22.0);
+    let left_cluster_est_w = if show_title_text {
+        icon_w + (6.0 * scale).round() + title_max_w
+    } else {
+        icon_w
+    };
+
+    let badge_chars = if show_minimal_trash {
+        estimate_trash_badge_chars(trash_count)
+    } else {
+        0
+    };
+    let trash_pad_x = if ultra_compact {
+        4.0
+    } else if badge_chars == 0 {
+        (6.0 * scale).round()
+    } else {
+        (7.0 * scale).round()
+    };
+    let trash_gap = if badge_chars == 0 {
+        0.0
+    } else if ultra_compact {
+        2.0
+    } else {
+        (3.0 * scale).round()
+    };
+    let trash_icon_sz = if ultra_compact {
+        (btn_sz * 0.50).round().max(12.0)
+    } else {
+        (14.0 * scale).round()
+    };
+    let badge_font_px = (TYPE_CAPTION * scale).round().max(TYPE_CAPTION);
+    let trash_badge_w = if badge_chars == 0 {
+        0.0
+    } else {
+        (badge_chars as f32) * (badge_font_px * 0.72).ceil() + 4.0
+    };
+    let trash_btn_est_w = if show_minimal_trash {
+        (trash_pad_x * 2.0 + trash_icon_sz + trash_gap + trash_badge_w).max(btn_sz)
+    } else {
+        0.0
+    };
+
+    let show_right_divider = !ultra_compact && (has_clearable || show_minimal_trash);
+    let search_box_pad_x = if ultra_compact {
+        6.0
+    } else {
+        (9.0 * scale).round()
+    };
+    let search_box_gap = if ultra_compact {
+        4.0
+    } else {
+        (6.0 * scale).round()
+    };
+    let search_icon_sz = if ultra_compact {
+        14.0
+    } else {
+        (14.0 * scale).round()
+    };
+
+    let mut icon_btns = 3usize; // 简洁 + 置顶 + 关闭
+    if !size_locked {
+        icon_btns += 1; // 最大化
+    }
+    if show_preview_btn {
+        icon_btns += 1;
+    }
+    if show_fixed_btn {
+        icon_btns += 1;
+    }
+    if has_clearable && !clear_confirm {
+        icon_btns += 1;
+    }
+
+    let mut right_elems = icon_btns;
+    let mut right_cluster_est_w = (icon_btns as f32) * btn_sz;
+    if has_clearable && clear_confirm {
+        right_elems += 1;
+        right_cluster_est_w += confirm_clear_max_w;
+    }
+    if show_minimal_trash {
+        right_elems += 1;
+        right_cluster_est_w += trash_btn_est_w;
+    }
+    if show_right_divider {
+        right_elems += 1;
+        right_cluster_est_w += 1.0 + 2.0 * (2.0 * scale).round();
+    }
+    right_cluster_est_w += (right_elems.saturating_sub(1) as f32) * btn_gap;
+
+    let search_slot_budget_px =
+        (window_width - pad_x * 2.0 - row_gap * 2.0 - left_cluster_est_w - right_cluster_est_w)
+            .max(0.0);
+    let base_search_min = (116.0 * scale).round();
+    let search_min_w = if search_slot_budget_px < base_search_min {
+        search_slot_budget_px.max(search_slot_budget_px.min(48.0))
+    } else {
+        base_search_min
+    };
+    let total_min_required_w =
+        pad_x * 2.0 + row_gap * 2.0 + left_cluster_est_w + search_min_w + right_cluster_est_w;
+
+    TopBarLayoutPlan {
+        show_title_text,
+        title_max_w,
+        show_fixed_btn,
+        show_right_divider,
+        btn_sz,
+        pad_x,
+        row_gap,
+        btn_gap,
+        confirm_clear_max_w,
+        trash_pad_x,
+        trash_gap,
+        trash_icon_sz,
+        trash_btn_est_w,
+        search_box_pad_x,
+        search_box_gap,
+        search_icon_sz,
+        search_min_w,
+        search_slot_budget_px,
+        left_cluster_est_w,
+        right_cluster_est_w,
+        total_min_required_w,
+    }
+}
+
 /// 48px 顶栏（对齐 `main:clipboard.slint`）：
 /// 顶部 8px 专有拖窗手柄带 + 左侧图标与标题 + 同心焦点环搜索框 + 精简窗控簇
 pub fn render_top_bar(
@@ -153,15 +373,25 @@ pub fn render_top_bar(
     cx: &mut Context<ClipboardAppView>,
 ) -> impl IntoElement {
     let bar_h = view.sc(48.0);
-    let btn_sz = view.sc(28.0);
     let show_preview = view.show_preview_pane_effective();
     let narrow_mode = view.window_width <= 540.0;
     let has_clearable = !view.trash.trash_mode && view.total_count > view.pinned_count;
     let search_focused = view.search_input.read(cx).focus_handle(cx).is_focused(window);
-    let show_title_text = view.window_width >= 480.0;
-    let show_fixed_btn = view.window_width >= 430.0;
     let show_minimal_trash = view.settings.minimal_mode
         && (view.trash.retention_days > 0 || view.trash.trash_count > 0 || view.trash.trash_mode);
+    let plan = resolve_top_bar_layout_plan(
+        view.window_width,
+        view.effective_ui_scale,
+        !narrow_mode,
+        view.clear_history_confirm,
+        has_clearable,
+        show_minimal_trash,
+        view.trash.trash_count,
+        view.size_locked,
+    );
+    let btn_sz = plan.btn_sz;
+    let show_title_text = plan.show_title_text;
+    let show_fixed_btn = plan.show_fixed_btn;
 
     let tip_clear_search = view.tr("clearSearch");
     let tip_clear = view.tr("clearHistoryBtn");
@@ -239,23 +469,29 @@ pub fn render_top_bar(
         .child(
             h_dir()
                 .flex_1()
+                .min_w_0()
                 .w_full()
-                .px(spx(if view.window_width < 460.0 { 8.0 } else { 12.0 }))
+                .overflow_hidden()
+                .px(px(plan.pad_x))
                 .pb(px(3.0))
-                .gap(spx(if view.window_width < 460.0 { 6.0 } else { 8.0 }))
+                .gap(px(plan.row_gap))
                 .items_center()
-                // 标题簇（窄屏 <480px 仅留图标为搜索框腾空间）
+                // 标题簇（窄屏/高缩放自动让位；长标题 max_w + truncate 防挤压右侧按钮）
                 .child(
                     h_dir()
+                        .flex_shrink_0()
                         .gap(spx(6.0))
                         .items_center()
                         .child(
-                            lucide_svg("clipboard-list", view.sc(16.0))
+                            lucide_svg("clipboard-list", view.sc(16.0).min(22.0))
                                 .text_color(pal.text_primary),
                         )
                         .when(show_title_text, |row| {
                             row.child(
                                 div()
+                                    .max_w(px(plan.title_max_w))
+                                    .min_w_0()
+                                    .truncate()
                                     .text_size(fpx(TYPE_SUBHEAD))
                                     .font_weight(WEIGHT_STRONG)
                                     .text_color(pal.text_primary)
@@ -263,12 +499,13 @@ pub fn render_top_bar(
                             )
                         }),
                 )
-                // 同心焦点环搜索框
+                // 同心焦点环搜索框（min_w + overflow_hidden 阻断内层 Input 按占位符固有宽度撑出覆盖右侧按钮）
                 .child(
                     div()
                         .id("clip-search-focus-ring")
                         .flex_1()
-                        .min_w(spx(116.0))
+                        .min_w(px(plan.search_min_w))
+                        .overflow_hidden()
                         .p(px(2.0))
                         .rounded(px(R_CONTROL + 2.0))
                         .bg(if search_focused {
@@ -281,9 +518,11 @@ pub fn render_top_bar(
                             h_dir()
                                 .id("clip-search-box")
                                 .w_full()
+                                .min_w_0()
+                                .overflow_hidden()
                                 .h(px(view.sc(30.0)))
-                                .px(spx(9.0))
-                                .gap(spx(6.0))
+                                .px(px(plan.search_box_pad_x))
+                                .gap(px(plan.search_box_gap))
                                 .items_center()
                                 .rounded(px(R_CONTROL))
                                 .bg(pal.bg_elevated)
@@ -295,7 +534,7 @@ pub fn render_top_bar(
                                 })
                                 .child(
                                     div().flex_shrink_0().child(
-                                        lucide_svg("search", view.sc(14.0)).text_color(
+                                        lucide_svg("search", plan.search_icon_sz).text_color(
                                             if search_focused {
                                                 pal.accent
                                             } else {
@@ -309,6 +548,7 @@ pub fn render_top_bar(
                                         .flex_1()
                                         .min_w_0()
                                         .h_full()
+                                        .overflow_hidden()
                                         .child(t3k_input_bare(&view.search_input)),
                                 )
                                 .when(!view.search_query.is_empty(), |row| {
@@ -316,6 +556,7 @@ pub fn render_top_bar(
                                         div()
                                             .id("clip-search-clear")
                                             .size(px(view.sc(18.0)))
+                                            .flex_shrink_0()
                                             .rounded(px(R_CHIP))
                                             .flex()
                                             .items_center()
@@ -339,10 +580,11 @@ pub fn render_top_bar(
                                 }),
                         ),
                 )
-                // 右侧精简动作与窗口控制簇
+                // 右侧精简动作与窗口控制簇（flex_shrink_0 锁定不被搜索框首帧挤压遮挡）
                 .child(
                     h_dir()
-                        .gap(spx(3.0))
+                        .flex_shrink_0()
+                        .gap(px(plan.btn_gap))
                         .items_center()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         // 清空历史二段确认
@@ -353,7 +595,10 @@ pub fn render_top_bar(
                                     div()
                                         .id("clip-btn-clear-confirm")
                                         .h(px(btn_sz))
-                                        .px(spx(8.0))
+                                        .max_w(px(plan.confirm_clear_max_w))
+                                        .min_w_0()
+                                        .truncate()
+                                        .px(spx(6.0))
                                         .rounded(px(R_CONTROL))
                                         .bg(pal.danger)
                                         .text_color(pal.text_on_accent)
@@ -398,8 +643,9 @@ pub fn render_top_bar(
                                 div()
                                     .id("clip-btn-trash-mini")
                                     .h(px(btn_sz))
-                                    .px(spx(if badge.is_empty() { 6.0 } else { 7.0 }))
-                                    .gap(spx(3.0))
+                                    .min_w(px(btn_sz))
+                                    .px(px(plan.trash_pad_x))
+                                    .gap(px(plan.trash_gap))
                                     .rounded(px(R_CONTROL))
                                     .flex()
                                     .items_center()
@@ -427,7 +673,7 @@ pub fn render_top_bar(
                                             } else {
                                                 "trash-2"
                                             },
-                                            view.sc(14.0),
+                                            plan.trash_icon_sz,
                                         )
                                         .text_color(trash_fg),
                                     )
@@ -442,8 +688,8 @@ pub fn render_top_bar(
                                     }),
                             )
                         })
-                        // 1px 分隔竖线
-                        .when(has_clearable || show_minimal_trash, |row| {
+                        // 1px 分隔竖线（极窄高缩放自动折叠非核心装饰）
+                        .when(plan.show_right_divider, |row| {
                             row.child(
                                 div()
                                     .w(px(1.0))
@@ -1380,109 +1626,6 @@ pub fn render_group_bar_opt(
     )
 }
 
-/// 回收站顶部横幅
-pub fn render_trash_banner(
-    view: &ClipboardAppView,
-    pal: ClipPalette,
-    summary: &str,
-    cx: &mut Context<ClipboardAppView>,
-) -> impl IntoElement {
-    let empty_btn_label = if view.trash.empty_confirm_armed {
-        view.tr("trashConfirmEmptyBtn")
-    } else {
-        view.tr("trashEmptyBtn")
-    };
-    let tip_exit = view.tr("trashExitTooltip");
-
-    h_dir()
-        .w_full()
-        .h(px(view.sc(38.0)))
-        .px(spx(10.0))
-        .gap(spx(8.0))
-        .items_center()
-        .bg(pal.warning_soft)
-        .border_b_1()
-        .border_color(pal.border_subtle)
-        .child(div().child(lucide_svg("trash-2", view.sc(14.0)).text_color(pal.warning)))
-        .child(
-            div()
-                .text_size(fpx(TYPE_BODY))
-                .font_weight(WEIGHT_STRONG)
-                .text_color(pal.text_primary)
-                .child(view.tr("trashTitle")),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_size(fpx(TYPE_CAPTION))
-                .font_weight(WEIGHT_BODY)
-                .text_color(pal.text_secondary)
-                .child(summary.to_string()),
-        )
-        .when(view.trash.trash_count > 0, |row| {
-            row.child(
-                div()
-                    .id("clip-trash-restore-all")
-                    .h(px(view.sc(24.0)))
-                    .px(spx(8.0))
-                    .rounded(px(R_CHIP))
-                    .bg(pal.bg_surface)
-                    .border_1()
-                    .border_color(pal.border_subtle)
-                    .text_color(pal.text_primary)
-                    .text_size(fpx(TYPE_CAPTION))
-                    .font_weight(WEIGHT_STRONG)
-                    .flex()
-                    .items_center()
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        emit_clipboard_action("restoreAllTrash", json!({}));
-                        let msg = this.tr_fmt(
-                            "trashRestoredToast",
-                            &[("count", &this.trash.trash_count.to_string())],
-                        );
-                        this.show_toast(msg, cx);
-                    }))
-                    .child(view.tr("trashRestoreAllBtn")),
-            )
-            .child(
-                div()
-                    .id("clip-trash-empty")
-                    .h(px(view.sc(24.0)))
-                    .px(spx(8.0))
-                    .rounded(px(R_CHIP))
-                    .bg(if view.trash.empty_confirm_armed {
-                        pal.danger
-                    } else {
-                        pal.danger_soft
-                    })
-                    .text_color(if view.trash.empty_confirm_armed {
-                        pal.text_on_accent
-                    } else {
-                        pal.danger
-                    })
-                    .text_size(fpx(TYPE_CAPTION))
-                    .font_weight(WEIGHT_STRONG)
-                    .flex()
-                    .items_center()
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.click_empty_trash(cx);
-                    }))
-                    .child(empty_btn_label),
-            )
-        })
-        .child(
-            header_icon_btn("clip-trash-exit", "x", false, false, pal, view.sc(24.0))
-                .tooltip(move |w, cx| Tooltip::new(tip_exit.clone()).build(w, cx))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.toggle_trash_mode(cx);
-                })),
-        )
-}
-
 /// 粘贴队列状态与操作条 + 横向可滚动队列芯片条（点击跳转/前移/后移/删项）
 pub fn render_queue_bar(
     view: &ClipboardAppView,
@@ -1852,298 +1995,98 @@ pub fn render_queue_bar(
         })
 }
 
-/// 多选批量操作条（含「全选」、本地化分隔符、修正全部 i18n Key）
-pub fn render_batch_selection_bar(
-    view: &ClipboardAppView,
-    pal: ClipPalette,
-    cx: &mut Context<ClipboardAppView>,
-) -> impl IntoElement {
-    let count = view.selection.selected_ids.len();
-    let count_lbl = view.tr_fmt("selectedCount", &[("count", &count.to_string())]);
-    let sep_lbl = view.tr(match view.merge_sep_index % MERGE_SEPARATORS.len() {
-        1 => "sepBlankLine",
-        2 => "sepSpace",
-        _ => "sepNewline",
-    });
-    let delete_lbl = view.tr_fmt("batchDelete", &[("count", &count.to_string())]);
-    let tip_clear_sel = view.tr("clearSelection");
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    h_dir()
-        .w_full()
-        .min_h(px(view.sc(38.0)))
-        .px(spx(10.0))
-        .py(spx(4.0))
-        .gap(spx(6.0))
-        .items_center()
-        .flex_wrap()
-        .bg(pal.accent_soft)
-        .border_b_1()
-        .border_color(pal.border_subtle)
-        .child(
-            div()
-                .text_size(fpx(TYPE_CAPTION))
-                .font_weight(WEIGHT_STRONG)
-                .text_color(pal.accent)
-                .tabular_nums()
-                .child(count_lbl),
-        )
-        // 全选按钮
-        .child(
-            div()
-                .id("clip-batch-select-all")
-                .h(px(view.sc(24.0)))
-                .px(spx(8.0))
-                .rounded(px(R_CHIP))
-                .bg(pal.bg_surface)
-                .border_1()
-                .border_color(pal.border_subtle)
-                .text_color(pal.text_primary)
-                .text_size(fpx(TYPE_CAPTION))
-                .font_weight(WEIGHT_BODY)
-                .flex()
-                .items_center()
-                .cursor_pointer()
-                .hover(move |s| s.bg(pal.card_hover_bg))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    let ordered: Vec<u64> = this.items.iter().map(|i| i.id).collect();
-                    this.selection = apply_select_all(&this.selection, &ordered);
-                    if !this.selection.selected_ids.is_empty() {
-                        this.multi_select_mode = true;
-                    }
-                    cx.notify();
-                }))
-                .child(view.tr("selectAll")),
-        )
-        .child(
-            div()
-                .id("clip-batch-merge")
-                .h(px(view.sc(24.0)))
-                .px(spx(8.0))
-                .rounded(px(R_CHIP))
-                .bg(pal.accent)
-                .text_color(pal.text_on_accent)
-                .text_size(fpx(TYPE_CAPTION))
-                .font_weight(WEIGHT_STRONG)
-                .flex()
-                .items_center()
-                .cursor_pointer()
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.batch_merge_paste(cx);
-                }))
-                .child(view.tr("batchMergePaste")),
-        )
-        // 本地化合并分隔符按钮（不再展示原始 "\\n" 字面量）
-        .child(
-            div()
-                .id("clip-batch-sep")
-                .h(px(view.sc(24.0)))
-                .px(spx(8.0))
-                .rounded(px(R_CHIP))
-                .bg(pal.bg_surface)
-                .border_1()
-                .border_color(pal.border_subtle)
-                .text_color(pal.text_secondary)
-                .text_size(fpx(TYPE_CAPTION))
-                .font_weight(WEIGHT_BODY)
-                .flex()
-                .items_center()
-                .cursor_pointer()
-                .hover(move |s| s.bg(pal.card_hover_bg).text_color(pal.text_primary))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.merge_sep_index = (this.merge_sep_index + 1) % MERGE_SEPARATORS.len();
-                    cx.notify();
-                }))
-                .child(sep_lbl),
-        )
-        .child(
-            div()
-                .id("clip-batch-queue")
-                .h(px(view.sc(24.0)))
-                .px(spx(8.0))
-                .rounded(px(R_CHIP))
-                .bg(pal.bg_surface)
-                .border_1()
-                .border_color(pal.border_subtle)
-                .text_color(pal.text_primary)
-                .text_size(fpx(TYPE_CAPTION))
-                .font_weight(WEIGHT_BODY)
-                .flex()
-                .items_center()
-                .cursor_pointer()
-                .hover(move |s| s.bg(pal.card_hover_bg))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    emit_clipboard_action(
-                        "queueEnqueueIds",
-                        json!({
-                            "ids": this.selection.selected_ids,
-                            "append": false,
-                            "hideAfter": !this.pinned,
-                        }),
-                    );
-                    this.selection.selected_ids.clear();
-                    this.multi_select_mode = false;
-                    cx.notify();
-                }))
-                .child(view.tr("batchPasteQueue")),
-        )
-        .when(!view.groups.is_empty(), |row| {
-            row.child(
-                div()
-                    .id("clip-batch-group")
-                    .h(px(view.sc(24.0)))
-                    .px(spx(8.0))
-                    .rounded(px(R_CHIP))
-                    .bg(pal.bg_surface)
-                    .border_1()
-                    .border_color(pal.border_subtle)
-                    .text_color(pal.text_primary)
-                    .text_size(fpx(TYPE_CAPTION))
-                    .font_weight(WEIGHT_BODY)
-                    .flex()
-                    .items_center()
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(pal.card_hover_bg))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.group_picker_mode = 2;
-                        cx.notify();
-                    }))
-                    .child(view.tr("batchMoveToGroup")),
-            )
-        })
-        .child(div().flex_1())
-        .child(
-            div()
-                .id("clip-batch-delete")
-                .h(px(view.sc(24.0)))
-                .px(spx(8.0))
-                .rounded(px(R_CHIP))
-                .bg(pal.danger_soft)
-                .text_color(pal.danger)
-                .text_size(fpx(TYPE_CAPTION))
-                .font_weight(WEIGHT_STRONG)
-                .flex()
-                .items_center()
-                .cursor_pointer()
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.batch_delete_selected(cx);
-                }))
-                .child(delete_lbl),
-        )
-        .child(
-            header_icon_btn("clip-batch-cancel", "x", false, false, pal, view.sc(22.0))
-                .tooltip(move |w, cx| Tooltip::new(tip_clear_sel.clone()).build(w, cx))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.selection.selected_ids.clear();
-                    this.multi_select_mode = false;
-                    cx.notify();
-                })),
-        )
-}
+    #[test]
+    fn top_bar_search_input_containers_enforce_shrink_and_overflow_bounds() {
+        let src = include_str!("header_bars.rs");
+        // 1. 左侧标题簇与右侧按钮簇必须显式 .flex_shrink_0()
+        let top_bar_start = src
+            .find("pub fn render_top_bar(")
+            .expect("render_top_bar exists");
+        let filter_bar_start = src
+            .find("pub fn render_filter_bar(")
+            .expect("render_filter_bar exists");
+        let top_bar_src = &src[top_bar_start..filter_bar_start];
 
-/// 底栏（还原 `main:clipboard.slint` 全 6 组快捷键提示 + 右侧持久保留徽章 + 空白区拖窗）
-pub fn render_footer_hints(
-    view: &ClipboardAppView,
-    pal: ClipPalette,
-    cx: &mut Context<ClipboardAppView>,
-) -> impl IntoElement {
-    let wide = view.window_width >= 660.0;
-    let show_multi_hint = view.window_width >= 900.0;
-    let footer_h = view.compute_footer_height_px();
-    let mono = cached_mono_font_family();
-
-    let mut hints: Vec<(String, String)> = vec![
-        ("Alt+1..9".to_string(), view.tr("hintQuickPaste")),
-        ("Enter".to_string(), view.tr("hintPaste")),
-        ("Shift+Enter".to_string(), view.tr("hintPlainText")),
-    ];
-    if show_multi_hint {
-        hints.push(("Ctrl/Shift+Click".to_string(), view.tr("hintMultiSelect")));
-    }
-    hints.push((view.tr("hintDragKey"), view.tr("hintDragPaste")));
-    hints.push(("Esc".to_string(), view.tr("hintClose")));
-
-    let persisted = view.tr("persistedBadge");
-    let build_hint_pairs = |items: Vec<(String, String)>| {
-        h_dir()
-            .gap(spx(if wide { 8.0 } else { 5.0 }))
-            .items_center()
-            .overflow_hidden()
-            .children(items.into_iter().map(|(k, desc)| {
-                h_dir()
-                    .gap(spx(4.0))
-                    .items_center()
-                    .child(
-                        div()
-                            .px(spx(5.0))
-                            .py(px(1.0))
-                            .rounded(px(4.0))
-                            .bg(pal.bg_elevated)
-                            .border_1()
-                            .border_color(pal.border_subtle)
-                            .font_family(mono.clone())
-                            .text_size(fpx(TYPE_CAPTION))
-                            .font_weight(WEIGHT_STRONG)
-                            .text_color(pal.text_secondary)
-                            .child(k),
-                    )
-                    .child(
-                        div()
-                            .text_size(fpx(TYPE_CAPTION))
-                            .font_weight(WEIGHT_BODY)
-                            .text_color(pal.text_muted)
-                            .truncate()
-                            .child(desc),
-                    )
-            }))
-    };
-
-    let base = div()
-        .id("clip-footer-bar")
-        .w_full()
-        .h(px(footer_h))
-        .px(spx(12.0))
-        .bg(pal.bg_surface)
-        .border_t_1()
-        .border_color(pal.border_subtle)
-        .overflow_hidden()
-        .cursor_grab()
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|this, ev: &MouseDownEvent, _w, _cx| {
-                if ev.click_count >= 2 && !this.bounds_locked {
-                    emit_clipboard_action("toggleMaximize", json!({}));
-                } else if !this.bounds_locked {
-                    win32_bridge::begin_window_drag_move(win32_bridge::active_hwnd());
-                }
-            }),
+        assert!(
+            top_bar_src.matches(".flex_shrink_0()").count() >= 3,
+            "left title cluster, search icon/clear, and right action cluster must declare flex_shrink_0"
         );
+        // 2. 标题文本必须带 .max_w(...) 与 .truncate()，防止长语种（如 pt-BR）撑挤右侧按钮
+        assert!(top_bar_src.contains(".max_w(px(plan.title_max_w))"));
+        assert!(top_bar_src.contains(".truncate()"));
 
-    if wide {
-        base.flex()
-            .items_center()
-            .justify_between()
-            .gap(spx(10.0))
-            .child(div().flex_1().min_w_0().child(build_hint_pairs(hints)))
-            .child(
-                div()
-                    .text_size(fpx(TYPE_CAPTION))
-                    .font_weight(WEIGHT_BODY)
-                    .text_color(pal.text_muted)
-                    .child(persisted),
-            )
-    } else {
-        base.flex()
-            .flex_col()
-            .justify_center()
-            .gap(px(2.0))
-            .child(build_hint_pairs(hints))
-            .child(
-                div()
-                    .text_size(fpx(TYPE_CAPTION))
-                    .font_weight(WEIGHT_BODY)
-                    .text_color(pal.text_muted)
-                    .truncate()
-                    .child(persisted),
-            )
+        // 3. clip-search-focus-ring 必须包含 min_w 与 overflow_hidden()
+        let ring_idx = top_bar_src
+            .find("\"clip-search-focus-ring\"")
+            .expect("clip-search-focus-ring exists");
+        let box_idx = top_bar_src
+            .find("\"clip-search-box\"")
+            .expect("clip-search-box exists");
+        let ring_block = &top_bar_src[ring_idx..box_idx];
+        assert!(ring_block.contains(".min_w(px(plan.search_min_w))"));
+        assert!(ring_block.contains(".overflow_hidden()"));
+
+        // 4. t3k_input_bare(&view.search_input) 包裹容器必须包含 flex_1().min_w_0() 与 overflow_hidden()
+        let input_pos = top_bar_src
+            .find("t3k_input_bare(&view.search_input)")
+            .expect("t3k_input_bare(&view.search_input) exists");
+        let input_host_slice = &top_bar_src[box_idx..input_pos];
+        assert!(input_host_slice.contains(".flex_1()"));
+        assert!(input_host_slice.contains(".min_w_0()"));
+        assert!(input_host_slice.contains(".overflow_hidden()"));
+
+        // 5. 常规宽度 (380..=1200 @ 1.0x) 搜索框槽位预算始终 >= 116px 且右侧按钮不溢出
+        for w in [380.0_f32, 429.0, 430.0, 479.0, 480.0, 540.0, 760.0, 1200.0] {
+            let plan =
+                resolve_top_bar_layout_plan(w, 1.0, w > 540.0, false, true, false, 0, false);
+            assert!(
+                plan.search_slot_budget_px >= 116.0,
+                "at window width {w}px search slot budget {}px must be >= 116px",
+                plan.search_slot_budget_px
+            );
+            assert_eq!(plan.search_min_w, 116.0);
+            assert!(plan.total_min_required_w <= w);
+        }
+
+        // 6. 极窄高缩放 (380px @ 1.5x + minimal_mode + trash_count=99 / 100("99+") + confirm_clear)
+        // 右侧固定/最大化/关闭按钮总宽 + 搜索框最小宽 + 左侧标题宽严格 <= 380px 零裁切
+        for trash_cnt in [0_u64, 9, 99, 100] {
+            let extreme = resolve_top_bar_layout_plan(
+                380.0, 1.5, false, true, true, true, trash_cnt, false,
+            );
+            assert!(!extreme.show_title_text);
+            assert!(!extreme.show_right_divider);
+            assert!(
+                extreme.search_slot_budget_px >= extreme.search_min_w,
+                "trash_count={trash_cnt}: budget {} < search_min_w {}",
+                extreme.search_slot_budget_px,
+                extreme.search_min_w
+            );
+            assert!(
+                extreme.total_min_required_w <= 380.0,
+                "trash_count={trash_cnt}: total_min_required_w {} exceeds 380px!",
+                extreme.total_min_required_w
+            );
+            assert!(extreme.search_min_w >= 48.0);
+        }
+        // "99+" 角标宽度预算必须显著大于空角标（确保按真实角标字符宽度计入 right_cluster_est_w）
+        let mini_empty =
+            resolve_top_bar_layout_plan(380.0, 1.5, false, true, true, true, 0, false);
+        let mini_99_plus =
+            resolve_top_bar_layout_plan(380.0, 1.5, false, true, true, true, 100, false);
+        assert!(mini_99_plus.trash_btn_est_w > mini_empty.trash_btn_est_w + 20.0);
+        assert!(mini_99_plus.right_cluster_est_w > mini_empty.right_cluster_est_w + 15.0);
+
+        // 7. 480px 长标题场景（如 pt-BR）标题被合理限宽，搜索框仍 >= 116px 且按钮零溢出
+        let pt_br_narrow =
+            resolve_top_bar_layout_plan(480.0, 1.0, false, false, true, false, 0, false);
+        assert!(pt_br_narrow.show_title_text);
+        assert!(pt_br_narrow.title_max_w <= 96.0);
+        assert!(pt_br_narrow.search_slot_budget_px >= 116.0);
+        assert!(pt_br_narrow.total_min_required_w <= 480.0);
     }
 }

@@ -18,7 +18,7 @@ use std::ptr::null_mut;
 use serde_json::Value;
 use t3k_isolation::RuntimeNamespace;
 use t3k_system::resolve_app_data_directory;
-use t3k_window_manager::core::config::WindowKitConfig;
+use t3k_window_manager::core::config::{WindowKitConfig, WorkspaceProfile};
 use t3k_window_manager::core::constants::{
     ACTION_APPLY_LAYOUT_BY_ID, ACTION_APPLY_LAYOUT_HOTKEY_DIGIT, ACTION_CAPTURE_WORKSPACE,
     ACTION_LAUNCH_WORKSPACE, ACTION_LAUNCH_WORKSPACE_ITEM, ACTION_MINIMIZE_TO_TRAY,
@@ -31,6 +31,9 @@ use t3k_window_manager::core::constants::{
     ACTION_TOGGLE_ALWAYS_ON_TOP, CONTROL_WINDOW_CLASS, FILE_ACTION_PAYLOAD, MUTED_FLAG_FULLSCREEN,
     MUTED_FLAG_REMOTE, WM_WK_EXECUTE_ACTION, WM_WK_GRACEFUL_SHUTDOWN, WM_WK_INTERNAL_ALT_TAB,
     WM_WK_INTERNAL_SLINT_EVENT, WM_WK_RELOAD_CONFIG, WM_WK_SET_MUTED_FLAGS,
+};
+use t3k_window_manager::core::logger::{
+    LogLevel, configure_logger, flush_logger, log_event, next_trace_id,
 };
 use t3k_window_manager::core::win_utils::enumerate_monitors;
 use t3k_window_manager::features::alt_drag::AltDragManager;
@@ -47,6 +50,9 @@ use t3k_window_manager::features::workspace_capture::{
 };
 use t3k_window_manager::features::workspace_hub::{
     OpenWorkspaceHubRequest, WorkspaceHubManager, WorkspaceHubOutcome,
+};
+use t3k_window_manager::features::workspaces::{
+    SingleLaunchMode, launch_single_workspace_item_async, launch_workspace_async,
 };
 use t3k_window_manager::pal::{SharedGraphics, SlintUiEvent};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
@@ -186,6 +192,14 @@ unsafe extern "system" fn control_wnd_proc(
             LRESULT(0)
         }
         WM_WK_GRACEFUL_SHUTDOWN | windows::Win32::UI::WindowsAndMessaging::WM_CLOSE => {
+            let trace_id = next_trace_id("wk");
+            log_event(
+                LogLevel::Info,
+                &trace_id,
+                "runtime",
+                "received graceful shutdown message",
+            );
+            flush_logger();
             unsafe { PostQuitMessage(0) };
             LRESULT(0)
         }
@@ -227,6 +241,16 @@ fn create_control_window() -> HWND {
     .unwrap_or_default()
 }
 
+fn configure_runtime_logger(cfg: &WindowKitConfig) {
+    let dir = cfg.log_dir.trim();
+    if !dir.is_empty() {
+        configure_logger(
+            Some(Path::new(dir)),
+            LogLevel::from_str_config(&cfg.log_level),
+        );
+    }
+}
+
 impl WindowKitRuntime {
     pub fn activate(&mut self, ns_prefix: &str, parent_pid: u32, config_path: Option<&str>) {
         self.config_path = config_path.map(PathBuf::from);
@@ -235,6 +259,7 @@ impl WindowKitRuntime {
         {
             self.cfg = loaded;
         }
+        configure_runtime_logger(&self.cfg);
         if self.control_hwnd.0.is_null() {
             let ctrl = create_control_window();
             if !ctrl.0.is_null() {
@@ -252,6 +277,22 @@ impl WindowKitRuntime {
         }
         self.quick_switch.seed_initial_mru();
         self.active = true;
+        if !self.cfg.log_dir.trim().is_empty() {
+            let trace_id = next_trace_id("wk");
+            log_event(
+                LogLevel::Info,
+                &trace_id,
+                "runtime",
+                &format!(
+                    "window_manager runtime activated (ns={}, parentPid={}, workspaces={}, logLevel={})",
+                    ns_prefix,
+                    parent_pid,
+                    self.cfg.workspaces.items.len(),
+                    self.cfg.log_level
+                ),
+            );
+            flush_logger();
+        }
     }
 
     pub fn reload_config(&mut self) {
@@ -259,10 +300,25 @@ impl WindowKitRuntime {
             && let Ok(loaded) = WindowKitConfig::load_from_file(p)
         {
             self.cfg = loaded;
+            configure_runtime_logger(&self.cfg);
             self.quick_switch.refresh_theme_if_open(&self.cfg);
             self.layout_hub
                 .refresh_theme_if_open(&self.cfg, self.shared_gfx.as_ref());
             self.workspace_hub.refresh_theme_if_open(&self.cfg);
+            if !self.cfg.log_dir.trim().is_empty() {
+                let trace_id = next_trace_id("wk");
+                log_event(
+                    LogLevel::Info,
+                    &trace_id,
+                    "runtime",
+                    &format!(
+                        "reloaded window_manager config (workspaces={}, logLevel={})",
+                        self.cfg.workspaces.items.len(),
+                        self.cfg.log_level
+                    ),
+                );
+                flush_logger();
+            }
         }
     }
 
@@ -331,9 +387,22 @@ impl WindowKitRuntime {
     }
 
     pub fn handle_wm_execute_action(&mut self, code: usize, lp: isize) {
-        let trace_id = "p3_wk_ctrl";
+        let trace_id_owned = next_trace_id("wk");
+        let trace_id = trace_id_owned.as_str();
         let payload = self.read_action_payload_json();
         let target = self.resolve_target_hwnd(payload.as_ref());
+        if !self.cfg.log_dir.trim().is_empty() {
+            log_event(
+                LogLevel::Info,
+                trace_id,
+                "runtime",
+                &format!(
+                    "execute wm action code={} lp={} target=0x{:x}",
+                    code, lp, target.0 as usize
+                ),
+            );
+            flush_logger();
+        }
         match code {
             ACTION_TOGGLE_ALWAYS_ON_TOP => {
                 if !target.0.is_null() {
@@ -350,53 +419,77 @@ impl WindowKitRuntime {
                 }
             }
             ACTION_OPACITY_UP => {
+                let step = (self.cfg.opacity.step_percent as i32).max(5);
                 if !target.0.is_null() {
                     let _ = unsafe { SetForegroundWindow(target) };
+                    let _ = self.opacity.adjust_window(target, step, &self.cfg, trace_id);
+                } else {
+                    let _ = self.opacity.adjust_foreground(step, &self.cfg, trace_id);
                 }
-                let step = (self.cfg.opacity.step_percent as i32).max(5);
-                let _ = self.opacity.adjust_foreground(step, &self.cfg, trace_id);
             }
             ACTION_OPACITY_DOWN => {
+                let step = (self.cfg.opacity.step_percent as i32).max(5);
                 if !target.0.is_null() {
                     let _ = unsafe { SetForegroundWindow(target) };
+                    let _ = self.opacity.adjust_window(target, -step, &self.cfg, trace_id);
+                } else {
+                    let _ = self.opacity.adjust_foreground(-step, &self.cfg, trace_id);
                 }
-                let step = (self.cfg.opacity.step_percent as i32).max(5);
-                let _ = self.opacity.adjust_foreground(-step, &self.cfg, trace_id);
             }
             ACTION_OPACITY_RESET => {
                 if !target.0.is_null() {
                     let _ = unsafe { SetForegroundWindow(target) };
+                    let _ = self.opacity.reset_window(target, &self.cfg, trace_id);
+                } else {
+                    let _ = self.opacity.reset_foreground(&self.cfg, trace_id);
                 }
-                let _ = self.opacity.reset_foreground(&self.cfg, trace_id);
             }
             ACTION_MOVE_NEXT_ZONE => {
                 if !target.0.is_null() {
                     let _ = unsafe { SetForegroundWindow(target) };
+                    let _ = self
+                        .snap_zones
+                        .move_window_relative(target, 1, &self.cfg, trace_id);
+                } else {
+                    let _ = self.snap_zones.move_foreground_relative(1, &self.cfg, trace_id);
                 }
-                let _ = self.snap_zones.move_foreground_relative(1, &self.cfg, trace_id);
             }
             ACTION_MOVE_PREV_ZONE => {
                 if !target.0.is_null() {
                     let _ = unsafe { SetForegroundWindow(target) };
+                    let _ = self
+                        .snap_zones
+                        .move_window_relative(target, -1, &self.cfg, trace_id);
+                } else {
+                    let _ = self
+                        .snap_zones
+                        .move_foreground_relative(-1, &self.cfg, trace_id);
                 }
-                let _ = self.snap_zones.move_foreground_relative(-1, &self.cfg, trace_id);
             }
             ACTION_MOVE_ZONE_INDEX => {
+                let zone_idx = (lp.max(0)) as usize;
                 if !target.0.is_null() {
                     let _ = unsafe { SetForegroundWindow(target) };
+                    let _ = self
+                        .snap_zones
+                        .move_window_to_zone_index(target, zone_idx, &self.cfg, trace_id);
+                } else {
+                    let _ = self
+                        .snap_zones
+                        .move_foreground_to_zone_index(zone_idx, &self.cfg, trace_id);
                 }
-                let zone_idx = (lp.max(0)) as usize;
-                let _ = self
-                    .snap_zones
-                    .move_foreground_to_zone_index(zone_idx, &self.cfg, trace_id);
             }
             ACTION_RESTORE_FROM_ZONE => {
                 if !target.0.is_null() {
                     let _ = unsafe { SetForegroundWindow(target) };
+                    let _ = self
+                        .snap_zones
+                        .restore_window_from_zone(target, &self.cfg, trace_id);
+                } else {
+                    let _ = self
+                        .snap_zones
+                        .restore_foreground_from_zone(&self.cfg, trace_id);
                 }
-                let _ = self
-                    .snap_zones
-                    .restore_foreground_from_zone(&self.cfg, trace_id);
             }
             ACTION_RESCUE_OFFSCREEN_WINDOWS => {
                 let _ = self.multi_monitor.rescue_offscreen_windows(&self.cfg, trace_id);
@@ -499,13 +592,14 @@ impl WindowKitRuntime {
                 );
             }
             ACTION_LAUNCH_WORKSPACE | ACTION_LAUNCH_WORKSPACE_ITEM => {
-                self.dispatch_command("openWorkspaceHub", &Value::Null);
+                let single_item = code == ACTION_LAUNCH_WORKSPACE_ITEM;
+                self.launch_workspace_from_payload(payload.as_ref(), lp, single_item, trace_id);
             }
             ACTION_QUERY_MONITORS | ACTION_QUERY_RUNTIME_STATS => {
                 let _ = enumerate_monitors();
             }
             _ => {
-                self.dispatch_exec_action(code, "");
+                self.dispatch_exec_action(code, "", payload.as_ref().unwrap_or(&Value::Null));
             }
         }
     }
@@ -629,7 +723,17 @@ impl WindowKitRuntime {
     }
 
     pub fn dispatch_command(&mut self, method: &str, payload: &Value) {
-        let trace_id = "p3_wk_ipc";
+        let trace_id_owned = next_trace_id("wk");
+        let trace_id = trace_id_owned.as_str();
+        if !self.cfg.log_dir.trim().is_empty() {
+            log_event(
+                LogLevel::Info,
+                trace_id,
+                "runtime",
+                &format!("dispatch command method={method}"),
+            );
+            flush_logger();
+        }
         match method {
             "toggleQuickSwitch" | "Quick Switch" => {
                 let tray_wins = self.multi_monitor.list_tray_windows();
@@ -702,6 +806,8 @@ impl WindowKitRuntime {
                     && let Ok(parsed) = WindowKitConfig::from_json_str(raw)
                 {
                     self.cfg = parsed;
+                    configure_runtime_logger(&self.cfg);
+                    flush_logger();
                 }
                 self.quick_switch.refresh_theme_if_open(&self.cfg);
                 self.layout_hub
@@ -717,14 +823,15 @@ impl WindowKitRuntime {
                     .get("action")
                     .and_then(|v| v.as_str())
                     .unwrap_or("");
-                self.dispatch_exec_action(code, action_str);
+                self.dispatch_exec_action(code, action_str, payload);
             }
             _ => {}
         }
     }
 
-    fn dispatch_exec_action(&mut self, code: usize, action: &str) {
+    fn dispatch_exec_action(&mut self, code: usize, action: &str, payload: &Value) {
         let trace_id = "p3_wk_exec";
+        let target = self.resolve_target_hwnd(Some(payload));
         if code == ACTION_OPEN_QUICK_SWITCH || action.eq_ignore_ascii_case("quick_switch") {
             let tray_wins = self.multi_monitor.list_tray_windows();
             self.quick_switch.toggle_programmatic(
@@ -733,7 +840,11 @@ impl WindowKitRuntime {
                 self.shared_gfx.as_ref(),
                 trace_id,
             );
-        } else if code == ACTION_OPEN_LAYOUT_EDITOR || action.eq_ignore_ascii_case("layout_editor") {
+        } else if code == ACTION_OPEN_LAYOUT_EDITOR
+            || code == ACTION_OPEN_LAYOUT_EDITOR_DIRECT
+            || action.eq_ignore_ascii_case("layout_editor")
+            || action.eq_ignore_ascii_case("layout_editor_direct")
+        {
             self.dispatch_command("openLayoutEditor", &Value::Null);
         } else if action.eq_ignore_ascii_case("layout_hub") {
             self.dispatch_command("openLayoutHub", &Value::Null);
@@ -741,27 +852,115 @@ impl WindowKitRuntime {
             || action.eq_ignore_ascii_case("workspace_hub")
         {
             self.dispatch_command("openWorkspaceHub", &Value::Null);
+        } else if code == ACTION_CAPTURE_WORKSPACE
+            || code == ACTION_START_WORKSPACE_CAPTURE
+            || action.eq_ignore_ascii_case("workspace_capture")
+        {
+            let _ = self.workspace_capture.start(
+                StartCaptureRequest {
+                    workspace_id: None,
+                    restore_settings_hwnd: None,
+                    ui_lang: self.cfg.ui_lang.clone(),
+                },
+                &self.cfg,
+                self.shared_gfx.as_ref(),
+                trace_id,
+            );
+        } else if code == ACTION_LAUNCH_WORKSPACE
+            || code == ACTION_LAUNCH_WORKSPACE_ITEM
+            || action.eq_ignore_ascii_case("launch_workspace")
+        {
+            let single_item = code == ACTION_LAUNCH_WORKSPACE_ITEM;
+            self.launch_workspace_from_payload(Some(payload), 0, single_item, trace_id);
         } else if code == ACTION_TOGGLE_ALWAYS_ON_TOP
             || action.eq_ignore_ascii_case("always_on_top")
         {
-            let _ = self
-                .always_on_top
-                .toggle_foreground(&self.cfg, &mut self.shared_gfx, trace_id);
+            if !target.0.is_null() {
+                let _ = self.always_on_top.toggle_window(
+                    target,
+                    &self.cfg,
+                    &mut self.shared_gfx,
+                    trace_id,
+                );
+            } else {
+                let _ = self
+                    .always_on_top
+                    .toggle_foreground(&self.cfg, &mut self.shared_gfx, trace_id);
+            }
         } else if code == ACTION_MOVE_NEXT_ZONE || action.eq_ignore_ascii_case("snap_next") {
-            let _ = self.snap_zones.move_foreground_relative(1, &self.cfg, trace_id);
+            if !target.0.is_null() {
+                let _ = self
+                    .snap_zones
+                    .move_window_relative(target, 1, &self.cfg, trace_id);
+            } else {
+                let _ = self.snap_zones.move_foreground_relative(1, &self.cfg, trace_id);
+            }
         } else if code == ACTION_MOVE_PREV_ZONE || action.eq_ignore_ascii_case("snap_prev") {
-            let _ = self.snap_zones.move_foreground_relative(-1, &self.cfg, trace_id);
+            if !target.0.is_null() {
+                let _ = self
+                    .snap_zones
+                    .move_window_relative(target, -1, &self.cfg, trace_id);
+            } else {
+                let _ = self
+                    .snap_zones
+                    .move_foreground_relative(-1, &self.cfg, trace_id);
+            }
+        } else if code == ACTION_MOVE_ZONE_INDEX {
+            let zone_idx = payload
+                .get("zoneIndex")
+                .or_else(|| payload.get("lParam"))
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0) as usize;
+            if !target.0.is_null() {
+                let _ = self
+                    .snap_zones
+                    .move_window_to_zone_index(target, zone_idx, &self.cfg, trace_id);
+            } else {
+                let _ = self
+                    .snap_zones
+                    .move_foreground_to_zone_index(zone_idx, &self.cfg, trace_id);
+            }
+        } else if code == ACTION_RESTORE_FROM_ZONE || action.eq_ignore_ascii_case("snap_restore") {
+            if !target.0.is_null() {
+                let _ = self
+                    .snap_zones
+                    .restore_window_from_zone(target, &self.cfg, trace_id);
+            } else {
+                let _ = self
+                    .snap_zones
+                    .restore_foreground_from_zone(&self.cfg, trace_id);
+            }
+        } else if code == ACTION_SHOW_ZONES_PREVIEW
+            || action.eq_ignore_ascii_case("show_zones_preview")
+        {
+            let show = !self.snap_zones.is_dragging();
+            let _ = self.snap_zones.show_preview_overlay(
+                &self.cfg,
+                self.shared_gfx.as_ref(),
+                show,
+                trace_id,
+            );
+        } else if code == ACTION_MOVE_NEXT_MONITOR
+            || action.eq_ignore_ascii_case("next_monitor")
+        {
+            let _ = self
+                .multi_monitor
+                .move_foreground_to_monitor(1, &self.cfg, trace_id);
         } else if code == ACTION_MINIMIZE_TO_TRAY
             || action.eq_ignore_ascii_case("minimize_to_tray")
         {
             let _ = self
                 .multi_monitor
                 .minimize_foreground_to_tray(&self.cfg, trace_id);
-        } else if action.eq_ignore_ascii_case("restore_tray") {
+        } else if code == ACTION_RESTORE_ALL_TRAY || action.eq_ignore_ascii_case("restore_tray") {
             let _ = self.multi_monitor.restore_all_tray(trace_id);
-        } else if action.eq_ignore_ascii_case("rescue_offscreen") {
+        } else if code == ACTION_RESCUE_OFFSCREEN_WINDOWS
+            || action.eq_ignore_ascii_case("rescue_offscreen")
+        {
             let _ = self.multi_monitor.rescue_offscreen_windows(&self.cfg, trace_id);
-        } else if action.eq_ignore_ascii_case("preview_focus_border") {
+        } else if code == ACTION_PREVIEW_BORDER_STYLE
+            || action.eq_ignore_ascii_case("preview_focus_border")
+        {
             let _ = self.focus_border.preview_style_on_foreground(
                 "#3b82f6",
                 2,
@@ -770,11 +969,28 @@ impl WindowKitRuntime {
                 &self.cfg,
                 self.shared_gfx.as_ref(),
             );
-        } else if action.eq_ignore_ascii_case("opacity_up") {
-            let _ = self.opacity.adjust_foreground(10, &self.cfg, trace_id);
-        } else if action.eq_ignore_ascii_case("opacity_down") {
-            let _ = self.opacity.adjust_foreground(-10, &self.cfg, trace_id);
-        } else if action.eq_ignore_ascii_case("monitors") {
+        } else if code == ACTION_OPACITY_UP || action.eq_ignore_ascii_case("opacity_up") {
+            if !target.0.is_null() {
+                let _ = self.opacity.adjust_window(target, 10, &self.cfg, trace_id);
+            } else {
+                let _ = self.opacity.adjust_foreground(10, &self.cfg, trace_id);
+            }
+        } else if code == ACTION_OPACITY_DOWN || action.eq_ignore_ascii_case("opacity_down") {
+            if !target.0.is_null() {
+                let _ = self.opacity.adjust_window(target, -10, &self.cfg, trace_id);
+            } else {
+                let _ = self.opacity.adjust_foreground(-10, &self.cfg, trace_id);
+            }
+        } else if code == ACTION_OPACITY_RESET || action.eq_ignore_ascii_case("opacity_reset") {
+            if !target.0.is_null() {
+                let _ = self.opacity.reset_window(target, &self.cfg, trace_id);
+            } else {
+                let _ = self.opacity.reset_foreground(&self.cfg, trace_id);
+            }
+        } else if code == ACTION_QUERY_MONITORS
+            || code == ACTION_QUERY_RUNTIME_STATS
+            || action.eq_ignore_ascii_case("monitors")
+        {
             let _ = enumerate_monitors();
         }
         let _ = &self.alt_drag;
@@ -802,5 +1018,162 @@ impl WindowKitRuntime {
             }
         }
         ui_native::shutdown_slint_runtime();
+        if !self.cfg.log_dir.trim().is_empty() {
+            let trace_id = next_trace_id("wk");
+            log_event(
+                LogLevel::Info,
+                &trace_id,
+                "runtime",
+                "window_manager runtime shutdown completed",
+            );
+            flush_logger();
+        }
+    }
+
+    fn launch_workspace_from_payload(
+        &mut self,
+        payload: Option<&Value>,
+        lp: isize,
+        single_item: bool,
+        trace_id: &str,
+    ) {
+        if let Some(profile) = resolve_workspace_profile(&self.cfg, payload, lp) {
+            let profile = profile.clone();
+            if single_item {
+                let item_idx = payload
+                    .and_then(|v| v.get("itemIndex").or_else(|| v.get("appIndex")))
+                    .and_then(|v| v.as_u64())
+                    .map(|u| u as usize)
+                    .unwrap_or_else(|| lp.max(0) as usize);
+                if let Some(entry) = profile.apps.get(item_idx).cloned() {
+                    launch_single_workspace_item_async(
+                        entry,
+                        self.cfg.clone(),
+                        self.control_hwnd,
+                        SingleLaunchMode::Default,
+                        trace_id.to_string(),
+                    );
+                    return;
+                }
+            } else {
+                launch_workspace_async(
+                    profile,
+                    self.cfg.clone(),
+                    self.control_hwnd,
+                    trace_id.to_string(),
+                );
+                return;
+            }
+        }
+        self.dispatch_command("openWorkspaceHub", &Value::Null);
+    }
+}
+
+pub(crate) fn resolve_workspace_profile<'a>(
+    cfg: &'a WindowKitConfig,
+    payload: Option<&Value>,
+    lp: isize,
+) -> Option<&'a WorkspaceProfile> {
+    if let Some(ws_id) = payload
+        .and_then(|v| v.get("workspaceId"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return cfg
+            .workspaces
+            .items
+            .iter()
+            .find(|w| w.id == ws_id || w.id.eq_ignore_ascii_case(ws_id));
+    }
+    let idx = payload
+        .and_then(|v| v.get("workspaceIndex").or_else(|| v.get("index")))
+        .and_then(|v| v.as_u64())
+        .map(|u| u as usize)
+        .or_else(|| (lp >= 0).then_some(lp as usize))?;
+    cfg.workspaces.items.get(idx)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn resolve_workspace_profile_matches_workspace_id_and_falls_back_to_index() {
+        let mut cfg = WindowKitConfig::default();
+        cfg.workspaces.items.push(WorkspaceProfile {
+            id: "e2e-ws-1".to_string(),
+            name: "E2E Workspace".to_string(),
+            bound_layout_id: String::new(),
+            move_existing_windows: false,
+            minimize_unrelated: None,
+            unrelated_action: None,
+            apps: Vec::new(),
+        });
+        cfg.workspaces.items.push(WorkspaceProfile {
+            id: "ws-second".to_string(),
+            name: "Second".to_string(),
+            bound_layout_id: String::new(),
+            move_existing_windows: false,
+            minimize_unrelated: None,
+            unrelated_action: None,
+            apps: Vec::new(),
+        });
+
+        let matched = resolve_workspace_profile(&cfg, Some(&json!({ "workspaceId": "e2e-ws-1" })), 1)
+            .expect("must match explicit workspaceId");
+        assert_eq!(matched.id, "e2e-ws-1");
+
+        // 指定了未知 workspaceId 时绝不误回退到索引，以触发 openWorkspaceHub 兜底
+        assert!(resolve_workspace_profile(&cfg, Some(&json!({ "workspaceId": "missing-id" })), 0).is_none());
+
+        // 未传 workspaceId 时回退 lp 索引
+        let by_lp = resolve_workspace_profile(&cfg, None, 1).expect("must fallback to lp index");
+        assert_eq!(by_lp.id, "ws-second");
+        assert!(resolve_workspace_profile(&cfg, None, 99).is_none());
+    }
+
+    #[test]
+    fn activate_configures_window_kit_logger_and_writes_trace_without_errors() {
+        let uniq = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let root_dir = std::env::temp_dir().join(format!("t3k_wk_logger_test_{uniq}"));
+        let log_dir = root_dir.join("logs");
+        let cfg_path = root_dir.join("window_kit.json");
+        std::fs::create_dir_all(&root_dir).expect("create temp root");
+        struct TempDirGuard(PathBuf);
+        impl Drop for TempDirGuard {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = TempDirGuard(root_dir.clone());
+
+        let cfg_json = json!({
+            "enabled": true,
+            "logDir": log_dir.to_string_lossy(),
+            "logLevel": "info",
+            "workspaces": { "items": [] }
+        });
+        std::fs::write(&cfg_path, cfg_json.to_string()).expect("write window_kit.json");
+
+        let mut rt = WindowKitRuntime::default();
+        rt.activate("T3kWkLogTest", 0, cfg_path.to_str());
+        rt.reload_config();
+        rt.shutdown();
+
+        let log_file = log_dir.join("window_kit.log");
+        assert!(log_file.is_file(), "window_kit.log must be created at {:?}", log_file);
+        let content = std::fs::read_to_string(&log_file).expect("read window_kit.log");
+        assert!(content.contains("[info]"));
+        assert!(content.contains("[wk-"));
+        assert!(content.contains("[runtime]"));
+        assert!(content.contains("activated"));
+        assert!(content.contains("reloaded"));
+        assert!(content.contains("shutdown"));
+        assert!(!content.contains("[error]") && !content.contains("[ERROR]"));
     }
 }

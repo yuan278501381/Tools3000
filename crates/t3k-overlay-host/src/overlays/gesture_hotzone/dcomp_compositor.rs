@@ -132,18 +132,7 @@ impl Drop for DeferredTrailCleanup {
 }
 
 pub(super) struct DCompCompositorState {
-    pub(super) dcomp_device: IDCompositionDevice,
-    _target: IDCompositionTarget,
-    _root_visual: IDCompositionVisual,
-    pub(super) trail_visual: IDCompositionVisual,
-    toast_visual: IDCompositionVisual,
-    pub(super) trail_effect: Option<IDCompositionEffectGroup>,
-    toast_effect: Option<IDCompositionEffectGroup>,
-    d2d_context: ID2D1DeviceContext,
-    dxgi_factory: windows::Win32::Graphics::Dxgi::IDXGIFactory2,
-    d3d_device: windows::Win32::Graphics::Direct3D11::ID3D11Device,
-    max_texture_dim: i32,
-    // 局部滞回轨迹表面
+    // 严格按「子资源 -> 父设备」顺序声明，确保 Drop 时先释放局部表面/视觉树，再归还 D2D/D3D11/DComp 设备引用
     trail_swap_chain: Option<IDXGISwapChain1>,
     trail_waitable: HANDLE,
     trail_dcomp_surface: Option<IDCompositionSurface>,
@@ -161,6 +150,17 @@ pub(super) struct DCompCompositorState {
     last_toast_origin_x: i32,
     last_toast_origin_y: i32,
     pub(super) has_allocated_surfaces: bool,
+    pub(super) trail_effect: Option<IDCompositionEffectGroup>,
+    toast_effect: Option<IDCompositionEffectGroup>,
+    pub(super) trail_visual: IDCompositionVisual,
+    toast_visual: IDCompositionVisual,
+    _root_visual: IDCompositionVisual,
+    _target: IDCompositionTarget,
+    d2d_context: ID2D1DeviceContext,
+    dxgi_factory: windows::Win32::Graphics::Dxgi::IDXGIFactory2,
+    d3d_device: windows::Win32::Graphics::Direct3D11::ID3D11Device,
+    pub(super) dcomp_device: IDCompositionDevice,
+    max_texture_dim: i32,
 }
 
 impl DCompCompositorState {
@@ -941,6 +941,9 @@ impl DCompCompositorState {
     }
 
     pub(super) fn release_surfaces_and_trim(&mut self) {
+        unsafe {
+            self.d2d_context.SetTarget(None);
+        }
         self.clear_visuals_and_commit();
         if !self.trail_waitable.is_invalid() && !self.trail_waitable.0.is_null() {
             unsafe {
@@ -969,6 +972,10 @@ impl DCompCompositorState {
 impl Drop for DCompCompositorState {
     fn drop(&mut self) {
         self.release_surfaces_and_trim();
+        unsafe {
+            let _ = self._target.SetRoot(None);
+            let _ = self.dcomp_device.Commit();
+        }
     }
 }
 

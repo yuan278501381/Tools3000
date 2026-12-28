@@ -52,9 +52,11 @@ impl ClipboardAppView {
         self.reset_ephemeral_ui_state();
 
         let hwnd = win32_bridge::active_hwnd();
-        win32_bridge::apply_popup_chrome(hwnd, self.dark, 12, self.maximized);
         win32_bridge::set_no_activate_mode(hwnd, payload.preserve_focus);
-        let topmost = self.pinned || payload.preserve_focus;
+        win32_bridge::restore_hwnd_if_iconic(hwnd, payload.preserve_focus);
+        win32_bridge::apply_popup_chrome(hwnd, self.dark, 12, self.maximized);
+        // 历史剪贴板唤起始终置 HWND_TOPMOST，避免被设置页、浏览器或前置窗口遮挡
+        let topmost = true;
         if payload.rect.width() >= 300 && payload.rect.height() >= 240 && !self.maximized {
             win32_bridge::apply_window_rect_two_stage(
                 hwnd,
@@ -74,12 +76,27 @@ impl ClipboardAppView {
         if self.maximized {
             win32_bridge::set_window_maximized(hwnd, true);
         }
-        win32_bridge::show_hwnd_no_activate(hwnd, topmost);
-
-        if payload.auto_focus_search {
-            self.request_interactive_focus();
-            self.focus_search_input(window, cx);
+        let fg_activated = win32_bridge::restore_and_show_clipboard_hwnd(
+            hwnd,
+            payload.preserve_focus,
+            topmost,
+        );
+        if !payload.preserve_focus {
+            if fg_activated {
+                self.window_focused = true;
+            }
+            if payload.auto_focus_search {
+                self.request_interactive_focus();
+                self.focus_search_input(window, cx);
+            }
         }
+        emit_clipboard_action(
+            "showAck",
+            json!({
+                "showEpoch": payload.show_epoch,
+                "preserveFocus": payload.preserve_focus,
+            }),
+        );
         self.sync_active_preview_and_media(cx);
         cx.notify();
     }
@@ -123,6 +140,7 @@ impl ClipboardAppView {
             raw_tag.to_string()
         };
         let is_rtl = payload.is_rtl.or_else(|| tag.eq_ignore_ascii_case("ar").then_some(true));
+        let _ = crate::i18n::set_locale_state(&tag, Some(&tag), is_rtl, None, None);
         self.locale = LocaleBundle::new(&tag, is_rtl, payload.custom_overrides);
         self.sync_cached_input_placeholders(&tag, window, cx);
 
@@ -283,7 +301,14 @@ impl ClipboardAppView {
             win32_bridge::set_window_maximized(hwnd, true);
         } else {
             win32_bridge::set_window_maximized(hwnd, false);
-            win32_bridge::apply_window_rect_two_stage(hwnd, left, top, right, bottom, self.pinned);
+            win32_bridge::apply_window_rect_two_stage(
+                hwnd,
+                left,
+                top,
+                right,
+                bottom,
+                self.pinned || self.visible,
+            );
         }
         cx.notify();
     }

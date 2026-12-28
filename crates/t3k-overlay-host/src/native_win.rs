@@ -13,6 +13,7 @@ use t3k_graphics::{
     ImageBuf, PixelFormat, RectF, RectI, ThemePalette, VectorIconGeometryCache, VectorIconId,
     draw_glass_panel,
 };
+use t3k_system::RuntimeCapabilitiesHub;
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
@@ -36,13 +37,14 @@ use windows::Win32::UI::HiDpi::{
     GetDpiForMonitor, GetDpiForSystem, GetDpiForWindow, MDT_EFFECTIVE_DPI,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetSystemMetrics, GetWindowThreadProcessId, IsWindow, IsWindowVisible, LoadCursorW, PostMessageW,
-    RegisterClassExW, SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYSCREEN, SM_CYVIRTUALSCREEN,
-    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SPI_GETWORKAREA, SW_HIDE, SW_SHOWNOACTIVATE,
-    SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowDisplayAffinity, SetWindowPos,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetSystemMetrics, GetWindowThreadProcessId,
+    HWND_TOPMOST, IsWindow, IsWindowVisible, LoadCursorW, PostMessageW, RegisterClassExW,
+    SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYSCREEN, SM_CYVIRTUALSCREEN, SM_REMOTESESSION,
+    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SPI_GETWORKAREA, SW_HIDE, SWP_NOACTIVATE,
+    SWP_NOOWNERZORDER, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowDisplayAffinity, SetWindowPos,
     ShowWindow, ShowWindowAsync, SystemParametersInfoW, ULW_ALPHA, UpdateLayeredWindow,
-    WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_CLOSE, WNDCLASSEXW, WNDPROC, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WINDOW_DISPLAY_AFFINITY, WM_CLOSE, WNDCLASSEXW, WNDPROC,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::{Interface, PCWSTR};
 use windows_numerics::Vector2;
@@ -276,6 +278,18 @@ pub fn release_native_shared_gfx_cold_path() {
     });
 }
 
+/// 仅释放指定 `HWND` 关联的 `LayeredPresenter` 缓存（供 Keycast 等独立浮窗淡出后快速回收 DIB/DC）。
+pub fn release_native_presenter_for_hwnd(hwnd_raw: usize) {
+    if hwnd_raw == 0 {
+        return;
+    }
+    NATIVE_PRESENTERS.with(|cell| {
+        if let Some(mut pres) = cell.borrow_mut().remove(&(hwnd_raw as isize)) {
+            pres.release_cold_resources();
+        }
+    });
+}
+
 pub fn ensure_class_registered(
     class_name: &str,
     wnd_proc: WNDPROC,
@@ -315,17 +329,37 @@ pub fn ensure_class_registered(
     Ok(hinst)
 }
 
+/// 纯策略：1:1 对齐 `main:WinUtilsWindowDwm.cpp:477-490` 判定安全显示亲和性。
+///
+/// 仅当 `exclude_from_capture == true` 且非 RDP 远程会话且系统版本 `>= 19041` (Win10 2004+) 时
+/// 方可请求 `WDA_EXCLUDEFROMCAPTURE`；其余场景一律安全降级为 `WDA_NONE`，杜绝黑框/隐身。
+#[inline]
+pub const fn resolve_safe_display_affinity(
+    exclude_from_capture: bool,
+    is_remote_session: bool,
+    os_build: u32,
+) -> WINDOW_DISPLAY_AFFINITY {
+    if exclude_from_capture && !is_remote_session && os_build >= 19041 {
+        WDA_EXCLUDEFROMCAPTURE
+    } else {
+        WDA_NONE
+    }
+}
+
 pub fn apply_display_affinity(hwnd: HWND, exclude_from_capture: bool) {
     if hwnd.is_invalid() || hwnd.0.is_null() {
         return;
     }
-    let affinity = if exclude_from_capture {
-        WDA_EXCLUDEFROMCAPTURE
-    } else {
-        WDA_NONE
-    };
+    let caps = RuntimeCapabilitiesHub::global().snapshot();
+    let is_remote = caps.is_remote_session || unsafe { GetSystemMetrics(SM_REMOTESESSION) != 0 };
+    let desired = resolve_safe_display_affinity(exclude_from_capture, is_remote, caps.os_build);
     unsafe {
-        let _ = SetWindowDisplayAffinity(hwnd, affinity);
+        if desired == WDA_EXCLUDEFROMCAPTURE
+            && SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE).is_ok()
+        {
+            return;
+        }
+        let _ = SetWindowDisplayAffinity(hwnd, WDA_NONE);
     }
 }
 
@@ -441,29 +475,20 @@ pub fn ensure_layered_popup_window(
         *existing = created.0 as usize;
         created
     } else {
+        // 严禁在 UpdateLayeredWindow 提交有效像素缓冲前提前携带 SWP_SHOWWINDOW，彻底消灭黑框闪现
         let flags = if cfg!(test) {
             SWP_NOACTIVATE | SWP_NOZORDER
-        } else if no_activate {
-            SWP_NOACTIVATE
-                | SWP_SHOWWINDOW
-                | windows::Win32::UI::WindowsAndMessaging::SWP_NOOWNERZORDER
         } else {
-            SWP_SHOWWINDOW | windows::Win32::UI::WindowsAndMessaging::SWP_NOOWNERZORDER
+            SWP_NOACTIVATE | SWP_NOOWNERZORDER
         };
-        let insert_after = if cfg!(test) {
-            None
-        } else {
-            Some(windows::Win32::UI::WindowsAndMessaging::HWND_TOPMOST)
-        };
+        let insert_after = if cfg!(test) { None } else { Some(HWND_TOPMOST) };
         unsafe {
             let _ = SetWindowPos(hwnd, insert_after, rect.left, rect.top, w, h, flags);
         }
         hwnd
     };
 
-    if exclude_from_capture || !was_created {
-        apply_display_affinity(hwnd, exclude_from_capture);
-    }
+    apply_display_affinity(hwnd, exclude_from_capture);
     Ok(hwnd)
 }
 
@@ -527,17 +552,20 @@ where
     unsafe {
         if cfg!(test) {
             let _ = ShowWindow(hwnd, SW_HIDE);
-        } else if no_activate {
-            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         } else {
+            let show_flags = if no_activate {
+                SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOOWNERZORDER
+            } else {
+                SWP_SHOWWINDOW | SWP_NOOWNERZORDER
+            };
             let _ = SetWindowPos(
                 hwnd,
-                None,
+                Some(HWND_TOPMOST),
                 rect.left,
                 rect.top,
                 rect.width().max(1),
                 rect.height().max(1),
-                SWP_SHOWWINDOW,
+                show_flags,
             );
         }
     }
@@ -766,10 +794,13 @@ fn present_bgra_layered_fast_inner(
                 if IsWindowVisible(hwnd).as_bool() {
                     let _ = ShowWindow(hwnd, SW_HIDE);
                 }
-            } else if no_activate {
-                let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             } else {
-                let _ = SetWindowPos(hwnd, None, rect.left, rect.top, w, h, SWP_SHOWWINDOW);
+                let show_flags = if no_activate {
+                    SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOOWNERZORDER
+                } else {
+                    SWP_SHOWWINDOW | SWP_NOOWNERZORDER
+                };
+                let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), rect.left, rect.top, w, h, show_flags);
             }
         }
         Ok::<(), String>(())
@@ -1827,6 +1858,26 @@ mod tests {
                 ((200u16 * 128 + 127) / 255) as u8,
                 128
             ]
+        );
+    }
+
+    #[test]
+    fn resolve_safe_display_affinity_handles_rdp_and_legacy_win10_fallback() {
+        assert_eq!(resolve_safe_display_affinity(false, false, 22631), WDA_NONE);
+        assert_eq!(resolve_safe_display_affinity(false, true, 22631), WDA_NONE);
+        // RDP 会话强制回退 WDA_NONE，避免远控端全黑
+        assert_eq!(resolve_safe_display_affinity(true, true, 22631), WDA_NONE);
+        // Win10 < 19041 (e.g., 17763 / 18363) 强制回退 WDA_NONE
+        assert_eq!(resolve_safe_display_affinity(true, false, 18363), WDA_NONE);
+        assert_eq!(resolve_safe_display_affinity(true, false, 19040), WDA_NONE);
+        // Win10 >= 19041 & Win11 非远程会话方允许 WDA_EXCLUDEFROMCAPTURE
+        assert_eq!(
+            resolve_safe_display_affinity(true, false, 19041),
+            WDA_EXCLUDEFROMCAPTURE
+        );
+        assert_eq!(
+            resolve_safe_display_affinity(true, false, 22631),
+            WDA_EXCLUDEFROMCAPTURE
         );
     }
 }

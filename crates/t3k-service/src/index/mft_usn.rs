@@ -11,7 +11,8 @@ use windows::Win32::Foundation::{ERROR_HANDLE_EOF, GetLastError, HANDLE};
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
     FILE_GENERIC_READ, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FIND_FIRST_EX_LARGE_FETCH,
-    FindClose, FindExInfoBasic, FindExSearchNameMatch, FindFirstFileExW, FindNextFileW, OPEN_EXISTING,
+    FindClose, FindExInfoBasic, FindExSearchNameMatch, FindFirstFileExW, FindNextFileW,
+    GetFileAttributesExW, GetFileExInfoStandard, OPEN_EXISTING, WIN32_FILE_ATTRIBUTE_DATA,
     WIN32_FIND_DATAW,
 };
 use windows::Win32::System::IO::DeviceIoControl;
@@ -866,6 +867,109 @@ impl VolumeIndex {
         mutations
     }
 
+    /// 有界小规模未水合文件大小按需回填（1:1 对齐 `main:MftParser::hydrateSmallUnhydratedSizesBounded`）。
+    ///
+    /// 解决 NTFS MFT/USN 初始扫描只含文件名/FRN 不含字节数导致 `sizedupe:` 命中为空的问题；
+    /// 仅在候选集较小且非外部/机械硬盘卷时触发，严控时间预算并刷新 CoW 迁槽后的逻辑索引。
+    pub fn hydrate_small_unhydrated_sizes_bounded<F>(
+        &self,
+        in_out_candidate_slots: &mut [u32],
+        max_budget_ms: u64,
+        is_cancelled: &F,
+    ) where
+        F: Fn() -> bool,
+    {
+        if in_out_candidate_slots.is_empty()
+            || self.is_external_folder
+            || self.is_rotational_disk()
+        {
+            return;
+        }
+
+        struct PendingItem {
+            input_index: usize,
+            frn: u64,
+            full_path: String,
+        }
+
+        let mut pending = Vec::with_capacity(in_out_candidate_slots.len());
+        self.with_store_read(|store| {
+            for (input_index, &slot_idx) in in_out_candidate_slots.iter().enumerate() {
+                let Some((rec, is_base)) = store.at(slot_idx as usize) else {
+                    continue;
+                };
+                if rec.is_directory() || rec.is_metadata_hydrated() {
+                    continue;
+                }
+                if store.file_size_of(rec, is_base) != 0 {
+                    continue;
+                }
+                let full_path = store.build_full_path(rec.frn);
+                let name = store.record_name(rec, is_base);
+                if full_path.is_empty() || should_skip_metadata_handle_touch(&name, &full_path) {
+                    continue;
+                }
+                pending.push(PendingItem {
+                    input_index,
+                    frn: rec.frn,
+                    full_path,
+                });
+            }
+        });
+
+        if pending.is_empty() {
+            return;
+        }
+
+        struct HydratedMeta {
+            input_index: usize,
+            frn: u64,
+            file_size: u64,
+            creation_time: u64,
+            last_write_time: u64,
+        }
+
+        let mut hydrated = Vec::with_capacity(pending.len());
+        let started = std::time::Instant::now();
+        let budget = Duration::from_millis(max_budget_ms);
+
+        for (i, item) in pending.iter().enumerate() {
+            if is_cancelled() {
+                break;
+            }
+            if (i & 0x03) == 0 && started.elapsed() >= budget {
+                break;
+            }
+            if let Some((file_size, creation_time, last_write_time)) =
+                query_disk_file_metadata_no_open(&item.full_path)
+            {
+                hydrated.push(HydratedMeta {
+                    input_index: item.input_index,
+                    frn: item.frn,
+                    file_size,
+                    creation_time,
+                    last_write_time,
+                });
+            }
+        }
+
+        if !hydrated.is_empty() {
+            self.with_store_write(|store| {
+                for h in hydrated {
+                    if let Some(refreshed) = store.update_metadata(
+                        h.frn,
+                        h.file_size,
+                        h.creation_time,
+                        h.last_write_time,
+                    ) && h.input_index < in_out_candidate_slots.len()
+                    {
+                        in_out_candidate_slots[h.input_index] = refreshed;
+                    }
+                }
+            });
+        }
+    }
+
     pub fn set_external_online_state(
         &self,
         online: bool,
@@ -943,4 +1047,32 @@ impl VolumeIndex {
             .last_error
             .clone()
     }
+}
+
+/// 零句柄打开快速读取文件大小与时间戳（仅查询目录项属性，绝不触发云占位回源）。
+pub(crate) fn query_disk_file_metadata_no_open(full_path: &str) -> Option<(u64, u64, u64)> {
+    let wide = to_wide_null(full_path);
+    let mut fad = WIN32_FILE_ATTRIBUTE_DATA::default();
+    // SAFETY: wide 以 NUL 结尾，fad 有效可写。
+    let ok = unsafe {
+        GetFileAttributesExW(
+            PCWSTR(wide.as_ptr()),
+            GetFileExInfoStandard,
+            (&mut fad as *mut WIN32_FILE_ATTRIBUTE_DATA).cast(),
+        )
+        .is_ok()
+    };
+    if !ok {
+        return None;
+    }
+    if (fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0) != 0 {
+        return None;
+    }
+    if (fad.dwFileAttributes & crate::win_utils::CLOUD_PLACEHOLDER_ATTR_MASK) != 0 {
+        return None;
+    }
+    let size = (u64::from(fad.nFileSizeHigh) << 32) | u64::from(fad.nFileSizeLow);
+    let ctime = filetime_to_u64(fad.ftCreationTime);
+    let mtime = filetime_to_u64(fad.ftLastWriteTime);
+    Some((size, ctime, mtime))
 }

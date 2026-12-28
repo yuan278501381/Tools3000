@@ -26,7 +26,9 @@ use t3k_overlays::{
 };
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, VK_CONTROL, VK_ESCAPE, VK_LBUTTON, VK_MENU, VK_RBUTTON,
+    GetKeyState, VK_ADD, VK_CONTROL, VK_ESCAPE, VK_LBUTTON, VK_LCONTROL, VK_LMENU, VK_LSHIFT,
+    VK_LWIN, VK_MENU, VK_NUMPAD0, VK_OEM_MINUS, VK_OEM_PLUS, VK_RBUTTON, VK_RCONTROL, VK_RMENU,
+    VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_SUBTRACT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, GetCursorPos, HWND_TOPMOST, IDC_ARROW, IsWindow, SC_CONTEXTHELP, SC_KEYMENU,
@@ -772,6 +774,22 @@ impl SpotlightZoomHostOverlay {
         }
         let now = now_epoch_ms();
         let mut moved = false;
+        let is_pure_modifier = |vk: u16| -> bool {
+            matches!(
+                vk,
+                v if v == VK_CONTROL.0
+                    || v == VK_LCONTROL.0
+                    || v == VK_RCONTROL.0
+                    || v == VK_SHIFT.0
+                    || v == VK_LSHIFT.0
+                    || v == VK_RSHIFT.0
+                    || v == VK_MENU.0
+                    || v == VK_LMENU.0
+                    || v == VK_RMENU.0
+                    || v == VK_LWIN.0
+                    || v == VK_RWIN.0
+            )
+        };
         for slot in slots {
             if slot.event_kind == InputStreamEventKind::MouseMove as u32 {
                 self.cursor_pt = (slot.x, slot.y);
@@ -789,9 +807,52 @@ impl SpotlightZoomHostOverlay {
                 }
                 moved = true;
             } else if slot.event_kind == InputStreamEventKind::MouseButtonDown as u32 {
+                if !self.cinema_zoom_active && !self.mode.is_ring_companion() {
+                    self.dismiss_spotlight();
+                    return;
+                }
                 let is_right = (slot.vk_or_button & 0x02) != 0;
                 self.push_click_ripple((slot.x, slot.y), is_right);
                 moved = true;
+            } else if slot.event_kind == InputStreamEventKind::MouseWheel as u32 {
+                let delta = slot.delta as i16;
+                let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) < 0 };
+                let alt = unsafe { GetKeyState(VK_MENU.0 as i32) < 0 };
+                if ctrl && self.cinema_zoom_active {
+                    self.adjust_zoom_by_wheel(delta);
+                } else if alt {
+                    self.adjust_dim_opacity_by_wheel(delta);
+                } else {
+                    self.adjust_radius_by_wheel(delta);
+                }
+                moved = true;
+            } else if slot.event_kind == InputStreamEventKind::KeyDown as u32 {
+                let vk = slot.vk_or_button as u16;
+                if vk == VK_ESCAPE.0 {
+                    self.dismiss_spotlight();
+                    return;
+                }
+                if self.cinema_zoom_active {
+                    let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) < 0 };
+                    if ctrl && self.zoom_wheel_adjust && !is_pure_modifier(vk) {
+                        if vk == VK_OEM_PLUS.0 || vk == VK_ADD.0 {
+                            self.adjust_zoom_by_wheel(120);
+                            moved = true;
+                        } else if vk == VK_OEM_MINUS.0 || vk == VK_SUBTRACT.0 {
+                            self.adjust_zoom_by_wheel(-120);
+                            moved = true;
+                        } else if vk == b'0' as u16 || vk == VK_NUMPAD0.0 {
+                            self.target_zoom_factor = 2.0_f32.clamp(MIN_ZOOM_FACTOR, MAX_ZOOM_FACTOR);
+                            if OverlayThemeHub::global().capabilities().reduced_motion {
+                                self.zoom_factor = self.target_zoom_factor;
+                            }
+                            moved = true;
+                        }
+                    }
+                } else if !self.mode.is_ring_companion() && !is_pure_modifier(vk) {
+                    self.dismiss_spotlight();
+                    return;
+                }
             }
         }
         if moved {
@@ -959,9 +1020,51 @@ unsafe extern "system" fn spotlight_wnd_proc(
             }
             LRESULT(0)
         }
-        WM_KEYDOWN | WM_SYSKEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 => {
-            if let Ok(mut g) = global_spotlight_overlay().lock() {
-                g.dismiss_spotlight();
+        WM_KEYDOWN | WM_SYSKEYDOWN => {
+            let vk = wparam.0 as u16;
+            if vk == VK_ESCAPE.0 {
+                if let Ok(mut g) = global_spotlight_overlay().lock() {
+                    g.dismiss_spotlight();
+                }
+                return LRESULT(0);
+            }
+            let is_mod = matches!(
+                vk,
+                v if v == VK_CONTROL.0
+                    || v == VK_LCONTROL.0
+                    || v == VK_RCONTROL.0
+                    || v == VK_SHIFT.0
+                    || v == VK_LSHIFT.0
+                    || v == VK_RSHIFT.0
+                    || v == VK_MENU.0
+                    || v == VK_LMENU.0
+                    || v == VK_RMENU.0
+                    || v == VK_LWIN.0
+                    || v == VK_RWIN.0
+            );
+            if let Ok(mut g) = global_spotlight_overlay().lock()
+                && g.is_any_active()
+            {
+                if g.cinema_zoom_active {
+                    let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) < 0 };
+                    if ctrl && g.zoom_wheel_adjust && !is_mod {
+                        if vk == VK_OEM_PLUS.0 || vk == VK_ADD.0 {
+                            g.adjust_zoom_by_wheel(120);
+                            let _ = g.tick_animation();
+                        } else if vk == VK_OEM_MINUS.0 || vk == VK_SUBTRACT.0 {
+                            g.adjust_zoom_by_wheel(-120);
+                            let _ = g.tick_animation();
+                        } else if vk == b'0' as u16 || vk == VK_NUMPAD0.0 {
+                            g.target_zoom_factor = 2.0_f32.clamp(MIN_ZOOM_FACTOR, MAX_ZOOM_FACTOR);
+                            if OverlayThemeHub::global().capabilities().reduced_motion {
+                                g.zoom_factor = g.target_zoom_factor;
+                            }
+                            let _ = g.tick_animation();
+                        }
+                    }
+                } else if !g.mode.is_ring_companion() && !is_mod {
+                    g.dismiss_spotlight();
+                }
             }
             LRESULT(0)
         }
@@ -1228,7 +1331,27 @@ mod tests {
         assert!((race_host.target_radius_px - 130.0).abs() < 0.01);
         assert!(!race_host.toggle_by_hotkey_with_settings((300, 200), Some(&inline)));
         assert!(!race_host.is_any_active());
+
+        // 流式 MouseWheel 调整聚光灯半径，经典聚光灯下按任意非修饰键退出
+        let mut stream_host = SpotlightZoomHostOverlay::default();
+        stream_host.spotlight.trigger((400, 400), 1000, false, true);
+        let init_r = stream_host.target_radius_px;
+        stream_host.consume_stream_events(&[InputStreamSlot {
+            event_kind: InputStreamEventKind::MouseWheel as u32,
+            delta: 120,
+            ..Default::default()
+        }]);
+        assert!(stream_host.target_radius_px > init_r);
+        stream_host.consume_stream_events(&[InputStreamSlot {
+            event_kind: InputStreamEventKind::KeyDown as u32,
+            vk_or_button: b'A' as u32,
+            ..Default::default()
+        }]);
+        assert!(!stream_host.is_any_active());
+
         destroy_native_window("spotlight_overlay", &mut race_host.hwnd_raw);
-        destroy_native_window("cinema_zoom_overlay", &mut race_host.zoom_hwnd_raw);
+        destroy_native_window("zoom_hwnd", &mut race_host.zoom_hwnd_raw);
+        destroy_native_window("spotlight_overlay", &mut stream_host.hwnd_raw);
+        destroy_native_window("zoom_hwnd", &mut stream_host.zoom_hwnd_raw);
     }
 }

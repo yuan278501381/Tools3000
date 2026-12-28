@@ -34,16 +34,17 @@ pub use manager::{
 pub use policy::{
     PinAutoFitPolicy, PinAutoFitResult, PinBorderStyle, PinCascadeTracker, PinDoubleClickAction,
     PinEscapeAction, PinFileNamingPolicy, PinFoldPeekPlacement, PinFoldPeekSide,
-    PinHistorySnapshot, PinHoverFocusInput, PinMiddleClickAction, PinResolvedAnchor, PinSnapPolicy,
-    PinSpawnCalculator, PinSpawnInput, PinSpawnOrigin, PinToolbarTriggerMode, PinWheelAccumulator,
-    PinZoomAnchorMode, PinZoomAnchorSession, PinZoomPolicy, PinZoomStepResult,
-    apply_grayscale_bgra, apply_image_transforms_bgra, apply_invert_bgra,
-    compute_fold_peek_placement, compute_note_caption_placement,
-    compute_note_popup_smart_placement, compute_pin_context_menu_root_pos,
-    compute_pin_context_menu_submenu_pos, compute_pin_context_menu_submenu_pos_dir,
-    flip_image_axis, has_exceeded_pin_drag_threshold,
+    PinHistorySnapshot, PinHoverFocusInput, PinMiddleClickAction, PinResolvedAnchor,
+    PinShortcutAction, PinShortcutDecision, PinSnapPolicy, PinSpawnCalculator, PinSpawnInput,
+    PinSpawnOrigin, PinToolbarTriggerMode, PinWheelAccumulator, PinZoomAnchorMode,
+    PinZoomAnchorSession, PinZoomPolicy, PinZoomStepResult, apply_grayscale_bgra,
+    apply_image_transforms_bgra, apply_invert_bgra, compute_fold_peek_placement,
+    compute_note_caption_placement, compute_note_popup_smart_placement,
+    compute_pin_context_menu_root_pos, compute_pin_context_menu_submenu_pos,
+    compute_pin_context_menu_submenu_pos_dir, flip_image_axis, has_exceeded_pin_drag_threshold,
     opacity_from_slider_x, requires_pin_drag_start_threshold, resolve_pin_escape_action,
-    rotate_image_orthogonal, should_auto_focus_on_hover, slider_x_from_opacity,
+    resolve_pin_key_down, rotate_image_orthogonal, should_auto_focus_on_hover,
+    slider_x_from_opacity,
 };
 
 #[cfg(test)]
@@ -644,5 +645,95 @@ mod tests {
         assert!((opacity_from_slider_x(200.0, 100.0, 200.0) - 1.00).abs() < 1e-4);
         let x75 = slider_x_from_opacity(0.75, 100.0, 200.0);
         assert!((opacity_from_slider_x(x75 + 1.0, 100.0, 200.0) - 0.75).abs() < 1e-4);
+    }
+
+    #[test]
+    fn pin_key_down_matches_main_pin_input_controller() {
+        // L -> 逆时针 90°；P -> 置顶锁定；T -> 鼠标穿透；Ctrl+T -> OCR；Ctrl+Shift+T -> 翻译
+        assert_eq!(
+            resolve_pin_key_down(b'L' as u16, false, false, false, false).action,
+            PinShortcutAction::RotateCounterClockwise90
+        );
+        assert_eq!(
+            resolve_pin_key_down(b'P' as u16, false, false, false, false).action,
+            PinShortcutAction::ToggleAlwaysOnTop
+        );
+        assert_eq!(
+            resolve_pin_key_down(b'T' as u16, false, false, false, false).action,
+            PinShortcutAction::ToggleClickThrough
+        );
+        assert_eq!(
+            resolve_pin_key_down(b'T' as u16, true, false, false, false).action,
+            PinShortcutAction::ExtractText
+        );
+        assert_eq!(
+            resolve_pin_key_down(b'T' as u16, true, true, false, false).action,
+            PinShortcutAction::TranslateInPlace
+        );
+        // Ctrl+1..9 归组, Ctrl+0 移出, Alt+0..9 按组查看
+        let g3 = resolve_pin_key_down(b'3' as u16, true, false, false, false);
+        assert_eq!(g3.action, PinShortcutAction::AssignOrToggleGroup);
+        assert_eq!(g3.group_index, 3);
+        let a2 = resolve_pin_key_down(b'2' as u16, false, false, true, false);
+        assert_eq!(a2.action, PinShortcutAction::FilterByGroup);
+        assert_eq!(a2.group_index, 2);
+        let a0 = resolve_pin_key_down(b'0' as u16, false, false, true, false);
+        assert_eq!(a0.action, PinShortcutAction::ShowAllGroups);
+        // 5..9 设置透明度，方向键+Shift 10px 微调，文字选区保护 L/R
+        let op7 = resolve_pin_key_down(b'7' as u16, false, false, false, false);
+        assert_eq!(op7.action, PinShortcutAction::SetOpacity);
+        assert!((op7.opacity_value - 0.7).abs() < 1e-4);
+        let nudge = resolve_pin_key_down(0x27, false, true, false, false);
+        assert_eq!(nudge.action, PinShortcutAction::Nudge);
+        assert_eq!(nudge.nudge_dx, 10);
+        assert_eq!(
+            resolve_pin_key_down(b'R' as u16, false, false, false, true).action,
+            PinShortcutAction::None
+        );
+        // 文字上下文下 H/W/U 高亮/波浪/下划线与 B 保护；Ctrl+Z/Y/V 与 ,/. 历史切换及 Ctrl+Alt 守卫
+        assert_eq!(
+            resolve_pin_key_down(b'H' as u16, false, false, false, true).action,
+            PinShortcutAction::AnnotateSelectedHighlight
+        );
+        assert_eq!(
+            resolve_pin_key_down(b'W' as u16, false, false, false, true).action,
+            PinShortcutAction::AnnotateSelectedWavy
+        );
+        assert_eq!(
+            resolve_pin_key_down(b'U' as u16, false, false, false, true).action,
+            PinShortcutAction::AnnotateSelectedUnderline
+        );
+        assert_eq!(
+            resolve_pin_key_down(b'B' as u16, false, false, false, true).action,
+            PinShortcutAction::None
+        );
+        assert_eq!(
+            resolve_pin_key_down(b'Z' as u16, true, false, false, false).action,
+            PinShortcutAction::UndoPinMarkup
+        );
+        assert_eq!(
+            resolve_pin_key_down(b'Z' as u16, true, true, false, false).action,
+            PinShortcutAction::RedoPinMarkup
+        );
+        assert_eq!(
+            resolve_pin_key_down(b'Y' as u16, true, false, false, false).action,
+            PinShortcutAction::RedoPinMarkup
+        );
+        assert_eq!(
+            resolve_pin_key_down(b'V' as u16, true, false, false, false).action,
+            PinShortcutAction::PasteHistoryOrClipboard
+        );
+        assert_eq!(
+            resolve_pin_key_down(0xBC, false, false, false, false).action,
+            PinShortcutAction::HistoryPrev
+        );
+        assert_eq!(
+            resolve_pin_key_down(0xBE, false, false, false, false).action,
+            PinShortcutAction::HistoryNext
+        );
+        assert_eq!(
+            resolve_pin_key_down(b'Z' as u16, true, false, true, false).action,
+            PinShortcutAction::None
+        );
     }
 }

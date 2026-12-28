@@ -44,8 +44,7 @@ impl OpacityManager {
         cfg: &WindowKitConfig,
         trace_id: &str,
     ) -> bool {
-        let fg = resolve_foreground_or_target_hwnd();
-        self.adjust_window(fg, delta_steps, cfg, trace_id)
+        self.adjust_window(HWND::default(), delta_steps, cfg, trace_id)
     }
 
     /// 调整鼠标光标下方根窗口透明度（用于 Alt + 鼠标滚轮）
@@ -71,21 +70,82 @@ impl OpacityManager {
 
     /// 重置当前前台窗口为 100% 不透明
     pub fn reset_foreground(&mut self, cfg: &WindowKitConfig, trace_id: &str) -> bool {
-        let fg = resolve_foreground_or_target_hwnd();
-        self.set_window_percent(fg, OPACITY_MAX_PERCENT, cfg, trace_id)
+        self.reset_window(HWND::default(), cfg, trace_id)
     }
 
-    fn adjust_window(
+    /// 重置指定 HWND（或空时回退当前前台窗）为 100% 不透明
+    pub fn reset_window(&mut self, hwnd: HWND, cfg: &WindowKitConfig, trace_id: &str) -> bool {
+        self.reset_window_inner(hwnd, cfg, trace_id, false)
+    }
+
+    #[cfg(test)]
+    fn reset_window_inner(
+        &mut self,
+        hwnd: HWND,
+        cfg: &WindowKitConfig,
+        trace_id: &str,
+        allow_self_pid_in_test: bool,
+    ) -> bool {
+        let target = if !hwnd.0.is_null() {
+            hwnd
+        } else {
+            resolve_foreground_or_target_hwnd()
+        };
+        self.set_window_percent_inner(
+            target,
+            OPACITY_MAX_PERCENT,
+            cfg,
+            trace_id,
+            allow_self_pid_in_test,
+        )
+    }
+
+    #[cfg(not(test))]
+    fn reset_window_inner(
+        &mut self,
+        hwnd: HWND,
+        cfg: &WindowKitConfig,
+        trace_id: &str,
+        _allow_self_pid_in_test: bool,
+    ) -> bool {
+        let target = if !hwnd.0.is_null() {
+            hwnd
+        } else {
+            resolve_foreground_or_target_hwnd()
+        };
+        self.set_window_percent_inner(target, OPACITY_MAX_PERCENT, cfg, trace_id, false)
+    }
+
+    /// 调整指定 HWND（或空时回退当前前台窗）透明度（delta_steps > 0 增透更不透明，< 0 降低不透明度）
+    pub fn adjust_window(
         &mut self,
         hwnd: HWND,
         delta_steps: i32,
         cfg: &WindowKitConfig,
         trace_id: &str,
     ) -> bool {
-        if hwnd.0.is_null() || !is_manageable_window(hwnd, false, &cfg.excluded_apps) {
+        self.adjust_window_inner(hwnd, delta_steps, cfg, trace_id, false)
+    }
+
+    fn adjust_window_inner(
+        &mut self,
+        hwnd: HWND,
+        delta_steps: i32,
+        cfg: &WindowKitConfig,
+        trace_id: &str,
+        allow_self_pid_in_test: bool,
+    ) -> bool {
+        let target = if !hwnd.0.is_null() {
+            hwnd
+        } else {
+            resolve_foreground_or_target_hwnd()
+        };
+        if target.0.is_null()
+            || (!allow_self_pid_in_test && !is_manageable_window(target, false, &cfg.excluded_apps))
+        {
             return false;
         }
-        let current = self.read_current_percent(hwnd);
+        let current = self.read_current_percent(target);
         let step = cfg.opacity.step_percent.max(1) as i32;
         let min_p = cfg
             .opacity
@@ -96,7 +156,7 @@ impl OpacityManager {
             min_p,
             OPACITY_MAX_PERCENT as i32,
         ) as u8;
-        self.set_window_percent(hwnd, next, cfg, trace_id)
+        self.set_window_percent_inner(target, next, cfg, trace_id, allow_self_pid_in_test)
     }
 
     pub fn set_window_percent(
@@ -106,9 +166,20 @@ impl OpacityManager {
         cfg: &WindowKitConfig,
         trace_id: &str,
     ) -> bool {
+        self.set_window_percent_inner(hwnd, percent, cfg, trace_id, false)
+    }
+
+    fn set_window_percent_inner(
+        &mut self,
+        hwnd: HWND,
+        percent: u8,
+        cfg: &WindowKitConfig,
+        trace_id: &str,
+        allow_self_pid_in_test: bool,
+    ) -> bool {
         if hwnd.0.is_null()
             || is_hung_window(hwnd)
-            || !is_manageable_window(hwnd, false, &cfg.excluded_apps)
+            || (!allow_self_pid_in_test && !is_manageable_window(hwnd, false, &cfg.excluded_apps))
         {
             return false;
         }
@@ -214,5 +285,102 @@ impl Default for OpacityManager {
 impl Drop for OpacityManager {
     fn drop(&mut self) {
         self.restore_all();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn explicit_target_opacity_adjust_and_reset_work_for_non_foreground_window() {
+        use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+        use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassExW, SWP_NOACTIVATE,
+            SWP_SHOWWINDOW, SetWindowPos, WNDCLASSEXW, WS_EX_APPWINDOW, WS_OVERLAPPEDWINDOW,
+        };
+        use windows::core::PCWSTR;
+
+        unsafe extern "system" fn test_wnd_proc(
+            h: HWND,
+            m: u32,
+            w: WPARAM,
+            l: LPARAM,
+        ) -> LRESULT {
+            unsafe { DefWindowProcW(h, m, w, l) }
+        }
+
+        let cls = crate::core::win_utils::to_wide("T3kOpacityTargetTestWnd");
+        let title = crate::core::win_utils::to_wide("OpacityTargetTest");
+        let hinst = unsafe { GetModuleHandleW(None) }.unwrap_or_default();
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(test_wnd_proc),
+            hInstance: hinst.into(),
+            lpszClassName: PCWSTR(cls.as_ptr()),
+            ..Default::default()
+        };
+        unsafe {
+            let _ = RegisterClassExW(&wc);
+        }
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WS_EX_APPWINDOW,
+                PCWSTR(cls.as_ptr()),
+                PCWSTR(title.as_ptr()),
+                WS_OVERLAPPEDWINDOW,
+                160,
+                140,
+                360,
+                260,
+                None,
+                None,
+                Some(hinst.into()),
+                None,
+            )
+        }
+        .expect("create opacity target window");
+        unsafe {
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                160,
+                140,
+                360,
+                260,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+        }
+        struct Cleanup(HWND);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                unsafe {
+                    let _ = DestroyWindow(self.0);
+                }
+            }
+        }
+        let _guard = Cleanup(hwnd);
+
+        let mut cfg = WindowKitConfig::default();
+        cfg.opacity.step_percent = 10;
+        let mut mgr = OpacityManager::new();
+
+        // 生产公开接口仍拦截同进程窗口
+        assert!(!mgr.adjust_window(hwnd, -1, &cfg, "op_self_guard"));
+
+        // 显式目标窗降 2 步 (100% -> 80%, alpha=204) 并挂载 WS_EX_LAYERED
+        assert!(mgr.adjust_window_inner(hwnd, -2, &cfg, "op_test", true));
+        let ex1 = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
+        assert_ne!(ex1 & WS_EX_LAYERED.0, 0);
+        let mut alpha = 0u8;
+        let ok = unsafe { GetLayeredWindowAttributes(hwnd, None, Some(&mut alpha), None) }.is_ok();
+        assert!(ok);
+        assert_eq!(alpha, 204);
+
+        // 重置恢复 100% 并剥离额外附加的 WS_EX_LAYERED
+        assert!(mgr.reset_window_inner(hwnd, &cfg, "op_test", true));
+        let ex2 = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
+        assert_eq!(ex2 & WS_EX_LAYERED.0, 0);
     }
 }

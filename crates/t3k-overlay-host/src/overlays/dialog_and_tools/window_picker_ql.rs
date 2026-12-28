@@ -18,11 +18,15 @@ use t3k_overlays::{
 };
 use t3k_system::safe_path::SafePathProbeResult;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_ESCAPE,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     CWP_SKIPDISABLED, CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT, ChildWindowFromPointEx,
     DefWindowProcW, GA_ROOT, GetAncestor, GetCursorPos, GetWindowRect, IDC_ARROW, IDC_CROSS,
-    WM_CLOSE, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WindowFromPoint,
+    IDC_HAND, LoadCursorW, SC_CONTEXTHELP, SC_KEYMENU, SetCursor, WM_CLOSE, WM_KEYDOWN,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONUP, WM_SETCURSOR, WM_SYSCOMMAND, WindowFromPoint,
 };
 
 use super::{global_quicklook_host, global_screen_window_picker};
@@ -79,7 +83,7 @@ impl ScreenWindowPicker {
             rect,
             false,
             false,
-            true,
+            false, // WDA_NONE：对齐 main:ScreenWindowPicker.cpp，取窗高亮框无需隐身隔离
             0,
         )?;
         let hov = self.hovered_rect;
@@ -194,6 +198,7 @@ pub struct QuickLookNativeHost {
     pub video_position_ms: u64,
     pub video_duration_ms: u64,
     pub video_muted: bool,
+    pub hovered_button: Option<&'static str>,
     pub hwnd_raw: usize,
 }
 
@@ -351,7 +356,7 @@ impl QuickLookNativeHost {
         )
     }
 
-    pub fn handle_click_at(&mut self, x_dip: f32, y_dip: f32, is_rtl: bool) -> Option<&'static str> {
+    pub fn hit_test_at(&self, x_dip: f32, y_dip: f32, is_rtl: bool) -> Option<&'static str> {
         let spec = self.window_spec?;
         let bounds = RectF::from_xywh(0.0, 0.0, spec.width.max(1) as f32, spec.height.max(1) as f32);
         let s = overlay_effective_scale_for_point((spec.x, spec.y)).clamp(0.85, 3.0);
@@ -369,7 +374,6 @@ impl QuickLookNativeHost {
             is_rtl,
         );
         if in_rc(close_rc) {
-            self.close();
             return Some("close");
         }
         let open_rc = rtl_rect(
@@ -378,7 +382,6 @@ impl QuickLookNativeHost {
             is_rtl,
         );
         if in_rc(open_rc) && !self.current_path.is_empty() {
-            let _ = self.request_worker_shell_open(&self.current_path);
             return Some("open_external");
         }
         if self.video_duration_ms > 0 {
@@ -388,20 +391,39 @@ impl QuickLookNativeHost {
                 is_rtl,
             );
             if in_rc(mute_rc) {
-                self.video_muted = !self.video_muted;
-                if self.visible {
-                    let _ = self.render_quicklook();
-                }
                 return Some("toggle_mute");
             }
         }
         None
     }
 
+    pub fn handle_click_at(&mut self, x_dip: f32, y_dip: f32, is_rtl: bool) -> Option<&'static str> {
+        let hit = self.hit_test_at(x_dip, y_dip, is_rtl)?;
+        match hit {
+            "close" => {
+                self.close();
+                Some("close")
+            }
+            "open_external" => {
+                let _ = self.request_worker_shell_open(&self.current_path);
+                Some("open_external")
+            }
+            "toggle_mute" => {
+                self.video_muted = !self.video_muted;
+                if self.visible {
+                    let _ = self.render_quicklook();
+                }
+                Some("toggle_mute")
+            }
+            _ => None,
+        }
+    }
+
     pub fn close(&mut self) {
         if self.visible {
             self.visible = false;
             self.video_playing = false;
+            self.hovered_button = None;
             hide_native_window("quicklook_native_host", self.hwnd_raw);
         }
     }
@@ -671,6 +693,25 @@ pub(super) unsafe extern "system" fn window_picker_wnd_proc(
             }
             LRESULT(0)
         }
+        WM_RBUTTONUP => {
+            if let Ok(mut g) = global_screen_window_picker().lock() {
+                g.cancel_or_finish();
+            }
+            LRESULT(0)
+        }
+        WM_SETCURSOR => {
+            if let Ok(cur) = unsafe { LoadCursorW(None, IDC_CROSS) } {
+                unsafe { SetCursor(Some(cur)) };
+            }
+            LRESULT(1)
+        }
+        WM_SYSCOMMAND => {
+            let cmd = (wparam.0 as u32) & 0xFFF0;
+            if cmd == SC_KEYMENU || cmd == SC_CONTEXTHELP {
+                return LRESULT(0);
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
         WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 => {
             if let Ok(mut g) = global_screen_window_picker().lock() {
                 g.cancel_or_finish();
@@ -694,6 +735,66 @@ pub(super) unsafe extern "system" fn quicklook_wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
+        WM_SYSCOMMAND => {
+            let cmd = (wparam.0 as u32) & 0xFFF0;
+            if cmd == SC_KEYMENU || cmd == SC_CONTEXTHELP {
+                return LRESULT(0);
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        WM_SETCURSOR => {
+            let mut pt = POINT::default();
+            let mut over_btn = false;
+            if unsafe { GetCursorPos(&mut pt) }.is_ok() {
+                let mut rc = RECT::default();
+                if unsafe { GetWindowRect(hwnd, &mut rc) }.is_ok() {
+                    let x = (pt.x - rc.left) as f32;
+                    let y = (pt.y - rc.top) as f32;
+                    let is_rtl = OverlayI18n::global().is_rtl();
+                    if let Ok(g) = global_quicklook_host().lock() {
+                        over_btn = g.hit_test_at(x, y, is_rtl).is_some();
+                    }
+                }
+            }
+            let cid = if over_btn { IDC_HAND } else { IDC_ARROW };
+            if let Ok(cur) = unsafe { LoadCursorW(None, cid) } {
+                unsafe { SetCursor(Some(cur)) };
+            }
+            LRESULT(1)
+        }
+        WM_MOUSEMOVE => {
+            unsafe {
+                let mut tme = TRACKMOUSEEVENT {
+                    cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: hwnd,
+                    dwHoverTime: 0,
+                };
+                let _ = TrackMouseEvent(&mut tme);
+            }
+            let x = (lparam.0 & 0xFFFF) as i16 as f32;
+            let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
+            let is_rtl = OverlayI18n::global().is_rtl();
+            if let Ok(mut g) = global_quicklook_host().lock() {
+                let hit = g.hit_test_at(x, y, is_rtl);
+                if g.hovered_button != hit {
+                    g.hovered_button = hit;
+                    if g.visible {
+                        let _ = g.render_quicklook();
+                    }
+                }
+            }
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            if let Ok(mut g) = global_quicklook_host().lock()
+                && g.hovered_button.take().is_some()
+                && g.visible
+            {
+                let _ = g.render_quicklook();
+            }
+            LRESULT(0)
+        }
         WM_LBUTTONUP => {
             let x = (lparam.0 & 0xFFFF) as i16 as f32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
@@ -789,5 +890,39 @@ mod tests {
         // RTL 下关闭按钮在左上角
         let close_x_rtl = pad + 14.0 * s;
         assert_eq!(ql.handle_click_at(close_x_rtl, head_y, true), Some("close"));
+    }
+
+    #[test]
+    fn screen_window_picker_uses_wda_none_and_right_click_cancels() {
+        use windows::Win32::UI::WindowsAndMessaging::{GetWindowDisplayAffinity, WDA_NONE};
+
+        let _ui = crate::native_win::lock_test_ui();
+        {
+            let mut g = global_screen_window_picker().lock().unwrap();
+            g.start(RectI::new(0, 0, 800, 600));
+            assert!(g.active);
+            assert_ne!(g.hwnd_raw, 0);
+            let mut affinity = 0u32;
+            let ok = unsafe {
+                GetWindowDisplayAffinity(HWND(g.hwnd_raw as *mut std::ffi::c_void), &mut affinity)
+            }
+            .is_ok();
+            assert!(ok);
+            assert_eq!(affinity, WDA_NONE.0);
+        }
+        let hwnd = global_screen_window_picker().lock().unwrap().hwnd_raw;
+        unsafe {
+            let _ = window_picker_wnd_proc(
+                HWND(hwnd as *mut std::ffi::c_void),
+                WM_RBUTTONUP,
+                WPARAM(0),
+                LPARAM(0),
+            );
+        }
+        {
+            let mut g = global_screen_window_picker().lock().unwrap();
+            assert!(!g.active);
+            crate::native_win::destroy_native_window("screen_window_picker", &mut g.hwnd_raw);
+        }
     }
 }

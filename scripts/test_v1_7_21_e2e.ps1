@@ -813,7 +813,7 @@ try {
     $hookReady = $false
     for ($i = 0; $i -lt 50; $i++) {
         $lt = Get-LogTextSafe (Join-Path $s4aLogs ("{0}_host.log" -f $Namespace))
-        if ($lt -match "键盘钩子|KeyboardHook|按键统计管理器初始化成功") {
+        if ($lt -match "键盘钩子|KeyboardHook|按键统计管理器初始化成功|全局独立高优先级输入线程已启动[^\r\n]*kb_hook=true") {
             $msgCheck = [V1721E2EWin32]::FindMessageWindowForPid([uint32]$proc4a.Id)
             if ($msgCheck -ne [IntPtr]::Zero) { $hookReady = $true; break }
         }

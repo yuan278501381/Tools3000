@@ -192,6 +192,7 @@ fn dispatch_hot_corner_action(coord: &Arc<P1RuntimeCoordinator>, cfg: HotCornerC
         "todo" => Some("Open To Do"),
         "translate" | "translator" => Some("Open Translator"),
         "spotlight" => Some("Toggle Spotlight"),
+        "annotator" | "screenannotator" | "screen_annotator" => Some("Toggle Screen Annotator"),
         "ocr" => Some("OCR"),
         "pin" => Some("Pin From Clipboard"),
         _ => None,
@@ -364,22 +365,20 @@ pub(crate) fn poll_hot_corner_hover_tick(coord: &P1RuntimeCoordinator) {
                     "todo" => Some("Open To Do"),
                     "translate" | "translator" => Some("Open Translator"),
                     "spotlight" => Some("Toggle Spotlight"),
+                    "annotator" | "screenannotator" | "screen_annotator" => {
+                        Some("Toggle Screen Annotator")
+                    }
                     "ocr" => Some("OCR"),
                     "pin" => Some("Pin From Clipboard"),
                     _ => None,
                 };
                 if let Some(hk) = target_hotkey {
-                    let requires_fg = crate::runtime_inbound::overlay_hotkey_requires_foreground(hk);
-                    let _ = reg.ensure_resident(
-                        ResidentRole::OverlayHost,
+                    let _ = super::prepare_overlay_hotkey_resident(
+                        &reg,
                         Some(Arc::clone(&br)),
-                        None,
-                        !requires_fg,
+                        hk,
                         monotonic_ms(),
                     );
-                    if requires_fg {
-                        let _ = reg.grant_foreground_if_needed(ResidentRole::OverlayHost, false);
-                    }
                     let _ = reg.send_resident_envelope(
                         ResidentRole::OverlayHost,
                         &HostEnvelope::cmd("overlay", "hotkeyAction", json!({ "name": hk })),

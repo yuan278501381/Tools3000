@@ -1,12 +1,17 @@
 //! P3 实时 Win32 原生多屏取景覆盖层与 HUD 协调总控 (`capture/live_window/mod.rs`)。
 
+pub mod cursor_policy;
 pub mod hud_renderer;
 pub mod input_handler;
 pub mod popover_widgets;
 pub mod popovers;
 pub mod screen_grab;
 pub mod shortcut_hint;
+pub mod toolbar_dispatch;
 pub mod toolbar_layout;
+pub mod toolbar_render;
+
+pub use self::toolbar_dispatch::handle_toolbar_invoke;
 
 use std::cell::{Cell, RefCell};
 use std::ptr::null_mut;
@@ -18,12 +23,10 @@ use t3k_capture_markup::expand_canvas::{
     ModelessOverlayLayoutSnapshot, collect_modeless_interactive_rects, compose_expanded_output,
 };
 use t3k_capture_markup::{
-    ActiveCapturePopup, BeautyShell, ExportWatermarkArtifact, MarkupTool, PointI, PopupRect,
-    QrResultPopupState, ToolbarCustomizerPopupState, WatermarkRenderer,
+    ActiveCapturePopup, BeautyShell, ExportWatermarkArtifact, MarkupTool, PointI, WatermarkRenderer,
 };
-use t3k_capture_record::{RecordScopeMode, RecordState};
+use t3k_capture_record::RecordState;
 use t3k_graphics::{ImageBuf, PixelFormat, PointF, RectF, RectI};
-use t3k_ocr::{OcrImage, OcrPixelFormat, detect_barcodes};
 use t3k_screen_selector::SelectorClientRole;
 use t3k_system::RuntimeCapabilitiesHub;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
@@ -38,34 +41,29 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{Interface, PCWSTR};
 
 use crate::capture::capture_overlay::CaptureOverlayMultiMonitor;
-use crate::capture::inplace_translate_flow::{
-    InPlaceTranslateMode, TextReplaceSessionState, run_ocr_line_boxes, spawn_inplace_translate_async,
-};
-use crate::capture::pin_windows::{create_pin_from_image, finish_modeless_pin_edit_with_rect};
-use crate::capture::scroll_overlay::{ScrollOverlayMode, start_scroll_capture_live};
+use crate::capture::inplace_translate_flow::InPlaceTranslateMode;
+use crate::capture::pin_windows::finish_modeless_pin_edit_with_rect;
 use crate::dcomp_presenter::DCompPresenter;
 use crate::ipc_client::OverlayIpcClient;
 use crate::layered_presenter::LayeredPresenter;
 use crate::native_win::{
     apply_display_affinity, crop_image_buf, now_epoch_ms, query_virtual_screen_avoidance_rect,
-    resolve_capture_save_dir, resolve_recording_countdown_sec, resolve_recording_save_dir,
-    to_wide_null, with_overlay_gfx, write_image_png_to_dir, write_image_to_clipboard_dib,
+    to_wide_null, with_overlay_gfx,
 };
-use crate::overlay_i18n::OverlayI18n;
-use crate::studio_ocr::recording_indicator::start_or_update_recording_indicator;
 use crate::surface_host::{
     SurfacePresenterKind, UnifiedSurfacePresenter, mark_window_hidden, mark_window_visible,
 };
 use crate::theme_sync::{OverlayThemeHub, to_graphics_material};
 
+use self::cursor_policy::apply_capture_cursor;
 use self::hud_renderer::{
     CaptureSceneRenderInput, SizeHudLayout, draw_capture_backdrop_and_selection, draw_loupe_hud,
     draw_size_hud,
 };
 use self::input_handler::{
-    CaptureInteractionState, MouseDownOutcome, KeyOutcome, apply_toolbar_command,
+    CaptureInteractionState, KeyOutcome, MouseDownOutcome, apply_toolbar_command,
     current_selection_rect, handle_char_input, handle_key_down, handle_left_button_down,
-    handle_left_button_up, handle_mouse_move, handle_mouse_wheel,
+    handle_left_button_up, handle_mouse_move, handle_mouse_wheel_with_mods, is_vk_down,
 };
 use self::popovers::draw_active_popup_d2d;
 use self::screen_grab::{
@@ -77,20 +75,20 @@ use self::shortcut_hint::{
     show_shortcut_hint_context, toggle_shortcut_hint_expanded, update_shortcut_hint_cursor_fade,
 };
 use self::toolbar_layout::{
-    ToolbarLayoutInput, draw_dual_toolbar_d2d, load_toolbar_custom_config,
-    solve_toolbar_layout_with_session,
+    RecordToolbarExtras, ToolbarLayoutInput, draw_dual_toolbar_d2d, load_toolbar_custom_config,
+    solve_toolbar_layout_with_record_extras,
 };
 
 pub const CLASS_CAPTURE_OVERLAY: &str = "Tools3000_CaptureOverlay";
 #[allow(dead_code)]
 pub const CLASS_SHORTCUT_HINT_OVERLAY: &str = self::shortcut_hint::CLASS_SHORTCUT_HINT_OVERLAY;
 pub const WM_ACCESSIBILITY_INVOKE_TOOLBAR: u32 = 0x804A;
-const WM_APP_TRANSLATE_READY: u32 = 0x8000 + 88;
+pub(super) const WM_APP_TRANSLATE_READY: u32 = 0x8000 + 88;
 
-static CAPTURE_HWND: AtomicIsize = AtomicIsize::new(0);
+pub(super) static CAPTURE_HWND: AtomicIsize = AtomicIsize::new(0);
 static CAPTURE_EX_NOREDIR: AtomicBool = AtomicBool::new(false);
-static RECORDING_MODE_FLAG: AtomicBool = AtomicBool::new(false);
-static MODELESS_PIN_ID: AtomicU64 = AtomicU64::new(0);
+pub(super) static RECORDING_MODE_FLAG: AtomicBool = AtomicBool::new(false);
+pub(super) static MODELESS_PIN_ID: AtomicU64 = AtomicU64::new(0);
 static CLASSES_REGISTERED: AtomicBool = AtomicBool::new(false);
 static REENTRANCY_GUARD: AtomicBool = AtomicBool::new(false);
 static CAPTURE_OPEN_NOTIFIED: AtomicBool = AtomicBool::new(false);
@@ -361,7 +359,7 @@ fn create_or_recreate_capture_hwnd(
 
     CAPTURE_HWND.store(hwnd.0 as isize, Ordering::Release);
     CAPTURE_EX_NOREDIR.store(prefer_dcomp, Ordering::Release);
-    apply_display_affinity(hwnd, true);
+    apply_display_affinity(hwnd, false);
     Ok(hwnd)
 }
 
@@ -385,8 +383,19 @@ fn ensure_presenter_for_capture(hwnd: HWND, bounds: RectI) {
     });
 }
 
+/// 冻屏前临时隐藏 Keycast 按键回显浮窗，退出取景或切换录屏时恢复。
+#[inline]
+fn sync_keycast_frozen_visibility(hidden: bool) {
+    crate::overlays::keycast_overlay::set_capture_frozen_hidden(hidden);
+}
+
 /// 在主消息泵线程上显示截屏或录屏取景覆盖层 + 联动 HUD 快捷键提示卡（保留 Fix 6 原子防重入）。
 pub fn show_capture_overlay_live(is_recording: bool) -> Result<(), String> {
+    show_capture_overlay_live_for_role(is_recording, false)
+}
+
+/// 在主消息泵线程上按显式角色（截屏 / 录屏 / 独立 OCR）显示取景覆盖层。
+pub fn show_capture_overlay_live_for_role(is_recording: bool, is_ocr: bool) -> Result<(), String> {
     let Some(_guard) = ReentrancyGuard::try_enter() else {
         return Ok(());
     };
@@ -396,18 +405,21 @@ pub fn show_capture_overlay_live(is_recording: bool) -> Result<(), String> {
     let bounds = query_virtual_screen_avoidance_rect();
     let topology = enumerate_monitor_topology(bounds);
 
-    // 冻屏前确保旧的覆盖窗先处于隐藏态，彻底杜绝自拍白窗或残影
+    // 冻屏前确保旧的覆盖窗先处于隐藏态并刷新 DWM 合成帧，彻底杜绝自拍白窗或残影
     let prev_hwnd_raw = CAPTURE_HWND.load(Ordering::Acquire);
     if prev_hwnd_raw != 0 {
         unsafe {
             let _ = ShowWindow(HWND(prev_hwnd_raw as *mut _), SW_HIDE);
+            let _ = windows::Win32::Graphics::Dwm::DwmFlush();
         }
     }
 
-    // 1. 截屏态执行 Per-Monitor HDR / GDI 切片冻屏；录屏态采用 LivePassthrough
+    // 1. 截屏态先隐藏按键回显浮窗再执行 Per-Monitor HDR / GDI 切片冻屏；录屏态采用 LivePassthrough
     let freeze_out = if !is_recording {
+        sync_keycast_frozen_visibility(true);
         capture_frozen_virtual_desktop(bounds, &topology)
     } else {
+        sync_keycast_frozen_visibility(false);
         screen_grab::ScreenFreezeOutput {
             canvas: None,
             hdr_displays: Vec::new(),
@@ -446,6 +458,8 @@ pub fn show_capture_overlay_live(is_recording: bool) -> Result<(), String> {
         guard.hwnd_raw = cap_hwnd.0 as usize;
         let role = if is_recording {
             SelectorClientRole::Recording
+        } else if is_ocr {
+            SelectorClientRole::Ocr
         } else {
             SelectorClientRole::Screenshot
         };
@@ -581,6 +595,7 @@ pub fn hide_capture_overlay_live() {
 }
 
 pub fn close_capture_overlay_with_reason(reason: &str) {
+    sync_keycast_frozen_visibility(false);
     if let Ok(mut guard) = CaptureOverlayMultiMonitor::global().lock() {
         guard.close();
     }
@@ -617,6 +632,7 @@ pub fn close_capture_overlay_with_reason(reason: &str) {
 
 /// 软联动切换截屏取景态为录屏 LivePassthrough 透明取景框。
 pub fn switch_capture_to_recording_live() -> Result<(), String> {
+    sync_keycast_frozen_visibility(false);
     RECORDING_MODE_FLAG.store(true, Ordering::Release);
     if let Ok(mut guard) = CaptureOverlayMultiMonitor::global().lock() {
         guard.switch_to_recording_live_passthrough()?;
@@ -639,7 +655,7 @@ pub fn destroy_live_capture_windows() {
     }
 }
 
-fn sync_shortcut_hint_for_current_state() {
+pub(super) fn sync_shortcut_hint_for_current_state() {
     let snapshot = {
         let Ok(guard) = CaptureOverlayMultiMonitor::global().lock() else {
             return;
@@ -699,7 +715,7 @@ fn sync_shortcut_hint_for_current_state() {
     show_shortcut_hint_context(snapshot.0, snapshot.1, snapshot.2, &snapshot.3);
 }
 
-fn render_capture_overlay_frame() {
+pub(super) fn render_capture_overlay_frame() {
     let cap_raw = CAPTURE_HWND.load(Ordering::Acquire);
     if cap_raw == 0 {
         return;
@@ -766,7 +782,7 @@ fn render_capture_overlay_frame() {
         };
 
         let toolbar_layout = if let Some(s) = sel {
-            let layout = solve_toolbar_layout_with_session(
+            let layout = solve_toolbar_layout_with_record_extras(
                 &ToolbarLayoutInput {
                     selection: s,
                     mode: guard.scene.mode,
@@ -792,7 +808,13 @@ fn render_capture_overlay_frame() {
                     record_mic: guard.record_mic,
                     record_sys: guard.record_sys,
                 },
-                guard.record_scope_idx,
+                RecordToolbarExtras {
+                    scope_idx: guard.record_scope_idx,
+                    show_click_effects: guard.record_show_click_effects,
+                    zoom_effect_mode: guard.record_zoom_effect_mode,
+                    include_keycast: guard.record_include_keycast,
+                    beauty_shadow: guard.beauty_shell.minimal_frame_show_shadow,
+                },
                 guard.translate_session.as_ref().map(|t| t.mode),
             );
             guard.scene.primary_toolbar_rect = layout.primary_rect;
@@ -1141,7 +1163,7 @@ pub(crate) fn extract_selected_capture_image_from_state(
     Some((sel, compose_capture_export_image(ov, sel, cropped)))
 }
 
-fn extract_selected_capture_image() -> Option<(RectI, ImageBuf)> {
+pub(super) fn extract_selected_capture_image() -> Option<(RectI, ImageBuf)> {
     CaptureOverlayMultiMonitor::global()
         .lock()
         .ok()
@@ -1177,494 +1199,23 @@ pub fn is_modeless_point_interactive(
         .any(|r| pt.0 >= r.left && pt.0 <= r.right && pt.1 >= r.top && pt.1 <= r.bottom)
 }
 
-/// `WM_ACCESSIBILITY_INVOKE_TOOLBAR (0x804A)` 全量指令分发（兼容经典 `1..=13, 21` 及扩展 `14..=30`）。
-pub fn handle_toolbar_invoke(id: usize) {
-    let modeless_pin = MODELESS_PIN_ID.load(Ordering::Acquire);
-    let is_rec = RECORDING_MODE_FLAG.load(Ordering::Acquire);
+#[inline]
+fn update_capture_cursor_for_point(pt: (i32, i32)) {
+    INTERACTION_STATE.with(|s| {
+        let st = s.borrow();
+        if let Ok(g) = CaptureOverlayMultiMonitor::global().lock() {
+            apply_capture_cursor(&g, &st, pt);
+        }
+    });
+}
 
-    match id {
-        1..=10 | 26..=30 => {
-            let tool = match id {
-                1 => MarkupTool::Rectangle,
-                2 => MarkupTool::Ellipse,
-                3 => MarkupTool::Arrow,
-                4 => MarkupTool::Pen,
-                5 => MarkupTool::Text,
-                6 => MarkupTool::Number,
-                7 => MarkupTool::Mosaic,
-                8 => MarkupTool::Blur,
-                9 => MarkupTool::RoundedRectangle,
-                10 => MarkupTool::Spotlight,
-                26 => MarkupTool::Line,
-                27 => MarkupTool::Highlight,
-                28 => MarkupTool::Magnifier,
-                29 => MarkupTool::Inpaint,
-                _ => MarkupTool::Eraser,
-            };
-            if let Ok(mut guard) = CaptureOverlayMultiMonitor::global().lock() {
-                guard.select_markup_tool(tool);
-            }
-            render_capture_overlay_frame();
-            sync_shortcut_hint_for_current_state();
-        }
-        11 => {
-            if is_rec || modeless_pin != 0 {
-                handle_toolbar_invoke(12);
-                return;
-            }
-            let payload = extract_selected_capture_image();
-            close_capture_overlay_with_reason("commit");
-            if let Some((sel, img)) = payload {
-                if crate::capture::collage_editor::is_waiting_capture_return() {
-                    let _ = crate::capture::collage_editor::deliver_captured_image_to_collage(img);
-                    return;
-                }
-                let save_dir = resolve_capture_save_dir();
-                let saved_path = write_image_png_to_dir(&img, &save_dir, "screenshot").ok();
-                let copied = write_image_to_clipboard_dib(&img);
-                let clip_seq = unsafe {
-                    windows::Win32::System::DataExchange::GetClipboardSequenceNumber()
-                };
-                if copied && let Some(ref p) = saved_path && OverlayIpcClient::global().has_pipe_session() {
-                    let _ = OverlayIpcClient::global().notify_host(
-                        "capture.clipboardImageCopied",
-                        serde_json::json!({
-                            "path": p.to_string_lossy(),
-                            "sourceApp": "Tools3000.exe",
-                            "sequenceNumber": clip_seq,
-                        }),
-                    );
-                }
-                t3k_logging::t3k_info!(
-                    "[Capture] 截图已完成: area={}x{}, copied={}, file={}",
-                    sel.width(),
-                    sel.height(),
-                    copied,
-                    saved_path
-                        .as_ref()
-                        .map(|p| p.display().to_string())
-                        .unwrap_or_default()
-                );
-            }
-        }
-        12 => {
-            if is_rec {
-                let sel_rect = CaptureOverlayMultiMonitor::global()
-                    .lock()
-                    .ok()
-                    .and_then(|g| current_selection_rect(&g))
-                    .unwrap_or_else(|| RectI::new(200, 160, 1000, 720));
-                let countdown = resolve_recording_countdown_sec();
-                close_capture_overlay_with_reason("commit");
-                let session_id = format!("rec_{}", now_epoch_ms());
-                let rec_state = if countdown > 0 {
-                    RecordState::Countdown
-                } else {
-                    RecordState::Recording
-                };
-                let _ = start_or_update_recording_indicator(
-                    session_id.clone(),
-                    sel_rect,
-                    RecordScopeMode::Region,
-                    rec_state,
-                    countdown,
-                );
-                sync_recording_shortcut_hint(rec_state, sel_rect);
-                t3k_logging::t3k_info!(
-                    "屏幕录制已准备: session={}, countdown={}s, area={}x{}",
-                    session_id,
-                    countdown,
-                    sel_rect.width(),
-                    sel_rect.height()
-                );
-                t3k_logging::flush_global_logger();
-                if OverlayIpcClient::global().has_pipe_session() {
-                    let _ = OverlayIpcClient::global().notify_host(
-                        "recording.startConfirm",
-                        json!({
-                            "sessionId": session_id,
-                            "countdownSec": countdown,
-                            "rect": {
-                                "x": sel_rect.left,
-                                "y": sel_rect.top,
-                                "width": sel_rect.width(),
-                                "height": sel_rect.height()
-                            }
-                        }),
-                    );
-                    let output_path = resolve_recording_save_dir()
-                        .join(format!("record_{session_id}.mp4"))
-                        .display()
-                        .to_string();
-                    let sid_for_shm = session_id.clone();
-                    let _ = OverlayIpcClient::global().delegate_to_worker(
-                        "record-encode",
-                        "start",
-                        json!({
-                            "sessionId": session_id,
-                            "outputPath": output_path,
-                            "rect": {
-                                "x": sel_rect.left,
-                                "y": sel_rect.top,
-                                "width": sel_rect.width(),
-                                "height": sel_rect.height()
-                            }
-                        }),
-                        move |resp| {
-                            if resp.get("success") == Some(&serde_json::Value::Bool(true))
-                                && let Some(shm) = resp.get("shmName").and_then(serde_json::Value::as_str)
-                                && let Some(slot_bytes) = resp.get("frameSlotBytes").and_then(serde_json::Value::as_u64)
-                            {
-                                let w = resp.get("width").and_then(serde_json::Value::as_u64).unwrap_or(sel_rect.width().max(16) as u64) as u32;
-                                let h = resp.get("height").and_then(serde_json::Value::as_u64).unwrap_or(sel_rect.height().max(16) as u64) as u32;
-                                let fps = resp.get("fps").and_then(serde_json::Value::as_u64).unwrap_or(30) as u32;
-                                crate::studio_ocr::recording_indicator::attach_record_encode_shm(
-                                    &sid_for_shm,
-                                    shm,
-                                    slot_bytes as usize,
-                                    w,
-                                    h,
-                                    fps,
-                                );
-                                t3k_logging::t3k_info!(
-                                    "RecordEncodeWorker: isolated encoder started: session={}",
-                                    sid_for_shm
-                                );
-                                t3k_logging::flush_global_logger();
-                                let _ = OverlayIpcClient::global().notify_host(
-                                    "recording.encoderReady",
-                                    json!({ "sessionId": sid_for_shm }),
-                                );
-                            } else {
-                                t3k_logging::t3k_warn!(
-                                    "RecordEncodeWorker start 失败: session={}, resp={}",
-                                    sid_for_shm,
-                                    resp
-                                );
-                            }
-                        },
-                    );
-                }
-                return;
-            }
-
-            if modeless_pin != 0 {
-                let (sel_opt, updated_img) = CaptureOverlayMultiMonitor::global()
-                    .lock()
-                    .ok()
-                    .map(|g| {
-                        let sel = current_selection_rect(&g);
-                        let img = sel.and_then(|s| compose_modeless_pin_commit_image(&g, s));
-                        (sel, img)
-                    })
-                    .unwrap_or((None, None));
-                close_capture_overlay_with_reason("commit");
-                finish_modeless_pin_edit_with_rect(modeless_pin, updated_img, sel_opt);
-                return;
-            }
-
-            let pin_payload = extract_selected_capture_image();
-            close_capture_overlay_with_reason("commit");
-            if let Some((sel, img)) = pin_payload {
-                if crate::capture::collage_editor::is_waiting_capture_return() {
-                    let _ = crate::capture::collage_editor::deliver_captured_image_to_collage(img);
-                    return;
-                }
-                let _ = create_pin_from_image(
-                    None,
-                    img,
-                    sel,
-                    String::new(),
-                    format!("sc_{}", now_epoch_ms()),
-                    true,
-                );
-            }
-        }
-        13 => {
-            let sel_rect = CaptureOverlayMultiMonitor::global()
-                .lock()
-                .ok()
-                .and_then(|g| current_selection_rect(&g))
-                .unwrap_or_else(|| RectI::new(200, 140, 820, 740));
-            close_capture_overlay_with_reason("commit");
-            let _ = start_scroll_capture_live(sel_rect, ScrollOverlayMode::Vertical1D);
-            let mon = resolve_monitor_work_for_rect(sel_rect.to_rect_f(), &[], sel_rect);
-            let work_i = RectI::new(
-                mon.bounds.left as i32,
-                mon.bounds.top as i32,
-                mon.bounds.right as i32,
-                mon.bounds.bottom as i32,
-            );
-            let obstacles = crate::capture::scroll_overlay::ScrollCaptureOverlay::global()
-                .lock()
-                .ok()
-                .map(|ov| {
-                    [ov.capture_frame_rect, ov.control_bar_rect, ov.thumbnail_rect]
-                        .into_iter()
-                        .filter(|r| r.width() > 0 && r.height() > 0)
-                        .map(|r| ShortcutObstacle {
-                            rect: r.to_rect_f(),
-                            priority: ShortcutAvoidPriority::Hard,
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default();
-            show_shortcut_hint_context(
-                ShortcutHintContext::ScrollCapture,
-                work_i,
-                mon.dpi_scale,
-                &obstacles,
-            );
-            if let Ok(ov) = crate::capture::scroll_overlay::ScrollCaptureOverlay::global().lock() {
-                crate::capture::scroll_overlay::enforce_scroll_z_order(&ov);
-            }
-        }
-        14 => {
-            if let Ok(mut g) = CaptureOverlayMultiMonitor::global().lock() {
-                g.undo_annotation();
-            }
-            render_capture_overlay_frame();
-        }
-        15 => {
-            if let Ok(mut g) = CaptureOverlayMultiMonitor::global().lock() {
-                g.redo_annotation();
-            }
-            render_capture_overlay_frame();
-        }
-        16 => {
-            if let Ok(mut g) = CaptureOverlayMultiMonitor::global().lock() {
-                g.clear_annotations();
-            }
-            render_capture_overlay_frame();
-        }
-        17 => {
-            if let Some((_sel, img)) = extract_selected_capture_image() {
-                match run_ocr_line_boxes(&img, "auto") {
-                    Ok(boxes) => {
-                        let text: String = boxes
-                            .iter()
-                            .map(|b| b.text.as_str())
-                            .collect::<Vec<_>>()
-                            .join("\n");
-                        let _ = self::hud_renderer::copy_text_to_clipboard(&text);
-                        if let Ok(mut g) = CaptureOverlayMultiMonitor::global().lock() {
-                            g.loupe_toast_text = OverlayI18n::global().tr("已复制到剪贴板", "Copied");
-                            g.loupe_toast_until_ms = now_epoch_ms() + 1400;
-                        }
-                    }
-                    Err(err) => {
-                        t3k_logging::t3k_warn!("Capture OCR dispatch: {err}");
-                    }
-                }
-            }
-            render_capture_overlay_frame();
-        }
-        18 => {
-            let cap_hwnd = CAPTURE_HWND.load(Ordering::Acquire) as usize;
-            if let Some((_sel, img)) = extract_selected_capture_image() {
-                let target_lang = OverlayI18n::global().current_language().canonical_tag().to_string();
-                spawn_inplace_translate_async(
-                    img,
-                    target_lang,
-                    None,
-                    cap_hwnd,
-                    WM_APP_TRANSLATE_READY,
-                    move |res| {
-                        if let Ok(state) = res
-                            && let Ok(mut g) = CaptureOverlayMultiMonitor::global().lock()
-                        {
-                            g.translate_session = Some(state);
-                        }
-                    },
-                );
-            }
-        }
-        19 => {
-            let (mut boxes, ocr_err) = match extract_selected_capture_image() {
-                Some((sel, img)) => match run_ocr_line_boxes(&img, "auto") {
-                    Ok(mut lines) => {
-                        for b in &mut lines {
-                            b.rect = RectI::new(
-                                b.rect.left + sel.left,
-                                b.rect.top + sel.top,
-                                b.rect.right + sel.left,
-                                b.rect.bottom + sel.top,
-                            );
-                            for cb in &mut b.char_boxes {
-                                *cb = RectI::new(
-                                    cb.left + sel.left,
-                                    cb.top + sel.top,
-                                    cb.right + sel.left,
-                                    cb.bottom + sel.top,
-                                );
-                            }
-                        }
-                        (lines, None)
-                    }
-                    Err(e) => (Vec::new(), Some(e)),
-                },
-                None => (Vec::new(), None),
-            };
-            if let Ok(mut g) = CaptureOverlayMultiMonitor::global().lock() {
-                g.select_markup_tool(MarkupTool::TextReplace);
-                if boxes.is_empty()
-                    && let Some(ref tr) = g.translate_session
-                    && !tr.line_boxes.is_empty()
-                    && let Some(sel) = current_selection_rect(&g)
-                {
-                    boxes = tr
-                        .line_boxes
-                        .iter()
-                        .map(|b| {
-                            let mut c = b.clone();
-                            c.rect = RectI::new(
-                                c.rect.left + sel.left,
-                                c.rect.top + sel.top,
-                                c.rect.right + sel.left,
-                                c.rect.bottom + sel.top,
-                            );
-                            for cb in &mut c.char_boxes {
-                                *cb = RectI::new(
-                                    cb.left + sel.left,
-                                    cb.top + sel.top,
-                                    cb.right + sel.left,
-                                    cb.bottom + sel.top,
-                                );
-                            }
-                            c
-                        })
-                        .collect();
-                }
-                g.text_replace_session = Some(TextReplaceSessionState {
-                    line_boxes: boxes,
-                    last_error: ocr_err,
-                    ..Default::default()
-                });
-            }
-            render_capture_overlay_frame();
-        }
-        31 => {
-            let decoded_text = extract_selected_capture_image()
-                .map(|(_sel, img)| {
-                    let bgra = img.convert_to(PixelFormat::Bgra8Straight);
-                    let ocr_img = OcrImage {
-                        width: bgra.width(),
-                        height: bgra.height(),
-                        format: OcrPixelFormat::Bgra8,
-                        data: bgra.as_bytes().to_vec(),
-                    };
-                    let codes = detect_barcodes(&ocr_img);
-                    if codes.is_empty() {
-                        OverlayI18n::global()
-                            .tr("未在选区内识别到二维码", "No QR code found in selection")
-                    } else {
-                        codes
-                            .into_iter()
-                            .map(|c| c.text)
-                            .collect::<Vec<_>>()
-                            .join("\n")
-                    }
-                })
-                .unwrap_or_else(|| {
-                    OverlayI18n::global()
-                        .tr("未在选区内识别到二维码", "No QR code found in selection")
-                });
-            if let Ok(mut g) = CaptureOverlayMultiMonitor::global().lock() {
-                g.set_active_popup(ActiveCapturePopup::QrResultPopup(QrResultPopupState {
-                    rect: PopupRect::default(),
-                    decoded_text,
-                    copied: false,
-                }));
-            }
-            render_capture_overlay_frame();
-        }
-        32 => {
-            if let Ok(mut g) = CaptureOverlayMultiMonitor::global().lock()
-                && let Some(ref mut tr) = g.translate_session
-            {
-                tr.mode = match tr.mode {
-                    InPlaceTranslateMode::Translated => InPlaceTranslateMode::Bilingual,
-                    InPlaceTranslateMode::Bilingual => InPlaceTranslateMode::Source,
-                    InPlaceTranslateMode::Source => InPlaceTranslateMode::Translated,
-                };
-            }
-            render_capture_overlay_frame();
-        }
-        20 => {
-            if let Ok(mut g) = CaptureOverlayMultiMonitor::global().lock() {
-                g.beauty_shell.enabled = !g.beauty_shell.enabled;
-            }
-            render_capture_overlay_frame();
-        }
-        21 => {
-            let next_wm = CaptureOverlayMultiMonitor::global()
-                .lock()
-                .map(|mut g| {
-                    g.watermark_enabled = !g.watermark_enabled;
-                    g.watermark_enabled
-                })
-                .unwrap_or(false);
-            if OverlayIpcClient::global().has_pipe_session() {
-                let _ = OverlayIpcClient::global().notify_host(
-                    "capture.toggleWatermark",
-                    json!({ "enabled": next_wm }),
-                );
-            }
-            render_capture_overlay_frame();
-        }
-        22 => {
-            if let Ok(mut g) = CaptureOverlayMultiMonitor::global().lock() {
-                if matches!(g.active_popup, ActiveCapturePopup::ToolbarCustomizer(_)) {
-                    g.set_active_popup(ActiveCapturePopup::None);
-                } else {
-                    g.set_active_popup(ActiveCapturePopup::ToolbarCustomizer(
-                        ToolbarCustomizerPopupState {
-                            rect: PopupRect::default(),
-                            dragging_item_id: None,
-                            scale: 1.0,
-                        },
-                    ));
-                }
-            }
-            render_capture_overlay_frame();
-        }
-        23 => {
-            close_capture_overlay_with_reason("cancel");
-            if modeless_pin != 0 {
-                finish_modeless_pin_edit_with_rect(modeless_pin, None, None);
-            }
-        }
-        24 => {
-            let payload = extract_selected_capture_image();
-            close_capture_overlay_with_reason("commit");
-            if let Some((_sel, img)) = payload {
-                if !is_rec
-                    && modeless_pin == 0
-                    && crate::capture::collage_editor::is_waiting_capture_return()
-                {
-                    let _ = crate::capture::collage_editor::deliver_captured_image_to_collage(img);
-                    return;
-                }
-                let save_dir = resolve_capture_save_dir();
-                let _ = write_image_png_to_dir(&img, &save_dir, "screenshot");
-            }
-        }
-        25 => {
-            let payload = extract_selected_capture_image();
-            close_capture_overlay_with_reason("commit");
-            if let Some((_sel, img)) = payload {
-                if !is_rec
-                    && modeless_pin == 0
-                    && crate::capture::collage_editor::is_waiting_capture_return()
-                {
-                    let _ = crate::capture::collage_editor::deliver_captured_image_to_collage(img);
-                    return;
-                }
-                let _ = write_image_to_clipboard_dib(&img);
-            }
-        }
-        _ => {}
+#[inline]
+fn update_capture_cursor_now() {
+    let mut cursor_pt = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut cursor_pt);
     }
+    update_capture_cursor_for_point((cursor_pt.x, cursor_pt.y));
 }
 
 #[inline]
@@ -1825,10 +1376,12 @@ unsafe extern "system" fn capture_overlay_wnd_proc(
                 KeyOutcome::ToggleHintExpand => {
                     toggle_shortcut_hint_expanded();
                     sync_shortcut_hint_for_current_state();
+                    update_capture_cursor_now();
                 }
                 KeyOutcome::Redraw => {
                     render_capture_overlay_frame();
                     sync_shortcut_hint_for_current_state();
+                    update_capture_cursor_now();
                 }
                 KeyOutcome::Ignored => {}
             }
@@ -1855,6 +1408,20 @@ unsafe extern "system" fn capture_overlay_wnd_proc(
             }
             LRESULT(0)
         }
+        WM_SETCURSOR => {
+            if !is_capture_overlay_active() {
+                return LRESULT(0);
+            }
+            if (lparam.0 & 0xFFFF) as u32 == HTCLIENT {
+                let mut cursor_pt = POINT::default();
+                unsafe {
+                    let _ = GetCursorPos(&mut cursor_pt);
+                }
+                update_capture_cursor_for_point((cursor_pt.x, cursor_pt.y));
+                return LRESULT(1);
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
         WM_LBUTTONDOWN => {
             if !is_capture_overlay_active() {
                 return LRESULT(0);
@@ -1880,6 +1447,7 @@ unsafe extern "system" fn capture_overlay_wnd_proc(
                     }
                     render_capture_overlay_frame();
                     sync_shortcut_hint_for_current_state();
+                    update_capture_cursor_for_point((pt.x, pt.y));
                 }
                 MouseDownOutcome::CloseWithCancel => {
                     handle_toolbar_invoke(23);
@@ -1887,6 +1455,7 @@ unsafe extern "system" fn capture_overlay_wnd_proc(
                 MouseDownOutcome::Handled => {
                     render_capture_overlay_frame();
                     sync_shortcut_hint_for_current_state();
+                    update_capture_cursor_for_point((pt.x, pt.y));
                 }
             }
             LRESULT(0)
@@ -1933,6 +1502,7 @@ unsafe extern "system" fn capture_overlay_wnd_proc(
             });
             render_capture_overlay_frame();
             sync_shortcut_hint_for_current_state();
+            update_capture_cursor_for_point((pt.x, pt.y));
             LRESULT(0)
         }
         WM_RBUTTONUP => {
@@ -1966,13 +1536,18 @@ unsafe extern "system" fn capture_overlay_wnd_proc(
                 return LRESULT(0);
             }
             let delta = ((wparam.0 >> 16) as u16) as i16;
+            let wx = (lparam.0 & 0xFFFF) as i16 as i32;
+            let wy = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            let ctrl = (wparam.0 & 0x0008) != 0 || is_vk_down(VK_CONTROL.0);
+            let shift = (wparam.0 & 0x0004) != 0 || is_vk_down(VK_SHIFT.0);
             INTERACTION_STATE.with(|s| {
                 let mut st = s.borrow_mut();
                 if let Ok(mut g) = CaptureOverlayMultiMonitor::global().lock() {
-                    handle_mouse_wheel(&mut g, &mut st, delta);
+                    handle_mouse_wheel_with_mods(&mut g, &mut st, delta, (wx, wy), ctrl, shift);
                 }
             });
             render_capture_overlay_frame();
+            update_capture_cursor_now();
             LRESULT(0)
         }
         WM_CLOSE => {
@@ -2006,7 +1581,7 @@ unsafe extern "system" fn capture_overlay_wnd_proc(
     }
 }
 
-fn sync_recording_shortcut_hint(rec_state: RecordState, sel_rect: RectI) {
+pub(super) fn sync_recording_shortcut_hint(rec_state: RecordState, sel_rect: RectI) {
     let ctx = match rec_state {
         RecordState::Paused => ShortcutHintContext::RecordingPaused,
         _ => ShortcutHintContext::Recording,

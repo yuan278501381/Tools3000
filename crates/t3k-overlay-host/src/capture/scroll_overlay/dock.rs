@@ -11,17 +11,19 @@ use t3k_graphics::{
     ColorF, FloatingOverlayStyle, GlassBackdropContext, ImageBuf, RectF, RectI, ThemePalette,
     draw_glass_panel,
 };
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Direct2D::{D2D1_ROUNDED_RECT, ID2D1RenderTarget};
+use windows::Win32::Graphics::Gdi::ScreenToClient;
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::Ime::{HIMC, ImmAssociateContextEx};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, ReleaseCapture, SetCapture, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN,
-    VK_RIGHT, VK_SHIFT, VK_UP,
+    GetKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+    VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, IDC_ARROW, IDC_HAND, IDC_SIZENS, IDC_SIZEWE, SetCursor, LoadCursorW,
-    WM_CLOSE, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_SETCURSOR,
+    DefWindowProcW, GetCursorPos, IDC_ARROW, IDC_HAND, IDC_SIZEALL, IDC_SIZENS, IDC_SIZEWE,
+    LoadCursorW, SetCursor, WM_CLOSE, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_SETCURSOR,
 };
 use windows_numerics::Vector2;
 
@@ -817,6 +819,33 @@ pub fn nudge_active_crop_edge(ov: &mut ScrollCaptureOverlay, vk: u16, shift: boo
     changed
 }
 
+pub fn resolve_scroll_dock_cursor(
+    ov: &ScrollCaptureOverlay,
+    cx: f32,
+    cy: f32,
+) -> windows::core::PCWSTR {
+    match ov.dock_dragging_handle {
+        1 | 2 => return IDC_SIZENS,
+        3 | 4 => return IDC_SIZEWE,
+        _ => {}
+    }
+    if ov.dock_dragging_scroll {
+        return IDC_SIZEALL;
+    }
+    let hit = hit_test_dock(&ov.dock_layout, cx, cy, ov.dpi_scale);
+    match hit {
+        ScrollDockHitTarget::CropTopHandle | ScrollDockHitTarget::CropBottomHandle => IDC_SIZENS,
+        ScrollDockHitTarget::CropLeftHandle | ScrollDockHitTarget::CropRightHandle => IDC_SIZEWE,
+        ScrollDockHitTarget::Viewport
+            if ov.dock_layout.max_scroll_x > 1.0 || ov.dock_layout.max_scroll_y > 1.0 =>
+        {
+            IDC_SIZEALL
+        }
+        ScrollDockHitTarget::UndoSegment | ScrollDockHitTarget::ResetCrop => IDC_HAND,
+        _ => IDC_ARROW,
+    }
+}
+
 pub unsafe extern "system" fn scroll_dock_wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -826,13 +855,11 @@ pub unsafe extern "system" fn scroll_dock_wnd_proc(
     match msg {
         WM_MOUSEACTIVATE => LRESULT(3),
         WM_SETCURSOR => {
-            if let Ok(g) = ScrollCaptureOverlay::global().try_lock() {
-                let cid = match g.dock_hovered {
-                    ScrollDockHitTarget::CropTopHandle | ScrollDockHitTarget::CropBottomHandle => IDC_SIZENS,
-                    ScrollDockHitTarget::CropLeftHandle | ScrollDockHitTarget::CropRightHandle => IDC_SIZEWE,
-                    ScrollDockHitTarget::UndoSegment | ScrollDockHitTarget::ResetCrop => IDC_HAND,
-                    _ => IDC_ARROW,
-                };
+            let mut pt = POINT::default();
+            if unsafe { GetCursorPos(&mut pt).is_ok() && ScreenToClient(hwnd, &mut pt).as_bool() }
+                && let Ok(g) = ScrollCaptureOverlay::global().try_lock()
+            {
+                let cid = resolve_scroll_dock_cursor(&g, pt.x as f32, pt.y as f32);
                 if let Ok(cur) = unsafe { LoadCursorW(None, cid) } {
                     unsafe {
                         let _ = SetCursor(Some(cur));
@@ -879,6 +906,15 @@ pub unsafe extern "system" fn scroll_dock_wnd_proc(
         WM_MOUSEMOVE => {
             let x = (lparam.0 & 0xFFFF) as i16 as f32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
+            unsafe {
+                let mut tme = TRACKMOUSEEVENT {
+                    cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: hwnd,
+                    dwHoverTime: 0,
+                };
+                let _ = TrackMouseEvent(&mut tme);
+            }
             if let Ok(mut g) = ScrollCaptureOverlay::global().lock() {
                 if g.dock_dragging_handle != 0 {
                     apply_dock_crop_drag(&mut g, x, y);
@@ -896,6 +932,18 @@ pub unsafe extern "system" fn scroll_dock_wnd_proc(
                 if hov != g.dock_hovered {
                     g.dock_hovered = hov;
                     let _ = render_dock_window(&mut g);
+                }
+            }
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            if let Ok(mut g) = ScrollCaptureOverlay::global().lock() {
+                if g.dock_hovered != ScrollDockHitTarget::None {
+                    g.dock_hovered = ScrollDockHitTarget::None;
+                    let _ = render_dock_window(&mut g);
+                }
+                if g.dock_dragging_handle == 0 {
+                    loupe::hide_loupe(&mut g);
                 }
             }
             LRESULT(0)
@@ -964,5 +1012,42 @@ pub unsafe extern "system" fn scroll_dock_wnd_proc(
             LRESULT(0)
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dock_cursor_matches_main_handles_scrollable_viewport_and_buttons() {
+        let mut ov = ScrollCaptureOverlay {
+            dock_layout: compute_scroll_dock_layout(
+                240.0,
+                340.0,
+                400,
+                2400,
+                ScrollCropRange::default(),
+                0.0,
+                0.0,
+                true,
+                1.0,
+                true,
+                0,
+                false,
+            ),
+            ..Default::default()
+        };
+        let vp_c = ov.dock_layout.viewport_rect.center();
+        assert_eq!(resolve_scroll_dock_cursor(&ov, vp_c.x, vp_c.y), IDC_SIZEALL);
+
+        let top_h = ov.dock_layout.top_handle_rect.center();
+        assert_eq!(resolve_scroll_dock_cursor(&ov, top_h.x, top_h.y), IDC_SIZENS);
+
+        let undo_c = ov.dock_layout.undo_btn_rect.center();
+        assert_eq!(resolve_scroll_dock_cursor(&ov, undo_c.x, undo_c.y), IDC_HAND);
+
+        ov.dock_dragging_handle = 3;
+        assert_eq!(resolve_scroll_dock_cursor(&ov, vp_c.x, vp_c.y), IDC_SIZEWE);
     }
 }

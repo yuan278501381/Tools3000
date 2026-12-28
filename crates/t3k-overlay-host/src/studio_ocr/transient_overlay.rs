@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use t3k_graphics::{ImageBuf, PixelFormat, RectF, RectI};
-use t3k_ocr::policy::geometry::{TransientCloseConfig, TransientShortcutBinding};
+use t3k_ocr::policy::geometry::{TransientCloseConfig, TransientClosePolicy, TransientShortcutBinding};
 use t3k_ocr::types::{OcrImage, OcrPageExtraction, PixelRect};
 use t3k_ocr::ui::transient_overlay::{
     CreateOverlayParams, OverlayInputAction, PromotionSnapshot, TransientOverlayCallbacks,
@@ -18,10 +18,14 @@ use t3k_ocr::ui::transient_overlay::{
 };
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::ScreenToClient;
-use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyState, VK_CONTROL, VK_ESCAPE, VK_MENU, VK_SHIFT,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, DestroyWindow, GetClientRect, HTCAPTION, HTCLIENT, IDC_ARROW, WM_CLOSE,
-    WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_MBUTTONUP, WM_NCHITTEST,
+    DefWindowProcW, DestroyWindow, GetClientRect, GetCursorPos, HTCAPTION, HTCLIENT, IDC_ARROW,
+    IDC_SIZEALL, LoadCursorW, MNC_CLOSE, SC_CONTEXTHELP, SC_KEYMENU, SetCursor, WM_CLOSE,
+    WM_HELP, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_MBUTTONUP, WM_MENUCHAR, WM_NCHITTEST, WM_RBUTTONUP,
+    WM_SETCURSOR, WM_SYSCOMMAND, WM_SYSKEYDOWN,
 };
 
 use crate::capture::inplace_translate_flow::{InPlaceTranslateMode, TranslateSessionState};
@@ -185,6 +189,14 @@ impl TransientResultOverlay {
         page: OcrPageExtraction,
         close_config: TransientCloseConfig,
     ) -> u64 {
+        let default_pin_shortcut = TransientShortcutBinding {
+            ctrl: true,
+            alt: false,
+            shift: false,
+            win: false,
+            vk: b'T' as u16,
+            display_label: "Ctrl+T".to_string(),
+        };
         let summary_text = page
             .lines
             .iter()
@@ -197,7 +209,7 @@ impl TransientResultOverlay {
             mode,
             page,
             close_config,
-            pin_shortcut: TransientShortcutBinding::default(),
+            pin_shortcut: default_pin_shortcut,
             callbacks: TransientOverlayCallbacks {
                 on_pin_to_desktop: Some(Box::new(promote_snapshot_to_pin)),
                 on_open_in_workbench: Some(Box::new(open_snapshot_in_workbench)),
@@ -291,6 +303,37 @@ impl TransientResultOverlay {
         self.coordinator.handle_middle_click(id, hit_bar)
     }
 
+    pub fn on_right_click(&self, id: u64, hit_bar: bool) -> OverlayInputAction {
+        self.coordinator.handle_right_click(id, hit_bar)
+    }
+
+    pub fn matches_pin_shortcut(
+        &self,
+        id: u64,
+        vk: u16,
+        ctrl: bool,
+        shift: bool,
+        alt: bool,
+        is_auto_repeat: bool,
+    ) -> bool {
+        let Some(arc) = self.coordinator.get(id) else {
+            return false;
+        };
+        if let Ok(inst) = arc.lock() {
+            return TransientClosePolicy::matches_promote_to_pin_key(
+                &inst.pin_shortcut,
+                vk,
+                ctrl,
+                shift,
+                alt,
+                false,
+                is_auto_repeat,
+                true,
+            );
+        }
+        false
+    }
+
     pub fn promote_to_pin(&self, id: u64) -> bool {
         let ok = self.coordinator.promote_to_pin(id);
         if ok {
@@ -370,6 +413,36 @@ unsafe extern "system" fn transient_overlay_wnd_proc(
             }
             LRESULT(HTCLIENT as isize)
         }
+        WM_SETCURSOR => {
+            if (lparam.0 & 0xFFFF) as u16 as u32 == HTCLIENT {
+                let mut cur_id = IDC_ARROW;
+                let mut pt = POINT::default();
+                let mut rc = RECT::default();
+                if unsafe {
+                    GetCursorPos(&mut pt).is_ok()
+                        && ScreenToClient(hwnd, &mut pt).as_bool()
+                        && GetClientRect(hwnd, &mut rc).is_ok()
+                } {
+                    let scale = OverlayThemeHub::global().capabilities().text_scale_factor.max(1.0);
+                    if TransientResultOverlay::global().edge_drag_hit(
+                        pt.x as f32,
+                        pt.y as f32,
+                        (rc.right - rc.left).max(1) as f32,
+                        (rc.bottom - rc.top).max(1) as f32,
+                        scale,
+                    ) {
+                        cur_id = IDC_SIZEALL;
+                    }
+                }
+                if let Ok(cur) = unsafe { LoadCursorW(None, cur_id) } {
+                    unsafe {
+                        let _ = SetCursor(Some(cur));
+                    }
+                }
+                return LRESULT(1);
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
         WM_LBUTTONDBLCLK => {
             if let Some(id) = lookup()
                 && matches!(
@@ -392,19 +465,47 @@ unsafe extern "system" fn transient_overlay_wnd_proc(
             }
             LRESULT(0)
         }
-        WM_KEYDOWN => {
+        WM_RBUTTONUP => {
+            if let Some(id) = lookup()
+                && matches!(
+                    TransientResultOverlay::global().on_right_click(id, false),
+                    OverlayInputAction::CloseOverlay
+                )
+            {
+                let _ = TransientResultOverlay::global().close(id);
+            }
+            LRESULT(0)
+        }
+        WM_KEYDOWN | WM_SYSKEYDOWN => {
             let vk = wparam.0 as u16;
+            let ctrl = unsafe { (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0 };
+            let shift = unsafe { (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0 };
+            let alt = msg == WM_SYSKEYDOWN
+                || unsafe { (GetKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0 };
+            let is_repeat = (lparam.0 & 0x4000_0000) != 0;
             if let Some(id) = lookup() {
                 if vk == VK_ESCAPE.0 {
                     let _ = TransientResultOverlay::global().close(id);
-                } else if vk == b'P' as u16 {
+                } else if TransientResultOverlay::global()
+                    .matches_pin_shortcut(id, vk, ctrl, shift, alt, is_repeat)
+                    || (!ctrl && !shift && !alt && vk == b'P' as u16)
+                {
                     let _ = TransientResultOverlay::global().promote_to_pin(id);
-                } else if vk == b'W' as u16 {
+                } else if !ctrl && !shift && !alt && vk == b'W' as u16 {
                     let _ = TransientResultOverlay::global().open_in_workbench(id);
                 }
             }
             LRESULT(0)
         }
+        WM_SYSCOMMAND => {
+            let cmd = (wparam.0 as u32) & 0xFFF0;
+            if cmd == SC_KEYMENU || cmd == SC_CONTEXTHELP {
+                return LRESULT(0);
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        WM_MENUCHAR => LRESULT(((MNC_CLOSE as usize) << 16) as isize),
+        WM_HELP => LRESULT(1),
         WM_CLOSE => {
             if let Some(id) = lookup() {
                 let _ = TransientResultOverlay::global().close(id);
@@ -443,18 +544,52 @@ mod tests {
             fallback_reason: String::new(),
         };
         let id = host.spawn_overlay(
-            img,
+            img.clone(),
             PixelRect::new(220, 140, 32, 24),
             TransientOverlayMode::Translate,
-            page,
+            page.clone(),
             TransientCloseConfig::default(),
         );
         assert!(host.edge_drag_hit(3.0, 12.0, 32.0, 24.0, 1.0));
+        assert!(host.matches_pin_shortcut(id, b'T' as u16, true, false, false, false));
         assert!(host.promote_to_pin(id));
         assert!(live_pin_count() >= 1);
 
+        let id_r = host.spawn_overlay(
+            img,
+            PixelRect::new(260, 180, 32, 24),
+            TransientOverlayMode::Ocr,
+            page,
+            TransientCloseConfig::default(),
+        );
+        assert_eq!(host.on_right_click(id_r, false), OverlayInputAction::CloseOverlay);
+        let _ = host.close(id_r);
+
         let expected_id = (220u64 & 0xFFFF).wrapping_mul(1_000_003);
         let _ = close_pin_window(expected_id);
+
+        // 验证 SC_KEYMENU / SC_CONTEXTHELP 与 WM_HELP 均被阻断
+        let ctx_help = unsafe {
+            transient_overlay_wnd_proc(
+                HWND::default(),
+                WM_SYSCOMMAND,
+                WPARAM(SC_CONTEXTHELP as usize),
+                LPARAM(0),
+            )
+        };
+        assert_eq!(ctx_help, LRESULT(0));
+        let key_menu = unsafe {
+            transient_overlay_wnd_proc(
+                HWND::default(),
+                WM_SYSCOMMAND,
+                WPARAM(SC_KEYMENU as usize),
+                LPARAM(0),
+            )
+        };
+        assert_eq!(key_menu, LRESULT(0));
+        let help_res =
+            unsafe { transient_overlay_wnd_proc(HWND::default(), WM_HELP, WPARAM(0), LPARAM(0)) };
+        assert_eq!(help_res, LRESULT(1));
     }
 
     #[test]

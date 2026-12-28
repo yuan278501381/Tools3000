@@ -20,7 +20,7 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_DASH_STYLE_SOLID, D2D1_ELLIPSE, D2D1_LINE_JOIN_ROUND, D2D1_QUADRATIC_BEZIER_SEGMENT,
     D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES, D2D1_SWEEP_DIRECTION_CLOCKWISE,
     D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE, ID2D1Brush, ID2D1Factory, ID2D1PathGeometry,
-    ID2D1RenderTarget, ID2D1StrokeStyle,
+    ID2D1RenderTarget, ID2D1SolidColorBrush, ID2D1StrokeStyle,
 };
 use windows::core::Interface;
 use windows_numerics::{Matrix3x2, Vector2};
@@ -739,10 +739,10 @@ impl VectorIconId {
     /// 返回标准 24×24 视口 SVG Path `d` 矢量定义与绘制模式。
     pub const fn svg_spec(self) -> (&'static str, IconPaintMode) {
         match self {
-            Self::ToolRectangle => ("M5 4h14a2 2 0 012 2v12a2 2 0 01-2 2H5a2 2 0 01-2-2V6a2 2 0 012-2z", IconPaintMode::Stroke),
-            Self::ToolEllipse => ("M12 4a8 8 0 100 16 8 8 0 100-16z", IconPaintMode::Stroke),
-            Self::ToolLine => ("M5 19L19 5", IconPaintMode::Stroke),
-            Self::ToolArrow => ("M5 19L18 6M9 6h9v9", IconPaintMode::Stroke),
+            Self::ToolRectangle => ("M4.2 4.2h15.6a2.6 2.6 0 012.6 2.6v10.4a2.6 2.6 0 01-2.6 2.6H4.2a2.6 2.6 0 01-2.6-2.6V6.8a2.6 2.6 0 012.6-2.6z", IconPaintMode::Stroke),
+            Self::ToolEllipse => ("M12 3.6a8.4 8.4 0 100 16.8 8.4 8.4 0 100-16.8z", IconPaintMode::Stroke),
+            Self::ToolLine => ("M6.2 17.8L17.8 6.2M3.4 18.8a1.8 1.8 0 103.6 0 1.8 1.8 0 10-3.6 0zM17.0 5.2a1.8 1.8 0 103.6 0 1.8 1.8 0 10-3.6 0z", IconPaintMode::Stroke),
+            Self::ToolArrow => ("M5.5 18.5L17.8 6.2M9.2 5.8H18.2V14.8", IconPaintMode::Stroke),
             Self::ToolArrowStandard => ("M3.2 12H13.2M21 12L12.6 6.4V17.6Z", IconPaintMode::Stroke),
             Self::ToolArrowThin => ("M3.2 12H19.8M13.2 6L20.2 12L13.2 18", IconPaintMode::Stroke),
             Self::ToolArrowWing => ("M3.2 12H15.2M21 12L12.2 6L15.4 12L12.2 18Z", IconPaintMode::Stroke),
@@ -751,18 +751,18 @@ impl VectorIconId {
             Self::ToolArrowCubicRibbon => ("M5.2 19.4L7.6 15.2L12.2 12.2L13.2 8.6L10.8 7.6L16.6 3.6L18 10.2L15.6 9L15.2 13.6L10.8 17.2L9.6 20.6L7.8 18.4Z", IconPaintMode::Fill),
             Self::ToolArrowHollowTapered => ("M2.6 12L14.2 9.6L12.2 5.4L21.4 12L12.2 18.6L14.2 14.4Z", IconPaintMode::Stroke),
             Self::ToolArrowSolidTapered => ("M2.6 12L14.2 9.6L12.2 5.4L21.4 12L12.2 18.6L14.2 14.4Z", IconPaintMode::Fill),
-            Self::ToolPen => ("M17 3a2.83 2.83 0 114 4L7.5 20.5 2 22l1.5-5.5L17 3z", IconPaintMode::Stroke),
-            Self::ToolHighlight => ("M9 11l-6 6v3h9l3-3M22 12l-4.6 4.6a2 2 0 01-2.8 0l-5.2-5.2a2 2 0 010-2.8L14 4", IconPaintMode::Stroke),
-            Self::ToolText => ("M4 7V4h16v3M9 20h6M12 4v16", IconPaintMode::Stroke),
-            Self::ToolNumber => ("M12 3a9 9 0 100 18 9 9 0 100-18zM10.5 9.5L12 8v8", IconPaintMode::Stroke),
-            Self::ToolMagnifier => ("M11 4a7 7 0 100 14 7 7 0 100-14zM20 20l-4.2-4.2", IconPaintMode::Stroke),
-            Self::ToolMosaic => ("M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z", IconPaintMode::Stroke),
-            Self::ToolBlur => ("M12 2.7l5.6 5.6a8 8 0 11-11.2 0L12 2.7z", IconPaintMode::Stroke),
+            Self::ToolPen => ("M16.2 3.2L19.8 6.8L8.6 18L4 19.2L5.2 14.6ZM13.6 5.8L17.2 9.4M11.6 19.6C14.2 17.8 17.2 21.2 20.2 19.2", IconPaintMode::Stroke),
+            Self::ToolHighlight => ("M14.8 3.2L19.8 8.2L12.6 15.4L7.6 10.4ZM7.6 10.4L5.2 14.8L8.2 16.8L12.6 15.4M4 20.2H20", IconPaintMode::Stroke),
+            Self::ToolText => ("M4.8 7.2V4.6H19.2V7.2M12 4.6V19.4M8.8 19.4H15.2", IconPaintMode::Stroke),
+            Self::ToolNumber => ("M12 3.6a8.4 8.4 0 100 16.8 8.4 8.4 0 100-16.8zM10 9.4L12.2 7.6V16.2M9.8 16.2H14.6", IconPaintMode::Stroke),
+            Self::ToolMagnifier => ("M10.5 3.8a6.7 6.7 0 100 13.4 6.7 6.7 0 100-13.4zM15.4 15.4L20.2 20.2M8 10.5H13M10.5 8V13", IconPaintMode::Stroke),
+            Self::ToolMosaic => ("M6.3 3.8H17.7A2.5 2.5 0 0120.2 6.3V17.7A2.5 2.5 0 0117.7 20.2H6.3A2.5 2.5 0 013.8 17.7V6.3A2.5 2.5 0 016.3 3.8ZM6.1 6.1H9.7V9.7H6.1ZM14.3 6.1H17.9V9.7H14.3ZM10.2 10.2H13.8V13.8H10.2ZM6.1 14.3H9.7V17.9H6.1ZM14.3 14.3H17.9V17.9H14.3Z", IconPaintMode::Stroke),
+            Self::ToolBlur => ("M12 3C15.5 7.2 18.5 10.8 18.5 14.2A6.5 6.5 0 015.5 14.2C5.5 10.8 8.5 7.2 12 3ZM11.1 17.7A3.6 3.6 0 018.4 14.8", IconPaintMode::Stroke),
             Self::ToolInpaint => ("M3.2 18.6L14.2 7.6L16.2 9.6L5.2 20.6ZM11.2 10.6L13.2 12.6M7.4 2.6Q8.1 5.7 11.2 6.4Q8.1 7.1 7.4 10.2Q6.7 7.1 3.6 6.4Q6.7 5.7 7.4 2.6ZM18.8 2.8Q19.3 4.9 21.4 5.4Q19.3 5.9 18.8 8Q18.3 5.9 16.2 5.4Q18.3 4.9 18.8 2.8Z", IconPaintMode::Stroke),
-            Self::ToolEraser => ("M7 21h10M5.5 14.5l7.5-7.5a2.1 2.1 0 013 0l3.5 3.5a2.1 2.1 0 010 3L13 20H8l-2.5-2.5a2.1 2.1 0 010-3z", IconPaintMode::Stroke),
-            Self::ToolSpotlight => ("M12 5a7 7 0 100 14 7 7 0 100-14zM12 2v1M12 21v1M2 12h1M21 12h1", IconPaintMode::Stroke),
-            Self::ToolBeautyShell => ("M5 4h14a2 2 0 012 2v12a2 2 0 01-2 2H5a2 2 0 01-2-2V6a2 2 0 012-2zM7 8h10v8H7z", IconPaintMode::Stroke),
-            Self::ToolWatermark => ("M4 20l4-4M10 14l4-4M16 8l4-4M4 12l8-8M12 20l8-8", IconPaintMode::Stroke),
+            Self::ToolEraser => ("M3 13.6L12.6 4L19.6 11L11 19.6H6.8ZM7.6 9L14.6 16M6.8 19.6H20.6", IconPaintMode::Stroke),
+            Self::ToolSpotlight => ("M5.6 3.6H18.4A3 3 0 0121.4 6.6V17.4A3 3 0 0118.4 20.4H5.6A3 3 0 012.6 17.4V6.6A3 3 0 015.6 3.6ZM12 6.8A5.2 5.2 0 1012 17.2A5.2 5.2 0 1012 6.8Z", IconPaintMode::Stroke),
+            Self::ToolBeautyShell => ("M6 4.2H18A3 3 0 0121 7.2V16.8A3 3 0 0118 19.8H6A3 3 0 013 16.8V7.2A3 3 0 016 4.2ZM8 7.6H16A1.6 1.6 0 0117.6 9.2V14.8A1.6 1.6 0 0116 16.4H8A1.6 1.6 0 016.4 14.8V9.2A1.6 1.6 0 018 7.6ZM17.6 4.2L18.2 6L20 6.6L18.2 7.2L17.6 9L17 7.2L15.2 6.6L17 6Z", IconPaintMode::Stroke),
+            Self::ToolWatermark => ("M12 3.2L17.6 11.2L18.2 14.2L17.2 17.4L14.8 19.6L12 20.4L9.2 19.6L6.8 17.4L5.8 14.2L6.4 11.2ZM9.3 15.6L14.7 11.8M11.4 17.4L15.2 14.8", IconPaintMode::Stroke),
             Self::ActionUndo => ("M9 14L4 9l5-5M4 9h10.5a5.5 5.5 0 010 11H11", IconPaintMode::Stroke),
             Self::ActionRedo => ("M15 14l5-5-5-5M20 9H9.5a5.5 5.5 0 000 11H13", IconPaintMode::Stroke),
             Self::ActionClear => ("M3 6h18M8 6V4h8v2M19 6l-1 14a2 2 0 01-2 2H8a2 2 0 01-2-2L5 6M10 11v6M14 11v6", IconPaintMode::Stroke),
@@ -1075,7 +1075,16 @@ impl VectorIconGeometryCache {
         Ok(geo)
     }
 
+    /// 计算给定按钮外框在标准 `ICON_OPTICAL_VIEWPORT_RATIO` 下的光学绘制边长。
+    #[inline]
+    pub fn optical_icon_side(button_rect: RectF) -> f32 {
+        button_rect.width().min(button_rect.height()) * ICON_OPTICAL_VIEWPORT_RATIO
+    }
+
     /// 将设备无关 24×24 矢量图标居中渲染至 `target_rect`（自动保存与恢复 `rt` 变换矩阵）。
+    ///
+    /// 当 `target_rect` 为完整按钮矩形（如 `32×32`）时按 `ICON_OPTICAL_VIEWPORT_RATIO (0.63)`
+    /// 做一次黄金光学内缩；若调用方已自行计算光学矩形，请使用 [`Self::render_icon_exact`]。
     pub fn render_icon(
         &mut self,
         rt: &ID2D1RenderTarget,
@@ -1096,6 +1105,29 @@ impl VectorIconGeometryCache {
         )
     }
 
+    /// 将 24×24 矢量图标按 `target_rect` 满尺寸居中渲染（不做额外 `0.63` 光学缩水）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_icon_exact(
+        &mut self,
+        rt: &ID2D1RenderTarget,
+        factory: &ID2D1Factory,
+        icon: VectorIconId,
+        target_rect: RectF,
+        brush: &ID2D1Brush,
+        stroke_width_24_override: Option<f32>,
+    ) -> Result<(), GraphicsError> {
+        self.render_icon_internal(
+            rt,
+            factory,
+            icon,
+            target_rect,
+            brush,
+            brush,
+            stroke_width_24_override,
+            false,
+        )
+    }
+
     /// 渲染支持双色装饰的矢量图标（如文字荧光笔/波浪线/直线/画家调色盘）。
     #[allow(clippy::too_many_arguments)]
     pub fn render_icon_with_accent(
@@ -1108,6 +1140,30 @@ impl VectorIconGeometryCache {
         accent_brush: &ID2D1Brush,
         stroke_width_24_override: Option<f32>,
     ) -> Result<(), GraphicsError> {
+        self.render_icon_internal(
+            rt,
+            factory,
+            icon,
+            target_rect,
+            primary_brush,
+            accent_brush,
+            stroke_width_24_override,
+            true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_icon_internal(
+        &mut self,
+        rt: &ID2D1RenderTarget,
+        factory: &ID2D1Factory,
+        icon: VectorIconId,
+        target_rect: RectF,
+        primary_brush: &ID2D1Brush,
+        accent_brush: &ID2D1Brush,
+        stroke_width_24_override: Option<f32>,
+        apply_optical_ratio: bool,
+    ) -> Result<(), GraphicsError> {
         if !target_rect.is_valid() {
             return Ok(());
         }
@@ -1115,8 +1171,12 @@ impl VectorIconGeometryCache {
         let (_, mode) = icon.svg_spec();
         let round_stroke = self.ensure_round_stroke(factory);
 
-        let scale = (target_rect.width().min(target_rect.height()) / ICON_VIEWBOX_SIZE)
-            * ICON_OPTICAL_VIEWPORT_RATIO;
+        let ratio = if apply_optical_ratio {
+            ICON_OPTICAL_VIEWPORT_RATIO
+        } else {
+            1.0
+        };
+        let scale = (target_rect.width().min(target_rect.height()) / ICON_VIEWBOX_SIZE) * ratio;
         let center = target_rect.center();
         let icon_xf = Matrix3x2 {
             m11: scale,
@@ -1139,15 +1199,416 @@ impl VectorIconGeometryCache {
                 | VectorIconId::TextMarkupUnderline => accent_brush,
                 _ => primary_brush,
             };
-            match mode {
-                IconPaintMode::Fill => {
-                    rt.FillGeometry(&geo, draw_brush, None);
+            let sw = stroke_width_24_override.unwrap_or(2.0).max(0.5);
+            let make_sub_brush = |alpha_factor: f32| -> Option<ID2D1SolidColorBrush> {
+                let solid: ID2D1SolidColorBrush = primary_brush.cast().ok()?;
+                let mut c = solid.GetColor();
+                c.a *= alpha_factor;
+                rt.CreateSolidColorBrush(&c, None).ok()
+            };
+
+            match icon {
+                VectorIconId::ToolLine => {
+                    rt.DrawLine(
+                        Vector2 { x: 6.2, y: 17.8 },
+                        Vector2 { x: 17.8, y: 6.2 },
+                        draw_brush,
+                        sw,
+                        round_stroke.as_ref(),
+                    );
+                    rt.FillEllipse(
+                        &D2D1_ELLIPSE {
+                            point: Vector2 { x: 5.2, y: 18.8 },
+                            radiusX: 1.8,
+                            radiusY: 1.8,
+                        },
+                        draw_brush,
+                    );
+                    rt.FillEllipse(
+                        &D2D1_ELLIPSE {
+                            point: Vector2 { x: 18.8, y: 5.2 },
+                            radiusX: 1.8,
+                            radiusY: 1.8,
+                        },
+                        draw_brush,
+                    );
                 }
-                IconPaintMode::Stroke => {
-                    let sw = stroke_width_24_override.unwrap_or(2.0).max(0.5);
+                VectorIconId::ToolMosaic => {
+                    let outer = D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F {
+                            left: 3.8,
+                            top: 3.8,
+                            right: 20.2,
+                            bottom: 20.2,
+                        },
+                        radiusX: 2.5,
+                        radiusY: 2.5,
+                    };
+                    rt.DrawRoundedRectangle(&outer, draw_brush, sw * 0.94, round_stroke.as_ref());
+                    let sub_br = make_sub_brush(0.32);
+                    let cell = 4.1f32;
+                    let start = 12.0 - 6.15;
+                    for r_idx in 0..3 {
+                        for c_idx in 0..3 {
+                            let lx = start + (c_idx as f32) * cell;
+                            let ty = start + (r_idx as f32) * cell;
+                            let tile = D2D1_ROUNDED_RECT {
+                                rect: D2D_RECT_F {
+                                    left: lx + 0.25,
+                                    top: ty + 0.25,
+                                    right: lx + cell - 0.25,
+                                    bottom: ty + cell - 0.25,
+                                },
+                                radiusX: 0.7,
+                                radiusY: 0.7,
+                            };
+                            if (r_idx + c_idx) % 2 == 0 {
+                                rt.FillRoundedRectangle(&tile, draw_brush);
+                            } else if let Some(ref sb) = sub_br {
+                                rt.FillRoundedRectangle(&tile, sb);
+                            }
+                        }
+                    }
+                }
+                VectorIconId::ToolBlur => {
                     rt.DrawGeometry(&geo, draw_brush, sw, round_stroke.as_ref());
                 }
+                VectorIconId::ToolBeautyShell => {
+                    let outer = D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F {
+                            left: 3.0,
+                            top: 4.2,
+                            right: 21.0,
+                            bottom: 19.8,
+                        },
+                        radiusX: 3.0,
+                        radiusY: 3.0,
+                    };
+                    rt.DrawRoundedRectangle(&outer, draw_brush, sw * 0.92, round_stroke.as_ref());
+                    let inner = D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F {
+                            left: 6.4,
+                            top: 7.6,
+                            right: 17.6,
+                            bottom: 16.4,
+                        },
+                        radiusX: 1.6,
+                        radiusY: 1.6,
+                    };
+                    if let Some(sub_br) = make_sub_brush(0.22) {
+                        rt.FillRoundedRectangle(&inner, &sub_br);
+                    }
+                    rt.DrawRoundedRectangle(&inner, draw_brush, sw * 0.85, round_stroke.as_ref());
+                    if let Ok(star_geo) = self.get_or_create_custom(
+                        factory,
+                        "M17.6 4.2L18.2 6.0L20.0 6.6L18.2 7.2L17.6 9.0L17.0 7.2L15.2 6.6L17.0 6.0Z",
+                        true,
+                    ) {
+                        rt.FillGeometry(&star_geo, draw_brush, None);
+                    }
+                }
+                VectorIconId::ToolWatermark => {
+                    if let Ok(drop_geo) = self.get_or_create_custom(
+                        factory,
+                        "M12 3.2L17.6 11.2L18.2 14.2L17.2 17.4L14.8 19.6L12 20.4L9.2 19.6L6.8 17.4L5.8 14.2L6.4 11.2Z",
+                        true,
+                    ) {
+                        if let Some(sub_br) = make_sub_brush(0.18) {
+                            rt.FillGeometry(&drop_geo, &sub_br, None);
+                        }
+                        rt.DrawGeometry(&drop_geo, draw_brush, sw * 0.92, round_stroke.as_ref());
+                    }
+                    rt.DrawLine(
+                        Vector2 { x: 9.3, y: 15.6 },
+                        Vector2 { x: 14.7, y: 11.8 },
+                        draw_brush,
+                        sw * 0.85,
+                        round_stroke.as_ref(),
+                    );
+                    rt.DrawLine(
+                        Vector2 { x: 11.4, y: 17.4 },
+                        Vector2 { x: 15.2, y: 14.8 },
+                        draw_brush,
+                        sw * 0.80,
+                        round_stroke.as_ref(),
+                    );
+                }
+                VectorIconId::ToolSpotlight => {
+                    let frame = D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F {
+                            left: 2.6,
+                            top: 3.6,
+                            right: 21.4,
+                            bottom: 20.4,
+                        },
+                        radiusX: 3.0,
+                        radiusY: 3.0,
+                    };
+                    if let Some(dim_br) = make_sub_brush(0.42) {
+                        rt.DrawRoundedRectangle(&frame, &dim_br, sw * 0.90, round_stroke.as_ref());
+                    } else {
+                        rt.DrawRoundedRectangle(&frame, draw_brush, sw * 0.90, round_stroke.as_ref());
+                    }
+                    if let Some(core_br) = make_sub_brush(0.24) {
+                        rt.FillEllipse(
+                            &D2D1_ELLIPSE {
+                                point: Vector2 { x: 12.0, y: 12.0 },
+                                radiusX: 4.8,
+                                radiusY: 4.8,
+                            },
+                            &core_br,
+                        );
+                    }
+                    rt.DrawEllipse(
+                        &D2D1_ELLIPSE {
+                            point: Vector2 { x: 12.0, y: 12.0 },
+                            radiusX: 5.2,
+                            radiusY: 5.2,
+                        },
+                        draw_brush,
+                        sw * 1.08,
+                        round_stroke.as_ref(),
+                    );
+                }
+                VectorIconId::ActionPinGroup => {
+                    if let Ok(back_geo) = self.get_or_create_custom(
+                        factory,
+                        "M8.5 4.5H19.8V15.2",
+                        false,
+                    ) {
+                        if let Some(back_br) = make_sub_brush(0.58) {
+                            rt.DrawGeometry(&back_geo, &back_br, sw * 0.92, round_stroke.as_ref());
+                        } else {
+                            rt.DrawGeometry(&back_geo, draw_brush, sw * 0.92, round_stroke.as_ref());
+                        }
+                    }
+                    let front_card = D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F {
+                            left: 4.0,
+                            top: 7.8,
+                            right: 16.8,
+                            bottom: 19.8,
+                        },
+                        radiusX: 2.2,
+                        radiusY: 2.2,
+                    };
+                    rt.DrawRoundedRectangle(&front_card, draw_brush, sw, round_stroke.as_ref());
+                    rt.FillEllipse(
+                        &D2D1_ELLIPSE {
+                            point: Vector2 { x: 8.2, y: 12.0 },
+                            radiusX: 1.65,
+                            radiusY: 1.65,
+                        },
+                        draw_brush,
+                    );
+                    rt.DrawLine(
+                        Vector2 { x: 11.4, y: 12.0 },
+                        Vector2 { x: 14.4, y: 12.0 },
+                        draw_brush,
+                        sw * 0.88,
+                        round_stroke.as_ref(),
+                    );
+                    rt.DrawLine(
+                        Vector2 { x: 6.8, y: 16.0 },
+                        Vector2 { x: 14.0, y: 16.0 },
+                        draw_brush,
+                        sw * 0.85,
+                        round_stroke.as_ref(),
+                    );
+                }
+                VectorIconId::ActionQuickSave => {
+                    if let Some(label_sub) = make_sub_brush(0.18) {
+                        let label_fill = D2D1_ROUNDED_RECT {
+                            rect: D2D_RECT_F {
+                                left: 7.6,
+                                top: 13.6,
+                                right: 16.4,
+                                bottom: 19.4,
+                            },
+                            radiusX: 1.0,
+                            radiusY: 1.0,
+                        };
+                        rt.FillRoundedRectangle(&label_fill, &label_sub);
+                    }
+                    rt.DrawGeometry(&geo, draw_brush, sw, round_stroke.as_ref());
+                }
+                VectorIconId::ToolHighlight => {
+                    if let Some(band_br) = make_sub_brush(0.35) {
+                        let swath = D2D1_ROUNDED_RECT {
+                            rect: D2D_RECT_F {
+                                left: 3.6,
+                                top: 18.4,
+                                right: 20.4,
+                                bottom: 21.2,
+                            },
+                            radiusX: 1.4,
+                            radiusY: 1.4,
+                        };
+                        rt.FillRoundedRectangle(&swath, &band_br);
+                    }
+                    rt.DrawGeometry(&geo, draw_brush, sw, round_stroke.as_ref());
+                }
+                VectorIconId::ToolInpaint => {
+                    if let Some(tip_br) = make_sub_brush(0.28)
+                        && let Ok(tip_geo) = self.get_or_create_custom(
+                            factory,
+                            "M11.2 10.6L14.2 7.6L16.2 9.6L13.2 12.6Z",
+                            true,
+                        )
+                    {
+                        rt.FillGeometry(&tip_geo, &tip_br, None);
+                    }
+                    if let Ok(wand_geo) = self.get_or_create_custom(
+                        factory,
+                        "M3.2 18.6L14.2 7.6L16.2 9.6L5.2 20.6ZM11.2 10.6L13.2 12.6",
+                        false,
+                    ) {
+                        rt.DrawGeometry(&wand_geo, draw_brush, sw * 0.96, round_stroke.as_ref());
+                    }
+                    if let Ok(sparkles) = self.get_or_create_custom(
+                        factory,
+                        "M7.4 2.6Q8.1 5.7 11.2 6.4Q8.1 7.1 7.4 10.2Q6.7 7.1 3.6 6.4Q6.7 5.7 7.4 2.6ZM18.8 2.8Q19.3 4.9 21.4 5.4Q19.3 5.9 18.8 8Q18.3 5.9 16.2 5.4Q18.3 4.9 18.8 2.8ZM19.2 11.8Q19.7 13.5 21.4 14.0Q19.7 14.5 19.2 16.2Q18.7 14.5 17.0 14.0Q18.7 13.5 19.2 11.8Z",
+                        true,
+                    ) {
+                        rt.FillGeometry(&sparkles, draw_brush, None);
+                    }
+                }
+                VectorIconId::ToolEraser => {
+                    if let Some(sleeve_br) = make_sub_brush(0.24)
+                        && let Ok(sleeve_geo) = self.get_or_create_custom(
+                            factory,
+                            "M7.6 9.0L12.6 4.0L19.6 11.0L14.6 16.0Z",
+                            true,
+                        )
+                    {
+                        rt.FillGeometry(&sleeve_geo, &sleeve_br, None);
+                    }
+                    rt.DrawGeometry(&geo, draw_brush, sw, round_stroke.as_ref());
+                }
+                VectorIconId::ToolArrowSweepFade => {
+                    if let Some(tail_br) = make_sub_brush(0.32)
+                        && let Ok(tail_geo) = self.get_or_create_custom(
+                            factory,
+                            "M4 19.6L8.4 19.8L10.6 12.6L7.6 12.2Z",
+                            true,
+                        )
+                    {
+                        rt.FillGeometry(&tail_geo, &tail_br, None);
+                    }
+                    if let Ok(sweep_geo) = self.get_or_create_custom(
+                        factory,
+                        "M7.6 12.2L10.6 12.6L14.8 8.2L15.6 10.6L20.6 5.2L13.6 5.0L14.6 7.0L10.0 9.6Z",
+                        true,
+                    ) {
+                        rt.FillGeometry(&sweep_geo, draw_brush, None);
+                    }
+                }
+                VectorIconId::ToolArrowStandard => {
+                    rt.DrawLine(
+                        Vector2 { x: 3.2, y: 12.0 },
+                        Vector2 { x: 13.6, y: 12.0 },
+                        draw_brush,
+                        sw,
+                        round_stroke.as_ref(),
+                    );
+                    if let Ok(head_geo) = self.get_or_create_custom(
+                        factory,
+                        "M12.6 6.4L21.0 12.0L12.6 17.6Z",
+                        true,
+                    ) {
+                        rt.FillGeometry(&head_geo, draw_brush, None);
+                    }
+                }
+                VectorIconId::ToolArrowWing => {
+                    rt.DrawLine(
+                        Vector2 { x: 3.2, y: 12.0 },
+                        Vector2 { x: 15.8, y: 12.0 },
+                        draw_brush,
+                        sw,
+                        round_stroke.as_ref(),
+                    );
+                    if let Ok(wing_geo) = self.get_or_create_custom(
+                        factory,
+                        "M21.0 12.0L12.2 6.0L15.4 12.0L12.2 18.0Z",
+                        true,
+                    ) {
+                        rt.FillGeometry(&wing_geo, draw_brush, None);
+                    }
+                }
+                VectorIconId::ActionInvert => {
+                    rt.DrawEllipse(
+                        &D2D1_ELLIPSE {
+                            point: Vector2 { x: 12.0, y: 12.0 },
+                            radiusX: 8.6,
+                            radiusY: 8.6,
+                        },
+                        draw_brush,
+                        sw * 0.92,
+                        round_stroke.as_ref(),
+                    );
+                    if let Ok(half_geo) = self.get_or_create_custom(
+                        factory,
+                        "M12.0 3.4A8.6 8.6 0 0112.0 20.6Z",
+                        true,
+                    ) {
+                        rt.FillGeometry(&half_geo, draw_brush, None);
+                    }
+                }
+                VectorIconId::ToolArrowCubicRibbon => {
+                    rt.FillGeometry(&geo, draw_brush, None);
+                    if let Some(sub_br) = make_sub_brush(0.52) {
+                        rt.DrawLine(Vector2 { x: 16.6, y: 3.6 }, Vector2 { x: 6.8, y: 9.4 }, &sub_br, sw * 0.55, round_stroke.as_ref());
+                        rt.DrawLine(Vector2 { x: 7.8, y: 18.4 }, Vector2 { x: 18.6, y: 13.2 }, &sub_br, sw * 0.55, round_stroke.as_ref());
+                    }
+                    rt.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { x: 6.4, y: 9.6 }, radiusX: 1.75, radiusY: 1.75 }, draw_brush);
+                    rt.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { x: 18.6, y: 13.2 }, radiusX: 1.75, radiusY: 1.75 }, draw_brush);
+                }
+                VectorIconId::PropQrCode => {
+                    for [l, t, r, b] in [
+                        [2.8f32, 2.8, 10.0, 10.0],
+                        [14.0, 2.8, 21.2, 10.0],
+                        [2.8, 14.0, 10.0, 21.2],
+                    ] {
+                        let outer = D2D1_ROUNDED_RECT {
+                            rect: D2D_RECT_F { left: l, top: t, right: r, bottom: b },
+                            radiusX: 1.35,
+                            radiusY: 1.35,
+                        };
+                        rt.DrawRoundedRectangle(&outer, draw_brush, sw * 0.84, round_stroke.as_ref());
+                        let mx = (l + r) * 0.5;
+                        let my = (t + b) * 0.5;
+                        let core = D2D1_ROUNDED_RECT {
+                            rect: D2D_RECT_F { left: mx - 0.95, top: my - 0.95, right: mx + 0.95, bottom: my + 0.95 },
+                            radiusX: 0.35,
+                            radiusY: 0.35,
+                        };
+                        rt.FillRoundedRectangle(&core, draw_brush);
+                    }
+                    for [l, t, r, b] in [
+                        [13.6f32, 13.6, 16.0, 16.0],
+                        [19.0, 13.6, 21.4, 16.0],
+                        [16.3, 16.3, 18.7, 18.7],
+                        [13.6, 19.0, 16.0, 21.4],
+                        [19.0, 19.0, 21.4, 21.4],
+                    ] {
+                        let mod_rc = D2D1_ROUNDED_RECT {
+                            rect: D2D_RECT_F { left: l, top: t, right: r, bottom: b },
+                            radiusX: 0.55,
+                            radiusY: 0.55,
+                        };
+                        rt.FillRoundedRectangle(&mod_rc, draw_brush);
+                    }
+                }
+                _ => match mode {
+                    IconPaintMode::Fill => {
+                        rt.FillGeometry(&geo, draw_brush, None);
+                    }
+                    IconPaintMode::Stroke => {
+                        rt.DrawGeometry(&geo, draw_brush, sw, round_stroke.as_ref());
+                    }
+                },
             }
+
             if icon == VectorIconId::PropPalette {
                 const PIGMENTS: [ColorF; 4] = [
                     ColorF::rgb_u8(239, 68, 68, 1.0),
@@ -1489,240 +1950,4 @@ fn mul_matrix3x2(a: Matrix3x2, b: Matrix3x2) -> Matrix3x2 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::gpu_context::SharedGpuContext;
-
-    #[test]
-    fn parses_all_svg_commands_including_compact_arcs_and_smooth_beziers() {
-        // 含紧邻负号、隐式 LineTo、紧凑圆弧标志 `01`、平滑三次/二次贝塞尔与闭合
-        let path = "M4 6h10v-2l3 3.5-3 3.5V9H6a2 2 0 01-2-2zM2 18c1-2 3-2 4 0s3 2 4 0q2-3 4 0t4 0";
-        let parsed = parse_svg_path(path).expect("complex svg path must parse");
-        assert_eq!(parsed.subpath_count, 2);
-        assert!(parsed
-            .commands
-            .iter()
-            .any(|c| matches!(c, SvgPathCommand::ArcTo { large_arc: false, sweep_clockwise: true, .. })));
-        assert!(parsed
-            .commands
-            .iter()
-            .any(|c| matches!(c, SvgPathCommand::CubicTo { .. })));
-        assert!(parsed
-            .commands
-            .iter()
-            .any(|c| matches!(c, SvgPathCommand::QuadTo { .. })));
-        let bbox = parsed.bounding_box().expect("valid bbox");
-        assert!(bbox.left >= 0.0 && bbox.right <= 24.0);
-
-        // 非法指令必须报错且绝不 panic
-        assert!(parse_svg_path("").is_err());
-        assert!(parse_svg_path("X10 10").is_err());
-        assert!(parse_svg_path("M10").is_err());
-    }
-
-    #[test]
-    fn all_builtin_24x24_icons_parse_cleanly_and_build_d2d_path_geometries() {
-        let ctx = SharedGpuContext::new_isolated(Some(true));
-        let fac1 = ctx.acquire_d2d_factory().expect("acquire d2d factory");
-        let fac: ID2D1Factory = fac1.cast().expect("ID2D1Factory1 -> ID2D1Factory");
-        let mut cache = VectorIconGeometryCache::new();
-        let mut seen = std::collections::HashSet::with_capacity(VectorIconId::ALL.len());
-
-        for &icon in VectorIconId::ALL {
-            assert!(seen.insert(icon), "duplicate icon in VectorIconId::ALL: {icon:?}");
-            let (d, _) = icon.svg_spec();
-            let parsed = parse_svg_path(d).unwrap_or_else(|e| panic!("icon {icon:?} invalid: {e}"));
-            let bbox = parsed.bounding_box().expect("non-empty icon bbox");
-            assert!(
-                bbox.left >= -1.0 && bbox.top >= -1.0 && bbox.right <= 25.0 && bbox.bottom <= 25.0,
-                "icon {icon:?} exceeds 24x24 viewbox: {bbox:?}"
-            );
-            let g1 = cache
-                .get_or_create_builtin(&fac, icon)
-                .unwrap_or_else(|e| panic!("build D2D geometry failed for {icon:?}: {e}"));
-            let g2 = cache.get_or_create_builtin(&fac, icon).unwrap();
-            assert_eq!(g1.as_raw(), g2.as_raw(), "cache must return identical COM ptr");
-        }
-        assert_eq!(cache.cached_builtin_count(), VectorIconId::ALL.len());
-        ctx.release_for_shutdown();
-    }
-
-    #[test]
-    fn custom_color_indicator_and_preset_swatch_render_cleanly() {
-        use windows::Win32::Graphics::Direct2D::Common::{
-            D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_PIXEL_FORMAT,
-        };
-        use windows::Win32::Graphics::Direct2D::{
-            D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
-            D2D1_DEVICE_CONTEXT_OPTIONS_NONE, ID2D1DeviceContext,
-        };
-        use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
-
-        let ctx = SharedGpuContext::new_isolated(Some(true));
-        let bundle = ctx.acquire_d2d_device().expect("acquire d2d device");
-        let dc: ID2D1DeviceContext = unsafe {
-            bundle
-                .d2d_device
-                .CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)
-                .expect("create D2D1DeviceContext")
-        };
-        let bmp_props = D2D1_BITMAP_PROPERTIES1 {
-            pixelFormat: D2D1_PIXEL_FORMAT {
-                format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-            },
-            dpiX: 96.0,
-            dpiY: 96.0,
-            bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET,
-            ..Default::default()
-        };
-        let target = unsafe {
-            dc.CreateBitmap(D2D_SIZE_U { width: 64, height: 64 }, None, 0, &bmp_props)
-                .expect("create target bitmap")
-        };
-        unsafe {
-            dc.SetTarget(&target);
-            dc.BeginDraw();
-        }
-        let fac1 = ctx.acquire_d2d_factory().expect("acquire d2d factory");
-        let fac: ID2D1Factory = fac1.cast().expect("ID2D1Factory1 -> ID2D1Factory");
-        let mut cache = VectorIconGeometryCache::new();
-        let rt: ID2D1RenderTarget = dc.cast().expect("ID2D1DeviceContext -> ID2D1RenderTarget");
-        let primary_brush: ID2D1Brush = unsafe {
-            rt.CreateSolidColorBrush(&D2D1_COLOR_F { r: 0.95, g: 0.95, b: 0.95, a: 1.0 }, None)
-                .expect("primary brush")
-                .cast()
-                .expect("ID2D1SolidColorBrush -> ID2D1Brush")
-        };
-        let accent_brush: ID2D1Brush = unsafe {
-            rt.CreateSolidColorBrush(&D2D1_COLOR_F { r: 0.2, g: 0.55, b: 0.98, a: 1.0 }, None)
-                .expect("accent brush")
-                .cast()
-                .expect("ID2D1SolidColorBrush -> ID2D1Brush")
-        };
-        cache
-            .render_icon_with_accent(
-                &rt,
-                &fac,
-                VectorIconId::TextMarkupHighlight,
-                RectF::from_xywh(4.0, 4.0, 20.0, 20.0),
-                &primary_brush,
-                &accent_brush,
-                None,
-            )
-            .expect("render_icon_with_accent");
-        draw_custom_color_indicator(
-            &rt,
-            RectF::from_xywh(4.0, 32.0, 24.0, 24.0),
-            ColorF::rgba(0.9, 0.2, 0.3, 1.0),
-            1.0,
-            false,
-            true,
-        );
-        draw_preset_color_swatch(
-            &rt,
-            RectF::from_xywh(32.0, 32.0, 24.0, 24.0),
-            ColorF::rgba(0.15, 0.65, 0.95, 1.0),
-            1.0,
-            true,
-            None,
-        );
-        unsafe {
-            dc.EndDraw(None, None).expect("EndDraw");
-        }
-        ctx.release_for_shutdown();
-    }
-
-    #[test]
-    fn phase4_added_vector_icons_are_registered_and_render_cleanly() {
-        use windows::Win32::Graphics::Direct2D::Common::{
-            D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_PIXEL_FORMAT,
-        };
-        use windows::Win32::Graphics::Direct2D::{
-            D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
-            D2D1_DEVICE_CONTEXT_OPTIONS_NONE, ID2D1DeviceContext,
-        };
-        use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
-
-        let phase4_icons = [
-            VectorIconId::ToolLaser,
-            VectorIconId::ActionWhiteboard,
-            VectorIconId::ActionBlackboard,
-            VectorIconId::ActionSwap,
-            VectorIconId::ActionRefresh,
-            VectorIconId::ActionStar,
-            VectorIconId::ActionStarFilled,
-            VectorIconId::ActionSearch,
-            VectorIconId::ActionFolder,
-            VectorIconId::ActionSkip,
-            VectorIconId::ActionArrowUp,
-            VectorIconId::ActionArrowDown,
-            VectorIconId::ActionArrowLeft,
-            VectorIconId::ActionArrowRight,
-            VectorIconId::ActionAlertTriangle,
-            VectorIconId::ActionShield,
-            VectorIconId::ActionExternalLink,
-        ];
-        for icon in phase4_icons {
-            assert!(
-                VectorIconId::ALL.contains(&icon),
-                "VectorIconId::ALL missing {icon:?}"
-            );
-            let (d, _) = icon.svg_spec();
-            let parsed = parse_svg_path(d).unwrap_or_else(|e| panic!("{icon:?} failed: {e}"));
-            let bbox = parsed.bounding_box().expect("bbox");
-            assert!(
-                bbox.left >= 0.0 && bbox.top >= 0.0 && bbox.right <= 24.0 && bbox.bottom <= 24.0,
-                "phase4 icon {icon:?} out of 24x24 viewbox: {bbox:?}"
-            );
-        }
-
-        let ctx = SharedGpuContext::new_isolated(Some(true));
-        let bundle = ctx.acquire_d2d_device().expect("acquire d2d device");
-        let dc: ID2D1DeviceContext = unsafe {
-            bundle
-                .d2d_device
-                .CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)
-                .expect("create D2D1DeviceContext")
-        };
-        let bmp_props = D2D1_BITMAP_PROPERTIES1 {
-            pixelFormat: D2D1_PIXEL_FORMAT {
-                format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-            },
-            dpiX: 96.0,
-            dpiY: 96.0,
-            bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET,
-            ..Default::default()
-        };
-        let target = unsafe {
-            dc.CreateBitmap(D2D_SIZE_U { width: 128, height: 64 }, None, 0, &bmp_props)
-                .expect("create target bitmap")
-        };
-        unsafe {
-            dc.SetTarget(&target);
-            dc.BeginDraw();
-        }
-        let fac1 = ctx.acquire_d2d_factory().expect("acquire d2d factory");
-        let fac: ID2D1Factory = fac1.cast().expect("ID2D1Factory1 -> ID2D1Factory");
-        let rt: ID2D1RenderTarget = dc.cast().expect("ID2D1DeviceContext -> ID2D1RenderTarget");
-        let brush: ID2D1Brush = unsafe {
-            rt.CreateSolidColorBrush(&D2D1_COLOR_F { r: 0.9, g: 0.9, b: 0.95, a: 1.0 }, None)
-                .expect("brush")
-                .cast()
-                .expect("ID2D1SolidColorBrush -> ID2D1Brush")
-        };
-        let mut cache = VectorIconGeometryCache::new();
-        for (i, &icon) in phase4_icons.iter().enumerate() {
-            let x = (i % 9) as f32 * 14.0;
-            let y = (i / 9) as f32 * 24.0;
-            cache
-                .render_icon(&rt, &fac, icon, RectF::from_xywh(x, y, 14.0, 14.0), &brush, None)
-                .unwrap_or_else(|e| panic!("render {icon:?} failed: {e}"));
-        }
-        unsafe {
-            dc.EndDraw(None, None).expect("EndDraw");
-        }
-        ctx.release_for_shutdown();
-    }
-}
+mod tests;

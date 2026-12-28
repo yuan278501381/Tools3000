@@ -15,14 +15,16 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::{
     D2D1_ELLIPSE, D2D1_ROUNDED_RECT, ID2D1Brush, ID2D1RenderTarget, ID2D1StrokeStyle,
 };
+use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_ESCAPE, VK_RETURN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, GetCursorPos, GetWindowRect, HTCLIENT, HTTRANSPARENT, HWND_TOPMOST, IDC_ARROW,
-    IDC_HAND, SWP_NOACTIVATE, SWP_NOSIZE, SetWindowPos, WM_CLOSE, WM_KEYDOWN, WM_LBUTTONDBLCLK,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCHITTEST, WM_RBUTTONUP,
+    IDC_HAND, IDC_SIZEALL, LoadCursorW, SWP_NOACTIVATE, SWP_NOSIZE, SetCursor, SetWindowPos,
+    WM_CLOSE, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
+    WM_MOUSEMOVE, WM_NCHITTEST, WM_RBUTTONUP, WM_SETCURSOR,
 };
 use windows::core::Interface;
 use windows_numerics::Vector2;
@@ -1394,6 +1396,32 @@ fn execute_popover_item(ov: &mut ScrollCaptureOverlay, id: i32) {
     }
 }
 
+pub fn resolve_scroll_control_bar_cursor(
+    ov: &ScrollCaptureOverlay,
+    x: f32,
+    y: f32,
+) -> windows::core::PCWSTR {
+    if ov.control_dragging {
+        return IDC_SIZEALL;
+    }
+    if let Some(idx) = hit_test_control_button(&ov.control_layout, x, y) {
+        if idx == 1 && ov.mode == ScrollOverlayMode::PanCanvas2D {
+            return IDC_ARROW;
+        }
+        return IDC_HAND;
+    }
+    let gx = x - ov.control_layout.pad_x as f32;
+    let gy = y - ov.control_layout.pad_top as f32;
+    if gx >= 0.0
+        && gx <= ov.control_layout.bar_width as f32
+        && gy >= 0.0
+        && gy <= ov.control_layout.bar_height as f32
+    {
+        return IDC_SIZEALL;
+    }
+    IDC_ARROW
+}
+
 pub unsafe extern "system" fn scroll_bar_wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -1402,6 +1430,21 @@ pub unsafe extern "system" fn scroll_bar_wnd_proc(
 ) -> LRESULT {
     match msg {
         WM_MOUSEACTIVATE => LRESULT(3), // MA_NOACTIVATE
+        WM_SETCURSOR => {
+            let mut pt = POINT::default();
+            if unsafe { GetCursorPos(&mut pt).is_ok() && ScreenToClient(hwnd, &mut pt).as_bool() }
+                && let Ok(g) = ScrollCaptureOverlay::global().try_lock()
+            {
+                let cid = resolve_scroll_control_bar_cursor(&g, pt.x as f32, pt.y as f32);
+                if let Ok(cur) = unsafe { LoadCursorW(None, cid) } {
+                    unsafe {
+                        let _ = SetCursor(Some(cur));
+                    }
+                    return LRESULT(1);
+                }
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
         WM_NCHITTEST => {
             let sx = (lparam.0 & 0xFFFF) as i16 as i32;
             let sy = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
@@ -1596,9 +1639,43 @@ pub unsafe extern "system" fn scroll_popover_wnd_proc(
 ) -> LRESULT {
     match msg {
         WM_MOUSEACTIVATE => LRESULT(3),
+        WM_SETCURSOR => {
+            let mut pt = POINT::default();
+            if unsafe { GetCursorPos(&mut pt).is_ok() && ScreenToClient(hwnd, &mut pt).as_bool() }
+                && let Ok(g) = ScrollCaptureOverlay::global().try_lock()
+            {
+                let fx = pt.x as f32;
+                let fy = pt.y as f32;
+                let over_item = g.popover_item_rects.iter().enumerate().any(|(idx, r)| {
+                    !g.popover_items[idx].is_separator
+                        && g.popover_items[idx].enabled
+                        && fx >= r.left
+                        && fx <= r.right
+                        && fy >= r.top
+                        && fy <= r.bottom
+                });
+                let cid = if over_item { IDC_HAND } else { IDC_ARROW };
+                if let Ok(cur) = unsafe { LoadCursorW(None, cid) } {
+                    unsafe {
+                        let _ = SetCursor(Some(cur));
+                    }
+                    return LRESULT(1);
+                }
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
         WM_MOUSEMOVE => {
             let x = (lparam.0 & 0xFFFF) as i16 as f32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
+            unsafe {
+                let mut tme = TRACKMOUSEEVENT {
+                    cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: hwnd,
+                    dwHoverTime: 0,
+                };
+                let _ = TrackMouseEvent(&mut tme);
+            }
             if let Ok(mut g) = ScrollCaptureOverlay::global().lock() {
                 let next_hov = g
                     .popover_item_rects
@@ -1616,6 +1693,15 @@ pub unsafe extern "system" fn scroll_popover_wnd_proc(
                     g.popover_hovered = next_hov;
                     let _ = render_popover_window(&mut g);
                 }
+            }
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            if let Ok(mut g) = ScrollCaptureOverlay::global().lock()
+                && g.popover_hovered.is_some()
+            {
+                g.popover_hovered = None;
+                let _ = render_popover_window(&mut g);
             }
             LRESULT(0)
         }
@@ -1686,4 +1772,33 @@ unsafe extern "system" fn scroll_tooltip_wnd_proc(
     let _ = RECT::default();
     let _ = GetWindowRect;
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn control_bar_cursor_respects_grip_disabled_auto_scroll_and_buttons() {
+        let mut ov = ScrollCaptureOverlay {
+            control_layout: build_control_bar_layout(
+                1.0,
+                1920,
+                "1495 × 1264",
+                ScrollOverlayMode::Vertical1D,
+                false,
+            ),
+            ..Default::default()
+        };
+        let confirm_c = ov.control_layout.button_rects_win[7].center();
+        assert_eq!(resolve_scroll_control_bar_cursor(&ov, confirm_c.x, confirm_c.y), IDC_HAND);
+
+        let grip_x = ov.control_layout.pad_x as f32 + ov.control_layout.grip_rect.center().x;
+        let grip_y = ov.control_layout.pad_top as f32 + ov.control_layout.grip_rect.center().y;
+        assert_eq!(resolve_scroll_control_bar_cursor(&ov, grip_x, grip_y), IDC_SIZEALL);
+
+        ov.mode = ScrollOverlayMode::PanCanvas2D;
+        let auto_c = ov.control_layout.button_rects_win[1].center();
+        assert_eq!(resolve_scroll_control_bar_cursor(&ov, auto_c.x, auto_c.y), IDC_ARROW);
+    }
 }

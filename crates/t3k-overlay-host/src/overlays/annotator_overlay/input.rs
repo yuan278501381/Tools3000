@@ -17,26 +17,29 @@ use t3k_overlays::{
     AnnotatorTool, CompositionDisplaySnapshot, constrain_shape_endpoint, hit_test_stroke_point,
 };
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::Ime::{
     CFS_EXCLUDE, CFS_POINT, CANDIDATEFORM, COMPOSITIONFORM, GCS_COMPSTR, GCS_RESULTSTR, HIMC,
     IACE_CHILDREN, IACE_DEFAULT, ImmAssociateContext, ImmAssociateContextEx, ImmGetCompositionStringW,
     ImmGetContext, ImmReleaseContext, ImmSetCandidateWindow, ImmSetCompositionWindow,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, ReleaseCapture, SetCapture, SetFocus, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN,
-    VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_MENU, VK_OEM_4, VK_OEM_6, VK_OEM_MINUS, VK_OEM_PLUS,
-    VK_ADD, VK_F9, VK_PROCESSKEY, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SUBTRACT, VK_TAB, VK_UP,
+    GetKeyState, ReleaseCapture, SetCapture, SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+    VK_ADD, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F9, VK_HOME, VK_LEFT,
+    VK_MENU, VK_OEM_4, VK_OEM_6, VK_OEM_MINUS, VK_OEM_PLUS, VK_PROCESSKEY, VK_RETURN, VK_RIGHT,
+    VK_SHIFT, VK_SUBTRACT, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, GetCursorPos, GetWindowRect, HTCLIENT, HTTRANSPARENT, IDC_ARROW, IDC_CROSS,
     IDC_HAND, IDC_IBEAM, IDC_SIZEALL, IsWindow, IsWindowVisible, KillTimer, LoadCursorW,
     MA_NOACTIVATE, SC_CONTEXTHELP, SC_KEYMENU, SWP_NOACTIVATE, SWP_NOSIZE, SetCursor,
     SetWindowPos, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DESTROY,
-    WM_DISPLAYCHANGE, WM_ERASEBKGND, WM_HELP, WM_IME_CHAR, WM_IME_COMPOSITION,
+    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ERASEBKGND, WM_HELP, WM_IME_CHAR, WM_IME_COMPOSITION,
     WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
     WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_RBUTTONDOWN,
-    WM_RBUTTONUP, WM_SETCURSOR, WM_SYSCOMMAND, WM_TIMER,
+    WM_RBUTTONUP, WM_SETCURSOR, WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_TIMER,
 };
 use windows::core::{PCSTR, PCWSTR};
 
@@ -1215,12 +1218,34 @@ pub unsafe extern "system" fn annotator_toolbar_wnd_proc(
     match msg {
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         WM_ERASEBKGND => LRESULT(1),
+        WM_KEYDOWN | WM_SYSKEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 => {
+            if let Ok(mut g) = global_screen_annotator().lock() {
+                g.dismiss();
+            }
+            LRESULT(0)
+        }
+        WM_CLOSE => {
+            if let Ok(mut g) = global_screen_annotator().lock() {
+                g.dismiss();
+            }
+            LRESULT(0)
+        }
         WM_SETCURSOR => {
             if let Ok(g) = global_screen_annotator().lock() {
-                let cur_id = match g.toolbar_hovered {
+                let mut cur_id = match g.toolbar_hovered {
                     ToolbarItemKind::None | ToolbarItemKind::Grip => IDC_SIZEALL,
                     _ => IDC_HAND,
                 };
+                if !g.toolbar_dragging {
+                    let mut pt = POINT::default();
+                    if unsafe { GetCursorPos(&mut pt).is_ok() && ScreenToClient(hwnd, &mut pt).as_bool() } {
+                        let hit = hit_test_toolbar_item(&g.toolbar_layout, pt.x as f32, pt.y as f32);
+                        cur_id = match hit {
+                            ToolbarItemKind::None | ToolbarItemKind::Grip => IDC_SIZEALL,
+                            _ => IDC_HAND,
+                        };
+                    }
+                }
                 if let Ok(cur) = unsafe { LoadCursorW(None, cur_id) } {
                     unsafe {
                         let _ = SetCursor(Some(cur));
@@ -1234,6 +1259,12 @@ pub unsafe extern "system" fn annotator_toolbar_wnd_proc(
                 }
             }
             LRESULT(1)
+        }
+        WM_DPICHANGED => {
+            if let Ok(mut g) = global_screen_annotator().lock() {
+                let _ = g.render_toolbar();
+            }
+            LRESULT(0)
         }
         WM_LBUTTONDOWN => {
             let (mx, my) = lparam_xy(lparam);
@@ -1262,6 +1293,15 @@ pub unsafe extern "system" fn annotator_toolbar_wnd_proc(
         }
         WM_MOUSEMOVE => {
             let (mx, my) = lparam_xy(lparam);
+            unsafe {
+                let mut tme = TRACKMOUSEEVENT {
+                    cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: hwnd,
+                    dwHoverTime: 0,
+                };
+                let _ = TrackMouseEvent(&mut tme);
+            }
             if let Ok(mut g) = global_screen_annotator().lock() {
                 if g.toolbar_dragging {
                     let mut cur = POINT::default();
@@ -1297,6 +1337,15 @@ pub unsafe extern "system" fn annotator_toolbar_wnd_proc(
                     g.toolbar_hovered = hit;
                     let _ = g.render_toolbar();
                 }
+            }
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            if let Ok(mut g) = global_screen_annotator().lock()
+                && g.toolbar_hovered != ToolbarItemKind::None
+            {
+                g.toolbar_hovered = ToolbarItemKind::None;
+                let _ = g.render_toolbar();
             }
             LRESULT(0)
         }

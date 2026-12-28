@@ -846,7 +846,7 @@ impl ClipboardHoverPreviewWindow {
             rect,
             true,
             true,
-            true,
+            false,
             0,
         )?;
         let snap = OverlayThemeHub::global().snapshot();
@@ -1615,5 +1615,34 @@ mod tests {
         })
         .expect("long vertical hover preview offscreen");
         assert!(rendered_img.as_bytes().iter().any(|&b| b != 0));
+    }
+
+    #[test]
+    fn clipboard_hover_preview_window_uses_wda_none() {
+        use windows::Win32::UI::WindowsAndMessaging::{GetWindowDisplayAffinity, WDA_NONE};
+
+        let _ui_guard = crate::native_win::lock_test_ui();
+        let mut win = ClipboardHoverPreviewWindow::default();
+        let item = ClipboardHoverPreviewItem {
+            id: 1,
+            kind: HoverPreviewKind::Text,
+            title: "WDA".to_string(),
+            content: "WDA_NONE check".to_string(),
+            ..Default::default()
+        };
+        win.show_preview(
+            item,
+            RectI::new(100, 100, 420, 380),
+            160,
+            RectI::new(0, 0, 1920, 1040),
+        );
+        let mut aff = 0xFFFFu32;
+        unsafe {
+            GetWindowDisplayAffinity(HWND(win.hwnd_raw as *mut c_void), &mut aff)
+                .expect("GetWindowDisplayAffinity(hover_preview)");
+        }
+        assert_eq!(aff, WDA_NONE.0);
+        win.hide();
+        crate::native_win::destroy_native_window("clipboard_hover_preview", &mut win.hwnd_raw);
     }
 }

@@ -259,7 +259,7 @@ pub fn estimate_item_width_px(item: &KeycastItem, settings: &KeycastSettings, dp
         let badge = format_repeat_badge(item.repeat_count);
         let badge_w =
             metrics.scaled_font_size * 0.18 + (badge.len() as f32) * metrics.scaled_font_size * 0.45;
-        let progress = if item.badge_width_progress > 0.0 {
+        let progress = if item.badge_width_progress > 0.05 {
             item.badge_width_progress.clamp(0.0, 1.0)
         } else {
             1.0
@@ -504,6 +504,8 @@ impl KeycastStateMachine {
                         last_item.badge_scale = 0.5;
                         last_item.badge_scale_vel = 0.15;
                         last_item.badge_opacity = 0.1;
+                        // 首帧起手值必须跨过 0.05 稳态阈值，防止第 0 帧按 1.0 全宽、第 1 帧缩回 27% 跳闪
+                        last_item.badge_width_progress = 0.08;
                     } else {
                         last_item.badge_scale_vel += 0.18;
                     }

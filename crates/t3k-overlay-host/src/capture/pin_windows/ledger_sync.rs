@@ -4,7 +4,8 @@ use std::collections::VecDeque;
 use std::mem::size_of;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use std::time::Instant;
 
 use serde_json::json;
 use t3k_ipc::{FrameShmHeader, SharedMemoryMapping};
@@ -17,9 +18,10 @@ use super::{
 use crate::capture::inplace_translate_flow::InPlaceTranslateMode;
 #[allow(unused_imports)]
 use crate::capture::pin_window_native::{
-    note_and_group::sync_pin_note_caption_window_fast_with_work,
-    refresh_global_group_bar_window_fast, sync_pin_main_window_fast,
-    sync_pin_main_window_fast_batch, translate_bar::sync_pin_translate_bar_window_fast_with_work,
+    PinBatchRestoreCtx, note_and_group::sync_pin_note_caption_window_fast_batch_ctx,
+    refresh_global_group_bar_window_fast, register_hwnd_pin_ids_batch, sync_pin_main_window_fast,
+    sync_pin_main_window_fast_batch_ctx,
+    translate_bar::sync_pin_translate_bar_window_fast_batch_ctx,
 };
 use crate::capture::pin_windows::query_work_area_for_rect;
 use crate::surface_host::mark_layered_windows_visible_batch;
@@ -293,9 +295,13 @@ pub(crate) fn sync_pin_metadata_throttled(inst: &mut PinHostInstance, force: boo
 
 /// 收到 `overlay.restoreLedger` 后 0 磁盘 PNG 解码批量原地重建真实贴图 HWND（`SWP_NOACTIVATE` 不抢焦，耗时 `< 50ms`）。
 pub fn apply_restored_pins_from_ledger(entries: &[RestoredPinEntry]) {
+    if entries.is_empty() {
+        return;
+    }
     let defaults = PinHostDefaults::load_once();
-    let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
     let floating_style = OverlayThemeHub::global().current_floating_style();
+    let mut batch_ctx = PinBatchRestoreCtx::new(entries.len()).ok();
+    let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
 
     let mut cached_work: Option<(t3k_graphics::RectI, t3k_graphics::RectI)> = None;
     let mut visible_tags = Vec::with_capacity(entries.len());
@@ -344,7 +350,12 @@ pub fn apply_restored_pins_from_ledger(entries: &[RestoredPinEntry]) {
         if inst.rotation_deg != 0 || inst.flip_h || inst.flip_v || inst.grayscale || inst.inverted {
             inst.rebuild_transformed_cache();
         }
-        if let Err(err) = sync_pin_main_window_fast_batch(&mut inst) {
+        let main_res = if let Some(ctx) = batch_ctx.as_mut() {
+            sync_pin_main_window_fast_batch_ctx(&mut inst, ctx)
+        } else {
+            Err("batch ctx init failed".to_string())
+        };
+        if let Err(err) = main_res {
             t3k_warn!("restore pin {} HWND failed: {err}", rec.pin_id);
         } else if !inst.all_hidden {
             visible_tags.push(format!("pin_{}", rec.pin_id));
@@ -372,21 +383,22 @@ pub fn apply_restored_pins_from_ledger(entries: &[RestoredPinEntry]) {
         } else {
             None
         };
-        if need_note {
-            let _ = sync_pin_note_caption_window_fast_with_work(&mut inst, work_opt);
+        if need_note && let Some(ctx) = batch_ctx.as_mut() {
+            let _ = sync_pin_note_caption_window_fast_batch_ctx(&mut inst, work_opt, ctx);
         }
-        if need_tr {
-            let _ = sync_pin_translate_bar_window_fast_with_work(&mut inst, work_opt);
+        if need_tr && let Some(ctx) = batch_ctx.as_mut() {
+            let _ = sync_pin_translate_bar_window_fast_batch_ctx(&mut inst, work_opt, ctx);
         }
         reg.instances.insert(rec.pin_id, inst);
     }
     drop(reg);
+    if let Some(ctx) = batch_ctx.as_ref() {
+        register_hwnd_pin_ids_batch(&ctx.hwnd_pins);
+    }
     if !visible_tags.is_empty() {
         mark_layered_windows_visible_batch(&visible_tags, now_epoch_ms());
     }
-    if !entries.is_empty() {
-        refresh_global_group_bar_window_fast();
-    }
+    refresh_global_group_bar_window_fast();
 }
 
 #[cfg(test)]
