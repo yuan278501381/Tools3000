@@ -287,7 +287,7 @@ if ($IsRelease -and -not $SkipSymbolsArchive) {
 $SignScript = Join-Path $ScriptDir "scripts\sign-artifacts.ps1"
 if ($RequireSigning -and (Test-Path -LiteralPath $SignScript -PathType Leaf)) {
     Write-Log "执行 Authenticode 二进制代码签名 (本地包保持 uiAccess=false)..."
-    & pwsh -NoProfile -ExecutionPolicy Bypass -File $SignScript -Required -Paths $DeployedBins.ToArray()
+    & $SignScript -Required -Paths $DeployedBins.ToArray()
     if ($LASTEXITCODE -ne 0) { throw "deploy_dist 二进制签名失败" }
 }
 
@@ -363,6 +363,7 @@ if (-not $SkipInstaller) {
     $IsccCandidates = @(
         if (${env:ProgramFiles(x86)}) { Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe" }
         if ($env:ProgramFiles) { Join-Path $env:ProgramFiles "Inno Setup 6\ISCC.exe" }
+        if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 6\ISCC.exe" }
         Get-Command "ISCC.exe" -All -ErrorAction SilentlyContinue | ForEach-Object { $_.Source }
     )
     $IsccExe = $IsccCandidates | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) } | Select-Object -First 1
@@ -382,7 +383,7 @@ if (-not $SkipInstaller) {
         & $IsccExe @IsccArgs
         if ($LASTEXITCODE -ne 0) { throw "ISCC 编译安装包失败" }
         if ($RequireSigning -and (Test-Path -LiteralPath $SignScript -PathType Leaf) -and (Test-Path -LiteralPath $SetupExePath -PathType Leaf)) {
-            & pwsh -NoProfile -ExecutionPolicy Bypass -File $SignScript -Required -Paths @($SetupExePath)
+            & $SignScript -Required -Paths @($SetupExePath)
             if ($LASTEXITCODE -ne 0) { throw "外层安装包签名失败" }
         }
     } elseif ($RequireSigning) {
