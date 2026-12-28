@@ -1523,8 +1523,9 @@ end;
 
 function IsTools3000Running(): Boolean;
 begin
-  // 1. 会话级 (Local\) 与旧版全局 (Global\) 单实例互斥体秒级探测 (0.001ms)
-  if CheckForMutexes('Local\Tools3000_SingleInstance_Mutex') or
+  // 1. 会话级 (Local\)（含 Rust 新主宿主命名与 C++ 历史命名）与旧版全局 (Global\) 单实例互斥体秒级探测 (0.001ms)
+  if CheckForMutexes('Local\Tools3000_Main_SingleInstance_Mutex') or
+     CheckForMutexes('Local\Tools3000_SingleInstance_Mutex') or
      CheckForMutexes('Global\Tools3000_SingleInstance_Mutex') or
      CheckForMutexes('Tools3000_SingleInstance_Mutex') then
   begin
@@ -1532,8 +1533,9 @@ begin
     Exit;
   end;
 
-  // 2. 隐藏消息窗口句柄快速探测 (0.001ms)
-  if FindWindowByClassName('Tools3000_MessageWindow') <> 0 then
+  // 2. 隐藏消息窗口句柄快速探测（双兼容 Rust 宿主与原 C++ 宿主类名）(0.001ms)
+  if (FindWindowByClassName('Tools3000_Main_MessageWindow') <> 0) or
+     (FindWindowByClassName('Tools3000_MessageWindow') <> 0) then
   begin
     Result := True;
     Exit;
@@ -1887,7 +1889,9 @@ begin
 
   Log(Format('StopAndKillAllTools3000ProcessesForDir: Clearing processes natively (existing=%d, app=%d, service=%d, locked=%d)...', [Ord(ExistingInstallPresent), Ord(NeedKillApp), Ord(NeedKillService), Ord(FilesLocked)]));
 
-  MsgHwnd := FindWindowByClassName('Tools3000_MessageWindow');
+  MsgHwnd := FindWindowByClassName('Tools3000_Main_MessageWindow');
+  if MsgHwnd = 0 then
+    MsgHwnd := FindWindowByClassName('Tools3000_MessageWindow');
   if MsgHwnd <> 0 then
   begin
     PostMessage(MsgHwnd, WM_CLOSE_MSG, 0, 0);

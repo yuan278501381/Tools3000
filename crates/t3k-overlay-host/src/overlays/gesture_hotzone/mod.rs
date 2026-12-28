@@ -7,6 +7,7 @@
 //!   绝对禁止创建全屏窗口（全屏退让 1px + `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_TRANSPARENT`）；
 //! - `Tools3000_HotZoneIndicator` 严格守住 `<= 24px` 指示条厚度、0 抢焦与 0 鼠标/滚轮拦截。
 
+mod dcomp_compositor;
 pub mod engine_dcomp;
 pub mod hotzone_render;
 pub mod pacer;

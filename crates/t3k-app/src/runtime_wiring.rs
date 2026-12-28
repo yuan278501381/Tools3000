@@ -655,6 +655,47 @@ impl P1RuntimeCoordinator {
         }
     }
 
+    /// 探测当前是否存在活跃鼠标手势追踪或触发键按住残留（供电源唤醒精准决策是否应急刷清）。
+    pub fn has_active_gesture_input(&self) -> bool {
+        self.gesture_runtime
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(|rt| rt.has_active_gesture_or_trigger()))
+            .unwrap_or(false)
+    }
+
+    /// 电源息屏/休眠/锁屏时仅取消活跃手势与瞬态浮层（Spotlight / Annotator / Gesture Trail），
+    /// 绝不误还原用户已最小化到托盘的外部窗口。
+    pub fn cancel_transient_overlays_for_system_interruption(&self) {
+        self.cancel_active_gesture();
+        if self.registry.resident_pid(ResidentRole::OverlayHost).is_some() {
+            let _ = self.registry.send_resident_envelope(
+                ResidentRole::OverlayHost,
+                &HostEnvelope::cmd("gesture", "trailCancel", json!({ "epoch": 0 })),
+                OutboundPriority::ControlHigh,
+            );
+            let _ = self.registry.send_resident_envelope(
+                ResidentRole::OverlayHost,
+                &HostEnvelope::cmd("spotlight", "hide", json!({})),
+                OutboundPriority::ControlHigh,
+            );
+            let _ = self.registry.send_resident_envelope(
+                ResidentRole::OverlayHost,
+                &HostEnvelope::cmd("annotator", "clear", json!({})),
+                OutboundPriority::ControlHigh,
+            );
+        }
+    }
+
+    /// 将当前手势视觉配置与 `keepWarm` 保活策略同步至活跃 P3 `OverlayHost`。
+    pub fn push_gesture_visual_config_to_overlay(&self) {
+        if let Ok(g) = self.gesture_runtime.lock()
+            && let Some(ref rt) = *g
+        {
+            rt.push_gesture_visual_config_to_overlay();
+        }
+    }
+
     pub(crate) fn cached_monitors_snapshot<F>(&self, fetch: F) -> Vec<MonitorRectInfo>
     where
         F: FnOnce() -> Vec<MonitorRectInfo>,
@@ -1246,6 +1287,7 @@ impl P1RuntimeCoordinator {
             return;
         }
         self.sync_overlay_tool_settings_from_config();
+        self.push_gesture_visual_config_to_overlay();
         let watcher_gen = self.overlay_watcher_gen.fetch_add(1, Ordering::AcqRel) + 1;
         let coord = Arc::clone(self);
         let _ = thread::Builder::new()
@@ -1337,6 +1379,7 @@ impl P1RuntimeCoordinator {
             t3k_ipc::OutboundPriority::Normal,
         );
         self.sync_overlay_tool_settings_from_config();
+        self.push_gesture_visual_config_to_overlay();
         self.compliance.record_audit(
             "overlay.crash_rebuild",
             "Tools3000_Overlay.exe",

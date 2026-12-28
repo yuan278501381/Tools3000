@@ -28,6 +28,18 @@
 
 ## 1. 近期核心架构决策与业务暗坑记录 (`v1.7.18` ~ `v1.7.25+`)
 
+### [2026-12-28] 根治开机/锁屏/待机后全仓手势不可见 P0 锁死与 DComp/Layered/冷唤醒 7 项隐患 (`feat/rust-full-rewrite`)
+- **P0 决定性根因（锁屏/Modern Standby/唤醒导致 `POWER_SUSPENDED` 永久锁死）**：
+  - 原 `t3k-app/src/main.rs` 的 `on_emergency_input_flush` 错误将 `POWER_SUSPENDED` 置为 `true`，而 `WM_WTSSESSION_CHANGE(WTS_SESSION_LOCK)` 先清 0 后调用 `emergency_flush` 置 `true`、`WTS_SESSION_UNLOCK` 直接空返回永不清零；`WM_POWERBROADCAST` 唤醒分支又硬编码 `had_active=true` 导致唤醒瞬间再次触发 `emergency_flush` 反手重锁，造成实机开机 44s 首次经历安全桌面/S0ix 后所有 `WH_MOUSE_LL`/`WH_KEYBOARD_LL` 永久旁路（仅 `RegisterHotKey` 幸存）。
+  - **系统根治**：在 `t3k-system/src/power_policy.rs` 新增成对状态跃迁纯函数（`power_suspended_transition` / `session_locked_transition` / `console_display_state_*`），彻底解耦“电源/会话状态位切换”与“输入粘滞刷清”；`HostMessageWindow` 补全 Win11 S0ix `RegisterSuspendResumeNotification` + `RegisterPowerSettingNotification(GUID_CONSOLE_DISPLAY_STATE)`（息屏仅撤瞬态浮层绝不锁钩子，亮屏与解锁/登录/重连必防御性清 `POWER_SUSPENDED` + `SESSION_LOCKED`）；修正 `on_cancel_transient_ui` 为取消瞬态手势/聚光灯/画笔而非错弹托盘窗；托盘紧急刷清补清 `SESSION_LOCKED`。
+- **P1 渲染与 High-IL 提权配套修复**：
+  - ① 拆分 `dcomp_compositor.rs`（1012L）与 `engine_dcomp.rs`（1511L，双双 `<= 2200L`），DComp 覆层按原版 `normalizeGestureCompositorOverlayExStyle` 补回 `WS_EX_LAYERED` 守护跨进程点击穿透；
+  - ② Layered 降级窗改 `GESTURE_OVERLAY_EXCLUDE_FROM_CAPTURE = false`（`WDA_NONE`，杜绝 VMware/Server2019/WARP/RDP/ToDesk 隐身）、补 `NonRudeHWND` 与 `vw-1, vh-1` 专注助手避让，`native_win.rs` 复用窗统一 `HWND_TOPMOST | SWP_NOOWNERZORDER`；
+  - ③ `GestureRenderEngine` 新增 `active_or_pending` + 非阻塞 `try_run_cold_trim_if_idle` 闸门，消除 25s 冷修剪 `ClearState()` 与 `t3k-gesture-render` 首帧提交的并发竞态；
+  - ④ High-IL 隐藏宿主消息窗补齐 `ChangeWindowMessageFilterEx` UIPI 白名单（`WM_TRAYICON` / `TaskbarCreated` / `WM_COMMAND` / `WM_TOOLS3000_ACTIVATE` / `WM_TOOLS3000_QUIT`）。
+- **P2 冷唤醒保序、配置同步与升级衔接**：
+  - `GestureRuntime` 引入 `ColdWakeTrailBarrier` 防止冷唤醒期间 `TrailEnd` 超车 `TrailBegin` 命中 `epoch <= ended_epoch` 丢帧；`on_resident_spawned(OverlayHost)` 同步下发 `gesture.configure`（含 `keepWarm` 与样式）；`main.rs` 调整为先判单实例再提权避免冗余 UAC；`installer.iss` 双兼容 `Tools3000_Main_*` 与旧版 C++ 互斥体/消息窗类名。
+
 ### [2026-12-28] 鼠标手势 1:1 复刻原版视觉、AGY/Argus 提权窗贯通与 CPU 100% 满载 MMCSS+DComp 硬件引擎 (`feat/rust-full-rewrite`)
 - **1. AGY (`Antigravity.exe`) / Argus (`argus-admin.exe`) 无法使用鼠标手势且看不到轨迹的根因与根治 (`t3k-app/{elevation.rs,main.rs,composition.rs,input_exec.rs,rpc_domains/system_ops.rs,settings_compat_rpc.rs}`)**:
   - **实机根因**：`Antigravity.exe` 与 `argus-admin.exe` 均运行于 `ELEVATED` 管理员完整性级别，而此前重构版 `main.rs` 遗漏了原版 `src/main.cpp:1374` 的启动自动提权逻辑，且 `app.restartElevated` / `app.restartDemoted` 未走真实 UAC `ShellExecuteExW("runas")` 与 Medium-IL 降权令牌，导致安装器以 `runasoriginaluser` 拉起的 `Tools3000.exe` 与 `Tools3000_Overlay.exe` 停留在 `MEDIUM`，被 Windows UIPI 静默阻断鼠标钩子与置顶层级；

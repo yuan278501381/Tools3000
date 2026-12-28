@@ -99,13 +99,16 @@ pub use virtual_desktop::{
     VirtualDesktopTopologySnapshot, format_guid_braced, guid_from_le_bytes, guid_to_le_bytes,
 };
 pub use power_policy::{
+    CONSOLE_DISPLAY_STATE_DIMMED, CONSOLE_DISPLAY_STATE_OFF, CONSOLE_DISPLAY_STATE_ON,
     InputIsolationOutcome, PBT_APM_POWER_STATUS_CHANGE, PBT_APM_RESUME_AUTOMATIC,
     PBT_APM_RESUME_CRITICAL, PBT_APM_RESUME_SUSPEND, PBT_APM_SUSPEND, PBT_POWER_SETTING_CHANGE,
     WTS_CONSOLE_CONNECT, WTS_CONSOLE_DISCONNECT, WTS_REMOTE_CONNECT, WTS_REMOTE_DISCONNECT,
     WTS_SESSION_CREATE, WTS_SESSION_LOCK, WTS_SESSION_LOGOFF, WTS_SESSION_LOGON,
     WTS_SESSION_REMOTE_CONTROL, WTS_SESSION_TERMINATE, WTS_SESSION_UNLOCK,
+    console_display_state_clears_suspend, console_display_state_dismisses_transient_ui,
     handle_power_changed_isolation, handle_session_changed_isolation, is_power_resume_event,
     is_power_state_transition_event, is_power_suspend_event, is_session_departure_event,
+    is_session_return_event, power_suspended_transition, session_locked_transition,
     should_broadcast_power_interruption, should_broadcast_session_interruption,
     should_cancel_transient_ui_on_session_change, should_emergency_flush_input_on_power_event,
     should_flush_input_on_power_event, should_flush_input_on_session_change,

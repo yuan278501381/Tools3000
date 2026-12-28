@@ -233,29 +233,11 @@ fn run_host() -> Result<i32, String> {
         wait_for_restarting_pid(prev_pid);
     }
 
-    // 1:1 对齐原版 src/main.cpp 启动自动提权：生产命名空间且 `/general/runAsAdmin == true`（默认开启）
-    // 且当前为 Medium-IL 时，自动经 `ShellExecuteExW(runas)` 移交管理员实例，确保鼠标手势与浮层完整覆盖
-    // Antigravity / Argus / 任务管理器等提权窗口；若用户取消 UAC 则优雅降级以普通权限继续运行。
-    let elevate_suppressed = t3k_app::elevation::is_auto_elevate_suppressed(
-        &namespace.prefix,
-        cli.no_elevate,
-        cli.lifecycle_test_instance,
-    );
-    let want_admin = t3k_app::elevation::read_persisted_run_as_admin_preference(&data_dir);
-    let currently_elevated = t3k_app::elevation::is_current_process_elevated();
-    if t3k_app::elevation::should_auto_elevate_on_startup(
-        want_admin,
-        currently_elevated,
-        elevate_suppressed,
-    ) && t3k_app::elevation::launch_elevated_successor(&[], true).is_ok()
-    {
-        return Ok(0);
-    }
-
     // 关闭 Windows 11 后台 EcoQoS 降频并提升主宿主优先级至 ABOVE_NORMAL，保障 100% CPU 满载下手势输入零卡顿
     t3k_app::elevation::disable_eco_qos_and_boost_host_priority(true);
 
-    // 会话级 `Local\` 单实例互斥锁（同机多用户 / WinServer 多并发 RDP 互不阻塞）
+    // 先抢占会话级 `Local\` 单实例互斥锁（同机多用户 / WinServer 多并发 RDP 互不阻塞）：
+    // 若已有实例在运行则直接转发激活并退出（零冗余 UAC 弹窗）；确认未运行后再按需提权移交。
     let mut single_guard = match try_acquire_single_instance(&namespace, &role)? {
         SingleInstanceOutcome::Acquired(guard) => guard,
         SingleInstanceOutcome::AlreadyRunning { .. } => {
@@ -272,6 +254,31 @@ fn run_host() -> Result<i32, String> {
             return Ok(0);
         }
     };
+
+    // 1:1 对齐原版 src/main.cpp 启动自动提权：生产命名空间且 `/general/runAsAdmin == true`（默认开启）
+    // 且当前为 Medium-IL 时，先释放单实例锁再经 `ShellExecuteExW(runas)` 移交管理员实例，确保鼠标手势与浮层
+    // 完整覆盖 Antigravity / Argus / 任务管理器等提权窗口；若用户取消 UAC 则重新持锁并优雅降级以普通权限继续运行。
+    let elevate_suppressed = t3k_app::elevation::is_auto_elevate_suppressed(
+        &namespace.prefix,
+        cli.no_elevate,
+        cli.lifecycle_test_instance,
+    );
+    let want_admin = t3k_app::elevation::read_persisted_run_as_admin_preference(&data_dir);
+    let currently_elevated = t3k_app::elevation::is_current_process_elevated();
+    if t3k_app::elevation::should_auto_elevate_on_startup(
+        want_admin,
+        currently_elevated,
+        elevate_suppressed,
+    ) {
+        single_guard.release_now();
+        if t3k_app::elevation::launch_elevated_successor(&[], true).is_ok() {
+            return Ok(0);
+        }
+        single_guard = match try_acquire_single_instance(&namespace, &role)? {
+            SingleInstanceOutcome::Acquired(guard) => guard,
+            SingleInstanceOutcome::AlreadyRunning { .. } => return Ok(0),
+        };
+    }
 
     // 初始化隔离数据目录异步轮转日志
     let log_dir = data_dir.join("logs");
@@ -308,6 +315,9 @@ fn run_host() -> Result<i32, String> {
     let coord_for_soft = Arc::clone(&coordinator);
     let coord_for_em = Arc::clone(&coordinator);
     let coord_for_cancel = Arc::clone(&coordinator);
+    let coord_for_pow = Arc::clone(&coordinator);
+    let coord_for_ses = Arc::clone(&coordinator);
+    let coord_for_active = Arc::clone(&coordinator);
 
     let msg_ctx = Arc::new(HostMessageContext {
         shutdown: root.shutdown(),
@@ -315,19 +325,29 @@ fn run_host() -> Result<i32, String> {
         domain_sync: root.domain_sync(),
         hotkeys: root.hotkeys(),
         on_emergency_input_flush: Some(Arc::new(move || {
+            // 仅取消并刷清手势/键鼠粘滞状态，绝不在刷清回调里锁死 POWER_SUSPENDED / SESSION_LOCKED
             coord_for_em.cancel_active_gesture();
-            coord_for_em
-                .arbitrator()
-                .set_context_bit(input_context_bits::POWER_SUSPENDED, true);
         })),
         on_soft_input_flush: Some(Arc::new(move || {
             coord_for_soft.cancel_active_gesture();
-            coord_for_soft
-                .arbitrator()
-                .set_context_bit(input_context_bits::POWER_SUSPENDED, false);
         })),
         on_cancel_transient_ui: Some(Arc::new(move || {
-            let _ = coord_for_cancel.ledger().restore_all_tray_minimized_hwnds();
+            coord_for_cancel.cancel_transient_overlays_for_system_interruption();
+        })),
+        on_power_suspended_changed: Some(Arc::new(move |suspended| {
+            coord_for_pow
+                .arbitrator()
+                .set_context_bit(input_context_bits::POWER_SUSPENDED, suspended);
+            t3k_info!("电源状态跃迁: POWER_SUSPENDED={suspended}");
+        })),
+        on_session_locked_changed: Some(Arc::new(move |locked| {
+            coord_for_ses
+                .arbitrator()
+                .set_context_bit(input_context_bits::SESSION_LOCKED, locked);
+            t3k_info!("会话状态跃迁: SESSION_LOCKED={locked}");
+        })),
+        has_active_input_state: Some(Arc::new(move || {
+            coord_for_active.has_active_gesture_input()
         })),
         on_activate_intent: Some(Arc::new(move |intent| {
             dispatch_launch_intent(&root_for_activate, &coord_for_activate, intent, None);

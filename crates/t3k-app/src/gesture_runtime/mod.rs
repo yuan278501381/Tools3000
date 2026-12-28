@@ -98,6 +98,70 @@ struct BypassEvalCache {
     last_revision: u64,
 }
 
+/// 冷唤醒 P3 `OverlayHost` 期间的有序屏障：
+/// 防止 `ensure_resident` 提前注册管道后，高优分发线程把同 epoch 的 `TrailEnd` 抢先压入管道，
+/// 导致后到的 `TrailBegin` 命中 `epoch <= ended_epoch` 被静默丢弃。
+#[derive(Default)]
+struct ColdWakeTrailBarrier {
+    waking_epoch: u64,
+    buffered_points: Vec<HostEnvelope>,
+    buffered_end: Option<HostEnvelope>,
+    cancelled: bool,
+}
+
+impl ColdWakeTrailBarrier {
+    fn begin_wake(&mut self, epoch: u64) {
+        self.waking_epoch = epoch;
+        self.buffered_points.clear();
+        self.buffered_end = None;
+        self.cancelled = false;
+    }
+
+    fn try_buffer_point(&mut self, epoch: u64, env: HostEnvelope) -> Option<HostEnvelope> {
+        if self.waking_epoch == epoch && epoch != 0 {
+            if self.buffered_points.len() >= 32 {
+                self.buffered_points.remove(0);
+            }
+            self.buffered_points.push(env);
+            None
+        } else {
+            Some(env)
+        }
+    }
+
+    fn try_buffer_end(&mut self, epoch: u64, env: HostEnvelope) -> Option<HostEnvelope> {
+        if self.waking_epoch == epoch && epoch != 0 {
+            self.buffered_end = Some(env);
+            None
+        } else {
+            Some(env)
+        }
+    }
+
+    fn cancel_if_matching(&mut self, epoch: u64) {
+        if self.waking_epoch != 0 && (epoch == 0 || epoch >= self.waking_epoch) {
+            self.cancelled = true;
+            self.buffered_points.clear();
+            self.buffered_end = None;
+        }
+    }
+
+    fn finish_wake(
+        &mut self,
+        epoch: u64,
+    ) -> Option<(bool, Vec<HostEnvelope>, Option<HostEnvelope>)> {
+        if self.waking_epoch != epoch {
+            return None;
+        }
+        self.waking_epoch = 0;
+        let cancelled = self.cancelled;
+        let pts = std::mem::take(&mut self.buffered_points);
+        let end = self.buffered_end.take();
+        self.cancelled = false;
+        Some((cancelled, pts, end))
+    }
+}
+
 /// 四线程无锁手势运行时控制器。
 pub struct GestureRuntime {
     shared: Arc<GestureSharedState>,
@@ -113,6 +177,7 @@ pub struct GestureRuntime {
     context_slot: Arc<(Mutex<Option<ContextJob>>, Condvar)>,
     watchdog_cv: Arc<(Mutex<()>, Condvar)>,
     bypass_cache: Arc<Mutex<BypassEvalCache>>,
+    cold_wake_barrier: Arc<Mutex<ColdWakeTrailBarrier>>,
     packet_counter: Arc<AtomicU64>,
     running: Arc<AtomicBool>,
     workers: Mutex<Vec<JoinHandle<()>>>,
@@ -150,6 +215,7 @@ impl GestureRuntime {
             context_slot: Arc::new((Mutex::new(None), Condvar::new())),
             watchdog_cv: Arc::new((Mutex::new(()), Condvar::new())),
             bypass_cache: Arc::new(Mutex::new(BypassEvalCache::default())),
+            cold_wake_barrier: Arc::new(Mutex::new(ColdWakeTrailBarrier::default())),
             packet_counter,
             running: Arc::new(AtomicBool::new(false)),
             workers: Mutex::new(Vec::new()),
@@ -290,11 +356,19 @@ impl GestureRuntime {
 
     /// 电源/会话中断时取消正在进行的追踪并复位钩子状态。
     pub fn cancel_active_gesture(&self) {
+        if let Ok(mut barrier) = self.cold_wake_barrier.lock() {
+            barrier.cancel_if_matching(0);
+        }
         let mut effects = Vec::new();
         if let Ok(mut eng) = self.engine.lock() {
             eng.cancel_tracking(&mut effects);
         }
         self.apply_effects(effects);
+    }
+
+    /// 探测当前是否正在追踪鼠标手势或触发键处于按住状态（供电源唤醒判断是否需应急刷清）。
+    pub fn has_active_gesture_or_trigger(&self) -> bool {
+        self.hook_filter.is_tracking() || self.hook_filter.is_trigger_button_down()
     }
 
     /// 将 `GestureSharedState` 的最新配置/Profiles/ScopeRules 原子同步至 `GestureHookFilter`。
@@ -844,54 +918,91 @@ impl GestureRuntime {
                         &env,
                         OutboundPriority::ControlHigh,
                     ) {
+                        if let Ok(mut barrier) = self.cold_wake_barrier.lock() {
+                            barrier.begin_wake(epoch);
+                        }
                         let reg = Arc::clone(&self.registry);
                         let br = Arc::clone(&self.bridge);
                         let eng = Arc::clone(&self.engine);
                         let hk = Arc::clone(&self.hook_filter);
+                        let barrier_arc = Arc::clone(&self.cold_wake_barrier);
                         let ts = monotonic_ms();
                         let hud_pos = hud_position.clone();
                         let color_mode = trail_color_mode.clone();
                         let color_hex = trail_color.clone();
                         let _ = thread::Builder::new().name("t3k-gest-wake".into()).spawn(move || {
-                            if reg
+                            let wake_ok = reg
                                 .ensure_resident(ResidentRole::OverlayHost, Some(br), None, true, ts)
-                                .is_ok()
-                                && hk.is_tracking()
+                                .is_ok();
+                            let Some((cancelled, buffered_pts, buffered_end)) = barrier_arc
+                                .lock()
+                                .ok()
+                                .and_then(|mut b| b.finish_wake(epoch))
+                            else {
+                                return;
+                            };
+                            if !wake_ok || cancelled {
+                                return;
+                            }
+                            let live_pts_opt = if hk.is_tracking()
                                 && let Ok(guard) = eng.lock()
                                 && guard.is_tracking()
                                 && guard.current_trail_epoch() == epoch
                             {
-                                let live_pts: Vec<serde_json::Value> = guard
-                                    .snapshot_live_trail_points()
-                                    .iter()
-                                    .map(|p| json!([p.x, p.y]))
-                                    .collect();
-                                let fresh_env = if live_pts.is_empty() {
-                                    env
-                                } else {
-                                    HostEnvelope::cmd(
-                                        "gesture",
-                                        "trailBegin",
-                                        json!({
-                                            "epoch": epoch,
-                                            "points": live_pts,
-                                            "code": code,
-                                            "hudLabel": hud_label,
-                                            "recognized": recognized,
-                                            "hudPosition": hud_pos,
-                                            "showTrail": show_trail,
-                                            "showActionHint": show_action_hint,
-                                            "fadeEnabled": fade_enabled,
-                                            "trailColorMode": color_mode,
-                                            "trailColor": color_hex,
-                                            "trailWidth": trail_width,
-                                            "trailOutlineWidth": trail_outline_width,
-                                        }),
-                                    )
-                                };
+                                Some(
+                                    guard
+                                        .snapshot_live_trail_points()
+                                        .iter()
+                                        .map(|p| json!([p.x, p.y]))
+                                        .collect::<Vec<_>>(),
+                                )
+                            } else {
+                                None
+                            };
+                            if live_pts_opt.is_none() && buffered_end.is_none() {
+                                return;
+                            }
+                            let used_live = live_pts_opt.as_ref().is_some_and(|v| !v.is_empty());
+                            let fresh_env = match live_pts_opt {
+                                Some(live_pts) if !live_pts.is_empty() => HostEnvelope::cmd(
+                                    "gesture",
+                                    "trailBegin",
+                                    json!({
+                                        "epoch": epoch,
+                                        "points": live_pts,
+                                        "code": code,
+                                        "hudLabel": hud_label,
+                                        "recognized": recognized,
+                                        "hudPosition": hud_pos,
+                                        "showTrail": show_trail,
+                                        "showActionHint": show_action_hint,
+                                        "fadeEnabled": fade_enabled,
+                                        "trailColorMode": color_mode,
+                                        "trailColor": color_hex,
+                                        "trailWidth": trail_width,
+                                        "trailOutlineWidth": trail_outline_width,
+                                    }),
+                                ),
+                                _ => env,
+                            };
+                            let _ = reg.send_resident_envelope(
+                                ResidentRole::OverlayHost,
+                                &fresh_env,
+                                OutboundPriority::ControlHigh,
+                            );
+                            if !used_live {
+                                for pt_env in buffered_pts {
+                                    let _ = reg.send_resident_envelope(
+                                        ResidentRole::OverlayHost,
+                                        &pt_env,
+                                        OutboundPriority::ControlHigh,
+                                    );
+                                }
+                            }
+                            if let Some(end_env) = buffered_end {
                                 let _ = reg.send_resident_envelope(
                                     ResidentRole::OverlayHost,
-                                    &fresh_env,
+                                    &end_env,
                                     OutboundPriority::ControlHigh,
                                 );
                             }
@@ -908,22 +1019,30 @@ impl GestureRuntime {
                 } => {
                     let pts_json: Vec<serde_json::Value> =
                         points.iter().map(|p| json!([p.x, p.y])).collect();
-                    let _ = self.registry.send_resident_envelope(
-                        ResidentRole::OverlayHost,
-                        &HostEnvelope::cmd(
-                            "gesture",
-                            "trailPoint",
-                            json!({
-                                "epoch": epoch,
-                                "points": pts_json,
-                                "code": code,
-                                "hudLabel": hud_label,
-                                "recognized": recognized,
-                                "cancelled": cancelled,
-                            }),
-                        ),
-                        OutboundPriority::ControlHigh,
+                    let env = HostEnvelope::cmd(
+                        "gesture",
+                        "trailPoint",
+                        json!({
+                            "epoch": epoch,
+                            "points": pts_json,
+                            "code": code,
+                            "hudLabel": hud_label,
+                            "recognized": recognized,
+                            "cancelled": cancelled,
+                        }),
                     );
+                    let to_send = self
+                        .cold_wake_barrier
+                        .lock()
+                        .ok()
+                        .map_or(Some(env.clone()), |mut b| b.try_buffer_point(epoch, env));
+                    if let Some(send_env) = to_send {
+                        let _ = self.registry.send_resident_envelope(
+                            ResidentRole::OverlayHost,
+                            &send_env,
+                            OutboundPriority::ControlHigh,
+                        );
+                    }
                 }
                 EngineEffect::TrailEnd {
                     epoch,
@@ -933,24 +1052,35 @@ impl GestureRuntime {
                     cancelled,
                     fade_enabled,
                 } => {
-                    let _ = self.registry.send_resident_envelope(
-                        ResidentRole::OverlayHost,
-                        &HostEnvelope::cmd(
-                            "gesture",
-                            "trailEnd",
-                            json!({
-                                "epoch": epoch,
-                                "code": code,
-                                "hudLabel": hud_label,
-                                "recognized": recognized,
-                                "cancelled": cancelled,
-                                "fadeEnabled": fade_enabled,
-                            }),
-                        ),
-                        OutboundPriority::ControlHigh,
+                    let env = HostEnvelope::cmd(
+                        "gesture",
+                        "trailEnd",
+                        json!({
+                            "epoch": epoch,
+                            "code": code,
+                            "hudLabel": hud_label,
+                            "recognized": recognized,
+                            "cancelled": cancelled,
+                            "fadeEnabled": fade_enabled,
+                        }),
                     );
+                    let to_send = self
+                        .cold_wake_barrier
+                        .lock()
+                        .ok()
+                        .map_or(Some(env.clone()), |mut b| b.try_buffer_end(epoch, env));
+                    if let Some(send_env) = to_send {
+                        let _ = self.registry.send_resident_envelope(
+                            ResidentRole::OverlayHost,
+                            &send_env,
+                            OutboundPriority::ControlHigh,
+                        );
+                    }
                 }
                 EngineEffect::TrailHideImmediate { epoch } => {
+                    if let Ok(mut b) = self.cold_wake_barrier.lock() {
+                        b.cancel_if_matching(epoch);
+                    }
                     let _ = self.registry.send_resident_envelope(
                         ResidentRole::OverlayHost,
                         &HostEnvelope::cmd(
@@ -962,6 +1092,9 @@ impl GestureRuntime {
                     );
                 }
                 EngineEffect::TrailCancel { epoch } => {
+                    if let Ok(mut b) = self.cold_wake_barrier.lock() {
+                        b.cancel_if_matching(epoch);
+                    }
                     let _ = self.registry.send_resident_envelope(
                         ResidentRole::OverlayHost,
                         &HostEnvelope::cmd("gesture", "trailCancel", json!({ "epoch": epoch })),
@@ -1751,5 +1884,38 @@ mod tests {
         rt.stop(false);
         registry.shutdown_all();
         let _ = std::fs::remove_dir_all(&data_dir);
+    }
+
+    #[test]
+    fn cold_wake_barrier_prevents_trail_end_from_overtaking_trail_begin() {
+        let mut barrier = ColdWakeTrailBarrier::default();
+        barrier.begin_wake(7);
+
+        let pt_env = HostEnvelope::cmd("gesture", "trailPoint", json!({ "epoch": 7 }));
+        let end_env = HostEnvelope::cmd("gesture", "trailEnd", json!({ "epoch": 7 }));
+        assert!(barrier.try_buffer_point(7, pt_env).is_none());
+        assert!(barrier.try_buffer_end(7, end_env).is_none());
+
+        // 不同 epoch 的指令不受旧冷唤醒屏障阻塞
+        let other = HostEnvelope::cmd("gesture", "trailEnd", json!({ "epoch": 8 }));
+        assert!(barrier.try_buffer_end(8, other).is_some());
+
+        let (cancelled, pts, end) = barrier.finish_wake(7).expect("wake state");
+        assert!(!cancelled);
+        assert_eq!(pts.len(), 1);
+        assert!(end.is_some());
+        assert!(barrier.finish_wake(7).is_none());
+
+        // 若冷唤醒期间收到取消，唤醒完成后不再补发旧轨迹
+        barrier.begin_wake(9);
+        let _ = barrier.try_buffer_end(
+            9,
+            HostEnvelope::cmd("gesture", "trailEnd", json!({ "epoch": 9 })),
+        );
+        barrier.cancel_if_matching(9);
+        let (cancelled2, pts2, end2) = barrier.finish_wake(9).expect("cancelled wake state");
+        assert!(cancelled2);
+        assert!(pts2.is_empty());
+        assert!(end2.is_none());
     }
 }

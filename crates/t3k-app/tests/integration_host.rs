@@ -51,6 +51,9 @@ fn real_hidden_message_window_receives_scoped_activation_and_quit_forward() {
         on_emergency_input_flush: None,
         on_soft_input_flush: None,
         on_cancel_transient_ui: None,
+        on_power_suspended_changed: None,
+        on_session_locked_changed: None,
+        has_active_input_state: None,
         on_activate_intent: Some(Arc::new(move |intent| {
             if intent == StartupLaunchIntent::Clipboard {
                 activate_clone.fetch_add(1, Ordering::SeqCst);

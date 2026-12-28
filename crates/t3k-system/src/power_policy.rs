@@ -27,6 +27,11 @@ pub const WTS_SESSION_REMOTE_CONTROL: u32 = 0x0009;
 pub const WTS_SESSION_CREATE: u32 = 0x000A;
 pub const WTS_SESSION_TERMINATE: u32 = 0x000B;
 
+/// `GUID_CONSOLE_DISPLAY_STATE` 显示器电源状态常量（与 `winnt.h` 1:1 对齐）。
+pub const CONSOLE_DISPLAY_STATE_OFF: u32 = 0;
+pub const CONSOLE_DISPLAY_STATE_ON: u32 = 1;
+pub const CONSOLE_DISPLAY_STATE_DIMMED: u32 = 2;
+
 /// 判定 `WM_POWERBROADCAST` 是否为真实休眠/唤醒状态跃迁（严格白名单，拒绝 `PBT_APMPOWERSTATUSCHANGE` 等遥测）。
 #[inline]
 pub const fn is_power_state_transition_event(wparam: u32) -> bool {
@@ -91,6 +96,57 @@ pub const fn is_session_departure_event(wparam: u32) -> bool {
         wparam,
         WTS_SESSION_LOCK | WTS_SESSION_LOGOFF | WTS_CONSOLE_DISCONNECT | WTS_REMOTE_DISCONNECT
     )
+}
+
+/// 判定 `WM_WTSSESSION_CHANGE` 是否为用户回到活跃桌面的会话回归事件（解锁/登录/重连）。
+#[inline]
+pub const fn is_session_return_event(wparam: u32) -> bool {
+    matches!(
+        wparam,
+        WTS_SESSION_UNLOCK | WTS_SESSION_LOGON | WTS_CONSOLE_CONNECT | WTS_REMOTE_CONNECT
+    )
+}
+
+/// 计算 `WM_POWERBROADCAST` 对应的 `POWER_SUSPENDED` 位跃迁：
+/// - `PBT_APMSUSPEND` -> `Some(true)`（进入休眠/睡眠）；
+/// - `PBT_APMRESUME*` -> `Some(false)`（唤醒恢复，必须无条件解除静默）；
+/// - 其余遥测事件 -> `None`（不改动）。
+#[inline]
+pub const fn power_suspended_transition(wparam: u32) -> Option<bool> {
+    if is_power_suspend_event(wparam) {
+        Some(true)
+    } else if is_power_resume_event(wparam) {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// 计算 `WM_WTSSESSION_CHANGE` 对应的 `SESSION_LOCKED` 位跃迁：
+/// - 锁屏/注销/断开 -> `Some(true)`；
+/// - 解锁/登录/重连 -> `Some(false)`（必须无条件解除静默）；
+/// - 其余无关会话事件 -> `None`。
+#[inline]
+pub const fn session_locked_transition(wparam: u32) -> Option<bool> {
+    if is_session_departure_event(wparam) {
+        Some(true)
+    } else if is_session_return_event(wparam) {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// 判定 `GUID_CONSOLE_DISPLAY_STATE` 值是否应取消瞬态浮层（仅息屏 `0` 时取消，绝不锁死 `POWER_SUSPENDED`）。
+#[inline]
+pub const fn console_display_state_dismisses_transient_ui(display_state: u32) -> bool {
+    display_state == CONSOLE_DISPLAY_STATE_OFF
+}
+
+/// 判定 `GUID_CONSOLE_DISPLAY_STATE` 值是否应防御性清除 `POWER_SUSPENDED`（亮屏 `1` 时必清）。
+#[inline]
+pub const fn console_display_state_clears_suspend(display_state: u32) -> bool {
+    display_state == CONSOLE_DISPLAY_STATE_ON
 }
 
 /// 判定是否应向事件总线发布会话中断事件。
@@ -258,5 +314,58 @@ mod tests {
             assert!(!flushed);
             assert!(!should_broadcast_session_interruption(non_dep));
         }
+    }
+
+    #[test]
+    fn power_and_session_lock_transitions_are_strictly_paired_and_never_wedge() {
+        assert_eq!(power_suspended_transition(PBT_APM_SUSPEND), Some(true));
+        assert_eq!(
+            power_suspended_transition(PBT_APM_RESUME_SUSPEND),
+            Some(false)
+        );
+        assert_eq!(
+            power_suspended_transition(PBT_APM_RESUME_AUTOMATIC),
+            Some(false)
+        );
+        assert_eq!(
+            power_suspended_transition(PBT_APM_RESUME_CRITICAL),
+            Some(false)
+        );
+        assert_eq!(
+            power_suspended_transition(PBT_APM_POWER_STATUS_CHANGE),
+            None
+        );
+
+        for dep in [
+            WTS_SESSION_LOCK,
+            WTS_SESSION_LOGOFF,
+            WTS_CONSOLE_DISCONNECT,
+            WTS_REMOTE_DISCONNECT,
+        ] {
+            assert_eq!(session_locked_transition(dep), Some(true));
+        }
+        for ret in [
+            WTS_SESSION_UNLOCK,
+            WTS_SESSION_LOGON,
+            WTS_CONSOLE_CONNECT,
+            WTS_REMOTE_CONNECT,
+        ] {
+            assert!(is_session_return_event(ret));
+            assert_eq!(session_locked_transition(ret), Some(false));
+        }
+        assert_eq!(session_locked_transition(WTS_SESSION_CREATE), None);
+
+        assert!(console_display_state_dismisses_transient_ui(
+            CONSOLE_DISPLAY_STATE_OFF
+        ));
+        assert!(!console_display_state_dismisses_transient_ui(
+            CONSOLE_DISPLAY_STATE_ON
+        ));
+        assert!(console_display_state_clears_suspend(
+            CONSOLE_DISPLAY_STATE_ON
+        ));
+        assert!(!console_display_state_clears_suspend(
+            CONSOLE_DISPLAY_STATE_OFF
+        ));
     }
 }

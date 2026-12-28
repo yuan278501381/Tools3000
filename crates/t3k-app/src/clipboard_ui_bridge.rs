@@ -945,6 +945,7 @@ pub(crate) fn execute_tray_or_panel_action(
                     | t3k_hooks::input_context_bits::RECORDING
                     | t3k_hooks::input_context_bits::WINDOW_PICKER_MODAL
                     | t3k_hooks::input_context_bits::UI_RECORDING_HOTKEY
+                    | t3k_hooks::input_context_bits::SESSION_LOCKED
                     | t3k_hooks::input_context_bits::POWER_SUSPENDED,
                 false,
             );

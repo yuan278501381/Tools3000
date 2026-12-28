@@ -19,21 +19,30 @@ use t3k_hooks::HotkeyManager;
 use t3k_isolation::RuntimeNamespace;
 use t3k_logging::{t3k_debug, t3k_info, t3k_warn};
 use t3k_system::{
-    FastShutdownCallbacks, InputIsolationOutcome, RuntimeCapabilitiesHub,
-    handle_power_changed_isolation, handle_session_changed_isolation,
+    FastShutdownCallbacks, InputIsolationOutcome, PBT_POWER_SETTING_CHANGE,
+    RuntimeCapabilitiesHub, console_display_state_clears_suspend,
+    console_display_state_dismisses_transient_ui, handle_power_changed_isolation,
+    handle_session_changed_isolation, power_suspended_transition, session_locked_transition,
 };
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Power::{
+    HPOWERNOTIFY, POWERBROADCAST_SETTING, RegisterPowerSettingNotification,
+    RegisterSuspendResumeNotification, UnregisterPowerSettingNotification,
+    UnregisterSuspendResumeNotification,
+};
 use windows::Win32::System::RemoteDesktop::{
     NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification, WTSUnRegisterSessionNotification,
 };
+use windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GWLP_USERDATA,
-    GetMessageW, GetWindowLongPtrW, KillTimer, MSG, PostQuitMessage, RegisterClassExW,
-    SetTimer, SetWindowLongPtrW, TranslateMessage, UnregisterClassW, WINDOW_EX_STYLE,
-    WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED,
-    WM_ENDSESSION, WM_HELP, WM_HOTKEY, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_SETTINGCHANGE,
-    WM_SYSCOMMAND, WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSEXW, WS_OVERLAPPED,
+    ChangeWindowMessageFilterEx, CreateWindowExW, DEVICE_NOTIFY_WINDOW_HANDLE, DefWindowProcW,
+    DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetMessageW, GetWindowLongPtrW, KillTimer, MSG,
+    MSGFLT_ALLOW, PostQuitMessage, REGISTER_NOTIFICATION_FLAGS, RegisterClassExW,
+    RegisterWindowMessageW, SetTimer, SetWindowLongPtrW, TranslateMessage, UnregisterClassW,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_DISPLAYCHANGE,
+    WM_DPICHANGED, WM_ENDSESSION, WM_HELP, WM_HOTKEY, WM_POWERBROADCAST, WM_QUERYENDSESSION,
+    WM_SETTINGCHANGE, WM_SYSCOMMAND, WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSEXW, WS_OVERLAPPED,
 };
 use windows::core::PCWSTR;
 
@@ -90,6 +99,12 @@ pub struct HostMessageContext {
     pub on_emergency_input_flush: Option<Arc<dyn Fn() + Send + Sync>>,
     pub on_soft_input_flush: Option<Arc<dyn Fn() + Send + Sync>>,
     pub on_cancel_transient_ui: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// 电源休眠/唤醒状态位跃迁回调（`true` = 进入休眠/睡眠，`false` = 唤醒/亮屏恢复）。
+    pub on_power_suspended_changed: Option<Arc<dyn Fn(bool) + Send + Sync>>,
+    /// 会话锁屏/断开与解锁/登录状态位跃迁回调（`true` = 锁屏/断开，`false` = 解锁/重连回归）。
+    pub on_session_locked_changed: Option<Arc<dyn Fn(bool) + Send + Sync>>,
+    /// 查询当前是否存在活跃手势/触发态残留（供 `PBT_APMRESUME*` 决定是否须应急刷清，避免硬编码 `true` 误刷）。
+    pub has_active_input_state: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     pub on_activate_intent: Option<Arc<dyn Fn(StartupLaunchIntent) + Send + Sync>>,
     pub on_fast_shutdown_detach: Option<Arc<dyn Fn() + Send + Sync>>,
     pub on_fast_shutdown_flush: Option<Arc<dyn Fn() + Send + Sync>>,
@@ -114,16 +129,71 @@ impl HostMessageContext {
 
         match msg {
             WM_POWERBROADCAST => {
+                let power_event = wparam as u32;
+                // Win11 Modern Standby (S0ix) 息屏/亮屏通知：息屏仅撤瞬态浮层绝不锁死钩子，亮屏防御性清 POWER_SUSPENDED
+                if power_event == PBT_POWER_SETTING_CHANGE && lparam != 0 {
+                    let setting = unsafe { &*(lparam as *const POWERBROADCAST_SETTING) };
+                    if setting.PowerSetting == GUID_CONSOLE_DISPLAY_STATE
+                        && setting.DataLength >= 1
+                    {
+                        let display_state = u32::from(setting.Data[0]);
+                        let _ = self.capabilities.refresh();
+                        if console_display_state_dismisses_transient_ui(display_state) {
+                            t3k_info!("检测到显示器息屏 (GUID_CONSOLE_DISPLAY_STATE=0)，清理瞬态浮层");
+                            if let Some(ref f) = self.on_cancel_transient_ui {
+                                f();
+                            }
+                            if let Some(ref f) = self.on_soft_input_flush {
+                                f();
+                            }
+                        } else if console_display_state_clears_suspend(display_state) {
+                            t3k_info!("检测到显示器亮屏 (GUID_CONSOLE_DISPLAY_STATE=1)，防御性恢复输入态");
+                            if let Some(ref f) = self.on_power_suspended_changed {
+                                f(false);
+                            }
+                        }
+                        return HostMessageDispatchResult::Handled {
+                            lresult: 1,
+                            rearm_reconcile_timer_ms: None,
+                            power_isolation: None,
+                            capabilities_refreshed: true,
+                            activate_intent: None,
+                            should_quit_loop: false,
+                        };
+                    }
+                    return HostMessageDispatchResult::Handled {
+                        lresult: 1,
+                        rearm_reconcile_timer_ms: None,
+                        power_isolation: None,
+                        capabilities_refreshed: false,
+                        activate_intent: None,
+                        should_quit_loop: false,
+                    };
+                }
+
+                let mut caps_refreshed = false;
+                if let Some(suspended) = power_suspended_transition(power_event) {
+                    let _ = self.capabilities.refresh();
+                    caps_refreshed = true;
+                    if let Some(ref f) = self.on_power_suspended_changed {
+                        f(suspended);
+                    }
+                }
+
                 let outcome = handle_power_changed_isolation(
-                    wparam as u32,
+                    power_event,
                     || {
+                        let had_active = self
+                            .has_active_input_state
+                            .as_ref()
+                            .is_some_and(|probe| probe());
                         if let Some(ref f) = self.on_cancel_transient_ui {
                             f();
                         }
                         if let Some(ref f) = self.on_soft_input_flush {
                             f();
                         }
-                        true
+                        had_active
                     },
                     || {
                         if let Some(ref f) = self.on_emergency_input_flush {
@@ -135,14 +205,27 @@ impl HostMessageContext {
                     lresult: 1,
                     rearm_reconcile_timer_ms: None,
                     power_isolation: Some(outcome),
-                    capabilities_refreshed: false,
+                    capabilities_refreshed: caps_refreshed,
                     activate_intent: None,
                     should_quit_loop: false,
                 }
             }
             WM_WTSSESSION_CHANGE => {
+                let session_event = wparam as u32;
+                let _ = self.capabilities.refresh();
+                if let Some(locked) = session_locked_transition(session_event) {
+                    if let Some(ref f) = self.on_session_locked_changed {
+                        f(locked);
+                    }
+                    // 解锁/登录/重连回到活跃桌面时，同步防御性清除 POWER_SUSPENDED，杜绝 S0ix/锁屏交叉场景永久静默
+                    if !locked
+                        && let Some(ref f) = self.on_power_suspended_changed
+                    {
+                        f(false);
+                    }
+                }
                 let outcome = handle_session_changed_isolation(
-                    wparam as u32,
+                    session_event,
                     || {
                         if let Some(ref f) = self.on_cancel_transient_ui {
                             f();
@@ -162,7 +245,7 @@ impl HostMessageContext {
                     lresult: 0,
                     rearm_reconcile_timer_ms: None,
                     power_isolation: Some(outcome),
-                    capabilities_refreshed: false,
+                    capabilities_refreshed: true,
                     activate_intent: None,
                     should_quit_loop: false,
                 }
@@ -318,6 +401,35 @@ struct HostWindowInner {
     extensions: RwLock<HostMessageExtensions>,
 }
 
+/// 为 High-IL 隐藏宿主消息窗配置 UIPI 消息白名单，确保 Medium-IL Explorer 与二次启动实例
+/// 发送的托盘消息、任务栏重建广播、激活/退出转发不被 Windows UIPI 内核静默拦截。
+pub fn install_host_uipi_message_filters(hwnd: HWND) -> usize {
+    if hwnd.0.is_null() {
+        return 0;
+    }
+    let taskbar_msg = *TASKBAR_CREATED_MSG.get_or_init(|| {
+        let name = encode_wide_nul(t3k_tray::constants::TASKBAR_CREATED_MESSAGE_NAME);
+        unsafe { RegisterWindowMessageW(PCWSTR(name.as_ptr())) }
+    });
+    let mut allowed = 0usize;
+    let messages = [
+        t3k_tray::constants::WM_TRAYICON,
+        taskbar_msg,
+        WM_COMMAND,
+        WM_TOOLS3000_ACTIVATE,
+        WM_TOOLS3000_QUIT,
+    ];
+    for msg in messages {
+        if msg == 0 {
+            continue;
+        }
+        if unsafe { ChangeWindowMessageFilterEx(hwnd, msg, MSGFLT_ALLOW, None) }.is_ok() {
+            allowed += 1;
+        }
+    }
+    allowed
+}
+
 /// 隐藏宿主消息窗句柄与生命周期封装（零可见顶层消息窗，可完整接收 `WM_POWERBROADCAST` /
 /// `WM_WTSSESSION_CHANGE` / `WM_SETTINGCHANGE` / `WM_DISPLAYCHANGE` / `WM_QUERYENDSESSION` /
 /// `WM_CLIPBOARDUPDATE` / `TaskbarCreated`）。
@@ -326,6 +438,8 @@ pub struct HostMessageWindow {
     class_name: Vec<u16>,
     hinstance: HINSTANCE,
     wts_registered: bool,
+    suspend_resume_notify: Option<HPOWERNOTIFY>,
+    display_power_notify: Option<HPOWERNOTIFY>,
     inner_ptr: *const HostWindowInner,
 }
 
@@ -404,19 +518,49 @@ impl HostMessageWindow {
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, inner_ptr as isize);
         }
 
+        let uipi_allowed = install_host_uipi_message_filters(hwnd);
+
         let wts_registered =
             unsafe { WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION).is_ok() };
         if !wts_registered {
             t3k_warn!("WTSRegisterSessionNotification 注册失败，会话断开事件将跳过");
         }
 
-        t3k_info!("域 1 隐藏宿主消息窗创建成功: class={class_text}");
+        let suspend_resume_notify = unsafe {
+            RegisterSuspendResumeNotification(
+                HANDLE(hwnd.0),
+                REGISTER_NOTIFICATION_FLAGS(DEVICE_NOTIFY_WINDOW_HANDLE.0),
+            )
+            .ok()
+        };
+        if suspend_resume_notify.is_none() {
+            t3k_warn!("RegisterSuspendResumeNotification 注册失败，Modern Standby 唤醒将仅依赖传统广播");
+        }
+
+        let display_power_notify = unsafe {
+            RegisterPowerSettingNotification(
+                HANDLE(hwnd.0),
+                &GUID_CONSOLE_DISPLAY_STATE,
+                REGISTER_NOTIFICATION_FLAGS(DEVICE_NOTIFY_WINDOW_HANDLE.0),
+            )
+            .ok()
+        };
+        if display_power_notify.is_none() {
+            t3k_warn!("RegisterPowerSettingNotification(GUID_CONSOLE_DISPLAY_STATE) 注册失败");
+        }
+
+        t3k_info!(
+            "域 1 隐藏宿主消息窗创建成功: class={class_text}, uipi_allowed={uipi_allowed}, wts={wts_registered}, s0ix_notify={}",
+            suspend_resume_notify.is_some()
+        );
 
         Ok(Self {
             hwnd,
             class_name,
             hinstance,
             wts_registered,
+            suspend_resume_notify,
+            display_power_notify,
             inner_ptr,
         })
     }
@@ -475,6 +619,12 @@ impl Drop for HostMessageWindow {
             unsafe {
                 let _ = KillTimer(Some(self.hwnd), TIMER_ID_HOTKEY_RECONCILE);
                 let _ = KillTimer(Some(self.hwnd), TIMER_ID_FOREGROUND_GUARD);
+                if let Some(h) = self.display_power_notify.take() {
+                    let _ = UnregisterPowerSettingNotification(h);
+                }
+                if let Some(h) = self.suspend_resume_notify.take() {
+                    let _ = UnregisterSuspendResumeNotification(h);
+                }
                 if self.wts_registered {
                     let _ = WTSUnRegisterSessionNotification(self.hwnd);
                 }
@@ -669,6 +819,9 @@ mod tests {
             on_cancel_transient_ui: Some(Arc::new(move || {
                 cancel_ui.fetch_add(1, Ordering::SeqCst);
             })),
+            on_power_suspended_changed: None,
+            on_session_locked_changed: None,
+            has_active_input_state: None,
             on_activate_intent: None,
             on_fast_shutdown_detach: Some(Arc::new(|| {})),
             on_fast_shutdown_flush: Some(Arc::new(|| {})),
@@ -711,7 +864,7 @@ mod tests {
         assert_eq!(soft.load(Ordering::SeqCst), 0);
         assert_eq!(cancel.load(Ordering::SeqCst), 0);
 
-        // 休眠与唤醒均触发隔离复位（休眠时 had_active=true 会同步触发应急刷清）
+        // 休眠无条件应急刷清；唤醒时若无活跃手势残留则仅软复位不误触发应急刷清
         let _ = ctx.handle_message(WM_POWERBROADCAST, PBT_APM_SUSPEND as usize, 0);
         assert_eq!(em.load(Ordering::SeqCst), 1);
         assert_eq!(soft.load(Ordering::SeqCst), 1);
@@ -719,7 +872,7 @@ mod tests {
 
         let _ = ctx.handle_message(WM_POWERBROADCAST, PBT_APM_RESUME_SUSPEND as usize, 0);
         assert_eq!(soft.load(Ordering::SeqCst), 2);
-        assert_eq!(em.load(Ordering::SeqCst), 2);
+        assert_eq!(em.load(Ordering::SeqCst), 1);
 
         // WTS 仅退场断开类刷清，登录类不刷清
         let _ = ctx.handle_message(WM_WTSSESSION_CHANGE, WTS_SESSION_LOGON as usize, 0);
@@ -727,7 +880,86 @@ mod tests {
 
         let _ = ctx.handle_message(WM_WTSSESSION_CHANGE, WTS_CONSOLE_DISCONNECT as usize, 0);
         assert_eq!(soft.load(Ordering::SeqCst), 3);
-        assert_eq!(em.load(Ordering::SeqCst), 3);
+        assert_eq!(em.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn lock_unlock_and_suspend_resume_never_permanently_wedge_input_arbitrator() {
+        use std::sync::atomic::AtomicBool;
+        use t3k_hooks::{InputArbitrator, input_context_bits};
+        use t3k_system::power_policy::{
+            PBT_APM_RESUME_AUTOMATIC, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
+        };
+
+        let arb = Arc::new(InputArbitrator::new(None));
+        let active_gesture = Arc::new(AtomicBool::new(false));
+        let arb_pow = Arc::clone(&arb);
+        let arb_ses = Arc::clone(&arb);
+        let active_probe = Arc::clone(&active_gesture);
+
+        let ctx = HostMessageContext {
+            shutdown: Arc::new(HostShutdownController::new()),
+            capabilities: Arc::new(RuntimeCapabilitiesHub::new_from_host()),
+            domain_sync: Arc::new(ConfigDomainSyncBridge::new()),
+            hotkeys: Arc::new(HotkeyManager::new(Arc::new(NoopHotkeyBackend))),
+            on_emergency_input_flush: Some(Arc::new(|| {})),
+            on_soft_input_flush: Some(Arc::new(|| {})),
+            on_cancel_transient_ui: Some(Arc::new(|| {})),
+            on_power_suspended_changed: Some(Arc::new(move |suspended| {
+                arb_pow.set_context_bit(input_context_bits::POWER_SUSPENDED, suspended);
+            })),
+            on_session_locked_changed: Some(Arc::new(move |locked| {
+                arb_ses.set_context_bit(input_context_bits::SESSION_LOCKED, locked);
+            })),
+            has_active_input_state: Some(Arc::new(move || active_probe.load(Ordering::Acquire))),
+            on_activate_intent: None,
+            on_fast_shutdown_detach: None,
+            on_fast_shutdown_flush: None,
+            fast_shutdown_terminate_override: None,
+        };
+
+        // 1. 锁屏 -> 解锁：SESSION_LOCKED 必须先置位再归零，POWER_SUSPENDED 绝不被误置位
+        let _ = ctx.handle_message(WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK as usize, 0);
+        assert!(arb.is_silenced(input_context_bits::SESSION_LOCKED));
+        assert!(!arb.is_silenced(input_context_bits::POWER_SUSPENDED));
+
+        let _ = ctx.handle_message(WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK as usize, 0);
+        assert!(!arb.is_silenced(input_context_bits::SESSION_LOCKED));
+        assert!(!arb.is_silenced(input_context_bits::POWER_SUSPENDED));
+
+        // 2. 休眠 -> 唤醒（即便唤醒瞬间有活跃手势触发应急刷清）：POWER_SUSPENDED 必须恢复为 false
+        active_gesture.store(true, Ordering::Release);
+        let _ = ctx.handle_message(WM_POWERBROADCAST, PBT_APM_SUSPEND as usize, 0);
+        assert!(arb.is_silenced(input_context_bits::POWER_SUSPENDED));
+
+        let _ = ctx.handle_message(WM_POWERBROADCAST, PBT_APM_RESUME_AUTOMATIC as usize, 0);
+        assert!(!arb.is_silenced(input_context_bits::POWER_SUSPENDED));
+
+        // 3. Modern Standby 息屏 (Data=0) 不锁死钩子，亮屏 (Data=1) 防御性清除 POWER_SUSPENDED
+        let setting_off = POWERBROADCAST_SETTING {
+            PowerSetting: GUID_CONSOLE_DISPLAY_STATE,
+            DataLength: 1,
+            Data: [0],
+        };
+        let _ = ctx.handle_message(
+            WM_POWERBROADCAST,
+            PBT_POWER_SETTING_CHANGE as usize,
+            (&setting_off as *const POWERBROADCAST_SETTING) as isize,
+        );
+        assert!(!arb.is_silenced(input_context_bits::POWER_SUSPENDED));
+
+        arb.set_context_bit(input_context_bits::POWER_SUSPENDED, true);
+        let setting_on = POWERBROADCAST_SETTING {
+            PowerSetting: GUID_CONSOLE_DISPLAY_STATE,
+            DataLength: 1,
+            Data: [1],
+        };
+        let _ = ctx.handle_message(
+            WM_POWERBROADCAST,
+            PBT_POWER_SETTING_CHANGE as usize,
+            (&setting_on as *const POWERBROADCAST_SETTING) as isize,
+        );
+        assert!(!arb.is_silenced(input_context_bits::POWER_SUSPENDED));
     }
 
     #[test]
@@ -800,6 +1032,9 @@ mod tests {
             on_emergency_input_flush: None,
             on_soft_input_flush: None,
             on_cancel_transient_ui: None,
+            on_power_suspended_changed: None,
+            on_session_locked_changed: None,
+            has_active_input_state: None,
             on_activate_intent: None,
             on_fast_shutdown_detach: None,
             on_fast_shutdown_flush: None,
@@ -855,6 +1090,8 @@ mod tests {
 
         let got = observed.lock().unwrap().clone();
         assert_eq!(got, vec![(true, host_tid), (false, host_tid)]);
+        // 实机校验 High-IL UIPI 白名单放行（含 WM_TRAYICON / TaskbarCreated / WM_COMMAND / ACTIVATE / QUIT）
+        assert_eq!(install_host_uipi_message_filters(win.hwnd()), 5);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

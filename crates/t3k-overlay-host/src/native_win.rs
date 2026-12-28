@@ -444,12 +444,19 @@ pub fn ensure_layered_popup_window(
         let flags = if cfg!(test) {
             SWP_NOACTIVATE | SWP_NOZORDER
         } else if no_activate {
-            SWP_NOACTIVATE | SWP_SHOWWINDOW
+            SWP_NOACTIVATE
+                | SWP_SHOWWINDOW
+                | windows::Win32::UI::WindowsAndMessaging::SWP_NOOWNERZORDER
         } else {
-            SWP_SHOWWINDOW
+            SWP_SHOWWINDOW | windows::Win32::UI::WindowsAndMessaging::SWP_NOOWNERZORDER
+        };
+        let insert_after = if cfg!(test) {
+            None
+        } else {
+            Some(windows::Win32::UI::WindowsAndMessaging::HWND_TOPMOST)
         };
         unsafe {
-            let _ = SetWindowPos(hwnd, None, rect.left, rect.top, w, h, flags);
+            let _ = SetWindowPos(hwnd, insert_after, rect.left, rect.top, w, h, flags);
         }
         hwnd
     };

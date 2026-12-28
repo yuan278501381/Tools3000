@@ -273,19 +273,19 @@ fn run_message_loop(
         }
         let has_live_pins = crate::capture::pin_windows::live_pin_count() > 0;
         let gesture_engine = crate::overlays::gesture_hotzone::GestureRenderEngine::global();
-        let gesture_active = gesture_engine.is_visible();
+        let gesture_active = gesture_engine.has_active_or_pending_work();
         if !standalone_locksmith
             && !gesture_active
             && should_purge_idle_and_exit(ts, IDLE_PURGE_GRACE_MS, has_live_pins)
         {
             if gesture_engine.is_keep_warm() {
-                if !cold_trimmed_for_warm_idle {
-                    on_all_windows_closed_cold_path();
+                if !cold_trimmed_for_warm_idle
+                    && gesture_engine.try_run_cold_trim_if_idle(on_all_windows_closed_cold_path)
+                {
                     cold_trimmed_for_warm_idle = true;
                     t3k_info!("手势轻待命模式：已执行冷路径显存与工作集修剪，保持低占待机（0% CPU）");
                 }
-            } else {
-                on_all_windows_closed_cold_path();
+            } else if gesture_engine.try_run_cold_trim_if_idle(on_all_windows_closed_cold_path) {
                 t3k_info!("全部原生窗口关闭且满足闲置门禁，已执行冷路径内存修剪并优雅退场");
                 break;
             }

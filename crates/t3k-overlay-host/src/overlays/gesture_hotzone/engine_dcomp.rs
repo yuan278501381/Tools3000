@@ -23,40 +23,20 @@ use std::time::{Duration, Instant};
 
 use t3k_gesture::{
     DEFAULT_PULSE_FADE_MS, DEFAULT_PULSE_HOLD_MS, DEFAULT_TRAIL_FADE_HOLD_MS,
-    DEFAULT_TRAIL_FADE_OUT_MS, GestureHudPosition, LocalTrailViewportPlan, SPEECHLESS_FADE_HOLD_MS,
-    SPEECHLESS_FADE_OUT_MS, ScreenRect, TrackPoint, compute_fullscreen_avoidance_span,
-    compute_gesture_hud_center, gesture_fade_alpha, gesture_fade_should_finish,
-    gesture_should_interpolate_cursor_tip, gesture_success_pulse_intensity,
-    is_gesture_speechless_marker, plan_local_trail_viewport, should_show_gesture_result_toast,
+    DEFAULT_TRAIL_FADE_OUT_MS, SPEECHLESS_FADE_HOLD_MS, SPEECHLESS_FADE_OUT_MS, ScreenRect,
+    TrackPoint, compute_fullscreen_avoidance_span, compute_gesture_hud_center, gesture_fade_alpha,
+    gesture_fade_should_finish, gesture_should_interpolate_cursor_tip,
+    gesture_success_pulse_intensity, is_gesture_speechless_marker,
+    should_show_gesture_result_toast,
 };
-use t3k_graphics::{PointF, RectI, SharedGpuContext};
+use t3k_graphics::{PointF, RectI};
 use t3k_logging::{t3k_info, t3k_warn};
 use windows::Win32::Foundation::{
     CloseHandle, FreeLibrary, HANDLE, HWND, LPARAM, LRESULT, POINT, WPARAM,
 };
-use windows::Win32::Graphics::Direct2D::Common::{
-    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
-};
-use windows::Win32::Graphics::Direct2D::{
-    D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
-    D2D1_DEVICE_CONTEXT_OPTIONS_NONE, ID2D1Bitmap1, ID2D1DeviceContext, ID2D1RenderTarget,
-};
-use windows::Win32::Graphics::DirectComposition::{
-    IDCompositionDevice, IDCompositionEffectGroup, IDCompositionSurface, IDCompositionTarget,
-    IDCompositionVisual,
-};
 use windows::Win32::Graphics::Dwm::{
     DWM_WINDOW_CORNER_PREFERENCE, DWMWA_TRANSITIONS_FORCEDISABLED,
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmFlush, DwmSetWindowAttribute,
-};
-use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
-};
-use windows::Win32::Graphics::Dxgi::{
-    DXGI_PRESENT, DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1,
-    DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT, DXGI_SWAP_EFFECT,
-    DXGI_SWAP_EFFECT_FLIP_DISCARD, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
-    DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIDevice3, IDXGISurface, IDXGISwapChain1, IDXGISwapChain2,
 };
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::System::LibraryLoader::{
@@ -64,7 +44,6 @@ use windows::Win32::System::LibraryLoader::{
 };
 use windows::Win32::System::Threading::{
     CreateEventW, GetCurrentThread, SetEvent, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
-    WaitForSingleObject,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos,
@@ -73,25 +52,26 @@ use windows::Win32::UI::WindowsAndMessaging::{
     RegisterClassExW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
     SM_YVIRTUALSCREEN, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
     SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetPropW, SetWindowDisplayAffinity, SetWindowPos,
-    ShowWindow, TranslateMessage, WDA_NONE, WM_CLOSE, WM_DISPLAYCHANGE, WM_DPICHANGED,
-    WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_NCHITTEST, WM_PAINT, WM_QUIT, WNDCLASSEXW, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT, WS_POPUP,
+    ShowWindow, TranslateMessage, WDA_NONE, WINDOW_EX_STYLE, WM_CLOSE, WM_DISPLAYCHANGE,
+    WM_DPICHANGED, WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_NCHITTEST, WM_PAINT, WM_QUIT, WNDCLASSEXW,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
 };
-use windows::core::{Interface, PCWSTR, s};
-use windows_numerics::Matrix3x2;
+use windows::core::{PCWSTR, s};
 
 use crate::native_win::{
     ensure_layered_popup_window, hide_native_window, now_epoch_ms, present_layered_d2d_window,
 };
 use crate::overlay_i18n::OverlayI18n;
+use crate::overlays::gesture_hotzone::dcomp_compositor::{
+    DCompCompositorState, DeferredTrailCleanup, GESTURE_OVERLAY_EXCLUDE_FROM_CAPTURE,
+    clamp_layered_fallback_rect_avoiding_fullscreen,
+    normalize_gesture_compositor_overlay_ex_style, normalize_gesture_layered_fallback_ex_style,
+};
 use crate::overlays::gesture_hotzone::pacer::{NativeGesturePacer, PacerPhase};
 use crate::overlays::gesture_hotzone::trail_render::{
-    GestureTrailVisualStyle, RESULT_CARD_FONT_SIZE_DIP, draw_hud_card_v1725,
-    draw_trail_geometry_v1725, measure_result_card_box_size, resolve_trail_rgb,
+    GestureTrailVisualStyle, draw_hud_card_v1725, draw_trail_geometry_v1725, resolve_trail_rgb,
 };
-use crate::overlays::shared_ui::overlay_text_format;
-use crate::render::d2d::{SharedGraphics, TextAlign, TextParaAlign, TextWeight};
+use crate::render::d2d::SharedGraphics;
 use crate::surface_host::{mark_layered_window_visible, mark_window_hidden};
 use crate::theme_sync::OverlayThemeHub;
 
@@ -305,6 +285,10 @@ pub struct GestureRenderEngine {
     wake_event_raw: AtomicU64,
     running: Arc<AtomicBool>,
     visible: Arc<AtomicBool>,
+    /// 覆盖已入队（尚未 Commit 首帧）/ 正在绘制 / 正在淡出全生命周期，杜绝 25s 冷修剪在首帧前误打断 D2D 管线。
+    active_or_pending: Arc<AtomicBool>,
+    /// 协调 P3 主循环冷路径 `trim_cold_path` 与独立渲染线程帧提交的零竞争互斥门禁（主循环仅 `try_lock` 绝不阻塞渲染）。
+    cold_trim_gate: Arc<Mutex<()>>,
     keep_warm: Arc<AtomicBool>,
     started: AtomicBool,
     thread_handle: Mutex<Option<thread::JoinHandle<()>>>,
@@ -313,19 +297,51 @@ pub struct GestureRenderEngine {
 impl GestureRenderEngine {
     pub fn global() -> &'static Self {
         static INST: OnceLock<GestureRenderEngine> = OnceLock::new();
-        INST.get_or_init(|| Self {
+        INST.get_or_init(Self::new_unstarted)
+    }
+
+    fn new_unstarted() -> Self {
+        Self {
             queue: Arc::new((Mutex::new(SharedQueueState::default()), Condvar::new())),
             wake_event_raw: AtomicU64::new(0),
             running: Arc::new(AtomicBool::new(false)),
             visible: Arc::new(AtomicBool::new(false)),
+            active_or_pending: Arc::new(AtomicBool::new(false)),
+            cold_trim_gate: Arc::new(Mutex::new(())),
             keep_warm: Arc::new(AtomicBool::new(false)),
             started: AtomicBool::new(false),
             thread_handle: Mutex::new(None),
-        })
+        }
     }
 
+    #[allow(dead_code)]
     pub fn is_visible(&self) -> bool {
         self.visible.load(Ordering::Acquire)
+    }
+
+    /// 精确判定手势渲染引擎是否存在任意活跃或待提交工作（已入队未 Commit、绘制中、淡出中或窗体可见）。
+    pub fn has_active_or_pending_work(&self) -> bool {
+        if self.visible.load(Ordering::Acquire) || self.active_or_pending.load(Ordering::Acquire) {
+            return true;
+        }
+        let (lock, _) = &*self.queue;
+        lock.try_lock().map_or(true, |g| !g.cmds.is_empty())
+    }
+
+    /// 仅当手势渲染线程严格处于空闲（未在提交 GPU 帧且无待处理指令）时才执行冷路径修剪/退场回调；
+    /// 若恰逢起笔瞬间则毫秒退让返回 `false`，彻底根除 `ClearState()`/`ClearResources(0)` 跨线程并发竞态。
+    pub fn try_run_cold_trim_if_idle<F>(&self, f: F) -> bool
+    where
+        F: FnOnce(),
+    {
+        let Ok(_gate) = self.cold_trim_gate.try_lock() else {
+            return false;
+        };
+        if self.has_active_or_pending_work() {
+            return false;
+        }
+        f();
+        true
     }
 
     pub fn is_keep_warm(&self) -> bool {
@@ -346,9 +362,18 @@ impl GestureRenderEngine {
         let queue = Arc::clone(&self.queue);
         let running = Arc::clone(&self.running);
         let visible = Arc::clone(&self.visible);
+        let active_or_pending = Arc::clone(&self.active_or_pending);
+        let cold_trim_gate = Arc::clone(&self.cold_trim_gate);
         let builder = thread::Builder::new().name("t3k-gesture-render".to_string());
         match builder.spawn(move || {
-            run_gesture_render_thread(queue, running, visible, HANDLE(wake_raw as usize as *mut c_void));
+            run_gesture_render_thread(
+                queue,
+                running,
+                visible,
+                active_or_pending,
+                cold_trim_gate,
+                HANDLE(wake_raw as usize as *mut c_void),
+            );
             if wake_raw != 0 {
                 unsafe {
                     let _ = CloseHandle(HANDLE(wake_raw as usize as *mut c_void));
@@ -371,6 +396,14 @@ impl GestureRenderEngine {
     pub fn send(&self, cmd: GestureRenderCmd) {
         if let GestureRenderCmd::Configure { keep_warm, .. } = &cmd {
             self.keep_warm.store(*keep_warm, Ordering::Release);
+        }
+        if matches!(
+            cmd,
+            GestureRenderCmd::Begin { .. }
+                | GestureRenderCmd::Points { .. }
+                | GestureRenderCmd::End { .. }
+        ) {
+            self.active_or_pending.store(true, Ordering::Release);
         }
         if !matches!(cmd, GestureRenderCmd::Shutdown) {
             self.ensure_started();
@@ -441,883 +474,6 @@ impl GestureRenderEngine {
                 let _ = SetEvent(HANDLE(raw as usize as *mut c_void));
             }
         }
-    }
-}
-
-// ── DirectComposition + 局部滞回 DXGI Flip SwapChain 硬件合成状态 ─────────────
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TrailSurfaceTier {
-    None,
-    FlipWaitable,
-    FlipSequential,
-    DcompSurface,
-}
-
-#[derive(Default)]
-struct DeferredTrailCleanup {
-    old_swap_chain: Option<IDXGISwapChain1>,
-    old_waitable: HANDLE,
-    old_dcomp_surface: Option<IDCompositionSurface>,
-}
-
-impl DeferredTrailCleanup {
-    fn release(&mut self) {
-        if !self.old_waitable.is_invalid() && !self.old_waitable.0.is_null() {
-            unsafe {
-                let _ = CloseHandle(self.old_waitable);
-            }
-            self.old_waitable = HANDLE::default();
-        }
-        self.old_swap_chain = None;
-        self.old_dcomp_surface = None;
-    }
-}
-
-impl Drop for DeferredTrailCleanup {
-    fn drop(&mut self) {
-        self.release();
-    }
-}
-
-struct DCompCompositorState {
-    dcomp_device: IDCompositionDevice,
-    _target: IDCompositionTarget,
-    _root_visual: IDCompositionVisual,
-    trail_visual: IDCompositionVisual,
-    toast_visual: IDCompositionVisual,
-    trail_effect: Option<IDCompositionEffectGroup>,
-    toast_effect: Option<IDCompositionEffectGroup>,
-    d2d_context: ID2D1DeviceContext,
-    dxgi_factory: windows::Win32::Graphics::Dxgi::IDXGIFactory2,
-    d3d_device: windows::Win32::Graphics::Direct3D11::ID3D11Device,
-    max_texture_dim: i32,
-    // 局部滞回轨迹表面
-    trail_swap_chain: Option<IDXGISwapChain1>,
-    trail_waitable: HANDLE,
-    trail_dcomp_surface: Option<IDCompositionSurface>,
-    trail_tier: TrailSurfaceTier,
-    trail_vp_x: i32,
-    trail_vp_y: i32,
-    trail_vp_w: i32,
-    trail_vp_h: i32,
-    trail_bound: bool,
-    // 独立双缓冲 HUD 卡片表面
-    toast_front: Option<IDCompositionSurface>,
-    toast_back: Option<IDCompositionSurface>,
-    toast_w: i32,
-    toast_h: i32,
-    last_toast_origin_x: i32,
-    last_toast_origin_y: i32,
-    has_allocated_surfaces: bool,
-}
-
-impl DCompCompositorState {
-    fn try_create(hwnd: HWND) -> Result<Self, String> {
-        let gpu = SharedGpuContext::global();
-        let bundle = gpu
-            .acquire_d2d_device()
-            .map_err(|e| format!("acquire_d2d_device: {e}"))?;
-        if bundle.is_warp() {
-            return Err("WARP adapter detected; use layered fallback".to_string());
-        }
-        let dcomp_device = gpu
-            .acquire_dcomposition_device()
-            .map_err(|e| format!("acquire_dcomposition_device: {e}"))?;
-        let d2d_context = unsafe {
-            bundle
-                .d2d_device
-                .CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)
-                .map_err(|e| format!("CreateDeviceContext: {e}"))?
-        };
-        unsafe {
-            d2d_context.SetDpi(96.0, 96.0);
-        }
-
-        let target = unsafe {
-            dcomp_device
-                .CreateTargetForHwnd(hwnd, true)
-                .map_err(|e| format!("CreateTargetForHwnd: {e}"))?
-        };
-        let root_visual = unsafe {
-            dcomp_device
-                .CreateVisual()
-                .map_err(|e| format!("CreateVisual(root): {e}"))?
-        };
-        let trail_visual = unsafe {
-            dcomp_device
-                .CreateVisual()
-                .map_err(|e| format!("CreateVisual(trail): {e}"))?
-        };
-        let toast_visual = unsafe {
-            dcomp_device
-                .CreateVisual()
-                .map_err(|e| format!("CreateVisual(toast): {e}"))?
-        };
-        unsafe {
-            root_visual
-                .AddVisual(&trail_visual, false, None)
-                .map_err(|e| format!("AddVisual(trail): {e}"))?;
-            root_visual
-                .AddVisual(&toast_visual, true, &trail_visual)
-                .map_err(|e| format!("AddVisual(toast): {e}"))?;
-            target
-                .SetRoot(&root_visual)
-                .map_err(|e| format!("SetRoot: {e}"))?;
-        }
-
-        let trail_effect = unsafe { dcomp_device.CreateEffectGroup().ok() };
-        if let Some(ref eff) = trail_effect {
-            unsafe {
-                let _ = eff.SetOpacity2(1.0);
-                let _ = trail_visual.SetEffect(eff);
-            }
-        }
-        let toast_effect = unsafe { dcomp_device.CreateEffectGroup().ok() };
-        if let Some(ref eff) = toast_effect {
-            unsafe {
-                let _ = eff.SetOpacity2(0.0);
-                let _ = toast_visual.SetEffect(eff);
-            }
-        }
-        unsafe {
-            let _ = dcomp_device.Commit();
-        }
-
-        Ok(Self {
-            dcomp_device,
-            _target: target,
-            _root_visual: root_visual,
-            trail_visual,
-            toast_visual,
-            trail_effect,
-            toast_effect,
-            d2d_context,
-            dxgi_factory: bundle.dxgi_factory,
-            d3d_device: bundle.d3d_device,
-            max_texture_dim: 16384,
-            trail_swap_chain: None,
-            trail_waitable: HANDLE::default(),
-            trail_dcomp_surface: None,
-            trail_tier: TrailSurfaceTier::None,
-            trail_vp_x: 0,
-            trail_vp_y: 0,
-            trail_vp_w: 0,
-            trail_vp_h: 0,
-            trail_bound: false,
-            toast_front: None,
-            toast_back: None,
-            toast_w: 0,
-            toast_h: 0,
-            last_toast_origin_x: i32::MIN,
-            last_toast_origin_y: i32::MIN,
-            has_allocated_surfaces: false,
-        })
-    }
-
-    fn create_offscreen_swap_chain(
-        &self,
-        width: i32,
-        height: i32,
-    ) -> Option<(IDXGISwapChain1, HANDLE, TrailSurfaceTier)> {
-        let safe_w = width.clamp(1, self.max_texture_dim) as u32;
-        let safe_h = height.clamp(1, self.max_texture_dim) as u32;
-        let try_create = |effect: DXGI_SWAP_EFFECT, flags: u32, mut tier: TrailSurfaceTier| {
-            let desc = DXGI_SWAP_CHAIN_DESC1 {
-                Width: safe_w,
-                Height: safe_h,
-                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                Stereo: false.into(),
-                SampleDesc: DXGI_SAMPLE_DESC {
-                    Count: 1,
-                    Quality: 0,
-                },
-                BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
-                BufferCount: 2,
-                Scaling: DXGI_SCALING_STRETCH,
-                SwapEffect: effect,
-                AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
-                Flags: flags,
-            };
-            let sc = unsafe {
-                self.dxgi_factory
-                    .CreateSwapChainForComposition(&self.d3d_device, &desc, None)
-                    .ok()?
-            };
-            let mut waitable = HANDLE::default();
-            if tier == TrailSurfaceTier::FlipWaitable {
-                if let Ok(sc2) = sc.cast::<IDXGISwapChain2>() {
-                    unsafe {
-                        let _ = sc2.SetMaximumFrameLatency(1);
-                        waitable = sc2.GetFrameLatencyWaitableObject();
-                    }
-                }
-                if waitable.is_invalid() || waitable.0.is_null() {
-                    tier = TrailSurfaceTier::FlipSequential;
-                }
-            }
-            Some((sc, waitable, tier))
-        };
-
-        try_create(
-            DXGI_SWAP_EFFECT_FLIP_DISCARD,
-            DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT.0 as u32,
-            TrailSurfaceTier::FlipWaitable,
-        )
-        .or_else(|| {
-            try_create(
-                DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
-                0,
-                TrailSurfaceTier::FlipSequential,
-            )
-        })
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn render_trail_to_swap_chain(
-        &self,
-        gfx: &SharedGraphics,
-        sc: &IDXGISwapChain1,
-        waitable: HANDLE,
-        origin_x: i32,
-        origin_y: i32,
-        points: &[TrackPoint],
-        dpi_scale: f32,
-        trail_rgb: (f32, f32, f32),
-        is_light: bool,
-        is_high_contrast: bool,
-        style: &GestureTrailVisualStyle,
-        is_recognized: bool,
-        fade_alpha: f32,
-    ) -> bool {
-        if !waitable.is_invalid() && !waitable.0.is_null() {
-            unsafe {
-                let _ = WaitForSingleObject(waitable, 16);
-            }
-        }
-        let Ok(back_buf) = (unsafe { sc.GetBuffer::<IDXGISurface>(0) }) else {
-            return false;
-        };
-        let bp = D2D1_BITMAP_PROPERTIES1 {
-            pixelFormat: D2D1_PIXEL_FORMAT {
-                format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-            },
-            dpiX: 96.0,
-            dpiY: 96.0,
-            bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
-            ..Default::default()
-        };
-        let Ok(target_bmp): Result<ID2D1Bitmap1, _> =
-            (unsafe { self.d2d_context.CreateBitmapFromDxgiSurface(&back_buf, Some(&bp)) })
-        else {
-            return false;
-        };
-        let rt: ID2D1RenderTarget = match self.d2d_context.cast() {
-            Ok(r) => r,
-            Err(_) => return false,
-        };
-        unsafe {
-            self.d2d_context.SetTarget(&target_bmp);
-            self.d2d_context.BeginDraw();
-            self.d2d_context.SetTransform(&Matrix3x2::identity());
-            self.d2d_context.Clear(Some(&D2D1_COLOR_F {
-                r: 0.0,
-                g: 0.0,
-                b: 0.0,
-                a: 0.0,
-            }));
-        }
-        draw_trail_geometry_v1725(
-            gfx,
-            &rt,
-            points,
-            (origin_x, origin_y),
-            dpi_scale,
-            trail_rgb,
-            is_light,
-            is_high_contrast,
-            style.line_width_dip,
-            style.outline_width_dip,
-            is_recognized,
-            fade_alpha,
-        );
-        let end_ok = unsafe { self.d2d_context.EndDraw(None, None).is_ok() };
-        unsafe {
-            self.d2d_context.SetTarget(None);
-        }
-        drop(target_bmp);
-        drop(back_buf);
-        if !end_ok {
-            return false;
-        }
-        unsafe { sc.Present(0, DXGI_PRESENT(0)).is_ok() }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn render_trail_to_dcomp_surface(
-        &self,
-        gfx: &SharedGraphics,
-        surface: &IDCompositionSurface,
-        origin_x: i32,
-        origin_y: i32,
-        points: &[TrackPoint],
-        dpi_scale: f32,
-        trail_rgb: (f32, f32, f32),
-        is_light: bool,
-        is_high_contrast: bool,
-        style: &GestureTrailVisualStyle,
-        is_recognized: bool,
-        fade_alpha: f32,
-    ) -> bool {
-        let mut offset = POINT::default();
-        let dxgi_surf: IDXGISurface = match unsafe { surface.BeginDraw(None, &mut offset) } {
-            Ok(s) => s,
-            Err(_) => return false,
-        };
-        let bp = D2D1_BITMAP_PROPERTIES1 {
-            pixelFormat: D2D1_PIXEL_FORMAT {
-                format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-            },
-            dpiX: 96.0,
-            dpiY: 96.0,
-            bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
-            ..Default::default()
-        };
-        let target_bmp = unsafe {
-            self.d2d_context
-                .CreateBitmapFromDxgiSurface(&dxgi_surf, Some(&bp))
-        };
-        let Ok(target_bmp) = target_bmp else {
-            drop(dxgi_surf);
-            unsafe {
-                let _ = surface.EndDraw();
-            }
-            return false;
-        };
-        let rt: ID2D1RenderTarget = match self.d2d_context.cast() {
-            Ok(r) => r,
-            Err(_) => {
-                drop(target_bmp);
-                drop(dxgi_surf);
-                unsafe {
-                    let _ = surface.EndDraw();
-                }
-                return false;
-            }
-        };
-        unsafe {
-            self.d2d_context.SetTarget(&target_bmp);
-            self.d2d_context.BeginDraw();
-            self.d2d_context
-                .SetTransform(&Matrix3x2::translation(offset.x as f32, offset.y as f32));
-            self.d2d_context.Clear(Some(&D2D1_COLOR_F {
-                r: 0.0,
-                g: 0.0,
-                b: 0.0,
-                a: 0.0,
-            }));
-        }
-        draw_trail_geometry_v1725(
-            gfx,
-            &rt,
-            points,
-            (origin_x, origin_y),
-            dpi_scale,
-            trail_rgb,
-            is_light,
-            is_high_contrast,
-            style.line_width_dip,
-            style.outline_width_dip,
-            is_recognized,
-            fade_alpha,
-        );
-        let end_ok = unsafe { self.d2d_context.EndDraw(None, None).is_ok() };
-        unsafe {
-            self.d2d_context.SetTarget(None);
-        }
-        drop(target_bmp);
-        drop(dxgi_surf);
-        unsafe {
-            let _ = surface.EndDraw();
-        }
-        end_ok
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn render_trail_atomic(
-        &mut self,
-        gfx: &SharedGraphics,
-        bounds: (i32, i32, i32, i32),
-        virt: ScreenRect,
-        live_stroke: bool,
-        points: &[TrackPoint],
-        dpi_scale: f32,
-        trail_rgb: (f32, f32, f32),
-        is_light: bool,
-        is_high_contrast: bool,
-        style: &GestureTrailVisualStyle,
-        is_recognized: bool,
-        dcomp_tree_dirty: &mut bool,
-        deferred: &mut DeferredTrailCleanup,
-    ) -> bool {
-        let has_any = self.trail_swap_chain.is_some() || self.trail_dcomp_surface.is_some();
-        let plan: LocalTrailViewportPlan = plan_local_trail_viewport(
-            bounds.0,
-            bounds.1,
-            bounds.2,
-            bounds.3,
-            self.trail_vp_x,
-            self.trail_vp_y,
-            self.trail_vp_w,
-            self.trail_vp_h,
-            has_any,
-            self.trail_bound,
-            live_stroke,
-            virt.left,
-            virt.top,
-            virt.width(),
-            virt.height(),
-            self.max_texture_dim,
-        );
-
-        // 分支 A：离屏新建 -> 绘制首帧 Present -> 同事务原子更新 SetOffset + SetContent -> Commit 后延后释放旧表
-        if plan.requires_surface_replace {
-            if let Some((new_sc, new_waitable, new_tier)) =
-                self.create_offscreen_swap_chain(plan.width, plan.height)
-            {
-                if self.render_trail_to_swap_chain(
-                    gfx,
-                    &new_sc,
-                    new_waitable,
-                    plan.x,
-                    plan.y,
-                    points,
-                    dpi_scale,
-                    trail_rgb,
-                    is_light,
-                    is_high_contrast,
-                    style,
-                    is_recognized,
-                    1.0,
-                ) {
-                    deferred.old_swap_chain = self.trail_swap_chain.take();
-                    deferred.old_waitable = self.trail_waitable;
-                    deferred.old_dcomp_surface = self.trail_dcomp_surface.take();
-
-                    self.trail_swap_chain = Some(new_sc);
-                    self.trail_waitable = new_waitable;
-                    self.trail_tier = new_tier;
-                    self.trail_vp_x = plan.x;
-                    self.trail_vp_y = plan.y;
-                    self.trail_vp_w = plan.width;
-                    self.trail_vp_h = plan.height;
-                    unsafe {
-                        let _ = self.trail_visual.SetOffsetX2((plan.x - virt.left) as f32);
-                        let _ = self.trail_visual.SetOffsetY2((plan.y - virt.top) as f32);
-                        if let Some(ref sc) = self.trail_swap_chain {
-                            let _ = self.trail_visual.SetContent(sc);
-                        }
-                    }
-                    self.trail_bound = true;
-                    self.has_allocated_surfaces = true;
-                    *dcomp_tree_dirty = true;
-                    return true;
-                }
-                if !new_waitable.is_invalid() && !new_waitable.0.is_null() {
-                    unsafe {
-                        let _ = CloseHandle(new_waitable);
-                    }
-                }
-            }
-
-            // Tier 3 降级：IDCompositionSurface
-            let Ok(new_surf) = (unsafe {
-                self.dcomp_device.CreateSurface(
-                    plan.width.max(1) as u32,
-                    plan.height.max(1) as u32,
-                    DXGI_FORMAT_B8G8R8A8_UNORM,
-                    DXGI_ALPHA_MODE_PREMULTIPLIED,
-                )
-            }) else {
-                return false;
-            };
-            if !self.render_trail_to_dcomp_surface(
-                gfx,
-                &new_surf,
-                plan.x,
-                plan.y,
-                points,
-                dpi_scale,
-                trail_rgb,
-                is_light,
-                is_high_contrast,
-                style,
-                is_recognized,
-                1.0,
-            ) {
-                return false;
-            }
-            deferred.old_swap_chain = self.trail_swap_chain.take();
-            deferred.old_waitable = self.trail_waitable;
-            self.trail_waitable = HANDLE::default();
-            deferred.old_dcomp_surface = self.trail_dcomp_surface.take();
-
-            self.trail_dcomp_surface = Some(new_surf);
-            self.trail_tier = TrailSurfaceTier::DcompSurface;
-            self.trail_vp_x = plan.x;
-            self.trail_vp_y = plan.y;
-            self.trail_vp_w = plan.width;
-            self.trail_vp_h = plan.height;
-            unsafe {
-                let _ = self.trail_visual.SetOffsetX2((plan.x - virt.left) as f32);
-                let _ = self.trail_visual.SetOffsetY2((plan.y - virt.top) as f32);
-                if let Some(ref sf) = self.trail_dcomp_surface {
-                    let _ = self.trail_visual.SetContent(sf);
-                }
-            }
-            self.trail_bound = true;
-            self.has_allocated_surfaces = true;
-            *dcomp_tree_dirty = true;
-            return true;
-        }
-
-        // 分支 B：稳态零重建复用
-        if let Some(ref sc) = self.trail_swap_chain {
-            if !self.render_trail_to_swap_chain(
-                gfx,
-                sc,
-                self.trail_waitable,
-                plan.x,
-                plan.y,
-                points,
-                dpi_scale,
-                trail_rgb,
-                is_light,
-                is_high_contrast,
-                style,
-                is_recognized,
-                1.0,
-            ) {
-                return false;
-            }
-            if plan.requires_offset_or_bind_commit {
-                self.trail_vp_x = plan.x;
-                self.trail_vp_y = plan.y;
-                unsafe {
-                    let _ = self.trail_visual.SetOffsetX2((plan.x - virt.left) as f32);
-                    let _ = self.trail_visual.SetOffsetY2((plan.y - virt.top) as f32);
-                    let _ = self.trail_visual.SetContent(sc);
-                }
-                self.trail_bound = true;
-                *dcomp_tree_dirty = true;
-            }
-            return true;
-        }
-
-        if let Some(ref sf) = self.trail_dcomp_surface {
-            if !self.render_trail_to_dcomp_surface(
-                gfx,
-                sf,
-                plan.x,
-                plan.y,
-                points,
-                dpi_scale,
-                trail_rgb,
-                is_light,
-                is_high_contrast,
-                style,
-                is_recognized,
-                1.0,
-            ) {
-                return false;
-            }
-            if plan.requires_offset_or_bind_commit {
-                self.trail_vp_x = plan.x;
-                self.trail_vp_y = plan.y;
-                unsafe {
-                    let _ = self.trail_visual.SetOffsetX2((plan.x - virt.left) as f32);
-                    let _ = self.trail_visual.SetOffsetY2((plan.y - virt.top) as f32);
-                    let _ = self.trail_visual.SetContent(sf);
-                }
-                self.trail_bound = true;
-            }
-            *dcomp_tree_dirty = true;
-            return true;
-        }
-        false
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn render_toast(
-        &mut self,
-        gfx: &SharedGraphics,
-        text: &str,
-        excessive: bool,
-        is_recognized: bool,
-        is_fading: bool,
-        pulse_intensity: f32,
-        fade_alpha: f32,
-        hud_pos: GestureHudPosition,
-        work_rect: ScreenRect,
-        cursor_pt: TrackPoint,
-        virt: ScreenRect,
-        ui_scale: f32,
-        trail_rgb: (f32, f32, f32),
-        palette: &t3k_graphics::ThemePalette,
-        i18n: &OverlayI18n,
-        dcomp_tree_dirty: &mut bool,
-    ) -> bool {
-        let scale = ui_scale.clamp(0.5, 4.0);
-        let max_work_w = (work_rect.width() - 32).max(240) as f32;
-        let (mut req_w, mut req_h) = (
-            (220.0 * scale).ceil() as i32,
-            (104.0 * scale).ceil() as i32,
-        );
-        if !excessive && !text.trim().is_empty() {
-            let font_px = (RESULT_CARD_FONT_SIZE_DIP * scale).max(12.0);
-            if let Ok(fmt) = overlay_text_format(
-                &gfx.dwrite_factory,
-                None,
-                font_px,
-                TextWeight::SemiBold,
-                TextAlign::Center,
-                TextParaAlign::Center,
-                false,
-                i18n,
-            ) {
-                let (bw, bh) = measure_result_card_box_size(
-                    &gfx.dwrite_factory,
-                    &fmt,
-                    text.trim(),
-                    scale,
-                    max_work_w,
-                );
-                let rw = (((bw + 28.0 * scale).ceil() as i32 + 63) / 64) * 64;
-                let rh = (((bh + 28.0 * scale).ceil() as i32 + 31) / 32) * 32;
-                req_w = rw.clamp(req_w, max_work_w as i32);
-                req_h = req_h.max(rh);
-            }
-        }
-
-        if self.toast_front.is_none()
-            || self.toast_back.is_none()
-            || self.toast_w < req_w
-            || self.toast_h < req_h
-        {
-            let alloc_w = self.toast_w.max(req_w).max(64);
-            let alloc_h = self.toast_h.max(req_h).max(64);
-            self.toast_front = None;
-            self.toast_back = None;
-            let Ok(s1) = (unsafe {
-                self.dcomp_device.CreateSurface(
-                    alloc_w as u32,
-                    alloc_h as u32,
-                    DXGI_FORMAT_B8G8R8A8_UNORM,
-                    DXGI_ALPHA_MODE_PREMULTIPLIED,
-                )
-            }) else {
-                return false;
-            };
-            let Ok(s2) = (unsafe {
-                self.dcomp_device.CreateSurface(
-                    alloc_w as u32,
-                    alloc_h as u32,
-                    DXGI_FORMAT_B8G8R8A8_UNORM,
-                    DXGI_ALPHA_MODE_PREMULTIPLIED,
-                )
-            }) else {
-                return false;
-            };
-            self.toast_front = Some(s1);
-            self.toast_back = Some(s2);
-            self.toast_w = alloc_w;
-            self.toast_h = alloc_h;
-            self.has_allocated_surfaces = true;
-        }
-
-        let surf_w = self.toast_w;
-        let surf_h = self.toast_h;
-        let center = compute_gesture_hud_center(hud_pos, work_rect, cursor_pt, req_w, req_h, scale);
-        let origin_x = center.x - surf_w / 2;
-        let origin_y = center.y - surf_h / 2;
-
-        let Some(ref back) = self.toast_back else {
-            return false;
-        };
-        let mut offset = POINT::default();
-        let dxgi_surf: IDXGISurface = match unsafe { back.BeginDraw(None, &mut offset) } {
-            Ok(s) => s,
-            Err(_) => return false,
-        };
-        let bp = D2D1_BITMAP_PROPERTIES1 {
-            pixelFormat: D2D1_PIXEL_FORMAT {
-                format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-            },
-            dpiX: 96.0,
-            dpiY: 96.0,
-            bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
-            ..Default::default()
-        };
-        let target_bmp = unsafe {
-            self.d2d_context
-                .CreateBitmapFromDxgiSurface(&dxgi_surf, Some(&bp))
-        };
-        let Ok(target_bmp) = target_bmp else {
-            drop(dxgi_surf);
-            unsafe {
-                let _ = back.EndDraw();
-            }
-            return false;
-        };
-        let rt: ID2D1RenderTarget = match self.d2d_context.cast() {
-            Ok(r) => r,
-            Err(_) => {
-                drop(target_bmp);
-                drop(dxgi_surf);
-                unsafe {
-                    let _ = back.EndDraw();
-                }
-                return false;
-            }
-        };
-        unsafe {
-            self.d2d_context.SetTarget(&target_bmp);
-            self.d2d_context.BeginDraw();
-            self.d2d_context
-                .SetTransform(&Matrix3x2::translation(offset.x as f32, offset.y as f32));
-            self.d2d_context.Clear(Some(&D2D1_COLOR_F {
-                r: 0.0,
-                g: 0.0,
-                b: 0.0,
-                a: 0.0,
-            }));
-        }
-        draw_hud_card_v1725(
-            gfx,
-            &rt,
-            PointF::new(surf_w as f32 * 0.5, surf_h as f32 * 0.5),
-            surf_w as f32,
-            text,
-            scale,
-            trail_rgb,
-            palette,
-            is_recognized,
-            is_fading,
-            excessive,
-            1.0, // 透明度交由 IDCompositionEffectGroup 硬件控制
-            pulse_intensity,
-            i18n,
-        );
-        let end_ok = unsafe { self.d2d_context.EndDraw(None, None).is_ok() };
-        unsafe {
-            self.d2d_context.SetTarget(None);
-        }
-        drop(target_bmp);
-        drop(dxgi_surf);
-        unsafe {
-            let _ = back.EndDraw();
-        }
-        if !end_ok {
-            return false;
-        }
-
-        unsafe {
-            let _ = self.toast_visual.SetContent(back);
-        }
-        std::mem::swap(&mut self.toast_front, &mut self.toast_back);
-        if self.last_toast_origin_x != origin_x || self.last_toast_origin_y != origin_y {
-            self.last_toast_origin_x = origin_x;
-            self.last_toast_origin_y = origin_y;
-            unsafe {
-                let _ = self.toast_visual.SetOffsetX2((origin_x - virt.left) as f32);
-                let _ = self.toast_visual.SetOffsetY2((origin_y - virt.top) as f32);
-            }
-        }
-        if let Some(ref eff) = self.toast_effect {
-            unsafe {
-                let _ = eff.SetOpacity2(fade_alpha.clamp(0.0, 1.0));
-            }
-        }
-        *dcomp_tree_dirty = true;
-        true
-    }
-
-    fn hide_toast(&mut self, dcomp_tree_dirty: &mut bool) {
-        if self.last_toast_origin_x != i32::MIN || self.last_toast_origin_y != i32::MIN {
-            unsafe {
-                let _ = self.toast_visual.SetContent(None);
-                if let Some(ref eff) = self.toast_effect {
-                    let _ = eff.SetOpacity2(0.0);
-                }
-            }
-            self.last_toast_origin_x = i32::MIN;
-            self.last_toast_origin_y = i32::MIN;
-            *dcomp_tree_dirty = true;
-        }
-    }
-
-    fn set_visual_opacity(&self, alpha: f32) {
-        let a = alpha.clamp(0.0, 1.0);
-        unsafe {
-            if let Some(ref eff) = self.trail_effect {
-                let _ = eff.SetOpacity2(a);
-            }
-            if let Some(ref eff) = self.toast_effect {
-                let _ = eff.SetOpacity2(a);
-            }
-            let _ = self.dcomp_device.Commit();
-        }
-    }
-
-    fn clear_visuals_and_commit(&mut self) {
-        unsafe {
-            let _ = self.trail_visual.SetContent(None);
-            let _ = self.toast_visual.SetContent(None);
-            if let Some(ref eff) = self.trail_effect {
-                let _ = eff.SetOpacity2(1.0);
-            }
-            if let Some(ref eff) = self.toast_effect {
-                let _ = eff.SetOpacity2(0.0);
-            }
-            let _ = self.dcomp_device.Commit();
-        }
-        self.trail_bound = false;
-        self.last_toast_origin_x = i32::MIN;
-        self.last_toast_origin_y = i32::MIN;
-    }
-
-    fn release_surfaces_and_trim(&mut self) {
-        self.clear_visuals_and_commit();
-        if !self.trail_waitable.is_invalid() && !self.trail_waitable.0.is_null() {
-            unsafe {
-                let _ = CloseHandle(self.trail_waitable);
-            }
-            self.trail_waitable = HANDLE::default();
-        }
-        self.trail_swap_chain = None;
-        self.trail_dcomp_surface = None;
-        self.trail_tier = TrailSurfaceTier::None;
-        self.trail_vp_w = 0;
-        self.trail_vp_h = 0;
-        self.toast_front = None;
-        self.toast_back = None;
-        self.toast_w = 0;
-        self.toast_h = 0;
-        self.has_allocated_surfaces = false;
-        if let Ok(dxgi3) = self.d3d_device.cast::<IDXGIDevice3>() {
-            unsafe {
-                dxgi3.Trim();
-            }
-        }
-    }
-}
-
-impl Drop for DCompCompositorState {
-    fn drop(&mut self) {
-        self.release_surfaces_and_trim();
     }
 }
 
@@ -1406,11 +562,8 @@ fn create_dcomp_overlay_window(virt: ScreenRect) -> Result<(HWND, HWND, bool), S
     }
 
     let title_w = to_wide_null("Tools3000 Gesture Trail");
-    let comp_ex = WS_EX_NOREDIRECTIONBITMAP
-        | WS_EX_TOPMOST
-        | WS_EX_TRANSPARENT
-        | WS_EX_TOOLWINDOW
-        | WS_EX_NOACTIVATE;
+    // 1:1 对齐原版 normalizeGestureCompositorOverlayExStyle：必须包含 WS_EX_LAYERED | WS_EX_TRANSPARENT 保障跨进程点击穿透
+    let comp_ex = WINDOW_EX_STYLE(normalize_gesture_compositor_overlay_ex_style(0));
     let mut using_no_redir = true;
     let hwnd = match unsafe {
         CreateWindowExW(
@@ -1431,11 +584,7 @@ fn create_dcomp_overlay_window(virt: ScreenRect) -> Result<(HWND, HWND, bool), S
         Ok(h) if !h.0.is_null() => h,
         _ => {
             using_no_redir = false;
-            let lay_ex = WS_EX_LAYERED
-                | WS_EX_TOPMOST
-                | WS_EX_TRANSPARENT
-                | WS_EX_TOOLWINDOW
-                | WS_EX_NOACTIVATE;
+            let lay_ex = WINDOW_EX_STYLE(normalize_gesture_layered_fallback_ex_style(0));
             unsafe {
                 CreateWindowExW(
                     lay_ex,
@@ -1558,6 +707,8 @@ fn run_gesture_render_thread(
     queue: Arc<(Mutex<SharedQueueState>, Condvar)>,
     running: Arc<AtomicBool>,
     visible_flag: Arc<AtomicBool>,
+    active_or_pending: Arc<AtomicBool>,
+    cold_trim_gate: Arc<Mutex<()>>,
     wake_event: HANDLE,
 ) {
     unsafe {
@@ -1845,6 +996,7 @@ fn run_gesture_render_thread(
                 if c.has_allocated_surfaces {
                     let since = *idle_surface_since.get_or_insert(now_inst);
                     if now_inst.duration_since(since) >= IDLE_SURFACE_RELEASE_DELAY {
+                        let _trim_guard = cold_trim_gate.lock().unwrap_or_else(|p| p.into_inner());
                         c.release_surfaces_and_trim();
                         idle_surface_since = None;
                     } else {
@@ -1859,6 +1011,7 @@ fn run_gesture_render_thread(
                 }
                 let comp_since = *idle_comp_since.get_or_insert(now_inst);
                 if now_inst.duration_since(comp_since) >= IDLE_COMPOSITOR_RELEASE_DELAY {
+                    let _trim_guard = cold_trim_gate.lock().unwrap_or_else(|p| p.into_inner());
                     compositor = None;
                     idle_comp_since = None;
                     idle_surface_since = None;
@@ -1874,10 +1027,15 @@ fn run_gesture_render_thread(
                 idle_comp_since = None;
             }
 
-            // 如果期间有新指令压入，立即跳回消费不进入等待
+            // 仅在队列严格为空时才清除 active_or_pending，杜绝在刚入队首笔时与 25s 冷修剪竞态
             let has_pending = {
                 let (lock, _) = &*queue;
-                !lock.lock().unwrap_or_else(|p| p.into_inner()).cmds.is_empty()
+                let g = lock.lock().unwrap_or_else(|p| p.into_inner());
+                let pending = !g.cmds.is_empty();
+                if !pending {
+                    active_or_pending.store(false, Ordering::Release);
+                }
+                pending
             };
             if has_pending {
                 continue;
@@ -2017,6 +1175,8 @@ fn run_gesture_render_thread(
         }
 
         // 7. 惰性构建 DirectComposition 硬件合成器（失败 5s 退避并平滑回退 GDI Layered）
+        // 持 cold_trim_gate 守卫单帧提交，彻底隔离主循环 25s 冷修剪 ClearState() 竞态
+        let _frame_trim_guard = cold_trim_gate.lock().unwrap_or_else(|p| p.into_inner());
         if compositor.is_none()
             && using_no_redir
             && last_comp_fail.is_none_or(|t| t.elapsed() >= Duration::from_secs(5))
@@ -2143,6 +1303,7 @@ fn run_gesture_render_thread(
         if !presented {
             presented = render_layered_fallback_frame(
                 &mut st,
+                virt,
                 display_meta.work_rect,
                 anchor,
                 dpi_scale,
@@ -2151,6 +1312,7 @@ fn run_gesture_render_thread(
                 draw_line,
             );
         }
+        drop(_frame_trim_guard);
 
         if presented {
             if !visible_flag.swap(true, Ordering::AcqRel) {
@@ -2171,6 +1333,7 @@ fn run_gesture_render_thread(
 
     // 优雅收尾销毁所有窗口与 DComp 资源
     hide_all(&mut st, &mut compositor, hwnd, &visible_flag);
+    active_or_pending.store(false, Ordering::Release);
     drop(compositor);
     unsafe {
         if !hwnd.0.is_null() && IsWindow(Some(hwnd)).as_bool() {
@@ -2183,8 +1346,10 @@ fn run_gesture_render_thread(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_layered_fallback_frame(
     st: &mut RenderStrokeState,
+    virt: ScreenRect,
     work_rect: ScreenRect,
     anchor: TrackPoint,
     dpi_scale: f32,
@@ -2221,7 +1386,11 @@ fn render_layered_fallback_frame(
     if r <= l || b <= t {
         return false;
     }
-    let rect = RectI::new(l, t, r.max(l + 24), b.max(t + 24));
+    let rect = clamp_layered_fallback_rect_avoiding_fullscreen(
+        RectI::new(l, t, r.max(l + 24), b.max(t + 24)),
+        virt,
+    );
+    let was_new = st.layered_fallback_hwnd == 0;
     let Ok(hwnd) = ensure_layered_popup_window(
         &mut st.layered_fallback_hwnd,
         "Tools3000_GestureTrailOverlay",
@@ -2231,11 +1400,21 @@ fn render_layered_fallback_frame(
         rect,
         true,
         true,
-        true,
+        GESTURE_OVERLAY_EXCLUDE_FROM_CAPTURE,
         0,
     ) else {
         return false;
     };
+    if was_new {
+        let non_rude = to_wide_null("NonRudeHWND");
+        unsafe {
+            let _ = SetPropW(
+                hwnd,
+                PCWSTR(non_rude.as_ptr()),
+                Some(HANDLE(std::ptr::dangling_mut::<c_void>())),
+            );
+        }
+    }
 
     let pts = st.points.clone();
     let hud_label = st.hud_label.clone();
@@ -2297,4 +1476,36 @@ fn render_layered_fallback_frame(
         },
     )
     .is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cold_trim_gate_blocks_trim_when_stroke_is_pending_or_mid_frame() {
+        let engine = GestureRenderEngine::new_unstarted();
+        assert!(!engine.has_active_or_pending_work());
+
+        let mut trim_runs = 0usize;
+        assert!(engine.try_run_cold_trim_if_idle(|| trim_runs += 1));
+        assert_eq!(trim_runs, 1);
+
+        // 刚入队 Begin 尚未 Commit（visible 仍为 false）时必须阻止 25s 冷修剪
+        engine.active_or_pending.store(true, Ordering::Release);
+        assert!(engine.has_active_or_pending_work());
+        assert!(!engine.try_run_cold_trim_if_idle(|| trim_runs += 1));
+        assert_eq!(trim_runs, 1);
+
+        // 渲染线程持 cold_trim_gate 正在提交 D2D/DComp 帧时必须非阻塞跳过冷修剪
+        engine.active_or_pending.store(false, Ordering::Release);
+        let guard = engine.cold_trim_gate.lock().unwrap();
+        assert!(!engine.try_run_cold_trim_if_idle(|| trim_runs += 1));
+        assert_eq!(trim_runs, 1);
+        drop(guard);
+
+        // 彻底回到空闲后才允许执行冷路径修剪
+        assert!(engine.try_run_cold_trim_if_idle(|| trim_runs += 1));
+        assert_eq!(trim_runs, 2);
+    }
 }
