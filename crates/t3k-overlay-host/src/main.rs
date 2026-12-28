@@ -25,6 +25,7 @@ mod theme_sync;
 mod ui_native;
 mod visual_snapshot;
 mod visual_snapshot_phase3;
+mod visual_snapshot_phase4;
 mod window_manager;
 
 use std::sync::Arc;
@@ -32,13 +33,19 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
-use t3k_logging::{RotatingSinkConfig, flush_global_logger, init_global_logger, t3k_info, t3k_warn};
-use windows::Win32::Foundation::HWND;
-use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
-use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, PostQuitMessage, TranslateMessage,
-    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_QUIT, WM_SETTINGCHANGE,
+use t3k_logging::{
+    LogLevel, RotatingSinkConfig, flush_global_logger, init_global_logger, t3k_info, t3k_warn,
 };
+use windows::Win32::Foundation::{CloseHandle, HWND};
+use windows::Win32::System::Threading::{
+    OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+    QueryFullProcessImageNameW, WaitForSingleObject,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    DispatchMessageW, GetForegroundWindow, GetWindowThreadProcessId, MSG, PM_REMOVE, PeekMessageW,
+    PostQuitMessage, TranslateMessage, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_QUIT, WM_SETTINGCHANGE,
+};
+use windows::core::PWSTR;
 
 use crate::ipc_client::{OverlayIpcClient, OverlayStartupArgs, parse_overlay_startup_args};
 use crate::ipc_dispatch::{
@@ -66,10 +73,40 @@ fn is_parent_alive(parent_pid: u32) -> bool {
     wait.0 == 0x0000_0102 // WAIT_TIMEOUT -> 父进程依然存活
 }
 
+fn probe_foreground_process_name() -> String {
+    let hwnd = unsafe { GetForegroundWindow() };
+    if hwnd.0.is_null() {
+        return String::new();
+    }
+    let mut pid = 0u32;
+    unsafe {
+        let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    }
+    if pid == 0 {
+        return String::new();
+    }
+    let Ok(h) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }) else {
+        return String::new();
+    };
+    let mut buf = [0u16; 260];
+    let mut len = buf.len() as u32;
+    let ok = unsafe { QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len) }
+        .is_ok();
+    unsafe {
+        let _ = CloseHandle(h);
+    }
+    if !ok || len == 0 {
+        return String::new();
+    }
+    let full = String::from_utf16_lossy(&buf[..len as usize]);
+    full.rsplit(['\\', '/']).next().unwrap_or("").to_string()
+}
+
 fn run_message_loop(
     args: &OverlayStartupArgs,
     exit_flag: &AtomicBool,
     cmd_rx: &Receiver<OverlayUiCommand>,
+    standalone_locksmith: bool,
 ) {
     let mut msg = MSG::default();
     let mut last_parent_check = Instant::now();
@@ -108,15 +145,24 @@ fn run_message_loop(
         // 驱动 WindowKit 5 窗运行时协调器（消费 CoherenceBlockReader + ui_native 事件）
         tick_runtime_on_main_thread();
 
-        // 消费 Channel 2 1000Hz 输入流事件队列并路由至已激活的键鼠/标注浮层
+        // 消费 Channel 2 1000Hz 输入流事件队列并路由至已激活的键鼠/标注/聚光灯浮层
         let stream_slots = OverlayIpcClient::global().drain_input_stream(64);
         if !stream_slots.is_empty() {
-            let fg = t3k_keycast::KeycastForegroundContext::default();
             let work = crate::native_win::query_primary_work_area();
-            if let Ok(mut kc) = crate::overlays::keycast_overlay::global_keycast_overlay().try_lock()
-                && kc.visible
-            {
+            if let Ok(mut kc) = crate::overlays::keycast_overlay::global_keycast_overlay().try_lock() {
+                let mut fg = kc.last_foreground_context().clone();
+                if kc.machine.settings().enabled && kc.machine.settings().auto_mute_privacy_apps {
+                    let live_exe = probe_foreground_process_name();
+                    if !live_exe.is_empty() {
+                        fg.process_name = live_exe;
+                    }
+                }
                 let _ = kc.consume_stream_and_update(&stream_slots, &fg, work);
+            }
+            if let Ok(mut sp) = crate::overlays::spotlight_zoom::global_spotlight_overlay().try_lock()
+                && sp.is_any_active()
+            {
+                sp.consume_stream_events(&stream_slots);
             }
             if let Ok(mut an) = crate::overlays::annotator_overlay::global_screen_annotator().try_lock()
                 && an.inner.mode() != t3k_overlays::AnnotatorMode::Inactive
@@ -157,6 +203,21 @@ fn run_message_loop(
         if let Ok(mut kc) = crate::overlays::keycast_overlay::global_keycast_overlay().try_lock() {
             let _ = kc.tick_fade(ts);
         }
+        if let Ok(mut sp) = crate::overlays::spotlight_zoom::global_spotlight_overlay().try_lock()
+            && sp.is_any_active()
+        {
+            let _ = sp.tick_animation();
+        }
+        if let Ok(mut an) = crate::overlays::annotator_overlay::global_screen_annotator().try_lock()
+            && an.inner.mode() != t3k_overlays::AnnotatorMode::Inactive
+        {
+            let _ = an.tick_animations(ts);
+        }
+        if let Ok(mut gt) = crate::overlays::gesture_hotzone::global_gesture_trail().try_lock()
+            && gt.visible
+        {
+            let _ = gt.tick_fade(ts);
+        }
         if let Ok(mut ql) = crate::overlays::dialog_and_tools::global_quicklook_host().try_lock()
             && ql.visible
             && ql.video_playing
@@ -166,8 +227,15 @@ fn run_message_loop(
         }
 
         // 全窗关闭且闲置超时 -> 严格冷路径 trimWorkingSet 后退场归 0 MB
+        if standalone_locksmith
+            && let Ok(fl) = crate::overlays::dialog_and_tools::global_file_locksmith().try_lock()
+            && !fl.visible
+        {
+            t3k_info!("独立提权 FileLocksmith 窗口已关闭，优雅退场");
+            break;
+        }
         let has_live_pins = crate::capture::pin_windows::live_pin_count() > 0;
-        if should_purge_idle_and_exit(ts, IDLE_PURGE_GRACE_MS, has_live_pins) {
+        if !standalone_locksmith && should_purge_idle_and_exit(ts, IDLE_PURGE_GRACE_MS, has_live_pins) {
             on_all_windows_closed_cold_path();
             t3k_info!("全部原生窗口关闭且满足闲置门禁，已执行冷路径内存修剪并优雅退场");
             break;
@@ -201,10 +269,19 @@ fn main() {
     let raw_args: Vec<String> = std::env::args().collect();
     let parsed = parse_overlay_startup_args(raw_args.iter().map(String::as_str));
 
-    let log_dir = t3k_system::resolve_app_data_directory(&t3k_isolation::RuntimeNamespace::from_env())
+    let runtime_ns = t3k_isolation::RuntimeNamespace::from_env();
+    let log_dir = t3k_system::resolve_app_data_directory(&runtime_ns)
         .path
         .join("logs");
-    let _logger = init_global_logger(RotatingSinkConfig::new(log_dir));
+    let ns_stem = parsed
+        .namespace
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(runtime_ns.prefix.as_str());
+    let mut sink_cfg = RotatingSinkConfig::new(log_dir);
+    sink_cfg.log_file_stem = format!("{ns_stem}_overlay");
+    sink_cfg.min_level = LogLevel::Info;
+    let _logger = init_global_logger(sink_cfg);
 
     if parsed.headless_smoke {
         let code = probe::run_headless_smoke();
@@ -236,6 +313,13 @@ fn main() {
         std::process::exit(code);
     }
 
+    if let Some(ref out_dir) = parsed.snapshot_phase4 {
+        let code = visual_snapshot_phase4::run_snapshot_phase4(std::path::Path::new(out_dir));
+        release_all_tls_caches_and_cold_path();
+        flush_global_logger();
+        std::process::exit(code);
+    }
+
     // 兼容 WindowKit 一次性探测指令 (--dump-monitors / --capture-workspace / --managed)
     if let Some(code) = window_manager::handle_window_manager_cli(&raw_args) {
         flush_global_logger();
@@ -251,7 +335,7 @@ fn main() {
     let exit_cb = Arc::clone(&exit_flag);
     OverlayIpcClient::global().set_command_handler(Arc::new(dispatch_host_command));
 
-    match OverlayIpcClient::global().connect_from_args(
+    let pipe_connected = match OverlayIpcClient::global().connect_from_args(
         &parsed,
         Arc::new(move || {
             exit_cb.store(true, Ordering::Release);
@@ -259,36 +343,53 @@ fn main() {
     ) {
         Ok(connected) => {
             t3k_info!(
-                "Tools3000_Overlay 启动就绪 (pipe_connected={}, managed_wm={}, parent_pid={})",
+                "Tools3000_Overlay 启动就绪 (pipe_connected={}, managed_wm={}, locksmith={}, parent_pid={})",
                 connected,
                 parsed.managed_wm_mode,
+                parsed.file_locksmith_path.is_some(),
                 parsed.parent_pid
             );
-            if !connected && !parsed.managed_wm_mode {
+            if !connected && !parsed.managed_wm_mode && parsed.file_locksmith_path.is_none() {
                 flush_global_logger();
                 return;
             }
-            // 在正常 --pipe 模式下同步激活 WindowKit 5 窗运行时控制器
-            let ns = parsed
-                .namespace
-                .as_deref()
-                .filter(|s| !s.is_empty())
-                .unwrap_or("Tools3000");
-            window_manager::activate_window_manager_runtime(
-                ns,
-                parsed.parent_pid,
-                parsed.config_path.as_deref(),
-            );
+            if connected || parsed.managed_wm_mode {
+                // 在正常 --pipe / --managed 模式下同步激活 WindowKit 5 窗运行时控制器
+                let ns = parsed
+                    .namespace
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("Tools3000");
+                window_manager::activate_window_manager_runtime(
+                    ns,
+                    parsed.parent_pid,
+                    parsed.config_path.as_deref(),
+                );
+            }
+            connected
         }
         Err(err) => {
             t3k_warn!("P3 IPC 连接失败: {err}");
             flush_global_logger();
             std::process::exit(1);
         }
+    };
+
+    if let Some(ref lock_path) = parsed.file_locksmith_path
+        && let Ok(mut fl) = crate::overlays::dialog_and_tools::global_file_locksmith().lock()
+    {
+        fl.open_and_scan(lock_path);
     }
 
-    run_message_loop(&parsed, &exit_flag, &cmd_rx);
+    let standalone_locksmith = !pipe_connected && parsed.file_locksmith_path.is_some();
+    run_message_loop(&parsed, &exit_flag, &cmd_rx, standalone_locksmith);
 
+    if let Ok(mut sp) = crate::overlays::spotlight_zoom::global_spotlight_overlay().lock() {
+        sp.dismiss_spotlight();
+    }
+    if let Ok(mut an) = crate::overlays::annotator_overlay::global_screen_annotator().lock() {
+        an.dismiss();
+    }
     shutdown_runtime_on_main_thread();
     crate::capture::live_window::destroy_live_capture_windows();
     crate::capture::pin_windows::close_all_pins();

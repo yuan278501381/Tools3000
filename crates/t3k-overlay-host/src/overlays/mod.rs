@@ -11,3 +11,4 @@ pub mod gesture_hotzone;
 pub mod keycast_overlay;
 pub mod spotlight_zoom;
 pub mod toast_and_queue;
+pub mod shared_ui;

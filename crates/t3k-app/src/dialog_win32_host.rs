@@ -62,12 +62,17 @@ pub const fn dialog_mode_to_overlay_str(mode: DialogMode) -> &'static str {
     }
 }
 
-/// 构造发送至 P3 `OverlayHost` 的 `dialog.showRibbon` 载荷。
-pub fn build_show_ribbon_payload(
+/// 构造发送至 P3 `OverlayHost` 的 `dialog.showRibbon` 载荷（附带当前路径、资源管理器、收藏夹与最近目录）。
+#[allow(clippy::too_many_arguments)]
+pub fn build_show_ribbon_payload_with_folders(
     hwnd: usize,
     rect: ScreenRect,
     mode: DialogMode,
     position: &str,
+    current_folder: &str,
+    explorer_folders: &[String],
+    favorite_folders: &[String],
+    recent_folders: &[String],
 ) -> Value {
     json!({
         "hwnd": hwnd as u64,
@@ -79,7 +84,21 @@ pub fn build_show_ribbon_payload(
         },
         "mode": dialog_mode_to_overlay_str(mode),
         "position": position,
+        "currentFolder": current_folder,
+        "explorerFolders": explorer_folders,
+        "favoriteFolders": favorite_folders,
+        "recentFolders": recent_folders,
     })
+}
+
+/// 构造发送至 P3 `OverlayHost` 的 `dialog.showRibbon` 载荷。
+pub fn build_show_ribbon_payload(
+    hwnd: usize,
+    rect: ScreenRect,
+    mode: DialogMode,
+    position: &str,
+) -> Value {
+    build_show_ribbon_payload_with_folders(hwnd, rect, mode, position, "", &[], &[], &[])
 }
 
 /// 构造发送至 P3 `OverlayHost` 的 `dialog.hideRibbon` 载荷。
@@ -393,12 +412,34 @@ fn show_or_update_ribbon(
         return;
     }
     let screen_rc = ScreenRect::new(rc.left, rc.top, rc.right, rc.bottom);
-    {
+    let mut current_folder = {
         let mut st = rt.state.lock().unwrap_or_else(|e| e.into_inner());
         st.active_ribbon_hwnd = Some(hwnd);
         st.last_location_emit = Some(Instant::now());
+        st.sessions
+            .get(&hwnd)
+            .map(|ses| ses.current_folder.clone())
+            .unwrap_or_default()
+    };
+    if current_folder.is_empty()
+        && let Some(detected) = rt.module.navigator().get_current_dialog_folder(hwnd)
+        && !detected.is_empty()
+    {
+        current_folder = detected;
     }
-    let payload = build_show_ribbon_payload(hwnd, screen_rc, mode, &cfg.ribbon_position);
+    let explorer_folders = rt.module.win32_tracker().refresh_open_windows();
+    let favorite_folders = rt.module.memory().get_favorites();
+    let recent_folders = rt.module.memory().get_recent_paths(12);
+    let payload = build_show_ribbon_payload_with_folders(
+        hwnd,
+        screen_rc,
+        mode,
+        &cfg.ribbon_position,
+        &current_folder,
+        &explorer_folders,
+        &favorite_folders,
+        &recent_folders,
+    );
     (rt.overlay_sender)("dialog", "showRibbon", payload);
 }
 
@@ -1206,6 +1247,21 @@ mod tests {
         assert_eq!(show["rect"]["y"], json!(120));
         assert_eq!(show["rect"]["width"], json!(800));
         assert_eq!(show["rect"]["height"], json!(500));
+
+        let show_rich = build_show_ribbon_payload_with_folders(
+            0x1234,
+            rect,
+            DialogMode::OpenFile,
+            "bottom-left",
+            r"C:\Work",
+            &[r"D:\Docs".to_string()],
+            &[r"E:\Fav".to_string()],
+            &[r"C:\Recent".to_string()],
+        );
+        assert_eq!(show_rich["currentFolder"], json!(r"C:\Work"));
+        assert_eq!(show_rich["explorerFolders"], json!([r"D:\Docs"]));
+        assert_eq!(show_rich["favoriteFolders"], json!([r"E:\Fav"]));
+        assert_eq!(show_rich["recentFolders"], json!([r"C:\Recent"]));
 
         let hide = build_hide_ribbon_payload(0x1234);
         assert_eq!(hide["hwnd"], json!(0x1234));

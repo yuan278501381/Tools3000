@@ -4,6 +4,8 @@ pub mod archive_preview;
 pub mod cad_preview;
 pub mod extension_slots;
 pub mod font_preview;
+#[cfg(windows)]
+pub(crate) mod gdi_rasterizer;
 pub mod inpaint_worker;
 pub mod media_probe;
 pub mod ocr_worker;

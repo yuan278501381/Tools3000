@@ -50,10 +50,7 @@ use t3k_remapper::{
     KeyboardRemapperController, KeyboardRemapperSettings, MouseRemapContext,
     MouseRemapperController, MouseRemapperSettings,
 };
-use t3k_system::{
-    AtomicInputStats, AutoThemeSnapshotState, EventBus, RuntimeCapabilitiesHub,
-    SurfaceMaterialKind, VisualThemeInput,
-};
+use t3k_system::{AtomicInputStats, EventBus, RuntimeCapabilitiesHub};
 use t3k_text_expander::{
     ExpandedOutput, TextExpanderManager, TextExpanderMatcher, apply_delimiter_retention,
     evaluate_rule_expansion,
@@ -464,6 +461,13 @@ impl P1RuntimeCoordinator {
                 h.notify_config_changed();
             }
             if key == WILDCARD_NOTIFICATION_KEY
+                || key.starts_with("/spotlight")
+                || key.starts_with("/screenAnnotator")
+                || key.starts_with("/keycast")
+            {
+                c_watch.sync_overlay_tool_settings_from_config();
+            }
+            if key == WILDCARD_NOTIFICATION_KEY
                 || key.starts_with("/general/")
                 || key.starts_with("/network/")
             {
@@ -662,6 +666,18 @@ impl P1RuntimeCoordinator {
         fresh
     }
 
+    pub(crate) fn cached_fg_context(&self) -> &Arc<Mutex<(usize, String, String)>> {
+        &self.cached_fg_context
+    }
+
+    pub(crate) fn last_visual_rev(&self) -> &AtomicU64 {
+        &self.last_visual_rev
+    }
+
+    pub(crate) fn capabilities(&self) -> &Arc<RuntimeCapabilitiesHub> {
+        &self.capabilities
+    }
+
     /// 获取与组合根共享的唯一 `HotkeyManager`。
     pub fn hotkey_manager(&self) -> Option<Arc<HotkeyManager>> {
         Some(Arc::clone(&self.hotkeys))
@@ -829,6 +845,7 @@ impl P1RuntimeCoordinator {
                         "vk": ev.vk_code,
                         "isRepeat": is_repeat,
                         "timestampMs": ev.now_tick_ms,
+                        "processName": fg_exe,
                     });
                     let env = HostEnvelope::cmd("keycast", "pushKey", payload);
                     if !reg_te.send_resident_envelope(
@@ -1153,6 +1170,18 @@ impl P1RuntimeCoordinator {
                         && !g_shared.consume_ignore_next()
                     {
                         let prof_str = prof_opt.as_deref().unwrap_or("default");
+                        let action_opt = g_shared.resolve_action(prof_opt.as_deref(), &res.code);
+                        let hud_label = action_opt
+                            .as_ref()
+                            .map(|a| {
+                                if !a.description.trim().is_empty() {
+                                    a.description.trim().to_string()
+                                } else {
+                                    a.name.trim().to_string()
+                                }
+                            })
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| res.code.clone());
                         t3k_info!(
                             "手势识别成功: code={}, profile={}, overlayPoints={}",
                             res.code,
@@ -1161,11 +1190,14 @@ impl P1RuntimeCoordinator {
                         );
                         let _ = reg_g.send_resident_envelope(
                             ResidentRole::OverlayHost,
-                            &HostEnvelope::cmd("gesture", "trailEnd", json!({ "code": res.code })),
+                            &HostEnvelope::cmd(
+                                "gesture",
+                                "trailEnd",
+                                json!({ "code": res.code, "hudLabel": hud_label }),
+                            ),
                             OutboundPriority::Normal,
                         );
-                        if let Some(action) = g_shared.resolve_action(prof_opt.as_deref(), &res.code)
-                        {
+                        if let Some(action) = action_opt {
                             let hk_cb = Arc::clone(&hk_self);
                             input_exec::execute_gesture_action(
                                 action,
@@ -1221,6 +1253,9 @@ impl P1RuntimeCoordinator {
                 false
             })),
         );
+
+        // 鼠标槽 1 (SelectionTranslate)：零剪贴板污染拖拽/双击选区浮标触发（已拆入 runtime_inbound::selection_translate）
+        runtime_inbound::wire_selection_translate_slot(self);
     }
 
     /// 注册全部 **33 个具名全局热键**，并绑定实时域调度回调。
@@ -1390,84 +1425,35 @@ impl P1RuntimeCoordinator {
 
     /// 刷新 `RuntimeCapabilitiesHub` 与视觉主题快照，并向活跃 P2/P3 推送 `theme:snapshotChanged` / `capabilities:changed`。
     pub fn publish_visual_snapshot_and_broadcast(&self) {
-        let theme_mode = self
-            .config_store
-            .get_value("/general/theme")
-            .and_then(|v| v.as_str().map(str::to_string))
-            .unwrap_or_else(|| "system".to_string());
-        let accent_id = self
-            .config_store
-            .get_value("/general/accentColor")
-            .and_then(|v| v.as_str().map(str::to_string))
-            .unwrap_or_else(|| "default".to_string());
-        let surface_material = self
-            .config_store
-            .get_value("/general/surfaceMaterial")
-            .and_then(|v| v.as_str().map(SurfaceMaterialKind::parse))
-            .unwrap_or(SurfaceMaterialKind::Mica);
-        let floating_overlay_style = self
-            .config_store
-            .get_value("/general/floatingOverlayStyle")
-            .and_then(|v| v.as_str().map(str::to_string))
-            .unwrap_or_else(|| "frosted".to_string());
-        let auto_enabled = self
-            .config_store
-            .get_value("/general/autoThemeEnabled")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        let auto_mode = self
-            .config_store
-            .get_value("/general/autoThemeMode")
-            .and_then(|v| v.as_str().map(str::to_string))
-            .unwrap_or_else(|| "schedule".to_string());
-        let auto_scope = self
-            .config_store
-            .get_value("/general/autoThemeScope")
-            .and_then(|v| v.as_str().map(str::to_string))
-            .unwrap_or_else(|| "tools3000_only".to_string());
-        let airgap_mode = self.compliance.is_airgap_mode_enabled(&self.config_store);
-
-        let input = VisualThemeInput {
-            theme_mode,
-            accent_id,
-            surface_material,
-            floating_overlay_style,
-            airgap_mode,
-            system_uses_dark: None,
-            auto_theme: AutoThemeSnapshotState {
-                enabled: auto_enabled,
-                mode: auto_mode,
-                scope: auto_scope,
-                ..AutoThemeSnapshotState::default()
-            },
-        };
-
-        let _ = self.capabilities.refresh();
-        let (vis_snap, changed) = self.capabilities.publish_visual_theme(&input);
-        let prev_rev = self.last_visual_rev.swap(vis_snap.revision, Ordering::AcqRel);
-        if changed || prev_rev == 0 {
-            let theme_env = HostEnvelope::event("ui", "theme:snapshotChanged", vis_snap.to_json());
-            let caps_env =
-                HostEnvelope::event("ui", "capabilities:changed", vis_snap.capabilities.to_json());
-            let _ = self.registry.broadcast_to_active_ui_residents(&theme_env);
-            let _ = self.registry.broadcast_to_active_ui_residents(&caps_env);
-        }
+        runtime_inbound::publish_visual_snapshot_and_broadcast(self);
     }
 
-    /// 轮询前景敏感密码区（更新 Bit 13）、前景应用缓存及客户端 QuickSwitch 共享内存状态位。
+    /// 同步 `/spotlight`（含 `doubleCtrlMode`）与 `/screenAnnotator` 配置至活跃 P3 `OverlayHost`。
+    pub fn sync_overlay_tool_settings_from_config(&self) {
+        runtime_inbound::sync_overlay_tool_settings_from_config(self);
+    }
+
+    /// 轮询前景敏感密码区（更新 Bit 13）、前景应用缓存及客户端 QuickSwitch 共享内存状态位（约 240ms 节流）；
+    /// 同时每 80ms 驱动一次 `poll_hot_corner_hover_tick` 以保证 `SetCursorPos` 触发角 `< 100ms` 响应。
     pub fn poll_foreground_input_guards(&self) {
-        let _ = self
-            .compliance
-            .poll_foreground_sensitive_guard(&self.arbitrator, false);
-        let _ = self.arbitrator.pull_coherence_client_bits();
-        let (hwnd, exe, cls) = input_exec::probe_foreground_window_info();
-        if let Ok(mut guard) = self.cached_fg_context.try_lock() {
-            *guard = (hwnd as usize, exe.clone(), cls);
-        }
-        if !exe.is_empty() {
-            self.kbd_remapper.update_foreground_process(&exe);
-            self.mouse_remapper.update_foreground_process(&exe);
-            let _ = self.hotkeys.update_foreground_process(&exe);
+        static LAST_FG_GUARD_MS: AtomicU64 = AtomicU64::new(0);
+        let now = monotonic_ms();
+        let prev = LAST_FG_GUARD_MS.load(Ordering::Relaxed);
+        if prev == 0 || now.saturating_sub(prev) >= 240 {
+            LAST_FG_GUARD_MS.store(now, Ordering::Relaxed);
+            let _ = self
+                .compliance
+                .poll_foreground_sensitive_guard(&self.arbitrator, false);
+            let _ = self.arbitrator.pull_coherence_client_bits();
+            let (hwnd, exe, cls) = input_exec::probe_foreground_window_info();
+            if let Ok(mut guard) = self.cached_fg_context.try_lock() {
+                *guard = (hwnd as usize, exe.clone(), cls);
+            }
+            if !exe.is_empty() {
+                self.kbd_remapper.update_foreground_process(&exe);
+                self.mouse_remapper.update_foreground_process(&exe);
+                let _ = self.hotkeys.update_foreground_process(&exe);
+            }
         }
         runtime_inbound::poll_hot_corner_hover_tick(self);
     }
@@ -1493,6 +1479,7 @@ impl P1RuntimeCoordinator {
             }
             return;
         }
+        self.sync_overlay_tool_settings_from_config();
         let watcher_gen = self.overlay_watcher_gen.fetch_add(1, Ordering::AcqRel) + 1;
         let coord = Arc::clone(self);
         let _ = thread::Builder::new()
@@ -1541,6 +1528,7 @@ impl P1RuntimeCoordinator {
             | input_context_bits::QUICK_SWITCH_ACTIVE
             | input_context_bits::QUICK_SWITCH_SEARCH_LOCKED;
         self.arbitrator.set_context_bit(TRANSIENT_OVERLAY_BITS, false);
+        super::pin_ledger_bridge::sync_capture_modal_suspended_on_host_thread(self, false);
 
         let action = self.registry.on_resident_unexpected_exit(
             ResidentRole::OverlayHost,
@@ -1582,6 +1570,7 @@ impl P1RuntimeCoordinator {
             &HostEnvelope::event("ui", "capabilities:changed", vis_snap.capabilities.to_json()),
             t3k_ipc::OutboundPriority::Normal,
         );
+        self.sync_overlay_tool_settings_from_config();
         self.compliance.record_audit(
             "overlay.crash_rebuild",
             "Tools3000_Overlay.exe",
@@ -1753,6 +1742,7 @@ impl Drop for P1RuntimeCoordinator {
 mod tests {
     use super::*;
     use t3k_hooks::{KeyboardHookEvent, OsHotkeyBackend};
+    use t3k_system::SurfaceMaterialKind;
 
     #[test]
     fn coordinator_bootstraps_persisted_config_r31_migration_and_33_hotkeys() {

@@ -296,6 +296,36 @@ impl PinHostInstance {
             self.image.clone()
         }
     }
+
+    /// 零克隆只读访问当前应当在主贴图窗绘制的最终 `ImageBuf`（高速重构路径专用）。
+    pub(crate) fn with_active_render_image<F, R>(&self, f: F) -> R
+    where
+        F: FnOnce(&ImageBuf) -> R,
+    {
+        let base_or_translated = match self.translate_state.mode {
+            InPlaceTranslateMode::Source => None,
+            InPlaceTranslateMode::Translated => self.translate_state.rendered_translated.as_ref(),
+            InPlaceTranslateMode::Bilingual => self.translate_state.rendered_bilingual.as_ref(),
+        };
+        if let Some(tr_img) = base_or_translated {
+            if let Some(t) = apply_image_transforms_bgra(
+                tr_img,
+                self.rotation_deg,
+                self.flip_h,
+                self.flip_v,
+                self.grayscale,
+                self.inverted,
+            ) {
+                return f(&t);
+            }
+            return f(tr_img);
+        }
+        if let Some(ref cached) = self.transformed_cache {
+            f(cached)
+        } else {
+            f(&self.image)
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -409,6 +439,7 @@ pub(crate) struct PinHostDefaults {
     pub middle_click_action: PinMiddleClickAction,
     pub fold_thumb_mode: PinFoldThumbnailMode,
     pub translate_target_lang: String,
+    pub context_menu_items: Vec<String>,
 }
 
 impl PinHostDefaults {
@@ -445,11 +476,22 @@ impl PinHostDefaults {
         } else {
             tr_raw.to_string()
         };
+        let i18n = OverlayI18n::global();
         Self {
             double_click_action: PinDoubleClickAction::parse(dbl_raw),
             middle_click_action: PinMiddleClickAction::parse(mid_raw),
             fold_thumb_mode: PinFoldThumbnailMode::parse(fold_raw),
             translate_target_lang,
+            context_menu_items: vec![
+                i18n.tr("复制", "Copy"),
+                i18n.tr("标注", "Annotate"),
+                i18n.tr("贴图备注 (F2)", "Pin Note (F2)"),
+                i18n.tr("折叠胶囊 (M)", "Fold Capsule (M)"),
+                i18n.tr("始终置顶", "Always on Top"),
+                i18n.tr("鼠标穿透 (幽灵模式)", "Click-Through (Ghost)"),
+                i18n.tr("原位翻译", "Translate"),
+                i18n.tr("关闭贴图 (Esc)", "Close Pin (Esc)"),
+            ],
         }
     }
 }
@@ -509,7 +551,6 @@ pub(crate) fn build_pin_host_instance_with_defaults(
     let base_w = image.width().max(1) as i32;
     let base_h = image.height().max(1) as i32;
     let target_lang = defaults.translate_target_lang.clone();
-    let i18n = OverlayI18n::global();
     PinHostInstance {
         pin_id,
         hwnd_raw: 0,
@@ -583,16 +624,7 @@ pub(crate) fn build_pin_host_instance_with_defaults(
             visible: false,
             screen_x: rect.left,
             screen_y: rect.top,
-            items: vec![
-                i18n.tr("复制", "Copy"),
-                i18n.tr("标注", "Annotate"),
-                i18n.tr("贴图备注 (F2)", "Pin Note (F2)"),
-                i18n.tr("折叠胶囊 (M)", "Fold Capsule (M)"),
-                i18n.tr("始终置顶", "Always on Top"),
-                i18n.tr("鼠标穿透 (幽灵模式)", "Click-Through (Ghost)"),
-                i18n.tr("原位翻译", "Translate"),
-                i18n.tr("关闭贴图 (Esc)", "Close Pin (Esc)"),
-            ],
+            items: defaults.context_menu_items.clone(),
             hovered_header: None,
             hovered_item: None,
             dragging_slider: false,
@@ -1243,6 +1275,15 @@ mod tests {
 
         let _ = OverlayThemeHub::global().snapshot();
         crate::native_win::with_overlay_gfx(|_| {});
+        apply_restored_pins_from_ledger(&[]);
+
+        struct CleanupPins;
+        impl Drop for CleanupPins {
+            fn drop(&mut self) {
+                close_all_pins();
+            }
+        }
+        let _cleanup = CleanupPins;
 
         let t0 = std::time::Instant::now();
         apply_restored_pins_from_ledger(&entries);
@@ -1265,7 +1306,5 @@ mod tests {
             assert_ne!(p1.note_caption.hwnd_raw, 0);
             assert_ne!(p1.translate_bar.hwnd_raw, 0);
         }
-
-        close_all_pins();
     }
 }

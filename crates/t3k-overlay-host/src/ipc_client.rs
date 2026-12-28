@@ -33,7 +33,8 @@ use tools3000_ipc_client::{
 };
 use windows::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
 use windows::Win32::System::Memory::{
-    FILE_MAP_READ, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile, OpenFileMappingW, UnmapViewOfFile,
+    FILE_MAP_READ, MEMORY_BASIC_INFORMATION, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile,
+    OpenFileMappingW, UnmapViewOfFile, VirtualQuery,
 };
 use windows::core::PCWSTR;
 
@@ -80,15 +81,37 @@ pub fn read_bgra_frame_from_shm(mapping_name: &str) -> Result<MappedBgraFrame, S
     }
     let _hg = HandleGuard(hmap);
 
-    // 第一步：只读映射 64 字节对齐头，获取真实 payload_bytes
+    // 一次性只读映射完整 SHM 段并校验 RegionSize（减半 MapViewOfFile/UnmapViewOfFile 内核切换）
     let hdr_size = size_of::<FrameShmHeader>();
-    let hdr_view = unsafe { MapViewOfFile(hmap, FILE_MAP_READ, 0, 0, hdr_size) };
-    if hdr_view.Value.is_null() {
-        return Err(format!("MapViewOfFile(header, {mapping_name}) failed"));
+    let full_view = unsafe { MapViewOfFile(hmap, FILE_MAP_READ, 0, 0, 0) };
+    if full_view.Value.is_null() {
+        return Err(format!("MapViewOfFile({mapping_name}) failed"));
     }
+    struct ViewGuard(MEMORY_MAPPED_VIEW_ADDRESS);
+    impl Drop for ViewGuard {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = UnmapViewOfFile(self.0);
+            }
+        }
+    }
+    let _vg = ViewGuard(full_view);
+
+    let mut mbi = MEMORY_BASIC_INFORMATION::default();
+    let vq_ret = unsafe {
+        VirtualQuery(
+            Some(full_view.Value),
+            &mut mbi,
+            size_of::<MEMORY_BASIC_INFORMATION>(),
+        )
+    };
+    if vq_ret == 0 || mbi.RegionSize < hdr_size {
+        return Err(format!("VirtualQuery({mapping_name}) smaller than header"));
+    }
+
     let (width, height, stride, pixel_format, dpi_x, dpi_y, crc, payload_bytes, generation, valid) =
         unsafe {
-            let hdr = &*(hdr_view.Value as *const FrameShmHeader);
+            let hdr = &*(full_view.Value as *const FrameShmHeader);
             (
                 hdr.width,
                 hdr.height,
@@ -102,9 +125,6 @@ pub fn read_bgra_frame_from_shm(mapping_name: &str) -> Result<MappedBgraFrame, S
                 hdr.is_valid(),
             )
         };
-    unsafe {
-        let _ = UnmapViewOfFile(hdr_view);
-    }
 
     if !valid {
         return Err(format!("invalid FrameShmHeader in {mapping_name}"));
@@ -122,31 +142,33 @@ pub fn read_bgra_frame_from_shm(mapping_name: &str) -> Result<MappedBgraFrame, S
     let total_bytes = hdr_size
         .checked_add(copy_bytes)
         .ok_or_else(|| "SHM mapping size overflow".to_string())?;
-
-    // 第二步：完整只读映射整帧并一次性拷贝进 ImageBuf（随后即刻 UnmapViewOfFile 释放视图地址空间）
-    let full_view = unsafe { MapViewOfFile(hmap, FILE_MAP_READ, 0, 0, total_bytes) };
-    if full_view.Value.is_null() {
-        return Err(format!("MapViewOfFile(full, {mapping_name}) failed"));
+    if mbi.RegionSize < total_bytes {
+        return Err(format!(
+            "SHM mapping too small in {mapping_name}: region={}, need={total_bytes}",
+            mbi.RegionSize
+        ));
     }
-    struct ViewGuard(MEMORY_MAPPED_VIEW_ADDRESS);
-    impl Drop for ViewGuard {
-        fn drop(&mut self) {
-            unsafe {
-                let _ = UnmapViewOfFile(self.0);
-            }
-        }
-    }
-    let _vg = ViewGuard(full_view);
 
     let mut image = ImageBuf::new_zeroed(width, height, PixelFormat::Bgra8Straight)
         .ok_or_else(|| "allocate ImageBuf failed for SHM frame".to_string())?;
     let dst_stride = image.stride();
     let src_base = unsafe { (full_view.Value as *const u8).add(hdr_size) };
     let row_copy = (width as usize) * 4;
-    for y in 0..height as usize {
-        let src_row = unsafe { std::slice::from_raw_parts(src_base.add(y * stride as usize), row_copy) };
-        let dst_row = &mut image.as_bytes_mut()[y * dst_stride..y * dst_stride + row_copy];
-        dst_row.copy_from_slice(src_row);
+    if (stride as usize) == dst_stride && row_copy == dst_stride {
+        let total_px = dst_stride * (height as usize);
+        let dst_bytes = image.as_bytes_mut();
+        if total_px > 0 && dst_bytes.len() >= total_px {
+            unsafe {
+                std::ptr::copy_nonoverlapping(src_base, dst_bytes.as_mut_ptr(), total_px);
+            }
+        }
+    } else {
+        for y in 0..height as usize {
+            let src_row =
+                unsafe { std::slice::from_raw_parts(src_base.add(y * stride as usize), row_copy) };
+            let dst_row = &mut image.as_bytes_mut()[y * dst_stride..y * dst_stride + row_copy];
+            dst_row.copy_from_slice(src_row);
+        }
     }
 
     Ok(MappedBgraFrame {
@@ -292,6 +314,8 @@ pub struct OverlayStartupArgs {
     pub namespace: Option<String>,
     pub snapshot_phase2: Option<String>,
     pub snapshot_phase3: Option<String>,
+    pub snapshot_phase4: Option<String>,
+    pub file_locksmith_path: Option<String>,
 }
 
 pub fn parse_overlay_startup_args<I, S>(args: I) -> OverlayStartupArgs
@@ -314,6 +338,8 @@ where
         namespace: None,
         snapshot_phase2: None,
         snapshot_phase3: None,
+        snapshot_phase4: None,
+        file_locksmith_path: None,
     };
 
     let mut i = 0;
@@ -374,6 +400,38 @@ where
                 } else {
                     val.to_string()
                 });
+                i += 1;
+            }
+            "--snapshot-phase4" => {
+                if i + 1 < list.len() && !list[i + 1].starts_with("--") {
+                    out.snapshot_phase4 = Some(list[i + 1].clone());
+                    i += 2;
+                } else {
+                    out.snapshot_phase4 = Some(r".sandbox\phase4_visual_check".to_string());
+                    i += 1;
+                }
+            }
+            s if s.starts_with("--snapshot-phase4=") => {
+                let val = s.trim_start_matches("--snapshot-phase4=");
+                out.snapshot_phase4 = Some(if val.is_empty() {
+                    r".sandbox\phase4_visual_check".to_string()
+                } else {
+                    val.to_string()
+                });
+                i += 1;
+            }
+            "--file-locksmith" => {
+                if i + 1 < list.len() && !list[i + 1].starts_with("--") {
+                    out.file_locksmith_path = Some(list[i + 1].clone());
+                    i += 2;
+                } else {
+                    out.file_locksmith_path = Some(String::new());
+                    i += 1;
+                }
+            }
+            s if s.starts_with("--file-locksmith=") => {
+                let val = s.trim_start_matches("--file-locksmith=");
+                out.file_locksmith_path = Some(val.to_string());
                 i += 1;
             }
             _ => i += 1,
@@ -503,6 +561,8 @@ impl OverlayIpcClient {
             "hotcorner",
             "dialog",
             "translate",
+            "clipboard",
+            "fileLocksmith",
             "quicklook",
             "windowManager",
             "quickSwitch",
@@ -724,6 +784,49 @@ mod tests {
         assert_eq!(
             snap_eq_args.snapshot_phase2.as_deref(),
             Some(r"C:\tmp\eq_check")
+        );
+
+        let snap4_default = parse_overlay_startup_args([
+            "Tools3000_Overlay.exe",
+            "--snapshot-phase4",
+        ]);
+        assert_eq!(
+            snap4_default.snapshot_phase4.as_deref(),
+            Some(r".sandbox\phase4_visual_check")
+        );
+        let snap4_dir = parse_overlay_startup_args([
+            "Tools3000_Overlay.exe",
+            "--snapshot-phase4",
+            r"C:\tmp\phase4_check",
+        ]);
+        assert_eq!(
+            snap4_dir.snapshot_phase4.as_deref(),
+            Some(r"C:\tmp\phase4_check")
+        );
+        let snap4_eq = parse_overlay_startup_args([
+            "Tools3000_Overlay.exe",
+            "--snapshot-phase4=C:\\tmp\\eq4_check",
+        ]);
+        assert_eq!(
+            snap4_eq.snapshot_phase4.as_deref(),
+            Some(r"C:\tmp\eq4_check")
+        );
+        let lock_args = parse_overlay_startup_args([
+            "Tools3000_Overlay.exe",
+            "--file-locksmith",
+            r"C:\Work\locked.dll",
+        ]);
+        assert_eq!(
+            lock_args.file_locksmith_path.as_deref(),
+            Some(r"C:\Work\locked.dll")
+        );
+        let lock_eq = parse_overlay_startup_args([
+            "Tools3000_Overlay.exe",
+            "--file-locksmith=C:\\Work\\b.txt",
+        ]);
+        assert_eq!(
+            lock_eq.file_locksmith_path.as_deref(),
+            Some(r"C:\Work\b.txt")
         );
 
         // 校验下行事件分发可触发命令回调与主题快照同步

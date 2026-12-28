@@ -414,7 +414,7 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
     let reg_socr = root.registry();
     let br_socr = root.bridge();
     root.register_host_fn("capture.startOcr", move |req| {
-        Ok(notify_resident(&reg_socr, &br_socr, ResidentRole::OverlayHost, "capture", "startOcr", req.payload.clone(), true, true))
+        Ok(notify_resident(&reg_socr, &br_socr, ResidentRole::OverlayHost, "capture", "startOcr", req.payload.clone(), false, true))
     })?;
 
     // 27-34. R3.1 独立开关感知的截图/录屏/OCR 触发器 -> P3 OverlayHost
@@ -443,7 +443,7 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
                 "capture",
                 overlay_cmd,
                 req.payload.clone(),
-                true,
+                false,
                 true,
             ))
         })?;

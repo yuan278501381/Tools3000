@@ -164,6 +164,23 @@ fn tracker() -> &'static Mutex<VisibleWindowTracker> {
     INST.get_or_init(|| Mutex::new(VisibleWindowTracker::default()))
 }
 
+/// 标记已知为 `WS_EX_LAYERED` 的原生窗体进入可见活跃态（跳过冗余 `GetWindowLongW` / DWM 同步）。
+pub fn mark_layered_window_visible(tag: &str, now_ms: u64) {
+    let mut g = tracker().lock().unwrap_or_else(|p| p.into_inner());
+    g.record_visible(tag, now_ms);
+}
+
+/// 批量标记多个 `WS_EX_LAYERED` 原生窗体进入可见活跃态（单锁提交）。
+pub(crate) fn mark_layered_windows_visible_batch(tags: &[String], now_ms: u64) {
+    if tags.is_empty() {
+        return;
+    }
+    let mut g = tracker().lock().unwrap_or_else(|p| p.into_inner());
+    for tag in tags {
+        g.record_visible(tag, now_ms);
+    }
+}
+
 /// 标记某个原生窗体进入可见活跃态，并同步主题与通用圆角。
 pub fn mark_window_visible(tag: &str, hwnd: HWND, width: i32, height: i32, radius_px: i32, now_ms: u64) {
     {

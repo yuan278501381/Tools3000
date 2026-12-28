@@ -199,6 +199,9 @@ pub(crate) fn notify_resident(
     if wake_if_dormant && reg.resident_pid(role).is_none() {
         let _ = reg.ensure_resident(role, Some(Arc::clone(bridge)), None, preserve_focus, now);
     }
+    if !preserve_focus {
+        let _ = reg.grant_foreground_if_needed(role, false);
+    }
     let env = HostEnvelope::cmd(target, method, payload);
     let dispatched = reg.send_resident_envelope(role, &env, OutboundPriority::ControlHigh);
     json!({

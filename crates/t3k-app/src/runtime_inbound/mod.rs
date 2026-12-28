@@ -15,12 +15,13 @@ use std::sync::{Arc, RwLock};
 use std::thread;
 
 use serde_json::{Value, json};
+use t3k_clipboard::ScopedClipboardSession;
 use t3k_extension_sdk::RpcRequest;
 use t3k_gesture::{
     HotCornerConfig, HotZone, HotZoneGeometryParams, HotZoneTrigger, MonitorRectInfo, ScreenRect,
     TrackPoint,
 };
-use t3k_hooks::constants::HOTKEY_PREFIX_WORKFLOW;
+use t3k_hooks::constants::{APP_MOD_MASK_CTRL, HOTKEY_PREFIX_WORKFLOW, TAG_INTERNAL_KB};
 use t3k_hooks::{
     HookHotkeyCallback, HotkeyDef, MouseHookEvent, OsHotkeyBackend, input_context_bits,
 };
@@ -30,12 +31,13 @@ use t3k_ipc::{
 };
 use t3k_logging::{flush_global_logger, t3k_info, t3k_warn};
 use t3k_search::SearchLifecycleTrigger;
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, RECT};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetSystemMetrics, GetWindowTextW, GetWindowThreadProcessId, IDI_APPLICATION,
-    IMAGE_ICON, IsWindowVisible, LR_DEFAULTCOLOR, LR_SHARED, LoadIconW, LoadImageW, SM_CXSMICON,
-    SM_CYSMICON, WM_LBUTTONDOWN, WM_MOUSEHWHEEL, WM_MOUSEWHEEL, WM_RBUTTONDOWN,
+    EnumWindows, GetSystemMetrics, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
+    IDI_APPLICATION, IMAGE_ICON, IsWindowVisible, LR_DEFAULTCOLOR, LR_SHARED, LoadIconW,
+    LoadImageW, SM_CXSMICON, SM_CYSMICON, WM_LBUTTONDOWN, WM_MOUSEHWHEEL, WM_MOUSEWHEEL,
+    WM_RBUTTONDOWN,
 };
 use windows::core::{BOOL, PCWSTR};
 
@@ -48,6 +50,7 @@ unsafe extern "system" {
     fn RegisterClipboardFormatW(lpszFormat: *const u16) -> u32;
     fn IsClipboardFormatAvailable(format: u32) -> i32;
     fn GetClipboardData(uFormat: u32) -> *mut c_void;
+    fn GetClipboardSequenceNumber() -> u32;
 }
 
 #[cfg(windows)]
@@ -355,11 +358,43 @@ pub(crate) fn handle_resident_inbound(
     role: ResidentRole,
     env: &HostEnvelope,
 ) {
+    let target = env.target.as_str();
+    let method = env.method.as_str();
+    if role == ResidentRole::GpuiHost {
+        let action_hint = env
+            .payload
+            .get("action")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if method == "clipboard.hoverPreviewShow"
+            || (target == "clipboard"
+                && (method == "hoverPreviewShow" || action_hint == "hoverPreviewShow"))
+        {
+            handle_clipboard_hover_preview_show(coord, &env.payload);
+            return;
+        }
+        if method == "clipboard.hoverPreviewHide"
+            || (target == "clipboard"
+                && (method == "hoverPreviewHide" || action_hint == "hoverPreviewHide"))
+        {
+            if coord
+                .registry()
+                .resident_pid(ResidentRole::OverlayHost)
+                .is_some()
+            {
+                let _ = coord.registry().send_resident_envelope(
+                    ResidentRole::OverlayHost,
+                    &HostEnvelope::cmd("clipboard", "hoverPreviewHide", json!({})),
+                    OutboundPriority::ControlHigh,
+                );
+            }
+            return;
+        }
+        return;
+    }
     if role != ResidentRole::OverlayHost {
         return;
     }
-    let target = env.target.as_str();
-    let method = env.method.as_str();
     let now = monotonic_ms();
 
     if super::overlay_translate_bridge::try_handle_inbound(coord, env) {
@@ -378,6 +413,84 @@ pub(crate) fn handle_resident_inbound(
         if let Some(line) = env.payload.get("line").and_then(Value::as_str).filter(|s| s.starts_with("[PinZoom] ")) {
             t3k_info!("{line}");
         }
+        return;
+    }
+
+    if method == "overlay.restoreLedgerCompleted"
+        || (target == "overlay" && method == "restoreLedgerCompleted")
+    {
+        let pins = env.payload.get("pins").and_then(Value::as_u64).unwrap_or(0);
+        let failed = env.payload.get("failed").and_then(Value::as_u64).unwrap_or(0);
+        let aot = env.payload.get("aot").and_then(Value::as_u64).unwrap_or(0);
+        let elapsed_us = env.payload.get("elapsedUs").and_then(Value::as_u64).unwrap_or(0);
+        t3k_info!(
+            "P3 原地重建账本完成: pins={}, failed={}, aot={}, elapsed={}us (zero_disk_decode=true)",
+            pins,
+            failed,
+            aot,
+            elapsed_us
+        );
+        flush_global_logger();
+        return;
+    }
+
+    if (method == "spotlight.stateChanged" || (target == "spotlight" && method == "stateChanged"))
+        && env
+            .payload
+            .get("cinemaZoomEnded")
+            .and_then(Value::as_bool)
+            == Some(true)
+    {
+        t3k_info!("[CinemaZoom] Session ended and reset to 1.0x cleanly");
+        flush_global_logger();
+        return;
+    }
+
+    if method == "dialog.openSettings" || (target == "dialog" && method == "openSettings") {
+        let _ = coord.registry().ensure_resident(
+            ResidentRole::GpuiHost,
+            Some(Arc::clone(coord.bridge())),
+            None,
+            false,
+            now,
+        );
+        let _ = coord.registry().send_resident_envelope(
+            ResidentRole::GpuiHost,
+            &HostEnvelope::cmd(
+                "settings",
+                "show",
+                json!({ "page": "dialog_enhancer", "navId": "dialog_enhancer" }),
+            ),
+            OutboundPriority::ControlHigh,
+        );
+        return;
+    }
+
+    if method == "translate.selectionOrbClicked"
+        || (target == "translate" && method == "selectionOrbClicked")
+    {
+        let pt_x = env.payload.get("x").and_then(Value::as_i64).unwrap_or(480) as i32;
+        let pt_y = env.payload.get("y").and_then(Value::as_i64).unwrap_or(320) as i32;
+        let coord_bg = Arc::clone(coord);
+        let _ = thread::Builder::new().name("t3k-orb-capture".into()).spawn(move || {
+            let captured = capture_selection_text_nondestructive(&coord_bg);
+            if !captured.trim().is_empty() {
+                let _ = coord_bg.registry().send_resident_envelope(
+                    ResidentRole::OverlayHost,
+                    &HostEnvelope::cmd(
+                        "translate",
+                        "showQuickPopup",
+                        json!({
+                            "sourceText": captured,
+                            "text": captured,
+                            "x": pt_x,
+                            "y": pt_y,
+                        }),
+                    ),
+                    OutboundPriority::ControlHigh,
+                );
+            }
+        });
         return;
     }
 
@@ -602,6 +715,31 @@ pub(crate) fn handle_resident_inbound(
             "confirmed",
             "L0",
         );
+        let countdown_sec = env
+            .payload
+            .get("countdownSec")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        t3k_info!(
+            "录制会话已确认: session={}, countdown={}s",
+            session_id,
+            countdown_sec
+        );
+        flush_global_logger();
+        return;
+    }
+
+    if method == "recording.encoderReady" || (target == "recording" && method == "encoderReady") {
+        let session_id = env
+            .payload
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .unwrap_or("active_rec");
+        t3k_info!(
+            "RecordEncodeWorker: isolated encoder started: session={}",
+            session_id
+        );
+        flush_global_logger();
         return;
     }
 
@@ -1263,17 +1401,206 @@ pub(crate) fn accept_duplex_named_pipe(h: windows::Win32::Foundation::HANDLE) ->
     Ok(unsafe { std::fs::File::from_raw_handle(h.0) })
 }
 
+fn resolve_hover_work_area_and_scale(popup_rect: (i32, i32, i32, i32)) -> ((i32, i32, i32, i32), f64) {
+    let cx = popup_rect.0.saturating_add(popup_rect.2) / 2;
+    let cy = popup_rect.1.saturating_add(popup_rect.3) / 2;
+    let monitors = enumerate_system_monitors();
+    let picked = monitors
+        .iter()
+        .find(|m| {
+            let Some(rc) = m.get("rect") else {
+                return false;
+            };
+            let x = rc.get("x").and_then(Value::as_i64).unwrap_or(0) as i32;
+            let y = rc.get("y").and_then(Value::as_i64).unwrap_or(0) as i32;
+            let w = rc.get("w").and_then(Value::as_i64).unwrap_or(0) as i32;
+            let h = rc.get("h").and_then(Value::as_i64).unwrap_or(0) as i32;
+            cx >= x && cx < x + w && cy >= y && cy < y + h
+        })
+        .or_else(|| {
+            monitors
+                .iter()
+                .find(|m| m.get("isPrimary").and_then(Value::as_bool).unwrap_or(false))
+        })
+        .or_else(|| monitors.first());
+    if let Some(m) = picked {
+        let scale = m
+            .get("scale")
+            .and_then(Value::as_f64)
+            .unwrap_or(1.0)
+            .clamp(0.75, 4.0);
+        if let Some(wa) = m.get("workArea") {
+            let x = wa.get("x").and_then(Value::as_i64).unwrap_or(0) as i32;
+            let y = wa.get("y").and_then(Value::as_i64).unwrap_or(0) as i32;
+            let w = wa.get("w").and_then(Value::as_i64).unwrap_or(1920) as i32;
+            let h = wa.get("h").and_then(Value::as_i64).unwrap_or(1040) as i32;
+            return ((x, y, x + w.max(1), y + h.max(1)), scale);
+        }
+    }
+    ((0, 0, 1920, 1040), 1.0)
+}
+
+fn build_clipboard_hover_forward_payload(
+    item_json: Value,
+    popup_rect: (i32, i32, i32, i32),
+    anchor_y_dip: f64,
+    anchor_y_px_override: Option<i32>,
+    work_area: (i32, i32, i32, i32),
+    dpi_scale: f64,
+) -> Value {
+    let anchor_y_px = anchor_y_px_override
+        .unwrap_or_else(|| popup_rect.1 + (anchor_y_dip * dpi_scale).round() as i32);
+    json!({
+        "item": item_json,
+        "popupRect": {
+            "left": popup_rect.0,
+            "top": popup_rect.1,
+            "right": popup_rect.2,
+            "bottom": popup_rect.3,
+        },
+        "anchorYDip": anchor_y_dip,
+        "anchorYPx": anchor_y_px,
+        "workArea": {
+            "left": work_area.0,
+            "top": work_area.1,
+            "right": work_area.2,
+            "bottom": work_area.3,
+        },
+        "dpiScale": dpi_scale,
+    })
+}
+
+fn capture_selection_text_nondestructive(coord: &P1RuntimeCoordinator) -> String {
+    coord.clipboard_mgr().begin_internal_clipboard_bypass();
+    let backup_text = {
+        let mut s = ScopedClipboardSession::new_win32();
+        if s.open(coord.bound_hwnd_raw() as usize, 2, 10, None) {
+            read_clipboard_unicode_text_locked()
+        } else {
+            None
+        }
+    };
+    let seq_before = unsafe { GetClipboardSequenceNumber() };
+    input_exec::send_combo(APP_MOD_MASK_CTRL, 0, b'C' as u32, TAG_INTERNAL_KB);
+
+    let mut captured = String::new();
+    for _ in 0..12 {
+        thread::sleep(std::time::Duration::from_millis(15));
+        if unsafe { GetClipboardSequenceNumber() } != seq_before {
+            let mut s = ScopedClipboardSession::new_win32();
+            if s.open(coord.bound_hwnd_raw() as usize, 2, 10, None) {
+                captured = read_clipboard_unicode_text_locked().unwrap_or_default();
+            }
+            break;
+        }
+    }
+
+    if unsafe { GetClipboardSequenceNumber() } != seq_before
+        && let Some(ref orig) = backup_text
+    {
+        let _ = super::rpc_domains::copy_unicode_text_safely(orig);
+    }
+    let final_seq = unsafe { GetClipboardSequenceNumber() };
+    coord.clipboard_mgr().end_internal_clipboard_bypass(final_seq);
+    captured
+}
+
+fn hydrate_clipboard_hover_item_paths(mut item_json: Value, blobs_dir: &std::path::Path) -> Value {
+    if let Some(obj) = item_json.as_object_mut()
+        && obj
+            .get("imagePath")
+            .and_then(Value::as_str)
+            .is_none_or(|s| s.trim().is_empty())
+        && let Some(rel) = obj
+            .get("imageFile")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    {
+        let p = std::path::Path::new(rel);
+        let resolved = if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            blobs_dir.join(p)
+        };
+        obj.insert("imagePath".to_string(), json!(resolved.to_string_lossy()));
+    }
+    item_json
+}
+
+fn handle_clipboard_hover_preview_show(coord: &Arc<P1RuntimeCoordinator>, payload: &Value) {
+    let Some(item_id) = payload
+        .get("id")
+        .and_then(|v| v.as_u64().or_else(|| v.as_i64().filter(|&n| n >= 0).map(|n| n as u64)))
+    else {
+        return;
+    };
+    let Some(raw_item_json) = coord.clipboard_mgr().get_item_json(item_id) else {
+        return;
+    };
+    let item_json = hydrate_clipboard_hover_item_paths(raw_item_json, &coord.clipboard_mgr().blobs_dir());
+    let gpui_pid = coord.registry().resident_pid(ResidentRole::GpuiHost);
+    let popup_rect = query_clipboard_window_rect(gpui_pid).unwrap_or((120, 120, 540, 680));
+    let (work_area, scale) = resolve_hover_work_area_and_scale(popup_rect);
+    let anchor_y_dip = payload
+        .get("anchorYDip")
+        .and_then(Value::as_f64)
+        .unwrap_or(96.0);
+    let anchor_y_px_override = payload
+        .get("anchorYPx")
+        .and_then(Value::as_i64)
+        .map(|v| v as i32);
+    let forward = build_clipboard_hover_forward_payload(
+        item_json,
+        popup_rect,
+        anchor_y_dip,
+        anchor_y_px_override,
+        work_area,
+        scale,
+    );
+    let _ = coord.registry().ensure_resident(
+        ResidentRole::OverlayHost,
+        Some(Arc::clone(coord.bridge())),
+        None,
+        true,
+        monotonic_ms(),
+    );
+    let _ = coord.registry().send_resident_envelope(
+        ResidentRole::OverlayHost,
+        &HostEnvelope::cmd("clipboard", "hoverPreviewShow", forward),
+        OutboundPriority::ControlHigh,
+    );
+}
+
 fn handle_paste_queue_button_click(coord: &Arc<P1RuntimeCoordinator>, payload: &Value) {
     let action = payload
         .get("action")
+        .or_else(|| payload.get("button"))
         .and_then(Value::as_str)
         .unwrap_or("")
         .trim()
         .to_ascii_lowercase();
+    if action == "skip" {
+        let _ = coord.clipboard_mgr().paste_queue().skip_next();
+        let snap = coord.clipboard_mgr().paste_queue().to_json();
+        push_paste_queue_overlay_sync(coord, Some(snap));
+        return;
+    }
+    if action == "close" {
+        let _ = coord.registry().send_resident_envelope(
+            ResidentRole::OverlayHost,
+            &HostEnvelope::cmd("pasteQueue", "hide", json!({})),
+            OutboundPriority::ControlHigh,
+        );
+        return;
+    }
     let rpc_method = match action.as_str() {
-        "next" | "paste_next" => Some("clipboard.pasteQueueNext"),
-        "toggle" | "toggle_recording" | "record" | "pause" | "resume" => {
+        "next" | "paste_next" | "pastenext" => Some("clipboard.pasteQueueNext"),
+        "toggle" | "toggle_recording" | "record" | "pause" | "resume" | "badge" => {
             Some("clipboard.togglePasteQueueRecording")
+        }
+        "auto_fill" | "autofill" | "auto_fill_tab" | "autofilltab" => {
+            Some("clipboard.pasteQueueAutoFillTab")
         }
         "stop" | "clear" => Some("clipboard.clearPasteQueue"),
         _ => None,
@@ -1340,6 +1667,7 @@ struct FindTitleCtx {
     target_pid: u32,
     title_utf16: Vec<u16>,
     found: bool,
+    rect: Option<(i32, i32, i32, i32)>,
 }
 
 unsafe extern "system" fn find_visible_title_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
@@ -1360,10 +1688,27 @@ unsafe extern "system" fn find_visible_title_proc(hwnd: HWND, lparam: LPARAM) ->
     let mut buf = [0u16; 128];
     let len = unsafe { GetWindowTextW(hwnd, &mut buf) };
     if len > 0 && buf[..len as usize] == ctx.title_utf16[..] {
+        let mut rc = RECT::default();
+        if unsafe { GetWindowRect(hwnd, &mut rc) }.is_ok() {
+            ctx.rect = Some((rc.left, rc.top, rc.right, rc.bottom));
+        }
         ctx.found = true;
         return BOOL(0);
     }
     BOOL(1)
+}
+
+fn query_clipboard_window_rect(gpui_pid: Option<u32>) -> Option<(i32, i32, i32, i32)> {
+    let pid = gpui_pid?;
+    let mut ctx = FindTitleCtx {
+        target_pid: pid,
+        title_utf16: "Tools3000_ClipboardUi".encode_utf16().collect(),
+        found: false,
+        rect: None,
+    };
+    let ptr = (&mut ctx as *mut FindTitleCtx) as isize;
+    let _ = unsafe { EnumWindows(Some(find_visible_title_proc), LPARAM(ptr)) };
+    ctx.rect
 }
 
 fn is_clipboard_window_currently_visible(gpui_pid: Option<u32>) -> bool {
@@ -1374,15 +1719,44 @@ fn is_clipboard_window_currently_visible(gpui_pid: Option<u32>) -> bool {
         target_pid: pid,
         title_utf16: "Tools3000_ClipboardUi".encode_utf16().collect(),
         found: false,
+        rect: None,
     };
     let ptr = (&mut ctx as *mut FindTitleCtx) as isize;
     let _ = unsafe { EnumWindows(Some(find_visible_title_proc), LPARAM(ptr)) };
     ctx.found
 }
 
+/// 判断归属 P3 `OverlayHost` 的全局热键是否需要前台键盘交互焦点。
+///
+/// 仅截图、录屏、OCR、屏幕标注、滚动截屏及窗口管理模态弹窗返回 `true`；
+/// 聚光灯、按键回显、贴图粘贴等被动/防抢焦动作严格返回 `false`，严守 `preserve_focus=true` 契约。
+pub(crate) fn overlay_hotkey_requires_foreground(name: &str) -> bool {
+    matches!(
+        name,
+        "Screenshot"
+            | "Repeat Last Capture"
+            | "Delayed Capture"
+            | "Quick Fullscreen Capture"
+            | "Quick Window Capture"
+            | "OCR"
+            | "Record"
+            | "Quick Fullscreen Record"
+            | "Screen Annotator"
+            | "Toggle Screen Annotator"
+            | "Annotator Toggle"
+            | "Capture Scroll"
+            | "Quick Switch"
+            | "Snap Zones Toggle"
+            | "Layout Hub"
+            | "Workspace Hub"
+            | "Window Pick"
+    )
+}
+
 /// 全局具名热键 + 动态 `"Workflow: <id>"` 触发路由（严格按 P2/P3/P5 隔离域分发）。
 pub(crate) fn dispatch_named_hotkey_action(coord: &Arc<P1RuntimeCoordinator>, name: &str) {
     let now_ms = monotonic_ms();
+    t3k_info!("[DIAG] dispatch_named_hotkey_action name={}", name);
     match name {
         "Toggle Search" | "Search In Current Folder" | "Takeover Win+S Search" => {
             let folder_scope = if name == "Search In Current Folder" {
@@ -1514,16 +1888,48 @@ pub(crate) fn dispatch_named_hotkey_action(coord: &Arc<P1RuntimeCoordinator>, na
             }
         }
         _ => {
+            let requires_fg = overlay_hotkey_requires_foreground(name);
+            let preserve_focus = !requires_fg;
             let _ = coord.registry().ensure_resident(
                 ResidentRole::OverlayHost,
                 Some(Arc::clone(coord.bridge())),
                 None,
-                true,
+                preserve_focus,
                 now_ms,
             );
+            if requires_fg {
+                let _ = coord
+                    .registry()
+                    .grant_foreground_if_needed(ResidentRole::OverlayHost, false);
+            }
+            if matches!(
+                name,
+                "Toggle Spotlight"
+                    | "Spotlight Toggle"
+                    | "Screen Annotator"
+                    | "Toggle Screen Annotator"
+                    | "Annotator Toggle"
+            ) {
+                sync_overlay_tool_settings_from_config(coord);
+            }
+            let mut action_payload = json!({ "name": name });
+            if let Some(obj) = action_payload.as_object_mut() {
+                if matches!(name, "Toggle Spotlight" | "Spotlight Toggle")
+                    && let Some(sp) = coord.config_store().get_value("/spotlight")
+                {
+                    obj.insert("spotlightSettings".to_string(), sp);
+                }
+                if matches!(
+                    name,
+                    "Screen Annotator" | "Toggle Screen Annotator" | "Annotator Toggle"
+                ) && let Some(an) = coord.config_store().get_value("/screenAnnotator")
+                {
+                    obj.insert("annotatorSettings".to_string(), an);
+                }
+            }
             let _ = coord.registry().send_resident_envelope(
                 ResidentRole::OverlayHost,
-                &HostEnvelope::cmd("overlay", "hotkeyAction", json!({ "name": name })),
+                &HostEnvelope::cmd("overlay", "hotkeyAction", action_payload),
                 OutboundPriority::ControlHigh,
             );
         }
@@ -1533,559 +1939,88 @@ pub(crate) fn dispatch_named_hotkey_action(coord: &Arc<P1RuntimeCoordinator>, na
         .record_audit("hotkey.triggered", name, "dispatched", "L0");
 }
 
-/// 从 `ConfigStore` 动态同步用户工作流热键 (`"Workflow: <id>"`) 到 `HotkeyManager`。
-pub(crate) fn sync_workflow_hotkeys_from_config(coord: &Arc<P1RuntimeCoordinator>) {
-    let mut wanted: Vec<(String, String)> = Vec::new();
-    let mut seen_ids: BTreeSet<String> = BTreeSet::new();
+mod hot_corner;
+pub(crate) use hot_corner::{
+    poll_hot_corner_hover_tick, sync_gesture_and_hotcorner_from_config,
+    sync_workflow_hotkeys_from_config, wire_hot_corner_interceptor,
+};
 
-    if let Some(Value::Object(hk_map)) = coord.config_store().get_value("/hotkeys") {
-        for (k, v) in hk_map {
-            let shortcut = v.as_str().unwrap_or("").trim().to_string();
-            let id_opt = k
-                .strip_prefix("workflow_")
-                .or_else(|| k.strip_prefix("Workflow: "))
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string);
-            if let Some(id) = id_opt
-                && seen_ids.insert(id.clone())
-            {
-                wanted.push((id, shortcut));
-            }
-        }
-    }
-    if let Some(Value::Array(wfs)) = coord.config_store().get_value("/actions/workflows") {
-        for wf in wfs {
-            if let Some(id) = wf.get("id").and_then(Value::as_str).map(str::trim)
-                && !id.is_empty()
-                && seen_ids.insert(id.to_string())
-                && let Some(sc) = wf.get("hotkey").and_then(Value::as_str)
-            {
-                wanted.push((id.to_string(), sc.trim().to_string()));
-            }
-        }
-    }
-
-    let hk_mgr = coord.hotkeys();
-    for (wf_id, shortcut) in wanted {
-        let hk_name = format!("Workflow: {wf_id}");
-        let def = if shortcut.is_empty() {
-            HotkeyDef::default()
-        } else {
-            HotkeyDef::from_str_def(&shortcut).unwrap_or_default()
-        };
-        let existing = hk_mgr.snapshot_all().into_iter().find(|e| e.name == hk_name);
-        if let Some(prev) = existing {
-            if prev.def != def {
-                let _ = hk_mgr.rebind_hotkey(&hk_name, def, false);
-                if let Some(updated) = hk_mgr.snapshot_all().into_iter().find(|e| e.name == hk_name)
-                {
-                    t3k_info!(
-                        "全局热键已注册: name={}, def={}, id={}, registered={}, hook={}",
-                        updated.name,
-                        updated.def.to_display_string(),
-                        updated.id,
-                        updated.registered,
-                        updated.use_hook
-                    );
-                }
-            }
-        } else {
-            let c_cb = Arc::clone(coord);
-            let name_cb = hk_name.clone();
-            let cb: HookHotkeyCallback = Arc::new(move || {
-                dispatch_named_hotkey_action(&c_cb, &name_cb);
-            });
-            let ok = hk_mgr.register_hotkey(hk_name.clone(), def, cb, false, false);
-            if let Some(created) = hk_mgr.snapshot_all().into_iter().find(|e| e.name == hk_name) {
-                t3k_info!(
-                    "全局热键已注册: name={}, def={}, id={}, registered={}, hook={}",
-                    created.name,
-                    created.def.to_display_string(),
-                    created.id,
-                    ok,
-                    created.use_hook
-                );
-            }
-        }
-    }
-    flush_global_logger();
-}
-
-/// 将 `ConfigStore` 的 `/gesture`、`/plugins/gesture/enabled` 与 `/gesture/hotCorners` 同步至共享手势与触发角状态。
-pub(crate) fn sync_gesture_and_hotcorner_from_config(coord: &P1RuntimeCoordinator) {
-    let mut gesture_patch = coord
-        .config_store()
-        .get_value("/gesture")
-        .unwrap_or_else(|| json!({}));
-    if let Some(plugin_enabled) = coord
-        .config_store()
-        .get_value("/plugins/gesture/enabled")
-        .and_then(|v| v.as_bool())
-        && let Some(obj) = gesture_patch.as_object_mut()
-    {
-        obj.entry("enabled".to_string())
-            .or_insert_with(|| json!(plugin_enabled));
-    }
-    if gesture_patch.is_object() {
-        let _ = coord.bridge().dispatch_sync(RpcRequest {
-            method: "gesture.updateSettings".to_string(),
-            trace_id: String::new(),
-            payload: gesture_patch,
-        });
-    }
-
-    if let Some(hc_val) = coord
-        .config_store()
-        .get_value("/gesture/hotCorners")
-        .or_else(|| coord.config_store().get_value("/hotCorners"))
-        .or_else(|| coord.config_store().get_value("/hotCorner"))
-        && hc_val.is_object()
-    {
-        let _ = coord.bridge().dispatch_sync(RpcRequest {
-            method: "hotcorner.updateSettings".to_string(),
-            trace_id: String::new(),
-            payload: hc_val,
-        });
-    }
-
-    if let Some(tok) = coord
-        .config_store()
-        .get_value("/search/pipeToken")
-        .and_then(|v| v.as_str().map(str::to_string))
-    {
-        coord.registry().set_search_pipe_token(Some(tok));
-    }
-}
-
-fn collect_monitor_rects() -> Vec<MonitorRectInfo> {
-    enumerate_system_monitors()
-        .into_iter()
-        .filter_map(|m| {
-            let id = m.get("id")?.as_str()?.to_string();
-            let rc = m.get("rect")?;
-            let x = rc.get("x")?.as_i64()? as i32;
-            let y = rc.get("y")?.as_i64()? as i32;
-            let w = rc.get("w")?.as_i64()? as i32;
-            let h = rc.get("h")?.as_i64()? as i32;
-            let scale = m.get("scale").and_then(Value::as_f64).unwrap_or(1.0);
-            let device_name = m
-                .get("deviceName")
-                .and_then(Value::as_str)
-                .unwrap_or(&id)
-                .to_string();
-            let index = m.get("index").and_then(Value::as_i64).unwrap_or(0) as i32;
-            let is_primary = m.get("isPrimary").and_then(Value::as_bool).unwrap_or(false);
-            Some(MonitorRectInfo {
-                id,
-                device_name: device_name.clone(),
-                display_name: device_name,
-                index,
-                is_primary,
-                rc_monitor: ScreenRect::new(x, y, x + w, y + h),
-                dpi_scale: scale,
-            })
-        })
-        .collect()
-}
-
-fn dispatch_hot_corner_action(coord: &Arc<P1RuntimeCoordinator>, cfg: HotCornerConfig) {
-    let raw = cfg.action.trim();
-    if raw.is_empty() || raw.eq_ignore_ascii_case("none") {
-        return;
-    }
-    if let Some(keys) = raw.strip_prefix("keys:") {
-        let keys_str = keys.to_string();
-        thread::spawn(move || {
-            if let Some((mods, vk)) = t3k_remapper::parse_combo_string(&keys_str) {
-                input_exec::send_combo(
-                    mods,
-                    0,
-                    vk,
-                    t3k_hooks::constants::TAG_REMAPPER_OUTPUT,
-                );
-            }
-        });
-        return;
-    }
-    if let Some(prog) = raw.strip_prefix("run:") {
-        let prog_str = prog.to_string();
-        thread::spawn(move || {
-            input_exec::launch_program_spec(&t3k_remapper::ProgramLaunchSpec {
-                path: prog_str,
-                ..Default::default()
-            });
-        });
-        return;
-    }
-    let norm = raw.strip_prefix("builtin:").unwrap_or(raw).trim();
-    let hk_opt = match norm.to_ascii_lowercase().as_str() {
-        "capture" | "screenshot" => Some("Screenshot"),
-        "record" | "recording" => Some("Record"),
-        "search" => Some("Toggle Search"),
-        "clipboard" => Some("Toggle Clipboard"),
-        "todo" => Some("Open To Do"),
-        "translate" | "translator" => Some("Open Translator"),
-        "spotlight" => Some("Toggle Spotlight"),
-        "ocr" => Some("OCR"),
-        "pin" => Some("Pin From Clipboard"),
-        _ => None,
-    };
-    if let Some(hk_name) = hk_opt {
-        dispatch_named_hotkey_action(coord, hk_name);
-        return;
-    }
-    let bus = Arc::clone(coord.actions_bus());
-    let br = Arc::clone(coord.bridge());
-    let cmd = norm.to_string();
-    let param = cfg.command_param;
-    thread::spawn(move || {
-        input_exec::execute_builtin_command_code(&cmd, &param, &bus, &br);
-    });
-}
-
-/// 挂接屏幕触发角点击/滚轮拦截器（零焦点提示条交互不穿透底层窗）并评估悬停热区。
-pub(crate) fn wire_hot_corner_interceptor(coord: &Arc<P1RuntimeCoordinator>) {
-    let c_hz = Arc::clone(coord);
-    coord
-        .mouse_hook()
-        .set_hot_zone_interceptor(Some(Arc::new(move |ev: &MouseHookEvent| {
-            let state = c_hz.gesture_shared().hot_corner_snapshot();
-            if !state.enabled {
-                return false;
-            }
-            let monitors = c_hz.cached_monitors_snapshot(collect_monitor_rects);
-            if monitors.is_empty() {
-                return false;
-            }
-            let fullscreen = c_hz
-                .arbitrator()
-                .is_silenced(input_context_bits::FULLSCREEN);
-            let params = HotZoneGeometryParams::default();
-            let mut tracker = c_hz.hot_corner_tracker_lock();
-            let mut eval_state = state.clone();
-            eval_state.active_zone = tracker.active_zone;
-            eval_state.active_monitor_id = tracker.active_monitor_id.clone();
-            eval_state.entered_at_ms = tracker.entered_at_ms;
-            eval_state.hover_fired_for_entry = tracker.hover_fired_for_entry;
-            let _ = eval_state.on_pointer_tick(
-                TrackPoint::new(ev.x, ev.y),
-                monotonic_epoch_ms(),
-                &monitors,
-                fullscreen,
-                &params,
-            );
-            tracker.active_zone = eval_state.active_zone;
-            tracker.active_monitor_id = eval_state.active_monitor_id.clone();
-            tracker.entered_at_ms = eval_state.entered_at_ms;
-            tracker.hover_fired_for_entry = eval_state.hover_fired_for_entry;
-
-            let trigger_opt = match ev.msg {
-                WM_LBUTTONDOWN => Some(HotZoneTrigger::LeftClick),
-                WM_RBUTTONDOWN => Some(HotZoneTrigger::RightClick),
-                WM_MOUSEWHEEL => {
-                    let delta = ((ev.mouse_data >> 16) as i16) as i32;
-                    if delta > 0 {
-                        Some(HotZoneTrigger::WheelUp)
-                    } else if delta < 0 {
-                        Some(HotZoneTrigger::WheelDown)
-                    } else {
-                        None
-                    }
-                }
-                WM_MOUSEHWHEEL => None,
-                _ => None,
-            };
-            let Some(trig) = trigger_opt else {
-                return false;
-            };
-            if eval_state.active_zone == HotZone::None {
-                return false;
-            }
-            let prof = t3k_gesture::resolve_effective_hot_zone_profile(
-                &eval_state.shared,
-                &eval_state.monitors,
-                &eval_state.active_monitor_id,
-            );
-            if let Some(cfg) = prof.and_then(|p| p.get(eval_state.active_zone, trig))
-                && !cfg.is_empty()
-            {
-                let cfg_owned = cfg.clone();
-                drop(tracker);
-                let c_exec = Arc::clone(&c_hz);
-                thread::spawn(move || dispatch_hot_corner_action(&c_exec, cfg_owned));
-                return true;
-            }
-            eval_state.show_zone_indicator
-        })));
-}
-
-/// 在后台/前景巡检周期中评估当前光标的触发角/贴边悬停状态，并驱动 P3 `Tools3000_HotZoneIndicator`。
-pub(crate) fn poll_hot_corner_hover_tick(coord: &P1RuntimeCoordinator) {
-    let state = coord.gesture_shared().hot_corner_snapshot();
-    if !state.enabled {
-        return;
-    }
-    let Some((x, y)) = coord.latest_cursor_pos() else {
-        return;
-    };
-    let monitors = coord.cached_monitors_snapshot(collect_monitor_rects);
-    if monitors.is_empty() {
-        return;
-    }
-    let fullscreen = coord
-        .arbitrator()
-        .is_silenced(input_context_bits::FULLSCREEN);
-    let params = HotZoneGeometryParams::default();
-    let now = monotonic_epoch_ms();
-
-    let (triggered_opt, next_zone, prev_zone) = {
-        let mut tracker = coord.hot_corner_tracker_lock();
-        let mut eval_state = state.clone();
-        eval_state.active_zone = tracker.active_zone;
-        eval_state.active_monitor_id = tracker.active_monitor_id.clone();
-        eval_state.entered_at_ms = tracker.entered_at_ms;
-        eval_state.hover_fired_for_entry = tracker.hover_fired_for_entry;
-
-        let triggered = eval_state.on_pointer_tick(
-            TrackPoint::new(x, y),
-            now,
-            &monitors,
-            fullscreen,
-            &params,
-        );
-        tracker.active_zone = eval_state.active_zone;
-        tracker.active_monitor_id = eval_state.active_monitor_id.clone();
-        tracker.entered_at_ms = eval_state.entered_at_ms;
-        tracker.hover_fired_for_entry = eval_state.hover_fired_for_entry;
-        let prev = tracker.last_notified_zone;
-        let next = if state.show_zone_indicator {
-            eval_state.active_zone
-        } else {
-            HotZone::None
-        };
-        tracker.last_notified_zone = next;
-        (triggered, next, prev)
-    };
-
-    if let Some(triggered_cfg) = triggered_opt {
-        let raw = triggered_cfg.action.trim();
-        if !raw.is_empty() && !raw.eq_ignore_ascii_case("none") {
-            let bus = Arc::clone(coord.actions_bus());
-            let br = Arc::clone(coord.bridge());
-            let reg = Arc::clone(coord.registry());
-            let cmd = raw.to_string();
-            let param = triggered_cfg.command_param;
-            thread::spawn(move || {
-                if let Some(keys) = cmd.strip_prefix("keys:") {
-                    if let Some((mods, vk)) = t3k_remapper::parse_combo_string(keys) {
-                        input_exec::send_combo(
-                            mods,
-                            0,
-                            vk,
-                            t3k_hooks::constants::TAG_REMAPPER_OUTPUT,
-                        );
-                    }
-                    return;
-                }
-                if let Some(prog) = cmd.strip_prefix("run:") {
-                    input_exec::launch_program_spec(&t3k_remapper::ProgramLaunchSpec {
-                        path: prog.to_string(),
-                        ..Default::default()
-                    });
-                    return;
-                }
-                let norm = cmd.strip_prefix("builtin:").unwrap_or(&cmd).trim();
-                let target_hotkey = match norm.to_ascii_lowercase().as_str() {
-                    "capture" | "screenshot" => Some("Screenshot"),
-                    "record" | "recording" => Some("Record"),
-                    "search" => Some("Toggle Search"),
-                    "clipboard" => Some("Toggle Clipboard"),
-                    "todo" => Some("Open To Do"),
-                    "translate" | "translator" => Some("Open Translator"),
-                    "spotlight" => Some("Toggle Spotlight"),
-                    "ocr" => Some("OCR"),
-                    "pin" => Some("Pin From Clipboard"),
-                    _ => None,
-                };
-                if let Some(hk) = target_hotkey {
-                    let _ = reg.ensure_resident(
-                        ResidentRole::OverlayHost,
-                        Some(Arc::clone(&br)),
-                        None,
-                        true,
-                        monotonic_ms(),
-                    );
-                    let _ = reg.send_resident_envelope(
-                        ResidentRole::OverlayHost,
-                        &HostEnvelope::cmd("overlay", "hotkeyAction", json!({ "name": hk })),
-                        OutboundPriority::ControlHigh,
-                    );
-                } else {
-                    input_exec::execute_builtin_command_code(norm, &param, &bus, &br);
-                }
-            });
-        }
-    }
-
-    if next_zone != prev_zone {
-        if next_zone == HotZone::None {
-            let _ = coord.registry().send_resident_envelope(
-                ResidentRole::OverlayHost,
-                &HostEnvelope::cmd("gesture", "hotZoneHide", json!({})),
-                OutboundPriority::Normal,
-            );
-        } else {
-            let reg_bg = Arc::clone(coord.registry());
-            let br_bg = Arc::clone(coord.bridge());
-            let zone_key = next_zone.as_key().to_string();
-            let ts = monotonic_ms();
-            let _ = thread::Builder::new().name("t3k-hz-show".into()).spawn(move || {
-                let _ = reg_bg.ensure_resident(
-                    ResidentRole::OverlayHost,
-                    Some(br_bg),
-                    None,
-                    true,
-                    ts,
-                );
-                let _ = reg_bg.send_resident_envelope(
-                    ResidentRole::OverlayHost,
-                    &HostEnvelope::cmd("gesture", "hotZoneShow", json!({ "zone": zone_key })),
-                    OutboundPriority::Normal,
-                );
-            });
-        }
-    }
-}
+mod selection_translate;
+pub(crate) use selection_translate::{
+    publish_visual_snapshot_and_broadcast, sync_overlay_tool_settings_from_config,
+    wire_selection_translate_slot,
+};
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::composition::{HostBootConfig, HostCompositionRoot};
-    use t3k_isolation::RuntimeNamespace;
 
     #[test]
-    fn inbound_overlay_events_and_dynamic_workflow_hotkeys_integrate_cleanly() {
-        let dir = std::env::temp_dir().join(format!("t3k_inbound_test_{}", std::process::id()));
+    fn clipboard_hover_relative_image_file_resolves_to_absolute_image_path() {
+        let dir = std::env::temp_dir().join(format!("t3k_hover_blob_{}", std::process::id()));
+        let blobs = dir.join("blobs");
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&blobs).unwrap();
+        let file = blobs.join("shot_hover.png");
+        std::fs::write(&file, b"PNG_DATA").unwrap();
 
-        let mut ns = RuntimeNamespace::from_lookup(|_| None);
-        ns.prefix = format!("T3kInbound_{}", std::process::id());
-        ns.allow_scm_service = false;
-        let root = HostCompositionRoot::bootstrap(HostBootConfig::for_probe(ns, dir.clone()))
-            .expect("bootstrap");
-        let coord = root.coordinator();
-
-        // 1. capture.toggleWatermark 更新配置存储
-        coord.handle_resident_inbound(
-            ResidentRole::OverlayHost,
-            &HostEnvelope::event("capture", "toggleWatermark", json!({ "enabled": true })),
-        );
-        assert_eq!(root.config().get_value("/capture/watermarkEnabled"), Some(json!(true)));
-
-        // 2. recording.startConfirm 与 window.picked 正确维护仲裁位
-        coord.arbitrator().set_context_bit(
-            input_context_bits::CAPTURE_OVERLAY | input_context_bits::WINDOW_PICKER_MODAL,
-            true,
-        );
-        coord.handle_resident_inbound(
-            ResidentRole::OverlayHost,
-            &HostEnvelope::event("recording", "startConfirm", json!({})),
-        );
-        assert!(!coord.arbitrator().is_silenced(input_context_bits::CAPTURE_OVERLAY));
-        assert!(coord.arbitrator().is_silenced(input_context_bits::RECORDING));
-
-        coord.handle_resident_inbound(
-            ResidentRole::OverlayHost,
-            &HostEnvelope::event("window", "picked", json!({ "hwnd": 1234 })),
-        );
-        assert!(!coord.arbitrator().is_silenced(input_context_bits::WINDOW_PICKER_MODAL));
-
-        // 3. workflow.setHotkey 动态注册 "Workflow: <id>" 热键
-        let res = root.dispatch_rpc(RpcRequest {
-            method: "workflow.setHotkey".to_string(),
-            trace_id: "t-wf-hk".to_string(),
-            payload: json!({ "id": "wf_demo", "hotkey": "Ctrl+Alt+F9" }),
+        let item = json!({
+            "id": 1,
+            "kind": "image",
+            "imageFile": "shot_hover.png"
         });
-        assert!(res.ok);
-        let registered = root.hotkeys().snapshot_all();
-        assert!(registered.iter().any(|h| h.name == "Workflow: wf_demo"));
-
-        // 4. capture.closed 恢复全局热键并清除 CAPTURE_OVERLAY / CAPTURE_FREEZE 位；pin.upsertBgraFrame 写入 BGRA SHM 账本
-        coord.arbitrator().set_context_bit(
-            input_context_bits::CAPTURE_OVERLAY | input_context_bits::CAPTURE_FREEZE,
-            true,
-        );
-        let _ = root.hotkeys().set_capture_modal_suspended(true);
-        coord.handle_resident_inbound(ResidentRole::OverlayHost, &HostEnvelope::event("capture", "capture.closed", json!({})));
-        assert_eq!(coord.arbitrator().context_bits() & (input_context_bits::CAPTURE_OVERLAY | input_context_bits::CAPTURE_FREEZE), 0);
-        coord.handle_resident_inbound(ResidentRole::OverlayHost, &HostEnvelope::event("pin", "pin.neutralizeAltMenu", json!({})));
-        coord.handle_resident_inbound(ResidentRole::OverlayHost, &HostEnvelope::event("pin", "neutralizeAltMenu", json!({})));
-        coord.handle_resident_inbound(ResidentRole::OverlayHost, &HostEnvelope::event("pin", "pin.zoomTelemetry", json!({ "line": "[PinZoom] wheel delta=120 scale=1.05" })));
-        coord.handle_resident_inbound(ResidentRole::OverlayHost, &HostEnvelope::event("pin", "zoomTelemetry", json!({ "line": "ignored" })));
-        coord.handle_resident_inbound(ResidentRole::OverlayHost, &HostEnvelope::event("pin", "pin.upsertBgraFrame", json!({ "pinId": 42, "width": 2, "height": 2, "stride": 8, "bgraBase64": "AAAAAAAAAAAAAAAAAAAAAA==", "noteText": "from-p3" })));
-        assert!(coord.ledger().is_pin_shm_alive(42));
-        assert_eq!(coord.ledger().active_sticky_count(), 1);
+        let hydrated = hydrate_clipboard_hover_item_paths(item, &blobs);
+        let resolved = hydrated["imagePath"].as_str().expect("imagePath injected");
+        let p = std::path::Path::new(resolved);
+        assert!(p.is_absolute(), "imagePath must be absolute: {resolved}");
+        assert!(p.exists(), "resolved imagePath must exist: {resolved}");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn build_record_encode_duplex_init_populates_valid_init_wire_and_defaults() {
-        let dir = std::env::temp_dir().join(format!("t3k_rec_init_u_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+    fn overlay_hotkey_requires_foreground_distinguishes_modal_and_passive_actions() {
+        for modal_hotkey in [
+            "Screenshot",
+            "Repeat Last Capture",
+            "Delayed Capture",
+            "Quick Fullscreen Capture",
+            "Quick Window Capture",
+            "OCR",
+            "Record",
+            "Quick Fullscreen Record",
+            "Screen Annotator",
+            "Toggle Screen Annotator",
+            "Annotator Toggle",
+            "Capture Scroll",
+            "Quick Switch",
+            "Snap Zones Toggle",
+            "Layout Hub",
+            "Workspace Hub",
+            "Window Pick",
+        ] {
+            assert!(
+                overlay_hotkey_requires_foreground(modal_hotkey),
+                "{modal_hotkey} must require foreground"
+            );
+        }
 
-        // 1. 全缺省输入（无 panic，奇数字节边界自动偶数对齐）
-        let p_def = build_record_encode_init_params(
-            "T3kUnit",
-            &dir,
-            &json!({}),
-            &json!({ "rect": { "width": 1001, "height": 503 } }),
-        );
-        assert_eq!(p_def.init_wire.width, 1000);
-        assert_eq!(p_def.init_wire.height, 502);
-        assert_eq!(p_def.init_wire.fps, 60);
-        assert_eq!(p_def.init_wire.bitrate_mbps, 12);
-        assert_eq!(p_def.init_wire.enable_audio, 1);
-        assert_eq!(p_def.init_wire.audio_sample_rate, 48_000);
-        assert_eq!(p_def.init_wire.audio_channels, 2);
-        assert!(p_def.init_wire.frame_slot_bytes >= (1000 * 502 * 4) as u64);
-        assert!(p_def.shm_name.contains("T3kUnit"));
-        assert!(p_def.output_path_utf8.ends_with(".mp4"));
-        let duplex_def = p_def.as_duplex_init();
-        assert_eq!(duplex_def.init_wire.enable_audio, 1);
-        assert_eq!(duplex_def.shm_name, p_def.shm_name);
-
-        // 2. 从 /recording 与 payload 覆写参数
-        let custom_out = dir.join("custom.gif").display().to_string();
-        let p_custom = build_record_encode_init_params(
-            "T3kUnit",
-            &dir,
-            &json!({ "format": "gif", "fps": 24, "bitrate": 8, "encoderMode": "software" }),
-            &json!({
-                "sessionId": "s_custom",
-                "outputPath": custom_out,
-                "shmName": "Local\\custom_shm_1",
-                "rect": { "width": 640, "height": 360 },
-                "traceId": "tr-rec-1",
-                "blockedCodecsCsv": "h264_nvenc",
-            }),
-        );
-        assert_eq!(p_custom.init_wire.width, 640);
-        assert_eq!(p_custom.init_wire.height, 360);
-        assert_eq!(p_custom.init_wire.fps, 24);
-        assert_eq!(p_custom.init_wire.bitrate_mbps, 8);
-        assert_eq!(p_custom.init_wire.enable_audio, 1);
-        assert_eq!(p_custom.init_wire.audio_sample_rate, 48_000);
-        assert_eq!(p_custom.init_wire.audio_channels, 2);
-        assert_eq!(p_custom.output_path_utf8, custom_out);
-        assert_eq!(p_custom.shm_name, "Local\\custom_shm_1");
-        let duplex_c = p_custom.as_duplex_init();
-        assert_eq!(duplex_c.trace_id, "tr-rec-1");
-        assert_eq!(duplex_c.blocked_codecs_csv, "h264_nvenc");
-
-        let _ = std::fs::remove_dir_all(&dir);
+        for passive_hotkey in [
+            "Toggle Spotlight",
+            "Spotlight Toggle",
+            "Toggle Keycast",
+            "Keycast Toggle",
+            "Pin Paste",
+            "Pin From Clipboard",
+            "Paste Queue Next",
+            "Toggle Paste Queue Recording",
+            "Pin Toggle All",
+            "Always On Top Toggle",
+        ] {
+            assert!(
+                !overlay_hotkey_requires_foreground(passive_hotkey),
+                "{passive_hotkey} must preserve focus"
+            );
+        }
     }
 }

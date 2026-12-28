@@ -22,7 +22,7 @@ use windows::Win32::Graphics::Direct2D::Common::{
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1_BITMAP_PROPERTIES, D2D1_CAP_STYLE_ROUND, D2D1_FACTORY_OPTIONS,
-    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_HWND_RENDER_TARGET_PROPERTIES, D2D1_LINE_JOIN_ROUND,
+    D2D1_FACTORY_TYPE_MULTI_THREADED, D2D1_HWND_RENDER_TARGET_PROPERTIES, D2D1_LINE_JOIN_ROUND,
     D2D1_PRESENT_OPTIONS_NONE, D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE,
     D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_RENDER_TARGET_TYPE_SOFTWARE,
     D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES,
@@ -95,6 +95,102 @@ pub fn resolve_hwnd_target_type(
     }
 }
 
+/// 进程级测试驱动保活锚点：首次初始化时创建并永久锚定 1 个 D2D/DWrite 工厂与绑定 1x1 内存 DC 的
+/// `ID2D1DCRenderTarget`，使本机显卡驱动模块（如 `IntelControlLib.dll`）引用计数在测试进程生命周期内
+/// 绝不归零卸载；使用 `ManuallyDrop` 防止进程退出 `LdrShutdownProcess` 期间反序析构 COM/UMD 引发竞态崩溃。
+#[cfg(test)]
+struct TestD2dDriverPin {
+    _d2d_factory: ID2D1Factory,
+    _dwrite_factory: IDWriteFactory,
+    _dc_target: Option<ID2D1DCRenderTarget>,
+    _mem_dc: windows::Win32::Graphics::Gdi::HDC,
+    _dib: windows::Win32::Graphics::Gdi::HBITMAP,
+    _old_obj: windows::Win32::Graphics::Gdi::HGDIOBJ,
+}
+
+#[cfg(test)]
+unsafe impl Send for TestD2dDriverPin {}
+#[cfg(test)]
+unsafe impl Sync for TestD2dDriverPin {}
+
+#[cfg(test)]
+fn pin_test_d2d_runtime() {
+    use std::mem::ManuallyDrop;
+    use windows::Win32::Graphics::Gdi::{HBITMAP, HGDIOBJ};
+
+    static PIN: OnceLock<ManuallyDrop<TestD2dDriverPin>> = OnceLock::new();
+    let _ = PIN.get_or_init(|| unsafe {
+        let options = D2D1_FACTORY_OPTIONS::default();
+        let d2d_factory: ID2D1Factory =
+            D2D1CreateFactory(D2D1_FACTORY_TYPE_MULTI_THREADED, Some(&options))
+                .expect("pin_test_d2d_runtime: D2D1CreateFactory failed");
+        let dwrite_factory: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)
+            .expect("pin_test_d2d_runtime: DWriteCreateFactory failed");
+
+        let props = D2D1_RENDER_TARGET_PROPERTIES {
+            r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            usage: D2D1_RENDER_TARGET_USAGE_NONE,
+            minLevel: Default::default(),
+        };
+        let dc_target = d2d_factory.CreateDCRenderTarget(&props).ok();
+
+        let mem_dc = CreateCompatibleDC(None);
+        let mut dib = HBITMAP::default();
+        let mut old_obj = HGDIOBJ::default();
+        if !mem_dc.is_invalid() {
+            let bmi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: 1,
+                    biHeight: -1,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut bits: *mut c_void = std::ptr::null_mut();
+            if let Ok(bmp) =
+                CreateDIBSection(Some(mem_dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0)
+            {
+                old_obj = SelectObject(mem_dc, bmp.into());
+                dib = bmp;
+                if let Some(ref dc_rt) = dc_target {
+                    let rc = RECT {
+                        left: 0,
+                        top: 0,
+                        right: 1,
+                        bottom: 1,
+                    };
+                    if dc_rt.BindDC(mem_dc, &rc).is_ok()
+                        && let Ok(rt) = dc_rt.cast::<ID2D1RenderTarget>()
+                    {
+                        rt.BeginDraw();
+                        rt.Clear(Some(&rgba(0.0, 0.0, 0.0, 0.0)));
+                        let _ = rt.EndDraw(None, None);
+                    }
+                }
+            }
+        }
+
+        ManuallyDrop::new(TestD2dDriverPin {
+            _d2d_factory: d2d_factory,
+            _dwrite_factory: dwrite_factory,
+            _dc_target: dc_target,
+            _mem_dc: mem_dc,
+            _dib: dib,
+            _old_obj: old_obj,
+        })
+    });
+}
+
 /// 全局共享无状态 D2D / DWrite 工厂（按需创建，冷路径可完整释放归还提交内存）
 pub struct SharedGraphics {
     pub d2d_factory: ID2D1Factory,
@@ -113,10 +209,12 @@ impl SharedGraphics {
     }
 
     pub fn new() -> Result<Self, String> {
+        #[cfg(test)]
+        pin_test_d2d_runtime();
         unsafe {
             let options = D2D1_FACTORY_OPTIONS::default();
             let d2d_factory: ID2D1Factory =
-                D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, Some(&options))
+                D2D1CreateFactory(D2D1_FACTORY_TYPE_MULTI_THREADED, Some(&options))
                     .map_err(|e| format!("D2D1CreateFactory failed: {e}"))?;
             let dwrite_factory: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)
                 .map_err(|e| format!("DWriteCreateFactory failed: {e}"))?;
@@ -130,6 +228,8 @@ impl SharedGraphics {
     }
 
     pub fn create_dc_target(&self) -> Result<ID2D1DCRenderTarget, String> {
+        #[cfg(test)]
+        pin_test_d2d_runtime();
         let props = D2D1_RENDER_TARGET_PROPERTIES {
             r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
             pixelFormat: D2D1_PIXEL_FORMAT {

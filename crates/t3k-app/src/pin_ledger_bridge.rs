@@ -40,6 +40,22 @@ pub(crate) fn sync_capture_modal_suspended_on_host_thread(
     }
 }
 
+/// 在主线程处理 `WM_TOOLS3000_SYNC_CAPTURE_MODAL` 时，直接以 `arbitrator` 的
+/// `CAPTURE_OVERLAY` 位作为唯一权威事实源同步 `HotkeyManager::set_capture_modal_suspended(...)`，
+/// 避免消费 Win32 消息队列中可能已陈旧的 `wparam` 布尔快照。
+pub fn sync_capture_modal_from_arbitrator(coord: &P1RuntimeCoordinator) -> Option<u32> {
+    let authoritative_suspended =
+        (coord.arbitrator().context_bits() & t3k_hooks::input_context_bits::CAPTURE_OVERLAY) != 0;
+    coord.hotkey_manager().and_then(|mgr| {
+        let sum = mgr.set_capture_modal_suspended(authoritative_suspended);
+        if sum.retry_scheduled && sum.next_retry_delay_ms > 0 {
+            Some(sum.next_retry_delay_ms)
+        } else {
+            None
+        }
+    })
+}
+
 /// 若信封属于 `pin.updateMetadata` 或 `recording.keycastToggle`，处理并返回 `true`。
 pub(crate) fn try_handle_inbound(coord: &Arc<P1RuntimeCoordinator>, env: &HostEnvelope) -> bool {
     let target = env.target.as_str();
@@ -312,6 +328,187 @@ mod tests {
             .find(|s| s.name == "Screenshot")
             .expect("Screenshot hotkey present");
         assert!(snap_restored.registered);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rapid_capture_open_close_and_arbitrator_authoritative_sync_converges() {
+        let dir = std::env::temp_dir().join(format!("t3k_modal_conv_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut ns = RuntimeNamespace::from_lookup(|_| None);
+        ns.prefix = format!("T3kModalConv_{}", std::process::id());
+        ns.allow_scm_service = false;
+        let root = HostCompositionRoot::bootstrap(HostBootConfig::for_probe(ns, dir.clone()))
+            .expect("bootstrap");
+        let coord = root.coordinator();
+
+        // 连续 4 轮快速 capture.opened -> capture.closed 往返
+        for round in 0..4 {
+            coord.handle_resident_inbound(
+                ResidentRole::OverlayHost,
+                &HostEnvelope::event("overlay", "capture.opened", json!({ "recording": round >= 2 })),
+            );
+            assert_ne!(
+                coord.arbitrator().context_bits() & t3k_hooks::input_context_bits::CAPTURE_OVERLAY,
+                0
+            );
+            assert!(
+                !coord
+                    .hotkeys()
+                    .snapshot_entry("Toggle Search")
+                    .expect("Toggle Search present")
+                    .registered
+            );
+
+            coord.handle_resident_inbound(
+                ResidentRole::OverlayHost,
+                &HostEnvelope::event("overlay", "capture.closed", json!({ "reason": "esc" })),
+            );
+            assert_eq!(
+                coord.arbitrator().context_bits() & t3k_hooks::input_context_bits::CAPTURE_OVERLAY,
+                0
+            );
+            assert!(
+                coord
+                    .hotkeys()
+                    .snapshot_entry("Toggle Search")
+                    .expect("Toggle Search present")
+                    .registered
+            );
+        }
+
+        // 模拟多线程 PostMessageW 投递滞后/陈旧时，主线程直接从 arbitrator 权威状态同步，
+        // 即使先前热键被错置为挂起态，只要 arbitrator 已清位，调用 sync_capture_modal_from_arbitrator 立即自愈恢复
+        let _ = coord.hotkeys().set_capture_modal_suspended(true);
+        assert!(
+            !coord
+                .hotkeys()
+                .snapshot_entry("Toggle Search")
+                .unwrap()
+                .registered
+        );
+        let _ = sync_capture_modal_from_arbitrator(&coord);
+        assert!(
+            coord
+                .hotkeys()
+                .snapshot_entry("Toggle Search")
+                .unwrap()
+                .registered
+        );
+        assert!(
+            coord
+                .hotkeys()
+                .snapshot_entry("Screenshot")
+                .unwrap()
+                .registered
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn host_message_window_sync_capture_modal_ignores_stale_wparam_and_converges() {
+        use crate::message_loop::{HostMessageContext, HostMessageExtensions, HostMessageWindow};
+        use crate::shutdown::HostShutdownController;
+        use t3k_config::ConfigDomainSyncBridge;
+        use t3k_system::RuntimeCapabilitiesHub;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage,
+        };
+
+        let dir = std::env::temp_dir().join(format!("t3k_modal_win_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut ns = RuntimeNamespace::from_lookup(|_| None);
+        ns.prefix = format!("T3kModalWin_{}", std::process::id());
+        ns.allow_scm_service = false;
+        let root = HostCompositionRoot::bootstrap(HostBootConfig::for_probe(ns.clone(), dir.clone()))
+            .expect("bootstrap");
+        let coord = root.coordinator();
+
+        let ctx = Arc::new(HostMessageContext {
+            shutdown: Arc::new(HostShutdownController::new()),
+            capabilities: Arc::new(RuntimeCapabilitiesHub::new_from_host()),
+            domain_sync: Arc::new(ConfigDomainSyncBridge::new()),
+            hotkeys: Arc::clone(coord.hotkeys()),
+            on_emergency_input_flush: None,
+            on_soft_input_flush: None,
+            on_cancel_transient_ui: None,
+            on_activate_intent: None,
+            on_fast_shutdown_detach: None,
+            on_fast_shutdown_flush: None,
+            fast_shutdown_terminate_override: None,
+        });
+        let c_modal = Arc::clone(&coord);
+        let win = HostMessageWindow::create_with_extensions(
+            &ns,
+            "ModalConvTest",
+            ctx,
+            HostMessageExtensions {
+                on_sync_capture_modal: Some(Arc::new(move |_stale_wparam| {
+                    sync_capture_modal_from_arbitrator(&c_modal)
+                })),
+                ..Default::default()
+            },
+        )
+        .expect("create HostMessageWindow");
+
+        let raw_hwnd = win.hwnd().0 as isize;
+        let c_bg = Arc::clone(&coord);
+        std::thread::spawn(move || {
+            // 模拟高速连续 4 轮 capture.opened -> capture.closed 后队列里还残余陈旧 WPARAM(1)
+            for _ in 0..4 {
+                c_bg.handle_resident_inbound(
+                    ResidentRole::OverlayHost,
+                    &HostEnvelope::event("overlay", "capture.opened", json!({ "recording": false })),
+                );
+                c_bg.handle_resident_inbound(
+                    ResidentRole::OverlayHost,
+                    &HostEnvelope::event("overlay", "capture.closed", json!({ "reason": "esc" })),
+                );
+            }
+            unsafe {
+                let _ = PostMessageW(
+                    Some(HWND(raw_hwnd as *mut _)),
+                    WM_TOOLS3000_SYNC_CAPTURE_MODAL,
+                    WPARAM(1),
+                    LPARAM(0),
+                );
+            }
+        })
+        .join()
+        .unwrap();
+
+        let mut msg = MSG::default();
+        unsafe {
+            while PeekMessageW(&mut msg, Some(win.hwnd()), 0, 0, PM_REMOVE).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+
+        assert_eq!(
+            coord.arbitrator().context_bits() & t3k_hooks::input_context_bits::CAPTURE_OVERLAY,
+            0
+        );
+        assert!(
+            coord
+                .hotkeys()
+                .snapshot_entry("Toggle Search")
+                .expect("Toggle Search present")
+                .registered
+        );
+        assert!(
+            coord
+                .hotkeys()
+                .snapshot_entry("Screenshot")
+                .expect("Screenshot present")
+                .registered
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

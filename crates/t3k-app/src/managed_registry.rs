@@ -861,7 +861,8 @@ impl ManagedChildRegistry {
                 // 仅 GpuiHost 需强制降回 Medium-IL（保障原生 OLE 拖放）；OverlayHost 与宿主同级以支持跨提权窗口抓帧与 SendInput 自动滚动
                 require_medium_il_demotion: role == ResidentRole::GpuiHost,
                 attach_job_object: false,
-                grant_foreground_to_child: !preserve_focus && role == ResidentRole::GpuiHost,
+                grant_foreground_to_child: !preserve_focus
+                    && matches!(role, ResidentRole::GpuiHost | ResidentRole::OverlayHost),
             };
             (
                 req,
@@ -935,7 +936,7 @@ impl ManagedChildRegistry {
         Ok(outcome.pid)
     }
 
-    /// 显式授予活跃 GPUI 宿主前台激活权（`preserveFocus=true` 绝不抢焦）。
+    /// 显式授予活跃 GPUI / Overlay 宿主前台激活权（`preserveFocus=true` 绝不抢焦）。
     pub fn grant_foreground_if_needed(&self, role: ResidentRole, preserve_focus: bool) -> bool {
         if preserve_focus {
             return false;
@@ -1540,6 +1541,65 @@ mod tests {
         // 5. ElevatedSuccessor 提权继任交接
         let succ_pid = reg.spawn_elevated_successor(&["--portable".to_string()]).unwrap();
         assert!(succ_pid >= 5000);
+    }
+
+    #[test]
+    fn overlay_host_foreground_grant_respects_preserve_focus_contract() {
+        let mut ns = RuntimeNamespace::from_lookup(|_| None);
+        ns.prefix = "T3kOverlayFgTest".to_string();
+        ns.allow_scm_service = false;
+        let backend = Arc::new(MockManagedBackend::new(false));
+        let reg = ManagedChildRegistry::with_backend(
+            ns,
+            PathBuf::from(r"C:\bin"),
+            PathBuf::from(r"C:\data"),
+            backend.clone(),
+        );
+
+        // 1. preserve_focus=false 拉起 OverlayHost 时允许授焦，且 grant_foreground_if_needed 遵循保焦位
+        let ov_pid = reg
+            .ensure_resident(ResidentRole::OverlayHost, None, None, false, 1000)
+            .unwrap();
+        assert!(
+            backend
+                .spawns
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|s| s.executable.ends_with(EXE_OVERLAY_HOST) && s.grant_foreground_to_child)
+        );
+        assert!(backend.foreground_grants.lock().unwrap().contains(&ov_pid));
+
+        let grants_before = backend.foreground_grants.lock().unwrap().len();
+        assert!(!reg.grant_foreground_if_needed(ResidentRole::OverlayHost, true));
+        assert_eq!(backend.foreground_grants.lock().unwrap().len(), grants_before);
+
+        assert!(reg.grant_foreground_if_needed(ResidentRole::OverlayHost, false));
+        assert_eq!(
+            backend.foreground_grants.lock().unwrap().len(),
+            grants_before + 1
+        );
+
+        // 2. preserve_focus=true 拉起 OverlayHost 时严禁授焦
+        let backend_quiet = Arc::new(MockManagedBackend::new(false));
+        let reg_quiet = ManagedChildRegistry::with_backend(
+            RuntimeNamespace::from_lookup(|_| None),
+            PathBuf::from(r"C:\bin"),
+            PathBuf::from(r"C:\data"),
+            backend_quiet.clone(),
+        );
+        let _ = reg_quiet
+            .ensure_resident(ResidentRole::OverlayHost, None, None, true, 2000)
+            .unwrap();
+        assert!(
+            backend_quiet
+                .spawns
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|s| !s.grant_foreground_to_child)
+        );
+        assert!(backend_quiet.foreground_grants.lock().unwrap().is_empty());
     }
 
     #[test]

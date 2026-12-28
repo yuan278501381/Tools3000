@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::ptr::null_mut;
+use std::sync::{Mutex, OnceLock};
 
 use t3k_graphics::{
     BackdropCacheQuery, ColorF, FloatingOverlayStyle, GlassBackdropContext, GlassPanelStyle,
@@ -25,8 +26,9 @@ use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, BitBlt,
     CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC,
-    GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, MONITORINFO,
-    MonitorFromPoint, MonitorFromWindow, ReleaseDC, SRCCOPY, SelectObject,
+    GetMonitorInfoW, HBITMAP, HDC, HGDIOBJ, HMONITOR, MONITOR_DEFAULTTONEAREST,
+    MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint, MonitorFromWindow, ReleaseDC,
+    SRCCOPY, SelectObject,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
@@ -47,7 +49,7 @@ use windows_numerics::Vector2;
 
 use crate::layered_presenter::LayeredPresenter;
 use crate::render::d2d::{SharedGraphics, TextAlign, TextParaAlign, TextWeight, rect_f};
-use crate::surface_host::{mark_window_hidden, mark_window_visible};
+use crate::surface_host::{mark_layered_window_visible, mark_window_hidden, mark_window_visible};
 use crate::theme_sync::{MIN_ACCESSIBLE_FONT_PX, OverlayThemeHub, to_graphics_material};
 
 pub fn to_wide_null(s: &str) -> Vec<u16> {
@@ -83,20 +85,139 @@ pub fn rect_f_to_d2d(r: RectF) -> D2D_RECT_F {
     rect_f(r.left, r.top, r.right, r.bottom)
 }
 
+#[derive(Default)]
+struct FastBgraScratch {
+    mem_dc: HDC,
+    dib: HBITMAP,
+    old_obj: HGDIOBJ,
+    bits: *mut c_void,
+    w: i32,
+    h: i32,
+}
+
+impl FastBgraScratch {
+    fn reset_dib(&mut self) {
+        unsafe {
+            if !self.mem_dc.is_invalid() && !self.old_obj.0.is_null() {
+                let _ = SelectObject(self.mem_dc, self.old_obj);
+                self.old_obj = HGDIOBJ::default();
+            }
+            if !self.dib.0.is_null() {
+                let _ = DeleteObject(self.dib.into());
+                self.dib = HBITMAP::default();
+            }
+        }
+        self.bits = null_mut();
+        self.w = 0;
+        self.h = 0;
+    }
+
+    fn ensure(&mut self, w: i32, h: i32) -> Result<(HDC, *mut c_void), String> {
+        unsafe {
+            if self.mem_dc.is_invalid() {
+                self.mem_dc = CreateCompatibleDC(None);
+                if self.mem_dc.is_invalid() {
+                    return Err("CreateCompatibleDC failed".to_string());
+                }
+            }
+            if self.w != w || self.h != h || self.dib.0.is_null() || self.bits.is_null() {
+                self.reset_dib();
+                let bmi = BITMAPINFO {
+                    bmiHeader: BITMAPINFOHEADER {
+                        biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                        biWidth: w,
+                        biHeight: -h,
+                        biPlanes: 1,
+                        biBitCount: 32,
+                        biCompression: BI_RGB.0,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                };
+                let mut bits: *mut c_void = null_mut();
+                let dib = CreateDIBSection(
+                    Some(self.mem_dc),
+                    &bmi,
+                    DIB_RGB_COLORS,
+                    &mut bits,
+                    None,
+                    0,
+                )
+                .map_err(|_| "CreateDIBSection failed".to_string())?;
+                if bits.is_null() {
+                    let _ = DeleteObject(dib.into());
+                    return Err("CreateDIBSection bits null".to_string());
+                }
+                self.old_obj = SelectObject(self.mem_dc, dib.into());
+                self.dib = dib;
+                self.bits = bits;
+                self.w = w;
+                self.h = h;
+            }
+            Ok((self.mem_dc, self.bits))
+        }
+    }
+}
+
+impl Drop for FastBgraScratch {
+    fn drop(&mut self) {
+        self.reset_dib();
+        unsafe {
+            if !self.mem_dc.is_invalid() {
+                let _ = DeleteDC(self.mem_dc);
+                self.mem_dc = HDC::default();
+            }
+        }
+    }
+}
+
 thread_local! {
-    static NATIVE_REGISTERED_CLASSES: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
+    static NATIVE_WIDE_STR_CACHE: RefCell<HashMap<String, Vec<u16>>> = RefCell::new(HashMap::new());
     static NATIVE_SHARED_GFX: RefCell<Option<SharedGraphics>> = const { RefCell::new(None) };
     static NATIVE_ICON_CACHE: RefCell<VectorIconGeometryCache> = RefCell::new(VectorIconGeometryCache::new());
     static NATIVE_PRESENTERS: RefCell<HashMap<isize, LayeredPresenter>> = RefCell::new(HashMap::new());
+    static NATIVE_FAST_BGRA_SCRATCH: RefCell<FastBgraScratch> = RefCell::new(FastBgraScratch::default());
+}
+
+fn process_hinstance() -> Result<HINSTANCE, String> {
+    static HINST: OnceLock<isize> = OnceLock::new();
+    if let Some(&raw) = HINST.get() {
+        return Ok(HINSTANCE(raw as *mut c_void));
+    }
+    let hmod = unsafe { GetModuleHandleW(PCWSTR::null()) }
+        .map_err(|e| format!("GetModuleHandleW failed: {e}"))?;
+    let _ = HINST.set(hmod.0 as isize);
+    Ok(HINSTANCE(hmod.0))
+}
+
+fn global_registered_classes() -> &'static Mutex<HashSet<String>> {
+    static SET: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    SET.get_or_init(|| Mutex::new(HashSet::new()))
 }
 
 #[cfg(test)]
-pub(crate) fn lock_test_ui() -> std::sync::MutexGuard<'static, ()> {
+pub(crate) struct TestUiGuard {
+    _guard: Option<std::sync::MutexGuard<'static, ()>>,
+}
+
+#[cfg(test)]
+impl Drop for TestUiGuard {
+    fn drop(&mut self) {
+        release_native_shared_gfx_cold_path();
+        drop(self._guard.take());
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn lock_test_ui() -> TestUiGuard {
     static TEST_LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
-    TEST_LOCK
+    let guard = TEST_LOCK
         .get_or_init(|| std::sync::Mutex::new(()))
         .lock()
-        .unwrap_or_else(|p| p.into_inner())
+        .unwrap_or_else(|p| p.into_inner());
+    TestUiGuard {
+        _guard: Some(guard),
+    }
 }
 
 pub fn with_overlay_gfx<F, R>(f: F) -> Option<R>
@@ -150,6 +271,9 @@ pub fn release_native_shared_gfx_cold_path() {
     NATIVE_SHARED_GFX.with(|cell| {
         *cell.borrow_mut() = None;
     });
+    NATIVE_FAST_BGRA_SCRATCH.with(|cell| {
+        *cell.borrow_mut() = FastBgraScratch::default();
+    });
 }
 
 pub fn ensure_class_registered(
@@ -157,12 +281,12 @@ pub fn ensure_class_registered(
     wnd_proc: WNDPROC,
     cursor_id: PCWSTR,
 ) -> Result<HINSTANCE, String> {
-    let hmod = unsafe { GetModuleHandleW(PCWSTR::null()) }
-        .map_err(|e| format!("GetModuleHandleW failed: {e}"))?;
-    let hinst = HINSTANCE(hmod.0);
-    let already = NATIVE_REGISTERED_CLASSES.with(|c| c.borrow().contains(class_name));
-    if already {
-        return Ok(hinst);
+    let hinst = process_hinstance()?;
+    {
+        let reg = global_registered_classes().lock().unwrap_or_else(|p| p.into_inner());
+        if reg.contains(class_name) {
+            return Ok(hinst);
+        }
     }
     let wide = to_wide_null(class_name);
     let cursor = unsafe { LoadCursorW(None, cursor_id) }.unwrap_or_default();
@@ -181,8 +305,12 @@ pub fn ensure_class_registered(
             return Err(format!("RegisterClassExW({class_name}) failed: {err:?}"));
         }
     }
-    NATIVE_REGISTERED_CLASSES.with(|c| {
-        c.borrow_mut().insert(class_name.to_string());
+    {
+        let mut reg = global_registered_classes().lock().unwrap_or_else(|p| p.into_inner());
+        reg.insert(class_name.to_string());
+    }
+    NATIVE_WIDE_STR_CACHE.with(|c| {
+        c.borrow_mut().entry(class_name.to_string()).or_insert(wide);
     });
     Ok(hinst)
 }
@@ -280,25 +408,35 @@ pub fn ensure_layered_popup_window(
     let w = rect.width().max(1);
     let h = rect.height().max(1);
 
-    let hwnd = if hwnd.0.is_null() {
-        let cls_w = to_wide_null(class_name);
-        let title_w = to_wide_null(title);
-        let created = unsafe {
-            CreateWindowExW(
-                ex,
-                PCWSTR(cls_w.as_ptr()),
-                PCWSTR(title_w.as_ptr()),
-                WS_POPUP,
-                rect.left,
-                rect.top,
-                w,
-                h,
-                None,
-                None,
-                Some(hinst),
-                Some(param_lparam as *const c_void),
-            )
-        }
+    let was_created = hwnd.0.is_null();
+    let hwnd = if was_created {
+        let created = NATIVE_WIDE_STR_CACHE.with(|cache| {
+            let mut map = cache.borrow_mut();
+            if !map.contains_key(class_name) {
+                map.insert(class_name.to_string(), to_wide_null(class_name));
+            }
+            if !map.contains_key(title) {
+                map.insert(title.to_string(), to_wide_null(title));
+            }
+            let cls_ptr = map.get(class_name).unwrap().as_ptr();
+            let title_ptr = map.get(title).unwrap().as_ptr();
+            unsafe {
+                CreateWindowExW(
+                    ex,
+                    PCWSTR(cls_ptr),
+                    PCWSTR(title_ptr),
+                    WS_POPUP,
+                    rect.left,
+                    rect.top,
+                    w,
+                    h,
+                    None,
+                    None,
+                    Some(hinst),
+                    Some(param_lparam as *const c_void),
+                )
+            }
+        })
         .map_err(|e| format!("CreateWindowExW({class_name}) failed: {e}"))?;
         *existing = created.0 as usize;
         created
@@ -316,7 +454,9 @@ pub fn ensure_layered_popup_window(
         hwnd
     };
 
-    apply_display_affinity(hwnd, exclude_from_capture);
+    if exclude_from_capture || !was_created {
+        apply_display_affinity(hwnd, exclude_from_capture);
+    }
     Ok(hwnd)
 }
 
@@ -442,103 +582,191 @@ pub fn present_bgra_layered_fast(
     no_activate: bool,
     img: &ImageBuf,
 ) -> Result<(), String> {
+    present_bgra_layered_fast_inner(hwnd, rect, alpha, no_activate, img)?;
+    let _ = radius_px;
+    mark_layered_window_visible(tag, now_epoch_ms());
+    Ok(())
+}
+
+/// 无独立可见追踪锁开销的高速 BGRA 分层窗上屏（供批量恢复结束时单锁汇总登记）。
+pub(crate) fn present_bgra_layered_fast_untracked(
+    hwnd: HWND,
+    rect: RectI,
+    alpha: u8,
+    no_activate: bool,
+    img: &ImageBuf,
+) -> Result<(), String> {
+    present_bgra_layered_fast_inner(hwnd, rect, alpha, no_activate, img)
+}
+
+/// 零除法精确预乘通道转换：`(((c * a + 128) + ((c * a + 128) >> 8)) >> 8)`，
+/// 对全量 `(c, a) in 0..=255 x 0..=255` 与 `((c as u16 * a as u16 + 127) / 255) as u8` 逐值 100% 等价。
+#[inline(always)]
+pub(crate) fn premul_channel_u8(c: u8, a: u8) -> u8 {
+    let t = (c as u32) * (a as u32) + 128;
+    ((t + (t >> 8)) >> 8) as u8
+}
+
+/// 高速批量直通 BGRA8 -> 预乘 BGRA8（零硬件除法、零边界检查，`a == 255` 直接 4B 拷贝，`a == 0` 直接清零）。
+///
+/// # Safety
+/// 调用方必须保证 `src` 至少可读 `pixel_count * 4` 字节且 `dst` 至少可写 `pixel_count * 4` 字节。
+#[inline(always)]
+unsafe fn premul_bgra_pixels_ptr(src: *const u8, dst: *mut u8, pixel_count: usize) {
+    let mut s = src as *const u32;
+    let mut d = dst as *mut u32;
+    let end = unsafe { s.add(pixel_count) };
+    while s < end {
+        let px = unsafe { s.read_unaligned() };
+        let a = px >> 24;
+        let out = if a == 255 {
+            px
+        } else if a == 0 {
+            0
+        } else {
+            let tb = (px & 0xFF) * a + 128;
+            let tg = ((px >> 8) & 0xFF) * a + 128;
+            let tr = ((px >> 16) & 0xFF) * a + 128;
+            let pb = (tb + (tb >> 8)) >> 8;
+            let pg = (tg + (tg >> 8)) >> 8;
+            let pr = (tr + (tr >> 8)) >> 8;
+            pb | (pg << 8) | (pr << 16) | (a << 24)
+        };
+        unsafe { d.write_unaligned(out) };
+        unsafe {
+            s = s.add(1);
+            d = d.add(1);
+        }
+    }
+}
+
+fn present_bgra_layered_fast_inner(
+    hwnd: HWND,
+    rect: RectI,
+    alpha: u8,
+    no_activate: bool,
+    img: &ImageBuf,
+) -> Result<(), String> {
     if hwnd.is_invalid() || hwnd.0.is_null() {
         return Ok(());
     }
     let w = rect.width().max(1);
     let h = rect.height().max(1);
-    let bmi = BITMAPINFO {
-        bmiHeader: BITMAPINFOHEADER {
-            biSize: size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: w,
-            biHeight: -h,
-            biPlanes: 1,
-            biBitCount: 32,
-            biCompression: BI_RGB.0,
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    unsafe {
-        let mem_dc = CreateCompatibleDC(None);
-        if mem_dc.is_invalid() {
-            return Err("CreateCompatibleDC failed".to_string());
-        }
-        let mut bits: *mut c_void = null_mut();
-        let Ok(dib) = CreateDIBSection(Some(mem_dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0)
-        else {
-            let _ = DeleteDC(mem_dc);
-            return Err("CreateDIBSection failed".to_string());
-        };
-        let old = SelectObject(mem_dc, dib.into());
-        if !bits.is_null() && img.width() > 0 && img.height() > 0 {
-            let dst_slice = std::slice::from_raw_parts_mut(bits as *mut u8, (w * h * 4) as usize);
-            let sw = img.width() as usize;
-            let sh = img.height() as usize;
-            let src_stride = img.stride();
-            let src_bytes = img.as_bytes();
-            let is_premul = img.format() == PixelFormat::Bgra8Premul;
-            let same_dim = sw == w as usize && sh == h as usize;
-            for y in 0..(h as usize) {
-                let sy = if same_dim { y } else { (y * sh) / (h as usize) };
-                let srow = &src_bytes[sy * src_stride..];
-                let drow = &mut dst_slice[y * (w as usize) * 4..(y + 1) * (w as usize) * 4];
-                if same_dim && is_premul {
-                    drow.copy_from_slice(&srow[..(w as usize) * 4]);
+    NATIVE_FAST_BGRA_SCRATCH.with(|cell| {
+        let mut scratch = cell.borrow_mut();
+        let (mem_dc, bits) = scratch.ensure(w, h)?;
+        unsafe {
+            if img.width() > 0 && img.height() > 0 {
+                let converted_opt;
+                let img_ref = if img.format().bytes_per_pixel() == 4 {
+                    img
                 } else {
-                    for x in 0..(w as usize) {
-                        let sx = if same_dim { x } else { (x * sw) / (w as usize) };
-                        let so = sx * 4;
-                        let doff = x * 4;
-                        if is_premul {
-                            drow[doff..doff + 4].copy_from_slice(&srow[so..so + 4]);
+                    converted_opt = img.convert_to(PixelFormat::Bgra8Premul);
+                    &converted_opt
+                };
+                let sw = img_ref.width() as usize;
+                let sh = img_ref.height() as usize;
+                let src_stride = img_ref.stride();
+                let src_bytes = img_ref.as_bytes();
+                let is_premul = img_ref.format() == PixelFormat::Bgra8Premul;
+                let dst_w = w as usize;
+                let dst_h = h as usize;
+                let same_dim = sw == dst_w && sh == dst_h;
+                let dst_row_bytes = dst_w * 4;
+                let total_bytes = dst_row_bytes * dst_h;
+                let min_src_bytes = if sh > 0 {
+                    (sh - 1) * src_stride + sw * 4
+                } else {
+                    0
+                };
+                if same_dim && src_bytes.len() >= min_src_bytes {
+                    let dst_ptr = bits as *mut u8;
+                    if is_premul {
+                        if src_stride == dst_row_bytes {
+                            std::ptr::copy_nonoverlapping(src_bytes.as_ptr(), dst_ptr, total_bytes);
                         } else {
-                            let a = srow[so + 3] as u16;
-                            drow[doff] = ((srow[so] as u16 * a + 127) / 255) as u8;
-                            drow[doff + 1] = ((srow[so + 1] as u16 * a + 127) / 255) as u8;
-                            drow[doff + 2] = ((srow[so + 2] as u16 * a + 127) / 255) as u8;
-                            drow[doff + 3] = a as u8;
+                            for y in 0..dst_h {
+                                std::ptr::copy_nonoverlapping(
+                                    src_bytes.as_ptr().add(y * src_stride),
+                                    dst_ptr.add(y * dst_row_bytes),
+                                    dst_row_bytes,
+                                );
+                            }
+                        }
+                    } else if src_stride == dst_row_bytes {
+                        premul_bgra_pixels_ptr(src_bytes.as_ptr(), dst_ptr, dst_w * dst_h);
+                    } else {
+                        for y in 0..dst_h {
+                            premul_bgra_pixels_ptr(
+                                src_bytes.as_ptr().add(y * src_stride),
+                                dst_ptr.add(y * dst_row_bytes),
+                                dst_w,
+                            );
+                        }
+                    }
+                } else if src_bytes.len() >= min_src_bytes {
+                    let dst_slice = std::slice::from_raw_parts_mut(bits as *mut u8, total_bytes);
+                    for y in 0..dst_h {
+                        let sy = (y * sh) / dst_h;
+                        let srow = &src_bytes[sy * src_stride..];
+                        let drow = &mut dst_slice[y * dst_row_bytes..(y + 1) * dst_row_bytes];
+                        for (x, dpx) in drow.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                            let sx = (x * sw) / dst_w;
+                            let so = sx * 4;
+                            if is_premul {
+                                dpx.copy_from_slice(&srow[so..so + 4]);
+                            } else {
+                                let a = srow[so + 3];
+                                if a == 255 {
+                                    dpx.copy_from_slice(&srow[so..so + 4]);
+                                } else if a == 0 {
+                                    dpx.fill(0);
+                                } else {
+                                    dpx[0] = premul_channel_u8(srow[so], a);
+                                    dpx[1] = premul_channel_u8(srow[so + 1], a);
+                                    dpx[2] = premul_channel_u8(srow[so + 2], a);
+                                    dpx[3] = a;
+                                }
+                            }
                         }
                     }
                 }
             }
+            let pt_dst = POINT {
+                x: rect.left,
+                y: rect.top,
+            };
+            let sz = SIZE { cx: w, cy: h };
+            let pt_src = POINT { x: 0, y: 0 };
+            let blend = BLENDFUNCTION {
+                BlendOp: AC_SRC_OVER as u8,
+                BlendFlags: 0,
+                SourceConstantAlpha: alpha,
+                AlphaFormat: AC_SRC_ALPHA as u8,
+            };
+            let _ = UpdateLayeredWindow(
+                hwnd,
+                None,
+                Some(&pt_dst),
+                Some(&sz),
+                Some(mem_dc),
+                Some(&pt_src),
+                COLORREF(0),
+                Some(&blend),
+                ULW_ALPHA,
+            );
+            if cfg!(test) {
+                if IsWindowVisible(hwnd).as_bool() {
+                    let _ = ShowWindow(hwnd, SW_HIDE);
+                }
+            } else if no_activate {
+                let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            } else {
+                let _ = SetWindowPos(hwnd, None, rect.left, rect.top, w, h, SWP_SHOWWINDOW);
+            }
         }
-        let pt_dst = POINT {
-            x: rect.left,
-            y: rect.top,
-        };
-        let sz = SIZE { cx: w, cy: h };
-        let pt_src = POINT { x: 0, y: 0 };
-        let blend = BLENDFUNCTION {
-            BlendOp: AC_SRC_OVER as u8,
-            BlendFlags: 0,
-            SourceConstantAlpha: alpha,
-            AlphaFormat: AC_SRC_ALPHA as u8,
-        };
-        let _ = UpdateLayeredWindow(
-            hwnd,
-            None,
-            Some(&pt_dst),
-            Some(&sz),
-            Some(mem_dc),
-            Some(&pt_src),
-            COLORREF(0),
-            Some(&blend),
-            ULW_ALPHA,
-        );
-        let _ = SelectObject(mem_dc, old);
-        let _ = DeleteObject(dib.into());
-        let _ = DeleteDC(mem_dc);
-        if cfg!(test) {
-            let _ = ShowWindow(hwnd, SW_HIDE);
-        } else if no_activate {
-            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-        } else {
-            let _ = SetWindowPos(hwnd, None, rect.left, rect.top, w, h, SWP_SHOWWINDOW);
-        }
-    }
-    mark_window_visible(tag, hwnd, w, h, radius_px, now_epoch_ms());
-    Ok(())
+        Ok::<(), String>(())
+    })
 }
 
 pub fn hide_native_window(tag: &str, hwnd_raw: usize) {
@@ -1336,6 +1564,124 @@ pub fn write_image_to_clipboard_dib(img: &ImageBuf) -> bool {
     }
 }
 
+/// 模态覆盖层强健夺取系统前台键盘焦点（Tier 1 常规解锁 + Tier 2 `AttachThreadInput` 跨线程抢锁 + Tier 3 无副作用掩码 Alt 破锁）。
+///
+/// 仅用于需要独占键盘交互（如 `Esc` 取消、快捷键标注、文字输入）的模态覆盖层（如 `Tools3000_CaptureOverlay`）；
+/// 非模态/防抢焦悬浮窗（如贴图便签、聚光灯、按键回显）严禁调用。
+pub fn claim_modal_overlay_foreground(hwnd: HWND) -> bool {
+    use t3k_window_manager::core::constants::{
+        SCAN_CODE_LMENU, SYNTHETIC_FG_UNLOCK_EXTRA_TAG, VK_ALT_MENU_SUPPRESS_MASK,
+    };
+    use windows::Win32::System::Threading::AttachThreadInput;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
+        KEYEVENTF_KEYUP, SendInput, SetFocus, VIRTUAL_KEY, VK_LMENU, VK_MENU,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        ASFW_ANY, AllowSetForegroundWindow, BringWindowToTop, GetForegroundWindow, HWND_TOPMOST,
+        IsHungAppWindow, LSFW_UNLOCK, LockSetForegroundWindow, SW_SHOW, SWP_NOMOVE, SWP_NOSIZE,
+        SetForegroundWindow,
+    };
+
+    if hwnd.0.is_null() || !unsafe { IsWindow(Some(hwnd)).as_bool() } {
+        return false;
+    }
+
+    let activate_once = |target: HWND| unsafe {
+        let _ = SetWindowPos(
+            target,
+            Some(HWND_TOPMOST),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+        );
+        let _ = ShowWindow(target, SW_SHOW);
+        let _ = BringWindowToTop(target);
+        let _ = SetForegroundWindow(target);
+        let _ = SetFocus(Some(target));
+    };
+
+    // Tier 1: 确保可见置顶并尝试常规前台解锁 + 激活
+    unsafe {
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+        let _ = LockSetForegroundWindow(LSFW_UNLOCK);
+    }
+    activate_once(hwnd);
+    if unsafe { GetForegroundWindow() } == hwnd {
+        return true;
+    }
+
+    // Tier 2: 获取当前非卡死前台窗口，短时 AttachThreadInput 挂载输入队列后重夺前台
+    let fg = unsafe { GetForegroundWindow() };
+    if !fg.0.is_null()
+        && unsafe { IsWindow(Some(fg)).as_bool() }
+        && !unsafe { IsHungAppWindow(fg).as_bool() }
+    {
+        let fg_tid = unsafe { GetWindowThreadProcessId(fg, None) };
+        let cur_tid = unsafe { GetCurrentThreadId() };
+        if fg_tid != 0 && fg_tid != cur_tid {
+            struct ThreadAttachGuard {
+                cur_tid: u32,
+                fg_tid: u32,
+                attached: bool,
+            }
+            impl Drop for ThreadAttachGuard {
+                fn drop(&mut self) {
+                    if self.attached {
+                        unsafe {
+                            let _ = AttachThreadInput(self.cur_tid, self.fg_tid, false);
+                        }
+                    }
+                }
+            }
+            let attached = unsafe { AttachThreadInput(cur_tid, fg_tid, true) }.as_bool();
+            let _attach_guard = ThreadAttachGuard {
+                cur_tid,
+                fg_tid,
+                attached,
+            };
+            activate_once(hwnd);
+        }
+    }
+    if unsafe { GetForegroundWindow() } == hwnd {
+        return true;
+    }
+
+    // Tier 3: 当物理 Alt 未按下且外部前台（如终端/不同焦点锁上下文）仍阻断切焦时，
+    // 发送无副作用「LAlt + 0xE8 掩码键」脉冲解除系统前台锁后再次激活
+    let async_alt_down = unsafe { (GetAsyncKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0 };
+    if !async_alt_down {
+        let make_key = |vk: VIRTUAL_KEY, scan: u16, flags: KEYBD_EVENT_FLAGS| INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: vk,
+                    wScan: scan,
+                    dwFlags: flags,
+                    time: 0,
+                    dwExtraInfo: SYNTHETIC_FG_UNLOCK_EXTRA_TAG,
+                },
+            },
+        };
+        let mask_vk = VIRTUAL_KEY(VK_ALT_MENU_SUPPRESS_MASK);
+        let inputs = [
+            make_key(VK_LMENU, SCAN_CODE_LMENU, KEYBD_EVENT_FLAGS(0)),
+            make_key(mask_vk, 0, KEYBD_EVENT_FLAGS(0)),
+            make_key(mask_vk, 0, KEYEVENTF_KEYUP),
+            make_key(VK_LMENU, SCAN_CODE_LMENU, KEYEVENTF_KEYUP),
+        ];
+        unsafe {
+            let _ = SendInput(&inputs, size_of::<INPUT>() as i32);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        activate_once(hwnd);
+    }
+
+    unsafe { GetForegroundWindow() == hwnd }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1437,5 +1783,43 @@ mod tests {
         assert_eq!((cropped_gray.width(), cropped_gray.height()), (1, 1));
         assert_eq!(cropped_gray.format(), PixelFormat::Gray8);
         assert_eq!(cropped_gray.as_bytes()[0], 42);
+    }
+
+    #[test]
+    fn claim_modal_overlay_foreground_rejects_null_and_invalid_hwnd() {
+        assert!(!claim_modal_overlay_foreground(HWND::default()));
+        assert!(!claim_modal_overlay_foreground(HWND(0xDEAD_BEEFusize as *mut c_void)));
+    }
+
+    #[test]
+    fn premul_channel_u8_matches_exact_rounding_division_for_all_inputs() {
+        for c in 0..=255u16 {
+            for a in 0..=255u16 {
+                let exact = ((c * a + 127) / 255) as u8;
+                let fast = premul_channel_u8(c as u8, a as u8);
+                assert_eq!(fast, exact, "mismatch at c={c}, a={a}");
+            }
+        }
+
+        let src = [
+            100u8, 150, 200, 0, // a = 0 -> zeroed
+            100, 150, 200, 255, // a = 255 -> verbatim
+            100, 150, 200, 128, // intermediate alpha
+        ];
+        let mut dst = [0u8; 12];
+        unsafe {
+            premul_bgra_pixels_ptr(src.as_ptr(), dst.as_mut_ptr(), 3);
+        }
+        assert_eq!(&dst[0..4], &[0, 0, 0, 0]);
+        assert_eq!(&dst[4..8], &[100, 150, 200, 255]);
+        assert_eq!(
+            &dst[8..12],
+            &[
+                ((100u16 * 128 + 127) / 255) as u8,
+                ((150u16 * 128 + 127) / 255) as u8,
+                ((200u16 * 128 + 127) / 255) as u8,
+                128
+            ]
+        );
     }
 }

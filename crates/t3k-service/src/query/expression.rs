@@ -14,9 +14,9 @@ pub use crate::query::expression_parsers::{
 };
 use crate::query::expression_parsers::{
     eval_numeric_comparison, expand_angle_groups, is_directory_empty_on_disk, match_ends_with,
-    match_text_pattern, match_whole_word, normalize_path_slashes_lower, normalize_query_text,
-    parse_single_token, split_content_terms, strip_duplicate_directive, tokenize_raw_query,
-    wildcard_match_case_sensitive,
+    match_text_pattern, match_whole_word, matches_pinyin_query, normalize_path_slashes_lower,
+    normalize_query_text, parse_single_token, split_content_terms, strip_duplicate_directive,
+    tokenize_raw_query, wildcard_match_case_sensitive,
 };
 
 /// 重复文件模式（`dupe:` / `sizedupe:`）。
@@ -616,8 +616,8 @@ impl SearchExpression {
                 if clause.pattern.is_empty() {
                     return true;
                 }
-                let initials = compute_pinyin_initials_ascii(&item.file_name);
-                initials.contains(&clause.pattern) || lower_name.contains(&clause.pattern)
+                lower_name.contains(&clause.pattern)
+                    || matches_pinyin_query(&item.file_name, &clause.pattern)
             }
             SearchFilterType::NoPinyin => {
                 match_text_pattern(clause, &item.file_name, lower_name, self.case_sensitive)
@@ -672,11 +672,13 @@ impl SearchExpression {
                 if match_text_pattern(clause, target_raw, target_lower, self.case_sensitive) {
                     return true;
                 }
-                if self.pinyin_enabled && !clause.match_full_path && clause.pattern.is_ascii() {
-                    let initials = compute_pinyin_initials_ascii(&item.file_name);
-                    if !initials.is_empty() && initials.contains(&clause.pattern) {
-                        return true;
-                    }
+                if self.pinyin_enabled
+                    && !clause.match_full_path
+                    && !clause.has_wildcard
+                    && clause.pattern.is_ascii()
+                    && matches_pinyin_query(&item.file_name, &clause.pattern)
+                {
+                    return true;
                 }
                 false
             }
@@ -707,5 +709,81 @@ impl SearchExpression {
             return 3;
         }
         4
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_item(full_path: &str) -> SearchResultItem {
+        let file_name = full_path
+            .rsplit(['\\', '/'])
+            .next()
+            .unwrap_or(full_path)
+            .to_string();
+        SearchResultItem {
+            full_path: full_path.to_string(),
+            file_name,
+            is_directory: false,
+            file_size: 1024,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn e2e_regression_full_cjk_pinyin_initials_and_full_pinyin_match() {
+        let opts = SearchParseOptions::default();
+        let target = test_item(r"C:\Temp\星云科技-采购阶梯价_20300_9ed65d.ch");
+
+        assert_eq!(
+            compute_pinyin_initials_ascii(&target.file_name),
+            "xykjcgjtj203009ed65dch"
+        );
+        // E2E 用例精确回归断言："星云科技-采购阶梯价_20300_9ed65d.ch" 必须命中 "xykj cgjtj 20300_9ed65d"
+        assert!(
+            SearchExpression::parse("xykj cgjtj 20300_9ed65d", opts).matches_item(&target, Some('C'))
+        );
+        assert!(SearchExpression::parse("pinyin:xykj", opts).matches_item(&target, Some('C')));
+        assert!(SearchExpression::parse("pinyin:cgjtj", opts).matches_item(&target, Some('C')));
+        // 全拼与混合全拼+首字母
+        assert!(SearchExpression::parse("xingyun caigou", opts).matches_item(&target, Some('C')));
+        assert!(SearchExpression::parse("xingyunkj", opts).matches_item(&target, Some('C')));
+        assert!(SearchExpression::parse("pinyin:jietijia", opts).matches_item(&target, Some('C')));
+    }
+
+    #[test]
+    fn polyphonic_pinyin_initials_and_syllable_boundaries_avoid_false_positives() {
+        let opts = SearchParseOptions::default();
+        let music = test_item(r"D:\Media\音乐.mp3");
+        assert!(SearchExpression::parse("yl", opts).matches_item(&music, Some('D')));
+        assert!(SearchExpression::parse("yy", opts).matches_item(&music, Some('D')));
+        assert!(SearchExpression::parse("yinle", opts).matches_item(&music, Some('D')));
+        assert!(SearchExpression::parse("yinyue", opts).matches_item(&music, Some('D')));
+
+        let bank = test_item(r"D:\Finance\银行账单.xlsx");
+        assert!(SearchExpression::parse("yhzd", opts).matches_item(&bank, Some('D')));
+        assert!(SearchExpression::parse("yxzd", opts).matches_item(&bank, Some('D')));
+
+        // 超过 2 个多音字时仍能命中任意多音字组合首字母
+        let multi_poly = test_item(r"D:\Docs\长乐银行.txt");
+        assert!(SearchExpression::parse("clyh", opts).matches_item(&multi_poly, Some('D')));
+        assert!(SearchExpression::parse("zlyh", opts).matches_item(&multi_poly, Some('D')));
+
+        // 非音节起点的韵母片段不可误命中（避免 "wenjian" 误命中 "an"）
+        let doc = test_item(r"D:\Docs\文件.txt");
+        assert!(SearchExpression::parse("wj", opts).matches_item(&doc, Some('D')));
+        assert!(SearchExpression::parse("wenjian", opts).matches_item(&doc, Some('D')));
+        assert!(!SearchExpression::parse("an", opts).matches_item(&doc, Some('D')));
+        assert!(!SearchExpression::parse("wt", opts).matches_item(&doc, Some('D')));
+
+        // nopy: 与 pinyin_enabled=false 严格生效
+        assert!(!SearchExpression::parse("nopy:yl", opts).matches_item(&music, Some('D')));
+        let no_py = SearchParseOptions {
+            pinyin_enabled: false,
+            ..opts
+        };
+        assert!(!SearchExpression::parse("yl", no_py).matches_item(&music, Some('D')));
+        assert!(SearchExpression::parse("pinyin:yl", no_py).matches_item(&music, Some('D')));
     }
 }

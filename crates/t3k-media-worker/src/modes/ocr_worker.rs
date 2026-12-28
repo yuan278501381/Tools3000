@@ -709,104 +709,109 @@ mod tests {
 
     #[cfg(windows)]
     fn render_cells_rgba(cells: &[(&str, i32, i32, i32, i32)], w: u32, h: u32) -> Vec<u8> {
-        use std::ffi::c_void;
-        use windows::Win32::Foundation::{COLORREF, RECT};
-        use windows::Win32::Graphics::Gdi::{
-            BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS,
-            CreateCompatibleDC, CreateDIBSection, CreateFontW, CreateSolidBrush, DEFAULT_CHARSET,
-            DEFAULT_PITCH, DIB_RGB_COLORS, DT_CENTER, DT_SINGLELINE, DT_VCENTER, DeleteDC,
-            DeleteObject, DrawTextW, FF_SWISS, FillRect, GdiFlush, HGDIOBJ, OUT_TT_PRECIS,
-            SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
-        };
+        crate::modes::gdi_rasterizer::with_gdi_raster_lock(|| {
+            use std::ffi::c_void;
+            use windows::Win32::Foundation::{COLORREF, RECT};
+            use windows::Win32::Graphics::Gdi::{
+                BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS,
+                CreateCompatibleDC, CreateDIBSection, CreateFontW, CreateSolidBrush,
+                DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS, DT_CENTER, DT_SINGLELINE,
+                DT_VCENTER, DeleteDC, DeleteObject, FF_SWISS, FillRect, GdiFlush, HGDIOBJ,
+                OUT_TT_PRECIS, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
+            };
 
-        let hdc = unsafe { CreateCompatibleDC(None) };
-        let bmi = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: w as i32,
-                biHeight: -(h as i32),
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB.0,
+            let hdc = unsafe { CreateCompatibleDC(None) };
+            assert!(!hdc.is_invalid(), "CreateCompatibleDC");
+            let bmi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: w as i32,
+                    biHeight: -(h as i32),
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
                 ..Default::default()
-            },
-            ..Default::default()
-        };
-        let mut bits: *mut c_void = std::ptr::null_mut();
-        let hbm = unsafe { CreateDIBSection(Some(hdc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) }
-            .expect("CreateDIBSection");
-        let old_bm = unsafe { SelectObject(hdc, HGDIOBJ(hbm.0)) };
+            };
+            let mut bits: *mut c_void = std::ptr::null_mut();
+            let hbm =
+                unsafe { CreateDIBSection(Some(hdc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) }
+                    .expect("CreateDIBSection");
+            assert!(!hbm.is_invalid() && !bits.is_null(), "CreateDIBSection bits");
+            let old_bm = unsafe { SelectObject(hdc, HGDIOBJ(hbm.0)) };
 
-        let bg = unsafe { CreateSolidBrush(COLORREF(0x00FFFFFF)) };
-        let rc_full = RECT {
-            left: 0,
-            top: 0,
-            right: w as i32,
-            bottom: h as i32,
-        };
-        unsafe {
-            let _ = FillRect(hdc, &rc_full, bg);
-            let _ = DeleteObject(HGDIOBJ(bg.0));
-            SetBkMode(hdc, TRANSPARENT);
-            SetTextColor(hdc, COLORREF(0x00101010));
-        }
-
-        let face: Vec<u16> = "Segoe UI\0".encode_utf16().collect();
-        let mut face_buf = [0u16; 32];
-        let n = face.len().min(32);
-        face_buf[..n].copy_from_slice(&face[..n]);
-        let font = unsafe {
-            CreateFontW(
-                -36,
-                0,
-                0,
-                0,
-                700,
-                0,
-                0,
-                0,
-                DEFAULT_CHARSET,
-                OUT_TT_PRECIS,
-                CLIP_DEFAULT_PRECIS,
-                CLEARTYPE_QUALITY,
-                DEFAULT_PITCH.0 as u32 | FF_SWISS.0 as u32,
-                windows::core::PCWSTR(face_buf.as_ptr()),
-            )
-        };
-        let old_font = unsafe { SelectObject(hdc, HGDIOBJ(font.0)) };
-        for &(text, x, y, cw, ch) in cells {
-            let mut wide: Vec<u16> = text.encode_utf16().collect();
-            let mut rc = RECT {
-                left: x,
-                top: y,
-                right: x + cw,
-                bottom: y + ch,
+            let bg = unsafe { CreateSolidBrush(COLORREF(0x00FFFFFF)) };
+            let rc_full = RECT {
+                left: 0,
+                top: 0,
+                right: w as i32,
+                bottom: h as i32,
             };
             unsafe {
-                DrawTextW(
-                    hdc,
-                    &mut wide,
-                    &mut rc,
-                    DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-                );
+                let _ = FillRect(hdc, &rc_full, bg);
+                let _ = DeleteObject(HGDIOBJ(bg.0));
+                SetBkMode(hdc, TRANSPARENT);
+                SetTextColor(hdc, COLORREF(0x00101010));
             }
-        }
-        unsafe {
-            let _ = GdiFlush();
-        }
-        let bgra = unsafe { std::slice::from_raw_parts(bits.cast::<u8>(), (w * h * 4) as usize) };
-        let mut rgba = Vec::with_capacity(bgra.len());
-        for px in bgra.as_chunks::<4>().0 {
-            rgba.extend_from_slice(&[px[2], px[1], px[0], 255]);
-        }
-        unsafe {
-            SelectObject(hdc, old_font);
-            let _ = DeleteObject(HGDIOBJ(font.0));
-            SelectObject(hdc, old_bm);
-            let _ = DeleteObject(HGDIOBJ(hbm.0));
-            let _ = DeleteDC(hdc);
-        }
-        rgba
+
+            let face: Vec<u16> = "Segoe UI\0".encode_utf16().collect();
+            let mut face_buf = [0u16; 32];
+            let n = face.len().min(32);
+            face_buf[..n].copy_from_slice(&face[..n]);
+            let font = unsafe {
+                CreateFontW(
+                    -36,
+                    0,
+                    0,
+                    0,
+                    700,
+                    0,
+                    0,
+                    0,
+                    DEFAULT_CHARSET,
+                    OUT_TT_PRECIS,
+                    CLIP_DEFAULT_PRECIS,
+                    CLEARTYPE_QUALITY,
+                    DEFAULT_PITCH.0 as u32 | FF_SWISS.0 as u32,
+                    windows::core::PCWSTR(face_buf.as_ptr()),
+                )
+            };
+            let old_font = unsafe { SelectObject(hdc, HGDIOBJ(font.0)) };
+            for &(text, x, y, cw, ch) in cells {
+                let mut rc = RECT {
+                    left: x,
+                    top: y,
+                    right: x + cw,
+                    bottom: y + ch,
+                };
+                unsafe {
+                    crate::modes::gdi_rasterizer::draw_text_w_nul_safe(
+                        hdc,
+                        text,
+                        &mut rc,
+                        DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                    );
+                }
+            }
+            unsafe {
+                let _ = GdiFlush();
+            }
+            let bgra =
+                unsafe { std::slice::from_raw_parts(bits.cast::<u8>(), (w * h * 4) as usize) };
+            let mut rgba = Vec::with_capacity(bgra.len());
+            for px in bgra.as_chunks::<4>().0 {
+                rgba.extend_from_slice(&[px[2], px[1], px[0], 255]);
+            }
+            unsafe {
+                SelectObject(hdc, old_font);
+                let _ = DeleteObject(HGDIOBJ(font.0));
+                SelectObject(hdc, old_bm);
+                let _ = DeleteObject(HGDIOBJ(hbm.0));
+                let _ = DeleteDC(hdc);
+            }
+            rgba
+        })
     }
 
     fn write_png(path: &Path, w: u32, h: u32, rgba: &[u8]) {

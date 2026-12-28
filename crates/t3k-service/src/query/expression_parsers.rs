@@ -1047,42 +1047,228 @@ fn parse_date_clause(raw: &str, clause: &mut SearchClause, target: SearchFilterT
     }
 }
 
-/// 轻量常用汉字/ASCII 首字母提取（用于 `pinyin:` 过滤与零外部字典快速拼音检索）。
+/// 全量汉字（3755+ 一级汉字 + 44 高频覆写字）与 ASCII 首字母提取（用于 `pinyin:` 过滤与快速拼音检索）。
 pub fn compute_pinyin_initials_ascii(name: &str) -> String {
     let mut out = String::with_capacity(name.len());
     for ch in name.chars() {
         if ch.is_ascii_alphanumeric() {
             out.push(ch.to_ascii_lowercase());
-        } else if let Some(init) = common_cjk_pinyin_initial(ch) {
+        } else if !ch.is_ascii()
+            && let Some(init) = t3k_search::hanzi_pinyin_initial(ch)
+        {
             out.push(init);
         }
     }
     out
 }
 
-fn common_cjk_pinyin_initial(ch: char) -> Option<char> {
-    match ch {
-        '文' | '我' | '网' | '微' | '无' => Some('w'),
-        '件' | '计' | '记' | '技' | '建' | '截' | '剪' | '脚' => Some('j'),
-        '报' | '备' | '表' | '编' | '笔' => Some('b'),
-        '告' | '工' | '公' | '管' | '规' | '固' => Some('g'),
-        '合' | '核' | '回' | '汇' | '会' => Some('h'),
-        '同' | '图' | '统' | '通' | '贴' => Some('t'),
-        '项' | '系' | '信' | '新' | '小' | '协' | '下' => Some('x'),
-        '目' | '密' | '模' | '明' | '媒' => Some('m'),
-        '测' | '财' | '草' | '产' | '常' | '采' => Some('c'),
-        '试' | '设' | '生' | '数' | '书' | '手' | '视' | '搜' | '索' => Some('s'),
-        '档' | '单' | '导' | '代' | '大' | '电' | '订' | '对' => Some('d'),
-        '资' | '总' | '账' | '证' | '正' | '周' | '中' | '桌' => Some('z'),
-        '料' | '录' | '联' | '历' | '列' | '流' => Some('l'),
-        '发' | '方' | '分' | '复' | '附' | '服' => Some('f'),
-        '配' | '凭' | '平' | '批' | '片' | '排' => Some('p'),
-        '清' | '企' | '签' | '请' | '全' | '启' => Some('q'),
-        '日' | '软' | '人' | '认' => Some('r'),
-        '用' | '预' | '原' | '运' | '音' | '邮' => Some('y'),
-        '客' | '开' | '快' | '考' | '库' => Some('k'),
-        '内' | '年' => Some('n'),
-        '安' => Some('a'),
-        _ => None,
+#[derive(Clone, Copy)]
+enum PinyinToken {
+    Ascii(u8),
+    Hanzi(&'static str, Option<&'static str>),
+}
+
+/// 高性能拼音匹配：支持 3755+ 一级汉字首字母、多音字副读音首字母与音节对齐全拼/前缀 DP。
+pub(crate) fn matches_pinyin_query(file_name: &str, pattern_lower: &str) -> bool {
+    if pattern_lower.is_empty() || !pattern_lower.is_ascii() {
+        return false;
+    }
+    let pat = pattern_lower.as_bytes();
+
+    // 纯 ASCII 文件名快路径：零 CJK 查表，仅需紧缩字母数字小写子串比对（栈缓冲零堆分配）
+    if file_name.is_ascii() {
+        if file_name.len() <= 256 {
+            let mut buf = [0u8; 256];
+            let mut len = 0usize;
+            for b in file_name.bytes() {
+                if b.is_ascii_alphanumeric() {
+                    buf[len] = b.to_ascii_lowercase();
+                    len += 1;
+                }
+            }
+            return len >= pat.len() && buf[..len].windows(pat.len()).any(|w| w == pat);
+        }
+        let mut compact = String::with_capacity(file_name.len());
+        for b in file_name.bytes() {
+            if b.is_ascii_alphanumeric() {
+                compact.push((b as char).to_ascii_lowercase());
+            }
+        }
+        return compact.contains(pattern_lower);
+    }
+
+    // 第一遍扫描：提取 (主首字母, 多音字副首字母) 序列（常规长度零堆分配）
+    let mut stack_inits = [(0u8, 0u8); 256];
+    let mut heap_inits: Vec<(u8, u8)> = Vec::new();
+    let use_heap = file_name.len() > 256;
+    if use_heap {
+        heap_inits.reserve(file_name.len());
+    }
+    let mut init_len = 0usize;
+    let mut has_hanzi = false;
+    let mut has_first_byte = false;
+    let first_pat_byte = pat[0];
+
+    for ch in file_name.chars() {
+        let pair = if ch.is_ascii_alphanumeric() {
+            let b = (ch as u8).to_ascii_lowercase();
+            if b == first_pat_byte {
+                has_first_byte = true;
+            }
+            (b, b)
+        } else if !ch.is_ascii()
+            && let Some(primary) = t3k_search::lookup_hanzi_primary_pinyin(ch)
+            && let Some(&p0) = primary.as_bytes().first()
+        {
+            has_hanzi = true;
+            let a0 = t3k_search::lookup_hanzi_alt_pinyin(ch)
+                .and_then(|s| s.as_bytes().first().copied())
+                .unwrap_or(0);
+            if p0 == first_pat_byte || a0 == first_pat_byte {
+                has_first_byte = true;
+            }
+            (p0, a0)
+        } else {
+            continue;
+        };
+        if use_heap {
+            heap_inits.push(pair);
+        } else {
+            stack_inits[init_len] = pair;
+            init_len += 1;
+        }
+    }
+
+    let inits: &[(u8, u8)] = if use_heap {
+        &heap_inits
+    } else {
+        &stack_inits[..init_len]
+    };
+
+    if inits.len() < pat.len() && !has_hanzi {
+        return false;
+    }
+    if !has_first_byte {
+        return false;
+    }
+
+    // 1. 首字母连续子串比对（天然支持任意数量多音字组合，O(N*M) 零分配）
+    if inits.len() >= pat.len()
+        && inits
+            .windows(pat.len())
+            .any(|w| w.iter().zip(pat).all(|(&(p, a), &q)| p == q || a == q))
+    {
+        return true;
+    }
+
+    // 2. 音节边界全拼 / 混合全拼+首字母连续 DP（仅在含汉字且查询 >= 2 字节时触发）
+    if !has_hanzi || pat.len() < 2 {
+        return false;
+    }
+
+    let mut tokens = Vec::with_capacity(inits.len());
+    for ch in file_name.chars() {
+        if ch.is_ascii_alphanumeric() {
+            tokens.push(PinyinToken::Ascii((ch as u8).to_ascii_lowercase()));
+        } else if !ch.is_ascii()
+            && let Some(primary) = t3k_search::lookup_hanzi_primary_pinyin(ch)
+        {
+            let alt = t3k_search::lookup_hanzi_alt_pinyin(ch).filter(|&a| a != primary);
+            tokens.push(PinyinToken::Hanzi(primary, alt));
+        }
+    }
+
+    match_syllable_prefix_dp(&tokens, pat)
+}
+
+fn match_syllable_prefix_dp(tokens: &[PinyinToken], pat: &[u8]) -> bool {
+    let q_len = pat.len();
+    if q_len == 0 {
+        return true;
+    }
+    if q_len <= 127 {
+        let target_bit = 1u128 << q_len;
+        let mut dp = 0u128;
+        for &tok in tokens {
+            let active = dp | 1u128;
+            let mut next = 0u128;
+            match tok {
+                PinyinToken::Ascii(b) => {
+                    let mut mask = active;
+                    while mask != 0 {
+                        let k = mask.trailing_zeros() as usize;
+                        mask &= mask - 1;
+                        if k < q_len && pat[k] == b {
+                            next |= 1u128 << (k + 1);
+                        }
+                    }
+                }
+                PinyinToken::Hanzi(primary, alt_opt) => {
+                    let mut mask = active;
+                    while mask != 0 {
+                        let k = mask.trailing_zeros() as usize;
+                        mask &= mask - 1;
+                        if k >= q_len {
+                            continue;
+                        }
+                        let rem = &pat[k..];
+                        for syl in [Some(primary), alt_opt].into_iter().flatten() {
+                            let sb = syl.as_bytes();
+                            let max_l = sb.len().min(rem.len());
+                            let mut lcp = 0usize;
+                            while lcp < max_l && sb[lcp] == rem[lcp] {
+                                lcp += 1;
+                            }
+                            if lcp > 0 {
+                                let bits = ((1u128 << lcp) - 1) << (k + 1);
+                                next |= bits;
+                            }
+                        }
+                    }
+                }
+            }
+            if (next & target_bit) != 0 {
+                return true;
+            }
+            dp = next;
+        }
+        false
+    } else {
+        let mut dp = vec![false; q_len + 1];
+        for &tok in tokens {
+            dp[0] = true;
+            let mut next = vec![false; q_len + 1];
+            for (k, &ok) in dp.iter().enumerate().take(q_len) {
+                if !ok {
+                    continue;
+                }
+                match tok {
+                    PinyinToken::Ascii(b) => {
+                        if pat[k] == b {
+                            next[k + 1] = true;
+                        }
+                    }
+                    PinyinToken::Hanzi(primary, alt_opt) => {
+                        let rem = &pat[k..];
+                        for syl in [Some(primary), alt_opt].into_iter().flatten() {
+                            let sb = syl.as_bytes();
+                            let max_l = sb.len().min(rem.len());
+                            let mut lcp = 0usize;
+                            while lcp < max_l && sb[lcp] == rem[lcp] {
+                                lcp += 1;
+                            }
+                            for slot in next.iter_mut().skip(k + 1).take(lcp) {
+                                *slot = true;
+                            }
+                        }
+                    }
+                }
+            }
+            if next[q_len] {
+                return true;
+            }
+            dp = next;
+        }
+        false
     }
 }

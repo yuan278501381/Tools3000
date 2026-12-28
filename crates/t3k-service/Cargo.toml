@@ -22,6 +22,7 @@ prod-namespace = ["t3k-isolation/prod-namespace"]
 
 [dependencies]
 t3k-isolation = { path = "../t3k-isolation" }
+t3k-search = { path = "../t3k-search" }
 tools3000_content_rs = { path = "../../src/service/rust_content" }
 serde.workspace = true
 serde_json.workspace = true

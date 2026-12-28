@@ -17,7 +17,7 @@ use t3k_config::ConfigStore;
 use t3k_dialog::DialogMode;
 use t3k_gesture::{HotZone, TrackPoint};
 use t3k_graphics::{ImageBuf, PixelFormat, RectI};
-use t3k_keycast::{KeycastForegroundContext, KeycastKeyEvent, KeycastSettings};
+use t3k_keycast::{KeycastKeyEvent, KeycastSettings};
 use t3k_logging::t3k_warn;
 use t3k_ocr::policy::geometry::TransientCloseConfig;
 use t3k_ocr::types::{OcrImage, OcrPageExtraction, OcrPixelFormat, OcrResult, PixelRect};
@@ -28,6 +28,7 @@ use t3k_system::safe_path::{PathMediaClass, ProbeStatus, SafePathProbeResult};
 use tools3000_ipc_client::HostEnvelope;
 
 use crate::capture::collage_editor::{CollageEditorWindow, decode_image_file_wic};
+use crate::capture::live_window::screen_grab::enumerate_monitor_topology;
 use crate::capture::live_window::{
     hide_capture_overlay_live, show_capture_overlay_live, switch_capture_to_recording_live,
 };
@@ -48,14 +49,14 @@ use crate::native_win::{
 use crate::overlays::annotator_overlay::global_screen_annotator;
 use crate::overlays::dialog_and_tools::{
     global_dialog_ribbon, global_file_locksmith, global_quick_translate_popup,
-    global_quicklook_host, global_screen_window_picker,
+    global_quicklook_host, global_screen_window_picker, global_selection_translate_badge,
 };
 use crate::overlays::gesture_hotzone::{global_gesture_trail, global_hot_zone_indicator};
 use crate::overlays::keycast_overlay::global_keycast_overlay;
 use crate::overlays::spotlight_zoom::global_spotlight_overlay;
 use crate::overlays::toast_and_queue::{
-    global_paste_queue_overlay, global_quick_region_marquee, global_shortcut_hint_overlay,
-    global_toast_overlay,
+    global_clipboard_hover_preview, global_paste_queue_overlay, global_quick_region_marquee,
+    global_shortcut_hint_overlay, global_toast_overlay,
 };
 use crate::studio_ocr::ocr_result::global_ocr_result_window;
 use crate::studio_ocr::recording_indicator::{
@@ -131,26 +132,51 @@ pub enum OverlayUiCommand {
     ShortcutHintShow { combo: String, desc: String },
     MarqueeShow { rect: RectI, label: String },
     MarqueeHide,
-    KeycastPushKey { combo: String, ts_ms: u64 },
+    KeycastPushKey {
+        combo: String,
+        ts_ms: u64,
+        process_name: String,
+    },
     KeycastUpdateSettings { payload: Value },
     KeycastClear,
     KeycastToggle,
     SpotlightToggle,
+    SpotlightUpdateSettings { payload: Value },
     SpotlightShow { x: i32, y: i32 },
     SpotlightHide,
     CinemaZoom { zoom: f32 },
     AnnotatorToggle,
+    AnnotatorUpdateSettings { payload: Value },
     AnnotatorClear,
     AnnotatorSetTool { tool: AnnotatorTool },
+    AnnotatorSelectLaser,
     GestureTrailPoints { points: Vec<TrackPoint>, label: String },
+    GestureTrailEnd { code: String, hud_label: String },
     GestureTrailClear,
-    HotZoneShow { zone: HotZone },
+    HotZoneShow {
+        zone: HotZone,
+        monitor_rect: Option<RectI>,
+        dpi_scale: Option<f32>,
+    },
     HotZoneHide,
-    DialogRibbonShow { hwnd: usize, rect: RectI, mode: DialogMode, pos: String },
+    DialogRibbonShow {
+        hwnd: usize,
+        rect: RectI,
+        mode: DialogMode,
+        pos: String,
+        current_folder: String,
+        explorer_folders: Vec<String>,
+        favorite_folders: Vec<String>,
+        recent_folders: Vec<String>,
+    },
     DialogRibbonHide,
     TranslateShowPopup { source: String, translated: String, x: i32, y: i32 },
+    TranslateSelectionOrb { text: String, x: i32, y: i32 },
+    TranslateHideOrb,
     TranslateTogglePin,
     TranslateHidePopup,
+    ClipboardHoverPreviewShow { payload: Value },
+    ClipboardHoverPreviewHide,
     FileLocksmithShow { path: String },
     FileLocksmithClose,
     WindowStartPick,
@@ -192,6 +218,49 @@ fn parse_rect(v: Option<&Value>, fallback: RectI) -> RectI {
     let w = r.get("width").and_then(|x| x.as_i64()).unwrap_or(fallback.width() as i64) as i32;
     let h = r.get("height").and_then(|x| x.as_i64()).unwrap_or(fallback.height() as i64) as i32;
     RectI::new(x, y, x + w.max(1), y + h.max(1))
+}
+
+fn parse_optional_ltrb_or_xywh_rect(v: Option<&Value>) -> Option<RectI> {
+    let r = v?;
+    let left = r.get("left").or_else(|| r.get("x")).and_then(Value::as_i64)? as i32;
+    let top = r.get("top").or_else(|| r.get("y")).and_then(Value::as_i64)? as i32;
+    let right = if let Some(rt) = r.get("right").and_then(Value::as_i64) {
+        rt as i32
+    } else {
+        let w = r.get("width").or_else(|| r.get("w")).and_then(Value::as_i64)?;
+        left + (w as i32).max(1)
+    };
+    let bottom = if let Some(bt) = r.get("bottom").and_then(Value::as_i64) {
+        bt as i32
+    } else {
+        let h = r.get("height").or_else(|| r.get("h")).and_then(Value::as_i64)?;
+        top + (h as i32).max(1)
+    };
+    let rect = RectI::new(left, top, right, bottom);
+    rect.is_valid().then_some(rect)
+}
+
+fn parse_ltrb_or_xywh_rect(v: Option<&Value>, fallback: RectI) -> RectI {
+    parse_optional_ltrb_or_xywh_rect(v).unwrap_or(fallback)
+}
+
+fn parse_string_vec(v: Option<&Value>) -> Vec<String> {
+    v.and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| item.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn query_cursor_pos_or(fallback: (i32, i32)) -> (i32, i32) {
+    let mut pt = windows::Win32::Foundation::POINT::default();
+    if unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt) }.is_ok() {
+        (pt.x, pt.y)
+    } else {
+        fallback
+    }
 }
 
 /// 严格按 §4.1 `(target, method)` 双维精准路由全部 33 个热键与全域命令。
@@ -559,8 +628,17 @@ pub fn dispatch_host_command(env: &HostEnvelope) {
         ("keycast", "pushKey") | (_, "keycast.pushKey") => {
             let combo = payload.get("combo").and_then(|v| v.as_str()).unwrap_or("").to_string();
             let ts_ms = payload.get("timestampMs").and_then(|v| v.as_u64()).unwrap_or_else(now_epoch_ms);
+            let process_name = payload
+                .get("processName")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
             if !combo.is_empty() {
-                push_ui_command(OverlayUiCommand::KeycastPushKey { combo, ts_ms });
+                push_ui_command(OverlayUiCommand::KeycastPushKey {
+                    combo,
+                    ts_ms,
+                    process_name,
+                });
             }
         }
         ("keycast", "updateSettings") | (_, "keycast.updateSettings") => {
@@ -569,10 +647,43 @@ pub fn dispatch_host_command(env: &HostEnvelope) {
         ("keycast", "clear") | (_, "keycast.clear") => push_ui_command(OverlayUiCommand::KeycastClear),
         ("keycast", "toggle") | (_, "keycast.toggle") => push_ui_command(OverlayUiCommand::KeycastToggle),
 
-        ("spotlight", "toggle") | (_, "spotlight.toggle") => push_ui_command(OverlayUiCommand::SpotlightToggle),
-        ("spotlight", "show" | "updateSettings") | (_, "spotlight.show" | "spotlight.updateSettings") => {
-            let x = payload.get("x").and_then(|v| v.as_i64()).unwrap_or(960) as i32;
-            let y = payload.get("y").and_then(|v| v.as_i64()).unwrap_or(540) as i32;
+        ("spotlight", "toggle") | (_, "spotlight.toggle") => {
+            if let Some(settings) = payload.get("spotlightSettings").cloned().or_else(|| {
+                (payload.get("doubleCtrlMode").is_some()
+                    || payload.get("mode").is_some()
+                    || payload.get("zoomFactor").is_some())
+                .then(|| payload.clone())
+            }) {
+                push_ui_command(OverlayUiCommand::SpotlightUpdateSettings { payload: settings });
+            }
+            push_ui_command(OverlayUiCommand::SpotlightToggle);
+        }
+        ("spotlight", "updateSettings") | (_, "spotlight.updateSettings") => {
+            push_ui_command(OverlayUiCommand::SpotlightUpdateSettings {
+                payload: payload.clone(),
+            });
+        }
+        ("spotlight", "show") | (_, "spotlight.show") => {
+            if payload.get("doubleCtrlMode").is_some()
+                || payload.get("radius").is_some()
+                || payload.get("dimOpacity").is_some()
+                || payload.get("zoomFactor").is_some()
+            {
+                push_ui_command(OverlayUiCommand::SpotlightUpdateSettings {
+                    payload: payload.clone(),
+                });
+            }
+            let fallback = query_cursor_pos_or((960, 540));
+            let x = payload
+                .get("x")
+                .and_then(|v| v.as_i64())
+                .map(|v| v as i32)
+                .unwrap_or(fallback.0);
+            let y = payload
+                .get("y")
+                .and_then(|v| v.as_i64())
+                .map(|v| v as i32)
+                .unwrap_or(fallback.1);
             push_ui_command(OverlayUiCommand::SpotlightShow { x, y });
         }
         ("spotlight", "hide") | (_, "spotlight.hide") => push_ui_command(OverlayUiCommand::SpotlightHide),
@@ -581,20 +692,40 @@ pub fn dispatch_host_command(env: &HostEnvelope) {
             push_ui_command(OverlayUiCommand::CinemaZoom { zoom });
         }
 
-        ("annotator", "toggle") | (_, "annotator.toggle") => push_ui_command(OverlayUiCommand::AnnotatorToggle),
-        ("annotator", "clear") | (_, "annotator.clear") => push_ui_command(OverlayUiCommand::AnnotatorClear),
-        ("annotator", "setTool") | (_, "annotator.setTool") => {
-            let tool = match payload.get("tool").and_then(|v| v.as_str()) {
-                Some("arrow") => AnnotatorTool::Arrow,
-                Some("rect") => AnnotatorTool::Rect,
-                Some("ellipse") => AnnotatorTool::Ellipse,
-                Some("line") | Some("laser") => AnnotatorTool::Line,
-                Some("highlighter") => AnnotatorTool::Highlighter,
-                Some("text") => AnnotatorTool::Text,
-                Some("eraser") => AnnotatorTool::Eraser,
-                _ => AnnotatorTool::Pen,
-            };
-            push_ui_command(OverlayUiCommand::AnnotatorSetTool { tool });
+        ("annotator" | "screenAnnotator", "toggle")
+        | (_, "annotator.toggle" | "screenAnnotator.toggle") => {
+            if let Some(settings) = payload.get("annotatorSettings").cloned() {
+                push_ui_command(OverlayUiCommand::AnnotatorUpdateSettings { payload: settings });
+            }
+            push_ui_command(OverlayUiCommand::AnnotatorToggle);
+        }
+        ("annotator" | "screenAnnotator", "updateSettings")
+        | (_, "annotator.updateSettings" | "screenAnnotator.updateSettings") => {
+            push_ui_command(OverlayUiCommand::AnnotatorUpdateSettings {
+                payload: payload.clone(),
+            });
+        }
+        ("annotator" | "screenAnnotator", "clear")
+        | (_, "annotator.clear" | "screenAnnotator.clear") => {
+            push_ui_command(OverlayUiCommand::AnnotatorClear);
+        }
+        ("annotator" | "screenAnnotator", "setTool")
+        | (_, "annotator.setTool" | "screenAnnotator.setTool") => {
+            if payload.get("tool").and_then(|v| v.as_str()) == Some("laser") {
+                push_ui_command(OverlayUiCommand::AnnotatorSelectLaser);
+            } else {
+                let tool = match payload.get("tool").and_then(|v| v.as_str()) {
+                    Some("arrow") => AnnotatorTool::Arrow,
+                    Some("rect") => AnnotatorTool::Rect,
+                    Some("ellipse") => AnnotatorTool::Ellipse,
+                    Some("line") => AnnotatorTool::Line,
+                    Some("highlighter") => AnnotatorTool::Highlighter,
+                    Some("text") => AnnotatorTool::Text,
+                    Some("eraser") => AnnotatorTool::Eraser,
+                    _ => AnnotatorTool::Pen,
+                };
+                push_ui_command(OverlayUiCommand::AnnotatorSetTool { tool });
+            }
         }
 
         ("gesture", "trailBegin" | "trailPoint") | (_, "gesture.trailBegin" | "gesture.trailPoint") => {
@@ -616,13 +747,32 @@ pub fn dispatch_host_command(env: &HostEnvelope) {
             let label = payload.get("hudLabel").and_then(|v| v.as_str()).unwrap_or("").to_string();
             push_ui_command(OverlayUiCommand::GestureTrailPoints { points: pts, label });
         }
-        ("gesture", "trailEnd" | "trailCancel") | (_, "gesture.trailEnd" | "gesture.trailCancel") => {
+        ("gesture", "trailEnd") | (_, "gesture.trailEnd") => {
+            let code = payload
+                .get("code")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let hud_label = payload
+                .get("hudLabel")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            push_ui_command(OverlayUiCommand::GestureTrailEnd { code, hud_label });
+        }
+        ("gesture", "trailCancel") | (_, "gesture.trailCancel") => {
             push_ui_command(OverlayUiCommand::GestureTrailClear);
         }
         ("gesture", "hotZoneShow") | (_, "gesture.hotZoneShow") => {
             let zstr = payload.get("zone").and_then(|v| v.as_str()).unwrap_or("topRight");
             let zone = HotZone::from_key(zstr).unwrap_or(HotZone::TopRight);
-            push_ui_command(OverlayUiCommand::HotZoneShow { zone });
+            let monitor_rect = parse_optional_ltrb_or_xywh_rect(payload.get("monitorRect"));
+            let dpi_scale = payload.get("dpiScale").and_then(Value::as_f64).map(|v| v as f32);
+            push_ui_command(OverlayUiCommand::HotZoneShow {
+                zone,
+                monitor_rect,
+                dpi_scale,
+            });
         }
         ("gesture", "hotZoneHide") | (_, "gesture.hotZoneHide") => push_ui_command(OverlayUiCommand::HotZoneHide),
 
@@ -635,21 +785,81 @@ pub fn dispatch_host_command(env: &HostEnvelope) {
                 _ => DialogMode::OpenFile,
             };
             let pos = payload.get("position").and_then(|v| v.as_str()).unwrap_or("top").to_string();
-            push_ui_command(OverlayUiCommand::DialogRibbonShow { hwnd, rect, mode, pos });
+            let current_folder = payload
+                .get("currentFolder")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let explorer_folders = parse_string_vec(payload.get("explorerFolders"));
+            let favorite_folders = parse_string_vec(payload.get("favoriteFolders"));
+            let recent_folders = parse_string_vec(payload.get("recentFolders"));
+            push_ui_command(OverlayUiCommand::DialogRibbonShow {
+                hwnd,
+                rect,
+                mode,
+                pos,
+                current_folder,
+                explorer_folders,
+                favorite_folders,
+                recent_folders,
+            });
         }
         ("dialog", "hideRibbon") | (_, "dialog.hideRibbon") => push_ui_command(OverlayUiCommand::DialogRibbonHide),
 
         ("translate", "showQuickPopup") | (_, "translate.showQuickPopup") => {
-            let source = payload.get("sourceText").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let translated = payload.get("translatedText").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let x = payload.get("x").and_then(|v| v.as_i64()).unwrap_or(480) as i32;
-            let y = payload.get("y").and_then(|v| v.as_i64()).unwrap_or(320) as i32;
+            let source = payload
+                .get("sourceText")
+                .or_else(|| payload.get("text"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let translated = payload
+                .get("translatedText")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let fallback = query_cursor_pos_or((480, 320));
+            let x = payload
+                .get("x")
+                .and_then(|v| v.as_i64())
+                .map(|v| v as i32)
+                .unwrap_or(fallback.0);
+            let y = payload
+                .get("y")
+                .and_then(|v| v.as_i64())
+                .map(|v| v as i32)
+                .unwrap_or(fallback.1);
             push_ui_command(OverlayUiCommand::TranslateShowPopup {
                 source,
                 translated,
                 x,
                 y,
             });
+        }
+        ("translate", "selectionOrb" | "showSelectionOrb")
+        | (_, "translate.selectionOrb" | "translate.showSelectionOrb") => {
+            let text = payload
+                .get("text")
+                .or_else(|| payload.get("selectedText"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let fallback = query_cursor_pos_or((480, 320));
+            let x = payload
+                .get("x")
+                .and_then(|v| v.as_i64())
+                .map(|v| v as i32)
+                .unwrap_or(fallback.0);
+            let y = payload
+                .get("y")
+                .and_then(|v| v.as_i64())
+                .map(|v| v as i32)
+                .unwrap_or(fallback.1);
+            push_ui_command(OverlayUiCommand::TranslateSelectionOrb { text, x, y });
+        }
+        ("translate", "hideSelectionOrb") | (_, "translate.hideSelectionOrb") => {
+            push_ui_command(OverlayUiCommand::TranslateHideOrb);
         }
         ("translate", "togglePin") | (_, "translate.togglePin") => {
             push_ui_command(OverlayUiCommand::TranslateTogglePin);
@@ -659,6 +869,15 @@ pub fn dispatch_host_command(env: &HostEnvelope) {
             if method.ends_with("hideQuickPopup") {
                 push_ui_command(OverlayUiCommand::TranslateHidePopup);
             }
+        }
+
+        ("clipboard", "hoverPreviewShow") | (_, "clipboard.hoverPreviewShow") => {
+            push_ui_command(OverlayUiCommand::ClipboardHoverPreviewShow {
+                payload: payload.clone(),
+            });
+        }
+        ("clipboard", "hoverPreviewHide") | (_, "clipboard.hoverPreviewHide") => {
+            push_ui_command(OverlayUiCommand::ClipboardHoverPreviewHide);
         }
 
         ("fileLocksmith", "show" | "open") | (_, "fileLocksmith.show" | "fileLocksmith.open") => {
@@ -794,9 +1013,15 @@ fn dispatch_named_hotkey_from_host(name: &str, payload: &Value) {
             });
         }
         "Spotlight Toggle" | "Toggle Spotlight" => {
+            if let Some(settings) = payload.get("spotlightSettings").cloned() {
+                push_ui_command(OverlayUiCommand::SpotlightUpdateSettings { payload: settings });
+            }
             push_ui_command(OverlayUiCommand::SpotlightToggle);
         }
-        "Annotator Toggle" | "Screen Annotator" => {
+        "Annotator Toggle" | "Screen Annotator" | "Toggle Screen Annotator" => {
+            if let Some(settings) = payload.get("annotatorSettings").cloned() {
+                push_ui_command(OverlayUiCommand::AnnotatorUpdateSettings { payload: settings });
+            }
             push_ui_command(OverlayUiCommand::AnnotatorToggle);
         }
         "Keycast Toggle" | "Toggle Keycast" => {
@@ -1044,14 +1269,8 @@ pub fn process_ui_command_on_main_thread(cmd: OverlayUiCommand) {
         }
         OverlayUiCommand::RecordingKeycastToggle { enabled } => {
             if let Ok(mut g) = global_keycast_overlay().lock() {
-                let target_on = enabled.unwrap_or(!g.visible);
-                if target_on {
-                    let fg = KeycastForegroundContext::default();
-                    let ev = KeycastKeyEvent::from_combo_str("Keycast Ready");
-                    let _ = g.push_key_event(&ev, now_epoch_ms(), &fg, work);
-                } else {
-                    g.clear_all();
-                }
+                let target_on = enabled.unwrap_or(!g.machine.settings().enabled);
+                g.show_status_capsule(target_on, work);
             }
         }
         OverlayUiCommand::OcrShowResult {
@@ -1158,18 +1377,31 @@ pub fn process_ui_command_on_main_thread(cmd: OverlayUiCommand) {
                 g.hide();
             }
         }
-        OverlayUiCommand::KeycastPushKey { combo, ts_ms } => {
+        OverlayUiCommand::KeycastPushKey {
+            combo,
+            ts_ms,
+            process_name,
+        } => {
             if let Ok(mut g) = global_keycast_overlay().lock() {
-                let fg = KeycastForegroundContext::default();
+                let mut fg = g.last_foreground_context().clone();
+                if !process_name.is_empty() {
+                    fg.process_name = process_name;
+                }
                 let ev = KeycastKeyEvent::from_combo_str(&combo);
                 let _ = g.push_key_event(&ev, ts_ms, &fg, work);
             }
         }
         OverlayUiCommand::KeycastUpdateSettings { payload } => {
-            if let Ok(mut g) = global_keycast_overlay().lock()
-                && let Ok(settings) = serde_json::from_value::<KeycastSettings>(payload)
-            {
-                g.machine.update_settings(settings);
+            if let Ok(mut g) = global_keycast_overlay().lock() {
+                let mut merged = serde_json::to_value(g.machine.settings()).unwrap_or_else(|_| json!({}));
+                if let (Some(dst), Some(src)) = (merged.as_object_mut(), payload.as_object()) {
+                    for (k, v) in src {
+                        dst.insert(k.clone(), v.clone());
+                    }
+                }
+                if let Ok(settings) = serde_json::from_value::<KeycastSettings>(merged) {
+                    g.machine.update_settings(settings);
+                }
             }
         }
         OverlayUiCommand::KeycastClear => {
@@ -1179,24 +1411,26 @@ pub fn process_ui_command_on_main_thread(cmd: OverlayUiCommand) {
         }
         OverlayUiCommand::KeycastToggle => {
             if let Ok(mut g) = global_keycast_overlay().lock() {
-                if g.visible {
-                    g.clear_all();
-                } else {
-                    let fg = KeycastForegroundContext::default();
-                    let ev = KeycastKeyEvent::from_combo_str("Keycast Ready");
-                    let _ = g.push_key_event(&ev, now_epoch_ms(), &fg, work);
-                }
+                let target_on = !g.machine.settings().enabled;
+                g.show_status_capsule(target_on, work);
             }
         }
         OverlayUiCommand::SpotlightToggle => {
             if let Ok(mut g) = global_spotlight_overlay().lock() {
-                if g.spotlight.is_active() {
+                if g.is_any_active() {
                     g.dismiss_spotlight();
                 } else {
                     let virt = query_virtual_screen_avoidance_rect();
                     g.update_virtual_desktop(virt, 16384);
-                    let _ = g.trigger_spotlight((work.left + work.width() / 2, work.top + work.height() / 2), true);
+                    let fallback = (work.left + work.width() / 2, work.top + work.height() / 2);
+                    let cursor_pt = query_cursor_pos_or(fallback);
+                    let _ = g.toggle_by_hotkey(cursor_pt);
                 }
+            }
+        }
+        OverlayUiCommand::SpotlightUpdateSettings { payload } => {
+            if let Ok(mut g) = global_spotlight_overlay().lock() {
+                g.sync_settings_json(&payload);
             }
         }
         OverlayUiCommand::SpotlightShow { x, y } => {
@@ -1223,6 +1457,11 @@ pub fn process_ui_command_on_main_thread(cmd: OverlayUiCommand) {
                 let _ = g.toggle();
             }
         }
+        OverlayUiCommand::AnnotatorUpdateSettings { payload } => {
+            if let Ok(mut g) = global_screen_annotator().lock() {
+                g.sync_settings_json(&payload);
+            }
+        }
         OverlayUiCommand::AnnotatorClear => {
             if let Ok(mut g) = global_screen_annotator().lock() {
                 g.clear_strokes();
@@ -1233,6 +1472,11 @@ pub fn process_ui_command_on_main_thread(cmd: OverlayUiCommand) {
                 g.select_tool(tool);
             }
         }
+        OverlayUiCommand::AnnotatorSelectLaser => {
+            if let Ok(mut g) = global_screen_annotator().lock() {
+                g.select_laser();
+            }
+        }
         OverlayUiCommand::GestureTrailPoints { points, label } => {
             if let Ok(mut g) = global_gesture_trail().lock() {
                 if !label.is_empty() {
@@ -1241,20 +1485,40 @@ pub fn process_ui_command_on_main_thread(cmd: OverlayUiCommand) {
                 g.push_points_and_resize(&points);
             }
         }
+        OverlayUiCommand::GestureTrailEnd { code, hud_label } => {
+            if let Ok(mut g) = global_gesture_trail().lock() {
+                g.end_trail(&code, &hud_label, false, now_epoch_ms());
+            }
+        }
         OverlayUiCommand::GestureTrailClear => {
             if let Ok(mut g) = global_gesture_trail().lock() {
                 g.clear();
             }
         }
-        OverlayUiCommand::HotZoneShow { zone } => {
+        OverlayUiCommand::HotZoneShow { zone, monitor_rect, dpi_scale } => {
             if let Ok(mut g) = global_hot_zone_indicator().lock() {
-                let virt = crate::native_win::query_virtual_screen_full_rect();
-                let mon = RectI::new(
-                    0.max(virt.left),
-                    0.max(virt.top),
-                    virt.right.max(work.right),
-                    virt.bottom.max(work.bottom),
-                );
+                let _ = dpi_scale;
+                let mon = monitor_rect
+                    .filter(|r| r.is_valid())
+                    .unwrap_or_else(|| {
+                        let virt = crate::native_win::query_virtual_screen_full_rect();
+                        let topo = enumerate_monitor_topology(virt);
+                        let cursor = query_cursor_pos_or((
+                            work.left + work.width() / 2,
+                            work.top + work.height() / 2,
+                        ));
+                        topo.monitor_rects
+                            .iter()
+                            .copied()
+                            .find(|r| {
+                                cursor.0 >= r.left
+                                    && cursor.0 < r.right
+                                    && cursor.1 >= r.top
+                                    && cursor.1 < r.bottom
+                            })
+                            .or_else(|| topo.monitor_rects.first().copied())
+                            .unwrap_or(virt)
+                    });
                 g.show_zone(zone, mon);
             }
         }
@@ -1263,8 +1527,18 @@ pub fn process_ui_command_on_main_thread(cmd: OverlayUiCommand) {
                 g.hide();
             }
         }
-        OverlayUiCommand::DialogRibbonShow { hwnd, rect, mode, pos } => {
+        OverlayUiCommand::DialogRibbonShow {
+            hwnd,
+            rect,
+            mode,
+            pos,
+            current_folder,
+            explorer_folders,
+            favorite_folders,
+            recent_folders,
+        } => {
             if let Ok(mut g) = global_dialog_ribbon().lock() {
+                g.set_folders(current_folder, explorer_folders, favorite_folders, recent_folders);
                 g.attach_and_show(hwnd, rect, work, mode, &pos);
             }
         }
@@ -1281,6 +1555,21 @@ pub fn process_ui_command_on_main_thread(cmd: OverlayUiCommand) {
                 }
             }
         }
+        OverlayUiCommand::TranslateSelectionOrb { text, x, y } => {
+            if let Ok(mut g) = global_selection_translate_badge().lock() {
+                let pt = if x == 0 && y == 0 {
+                    query_cursor_pos_or((work.left + work.width() / 2, work.top + work.height() / 2))
+                } else {
+                    (x, y)
+                };
+                g.show_near_selection(pt, work, &text);
+            }
+        }
+        OverlayUiCommand::TranslateHideOrb => {
+            if let Ok(mut g) = global_selection_translate_badge().lock() {
+                g.hide();
+            }
+        }
         OverlayUiCommand::TranslateTogglePin => {
             if let Ok(mut g) = global_quick_translate_popup().lock() {
                 g.toggle_pin();
@@ -1288,6 +1577,38 @@ pub fn process_ui_command_on_main_thread(cmd: OverlayUiCommand) {
         }
         OverlayUiCommand::TranslateHidePopup => {
             if let Ok(mut g) = global_quick_translate_popup().lock() {
+                g.hide();
+            }
+        }
+        OverlayUiCommand::ClipboardHoverPreviewShow { payload } => {
+            if let Ok(mut g) = global_clipboard_hover_preview().lock() {
+                let item_val = payload.get("item").unwrap_or(&payload);
+                let popup_rect = parse_ltrb_or_xywh_rect(
+                    payload.get("popupRect"),
+                    RectI::from_xywh(work.left + 80, work.top + 80, 420, 560),
+                );
+                let work_area = parse_ltrb_or_xywh_rect(payload.get("workArea"), work);
+                let anchor_y_px = payload
+                    .get("anchorYPx")
+                    .and_then(Value::as_i64)
+                    .map(|v| v as i32)
+                    .unwrap_or_else(|| {
+                        let dip = payload
+                            .get("anchorYDip")
+                            .and_then(Value::as_f64)
+                            .unwrap_or(96.0);
+                        let scale = payload
+                            .get("dpiScale")
+                            .and_then(Value::as_f64)
+                            .unwrap_or(1.0)
+                            .clamp(0.75, 4.0);
+                        popup_rect.top + (dip * scale).round() as i32
+                    });
+                g.show_from_json(item_val, popup_rect, anchor_y_px, work_area);
+            }
+        }
+        OverlayUiCommand::ClipboardHoverPreviewHide => {
+            if let Ok(mut g) = global_clipboard_hover_preview().lock() {
                 g.hide();
             }
         }
@@ -1557,5 +1878,24 @@ mod tests {
         // 4x4 BGRA = 64 bytes -> base64
         let raw_b64 = "Zm9vYmFy";
         assert_eq!(decode_base64_bytes(raw_b64).as_deref(), Some(b"foobar".as_slice()));
+    }
+
+    #[test]
+    fn phase4_negative_multimonitor_rect_and_dispatch_parsers_preserve_coordinates() {
+        let neg_rect = parse_optional_ltrb_or_xywh_rect(Some(&json!({
+            "left": -1920,
+            "top": -120,
+            "right": 0,
+            "bottom": 960
+        })))
+        .expect("negative multi-monitor rect should be accepted");
+        assert_eq!(neg_rect, RectI::new(-1920, -120, 0, 960));
+
+        let folders = parse_string_vec(Some(&json!([
+            "C:\\Work",
+            "  ",
+            "D:\\Media"
+        ])));
+        assert_eq!(folders, vec!["C:\\Work".to_string(), "D:\\Media".to_string()]);
     }
 }

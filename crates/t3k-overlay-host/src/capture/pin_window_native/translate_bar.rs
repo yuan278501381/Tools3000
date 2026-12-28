@@ -202,8 +202,9 @@ fn compute_translate_bar_placement(
     inst: &PinHostInstance,
     bar_w: i32,
     bar_h: i32,
+    work_override: Option<RectI>,
 ) -> RectI {
-    let work = query_work_area_for_rect(inst.rect);
+    let work = work_override.unwrap_or_else(|| query_work_area_for_rect(inst.rect));
     let x = (inst.rect.left + (inst.rect.width() - bar_w) / 2)
         .clamp(work.left + 6, (work.right - bar_w - 6).max(work.left + 6));
     let mut y = inst.rect.bottom + 6;
@@ -317,7 +318,7 @@ pub fn sync_pin_translate_bar_window_ex(
     .clamp(1.0, 2.5);
     let rtl = OverlayI18n::global().is_rtl();
     let (btns, sep_x, bar_w, bar_h) = compute_translate_bar_buttons(inst, ui_scale, rtl);
-    let rect = compute_translate_bar_placement(inst, bar_w, bar_h);
+    let rect = compute_translate_bar_placement(inst, bar_w, bar_h, None);
     inst.translate_bar.rect = rect;
 
     let hwnd = ensure_layered_popup_window(
@@ -372,6 +373,14 @@ pub fn sync_pin_translate_bar_window_ex(
 
 /// 50ms 账本重建专用的高速翻译条建窗与异步 D2D 渲染（零 D2D/DWrite/GDI 阻塞）。
 pub fn sync_pin_translate_bar_window_fast(inst: &mut PinHostInstance) -> Result<(), String> {
+    sync_pin_translate_bar_window_fast_with_work(inst, None)
+}
+
+/// 支持批量重建复用显示器工作区的翻译条高速建窗入口。
+pub(crate) fn sync_pin_translate_bar_window_fast_with_work(
+    inst: &mut PinHostInstance,
+    work_override: Option<RectI>,
+) -> Result<(), String> {
     if !inst.translate_bar.visible || inst.collapsed || inst.all_hidden {
         hide_native_window(
             &format!("pin_tr_{}", inst.pin_id),
@@ -381,7 +390,7 @@ pub fn sync_pin_translate_bar_window_fast(inst: &mut PinHostInstance) -> Result<
     }
     let bar_w = 280;
     let bar_h = 30;
-    let rect = compute_translate_bar_placement(inst, bar_w, bar_h);
+    let rect = compute_translate_bar_placement(inst, bar_w, bar_h, work_override);
     inst.translate_bar.rect = rect;
 
     let hwnd = ensure_layered_popup_window(

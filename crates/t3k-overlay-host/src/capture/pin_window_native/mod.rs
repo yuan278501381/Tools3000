@@ -18,11 +18,13 @@ pub mod translate_bar;
 
 pub use chrome_and_bar::{sync_pin_border_chrome, sync_pin_floating_bar, sync_pin_fold_peek_window};
 pub use context_menu::{hide_pin_context_menu_window, sync_pin_context_menu};
+#[allow(unused_imports)]
 pub use note_and_group::{
     mark_pin_note_popup_closed, refresh_global_group_bar_window, refresh_global_group_bar_window_ex,
-    show_pin_note_popup_window, sync_pin_group_bar_window, sync_pin_note_caption_window,
-    sync_pin_note_caption_window_fast,
+    refresh_global_group_bar_window_fast, show_pin_note_popup_window, sync_pin_group_bar_window,
+    sync_pin_note_caption_window, sync_pin_note_caption_window_fast,
 };
+#[allow(unused_imports)]
 pub use translate_bar::{sync_pin_translate_bar_window, sync_pin_translate_bar_window_fast};
 
 use std::collections::HashMap;
@@ -93,7 +95,8 @@ use crate::capture::pin_windows::{
 use crate::native_win::{
     color_to_d2d, crop_image_buf, destroy_native_window, draw_themed_text_d2d,
     ensure_layered_popup_window, hide_native_window, now_epoch_ms, present_bgra_layered_fast,
-    present_layered_d2d_window, rect_f_to_d2d, render_vector_icon_d2d,
+    present_bgra_layered_fast_untracked, present_layered_d2d_window, rect_f_to_d2d,
+    render_vector_icon_d2d,
 };
 use crate::render::d2d::{TextAlign, TextParaAlign, TextWeight, rect_f, rounded_rect};
 
@@ -568,6 +571,17 @@ pub(crate) fn draw_image_buf_high_quality_d2d(
 
 /// 50ms 账本重建专用的高速 BGRA SHM 贴图上屏（零 D2D/DWrite COM 阻塞，`SWP_NOACTIVATE` 保焦）。
 pub fn sync_pin_main_window_fast(inst: &mut PinHostInstance) -> Result<(), String> {
+    sync_pin_main_window_fast_inner(inst, true)
+}
+
+pub(crate) fn sync_pin_main_window_fast_batch(inst: &mut PinHostInstance) -> Result<(), String> {
+    sync_pin_main_window_fast_inner(inst, false)
+}
+
+fn sync_pin_main_window_fast_inner(
+    inst: &mut PinHostInstance,
+    track_visible: bool,
+) -> Result<(), String> {
     let rect = inst.rect;
     let hwnd = ensure_layered_popup_window(
         &mut inst.hwnd_raw,
@@ -582,23 +596,23 @@ pub fn sync_pin_main_window_fast(inst: &mut PinHostInstance) -> Result<(), Strin
         inst.pin_id as isize,
     )?;
     register_hwnd_pin_id(hwnd, inst.pin_id);
-    sync_pin_ime_state(hwnd, inst.text_replace_mode, false);
+    if inst.text_replace_mode {
+        sync_pin_ime_state(hwnd, true, false);
+    }
 
     if inst.all_hidden {
         hide_native_window(&format!("pin_{}", inst.pin_id), inst.hwnd_raw);
         return Ok(());
     }
     let alpha = (inst.opacity.clamp(0.1, 1.0) * 255.0).round() as u8;
-    let img = inst.active_render_image();
-    present_bgra_layered_fast(
-        &format!("pin_{}", inst.pin_id),
-        hwnd,
-        rect,
-        8,
-        alpha,
-        true,
-        &img,
-    )
+    inst.with_active_render_image(|img| {
+        if track_visible {
+            let tag = format!("pin_{}", inst.pin_id);
+            present_bgra_layered_fast(&tag, hwnd, rect, 8, alpha, true, img)
+        } else {
+            present_bgra_layered_fast_untracked(hwnd, rect, alpha, true, img)
+        }
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -893,10 +907,7 @@ unsafe extern "system" fn pin_window_wnd_proc(
     }
 
     match msg {
-        WM_CREATE => {
-            sync_pin_ime_state(hwnd, allow_text, true);
-            LRESULT(0)
-        }
+        WM_CREATE => LRESULT(0),
         WM_SETFOCUS => {
             sync_pin_ime_state(hwnd, allow_text, true);
             LRESULT(0)

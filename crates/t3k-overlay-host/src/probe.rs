@@ -11,22 +11,33 @@ use t3k_capture_record::{RecordScopeMode, RecordState};
 use t3k_capture_scroll::CollageLayoutMode;
 use t3k_dialog::DialogMode;
 use t3k_gesture::{HotZone, TrackPoint};
-use t3k_graphics::{ColorF, ImageBuf, PixelFormat, RectI, wcag_contrast_ratio};
-use t3k_keycast::{KeycastForegroundContext, KeycastKeyEvent};
+use t3k_graphics::{ColorF, ImageBuf, PixelFormat, RectF, RectI, wcag_contrast_ratio};
+use t3k_keycast::{
+    KeycastAnchor, KeycastForegroundContext, KeycastKeyEvent, KeycastSettings, KeycastStateMachine,
+    resolve_style_tokens,
+};
 use t3k_ocr::policy::geometry::TransientCloseConfig;
 use t3k_ocr::types::{OcrImage, OcrPageExtraction, OcrPixelFormat, OcrResult, PixelRect};
 use t3k_ocr::ui::transient_overlay::TransientOverlayMode;
-use t3k_overlays::PasteQueueSnapshot;
+use t3k_overlays::{
+    AnnotatorMode, AnnotatorPoint, AnnotatorStroke, AnnotatorTool, FileLockProcessInfo,
+    FileLockScanResult, LockProcessRisk, PasteQueueButtonId, PasteQueueOverlay, PasteQueueSnapshot,
+    QuickTranslatePopupState, SpotlightAnimState,
+};
 use t3k_system::SurfaceMaterialKind;
 use t3k_system::safe_path::{PathMediaClass, ProbeStatus, SafePathProbeResult};
+use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 
 use crate::capture::{collage_editor, pin_windows, scroll_overlay};
+use crate::overlay_i18n::OverlayI18n;
 use crate::overlays::{
     annotator_overlay, dialog_and_tools, gesture_hotzone, keycast_overlay, spotlight_zoom,
     toast_and_queue,
 };
+use crate::render::d2d::SharedGraphics;
 use crate::studio_ocr::{ocr_result, recording_indicator, studio_preview, transient_overlay};
 use crate::theme_sync::OverlayThemeHub;
+use crate::visual_snapshot::render_d2d_offscreen_premul;
 
 /// 全量 28 类原生窗口探针注册表（23 桌面浮窗 + 5 窗口管理原生窗）。
 pub const ALL_WINDOW_PROBE_KINDS: &[&str] = &[
@@ -396,7 +407,460 @@ pub fn run_probe_window(kind: &str) -> WindowProbeReport {
     }
 }
 
-/// `--headless-smoke` 全量无头端到端冒烟：遍历 28 类窗口 + 5 档材质 + WCAG AAA 对比度验证。
+fn has_rendered_pixels(img: &ImageBuf) -> bool {
+    img.width() > 0
+        && img.height() > 0
+        && img.as_bytes().as_chunks::<4>().0.iter().any(|px| px[3] > 0)
+}
+
+/// 离屏 D2D 光栅化与布局验证：全覆盖 13 类 Phase 4 浮层（含 `clipboard_hover_preview` 与 `selection_translate_badge`）。
+pub fn verify_phase4_offscreen_d2d_scenes() -> Result<usize, String> {
+    let com_ok = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok() };
+    struct ComGuard(bool);
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                unsafe {
+                    CoUninitialize();
+                }
+            }
+        }
+    }
+    let _com = ComGuard(com_ok);
+
+    let gfx = SharedGraphics::new()?;
+    let i18n = OverlayI18n::global();
+    i18n.set_language("zh-CN");
+    let hub = OverlayThemeHub::global();
+    let palette = hub.current_palette();
+    let style = hub.current_floating_style();
+    let mut verified = 0usize;
+
+    // 1. annotator (+ toolbar)
+    let annot_scene = annotator_overlay::AnnotatorRenderScene {
+        canvas_size: (480.0, 320.0),
+        board_mode: annotator_overlay::AnnotatorBoardMode::Transparent,
+        draw_hit_floor: false,
+        strokes: vec![AnnotatorStroke {
+            id: 1,
+            tool: AnnotatorTool::Rect,
+            color: ColorF::from_hex(0xEF4444, 1.0),
+            stroke_width: 3.0,
+            points: vec![AnnotatorPoint::new(40.0, 40.0, 1.0), AnnotatorPoint::new(240.0, 180.0, 1.0)],
+            ..Default::default()
+        }],
+        ui_scale: 1.0,
+        ..Default::default()
+    };
+    let img_annot = render_d2d_offscreen_premul(&gfx, 480, 320, |rt| {
+        annotator_overlay::render_annotator_scene_d2d(&gfx, rt, &annot_scene, &palette, i18n);
+    })?;
+    if !has_rendered_pixels(&img_annot) {
+        return Err("annotator offscreen D2D buffer empty".to_string());
+    }
+    let tb_layout = annotator_overlay::compute_annotator_toolbar_layout(1.0, false);
+    let tb_state = annotator_overlay::AnnotatorToolbarRenderState {
+        mode: AnnotatorMode::Drawing,
+        active_tool: AnnotatorTool::Pen,
+        laser_active: false,
+        color_hex: "#EF4444".to_string(),
+        stroke_width: 3.0,
+        font_size: 18.0,
+        is_editing_text: false,
+        board_mode: annotator_overlay::AnnotatorBoardMode::Transparent,
+        can_undo: true,
+        can_redo: false,
+        has_strokes: true,
+        hovered: annotator_overlay::ToolbarItemKind::None,
+        pressed: annotator_overlay::ToolbarItemKind::None,
+        dpi_scale: 1.0,
+        show_status_pill: true,
+    };
+    let img_tb = render_d2d_offscreen_premul(
+        &gfx,
+        tb_layout.window_width.max(300) as u32,
+        tb_layout.window_height.max(48) as u32,
+        |rt| {
+            annotator_overlay::render_annotator_toolbar_scene_d2d(
+                &gfx,
+                rt,
+                (0.0, 0.0),
+                &tb_layout,
+                &tb_state,
+                &palette,
+                style,
+                None,
+                i18n,
+            );
+        },
+    )?;
+    if !has_rendered_pixels(&img_tb) {
+        return Err("annotator toolbar offscreen D2D buffer empty".to_string());
+    }
+    verified += 1;
+
+    // 2. spotlight
+    let spot_scene = spotlight_zoom::SpotlightRenderScene {
+        canvas_size: (480.0, 320.0),
+        center_local: (240.0, 160.0),
+        radius_px: 88.0,
+        dim_opacity: 0.6,
+        anim_alpha: 1.0,
+        focus_progress: 1.0,
+        anim_state: SpotlightAnimState::Holding,
+        ui_scale: 1.0,
+        show_hint_pill: true,
+        ..Default::default()
+    };
+    let img_spot = render_d2d_offscreen_premul(&gfx, 480, 320, |rt| {
+        spotlight_zoom::render_spotlight_scene_d2d(&gfx, rt, &spot_scene, &palette, i18n);
+    })?;
+    if !has_rendered_pixels(&img_spot) {
+        return Err("spotlight offscreen D2D buffer empty".to_string());
+    }
+    verified += 1;
+
+    // 3. cinema_zoom
+    let cz_bg = ImageBuf::filled_bgra(128, 128, PixelFormat::Bgra8Premul, [32, 88, 168, 255])
+        .ok_or_else(|| "filled_bgra failed".to_string())?;
+    let img_cz = render_d2d_offscreen_premul(&gfx, 360, 240, |rt| {
+        spotlight_zoom::render_cinemazoom_scene_d2d(
+            &gfx,
+            rt,
+            Some(&cz_bg),
+            RectF::from_xywh(0.0, 0.0, 360.0, 240.0),
+            (64.0, 64.0),
+            2.0,
+            &palette,
+            style,
+            None,
+            i18n,
+        );
+        spotlight_zoom::render_cinemazoom_badge_d2d(
+            &gfx,
+            rt,
+            RectF::from_xywh(220.0, 12.0, 120.0, 30.0),
+            2.0,
+            &palette,
+            style,
+            None,
+            i18n,
+        );
+    })?;
+    if !has_rendered_pixels(&img_cz) {
+        return Err("cinema_zoom offscreen D2D buffer empty".to_string());
+    }
+    verified += 1;
+
+    // 4. gesture_trail
+    let gt_pts = [
+        TrackPoint::new(40, 60),
+        TrackPoint::new(140, 60),
+        TrackPoint::new(140, 180),
+    ];
+    let img_gt = render_d2d_offscreen_premul(&gfx, 320, 260, |rt| {
+        let p = gesture_hotzone::GestureTrailRenderParams {
+            points: &gt_pts,
+            origin: (0, 0),
+            viewport_size: (320.0, 260.0),
+            dpi_scale: 1.0,
+            hud_label: "关闭标签",
+            gesture_code: "R-D",
+            is_recognized: true,
+            cancelled: false,
+            fade_alpha: 1.0,
+            line_width_dip: 5.0,
+            outline_width_dip: 1.4,
+        };
+        gesture_hotzone::render_gesture_trail_scene_d2d(&gfx, rt, &p, &palette, style, None, i18n);
+    })?;
+    if !has_rendered_pixels(&img_gt) {
+        return Err("gesture_trail offscreen D2D buffer empty".to_string());
+    }
+    verified += 1;
+
+    // 5. hot_zone (含负坐标多屏检查)
+    let img_hz = render_d2d_offscreen_premul(&gfx, 280, 64, |rt| {
+        let p = gesture_hotzone::HotZoneRenderParams {
+            zone: HotZone::TopRight,
+            origin: (0.0, 0.0),
+            rect_size: (280.0, 64.0),
+            dpi_scale: 1.0,
+            dwell_progress: 0.7,
+            pulsed: true,
+            action_label: "显示桌面",
+            show_label_capsule: true,
+        };
+        gesture_hotzone::render_hotzone_scene_d2d(&gfx, rt, &p, &palette, style, None, i18n);
+    })?;
+    if !has_rendered_pixels(&img_hz) {
+        return Err("hot_zone offscreen D2D buffer empty".to_string());
+    }
+    verified += 1;
+
+    // 6. keycast
+    let kc_settings = KeycastSettings {
+        enabled: true,
+        ..Default::default()
+    };
+    let mut kc_m = KeycastStateMachine::new(kc_settings.clone());
+    let _ = kc_m.push_key(&KeycastKeyEvent::from_combo_str("Ctrl + Shift + K"), 100, &KeycastForegroundContext::default());
+    let kc_tokens = resolve_style_tokens(&kc_settings, "#3B82F6", false, false);
+    let img_kc = render_d2d_offscreen_premul(&gfx, 420, 180, |rt| {
+        let p = keycast_overlay::KeycastSceneRenderParams {
+            rows: kc_m.rows(),
+            mouse_events: &[],
+            status_banner: None,
+            settings: &kc_settings,
+            tokens: &kc_tokens,
+            anchor: KeycastAnchor::BottomRight,
+            viewport_size: (420.0, 180.0),
+            dpi_scale: 1.0,
+            docked: false,
+            is_password_muted: false,
+        };
+        keycast_overlay::render_keycast_scene_d2d(&gfx, rt, &p, &palette, style, None, i18n);
+    })?;
+    if !has_rendered_pixels(&img_kc) {
+        return Err("keycast offscreen D2D buffer empty".to_string());
+    }
+    verified += 1;
+
+    // 7. dialog_ribbon
+    let dr_model = dialog_and_tools::DialogRibbonSceneModel {
+        mode: DialogMode::OpenFile,
+        current_folder: r"C:\Work".to_string(),
+        explorer_folders: vec![r"D:\Src".to_string()],
+        favorite_folders: vec![r"E:\Fav".to_string()],
+        recent_folders: vec![r"C:\Temp".to_string()],
+        pinned: true,
+        collapsed: false,
+        search_open: false,
+        search_query: String::new(),
+        hovered_button: None,
+        current_starred: true,
+        scale: 1.0,
+    };
+    let mut dr_hits = Vec::new();
+    let img_dr = render_d2d_offscreen_premul(&gfx, 640, 46, |rt| {
+        dr_hits = dialog_and_tools::render_dialog_ribbon_scene_d2d(
+            &gfx,
+            rt,
+            RectF::from_xywh(0.0, 0.0, 640.0, 46.0),
+            &dr_model,
+            &palette,
+            style,
+            None,
+            i18n,
+        );
+    })?;
+    if !has_rendered_pixels(&img_dr) || dr_hits.is_empty() {
+        return Err("dialog_ribbon offscreen D2D render/hits empty".to_string());
+    }
+    verified += 1;
+
+    // 8. quick_translate
+    let qt_model = dialog_and_tools::QuickTranslateSceneModel {
+        state: QuickTranslatePopupState::Ready,
+        pinned: false,
+        source_lang: "en".to_string(),
+        detected_source_lang: "en".to_string(),
+        target_lang: "zh-CN".to_string(),
+        engine_label: "Edge".to_string(),
+        source_text: "hello".to_string(),
+        source_expanded: true,
+        translated_text: "你好".to_string(),
+        error_message: String::new(),
+        dictionary: None,
+        tts_speaking: false,
+        copied_feedback: false,
+        in_vocab: false,
+        is_traditional_chinese: false,
+        hovered: None,
+        spinner_phase: 0.0,
+        scale: 1.0,
+    };
+    let mut qt_hits = Vec::new();
+    let img_qt = render_d2d_offscreen_premul(&gfx, 448, 280, |rt| {
+        qt_hits = dialog_and_tools::render_quick_translate_scene_d2d(
+            &gfx,
+            rt,
+            RectF::from_xywh(0.0, 0.0, 448.0, 280.0),
+            &qt_model,
+            &palette,
+            style,
+            None,
+            i18n,
+        );
+    })?;
+    if !has_rendered_pixels(&img_qt) || qt_hits.is_empty() {
+        return Err("quick_translate offscreen D2D render/hits empty".to_string());
+    }
+    verified += 1;
+
+    // 9. file_locksmith
+    let fl_model = dialog_and_tools::FileLocksmithSceneModel {
+        target_path: r"C:\Work\demo.dll".to_string(),
+        scanning: false,
+        pinned: false,
+        is_elevated: false,
+        scan_result: FileLockScanResult {
+            ok: true,
+            is_directory: false,
+            restart_manager_loaded: true,
+            elapsed_ms: 8,
+            target_path: r"C:\Work\demo.dll".to_string(),
+            processes: vec![FileLockProcessInfo {
+                pid: 4242,
+                exe_name: "notepad.exe".to_string(),
+                exe_path: r"C:\Windows\notepad.exe".to_string(),
+                display_name: "记事本".to_string(),
+                locked_paths: vec![r"C:\Work\demo.dll".to_string()],
+                risk: LockProcessRisk::Normal,
+                via_restart_manager: true,
+                via_handle_scan: false,
+            }],
+        },
+        status_banner: String::new(),
+        scroll_y: 0.0,
+        hovered: None,
+        scale: 1.0,
+    };
+    let mut fl_hits = Vec::new();
+    let img_fl = render_d2d_offscreen_premul(&gfx, 760, 480, |rt| {
+        fl_hits = dialog_and_tools::render_file_locksmith_scene_d2d(
+            &gfx,
+            rt,
+            RectF::from_xywh(0.0, 0.0, 760.0, 480.0),
+            &fl_model,
+            &palette,
+            style,
+            None,
+            i18n,
+        );
+    })?;
+    if !has_rendered_pixels(&img_fl) || fl_hits.is_empty() {
+        return Err("file_locksmith offscreen D2D render/hits empty".to_string());
+    }
+    verified += 1;
+
+    // 10. paste_queue
+    let pq_layout = PasteQueueOverlay::compute_layout_metrics(1.0, 1.0, 1920);
+    let pq_model = toast_and_queue::PasteQueueSceneModel {
+        snapshot: PasteQueueSnapshot {
+            active: true,
+            recording: true,
+            auto_filling: false,
+            current_index: 0,
+            total_count: 2,
+            next_preview_text: "测试队列".to_string(),
+        },
+        layout: pq_layout,
+        hovered_button: PasteQueueButtonId::None,
+        pulse_phase: 0.5,
+        scale: 1.0,
+    };
+    let img_pq = render_d2d_offscreen_premul(
+        &gfx,
+        pq_layout.window_width.max(300) as u32,
+        pq_layout.window_height.max(56) as u32,
+        |rt| {
+            toast_and_queue::render_paste_queue_scene_d2d(
+                &gfx,
+                rt,
+                pq_layout.window_width as f32,
+                pq_layout.window_height as f32,
+                &pq_model,
+                &palette,
+                style,
+                None,
+            );
+        },
+    )?;
+    if !has_rendered_pixels(&img_pq) {
+        return Err("paste_queue offscreen D2D buffer empty".to_string());
+    }
+    verified += 1;
+
+    // 11. toast
+    let toast_model = toast_and_queue::ToastSceneModel {
+        message: "已完成操作".to_string(),
+        tone: toast_and_queue::ToastTone::Success,
+        opacity: 1.0,
+        scale: 1.0,
+    };
+    let img_toast = render_d2d_offscreen_premul(&gfx, 360, 68, |rt| {
+        toast_and_queue::render_toast_scene_d2d(&gfx, rt, 360.0, 68.0, &toast_model, &palette, style, None);
+    })?;
+    if !has_rendered_pixels(&img_toast) {
+        return Err("toast offscreen D2D buffer empty".to_string());
+    }
+    verified += 1;
+
+    // 12. clipboard_hover_preview (+ 负坐标副屏停靠计算)
+    let hover_model = toast_and_queue::ClipboardHoverPreviewSceneModel {
+        item: toast_and_queue::ClipboardHoverPreviewItem {
+            id: 1,
+            kind: toast_and_queue::HoverPreviewKind::Text,
+            title: "剪贴板预览".to_string(),
+            content: "负坐标副屏悬停测试文本".to_string(),
+            source_app: "Tools3000".to_string(),
+            timestamp_label: "刚刚".to_string(),
+            char_count: 11,
+            line_count: 1,
+            ..Default::default()
+        },
+        scale: 1.0,
+    };
+    let dock_neg = toast_and_queue::ClipboardHoverPreviewWindow::compute_dock_rect(
+        &hover_model.item,
+        RectI::new(-1200, 120, -780, 600),
+        220,
+        RectI::new(-1920, 0, 0, 1040),
+        1.0,
+    );
+    if dock_neg.left < -1920 || dock_neg.right > 0 {
+        return Err("clipboard_hover_preview negative monitor dock out of bounds".to_string());
+    }
+    let img_hover = render_d2d_offscreen_premul(&gfx, 380, 180, |rt| {
+        toast_and_queue::render_clipboard_hover_preview_scene_d2d(
+            &gfx,
+            rt,
+            380.0,
+            180.0,
+            &hover_model,
+            &palette,
+            style,
+            None,
+        );
+    })?;
+    if !has_rendered_pixels(&img_hover) {
+        return Err("clipboard_hover_preview offscreen D2D buffer empty".to_string());
+    }
+    verified += 1;
+
+    // 13. selection_translate_badge
+    let img_orb = render_d2d_offscreen_premul(&gfx, 38, 38, |rt| {
+        dialog_and_tools::render_selection_badge_scene_d2d(
+            &gfx,
+            rt,
+            RectF::from_xywh(0.0, 0.0, 38.0, 38.0),
+            true,
+            &palette,
+            style,
+            None,
+            i18n,
+        );
+    })?;
+    if !has_rendered_pixels(&img_orb) {
+        return Err("selection_translate_badge offscreen D2D buffer empty".to_string());
+    }
+    verified += 1;
+
+    Ok(verified)
+}
+
+/// `--headless-smoke` 全量无头端到端冒烟：遍历 28 类窗口 + 5 档材质 + WCAG AAA 对比度 + 13 项 Phase 4 D2D 离屏自检。
 pub fn run_headless_smoke() -> i32 {
     let hub = OverlayThemeHub::global();
     for mode in [
@@ -453,8 +917,16 @@ pub fn run_headless_smoke() -> i32 {
         passed += 1;
     }
 
+    let p4_count = match verify_phase4_offscreen_d2d_scenes() {
+        Ok(n) => n,
+        Err(err) => {
+            println!("[ERROR] Phase 4 offscreen D2D check failed: {err}");
+            return 4;
+        }
+    };
+
     println!(
-        "[OK] headless-smoke passed {passed}/{} windows, wcag_hc={hc_ratio:.2}",
+        "[OK] headless-smoke passed {passed}/{} windows, phase4_d2d={p4_count}/13, wcag_hc={hc_ratio:.2}",
         ALL_WINDOW_PROBE_KINDS.len()
     );
     0

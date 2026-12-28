@@ -279,18 +279,11 @@ fn run_host() -> Result<i32, String> {
                 }
             })
         })),
-        on_sync_capture_modal: Some(Arc::new(move |suspended| {
-            c_modal.hotkey_manager().and_then(|mgr| {
-                let sum = mgr.set_capture_modal_suspended(suspended);
-                if sum.retry_scheduled && sum.next_retry_delay_ms > 0 {
-                    Some(sum.next_retry_delay_ms)
-                } else {
-                    None
-                }
-            })
+        on_sync_capture_modal: Some(Arc::new(move |_stale_wparam| {
+            t3k_app::pin_ledger_bridge::sync_capture_modal_from_arbitrator(&c_modal)
         })),
     });
-    msg_window.start_foreground_guard_timer(250);
+    msg_window.start_foreground_guard_timer(80);
 
     // 若非静默启动且用户带显式交互参数，按需分发至对应隔离域
     let intent = cli.launch_intent();

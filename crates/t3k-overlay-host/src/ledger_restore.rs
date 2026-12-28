@@ -235,6 +235,19 @@ pub fn restore_ledger_batch(ledger: &RestoreLedgerPayload) -> LedgerRestoreRepor
         report.always_on_top_restored,
         report.elapsed_us
     );
+    t3k_logging::flush_global_logger();
+    if crate::ipc_client::OverlayIpcClient::global().has_pipe_session() {
+        let _ = crate::ipc_client::OverlayIpcClient::global().notify_host(
+            "overlay.restoreLedgerCompleted",
+            serde_json::json!({
+                "pins": report.restored_pins,
+                "failed": report.failed_pins,
+                "aot": report.always_on_top_restored,
+                "elapsedUs": report.elapsed_us,
+                "zeroDiskDecode": report.zero_disk_decode,
+            }),
+        );
+    }
     report
 }
 
@@ -326,14 +339,52 @@ mod tests {
             }
         });
 
-        // 预先完成一次性主题/辅助浮层冷初始化，避免首次加载抖动混入 50ms 批恢复延迟测量
+        // 预先完成一次性主题/语言/D2D/辅助浮层/Win32窗口类与 320x180 DIB 暂存区冷初始化，
+        // 避免首次加载抖动混入 50ms 批恢复延迟测量
         let _ = crate::theme_sync::OverlayThemeHub::global();
-        crate::capture::pin_windows::apply_restored_pins_from_ledger(&[]);
+        let _ = crate::overlay_i18n::OverlayI18n::global();
+        let _ = crate::native_win::with_overlay_gfx(|_| {});
+        if let Some(warmup_img) =
+            ImageBuf::new_zeroed(w, h, t3k_graphics::PixelFormat::Bgra8Straight)
+        {
+            let warmup_entry = RestoredPinEntry {
+                record: LedgerPinRecord {
+                    pin_id: 999_999,
+                    rect: LedgerRectDto {
+                        x: 0,
+                        y: 0,
+                        width: w as i32,
+                        height: h as i32,
+                    },
+                    dpi: 144,
+                    opacity: 0.95,
+                    zoom_scale: 1.0,
+                    group_id: "g1".to_string(),
+                    note_text: "warmup".to_string(),
+                    width: w,
+                    height: h,
+                    stride,
+                    ..Default::default()
+                },
+                image: warmup_img,
+                no_activate: true,
+            };
+            crate::capture::pin_windows::apply_restored_pins_from_ledger(&[warmup_entry]);
+            crate::capture::pin_windows::close_all_pins();
+        } else {
+            crate::capture::pin_windows::apply_restored_pins_from_ledger(&[]);
+        }
         crate::overlays::spotlight_zoom::restore_spotlight_from_ledger();
         crate::overlays::keycast_overlay::restore_keycast_from_ledger();
 
+        struct CleanupPins;
+        impl Drop for CleanupPins {
+            fn drop(&mut self) {
+                crate::capture::pin_windows::close_all_pins();
+            }
+        }
+        let _cleanup = CleanupPins;
         let report = restore_ledger_from_payload(&payload).unwrap();
-        crate::capture::pin_windows::close_all_pins();
         assert_eq!(report.restored_pins, 8);
         assert_eq!(report.failed_pins, 0);
         assert_eq!(report.always_on_top_restored, 1);

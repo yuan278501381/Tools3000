@@ -497,6 +497,7 @@ pub enum VectorIconId {
     ToolSpotlight,
     ToolBeautyShell,
     ToolWatermark,
+    ToolLaser,
     ActionUndo,
     ActionRedo,
     ActionClear,
@@ -545,6 +546,22 @@ pub enum VectorIconId {
     ActionCollapse,
     ActionExpand,
     ActionSendToBack,
+    ActionWhiteboard,
+    ActionBlackboard,
+    ActionSwap,
+    ActionRefresh,
+    ActionStar,
+    ActionStarFilled,
+    ActionSearch,
+    ActionFolder,
+    ActionSkip,
+    ActionArrowUp,
+    ActionArrowDown,
+    ActionArrowLeft,
+    ActionArrowRight,
+    ActionAlertTriangle,
+    ActionShield,
+    ActionExternalLink,
     PropSolidLine,
     PropDashedLine,
     PropDottedLine,
@@ -700,6 +717,23 @@ impl VectorIconId {
         Self::PropPolyline,
         Self::PropSmoothCurve,
         Self::UiChevronRight,
+        Self::ToolLaser,
+        Self::ActionWhiteboard,
+        Self::ActionBlackboard,
+        Self::ActionSwap,
+        Self::ActionRefresh,
+        Self::ActionStar,
+        Self::ActionStarFilled,
+        Self::ActionSearch,
+        Self::ActionFolder,
+        Self::ActionSkip,
+        Self::ActionArrowUp,
+        Self::ActionArrowDown,
+        Self::ActionArrowLeft,
+        Self::ActionArrowRight,
+        Self::ActionAlertTriangle,
+        Self::ActionShield,
+        Self::ActionExternalLink,
     ];
 
     /// 返回标准 24×24 视口 SVG Path `d` 矢量定义与绘制模式。
@@ -816,6 +850,23 @@ impl VectorIconId {
             Self::PropPolyline => ("M4.2 17.6L9.6 8.2L14.8 15L19.8 6.2", IconPaintMode::Stroke),
             Self::PropSmoothCurve => ("M4.4 18C4.4 8 19.6 16 19.6 6", IconPaintMode::Stroke),
             Self::UiChevronRight => ("M9 6l6 6-6 6", IconPaintMode::Stroke),
+            Self::ToolLaser => ("M4 20L12.5 11.5M16 6a2 2 0 100 4 2 2 0 100-4zM16 2.5V4M21.5 8H20M19.9 4.1L18.8 5.2M19.9 11.9L18.8 10.8M12.1 4.1L13.2 5.2", IconPaintMode::Stroke),
+            Self::ActionWhiteboard => ("M3.5 4.5h17a1.5 1.5 0 011.5 1.5v8a1.5 1.5 0 01-1.5 1.5h-17A1.5 1.5 0 012 14V6a1.5 1.5 0 011.5-1.5zM12 15.5v4.5M8 20h8M6.5 8.5h11M6.5 11.5h7", IconPaintMode::Stroke),
+            Self::ActionBlackboard => ("M3.5 4.5h17v11h-17zM2.5 15.5h19M7 15.5l-2 4.5M17 15.5l2 4.5M6.5 12.5l4-4 3 2.5 4-4", IconPaintMode::Stroke),
+            Self::ActionSwap => ("M8 3L4 7l4 4M4 7h16M16 21l4-4-4-4M20 17H4", IconPaintMode::Stroke),
+            Self::ActionRefresh => ("M21 12a9 9 0 00-9-9 9.75 9.75 0 00-6.74 2.74L3 8M3 3v5h5M3 12a9 9 0 009 9 9.75 9.75 0 006.74-2.74L21 16M16 16h5v5", IconPaintMode::Stroke),
+            Self::ActionStar => ("M12 2.5l2.9 5.9 6.5.9-4.7 4.6 1.1 6.5L12 17.3l-5.8 3.1 1.1-6.5-4.7-4.6 6.5-.9L12 2.5z", IconPaintMode::Stroke),
+            Self::ActionStarFilled => ("M12 2.5l2.9 5.9 6.5.9-4.7 4.6 1.1 6.5L12 17.3l-5.8 3.1 1.1-6.5-4.7-4.6 6.5-.9L12 2.5z", IconPaintMode::Fill),
+            Self::ActionSearch => ("M11 4a7 7 0 100 14 7 7 0 100-14zM20 20l-4.35-4.35", IconPaintMode::Stroke),
+            Self::ActionFolder => ("M20 20a2 2 0 002-2V8a2 2 0 00-2-2h-7.9a2 2 0 01-1.69-.9L9.6 3.9A2 2 0 007.93 3H4a2 2 0 00-2 2v13a2 2 0 002 2z", IconPaintMode::Stroke),
+            Self::ActionSkip => ("M5 4l10 8-10 8V4zM19 5v14", IconPaintMode::Stroke),
+            Self::ActionArrowUp => ("M12 19V5M5 12l7-7 7 7", IconPaintMode::Stroke),
+            Self::ActionArrowDown => ("M12 5v14M19 12l-7 7-7-7", IconPaintMode::Stroke),
+            Self::ActionArrowLeft => ("M19 12H5M12 19l-7-7 7-7", IconPaintMode::Stroke),
+            Self::ActionArrowRight => ("M5 12h14M12 5l7 7-7 7", IconPaintMode::Stroke),
+            Self::ActionAlertTriangle => ("M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0zM12 9v4M12 17h.01", IconPaintMode::Stroke),
+            Self::ActionShield => ("M12 2.5l7.5 3v5.5c0 5-3.2 9.2-7.5 10.5-4.3-1.3-7.5-5.5-7.5-10.5V5.5L12 2.5z", IconPaintMode::Stroke),
+            Self::ActionExternalLink => ("M15 3h6v6M10 14L21 3M18 13v6a2 2 0 01-2 2H5a2 2 0 01-2-2V8a2 2 0 012-2h6", IconPaintMode::Stroke),
         }
     }
 }
@@ -1576,6 +1627,99 @@ mod tests {
             true,
             None,
         );
+        unsafe {
+            dc.EndDraw(None, None).expect("EndDraw");
+        }
+        ctx.release_for_shutdown();
+    }
+
+    #[test]
+    fn phase4_added_vector_icons_are_registered_and_render_cleanly() {
+        use windows::Win32::Graphics::Direct2D::Common::{
+            D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_PIXEL_FORMAT,
+        };
+        use windows::Win32::Graphics::Direct2D::{
+            D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
+            D2D1_DEVICE_CONTEXT_OPTIONS_NONE, ID2D1DeviceContext,
+        };
+        use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+
+        let phase4_icons = [
+            VectorIconId::ToolLaser,
+            VectorIconId::ActionWhiteboard,
+            VectorIconId::ActionBlackboard,
+            VectorIconId::ActionSwap,
+            VectorIconId::ActionRefresh,
+            VectorIconId::ActionStar,
+            VectorIconId::ActionStarFilled,
+            VectorIconId::ActionSearch,
+            VectorIconId::ActionFolder,
+            VectorIconId::ActionSkip,
+            VectorIconId::ActionArrowUp,
+            VectorIconId::ActionArrowDown,
+            VectorIconId::ActionArrowLeft,
+            VectorIconId::ActionArrowRight,
+            VectorIconId::ActionAlertTriangle,
+            VectorIconId::ActionShield,
+            VectorIconId::ActionExternalLink,
+        ];
+        for icon in phase4_icons {
+            assert!(
+                VectorIconId::ALL.contains(&icon),
+                "VectorIconId::ALL missing {icon:?}"
+            );
+            let (d, _) = icon.svg_spec();
+            let parsed = parse_svg_path(d).unwrap_or_else(|e| panic!("{icon:?} failed: {e}"));
+            let bbox = parsed.bounding_box().expect("bbox");
+            assert!(
+                bbox.left >= 0.0 && bbox.top >= 0.0 && bbox.right <= 24.0 && bbox.bottom <= 24.0,
+                "phase4 icon {icon:?} out of 24x24 viewbox: {bbox:?}"
+            );
+        }
+
+        let ctx = SharedGpuContext::new_isolated(Some(true));
+        let bundle = ctx.acquire_d2d_device().expect("acquire d2d device");
+        let dc: ID2D1DeviceContext = unsafe {
+            bundle
+                .d2d_device
+                .CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)
+                .expect("create D2D1DeviceContext")
+        };
+        let bmp_props = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET,
+            ..Default::default()
+        };
+        let target = unsafe {
+            dc.CreateBitmap(D2D_SIZE_U { width: 128, height: 64 }, None, 0, &bmp_props)
+                .expect("create target bitmap")
+        };
+        unsafe {
+            dc.SetTarget(&target);
+            dc.BeginDraw();
+        }
+        let fac1 = ctx.acquire_d2d_factory().expect("acquire d2d factory");
+        let fac: ID2D1Factory = fac1.cast().expect("ID2D1Factory1 -> ID2D1Factory");
+        let rt: ID2D1RenderTarget = dc.cast().expect("ID2D1DeviceContext -> ID2D1RenderTarget");
+        let brush: ID2D1Brush = unsafe {
+            rt.CreateSolidColorBrush(&D2D1_COLOR_F { r: 0.9, g: 0.9, b: 0.95, a: 1.0 }, None)
+                .expect("brush")
+                .cast()
+                .expect("ID2D1SolidColorBrush -> ID2D1Brush")
+        };
+        let mut cache = VectorIconGeometryCache::new();
+        for (i, &icon) in phase4_icons.iter().enumerate() {
+            let x = (i % 9) as f32 * 14.0;
+            let y = (i / 9) as f32 * 24.0;
+            cache
+                .render_icon(&rt, &fac, icon, RectF::from_xywh(x, y, 14.0, 14.0), &brush, None)
+                .unwrap_or_else(|e| panic!("render {icon:?} failed: {e}"));
+        }
         unsafe {
             dc.EndDraw(None, None).expect("EndDraw");
         }

@@ -142,9 +142,38 @@ pub fn execute_overlay_translate_batch(
     }
 
     let settings = load_settings_from_store(config);
-    let engine_id = resolve_primary_engine_id(&settings);
+    let requested_engine = payload
+        .get("engineId")
+        .or_else(|| payload.get("engine"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let engine_id = resolve_requested_or_primary_engine_id(&settings, requested_engine);
     let exec = WinHttpSingleEngineExecutor::new(Arc::clone(config), Some(Arc::clone(compliance)));
     translate_texts_with_executor(&exec, &engine_id, &texts, source_lang, target_lang, &settings)
+}
+
+fn resolve_requested_or_primary_engine_id(
+    settings: &TranslationSettings,
+    requested: Option<&str>,
+) -> String {
+    if let Some(raw) = requested {
+        let low = raw.to_ascii_lowercase();
+        if let Some(prof) = settings
+            .profiles
+            .iter()
+            .find(|p| p.id.eq_ignore_ascii_case(raw) || p.kind.eq_ignore_ascii_case(raw))
+        {
+            return prof.id.clone();
+        }
+        return match low.as_str() {
+            "edge" | "edge_free" => "edge_free".to_string(),
+            "google" | "google_free" => "google_free".to_string(),
+            "index" | "index_translate" => "index_translate".to_string(),
+            _ => raw.to_string(),
+        };
+    }
+    resolve_primary_engine_id(settings)
 }
 
 fn execute_loopback_override(
@@ -397,9 +426,39 @@ mod tests {
                     Ok((mut stream, _)) => {
                         let _ = stream.set_nonblocking(false);
                         let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-                        let mut buf = [0u8; 4096];
-                        let n = stream.read(&mut buf).unwrap_or(0);
-                        let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+                        let mut buf = Vec::with_capacity(4096);
+                        let mut tmp = [0u8; 2048];
+                        let mut expected_total: Option<usize> = None;
+                        loop {
+                            match stream.read(&mut tmp) {
+                                Ok(0) | Err(_) => break,
+                                Ok(n) => {
+                                    buf.extend_from_slice(&tmp[..n]);
+                                    if expected_total.is_none()
+                                        && let Some(hdr_end) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                                    {
+                                        let hdr_str = String::from_utf8_lossy(&buf[..hdr_end]);
+                                        let cl = hdr_str
+                                            .lines()
+                                            .find_map(|line| {
+                                                let (k, v) = line.split_once(':')?;
+                                                k.trim()
+                                                    .eq_ignore_ascii_case("content-length")
+                                                    .then(|| v.trim().parse::<usize>().ok())
+                                                    .flatten()
+                                            })
+                                            .unwrap_or(0);
+                                        expected_total = Some(hdr_end + 4 + cl);
+                                    }
+                                    if let Some(total) = expected_total
+                                        && buf.len() >= total
+                                    {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        let req = String::from_utf8_lossy(&buf).into_owned();
                         let body = handler(&req);
                         let resp = format!(
                             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -486,5 +545,29 @@ mod tests {
         );
         assert_eq!(ok_res["ok"], json!(true));
         assert_eq!(ok_res["translations"], json!(["你好世界", "第二行"]));
+    }
+
+    #[test]
+    fn requested_engine_id_overrides_primary_settings_cleanly() {
+        let mut settings = TranslationSettings {
+            provider: "edge_free".to_string(),
+            ..Default::default()
+        };
+        settings.profiles.push(TranslationProfile {
+            id: "deepl_work".to_string(),
+            kind: "deepl".to_string(),
+            display_name: "DeepL Work".to_string(),
+            enabled: true,
+            ..Default::default()
+        });
+        assert_eq!(resolve_requested_or_primary_engine_id(&settings, None), "edge_free");
+        assert_eq!(
+            resolve_requested_or_primary_engine_id(&settings, Some("google_free")),
+            "google_free"
+        );
+        assert_eq!(
+            resolve_requested_or_primary_engine_id(&settings, Some("deepl")),
+            "deepl_work"
+        );
     }
 }

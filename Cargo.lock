@@ -7197,6 +7197,7 @@ dependencies = [
  "serde",
  "serde_json",
  "t3k-isolation",
+ "t3k-search",
  "tools3000_content_rs",
  "windows 0.101.0",
  "windows-version 0.101.0",

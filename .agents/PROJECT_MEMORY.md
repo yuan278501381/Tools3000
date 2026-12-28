@@ -28,7 +28,25 @@
 
 ## 1. 近期核心架构决策与业务暗坑记录 (`v1.7.18` ~ `v1.7.25+`)
 
-### [2026-12-27] 全量纯 Rust 2024 重构全线收官 (`feat/rust-full-rewrite`, Phase 0–Phase 7 100% 闭环)
+### [2026-12-28] 全量纯 Rust 2024 分期深度补齐与 L1–L4 终极验收收官 (`feat/rust-full-rewrite`, Phase 1–4 100% 闭环)
+- **分期攻坚与源码反作弊机制**：针对初版重写后发现的「5 大后端骨架化」与「原生覆盖层原型化」缺口，按 4 个独立专项分期逐域 1:1 复刻并逐期锁定本地 Commit（均严禁 `git push`），全仓纯 Rust 2024 代码增至 **49 个 Workspace 成员、865 个 `.rs` 源文件、701,954 行纯 Rust 代码**（对比 `main` `e3fb5d09` C+++Rust 合计 `875,228` 行精简 `-19.8%`，C++/Slint/CMake/vcpkg `100%` 清零），全量 **13 张高清真渲染 PNG**（Phase 2 5 张 + Phase 3 4 张 + Phase 4 4 张）均经主控逐张独立审图通过：
+  - **Phase 1 (`d7f3968b`, +43.8K LOC)**：补齐 5 大核心真实后端——动态 `winhttp.dll` 16+ 翻译源/LLM/TTS/VLM 网关、Win32 五类标准+有界 `<=96` 节点 UIA 对话框与 16 类文件管理器、P4 隔离 `OrtApiV16` PP-OCRv4/v5/v6（缺失时优雅回退 WinRT OCR + `rxing`）、WASAPI 系统声 Loopback + 麦克风双路采音/回放/单应用音量、P4 隔离 CAD/压缩包/字体预览 + MS-SHLLINK + Everything IPC + 数据迁移 + 虚拟桌面 + Shell 集成；
+  - **Phase 2 (`863e13e6`, +41.1K LOC)**：1:1 像素复刻录屏悬浮条 `RecordingIndicator`（`Clear(0,0,0,0)` 真透明圆角投影 + 双声道电平 + 3s 倒计时）、截图主覆盖层/像素网格放大镜/112 枚微晶矢量双行工具栏/二级抽屉/16 语种快捷键卡、全量矢量标注/原位翻译/文字无痕替换、贴图家族 9 窗与零磁盘账本；
+  - **Phase 3 (`8e842d90`, +29.7K LOC)**：1:1 像素复刻录屏演播室 `StudioPreviewWindow`（`WS_THICKFRAME`、6 抽屉、3 轨时间轴、真视频解码 + `StudioAudioPlayer` 音画同步 + P4 异步导出）、OCR 原位双栏编辑工作台 `OcrResultWindow`（三视图 + 50%–500% 缩放 + 查找替换/表格导出）、长截图 5 窗家族 `ScrollCaptureOverlay`、拼图工作台 `CollageEditorWindow`（6 布局）；
+  - **Phase 4（终极收官 Commit）**：1:1 像素复刻剩余全部辅助浮层（屏幕画图 8 工具白板 + 径向柔边聚光灯 + `CinemaZoom`、多屏平滑贝塞尔手势轨迹 + 8 触发角 + 微晶立体键帽 `Keycast`、对话框快捷路径丝带 + 划词翻译浮卡 + 文件占用解锁窗 + 粘贴队列/剪贴板预览/矢量 Toast）并同步补齐 15 套原生词典。
+- **终验阶段根治的 6 类高危工程暗坑（留档防回退）**：
+  1. **PowerShell 匿名管道死锁**：子进程 stdout 超过 4KB JSON 时严禁先同步轮询 `HasExited` 再 `ReadToEnd()`，须先 `ReadToEndAsync()` 且循环强制带硬超时；
+  2. **`t3k-media-worker` 并发堆损坏 (`0xc0000374`)**：收口 `gdi_rasterizer.rs` / `office_pdf.rs` / `ocr_worker.rs` 并发 GDI/DIBSection 隔离与生命周期，连续 5 次默认并发 `27/27` + Challenger 16 线程压测全绿；
+  3. **纯 Rust RIFF/WAVE `media-probe` 解析**：补齐 `media_probe.rs` 原生 WAV 头解析，避免外部解码器依赖并覆盖 `Alarm01.wav` 实机场景；
+  4. **Intel 核显跨线程 D2D/DXGI 卸载竞态 (`IntelControlLib.dll_unloaded`)**：加固 `d2d.rs` / `native_win.rs` 跨线程设备析构顺序，全工作区默认并发连跑 2 次 **`1,811 passed / 0 failed`**；
+  5. **截图生命周期异步竞态与 `OverlayHost` 前景授权**：修复 `capture.closed` 异步投递竞态导致 `capture_modal_suspended` 滞留挂起搜索热键，以及 `OverlayHost` 缺 `AllowSetForegroundWindow` 导致外部应用锁焦时 `Esc` 落空；
+  6. **`ledger_restore` 50ms 热路径优化**：落地 `present_bgra_layered_fast_inner` 无除法精确预乘（65,536 穷举等价）与 `refresh_global_group_bar_window_fast` 异步 D2D，实机 L3 强杀 P3 后零磁盘原地账本重建耗时 **`3.894 ms <= 50 ms`**。
+- **七进程终极实测验收基线（Stage A 11/11 + Stage B 14/14 = 25/25 PASS）**：
+  - **7 大 Release 原生二进制**：P1 `Tools3000.exe` (`13.02 MB`)、P2 `Tools3000_GpuiHost.exe` (`61.77 MB`)、P3 `Tools3000_Overlay.exe` (`15.03 MB`)、P4 `Tools3000_Worker.exe` (`7.80 MB`)、P5 `Tools3000_Service.exe` (`1.50 MB`)、P6 `Tools3000_Picasa_Viewer.exe` (`3.04 MB`)、P7 `tools3000-cli.exe` (`1.28 MB`)——7/7 `ProductVersion=1.7.25`，6 `WindowsGUI` + 1 `WindowsCUI`；
+  - **质量与隔离实测**：`clippy -D warnings` 0 警告、2x 默认并发 `1,811 passed / 0 failed / 1 ignored`、**16/16 静态门禁全绿**（RPC `400/400` 覆盖 `492` 路由、SBOM `835` 组件、`46/46 <= 2200L`、`EXPOSE_SEASONAL_DEBUG_CONTROLS=false`）、P1 空闲 `PrivateWorkingSetMB = 3.08 MB`（MECE 四场景稳态 `3.08~3.14 MB`，0 重型 DLL，`CLR=False`）、P2 隐藏态 6s CPU 增量 `0.000s`、P5 搜索索引 `3,397,842` 条 (`DEMAND_START` 5/5)、P6 冷启中位数 `138.88 ms`、16 路混沌矩阵 `C01~C16` + WCAG `21.00:1` 全绿、CLI/MCP 15 工具 4 级权限与 `[REDACTED]` 脱敏全绿、L3 强杀 P2/P3/P4/P5 零连坐 5/5（P3 原地重建 `3.894 ms`）；
+  - **宿主机 ARM64 工具链边界**：本机缺 VS `VC.Tools.ARM64`（`cl.exe`）故 `mlua-sys` 待 CI/ARM64 Build Tools 完整链接，全仓纯 Rust 核心层与 `--no-default-features` 均已 0 错误通过 `aarch64-pc-windows-msvc` 校验。
+
+### [2026-12-27] 全量纯 Rust 2024 重构初版收官 (`feat/rust-full-rewrite`, Phase 0–Phase 7 底座闭环)
 - **架构总蓝图（方案 A+ 完整落地）**：在独立副本仓库 `c:\repo\Tools3000Rust` 基于 `v1.7.25` (`e3fb5d09`) 切建本地重构分支 `feat/rust-full-rewrite`（`origin` 指向原仓，严格本地演进绝不 `git push`，`stash@{0}` 完好保留，宿主 `C:\Program Files\Tools3000\` 生产进程与平行 `c:\repo\Tools3000` 零干扰）。彻底退役全部 C++20 (~519K LOC)、Slint (~9.8K LOC)、OpenCV、ZXing-cpp、sol2、CMake 与 vcpkg，全面收敛为 **Rust `1.100.1` + Rust Edition 2024 + 微软官方 `windows 0.101.0`** 统一 46 Crate Workspace（**664 个 `.rs` 源文件，564,542 行纯 Rust 代码**）。
 - **5 大物理故障隔离域（Bulkhead，0 连坐、0 阻塞）**：
   1. **域 1 常驻轻核 `Tools3000.exe` (`crates/t3k-app`)**：OCP 组合根注册全量 **20 个纯 Rust 业务 `FeatureModule` + 10 组宿主核心 RPC + 39 条 GPUI 设置中心闭环兼容 RPC**（合计 **274 条零冲突 RPC 路由**），冷启动 **0 子进程拉起**；实机 `Tools3000.exe --probe-startup --namespace Tools3000RustFinalSmoke` 经 PE 静态导入表 + `K32EnumProcessModules` 双重审计实锤 **0 重型 DLL 预载**（仅 13 个基础系统 DLL），集成 `0x280` 两阶段关机协议、`Local\` 会话隔离单实例锁与 `HungHostRecoveryPolicy` 假死探活自愈；

@@ -73,6 +73,7 @@ const POPUP_LOGICAL_H: f32 = 112.0;
 const POPUP_GAP_DIP: i32 = 10;
 const CLASS_GROUP_INLINE_EDIT_POPUP: &str = "Tools3000_PinGroupInlineEditPopup";
 const WM_APP_DEFERRED_CAPTION_D2D: u32 = 0x8000 + 0x251;
+const WM_APP_DEFERRED_GROUP_BAR_D2D: u32 = 0x8000 + 0x252;
 
 /// 标记备注编辑弹窗已在代码侧关闭，阻止紧随其后的 `ShowWindow(SW_HIDE)` -> `WM_ACTIVATE(WA_INACTIVE)` 误触发二次空提交。
 pub fn mark_pin_note_popup_closed(popup_hwnd_raw: usize) {
@@ -320,6 +321,14 @@ pub fn sync_pin_note_caption_window_ex(
 
 /// 50ms 账本重建专用的高速备注字幕窗建窗与异步 D2D 升清（零 D2D/DWrite/GDI 阻塞）。
 pub fn sync_pin_note_caption_window_fast(inst: &mut PinHostInstance) -> Result<(), String> {
+    sync_pin_note_caption_window_fast_with_work(inst, None)
+}
+
+/// 支持批量重建复用显示器工作区的备注字幕窗高速建窗入口。
+pub(crate) fn sync_pin_note_caption_window_fast_with_work(
+    inst: &mut PinHostInstance,
+    work_override: Option<RectI>,
+) -> Result<(), String> {
     if !inst.note_caption.visible
         || inst.note_caption.caption.trim().is_empty()
         || inst.collapsed
@@ -333,7 +342,7 @@ pub fn sync_pin_note_caption_window_fast(inst: &mut PinHostInstance) -> Result<(
     }
     let cap_w = inst.rect.width().clamp(156, 420);
     let cap_h = 30;
-    let work = query_work_area_for_rect(inst.rect);
+    let work = work_override.unwrap_or_else(|| query_work_area_for_rect(inst.rect));
     let rect = compute_note_caption_placement(inst.rect, work, None, cap_w, cap_h, 6);
     inst.note_caption.rect = rect;
 
@@ -966,8 +975,26 @@ pub fn refresh_global_group_bar_window() {
     refresh_global_group_bar_window_ex(true);
 }
 
-/// 支持跳过桌面抓拍的分组导览栏刷新入口（供 50ms 账本批量恢复末尾调用）。
+/// 支持跳过桌面抓拍的分组导览栏刷新入口。
 pub fn refresh_global_group_bar_window_ex(capture_backdrop: bool) {
+    refresh_global_group_bar_window_inner(capture_backdrop, false);
+}
+
+/// 50ms 账本重建专用的高速分组导览栏建窗入口（仅同步几何/建窗并投递异步 D2D 绘制，零 D2D/DWrite 阻塞）。
+pub fn refresh_global_group_bar_window_fast() {
+    refresh_global_group_bar_window_inner(false, true);
+}
+
+fn refresh_global_group_bar_window_inner(capture_backdrop: bool, defer_d2d: bool) {
+    {
+        let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+        if reg.global_group_bar.mode == PinGroupBarDisplayMode::Off
+            && reg.global_group_bar.hwnd_raw == 0
+        {
+            reg.global_group_bar.visible = false;
+            return;
+        }
+    }
     let work = {
         let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
         reg.instances
@@ -1022,6 +1049,13 @@ pub fn refresh_global_group_bar_window_ex(capture_backdrop: bool) {
         let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
         reg.global_group_bar.hwnd_raw = hwnd_raw;
         reg.global_group_bar.rect = bar_rect;
+    }
+
+    if defer_d2d {
+        unsafe {
+            let _ = PostMessageW(Some(hwnd), WM_APP_DEFERRED_GROUP_BAR_D2D, WPARAM(0), LPARAM(0));
+        }
+        return;
     }
 
     let snap = OverlayThemeHub::global().snapshot();
@@ -1636,6 +1670,10 @@ unsafe extern "system" fn pin_global_group_bar_wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
+        WM_APP_DEFERRED_GROUP_BAR_D2D => {
+            refresh_global_group_bar_window_ex(false);
+            LRESULT(0)
+        }
         WM_MOUSEMOVE => {
             unsafe {
                 let mut tme = TRACKMOUSEEVENT {

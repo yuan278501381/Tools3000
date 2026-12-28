@@ -47,12 +47,12 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, HTCLIENT,
-    HTTRANSPARENT, HWND_TOPMOST, IDC_CROSS, IsWindow, LoadCursorW, MSG, PM_NOREMOVE, PM_REMOVE,
-    PeekMessageW, RegisterClassExW, SW_HIDE, SW_SHOW, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
-    SetForegroundWindow, SetWindowPos, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WNDCLASSEXW,
-    WM_CHAR, WM_CLOSE, WM_DESTROY, WM_IME_CHAR, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION,
-    WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT, WM_RBUTTONUP, WM_SYSKEYDOWN,
+    HTTRANSPARENT, IDC_CROSS, IsWindow, LoadCursorW, MSG, PM_NOREMOVE, PM_REMOVE,
+    PeekMessageW, RegisterClassExW, SW_HIDE, SW_SHOW, SWP_NOACTIVATE, SWP_NOZORDER,
+    SetForegroundWindow, SetWindowPos, ShowWindow, TranslateMessage,
+    WINDOW_EX_STYLE, WNDCLASSEXW, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_IME_CHAR, WM_IME_COMPOSITION,
+    WM_IME_ENDCOMPOSITION, WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT, WM_RBUTTONUP, WM_SYSKEYDOWN,
     WS_EX_LAYERED, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{Interface, PCWSTR};
@@ -258,6 +258,22 @@ fn is_capture_overlay_active() -> bool {
 }
 
 #[inline]
+fn dispatch_capture_keydown_for_state(ov: &mut CaptureOverlayMultiMonitor, vk: u16) -> KeyOutcome {
+    if !ov.active {
+        return KeyOutcome::Ignored;
+    }
+    handle_key_down(ov, vk)
+}
+
+#[inline]
+fn dispatch_capture_char_for_state(ov: &mut CaptureOverlayMultiMonitor, ch_u32: u32) -> bool {
+    if !ov.active {
+        return false;
+    }
+    handle_char_input(ov, ch_u32)
+}
+
+#[inline]
 fn can_dispatch_toolbar_invoke(hwnd: HWND) -> bool {
     !hwnd.0.is_null()
         && unsafe { IsWindow(Some(hwnd)) }.as_bool()
@@ -332,7 +348,7 @@ fn create_or_recreate_capture_hwnd(
                 bounds.top,
                 bounds.width(),
                 bounds.height(),
-                SWP_SHOWWINDOW,
+                SWP_NOZORDER | SWP_NOACTIVATE,
             )
         };
         return Ok(h);
@@ -411,7 +427,12 @@ pub fn show_capture_overlay_live(is_recording: bool) -> Result<(), String> {
         }
     };
 
-    let prefer_dcomp = DCompPresenter::should_prefer_dcomp();
+    let already_layered = CAPTURE_PRESENTER.with(|c| {
+        c.borrow()
+            .as_ref()
+            .is_some_and(|p| p.kind() == SurfacePresenterKind::LayeredFallback)
+    });
+    let prefer_dcomp = DCompPresenter::should_prefer_dcomp() && !already_layered;
     let mut cap_hwnd = create_or_recreate_capture_hwnd(hinst, bounds, prefer_dcomp)?;
     ensure_presenter_for_capture(cap_hwnd, bounds);
 
@@ -469,7 +490,24 @@ pub fn show_capture_overlay_live(is_recording: bool) -> Result<(), String> {
     });
 
     render_capture_overlay_frame();
-    sync_shortcut_hint_for_current_state();
+    let downgraded_during_first_frame = prefer_dcomp
+        && CAPTURE_PRESENTER.with(|c| {
+            c.borrow()
+                .as_ref()
+                .is_some_and(|p| p.kind() == SurfacePresenterKind::LayeredFallback)
+        });
+    if downgraded_during_first_frame {
+        cap_hwnd = create_or_recreate_capture_hwnd(hinst, bounds, false)?;
+        CAPTURE_PRESENTER.with(|c| {
+            *c.borrow_mut() = Some(UnifiedSurfacePresenter::Layered(LayeredPresenter::new(
+                cap_hwnd,
+            )));
+        });
+        if let Ok(mut guard) = CaptureOverlayMultiMonitor::global().lock() {
+            guard.hwnd_raw = cap_hwnd.0 as usize;
+        }
+        render_capture_overlay_frame();
+    }
     sync_capture_ime_state(cap_hwnd, false, true);
 
     if let Ok(mut sp) = crate::overlays::spotlight_zoom::global_spotlight_overlay().try_lock() {
@@ -485,25 +523,20 @@ pub fn show_capture_overlay_live(is_recording: bool) -> Result<(), String> {
         0,
         ts,
     );
-    unsafe {
-        let _ = SetWindowPos(
-            cap_hwnd,
-            Some(HWND_TOPMOST),
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
-        );
-        let _ = ShowWindow(cap_hwnd, SW_SHOW);
-        let _ = SetForegroundWindow(cap_hwnd);
-    }
     if OverlayIpcClient::global().has_pipe_session() && try_claim_capture_opened_notify() {
         let _ = OverlayIpcClient::global().notify_host(
             "capture.opened",
             json!({ "recording": is_recording }),
         );
     }
+    let fg_claimed = crate::native_win::claim_modal_overlay_foreground(cap_hwnd);
+    if !fg_claimed {
+        t3k_logging::t3k_warn!(
+            "CaptureOverlay 强夺前台焦点未命中 hwnd={:?}",
+            cap_hwnd.0
+        );
+    }
+    sync_shortcut_hint_for_current_state();
     Ok(())
 }
 
@@ -560,20 +593,6 @@ pub fn hide_capture_overlay_live() {
 }
 
 pub fn close_capture_overlay_with_reason(reason: &str) {
-    hide_shortcut_hint_window();
-    let cap_raw = CAPTURE_HWND.load(Ordering::Acquire);
-    if cap_raw != 0 {
-        let h = HWND(cap_raw as *mut _);
-        unsafe {
-            let _ = ShowWindow(h, SW_HIDE);
-        }
-        mark_window_hidden("capture_overlay", h, now_epoch_ms());
-    }
-    CAPTURE_PRESENTER.with(|c| {
-        if let Some(p) = c.borrow_mut().as_mut() {
-            p.release_cold_resources();
-        }
-    });
     if let Ok(mut guard) = CaptureOverlayMultiMonitor::global().lock() {
         guard.close();
     }
@@ -586,6 +605,20 @@ pub fn close_capture_overlay_with_reason(reason: &str) {
             "capture.closed",
             json!({ "reason": reason }),
         );
+    }
+    hide_shortcut_hint_window();
+    CAPTURE_PRESENTER.with(|c| {
+        if let Some(p) = c.borrow_mut().as_mut() {
+            p.release_cold_resources();
+        }
+    });
+    let cap_raw = CAPTURE_HWND.load(Ordering::Acquire);
+    if cap_raw != 0 {
+        let h = HWND(cap_raw as *mut _);
+        unsafe {
+            let _ = ShowWindow(h, SW_HIDE);
+        }
+        mark_window_hidden("capture_overlay", h, now_epoch_ms());
     }
 }
 
@@ -1189,6 +1222,7 @@ pub fn handle_toolbar_invoke(id: usize) {
                     sel_rect.width(),
                     sel_rect.height()
                 );
+                t3k_logging::flush_global_logger();
                 if OverlayIpcClient::global().has_pipe_session() {
                     let _ = OverlayIpcClient::global().notify_host(
                         "recording.startConfirm",
@@ -1237,6 +1271,15 @@ pub fn handle_toolbar_invoke(id: usize) {
                                     h,
                                     fps,
                                 );
+                                t3k_logging::t3k_info!(
+                                    "RecordEncodeWorker: isolated encoder started: session={}",
+                                    sid_for_shm
+                                );
+                                t3k_logging::flush_global_logger();
+                                let _ = OverlayIpcClient::global().notify_host(
+                                    "recording.encoderReady",
+                                    json!({ "sessionId": sid_for_shm }),
+                                );
                             } else {
                                 t3k_logging::t3k_warn!(
                                     "RecordEncodeWorker start 失败: session={}, resp={}",
@@ -1247,10 +1290,6 @@ pub fn handle_toolbar_invoke(id: usize) {
                         },
                     );
                 }
-                t3k_logging::t3k_info!(
-                    "RecordEncodeWorker: isolated encoder started: session={}",
-                    session_id
-                );
                 return;
             }
 
@@ -1708,13 +1747,16 @@ unsafe extern "system" fn capture_overlay_wnd_proc(
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
         WM_KEYDOWN | WM_SYSKEYDOWN => {
+            if !is_capture_overlay_active() {
+                return LRESULT(0);
+            }
             let allow_text = current_allow_text_input();
             sync_capture_ime_state(hwnd, allow_text, false);
             let vk = resolve_capture_shortcut_vk(hwnd, wparam.0 as u16, lparam.0, allow_text);
             let outcome = CaptureOverlayMultiMonitor::global()
                 .lock()
                 .ok()
-                .map(|mut g| handle_key_down(&mut g, vk))
+                .map(|mut g| dispatch_capture_keydown_for_state(&mut g, vk))
                 .unwrap_or(KeyOutcome::Ignored);
             match outcome {
                 KeyOutcome::CloseOverlay => {
@@ -1738,30 +1780,30 @@ unsafe extern "system" fn capture_overlay_wnd_proc(
             LRESULT(0)
         }
         WM_CHAR => {
+            if !is_capture_overlay_active() {
+                return LRESULT(0);
+            }
             if wparam.0 == VK_ESCAPE.0 as usize {
-                let still_active = CaptureOverlayMultiMonitor::global()
-                    .lock()
-                    .ok()
-                    .is_some_and(|g| g.active);
-                if still_active {
-                    let modeless_pin = MODELESS_PIN_ID.load(Ordering::Acquire);
-                    close_capture_overlay_with_reason("esc");
-                    if modeless_pin != 0 {
-                        finish_modeless_pin_edit_with_rect(modeless_pin, None, None);
-                    }
+                let modeless_pin = MODELESS_PIN_ID.load(Ordering::Acquire);
+                close_capture_overlay_with_reason("esc");
+                if modeless_pin != 0 {
+                    finish_modeless_pin_edit_with_rect(modeless_pin, None, None);
                 }
                 return LRESULT(0);
             }
             let handled = CaptureOverlayMultiMonitor::global()
                 .lock()
                 .ok()
-                .is_some_and(|mut g| handle_char_input(&mut g, wparam.0 as u32));
+                .is_some_and(|mut g| dispatch_capture_char_for_state(&mut g, wparam.0 as u32));
             if handled {
                 render_capture_overlay_frame();
             }
             LRESULT(0)
         }
         WM_LBUTTONDOWN => {
+            if !is_capture_overlay_active() {
+                return LRESULT(0);
+            }
             let pt = client_lparam_to_screen(hwnd, lparam);
             let outcome = INTERACTION_STATE.with(|s| {
                 let mut st = s.borrow_mut();
@@ -1795,6 +1837,9 @@ unsafe extern "system" fn capture_overlay_wnd_proc(
             LRESULT(0)
         }
         WM_MOUSEMOVE => {
+            if !is_capture_overlay_active() {
+                return LRESULT(0);
+            }
             let pt = client_lparam_to_screen(hwnd, lparam);
             update_shortcut_hint_cursor_fade((pt.x, pt.y));
             INTERACTION_STATE.with(|s| {
@@ -1821,6 +1866,9 @@ unsafe extern "system" fn capture_overlay_wnd_proc(
             LRESULT(0)
         }
         WM_LBUTTONUP => {
+            if !is_capture_overlay_active() {
+                return LRESULT(0);
+            }
             let pt = client_lparam_to_screen(hwnd, lparam);
             INTERACTION_STATE.with(|s| {
                 let mut st = s.borrow_mut();
@@ -1833,6 +1881,9 @@ unsafe extern "system" fn capture_overlay_wnd_proc(
             LRESULT(0)
         }
         WM_RBUTTONUP => {
+            if !is_capture_overlay_active() {
+                return LRESULT(0);
+            }
             let closed_popup = CaptureOverlayMultiMonitor::global()
                 .lock()
                 .ok()
@@ -1856,6 +1907,9 @@ unsafe extern "system" fn capture_overlay_wnd_proc(
             LRESULT(0)
         }
         WM_MOUSEWHEEL => {
+            if !is_capture_overlay_active() {
+                return LRESULT(0);
+            }
             let delta = ((wparam.0 >> 16) as u16) as i16;
             INTERACTION_STATE.with(|s| {
                 let mut st = s.borrow_mut();
@@ -2004,10 +2058,32 @@ mod tests {
     fn capture_open_closed_notify_guard_is_strictly_paired_and_idempotent() {
         CAPTURE_OPEN_NOTIFIED.store(false, Ordering::Release);
         assert!(!try_claim_capture_closed_notify());
-        assert!(try_claim_capture_opened_notify());
-        assert!(!try_claim_capture_opened_notify());
-        assert!(try_claim_capture_closed_notify());
-        assert!(!try_claim_capture_closed_notify());
+        for _ in 0..4 {
+            assert!(try_claim_capture_opened_notify());
+            assert!(!try_claim_capture_opened_notify());
+            assert!(try_claim_capture_closed_notify());
+            assert!(!try_claim_capture_closed_notify());
+        }
+    }
+
+    #[test]
+    fn inactive_overlay_ignores_escape_keydown_and_char_input() {
+        let mut ov = CaptureOverlayMultiMonitor {
+            virtual_bounds: RectI::new(0, 0, 1920, 1080),
+            ..Default::default()
+        };
+        ov.active = false;
+        assert_eq!(
+            dispatch_capture_keydown_for_state(&mut ov, VK_ESCAPE.0),
+            KeyOutcome::Ignored
+        );
+        assert!(!dispatch_capture_char_for_state(&mut ov, VK_ESCAPE.0 as u32));
+
+        ov.active = true;
+        assert_eq!(
+            dispatch_capture_keydown_for_state(&mut ov, VK_ESCAPE.0),
+            KeyOutcome::CloseOverlay
+        );
     }
 
     #[test]

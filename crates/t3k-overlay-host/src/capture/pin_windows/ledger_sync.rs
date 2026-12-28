@@ -15,10 +15,14 @@ use super::{
     PinHostDefaults, PinHostInstance, build_pin_host_instance_with_defaults, pin_registry,
 };
 use crate::capture::inplace_translate_flow::InPlaceTranslateMode;
+#[allow(unused_imports)]
 use crate::capture::pin_window_native::{
-    refresh_global_group_bar_window_ex, sync_pin_main_window_fast,
-    sync_pin_note_caption_window_fast, sync_pin_translate_bar_window_fast,
+    note_and_group::sync_pin_note_caption_window_fast_with_work,
+    refresh_global_group_bar_window_fast, sync_pin_main_window_fast,
+    sync_pin_main_window_fast_batch, translate_bar::sync_pin_translate_bar_window_fast_with_work,
 };
+use crate::capture::pin_windows::query_work_area_for_rect;
+use crate::surface_host::mark_layered_windows_visible_batch;
 use crate::ipc_client::OverlayIpcClient;
 use crate::ledger_restore::RestoredPinEntry;
 use crate::native_win::now_epoch_ms;
@@ -289,6 +293,8 @@ pub fn apply_restored_pins_from_ledger(entries: &[RestoredPinEntry]) {
     let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
     let floating_style = OverlayThemeHub::global().current_floating_style();
 
+    let mut cached_work: Option<(t3k_graphics::RectI, t3k_graphics::RectI)> = None;
+    let mut visible_tags = Vec::with_capacity(entries.len());
     for entry in entries {
         let rec = &entry.record;
         let rect = rec.rect.to_rect_i();
@@ -332,22 +338,49 @@ pub fn apply_restored_pins_from_ledger(entries: &[RestoredPinEntry]) {
         if inst.rotation_deg != 0 || inst.flip_h || inst.flip_v || inst.grayscale || inst.inverted {
             inst.rebuild_transformed_cache();
         }
-        if let Err(err) = sync_pin_main_window_fast(&mut inst) {
+        if let Err(err) = sync_pin_main_window_fast_batch(&mut inst) {
             t3k_warn!("restore pin {} HWND failed: {err}", rec.pin_id);
+        } else if !inst.all_hidden {
+            visible_tags.push(format!("pin_{}", rec.pin_id));
         }
-        if !inst.collapsed
+        let need_note = !inst.collapsed
             && inst.note_caption.visible
-            && !inst.note_caption.caption.trim().is_empty()
-        {
-            let _ = sync_pin_note_caption_window_fast(&mut inst);
+            && !inst.note_caption.caption.trim().is_empty();
+        let need_tr = !inst.collapsed && inst.translate_bar.visible;
+        let work_opt = if need_note || need_tr {
+            let cx = rect.left + rect.width() / 2;
+            let cy = rect.top + rect.height() / 2;
+            let work = if let Some((last_r, last_w)) = cached_work
+                && cx >= last_r.left
+                && cx < last_r.right
+                && cy >= last_r.top
+                && cy < last_r.bottom
+            {
+                last_w
+            } else {
+                let w = query_work_area_for_rect(rect);
+                cached_work = Some((w, w));
+                w
+            };
+            Some(work)
+        } else {
+            None
+        };
+        if need_note {
+            let _ = sync_pin_note_caption_window_fast_with_work(&mut inst, work_opt);
         }
-        if !inst.collapsed && inst.translate_bar.visible {
-            let _ = sync_pin_translate_bar_window_fast(&mut inst);
+        if need_tr {
+            let _ = sync_pin_translate_bar_window_fast_with_work(&mut inst, work_opt);
         }
         reg.instances.insert(rec.pin_id, inst);
     }
     drop(reg);
-    refresh_global_group_bar_window_ex(false);
+    if !visible_tags.is_empty() {
+        mark_layered_windows_visible_batch(&visible_tags, now_epoch_ms());
+    }
+    if !entries.is_empty() {
+        refresh_global_group_bar_window_fast();
+    }
 }
 
 #[cfg(test)]
