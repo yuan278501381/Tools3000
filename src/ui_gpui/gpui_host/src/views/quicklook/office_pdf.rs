@@ -697,6 +697,11 @@ where
         )
 }
 
+fn pdf_page_image(page: Arc<Image>, page_w: f32) -> gpui_kit::Img {
+    // GPUI 仅在宽度为绝对值时按比例计算图片高度，左右边框各占 1px。
+    img(page).w(px(page_w - 2.0)).object_fit(ObjectFit::Contain)
+}
+
 /// 渲染突破 6 页上限的无限页高清 PDF 查看器（支持按需渲染任意页 + 缩放重绘）
 pub fn render_pdf_pages_view<FGoPage, FOpenDefault>(
     total_pages: u32,
@@ -965,7 +970,7 @@ where
                                 .border_1()
                                 .border_color(pal.border_subtle)
                                 .shadow_md()
-                                .child(img(arc.clone()).w_full().object_fit(ObjectFit::Contain)),
+                                .child(pdf_page_image(arc.clone(), page_w)),
                         )
                         .child(
                             div()
@@ -1021,3 +1026,7 @@ where
         ))
         .into_any_element()
 }
+
+#[cfg(test)]
+#[path = "office_pdf_tests.rs"]
+mod tests;
