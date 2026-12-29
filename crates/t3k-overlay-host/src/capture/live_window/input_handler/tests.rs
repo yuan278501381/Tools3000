@@ -533,3 +533,179 @@ fn live_preview_and_right_click_layered_fallback_and_beauty_ssot_work() {
         assert!((c3.b * 255.0 - spec.c3[2] as f32).abs() < 1.0);
     }
 }
+
+#[test]
+fn drag_release_capture_loss_and_missed_lbuttonup_self_heal_prevent_loupe_residue() {
+    let mut ov = CaptureOverlayMultiMonitor {
+        virtual_bounds: RectI::new(0, 0, 3456, 2160),
+        ..Default::default()
+    };
+    ov.begin_session(
+        SelectorClientRole::Screenshot,
+        RectI::new(0, 0, 3456, 2160),
+        &[RectI::new(0, 0, 3456, 2160)],
+        &[1.62],
+        None,
+    );
+    assert!(!ov.scene.dragging);
+    let mut st = CaptureInteractionState::default();
+
+    // 1) 正常拖拽 -> 松手：dragging 立即清零，允许工具栏呈现、关闭放大镜
+    assert_eq!(handle_left_button_down(&mut ov, &mut st, (260, 180)), MouseDownOutcome::Handled);
+    assert!(ov.scene.dragging);
+    assert!(is_pointer_drag_active(&st));
+    let (_, healed_during_drag) = handle_mouse_move_with_buttons(&mut ov, &mut st, (780, 540), true);
+    assert!(!healed_during_drag);
+    assert!(ov.scene.dragging);
+    assert_eq!(handle_left_button_up(&mut ov, &mut st, (780, 540)), MouseDownOutcome::Handled);
+    assert!(!ov.scene.dragging);
+    assert!(!st.dragging_select);
+    assert!(!is_pointer_drag_active(&st));
+    assert_eq!(current_selection_rect(&ov), Some(RectI::new(260, 180, 780, 540)));
+
+    // 2) 若 WM_LBUTTONUP 丢失（收到 lbutton_down=false 的 WM_MOUSEMOVE），自动自愈收敛选区并退出放大镜
+    ov.selector.selection = None;
+    ov.scene.drag_start = (0, 0);
+    ov.scene.drag_end = (0, 0);
+    let _ = handle_left_button_down(&mut ov, &mut st, (220, 140));
+    let (_, healed_mid) = handle_mouse_move_with_buttons(&mut ov, &mut st, (500, 340), true);
+    assert!(!healed_mid);
+    let (_, healed_after) = handle_mouse_move_with_buttons(&mut ov, &mut st, (780, 480), false);
+    assert!(healed_after);
+    assert!(!ov.scene.dragging);
+    assert!(!st.dragging_select);
+    assert_eq!(current_selection_rect(&ov), Some(RectI::new(220, 140, 780, 480)));
+
+    // 3) 8 向手柄拉伸遭遇 WM_CAPTURECHANGED / WM_CANCELMODE：立即清零 dragging 与锚点防卡死
+    let _ = handle_left_button_down(&mut ov, &mut st, (780, 480));
+    assert_eq!(st.resizing_handle, HitArea::RB);
+    assert!(ov.scene.dragging);
+    assert!(cancel_or_finalize_capture_loss(&mut ov, &mut st));
+    assert!(!ov.scene.dragging);
+    assert_eq!(st.resizing_handle, HitArea::None);
+    assert!(ov.locked_toolbar_anchor.is_none());
+
+    // 4) close() 必重置 scene.dragging
+    ov.scene.dragging = true;
+    ov.close();
+    assert!(!ov.scene.dragging);
+}
+
+#[test]
+fn toolbar_glass_gap_and_disabled_btn_preserve_selection_at_150_dpi_effective_scale() {
+    use crate::capture::live_window::cursor_policy::{CaptureCursorKind, resolve_capture_cursor_kind};
+    use crate::capture::live_window::toolbar_layout::{
+        CaptureToolbarPreset, RecordToolbarExtras, ToolbarExtraContext, ToolbarLayoutInput,
+        hidden_ids_for_preset, solve_toolbar_layout_full,
+    };
+
+    let mut ov = CaptureOverlayMultiMonitor {
+        virtual_bounds: RectI::new(0, 0, 3456, 2160),
+        ..Default::default()
+    };
+    let monitors = [t3k_graphics::MonitorWorkArea::new(
+        t3k_graphics::RectF::new(0.0, 0.0, 3456.0, 2088.0),
+        1.62,
+    )];
+    ov.monitor_works = monitors.to_vec();
+    ov.toolbar_hidden = hidden_ids_for_preset(CaptureToolbarPreset::Standard);
+    set_selection_rect(&mut ov, RectI::new(220, 140, 780, 480));
+
+    let layout = solve_toolbar_layout_full(
+        &ToolbarLayoutInput {
+            selection: RectI::new(220, 140, 780, 480),
+            mode: OverlayModeKind::Screenshot,
+            lifecycle: OverlayLifecycleState::Selected,
+            active_tool: None,
+            prefs: &ov.preferences,
+            can_undo: false,
+            can_redo: false,
+            has_annotations: false,
+            beauty_enabled: false,
+            watermark_enabled: false,
+            aspect_ratio: ov.aspect_ratio,
+            toolbar_order: &ov.toolbar_order,
+            toolbar_hidden: &ov.toolbar_hidden,
+            has_custom_origin: false,
+            custom_origin: PointF::default(),
+            monitors: &monitors,
+            is_customizer_open: false,
+            record_format_idx: 0,
+            record_fps: 30,
+            record_bitrate_mbps: 8,
+            record_studio_mode: false,
+            record_mic: true,
+            record_sys: true,
+        },
+        RecordToolbarExtras::default(),
+        None,
+        &ToolbarExtraContext::default(),
+    );
+    let mosaic = layout.primary_buttons.iter().find(|b| b.custom_id == "mosaic").unwrap();
+    let undo = layout.primary_buttons.iter().find(|b| b.custom_id == "undo").unwrap();
+    let gap_pt = (
+        ((mosaic.rect.right + undo.rect.left) * 0.5).round() as i32,
+        ((layout.primary_rect.top + layout.primary_rect.bottom) * 0.5).round() as i32,
+    );
+    let disabled_undo_pt = (
+        ((undo.rect.left + undo.rect.right) * 0.5).round() as i32,
+        ((undo.rect.top + undo.rect.bottom) * 0.5).round() as i32,
+    );
+
+    let mut st = CaptureInteractionState {
+        last_toolbar_layout: layout,
+        ..Default::default()
+    };
+
+    // 点击 mosaic 与 undo 真实玻璃分隔间隙 -> 仅拦截消费，不清空选区、不激活工具、选区中心维持 SizeAll
+    assert_eq!(handle_left_button_down(&mut ov, &mut st, gap_pt), MouseDownOutcome::Handled);
+    assert_eq!(handle_left_button_up(&mut ov, &mut st, gap_pt), MouseDownOutcome::Handled);
+    assert!(ov.active_tool.is_none());
+    assert_eq!(current_selection_rect(&ov), Some(RectI::new(220, 140, 780, 480)));
+    assert_eq!(resolve_capture_cursor_kind(&ov, &st, (500, 310)), CaptureCursorKind::SizeAll);
+
+    // 点击禁用态 undo 按钮 -> 同样拦截消费，不清空选区、不激活工具
+    assert_eq!(handle_left_button_down(&mut ov, &mut st, disabled_undo_pt), MouseDownOutcome::Handled);
+    assert_eq!(handle_left_button_up(&mut ov, &mut st, disabled_undo_pt), MouseDownOutcome::Handled);
+    assert!(ov.active_tool.is_none());
+    assert_eq!(current_selection_rect(&ov), Some(RectI::new(220, 140, 780, 480)));
+    assert_eq!(resolve_capture_cursor_kind(&ov, &st, (500, 310)), CaptureCursorKind::SizeAll);
+}
+
+#[test]
+fn fast_4k_frosted_backdrop_respects_luminosity_corridor_and_runs_fast() {
+    use crate::capture::live_window::popover_widgets::build_capture_frosted_backdrop_fast;
+    use t3k_graphics::{ImageBuf, PixelFormat};
+
+    let src = ImageBuf::filled_bgra(3456, 2160, PixelFormat::Bgra8Premul, [20, 40, 60, 255]).unwrap();
+    let t0 = std::time::Instant::now();
+    let light = build_capture_frosted_backdrop_fast(&src, false, false).expect("light backdrop");
+    let elapsed_ms = t0.elapsed().as_millis();
+    assert_eq!(light.width(), 512);
+    assert_eq!(light.height(), 320);
+    let lp = &light.row(160)[256 * 4..256 * 4 + 4];
+    let light_luma = 0.2126 * lp[2] as f32 + 0.7152 * lp[1] as f32 + 0.0722 * lp[0] as f32;
+    assert!(
+        (215.0..=253.0).contains(&light_luma) && lp[3] == 255,
+        "light backdrop luma={light_luma}, px={lp:?}"
+    );
+
+    let dark_src =
+        ImageBuf::filled_bgra(3456, 2160, PixelFormat::Bgra8Premul, [245, 245, 245, 255]).unwrap();
+    let dark = build_capture_frosted_backdrop_fast(&dark_src, true, true).expect("dark backdrop");
+    assert_eq!(dark.width(), 384);
+    assert_eq!(dark.height(), 240);
+    let dp = &dark.row(120)[192 * 4..192 * 4 + 4];
+    let dark_luma = 0.2126 * dp[2] as f32 + 0.7152 * dp[1] as f32 + 0.0722 * dp[0] as f32;
+    assert!(
+        (15.0..=60.0).contains(&dark_luma) && dp[3] == 255,
+        "dark backdrop luma={dark_luma}, px={dp:?}"
+    );
+
+    eprintln!("[BENCH] 4K 3456x2160 fast frosted backdrop elapsed: {elapsed_ms} ms");
+    // 即使在未优化 Debug 单测模式下也必须远低于 240ms，杜绝 4K 松手阻塞首帧
+    assert!(
+        elapsed_ms < 200,
+        "4K fast frosted backdrop took too long: {elapsed_ms}ms"
+    );
+}

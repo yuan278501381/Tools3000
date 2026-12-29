@@ -21,6 +21,9 @@ pub mod toolbar_layout;
 pub mod toolbar_render;
 
 pub use self::toolbar_dispatch::handle_toolbar_invoke;
+pub(crate) use self::toolbar_dispatch::{
+    compose_capture_export_image, compose_modeless_pin_commit_image,
+};
 
 use std::cell::{Cell, RefCell};
 use std::ptr::null_mut;
@@ -29,13 +32,11 @@ use std::sync::atomic::{AtomicBool, AtomicI8, AtomicIsize, AtomicU64, Ordering};
 use serde_json::json;
 use t3k_capture_grab::{CaptureViewportDirtyPlan, OverlayModeKind};
 use t3k_capture_markup::expand_canvas::{
-    ModelessOverlayLayoutSnapshot, collect_modeless_interactive_rects, compose_expanded_output,
+    ModelessOverlayLayoutSnapshot, collect_modeless_interactive_rects,
 };
-use t3k_capture_markup::{
-    ActiveCapturePopup, BeautyShell, ExportWatermarkArtifact, MarkupTool, PointI, WatermarkRenderer,
-};
+use t3k_capture_markup::{ActiveCapturePopup, MarkupTool};
 use t3k_capture_record::RecordState;
-use t3k_graphics::{ImageBuf, PixelFormat, PointF, RectF, RectI};
+use t3k_graphics::{ImageBuf, PixelFormat, PointF, RectF, RectI, should_use_frosted_backdrop};
 use t3k_screen_selector::SelectorClientRole;
 use t3k_system::RuntimeCapabilitiesHub;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
@@ -43,14 +44,14 @@ use windows::Win32::Graphics::Direct2D::{ID2D1DeviceContext, ID2D1RenderTarget};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::UI::Input::Ime::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    MAPVK_VSC_TO_VK, MAPVK_VSC_TO_VK_EX, MapVirtualKeyW, VK_CONTROL, VK_ESCAPE, VK_LCONTROL,
-    VK_LMENU, VK_LSHIFT, VK_MENU, VK_PROCESSKEY, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_SHIFT,
+    GetCapture, MAPVK_VSC_TO_VK, MAPVK_VSC_TO_VK_EX, MapVirtualKeyW, ReleaseCapture, SetCapture,
+    VK_CONTROL, VK_ESCAPE, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_MENU, VK_PROCESSKEY, VK_RCONTROL,
+    VK_RMENU, VK_RSHIFT, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{Interface, PCWSTR};
 
 use crate::capture::capture_overlay::CaptureOverlayMultiMonitor;
-use crate::capture::inplace_translate_flow::InPlaceTranslateMode;
 use crate::capture::pin_windows::finish_modeless_pin_edit_with_rect;
 use crate::dcomp_presenter::DCompPresenter;
 use crate::ipc_client::OverlayIpcClient;
@@ -72,10 +73,11 @@ use self::hud_renderer::{
 };
 use self::input_handler::{
     CaptureInteractionState, DoubleClickOutcome, KeyOutcome, MouseDownOutcome, RightClickOutcome,
-    ToolbarExecResult, apply_toolbar_command_with_anchor, current_selection_rect,
-    handle_char_input, handle_key_down, handle_left_button_double_click, handle_left_button_down,
-    handle_left_button_up, handle_middle_button_up, handle_mouse_move,
-    handle_mouse_wheel_with_mods, handle_right_button_up, is_vk_down, open_hover_menu_target,
+    ToolbarExecResult, apply_toolbar_command_with_anchor, cancel_or_finalize_capture_loss,
+    current_selection_rect, handle_char_input, handle_key_down, handle_left_button_double_click,
+    handle_left_button_down, handle_left_button_up, handle_middle_button_up,
+    handle_mouse_move_with_buttons, handle_mouse_wheel_with_mods, handle_right_button_up,
+    is_pointer_drag_active, is_vk_down, open_hover_menu_target,
 };
 use self::live_preview::{
     build_live_preview_element, is_modal_system_dialog_active, open_native_color_dialog,
@@ -100,6 +102,7 @@ pub const CLASS_CAPTURE_OVERLAY: &str = "Tools3000_CaptureOverlay";
 pub const CLASS_SHORTCUT_HINT_OVERLAY: &str = self::shortcut_hint::CLASS_SHORTCUT_HINT_OVERLAY;
 pub const WM_ACCESSIBILITY_INVOKE_TOOLBAR: u32 = 0x804A;
 pub(super) const WM_APP_TRANSLATE_READY: u32 = 0x8000 + 88;
+const MOUSE_KEY_LBUTTON: usize = 0x0001;
 
 pub(super) static CAPTURE_HWND: AtomicIsize = AtomicIsize::new(0);
 static CAPTURE_EX_NOREDIR: AtomicBool = AtomicBool::new(false);
@@ -634,8 +637,16 @@ pub fn close_capture_overlay_with_reason(reason: &str) {
         *c.borrow_mut() = None;
     });
     let cap_raw = CAPTURE_HWND.load(Ordering::Acquire);
+    INTERACTION_STATE.with(|s| {
+        *s.borrow_mut() = CaptureInteractionState::default();
+    });
     if cap_raw != 0 {
         let h = HWND(cap_raw as *mut _);
+        if unsafe { GetCapture() } == h {
+            unsafe {
+                let _ = ReleaseCapture();
+            }
+        }
         unsafe {
             let _ = ShowWindow(h, SW_HIDE);
         }
@@ -799,7 +810,9 @@ pub(super) fn render_capture_overlay_frame() {
             cursor_mon
         };
 
-        let toolbar_layout = if let Some(s) = sel {
+        let toolbar_layout = if let Some(s) = sel
+            && !guard.scene.dragging
+        {
             let layout = solve_toolbar_layout_full(
                 &ToolbarLayoutInput {
                     selection: s,
@@ -1020,8 +1033,14 @@ pub(super) fn render_capture_overlay_frame() {
             .lock()
             .ok()
             .is_some_and(|g| g.active_popup.is_open());
-        // 仅当工具栏或弹出层可见时才按需构建 1 次高斯模糊背板（未选区与拖拽选区期间 0 模糊计算）
-        let backdrop_ctx = if draw_toolbar || popup_open {
+        // 仅当工具栏或弹出层可见且当前材质确实需要毛玻璃折射时才按需极速构建背板（实底材质 0ms 跳过）
+        let backdrop_ctx = if (draw_toolbar || popup_open)
+            && should_use_frosted_backdrop(
+                fstyle,
+                material,
+                palette.is_high_contrast,
+                caps.transparency_enabled,
+            ) {
             popover_widgets::acquire_capture_frosted_backdrop(
                 rt,
                 frozen.as_deref(),
@@ -1163,106 +1182,6 @@ pub(super) fn render_capture_overlay_frame() {
         st.last_size_hud = out_size_hud;
         st.last_toolbar_layout = toolbar_layout;
     });
-}
-
-fn apply_capture_export_post_effects(
-    ov: &CaptureOverlayMultiMonitor,
-    mut cropped: ImageBuf,
-) -> ImageBuf {
-    // 1. 活跃原位翻译图层（Translated / Bilingual）
-    if let Some(ref tr_state) = ov.translate_session {
-        let overlay_img = match tr_state.mode {
-            InPlaceTranslateMode::Source => None,
-            InPlaceTranslateMode::Translated => tr_state.rendered_translated.as_ref(),
-            InPlaceTranslateMode::Bilingual => tr_state
-                .rendered_bilingual
-                .as_ref()
-                .or(tr_state.rendered_translated.as_ref()),
-        };
-        if let Some(ov_img) = overlay_img
-            && ov_img.width() == cropped.width()
-            && ov_img.height() == cropped.height()
-        {
-            cropped = ov_img.convert_to(PixelFormat::Bgra8Straight);
-        }
-    }
-
-    // 2. 美壳外壳（Canvas / macOS / MinimalFrame / TornEdge）
-    if ov.beauty_shell.enabled
-        && let Some(beautified) = BeautyShell::apply(&cropped, &ov.beauty_shell)
-    {
-        cropped = beautified;
-    }
-
-    // 3. 单源导出水印（apply_once_for_export 幂等守卫，绝不重复叠加）
-    if ov.watermark_enabled || ov.watermark_config.policy_forced {
-        let mut cfg = ov.watermark_config.clone();
-        cfg.enabled = true;
-        let mut art = ExportWatermarkArtifact::unwatermarked(cropped);
-        let _ = WatermarkRenderer::apply_once_for_export(&mut art, &cfg, &ov.watermark_context, None);
-        cropped = art.image;
-    }
-
-    cropped
-}
-
-pub(crate) fn compose_capture_export_image(
-    ov: &CaptureOverlayMultiMonitor,
-    sel: RectI,
-    mut cropped: ImageBuf,
-) -> ImageBuf {
-    // 1. 活跃原位翻译图层（先于矢量标注或独立于底图替换）
-    if let Some(ref tr_state) = ov.translate_session {
-        let overlay_img = match tr_state.mode {
-            InPlaceTranslateMode::Source => None,
-            InPlaceTranslateMode::Translated => tr_state.rendered_translated.as_ref(),
-            InPlaceTranslateMode::Bilingual => tr_state
-                .rendered_bilingual
-                .as_ref()
-                .or(tr_state.rendered_translated.as_ref()),
-        };
-        if let Some(ov_img) = overlay_img
-            && ov_img.width() == cropped.width()
-            && ov_img.height() == cropped.height()
-        {
-            cropped = ov_img.convert_to(PixelFormat::Bgra8Straight);
-        }
-    }
-
-    // 2. 矢量标注图元（先平移至选区本地坐标）
-    ov.rasterize_annotations_into_origin((sel.left, sel.top), &mut cropped);
-
-    // 3. 美壳外壳与水印（共享单源后处理）
-    if ov.beauty_shell.enabled
-        && let Some(beautified) = BeautyShell::apply(&cropped, &ov.beauty_shell)
-    {
-        cropped = beautified;
-    }
-    if ov.watermark_enabled || ov.watermark_config.policy_forced {
-        let mut cfg = ov.watermark_config.clone();
-        cfg.enabled = true;
-        let mut art = ExportWatermarkArtifact::unwatermarked(cropped);
-        let _ = WatermarkRenderer::apply_once_for_export(&mut art, &cfg, &ov.watermark_context, None);
-        cropped = art.image;
-    }
-
-    cropped
-}
-
-pub(crate) fn compose_modeless_pin_commit_image(
-    ov: &CaptureOverlayMultiMonitor,
-    sel: RectI,
-) -> Option<ImageBuf> {
-    let base = ov.frozen_canvas.as_deref()?;
-    let brc = ov.modeless_base_rect.unwrap_or(sel);
-    let local_target = RectI::new(0, 0, sel.width(), sel.height());
-    let base_origin = PointI::new(brc.left - sel.left, brc.top - sel.top);
-    let mut shifted = ov.document.elements().to_vec();
-    for el in &mut shifted {
-        el.translate(-sel.left, -sel.top);
-    }
-    compose_expanded_output(base, base_origin, local_target, &shifted)
-        .map(|comp| apply_capture_export_post_effects(ov, comp.composited))
 }
 
 pub(crate) fn extract_selected_capture_image_from_state(
@@ -1769,14 +1688,18 @@ unsafe extern "system" fn capture_overlay_wnd_proc(
                 return LRESULT(0);
             }
             let pt = client_lparam_to_screen(hwnd, lparam);
-            let outcome = INTERACTION_STATE.with(|s| {
+            let (outcome, need_capture) = INTERACTION_STATE.with(|s| {
                 let mut st = s.borrow_mut();
-                CaptureOverlayMultiMonitor::global()
+                let out = CaptureOverlayMultiMonitor::global()
                     .lock()
                     .ok()
                     .map(|mut g| handle_left_button_down(&mut g, &mut st, (pt.x, pt.y)))
-                    .unwrap_or(MouseDownOutcome::Handled)
+                    .unwrap_or(MouseDownOutcome::Handled);
+                (out, is_pointer_drag_active(&st))
             });
+            if need_capture && unsafe { GetCapture() } != hwnd {
+                unsafe { let _ = SetCapture(hwnd); }
+            }
             dispatch_mouse_action_outcome(hwnd, outcome, (pt.x, pt.y));
             LRESULT(0)
         }
@@ -1809,19 +1732,28 @@ unsafe extern "system" fn capture_overlay_wnd_proc(
                 return LRESULT(0);
             }
             let pt = client_lparam_to_screen(hwnd, lparam);
+            let lbutton_down = (wparam.0 & MOUSE_KEY_LBUTTON) != 0;
             update_shortcut_hint_cursor_fade((pt.x, pt.y));
-            let hover_dec = INTERACTION_STATE.with(|s| {
+            let (hover_dec, self_healed, drag_active) = INTERACTION_STATE.with(|s| {
                 let mut st = s.borrow_mut();
-                CaptureOverlayMultiMonitor::global()
+                let (d, healed) = CaptureOverlayMultiMonitor::global()
                     .lock()
                     .ok()
                     .map(|mut g| {
-                        let d = handle_mouse_move(&mut g, &mut st, (pt.x, pt.y));
+                        let res = handle_mouse_move_with_buttons(&mut g, &mut st, (pt.x, pt.y), lbutton_down);
                         let _ = g.on_pointer_move(pt.x, pt.y, now_epoch_ms() as f64);
-                        d
+                        res
                     })
-                    .unwrap_or(HoverMenuDecision::NoChange)
+                    .unwrap_or((HoverMenuDecision::NoChange, false));
+                (d, healed, is_pointer_drag_active(&st))
             });
+            if self_healed {
+                if unsafe { GetCapture() } == hwnd { unsafe { let _ = ReleaseCapture(); } }
+                render_capture_overlay_frame();
+                sync_shortcut_hint_for_current_state();
+                update_capture_cursor_for_point((pt.x, pt.y));
+                return LRESULT(0);
+            }
             match hover_dec {
                 HoverMenuDecision::ArmTimerMs(ms) => unsafe {
                     let _ = SetTimer(Some(hwnd), HOVER_MENU_TIMER_ID, ms.max(15), None);
@@ -1834,17 +1766,12 @@ unsafe extern "system" fn capture_overlay_wnd_proc(
                 HoverMenuDecision::NoChange => {}
             }
             let mut next_msg = MSG::default();
-            let more_moves = unsafe {
-                PeekMessageW(
-                    &mut next_msg,
-                    Some(hwnd),
-                    WM_MOUSEMOVE,
-                    WM_MOUSEMOVE,
-                    PM_NOREMOVE,
-                )
-            }
-            .as_bool();
-            if !more_moves {
+            let skip_for_pending = unsafe {
+                PeekMessageW(&mut next_msg, Some(hwnd), WM_MOUSEMOVE, WM_MOUSEMOVE, PM_NOREMOVE).as_bool()
+                    || (drag_active
+                        && PeekMessageW(&mut next_msg, Some(hwnd), WM_LBUTTONUP, WM_LBUTTONUP, PM_NOREMOVE).as_bool())
+            };
+            if !skip_for_pending {
                 render_capture_overlay_frame();
             }
             LRESULT(0)
@@ -1862,7 +1789,28 @@ unsafe extern "system" fn capture_overlay_wnd_proc(
                     .map(|mut g| handle_left_button_up(&mut g, &mut st, (pt.x, pt.y)))
                     .unwrap_or(MouseDownOutcome::Handled)
             });
+            // 先复位拖拽态再 ReleaseCapture()，防止同步 WM_CAPTURECHANGED 干扰（对照 main #580）
+            if unsafe { GetCapture() } == hwnd { unsafe { let _ = ReleaseCapture(); } }
             dispatch_mouse_action_outcome(hwnd, outcome, (pt.x, pt.y));
+            LRESULT(0)
+        }
+        WM_CAPTURECHANGED | WM_CANCELMODE => {
+            if is_capture_overlay_active()
+                && (msg == WM_CANCELMODE || HWND(lparam.0 as *mut _) != hwnd)
+            {
+                let changed = INTERACTION_STATE.with(|s| {
+                    let mut st = s.borrow_mut();
+                    CaptureOverlayMultiMonitor::global()
+                        .lock()
+                        .ok()
+                        .is_some_and(|mut g| cancel_or_finalize_capture_loss(&mut g, &mut st))
+                });
+                if changed {
+                    render_capture_overlay_frame();
+                    sync_shortcut_hint_for_current_state();
+                    update_capture_cursor_now();
+                }
+            }
             LRESULT(0)
         }
         WM_RBUTTONUP => {
@@ -1981,6 +1929,8 @@ pub(super) fn sync_recording_shortcut_hint(rec_state: RecordState, sel_rect: Rec
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::capture::inplace_translate_flow::InPlaceTranslateMode;
+    use t3k_capture_markup::PointI;
     use t3k_screen_selector::ScreenRect;
 
     #[test]

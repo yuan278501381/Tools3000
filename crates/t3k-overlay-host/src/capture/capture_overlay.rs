@@ -362,6 +362,7 @@ impl CaptureOverlayMultiMonitor {
         self.loupe_toast_until_ms = 0;
         self.modeless_base_rect = None;
         self.scene.lifecycle = OverlayLifecycleState::Selecting;
+        self.scene.dragging = false;
         self.scene.is_markup_tool_active = false;
         self.scene.has_custom_toolbar_pos = false;
         self.scene.is_dragging_toolbar = false;
@@ -428,7 +429,10 @@ impl CaptureOverlayMultiMonitor {
         self.active_tool = Some(self.preferences.current_tool);
         self.active = true;
         self.scene.lifecycle = OverlayLifecycleState::Selected;
+        self.scene.dragging = false;
+        self.scene.is_dragging_toolbar = false;
         self.scene.is_markup_tool_active = true;
+        self.locked_toolbar_anchor = None;
         self.collage.reset();
         self.set_active_popup(ActiveCapturePopup::None);
         mark_window_visible(
@@ -732,6 +736,8 @@ impl CaptureOverlayMultiMonitor {
         self.translate_session = None;
         self.text_replace_session = None;
         self.scene.modeless_pin_edit = false;
+        self.scene.dragging = false;
+        self.scene.is_dragging_toolbar = false;
         self.modeless_base_rect = None;
         self.locked_toolbar_anchor = None;
         self.saved_selection_before_invert = None;
