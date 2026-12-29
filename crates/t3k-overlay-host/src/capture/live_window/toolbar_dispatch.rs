@@ -478,6 +478,7 @@ pub fn handle_toolbar_invoke(id: usize) {
             render_capture_overlay_frame();
         }
         31 => {
+            let mut decoded_list: Vec<String> = Vec::new();
             let decoded_text = extract_selected_capture_image()
                 .map(|(_sel, img)| {
                     let bgra = img.convert_to(PixelFormat::Bgra8Straight);
@@ -492,11 +493,8 @@ pub fn handle_toolbar_invoke(id: usize) {
                         OverlayI18n::global()
                             .tr("未在选区内识别到二维码", "No QR code found in selection")
                     } else {
-                        codes
-                            .into_iter()
-                            .map(|c| c.text)
-                            .collect::<Vec<_>>()
-                            .join("\n")
+                        decoded_list = codes.into_iter().map(|c| c.text).collect();
+                        decoded_list.join("\n")
                     }
                 })
                 .unwrap_or_else(|| {
@@ -504,6 +502,8 @@ pub fn handle_toolbar_invoke(id: usize) {
                         .tr("未在选区内识别到二维码", "No QR code found in selection")
                 });
             if let Ok(mut g) = CaptureOverlayMultiMonitor::global().lock() {
+                g.qr_chip_results = decoded_list;
+                g.qr_chip_active_idx = 0;
                 g.set_active_popup(ActiveCapturePopup::QrResultPopup(QrResultPopupState {
                     rect: PopupRect::default(),
                     decoded_text,

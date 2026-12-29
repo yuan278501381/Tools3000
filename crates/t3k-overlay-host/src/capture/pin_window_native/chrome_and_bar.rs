@@ -161,18 +161,18 @@ fn legacy_floating_btn_tooltip(idx: usize) -> String {
 
 pub(crate) fn compute_floating_bar_dimensions(ui_scale: f32) -> (i32, i32) {
     let pad_x = (6.0 * ui_scale).round();
-    let btn_sz = (28.0 * ui_scale).round();
+    let btn_sz = (24.0 * ui_scale).round();
     let gap = (3.0 * ui_scale).round();
     let sep_w = (9.0 * ui_scale).round();
     let bar_w = (pad_x * 2.0 + btn_sz * (LEGACY_FLOATING_BTNS.len() as f32) + gap * 9.0 + sep_w)
         .round() as i32;
-    let bar_h = (38.0 * ui_scale).round() as i32;
+    let bar_h = (32.0 * ui_scale).round() as i32;
     (bar_w, bar_h)
 }
 
 fn compute_legacy_button_rects(total_w: f32, bar_h: f32, scale: f32, rtl: bool) -> (Vec<RectF>, f32) {
     let pad_x = (6.0 * scale).round();
-    let btn_sz = (28.0 * scale).round();
+    let btn_sz = (24.0 * scale).round();
     let gap = (3.0 * scale).round();
     let sep_w = (9.0 * scale).round();
     let btn_y = ((bar_h - btn_sz) * 0.5).max(2.0);
@@ -559,10 +559,10 @@ pub(crate) fn build_floating_bar_items(
     let i18n = OverlayI18n::global();
     let mode = inst.resolve_floating_bar_mode();
     let pad_x = (6.0 * scale).round();
-    let btn_sz = (28.0 * scale).round();
+    let btn_sz = (24.0 * scale).round();
     let gap = (3.0 * scale).round();
     let sep_w = (9.0 * scale).round();
-    let bar_h = (38.0 * scale).round();
+    let bar_h = (32.0 * scale).round();
     let btn_y = ((bar_h - btn_sz) * 0.5).max(2.0);
 
     let mut raw_items: Vec<(FloatingBarItemLayout, f32)> = Vec::new();
@@ -969,6 +969,41 @@ pub(crate) fn build_floating_bar_items(
                 FloatingBarCmd::TrCancel,
                 VectorIconId::ActionClose,
                 i18n.tr("取消改字 (Esc)", "Cancel Text Replace (Esc)"),
+                false,
+                true,
+            );
+        }
+        PinFloatingBarKind::InlineAnnotationToolbar => {
+            push_icon(
+                &mut raw_items,
+                FloatingBarCmd::Annotate,
+                VectorIconId::ActionAnnotator,
+                i18n.tr("二次标注 (E)", "Annotate (E)"),
+                true,
+                false,
+            );
+            push_div(&mut raw_items);
+            push_icon(
+                &mut raw_items,
+                FloatingBarCmd::Copy,
+                VectorIconId::ActionCopy,
+                i18n.tr("复制贴图 (Ctrl+C)", "Copy Pin (Ctrl+C)"),
+                false,
+                false,
+            );
+            push_icon(
+                &mut raw_items,
+                FloatingBarCmd::Save,
+                VectorIconId::ActionSave,
+                i18n.tr("保存图片 (Ctrl+S)", "Save Image (Ctrl+S)"),
+                false,
+                false,
+            );
+            push_icon(
+                &mut raw_items,
+                FloatingBarCmd::Close,
+                VectorIconId::ActionClose,
+                i18n.tr("关闭贴图 (Esc)", "Close Pin (Esc)"),
                 false,
                 true,
             );

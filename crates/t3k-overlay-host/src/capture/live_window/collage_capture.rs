@@ -738,7 +738,7 @@ pub fn draw_collage_capture_d2d(
         if let Ok(border_br) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(palette.accent), None) }
         {
             unsafe {
-                rt.DrawRectangle(&rect_f_to_d2d(local_rc), &border_br, 1.8 * scale, None);
+                rt.DrawRectangle(&rect_f_to_d2d(local_rc), &border_br, 1.0 * scale, None);
             }
         }
     };
@@ -750,13 +750,16 @@ pub fn draw_collage_capture_d2d(
         reveal_rect(collage.draft(bounds));
     }
 
-    // 3. 每个区域左上角 1..24 序号微晶徽章
+    // 3. 每个区域左上角 1..24 序号微晶徽章（1:1 对齐 main:CaptureCollageRenderer.cpp 曜石微晶底 + 纯白字号）
     for (idx, r) in collage.regions.iter().enumerate() {
         let bx = (r.left - bounds.left) as f32 + 4.0 * scale;
         let by = (r.top - bounds.top) as f32 + 4.0 * scale;
         let badge_rc = RectF::from_xywh(bx, by, 24.0 * scale, 22.0 * scale);
         if let Ok(bg_br) = unsafe {
-            rt.CreateSolidColorBrush(&color_to_d2d(palette.accent.with_alpha(0.92)), None)
+            rt.CreateSolidColorBrush(
+                &color_to_d2d(t3k_graphics::CaptureHudPalette::LOUPE_INFO_BG),
+                None,
+            )
         } {
             unsafe {
                 rt.FillRoundedRectangle(&rounded_rect(rect_f_to_d2d(badge_rc), 6.0 * scale), &bg_br);
@@ -767,8 +770,8 @@ pub fn draw_collage_capture_d2d(
             rt,
             &format!("{}", idx + 1),
             badge_rc,
-            palette.on_accent,
-            11.8,
+            t3k_graphics::CaptureHudPalette::LOUPE_PRIMARY_TEXT,
+            12.0 * scale,
             TextWeight::Bold,
             TextAlign::Center,
             TextParaAlign::Center,

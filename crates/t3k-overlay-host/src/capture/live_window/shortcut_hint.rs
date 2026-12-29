@@ -1,44 +1,52 @@
-//! 快捷键微晶提示卡 `Tools3000_ShortcutHintOverlay` (`shortcut_hint.rs`)。
+//! 左下角黑曜石快捷键指引面板 `Tools3000_ShortcutHintOverlay` (`shortcut_hint.rs`)。
 //!
-//! 1:1 对照 `ShortcutHintOverlay.cpp` & `ShortcutHintStyle.h`：
-//! - 10 种上下文 (`CaptureSelecting`, `CaptureDragging`, `CaptureSelected`, `CaptureMarking`,
-//!   `CaptureMarkingNumber`, `CaptureEditingText`, `RecordSelecting`, `ScrollCapture`,
-//!   `Recording`, `RecordingPaused`)；
-//! - 默认单行曜石墨微晶胶囊 + 右侧 `?` 展开徽章（点击或按 `?`/`F1` 展开双列速查矩阵）；
-//! - 支持 Soft/Hard 障碍物避让（避开选区/主副工具栏/尺寸 HUD），光标 `< 24 DIP` 自动幽灵淡化
-//!   (`alpha = 30`) 防遮挡底层元素；
-//! - 全量键帽与文案接入 `OverlayI18n::global()` 16 语种词典与 RTL 镜像；
-//! - 导出 `CLASS_SHORTCUT_HINT_OVERLAY` 并向 `toast_and_queue::ShortcutHintOverlay` 提供统一委托接口。
+//! 1:1 复刻 `main:src/capture/ShortcutHintOverlay.cpp` & `ShortcutHintStyle.h`：
+//! - **默认左下角停靠**（8 候选优先序：左下 -> 左上 -> 右下 -> 右上 -> 底中 -> 顶中 -> 左中 -> 右中 +
+//!   障碍物边缘动态候选位 + 迟滞防抖）；
+//! - **Obsidian Ink 黑曜石高定体系**：3~4 层柔和外阴影（浅色桌面 0.85x / 深色桌面 1.15x）、
+//!   `#0B0D11 @ 0.90` 纯黑底板、外层暗黑收敛轮廓 + 内层 1px 清脆微白高光边、深炭黑微凸键帽（带物理底暗棱
+//!   `kShortcutKeyBevel`）、1:1 精确物理字号（Compact `14.0/14.5 * scale`，Expanded `15.0/15.5 * scale`）
+//!   + DirectWrite 精准测宽；
+//! - 折叠态：条目间 `1.6*scale` 微白小圆点分隔 + 右端 1px 竖线 + 微晶芯片 `[?] 全部快捷键`（窄屏自动省略中间次要项
+//!   并退化为 `[?] 全部`）；
+//! - 展开态：双栏 Bento 网格 + 1px 中间竖分隔线 + 底部 1px 水平分隔线 + 居中微晶芯片 `[?] 收起为极简条`；
+//! - 分级透视让路：Hard 障碍物仍相交时 `alpha = 0`（零黑灰雾气残影）；`#509` 过滤合成光标盒防止胶囊逃逸，
+//!   光标 `< 24 DIP` 或局部 Soft 重叠降为 `alpha = 30`；全屏 Soft 选区 (`is_global_coverage_obstacle`) 恒定 `alpha = 255`；
+//! - 联动 `/capture/showShortcutHints` 配置开关（为 `false` 自动隐藏），退出隐藏自动复位 `expanded = false`。
 
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use t3k_graphics::{
-    CaptureHudPalette, ColorF, PointF, RectF, RectI, ShortcutHintMetrics,
-};
+use t3k_graphics::{CaptureHudPalette, ColorF, PointF, RectF, RectI, ShortcutHintMetrics};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
-use windows::Win32::Graphics::Direct2D::ID2D1RenderTarget;
+use windows::Win32::Graphics::Direct2D::{D2D1_ELLIPSE, ID2D1RenderTarget};
 use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, DestroyWindow, GetCursorPos, HTCLIENT, HTTRANSPARENT, IDC_ARROW, SW_HIDE,
-    SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetLayeredWindowAttributes, SetWindowPos,
-    ShowWindow, LWA_ALPHA, WM_CLOSE, WM_DESTROY, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST,
+    DefWindowProcW, DestroyWindow, GetCursorPos, HTCLIENT, HTTRANSPARENT, IDC_ARROW, LWA_ALPHA,
+    SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetLayeredWindowAttributes,
+    SetWindowPos, ShowWindow, WM_CLOSE, WM_DESTROY, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST,
 };
+use windows_numerics::Vector2;
 
+use crate::capture::live_window::hud_size::measure_hud_text_width;
 use crate::native_win::{
-    color_to_d2d, draw_themed_text_with_options_d2d, ensure_layered_popup_window,
-    hide_native_window, make_backdrop_query, present_layered_glass_d2d_window,
-    rect_f_to_d2d, TextDrawOptions,
+    TextDrawOptions, color_to_d2d, draw_themed_text_with_options_d2d, ensure_layered_popup_window,
+    hide_native_window, present_layered_d2d_window, rect_f_to_d2d, with_overlay_gfx,
 };
 use crate::overlay_i18n::OverlayI18n;
 use crate::render::d2d::{SharedGraphics, TextAlign, TextParaAlign, TextWeight, rounded_rect};
-use crate::theme_sync::OverlayThemeHub;
 
 pub const CLASS_SHORTCUT_HINT_OVERLAY: &str = "Tools3000_ShortcutHintOverlay";
 
 const GHOST_FADE_DISTANCE_DIP: f32 = 24.0;
+const HIDDEN_LAYERED_ALPHA: u8 = 0;
 const GHOST_FADE_ALPHA: u8 = 30;
-const NORMAL_HINT_ALPHA: u8 = 242;
+const OPAQUE_LAYERED_ALPHA: u8 = 255;
+
+// Obsidian Ink 右端/页脚微晶芯片色值（1:1 对齐 CaptureHudPalette.h）
+const TOGGLE_CHIP_BG: ColorF = ColorF::rgba(1.0, 1.0, 1.0, 0.10);
+const TOGGLE_CHIP_BORDER: ColorF = ColorF::rgba(1.0, 1.0, 1.0, 0.20);
+const TOGGLE_CHIP_TEXT: ColorF = ColorF::rgba(1.0, 1.0, 1.0, 0.96);
 
 static HINT_HWND: AtomicIsize = AtomicIsize::new(0);
 static HINT_EXPANDED: AtomicBool = AtomicBool::new(false);
@@ -85,12 +93,43 @@ struct HintRuntimeState {
     rect: RectI,
     toggle_chip_local: RectF,
     ui_scale: f32,
-    ghost_faded: bool,
+    obstacles: Vec<ShortcutObstacle>,
+    current_alpha: u8,
 }
 
 fn hint_state() -> &'static Mutex<HintRuntimeState> {
     static INST: OnceLock<Mutex<HintRuntimeState>> = OnceLock::new();
     INST.get_or_init(|| Mutex::new(HintRuntimeState::default()))
+}
+
+/// 查询当前显示中的快捷键提示卡屏幕外框（供 Size HUD / Loupe 互相避让）。
+pub fn current_shortcut_hint_rect() -> RectF {
+    if HINT_HWND.load(Ordering::Acquire) == 0 {
+        return RectF::default();
+    }
+    hint_state()
+        .lock()
+        .ok()
+        .filter(|st| st.current_alpha > 0 && st.rect.width() > 0 && st.rect.height() > 0)
+        .map(|st| st.rect.to_rect_f())
+        .unwrap_or_default()
+}
+
+/// 读取沙箱配置 `/capture/showShortcutHints`（默认 `true`，1:1 对齐 `ShortcutHintOverlay.cpp:1690`）。
+pub fn is_shortcut_hints_enabled_in_config() -> bool {
+    let ns = t3k_isolation::RuntimeNamespace::from_env();
+    let app_dir = t3k_system::resolve_app_data_directory(&ns).path;
+    let cfg_path = app_dir.join("config").join("config.json");
+    let Ok(raw) = std::fs::read_to_string(cfg_path) else {
+        return true;
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return true;
+    };
+    val.get("capture")
+        .and_then(|c| c.get("showShortcutHints"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true)
 }
 
 pub fn context_supports_expand(ctx: ShortcutHintContext) -> bool {
@@ -116,6 +155,7 @@ pub fn header_title_for_context(ctx: ShortcutHintContext) -> String {
     }
 }
 
+/// 1:1 复刻 `main:ShortcutHintOverlay.cpp::compactItemsFor` 全部 10 上下文极简单行词条。
 pub fn compact_items_for_context(ctx: ShortcutHintContext) -> Vec<ShortcutHintItem> {
     let i18n = OverlayI18n::global();
     match ctx {
@@ -134,7 +174,8 @@ pub fn compact_items_for_context(ctx: ShortcutHintContext) -> Vec<ShortcutHintIt
         ShortcutHintContext::CaptureSelected => vec![
             ShortcutHintItem { key: "Enter".into(), label: i18n.tr("复制并保存", "Copy & save") },
             ShortcutHintItem { key: "WASD".into(), label: i18n.tr("1px 微调", "1px nudge") },
-            ShortcutHintItem { key: "[ / ]".into(), label: i18n.tr("圆角", "Corner Radius") },
+            ShortcutHintItem { key: i18n.tr("Ctrl+框外拖", "Ctrl+Drag"), label: i18n.tr("拼图", "Collage") },
+            ShortcutHintItem { key: "[ / ]".into(), label: i18n.tr("圆角", "Radius") },
             ShortcutHintItem { key: "Esc".into(), label: i18n.tr("退出", "Exit") },
         ],
         ShortcutHintContext::CaptureMarking => vec![
@@ -150,55 +191,114 @@ pub fn compact_items_for_context(ctx: ShortcutHintContext) -> Vec<ShortcutHintIt
             ShortcutHintItem { key: "Esc".into(), label: i18n.tr("退出", "Exit") },
         ],
         ShortcutHintContext::CaptureEditingText => vec![
-            ShortcutHintItem { key: "Ctrl+Enter".into(), label: i18n.tr("确认", "Confirm") },
-            ShortcutHintItem { key: i18n.tr("滚轮", "Wheel"), label: i18n.tr("字号", "Size") },
-            ShortcutHintItem { key: "Esc".into(), label: i18n.tr("取消", "Cancel") },
+            ShortcutHintItem { key: "Enter".into(), label: i18n.tr("换行", "Newline") },
+            ShortcutHintItem { key: "Ctrl+Enter".into(), label: i18n.tr("完成", "Done") },
+            ShortcutHintItem { key: "Esc".into(), label: i18n.tr("退出", "Exit") },
         ],
         ShortcutHintContext::RecordSelecting => vec![
             ShortcutHintItem { key: i18n.tr("拖拽", "Drag"), label: i18n.tr("框选", "Select") },
-            ShortcutHintItem { key: "Enter".into(), label: i18n.tr("录制", "Start") },
-            ShortcutHintItem { key: "Esc".into(), label: i18n.tr("取消", "Cancel") },
+            ShortcutHintItem { key: "Space".into(), label: i18n.tr("平移", "Pan") },
+            ShortcutHintItem { key: "Enter".into(), label: i18n.tr("确认", "Confirm") },
+            ShortcutHintItem { key: "Esc".into(), label: i18n.tr("退出", "Exit") },
         ],
         ShortcutHintContext::ScrollCapture => vec![
-            ShortcutHintItem { key: i18n.tr("滚轮", "Wheel"), label: i18n.tr("滚动", "Scroll") },
+            ShortcutHintItem { key: "Space".into(), label: i18n.tr("暂停", "Pause") },
+            ShortcutHintItem { key: "↑↓←→".into(), label: i18n.tr("平移抓帧", "Pan") },
             ShortcutHintItem { key: "Enter".into(), label: i18n.tr("完成", "Done") },
             ShortcutHintItem { key: "Esc".into(), label: i18n.tr("取消", "Cancel") },
         ],
         ShortcutHintContext::Recording => vec![
+            ShortcutHintItem { key: "Ctrl+Shift+P".into(), label: i18n.tr("暂停录制", "Pause") },
             ShortcutHintItem { key: "Alt+Shift+R".into(), label: i18n.tr("停止并保存", "Stop and save") },
-            ShortcutHintItem { key: "Pause".into(), label: i18n.tr("暂停", "Pause") },
         ],
         ShortcutHintContext::RecordingPaused => vec![
-            ShortcutHintItem { key: "Pause".into(), label: i18n.tr("继续", "Resume") },
+            ShortcutHintItem { key: "Ctrl+Shift+P".into(), label: i18n.tr("继续录制", "Resume") },
             ShortcutHintItem { key: "Alt+Shift+R".into(), label: i18n.tr("停止并保存", "Stop and save") },
         ],
     }
 }
 
+/// 1:1 复刻 `main:ShortcutHintOverlay.cpp::itemsFor` 全部 10 上下文完整展开词条。
 pub fn expanded_items_for_context(ctx: ShortcutHintContext) -> Vec<ShortcutHintItem> {
     let i18n = OverlayI18n::global();
     match ctx {
         ShortcutHintContext::CaptureSelecting => vec![
-            ShortcutHintItem { key: i18n.tr("拖拽", "Drag"), label: i18n.tr("拖拽框选区域", "Drag Region Selection") },
+            ShortcutHintItem { key: i18n.tr("拖拽", "Drag"), label: i18n.tr("框选区域", "Select area") },
             ShortcutHintItem { key: i18n.tr("单击", "Click"), label: i18n.tr("智能选窗", "Auto window") },
-            ShortcutHintItem { key: "Tab / Wheel".into(), label: i18n.tr("元素吸附", "Element Snap") },
-            ShortcutHintItem { key: "WASD".into(), label: i18n.tr("1px 微调", "1px nudge") },
-            ShortcutHintItem { key: "C".into(), label: i18n.tr("复制", "Copy") },
-            ShortcutHintItem { key: "Shift".into(), label: i18n.tr("切换格式", "Fmt") },
-            ShortcutHintItem { key: "Space".into(), label: i18n.tr("平移", "Pan") },
-            ShortcutHintItem { key: "Esc".into(), label: i18n.tr("退出", "Exit") },
+            ShortcutHintItem { key: i18n.tr("Tab / 滚轮", "Tab / Wheel"), label: i18n.tr("切换窗口层级", "Window hierarchy") },
+            ShortcutHintItem { key: "WASD".into(), label: i18n.tr("1px 像素微调", "1px cursor nudge") },
+            ShortcutHintItem { key: "C".into(), label: i18n.tr("复制色值 (C / K)", "Copy color (C / K)") },
+            ShortcutHintItem { key: "Shift".into(), label: i18n.tr("单按切换色制", "Tap to cycle format") },
+            ShortcutHintItem { key: "Space".into(), label: i18n.tr("按住平移", "Hold to pan") },
+            ShortcutHintItem { key: "Ctrl+A / Esc".into(), label: i18n.tr("全屏 / 退出", "Full screen / Exit") },
+        ],
+        ShortcutHintContext::CaptureDragging => vec![
+            ShortcutHintItem { key: "W/A/S/D".into(), label: i18n.tr("移动鼠标光标", "Move cursor") },
+            ShortcutHintItem { key: "Shift / Tab".into(), label: i18n.tr("切换吸附 / 辅助微调", "Toggle snap / nudge") },
+            ShortcutHintItem { key: "Space".into(), label: i18n.tr("按住平移选区", "Hold to pan") },
+            ShortcutHintItem { key: "Esc".into(), label: i18n.tr("取消", "Cancel") },
         ],
         ShortcutHintContext::CaptureSelected => vec![
             ShortcutHintItem { key: "Enter".into(), label: i18n.tr("复制并保存", "Copy & save") },
-            ShortcutHintItem { key: "WASD".into(), label: i18n.tr("1px 微调", "1px nudge") },
-            ShortcutHintItem { key: "Shift+WASD".into(), label: i18n.tr("微调", "Nudge") },
-            ShortcutHintItem { key: "Space".into(), label: i18n.tr("平移", "Pan") },
-            ShortcutHintItem { key: "1..9".into(), label: i18n.tr("标注工具", "Annotation Tool") },
-            ShortcutHintItem { key: "Ctrl+Z / Y".into(), label: i18n.tr("撤销", "Undo") },
-            ShortcutHintItem { key: "[ / ]".into(), label: i18n.tr("圆角", "Corner Radius") },
-            ShortcutHintItem { key: "Esc".into(), label: i18n.tr("退出", "Exit") },
+            ShortcutHintItem { key: i18n.tr("Ctrl+框外拖动", "Ctrl+Drag outside"), label: i18n.tr("多区拼图", "Collage") },
+            ShortcutHintItem { key: "O".into(), label: i18n.tr("提取文字 (OCR)", "Extract text (OCR)") },
+            ShortcutHintItem { key: "I".into(), label: i18n.tr("原位翻译", "Translate in-place") },
+            ShortcutHintItem { key: "Q".into(), label: i18n.tr("识别二维码", "Scan QR code") },
+            ShortcutHintItem { key: "P".into(), label: i18n.tr("贴图置顶", "Pin to screen") },
+            ShortcutHintItem { key: "L".into(), label: i18n.tr("开始长截图", "Scrolling capture") },
+            ShortcutHintItem { key: "Ctrl+S".into(), label: i18n.tr("另存为", "Save as") },
+            ShortcutHintItem { key: "Ctrl+C".into(), label: i18n.tr("复制到剪贴板", "Copy to clipboard") },
+            ShortcutHintItem { key: "WASD".into(), label: i18n.tr("1px 微调移动", "1px nudge") },
+            ShortcutHintItem { key: "Shift+WASD".into(), label: i18n.tr("尺寸微调", "Resize") },
+            ShortcutHintItem { key: "[ / ]".into(), label: i18n.tr("圆角调节", "Corner radius") },
+            ShortcutHintItem { key: "C / K".into(), label: i18n.tr("吸取像素色", "Pick pixel color") },
+            ShortcutHintItem { key: i18n.tr("右键 / Esc", "R-Click / Esc"), label: i18n.tr("重选 / 退出", "Reselect / Exit") },
         ],
-        _ => compact_items_for_context(ctx),
+        ShortcutHintContext::CaptureMarking => vec![
+            ShortcutHintItem { key: i18n.tr("滚轮 / + -", "Wheel / + -"), label: i18n.tr("调节笔触粗细", "Stroke width") },
+            ShortcutHintItem { key: "Shift".into(), label: i18n.tr("约束正圆 / 45°", "Snap 0°/45°/90°") },
+            ShortcutHintItem { key: "1 ~ 7".into(), label: i18n.tr("切换预设画笔色", "Preset colors") },
+            ShortcutHintItem { key: "Ctrl+Z / Y".into(), label: i18n.tr("撤销 / 重做", "Undo / Redo") },
+            ShortcutHintItem { key: "Delete".into(), label: i18n.tr("删除选中标注", "Delete element") },
+            ShortcutHintItem { key: "Esc".into(), label: i18n.tr("退出当前工具", "Exit current tool") },
+        ],
+        ShortcutHintContext::CaptureMarkingNumber => vec![
+            ShortcutHintItem { key: i18n.tr("单击", "Click"), label: i18n.tr("放置序号徽章", "Place badge") },
+            ShortcutHintItem { key: i18n.tr("按住拖拽", "Drag"), label: i18n.tr("引出指示箭头", "Leader arrow") },
+            ShortcutHintItem { key: "[ / ]".into(), label: i18n.tr("递减 / 递增序号", "Number - / +") },
+            ShortcutHintItem { key: "+ / -".into(), label: i18n.tr("缩放序号尺寸", "Scale badge") },
+            ShortcutHintItem { key: "Ctrl+Z".into(), label: i18n.tr("撤销上一步", "Undo") },
+            ShortcutHintItem { key: "Esc".into(), label: i18n.tr("退出序号模式", "Exit step mode") },
+        ],
+        ShortcutHintContext::CaptureEditingText => vec![
+            ShortcutHintItem { key: "Enter".into(), label: i18n.tr("插入换行", "Insert newline") },
+            ShortcutHintItem { key: "Ctrl+Enter".into(), label: i18n.tr("完成文本编辑", "Finish editing") },
+            ShortcutHintItem { key: i18n.tr("Ctrl+A / 拖拽", "Ctrl+A / Drag"), label: i18n.tr("选中文本片段", "Select text") },
+            ShortcutHintItem { key: "Ctrl+C / V".into(), label: i18n.tr("复制 / 粘贴", "Copy / Paste") },
+            ShortcutHintItem { key: "Esc".into(), label: i18n.tr("退出编辑", "Exit editing") },
+        ],
+        ShortcutHintContext::RecordSelecting => vec![
+            ShortcutHintItem { key: i18n.tr("拖拽", "Drag"), label: i18n.tr("框选录制区域", "Select area") },
+            ShortcutHintItem { key: i18n.tr("Tab / 滚轮", "Tab / Wheel"), label: i18n.tr("切换窗口层级", "Window hierarchy") },
+            ShortcutHintItem { key: "WASD".into(), label: i18n.tr("1px 像素微调", "1px nudge") },
+            ShortcutHintItem { key: "Space".into(), label: i18n.tr("按住平移", "Hold to pan") },
+            ShortcutHintItem { key: "Ctrl+A".into(), label: i18n.tr("全屏录制区域", "Full screen") },
+            ShortcutHintItem { key: "Enter".into(), label: i18n.tr("确认录制区域", "Confirm area") },
+            ShortcutHintItem { key: "Shift+1~5".into(), label: i18n.tr("锁定宽高比例", "Aspect ratio") },
+            ShortcutHintItem { key: i18n.tr("右键 / Esc", "R-Click / Esc"), label: i18n.tr("重选 / 退出", "Reselect / Exit") },
+        ],
+        ShortcutHintContext::ScrollCapture => vec![
+            ShortcutHintItem { key: "Space".into(), label: i18n.tr("暂停自动滚动", "Pause auto-scroll") },
+            ShortcutHintItem { key: "↑↓←→".into(), label: i18n.tr("方向键平移抓帧", "Arrow keys pan & capture") },
+            ShortcutHintItem { key: "P".into(), label: i18n.tr("完成并贴图", "Finish and pin") },
+            ShortcutHintItem { key: "Ctrl+S".into(), label: i18n.tr("完成并另存为", "Finish and save as") },
+            ShortcutHintItem { key: "Ctrl+C".into(), label: i18n.tr("完成并复制", "Finish and copy") },
+            ShortcutHintItem { key: "Enter".into(), label: i18n.tr("完成长截图", "Finish capture") },
+            ShortcutHintItem { key: "Esc".into(), label: i18n.tr("取消", "Cancel") },
+        ],
+        ShortcutHintContext::Recording | ShortcutHintContext::RecordingPaused => {
+            compact_items_for_context(ctx)
+        }
     }
 }
 
@@ -211,107 +311,389 @@ pub fn is_cursor_near_hint(rect: RectI, cursor: (i32, i32), scale: f32) -> bool 
         && cursor.1 <= rect.bottom + pad
 }
 
+/// `#509` 过滤合成光标避让盒（鼠标移动仅驱动近场淡隐，绝不驱赶胶囊满屏逃逸）。
+pub fn is_synthetic_cursor_obstacle(
+    obs: &ShortcutObstacle,
+    cursor: Option<(i32, i32)>,
+    scale: f32,
+) -> bool {
+    let Some((cx, cy)) = cursor else {
+        return false;
+    };
+    if obs.priority != ShortcutAvoidPriority::Hard {
+        return false;
+    }
+    let w = obs.rect.width();
+    let h = obs.rect.height();
+    if w <= 0.0 || h <= 0.0 || (w - h).abs() > 4.0 {
+        return false;
+    }
+    let s = scale.max(1.0);
+    let min_half = (54.0 * s).max(40.0);
+    let max_half = 80.0 * s;
+    let half = w * 0.5;
+    if half < min_half || half > max_half {
+        return false;
+    }
+    let ox = (obs.rect.left + obs.rect.right) * 0.5;
+    let oy = (obs.rect.top + obs.rect.bottom) * 0.5;
+    let tol = (8.0 * s).max(8.0);
+    (ox - cx as f32).abs() <= tol && (oy - cy as f32).abs() <= tol
+}
+
+/// 判定 Soft 障碍物是否覆盖工作区全部 4 角（全屏截图/最大化窗口/全屏录屏选区豁免，恒保 `alpha=255`）。
+pub fn is_global_coverage_obstacle(
+    obs_rect: RectF,
+    work: RectI,
+    hud_w: i32,
+    hud_h: i32,
+    scale: f32,
+) -> bool {
+    let margin = (ShortcutHintMetrics::BASE_SCREEN_MARGIN * scale.max(1.0)).round();
+    let corners = [
+        RectF::from_xywh(work.left as f32 + margin, work.bottom as f32 - hud_h as f32 - margin, hud_w as f32, hud_h as f32),
+        RectF::from_xywh(work.left as f32 + margin, work.top as f32 + margin, hud_w as f32, hud_h as f32),
+        RectF::from_xywh(work.right as f32 - hud_w as f32 - margin, work.bottom as f32 - hud_h as f32 - margin, hud_w as f32, hud_h as f32),
+        RectF::from_xywh(work.right as f32 - hud_w as f32 - margin, work.top as f32 + margin, hud_w as f32, hud_h as f32),
+    ];
+    corners.iter().all(|c| c.intersection_area(obs_rect) > 0.0)
+}
+
+/// 1:1 复刻 `main:ShortcutHintOverlay.cpp::resolveLayeredAlpha` 三级透视让路策略。
+pub fn resolve_layered_alpha(
+    hud_bounds: RectI,
+    work: RectI,
+    obstacles: &[ShortcutObstacle],
+    cursor: Option<(i32, i32)>,
+    scale: f32,
+) -> u8 {
+    let hf = hud_bounds.to_rect_f();
+    // 1. 最高优先级：与任意真实 Hard 浮层（工具栏/侧边栏/弹窗/放大镜/尺寸栏）仍相交 -> alpha = 0 零残影让路
+    for obs in obstacles {
+        if obs.priority != ShortcutAvoidPriority::Hard || !obs.rect.is_valid() {
+            continue;
+        }
+        if is_synthetic_cursor_obstacle(obs, cursor, scale) {
+            continue;
+        }
+        if hf.intersection_area(obs.rect) > 0.0 {
+            return HIDDEN_LAYERED_ALPHA;
+        }
+    }
+    // 2. 次优先级：光标进入 24 DIP 近场缓冲带 -> alpha = 30 轻透视
+    if let Some(pt) = cursor
+        && is_cursor_near_hint(hud_bounds, pt, scale)
+    {
+        return GHOST_FADE_ALPHA;
+    }
+    // 3. 第三优先级：仅对局部 Soft 选区残余重叠降为 30，全屏选区豁免恒定 255
+    let hw = hud_bounds.width();
+    let hh = hud_bounds.height();
+    for obs in obstacles {
+        if obs.priority != ShortcutAvoidPriority::Soft || !obs.rect.is_valid() {
+            continue;
+        }
+        if is_global_coverage_obstacle(obs.rect, work, hw, hh, scale) {
+            continue;
+        }
+        if hf.intersection_area(obs.rect) > 0.0 {
+            return GHOST_FADE_ALPHA;
+        }
+    }
+    OPAQUE_LAYERED_ALPHA
+}
+
+/// 1:1 复刻 `main:ShortcutHintOverlay.cpp:1050-1155` 左下角首选 8 候选位 + 动态边避让 + 迟滞防抖。
 fn resolve_avoidant_placement(
     w: i32,
     h: i32,
     work: RectI,
     obstacles: &[ShortcutObstacle],
+    cursor: Option<(i32, i32)>,
     scale: f32,
+    prev_rect: Option<RectI>,
 ) -> RectI {
-    let margin = (ShortcutHintMetrics::BASE_SCREEN_MARGIN * scale).round() as i32;
-    let cx = work.left + (work.width() - w) / 2;
-    let candidates = [
-        // 1. 底部居中（默认最顺手）
-        RectI::new(cx, work.bottom - h - margin, cx + w, work.bottom - margin),
-        // 2. 左下角
-        RectI::new(work.left + margin, work.bottom - h - margin, work.left + margin + w, work.bottom - margin),
-        // 3. 右下角
-        RectI::new(work.right - w - margin, work.bottom - h - margin, work.right - margin, work.bottom - margin),
-        // 4. 顶部居中
-        RectI::new(cx, work.top + margin, cx + w, work.top + margin + h),
-        // 5. 左上角
-        RectI::new(work.left + margin, work.top + margin, work.left + margin + w, work.top + margin + h),
+    let margin = (ShortcutHintMetrics::BASE_SCREEN_MARGIN * scale.max(1.0)).round() as i32;
+    let clamped_w = w.min((work.width() - margin * 2).max(120));
+    let clamped_h = h.min((work.height() - margin * 2).max(40));
+
+    let left_x = work.left + margin;
+    let right_x = (work.right - clamped_w - margin).max(left_x);
+    let center_x = (work.left + (work.width() - clamped_w) / 2).clamp(left_x, right_x);
+    let top_y = work.top + margin;
+    let bottom_y = (work.bottom - clamped_h - margin).max(top_y);
+    let center_y = (work.top + (work.height() - clamped_h) / 2).clamp(top_y, bottom_y);
+
+    // 1:1 首选顺序：1.左下 -> 2.左上 -> 3.右下 -> 4.右上 -> 5.底中 -> 6.顶中 -> 7.左中 -> 8.右中
+    let mut candidates = vec![
+        RectI::new(left_x, bottom_y, left_x + clamped_w, bottom_y + clamped_h),
+        RectI::new(left_x, top_y, left_x + clamped_w, top_y + clamped_h),
+        RectI::new(right_x, bottom_y, right_x + clamped_w, bottom_y + clamped_h),
+        RectI::new(right_x, top_y, right_x + clamped_w, top_y + clamped_h),
+        RectI::new(center_x, bottom_y, center_x + clamped_w, bottom_y + clamped_h),
+        RectI::new(center_x, top_y, center_x + clamped_w, top_y + clamped_h),
+        RectI::new(left_x, center_y, left_x + clamped_w, center_y + clamped_h),
+        RectI::new(right_x, center_y, right_x + clamped_w, center_y + clamped_h),
     ];
 
-    let mut best = candidates[0];
-    let mut best_penalty = f32::MAX;
-    for cand in candidates {
+    // 过滤 #509 合成光标盒与全屏 Soft 选区
+    let effective: Vec<ShortcutObstacle> = obstacles
+        .iter()
+        .copied()
+        .filter(|obs| {
+            if !obs.rect.is_valid() {
+                return false;
+            }
+            if is_synthetic_cursor_obstacle(obs, cursor, scale) {
+                return false;
+            }
+            if obs.priority == ShortcutAvoidPriority::Soft
+                && is_global_coverage_obstacle(obs.rect, work, clamped_w, clamped_h, scale)
+            {
+                return false;
+            }
+            true
+        })
+        .collect();
+
+    // 障碍物四边动态推开候选位（避免 8 个固定角都被占据时被迫与工具栏相交）
+    let gap = (12.0 * scale.max(1.0)).round() as i32;
+    for obs in &effective {
+        if obs.priority != ShortcutAvoidPriority::Hard {
+            continue;
+        }
+        let oy_above = (obs.rect.top.floor() as i32 - clamped_h - gap).clamp(top_y, bottom_y);
+        let oy_below = (obs.rect.bottom.ceil() as i32 + gap).clamp(top_y, bottom_y);
+        let ox_left = (obs.rect.left.floor() as i32 - clamped_w - gap).clamp(left_x, right_x);
+        let ox_right = (obs.rect.right.ceil() as i32 + gap).clamp(left_x, right_x);
+        candidates.push(RectI::new(left_x, oy_above, left_x + clamped_w, oy_above + clamped_h));
+        candidates.push(RectI::new(left_x, oy_below, left_x + clamped_w, oy_below + clamped_h));
+        candidates.push(RectI::new(ox_right, bottom_y, ox_right + clamped_w, bottom_y + clamped_h));
+        candidates.push(RectI::new(ox_left, bottom_y, ox_left + clamped_w, bottom_y + clamped_h));
+    }
+
+    let score = |cand: RectI, rank: usize| -> f32 {
         let cf = cand.to_rect_f();
-        let mut penalty = 0.0f32;
-        for obs in obstacles {
+        let mut hard_overlap = 0.0f32;
+        let mut soft_overlap = 0.0f32;
+        for obs in &effective {
             let area = cf.intersection_area(obs.rect);
             if area > 0.0 {
-                let mult = match obs.priority {
-                    ShortcutAvoidPriority::Hard => 100.0,
-                    ShortcutAvoidPriority::Soft => 1.0,
-                };
-                penalty += area * mult;
+                match obs.priority {
+                    ShortcutAvoidPriority::Hard => hard_overlap += area,
+                    ShortcutAvoidPriority::Soft => soft_overlap += area,
+                }
             }
         }
-        if penalty < best_penalty {
-            best_penalty = penalty;
+        let mut total = hard_overlap * 100.0 + soft_overlap + (rank as f32) * 18.0;
+        // 迟滞防抖：若前一次锚点位于同工作区且几乎重合，给予稳定性减免
+        if let Some(prev) = prev_rect
+            && (prev.left - cand.left).abs() <= 4
+            && (prev.top - cand.top).abs() <= 4
+        {
+            total -= 24.0;
+        }
+        total
+    };
+
+    let mut best = candidates[0];
+    let mut best_score = f32::MAX;
+    for (rank, cand) in candidates.into_iter().enumerate() {
+        let s = score(cand, rank);
+        if s < best_score {
+            best_score = s;
             best = cand;
-            if penalty <= 0.0 {
-                break;
-            }
         }
     }
     best
 }
 
-fn approx_hint_label_width(label: &str, scale: f32) -> f32 {
-    label
-        .chars()
-        .map(|c| if c.is_ascii() { 7.6 } else { 13.0 })
+fn measure_text_or_fallback(
+    gfx: Option<&SharedGraphics>,
+    text: &str,
+    font_px: f32,
+    weight: TextWeight,
+) -> f32 {
+    if let Some(g) = gfx {
+        return measure_hud_text_width(g, text, font_px, weight, None);
+    }
+    text.chars()
+        .map(|c| if c.is_ascii() { 0.56 * font_px } else { 0.96 * font_px })
         .sum::<f32>()
-        * scale
-        + 4.0 * scale
+        + 2.0
 }
 
-pub(crate) fn measure_compact_size(items: &[ShortcutHintItem], show_toggle: bool, scale: f32) -> (i32, i32) {
+fn compute_compact_layout_metrics(
+    gfx: Option<&SharedGraphics>,
+    items: &[ShortcutHintItem],
+    show_toggle: bool,
+    max_work_w: f32,
+    scale: f32,
+) -> (Vec<(ShortcutHintItem, f32, f32)>, Option<(String, f32, f32)>, i32, i32) {
+    let i18n = OverlayI18n::global();
+    let key_font = ShortcutHintMetrics::COMPACT_KEY_FONT * scale;
+    let lbl_font = ShortcutHintMetrics::COMPACT_LABEL_FONT * scale;
+    let key_pad_x = ShortcutHintMetrics::COMPACT_KEY_PAD_X * scale;
+    let key_min_w = ShortcutHintMetrics::COMPACT_KEY_MIN_WIDTH * scale;
+    let lbl_gap = ShortcutHintMetrics::COMPACT_LABEL_GAP * scale;
+    let item_gap = ShortcutHintMetrics::COMPACT_ITEM_GAP * scale;
     let pad_x = ShortcutHintMetrics::COMPACT_PAD_X * scale;
     let pad_y = ShortcutHintMetrics::COMPACT_PAD_Y * scale;
     let key_h = ShortcutHintMetrics::COMPACT_KEY_HEIGHT * scale;
-    let mut total_w = pad_x * 2.0;
-    for (idx, item) in items.iter().enumerate() {
-        if idx > 0 {
-            total_w += ShortcutHintMetrics::COMPACT_ITEM_GAP * scale;
+    let shadow_pad = ShortcutHintMetrics::COMPACT_SHADOW_PADDING * scale;
+    let toggle_gap = ShortcutHintMetrics::COMPACT_TOGGLE_GAP * scale;
+    let chip_pad_x = ShortcutHintMetrics::COMPACT_CHIP_PAD_X * scale;
+
+    let measure_item = |it: &ShortcutHintItem| -> (ShortcutHintItem, f32, f32) {
+        let kw = (measure_text_or_fallback(gfx, &it.key, key_font, TextWeight::Bold) + key_pad_x * 2.0)
+            .max(key_min_w);
+        let lw = measure_text_or_fallback(gfx, &it.label, lbl_font, TextWeight::SemiBold) + 2.0 * scale;
+        (it.clone(), kw, lw)
+    };
+
+    let mut measured: Vec<(ShortcutHintItem, f32, f32)> = items.iter().map(measure_item).collect();
+    let q_w = (measure_text_or_fallback(gfx, "?", key_font, TextWeight::Bold) + 10.0 * scale)
+        .max(20.0 * scale);
+
+    let full_toggle_lbl = i18n.tr("全部快捷键", "All shortcuts");
+    let short_toggle_lbl = i18n.tr("全部", "All");
+    let mut toggle_lbl = full_toggle_lbl;
+
+    let calc_total_card_w = |list: &[(ShortcutHintItem, f32, f32)], t_lbl: &str| -> (f32, f32) {
+        let mut w = pad_x * 2.0;
+        for (i, (_, kw, lw)) in list.iter().enumerate() {
+            if i > 0 {
+                w += item_gap;
+            }
+            w += *kw + lbl_gap + *lw;
         }
-        let kw = ((item.key.chars().count() as f32) * 8.0 + ShortcutHintMetrics::COMPACT_KEY_PAD_X * 2.0)
-            .max(ShortcutHintMetrics::COMPACT_KEY_MIN_WIDTH)
-            * scale;
-        let lw = approx_hint_label_width(&item.label, scale);
-        total_w += kw + ShortcutHintMetrics::COMPACT_LABEL_GAP * scale + lw;
+        let mut chip_w = 0.0;
+        if show_toggle {
+            let tlw = measure_text_or_fallback(gfx, t_lbl, lbl_font, TextWeight::SemiBold) + 2.0 * scale;
+            chip_w = chip_pad_x * 2.0 + q_w + 5.0 * scale + tlw;
+            w += toggle_gap * 2.0 + 1.0 * scale + chip_w;
+        }
+        (w, chip_w)
+    };
+
+    let max_card_w = (max_work_w - ShortcutHintMetrics::BASE_SCREEN_MARGIN * 2.0 * scale - shadow_pad * 2.0)
+        .max(260.0 * scale);
+    let (mut card_w, mut chip_w) = calc_total_card_w(&measured, &toggle_lbl);
+
+    // 窄屏自愈：1) 芯片先退化为「? 全部」；2) 仍超宽则省略中间次要项，保留首尾核心操作
+    if show_toggle && card_w > max_card_w {
+        toggle_lbl = short_toggle_lbl;
+        (card_w, chip_w) = calc_total_card_w(&measured, &toggle_lbl);
     }
-    if show_toggle {
-        total_w += ShortcutHintMetrics::COMPACT_TOGGLE_GAP * scale + 28.0 * scale;
+    while card_w > max_card_w && measured.len() > 2 {
+        let remove_idx = measured.len() - 2;
+        measured.remove(remove_idx);
+        (card_w, chip_w) = calc_total_card_w(&measured, &toggle_lbl);
     }
-    let w = (total_w + ShortcutHintMetrics::COMPACT_SHADOW_PADDING * 2.0 * scale).ceil() as i32;
-    let h = (key_h + pad_y * 2.0 + ShortcutHintMetrics::COMPACT_SHADOW_PADDING * 2.0 * scale).ceil() as i32;
-    (w.max(220), h.max(42))
+
+    let toggle_spec = show_toggle.then_some((toggle_lbl, q_w, chip_w));
+    let total_w = (card_w + shadow_pad * 2.0).ceil() as i32;
+    let total_h = (key_h + pad_y * 2.0 + shadow_pad * 2.0).ceil() as i32;
+    (measured, toggle_spec, total_w.max(220), total_h.max(46))
 }
 
-fn measure_expanded_size(items: &[ShortcutHintItem], scale: f32) -> (i32, i32) {
-    let cols = if items.len() >= ShortcutHintMetrics::TWO_COLUMN_MIN_ITEMS { 2 } else { 1 };
-    let rows = items.len().div_ceil(cols);
-    let col_w = 248.0 * scale;
-    let row_h = (ShortcutHintMetrics::BASE_KEY_HEIGHT + ShortcutHintMetrics::BASE_ROW_GAP) * scale;
+fn compute_expanded_layout_metrics(
+    gfx: Option<&SharedGraphics>,
+    items: &[ShortcutHintItem],
+    show_toggle: bool,
+    scale: f32,
+) -> (Vec<(ShortcutHintItem, f32, f32)>, usize, f32, f32, f32, i32, i32) {
+    let key_font = ShortcutHintMetrics::BASE_KEY_FONT * scale;
+    let lbl_font = ShortcutHintMetrics::BASE_LABEL_FONT * scale;
+    let key_pad_x = ShortcutHintMetrics::BASE_KEY_HORIZONTAL_PADDING * scale;
+    let key_min_w = ShortcutHintMetrics::BASE_KEY_MIN_WIDTH * scale;
+    let lbl_gap = ShortcutHintMetrics::BASE_LABEL_GAP * scale;
+    let col_gap = ShortcutHintMetrics::BASE_COLUMN_GAP * scale;
     let pad_x = ShortcutHintMetrics::BASE_HORIZONTAL_PADDING * scale;
     let pad_y = ShortcutHintMetrics::BASE_VERTICAL_PADDING * scale;
-    let hdr_h = (ShortcutHintMetrics::BASE_HEADER_HEIGHT + ShortcutHintMetrics::BASE_HEADER_BOTTOM_GAP) * scale;
-    let footer_h = 34.0 * scale;
-    let w = (pad_x * 2.0
-        + (cols as f32) * col_w
-        + ((cols - 1) as f32) * ShortcutHintMetrics::BASE_COLUMN_GAP * scale
-        + ShortcutHintMetrics::BASE_SHADOW_PADDING * 2.0 * scale)
-        .ceil() as i32;
-    let h = (pad_y * 2.0
-        + hdr_h
-        + (rows as f32) * row_h
-        + footer_h
-        + ShortcutHintMetrics::BASE_SHADOW_PADDING * 2.0 * scale)
-        .ceil() as i32;
-    (w.max(320), h.max(160))
+    let key_h = ShortcutHintMetrics::BASE_KEY_HEIGHT * scale;
+    let row_gap = ShortcutHintMetrics::BASE_ROW_GAP * scale;
+    let shadow_pad = ShortcutHintMetrics::BASE_SHADOW_PADDING * scale;
+
+    let measured: Vec<(ShortcutHintItem, f32, f32)> = items
+        .iter()
+        .map(|it| {
+            let kw = (measure_text_or_fallback(gfx, &it.key, key_font, TextWeight::Bold) + key_pad_x)
+                .clamp(key_min_w, 156.0 * scale);
+            let lw = measure_text_or_fallback(gfx, &it.label, lbl_font, TextWeight::SemiBold)
+                + 4.0 * scale;
+            (it.clone(), kw, lw)
+        })
+        .collect();
+
+    let cols = if measured.len() >= ShortcutHintMetrics::TWO_COLUMN_MIN_ITEMS {
+        2
+    } else {
+        1
+    };
+    let rows = measured.len().div_ceil(cols);
+
+    let mut max_key_col0 = key_min_w;
+    let mut max_lbl_col0 = 80.0 * scale;
+    let mut max_key_col1 = key_min_w;
+    let mut max_lbl_col1 = 80.0 * scale;
+    for (idx, (_, kw, lw)) in measured.iter().enumerate() {
+        if cols == 2 && idx >= rows {
+            max_key_col1 = max_key_col1.max(*kw);
+            max_lbl_col1 = max_lbl_col1.max(*lw);
+        } else {
+            max_key_col0 = max_key_col0.max(*kw);
+            max_lbl_col0 = max_lbl_col0.max(*lw);
+        }
+    }
+
+    let col0_w = max_key_col0 + lbl_gap + max_lbl_col0;
+    let col1_w = if cols == 2 {
+        max_key_col1 + lbl_gap + max_lbl_col1
+    } else {
+        0.0
+    };
+    let card_w = pad_x * 2.0 + col0_w + if cols == 2 { col_gap + col1_w } else { 0.0 };
+    let grid_h = if rows == 0 {
+        0.0
+    } else {
+        (rows as f32) * key_h + ((rows - 1) as f32) * row_gap
+    };
+    let footer_h = if show_toggle {
+        14.0 * scale + ShortcutHintMetrics::COMPACT_CHIP_HEIGHT * scale + 10.0 * scale
+    } else {
+        0.0
+    };
+    let card_h = pad_y * 2.0 + grid_h + footer_h;
+
+    let total_w = (card_w + shadow_pad * 2.0).ceil() as i32;
+    let total_h = (card_h + shadow_pad * 2.0).ceil() as i32;
+    (
+        measured,
+        cols,
+        max_key_col0,
+        col0_w,
+        max_key_col1,
+        total_w.max(320),
+        total_h.max(120),
+    )
+}
+
+pub(crate) fn measure_compact_size(
+    items: &[ShortcutHintItem],
+    show_toggle: bool,
+    scale: f32,
+) -> (i32, i32) {
+    let mut out = (260, 48);
+    let _ = with_overlay_gfx(|gfx| {
+        let (_, _, w, h) = compute_compact_layout_metrics(Some(gfx), items, show_toggle, 1920.0 * scale, scale);
+        out = (w, h);
+    });
+    if out == (260, 48) {
+        let (_, _, w, h) = compute_compact_layout_metrics(None, items, show_toggle, 1920.0 * scale, scale);
+        out = (w, h);
+    }
+    out
 }
 
 /// 在目标显示器与避让障碍物约束下显示或刷新 `Tools3000_ShortcutHintOverlay`。
@@ -321,6 +703,11 @@ pub fn show_shortcut_hint_context(
     ui_scale: f32,
     obstacles: &[ShortcutObstacle],
 ) {
+    if !is_shortcut_hints_enabled_in_config() {
+        hide_shortcut_hint_window();
+        return;
+    }
+
     let scale = ui_scale.clamp(0.85, 6.0);
     let expanded = HINT_EXPANDED.load(Ordering::Acquire) && context_supports_expand(ctx);
     let items = if expanded {
@@ -328,16 +715,65 @@ pub fn show_shortcut_hint_context(
     } else {
         compact_items_for_context(ctx)
     };
-    let (w, h) = if expanded {
-        measure_expanded_size(&items, scale)
-    } else {
-        measure_compact_size(&items, context_supports_expand(ctx), scale)
-    };
-    let placed = resolve_avoidant_placement(w, h, work_area, obstacles, scale);
+    if items.is_empty() {
+        hide_shortcut_hint_window();
+        return;
+    }
+
+    let show_toggle = context_supports_expand(ctx);
+    let mut size_wh = (0, 0);
+    let _ = with_overlay_gfx(|gfx| {
+        size_wh = if expanded {
+            let (_, _, _, _, _, w, h) =
+                compute_expanded_layout_metrics(Some(gfx), &items, show_toggle, scale);
+            (w, h)
+        } else {
+            let (_, _, w, h) = compute_compact_layout_metrics(
+                Some(gfx),
+                &items,
+                show_toggle,
+                work_area.width().max(320) as f32,
+                scale,
+            );
+            (w, h)
+        };
+    });
+    if size_wh.0 <= 0 {
+        size_wh = if expanded {
+            let (_, _, _, _, _, w, h) =
+                compute_expanded_layout_metrics(None, &items, show_toggle, scale);
+            (w, h)
+        } else {
+            let (_, _, w, h) = compute_compact_layout_metrics(
+                None,
+                &items,
+                show_toggle,
+                work_area.width().max(320) as f32,
+                scale,
+            );
+            (w, h)
+        };
+    }
 
     let mut cur_pt = POINT::default();
-    let _ = unsafe { GetCursorPos(&mut cur_pt) };
-    let ghost_faded = is_cursor_near_hint(placed, (cur_pt.x, cur_pt.y), scale);
+    let has_cur = unsafe { GetCursorPos(&mut cur_pt) }.is_ok();
+    let cursor_opt = has_cur.then_some((cur_pt.x, cur_pt.y));
+
+    let prev_rect = hint_state()
+        .lock()
+        .ok()
+        .filter(|st| st.rect.width() > 0 && st.work_area == work_area)
+        .map(|st| st.rect);
+    let placed = resolve_avoidant_placement(
+        size_wh.0,
+        size_wh.1,
+        work_area,
+        obstacles,
+        cursor_opt,
+        scale,
+        prev_rect,
+    );
+    let alpha = resolve_layered_alpha(placed, work_area, obstacles, cursor_opt, scale);
 
     if let Ok(mut st) = hint_state().lock() {
         st.context = Some(ctx);
@@ -345,17 +781,11 @@ pub fn show_shortcut_hint_context(
         st.work_area = work_area;
         st.rect = placed;
         st.ui_scale = scale;
-        st.ghost_faded = ghost_faded;
+        st.obstacles = obstacles.to_vec();
+        st.current_alpha = alpha;
     }
 
-    let _ = present_hint_window(
-        placed,
-        scale,
-        expanded,
-        Some(ctx),
-        &items,
-        ghost_faded,
-    );
+    let _ = present_hint_window(placed, scale, expanded, Some(ctx), &items, alpha);
 }
 
 /// 兼容 `toast_and_queue::ShortcutHintOverlay` 委托接口：显示自定义组合键提示胶囊。
@@ -371,35 +801,45 @@ pub fn show_custom_shortcut_hint(combo: &str, description: &str, work_area: Rect
     };
     let items = vec![item.clone()];
     let (w, h) = measure_compact_size(&items, false, scale);
-    let placed = resolve_avoidant_placement(w, h, work_area, &[], scale);
+    let placed = resolve_avoidant_placement(w, h, work_area, &[], None, scale, None);
     if let Ok(mut st) = hint_state().lock() {
         st.context = None;
         st.custom_override = Some(item);
         st.work_area = work_area;
         st.rect = placed;
         st.ui_scale = scale;
-        st.ghost_faded = false;
+        st.obstacles.clear();
+        st.current_alpha = OPAQUE_LAYERED_ALPHA;
     }
-    let _ = present_hint_window(placed, scale, false, None, &items, false);
+    let _ = present_hint_window(placed, scale, false, None, &items, OPAQUE_LAYERED_ALPHA);
     (placed, HINT_HWND.load(Ordering::Acquire) as usize)
 }
 
-/// 刷新光标幽灵淡化透明态（< 24 DIP 时平滑降至 `alpha = 30`）。
+/// 刷新光标近场幽灵淡化透明态（Hard 撞车保持 `alpha=0`；光标 `< 24 DIP` 降至 `alpha=30`；否则回满 `255`）。
 pub fn update_shortcut_hint_cursor_fade(cursor: (i32, i32)) {
     let raw = HINT_HWND.load(Ordering::Acquire);
     if raw == 0 {
         return;
     }
-    let mut changed = None;
-    if let Ok(mut st) = hint_state().lock() {
-        let near = is_cursor_near_hint(st.rect, cursor, st.ui_scale);
-        if near != st.ghost_faded {
-            st.ghost_faded = near;
-            changed = Some(near);
+    let next_alpha = {
+        let Ok(mut st) = hint_state().lock() else {
+            return;
+        };
+        let target = resolve_layered_alpha(
+            st.rect,
+            st.work_area,
+            &st.obstacles,
+            Some(cursor),
+            st.ui_scale,
+        );
+        if target != st.current_alpha {
+            st.current_alpha = target;
+            Some(target)
+        } else {
+            None
         }
-    }
-    if let Some(near) = changed {
-        let alpha = if near { GHOST_FADE_ALPHA } else { NORMAL_HINT_ALPHA };
+    };
+    if let Some(alpha) = next_alpha {
         unsafe {
             let _ = SetLayeredWindowAttributes(HWND(raw as *mut _), Default::default(), alpha, LWA_ALPHA);
         }
@@ -412,13 +852,19 @@ pub fn toggle_shortcut_hint_expanded() {
     let snapshot = hint_state()
         .lock()
         .ok()
-        .and_then(|st| st.context.map(|c| (c, st.work_area, st.ui_scale)));
-    if let Some((ctx, work, scale)) = snapshot {
-        show_shortcut_hint_context(ctx, work, scale, &[]);
+        .and_then(|st| st.context.map(|c| (c, st.work_area, st.ui_scale, st.obstacles.clone())));
+    if let Some((ctx, work, scale, obs)) = snapshot {
+        show_shortcut_hint_context(ctx, work, scale, &obs);
     }
 }
 
 pub fn hide_shortcut_hint_window() {
+    // 1:1 对齐 main:2131：隐藏退出时自动复位为极简单行胶囊态，避免下次截图残留大卡片
+    HINT_EXPANDED.store(false, Ordering::Release);
+    if let Ok(mut st) = hint_state().lock() {
+        st.obstacles.clear();
+        st.current_alpha = 0;
+    }
     let raw = HINT_HWND.load(Ordering::Acquire);
     if raw != 0 {
         hide_native_window("shortcut_hint_overlay", raw as usize);
@@ -426,6 +872,7 @@ pub fn hide_shortcut_hint_window() {
 }
 
 pub fn destroy_shortcut_hint_window() {
+    HINT_EXPANDED.store(false, Ordering::Release);
     let raw = HINT_HWND.swap(0, Ordering::AcqRel);
     if raw != 0 {
         unsafe {
@@ -434,6 +881,7 @@ pub fn destroy_shortcut_hint_window() {
     }
 }
 
+/// 1:1 复刻 `main:ShortcutHintOverlay.cpp::render` Obsidian Ink 黑曜石高定绘制（兼容 `visual_snapshot.rs` 签名）。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_shortcut_hint_scene_d2d(
     gfx: &SharedGraphics,
@@ -447,10 +895,9 @@ pub(crate) fn draw_shortcut_hint_scene_d2d(
     items: &[ShortcutHintItem],
 ) -> RectF {
     let is_rtl = OverlayI18n::global().is_rtl();
-    let title = ctx.map(header_title_for_context).unwrap_or_default();
     let show_toggle = ctx.is_some_and(context_supports_expand);
     let i18n = OverlayI18n::global();
-    let collapse_lbl = i18n.tr("收起为极简条", "Compact view");
+    let is_hc = palette.is_high_contrast;
     let mut computed_toggle_rc = RectF::default();
 
     let pad = if expanded {
@@ -458,40 +905,111 @@ pub(crate) fn draw_shortcut_hint_scene_d2d(
     } else {
         ShortcutHintMetrics::COMPACT_SHADOW_PADDING
     } * scale;
-    let card_rc = RectF::new(pad, pad, w - pad, h - pad);
+    let card_rc = RectF::new(pad, pad, (w - pad).max(pad + 1.0), (h - pad).max(pad + 1.0));
     let card_r = if expanded {
         ShortcutHintMetrics::BASE_CORNER_RADIUS * scale
     } else {
         ShortcutHintMetrics::COMPACT_CORNER_RADIUS * scale
     };
 
-    let (bg_col, bd_col, key_bg, key_bd, key_fg, lbl_fg) = if palette.is_high_contrast {
-        (
-            palette.panel_bg,
-            palette.panel_border,
-            palette.chip_bg,
-            palette.chip_border,
-            palette.chip_text,
-            palette.primary_text,
-        )
-    } else {
-        (
-            CaptureHudPalette::SHORTCUT_PANEL_BG,
-            CaptureHudPalette::SHORTCUT_PANEL_BORDER,
-            CaptureHudPalette::SHORTCUT_KEY_BG,
-            CaptureHudPalette::SHORTCUT_KEY_BORDER,
-            CaptureHudPalette::SHORTCUT_KEY_TEXT,
-            CaptureHudPalette::SHORTCUT_LABEL_TEXT,
-        )
-    };
+    // 1. 3~4 层柔和渐进外阴影（浅色桌面 0.85x / 深色桌面 1.15x）
+    if !is_hc {
+        let theme_shadow_scale = if palette.is_dark { 1.15 } else { 0.85 };
+        let compact_steps: [(f32, f32, f32); 3] = [
+            (1.0, 0.8, 0.11),
+            (2.2, 2.4, 0.065),
+            (3.6, 5.2, 0.032),
+        ];
+        let expanded_steps: [(f32, f32, f32); 4] = [
+            (1.2, 0.8, 0.10),
+            (2.5, 2.8, 0.060),
+            (4.5, 6.2, 0.034),
+            (6.5, 9.6, 0.018),
+        ];
+        let steps: &[(f32, f32, f32)] = if expanded {
+            &expanded_steps
+        } else {
+            &compact_steps
+        };
+        for &(dy, exp, alpha) in steps {
+            let a = (alpha * theme_shadow_scale).clamp(0.0, 0.45);
+            if let Ok(sh_br) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(ColorF::rgba(0.0, 0.0, 0.0, a)), None) } {
+                let e = exp * scale;
+                let s_rc = RectF::new(
+                    card_rc.left - e,
+                    card_rc.top - e + dy * scale,
+                    card_rc.right + e,
+                    card_rc.bottom + e + dy * scale,
+                );
+                unsafe {
+                    rt.FillRoundedRectangle(&rounded_rect(rect_f_to_d2d(s_rc), card_r + e), &sh_br);
+                }
+            }
+        }
+    }
 
-    if let Ok(bg) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(bg_col), None) }
-        && let Ok(bd) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(bd_col), None) }
-    {
-        let rr = rounded_rect(rect_f_to_d2d(card_rc), card_r);
+    // 2. Obsidian Ink 纯黑底板 + 双层刃口边（外层暗黑轮廓 + 内层 1px 清脆微白高光描边）
+    let (bg_col, outer_bd_col, inner_bd_col, key_bg, key_bevel, key_bd, key_fg, lbl_fg, div_col) =
+        if is_hc {
+            (
+                palette.panel_bg,
+                palette.panel_border,
+                palette.panel_border,
+                palette.chip_bg,
+                ColorF::TRANSPARENT,
+                palette.chip_border,
+                palette.chip_text,
+                palette.primary_text,
+                palette.divider,
+            )
+        } else {
+            (
+                CaptureHudPalette::SHORTCUT_PANEL_BG,
+                CaptureHudPalette::SHORTCUT_PANEL_OUTER_BORDER,
+                CaptureHudPalette::SHORTCUT_PANEL_BORDER,
+                CaptureHudPalette::SHORTCUT_KEY_BG,
+                CaptureHudPalette::SHORTCUT_KEY_BEVEL,
+                CaptureHudPalette::SHORTCUT_KEY_BORDER,
+                CaptureHudPalette::SHORTCUT_KEY_TEXT,
+                CaptureHudPalette::SHORTCUT_LABEL_TEXT,
+                CaptureHudPalette::SHORTCUT_DIVIDER,
+            )
+        };
+
+    if let Ok(bg) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(bg_col), None) } {
         unsafe {
-            rt.FillRoundedRectangle(&rr, &bg);
-            rt.DrawRoundedRectangle(&rr, &bd, 1.0, None);
+            rt.FillRoundedRectangle(&rounded_rect(rect_f_to_d2d(card_rc), card_r), &bg);
+        }
+    }
+    if !is_hc
+        && let Ok(obd) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(outer_bd_col), None) }
+    {
+        let off = 0.5 * scale;
+        let out_rc = RectF::new(
+            card_rc.left - off,
+            card_rc.top - off,
+            card_rc.right + off,
+            card_rc.bottom + off,
+        );
+        unsafe {
+            rt.DrawRoundedRectangle(&rounded_rect(rect_f_to_d2d(out_rc), card_r + off), &obd, 1.0 * scale, None);
+        }
+    }
+    if let Ok(ibd) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(inner_bd_col), None) } {
+        let inset = 0.5 * scale;
+        let in_rc = RectF::new(
+            card_rc.left + inset,
+            card_rc.top + inset,
+            card_rc.right - inset,
+            card_rc.bottom - inset,
+        );
+        unsafe {
+            rt.DrawRoundedRectangle(
+                &rounded_rect(rect_f_to_d2d(in_rc), (card_r - inset).max(1.0)),
+                &ibd,
+                if is_hc { 1.5 } else { 1.0 * scale },
+                None,
+            );
         }
     }
 
@@ -503,37 +1021,49 @@ pub(crate) fn draw_shortcut_hint_scene_d2d(
     };
 
     if !expanded {
-        let cy = (card_rc.top + card_rc.bottom) * 0.5;
+        // 3A. Compact 默认极简单行黑曜石胶囊
+        let key_font = ShortcutHintMetrics::COMPACT_KEY_FONT * scale;
+        let lbl_font = ShortcutHintMetrics::COMPACT_LABEL_FONT * scale;
         let key_h = ShortcutHintMetrics::COMPACT_KEY_HEIGHT * scale;
+        let key_r = ShortcutHintMetrics::COMPACT_KEY_CORNER_RADIUS * scale;
+        let lbl_gap = ShortcutHintMetrics::COMPACT_LABEL_GAP * scale;
+        let item_gap = ShortcutHintMetrics::COMPACT_ITEM_GAP * scale;
+        let toggle_gap = ShortcutHintMetrics::COMPACT_TOGGLE_GAP * scale;
+        let cy = (card_rc.top + card_rc.bottom) * 0.5;
+
+        let (measured, toggle_spec, _, _) =
+            compute_compact_layout_metrics(Some(gfx), items, show_toggle, card_rc.width() + 200.0 * scale, scale);
+
         let mut x = if is_rtl {
             card_rc.right - ShortcutHintMetrics::COMPACT_PAD_X * scale
         } else {
             card_rc.left + ShortcutHintMetrics::COMPACT_PAD_X * scale
         };
+        let mut dot_xs: Vec<f32> = Vec::with_capacity(measured.len());
 
-        for (idx, item) in items.iter().enumerate() {
+        for (idx, (item, kw, lw)) in measured.iter().enumerate() {
             if idx > 0 {
-                let gap = ShortcutHintMetrics::COMPACT_ITEM_GAP * scale;
-                x += if is_rtl { -gap } else { gap };
+                let dot_x = if is_rtl {
+                    x - item_gap * 0.5
+                } else {
+                    x + item_gap * 0.5
+                };
+                dot_xs.push(dot_x);
+                x += if is_rtl { -item_gap } else { item_gap };
             }
-            let kw = ((item.key.chars().count() as f32) * 8.0
-                + ShortcutHintMetrics::COMPACT_KEY_PAD_X * 2.0)
-                .max(ShortcutHintMetrics::COMPACT_KEY_MIN_WIDTH)
-                * scale;
-            let lw = approx_hint_label_width(&item.label, scale);
-
             let key_rc = if is_rtl {
-                RectF::new(x - kw, cy - key_h * 0.5, x, cy + key_h * 0.5)
+                RectF::new(x - *kw, cy - key_h * 0.5, x, cy + key_h * 0.5)
             } else {
-                RectF::new(x, cy - key_h * 0.5, x + kw, cy + key_h * 0.5)
+                RectF::new(x, cy - key_h * 0.5, x + *kw, cy + key_h * 0.5)
             };
-            draw_keycap(gfx, rt, &item.key, key_rc, scale, key_bg, key_bd, key_fg);
+            draw_obsidian_keycap(
+                gfx, rt, &item.key, key_rc, key_r, key_font, scale, key_bg, key_bevel, key_bd, key_fg,
+            );
 
-            let lbl_gap = ShortcutHintMetrics::COMPACT_LABEL_GAP * scale;
             let lbl_rc = if is_rtl {
-                RectF::new(key_rc.left - lbl_gap - lw, card_rc.top, key_rc.left - lbl_gap, card_rc.bottom)
+                RectF::new(key_rc.left - lbl_gap - *lw - 2.0 * scale, key_rc.top, key_rc.left - lbl_gap, key_rc.bottom)
             } else {
-                RectF::new(key_rc.right + lbl_gap, card_rc.top, key_rc.right + lbl_gap + lw, card_rc.bottom)
+                RectF::new(key_rc.right + lbl_gap, key_rc.top, key_rc.right + lbl_gap + *lw + 2.0 * scale, key_rc.bottom)
             };
             draw_themed_text_with_options_d2d(
                 gfx,
@@ -541,121 +1071,314 @@ pub(crate) fn draw_shortcut_hint_scene_d2d(
                 &item.label,
                 lbl_rc,
                 lbl_fg,
-                12.0,
-                TextWeight::Medium,
+                lbl_font,
+                TextWeight::SemiBold,
                 if is_rtl { TextAlign::Trailing } else { TextAlign::Leading },
                 TextParaAlign::Center,
                 &opts,
             );
-
-            x = if is_rtl { lbl_rc.left } else { lbl_rc.right };
+            x = if is_rtl { key_rc.left - lbl_gap - *lw } else { key_rc.right + lbl_gap + *lw };
         }
 
-        if show_toggle {
-            let chip_sz = ShortcutHintMetrics::COMPACT_CHIP_HEIGHT * scale;
-            let toggle_rc = if is_rtl {
-                RectF::new(card_rc.left + 10.0 * scale, cy - chip_sz * 0.5, card_rc.left + 10.0 * scale + chip_sz, cy + chip_sz * 0.5)
-            } else {
-                RectF::new(card_rc.right - 10.0 * scale - chip_sz, cy - chip_sz * 0.5, card_rc.right - 10.0 * scale, cy + chip_sz * 0.5)
-            };
-            draw_keycap(gfx, rt, "?", toggle_rc, scale, key_bg, key_bd, key_fg);
-            computed_toggle_rc = toggle_rc;
-        }
-    } else {
-        let pad_x = ShortcutHintMetrics::BASE_HORIZONTAL_PADDING * scale;
-        let pad_y = ShortcutHintMetrics::BASE_VERTICAL_PADDING * scale;
-        let hdr_rc = RectF::new(
-            card_rc.left + pad_x,
-            card_rc.top + pad_y,
-            card_rc.right - pad_x,
-            card_rc.top + pad_y + ShortcutHintMetrics::BASE_HEADER_HEIGHT * scale,
-        );
-        draw_themed_text_with_options_d2d(
-            gfx,
-            rt,
-            &title,
-            hdr_rc,
-            lbl_fg,
-            13.5,
-            TextWeight::SemiBold,
-            if is_rtl { TextAlign::Trailing } else { TextAlign::Leading },
-            TextParaAlign::Center,
-            &opts,
-        );
-
-        let cols = if items.len() >= ShortcutHintMetrics::TWO_COLUMN_MIN_ITEMS { 2 } else { 1 };
-        let col_w = 248.0 * scale;
-        let col_gap = ShortcutHintMetrics::BASE_COLUMN_GAP * scale;
-        let row_h = (ShortcutHintMetrics::BASE_KEY_HEIGHT + ShortcutHintMetrics::BASE_ROW_GAP) * scale;
-        let key_h = ShortcutHintMetrics::BASE_KEY_HEIGHT * scale;
-        let grid_top = hdr_rc.bottom + ShortcutHintMetrics::BASE_HEADER_BOTTOM_GAP * scale;
-
-        for (idx, item) in items.iter().enumerate() {
-            let c = idx % cols;
-            let r = idx / cols;
-            let cy = grid_top + (r as f32) * row_h;
-            let key_w = ((item.key.chars().count() as f32) * 8.4 + 22.0)
-                .clamp(ShortcutHintMetrics::BASE_KEY_MIN_WIDTH, 118.0)
-                * scale;
-            if is_rtl {
-                let col_right = card_rc.right - pad_x - (c as f32) * (col_w + col_gap);
-                let col_left = col_right - col_w;
-                let key_rc = RectF::from_xywh(col_right - key_w, cy, key_w, key_h);
-                draw_keycap(gfx, rt, &item.key, key_rc, scale, key_bg, key_bd, key_fg);
-                draw_themed_text_with_options_d2d(
-                    gfx,
-                    rt,
-                    &item.label,
-                    RectF::new(col_left, cy, key_rc.left - 10.0 * scale, cy + key_h),
-                    lbl_fg,
-                    12.5,
-                    TextWeight::Medium,
-                    TextAlign::Trailing,
-                    TextParaAlign::Center,
-                    &opts,
-                );
-            } else {
-                let cx = card_rc.left + pad_x + (c as f32) * (col_w + col_gap);
-                let key_rc = RectF::from_xywh(cx, cy, key_w, key_h);
-                draw_keycap(gfx, rt, &item.key, key_rc, scale, key_bg, key_bd, key_fg);
-                draw_themed_text_with_options_d2d(
-                    gfx,
-                    rt,
-                    &item.label,
-                    RectF::new(key_rc.right + 10.0 * scale, cy, cx + col_w, cy + key_h),
-                    lbl_fg,
-                    12.5,
-                    TextWeight::Medium,
-                    TextAlign::Leading,
-                    TextParaAlign::Center,
-                    &opts,
-                );
+        // 条目间克制微白圆点分隔 (#FFFFFF @ 0.18, r = 1.6 * scale)
+        if let Ok(dot_br) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(div_col), None) } {
+            let dr = ShortcutHintMetrics::COMPACT_DOT_RADIUS * scale;
+            for dx in dot_xs {
+                unsafe {
+                    rt.FillEllipse(
+                        &D2D1_ELLIPSE {
+                            point: Vector2 { x: dx, y: cy },
+                            radiusX: dr,
+                            radiusY: dr,
+                        },
+                        &dot_br,
+                    );
+                }
             }
         }
 
-        let footer_rc = RectF::new(
-            card_rc.left + pad_x,
-            card_rc.bottom - pad_y - 24.0 * scale,
-            card_rc.right - pad_x,
-            card_rc.bottom - pad_y,
-        );
-        let footer_txt = format!("?  {collapse_lbl}");
-        draw_themed_text_with_options_d2d(
-            gfx,
-            rt,
-            &footer_txt,
-            footer_rc,
-            CaptureHudPalette::LOUPE_SECONDARY_TEXT,
-            11.8,
-            TextWeight::Medium,
-            TextAlign::Center,
-            TextParaAlign::Center,
-            &opts,
-        );
-        computed_toggle_rc = footer_rc;
+        // 右端 1px 竖线 + 微晶玻璃芯片「[?] 全部快捷键」
+        if let Some((t_lbl, q_w, chip_w)) = toggle_spec {
+            let chip_h = ShortcutHintMetrics::COMPACT_CHIP_HEIGHT * scale;
+            let div_x = if is_rtl {
+                x - toggle_gap
+            } else {
+                x + toggle_gap
+            };
+            if let Ok(div_br) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(div_col), None) } {
+                let dpad = 9.0 * scale;
+                unsafe {
+                    rt.DrawLine(
+                        Vector2 { x: div_x, y: card_rc.top + dpad },
+                        Vector2 { x: div_x, y: card_rc.bottom - dpad },
+                        &div_br,
+                        1.0 * scale,
+                        None,
+                    );
+                }
+            }
+
+            let chip_rc = if is_rtl {
+                let right = div_x - toggle_gap;
+                RectF::new((right - chip_w).max(card_rc.left + 8.0 * scale), cy - chip_h * 0.5, right, cy + chip_h * 0.5)
+            } else {
+                let left = div_x + toggle_gap;
+                RectF::new(left, cy - chip_h * 0.5, (left + chip_w).min(card_rc.right - 8.0 * scale), cy + chip_h * 0.5)
+            };
+            draw_toggle_chip(
+                gfx, rt, chip_rc, &t_lbl, q_w, key_font, lbl_font, scale, is_hc, is_rtl,
+                palette, key_bg, key_bevel, key_bd, key_fg,
+            );
+            computed_toggle_rc = chip_rc;
+        }
+    } else {
+        // 3B. Expanded 展开完整双栏 Bento 卡片（1:1 对齐 ShortcutHintOverlay.cpp:1990-2062）
+        let pad_x = ShortcutHintMetrics::BASE_HORIZONTAL_PADDING * scale;
+        let pad_y = ShortcutHintMetrics::BASE_VERTICAL_PADDING * scale;
+        let key_h = ShortcutHintMetrics::BASE_KEY_HEIGHT * scale;
+        let key_r = ShortcutHintMetrics::BASE_KEY_CORNER_RADIUS * scale;
+        let key_font = ShortcutHintMetrics::BASE_KEY_FONT * scale;
+        let lbl_font = ShortcutHintMetrics::BASE_LABEL_FONT * scale;
+        let lbl_gap = ShortcutHintMetrics::BASE_LABEL_GAP * scale;
+        let row_gap = ShortcutHintMetrics::BASE_ROW_GAP * scale;
+        let col_gap = ShortcutHintMetrics::BASE_COLUMN_GAP * scale;
+
+        let (measured, cols, max_key_col0, col0_w, max_key_col1, _, _) =
+            compute_expanded_layout_metrics(Some(gfx), items, show_toggle, scale);
+        let rows = measured.len().div_ceil(cols);
+        let grid_h = if rows == 0 {
+            0.0
+        } else {
+            (rows as f32) * key_h + ((rows - 1) as f32) * row_gap
+        };
+        let footer_div_y = card_rc.top + pad_y + grid_h + 12.0 * scale;
+
+        // 双栏中央 1px 竖向分隔线
+        if cols == 2
+            && let Ok(div_br) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(div_col), None) }
+        {
+            let col_div_x = card_rc.left + pad_x + col0_w + col_gap * 0.5;
+            let div_top = card_rc.top + pad_y + 2.0 * scale;
+            let div_bot = if show_toggle {
+                footer_div_y - 8.0 * scale
+            } else {
+                card_rc.bottom - pad_y - 2.0 * scale
+            };
+            if div_bot > div_top {
+                unsafe {
+                    rt.DrawLine(
+                        Vector2 { x: col_div_x, y: div_top },
+                        Vector2 { x: col_div_x, y: div_bot },
+                        &div_br,
+                        1.0 * scale,
+                        None,
+                    );
+                }
+            }
+        }
+
+        // 列优先排布（左栏前半，右栏后半，对齐 main 双栏扫描动线）
+        for (idx, (item, kw, lw)) in measured.iter().enumerate() {
+            let (col, row) = if cols == 2 {
+                if idx < rows {
+                    (0usize, idx)
+                } else {
+                    (1usize, idx - rows)
+                }
+            } else {
+                (0usize, idx)
+            };
+            let ry = card_rc.top + pad_y + (row as f32) * (key_h + row_gap);
+            let col_left = card_rc.left + pad_x + if col == 1 { col0_w + col_gap } else { 0.0 };
+            let key_slot_w = if col == 1 { max_key_col1 } else { max_key_col0 };
+
+            let key_rc = RectF::from_xywh(col_left, ry, *kw, key_h);
+            draw_obsidian_keycap(
+                gfx, rt, &item.key, key_rc, key_r, key_font, scale, key_bg, key_bevel, key_bd, key_fg,
+            );
+            let lbl_x = col_left + key_slot_w + lbl_gap;
+            let lbl_rc = RectF::new(lbl_x, ry, (lbl_x + *lw + 6.0 * scale).min(card_rc.right - pad_x), ry + key_h);
+            draw_themed_text_with_options_d2d(
+                gfx,
+                rt,
+                &item.label,
+                lbl_rc,
+                lbl_fg,
+                lbl_font,
+                TextWeight::SemiBold,
+                TextAlign::Leading,
+                TextParaAlign::Center,
+                &opts,
+            );
+        }
+
+        // 页脚 1px 水平分隔线 + 居中微晶芯片「[?] 收起为极简条」
+        if show_toggle {
+            if let Ok(div_br) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(div_col), None) } {
+                unsafe {
+                    rt.DrawLine(
+                        Vector2 { x: card_rc.left + pad_x, y: footer_div_y },
+                        Vector2 { x: card_rc.right - pad_x, y: footer_div_y },
+                        &div_br,
+                        1.0 * scale,
+                        None,
+                    );
+                }
+            }
+            let collapse_lbl = i18n.tr("收起为极简条", "Compact view");
+            let c_key_font = ShortcutHintMetrics::COMPACT_KEY_FONT * scale;
+            let c_lbl_font = ShortcutHintMetrics::COMPACT_LABEL_FONT * scale;
+            let q_w = (measure_hud_text_width(gfx, "?", c_key_font, TextWeight::Bold, None) + 10.0 * scale)
+                .max(20.0 * scale);
+            let tlw = measure_hud_text_width(gfx, &collapse_lbl, c_lbl_font, TextWeight::SemiBold, None)
+                + 4.0 * scale;
+            let chip_pad_x = ShortcutHintMetrics::COMPACT_CHIP_PAD_X * scale;
+            let chip_w = chip_pad_x * 2.0 + q_w + 5.0 * scale + tlw;
+            let chip_h = ShortcutHintMetrics::COMPACT_CHIP_HEIGHT * scale;
+            let chip_x = card_rc.left + (card_rc.width() - chip_w) * 0.5;
+            let chip_y = footer_div_y + 10.0 * scale;
+            let chip_rc = RectF::from_xywh(chip_x, chip_y, chip_w, chip_h);
+            draw_toggle_chip(
+                gfx, rt, chip_rc, &collapse_lbl, q_w, c_key_font, c_lbl_font, scale, is_hc, is_rtl,
+                palette, key_bg, key_bevel, key_bd, key_fg,
+            );
+            computed_toggle_rc = chip_rc;
+        }
     }
 
     computed_toggle_rc
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_toggle_chip(
+    gfx: &SharedGraphics,
+    rt: &ID2D1RenderTarget,
+    chip_rc: RectF,
+    label: &str,
+    q_w: f32,
+    key_font: f32,
+    lbl_font: f32,
+    scale: f32,
+    is_hc: bool,
+    is_rtl: bool,
+    palette: &t3k_graphics::ThemePalette,
+    key_bg: ColorF,
+    key_bevel: ColorF,
+    key_bd: ColorF,
+    key_fg: ColorF,
+) {
+    let chip_r = ShortcutHintMetrics::COMPACT_CHIP_CORNER_RADIUS * scale;
+    let bg_col = if is_hc { palette.chip_bg } else { TOGGLE_CHIP_BG };
+    let bd_col = if is_hc { palette.chip_border } else { TOGGLE_CHIP_BORDER };
+    let txt_col = if is_hc { palette.chip_text } else { TOGGLE_CHIP_TEXT };
+
+    if let Ok(bg) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(bg_col), None) }
+        && let Ok(bd) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(bd_col), None) }
+    {
+        let rr = rounded_rect(rect_f_to_d2d(chip_rc), chip_r);
+        unsafe {
+            rt.FillRoundedRectangle(&rr, &bg);
+            rt.DrawRoundedRectangle(&rr, &bd, 0.9 * scale, None);
+        }
+    }
+    let chip_pad_x = ShortcutHintMetrics::COMPACT_CHIP_PAD_X * scale;
+    let q_inset = 2.0 * scale;
+    let (q_rc, lbl_rc) = if is_rtl {
+        let q = RectF::new(
+            chip_rc.right - chip_pad_x - q_w,
+            chip_rc.top + q_inset,
+            chip_rc.right - chip_pad_x,
+            chip_rc.bottom - q_inset,
+        );
+        let l = RectF::new(chip_rc.left + 4.0 * scale, chip_rc.top, q.left - 5.0 * scale, chip_rc.bottom);
+        (q, l)
+    } else {
+        let q = RectF::new(
+            chip_rc.left + chip_pad_x,
+            chip_rc.top + q_inset,
+            chip_rc.left + chip_pad_x + q_w,
+            chip_rc.bottom - q_inset,
+        );
+        let l = RectF::new(q.right + 5.0 * scale, chip_rc.top, chip_rc.right - 4.0 * scale, chip_rc.bottom);
+        (q, l)
+    };
+    draw_obsidian_keycap(
+        gfx, rt, "?", q_rc, 4.0 * scale, key_font, scale, key_bg, key_bevel, key_bd, key_fg,
+    );
+    draw_themed_text_with_options_d2d(
+        gfx,
+        rt,
+        label,
+        lbl_rc,
+        txt_col,
+        lbl_font,
+        TextWeight::SemiBold,
+        if is_rtl { TextAlign::Trailing } else { TextAlign::Leading },
+        TextParaAlign::Center,
+        &TextDrawOptions {
+            respect_text_scale: false,
+            wrap: false,
+            ellipsis: true,
+            ..Default::default()
+        },
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_obsidian_keycap(
+    gfx: &SharedGraphics,
+    rt: &ID2D1RenderTarget,
+    text: &str,
+    rect: RectF,
+    radius: f32,
+    font_px: f32,
+    scale: f32,
+    bg: ColorF,
+    bevel: ColorF,
+    border: ColorF,
+    fg: ColorF,
+) {
+    // 物理微凸暗棱底座（+0.8..+1.2*scale 下沉暗影）
+    if bevel.a > 0.01
+        && let Ok(bv) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(bevel), None) }
+    {
+        let bevel_rc = RectF::new(
+            rect.left,
+            rect.top + 0.8 * scale,
+            rect.right,
+            rect.bottom + 1.2 * scale,
+        );
+        unsafe {
+            rt.FillRoundedRectangle(&rounded_rect(rect_f_to_d2d(bevel_rc), radius), &bv);
+        }
+    }
+    if let Ok(b_bg) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(bg), None) }
+        && let Ok(b_bd) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(border), None) }
+    {
+        let rr = rounded_rect(rect_f_to_d2d(rect), radius);
+        unsafe {
+            rt.FillRoundedRectangle(&rr, &b_bg);
+            rt.DrawRoundedRectangle(&rr, &b_bd, 0.9 * scale, None);
+        }
+    }
+    draw_themed_text_with_options_d2d(
+        gfx,
+        rt,
+        text,
+        rect,
+        fg,
+        font_px,
+        TextWeight::Bold,
+        TextAlign::Center,
+        TextParaAlign::Center,
+        &TextDrawOptions {
+            respect_text_scale: false,
+            wrap: false,
+            ellipsis: true,
+            allow_rtl: false,
+            ..Default::default()
+        },
+    );
 }
 
 fn present_hint_window(
@@ -664,7 +1387,7 @@ fn present_hint_window(
     expanded: bool,
     ctx: Option<ShortcutHintContext>,
     items: &[ShortcutHintItem],
-    ghost_faded: bool,
+    alpha: u8,
 ) -> Result<(), String> {
     let mut raw = HINT_HWND.load(Ordering::Acquire) as usize;
     let hwnd = ensure_layered_popup_window(
@@ -681,24 +1404,17 @@ fn present_hint_window(
     )?;
     HINT_HWND.store(hwnd.0 as isize, Ordering::Release);
 
-    let snap = OverlayThemeHub::global().snapshot();
-    let bq = make_backdrop_query(rect, &snap);
-    let alpha = if ghost_faded {
-        GHOST_FADE_ALPHA
-    } else {
-        NORMAL_HINT_ALPHA
-    };
-
+    // 1:1 走纯净分层提交（不抓桌面白毛玻璃，保留纯正 Obsidian Ink 透黑与柔和外投影）
     let mut computed_toggle_rc = RectF::default();
-    present_layered_glass_d2d_window(
+    present_layered_d2d_window(
         "shortcut_hint_overlay",
         hwnd,
         rect,
         12,
         alpha,
         true,
-        Some(&bq),
-        |gfx, rt, palette, _style, _bg_ctx| {
+        None,
+        |gfx, rt, palette, _style| {
             let w = rect.width().max(1) as f32;
             let h = rect.height().max(1) as f32;
             computed_toggle_rc = draw_shortcut_hint_scene_d2d(
@@ -728,46 +1444,6 @@ fn present_hint_window(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-fn draw_keycap(
-    gfx: &SharedGraphics,
-    rt: &ID2D1RenderTarget,
-    text: &str,
-    rect: RectF,
-    scale: f32,
-    bg: ColorF,
-    border: ColorF,
-    fg: ColorF,
-) {
-    if let Ok(b_bg) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(bg), None) }
-        && let Ok(b_bd) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(border), None) }
-    {
-        let rr = rounded_rect(rect_f_to_d2d(rect), 6.0 * scale);
-        unsafe {
-            rt.FillRoundedRectangle(&rr, &b_bg);
-            rt.DrawRoundedRectangle(&rr, &b_bd, 0.9, None);
-        }
-    }
-    draw_themed_text_with_options_d2d(
-        gfx,
-        rt,
-        text,
-        rect,
-        fg,
-        11.8,
-        TextWeight::SemiBold,
-        TextAlign::Center,
-        TextParaAlign::Center,
-        &TextDrawOptions {
-            respect_text_scale: false,
-            wrap: false,
-            ellipsis: true,
-            allow_rtl: false,
-            ..Default::default()
-        },
-    );
-}
-
 unsafe extern "system" fn hint_overlay_wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -786,7 +1462,11 @@ unsafe extern "system" fn hint_overlay_wnd_proc(
             let hit_toggle = hint_state()
                 .lock()
                 .ok()
-                .is_some_and(|st| st.toggle_chip_local.contains_point(PointF::new(pt.x as f32, pt.y as f32)));
+                .filter(|st| st.current_alpha > GHOST_FADE_ALPHA)
+                .is_some_and(|st| {
+                    st.toggle_chip_local
+                        .contains_point(PointF::new(pt.x as f32, pt.y as f32))
+                });
             if hit_toggle {
                 LRESULT(HTCLIENT as isize)
             } else {
@@ -831,7 +1511,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn shortcut_hint_10_contexts_cursor_fade_and_avoidance_work() {
+    fn shortcut_hint_10_contexts_default_bottom_left_and_tier_alpha_work() {
         let all = [
             ShortcutHintContext::CaptureSelecting,
             ShortcutHintContext::CaptureDragging,
@@ -849,18 +1529,61 @@ mod tests {
             assert!(!compact_items_for_context(ctx).is_empty());
             assert!(!expanded_items_for_context(ctx).is_empty());
         }
+        // CaptureSelected 展开态必须完整涵盖多区拼图、OCR、翻译、二维码、贴图、长截图等条目
+        let sel_exp = expanded_items_for_context(ShortcutHintContext::CaptureSelected);
+        assert!(sel_exp.len() >= 12);
+        let mark_exp = expanded_items_for_context(ShortcutHintContext::CaptureMarking);
+        assert!(mark_exp.len() >= 6);
+        let scroll_exp = expanded_items_for_context(ShortcutHintContext::ScrollCapture);
+        assert!(scroll_exp.len() >= 6);
 
-        let r = RectI::new(700, 960, 1220, 1010);
-        assert!(is_cursor_near_hint(r, (710, 945), 1.0)); // 15px < 24 DIP
-        assert!(!is_cursor_near_hint(r, (710, 900), 1.0)); // 60px > 24 DIP
-
-        // 障碍物挡住底部居中时自动切换至避让位置
+        // 无障碍物时默认首选左下角（1:1 对齐 main）
         let work = RectI::new(0, 0, 1920, 1040);
-        let obs = [ShortcutObstacle {
-            rect: RectF::new(600.0, 920.0, 1320.0, 1030.0),
+        let placed = resolve_avoidant_placement(420, 52, work, &[], None, 1.0, None);
+        assert_eq!(placed.left, 24);
+        assert_eq!(placed.bottom, 1040 - 24);
+
+        // 左下角被 Hard 障碍物占据时自动切往左上角（候选 2）
+        let bl_obs = [ShortcutObstacle {
+            rect: RectF::new(0.0, 940.0, 520.0, 1040.0),
             priority: ShortcutAvoidPriority::Hard,
         }];
-        let placed = resolve_avoidant_placement(360, 44, work, &obs, 1.0);
-        assert_eq!(placed.to_rect_f().intersection_area(obs[0].rect), 0.0);
+        let moved = resolve_avoidant_placement(420, 52, work, &bl_obs, None, 1.0, None);
+        assert_eq!(moved.left, 24);
+        assert_eq!(moved.top, 24);
+
+        // 全屏 Soft 选区豁免 -> 仍保持 alpha = 255 满清晰
+        let full_soft = [ShortcutObstacle {
+            rect: work.to_rect_f(),
+            priority: ShortcutAvoidPriority::Soft,
+        }];
+        assert!(is_global_coverage_obstacle(work.to_rect_f(), work, 420, 52, 1.0));
+        assert_eq!(
+            resolve_layered_alpha(placed, work, &full_soft, Some((960, 520)), 1.0),
+            OPAQUE_LAYERED_ALPHA
+        );
+
+        // 光标进入 < 24 DIP 近场 -> alpha = 30
+        assert_eq!(
+            resolve_layered_alpha(placed, work, &[], Some((placed.left + 10, placed.top - 10)), 1.0),
+            GHOST_FADE_ALPHA
+        );
+
+        // Hard 障碍物仍压盖 -> alpha = 0 彻底隐身零雾气残影
+        let hard_hit = [ShortcutObstacle {
+            rect: placed.to_rect_f(),
+            priority: ShortcutAvoidPriority::Hard,
+        }];
+        assert_eq!(
+            resolve_layered_alpha(placed, work, &hard_hit, None, 1.0),
+            HIDDEN_LAYERED_ALPHA
+        );
+
+        // #509 合成光标盒不应被当作实体 Hard 障碍物驱赶胶囊
+        let synth_cursor = ShortcutObstacle {
+            rect: RectF::new(100.0 - 72.0, 980.0 - 72.0, 100.0 + 72.0, 980.0 + 72.0),
+            priority: ShortcutAvoidPriority::Hard,
+        };
+        assert!(is_synthetic_cursor_obstacle(&synth_cursor, Some((100, 980)), 1.0));
     }
 }

@@ -354,13 +354,14 @@ pub fn resolve_pin_key_down(
 
 // ── 悬浮工具栏三态与四向安全桥接走廊算法 (1:1 复刻 PinFloatingBarWindow.cpp) ───
 
-/// 贴图悬浮操作条三态枚举。
+/// 贴图悬浮操作条四态枚举（1:1 对齐 `main:PinFloatingBarWindow.h`）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum PinFloatingBarKind {
     #[default]
     HoverToolbar,
     SelectedTextWorkshop,
     TextReplaceControls,
+    InlineAnnotationToolbar,
 }
 
 /// 贴图悬浮操作条四向停靠方位。

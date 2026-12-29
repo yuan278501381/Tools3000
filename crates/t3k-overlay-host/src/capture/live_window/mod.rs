@@ -4,6 +4,8 @@ pub mod collage_capture;
 pub mod cursor_policy;
 pub mod hover_menu;
 pub mod hud_renderer;
+pub mod hud_size;
+pub mod hud_transient;
 pub mod input_commands;
 pub mod input_handler;
 pub mod live_preview;
@@ -69,7 +71,10 @@ use self::cursor_policy::apply_capture_cursor;
 use self::hover_menu::{HOVER_MENU_TIMER_ID, HoverMenuDecision};
 use self::hud_renderer::{
     CaptureSceneRenderInput, SizeHudLayout, draw_capture_backdrop_and_selection, draw_loupe_hud,
-    draw_size_hud_with_inline_edit,
+};
+use self::hud_size::{SizeHudRenderContext, draw_size_hud_ex_d2d};
+use self::hud_transient::{
+    CaptureTransientHudInput, CaptureTransientHudOutput, draw_capture_transient_huds_d2d,
 };
 use self::input_handler::{
     CaptureInteractionState, DoubleClickOutcome, KeyOutcome, MouseDownOutcome, RightClickOutcome,
@@ -739,6 +744,36 @@ pub(super) fn sync_shortcut_hint_for_current_state() {
                 priority: ShortcutAvoidPriority::Hard,
             });
         }
+        if guard.scene.size_hud_rect.is_valid() {
+            obstacles.push(ShortcutObstacle {
+                rect: guard.scene.size_hud_rect,
+                priority: ShortcutAvoidPriority::Hard,
+            });
+        }
+        if guard.scene.loupe_hud_rect.is_valid() {
+            obstacles.push(ShortcutObstacle {
+                rect: guard.scene.loupe_hud_rect,
+                priority: ShortcutAvoidPriority::Hard,
+            });
+        }
+        INTERACTION_STATE.with(|s| {
+            let side = s.borrow().last_toolbar_layout.side_bar_rect;
+            if side.is_valid() {
+                obstacles.push(ShortcutObstacle {
+                    rect: side,
+                    priority: ShortcutAvoidPriority::Hard,
+                });
+            }
+        });
+        guard.active_popup.for_each_active_popup_rect(|pr| {
+            let rf: RectF = pr.into();
+            if rf.is_valid() {
+                obstacles.push(ShortcutObstacle {
+                    rect: rf,
+                    priority: ShortcutAvoidPriority::Hard,
+                });
+            }
+        });
         (ctx, work_i, mon.dpi_scale, obstacles)
     };
     show_shortcut_hint_context(snapshot.0, snapshot.1, snapshot.2, &snapshot.3);
@@ -936,8 +971,42 @@ pub(super) fn render_capture_overlay_frame() {
     sync_capture_ime_state(HWND(cap_raw as *mut _), allow_text, false);
 
     let mut out_size_hud = SizeHudLayout::default();
+    let mut out_size_edge = INTERACTION_STATE.with(|s| s.borrow().last_size_hud_edge);
     let mut out_loupe_rc = RectF::default();
     let mut out_popup_rc = RectF::default();
+    let mut out_transient = CaptureTransientHudOutput::default();
+
+    let (
+        size_inline_snap,
+        is_size_menu_open,
+        is_aspect_popup_open,
+        hierarchy_badge_text,
+        hierarchy_badge_until_ms,
+        qr_results,
+        qr_active_idx,
+        record_scope_idx,
+        multi_monitor,
+        prev_loupe_rc,
+    ) = CaptureOverlayMultiMonitor::global()
+        .lock()
+        .ok()
+        .map(|g| {
+            (
+                g.size_inline_edit.clone(),
+                matches!(g.active_popup, ActiveCapturePopup::SizeMenuPopup(_)),
+                matches!(g.active_popup, ActiveCapturePopup::AspectRatioPopup(_)),
+                g.hierarchy_badge_text.clone(),
+                g.hierarchy_badge_until_ms,
+                g.qr_chip_results.clone(),
+                g.qr_chip_active_idx,
+                g.record_scope_idx,
+                g.monitor_works.len() > 1,
+                g.scene.loupe_hud_rect,
+            )
+        })
+        .unwrap_or_default();
+    let resizing_sel = INTERACTION_STATE.with(|s| s.borrow().resizing_handle != t3k_capture_grab::HitArea::None);
+    let ctrl_held = is_vk_down(VK_CONTROL.0);
 
     let dirty_plan = CaptureViewportDirtyPlan {
         dirty: true,
@@ -1016,25 +1085,15 @@ pub(super) fn render_capture_overlay_frame() {
         };
 
         draw_capture_backdrop_and_selection(gfx, rt, &scene_in, &palette);
-        let size_inline_snap = CaptureOverlayMultiMonitor::global()
-            .lock()
-            .ok()
-            .map(|g| g.size_inline_edit.clone());
-        out_size_hud = draw_size_hud_with_inline_edit(
-            gfx,
-            rt,
-            &scene_in,
-            &palette,
-            size_inline_snap.as_ref(),
-        );
 
         let draw_toolbar = sel.is_some() && !dragging_sel;
         let popup_open = CaptureOverlayMultiMonitor::global()
             .lock()
             .ok()
             .is_some_and(|g| g.active_popup.is_open());
-        // 仅当工具栏或弹出层可见且当前材质确实需要毛玻璃折射时才按需极速构建背板（实底材质 0ms 跳过）
-        let backdrop_ctx = if (draw_toolbar || popup_open)
+        let has_glass_hud = draw_toolbar || popup_open || sel.is_some() || snap_rect.is_some() || is_rec;
+        // 仅当存在微晶玻璃 HUD 且当前材质确实需要毛玻璃折射时按需构建背板（实底材质 0ms 跳过）
+        let backdrop_ctx = if has_glass_hud
             && should_use_frosted_backdrop(
                 fstyle,
                 material,
@@ -1051,6 +1110,28 @@ pub(super) fn render_capture_overlay_frame() {
         } else {
             None
         };
+        let (sz_layout, sz_edge) = draw_size_hud_ex_d2d(
+            gfx,
+            rt,
+            &scene_in,
+            &palette,
+            &SizeHudRenderContext {
+                floating_style: fstyle,
+                material,
+                backdrop: backdrop_ctx.as_ref(),
+                caps: &caps,
+                is_size_menu_open,
+                is_aspect_popup_open,
+                inline_edit: Some(&size_inline_snap),
+                side_bar_rect: toolbar_layout.side_bar_rect,
+                active_popup_rect: out_popup_rc,
+                loupe_hud_rect: prev_loupe_rc,
+                shortcut_hint_rect: self::shortcut_hint::current_shortcut_hint_rect(),
+                last_edge: out_size_edge,
+            },
+        );
+        out_size_hud = sz_layout;
+        out_size_edge = sz_edge;
         if draw_toolbar {
             let pressed_cmd =
                 INTERACTION_STATE.with(|s| s.borrow().pressed_toolbar_cmd.map(|(c, _, _)| c));
@@ -1096,6 +1177,45 @@ pub(super) fn render_capture_overlay_frame() {
                 &caps,
             );
         }
+
+        out_transient = draw_capture_transient_huds_d2d(
+            gfx,
+            rt,
+            &CaptureTransientHudInput {
+                bounds,
+                sel,
+                snap_rect,
+                frozen: frozen.as_deref(),
+                cursor_pos,
+                is_rec,
+                modeless,
+                dragging_sel,
+                resizing_sel,
+                active_tool,
+                prefs: &prefs,
+                ctrl_held,
+                toast_text: &loupe_toast_text,
+                toast_until_ms: loupe_toast_until_ms,
+                hierarchy_badge_text: &hierarchy_badge_text,
+                hierarchy_badge_until_ms,
+                qr_results: &qr_results,
+                qr_active_idx,
+                record_scope_idx,
+                multi_monitor,
+                cursor_mon,
+                sel_mon,
+                size_hud_rect: out_size_hud.outer_rect,
+                primary_toolbar_rect: toolbar_layout.primary_rect,
+                secondary_toolbar_rect: toolbar_layout.secondary_rect,
+                side_bar_rect: toolbar_layout.side_bar_rect,
+                active_popup_rect: out_popup_rc,
+            },
+            &palette,
+            fstyle,
+            material,
+            backdrop_ctx.as_ref(),
+            &caps,
+        );
 
         if !modeless && !is_rec && (sel.is_none() || dragging_sel) {
             out_loupe_rc = draw_loupe_hud(gfx, rt, &scene_in);
@@ -1180,6 +1300,9 @@ pub(super) fn render_capture_overlay_frame() {
     INTERACTION_STATE.with(|s| {
         let mut st = s.borrow_mut();
         st.last_size_hud = out_size_hud;
+        st.last_size_hud_edge = out_size_edge;
+        st.last_qr_chip = out_transient.qr_chip;
+        st.last_record_mode_dock = out_transient.record_dock;
         st.last_toolbar_layout = toolbar_layout;
     });
 }
@@ -1552,12 +1675,8 @@ unsafe extern "system" fn capture_overlay_wnd_proc(
             if !is_capture_overlay_active() {
                 return LRESULT(0);
             }
+            // Esc 已在 WM_KEYDOWN 走 4 层状态机（关弹窗 -> 退工具 -> 关覆层），WM_CHAR(0x1B) 必须吞掉禁止误关！
             if wparam.0 == VK_ESCAPE.0 as usize {
-                let modeless_pin = MODELESS_PIN_ID.load(Ordering::Acquire);
-                close_capture_overlay_with_reason("esc");
-                if modeless_pin != 0 {
-                    finish_modeless_pin_edit_with_rect(modeless_pin, None, None);
-                }
                 return LRESULT(0);
             }
             let handled = CaptureOverlayMultiMonitor::global()
@@ -1927,180 +2046,4 @@ pub(super) fn sync_recording_shortcut_hint(rec_state: RecordState, sel_rect: Rec
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::capture::inplace_translate_flow::InPlaceTranslateMode;
-    use t3k_capture_markup::PointI;
-    use t3k_screen_selector::ScreenRect;
-
-    #[test]
-    fn modeless_httransparent_outside_and_interactive_inside() {
-        let mut ov = CaptureOverlayMultiMonitor {
-            virtual_bounds: RectI::new(0, 0, 1920, 1080),
-            ..Default::default()
-        };
-        let _ = ov
-            .selector
-            .set_selection_clamped(ScreenRect::new(200, 200, 300, 200), 4);
-        ov.scene.primary_toolbar_rect = RectF::new(200.0, 412.0, 620.0, 452.0);
-        let size_hud = RectF::new(200.0, 160.0, 360.0, 194.0);
-
-        assert!(is_modeless_point_interactive(&ov, size_hud, (300, 300)));
-        assert!(is_modeless_point_interactive(&ov, size_hud, (300, 430)));
-        assert!(is_modeless_point_interactive(&ov, size_hud, (250, 175)));
-        assert!(!is_modeless_point_interactive(&ov, size_hud, (50, 50)));
-        assert!(!is_modeless_point_interactive(&ov, size_hud, (1000, 800)));
-    }
-
-    #[test]
-    fn export_image_pipeline_composes_translate_markup_beauty_and_watermark() {
-        let mut ov = CaptureOverlayMultiMonitor {
-            virtual_bounds: RectI::new(0, 0, 1920, 1080),
-            ..Default::default()
-        };
-        let sel = RectI::new(100, 100, 300, 260);
-        let base = ImageBuf::new_zeroed(200, 160, PixelFormat::Bgra8Straight).unwrap();
-        let mut tr_img = ImageBuf::new_zeroed(200, 160, PixelFormat::Bgra8Straight).unwrap();
-        tr_img.row_mut(10)[40..44].copy_from_slice(&[10, 200, 40, 255]);
-        ov.translate_session = Some(crate::capture::inplace_translate_flow::TranslateSessionState {
-            mode: InPlaceTranslateMode::Translated,
-            rendered_translated: Some(tr_img),
-            ..Default::default()
-        });
-        let mut rect_el = t3k_capture_markup::MarkupElement::new(0, MarkupTool::Rectangle);
-        rect_el.start_pt = PointI::new(120, 120);
-        rect_el.end_pt = PointI::new(180, 170);
-        rect_el.color = t3k_capture_markup::MarkupColor::RED;
-        ov.push_annotation(rect_el);
-        ov.beauty_shell.enabled = true;
-        ov.beauty_shell.padding = 16;
-        ov.watermark_enabled = true;
-        ov.watermark_config.text_template = "Tools3000".to_string();
-
-        let exported = compose_capture_export_image(&ov, sel, base);
-        // 美壳 padding=16 会将 200x160 扩大
-        assert!(exported.width() > 200);
-        assert!(exported.height() > 160);
-    }
-
-    #[test]
-    fn modeless_pin_edit_expanded_canvas_composes_alpha_and_shifted_elements() {
-        let mut ov = CaptureOverlayMultiMonitor {
-            virtual_bounds: RectI::new(0, 0, 1920, 1080),
-            ..Default::default()
-        };
-        let mut pin_img = ImageBuf::new_zeroed(100, 80, PixelFormat::Bgra8Straight).unwrap();
-        for y in 0..80 {
-            let row = pin_img.row_mut(y);
-            for x in 0..100 {
-                let o = (x as usize) * 4;
-                row[o..o + 4].copy_from_slice(&[30, 80, 220, 255]);
-            }
-        }
-        let base_rc = RectI::new(200, 200, 300, 280);
-        ov.begin_modeless_pin_edit(99, base_rc, pin_img);
-
-        // 向外扩画布至 (160, 180) -> (340, 300) 即 180x120
-        let expanded_sel = RectI::new(160, 180, 340, 300);
-        let _ = ov
-            .selector
-            .set_selection_clamped(ScreenRect::new(160, 180, 180, 120), 4);
-        let mut el = t3k_capture_markup::MarkupElement::new(0, MarkupTool::Rectangle);
-        el.start_pt = PointI::new(170, 190);
-        el.end_pt = PointI::new(220, 240);
-        el.color = t3k_capture_markup::MarkupColor::GREEN;
-        ov.push_annotation(el);
-
-        let out = compose_modeless_pin_commit_image(&ov, expanded_sel).expect("expanded commit img");
-        assert_eq!(out.width(), 180);
-        assert_eq!(out.height(), 120);
-        // 扩展外框角落未落图元像素为透明 alpha=0，原贴图中心保留 alpha=255
-        assert_eq!(out.row(0)[3], 0);
-        assert_eq!(out.row(60)[(90 * 4) + 3], 255);
-    }
-
-    #[test]
-    fn capture_open_closed_notify_guard_is_strictly_paired_and_idempotent() {
-        CAPTURE_OPEN_NOTIFIED.store(false, Ordering::Release);
-        assert!(!try_claim_capture_closed_notify());
-        for _ in 0..4 {
-            assert!(try_claim_capture_opened_notify());
-            assert!(!try_claim_capture_opened_notify());
-            assert!(try_claim_capture_closed_notify());
-            assert!(!try_claim_capture_closed_notify());
-        }
-    }
-
-    #[test]
-    fn inactive_overlay_ignores_escape_keydown_and_char_input() {
-        let mut ov = CaptureOverlayMultiMonitor {
-            virtual_bounds: RectI::new(0, 0, 1920, 1080),
-            ..Default::default()
-        };
-        ov.active = false;
-        assert_eq!(
-            dispatch_capture_keydown_for_state(&mut ov, VK_ESCAPE.0),
-            KeyOutcome::Ignored
-        );
-        assert!(!dispatch_capture_char_for_state(&mut ov, VK_ESCAPE.0 as u32));
-
-        ov.active = true;
-        assert_eq!(
-            dispatch_capture_keydown_for_state(&mut ov, VK_ESCAPE.0),
-            KeyOutcome::CloseOverlay
-        );
-    }
-
-    #[test]
-    fn resolve_capture_shortcut_vk_from_process_key_handles_imm_and_scancode() {
-        // 1) 文本输入态透传 VK_PROCESSKEY，绝不篡改 IME 输入法键
-        assert_eq!(
-            resolve_capture_shortcut_vk_from_process_key(VK_PROCESSKEY.0, 0x0012_0001, b'E' as u32, true),
-            VK_PROCESSKEY.0
-        );
-        // 2) 非文本态下优先采信 ImmGetVirtualKey 返回（含 L/R 修饰键归一化）
-        assert_eq!(
-            resolve_capture_shortcut_vk_from_process_key(VK_PROCESSKEY.0, 0, b'E' as u32, false),
-            b'E' as u16
-        );
-        assert_eq!(
-            resolve_capture_shortcut_vk_from_process_key(VK_PROCESSKEY.0, 0, VK_LSHIFT.0 as u32, false),
-            VK_SHIFT.0
-        );
-        // 3) imm_vk 为 0 或 VK_PROCESSKEY 时回退 lParam 扫描码解析（scanCode 0x12 => 'E', 0x01 => Esc）
-        assert_eq!(
-            resolve_capture_shortcut_vk_from_process_key(VK_PROCESSKEY.0, 0x0012_0001, 0, false),
-            b'E' as u16
-        );
-        assert_eq!(
-            resolve_capture_shortcut_vk_from_process_key(VK_PROCESSKEY.0, 0x0001_0001, VK_PROCESSKEY.0 as u32, false),
-            VK_ESCAPE.0
-        );
-        // 4) 非 VK_PROCESSKEY 直接透传原虚拟键
-        assert_eq!(
-            resolve_capture_shortcut_vk_from_process_key(b'R' as u16, 0, 0, false),
-            b'R' as u16
-        );
-    }
-
-    #[test]
-    fn extract_selected_capture_image_returns_none_when_inactive_with_stale_selection() {
-        let mut ov = CaptureOverlayMultiMonitor {
-            virtual_bounds: RectI::new(0, 0, 1920, 1080),
-            ..Default::default()
-        };
-        let _ = ov
-            .selector
-            .set_selection_clamped(ScreenRect::new(100, 100, 300, 200), 4);
-        ov.frozen_canvas = None;
-        ov.active = false;
-        assert!(extract_selected_capture_image_from_state(&ov).is_none());
-
-        ov.active = true;
-        let (sel, img) = extract_selected_capture_image_from_state(&ov)
-            .expect("active selection returns valid fallback buffer");
-        assert_eq!(sel, RectI::new(100, 100, 400, 300));
-        assert_eq!(img.width(), 300);
-        assert_eq!(img.height(), 200);
-    }
-}
+mod tests;

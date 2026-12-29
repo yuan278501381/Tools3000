@@ -127,6 +127,10 @@ pub struct CaptureOverlayMultiMonitor {
     pub loupe_color_format: usize,
     pub loupe_toast_text: String,
     pub loupe_toast_until_ms: u64,
+    pub hierarchy_badge_text: String,
+    pub hierarchy_badge_until_ms: u64,
+    pub qr_chip_results: Vec<String>,
+    pub qr_chip_active_idx: usize,
     pub toolbar_order: Vec<String>,
     pub toolbar_hidden: Vec<String>,
     pub modeless_base_rect: Option<RectI>,
@@ -238,6 +242,10 @@ impl Default for CaptureOverlayMultiMonitor {
             loupe_color_format: 0,
             loupe_toast_text: String::new(),
             loupe_toast_until_ms: 0,
+            hierarchy_badge_text: String::new(),
+            hierarchy_badge_until_ms: 0,
+            qr_chip_results: Vec::new(),
+            qr_chip_active_idx: 0,
             toolbar_order: Vec::new(),
             toolbar_hidden: Vec::new(),
             modeless_base_rect: None,
@@ -360,6 +368,10 @@ impl CaptureOverlayMultiMonitor {
         self.hovered_snap_rect = None;
         self.loupe_toast_text.clear();
         self.loupe_toast_until_ms = 0;
+        self.hierarchy_badge_text.clear();
+        self.hierarchy_badge_until_ms = 0;
+        self.qr_chip_results.clear();
+        self.qr_chip_active_idx = 0;
         self.modeless_base_rect = None;
         self.scene.lifecycle = OverlayLifecycleState::Selecting;
         self.scene.dragging = false;

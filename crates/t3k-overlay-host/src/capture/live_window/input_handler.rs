@@ -95,6 +95,9 @@ pub struct CaptureInteractionState {
     pub last_probe_ms: u64,
     pub was_frame_edge_snapped: bool,
     pub last_size_hud: SizeHudLayout,
+    pub last_size_hud_edge: Option<t3k_graphics::HudAnchorEdge>,
+    pub last_qr_chip: crate::capture::live_window::hud_transient::QrChipLayout,
+    pub last_record_mode_dock: crate::capture::live_window::hud_transient::RecordModeDockLayout,
     pub last_toolbar_layout: CaptureToolbarLayoutResult,
 }
 
@@ -137,6 +140,8 @@ fn set_selection_rect(ov: &mut CaptureOverlayMultiMonitor, r: RectI) {
     ov.scene.drag_start = (clamped.left, clamped.top);
     ov.scene.drag_end = (clamped.right, clamped.bottom);
     ov.scene.lifecycle = OverlayLifecycleState::Selected;
+    ov.qr_chip_results.clear();
+    ov.qr_chip_active_idx = 0;
 }
 
 /// 枚举真实 Win32 顶层窗体与子控件，并结合冻屏边缘检测生成分层候选（自排除 `Tools3000_CaptureOverlay`）。
@@ -640,11 +645,73 @@ pub fn handle_left_button_down(
     let mon = resolve_monitor_work_for_point(pt, &ov.monitor_works, ov.virtual_bounds);
     let ctrl = is_vk_down(VK_CONTROL.0);
 
-    // 0. 若正处于 SizeHUD 原地尺寸行内输入态且点在 SizeHUD 外部 -> 先提交尺寸
-    if ov.size_inline_edit.active
-        && !st.last_size_hud.outer_rect.contains_point(p)
-    {
-        commit_size_inline_edit(ov);
+    // 0. 若正处于 SizeHUD 原地尺寸行内输入态：点 W/H 输入框直接切焦点，点外部先提交尺寸
+    if ov.size_inline_edit.active {
+        if st.last_size_hud.inline_w_rect.contains_point(p) {
+            ov.size_inline_edit.editing_height = false;
+            ov.size_inline_edit.replace_on_first_digit = true;
+            ov.size_inline_edit.last_input_ms = now_epoch_ms();
+            return MouseDownOutcome::Handled;
+        }
+        if st.last_size_hud.inline_h_rect.contains_point(p) {
+            ov.size_inline_edit.editing_height = true;
+            ov.size_inline_edit.replace_on_first_digit = true;
+            ov.size_inline_edit.last_input_ms = now_epoch_ms();
+            return MouseDownOutcome::Handled;
+        }
+        if !st.last_size_hud.outer_rect.contains_point(p) {
+            commit_size_inline_edit(ov);
+        }
+    }
+
+    // 0.5 录屏顶部三段模式选择舱命中（框选区域 / 选窗口 / 全屏）
+    if ov.scene.mode == OverlayModeKind::RecordRegion && st.last_record_mode_dock.dock_rect.contains_point(p) {
+        if st.last_record_mode_dock.btn_region_rect.contains_point(p) {
+            ov.record_scope_idx = 0;
+            return MouseDownOutcome::Handled;
+        }
+        if st.last_record_mode_dock.btn_window_rect.contains_point(p) {
+            ov.record_scope_idx = 1;
+            return MouseDownOutcome::Handled;
+        }
+        if st.last_record_mode_dock.btn_fullscreen_rect.contains_point(p) {
+            ov.record_scope_idx = 2;
+            let mb = RectI::new(
+                mon.bounds.left as i32,
+                mon.bounds.top as i32,
+                mon.bounds.right as i32,
+                mon.bounds.bottom as i32,
+            );
+            set_selection_rect(ov, mb);
+            ov.locked_toolbar_anchor = None;
+            return MouseDownOutcome::Handled;
+        }
+        return MouseDownOutcome::Handled;
+    }
+
+    // 0.6 选区边缘 QR 快捷悬浮胶囊命中（多码切换 / 打开链接 / 复制内容）
+    if !ov.qr_chip_results.is_empty() && st.last_qr_chip.chip_rect.contains_point(p) {
+        let len = ov.qr_chip_results.len();
+        let active_str = ov.qr_chip_results[ov.qr_chip_active_idx % len].clone();
+        if st.last_qr_chip.cycle_rect.contains_point(p) && len > 1 {
+            ov.qr_chip_active_idx = (ov.qr_chip_active_idx + 1) % len;
+            return MouseDownOutcome::Handled;
+        }
+        if st.last_qr_chip.open_rect.contains_point(p)
+            && (active_str.starts_with("http://") || active_str.starts_with("https://"))
+        {
+            let _ = std::process::Command::new("cmd")
+                .args(["/C", "start", "", &active_str])
+                .spawn();
+            ov.loupe_toast_text = OverlayI18n::global().tr("已打开链接", "Link Opened");
+            ov.loupe_toast_until_ms = now_epoch_ms() + 1400;
+            return MouseDownOutcome::Handled;
+        }
+        if st.last_qr_chip.copy_rect.contains_point(p) && copy_text_to_clipboard(&active_str) {
+            ov.loupe_toast_text = OverlayI18n::global().tr("已复制二维码内容", "QR Copied");
+            ov.loupe_toast_until_ms = now_epoch_ms() + 1400;
+        }
+        return MouseDownOutcome::Handled;
     }
 
     // 1. 优先拦截展开中的 9 分支二级 Popover（点外部另一工具按钮自动透传执行，不再吞第一次点击！）
@@ -1403,6 +1470,14 @@ pub fn handle_mouse_wheel_with_mods(
             ov.snap_hierarchy_depth = ov.snap_hierarchy_depth.saturating_sub(1);
         }
         ov.hovered_snap_rect = Some(ov.element_candidates[ov.snap_hierarchy_depth].rect);
+        let total = ov.element_candidates.len();
+        ov.hierarchy_badge_text = format!(
+            "{} {}/{}",
+            i18n.tr("窗口层级", "Window Layer"),
+            ov.snap_hierarchy_depth + 1,
+            total
+        );
+        ov.hierarchy_badge_until_ms = now_epoch_ms() + 1800;
         return;
     }
 
@@ -1927,6 +2002,14 @@ pub fn handle_key_down(ov: &mut CaptureOverlayMultiMonitor, vk: u16) -> KeyOutco
     if vk == VK_TAB.0 && current_selection_rect(ov).is_none() && !ov.element_candidates.is_empty() {
         ov.snap_hierarchy_depth = (ov.snap_hierarchy_depth + 1) % ov.element_candidates.len();
         ov.hovered_snap_rect = Some(ov.element_candidates[ov.snap_hierarchy_depth].rect);
+        let total = ov.element_candidates.len();
+        ov.hierarchy_badge_text = format!(
+            "{} {}/{}",
+            OverlayI18n::global().tr("窗口层级", "Window Layer"),
+            ov.snap_hierarchy_depth + 1,
+            total
+        );
+        ov.hierarchy_badge_until_ms = now_epoch_ms() + 1800;
         return KeyOutcome::Redraw;
     }
 
