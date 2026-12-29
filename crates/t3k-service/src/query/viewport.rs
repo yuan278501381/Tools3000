@@ -12,8 +12,12 @@ use std::sync::{Arc, RwLock};
 
 use crate::index::exclude_store::PathExclusionMatcher;
 use crate::index::mft_usn::VolumeIndex;
-use crate::index::store::SearchResultItem;
+use crate::index::store::{ScanScratch, SearchResultItem};
 use crate::ipc::auth::{PipeClientAuthSession, is_path_allowed_for_client};
+use crate::query::parallel_scan::{
+    FlatBoolSlot, is_ancestor_excluded_cached, prefilter_exclude_raw_name,
+};
+use crate::query::thread_pool::QueryThreadPool;
 use crate::win_utils::{monotonic_tick_ms, normalize_sid_key};
 
 pub const DEFAULT_PAGE_SIZE: usize = 128;
@@ -157,38 +161,123 @@ pub struct DirectVolumeChunkTable {
 }
 
 impl DirectVolumeChunkTable {
+    /// 兼容旧调用的同步构建入口（多核并行零堆分配分块构建）。
     pub fn build_for_volume(volume: &VolumeIndex, exclude_opts: &SearchExcludeOptions) -> Self {
+        Self::build_for_volume_cancellable(volume, exclude_opts, &|| false).unwrap_or_default()
+    }
+
+    /// 可随时中断的多核并行零堆分配分块构建（每 4,096 槽位计算存活计数，高频检查取消令牌，支持祖先排除缓存）。
+    pub fn build_for_volume_cancellable<F>(
+        volume: &VolumeIndex,
+        exclude_opts: &SearchExcludeOptions,
+        is_cancelled: &F,
+    ) -> Option<Self>
+    where
+        F: Fn() -> bool + Sync,
+    {
         let matcher = PathExclusionMatcher::compile(&exclude_opts.patterns);
+        let need_full_exclude = !matcher.is_empty() && !matcher.has_only_single_segment_patterns();
         volume.with_store_read(|store| {
             let total_slots = store.slot_count();
             let chunk_count = total_slots.div_ceil(DIRECT_CHUNK_SLOTS);
-            let mut prefix_sums = Vec::with_capacity(chunk_count);
-            let mut acc: u32 = 0;
+            if chunk_count == 0 {
+                return Some(Self::default());
+            }
 
-            for chunk_idx in 0..chunk_count {
-                let lo = chunk_idx * DIRECT_CHUNK_SLOTS;
-                let hi = (lo + DIRECT_CHUNK_SLOTS).min(total_slots);
-                for slot in lo..hi {
-                    if let Some((rec, is_base)) = store.at(slot) {
-                        let name = store.record_name(rec, is_base);
+            let mut chunk_counts = vec![0u32; chunk_count];
+            let pool = QueryThreadPool::global();
+            let num_threads = if chunk_count < 4 {
+                1usize
+            } else {
+                pool.worker_count().min(chunk_count).max(1)
+            };
+            let chunks_per_thread = chunk_count.div_ceil(num_threads);
+            let counts_ptr = chunk_counts.as_mut_ptr() as usize;
+
+            pool.parallel_for(num_threads, |t| {
+                let c_lo = t * chunks_per_thread;
+                let c_hi = (c_lo + chunks_per_thread).min(chunk_count);
+                if c_lo >= c_hi {
+                    return;
+                }
+                let mut scratch = ScanScratch::with_default_cap();
+                let mut ex_cache: Vec<FlatBoolSlot> = Vec::new();
+                let mut last_ex_parent = u64::MAX;
+                let mut last_ex_res = false;
+                // SAFETY: 每个工作线程独占 `c_lo..c_hi` 互不重叠的 `u32` 写入槽位。
+                let out = unsafe {
+                    std::slice::from_raw_parts_mut(
+                        (counts_ptr as *mut u32).add(c_lo),
+                        c_hi - c_lo,
+                    )
+                };
+
+                for (local_i, chunk_idx) in (c_lo..c_hi).enumerate() {
+                    if is_cancelled() {
+                        return;
+                    }
+                    let lo = chunk_idx * DIRECT_CHUNK_SLOTS;
+                    let hi = (lo + DIRECT_CHUNK_SLOTS).min(total_slots);
+                    let mut live: u32 = 0;
+                    for slot in lo..hi {
+                        if (slot & 0xFF) == 0 && is_cancelled() {
+                            return;
+                        }
+                        let Some((rec, is_base)) = store.at(slot) else {
+                            continue;
+                        };
+                        let raw_name = store.record_raw_name(rec, is_base);
                         let is_dir = rec.is_directory();
                         let attrs = rec.unpack_attributes();
-                        let full = if matcher.has_only_single_segment_patterns() {
-                            String::new()
-                        } else {
-                            store.build_full_path(rec.frn)
-                        };
-                        if exclude_opts.record_allowed(&matcher, &name, &full, is_dir, attrs) {
-                            acc = acc.saturating_add(1);
+                        if !prefilter_exclude_raw_name(
+                            exclude_opts,
+                            &matcher,
+                            raw_name,
+                            is_dir,
+                            attrs,
+                            &mut scratch,
+                        ) {
+                            continue;
                         }
+                        if !matcher.is_empty()
+                            && is_ancestor_excluded_cached(
+                                store,
+                                &matcher,
+                                rec.parent_frn,
+                                &mut last_ex_parent,
+                                &mut last_ex_res,
+                                &mut ex_cache,
+                            )
+                        {
+                            continue;
+                        }
+                        if need_full_exclude {
+                            store.build_full_path_into(rec.frn, &mut scratch.path_buf);
+                            let norm = PathExclusionMatcher::normalize_path_for_match(&scratch.path_buf);
+                            if matcher.matches_normalized_full_path(&norm, false, is_dir) {
+                                continue;
+                            }
+                        }
+                        live = live.saturating_add(1);
                     }
+                    out[local_i] = live;
                 }
+            });
+
+            if is_cancelled() {
+                return None;
+            }
+
+            let mut prefix_sums = Vec::with_capacity(chunk_count);
+            let mut acc: u32 = 0;
+            for c in chunk_counts {
+                acc = acc.saturating_add(c);
                 prefix_sums.push(acc);
             }
-            Self {
+            Some(Self {
                 chunk_prefix_sums: prefix_sums,
                 total_live: acc as u64,
-            }
+            })
         })
     }
 
@@ -203,6 +292,7 @@ impl DirectVolumeChunkTable {
             return Vec::new();
         }
         let matcher = PathExclusionMatcher::compile(&exclude_opts.patterns);
+        let need_full_exclude = !matcher.is_empty() && !matcher.has_only_single_segment_patterns();
         let target_lo = local_offset as u32;
         let chunk_idx = self
             .chunk_prefix_sums
@@ -217,26 +307,53 @@ impl DirectVolumeChunkTable {
         volume.with_store_read(|store| {
             let total_slots = store.slot_count();
             let start_slot = chunk_idx * DIRECT_CHUNK_SLOTS;
+            let mut scratch = ScanScratch::with_default_cap();
+            let mut ex_cache: Vec<FlatBoolSlot> = Vec::new();
+            let mut last_ex_parent = u64::MAX;
+            let mut last_ex_res = false;
             for slot in start_slot..total_slots {
                 if out.len() >= take {
                     break;
                 }
-                if let Some((rec, is_base)) = store.at(slot) {
-                    let name = store.record_name(rec, is_base);
-                    let is_dir = rec.is_directory();
-                    let attrs = rec.unpack_attributes();
-                    let full = if matcher.has_only_single_segment_patterns() {
-                        String::new()
-                    } else {
-                        store.build_full_path(rec.frn)
-                    };
-                    if exclude_opts.record_allowed(&matcher, &name, &full, is_dir, attrs) {
-                        if seen >= local_offset {
-                            out.push(slot as u32);
-                        }
-                        seen += 1;
+                let Some((rec, is_base)) = store.at(slot) else {
+                    continue;
+                };
+                let raw_name = store.record_raw_name(rec, is_base);
+                let is_dir = rec.is_directory();
+                let attrs = rec.unpack_attributes();
+                if !prefilter_exclude_raw_name(
+                    exclude_opts,
+                    &matcher,
+                    raw_name,
+                    is_dir,
+                    attrs,
+                    &mut scratch,
+                ) {
+                    continue;
+                }
+                if !matcher.is_empty()
+                    && is_ancestor_excluded_cached(
+                        store,
+                        &matcher,
+                        rec.parent_frn,
+                        &mut last_ex_parent,
+                        &mut last_ex_res,
+                        &mut ex_cache,
+                    )
+                {
+                    continue;
+                }
+                if need_full_exclude {
+                    store.build_full_path_into(rec.frn, &mut scratch.path_buf);
+                    let norm = PathExclusionMatcher::normalize_path_for_match(&scratch.path_buf);
+                    if matcher.matches_normalized_full_path(&norm, false, is_dir) {
+                        continue;
                     }
                 }
+                if seen >= local_offset {
+                    out.push(slot as u32);
+                }
+                seen += 1;
             }
         });
         out

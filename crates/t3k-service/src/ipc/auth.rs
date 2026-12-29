@@ -6,7 +6,8 @@
 //! 3. `is_path_allowed_for_client` 在微秒内隔离跨用户私密路径；
 //! 4. `ExternalApiPolicy` 强制外部 CLI/MCP 只读边界并屏蔽全部凭证目录/文件名/扩展名。
 
-use std::sync::OnceLock;
+use std::collections::HashMap;
+use std::sync::{OnceLock, RwLock};
 
 use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_BAD_IMPERSONATION_LEVEL, GetLastError, HANDLE};
 use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
@@ -320,10 +321,39 @@ pub fn query_system_users_root_prefix() -> String {
         .clone()
 }
 
+fn cached_user_profile_prefix_for_sid(sid: &str) -> Option<String> {
+    if sid.is_empty() {
+        return None;
+    }
+    static PROFILE_CACHE: OnceLock<RwLock<HashMap<String, String>>> = OnceLock::new();
+    let lock = PROFILE_CACHE.get_or_init(|| RwLock::new(HashMap::new()));
+    lock.read()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(sid)
+        .cloned()
+}
+
+fn cache_user_profile_prefix_for_sid(sid: &str, prefix: &str) {
+    if sid.is_empty() || prefix.is_empty() {
+        return;
+    }
+    static PROFILE_CACHE: OnceLock<RwLock<HashMap<String, String>>> = OnceLock::new();
+    let lock = PROFILE_CACHE.get_or_init(|| RwLock::new(HashMap::new()));
+    let mut guard = lock.write().unwrap_or_else(|e| e.into_inner());
+    if guard.len() < 128 {
+        guard.insert(sid.to_string(), prefix.to_string());
+    }
+}
+
 fn populate_isolation_metadata(session: &mut PipeClientAuthSession) {
     session.users_root_prefix = query_system_users_root_prefix();
+    let sid_key = session.client_sid.to_ascii_uppercase();
     if let Some(tok) = session.token_raw() {
         session.is_admin = check_token_is_administrator(tok);
+        if let Some(cached) = cached_user_profile_prefix_for_sid(&sid_key) {
+            session.user_profile_prefix = cached;
+            return;
+        }
         if let Ok(raw) = unsafe {
             SHGetKnownFolderPath(&FOLDERID_Profile, KF_FLAG_DEFAULT, Some(tok))
         } {
@@ -332,11 +362,17 @@ fn populate_isolation_metadata(session: &mut PipeClientAuthSession) {
                 CoTaskMemFree(Some(raw.0.cast()));
             }
             if !path.is_empty() {
-                session.user_profile_prefix = normalize_dir_prefix_lower(&path);
+                let norm = normalize_dir_prefix_lower(&path);
+                cache_user_profile_prefix_for_sid(&sid_key, &norm);
+                session.user_profile_prefix = norm;
             }
         }
     } else if session.is_same_user_process_sid {
         session.is_admin = check_current_process_is_administrator();
+        if let Some(cached) = cached_user_profile_prefix_for_sid(&sid_key) {
+            session.user_profile_prefix = cached;
+            return;
+        }
         if let Ok(raw) =
             unsafe { SHGetKnownFolderPath(&FOLDERID_Profile, KF_FLAG_DEFAULT, None) }
         {
@@ -345,13 +381,47 @@ fn populate_isolation_metadata(session: &mut PipeClientAuthSession) {
                 CoTaskMemFree(Some(raw.0.cast()));
             }
             if !path.is_empty() {
-                session.user_profile_prefix = normalize_dir_prefix_lower(&path);
+                let norm = normalize_dir_prefix_lower(&path);
+                cache_user_profile_prefix_for_sid(&sid_key, &norm);
+                session.user_profile_prefix = norm;
             }
         }
     }
 }
 
-/// 微秒级跨账户私密文件名隔离过滤（100% 对齐 `PipeClientAuth.h::isPathAllowedForClient`）。
+/// 零堆分配路径前缀比对（自动归一化 `/` -> `\` 与 ASCII/Unicode 大小写折叠）。
+fn strip_normalized_dir_prefix<'a>(full_path: &'a str, lower_prefix: &str) -> Option<&'a str> {
+    let mut path_chars = full_path.char_indices();
+    let mut pref_chars = lower_prefix.chars();
+    let mut end_byte = 0usize;
+    for pc in pref_chars.by_ref() {
+        let (idx, fc) = path_chars.next()?;
+        if fold_path_char_lower(fc) != pc {
+            return None;
+        }
+        end_byte = idx + fc.len_utf8();
+    }
+    Some(&full_path[end_byte..])
+}
+
+/// 零堆分配单路径段与已小写目标段比对。
+fn eq_path_segment_lower(raw_seg: &str, lower_target: &str) -> bool {
+    let mut rc = raw_seg.chars();
+    let mut tc = lower_target.chars();
+    loop {
+        match (rc.next(), tc.next()) {
+            (None, None) => return true,
+            (Some(a), Some(b)) => {
+                if fold_path_char_lower(a) != b {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+}
+
+/// 微秒级跨账户私密文件名隔离过滤（零堆分配热路径，100% 对齐 `PipeClientAuth.h::isPathAllowedForClient`）。
 pub fn is_path_allowed_for_client(full_path: &str, auth: &PipeClientAuthSession) -> bool {
     if !auth.authorized {
         return false;
@@ -359,24 +429,25 @@ pub fn is_path_allowed_for_client(full_path: &str, auth: &PipeClientAuthSession)
     if auth.is_admin || auth.users_root_prefix.is_empty() {
         return true;
     }
-    let norm: String = full_path.chars().map(fold_path_char_lower).collect();
-    if norm.len() < auth.users_root_prefix.len() || !norm.starts_with(&auth.users_root_prefix) {
+    let Some(rest) = strip_normalized_dir_prefix(full_path, &auth.users_root_prefix) else {
         return true;
-    }
-
-    let rest = &norm[auth.users_root_prefix.len()..];
+    };
     if rest.is_empty() {
         return true;
     }
-    let account_seg = rest.split('\\').next().unwrap_or("");
+    let account_seg = match rest.find(['\\', '/']) {
+        Some(pos) => &rest[..pos],
+        None => rest,
+    };
     if account_seg.is_empty() {
         return true;
     }
 
-    if matches!(
-        account_seg,
-        "public" | "default" | "default user" | "all users"
-    ) {
+    if account_seg.eq_ignore_ascii_case("public")
+        || account_seg.eq_ignore_ascii_case("default")
+        || account_seg.eq_ignore_ascii_case("default user")
+        || account_seg.eq_ignore_ascii_case("all users")
+    {
         return true;
     }
 
@@ -385,7 +456,7 @@ pub fn is_path_allowed_for_client(full_path: &str, auth: &PipeClientAuthSession)
     {
         let self_rel = auth.user_profile_prefix[auth.users_root_prefix.len()..]
             .trim_end_matches('\\');
-        if !self_rel.is_empty() && account_seg == self_rel {
+        if !self_rel.is_empty() && eq_path_segment_lower(account_seg, self_rel) {
             return true;
         }
     }

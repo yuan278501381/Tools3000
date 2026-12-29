@@ -10,24 +10,29 @@ use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_PIPE_BUSY, ERROR_SEM_TIMEOUT, HANDLE, INVALID_HANDLE_VALUE,
+    CloseHandle, ERROR_BAD_PIPE, ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_NO_DATA,
+    ERROR_PIPE_BUSY, ERROR_PIPE_NOT_CONNECTED, ERROR_SEM_TIMEOUT, GetLastError, HANDLE,
+    INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
 };
 use windows::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_SHARE_NONE,
-    OPEN_EXISTING,
+    CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_OVERLAPPED, FILE_GENERIC_READ,
+    FILE_GENERIC_WRITE, FILE_SHARE_NONE, OPEN_EXISTING, ReadFile, WriteFile,
 };
+use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows::Win32::System::Pipes::WaitNamedPipeW;
+use windows::Win32::System::Threading::{CreateEventW, ResetEvent, WaitForSingleObject};
 use windows::core::PCWSTR;
 
 use crate::constants::{
-    KERNEL_AUTH_PIPE_NAME, MAX_DIALOG_PRIORITIES, MAX_SEARCH_QUERY_UTF8_BYTES,
-    PIPE_TOKEN_HEX_LENGTH, TOKEN_PIPE_PREFIX, USER_SID_PIPE_PREFIX,
+    FRAME_HEADER_SIZE, KERNEL_AUTH_PIPE_NAME, MAX_DIALOG_PRIORITIES, MAX_SEARCH_QUERY_UTF8_BYTES,
+    PIPE_IO_CHUNK_BYTES, PIPE_TOKEN_HEX_LENGTH, TOKEN_PIPE_PREFIX, USER_SID_PIPE_PREFIX,
 };
-use crate::framing::{FrameLimit, read_frame_handle, write_frame_handle};
+use crate::framing::{FrameLimit, decode_frame_header, encode_frame_header};
 
 /// 搜索服务返回的单条文件/目录结果。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -313,6 +318,388 @@ impl SearchPipeTransport for CallbackSearchPipeTransport {
     }
 }
 
+/// 客户端命名管道连接池上限（对齐 `main:SearchPlugin.cpp` `kMaxPooledPipes = 4`）。
+pub const MAX_POOLED_SEARCH_PIPES: usize = 4;
+/// 连接池空闲过期时间（45 秒，对齐 `main:kMaxPooledPipeIdleMs`）。
+const MAX_POOLED_PIPE_IDLE: Duration = Duration::from_secs(45);
+/// 遇 `ERROR_PIPE_BUSY` 时最大指数退避重试次数。
+const MAX_PIPE_OPEN_RETRIES: usize = 6;
+/// 写请求帧超时（毫秒）。
+const PIPE_WRITE_TIMEOUT_MS: u32 = 5_000;
+/// 轻量控制/取消帧读超时（毫秒）。
+const PIPE_CONTROL_READ_TIMEOUT_MS: u32 = 3_000;
+/// 常规检索/视口读超时（毫秒）。
+const PIPE_DEFAULT_READ_TIMEOUT_MS: u32 = 30_000;
+/// 内容搜索/重建/同步长读超时（毫秒，杜绝永久挂死同时不误杀大内容查询）。
+const PIPE_LONG_READ_TIMEOUT_MS: u32 = 120_000;
+
+struct PooledPipeConnection {
+    pipe_name: String,
+    handle: HANDLE,
+    event: HANDLE,
+    last_used: Instant,
+}
+
+// SAFETY: Win32 命名管道句柄与手工重置事件句柄仅在受互斥池保护检出后由单一线程独占使用，跨线程转移安全。
+unsafe impl Send for PooledPipeConnection {}
+
+impl PooledPipeConnection {
+    fn is_valid(&self) -> bool {
+        self.handle != INVALID_HANDLE_VALUE
+            && !self.handle.0.is_null()
+            && self.event != INVALID_HANDLE_VALUE
+            && !self.event.0.is_null()
+    }
+
+    fn close(&mut self) {
+        if self.handle != INVALID_HANDLE_VALUE && !self.handle.0.is_null() {
+            unsafe {
+                let _ = CancelIoEx(self.handle, None);
+                let _ = CloseHandle(self.handle);
+            }
+            self.handle = INVALID_HANDLE_VALUE;
+        }
+        if self.event != INVALID_HANDLE_VALUE && !self.event.0.is_null() {
+            unsafe {
+                let _ = CloseHandle(self.event);
+            }
+            self.event = INVALID_HANDLE_VALUE;
+        }
+    }
+}
+
+impl Drop for PooledPipeConnection {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+static SEARCH_PIPE_POOL: OnceLock<Mutex<Vec<PooledPipeConnection>>> = OnceLock::new();
+
+fn search_pipe_pool() -> &'static Mutex<Vec<PooledPipeConnection>> {
+    SEARCH_PIPE_POOL.get_or_init(|| Mutex::new(Vec::with_capacity(MAX_POOLED_SEARCH_PIPES)))
+}
+
+/// 主动清空并关闭全部搜索命名管道连接池（供宿主退出或测试清理调用）。
+pub fn clear_pooled_search_pipes() {
+    if let Some(pool) = SEARCH_PIPE_POOL.get() {
+        let mut drained = {
+            let mut g = pool.lock().unwrap_or_else(|e| e.into_inner());
+            std::mem::take(&mut *g)
+        };
+        for conn in &mut drained {
+            conn.close();
+        }
+    }
+}
+
+fn checkout_pooled_pipe(pipe_name: &str) -> Option<PooledPipeConnection> {
+    let now = Instant::now();
+    let mut expired = Vec::new();
+    let chosen = {
+        let mut guard = search_pipe_pool().lock().unwrap_or_else(|e| e.into_inner());
+        let mut idx = 0usize;
+        while idx < guard.len() {
+            let stale = !guard[idx].is_valid()
+                || now.saturating_duration_since(guard[idx].last_used) >= MAX_POOLED_PIPE_IDLE;
+            if stale {
+                expired.push(guard.swap_remove(idx));
+            } else {
+                idx += 1;
+            }
+        }
+        guard
+            .iter()
+            .rposition(|c| c.pipe_name == pipe_name)
+            .map(|pos| guard.remove(pos))
+    };
+    for mut conn in expired {
+        conn.close();
+    }
+    chosen
+}
+
+fn checkin_pooled_pipe(mut conn: PooledPipeConnection) {
+    if !conn.is_valid() {
+        conn.close();
+        return;
+    }
+    conn.last_used = Instant::now();
+    let mut evicted = None;
+    {
+        let mut guard = search_pipe_pool().lock().unwrap_or_else(|e| e.into_inner());
+        if guard.len() >= MAX_POOLED_SEARCH_PIPES {
+            evicted = Some(guard.remove(0));
+        }
+        guard.push(conn);
+    }
+    if let Some(mut old) = evicted {
+        old.close();
+    }
+}
+
+#[derive(Debug)]
+enum OverlappedPipeError {
+    Reconnectable(String),
+    Timeout(String),
+    Fatal(String),
+}
+
+impl OverlappedPipeError {
+    fn into_message(self) -> String {
+        match self {
+            Self::Reconnectable(m) | Self::Timeout(m) | Self::Fatal(m) => m,
+        }
+    }
+}
+
+fn is_reconnectable_win32_err(code: u32) -> bool {
+    code == ERROR_BROKEN_PIPE.0
+        || code == ERROR_PIPE_NOT_CONNECTED.0
+        || code == ERROR_NO_DATA.0
+        || code == ERROR_BAD_PIPE.0
+}
+
+fn resolve_read_timeout_ms_for_request(request_json: &[u8]) -> u32 {
+    let head_len = request_json.len().min(384);
+    let head = String::from_utf8_lossy(&request_json[..head_len]);
+    if head.contains("\"action\":\"cancel\"")
+        || head.contains("\"action\": \"cancel\"")
+        || head.contains("\"action\":\"closeViewport\"")
+        || head.contains("\"action\":\"getIndexGeneration\"")
+        || head.contains("\"action\":\"getDbStats\"")
+    {
+        return PIPE_CONTROL_READ_TIMEOUT_MS;
+    }
+    if head.contains("\"searchMode\":\"content\"")
+        || head.contains("\"searchMode\":\"both\"")
+        || head.contains("content:")
+        || head.contains("\"action\":\"rebuild\"")
+        || head.contains("\"action\":\"sync\"")
+        || head.contains("\"action\":\"saveSnapshot\"")
+    {
+        return PIPE_LONG_READ_TIMEOUT_MS;
+    }
+    PIPE_DEFAULT_READ_TIMEOUT_MS
+}
+
+fn write_exact_overlapped(
+    conn: &PooledPipeConnection,
+    mut data: &[u8],
+    timeout_ms: u32,
+) -> Result<(), OverlappedPipeError> {
+    while !data.is_empty() {
+        let chunk = data.len().min(PIPE_IO_CHUNK_BYTES);
+        unsafe {
+            let _ = ResetEvent(conn.event);
+        }
+        let mut ov = OVERLAPPED {
+            hEvent: conn.event,
+            ..Default::default()
+        };
+        let mut written: u32 = 0;
+        let res = unsafe {
+            WriteFile(
+                conn.handle,
+                Some(&data[..chunk]),
+                Some(&mut written),
+                Some(&mut ov),
+            )
+        };
+        if res.is_err() {
+            let err = unsafe { GetLastError() };
+            if err == ERROR_IO_PENDING {
+                let wait = unsafe { WaitForSingleObject(conn.event, timeout_ms) };
+                if wait != WAIT_OBJECT_0 {
+                    unsafe {
+                        let _ = CancelIoEx(conn.handle, Some(&ov));
+                        let mut dummy = 0u32;
+                        let _ = GetOverlappedResult(conn.handle, &ov, &mut dummy, true);
+                    }
+                    return Err(OverlappedPipeError::Timeout(format!(
+                        "write search request timed out after {timeout_ms}ms"
+                    )));
+                }
+                if unsafe { GetOverlappedResult(conn.handle, &ov, &mut written, false) }.is_err() {
+                    let gerr = unsafe { GetLastError().0 };
+                    let msg = format!("write search request failed (win32={gerr})");
+                    return if is_reconnectable_win32_err(gerr) {
+                        Err(OverlappedPipeError::Reconnectable(msg))
+                    } else {
+                        Err(OverlappedPipeError::Fatal(msg))
+                    };
+                }
+            } else {
+                let msg = format!("write search request failed (win32={})", err.0);
+                return if is_reconnectable_win32_err(err.0) {
+                    Err(OverlappedPipeError::Reconnectable(msg))
+                } else {
+                    Err(OverlappedPipeError::Fatal(msg))
+                };
+            }
+        }
+        if written == 0 {
+            return Err(OverlappedPipeError::Reconnectable(
+                "write search request wrote 0 bytes".to_string(),
+            ));
+        }
+        data = &data[written as usize..];
+    }
+    Ok(())
+}
+
+fn read_exact_overlapped(
+    conn: &PooledPipeConnection,
+    mut buf: &mut [u8],
+    timeout_ms: u32,
+) -> Result<(), OverlappedPipeError> {
+    while !buf.is_empty() {
+        let chunk = buf.len().min(PIPE_IO_CHUNK_BYTES);
+        unsafe {
+            let _ = ResetEvent(conn.event);
+        }
+        let mut ov = OVERLAPPED {
+            hEvent: conn.event,
+            ..Default::default()
+        };
+        let mut got: u32 = 0;
+        let res = unsafe {
+            ReadFile(
+                conn.handle,
+                Some(&mut buf[..chunk]),
+                Some(&mut got),
+                Some(&mut ov),
+            )
+        };
+        if res.is_err() {
+            let err = unsafe { GetLastError() };
+            if err == ERROR_IO_PENDING {
+                let wait = unsafe { WaitForSingleObject(conn.event, timeout_ms) };
+                if wait != WAIT_OBJECT_0 {
+                    unsafe {
+                        let _ = CancelIoEx(conn.handle, Some(&ov));
+                        let mut dummy = 0u32;
+                        let _ = GetOverlappedResult(conn.handle, &ov, &mut dummy, true);
+                    }
+                    return Err(OverlappedPipeError::Timeout(format!(
+                        "read search response timed out after {timeout_ms}ms"
+                    )));
+                }
+                if unsafe { GetOverlappedResult(conn.handle, &ov, &mut got, false) }.is_err() {
+                    let gerr = unsafe { GetLastError().0 };
+                    let msg = format!("read search response failed (win32={gerr})");
+                    return if is_reconnectable_win32_err(gerr) {
+                        Err(OverlappedPipeError::Reconnectable(msg))
+                    } else {
+                        Err(OverlappedPipeError::Fatal(msg))
+                    };
+                }
+            } else {
+                let msg = format!("read search response failed (win32={})", err.0);
+                return if is_reconnectable_win32_err(err.0) {
+                    Err(OverlappedPipeError::Reconnectable(msg))
+                } else {
+                    Err(OverlappedPipeError::Fatal(msg))
+                };
+            }
+        }
+        if got == 0 {
+            return Err(OverlappedPipeError::Reconnectable(
+                "read search response hit EOF".to_string(),
+            ));
+        }
+        buf = &mut buf[got as usize..];
+    }
+    Ok(())
+}
+
+fn exchange_overlapped_on_conn(
+    conn: &PooledPipeConnection,
+    request_json: &[u8],
+    read_timeout_ms: u32,
+) -> Result<Vec<u8>, OverlappedPipeError> {
+    if request_json.is_empty() || request_json.len() > FrameLimit::Request1MiB.max_bytes() as usize {
+        return Err(OverlappedPipeError::Fatal(
+            "search request payload size out of frame limit".to_string(),
+        ));
+    }
+    let header = encode_frame_header(request_json.len() as u32);
+    write_exact_overlapped(conn, &header, PIPE_WRITE_TIMEOUT_MS)?;
+    write_exact_overlapped(conn, request_json, PIPE_WRITE_TIMEOUT_MS)?;
+
+    let mut resp_header = [0u8; FRAME_HEADER_SIZE];
+    read_exact_overlapped(conn, &mut resp_header, read_timeout_ms)?;
+    let resp_len = decode_frame_header(resp_header, FrameLimit::SearchResponse64MiB)
+        .map_err(|e| OverlappedPipeError::Fatal(format!("invalid search response header: {e}")))?
+        as usize;
+
+    let mut body = Vec::with_capacity(resp_len.min(PIPE_IO_CHUNK_BYTES));
+    let mut remaining = resp_len;
+    let mut chunk_buf = vec![0u8; remaining.min(PIPE_IO_CHUNK_BYTES)];
+    while remaining > 0 {
+        let want = remaining.min(chunk_buf.len());
+        read_exact_overlapped(conn, &mut chunk_buf[..want], read_timeout_ms)?;
+        body.extend_from_slice(&chunk_buf[..want]);
+        remaining -= want;
+    }
+    Ok(body)
+}
+
+fn open_fresh_overlapped_pipe(pipe_name: &str) -> Result<PooledPipeConnection, String> {
+    let wide = to_wide_null(pipe_name);
+    let mut last_err = 0u32;
+    for attempt in 0..MAX_PIPE_OPEN_RETRIES {
+        let opened = unsafe {
+            CreateFileW(
+                PCWSTR(wide.as_ptr()),
+                (FILE_GENERIC_READ | FILE_GENERIC_WRITE).0,
+                FILE_SHARE_NONE,
+                None,
+                OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED,
+                None,
+            )
+        };
+        if let Ok(handle) = opened
+            && handle != INVALID_HANDLE_VALUE
+            && !handle.0.is_null()
+        {
+            let ev = unsafe { CreateEventW(None, true, false, None) };
+            match ev {
+                Ok(event) if event != INVALID_HANDLE_VALUE && !event.0.is_null() => {
+                    return Ok(PooledPipeConnection {
+                        pipe_name: pipe_name.to_string(),
+                        handle,
+                        event,
+                        last_used: Instant::now(),
+                    });
+                }
+                _ => {
+                    unsafe {
+                        let _ = CloseHandle(handle);
+                    }
+                    return Err("CreateEventW for search pipe overlapped IO failed".to_string());
+                }
+            }
+        }
+        let err = unsafe { GetLastError() };
+        last_err = err.0;
+        if (err == ERROR_PIPE_BUSY || err == ERROR_SEM_TIMEOUT) && attempt + 1 < MAX_PIPE_OPEN_RETRIES
+        {
+            // 指数退避等待管道空闲（15ms -> 30ms -> 60ms -> 120ms -> 240ms），杜绝瞬时高并发假离线
+            let wait_ms = (15u32 << attempt.min(4)).min(300);
+            unsafe {
+                let _ = WaitNamedPipeW(PCWSTR(wide.as_ptr()), wait_ms);
+            }
+            continue;
+        }
+        break;
+    }
+    Err(format!(
+        "failed to open search pipe '{pipe_name}' (win32={last_err})"
+    ))
+}
+
 impl SearchPipeTransport for Win32SearchPipeTransport {
     fn is_pipe_available(&self, pipe_name: &str, wait_ms: u32) -> bool {
         if pipe_name.is_empty() {
@@ -322,43 +709,43 @@ impl SearchPipeTransport for Win32SearchPipeTransport {
         if unsafe { WaitNamedPipeW(PCWSTR(wide.as_ptr()), wait_ms).as_bool() } {
             return true;
         }
-        let err = unsafe { windows::Win32::Foundation::GetLastError() };
+        let err = unsafe { GetLastError() };
         err == ERROR_PIPE_BUSY || err == ERROR_SEM_TIMEOUT
     }
 
     fn exchange_frame(&self, pipe_name: &str, request_json: &[u8]) -> Result<Vec<u8>, String> {
-        let wide = to_wide_null(pipe_name);
-        let handle = unsafe {
-            CreateFileW(
-                PCWSTR(wide.as_ptr()),
-                (FILE_GENERIC_READ | FILE_GENERIC_WRITE).0,
-                FILE_SHARE_NONE,
-                None,
-                OPEN_EXISTING,
-                FILE_ATTRIBUTE_NORMAL,
-                None,
-            )
-        }
-        .map_err(|e| format!("failed to open search pipe '{pipe_name}': {e}"))?;
+        let read_timeout_ms = resolve_read_timeout_ms_for_request(request_json);
 
-        if handle == INVALID_HANDLE_VALUE || handle.0.is_null() {
-            return Err(format!("invalid handle for search pipe '{pipe_name}'"));
-        }
-
-        struct Guard(HANDLE);
-        impl Drop for Guard {
-            fn drop(&mut self) {
-                unsafe {
-                    let _ = CloseHandle(self.0);
+        // 1. 优先复用连接池中的持久连接（零建连、服务端零重复鉴权）
+        if let Some(mut pooled) = checkout_pooled_pipe(pipe_name) {
+            match exchange_overlapped_on_conn(&pooled, request_json, read_timeout_ms) {
+                Ok(resp) => {
+                    checkin_pooled_pipe(pooled);
+                    return Ok(resp);
+                }
+                Err(OverlappedPipeError::Reconnectable(_)) => {
+                    // 服务端空闲超时关闭旧连接：静默丢弃并透明新建一条连接重试
+                    pooled.close();
+                }
+                Err(err) => {
+                    pooled.close();
+                    return Err(err.into_message());
                 }
             }
         }
-        let _guard = Guard(handle);
 
-        write_frame_handle(handle, request_json, FrameLimit::Request1MiB)
-            .map_err(|e| format!("write search request failed: {e}"))?;
-        read_frame_handle(handle, FrameLimit::SearchResponse64MiB)
-            .map_err(|e| format!("read search response failed: {e}"))
+        // 2. 建立新鲜连接并执行带超时控制的 OVERLAPPED 帧交换，成功后归还连接池
+        let mut fresh = open_fresh_overlapped_pipe(pipe_name)?;
+        match exchange_overlapped_on_conn(&fresh, request_json, read_timeout_ms) {
+            Ok(resp) => {
+                checkin_pooled_pipe(fresh);
+                Ok(resp)
+            }
+            Err(err) => {
+                fresh.close();
+                Err(err.into_message())
+            }
+        }
     }
 
     fn trigger_on_demand_start(&self) -> bool {
@@ -758,5 +1145,80 @@ mod tests {
         assert_eq!(global_hits.load(Ordering::Acquire), 1);
         clear_global_search_pipe_demand_start_hook();
         assert!(!Win32SearchPipeTransport.trigger_on_demand_start());
+    }
+
+    #[test]
+    fn win32_pooled_search_pipe_reuses_persistent_keepalive_connection() {
+        use std::sync::atomic::AtomicUsize;
+        use windows::Win32::Foundation::ERROR_PIPE_CONNECTED;
+        use windows::Win32::Storage::FileSystem::{FlushFileBuffers, PIPE_ACCESS_DUPLEX};
+        use windows::Win32::System::Pipes::{
+            ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE,
+            PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
+        };
+        use crate::framing::{read_frame_handle, write_frame_handle};
+
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let pipe_name = format!(r"\\.\pipe\t3k_pool_test_{}_{ts}", std::process::id());
+        let wide_srv = to_wide_null(&pipe_name);
+        let accept_count = Arc::new(AtomicUsize::new(0));
+        let frame_count = Arc::new(AtomicUsize::new(0));
+        let ac = Arc::clone(&accept_count);
+        let fc = Arc::clone(&frame_count);
+
+        let srv_handle = std::thread::spawn(move || {
+            let h = unsafe {
+                CreateNamedPipeW(
+                    PCWSTR(wide_srv.as_ptr()),
+                    PIPE_ACCESS_DUPLEX,
+                    PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                    4,
+                    65_536,
+                    65_536,
+                    5_000,
+                    None,
+                )
+            };
+            assert!(h != INVALID_HANDLE_VALUE && !h.0.is_null());
+            let ok = unsafe {
+                ConnectNamedPipe(h, None).is_ok() || GetLastError() == ERROR_PIPE_CONNECTED
+            };
+            assert!(ok);
+            ac.fetch_add(1, Ordering::AcqRel);
+            while let Ok(req) = read_frame_handle(h, FrameLimit::Request1MiB) {
+                fc.fetch_add(1, Ordering::AcqRel);
+                let _ = write_frame_handle(h, &req, FrameLimit::SearchResponse64MiB);
+            }
+            unsafe {
+                let _ = FlushFileBuffers(h);
+                let _ = DisconnectNamedPipe(h);
+                let _ = CloseHandle(h);
+            }
+        });
+
+        // 等待测试管道服务端挂起
+        for _ in 0..30 {
+            if Win32SearchPipeTransport.is_pipe_available(&pipe_name, 20) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        // 连续发起 10 次请求：必须复用连接池中的同一条连接，服务端仅 accept 1 次！
+        for i in 0..10 {
+            let payload = format!(r#"{{"action":"getIndexGeneration","seq":{i}}}"#);
+            let resp = Win32SearchPipeTransport
+                .exchange_frame(&pipe_name, payload.as_bytes())
+                .expect("pooled exchange_frame must succeed");
+            assert_eq!(resp, payload.as_bytes());
+        }
+        assert_eq!(accept_count.load(Ordering::Acquire), 1);
+        assert_eq!(frame_count.load(Ordering::Acquire), 10);
+
+        clear_pooled_search_pipes();
+        let _ = srv_handle.join();
     }
 }

@@ -73,6 +73,102 @@ static JOB_SEQ: AtomicU64 = AtomicU64::new(1);
 static LAST_SHELL_MENU_WORKER_PID: AtomicU32 = AtomicU32::new(0);
 static L3_APPROVAL_QUEUE: OnceLock<Mutex<ApprovalDraftQueue>> = OnceLock::new();
 
+/// P1 `MessageBridge` 异步白名单（严禁在唯一管道读线程同步阻塞执行，100% 对齐 `main:SearchPlugin.cpp`
+/// 并覆盖 QuickLook 预览与剪贴板历史查询）。
+pub const ASYNC_RPC_METHODS: &[&str] = &[
+    "app.checkForUpdates",
+    "app.downloadUpdate",
+    "app.exportLogs",
+    "app.installUpdate",
+    "system.migrateDataDir",
+    "system.browseDataDirTarget",
+    "system.browseFileLocksmithTarget",
+    "system.showShellContextMenu",
+    "system.showFileProperties",
+    // 核心搜索全链路 RPC（对齐 main:SearchPlugin.cpp 全部 27+ 项，彻底消除 P1 读线程队头阻塞与取消失效）
+    "search.query",
+    "search.openViewport",
+    "search.fetchViewportPage",
+    "search.closeViewport",
+    "search.cancel",
+    "search.queryLocalInstant",
+    "search.getIndexGeneration",
+    "search.getSettings",
+    "search.updateSettings",
+    "search.saveSettings",
+    "search.setIndexExcludeDrives",
+    "search.getIndexedFoldersStatus",
+    "search.syncIndexedFolder",
+    "search.sync",
+    "search.rebuildIndex",
+    "search.getServiceStatus",
+    "search.installSystemService",
+    "search.trimMemory",
+    "search.stopService",
+    "search.getSearchHistory",
+    "search.removeSearchHistory",
+    "search.clearSearchHistory",
+    "search.recordRun",
+    "search.recordSearch",
+    "search.getDrives",
+    "search.batchGetIcons",
+    "search.batchGetProperties",
+    "search.getDbStats",
+    "search.warmup",
+    "search.renamePath",
+    "search.showShellContextMenu",
+    "search.showFileProperties",
+    "search.openFileAsAdmin",
+    "capture.browseDirectory",
+    "capture.downloadInpaintModel",
+    "capture.cancelInpaintModelDownload",
+    "capture.pickWatermarkImage",
+    "capture.runRegionWorkflow",
+    "ocr.downloadModel",
+    "ocr.downloadScriptPack",
+    "ocr.testCustomVlm",
+    "ocr.recognizeImageFile",
+    "ocr.recognizeRegion",
+    "ocr.recognizeVlm",
+    // 同源防阻塞：QuickLook 同步预览/P4 Worker 探测绝不可阻塞 P1 管道读线程
+    "quicklook.inspect",
+    "quicklook.preview",
+    "quicklook.extractArchive",
+    "quicklook.probeVideo",
+    "quicklook.renderOfficePdf",
+    "quicklook.renderPdfPage",
+    "quicklook.extractPdfText",
+    "quicklook.ocrImage",
+    "quicklook.videoState",
+    "translate.testConnection",
+    "translate.lookupWord",
+    "translate.multiTranslate",
+    "feedback.submit",
+    "feedback.solvePow",
+    "feedback.refreshHistory",
+    "feedback.pickImageFiles",
+    "feedback.pickMediaFiles",
+    "feedback.readClipboardImage",
+    "backup.browseDirectory",
+    "backup.chooseLocalExportPath",
+    "backup.chooseLocalImportFile",
+    "backup.backupNow",
+    "backup.testConnection",
+    "backup.restoreSnapshot",
+    "backup.inspectRemoteSnapshot",
+    "backup.listSnapshots",
+    "backup.syncNow",
+    "windowManager.browseExecutable",
+    "windowManager.browseFolder",
+    // 同源防阻塞：剪贴板历史查询与 OLE 拖放纳入异步池
+    "clipboard.queryItems",
+    "clipboard.queryTrash",
+    "clipboard.startOleDrag",
+    "dialog.pickFiles",
+    "dialog.pickFolder",
+    "dialog.saveFile",
+];
+
 /// 向 `HostCompositionRoot` 注册全部 204 条 `main` 补齐路由 + R3 新增合规/审批/拖拽路由。
 pub fn register_all(root: &HostCompositionRoot) -> Result<(), String> {
     system_ops::register(root)?;
@@ -88,66 +184,7 @@ pub fn register_all(root: &HostCompositionRoot) -> Result<(), String> {
     window_picasa_rpc::register(root)?;
 
     let bridge = root.bridge();
-    for async_method in [
-        "app.checkForUpdates",
-        "app.downloadUpdate",
-        "app.exportLogs",
-        "app.installUpdate",
-        "system.migrateDataDir",
-        "system.browseDataDirTarget",
-        "system.browseFileLocksmithTarget",
-        "system.showShellContextMenu",
-        "system.showFileProperties",
-        "search.installSystemService",
-        "search.stopService",
-        "search.showShellContextMenu",
-        "search.showFileProperties",
-        "search.openFileAsAdmin",
-        "search.batchGetIcons",
-        "search.batchGetProperties",
-        "capture.browseDirectory",
-        "capture.downloadInpaintModel",
-        "capture.cancelInpaintModelDownload",
-        "capture.pickWatermarkImage",
-        "capture.runRegionWorkflow",
-        "ocr.downloadModel",
-        "ocr.downloadScriptPack",
-        "ocr.testCustomVlm",
-        "ocr.recognizeImageFile",
-        "ocr.recognizeRegion",
-        "ocr.recognizeVlm",
-        "quicklook.extractArchive",
-        "quicklook.probeVideo",
-        "quicklook.renderOfficePdf",
-        "quicklook.renderPdfPage",
-        "quicklook.extractPdfText",
-        "quicklook.ocrImage",
-        "quicklook.videoState",
-        "translate.testConnection",
-        "translate.lookupWord",
-        "translate.multiTranslate",
-        "feedback.submit",
-        "feedback.solvePow",
-        "feedback.refreshHistory",
-        "feedback.pickImageFiles",
-        "feedback.pickMediaFiles",
-        "feedback.readClipboardImage",
-        "backup.browseDirectory",
-        "backup.chooseLocalExportPath",
-        "backup.chooseLocalImportFile",
-        "backup.backupNow",
-        "backup.testConnection",
-        "backup.restoreSnapshot",
-        "backup.inspectRemoteSnapshot",
-        "backup.listSnapshots",
-        "backup.syncNow",
-        "windowManager.browseExecutable",
-        "windowManager.browseFolder",
-        "clipboard.startOleDrag",
-        "dialog.pickFiles",
-        "dialog.pickFolder",
-        "dialog.saveFile",
-    ] {
+    for &async_method in ASYNC_RPC_METHODS {
         bridge.mark_method_async(async_method);
     }
     register_studio_cancel_rpc(root)?;
@@ -1722,5 +1759,36 @@ mod tests {
         assert_eq!(resp["progress01"], json!(1.0));
         assert_eq!(resp["fileBytes"], json!(4096));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn async_rpc_whitelist_covers_all_core_search_quicklook_and_clipboard_methods() {
+        for required in [
+            "search.query",
+            "search.openViewport",
+            "search.fetchViewportPage",
+            "search.closeViewport",
+            "search.cancel",
+            "search.queryLocalInstant",
+            "search.getIndexGeneration",
+            "search.getDbStats",
+            "search.getSettings",
+            "search.updateSettings",
+            "search.getServiceStatus",
+            "search.warmup",
+            "search.rebuildIndex",
+            "search.sync",
+            "search.batchGetIcons",
+            "search.batchGetProperties",
+            "quicklook.inspect",
+            "quicklook.preview",
+            "clipboard.queryItems",
+            "clipboard.queryTrash",
+        ] {
+            assert!(
+                ASYNC_RPC_METHODS.contains(&required),
+                "ASYNC_RPC_METHODS must include '{required}' to prevent P1 pipe reader head-of-line blocking"
+            );
+        }
     }
 }

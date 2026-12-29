@@ -2830,6 +2830,39 @@ pub fn is_workbench_owned_setting(id: &str) -> bool {
     matches!(id, "srch-def-cat")
 }
 
+fn build_setting_search_haystack(i18n: &SettingsI18n, def: &SettingDef) -> String {
+    let label = i18n.t_or_bilingual(def.label_key, def.fallback_zh, def.fallback_en);
+    let desc = i18n.t_or_bilingual(def.desc_key, def.desc_fallback_zh, def.desc_fallback_en);
+    let section = i18n.t_or_bilingual("", def.section_zh, def.section_en);
+    let mut hay = String::with_capacity(256);
+    for seg in [
+        label.as_str(), desc.as_str(), section.as_str(),
+        def.fallback_zh, def.fallback_en, def.section_zh, def.section_en,
+        def.keywords, page_search_aliases(def.page_id), def.page_id, def.id,
+    ] {
+        hay.push(' ');
+        hay.push_str(&seg.to_ascii_lowercase());
+    }
+    for opt in def.choices {
+        hay.push(' ');
+        hay.push_str(&opt.fallback_zh.to_ascii_lowercase());
+        hay.push(' ');
+        hay.push_str(&opt.fallback_en.to_ascii_lowercase());
+    }
+    hay
+}
+
+/// 按语种缓存 `SETTINGS_SCHEMA` 预构建小写搜索文本，消除每帧重绘重复拼接数百条大字符串。
+fn cached_locale_search_haystacks(i18n: &SettingsI18n) -> Option<std::sync::Arc<Vec<String>>> {
+    if !i18n.custom_overrides.is_empty() { return None; }
+    static CACHE: std::sync::OnceLock<std::sync::RwLock<HashMap<String, std::sync::Arc<Vec<String>>>>> = std::sync::OnceLock::new();
+    let lock = CACHE.get_or_init(|| std::sync::RwLock::new(HashMap::new()));
+    if let Some(hit) = lock.read().unwrap_or_else(|e| e.into_inner()).get(&i18n.code).cloned() { return Some(hit); }
+    let arc = std::sync::Arc::new(SETTINGS_SCHEMA.iter().map(|def| build_setting_search_haystack(i18n, def)).collect());
+    lock.write().unwrap_or_else(|e| e.into_inner()).insert(i18n.code.clone(), std::sync::Arc::clone(&arc));
+    Some(arc)
+}
+
 pub fn query_settings(
     domains: &HashMap<String, Value>,
     i18n: &SettingsI18n,
@@ -2839,11 +2872,16 @@ pub fn query_settings(
     let is_global_search = !q.is_empty();
     let tokens: Vec<&str> = q.split_whitespace().collect();
     let max_direct = filter.view_mode.max_direct_level();
+    let cached_hays = if is_global_search {
+        cached_locale_search_haystacks(i18n)
+    } else {
+        None
+    };
 
     // (def, is_primary, is_static_deferred) — 单遍严格保持 SETTINGS_SCHEMA 原始单调顺序
     let mut candidates: Vec<(&'static SettingDef, bool, bool)> = Vec::new();
 
-    for def in SETTINGS_SCHEMA {
+    for (schema_idx, def) in SETTINGS_SCHEMA.iter().enumerate() {
         if !is_global_search {
             if def.page_id != filter.page_id {
                 continue;
@@ -2866,38 +2904,14 @@ pub fn query_settings(
             continue;
         }
         if is_global_search {
-            let label = i18n
-                .t_or_bilingual(def.label_key, def.fallback_zh, def.fallback_en)
-                .to_ascii_lowercase();
-            let desc = i18n
-                .t_or_bilingual(def.desc_key, def.desc_fallback_zh, def.desc_fallback_en)
-                .to_ascii_lowercase();
-            let section = i18n
-                .t_or_bilingual("", def.section_zh, def.section_en)
-                .to_ascii_lowercase();
-            let mut choices_hay = String::new();
-            for opt in def.choices {
-                choices_hay.push(' ');
-                choices_hay.push_str(&opt.fallback_zh.to_ascii_lowercase());
-                choices_hay.push(' ');
-                choices_hay.push_str(&opt.fallback_en.to_ascii_lowercase());
-            }
-            let hay = format!(
-                "{} {} {} {} {} {} {} {} {} {} {}{}",
-                label,
-                desc,
-                section,
-                def.fallback_zh.to_ascii_lowercase(),
-                def.fallback_en.to_ascii_lowercase(),
-                def.section_zh.to_ascii_lowercase(),
-                def.section_en.to_ascii_lowercase(),
-                def.keywords.to_ascii_lowercase(),
-                page_search_aliases(def.page_id).to_ascii_lowercase(),
-                def.page_id,
-                def.id,
-                choices_hay
-            );
-            if !tokens.iter().all(|t| hay.contains(t)) {
+            let matched = if let Some(ref hays) = cached_hays {
+                let hay = &hays[schema_idx];
+                tokens.iter().all(|t| hay.contains(t))
+            } else {
+                let hay = build_setting_search_haystack(i18n, def);
+                tokens.iter().all(|t| hay.contains(t))
+            };
+            if !matched {
                 continue;
             }
         }
@@ -3154,5 +3168,20 @@ mod close_tab_policy_tests {
                 assert_ne!(lbl, def.fallback_zh, "non-Chinese locale {lang} fell back to zh");
             }
         }
+    }
+
+    #[test]
+    fn query_settings_cached_locale_haystacks_match_uncached_and_respect_custom_overrides() {
+        let domains = HashMap::new();
+        let zh = SettingsI18n::from_tag("zh-CN");
+        let f = QueryFilter { search_query: "快捷键", ..Default::default() };
+        let ids1: Vec<&str> = query_settings(&domains, &zh, &f).ordered_visible_items.iter().map(|d| d.id).collect();
+        let ids2: Vec<&str> = query_settings(&domains, &zh, &f).ordered_visible_items.iter().map(|d| d.id).collect();
+        assert!(!ids1.is_empty() && ids1 == ids2);
+        let mut ov = HashMap::new();
+        ov.insert("recording.copyToClipboard".into(), "CustomMagicOverrideToken999".into());
+        let custom_i18n = SettingsI18n::with_overrides("en", None, ov);
+        let r_custom = query_settings(&domains, &custom_i18n, &QueryFilter { search_query: "custommagicoverridetoken999", ..Default::default() });
+        assert!(r_custom.ordered_visible_items.iter().any(|d| d.id == "rec-copy-clip"));
     }
 }

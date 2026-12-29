@@ -28,8 +28,8 @@ use crate::index::volume_mount::{
 use crate::ipc::dispatch::ServiceRuntimeState;
 use crate::lifecycle::memory_policy::{
     CooperativeTrimCheckpointInput, IdleTrimAbortReason, IdleTrimEligibilityInput,
-    ServiceMemoryMode, SnapshotPersistenceAction, evaluate_cooperative_trim_yield,
-    evaluate_idle_trim_eligibility, perform_process_memory_trim,
+    ServiceMemoryMode, SnapshotPersistenceAction, compact_process_heap_only,
+    evaluate_cooperative_trim_yield, evaluate_idle_trim_eligibility, perform_process_memory_trim,
 };
 use crate::lifecycle::runtime_support::log_info;
 use crate::win_utils::{current_epoch_ms, monotonic_tick_ms, to_wide_null};
@@ -253,10 +253,23 @@ fn run_memory_watchdog_loop(state: Arc<ServiceRuntimeState>) {
                 state.content_engine.text_cache.clear();
                 state.viewport_store.clear_if_idle(60_000);
                 if check_yield() == IdleTrimAbortReason::Allowed {
-                    let (_, _, evicted) = perform_process_memory_trim(
-                        state.db_on_rotational_hdd.load(Ordering::Acquire),
-                        false,
-                    );
+                    // 存在活跃只读 mmap 索引基线时，自动空闲修剪仅清理临时缓存与紧缩私有堆，
+                    // 绝不调用 SetProcessWorkingSetSizeEx(-1, -1) 暴力驱逐热索引工作集引发硬缺页风暴；
+                    // 仅当无热 mmap 索引基线（或用户手动触发 trimMemory）时才执行工作集驱逐。
+                    let has_hot_mapped_index = state
+                        .snapshot_volumes()
+                        .iter()
+                        .any(|v| v.with_store_read(|s| s.is_baseline_active() && s.live_count() > 0));
+                    let evicted = if has_hot_mapped_index {
+                        compact_process_heap_only();
+                        false
+                    } else {
+                        let (_, _, ev) = perform_process_memory_trim(
+                            state.db_on_rotational_hdd.load(Ordering::Acquire),
+                            false,
+                        );
+                        ev
+                    };
                     if check_yield() == IdleTrimAbortReason::Allowed {
                         state
                             .last_trimmed_at_ms
@@ -264,7 +277,7 @@ fn run_memory_watchdog_loop(state: Arc<ServiceRuntimeState>) {
                         state.trimmed_during_idle.store(true, Ordering::Release);
                         state.set_all_cold_usn_batching(true);
                         log_info(&format!(
-                            "MemoryPolicyWatchdog performed idle working-set trim (evicted_ws={evicted})"
+                            "MemoryPolicyWatchdog performed idle trim (evicted_ws={evicted}, preserved_hot_mmap={has_hot_mapped_index})"
                         ));
                     }
                 }

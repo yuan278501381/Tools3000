@@ -435,6 +435,16 @@ impl Drop for QueryLease<'_> {
     }
 }
 
+/// 仅紧缩当前进程私有堆碎片，绝不调用 `SetProcessWorkingSetSizeEx(-1, -1)` 驱逐活跃只读索引工作集。
+pub fn compact_process_heap_only() {
+    // SAFETY: GetProcessHeap 与 HeapCompact 属于线程安全标准堆紧缩 API。
+    unsafe {
+        if let Ok(heap) = GetProcessHeap() {
+            let _ = HeapCompact(heap, HEAP_FLAGS(0));
+        }
+    }
+}
+
 /// 执行进程堆紧缩与介质感知工作集收缩（返回 `(before_ws, after_ws, working_set_evicted)`）。
 ///
 /// 严格执行冷路径铁律：HDD 且 `is_manual_trim == false` 时绝对不调用
@@ -445,12 +455,7 @@ pub fn perform_process_memory_trim(
 ) -> (u64, u64, bool) {
     let (before_ws, _) = query_self_memory_usage();
 
-    // SAFETY: GetProcessHeap 与 HeapCompact 属于线程安全标准堆紧缩 API。
-    unsafe {
-        if let Ok(heap) = GetProcessHeap() {
-            let _ = HeapCompact(heap, HEAP_FLAGS(0));
-        }
-    }
+    compact_process_heap_only();
 
     let mut evicted = false;
     if should_evict_working_set_to_pagefile(db_on_rotational_hdd, is_manual_trim) {

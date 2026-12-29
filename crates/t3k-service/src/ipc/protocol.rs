@@ -3,8 +3,12 @@
 //! 100% 对齐 `src/common/search_protocol/{PipeProtocol.h,PipeEndpoint.h,SearchRequestLimits.h}`
 //! 与 `src/cli/src/pipe_client.rs`。
 
-use windows::Win32::Foundation::HANDLE;
+use windows::Win32::Foundation::{
+    ERROR_IO_PENDING, GetLastError, HANDLE, WAIT_OBJECT_0,
+};
 use windows::Win32::Storage::FileSystem::{ReadFile, WriteFile};
+use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
+use windows::Win32::System::Threading::{ResetEvent, WaitForSingleObject};
 
 // ── 分帧协议常量 ────────────────────────────────────────────────────────────────
 pub const HEADER_SIZE: usize = 4;
@@ -174,5 +178,147 @@ pub fn write_pipe_frame(pipe: HANDLE, payload: &[u8], limit: usize) -> Result<()
     let header = encode_frame_header(payload.len(), limit)?;
     write_exact_pipe(pipe, &header)?;
     write_exact_pipe(pipe, payload)?;
+    Ok(())
+}
+
+/// 基于 `FILE_FLAG_OVERLAPPED` 管道句柄执行带超时的精确读取（超时安全 `CancelIoEx` 收尾，严防栈悬垂）。
+pub fn read_exact_pipe_overlapped(
+    pipe: HANDLE,
+    event: HANDLE,
+    buf: &mut [u8],
+    timeout_ms: u32,
+) -> Result<(), String> {
+    if pipe.is_invalid() || pipe.0.is_null() || event.is_invalid() || buf.is_empty() {
+        return Err("invalid overlapped pipe handle or empty buffer".to_string());
+    }
+    let mut offset = 0usize;
+    while offset < buf.len() {
+        let want = (buf.len() - offset).min(IO_CHUNK_BYTES);
+        unsafe {
+            let _ = ResetEvent(event);
+        }
+        let mut ov = OVERLAPPED {
+            hEvent: event,
+            ..Default::default()
+        };
+        let mut received = 0u32;
+        let ok = unsafe {
+            ReadFile(
+                pipe,
+                Some(&mut buf[offset..offset + want]),
+                Some(&mut received),
+                Some(&mut ov),
+            )
+        };
+        if ok.is_err() {
+            let err = unsafe { GetLastError() };
+            if err == ERROR_IO_PENDING {
+                let wait = unsafe { WaitForSingleObject(event, timeout_ms) };
+                if wait != WAIT_OBJECT_0 {
+                    unsafe {
+                        let _ = CancelIoEx(pipe, Some(&ov));
+                        let mut dummy = 0u32;
+                        let _ = GetOverlappedResult(pipe, &ov, &mut dummy, true);
+                    }
+                    return Err("pipe overlapped ReadFile timed out".to_string());
+                }
+                if unsafe { GetOverlappedResult(pipe, &ov, &mut received, false) }.is_err() {
+                    return Err("pipe overlapped ReadFile failed".to_string());
+                }
+            } else {
+                return Err(format!("pipe overlapped ReadFile error (win32={})", err.0));
+            }
+        }
+        if received == 0 {
+            return Err("pipe overlapped ReadFile EOF".to_string());
+        }
+        offset += received as usize;
+    }
+    Ok(())
+}
+
+/// 基于 `FILE_FLAG_OVERLAPPED` 管道句柄执行带超时的精确写入。
+pub fn write_exact_pipe_overlapped(
+    pipe: HANDLE,
+    event: HANDLE,
+    data: &[u8],
+    timeout_ms: u32,
+) -> Result<(), String> {
+    if pipe.is_invalid() || pipe.0.is_null() || event.is_invalid() || data.is_empty() {
+        return Err("invalid overlapped pipe handle or empty write buffer".to_string());
+    }
+    let mut offset = 0usize;
+    while offset < data.len() {
+        let want = (data.len() - offset).min(IO_CHUNK_BYTES);
+        unsafe {
+            let _ = ResetEvent(event);
+        }
+        let mut ov = OVERLAPPED {
+            hEvent: event,
+            ..Default::default()
+        };
+        let mut sent = 0u32;
+        let ok = unsafe {
+            WriteFile(
+                pipe,
+                Some(&data[offset..offset + want]),
+                Some(&mut sent),
+                Some(&mut ov),
+            )
+        };
+        if ok.is_err() {
+            let err = unsafe { GetLastError() };
+            if err == ERROR_IO_PENDING {
+                let wait = unsafe { WaitForSingleObject(event, timeout_ms) };
+                if wait != WAIT_OBJECT_0 {
+                    unsafe {
+                        let _ = CancelIoEx(pipe, Some(&ov));
+                        let mut dummy = 0u32;
+                        let _ = GetOverlappedResult(pipe, &ov, &mut dummy, true);
+                    }
+                    return Err("pipe overlapped WriteFile timed out".to_string());
+                }
+                if unsafe { GetOverlappedResult(pipe, &ov, &mut sent, false) }.is_err() {
+                    return Err("pipe overlapped WriteFile failed".to_string());
+                }
+            } else {
+                return Err(format!("pipe overlapped WriteFile error (win32={})", err.0));
+            }
+        }
+        if sent == 0 {
+            return Err("pipe overlapped WriteFile wrote 0 bytes".to_string());
+        }
+        offset += sent as usize;
+    }
+    Ok(())
+}
+
+/// 读取一帧完整 OVERLAPPED 请求净荷（帧头与帧体分别受独立超时保护，支持 keep-alive 空闲退出）。
+pub fn read_pipe_frame_overlapped(
+    pipe: HANDLE,
+    event: HANDLE,
+    limit: usize,
+    header_timeout_ms: u32,
+    body_timeout_ms: u32,
+) -> Result<Vec<u8>, String> {
+    let mut header = [0u8; HEADER_SIZE];
+    read_exact_pipe_overlapped(pipe, event, &mut header, header_timeout_ms)?;
+    let len = decode_frame_header(header, limit)?;
+    let mut payload = vec![0u8; len];
+    read_exact_pipe_overlapped(pipe, event, &mut payload, body_timeout_ms)?;
+    Ok(payload)
+}
+
+/// 写出一帧完整 OVERLAPPED 响应净荷。
+pub fn write_pipe_frame_overlapped(
+    pipe: HANDLE,
+    event: HANDLE,
+    payload: &[u8],
+    limit: usize,
+    timeout_ms: u32,
+) -> Result<(), String> {
+    let header = encode_frame_header(payload.len(), limit)?;
+    write_exact_pipe_overlapped(pipe, event, &header, timeout_ms)?;
+    write_exact_pipe_overlapped(pipe, event, payload, timeout_ms)?;
     Ok(())
 }

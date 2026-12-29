@@ -147,6 +147,20 @@ pub struct ExternalFolderDescriptor {
     pub last_sync_epoch_sec: u64,
 }
 
+/// 热态 USN 单次写锁合批上限（杜绝逐条抢 `RwLock` 写锁与高频推高 `index_generation`）。
+pub const USN_HOT_APPLY_BATCH_SIZE: usize = 2_048;
+/// 单卷增量前缀候选缓存最大槽位上限（超过则不缓存防大内存占用）。
+pub const MAX_PREFIX_CACHE_SLOTS: usize = 250_000;
+
+/// 单卷增量前缀候选缓存（对连续击键如 `建邦` -> `建邦 账号密码` 实现 `<1ms` 候选集缩窄）。
+#[derive(Debug, Clone)]
+pub struct VolumePrefixCache {
+    pub index_generation: u64,
+    pub query_lower: String,
+    pub options_fingerprint: u64,
+    pub candidate_slots: Vec<u32>,
+}
+
 /// 暂存的冷态 USN 增量变更事件。
 #[derive(Debug, Clone)]
 pub enum PendingUsnEvent {
@@ -162,6 +176,7 @@ pub struct VolumeIndex {
     store: RwLock<FileIndexStore>,
     volume_handle: Mutex<Option<OwnedHandle>>,
     cold_usn_queue: Mutex<VecDeque<PendingUsnEvent>>,
+    prefix_cache: Mutex<Option<VolumePrefixCache>>,
 
     usn_journal_id: AtomicU64,
     current_usn: AtomicU64,
@@ -202,6 +217,7 @@ impl VolumeIndex {
             store: RwLock::new(store),
             volume_handle: Mutex::new(None),
             cold_usn_queue: Mutex::new(VecDeque::new()),
+            prefix_cache: Mutex::new(None),
             usn_journal_id: AtomicU64::new(0),
             current_usn: AtomicU64::new(0),
             last_persisted_usn: AtomicU64::new(0),
@@ -261,6 +277,7 @@ impl VolumeIndex {
             store: RwLock::new(store),
             volume_handle: Mutex::new(None),
             cold_usn_queue: Mutex::new(VecDeque::new()),
+            prefix_cache: Mutex::new(None),
             usn_journal_id: AtomicU64::new(0),
             current_usn: AtomicU64::new(0),
             last_persisted_usn: AtomicU64::new(0),
@@ -973,6 +990,8 @@ impl VolumeIndex {
             }
             let next_usn = i64::from_le_bytes(buf[0..8].try_into().unwrap());
             let mut offset = 8usize;
+            let mut hot_batch: Vec<PendingUsnEvent> = Vec::new();
+            let cold_mode = self.cold_usn_batching.load(Ordering::Acquire);
             while offset + std::mem::size_of::<USN_RECORD_V2>() <= bytes_ret as usize {
                 let rec = unsafe {
                     core::ptr::read_unaligned(buf.as_ptr().add(offset).cast::<USN_RECORD_V2>())
@@ -994,31 +1013,38 @@ impl VolumeIndex {
                         }
                         let file_name = String::from_utf16_lossy(&units);
                         if !file_name.is_empty() {
-                            if (rec.Reason & USN_REASON_FILE_DELETE) != 0 {
-                                self.enqueue_or_apply_usn_event(PendingUsnEvent::Delete(
-                                    rec.FileReferenceNumber,
-                                ));
+                            let ev = if (rec.Reason & USN_REASON_FILE_DELETE) != 0 {
+                                PendingUsnEvent::Delete(rec.FileReferenceNumber)
                             } else {
-                                self.enqueue_or_apply_usn_event(PendingUsnEvent::Upsert(
-                                    FileRecordInit {
-                                        frn: rec.FileReferenceNumber,
-                                        parent_frn: rec.ParentFileReferenceNumber,
-                                        file_name,
-                                        is_directory: (rec.FileAttributes
-                                            & FILE_ATTRIBUTE_DIRECTORY.0)
-                                            != 0,
-                                        file_attributes: rec.FileAttributes,
-                                        file_size: 0,
-                                        creation_time: 0,
-                                        last_write_time: 0,
-                                    },
-                                ));
+                                PendingUsnEvent::Upsert(FileRecordInit {
+                                    frn: rec.FileReferenceNumber,
+                                    parent_frn: rec.ParentFileReferenceNumber,
+                                    file_name,
+                                    is_directory: (rec.FileAttributes
+                                        & FILE_ATTRIBUTE_DIRECTORY.0)
+                                        != 0,
+                                    file_attributes: rec.FileAttributes,
+                                    file_size: 0,
+                                    creation_time: 0,
+                                    last_write_time: 0,
+                                })
+                            };
+                            if cold_mode {
+                                self.enqueue_or_apply_usn_event(ev);
+                            } else {
+                                hot_batch.push(ev);
+                                if hot_batch.len() >= USN_HOT_APPLY_BATCH_SIZE {
+                                    self.apply_usn_events_batch(std::mem::take(&mut hot_batch));
+                                }
                             }
                             applied_events += 1;
                         }
                     }
                 }
                 offset += rec.RecordLength as usize;
+            }
+            if !hot_batch.is_empty() {
+                self.apply_usn_events_batch(hot_batch);
             }
             if next_usn <= start_usn {
                 break;
@@ -1049,19 +1075,86 @@ impl VolumeIndex {
                 return;
             }
         }
-        self.apply_usn_event_now(event);
+        self.apply_usn_events_batch(vec![event]);
     }
 
-    fn apply_usn_event_now(&self, event: PendingUsnEvent) {
-        self.with_store_write(|store| match event {
-            PendingUsnEvent::Upsert(init) => store.upsert(&init, false, false),
-            PendingUsnEvent::Delete(frn) => {
-                store.erase(frn);
+    /// 批量合批拿单次 `RwLock` 写锁应用一组 USN 事件，并仅对受影响 FRN 增量重算层级、合并触发一次 `bump_generation()`。
+    pub fn apply_usn_events_batch(&self, events: Vec<PendingUsnEvent>) -> usize {
+        if events.is_empty() {
+            return 0;
+        }
+        let count = events.len();
+        let mut upserted_frns: Vec<u64> = Vec::with_capacity(count);
+        self.with_store_write(|store| {
+            for ev in events {
+                match ev {
+                    PendingUsnEvent::Upsert(init) => {
+                        let frn = init.frn;
+                        store.upsert(&init, false, true);
+                        upserted_frns.push(frn);
+                    }
+                    PendingUsnEvent::Delete(frn) => {
+                        store.erase(frn);
+                    }
+                }
+            }
+            for frn in upserted_frns {
+                store.recompute_tier_for_frn(frn);
             }
         });
         self.meaningful_mutations_since_persist
-            .fetch_add(1, Ordering::AcqRel);
+            .fetch_add(count as u64, Ordering::AcqRel);
+        self.invalidate_prefix_cache();
         self.bump_generation();
+        count
+    }
+
+    /// 清空本卷增量前缀搜索缓存。
+    pub fn invalidate_prefix_cache(&self) {
+        *self.prefix_cache.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// 查询是否存在可复用的增量前缀候选槽位集（满足同代际、同选项指纹、且新查询是旧查询的纯前景追加）。
+    pub fn lookup_prefix_cache(
+        &self,
+        new_query_lower: &str,
+        options_fingerprint: u64,
+    ) -> Option<Vec<u32>> {
+        let cur_gen = self.index_generation();
+        let guard = self.prefix_cache.lock().unwrap_or_else(|e| e.into_inner());
+        let cached = guard.as_ref()?;
+        if cached.index_generation != cur_gen
+            || cached.options_fingerprint != options_fingerprint
+            || cached.query_lower.is_empty()
+        {
+            return None;
+        }
+        if new_query_lower.len() >= cached.query_lower.len()
+            && new_query_lower.starts_with(cached.query_lower.as_str())
+        {
+            Some(cached.candidate_slots.clone())
+        } else {
+            None
+        }
+    }
+
+    /// 保存当前单卷命中槽位集作为后续连续击键的增量前缀缓存（超上限不存防大内存）。
+    pub fn store_prefix_cache(
+        &self,
+        query_lower: String,
+        options_fingerprint: u64,
+        slots: Vec<u32>,
+    ) {
+        if query_lower.is_empty() || slots.len() > MAX_PREFIX_CACHE_SLOTS {
+            return;
+        }
+        let cur_gen = self.index_generation();
+        *self.prefix_cache.lock().unwrap_or_else(|e| e.into_inner()) = Some(VolumePrefixCache {
+            index_generation: cur_gen,
+            query_lower,
+            options_fingerprint,
+            candidate_slots: slots,
+        });
     }
 
     /// 批量合并冷态暂存的 USN 事件。
@@ -1070,25 +1163,7 @@ impl VolumeIndex {
             let mut q = self.cold_usn_queue.lock().unwrap_or_else(|e| e.into_inner());
             q.drain(..).collect()
         };
-        if drained.is_empty() {
-            return 0;
-        }
-        let count = drained.len();
-        self.with_store_write(|store| {
-            for ev in drained {
-                match ev {
-                    PendingUsnEvent::Upsert(init) => store.upsert(&init, false, true),
-                    PendingUsnEvent::Delete(frn) => {
-                        store.erase(frn);
-                    }
-                }
-            }
-            store.recompute_hierarchy_metadata();
-        });
-        self.meaningful_mutations_since_persist
-            .fetch_add(count as u64, Ordering::AcqRel);
-        self.bump_generation();
-        count
+        self.apply_usn_events_batch(drained)
     }
 
     // ── 外部文件夹索引操作 ──────────────────────────────────────────────────────

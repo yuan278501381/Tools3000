@@ -10,10 +10,21 @@ use serde_json::{Value, json};
 use windows::Win32::Storage::FileSystem::{MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW};
 use windows::core::PCWSTR;
 
+use crate::index::store::{
+    RawNameRef, ascii_contains_ignore_case, wide_contains_ascii_ignore_case,
+    wide_contains_ignore_case,
+};
 use crate::index::volume_mount::{
     is_drive_letter_volume_key, normalize_exclude_volume_token, to_upper_ascii_drive,
 };
 use crate::win_utils::{path_to_wide_null, fold_path_char_lower};
+
+/// 预编译单段排除模式（热路径零堆分配：纯 ASCII 走字节直扫，含非 ASCII 走 UTF-16 直扫）。
+#[derive(Debug, Clone)]
+struct CompiledSingleSegment {
+    ascii_lower: Option<Vec<u8>>,
+    wide_lower: Vec<u16>,
+}
 
 /// 统一多路径/目录段边界精确排除匹配器（100% 对齐 `PathExclusionMatcher.h`）。
 #[derive(Debug, Clone, Default)]
@@ -21,9 +32,14 @@ pub struct PathExclusionMatcher {
     absolute_prefixes: Vec<String>,
     relative_path_patterns: Vec<String>,
     single_segment_patterns: Vec<String>,
+    compiled_single_segments: Vec<CompiledSingleSegment>,
     file_extension_suffixes: Vec<String>,
+    file_extension_ascii: Vec<Option<Vec<u8>>>,
+    file_extension_wide: Vec<Vec<u16>>,
     file_wildcard_patterns: Vec<String>,
     exact_file_names: Vec<String>,
+    exact_file_ascii: Vec<Option<Vec<u8>>>,
+    exact_file_wide: Vec<Vec<u16>>,
 }
 
 impl PathExclusionMatcher {
@@ -75,6 +91,33 @@ impl PathExclusionMatcher {
                 push_unique(&mut matcher.single_segment_patterns, norm);
             }
         }
+        // 预编译零分配字节/UTF-16 匹配表（热扫描 356 万条 0 次堆分配）
+        for seg in &matcher.single_segment_patterns {
+            matcher.compiled_single_segments.push(CompiledSingleSegment {
+                ascii_lower: if seg.is_ascii() {
+                    Some(seg.as_bytes().to_vec())
+                } else {
+                    None
+                },
+                wide_lower: seg.encode_utf16().collect(),
+            });
+        }
+        for ext in &matcher.file_extension_suffixes {
+            matcher.file_extension_ascii.push(if ext.is_ascii() {
+                Some(ext.as_bytes().to_vec())
+            } else {
+                None
+            });
+            matcher.file_extension_wide.push(ext.encode_utf16().collect());
+        }
+        for exact in &matcher.exact_file_names {
+            matcher.exact_file_ascii.push(if exact.is_ascii() {
+                Some(exact.as_bytes().to_vec())
+            } else {
+                None
+            });
+            matcher.exact_file_wide.push(exact.encode_utf16().collect());
+        }
         matcher
     }
 
@@ -89,6 +132,146 @@ impl PathExclusionMatcher {
 
     pub fn has_only_single_segment_patterns(&self) -> bool {
         self.absolute_prefixes.is_empty() && self.relative_path_patterns.is_empty()
+    }
+
+    /// 是否存在目录级单段排除规则（决定是否需要对父目录链执行祖先排除预筛）。
+    #[inline]
+    pub fn has_single_segment_patterns(&self) -> bool {
+        !self.compiled_single_segments.is_empty()
+    }
+
+    /// 零堆分配检查原始名称切片（ASCII `&[u8]` 或宽字符 `&[u16]`）是否命中单段目录/文件名排除规则。
+    pub fn matches_raw_single_segment(
+        &self,
+        raw_name: RawNameRef<'_>,
+        is_directory: bool,
+        scratch_utf8: &mut String,
+    ) -> bool {
+        if raw_name.is_empty() {
+            return false;
+        }
+        match raw_name {
+            RawNameRef::Ascii(bytes) => {
+                for seg in &self.compiled_single_segments {
+                    if let Some(ref ascii_pat) = seg.ascii_lower
+                        && ascii_contains_ignore_case(bytes, ascii_pat)
+                    {
+                        return true;
+                    }
+                }
+                if !is_directory && self.has_file_name_rules() {
+                    for ext in &self.file_extension_ascii {
+                        if let Some(ext_bytes) = ext
+                            && raw_name.ends_with_ascii_ignore_case(ext_bytes)
+                        {
+                            return true;
+                        }
+                    }
+                    for exact in &self.exact_file_ascii {
+                        if let Some(exact_bytes) = exact
+                            && raw_name.eq_ascii_ignore_case(exact_bytes)
+                        {
+                            return true;
+                        }
+                    }
+                    if !self.file_wildcard_patterns.is_empty() {
+                        scratch_utf8.clear();
+                        for &b in bytes {
+                            scratch_utf8.push((b.to_ascii_lowercase()) as char);
+                        }
+                        if self
+                            .file_wildcard_patterns
+                            .iter()
+                            .any(|pat| wildcard_match_lower(scratch_utf8, pat))
+                        {
+                            return true;
+                        }
+                    }
+                }
+                false
+            }
+            RawNameRef::Wide(units) => {
+                for seg in &self.compiled_single_segments {
+                    if let Some(ref ascii_pat) = seg.ascii_lower {
+                        if wide_contains_ascii_ignore_case(units, ascii_pat) {
+                            return true;
+                        }
+                    } else if wide_contains_ignore_case(units, &seg.wide_lower) {
+                        return true;
+                    }
+                }
+                if !is_directory && self.has_file_name_rules() {
+                    for (idx, ext_w) in self.file_extension_wide.iter().enumerate() {
+                        if let Some(Some(ext_a)) = self.file_extension_ascii.get(idx) {
+                            if raw_name.ends_with_ascii_ignore_case(ext_a) {
+                                return true;
+                            }
+                        } else if units.len() >= ext_w.len()
+                            && units[units.len() - ext_w.len()..]
+                                .iter()
+                                .zip(ext_w.iter())
+                                .all(|(&a, &b)| {
+                                    a == b || crate::index::store::fast_lower_u16(a) == b
+                                })
+                        {
+                            return true;
+                        }
+                    }
+                    for (idx, exact_w) in self.exact_file_wide.iter().enumerate() {
+                        if let Some(Some(exact_a)) = self.exact_file_ascii.get(idx) {
+                            if raw_name.eq_ascii_ignore_case(exact_a) {
+                                return true;
+                            }
+                        } else if units.len() == exact_w.len()
+                            && units.iter().zip(exact_w.iter()).all(|(&a, &b)| {
+                                a == b || crate::index::store::fast_lower_u16(a) == b
+                            })
+                        {
+                            return true;
+                        }
+                    }
+                    if !self.file_wildcard_patterns.is_empty() {
+                        scratch_utf8.clear();
+                        for decoded in char::decode_utf16(units.iter().copied()) {
+                            let ch = decoded.unwrap_or(char::REPLACEMENT_CHARACTER);
+                            for lc in ch.to_lowercase() {
+                                scratch_utf8.push(lc);
+                            }
+                        }
+                        if self
+                            .file_wildcard_patterns
+                            .iter()
+                            .any(|pat| wildcard_match_lower(scratch_utf8, pat))
+                        {
+                            return true;
+                        }
+                    }
+                }
+                false
+            }
+        }
+    }
+
+    /// 零堆分配仅检查单段目录名（用于祖先链递归剪枝）。
+    #[inline]
+    pub fn matches_raw_directory_segment(&self, raw_name: RawNameRef<'_>) -> bool {
+        if raw_name.is_empty() || self.compiled_single_segments.is_empty() {
+            return false;
+        }
+        match raw_name {
+            RawNameRef::Ascii(bytes) => self.compiled_single_segments.iter().any(|seg| {
+                seg.ascii_lower
+                    .as_deref()
+                    .is_some_and(|pat| ascii_contains_ignore_case(bytes, pat))
+            }),
+            RawNameRef::Wide(units) => self.compiled_single_segments.iter().any(|seg| {
+                if let Some(ref ascii_pat) = seg.ascii_lower {
+                    wide_contains_ascii_ignore_case(units, ascii_pat)
+                } else {
+                    wide_contains_ignore_case(units, &seg.wide_lower)
+                }
+            }),
+        }
     }
 
     /// 检查已小写反斜杠化的完整路径是否被任一规则排除。

@@ -286,6 +286,363 @@ pub struct MappedLargeSizeEntry {
 
 const _: () = assert!(std::mem::size_of::<MappedLargeSizeEntry>() == 16);
 
+/// 零拷贝原始文件名只读引用（热扫描路径 0 堆分配、0 UTF-16 转码）。
+///
+/// - 纯 ASCII 记录直接引用 `ascii_pool` 字节切片；
+/// - 宽字符（中文/CJK/Unicode）记录直接引用 `wide_pool` UTF-16 切片。
+#[derive(Debug, Clone, Copy)]
+pub enum RawNameRef<'a> {
+    Ascii(&'a [u8]),
+    Wide(&'a [u16]),
+}
+
+/// 线程局部复用扫描暂存缓冲（全程跨 356 万条记录复用，0 热路径堆分配）。
+#[derive(Debug, Default)]
+pub struct ScanScratch {
+    pub wide_lower: Vec<u16>,
+    pub utf8_buf: String,
+    pub lower_utf8_buf: String,
+    pub path_buf: String,
+}
+
+impl ScanScratch {
+    pub fn with_default_cap() -> Self {
+        Self {
+            wide_lower: Vec::with_capacity(256),
+            utf8_buf: String::with_capacity(256),
+            lower_utf8_buf: String::with_capacity(256),
+            path_buf: String::with_capacity(512),
+        }
+    }
+}
+
+/// 快速将单个 UTF-16 码元折叠为小写（ASCII 1 条指令，CJK `0x2000..=0x9FFF` 零分支直通）。
+#[inline(always)]
+pub fn fast_lower_u16(u: u16) -> u16 {
+    if u < 0x80 {
+        if (b'A' as u16..=b'Z' as u16).contains(&u) {
+            u + 32
+        } else {
+            u
+        }
+    } else if (0x2000..=0x9FFF).contains(&u) {
+        u
+    } else if let Some(ch) = char::from_u32(u as u32) {
+        let lower = ch.to_lowercase().next().unwrap_or(ch) as u32;
+        if lower <= u16::MAX as u32 {
+            lower as u16
+        } else {
+            u
+        }
+    } else {
+        u
+    }
+}
+
+/// 零堆分配判断 ASCII 字节切片是否包含已小写化的 ASCII 模式串（大小写不敏感）。
+#[inline]
+pub fn ascii_contains_ignore_case(hay: &[u8], lower_needle: &[u8]) -> bool {
+    let nlen = lower_needle.len();
+    if nlen == 0 {
+        return true;
+    }
+    if hay.len() < nlen {
+        return false;
+    }
+    let first = lower_needle[0];
+    let first_upper = if first.is_ascii_lowercase() {
+        first - 32
+    } else {
+        first
+    };
+    let last_start = hay.len() - nlen;
+    let mut i = 0usize;
+    while i <= last_start {
+        let b = hay[i];
+        if b == first || b == first_upper {
+            let mut matched = true;
+            let mut j = 1usize;
+            while j < nlen {
+                if hay[i + j].to_ascii_lowercase() != lower_needle[j] {
+                    matched = false;
+                    break;
+                }
+                j += 1;
+            }
+            if matched {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+/// 零堆分配判断 ASCII 字节切片是否包含精确大小写模式串。
+#[inline]
+pub fn ascii_contains_exact(hay: &[u8], needle: &[u8]) -> bool {
+    let nlen = needle.len();
+    if nlen == 0 {
+        return true;
+    }
+    if hay.len() < nlen {
+        return false;
+    }
+    let first = needle[0];
+    let last_start = hay.len() - nlen;
+    let mut i = 0usize;
+    while i <= last_start {
+        if hay[i] == first && &hay[i..i + nlen] == needle {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// 零堆分配判断 UTF-16 切片是否包含精确模式切片（纯中文/CJK 零转小写直接直扫！）。
+#[inline]
+pub fn wide_contains_exact(hay: &[u16], needle: &[u16]) -> bool {
+    let nlen = needle.len();
+    if nlen == 0 {
+        return true;
+    }
+    if hay.len() < nlen {
+        return false;
+    }
+    let first = needle[0];
+    let last_start = hay.len() - nlen;
+    let mut i = 0usize;
+    while i <= last_start {
+        if hay[i] == first && &hay[i..i + nlen] == needle {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// 零堆分配判断 UTF-16 切片是否包含已小写化的 UTF-16 模式切片（大小写不敏感）。
+#[inline]
+pub fn wide_contains_ignore_case(hay: &[u16], lower_needle: &[u16]) -> bool {
+    let nlen = lower_needle.len();
+    if nlen == 0 {
+        return true;
+    }
+    if hay.len() < nlen {
+        return false;
+    }
+    let first = lower_needle[0];
+    let first_upper = if first < 0x80 && (b'a' as u16..=b'z' as u16).contains(&first) {
+        first - 32
+    } else {
+        first
+    };
+    let last_start = hay.len() - nlen;
+    let mut i = 0usize;
+    while i <= last_start {
+        let u = hay[i];
+        let first_ok = if first < 0x80 {
+            u == first || u == first_upper
+        } else {
+            u == first || fast_lower_u16(u) == first
+        };
+        if first_ok {
+            let mut matched = true;
+            let mut j = 1usize;
+            while j < nlen {
+                let hu = hay[i + j];
+                let nu = lower_needle[j];
+                if hu != nu && fast_lower_u16(hu) != nu {
+                    matched = false;
+                    break;
+                }
+                j += 1;
+            }
+            if matched {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+/// 零堆分配判断 UTF-16 切片是否包含纯 ASCII 已小写化的字节模式（用于中文名中含英文后缀/排除词）。
+#[inline]
+pub fn wide_contains_ascii_ignore_case(hay: &[u16], lower_ascii: &[u8]) -> bool {
+    let nlen = lower_ascii.len();
+    if nlen == 0 {
+        return true;
+    }
+    if hay.len() < nlen {
+        return false;
+    }
+    let first = lower_ascii[0] as u16;
+    let first_upper = if lower_ascii[0].is_ascii_lowercase() {
+        (lower_ascii[0] - 32) as u16
+    } else {
+        first
+    };
+    let last_start = hay.len() - nlen;
+    let mut i = 0usize;
+    while i <= last_start {
+        let u = hay[i];
+        if u == first || u == first_upper {
+            let mut matched = true;
+            let mut j = 1usize;
+            while j < nlen {
+                let hu = hay[i + j];
+                if hu >= 0x80 || (hu as u8).to_ascii_lowercase() != lower_ascii[j] {
+                    matched = false;
+                    break;
+                }
+                j += 1;
+            }
+            if matched {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+impl<'a> RawNameRef<'a> {
+    #[inline(always)]
+    pub fn is_empty(&self) -> bool {
+        match self {
+            Self::Ascii(b) => b.is_empty(),
+            Self::Wide(w) => w.is_empty(),
+        }
+    }
+
+    #[inline(always)]
+    pub fn unit_len(&self) -> usize {
+        match self {
+            Self::Ascii(b) => b.len(),
+            Self::Wide(w) => w.len(),
+        }
+    }
+
+    #[inline(always)]
+    pub fn is_ascii(&self) -> bool {
+        matches!(self, Self::Ascii(_))
+    }
+
+    #[inline]
+    pub fn is_dot_only(&self) -> bool {
+        match self {
+            Self::Ascii(b) => b == b".",
+            Self::Wide(w) => w.len() == 1 && w[0] == b'.' as u16,
+        }
+    }
+
+    #[inline]
+    pub fn eq_ascii_ignore_case(&self, lower_ascii: &[u8]) -> bool {
+        match self {
+            Self::Ascii(b) => {
+                b.len() == lower_ascii.len()
+                    && b.iter()
+                        .zip(lower_ascii.iter())
+                        .all(|(&x, &y)| x.to_ascii_lowercase() == y)
+            }
+            Self::Wide(w) => {
+                w.len() == lower_ascii.len()
+                    && w.iter()
+                        .zip(lower_ascii.iter())
+                        .all(|(&x, &y)| x < 0x80 && (x as u8).to_ascii_lowercase() == y)
+            }
+        }
+    }
+
+    #[inline]
+    pub fn ends_with_ascii_ignore_case(&self, lower_suffix: &[u8]) -> bool {
+        let slen = lower_suffix.len();
+        match self {
+            Self::Ascii(b) => {
+                b.len() >= slen
+                    && b[b.len() - slen..]
+                        .iter()
+                        .zip(lower_suffix.iter())
+                        .all(|(&x, &y)| x.to_ascii_lowercase() == y)
+            }
+            Self::Wide(w) => {
+                w.len() >= slen
+                    && w[w.len() - slen..]
+                        .iter()
+                        .zip(lower_suffix.iter())
+                        .all(|(&x, &y)| x < 0x80 && (x as u8).to_ascii_lowercase() == y)
+            }
+        }
+    }
+
+    #[inline]
+    pub fn contains_ascii_ignore_case(&self, lower_ascii: &[u8]) -> bool {
+        match self {
+            Self::Ascii(b) => ascii_contains_ignore_case(b, lower_ascii),
+            Self::Wide(w) => wide_contains_ascii_ignore_case(w, lower_ascii),
+        }
+    }
+
+    /// 零分配提取纯 ASCII 扩展名小写字节到栈缓冲（返回长度；无扩展名或非 ASCII/过长返回 `None`）。
+    #[inline]
+    pub fn extract_ascii_ext_lower(&self, out: &mut [u8; 32]) -> Option<usize> {
+        match self {
+            Self::Ascii(b) => {
+                let dot = b.iter().rposition(|&c| c == b'.')?;
+                let ext = &b[dot + 1..];
+                if ext.is_empty() || ext.len() > out.len() {
+                    return None;
+                }
+                for (dst, &src) in out.iter_mut().zip(ext.iter()) {
+                    *dst = src.to_ascii_lowercase();
+                }
+                Some(ext.len())
+            }
+            Self::Wide(w) => {
+                let dot = w.iter().rposition(|&c| c == b'.' as u16)?;
+                let ext = &w[dot + 1..];
+                if ext.is_empty() || ext.len() > out.len() {
+                    return None;
+                }
+                for (dst, &src) in out.iter_mut().zip(ext.iter()) {
+                    if src >= 0x80 {
+                        return None;
+                    }
+                    *dst = (src as u8).to_ascii_lowercase();
+                }
+                Some(ext.len())
+            }
+        }
+    }
+
+    /// 复用调用方 `String` 缓冲将名称解码为 UTF-8（ASCII 直接零分配 `from_utf8`）。
+    #[inline]
+    pub fn as_str_with_buf<'b>(&'a self, buf: &'b mut String) -> &'b str
+    where
+        'a: 'b,
+    {
+        match self {
+            Self::Ascii(b) => match std::str::from_utf8(b) {
+                Ok(s) => s,
+                Err(_) => {
+                    buf.clear();
+                    buf.push_str(&String::from_utf8_lossy(b));
+                    buf.as_str()
+                }
+            },
+            Self::Wide(w) => {
+                buf.clear();
+                for decoded in char::decode_utf16(w.iter().copied()) {
+                    buf.push(decoded.unwrap_or(char::REPLACEMENT_CHARACTER));
+                }
+                buf.as_str()
+            }
+        }
+    }
+}
+
 /// 双轨字符串池（纯 ASCII 走 1B 轨道，非 ASCII 走 UTF-16 2B 轨道）。
 #[derive(Debug, Clone, Default)]
 pub struct DualTrackStringPool {
@@ -339,6 +696,25 @@ impl DualTrackStringPool {
             return Cow::Owned(String::from_utf16_lossy(slice));
         }
         Cow::Borrowed("")
+    }
+
+    #[inline]
+    pub fn get_raw_name(&self, offset: u32, len: u16, is_ascii: bool) -> RawNameRef<'_> {
+        let start = offset as usize;
+        let count = len as usize;
+        if is_ascii {
+            RawNameRef::Ascii(
+                self.ascii_pool
+                    .get(start..start.saturating_add(count))
+                    .unwrap_or(&[]),
+            )
+        } else {
+            RawNameRef::Wide(
+                self.wide_pool
+                    .get(start..start.saturating_add(count))
+                    .unwrap_or(&[]),
+            )
+        }
     }
 
     pub fn get_name(&self, offset: u32, len: u16, is_ascii: bool) -> String {
@@ -772,6 +1148,25 @@ impl ReadOnlyVolumeBaseline {
         Cow::Borrowed("")
     }
 
+    #[inline]
+    pub fn get_raw_name(&self, rec: &StoredFileRecord) -> RawNameRef<'_> {
+        let start = rec.name_offset as usize;
+        let count = rec.name_length() as usize;
+        if rec.is_ascii_name() {
+            RawNameRef::Ascii(
+                self.ascii_pool()
+                    .get(start..start.saturating_add(count))
+                    .unwrap_or(&[]),
+            )
+        } else {
+            RawNameRef::Wide(
+                self.wide_pool()
+                    .get(start..start.saturating_add(count))
+                    .unwrap_or(&[]),
+            )
+        }
+    }
+
     pub fn get_name(&self, rec: &StoredFileRecord) -> String {
         self.get_name_cow(rec).into_owned()
     }
@@ -1055,6 +1450,20 @@ impl FileIndexStore {
         }
     }
 
+    /// 零堆分配获取单条记录的原始名称切片（ASCII `&[u8]` 或宽字符 `&[u16]`，0 UTF-16 转码）。
+    #[inline]
+    pub fn record_raw_name(&self, rec: &StoredFileRecord, is_baseline: bool) -> RawNameRef<'_> {
+        if is_baseline {
+            self.baseline
+                .as_ref()
+                .map(|b| b.get_raw_name(rec))
+                .unwrap_or(RawNameRef::Ascii(&[]))
+        } else {
+            self.pool
+                .get_raw_name(rec.name_offset, rec.name_length(), rec.is_ascii_name())
+        }
+    }
+
     pub fn record_name(&self, rec: &StoredFileRecord, is_baseline: bool) -> String {
         self.record_name_cow(rec, is_baseline).into_owned()
     }
@@ -1102,47 +1511,92 @@ impl FileIndexStore {
         Some((name, is_dir, file_size, ctime, mtime, attrs))
     }
 
-    /// 构建记录的完整路径（含防环深度上限保护，兼容盘符根、目录挂载根与 UNC 根）。
+    /// 构建记录的完整路径（无堆 `HashSet` 分配，使用栈上固定数组检测循环，兼容盘符/挂载/UNC 根）。
     pub fn build_full_path(&self, frn: u64) -> String {
-        let mut parts: Vec<String> = Vec::with_capacity(8);
-        let mut seen: HashSet<u64> = HashSet::new();
+        let mut out = String::with_capacity(96);
+        self.build_full_path_into(frn, &mut out);
+        out
+    }
+
+    /// 复用调用方 `String` 缓冲构建完整路径（零 `HashSet` 分配，供热路径按需物化）。
+    pub fn build_full_path_into(&self, frn: u64, out: &mut String) {
+        out.clear();
+        let mut chain_frns = [0u64; 128];
+        let mut chain_recs: [(&StoredFileRecord, bool); 128] = {
+            // 使用安全占位切片仅记录有效长度，避免未初始化内存
+            let Some((first_rec, first_base)) = self.find(frn) else {
+                return;
+            };
+            [(first_rec, first_base); 128]
+        };
+        let mut depth = 0usize;
         let mut cur = frn;
-        for _ in 0..128 {
-            if cur == 0 || !seen.insert(cur) {
+        while depth < 128 && cur != 0 {
+            if chain_frns[..depth].contains(&cur) {
                 break;
             }
-            let Some((rec, is_base)) = self.find(cur) else {
+            let Some((rec, is_base)) = (if depth == 0 {
+                Some(chain_recs[0])
+            } else {
+                self.find(cur)
+            }) else {
                 break;
             };
-            let name = self.record_name(rec, is_base);
-            if !name.is_empty() && name != "." {
-                parts.push(name);
-            }
+            chain_frns[depth] = cur;
+            chain_recs[depth] = (rec, is_base);
+            depth += 1;
             if rec.parent_frn == 0 || rec.parent_frn == cur || rec.parent_frn == 5 {
                 break;
             }
             cur = rec.parent_frn;
         }
-        if parts.is_empty() {
-            return String::new();
+        if depth == 0 {
+            return;
         }
-        parts.reverse();
-        let prefix = if !self.mount_root.is_empty() {
-            self.mount_root.clone()
-        } else if let Some(d) = self.drive_letter {
-            format!("{d}:\\")
-        } else {
-            String::new()
-        };
-        let mut full = String::with_capacity(prefix.len() + parts.len() * 16);
-        full.push_str(&prefix);
-        for (idx, seg) in parts.iter().enumerate() {
-            if idx > 0 {
-                full.push('\\');
+
+        // 校验至少存在一个非空非 "." 的有效段
+        let mut has_seg = false;
+        for &(rec, is_base) in &chain_recs[..depth] {
+            let raw = self.record_raw_name(rec, is_base);
+            if !raw.is_empty() && !raw.is_dot_only() {
+                has_seg = true;
+                break;
             }
-            full.push_str(seg);
         }
-        full
+        if !has_seg {
+            return;
+        }
+
+        if !self.mount_root.is_empty() {
+            out.push_str(&self.mount_root);
+        } else if let Some(d) = self.drive_letter {
+            out.push(d);
+            out.push_str(":\\");
+        }
+
+        let mut wrote_any = false;
+        for i in (0..depth).rev() {
+            let (rec, is_base) = chain_recs[i];
+            let raw = self.record_raw_name(rec, is_base);
+            if raw.is_empty() || raw.is_dot_only() {
+                continue;
+            }
+            if wrote_any {
+                out.push('\\');
+            }
+            match raw {
+                RawNameRef::Ascii(b) => match std::str::from_utf8(b) {
+                    Ok(s) => out.push_str(s),
+                    Err(_) => out.push_str(&String::from_utf8_lossy(b)),
+                },
+                RawNameRef::Wide(w) => {
+                    for decoded in char::decode_utf16(w.iter().copied()) {
+                        out.push(decoded.unwrap_or(char::REPLACEMENT_CHARACTER));
+                    }
+                }
+            }
+            wrote_any = true;
+        }
     }
 
     /// 插入或更新记录（支持 CoW 自动掩蔽旧基线记录）。
@@ -1362,6 +1816,22 @@ impl FileIndexStore {
             );
             self.compute_single_record_tier(frn, &name);
         }
+    }
+
+    /// 仅对单个 FRN 重算 `pathTier` 与 `folderPriority`（供 USN 批量合批更新增量调用，避免扫全量 Delta）。
+    pub fn recompute_tier_for_frn(&mut self, frn: u64) {
+        let Some(delta_idx) = self.find_delta_slot(frn) else {
+            return;
+        };
+        if self.records[delta_idx].is_deleted() {
+            return;
+        }
+        let name = self.pool.get_name(
+            self.records[delta_idx].name_offset,
+            self.records[delta_idx].name_length(),
+            self.records[delta_idx].is_ascii_name(),
+        );
+        self.compute_single_record_tier(frn, &name);
     }
 
     fn compute_single_record_tier(&mut self, frn: u64, leaf_name: &str) {

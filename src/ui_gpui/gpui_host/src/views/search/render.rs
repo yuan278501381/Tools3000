@@ -28,7 +28,8 @@ impl Render for SearchAppView {
             self.last_applied_launch_scope = None;
             self.query = live_input;
             self.selected_idx = None;
-            self.trigger_search(cx);
+            // 严禁在 render 兜底同步中绕过 65ms/180ms 防抖直发 RPC，防止每个字符/IME 组合瞬发请求
+            self.schedule_debounced_search(cx);
             self.schedule_auto_record_history(cx);
         }
         let _ = self.drain_async_updates(cx);
