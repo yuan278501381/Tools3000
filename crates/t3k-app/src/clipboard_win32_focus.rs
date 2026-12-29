@@ -27,7 +27,7 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
-    KEYEVENTF_KEYUP, MAP_VIRTUAL_KEY_TYPE, MapVirtualKeyW, SendInput, SetActiveWindow,
+    KEYEVENTF_KEYUP, MAP_VIRTUAL_KEY_TYPE, MapVirtualKeyW, SendInput, SetActiveWindow, SetFocus,
     VIRTUAL_KEY, VK_CONTROL, VK_F24, VK_LBUTTON, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT, VK_TAB,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -35,9 +35,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GWL_EXSTYLE, GetAncestor, GetClassNameW, GetForegroundWindow, GetGUIThreadInfo, GetTopWindow,
     GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
     HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IsChild, IsIconic, IsWindow, IsWindowVisible,
-    LSFW_UNLOCK, LockSetForegroundWindow, SW_RESTORE, SW_SHOW, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowPos, ShowWindow, SwitchToThisWindow,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    LSFW_UNLOCK, LockSetForegroundWindow, SW_RESTORE, SW_SHOW, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowLongPtrW,
+    SetWindowPos, ShowWindow, SwitchToThisWindow, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_EX_TRANSPARENT,
 };
 
 use crate::clipboard_win32::{
@@ -346,6 +347,83 @@ fn pulse_neutral_foreground_unlock() {
     }
 }
 
+/// 核查目标窗口是否已取得 Win32 前台且其所属 GUI 线程已持有非空键盘焦点。
+pub fn is_window_keyboard_focused(hwnd: HWND) -> bool {
+    if !is_target_foreground_active(hwnd) {
+        return false;
+    }
+    let tid = unsafe { GetWindowThreadProcessId(hwnd, None) };
+    if tid == 0 {
+        return false;
+    }
+    let mut gti = GUITHREADINFO {
+        cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+        ..Default::default()
+    };
+    if unsafe { GetGUIThreadInfo(tid, &mut gti) }.is_err() {
+        return true;
+    }
+    let f = gti.hwndFocus;
+    !f.0.is_null() && (f == hwnd || unsafe { IsChild(hwnd, f).as_bool() })
+}
+
+/// 在目标窗口已进入前台或已附着输入线程时，同步补全 Win32 活动窗与键盘输入焦点（修复从
+/// `WS_EX_NOACTIVATE` 切入打字态时前景已切换但 `hwndFocus` 仍为空致 0 字符写入的问题）。
+fn ensure_target_window_keyboard_focus(
+    hwnd: HWND,
+    target_thread: u32,
+    cur_thread: u32,
+    already_attached_target: bool,
+) {
+    if target_thread == 0 {
+        return;
+    }
+    if target_thread == cur_thread || already_attached_target {
+        unsafe {
+            let _ = SetActiveWindow(hwnd);
+            let _ = SetFocus(Some(hwnd));
+        }
+        return;
+    }
+    if is_window_keyboard_focused(hwnd) {
+        return;
+    }
+    let attached = unsafe { AttachThreadInput(cur_thread, target_thread, true).as_bool() };
+    if attached {
+        unsafe {
+            let _ = SetActiveWindow(hwnd);
+            let _ = SetFocus(Some(hwnd));
+            let _ = AttachThreadInput(cur_thread, target_thread, false);
+        }
+    }
+}
+
+/// 剥离窗口上的 `WS_EX_NOACTIVATE` 扩展样式并强力激活为 Win32 前台键盘输入焦点窗口。
+/// 专供剪贴板无焦悬浮窗切入交互搜索/备注/编辑打字态，避免等待跨进程 IPC 时被前景锁或
+/// `WS_EX_NOACTIVATE` 阻断 `SetForegroundWindow` 与 `SetFocus`。
+pub fn clear_no_activate_style_and_activate_foreground(hwnd: HWND) -> bool {
+    if hwnd.0.is_null() || !unsafe { IsWindow(Some(hwnd)).as_bool() } {
+        return false;
+    }
+    unsafe {
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        if (ex as u32 & WS_EX_NOACTIVATE.0) != 0 {
+            let next = ex & !(WS_EX_NOACTIVATE.0 as isize);
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+        }
+    }
+    activate_window_foreground(hwnd)
+}
+
 /// 1:1 复刻 `main:WinUtils::activateWindowForeground` 3 级破前景锁：
 /// - 快速路径：`AllowSetForegroundWindow(ASFW_ANY)` + `LockSetForegroundWindow(LSFW_UNLOCK)` + `SetForegroundWindow`；
 /// - 1 级破锁：`AttachThreadInput`（挂前台与目标线程）+ `HWND_TOPMOST`/`HWND_NOTOPMOST` 脉冲 + `BringWindowToTop` + `SetForegroundWindow`；
@@ -358,6 +436,8 @@ pub fn activate_window_foreground(hwnd: HWND) -> bool {
 
     let keep_topmost =
         (unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST.0) != 0;
+    let cur_thread = unsafe { GetCurrentThreadId() };
+    let target_thread = unsafe { GetWindowThreadProcessId(hwnd, None) };
     let is_fg_owned = || -> bool {
         let fg_now = unsafe { GetForegroundWindow() };
         fg_now == hwnd || (!fg_now.0.is_null() && unsafe { IsChild(hwnd, fg_now).as_bool() })
@@ -404,6 +484,7 @@ pub fn activate_window_foreground(hwnd: HWND) -> bool {
                 SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
             );
             let _ = BringWindowToTop(hwnd);
+            ensure_target_window_keyboard_focus(hwnd, target_thread, cur_thread, false);
             return true;
         }
     }
@@ -414,8 +495,6 @@ pub fn activate_window_foreground(hwnd: HWND) -> bool {
     } else {
         0
     };
-    let cur_thread = unsafe { GetCurrentThreadId() };
-    let target_thread = unsafe { GetWindowThreadProcessId(hwnd, None) };
 
     let attached_fg = fg_thread != 0
         && fg_thread != cur_thread
@@ -424,6 +503,8 @@ pub fn activate_window_foreground(hwnd: HWND) -> bool {
         && target_thread != cur_thread
         && target_thread != fg_thread
         && unsafe { AttachThreadInput(cur_thread, target_thread, true).as_bool() };
+    let target_input_attached =
+        target_thread == cur_thread || attached_target || (attached_fg && target_thread == fg_thread);
 
     // 1 级破锁
     elevate_z_order();
@@ -433,8 +514,9 @@ pub fn activate_window_foreground(hwnd: HWND) -> bool {
             let _ = ShowWindow(hwnd, SW_RESTORE);
         }
         let r = SetForegroundWindow(hwnd).as_bool();
-        if target_thread == cur_thread {
+        if target_input_attached {
             let _ = SetActiveWindow(hwnd);
+            let _ = SetFocus(Some(hwnd));
         }
         r
     };
@@ -446,6 +528,10 @@ pub fn activate_window_foreground(hwnd: HWND) -> bool {
         unsafe {
             let _ = BringWindowToTop(hwnd);
             ok = SetForegroundWindow(hwnd).as_bool();
+            if target_input_attached {
+                let _ = SetActiveWindow(hwnd);
+                let _ = SetFocus(Some(hwnd));
+            }
         }
     }
 
@@ -458,6 +544,10 @@ pub fn activate_window_foreground(hwnd: HWND) -> bool {
         unsafe {
             let _ = BringWindowToTop(hwnd);
             ok = SetForegroundWindow(hwnd).as_bool();
+            if target_input_attached {
+                let _ = SetActiveWindow(hwnd);
+                let _ = SetFocus(Some(hwnd));
+            }
         }
     }
 
@@ -481,7 +571,12 @@ pub fn activate_window_foreground(hwnd: HWND) -> bool {
         }
     }
 
-    is_fg_owned() || ok
+    if is_fg_owned() {
+        ensure_target_window_keyboard_focus(hwnd, target_thread, cur_thread, false);
+        true
+    } else {
+        ok
+    }
 }
 
 /// 纯函数：按目标进程家族返回焦点落位后的自适应回稳延迟（毫秒）。

@@ -159,11 +159,35 @@ unsafe extern "system" {
 fn extract_shell_small_icon_data_url(path_or_ext: &str, is_dir: bool) -> String {
     #[cfg(windows)]
     {
+        use windows::Win32::Foundation::{S_FALSE, S_OK};
+        use windows::Win32::System::Com::{
+            COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
+        };
+
         const SHGFI_ICON: u32 = 0x0000_0100;
         const SHGFI_SMALLICON: u32 = 0x0000_0001;
         const SHGFI_USEFILEATTRIBUTES: u32 = 0x0000_0010;
         const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x0000_0010;
         const FILE_ATTRIBUTE_NORMAL: u32 = 0x0000_0080;
+
+        // 微软官方文档要求 SHGetFileInfoW 调用前必须初始化 COM；加全局互斥锁避免
+        // 多线程并发首次初始化 shell32 图标缓存表时偶发 0xc0000005 访问冲突。
+        static SHELL_ICON_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+        let _serial = SHELL_ICON_LOCK
+            .get_or_init(|| Mutex::new(()))
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+
+        struct ScopedComInit(bool);
+        impl Drop for ScopedComInit {
+            fn drop(&mut self) {
+                if self.0 {
+                    unsafe { CoUninitialize() };
+                }
+            }
+        }
+        let co_hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+        let _com_guard = ScopedComInit(co_hr == S_OK || co_hr == S_FALSE);
 
         let target = if is_dir {
             "folder".to_string()

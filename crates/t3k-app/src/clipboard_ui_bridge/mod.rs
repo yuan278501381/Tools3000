@@ -960,7 +960,12 @@ pub fn show_clipboard_window_with_sync(
         } else {
             (false, false, false, String::new(), "all".to_string(), String::new())
         };
-    overlay_nav::set_keyboard_nav_armed(true);
+    overlay_nav::set_keyboard_nav_armed(preserve_focus);
+    overlay_nav::arm_interactive_focus_grace(if preserve_focus {
+        0
+    } else {
+        overlay_nav::INTERACTIVE_FOCUS_GRACE_MS
+    });
     overlay_nav::clear_consumed_nav_vks();
 
     if let Err(err) = coord.registry().ensure_resident(
@@ -1236,6 +1241,7 @@ pub fn hide_clipboard_window_and_mark(coord: &P1RuntimeCoordinator, source: &str
         g.pending_reveal = false;
         g.in_size_move = false;
     }
+    overlay_nav::arm_interactive_focus_grace(0);
     overlay_nav::set_keyboard_nav_armed(false);
     overlay_nav::clear_consumed_nav_vks();
     send_clipboard_cmd(coord, "hide", json!({ "source": source }));
@@ -1315,6 +1321,7 @@ fn handle_clipboard_paste_item(coord: &Arc<P1RuntimeCoordinator>, payload: &Valu
     } else if written && auto_paste {
         // 置顶/不关窗粘贴：武装 1200ms 宽限期并暂时退回无焦点态，归焦目标窗安全发键
         arm_paste_keep_open_grace();
+        overlay_nav::arm_interactive_focus_grace(0);
         if let Ok(mut g) = bridge_ui_state().lock() {
             g.focused = false;
         }
@@ -1399,6 +1406,7 @@ fn handle_clipboard_paste_items(coord: &Arc<P1RuntimeCoordinator>, payload: &Val
         hide_clipboard_window_and_mark(coord, "pasteItemsBatch");
     } else if written && auto_paste {
         arm_paste_keep_open_grace();
+        overlay_nav::arm_interactive_focus_grace(0);
         if let Ok(mut g) = bridge_ui_state().lock() {
             g.focused = false;
         }

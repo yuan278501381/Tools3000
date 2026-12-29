@@ -192,6 +192,11 @@ fn extract_exe_small_icon_png_data_url(exe_path: &str) -> String {
         if exe_path.trim().is_empty() || !Path::new(exe_path).is_file() {
             return String::new();
         }
+        static EXE_ICON_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+        let _serial = EXE_ICON_LOCK
+            .get_or_init(|| Mutex::new(()))
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         let wide = to_wide_null_sys(exe_path);
         let mut small_icon: *mut c_void = std::ptr::null_mut();
         let count = unsafe {

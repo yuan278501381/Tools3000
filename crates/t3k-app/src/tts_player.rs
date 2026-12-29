@@ -17,7 +17,8 @@ use crate::compliance_guard::ComplianceGuard;
 use crate::http_client::{HttpRequestOptions, http_request_with_options};
 
 static TTS_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
-const ONLINE_MCI_ALIAS: &str = "t3k_tts_online";
+static MCI_ALIAS_SEQ: AtomicU64 = AtomicU64::new(1);
+const ONLINE_MCI_ALIAS_PREFIX: &str = "t3k_tts_online";
 const MAX_SPEAK_UTF16_UNITS: usize = 2_000;
 
 /// TTS 朗读请求参数。
@@ -178,11 +179,15 @@ mod winmm_dyn {
     use std::collections::VecDeque;
     use std::ffi::c_void;
     use std::path::PathBuf;
+    use std::sync::atomic::Ordering;
     use std::sync::{Arc, Mutex, OnceLock, mpsc};
 
-    use super::ONLINE_MCI_ALIAS;
+    use super::{MCI_ALIAS_SEQ, ONLINE_MCI_ALIAS_PREFIX};
 
-    use windows::Win32::Foundation::HMODULE;
+    use windows::Win32::Foundation::{HMODULE, S_FALSE, S_OK};
+    use windows::Win32::System::Com::{
+        COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
+    };
     use windows::Win32::System::LibraryLoader::{
         GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
     };
@@ -270,6 +275,7 @@ mod winmm_dyn {
     }
 
     pub struct MciMailbox {
+        pub alias: String,
         pub queue: Mutex<VecDeque<MciCmd>>,
         pub wake_event: OwnedWakeEvent,
     }
@@ -278,7 +284,9 @@ mod winmm_dyn {
         pub fn new() -> Result<Self, String> {
             let h = unsafe { windows::Win32::System::Threading::CreateEventW(None, false, false, None) }
                 .map_err(|e| format!("CreateEventW failed: {e}"))?;
+            let id = MCI_ALIAS_SEQ.fetch_add(1, Ordering::Relaxed);
             Ok(Self {
+                alias: format!("{ONLINE_MCI_ALIAS_PREFIX}_{id}"),
                 queue: Mutex::new(VecDeque::new()),
                 wake_event: OwnedWakeEvent(h),
             })
@@ -292,10 +300,10 @@ mod winmm_dyn {
         }
     }
 
-    fn stop_and_close_current(active_file: &mut Option<PathBuf>) {
-        let _ = send_command(&format!("stop {ONLINE_MCI_ALIAS}"));
-        let _ = send_command(&format!("close {ONLINE_MCI_ALIAS}"));
+    fn stop_and_close_current(alias: &str, active_file: &mut Option<PathBuf>) {
         if let Some(old_path) = active_file.take() {
+            let _ = send_command(&format!("stop {alias}"));
+            let _ = send_command(&format!("close {alias}"));
             let _ = std::fs::remove_file(old_path);
         }
     }
@@ -307,12 +315,17 @@ mod winmm_dyn {
             PM_REMOVE, PeekMessageW, QS_ALLINPUT, TranslateMessage,
         };
 
+        // 为 MCI 线程初始化 STA COM（mpegvideo / DirectShow 解码器依赖），并在退出时成对反初始化
+        let co_hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+        let need_co_uninit = co_hr == S_OK || co_hr == S_FALSE;
+
         // 强制初始化线程消息队列以保障 MCI 异步播放与跨线程安全控制
         let mut msg = MSG::default();
         unsafe {
             let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
         }
 
+        let alias = mailbox.alias.as_str();
         let mut active_file: Option<PathBuf> = None;
         let handles = [mailbox.wake_event.0];
 
@@ -330,16 +343,16 @@ mod winmm_dyn {
                 let Some(cmd) = cmd_opt else { break };
                 match cmd {
                     MciCmd::Play { path, mci_type, reply } => {
-                        stop_and_close_current(&mut active_file);
+                        stop_and_close_current(alias, &mut active_file);
                         let open_cmd = format!(
                             "open \"{}\" type {} alias {}",
                             path.display(),
                             mci_type,
-                            ONLINE_MCI_ALIAS
+                            alias
                         );
                         let res = send_command(&open_cmd).and_then(|()| {
-                            send_command(&format!("play {ONLINE_MCI_ALIAS}")).inspect_err(|_| {
-                                let _ = send_command(&format!("close {ONLINE_MCI_ALIAS}"));
+                            send_command(&format!("play {alias}")).inspect_err(|_| {
+                                let _ = send_command(&format!("close {alias}"));
                             })
                         });
                         match res {
@@ -354,13 +367,13 @@ mod winmm_dyn {
                         }
                     }
                     MciCmd::Stop { reply } => {
-                        stop_and_close_current(&mut active_file);
+                        stop_and_close_current(alias, &mut active_file);
                         if let Some(tx) = reply {
                             let _ = tx.send(());
                         }
                     }
                     MciCmd::Shutdown => {
-                        stop_and_close_current(&mut active_file);
+                        stop_and_close_current(alias, &mut active_file);
                         should_exit = true;
                         break;
                     }
@@ -378,6 +391,10 @@ mod winmm_dyn {
                     MWMO_INPUTAVAILABLE,
                 );
             }
+        }
+
+        if need_co_uninit {
+            unsafe { CoUninitialize() };
         }
     }
 }
@@ -522,8 +539,11 @@ mod sapi_sta {
                 SapiCmd::Exit => {
                     if let Some(ref v) = voice {
                         let empty = [0u16];
-                        let flags = (SPF_ASYNC.0 | SPF_PURGEBEFORESPEAK.0) as u32;
+                        let flags = SPF_PURGEBEFORESPEAK.0 as u32;
                         let _ = unsafe { v.Speak(PCWSTR(empty.as_ptr()), flags, None) };
+                        // 必须等待 SAPI5 内部合成线程彻底排空后再 drop COM 对象与 CoUninitialize，
+                        // 防止快速建销期间 sapi.dll 后台线程访问已释放对象引发 0xc0000005。
+                        let _ = unsafe { v.WaitUntilDone(500) };
                     }
                     speaking_flag.store(false, Ordering::Release);
                     break;
@@ -1176,5 +1196,15 @@ mod tests {
         assert!(!player.state().speaking);
         player.shutdown();
         srv.join().unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn mci_mailboxes_allocate_unique_aliases_across_concurrent_instances() {
+        let a = winmm_dyn::MciMailbox::new().expect("mailbox a");
+        let b = winmm_dyn::MciMailbox::new().expect("mailbox b");
+        assert_ne!(a.alias, b.alias);
+        assert!(a.alias.starts_with(ONLINE_MCI_ALIAS_PREFIX));
+        assert!(b.alias.starts_with(ONLINE_MCI_ALIAS_PREFIX));
     }
 }
