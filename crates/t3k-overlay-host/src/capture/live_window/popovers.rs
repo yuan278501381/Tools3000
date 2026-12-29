@@ -284,7 +284,7 @@ fn layout_aspect_ratio_popup(
 
     // 顶栏右侧「互换」按钮
     hits.push(PopoverHitItem::simple(
-        RectF::from_xywh(pr.right - pad - 56.0 * scale, pr.top + 8.0 * scale, 56.0 * scale, 22.0 * scale),
+        RectF::from_xywh(pr.right - pad - 60.0 * scale, pr.top + 8.0 * scale, 60.0 * scale, 22.0 * scale),
         PopoverHitAction::AspectSwap,
         i18n.tr("互换", "Swap"),
         false,
@@ -515,13 +515,15 @@ fn draw_size_menu_content_d2d(
         palette.is_dark,
     );
     let formula = format!("1 dp = {:.2} px ({}%)", scale, (scale * 100.0).round() as i32);
+    let sub_font_px = (11.8 * scale).max(11.8);
+    let body_font_px = (12.0 * scale).max(11.8);
     draw_themed_text_with_options_d2d(
         gfx,
         rt,
         &formula,
         RectF::from_xywh(panel_local.left + pad, panel_local.top + 44.0 * scale, panel_local.width() - pad * 2.0, 18.0 * scale),
         palette.muted_text,
-        11.8,
+        sub_font_px,
         TextWeight::Medium,
         TextAlign::Leading,
         TextParaAlign::Center,
@@ -539,7 +541,7 @@ fn draw_size_menu_content_d2d(
         &i18n.tr("常用固定尺寸", "Common Fixed Sizes"),
         RectF::from_xywh(panel_local.left + pad, panel_local.top + 145.0 * scale, panel_local.width() - pad * 2.0, 18.0 * scale),
         palette.muted_text,
-        11.8,
+        sub_font_px,
         TextWeight::SemiBold,
         TextAlign::Leading,
         TextParaAlign::Center,
@@ -565,7 +567,7 @@ fn draw_size_menu_content_d2d(
                     &h.label,
                     inner,
                     if h.is_selected { palette.accent_text } else { palette.secondary_text },
-                    11.8,
+                    body_font_px,
                     if h.is_selected { TextWeight::SemiBold } else { TextWeight::Medium },
                     TextAlign::Center,
                     TextParaAlign::Center,
@@ -586,7 +588,7 @@ fn draw_size_menu_content_d2d(
                     &h.label,
                     RectF::new(local_rc.left + 8.0 * scale, local_rc.top, local_rc.right - 44.0 * scale, local_rc.bottom),
                     palette.primary_text,
-                    11.8,
+                    body_font_px,
                     TextWeight::Medium,
                     TextAlign::Leading,
                     TextParaAlign::Center,
@@ -619,7 +621,7 @@ fn draw_size_menu_content_d2d(
                     &h.label,
                     local_rc,
                     if hovered { palette.accent_text } else { palette.primary_text },
-                    11.8,
+                    sub_font_px,
                     TextWeight::Medium,
                     TextAlign::Center,
                     TextParaAlign::Center,
@@ -640,7 +642,7 @@ fn draw_size_menu_content_d2d(
                     &h.label,
                     local_rc,
                     palette.accent_text,
-                    11.8,
+                    body_font_px,
                     TextWeight::SemiBold,
                     TextAlign::Center,
                     TextParaAlign::Center,
@@ -674,6 +676,8 @@ fn draw_aspect_ratio_content_d2d(
             r.bottom + origin_offset.1,
         )
     };
+    let title_font_px = (12.2 * scale).max(11.8);
+    let item_font_px = (11.8 * scale).max(11.8);
     draw_themed_text_with_options_d2d(
         gfx,
         rt,
@@ -681,11 +685,11 @@ fn draw_aspect_ratio_content_d2d(
         RectF::new(
             panel_local.left + pad,
             panel_local.top + 7.0 * scale,
-            panel_local.right - 72.0 * scale,
+            panel_local.right - 76.0 * scale,
             panel_local.top + 30.0 * scale,
         ),
         palette.primary_text,
-        12.2,
+        title_font_px,
         TextWeight::SemiBold,
         TextAlign::Leading,
         TextParaAlign::Center,
@@ -719,9 +723,9 @@ fn draw_aspect_ratio_content_d2d(
                     gfx,
                     rt,
                     &h.label,
-                    RectF::new(local_rc.left + 20.0 * scale, local_rc.top, local_rc.right - 4.0 * scale, local_rc.bottom),
+                    RectF::new(local_rc.left + 19.0 * scale, local_rc.top, local_rc.right - 4.0 * scale, local_rc.bottom),
                     palette.accent_text,
-                    11.8,
+                    item_font_px,
                     TextWeight::SemiBold,
                     TextAlign::Center,
                     TextParaAlign::Center,
@@ -757,7 +761,7 @@ fn draw_aspect_ratio_content_d2d(
                     &h.label,
                     RectF::new(local_rc.left + 22.0 * scale, local_rc.top, local_rc.right - 4.0 * scale, local_rc.bottom),
                     fg,
-                    11.8,
+                    item_font_px,
                     if h.is_selected { TextWeight::SemiBold } else { TextWeight::Medium },
                     TextAlign::Center,
                     TextParaAlign::Center,
@@ -797,13 +801,16 @@ fn draw_qr_result_content_d2d(
         i18n.tr("二维码识别结果", "QR Code Result"),
         entries.len()
     );
+    let title_font_px = (12.5 * scale).max(11.8);
+    let body_font_px = (12.0 * scale).max(11.8);
+    let foot_font_px = (11.8 * scale).max(11.8);
     draw_themed_text_with_options_d2d(
         gfx,
         rt,
         &header_title,
         RectF::new(panel_local.left + pad, panel_local.top + 6.0 * scale, panel_local.right - 40.0 * scale, panel_local.top + 30.0 * scale),
         palette.primary_text,
-        12.2,
+        title_font_px,
         TextWeight::SemiBold,
         TextAlign::Leading,
         TextParaAlign::Center,
@@ -834,7 +841,7 @@ fn draw_qr_result_content_d2d(
             text,
             RectF::new(card_rc.left + 8.0 * scale, card_rc.top + 2.0 * scale, card_rc.right - btn_reserve, card_rc.bottom - 2.0 * scale),
             palette.primary_text,
-            11.8,
+            body_font_px,
             TextWeight::Medium,
             TextAlign::Leading,
             TextParaAlign::Center,
@@ -887,7 +894,7 @@ fn draw_qr_result_content_d2d(
                     &h.label,
                     local_rc,
                     fg,
-                    11.8,
+                    body_font_px,
                     TextWeight::SemiBold,
                     TextAlign::Center,
                     TextParaAlign::Center,
@@ -902,13 +909,13 @@ fn draw_qr_result_content_d2d(
         gfx,
         rt,
         &i18n.tr("点击复制并退出 · 按住 Ctrl 复制保留窗口", "Click Copy to finish · Hold Ctrl to keep open"),
-        RectF::new(panel_local.left + pad, panel_local.bottom - 20.0 * scale, panel_local.right - pad, panel_local.bottom - 4.0 * scale),
+        RectF::new(panel_local.left + pad, panel_local.bottom - 22.0 * scale, panel_local.right - pad, panel_local.bottom - 3.0 * scale),
         palette.muted_text,
-        11.8,
+        foot_font_px,
         TextWeight::Medium,
         TextAlign::Leading,
         TextParaAlign::Center,
-        &TextDrawOptions { respect_text_scale: false, wrap: false, ..Default::default() },
+        &TextDrawOptions { respect_text_scale: false, wrap: false, ellipsis: true, ..Default::default() },
     );
 }
 

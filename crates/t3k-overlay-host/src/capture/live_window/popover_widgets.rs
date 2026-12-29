@@ -879,7 +879,7 @@ pub fn draw_value_badge_d2d(
         text,
         rect,
         palette.accent_text,
-        11.8,
+        (11.8 * scale).max(11.8),
         TextWeight::SemiBold,
         TextAlign::Center,
         TextParaAlign::Center,

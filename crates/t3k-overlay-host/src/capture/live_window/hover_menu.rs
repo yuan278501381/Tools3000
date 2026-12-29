@@ -358,6 +358,112 @@ pub fn is_point_in_hover_safe_zone(
     false
 }
 
+/// 严格零重叠 Tooltip 矩形解算器（1:1 复刻 `main:CaptureHoverMenuPolicy.h::resolveNonOverlappingTooltipRect`）：
+/// 为子菜单项或样式微面板色格侧向指引寻找与所有障碍矩形（展开菜单、主/副工具栏）严格零相交的摆放位；
+/// 若极端屏幕边缘无法找到零重叠位置，返回 `None`（宁可隐藏，绝不重叠）。
+pub fn resolve_non_overlapping_tooltip_rect(
+    anchor_rect: RectF,
+    tw: f32,
+    th: f32,
+    scale: f32,
+    surface_size: (f32, f32),
+    avoid_rects: &[RectF],
+    viewport_bounds: Option<RectF>,
+) -> Option<RectF> {
+    if tw <= 0.0 || th <= 0.0 || surface_size.0 <= 0.0 || surface_size.1 <= 0.0 {
+        return None;
+    }
+    let s = if scale > 0.0 { scale } else { 1.0 }.clamp(1.0, 5.0);
+    let margin = 4.0 * s;
+    let side_gap = 8.0 * s;
+    let clear_pad = 3.0 * s;
+
+    let use_vp = viewport_bounds.is_some_and(|vp| {
+        vp.right > vp.left + 32.0 && vp.bottom > vp.top + 32.0
+    });
+    let (vp_left, vp_top, vp_right, vp_bottom) = if use_vp
+        && let Some(vp) = viewport_bounds
+    {
+        (vp.left, vp.top, vp.right, vp.bottom)
+    } else {
+        (0.0, 0.0, surface_size.0, surface_size.1)
+    };
+
+    let acx = (anchor_rect.left + anchor_rect.right) * 0.5;
+    let acy = (anchor_rect.top + anchor_rect.bottom) * 0.5;
+    let min_x = vp_left + margin;
+    let min_y = vp_top + margin;
+    let max_x = min_x.max(vp_right - tw - margin);
+    let max_y = min_y.max(vp_bottom - th - margin);
+
+    let clamped_cy = (acy - th * 0.5).clamp(min_y, max_y);
+    let clamped_cx = (acx - tw * 0.5).clamp(min_x, max_x);
+
+    let candidates = [
+        // 1. 优先右侧弹出
+        RectF::new(
+            anchor_rect.right + side_gap,
+            clamped_cy,
+            anchor_rect.right + side_gap + tw,
+            clamped_cy + th,
+        ),
+        // 2. 次选左侧弹出
+        RectF::new(
+            anchor_rect.left - side_gap - tw,
+            clamped_cy,
+            anchor_rect.left - side_gap,
+            clamped_cy + th,
+        ),
+        // 3. 备选上方弹出
+        RectF::new(
+            clamped_cx,
+            anchor_rect.top - side_gap - th,
+            clamped_cx + tw,
+            anchor_rect.top - side_gap,
+        ),
+        // 4. 备选下方弹出
+        RectF::new(
+            clamped_cx,
+            anchor_rect.bottom + side_gap,
+            clamped_cx + tw,
+            anchor_rect.bottom + side_gap + th,
+        ),
+    ];
+
+    let fits_canvas = |r: RectF| -> bool {
+        r.left >= min_x - 0.5
+            && r.top >= min_y - 0.5
+            && r.right <= vp_right - margin + 0.5
+            && r.bottom <= vp_bottom - margin + 0.5
+    };
+
+    let overlaps_any_obstacle = |r: RectF| -> bool {
+        for &obs in avoid_rects {
+            if !obs.is_valid() {
+                continue;
+            }
+            let padded = RectF::new(
+                obs.left - clear_pad,
+                obs.top - clear_pad,
+                obs.right + clear_pad,
+                obs.bottom + clear_pad,
+            );
+            if r.left < padded.right
+                && r.right > padded.left
+                && r.top < padded.bottom
+                && r.bottom > padded.top
+            {
+                return true;
+            }
+        }
+        false
+    };
+
+    candidates
+        .into_iter()
+        .find(|&cand| fits_canvas(cand) && !overlaps_any_obstacle(cand))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -479,5 +585,56 @@ mod tests {
             3000,
         );
         assert_eq!(d, HoverMenuDecision::NoChange);
+    }
+
+    #[test]
+    fn resolve_non_overlapping_tooltip_prefers_right_flips_left_and_hides_when_boxed_in() {
+        let vp = RectF::new(0.0, 0.0, 1920.0, 1080.0);
+        let menu = RectF::new(400.0, 300.0, 560.0, 520.0);
+        let anchor = RectF::new(400.0, 360.0, 560.0, 390.0);
+
+        // 正常场景优先右侧弹出，且与菜单保持 8px 呼吸间隙
+        let right = resolve_non_overlapping_tooltip_rect(
+            anchor,
+            180.0,
+            26.0,
+            1.0,
+            (1920.0, 1080.0),
+            &[menu],
+            Some(vp),
+        )
+        .expect("right side should fit");
+        assert!((right.left - (anchor.right + 8.0)).abs() < 0.01);
+
+        // 紧贴屏幕右缘时自动翻转至左侧弹出
+        let right_edge_menu = RectF::new(1740.0, 300.0, 1900.0, 520.0);
+        let right_edge_anchor = RectF::new(1740.0, 360.0, 1900.0, 390.0);
+        let left = resolve_non_overlapping_tooltip_rect(
+            right_edge_anchor,
+            180.0,
+            26.0,
+            1.0,
+            (1920.0, 1080.0),
+            &[right_edge_menu],
+            Some(vp),
+        )
+        .expect("left side should fit");
+        assert!((left.right - (right_edge_anchor.left - 8.0)).abs() < 0.01);
+
+        // 四周均被障碍物占满 -> 宁可隐藏返回 None，绝不重叠
+        let small_vp = RectF::new(0.0, 0.0, 220.0, 100.0);
+        let huge_obs = RectF::new(10.0, 10.0, 210.0, 90.0);
+        assert!(
+            resolve_non_overlapping_tooltip_rect(
+                huge_obs,
+                160.0,
+                26.0,
+                1.0,
+                (220.0, 100.0),
+                &[huge_obs],
+                Some(small_vp),
+            )
+            .is_none()
+        );
     }
 }

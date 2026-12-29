@@ -228,6 +228,9 @@ pub fn draw_toolbar_customizer_content_d2d(
     } else {
         i18n.tr("自定义截图工具栏", "Customize Capture Toolbar")
     };
+    let title_font_px = (12.5 * scale).max(11.8);
+    let body_font_px = (12.0 * scale).max(11.8);
+    let sub_font_px = (11.8 * scale).max(11.8);
     draw_themed_text_with_options_d2d(
         gfx,
         rt,
@@ -239,7 +242,7 @@ pub fn draw_toolbar_customizer_content_d2d(
             panel_local.top + 30.0 * scale,
         ),
         palette.primary_text,
-        12.5,
+        title_font_px,
         TextWeight::SemiBold,
         TextAlign::Leading,
         TextParaAlign::Center,
@@ -293,7 +296,7 @@ pub fn draw_toolbar_customizer_content_d2d(
                 gt,
                 RectF::from_xywh(gx + 2.0 * scale, panel_local.top + 68.0 * scale, col_w, 18.0 * scale),
                 palette.muted_text,
-                11.8,
+                sub_font_px,
                 TextWeight::SemiBold,
                 TextAlign::Leading,
                 TextParaAlign::Center,
@@ -324,7 +327,7 @@ pub fn draw_toolbar_customizer_content_d2d(
                 panel_local.bottom - 6.0 * scale,
             ),
             palette.muted_text,
-            11.8,
+            sub_font_px,
             TextWeight::Medium,
             TextAlign::Leading,
             TextParaAlign::Center,
@@ -387,7 +390,7 @@ pub fn draw_toolbar_customizer_content_d2d(
                     } else {
                         palette.secondary_text
                     },
-                    11.8,
+                    sub_font_px,
                     if h.is_selected {
                         TextWeight::SemiBold
                     } else {
@@ -450,7 +453,7 @@ pub fn draw_toolbar_customizer_content_d2d(
                         local_rc.bottom,
                     ),
                     fg,
-                    11.8,
+                    body_font_px,
                     TextWeight::Medium,
                     TextAlign::Leading,
                     TextParaAlign::Center,
@@ -490,7 +493,7 @@ pub fn draw_toolbar_customizer_content_d2d(
                     &h.label,
                     local_rc,
                     palette.accent_text,
-                    11.8,
+                    body_font_px,
                     TextWeight::SemiBold,
                     TextAlign::Center,
                     TextParaAlign::Center,

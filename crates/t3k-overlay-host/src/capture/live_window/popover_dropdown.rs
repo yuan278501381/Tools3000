@@ -941,7 +941,7 @@ pub fn layout_slider_popup(
     let scale = mon.dpi_scale.clamp(0.85, 5.0);
     let (_, min_v, max_v, cur_v, unit) = slider_popup_spec(ov, kind);
     let w = 216.0 * scale;
-    let h = 76.0 * scale;
+    let h = 80.0 * scale;
     let pr = resolve_anchored_popup_rect(
         anchor,
         ov.scene.primary_toolbar_rect,
@@ -1155,7 +1155,7 @@ pub fn draw_dropdown_or_submenu_d2d(
             &h.label,
             RectF::new(text_left, local_rc.top, local_rc.right - 22.0 * scale, local_rc.bottom),
             fg,
-            11.8,
+            (12.0 * scale).max(11.8),
             if h.is_selected {
                 TextWeight::SemiBold
             } else {
@@ -1220,7 +1220,7 @@ pub fn draw_slider_popup_content_d2d(
             panel_local.top + 30.0 * scale,
         ),
         palette.primary_text,
-        12.2,
+        (12.2 * scale).max(11.8),
         TextWeight::SemiBold,
         D2dTextAlign::Leading,
         TextParaAlign::Center,
@@ -1260,12 +1260,12 @@ pub fn draw_slider_popup_content_d2d(
         &i18n.tr("也可以用滚轮微调", "Scroll wheel also adjusts"),
         RectF::new(
             panel_local.left + pad,
-            panel_local.bottom - 18.0 * scale,
+            panel_local.bottom - 20.0 * scale,
             panel_local.right - pad,
-            panel_local.bottom - 3.0 * scale,
+            panel_local.bottom - 2.0 * scale,
         ),
         palette.muted_text,
-        11.8,
+        (11.8 * scale).max(11.8),
         TextWeight::Medium,
         D2dTextAlign::Leading,
         TextParaAlign::Center,

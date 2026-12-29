@@ -522,7 +522,10 @@ pub fn tooltip_with_shortcut_for_tool_id(id: &str) -> String {
         "scroll" => format!("{base} (L)"),
         "beauty" => format!("{base} (B)"),
         "copy" => format!("{base} (Ctrl+C)"),
-        "save" => i18n.tr("另存为 · 右键快速保存 (Ctrl+S)", "Save As · Right-click quick save (Ctrl+S)"),
+        "save" => i18n.tr(
+            "另存为 · 右键快速保存 (Ctrl+S)",
+            "Save As · Right-click to quick save (Ctrl+S)",
+        ),
         _ => base,
     }
 }
@@ -940,7 +943,7 @@ fn build_primary_specs(
         ToolbarCommand::Confirm,
         Some(VectorIconId::ActionCheck),
         "",
-        i18n.tr("完成并复制 (Enter / 双击)", "Done & Copy (Enter / Double-click)"),
+        i18n.tr("完成并复制 (Enter)", "Done & Copy (Enter)"),
     );
     confirm_btn.is_confirm = true;
     specs.push(confirm_btn);
@@ -1353,14 +1356,14 @@ pub fn solve_toolbar_layout_full(
 
 fn measure_button_width(btn: &ToolbarButtonItem, scale: f32) -> f32 {
     if btn.custom_id == "rec_mic_src" {
-        return 18.0 * scale;
+        return 20.0 * scale;
     }
     let has_chevron = button_has_dropdown_indicator(&btn.command);
     if !btn.label.is_empty() {
         let wide_chars = btn
             .label
             .chars()
-            .map(|c| if c.is_ascii() { 7.4 } else { 12.2 })
+            .map(|c| if c.is_ascii() { 7.8 } else { 13.0 })
             .sum::<f32>();
         let icon_extra = if btn.icon.is_some() { 20.0 } else { 0.0 };
         let chev_extra = if has_chevron { 10.0 } else { 0.0 };
@@ -1376,6 +1379,195 @@ fn measure_button_width(btn: &ToolbarButtonItem, scale: f32) -> f32 {
         return 36.0 * scale;
     }
     32.0 * scale
+}
+
+/// 计算工具栏悬停 Tooltip 气泡矩形（1:1 复刻 `main:src/capture/CaptureToolbarLayout.cpp::calculateTooltipRect`）。
+///
+/// 统一处理：
+/// 1. 选区侧边竖排圆钮：侧向水平弹出（彻底杜绝上下遮挡相邻侧边圆钮），空间不足自动翻转；
+/// 2. 水平主/副双栏：定位宿主工具栏真实外缘并检测正上/正下紧邻栏，严格避免切入选区底边/内部或遮挡相邻栏；
+/// 3. 多屏工作区钳制：在活动屏 `viewport_bounds` 内留出清晰安全边距。
+#[allow(clippy::too_many_arguments)]
+pub fn calculate_tooltip_rect(
+    button_rect: RectF,
+    tw: f32,
+    th: f32,
+    scale: f32,
+    surface_size: (f32, f32),
+    sel_rect: RectF,
+    secondary_rect: RectF,
+    primary_rect: RectF,
+    is_vertical_side_bar: bool,
+    viewport_bounds: Option<RectF>,
+) -> RectF {
+    let safe_scale = if scale > 0.0 { scale } else { 1.0 };
+    let edge_pad = 4.0 * safe_scale;
+    let gap = 6.0 * safe_scale;
+    let sel_valid = sel_rect.right > sel_rect.left && sel_rect.bottom > sel_rect.top;
+    let use_vp = viewport_bounds.is_some_and(|vp| {
+        vp.right > vp.left + 32.0 && vp.bottom > vp.top + 32.0
+    });
+    let (vp_left, vp_top, vp_right, vp_bottom) = if use_vp
+        && let Some(vp) = viewport_bounds
+    {
+        (vp.left, vp.top, vp.right, vp.bottom)
+    } else {
+        (0.0, 0.0, surface_size.0, surface_size.1)
+    };
+
+    // 1. 选区侧边竖排圆钮专属侧向水平弹出（彻底杜绝上下遮挡相邻侧边圆钮）
+    if is_vertical_side_bar {
+        let bcy = (button_rect.top + button_rect.bottom) * 0.5;
+        let min_ty = vp_top + edge_pad;
+        let max_ty = min_ty.max(vp_bottom - th - edge_pad);
+        let ty = (bcy - th * 0.5).clamp(min_ty, max_ty);
+        let side_gap = 8.0 * safe_scale;
+
+        let prefer_right = !sel_valid || button_rect.left >= sel_rect.right - 2.0 * safe_scale;
+        let mut tx = if prefer_right {
+            button_rect.right + side_gap
+        } else {
+            button_rect.left - tw - side_gap
+        };
+        if prefer_right && tx + tw > vp_right - edge_pad {
+            tx = button_rect.left - tw - side_gap;
+        } else if !prefer_right && tx < vp_left + edge_pad {
+            tx = button_rect.right + side_gap;
+        }
+        let min_tx = vp_left + edge_pad;
+        let max_tx = min_tx.max(vp_right - tw - edge_pad);
+        tx = tx.clamp(min_tx, max_tx);
+        return RectF::new(tx, ty, tx + tw, ty + th);
+    }
+
+    // 2. 水平主/副工具栏跨栏双向防遮挡弹出（保留清晰呼吸间隙，优先不覆盖选区边线与内部边缘）
+    let bcx = (button_rect.left + button_rect.right) * 0.5;
+    let min_tx = vp_left + 8.0 * safe_scale;
+    let max_tx = min_tx.max(vp_right - tw - 8.0 * safe_scale);
+    let tx = (bcx - tw * 0.5).clamp(min_tx, max_tx);
+
+    let has_primary = primary_rect.right > primary_rect.left && primary_rect.bottom > primary_rect.top;
+    let has_secondary =
+        secondary_rect.right > secondary_rect.left && secondary_rect.bottom > secondary_rect.top;
+
+    let horiz_overlaps = |bar: RectF| -> bool {
+        tx < bar.right + 4.0 * safe_scale && tx + tw > bar.left - 4.0 * safe_scale
+    };
+    let contains_button = |bar: RectF| -> bool {
+        if bar.right <= bar.left || bar.bottom <= bar.top {
+            return false;
+        }
+        let bcy = (button_rect.top + button_rect.bottom) * 0.5;
+        bcx >= bar.left - 4.0 * safe_scale
+            && bcx <= bar.right + 4.0 * safe_scale
+            && bcy >= bar.top - 4.0 * safe_scale
+            && bcy <= bar.bottom + 4.0 * safe_scale
+    };
+
+    // 定位按钮所属宿主工具栏的外框顶/底边，以面板真实外缘计呼吸间隙（避免贴死面板圆角边）
+    let mut host_top = button_rect.top;
+    let mut host_bottom = button_rect.bottom;
+    let mut has_host_bar = false;
+    if has_primary && contains_button(primary_rect) {
+        host_top = host_top.min(primary_rect.top);
+        host_bottom = host_bottom.max(primary_rect.bottom);
+        has_host_bar = true;
+    } else if has_secondary && contains_button(secondary_rect) {
+        host_top = host_top.min(secondary_rect.top);
+        host_bottom = host_bottom.max(secondary_rect.bottom);
+        has_host_bar = true;
+    }
+
+    // 检查按钮正上方/正下方是否紧贴着另一条工具栏（主栏或二级属性栏）
+    let mut bar_immediately_above = false;
+    let mut bar_immediately_below = false;
+    let mut combined_top = host_top;
+    let mut combined_bottom = host_bottom;
+
+    let mut inspect_bar = |bar: RectF| {
+        if bar.right <= bar.left || bar.bottom <= bar.top {
+            return;
+        }
+        combined_top = combined_top.min(bar.top);
+        combined_bottom = combined_bottom.max(bar.bottom);
+        if !horiz_overlaps(bar) {
+            return;
+        }
+        // 若该 bar 位于当前按钮正上方紧邻区域（距离 <= 22*scale）
+        if bar.bottom <= button_rect.top + 4.0 * safe_scale
+            && button_rect.top - bar.bottom <= 22.0 * safe_scale
+        {
+            bar_immediately_above = true;
+        }
+        // 若该 bar 位于当前按钮正下方紧邻区域
+        if bar.top >= button_rect.bottom - 4.0 * safe_scale
+            && bar.top - button_rect.bottom <= 22.0 * safe_scale
+        {
+            bar_immediately_below = true;
+        }
+    };
+    if has_primary {
+        inspect_bar(primary_rect);
+    }
+    if has_secondary {
+        inspect_bar(secondary_rect);
+    }
+
+    let outer_gap = if has_host_bar {
+        7.0 * safe_scale
+    } else {
+        gap
+    };
+    let safe_edge_pad = if has_host_bar || has_primary || has_secondary {
+        8.0 * safe_scale
+    } else {
+        edge_pad
+    };
+    let min_ty = vp_top + safe_edge_pad;
+    let max_ty = min_ty.max(vp_bottom - th - safe_edge_pad);
+
+    let upward_y = if bar_immediately_above {
+        combined_top - th - outer_gap
+    } else {
+        host_top - th - outer_gap
+    };
+    let downward_y = if bar_immediately_below {
+        combined_bottom + outer_gap
+    } else {
+        host_bottom + outer_gap
+    };
+    let upward_fits = upward_y >= min_ty;
+    let downward_fits = downward_y + th <= vp_bottom - safe_edge_pad;
+
+    let toolbar_below_selection = sel_valid && host_top >= sel_rect.bottom - 4.0 * safe_scale;
+    let upward_invades_selection = sel_valid
+        && upward_y < sel_rect.bottom + 2.0 * safe_scale
+        && upward_y + th > sel_rect.top - 2.0 * safe_scale;
+
+    let raw_ty = if bar_immediately_above && !bar_immediately_below {
+        // 二级属性栏位于主工具栏正下方（或主栏在上方栏下方）-> 优先向下弹出，绝不遮挡上方工具栏
+        if downward_fits {
+            downward_y
+        } else {
+            upward_y
+        }
+    } else if toolbar_below_selection && (!has_secondary || upward_invades_selection) {
+        // 主栏位于选区正下方：下方无二级栏，或向上弹出会切进选区底边/选区内部时，
+        // 若下方（跨过二级栏后）留有充裕屏幕空间则优先朝外向下弹出，彻底不压选区边线与屏幕顶边
+        if !downward_fits && upward_fits {
+            upward_y
+        } else {
+            downward_y
+        }
+    } else if upward_fits {
+        // 选区正上方工具栏、下方紧贴二级栏或常规场景 -> 优先朝外向上弹出，顶边不足再翻转跨栏向下
+        upward_y
+    } else {
+        downward_y
+    };
+
+    let ty = raw_ty.clamp(min_ty, max_ty);
+    RectF::new(tx, ty, tx + tw, ty + th)
 }
 
 #[cfg(test)]
@@ -1525,5 +1717,92 @@ mod tests {
                 assert!(VectorIconGeometryCache::optical_icon_side(target) >= 16.0 * mag_layout.ui_scale);
             }
         }
+    }
+
+    #[test]
+    fn calculate_tooltip_rect_avoids_selection_and_adjacent_bars() {
+        let vp = RectF::new(0.0, 0.0, 1920.0, 1080.0);
+        let sel = RectF::new(300.0, 200.0, 900.0, 600.0);
+        let primary = RectF::new(300.0, 610.0, 860.0, 652.0);
+        let secondary = RectF::new(300.0, 658.0, 720.0, 694.0);
+        let pri_btn = RectF::new(340.0, 615.0, 372.0, 647.0);
+        let sec_btn = RectF::new(340.0, 663.0, 372.0, 689.0);
+
+        // 1. 主栏位于选区正下方且有二级栏：向上弹出会切入选区底边 -> 跨过二级栏向下弹出
+        let tip_pri = calculate_tooltip_rect(
+            pri_btn,
+            120.0,
+            26.0,
+            1.0,
+            (1920.0, 1080.0),
+            sel,
+            secondary,
+            primary,
+            false,
+            Some(vp),
+        );
+        assert!(tip_pri.top >= secondary.bottom + 6.5, "primary tip should clear secondary bar");
+
+        // 2. 二级栏位于主栏正下方 -> 优先向下弹出，绝不遮挡上方主栏
+        let tip_sec = calculate_tooltip_rect(
+            sec_btn,
+            120.0,
+            26.0,
+            1.0,
+            (1920.0, 1080.0),
+            sel,
+            secondary,
+            primary,
+            false,
+            Some(vp),
+        );
+        assert!(tip_sec.top >= secondary.bottom + 6.5, "secondary tip should appear below secondary bar");
+
+        // 3. 选区上方主栏 -> 优先朝外向上弹出，避免切入选区顶边
+        let top_primary = RectF::new(300.0, 148.0, 860.0, 190.0);
+        let top_btn = RectF::new(340.0, 153.0, 372.0, 185.0);
+        let tip_top = calculate_tooltip_rect(
+            top_btn,
+            120.0,
+            26.0,
+            1.0,
+            (1920.0, 1080.0),
+            sel,
+            RectF::default(),
+            top_primary,
+            false,
+            Some(vp),
+        );
+        assert!(tip_top.bottom <= top_primary.top - 6.5, "top bar tip should open upward");
+
+        // 4. 选区右侧竖排圆钮 -> 优先向右水平弹出；紧贴右屏边时自动向左翻转
+        let side_btn = RectF::new(910.0, 320.0, 938.0, 348.0);
+        let tip_side = calculate_tooltip_rect(
+            side_btn,
+            140.0,
+            26.0,
+            1.0,
+            (1920.0, 1080.0),
+            sel,
+            RectF::default(),
+            primary,
+            true,
+            Some(vp),
+        );
+        assert!(tip_side.left >= side_btn.right + 7.5);
+        let edge_side_btn = RectF::new(1880.0, 320.0, 1908.0, 348.0);
+        let tip_edge = calculate_tooltip_rect(
+            edge_side_btn,
+            140.0,
+            26.0,
+            1.0,
+            (1920.0, 1080.0),
+            sel,
+            RectF::default(),
+            primary,
+            true,
+            Some(vp),
+        );
+        assert!(tip_edge.right <= edge_side_btn.left - 7.5);
     }
 }

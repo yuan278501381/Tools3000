@@ -974,6 +974,7 @@ pub(super) fn render_capture_overlay_frame() {
     let mut out_size_edge = INTERACTION_STATE.with(|s| s.borrow().last_size_hud_edge);
     let mut out_loupe_rc = RectF::default();
     let mut out_popup_rc = RectF::default();
+    let mut out_tooltip_rc: Option<RectF> = None;
     let mut out_transient = CaptureTransientHudOutput::default();
 
     let (
@@ -1005,7 +1006,18 @@ pub(super) fn render_capture_overlay_frame() {
             )
         })
         .unwrap_or_default();
-    let resizing_sel = INTERACTION_STATE.with(|s| s.borrow().resizing_handle != t3k_capture_grab::HitArea::None);
+    let (resizing_sel, suppress_tooltip_for_drag) = INTERACTION_STATE.with(|s| {
+        let st = s.borrow();
+        let resizing = st.resizing_handle != t3k_capture_grab::HitArea::None;
+        let drag_busy = dragging_sel
+            || resizing
+            || st.dragging_toolbar
+            || st.drawing_markup
+            || st.dragging_slider.is_some()
+            || st.dragging_element_id.is_some()
+            || st.alt_inline_drag.active;
+        (resizing, drag_busy)
+    });
     let ctrl_held = is_vk_down(VK_CONTROL.0);
 
     let dirty_plan = CaptureViewportDirtyPlan {
@@ -1149,7 +1161,7 @@ pub(super) fn render_capture_overlay_frame() {
                 &prefs,
                 pressed_cmd,
                 popup_open,
-                popup_open,
+                true,
             );
         }
 
@@ -1169,6 +1181,35 @@ pub(super) fn render_capture_overlay_frame() {
                 &guard,
                 anchor,
                 sel_mon,
+                cursor_pos,
+                &palette,
+                fstyle,
+                material,
+                backdrop_ctx.as_ref(),
+                &caps,
+            );
+        }
+
+        // 悬停微晶 Tooltip 必须绘制在工具栏与全部弹层之后（覆盖子菜单/样式微面板，返回脏区矩形防裁剪）
+        if draw_toolbar && !suppress_tooltip_for_drag {
+            let anchor = if popup_anchor.is_valid() {
+                popup_anchor
+            } else {
+                out_size_hud.outer_rect
+            };
+            let popup_guard = popup_open
+                .then(|| CaptureOverlayMultiMonitor::global().lock().ok())
+                .flatten();
+            out_tooltip_rc = toolbar_render::draw_capture_overlay_tooltip_d2d(
+                gfx,
+                rt,
+                origin_offset,
+                bounds,
+                sel,
+                sel_mon,
+                &toolbar_layout,
+                popup_guard.as_deref(),
+                anchor,
                 cursor_pos,
                 &palette,
                 fstyle,
@@ -1282,6 +1323,7 @@ pub(super) fn render_capture_overlay_frame() {
     if let Ok(mut guard) = CaptureOverlayMultiMonitor::global().lock() {
         guard.scene.size_hud_rect = out_size_hud.outer_rect;
         guard.scene.loupe_hud_rect = out_loupe_rc;
+        guard.scene.active_popups.last_tooltip_rect = out_tooltip_rc;
         if out_popup_rc.is_valid() {
             match &mut guard.active_popup {
                 ActiveCapturePopup::ToolbarCustomizer(s) => s.rect = out_popup_rc.into(),
