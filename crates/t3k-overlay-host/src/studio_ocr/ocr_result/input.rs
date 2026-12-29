@@ -33,10 +33,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     IDC_IBEAM, IDC_SIZEALL, IsZoomed, LoadCursorW, MINMAXINFO, MNC_CLOSE, NCCALCSIZE_PARAMS,
     PostMessageW, SC_CONTEXTHELP, SC_KEYMENU, SW_HIDE, SWP_NOACTIVATE, SWP_NOZORDER, SetCursor,
     SetWindowPos, ShowWindow, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_DROPFILES,
-    WM_DWMCOMPOSITIONCHANGED, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_HELP, WM_IME_COMPOSITION,
-    WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MENUCHAR, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDBLCLK,
+    WM_DWMCOMPOSITIONCHANGED, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_HELP,
+    WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP,
+    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MENUCHAR,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDBLCLK,
     WM_NCMBUTTONDBLCLK, WM_NCPAINT, WM_PAINT, WM_SETCURSOR, WM_SETTINGCHANGE, WM_SIZE,
     WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_THEMECHANGED,
 };
@@ -45,9 +45,9 @@ const WM_MOUSELEAVE_MSG: u32 = 0x02A3;
 
 use super::{
     FooterButton, HEADER_HEIGHT_BASE, HeaderAction, MIN_WINDOW_H_DIP, MIN_WINDOW_W_DIP,
-    OcrResultWindow, SubBarAction, WM_APP_OCR_ROI_DONE, WM_APP_OCR_TEXT_TRANSLATE_DONE,
-    WM_APP_OCR_TRANSLATE_DONE, canvas_view, extras, global_ocr_result_window, render,
-    workbench_pane,
+    OcrResultWindow, SubBarAction, WM_APP_OCR_REPAINT, WM_APP_OCR_ROI_DONE,
+    WM_APP_OCR_TEXT_TRANSLATE_DONE, WM_APP_OCR_TRANSLATE_DONE, canvas_view, extras,
+    global_ocr_result_window, render, workbench_pane,
 };
 use crate::capture::pin_window_native::write_unicode_text_to_clipboard;
 use crate::ipc_client::OverlayIpcClient;
@@ -62,6 +62,7 @@ use crate::theme_sync::{
 };
 
 static PENDING_OCR_CLOSE: AtomicBool = AtomicBool::new(false);
+static PENDING_OCR_REPAINT: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     static TRACKING_MOUSE_LEAVE: RefCell<bool> = const { RefCell::new(false) };
@@ -401,18 +402,42 @@ pub unsafe extern "system" fn ocr_result_wnd_proc(
             }
             LRESULT(0)
         }
+        WM_ERASEBKGND => LRESULT(1),
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
-            unsafe {
-                let _ = BeginPaint(hwnd, &mut ps);
-            }
-            if let Ok(mut win) = global_ocr_result_window().try_lock()
-                && win.visible
-            {
-                let _ = win.render_workbench_window();
+            let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
+            if let Ok(mut win) = global_ocr_result_window().try_lock() {
+                PENDING_OCR_REPAINT.store(false, Ordering::Release);
+                if win.visible
+                    && let Err(err) = render::render_live_window_to_dc(&mut win, hdc)
+                {
+                    t3k_logging::t3k_warn!("OCR 工作台 WM_PAINT 渲染失败: {err}");
+                    let _ = render::blit_cached_backbuffer_to_dc(hwnd, hdc);
+                }
+            } else {
+                // 互斥锁瞬态竞争时绝不白板：立即将最近完成的双缓冲 DIB 贴出并异步补绘最新帧
+                let _ = render::blit_cached_backbuffer_to_dc(hwnd, hdc);
+                if !PENDING_OCR_REPAINT.swap(true, Ordering::AcqRel) {
+                    unsafe {
+                        let _ = PostMessageW(Some(hwnd), WM_APP_OCR_REPAINT, WPARAM(0), LPARAM(0));
+                    }
+                }
             }
             unsafe {
                 let _ = EndPaint(hwnd, &ps);
+            }
+            LRESULT(0)
+        }
+        WM_APP_OCR_REPAINT => {
+            if let Ok(mut win) = global_ocr_result_window().try_lock() {
+                PENDING_OCR_REPAINT.store(false, Ordering::Release);
+                if win.visible {
+                    let _ = win.render_workbench_window();
+                }
+            } else if PENDING_OCR_REPAINT.load(Ordering::Acquire) {
+                unsafe {
+                    let _ = PostMessageW(Some(hwnd), WM_APP_OCR_REPAINT, WPARAM(0), LPARAM(0));
+                }
             }
             LRESULT(0)
         }

@@ -40,7 +40,10 @@ use crate::print::{
     PrintOutcome, WM_VIEWER_PRINT_DONE,
 };
 use crate::renderer::{RenderError, RenderFrameParams, ViewerRenderer};
-use crate::theme::{apply_viewer_window_theme_and_corners, ConfigDirWatch, ViewerThemeTracker};
+use crate::theme::{
+    apply_viewer_window_theme_and_corners, raise_viewer_window_on_launch, ConfigDirWatch,
+    ViewerThemeTracker,
+};
 use crate::types::{
     BackdropMode, CloseImplodeSnapshot, DecodeError, DefaultWindowMode, DefaultZoomMode,
     FitLayoutMode, LifecyclePhase, RectF, SharedImage, SlideshowPortalSnapshot, ToolbarAction,
@@ -56,8 +59,8 @@ use std::time::{Duration, Instant};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    ClientToScreen, GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, ScreenToClient, MONITORINFO,
-    MONITOR_DEFAULTTONEAREST,
+    ClientToScreen, GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, ScreenToClient,
+    ValidateRect, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -85,12 +88,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
     PM_REMOVE, QS_ALLINPUT, SC_CONTEXTHELP, SC_KEYMENU, SC_MAXIMIZE, SIZE_MINIMIZED,
     SMTO_ABORTIFHUNG, SMTO_NORMAL, SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON,
     SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_MAXIMIZE, SW_RESTORE,
-    SW_SHOW, WM_ACTIVATE, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CLOSE, WM_COPYDATA, WM_DESTROY,
+    WM_ACTIVATE, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CLOSE, WM_COPYDATA, WM_DESTROY,
     WM_DISPLAYCHANGE, WM_DPICHANGED, WM_DROPFILES, WM_DWMCOMPOSITIONCHANGED, WM_ENDSESSION,
-    WM_GETMINMAXINFO, WM_HELP, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE, WM_NCLBUTTONDBLCLK,
-    WM_NCLBUTTONDOWN, WM_PAINT, WM_QUERYENDSESSION, WM_QUIT, WM_RBUTTONUP, WM_SETICON,
-    WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOMMAND, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP,
+    WM_ERASEBKGND, WM_GETMINMAXINFO, WM_HELP, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE,
+    WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_PAINT, WM_QUERYENDSESSION, WM_QUIT, WM_RBUTTONUP,
+    WM_SETICON, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOMMAND, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP,
     WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
 };
 
@@ -748,10 +751,11 @@ impl ViewerApp {
         app.recompute_layout();
         app.request_thumbs_for_visible_filmstrip();
 
-        unsafe {
-            let _ = ShowWindow(hwnd, SW_SHOW);
-            let _ = SetForegroundWindow(hwnd);
-        }
+        // 先向 DComp SwapChain 提交完整首帧内容再显现窗口，杜绝首帧透明/未合成闪烁，
+        // 并在 `--windowed` 独立窗口启动时显式提拉 Z 序置前（随后回落 HWND_NOTOPMOST 不霸占置顶），
+        // 防止非前景拉起时被既有前台窗遮挡！
+        app.render_now();
+        raise_viewer_window_on_launch(hwnd, initial_window_mode == WindowMode::Windowed);
         app.ensure_anim_timer();
         app.render_now();
 
@@ -3281,9 +3285,13 @@ impl ViewerApp {
         lparam: LPARAM,
     ) -> Option<LRESULT> {
         match msg {
+            WM_ERASEBKGND => Some(LRESULT(1)),
             WM_PAINT => {
+                unsafe {
+                    let _ = ValidateRect(Some(hwnd), None);
+                }
                 self.render_now();
-                None
+                Some(LRESULT(0))
             }
             WM_VIEWER_IMAGE_READY => {
                 self.memory_trim_dirty = true;

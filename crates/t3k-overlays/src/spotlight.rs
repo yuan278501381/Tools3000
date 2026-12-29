@@ -23,6 +23,12 @@ pub const CTRL_DOUBLE_TAP_MAX_GAP_MS: u64 = 380;
 pub const CTRL_FIRST_HOLD_MAX_MS: u64 = 280;
 pub const CTRL_AUTO_REPEAT_ABORT_MS: u64 = 260;
 
+/// 聚光灯渐入首帧起步不透明度与光孔向心收缩初始倍率增量：
+/// - 首帧立即呈现清晰可辨的电影级暗角与光孔（杜绝 0.05 近透明隐形首帧），随后丝滑缓出至 1.0；
+/// - 初始光孔缩放过冲约束在 1.45x（杜绝 3.2x 巨孔吞没整个视口导致暗角消失）。
+pub const SPOTLIGHT_FADE_IN_INITIAL_ALPHA: f32 = 0.62;
+pub const SPOTLIGHT_FADE_IN_MAX_SCALE_OVERSHOOT: f32 = 0.45;
+
 /// Win32 虚拟键码常量镜像（跨平台测试零 Win32 依赖）。
 pub const VK_ESCAPE_CODE: u32 = 0x1B;
 pub const VK_CONTROL_CODE: u32 = 0x11;
@@ -752,12 +758,13 @@ impl SpotlightOverlay {
             self.anim_state = SpotlightAnimState::Holding;
             self.current_alpha = 1.0;
             self.focus_progress = 1.0;
+            self.scale_pulse = 1.0;
         } else {
             self.anim_state = SpotlightAnimState::FadeIn;
-            self.current_alpha = 0.05;
+            self.current_alpha = SPOTLIGHT_FADE_IN_INITIAL_ALPHA;
             self.focus_progress = 0.0;
+            self.scale_pulse = 1.0 + SPOTLIGHT_FADE_IN_MAX_SCALE_OVERSHOOT;
         }
-        self.scale_pulse = 1.0;
         true
     }
 
@@ -778,8 +785,13 @@ impl SpotlightOverlay {
         } else {
             SpotlightAnimState::Holding
         };
-        self.current_alpha = if ring_companion { 0.05 } else { 1.0 };
+        self.current_alpha = if ring_companion {
+            SPOTLIGHT_FADE_IN_INITIAL_ALPHA
+        } else {
+            1.0
+        };
         self.focus_progress = if ring_companion { 0.0 } else { 1.0 };
+        self.scale_pulse = 1.0;
     }
 
     pub fn on_cinema_zoom_ended(&mut self, now_ms: u64) {
@@ -987,12 +999,14 @@ impl SpotlightOverlay {
                     let progress = (elapsed as f32 / fade_in_ms as f32).clamp(0.0, 1.0);
                     self.focus_progress = progress;
                     let ease_out = 1.0 - (1.0 - progress).powi(4);
-                    self.current_alpha = ease_out;
+                    self.current_alpha = SPOTLIGHT_FADE_IN_INITIAL_ALPHA
+                        + (1.0 - SPOTLIGHT_FADE_IN_INITIAL_ALPHA) * ease_out;
                     if progress > 0.72 {
                         let pulse_t = (progress - 0.72) / 0.28;
                         self.scale_pulse = 1.0 + 0.08 * (pulse_t * std::f32::consts::PI).sin();
                     } else {
-                        self.scale_pulse = 1.0 + (1.0 - ease_out) * 2.2;
+                        self.scale_pulse =
+                            1.0 + (1.0 - ease_out) * SPOTLIGHT_FADE_IN_MAX_SCALE_OVERSHOOT;
                     }
                     self.reticle_angle = ease_out * 45.0;
                 }
@@ -1256,5 +1270,40 @@ mod tests {
         let clip = compute_four_rect_clip_geometry(1919.0, 1079.0, 960.0, 540.0, 150.0);
         assert_eq!(clip.outer_strip_count, 4);
         assert!(clip.center_box.width() < 320.0);
+    }
+
+    #[test]
+    fn spotlight_fade_in_first_frame_and_early_ticks_keep_visible_vignette_and_bounded_hole() {
+        let mut sp = SpotlightOverlay::new();
+        assert!(sp.trigger((400, 250), 1000, false, false));
+        assert_eq!(sp.anim_state(), SpotlightAnimState::FadeIn);
+        assert!(
+            sp.current_alpha() >= SPOTLIGHT_FADE_IN_INITIAL_ALPHA - 1e-4,
+            "首帧不透明度不得回落至近透明，实际={}",
+            sp.current_alpha()
+        );
+        assert!(
+            sp.scale_pulse() <= 1.0 + SPOTLIGHT_FADE_IN_MAX_SCALE_OVERSHOOT + 1e-4,
+            "首帧光孔倍率不得吞没屏幕，实际={}",
+            sp.scale_pulse()
+        );
+
+        let mut prev_alpha = sp.current_alpha();
+        for dt in [4u64, 16, 40, 100, 220, 450] {
+            sp.tick(1000 + dt, false);
+            assert!(
+                sp.current_alpha() >= prev_alpha - 1e-4,
+                "FadeIn 阶段 alpha 在 t=+{dt}ms 不得回掉: prev={prev_alpha}, cur={}",
+                sp.current_alpha()
+            );
+            assert!(
+                sp.scale_pulse() <= 1.0 + SPOTLIGHT_FADE_IN_MAX_SCALE_OVERSHOOT + 1e-4,
+                "FadeIn 阶段 scale_pulse 越界: {}",
+                sp.scale_pulse()
+            );
+            prev_alpha = sp.current_alpha();
+        }
+        assert_eq!(sp.anim_state(), SpotlightAnimState::Holding);
+        assert!((sp.current_alpha() - 1.0).abs() < 1e-5);
     }
 }

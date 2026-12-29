@@ -38,11 +38,14 @@ use windows::Win32::System::Registry::{
     RegCloseKey, RegGetValueW, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ,
     RRF_RT_REG_SZ,
 };
+use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowLongW, GetWindowRect, IsIconic, IsWindow, IsZoomed, SystemParametersInfoW, GWL_STYLE,
-    SPI_GETHIGHCONTRAST, WM_DWMCOMPOSITIONCHANGED, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCPAINT,
-    WS_CAPTION,
+    BringWindowToTop, GetForegroundWindow, GetWindowLongW, GetWindowRect,
+    GetWindowThreadProcessId, IsIconic, IsWindow, IsZoomed, SetForegroundWindow, SetWindowPos,
+    ShowWindow, SystemParametersInfoW, GWL_STYLE, HWND_NOTOPMOST, HWND_TOPMOST,
+    SPI_GETHIGHCONTRAST, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_SHOW, WM_DWMCOMPOSITIONCHANGED,
+    WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCPAINT, WS_CAPTION,
 };
 
 pub const MIN_UI_FONT_SIZE_DIP: f32 = 11.8;
@@ -1078,6 +1081,49 @@ pub fn apply_viewer_window_theme_and_corners(
             radius,
             &theme.caps,
         );
+    }
+}
+
+/// 首次启动安全置前策略：先显现窗口，在 `--windowed` 模式下通过短暂 `TOPMOST -> NOTOPMOST`
+/// 提拉 Z 序至所有普通窗最前并尝试破前景焦点锁激活，随后立即恢复非置顶普通窗行为。
+pub fn raise_viewer_window_on_launch(hwnd: HWND, is_windowed: bool) {
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_SHOW);
+        if is_windowed {
+            let _ = SetWindowPos(
+                hwnd,
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+            );
+            let _ = SetWindowPos(
+                hwnd,
+                Some(HWND_NOTOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+            );
+        }
+        let _ = BringWindowToTop(hwnd);
+        let _ = SetForegroundWindow(hwnd);
+        let fg = GetForegroundWindow();
+        if fg != hwnd && !fg.is_invalid() {
+            let fg_tid = GetWindowThreadProcessId(fg, None);
+            let cur_tid = GetCurrentThreadId();
+            if fg_tid != 0 && fg_tid != cur_tid {
+                let attached = AttachThreadInput(cur_tid, fg_tid, true).as_bool();
+                let _ = BringWindowToTop(hwnd);
+                let _ = SetForegroundWindow(hwnd);
+                if attached {
+                    let _ = AttachThreadInput(cur_tid, fg_tid, false);
+                }
+            }
+        }
     }
 }
 

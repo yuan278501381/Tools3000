@@ -65,6 +65,7 @@ pub const SPLIT_GAP_BASE: f32 = 12.0;
 pub const WM_APP_OCR_TRANSLATE_DONE: u32 = 0x8000 + 0x261;
 pub const WM_APP_OCR_TEXT_TRANSLATE_DONE: u32 = 0x8000 + 0x262;
 pub const WM_APP_OCR_ROI_DONE: u32 = 0x8000 + 0x263;
+pub const WM_APP_OCR_REPAINT: u32 = 0x8000 + 0x264;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HeaderAction {
@@ -450,6 +451,17 @@ impl OcrResultWindow {
         extras: OcrExtractionExtras,
         record_history: bool,
     ) -> u64 {
+        // 跨线程安全护栏：防止后台工作线程（如 scroll-ocr）直接建窗导致线程退出后窗口失效或白板
+        if !cfg!(test) && crate::ipc_dispatch::is_off_main_ui_thread() {
+            let next_tok = self.generation_token.wrapping_add(1);
+            crate::ipc_dispatch::push_ui_command(crate::ipc_dispatch::OverlayUiCommand::OcrOpenDirect {
+                image: Box::new(image),
+                page: Box::new(page),
+                extras: Box::new(extras),
+                record_history,
+            });
+            return next_tok;
+        }
         self.generation_token = self.generation_token.wrapping_add(1);
         prune_pending_translate_before(self.generation_token);
         let raw_text = page
@@ -582,7 +594,11 @@ impl OcrResultWindow {
     }
 
     pub fn render_workbench_window(&mut self) -> Result<(), String> {
-        render::render_live_window(self)
+        let res = render::render_live_window(self);
+        if let Err(ref err) = res {
+            t3k_warn!("OCR 工作台渲染失败: {err}");
+        }
+        res
     }
 
     pub fn set_view_mode(&mut self, mode: OcrViewMode) {
@@ -1242,6 +1258,8 @@ impl OcrResultWindow {
         self.translate_in_flight = false;
         self.visible = false;
         if self.hwnd_raw != 0 {
+            let hwnd = HWND(self.hwnd_raw as *mut c_void);
+            render::release_surface_for_hwnd(hwnd);
             hide_native_window("ocr_result_window", self.hwnd_raw);
         }
     }
@@ -1521,6 +1539,73 @@ mod tests {
             win.translate_state.translated_lines,
             vec!["最新请求译文".to_string()]
         );
+
+        win.close();
+        crate::native_win::destroy_native_window("ocr_result_window", &mut win.hwnd_raw);
+    }
+
+    #[test]
+    fn offscreen_double_buffer_renders_non_blank_workbench_across_open_close_reopen() {
+        use std::collections::HashSet;
+
+        let _ui_guard = crate::native_win::lock_test_ui();
+        let mut img_data = vec![245u8; 480 * 260 * 4];
+        for y in 36..210 {
+            for x in 36..440 {
+                let i = (y * 480 + x) * 4;
+                img_data[i] = 48;
+                img_data[i + 1] = 88;
+                img_data[i + 2] = 196;
+                img_data[i + 3] = 255;
+            }
+        }
+        let img = OcrImage {
+            width: 480,
+            height: 260,
+            format: OcrPixelFormat::Bgra8,
+            data: img_data,
+        };
+        let page = OcrPageExtraction {
+            lines: vec![
+                OcrResult::new("Hello Tools3000 E2E", 0.99, PixelRect::new(40, 56, 300, 34)),
+                OcrResult::new("Invoice Total 128.50", 0.99, PixelRect::new(40, 114, 300, 34)),
+            ],
+            active_engine: "windows_ocr".to_string(),
+            elapsed_ms: 19,
+            ..Default::default()
+        };
+
+        let mut win = OcrResultWindow::default();
+        win.dpi_scale = 1.5;
+        let _ = win.open_with_extraction(img.clone(), page.clone());
+        let px1 = render::render_backbuffer_pixels_for_test(&mut win, 1040, 680)
+            .expect("first open double-buffer render must succeed");
+        win.close();
+        crate::surface_host::on_all_windows_closed_cold_path();
+
+        // 模拟关闭并经历冷路径回收后再次打开，必须依然完整绘出丰富多色 UI（严禁纯 #F3F3F3 空板）
+        let _ = win.open_with_extraction(img, page);
+        let px2 = render::render_backbuffer_pixels_for_test(&mut win, 1040, 680)
+            .expect("reopen after cold path double-buffer render must succeed");
+
+        for (tag, buf) in [("open1", &px1), ("reopen_after_cold", &px2)] {
+            let mut uniq: HashSet<(u8, u8, u8)> = HashSet::new();
+            let mut has_source_img_color = false;
+            for chunk in buf.as_chunks::<4>().0.iter().step_by(7) {
+                let (b, g, r, a) = (chunk[0], chunk[1], chunk[2], chunk[3]);
+                assert_eq!(a, 255, "{tag}: 实底工作台像素 Alpha 必须为 255 防止 Mica 透穿");
+                uniq.insert((r / 4, g / 4, b / 4));
+                if r >= 165 && (60..=115).contains(&g) && b <= 75 {
+                    has_source_img_color = true;
+                }
+            }
+            assert!(
+                uniq.len() >= 24,
+                "{tag}: 工作台呈现退化为单色空板，唯一量化色仅 {}",
+                uniq.len()
+            );
+            assert!(has_source_img_color, "{tag}: 左侧原图画布未呈递源图像素");
+        }
 
         win.close();
         crate::native_win::destroy_native_window("ocr_result_window", &mut win.hwnd_raw);
