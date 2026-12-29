@@ -620,6 +620,9 @@ pub(crate) fn handle_gpui_inbound_event(coord: &Arc<P1RuntimeCoordinator>, env: 
                     g.previous_foreground_hwnd = prev_hwnd;
                 }
             }
+            // 窗口已真正获焦，解除无焦点导航钩子防止干扰输入框键入或 Esc
+            overlay_nav::set_keyboard_nav_armed(false);
+            overlay_nav::clear_consumed_nav_vks();
         }
         "showAck" => {
             let ack_epoch = p.get("showEpoch").and_then(Value::as_u64);
@@ -627,12 +630,15 @@ pub(crate) fn handle_gpui_inbound_event(coord: &Arc<P1RuntimeCoordinator>, env: 
         }
         "windowDeactivated" => {
             let event_epoch = p.get("showEpoch").and_then(Value::as_u64).unwrap_or(0);
+            let in_focus_grace = overlay_nav::is_interactive_focus_grace_active(monotonic_ms());
             let is_fresh = if let Ok(mut g) = bridge_ui_state().lock() {
                 if event_epoch != 0 && g.current_show_epoch != 0 && event_epoch < g.current_show_epoch
                 {
                     false
                 } else {
-                    g.focused = false;
+                    if !in_focus_grace {
+                        g.focused = false;
+                    }
                     g.pending_reveal = false;
                     g.visible
                 }
@@ -640,7 +646,7 @@ pub(crate) fn handle_gpui_inbound_event(coord: &Arc<P1RuntimeCoordinator>, env: 
                 false
             };
             if is_fresh {
-                // 延迟 45ms 二次校验前台并遵守全部宽限（200ms show / 1200ms drag / 1200ms keep-open paste / IME 防闪关）
+                // 延迟二次校验前台并遵守全部宽限（200ms show / 350ms interactive focus / 1200ms drag / 1200ms keep-open paste / IME 防闪关）
                 overlay_nav::schedule_deferred_deactivate_hide_check(coord, event_epoch);
             }
         }
@@ -918,8 +924,13 @@ pub(crate) fn handle_gpui_inbound_event(coord: &Arc<P1RuntimeCoordinator>, env: 
         "windowReady" => {
             clear_clipboard_pending_reveal(None);
         }
-        "requestFocus" => {
-            overlay_nav::request_clipboard_interactive_focus(coord);
+        "requestFocus" | "requestInteractiveFocus" => {
+            let explicit_hwnd = p
+                .get("hwnd")
+                .and_then(Value::as_i64)
+                .filter(|&v| v != 0)
+                .map(|v| v as isize);
+            overlay_nav::request_clipboard_interactive_focus_with_hwnd(coord, explicit_hwnd);
         }
         "undoToastDismissed" => {
             overlay_nav::arm_undo_toast_deadline(0);
@@ -1377,5 +1388,55 @@ mod tests {
         assert!(is_clipboard_pending_reveal());
         clear_clipboard_pending_reveal(Some(42));
         assert!(!is_clipboard_pending_reveal());
+    }
+
+    #[test]
+    fn request_focus_and_window_activated_disarm_overlay_nav_and_enable_focus_grace() {
+        let _guard = overlay_nav::test_global_focus_state_lock();
+        let dir = std::env::temp_dir().join(format!("t3k_req_focus_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut ns = RuntimeNamespace::from_lookup(|_| None);
+        ns.prefix = format!("T3kReqFocus_{}", std::process::id());
+        ns.allow_scm_service = false;
+        let root = HostCompositionRoot::bootstrap(HostBootConfig::for_probe(ns, dir.clone()))
+            .expect("bootstrap");
+        let coord = root.coordinator();
+
+        // 模拟以 preserve_focus=true 无焦态呼出
+        {
+            let mut g = bridge_ui_state().lock().unwrap();
+            g.visible = true;
+            g.focused = false;
+            g.current_show_epoch = 77;
+        }
+        overlay_nav::set_keyboard_nav_armed(true);
+        overlay_nav::arm_interactive_focus_grace(0);
+        assert!(overlay_nav::is_keyboard_nav_armed());
+
+        // 1. 收到 GPUI 上行 requestFocus：立即解除无焦导航武装、置 focused=true 并开启过渡宽限
+        handle_gpui_inbound_event(
+            &coord,
+            &HostEnvelope::event("clipboard", "requestFocus", json!({})),
+        );
+        assert!(!overlay_nav::is_keyboard_nav_armed());
+        assert!(overlay_nav::is_interactive_focus_grace_active(monotonic_ms()));
+        assert!(bridge_ui_state().lock().unwrap().focused);
+
+        // 2. 即便发生异常 rearm，收到 windowActivated 亦立即解除无焦导航武装
+        overlay_nav::set_keyboard_nav_armed(true);
+        handle_gpui_inbound_event(
+            &coord,
+            &HostEnvelope::event("clipboard", "windowActivated", json!({})),
+        );
+        assert!(!overlay_nav::is_keyboard_nav_armed());
+        assert!(bridge_ui_state().lock().unwrap().focused);
+
+        // 清理全局状态以免串扰并发用例
+        hide_clipboard_window_and_mark(&coord, "testCleanup");
+        assert!(!overlay_nav::is_keyboard_nav_armed());
+        assert!(!overlay_nav::is_interactive_focus_grace_active(monotonic_ms()));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

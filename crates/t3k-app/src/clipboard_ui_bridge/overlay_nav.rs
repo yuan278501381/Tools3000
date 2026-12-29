@@ -39,8 +39,9 @@ use super::{
     send_clipboard_cmd, stop_paste_queue_auto_fill, sync_paste_queue_state_everywhere,
 };
 use crate::clipboard_win32_focus::{
-    activate_window_foreground, active_clipboard_popup_hwnd, is_clipboard_popup_hwnd,
-    normalize_valid_target_hwnd,
+    active_clipboard_popup_hwnd, clear_no_activate_style_and_activate_foreground,
+    is_clipboard_popup_hwnd, is_window_keyboard_focused, normalize_valid_target_hwnd,
+    set_active_clipboard_popup_hwnd,
 };
 use crate::managed_registry::ResidentRole;
 use crate::runtime_inbound::clipboard_toggle::find_clipboard_window_hwnd;
@@ -53,6 +54,7 @@ pub const MIN_SPLIT_PANE_WIDTH_DIP: i32 = 560;
 pub const NATIVE_DRAG_HIDE_GRACE_MS: u64 = 1200;
 pub const PASTE_KEEP_OPEN_GRACE_MS: u64 = 1200;
 pub const SHOW_DEACTIVATE_GUARD_MS: u64 = 200;
+pub const INTERACTIVE_FOCUS_GRACE_MS: u64 = 350;
 
 const MK_LBUTTON_FLAG: u16 = 0x0001;
 const MK_SHIFT_FLAG: u16 = 0x0004;
@@ -658,10 +660,11 @@ pub const fn resolve_overlay_keyboard_nav_transition_on_mouse_down(
 }
 
 pub fn should_rearm_overlay_keyboard_nav_on_ui_action(action: &str) -> bool {
+    // 注意：`requestFocus` / `requestInteractiveFocus` 明确表示进入交互打字态，
+    // 绝不可重新武装无焦点导航钩子，否则会与搜索框/备注框/编辑框抢截按键。
     matches!(
         action,
-        "requestFocus"
-            | "pasteItem"
+        "pasteItem"
             | "pasteItemsBatch"
             | "pasteItems"
             | "mergePaste"
@@ -708,6 +711,28 @@ pub fn should_rearm_overlay_keyboard_nav_on_ui_action(action: &str) -> bool {
             | "queueSetLoopMode"
             | "queueClear"
     )
+}
+
+/// 纯策略：在剪贴板窗内点击鼠标时，是否应重新武装无焦点键盘导航钩子。
+/// 若面板已处于交互打字态、已位于前景或处于请求交互获焦的过渡宽限期内，必须保持解除武装。
+#[inline]
+pub const fn should_rearm_nav_on_inside_click(
+    focused: bool,
+    fg_matches_self: bool,
+    interactive_focus_grace_active: bool,
+) -> bool {
+    !focused && !fg_matches_self && !interactive_focus_grace_active
+}
+
+/// 纯策略：在 `handle_overlay_nav_keyboard_event` 中是否应触发 `#317` `focused` 漂移自愈。
+/// 在请求交互获焦的过渡宽限期内严禁误判漂移回退，确保首击字母/Esc 直接送达输入框。
+#[inline]
+pub const fn should_self_heal_focused_drift(
+    focused: bool,
+    fg_matches_self: bool,
+    interactive_focus_grace_active: bool,
+) -> bool {
+    focused && !fg_matches_self && !interactive_focus_grace_active
 }
 
 // ── 4. 无焦点悬停滚轮纯策略 ──
@@ -792,6 +817,7 @@ fn is_point_unoccluded_on_window(hwnd: HWND, pt: POINT) -> bool {
 struct OverlayHookRuntime {
     keyboard_nav_armed: AtomicBool,
     undo_toast_deadline_ms: AtomicU64,
+    interactive_focus_grace_until_ms: AtomicU64,
     consumed_nav_vks: Mutex<HashSet<u32>>,
     hijacked_ctrl_v_down: AtomicBool,
     hijacked_esc_down: AtomicBool,
@@ -802,6 +828,7 @@ fn overlay_hook_runtime() -> &'static OverlayHookRuntime {
     RT.get_or_init(|| OverlayHookRuntime {
         keyboard_nav_armed: AtomicBool::new(false),
         undo_toast_deadline_ms: AtomicU64::new(0),
+        interactive_focus_grace_until_ms: AtomicU64::new(0),
         consumed_nav_vks: Mutex::new(HashSet::new()),
         hijacked_ctrl_v_down: AtomicBool::new(false),
         hijacked_esc_down: AtomicBool::new(false),
@@ -812,6 +839,37 @@ pub fn set_keyboard_nav_armed(armed: bool) {
     overlay_hook_runtime()
         .keyboard_nav_armed
         .store(armed, Ordering::Release);
+}
+
+pub fn is_keyboard_nav_armed() -> bool {
+    overlay_hook_runtime()
+        .keyboard_nav_armed
+        .load(Ordering::Acquire)
+}
+
+pub fn arm_interactive_focus_grace(duration_ms: u64) {
+    let deadline = if duration_ms == 0 {
+        0
+    } else {
+        monotonic_ms().saturating_add(duration_ms)
+    };
+    overlay_hook_runtime()
+        .interactive_focus_grace_until_ms
+        .store(deadline, Ordering::Release);
+}
+
+pub fn is_interactive_focus_grace_active(now_ms: u64) -> bool {
+    let deadline = overlay_hook_runtime()
+        .interactive_focus_grace_until_ms
+        .load(Ordering::Acquire);
+    deadline > 0 && now_ms < deadline
+}
+
+pub fn interactive_focus_grace_remaining_ms(now_ms: u64) -> u64 {
+    let deadline = overlay_hook_runtime()
+        .interactive_focus_grace_until_ms
+        .load(Ordering::Acquire);
+    deadline.saturating_sub(now_ms)
 }
 
 pub fn clear_consumed_nav_vks() {
@@ -1071,17 +1129,21 @@ fn handle_overlay_nav_keyboard_event(
         !fg.0.is_null() && (fg == h || unsafe { IsChild(h, fg).as_bool() })
     });
 
+    let now_ms = monotonic_ms();
+    let grace_active = is_interactive_focus_grace_active(now_ms);
     let mut self_healed_drift = false;
     if focused {
-        if fg_matches_self {
+        if fg_matches_self || grace_active {
             return false;
         }
-        // Issue #317：focused 残留为 true 但真实前台已不在本窗 -> 自愈回无焦点悬浮态
-        if let Ok(mut g) = bridge_ui_state().try_lock() {
-            g.focused = false;
+        // Issue #317：仅在过渡宽限期外且真实前台已不在本窗时，自愈回无焦点悬浮态
+        if should_self_heal_focused_drift(focused, fg_matches_self, grace_active) {
+            if let Ok(mut g) = bridge_ui_state().try_lock() {
+                g.focused = false;
+            }
+            self_healed_drift = true;
         }
-        self_healed_drift = true;
-    } else if fg_matches_self {
+    } else if fg_matches_self || grace_active {
         return false;
     }
 
@@ -1098,7 +1160,7 @@ fn handle_overlay_nav_keyboard_event(
         || is_vk_down_async(VK_RWIN);
 
     let undo_deadline = rt.undo_toast_deadline_ms.load(Ordering::Acquire);
-    let undo_active = undo_deadline > 0 && monotonic_ms() < undo_deadline;
+    let undo_active = undo_deadline > 0 && now_ms < undo_deadline;
     let dec = evaluate_overlay_nav_key_down(
         ev.vk_code,
         ctrl,
@@ -1134,11 +1196,19 @@ fn handle_overlay_nav_keyboard_event(
         "showEpoch": show_epoch,
     });
     let need_focus = cmd.need_interactive_focus;
+    if need_focus {
+        // 同步在钩子线程即时关闭无焦导航并开启过渡宽限，避免紧随 Ctrl+F / F2 后的首字被吞或误判漂移
+        if let Ok(mut g) = bridge_ui_state().try_lock() {
+            g.focused = true;
+        }
+        arm_interactive_focus_grace(INTERACTIVE_FOCUS_GRACE_MS);
+        set_keyboard_nav_armed(false);
+    }
     let _ = thread::Builder::new()
         .name("t3k-clip-nav".to_string())
         .spawn(move || {
             if need_focus {
-                request_clipboard_interactive_focus(&c);
+                request_clipboard_interactive_focus_with_hwnd(&c, None);
             } else if self_healed_drift {
                 send_clipboard_cmd(&c, "setNoActivate", json!({ "noActivate": true }));
             }
@@ -1147,22 +1217,103 @@ fn handle_overlay_nav_keyboard_event(
     true
 }
 
-/// 协助 GPUI 剪贴板窗口进入交互获焦态（应对 `requestFocus`、`Ctrl+F`、`F2`）。
-pub fn request_clipboard_interactive_focus(coord: &P1RuntimeCoordinator) {
-    if let Ok(mut g) = bridge_ui_state().lock() {
+fn apply_interactive_focus_now(
+    coord: &P1RuntimeCoordinator,
+    explicit_hwnd: Option<isize>,
+) -> (Option<HWND>, u64, bool) {
+    let explicit_valid = explicit_hwnd.and_then(|raw| {
+        if raw == 0 {
+            return None;
+        }
+        let h = HWND(raw as *mut c_void);
+        if unsafe { IsWindow(Some(h)).as_bool() } {
+            set_active_clipboard_popup_hwnd(raw);
+            Some(h)
+        } else {
+            None
+        }
+    });
+
+    let show_epoch = if let Ok(mut g) = bridge_ui_state().lock() {
         g.focused = true;
-    }
-    set_keyboard_nav_armed(true);
+        g.current_show_epoch
+    } else {
+        0
+    };
+    arm_interactive_focus_grace(INTERACTIVE_FOCUS_GRACE_MS);
+    // 进入交互打字态必须彻底解除无焦点导航钩子，严防拦截输入框首字或 Esc
+    set_keyboard_nav_armed(false);
+    clear_consumed_nav_vks();
+
     let _ = coord
         .registry()
         .grant_foreground_if_needed(ResidentRole::GpuiHost, false);
     send_clipboard_cmd(coord, "setNoActivate", json!({ "noActivate": false }));
-    if let Some(hwnd) = resolve_live_clipboard_hwnd(coord) {
-        let fg = unsafe { GetForegroundWindow() };
-        if fg != hwnd && !unsafe { IsChild(hwnd, fg).as_bool() } {
-            let _ = activate_window_foreground(hwnd);
-        }
+
+    let target_hwnd = explicit_valid.or_else(|| resolve_live_clipboard_hwnd(coord));
+    let focused_ok = if let Some(hwnd) = target_hwnd {
+        let activated = clear_no_activate_style_and_activate_foreground(hwnd);
+        activated && is_window_keyboard_focused(hwnd)
+    } else {
+        false
+    };
+    (target_hwnd, show_epoch, focused_ok)
+}
+
+/// 协助 GPUI 剪贴板窗口进入交互获焦态（应对 `requestFocus`、`Ctrl+F`、`F2`）。
+pub fn request_clipboard_interactive_focus(coord: &P1RuntimeCoordinator) {
+    let _ = apply_interactive_focus_now(coord, None);
+}
+
+/// 协助 GPUI 剪贴板窗口进入交互获焦态（支持显式 `hwnd` + 25ms/45ms 异步前景键盘焦点二次复核）。
+pub fn request_clipboard_interactive_focus_with_hwnd(
+    coord: &Arc<P1RuntimeCoordinator>,
+    explicit_hwnd: Option<isize>,
+) {
+    let (target_hwnd, show_epoch, focused_ok) = apply_interactive_focus_now(coord, explicit_hwnd);
+    if focused_ok {
+        return;
     }
+    let c = Arc::clone(coord);
+    let hint_raw = target_hwnd.map_or(0, |h| h.0 as isize);
+    let _ = thread::Builder::new()
+        .name("t3k-clip-focus-retry".to_string())
+        .spawn(move || {
+            for delay_ms in [25u64, 45u64] {
+                thread::sleep(Duration::from_millis(delay_ms));
+                let still_wanted = bridge_ui_state()
+                    .lock()
+                    .map(|g| {
+                        g.visible
+                            && g.focused
+                            && (show_epoch == 0 || g.current_show_epoch == show_epoch)
+                    })
+                    .unwrap_or(false);
+                if !still_wanted {
+                    return;
+                }
+                let hwnd = if hint_raw != 0 {
+                    let h = HWND(hint_raw as *mut c_void);
+                    if unsafe { IsWindow(Some(h)).as_bool() } {
+                        Some(h)
+                    } else {
+                        resolve_live_clipboard_hwnd(&c)
+                    }
+                } else {
+                    resolve_live_clipboard_hwnd(&c)
+                };
+                let Some(hwnd) = hwnd else {
+                    continue;
+                };
+                if is_window_keyboard_focused(hwnd) {
+                    return;
+                }
+                let _ = clear_no_activate_style_and_activate_foreground(hwnd);
+                if is_window_keyboard_focused(hwnd) {
+                    return;
+                }
+            }
+        });
 }
 
 /// 鼠标无焦点悬停滚轮拦截器（挂载在 `mouse_hook.set_overlay_wheel_interceptor`）。
@@ -1257,6 +1408,11 @@ pub fn on_clipboard_low_level_mouse_click(coord: &Arc<P1RuntimeCoordinator>, ev:
         && ev.y >= rc.top
         && ev.y < rc.bottom;
 
+    let fg = unsafe { GetForegroundWindow() };
+    let fg_matches_self =
+        !fg.0.is_null() && (fg == hwnd || unsafe { IsChild(hwnd, fg).as_bool() });
+    let grace_active = is_interactive_focus_grace_active(monotonic_ms());
+
     let trans = resolve_overlay_keyboard_nav_transition_on_mouse_down(
         visible,
         true,
@@ -1265,14 +1421,19 @@ pub fn on_clipboard_low_level_mouse_click(coord: &Arc<P1RuntimeCoordinator>, ev:
         in_size_move,
     );
     match trans {
-        OverlayKeyboardNavArmTransition::Arm => set_keyboard_nav_armed(true),
-        OverlayKeyboardNavArmTransition::Disarm => set_keyboard_nav_armed(false),
+        OverlayKeyboardNavArmTransition::Arm => {
+            if should_rearm_nav_on_inside_click(focused, fg_matches_self, grace_active) {
+                set_keyboard_nav_armed(true);
+            }
+        }
+        OverlayKeyboardNavArmTransition::Disarm => {
+            // 用户明确点击剪贴板窗外：立即结束交互获焦宽限并退让无焦导航
+            arm_interactive_focus_grace(0);
+            set_keyboard_nav_armed(false);
+        }
         OverlayKeyboardNavArmTransition::Keep => {}
     }
 
-    let fg = unsafe { GetForegroundWindow() };
-    let fg_matches_self =
-        !fg.0.is_null() && (fg == hwnd || unsafe { IsChild(hwnd, fg).as_bool() });
     if !should_trigger_outside_click_hide_check(
         visible,
         true,
@@ -1338,13 +1499,23 @@ pub fn wire_clipboard_overlay_interceptors(coord: &Arc<P1RuntimeCoordinator>) {
         })));
 }
 
-/// 延迟 45ms 二次校验前台后决定是否因 `windowDeactivated` 隐藏（防中文 IME 候选窗抢焦造成面板闪关）。
+/// 延迟 45ms 二次校验前台后决定是否因 `windowDeactivated` 隐藏（防中文 IME 候选窗抢焦与
+/// 无焦切交互获焦瞬态抖动造成面板闪关）。
 pub fn schedule_deferred_deactivate_hide_check(coord: &Arc<P1RuntimeCoordinator>, event_epoch: u64) {
     let c = Arc::clone(coord);
     let _ = thread::Builder::new()
         .name("t3k-clip-deact".to_string())
         .spawn(move || {
-            thread::sleep(Duration::from_millis(45));
+            let mut wait_ms = 45u64;
+            let rem = interactive_focus_grace_remaining_ms(monotonic_ms());
+            if rem > 0 {
+                wait_ms = rem.saturating_add(30).min(INTERACTIVE_FOCUS_GRACE_MS + 60);
+            }
+            thread::sleep(Duration::from_millis(wait_ms));
+            let now = monotonic_ms();
+            if is_interactive_focus_grace_active(now) {
+                return;
+            }
             let clip_hwnd = resolve_live_clipboard_hwnd(&c);
             let fg = unsafe { GetForegroundWindow() };
             let fg_is_self = clip_hwnd.is_some_and(|h| {
@@ -1353,36 +1524,46 @@ pub fn schedule_deferred_deactivate_hide_check(coord: &Arc<P1RuntimeCoordinator>
             if fg_is_self {
                 return;
             }
-            let now = monotonic_ms();
             let hide_on_blur = c.clipboard_mgr().get_settings().hide_on_blur;
             let should_hide = bridge_ui_state()
                 .lock()
-                .map(|g| {
+                .map(|mut g| {
                     let epoch_fresh = event_epoch == 0
                         || g.current_show_epoch == 0
                         || event_epoch >= g.current_show_epoch;
-                    epoch_fresh
-                        && !g.focused
-                        && should_auto_hide_on_deactivate(
-                            g.visible,
-                            g.pending_reveal,
-                            g.pinned,
-                            g.in_size_move,
-                            g.in_native_drag,
-                            g.in_modal_dialog,
-                            now,
-                            g.show_time_ms,
-                            g.last_native_drag_end_ms,
-                            g.drag_session_hold,
-                            hide_on_blur,
-                            g.last_paste_keep_open_ms,
-                        )
+                    if !epoch_fresh {
+                        return false;
+                    }
+                    // 过渡宽限已过且前景确实已不在本窗，收口残留 focused 态并按失焦策略判定隐藏
+                    g.focused = false;
+                    should_auto_hide_on_deactivate(
+                        g.visible,
+                        g.pending_reveal,
+                        g.pinned,
+                        g.in_size_move,
+                        g.in_native_drag,
+                        g.in_modal_dialog,
+                        now,
+                        g.show_time_ms,
+                        g.last_native_drag_end_ms,
+                        g.drag_session_hold,
+                        hide_on_blur,
+                        g.last_paste_keep_open_ms,
+                    )
                 })
                 .unwrap_or(false);
             if should_hide {
                 hide_clipboard_window_and_mark(&c, "blur");
             }
         });
+}
+
+#[cfg(test)]
+pub(crate) fn test_global_focus_state_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
 }
 
 #[cfg(test)]
@@ -1535,5 +1716,34 @@ mod tests {
         assert!(!should_persist_interactive_resize("remember_last", true));
         assert!(!should_persist_interactive_resize("follow_mouse", false));
         assert!(!should_persist_interactive_resize("fixed", false));
+    }
+
+    #[test]
+    fn interactive_focus_request_disarms_overlay_nav_and_guards_focus_transition() {
+        let _guard = test_global_focus_state_lock();
+        // 1. requestFocus / requestInteractiveFocus 绝不重新武装无焦点导航钩子
+        assert!(!should_rearm_overlay_keyboard_nav_on_ui_action("requestFocus"));
+        assert!(!should_rearm_overlay_keyboard_nav_on_ui_action("requestInteractiveFocus"));
+        assert!(should_rearm_overlay_keyboard_nav_on_ui_action("pasteItem"));
+
+        // 2. 交互获焦态 / 前景态 / 过渡宽限期内，窗内点击严禁重新武装无焦点导航
+        assert!(should_rearm_nav_on_inside_click(false, false, false));
+        assert!(!should_rearm_nav_on_inside_click(true, false, false));
+        assert!(!should_rearm_nav_on_inside_click(false, true, false));
+        assert!(!should_rearm_nav_on_inside_click(false, false, true));
+
+        // 3. 过渡宽限期内禁止 #317 漂移自愈，宽限结束后才允许自愈
+        assert!(!should_self_heal_focused_drift(true, false, true));
+        assert!(!should_self_heal_focused_drift(true, true, false));
+        assert!(should_self_heal_focused_drift(true, false, false));
+        assert!(!should_self_heal_focused_drift(false, false, false));
+
+        // 4. 宽限期生命周期与清理
+        arm_interactive_focus_grace(INTERACTIVE_FOCUS_GRACE_MS);
+        let now = monotonic_ms();
+        assert!(is_interactive_focus_grace_active(now));
+        assert!(interactive_focus_grace_remaining_ms(now) > 0);
+        arm_interactive_focus_grace(0);
+        assert!(!is_interactive_focus_grace_active(monotonic_ms()));
     }
 }
