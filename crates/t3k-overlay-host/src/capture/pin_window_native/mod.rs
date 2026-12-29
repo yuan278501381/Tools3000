@@ -19,6 +19,7 @@ pub mod group_bar;
 pub mod note_and_group;
 pub mod note_popup;
 pub mod translate_bar;
+mod wnd_input;
 
 pub use chrome_and_bar::{sync_pin_border_chrome, sync_pin_floating_bar, sync_pin_fold_peek_window};
 pub use context_menu::hide_pin_context_menu_window;
@@ -40,22 +41,21 @@ use std::ffi::c_void;
 use std::mem::size_of;
 use std::sync::{Mutex, OnceLock};
 
-use t3k_capture_pin::{
-    PinEscapeAction, PinShortcutAction, resolve_pin_escape_action, resolve_pin_key_down,
-};
+use t3k_capture_pin::compute_pin_effective_corner_radius_px;
 use t3k_graphics::{
     ColorF, ImageBuf, PixelFormat, RectF, RectI, VectorIconId, resize_area, resize_bilinear,
 };
 use t3k_system::RuntimeCapabilitiesHub;
 use windows::Win32::Foundation::{
-    GlobalFree, HANDLE, HGLOBAL, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
+    GlobalFree, HANDLE, HGLOBAL, HINSTANCE, HWND, LRESULT, WPARAM,
 };
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_PROPERTIES,
-    D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, ID2D1Bitmap, ID2D1DeviceContext, ID2D1RenderTarget,
+    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+    D2D1_BITMAP_PROPERTIES, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_LAYER_PARAMETERS,
+    ID2D1Bitmap, ID2D1DeviceContext, ID2D1RenderTarget,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::BITMAPINFOHEADER;
@@ -67,59 +67,36 @@ use windows::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
 };
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
-use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::Ime::{
-    CPS_CANCEL, HIMC, IACE_DEFAULT, ISC_SHOWUIALLCANDIDATEWINDOW, ISC_SHOWUICOMPOSITIONWINDOW,
-    ImmAssociateContextEx, ImmGetContext, ImmGetVirtualKey, ImmNotifyIME, ImmReleaseContext,
-    NI_COMPOSITIONSTR,
+    CPS_CANCEL, HIMC, IACE_DEFAULT, ImmAssociateContextEx, ImmGetContext, ImmGetVirtualKey,
+    ImmNotifyIME, ImmReleaseContext, NI_COMPOSITIONSTR,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
-    KEYEVENTF_KEYUP, MAPVK_VSC_TO_VK, MAPVK_VSC_TO_VK_EX, MapVirtualKeyW, SendInput,
-    SetActiveWindow, SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VIRTUAL_KEY,
-    VK_CONTROL, VK_F2, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_MENU, VK_PROCESSKEY, VK_RCONTROL,
+    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP,
+    MAPVK_VSC_TO_VK, MAPVK_VSC_TO_VK_EX, MapVirtualKeyW, SendInput, SetActiveWindow, SetFocus,
+    VIRTUAL_KEY, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_MENU, VK_PROCESSKEY, VK_RCONTROL,
     VK_RMENU, VK_RSHIFT, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, CS_DBLCLKS, CreateWindowExW, DefWindowProcW, GCL_STYLE, GetClassLongPtrW,
-    GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowRect, GetWindowThreadProcessId,
-    HWND_NOTOPMOST, HWND_TOPMOST, IDC_HAND, IDC_IBEAM, IDC_SIZEALL, IsWindow, KillTimer,
-    LoadCursorW, MA_ACTIVATE, SC_CONTEXTHELP, SC_KEYMENU, SM_REMOTESESSION, SW_HIDE,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SetClassLongPtrW,
-    SetCursor, SetForegroundWindow, SetTimer, SetWindowDisplayAffinity, SetWindowPos, ShowWindow,
-    WDA_EXCLUDEFROMCAPTURE, WM_CLOSE, WM_CREATE, WM_DESTROY, WM_HELP, WM_IME_CHAR,
-    WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION,
-    WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP,
-    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONUP, WM_SETFOCUS, WM_SYSCHAR,
-    WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    BringWindowToTop, CS_DBLCLKS, CreateWindowExW, GCL_STYLE, GetClassLongPtrW,
+    GetForegroundWindow, GetSystemMetrics, GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST,
+    IDC_HAND, IDC_SIZEALL, IsWindow, SC_CONTEXTHELP, SC_KEYMENU, SM_REMOTESESSION, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SetClassLongPtrW, SetForegroundWindow,
+    SetTimer, SetWindowDisplayAffinity, SetWindowPos, WDA_EXCLUDEFROMCAPTURE, WM_HELP,
+    WM_SYSCOMMAND, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::{Interface, PCWSTR};
 
-use crate::capture::pin_windows::{
-    PinHostInstance, WM_APP_PIN_OCR_DONE, WM_APP_PIN_TRANSLATE_DONE, adjust_pin_opacity_by_delta,
-    adjust_pin_zoom_by_factor, annotate_pin_selected_text, assign_pin_to_group,
-    auto_group_ungrouped_pins, begin_pin_text_replace_edit_at_client_pt, close_pin_window,
-    consume_pending_pin_ocr, consume_pending_pin_translate, copy_all_pin_ocr_text,
-    copy_pin_ocr_or_image, expire_pin_hud_if_due, flip_pin_horizontal, flip_pin_vertical,
-    handle_pin_click_action, handle_pin_double_click, handle_pin_drag_end,
-    handle_pin_drag_move_with_mods, handle_pin_edit_shortcut, handle_pin_f2_shortcut,
-    handle_pin_hover_enter, handle_pin_middle_click, handle_pin_opacity_wheel_fine,
-    handle_pin_zoom_wheel_at, navigate_pin_history, nudge_pin_position, open_pin_context_menu,
-    paste_pin_history_or_clipboard, pin_registry, redo_pin_markup, reset_pin_scale, rotate_pin_ccw,
-    rotate_pin_cw, save_pin_image_to_disk, select_all_pin_ocr_text, set_global_group_filter,
-    set_pin_opacity, start_pin_inplace_translate, tick_pin_hover_bridge, toggle_pin_always_on_top,
-    toggle_pin_border_chrome, toggle_pin_click_through, toggle_pin_fold, toggle_pin_gif_playback,
-    toggle_pin_grayscale, toggle_pin_invert, toggle_pin_ocr_mode, toggle_pin_translation_overlay,
-    undo_pin_markup, update_pin_fold_peek_hover, update_pin_ocr_drag_selection,
-};
+use crate::capture::pin_windows::{PinHostInstance, pin_registry};
 use crate::native_win::{
-    color_to_d2d, crop_image_buf, destroy_native_window, draw_themed_text_d2d,
-    ensure_class_registered, ensure_layered_popup_window, hide_native_window, now_epoch_ms,
+    color_to_d2d, compute_effective_ui_scale_for_point, crop_image_buf, destroy_native_window,
+    draw_themed_text_d2d, ensure_class_registered, ensure_layered_popup_window, hide_native_window,
     present_bgra_layered_fast, present_bgra_layered_fast_untracked, present_layered_d2d_window,
     rect_f_to_d2d, render_vector_icon_d2d, to_wide_null,
 };
 use crate::render::d2d::{TextAlign, TextParaAlign, TextWeight, rect_f, rounded_rect};
+use wnd_input::pin_window_wnd_proc;
 
 pub const CLASS_PIN_WINDOW: &str = "Tools3000_PinWindow";
 pub const CLASS_PIN_BORDER_CHROME: &str = "Tools3000_PinBorderChromeWindow";
@@ -134,9 +111,9 @@ pub const CLASS_PIN_TEXT_REPLACE_POPUP: &str = "Tools3000_PinTextReplaceEditPopu
 
 const CF_DIB_FMT: u32 = 8;
 const CF_UNICODETEXT_FMT: u32 = 13;
-const TIMER_FOLD_PEEK_ID: usize = 0x5A01;
-const TIMER_HUD_EXPIRE_ID: usize = 0x5A02;
-const TIMER_HOVER_BRIDGE_ID: usize = 0x5A03;
+pub(crate) const TIMER_FOLD_PEEK_ID: usize = 0x5A01;
+pub(crate) const TIMER_HUD_EXPIRE_ID: usize = 0x5A02;
+pub(crate) const TIMER_HOVER_BRIDGE_ID: usize = 0x5A03;
 pub const ALT_MENU_SUPPRESS_MASK_VK: u16 = 0xFC; // VK_NONAME
 pub const INTERNAL_KEYBOARD_EXTRA_TAG: usize = 0x5433_4B42; // "T3KB"
 
@@ -258,7 +235,13 @@ fn normalize_modifier_vk(vk: u16) -> u16 {
     }
 }
 
-fn cancel_active_ime_composition(hwnd: HWND) {
+pub(crate) fn clear_pin_ime_cache_for_hwnd(hwnd: HWND) {
+    if let Ok(mut c) = pin_ime_state_cache().lock() {
+        c.remove(&(hwnd.0 as isize));
+    }
+}
+
+pub(crate) fn cancel_active_ime_composition(hwnd: HWND) {
     if hwnd.is_invalid() || !unsafe { IsWindow(Some(hwnd)).as_bool() } {
         return;
     }
@@ -271,7 +254,7 @@ fn cancel_active_ime_composition(hwnd: HWND) {
     }
 }
 
-fn sync_pin_ime_state(hwnd: HWND, allow_text_input: bool, force: bool) {
+pub(crate) fn sync_pin_ime_state(hwnd: HWND, allow_text_input: bool, force: bool) {
     if hwnd.is_invalid() || !unsafe { IsWindow(Some(hwnd)).as_bool() } {
         if let Ok(mut c) = pin_ime_state_cache().lock() {
             c.remove(&(hwnd.0 as isize));
@@ -333,7 +316,7 @@ pub fn resolve_pin_shortcut_vk_from_process_key(
     vk
 }
 
-fn resolve_pin_shortcut_vk(hwnd: HWND, vk: u16, lparam: isize, allow_text_input: bool) -> u16 {
+pub(crate) fn resolve_pin_shortcut_vk(hwnd: HWND, vk: u16, lparam: isize, allow_text_input: bool) -> u16 {
     if allow_text_input || vk != VK_PROCESSKEY.0 {
         return vk;
     }
@@ -345,7 +328,7 @@ fn resolve_pin_shortcut_vk(hwnd: HWND, vk: u16, lparam: isize, allow_text_input:
     resolve_pin_shortcut_vk_from_process_key(vk, lparam, imm_vk, allow_text_input)
 }
 
-fn is_pin_text_input_active(hwnd: HWND) -> bool {
+pub(crate) fn is_pin_text_input_active(hwnd: HWND) -> bool {
     let Some(pin_id) = lookup_pin_id_by_hwnd(hwnd) else {
         return false;
     };
@@ -379,20 +362,6 @@ pub(crate) fn focus_pin_window(hwnd: HWND) {
         let _ = SetActiveWindow(hwnd);
         let _ = SetFocus(Some(hwnd));
     }
-}
-
-#[derive(Default)]
-struct PinDragState {
-    dragging_pin_id: u64,
-    selecting_ocr_pin_id: u64,
-    start_cursor: (i32, i32),
-    start_client: (i32, i32),
-    start_rect: RectI,
-}
-
-fn drag_state() -> &'static Mutex<PinDragState> {
-    static DRAG: OnceLock<Mutex<PinDragState>> = OnceLock::new();
-    DRAG.get_or_init(|| Mutex::new(PinDragState::default()))
 }
 
 fn hwnd_to_pin_map() -> &'static Mutex<HashMap<isize, u64>> {
@@ -935,9 +904,41 @@ pub(crate) fn draw_pin_collapsed_scene_d2d(
     h: f32,
     thumb_img: &ImageBuf,
 ) {
+    let corner_r = 10.0f32.min(w.min(h) * 0.45);
+    let pushed = if corner_r > 0.5
+        && let Ok(clip_geo) = unsafe {
+            gfx.d2d_factory
+                .CreateRoundedRectangleGeometry(&rounded_rect(rect_f(0.0, 0.0, w, h), corner_r))
+        }
+        && let Ok(mask) = clip_geo.cast()
+    {
+        let layer_params = D2D1_LAYER_PARAMETERS {
+            contentBounds: rect_f(0.0, 0.0, w, h),
+            geometricMask: core::mem::ManuallyDrop::new(Some(mask)),
+            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            maskTransform: windows_numerics::Matrix3x2::identity(),
+            opacity: 1.0,
+            opacityBrush: core::mem::ManuallyDrop::new(None),
+            layerOptions: Default::default(),
+        };
+        unsafe {
+            rt.PushLayer(&layer_params, None);
+        }
+        Some(layer_params)
+    } else {
+        None
+    };
+
     draw_image_buf_high_quality_d2d(rt, thumb_img, RectF::new(0.0, 0.0, w, h), 1.0);
+    if let Some(params) = pushed {
+        unsafe {
+            rt.PopLayer();
+        }
+        let _ = core::mem::ManuallyDrop::into_inner(params.geometricMask);
+    }
+
     if let Ok(br) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(palette.accent), None) } {
-        let rr = rounded_rect(rect_f(0.75, 0.75, w - 0.75, h - 0.75), 10.0);
+        let rr = rounded_rect(rect_f(0.75, 0.75, w - 0.75, h - 0.75), corner_r);
         unsafe {
             rt.DrawRoundedRectangle(&rr, &br, 1.5, None);
         }
@@ -959,22 +960,86 @@ pub(crate) fn draw_pin_collapsed_scene_d2d(
     );
 }
 
-/// 绘制主贴图画布（纯净零发丝线边框污染！所有边框与投影由带 `WDA_EXCLUDEFROMCAPTURE` 的 `PinBorderChromeWindow` 独立承载）。
+/// 绘制主贴图画布（向后兼容 `visual_snapshot.rs` 签名）。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_pin_main_window_scene_d2d(
     gfx: &crate::render::d2d::SharedGraphics,
     rt: &ID2D1RenderTarget,
-    _palette: &t3k_graphics::ThemePalette,
+    palette: &t3k_graphics::ThemePalette,
     w: f32,
     h: f32,
     full_img: &ImageBuf,
     zoom_scale: f32,
-    _locked: bool,
-    _ocr_mode: bool,
+    locked: bool,
+    ocr_mode: bool,
     ocr_rects: &[RectI],
     tr_lines: &[crate::capture::inplace_translate_flow::OcrLineBox],
     hud_text: Option<&str>,
 ) {
+    draw_pin_main_window_scene_ex_d2d(
+        gfx,
+        rt,
+        palette,
+        w,
+        h,
+        full_img,
+        zoom_scale,
+        7.5,
+        locked,
+        ocr_mode,
+        ocr_rects,
+        tr_lines,
+        false,
+        None,
+        hud_text,
+        None,
+    );
+}
+
+/// 绘制展开态主贴图画布（硬件抗锯齿圆角裁剪对齐外围光边 + 局部裁剪框 + 吸色色块 HUD）。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_pin_main_window_scene_ex_d2d(
+    gfx: &crate::render::d2d::SharedGraphics,
+    rt: &ID2D1RenderTarget,
+    palette: &t3k_graphics::ThemePalette,
+    w: f32,
+    h: f32,
+    full_img: &ImageBuf,
+    zoom_scale: f32,
+    corner_radius: f32,
+    _locked: bool,
+    _ocr_mode: bool,
+    ocr_rects: &[RectI],
+    tr_lines: &[crate::capture::inplace_translate_flow::OcrLineBox],
+    crop_mode: bool,
+    crop_rect_client: Option<RectI>,
+    hud_text: Option<&str>,
+    color_swatch: Option<ColorF>,
+) {
+    let pushed = if corner_radius > 0.5
+        && let Ok(clip_geo) = unsafe {
+            gfx.d2d_factory
+                .CreateRoundedRectangleGeometry(&rounded_rect(rect_f(0.0, 0.0, w, h), corner_radius))
+        }
+        && let Ok(mask) = clip_geo.cast()
+    {
+        let layer_params = D2D1_LAYER_PARAMETERS {
+            contentBounds: rect_f(0.0, 0.0, w, h),
+            geometricMask: core::mem::ManuallyDrop::new(Some(mask)),
+            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            maskTransform: windows_numerics::Matrix3x2::identity(),
+            opacity: 1.0,
+            opacityBrush: core::mem::ManuallyDrop::new(None),
+            layerOptions: Default::default(),
+        };
+        unsafe {
+            rt.PushLayer(&layer_params, None);
+        }
+        Some(layer_params)
+    } else {
+        None
+    };
+
     draw_image_buf_high_quality_d2d(rt, full_img, RectF::new(0.0, 0.0, w, h), 1.0);
 
     // OCR 划选半透明蓝色高亮
@@ -1021,7 +1086,41 @@ pub(crate) fn draw_pin_main_window_scene_d2d(
         }
     }
 
-    // 缩放/透明度/翻译切换瞬态微晶 HUD（到期由 TIMER_HUD_EXPIRE_ID 自动清除）
+    // 局部裁剪模态叠加层：暗幕挖空 + 主题色边框 + 四角精标
+    if crop_mode
+        && let Ok(mask_br) = unsafe {
+            rt.CreateSolidColorBrush(&color_to_d2d(ColorF::rgba(0.0, 0.0, 0.0, 0.45)), None)
+        }
+    {
+        if let Some(cr) = crop_rect_client
+            && cr.width() >= 4
+            && cr.height() >= 4
+        {
+            let cl = (cr.left as f32).clamp(0.0, w);
+            let ct = (cr.top as f32).clamp(0.0, h);
+            let crx = (cr.right as f32).clamp(cl, w);
+            let cb = (cr.bottom as f32).clamp(ct, h);
+            unsafe {
+                rt.FillRectangle(&rect_f(0.0, 0.0, w, ct), &mask_br);
+                rt.FillRectangle(&rect_f(0.0, cb, w, h), &mask_br);
+                rt.FillRectangle(&rect_f(0.0, ct, cl, cb), &mask_br);
+                rt.FillRectangle(&rect_f(crx, ct, w, cb), &mask_br);
+            }
+            if let Ok(border_br) =
+                unsafe { rt.CreateSolidColorBrush(&color_to_d2d(palette.accent), None) }
+            {
+                unsafe {
+                    rt.DrawRectangle(&rect_f(cl, ct, crx, cb), &border_br, 2.0, None);
+                }
+            }
+        } else {
+            unsafe {
+                rt.FillRectangle(&rect_f(0.0, 0.0, w, h), &mask_br);
+            }
+        }
+    }
+
+    // 缩放/透明度/翻译/吸色瞬态微晶 HUD（到期由 TIMER_HUD_EXPIRE_ID 自动清除）
     if let Some(hud) = hud_text
         && w >= 72.0
         && h >= 44.0
@@ -1037,14 +1136,20 @@ pub(crate) fn draw_pin_main_window_scene_d2d(
             true,
             true,
         );
+        let swatch_extra = if color_swatch.is_some() {
+            18.0 * hud_scale
+        } else {
+            0.0
+        };
         let pad = 8.0 * hud_scale;
-        let pill_w = (measured_w + 18.0 * hud_scale)
-            .clamp(54.0 * hud_scale, (w - pad * 1.5).max(54.0));
+        let avail_w = (w - pad * 1.5).max(24.0);
+        let min_pill_w = (54.0 * hud_scale).min(avail_w);
+        let pill_w = (measured_w + 18.0 * hud_scale + swatch_extra).clamp(min_pill_w, avail_w);
         let pill_h = (24.0 * hud_scale).min((h - pad * 1.5).max(20.0));
         let pill_rc = RectF::new(pad, pad, pad + pill_w, pad + pill_h);
         if let Ok(bg) = unsafe {
             rt.CreateSolidColorBrush(
-                &color_to_d2d(ColorF::rgba(0.08, 0.09, 0.12, 0.82)),
+                &color_to_d2d(ColorF::rgba(0.08, 0.09, 0.12, 0.84)),
                 None,
             )
         } {
@@ -1056,11 +1161,25 @@ pub(crate) fn draw_pin_main_window_scene_d2d(
                 rt.FillRoundedRectangle(&rr, &bg);
             }
         }
+        let text_rc = if let Some(swatch) = color_swatch {
+            let sz = 12.0 * hud_scale;
+            let sx = pill_rc.left + 7.0 * hud_scale;
+            let sy = (pill_rc.top + pill_rc.bottom - sz) * 0.5;
+            if let Ok(sw_br) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(swatch), None) } {
+                let srr = rounded_rect(rect_f(sx, sy, sx + sz, sy + sz), 3.0 * hud_scale);
+                unsafe {
+                    rt.FillRoundedRectangle(&srr, &sw_br);
+                }
+            }
+            RectF::new(sx + sz + 5.0 * hud_scale, pill_rc.top, pill_rc.right - 4.0, pill_rc.bottom)
+        } else {
+            pill_rc
+        };
         draw_themed_text_d2d(
             gfx,
             rt,
             hud,
-            pill_rc,
+            text_rc,
             ColorF::WHITE,
             font_px,
             TextWeight::SemiBold,
@@ -1068,9 +1187,16 @@ pub(crate) fn draw_pin_main_window_scene_d2d(
             TextParaAlign::Center,
         );
     }
+
+    if let Some(params) = pushed {
+        unsafe {
+            rt.PopLayer();
+        }
+        let _ = core::mem::ManuallyDrop::into_inner(params.geometricMask);
+    }
 }
 
-/// 创建/更新并绘制 `Tools3000_PinWindow` 原生窗口（激活 `CS_DBLCLKS` + 无边框污染纯净画布）。
+/// 创建/更新并绘制 `Tools3000_PinWindow` 原生窗口（激活 `CS_DBLCLKS` + 与外围光边同心圆角裁剪）。
 pub fn sync_pin_main_window(inst: &mut PinHostInstance, no_activate: bool) -> Result<(), String> {
     let rect = inst.rect;
     let hwnd = ensure_layered_popup_window(
@@ -1107,11 +1233,39 @@ pub fn sync_pin_main_window(inst: &mut PinHostInstance, no_activate: bool) -> Re
     } else {
         Vec::new()
     };
-    let hud_text = if inst.zoom_hud_until_ms > now_epoch_ms() && !inst.zoom_hud_text.is_empty() {
+    let crop_mode = inst.crop_mode;
+    let crop_rect_client = if inst.crop_mode
+        && let (Some(s), Some(e)) = (inst.crop_client_start, inst.crop_client_end)
+    {
+        Some(RectI::new(s.0.min(e.0), s.1.min(e.1), s.0.max(e.0), s.1.max(e.1)))
+    } else {
+        None
+    };
+    let now_ms = crate::native_win::now_epoch_ms();
+    let hud_text = if inst.zoom_hud_until_ms > now_ms && !inst.zoom_hud_text.is_empty() {
         Some(inst.zoom_hud_text.clone())
     } else {
         None
     };
+    let color_swatch = if hud_text.is_some() {
+        inst.color_pick_swatch
+    } else {
+        None
+    };
+
+    let ui_scale =
+        compute_effective_ui_scale_for_point((rect.left, rect.top)).clamp(1.0, 3.0);
+    let corner_radius = compute_pin_effective_corner_radius_px(
+        collapsed,
+        inst.border_chrome.show_border,
+        inst.border_chrome.show_shadow,
+        inst.border_chrome.style,
+        inst.click_through,
+        ui_scale,
+        rect.width().max(1),
+        rect.height().max(1),
+    );
+    let corner_radius_px = corner_radius.round() as i32;
 
     if collapsed {
         let thumb_img = fold_crop
@@ -1121,7 +1275,7 @@ pub fn sync_pin_main_window(inst: &mut PinHostInstance, no_activate: bool) -> Re
             &format!("pin_{}", inst.pin_id),
             hwnd,
             rect,
-            10,
+            corner_radius_px.max(10),
             alpha,
             no_activate,
             None,
@@ -1138,14 +1292,14 @@ pub fn sync_pin_main_window(inst: &mut PinHostInstance, no_activate: bool) -> Re
         &format!("pin_{}", inst.pin_id),
         hwnd,
         rect,
-        0,
+        corner_radius_px,
         alpha,
         no_activate,
         None,
         |gfx, rt, palette, _style| {
             let w = rect.width().max(1) as f32;
             let h = rect.height().max(1) as f32;
-            draw_pin_main_window_scene_d2d(
+            draw_pin_main_window_scene_ex_d2d(
                 gfx,
                 rt,
                 palette,
@@ -1153,11 +1307,15 @@ pub fn sync_pin_main_window(inst: &mut PinHostInstance, no_activate: bool) -> Re
                 h,
                 &full_img,
                 zoom_scale,
+                corner_radius,
                 locked,
                 ocr_mode,
                 &ocr_rects,
                 &tr_lines,
+                crop_mode,
+                crop_rect_client,
                 hud_text.as_deref(),
+                color_swatch,
             );
         },
     )?;
@@ -1242,492 +1400,12 @@ pub fn destroy_pin_host_windows(inst: &PinHostInstance) {
     }
 }
 
-unsafe extern "system" fn pin_window_wnd_proc(
-    hwnd: HWND,
-    msg: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
-    if let Some(res) = filter_pin_window_sys_help(msg, wparam) {
-        return res;
-    }
-
-    let allow_text = is_pin_text_input_active(hwnd);
-    if !allow_text {
-        match msg {
-            WM_IME_SETCONTEXT => {
-                let mask = (ISC_SHOWUICOMPOSITIONWINDOW | ISC_SHOWUIALLCANDIDATEWINDOW) as isize;
-                let filtered = LPARAM(lparam.0 & !mask);
-                return unsafe { DefWindowProcW(hwnd, msg, wparam, filtered) };
-            }
-            WM_IME_STARTCOMPOSITION | WM_IME_COMPOSITION => {
-                cancel_active_ime_composition(hwnd);
-                return LRESULT(0);
-            }
-            WM_IME_ENDCOMPOSITION | WM_IME_CHAR => {
-                return LRESULT(0);
-            }
-            _ => {}
-        }
-    }
-
-    match msg {
-        WM_CREATE => LRESULT(0),
-        WM_SETFOCUS => {
-            sync_pin_ime_state(hwnd, allow_text, true);
-            if let Some(pin_id) = lookup_pin_id_by_hwnd(hwnd)
-                && let Ok(mut reg) = pin_registry().try_lock()
-                && let Some(inst) = reg.instances.get_mut(&pin_id)
-            {
-                inst.border_chrome.focused = true;
-                if inst.border_chrome.visible && !inst.collapsed {
-                    let _ = sync_pin_border_chrome(inst);
-                }
-            }
-            LRESULT(0)
-        }
-        WM_KILLFOCUS => {
-            if let Some(pin_id) = lookup_pin_id_by_hwnd(hwnd)
-                && let Ok(mut reg) = pin_registry().try_lock()
-                && let Some(inst) = reg.instances.get_mut(&pin_id)
-                && inst.border_chrome.focused
-            {
-                inst.border_chrome.focused = false;
-                if inst.border_chrome.visible && !inst.collapsed {
-                    let _ = sync_pin_border_chrome(inst);
-                }
-            }
-            LRESULT(0)
-        }
-        WM_MOUSEACTIVATE => {
-            focus_pin_window(hwnd);
-            LRESULT(MA_ACTIVATE as isize)
-        }
-        WM_SYSCHAR => LRESULT(0),
-        WM_SYSKEYUP => {
-            let vk = wparam.0 as u16;
-            if vk == VK_MENU.0 || vk == VK_LMENU.0 || vk == VK_RMENU.0 {
-                return LRESULT(0);
-            }
-            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
-        }
-        WM_LBUTTONDOWN => {
-            sync_pin_ime_state(hwnd, allow_text, true);
-            if let Some(pin_id) = lookup_pin_id_by_hwnd(hwnd) {
-                let mut pt = POINT::default();
-                let _ = unsafe { GetCursorPos(&mut pt) };
-                let client_x = (lparam.0 & 0xFFFF) as i16 as i32;
-                let client_y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
-
-                let (is_ocr, is_text_replace) = {
-                    let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
-                    reg.instances
-                        .get(&pin_id)
-                        .map(|i| (i.ocr_selection_mode && !i.collapsed, i.text_replace_mode && !i.collapsed))
-                        .unwrap_or((false, false))
-                };
-
-                if is_text_replace && begin_pin_text_replace_edit_at_client_pt(pin_id, client_x, client_y) {
-                    return LRESULT(0);
-                }
-
-                if is_ocr {
-                    if let Ok(mut d) = drag_state().lock() {
-                        d.selecting_ocr_pin_id = pin_id;
-                        d.start_client = (client_x, client_y);
-                    }
-                    update_pin_ocr_drag_selection(pin_id, (client_x, client_y), (client_x, client_y));
-                    return LRESULT(0);
-                }
-
-                if let Ok(mut d) = drag_state().lock() {
-                    let mut rc = RECT::default();
-                    let _ = unsafe { GetWindowRect(hwnd, &mut rc) };
-                    d.dragging_pin_id = pin_id;
-                    d.start_cursor = (pt.x, pt.y);
-                    d.start_rect = RectI::new(rc.left, rc.top, rc.right, rc.bottom);
-                }
-                focus_pin_window(hwnd);
-                handle_pin_click_action(pin_id);
-            }
-            LRESULT(0)
-        }
-        WM_MOUSEMOVE => {
-            unsafe {
-                let mut tme = TRACKMOUSEEVENT {
-                    cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
-                    dwFlags: TME_LEAVE,
-                    hwndTrack: hwnd,
-                    dwHoverTime: 0,
-                };
-                let _ = TrackMouseEvent(&mut tme);
-            }
-            let (dragging_id, ocr_sel_id, start_cursor, start_client, start_rect) = {
-                if let Ok(d) = drag_state().lock() {
-                    (
-                        d.dragging_pin_id,
-                        d.selecting_ocr_pin_id,
-                        d.start_cursor,
-                        d.start_client,
-                        d.start_rect,
-                    )
-                } else {
-                    (0, 0, (0, 0), (0, 0), RectI::default())
-                }
-            };
-
-            if ocr_sel_id != 0 {
-                let cx = (lparam.0 & 0xFFFF) as i16 as i32;
-                let cy = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
-                update_pin_ocr_drag_selection(ocr_sel_id, start_client, (cx, cy));
-                return LRESULT(0);
-            }
-
-            if dragging_id != 0 {
-                let mut pt = POINT::default();
-                let _ = unsafe { GetCursorPos(&mut pt) };
-                let alt_held = unsafe {
-                    GetKeyState(VK_MENU.0 as i32) < 0 || GetAsyncKeyState(VK_MENU.0 as i32) < 0
-                };
-                handle_pin_drag_move_with_mods(
-                    dragging_id,
-                    start_rect,
-                    pt.x - start_cursor.0,
-                    pt.y - start_cursor.1,
-                    alt_held,
-                );
-                return LRESULT(0);
-            }
-
-            if let Some(pin_id) = lookup_pin_id_by_hwnd(hwnd) {
-                let (collapsed, ocr_mode, tr_mode) = {
-                    let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
-                    reg.instances
-                        .get(&pin_id)
-                        .map(|i| (i.collapsed, i.ocr_selection_mode, i.text_replace_mode))
-                        .unwrap_or((false, false, false))
-                };
-                if ocr_mode || tr_mode {
-                    if let Ok(cur) = unsafe { LoadCursorW(None, IDC_IBEAM) } {
-                        unsafe {
-                            let _ = SetCursor(Some(cur));
-                        }
-                    }
-                } else if collapsed {
-                    update_pin_fold_peek_hover(pin_id, true);
-                    unsafe {
-                        let _ = SetTimer(Some(hwnd), TIMER_FOLD_PEEK_ID, 130, None);
-                    }
-                } else {
-                    // 鼠标移入贴图：按配置自动显现悬浮工具栏与已翻译贴图的翻译条，并启动安全走廊防闪烁巡检
-                    handle_pin_hover_enter(pin_id);
-                }
-            }
-            LRESULT(0)
-        }
-        WM_TIMER => {
-            if wparam.0 == TIMER_FOLD_PEEK_ID
-                && let Some(pin_id) = lookup_pin_id_by_hwnd(hwnd)
-            {
-                let mut pt = POINT::default();
-                let _ = unsafe { GetCursorPos(&mut pt) };
-                let mut rc = RECT::default();
-                let inside = unsafe { GetWindowRect(hwnd, &mut rc).is_ok() }
-                    && pt.x >= rc.left
-                    && pt.x <= rc.right
-                    && pt.y >= rc.top
-                    && pt.y <= rc.bottom;
-                update_pin_fold_peek_hover(pin_id, inside);
-                if !inside {
-                    unsafe {
-                        let _ = KillTimer(Some(hwnd), TIMER_FOLD_PEEK_ID);
-                    }
-                }
-            } else if wparam.0 == TIMER_HUD_EXPIRE_ID
-                && let Some(pin_id) = lookup_pin_id_by_hwnd(hwnd)
-            {
-                if expire_pin_hud_if_due(pin_id) {
-                    unsafe {
-                        let _ = KillTimer(Some(hwnd), TIMER_HUD_EXPIRE_ID);
-                    }
-                }
-            } else if wparam.0 == TIMER_HOVER_BRIDGE_ID
-                && let Some(pin_id) = lookup_pin_id_by_hwnd(hwnd)
-            {
-                let mut pt = POINT::default();
-                let cursor = if unsafe { GetCursorPos(&mut pt) }.is_ok() {
-                    (pt.x, pt.y)
-                } else {
-                    (i32::MIN / 2, i32::MIN / 2)
-                };
-                if !tick_pin_hover_bridge(pin_id, cursor) {
-                    unsafe {
-                        let _ = KillTimer(Some(hwnd), TIMER_HOVER_BRIDGE_ID);
-                    }
-                }
-            }
-            LRESULT(0)
-        }
-        WM_MOUSELEAVE => {
-            if let Some(pin_id) = lookup_pin_id_by_hwnd(hwnd) {
-                unsafe {
-                    let _ = KillTimer(Some(hwnd), TIMER_FOLD_PEEK_ID);
-                }
-                update_pin_fold_peek_hover(pin_id, false);
-                arm_pin_hover_bridge_timer(hwnd.0 as usize);
-            }
-            LRESULT(0)
-        }
-        WM_LBUTTONUP => {
-            let mut ended_drag = 0u64;
-            if let Ok(mut d) = drag_state().lock() {
-                ended_drag = d.dragging_pin_id;
-                d.dragging_pin_id = 0;
-                d.selecting_ocr_pin_id = 0;
-            }
-            if ended_drag != 0 {
-                handle_pin_drag_end(ended_drag);
-            }
-            LRESULT(0)
-        }
-        WM_LBUTTONDBLCLK => {
-            if let Some(pin_id) = lookup_pin_id_by_hwnd(hwnd) {
-                let cx = (lparam.0 & 0xFFFF) as i16 as i32;
-                let cy = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
-                if !begin_pin_text_replace_edit_at_client_pt(pin_id, cx, cy) {
-                    handle_pin_double_click(pin_id);
-                }
-            }
-            LRESULT(0)
-        }
-        WM_MBUTTONUP => {
-            if let Some(pin_id) = lookup_pin_id_by_hwnd(hwnd) {
-                handle_pin_middle_click(pin_id);
-            }
-            LRESULT(0)
-        }
-        WM_RBUTTONUP => {
-            if let Some(pin_id) = lookup_pin_id_by_hwnd(hwnd) {
-                let mut pt = POINT::default();
-                let _ = unsafe { GetCursorPos(&mut pt) };
-                open_pin_context_menu(pin_id, pt.x, pt.y);
-            }
-            LRESULT(0)
-        }
-        WM_MOUSEWHEEL => {
-            if let Some(pin_id) = lookup_pin_id_by_hwnd(hwnd) {
-                let delta = ((wparam.0 >> 16) as u16) as i16;
-                let mut pt = POINT::default();
-                let _ = unsafe { GetCursorPos(&mut pt) };
-                let alt_down = unsafe {
-                    GetKeyState(VK_MENU.0 as i32) < 0 || GetAsyncKeyState(VK_MENU.0 as i32) < 0
-                };
-                let ctrl_or_shift = unsafe {
-                    GetKeyState(VK_CONTROL.0 as i32) < 0
-                        || GetAsyncKeyState(VK_CONTROL.0 as i32) < 0
-                        || GetKeyState(VK_SHIFT.0 as i32) < 0
-                        || GetAsyncKeyState(VK_SHIFT.0 as i32) < 0
-                };
-                if ctrl_or_shift {
-                    handle_pin_opacity_wheel_fine(pin_id, delta, alt_down);
-                } else {
-                    handle_pin_zoom_wheel_at(
-                        pin_id,
-                        delta,
-                        alt_down,
-                        Some((pt.x as f64, pt.y as f64)),
-                    );
-                }
-                if alt_down {
-                    emit_alt_menu_neutralize_pulse();
-                }
-            }
-            LRESULT(0)
-        }
-        WM_KEYDOWN | WM_SYSKEYDOWN => {
-            sync_pin_ime_state(hwnd, allow_text, false);
-            if let Some(pin_id) = lookup_pin_id_by_hwnd(hwnd) {
-                let vk = resolve_pin_shortcut_vk(hwnd, wparam.0 as u16, lparam.0, allow_text);
-                let ctrl = unsafe {
-                    GetKeyState(VK_CONTROL.0 as i32) < 0
-                        || GetAsyncKeyState(VK_CONTROL.0 as i32) < 0
-                };
-                let shift = unsafe {
-                    GetKeyState(VK_SHIFT.0 as i32) < 0
-                        || GetAsyncKeyState(VK_SHIFT.0 as i32) < 0
-                };
-                let alt = msg == WM_SYSKEYDOWN
-                    || unsafe {
-                        GetKeyState(VK_MENU.0 as i32) < 0
-                            || GetAsyncKeyState(VK_MENU.0 as i32) < 0
-                    };
-                if !ctrl && !alt && !shift && vk == VK_F2.0 {
-                    handle_pin_f2_shortcut(pin_id);
-                    return LRESULT(0);
-                }
-                let has_text_ctx = {
-                    let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
-                    reg.instances
-                        .get(&pin_id)
-                        .is_some_and(|i| i.ocr_selection_mode || !i.ocr_selected_text.is_empty())
-                };
-                let decision = resolve_pin_key_down(vk, ctrl, shift, alt, has_text_ctx);
-                match decision.action {
-                    PinShortcutAction::EscapeOrClose => {
-                        let esc_action = {
-                            let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
-                            reg.instances.get(&pin_id).map(|inst| {
-                                (
-                                    inst.text_replace_mode,
-                                    resolve_pin_escape_action(
-                                        !inst.ocr_selected_text.is_empty(),
-                                        inst.ocr_selection_mode,
-                                        false,
-                                    ),
-                                )
-                            })
-                        };
-                        match esc_action {
-                            Some((true, _)) => {
-                                crate::capture::pin_windows::cancel_pin_text_replace(pin_id);
-                            }
-                            Some((_, PinEscapeAction::ClearTextSelection)) => {
-                                let mut reg =
-                                    pin_registry().lock().unwrap_or_else(|p| p.into_inner());
-                                if let Some(inst) = reg.instances.get_mut(&pin_id) {
-                                    inst.ocr_selected_rects.clear();
-                                    inst.ocr_selected_text.clear();
-                                    let _ = sync_pin_main_window(inst, false);
-                                    if inst.floating_bar.visible {
-                                        let _ = sync_pin_floating_bar(inst);
-                                    }
-                                }
-                            }
-                            Some((_, PinEscapeAction::ExitTextSelectionMode)) => {
-                                toggle_pin_ocr_mode(pin_id);
-                            }
-                            _ => {
-                                let _ = close_pin_window(pin_id);
-                            }
-                        }
-                    }
-                    PinShortcutAction::ClosePin => {
-                        let _ = close_pin_window(pin_id);
-                    }
-                    PinShortcutAction::EditMarkup => handle_pin_edit_shortcut(pin_id),
-                    PinShortcutAction::UndoPinMarkup => undo_pin_markup(pin_id),
-                    PinShortcutAction::RedoPinMarkup => redo_pin_markup(pin_id),
-                    PinShortcutAction::InvertColors => toggle_pin_invert(pin_id),
-                    PinShortcutAction::ToggleGrayscale => toggle_pin_grayscale(pin_id),
-                    PinShortcutAction::ToggleFold => toggle_pin_fold(pin_id),
-                    PinShortcutAction::ToggleClickThrough => toggle_pin_click_through(pin_id),
-                    PinShortcutAction::ToggleAlwaysOnTop => toggle_pin_always_on_top(pin_id),
-                    PinShortcutAction::ToggleBorderlessPure => toggle_pin_border_chrome(pin_id),
-                    PinShortcutAction::ToggleGifPlayback => {
-                        let _ = toggle_pin_gif_playback(pin_id);
-                    }
-                    PinShortcutAction::RotateClockwise90 => rotate_pin_cw(pin_id),
-                    PinShortcutAction::RotateCounterClockwise90 => rotate_pin_ccw(pin_id),
-                    PinShortcutAction::FlipHorizontal => flip_pin_horizontal(pin_id),
-                    PinShortcutAction::FlipVertical => flip_pin_vertical(pin_id),
-                    PinShortcutAction::SetOpacity => set_pin_opacity(pin_id, decision.opacity_value),
-                    PinShortcutAction::AdjustOpacity => {
-                        adjust_pin_opacity_by_delta(pin_id, decision.opacity_delta);
-                    }
-                    PinShortcutAction::ResetScaleAndOpacity => {
-                        reset_pin_scale(pin_id);
-                        set_pin_opacity(pin_id, 1.0);
-                    }
-                    PinShortcutAction::ZoomIn | PinShortcutAction::ZoomOut => {
-                        adjust_pin_zoom_by_factor(pin_id, decision.scale_factor);
-                    }
-                    PinShortcutAction::Nudge => {
-                        nudge_pin_position(pin_id, decision.nudge_dx, decision.nudge_dy);
-                    }
-                    PinShortcutAction::CopySelectedOrImage => {
-                        let _ = copy_pin_ocr_or_image(pin_id);
-                    }
-                    PinShortcutAction::CopyAllText => {
-                        let _ = copy_all_pin_ocr_text(pin_id);
-                    }
-                    PinShortcutAction::SelectAllText => select_all_pin_ocr_text(pin_id),
-                    PinShortcutAction::PasteHistoryOrClipboard => {
-                        paste_pin_history_or_clipboard(pin_id);
-                    }
-                    PinShortcutAction::HistoryPrev => navigate_pin_history(pin_id, -1),
-                    PinShortcutAction::HistoryNext => navigate_pin_history(pin_id, 1),
-                    PinShortcutAction::ExtractText => toggle_pin_ocr_mode(pin_id),
-                    PinShortcutAction::TranslateInPlace => {
-                        start_pin_inplace_translate(pin_id, None);
-                    }
-                    PinShortcutAction::ToggleTranslationOverlay => {
-                        let _ = toggle_pin_translation_overlay(pin_id);
-                    }
-                    PinShortcutAction::AnnotateSelectedHighlight => {
-                        annotate_pin_selected_text(pin_id, "highlight");
-                    }
-                    PinShortcutAction::AnnotateSelectedWavy => {
-                        annotate_pin_selected_text(pin_id, "wavy");
-                    }
-                    PinShortcutAction::AnnotateSelectedUnderline => {
-                        annotate_pin_selected_text(pin_id, "underline");
-                    }
-                    PinShortcutAction::SaveImage => {
-                        let _ = save_pin_image_to_disk(pin_id);
-                    }
-                    PinShortcutAction::AssignOrToggleGroup => {
-                        assign_pin_to_group(pin_id, decision.group_index);
-                    }
-                    PinShortcutAction::RemoveFromGroup => assign_pin_to_group(pin_id, 0),
-                    PinShortcutAction::AutoGroupUngrouped => auto_group_ungrouped_pins(pin_id),
-                    PinShortcutAction::FilterByGroup => {
-                        set_global_group_filter(decision.group_index);
-                    }
-                    PinShortcutAction::ShowAllGroups => set_global_group_filter(-1),
-                    PinShortcutAction::None => {}
-                }
-            }
-            LRESULT(0)
-        }
-        WM_APP_PIN_OCR_DONE => {
-            let pin_id = wparam.0 as u64;
-            consume_pending_pin_ocr(pin_id);
-            LRESULT(0)
-        }
-        WM_APP_PIN_TRANSLATE_DONE => {
-            let pin_id = wparam.0 as u64;
-            consume_pending_pin_translate(pin_id);
-            LRESULT(0)
-        }
-        WM_CLOSE => {
-            if let Some(pin_id) = lookup_pin_id_by_hwnd(hwnd) {
-                let _ = close_pin_window(pin_id);
-            } else {
-                unsafe {
-                    let _ = ShowWindow(hwnd, SW_HIDE);
-                }
-            }
-            LRESULT(0)
-        }
-        WM_DESTROY => {
-            unsafe {
-                let _ = KillTimer(Some(hwnd), TIMER_FOLD_PEEK_ID);
-                let _ = KillTimer(Some(hwnd), TIMER_HUD_EXPIRE_ID);
-                let _ = KillTimer(Some(hwnd), TIMER_HOVER_BRIDGE_ID);
-            }
-            if let Ok(mut c) = pin_ime_state_cache().lock() {
-                c.remove(&(hwnd.0 as isize));
-            }
-            unregister_hwnd_pin_id(hwnd);
-            LRESULT(0)
-        }
-        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::capture::pin_windows::{adjust_pin_zoom_by_factor, handle_pin_drag_move_with_mods};
+    use windows::Win32::Foundation::{LRESULT, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{SC_CONTEXTHELP, SC_KEYMENU, WM_HELP, WM_SYSCOMMAND};
 
     #[test]
     fn alt_menu_neutralize_inputs_emit_0xfc_down_up_with_internal_tag() {

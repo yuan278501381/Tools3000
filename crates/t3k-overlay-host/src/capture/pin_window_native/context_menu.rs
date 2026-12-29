@@ -7,8 +7,8 @@
 //! - 新增 `open_pin_standalone_submenu` 供翻译控制条与分组微标直接复用同源微晶菜单（源语 / 目标语 / 分组）。
 
 use t3k_capture_pin::{
-    compute_pin_context_menu_root_pos, compute_pin_context_menu_submenu_pos_dir,
-    opacity_from_slider_x, slider_x_from_opacity,
+    GROUP_PALETTE_HEXES, compute_pin_context_menu_root_pos,
+    compute_pin_context_menu_submenu_pos_dir, opacity_from_slider_x, slider_x_from_opacity,
 };
 use t3k_graphics::{
     ButtonPillState, ColorF, RectF, RectI, VectorIconId, draw_button_pill, draw_separator,
@@ -35,19 +35,21 @@ use super::{
     register_hwnd_pin_id, unregister_hwnd_pin_id,
 };
 use crate::capture::pin_windows::{
-    PinHostInstance, PinSubmenuKind, arrange_all_pins, arrange_group_pins, assign_pin_to_group,
-    auto_group_ungrouped_pins, close_all_pins, close_group_pins, close_other_pins_action,
-    close_pin_window, copy_all_pin_ocr_text, copy_pin_image_to_clipboard, copy_pin_ocr_or_image,
-    copy_pin_translated_text, create_new_group_and_assign, dissolve_pin_group, fit_pin_to_screen,
-    flip_pin_horizontal, flip_pin_vertical, handle_pin_edit_shortcut, handle_pin_f2_shortcut,
-    merge_all_pins_to_collage, pin_registry, query_work_area_for_rect, reset_pin_scale,
-    rotate_pin_ccw, rotate_pin_cw, save_pin_image_to_disk, select_all_pin_ocr_text,
-    set_global_group_filter, set_pin_border_style, set_pin_double_click_action,
-    set_pin_ocr_script_mode, set_pin_opacity, start_pin_inplace_translate, start_pin_text_replace,
-    toggle_all_pins_visibility, toggle_pin_always_on_top, toggle_pin_border_chrome,
-    toggle_pin_click_through, toggle_pin_fold, toggle_pin_gif_playback, toggle_pin_grayscale,
-    toggle_pin_invert, toggle_pin_lock, toggle_pin_ocr_mode, toggle_pin_translation_overlay,
-    undo_close_last_pin,
+    PinHostInstance, PinRuntimePreferences, PinSubmenuKind, arrange_all_pins, arrange_group_pins,
+    assign_pin_to_group, auto_group_ungrouped_pins, close_all_pins, close_group_pins,
+    close_other_pins_action, close_pin_window, copy_all_pin_ocr_text, copy_pin_image_to_clipboard,
+    copy_pin_ocr_or_image, copy_pin_translated_text, create_new_group_and_assign,
+    dissolve_pin_group, fit_pin_to_screen, flip_pin_horizontal, flip_pin_vertical,
+    handle_pin_edit_shortcut, handle_pin_f2_shortcut, merge_all_pins_to_collage,
+    open_translate_settings_panel, pick_pin_color_at_client_point, pin_registry,
+    query_work_area_for_rect, reset_pin_group_meta, reset_pin_scale, rotate_pin_ccw, rotate_pin_cw,
+    save_pin_image_with_dialog, select_all_pin_ocr_text, set_global_group_filter,
+    set_pin_border_style, set_pin_double_click_action, set_pin_group_color_preset,
+    set_pin_ocr_script_mode, set_pin_opacity, start_pin_crop_mode, start_pin_inplace_translate,
+    start_pin_text_replace, toggle_all_pins_visibility, toggle_pin_always_on_top,
+    toggle_pin_border_chrome, toggle_pin_click_through, toggle_pin_fold, toggle_pin_gif_playback,
+    toggle_pin_grayscale, toggle_pin_invert, toggle_pin_lock, toggle_pin_ocr_mode,
+    toggle_pin_translation_overlay, undo_close_last_pin,
 };
 use crate::native_win::{
     color_to_d2d, compute_effective_ui_scale_for_point, draw_themed_card_with_backdrop_d2d,
@@ -66,24 +68,53 @@ pub(crate) fn build_root_rows(inst: &PinHostInstance, group_counts: &[usize; 7])
 }
 
 fn collect_pool_meta_locked(reg: &crate::capture::pin_windows::PinHostRegistry) -> MenuPoolMeta {
-    let mut counts = [0usize; 7];
+    let mut counts = [0usize; 10];
     let mut visible_total = 0usize;
     for inst in reg.instances.values() {
         if !inst.all_hidden {
             visible_total += 1;
         }
         if let Ok(g) = inst.group_id.parse::<usize>()
-            && (1..=6).contains(&g)
+            && (1..=9).contains(&g)
         {
             counts[g] += 1;
         }
     }
+    let group_custom_names: [Option<String>; 10] = std::array::from_fn(|gid| {
+        if gid == 0 {
+            None
+        } else {
+            reg.group_manager
+                .custom_meta
+                .get(&(gid as i32))
+                .and_then(|m| m.custom_name.clone())
+        }
+    });
+    let group_accent_hexes: [String; 10] = std::array::from_fn(|gid| {
+        if gid == 0 {
+            "#64748B".to_string()
+        } else {
+            reg.group_manager.group_accent_hex(gid as i32)
+        }
+    });
+    let group_has_customization: [bool; 10] = std::array::from_fn(|gid| {
+        if gid == 0 {
+            false
+        } else {
+            reg.group_manager.has_group_customization(gid as i32)
+        }
+    });
+    let prefs = PinRuntimePreferences::load();
     MenuPoolMeta {
         total_visible_pins: visible_total,
         closed_recycle_count: reg.last_closed_stack.len(),
         all_hidden: reg.all_hidden_flag,
         active_group_filter: reg.global_group_bar.active_filter,
         group_counts: counts,
+        group_custom_names,
+        group_accent_hexes,
+        group_has_customization,
+        hide_all_shortcut_text: prefs.hide_all_shortcut_text,
     }
 }
 
@@ -738,9 +769,12 @@ fn draw_menu_rows_d2d(
     }
 }
 
-fn dispatch_menu_action(pin_id: u64, action: MenuActionKind) {
+fn dispatch_menu_action(pin_id: u64, action: MenuActionKind, anchor_screen: (i32, i32)) {
     match action {
-        MenuActionKind::Separator | MenuActionKind::OpenSubmenu(_) => {}
+        MenuActionKind::Separator => {}
+        MenuActionKind::OpenSubmenu(kind) => {
+            open_pin_standalone_submenu(pin_id, kind, anchor_screen.0, anchor_screen.1);
+        }
         MenuActionKind::CopySelectedText => {
             let _ = copy_pin_ocr_or_image(pin_id);
         }
@@ -752,9 +786,28 @@ fn dispatch_menu_action(pin_id: u64, action: MenuActionKind) {
         MenuActionKind::ToggleLock => toggle_pin_lock(pin_id),
         MenuActionKind::ToggleClickThrough => toggle_pin_click_through(pin_id),
         MenuActionKind::ToggleFold => toggle_pin_fold(pin_id),
-        MenuActionKind::TranslateInPlace => start_pin_inplace_translate(pin_id, None),
+        MenuActionKind::TranslateInPlace | MenuActionKind::RetranslateInPlace => {
+            start_pin_inplace_translate(pin_id, None);
+        }
         MenuActionKind::ExtractText => toggle_pin_ocr_mode(pin_id),
         MenuActionKind::StartTextReplace => start_pin_text_replace(pin_id),
+        MenuActionKind::OpenOcrScriptPicker => {
+            open_pin_standalone_submenu(
+                pin_id,
+                PinSubmenuKind::OcrScript,
+                anchor_screen.0,
+                anchor_screen.1,
+            );
+        }
+        MenuActionKind::OpenTranslateTargetPicker => {
+            open_pin_standalone_submenu(
+                pin_id,
+                PinSubmenuKind::TranslateTarget,
+                anchor_screen.0,
+                anchor_screen.1,
+            );
+        }
+        MenuActionKind::OpenTranslateSettings => open_translate_settings_panel(),
         MenuActionKind::ToggleTranslationOverlay => {
             let _ = toggle_pin_translation_overlay(pin_id);
         }
@@ -785,9 +838,23 @@ fn dispatch_menu_action(pin_id: u64, action: MenuActionKind) {
                 start_pin_inplace_translate(pin_id, Some(target));
             }
         }
-        MenuActionKind::SaveImage => {
-            let _ = save_pin_image_to_disk(pin_id);
+        MenuActionKind::StartCropMode => start_pin_crop_mode(pin_id),
+        MenuActionKind::PickPixelColor => {
+            let sample_pt = pin_registry()
+                .lock()
+                .ok()
+                .and_then(|r| {
+                    let i = r.instances.get(&pin_id)?;
+                    Some(
+                        i.last_right_click_client_pt
+                            .unwrap_or((i.rect.width() / 2, i.rect.height() / 2)),
+                    )
+                })
+                .unwrap_or((0, 0));
+            let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) < 0 };
+            let _ = pick_pin_color_at_client_point(pin_id, sample_pt, shift);
         }
+        MenuActionKind::SaveImage => save_pin_image_with_dialog(pin_id),
         MenuActionKind::CopyImage => {
             let _ = copy_pin_image_to_clipboard(pin_id);
         }
@@ -823,6 +890,15 @@ fn dispatch_menu_action(pin_id: u64, action: MenuActionKind) {
         MenuActionKind::GroupViewAll => set_global_group_filter(-1),
         MenuActionKind::GroupViewOnly(gid) => set_global_group_filter(gid),
         MenuActionKind::GroupArrangeCurrent(gid) => arrange_group_pins(gid),
+        MenuActionKind::GroupRenameCurrent(gid) => {
+            let popup_rc = RectI::from_xywh(anchor_screen.0, anchor_screen.1, 168, 30);
+            super::group_bar::begin_group_inline_rename(gid, popup_rc);
+        }
+        MenuActionKind::GroupSetColorPreset(gid, slot) => {
+            let hex = GROUP_PALETTE_HEXES[slot % GROUP_PALETTE_HEXES.len()];
+            set_pin_group_color_preset(gid, hex.to_string());
+        }
+        MenuActionKind::GroupResetMeta(gid) => reset_pin_group_meta(gid),
         MenuActionKind::GroupDissolveCurrent(gid) => dissolve_pin_group(gid),
         MenuActionKind::GroupCloseCurrent(gid) => close_group_pins(gid),
         MenuActionKind::SetDblClick(act) => set_pin_double_click_action(pin_id, act),
@@ -1062,16 +1138,14 @@ unsafe extern "system" fn pin_context_menu_wnd_proc(
                                 }
                             }
                             4 => toggle_pin_invert(pin_id),
-                            5 => {
-                                let _ = save_pin_image_to_disk(pin_id);
-                            }
+                            5 => save_pin_image_with_dialog(pin_id),
                             _ => {}
                         }
                     }
                     ClickResult::Row(MenuActionKind::OpenSubmenu(_)) => {}
                     ClickResult::Row(act) => {
                         close_menu_for_pin(pin_id);
-                        dispatch_menu_action(pin_id, act);
+                        dispatch_menu_action(pin_id, act, (pt.x, pt.y));
                     }
                 }
             }
@@ -1225,7 +1299,7 @@ unsafe extern "system" fn pin_context_submenu_wnd_proc(
                 };
                 if let Some(act) = picked {
                     close_menu_for_pin(pin_id);
-                    dispatch_menu_action(pin_id, act);
+                    dispatch_menu_action(pin_id, act, (pt.x, pt.y));
                 }
             }
             LRESULT(0)
@@ -1308,13 +1382,10 @@ mod tests {
             OverlayThemeHub::global().current_floating_style(),
         );
         inst.always_on_top = false;
-        let meta = MenuPoolMeta {
-            total_visible_pins: 3,
-            closed_recycle_count: 1,
-            all_hidden: false,
-            active_group_filter: -1,
-            group_counts: [0, 1, 4, 0, 0, 0, 0],
-        };
+        let mut meta = MenuPoolMeta::from_counts([0, 1, 4, 0, 0, 0, 0]);
+        meta.total_visible_pins = 3;
+        meta.closed_recycle_count = 1;
+        meta.hide_all_shortcut_text = "Ctrl+Alt+Shift+H".to_string();
         let rows = build_root_rows_with_meta(&inst, &meta);
         let top_row = rows
             .iter()
@@ -1394,5 +1465,60 @@ mod tests {
         assert_eq!(first.left, root_rect.right - 3);
         assert_eq!(first.top, anchor_y);
         assert!(work.contains_rect(first));
+    }
+
+    #[test]
+    fn context_menu_includes_crop_color_pick_9_groups_governance_ocr_options_and_hide_hotkey() {
+        let img = ImageBuf::new_zeroed(64, 64, PixelFormat::Bgra8Straight).unwrap();
+        let mut inst = build_pin_host_instance(
+            88,
+            RectI::from_xywh(100, 100, 64, 64),
+            96,
+            1.0,
+            1.0,
+            false,
+            false,
+            false,
+            "8".to_string(),
+            String::new(),
+            String::new(),
+            img,
+            OverlayThemeHub::global().current_floating_style(),
+        );
+        inst.translate_state.translated_lines.push("Hello".to_string());
+
+        let mut meta = MenuPoolMeta::from_counts([0, 1, 0, 0, 0, 0, 0]);
+        meta.group_counts[8] = 2;
+        meta.group_custom_names[8] = Some("设计评审".to_string());
+        meta.group_has_customization[8] = true;
+        meta.hide_all_shortcut_text = "Ctrl+Alt+Shift+H".to_string();
+
+        // 1) Transform 子菜单包含局部裁剪 (K) 与取此处像素颜色 (C)
+        let tf = build_submenu_rows_with_meta(&inst, PinSubmenuKind::Transform, &meta);
+        assert!(tf.iter().any(|r| matches!(r.action, MenuActionKind::StartCropMode) && r.shortcut == "K"));
+        assert!(tf.iter().any(|r| matches!(r.action, MenuActionKind::PickPixelColor) && r.shortcut == "C"));
+
+        // 2) Group 子菜单覆盖 1..=9 组、重命名、换组色、重置分组元数据
+        let grp = build_submenu_rows_with_meta(&inst, PinSubmenuKind::Group, &meta);
+        assert!(grp.iter().any(|r| matches!(r.action, MenuActionKind::GroupAssign(9)) && r.shortcut == "Ctrl+9"));
+        assert!(grp.iter().any(|r| matches!(r.action, MenuActionKind::GroupAssign(8)) && r.label.contains("设计评审")));
+        assert!(grp.iter().any(|r| matches!(r.action, MenuActionKind::GroupRenameCurrent(8))));
+        assert!(grp.iter().any(|r| matches!(r.action, MenuActionKind::OpenSubmenu(PinSubmenuKind::GroupColor))));
+        assert!(grp.iter().any(|r| matches!(r.action, MenuActionKind::GroupResetMeta(8))));
+
+        // 3) OcrAndTranslate 子菜单覆盖重译、源语切换、目标语切换、打开翻译设置
+        let ocr = build_submenu_rows_with_meta(&inst, PinSubmenuKind::OcrAndTranslate, &meta);
+        assert!(ocr.iter().any(|r| matches!(r.action, MenuActionKind::RetranslateInPlace) && !r.disabled));
+        assert!(ocr.iter().any(|r| matches!(r.action, MenuActionKind::OpenOcrScriptPicker)));
+        assert!(ocr.iter().any(|r| matches!(r.action, MenuActionKind::OpenTranslateTargetPicker)));
+        assert!(ocr.iter().any(|r| matches!(r.action, MenuActionKind::OpenTranslateSettings)));
+
+        // 4) MultiPin 子菜单「隐藏全部贴图」显示真实快捷键文案
+        let multi = build_submenu_rows_with_meta(&inst, PinSubmenuKind::MultiPin, &meta);
+        let hide_row = multi
+            .iter()
+            .find(|r| matches!(r.action, MenuActionKind::ToggleHideAll))
+            .expect("ToggleHideAll row");
+        assert_eq!(hide_row.shortcut, "Ctrl+Alt+Shift+H");
     }
 }

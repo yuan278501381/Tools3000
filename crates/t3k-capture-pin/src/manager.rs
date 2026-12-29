@@ -535,8 +535,57 @@ impl PinGroupManager {
             return false;
         }
         let entry = self.custom_meta.entry(gid).or_default();
-        entry.custom_name = name.map(|s| s.trim().chars().take(24).collect());
+        let cleaned = name
+            .map(|s| s.trim().chars().take(24).collect::<String>())
+            .filter(|s| !s.is_empty());
+        entry.custom_name = cleaned;
+        if entry.custom_name.is_none() && entry.custom_color_hex.is_none() {
+            self.custom_meta.remove(&gid);
+        }
         true
+    }
+
+    pub fn set_group_color(&mut self, group_id: i32, color_hex: Option<String>) -> bool {
+        let gid = Self::normalize_group_id(group_id);
+        if gid == PIN_UNGROUPED_ID {
+            return false;
+        }
+        let entry = self.custom_meta.entry(gid).or_default();
+        let cleaned = color_hex
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        entry.custom_color_hex = cleaned;
+        if entry.custom_name.is_none() && entry.custom_color_hex.is_none() {
+            self.custom_meta.remove(&gid);
+        }
+        true
+    }
+
+    pub fn reset_group_meta(&mut self, group_id: i32) -> bool {
+        let gid = Self::normalize_group_id(group_id);
+        if gid == PIN_UNGROUPED_ID {
+            return false;
+        }
+        self.custom_meta.remove(&gid).is_some()
+    }
+
+    pub fn has_group_customization(&self, group_id: i32) -> bool {
+        let gid = Self::normalize_group_id(group_id);
+        self.custom_meta.get(&gid).is_some_and(|m| {
+            m.custom_name.as_deref().is_some_and(|s| !s.is_empty())
+                || m.custom_color_hex.as_deref().is_some_and(|s| !s.is_empty())
+        })
+    }
+
+    pub fn group_display_name(&self, group_id: i32, default_label: &str) -> String {
+        let gid = Self::normalize_group_id(group_id);
+        if let Some(meta) = self.custom_meta.get(&gid)
+            && let Some(ref custom) = meta.custom_name
+            && !custom.trim().is_empty()
+        {
+            return custom.clone();
+        }
+        default_label.to_string()
     }
 
     /// 判断某贴图在当前 `all_hidden` + `active_filter` 下是否应该可见。

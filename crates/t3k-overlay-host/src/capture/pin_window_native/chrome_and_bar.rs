@@ -10,10 +10,11 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
-use t3k_capture_markup::TextReplaceBgMode;
+use t3k_capture_markup::{PointI, TextReplaceBgMode};
 use t3k_capture_pin::{
     GROUP_PALETTE_HEXES, PinBorderStyle, PinFloatingBarKind, compute_floating_bar_dock_rect,
-    compute_fold_peek_placement,
+    compute_fold_peek_placement, compute_pin_effective_corner_radius_px,
+    has_exceeded_right_drag_out_threshold,
 };
 use t3k_graphics::{
     ButtonPillState, ColorF, RectF, RectI, VectorIconId, draw_button_pill, draw_separator,
@@ -40,9 +41,9 @@ use crate::capture::pin_windows::{
     PinHostInstance, adjust_pin_text_replace_font_delta, annotate_pin_selected_text,
     cancel_pin_text_replace, close_pin_window, commit_active_pin_text_replace,
     copy_pin_ocr_or_image, cycle_pin_text_replace_bg_mode, cycle_pin_text_replace_weight,
-    export_pin_via_ole_or_copy, handle_pin_edit_shortcut, handle_pin_f2_shortcut, pin_registry,
-    query_work_area_for_rect, rotate_pin_ccw, rotate_pin_cw, save_pin_image_to_disk,
-    select_all_pin_ocr_text, start_pin_inplace_translate, start_pin_text_replace,
+    handle_pin_edit_shortcut, handle_pin_f2_shortcut, pin_registry, query_work_area_for_rect,
+    rotate_pin_ccw, rotate_pin_cw, save_pin_image_with_dialog, select_all_pin_ocr_text,
+    start_pin_inplace_translate, start_pin_ole_file_drag, start_pin_text_replace,
     toggle_pin_click_through, toggle_pin_fold, toggle_pin_gif_playback, toggle_pin_invert,
     toggle_pin_lock, toggle_pin_ocr_mode, toggle_pin_translate_bar, undo_pin_markup,
     update_pin_fold_peek_hover,
@@ -120,8 +121,16 @@ impl FloatingBarItemLayout {
     }
 }
 
-fn floating_pressed_map() -> &'static Mutex<HashMap<isize, Option<usize>>> {
-    static MAP: OnceLock<Mutex<HashMap<isize, Option<usize>>>> = OnceLock::new();
+#[derive(Clone, Copy)]
+struct FloatingBarPressInfo {
+    idx: usize,
+    cmd: FloatingBarCmd,
+    down_screen: PointI,
+    drag_out_started: bool,
+}
+
+fn floating_pressed_map() -> &'static Mutex<HashMap<isize, Option<FloatingBarPressInfo>>> {
+    static MAP: OnceLock<Mutex<HashMap<isize, Option<FloatingBarPressInfo>>>> = OnceLock::new();
     MAP.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -333,6 +342,7 @@ pub(crate) fn draw_pin_border_chrome_scene_d2d(
         palette,
         w,
         h,
+        1.0,
         PinBorderStyle::SoftGlow,
         true,
         true,
@@ -344,12 +354,14 @@ pub(crate) fn draw_pin_border_chrome_scene_d2d(
 }
 
 /// 1:1 复刻 `PinBorderChromeWindow` 4 种边框风格（`SoftGlow` / `VividGlow` / `ShadowOnly` / `None`）+ 穿透青色边 + 分组色。
+/// 所有 96 DPI 几何与圆角均显式乘 `* ui_scale`，与贴图本体 `compute_pin_effective_corner_radius_px` 同心零漏角对齐。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_pin_border_chrome_scene_ex_d2d(
     rt: &windows::Win32::Graphics::Direct2D::ID2D1RenderTarget,
     palette: &t3k_graphics::ThemePalette,
     w: f32,
     h: f32,
+    ui_scale: f32,
     style: PinBorderStyle,
     show_border: bool,
     show_shadow: bool,
@@ -358,6 +370,11 @@ pub(crate) fn draw_pin_border_chrome_scene_ex_d2d(
     click_through: bool,
     group_accent: Option<ColorF>,
 ) {
+    let s = if ui_scale.is_finite() {
+        ui_scale.clamp(1.0, 4.0)
+    } else {
+        1.0
+    };
     let active = focused || hovered;
 
     // 1. 底层 360° 悬浮光学柔影（ShadowOnly / SoftGlow / VividGlow 均在 show_shadow==true 时呈现）
@@ -383,9 +400,9 @@ pub(crate) fn draw_pin_border_chrome_scene_ex_d2d(
             }
         };
         for (inset, mul, stroke, rad) in [
-            (0.8f32, 0.28f32, 4.0f32, 12.5f32),
-            (2.2f32, 0.55f32, 3.0f32, 11.0f32),
-            (3.8f32, 0.85f32, 2.2f32, 9.5f32),
+            (0.8f32 * s, 0.28f32, 4.0f32 * s, 12.5f32 * s),
+            (2.2f32 * s, 0.55f32, 3.0f32 * s, 11.0f32 * s),
+            (3.8f32 * s, 0.85f32, 2.2f32 * s, 9.5f32 * s),
         ] {
             let col = ColorF::rgba(0.0, 0.0, 0.0, shadow_strength * mul);
             if let Ok(br) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(col), None) } {
@@ -450,7 +467,10 @@ pub(crate) fn draw_pin_border_chrome_scene_ex_d2d(
         }
     };
 
-    for &(inset, alpha, stroke, rad) in rings {
+    for &(inset_dip, alpha, stroke_dip, rad_dip) in rings {
+        let inset = inset_dip * s;
+        let stroke = stroke_dip * s;
+        let rad = rad_dip * s;
         let col = ColorF::rgba(base_col.r, base_col.g, base_col.b, alpha);
         if let Ok(br) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(col), None) } {
             let rr = rounded_rect(rect_f(inset, inset, w - inset, h - inset), rad);
@@ -478,7 +498,19 @@ pub fn sync_pin_border_chrome(inst: &mut PinHostInstance) -> Result<(), String> 
         );
         return Ok(());
     }
-    let pad = 6i32;
+    let ui_scale =
+        compute_effective_ui_scale_for_point((inst.rect.left, inst.rect.top)).clamp(1.0, 3.0);
+    let pad = (6.0 * ui_scale).round() as i32;
+    let inner_r = compute_pin_effective_corner_radius_px(
+        false,
+        inst.border_chrome.show_border,
+        inst.border_chrome.show_shadow,
+        eff_style,
+        inst.click_through,
+        ui_scale,
+        inst.rect.width().max(1),
+        inst.rect.height().max(1),
+    );
     let b_rect = RectI::new(
         inst.rect.left - pad,
         inst.rect.top - pad,
@@ -502,22 +534,32 @@ pub fn sync_pin_border_chrome(inst: &mut PinHostInstance) -> Result<(), String> 
 
     let group_accent = inst
         .group_id
-        .parse::<usize>()
+        .parse::<i32>()
         .ok()
         .filter(|&g| g >= 1)
-        .and_then(|g| parse_hex_color(GROUP_PALETTE_HEXES[(g - 1) % GROUP_PALETTE_HEXES.len()]));
+        .and_then(|g| {
+            pin_registry()
+                .try_lock()
+                .ok()
+                .map(|r| r.group_manager.group_accent_hex(g))
+                .and_then(|hex| parse_hex_color(&hex))
+                .or_else(|| {
+                    parse_hex_color(GROUP_PALETTE_HEXES[((g - 1) as usize) % GROUP_PALETTE_HEXES.len()])
+                })
+        });
     let show_border = inst.border_chrome.show_border;
     let show_shadow = inst.border_chrome.show_shadow;
     let focused = inst.border_chrome.focused;
     let hovered = inst.border_chrome.hovered;
     let click_through = inst.click_through;
     let alpha = (inst.opacity.clamp(0.15, 1.0) * 248.0).round() as u8;
+    let outer_rad_px = (inner_r + (pad as f32)).round() as i32;
 
     let res = present_layered_d2d_window(
         &format!("pin_border_{}", inst.pin_id),
         hwnd,
         b_rect,
-        12,
+        outer_rad_px.max(10),
         alpha,
         true,
         None,
@@ -529,6 +571,7 @@ pub fn sync_pin_border_chrome(inst: &mut PinHostInstance) -> Result<(), String> 
                 palette,
                 w,
                 h,
+                ui_scale,
                 eff_style,
                 show_border,
                 show_shadow,
@@ -1571,10 +1614,14 @@ fn dispatch_floating_bar_cmd(pin_id: u64, cmd: FloatingBarCmd, shift_held: bool,
         FloatingBarCmd::Copy => {
             let _ = copy_pin_ocr_or_image(pin_id);
         }
-        FloatingBarCmd::Save => {
-            let _ = save_pin_image_to_disk(pin_id);
+        FloatingBarCmd::Save => save_pin_image_with_dialog(pin_id),
+        FloatingBarCmd::DragOut => {
+            let i18n = OverlayI18n::global();
+            crate::capture::pin_windows::show_pin_toast(&i18n.tr(
+                "按住并拖动此手柄（或右键/Ctrl+拖动画布）可将图片拖入微信/文件夹",
+                "Hold and drag this handle (or Right/Ctrl+drag pin) to drop image into apps/folders",
+            ));
         }
-        FloatingBarCmd::DragOut => export_pin_via_ole_or_copy(pin_id),
         FloatingBarCmd::Lock => toggle_pin_lock(pin_id),
         FloatingBarCmd::ClickThrough => toggle_pin_click_through(pin_id),
         FloatingBarCmd::Close => {
@@ -1673,6 +1720,31 @@ unsafe extern "system" fn pin_floating_bar_wnd_proc(
                 let ui_scale = compute_effective_ui_scale_for_point((pt.x, pt.y)).clamp(1.0, 2.5);
                 let rtl = OverlayI18n::global().is_rtl();
 
+                // 按住 DragOut 手柄拖动超阈值 -> 立即在按下态启动原生 OLE 文件拖出！
+                let start_handle_drag = floating_pressed_map().lock().ok().and_then(|mut pm| {
+                    let info = pm.get_mut(&(hwnd.0 as isize))?.as_mut()?;
+                    if info.cmd == FloatingBarCmd::DragOut
+                        && !info.drag_out_started
+                        && has_exceeded_right_drag_out_threshold(
+                            info.down_screen,
+                            PointI::new(pt.x, pt.y),
+                            ui_scale,
+                        )
+                    {
+                        info.drag_out_started = true;
+                        Some(pin_id)
+                    } else {
+                        None
+                    }
+                });
+                if let Some(pid) = start_handle_drag {
+                    unsafe {
+                        let _ = ReleaseCapture();
+                    }
+                    let _ = start_pin_ole_file_drag(pid, false);
+                    return LRESULT(0);
+                }
+
                 let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
                 if let Some(inst) = reg.instances.get_mut(&pin_id) {
                     inst.floating_bar.hover_outside_since_ms = 0;
@@ -1714,7 +1786,7 @@ unsafe extern "system" fn pin_floating_bar_wnd_proc(
                 let _ = unsafe { GetCursorPos(&mut pt) };
                 let ui_scale = compute_effective_ui_scale_for_point((pt.x, pt.y)).clamp(1.0, 2.5);
                 let rtl = OverlayI18n::global().is_rtl();
-                let hit = {
+                let hit_info = {
                     let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
                     reg.instances.get(&pin_id).and_then(|inst| {
                         let bar_local_left =
@@ -1724,13 +1796,25 @@ unsafe extern "system" fn pin_floating_bar_wnd_proc(
                             (inst.floating_bar.anchor_rect.top - inst.floating_bar.win_rect.top)
                                 as f32;
                         let (items, _, _) = build_floating_bar_items(inst, ui_scale, rtl);
-                        hit_test_floating_bar_items(&items, bar_local_top, x - bar_local_left, y)
+                        let idx = hit_test_floating_bar_items(
+                            &items,
+                            bar_local_top,
+                            x - bar_local_left,
+                            y,
+                        )?;
+                        let cmd = items.get(idx)?.cmd;
+                        Some(FloatingBarPressInfo {
+                            idx,
+                            cmd,
+                            down_screen: PointI::new(pt.x, pt.y),
+                            drag_out_started: false,
+                        })
                     })
                 };
                 if let Ok(mut pm) = floating_pressed_map().lock() {
-                    pm.insert(hwnd.0 as isize, hit);
+                    pm.insert(hwnd.0 as isize, hit_info);
                 }
-                if hit.is_some() {
+                if hit_info.is_some() {
                     unsafe {
                         let _ = SetCapture(hwnd);
                     }
@@ -1746,7 +1830,11 @@ unsafe extern "system" fn pin_floating_bar_wnd_proc(
                 .lock()
                 .ok()
                 .and_then(|mut pm| pm.remove(&(hwnd.0 as isize)).flatten());
-            if let (Some(pin_id), Some(pressed_idx)) = (lookup_pin_id_by_hwnd(hwnd), pressed) {
+            if let (Some(pin_id), Some(pressed_info)) = (lookup_pin_id_by_hwnd(hwnd), pressed) {
+                if pressed_info.drag_out_started {
+                    return LRESULT(0);
+                }
+                let pressed_idx = pressed_info.idx;
                 let x = (lparam.0 & 0xFFFF) as i16 as f32;
                 let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
                 let mut pt = POINT::default();

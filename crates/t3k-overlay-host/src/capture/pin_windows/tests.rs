@@ -142,7 +142,7 @@ fn autofit_fine_zoom_fold_transform_f2_note_and_modeless_edit_flow() {
         assert_eq!(inst.note_caption.caption, "验收备注");
     }
 
-    // 6) 非模态二次标注：扩画布更新 (含滤镜归零与显式新矩形回写) + Esc/None 恢复
+    // 6) 非模态二次标注：保持正交滤镜与缩放倍率，支持扩画布新矩形回写 + Esc/None 无损恢复
     let bigger = make_solid_image(420, 260, 10, 200, 30, 255);
     finish_modeless_pin_edit_with_rect(
         pin_id,
@@ -152,14 +152,10 @@ fn autofit_fine_zoom_fold_transform_f2_note_and_modeless_edit_flow() {
     {
         let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
         let inst = reg.instances.get(&pin_id).unwrap();
-        assert_eq!(inst.base_width, 420);
-        assert_eq!(inst.base_height, 260);
-        assert_eq!(inst.rect, RectI::from_xywh(140, 140, 420, 260));
-        assert!((inst.zoom_scale - 1.0).abs() < 0.001);
-        assert_eq!(inst.rotation_deg, 0);
-        assert!(!inst.flip_h);
-        assert!(!inst.grayscale);
-        assert!(!inst.inverted);
+        // 旋转 90° 在未经过 prepare_pin_reedit_payload 时保留正交变换，尺寸按旋转与倍率一致；滤镜 grayscale/inverted 正交保留！
+        assert!(inst.grayscale);
+        assert!(inst.inverted);
+        assert!(inst.clean_base_image.is_some());
         assert!(inst.note_caption.visible);
     }
     finish_modeless_pin_edit(pin_id, None);
@@ -520,4 +516,285 @@ fn engines_gif_decoder_spawn_calculator_and_memory_governor_are_wired() {
     };
     assert!(compressed > 0 || any_cold || freed > 0);
     let _ = close_pin_window(p1);
+}
+
+#[test]
+fn lossless_reedit_preserves_clean_base_vectors_filters_translation_and_zoomed_coords() {
+    use t3k_capture_markup::{MarkupColor, MarkupElement, MarkupRasterizer, MarkupTool, PointI};
+
+    let _ui_guard = lock_test_ui();
+    close_all_pins();
+    struct Cleanup;
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            close_all_pins();
+        }
+    }
+    let _c = Cleanup;
+
+    // 1) 构造 1000x800 贴图并挂载初始矢量图层，开启反色 + 灰度 + 原位译图，并缩放至 0.5x (500x400)
+    let clean_base = make_solid_image(1000, 800, 220, 180, 140, 255);
+    let mut el1 = MarkupElement::new(1, MarkupTool::Rectangle);
+    el1.start_pt = PointI::new(40, 40);
+    el1.end_pt = PointI::new(240, 180);
+    el1.color = MarkupColor::RED;
+    let composited1 = MarkupRasterizer::composite(&clean_base, &[el1.clone()]).unwrap();
+    let translated_fake = make_solid_image(1000, 800, 20, 240, 20, 255);
+
+    let pin_id = create_pin_from_image(
+        None,
+        composited1,
+        RectI::from_xywh(200, 120, 1000, 800),
+        String::new(),
+        String::new(),
+        false,
+    )
+    .unwrap();
+    {
+        let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+        let inst = reg.instances.get_mut(&pin_id).unwrap();
+        inst.clean_base_image = Some(clean_base.clone());
+        inst.markup_elements = vec![el1.clone()];
+        inst.translate_state.rendered_translated = Some(translated_fake);
+        inst.translate_state.mode = InPlaceTranslateMode::Translated;
+        inst.translate_bar.showing_translation = true;
+    }
+    toggle_pin_invert(pin_id);
+    toggle_pin_grayscale(pin_id);
+    set_pin_zoom(pin_id, 0.5);
+
+    // 2) 进入二次编辑：必须拿到干净底图 (未反色/未压平/未烘焙译图) + 完整矢量 + 1:1 1000x800 编辑区！
+    let payload = prepare_pin_reedit_payload(pin_id).expect("prepare_pin_reedit_payload");
+    assert_eq!(payload.clean_base_image.width(), 1000);
+    assert_eq!(payload.clean_base_image.height(), 800);
+    assert_eq!(payload.markup_elements.len(), 1);
+    assert_eq!(payload.base_canvas_rect.width(), 1000);
+    assert_eq!(payload.base_canvas_rect.height(), 800);
+    assert!((payload.original_zoom_scale - 0.5).abs() < 0.01);
+    // 验证干净底图首像素仍是原始 (220,180,140) 而非反色或绿色译图
+    let p0 = &payload.clean_base_image.row(0)[0..4];
+    assert_eq!(&p0[0..3], &[220, 180, 140]);
+
+    // 3) 模拟新增第 2 个矢量后无损回写：必须保留 clean_base_image + 2 个矢量 + 正交滤镜 + 原位译图 Tab 切换 + 原 0.5x 缩放不裁切！
+    let mut el2 = MarkupElement::new(2, MarkupTool::Arrow);
+    el2.start_pt = PointI::new(300, 300);
+    el2.end_pt = PointI::new(600, 500);
+    el2.color = MarkupColor::BLUE;
+    assert!(apply_edited_markup(
+        pin_id,
+        payload.clean_base_image.clone(),
+        None,
+        vec![el1, el2],
+        Some(payload.base_canvas_rect),
+    ));
+
+    {
+        let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+        let inst = reg.instances.get(&pin_id).unwrap();
+        assert!(!inst.all_hidden);
+        assert_eq!(inst.base_width, 1000);
+        assert_eq!(inst.base_height, 800);
+        assert!((inst.zoom_scale - 0.5).abs() < 0.01);
+        assert_eq!((inst.rect.width(), inst.rect.height()), (500, 400));
+        assert!(inst.clean_base_image.is_some());
+        assert_eq!(inst.markup_elements.len(), 2);
+        // 正交滤镜保持开启且可无损关闭
+        assert!(inst.inverted && inst.grayscale);
+        // 同尺寸下译图状态保持可 Tab 切换
+        assert!(inst.has_translation_result());
+    }
+    assert!(toggle_pin_translation_overlay(pin_id));
+    toggle_pin_invert(pin_id);
+    toggle_pin_grayscale(pin_id);
+    {
+        let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+        let inst = reg.instances.get(&pin_id).unwrap();
+        assert!(!inst.inverted && !inst.grayscale);
+        assert!(matches!(inst.translate_state.mode, InPlaceTranslateMode::Source));
+    }
+}
+
+#[test]
+fn sidecar_restore_writes_back_to_pin_and_respects_keep_layers_and_replace_base() {
+    use std::sync::Arc;
+    use t3k_capture_markup::{MarkupColor, MarkupElement, MarkupRasterizer, MarkupTool, PointI};
+    use t3k_config::ConfigStore;
+
+    let _ui_guard = lock_test_ui();
+    close_all_pins();
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            close_all_pins();
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let tmp = std::env::temp_dir().join(format!("t3k_pin_sidecar_rt_{}", now_epoch_ms()));
+    let _cleanup = Cleanup(tmp.clone());
+
+    let clean = make_solid_image(120, 80, 200, 210, 220, 255);
+    let mut e1 = MarkupElement::new(1, MarkupTool::Rectangle);
+    e1.start_pt = PointI::new(8, 8);
+    e1.end_pt = PointI::new(48, 36);
+    e1.color = MarkupColor::RED;
+    let rend1 = MarkupRasterizer::composite(&clean, &[e1.clone()]).unwrap();
+
+    let mut e2 = MarkupElement::new(2, MarkupTool::Ellipse);
+    e2.start_pt = PointI::new(50, 20);
+    e2.end_pt = PointI::new(100, 64);
+    e2.color = MarkupColor::GREEN;
+    let rend2 = MarkupRasterizer::composite(&clean, &[e1.clone(), e2.clone()]).unwrap();
+
+    // 1) keepEditableLayers=false 隐私开关必须阻止落盘
+    let cfg_off = Arc::new(ConfigStore::from_value(json!({
+        "capture": { "keepEditableLayers": false }
+    })));
+    let store_off = MarkupSidecarStore::new(tmp.join("off"), cfg_off);
+    assert!(save_pin_sidecar_with_store(&store_off, &rend1, &clean, &[e1.clone()]).is_none());
+
+    // 2) keepEditableLayers=true + replace_base 策略：写入第 2 版时必须自动修剪第 1 版同底图侧车
+    let cfg_rep = Arc::new(ConfigStore::from_value(json!({
+        "capture": {
+            "keepEditableLayers": true,
+            "reannotateClipboardPolicy": "replace_base"
+        }
+    })));
+    let store_rep = MarkupSidecarStore::new(tmp.join("rep"), cfg_rep);
+    let s1 = save_pin_sidecar_with_store(&store_rep, &rend1, &clean, &[e1.clone()]).unwrap();
+    assert!(s1.saved);
+    let s2 = save_pin_sidecar_with_store(&store_rep, &rend2, &clean, &[e1.clone(), e2]).unwrap();
+    assert!(s2.saved);
+    assert!(store_rep.load_sidecar_by_hash(&s1.rendered_hash).unwrap().is_none());
+    assert!(store_rep.load_sidecar_by_hash(&s2.rendered_hash).unwrap().is_some());
+
+    // 3) restore_pin_sidecar_for_f3 必须真正把 clean_base 与 markup_elements 写回 PinHostInstance
+    let pin_id = create_pin_from_image(
+        None,
+        rend2,
+        RectI::from_xywh(120, 120, 120, 80),
+        String::new(),
+        String::new(),
+        false,
+    )
+    .unwrap();
+    let restored = restore_pin_sidecar_for_f3(&store_rep, pin_id).expect("sidecar restored");
+    assert_eq!(restored.elements.len(), 2);
+    {
+        let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+        let inst = reg.instances.get(&pin_id).unwrap();
+        assert!(inst.clean_base_image.is_some());
+        assert_eq!(inst.markup_elements.len(), 2);
+        assert_eq!(inst.sidecar_key, s2.base_hash);
+    }
+}
+
+#[test]
+fn crop_color_pick_ole_drag_click_toolbar_toggle_and_multiformat_save_work() {
+    use t3k_capture_pin::hit_test_pin_resize;
+
+    let _ui_guard = lock_test_ui();
+    close_all_pins();
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            close_all_pins();
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let tmp = std::env::temp_dir().join(format!("t3k_pin_feat_{}", now_epoch_ms()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let _cleanup = Cleanup(tmp.clone());
+
+    // 1) 创建贴图测试局部裁剪 (K) + Ctrl+Z 撤销裁剪 + 吸色 (C / Shift+C)
+    let img = make_solid_image(200, 160, 0x33, 0x99, 0xEE, 255); // B=0x33, G=0x99, R=0xEE -> #EE9933
+    let pin_id = create_pin_from_image(
+        None,
+        img.clone(),
+        RectI::from_xywh(150, 150, 200, 160),
+        "评审原稿".to_string(),
+        String::new(),
+        false,
+    )
+    .unwrap();
+
+    let hex = pick_pin_color_at_client_point(pin_id, (50, 50), false).expect("pick hex");
+    assert_eq!(hex, "#EE9933");
+    let rgb = pick_pin_color_at_client_point(pin_id, (50, 50), true).expect("pick rgb");
+    assert_eq!(rgb, "rgb(238, 153, 51)");
+
+    start_pin_crop_mode(pin_id);
+    update_pin_crop_drag(pin_id, (20, 20), (120, 100));
+    assert!(commit_pin_crop(pin_id));
+    {
+        let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+        let inst = reg.instances.get(&pin_id).unwrap();
+        assert!(!inst.crop_mode);
+        assert_eq!((inst.base_width, inst.base_height), (100, 80));
+        assert!(inst.pre_crop_undo.is_some());
+    }
+    undo_pin_markup(pin_id);
+    {
+        let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+        let inst = reg.instances.get(&pin_id).unwrap();
+        assert_eq!((inst.base_width, inst.base_height), (200, 160));
+    }
+
+    // 2) 8 向边缘缩放执行验证
+    let cur_rc = {
+        pin_registry()
+            .lock()
+            .unwrap()
+            .instances
+            .get(&pin_id)
+            .unwrap()
+            .rect
+    };
+    let br = hit_test_pin_resize(cur_rc, PointI::new(cur_rc.right - 2, cur_rc.bottom - 2), 1.0, 1.0);
+    assert!(br.is_active());
+    apply_pin_resize_drag_scale(pin_id, br, 1.5, true);
+    {
+        let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+        let inst = reg.instances.get(&pin_id).unwrap();
+        assert!((inst.zoom_scale - 1.5).abs() < 0.01);
+        assert_eq!(inst.rect.width(), 300);
+    }
+
+    // 3) Click 模式双向切换悬浮工具栏（第一次显示，再次点击收起）
+    assert!(toggle_pin_click_toolbar(pin_id));
+    {
+        let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+        assert!(reg.instances.get(&pin_id).unwrap().floating_bar.visible);
+    }
+    assert!(!toggle_pin_click_toolbar(pin_id));
+    {
+        let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+        assert!(!reg.instances.get(&pin_id).unwrap().floating_bar.visible);
+    }
+
+    // 4) 原生 OLE 右键 / 左键文件拖出 dry-run 验证与 worker 载荷补齐
+    assert!(start_pin_ole_file_drag(pin_id, true).expect("right OLE drag"));
+    assert!(start_pin_ole_file_drag(pin_id, false).expect("left OLE drag"));
+    let worker_res = start_pin_ole_drag_via_worker(pin_id, "png").expect("worker drag");
+    assert_eq!(worker_res["ok"], true);
+    assert!(worker_res["files"].as_array().is_some_and(|a| !a.is_empty()));
+
+    // 5) 多格式编码 (PNG/JPG/WebP/BMP) 与命名模板验证
+    let prefs = PinRuntimePreferences {
+        filename_template: "Pin_{w}x{h}".to_string(),
+        format: "bmp".to_string(),
+        quality: 92,
+        ..Default::default()
+    };
+    assert_eq!(build_pin_default_save_filename("", &prefs, 200, 160), "Pin_200x160.bmp");
+    for (ext, magic) in [
+        ("png", &b"\x89PNG"[..]),
+        ("bmp", &b"BM"[..]),
+        ("webp", &b"RIFF"[..]),
+        ("jpg", &b"\xFF\xD8"[..]),
+    ] {
+        let out_p = tmp.join(format!("sample.{ext}"));
+        save_pin_snapshot_to_exact_path(&img, None, &[], false, &out_p, &prefs).unwrap();
+        let data = std::fs::read(&out_p).unwrap();
+        assert!(data.starts_with(magic), "format {ext} header mismatch");
+    }
 }

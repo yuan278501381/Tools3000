@@ -161,12 +161,158 @@ pub fn consume_pending_pin_ocr(pin_id: u64) {
     }
 }
 
+/// 后台静默预热贴图 Live Text OCR（1:1 复刻 `main:PinWindow::ensureOcrExecutedAsync`）：
+/// - 识别结果静默写入 `inst.ocr_lines`，绝不强制弹出选字工坊栏打断阅读；
+/// - 规避超长图（高 > 2000 且高宽比 > 1.5）、测试模式或已触发/已识别贴图。
+pub fn ensure_pin_live_ocr_async(pin_id: u64, force_interactive: bool) {
+    if cfg!(test) && !force_interactive {
+        return;
+    }
+    let spawn_info = {
+        let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+        let Some(inst) = reg.instances.get_mut(&pin_id) else {
+            return;
+        };
+        if inst.collapsed || inst.ocr_loading || !inst.ocr_lines.is_empty() {
+            return;
+        }
+        if !force_interactive {
+            let prefs = super::save_and_sidecar::PinRuntimePreferences::load();
+            if !prefs.live_text_enabled || inst.is_text_card || inst.live_ocr_auto_triggered {
+                return;
+            }
+            let w = inst.base_width.max(1);
+            let h = inst.base_height.max(1);
+            if h > 2000 && (h as f32) > (w as f32) * 1.5 {
+                return;
+            }
+        }
+        inst.ensure_hot_image_materialized();
+        inst.live_ocr_auto_triggered = true;
+        inst.ocr_loading = true;
+        Some((
+            inst.active_render_image(),
+            inst.translate_bar.ocr_script_mode.clone(),
+            inst.hwnd_raw,
+        ))
+    };
+    if let Some((img, script, hwnd_raw)) = spawn_info {
+        spawn_pin_ocr_worker(pin_id, img, script, hwnd_raw);
+    }
+}
+
+/// 检测贴图客户区坐标是否命中任一已识别 OCR 文字热区（含 2px 舒适容差）。
+pub fn hit_test_pin_ocr_block_at_client_pt(pin_id: u64, client_x: i32, client_y: i32) -> bool {
+    let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+    let Some(inst) = reg.instances.get(&pin_id) else {
+        return false;
+    };
+    if inst.collapsed || inst.ocr_lines.is_empty() {
+        return false;
+    }
+    let scale = inst.zoom_scale.max(0.05);
+    let img_x = (client_x as f32) / scale;
+    let img_y = (client_y as f32) / scale;
+    const PAD: f32 = 2.0;
+    inst.ocr_lines.iter().any(|line| {
+        line.rect.width() > 0
+            && line.rect.height() > 0
+            && img_x >= (line.rect.left as f32) - PAD
+            && img_x <= (line.rect.right as f32) + PAD
+            && img_y >= (line.rect.top as f32) - PAD
+            && img_y <= (line.rect.bottom as f32) + PAD
+    })
+}
+
+fn is_word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+fn is_cjk_char(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x4E00..=0x9FFF | 0x3400..=0x4DBF | 0x3040..=0x30FF | 0xAC00..=0xD7AF
+    )
+}
+
+/// 双击贴图已识别文字盒精准选词（1:1 复刻 `main` 双击选词手感：连续英文/数字词或连续中文词段）。
+pub fn select_pin_ocr_word_at_client_pt(pin_id: u64, client_x: i32, client_y: i32) -> bool {
+    let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+    let Some(inst) = reg.instances.get_mut(&pin_id) else {
+        return false;
+    };
+    if inst.collapsed || inst.ocr_lines.is_empty() {
+        return false;
+    }
+    let scale = inst.zoom_scale.max(0.05);
+    let img_x = (client_x as f32) / scale;
+    let img_y = (client_y as f32) / scale;
+    const PAD: f32 = 3.0;
+    let Some(line) = inst.ocr_lines.iter().find(|l| {
+        img_x >= (l.rect.left as f32) - PAD
+            && img_x <= (l.rect.right as f32) + PAD
+            && img_y >= (l.rect.top as f32) - PAD
+            && img_y <= (l.rect.bottom as f32) + PAD
+    }) else {
+        return false;
+    };
+
+    let chars: Vec<char> = line.text.chars().collect();
+    let (sel_rects, sel_text) = if !line.char_boxes.is_empty() && !chars.is_empty() {
+        let len = chars.len().min(line.char_boxes.len());
+        let hit_idx = (0..len)
+            .min_by_key(|&i| {
+                let cx = (line.char_boxes[i].left + line.char_boxes[i].right) as f32 * 0.5;
+                ((cx - img_x).abs() * 100.0) as i32
+            })
+            .unwrap_or(0);
+        let anchor = chars[hit_idx];
+        let mut start = hit_idx;
+        let mut end = hit_idx;
+        if is_cjk_char(anchor) {
+            while start > 0 && is_cjk_char(chars[start - 1]) {
+                start -= 1;
+            }
+            while end + 1 < len && is_cjk_char(chars[end + 1]) {
+                end += 1;
+            }
+        } else if is_word_char(anchor) {
+            while start > 0 && is_word_char(chars[start - 1]) && !is_cjk_char(chars[start - 1]) {
+                start -= 1;
+            }
+            while end + 1 < len
+                && is_word_char(chars[end + 1])
+                && !is_cjk_char(chars[end + 1])
+            {
+                end += 1;
+            }
+        }
+        let rects = line.char_boxes[start..=end].to_vec();
+        let txt: String = chars[start..=end].iter().collect();
+        (rects, txt)
+    } else {
+        (vec![line.rect], line.text.clone())
+    };
+
+    if sel_text.trim().is_empty() {
+        return false;
+    }
+    inst.ocr_selected_rects = sel_rects;
+    inst.ocr_selected_text = sel_text;
+    inst.floating_bar.mode = PinFloatingBarKind::SelectedTextWorkshop;
+    inst.floating_bar.sticky = true;
+    inst.floating_bar.visible = true;
+    let _ = sync_pin_main_window(inst, false);
+    let _ = sync_pin_floating_bar(inst);
+    true
+}
+
 pub fn update_pin_ocr_drag_selection(pin_id: u64, start_client: (i32, i32), cur_client: (i32, i32)) {
     let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
     let Some(inst) = reg.instances.get_mut(&pin_id) else {
         return;
     };
-    if !inst.ocr_selection_mode {
+    if inst.collapsed || (inst.ocr_lines.is_empty() && !inst.ocr_selection_mode) {
         return;
     }
     inst.ocr_drag_start = Some(start_client);
@@ -784,8 +930,17 @@ pub fn annotate_pin_selected_text(pin_id: u64, style_kind: &str) {
     }
 }
 
-/// 本地闭环撤销贴图批注/原位改字/粘贴改动 (`Ctrl+Z`)，不再仅发无人接收的死 IPC。
+/// 本地闭环撤销贴图裁剪/批注/原位改字/粘贴改动 (`Ctrl+Z`)，不再仅发无人接收的死 IPC。
 pub fn undo_pin_markup(pin_id: u64) {
+    let has_crop_undo = {
+        let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+        reg.instances
+            .get(&pin_id)
+            .is_some_and(|inst| inst.pre_crop_undo.is_some() && !inst.text_replace_mode)
+    };
+    if has_crop_undo && super::crop_and_color::undo_last_pin_crop(pin_id) {
+        return;
+    }
     let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
     let Some(inst) = reg.instances.get_mut(&pin_id) else {
         return;
