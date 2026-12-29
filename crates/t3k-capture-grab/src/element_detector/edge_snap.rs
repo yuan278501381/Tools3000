@@ -500,7 +500,113 @@ pub fn morphological_close_3x3(src: &[u8], width: usize, height: usize) -> Vec<u
     morphological_erode_3x3(&dilated, width, height)
 }
 
+/// 视觉卡片几何紧凑度门禁常量（1:1 对齐 `main:WindowElementDetector.cpp:896-905`）。
+pub const VISUAL_CARD_MIN_RECTANGULARITY: f64 = 0.90;
+pub const VISUAL_CARD_MAX_PERIMETER_RATIO: f64 = 1.14;
+
+/// 纯 Rust Moore-Neighbor 8 邻域外轮廓追踪 + 鞋带面积 + 欧氏周长计算（零 OpenCV）。
+///
+/// 给定闭合二值边缘图中的最上最左起点 `(sx, sy)`（确保 `(sx-1, sy)` 与 `(sx, sy-1)` 为 0），
+/// 沿顺时针方向追踪该连通分量的外边界多边形并返回 `(contour_area, perimeter)`。
+fn trace_outer_contour_area_and_perimeter(
+    closed: &[u8],
+    width: usize,
+    height: usize,
+    sx: usize,
+    sy: usize,
+    max_steps: usize,
+) -> Option<(f64, f64)> {
+    // 顺时针 8 邻域偏移：W, NW, N, NE, E, SE, S, SW
+    const DIRS: [(isize, isize); 8] = [
+        (-1, 0),
+        (-1, -1),
+        (0, -1),
+        (1, -1),
+        (1, 0),
+        (1, 1),
+        (0, 1),
+        (-1, 1),
+    ];
+
+    let is_fg = |x: isize, y: isize| -> bool {
+        if x < 0 || y < 0 || (x as usize) >= width || (y as usize) >= height {
+            return false;
+        }
+        closed[(y as usize) * width + (x as usize)] != 0
+    };
+
+    let start = (sx as isize, sy as isize);
+    let mut curr = start;
+    // 起点 (sx, sy) 为行优先首个像素，其左侧 (sx-1, sy) 必为背景 0，对应方向索引 0 (W)
+    let mut backtrack_dir: usize = 0;
+    let mut points: Vec<(f64, f64)> = Vec::with_capacity(256);
+    points.push((curr.0 as f64, curr.1 as f64));
+
+    let mut first_step_dir: Option<usize> = None;
+
+    for _ in 0..max_steps {
+        let mut found_next: Option<(isize, isize, usize, usize)> = None;
+        for step in 1..=8 {
+            let dir_idx = (backtrack_dir + step) % 8;
+            let (dx, dy) = DIRS[dir_idx];
+            let nx = curr.0 + dx;
+            let ny = curr.1 + dy;
+            if is_fg(nx, ny) {
+                // 新回溯像素为本次命中前一个背景邻居，位于新当前点的反向位置
+                let prev_bg_dir = (dir_idx + 7) % 8;
+                let (bx, by) = DIRS[prev_bg_dir];
+                let rel_x = (curr.0 + bx) - nx;
+                let rel_y = (curr.1 + by) - ny;
+                let next_bt = DIRS
+                    .iter()
+                    .position(|&(ox, oy)| ox == rel_x && oy == rel_y)
+                    .unwrap_or((dir_idx + 4) % 8);
+                found_next = Some((nx, ny, dir_idx, next_bt));
+                break;
+            }
+        }
+        let Some((nx, ny, step_dir, next_bt)) = found_next else {
+            break;
+        };
+        if let Some(first_dir) = first_step_dir {
+            if curr == start && step_dir == first_dir {
+                break;
+            }
+        } else {
+            first_step_dir = Some(step_dir);
+        }
+        curr = (nx, ny);
+        backtrack_dir = next_bt;
+        if curr == start && points.len() >= 4 {
+            // Jacob 终止前已回到起点，闭合结束
+            break;
+        }
+        points.push((curr.0 as f64, curr.1 as f64));
+    }
+
+    if points.len() < 4 {
+        return None;
+    }
+
+    let n = points.len();
+    let mut twice_area = 0.0f64;
+    let mut perimeter = 0.0f64;
+    for i in 0..n {
+        let (x0, y0) = points[i];
+        let (x1, y1) = points[(i + 1) % n];
+        twice_area += x0 * y1 - x1 * y0;
+        perimeter += (x1 - x0).hypot(y1 - y0);
+    }
+    let area = 0.5 * twice_area.abs();
+    Some((area, perimeter))
+}
+
 /// 纯 Rust 零 OpenCV 视觉闭合卡片区域探测（替代 `WindowElementDetector.cpp` 中 OpenCV Canny/findContours）。
+///
+/// 严格执行 1:1 几何门禁：
+/// - 矩形度 `contour_area / box_area >= 0.90`（拒绝 L/T 形交叉伪外接框）；
+/// - 周长紧凑度 `perimeter <= 2 * (bw + bh) * 1.14`（拒绝锯齿/杂乱图标块）；
+/// - 四边连续性 `>= 68%`（拒绝虚构外接矩形）。
 pub fn detect_visual_card_region_at_point(
     frozen: &ImageBuf,
     local_cursor: (i32, i32),
@@ -585,7 +691,7 @@ pub fn detect_visual_card_region_at_point(
     let limit_area_scaled = (limit.width() as f64) * (limit.height() as f64) * scale * scale;
     let min_side = (24.0 * scale).max(14.0) as usize;
 
-    // 8 邻域边缘连通分量聚类 -> 提取包含光标的闭合矩形候选并校验四边 >= 68% 连续性
+    // 8 邻域边缘连通分量聚类 -> 提取外轮廓并强制校验矩形度 >= 0.90、周长比 <= 1.14 与四边 >= 68% 连续性
     let mut visited = vec![false; w * h];
     let mut best_box: Option<(usize, usize, usize, usize)> = None;
     let mut best_area = usize::MAX;
@@ -626,6 +732,26 @@ pub fn detect_visual_card_region_at_point(
             }
             let box_area = bw * bh;
             if (box_area as f64) >= limit_area_scaled * 0.82 {
+                continue;
+            }
+
+            // 1:1 对齐 main:WindowElementDetector.cpp:896-905 严苛矩形度 >= 0.90 与周长比 <= 1.14 门禁
+            let max_steps = 6 * (bw + bh) + 128;
+            let Some((contour_area, perimeter)) =
+                trace_outer_contour_area_and_perimeter(&closed, w, h, sx, sy, max_steps)
+            else {
+                continue;
+            };
+            if contour_area <= 0.0 {
+                continue;
+            }
+            let rectangularity = contour_area / (box_area as f64);
+            if rectangularity < VISUAL_CARD_MIN_RECTANGULARITY {
+                continue;
+            }
+            let expected_perimeter = 2.0 * ((bw + bh) as f64);
+            if perimeter <= 0.0 || perimeter > expected_perimeter * VISUAL_CARD_MAX_PERIMETER_RATIO
+            {
                 continue;
             }
 
@@ -720,6 +846,31 @@ mod tests {
         assert!((detected.top - 50).abs() <= 3);
         assert!((detected.right - 200).abs() <= 3);
         assert!((detected.bottom - 160).abs() <= 3);
+    }
+
+    #[test]
+    fn visual_card_gate_rejects_non_rectangular_l_shape_contour() {
+        // 构造 300x240 浅灰底 + L 形深色区域（缺掉右上 80x60 象限 -> 矩形度 ~= 0.69 < 0.90）
+        let mut img =
+            ImageBuf::filled_bgra(300, 240, PixelFormat::Bgra8Straight, [242, 242, 242, 255])
+                .unwrap();
+        for y in 40..170 {
+            let row = img.row_mut(y);
+            for x in 50..210 {
+                if x >= 130 && y < 110 {
+                    continue;
+                }
+                let off = x * 4;
+                row[off..off + 4].copy_from_slice(&[90, 35, 20, 255]);
+            }
+        }
+        // 光标位于 L 形内部，外接框矩形度不足 0.90 必须被拒绝
+        let detected =
+            detect_visual_card_region_at_point(&img, (90, 140), RectI::new(0, 0, 300, 240));
+        assert!(
+            detected.is_none(),
+            "L-shape contour must be rejected by rectangularity >= 0.90 gate, got {detected:?}"
+        );
     }
 
     #[test]

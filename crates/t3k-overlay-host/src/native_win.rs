@@ -368,18 +368,29 @@ pub fn apply_display_affinity(hwnd: HWND, exclude_from_capture: bool) {
     }
 }
 
-pub fn query_virtual_screen_avoidance_rect() -> RectI {
-    unsafe {
-        let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
-        let vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
-        let vw = GetSystemMetrics(SM_CXVIRTUALSCREEN).max(800);
-        let vh = GetSystemMetrics(SM_CYVIRTUALSCREEN).max(600);
-        // FocusAssistAvoidance: 物理尺寸缩减 1px 打破 Windows 专注助手全屏独占判定
-        RectI::new(vx, vy, vx + (vw - 1).max(320), vy + (vh - 1).max(240))
-    }
+/// 纯函数：将完整物理虚拟桌面矩形各缩减 1px，打破 Windows 专注助手全屏独占判定。
+#[inline]
+pub fn apply_focus_assist_avoidance_rect(full_rect: RectI) -> RectI {
+    let vw = full_rect.width().max(800);
+    let vh = full_rect.height().max(600);
+    RectI::new(
+        full_rect.left,
+        full_rect.top,
+        full_rect.left + (vw - 1).max(320),
+        full_rect.top + (vh - 1).max(240),
+    )
 }
 
+/// 查询完整物理虚拟桌面边界（零 1px 缩减，供冻屏抓屏、`Ctrl+A` 全选与多屏拓扑作为唯一真相源）。
 #[allow(dead_code)]
+pub fn full_virtual_screen_rect() -> RectI {
+    query_virtual_screen_full_rect()
+}
+
+pub fn query_virtual_screen_avoidance_rect() -> RectI {
+    apply_focus_assist_avoidance_rect(query_virtual_screen_full_rect())
+}
+
 pub fn query_virtual_screen_full_rect() -> RectI {
     unsafe {
         let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
@@ -1552,9 +1563,11 @@ pub fn compute_effective_ui_scale_from_metrics(
     (dpi_scale * user_auto_scale).clamp(0.85, 6.0)
 }
 
-/// 按显示器句柄计算全栈 `effectiveUiScale`（自动联动显示器逻辑分辨率、DPI 与系统 `TextScaleFactor`）。
-// dpi-ssot: P3 native_win::compute_effective_ui_scale_for_monitor SSOT
-pub fn compute_effective_ui_scale_for_monitor(monitor: HMONITOR) -> f32 {
+/// 单次查询目标物理显示器的 `(physical_dpi_scale, effective_ui_scale)` 缩放对：
+/// - `physical_dpi_scale`: 严格等于 `GetDpiForMonitor / 96.0`（`dp` 尺寸换算唯一真相源，不含文本放大/自动增益）；
+/// - `effective_ui_scale`: `physical_dpi_scale * max(displayAutoScale, textScale)` 或用户缩放（供 HUD/工具栏排版）。
+// dpi-ssot: P3 native_win::compute_monitor_scale_pair SSOT
+pub fn compute_monitor_scale_pair(monitor: HMONITOR) -> (f32, f32) {
     let mut phys_w = unsafe { GetSystemMetrics(SM_CXSCREEN) }.max(1);
     let mut phys_h = unsafe { GetSystemMetrics(SM_CYSCREEN) }.max(1);
     let mut info = MONITORINFO {
@@ -1574,13 +1587,37 @@ pub fn compute_effective_ui_scale_for_monitor(monitor: HMONITOR) -> f32 {
         dpi_x = unsafe { GetDpiForSystem() }.max(96);
     }
 
+    let physical_dpi_scale = (dpi_x.max(96) as f32 / 96.0).clamp(1.0, 5.0);
     let text_scale = OverlayThemeHub::global().capabilities().text_scale_factor;
     let cfg = load_sandbox_config();
     let ui_scale_pref = cfg
         .get("general")
         .and_then(|g| g.get("uiScale"))
         .and_then(|v| v.as_str());
-    compute_effective_ui_scale_from_metrics(phys_w, phys_h, dpi_x, text_scale, ui_scale_pref)
+    let effective_ui_scale =
+        compute_effective_ui_scale_from_metrics(phys_w, phys_h, dpi_x, text_scale, ui_scale_pref);
+    (physical_dpi_scale, effective_ui_scale)
+}
+
+/// 仅查询显示器真实物理 DPI 缩放倍率 (`GetDpiForMonitor / 96.0`，严禁混入文本放大倍率)。
+// dpi-ssot: P3 native_win::compute_physical_dpi_scale_for_monitor SSOT
+#[allow(dead_code)]
+pub fn compute_physical_dpi_scale_for_monitor(monitor: HMONITOR) -> f32 {
+    compute_monitor_scale_pair(monitor).0
+}
+
+/// 按物理屏幕坐标点查询所在显示器真实物理 DPI 缩放倍率（供 SizeHUD `dp` 换算）。
+// dpi-ssot: P3 native_win::compute_physical_dpi_scale_for_point SSOT
+#[allow(dead_code)]
+pub fn compute_physical_dpi_scale_for_point(pt: (i32, i32)) -> f32 {
+    let mon = unsafe { MonitorFromPoint(POINT { x: pt.0, y: pt.1 }, MONITOR_DEFAULTTONEAREST) };
+    compute_physical_dpi_scale_for_monitor(mon)
+}
+
+/// 按显示器句柄计算全栈 `effectiveUiScale`（自动联动显示器逻辑分辨率、DPI 与系统 `TextScaleFactor`）。
+// dpi-ssot: P3 native_win::compute_effective_ui_scale_for_monitor SSOT
+pub fn compute_effective_ui_scale_for_monitor(monitor: HMONITOR) -> f32 {
+    compute_monitor_scale_pair(monitor).1
 }
 
 /// 按窗口句柄计算全栈 `effectiveUiScale`（`None` 或无效句柄时回退主显示器）。
@@ -2009,5 +2046,15 @@ mod tests {
             resolve_safe_display_affinity(true, false, 22631),
             WDA_EXCLUDEFROMCAPTURE
         );
+    }
+
+    #[test]
+    fn focus_assist_avoidance_decouples_from_full_virtual_screen_rect() {
+        let full = RectI::new(-1920, 0, 2560, 1440);
+        let avoid = apply_focus_assist_avoidance_rect(full);
+        assert_eq!(avoid.left, -1920);
+        assert_eq!(avoid.top, 0);
+        assert_eq!(avoid.width(), full.width() - 1);
+        assert_eq!(avoid.height(), full.height() - 1);
     }
 }
