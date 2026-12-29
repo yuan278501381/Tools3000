@@ -29,7 +29,7 @@ use t3k_graphics::{ImageBuf, RectI};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
 };
-use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, SW_SHOW, SetForegroundWindow, ShowWindow};
+use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, SW_SHOW, ShowWindow};
 
 use crate::capture::capture_overlay::{
     CaptureOverlayMultiMonitor, ModelessEditTarget, StandaloneImageSessionMeta,
@@ -59,11 +59,13 @@ use crate::native_win::{
     query_primary_work_area, resolve_capture_save_dir, write_image_to_clipboard_dib,
 };
 use crate::overlay_i18n::OverlayI18n;
-use crate::surface_host::UnifiedSurfacePresenter;
+use crate::surface_host::{UnifiedSurfacePresenter, mark_window_visible};
 
 use super::{
-    CAPTURE_PRESENTER, INTERACTION_STATE, MODELESS_PIN_ID, RECORDING_MODE_FLAG,
-    ReentrancyGuard, close_capture_overlay_with_reason, create_or_recreate_capture_hwnd,
+    CAPTURE_FLIP_DIRTY_TRACKER, CAPTURE_OVERLAY_ACTIVE, CAPTURE_PRESENTER, DCOMP_PRESENTED_ONCE,
+    INTERACTION_STATE, LAST_SPRING_TICK_MS, MODELESS_PIN_ID, NEEDS_RENDER, PENDING_DIRTY_RECT,
+    PENDING_FORCE_FULL_DIRTY, RECORDING_MODE_FLAG, ReentrancyGuard,
+    close_capture_overlay_with_reason, create_or_recreate_capture_hwnd,
     ensure_capture_class_registered, render_capture_overlay_frame, sync_capture_ime_state,
     sync_shortcut_hint_for_current_state,
 };
@@ -162,6 +164,12 @@ fn launch_modeless_overlay_session(
     let topology = enumerate_monitor_topology(bounds);
 
     let cap_hwnd = create_or_recreate_capture_hwnd(hinst, bounds, false)?;
+    DCOMP_PRESENTED_ONCE.with(|c| c.set(false));
+    CAPTURE_FLIP_DIRTY_TRACKER.with(|t| t.borrow_mut().reset());
+    NEEDS_RENDER.store(false, Ordering::Release);
+    PENDING_FORCE_FULL_DIRTY.with(|c| c.set(false));
+    PENDING_DIRTY_RECT.with(|c| *c.borrow_mut() = None);
+    crate::capture::live_window::scene_render::clear_toolbar_layout_cache();
     CAPTURE_PRESENTER.with(|c| {
         *c.borrow_mut() = Some(UnifiedSurfacePresenter::Layered(LayeredPresenter::new(
             cap_hwnd,
@@ -192,20 +200,31 @@ fn launch_modeless_overlay_session(
             guard.loupe_toast_until_ms = now_epoch_ms() + 2400;
         }
     }
+    CAPTURE_OVERLAY_ACTIVE.store(true, Ordering::Release);
 
     INTERACTION_STATE.with(|s| {
         *s.borrow_mut() = CaptureInteractionState::default();
     });
+    LAST_SPRING_TICK_MS.with(|c| c.set(now_epoch_ms()));
 
     render_capture_overlay_frame();
-    sync_shortcut_hint_for_current_state();
     sync_capture_ime_state(cap_hwnd, false, true);
     super::sync_render_timer(cap_hwnd);
 
+    mark_window_visible(
+        "capture_overlay",
+        cap_hwnd,
+        bounds.width(),
+        bounds.height(),
+        0,
+        now_epoch_ms(),
+    );
+
     unsafe {
         let _ = ShowWindow(cap_hwnd, SW_SHOW);
-        let _ = SetForegroundWindow(cap_hwnd);
     }
+    let _ = crate::native_win::claim_modal_overlay_foreground(cap_hwnd);
+    sync_shortcut_hint_for_current_state();
     Ok(())
 }
 
@@ -240,7 +259,7 @@ pub fn begin_modeless_pin_edit_from_pin_id(
         } else {
             (payload.base_canvas_rect, false)
         };
-        return launch_modeless_overlay_session(
+        let launch_res = launch_modeless_overlay_session(
             ModelessEditTarget::Pin(pin_id),
             canvas_rect,
             payload.clean_base_image,
@@ -248,6 +267,10 @@ pub fn begin_modeless_pin_edit_from_pin_id(
             use_long,
             Some(toast),
         );
+        if launch_res.is_err() && pin_id != 0 {
+            cancel_modeless_pin_edit(pin_id);
+        }
+        return launch_res;
     }
     // 回退路径：无贴图注册项时使用调用方传入的图与矩形
     let rect = fallback_rect.ok_or_else(|| format!("pin {pin_id} not found"))?;

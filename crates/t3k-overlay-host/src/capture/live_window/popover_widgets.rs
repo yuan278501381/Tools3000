@@ -1025,6 +1025,9 @@ pub fn clear_capture_frosted_backdrop() {
     CACHED_ROUNDED_HOLE_LAYER.with(|cell| {
         *cell.borrow_mut() = None;
     });
+    ACCENT_ICON_CACHE.with(|cell| {
+        cell.borrow_mut().clear();
+    });
 }
 
 /// 绘制像素对齐的水平微晶分隔线。

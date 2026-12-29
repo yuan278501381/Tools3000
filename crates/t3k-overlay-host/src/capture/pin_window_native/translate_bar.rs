@@ -638,11 +638,10 @@ pub(crate) fn sync_pin_translate_bar_window_fast_batch_ctx(
         );
         return Ok(());
     }
-    let ui_scale = compute_effective_ui_scale_for_point((
-        inst.rect.left + inst.rect.width() / 2,
-        inst.rect.bottom,
-    ))
-    .clamp(1.0, 2.5);
+    let ui_scale = ctx.resolve_ui_scale_cached(
+        (inst.rect.left + inst.rect.width() / 2, inst.rect.bottom),
+        work_override,
+    );
     let bar_w = (340.0 * ui_scale).round() as i32;
     let bar_h = (BAR_HEIGHT_DIP * ui_scale).round() as i32;
     let rect = compute_translate_bar_placement(inst, bar_w, bar_h, ui_scale, work_override);
@@ -655,6 +654,7 @@ pub(crate) fn sync_pin_translate_bar_window_fast_batch_ctx(
         false,
         false,
         inst.pin_id,
+        inst.hwnd_raw,
     )?;
 
     unsafe {

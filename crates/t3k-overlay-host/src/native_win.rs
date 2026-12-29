@@ -521,7 +521,22 @@ pub fn ensure_layered_popup_window_ex(
         let h = HWND(*existing as *mut c_void);
         let owner_tid = unsafe { GetWindowThreadProcessId(h, None) };
         if unsafe { IsWindow(Some(h)).as_bool() } && owner_tid == cur_tid {
-            h
+            // 若是账本批量恢复阶段创建的轻量 WS_CHILD 延迟占位子窗，则在首次异步 D2D 上屏前无缝升级为标准顶层 WS_POPUP 浮窗
+            let cur_style = unsafe {
+                windows::Win32::UI::WindowsAndMessaging::GetWindowLongW(
+                    h,
+                    windows::Win32::UI::WindowsAndMessaging::GWL_STYLE,
+                ) as u32
+            };
+            if (cur_style & windows::Win32::UI::WindowsAndMessaging::WS_CHILD.0) != 0 {
+                unsafe {
+                    let _ = DestroyWindow(h);
+                }
+                *existing = 0;
+                HWND::default()
+            } else {
+                h
+            }
         } else {
             *existing = 0;
             HWND::default()

@@ -492,14 +492,22 @@ pub fn resolve_capture_cursor_kind(
                 if !in_selection && handle == SelectionHandle::Body {
                     // 选区外部仅放行伸出选区边缘的缩放/端点控点
                 } else {
-                    if matches!(sel_elem.tool, MarkupTool::Text | MarkupTool::CurvedText)
-                        && handle == SelectionHandle::Body
-                    {
-                        return if ov.inline_text_edit.is_some() {
-                            CaptureCursorKind::IBeam
-                        } else {
-                            CaptureCursorKind::SizeAll
-                        };
+                    if matches!(sel_elem.tool, MarkupTool::Text | MarkupTool::CurvedText) {
+                        let editing_this = ov
+                            .inline_text_edit
+                            .as_ref()
+                            .is_some_and(|ie| ie.element_id == sel_elem.id);
+                        if handle == SelectionHandle::Body
+                            || (editing_this
+                                && sel_elem.text.is_empty()
+                                && handle == SelectionHandle::LeftTop)
+                        {
+                            return if editing_this {
+                                CaptureCursorKind::IBeam
+                            } else {
+                                CaptureCursorKind::SizeAll
+                            };
+                        }
                     }
                     // 对箭头/线段端点控点展示精准十字定位（修复原误变 SizeAll 的缺陷）
                     if matches!(
@@ -524,28 +532,37 @@ pub fn resolve_capture_cursor_kind(
                 && let Some(hit) = hit_test_elements(ov.document.elements(), local_pt, hit_rad)
             {
                 let hovered_elem = ov.document.elements().iter().find(|e| e.id == hit.element_id);
-                if hovered_elem
-                    .is_some_and(|e| matches!(e.tool, MarkupTool::Text | MarkupTool::CurvedText))
-                    && hit.handle == SelectionHandle::Body
-                {
-                    return CaptureCursorKind::IBeam;
+                // 未选中的纯圆形序号徽章没有可见 8 向方形角点，悬停在其外接正方形空白角点时忽略假角点命中
+                let is_unselected_circle_number_corner = hovered_elem.is_some_and(|e| {
+                    e.tool == MarkupTool::Number
+                        && !e.has_leader_arrow
+                        && ov.selected_element_id != Some(e.id)
+                        && hit.handle != SelectionHandle::Body
+                });
+                if !is_unselected_circle_number_corner {
+                    if hovered_elem
+                        .is_some_and(|e| matches!(e.tool, MarkupTool::Text | MarkupTool::CurvedText))
+                        && hit.handle == SelectionHandle::Body
+                    {
+                        return CaptureCursorKind::IBeam;
+                    }
+                    if hovered_elem.is_some_and(|e| {
+                        matches!(
+                            e.tool,
+                            MarkupTool::Arrow
+                                | MarkupTool::CurvedArrow
+                                | MarkupTool::Line
+                                | MarkupTool::DashedLine
+                        )
+                    }) {
+                        return if hit.handle == SelectionHandle::Body {
+                            CaptureCursorKind::SizeAll
+                        } else {
+                            CaptureCursorKind::Cross
+                        };
+                    }
+                    return cursor_for_selection_handle(hit.handle);
                 }
-                if hovered_elem.is_some_and(|e| {
-                    matches!(
-                        e.tool,
-                        MarkupTool::Arrow
-                            | MarkupTool::CurvedArrow
-                            | MarkupTool::Line
-                            | MarkupTool::DashedLine
-                    )
-                }) {
-                    return if hit.handle == SelectionHandle::Body {
-                        CaptureCursorKind::SizeAll
-                    } else {
-                        CaptureCursorKind::Cross
-                    };
-                }
-                return cursor_for_selection_handle(hit.handle);
             }
         }
 
