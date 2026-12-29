@@ -432,7 +432,7 @@ fn resolve_feedback_data_dir(explicit: Option<&Path>) -> Option<PathBuf> {
             return Some(PathBuf::from(v));
         }
     }
-    std::env::var_os("APPDATA").map(|p| PathBuf::from(p).join("Tools3000"))
+    Some(t3k_system::paths::resolve_current_app_data_directory().path)
 }
 
 fn read_tail_lines_utf8(path: &Path, max_lines: usize, max_bytes: usize) -> String {
@@ -693,8 +693,11 @@ pub fn collect_real_environment_snapshot() -> Value {
     let mut ram_avail_mb = 0u64;
     let mut memory_load_pct = 0u32;
     let mut system_dpi = 96u32;
+    #[allow(unused_assignments)]
     let mut monitor_count = 1i32;
+    #[allow(unused_assignments)]
     let mut screen_width = 0i32;
+    #[allow(unused_assignments)]
     let mut screen_height = 0i32;
 
     #[cfg(windows)]
@@ -880,7 +883,12 @@ pub fn collect_decoded_attachments(input: &FeedbackSubmissionInput) -> Vec<Decod
     let mut out = Vec::new();
     let mut total_bytes = 0usize;
 
-    let mut push_one = |name: &str, kind_hint: &str, uri: &str, duration_sec: f64| {
+    let push_one = |out: &mut Vec<DecodedFeedbackAttachment>,
+                    total_bytes: &mut usize,
+                    name: &str,
+                    kind_hint: &str,
+                    uri: &str,
+                    duration_sec: f64| {
         if out.len() >= MAX_ATTACHMENT_COUNT || uri.trim().is_empty() {
             return;
         }
@@ -903,7 +911,7 @@ pub fn collect_decoded_attachments(input: &FeedbackSubmissionInput) -> Vec<Decod
         } else {
             kind_hint.trim().to_string()
         };
-        total_bytes += bytes.len();
+        *total_bytes += bytes.len();
         out.push(DecodedFeedbackAttachment {
             zip_entry_name,
             display_name,
@@ -916,10 +924,24 @@ pub fn collect_decoded_attachments(input: &FeedbackSubmissionInput) -> Vec<Decod
     };
 
     for item in &input.screenshots {
-        push_one(&item.name, &item.kind, &item.data_uri, item.duration_sec);
+        push_one(
+            &mut out,
+            &mut total_bytes,
+            &item.name,
+            &item.kind,
+            &item.data_uri,
+            item.duration_sec,
+        );
     }
     if out.is_empty() && !input.screenshot_data_uri.trim().is_empty() {
-        push_one("screenshot.png", "image", &input.screenshot_data_uri, 0.0);
+        push_one(
+            &mut out,
+            &mut total_bytes,
+            "screenshot.png",
+            "image",
+            &input.screenshot_data_uri,
+            0.0,
+        );
     }
     out
 }

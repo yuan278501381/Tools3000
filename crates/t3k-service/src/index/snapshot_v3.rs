@@ -759,13 +759,15 @@ pub fn save_snapshot_v3(
     })
 }
 
+pub type ExportedVolumeMeta = (usize, u64, u64);
+
 /// 零克隆逐卷顺序写出 `EASYDB03` 快照（单次仅持有一卷短暂读锁，彻底消除多卷克隆翻倍爆内存！）。
 ///
 /// 返回 `(DbHeaderV3, Vec<(dir_index, exported_generation, exported_usn)>)`，便于调用方立即热切新只读 mmap 基线。
 pub fn save_snapshot_v3_from_volumes(
     db_path: &Path,
     volumes: &[Arc<VolumeIndex>],
-) -> Result<(DbHeaderV3, Vec<(usize, u64, u64)>), String> {
+) -> Result<(DbHeaderV3, Vec<ExportedVolumeMeta>), String> {
     let mut exported_meta: Vec<(usize, u64, u64)> = Vec::with_capacity(volumes.len());
     let header = save_snapshot_v3_streaming_impl(db_path, volumes.len(), |idx, writer, cursor| {
         let vol = &volumes[idx];

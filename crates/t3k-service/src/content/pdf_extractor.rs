@@ -405,9 +405,9 @@ where
                     };
                     let cur_code = start_code + (offset as u64);
                     let width = start_bytes.len();
-                    for b_idx in 0..width {
+                    for (b_idx, slot) in code_vec.iter_mut().enumerate().take(width) {
                         let shift = (width - 1 - b_idx) * 8;
-                        code_vec[b_idx] = ((cur_code >> shift) & 0xFF) as u8;
+                        *slot = ((cur_code >> shift) & 0xFF) as u8;
                     }
                     out_cmap.insert_code(&code_vec, decode_utf16_be_bytes(&item_dst));
                 }
@@ -429,9 +429,9 @@ where
                 let mut code_vec = vec![0u8; width];
                 for offset in 0..count {
                     let cur_code = start_code + (offset as u64);
-                    for b_idx in 0..width {
+                    for (b_idx, slot) in code_vec.iter_mut().enumerate().take(width) {
                         let shift = (width - 1 - b_idx) * 8;
-                        code_vec[b_idx] = ((cur_code >> shift) & 0xFF) as u8;
+                        *slot = ((cur_code >> shift) & 0xFF) as u8;
                     }
                     let mut mapped = base_str.clone();
                     increment_unicode_string(&mut mapped, offset);
@@ -486,8 +486,8 @@ where
     let cols64 = columns as u64;
     let colors64 = colors as u64;
     let bpc64 = bpc as u64;
-    let bpp = ((colors64 * bpc64 + 7) / 8).max(1) as usize;
-    let row_bytes64 = (cols64 * colors64 * bpc64 + 7) / 8;
+    let bpp = (colors64 * bpc64).div_ceil(8).max(1) as usize;
+    let row_bytes64 = (cols64 * colors64 * bpc64).div_ceil(8);
     if row_bytes64 == 0 || row_bytes64 > 1024 * 1024 {
         return raw.to_vec();
     }
@@ -554,7 +554,7 @@ where
         return raw.to_vec();
     }
 
-    let row_bytes64 = ((columns as u64) * (colors as u64) * (bpc as u64) + 7) / 8;
+    let row_bytes64 = ((columns as u64) * (colors as u64) * (bpc as u64)).div_ceil(8);
     if row_bytes64 == 0 || row_bytes64 > 1024 * 1024 {
         return raw.to_vec();
     }

@@ -26,6 +26,7 @@ use super::super::runtime_wiring::{P1RuntimeCoordinator, monotonic_ms};
 #[derive(Debug, Clone, Copy, Default)]
 struct OrbRectState {
     visible: bool,
+    #[allow(dead_code)]
     hwnd: usize,
     left: i32,
     top: i32,
@@ -586,7 +587,8 @@ pub(crate) fn try_read_native_edit_selection_direct() -> Option<String> {
     SelectionTranslatePolicy::has_meaningful_selection_text(&sel).then_some(sel)
 }
 
-/// 供快捷短语 `#522` 无损粘贴管线使用的全格式剪贴板快照。
+/// 供快捷短语 `#522` 无损粘贴管线使用的全格式剪贴板快照（保留供兼容回退与单测）。
+#[allow(dead_code)]
 pub(crate) enum ExpanderClipboardSnapshot {
     Empty,
     ImagePng(Vec<u8>),
@@ -594,6 +596,7 @@ pub(crate) enum ExpanderClipboardSnapshot {
     Text(String),
 }
 
+#[allow(dead_code)]
 pub(crate) fn backup_clipboard_snapshot_for_expander(
     coord_mgr: &t3k_clipboard::ClipboardManager,
 ) -> Option<ExpanderClipboardSnapshot> {
@@ -616,6 +619,7 @@ pub(crate) fn backup_clipboard_snapshot_for_expander(
     Some(snap)
 }
 
+#[allow(dead_code)]
 pub(crate) fn restore_clipboard_snapshot_for_expander(
     coord_mgr: &t3k_clipboard::ClipboardManager,
     snap: ExpanderClipboardSnapshot,

@@ -14,6 +14,7 @@
 #[path = "paste_queue_render.rs"]
 mod pq_render;
 
+#[allow(unused_imports)]
 pub use pq_render::{
     PasteQueueDisplayConfig, PasteQueueRenderExtras, build_paste_queue_lines,
     render_paste_queue_scene_d2d, render_paste_queue_scene_ext_d2d,
@@ -24,7 +25,7 @@ use std::mem::size_of;
 use std::sync::{Mutex, OnceLock};
 
 use t3k_graphics::{
-    ColorF, FloatingOverlayStyle, GlassBackdropContext, PointF, RectF, RectI,
+    ColorF, FloatingOverlayStyle, GlassBackdropContext, RectF, RectI,
     ShortcutHintMetrics, ThemePalette, VectorIconId,
 };
 use t3k_logging::t3k_warn;
@@ -50,7 +51,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, DispatchMessageW, GetCursorPos, HWND_TOPMOST, IDC_ARROW, IsWindow, KillTimer,
     MA_NOACTIVATE, MNC_CLOSE, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE,
     PeekMessageW, PostQuitMessage, QS_ALLINPUT, SC_CONTEXTHELP, SC_KEYMENU, SWP_NOACTIVATE,
-    SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SetTimer, SetWindowPos, TranslateMessage,
+    SWP_NOOWNERZORDER, SWP_NOSIZE, SetTimer, SetWindowPos, TranslateMessage,
     WM_CANCELMODE, WM_CAPTURECHANGED, WM_CLOSE, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_HELP,
     WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MENUCHAR, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
     WM_QUIT, WM_SETCURSOR, WM_SYSCOMMAND, WM_TIMER,
@@ -65,9 +66,9 @@ use crate::native_win::{
 };
 use crate::overlay_i18n::OverlayI18n;
 use crate::overlays::shared_ui::{
-    clamp_popup_rect_to_work_area, draw_dwrite_text, draw_glass_capsule_d2d, draw_rounded_rect,
-    fill_ellipse, fill_rounded_rect, overlay_effective_scale, overlay_effective_scale_for_point,
-    overlay_text_format, query_monitor_work_area_at_point, resolve_wcag_accessible_fg, rtl_rect,
+    clamp_popup_rect_to_work_area, draw_dwrite_text, draw_rounded_rect, fill_rounded_rect,
+    overlay_effective_scale, overlay_effective_scale_for_point, overlay_text_format,
+    query_monitor_work_area_at_point, rtl_rect,
 };
 use crate::render::d2d::{SharedGraphics, TextAlign, TextParaAlign, TextWeight, rect_f, rounded_rect};
 use crate::theme_sync::OverlayThemeHub;
@@ -1220,16 +1221,10 @@ unsafe extern "system" fn paste_queue_wnd_proc(
         }
         WM_SETCURSOR => {
             let mut cursor_kind = NativeCursorKind::Arrow;
-            let mut dpi_scale = 1.0f32;
             let mut pt = POINT::default();
             if unsafe { GetCursorPos(&mut pt).is_ok() && ScreenToClient(hwnd, &mut pt).as_bool() }
                 && let Ok(g) = global_paste_queue_overlay().lock()
             {
-                dpi_scale = if g.dpi_scale > 0.5 {
-                    g.dpi_scale
-                } else {
-                    overlay_effective_scale(Some(hwnd))
-                };
                 if g.dragging {
                     cursor_kind = NativeCursorKind::Grabbing;
                 } else {
@@ -1258,7 +1253,7 @@ unsafe extern "system" fn paste_queue_wnd_proc(
                     }
                 }
             }
-            apply_native_cursor(cursor_kind, dpi_scale);
+            apply_native_cursor(hwnd, cursor_kind);
             LRESULT(1)
         }
         WM_MOUSEMOVE => {
@@ -1358,7 +1353,6 @@ unsafe extern "system" fn paste_queue_wnd_proc(
             let _ = unsafe { GetCursorPos(&mut cursor) };
             let mut want_button_capture = false;
             let mut start_drag_pump = false;
-            let mut drag_dpi = 1.0f32;
             {
                 if let Ok(mut g) = global_paste_queue_overlay().lock() {
                     let hit = g.hit_test(x, y);
@@ -1375,11 +1369,6 @@ unsafe extern "system" fn paste_queue_wnd_proc(
                         g.pressed_button = PasteQueueButtonId::None;
                         g.drag_start_cursor = (cursor.x, cursor.y);
                         g.drag_start_rect = g.rect;
-                        drag_dpi = if g.dpi_scale > 0.5 {
-                            g.dpi_scale
-                        } else {
-                            overlay_effective_scale(Some(hwnd))
-                        };
                         start_drag_pump = true;
                     }
                 }
@@ -1392,7 +1381,7 @@ unsafe extern "system" fn paste_queue_wnd_proc(
                 unsafe {
                     SetCapture(hwnd);
                 }
-                apply_native_cursor(NativeCursorKind::Grabbing, drag_dpi);
+                apply_native_cursor(hwnd, NativeCursorKind::Grabbing);
                 // P0-PQ-1: 针对 WS_EX_NOACTIVATE 非前景胶囊的原生可靠拖拽泵（1:1 对齐 main:1105-1164）：
                 // 循环期间绝不持有 global_paste_queue_overlay() 锁，杜绝 DispatchMessageW/ReleaseCapture 重入死锁。
                 if !cfg!(test) {
@@ -1408,7 +1397,7 @@ unsafe extern "system" fn paste_queue_wnd_proc(
                         if unsafe { (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) == 0 } {
                             break;
                         }
-                        apply_native_cursor(NativeCursorKind::Grabbing, drag_dpi);
+                        apply_native_cursor(hwnd, NativeCursorKind::Grabbing);
                         let mut stop_loop = false;
                         while unsafe {
                             PeekMessageW(&mut drag_msg, None, 0, 0, PM_REMOVE).as_bool()

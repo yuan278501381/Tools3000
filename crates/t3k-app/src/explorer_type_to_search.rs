@@ -677,7 +677,7 @@ mod tests {
 
     #[test]
     fn default_setting_is_disabled_and_starter_chars_match_policy() {
-        assert!(!DEFAULT_EXPLORER_TYPE_TO_SEARCH_ENABLED);
+        const { assert!(!DEFAULT_EXPLORER_TYPE_TO_SEARCH_ENABLED) };
         assert_eq!(resolve_explorer_direct_type_starter_char(VK_SPACE, false, false), None);
         assert_eq!(resolve_explorer_direct_type_starter_char(VK_PROCESSKEY, false, false), None);
         assert_eq!(resolve_explorer_direct_type_starter_char(VK_KEY_A, false, false), Some('a'));

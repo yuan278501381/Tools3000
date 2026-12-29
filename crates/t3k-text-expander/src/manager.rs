@@ -174,6 +174,15 @@ impl TextExpanderManager {
     }
 
     pub fn update_settings(&self, params: &Value) -> Value {
+        self.apply_settings_internal(params, true)
+    }
+
+    /// 由 `ConfigStore` 反向同步设置至内存态（不回写 `settings_persist_hook`，杜绝配置变更回路重入）。
+    pub fn sync_settings_from_config(&self, params: &Value) -> Value {
+        self.apply_settings_internal(params, false)
+    }
+
+    fn apply_settings_internal(&self, params: &Value, notify_persist: bool) -> Value {
         let Some(obj) = params.as_object() else {
             return json!({ "success": false, "error": "invalid_params" });
         };
@@ -213,13 +222,15 @@ impl TextExpanderManager {
             "excludedProcesses": guard.settings.excluded_processes,
         });
         drop(guard);
-        if let Some(hook) = self
-            .settings_persist_hook
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone()
-        {
-            hook(&snapshot);
+        if notify_persist {
+            let persist_hook = self
+                .settings_persist_hook
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone();
+            if let Some(hook) = persist_hook {
+                hook(&snapshot);
+            }
         }
         json!({
             "success": true,

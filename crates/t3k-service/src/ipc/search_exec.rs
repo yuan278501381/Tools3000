@@ -1417,8 +1417,8 @@ where
     let deferred_queue = DeferredHeavyIndexQueue::default();
     let next_idx = AtomicUsize::new(0);
     let hit_count = AtomicUsize::new(0);
-    let matched_rows: Mutex<Vec<(ViewportSlotHit, ContentCandidate, i32, i32, usize, Value)>> =
-        Mutex::new(Vec::new());
+    type MatchedViewportContentRow = (ViewportSlotHit, ContentCandidate, i32, i32, usize, Value);
+    let matched_rows: Mutex<Vec<MatchedViewportContentRow>> = Mutex::new(Vec::new());
 
     {
         let run_worker = || {
@@ -1459,7 +1459,7 @@ where
                         }
                     } else if deferred_queue.approx_size() >= MAX_DEFERRED_HEAVY_QUEUE_BACKPRESSURE
                     {
-                        let Some(_permit) = bulkhead.acquire_or_stop(|| should_stop()) else {
+                        let Some(_permit) = bulkhead.acquire_or_stop(should_stop) else {
                             break;
                         };
                         if let Some(d_idx) = deferred_queue.try_pop() {
@@ -1483,7 +1483,7 @@ where
             }
 
             while !should_stop() && deferred_queue.approx_size() > 0 {
-                let Some(_permit) = bulkhead.acquire_or_stop(|| should_stop()) else {
+                let Some(_permit) = bulkhead.acquire_or_stop(should_stop) else {
                     break;
                 };
                 let Some(d_idx) = deferred_queue.try_pop() else {
@@ -1498,7 +1498,7 @@ where
         } else {
             std::thread::scope(|scope| {
                 for _ in 0..num_workers {
-                    scope.spawn(|| run_worker());
+                    scope.spawn(run_worker);
                 }
             });
         }
@@ -1761,7 +1761,7 @@ where
                         }
                     } else if deferred_queue.approx_size() >= MAX_DEFERRED_HEAVY_QUEUE_BACKPRESSURE
                     {
-                        let Some(_permit) = bulkhead.acquire_or_stop(|| should_stop()) else {
+                        let Some(_permit) = bulkhead.acquire_or_stop(should_stop) else {
                             break;
                         };
                         if let Some(d_idx) = deferred_queue.try_pop() {
@@ -1789,7 +1789,7 @@ where
                 && next_cursor.load(Ordering::Acquire) >= total_cands
                 && deferred_queue.approx_size() > 0
             {
-                let Some(_permit) = bulkhead.acquire_or_stop(|| should_stop()) else {
+                let Some(_permit) = bulkhead.acquire_or_stop(should_stop) else {
                     break;
                 };
                 let Some(d_idx) = deferred_queue.try_pop() else {
@@ -1804,7 +1804,7 @@ where
         } else {
             std::thread::scope(|scope| {
                 for _ in 0..num_workers {
-                    scope.spawn(|| run_worker());
+                    scope.spawn(run_worker);
                 }
             });
         }

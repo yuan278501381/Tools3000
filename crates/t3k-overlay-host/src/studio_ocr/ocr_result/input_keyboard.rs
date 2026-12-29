@@ -1067,12 +1067,10 @@ pub(crate) fn handle_key_down(win: &mut OcrResultWindow, vk: VIRTUAL_KEY) {
                 let _ = win.render_workbench_window();
             }
         }
-        VK_RETURN => {
-            if win.has_caret {
-                let _ = workbench_pane::handle_text_char(win, "\n");
-                if win.visible {
-                    let _ = win.render_workbench_window();
-                }
+        VK_RETURN if win.has_caret => {
+            let _ = workbench_pane::handle_text_char(win, "\n");
+            if win.visible {
+                let _ = win.render_workbench_window();
             }
         }
         _ => {}

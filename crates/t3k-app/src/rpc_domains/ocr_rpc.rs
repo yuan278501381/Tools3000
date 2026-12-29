@@ -871,6 +871,67 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
         Ok(res)
     })?;
 
+    // 16. ocr.saveResultWindowGeometry -> 持久化 OCR 结果窗 DIP 尺寸与跨屏相对位置
+    let cfg_geo = root.config();
+    root.register_host_fn("ocr.saveResultWindowGeometry", move |req| {
+        let p = &req.payload;
+        if p.get("hasSize").and_then(Value::as_bool).unwrap_or(false) {
+            if let Some(w) = p.get("widthDip").and_then(Value::as_i64)
+                && w >= 420
+            {
+                let _ = cfg_geo.set_value("/ocr/resultWindowWidthDip", json!(w));
+            }
+            if let Some(h) = p.get("heightDip").and_then(Value::as_i64)
+                && h >= 280
+            {
+                let _ = cfg_geo.set_value("/ocr/resultWindowHeightDip", json!(h));
+            }
+        }
+        if p.get("hasPosition").and_then(Value::as_bool).unwrap_or(false) {
+            let _ = cfg_geo.set_value("/ocr/resultWindowPosValid", json!(true));
+            if let Some(xr) = p.get("posXRatio").and_then(Value::as_f64) {
+                let _ = cfg_geo.set_value("/ocr/resultWindowPosXRatio", json!(xr));
+            }
+            if let Some(yr) = p.get("posYRatio").and_then(Value::as_f64) {
+                let _ = cfg_geo.set_value("/ocr/resultWindowPosYRatio", json!(yr));
+            }
+            if let Some(mon) = p.get("monitorDevice").and_then(Value::as_str) {
+                let _ = cfg_geo.set_value("/ocr/resultWindowMonitor", json!(mon));
+            }
+        }
+        Ok(json!({ "ok": true }))
+    })?;
+
+    // 17. ocr.saveResultViewMode -> 持久化 OCR 结果窗视图模式 (inplace / split / text)
+    let cfg_vm = root.config();
+    root.register_host_fn("ocr.saveResultViewMode", move |req| {
+        let mode = req
+            .payload
+            .get("viewMode")
+            .and_then(Value::as_str)
+            .unwrap_or("inplace")
+            .trim()
+            .to_ascii_lowercase();
+        let canonical = match mode.as_str() {
+            "split" | "text" | "inplace" => mode,
+            _ => "inplace".to_string(),
+        };
+        let _ = cfg_vm.set_value("/ocr/resultViewMode", json!(canonical));
+        Ok(json!({ "ok": true, "viewMode": canonical }))
+    })?;
+
+    // 18. ocr.dismissDeepGuide -> 持久化关闭 OCR 底栏离线高精度升级胶囊
+    let cfg_dg = root.config();
+    root.register_host_fn("ocr.dismissDeepGuide", move |req| {
+        let dismissed = req
+            .payload
+            .get("dismissed")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let _ = cfg_dg.set_value("/ocr/deepGuideDismissed", json!(dismissed));
+        Ok(json!({ "ok": true, "dismissed": dismissed }))
+    })?;
+
     Ok(())
 }
 

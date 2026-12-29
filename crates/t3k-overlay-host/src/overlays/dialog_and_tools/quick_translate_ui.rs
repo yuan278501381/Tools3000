@@ -14,6 +14,7 @@ pub use menus::{
     TargetMenuChoice, show_provider_popup_menu, show_source_lang_popup_menu,
     show_target_lang_popup_menu,
 };
+#[allow(unused_imports)]
 pub(super) use menus::{
     build_convert_chinese_script_payload, build_convert_chinese_script_payload_for_mode,
     is_single_lookup_word, parse_dictionary_response, selection_badge_wnd_proc,

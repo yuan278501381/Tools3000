@@ -267,6 +267,11 @@ pub struct ContentSearchPlan {
     pub case_sensitive: bool,
 }
 
+#[inline]
+fn ensure_lower_cached<'a>(cache: &'a mut Option<String>, raw: &str) -> &'a str {
+    cache.get_or_insert_with(|| raw.to_lowercase()).as_str()
+}
+
 impl SearchExpression {
     /// 解析查询表达式（支持全角冒号、引号、`<...>` 分组、`|`/`OR`、`!`、22 过滤器、7 宏与 `dupe:`/`sizedupe:`）。
     pub fn parse(query: &str, options: SearchParseOptions) -> Self {
@@ -527,12 +532,7 @@ impl SearchExpression {
         &self.normalized_query
     }
 
-    #[inline]
-fn ensure_lower_cached<'a>(cache: &'a mut Option<String>, raw: &str) -> &'a str {
-    cache.get_or_insert_with(|| raw.to_lowercase()).as_str()
-}
-
-/// 零路径拼接快速预筛（在调用 `materialize_slot` 拼完整路径前淘汰 95%+ 不匹配记录，严格 0 假阴性）。
+    /// 零路径拼接快速预筛（在调用 `materialize_slot` 拼完整路径前淘汰 95%+ 不匹配记录，严格 0 假阴性）。
     #[allow(clippy::too_many_arguments)]
     pub fn quick_prefilter_name_and_meta(
         &self,

@@ -276,6 +276,11 @@ where
     }
 }
 
+/// 便捷无参入口：按当前进程隔离环境解析数据目录（SSOT）。
+pub fn resolve_current_app_data_directory() -> ResolvedDataDir {
+    resolve_app_data_directory(&RuntimeNamespace::from_env())
+}
+
 /// 真实运行态 4 级数据目录解析入口（自动衔接 `t3k-isolation::RuntimeNamespace`）。
 pub fn resolve_app_data_directory(ns: &RuntimeNamespace) -> ResolvedDataDir {
     let exe_dir = std::env::current_exe()

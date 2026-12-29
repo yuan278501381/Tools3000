@@ -224,6 +224,7 @@ fn push_dedup_app(
     ));
 }
 
+#[allow(clippy::too_many_arguments)]
 fn scan_directory_apps_recursive(
     root: &Path,
     source_label: &str,
@@ -825,8 +826,7 @@ fn scan_app_paths_hive(
             )
         } != ERROR_SUCCESS
             || (val_type != REG_SZ && val_type != REG_EXPAND_SZ)
-            || byte_size < 2
-            || byte_size > 8192
+            || !(2..=8192).contains(&byte_size)
         {
             continue;
         }
@@ -846,7 +846,9 @@ fn scan_app_paths_hive(
             continue;
         }
         let wide_units: Vec<u16> = raw_bytes[..actual_size as usize]
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .take_while(|&u| u != 0)
             .collect();

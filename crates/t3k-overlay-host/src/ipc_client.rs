@@ -811,6 +811,9 @@ pub fn handle_inbound_envelope(env: &HostEnvelope) {
     match env.method.as_str() {
         "theme:snapshotChanged" => {
             OverlayThemeHub::global().apply_theme_snapshot_json(&env.payload);
+            crate::ipc_dispatch::push_ui_command(
+                crate::ipc_dispatch::OverlayUiCommand::HotZoneThemeRefresh,
+            );
         }
         "capabilities:changed" => {
             OverlayThemeHub::global().apply_capabilities_json(&env.payload);

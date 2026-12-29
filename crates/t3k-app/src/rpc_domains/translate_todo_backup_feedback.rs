@@ -714,12 +714,12 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
                 let detail = if !p.model.trim().is_empty() {
                     p.model.clone()
                 } else {
-                    p.name.clone()
+                    p.display_name.clone()
                 };
                 json!({
                     "id": p.id,
-                    "name": p.name,
-                    "label": p.name,
+                    "name": p.display_name,
+                    "label": p.display_name,
                     "detail": detail,
                     "model": p.model,
                     "kind": p.kind,
@@ -1173,9 +1173,11 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
                     obj.insert("sizeBytes".to_string(), json!(size));
                     match bkp_bci.inspect_local_file(&p, passphrase) {
                         Ok(summary) => {
+                            let summary_val =
+                                serde_json::to_value(&summary).unwrap_or_else(|_| json!({}));
                             obj.insert("valid".to_string(), json!(true));
-                            obj.insert("summary".to_string(), summary.clone());
-                            obj.insert("inspect".to_string(), summary);
+                            obj.insert("summary".to_string(), summary_val.clone());
+                            obj.insert("inspect".to_string(), summary_val);
                         }
                         Err(err) => {
                             obj.insert("valid".to_string(), json!(false));

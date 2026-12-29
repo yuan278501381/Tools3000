@@ -824,7 +824,7 @@ impl Md5Hasher {
             0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391,
         ];
         let mut m = [0u32; 16];
-        for (idx, chunk) in block.chunks_exact(4).enumerate() {
+        for (idx, chunk) in block.as_chunks::<4>().0.iter().enumerate() {
             m[idx] = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
         }
         let [mut a, mut b, mut c, mut d] = self.state;
@@ -935,39 +935,39 @@ fn extract_hash_properties(
         }
         return;
     }
-    if need_crc || need_md5 {
-        if let Ok(mut f) = File::open(path) {
-            let mut crc = 0xFFFF_FFFFu32;
-            let mut md5 = Md5Hasher::new();
-            let mut buf = [0u8; 64 * 1024];
-            let mut read_ok = true;
-            loop {
-                match f.read(&mut buf) {
-                    Ok(0) => break,
-                    Ok(n) => {
-                        if need_crc {
-                            crc = crc32_update(crc, &buf[..n]);
-                        }
-                        if need_md5 {
-                            md5.update(&buf[..n]);
-                        }
+    if (need_crc || need_md5)
+        && let Ok(mut f) = File::open(path)
+    {
+        let mut crc = 0xFFFF_FFFFu32;
+        let mut md5 = Md5Hasher::new();
+        let mut buf = [0u8; 64 * 1024];
+        let mut read_ok = true;
+        loop {
+            match f.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if need_crc {
+                        crc = crc32_update(crc, &buf[..n]);
                     }
-                    Err(_) => {
-                        read_ok = false;
-                        break;
+                    if need_md5 {
+                        md5.update(&buf[..n]);
                     }
+                }
+                Err(_) => {
+                    read_ok = false;
+                    break;
                 }
             }
-            if read_ok {
-                if need_crc {
-                    out.insert(
-                        "crc32".to_string(),
-                        ExtractedPropValue::text(format!("{:08x}", !crc)),
-                    );
-                }
-                if need_md5 {
-                    out.insert("md5".to_string(), ExtractedPropValue::text(md5.finalize_hex()));
-                }
+        }
+        if read_ok {
+            if need_crc {
+                out.insert(
+                    "crc32".to_string(),
+                    ExtractedPropValue::text(format!("{:08x}", !crc)),
+                );
+            }
+            if need_md5 {
+                out.insert("md5".to_string(), ExtractedPropValue::text(md5.finalize_hex()));
             }
         }
     }

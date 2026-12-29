@@ -603,11 +603,10 @@ pub(crate) mod win32_shared {
     };
     use windows::core::{PCWSTR, PWSTR};
 
-    pub use super::dopus::win32_dopus::run_dopusrt_info_xml;
-    pub use super::ipc::win32_ipc::{
-        arke_open_folder_win32, exchange_copydata_with_message_window,
-        exchange_xyplorer_script_with_placeholder, query_arke_window_state,
-        query_xyplorer_copydata,
+    pub(crate) use super::dopus::win32_dopus::run_dopusrt_info_xml;
+    pub(crate) use super::ipc::win32_ipc::{
+        arke_open_folder_win32, exchange_xyplorer_script_with_placeholder,
+        query_arke_window_state,
     };
 
     pub fn to_wide_nul(s: &str) -> Vec<u16> {
@@ -1236,7 +1235,9 @@ mod win32_impl {
                 ) && bytes.len() >= 2
                 {
                     let units: Vec<u16> = bytes
-                        .chunks_exact(2)
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
                         .map(|c| u16::from_le_bytes([c[0], c[1]]))
                         .collect();
                     let s = String::from_utf16_lossy(&units)

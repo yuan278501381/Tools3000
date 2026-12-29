@@ -31,8 +31,8 @@ fn shared_overlay_executor(
     config: &Arc<ConfigStore>,
     compliance: &Arc<ComplianceGuard>,
 ) -> Arc<WinHttpSingleEngineExecutor> {
-    static SHARED: OnceLock<Mutex<Option<(usize, Arc<WinHttpSingleEngineExecutor>)>>> =
-        OnceLock::new();
+    type SharedExecutorCache = Mutex<Option<(usize, Arc<WinHttpSingleEngineExecutor>)>>;
+    static SHARED: OnceLock<SharedExecutorCache> = OnceLock::new();
     let cfg_key = Arc::as_ptr(config) as usize;
     let lock = SHARED.get_or_init(|| Mutex::new(None));
     let mut guard = lock.lock().unwrap_or_else(|p| p.into_inner());

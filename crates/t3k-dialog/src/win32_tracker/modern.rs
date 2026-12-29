@@ -128,13 +128,13 @@ where
     let mut best_full: Option<String> = None;
     for tok in tokens {
         let norm = normalize_dir_candidate(tok);
-        if !norm.is_empty() && dir_exists(&norm) {
-            if best_full
+        if !norm.is_empty()
+            && dir_exists(&norm)
+            && best_full
                 .as_ref()
                 .is_none_or(|prev| norm.len() > prev.len())
-            {
-                best_full = Some(norm);
-            }
+        {
+            best_full = Some(norm);
         }
     }
     if best_full.is_some() {
@@ -173,6 +173,18 @@ where
     None
 }
 
+fn split_title_segments(s: &str) -> Vec<&str> {
+    let mut parts = vec![s];
+    for delim in [" - ", " | ", " — ", " · "] {
+        let mut next = Vec::with_capacity(parts.len());
+        for chunk in parts {
+            next.extend(chunk.split(delim));
+        }
+        parts = next;
+    }
+    parts
+}
+
 /// 从 RustyFiles 窗口标题中提取完整目录路径（支持盘符、UNC、`file:///`、`D:sub\dir`、`~/sub` 与盘符根）。
 pub fn extract_rustyfiles_dir_from_title(
     title: &str,
@@ -194,8 +206,8 @@ pub fn extract_rustyfiles_dir_from_title(
     let lower = trimmed.to_ascii_lowercase();
     if let Some(idx) = lower.find("file:///") {
         let tail = &trimmed[idx..];
-        let seg = tail
-            .split([" - ", " | ", " — ", " · "])
+        let seg = split_title_segments(tail)
+            .into_iter()
             .next()
             .unwrap_or(tail)
             .trim_end_matches([')', ']', '"']);
@@ -214,8 +226,8 @@ pub fn extract_rustyfiles_dir_from_title(
         let home_norm = normalize_dir_candidate(&home);
         if !home_norm.is_empty() {
             let tail = &trimmed[idx + 2..];
-            let rel = tail
-                .split([" - ", " | ", " — ", " · "])
+            let rel = split_title_segments(tail)
+                .into_iter()
                 .next()
                 .unwrap_or(tail)
                 .trim_end_matches([')', ']', '"']);
@@ -228,7 +240,7 @@ pub fn extract_rustyfiles_dir_from_title(
     }
 
     // 独立盘符根（如 "Local Disk (D:) - RustyFiles"）
-    for seg in trimmed.split([" - ", " | ", " — ", " · "]) {
+    for seg in split_title_segments(trimmed) {
         if let Some(root) = extract_drive_root_from_token(seg) {
             return Some(root);
         }
@@ -237,8 +249,8 @@ pub fn extract_rustyfiles_dir_from_title(
 }
 
 fn extract_title_leaf_hint(title: &str) -> String {
-    let first = title
-        .split([" - ", " | ", " — ", " · "])
+    let first = split_title_segments(title)
+        .into_iter()
         .next()
         .unwrap_or(title)
         .trim();
@@ -553,7 +565,7 @@ pub(crate) mod win32_modern {
                     breadcrumb_tokens.push(trimmed.to_string());
                 }
             }
-            if let Ok(name_bstr) = (unsafe { el.CurrentName() }) {
+            if let Ok(name_bstr) = unsafe { el.CurrentName() } {
                 let name = String::from_utf16_lossy(&name_bstr);
                 let dir = extract_directory_from_file_manager_text(kind, &name);
                 if !dir.is_empty() && is_directory_valid_safe(&dir, prober) {
@@ -586,7 +598,7 @@ pub(crate) mod win32_modern {
                 (unsafe { uia.CreatePropertyCondition(UIA_AutomationIdPropertyId, &aid_var) })
                 && let Ok(el) = (unsafe { root.FindFirst(TreeScope_Descendants, &cond) })
             {
-                if let Ok(name_bstr) = (unsafe { el.CurrentName() }) {
+                if let Ok(name_bstr) = unsafe { el.CurrentName() } {
                     let dir = extract_directory_from_file_manager_text(
                         FileManagerKind::OneCommander,
                         &String::from_utf16_lossy(&name_bstr),

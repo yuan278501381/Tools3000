@@ -1080,6 +1080,7 @@ fn is_line_selected_in_workbench(win: &OcrResultWindow, ocr_line_idx: usize) -> 
     false
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_char_selection_boxes(
     rt: &ID2D1RenderTarget,
     brush: &ID2D1SolidColorBrush,

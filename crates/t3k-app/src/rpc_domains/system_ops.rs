@@ -644,7 +644,7 @@ const EXPORT_LOG_MAX_TOTAL_BYTES: usize = 24 * 1024 * 1024;
 fn read_log_file_untruncated(path: &Path, is_gzip: bool) -> Option<String> {
     let raw = if is_gzip {
         let f = std::fs::File::open(path).ok()?;
-        let mut decoder = flate2::read::GzDecoder::new(f);
+        let decoder = flate2::read::GzDecoder::new(f);
         let mut buf = Vec::new();
         let mut limited = decoder.take((EXPORT_LOG_MAX_PER_FILE_BYTES + 1) as u64);
         limited.read_to_end(&mut buf).ok()?;
@@ -761,10 +761,8 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
                 let low = fname.to_ascii_lowercase();
                 let is_gz = low.ends_with(".log.gz") || low.ends_with(".txt.gz");
                 let is_plain = low.ends_with(".log") || low.ends_with(".txt") || low.ends_with(".jsonl");
-                if is_gz || is_plain {
-                    if seen_paths.insert(p.clone()) {
-                        candidates.push((fname, p, is_gz));
-                    }
+                if (is_gz || is_plain) && seen_paths.insert(p.clone()) {
+                    candidates.push((fname, p, is_gz));
                 }
             }
         }

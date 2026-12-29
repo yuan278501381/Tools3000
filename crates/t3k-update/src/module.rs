@@ -332,6 +332,7 @@ fn collect_default_runtime_privacy_snapshot(config: &ConfigStore) -> PrivacyPing
     let mut os_class = "w11".to_string();
     let mut os_primary_lang = "zh-CN".to_string();
     let mut ram_bucket = "16".to_string();
+    #[allow(unused_assignments)]
     let mut monitor_bucket = "1".to_string();
     let mut dpi_bucket = "100".to_string();
     let disk_topology = if t3k_system::is_system_drive_rotational() {

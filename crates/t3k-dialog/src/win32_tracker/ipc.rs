@@ -69,7 +69,9 @@ pub fn decode_arke_pipe_reply_bytes(raw: &[u8]) -> String {
     // UTF-16LE 检测（存在 BOM 或 ASCII '{' 以 `0x7B 0x00` 开头）
     if raw.len() >= 2 && raw[0] == 0xFF && raw[1] == 0xFE {
         let units: Vec<u16> = raw[2..]
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .collect();
         return String::from_utf16_lossy(&units)
@@ -79,7 +81,9 @@ pub fn decode_arke_pipe_reply_bytes(raw: &[u8]) -> String {
     }
     if raw.len() >= 4 && raw.len().is_multiple_of(2) && raw[1] == 0 && (raw[0] == b'{' || raw[0] == b'[') {
         let units: Vec<u16> = raw
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .collect();
         return String::from_utf16_lossy(&units)
@@ -507,7 +511,10 @@ pub(crate) mod win32_ipc {
             return;
         }
         let deadline = unsafe { GetTickCount64() }.saturating_add(ASYNC_COPYDATA_FALLBACK_WAIT_MS);
-        while !ctx.received {
+        loop {
+            if unsafe { std::ptr::read_volatile(&ctx.received) } {
+                break;
+            }
             let mut msg = MSG::default();
             while unsafe {
                 PeekMessageW(&mut msg, Some(reply_hwnd), WM_COPYDATA, WM_COPYDATA, PM_REMOVE)
@@ -517,7 +524,7 @@ pub(crate) mod win32_ipc {
                     let _ = DispatchMessageW(&msg);
                 }
             }
-            if ctx.received {
+            if unsafe { std::ptr::read_volatile(&ctx.received) } {
                 break;
             }
             let now = unsafe { GetTickCount64() };
@@ -671,6 +678,7 @@ pub(crate) mod win32_ipc {
     }
 
     /// 经 XYplorer WM_COPYDATA 发送 UTF-16LE 脚本并获取回包字节（兼容保留旧签名）。
+    #[allow(dead_code)]
     pub fn query_xyplorer_copydata(
         xy_hwnd: HWND,
         script: &str,

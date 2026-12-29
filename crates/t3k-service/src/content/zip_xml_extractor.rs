@@ -573,7 +573,6 @@ fn extract_spreadsheet_cell_value_text(
             }
         } else if tag.local_lower == "v" && f_depth == 0 {
             if tag.is_closing {
-                in_v = false;
                 break;
             } else if !tag.is_self_closing {
                 in_v = true;

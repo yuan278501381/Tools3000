@@ -99,7 +99,8 @@ impl FeatureModule for RemapperModule {
         let hook_kb = Arc::clone(&self.persist_hook);
         router.register_fn(MODULE_ID, "keyboardRemapper.updateSettings", move |req| {
             let res = kb.update_settings_json(&req.payload);
-            if let Some(h) = hook_kb.lock().unwrap_or_else(|p| p.into_inner()).clone() {
+            let hook = hook_kb.lock().unwrap_or_else(|p| p.into_inner()).clone();
+            if let Some(h) = hook {
                 h(KEYBOARD_CONFIG_SECTION, &kb.get_settings_json());
             }
             Ok(res)
@@ -115,7 +116,8 @@ impl FeatureModule for RemapperModule {
                 .and_then(Value::as_str)
                 .unwrap_or("arrows_ijkl");
             let res = kb.apply_preset(preset);
-            if let Some(h) = hook_kb_p.lock().unwrap_or_else(|p| p.into_inner()).clone() {
+            let hook = hook_kb_p.lock().unwrap_or_else(|p| p.into_inner()).clone();
+            if let Some(h) = hook {
                 h(KEYBOARD_CONFIG_SECTION, &kb.get_settings_json());
             }
             Ok(res)
@@ -152,7 +154,8 @@ impl FeatureModule for RemapperModule {
         let hook_ms = Arc::clone(&self.persist_hook);
         router.register_fn(MODULE_ID, "mouseRemapper.updateSettings", move |req| {
             let res = ms.update_settings_json(&req.payload);
-            if let Some(h) = hook_ms.lock().unwrap_or_else(|p| p.into_inner()).clone() {
+            let hook = hook_ms.lock().unwrap_or_else(|p| p.into_inner()).clone();
+            if let Some(h) = hook {
                 h(MOUSE_CONFIG_SECTION, &ms.get_settings_json());
             }
             Ok(res)

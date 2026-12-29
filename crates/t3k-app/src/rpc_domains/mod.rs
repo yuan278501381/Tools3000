@@ -1450,8 +1450,8 @@ mod tests {
 
         // 4. Track 5: system.migrateDataDir 支持 mode="adopt"（低磁盘空间仍允许接管且 cleanup_source=false）与 mode="reset_default"
         let adopt_dir = tmp.join("existing_data");
-        std::fs::create_dir_all(&adopt_dir).unwrap();
-        std::fs::write(adopt_dir.join("config.json"), b"{}").unwrap();
+        std::fs::create_dir_all(adopt_dir.join("config")).unwrap();
+        std::fs::write(adopt_dir.join("config").join("config.json"), b"{}").unwrap();
         let adopt_res = root.dispatch_rpc(RpcRequest {
             method: "system.migrateDataDir".to_string(),
             trace_id: "g2-adopt".to_string(),

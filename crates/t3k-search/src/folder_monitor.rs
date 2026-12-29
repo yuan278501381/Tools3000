@@ -105,6 +105,7 @@ impl FolderTreeState {
         self.by_rel_lower.get(&key).copied()
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn upsert_path(
         &mut self,
         rel_path: &str,
@@ -614,6 +615,7 @@ pub fn push_chunked_delta_to_service(
     true
 }
 
+#[allow(clippy::too_many_arguments)]
 fn push_full_tree_to_service(
     sender: &dyn FolderIndexPipeSender,
     cfg: &IndexedFolderConfig,
@@ -761,6 +763,7 @@ fn create_wake_event_raw() -> isize {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn update_shared_status(
     statuses: &Mutex<HashMap<String, IndexedFolderStatus>>,
     volume_key: &str,

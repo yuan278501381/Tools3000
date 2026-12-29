@@ -1336,10 +1336,11 @@ fn resolve_file_dialog_selection(
             if let Some(hit) = resolve_item_in_candidate_dirs(&best, &dirs, prober) {
                 return Some(hit);
             }
-            if !raw_focus.is_empty() && !best.eq_ignore_ascii_case(raw_focus) {
-                if let Some(hit_focus) = resolve_item_in_candidate_dirs(raw_focus, &dirs, prober) {
-                    return Some(hit_focus);
-                }
+            if !raw_focus.is_empty()
+                && !best.eq_ignore_ascii_case(raw_focus)
+                && let Some(hit_focus) = resolve_item_in_candidate_dirs(raw_focus, &dirs, prober)
+            {
+                return Some(hit_focus);
             }
         }
         None

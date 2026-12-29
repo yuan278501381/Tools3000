@@ -322,10 +322,12 @@ pub fn wcag_contrast_ratio(fg: [f32; 4], bg: [f32; 4]) -> f64 {
 }
 
 pub fn contrasting_ink(bg: [f32; 4]) -> [f32; 4] {
-    if relative_luminance(bg) > 0.32 {
-        [0.0, 0.0, 0.0, 1.0]
+    let black = [0.0, 0.0, 0.0, 1.0];
+    let white = [1.0, 1.0, 1.0, 1.0];
+    if wcag_contrast_ratio(black, bg) >= wcag_contrast_ratio(white, bg) {
+        black
     } else {
-        [1.0, 1.0, 1.0, 1.0]
+        white
     }
 }
 

@@ -414,8 +414,10 @@ mod tests {
 
     #[test]
     fn build_text_expander_script_env_caps_args_and_clipboard() {
-        let mut rule = TextExpanderRule::default();
-        rule.id = "rule_demo".to_string();
+        let rule = TextExpanderRule {
+            id: "rule_demo".to_string(),
+            ..TextExpanderRule::default()
+        };
         let caps: Vec<String> = (1..=20).map(|i| format!("arg{i}")).collect();
         let big_clip = "a".repeat(MAX_ENV_CLIPBOARD_BYTES + 256);
 
@@ -424,7 +426,7 @@ mod tests {
         assert_eq!(env.get("TOOLS3000_TRIGGER").map(String::as_str), Some(";demo"));
         assert_eq!(env.get("TOOLS3000_ARG_COUNT").map(String::as_str), Some("16"));
         assert_eq!(env.get("TOOLS3000_ARG16").map(String::as_str), Some("arg16"));
-        assert!(env.get("TOOLS3000_ARG17").is_none());
+        assert!(!env.contains_key("TOOLS3000_ARG17"));
         assert_eq!(
             env.get("TOOLS3000_CLIPBOARD").map(String::len),
             Some(MAX_ENV_CLIPBOARD_BYTES)

@@ -1084,12 +1084,10 @@ pub(super) unsafe extern "system" fn file_locksmith_wnd_proc(
                 return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
             }
             let mut cursor_kind = NativeCursorKind::Arrow;
-            let mut dpi_scale = 1.0f32;
             let mut pt = POINT::default();
             if unsafe { GetCursorPos(&mut pt).is_ok() && ScreenToClient(hwnd, &mut pt).as_bool() }
                 && let Ok(g) = global_file_locksmith().lock()
             {
-                dpi_scale = overlay_effective_scale_for_point((g.rect.left, g.rect.top));
                 if g.dragging {
                     cursor_kind = NativeCursorKind::Grabbing;
                 } else if g.hit_test(pt.x as f32, pt.y as f32).is_some() {
@@ -1098,7 +1096,7 @@ pub(super) unsafe extern "system" fn file_locksmith_wnd_proc(
                     cursor_kind = NativeCursorKind::Grab;
                 }
             }
-            apply_native_cursor(cursor_kind, dpi_scale);
+            apply_native_cursor(hwnd, cursor_kind);
             LRESULT(1)
         }
         WM_LBUTTONDOWN => {

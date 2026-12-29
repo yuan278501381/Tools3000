@@ -17,6 +17,7 @@ pub(super) mod dialog_ribbon_menu;
 #[path = "dialog_ribbon_render.rs"]
 mod dialog_ribbon_render;
 
+#[allow(unused_imports)]
 pub use self::dialog_ribbon_render::{
     compute_dialog_ribbon_layout, compute_preferred_ribbon_width_px, render_dialog_ribbon_scene_d2d,
 };

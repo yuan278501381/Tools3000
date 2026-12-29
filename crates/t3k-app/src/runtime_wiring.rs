@@ -528,7 +528,7 @@ impl P1RuntimeCoordinator {
                     obj.insert("enabled".to_string(), json!(en));
                 }
                 if patch.is_object() {
-                    let _ = c_watch.text_expander_mgr.update_settings(&patch);
+                    let _ = c_watch.text_expander_mgr.sync_settings_from_config(&patch);
                 }
             }
             if key == WILDCARD_NOTIFICATION_KEY || key.starts_with("/keycast") || key == "/plugins/keycast/enabled" {

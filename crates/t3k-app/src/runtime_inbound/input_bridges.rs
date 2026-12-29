@@ -321,10 +321,11 @@ impl MouseRemapTimerDriver {
                     let decisions = remapper.on_tick(monotonic_ms());
                     let mut earliest_next = 0u64;
                     for dec in decisions {
-                        if dec.schedule_timer && dec.next_timer_deadline_ms > 0 {
-                            if earliest_next == 0 || dec.next_timer_deadline_ms < earliest_next {
-                                earliest_next = dec.next_timer_deadline_ms;
-                            }
+                        if dec.schedule_timer
+                            && dec.next_timer_deadline_ms > 0
+                            && (earliest_next == 0 || dec.next_timer_deadline_ms < earliest_next)
+                        {
+                            earliest_next = dec.next_timer_deadline_ms;
                         }
                         input_exec::execute_mouse_remap_decision(dec, &bus, &bridge);
                     }
@@ -850,10 +851,14 @@ struct TeClipboardOwnerHost {
     pending_job: Arc<Mutex<Option<TeOwnerMountJob>>>,
 }
 
+type TeOwnerMountResult = (u64, bool, bool);
+type TeOwnerMountDoneChannel = Arc<(Mutex<Option<TeOwnerMountResult>>, Condvar)>;
+type TePendingJobSlot = Arc<Mutex<Option<TeOwnerMountJob>>>;
+
 struct TeOwnerMountJob {
     text: String,
     restore_clipboard: bool,
-    done_tx: Arc<(Mutex<Option<(u64, bool, bool)>>, Condvar)>,
+    done_tx: TeOwnerMountDoneChannel,
 }
 
 const WM_TE_MOUNT_DEFERRED: u32 = WM_APP + 0x41;
@@ -1003,7 +1008,7 @@ unsafe extern "system" fn te_clipboard_owner_wnd_proc(
 fn ensure_te_clipboard_owner_host(
     te_mgr: &Arc<TextExpanderManager>,
     cb_mgr: &Arc<ClipboardManager>,
-) -> Option<(u32, usize, Arc<Mutex<Option<TeOwnerMountJob>>>)> {
+) -> Option<(u32, usize, TePendingJobSlot)> {
     use win32_clip_ffi::*;
 
     let slot = TE_OWNER_HOST.get_or_init(|| Mutex::new(None));
@@ -1113,7 +1118,7 @@ fn ensure_te_clipboard_owner_host(
                                 });
                                 let emptied = {
                                     let _empty_guard = SelfEmptyClipboardGuard::enter();
-                                    unsafe { EmptyClipboard() } != 0
+                                    (unsafe { EmptyClipboard() }) != 0
                                 };
                                 if emptied {
                                     write_private_markers_and_nonce_locked(fmts, nonce);

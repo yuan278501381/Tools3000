@@ -104,7 +104,7 @@ fn is_fullscreen_exclusive_active() -> bool {
         // QUNS_BUSY=2, QUNS_RUNNING_D3D_FULL_SCREEN=3, QUNS_PRESENTATION_MODE=4
         let mut state: i32 = 0;
         if unsafe { SHQueryUserNotificationState(&mut state) } == 0 {
-            return matches!(state, 2 | 3 | 4);
+            return matches!(state, 2..=4);
         }
         false
     }

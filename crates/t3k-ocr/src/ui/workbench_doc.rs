@@ -680,6 +680,7 @@ impl OcrWorkbenchDocument {
     }
 
     /// 使用统一 `regex::Regex` 引擎在文档行中查找所有非空匹配（返回 `(row_idx, byte_start, byte_end)`）。
+    #[allow(clippy::result_unit_err)]
     pub fn find_regex_matches(
         &self,
         pattern: &str,
@@ -774,7 +775,7 @@ impl OcrWorkbenchDocument {
         }
         let mut changed = false;
         let mut next = self.rows.clone();
-        for (row, new_text) in next.iter_mut().zip(converted_rows.into_iter()) {
+        for (row, new_text) in next.iter_mut().zip(converted_rows) {
             if row.text != new_text {
                 row.text = new_text;
                 changed = true;

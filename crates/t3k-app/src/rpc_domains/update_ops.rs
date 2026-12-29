@@ -9,17 +9,18 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::{Value, json};
 use t3k_config::ConfigStore;
 use t3k_extension_sdk::RpcError;
-use t3k_logging::{t3k_info, t3k_warn};
+use t3k_logging::t3k_info;
 use t3k_system::fs_atomic::atomic_write_str;
 use t3k_system::{ResourceProfileSnapshot, is_whitelisted_feature_usage_code};
+use t3k_update::constants::{GATEWAY_ORIGIN, STEADY_STATE_MIN_AGE_SECS};
 use t3k_update::trust_policy::{
     AuthoritativeManifestState, HostAuthenticodeTier, ManifestFetchStatus, TargetAuthenticodeState,
     UpdateTrustPolicyInput, classify_manifest_http_fetch, evaluate_update_trust_policy,
     needs_manifest_or_signature_fetch,
 };
 use t3k_update::{
-    BUILTIN_MODULE_CATALOG_REV, EnvInsightSnapshot, GATEWAY_ORIGIN, ModInsightSnapshot,
-    PrivacyPingPreviewContext, STEADY_STATE_MIN_AGE_SECS, build_privacy_ping_preview,
+    BUILTIN_MODULE_CATALOG_REV, EnvInsightSnapshot, ModInsightSnapshot,
+    PrivacyPingPreviewContext, build_privacy_ping_preview,
     classify_disk_topology, classify_dpi_scale_bucket, classify_monitor_count_bucket,
     classify_ram_bucket, compute_file_sha256_hex, compute_utc_calendar_buckets,
     evaluate_halt_circuit_breaker, extract_expected_sha256_for_asset,
@@ -141,8 +142,9 @@ fn verify_manifest_ed25519(manifest_bytes: &[u8], sig_text: &str) -> Result<Stri
     if let Some(ref pub_hex) = test_pub_hex {
         verify_release_manifest_with_key(manifest_bytes, sig_text, "", pub_hex)
             .map(|_| "test-key".to_string())
+            .map_err(str::to_string)
     } else {
-        verify_official_release_manifest(manifest_bytes, sig_text)
+        verify_official_release_manifest(manifest_bytes, sig_text).map_err(str::to_string)
     }
 }
 
@@ -152,16 +154,15 @@ fn fetch_manifest_and_sig(
     asset_name: &str,
     state: &mut AuthoritativeManifestState,
 ) {
-    if state.expected_sha256.is_empty() && is_trusted_release_download_url(sums_url) {
-        if let Ok(r) = http_client::http_request("GET", sums_url, &[], None, 8_000, 1024 * 1024)
-            && (200..300).contains(&r.status_code)
-            && let Ok(txt) = String::from_utf8(r.body)
-        {
-            if let Some(sha) = extract_expected_sha256_for_asset(&txt, asset_name) {
-                state.sums_body = txt;
-                state.expected_sha256 = sha;
-            }
-        }
+    if state.expected_sha256.is_empty()
+        && is_trusted_release_download_url(sums_url)
+        && let Ok(r) = http_client::http_request("GET", sums_url, &[], None, 8_000, 1024 * 1024)
+        && (200..300).contains(&r.status_code)
+        && let Ok(txt) = String::from_utf8(r.body)
+        && let Some(sha) = extract_expected_sha256_for_asset(&txt, asset_name)
+    {
+        state.sums_body = txt;
+        state.expected_sha256 = sha;
     }
 
     if !state.ed25519_sig_present
@@ -579,7 +580,11 @@ pub(crate) fn ensure_engagement_initialized_and_tick(cfg: &ConfigStore, data_dir
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
-    let resolved_first = resolve_initial_first_seen_unix(stored_first, now_unix, config_mtime);
+    let resolved_first = if stored_first > 0 {
+        stored_first
+    } else {
+        resolve_initial_first_seen_unix(now_unix, config_mtime)
+    };
     if resolved_first > 0 && resolved_first != stored_first {
         let _ = cfg.set_value("/app/firstSeenUnix", json!(resolved_first));
     }
@@ -741,13 +746,13 @@ fn collect_real_env_snapshot(cfg: &ConfigStore, profile: &ResourceProfileSnapsho
         .map(|s| (s * 100.0).round() as i32)
         .max()
         .unwrap_or(100);
-    let has_hdd = profile.hardware.data_dir_is_rotational_hdd;
+    let has_hdd = profile.hardware.system_drive_rotational;
     let has_ssd = !has_hdd;
     EnvInsightSnapshot {
         disk_topology: classify_disk_topology(has_ssd, has_hdd).to_string(),
         monitor_bucket: classify_monitor_count_bucket(mon_count).to_string(),
         dpi_bucket: classify_dpi_scale_bucket(max_dpi_pct).to_string(),
-        ram_bucket: classify_ram_bucket(profile.hardware.total_physical_ram_bytes).to_string(),
+        ram_bucket: classify_ram_bucket(profile.hardware.total_phys_memory_bytes).to_string(),
         theme: cfg.get_or("/general/theme", "system".to_string()),
         elevated: crate::elevation::is_current_process_elevated(),
     }
@@ -1270,27 +1275,26 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
         let airgap = comp_inst.is_airgap_mode_enabled(&cfg_inst);
 
         // 2. 安装前 5 秒 halted 复核
-        if !dry_run {
-            if let Err(halt_reason) =
+        if !dry_run
+            && let Err(halt_reason) =
                 pre_install_halted_recheck(&snap.latest_version, &cfg_inst, airgap)
-            {
-                let _ = fs::remove_file(&staged_path);
-                let _ = cfg_inst.set_value("/update/stagedInstallerPath", json!(""));
-                let mut halted_snap = snap;
-                halted_snap.has_update = false;
-                halted_snap.status = "halted".to_string();
-                halted_snap.ready_to_install = false;
-                halted_snap.rollout_halted = true;
-                halted_snap.error = halt_reason.clone();
-                upd_inst.set_state(halted_snap);
-                comp_inst.record_audit("app.installUpdate", &staged, "HALTED_REVOKED", "L2");
-                return Ok(json!({
-                    "success": false,
-                    "halted": true,
-                    "status": "halted",
-                    "error": halt_reason,
-                }));
-            }
+        {
+            let _ = fs::remove_file(&staged_path);
+            let _ = cfg_inst.set_value("/update/stagedInstallerPath", json!(""));
+            let mut halted_snap = snap;
+            halted_snap.has_update = false;
+            halted_snap.status = "halted".to_string();
+            halted_snap.ready_to_install = false;
+            halted_snap.rollout_halted = true;
+            halted_snap.error = halt_reason.clone();
+            upd_inst.set_state(halted_snap);
+            comp_inst.record_audit("app.installUpdate", &staged, "HALTED_REVOKED", "L2");
+            return Ok(json!({
+                "success": false,
+                "halted": true,
+                "status": "halted",
+                "error": halt_reason,
+            }));
         }
 
         // 3. 预升级保险备份

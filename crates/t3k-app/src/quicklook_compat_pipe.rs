@@ -38,7 +38,7 @@ use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
 use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowTextW,
-    GetWindowThreadProcessId, IsChild, IsWindow, IsWindowVisible,
+    GetWindowThreadProcessId, IsChild, IsWindowVisible,
 };
 use windows::core::{BOOL, PCWSTR};
 
@@ -1167,13 +1167,13 @@ impl QuickLookRuntimeBridge {
                     !fg.0.is_null() && (fg == ql_h || unsafe { IsChild(ql_h, fg).as_bool() })
                 });
                 if !focused_self {
-                    let gen = self.arrow_refresh_gen.fetch_add(1, Ordering::AcqRel) + 1;
+                    let refresh_gen = self.arrow_refresh_gen.fetch_add(1, Ordering::AcqRel) + 1;
                     let this = Arc::clone(self);
                     let _ = thread::Builder::new()
                         .name("t3k-ql-follow".to_string())
                         .spawn(move || {
                             thread::sleep(Duration::from_millis(QUICKLOOK_ARROW_REFRESH_DELAY_MS));
-                            if this.arrow_refresh_gen.load(Ordering::Acquire) != gen
+                            if this.arrow_refresh_gen.load(Ordering::Acquire) != refresh_gen
                                 || !this.enabled.load(Ordering::Acquire)
                                 || !this.visible_hint.load(Ordering::Acquire)
                             {

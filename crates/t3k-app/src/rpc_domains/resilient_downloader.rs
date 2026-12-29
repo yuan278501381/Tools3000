@@ -293,23 +293,22 @@ fn race_mirror_regions(
             .name(format!("t3k-dl-probe-{}", region as u8))
             .spawn(move || {
                 let require_https = !(opts.allow_loopback_http && is_loopback_http_target(&ep.url));
-                if pc.as_ref().is_some_and(|p| p.is_cancelled()) {
-                    rc.cancel();
-                } else if probe_range_zero(
-                    &ep.url,
-                    &opts.user_agent,
-                    opts.probe_timeout_ms,
-                    opts.proxy_url.as_deref(),
-                    require_https,
-                    Some(&rc),
-                ) && win
-                    .compare_exchange(
-                        MirrorRegion::Auto as u8,
-                        region as u8,
-                        Ordering::AcqRel,
-                        Ordering::Acquire,
-                    )
-                    .is_ok()
+                if pc.as_ref().is_some_and(|p| p.is_cancelled())
+                    || (probe_range_zero(
+                        &ep.url,
+                        &opts.user_agent,
+                        opts.probe_timeout_ms,
+                        opts.proxy_url.as_deref(),
+                        require_https,
+                        Some(&rc),
+                    ) && win
+                        .compare_exchange(
+                            MirrorRegion::Auto as u8,
+                            region as u8,
+                            Ordering::AcqRel,
+                            Ordering::Acquire,
+                        )
+                        .is_ok())
                 {
                     rc.cancel();
                 }
@@ -427,29 +426,50 @@ where
         require_https,
     };
 
-    let mut range_reset_needed = false;
-    let mut expected_total_file_bytes = 0u64;
-    let mut expected_transfer_bytes = 0u64;
-    let mut display_total_bytes = options.expected_file_bytes;
-    let mut file_handle: Option<File> = None;
-    let mut transfer_bytes = 0u64;
-    let mut file_written_total = existing_part_size;
+    struct AttemptShared<'a, F> {
+        existing_part_size: u64,
+        range_reset_needed: bool,
+        expected_total_file_bytes: u64,
+        expected_transfer_bytes: u64,
+        display_total_bytes: u64,
+        file_handle: Option<File>,
+        transfer_bytes: u64,
+        file_written_total: u64,
+        last_data_tp: Instant,
+        speed_sample_start_tp: Instant,
+        speed_sample_bytes: u64,
+        smoothed_speed_bps: f64,
+        low_speed_since_tp: Option<Instant>,
+        last_progress_emit_tp: Instant,
+        on_progress: &'a mut F,
+    }
 
-    let mut last_data_tp = Instant::now();
-    let mut speed_sample_start_tp = last_data_tp;
-    let mut speed_sample_bytes = 0u64;
-    let mut smoothed_speed_bps = 0.0f64;
-    let mut low_speed_since_tp: Option<Instant> = None;
-    let mut last_progress_emit_tp = last_data_tp
-        .checked_sub(Duration::from_millis(300))
-        .unwrap_or(last_data_tp);
+    let now0 = Instant::now();
+    let shared = std::cell::RefCell::new(AttemptShared {
+        existing_part_size,
+        range_reset_needed: false,
+        expected_total_file_bytes: 0,
+        expected_transfer_bytes: 0,
+        display_total_bytes: options.expected_file_bytes,
+        file_handle: None,
+        transfer_bytes: 0,
+        file_written_total: existing_part_size,
+        last_data_tp: now0,
+        speed_sample_start_tp: now0,
+        speed_sample_bytes: 0,
+        smoothed_speed_bps: 0.0,
+        low_speed_since_tp: None,
+        last_progress_emit_tp: now0.checked_sub(Duration::from_millis(300)).unwrap_or(now0),
+        on_progress,
+    });
 
     let stream_res = execute_resilient_get_stream(
         &attempt_cfg,
         cancel_token,
         |hdr| {
-            if hdr.status_code == 416 && existing_part_size > 0 {
-                range_reset_needed = true;
+            let mut st = shared.borrow_mut();
+            if hdr.status_code == 416 && st.existing_part_size > 0 {
+                st.range_reset_needed = true;
                 return Err("HTTP 416 range not satisfiable".to_string());
             }
             if (hdr.status_code != 200 && hdr.status_code != 206)
@@ -460,38 +480,39 @@ where
                     hdr.status_code, hdr.content_type, host_utf8
                 ));
             }
-            expected_transfer_bytes = hdr.content_length.unwrap_or(0);
-            let append_mode = if hdr.status_code == 206 && existing_part_size > 0 {
-                match parse_content_range_header(&hdr.content_range, existing_part_size) {
+            st.expected_transfer_bytes = hdr.content_length.unwrap_or(0);
+            let append_mode = if hdr.status_code == 206 && st.existing_part_size > 0 {
+                match parse_content_range_header(&hdr.content_range, st.existing_part_size) {
                     Some(cr_total_opt) => {
-                        expected_total_file_bytes = cr_total_opt.unwrap_or_else(|| {
-                            if expected_transfer_bytes > 0 {
-                                existing_part_size.saturating_add(expected_transfer_bytes)
+                        st.expected_total_file_bytes = cr_total_opt.unwrap_or_else(|| {
+                            if st.expected_transfer_bytes > 0 {
+                                st.existing_part_size
+                                    .saturating_add(st.expected_transfer_bytes)
                             } else {
                                 0
                             }
                         });
                         t3k_info!(
                             "[INFO] ResilientModelDownloader 断点续传: offset={}, mirror={}",
-                            existing_part_size,
+                            st.existing_part_size,
                             host_utf8
                         );
                         true
                     }
                     None => {
-                        range_reset_needed = true;
+                        st.range_reset_needed = true;
                         return Err(format!("invalid Content-Range from {host_utf8}"));
                     }
                 }
             } else {
-                existing_part_size = 0;
-                file_written_total = 0;
-                expected_total_file_bytes = expected_transfer_bytes;
+                st.existing_part_size = 0;
+                st.file_written_total = 0;
+                st.expected_total_file_bytes = st.expected_transfer_bytes;
                 false
             };
 
-            display_total_bytes = if expected_total_file_bytes > 0 {
-                expected_total_file_bytes
+            st.display_total_bytes = if st.expected_total_file_bytes > 0 {
+                st.expected_total_file_bytes
             } else {
                 options.expected_file_bytes
             };
@@ -512,71 +533,77 @@ where
                     .open(part_file_path)
             }
             .map_err(|e| format!("failed to open part file: {e}"))?;
-            file_handle = Some(opened);
+            st.file_handle = Some(opened);
 
-            on_progress(&DownloadProgress {
-                file_bytes_downloaded: existing_part_size,
-                file_total_bytes: display_total_bytes,
+            let prog = DownloadProgress {
+                file_bytes_downloaded: st.existing_part_size,
+                file_total_bytes: st.display_total_bytes,
                 delta_bytes: 0,
                 speed_bytes_per_sec: 0.0,
                 active_mirror_host: host_utf8.clone(),
                 mirror_index,
                 mirror_total,
                 phase: "downloading".to_string(),
-            });
+            };
+            (st.on_progress)(&prog);
             Ok(true)
         },
         |chunk| {
-            let Some(ref mut f) = file_handle else {
-                return Err("part file not opened".to_string());
-            };
+            let mut st = shared.borrow_mut();
             let chunk_len = chunk.len() as u64;
-            file_written_total = file_written_total.saturating_add(chunk_len);
-            transfer_bytes = transfer_bytes.saturating_add(chunk_len);
-            if file_written_total > options.max_file_bytes {
+            let next_written = st.file_written_total.saturating_add(chunk_len);
+            if next_written > options.max_file_bytes {
                 return Err("file exceeds maximum allowed size".to_string());
             }
-            f.write_all(chunk)
-                .map_err(|e| format!("disk write failed: {e}"))?;
+            {
+                let Some(ref mut f) = st.file_handle else {
+                    return Err("part file not opened".to_string());
+                };
+                f.write_all(chunk)
+                    .map_err(|e| format!("disk write failed: {e}"))?;
+            }
+            st.file_written_total = next_written;
+            st.transfer_bytes = st.transfer_bytes.saturating_add(chunk_len);
 
             let now_tp = Instant::now();
-            last_data_tp = now_tp;
-            speed_sample_bytes = speed_sample_bytes.saturating_add(chunk_len);
+            st.last_data_tp = now_tp;
+            st.speed_sample_bytes = st.speed_sample_bytes.saturating_add(chunk_len);
             let sample_ms = now_tp
-                .saturating_duration_since(speed_sample_start_tp)
+                .saturating_duration_since(st.speed_sample_start_tp)
                 .as_millis() as u64;
             if sample_ms >= 500 {
-                let inst_bps = (speed_sample_bytes as f64 * 1000.0) / (sample_ms as f64);
-                smoothed_speed_bps = if smoothed_speed_bps <= 1.0 {
+                let inst_bps = (st.speed_sample_bytes as f64 * 1000.0) / (sample_ms as f64);
+                st.smoothed_speed_bps = if st.smoothed_speed_bps <= 1.0 {
                     inst_bps
                 } else {
-                    smoothed_speed_bps * 0.55 + inst_bps * 0.45
+                    st.smoothed_speed_bps * 0.55 + inst_bps * 0.45
                 };
-                speed_sample_start_tp = now_tp;
-                speed_sample_bytes = 0;
+                st.speed_sample_start_tp = now_tp;
+                st.speed_sample_bytes = 0;
 
-                let remaining = if display_total_bytes > file_written_total {
-                    display_total_bytes - file_written_total
+                let remaining = if st.display_total_bytes > st.file_written_total {
+                    st.display_total_bytes - st.file_written_total
                 } else {
                     options.expected_file_bytes
                 };
-                if smoothed_speed_bps < options.low_speed_min_bytes_per_sec {
-                    if low_speed_since_tp.is_none() {
-                        low_speed_since_tp = Some(now_tp);
+                if st.smoothed_speed_bps < options.low_speed_min_bytes_per_sec {
+                    if st.low_speed_since_tp.is_none() {
+                        st.low_speed_since_tp = Some(now_tp);
                     }
                 } else {
-                    low_speed_since_tp = None;
+                    st.low_speed_since_tp = None;
                 }
-                let low_speed_ms = low_speed_since_tp
+                let low_speed_ms = st
+                    .low_speed_since_tp
                     .map(|t| now_tp.saturating_duration_since(t).as_millis() as u64)
                     .unwrap_or(0);
-                if evaluate_watchdog(0, low_speed_ms, smoothed_speed_bps, remaining, options)
+                if evaluate_watchdog(0, low_speed_ms, st.smoothed_speed_bps, remaining, options)
                     == WatchdogDecision::LowSpeedTimeout
                 {
                     t3k_warn!(
                         "[WARN] ResilientModelDownloader 低速看门狗触发切源: host={}, speed={:.1}KB/s, low_ms={}",
                         host_utf8,
-                        smoothed_speed_bps / 1024.0,
+                        st.smoothed_speed_bps / 1024.0,
                         low_speed_ms
                     );
                     return Err(format!("low speed timeout on {host_utf8}"));
@@ -584,26 +611,27 @@ where
             }
 
             let emit_ms = now_tp
-                .saturating_duration_since(last_progress_emit_tp)
+                .saturating_duration_since(st.last_progress_emit_tp)
                 .as_millis() as u64;
-            if emit_ms >= 160 || file_written_total == display_total_bytes {
-                last_progress_emit_tp = now_tp;
-                on_progress(&DownloadProgress {
-                    file_bytes_downloaded: file_written_total,
-                    file_total_bytes: display_total_bytes.max(file_written_total),
+            if emit_ms >= 160 || st.file_written_total == st.display_total_bytes {
+                st.last_progress_emit_tp = now_tp;
+                let prog = DownloadProgress {
+                    file_bytes_downloaded: st.file_written_total,
+                    file_total_bytes: st.display_total_bytes.max(st.file_written_total),
                     delta_bytes: chunk_len,
-                    speed_bytes_per_sec: smoothed_speed_bps,
+                    speed_bytes_per_sec: st.smoothed_speed_bps,
                     active_mirror_host: host_utf8.clone(),
                     mirror_index,
                     mirror_total,
                     phase: "downloading".to_string(),
-                });
+                };
+                (st.on_progress)(&prog);
             }
 
             let no_data_ms = Instant::now()
-                .saturating_duration_since(last_data_tp)
+                .saturating_duration_since(st.last_data_tp)
                 .as_millis() as u64;
-            if evaluate_watchdog(no_data_ms, 0, smoothed_speed_bps, u64::MAX, options)
+            if evaluate_watchdog(no_data_ms, 0, st.smoothed_speed_bps, u64::MAX, options)
                 == WatchdogDecision::StallTimeout
             {
                 return Err(format!("stall timeout on {host_utf8}"));
@@ -611,6 +639,17 @@ where
             Ok(())
         },
     );
+
+    let AttemptShared {
+        range_reset_needed,
+        expected_total_file_bytes,
+        expected_transfer_bytes,
+        mut file_handle,
+        transfer_bytes,
+        file_written_total,
+        smoothed_speed_bps,
+        ..
+    } = shared.into_inner();
 
     if let Some(mut f) = file_handle.take() {
         let _ = f.flush();

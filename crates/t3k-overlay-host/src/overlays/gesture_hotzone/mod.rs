@@ -743,6 +743,13 @@ impl HotZoneIndicatorOverlay {
         let _ = self.render_indicator();
     }
 
+    /// 主题快照热切换时若热区指示器当前可见则立即按新主题重绘。
+    pub fn refresh_theme_if_visible(&mut self) {
+        if self.visible && self.active_zone != HotZone::None {
+            let _ = self.render_indicator();
+        }
+    }
+
     /// 实时更新悬停驻留进度条 (`0.0..=1.0`)，变化 `>= 0.01` 时立即重绘。
     #[allow(dead_code)]
     pub fn set_dwell_progress(&mut self, progress: f32) {

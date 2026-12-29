@@ -366,6 +366,10 @@ pub(crate) fn execute_feedback_submit_online(
         submit_channel: submit_channel.clone(),
         main_log_excerpt: main_log,
         service_log_excerpt: service_log,
+        window_kit_log_excerpt: wk_log.clone(),
+        latest_crash_excerpt: latest_crash.clone(),
+        data_dir: Some(data_dir.to_path_buf()),
+        ..Default::default()
     };
 
     let configured_relay: String = cfg.get_or("/feedback/relayEndpoint", String::new());

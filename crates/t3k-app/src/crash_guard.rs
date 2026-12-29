@@ -122,14 +122,13 @@ mod win32_crash_ffi {
             return EXCEPTION_CONTINUE_SEARCH;
         }
         let mut path_buf = [0u16; 320];
-        let mut pos = 0usize;
-        if let Ok(g) = DUMP_DIR_BUF.try_lock() {
+        let mut pos = if let Ok(g) = DUMP_DIR_BUF.try_lock() {
             let n = dir_len.min(MAX_DUMP_DIR_WCHARS);
             path_buf[..n].copy_from_slice(&g[..n]);
-            pos = n;
+            n
         } else {
             return EXCEPTION_CONTINUE_SEARCH;
-        }
+        };
 
         let mut st = SystemTimeRaw {
             w_year: 0,
@@ -208,7 +207,8 @@ mod win32_crash_ffi {
                 )
             };
             if !h_mod.is_null() {
-                let proc = unsafe { GetProcAddress(h_mod, b"MiniDumpWriteDump\0".as_ptr()) };
+                let proc =
+                    unsafe { GetProcAddress(h_mod, c"MiniDumpWriteDump".as_ptr().cast::<u8>()) };
                 if !proc.is_null() {
                     let write_dump: MiniDumpWriteDumpFn =
                         unsafe { std::mem::transmute::<*const c_void, MiniDumpWriteDumpFn>(proc) };
@@ -474,10 +474,10 @@ pub fn apply_initial_modules_if_needed(
         root_snap = json!({});
     }
     if let Some(root_map) = root_snap.as_object_mut() {
-        let gen = root_map
+        let general_obj = root_map
             .entry("general".to_string())
             .or_insert_with(|| json!({}));
-        if let Some(gen_map) = gen.as_object_mut() {
+        if let Some(gen_map) = general_obj.as_object_mut() {
             gen_map.insert("appliedInitialModulesStamp".to_string(), json!(stamp));
         }
     }

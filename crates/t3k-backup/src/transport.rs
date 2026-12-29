@@ -49,10 +49,7 @@ pub fn is_safe_backup_local_path(path: &Path) -> bool {
     {
         return false;
     }
-    if path.exists() && t3k_system::path_contains_reparse_point(path) {
-        return false;
-    }
-    true
+    !(path.exists() && t3k_system::path_contains_reparse_point(path))
 }
 
 /// 判断文件名是否为受管备份快照（强制校验 `tools3000-backup-` 前缀，防止 `keep_count` 裁剪误删用户自有 `.json`）。

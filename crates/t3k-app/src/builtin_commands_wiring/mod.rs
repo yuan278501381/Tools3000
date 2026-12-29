@@ -1079,17 +1079,23 @@ pub fn register_all_62_builtin_commands(
         true
     });
     reg!(BuiltinCommand::ScrollToTop, |_c, ctx| {
-        t3k_actions::smart_scroll::execute_smart_scroll_to_edge(
-            ctx.target_window_hwnd,
-            true,
-            ctx.prefer_foreground_window,
+        !matches!(
+            t3k_actions::smart_scroll::execute_smart_scroll_to_edge(
+                ctx.target_window_hwnd as isize,
+                true,
+                ctx.prefer_foreground_window,
+            ),
+            t3k_actions::smart_scroll::SmartScrollAction::BlockedSystemShell
         )
     });
     reg!(BuiltinCommand::ScrollToBottom, |_c, ctx| {
-        t3k_actions::smart_scroll::execute_smart_scroll_to_edge(
-            ctx.target_window_hwnd,
-            false,
-            ctx.prefer_foreground_window,
+        !matches!(
+            t3k_actions::smart_scroll::execute_smart_scroll_to_edge(
+                ctx.target_window_hwnd as isize,
+                false,
+                ctx.prefer_foreground_window,
+            ),
+            t3k_actions::smart_scroll::SmartScrollAction::BlockedSystemShell
         )
     });
 

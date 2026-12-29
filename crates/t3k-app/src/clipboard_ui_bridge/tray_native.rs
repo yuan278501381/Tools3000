@@ -149,8 +149,11 @@ pub(crate) fn resolve_tray_anchor_and_payload(
         }
         #[link(name = "user32")]
         unsafe extern "system" {
-            fn MonitorFromPoint(pt: POINT, dw_flags: u32) -> isize;
-            fn GetMonitorInfoW(hmonitor: isize, lpmi: *mut MonitorInfoRaw) -> i32;
+            fn MonitorFromPoint(pt: POINT, dw_flags: u32) -> *mut std::ffi::c_void;
+            fn GetMonitorInfoW(
+                hMonitor: *mut std::ffi::c_void,
+                lpmi: *mut std::ffi::c_void,
+            ) -> windows::core::BOOL;
         }
         #[link(name = "shcore")]
         unsafe extern "system" {
@@ -176,7 +179,7 @@ pub(crate) fn resolve_tray_anchor_and_payload(
             && (req.x != -1 || req.y != -1)
         {
             let mon = unsafe { MonitorFromPoint(POINT { x: req.x, y: req.y }, MONITOR_DEFAULTTONULL) };
-            if mon != 0 {
+            if !mon.is_null() {
                 input.requested_pt = req;
                 input.has_requested_coords = true;
                 input.requested_monitor_id = mon as usize;
@@ -186,7 +189,7 @@ pub(crate) fn resolve_tray_anchor_and_payload(
         let mut cur = POINT::default();
         if unsafe { GetCursorPos(&mut cur) }.is_ok() {
             let cur_mon = unsafe { MonitorFromPoint(cur, MONITOR_DEFAULTTONULL) };
-            if cur_mon != 0 {
+            if !cur_mon.is_null() {
                 input.cursor_pt = ScreenPoint::new(cur.x, cur.y);
                 input.has_cursor_pt = true;
                 input.cursor_monitor_id = cur_mon as usize;
@@ -204,7 +207,7 @@ pub(crate) fn resolve_tray_anchor_and_payload(
                     MONITOR_DEFAULTTONULL,
                 )
             };
-            if icon_mon != 0 {
+            if !icon_mon.is_null() {
                 input.icon_rect = rc;
                 input.has_icon_rect = true;
                 input.icon_monitor_id = icon_mon as usize;
@@ -232,7 +235,12 @@ pub(crate) fn resolve_tray_anchor_and_payload(
             dw_flags: 0,
         };
         if hmon_raw != 0 {
-            let _ = unsafe { GetMonitorInfoW(hmon_raw, &mut mi) };
+            let _ = unsafe {
+                GetMonitorInfoW(
+                    hmon.0,
+                    (&mut mi as *mut MonitorInfoRaw).cast::<std::ffi::c_void>(),
+                )
+            };
         }
         let mut dpi_x = 96u32;
         let mut dpi_y = 96u32;

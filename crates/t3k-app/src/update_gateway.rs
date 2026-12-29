@@ -331,8 +331,9 @@ fn verify_update_manifest_bytes(manifest_bytes: &[u8], sig_txt: &str) -> Result<
     if let Some(ref pub_hex) = test_pub_hex {
         verify_release_manifest_with_key(manifest_bytes, sig_txt, "", pub_hex)
             .map(|_| "test-key".to_string())
+            .map_err(str::to_string)
     } else {
-        verify_official_release_manifest(manifest_bytes, sig_txt)
+        verify_official_release_manifest(manifest_bytes, sig_txt).map_err(str::to_string)
     }
 }
 
@@ -342,15 +343,15 @@ fn fetch_manifest_state_for_release(
     asset_name: &str,
     state: &mut AuthoritativeManifestState,
 ) {
-    if state.expected_sha256.is_empty() && is_trusted_release_download_url(sums_url) {
-        if let Ok(r) = http_client::http_request("GET", sums_url, &[], None, 8_000, 1024 * 1024)
-            && (200..300).contains(&r.status_code)
-            && let Ok(txt) = String::from_utf8(r.body)
-            && let Some(sha) = extract_expected_sha256_for_asset(&txt, asset_name)
-        {
-            state.sums_body = txt;
-            state.expected_sha256 = sha;
-        }
+    if state.expected_sha256.is_empty()
+        && is_trusted_release_download_url(sums_url)
+        && let Ok(r) = http_client::http_request("GET", sums_url, &[], None, 8_000, 1024 * 1024)
+        && (200..300).contains(&r.status_code)
+        && let Ok(txt) = String::from_utf8(r.body)
+        && let Some(sha) = extract_expected_sha256_for_asset(&txt, asset_name)
+    {
+        state.sums_body = txt;
+        state.expected_sha256 = sha;
     }
     if !state.ed25519_sig_present
         && !state.ed25519_sig_not_found
@@ -546,7 +547,7 @@ impl UpdateCheckProvider for HttpUpdateCheckProvider {
             });
         let http_opts = HttpRequestOptions {
             timeout_ms: 8_000,
-            max_bytes: 1024 * 1024,
+            max_response_bytes: 1024 * 1024,
             user_agent: Some("Tools3000/1.7 (UpdateChecker)".to_string()),
             proxy_url: proxy_url.clone(),
         };

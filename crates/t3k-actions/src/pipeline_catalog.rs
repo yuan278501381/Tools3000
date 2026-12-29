@@ -241,38 +241,6 @@ impl ActionPipelineEngine {
             }
         };
 
-        let mut push_custom_builtin = |builtin_id: &str,
-                                       action_id: &str,
-                                       zh_label: &str,
-                                       en_label: &str,
-                                       zh_sub: &str,
-                                       en_sub: &str,
-                                       icon: &str,
-                                       cat: &str,
-                                       priority: i32| {
-            if hidden.contains(builtin_id) {
-                return;
-            }
-            chips.push(RecommendedActionChip {
-                action_id: action_id.to_string(),
-                label: if is_chinese_ui {
-                    zh_label.to_string()
-                } else {
-                    en_label.to_string()
-                },
-                subtitle: if is_chinese_ui {
-                    zh_sub.to_string()
-                } else {
-                    en_sub.to_string()
-                },
-                icon: icon.to_string(),
-                category: cat.to_string(),
-                priority,
-                builtin_id: builtin_id.to_string(),
-                workflow_category: String::new(),
-            });
-        };
-
         match kind {
             ActionContextKind::SelectedText
             | ActionContextKind::UrlText
@@ -529,6 +497,37 @@ impl ActionPipelineEngine {
 
         // 追加 4 项常用兜底工具（受 /superPanel/hiddenBuiltinIds 统一控制）
         if kind != ActionContextKind::General {
+            let mut push_custom_builtin = |builtin_id: &str,
+                                           action_id: &str,
+                                           zh_label: &str,
+                                           en_label: &str,
+                                           zh_sub: &str,
+                                           en_sub: &str,
+                                           icon: &str,
+                                           cat: &str,
+                                           priority: i32| {
+                if hidden.contains(builtin_id) {
+                    return;
+                }
+                chips.push(RecommendedActionChip {
+                    action_id: action_id.to_string(),
+                    label: if is_chinese_ui {
+                        zh_label.to_string()
+                    } else {
+                        en_label.to_string()
+                    },
+                    subtitle: if is_chinese_ui {
+                        zh_sub.to_string()
+                    } else {
+                        en_sub.to_string()
+                    },
+                    icon: icon.to_string(),
+                    category: cat.to_string(),
+                    priority,
+                    builtin_id: builtin_id.to_string(),
+                    workflow_category: String::new(),
+                });
+            };
             push_custom_builtin(
                 "sp.tool.screenshot",
                 "builtin.screenshot",
@@ -587,7 +586,7 @@ impl ActionPipelineEngine {
                     || c.workflow_category.to_ascii_lowercase().contains(&q)
             })
             .collect();
-        filtered.sort_by(|a, b| b.priority.cmp(&a.priority));
+        filtered.sort_by_key(|a| std::cmp::Reverse(a.priority));
         filtered
     }
 

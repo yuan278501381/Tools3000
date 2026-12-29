@@ -167,10 +167,13 @@ pub enum OverlayUiCommand {
     },
     HotZonePulse,
     HotZoneHide,
+    HotZoneThemeRefresh,
     DialogRibbonShow {
         payload: Value,
     },
     DialogRibbonHide,
+    DialogToggleInlineSearch,
+    DialogOpenInlineSearchWithText { text: String },
     TranslateShowPopup {
         source: String,
         translated: String,
@@ -993,6 +996,18 @@ pub fn dispatch_host_command(env: &HostEnvelope) {
             });
         }
         ("dialog", "hideRibbon") | (_, "dialog.hideRibbon") => push_ui_command(OverlayUiCommand::DialogRibbonHide),
+        ("dialog", "toggleInlineSearch") | (_, "dialog.toggleInlineSearch") => {
+            push_ui_command(OverlayUiCommand::DialogToggleInlineSearch);
+        }
+        ("dialog", "openInlineSearchWithText") | (_, "dialog.openInlineSearchWithText") => {
+            let text = payload
+                .get("text")
+                .or_else(|| payload.get("initialText"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            push_ui_command(OverlayUiCommand::DialogOpenInlineSearchWithText { text });
+        }
 
         ("translate", "showQuickPopup") | (_, "translate.showQuickPopup") => {
             let source = payload
@@ -1862,6 +1877,11 @@ pub fn process_ui_command_on_main_thread(cmd: OverlayUiCommand) {
                 g.hide();
             }
         }
+        OverlayUiCommand::HotZoneThemeRefresh => {
+            if let Ok(mut g) = global_hot_zone_indicator().lock() {
+                g.refresh_theme_if_visible();
+            }
+        }
         OverlayUiCommand::DialogRibbonShow { payload } => {
             if let Ok(mut g) = global_dialog_ribbon().lock() {
                 g.apply_show_ribbon_payload(&payload, work);
@@ -1870,6 +1890,16 @@ pub fn process_ui_command_on_main_thread(cmd: OverlayUiCommand) {
         OverlayUiCommand::DialogRibbonHide => {
             if let Ok(mut g) = global_dialog_ribbon().lock() {
                 g.hide();
+            }
+        }
+        OverlayUiCommand::DialogToggleInlineSearch => {
+            if let Ok(mut g) = global_dialog_ribbon().lock() {
+                g.toggle_inline_search();
+            }
+        }
+        OverlayUiCommand::DialogOpenInlineSearchWithText { text } => {
+            if let Ok(mut g) = global_dialog_ribbon().lock() {
+                g.open_inline_search_with_text(&text);
             }
         }
         OverlayUiCommand::TranslateShowPopup {

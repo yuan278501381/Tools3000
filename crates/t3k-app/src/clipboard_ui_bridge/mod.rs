@@ -330,6 +330,7 @@ fn resolve_monitor_device_for_point(x: i32, y: i32) -> (String, (i32, i32, i32, 
 }
 
 /// 构建带真实显示器工作区与 DPI 缩放的托盘右键弹出锚点载荷。
+#[allow(dead_code)]
 pub(crate) fn build_tray_anchor_payload(anchor_x: i32, anchor_y: i32) -> Value {
     let ((cx, cy), (wl, wt, wr, wb), dpi) = query_cursor_monitor_metrics();
     let ax = if anchor_x != 0 || anchor_y != 0 {

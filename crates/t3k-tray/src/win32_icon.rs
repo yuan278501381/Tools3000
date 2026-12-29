@@ -182,9 +182,7 @@ pub fn format_localized_tray_tooltip(
         return format!("{base_name} - {suffix}");
     }
 
-    let desc = if is_zh {
-        "桌面效率工具"
-    } else if is_zh_tw {
+    let desc = if is_zh || is_zh_tw {
         "桌面效率工具"
     } else if is_ja {
         "デスクトップ効率化ツール"
@@ -305,7 +303,7 @@ fn resolve_tray_small_icon_size_win32(hwnd: usize) -> (i32, i32) {
         fn FindWindowW(cls: *const u16, title: *const u16) -> *mut c_void;
         fn IsWindow(hwnd: *mut c_void) -> i32;
         fn GetSystemMetrics(index: i32) -> i32;
-        fn GetDpiForWindow(hwnd: *mut c_void) -> u32;
+        fn GetDpiForWindow(hwnd: *mut c_void) -> u32; // dpi-ssot: taskbar Shell_TrayWnd icon metrics
         fn GetSystemMetricsForDpi(index: i32, dpi: u32) -> i32;
     }
     const SM_CXSMICON_IDX: i32 = 49;
@@ -320,9 +318,9 @@ fn resolve_tray_small_icon_size_win32(hwnd: usize) -> (i32, i32) {
             target = hwnd as *mut c_void;
         }
         if !target.is_null() && IsWindow(target) != 0 {
-            let mut dpi = GetDpiForWindow(target);
+            let mut dpi = GetDpiForWindow(target); // dpi-ssot: taskbar Shell_TrayWnd icon metrics
             if dpi == 0 && hwnd != 0 && target != hwnd as *mut c_void {
-                dpi = GetDpiForWindow(hwnd as *mut c_void);
+                dpi = GetDpiForWindow(hwnd as *mut c_void); // dpi-ssot: fallback tray host hwnd dpi
             }
             if dpi > 0 {
                 let dcx = GetSystemMetricsForDpi(SM_CXSMICON_IDX, dpi);
@@ -942,7 +940,7 @@ impl TrayIconController {
     #[cfg(windows)]
     pub fn with_win32_backend() -> Self {
         let mut ctrl = Self::with_backend(Arc::new(Win32TrayShellBackend));
-        if let Ok(mut g) = ctrl.inner.get_mut() {
+        if let Ok(g) = ctrl.inner.get_mut() {
             g.use_win32_icon_synthesis = true;
         }
         ctrl
@@ -1036,14 +1034,16 @@ impl TrayIconController {
             if old != 0 {
                 destroy_owned_icon_win32(old);
             }
-            if g.use_win32_icon_synthesis && g.update_available && g.base_icon_handle != 0 {
-                if let Some(badged) = create_badged_tray_icon_win32(
+            if g.use_win32_icon_synthesis
+                && g.update_available
+                && g.base_icon_handle != 0
+                && let Some(badged) = create_badged_tray_icon_win32(
                     g.base_icon_handle,
                     g.update_ready_to_install,
                     g.hwnd,
-                ) {
-                    g.owned_badged_icon = badged;
-                }
+                )
+            {
+                g.owned_badged_icon = badged;
             }
         }
         #[cfg(not(windows))]

@@ -640,8 +640,11 @@ pub fn default_frecency_storage_path() -> Option<PathBuf> {
     {
         return Some(custom.join("launcher_frecency.json"));
     }
-    std::env::var_os("LOCALAPPDATA")
-        .map(|base| PathBuf::from(base).join("Tools3000").join("launcher_frecency.json"))
+    Some(
+        t3k_system::paths::resolve_current_app_data_directory()
+            .path
+            .join("launcher_frecency.json"),
+    )
 }
 
 /// 多源融合索引目录（进程内离线状态仓，供 `SearchFeatureModule` 统一编排）。

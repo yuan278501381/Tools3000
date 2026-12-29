@@ -155,7 +155,7 @@ pub struct ShellScopeMenuPlan {
 }
 
 /// 右键菜单同步结果摘要（支持 `dryRun` 与真写盘核验）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShellSyncReport {
     pub ok: bool,

@@ -353,7 +353,7 @@ mod win_impl {
     use windows::Win32::System::LibraryLoader::{
         GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
     };
-    use windows::core::{GUID, HRESULT, PCSTR, PCWSTR};
+    use windows::core::{BOOL, GUID, HRESULT, PCSTR, PCWSTR};
 
     use super::{
         VCP_CODE_LUMINANCE, clamp_brightness_percent, map_percent_to_raw_range,
@@ -646,8 +646,8 @@ mod win_impl {
 
     #[link(name = "user32")]
     unsafe extern "system" {
-        fn MonitorFromPoint(pt: POINT, dw_flags: u32) -> isize;
-        fn GetMonitorInfoW(h_monitor: isize, lpmi: *mut MonitorInfoExW) -> i32;
+        fn MonitorFromPoint(pt: POINT, dw_flags: u32) -> *mut c_void;
+        fn GetMonitorInfoW(h_monitor: *mut c_void, lpmi: *mut c_void) -> BOOL;
         fn GetSystemMetrics(n_index: i32) -> i32;
         fn GetDisplayConfigBufferSizes(
             flags: u32,
@@ -796,11 +796,11 @@ mod win_impl {
                     y: screen_pt.1,
                 },
                 MONITOR_DEFAULTTONEAREST,
-            );
+            ) as isize;
             if h != 0 {
                 h
             } else {
-                MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY)
+                MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) as isize
             }
         }
     }
@@ -851,7 +851,12 @@ mod win_impl {
                 dw_flags: 0,
                 sz_device: [0u16; 32],
             };
-            if GetMonitorInfoW(hmon, &mut mi) == 0 {
+            if !GetMonitorInfoW(
+                hmon as *mut c_void,
+                (&mut mi as *mut MonitorInfoExW).cast::<c_void>(),
+            )
+            .as_bool()
+            {
                 return false;
             }
 
