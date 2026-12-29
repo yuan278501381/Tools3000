@@ -158,3 +158,78 @@
         assert!(cold_backend.spawns.lock().unwrap()[0].grant_foreground_to_child);
         assert!(cold_backend.grants.lock().unwrap().contains(&8000));
     }
+
+    #[test]
+    fn clipboard_image_copied_without_valid_path_never_suppresses_clipboard_update() {
+        use t3k_clipboard::DebounceDecision;
+        use crate::settings_compat_rpc::tests::make_test_root;
+
+        let root = make_test_root("CaptureBypassGuard");
+        let coord = root.coordinator();
+
+        // 1. 载荷无 path（或仅含宽高与 sequenceNumber）时绝不得登记 bypass，放行后续 WM_CLIPBOARDUPDATE 自然入库
+        let no_path_env = HostEnvelope::event(
+            "capture",
+            "clipboardImageCopied",
+            json!({ "width": 320, "height": 200, "sequenceNumber": 77101 }),
+        );
+        handle_resident_inbound(&coord, ResidentRole::OverlayHost, &no_path_env);
+        assert_eq!(
+            coord.clipboard_mgr().evaluate_clipboard_update(77101, 10_000),
+            DebounceDecision::Accept,
+            "missing path must never suppress subsequent WM_CLIPBOARDUPDATE"
+        );
+
+        // 2. 载荷指向不存在文件或非法伪 PNG 时同样绝不得登记 bypass
+        let tmp_dir = std::env::temp_dir().join(format!("t3k_clip_bypass_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let bad_png = tmp_dir.join("corrupt.png");
+        std::fs::write(&bad_png, b"NOT_A_VALID_PNG_PAYLOAD_1234567890").unwrap();
+        let bad_env = HostEnvelope::event(
+            "capture",
+            "clipboardImageCopied",
+            json!({ "path": bad_png.display().to_string(), "sequenceNumber": 77102 }),
+        );
+        handle_resident_inbound(&coord, ResidentRole::OverlayHost, &bad_env);
+        assert_eq!(
+            coord.clipboard_mgr().evaluate_clipboard_update(77102, 20_000),
+            DebounceDecision::Accept,
+            "corrupt/unreadable PNG path must never suppress subsequent WM_CLIPBOARDUPDATE"
+        );
+
+        // 3. 载荷为真实合法 PNG 文件时：直通入库成功，并对同 sequenceNumber 登记防重抑制
+        let good_png = tmp_dir.join("valid_1x1.png");
+        let mut png_bytes = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut png_bytes, 2, 2);
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_depth(png::BitDepth::Eight);
+            let mut writer = enc.write_header().unwrap();
+            writer.write_image_data(&[255u8; 16]).unwrap();
+        }
+        std::fs::write(&good_png, &png_bytes).unwrap();
+        let good_env = HostEnvelope::event(
+            "capture",
+            "clipboardImageCopied",
+            json!({
+                "path": good_png.display().to_string(),
+                "sourceApp": "Tools3000.exe",
+                "sequenceNumber": 77103
+            }),
+        );
+        handle_resident_inbound(&coord, ResidentRole::OverlayHost, &good_env);
+        assert_eq!(
+            coord.clipboard_mgr().evaluate_clipboard_update(77103, 30_000),
+            DebounceDecision::SuppressedInternal,
+            "valid PNG direct ingest must suppress duplicate WM_CLIPBOARDUPDATE for same sequence"
+        );
+        let q = coord
+            .clipboard_mgr()
+            .query_items_json("", "", "", 10, 0, false);
+        let items = q["items"].as_array().expect("items array");
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["kind"], json!("image"));
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
