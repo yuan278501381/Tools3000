@@ -34,15 +34,21 @@ pub(crate) enum MenuActionKind {
     OpenSubmenu(PinSubmenuKind),
     // 文字识字与翻译
     TranslateInPlace,
+    RetranslateInPlace,
     ExtractText,
     ToggleTranslationOverlay,
     CopyTranslatedText,
     SelectAllText,
     CopyAllText,
     StartTextReplace,
+    OpenOcrScriptPicker,
+    OpenTranslateTargetPicker,
+    OpenTranslateSettings,
     SetOcrScript(usize),
     SetTranslateTarget(usize),
-    // 旋转翻转与滤镜
+    // 局部裁剪、取色、旋转翻转与滤镜
+    StartCropMode,
+    PickPixelColor,
     RotateCw,
     RotateCcw,
     FlipH,
@@ -53,7 +59,7 @@ pub(crate) enum MenuActionKind {
     FitScreen,
     SetBorderStyle(PinBorderStyle),
     ToggleBorderlessPure,
-    // 分组
+    // 分组治理（1..=9 组、重命名、换组色、重置元数据）
     GroupAssign(i32),
     GroupNew,
     GroupRemove,
@@ -61,6 +67,9 @@ pub(crate) enum MenuActionKind {
     GroupViewAll,
     GroupViewOnly(i32),
     GroupArrangeCurrent(i32),
+    GroupRenameCurrent(i32),
+    GroupSetColorPreset(i32, usize),
+    GroupResetMeta(i32),
     GroupDissolveCurrent(i32),
     GroupCloseCurrent(i32),
     // 多贴图批量管理
@@ -124,23 +133,55 @@ pub(crate) struct MenuLayoutMetrics {
     pub row_rects: Vec<(RectF, MenuRow)>,
 }
 
-#[derive(Clone, Copy)]
+pub(crate) const GROUP_COLOR_PRESET_NAMES: &[(&str, &str)] = &[
+    ("天空蓝", "Sky Blue"),
+    ("翡翠绿", "Emerald"),
+    ("琥珀金", "Amber"),
+    ("玫瑰红", "Rose"),
+    ("紫罗兰", "Violet"),
+    ("青碧色", "Cyan"),
+    ("橙珊瑚", "Orange"),
+    ("樱花粉", "Pink"),
+    ("青柠绿", "Lime"),
+    ("靛蓝紫", "Indigo"),
+    ("薄荷青", "Teal"),
+    ("赤焰红", "Red"),
+];
+
+#[derive(Clone, Debug)]
 pub(crate) struct MenuPoolMeta {
     pub total_visible_pins: usize,
     pub closed_recycle_count: usize,
     pub all_hidden: bool,
     pub active_group_filter: i32,
-    pub group_counts: [usize; 7],
+    pub group_counts: [usize; 10],
+    pub group_custom_names: [Option<String>; 10],
+    pub group_accent_hexes: [String; 10],
+    pub group_has_customization: [bool; 10],
+    pub hide_all_shortcut_text: String,
 }
 
 impl MenuPoolMeta {
     pub fn from_counts(counts: [usize; 7]) -> Self {
+        let mut counts10 = [0usize; 10];
+        counts10[..7].copy_from_slice(&counts);
+        let accent_hexes: [String; 10] = std::array::from_fn(|gid| {
+            if gid == 0 {
+                "#64748B".to_string()
+            } else {
+                GROUP_PALETTE_HEXES[(gid - 1) % GROUP_PALETTE_HEXES.len()].to_string()
+            }
+        });
         Self {
             total_visible_pins: counts.iter().sum::<usize>().max(1),
             closed_recycle_count: 0,
             all_hidden: false,
             active_group_filter: -1,
-            group_counts: counts,
+            group_counts: counts10,
+            group_custom_names: std::array::from_fn(|_| None),
+            group_accent_hexes: accent_hexes,
+            group_has_customization: [false; 10],
+            hide_all_shortcut_text: "Ctrl+Alt+Shift+H".to_string(),
         }
     }
 }
@@ -272,6 +313,19 @@ pub(crate) fn build_root_rows_with_meta(inst: &PinHostInstance, meta: &MenuPoolM
     rows.push(sep_row());
 
     // 4. 二级聚合子菜单
+    if !inst.collapsed && inst.crop_mode {
+        rows.push(MenuRow {
+            action: MenuActionKind::StartCropMode,
+            icon: Some(VectorIconId::PropSpotlightBorder),
+            dot_color: None,
+            label: i18n.tr("退出局部裁剪", "Exit Crop Mode"),
+            shortcut: "K".into(),
+            checked: true,
+            disabled: false,
+            danger: false,
+            has_submenu: false,
+        });
+    }
     rows.push(MenuRow {
         action: MenuActionKind::OpenSubmenu(PinSubmenuKind::OcrAndTranslate),
         icon: Some(VectorIconId::ActionTranslate),
@@ -318,8 +372,9 @@ pub(crate) fn build_root_rows_with_meta(inst: &PinHostInstance, meta: &MenuPoolM
         danger: false,
         has_submenu: true,
     };
-    if (1..=6).contains(&cur_gid) {
-        group_row.dot_color = parse_hex_color(GROUP_PALETTE_HEXES[cur_gid - 1]);
+    if (1..=9).contains(&cur_gid) {
+        group_row.dot_color = parse_hex_color(&meta.group_accent_hexes[cur_gid])
+            .or_else(|| parse_hex_color(GROUP_PALETTE_HEXES[cur_gid - 1]));
         let cnt = meta.group_counts[cur_gid];
         if cnt > 0 {
             group_row.shortcut = format!("{cnt}");
@@ -366,191 +421,293 @@ pub(crate) fn build_submenu_rows_with_meta(
 ) -> Vec<MenuRow> {
     let i18n = OverlayI18n::global();
     match kind {
-        PinSubmenuKind::OcrAndTranslate => vec![
-            MenuRow {
-                action: MenuActionKind::TranslateInPlace,
-                icon: Some(VectorIconId::ActionTranslate),
-                dot_color: None,
-                label: i18n.tr("原位翻译图片", "Translate Image In-Place"),
-                shortcut: "Ctrl+Shift+T".into(),
-                checked: inst.translate_bar.visible,
-                disabled: false,
-                danger: false,
-                has_submenu: false,
-            },
-            MenuRow {
-                action: MenuActionKind::ExtractText,
-                icon: Some(VectorIconId::ActionExtractText),
-                dot_color: None,
-                label: i18n.tr("提取文字 / 划选模式", "Extract / Select Text"),
-                shortcut: "Ctrl+T".into(),
-                checked: inst.ocr_selection_mode,
-                disabled: false,
-                danger: false,
-                has_submenu: false,
-            },
-            MenuRow {
-                action: MenuActionKind::StartTextReplace,
-                icon: Some(VectorIconId::TextReplaceEdit),
-                dot_color: None,
-                label: i18n.tr("原位无痕改字", "In-Place Text Edit"),
-                shortcut: String::new(),
-                checked: inst.text_replace_mode,
-                disabled: false,
-                danger: false,
-                has_submenu: false,
-            },
-            sep_row(),
-            MenuRow {
-                action: MenuActionKind::ToggleTranslationOverlay,
-                icon: Some(VectorIconId::ActionSwap),
-                dot_color: None,
-                label: i18n.tr("切换原图 / 译图对照", "Toggle Original / Translated"),
-                shortcut: "Tab".into(),
-                checked: inst.translate_bar.showing_translation,
-                disabled: !inst.has_translation_result(),
-                danger: false,
-                has_submenu: false,
-            },
-            MenuRow {
-                action: MenuActionKind::CopyTranslatedText,
-                icon: Some(VectorIconId::ActionCopy),
-                dot_color: None,
-                label: i18n.tr("复制全部译文", "Copy All Translated Text"),
-                shortcut: String::new(),
-                checked: false,
-                disabled: !inst.has_translation_result(),
-                danger: false,
-                has_submenu: false,
-            },
-            sep_row(),
-            MenuRow {
-                action: MenuActionKind::SelectAllText,
-                icon: Some(VectorIconId::ActionExtractText),
-                dot_color: None,
-                label: i18n.tr("全选贴图文字", "Select All Text"),
-                shortcut: "Ctrl+A".into(),
-                checked: false,
-                disabled: inst.ocr_lines.is_empty(),
-                danger: false,
-                has_submenu: false,
-            },
-            MenuRow {
-                action: MenuActionKind::CopyAllText,
-                icon: Some(VectorIconId::ActionCopy),
-                dot_color: None,
-                label: i18n.tr("快速复制已识文字", "Quick Copy Recognized Text"),
-                shortcut: "Ctrl+Shift+C".into(),
-                checked: false,
-                disabled: inst.ocr_lines.is_empty() && inst.ocr_selected_text.is_empty(),
-                danger: false,
-                has_submenu: false,
-            },
-        ],
-        PinSubmenuKind::Transform => vec![
-            MenuRow {
-                action: MenuActionKind::ResetScale,
-                icon: Some(VectorIconId::ActionResetScale),
-                dot_color: None,
-                label: i18n.tr("1:1 原始尺寸", "1:1 Original Scale"),
-                shortcut: "0".into(),
-                checked: (inst.zoom_scale - 1.0).abs() < 0.015,
-                disabled: false,
-                danger: false,
-                has_submenu: false,
-            },
-            MenuRow {
-                action: MenuActionKind::FitScreen,
-                icon: Some(VectorIconId::ActionArrangeGrid),
-                dot_color: None,
-                label: i18n.tr("适配屏幕", "Fit to Screen"),
-                shortcut: String::new(),
-                checked: false,
-                disabled: false,
-                danger: false,
-                has_submenu: false,
-            },
-            sep_row(),
-            MenuRow {
-                action: MenuActionKind::RotateCw,
-                icon: Some(VectorIconId::ActionRotateCw),
-                dot_color: None,
-                label: i18n.tr("顺时针旋转 90°", "Rotate Right 90°"),
-                shortcut: "R".into(),
-                checked: false,
-                disabled: false,
-                danger: false,
-                has_submenu: false,
-            },
-            MenuRow {
-                action: MenuActionKind::RotateCcw,
-                icon: Some(VectorIconId::ActionRotateCcw),
-                dot_color: None,
-                label: i18n.tr("逆时针旋转 90°", "Rotate Left 90°"),
-                shortcut: "L".into(),
-                checked: false,
-                disabled: false,
-                danger: false,
-                has_submenu: false,
-            },
-            MenuRow {
-                action: MenuActionKind::FlipH,
-                icon: Some(VectorIconId::ActionFlipHorizontal),
-                dot_color: None,
-                label: i18n.tr("水平翻转", "Flip Horizontal"),
-                shortcut: "H".into(),
-                checked: inst.flip_h,
-                disabled: false,
-                danger: false,
-                has_submenu: false,
-            },
-            MenuRow {
-                action: MenuActionKind::FlipV,
-                icon: Some(VectorIconId::ActionFlipVertical),
-                dot_color: None,
-                label: i18n.tr("垂直翻转", "Flip Vertical"),
-                shortcut: "V".into(),
-                checked: inst.flip_v,
-                disabled: false,
-                danger: false,
-                has_submenu: false,
-            },
-            sep_row(),
-            MenuRow {
-                action: MenuActionKind::Grayscale,
-                icon: Some(VectorIconId::ActionGrayscale),
-                dot_color: None,
-                label: i18n.tr("灰度黑白", "Grayscale"),
-                shortcut: "G".into(),
-                checked: inst.grayscale,
-                disabled: false,
-                danger: false,
-                has_submenu: false,
-            },
-            MenuRow {
-                action: MenuActionKind::Invert,
-                icon: Some(VectorIconId::ActionInvert),
-                dot_color: None,
-                label: i18n.tr("反色", "Invert"),
-                shortcut: "I".into(),
-                checked: inst.inverted,
-                disabled: false,
-                danger: false,
-                has_submenu: false,
-            },
-            sep_row(),
-            MenuRow {
-                action: MenuActionKind::ToggleBorderlessPure,
-                icon: Some(VectorIconId::PropSpotlightBorder),
-                dot_color: None,
-                label: i18n.tr("纯净无边框 (无边无影)", "Pure Borderless"),
-                shortcut: "B".into(),
-                checked: !inst.border_chrome.show_border && !inst.border_chrome.show_shadow,
-                disabled: false,
-                danger: false,
-                has_submenu: false,
-            },
-        ],
+        PinSubmenuKind::OcrAndTranslate => {
+            let cur_script_lbl = OCR_SCRIPT_OPTIONS
+                .iter()
+                .find(|&&(c, _, _)| c.eq_ignore_ascii_case(&inst.translate_bar.ocr_script_mode))
+                .map(|&(_, zh, en)| i18n.tr(zh, en))
+                .unwrap_or_else(|| i18n.tr("自动", "Auto"));
+            let cur_target_lbl = TRANSLATE_TARGET_OPTIONS
+                .iter()
+                .find(|&&(c, _, _)| {
+                    c.eq_ignore_ascii_case(&inst.translate_bar.target_lang)
+                        || (!inst.translate_bar.target_lang.is_empty()
+                            && c.starts_with(&inst.translate_bar.target_lang))
+                })
+                .map(|&(_, zh, en)| i18n.tr(zh, en))
+                .unwrap_or_else(|| i18n.tr("自动", "Auto"));
+            vec![
+                MenuRow {
+                    action: MenuActionKind::TranslateInPlace,
+                    icon: Some(VectorIconId::ActionTranslate),
+                    dot_color: None,
+                    label: i18n.tr("原位翻译图片", "Translate Image In-Place"),
+                    shortcut: "Ctrl+Shift+T".into(),
+                    checked: inst.translate_bar.visible,
+                    disabled: false,
+                    danger: false,
+                    has_submenu: false,
+                },
+                MenuRow {
+                    action: MenuActionKind::RetranslateInPlace,
+                    icon: Some(VectorIconId::ActionTranslate),
+                    dot_color: None,
+                    label: i18n.tr("重新翻译", "Retranslate"),
+                    shortcut: String::new(),
+                    checked: false,
+                    disabled: !inst.has_translation_result(),
+                    danger: false,
+                    has_submenu: false,
+                },
+                MenuRow {
+                    action: MenuActionKind::ExtractText,
+                    icon: Some(VectorIconId::ActionExtractText),
+                    dot_color: None,
+                    label: i18n.tr("提取文字 / 划选模式", "Extract / Select Text"),
+                    shortcut: "Ctrl+T".into(),
+                    checked: inst.ocr_selection_mode,
+                    disabled: false,
+                    danger: false,
+                    has_submenu: false,
+                },
+                MenuRow {
+                    action: MenuActionKind::StartTextReplace,
+                    icon: Some(VectorIconId::TextReplaceEdit),
+                    dot_color: None,
+                    label: i18n.tr("原位无痕改字", "In-Place Text Edit"),
+                    shortcut: String::new(),
+                    checked: inst.text_replace_mode,
+                    disabled: false,
+                    danger: false,
+                    has_submenu: false,
+                },
+                sep_row(),
+                MenuRow {
+                    action: MenuActionKind::OpenOcrScriptPicker,
+                    icon: Some(VectorIconId::ActionExtractText),
+                    dot_color: None,
+                    label: i18n.tr_fmt(
+                        "识别源语言 ({0})",
+                        "OCR Source ({0})",
+                        &[&cur_script_lbl],
+                    ),
+                    shortcut: String::new(),
+                    checked: false,
+                    disabled: false,
+                    danger: false,
+                    has_submenu: true,
+                },
+                MenuRow {
+                    action: MenuActionKind::OpenTranslateTargetPicker,
+                    icon: Some(VectorIconId::ActionTranslate),
+                    dot_color: None,
+                    label: i18n.tr_fmt(
+                        "翻译目标语言 ({0})",
+                        "Target Lang ({0})",
+                        &[&cur_target_lbl],
+                    ),
+                    shortcut: String::new(),
+                    checked: false,
+                    disabled: false,
+                    danger: false,
+                    has_submenu: true,
+                },
+                MenuRow {
+                    action: MenuActionKind::OpenTranslateSettings,
+                    icon: Some(VectorIconId::ActionPin),
+                    dot_color: None,
+                    label: i18n.tr("打开翻译设置...", "Open Translation Settings..."),
+                    shortcut: String::new(),
+                    checked: false,
+                    disabled: false,
+                    danger: false,
+                    has_submenu: false,
+                },
+                sep_row(),
+                MenuRow {
+                    action: MenuActionKind::ToggleTranslationOverlay,
+                    icon: Some(VectorIconId::ActionSwap),
+                    dot_color: None,
+                    label: i18n.tr("切换原图 / 译图对照", "Toggle Original / Translated"),
+                    shortcut: "Tab".into(),
+                    checked: inst.translate_bar.showing_translation,
+                    disabled: !inst.has_translation_result(),
+                    danger: false,
+                    has_submenu: false,
+                },
+                MenuRow {
+                    action: MenuActionKind::CopyTranslatedText,
+                    icon: Some(VectorIconId::ActionCopy),
+                    dot_color: None,
+                    label: i18n.tr("复制全部译文", "Copy All Translated Text"),
+                    shortcut: String::new(),
+                    checked: false,
+                    disabled: !inst.has_translation_result(),
+                    danger: false,
+                    has_submenu: false,
+                },
+                sep_row(),
+                MenuRow {
+                    action: MenuActionKind::SelectAllText,
+                    icon: Some(VectorIconId::ActionExtractText),
+                    dot_color: None,
+                    label: i18n.tr("全选贴图文字", "Select All Text"),
+                    shortcut: "Ctrl+A".into(),
+                    checked: false,
+                    disabled: inst.ocr_lines.is_empty(),
+                    danger: false,
+                    has_submenu: false,
+                },
+                MenuRow {
+                    action: MenuActionKind::CopyAllText,
+                    icon: Some(VectorIconId::ActionCopy),
+                    dot_color: None,
+                    label: i18n.tr("快速复制已识文字", "Quick Copy Recognized Text"),
+                    shortcut: "Ctrl+Shift+C".into(),
+                    checked: false,
+                    disabled: inst.ocr_lines.is_empty() && inst.ocr_selected_text.is_empty(),
+                    danger: false,
+                    has_submenu: false,
+                },
+            ]
+        }
+        PinSubmenuKind::Transform => {
+            let mut rows = Vec::with_capacity(14);
+            if !inst.collapsed {
+                rows.push(MenuRow {
+                    action: MenuActionKind::StartCropMode,
+                    icon: Some(VectorIconId::PropSpotlightBorder),
+                    dot_color: None,
+                    label: if inst.crop_mode {
+                        i18n.tr("退出局部裁剪", "Exit Crop Mode")
+                    } else {
+                        i18n.tr("局部裁剪", "Crop Pin")
+                    },
+                    shortcut: "K".into(),
+                    checked: inst.crop_mode,
+                    disabled: false,
+                    danger: false,
+                    has_submenu: false,
+                });
+                rows.push(MenuRow {
+                    action: MenuActionKind::PickPixelColor,
+                    icon: Some(VectorIconId::ActionCopy),
+                    dot_color: None,
+                    label: i18n.tr("取此处像素颜色", "Pick Pixel Color"),
+                    shortcut: "C".into(),
+                    checked: false,
+                    disabled: false,
+                    danger: false,
+                    has_submenu: false,
+                });
+                rows.push(sep_row());
+            }
+            rows.extend([
+                MenuRow {
+                    action: MenuActionKind::ResetScale,
+                    icon: Some(VectorIconId::ActionResetScale),
+                    dot_color: None,
+                    label: i18n.tr("1:1 原始尺寸", "1:1 Original Scale"),
+                    shortcut: "0".into(),
+                    checked: (inst.zoom_scale - 1.0).abs() < 0.015,
+                    disabled: false,
+                    danger: false,
+                    has_submenu: false,
+                },
+                MenuRow {
+                    action: MenuActionKind::FitScreen,
+                    icon: Some(VectorIconId::ActionArrangeGrid),
+                    dot_color: None,
+                    label: i18n.tr("适配屏幕", "Fit to Screen"),
+                    shortcut: String::new(),
+                    checked: false,
+                    disabled: false,
+                    danger: false,
+                    has_submenu: false,
+                },
+                sep_row(),
+                MenuRow {
+                    action: MenuActionKind::RotateCw,
+                    icon: Some(VectorIconId::ActionRotateCw),
+                    dot_color: None,
+                    label: i18n.tr("顺时针旋转 90°", "Rotate Right 90°"),
+                    shortcut: "R".into(),
+                    checked: false,
+                    disabled: false,
+                    danger: false,
+                    has_submenu: false,
+                },
+                MenuRow {
+                    action: MenuActionKind::RotateCcw,
+                    icon: Some(VectorIconId::ActionRotateCcw),
+                    dot_color: None,
+                    label: i18n.tr("逆时针旋转 90°", "Rotate Left 90°"),
+                    shortcut: "L".into(),
+                    checked: false,
+                    disabled: false,
+                    danger: false,
+                    has_submenu: false,
+                },
+                MenuRow {
+                    action: MenuActionKind::FlipH,
+                    icon: Some(VectorIconId::ActionFlipHorizontal),
+                    dot_color: None,
+                    label: i18n.tr("水平翻转", "Flip Horizontal"),
+                    shortcut: "H".into(),
+                    checked: inst.flip_h,
+                    disabled: false,
+                    danger: false,
+                    has_submenu: false,
+                },
+                MenuRow {
+                    action: MenuActionKind::FlipV,
+                    icon: Some(VectorIconId::ActionFlipVertical),
+                    dot_color: None,
+                    label: i18n.tr("垂直翻转", "Flip Vertical"),
+                    shortcut: "V".into(),
+                    checked: inst.flip_v,
+                    disabled: false,
+                    danger: false,
+                    has_submenu: false,
+                },
+                sep_row(),
+                MenuRow {
+                    action: MenuActionKind::Grayscale,
+                    icon: Some(VectorIconId::ActionGrayscale),
+                    dot_color: None,
+                    label: i18n.tr("灰度黑白", "Grayscale"),
+                    shortcut: "G".into(),
+                    checked: inst.grayscale,
+                    disabled: false,
+                    danger: false,
+                    has_submenu: false,
+                },
+                MenuRow {
+                    action: MenuActionKind::Invert,
+                    icon: Some(VectorIconId::ActionInvert),
+                    dot_color: None,
+                    label: i18n.tr("反色", "Invert"),
+                    shortcut: "I".into(),
+                    checked: inst.inverted,
+                    disabled: false,
+                    danger: false,
+                    has_submenu: false,
+                },
+                sep_row(),
+                MenuRow {
+                    action: MenuActionKind::ToggleBorderlessPure,
+                    icon: Some(VectorIconId::PropSpotlightBorder),
+                    dot_color: None,
+                    label: i18n.tr("纯净无边框 (无边无影)", "Pure Borderless"),
+                    shortcut: "B".into(),
+                    checked: !inst.border_chrome.show_border && !inst.border_chrome.show_shadow,
+                    disabled: false,
+                    danger: false,
+                    has_submenu: false,
+                },
+            ]);
+            rows
+        }
         PinSubmenuKind::BorderStyle => vec![
             MenuRow {
                 action: MenuActionKind::SetBorderStyle(PinBorderStyle::SoftGlow),
@@ -600,11 +757,16 @@ pub(crate) fn build_submenu_rows_with_meta(
         PinSubmenuKind::Group => {
             let mut list = Vec::new();
             let cur_gid = inst.group_id.parse::<i32>().unwrap_or(0);
-            for gid in 1..=6i32 {
-                let col = parse_hex_color(GROUP_PALETTE_HEXES[(gid - 1) as usize]);
+            for gid in 1..=9i32 {
+                let idx = gid as usize;
+                let col = parse_hex_color(&meta.group_accent_hexes[idx])
+                    .or_else(|| parse_hex_color(GROUP_PALETTE_HEXES[idx - 1]));
                 let g_str = gid.to_string();
-                let mut lbl = i18n.tr_fmt("{0}组", "Group {0}", &[&g_str]);
-                let cnt = meta.group_counts[gid as usize];
+                let mut lbl = meta.group_custom_names[idx]
+                    .clone()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| i18n.tr_fmt("{0}组", "Group {0}", &[&g_str]));
+                let cnt = meta.group_counts[idx];
                 if cnt > 0 {
                     lbl.push_str(&format!(" ({cnt})"));
                 }
@@ -644,6 +806,7 @@ pub(crate) fn build_submenu_rows_with_meta(
                 has_submenu: false,
             });
             if cur_gid > 0 {
+                let cur_idx = (cur_gid as usize).min(9);
                 list.push(MenuRow {
                     action: MenuActionKind::GroupRemove,
                     icon: Some(VectorIconId::ActionClose),
@@ -667,6 +830,41 @@ pub(crate) fn build_submenu_rows_with_meta(
                     danger: false,
                     has_submenu: false,
                 });
+                list.push(MenuRow {
+                    action: MenuActionKind::GroupRenameCurrent(cur_gid),
+                    icon: Some(VectorIconId::ActionAnnotator),
+                    dot_color: None,
+                    label: i18n.tr("重命名本组...", "Rename Group..."),
+                    shortcut: String::new(),
+                    checked: false,
+                    disabled: false,
+                    danger: false,
+                    has_submenu: false,
+                });
+                list.push(MenuRow {
+                    action: MenuActionKind::OpenSubmenu(PinSubmenuKind::GroupColor),
+                    icon: None,
+                    dot_color: parse_hex_color(&meta.group_accent_hexes[cur_idx]),
+                    label: i18n.tr("切换本组颜色", "Set Group Color"),
+                    shortcut: String::new(),
+                    checked: false,
+                    disabled: false,
+                    danger: false,
+                    has_submenu: true,
+                });
+                if meta.group_has_customization[cur_idx] {
+                    list.push(MenuRow {
+                        action: MenuActionKind::GroupResetMeta(cur_gid),
+                        icon: Some(VectorIconId::ActionUndo),
+                        dot_color: None,
+                        label: i18n.tr("重置本组名称与颜色", "Reset Group Name & Color"),
+                        shortcut: String::new(),
+                        checked: false,
+                        disabled: false,
+                        danger: false,
+                        has_submenu: false,
+                    });
+                }
                 list.push(MenuRow {
                     action: MenuActionKind::GroupDissolveCurrent(cur_gid),
                     icon: Some(VectorIconId::ActionPinGroup),
@@ -702,14 +900,20 @@ pub(crate) fn build_submenu_rows_with_meta(
                 danger: false,
                 has_submenu: false,
             });
-            for gid in 1..=6i32 {
-                if meta.group_counts[gid as usize] > 0 {
+            for gid in 1..=9i32 {
+                let idx = gid as usize;
+                if meta.group_counts[idx] > 0 {
                     let g_str = gid.to_string();
+                    let name = meta.group_custom_names[idx]
+                        .clone()
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or_else(|| i18n.tr_fmt("{0}组", "Group {0}", &[&g_str]));
                     list.push(MenuRow {
                         action: MenuActionKind::GroupViewOnly(gid),
                         icon: None,
-                        dot_color: parse_hex_color(GROUP_PALETTE_HEXES[(gid - 1) as usize]),
-                        label: i18n.tr_fmt("仅查看 {0}组", "View Only Group {0}", &[&g_str]),
+                        dot_color: parse_hex_color(&meta.group_accent_hexes[idx])
+                            .or_else(|| parse_hex_color(GROUP_PALETTE_HEXES[idx - 1])),
+                        label: i18n.tr_fmt("仅查看 {0}", "View Only {0}", &[&name]),
                         shortcut: format!("Alt+{gid}"),
                         checked: meta.active_group_filter == gid,
                         disabled: false,
@@ -719,6 +923,35 @@ pub(crate) fn build_submenu_rows_with_meta(
                 }
             }
             list
+        }
+        PinSubmenuKind::GroupColor => {
+            let cur_gid = inst.group_id.parse::<i32>().unwrap_or(0).max(1);
+            let cur_hex = meta
+                .group_accent_hexes
+                .get((cur_gid as usize).min(9))
+                .map(String::as_str)
+                .unwrap_or("");
+            GROUP_PALETTE_HEXES
+                .iter()
+                .enumerate()
+                .map(|(slot, hex)| {
+                    let (zh, en) = GROUP_COLOR_PRESET_NAMES
+                        .get(slot)
+                        .copied()
+                        .unwrap_or(("主题色", "Accent"));
+                    MenuRow {
+                        action: MenuActionKind::GroupSetColorPreset(cur_gid, slot),
+                        icon: None,
+                        dot_color: parse_hex_color(hex),
+                        label: i18n.tr(zh, en),
+                        shortcut: String::new(),
+                        checked: cur_hex.eq_ignore_ascii_case(hex),
+                        disabled: false,
+                        danger: false,
+                        has_submenu: false,
+                    }
+                })
+                .collect()
         }
         PinSubmenuKind::MultiPin => vec![
             MenuRow {
@@ -763,7 +996,7 @@ pub(crate) fn build_submenu_rows_with_meta(
                 } else {
                     i18n.tr("隐藏全部贴图", "Hide All Pins")
                 },
-                shortcut: String::new(),
+                shortcut: meta.hide_all_shortcut_text.clone(),
                 checked: meta.all_hidden,
                 disabled: false,
                 danger: false,

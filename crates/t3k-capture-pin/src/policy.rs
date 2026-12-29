@@ -1068,6 +1068,76 @@ impl PinFileNamingPolicy {
         trimmed
     }
 
+    /// 按模板与当前本地时间渲染贴图导出默认文件名（1:1 对齐 `main:PinFileNamingPolicy::buildPinExportFilename`）：
+    /// - 存在有效备注时优先使用 `<sanitized_note>.<ext>`；
+    /// - 否则套用配置模板（支持 `{yyyy}/{MM}/{dd}/{HH}/{mm}/{ss}/{ms}/{timestamp}/{w}/{width}/{h}/{height}/{prefix}/{ext}`）；
+    /// - 空模板回退默认 `{prefix}_{yyyy}{MM}{dd}_{HH}{mm}{ss}`。
+    pub fn build_pin_export_filename(
+        note: &str,
+        template: &str,
+        fallback_prefix: &str,
+        ext: &str,
+        width: i32,
+        height: i32,
+    ) -> String {
+        let clean_ext = ext.trim().trim_start_matches('.').to_ascii_lowercase();
+        let safe_ext = if clean_ext.is_empty() {
+            "png".to_string()
+        } else {
+            clean_ext
+        };
+        let safe_note = Self::sanitize_note_for_filename(note);
+        if !safe_note.is_empty() {
+            return format!("{safe_note}.{safe_ext}");
+        }
+
+        let (yyyy, mm, dd, hh, min, sec, ms, epoch_sec) = current_local_timestamp_parts();
+        let prefix = if fallback_prefix.trim().is_empty() {
+            "Tools3000"
+        } else {
+            fallback_prefix.trim()
+        };
+        let raw_tpl = template.trim();
+        let tpl = if raw_tpl.is_empty() {
+            "{prefix}_{yyyy}{MM}{dd}_{HH}{mm}{ss}"
+        } else {
+            raw_tpl
+        };
+        let w_str = width.max(0).to_string();
+        let h_str = height.max(0).to_string();
+        let rendered = tpl
+            .replace("{yyyy}", &format!("{yyyy:04}"))
+            .replace("{YYYY}", &format!("{yyyy:04}"))
+            .replace("{MM}", &format!("{mm:02}"))
+            .replace("{dd}", &format!("{dd:02}"))
+            .replace("{DD}", &format!("{dd:02}"))
+            .replace("{HH}", &format!("{hh:02}"))
+            .replace("{mm}", &format!("{min:02}"))
+            .replace("{ss}", &format!("{sec:02}"))
+            .replace("{SS}", &format!("{sec:02}"))
+            .replace("{ms}", &format!("{ms:03}"))
+            .replace("{timestamp}", &epoch_sec.to_string())
+            .replace("{width}", &w_str)
+            .replace("{w}", &w_str)
+            .replace("{height}", &h_str)
+            .replace("{h}", &h_str)
+            .replace("{prefix}", prefix)
+            .replace("{ext}", &safe_ext)
+            .replace("{note}", "");
+
+        let mut stem = Self::sanitize_note_for_filename(&rendered);
+        if let Some(stripped) = stem
+            .strip_suffix(&format!(".{safe_ext}"))
+            .or_else(|| stem.strip_suffix(&format!(".{}", safe_ext.to_ascii_uppercase())))
+        {
+            stem = stripped.to_string();
+        }
+        if stem.is_empty() {
+            stem = format!("{prefix}_{yyyy:04}{mm:02}{dd:02}_{hh:02}{min:02}{sec:02}");
+        }
+        format!("{stem}.{safe_ext}")
+    }
+
     /// 构造目录内防覆写唯一文件路径（重名自动顺延 `stem (2).ext`）。
     pub fn build_unique_path_in_dir(dir: &Path, stem: &str, ext: &str) -> PathBuf {
         let clean_ext = ext.trim_start_matches('.');
@@ -1084,6 +1154,197 @@ impl PinFileNamingPolicy {
         }
         dir.join(format!("{stem}_export.{safe_ext}"))
     }
+}
+
+/// 无外部依赖求解当前 UTC/近似本地日期时间分量（Windows 优先使用 `GetLocalTime` 获取精准本地时区）。
+fn current_local_timestamp_parts() -> (i32, u32, u32, u32, u32, u32, u32, u64) {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let epoch_sec = now.as_secs();
+    #[cfg(windows)]
+    {
+        let _ = now.subsec_millis();
+        #[repr(C)]
+        struct SystemTimeWin {
+            year: u16,
+            month: u16,
+            day_of_week: u16,
+            day: u16,
+            hour: u16,
+            minute: u16,
+            second: u16,
+            milliseconds: u16,
+        }
+        unsafe extern "system" {
+            fn GetLocalTime(lp_system_time: *mut SystemTimeWin);
+        }
+        let mut st = SystemTimeWin {
+            year: 2026,
+            month: 1,
+            day_of_week: 0,
+            day: 1,
+            hour: 0,
+            minute: 0,
+            second: 0,
+            milliseconds: 0,
+        };
+        unsafe {
+            GetLocalTime(&mut st);
+        }
+        (
+            st.year as i32,
+            st.month as u32,
+            st.day as u32,
+            st.hour as u32,
+            st.minute as u32,
+            st.second as u32,
+            st.milliseconds as u32,
+            epoch_sec,
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        let days = (epoch_sec / 86_400) as i64;
+        let rem = epoch_sec % 86_400;
+        let hh = (rem / 3600) as u32;
+        let min = ((rem % 3600) / 60) as u32;
+        let sec = (rem % 60) as u32;
+        let z = days + 719_468;
+        let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+        let doe = (z - era * 146_097) as u64;
+        let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+        let y = yoe as i64 + era * 400;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let d = doy - (153 * mp + 2) / 5 + 1;
+        let m = if mp < 10 { mp + 3 } else { mp - 9 };
+        let year = (y + if m <= 2 { 1 } else { 0 }) as i32;
+        (year, m as u32, d as u32, hh, min, sec, ms, epoch_sec)
+    }
+}
+
+// ── 5.5 贴图无损二次标注 1:1 坐标系与缩放/超屏往返映射 (1:1 对齐 main) ────────
+
+/// 贴图进入非模态二次标注时的 1:1 像素画布几何映射结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PinReeditCanvasGeometry {
+    /// 以 1:1 干净底图原始像素尺寸建立的编辑基准矩形（居中锚定原贴图中心，彻底与 `zoom_scale` 解耦）。
+    pub base_canvas_rect: RectI,
+    /// 底图是否超过所在单屏工作区尺寸（`true` 时上层应切入 1:1 可滚卷长画布编辑模式）。
+    pub requires_long_canvas: bool,
+}
+
+/// 1:1 复刻 `main:CaptureOverlay.cpp:865-890`：
+/// 无论贴图当前处于 `0.5x` 缩小还是 `2.0x` 放大状态，二次编辑画布始终按 `clean_w x clean_h` 的 1:1 像素尺寸建区，
+/// 居中锚定原贴图屏幕中心并在非超屏时安全钳位至所在显示器工作区，杜绝裁掉 75% 画面或产生透明残片。
+pub fn compute_pin_reedit_canvas_geometry(
+    pin_rect: RectI,
+    clean_w: i32,
+    clean_h: i32,
+    monitor_work: RectI,
+) -> PinReeditCanvasGeometry {
+    let img_w = clean_w.max(1);
+    let img_h = clean_h.max(1);
+    let mon_w = monitor_work.width().max(1);
+    let mon_h = monitor_work.height().max(1);
+    let requires_long_canvas = img_w > mon_w || img_h > mon_h;
+
+    let pin_cx = pin_rect.left + pin_rect.width() / 2;
+    let pin_cy = pin_rect.top + pin_rect.height() / 2;
+    let mut left = pin_cx - img_w / 2;
+    let mut top = pin_cy - img_h / 2;
+
+    if !requires_long_canvas {
+        let max_left = (monitor_work.right - img_w).max(monitor_work.left);
+        let max_top = (monitor_work.bottom - img_h).max(monitor_work.top);
+        left = left.clamp(monitor_work.left, max_left);
+        top = top.clamp(monitor_work.top, max_top);
+    } else {
+        if img_w <= mon_w {
+            let max_left = (monitor_work.right - img_w).max(monitor_work.left);
+            left = left.clamp(monitor_work.left, max_left);
+        } else {
+            left = monitor_work.left;
+        }
+        if img_h <= mon_h {
+            let max_top = (monitor_work.bottom - img_h).max(monitor_work.top);
+            top = top.clamp(monitor_work.top, max_top);
+        } else {
+            top = monitor_work.top;
+        }
+    }
+
+    PinReeditCanvasGeometry {
+        base_canvas_rect: RectI::from_xywh(left, top, img_w, img_h),
+        requires_long_canvas,
+    }
+}
+
+/// 1:1 复刻 `main:PinWindowOcr.cpp:1275-1281` & `PinWindowInlineAnnotate.cpp:58-72`：
+/// 二次编辑回写时保持用户编辑前 `prev_zoom_scale` 不变，新窗口尺寸严格按 `new_clean_w/h * prev_zoom_scale` 计算，
+/// 若编辑期间移动或扩画布则平滑同步中心/位移偏移量并钳回可见工作区。
+pub fn compute_pin_post_reedit_rect(
+    old_pin_rect: RectI,
+    prev_zoom_scale: f32,
+    edit_base_rect: RectI,
+    final_edit_rect: Option<RectI>,
+    new_clean_w: i32,
+    new_clean_h: i32,
+    monitor_work: RectI,
+) -> (RectI, f32) {
+    let keep_scale = if prev_zoom_scale.is_finite() && prev_zoom_scale > 0.0 {
+        prev_zoom_scale.clamp(0.1, 16.0)
+    } else {
+        1.0
+    };
+    let target_w = ((new_clean_w.max(1) as f32) * keep_scale)
+        .round()
+        .max(16.0) as i32;
+    let target_h = ((new_clean_h.max(1) as f32) * keep_scale)
+        .round()
+        .max(16.0) as i32;
+
+    let (dx, dy) = if let Some(fin) = final_edit_rect
+        && fin.is_valid()
+        && edit_base_rect.is_valid()
+    {
+        let base_cx = edit_base_rect.left + edit_base_rect.width() / 2;
+        let base_cy = edit_base_rect.top + edit_base_rect.height() / 2;
+        let fin_cx = fin.left + fin.width() / 2;
+        let fin_cy = fin.top + fin.height() / 2;
+        (fin_cx - base_cx, fin_cy - base_cy)
+    } else {
+        (0, 0)
+    };
+
+    let old_cx = old_pin_rect.left + old_pin_rect.width() / 2;
+    let old_cy = old_pin_rect.top + old_pin_rect.height() / 2;
+    let desired_left = old_cx + dx - target_w / 2;
+    let desired_top = old_cy + dy - target_h / 2;
+
+    let (left, top) = if monitor_work.is_valid() {
+        let min_l = monitor_work.left - target_w + 32.min(target_w);
+        let max_l = monitor_work.right - 32.min(target_w);
+        let min_t = monitor_work.top - target_h + 32.min(target_h);
+        let max_t = monitor_work.bottom - 32.min(target_h);
+        (
+            if min_l <= max_l {
+                desired_left.clamp(min_l, max_l)
+            } else {
+                monitor_work.left
+            },
+            if min_t <= max_t {
+                desired_top.clamp(min_t, max_t)
+            } else {
+                monitor_work.top
+            },
+        )
+    } else {
+        (desired_left, desired_top)
+    };
+
+    (RectI::from_xywh(left, top, target_w, target_h), keep_scale)
 }
 
 // ── 6. 焦点安全与交互策略 (#472 / #473 / #493) ─────────────────────────────────
@@ -1804,7 +2065,11 @@ pub fn slider_x_from_opacity(opacity: f32, track_left: f32, track_right: f32) ->
 // ── 7. 快捷键策略与悬浮条几何复用导出 (实现拆至 input_policy.rs 以控文件长度) ──
 
 pub use crate::input_policy::{
-    PinFloatingBarDockResult, PinFloatingBarDockSide, PinFloatingBarKind, PinShortcutAction,
-    PinShortcutDecision, compute_floating_bar_dock_rect, is_point_in_safe_hover_corridor,
-    resolve_pin_key_down,
+    PinCanvasClickReleaseAction, PinCanvasClickReleaseInput, PinCursorKind,
+    PinFloatingBarDockResult, PinFloatingBarDockSide, PinFloatingBarKind, PinLeftPressMode,
+    PinLiveTextState, PinResizeCursorKind, PinResizeDrag, PinShortcutAction, PinShortcutDecision,
+    compute_floating_bar_dock_rect, compute_pin_effective_corner_radius_px,
+    compute_right_drag_out_threshold_px, has_exceeded_right_drag_out_threshold,
+    hit_test_pin_resize, is_point_in_safe_hover_corridor, resolve_pin_canvas_click_release,
+    resolve_pin_cursor_kind, resolve_pin_key_down, resolve_pin_left_press_mode,
 };

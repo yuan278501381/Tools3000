@@ -1615,10 +1615,19 @@ pub fn is_gesture_exempt_interactive_class_name(cls: &str) -> bool {
             | "Tools3000_ScrollCaptureControlBar"
             | "Tools3000_ScrollCaptureDock"
             | "Tools3000_PinWindow"
+            | "Tools3000_PinBorderChromeWindow"
+            | "Tools3000_PinFloatingBarWindow"
+            | "Tools3000_PinContextMenu"
+            | "Tools3000_PinContextSubmenu"
             | "Tools3000_PinContextMenuRoot"
             | "Tools3000_PinContextMenuSub"
             | "Tools3000_PinGroupBarOverlay"
             | "Tools3000_PinGroupInlineEditPopup"
+            | "Tools3000_PinFoldPeekWindow"
+            | "Tools3000_PinNoteCaptionWindow"
+            | "Tools3000_PinNotePopup"
+            | "Tools3000_PinTranslateBarWindow"
+            | "Tools3000_PinTextReplaceEditPopup"
             | "Tools3000_OcrResult"
             | "Tools3000_OcrResultWindow"
             | "Tools3000_QuickTranslatePopup"
@@ -1744,5 +1753,35 @@ impl GesturePowerIsolationState {
             },
             emergency_flush,
         )
+    }
+}
+
+#[cfg(test)]
+mod pin_whitelist_tests {
+    use super::is_gesture_exempt_interactive_class_name;
+
+    #[test]
+    fn all_rust_pin_family_window_classes_are_0ms_gesture_exempt() {
+        let pin_classes = [
+            "Tools3000_PinWindow",
+            "Tools3000_PinBorderChromeWindow",
+            "Tools3000_PinFloatingBarWindow",
+            "Tools3000_PinContextMenu",
+            "Tools3000_PinContextSubmenu",
+            "Tools3000_PinGroupBarOverlay",
+            "Tools3000_PinGroupInlineEditPopup",
+            "Tools3000_PinFoldPeekWindow",
+            "Tools3000_PinNoteCaptionWindow",
+            "Tools3000_PinNotePopup",
+            "Tools3000_PinTranslateBarWindow",
+            "Tools3000_PinTextReplaceEditPopup",
+        ];
+        for cls in pin_classes {
+            assert!(
+                is_gesture_exempt_interactive_class_name(cls),
+                "pin family window class {cls} must bypass gesture hook at 0ms"
+            );
+        }
+        assert!(!is_gesture_exempt_interactive_class_name("Notepad"));
     }
 }

@@ -27,9 +27,13 @@ pub use gif_decoder::{
     normalize_gif_delay_ms,
 };
 pub use input_policy::{
-    PinFloatingBarDockResult, PinFloatingBarDockSide, PinFloatingBarKind, PinShortcutAction,
-    PinShortcutDecision, compute_floating_bar_dock_rect, is_point_in_safe_hover_corridor,
-    resolve_pin_key_down,
+    PinCanvasClickReleaseAction, PinCanvasClickReleaseInput, PinCursorKind,
+    PinFloatingBarDockResult, PinFloatingBarDockSide, PinFloatingBarKind, PinLeftPressMode,
+    PinLiveTextState, PinResizeCursorKind, PinResizeDrag, PinShortcutAction, PinShortcutDecision,
+    compute_floating_bar_dock_rect, compute_pin_effective_corner_radius_px,
+    compute_right_drag_out_threshold_px, has_exceeded_right_drag_out_threshold,
+    hit_test_pin_resize, is_point_in_safe_hover_corridor, resolve_pin_canvas_click_release,
+    resolve_pin_cursor_kind, resolve_pin_key_down, resolve_pin_left_press_mode,
 };
 pub use manager::{
     CapturePinModule, ClosedPinSnapshot, CreatedPinInfo, GROUP_PALETTE_HEXES, LoadedPinSession,
@@ -41,15 +45,17 @@ pub use policy::{
     PinAutoFitPolicy, PinAutoFitResult, PinBorderStyle, PinBorderVisualFlags, PinCascadeTracker,
     PinDoubleClickAction, PinEscapeAction, PinFileNamingPolicy, PinFoldPeekPlacement,
     PinFoldPeekSide, PinHistorySnapshot, PinHoverFocusInput, PinMiddleClickAction,
-    PinResolvedAnchor, PinSnapPolicy, PinSpawnCalculator, PinSpawnInput, PinSpawnOrigin,
-    PinToolbarTriggerMode, PinWheelAccumulator, PinZoomAnchorMode, PinZoomAnchorSession,
-    PinZoomPolicy, PinZoomStepResult, apply_grayscale_bgra, apply_image_transforms_bgra,
-    apply_invert_bgra, compute_fold_peek_placement, compute_note_caption_placement,
-    compute_note_popup_smart_placement, compute_pin_context_menu_root_pos,
-    compute_pin_context_menu_submenu_pos, compute_pin_context_menu_submenu_pos_dir,
-    flip_image_axis, has_exceeded_pin_drag_threshold, opacity_from_slider_x,
-    requires_pin_drag_start_threshold, resolve_pin_escape_action, rotate_image_orthogonal,
-    should_auto_focus_on_hover, slider_x_from_opacity, toggle_pin_borderless_pure_state,
+    PinReeditCanvasGeometry, PinResolvedAnchor, PinSnapPolicy, PinSpawnCalculator, PinSpawnInput,
+    PinSpawnOrigin, PinToolbarTriggerMode, PinWheelAccumulator, PinZoomAnchorMode,
+    PinZoomAnchorSession, PinZoomPolicy, PinZoomStepResult, apply_grayscale_bgra,
+    apply_image_transforms_bgra, apply_invert_bgra, compute_fold_peek_placement,
+    compute_note_caption_placement, compute_note_popup_smart_placement,
+    compute_pin_context_menu_root_pos, compute_pin_context_menu_submenu_pos,
+    compute_pin_context_menu_submenu_pos_dir, compute_pin_post_reedit_rect,
+    compute_pin_reedit_canvas_geometry, flip_image_axis, has_exceeded_pin_drag_threshold,
+    opacity_from_slider_x, requires_pin_drag_start_threshold, resolve_pin_escape_action,
+    rotate_image_orthogonal, should_auto_focus_on_hover, slider_x_from_opacity,
+    toggle_pin_borderless_pure_state,
 };
 
 #[cfg(test)]
@@ -786,5 +792,189 @@ mod tests {
             (10, 10),
             1.0
         ));
+    }
+
+    #[test]
+    fn eight_way_resize_hit_test_live_text_click_toggle_corner_radius_and_reedit_coords() {
+        // 1. 8 向边缘/角点命中与对角线等比缩放
+        let win_rc = RectI::from_xywh(100, 100, 400, 300);
+        // 中心区不触发缩放
+        assert!(!hit_test_pin_resize(win_rc, PointI::new(300, 250), 1.0, 1.0).is_active());
+        // 左上角 (-1, -1) -> SizeNWSE
+        let tl = hit_test_pin_resize(win_rc, PointI::new(102, 102), 1.0, 1.0);
+        assert_eq!((tl.dir_x, tl.dir_y), (-1, -1));
+        assert_eq!(tl.cursor_kind(), PinResizeCursorKind::SizeNWSE);
+        assert_eq!(tl.anchor_fraction(), (1.0, 1.0));
+        // 右下角 (+1, +1) -> SizeNWSE，向外拖动放大倍率
+        let br = hit_test_pin_resize(win_rc, PointI::new(498, 398), 1.0, 1.0);
+        assert_eq!((br.dir_x, br.dir_y), (1, 1));
+        assert_eq!(br.cursor_kind(), PinResizeCursorKind::SizeNWSE);
+        let scaled = br.scale_at(PointI::new(598, 473), 400, 300);
+        assert!((scaled - 1.25).abs() < 0.01, "scaled={scaled}");
+        let resized_rc = br.compute_resized_rect(scaled, 400, 300);
+        assert_eq!(resized_rc.left, win_rc.left);
+        assert_eq!(resized_rc.top, win_rc.top);
+        assert_eq!(resized_rc.width(), 500);
+        // 右上角 (+1, -1) -> SizeNESW；左边 (-1, 0) -> SizeWE；底边 (0, +1) -> SizeNS
+        assert_eq!(
+            hit_test_pin_resize(win_rc, PointI::new(498, 102), 1.0, 1.0).cursor_kind(),
+            PinResizeCursorKind::SizeNESW
+        );
+        assert_eq!(
+            hit_test_pin_resize(win_rc, PointI::new(102, 250), 1.0, 1.0).cursor_kind(),
+            PinResizeCursorKind::SizeWE
+        );
+        assert_eq!(
+            hit_test_pin_resize(win_rc, PointI::new(300, 398), 1.0, 1.0).cursor_kind(),
+            PinResizeCursorKind::SizeNS
+        );
+
+        // 2. Live Text 智能文字划选 vs 空白/Space 移窗分流
+        let text_hit = PinLiveTextState {
+            live_text_enabled: true,
+            ocr_ready: true,
+            hit_text_block: true,
+            ..Default::default()
+        };
+        assert_eq!(resolve_pin_cursor_kind(&text_hit), PinCursorKind::TextBeam);
+        assert_eq!(
+            resolve_pin_left_press_mode(&text_hit, false),
+            PinLeftPressMode::StartLiveTextSelection
+        );
+        let space_override = PinLiveTextState {
+            space_held: true,
+            ..text_hit
+        };
+        assert_eq!(
+            resolve_pin_cursor_kind(&space_override),
+            PinCursorKind::MoveWindow
+        );
+        assert_eq!(
+            resolve_pin_left_press_mode(&space_override, false),
+            PinLeftPressMode::StartWindowDrag
+        );
+        let blank_in_ocr_mode = PinLiveTextState {
+            text_selection_mode: true,
+            ocr_ready: true,
+            hit_text_block: false,
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_pin_left_press_mode(&blank_in_ocr_mode, false),
+            PinLeftPressMode::StartWindowDrag
+        );
+
+        // 3. Click 模式再次点击空白画布切换收起
+        assert_eq!(
+            resolve_pin_canvas_click_release(PinCanvasClickReleaseInput {
+                trigger_mode: PinToolbarTriggerMode::Click,
+                ..Default::default()
+            }),
+            PinCanvasClickReleaseAction::ToggleClickToolbar
+        );
+        assert_eq!(
+            resolve_pin_canvas_click_release(PinCanvasClickReleaseInput {
+                trigger_mode: PinToolbarTriggerMode::Click,
+                moved_beyond_threshold: true,
+                ..Default::default()
+            }),
+            PinCanvasClickReleaseAction::None
+        );
+
+        // 4. 展开态圆角与无边模式协同
+        let r_normal = compute_pin_effective_corner_radius_px(
+            false,
+            true,
+            true,
+            PinBorderStyle::SoftGlow,
+            false,
+            1.0,
+            400,
+            300,
+        );
+        assert!(r_normal >= 7.0);
+        let r_pure_borderless = compute_pin_effective_corner_radius_px(
+            false,
+            false,
+            false,
+            PinBorderStyle::None,
+            false,
+            1.0,
+            400,
+            300,
+        );
+        assert_eq!(r_pure_borderless, 0.0);
+
+        // 5. 缩放/超屏贴图二次编辑 1:1 坐标往返不裁切
+        let mon = RectI::new(0, 0, 1920, 1040);
+        // 0.5x 缩小贴图：原图 1000x800，显示 500x400
+        let zoomed_pin_rc = RectI::from_xywh(300, 200, 500, 400);
+        let geo = compute_pin_reedit_canvas_geometry(zoomed_pin_rc, 1000, 800, mon);
+        assert!(!geo.requires_long_canvas);
+        assert_eq!(geo.base_canvas_rect.width(), 1000);
+        assert_eq!(geo.base_canvas_rect.height(), 800);
+        let (post_rc, kept_scale) = compute_pin_post_reedit_rect(
+            zoomed_pin_rc,
+            0.5,
+            geo.base_canvas_rect,
+            Some(geo.base_canvas_rect),
+            1000,
+            800,
+            mon,
+        );
+        assert!((kept_scale - 0.5).abs() < 1e-4);
+        assert_eq!((post_rc.width(), post_rc.height()), (500, 400));
+
+        // 超单屏长图 (800 x 2600) 自动标记 requires_long_canvas=true 且 1:1 不截断
+        let long_geo = compute_pin_reedit_canvas_geometry(
+            RectI::from_xywh(100, 100, 400, 900),
+            800,
+            2600,
+            mon,
+        );
+        assert!(long_geo.requires_long_canvas);
+        assert_eq!(long_geo.base_canvas_rect.width(), 800);
+        assert_eq!(long_geo.base_canvas_rect.height(), 2600);
+
+        // 6. K / C 快捷键与命名模板 + 分组颜色元数据治理
+        assert_eq!(
+            resolve_pin_key_down(b'K' as u16, false, false, false, false).action,
+            PinShortcutAction::StartCropMode
+        );
+        let pick_hex = resolve_pin_key_down(b'C' as u16, false, false, false, false);
+        assert_eq!(pick_hex.action, PinShortcutAction::PickPixelColor);
+        assert!(!pick_hex.complementary_color_format);
+        let pick_rgb = resolve_pin_key_down(b'C' as u16, false, true, false, false);
+        assert_eq!(pick_rgb.action, PinShortcutAction::PickPixelColor);
+        assert!(pick_rgb.complementary_color_format);
+        assert_eq!(
+            PinFileNamingPolicy::build_pin_export_filename(
+                "",
+                "Snap_{w}x{h}",
+                "Tools3000",
+                "webp",
+                640,
+                480
+            ),
+            "Snap_640x480.webp"
+        );
+        assert_eq!(
+            PinFileNamingPolicy::build_pin_export_filename(
+                "原型评审",
+                "Snap_{w}x{h}",
+                "Tools3000",
+                "jpg",
+                640,
+                480
+            ),
+            "原型评审.jpg"
+        );
+        let mut gm = PinGroupManager::default();
+        assert!(!gm.has_group_customization(2));
+        assert!(gm.set_group_color(2, Some("#10B981".to_string())));
+        assert!(gm.has_group_customization(2));
+        assert_eq!(gm.group_accent_hex(2), "#10B981");
+        assert!(gm.reset_group_meta(2));
+        assert!(!gm.has_group_customization(2));
     }
 }

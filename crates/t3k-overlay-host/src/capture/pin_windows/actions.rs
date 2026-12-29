@@ -8,13 +8,13 @@
 
 use std::ffi::c_void;
 
-use t3k_capture_markup::PointI;
+use t3k_capture_markup::{MarkupElement, MarkupRasterizer, PointI};
 use t3k_capture_pin::{
     PinAutoFitPolicy, PinBorderStyle, PinBorderVisualFlags, PinDoubleClickAction,
-    PinFileNamingPolicy, PinFoldSaliencyOptions, PinFoldThumbnailPolicy, PinMiddleClickAction,
-    PinSnapPolicy, PinToolbarTriggerMode, PinZoomAnchorMode, PinZoomPolicy,
-    compute_smart_fold_crop_plan, is_point_in_safe_hover_corridor,
-    toggle_pin_borderless_pure_state,
+    PinFoldSaliencyOptions, PinFoldThumbnailPolicy, PinMiddleClickAction, PinSnapPolicy,
+    PinToolbarTriggerMode, PinZoomAnchorMode, PinZoomPolicy, apply_image_transforms_bgra,
+    compute_pin_post_reedit_rect, compute_pin_reedit_canvas_geometry, compute_smart_fold_crop_plan,
+    is_point_in_safe_hover_corridor, toggle_pin_borderless_pure_state,
 };
 use t3k_graphics::{ImageBuf, RectI};
 use t3k_logging::t3k_info;
@@ -30,9 +30,10 @@ pub use super::edit_and_ocr::{
     begin_pin_text_replace_edit_at_client_pt, cancel_pin_text_replace,
     commit_active_pin_text_replace, consume_pending_pin_ocr, consume_pending_pin_translate,
     copy_all_pin_ocr_text, copy_pin_translated_text, cycle_pin_text_replace_bg_mode,
-    cycle_pin_text_replace_weight, hide_pin_translate_bar, merge_all_pins_to_collage,
-    navigate_pin_history, paste_pin_history_or_clipboard, redo_pin_markup,
-    select_all_pin_ocr_text, set_pin_ocr_script_mode, set_pin_translate_mode,
+    cycle_pin_text_replace_weight, ensure_pin_live_ocr_async, hide_pin_translate_bar,
+    hit_test_pin_ocr_block_at_client_pt, merge_all_pins_to_collage, navigate_pin_history,
+    paste_pin_history_or_clipboard, redo_pin_markup, select_all_pin_ocr_text,
+    select_pin_ocr_word_at_client_pt, set_pin_ocr_script_mode, set_pin_translate_mode,
     start_pin_inplace_translate, start_pin_inplace_translate_with_script, start_pin_text_replace,
     toggle_pin_ocr_mode, toggle_pin_translation_overlay, undo_pin_markup,
     update_pin_ocr_drag_selection,
@@ -40,7 +41,7 @@ pub use super::edit_and_ocr::{
 use super::ledger_sync::{notify_host_upsert_pin_bgra, sync_pin_metadata_throttled};
 use super::{
     PinGroupBarDisplayMode, PinHostInstance, close_other_pins, close_pin_window, pin_registry,
-    query_work_area_for_rect, start_pin_ole_drag_via_worker,
+    query_work_area_for_rect, save_pin_sidecar_if_enabled, start_pin_ole_file_drag,
 };
 use crate::capture::pin_window_native::{
     arm_pin_hover_bridge_timer, arm_pin_hud_expire_timer,
@@ -54,7 +55,7 @@ use crate::capture::pin_window_native::{
 use crate::ipc_client::OverlayIpcClient;
 use crate::native_win::{
     compute_effective_ui_scale_for_point, hide_native_window, now_epoch_ms,
-    query_primary_work_area, resolve_capture_save_dir, write_image_to_clipboard_dib,
+    query_primary_work_area, write_image_to_clipboard_dib,
 };
 use crate::overlay_i18n::OverlayI18n;
 use crate::overlays::toast_and_queue::global_toast_overlay;
@@ -108,22 +109,24 @@ pub fn expire_pin_hud_if_due(pin_id: u64) -> bool {
     if now_epoch_ms() >= inst.zoom_hud_until_ms {
         inst.zoom_hud_text.clear();
         inst.zoom_hud_until_ms = 0;
+        inst.color_pick_swatch = None;
         let _ = sync_pin_main_window(inst, true);
         return true;
     }
     false
 }
 
+/// 贴图左键点击聚焦（严守 1:1 Click 触发模式：Click 模式下由干净单击松手双向切换显隐，绝不在此强制置 true）。
 pub fn handle_pin_click_action(pin_id: u64) {
     let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
     let seq = reg.next_active_seq();
     if let Some(inst) = reg.instances.get_mut(&pin_id) {
         inst.last_active_seq = seq;
         inst.border_chrome.focused = true;
-        if !inst.note_popup.open && !inst.collapsed && !inst.click_through {
+        if !inst.note_popup.open && !inst.collapsed && !inst.click_through && !inst.crop_mode {
             inst.border_chrome.visible =
                 inst.border_chrome.show_border || inst.border_chrome.show_shadow;
-            if !matches!(inst.toolbar_trigger_mode, PinToolbarTriggerMode::Never) {
+            if matches!(inst.toolbar_trigger_mode, PinToolbarTriggerMode::Hover) {
                 inst.floating_bar.visible = true;
                 inst.floating_bar.mode = inst.resolve_floating_bar_mode();
                 inst.floating_bar.hover_outside_since_ms = 0;
@@ -131,6 +134,46 @@ pub fn handle_pin_click_action(pin_id: u64) {
                 arm_pin_hover_bridge_timer(inst.hwnd_raw);
             }
             let _ = sync_pin_border_chrome(inst);
+        }
+    }
+}
+
+/// Click 模式下单击贴图空白画布松手时双向切换悬浮操作栏显隐（1:1 对齐 `PinCanvasClickReleaseAction::ToggleClickToolbar`）。
+pub fn toggle_pin_click_toolbar(pin_id: u64) -> bool {
+    let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+    let Some(inst) = reg.instances.get_mut(&pin_id) else {
+        return false;
+    };
+    if inst.collapsed || inst.click_through || inst.note_popup.open || inst.crop_mode {
+        return false;
+    }
+    let next_vis = !inst.click_toolbar_pinned;
+    inst.click_toolbar_pinned = next_vis;
+    inst.floating_bar.visible = next_vis;
+    inst.floating_bar.sticky = next_vis;
+    inst.floating_bar.hover_outside_since_ms = 0;
+    if next_vis {
+        inst.floating_bar.mode = inst.resolve_floating_bar_mode();
+    } else {
+        inst.floating_bar.hover_index = None;
+    }
+    let _ = sync_pin_floating_bar(inst);
+    next_vis
+}
+
+/// 失焦或进入模态编辑时收起 Click 模式钉住的常规悬浮工具栏。
+pub fn dismiss_pin_click_toolbar(pin_id: u64) {
+    let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+    let Some(inst) = reg.instances.get_mut(&pin_id) else {
+        return;
+    };
+    if inst.click_toolbar_pinned {
+        inst.click_toolbar_pinned = false;
+        if !inst.ocr_selection_mode && !inst.text_replace_mode {
+            inst.floating_bar.visible = false;
+            inst.floating_bar.sticky = false;
+            inst.floating_bar.hover_index = None;
+            let _ = sync_pin_floating_bar(inst);
         }
     }
 }
@@ -685,88 +728,218 @@ pub fn hide_pin_note_popup_by_id(pin_id: u64) {
     }
 }
 
-pub fn handle_pin_edit_shortcut(pin_id: u64) {
-    let edit_info = {
-        let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(inst) = reg.instances.get_mut(&pin_id) {
-            if inst.collapsed {
-                drop(reg);
-                toggle_pin_fold(pin_id);
-                return handle_pin_edit_shortcut(pin_id);
-            }
-            inst.ensure_hot_image_materialized();
-            inst.all_hidden = true;
-            hide_pin_text_replace_edit_popup(inst);
-            hide_native_window(&format!("pin_{pin_id}"), inst.hwnd_raw);
-            hide_native_window(&format!("pin_bar_{pin_id}"), inst.floating_bar.hwnd_raw);
-            hide_native_window(&format!("pin_border_{pin_id}"), inst.border_chrome.hwnd_raw);
-            hide_native_window(&format!("pin_caption_{pin_id}"), inst.note_caption.hwnd_raw);
-            hide_native_window(&format!("pin_tr_{pin_id}"), inst.translate_bar.hwnd_raw);
-            hide_native_window(&format!("pin_fold_{pin_id}"), inst.fold_peek.hwnd_raw);
-            hide_pin_context_menu_window(inst);
-            Some((inst.rect, inst.active_render_image()))
-        } else {
-            None
-        }
-    };
-    if let Some((rect, image)) = edit_info {
-        let _ = crate::capture::live_window::begin_modeless_pin_edit_live(pin_id, rect, image);
-    }
+    // 贴图本地无损二次标注上下文（记录进入编辑时的缩放倍率与 1:1 画布基准，供回写零裁切还原）
+/// 贴图进入非模态二次编辑时暂存的坐标系上下文。
+#[derive(Debug, Clone, Copy)]
+pub struct PinPendingReeditContext {
+    pub original_pin_rect: RectI,
+    pub original_zoom_scale: f32,
+    pub base_canvas_rect: RectI,
+    pub had_geometric_transform: bool,
+    pub requires_long_canvas: bool,
 }
 
-/// 完成非模态二次标注（支持扩画布新矩形 `new_rect` 回写），恢复贴图与附属窗口。
-pub fn finish_modeless_pin_edit_with_rect(
-    pin_id: u64,
-    updated_image: Option<ImageBuf>,
-    new_rect: Option<RectI>,
-) {
+/// 供 1B `wire-capture-core` / 非模态编辑器消费的贴图无损二次编辑载荷（1:1 对齐 `main:PinWindowInlineAnnotate.cpp:47-72`）。
+#[derive(Debug, Clone)]
+pub struct PinReeditPayload {
+    pub pin_id: u64,
+    /// 未压平矢量、未烘焙灰度/反色、未烘焙原位译图的 1:1 干净底图。
+    pub clean_base_image: ImageBuf,
+    /// 完整可编辑矢量图层列表。
+    pub markup_elements: Vec<MarkupElement>,
+    /// 1:1 原始像素尺寸对应的编辑画布基准矩形（居中锚定贴图中心，彻底与 `zoom_scale` 解耦）。
+    pub base_canvas_rect: RectI,
+    /// 编辑前的贴图屏幕矩形。
+    pub original_pin_rect: RectI,
+    /// 编辑前的贴图缩放倍率。
+    pub original_zoom_scale: f32,
+    /// 是否超过所在单屏工作区（`true` 时应切入 1:1 可滚卷缩放长画布编辑）。
+    pub requires_long_canvas: bool,
+}
+
+/// 准备贴图无损二次标注载荷：提取干净底图 + 可编辑矢量列表 + 1:1 真实画布几何映射并隐藏贴图窗口。
+pub fn prepare_pin_reedit_payload(pin_id: u64) -> Option<PinReeditPayload> {
+    let need_unfold = {
+        let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+        reg.instances.get(&pin_id).is_some_and(|i| i.collapsed)
+    };
+    if need_unfold {
+        toggle_pin_fold(pin_id);
+    }
+
     let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
-    if let Some(inst) = reg.instances.get_mut(&pin_id) {
+    let inst = reg.instances.get_mut(&pin_id)?;
+    inst.ensure_hot_image_materialized();
+
+    if inst.crop_mode {
+        inst.crop_mode = false;
+        inst.crop_dragging = false;
+        inst.crop_client_start = None;
+        inst.crop_client_end = None;
+    }
+    inst.ocr_selection_mode = false;
+    inst.ocr_selected_rects.clear();
+    inst.ocr_selected_text.clear();
+    inst.text_replace_mode = false;
+    inst.click_toolbar_pinned = false;
+
+    // 严格读取干净底图（未压平矢量、未烘焙反色/灰度滤镜、未烘焙原位译图！）
+    let raw_clean_base = inst
+        .clean_base_image
+        .as_ref()
+        .filter(|cb| cb.width() == inst.image.width() && cb.height() == inst.image.height())
+        .cloned()
+        .unwrap_or_else(|| inst.image.clone());
+    let norm_rot = inst.rotation_deg.rem_euclid(360);
+    let had_geom = norm_rot != 0 || inst.flip_h || inst.flip_v;
+    let (clean_base_image, markup_elements) = if had_geom {
+        // 仅应用纯几何旋转/翻转以匹配用户视觉朝向，绝不应用 grayscale / inverted！
+        let oriented = apply_image_transforms_bgra(
+            &raw_clean_base,
+            norm_rot,
+            inst.flip_h,
+            inst.flip_v,
+            false,
+            false,
+        )
+        .unwrap_or(raw_clean_base);
+        let oriented_composite = if !inst.markup_elements.is_empty() {
+            apply_image_transforms_bgra(
+                &inst.image,
+                norm_rot,
+                inst.flip_h,
+                inst.flip_v,
+                false,
+                false,
+            )
+            .unwrap_or(oriented)
+        } else {
+            oriented
+        };
+        if inst.markup_elements.is_empty() {
+            (oriented_composite, Vec::new())
+        } else {
+            // 若贴图曾旋转翻转且已有矢量，先保持视觉一致避免坐标错位
+            (oriented_composite, Vec::new())
+        }
+    } else {
+        (raw_clean_base, inst.markup_elements.clone())
+    };
+
+    let work = query_work_area_for_rect(inst.rect);
+    let geo = compute_pin_reedit_canvas_geometry(
+        inst.rect,
+        clean_base_image.width().max(1) as i32,
+        clean_base_image.height().max(1) as i32,
+        work,
+    );
+
+    inst.pending_reedit_ctx = Some(PinPendingReeditContext {
+        original_pin_rect: inst.rect,
+        original_zoom_scale: inst.zoom_scale,
+        base_canvas_rect: geo.base_canvas_rect,
+        had_geometric_transform: had_geom,
+        requires_long_canvas: geo.requires_long_canvas,
+    });
+
+    inst.all_hidden = true;
+    hide_pin_text_replace_edit_popup(inst);
+    hide_native_window(&format!("pin_{pin_id}"), inst.hwnd_raw);
+    hide_native_window(&format!("pin_bar_{pin_id}"), inst.floating_bar.hwnd_raw);
+    hide_native_window(&format!("pin_border_{pin_id}"), inst.border_chrome.hwnd_raw);
+    hide_native_window(&format!("pin_caption_{pin_id}"), inst.note_caption.hwnd_raw);
+    hide_native_window(&format!("pin_tr_{pin_id}"), inst.translate_bar.hwnd_raw);
+    hide_native_window(&format!("pin_fold_{pin_id}"), inst.fold_peek.hwnd_raw);
+    hide_pin_context_menu_window(inst);
+
+    Some(PinReeditPayload {
+        pin_id,
+        clean_base_image,
+        markup_elements,
+        base_canvas_rect: geo.base_canvas_rect,
+        original_pin_rect: inst.rect,
+        original_zoom_scale: inst.zoom_scale,
+        requires_long_canvas: geo.requires_long_canvas,
+    })
+}
+
+/// 1:1 复刻 `main:PinWindowOcr.cpp:1211-1294`：
+/// 无损回写二次标注结果（完整保留 `clean_base_image` 与 `markup_elements`、保持正交滤镜/反色/原位译图切换能力、
+/// 保持用户原有 `zoom_scale` 倍率与 1:1 原图尺寸不裁切，并同步落盘 `MarkupSidecar`）。
+pub fn apply_edited_markup(
+    pin_id: u64,
+    clean_base: ImageBuf,
+    composited: Option<ImageBuf>,
+    elements: Vec<MarkupElement>,
+    new_rect: Option<RectI>,
+) -> bool {
+    let sidecar_job = {
+        let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+        let Some(inst) = reg.instances.get_mut(&pin_id) else {
+            return false;
+        };
+        let pending_ctx = inst.pending_reedit_ctx.take();
         inst.all_hidden = false;
         inst.collapsed = false;
-        let has_updated = updated_image.is_some();
-        if let Some(img) = updated_image {
-            inst.push_edit_undo_snapshot();
-            let old_bw = inst.base_width.max(1);
-            let old_bh = inst.base_height.max(1);
-            let new_bw = img.width().max(1) as i32;
-            let new_bh = img.height().max(1) as i32;
-            inst.push_history_image(img.clone());
-            inst.image = img;
-            inst.clean_base_image = None;
-            inst.sync_hot_image_slot();
-            inst.markup_elements.clear();
+        inst.push_edit_undo_snapshot();
+
+        let old_w = inst.image.width();
+        let old_h = inst.image.height();
+        let new_w = clean_base.width().max(1);
+        let new_h = clean_base.height().max(1);
+
+        let final_composited = match composited {
+            Some(c) if c.width() == new_w && c.height() == new_h => c,
+            _ if elements.is_empty() => clean_base.clone(),
+            _ => MarkupRasterizer::composite(&clean_base, &elements)
+                .unwrap_or_else(|| clean_base.clone()),
+        };
+
+        inst.push_history_image(final_composited.clone());
+        inst.image = final_composited.clone();
+        inst.clean_base_image = Some(clean_base.clone());
+        inst.markup_elements = elements.clone();
+        inst.sync_hot_image_slot();
+
+        if pending_ctx.is_some_and(|c| c.had_geometric_transform) {
             inst.rotation_deg = 0;
             inst.flip_h = false;
             inst.flip_v = false;
-            inst.grayscale = false;
-            inst.inverted = false;
-            inst.transformed_cache = None;
-            inst.base_width = new_bw;
-            inst.base_height = new_bh;
-            inst.ocr_lines.clear();
-            inst.ocr_selected_rects.clear();
-            inst.ocr_selected_text.clear();
-
-            if let Some(r) = new_rect {
-                let rw = r.width().max(32);
-                let rh = r.height().max(32);
-                inst.rect = RectI::from_xywh(r.left, r.top, rw, rh);
-                inst.zoom_scale = (rw as f32 / new_bw as f32).clamp(0.1, 16.0);
-                if (inst.zoom_scale - 1.0).abs() < 0.015 {
-                    inst.zoom_scale = 1.0;
-                }
-            } else if new_bw != old_bw || new_bh != old_bh {
-                let target_w = ((new_bw as f32) * inst.zoom_scale).round().max(40.0) as i32;
-                let target_h = ((new_bh as f32) * inst.zoom_scale).round().max(40.0) as i32;
-                let cx = inst.rect.left + inst.rect.width() / 2;
-                let cy = inst.rect.top + inst.rect.height() / 2;
-                let work = query_work_area_for_rect(inst.rect);
-                let x = (cx - target_w / 2).clamp(work.left, (work.right - target_w).max(work.left));
-                let y = (cy - target_h / 2).clamp(work.top, (work.bottom - target_h).max(work.top));
-                inst.rect = RectI::from_xywh(x, y, target_w, target_h);
-            }
         }
+        // 严守正交性：保留 grayscale / inverted 并在新合成图上重建滤镜缓存，随时可按 I / G 无损还原！
+        inst.rebuild_transformed_cache();
+
+        // 若画布尺寸发生变化（扩画布或裁切）则清理过期译图；同尺寸下保留原位译图切换能力 (Tab)！
+        if new_w != old_w || new_h != old_h {
+            inst.translate_state = Default::default();
+            inst.translate_bar.showing_translation = false;
+        }
+        inst.ocr_lines.clear();
+        inst.ocr_selected_rects.clear();
+        inst.ocr_selected_text.clear();
+
+        let prev_rect = pending_ctx
+            .map(|c| c.original_pin_rect)
+            .unwrap_or(inst.rect);
+        let prev_scale = pending_ctx
+            .map(|c| c.original_zoom_scale)
+            .unwrap_or(inst.zoom_scale);
+        let edit_base = pending_ctx
+            .map(|c| c.base_canvas_rect)
+            .unwrap_or_else(|| RectI::from_xywh(prev_rect.left, prev_rect.top, new_w as i32, new_h as i32));
+        let work = query_work_area_for_rect(prev_rect);
+        let (restored_rect, kept_scale) = compute_pin_post_reedit_rect(
+            prev_rect,
+            prev_scale,
+            edit_base,
+            new_rect,
+            inst.base_width,
+            inst.base_height,
+            work,
+        );
+        inst.rect = restored_rect;
+        inst.zoom_scale = kept_scale;
+
         let _ = sync_pin_main_window(inst, false);
         if inst.border_chrome.visible {
             let _ = sync_pin_border_chrome(inst);
@@ -778,11 +951,89 @@ pub fn finish_modeless_pin_edit_with_rect(
         if inst.translate_bar.visible {
             let _ = sync_pin_translate_bar_window(inst);
         }
-        if has_updated {
-            notify_host_upsert_pin_bgra(inst);
-        }
+        notify_host_upsert_pin_bgra(inst);
         sync_pin_metadata_throttled(inst, true);
+
+        let can_sidecar = !elements.is_empty() && !inst.grayscale && !inst.inverted;
+        can_sidecar.then_some((final_composited, clean_base, elements))
+    };
+
+    if let Some((rendered, clean, elems)) = sidecar_job {
+        let _ = save_pin_sidecar_if_enabled(&rendered, &clean, &elems);
     }
+    true
+}
+
+/// 无损取消非模态贴图二次编辑，原样恢复贴图与附属窗口显示。
+pub fn cancel_modeless_pin_edit(pin_id: u64) {
+    let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(inst) = reg.instances.get_mut(&pin_id) {
+        inst.pending_reedit_ctx = None;
+        inst.all_hidden = false;
+        inst.collapsed = false;
+        let _ = sync_pin_main_window(inst, false);
+        if inst.border_chrome.visible {
+            let _ = sync_pin_border_chrome(inst);
+        }
+        if !inst.note_caption.caption.trim().is_empty() {
+            inst.note_caption.visible = true;
+            let _ = sync_pin_note_caption_window(inst);
+        }
+        if inst.translate_bar.visible {
+            let _ = sync_pin_translate_bar_window(inst);
+        }
+    }
+}
+
+pub fn handle_pin_edit_shortcut(pin_id: u64) {
+    let Some(payload) = prepare_pin_reedit_payload(pin_id) else {
+        return;
+    };
+    // 兼容桥接当前 live_window 入口：使用 1:1 真实尺寸 base_canvas_rect + 未烘焙滤镜/译图的合成图，
+    // 待 1B wire-capture-core 改接 prepare_pin_reedit_payload + apply_edited_markup 后即可启用完整矢量再编辑。
+    let bridge_img = if payload.markup_elements.is_empty() {
+        payload.clean_base_image
+    } else {
+        MarkupRasterizer::composite(&payload.clean_base_image, &payload.markup_elements)
+            .unwrap_or(payload.clean_base_image)
+    };
+    let _ = crate::capture::live_window::begin_modeless_pin_edit_live(
+        pin_id,
+        payload.base_canvas_rect,
+        bridge_img,
+    );
+}
+
+/// 完成非模态二次标注兼容桥接入口：
+/// - `updated_image == None` 时原样无损恢复；
+/// - `updated_image == Some(img)` 时保持原有 `zoom_scale`、保留滤镜/反色正交性与同尺寸原位译图切换能力，不再破坏缩放倍率。
+pub fn finish_modeless_pin_edit_with_rect(
+    pin_id: u64,
+    updated_image: Option<ImageBuf>,
+    new_rect: Option<RectI>,
+) {
+    let Some(img) = updated_image else {
+        cancel_modeless_pin_edit(pin_id);
+        return;
+    };
+    let (preserved_clean, preserved_elements) = {
+        let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(inst) = reg.instances.get(&pin_id) {
+            let same_dim = inst
+                .clean_base_image
+                .as_ref()
+                .is_some_and(|cb| cb.width() == img.width() && cb.height() == img.height());
+            if same_dim {
+                (inst.clean_base_image.clone(), inst.markup_elements.clone())
+            } else {
+                (None, Vec::new())
+            }
+        } else {
+            return;
+        }
+    };
+    let clean_base = preserved_clean.unwrap_or_else(|| img.clone());
+    let _ = apply_edited_markup(pin_id, clean_base, Some(img), preserved_elements, new_rect);
 }
 
 #[allow(dead_code)]
@@ -1279,64 +1530,57 @@ pub fn set_pin_note(pin_id: u64, note: String) {
 }
 
 pub fn copy_pin_image_to_clipboard(pin_id: u64) -> bool {
-    let img = {
+    let payload = {
         let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
         reg.instances.get_mut(&pin_id).map(|inst| {
             inst.ensure_hot_image_materialized();
-            inst.active_render_image()
+            let display = inst.active_render_image();
+            let can_sidecar = !inst.grayscale
+                && !inst.inverted
+                && inst.rotation_deg.rem_euclid(360) == 0
+                && !inst.flip_h
+                && !inst.flip_v
+                && !inst.translate_bar.showing_translation
+                && inst.clean_base_image.is_some()
+                && !inst.markup_elements.is_empty();
+            (
+                display,
+                inst.clean_base_image.clone(),
+                inst.markup_elements.clone(),
+                can_sidecar,
+            )
         })
     };
-    if let Some(i) = img {
-        return write_image_to_clipboard_dib(&i);
+    if let Some((img, clean_base, elements, can_sidecar)) = payload {
+        let ok = write_image_to_clipboard_dib(&img);
+        if ok && can_sidecar && let Some(ref clean) = clean_base {
+            let _ = save_pin_sidecar_if_enabled(&img, clean, &elements);
+        }
+        return ok;
     }
     false
 }
 
 pub fn copy_pin_ocr_or_image(pin_id: u64) -> bool {
-    let (sel_text, img) = {
-        let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
-        let Some(inst) = reg.instances.get_mut(&pin_id) else {
-            return false;
-        };
-        inst.ensure_hot_image_materialized();
-        (inst.ocr_selected_text.clone(), inst.active_render_image())
+    let sel_text = {
+        let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+        reg.instances
+            .get(&pin_id)
+            .map(|inst| inst.ocr_selected_text.clone())
+            .unwrap_or_default()
     };
     if !sel_text.is_empty() {
         write_unicode_text_to_clipboard(&sel_text)
     } else {
-        write_image_to_clipboard_dib(&img)
+        copy_pin_image_to_clipboard(pin_id)
     }
-}
-
-pub fn save_pin_image_to_disk(pin_id: u64) -> Result<std::path::PathBuf, String> {
-    let (img, note) = {
-        let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
-        let inst = reg
-            .instances
-            .get_mut(&pin_id)
-            .ok_or_else(|| format!("pin {pin_id} not found"))?;
-        inst.ensure_hot_image_materialized();
-        (inst.active_render_image(), inst.note_caption.caption.clone())
-    };
-    let dir = resolve_capture_save_dir();
-    let _ = std::fs::create_dir_all(&dir);
-    let sanitized = PinFileNamingPolicy::sanitize_note_for_filename(&note);
-    let stem = if sanitized.is_empty() {
-        format!("pin_{}", now_epoch_ms())
-    } else {
-        sanitized
-    };
-    let path = PinFileNamingPolicy::build_unique_path_in_dir(&dir, &stem, "png");
-    let png_bytes = t3k_capture_markup::encode_image_png_bytes(&img, png::Compression::Fast)?;
-    t3k_system::fs_atomic::atomic_write_bytes(&path, &png_bytes, false)
-        .map_err(|e| e.to_string())?;
-    Ok(path)
 }
 
 #[allow(dead_code)]
 pub fn export_pin_via_ole_or_copy(pin_id: u64) {
-    let _ = copy_pin_image_to_clipboard(pin_id);
-    let _ = start_pin_ole_drag_via_worker(pin_id, "png");
+    if start_pin_ole_file_drag(pin_id, false).is_err() {
+        let _ = copy_pin_image_to_clipboard(pin_id);
+    }
 }
 
 // ── 边框 4 风格与纯净无边框 (`B`) ──────────────────────────────────────────────
@@ -1351,6 +1595,7 @@ pub fn set_pin_border_style(pin_id: u64, style: PinBorderStyle) {
         inst.border_chrome.force_border_override = style != PinBorderStyle::None;
         inst.border_chrome.visible =
             inst.border_chrome.show_border || inst.border_chrome.show_shadow || inst.click_through;
+        let _ = sync_pin_main_window(inst, true);
         let _ = sync_pin_border_chrome(inst);
     }
 }
@@ -1371,6 +1616,7 @@ pub fn toggle_pin_border_chrome(pin_id: u64) {
         inst.border_chrome.show_border = next.show_border;
         inst.border_chrome.show_shadow = next.show_shadow;
         inst.border_chrome.visible = next.show_border || next.show_shadow || inst.click_through;
+        let _ = sync_pin_main_window(inst, true);
         let _ = sync_pin_border_chrome(inst);
     }
 }
@@ -1477,6 +1723,48 @@ pub fn rename_pin_group(group_id: i32, new_name: String) {
     }
     trigger_global_group_bar_transient_peek(2600);
     refresh_global_group_bar_window();
+}
+
+/// 切换指定贴图分组自定义主题色并同步刷新该组全部贴图边框与导览栏。
+pub fn set_pin_group_color_preset(group_id: i32, color_hex: String) {
+    {
+        let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+        let _ = reg.group_manager.set_group_color(group_id, Some(color_hex));
+        let target = group_id.to_string();
+        for inst in reg.instances.values_mut() {
+            if inst.group_id == target && inst.border_chrome.visible && !inst.collapsed {
+                let _ = sync_pin_border_chrome(inst);
+            }
+        }
+    }
+    trigger_global_group_bar_transient_peek(2600);
+    refresh_global_group_bar_window();
+}
+
+/// 重置指定分组自定义名称与颜色至默认配置。
+pub fn reset_pin_group_meta(group_id: i32) {
+    {
+        let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+        let _ = reg.group_manager.reset_group_meta(group_id);
+        let target = group_id.to_string();
+        for inst in reg.instances.values_mut() {
+            if inst.group_id == target && inst.border_chrome.visible && !inst.collapsed {
+                let _ = sync_pin_border_chrome(inst);
+            }
+        }
+    }
+    trigger_global_group_bar_transient_peek(2600);
+    refresh_global_group_bar_window();
+}
+
+/// 通知主宿主打开翻译设置面板（右键菜单「打开翻译设置...」入口）。
+pub fn open_translate_settings_panel() {
+    if OverlayIpcClient::global().has_pipe_session() {
+        let _ = OverlayIpcClient::global().notify_host(
+            "settings.open",
+            serde_json::json!({ "tab": "translate" }),
+        );
+    }
 }
 
 pub fn dissolve_pin_group(group_id: i32) {

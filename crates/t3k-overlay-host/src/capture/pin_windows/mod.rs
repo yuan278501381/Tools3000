@@ -7,13 +7,19 @@
 //! - `PinMemoryGovernor` + `PinLosslessImageSlot`（热冷无损压缩内存治理）。
 
 pub mod actions;
+pub mod crop_and_color;
+pub mod drag_out;
 pub mod edit_and_ocr;
 pub mod ledger_sync;
+pub mod save_and_sidecar;
 #[cfg(test)]
 mod tests;
 
 pub use actions::*;
+pub use crop_and_color::*;
+pub use drag_out::*;
 pub use ledger_sync::*;
+pub use save_and_sidecar::*;
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -33,7 +39,7 @@ use t3k_capture_pin::{
     PinToolbarTriggerMode, PinWheelAccumulator, PinZoomAnchorSession, apply_image_transforms_bgra,
     compute_adaptive_pin_grid_tile_layout,
 };
-use t3k_graphics::{FloatingOverlayStyle, ImageBuf, RectI};
+use t3k_graphics::{ColorF, FloatingOverlayStyle, ImageBuf, RectI};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Gdi::{
     MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, MonitorFromWindow,
@@ -48,7 +54,7 @@ use crate::capture::pin_window_native::{
     sync_pin_group_bar_window, sync_pin_main_window, sync_pin_note_caption_window,
     sync_pin_translate_bar_window,
 };
-use crate::ipc_client::{OverlayIpcClient, delegate_to_worker, read_bgra_frame_from_shm};
+use crate::ipc_client::{OverlayIpcClient, read_bgra_frame_from_shm};
 use crate::native_win::{
     compute_effective_ui_scale_for_point, hide_native_window, load_sandbox_config, now_epoch_ms,
     query_primary_work_area,
@@ -133,6 +139,7 @@ pub enum PinSubmenuKind {
     OcrAndTranslate,
     BorderStyle,
     Group,
+    GroupColor,
     MultiPin,
     DoubleClickAction,
     OcrScript,
@@ -299,6 +306,17 @@ pub struct PinHostInstance {
     pub text_replace_font_delta: f32,
     pub text_replace_font_weight: u16,
     pub text_replace_edit_hwnd_raw: usize,
+    pub is_text_card: bool,
+    pub live_ocr_auto_triggered: bool,
+    pub click_toolbar_pinned: bool,
+    pub crop_mode: bool,
+    pub crop_dragging: bool,
+    pub crop_client_start: Option<(i32, i32)>,
+    pub crop_client_end: Option<(i32, i32)>,
+    pub pre_crop_undo: Option<PinPreCropSnapshot>,
+    pub color_pick_swatch: Option<ColorF>,
+    pub last_right_click_client_pt: Option<(i32, i32)>,
+    pub pending_reedit_ctx: Option<PinPendingReeditContext>,
     pub zoom_anchor_session: PinZoomAnchorSession,
     pub wheel_accumulator: PinWheelAccumulator,
     pub zoom_hud_text: String,
@@ -625,6 +643,8 @@ pub struct PinClosedSnapshot {
     pub clipboard_item_id: u64,
     pub content_hash: String,
     pub image: ImageBuf,
+    pub clean_base_image: Option<ImageBuf>,
+    pub markup_elements: Vec<MarkupElement>,
     pub rotation_deg: i32,
     pub flip_h: bool,
     pub flip_v: bool,
@@ -874,6 +894,17 @@ pub(crate) fn build_pin_host_instance_with_defaults(
         text_replace_font_delta: 0.0,
         text_replace_font_weight: 500,
         text_replace_edit_hwnd_raw: 0,
+        is_text_card: false,
+        live_ocr_auto_triggered: false,
+        click_toolbar_pinned: false,
+        crop_mode: false,
+        crop_dragging: false,
+        crop_client_start: None,
+        crop_client_end: None,
+        pre_crop_undo: None,
+        color_pick_swatch: None,
+        last_right_click_client_pt: None,
+        pending_reedit_ctx: None,
         zoom_anchor_session: PinZoomAnchorSession::default(),
         wheel_accumulator: PinWheelAccumulator::default(),
         zoom_hud_text: String::new(),
@@ -1342,6 +1373,7 @@ pub fn create_pin_from_shm_or_clipboard(payload: &serde_json::Value) -> Result<u
         .unwrap_or(false);
 
     let mut decoded_gif: Option<DecodedGifAnimation> = None;
+    let mut is_text_card = false;
     let (img, already_in_shm) = if !shm_name.is_empty() {
         let mapped = read_bgra_frame_from_shm(shm_name)?;
         (mapped.image, true)
@@ -1365,6 +1397,7 @@ pub fn create_pin_from_shm_or_clipboard(payload: &serde_json::Value) -> Result<u
         || kind.eq_ignore_ascii_case("color")
         || !text.trim().is_empty()
     {
+        is_text_card = true;
         let card = render_clipboard_text_or_color_pin_card(kind, text, color_hex, source_app)
             .ok_or_else(|| "render clipboard text/color pin card failed".to_string())?;
         (card, false)
@@ -1427,6 +1460,13 @@ pub fn create_pin_from_shm_or_clipboard(payload: &serde_json::Value) -> Result<u
         content_hash,
         !already_in_shm,
     )?;
+
+    if is_text_card
+        && let Ok(mut reg) = pin_registry().lock()
+        && let Some(inst) = reg.instances.get_mut(&created_id)
+    {
+        inst.is_text_card = true;
+    }
 
     if auto_ocr {
         edit_and_ocr::toggle_pin_ocr_mode(created_id);
@@ -1610,6 +1650,8 @@ pub fn undo_close_last_pin() -> Option<u64> {
     );
     inst.clipboard_item_id = snap.clipboard_item_id;
     inst.content_hash = snap.content_hash;
+    inst.clean_base_image = snap.clean_base_image;
+    inst.markup_elements = snap.markup_elements;
     inst.rotation_deg = snap.rotation_deg;
     inst.flip_h = snap.flip_h;
     inst.flip_v = snap.flip_v;
@@ -1673,6 +1715,8 @@ pub fn close_pin_window(pin_id: u64) -> bool {
             clipboard_item_id: inst.clipboard_item_id,
             content_hash: inst.content_hash.clone(),
             image: inst.image.clone(),
+            clean_base_image: inst.clean_base_image.clone(),
+            markup_elements: inst.markup_elements.clone(),
             rotation_deg: inst.rotation_deg,
             flip_h: inst.flip_h,
             flip_v: inst.flip_v,
@@ -1771,6 +1815,28 @@ pub fn tick_gif_animations(delta_ms: u32) -> usize {
     advanced
 }
 
+/// 将已恢复的 Sidecar 无损矢量载荷（干净底图、矢量列表、无水印渲染图与底图哈希）写回指定 `PinHostInstance`。
+/// 供 `restore_pin_sidecar_for_f3` 与 1B `ipc_dispatch.rs` 无缝调用。
+pub fn apply_restored_sidecar_to_pin(pin_id: u64, restored: &RestoredSidecarPin) -> bool {
+    let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+    let Some(inst) = reg.instances.get_mut(&pin_id) else {
+        return false;
+    };
+    inst.clean_base_image = Some(restored.clean_base.clone());
+    inst.markup_elements = restored.elements.clone();
+    inst.image = restored.clean_rendered.clone();
+    if !restored.base_hash.is_empty() {
+        inst.sidecar_key = restored.base_hash.clone();
+    }
+    inst.sync_hot_image_slot();
+    inst.rebuild_transformed_cache();
+    if !inst.all_hidden && inst.hwnd_raw != 0 {
+        let _ = sync_pin_main_window(inst, true);
+    }
+    true
+}
+
+/// F3 查 `MarkupSidecarStore` 离线恢复无水印可编辑图层，并立即写回 `PinHostInstance`（不再丢弃恢复结果）。
 pub fn restore_pin_sidecar_for_f3(
     store: &MarkupSidecarStore,
     pin_id: u64,
@@ -1781,23 +1847,7 @@ pub fn restore_pin_sidecar_for_f3(
         inst.ensure_hot_image_materialized();
         inst.image.clone()
     };
-    store.restore_clean_pin_from_sidecar(&image).ok().flatten()
-}
-
-pub fn start_pin_ole_drag_via_worker(pin_id: u64, format: &str) -> Result<serde_json::Value, String> {
-    let rect = {
-        let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
-        reg.instances
-            .get(&pin_id)
-            .map(|p| p.rect)
-            .ok_or_else(|| format!("pin {pin_id} not found"))?
-    };
-    delegate_to_worker(
-        "ole-drag",
-        &json!({
-            "pinId": pin_id,
-            "format": format,
-            "rect": { "left": rect.left, "top": rect.top, "right": rect.right, "bottom": rect.bottom }
-        }),
-    )
+    let restored = store.restore_clean_pin_from_sidecar(&image).ok().flatten()?;
+    let _ = apply_restored_sidecar_to_pin(pin_id, &restored);
+    Some(restored)
 }
