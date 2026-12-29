@@ -21,7 +21,8 @@ use serde::{Deserialize, Serialize};
 pub const DEFAULT_REG_ROOT_PREFIX: &str = r"Software\Classes";
 pub const CASCADE_MENU_KEY_NAME: &str = "Tools3000.Menu";
 pub const LEGACY_PIN_IMAGE_KEY_NAME: &str = "Tools3000PinImage";
-pub const PICASA_PROG_ID: &str = "Tools3000.PicasaViewer.Image";
+pub const PICASA_PROG_ID: &str = "Tools3000.PicasaViewer";
+pub const LEGACY_PICASA_PROG_ID: &str = "Tools3000.PicasaViewer.Image";
 
 /// Picasa Viewer 受管关联图像扩展名集合。
 pub const PICASA_MANAGED_EXTENSIONS: &[&str] = &[
@@ -653,6 +654,7 @@ impl ShellIntegrationManager {
     ) -> Result<PicasaAssociationReport, String> {
         let root = reg_root_prefix.unwrap_or(DEFAULT_REG_ROOT_PREFIX);
         let prog_id_key = format!(r"{root}\{PICASA_PROG_ID}");
+        let legacy_prog_id_key = format!(r"{root}\{LEGACY_PICASA_PROG_ID}");
         let mut touched_keys = vec![prog_id_key.clone()];
         let extensions: Vec<String> = PICASA_MANAGED_EXTENSIONS
             .iter()
@@ -670,9 +672,11 @@ impl ShellIntegrationManager {
                     let owp_key = format!(r"{root}\{ext}\OpenWithProgids");
                     if let Ok(k) = windows_registry::CURRENT_USER.open(&owp_key) {
                         let _ = k.remove_value(PICASA_PROG_ID);
+                        let _ = k.remove_value(LEGACY_PICASA_PROG_ID);
                     }
                 }
                 let _ = windows_registry::CURRENT_USER.remove_tree(&prog_id_key);
+                let _ = windows_registry::CURRENT_USER.remove_tree(&legacy_prog_id_key);
             }
             if reg_root_prefix.is_none() {
                 notify_shell_assoc_changed();

@@ -49,7 +49,8 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
         Ok(json!({ "success": true }))
     })?;
 
-    // 4. capture.copyHistoryItem
+    // 4. capture.copyHistoryItem（读取真实图片像素写 PNG+CF_DIB 位图至剪贴板，杜绝把路径文本当图复制）
+    let coord_chi = root.coordinator();
     root.register_host_fn("capture.copyHistoryItem", move |req| {
         let raw = req
             .payload
@@ -57,9 +58,25 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
             .and_then(Value::as_str)
             .ok_or_else(|| RpcError::new("INVALID_PARAMS", "missing 'path'"))?;
         let p = probe_local_path_nonblocking(raw)?;
-        copy_unicode_text_safely(&p.display().to_string())
-            .map_err(|e| RpcError::new("COPY_HISTORY_FAILED", e))?;
-        Ok(json!({ "success": true, "path": p.display().to_string() }))
+        let bytes = std::fs::read(&p)
+            .map_err(|e| RpcError::new("COPY_HISTORY_FAILED", e.to_string()))?;
+        let copied_img = if bytes.len() >= 24 && &bytes[0..8] == b"\x89PNG\r\n\x1a\n" {
+            crate::clipboard_win32::write_image_png_to_os_clipboard(coord_chi.clipboard_mgr(), &bytes)
+        } else {
+            false
+        };
+        if !copied_img {
+            // 非 PNG（如 GIF/MP4 或普通文件）退化为 CF_HDROP 文件列表，不再写裸路径字符串
+            let ok = crate::clipboard_win32::write_files_to_os_clipboard(
+                coord_chi.clipboard_mgr(),
+                &[p.display().to_string()],
+            );
+            if !ok {
+                copy_unicode_text_safely(&p.display().to_string())
+                    .map_err(|e| RpcError::new("COPY_HISTORY_FAILED", e))?;
+            }
+        }
+        Ok(json!({ "success": true, "path": p.display().to_string(), "copiedAsImage": copied_img }))
     })?;
 
     // 5. capture.decodeQrImageFile (纯 Rust rxing 解码 PNG/BMP/RGBA 文件，0 OpenCV)
@@ -227,7 +244,7 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
         Ok(query_inpaint_model_status_value(&dir_ais))
     })?;
 
-    // 11. capture.hasImageSidecar
+    // 11. capture.hasImageSidecar（优先按真实 MarkupSidecarStore 像素哈希匹配 {hash}.t3kmark.json + {hash}.base.png）
     let dir_sc = data_dir.clone();
     root.register_host_fn("capture.hasImageSidecar", move |req| {
         let key = req
@@ -241,9 +258,26 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
         let has_sidecar = if key.is_empty() || !sidecar_dir.is_dir() {
             false
         } else {
-            let safe_key = key.replace(['\\', '/', ':', '*'], "_");
-            sidecar_dir.join(format!("{safe_key}.t3kmeta")).is_file()
-                || sidecar_dir.join(format!("{safe_key}.json")).is_file()
+            let mut found = false;
+            let p = Path::new(key);
+            if p.is_file()
+                && let Ok(meta) = std::fs::metadata(p)
+                && meta.len() > 0
+                && meta.len() <= 32 * 1024 * 1024
+                && let Ok(bytes) = std::fs::read(p)
+                && let Ok(bgra) = t3k_capture_markup::sidecar::decode_png_bytes_to_bgra(&bytes)
+            {
+                let hash = t3k_capture_markup::sidecar::compute_image_pixel_hash_hex(&bgra);
+                found = sidecar_dir.join(format!("{hash}.t3kmark.json")).is_file()
+                    && sidecar_dir.join(format!("{hash}.base.png")).is_file();
+            }
+            if !found {
+                let safe_key = key.replace(['\\', '/', ':', '*'], "_");
+                found = sidecar_dir.join(format!("{safe_key}.t3kmark.json")).is_file()
+                    || sidecar_dir.join(format!("{safe_key}.t3kmeta")).is_file()
+                    || sidecar_dir.join(format!("{safe_key}.json")).is_file();
+            }
+            found
         };
         Ok(json!({ "hasSidecar": has_sidecar, "key": key }))
     })?;
@@ -372,16 +406,59 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
     let reg_sha = root.registry();
     let dir_sha = data_dir;
     root.register_host_fn("capture.saveHistoryItemAs", move |req| {
+        let src_path = req
+            .payload
+            .get("path")
+            .or_else(|| req.payload.get("sourcePath"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(std::path::PathBuf::from);
+        let default_name = src_path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .and_then(|s| s.to_str())
+            .unwrap_or("capture.png");
+        let default_ext = src_path
+            .as_ref()
+            .and_then(|p| p.extension())
+            .and_then(|s| s.to_str())
+            .unwrap_or("png");
         let mut job = json!({
             "mode": "save_file",
             "title": "Save Capture As",
-            "defaultExtension": "png",
-            "filters": [{ "label": "PNG Image (*.png)", "pattern": "*.png" }],
+            "defaultFileName": default_name,
+            "defaultExtension": default_ext,
+            "filters": [
+                { "label": "PNG Image (*.png)", "pattern": "*.png" },
+                { "label": "All Files (*.*)", "pattern": "*.*" }
+            ],
         });
         if let Some(p) = req.payload.get("autoSelectPathForTest") {
             job["autoSelectPathForTest"] = p.clone();
         }
-        Ok(dispatch_p4_worker_job(&reg_sha, &dir_sha, WorkerMode::ShellDialog, job))
+        let mut res = dispatch_p4_worker_job(&reg_sha, &dir_sha, WorkerMode::ShellDialog, job);
+        if let Some(src) = src_path
+            && src.is_file()
+            && let Some(dst) = crate::clipboard_ui_bridge::parse_shell_dialog_selected_path(&res)
+        {
+            if let Some(parent) = Path::new(&dst).parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            match std::fs::copy(&src, &dst) {
+                Ok(bytes) => {
+                    if let Some(obj) = res.as_object_mut() {
+                        obj.insert("saved".to_string(), json!(true));
+                        obj.insert("savedPath".to_string(), json!(dst));
+                        obj.insert("bytesWritten".to_string(), json!(bytes));
+                    }
+                }
+                Err(e) => {
+                    return Err(RpcError::new("SAVE_HISTORY_COPY_FAILED", e.to_string()));
+                }
+            }
+        }
+        Ok(res)
     })?;
 
     let reg_e2e = root.registry();

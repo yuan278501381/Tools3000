@@ -129,6 +129,7 @@ pub enum WorkerMode {
     OfficePdf,
     OleDrag,
     RichPreview,
+    ExtractAppsFolderIcon,
     SearchIFilter,
 }
 
@@ -145,6 +146,7 @@ impl WorkerMode {
             Self::OfficePdf => "office-pdf",
             Self::OleDrag => "ole-drag",
             Self::RichPreview => "rich-preview",
+            Self::ExtractAppsFolderIcon => "extract-apps-folder-icon",
             Self::SearchIFilter => "ifilter-worker",
         }
     }
@@ -161,6 +163,9 @@ impl WorkerMode {
             "office-pdf" | "office_pdf" => Some(Self::OfficePdf),
             "ole-drag" | "ole_drag" => Some(Self::OleDrag),
             "rich-preview" | "rich_preview" => Some(Self::RichPreview),
+            "extract-apps-folder-icon" | "extract_apps_folder_icon" => {
+                Some(Self::ExtractAppsFolderIcon)
+            }
             "ifilter-worker" | "ifilter_worker" => Some(Self::SearchIFilter),
             _ => None,
         }
@@ -876,6 +881,15 @@ impl ManagedChildRegistry {
             .configured_pipe_token = token.filter(|s| !s.trim().is_empty());
     }
 
+    /// 读取当前生效的搜索服务管道令牌（含 `--force-portable-search-service` 动态生成后回写的令牌）。
+    pub fn active_search_pipe_token(&self) -> Option<String> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .configured_pipe_token
+            .clone()
+    }
+
     fn base_env_vars(ns: &RuntimeNamespace, data_dir: &Path) -> Vec<(String, String)> {
         vec![
             (
@@ -1006,12 +1020,14 @@ impl ManagedChildRegistry {
                     .filter(|s| !s.is_empty())
                     .or_else(|| g.configured_pipe_token.clone())
                     .unwrap_or_else(|| {
-                        format!(
+                        let generated = format!(
                             "{:08x}{:08x}{:016x}",
                             g.self_pid,
                             (g.pipe_seq as u32),
                             now_ms
-                        )
+                        );
+                        g.configured_pipe_token = Some(generated.clone());
+                        generated
                     });
                 let db_dir = g.data_dir.join("search_db");
                 args.push("--portable-isolated".to_string());

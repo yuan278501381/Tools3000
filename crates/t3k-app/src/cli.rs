@@ -160,6 +160,11 @@ pub struct HostCliOptions {
     pub search_folder_path: Option<PathBuf>,
     pub dialog_add_favorite_path: Option<PathBuf>,
     pub picasa_open_path: Option<PathBuf>,
+    pub pin_image_path: Option<PathBuf>,
+    pub ocr_image_path: Option<PathBuf>,
+    pub launch_workspace_id: Option<String>,
+    pub shell_action_pair: Option<(String, PathBuf)>,
+    pub open_todo_list: Option<String>,
     pub no_keep_warm: bool,
     pub open_settings_page: Option<String>,
     pub unknown_args: Vec<String>,
@@ -242,9 +247,47 @@ impl HostCliOptions {
                 }
                 "--todo-list" => {
                     opts.open_todo = true;
-                    if inline_val.is_none() && i + 1 < args.len() && !args[i + 1].as_ref().starts_with('-') {
+                    if let Some(v) = inline_val {
+                        if !v.trim().is_empty() {
+                            opts.open_todo_list = Some(v.trim().to_string());
+                        }
+                    } else if i + 1 < args.len() && !args[i + 1].as_ref().starts_with('-') {
                         i += 1;
+                        let v = args[i].as_ref().trim();
+                        if !v.is_empty() {
+                            opts.open_todo_list = Some(v.to_string());
+                        }
                     }
+                }
+                "--pin-image" => {
+                    let val = take_option_value("--pin-image", inline_val, args, &mut i)?;
+                    if val.trim().is_empty() {
+                        return Err(CliParseError::MissingValue("--pin-image"));
+                    }
+                    opts.pin_image_path = Some(PathBuf::from(val.trim()));
+                }
+                "--ocr-image" => {
+                    let val = take_option_value("--ocr-image", inline_val, args, &mut i)?;
+                    if val.trim().is_empty() {
+                        return Err(CliParseError::MissingValue("--ocr-image"));
+                    }
+                    opts.ocr_image_path = Some(PathBuf::from(val.trim()));
+                }
+                "--launch-workspace" => {
+                    let val = take_option_value("--launch-workspace", inline_val, args, &mut i)?;
+                    if val.trim().is_empty() {
+                        return Err(CliParseError::MissingValue("--launch-workspace"));
+                    }
+                    opts.launch_workspace_id = Some(val.trim().to_string());
+                }
+                "--shell-action" => {
+                    let act = take_option_value("--shell-action", inline_val, args, &mut i)?;
+                    let path_val = take_option_value("--shell-action", None, args, &mut i)?;
+                    if act.trim().is_empty() || path_val.trim().is_empty() {
+                        return Err(CliParseError::MissingValue("--shell-action"));
+                    }
+                    opts.shell_action_pair =
+                        Some((act.trim().to_string(), PathBuf::from(path_val.trim())));
                 }
                 "--translate" => {
                     opts.open_translate = true;
@@ -374,8 +417,14 @@ impl HostCliOptions {
     }
 
     /// 提取资源管理器右键 / CLI 触发的路径级受控动作 `(action, target_path)`。
-    pub fn shell_action_request(&self) -> Option<(&'static str, &Path)> {
-        if let Some(ref p) = self.search_folder_path {
+    pub fn shell_action_request(&self) -> Option<(&str, &Path)> {
+        if let Some((ref act, ref p)) = self.shell_action_pair {
+            Some((act.as_str(), p.as_path()))
+        } else if let Some(ref p) = self.pin_image_path {
+            Some(("pin_image", p.as_path()))
+        } else if let Some(ref p) = self.ocr_image_path {
+            Some(("ocr_image", p.as_path()))
+        } else if let Some(ref p) = self.search_folder_path {
             Some(("search_folder", p.as_path()))
         } else if let Some(ref p) = self.quicklook_path {
             Some(("quicklook", p.as_path()))

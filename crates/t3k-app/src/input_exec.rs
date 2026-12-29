@@ -1464,34 +1464,128 @@ pub fn apply_windows_autostart_with_privilege(
     #[cfg(windows)]
     {
         if enabled {
-            let tr_cmd = if run_as_admin {
-                format!("\"{}\" --minimized", target_exe.display())
+            let args_str = if run_as_admin {
+                "--minimized"
             } else {
-                format!("\"{}\" --minimized --no-elevate", target_exe.display())
+                "--minimized --no-elevate"
             };
-            let rl = if run_as_admin { "HIGHEST" } else { "LIMITED" };
-            let out = Command::new("schtasks.exe")
-                .creation_flags(CREATE_NO_WINDOW.0)
-                .args([
-                    "/Create",
-                    "/TN",
-                    &task_path,
-                    "/TR",
-                    &tr_cmd,
-                    "/SC",
-                    "ONLOGON",
-                    "/RL",
-                    rl,
-                    "/F",
-                ])
-                .output()
-                .map_err(|e| format!("spawn schtasks /Create failed: {e}"))?;
+            let tr_cmd = format!("\"{}\" {args_str}", target_exe.display());
+            let run_level = if run_as_admin {
+                "HighestAvailable"
+            } else {
+                "LeastPrivilege"
+            };
+            let xml_escape = |s: &str| -> String {
+                s.replace('&', "&amp;")
+                    .replace('<', "&lt;")
+                    .replace('>', "&gt;")
+                    .replace('"', "&quot;")
+                    .replace('\'', "&apos;")
+            };
+            let exe_xml = xml_escape(&target_exe.display().to_string());
+            let xml_body = format!(
+                concat!(
+                    "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n",
+                    "<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\r\n",
+                    "  <RegistrationInfo>\r\n",
+                    "    <Author>Tools3000</Author>\r\n",
+                    "    <Description>Tools3000 AutoStart Task</Description>\r\n",
+                    "  </RegistrationInfo>\r\n",
+                    "  <Triggers>\r\n",
+                    "    <LogonTrigger><Enabled>true</Enabled></LogonTrigger>\r\n",
+                    "  </Triggers>\r\n",
+                    "  <Principals>\r\n",
+                    "    <Principal id=\"Author\">\r\n",
+                    "      <LogonType>InteractiveToken</LogonType>\r\n",
+                    "      <RunLevel>{run_level}</RunLevel>\r\n",
+                    "    </Principal>\r\n",
+                    "  </Principals>\r\n",
+                    "  <Settings>\r\n",
+                    "    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\r\n",
+                    "    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\r\n",
+                    "    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\r\n",
+                    "    <AllowHardTerminate>false</AllowHardTerminate>\r\n",
+                    "    <StartWhenAvailable>true</StartWhenAvailable>\r\n",
+                    "    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>\r\n",
+                    "    <AllowStartOnDemand>true</AllowStartOnDemand>\r\n",
+                    "    <Enabled>true</Enabled>\r\n",
+                    "    <Hidden>false</Hidden>\r\n",
+                    "    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>\r\n",
+                    "    <Priority>5</Priority>\r\n",
+                    "  </Settings>\r\n",
+                    "  <Actions Context=\"Author\">\r\n",
+                    "    <Exec>\r\n",
+                    "      <Command>{exe_xml}</Command>\r\n",
+                    "      <Arguments>{args_str}</Arguments>\r\n",
+                    "    </Exec>\r\n",
+                    "  </Actions>\r\n",
+                    "</Task>\r\n"
+                ),
+                run_level = run_level,
+                exe_xml = exe_xml,
+                args_str = args_str,
+            );
+            let mut utf16_bytes = Vec::with_capacity(2 + xml_body.len() * 2);
+            utf16_bytes.extend_from_slice(&[0xFF, 0xFE]);
+            for u in xml_body.encode_utf16() {
+                utf16_bytes.extend_from_slice(&u.to_le_bytes());
+            }
+            let tmp_xml = std::env::temp_dir().join(format!(
+                "t3k_autostart_task_{}.xml",
+                std::process::id()
+            ));
+            let xml_ok = std::fs::write(&tmp_xml, &utf16_bytes).is_ok();
+            let out = if xml_ok {
+                let r = Command::new("schtasks.exe")
+                    .creation_flags(CREATE_NO_WINDOW.0)
+                    .args([
+                        "/Create",
+                        "/TN",
+                        &task_path,
+                        "/XML",
+                        &tmp_xml.display().to_string(),
+                        "/F",
+                    ])
+                    .output()
+                    .map_err(|e| format!("spawn schtasks /Create /XML failed: {e}"))?;
+                let _ = std::fs::remove_file(&tmp_xml);
+                r
+            } else {
+                let rl = if run_as_admin { "HIGHEST" } else { "LIMITED" };
+                Command::new("schtasks.exe")
+                    .creation_flags(CREATE_NO_WINDOW.0)
+                    .args([
+                        "/Create",
+                        "/TN",
+                        &task_path,
+                        "/TR",
+                        &tr_cmd,
+                        "/SC",
+                        "ONLOGON",
+                        "/RL",
+                        rl,
+                        "/F",
+                    ])
+                    .output()
+                    .map_err(|e| format!("spawn schtasks /Create failed: {e}"))?
+            };
             if out.status.success() {
+                // 清理旧版 HKCU Run 残留防止双启
+                let _ = Command::new("reg.exe")
+                    .creation_flags(CREATE_NO_WINDOW.0)
+                    .args([
+                        "DELETE",
+                        r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+                        "/v",
+                        "Tools3000",
+                        "/f",
+                    ])
+                    .output();
                 return Ok(AutoStartApplyOutcome {
                     applied_to_os: true,
                     mode: "scheduled_task",
                     task_path,
-                    detail: "scheduled task created".to_string(),
+                    detail: "scheduled task created with battery/no-timeout XML settings".to_string(),
                 });
             }
             // 无管理员权限时降级写入 HKCU Run 键值
@@ -1745,6 +1839,28 @@ pub fn decode_base64_bytes(input: &str) -> Result<Vec<u8>, String> {
 #[inline]
 pub(crate) fn monotonic_ms() -> u64 {
     unsafe { GetTickCount64() }
+}
+
+/// 真实通过 Win32 `SendInput` 批量发送 11 项急救松键/松鼠事件（8 修饰键 KEYUP + 3 鼠标键 UP），
+/// 彻底解除远控/切屏/异常导致的卡键粘滞（供 `remote.emergencyFlush` 与托盘急救共用）。
+pub fn execute_emergency_modifier_flush() -> usize {
+    #[cfg(windows)]
+    {
+        let inputs = t3k_hooks::remote_master::build_emergency_flush_inputs();
+        if inputs.is_empty() {
+            return 0;
+        }
+        unsafe {
+            windows::Win32::UI::Input::KeyboardAndMouse::SendInput(
+                &inputs,
+                std::mem::size_of::<windows::Win32::UI::Input::KeyboardAndMouse::INPUT>() as i32,
+            ) as usize
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        0
+    }
 }
 
 #[inline]

@@ -11,6 +11,7 @@ use std::fs::File;
 use std::io::Write;
 use std::path::Path;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows::Win32::Foundation::HMODULE;
 use windows::Win32::System::LibraryLoader::{
@@ -150,6 +151,7 @@ mod winhttp_dyn {
     const WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY: u32 = 4;
     const WINHTTP_FLAG_SECURE: u32 = 0x0080_0000;
     const WINHTTP_QUERY_CONTENT_TYPE: u32 = 1;
+    const WINHTTP_QUERY_CONTENT_LENGTH: u32 = 5;
     const WINHTTP_QUERY_STATUS_CODE: u32 = 19;
     const WINHTTP_QUERY_SET_COOKIE: u32 = 43;
     const WINHTTP_QUERY_FLAG_NUMBER: u32 = 0x2000_0000;
@@ -363,19 +365,25 @@ mod winhttp_dyn {
         pub status_code: u16,
         pub set_cookies: Vec<String>,
         pub content_type: String,
+        #[allow(dead_code)]
+        pub content_length: Option<u64>,
     }
 
-    pub fn execute_request_streaming<F>(
+    pub fn execute_request_streaming_with_cancel<F>(
         method: &str,
         url: &str,
         headers: &[(&str, &str)],
         body: Option<&[u8]>,
         options: &HttpRequestOptions,
+        cancel_flag: Option<&AtomicBool>,
         mut on_chunk: F,
     ) -> Result<ResponseMeta, String>
     where
-        F: FnMut(u16, &str, &[u8]) -> Result<(), String>,
+        F: FnMut(u16, &str, Option<u64>, &[u8]) -> Result<(), String>,
     {
+        if cancel_flag.is_some_and(|c| c.load(Ordering::Acquire)) {
+            return Err("cancelled".to_string());
+        }
         let api = api()?;
         let parsed = parse_http_url(url)?;
         let ua_str = options
@@ -521,10 +529,18 @@ mod winhttp_dyn {
 
         let set_cookies = query_all_set_cookies(api, req);
         let content_type = query_single_string_header(api, req, WINHTTP_QUERY_CONTENT_TYPE);
+        let content_length = query_single_string_header(api, req, WINHTTP_QUERY_CONTENT_LENGTH)
+            .trim()
+            .parse::<u64>()
+            .ok()
+            .filter(|&n| n > 0);
         let status_u16 = status_code as u16;
 
         let mut buf = [0u8; 64 * 1024];
         loop {
+            if cancel_flag.is_some_and(|c| c.load(Ordering::Acquire)) {
+                return Err("cancelled".to_string());
+            }
             let mut avail: u32 = 0;
             if unsafe { (api.query_data_available)(req, &mut avail) } == 0 {
                 let err = unsafe { windows::Win32::Foundation::GetLastError().0 };
@@ -545,14 +561,42 @@ mod winhttp_dyn {
             if read_bytes == 0 {
                 break;
             }
-            on_chunk(status_u16, &content_type, &buf[..read_bytes as usize])?;
+            on_chunk(
+                status_u16,
+                &content_type,
+                content_length,
+                &buf[..read_bytes as usize],
+            )?;
         }
 
         Ok(ResponseMeta {
             status_code: status_u16,
             set_cookies,
             content_type,
+            content_length,
         })
+    }
+
+    pub fn execute_request_streaming<F>(
+        method: &str,
+        url: &str,
+        headers: &[(&str, &str)],
+        body: Option<&[u8]>,
+        options: &HttpRequestOptions,
+        mut on_chunk: F,
+    ) -> Result<ResponseMeta, String>
+    where
+        F: FnMut(u16, &str, &[u8]) -> Result<(), String>,
+    {
+        execute_request_streaming_with_cancel(
+            method,
+            url,
+            headers,
+            body,
+            options,
+            None,
+            |status, ct, _cl, chunk| on_chunk(status, ct, chunk),
+        )
     }
 }
 
@@ -700,15 +744,26 @@ pub fn http_request(
     })
 }
 
-/// 流式下载 HTTP/HTTPS 资源至临时 `.part` 文件并在 HTTP 2xx 时原子落盘至 `dest_path`。
-pub fn download_to_file(
+/// 流式下载 HTTP/HTTPS 资源至临时 `.part` 文件并在 HTTP 2xx 时原子落盘至 `dest_path`（支持实时取消与字节进度回调）。
+#[allow(clippy::too_many_arguments)]
+pub fn download_to_file_with_progress<F>(
     url: &str,
     dest_path: &Path,
     timeout_ms: i32,
     max_bytes: u64,
-) -> Result<(u64, u16), String> {
+    user_agent: Option<&str>,
+    proxy_url: Option<String>,
+    cancel_flag: Option<&AtomicBool>,
+    mut on_progress: F,
+) -> Result<(u64, u16), String>
+where
+    F: FnMut(u64, Option<u64>),
+{
     #[cfg(windows)]
     {
+        if cancel_flag.is_some_and(|c| c.load(Ordering::Acquire)) {
+            return Err("cancelled".to_string());
+        }
         if let Some(parent) = dest_path.parent() {
             std::fs::create_dir_all(parent)
                 .map_err(|e| format!("create download parent dir failed: {e}"))?;
@@ -726,22 +781,29 @@ pub fn download_to_file(
         let cap = max_bytes.min(MAX_DOWNLOAD_FILE_BYTES);
         let opts = HttpRequestOptions {
             timeout_ms,
+            user_agent: user_agent.map(str::to_string),
+            proxy_url,
             ..Default::default()
         };
 
-        let meta_res = winhttp_dyn::execute_request_streaming(
+        let meta_res = winhttp_dyn::execute_request_streaming_with_cancel(
             "GET",
             url,
             &[],
             None,
             &opts,
-            |_status, _ct, chunk| {
+            cancel_flag,
+            |status, _ct, content_len, chunk| {
+                if !(200..300).contains(&status) {
+                    return Ok(());
+                }
                 written = written.saturating_add(chunk.len() as u64);
                 if written > cap {
                     return Err(format!("download exceeds limit {cap} bytes"));
                 }
                 file.write_all(chunk)
                     .map_err(|e| format!("write part file failed: {e}"))?;
+                on_progress(written, content_len);
                 Ok(())
             },
         );
@@ -767,9 +829,28 @@ pub fn download_to_file(
     }
     #[cfg(not(windows))]
     {
-        let _ = (url, dest_path, timeout_ms, max_bytes);
+        let _ = (
+            url,
+            dest_path,
+            timeout_ms,
+            max_bytes,
+            user_agent,
+            proxy_url,
+            cancel_flag,
+            &mut on_progress,
+        );
         Err("WinHTTP download is only supported on Windows".to_string())
     }
+}
+
+/// 流式下载 HTTP/HTTPS 资源至临时 `.part` 文件并在 HTTP 2xx 时原子落盘至 `dest_path`。
+pub fn download_to_file(
+    url: &str,
+    dest_path: &Path,
+    timeout_ms: i32,
+    max_bytes: u64,
+) -> Result<(u64, u16), String> {
+    download_to_file_with_progress(url, dest_path, timeout_ms, max_bytes, None, None, None, |_, _| {})
 }
 
 #[cfg(test)]

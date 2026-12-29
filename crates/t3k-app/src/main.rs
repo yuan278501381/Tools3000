@@ -185,6 +185,45 @@ fn dispatch_shell_action(
                 payload: serde_json::json!({ "path": norm_path }),
             });
         }
+        "pin_image" | "pin-image" => {
+            let _ = root.bridge().dispatch_sync(RpcRequest {
+                method: "capture.pinImageFile".to_string(),
+                trace_id: "cli-pin-image".to_string(),
+                payload: serde_json::json!({ "path": norm_path }),
+            });
+        }
+        "ocr_image" | "ocr-image" => {
+            let _ = root.bridge().dispatch_sync(RpcRequest {
+                method: "capture.startOcr".to_string(),
+                trace_id: "cli-ocr-image".to_string(),
+                payload: serde_json::json!({ "path": norm_path, "imagePath": norm_path }),
+            });
+        }
+        "launch_workspace" => {
+            let _ = root.bridge().dispatch_sync(RpcRequest {
+                method: "windowManager.launchWorkspace".to_string(),
+                trace_id: "cli-launch-ws".to_string(),
+                payload: serde_json::json!({ "id": raw_target_path.trim() }),
+            });
+        }
+        "open_settings_page" => {
+            dispatch_launch_intent(
+                root,
+                coordinator,
+                StartupLaunchIntent::Settings,
+                Some(raw_target_path.trim()),
+                None,
+            );
+        }
+        "open_todo_list" => {
+            dispatch_launch_intent(
+                root,
+                coordinator,
+                StartupLaunchIntent::Todo,
+                None,
+                Some(raw_target_path.trim()),
+            );
+        }
         "locksmith" | "file_locksmith" => {
             let overlay_exe = bin_dir.join(EXE_OVERLAY_HOST);
             if overlay_exe.is_file() {
@@ -211,6 +250,7 @@ fn dispatch_launch_intent(
     coordinator: &Arc<P1RuntimeCoordinator>,
     intent: StartupLaunchIntent,
     settings_page: Option<&str>,
+    todo_list: Option<&str>,
 ) {
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -231,12 +271,21 @@ fn dispatch_launch_intent(
                 t3k_error!("按需拉起 P2 GpuiHost 失败: {err}");
             } else {
                 let (target, target_cmd, payload) = match intent {
-                    StartupLaunchIntent::Todo => ("todo", "show", serde_json::json!({})),
+                    StartupLaunchIntent::Todo => match todo_list {
+                        Some(v) if !v.trim().is_empty() => (
+                            "todo",
+                            "show",
+                            serde_json::json!({ "view": v.trim(), "listId": v.trim() }),
+                        ),
+                        _ => ("todo", "show", serde_json::json!({})),
+                    },
                     StartupLaunchIntent::Translate => ("translator", "show", serde_json::json!({})),
                     _ => match settings_page {
-                        Some(p) if !p.trim().is_empty() => {
-                            ("settings", "navigate", serde_json::json!({ "page": p.trim() }))
-                        }
+                        Some(p) if !p.trim().is_empty() => (
+                            "settings",
+                            "navigate",
+                            serde_json::json!({ "page": p.trim() }),
+                        ),
                         _ => ("settings", "show", serde_json::json!({})),
                     },
                 };
@@ -359,6 +408,8 @@ fn run_host() -> Result<i32, String> {
 
     // 安装包与运维脚本同步调用的短命命令（ewWaitUntilTerminated），绝不争抢单实例锁或常驻！
     if cli.update_shortcuts {
+        let current_exe = std::env::current_exe().unwrap_or_else(|_| bin_dir.join("Tools3000.exe"));
+        refresh_existing_shortcuts_aumid_and_icon(&current_exe);
         notify_shell_icon_cache_refresh();
         return Ok(0);
     }
@@ -374,6 +425,7 @@ fn run_host() -> Result<i32, String> {
         )
         .is_ok();
         persist_autostart_flag_in_config(&data_dir, ok);
+        refresh_existing_shortcuts_aumid_and_icon(&current_exe);
         notify_shell_icon_cache_refresh();
         return Ok(if ok { 0 } else { 1 });
     }
@@ -420,15 +472,9 @@ fn run_host() -> Result<i32, String> {
     let mut single_guard = match try_acquire_single_instance(&namespace, &role)? {
         SingleInstanceOutcome::Acquired(guard) => guard,
         SingleInstanceOutcome::AlreadyRunning { .. } => {
-            if let Some((action, target_path)) = cli.shell_action_request() {
+            let forward_shell_payload = |act: &str, payload_val: &str| -> bool {
                 let config_dir = data_dir.join("config");
-                if write_cli_shell_action_request(
-                    &config_dir,
-                    action,
-                    &target_path.to_string_lossy(),
-                )
-                .is_ok()
-                {
+                if write_cli_shell_action_request(&config_dir, act, payload_val).is_ok() {
                     let wm_shell = register_shell_action_window_message();
                     if wm_shell != 0
                         && let Some(hwnd) = find_existing_host_window(&namespace, &role)
@@ -446,8 +492,26 @@ fn run_host() -> Result<i32, String> {
                             )
                         };
                     }
+                    return true;
+                }
+                false
+            };
+            if let Some((action, target_path)) = cli.shell_action_request() {
+                if forward_shell_payload(action, &target_path.to_string_lossy()) {
                     return Ok(0);
                 }
+            } else if let Some(ref ws_id) = cli.launch_workspace_id {
+                if forward_shell_payload("launch_workspace", ws_id) {
+                    return Ok(0);
+                }
+            } else if let Some(ref page) = cli.open_settings_page {
+                if forward_shell_payload("open_settings_page", page) {
+                    return Ok(0);
+                }
+            } else if let Some(ref list_id) = cli.open_todo_list
+                && forward_shell_payload("open_todo_list", list_id)
+            {
+                return Ok(0);
             }
             let mut intent = cli.launch_intent();
             // 已运行时用户再次双击主程序快捷方式（无 --minimized）自动唤起设置中心
@@ -559,7 +623,7 @@ fn run_host() -> Result<i32, String> {
             coord_for_active.has_active_gesture_input()
         })),
         on_activate_intent: Some(Arc::new(move |intent| {
-            dispatch_launch_intent(&root_for_activate, &coord_for_activate, intent, None);
+            dispatch_launch_intent(&root_for_activate, &coord_for_activate, intent, None, None);
         })),
         on_fast_shutdown_detach: Some(Arc::new(move || {
             coord_for_detach.shutdown_and_flush(true);
@@ -665,17 +729,26 @@ fn run_host() -> Result<i32, String> {
         });
     }
 
-    // 若非静默启动且用户带显式交互参数，按需分发至对应隔离域
-    let intent = cli.launch_intent();
+    // 1:1 对齐 main:src/main.cpp:1489-1496：非静默冷启（未带 --minimized/--silent/--autostart）
+    // 且无特定单次动作（shell/workspace）时默认打开设置中心；显式参数则按意图直达
+    let has_direct_action =
+        cli.shell_action_request().is_some() || cli.launch_workspace_id.is_some();
+    let mut intent = cli.launch_intent();
+    if !cli.minimized && !has_direct_action && intent == StartupLaunchIntent::Background {
+        intent = StartupLaunchIntent::Settings;
+    }
     if !cli.minimized && intent != StartupLaunchIntent::Background {
         dispatch_launch_intent(
             &root,
             &coordinator,
             intent,
             cli.open_settings_page.as_deref(),
+            cli.open_todo_list.as_deref(),
         );
     }
-    if let Some((action, target_path)) = cli.shell_action_request() {
+    if let Some(ref ws_id) = cli.launch_workspace_id {
+        dispatch_shell_action(&root, &coordinator, &bin_dir, "launch_workspace", ws_id);
+    } else if let Some((action, target_path)) = cli.shell_action_request() {
         dispatch_shell_action(
             &root,
             &coordinator,
@@ -704,7 +777,21 @@ fn run_host() -> Result<i32, String> {
         *cell.borrow_mut() = None;
     });
 
-    coordinator.shutdown_and_flush(false);
+    // 正常退出（非 OS 关机快车道、非自检模式）时按配置执行 autoBackupOnExit
+    let is_os_shutdown = root.shutdown().is_os_shutdown_in_progress();
+    if !root.shutdown().should_skip_cloud_backup()
+        && !cli.probe_startup
+        && root.config().get_or("/backup/enabled", false)
+        && root.config().get_or("/backup/autoBackupOnExit", false)
+    {
+        if let Err(err) = root.backup_service().backup_now() {
+            t3k_error!("autoBackupOnExit 执行失败（不阻断退出）: {err}");
+        } else {
+            t3k_info!("[OK] autoBackupOnExit 退出前自动备份完成");
+        }
+    }
+
+    coordinator.shutdown_and_flush(is_os_shutdown);
     root.supervisor().shutdown_managed_domains();
     root.bridge().shutdown();
     drop(msg_window);
@@ -712,6 +799,29 @@ fn run_host() -> Result<i32, String> {
     shutdown_global_logger();
 
     Ok(exit_code)
+}
+
+fn refresh_existing_shortcuts_aumid_and_icon(host_exe: &std::path::Path) {
+    let mut candidates = Vec::new();
+    if let Some(sm) = t3k_app::todo_reminder_daemon::resolve_start_menu_programs_dir() {
+        candidates.push(sm.join("Tools3000.lnk"));
+        candidates.push(sm.join("Tools3000").join("Tools3000.lnk"));
+    }
+    if let Some(profile) = std::env::var_os("USERPROFILE") {
+        candidates.push(PathBuf::from(profile).join("Desktop").join("Tools3000.lnk"));
+    }
+    for lnk in candidates {
+        if lnk.is_file() {
+            let _ = t3k_app::todo_reminder_daemon::create_windows_shell_shortcut_lnk(
+                &lnk,
+                host_exe,
+                "",
+                "Tools3000 Desktop Productivity Suite",
+                Some(host_exe),
+                Some("Tools3000.App"),
+            );
+        }
+    }
 }
 
 fn main() -> ExitCode {

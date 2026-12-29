@@ -8,15 +8,16 @@ use std::thread;
 
 use serde_json::json;
 use t3k_hooks::constants::{TAG_INTERNAL_MOUSE, TAG_REMAPPER_OUTPUT};
-use t3k_hooks::{MouseSlotKind, input_context_bits};
+use t3k_hooks::{KeyboardSlotKind, MouseSlotKind, input_context_bits};
 use t3k_ipc::{HostEnvelope, OutboundPriority};
 use t3k_overlays::{SelectionTranslatePolicy, SelectionTranslateTrigger};
 use t3k_system::{AutoThemeSnapshotState, SurfaceMaterialKind, VisualThemeInput};
-use windows::Win32::Foundation::{LPARAM, WPARAM};
+use windows::Win32::Foundation::{LPARAM, POINT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CURSORINFO, GUITHREADINFO, GetClassNameW, GetCursorInfo, GetGUIThreadInfo, GetSystemMetrics,
-    IDC_IBEAM, LoadCursorW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SMTO_ABORTIFHUNG,
-    SendMessageTimeoutW, WM_GETTEXT, WM_GETTEXTLENGTH,
+    CURSORINFO, GUITHREADINFO, GetClassNameW, GetCursorInfo, GetForegroundWindow, GetGUIThreadInfo,
+    GetSystemMetrics, IDC_IBEAM, LoadCursorW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+    SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_GETTEXT, WM_GETTEXTLENGTH, WM_NCHITTEST,
+    WindowFromPoint,
 };
 
 use super::super::managed_registry::ResidentRole;
@@ -50,6 +51,29 @@ pub(crate) fn wire_selection_translate_slot(coord: &Arc<P1RuntimeCoordinator>) {
                 return false;
             }
             if ev.msg == 0x0201 {
+                // QT-01：点击坐标落在划词悬浮球 (`Tools3000_SelectionTranslateOrb`) 自身矩形内时绝不发送隐藏，
+                // 避免用户点击角标准备翻译时悬浮球抢先自毁！
+                let clicked_on_orb = unsafe {
+                    let pt = windows::Win32::Foundation::POINT { x: ev.x, y: ev.y };
+                    let h = windows::Win32::UI::WindowsAndMessaging::WindowFromPoint(pt);
+                    if !h.0.is_null() {
+                        let root = windows::Win32::UI::WindowsAndMessaging::GetAncestor(
+                            h,
+                            windows::Win32::UI::WindowsAndMessaging::GA_ROOT,
+                        );
+                        let probe = if !root.0.is_null() { root } else { h };
+                        let mut cls = [0u16; 64];
+                        let len = GetClassNameW(probe, &mut cls);
+                        len > 0
+                            && String::from_utf16_lossy(&cls[..len as usize])
+                                == "Tools3000_SelectionTranslateOrb"
+                    } else {
+                        false
+                    }
+                };
+                if clicked_on_orb {
+                    return false;
+                }
                 sel_seq.fetch_add(1, Ordering::AcqRel);
                 let mut should_hide = false;
                 if let Ok(mut st) = sel_state.try_lock() {
@@ -127,11 +151,39 @@ pub(crate) fn wire_selection_translate_slot(coord: &Arc<P1RuntimeCoordinator>) {
             let reg_bg = Arc::clone(&reg_sel);
             let br_bg = Arc::clone(&br_sel);
             let (pt_x, pt_y) = (ev.x, ev.y);
+            let fg_at_release = unsafe { GetForegroundWindow().0 as isize };
             let _ = thread::Builder::new().name("t3k-sel-orb".into()).spawn(move || {
+                // L1 非客户区过滤 (WM_NCHITTEST != HTCLIENT=1)
+                let pt = POINT { x: pt_x, y: pt_y };
+                let hit_hwnd = unsafe { WindowFromPoint(pt) };
+                if !hit_hwnd.0.is_null() {
+                    let mut ht_res = 0usize;
+                    let lp = (((pt_y as i16 as u16) as u32) << 16) | ((pt_x as i16 as u16) as u32);
+                    let ok = unsafe {
+                        SendMessageTimeoutW(
+                            hit_hwnd,
+                            WM_NCHITTEST,
+                            WPARAM(0),
+                            LPARAM(lp as i32 as isize),
+                            SMTO_ABORTIFHUNG,
+                            SelectionTranslatePolicy::WIN32_PROBE_TIMEOUT_MS,
+                            Some(&mut ht_res),
+                        )
+                    };
+                    if ok.0 != 0 && ht_res != 1 {
+                        return;
+                    }
+                }
                 thread::sleep(std::time::Duration::from_millis(u64::from(
                     SelectionTranslatePolicy::CONFIRM_DELAY_MS,
                 )));
                 if seq_bg.load(Ordering::Acquire) != seq {
+                    return;
+                }
+                // L4 上下文漂移守卫：松手到确认期间前景窗已切换则中止弹出
+                if fg_at_release != 0
+                    && unsafe { GetForegroundWindow().0 as isize } != fg_at_release
+                {
                     return;
                 }
                 let Some(sel_text) = probe_selection_for_orb_non_polluting() else {
@@ -265,6 +317,256 @@ pub(crate) fn sync_overlay_tool_settings_from_config(coord: &P1RuntimeCoordinato
         &HostEnvelope::cmd("keycast", "updateSettings", keycast_val),
         OutboundPriority::ControlHigh,
     );
+    // 同步 WindowKit 单一事实源配置（兼容 /windowManager 与 /windowManager/settings）至活跃 P3 OverlayHost
+    let wm_merged = build_merged_window_manager_config(cfg);
+    let _ = coord.registry().send_resident_envelope(
+        ResidentRole::OverlayHost,
+        &HostEnvelope::cmd(
+            "windowManager",
+            "syncConfig",
+            json!({ "configJson": wm_merged.to_string(), "config": wm_merged }),
+        ),
+        OutboundPriority::ControlHigh,
+    );
+}
+
+/// 单独推送合并后的 `/windowManager` 配置至活跃 P3 OverlayHost。
+pub(crate) fn push_window_manager_config_to_overlay(coord: &P1RuntimeCoordinator) {
+    if coord
+        .registry()
+        .resident_pid(ResidentRole::OverlayHost)
+        .is_none()
+    {
+        return;
+    }
+    let wm_merged = build_merged_window_manager_config(coord.config_store());
+    let _ = coord.registry().send_resident_envelope(
+        ResidentRole::OverlayHost,
+        &HostEnvelope::cmd(
+            "windowManager",
+            "syncConfig",
+            json!({ "configJson": wm_merged.to_string(), "config": wm_merged }),
+        ),
+        OutboundPriority::ControlHigh,
+    );
+}
+
+fn build_merged_window_manager_config(cfg: &t3k_config::ConfigStore) -> serde_json::Value {
+    let mut base = cfg
+        .get_value("/windowManager")
+        .filter(|v| v.is_object())
+        .unwrap_or_else(|| json!({}));
+    if let Some(sub) = cfg
+        .get_value("/windowManager/settings")
+        .and_then(|v| v.as_object().cloned())
+        && let Some(obj) = base.as_object_mut()
+    {
+        for (k, v) in sub {
+            obj.entry(k).or_insert(v);
+        }
+    }
+    base
+}
+
+/// 挂载键盘槽 8 (`TripleSpace`)：三连空格静默就地翻译触发器（对齐 `main:SelectionTranslateTrigger`）。
+pub(crate) fn wire_triple_space_translate_slot(coord: &Arc<P1RuntimeCoordinator>) {
+    let trigger = Arc::new(Mutex::new(SelectionTranslateTrigger::new()));
+    let c_ts = Arc::clone(coord);
+    coord.arbitrator().set_keyboard_slot(
+        KeyboardSlotKind::TripleSpace,
+        input_context_bits::DEFAULT_KEYBOARD_BYPASS_MASK
+            | input_context_bits::CAPTURE_OVERLAY
+            | input_context_bits::SCROLL_OVERLAY,
+        Some(Arc::new(move |ev| {
+            if ev.is_key_up || ev.is_injected {
+                return false;
+            }
+            if !c_ts
+                .config_store()
+                .get_or("/translate/tripleSpaceTranslateEnabled", false)
+            {
+                return false;
+            }
+            let any_mod = ev.live_logical_mod_mask != 0;
+            let fired = trigger
+                .try_lock()
+                .map(|mut tr| tr.on_key_event(ev.vk_code, true, any_mod, ev.now_tick_ms))
+                .unwrap_or(false);
+            if !fired {
+                return false;
+            }
+            let c_bg = Arc::clone(&c_ts);
+            let _ = thread::Builder::new()
+                .name("t3k-triple-space-tr".to_string())
+                .spawn(move || {
+                    // 清理前 2 次已落入输入框的空格（第 3 次空格已被钩子消费），再执行原位翻译替换当前行
+                    crate::input_exec::execute_text_expansion_injection(2, "", 0);
+                    thread::sleep(std::time::Duration::from_millis(25));
+                    crate::input_exec::send_combo(
+                        t3k_hooks::constants::APP_MOD_MASK_CTRL,
+                        0,
+                        b'A' as u32,
+                        t3k_hooks::constants::TAG_INTERNAL_KB,
+                    );
+                    thread::sleep(std::time::Duration::from_millis(25));
+                    super::trigger_selection_translate_action(&c_bg, "in_place");
+                });
+            true
+        })),
+    );
+}
+
+/// 零剪贴板污染尝试直接从 Win32 原生编辑框读取选中文本（`EM_GETSEL` + `WM_GETTEXT`）。
+pub(crate) fn try_read_native_edit_selection_direct() -> Option<String> {
+    let mut gui = GUITHREADINFO {
+        cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+        ..Default::default()
+    };
+    if unsafe { GetGUIThreadInfo(0, &mut gui) }.is_err() || gui.hwndFocus.0.is_null() {
+        return None;
+    }
+    let mut cls_buf = [0u16; 64];
+    let cls_len = unsafe { GetClassNameW(gui.hwndFocus, &mut cls_buf) };
+    let cls_name = if cls_len > 0 {
+        String::from_utf16_lossy(&cls_buf[..cls_len as usize])
+    } else {
+        String::new()
+    };
+    if !SelectionTranslatePolicy::is_native_edit_class_name(&cls_name) {
+        return None;
+    }
+    const EM_GETSEL_MSG: u32 = 0x00B0;
+    let mut sel_start = 0u32;
+    let mut sel_end = 0u32;
+    let mut ret = 0usize;
+    let ok = unsafe {
+        SendMessageTimeoutW(
+            gui.hwndFocus,
+            EM_GETSEL_MSG,
+            WPARAM((&mut sel_start as *mut u32) as usize),
+            LPARAM((&mut sel_end as *mut u32) as isize),
+            SMTO_ABORTIFHUNG,
+            SelectionTranslatePolicy::WIN32_PROBE_TIMEOUT_MS,
+            Some(&mut ret),
+        )
+    };
+    if ok.0 == 0 || sel_end <= sel_start {
+        return None;
+    }
+    let mut total_len = 0usize;
+    let _ = unsafe {
+        SendMessageTimeoutW(
+            gui.hwndFocus,
+            WM_GETTEXTLENGTH,
+            WPARAM(0),
+            LPARAM(0),
+            SMTO_ABORTIFHUNG,
+            SelectionTranslatePolicy::WIN32_PROBE_TIMEOUT_MS,
+            Some(&mut total_len),
+        )
+    };
+    let cap = total_len.min(8192) + 1;
+    if cap <= 1 {
+        return None;
+    }
+    let mut text_buf = vec![0u16; cap];
+    let mut copied = 0usize;
+    let ok_txt = unsafe {
+        SendMessageTimeoutW(
+            gui.hwndFocus,
+            WM_GETTEXT,
+            WPARAM(cap),
+            LPARAM(text_buf.as_mut_ptr() as isize),
+            SMTO_ABORTIFHUNG,
+            SelectionTranslatePolicy::WIN32_PROBE_TIMEOUT_MS,
+            Some(&mut copied),
+        )
+    };
+    if ok_txt.0 == 0 || copied == 0 {
+        return None;
+    }
+    let s_idx = (sel_start as usize).min(copied);
+    let e_idx = (sel_end as usize).min(copied);
+    if e_idx <= s_idx {
+        return None;
+    }
+    let sel = String::from_utf16_lossy(&text_buf[s_idx..e_idx]);
+    SelectionTranslatePolicy::has_meaningful_selection_text(&sel).then_some(sel)
+}
+
+/// 供快捷短语 `#522` 无损粘贴管线使用的全格式剪贴板快照。
+pub(crate) enum ExpanderClipboardSnapshot {
+    Empty,
+    ImagePng(Vec<u8>),
+    Files(Vec<String>),
+    Text(String),
+}
+
+pub(crate) fn backup_clipboard_snapshot_for_expander(
+    coord_mgr: &t3k_clipboard::ClipboardManager,
+) -> Option<ExpanderClipboardSnapshot> {
+    let fmts = crate::clipboard_win32::registered_formats();
+    coord_mgr.begin_internal_clipboard_bypass();
+    let mut s = t3k_clipboard::ScopedClipboardSession::new_win32();
+    let snap = if s.open(0, 3, 10, None) {
+        if let Some(paths) = super::read_clipboard_drop_paths_locked() {
+            ExpanderClipboardSnapshot::Files(paths)
+        } else if let Some(img) = crate::clipboard_win32::read_clipboard_image_png_locked(fmts.png) {
+            ExpanderClipboardSnapshot::ImagePng(img.png_bytes)
+        } else if let Some(txt) = super::read_clipboard_unicode_text_locked() {
+            ExpanderClipboardSnapshot::Text(txt)
+        } else {
+            ExpanderClipboardSnapshot::Empty
+        }
+    } else {
+        return None;
+    };
+    Some(snap)
+}
+
+pub(crate) fn restore_clipboard_snapshot_for_expander(
+    coord_mgr: &t3k_clipboard::ClipboardManager,
+    snap: ExpanderClipboardSnapshot,
+) {
+    match snap {
+        ExpanderClipboardSnapshot::ImagePng(png_bytes) => {
+            let _ = crate::clipboard_win32::write_image_png_to_os_clipboard(coord_mgr, &png_bytes);
+        }
+        ExpanderClipboardSnapshot::Files(paths) => {
+            let _ = crate::clipboard_win32::write_files_to_os_clipboard(coord_mgr, &paths);
+        }
+        ExpanderClipboardSnapshot::Text(orig) => {
+            let _ = crate::clipboard_win32::write_text_and_rich_to_os_clipboard(
+                coord_mgr, &orig, None, None,
+            );
+        }
+        ExpanderClipboardSnapshot::Empty => {
+            #[cfg(windows)]
+            {
+                #[link(name = "user32")]
+                unsafe extern "system" {
+                    fn EmptyClipboard() -> i32;
+                }
+                let mut s = t3k_clipboard::ScopedClipboardSession::new_win32();
+                if s.open(0, 3, 10, None) {
+                    unsafe {
+                        let _ = EmptyClipboard();
+                    }
+                }
+            }
+        }
+    }
+    #[cfg(windows)]
+    let final_seq = unsafe {
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn GetClipboardSequenceNumber() -> u32;
+        }
+        GetClipboardSequenceNumber()
+    };
+    #[cfg(not(windows))]
+    let final_seq = 0u32;
+    coord_mgr.end_internal_clipboard_bypass(final_seq);
 }
 
 /// 零剪贴板污染异步探测当前选区文本与 I-Beam 光标状态（供 `MouseSlotKind::SelectionTranslate` 放行前核验）。

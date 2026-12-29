@@ -673,16 +673,31 @@ fn sync_domain_hotkey_mirror(
             push("search", "search:settingsChanged", json!({ "takeoverWinS": active }));
         }
         "Toggle Clipboard" => {
+            let _ = cfg.set_value("/clipboard/hotkey", json!(shortcut));
+            sync.on_config_key_changed("/clipboard/hotkey");
             push("clipboard", "clipboard:settingsChanged", json!({ "hotkey": shortcut }));
         }
         "Paste Queue Next" => {
+            let _ = cfg.set_value("/clipboard/pasteQueuePasteHotkey", json!(shortcut));
+            sync.on_config_key_changed("/clipboard/pasteQueuePasteHotkey");
             push(
                 "clipboard",
                 "clipboard:settingsChanged",
                 json!({ "pasteQueuePasteHotkey": shortcut }),
             );
         }
+        "Toggle Paste Queue Recording" => {
+            let _ = cfg.set_value("/clipboard/pasteQueueRecordHotkey", json!(shortcut));
+            sync.on_config_key_changed("/clipboard/pasteQueueRecordHotkey");
+            push(
+                "clipboard",
+                "clipboard:settingsChanged",
+                json!({ "pasteQueueRecordHotkey": shortcut }),
+            );
+        }
         "Paste Queue Auto-Fill Tab" => {
+            let _ = cfg.set_value("/clipboard/pasteQueueAutoFillHotkey", json!(shortcut));
+            sync.on_config_key_changed("/clipboard/pasteQueueAutoFillHotkey");
             push(
                 "clipboard",
                 "clipboard:settingsChanged",

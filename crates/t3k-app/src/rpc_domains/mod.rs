@@ -14,6 +14,7 @@
 
 pub mod capture_rpc;
 pub mod hotkey_i18n_stats;
+pub mod ocr_models_mgr;
 pub mod ocr_rpc;
 pub mod quicklook_rpc;
 pub mod search_shell;

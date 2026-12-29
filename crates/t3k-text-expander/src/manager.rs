@@ -34,11 +34,16 @@ struct ManagerState {
     handshake: DeferredClipboardHandshake,
 }
 
+/// 设置变更持久化回调类型（用于同步写回 `/textExpander` 配置节点）。
+pub type SettingsPersistHook = Arc<dyn Fn(&Value) + Send + Sync>;
+
 /// 线程安全文本扩展器核心管理器。
 pub struct TextExpanderManager {
     inner: Mutex<ManagerState>,
     id_seq: AtomicU64,
+    rules_version: AtomicU64,
     evaluator: Mutex<Option<Arc<dyn DynamicTemplateEvaluator>>>,
+    settings_persist_hook: Mutex<Option<SettingsPersistHook>>,
 }
 
 impl Default for TextExpanderManager {
@@ -60,7 +65,9 @@ impl TextExpanderManager {
                 handshake: DeferredClipboardHandshake::new(),
             }),
             id_seq: AtomicU64::new(1),
+            rules_version: AtomicU64::new(1),
             evaluator: Mutex::new(None),
+            settings_persist_hook: Mutex::new(None),
         }
     }
 
@@ -71,8 +78,80 @@ impl TextExpanderManager {
             .rules_file_path = Some(path);
     }
 
+    /// 原子规则版本号（供键盘钩子热路径 O(1) 判断规则是否变更，杜绝每次按键全量克隆规则列表）。
+    #[inline]
+    pub fn rules_version(&self) -> u64 {
+        self.rules_version.load(Ordering::Acquire)
+    }
+
+    /// 注册设置更新持久化回调（由 P1 组合根绑定至 `ConfigStore` `/textExpander`）。
+    pub fn set_settings_persist_hook(&self, hook: SettingsPersistHook) {
+        *self
+            .settings_persist_hook
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(hook);
+    }
+
+    /// 从已配置的 `rules_file_path` 加载持久化规则 JSON（若文件存在且含 `rules` 数组）。
+    pub fn load_rules_from_disk(&self) -> usize {
+        let path_opt = self
+            .inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .rules_file_path
+            .clone();
+        let Some(path) = path_opt else {
+            return 0;
+        };
+        let Ok(raw) = std::fs::read_to_string(&path) else {
+            return 0;
+        };
+        let Ok(doc) = serde_json::from_str::<Value>(&raw) else {
+            return 0;
+        };
+        let Some(arr) = doc
+            .get("rules")
+            .and_then(Value::as_array)
+            .or_else(|| doc.as_array())
+        else {
+            return 0;
+        };
+        let mut loaded = Vec::with_capacity(arr.len());
+        let mut max_seq = 1u64;
+        for item in arr {
+            if let Ok(mut parsed) = parse_rule_from_json(item)
+                && validate_rule_candidate(&parsed).is_ok()
+            {
+                if parsed.id.is_empty() {
+                    parsed.id = self.next_rule_id();
+                } else if let Some(num) = parsed
+                    .id
+                    .strip_prefix("rule_")
+                    .and_then(|s| s.parse::<u64>().ok())
+                {
+                    max_seq = max_seq.max(num.saturating_add(1));
+                }
+                loaded.push(parsed);
+            }
+        }
+        self.id_seq.fetch_max(max_seq, Ordering::AcqRel);
+        let count = loaded.len();
+        let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        guard.rules = loaded.clone();
+        guard.matcher.set_rules(loaded);
+        self.rules_version.fetch_add(1, Ordering::AcqRel);
+        count
+    }
+
     pub fn set_dynamic_evaluator(&self, evaluator: Arc<dyn DynamicTemplateEvaluator>) {
         *self.evaluator.lock().unwrap_or_else(|p| p.into_inner()) = Some(evaluator);
+    }
+
+    pub fn dynamic_evaluator(&self) -> Option<Arc<dyn DynamicTemplateEvaluator>> {
+        self.evaluator
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
     }
 
     pub fn get_settings(&self) -> TextExpanderSettings {
@@ -127,12 +206,27 @@ impl TextExpanderManager {
         if !guard.settings.enabled {
             guard.matcher.clear();
         }
-        json!({
-            "success": true,
+        let snapshot = json!({
             "enabled": guard.settings.enabled,
             "autoExcludeSensitiveApps": guard.settings.auto_exclude_sensitive_apps,
             "restoreClipboard": guard.settings.restore_clipboard,
             "excludedProcesses": guard.settings.excluded_processes,
+        });
+        drop(guard);
+        if let Some(hook) = self
+            .settings_persist_hook
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+        {
+            hook(&snapshot);
+        }
+        json!({
+            "success": true,
+            "enabled": snapshot["enabled"],
+            "autoExcludeSensitiveApps": snapshot["autoExcludeSensitiveApps"],
+            "restoreClipboard": snapshot["restoreClipboard"],
+            "excludedProcesses": snapshot["excludedProcesses"],
             "defaultSensitiveProcesses": DEFAULT_SENSITIVE_PROCESSES,
         })
     }
@@ -204,6 +298,7 @@ impl TextExpanderManager {
 
         let next_rules = guard.rules.clone();
         guard.matcher.set_rules(next_rules);
+        self.rules_version.fetch_add(1, Ordering::AcqRel);
         let saved = Self::persist_locked(&guard);
         json!({
             "success": saved,
@@ -224,6 +319,7 @@ impl TextExpanderManager {
         let saved = if removed {
             let next_rules = guard.rules.clone();
             guard.matcher.set_rules(next_rules);
+            self.rules_version.fetch_add(1, Ordering::AcqRel);
             Self::persist_locked(&guard)
         } else {
             true
@@ -251,6 +347,7 @@ impl TextExpanderManager {
         let saved = if found {
             let next_rules = guard.rules.clone();
             guard.matcher.set_rules(next_rules);
+            self.rules_version.fetch_add(1, Ordering::AcqRel);
             Self::persist_locked(&guard)
         } else {
             false
@@ -322,6 +419,7 @@ impl TextExpanderManager {
 
         guard.rules = next_rules.clone();
         guard.matcher.set_rules(next_rules);
+        self.rules_version.fetch_add(1, Ordering::AcqRel);
         let saved = Self::persist_locked(&guard);
         json!({
             "success": saved,
@@ -543,7 +641,7 @@ impl FeatureModule for TextExpanderModule {
             if !req.payload.is_object() {
                 return Err(RpcError::new("INVALID_PARAMS", "testRule requires JSON object"));
             }
-            Ok(mgr.test_rule_json(&req.payload, LocalDateTime::default()))
+            Ok(mgr.test_rule_json(&req.payload, current_local_datetime_win32()))
         })?;
 
         Ok(())
@@ -559,5 +657,57 @@ impl FeatureModule for TextExpanderModule {
         guard.matcher.clear();
         t3k_info!("[TextExpander] 模块已安全停用并清空滑动输入缓冲");
         Ok(())
+    }
+}
+
+fn current_local_datetime_win32() -> LocalDateTime {
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        struct SystemTime {
+            year: u16,
+            month: u16,
+            day_of_week: u16,
+            day: u16,
+            hour: u16,
+            minute: u16,
+            second: u16,
+            milliseconds: u16,
+        }
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetLocalTime(lpSystemTime: *mut SystemTime);
+        }
+        let mut st = SystemTime {
+            year: 2026,
+            month: 1,
+            day_of_week: 0,
+            day: 1,
+            hour: 0,
+            minute: 0,
+            second: 0,
+            milliseconds: 0,
+        };
+        unsafe {
+            GetLocalTime(&mut st);
+        }
+        let unix_seconds = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        LocalDateTime {
+            year: i32::from(st.year),
+            month: u32::from(st.month),
+            day: u32::from(st.day),
+            hour: u32::from(st.hour),
+            minute: u32::from(st.minute),
+            second: u32::from(st.second),
+            weekday: i32::from(st.day_of_week % 7),
+            unix_seconds,
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        LocalDateTime::default()
     }
 }

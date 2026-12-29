@@ -158,60 +158,54 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
 
     let reg_cs = root.registry();
     let br_cs = root.bridge();
+    let cfg_cs = root.config();
     root.register_host_fn("translate.convertChineseScript", move |req| {
         let text = req.payload.get("text").and_then(Value::as_str).unwrap_or("");
-        let direction_raw = req
-            .payload
-            .get("direction")
-            .and_then(Value::as_str)
-            .unwrap_or("auto")
-            .trim()
-            .to_ascii_lowercase();
-        let to_trad = if let Some(explicit) = req.payload.get("toTraditional").and_then(Value::as_bool)
+        let direction = if let Some(explicit) = req.payload.get("toTraditional").and_then(Value::as_bool)
         {
-            explicit
-        } else {
-            match direction_raw.as_str() {
-                "s2t" | "simplified_to_traditional" | "traditional" => true,
-                "t2s" | "traditional_to_simplified" | "simplified" => false,
-                _ => {
-                    let s2t_out = crate::input_exec::convert_chinese_script_win32(text, true);
-                    let t2s_out = crate::input_exec::convert_chinese_script_win32(text, false);
-                    let s2t_diff = text
-                        .chars()
-                        .zip(s2t_out.chars())
-                        .filter(|(a, b)| a != b)
-                        .count();
-                    let t2s_diff = text
-                        .chars()
-                        .zip(t2s_out.chars())
-                        .filter(|(a, b)| a != b)
-                        .count();
-                    t2s_diff <= s2t_diff
-                }
+            if explicit {
+                crate::opencc::ChineseConvertDirection::ToTraditional
+            } else {
+                crate::opencc::ChineseConvertDirection::ToSimplified
             }
+        } else {
+            let dir_raw = req
+                .payload
+                .get("direction")
+                .and_then(Value::as_str)
+                .unwrap_or("auto");
+            crate::opencc::ChineseConvertDirection::parse(dir_raw)
         };
-        let converted = crate::input_exec::convert_chinese_script_win32(text, to_trad);
-        let source_script = if to_trad { "simplified" } else { "traditional" };
-        let target_script = if to_trad { "traditional" } else { "simplified" };
-        let changed = converted != text;
-        let changed_chars = text
-            .chars()
-            .zip(converted.chars())
-            .filter(|(a, b)| a != b)
-            .count()
-            + text.chars().count().abs_diff(converted.chars().count());
+        let profile_raw = req
+            .payload
+            .get("profile")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .or_else(|| {
+                cfg_cs
+                    .get_value("/translate/zhConvertProfile")
+                    .and_then(|v| v.as_str().map(str::to_string))
+            })
+            .unwrap_or_else(|| "standard".to_string());
+        let profile = crate::opencc::ChineseConvertProfile::parse(&profile_raw);
+        let res = crate::opencc::convert_chinese_script(text, direction, profile);
+
         let copy_cb = req
             .payload
             .get("copyToClipboard")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        if copy_cb && !converted.is_empty() {
-            let _ = copy_unicode_text_safely(&converted);
+        if copy_cb && !res.text.is_empty() {
+            let _ = copy_unicode_text_safely(&res.text);
         }
         let mut ui_payload = req.payload.clone();
         if let Some(obj) = ui_payload.as_object_mut() {
-            obj.insert("convertedText".to_string(), json!(converted));
+            obj.insert("convertedText".to_string(), json!(res.text));
+            obj.insert("profile".to_string(), json!(res.profile.as_str()));
+            obj.insert(
+                "usedOpenCcDictionary".to_string(),
+                json!(res.used_opencc_dictionary),
+            );
         }
         let ui = notify_resident(
             &reg_cs,
@@ -225,14 +219,16 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
         );
         Ok(json!({
             "success": true,
-            "toTraditional": to_trad,
-            "direction": if to_trad { "s2t" } else { "t2s" },
-            "sourceScript": source_script,
-            "targetScript": target_script,
-            "changed": changed,
-            "changedChars": changed_chars,
-            "text": converted,
-            "convertedText": converted,
+            "toTraditional": res.to_traditional,
+            "direction": if res.to_traditional { "s2t" } else { "t2s" },
+            "sourceScript": res.detected_source.as_str(),
+            "targetScript": res.target_script.as_str(),
+            "profile": res.profile.as_str(),
+            "usedOpenCcDictionary": res.used_opencc_dictionary,
+            "changed": res.changed,
+            "changedChars": res.changed_chars,
+            "text": res.text,
+            "convertedText": res.text,
             "ui": ui,
         }))
     })?;
@@ -677,7 +673,7 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
     // ── 2. todo.* (10 条) ────────────────────────────────────────────────────
     for (method, title, mode, pattern) in [
         ("todo.browseAttachmentFiles", "Select Todo Attachments", WorkerMode::ShellDialog, "*.*"),
-        ("todo.browseImportFile", "Import Todo File", WorkerMode::ShellDialog, "*.json;*.ics;*.md;*.csv"),
+        ("todo.browseImportFile", "Import Todo File", WorkerMode::ShellDialog, "*.json;*.ics;*.md;*.csv;*.db;*.sqlite"),
         ("todo.browseThemeImage", "Select Todo Theme Image", WorkerMode::ShellDialog, "*.png;*.jpg;*.jpeg;*.webp"),
     ] {
         let reg = root.registry();
@@ -718,44 +714,147 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
     })?;
 
     root.register_host_fn("todo.openMailto", move |req| {
-        let url = req
+        let raw_url = req
             .payload
             .get("url")
             .or_else(|| req.payload.get("address"))
             .and_then(Value::as_str)
-            .ok_or_else(|| RpcError::new("INVALID_PARAMS", "missing 'url'"))?;
-        let mailto = if url.to_ascii_lowercase().starts_with("mailto:") {
-            url.to_string()
+            .unwrap_or("")
+            .trim();
+        let subject = req.payload.get("subject").and_then(Value::as_str).unwrap_or("");
+        let body = req.payload.get("body").and_then(Value::as_str).unwrap_or("");
+        let mut truncated_copied = false;
+
+        let mailto = if !raw_url.is_empty() && subject.is_empty() && body.is_empty() {
+            if raw_url.to_ascii_lowercase().starts_with("mailto:") {
+                raw_url.to_string()
+            } else {
+                format!("mailto:{raw_url}")
+            }
         } else {
-            format!("mailto:{url}")
+            let addr = raw_url
+                .strip_prefix("mailto:")
+                .or_else(|| raw_url.strip_prefix("MAILTO:"))
+                .unwrap_or(raw_url);
+            let enc_sub = t3k_actions::text_transforms::url_encode_utf8(subject);
+            let enc_body = t3k_actions::text_transforms::url_encode_utf8(body);
+            let full = format!("mailto:{addr}?subject={enc_sub}&body={enc_body}");
+            if full.len() > 1850 {
+                // 超出 Windows ShellExecute mailto URL 长度上限时将完整正文写入剪贴板并回退简短邮件头
+                let clip_payload = if subject.is_empty() {
+                    body.to_string()
+                } else {
+                    format!("{subject}\r\n\r\n{body}")
+                };
+                let _ = copy_unicode_text_safely(&clip_payload);
+                truncated_copied = true;
+                format!("mailto:{addr}?subject={enc_sub}")
+            } else {
+                full
+            }
         };
         open_whitelisted_url(&mailto)?;
-        Ok(json!({ "success": true }))
+        Ok(json!({
+            "success": true,
+            "truncatedCopied": truncated_copied,
+        }))
     })?;
 
-    let reg_pls = root.registry();
-    let br_pls = root.bridge();
     root.register_host_fn("todo.pinListShortcut", move |req| {
-        Ok(notify_resident(
-            &reg_pls,
-            &br_pls,
-            ResidentRole::GpuiHost,
-            "todo",
-            "pinListShortcut",
-            req.payload.clone(),
-            false,
-            true,
-        ))
+        let list_id = req
+            .payload
+            .get("listId")
+            .or_else(|| req.payload.get("id"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| RpcError::new("INVALID_PARAMS", "missing 'listId'"))?;
+        let raw_name = req
+            .payload
+            .get("listName")
+            .or_else(|| req.payload.get("name"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(list_id);
+        let safe_name = raw_name.replace(['\\', '/', ':', '*', '?', '"', '<', '>', '|'], "_");
+        let target_dir = req
+            .payload
+            .get("targetDir")
+            .and_then(Value::as_str)
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                let place = req
+                    .payload
+                    .get("location")
+                    .and_then(Value::as_str)
+                    .unwrap_or("desktop");
+                if place.eq_ignore_ascii_case("start_menu") {
+                    crate::todo_reminder_daemon::resolve_start_menu_programs_dir()
+                        .map(|d| d.join("Tools3000"))
+                        .unwrap_or_else(std::env::temp_dir)
+                } else {
+                    std::env::var_os("USERPROFILE")
+                        .map(|d| PathBuf::from(d).join("Desktop"))
+                        .unwrap_or_else(std::env::temp_dir)
+                }
+            });
+        let lnk_path = target_dir.join(format!("Tools3000 To Do - {safe_name}.lnk"));
+        let host_exe = crate::supervisor::resolve_host_bin_dir().join(crate::constants::EXE_HOST_CORE);
+        let args = format!("--todo-list={list_id}");
+        crate::todo_reminder_daemon::create_windows_shell_shortcut_lnk(
+            &lnk_path,
+            &host_exe,
+            &args,
+            &format!("Tools3000 To Do - {raw_name}"),
+            Some(&host_exe),
+            Some("Tools3000.App"),
+        )
+        .map_err(|e| RpcError::new("PIN_LIST_SHORTCUT_FAILED", e))?;
+        let reveal = req
+            .payload
+            .get("reveal")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        if reveal && req.payload.get("targetDir").is_none() {
+            let _ = open_folder_or_select(&lnk_path, true);
+        }
+        Ok(json!({
+            "success": true,
+            "listId": list_id,
+            "path": lnk_path.display().to_string(),
+        }))
     })?;
 
     let dir_pr = data_dir.clone();
     root.register_host_fn("todo.printHtml", move |req| {
-        let html = req.payload.get("html").and_then(Value::as_str).unwrap_or("<html></html>");
-        let out = dir_pr.join("tmp_worker_jobs").join("todo_print_preview.html");
+        let html = req
+            .payload
+            .get("html")
+            .and_then(Value::as_str)
+            .unwrap_or("<html><body></body></html>");
+        let ts = super::monotonic_now_ms();
+        let out = dir_pr
+            .join("tmp_worker_jobs")
+            .join(format!("todo_print_{ts}.html"));
         if let Some(p) = out.parent() {
             let _ = std::fs::create_dir_all(p);
         }
-        atomic_write_str(&out, html).map_err(|e| RpcError::new("PRINT_HTML_FAILED", e.to_string()))?;
+        let with_bom = if html.starts_with('\u{FEFF}') {
+            html.to_string()
+        } else {
+            format!("\u{FEFF}{html}")
+        };
+        atomic_write_str(&out, &with_bom)
+            .map_err(|e| RpcError::new("PRINT_HTML_FAILED", e.to_string()))?;
+        let open_browser = req
+            .payload
+            .get("openBrowser")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        if open_browser {
+            let _ = open_folder_or_select(&out, false);
+        }
         Ok(json!({ "success": true, "path": out.display().to_string() }))
     })?;
 
@@ -772,18 +871,68 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
 
     let dir_sca = data_dir.clone();
     root.register_host_fn("todo.saveClipboardAttachment", move |req| {
-        let att_dir = dir_sca.join("todo_attachments");
+        let att_dir = dir_sca.join("todo").join("attachments");
         let _ = std::fs::create_dir_all(&att_dir);
-        let name = req
+
+        // 1. 优先检测系统剪贴板 CF_HDROP 文件列表
+        let clip_files = read_clipboard_hdrop_paths();
+        if !clip_files.is_empty() {
+            return Ok(json!({
+                "success": true,
+                "kind": "files",
+                "paths": clip_files,
+                "path": clip_files.first().cloned().unwrap_or_default(),
+            }));
+        }
+
+        // 2. 其次检测剪贴板位图并存为托管 PNG 附件
+        if let Some(img) = crate::input_exec::read_clipboard_image_png() {
+            let ts = super::monotonic_now_ms();
+            let dst = att_dir.join(format!("clip_{ts}.png"));
+            t3k_system::fs_atomic::atomic_write_bytes(&dst, &img.png_bytes, true)
+                .map_err(|e| RpcError::new("SAVE_ATTACHMENT_FAILED", e.to_string()))?;
+            let path_s = dst.display().to_string();
+            return Ok(json!({
+                "success": true,
+                "kind": "image",
+                "width": img.width,
+                "height": img.height,
+                "paths": [path_s.clone()],
+                "path": path_s,
+            }));
+        }
+
+        // 3. 显式文本参数兜底（兼容旧调用与单测）
+        if let Some(content) = req
             .payload
-            .get("fileName")
+            .get("text")
             .and_then(Value::as_str)
-            .unwrap_or("clipboard_note.txt");
-        let safe_name = name.replace(['\\', '/', ':', '*'], "_");
-        let dst = att_dir.join(safe_name);
-        let content = req.payload.get("text").and_then(Value::as_str).unwrap_or("");
-        atomic_write_str(&dst, content).map_err(|e| RpcError::new("SAVE_ATTACHMENT_FAILED", e.to_string()))?;
-        Ok(json!({ "success": true, "path": dst.display().to_string() }))
+            .filter(|s| !s.is_empty())
+        {
+            let name = req
+                .payload
+                .get("fileName")
+                .and_then(Value::as_str)
+                .unwrap_or("clipboard_note.txt");
+            let safe_name = name.replace(['\\', '/', ':', '*'], "_");
+            let dst = att_dir.join(safe_name);
+            atomic_write_str(&dst, content)
+                .map_err(|e| RpcError::new("SAVE_ATTACHMENT_FAILED", e.to_string()))?;
+            let path_s = dst.display().to_string();
+            return Ok(json!({
+                "success": true,
+                "kind": "text",
+                "paths": [path_s.clone()],
+                "path": path_s,
+            }));
+        }
+
+        Ok(json!({
+            "success": false,
+            "kind": "none",
+            "paths": [],
+            "error": "clipboard_has_no_file_or_image",
+        }))
     })?;
 
     // ── 3. backup.* (6 条) ───────────────────────────────────────────────────
@@ -809,41 +958,76 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
 
     let comp_bi = root.compliance();
     let cfg_bi = root.config();
+    let bkp_bi = root.backup_service();
+    let sync_bi = root.domain_sync();
     root.register_host_fn("backup.importLocalPackage", move |req| {
         let raw = req
             .payload
             .get("path")
             .and_then(Value::as_str)
             .ok_or_else(|| RpcError::new("INVALID_PARAMS", "missing 'path'"))?;
+        let passphrase = req
+            .payload
+            .get("passphrase")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
         let p = probe_local_path_nonblocking(raw)?;
         if !comp_bi.locked_pointers().is_empty() && !cfg_bi.is_airgap_mode_enabled() {
             comp_bi.record_audit("backup.importLocalPackage", p.display().to_string(), "gpo_checked", "L2");
         }
-        Ok(json!({ "success": p.is_file(), "path": p.display().to_string() }))
+        let res = bkp_bi
+            .import_local_package(&p, passphrase)
+            .map_err(|e| RpcError::new("BACKUP_IMPORT_FAILED", e))?;
+        sync_bi.on_config_key_changed("/");
+        comp_bi.record_audit("backup.importLocalPackage", p.display().to_string(), "ok", "L2");
+        Ok(res)
     })?;
 
+    let bkp_il = root.backup_service();
     root.register_host_fn("backup.inspectLocalFile", move |req| {
         let raw = req
             .payload
             .get("path")
             .and_then(Value::as_str)
             .ok_or_else(|| RpcError::new("INVALID_PARAMS", "missing 'path'"))?;
+        let passphrase = req
+            .payload
+            .get("passphrase")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
         let p = probe_local_path_nonblocking(raw)?;
         let size = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
-        Ok(json!({ "valid": p.is_file(), "path": p.display().to_string(), "sizeBytes": size }))
+        match bkp_il.inspect_local_file(&p, passphrase) {
+            Ok(summary) => Ok(json!({
+                "valid": true,
+                "success": true,
+                "path": p.display().to_string(),
+                "sizeBytes": size,
+                "summary": summary,
+            })),
+            Err(err) => Ok(json!({
+                "valid": false,
+                "success": false,
+                "path": p.display().to_string(),
+                "sizeBytes": size,
+                "error": err,
+            })),
+        }
     })?;
 
     let comp_bs = root.compliance();
     let cfg_bs = root.config();
-    let br_bs = root.bridge();
+    let bkp_bs = root.backup_service();
     root.register_host_fn("backup.syncNow", move |req| {
         check_airgap(&comp_bs, &cfg_bs, "backup.syncNow", "backup_remote_sync")?;
-        let resp = br_bs.dispatch_sync(RpcRequest {
-            method: "backup.backupNow".to_string(),
-            trace_id: req.trace_id.clone(),
-            payload: req.payload.clone(),
-        });
-        Ok(resp.data.unwrap_or_else(|| json!({ "success": resp.ok })))
+        let force_upload = req
+            .payload
+            .get("forceUpload")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        bkp_bs
+            .sync_now(force_upload)
+            .map_err(|e| RpcError::new("BACKUP_SYNC_FAILED", e))
     })?;
 
     // ── 4. feedback.* (7 条) ─────────────────────────────────────────────────
@@ -967,6 +1151,55 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
     })?;
 
     Ok(())
+}
+
+fn read_clipboard_hdrop_paths() -> Vec<String> {
+    #[cfg(windows)]
+    {
+        use std::ffi::c_void;
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn GetClipboardData(u_format: u32) -> *mut c_void;
+        }
+        #[link(name = "shell32")]
+        unsafe extern "system" {
+            fn DragQueryFileW(
+                h_drop: *mut c_void,
+                i_file: u32,
+                lpsz_file: *mut u16,
+                cch: u32,
+            ) -> u32;
+        }
+        const CF_HDROP: u32 = 15;
+        let mut sess = t3k_clipboard::ScopedClipboardSession::new_win32();
+        if !sess.open(0, 2, 10, None) {
+            return Vec::new();
+        }
+        unsafe {
+            let h = GetClipboardData(CF_HDROP);
+            if h.is_null() {
+                return Vec::new();
+            }
+            let count = DragQueryFileW(h, u32::MAX, std::ptr::null_mut(), 0);
+            let mut paths = Vec::with_capacity(count.min(128) as usize);
+            for i in 0..count.min(128) {
+                let len = DragQueryFileW(h, i, std::ptr::null_mut(), 0);
+                if len == 0 || len > 4096 {
+                    continue;
+                }
+                let mut buf = vec![0u16; (len + 1) as usize];
+                let got = DragQueryFileW(h, i, buf.as_mut_ptr(), len + 1);
+                if got > 0 {
+                    paths.push(String::from_utf16_lossy(&buf[..got as usize]));
+                }
+            }
+            paths
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
+    }
 }
 
 #[cfg(test)]

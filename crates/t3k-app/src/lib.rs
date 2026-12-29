@@ -16,10 +16,12 @@
 //! - `cli_probe`：`--probe-startup` 极速无副作用自检与 PE 静态导入表 0 重型 DLL 实锤校验。
 
 pub mod audio_bridge;
+pub mod builtin_commands_wiring;
 pub mod cli;
 pub mod cli_probe;
 pub mod clipboard_ui_bridge;
 pub mod clipboard_win32;
+pub mod clipboard_win32_focus;
 pub mod compliance_guard;
 pub mod composition;
 pub mod constants;
@@ -31,6 +33,7 @@ pub mod input_exec;
 pub mod keycast_bridge;
 pub mod managed_registry;
 pub mod message_loop;
+pub mod opencc;
 pub mod overlay_translate_bridge;
 pub mod pin_ledger_bridge;
 pub mod pin_session_ssot;
@@ -41,6 +44,7 @@ pub mod settings_compat_rpc;
 pub mod shutdown;
 pub mod single_instance;
 pub mod supervisor;
+pub mod todo_reminder_daemon;
 pub mod translate_gateway;
 pub mod tts_player;
 pub mod update_gateway;

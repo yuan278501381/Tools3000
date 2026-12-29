@@ -275,6 +275,13 @@ pub type StepHandlerFn = Arc<
         + Sync,
 >;
 
+/// 段 2 动态输入采集钩子（当无显式输入且上下文文本为空时，即时采集当前前台选区或剪贴板）。
+pub type InputCollectorFn = Arc<dyn Fn(&WorkflowDefinition) -> Option<String> + Send + Sync>;
+
+/// 段 4 输出动作分发钩子（将最终文本写剪贴板、原位替换、弹译文窗、追加待办或打开链接）。
+pub type OutputDispatcherFn =
+    Arc<dyn Fn(&WorkflowDefinition, &DetectedContextSnapshot, &str) -> Result<(), String> + Send + Sync>;
+
 fn normalize_exe_name(raw: &str) -> String {
     let trimmed = raw.trim();
     let leaf = trimmed.rsplit(['\\', '/']).next().unwrap_or(trimmed);
@@ -441,6 +448,8 @@ fn is_image_file_path(path: &str) -> bool {
 pub struct ActionPipelineEngine {
     config: Arc<ConfigStore>,
     steps: Mutex<HashMap<String, StepHandlerFn>>,
+    input_collector: Mutex<Option<InputCollectorFn>>,
+    output_dispatcher: Mutex<Option<OutputDispatcherFn>>,
 }
 
 impl ActionPipelineEngine {
@@ -448,9 +457,27 @@ impl ActionPipelineEngine {
         let engine = Self {
             config,
             steps: Mutex::new(HashMap::new()),
+            input_collector: Mutex::new(None),
+            output_dispatcher: Mutex::new(None),
         };
         engine.register_default_steps();
         engine
+    }
+
+    /// 注入段 2 实时输入源采集器（由 P1 宿主提供选区/剪贴板读取能力）。
+    pub fn set_input_collector(&self, collector: InputCollectorFn) {
+        *self
+            .input_collector
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(collector);
+    }
+
+    /// 注入段 4 输出分发器（由 P1 宿主执行剪贴板写入、原位替换、弹译文窗、发待办或打开链接）。
+    pub fn set_output_dispatcher(&self, dispatcher: OutputDispatcherFn) {
+        *self
+            .output_dispatcher
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(dispatcher);
     }
 
     /// 注册/扩展自定义处理步骤（OCP 开放封闭扩展点）。
@@ -722,6 +749,17 @@ impl ActionPipelineEngine {
         ctx: &DetectedContextSnapshot,
         explicit_input: Option<&str>,
     ) -> PipelineExecutionResult {
+        self.execute_four_stage_pipeline_with_options(wf, ctx, explicit_input, false)
+    }
+
+    /// 支持 `dry_run` 控制的 4 段式动作流执行器（`dry_run = true` 时跳过段 4 副作用输出）。
+    pub fn execute_four_stage_pipeline_with_options(
+        &self,
+        wf: &WorkflowDefinition,
+        ctx: &DetectedContextSnapshot,
+        explicit_input: Option<&str>,
+        dry_run: bool,
+    ) -> PipelineExecutionResult {
         let started = Instant::now();
         let mut res = PipelineExecutionResult {
             output_action: wf.output_action.clone(),
@@ -747,7 +785,7 @@ impl ActionPipelineEngine {
 
         // ── 段 2：输入源采集与条件求值 ────────────────────────────────────────
         res.stage_reached = Some(PipelineStage::InputAcquisition);
-        let initial_input = match explicit_input {
+        let mut initial_input = match explicit_input {
             Some(v) => v.to_string(),
             None => match wf.input_source.as_str() {
                 "selected_files" => ctx.selected_files.join("\n"),
@@ -764,6 +802,18 @@ impl ActionPipelineEngine {
                 _ => ctx.selected_text.clone(),
             },
         };
+        if !dry_run
+            && explicit_input.is_none()
+            && initial_input.trim().is_empty()
+            && let Some(collector) = self
+                .input_collector
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone()
+            && let Some(live_text) = collector(wf)
+        {
+            initial_input = live_text;
+        }
 
         match wf.condition.evaluate(&initial_input) {
             Ok(true) => {}
@@ -853,8 +903,23 @@ impl ActionPipelineEngine {
             }
         }
 
-        // ── 段 4：输出动作裁决与收口 ──────────────────────────────────────────
+        // ── 段 4：输出动作裁决与收口（dry_run 模式不执行副作用输出） ─────────
         res.stage_reached = Some(PipelineStage::OutputDispatch);
+        if !dry_run
+            && let Some(dispatcher) = self
+                .output_dispatcher
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone()
+            && let Err(err) = dispatcher(wf, ctx, &current)
+        {
+            res.output = current;
+            res.aborted_on_error = true;
+            res.error = err;
+            res.stage_reached = Some(PipelineStage::Aborted);
+            res.elapsed_ms = started.elapsed().as_millis() as u64;
+            return res;
+        }
         res.output = current;
         res.success = true;
         res.stage_reached = Some(PipelineStage::Completed);

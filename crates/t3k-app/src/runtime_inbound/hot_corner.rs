@@ -159,28 +159,51 @@ fn dispatch_hot_corner_action(coord: &Arc<P1RuntimeCoordinator>, cfg: HotCornerC
     if raw.is_empty() || raw.eq_ignore_ascii_case("none") {
         return;
     }
-    if let Some(keys) = raw.strip_prefix("keys:") {
-        let keys_str = keys.to_string();
-        thread::spawn(move || {
-            if let Some((mods, vk)) = t3k_remapper::parse_combo_string(&keys_str) {
-                input_exec::send_combo(
-                    mods,
-                    0,
-                    vk,
-                    t3k_hooks::constants::TAG_REMAPPER_OUTPUT,
-                );
+    if let Some(keys) = raw.strip_prefix("keys:").or_else(|| raw.strip_prefix("hotkey:")) {
+        let keys_str = keys.trim().to_string();
+        if !keys_str.is_empty() {
+            // 若命中具名热键直接分发，否则作为组合键发送
+            if coord.hotkeys().snapshot_entry(&keys_str).is_some() {
+                dispatch_named_hotkey_action(coord, &keys_str);
+                return;
             }
-        });
+            thread::spawn(move || {
+                if let Some((mods, vk)) = t3k_remapper::parse_combo_string(&keys_str) {
+                    input_exec::send_combo(
+                        mods,
+                        0,
+                        vk,
+                        t3k_hooks::constants::TAG_REMAPPER_OUTPUT,
+                    );
+                }
+            });
+        }
         return;
     }
-    if let Some(prog) = raw.strip_prefix("run:") {
-        let prog_str = prog.to_string();
-        thread::spawn(move || {
-            input_exec::launch_program_spec(&t3k_remapper::ProgramLaunchSpec {
-                path: prog_str,
-                ..Default::default()
+    if let Some(prog) = raw.strip_prefix("run:").or_else(|| raw.strip_prefix("shell:")) {
+        let prog_str = prog.trim().to_string();
+        if !prog_str.is_empty() {
+            thread::spawn(move || {
+                input_exec::launch_program_spec(&t3k_remapper::ProgramLaunchSpec {
+                    path: prog_str,
+                    ..Default::default()
+                });
             });
-        });
+        }
+        return;
+    }
+    if let Some(lua_code) = raw.strip_prefix("lua:") {
+        let code = lua_code.trim().to_string();
+        let br = Arc::clone(coord.bridge());
+        if !code.is_empty() {
+            thread::spawn(move || {
+                let _ = br.dispatch_sync(RpcRequest {
+                    method: "lua.execute".to_string(),
+                    trace_id: "hotcorner-lua".to_string(),
+                    payload: json!({ "script": code }),
+                });
+            });
+        }
         return;
     }
     let norm = raw.strip_prefix("builtin:").unwrap_or(raw).trim();
@@ -194,7 +217,7 @@ fn dispatch_hot_corner_action(coord: &Arc<P1RuntimeCoordinator>, cfg: HotCornerC
         "spotlight" => Some("Toggle Spotlight"),
         "annotator" | "screenannotator" | "screen_annotator" => Some("Toggle Screen Annotator"),
         "ocr" => Some("OCR"),
-        "pin" => Some("Pin From Clipboard"),
+        "pin" | "pin_paste" | "pinpaste" => Some("Pin Paste"),
         _ => None,
     };
     if let Some(hk_name) = hk_opt {
@@ -210,16 +233,37 @@ fn dispatch_hot_corner_action(coord: &Arc<P1RuntimeCoordinator>, cfg: HotCornerC
     });
 }
 
-/// 挂接屏幕触发角点击/滚轮拦截器（零锁热路径快退，仅当光标确在已绑定动作的触发角且命中对应按键时才拦截；
-/// 绝不在未绑定动作时误吞右键/左键！）。
+/// 挂接屏幕触发角点击/滚轮拦截器（零锁热路径快退，支持左/右/中键与滚轮 + 配对 UP 吞噬 + 30ms 滚轮防抖；
+/// 绝不在未绑定动作时误吞鼠标按键！）。
 pub(crate) fn wire_hot_corner_interceptor(coord: &Arc<P1RuntimeCoordinator>) {
+    use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+    let consumed_down_msg = Arc::new(AtomicU32::new(0));
+    let last_wheel_ms = Arc::new(AtomicU64::new(0));
     let c_hz = Arc::clone(coord);
     coord
         .mouse_hook()
         .set_hot_zone_interceptor(Some(Arc::new(move |ev: &MouseHookEvent| {
+            const WM_LBUTTONUP_CODE: u32 = 0x0202;
+            const WM_RBUTTONUP_CODE: u32 = 0x0205;
+            const WM_MBUTTONDOWN_CODE: u32 = 0x0207;
+            const WM_MBUTTONUP_CODE: u32 = 0x0208;
+
+            // 配对 UP 吞噬：若对应 DOWN 已被触发角消费，吞噬其 UP 防残留孤立弹起
+            let pending_down = consumed_down_msg.load(Ordering::Acquire);
+            if pending_down != 0 {
+                let matched_up = (pending_down == WM_LBUTTONDOWN && ev.msg == WM_LBUTTONUP_CODE)
+                    || (pending_down == WM_RBUTTONDOWN && ev.msg == WM_RBUTTONUP_CODE)
+                    || (pending_down == WM_MBUTTONDOWN_CODE && ev.msg == WM_MBUTTONUP_CODE);
+                if matched_up {
+                    consumed_down_msg.store(0, Ordering::Release);
+                    return true;
+                }
+            }
+
             let trigger_opt = match ev.msg {
                 WM_LBUTTONDOWN => Some(HotZoneTrigger::LeftClick),
                 WM_RBUTTONDOWN => Some(HotZoneTrigger::RightClick),
+                WM_MBUTTONDOWN_CODE => Some(HotZoneTrigger::MiddleClick),
                 WM_MOUSEWHEEL => {
                     let delta = ((ev.mouse_data >> 16) as i16) as i32;
                     if delta > 0 {
@@ -236,7 +280,6 @@ pub(crate) fn wire_hot_corner_interceptor(coord: &Arc<P1RuntimeCoordinator>) {
                 return false;
             };
 
-            // 1ns 非阻塞检查：如果触发角模块未开启或当前悬停巡检未命中任何热区，直接 0 阻塞放行
             let Some(active_zone_and_mon) = c_hz.try_read_active_hot_zone_fast() else {
                 return false;
             };
@@ -256,18 +299,28 @@ pub(crate) fn wire_hot_corner_interceptor(coord: &Arc<P1RuntimeCoordinator>) {
             if let Some(cfg) = prof.and_then(|p| p.get(active_zone, trig))
                 && !cfg.is_empty()
             {
+                if ev.msg == WM_MOUSEWHEEL {
+                    let now = monotonic_ms();
+                    let prev = last_wheel_ms.load(Ordering::Acquire);
+                    if now.saturating_sub(prev) < 30 {
+                        return true;
+                    }
+                    last_wheel_ms.store(now, Ordering::Release);
+                } else {
+                    consumed_down_msg.store(ev.msg, Ordering::Release);
+                }
                 let cfg_owned = cfg.clone();
                 let c_exec = Arc::clone(&c_hz);
                 thread::spawn(move || dispatch_hot_corner_action(&c_exec, cfg_owned));
                 return true;
             }
-            // 铁律：未绑定触发角动作时必须返回 false 原生放行，严禁吞掉右键/左键！
+            // 铁律：未绑定触发角动作时必须返回 false 原生放行，严禁吞掉右键/左键/中键！
             false
         })));
 }
 
 /// 在后台/前景巡检周期中评估当前光标的触发角/贴边悬停状态，并驱动 P3 `Tools3000_HotZoneIndicator`。
-pub(crate) fn poll_hot_corner_hover_tick(coord: &P1RuntimeCoordinator) {
+pub(crate) fn poll_hot_corner_hover_tick(coord: &Arc<P1RuntimeCoordinator>) {
     let state = coord.gesture_shared().hot_corner_snapshot();
     if !state.enabled {
         return;
@@ -329,66 +382,12 @@ pub(crate) fn poll_hot_corner_hover_tick(coord: &P1RuntimeCoordinator) {
         (triggered, next, prev, tracker.active_monitor_id.clone())
     };
 
-    if let Some(triggered_cfg) = triggered_opt {
-        let raw = triggered_cfg.action.trim();
-        if !raw.is_empty() && !raw.eq_ignore_ascii_case("none") {
-            let bus = Arc::clone(coord.actions_bus());
-            let br = Arc::clone(coord.bridge());
-            let reg = Arc::clone(coord.registry());
-            let cmd = raw.to_string();
-            let param = triggered_cfg.command_param;
-            thread::spawn(move || {
-                if let Some(keys) = cmd.strip_prefix("keys:") {
-                    if let Some((mods, vk)) = t3k_remapper::parse_combo_string(keys) {
-                        input_exec::send_combo(
-                            mods,
-                            0,
-                            vk,
-                            t3k_hooks::constants::TAG_REMAPPER_OUTPUT,
-                        );
-                    }
-                    return;
-                }
-                if let Some(prog) = cmd.strip_prefix("run:") {
-                    input_exec::launch_program_spec(&t3k_remapper::ProgramLaunchSpec {
-                        path: prog.to_string(),
-                        ..Default::default()
-                    });
-                    return;
-                }
-                let norm = cmd.strip_prefix("builtin:").unwrap_or(&cmd).trim();
-                let target_hotkey = match norm.to_ascii_lowercase().as_str() {
-                    "capture" | "screenshot" => Some("Screenshot"),
-                    "record" | "recording" => Some("Record"),
-                    "search" => Some("Toggle Search"),
-                    "clipboard" => Some("Toggle Clipboard"),
-                    "todo" => Some("Open To Do"),
-                    "translate" | "translator" => Some("Open Translator"),
-                    "spotlight" => Some("Toggle Spotlight"),
-                    "annotator" | "screenannotator" | "screen_annotator" => {
-                        Some("Toggle Screen Annotator")
-                    }
-                    "ocr" => Some("OCR"),
-                    "pin" => Some("Pin From Clipboard"),
-                    _ => None,
-                };
-                if let Some(hk) = target_hotkey {
-                    let _ = super::prepare_overlay_hotkey_resident(
-                        &reg,
-                        Some(Arc::clone(&br)),
-                        hk,
-                        monotonic_ms(),
-                    );
-                    let _ = reg.send_resident_envelope(
-                        ResidentRole::OverlayHost,
-                        &HostEnvelope::cmd("overlay", "hotkeyAction", json!({ "name": hk })),
-                        OutboundPriority::ControlHigh,
-                    );
-                } else {
-                    input_exec::execute_builtin_command_code(norm, &param, &bus, &br);
-                }
-            });
-        }
+    if let Some(triggered_cfg) = triggered_opt
+        && !triggered_cfg.action.trim().is_empty()
+        && !triggered_cfg.action.trim().eq_ignore_ascii_case("none")
+    {
+        let c_exec = Arc::clone(coord);
+        thread::spawn(move || dispatch_hot_corner_action(&c_exec, triggered_cfg));
     }
 
     if next_zone != prev_zone {

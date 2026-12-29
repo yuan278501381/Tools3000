@@ -1386,13 +1386,23 @@ pub(crate) fn register_settings_compat_routes(root: &HostCompositionRoot) -> Res
     register_domain_get_update(root, "ocr.getSettings", "ocr.updateSettings", "/ocr")?;
 
     let bridge_ref = root.bridge();
+    let dir_ocr_st = root.supervisor().data_dir().to_path_buf();
+    let cfg_ocr_st = root.config();
     root.register_host_fn("ocr.getStatus", move |req| {
         let resp = bridge_ref.dispatch_sync(RpcRequest {
             method: "ocr.status".to_string(),
             trace_id: req.trace_id.clone(),
             payload: req.payload.clone(),
         });
-        Ok(resp.data.unwrap_or_else(|| json!({ "available": true })))
+        let mut out = resp.data.unwrap_or_else(|| json!({ "available": true }));
+        let model_status =
+            crate::rpc_domains::ocr_models_mgr::build_ocr_model_status(&dir_ocr_st, Some(&cfg_ocr_st));
+        if let Some(obj) = out.as_object_mut() {
+            obj.entry("available".to_string()).or_insert_with(|| json!(true));
+            obj.entry("winrtAvailable".to_string()).or_insert_with(|| json!(true));
+            obj.insert("modelStatus".to_string(), model_status);
+        }
+        Ok(out)
     })?;
 
     // ── 6. perf.getResourceProfile ───────────────────────────────────────────
@@ -1442,8 +1452,20 @@ pub(crate) fn register_settings_compat_routes(root: &HostCompositionRoot) -> Res
     let cfg = root.config();
     let sync = root.domain_sync();
     let comp_pv = root.compliance();
+    let ns_pv = root.namespace().clone();
     root.register_host_fn("picasaViewer.updateSettings", move |req| {
-        patch_domain_object(&comp_pv, &cfg, &sync, "/picasa_viewer", &req.payload)
+        let res = patch_domain_object(&comp_pv, &cfg, &sync, "/picasa_viewer", &req.payload)?;
+        let dry_run = req
+            .payload
+            .get("dryRunForTest")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+            || ns_pv.prefix != t3k_isolation::constants::PROD_NAMESPACE_PREFIX;
+        if !dry_run {
+            let full = get_domain_object(&cfg, "/picasa_viewer");
+            crate::rpc_domains::window_picasa_rpc::sync_picasa_preferences_to_hkcu(&full);
+        }
+        Ok(res)
     })?;
 
     // ── 8. plugins.getAll（1:1 对齐原版 15 模块标准数组）& quicklook.getSettings ──
@@ -1748,9 +1770,21 @@ pub(crate) fn register_settings_compat_routes(root: &HostCompositionRoot) -> Res
         if let Some(vd_map) = wm.pointer("/snapZones/desktopBindings").and_then(Value::as_object) {
             for key in vd_map.keys() {
                 total_bindings += 1;
-                // 支持 "vd:<id>" 或 "<mon>|<vd>"
-                let vd_part = key.split('|').next_back().unwrap_or(key);
-                if !vd_part.is_empty() && !active_vd_ids.contains(&vd_part.to_ascii_lowercase()) {
+                // 严格按 "monitorId|desktopId" 双段拆分核验
+                if let Some((mon_part, vd_part)) = key.split_once('|') {
+                    if !mon_part.is_empty() && !active_mon_ids.contains(&mon_part.to_ascii_lowercase()) {
+                        offline_monitor_ids.push(mon_part.to_string());
+                    }
+                    if !vd_part.is_empty()
+                        && !active_vd_ids.is_empty()
+                        && !active_vd_ids.contains(&vd_part.to_ascii_lowercase())
+                    {
+                        removed_desktop_ids.push(key.clone());
+                    }
+                } else if !key.is_empty()
+                    && !active_vd_ids.is_empty()
+                    && !active_vd_ids.contains(&key.to_ascii_lowercase())
+                {
                     removed_desktop_ids.push(key.clone());
                 }
             }
