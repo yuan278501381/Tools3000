@@ -7,8 +7,12 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod crash_guard;
+mod explorer_type_to_search;
+mod quicklook_compat_pipe;
+
 use std::cell::RefCell;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, c_void};
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -19,30 +23,42 @@ use t3k_app::cli::{
 };
 use t3k_app::constants::{APP_VERSION, EXE_OVERLAY_HOST, EXE_VIEWER, SINGLE_INSTANCE_FORWARD_TIMEOUT_MS};
 use t3k_app::message_loop::{
-    HostMessageExtensions, TIMER_ID_CLIPBOARD_DEBOUNCE, TIMER_ID_FOREGROUND_GUARD,
+    HostMessageExtensions, PERIODIC_UPDATE_CHECK_MS, RESUME_UPDATE_CHECK_DELAY_MS,
+    TIMER_ID_CLIPBOARD_DEBOUNCE, TIMER_ID_FOREGROUND_GUARD, TIMER_ID_PERIODIC_UPDATE_CHECK,
+    TIMER_ID_QUIET_IDLE_TRIM,
 };
-use t3k_app::single_instance::find_existing_host_window;
+use t3k_app::single_instance::{
+    allow_foreground_for_window, find_existing_host_window, try_acquire_single_instance_with_wait,
+};
 use t3k_app::{
     ForwardCommand, HostBootConfig, HostCliOptions, HostCompositionRoot, HostMessageContext,
     HostMessageWindow, P1RuntimeCoordinator, ResidentRole, SingleInstanceOutcome,
     StartupLaunchIntent, forward_command_to_running_instance, resolve_host_bin_dir,
     run_startup_probe, try_acquire_single_instance,
 };
+use t3k_backup::package::{AutoBackupExitAction, evaluate_auto_backup_on_exit};
+use t3k_backup::transport::create_backup_transport;
 use t3k_extension_sdk::RpcRequest;
 use t3k_hooks::input_context_bits;
 use t3k_ipc::OutboundPriority;
 use t3k_isolation::RuntimeNamespace;
 use t3k_logging::{
     LogLevel, RotatingSinkConfig, init_global_logger, shutdown_global_logger, t3k_error, t3k_info,
+    t3k_warn,
 };
 use t3k_search::SearchLifecycleTrigger;
 use t3k_system::shell_integration::ShellIntegrationManager;
-use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallWindowProcW, ChangeWindowMessageFilterEx, GWLP_WNDPROC, MSGFLT_ALLOW,
-    RegisterWindowMessageW, SMTO_ABORTIFHUNG, SendMessageTimeoutW, SetWindowLongPtrW, WNDPROC,
+    CallWindowProcW, ChangeWindowMessageFilterEx, GWLP_WNDPROC, KillTimer, MSGFLT_ALLOW,
+    RegisterWindowMessageW, SMTO_ABORTIFHUNG, SendMessageTimeoutW, SetTimer, SetWindowLongPtrW,
+    WNDPROC,
 };
 use windows::core::PCWSTR;
+
+const APP_AUMID: &str = "Yy1.Tools3000";
+const RESTART_PID_WAIT_TIMEOUT_MS: u32 = 30_000;
+const EXIT_WATCHDOG_TIMEOUT_MS: u64 = 8_000;
 
 fn encode_wide_nul(text: &str) -> Vec<u16> {
     OsStr::new(text)
@@ -111,7 +127,7 @@ fn dispatch_shell_action(
         .map_or(1, |d| d.as_millis() as u64);
 
     match action {
-        "search_folder" => {
+        "search_folder" | "search-folder" => {
             if let Err(err) = coordinator.registry().ensure_resident(
                 ResidentRole::GpuiHost,
                 Some(root.bridge()),
@@ -157,14 +173,14 @@ fn dispatch_shell_action(
                 );
             }
         }
-        "dialog_add_favorite" => {
+        "dialog_add_favorite" | "dialog-favorite" => {
             let _ = root.bridge().dispatch_sync(RpcRequest {
                 method: "dialog.addFavorite".to_string(),
                 trace_id: String::new(),
                 payload: serde_json::json!({ "path": norm_path }),
             });
         }
-        "picasa_open" => {
+        "picasa_open" | "picasa-viewer" => {
             let viewer_picasa = bin_dir.join(EXE_VIEWER);
             let viewer_alt = bin_dir.join("Tools3000_Viewer.exe");
             let viewer_exe = if viewer_picasa.is_file() {
@@ -213,6 +229,7 @@ fn dispatch_shell_action(
                 StartupLaunchIntent::Settings,
                 Some(raw_target_path.trim()),
                 None,
+                None,
             );
         }
         "open_todo_list" => {
@@ -222,9 +239,10 @@ fn dispatch_shell_action(
                 StartupLaunchIntent::Todo,
                 None,
                 Some(raw_target_path.trim()),
+                None,
             );
         }
-        "locksmith" | "file_locksmith" => {
+        "locksmith" | "file_locksmith" | "file-locksmith" => {
             let overlay_exe = bin_dir.join(EXE_OVERLAY_HOST);
             if overlay_exe.is_file() {
                 let _ = std::process::Command::new(&overlay_exe)
@@ -251,6 +269,7 @@ fn dispatch_launch_intent(
     intent: StartupLaunchIntent,
     settings_page: Option<&str>,
     todo_list: Option<&str>,
+    window_pos: Option<(i32, i32, i32, i32)>,
 ) {
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -270,7 +289,7 @@ fn dispatch_launch_intent(
             ) {
                 t3k_error!("按需拉起 P2 GpuiHost 失败: {err}");
             } else {
-                let (target, target_cmd, payload) = match intent {
+                let (target, target_cmd, mut payload) = match intent {
                     StartupLaunchIntent::Todo => match todo_list {
                         Some(v) if !v.trim().is_empty() => (
                             "todo",
@@ -289,6 +308,15 @@ fn dispatch_launch_intent(
                         _ => ("settings", "show", serde_json::json!({})),
                     },
                 };
+                if intent == StartupLaunchIntent::Settings
+                    && let Some((x, y, w, h)) = window_pos
+                    && let Some(obj) = payload.as_object_mut()
+                {
+                    obj.insert(
+                        "windowPos".to_string(),
+                        serde_json::json!({ "x": x, "y": y, "width": w, "height": h }),
+                    );
+                }
                 let _ = coordinator.registry().send_resident_envelope(
                     ResidentRole::GpuiHost,
                     &t3k_ipc::HostEnvelope::cmd(target, target_cmd, payload),
@@ -352,13 +380,17 @@ fn wait_for_restarting_pid(pid: u32) {
             false,
             pid,
         ) {
-            let _ = windows::Win32::System::Threading::WaitForSingleObject(h, 5_000);
+            let _ = windows::Win32::System::Threading::WaitForSingleObject(
+                h,
+                RESTART_PID_WAIT_TIMEOUT_MS,
+            );
             let _ = windows::Win32::Foundation::CloseHandle(h);
         }
     }
 }
 
 fn run_host() -> Result<i32, String> {
+    crash_guard::set_process_aumid_win32(APP_AUMID);
     let cli = HostCliOptions::parse_from_env().map_err(|e| e.to_string())?;
 
     if cli.version {
@@ -468,34 +500,48 @@ fn run_host() -> Result<i32, String> {
     t3k_app::elevation::disable_eco_qos_and_boost_host_priority(true);
 
     // 先抢占会话级 `Local\` 单实例互斥锁（同机多用户 / WinServer 多并发 RDP 互不阻塞）：
+    // 若带 `--restart-pid` 则最多等待 30s 并在超时后 Fail-Closed 退出，绝不静默误激活旧实例；
     // 若已有实例在运行则直接转发激活并退出（零冗余 UAC 弹窗）；确认未运行后再按需提权移交。
-    let mut single_guard = match try_acquire_single_instance(&namespace, &role)? {
-        SingleInstanceOutcome::Acquired(guard) => guard,
-        SingleInstanceOutcome::AlreadyRunning { .. } => {
-            let forward_shell_payload = |act: &str, payload_val: &str| -> bool {
-                let config_dir = data_dir.join("config");
-                if write_cli_shell_action_request(&config_dir, act, payload_val).is_ok() {
-                    let wm_shell = register_shell_action_window_message();
-                    if wm_shell != 0
-                        && let Some(hwnd) = find_existing_host_window(&namespace, &role)
-                    {
-                        let mut res = 0usize;
-                        let _ = unsafe {
-                            SendMessageTimeoutW(
-                                hwnd,
-                                wm_shell,
-                                WPARAM(0),
-                                LPARAM(0),
-                                SMTO_ABORTIFHUNG,
-                                SINGLE_INSTANCE_FORWARD_TIMEOUT_MS,
-                                Some(&mut res),
-                            )
-                        };
-                    }
-                    return true;
+    let single_wait_ms = if cli.restart_pid.is_some() {
+        RESTART_PID_WAIT_TIMEOUT_MS
+    } else {
+        0
+    };
+    let mut single_guard =
+        match try_acquire_single_instance_with_wait(&namespace, &role, single_wait_ms)? {
+            SingleInstanceOutcome::Acquired(guard) => guard,
+            SingleInstanceOutcome::AlreadyRunning { .. } => {
+                if let Some(prev_pid) = cli.restart_pid {
+                    eprintln!(
+                        "[ERROR] --restart-pid={prev_pid} 等待 {RESTART_PID_WAIT_TIMEOUT_MS}ms 后旧实例仍占用单实例锁，按 Fail-Closed 策略中止重启"
+                    );
+                    return Ok(1);
                 }
-                false
-            };
+                let forward_shell_payload = |act: &str, payload_val: &str| -> bool {
+                    let config_dir = data_dir.join("config");
+                    if write_cli_shell_action_request(&config_dir, act, payload_val).is_ok() {
+                        let wm_shell = register_shell_action_window_message();
+                        if wm_shell != 0
+                            && let Some(hwnd) = find_existing_host_window(&namespace, &role)
+                        {
+                            allow_foreground_for_window(hwnd);
+                            let mut res = 0usize;
+                            let _ = unsafe {
+                                SendMessageTimeoutW(
+                                    hwnd,
+                                    wm_shell,
+                                    WPARAM(0),
+                                    LPARAM(0),
+                                    SMTO_ABORTIFHUNG,
+                                    SINGLE_INSTANCE_FORWARD_TIMEOUT_MS,
+                                    Some(&mut res),
+                                )
+                            };
+                        }
+                        return true;
+                    }
+                    false
+                };
             if let Some((action, target_path)) = cli.shell_action_request() {
                 if forward_shell_payload(action, &target_path.to_string_lossy()) {
                     return Ok(0);
@@ -552,12 +598,14 @@ fn run_host() -> Result<i32, String> {
         };
     }
 
-    // 初始化隔离数据目录异步轮转日志
+    // 初始化隔离数据目录异步轮转日志 + 崩溃转储（惰性 dbghelp.dll）+ 异常会话哨兵
     let log_dir = data_dir.join("logs");
     let mut sink_cfg = RotatingSinkConfig::new(log_dir);
     sink_cfg.log_file_stem = format!("{}_host", namespace.prefix);
     sink_cfg.min_level = LogLevel::Info;
     let _ = init_global_logger(sink_cfg);
+    crash_guard::install_crash_handler(&data_dir.join("crashes"));
+    let _ = crash_guard::begin_crash_session_tracker(&data_dir, APP_VERSION);
 
     t3k_info!(
         "Tools3000 域 1 主宿主启动: version={}, ns={}, role={}, no_elevate={}",
@@ -575,6 +623,10 @@ fn run_host() -> Result<i32, String> {
     })?);
 
     let coordinator = root.coordinator();
+    let cfg_arc = root.config();
+    crash_guard::apply_initial_modules_if_needed(&bin_dir, &cfg_arc, || {
+        coordinator.flush_persisted_config_now();
+    });
     coordinator.set_force_no_keep_warm(cli.no_keep_warm);
     coordinator
         .registry()
@@ -611,19 +663,57 @@ fn run_host() -> Result<i32, String> {
             coord_for_pow
                 .arbitrator()
                 .set_context_bit(input_context_bits::POWER_SUSPENDED, suspended);
+            if suspended {
+                coord_for_pow.on_power_suspend_or_session_lock();
+            } else {
+                coord_for_pow.on_power_resume_or_time_change();
+                let raw_h = coord_for_pow.bound_hwnd_raw();
+                if raw_h != 0 {
+                    unsafe {
+                        let _ = SetTimer(
+                            Some(HWND(raw_h as *mut c_void)),
+                            TIMER_ID_PERIODIC_UPDATE_CHECK,
+                            RESUME_UPDATE_CHECK_DELAY_MS,
+                            None,
+                        );
+                    }
+                }
+            }
             t3k_info!("电源状态跃迁: POWER_SUSPENDED={suspended}");
         })),
         on_session_locked_changed: Some(Arc::new(move |locked| {
             coord_for_ses
                 .arbitrator()
                 .set_context_bit(input_context_bits::SESSION_LOCKED, locked);
+            if locked {
+                coord_for_ses.on_power_suspend_or_session_lock();
+            } else {
+                let raw_h = coord_for_ses.bound_hwnd_raw();
+                if raw_h != 0 {
+                    unsafe {
+                        let _ = SetTimer(
+                            Some(HWND(raw_h as *mut c_void)),
+                            TIMER_ID_PERIODIC_UPDATE_CHECK,
+                            RESUME_UPDATE_CHECK_DELAY_MS,
+                            None,
+                        );
+                    }
+                }
+            }
             t3k_info!("会话状态跃迁: SESSION_LOCKED={locked}");
         })),
         has_active_input_state: Some(Arc::new(move || {
             coord_for_active.has_active_gesture_input()
         })),
         on_activate_intent: Some(Arc::new(move |intent| {
-            dispatch_launch_intent(&root_for_activate, &coord_for_activate, intent, None, None);
+            dispatch_launch_intent(
+                &root_for_activate,
+                &coord_for_activate,
+                intent,
+                None,
+                None,
+                None,
+            );
         })),
         on_fast_shutdown_detach: Some(Arc::new(move || {
             coord_for_detach.shutdown_and_flush(true);
@@ -638,6 +728,21 @@ fn run_host() -> Result<i32, String> {
     let msg_window = HostMessageWindow::create(&namespace, &role, msg_ctx)?;
     coordinator.start_with_host_window(msg_window.hwnd())?;
 
+    let explorer_type_bridge = explorer_type_to_search::ExplorerTypeToSearchBridge::install(
+        Arc::clone(&coordinator),
+        root.config(),
+        root.bridge(),
+    );
+    let quicklook_bridge = quicklook_compat_pipe::QuickLookRuntimeBridge::install(
+        Arc::clone(&coordinator),
+        root.config(),
+        root.bridge(),
+    );
+    crash_guard::reinstall_crash_filter();
+    if let Some(mig_toast) = crash_guard::consume_data_dir_migration_result_toast() {
+        coordinator.show_toast_best_effort(&mig_toast);
+    }
+
     let c_clip = Arc::clone(&coordinator);
     let c_tray = Arc::clone(&coordinator);
     let c_vis = Arc::clone(&coordinator);
@@ -647,6 +752,8 @@ fn run_host() -> Result<i32, String> {
     let c_hk = Arc::clone(&coordinator);
     let c_rec = Arc::clone(&coordinator);
     let c_modal = Arc::clone(&coordinator);
+    let c_inp = Arc::clone(&coordinator);
+    let c_time = Arc::clone(&coordinator);
     msg_window.set_extensions(HostMessageExtensions {
         on_clipboard_update: Some(Arc::new(move || {
             c_clip.handle_clipboard_update();
@@ -655,6 +762,7 @@ fn run_host() -> Result<i32, String> {
             c_tray.handle_tray_window_message(msg, wp, lp)
         })),
         on_capabilities_or_theme_changed: Some(Arc::new(move || {
+            c_vis.refresh_tray_theme_icon();
             c_vis.publish_visual_snapshot_and_broadcast();
         })),
         on_custom_timer: Some(Arc::new(move |timer_id| {
@@ -666,6 +774,42 @@ fn run_host() -> Result<i32, String> {
                 c_timer.poll_foreground_input_guards();
             } else if timer_id == TIMER_ID_CLIPBOARD_DEBOUNCE {
                 c_timer.on_clipboard_debounce_timer();
+            } else if timer_id == t3k_tray::constants::TIMER_ID_TRAY_RETRY {
+                if c_timer.retry_tray_create_if_needed() {
+                    let raw_h = c_timer.bound_hwnd_raw();
+                    if raw_h != 0 {
+                        unsafe {
+                            let _ = KillTimer(
+                                Some(HWND(raw_h as *mut c_void)),
+                                t3k_tray::constants::TIMER_ID_TRAY_RETRY,
+                            );
+                        }
+                    }
+                }
+            } else if timer_id == TIMER_ID_QUIET_IDLE_TRIM {
+                let raw_h = c_timer.bound_hwnd_raw();
+                if raw_h != 0 {
+                    unsafe {
+                        let _ = KillTimer(
+                            Some(HWND(raw_h as *mut c_void)),
+                            TIMER_ID_QUIET_IDLE_TRIM,
+                        );
+                    }
+                }
+                c_timer.run_quiet_idle_trim_once();
+            } else if timer_id == TIMER_ID_PERIODIC_UPDATE_CHECK {
+                let raw_h = c_timer.bound_hwnd_raw();
+                if raw_h != 0 {
+                    unsafe {
+                        let _ = SetTimer(
+                            Some(HWND(raw_h as *mut c_void)),
+                            TIMER_ID_PERIODIC_UPDATE_CHECK,
+                            PERIODIC_UPDATE_CHECK_MS,
+                            None,
+                        );
+                    }
+                }
+                c_timer.run_periodic_update_check_async();
             }
         })),
         on_fast_shutdown_extras: Some(Arc::new(move |is_os| {
@@ -687,6 +831,12 @@ fn run_host() -> Result<i32, String> {
         })),
         on_sync_capture_modal: Some(Arc::new(move |_stale_wparam| {
             t3k_app::pin_ledger_bridge::sync_capture_modal_from_arbitrator(&c_modal)
+        })),
+        on_wm_input: Some(Arc::new(move |lp| {
+            c_inp.handle_wm_input(lp);
+        })),
+        on_time_change: Some(Arc::new(move || {
+            c_time.on_power_resume_or_time_change();
         })),
     });
     msg_window.start_foreground_guard_timer(80);
@@ -737,6 +887,7 @@ fn run_host() -> Result<i32, String> {
     if !cli.minimized && !has_direct_action && intent == StartupLaunchIntent::Background {
         intent = StartupLaunchIntent::Settings;
     }
+    let startup_window_pos = crash_guard::parse_window_pos_arg(&cli.unknown_args);
     if !cli.minimized && intent != StartupLaunchIntent::Background {
         dispatch_launch_intent(
             &root,
@@ -744,6 +895,7 @@ fn run_host() -> Result<i32, String> {
             intent,
             cli.open_settings_page.as_deref(),
             cli.open_todo_list.as_deref(),
+            startup_window_pos,
         );
     }
     if let Some(ref ws_id) = cli.launch_workspace_id {
@@ -767,6 +919,10 @@ fn run_host() -> Result<i32, String> {
     }
 
     let exit_code = msg_window.run_message_loop();
+    crash_guard::arm_exit_watchdog(EXIT_WATCHDOG_TIMEOUT_MS);
+
+    explorer_type_bridge.uninstall();
+    quicklook_bridge.shutdown();
 
     if prev_wnd_proc != 0 && !msg_window.hwnd().0.is_null() {
         unsafe {
@@ -777,17 +933,51 @@ fn run_host() -> Result<i32, String> {
         *cell.borrow_mut() = None;
     });
 
-    // 正常退出（非 OS 关机快车道、非自检模式）时按配置执行 autoBackupOnExit
+    // 正常退出（非 OS 关机快车道、非自检模式）时严格经 evaluate_auto_backup_on_exit 防重与远端冲突守卫后执行备份
     let is_os_shutdown = root.shutdown().is_os_shutdown_in_progress();
-    if !root.shutdown().should_skip_cloud_backup()
-        && !cli.probe_startup
-        && root.config().get_or("/backup/enabled", false)
-        && root.config().get_or("/backup/autoBackupOnExit", false)
-    {
-        if let Err(err) = root.backup_service().backup_now() {
-            t3k_error!("autoBackupOnExit 执行失败（不阻断退出）: {err}");
+    if !root.shutdown().should_skip_cloud_backup() && !cli.probe_startup {
+        let resolved_backup = root.backup_service().resolve_runtime_config();
+        let (remote_latest_id, remote_err) = if !is_os_shutdown
+            && resolved_backup.settings.enabled
+            && resolved_backup.settings.auto_backup_on_exit
+        {
+            match create_backup_transport(&resolved_backup) {
+                Ok(transport) => match transport.list_snapshots() {
+                    Ok(mut snaps) => {
+                        snaps.sort_by(|a, b| b.id.cmp(&a.id));
+                        (snaps.first().map(|s| s.id.clone()), None)
+                    }
+                    Err(err) => (None, Some(err)),
+                },
+                Err(err) => (None, Some(err)),
+            }
         } else {
-            t3k_info!("[OK] autoBackupOnExit 退出前自动备份完成");
+            (None, None)
+        };
+        let eval = evaluate_auto_backup_on_exit(
+            &resolved_backup,
+            &root.config().snapshot(),
+            is_os_shutdown,
+            remote_latest_id.as_deref(),
+            remote_err.as_deref(),
+        );
+        match eval.action {
+            AutoBackupExitAction::ProceedUpload => {
+                if let Err(err) = root.backup_service().backup_now() {
+                    t3k_error!("autoBackupOnExit 执行失败（不阻断退出）: {err}");
+                } else {
+                    t3k_info!("[OK] autoBackupOnExit 退出前自动备份完成");
+                }
+            }
+            AutoBackupExitAction::SkipDisabledOrIncomplete => {}
+            other => {
+                t3k_warn!(
+                    "autoBackupOnExit 守卫拦截跳过: action={:?}, reason={}, remote_latest={}",
+                    other,
+                    eval.reason,
+                    eval.remote_latest_snapshot_id
+                );
+            }
         }
     }
 
@@ -796,6 +986,8 @@ fn run_host() -> Result<i32, String> {
     root.bridge().shutdown();
     drop(msg_window);
     single_guard.release_now();
+    crash_guard::mark_clean_shutdown(&data_dir, APP_VERSION);
+    crash_guard::disarm_exit_watchdog();
     shutdown_global_logger();
 
     Ok(exit_code)
@@ -818,7 +1010,7 @@ fn refresh_existing_shortcuts_aumid_and_icon(host_exe: &std::path::Path) {
                 "",
                 "Tools3000 Desktop Productivity Suite",
                 Some(host_exe),
-                Some("Tools3000.App"),
+                Some(APP_AUMID),
             );
         }
     }

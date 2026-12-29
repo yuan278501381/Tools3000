@@ -437,6 +437,17 @@ pub(crate) fn hydrate_clipboard_hover_item_paths(
     item_json
 }
 
+/// 为剪贴板悬停预览转发载荷附加宿主窗口句柄 (`hostHwnd`/`anchorHwnd`/`popupHwnd`)，激活 `#567` 遮挡看门狗。
+pub(crate) fn attach_hover_host_hwnd(forward: &mut Value, host_hwnd: usize) {
+    if host_hwnd != 0
+        && let Some(obj) = forward.as_object_mut()
+    {
+        obj.insert("hostHwnd".to_string(), json!(host_hwnd as u64));
+        obj.insert("anchorHwnd".to_string(), json!(host_hwnd as u64));
+        obj.insert("popupHwnd".to_string(), json!(host_hwnd as u64));
+    }
+}
+
 pub(super) fn handle_clipboard_hover_preview_show(
     coord: &Arc<P1RuntimeCoordinator>,
     payload: &Value,
@@ -453,6 +464,7 @@ pub(super) fn handle_clipboard_hover_preview_show(
     let item_json =
         hydrate_clipboard_hover_item_paths(raw_item_json, &coord.clipboard_mgr().blobs_dir());
     let gpui_pid = coord.registry().resident_pid(ResidentRole::GpuiHost);
+    let host_hwnd = find_clipboard_window_hwnd(gpui_pid).map_or(0usize, |h| h.0 as usize);
     let popup_rect = query_clipboard_window_rect(gpui_pid).unwrap_or((120, 120, 540, 680));
     let (work_area, scale) = resolve_hover_work_area_and_scale(popup_rect);
     let anchor_y_dip = payload
@@ -463,7 +475,7 @@ pub(super) fn handle_clipboard_hover_preview_show(
         .get("anchorYPx")
         .and_then(Value::as_i64)
         .map(|v| v as i32);
-    let forward = build_clipboard_hover_forward_payload(
+    let mut forward = build_clipboard_hover_forward_payload(
         item_json,
         popup_rect,
         anchor_y_dip,
@@ -471,6 +483,7 @@ pub(super) fn handle_clipboard_hover_preview_show(
         work_area,
         scale,
     );
+    attach_hover_host_hwnd(&mut forward, host_hwnd);
     let _ = coord.registry().ensure_resident(
         ResidentRole::OverlayHost,
         Some(Arc::clone(coord.bridge())),

@@ -27,10 +27,14 @@ pub use placement::{
 pub use placement::{is_taskbar_or_overflow_window_win32, resolve_monitor_for_tray_anchor_win32};
 pub use win32_icon::{
     TrayIconController, TrayIconSpec, TrayNotificationIcon, TraySettings, TrayShellBackend,
-    TrayWindowEvent,
+    TrayWindowEvent, format_localized_tray_tooltip, query_system_double_click_time_ms,
+    resolve_tray_icon_resource_id,
 };
 #[cfg(windows)]
-pub use win32_icon::Win32TrayShellBackend;
+pub use win32_icon::{
+    Win32TrayShellBackend, create_badged_tray_icon_win32, is_system_taskbar_dark_win32,
+    load_theme_tray_icon_win32,
+};
 
 #[cfg(test)]
 mod tests {
@@ -362,5 +366,85 @@ mod tests {
         let ev = ctrl.handle_window_message(backend.taskbar_msg, 0, 0, 1200, 500);
         assert_eq!(ev, TrayWindowEvent::Ignored);
         assert_eq!(backend.add_calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn taskbar_created_recovers_after_initial_mount_failure_without_deadlock() {
+        use std::sync::atomic::AtomicBool;
+
+        struct FlakyTrayBackend {
+            fail_first: AtomicBool,
+            add_calls: AtomicUsize,
+        }
+        impl TrayShellBackend for FlakyTrayBackend {
+            fn register_taskbar_created_message(&self) -> u32 {
+                0xC456
+            }
+            fn add_icon(&self, _spec: &TrayIconSpec) -> Result<(), u32> {
+                self.add_calls.fetch_add(1, Ordering::SeqCst);
+                if self.fail_first.swap(false, Ordering::SeqCst) {
+                    Err(1460)
+                } else {
+                    Ok(())
+                }
+            }
+            fn modify_icon(&self, _spec: &TrayIconSpec) -> Result<(), u32> {
+                Ok(())
+            }
+            fn delete_icon(&self, _hwnd: usize, _uid: u32) -> Result<(), u32> {
+                Ok(())
+            }
+            fn show_balloon(
+                &self,
+                _hwnd: usize,
+                _uid: u32,
+                _title: &str,
+                _message: &str,
+                _icon: TrayNotificationIcon,
+                _timeout_ms: u32,
+            ) -> Result<(), u32> {
+                Ok(())
+            }
+            fn query_icon_rect(&self, _hwnd: usize, _uid: u32) -> Option<ScreenRect> {
+                None
+            }
+        }
+
+        let backend = Arc::new(FlakyTrayBackend {
+            fail_first: AtomicBool::new(true),
+            add_calls: AtomicUsize::new(0),
+        });
+        let ctrl = TrayIconController::with_backend(Arc::clone(&backend) as Arc<dyn TrayShellBackend>);
+        assert!(ctrl.create(0x1000, 0x2000).is_err());
+        assert!(!ctrl.is_created());
+        assert!(ctrl.has_bound_hwnd());
+
+        // Explorer 就绪广播 TaskbarCreated 必须突破 !is_created() 死锁并自愈挂载成功
+        let ev = ctrl.handle_window_message(0xC456, 0, 0, 2000, 500);
+        assert_eq!(
+            ev,
+            TrayWindowEvent::TaskbarRecreated {
+                success: true,
+                recreate_count: 1,
+            }
+        );
+        assert!(ctrl.is_created());
+        assert_eq!(backend.add_calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn tray_theme_icon_id_and_multilang_tooltip_match_contract() {
+        assert_eq!(resolve_tray_icon_resource_id("light", true), constants::IDI_TRAY_DARK_ICON);
+        assert_eq!(resolve_tray_icon_resource_id("dark", false), constants::IDI_TRAY_LIGHT_ICON);
+        assert_eq!(resolve_tray_icon_resource_id("color", true), constants::IDI_TRAY_COLOR_ICON);
+        assert_eq!(resolve_tray_icon_resource_id("system", true), constants::IDI_TRAY_LIGHT_ICON);
+        assert_eq!(resolve_tray_icon_resource_id("system", false), constants::IDI_TRAY_DARK_ICON);
+
+        let en_tip = format_localized_tray_tooltip("en-US", false, false, false, "", false);
+        assert!(en_tip.contains("Desktop Productivity Suite"));
+        let beta_upd = format_localized_tray_tooltip("en-US", false, true, true, "v1.8.0", true);
+        assert!(beta_upd.contains("[BETA]") && beta_upd.contains("v1.8.0"));
+        let ja_paused = format_localized_tray_tooltip("ja-JP", true, false, false, "", false);
+        assert!(ja_paused.contains("ジェスチャー"));
     }
 }

@@ -320,9 +320,20 @@ impl HostMessageContext {
                     should_quit_loop: false,
                 }
             }
-            WM_SETTINGCHANGE | WM_DISPLAYCHANGE | WM_DPICHANGED => {
+            WM_SETTINGCHANGE | WM_DISPLAYCHANGE | WM_DPICHANGED | WM_THEMECHANGED_MSG => {
                 let _ = self.capabilities.refresh();
                 self.domain_sync.flush_pending();
+                HostMessageDispatchResult::Handled {
+                    lresult: 0,
+                    rearm_reconcile_timer_ms: None,
+                    power_isolation: None,
+                    capabilities_refreshed: true,
+                    activate_intent: None,
+                    should_quit_loop: false,
+                }
+            }
+            WM_TIMECHANGE_MSG => {
+                let _ = self.capabilities.refresh();
                 HostMessageDispatchResult::Handled {
                     lresult: 0,
                     rearm_reconcile_timer_ms: None,
@@ -376,11 +387,26 @@ impl HostMessageContext {
 
 /// 剪贴板格式监听器 Win32 消息号 (`WM_CLIPBOARDUPDATE`)。
 pub const WM_CLIPBOARDUPDATE_MSG: u32 = 0x031D;
+/// 系统主题变更 Win32 消息号 (`WM_THEMECHANGED`)。
+pub const WM_THEMECHANGED_MSG: u32 = 0x031A;
+/// 系统时间/时区变更 Win32 消息号 (`WM_TIMECHANGE`)。
+pub const WM_TIMECHANGE_MSG: u32 = 0x001E;
+/// Raw Input 后台设备输入消息号 (`WM_INPUT`)。
+pub const WM_INPUT_MSG: u32 = 0x00FF;
 
 /// 前景敏感密码区与共享协调块周期校验定时器 ID。
 pub const TIMER_ID_FOREGROUND_GUARD: usize = 0x455D;
 /// 剪贴板 85ms 后缘去抖补采一次性定时器 ID。
 pub const TIMER_ID_CLIPBOARD_DEBOUNCE: usize = 0x455E;
+/// 启动后 5500ms 首次静默冷态工作集紧缩一次性定时器 ID。
+pub const TIMER_ID_QUIET_IDLE_TRIM: usize = 0x4560;
+/// 30 分钟常规周期 / 休眠唤醒与解锁后 20s 更新补检定时器 ID。
+pub const TIMER_ID_PERIODIC_UPDATE_CHECK: usize = 0x4561;
+/// 常规更新检查周期（30 分钟）与唤醒解锁后补检延迟（20 秒）。
+pub const PERIODIC_UPDATE_CHECK_MS: u32 = 30 * 60 * 1000;
+pub const RESUME_UPDATE_CHECK_DELAY_MS: u32 = 20_000;
+/// 启动后首次静默内存紧缩延迟（5500ms）。
+pub const INITIAL_QUIET_IDLE_TRIM_DELAY_MS: u32 = 5_500;
 
 /// 托盘消息扩展回调类型别名（消除 clippy::type_complexity）。
 pub type TrayMessageCallback = Arc<dyn Fn(u32, usize, isize) -> bool + Send + Sync>;
@@ -396,6 +422,8 @@ pub struct HostMessageExtensions {
     pub on_wm_hotkey: Option<Arc<dyn Fn(i32) -> bool + Send + Sync>>,
     pub on_reconcile_timer: Option<Arc<dyn Fn() -> Option<u32> + Send + Sync>>,
     pub on_sync_capture_modal: Option<Arc<dyn Fn(bool) -> Option<u32> + Send + Sync>>,
+    pub on_wm_input: Option<Arc<dyn Fn(isize) + Send + Sync>>,
+    pub on_time_change: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 struct HostWindowInner {
@@ -622,6 +650,9 @@ impl Drop for HostMessageWindow {
                 let _ = KillTimer(Some(self.hwnd), TIMER_ID_HOTKEY_RECONCILE);
                 let _ = KillTimer(Some(self.hwnd), TIMER_ID_FOREGROUND_GUARD);
                 let _ = KillTimer(Some(self.hwnd), TIMER_ID_CLIPBOARD_DEBOUNCE);
+                let _ = KillTimer(Some(self.hwnd), TIMER_ID_QUIET_IDLE_TRIM);
+                let _ = KillTimer(Some(self.hwnd), TIMER_ID_PERIODIC_UPDATE_CHECK);
+                let _ = KillTimer(Some(self.hwnd), t3k_tray::constants::TIMER_ID_TRAY_RETRY);
                 if let Some(h) = self.display_power_notify.take() {
                     let _ = UnregisterPowerSettingNotification(h);
                 }
@@ -667,6 +698,17 @@ unsafe extern "system" fn host_message_wnd_proc(
     let ext_snapshot = inner.extensions.read().ok().map(|g| g.clone());
 
     if let Some(ref ext) = ext_snapshot {
+        if msg == WM_INPUT_MSG {
+            if let Some(ref cb) = ext.on_wm_input {
+                cb(lparam.0);
+            }
+            return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+        }
+        if msg == WM_TIMECHANGE_MSG
+            && let Some(ref cb) = ext.on_time_change
+        {
+            cb();
+        }
         if msg == WM_CLIPBOARDUPDATE_MSG {
             if let Some(ref cb) = ext.on_clipboard_update {
                 cb();

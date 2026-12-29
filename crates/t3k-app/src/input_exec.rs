@@ -289,7 +289,7 @@ fn push_newline_input(shift_enter: bool, extra_info: usize, out: &mut Vec<INPUT>
     }
 }
 
-/// 文本扩展器替换注入：带 `TAG_INTERNAL_TEXT_EXPANDER` 签名发送退格 + 展开文本 + 光标左移，绝不重入。
+/// 文本扩展器替换注入：带 `TAG_INTERNAL_TEXT_EXPANDER` 签名发送退格 + 有界退格等待 + 展开文本 + 光标左移，绝不重入。
 pub fn execute_text_expansion_injection(
     erase_backspaces: usize,
     expanded_text: &str,
@@ -305,6 +305,12 @@ pub fn execute_text_expansion_injection(
     if !seq.is_empty() {
         dispatch_inputs(&seq);
         seq.clear();
+        if !expanded_text.is_empty() || move_left_steps > 0 {
+            let wait_ms = t3k_text_expander::compute_post_backspace_delay_ms(erase_backspaces);
+            if wait_ms > 0 {
+                thread::sleep(Duration::from_millis(u64::from(wait_ms)));
+            }
+        }
     }
     send_unicode_text(expanded_text, TAG_INTERNAL_TEXT_EXPANDER, true);
     for _ in 0..move_left_steps.min(512) {
@@ -320,11 +326,148 @@ pub fn execute_text_expansion_injection(
 
 // ── 2. 键盘/鼠标映射命令执行 ──────────────────────────────────────────────────
 
+#[cfg(windows)]
+fn try_activate_or_toggle_existing_window(exe_path: &str, toggle_minimize: bool) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, IsIconic, IsWindowVisible, SW_MINIMIZE, SW_RESTORE, SetForegroundWindow,
+        ShowWindow,
+    };
+
+    let target_name = exe_path
+        .trim_matches('"')
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if target_name.is_empty() || !target_name.ends_with(".exe") {
+        return false;
+    }
+
+    struct MatchCtx {
+        target_name: String,
+        found: Option<HWND>,
+    }
+    unsafe extern "system" fn enum_proc(hwnd: HWND, lp: LPARAM) -> BOOL {
+        let ctx = unsafe { &mut *(lp.0 as *mut MatchCtx) };
+        if ctx.found.is_some() {
+            return BOOL(0);
+        }
+        if !unsafe { IsWindowVisible(hwnd).as_bool() } {
+            return BOOL(1);
+        }
+        let mut pid = 0u32;
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+        if pid == 0 {
+            return BOOL(1);
+        }
+        let exe = query_process_exe_base_lower(pid);
+        if exe == ctx.target_name {
+            let mut title = [0u16; 16];
+            let title_len = unsafe { GetWindowTextW(hwnd, &mut title) };
+            if title_len > 0 {
+                ctx.found = Some(hwnd);
+                return BOOL(0);
+            }
+        }
+        BOOL(1)
+    }
+
+    let mut ctx = MatchCtx {
+        target_name,
+        found: None,
+    };
+    let _ = unsafe { EnumWindows(Some(enum_proc), LPARAM((&mut ctx as *mut MatchCtx) as isize)) };
+    let Some(hwnd) = ctx.found else {
+        return false;
+    };
+    let fg = unsafe { GetForegroundWindow() };
+    if toggle_minimize && fg == hwnd && !unsafe { IsIconic(hwnd).as_bool() } {
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_MINIMIZE);
+        }
+        return true;
+    }
+    unsafe {
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        }
+        let _ = SetForegroundWindow(hwnd);
+    }
+    true
+}
+
+#[cfg(windows)]
+fn shell_execute_program_spec(spec: &ProgramLaunchSpec, path: &str, verb: &str) -> bool {
+    use windows::Win32::UI::Shell::{SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
+    use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_SHOWNORMAL};
+
+    let verb_w = to_wide_null(verb);
+    let file_w = to_wide_null(path);
+    let args_w = if spec.args.trim().is_empty() {
+        None
+    } else {
+        Some(to_wide_null(spec.args.trim()))
+    };
+    let dir_w = if spec.working_dir.trim().is_empty() {
+        None
+    } else {
+        Some(to_wide_null(spec.working_dir.trim()))
+    };
+    let mut sei = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS,
+        lpVerb: PCWSTR(verb_w.as_ptr()),
+        lpFile: PCWSTR(file_w.as_ptr()),
+        lpParameters: args_w
+            .as_ref()
+            .map_or(PCWSTR::null(), |v| PCWSTR(v.as_ptr())),
+        lpDirectory: dir_w
+            .as_ref()
+            .map_or(PCWSTR::null(), |v| PCWSTR(v.as_ptr())),
+        nShow: if spec.hide_window { SW_HIDE.0 } else { SW_SHOWNORMAL.0 },
+        ..Default::default()
+    };
+    let ok = unsafe { ShellExecuteExW(&mut sei).is_ok() };
+    if !sei.hProcess.is_invalid() && !sei.hProcess.0.is_null() {
+        unsafe {
+            let _ = CloseHandle(sei.hProcess);
+        }
+    }
+    ok
+}
+
 pub fn launch_program_spec(spec: &ProgramLaunchSpec) {
-    let path = spec.path.trim();
+    let path = spec.path.trim().trim_matches('"');
     if path.is_empty() {
         return;
     }
+
+    // 1. 三态运行模式：GUI 程序在非 AlwaysNew 且非静默隐藏窗口模式下，优先激活或切换已有实例
+    #[cfg(windows)]
+    if !spec.hide_window && spec.run_mode != t3k_remapper::ProgramRunMode::AlwaysNew {
+        let toggle = spec.run_mode == t3k_remapper::ProgramRunMode::ToggleOrRun;
+        if try_activate_or_toggle_existing_window(path, toggle) {
+            return;
+        }
+    }
+
+    // 2. 提权 (runAsAdmin) 或非 .exe（脚本/URL/快捷方式）经 ShellExecuteExW 执行
+    #[cfg(windows)]
+    {
+        let is_exe = path.to_ascii_lowercase().ends_with(".exe");
+        if spec.run_as_admin || !is_exe {
+            let verb = if spec.run_as_admin { "runas" } else { "open" };
+            if shell_execute_program_spec(spec, path, verb) {
+                return;
+            }
+            if spec.run_as_admin {
+                t3k_warn!("提权启动外部程序被取消或失败: path={path}");
+                return;
+            }
+        }
+    }
+
+    // 3. 普通 .exe 直走 Command::new（支持 CREATE_NO_WINDOW 防控制台黑框闪烁）
     let mut cmd = Command::new(path);
     if !spec.args.trim().is_empty() {
         for tok in split_command_args(&spec.args) {
@@ -332,13 +475,59 @@ pub fn launch_program_spec(spec: &ProgramLaunchSpec) {
         }
     }
     if !spec.working_dir.trim().is_empty() {
-        cmd.current_dir(spec.working_dir.trim());
+        cmd.current_dir(spec.working_dir.trim().trim_matches('"'));
     }
     if spec.hide_window {
         cmd.creation_flags(CREATE_NO_WINDOW.0);
     }
     if let Err(err) = cmd.spawn() {
-        t3k_warn!("键盘映射启动外部程序失败: path={}, err={err}", path);
+        #[cfg(windows)]
+        if shell_execute_program_spec(spec, path, "open") {
+            return;
+        }
+        t3k_warn!("键盘/鼠标映射启动外部程序失败: path={}, err={err}", path);
+    }
+}
+
+/// 解析鼠标映射 `Program` 目标载荷（同时兼容 JSON 对象序列化串与原始路径字符串）。
+pub fn parse_program_launch_spec_value(raw: &str) -> ProgramLaunchSpec {
+    let trimmed = raw.trim();
+    if trimmed.starts_with('{')
+        && let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed)
+        && let Some(obj) = val.as_object()
+    {
+        let str_field = |k1: &str, k2: &str| -> String {
+            obj.get(k1)
+                .or_else(|| obj.get(k2))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .to_string()
+        };
+        let bool_field = |k1: &str, k2: &str, default_val: bool| -> bool {
+            obj.get(k1)
+                .or_else(|| obj.get(k2))
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(default_val)
+        };
+        let run_mode_raw = str_field("runMode", "run_mode");
+        let run_mode = match run_mode_raw.trim().to_ascii_lowercase().as_str() {
+            "toggle_or_run" | "toggle_min_restore" => t3k_remapper::ProgramRunMode::ToggleOrRun,
+            "always_new" => t3k_remapper::ProgramRunMode::AlwaysNew,
+            _ => t3k_remapper::ProgramRunMode::ActivateOrRun,
+        };
+        return ProgramLaunchSpec {
+            path: str_field("path", "program"),
+            args: str_field("args", "arguments"),
+            working_dir: str_field("workingDir", "working_dir"),
+            hide_window: bool_field("hideWindow", "hide_window", false),
+            run_as_admin: bool_field("runAsAdmin", "run_as_admin", false),
+            run_mode,
+        };
+    }
+    ProgramLaunchSpec {
+        path: trimmed.to_string(),
+        hide_window: false,
+        ..Default::default()
     }
 }
 
@@ -633,10 +822,7 @@ pub fn execute_mouse_remap_decision(
                     send_unicode_text(&rule.target_value, TAG_REMAPPER_OUTPUT, false);
                 }
                 MouseTargetType::Program => {
-                    let spec = ProgramLaunchSpec {
-                        path: rule.target_value,
-                        ..Default::default()
-                    };
+                    let spec = parse_program_launch_spec_value(&rule.target_value);
                     thread::spawn(move || launch_program_spec(&spec));
                 }
                 MouseTargetType::Builtin => {
@@ -1057,7 +1243,21 @@ fn read_idispatch_bstr_prop(disp: &IDispatch, prop_name: &str) -> Option<String>
     out
 }
 
-/// 查询当前前景 Windows 资源管理器窗口的激活文件夹路径（非阻塞、遵循 Rule-H1）。
+/// 查询指定窗口的活跃文件夹路径（委托 `t3k_dialog::Win32ExplorerTracker::detect_active_folder_for_window`，
+/// 完整覆盖 Windows Explorer 多标签与 15 类第三方文件管理器并经 `SafePathProber` 安全探测）。
+pub fn query_active_folder_for_window(hwnd: usize) -> Option<String> {
+    if hwnd == 0 {
+        return None;
+    }
+    if let Some(detected) = t3k_dialog::Win32ExplorerTracker::new().detect_active_folder_for_window(hwnd)
+        && !detected.trim().is_empty()
+    {
+        return Some(detected);
+    }
+    None
+}
+
+/// 查询当前前景文件管理器窗口（含 Win11 多标签 Explorer、桌面与全部第三方 FM）的激活文件夹路径。
 pub fn query_active_explorer_folder_path() -> Option<String> {
     #[cfg(windows)]
     {
@@ -1065,6 +1265,10 @@ pub fn query_active_explorer_folder_path() -> Option<String> {
         if hwnd.0.is_null() {
             return None;
         }
+        if let Some(detected) = query_active_folder_for_window(hwnd.0 as usize) {
+            return Some(detected);
+        }
+        // 兼容兜底：经典 Explorer COM / 地址栏探测
         let mut cls_buf = [0u16; 128];
         let cls_len = unsafe { GetClassNameW(hwnd, &mut cls_buf) };
         if cls_len <= 0 {
@@ -1074,7 +1278,12 @@ pub fn query_active_explorer_folder_path() -> Option<String> {
         if matches!(cls.as_str(), "Progman" | "WorkerW") {
             if let Some(home) = std::env::var_os("USERPROFILE") {
                 let desktop = PathBuf::from(home).join("Desktop");
-                if desktop.is_dir() {
+                if t3k_system::safe_path::probe_path_safe(
+                    &desktop,
+                    &t3k_system::safe_path::SafeProbeOptions::default(),
+                )
+                .is_accessible_directory()
+                {
                     return Some(desktop.display().to_string());
                 }
             }
@@ -1083,28 +1292,13 @@ pub fn query_active_explorer_folder_path() -> Option<String> {
         if !matches!(cls.as_str(), "CabinetWClass" | "ExploreWClass") {
             return None;
         }
-
         if let Some(p) = query_shell_windows_path_for_hwnd(hwnd.0 as isize) {
             return Some(p);
         }
-
         let mut found: Option<String> = None;
         let ptr = (&mut found as *mut Option<String>) as isize;
         let _ = unsafe { EnumChildWindows(Some(hwnd), Some(enum_explorer_child_proc), LPARAM(ptr)) };
-        if found.is_some() {
-            return found;
-        }
-
-        let mut title_buf = [0u16; 1024];
-        let title_len = unsafe { GetWindowTextW(hwnd, &mut title_buf) };
-        if title_len > 0 {
-            let title = String::from_utf16_lossy(&title_buf[..title_len as usize]);
-            let trimmed = title.trim();
-            if Path::new(trimmed).is_dir() {
-                return Some(trimmed.to_string());
-            }
-        }
-        None
+        found
     }
     #[cfg(not(windows))]
     {
