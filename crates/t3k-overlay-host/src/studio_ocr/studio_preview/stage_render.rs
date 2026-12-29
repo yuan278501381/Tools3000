@@ -1,0 +1,815 @@
+//! 演播室中央预览舞台、标注/水印叠加、摄像机平滑裁切与壁纸目录查询 (`studio_preview/stage_render.rs`)。
+//!
+//! 从 `render.rs` 拆出以保持单文件严守 `<= 2200` 行上限并隔离舞台与顶栏/布局职责。
+
+use t3k_capture_record::{
+    StudioAnnotationKind, StudioClickEffectStyle, StudioCursorKind, StudioCursorSample,
+    StudioRenderConfig, StudioTimelineData, StudioZoomMode, StudioZoomSegment,
+    resolve_safe_studio_crop_rect, safe_clamp_f32,
+};
+use windows::Win32::Graphics::Direct2D::Common::{
+    D2D_RECT_F, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED,
+};
+use windows::Win32::Graphics::Direct2D::{
+    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_ELLIPSE,
+    ID2D1Bitmap, ID2D1RenderTarget, ID2D1SolidColorBrush,
+};
+
+use crate::overlay_i18n::OverlayI18n;
+use crate::render::d2d::{SharedGraphics, TextAlign, TextParaAlign, TextWeight, rounded_rect};
+
+use super::drawers::{BACKDROP_CATALOG, BackdropPreset};
+use super::render::{
+    StudioPreviewSnapshot, StudioUiPalette, color_from_hex, draw_studio_text, fill_pill,
+    fill_stroke_pill, pt, rect_xywh, rgba_u32,
+};
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_stage(
+    gfx: &SharedGraphics,
+    rt: &ID2D1RenderTarget,
+    brush: &ID2D1SolidColorBrush,
+    pal: &StudioUiPalette,
+    snap: &StudioPreviewSnapshot,
+    stage_rect: D2D_RECT_F,
+    canvas_rect: D2D_RECT_F,
+    stage_bmp: Option<&ID2D1Bitmap>,
+    custom_bg_bmp: Option<&ID2D1Bitmap>,
+    watermark_bmp: Option<&ID2D1Bitmap>,
+    selected_zoom_idx: Option<usize>,
+    selected_annot_idx: Option<usize>,
+) {
+    fill_pill(rt, brush, stage_rect, 0.0, pal.stage_bg);
+    if canvas_rect.right <= canvas_rect.left || canvas_rect.bottom <= canvas_rect.top {
+        return;
+    }
+
+    let rc = &snap.render_config;
+    let cw = canvas_rect.right - canvas_rect.left;
+    let ch = canvas_rect.bottom - canvas_rect.top;
+
+    fill_stroke_pill(rt, brush, canvas_rect, 10.0, pal.track_bg, pal.hairline, 1.0);
+    unsafe { rt.PushAxisAlignedClip(&canvas_rect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
+
+    if !snap.raw_mode_preview {
+        if let Some(bg_bmp) = custom_bg_bmp {
+            unsafe {
+                rt.DrawBitmap(
+                    bg_bmp,
+                    Some(&canvas_rect),
+                    1.0,
+                    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                    None,
+                );
+            }
+        } else {
+            let preset = backdrop_preset_by_key(&rc.background_preset_key);
+            fill_pill(rt, brush, canvas_rect, 0.0, rgba_u32(preset.c0));
+            let glow_r = rect_xywh(
+                canvas_rect.left + cw * 0.25,
+                canvas_rect.top - ch * 0.15,
+                cw * 0.85,
+                ch * 0.85,
+            );
+            let mut c1 = rgba_u32(preset.c1);
+            c1.a = 0.72;
+            fill_pill(rt, brush, glow_r, cw * 0.3, c1);
+            let orb_r = rect_xywh(
+                canvas_rect.left - cw * 0.1,
+                canvas_rect.top + ch * 0.45,
+                cw * 0.55,
+                ch * 0.6,
+            );
+            let mut c2 = rgba_u32(preset.accent);
+            c2.a = 0.22;
+            fill_pill(rt, brush, orb_r, cw * 0.25, c2);
+        }
+    }
+
+    let pad_ratio = if snap.raw_mode_preview {
+        0.0
+    } else {
+        safe_clamp_f32(rc.padding_ratio, 0.0, 0.30)
+    };
+    let pad_x = cw * pad_ratio * 0.5;
+    let pad_y = ch * pad_ratio * 0.5;
+    let shell_rect = rect_xywh(
+        canvas_rect.left + pad_x,
+        canvas_rect.top + pad_y,
+        (cw - pad_x * 2.0).max(24.0),
+        (ch - pad_y * 2.0).max(24.0),
+    );
+    let corner_r = if snap.raw_mode_preview {
+        0.0
+    } else {
+        safe_clamp_f32(rc.corner_radius * (cw / 1000.0).max(0.45), 0.0, 40.0)
+    };
+
+    if !snap.raw_mode_preview && rc.shadow_intensity > 0.02 {
+        let s_alpha = safe_clamp_f32(rc.shadow_intensity * 0.42, 0.0, 0.5);
+        for layer in [14.0f32, 7.0] {
+            let sr = rect_xywh(
+                shell_rect.left - layer * 0.35,
+                shell_rect.top + layer * 0.55,
+                (shell_rect.right - shell_rect.left) + layer * 0.7,
+                (shell_rect.bottom - shell_rect.top) + layer * 0.7,
+            );
+            fill_pill(
+                rt,
+                brush,
+                sr,
+                corner_r + layer * 0.3,
+                D2D1_COLOR_F {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: s_alpha * 0.5,
+                },
+            );
+        }
+    }
+
+    let cur_ms = (snap.playhead_sec * 1000.0).round().max(0.0) as i64;
+    let sw_u = snap.source_width.max(16);
+    let sh_u = snap.source_height.max(16);
+    let sw = sw_u as f32;
+    let sh = sh_u as f32;
+    let cam = evaluate_stage_camera_crop(snap, cur_ms, selected_zoom_idx);
+
+    unsafe { rt.PushAxisAlignedClip(&shell_rect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
+    if let Some(bmp) = stage_bmp {
+        let src_rect = if !snap.raw_mode_preview && cam.zoom > 1.01 {
+            Some(D2D_RECT_F {
+                left: cam.crop_x,
+                top: cam.crop_y,
+                right: cam.crop_x + cam.crop_w,
+                bottom: cam.crop_y + cam.crop_h,
+            })
+        } else {
+            None
+        };
+        unsafe {
+            rt.DrawBitmap(
+                bmp,
+                Some(&shell_rect),
+                1.0,
+                D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                src_rect.as_ref().map(|r| r as *const D2D_RECT_F),
+            );
+        }
+    } else {
+        fill_pill(rt, brush, shell_rect, corner_r, pal.card_bg);
+    }
+
+    let sh_w = shell_rect.right - shell_rect.left;
+    let sh_h = shell_rect.bottom - shell_rect.top;
+    for (idx, ann) in snap.timeline.annotations.iter().enumerate() {
+        if !ann.enabled || cur_ms < ann.start_ms || cur_ms > ann.end_ms {
+            continue;
+        }
+        let is_sel = selected_annot_idx == Some(idx);
+        let ax0 = shell_rect.left + ann.x0.min(ann.x1) * sh_w;
+        let ay0 = shell_rect.top + ann.y0.min(ann.y1) * sh_h;
+        let aw = ((ann.x1 - ann.x0).abs() * sh_w).max(20.0);
+        let ah = ((ann.y1 - ann.y0).abs() * sh_h).max(20.0);
+        let ar = rect_xywh(ax0, ay0, aw, ah);
+        let col = color_from_hex(&ann.color_hex, 0xFFEF4444);
+        match ann.kind {
+            StudioAnnotationKind::Rectangle | StudioAnnotationKind::RoundedBox => unsafe {
+                brush.SetColor(&col);
+                rt.DrawRoundedRectangle(
+                    &rounded_rect(ar, 5.0),
+                    brush,
+                    ann.stroke_width.max(2.0),
+                    None,
+                );
+            },
+            StudioAnnotationKind::CircleRing | StudioAnnotationKind::SketchCircle => {
+                let ell = D2D1_ELLIPSE {
+                    point: pt(ax0 + aw * 0.5, ay0 + ah * 0.5),
+                    radiusX: aw * 0.5,
+                    radiusY: ah * 0.5,
+                };
+                unsafe {
+                    brush.SetColor(&col);
+                    rt.DrawEllipse(&ell, brush, ann.stroke_width.max(2.0), None);
+                }
+            }
+            StudioAnnotationKind::Arrow
+            | StudioAnnotationKind::BoldArrow
+            | StudioAnnotationKind::GlowLine
+            | StudioAnnotationKind::DashedLine => unsafe {
+                brush.SetColor(&col);
+                rt.DrawLine(
+                    pt(
+                        shell_rect.left + ann.x0 * sh_w,
+                        shell_rect.top + ann.y0 * sh_h,
+                    ),
+                    pt(
+                        shell_rect.left + ann.x1 * sh_w,
+                        shell_rect.top + ann.y1 * sh_h,
+                    ),
+                    brush,
+                    ann.stroke_width.max(2.5),
+                    None,
+                );
+            },
+            StudioAnnotationKind::Text
+            | StudioAnnotationKind::TextPlain
+            | StudioAnnotationKind::TextBubble
+            | StudioAnnotationKind::TextDashed
+            | StudioAnnotationKind::TextNeon => {
+                fill_stroke_pill(rt, brush, ar, 6.0, pal.badge_bg, col, 1.5);
+                draw_studio_text(
+                    gfx,
+                    rt,
+                    &ann.text,
+                    ar,
+                    14.0,
+                    col,
+                    TextAlign::Center,
+                    TextParaAlign::Center,
+                    TextWeight::Bold,
+                    false,
+                );
+            }
+            StudioAnnotationKind::StepBadge => {
+                let side = safe_clamp_f32(aw.min(ah), 24.0, 40.0);
+                let sr = rect_xywh(ax0, ay0, side, side);
+                fill_pill(rt, brush, sr, side * 0.5, col);
+                draw_studio_text(
+                    gfx,
+                    rt,
+                    &ann.text,
+                    sr,
+                    13.0,
+                    rgba_u32(0xFFFFFFFF),
+                    TextAlign::Center,
+                    TextParaAlign::Center,
+                    TextWeight::Bold,
+                    true,
+                );
+            }
+            StudioAnnotationKind::BlurMask => {
+                let mut blur_fill = pal.hover_bg;
+                blur_fill.a = 0.85;
+                fill_stroke_pill(rt, brush, ar, 4.0, blur_fill, pal.border, 1.0);
+            }
+            StudioAnnotationKind::Spotlight => {
+                fill_stroke_pill(
+                    rt,
+                    brush,
+                    ar,
+                    8.0,
+                    D2D1_COLOR_F {
+                        r: 1.0,
+                        g: 1.0,
+                        b: 1.0,
+                        a: 0.08,
+                    },
+                    col,
+                    2.0,
+                );
+            }
+            StudioAnnotationKind::HandPointer | StudioAnnotationKind::Magnifier => {
+                let mut hc = col;
+                hc.a = 0.36;
+                fill_stroke_pill(rt, brush, ar, 6.0, hc, col, 1.5);
+            }
+        }
+        if is_sel {
+            unsafe {
+                brush.SetColor(&pal.accent);
+                rt.DrawRectangle(
+                    &rect_xywh(ax0 - 3.0, ay0 - 3.0, aw + 6.0, ah + 6.0),
+                    brush,
+                    1.5,
+                    None,
+                );
+            }
+            let is_dir = matches!(
+                ann.kind,
+                StudioAnnotationKind::Arrow
+                    | StudioAnnotationKind::BoldArrow
+                    | StudioAnnotationKind::GlowLine
+                    | StudioAnnotationKind::DashedLine
+            );
+            let (hx0, hy0, hx1, hy1) = if is_dir {
+                (
+                    shell_rect.left + ann.x0 * sh_w,
+                    shell_rect.top + ann.y0 * sh_h,
+                    shell_rect.left + ann.x1 * sh_w,
+                    shell_rect.top + ann.y1 * sh_h,
+                )
+            } else {
+                (ax0 - 3.0, ay0 - 3.0, ax0 + aw + 3.0, ay0 + ah + 3.0)
+            };
+            for (hx, hy) in [(hx0, hy0), (hx1, hy1)] {
+                fill_stroke_pill(
+                    rt,
+                    brush,
+                    rect_xywh(hx - 4.5, hy - 4.5, 9.0, 9.0),
+                    4.5,
+                    rgba_u32(0xFFFFFFFF),
+                    pal.accent,
+                    1.6,
+                );
+            }
+        }
+    }
+
+    if !snap.raw_mode_preview {
+        draw_stage_cursor_and_ripples(
+            gfx,
+            rt,
+            brush,
+            rc,
+            &snap.timeline,
+            shell_rect,
+            &cam,
+            sw,
+            sh,
+            cur_ms,
+        );
+    }
+
+    if let Some(zi) = selected_zoom_idx
+        && let Some(z) = snap.timeline.zoom_segments.get(zi)
+    {
+        let fx_src = safe_clamp_f32(z.focus_x, 0.0, sw);
+        let fy_src = safe_clamp_f32(z.focus_y, 0.0, sh);
+        let u = (fx_src - cam.crop_x) / cam.crop_w.max(1.0);
+        let v = (fy_src - cam.crop_y) / cam.crop_h.max(1.0);
+        let fx = shell_rect.left + safe_clamp_f32(u, 0.0, 1.0) * sh_w;
+        let fy = shell_rect.top + safe_clamp_f32(v, 0.0, 1.0) * sh_h;
+        let ret = rect_xywh(fx - 14.0, fy - 14.0, 28.0, 28.0);
+        fill_stroke_pill(
+            rt,
+            brush,
+            ret,
+            14.0,
+            D2D1_COLOR_F {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 0.18,
+            },
+            pal.accent,
+            2.0,
+        );
+        fill_pill(
+            rt,
+            brush,
+            rect_xywh(fx - 3.0, fy - 3.0, 6.0, 6.0),
+            3.0,
+            pal.accent,
+        );
+    }
+
+    if rc.watermark.enabled && !snap.raw_mode_preview {
+        draw_watermark_overlay(gfx, rt, brush, shell_rect, watermark_bmp, &rc.watermark);
+    }
+
+    unsafe { rt.PopAxisAlignedClip() };
+
+    if !snap.raw_mode_preview && rc.inset_border_width > 0.2 {
+        let mut bd_c = color_from_hex(&rc.inset_border_color_hex, 0x66FFFFFF);
+        if bd_c.a > 0.99 {
+            bd_c.a = 0.45;
+        }
+        unsafe {
+            brush.SetColor(&bd_c);
+            rt.DrawRoundedRectangle(
+                &rounded_rect(shell_rect, corner_r),
+                brush,
+                rc.inset_border_width,
+                None,
+            );
+        }
+    }
+
+    unsafe { rt.PopAxisAlignedClip() };
+}
+
+pub(crate) fn draw_watermark_overlay(
+    gfx: &SharedGraphics,
+    rt: &ID2D1RenderTarget,
+    brush: &ID2D1SolidColorBrush,
+    shell_rect: D2D_RECT_F,
+    watermark_bmp: Option<&ID2D1Bitmap>,
+    wm: &t3k_capture_record::StudioWatermarkConfig,
+) {
+    let sh_w = shell_rect.right - shell_rect.left;
+    let sh_h = shell_rect.bottom - shell_rect.top;
+    let op = safe_clamp_f32(wm.opacity, 0.05, 1.0);
+    let txt = if wm.text_template.trim().is_empty() {
+        "Tools3000 Studio"
+    } else {
+        wm.text_template.as_str()
+    };
+
+    if wm.mode == 2 {
+        let cols = 3usize;
+        let rows = 3usize;
+        for r in 0..rows {
+            for c in 0..cols {
+                let wx = shell_rect.left + ((c as f32 + 0.5) / cols as f32) * sh_w - 75.0;
+                let wy = shell_rect.top + ((r as f32 + 0.5) / rows as f32) * sh_h - 14.0;
+                draw_studio_text(
+                    gfx,
+                    rt,
+                    txt,
+                    rect_xywh(wx, wy, 150.0, 28.0),
+                    13.0,
+                    D2D1_COLOR_F {
+                        r: 1.0,
+                        g: 1.0,
+                        b: 1.0,
+                        a: op * 0.65,
+                    },
+                    TextAlign::Center,
+                    TextParaAlign::Center,
+                    TextWeight::SemiBold,
+                    false,
+                );
+            }
+        }
+        return;
+    }
+
+    let box_w = (sh_w * safe_clamp_f32(wm.scale * 0.2, 0.08, 0.45)).max(84.0);
+    let box_h = 34.0;
+    let (xr, yr) = match wm.anchor {
+        0 => (0.06, 0.06),
+        1 => (0.94, 0.06),
+        2 => (0.06, 0.94),
+        3 => (0.94, 0.94),
+        _ => (
+            safe_clamp_f32(wm.custom_norm_x, 0.04, 0.96),
+            safe_clamp_f32(wm.custom_norm_y, 0.04, 0.96),
+        ),
+    };
+    let wx = shell_rect.left + xr * (sh_w - box_w);
+    let wy = shell_rect.top + yr * (sh_h - box_h);
+    let r = rect_xywh(wx, wy, box_w, box_h);
+    if let Some(bmp) = watermark_bmp
+        && wm.mode == 0
+    {
+        unsafe {
+            rt.DrawBitmap(
+                bmp,
+                Some(&r),
+                op,
+                D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                None,
+            );
+        }
+    } else {
+        fill_pill(
+            rt,
+            brush,
+            r,
+            6.0,
+            D2D1_COLOR_F {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: op * 0.45,
+            },
+        );
+        draw_studio_text(
+            gfx,
+            rt,
+            txt,
+            r,
+            13.0,
+            D2D1_COLOR_F {
+                r: 1.0,
+                g: 1.0,
+                b: 1.0,
+                a: op,
+            },
+            TextAlign::Center,
+            TextParaAlign::Center,
+            TextWeight::SemiBold,
+            false,
+        );
+    }
+}
+
+pub(crate) fn draw_preparing_overlay(
+    gfx: &SharedGraphics,
+    rt: &ID2D1RenderTarget,
+    brush: &ID2D1SolidColorBrush,
+    pal: &StudioUiPalette,
+    stage_rect: D2D_RECT_F,
+) {
+    let i18n = OverlayI18n::global();
+    let card_w = 290.0f32.min(stage_rect.right - stage_rect.left - 32.0);
+    let card_h = 74.0;
+    let cx = stage_rect.left + (stage_rect.right - stage_rect.left - card_w) * 0.5;
+    let cy = stage_rect.top + (stage_rect.bottom - stage_rect.top - card_h) * 0.5;
+    let card = rect_xywh(cx, cy, card_w, card_h);
+    fill_stroke_pill(rt, brush, card, 12.0, pal.badge_bg, pal.border, 1.0);
+    draw_studio_text(
+        gfx,
+        rt,
+        &i18n.tr(
+            "正在准备演播室预览工作区...",
+            "Preparing Studio Workspace...",
+        ),
+        rect_xywh(cx + 14.0, cy + 12.0, card_w - 28.0, 24.0),
+        13.0,
+        pal.text_primary,
+        TextAlign::Center,
+        TextParaAlign::Center,
+        TextWeight::SemiBold,
+        false,
+    );
+    fill_pill(
+        rt,
+        brush,
+        rect_xywh(cx + 28.0, cy + 48.0, card_w - 56.0, 4.0),
+        2.0,
+        pal.track_bg,
+    );
+    fill_pill(
+        rt,
+        brush,
+        rect_xywh(cx + 28.0, cy + 48.0, (card_w - 56.0) * 0.52, 4.0),
+        2.0,
+        pal.accent,
+    );
+}
+
+struct StageCameraView {
+    zoom: f32,
+    crop_x: f32,
+    crop_y: f32,
+    crop_w: f32,
+    crop_h: f32,
+}
+
+fn smoothstep01(t: f32) -> f32 {
+    let x = safe_clamp_f32(t, 0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
+}
+
+fn evaluate_stage_camera_crop(
+    snap: &StudioPreviewSnapshot,
+    cur_ms: i64,
+    selected_zoom_idx: Option<usize>,
+) -> StageCameraView {
+    let sw_u = snap.source_width.max(16);
+    let sh_u = snap.source_height.max(16);
+    let sw = sw_u as f32;
+    let sh = sh_u as f32;
+    let rc = &snap.render_config;
+
+    if snap.raw_mode_preview || rc.zoom_mode == StudioZoomMode::None {
+        return StageCameraView {
+            zoom: 1.0,
+            crop_x: 0.0,
+            crop_y: 0.0,
+            crop_w: sw,
+            crop_h: sh,
+        };
+    }
+
+    let pacing = safe_clamp_f32(rc.zoom_pacing, 0.0, 1.0);
+    let ramp_ms = (320.0 - 150.0 * pacing).max(80.0);
+
+    let mut best_weight = 0.0f32;
+    let mut best_seg: Option<&StudioZoomSegment> = None;
+    for seg in &snap.timeline.zoom_segments {
+        if !seg.enabled {
+            continue;
+        }
+        let s = seg.start_ms as f32;
+        let e = seg.end_ms.max(seg.start_ms + 1) as f32;
+        let t = cur_ms as f32;
+        let w = if t >= s && t <= e {
+            let in_w = smoothstep01((t - s) / ramp_ms);
+            let out_w = smoothstep01((e + ramp_ms - t) / ramp_ms);
+            in_w.min(out_w).max(0.25)
+        } else if t >= s - ramp_ms && t < s {
+            smoothstep01((t - (s - ramp_ms)) / ramp_ms)
+        } else if t > e && t <= e + ramp_ms {
+            smoothstep01((e + ramp_ms - t) / ramp_ms)
+        } else {
+            0.0
+        };
+        if w > best_weight {
+            best_weight = w;
+            best_seg = Some(seg);
+        }
+    }
+
+    if best_seg.is_none()
+        && !snap.playing
+        && let Some(zi) = selected_zoom_idx
+        && let Some(seg) = snap.timeline.zoom_segments.get(zi)
+    {
+        best_seg = Some(seg);
+        best_weight = 1.0;
+    }
+
+    if let Some(seg) = best_seg
+        && best_weight > 0.005
+    {
+        let target_z = safe_clamp_f32(seg.target_zoom, 1.0, 3.0);
+        let z = 1.0 + (target_z - 1.0) * best_weight;
+        let target_fx = safe_clamp_f32(seg.focus_x, 0.0, sw);
+        let target_fy = safe_clamp_f32(seg.focus_y, 0.0, sh);
+        let cx = sw * 0.5 + (target_fx - sw * 0.5) * best_weight;
+        let cy = sh * 0.5 + (target_fy - sh * 0.5) * best_weight;
+        let cam = resolve_safe_studio_crop_rect(sw_u, sh_u, cx, cy, z);
+        return StageCameraView {
+            zoom: cam.zoom,
+            crop_x: cam.crop_x,
+            crop_y: cam.crop_y,
+            crop_w: cam.crop_w,
+            crop_h: cam.crop_h,
+        };
+    }
+
+    StageCameraView {
+        zoom: 1.0,
+        crop_x: 0.0,
+        crop_y: 0.0,
+        crop_w: sw,
+        crop_h: sh,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_stage_cursor_and_ripples(
+    gfx: &SharedGraphics,
+    rt: &ID2D1RenderTarget,
+    brush: &ID2D1SolidColorBrush,
+    rc: &StudioRenderConfig,
+    timeline: &StudioTimelineData,
+    shell_rect: D2D_RECT_F,
+    cam: &StageCameraView,
+    sw: f32,
+    sh: f32,
+    cur_ms: i64,
+) {
+    let sh_w = (shell_rect.right - shell_rect.left).max(1.0);
+    let sh_h = (shell_rect.bottom - shell_rect.top).max(1.0);
+    let scale = safe_clamp_f32(rc.cursor_scale, 0.5, 3.0);
+
+    if rc.show_click_ripple {
+        for clk in &timeline.click_events {
+            let dt = cur_ms - clk.pts_ms;
+            if !(0..=450).contains(&dt) {
+                continue;
+            }
+            let p = (dt as f32) / 450.0;
+            let u = (clk.x - cam.crop_x) / cam.crop_w.max(1.0);
+            let v = (clk.y - cam.crop_y) / cam.crop_h.max(1.0);
+            if !(-0.1..=1.1).contains(&u) || !(-0.1..=1.1).contains(&v) {
+                continue;
+            }
+            let rx = shell_rect.left + u * sh_w;
+            let ry = shell_rect.top + v * sh_h;
+            let ring_r = (7.0 + 24.0 * (1.0 - (1.0 - p).powi(2))) * scale.sqrt();
+            let mut col = if clk.is_right {
+                rgba_u32(0xFFF59E0B)
+            } else {
+                rgba_u32(0xFF38BDF8)
+            };
+            col.a = (1.0 - p) * 0.85;
+            let stroke_w = match rc.click_effect_style {
+                StudioClickEffectStyle::SoftTouch => 1.6,
+                StudioClickEffectStyle::TactileOnly => 1.2,
+                _ => 2.4,
+            };
+            let ell = D2D1_ELLIPSE {
+                point: pt(rx, ry),
+                radiusX: ring_r,
+                radiusY: ring_r,
+            };
+            unsafe {
+                brush.SetColor(&col);
+                rt.DrawEllipse(&ell, brush, stroke_w, None);
+            }
+            if rc.click_effect_style == StudioClickEffectStyle::DualRipple && p > 0.12 {
+                let inner_r = ring_r * 0.58;
+                let ell2 = D2D1_ELLIPSE {
+                    point: pt(rx, ry),
+                    radiusX: inner_r,
+                    radiusY: inner_r,
+                };
+                col.a *= 0.65;
+                unsafe {
+                    brush.SetColor(&col);
+                    rt.DrawEllipse(&ell2, brush, 1.5, None);
+                }
+            }
+        }
+    }
+
+    if let Some((cx_src, cy_src, kind)) =
+        sample_cursor_position(&timeline.cursor_samples, cur_ms, sw, sh)
+        && kind != StudioCursorKind::Hidden
+    {
+        let u = (cx_src - cam.crop_x) / cam.crop_w.max(1.0);
+        let v = (cy_src - cam.crop_y) / cam.crop_h.max(1.0);
+        if (-0.05..=1.05).contains(&u) && (-0.05..=1.05).contains(&v) {
+            let px = shell_rect.left + u * sh_w;
+            let py = shell_rect.top + v * sh_h;
+            if rc.cursor_highlight_halo {
+                let halo_r = 16.0 * scale;
+                let ell = D2D1_ELLIPSE {
+                    point: pt(px, py),
+                    radiusX: halo_r,
+                    radiusY: halo_r,
+                };
+                unsafe {
+                    brush.SetColor(&D2D1_COLOR_F {
+                        r: 0.25,
+                        g: 0.86,
+                        b: 1.0,
+                        a: 0.26,
+                    });
+                    rt.FillEllipse(&ell, brush);
+                }
+            }
+            let sz = 13.5 * scale;
+            let p0 = pt(px, py);
+            let p1 = pt(px, py + sz * 1.15);
+            let p2 = pt(px + sz * 0.34, py + sz * 0.84);
+            let p3 = pt(px + sz * 0.82, py + sz * 0.82);
+            if let Ok(pg) = unsafe { gfx.d2d_factory.CreatePathGeometry() }
+                && let Ok(sink) = unsafe { pg.Open() }
+            {
+                unsafe {
+                    sink.BeginFigure(p0, D2D1_FIGURE_BEGIN_FILLED);
+                    sink.AddLines(&[p1, p2, p3]);
+                    sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                    if sink.Close().is_ok() {
+                        brush.SetColor(&rgba_u32(0xFFFFFFFF));
+                        rt.FillGeometry(&pg, brush, None);
+                        brush.SetColor(&rgba_u32(0xFF0F172A));
+                        rt.DrawGeometry(&pg, brush, 1.4, None);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn sample_cursor_position(
+    samples: &[StudioCursorSample],
+    pts_ms: i64,
+    sw: f32,
+    sh: f32,
+) -> Option<(f32, f32, StudioCursorKind)> {
+    if samples.is_empty() {
+        return None;
+    }
+    if pts_ms <= samples[0].pts_ms {
+        let s = samples[0];
+        return Some((
+            safe_clamp_f32(s.x, 0.0, sw),
+            safe_clamp_f32(s.y, 0.0, sh),
+            s.kind,
+        ));
+    }
+    for pair in samples.windows(2) {
+        let a = pair[0];
+        let b = pair[1];
+        if pts_ms >= a.pts_ms && pts_ms <= b.pts_ms {
+            let span = (b.pts_ms - a.pts_ms).max(1) as f32;
+            let t = safe_clamp_f32((pts_ms - a.pts_ms) as f32 / span, 0.0, 1.0);
+            let x = a.x + (b.x - a.x) * t;
+            let y = a.y + (b.y - a.y) * t;
+            return Some((
+                safe_clamp_f32(x, 0.0, sw),
+                safe_clamp_f32(y, 0.0, sh),
+                a.kind,
+            ));
+        }
+    }
+    let last = *samples.last()?;
+    Some((
+        safe_clamp_f32(last.x, 0.0, sw),
+        safe_clamp_f32(last.y, 0.0, sh),
+        last.kind,
+    ))
+}
+
+pub(crate) fn backdrop_preset_by_key(key: &str) -> &'static BackdropPreset {
+    let low = key.trim().to_ascii_lowercase();
+    if let Some(found) = BACKDROP_CATALOG.iter().find(|p| p.key == low) {
+        return found;
+    }
+    if let Some(rest) = low.strip_prefix("preset_")
+        && let Ok(idx) = rest.parse::<usize>()
+        && let Some(p) = BACKDROP_CATALOG.get(idx)
+    {
+        return p;
+    }
+    &BACKDROP_CATALOG[12]
+}

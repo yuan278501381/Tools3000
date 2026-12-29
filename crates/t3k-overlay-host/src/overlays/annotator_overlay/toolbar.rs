@@ -1,31 +1,34 @@
-//! 屏幕实时画图可拖拽微晶玻璃悬浮工具栏 (`annotator_overlay/toolbar.rs` — `Tools3000_ScreenAnnotatorToolbar`)。
+//! 屏幕实时画图可拖拽悬浮工具栏 (`annotator_overlay/toolbar.rs` — `Tools3000_ScreenAnnotatorToolbar`)。
 //!
-//! 职责边界：
-//! - 100% 接入 `shared_ui::draw_glass_capsule_d2d`、`draw_icon_pill_button_d2d`、`rtl_rect`、5 档材质、
-//!   浅/深主题、WCAG AAA 高对比度 (`>= 7.0:1`) 与 16 语种词典；
-//! - 承载 8 大标注工具 (`Pen` / `Highlighter` / `Line` / `Arrow` / `Rect` / `Ellipse` / `Text` / `Laser`) + `Eraser`、
-//!   6 色高对比色板、线宽/字号胶囊、白板/黑板/透明切换、鼠标穿透 (`F9`)、128 步撤销/重做、清空、保存/复制与退出；
-//! - 导出纯函数 `render_annotator_toolbar_scene_d2d`，供实机 HWND 与 `--snapshot-phase4` 共享。
+//! 1:1 复刻 `main:src/ui/ScreenAnnotatorTypes.h` 与 `ScreenAnnotatorOverlay.cpp::renderToolbar`：
+//! - 精确 8 大工具 (`Pen` / `Highlighter` / `Line` / `Arrow` / `Rect` / `Ellipse` / `Text` / `Eraser`) 含 `1..8` 快捷键角标；
+//! - 6 色高对比色板圆点 + 线宽/字号胶囊 + 5 动作键 (`TogglePassthrough` / `Undo` / `Redo` / `Clear` / `Close`)；
+//! - 微晶磨砂炭黑胶囊（三层柔和投影、`rgb(26,29,38,0.94) -> rgb(14,16,22,0.96)`、穿透态冰蓝高光边框 `rgb(56,189,248,0.55)`）；
+//! - 零多余下方状态胶囊与未授权按钮。
 
 use t3k_graphics::{
-    ColorF, FloatingOverlayStyle, GlassBackdropContext, RectF, RectI, ThemePalette, VectorIconId,
+    ColorF, FloatingOverlayStyle, GlassBackdropContext, PointF, RectF, RectI, ThemePalette,
+    VectorIconId,
 };
 use t3k_overlays::screen_annotator::resolve_annotator_color;
 use t3k_overlays::{ANNOTATOR_COLOR_PALETTE, AnnotatorMode, AnnotatorTool};
-use windows::Win32::Graphics::Direct2D::{D2D1_ELLIPSE, ID2D1RenderTarget};
+use windows::Win32::Graphics::Direct2D::Common::D2D1_GRADIENT_STOP;
+use windows::Win32::Graphics::Direct2D::{
+    D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
+    ID2D1RenderTarget,
+};
 use windows_numerics::Vector2;
 
-use crate::native_win::{color_to_d2d, render_vector_icon_d2d};
+use crate::native_win::{color_to_d2d, rect_f_to_d2d, render_vector_icon_d2d};
 use crate::overlay_i18n::OverlayI18n;
 use crate::overlays::annotator_overlay::render::AnnotatorBoardMode;
 use crate::overlays::shared_ui::{
-    IconPillButtonParams, draw_badge_pill_d2d, draw_ellipse, draw_glass_capsule_d2d,
-    draw_icon_pill_button_d2d, draw_line, fill_ellipse, fill_rounded_rect, overlay_text_format,
-    draw_dwrite_text, rtl_rect,
+    draw_dwrite_text, draw_ellipse, draw_line, draw_rounded_rect, fill_ellipse, fill_rounded_rect,
+    overlay_text_format, rtl_rect,
 };
-use crate::render::d2d::{SharedGraphics, TextAlign, TextParaAlign, TextWeight};
+use crate::render::d2d::{SharedGraphics, TextAlign, TextParaAlign, TextWeight, rounded_rect};
 
-/// 工具栏可交互项枚举。
+/// 工具栏可交互项枚举（1:1 对齐 `main:ScreenAnnotatorTypes.h::ToolbarItemKind`）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ToolbarItemKind {
     #[default]
@@ -38,7 +41,6 @@ pub enum ToolbarItemKind {
     ToolRect,
     ToolEllipse,
     ToolText,
-    ToolLaser,
     ToolEraser,
     Color0,
     Color1,
@@ -47,35 +49,30 @@ pub enum ToolbarItemKind {
     Color4,
     Color5,
     StrokeWidthBadge,
-    BoardModeToggle,
     TogglePassthrough,
     Undo,
     Redo,
     Clear,
-    SaveCopy,
     Close,
 }
 
-/// 跨 DPI / RTL 工具栏几何布局快照。
+/// 跨 DPI / RTL 工具栏几何布局快照（1:1 对齐 `main:AnnotatorToolbarLayout`）。
 #[derive(Debug, Clone, Default)]
 pub struct AnnotatorToolbarLayout {
     pub window_width: i32,
     pub window_height: i32,
     pub corner_radius: f32,
     pub capsule_rect: RectF,
-    pub status_pill_rect: RectF,
     pub grip_rect: RectF,
-    pub tool_rects: [RectF; 9],
+    pub tool_rects: [RectF; 8],
     pub color_rects: [RectF; 6],
     pub width_badge_rect: RectF,
-    pub board_mode_rect: RectF,
     pub passthrough_rect: RectF,
     pub undo_rect: RectF,
     pub redo_rect: RectF,
     pub clear_rect: RectF,
-    pub save_rect: RectF,
     pub close_rect: RectF,
-    pub divider_xs: [f32; 4],
+    pub divider_xs: [f32; 3],
 }
 
 /// 渲染悬浮工具栏所需完整只读状态。
@@ -88,6 +85,7 @@ pub struct AnnotatorToolbarRenderState {
     pub stroke_width: f32,
     pub font_size: f32,
     pub is_editing_text: bool,
+    #[allow(dead_code)]
     pub board_mode: AnnotatorBoardMode,
     pub can_undo: bool,
     pub can_redo: bool,
@@ -95,10 +93,12 @@ pub struct AnnotatorToolbarRenderState {
     pub hovered: ToolbarItemKind,
     pub pressed: ToolbarItemKind,
     pub dpi_scale: f32,
+    #[allow(dead_code)]
     pub show_status_pill: bool,
 }
 
 /// 返回本地化工具名称（严格对齐 `SPEC.md` §4.2 键名）。
+#[allow(dead_code)]
 pub fn tool_localized_name(tool: AnnotatorTool, laser_active: bool, i18n: &OverlayI18n) -> String {
     if laser_active {
         return i18n.tr("激光笔", "Laser");
@@ -115,6 +115,7 @@ pub fn tool_localized_name(tool: AnnotatorTool, laser_active: bool, i18n: &Overl
     }
 }
 
+#[allow(dead_code)]
 pub fn mode_localized_name(mode: AnnotatorMode, i18n: &OverlayI18n) -> String {
     match mode {
         AnnotatorMode::Passthrough => i18n.tr("鼠标穿透 (F9)", "Passthrough (F9)"),
@@ -122,19 +123,19 @@ pub fn mode_localized_name(mode: AnnotatorMode, i18n: &OverlayI18n) -> String {
     }
 }
 
-/// 求解跨 DPI / RTL 对齐的悬浮工具栏矩形布局。
+/// 求解跨 DPI / RTL 对齐的悬浮工具栏矩形布局（1:1 复刻 `main:ScreenAnnotatorTypes.h::computeAnnotatorToolbarLayout`）。
 pub fn compute_annotator_toolbar_layout(dpi_scale: f32, is_rtl: bool) -> AnnotatorToolbarLayout {
     let s = dpi_scale.clamp(0.75, 4.0);
-    let outer_margin = 12.0 * s;
+    let outer_margin = 10.0 * s;
     let pad_x = 10.0 * s;
-    let cap_h = 46.0 * s;
+    let cap_h = 44.0 * s;
     let btn_sz = 30.0 * s;
-    let btn_gap = 4.0 * s;
+    let btn_gap = 3.0 * s;
     let color_sz = 22.0 * s;
     let color_gap = 4.0 * s;
-    let grip_w = 16.0 * s;
-    let width_badge_w = 44.0 * s;
-    let div_gap = 12.0 * s;
+    let grip_w = 14.0 * s;
+    let width_badge_w = 40.0 * s;
+    let div_gap = 11.0 * s;
 
     let mut x = outer_margin + pad_x;
     let top_y = outer_margin;
@@ -142,12 +143,12 @@ pub fn compute_annotator_toolbar_layout(dpi_scale: f32, is_rtl: bool) -> Annotat
     let color_y = top_y + (cap_h - color_sz) * 0.5;
 
     let grip_ltr = RectF::from_xywh(x, btn_y, grip_w, btn_sz);
-    x += grip_w + 5.0 * s;
+    x += grip_w + 4.0 * s;
 
-    let mut tools_ltr = [RectF::default(); 9];
+    let mut tools_ltr = [RectF::default(); 8];
     for (i, slot) in tools_ltr.iter_mut().enumerate() {
         *slot = RectF::from_xywh(x, btn_y, btn_sz, btn_sz);
-        x += btn_sz + if i + 1 < 9 { btn_gap } else { 0.0 };
+        x += btn_sz + if i + 1 < 8 { btn_gap } else { 0.0 };
     }
 
     let div0_ltr = x + div_gap * 0.5;
@@ -168,33 +169,20 @@ pub fn compute_annotator_toolbar_layout(dpi_scale: f32, is_rtl: bool) -> Annotat
     let div2_ltr = x + div_gap * 0.5;
     x += div_gap;
 
-    let board_ltr = RectF::from_xywh(x, btn_y, btn_sz, btn_sz);
-    x += btn_sz + btn_gap;
     let passthrough_ltr = RectF::from_xywh(x, btn_y, btn_sz, btn_sz);
-    x += btn_sz;
-
-    let div3_ltr = x + div_gap * 0.5;
-    x += div_gap;
-
+    x += btn_sz + btn_gap;
     let undo_ltr = RectF::from_xywh(x, btn_y, btn_sz, btn_sz);
     x += btn_sz + btn_gap;
     let redo_ltr = RectF::from_xywh(x, btn_y, btn_sz, btn_sz);
     x += btn_sz + btn_gap;
     let clear_ltr = RectF::from_xywh(x, btn_y, btn_sz, btn_sz);
     x += btn_sz + btn_gap;
-    let save_ltr = RectF::from_xywh(x, btn_y, btn_sz, btn_sz);
-    x += btn_sz + btn_gap;
     let close_ltr = RectF::from_xywh(x, btn_y, btn_sz, btn_sz);
     x += btn_sz + pad_x;
 
     let capsule_rect = RectF::new(outer_margin, top_y, x, top_y + cap_h);
     let win_w = (capsule_rect.right + outer_margin).ceil() as i32;
-    let status_h = 26.0 * s;
-    let status_y = capsule_rect.bottom + 6.0 * s;
-    let status_w = (260.0 * s).min(capsule_rect.width());
-    let status_x = capsule_rect.left + (capsule_rect.width() - status_w) * 0.5;
-    let status_pill_rect = RectF::from_xywh(status_x, status_y, status_w, status_h);
-    let win_h = (status_pill_rect.bottom + outer_margin).ceil() as i32;
+    let win_h = (capsule_rect.bottom + outer_margin).ceil() as i32;
 
     let mirror = |r: RectF| rtl_rect(capsule_rect, r, is_rtl);
     let mirror_div = |dx: f32| -> f32 {
@@ -205,7 +193,7 @@ pub fn compute_annotator_toolbar_layout(dpi_scale: f32, is_rtl: bool) -> Annotat
         }
     };
 
-    let mut tool_rects = [RectF::default(); 9];
+    let mut tool_rects = [RectF::default(); 8];
     for (i, r) in tools_ltr.iter().enumerate() {
         tool_rects[i] = mirror(*r);
     }
@@ -219,23 +207,19 @@ pub fn compute_annotator_toolbar_layout(dpi_scale: f32, is_rtl: bool) -> Annotat
         window_height: win_h,
         corner_radius: 14.0 * s,
         capsule_rect,
-        status_pill_rect,
         grip_rect: mirror(grip_ltr),
         tool_rects,
         color_rects,
         width_badge_rect: mirror(width_ltr),
-        board_mode_rect: mirror(board_ltr),
         passthrough_rect: mirror(passthrough_ltr),
         undo_rect: mirror(undo_ltr),
         redo_rect: mirror(redo_ltr),
         clear_rect: mirror(clear_ltr),
-        save_rect: mirror(save_ltr),
         close_rect: mirror(close_ltr),
         divider_xs: [
             mirror_div(div0_ltr),
             mirror_div(div1_ltr),
             mirror_div(div2_ltr),
-            mirror_div(div3_ltr),
         ],
     }
 }
@@ -256,7 +240,6 @@ pub fn hit_test_toolbar_item(layout: &AnnotatorToolbarLayout, x: f32, y: f32) ->
         ToolbarItemKind::ToolRect,
         ToolbarItemKind::ToolEllipse,
         ToolbarItemKind::ToolText,
-        ToolbarItemKind::ToolLaser,
         ToolbarItemKind::ToolEraser,
     ];
     for (idx, r) in layout.tool_rects.iter().enumerate() {
@@ -280,9 +263,6 @@ pub fn hit_test_toolbar_item(layout: &AnnotatorToolbarLayout, x: f32, y: f32) ->
     if contains(layout.width_badge_rect, 0.5) {
         return ToolbarItemKind::StrokeWidthBadge;
     }
-    if contains(layout.board_mode_rect, 0.5) {
-        return ToolbarItemKind::BoardModeToggle;
-    }
     if contains(layout.passthrough_rect, 0.5) {
         return ToolbarItemKind::TogglePassthrough;
     }
@@ -294,9 +274,6 @@ pub fn hit_test_toolbar_item(layout: &AnnotatorToolbarLayout, x: f32, y: f32) ->
     }
     if contains(layout.clear_rect, 0.5) {
         return ToolbarItemKind::Clear;
-    }
-    if contains(layout.save_rect, 0.5) {
-        return ToolbarItemKind::SaveCopy;
     }
     if contains(layout.close_rect, 0.5) {
         return ToolbarItemKind::Close;
@@ -321,7 +298,7 @@ pub fn compute_default_toolbar_position(
     RectI::from_xywh(x, y, win_w, win_h)
 }
 
-/// 纯 D2D 渲染悬浮工具栏（5 档材质 + WCAG AAA + RTL + 全矢量图标 + 本地化状态胶囊）。
+/// 纯 D2D 渲染悬浮工具栏（1:1 复刻 `main:src/ui/ScreenAnnotatorOverlay.cpp::renderToolbar`）。
 #[allow(clippy::too_many_arguments)]
 pub fn render_annotator_toolbar_scene_d2d(
     gfx: &SharedGraphics,
@@ -329,9 +306,9 @@ pub fn render_annotator_toolbar_scene_d2d(
     origin: (f32, f32),
     layout: &AnnotatorToolbarLayout,
     state: &AnnotatorToolbarRenderState,
-    palette: &ThemePalette,
-    floating_style: FloatingOverlayStyle,
-    backdrop: Option<&GlassBackdropContext>,
+    _palette: &ThemePalette,
+    _floating_style: FloatingOverlayStyle,
+    _backdrop: Option<&GlassBackdropContext>,
     i18n: &OverlayI18n,
 ) {
     let s = state.dpi_scale.clamp(0.75, 4.0);
@@ -339,37 +316,84 @@ pub fn render_annotator_toolbar_scene_d2d(
     let oy = origin.1;
     let shift = |r: RectF| RectF::new(r.left + ox, r.top + oy, r.right + ox, r.bottom + oy);
     let cap = shift(layout.capsule_rect);
-
-    // 1. 微晶玻璃主胶囊底板（支持 5 档材质 + WCAG AAA 高对比度）
-    draw_glass_capsule_d2d(
-        rt,
-        cap,
-        layout.corner_radius,
-        palette,
-        floating_style,
-        backdrop,
-        true,
-    );
-
+    let rad = layout.corner_radius;
     let passthrough = state.mode == AnnotatorMode::Passthrough;
 
-    // 2. 6 点拖拽手柄
-    let grip_col = if state.hovered == ToolbarItemKind::Grip {
-        palette.primary_text
-    } else {
-        palette.muted_text
-    };
-    render_vector_icon_d2d(
-        gfx,
-        rt,
-        VectorIconId::ActionGripDots,
-        shift(layout.grip_rect).inset(1.0 * s, 5.0 * s),
-        grip_col,
-        Some(1.8 * s),
-    );
+    // 1. 三层柔和弥散外投影 + 微晶磨砂炭黑垂直渐变背景 + 穿透冰蓝/微光边框
+    for i in (1..=3).rev() {
+        let ex = (i as f32) * 1.8 * s;
+        let oy_s = (i as f32) * 1.1 * s;
+        let alpha = match i {
+            1 => 0.24,
+            2 => 0.14,
+            _ => 0.07,
+        };
+        let sr = RectF::new(
+            cap.left - ex,
+            cap.top - ex * 0.5 + oy_s,
+            cap.right + ex,
+            cap.bottom + ex + oy_s,
+        );
+        fill_rounded_rect(rt, sr, rad + ex * 0.6, ColorF::rgba(0.0, 0.0, 0.0, alpha));
+    }
 
-    // 3. 8 大工具 + 橡皮擦按钮
-    let tool_specs: [(ToolbarItemKind, VectorIconId, bool); 9] = [
+    let bg_stops = [
+        D2D1_GRADIENT_STOP {
+            position: 0.0,
+            color: color_to_d2d(ColorF::rgb_u8(26, 29, 38, 0.94)),
+        },
+        D2D1_GRADIENT_STOP {
+            position: 1.0,
+            color: color_to_d2d(ColorF::rgb_u8(14, 16, 22, 0.96)),
+        },
+    ];
+    let bg_props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+        startPoint: Vector2 { x: 0.0, y: cap.top },
+        endPoint: Vector2 {
+            x: 0.0,
+            y: cap.bottom,
+        },
+    };
+    let mut filled_bg = false;
+    unsafe {
+        if let Ok(sc) = rt.CreateGradientStopCollection(
+            &bg_stops,
+            D2D1_GAMMA_2_2,
+            D2D1_EXTEND_MODE_CLAMP,
+        ) && let Ok(brush) = rt.CreateLinearGradientBrush(&bg_props, None, &sc)
+        {
+            rt.FillRoundedRectangle(&rounded_rect(rect_f_to_d2d(cap), rad), &brush);
+            filled_bg = true;
+        }
+    }
+    if !filled_bg {
+        fill_rounded_rect(rt, cap, rad, ColorF::rgb_u8(20, 22, 30, 0.95));
+    }
+
+    let border_col = if passthrough {
+        ColorF::rgb_u8(56, 189, 248, 0.55)
+    } else {
+        ColorF::rgba(1.0, 1.0, 1.0, 0.16)
+    };
+    draw_rounded_rect(rt, cap, rad, 1.15 * s, border_col);
+
+    // 2. 左侧 6 点拖动手柄
+    let grip_r = shift(layout.grip_rect);
+    let grip_col = if state.hovered == ToolbarItemKind::Grip {
+        ColorF::rgb_u8(226, 232, 240, 0.85)
+    } else {
+        ColorF::rgb_u8(148, 163, 184, 0.45)
+    };
+    for row in -1..=1 {
+        for col in 0..=1 {
+            let gx = grip_r.center().x + if col == 0 { -2.2 } else { 2.2 } * s;
+            let gy = grip_r.center().y + (row as f32) * 4.2 * s;
+            fill_ellipse(rt, PointF::new(gx, gy), 1.15 * s, 1.15 * s, grip_col);
+        }
+    }
+
+    // 3. 8 大矢量工具按钮（1..8 快捷键角标）
+    let tool_specs: [(ToolbarItemKind, VectorIconId, bool); 8] = [
         (
             ToolbarItemKind::ToolPen,
             VectorIconId::ToolPen,
@@ -406,11 +430,6 @@ pub fn render_annotator_toolbar_scene_d2d(
             !passthrough && !state.laser_active && state.active_tool == AnnotatorTool::Text,
         ),
         (
-            ToolbarItemKind::ToolLaser,
-            VectorIconId::ToolLaser,
-            !passthrough && state.laser_active,
-        ),
-        (
             ToolbarItemKind::ToolEraser,
             VectorIconId::ToolEraser,
             !passthrough && !state.laser_active && state.active_tool == AnnotatorTool::Eraser,
@@ -420,7 +439,7 @@ pub fn render_annotator_toolbar_scene_d2d(
     let badge_fmt = overlay_text_format(
         &gfx.dwrite_factory,
         None,
-        (8.6 * s).max(8.0),
+        (8.5 * s).max(7.5),
         TextWeight::SemiBold,
         TextAlign::Trailing,
         TextParaAlign::Far,
@@ -429,54 +448,53 @@ pub fn render_annotator_toolbar_scene_d2d(
     )
     .ok();
 
-    for (idx, (kind, icon, active)) in tool_specs.iter().enumerate() {
+    for (idx, (kind, icon, selected)) in tool_specs.iter().enumerate() {
         let r = shift(layout.tool_rects[idx]);
-        draw_icon_pill_button_d2d(
-            gfx,
-            rt,
-            &IconPillButtonParams {
-                rect: r,
-                radius: 8.0 * s,
-                icon: Some(*icon),
-                hovered: state.hovered == *kind,
-                active: *active,
-                icon_size_dip: 15.5 * s,
-                stroke_override: Some(1.7 * s),
-                ..Default::default()
-            },
-            palette,
-            i18n,
-        );
-        // 1:1 极简快捷键数字角标（1~9）
+        let hovered = state.hovered == *kind;
+        let pressed = state.pressed == *kind;
+        if *selected || hovered || pressed {
+            let bg = if *selected {
+                ColorF::rgb_u8(59, 130, 246, if pressed { 0.36 } else { 0.26 })
+            } else {
+                ColorF::rgba(1.0, 1.0, 1.0, if pressed { 0.18 } else { 0.10 })
+            };
+            fill_rounded_rect(rt, r, 8.0 * s, bg);
+            if *selected {
+                draw_rounded_rect(rt, r, 8.0 * s, 1.1 * s, ColorF::rgb_u8(96, 165, 250, 0.72));
+            }
+        }
+        let icon_col = if *selected {
+            ColorF::rgb_u8(248, 250, 252, 0.98)
+        } else if hovered {
+            ColorF::rgb_u8(241, 245, 249, 0.96)
+        } else {
+            ColorF::rgb_u8(203, 213, 225, 0.88)
+        };
+        let icon_rc = r.inset(7.2 * s, 7.2 * s);
+        render_vector_icon_d2d(gfx, rt, *icon, icon_rc, icon_col, Some((1.55 * s).max(1.35)));
         if let Some(ref fmt) = badge_fmt {
             let num_str = (idx + 1).to_string();
-            let badge_rc = RectF::new(
-                r.left + 2.0 * s,
-                r.top + 2.0 * s,
-                r.right - 2.4 * s,
-                r.bottom - 1.2 * s,
-            );
-            let badge_col = if *active {
-                palette.accent_text.with_alpha(0.82)
+            let badge_rc = RectF::new(r.left, r.top, r.right - 2.2 * s, r.bottom - 1.2 * s);
+            let badge_col = if *selected {
+                ColorF::rgb_u8(147, 197, 253, 0.92)
             } else {
-                palette.muted_text.with_alpha(0.74)
+                ColorF::rgb_u8(148, 163, 184, 0.52)
             };
             draw_dwrite_text(rt, &num_str, fmt, badge_rc, badge_col);
         }
     }
 
-    // 4. 分割线
+    // 4. 分割线与 6 款高对比演示色圆点
     for &dx in &layout.divider_xs {
         draw_line(
             rt,
-            t3k_graphics::PointF::new(dx + ox, cap.top + 10.0 * s),
-            t3k_graphics::PointF::new(dx + ox, cap.bottom - 10.0 * s),
+            PointF::new(dx + ox, cap.top + 10.0 * s),
+            PointF::new(dx + ox, cap.bottom - 10.0 * s),
             1.0 * s,
-            palette.divider,
+            ColorF::rgba(1.0, 1.0, 1.0, 0.13),
         );
     }
 
-    // 5. 6 色高对比色板圆点
     for (idx, preset) in ANNOTATOR_COLOR_PALETTE.iter().enumerate() {
         let kind = match idx {
             0 => ToolbarItemKind::Color0,
@@ -492,7 +510,7 @@ pub fn render_annotator_toolbar_scene_d2d(
         let selected = state.color_hex.eq_ignore_ascii_case(preset.hex);
         let hovered = state.hovered == kind;
         let dot_r = if selected {
-            7.4 * s
+            7.2 * s
         } else if hovered {
             6.8 * s
         } else {
@@ -501,55 +519,68 @@ pub fn render_annotator_toolbar_scene_d2d(
         if selected {
             draw_ellipse(
                 rt,
-                t3k_graphics::PointF::new(cx, cy),
-                dot_r + 2.4 * s,
-                dot_r + 2.4 * s,
-                1.7 * s,
-                palette.primary_text,
+                PointF::new(cx, cy),
+                dot_r + 2.3 * s,
+                dot_r + 2.3 * s,
+                1.6 * s,
+                ColorF::rgba(1.0, 1.0, 1.0, 0.95),
             );
         }
         let col = ColorF::rgb_u8(preset.rgb[0], preset.rgb[1], preset.rgb[2], 1.0);
-        fill_ellipse(rt, t3k_graphics::PointF::new(cx, cy), dot_r, dot_r, col);
+        fill_ellipse(rt, PointF::new(cx, cy), dot_r, dot_r, col);
         if preset.rgb[0] > 230 && preset.rgb[1] > 230 && preset.rgb[2] > 230 {
             draw_ellipse(
                 rt,
-                t3k_graphics::PointF::new(cx, cy),
+                PointF::new(cx, cy),
                 dot_r,
                 dot_r,
-                0.9 * s,
-                palette.chip_border,
+                0.8 * s,
+                ColorF::rgb_u8(148, 163, 184, 0.55),
             );
         }
     }
 
-    // 6. 线宽 / 字号胶囊
+    // 5. 线宽 / 字号实时微晶指示胶囊
     {
         let wr = shift(layout.width_badge_rect);
         let is_text = state.active_tool == AnnotatorTool::Text || state.is_editing_text;
-        let bg = if state.hovered == ToolbarItemKind::StrokeWidthBadge {
-            palette.hover_bg
-        } else {
-            palette.chip_bg
-        };
+        let bg = ColorF::rgba(
+            1.0,
+            1.0,
+            1.0,
+            if state.hovered == ToolbarItemKind::StrokeWidthBadge {
+                0.14
+            } else {
+                0.07
+            },
+        );
         fill_rounded_rect(rt, wr, 8.0 * s, bg);
-        let active_col = resolve_annotator_color(&state.color_hex, 0.96);
+        let active_col = resolve_annotator_color(&state.color_hex, 0.95);
         if is_text {
-            render_vector_icon_d2d(
-                gfx,
+            let cy = wr.center().y;
+            let tx = wr.left + 9.5 * s;
+            draw_line(
                 rt,
-                VectorIconId::ToolText,
-                RectF::from_xywh(wr.left + 4.0 * s, wr.top + 8.0 * s, 14.0 * s, 14.0 * s),
+                PointF::new(tx - 3.6 * s, cy - 4.2 * s),
+                PointF::new(tx + 3.6 * s, cy - 4.2 * s),
+                1.5 * s,
                 active_col,
-                Some(1.6 * s),
+            );
+            draw_line(
+                rt,
+                PointF::new(tx, cy - 4.2 * s),
+                PointF::new(tx, cy + 4.4 * s),
+                1.5 * s,
+                active_col,
             );
         } else {
-            let pr = (state.stroke_width * 0.30).clamp(2.2, 6.2) * s;
+            let pr = (state.stroke_width * 0.32).clamp(2.0, 6.2) * s;
             if let Ok(br) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(active_col), None) } {
                 unsafe {
                     rt.FillEllipse(
                         &D2D1_ELLIPSE {
                             point: Vector2 {
-                                x: wr.left + 11.5 * s,
+                                x: wr.left + 10.5 * s,
                                 y: wr.center().y,
                             },
                             radiusX: pr,
@@ -569,7 +600,7 @@ pub fn render_annotator_toolbar_scene_d2d(
         if let Ok(fmt) = overlay_text_format(
             &gfx.dwrite_factory,
             None,
-            12.0 * s,
+            11.5 * s,
             TextWeight::SemiBold,
             TextAlign::Center,
             TextParaAlign::Center,
@@ -580,133 +611,98 @@ pub fn render_annotator_toolbar_scene_d2d(
                 rt,
                 &txt,
                 &fmt,
-                RectF::new(wr.left + 17.0 * s, wr.top, wr.right - 3.0 * s, wr.bottom),
-                palette.primary_text,
+                RectF::new(wr.left + 16.5 * s, wr.top, wr.right - 2.0 * s, wr.bottom),
+                ColorF::rgb_u8(241, 245, 249, 0.94),
             );
         }
     }
 
-    // 7. 白板/黑板/透明幕布切换 + 穿透模式 (F9)
-    let board_icon = match state.board_mode {
-        AnnotatorBoardMode::Whiteboard => VectorIconId::ActionWhiteboard,
-        AnnotatorBoardMode::Blackboard => VectorIconId::ActionBlackboard,
-        AnnotatorBoardMode::Transparent => VectorIconId::ActionSendToBack,
-    };
-    draw_icon_pill_button_d2d(
-        gfx,
-        rt,
-        &IconPillButtonParams {
-            rect: shift(layout.board_mode_rect),
-            radius: 8.0 * s,
-            icon: Some(board_icon),
-            hovered: state.hovered == ToolbarItemKind::BoardModeToggle,
-            active: state.board_mode != AnnotatorBoardMode::Transparent,
-            icon_size_dip: 15.5 * s,
-            stroke_override: Some(1.7 * s),
-            ..Default::default()
-        },
-        palette,
-        i18n,
-    );
-
-    draw_icon_pill_button_d2d(
-        gfx,
-        rt,
-        &IconPillButtonParams {
-            rect: shift(layout.passthrough_rect),
-            radius: 8.0 * s,
-            icon: Some(VectorIconId::ActionClickThrough),
-            hovered: state.hovered == ToolbarItemKind::TogglePassthrough,
-            active: passthrough,
-            icon_size_dip: 15.5 * s,
-            stroke_override: Some(1.7 * s),
-            ..Default::default()
-        },
-        palette,
-        i18n,
-    );
-
-    // 8. 撤销 / 重做 / 清空 / 保存复制 / 退出
-    let actions: [(ToolbarItemKind, RectF, VectorIconId, bool, bool); 5] = [
+    // 6. 5 个动作按钮：穿透 / 撤销 / 重做 / 清屏 / 关闭（1:1 对齐 main）
+    let actions: [(ToolbarItemKind, RectF, VectorIconId, bool, bool, bool); 5] = [
+        (
+            ToolbarItemKind::TogglePassthrough,
+            layout.passthrough_rect,
+            VectorIconId::ActionClickThrough,
+            true,
+            passthrough,
+            false,
+        ),
         (
             ToolbarItemKind::Undo,
             layout.undo_rect,
             VectorIconId::ActionUndo,
-            !state.can_undo,
+            state.can_undo,
+            false,
             false,
         ),
         (
             ToolbarItemKind::Redo,
             layout.redo_rect,
             VectorIconId::ActionRedo,
-            !state.can_redo,
+            state.can_redo,
+            false,
             false,
         ),
         (
             ToolbarItemKind::Clear,
             layout.clear_rect,
             VectorIconId::ActionClear,
-            !state.has_strokes,
+            state.has_strokes,
+            false,
             true,
-        ),
-        (
-            ToolbarItemKind::SaveCopy,
-            layout.save_rect,
-            VectorIconId::ActionSave,
-            false,
-            false,
         ),
         (
             ToolbarItemKind::Close,
             layout.close_rect,
             VectorIconId::ActionClose,
+            true,
             false,
             true,
         ),
     ];
 
-    for (kind, rc, icon, disabled, danger) in actions {
-        draw_icon_pill_button_d2d(
-            gfx,
-            rt,
-            &IconPillButtonParams {
-                rect: shift(rc),
-                radius: 8.0 * s,
-                icon: Some(icon),
-                hovered: !disabled && state.hovered == kind,
-                active: !disabled && state.pressed == kind,
-                disabled,
-                danger,
-                icon_size_dip: 15.5 * s,
-                stroke_override: Some(1.7 * s),
-                ..Default::default()
-            },
-            palette,
-            i18n,
-        );
-    }
-
-    // 9. 下方 16 语种本地化状态微晶胶囊（显示当前激活工具与模式 + 底板状态）
-    if state.show_status_pill {
-        let tool_lbl = tool_localized_name(state.active_tool, state.laser_active, i18n);
-        let mode_lbl = if state.board_mode != AnnotatorBoardMode::Transparent {
-            state.board_mode.label(i18n)
+    for (kind, rc, icon, enabled, accent_active, danger_hover) in actions {
+        let r = shift(rc);
+        let hovered = enabled && state.hovered == kind;
+        let pressed = enabled && state.pressed == kind;
+        if accent_active {
+            fill_rounded_rect(
+                rt,
+                r,
+                8.0 * s,
+                ColorF::rgb_u8(14, 165, 233, if pressed { 0.36 } else { 0.24 }),
+            );
+            draw_rounded_rect(rt, r, 8.0 * s, 1.1 * s, ColorF::rgb_u8(56, 189, 248, 0.78));
+        } else if hovered || pressed {
+            let bg = if danger_hover {
+                ColorF::rgb_u8(239, 68, 68, if pressed { 0.34 } else { 0.22 })
+            } else {
+                ColorF::rgba(1.0, 1.0, 1.0, if pressed { 0.18 } else { 0.10 })
+            };
+            fill_rounded_rect(rt, r, 8.0 * s, bg);
+        }
+        let icon_col = if !enabled {
+            ColorF::rgb_u8(148, 163, 184, 0.32)
+        } else if accent_active {
+            ColorF::rgb_u8(125, 211, 252, 0.98)
+        } else if danger_hover && hovered {
+            ColorF::rgb_u8(252, 165, 165, 0.98)
+        } else if hovered {
+            ColorF::rgb_u8(248, 250, 252, 0.98)
         } else {
-            mode_localized_name(state.mode, i18n)
+            ColorF::rgb_u8(203, 213, 225, 0.88)
         };
-        let status_txt = i18n.tr_fmt("标注: {0} ({1})", "Annotator: {0} ({1})", &[&tool_lbl, &mode_lbl]);
-        let sr = shift(layout.status_pill_rect);
-        draw_badge_pill_d2d(
-            gfx,
-            rt,
-            sr,
-            8.0 * s,
-            &status_txt,
-            palette.panel_bg.with_alpha(0.90),
-            Some(palette.chip_border),
-            palette.secondary_text,
-            11.8 * s,
-            i18n,
-        );
+        let icon_rc = r.inset(7.2 * s, 7.2 * s);
+        render_vector_icon_d2d(gfx, rt, icon, icon_rc, icon_col, Some((1.55 * s).max(1.35)));
+        if kind == ToolbarItemKind::TogglePassthrough && passthrough {
+            draw_ellipse(
+                rt,
+                PointF::new(r.center().x + 4.8 * s, r.center().y - 4.4 * s),
+                2.1 * s,
+                2.1 * s,
+                (1.35 * s).max(1.1),
+                icon_col,
+            );
+        }
     }
 }

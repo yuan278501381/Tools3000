@@ -231,9 +231,10 @@ pub(crate) fn compute_hub_layout(
                     is_rtl,
                 );
                 cur_y += 24.0 + 14.0 + 20.0;
+                // 对齐 main:layout_hub.slint：[Icon 16 + 10] + [Slider] + [10 + Value 66 + 10] + [Switch 42]
                 lo.modal_slider_spacing = rtl_rect(
                     lo.modal_card,
-                    RectF::new(mx + pad + 26.0, cur_y, (inner_w - 26.0 - 126.0).max(60.0), 24.0),
+                    RectF::new(mx + pad + 26.0, cur_y, (inner_w - 26.0 - 134.0).max(60.0), 24.0),
                     is_rtl,
                 );
                 lo.modal_switch_spacing = rtl_rect(
@@ -950,6 +951,7 @@ fn paint_modal_dialog(
                 mc,
                 pad,
                 lo.modal_slider_zones,
+                76.0,
                 lang.text(UiKey::HubZoneCount),
                 LucideIcon::LayoutGrid,
                 &format!("{} {}", ctx.draft_zc, lang.text(UiKey::HubZoneCountUnit)),
@@ -970,6 +972,7 @@ fn paint_modal_dialog(
                 mc,
                 pad,
                 lo.modal_slider_spacing,
+                66.0,
                 lang.text(UiKey::HubSpacing),
                 LucideIcon::Spacing,
                 &format!("{} {}", ctx.draft_sp, lang.text(UiKey::HubPixels)),
@@ -999,6 +1002,7 @@ fn paint_modal_dialog(
                 mc,
                 pad,
                 lo.modal_slider_dist,
+                76.0,
                 lang.text(UiKey::HubHighlightDist),
                 LucideIcon::Distance,
                 &format!("{} {}", ctx.draft_hd, lang.text(UiKey::HubPixels)),
@@ -1147,6 +1151,7 @@ fn paint_modal_dialog(
                 mc,
                 pad,
                 lo.modal_slider_dist,
+                76.0,
                 lang.text(UiKey::HubHighlightDist),
                 LucideIcon::Distance,
                 &format!("{} {}", ctx.draft_hd, lang.text(UiKey::HubPixels)),
@@ -1529,6 +1534,7 @@ fn draw_modal_slider_row(
     modal_card: RectF,
     pad: f32,
     slider_r: RectF,
+    val_width: f32,
     label: &str,
     icon: LucideIcon,
     val_text: &str,
@@ -1551,7 +1557,7 @@ fn draw_modal_slider_row(
     );
     let val_r = rtl_rect(
         modal_card,
-        RectF::new(slider_ltr.right() + 8.0, slider_r.y, 76.0, slider_r.h),
+        RectF::new(slider_ltr.right() + 10.0, slider_r.y, val_width, slider_r.h),
         is_rtl,
     );
     draw_text(

@@ -474,7 +474,7 @@ pub fn verify_phase4_offscreen_d2d_scenes() -> Result<usize, String> {
         hovered: annotator_overlay::ToolbarItemKind::None,
         pressed: annotator_overlay::ToolbarItemKind::None,
         dpi_scale: 1.0,
-        show_status_pill: true,
+        show_status_pill: false,
     };
     let img_tb = render_d2d_offscreen_premul(
         &gfx,
@@ -509,7 +509,7 @@ pub fn verify_phase4_offscreen_d2d_scenes() -> Result<usize, String> {
         focus_progress: 1.0,
         anim_state: SpotlightAnimState::Holding,
         ui_scale: 1.0,
-        show_hint_pill: true,
+        show_hint_pill: false,
         ..Default::default()
     };
     let img_spot = render_d2d_offscreen_premul(&gfx, 480, 320, |rt| {

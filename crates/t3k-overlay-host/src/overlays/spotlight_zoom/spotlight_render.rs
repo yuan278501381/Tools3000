@@ -135,7 +135,7 @@ impl Default for SpotlightRenderScene {
             now_ms: 0,
             ripples: Vec::new(),
             trail: Vec::new(),
-            show_hint_pill: true,
+            show_hint_pill: false,
             clear_transparent: true,
         }
     }
@@ -738,18 +738,41 @@ pub fn render_spotlight_scene_ex_d2d(
                 radius
             };
             if inner_disc_r > 4.0 && sphere_alpha > 0.015 {
+                let r = accent.r;
+                let g = accent.g;
+                let b = accent.b;
+                // 1:1 复刻 main:SpotlightOverlay.cpp::ensureSphereGradientBrushesLocked 五段球体折射渐变
                 let sphere_stops = [
                     D2D1_GRADIENT_STOP {
                         position: 0.0,
-                        color: color_to_d2d(ColorF::rgba(1.0, 1.0, 1.0, 0.10 * sphere_alpha)),
+                        color: color_to_d2d(ColorF::rgba(
+                            (r * 1.35 + 0.15).min(1.0),
+                            (g * 1.35 + 0.15).min(1.0),
+                            (b * 1.35 + 0.15).min(1.0),
+                            0.28 * sphere_alpha,
+                        )),
                     },
                     D2D1_GRADIENT_STOP {
-                        position: 0.72,
-                        color: color_to_d2d(accent.with_alpha(0.04 * sphere_alpha)),
+                        position: 0.28,
+                        color: color_to_d2d(ColorF::rgba(
+                            (r * 1.15).min(1.0),
+                            (g * 1.15).min(1.0),
+                            (b * 1.15).min(1.0),
+                            0.20 * sphere_alpha,
+                        )),
                     },
                     D2D1_GRADIENT_STOP {
-                        position: 0.94,
-                        color: color_to_d2d(accent.with_alpha(0.26 * sphere_alpha)),
+                        position: 0.68,
+                        color: color_to_d2d(ColorF::rgba(r, g, b, 0.14 * sphere_alpha)),
+                    },
+                    D2D1_GRADIENT_STOP {
+                        position: 0.92,
+                        color: color_to_d2d(ColorF::rgba(
+                            r * 0.65,
+                            g * 0.65,
+                            b * 0.65,
+                            0.16 * sphere_alpha,
+                        )),
                     },
                     D2D1_GRADIENT_STOP {
                         position: 1.0,
@@ -782,10 +805,20 @@ pub fn render_spotlight_scene_ex_d2d(
                     }
                 }
                 if !is_fade_out || sphere_alpha > 0.12 {
+                    // 1:1 复刻 main 三段底部环境反射弧光渐变（无外圈硬边描线）
                     let bounce_stops = [
                         D2D1_GRADIENT_STOP {
                             position: 0.0,
-                            color: color_to_d2d(accent.with_alpha(0.14 * sphere_alpha)),
+                            color: color_to_d2d(ColorF::rgba(
+                                (r * 1.15).min(1.0),
+                                (g * 1.15).min(1.0),
+                                (b * 1.15).min(1.0),
+                                0.12 * sphere_alpha,
+                            )),
+                        },
+                        D2D1_GRADIENT_STOP {
+                            position: 0.60,
+                            color: color_to_d2d(ColorF::rgba(r, g, b, 0.06 * sphere_alpha)),
                         },
                         D2D1_GRADIENT_STOP {
                             position: 1.0,
@@ -821,17 +854,6 @@ pub fn render_spotlight_scene_ex_d2d(
                         }
                     }
                 }
-                draw_safe_circle_stroke(
-                    rt,
-                    cx,
-                    cy,
-                    radius,
-                    1.6 * s,
-                    accent.with_alpha(0.84 * sphere_alpha),
-                    w,
-                    h,
-                    max_corner_dist,
-                );
             }
 
             // 1.3 退场扩张双层水波环

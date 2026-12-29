@@ -200,12 +200,15 @@ fn annotator_inline_text_editor_and_offscreen_d2d_render_all_tools_and_materials
     assert_eq!((canvas_img.width(), canvas_img.height()), (640, 400));
 
     let layout = compute_annotator_toolbar_layout(1.0, false);
+    assert_eq!(layout.tool_rects.len(), 8);
+    assert_eq!(layout.divider_xs.len(), 3);
+    assert_eq!(layout.window_height, 64);
     let hit = hit_test_toolbar_item(
         &layout,
-        layout.save_rect.center().x,
-        layout.save_rect.center().y,
+        layout.close_rect.center().x,
+        layout.close_rect.center().y,
     );
-    assert_eq!(hit, ToolbarItemKind::SaveCopy);
+    assert_eq!(hit, ToolbarItemKind::Close);
 
     let i18n = OverlayI18n::global();
     let state = AnnotatorToolbarRenderState {
@@ -223,7 +226,7 @@ fn annotator_inline_text_editor_and_offscreen_d2d_render_all_tools_and_materials
         hovered: ToolbarItemKind::ToolArrow,
         pressed: ToolbarItemKind::None,
         dpi_scale: 1.0,
-        show_status_pill: true,
+        show_status_pill: false,
     };
     let tb_img = render_d2d_offscreen_premul(
         &gfx,

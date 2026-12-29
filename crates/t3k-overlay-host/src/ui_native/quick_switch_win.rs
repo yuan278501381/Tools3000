@@ -112,6 +112,7 @@ pub struct QuickSwitchNativeWindow {
     bitmap_epoch: u64,
     row_bitmaps: Vec<Option<ID2D1Bitmap>>,
     selected_bitmap: Option<ID2D1Bitmap>,
+    suppress_next_char: Option<u16>,
 }
 
 impl QuickSwitchNativeWindow {
@@ -160,6 +161,7 @@ impl QuickSwitchNativeWindow {
                 bitmap_epoch: 0,
                 row_bitmaps: Vec::new(),
                 selected_bitmap: None,
+                suppress_next_char: None,
             });
             newly_created = true;
         }
@@ -552,6 +554,7 @@ impl QuickSwitchNativeWindow {
     }
 
     fn handle_keydown(&mut self, vk: u16) -> bool {
+        self.suppress_next_char = None;
         let shift = unsafe { (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0 };
         let ctrl = unsafe { (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0 };
         let alt = unsafe { (GetKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0 };
@@ -575,6 +578,7 @@ impl QuickSwitchNativeWindow {
                 return true;
             }
             x if x == VK_SPACE.0 && (filter_empty || alt) => {
+                self.suppress_next_char = Some(b' ' as u16);
                 push_ui_event(SlintUiEvent::QsKeyCommand { key: "space".into(), shift });
                 return true;
             }
@@ -639,10 +643,19 @@ impl QuickSwitchNativeWindow {
             }
         }
 
-        if (0x31..=0x39).contains(&vk) && (filter_empty || alt || ctrl) {
-            let digit = (vk - 0x30) as u8;
+        let digit = if (0x31..=0x39).contains(&vk) {
+            Some((vk - 0x30) as u8)
+        } else if (0x61..=0x69).contains(&vk) {
+            Some((vk - 0x60) as u8)
+        } else {
+            None
+        };
+        if let Some(d) = digit
+            && (filter_empty || alt || ctrl)
+        {
+            self.suppress_next_char = Some((b'0' + d) as u16);
             push_ui_event(SlintUiEvent::QsKeyCommand {
-                key: format!("digit_{digit}"),
+                key: format!("digit_{d}"),
                 shift,
             });
             return true;
@@ -1110,6 +1123,9 @@ unsafe extern "system" fn qs_wnd_proc(
                     let changed = QS_SLOT.with(|c| {
                         if let Ok(mut opt) = c.try_borrow_mut()
                             && let Some(win) = opt.as_mut() {
+                                if win.suppress_next_char.take() == Some(ch) {
+                                    return false;
+                                }
                                 if ch == b' ' as u16 && win.input.text.is_empty() {
                                     return false;
                                 }

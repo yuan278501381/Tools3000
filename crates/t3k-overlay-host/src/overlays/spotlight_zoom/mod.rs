@@ -219,7 +219,7 @@ impl Default for SpotlightZoomHostOverlay {
             rich_ripples: Vec::new(),
             rich_trail: Vec::new(),
             last_tick_ms: 0,
-            show_hint_pill: true,
+            show_hint_pill: false,
             settings_color_spec: "auto".to_string(),
             hotkey_paused: false,
             cinema_zoom_active: false,

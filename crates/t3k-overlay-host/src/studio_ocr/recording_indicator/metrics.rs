@@ -476,7 +476,10 @@ pub struct BarLayoutInput<'a> {
     pub _marker: &'a str,
 }
 
-/// 计算录制中/倒计时/暂停态完整自适应水平布局（含左侧 6 点抓手、音轨电平、画笔标注、按键回显与迷你折叠按钮）。
+/// 计算录制中/倒计时/暂停态自适应水平布局（1:1 复刻 `main:RecordingIndicator.cpp::computeRecordingBarLayout`）：
+/// - 整条非按钮区域均可拖拽，移除未授权的 6 点抓手与未授权额外按钮（画笔/按键回显/迷你折叠）；
+/// - 呼吸红点居中于 `(16, h/2)`，暂停时 `PAUSED` 原地替代红点保持计时器零位移；
+/// - 动作区仅保留 `[可选系统声, 可选麦] | [可选置底, 快捷键(...), 快照, 暂停, 停止]`。
 pub fn compute_recording_bar_layout(input: &BarLayoutInput<'_>) -> RecordingBarLayout {
     let h = INDICATOR_HEIGHT as f32;
     let btn_sz = BTN_SIZE as f32;
@@ -486,22 +489,24 @@ pub fn compute_recording_bar_layout(input: &BarLayoutInput<'_>) -> RecordingBarL
         ..Default::default()
     };
 
-    // 左侧 6 点微晶拖拽手柄 [6 .. 22]
-    out.grip_rect = RectF::new(6.0, 6.0, 22.0, h - 6.0);
-    // 呼吸圆点位于抓手右侧
-    out.dot_center = (31.0, h * 0.5);
+    out.dot_center = (16.0, h * 0.5);
 
-    let status_left = if input.status_is_paused { 27.0 } else { 44.0 };
-    let status_right = (status_left + input.status_w.max(36.0) + 12.0).max(80.0);
+    let status_left = if input.status_is_paused { 12.0 } else { 32.0 };
+    // 1:1 对齐 main：REC 与 PAUSED 保持一致右边界，暂停切换时计时器与按钮绝对不横向跳动
+    let status_right = if input.counting_down {
+        (status_left + input.status_w.max(38.0) + 6.0).max(74.0)
+    } else {
+        65.0_f32.max(17.0 + input.status_w.max(52.0))
+    };
     out.status_rect = RectF::new(status_left, 0.0, status_right, h);
 
     let time_left = out.status_rect.right + 6.0;
-    let time_w = (input.time_w + 6.0).max(62.0);
+    let time_w = (input.time_w + 6.0).max(64.0);
     out.time_rect = RectF::new(time_left, 0.0, time_left + time_w, h);
     out.sep_primary_x = Some(out.time_rect.right + 5.5);
 
     let res_left = out.time_rect.right + 12.0;
-    let min_res_w = if input.counting_down { 96.0 } else { 66.0 };
+    let min_res_w = if input.counting_down { 104.0 } else { 68.0 };
     let res_w = (input.res_w + 6.0).max(min_res_w);
     out.res_rect = RectF::new(res_left, 0.0, res_left + res_w, h);
 
@@ -533,33 +538,23 @@ pub fn compute_recording_bar_layout(input: &BarLayoutInput<'_>) -> RecordingBarL
         out.stop_btn = RectF::new(action_x, btn_y, action_x + btn_sz, btn_y + btn_sz);
         action_x = out.stop_btn.right;
     } else {
-        // 录制中工具组：画笔标注 + 按键回显 + [可选后台置底] + 快照 + 暂停/继续 + 停止 + 迷你折叠
-        out.annotator_btn = RectF::new(action_x, btn_y, action_x + btn_sz, btn_y + btn_sz);
-        action_x = out.annotator_btn.right + 4.0;
-
-        out.keycast_btn = RectF::new(action_x, btn_y, action_x + btn_sz, btn_y + btn_sz);
-        action_x = out.keycast_btn.right + 4.0;
-
         if input.show_send_to_back {
             let bg_w = (input.bg_label_w + 14.0).max(38.0);
             out.send_to_back_btn = RectF::new(action_x, btn_y, action_x + bg_w, btn_y + btn_sz);
-            action_x = out.send_to_back_btn.right + 4.0;
+            action_x = out.send_to_back_btn.right + 5.0;
         }
 
         out.shortcuts_btn = RectF::new(action_x, btn_y, action_x + btn_sz, btn_y + btn_sz);
-        action_x = out.shortcuts_btn.right + 4.0;
+        action_x = out.shortcuts_btn.right + 5.0;
 
         out.snapshot_btn = RectF::new(action_x, btn_y, action_x + btn_sz, btn_y + btn_sz);
-        action_x = out.snapshot_btn.right + 4.0;
+        action_x = out.snapshot_btn.right + 5.0;
 
         out.pause_btn = RectF::new(action_x, btn_y, action_x + btn_sz, btn_y + btn_sz);
-        action_x = out.pause_btn.right + 4.0;
+        action_x = out.pause_btn.right + 5.0;
 
         out.stop_btn = RectF::new(action_x, btn_y, action_x + btn_sz, btn_y + btn_sz);
-        action_x = out.stop_btn.right + 4.0;
-
-        out.mini_toggle_btn = RectF::new(action_x, btn_y, action_x + 22.0, btn_y + btn_sz);
-        action_x = out.mini_toggle_btn.right;
+        action_x = out.stop_btn.right;
     }
 
     out.total_logical_width = INDICATOR_MIN_WIDTH.max((action_x + 6.0).ceil() as i32);
@@ -649,12 +644,11 @@ pub fn compute_completed_bar_layout(is_gif: bool, rtl: bool) -> RecordingBarLayo
     };
 
     let mut out = RecordingBarLayout {
-        grip_rect: RectF::new(6.0, 6.0, 20.0, h - 6.0),
-        dot_center: (28.0, h * 0.5),
-        status_rect: RectF::new(40.0, 0.0, 96.0, h),
-        time_rect: RectF::new(100.0, 0.0, 168.0, h),
-        sep_primary_x: Some(173.0),
-        secondary_text_rect: RectF::new(180.0, 0.0, (sep_action_x - 6.0).max(186.0), h),
+        dot_center: (16.0, h * 0.5),
+        status_rect: RectF::new(30.0, 0.0, 86.0, h),
+        time_rect: RectF::new(92.0, 0.0, 160.0, h),
+        sep_primary_x: Some(166.0),
+        secondary_text_rect: RectF::new(174.0, 0.0, (sep_action_x - 6.0).max(180.0), h),
         sep_action_x: Some(sep_action_x),
         pin_gif_btn,
         open_folder_btn,
@@ -866,8 +860,8 @@ mod tests {
             _marker: "",
         });
         assert!(layout.is_rtl);
-        // RTL 镜像下停止按钮移到左端，抓手移到右端
-        assert!(layout.stop_btn.left < layout.grip_rect.left);
+        // RTL 镜像下停止按钮移到左端，状态徽章移到右端
+        assert!(layout.stop_btn.left < layout.status_rect.left);
         let stop_center = (
             (layout.stop_btn.left + layout.stop_btn.right) * 0.5,
             (layout.stop_btn.top + layout.stop_btn.bottom) * 0.5,

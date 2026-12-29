@@ -171,6 +171,7 @@ pub struct WorkspaceHubNativeWindow {
     layout: WsHubLayout,
     bitmap_epoch: u64,
     row_bitmaps: Vec<Option<ID2D1Bitmap>>,
+    suppress_next_char: Option<u16>,
 }
 
 impl WorkspaceHubNativeWindow {
@@ -211,6 +212,7 @@ impl WorkspaceHubNativeWindow {
                 layout: WsHubLayout::default(),
                 bitmap_epoch: 0,
                 row_bitmaps: Vec::new(),
+                suppress_next_char: None,
             });
             newly_created = true;
         }
@@ -566,6 +568,7 @@ impl WorkspaceHubNativeWindow {
     }
 
     fn handle_keydown(&mut self, vk: u16) -> bool {
+        self.suppress_next_char = None;
         let shift = unsafe { (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0 };
         let ctrl = unsafe { (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0 };
         let alt = unsafe { (GetKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0 };
@@ -611,8 +614,17 @@ impl WorkspaceHubNativeWindow {
             push_ui_event(SlintUiEvent::WsHubTogglePin);
             return true;
         }
-        if (0x31..=0x39).contains(&vk) && (filter_empty || ctrl || alt) {
-            let d = (vk - 0x30) as u8;
+        let digit = if (0x31..=0x39).contains(&vk) {
+            Some((vk - 0x30) as u8)
+        } else if (0x61..=0x69).contains(&vk) {
+            Some((vk - 0x60) as u8)
+        } else {
+            None
+        };
+        if let Some(d) = digit
+            && (filter_empty || ctrl || alt)
+        {
+            self.suppress_next_char = Some((b'0' + d) as u16);
             push_ui_event(SlintUiEvent::WsHubKeyCommand {
                 key: format!("{d}"),
                 alt,
@@ -1100,12 +1112,17 @@ unsafe extern "system" fn ws_hub_wnd_proc(
                     let changed = WS_HUB_SLOT.with(|c| {
                         if let Ok(mut opt) = c.try_borrow_mut()
                             && let Some(win) = opt.as_mut()
-                                && win.input.handle_wm_char(ch) {
-                                    push_ui_event(SlintUiEvent::WsHubFilterChanged(
-                                        win.input.text.clone(),
-                                    ));
-                                    return true;
-                                }
+                        {
+                            if win.suppress_next_char.take() == Some(ch) {
+                                return false;
+                            }
+                            if win.input.handle_wm_char(ch) {
+                                push_ui_event(SlintUiEvent::WsHubFilterChanged(
+                                    win.input.text.clone(),
+                                ));
+                                return true;
+                            }
+                        }
                         false
                     });
                     if changed {

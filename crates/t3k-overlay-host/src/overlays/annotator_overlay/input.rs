@@ -1442,8 +1442,8 @@ fn handle_canvas_keydown(g: &mut ScreenAnnotatorHostOverlay, vk: u16) {
         0x35 | 0x65 => g.select_tool(AnnotatorTool::Rect),
         0x36 | 0x66 => g.select_tool(AnnotatorTool::Ellipse),
         0x37 | 0x67 | 0x54 => g.select_tool(AnnotatorTool::Text),
-        0x38 | 0x68 | 0x4C => g.select_laser(),
-        0x39 | 0x69 => g.select_tool(AnnotatorTool::Eraser),
+        // 1:1 对齐 main:ScreenAnnotatorTypes.h：8 键直接切换橡皮擦
+        0x38 | 0x68 => g.select_tool(AnnotatorTool::Eraser),
         // 1:1 恢复键盘一键清屏热键（E / Delete）
         0x45 | 0x2E => g.clear_strokes(),
         0x57 => {
@@ -1668,7 +1668,6 @@ pub fn handle_toolbar_click(g: &mut ScreenAnnotatorHostOverlay, item: ToolbarIte
         ToolbarItemKind::ToolRect => g.select_tool(AnnotatorTool::Rect),
         ToolbarItemKind::ToolEllipse => g.select_tool(AnnotatorTool::Ellipse),
         ToolbarItemKind::ToolText => g.select_tool(AnnotatorTool::Text),
-        ToolbarItemKind::ToolLaser => g.select_laser(),
         ToolbarItemKind::ToolEraser => g.select_tool(AnnotatorTool::Eraser),
         ToolbarItemKind::Color0 => g.set_color_hex(ANNOTATOR_COLOR_PALETTE[0].hex),
         ToolbarItemKind::Color1 => g.set_color_hex(ANNOTATOR_COLOR_PALETTE[1].hex),
@@ -1681,10 +1680,6 @@ pub fn handle_toolbar_click(g: &mut ScreenAnnotatorHostOverlay, item: ToolbarIte
             let _ = g.render_canvas();
             let _ = g.render_toolbar();
         }
-        ToolbarItemKind::BoardModeToggle => {
-            let next = g.board_mode.next();
-            g.set_board_mode(next);
-        }
         ToolbarItemKind::TogglePassthrough => {
             g.toggle_passthrough();
         }
@@ -1696,9 +1691,6 @@ pub fn handle_toolbar_click(g: &mut ScreenAnnotatorHostOverlay, item: ToolbarIte
         }
         ToolbarItemKind::Clear => {
             g.clear_strokes();
-        }
-        ToolbarItemKind::SaveCopy => {
-            let _ = g.save_and_copy_snapshot();
         }
         ToolbarItemKind::Close => {
             g.dismiss();

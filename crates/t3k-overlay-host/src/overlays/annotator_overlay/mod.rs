@@ -1603,7 +1603,7 @@ impl ScreenAnnotatorHostOverlay {
             hovered: self.toolbar_hovered,
             pressed: self.toolbar_pressed,
             dpi_scale,
-            show_status_pill: true,
+            show_status_pill: false,
         };
 
         let bq = crate::native_win::make_backdrop_query(rect, &OverlayThemeHub::global().snapshot());

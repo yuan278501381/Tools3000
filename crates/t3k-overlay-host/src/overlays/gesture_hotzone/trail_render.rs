@@ -516,14 +516,14 @@ pub fn draw_trail_geometry_v1725(
                     }
                     if !is_high_contrast
                         && let Some(glow_br) =
-                            create_solid_brush(rt, glow_color.with_alpha(0.22 * fade))
+                            create_solid_brush(rt, glow_color.scale_alpha(0.22 * fade))
                     {
                         let b: ID2D1Brush = glow_br.cast().unwrap();
                         rt.DrawGeometry(&path, &b, core_w * 1.35, round_style.as_ref());
                     }
                 } else if !is_high_contrast
                     && let Some(glow_br) =
-                        create_solid_brush(rt, glow_color.with_alpha(0.28 * fade))
+                        create_solid_brush(rt, glow_color.scale_alpha(0.28 * fade))
                 {
                     let b: ID2D1Brush = glow_br.cast().unwrap();
                     rt.DrawGeometry(&path, &b, core_w * 2.4, round_style.as_ref());
@@ -543,7 +543,7 @@ pub fn draw_trail_geometry_v1725(
                 start_pt,
                 cap_r * 2.2,
                 cap_r * 2.2,
-                glow_color.with_alpha(0.25 * fade),
+                glow_color.scale_alpha(0.25 * fade),
             );
         }
         if outline_w > 0.0 {
@@ -583,7 +583,7 @@ pub fn draw_trail_geometry_v1725(
                 p0,
                 cap_r * 2.2,
                 cap_r * 2.2,
-                glow_color.with_alpha(0.28 * fade),
+                glow_color.scale_alpha(0.28 * fade),
             );
         }
         if outline_w > 0.0 {

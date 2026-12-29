@@ -12,6 +12,7 @@ pub mod export_ui;
 pub mod input;
 mod input_actions;
 pub mod render;
+mod stage_render;
 pub mod timeline;
 pub mod video_decoder;
 

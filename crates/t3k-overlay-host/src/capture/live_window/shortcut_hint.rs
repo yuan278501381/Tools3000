@@ -523,13 +523,18 @@ fn measure_text_or_fallback(
         + 2.0
 }
 
+type MeasuredShortcutHintItem = (ShortcutHintItem, f32, f32);
+type CompactToggleSpec = (String, f32, f32);
+type CompactLayoutMetrics = (Vec<MeasuredShortcutHintItem>, Option<CompactToggleSpec>, i32, i32);
+type ExpandedLayoutMetrics = (Vec<MeasuredShortcutHintItem>, usize, f32, f32, f32, i32, i32);
+
 fn compute_compact_layout_metrics(
     gfx: Option<&SharedGraphics>,
     items: &[ShortcutHintItem],
     show_toggle: bool,
     max_work_w: f32,
     scale: f32,
-) -> (Vec<(ShortcutHintItem, f32, f32)>, Option<(String, f32, f32)>, i32, i32) {
+) -> CompactLayoutMetrics {
     let i18n = OverlayI18n::global();
     let key_font = ShortcutHintMetrics::COMPACT_KEY_FONT * scale;
     let lbl_font = ShortcutHintMetrics::COMPACT_LABEL_FONT * scale;
@@ -602,7 +607,7 @@ fn compute_expanded_layout_metrics(
     items: &[ShortcutHintItem],
     show_toggle: bool,
     scale: f32,
-) -> (Vec<(ShortcutHintItem, f32, f32)>, usize, f32, f32, f32, i32, i32) {
+) -> ExpandedLayoutMetrics {
     let key_font = ShortcutHintMetrics::BASE_KEY_FONT * scale;
     let lbl_font = ShortcutHintMetrics::BASE_LABEL_FONT * scale;
     let key_pad_x = ShortcutHintMetrics::BASE_KEY_HORIZONTAL_PADDING * scale;

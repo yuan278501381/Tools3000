@@ -188,18 +188,18 @@ pub fn parse_hex_color(raw: &str, default_alpha: f32) -> Option<RgbaColor> {
     }
 }
 
-/// 系统主题色预设映射（与全局主题色板保持一致）。
+/// 系统主题色预设映射（与 `t3k-graphics` 6 大宝石强调色板 1:1 保持一致）。
 pub fn resolve_accent_color(accent_name_or_hex: &str) -> RgbaColor {
     if let Some(c) = parse_hex_color(accent_name_or_hex, 1.0) {
         return c;
     }
     match accent_name_or_hex.trim().to_ascii_lowercase().as_str() {
-        "purple" | "violet" => RgbaColor::new(0.55, 0.36, 0.96, 1.0),
-        "green" | "emerald" => RgbaColor::new(0.06, 0.72, 0.51, 1.0),
-        "orange" | "amber" => RgbaColor::new(0.96, 0.55, 0.12, 1.0),
-        "red" | "rose" => RgbaColor::new(0.94, 0.27, 0.27, 1.0),
-        "teal" | "cyan" => RgbaColor::new(0.08, 0.72, 0.65, 1.0),
-        _ => RgbaColor::new(0.23, 0.51, 0.96, 1.0), // 默认微晶蓝 #3B82F6
+        "purple" | "violet" => RgbaColor::new(0.545, 0.361, 0.965, 1.0), // 魅紫 #8B5CF6
+        "mint" | "green" | "emerald" => RgbaColor::new(0.063, 0.725, 0.506, 1.0), // 薄荷绿 #10B981
+        "orange" | "amber" | "gold" => RgbaColor::new(0.961, 0.620, 0.043, 1.0), // 琥珀金 #F59E0B
+        "coral" | "red" | "rose" => RgbaColor::new(0.957, 0.247, 0.369, 1.0), // 暮霞珊瑚 #F43F5E
+        "teal" | "cyan" => RgbaColor::new(0.024, 0.714, 0.831, 1.0), // 冰川青 #06B6D4
+        _ => RgbaColor::new(0.231, 0.510, 0.965, 1.0), // 默认微晶蓝 #3B82F6
     }
 }
 

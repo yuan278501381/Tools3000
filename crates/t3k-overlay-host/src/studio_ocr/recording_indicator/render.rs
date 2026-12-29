@@ -137,8 +137,20 @@ fn measure_ui_text_width(gfx: Option<&SharedGraphics>, text: &str, size_dip: f32
         .unwrap_or_else(|| text.chars().count() as f32 * (size_dip * 0.58))
 }
 
+fn should_hide_indicator_in_capture(completed: bool) -> bool {
+    if completed {
+        return false;
+    }
+    let cfg = crate::native_win::load_sandbox_config();
+    cfg.get("recording")
+        .and_then(|r| r.get("hideIndicatorInCapture"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true)
+}
+
 /// 渲染穿透录制边框窗 (`Tools3000_RecordingIndicatorBorder`)：
-/// - `WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE` + `WDA_EXCLUDEFROMCAPTURE`；
+/// - `WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE` +
+///   按 `/recording/hideIndicatorInCapture` 联动 `WDA_EXCLUDEFROMCAPTURE`；
 /// - 边框画在外扩矩形外，绝不侵占录制区域内像素；支持圆角参数与录制红/暂停琥珀呼吸态。
 pub(super) fn render_border_window_locked(guard: &mut RecordingIndicator, now_ms: u64) {
     let tgt = guard.border.target_rect;
@@ -150,6 +162,7 @@ pub(super) fn render_border_window_locked(guard: &mut RecordingIndicator, now_ms
     let is_rec = matches!(guard.state, RecordState::Recording);
     let is_paused = matches!(guard.state, RecordState::Paused);
     let corner_r = guard.border_corner_radius.max(0.0);
+    let hide_from_rec = should_hide_indicator_in_capture(false);
 
     let Ok(b_hwnd) = ensure_layered_popup_window(
         &mut guard.border_hwnd_raw,
@@ -158,9 +171,9 @@ pub(super) fn render_border_window_locked(guard: &mut RecordingIndicator, now_ms
         Some(border_wnd_proc),
         IDC_ARROW,
         outer_rect,
-        true,  // WS_EX_TRANSPARENT 物理点击穿透
-        true,  // WS_EX_NOACTIVATE
-        true,  // WDA_EXCLUDEFROMCAPTURE
+        true,          // WS_EX_TRANSPARENT 物理点击穿透
+        true,          // WS_EX_NOACTIVATE
+        hide_from_rec, // 1:1 对齐 main:refreshCaptureAffinity 读取 /recording/hideIndicatorInCapture
         0,
     ) else {
         return;
@@ -250,11 +263,11 @@ pub(super) fn sync_and_render_bar_window_locked(guard: &mut RecordingIndicator, 
     } else if guard.completed {
         i18n.tr("已保存", "SAVED")
     } else if counting_down {
-        i18n.tr("就绪", "Ready")
+        "READY".to_string()
     } else if is_paused {
-        i18n.tr("已暂停", "Paused")
+        "PAUSED".to_string()
     } else {
-        i18n.tr("录屏", "Recording")
+        "REC".to_string()
     };
 
     let frame_txt = if counting_down || guard.saving || guard.completed {
@@ -403,6 +416,7 @@ pub(super) fn sync_and_render_bar_window_locked(guard: &mut RecordingIndicator, 
         panel_scr.bottom + pad_b_phys,
     );
 
+    let hide_from_rec = should_hide_indicator_in_capture(guard.completed);
     let Ok(bar_hwnd) = ensure_layered_popup_window(
         &mut guard.bar_hwnd_raw,
         CLASS_RECORDING_INDICATOR,
@@ -412,7 +426,7 @@ pub(super) fn sync_and_render_bar_window_locked(guard: &mut RecordingIndicator, 
         win_rect,
         false,
         true,
-        !guard.completed,
+        hide_from_rec,
         0,
     ) else {
         return;
@@ -965,28 +979,32 @@ pub fn draw_recording_bar_scene_d2d(
         draw_separator(rt, sx, 9.0, ph - 9.0, 1.0, palette.is_dark);
     }
 
-    // 5. 右侧完整功能矢量按钮组
+    // 5. 右侧完整功能矢量按钮组（严格按 layout.is_valid() 绘制，1:1 对齐 main）
     if !params.counting_down {
-        draw_icon_action_btn(
-            gfx,
-            rt,
-            palette,
-            layout.annotator_btn,
-            VectorIconId::ActionAnnotator,
-            params.hovered_button == IndicatorButton::Annotator,
-            params.annotator_active || params.pressed_button == IndicatorButton::Annotator,
-            false,
-        );
-        draw_icon_action_btn(
-            gfx,
-            rt,
-            palette,
-            layout.keycast_btn,
-            VectorIconId::ActionKeycast,
-            params.hovered_button == IndicatorButton::Keycast,
-            params.keycast_enabled || params.pressed_button == IndicatorButton::Keycast,
-            false,
-        );
+        if layout.annotator_btn.is_valid() {
+            draw_icon_action_btn(
+                gfx,
+                rt,
+                palette,
+                layout.annotator_btn,
+                VectorIconId::ActionAnnotator,
+                params.hovered_button == IndicatorButton::Annotator,
+                params.annotator_active || params.pressed_button == IndicatorButton::Annotator,
+                false,
+            );
+        }
+        if layout.keycast_btn.is_valid() {
+            draw_icon_action_btn(
+                gfx,
+                rt,
+                palette,
+                layout.keycast_btn,
+                VectorIconId::ActionKeycast,
+                params.hovered_button == IndicatorButton::Keycast,
+                params.keycast_enabled || params.pressed_button == IndicatorButton::Keycast,
+                false,
+            );
+        }
         if layout.send_to_back_btn.is_valid() {
             let bg_hov = params.hovered_button == IndicatorButton::SendToBack;
             let bg_act = params.window_in_background

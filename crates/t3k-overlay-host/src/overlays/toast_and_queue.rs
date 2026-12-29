@@ -25,9 +25,12 @@ use t3k_overlays::{
     QuickRegionMarqueeOverlay, ToastGlassPalette, ToastOverlay, ToastStyle,
 };
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Graphics::Direct2D::Common::D2D1_GRADIENT_STOP;
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, ID2D1RenderTarget,
+    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2,
+    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, ID2D1RenderTarget,
 };
+use windows_numerics::{Matrix3x2, Vector2};
 use windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_METRICS;
 use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
@@ -47,7 +50,7 @@ use crate::native_win::{
     color_to_d2d, draw_themed_text_d2d, ensure_layered_popup_window, hide_native_window,
     make_backdrop_query, now_epoch_ms, present_layered_d2d_window,
     present_layered_glass_d2d_window, rect_f_to_d2d, release_native_presenter_for_hwnd,
-    render_vector_icon_d2d, with_overlay_gfx,
+    with_overlay_gfx,
 };
 use crate::overlay_i18n::OverlayI18n;
 use crate::overlays::shared_ui::{
@@ -134,12 +137,10 @@ impl Default for ToastSceneModel {
     }
 }
 
-/// Toast 测高与绘制统一字号单一事实源（TQ-06：消除测宽 15.5px 与绘制 12.5px 失配）。
+/// Toast 测高与绘制统一字号单一事实源（1:1 对齐 `main:ToastStyle::BaseFontSize = 15.5`）。
 #[inline]
 pub fn resolve_toast_render_font_px(dpi_scale: f32, text_scale_factor: f32) -> f32 {
-    let s = dpi_scale.clamp(0.75, 4.0);
-    let ts = text_scale_factor.clamp(1.0, 2.25);
-    (13.5 * s * ts).max(11.8)
+    ToastStyle::resolve_font_size(dpi_scale, text_scale_factor)
 }
 
 fn measure_toast_text_dwrite(
@@ -156,8 +157,8 @@ fn measure_toast_text_dwrite(
             &gfx.dwrite_factory,
             None,
             font_px,
-            TextWeight::SemiBold,
-            TextAlign::Leading,
+            TextWeight::Medium,
+            TextAlign::Center,
             TextParaAlign::Center,
             true,
             i18n,
@@ -235,7 +236,6 @@ impl ToastHostOverlay {
         let ok = self.inner.show_toast(text, now_epoch_ms(), caps);
         if ok {
             self.tone = tone;
-            let _palette = ToastGlassPalette::resolve_with_capabilities(snap.effective_dark, caps);
             let s = if self.hwnd_raw != 0 {
                 overlay_effective_scale(Some(HWND(self.hwnd_raw as *mut c_void)))
             } else {
@@ -246,10 +246,7 @@ impl ToastHostOverlay {
             };
             self.dpi_scale = s;
             let msg = self.inner.display_text();
-            let icon_overhead = 38.0 * s;
-            let max_text_w =
-                (ToastStyle::max_text_layout_width(s, work_area.width()) - icon_overhead)
-                    .max(140.0 * s);
+            let max_text_w = ToastStyle::max_text_layout_width(s, work_area.width()).max(140.0 * s);
             let (measured_w, measured_h) =
                 measure_toast_text_dwrite(msg, s, caps.text_scale_factor, max_text_w)
                     .unwrap_or_else(|| {
@@ -262,13 +259,7 @@ impl ToastHostOverlay {
                             .clamp(80.0 * s, max_text_w);
                         (est_w, (font_px * 1.45).max(20.0 * s))
                     });
-            self.rect = ToastOverlay::compute_placement(
-                work_area,
-                measured_w + icon_overhead,
-                measured_h,
-                s,
-                caps,
-            );
+            self.rect = ToastOverlay::compute_placement(work_area, measured_w, measured_h, s, caps);
             self.last_rendered_alpha = 0;
             self.last_rendered_scale_q = 0;
             let _ = self.render_toast();
@@ -320,7 +311,8 @@ impl ToastHostOverlay {
         let scale = overlay_effective_scale(Some(hwnd));
         let model = self.to_scene_model(scale);
         let alpha_byte = (self.inner.opacity().clamp(0.0, 1.0) * 255.0).round() as u8;
-        let scale_q = (self.inner.anim_scale().clamp(0.85, 1.05) * 1000.0).round() as u16;
+        let anim_scale = self.inner.anim_scale().clamp(0.85, 1.05);
+        let scale_q = (anim_scale * 1000.0).round() as u16;
         let corner = (12.0 * scale).round() as i32;
         let res = present_layered_glass_d2d_window(
             "toast_overlay",
@@ -333,7 +325,9 @@ impl ToastHostOverlay {
             |gfx, rt, palette, style, bg_ctx| {
                 let w = rect.width().max(1) as f32;
                 let h = rect.height().max(1) as f32;
-                render_toast_scene_d2d(gfx, rt, w, h, &model, palette, style, bg_ctx);
+                render_toast_scene_with_anim_d2d(
+                    gfx, rt, w, h, &model, anim_scale, palette, style, bg_ctx,
+                );
             },
         );
         if res.is_ok() {
@@ -374,7 +368,7 @@ impl ToastHostOverlay {
     }
 }
 
-/// 纯 D2D 渲染 Toast 微晶玻璃轻提示场景（供运行时与 M4 `--snapshot-phase4` 离线快拍共用）。
+/// 纯 D2D 渲染 Toast 微晶玻璃轻提示场景（1:1 复刻 `main:src/ui/ToastOverlay.cpp` 居中清透冰晶胶囊）。
 #[allow(clippy::too_many_arguments)]
 pub fn render_toast_scene_d2d(
     gfx: &SharedGraphics,
@@ -386,83 +380,233 @@ pub fn render_toast_scene_d2d(
     style: FloatingOverlayStyle,
     bg_ctx: Option<&GlassBackdropContext>,
 ) {
+    render_toast_scene_with_anim_d2d(gfx, rt, rect_w, rect_h, model, 1.0, palette, style, bg_ctx);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_toast_scene_with_anim_d2d(
+    gfx: &SharedGraphics,
+    rt: &ID2D1RenderTarget,
+    rect_w: f32,
+    rect_h: f32,
+    model: &ToastSceneModel,
+    anim_scale: f32,
+    palette: &ThemePalette,
+    _style: FloatingOverlayStyle,
+    _bg_ctx: Option<&GlassBackdropContext>,
+) {
     let s = model.scale.max(0.75);
-    let container = RectF::new(0.0, 0.0, rect_w, rect_h);
-    let margin = (ToastStyle::OUTER_MARGIN * s).min(rect_w * 0.12).min(rect_h * 0.16);
+    let margin = (ToastStyle::OUTER_MARGIN * s)
+        .min(rect_w * 0.12)
+        .min(rect_h * 0.16);
     let cap = RectF::new(
         margin,
         margin,
         (rect_w - margin).max(margin + 40.0),
         (rect_h - margin).max(margin + 24.0),
     );
-    let radius = (cap.height() * 0.5).min(14.0 * s);
-
-    draw_glass_capsule_d2d(rt, cap, radius, palette, style, bg_ctx, true);
-
-    let i18n = OverlayI18n::global();
-    let rtl = i18n.is_rtl();
-
-    let tone_color = match model.tone {
-        ToastTone::Success => ColorF::rgb_u8(22, 163, 74, 1.0),
-        ToastTone::Warning => ColorF::rgb_u8(217, 119, 6, 1.0),
-        ToastTone::Error => palette.danger_text,
-        ToastTone::Info => palette.accent,
+    let cap_w = cap.width().max(1.0);
+    let cap_h = cap.height().max(1.0);
+    let corner_radius = if cap_h <= 64.0 * s {
+        cap_h * 0.5
+    } else {
+        16.0 * s
     };
-    let badge_sz = (22.0 * s).min(cap.height() - 8.0 * s).max(16.0);
-    let pad_x = 12.0 * s;
-    let badge_raw = RectF::new(
-        cap.left + pad_x,
-        cap.top + (cap.height() - badge_sz) * 0.5,
-        cap.left + pad_x + badge_sz,
-        cap.top + (cap.height() + badge_sz) * 0.5,
-    );
-    let badge_rect = rtl_rect(container, badge_raw, rtl);
-    let badge_bg = tone_color.with_alpha(0.20);
-    fill_rounded_rect(rt, badge_rect, badge_sz * 0.5, badge_bg);
-    draw_rounded_rect(
-        rt,
-        badge_rect,
-        badge_sz * 0.5,
-        1.0,
-        tone_color.with_alpha(0.62),
-    );
-    let icon_pad = 4.0 * s;
-    let icon_rect = RectF::new(
-        badge_rect.left + icon_pad,
-        badge_rect.top + icon_pad,
-        badge_rect.right - icon_pad,
-        badge_rect.bottom - icon_pad,
-    );
-    let icon_fg = resolve_wcag_accessible_fg(tone_color, palette.panel_bg, palette);
-    render_vector_icon_d2d(gfx, rt, model.tone.icon(), icon_rect, icon_fg, None);
 
-    let text_raw = RectF::new(
-        badge_raw.right + 10.0 * s,
-        cap.top + 4.0 * s,
-        cap.right - pad_x,
-        cap.bottom - 4.0 * s,
-    );
-    let text_rect = rtl_rect(container, text_raw, rtl);
-    let ts = OverlayThemeHub::global().capabilities().text_scale_factor;
-    let font_px = resolve_toast_render_font_px(s, ts);
-    let text_fg = resolve_wcag_accessible_fg(palette.primary_text, palette.panel_bg, palette);
+    let cx = rect_w * 0.5;
+    let cy = rect_h * 0.5;
+    let sc = anim_scale.clamp(0.85, 1.05);
+    let scaled_xf = Matrix3x2 {
+        m11: sc,
+        m12: 0.0,
+        m21: 0.0,
+        m22: sc,
+        m31: cx * (1.0 - sc),
+        m32: cy * (1.0 - sc),
+    };
     unsafe {
-        rt.PushAxisAlignedClip(&rect_f_to_d2d(text_rect), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        rt.SetTransform(&scaled_xf);
+    }
+
+    let caps = OverlayThemeHub::global().capabilities();
+    let toast_pal =
+        ToastGlassPalette::for_theme(palette.is_dark, palette.is_high_contrast || caps.high_contrast);
+
+    let (active_text_col, halo_col) = if toast_pal.is_high_contrast {
+        fill_rounded_rect(rt, cap, corner_radius, toast_pal.bg_top);
+        draw_rounded_rect(
+            rt,
+            cap,
+            corner_radius,
+            ToastStyle::STROKE_WIDTH * s,
+            toast_pal.outer_contour,
+        );
+        (toast_pal.text, None)
+    } else {
+        // 1. 仅向下轻柔偏移的双层水滴微阴影（1:1 对齐 main:ToastOverlay.cpp）
+        let shadow_far = RectF::new(
+            cap.left - 2.2 * s,
+            cap.top + 0.8 * s,
+            cap.right + 2.2 * s,
+            cap.bottom + 4.4 * s,
+        );
+        fill_rounded_rect(rt, shadow_far, corner_radius + 2.2 * s, toast_pal.shadow_far);
+
+        let shadow_near = RectF::new(
+            cap.left - 0.8 * s,
+            cap.top + 0.4 * s,
+            cap.right + 0.8 * s,
+            cap.bottom + 2.2 * s,
+        );
+        fill_rounded_rect(
+            rt,
+            shadow_near,
+            corner_radius + 0.8 * s,
+            toast_pal.shadow_near,
+        );
+
+        // 2. 清透冰晶毛玻璃半透主体（垂直折射渐变）
+        let bg_rr = rounded_rect(rect_f_to_d2d(cap), corner_radius);
+        let fill_stops = [
+            D2D1_GRADIENT_STOP {
+                position: 0.0,
+                color: color_to_d2d(toast_pal.bg_top),
+            },
+            D2D1_GRADIENT_STOP {
+                position: 1.0,
+                color: color_to_d2d(toast_pal.bg_bottom),
+            },
+        ];
+        let fill_props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+            startPoint: Vector2 { x: 0.0, y: cap.top },
+            endPoint: Vector2 {
+                x: 0.0,
+                y: cap.bottom,
+            },
+        };
+        let mut filled_grad = false;
+        unsafe {
+            if let Ok(sc_col) = rt.CreateGradientStopCollection(
+                &fill_stops,
+                D2D1_GAMMA_2_2,
+                D2D1_EXTEND_MODE_CLAMP,
+            ) && let Ok(brush) = rt.CreateLinearGradientBrush(&fill_props, None, &sc_col)
+            {
+                rt.FillRoundedRectangle(&bg_rr, &brush);
+                filled_grad = true;
+            }
+        }
+        if !filled_grad {
+            fill_rounded_rect(rt, cap, corner_radius, toast_pal.bg_top);
+        }
+
+        // 3. 外侧极淡冷银分离丝（0.38*s 外扩，0.75*s 线宽）
+        let outer_off = 0.38 * s;
+        let outer_rect = RectF::new(
+            cap.left - outer_off,
+            cap.top - outer_off,
+            cap.right + outer_off,
+            cap.bottom + outer_off,
+        );
+        draw_rounded_rect(
+            rt,
+            outer_rect,
+            corner_radius + outer_off,
+            0.75 * s,
+            toast_pal.outer_contour,
+        );
+
+        // 4. 内侧纯白镜面折射内高光环（0.62*s 内缩，1.15*s 垂直渐变线宽）
+        let inner_in = 0.62 * s;
+        let inner_rect = RectF::new(
+            cap.left + inner_in,
+            cap.top + inner_in,
+            cap.right - inner_in,
+            cap.bottom - inner_in,
+        );
+        let inner_r = (corner_radius - inner_in).max(1.0);
+        let rim_stops = [
+            D2D1_GRADIENT_STOP {
+                position: 0.0,
+                color: color_to_d2d(toast_pal.inner_rim_top),
+            },
+            D2D1_GRADIENT_STOP {
+                position: 1.0,
+                color: color_to_d2d(toast_pal.inner_rim_bottom),
+            },
+        ];
+        let rim_props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+            startPoint: Vector2 {
+                x: 0.0,
+                y: inner_rect.top,
+            },
+            endPoint: Vector2 {
+                x: 0.0,
+                y: inner_rect.bottom,
+            },
+        };
+        let mut drew_rim = false;
+        unsafe {
+            if let Ok(sc_rim) = rt.CreateGradientStopCollection(
+                &rim_stops,
+                D2D1_GAMMA_2_2,
+                D2D1_EXTEND_MODE_CLAMP,
+            ) && let Ok(rim_brush) = rt.CreateLinearGradientBrush(&rim_props, None, &sc_rim)
+            {
+                rt.DrawRoundedRectangle(
+                    &rounded_rect(rect_f_to_d2d(inner_rect), inner_r),
+                    &rim_brush,
+                    1.15 * s,
+                    None,
+                );
+                drew_rim = true;
+            }
+        }
+        if !drew_rim {
+            draw_rounded_rect(rt, inner_rect, inner_r, 1.15 * s, toast_pal.inner_rim_top);
+        }
+
+        (toast_pal.text, Some(toast_pal.text_halo))
+    };
+
+    let pad_x = ToastStyle::HORIZONTAL_PADDING * s * 0.75;
+    let text_layout_w = (cap_w - pad_x * 2.0).max(1.0);
+    let text_rect = RectF::new(
+        cx - text_layout_w * 0.5,
+        cy - cap_h * 0.5,
+        cx + text_layout_w * 0.5,
+        cy + cap_h * 0.5,
+    );
+    let font_px = resolve_toast_render_font_px(s, caps.text_scale_factor);
+    let i18n = OverlayI18n::global();
+
+    unsafe {
+        rt.PushAxisAlignedClip(&rect_f_to_d2d(cap), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
     }
     if let Ok(fmt) = overlay_text_format(
         &gfx.dwrite_factory,
         None,
         font_px,
-        TextWeight::SemiBold,
-        if rtl { TextAlign::Trailing } else { TextAlign::Leading },
+        TextWeight::Medium,
+        TextAlign::Center,
         TextParaAlign::Center,
         true,
         i18n,
     ) {
-        draw_dwrite_text(rt, &model.message, &fmt, text_rect, text_fg);
+        if let Some(halo) = halo_col {
+            let halo_rect = RectF::new(
+                text_rect.left,
+                text_rect.top + 0.75 * s,
+                text_rect.right,
+                text_rect.bottom + 0.75 * s,
+            );
+            draw_dwrite_text(rt, &model.message, &fmt, halo_rect, halo);
+        }
+        draw_dwrite_text(rt, &model.message, &fmt, text_rect, active_text_col);
     }
     unsafe {
         rt.PopAxisAlignedClip();
+        rt.SetTransform(&Matrix3x2::identity());
     }
 }
 

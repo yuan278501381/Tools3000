@@ -530,7 +530,7 @@ fn generate_annotator_and_spotlight(gfx: &SharedGraphics, out_dir: &Path) -> Res
         hovered: ToolbarItemKind::ToolArrow,
         pressed: ToolbarItemKind::None,
         dpi_scale: 1.0,
-        show_status_pill: true,
+        show_status_pill: false,
     };
     let tb_img = render_d2d_offscreen_premul(gfx, tb_w, tb_h, |rt| {
         let bg_ctx = build_frosted_ctx_for_region(
