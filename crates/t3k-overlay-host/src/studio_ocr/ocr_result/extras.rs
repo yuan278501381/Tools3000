@@ -1,48 +1,45 @@
 //! OCR 独立结果窗扩展能力子模块 (`studio_ocr/ocr_result/extras.rs`)：
-//! - 最近 20 条识别历史快照队列 (`OcrHistoryEntry`) 与原生 `TrackPopupMenuW` 切换菜单；
-//! - `Text` 模式纯文本就地翻译（原/译双份可编辑文档切换）与桌面文字贴图卡片生成；
-//! - 简繁互转 (`Simp/Trad`，可撤销事务) 与净化复制 (`Clean Copy`)；
-//! - 30px 画布上下文工具条（ROI 局部重识接 `apply_roi_re_recognize` / VLM / TTS / 查词 / 复制译图 / 保存译图）；
-//! - 译图块双击内联改字重绘、二维码绿框热区点击复制、`WM_DROPFILES` 拖入本地图片识图；
-//! - 轻量正则查找引擎、窗口几何持久化与低精度引擎离线高精度引导胶囊。
+//! - 最近 20 条识别历史快照队列 (`OcrHistoryEntry`) 与支持暗色主题 + `[HH:MM]` 时间戳的 `TrackPopupMenu`；
+//! - 净化复制 (`Clean Copy`)、本地简繁对照表兜底、桌面文字贴图卡片生成；
+//! - 译图块双击内联改字自动折行重绘（同步 `translated_text` 与活动历史快照）；
+//! - 完整 `ocr.showResult` / `ocr.openResultWindow` IPC 载荷解析（含 `translatedImage` 支持）；
+//! - 统一委托 P1 RPC (`rpc_actions.rs`)、剪贴板/导出 (`clipboard_export.rs`) 与几何记忆 (`geometry.rs`)。
 
-use std::ffi::c_void;
-use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
-use serde_json::{Value, json};
-use t3k_graphics::{ColorF, ImageBuf, PixelFormat, RectF, RectI, ThemePalette};
-use t3k_logging::t3k_warn;
+use serde_json::Value;
+use t3k_graphics::{ColorF, ImageBuf, PixelFormat, RectF};
 use t3k_ocr::types::{FloatRect, OcrImage, OcrPageExtraction, OcrResult, PixelRect};
-use t3k_ocr::ui::workbench_doc::DocumentTextPos;
-use t3k_system::fs_atomic::atomic_write_str;
-use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
+use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
-use windows::Win32::UI::Shell::{DragFinish, DragQueryFileW, HDROP};
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
+use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, DestroyMenu, MF_CHECKED, MF_STRING, PostMessageW,
-    TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_TOPALIGN, TrackPopupMenu,
+    AppendMenuW, CreatePopupMenu, DestroyMenu, MF_CHECKED, MF_STRING, TPM_LEFTALIGN, TPM_NONOTIFY,
+    TPM_RETURNCMD, TPM_TOPALIGN, TrackPopupMenu,
 };
-use windows::core::PCWSTR;
+use windows::core::{PCSTR, PCWSTR};
 
-use super::{
-    FindMatchSpan, OcrResultWindow, WM_APP_OCR_ROI_DONE, WM_APP_OCR_TEXT_TRANSLATE_DONE,
-    global_ocr_result_window, workbench_pane,
+pub use super::clipboard_export::{export_document_via_worker, save_translated_image_via_worker};
+pub use super::rpc_actions::{
+    consume_pending_roi_result, consume_pending_text_translate_result, handle_drop_files,
+    run_convert_chinese_script, toggle_text_pane_translation, trigger_roi_re_recognize,
 };
+
+use super::{FindMatchSpan, OcrResultWindow, geometry};
 use crate::capture::collage_editor::decode_image_file_wic;
 use crate::capture::inplace_translate_flow::OcrLineBox;
 use crate::capture::pin_window_native::write_unicode_text_to_clipboard;
 use crate::capture::pin_windows::apply_restored_pins_from_ledger;
-use crate::ipc_client::OverlayIpcClient;
 use crate::ledger_restore::{LedgerPinRecord, LedgerRectDto, RestoredPinEntry};
 use crate::native_win::{
-    TextDrawOptions, color_to_d2d, draw_themed_text_with_options_d2d, now_epoch_ms,
-    resolve_capture_save_dir, to_wide_null, with_overlay_gfx, write_image_png_to_dir,
-    write_image_to_clipboard_dib,
+    TextDrawOptions, color_to_d2d, draw_themed_text_with_options_d2d, now_epoch_ms, to_wide_null,
+    with_overlay_gfx,
 };
 use crate::overlay_i18n::OverlayI18n;
 use crate::render::d2d::{TextAlign, TextParaAlign, TextWeight, rect_f};
 use crate::theme_sync::OverlayThemeHub;
-use crate::visual_snapshot::render_d2d_offscreen_premul;
+use crate::visual_snapshot::{composite_premul_onto, render_d2d_offscreen_premul};
 
 /// 最大保留 OCR 历史快照条数（1:1 对齐 `main` 20 条上限）。
 pub const MAX_OCR_HISTORY: usize = 20;
@@ -54,7 +51,7 @@ pub struct OcrQrCodeHit {
     pub box_rect: PixelRect,
 }
 
-/// 扩展 OCR 识别载荷（完整承载 `main` 的 7 项载荷字段防 IPC 丢弃）。
+/// 扩展 OCR 识别载荷（完整承载 `main` 的全部扩展字段，含 `translatedImage` 预渲染译图）。
 #[derive(Debug, Clone, Default)]
 pub struct OcrExtractionExtras {
     pub qr_codes: Vec<OcrQrCodeHit>,
@@ -63,12 +60,15 @@ pub struct OcrExtractionExtras {
     pub status_detail: String,
     pub initial_translation: Vec<String>,
     pub auto_open_translated: bool,
+    pub translated_image_path: String,
+    pub translated_image_base64: String,
 }
 
-/// 历史快照条目（支持一键回切查看最近 20 条图文识别记录）。
+/// 历史快照条目（支持一键回切查看最近 20 条图文识别记录，含 `[HH:MM]` 时间标签）。
 #[derive(Debug, Clone)]
 pub struct OcrHistoryEntry {
     pub timestamp_ms: u64,
+    pub timestamp_label: String,
     pub preview_title: String,
     pub active_engine: String,
     pub elapsed_ms: i64,
@@ -100,47 +100,81 @@ pub struct CanvasBarHitItem {
     pub enabled: bool,
 }
 
-/// 底栏交互按钮枚举（用于悬停高亮与光标映射）。
+/// 底栏交互按钮枚举（覆盖升级胶囊/关闭/表格三按钮/复制/导出/关闭窗）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum FooterButton {
     #[default]
     None,
     OfflineGuide,
+    OfflineGuideDismiss,
+    CopyTableTsv,
+    CopyTableMd,
+    ExportCsv,
     CopyAll,
     ExportMd,
     Close,
 }
 
-/// ROI 局部重识异步结果暂存槽。
-static PENDING_ROI_RESULTS: std::sync::OnceLock<
-    std::sync::Mutex<std::collections::HashMap<u64, (PixelRect, Vec<OcrResult>, String)>>,
-> = std::sync::OnceLock::new();
+fn format_local_hh_mm() -> String {
+    let st = unsafe { GetLocalTime() };
+    format!("{:02}:{:02}", st.wHour, st.wMinute)
+}
 
-/// 纯文本就地翻译异步结果暂存槽。
-static PENDING_TEXT_TR_RESULTS: std::sync::OnceLock<
-    std::sync::Mutex<std::collections::HashMap<(u64, u64), Result<(String, String), String>>>,
-> = std::sync::OnceLock::new();
+/// 动态调用 `uxtheme.dll` 私有序号 135 (`SetPreferredAppMode`) / 136 (`FlushMenuThemes`)
+/// 同步 Win32 原生弹出菜单深浅主题（1:1 对齐 `main:WinUtils::applyNativeMenuTheme`）。
+fn apply_native_menu_theme(is_dark: bool) {
+    if cfg!(test) {
+        return;
+    }
+    type FnSetPreferredAppMode = unsafe extern "system" fn(i32) -> i32;
+    type FnFlushMenuThemes = unsafe extern "system" fn();
+    static UX_FUNCS: OnceLock<Option<(FnSetPreferredAppMode, FnFlushMenuThemes)>> = OnceLock::new();
+    let funcs = *UX_FUNCS.get_or_init(|| unsafe {
+        let dll = to_wide_null("uxtheme.dll");
+        let hmod = GetModuleHandleW(PCWSTR(dll.as_ptr()))
+            .or_else(|_| LoadLibraryW(PCWSTR(dll.as_ptr())))
+            .ok()?;
+        let p_mode = GetProcAddress(hmod, PCSTR(135usize as *const u8))?;
+        let p_flush = GetProcAddress(hmod, PCSTR(136usize as *const u8))?;
+        Some((
+            std::mem::transmute::<unsafe extern "system" fn() -> isize, FnSetPreferredAppMode>(
+                p_mode,
+            ),
+            std::mem::transmute::<unsafe extern "system" fn() -> isize, FnFlushMenuThemes>(p_flush),
+        ))
+    });
+    if let Some((set_mode, flush)) = funcs {
+        // 2 = ForceDark, 3 = ForceLight
+        unsafe {
+            let _ = set_mode(if is_dark { 2 } else { 3 });
+            flush();
+        }
+    }
+}
 
 /// 将当前快照压入历史队列（最多保留 20 条，跳过重复空白快照）。
 pub fn push_history_snapshot(win: &mut OcrResultWindow) {
-    let preview_title = win
+    let raw_preview = win
         .ocr_lines
         .first()
-        .map(|l| l.text.trim().chars().take(28).collect::<String>())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| {
-            win.document
-                .text_utf8()
-                .lines()
-                .next()
-                .unwrap_or("")
-                .trim()
-                .chars()
-                .take(28)
-                .collect()
-        });
+        .map(|l| l.text.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| win.document.text_utf8().lines().next().unwrap_or(""));
+    let normalized: String = raw_preview
+        .chars()
+        .map(|c| if matches!(c, '\r' | '\n' | '\t') { ' ' } else { c })
+        .collect();
+    let trimmed = normalized.trim();
+    let preview_title = if trimmed.chars().count() > 26 {
+        let head: String = trimmed.chars().take(26).collect();
+        format!("{head}...")
+    } else {
+        trimmed.to_string()
+    };
+
     let entry = OcrHistoryEntry {
         timestamp_ms: now_epoch_ms(),
+        timestamp_label: format_local_hh_mm(),
         preview_title,
         active_engine: win.active_engine.clone(),
         elapsed_ms: win.elapsed_ms,
@@ -158,11 +192,14 @@ pub fn push_history_snapshot(win: &mut OcrResultWindow) {
     win.active_history_index = 0;
 }
 
-/// 弹出顶栏 `[历史 (N)]` 原生 `TrackPopupMenu` 菜单并切换至选中历史快照。
+/// 弹出顶栏 `[历史 (N)]` 原生菜单（同步暗色主题 + `[HH:MM]` 时间戳前缀，1:1 对齐 `main:1818-1836`）。
 pub fn show_history_popup_menu(hwnd: HWND, win: &mut OcrResultWindow, client_x: i32, client_y: i32) {
     if win.history_entries.is_empty() || cfg!(test) {
         return;
     }
+    let is_dark = OverlayThemeHub::global().snapshot().effective_dark;
+    apply_native_menu_theme(is_dark);
+
     let Ok(hmenu) = (unsafe { CreatePopupMenu() }) else {
         return;
     };
@@ -173,7 +210,12 @@ pub fn show_history_popup_menu(hwnd: HWND, win: &mut OcrResultWindow, client_x: 
         } else {
             item.preview_title.clone()
         };
-        let label = format!("#{}  {}  [{}]", idx + 1, title, item.active_engine);
+        let ts = if item.timestamp_label.is_empty() {
+            "--:--"
+        } else {
+            item.timestamp_label.as_str()
+        };
+        let label = format!("[{ts}] {title}");
         let wide = to_wide_null(&label);
         let flags = if idx == win.active_history_index {
             MF_STRING | MF_CHECKED
@@ -238,7 +280,7 @@ pub fn restore_history_snapshot(win: &mut OcrResultWindow, idx: usize) -> bool {
     true
 }
 
-/// 净化复制（过滤控制空白、修剪行尾空白、折叠连续多余空行）后写入剪贴板。
+/// 净化复制（过滤控制空白、修剪行尾空白、折叠连续多余空行）。
 pub fn clean_text_for_copy(raw: &str) -> String {
     let mut out_lines: Vec<String> = Vec::new();
     let mut prev_blank = false;
@@ -285,8 +327,12 @@ pub fn run_clean_copy(win: &mut OcrResultWindow) -> bool {
         return false;
     }
     let ok = write_unicode_text_to_clipboard(&cleaned);
-    let msg = if ok {
+    win.copied_succeeded = ok;
+    if ok {
         win.copied_feedback_until_ms = now_epoch_ms().saturating_add(1600);
+        win.arm_feedback_timer(1650);
+    }
+    let msg = if ok {
         i18n.tr("已净化并复制", "Cleaned & copied")
     } else {
         i18n.tr("复制失败", "Copy failed")
@@ -298,62 +344,49 @@ pub fn run_clean_copy(win: &mut OcrResultWindow) -> bool {
     ok
 }
 
-/// 常用高频简繁对照表（用于离线/无管道本地即时简繁互转，线上可由 P1 OpenCC 增强）。
+/// 离线无管道时的轻量高频简繁回退表（在线态一律优先走 P1 `translate.convertChineseScript` OpenCC 完整词库）。
 const SIMP_TRAD_PAIRS: &[(char, char)] = &[
     ('国', '國'), ('体', '體'), ('发', '發'), ('电', '電'), ('脑', '腦'), ('软', '軟'),
-    ('件', '件'), ('网', '網'), ('页', '頁'), ('面', '面'), ('图', '圖'), ('书', '書'),
-    ('写', '寫'), ('读', '讀'), ('说', '說'), ('话', '話'), ('语', '語'), ('言', '言'),
-    ('学', '學'), ('习', '習'), ('问', '問'), ('题', '題'), ('答', '答'), ('关', '關'),
-    ('闭', '閉'), ('开', '開'), ('启', '啟'), ('动', '動'), ('态', '態'), ('机', '機'),
-    ('器', '器'), ('设', '設'), ('置', '置'), ('选', '選'), ('择', '擇'), ('项', '項'),
-    ('目', '目'), ('录', '錄'), ('文', '文'), ('档', '檔'), ('夹', '夾'), ('编', '編'),
-    ('辑', '輯'), ('复', '複'), ('制', '製'), ('粘', '粘'), ('贴', '貼'), ('删', '刪'),
-    ('除', '除'), ('撤', '撤'), ('销', '銷'), ('还', '還'), ('原', '原'), ('导', '導'),
-    ('出', '出'), ('入', '入'), ('译', '譯'), ('翻', '翻'), ('简', '簡'), ('繁', '繁'),
-    ('转', '轉'), ('换', '換'), ('识', '識'), ('别', '別'), ('历', '歷'), ('史', '史'),
-    ('记', '記'), ('屏', '屏'), ('幕', '幕'), ('截', '截'), ('窗', '窗'), ('标', '標'),
-    ('注', '註'), ('画', '畫'), ('笔', '筆'), ('线', '線'), ('条', '條'), ('点', '點'),
-    ('击', '擊'), ('键', '鍵'), ('盘', '盤'), ('鼠', '鼠'), ('数', '數'), ('据', '據'),
-    ('库', '庫'), ('表', '表'), ('格', '格'), ('区', '區'), ('域', '域'), ('块', '塊'),
-    ('对', '對'), ('照', '照'), ('显', '顯'), ('示', '示'), ('隐', '隱'), ('藏', '藏'),
-    ('锁', '鎖'), ('定', '定'), ('解', '解'), ('进', '進'), ('程', '程'), ('服', '服'),
-    ('务', '務'), ('系', '系'), ('统', '統'), ('应', '應'), ('用', '用'), ('户', '戶'),
-    ('权', '權'), ('限', '限'), ('时', '時'), ('间', '間'), ('长', '長'), ('宽', '寬'),
-    ('高', '高'), ('实', '實'), ('现', '現'), ('验', '驗'), ('证', '證'), ('测', '測'),
-    ('试', '試'), ('错', '錯'), ('误', '誤'), ('警', '警'), ('告', '告'), ('确', '確'),
-    ('认', '認'), ('会', '會'), ('议', '議'), ('员', '員'), ('业', '業'), ('产', '產'),
-    ('品', '品'), ('质', '質'), ('量', '量'), ('风', '風'), ('险', '險'), ('经', '經'),
-    ('济', '濟'), ('银', '銀'), ('行', '行'), ('账', '賬'), ('号', '號'), ('码', '碼'),
-    ('密', '密'), ('钥', '鑰'), ('签', '簽'), ('名', '名'), ('联', '聯'), ('系', '係'),
-    ('电', '電'), ('邮', '郵'), ('箱', '箱'), ('车', '車'), ('站', '站'), ('飞', '飛'),
-    ('场', '場'), ('医', '醫'), ('院', '院'), ('药', '藥'), ('师', '師'), ('欢', '歡'),
-    ('迎', '迎'), ('谢', '謝'), ('请', '請'), ('让', '讓'), ('给', '給'), ('这', '這'),
-    ('个', '個'), ('们', '們'), ('为', '為'), ('与', '與'), ('从', '從'), ('来', '來'),
-    ('过', '過'), ('进', '進'), ('还', '還'), ('没', '沒'), ('无', '無'), ('万', '萬'),
-    ('亿', '億'), ('双', '雙'), ('单', '單'), ('总', '總'), ('结', '結'), ('构', '構'),
-    ('层', '層'), ('级', '級'), ('类', '類'), ('型', '型'), ('规', '規'), ('则', '則'),
-    ('范', '範'), ('围', '圍'), ('处', '處'), ('理', '理'), ('执', '執'), ('调', '調'),
-    ('优', '優'), ('化', '化'), ('稳', '穩'), ('灵', '靈'), ('敏', '敏'), ('度', '度'),
-    ('极', '極'), ('速', '速'), ('轻', '輕'), ('纯', '純'), ('净', '淨'), ('华', '華'),
-    ('东', '東'), ('广', '廣'), ('苏', '蘇'), ('汉', '漢'), ('龙', '龍'), ('马', '馬'),
-    ('鸟', '鳥'), ('鱼', '魚'), ('虫', '蟲'), ('门', '門'), ('专', '專'), ('传', '傳'),
-    ('备', '備'), ('储', '儲'), ('存', '存'), ('变', '變'), ('声', '聲'), ('听', '聽'),
-    ('视', '視'), ('频', '頻'), ('音', '音'), ('乐', '樂'), ('艺', '藝'), ('术', '術'),
-    ('环', '環'), ('境', '境'), ('节', '節'), ('约', '約'), ('资', '資'), ('源', '源'),
+    ('网', '網'), ('页', '頁'), ('图', '圖'), ('书', '書'), ('写', '寫'), ('读', '讀'),
+    ('说', '說'), ('话', '話'), ('语', '語'), ('学', '學'), ('习', '習'), ('问', '問'),
+    ('题', '題'), ('关', '關'), ('闭', '閉'), ('开', '開'), ('启', '啟'), ('动', '動'),
+    ('态', '態'), ('机', '機'), ('设', '設'), ('选', '選'), ('择', '擇'), ('项', '項'),
+    ('录', '錄'), ('档', '檔'), ('夹', '夾'), ('编', '編'), ('辑', '輯'), ('复', '複'),
+    ('制', '製'), ('贴', '貼'), ('删', '刪'), ('销', '銷'), ('还', '還'), ('导', '導'),
+    ('译', '譯'), ('简', '簡'), ('转', '轉'), ('换', '換'), ('识', '識'), ('别', '別'),
+    ('历', '歷'), ('记', '記'), ('标', '標'), ('注', '註'), ('画', '畫'), ('笔', '筆'),
+    ('线', '線'), ('条', '條'), ('点', '點'), ('击', '擊'), ('键', '鍵'), ('盘', '盤'),
+    ('数', '數'), ('据', '據'), ('库', '庫'), ('区', '區'), ('块', '塊'), ('对', '對'),
+    ('显', '顯'), ('隐', '隱'), ('锁', '鎖'), ('进', '進'), ('务', '務'), ('统', '統'),
+    ('应', '應'), ('户', '戶'), ('权', '權'), ('时', '時'), ('间', '間'), ('长', '長'),
+    ('宽', '寬'), ('实', '實'), ('现', '現'), ('验', '驗'), ('证', '證'), ('测', '測'),
+    ('试', '試'), ('错', '錯'), ('误', '誤'), ('确', '確'), ('认', '認'), ('会', '會'),
+    ('议', '議'), ('员', '員'), ('业', '業'), ('产', '產'), ('质', '質'), ('风', '風'),
+    ('险', '險'), ('经', '經'), ('济', '濟'), ('银', '銀'), ('账', '賬'), ('号', '號'),
+    ('码', '碼'), ('钥', '鑰'), ('签', '簽'), ('联', '聯'), ('邮', '郵'), ('车', '車'),
+    ('飞', '飛'), ('场', '場'), ('医', '醫'), ('药', '藥'), ('师', '師'), ('欢', '歡'),
+    ('谢', '謝'), ('请', '請'), ('让', '讓'), ('给', '給'), ('这', '這'), ('个', '個'),
+    ('们', '們'), ('为', '為'), ('与', '與'), ('从', '從'), ('来', '來'), ('过', '過'),
+    ('没', '沒'), ('无', '無'), ('万', '萬'), ('亿', '億'), ('双', '雙'), ('单', '單'),
+    ('总', '總'), ('结', '結'), ('构', '構'), ('层', '層'), ('级', '級'), ('类', '類'),
+    ('规', '規'), ('则', '則'), ('范', '範'), ('围', '圍'), ('处', '處'), ('执', '執'),
+    ('调', '調'), ('优', '優'), ('稳', '穩'), ('灵', '靈'), ('极', '極'), ('轻', '輕'),
+    ('纯', '純'), ('净', '淨'), ('华', '華'), ('东', '東'), ('广', '廣'), ('苏', '蘇'),
+    ('汉', '漢'), ('龙', '龍'), ('马', '馬'), ('鸟', '鳥'), ('鱼', '魚'), ('虫', '蟲'),
+    ('门', '門'), ('专', '專'), ('传', '傳'), ('备', '備'), ('储', '儲'), ('变', '變'),
+    ('声', '聲'), ('听', '聽'), ('视', '視'), ('频', '頻'), ('乐', '樂'), ('艺', '藝'),
+    ('术', '術'), ('环', '環'), ('节', '節'), ('约', '約'), ('资', '資'),
 ];
 
-/// 自动检测当前文本以简/繁为主并双向转换（支持离线与测试环境零外部依赖）。
 pub fn toggle_simp_trad_local(input: &str) -> (String, bool) {
     let mut simp_hits = 0usize;
     let mut trad_hits = 0usize;
     for ch in input.chars() {
         for &(s, t) in SIMP_TRAD_PAIRS {
-            if s != t {
-                if ch == s {
-                    simp_hits += 1;
-                } else if ch == t {
-                    trad_hits += 1;
-                }
+            if ch == s {
+                simp_hits += 1;
+            } else if ch == t {
+                trad_hits += 1;
             }
         }
     }
@@ -375,241 +408,6 @@ pub fn toggle_simp_trad_local(input: &str) -> (String, bool) {
         out.push(mapped);
     }
     (out, to_trad)
-}
-
-/// 在文档上执行「简繁互转」（优先走 P1 OpenCC 同步接口，回退本地对照表；全部入 Undo 撤销栈）。
-pub fn run_convert_chinese_script(win: &mut OcrResultWindow) -> bool {
-    let current = win.document.text_utf8().to_string();
-    if current.trim().is_empty() {
-        return false;
-    }
-    let i18n = OverlayI18n::global();
-    let mut converted: Option<String> = None;
-    let mut to_trad = true;
-
-    if OverlayIpcClient::global().has_pipe_session() {
-        let (_, guess_trad) = toggle_simp_trad_local(&current);
-        to_trad = guess_trad;
-        let profile = if guess_trad { "s2twp" } else { "t2s" };
-        if let Ok(resp) = OverlayIpcClient::global().call_host_rpc_sync(
-            "translate",
-            "zhConvert",
-            json!({ "text": current, "profile": profile }),
-            800,
-        ) && let Some(t) = resp
-            .get("result")
-            .or_else(|| resp.get("text"))
-            .or_else(|| resp.get("converted"))
-            .and_then(Value::as_str)
-            && !t.is_empty()
-        {
-            converted = Some(t.to_string());
-        }
-    }
-
-    let final_text = match converted {
-        Some(t) => t,
-        None => {
-            let (t, dir) = toggle_simp_trad_local(&current);
-            to_trad = dir;
-            t
-        }
-    };
-    if final_text == current {
-        win.set_transient_notice(i18n.tr("无可转换汉字", "No convertible Chinese text"), 1600);
-        return false;
-    }
-
-    let rows = win.document.rows();
-    if rows.is_empty() {
-        return false;
-    }
-    let last_r = rows.len() - 1;
-    let end_pos = DocumentTextPos::new(last_r as i32, rows[last_r].text.chars().count());
-    let out = win
-        .document
-        .insert_text(DocumentTextPos::new(0, 0), end_pos, &final_text);
-    if out.changed {
-        workbench_pane::recompute_find_matches(win);
-        let msg = if to_trad {
-            i18n.tr("已转为繁体 (Ctrl+Z 撤销)", "Converted to Traditional")
-        } else {
-            i18n.tr("已转为简体 (Ctrl+Z 撤销)", "Converted to Simplified")
-        };
-        win.set_transient_notice(msg, 1800);
-        if win.visible {
-            let _ = win.render_workbench_window();
-        }
-    }
-    out.changed
-}
-
-/// 纯文本就地翻译切换（`Text` 视图顶栏翻译 / `Split` 次级条独立译文胶囊共用，维护原/译双份可编辑文档）。
-pub fn toggle_text_pane_translation(win: &mut OcrResultWindow) {
-    let i18n = OverlayI18n::global();
-
-    // 若正在显示译文文档 -> 切回原文文档并保留用户对译文的编辑
-    if win.document.translation_pane.showing_translated {
-        let edited_trans = win.document.text_utf8().to_string();
-        win.document.translation_pane.translated_text = edited_trans;
-        let orig = win.document.translation_pane.original_snapshot.clone();
-        replace_whole_document_text(win, &orig);
-        win.document.translation_pane.showing_translated = false;
-        win.set_transient_notice(i18n.tr("已切回原文文本", "Switched to Original Text"), 1600);
-        if win.visible {
-            let _ = win.render_workbench_window();
-        }
-        return;
-    }
-
-    let cur_orig = win.document.text_utf8().to_string();
-    if cur_orig.trim().is_empty() {
-        win.set_transient_notice(i18n.tr("无可翻译文字", "No text to translate"), 1600);
-        return;
-    }
-
-    // 命中新鲜缓存直接秒切
-    if win.document.translation_pane.has_fresh_cache_for(&cur_orig) {
-        let cached_tr = win.document.translation_pane.translated_text.clone();
-        replace_whole_document_text(win, &cached_tr);
-        win.document.translation_pane.showing_translated = true;
-        win.set_transient_notice(i18n.tr("已切至译文文本", "Switched to Translated Text"), 1600);
-        if win.visible {
-            let _ = win.render_workbench_window();
-        }
-        return;
-    }
-
-    if win.document.translation_pane.in_flight {
-        return;
-    }
-    if !OverlayIpcClient::global().has_pipe_session() {
-        win.set_transient_notice(i18n.tr("翻译失败，请稍后重试", "Translation failed"), 2000);
-        if win.visible {
-            let _ = win.render_workbench_window();
-        }
-        return;
-    }
-
-    let token = win.generation_token;
-    let hwnd_raw = win.hwnd_raw;
-    let req_id = win.document.translation_pane.begin_request(cur_orig.clone());
-    let target_lang = i18n.dwrite_locale().to_string();
-    let lines: Vec<String> = cur_orig.lines().map(str::to_string).collect();
-    win.set_transient_notice(i18n.tr("正在翻译文本...", "Translating text..."), 10_000);
-    if win.visible {
-        let _ = win.render_workbench_window();
-    }
-
-    let _ = std::thread::Builder::new()
-        .name("t3k-ocr-text-tr".to_string())
-        .spawn(move || {
-            let resp = OverlayIpcClient::global().call_host_rpc_sync(
-                "overlay",
-                "translateBatch",
-                json!({
-                    "texts": lines,
-                    "sourceLang": "auto",
-                    "targetLang": target_lang,
-                }),
-                15_000,
-            );
-            let result = match resp {
-                Ok(val) => {
-                    let translated = val
-                        .get("translations")
-                        .or_else(|| val.get("results"))
-                        .and_then(Value::as_array)
-                        .map(|arr| {
-                            arr.iter()
-                                .map(|v| v.as_str().unwrap_or("").to_string())
-                                .collect::<Vec<_>>()
-                                .join("\n")
-                        })
-                        .or_else(|| val.get("text").and_then(Value::as_str).map(str::to_string))
-                        .unwrap_or_default();
-                    if translated.trim().is_empty() {
-                        Err("empty translation".to_string())
-                    } else {
-                        Ok((translated, target_lang))
-                    }
-                }
-                Err(e) => Err(e),
-            };
-            if let Ok(mut map) = PENDING_TEXT_TR_RESULTS
-                .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
-                .lock()
-            {
-                map.insert((token, req_id), result);
-            }
-            if hwnd_raw != 0 {
-                unsafe {
-                    let _ = PostMessageW(
-                        Some(HWND(hwnd_raw as *mut c_void)),
-                        WM_APP_OCR_TEXT_TRANSLATE_DONE,
-                        WPARAM(req_id as usize),
-                        LPARAM(token as isize),
-                    );
-                }
-            }
-        });
-}
-
-/// 主线程消费纯文本就地翻译异步回调。
-pub fn consume_pending_text_translate_result(
-    win: &mut OcrResultWindow,
-    req_id: u64,
-    posted_token: u64,
-) {
-    if posted_token != win.generation_token {
-        return;
-    }
-    let Some(res) = PENDING_TEXT_TR_RESULTS
-        .get()
-        .and_then(|m| m.lock().ok())
-        .and_then(|mut map| map.remove(&(posted_token, req_id)))
-    else {
-        return;
-    };
-    if !win.visible || !win.document.translation_pane.is_current_request(req_id) {
-        return;
-    }
-    let i18n = OverlayI18n::global();
-    match res {
-        Ok((translated, target_lang)) => {
-            let _ = win
-                .document
-                .translation_pane
-                .complete_request(req_id, translated.clone(), target_lang);
-            replace_whole_document_text(win, &translated);
-            win.document.translation_pane.showing_translated = true;
-            win.set_transient_notice(i18n.tr("文本翻译完成", "Text translated"), 1800);
-        }
-        Err(err) => {
-            let _ = win.document.translation_pane.fail_request(req_id);
-            t3k_warn!("OCR 纯文本翻译失败: {err}");
-            win.set_transient_notice(i18n.tr("翻译失败，请稍后重试", "Translation failed"), 2200);
-        }
-    }
-    let _ = win.render_workbench_window();
-}
-
-fn replace_whole_document_text(win: &mut OcrResultWindow, next_text: &str) {
-    let rows = win.document.rows();
-    if rows.is_empty() {
-        let _ = win
-            .document
-            .insert_text(DocumentTextPos::new(0, 0), DocumentTextPos::new(0, 0), next_text);
-    } else {
-        let last = rows.len() - 1;
-        let end = DocumentTextPos::new(last as i32, rows[last].text.chars().count());
-        let _ = win
-            .document
-            .insert_text(DocumentTextPos::new(0, 0), end, next_text);
-    }
-    win.text_scroll_y = 0.0;
-    win.has_caret = false;
-    workbench_pane::recompute_find_matches(win);
 }
 
 /// 将当前文本渲染为高保真主题玻璃文字贴图卡片并 0ms 升格为常驻桌面贴图（`Text` 模式或无原图）。
@@ -648,7 +446,12 @@ pub fn promote_text_card_to_pin(win: &mut OcrResultWindow) -> bool {
                 gfx,
                 rt,
                 &text,
-                RectF::new(18.0 * s, 16.0 * s, card_w as f32 - 18.0 * s, card_h as f32 - 16.0 * s),
+                RectF::new(
+                    18.0 * s,
+                    16.0 * s,
+                    card_w as f32 - 18.0 * s,
+                    card_h as f32 - 16.0 * s,
+                ),
                 pal.primary_text,
                 (14.0 * s).max(12.0),
                 TextWeight::Medium,
@@ -703,7 +506,7 @@ pub fn promote_text_card_to_pin(win: &mut OcrResultWindow) -> bool {
     true
 }
 
-/// 执行画布 30px 上下文工具条操作（ROI 重识 / AI VLM / TTS 朗读 / 查词 / 复制译图 / 保存译图）。
+/// 执行画布 30px 上下文工具条操作（ROI 重识 / AI VLM / TTS 朗读 / 查词 / 复制译图 PNG+DIB / 保存译图 PNG+JPG）。
 pub fn dispatch_canvas_bar_action(win: &mut OcrResultWindow, action: CanvasBarAction) {
     let i18n = OverlayI18n::global();
     match action {
@@ -711,281 +514,102 @@ pub fn dispatch_canvas_bar_action(win: &mut OcrResultWindow, action: CanvasBarAc
             win.roi_selecting = !win.roi_selecting;
             win.set_transient_notice(
                 if win.roi_selecting {
-                    i18n.tr("请在原图拖拽框选局部区域重识", "Drag on image to re-OCR region")
+                    i18n.tr("请在原图拖拽框选局部区域重识 · Esc 退出", "Drag ROI to re-recognize (Esc to cancel)")
                 } else {
                     i18n.tr("已取消局部重识", "ROI re-OCR cancelled")
                 },
                 2400,
             );
+            if win.visible {
+                let _ = win.render_workbench_window();
+            }
         }
         CanvasBarAction::VlmOcr => {
-            win.loading_busy = true;
-            win.set_transient_notice(i18n.tr("正在调用 AI 识图...", "Running AI Vision OCR..."), 8000);
-            if OverlayIpcClient::global().has_pipe_session() {
-                let _ = OverlayIpcClient::global().notify_host(
-                    "ocr.recognizeVlm",
-                    json!({ "generationToken": win.generation_token }),
-                );
-            }
+            super::rpc_actions::trigger_vlm_ocr(win);
         }
         CanvasBarAction::SpeakTts => {
-            let text = win.resolve_effective_copy_text();
-            if !text.trim().is_empty() && OverlayIpcClient::global().has_pipe_session() {
-                let _ = OverlayIpcClient::global().notify_host(
-                    "translate.speak",
-                    json!({ "text": text, "lang": win.source_lang_label }),
-                );
-                win.set_transient_notice(i18n.tr("正在朗读...", "Speaking..."), 1800);
-            }
+            super::rpc_actions::trigger_speak_tts(win);
         }
         CanvasBarAction::LookupSearch => {
-            let text = win.resolve_effective_copy_text();
-            let word = text.split_whitespace().next().unwrap_or("").trim();
-            if !word.is_empty() && OverlayIpcClient::global().has_pipe_session() {
-                let _ = OverlayIpcClient::global().notify_host(
-                    "translate.lookup",
-                    json!({ "text": word }),
-                );
-                win.set_transient_notice(i18n.tr("正在查词...", "Looking up..."), 1800);
-            }
+            super::rpc_actions::trigger_lookup_search(win);
         }
         CanvasBarAction::CopyTranslatedImg => {
             if let Some(buf) = win.active_canvas_image_buf().cloned() {
-                let ok = write_image_to_clipboard_dib(&buf);
+                let ok = super::clipboard_export::write_image_png_and_dib24_to_clipboard(&buf);
                 win.set_transient_notice(
                     if ok {
-                        i18n.tr("译图已复制到剪贴板", "Translated image copied")
+                        i18n.tr("已复制译图", "Translated image copied")
                     } else {
                         i18n.tr("复制译图失败", "Copy translated image failed")
                     },
                     1800,
                 );
+                if win.visible {
+                    let _ = win.render_workbench_window();
+                }
             }
         }
         CanvasBarAction::SaveTranslatedImg => {
             save_translated_image_via_worker(win);
-            return;
         }
     }
-    if win.visible {
-        let _ = win.render_workbench_window();
-    }
 }
 
-/// 经 P4 `shell-dialog` 另存译图为 PNG/JPG。
-pub fn save_translated_image_via_worker(win: &mut OcrResultWindow) {
-    let i18n = OverlayI18n::global();
-    let Some(img) = win.active_canvas_image_buf().cloned() else {
-        return;
-    };
-    let dir = resolve_capture_save_dir();
-    if !OverlayIpcClient::global().has_pipe_session() {
-        let ok = write_image_png_to_dir(&img, &dir, "OCR_Translated").is_ok();
-        win.set_transient_notice(
-            if ok {
-                i18n.tr("译图已保存", "Translated image saved")
-            } else {
-                i18n.tr("保存译图失败", "Save translated image failed")
-            },
-            2000,
-        );
-        if win.visible {
-            let _ = win.render_workbench_window();
-        }
-        return;
-    }
-    let token = win.generation_token;
-    let hwnd_raw = win.hwnd_raw;
-    let default_name = format!("Tools3000_OCR_Translated_{}.png", now_epoch_ms());
-    let params = json!({
-        "mode": "saveFile",
-        "title": i18n.tr("保存译图", "Save Translated Image"),
-        "ownerHwnd": hwnd_raw as u64,
-        "initialDirectory": dir.display().to_string(),
-        "defaultFileName": default_name,
-        "defaultExtension": "png",
-        "filters": [
-            { "label": "PNG (*.png)", "pattern": "*.png" },
-            { "label": "JPEG (*.jpg)", "pattern": "*.jpg" }
-        ]
-    });
-    let _ = OverlayIpcClient::global().delegate_to_worker(
-        "shell-dialog",
-        "saveFile",
-        params,
-        move |resp| {
-            let accepted = resp.get("accepted").and_then(Value::as_bool) == Some(true);
-            let selected = resp
-                .get("selectedPath")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .unwrap_or("");
-            if !accepted || selected.is_empty() {
-                return;
-            }
-            let out_path = PathBuf::from(selected);
-            let parent = out_path.parent().unwrap_or_else(|| Path::new("."));
-            let stem = out_path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("OCR_Translated");
-            let ok = write_image_png_to_dir(&img, parent, stem).is_ok();
-            if let Ok(mut g) = global_ocr_result_window().try_lock()
-                && g.generation_token == token
-            {
-                g.set_transient_notice(
-                    if ok {
-                        OverlayI18n::global().tr("译图已保存", "Translated image saved")
-                    } else {
-                        OverlayI18n::global().tr("保存译图失败", "Save translated image failed")
-                    },
-                    2200,
-                );
-            }
-            if hwnd_raw != 0 {
-                unsafe {
-                    let _ = PostMessageW(
-                        Some(HWND(hwnd_raw as *mut c_void)),
-                        windows::Win32::UI::WindowsAndMessaging::WM_PAINT,
-                        WPARAM(0),
-                        LPARAM(0),
-                    );
-                }
-            }
-        },
-    );
-}
-
-/// 触发 ROI 局部区域重识（裁切图像 -> 异步调用 P1 OCR -> 回调 `document.apply_roi_re_recognize`）。
-pub fn trigger_roi_re_recognize(win: &mut OcrResultWindow, roi_img_rect: PixelRect) {
-    win.roi_selecting = false;
-    if roi_img_rect.width < 6 || roi_img_rect.height < 6 {
-        return;
-    }
-    let i18n = OverlayI18n::global();
-    win.loading_busy = true;
-    win.set_transient_notice(i18n.tr("正在局部重识...", "Re-recognizing region..."), 8000);
-    if win.visible {
-        let _ = win.render_workbench_window();
-    }
-    if !OverlayIpcClient::global().has_pipe_session() {
-        win.loading_busy = false;
-        return;
-    }
-    let token = win.generation_token;
-    let hwnd_raw = win.hwnd_raw;
-    let _ = std::thread::Builder::new()
-        .name("t3k-ocr-roi".to_string())
-        .spawn(move || {
-            let resp = OverlayIpcClient::global().call_host_rpc_sync(
-                "ocr",
-                "recognizeRegion",
-                json!({
-                    "generationToken": token,
-                    "rect": {
-                        "x": roi_img_rect.x,
-                        "y": roi_img_rect.y,
-                        "width": roi_img_rect.width,
-                        "height": roi_img_rect.height,
-                    }
-                }),
-                12_000,
-            );
-            let mut roi_lines = Vec::new();
-            let mut roi_text = String::new();
-            if let Ok(val) = resp {
-                if let Some(arr) = val.get("lines").and_then(Value::as_array) {
-                    for item in arr {
-                        let t = item.get("text").and_then(Value::as_str).unwrap_or("").to_string();
-                        if !t.trim().is_empty() {
-                            roi_lines.push(OcrResult::new(t, 0.95, roi_img_rect));
-                        }
-                    }
-                }
-                roi_text = val.get("text").and_then(Value::as_str).unwrap_or("").to_string();
-            }
-            if let Ok(mut map) = PENDING_ROI_RESULTS
-                .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
-                .lock()
-            {
-                map.insert(token, (roi_img_rect, roi_lines, roi_text));
-            }
-            if hwnd_raw != 0 {
-                unsafe {
-                    let _ = PostMessageW(
-                        Some(HWND(hwnd_raw as *mut c_void)),
-                        WM_APP_OCR_ROI_DONE,
-                        WPARAM(0),
-                        LPARAM(token as isize),
-                    );
-                }
-            }
-        });
-}
-
-/// 主线程消费 ROI 重识回调并调用 `document.apply_roi_re_recognize`（自动入撤销栈）。
-pub fn consume_pending_roi_result(win: &mut OcrResultWindow, posted_token: u64) {
-    if posted_token != win.generation_token {
-        return;
-    }
-    win.loading_busy = false;
-    let Some((roi_rect, roi_lines, roi_text)) = PENDING_ROI_RESULTS
-        .get()
-        .and_then(|m| m.lock().ok())
-        .and_then(|mut map| map.remove(&posted_token))
-    else {
-        return;
-    };
-    let i18n = OverlayI18n::global();
-    let out = win
-        .document
-        .apply_roi_re_recognize(roi_rect, &roi_lines, &roi_text);
-    if out.changed {
-        workbench_pane::recompute_find_matches(win);
-        win.set_transient_notice(i18n.tr("局部重识已原位替换 (Ctrl+Z 撤销)", "ROI updated"), 2000);
-    } else {
-        win.set_transient_notice(i18n.tr("选区未识别到新文字", "No new text in ROI"), 1800);
-    }
-    if win.visible {
-        let _ = win.render_workbench_window();
-    }
-}
-
-/// 译图块双击内联改字提交：更新 `translated_lines[idx]` 并即刻重绘该块到 `rendered_translated`。
+/// 译图块双击内联改字提交：自动换行重绘译文块，并同步 `translated_lines`、`translated_text` 与活动历史快照！
 pub fn commit_inline_translated_block_edit(win: &mut OcrResultWindow, commit: bool) {
     let Some(idx) = win.editing_translated_block.take() else {
         return;
     };
     let new_text = std::mem::take(&mut win.editing_translated_text);
+    win.inline_edit_caret = 0;
+    win.inline_edit_select_all = false;
+    win.cached_inline_edit_rect = FloatRect::default();
     if !commit {
         if win.visible {
             let _ = win.render_workbench_window();
         }
         return;
     }
+    if idx >= win.translate_state.translated_lines.len() && idx < win.ocr_line_boxes.len() {
+        win.translate_state
+            .translated_lines
+            .resize(win.ocr_line_boxes.len(), String::new());
+    }
     if idx < win.translate_state.translated_lines.len() {
         win.translate_state.translated_lines[idx] = new_text.clone();
-        // 重新在对应行框上绘制改后的译文块覆盖进 rendered_translated
+        // 同步重建 translated_text 与活动历史快照（1:1 对齐 main:1895-1906）
+        let rebuilt = win
+            .translate_state
+            .translated_lines
+            .iter()
+            .filter(|s| !s.is_empty())
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n");
+        win.document.translation_pane.translated_text = rebuilt;
+        if let Some(entry) = win.history_entries.get_mut(win.active_history_index) {
+            entry.translated_lines = win.translate_state.translated_lines.clone();
+        }
         if let (Some(lb), Some(base_img)) = (
             win.ocr_line_boxes.get(idx).cloned(),
             win.translate_state
                 .rendered_translated
                 .clone()
                 .or_else(|| win.cached_source_bgra.clone()),
-        ) {
-            if let Some(updated) = repaint_translated_block_on_image(&base_img, &lb, &new_text) {
-                win.translate_state.rendered_translated = Some(updated);
-            }
+        ) && let Some(updated) = repaint_translated_block_on_image(&base_img, &lb, &new_text)
+        {
+            win.translate_state.rendered_translated = Some(updated);
         }
         let i18n = OverlayI18n::global();
-        win.set_transient_notice(i18n.tr("译文块已更新", "Translated block updated"), 1600);
+        win.set_transient_notice(i18n.tr("译文块已更新", "Block updated"), 1800);
     }
     if win.visible {
         let _ = win.render_workbench_window();
     }
 }
 
-fn repaint_translated_block_on_image(
+/// 在译图上按自动换行与自适应缩字重绘单个译文块（杜绝截断省略号）。
+pub(crate) fn repaint_translated_block_on_image(
     base: &ImageBuf,
     lb: &OcrLineBox,
     text: &str,
@@ -995,11 +619,12 @@ fn repaint_translated_block_on_image(
     let mut out = base.convert_to(PixelFormat::Bgra8Premul);
     let rx = lb.rect.left.clamp(0, w as i32 - 1);
     let ry = lb.rect.top.clamp(0, h as i32 - 1);
-    let rw = lb.rect.width().clamp(8, w as i32 - rx) as u32;
-    let rh = lb.rect.height().clamp(8, h as i32 - ry) as u32;
-    let sample_idx = ((ry as usize) * out.stride() + (rx as usize) * 4).min(out.as_bytes().len().saturating_sub(4));
+    let rw = lb.rect.width().clamp(12, w as i32 - rx) as u32;
+    let rh = lb.rect.height().clamp(12, h as i32 - ry) as u32;
+    let sample_idx = ((ry as usize) * out.stride() + (rx as usize) * 4)
+        .min(out.as_bytes().len().saturating_sub(4));
     let px = &out.as_bytes()[sample_idx..sample_idx + 4];
-    let bg_col = ColorF::rgb_u8(px[2], px[1], px[0], 0.96);
+    let bg_col = ColorF::rgb_u8(px[2], px[1], px[0], 0.97);
     let luma = 0.299 * (px[2] as f32) + 0.587 * (px[1] as f32) + 0.114 * (px[0] as f32);
     let fg_col = if luma > 135.0 {
         ColorF::from_hex(0x111827, 1.0)
@@ -1007,23 +632,53 @@ fn repaint_translated_block_on_image(
         ColorF::from_hex(0xF8FAFC, 1.0)
     };
     let patch = with_overlay_gfx(|gfx| {
+        // 动态拟合字号：按块宽高自动折行测算，装不下时逐步缩字直至完整容纳
+        let max_w = (rw as f32 - 4.0).max(8.0);
+        let max_h = (rh as f32 - 2.0).max(8.0);
+        let i18n = OverlayI18n::global();
+        let mut font_px = ((rh as f32) * 0.68).clamp(11.8, 40.0);
+        if !text.is_empty() {
+            let wide: Vec<u16> = text.encode_utf16().collect();
+            for _ in 0..8 {
+                if let Ok(fmt) = gfx.create_text_format_styled_raw(
+                    i18n.preferred_font_family(),
+                    i18n.dwrite_locale(),
+                    font_px,
+                    TextWeight::Medium,
+                    TextAlign::Leading,
+                    TextParaAlign::Center,
+                    i18n.is_rtl(),
+                    true,
+                    false,
+                ) && let Ok(layout) =
+                    unsafe { gfx.dwrite_factory.CreateTextLayout(&wide, &fmt, max_w, 4096.0) }
+                {
+                    let mut tm = Default::default();
+                    if unsafe { layout.GetMetrics(&mut tm) }.is_ok()
+                        && (tm.height <= max_h + 1.5 || font_px <= 12.0)
+                    {
+                        break;
+                    }
+                }
+                font_px = (font_px * 0.86).max(11.8);
+            }
+        }
         render_d2d_offscreen_premul(gfx, rw, rh, |rt| {
             unsafe {
                 rt.Clear(Some(&color_to_d2d(bg_col)));
             }
             let opts = TextDrawOptions {
-                wrap: false,
-                ellipsis: true,
+                wrap: true,
+                ellipsis: false,
                 allow_rtl: true,
                 respect_text_scale: false,
                 ..Default::default()
             };
-            let font_px = ((rh as f32) * 0.72).clamp(11.8, 42.0);
             draw_themed_text_with_options_d2d(
                 gfx,
                 rt,
                 text,
-                RectF::new(2.0, 0.0, rw as f32 - 2.0, rh as f32),
+                RectF::new(2.0, 1.0, rw as f32 - 2.0, rh as f32 - 1.0),
                 fg_col,
                 font_px,
                 TextWeight::Medium,
@@ -1035,422 +690,83 @@ fn repaint_translated_block_on_image(
         .ok()
     })
     .flatten()?;
-    crate::visual_snapshot::composite_premul_onto(&mut out, &patch, rx, ry);
+    composite_premul_onto(&mut out, &patch, rx, ry);
     Some(out)
 }
 
-/// 处理 `WM_DROPFILES`：读取首张受支持格式本地图片并通知 P1 执行 OCR 识别。
-pub fn handle_drop_files(win: &mut OcrResultWindow, hdrop_raw: usize) {
-    let hdrop = HDROP(hdrop_raw as *mut c_void);
-    let count = unsafe { DragQueryFileW(hdrop, 0xFFFF_FFFF, None) };
-    let mut picked: Option<String> = None;
-    for i in 0..count {
-        let need = unsafe { DragQueryFileW(hdrop, i, None) } as usize;
-        if need == 0 {
-            continue;
-        }
-        let mut buf = vec![0u16; need + 1];
-        let got = unsafe { DragQueryFileW(hdrop, i, Some(&mut buf)) } as usize;
-        let path_str = String::from_utf16_lossy(&buf[..got]);
-        let ext = Path::new(&path_str)
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|e| e.to_ascii_lowercase())
-            .unwrap_or_default();
-        if matches!(
-            ext.as_str(),
-            "png" | "jpg" | "jpeg" | "bmp" | "webp" | "gif" | "tif" | "tiff"
-        ) {
-            picked = Some(path_str);
-            break;
+/// 当 `autoOpenTranslated` 仅携带 `initialTranslation` 未附预渲染图时，合成可即刻展示的译图。
+pub(crate) fn synthesize_translated_image_from_lines(
+    source: &ImageBuf,
+    boxes: &[OcrLineBox],
+    translated_lines: &[String],
+) -> Option<ImageBuf> {
+    if boxes.is_empty() || translated_lines.is_empty() {
+        return None;
+    }
+    let mut img = source.convert_to(PixelFormat::Bgra8Premul);
+    for (idx, lb) in boxes.iter().enumerate() {
+        if let Some(tr) = translated_lines.get(idx)
+            && !tr.trim().is_empty()
+            && let Some(next) = repaint_translated_block_on_image(&img, lb, tr)
+        {
+            img = next;
         }
     }
-    unsafe {
-        DragFinish(hdrop);
-    }
-    if let Some(path) = picked {
-        let i18n = OverlayI18n::global();
-        win.loading_busy = true;
-        win.set_transient_notice(i18n.tr("正在识别拖入图片...", "Recognizing dropped image..."), 8000);
-        if OverlayIpcClient::global().has_pipe_session() {
-            let _ = OverlayIpcClient::global().notify_host(
-                "ocr.recognizeImageFile",
-                json!({ "path": path }),
-            );
-        }
-        if win.visible {
-            let _ = win.render_workbench_window();
-        }
-    }
+    Some(img)
 }
 
-/// 通知 P1 持久化窗口几何增量（`WM_EXITSIZEMOVE` 调用）。
+pub(crate) fn decode_translated_image_from_extras(path: &str, b64: &str) -> Option<ImageBuf> {
+    if !path.trim().is_empty()
+        && let Some(buf) = decode_image_file_wic(path.trim())
+    {
+        return Some(buf);
+    }
+    let raw_b64 = b64
+        .trim()
+        .split_once(";base64,")
+        .map(|(_, s)| s)
+        .unwrap_or_else(|| b64.trim());
+    if raw_b64.is_empty() {
+        return None;
+    }
+    let bytes = decode_base64_bytes(raw_b64)?;
+    // 若为 PNG/JPG 编码流，先落临时文件交 WIC 解码后立即清理
+    if bytes.starts_with(b"\x89PNG") || bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        let ext = if bytes.starts_with(b"\x89PNG") { "png" } else { "jpg" };
+        let tmp = std::env::temp_dir().join(format!(
+            "t3k_ocr_tr_img_{}_{}.{ext}",
+            std::process::id(),
+            now_epoch_ms()
+        ));
+        if std::fs::write(&tmp, &bytes).is_ok() {
+            let decoded = decode_image_file_wic(tmp.to_string_lossy().as_ref());
+            let _ = std::fs::remove_file(&tmp);
+            return decoded;
+        }
+    }
+    None
+}
+
+/// 窗口几何持久化兼容入口（委托 `geometry::persist_window_geometry_delta`）。
 pub fn persist_window_geometry(win: &OcrResultWindow) {
-    if !OverlayIpcClient::global().has_pipe_session() || win.maximized {
-        return;
-    }
-    let _ = OverlayIpcClient::global().notify_host(
-        "ocr.windowGeometryChanged",
-        json!({
-            "x": win.window_rect.x,
-            "y": win.window_rect.y,
-            "width": win.window_rect.width,
-            "height": win.window_rect.height,
-        }),
-    );
+    geometry::persist_window_geometry_delta(win, win.resize_move_start_rect);
 }
 
-/// 导出文档（同时支持 `.md` / `.txt` / `.csv` 过滤器并按最终路径扩展名写出对应内容）。
-pub fn export_document_via_worker(win: &mut OcrResultWindow) {
-    let i18n = OverlayI18n::global();
-    let md_content = win.build_markdown_export_string();
-    let txt_content = win.document.text_utf8().to_string();
-    let csv_content = if win.document.has_table() {
-        win.document.effective_table().to_csv(true)
-    } else {
-        txt_content.clone()
-    };
-    if md_content.trim().is_empty() && txt_content.trim().is_empty() {
-        win.set_transient_notice(i18n.tr("未识别到文字", "No text recognized"), 1600);
-        return;
-    }
-    let default_name = format!("Tools3000_OCR_{}.md", now_epoch_ms());
-    let init_dir = resolve_capture_save_dir();
-    if !OverlayIpcClient::global().has_pipe_session() {
-        let out_path = init_dir.join(&default_name);
-        let ok = atomic_write_str(&out_path, &md_content).is_ok();
-        let msg = if ok {
-            i18n.tr("已导出 Markdown", "Markdown exported")
-        } else {
-            i18n.tr("导出 Markdown 失败", "Markdown export failed")
-        };
-        win.set_transient_notice(msg, 2200);
-        if win.visible {
-            let _ = win.render_workbench_window();
-        }
-        return;
-    }
-
-    let token = win.generation_token;
-    let hwnd_raw = win.hwnd_raw;
-    let params = json!({
-        "mode": "saveFile",
-        "title": i18n.tr("导出结果", "Export Result"),
-        "ownerHwnd": hwnd_raw as u64,
-        "initialDirectory": init_dir.display().to_string(),
-        "defaultFileName": default_name,
-        "defaultExtension": "md",
-        "filters": [
-            { "label": "Markdown (*.md)", "pattern": "*.md" },
-            { "label": "Text (*.txt)", "pattern": "*.txt" },
-            { "label": "CSV (*.csv)", "pattern": "*.csv" }
-        ]
-    });
-    let _ = OverlayIpcClient::global().delegate_to_worker(
-        "shell-dialog",
-        "saveFile",
-        params,
-        move |resp| {
-            let accepted = resp.get("accepted").and_then(Value::as_bool) == Some(true);
-            let selected = resp
-                .get("selectedPath")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .unwrap_or("");
-            if !accepted || selected.is_empty() {
-                return;
-            }
-            let mut out_path = PathBuf::from(selected);
-            if out_path.extension().is_none() {
-                out_path.set_extension("md");
-            }
-            let ext = out_path
-                .extension()
-                .and_then(|e| e.to_str())
-                .map(|e| e.to_ascii_lowercase())
-                .unwrap_or_else(|| "md".to_string());
-            let body = match ext.as_str() {
-                "txt" => &txt_content,
-                "csv" => &csv_content,
-                _ => &md_content,
-            };
-            let ok = atomic_write_str(&out_path, body).is_ok();
-            if let Ok(mut g) = global_ocr_result_window().try_lock()
-                && g.generation_token == token
-            {
-                let msg = if ok {
-                    OverlayI18n::global().tr("导出成功", "Exported")
-                } else {
-                    OverlayI18n::global().tr("导出失败", "Export failed")
-                };
-                g.set_transient_notice(msg, 2200);
-            }
-            if hwnd_raw != 0 {
-                unsafe {
-                    let _ = PostMessageW(
-                        Some(HWND(hwnd_raw as *mut c_void)),
-                        windows::Win32::UI::WindowsAndMessaging::WM_PAINT,
-                        WPARAM(0),
-                        LPARAM(0),
-                    );
-                }
-            }
-        },
-    );
-}
-
-/// 轻量内置正则查找引擎（支持 `\d`/`\D`/`\w`/`\W`/`\s`/`\S`/`.`/`^`/`$`/`*`/`+`/`?`/`[...]`/`|`，
-/// 非法语法时返回 `Err` 供调用方无缝回退字面量匹配）。
+/// 统一 `regex::Regex` 查找接口（彻底消灭查找与替换双引擎分裂）。
 pub fn find_regex_matches_in_rows(
     win: &OcrResultWindow,
     pattern: &str,
 ) -> Result<Vec<FindMatchSpan>, ()> {
-    // 借用 OcrWorkbenchDocument 内置 regex 校验：若语法非法直接 Err 回退字面量
-    let mut probe = t3k_ocr::ui::workbench_doc::OcrWorkbenchDocument::new();
-    probe.load(
-        vec![OcrResult::new("probe", 1.0, PixelRect::default())],
-        "probe".to_string(),
-        t3k_ocr::policy::paragraph_merge::OcrTextSource::Body,
-        t3k_ocr::policy::paragraph_merge::OcrLineBreakMode::Preserve,
-        false,
-    );
-    let (_, regex_valid) = probe.regex_replace(pattern, "");
-    if !regex_valid {
-        return Err(());
-    }
-
-    // 逐行按分支 `|` + 回溯原子匹配，返回原串 UTF-8 字节区间（大小写不敏感）
-    let mut out = Vec::new();
-    let branches = split_top_level_alternation(pattern);
-    for (row_idx, row) in win.document.rows().iter().enumerate() {
-        let chars: Vec<(usize, char)> = row.text.char_indices().collect();
-        let mut i = 0usize;
-        while i < chars.len() {
-            let mut best_end: Option<usize> = None;
-            for br in &branches {
-                if let Some(tokens) = compile_simple_tokens(br)
-                    && let Some(end_idx) = match_tokens_at(&chars, i, &tokens)
-                    && end_idx > i
-                {
-                    best_end = Some(best_end.map_or(end_idx, |b| b.max(end_idx)));
-                }
-            }
-            if let Some(end_idx) = best_end {
-                let byte_start = chars[i].0;
-                let byte_end = chars.get(end_idx).map_or(row.text.len(), |&(b, _)| b);
-                out.push(FindMatchSpan {
-                    row_idx,
-                    byte_start,
-                    byte_end,
-                });
-                i = end_idx;
-            } else {
-                i += 1;
-            }
-        }
-    }
-    Ok(out)
-}
-
-#[derive(Clone)]
-enum Atom {
-    Any,
-    Literal(char),
-    Digit(bool),
-    Word(bool),
-    Space(bool),
-    Class { negate: bool, ranges: Vec<(char, char)> },
-    AnchorStart,
-    AnchorEnd,
-}
-
-#[derive(Clone)]
-struct Token {
-    atom: Atom,
-    min: usize,
-    max: Option<usize>,
-}
-
-fn split_top_level_alternation(pat: &str) -> Vec<String> {
-    let mut parts = Vec::new();
-    let mut cur = String::new();
-    let mut in_cls = false;
-    let mut esc = false;
-    for ch in pat.chars() {
-        if esc {
-            cur.push(ch);
-            esc = false;
-            continue;
-        }
-        if ch == '\\' {
-            cur.push(ch);
-            esc = true;
-            continue;
-        }
-        if ch == '[' && !in_cls {
-            in_cls = true;
-            cur.push(ch);
-            continue;
-        }
-        if ch == ']' && in_cls {
-            in_cls = false;
-            cur.push(ch);
-            continue;
-        }
-        if ch == '|' && !in_cls {
-            parts.push(std::mem::take(&mut cur));
-        } else {
-            cur.push(ch);
-        }
-    }
-    parts.push(cur);
-    parts
-}
-
-fn compile_simple_tokens(pat: &str) -> Option<Vec<Token>> {
-    let chars: Vec<char> = pat.chars().collect();
-    let mut i = 0usize;
-    let mut out = Vec::new();
-    while i < chars.len() {
-        let atom = match chars[i] {
-            '(' | ')' => {
-                i += 1;
-                continue;
-            }
-            '^' => {
-                i += 1;
-                Atom::AnchorStart
-            }
-            '$' => {
-                i += 1;
-                Atom::AnchorEnd
-            }
-            '.' => {
-                i += 1;
-                Atom::Any
-            }
-            '\\' => {
-                i += 1;
-                let next = *chars.get(i)?;
-                i += 1;
-                match next {
-                    'd' => Atom::Digit(false),
-                    'D' => Atom::Digit(true),
-                    'w' => Atom::Word(false),
-                    'W' => Atom::Word(true),
-                    's' => Atom::Space(false),
-                    'S' => Atom::Space(true),
-                    other => Atom::Literal(other),
-                }
-            }
-            '[' => {
-                i += 1;
-                let mut negate = false;
-                if chars.get(i) == Some(&'^') {
-                    negate = true;
-                    i += 1;
-                }
-                let mut ranges = Vec::new();
-                while i < chars.len() && chars[i] != ']' {
-                    let c0 = chars[i];
-                    if i + 2 < chars.len() && chars[i + 1] == '-' && chars[i + 2] != ']' {
-                        ranges.push((c0, chars[i + 2]));
-                        i += 3;
-                    } else {
-                        ranges.push((c0, c0));
-                        i += 1;
-                    }
-                }
-                if chars.get(i) != Some(&']') {
-                    return None;
-                }
-                i += 1;
-                Atom::Class { negate, ranges }
-            }
-            c => {
-                i += 1;
-                Atom::Literal(c)
-            }
-        };
-        let (min, max) = match chars.get(i) {
-            Some('*') => {
-                i += 1;
-                (0, None)
-            }
-            Some('+') => {
-                i += 1;
-                (1, None)
-            }
-            Some('?') => {
-                i += 1;
-                (0, Some(1))
-            }
-            _ => (1, Some(1)),
-        };
-        if chars.get(i) == Some(&'?') && (min == 0 || max.is_none()) {
-            i += 1;
-        }
-        out.push(Token { atom, min, max });
-    }
-    Some(out)
-}
-
-fn atom_matches(atom: &Atom, ch: char) -> bool {
-    let lc = ch.to_ascii_lowercase();
-    match atom {
-        Atom::Any => ch != '\n',
-        Atom::Literal(c) => lc == c.to_ascii_lowercase(),
-        Atom::Digit(neg) => ch.is_ascii_digit() ^ neg,
-        Atom::Word(neg) => (ch.is_alphanumeric() || ch == '_') ^ neg,
-        Atom::Space(neg) => ch.is_whitespace() ^ neg,
-        Atom::Class { negate, ranges } => {
-            let hit = ranges
-                .iter()
-                .any(|&(a, b)| lc >= a.to_ascii_lowercase() && lc <= b.to_ascii_lowercase());
-            hit ^ negate
-        }
-        Atom::AnchorStart | Atom::AnchorEnd => false,
-    }
-}
-
-fn match_tokens_at(chars: &[(usize, char)], pos: usize, tokens: &[Token]) -> Option<usize> {
-    if tokens.is_empty() {
-        return Some(pos);
-    }
-    let first = &tokens[0];
-    let rest = &tokens[1..];
-    match first.atom {
-        Atom::AnchorStart => {
-            if pos == 0 {
-                match_tokens_at(chars, pos, rest)
-            } else {
-                None
-            }
-        }
-        Atom::AnchorEnd => {
-            if pos == chars.len() {
-                match_tokens_at(chars, pos, rest)
-            } else {
-                None
-            }
-        }
-        _ => {
-            let mut max_cnt = 0usize;
-            let limit = first.max.unwrap_or(chars.len() - pos);
-            while max_cnt < limit
-                && pos + max_cnt < chars.len()
-                && atom_matches(&first.atom, chars[pos + max_cnt].1)
-            {
-                max_cnt += 1;
-            }
-            for cnt in (first.min..=max_cnt).rev() {
-                if let Some(end) = match_tokens_at(chars, pos + cnt, rest) {
-                    return Some(end);
-                }
-            }
-            None
-        }
-    }
+    win.document.find_regex_matches(pattern, true).map(|spans| {
+        spans
+            .into_iter()
+            .map(|(row_idx, byte_start, byte_end)| FindMatchSpan {
+                row_idx,
+                byte_start,
+                byte_end,
+            })
+            .collect()
+    })
 }
 
 /// 完整解析后的 `ocr.showResult` / `ocr.openResultWindow` IPC 载荷。
@@ -1529,6 +845,7 @@ pub fn parse_ocr_lines_payload(payload: &Value, fallback_text: &str) -> Vec<OcrR
             let rect = item
                 .get("boxRect")
                 .or_else(|| item.get("rect"))
+                .or_else(|| item.get("box"))
                 .map(parse_pixel_rect_value)
                 .unwrap_or_default();
             let mut row = OcrResult::new(text, conf, rect);
@@ -1609,7 +926,10 @@ pub fn parse_ocr_show_result_payload(payload: &Value) -> OcrShowResultPayload {
                         .or_else(|| q.get("rect"))
                         .map(parse_pixel_rect_value)
                         .unwrap_or_default();
-                    Some(OcrQrCodeHit { text: qt, box_rect: br })
+                    Some(OcrQrCodeHit {
+                        text: qt,
+                        box_rect: br,
+                    })
                 })
                 .collect()
         })
@@ -1661,6 +981,27 @@ pub fn parse_ocr_show_result_payload(payload: &Value) -> OcrShowResultPayload {
         .get("autoOpenTranslated")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let mut translated_image_path = payload
+        .get("translatedImagePath")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let mut translated_image_base64 = payload
+        .get("translatedImageBase64")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    if translated_image_path.is_empty()
+        && translated_image_base64.is_empty()
+        && let Some(ti) = payload.get("translatedImage").and_then(Value::as_str)
+    {
+        let t = ti.trim();
+        if t.contains(";base64,") || t.len() > 260 {
+            translated_image_base64 = t.to_string();
+        } else if !t.is_empty() {
+            translated_image_path = t.to_string();
+        }
+    }
 
     OcrShowResultPayload {
         text,
@@ -1678,6 +1019,8 @@ pub fn parse_ocr_show_result_payload(payload: &Value) -> OcrShowResultPayload {
             status_detail,
             initial_translation,
             auto_open_translated,
+            translated_image_path,
+            translated_image_base64,
         },
     }
 }
@@ -1724,6 +1067,7 @@ pub fn build_ocr_image_from_payload(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::workbench_pane;
     use t3k_ocr::types::OcrPixelFormat;
 
     #[test]
@@ -1737,7 +1081,6 @@ mod tests {
             data: vec![240; 400 * 240 * 4],
         };
 
-        // 1. 连续写入 23 条快照 -> 严格保留最近 20 条并支持回切
         for i in 0..23 {
             let page = OcrPageExtraction {
                 lines: vec![OcrResult::new(
@@ -1753,20 +1096,23 @@ mod tests {
         }
         assert_eq!(win.history_entries.len(), MAX_OCR_HISTORY);
         assert!(win.document.text_utf8().contains("22"));
+        assert!(!win.history_entries[0].timestamp_label.is_empty());
         assert!(restore_history_snapshot(&mut win, 1));
         assert!(win.document.text_utf8().contains("21"));
 
-        // 2. 简繁互转 + Undo 还原
+        // 简繁互转保留行级溯源 + Undo 还原
+        let prev_ids = win.document.ocr_lines_for_text_row(0);
         assert!(run_convert_chinese_script(&mut win));
         assert!(win.document.text_utf8().contains("簡體測試"));
+        assert_eq!(win.document.ocr_lines_for_text_row(0), prev_ids);
         assert!(win.document.undo());
         assert!(win.document.text_utf8().contains("简体测试"));
 
-        // 3. 净化复制去控制符、行尾空白与多余空行
+        // 净化复制去控制符、行尾空白与多余空行
         let cleaned = clean_text_for_copy("  Hello   world \r\n\r\n\r\n\tNext   line  \x07\n");
         assert_eq!(cleaned, "Hello world\n\nNext line");
 
-        // 4. 开启正则模式支持 \d+ 匹配与替换，非法正则自动回退字面匹配不崩
+        // 开启正则模式支持 \d+ 匹配与替换，非法正则自动回退字面匹配不崩
         win.regex_mode = true;
         win.search_query = r"\d+".to_string();
         workbench_pane::recompute_find_matches(&mut win);
@@ -1778,13 +1124,13 @@ mod tests {
         workbench_pane::recompute_find_matches(&mut win);
         assert!(win.find_matches.is_empty());
 
-        // 5. Split 分栏严格遵守 0.52 / 0.48
+        // Split 分栏严格遵守 0.52 / 0.48
         win.view_mode = t3k_ocr::ui::result_window::OcrViewMode::Split;
         let cp = super::super::canvas_view::canvas_pane_rect_for_size(&win, 1000.0, 600.0);
         let wp = workbench_pane::workbench_pane_rect_for_size(&win, 1000.0, 600.0);
         assert!(cp.width() > wp.width());
 
-        // 6. 扩展载荷（qrCodes + initialTranslation + autoOpenTranslated）与译块内联编辑
+        // 扩展载荷 + 译块内联编辑同步 translated_text 与历史快照
         let extras = OcrExtractionExtras {
             qr_codes: vec![OcrQrCodeHit {
                 text: "https://tools3000.dev".to_string(),
@@ -1809,6 +1155,18 @@ mod tests {
         win.editing_translated_text = "Edited Trans".to_string();
         commit_inline_translated_block_edit(&mut win, true);
         assert_eq!(win.translate_state.translated_lines[0], "Edited Trans");
+        assert_eq!(win.document.translation_pane.translated_text, "Edited Trans");
+        assert_eq!(win.history_entries[0].translated_lines[0], "Edited Trans");
+
+        // 双文档隔离：译文模式复用译图缓存且撤销栈与原文隔离
+        toggle_text_pane_translation(&mut win);
+        assert!(win.document.translation_pane.showing_translated);
+        assert_eq!(win.document.text_utf8(), "Edited Trans");
+        assert!(!win.document.can_undo()); // 译文文档拥有独立撤销栈
+        toggle_text_pane_translation(&mut win);
+        assert!(!win.document.translation_pane.showing_translated);
+        assert_eq!(win.document.text_utf8(), "Source");
+        assert_eq!(win.document.ocr_lines_for_text_row(0), vec![0]); // 原文溯源完好无损
 
         win.close();
         crate::native_win::destroy_native_window("ocr_result_window", &mut win.hwnd_raw);

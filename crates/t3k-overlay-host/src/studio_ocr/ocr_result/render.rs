@@ -1,8 +1,11 @@
-//! OCR 结果工作台共享 D2D 渲染管线与标准化宿主窗口管理：
-//! - `WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN` + `WS_EX_APPWINDOW` 标准可调大小无边框宿主窗；
-//! - 动态加载 `dwmapi.dll`（`DwmExtendFrameIntoClientArea` + 沉浸暗色模式 + `DWMSBT_NONE` 防 Win11 Mica 覆写客户区）与 4 参数通用圆角；
-//! - 顶栏 44px（视图/版面胶囊 + OCR 引擎语种状态徽章 + 右上角纯矢量三连控 + 置顶开关 + 自适应功能胶囊）；
-//! - 实机采用双缓冲 `ID2D1DCRenderTarget` + 32-bit `DIBSection` + 原子 `BitBlt`，与离线 `render_ocr_workbench_snapshot_to_d2d` 共用同一份 `draw_ocr_workbench_scene_d2d` 管线，彻底杜绝 Win11 Mica `#F3F3F3` 空板与 `BeginPaint`/`EndPaint` 丢帧。
+//! OCR 结果工作台共享 D2D 渲染管线与标准化宿主窗口管理 (`studio_ocr/ocr_result/render.rs`)：
+//! - 双缓冲 `ID2D1DCRenderTarget` + 32-bit `DIBSection` + 原子 `BitBlt` + `DWMSBT_NONE` 防 Win11 Mica 覆写；
+//! - 窗口圆角外描边 + 1px 内高光描边（贴合 Win11 圆角，最大化态半径归零）；
+//! - 顶栏布局优先级 1:1 对齐 `main`：先从右预留核心动作胶囊，余宽紧贴引擎署名（悬停弹多行 `status_detail`）；
+//!   三连控带常态柔底且关闭 hover 用柔和红底 (`#EF4444` 0.26/0.14)；`[历史 (N)]` 仅 `>1` 条展示；
+//!   译图态隐藏 `[底图/版面]`；合并段落支持矢量对勾与 `single_line` 文案；
+//! - 底栏：三视图均保留表格三按钮、主复制动态文案与成功绿态、高精度离线 OCR 升级进度胶囊 + 独立 `[x]`、左侧快捷引导；
+//! - 顶层全局轻浮提示气泡 (`tooltip::draw_active_tooltip_bubble`)。
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -11,22 +14,22 @@ use std::mem::size_of;
 use std::ptr::null_mut;
 use std::sync::OnceLock;
 
-use t3k_graphics::{
-    ColorF, FloatingOverlayStyle, GlassPanelStyle, RectF, ThemePalette, draw_glass_panel,
-};
+use t3k_graphics::{ColorF, RectF, ThemePalette};
+use t3k_ocr::policy::paragraph_merge::OcrLineBreakMode;
 use t3k_ocr::types::FloatRect;
 use t3k_ocr::ui::result_window::{
     OcrInPlaceStyle, OcrResultViewMath, OcrViewMode, WindowChromeButton,
 };
 use windows::Win32::Foundation::{HINSTANCE, HWND, RECT};
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
+    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT,
-    D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT,
-    D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, ID2D1DCRenderTarget,
-    ID2D1RenderTarget, ID2D1SolidColorBrush,
+    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_RENDER_TARGET_PROPERTIES,
+    D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+    D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT, D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE,
+    D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, ID2D1DCRenderTarget, ID2D1RenderTarget,
+    ID2D1SolidColorBrush,
 };
 use windows::Win32::Graphics::Dwm::{
     DWMSBT_NONE, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
@@ -50,11 +53,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW,
 };
 use windows::core::{HRESULT, Interface, PCSTR, PCWSTR};
-use windows_numerics::Matrix3x2;
+use windows_numerics::{Matrix3x2, Vector2};
 
 use super::{
     CLASS_OCR_RESULT, FOOTER_HEIGHT_BASE, FooterButton, HEADER_HEIGHT_BASE, HeaderAction,
-    HeaderHitItem, OcrResultWindow, canvas_view, input, workbench_pane,
+    HeaderHitItem, MIN_WINDOW_H_DIP, MIN_WINDOW_W_DIP, OcrResultWindow, canvas_view, input,
+    rpc_actions, tooltip, workbench_pane,
 };
 use crate::native_win::{
     TextDrawOptions, color_to_d2d, compute_effective_ui_scale, draw_themed_text_d2d,
@@ -67,16 +71,8 @@ use crate::render::d2d::{
 };
 use crate::render::svg_path::{IconCache, LucideIcon};
 use crate::surface_host::mark_window_visible;
-use crate::theme_sync::{
-    MIN_ACCESSIBLE_FONT_PX, OverlayThemeHub, apply_overlay_rounded_corners, to_graphics_material,
-};
+use crate::theme_sync::{MIN_ACCESSIBLE_FONT_PX, OverlayThemeHub, apply_overlay_rounded_corners};
 
-/// 实机双缓冲离屏渲染表面（32-bit DIBSection + `ID2D1DCRenderTarget` + 原子 `BitBlt`）。
-///
-/// 相比传统 `ID2D1HwndRenderTarget`：
-/// - 100% 写入标准 Win32 GDI 重定向表面，彻底免疫 Win11 Mica `#F3F3F3` 覆写与 `BeginPaint`/`EndPaint` 冲突；
-/// - 缓存上一帧完整 DIB，即便 `WM_PAINT` 在互斥锁瞬态竞争时重入也能立刻呈现最近有效帧（0ms 空板）；
-/// - 窗口关闭或冷路径释放时立即销毁 DIB 与 RenderTarget，保持 0 MB 闲置残留。
 struct OcrOffscreenBackbuffer {
     mem_dc: HDC,
     dib: HBITMAP,
@@ -341,6 +337,11 @@ fn rr(l: f32, t: f32, r: f32, b: f32, radius: f32) -> D2D1_ROUNDED_RECT {
     }
 }
 
+#[inline]
+fn pt(x: f32, y: f32) -> Vector2 {
+    Vector2 { x, y }
+}
+
 pub fn release_surface_for_hwnd(hwnd: HWND) {
     if hwnd.is_invalid() {
         return;
@@ -363,7 +364,6 @@ pub(crate) fn release_ocr_thread_local_caches() {
     OCR_ICON_CACHE.with(|ic| ic.borrow().clear());
 }
 
-/// 当 `WM_PAINT` 在互斥锁竞争期重入时，立刻将最近完成的离屏帧原子贴出（0ms 白板防线）。
 pub fn blit_cached_backbuffer_to_dc(hwnd: HWND, target_dc: HDC) -> bool {
     if hwnd.is_invalid() || target_dc.is_invalid() {
         return false;
@@ -391,7 +391,6 @@ fn dynamic_dwm_extend_frame(hwnd: HWND) {
         Some(std::mem::transmute::<unsafe extern "system" fn() -> isize, FnDwmExtendFrame>(p))
     });
     if let Some(f) = func_opt {
-        // 仅扩展 1px 底边保留 Win11 硬件圆角与原生立体阴影，绝不把 Mica 玻璃蔓延进实底自绘客户区
         let margins = MARGINS {
             cxLeftWidth: 0,
             cxRightWidth: 0,
@@ -404,7 +403,6 @@ fn dynamic_dwm_extend_frame(hwnd: HWND) {
     }
 }
 
-/// 同步沉浸式暗色边框并强制禁用 `DWMSBT_MAINWINDOW` (Mica) 防止 Win11 DWM 将实底自绘窗覆写为 `#F3F3F3` 空板。
 fn apply_opaque_dwm_frame_and_dark(hwnd: HWND, is_dark: bool) {
     if hwnd.is_invalid() || unsafe { !IsWindow(Some(hwnd)).as_bool() } {
         return;
@@ -528,8 +526,8 @@ pub fn ensure_ocr_host_window(win: &mut OcrResultWindow) -> Result<HWND, String>
             style,
             win.window_rect.x,
             win.window_rect.y,
-            win.window_rect.width.max(480),
-            win.window_rect.height.max(320),
+            win.window_rect.width.max(MIN_WINDOW_W_DIP),
+            win.window_rect.height.max(MIN_WINDOW_H_DIP),
             None,
             None,
             Some(hinst),
@@ -561,18 +559,20 @@ pub fn ensure_ocr_host_window(win: &mut OcrResultWindow) -> Result<HWND, String>
         hwnd,
         win.window_rect.width,
         win.window_rect.height,
-        if win.is_window_zoomed_or_maximized() { 0 } else { radius },
+        if win.is_window_zoomed_or_maximized() {
+            0
+        } else {
+            radius
+        },
     );
 
     Ok(hwnd)
 }
 
-/// 实机宿主窗口渲染入口（主动重绘）。
 pub fn render_live_window(win: &mut OcrResultWindow) -> Result<(), String> {
     render_live_window_internal(win, None)
 }
 
-/// 供 `WM_PAINT` 直接在 `BeginPaint` 的 `HDC` 内原子贴图的渲染入口。
 pub fn render_live_window_to_dc(win: &mut OcrResultWindow, target_dc: HDC) -> Result<(), String> {
     render_live_window_internal(win, Some(target_dc))
 }
@@ -605,8 +605,8 @@ fn render_live_window_internal(
                 None,
                 win.window_rect.x,
                 win.window_rect.y,
-                win.window_rect.width.max(480),
-                win.window_rect.height.max(320),
+                win.window_rect.width.max(MIN_WINDOW_W_DIP),
+                win.window_rect.height.max(MIN_WINDOW_H_DIP),
                 SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
             );
         }
@@ -629,8 +629,6 @@ fn render_live_window_internal(
 
     let palette = OverlayThemeHub::global().current_palette();
     let key = hwnd.0 as isize;
-    // 关键防白板时序：先在离屏 DIB 完整绘出首帧，再 ShowWindow 并立即原子 BitBlt 呈递，
-    // 彻底杜绝首次显示瞬间出现 1 帧空板或 WM_PAINT 锁竞争刷白！
     let rendered = with_overlay_gfx(|gfx| {
         OCR_RENDER_SURFACES.with(|map| {
             let mut map = map.borrow_mut();
@@ -659,7 +657,6 @@ fn render_live_window_internal(
             radius,
             now_epoch_ms(),
         );
-        // mark_window_visible 会调用 DwmBackdropCache::sync_window；立即覆写 DWMSBT_NONE 防止 Win11 Mica 盖白客户区
         apply_opaque_dwm_frame_and_dark(hwnd, snap.effective_dark);
         let _ = apply_overlay_rounded_corners(hwnd, pw as i32, ph as i32, radius);
         raise_ocr_window_to_front(hwnd, win.always_on_top);
@@ -680,7 +677,6 @@ fn render_live_window_internal(
     Ok(())
 }
 
-/// 供防回归单测验证离屏双缓冲 `OcrOffscreenBackbuffer` 像素输出（返回 BGRA 原始字节与宽高）。
 #[cfg(test)]
 pub(crate) fn render_backbuffer_pixels_for_test(
     win: &mut OcrResultWindow,
@@ -701,7 +697,6 @@ pub(crate) fn render_backbuffer_pixels_for_test(
     .unwrap_or_else(|| Err("SharedGraphics unavailable in test".to_string()))
 }
 
-/// M4 `--snapshot-phase3` 离线 D2D 快照与单测共享渲染入口。
 pub fn render_ocr_workbench_snapshot_to_d2d_impl(
     gfx: &SharedGraphics,
     rt: &ID2D1RenderTarget,
@@ -751,12 +746,12 @@ pub fn draw_ocr_workbench_scene_d2d(
     pal: &ThemePalette,
 ) {
     let s = OcrResultViewMath::safe_scale(win.dpi_scale);
+    let is_max = win.is_window_zoomed_or_maximized();
+    let corner_r = OcrResultViewMath::effective_corner_radius(10.0, s, is_max);
 
-    // 1. 整体窗口实底背景（强制 Alpha=1.0 杜绝 Mica/Acrylic 半透明色板在 DIB 中留残余透穿）+ WCAG AAA 外框描边
+    // 1. 整体实底背景（Alpha=1.0 杜绝 Mica 透穿）
     unsafe {
         rt.Clear(Some(&color_to_d2d(pal.panel_bg.with_alpha(1.0))));
-        brush.SetColor(&color_to_d2d(pal.panel_outer_border));
-        rt.DrawRectangle(&rect_f(0.5, 0.5, total_w - 0.5, total_h - 0.5), brush, 1.0, None);
     }
 
     // 2. 顶部 44px 标题与主工具栏
@@ -795,8 +790,37 @@ pub fn draw_ocr_workbench_scene_d2d(
         workbench_pane::draw_workbench_pane(gfx, rt, brush, icons, wb_pane, win, pal, s);
     }
 
-    // 4. 底部状态栏与快捷主操作
+    // 4. 底部状态栏、表格三按钮、离线 OCR 升级进度胶囊与快捷主操作
     draw_footer_bar(gfx, rt, brush, icons, total_w, total_h, win, pal, s);
+
+    // 5. 圆角内高光描边 + 圆角外框描边（1:1 对齐 `main:1551-1562`，绝不削断 Win11 圆角！）
+    unsafe {
+        let inner_off = 1.5 * s;
+        let inner_r = (corner_r - inner_off).max(0.0);
+        brush.SetColor(&color_to_d2d(pal.panel_inner_highlight));
+        rt.DrawRoundedRectangle(
+            &rr(
+                inner_off,
+                inner_off,
+                (total_w - inner_off).max(inner_off + 2.0),
+                (total_h - inner_off).max(inner_off + 2.0),
+                inner_r,
+            ),
+            brush,
+            1.0,
+            None,
+        );
+        brush.SetColor(&color_to_d2d(pal.panel_outer_border));
+        rt.DrawRoundedRectangle(
+            &rr(0.5, 0.5, (total_w - 0.5).max(1.5), (total_h - 0.5).max(1.5), corner_r),
+            brush,
+            1.0,
+            None,
+        );
+    }
+
+    // 6. 顶层全局轻浮提示气泡（悬停任意胶囊/三连控/缩放条/状态徽章详情）
+    tooltip::draw_active_tooltip_bubble(gfx, rt, brush, total_w, total_h, win, pal, s);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -811,6 +835,7 @@ fn draw_header_bar(
     s: f32,
 ) {
     win.cached_header_items.clear();
+    win.cached_status_badge_rect = FloatRect::default();
     let i18n = OverlayI18n::global();
     let header_h = HEADER_HEIGHT_BASE * s;
 
@@ -825,137 +850,16 @@ fn draw_header_bar(
     let bh = (header_h - 14.0 * s).max(26.0 * s);
     let mut lx = 12.0 * s;
 
-    // 1:1 顶栏左端 `[历史 (N)]` 下拉菜单按钮（最近 20 条识别快照）
-    if !win.history_entries.is_empty() {
-        let hist_lbl = i18n.tr_fmt(
-            "历史 ({0})",
-            "History ({0})",
-            &[&win.history_entries.len().to_string()],
-        );
-        let hw = estimate_pill_width(&hist_lbl, false, s).max(64.0 * s);
-        let hr = FloatRect::new(lx, y0, lx + hw, y0 + bh);
-        draw_header_pill_btn(
-            gfx,
-            rt,
-            brush,
-            icons,
-            hr,
-            &hist_lbl,
-            None,
-            false,
-            win.hover_header_action == Some(HeaderAction::HistoryMenu),
-            true,
-            pal,
-            s,
-        );
-        win.cached_header_items.push(HeaderHitItem {
-            action: HeaderAction::HistoryMenu,
-            rect: hr,
-            label: hist_lbl,
-            active: false,
-            enabled: true,
-        });
-        lx = hr.right + 8.0 * s;
-    }
-
-    // 左端三视图切换胶囊：[原位 | 对照 | 文本]
-    let view_specs = [
-        (HeaderAction::ViewInPlace, i18n.tr("原位", "In-Place"), win.view_mode == OcrViewMode::InPlace),
-        (HeaderAction::ViewSplit, i18n.tr("对照", "Split"), win.view_mode == OcrViewMode::Split),
-        (HeaderAction::ViewText, i18n.tr("文本", "Text"), win.view_mode == OcrViewMode::Text),
-    ];
-    let group_start = lx;
-    let mut seg_rects = Vec::with_capacity(3);
-    for (_, label, _) in &view_specs {
-        let w = estimate_pill_width(label, false, s).max(46.0 * s);
-        seg_rects.push(FloatRect::new(lx, y0, lx + w, y0 + bh));
-        lx += w + 2.0 * s;
-    }
-    let group_end = lx - 2.0 * s;
-    unsafe {
-        brush.SetColor(&color_to_d2d(pal.panel_hover_bg));
-        rt.FillRoundedRectangle(
-            &rr(group_start - 2.0 * s, y0 - 1.0 * s, group_end + 2.0 * s, y0 + bh + 1.0 * s, 8.0 * s),
-            brush,
-        );
-    }
-    for (idx, (act, label, active)) in view_specs.into_iter().enumerate() {
-        let r = seg_rects[idx];
-        let hov = win.hover_header_action == Some(act);
-        if active || hov {
-            unsafe {
-                brush.SetColor(&color_to_d2d(if active {
-                    pal.accent_soft_bg
-                } else {
-                    pal.hover_bg
-                }));
-                rt.FillRoundedRectangle(&rr(r.left, r.top, r.right, r.bottom, 6.5 * s), brush);
-                if active {
-                    brush.SetColor(&color_to_d2d(pal.accent_border));
-                    rt.DrawRoundedRectangle(&rr(r.left, r.top, r.right, r.bottom, 6.5 * s), brush, 1.0 * s, None);
-                }
-            }
-        }
-        draw_themed_text_d2d(
-            gfx,
-            rt,
-            &label,
-            RectF::new(r.left, r.top, r.right, r.bottom),
-            if active { pal.accent_text } else { pal.primary_text },
-            (12.0 * s).max(MIN_ACCESSIBLE_FONT_PX),
-            if active { TextWeight::SemiBold } else { TextWeight::Medium },
-            TextAlign::Center,
-            TextParaAlign::Center,
-        );
-        win.cached_header_items.push(HeaderHitItem {
-            action: act,
-            rect: r,
-            label,
-            active,
-            enabled: true,
-        });
-    }
-    lx = group_end + 8.0 * s;
-
-    if win.view_mode != OcrViewMode::Text {
-        let style_label = match win.inplace_style {
-            OcrInPlaceStyle::Overlay => i18n.tr("底图", "Image"),
-            OcrInPlaceStyle::CleanLayout => i18n.tr("版面", "Layout"),
-        };
-        let sw = estimate_pill_width(&style_label, true, s).max(58.0 * s);
-        let sr = FloatRect::new(lx, y0, lx + sw, y0 + bh);
-        let active = win.inplace_style == OcrInPlaceStyle::CleanLayout;
-        draw_header_pill_btn(
-            gfx,
-            rt,
-            brush,
-            icons,
-            sr,
-            &style_label,
-            Some(LucideIcon::Layers),
-            active,
-            win.hover_header_action == Some(HeaderAction::ToggleInPlaceStyle),
-            true,
-            pal,
-            s,
-        );
-        win.cached_header_items.push(HeaderHitItem {
-            action: HeaderAction::ToggleInPlaceStyle,
-            rect: sr,
-            label: style_label,
-            active,
-            enabled: true,
-        });
-        lx = sr.right + 8.0 * s;
-    }
-
-    let engine_label = format_engine_badge(win);
-    let badge_w = estimate_pill_width(&engine_label, false, s).min(190.0 * s);
+    // 1. 最右侧：原生三连控矢量按钮（常态带微底色，关闭 hover 用柔和红底 1:1 对齐 `main:ViewMath:763-866`）
     let chrome = OcrResultViewMath::compute_window_chrome_buttons(total_w, 0.0, header_h, s);
-
-    // 右端原生三连控矢量按钮
     let chrome_btns = [
-        (HeaderAction::Close, chrome.close_rect, WindowChromeButton::Close, LucideIcon::Close, true),
+        (
+            HeaderAction::Close,
+            chrome.close_rect,
+            WindowChromeButton::Close,
+            LucideIcon::Close,
+            true,
+        ),
         (
             HeaderAction::MaximizeRestore,
             chrome.maximize_rect,
@@ -967,25 +871,40 @@ fn draw_header_bar(
             },
             false,
         ),
-        (HeaderAction::Minimize, chrome.minimize_rect, WindowChromeButton::Minimize, LucideIcon::Minus, false),
+        (
+            HeaderAction::Minimize,
+            chrome.minimize_rect,
+            WindowChromeButton::Minimize,
+            LucideIcon::Minus,
+            false,
+        ),
     ];
     for (act, r, _, ic, is_close) in chrome_btns {
         let hov = win.hover_header_action == Some(act);
-        if hov {
-            unsafe {
-                brush.SetColor(&color_to_d2d(if is_close {
-                    ColorF::from_hex(0xE11D48, 0.92)
-                } else {
-                    pal.hover_bg
-                }));
-                rt.FillRoundedRectangle(&rr(r.left, r.top, r.right, r.bottom, 6.0 * s), brush);
+        let fill = if hov {
+            if is_close {
+                ColorF::from_hex(0xEF4444, if pal.is_dark { 0.26 } else { 0.14 })
+            } else {
+                pal.chip_hover_bg
             }
-        }
-        let isz = 13.0 * s;
-        let fg = if hov && is_close {
-            ColorF::WHITE
         } else {
-            pal.icon_default
+            pal.chip_bg
+        };
+        unsafe {
+            brush.SetColor(&color_to_d2d(fill));
+            rt.FillRoundedRectangle(&rr(r.left, r.top, r.right, r.bottom, 6.0 * s), brush);
+        }
+        let isz = 12.5 * s;
+        let fg = if hov && is_close {
+            if pal.is_dark {
+                ColorF::from_hex(0xFECACA, 0.98)
+            } else {
+                ColorF::from_hex(0xDC2626, 0.98)
+            }
+        } else if hov {
+            pal.primary_text
+        } else {
+            pal.muted_text
         };
         icons.draw_icon(
             gfx,
@@ -1013,16 +932,37 @@ fn draw_header_bar(
     let pin_w = 28.0 * s;
     let pin_top_rect = FloatRect::new(rx - pin_w, y0, rx, y0 + bh);
     let pin_hov = win.hover_header_action == Some(HeaderAction::PinTop);
-    if win.always_on_top || pin_hov {
-        unsafe {
-            brush.SetColor(&color_to_d2d(if win.always_on_top {
-                pal.accent_soft_bg
-            } else {
-                pal.hover_bg
-            }));
-            rt.FillRoundedRectangle(
-                &rr(pin_top_rect.left, pin_top_rect.top, pin_top_rect.right, pin_top_rect.bottom, 7.0 * s),
+    unsafe {
+        brush.SetColor(&color_to_d2d(if win.always_on_top {
+            pal.accent_soft_bg
+        } else if pin_hov {
+            pal.chip_hover_bg
+        } else {
+            pal.chip_bg
+        }));
+        rt.FillRoundedRectangle(
+            &rr(
+                pin_top_rect.left,
+                pin_top_rect.top,
+                pin_top_rect.right,
+                pin_top_rect.bottom,
+                7.0 * s,
+            ),
+            brush,
+        );
+        if win.always_on_top {
+            brush.SetColor(&color_to_d2d(pal.accent_border));
+            rt.DrawRoundedRectangle(
+                &rr(
+                    pin_top_rect.left,
+                    pin_top_rect.top,
+                    pin_top_rect.right,
+                    pin_top_rect.bottom,
+                    7.0 * s,
+                ),
                 brush,
+                1.0 * s,
+                None,
             );
         }
     }
@@ -1035,50 +975,117 @@ fn draw_header_bar(
         (pin_top_rect.left + pin_top_rect.right - pin_isz) * 0.5,
         (pin_top_rect.top + pin_top_rect.bottom - pin_isz) * 0.5,
         pin_isz,
-        color_to_d2d(if win.always_on_top { pal.accent_text } else { pal.secondary_text }),
+        color_to_d2d(if win.always_on_top {
+            pal.accent_text
+        } else {
+            pal.secondary_text
+        }),
         1.5 * s,
         win.always_on_top,
     );
     win.cached_header_items.push(HeaderHitItem {
         action: HeaderAction::PinTop,
         rect: pin_top_rect,
-        label: i18n.tr("窗口置顶", "Always on Top").to_string(),
+        label: i18n.tr("窗口置顶", "Always on Top"),
         active: win.always_on_top,
         enabled: true,
     });
     rx = pin_top_rect.left - 8.0 * s;
 
-    let badge_opts = TextDrawOptions {
-        wrap: false,
-        ellipsis: true,
-        allow_rtl: false,
-        respect_text_scale: false,
-        ..Default::default()
-    };
-    if rx - (lx + 12.0 * s) > badge_w + 18.0 * s {
-        let br = FloatRect::new(lx, y0 + 2.0 * s, lx + badge_w, y0 + bh - 2.0 * s);
-        unsafe {
-            brush.SetColor(&color_to_d2d(pal.chip_bg));
-            rt.FillRoundedRectangle(&rr(br.left, br.top, br.right, br.bottom, 6.0 * s), brush);
-            brush.SetColor(&color_to_d2d(pal.chip_border));
-            rt.DrawRoundedRectangle(&rr(br.left, br.top, br.right, br.bottom, 6.0 * s), brush, 0.8 * s, None);
+    // 2. 左侧三视图切换胶囊：[原位 | 对照 | 文本]
+    let view_specs = [
+        (
+            HeaderAction::ViewInPlace,
+            i18n.tr("原位", "In-Place"),
+            win.view_mode == OcrViewMode::InPlace,
+        ),
+        (
+            HeaderAction::ViewSplit,
+            i18n.tr("对照", "Split"),
+            win.view_mode == OcrViewMode::Split,
+        ),
+        (
+            HeaderAction::ViewText,
+            i18n.tr("文本", "Text"),
+            win.view_mode == OcrViewMode::Text,
+        ),
+    ];
+    let group_start = lx;
+    let mut seg_rects = Vec::with_capacity(3);
+    for (_, label, _) in &view_specs {
+        let w = estimate_pill_width(label, false, false, s).max(46.0 * s);
+        seg_rects.push(FloatRect::new(lx, y0, lx + w, y0 + bh));
+        lx += w + 2.0 * s;
+    }
+    let group_end = lx - 2.0 * s;
+    unsafe {
+        brush.SetColor(&color_to_d2d(pal.panel_hover_bg));
+        rt.FillRoundedRectangle(
+            &rr(
+                group_start - 2.0 * s,
+                y0 - 1.0 * s,
+                group_end + 2.0 * s,
+                y0 + bh + 1.0 * s,
+                8.0 * s,
+            ),
+            brush,
+        );
+    }
+    for (idx, (act, label, active)) in view_specs.into_iter().enumerate() {
+        let r = seg_rects[idx];
+        let hov = win.hover_header_action == Some(act);
+        if active || hov {
+            unsafe {
+                brush.SetColor(&color_to_d2d(if active {
+                    pal.accent_soft_bg
+                } else {
+                    pal.hover_bg
+                }));
+                rt.FillRoundedRectangle(&rr(r.left, r.top, r.right, r.bottom, 6.5 * s), brush);
+                if active {
+                    brush.SetColor(&color_to_d2d(pal.accent_border));
+                    rt.DrawRoundedRectangle(
+                        &rr(r.left, r.top, r.right, r.bottom, 6.5 * s),
+                        brush,
+                        1.0 * s,
+                        None,
+                    );
+                }
+            }
         }
-        draw_themed_text_with_options_d2d(
+        draw_themed_text_d2d(
             gfx,
             rt,
-            &engine_label,
-            RectF::new(br.left + 6.0 * s, br.top, br.right - 6.0 * s, br.bottom),
-            pal.secondary_text,
-            (11.8 * s).max(MIN_ACCESSIBLE_FONT_PX),
-            TextWeight::Medium,
+            &label,
+            RectF::new(r.left, r.top, r.right, r.bottom),
+            if active {
+                pal.accent_text
+            } else {
+                pal.primary_text
+            },
+            (12.0 * s).max(MIN_ACCESSIBLE_FONT_PX),
+            if active {
+                TextWeight::SemiBold
+            } else {
+                TextWeight::Medium
+            },
             TextAlign::Center,
             TextParaAlign::Center,
-            &badge_opts,
         );
-        lx = br.right + 10.0 * s;
+        win.cached_header_items.push(HeaderHitItem {
+            action: act,
+            rect: r,
+            label,
+            active,
+            enabled: true,
+        });
     }
+    lx = group_end + 8.0 * s;
 
+    // 3. P0-3b 核心布局优先级：先从右向左预留全部核心动作胶囊（「原位翻译」「查找替换」绝不被引擎徽章挤掉！）
     let is_text_mode = win.view_mode == OcrViewMode::Text || win.cached_source_bgra.is_none();
+    let has_cached_tr = !win.translate_state.translated_lines.is_empty()
+        || win.translate_state.rendered_translated.is_some();
     let tr_label = if win.translate_in_flight || win.document.translation_pane.in_flight {
         i18n.tr("正在翻译...", "Translating...")
     } else if is_text_mode {
@@ -1088,7 +1095,9 @@ fn draw_header_bar(
             i18n.tr("翻译文本", "Translate Text")
         }
     } else if win.showing_translated {
-        i18n.tr("还原原文", "Reset")
+        i18n.tr("还原原文", "Original")
+    } else if has_cached_tr {
+        i18n.tr("看译图", "Translated")
     } else {
         i18n.tr("原位翻译", "Translate")
     };
@@ -1097,20 +1106,16 @@ fn draw_header_bar(
     } else {
         i18n.tr("贴图", "Pin")
     };
-    let copy_label = if !canvas_view::selected_canvas_text(win).is_empty()
-        || !workbench_pane::selected_text_or_rows_utf8(win).is_empty()
-    {
-        i18n.tr("复制选区", "Copy Selected")
-    } else if win.showing_translated || win.document.translation_pane.showing_translated {
-        i18n.tr("复制译文", "Copy Trans.")
+    let merge_label = if win.document.default_line_break_mode() == OcrLineBreakMode::SingleLine {
+        i18n.tr("单行拼接", "Single Line")
     } else {
-        i18n.tr("复制全文", "Copy All")
+        i18n.tr("合并段落", "Merge Lines")
     };
 
     let can_translate = if is_text_mode {
         !win.document.text_utf8().trim().is_empty()
     } else {
-        !win.ocr_line_boxes.is_empty()
+        !win.ocr_line_boxes.is_empty() || has_cached_tr
     };
     let can_pin = if is_text_mode {
         !win.document.text_utf8().trim().is_empty()
@@ -1118,11 +1123,16 @@ fn draw_header_bar(
         win.cached_source_bgra.is_some()
     };
 
-    let mut action_pills: Vec<(HeaderAction, String, Option<LucideIcon>, bool, bool)> = vec![
-        (HeaderAction::CopyAll, copy_label, Some(LucideIcon::Copy), false, true),
-        (HeaderAction::ExportMd, i18n.tr("导出", "Export"), None, false, true),
-        (HeaderAction::Pin, pin_label, Some(LucideIcon::Pin), false, can_pin),
-        (HeaderAction::MergeLines, i18n.tr("合并段落", "Merge Lines"), None, win.merge_paragraphs, true),
+    // 核心动作按优先级从右向左排列（贴图 / 原位翻译 / 查找替换 / 合并段落 / 表格预览）
+    let mut action_pills: Vec<(HeaderAction, String, Option<LucideIcon>, bool, bool, bool)> = vec![
+        (
+            HeaderAction::Pin,
+            pin_label,
+            Some(LucideIcon::Pin),
+            false,
+            can_pin,
+            false,
+        ),
         (
             HeaderAction::Translate,
             tr_label,
@@ -1132,25 +1142,41 @@ fn draw_header_bar(
                 || win.document.translation_pane.showing_translated
                 || win.document.translation_pane.in_flight,
             can_translate,
+            false,
         ),
-        (HeaderAction::ToggleFindReplace, i18n.tr("查找替换", "Find & Replace"), Some(LucideIcon::Search), win.show_find_bar, true),
+        (
+            HeaderAction::ToggleFindReplace,
+            i18n.tr("查找替换", "Find & Replace"),
+            Some(LucideIcon::Search),
+            win.show_find_bar,
+            true,
+            false,
+        ),
     ];
+    if win.view_mode != OcrViewMode::InPlace {
+        action_pills.push((
+            HeaderAction::MergeLines,
+            merge_label,
+            None,
+            win.merge_paragraphs,
+            true,
+            true, // 激活态左侧绘矢量对勾（1:1 对齐 `main:renderTopPillButton`）
+        ));
+    }
     if win.document.has_table() {
-        action_pills.insert(
-            2,
-            (
-                HeaderAction::ToggleTable,
-                i18n.tr("表格预览", "Table View"),
-                Some(LucideIcon::Layers),
-                win.table_preview_mode,
-                true,
-            ),
-        );
+        action_pills.push((
+            HeaderAction::ToggleTable,
+            i18n.tr("表格预览", "Table View"),
+            Some(LucideIcon::Layers),
+            win.table_preview_mode,
+            true,
+            false,
+        ));
     }
 
-    for (act, label, icon, active, enabled) in action_pills {
-        let w = estimate_pill_width(&label, icon.is_some(), s);
-        if rx - w < lx + 28.0 * s {
+    for (act, label, icon, active, enabled, checkmark) in action_pills {
+        let w = estimate_pill_width(&label, icon.is_some(), checkmark && active, s);
+        if rx - w < lx + 8.0 * s {
             break;
         }
         let r = FloatRect::new(rx - w, y0, rx, y0 + bh);
@@ -1165,6 +1191,7 @@ fn draw_header_bar(
             active,
             win.hover_header_action == Some(act),
             enabled,
+            checkmark,
             pal,
             s,
         );
@@ -1176,6 +1203,129 @@ fn draw_header_bar(
             enabled,
         });
         rx = r.left - 6.0 * s;
+    }
+
+    // 4. 左侧剩余空间依次摆放 `[底图/版面]`（译图态隐藏！）与 `[历史 (N)]`（仅 >1 条展示！）
+    if win.view_mode != OcrViewMode::Text && !win.showing_translated {
+        let style_label = match win.inplace_style {
+            OcrInPlaceStyle::Overlay => i18n.tr("底图", "Image"),
+            OcrInPlaceStyle::CleanLayout => i18n.tr("版面", "Layout"),
+        };
+        let sw = estimate_pill_width(&style_label, true, false, s).max(58.0 * s);
+        if lx + sw + 8.0 * s < rx {
+            let sr = FloatRect::new(lx, y0, lx + sw, y0 + bh);
+            let active = win.inplace_style == OcrInPlaceStyle::CleanLayout;
+            draw_header_pill_btn(
+                gfx,
+                rt,
+                brush,
+                icons,
+                sr,
+                &style_label,
+                Some(LucideIcon::Layers),
+                active,
+                win.hover_header_action == Some(HeaderAction::ToggleInPlaceStyle),
+                true,
+                false,
+                pal,
+                s,
+            );
+            win.cached_header_items.push(HeaderHitItem {
+                action: HeaderAction::ToggleInPlaceStyle,
+                rect: sr,
+                label: style_label,
+                active,
+                enabled: true,
+            });
+            lx = sr.right + 8.0 * s;
+        }
+    }
+
+    if win.history_entries.len() > 1 && !win.is_loading_state {
+        let hist_lbl = i18n.tr_fmt(
+            "历史 ({0})",
+            "History ({0})",
+            &[&win.history_entries.len().to_string()],
+        );
+        let hw = estimate_pill_width(&hist_lbl, false, false, s).max(62.0 * s);
+        if lx + hw + 6.0 * s < rx {
+            let hr = FloatRect::new(lx, y0, lx + hw, y0 + bh);
+            draw_header_pill_btn(
+                gfx,
+                rt,
+                brush,
+                icons,
+                hr,
+                &hist_lbl,
+                None,
+                false,
+                win.hover_header_action == Some(HeaderAction::HistoryMenu),
+                true,
+                false,
+                pal,
+                s,
+            );
+            win.cached_header_items.push(HeaderHitItem {
+                action: HeaderAction::HistoryMenu,
+                rect: hr,
+                label: hist_lbl,
+                active: false,
+                enabled: true,
+            });
+            lx = hr.right + 8.0 * s;
+        }
+    }
+
+    // 5. 中间剩余空间：引擎微署名（或选行计数提示），紧贴文字宽度不吞拖拽标题栏
+    let mid_avail = rx - lx - 6.0 * s;
+    if mid_avail >= 64.0 * s && !win.is_loading_state {
+        let mid_text = if win.has_row_selection() && win.view_mode != OcrViewMode::InPlace {
+            let sel_rows = (win.selected_row_anchor - win.selected_row_end).unsigned_abs() + 1;
+            i18n.tr_fmt(
+                "· 已选 {0} 行 · Backspace 删除",
+                "· {0} lines selected · Backspace to delete",
+                &[&sel_rows.to_string()],
+            )
+        } else {
+            format!("· {}", format_engine_badge(win))
+        };
+        let desired_w = estimate_pill_width(&mid_text, false, false, s).min(mid_avail);
+        let br = FloatRect::new(lx, y0 + 2.0 * s, lx + desired_w, y0 + bh - 2.0 * s);
+        if !win.status_detail.trim().is_empty() {
+            win.cached_status_badge_rect = br;
+            if win.hover_status_badge {
+                unsafe {
+                    brush.SetColor(&color_to_d2d(pal.chip_hover_bg));
+                    rt.FillRoundedRectangle(
+                        &rr(br.left - 2.0 * s, br.top, br.right + 2.0 * s, br.bottom, 5.5 * s),
+                        brush,
+                    );
+                }
+            }
+        }
+        let badge_opts = TextDrawOptions {
+            wrap: false,
+            ellipsis: true,
+            allow_rtl: false,
+            respect_text_scale: false,
+            ..Default::default()
+        };
+        draw_themed_text_with_options_d2d(
+            gfx,
+            rt,
+            &mid_text,
+            RectF::new(br.left + 4.0 * s, br.top, br.right - 4.0 * s, br.bottom),
+            if win.hover_status_badge {
+                pal.primary_text
+            } else {
+                pal.muted_text
+            },
+            (11.8 * s).max(MIN_ACCESSIBLE_FONT_PX),
+            TextWeight::Medium,
+            TextAlign::Leading,
+            TextParaAlign::Center,
+            &badge_opts,
+        );
     }
 }
 
@@ -1191,6 +1341,7 @@ fn draw_header_pill_btn(
     active: bool,
     hovered: bool,
     enabled: bool,
+    draw_checkmark: bool,
     pal: &ThemePalette,
     s: f32,
 ) {
@@ -1208,22 +1359,53 @@ fn draw_header_pill_btn(
     } else {
         pal.chip_border
     };
+    let radius = (r.height() * 0.5).min(8.0 * s);
     unsafe {
         brush.SetColor(&color_to_d2d(fill));
-        rt.FillRoundedRectangle(&rr(r.left, r.top, r.right, r.bottom, 7.0 * s), brush);
+        rt.FillRoundedRectangle(&rr(r.left, r.top, r.right, r.bottom, radius), brush);
         brush.SetColor(&color_to_d2d(border));
-        rt.DrawRoundedRectangle(&rr(r.left, r.top, r.right, r.bottom, 7.0 * s), brush, 1.0 * s, None);
+        rt.DrawRoundedRectangle(
+            &rr(r.left, r.top, r.right, r.bottom, radius),
+            brush,
+            if active { 1.1 * s } else { 0.9 * s },
+            None,
+        );
     }
 
     let fg = if !enabled {
         pal.muted_text.with_alpha(0.45)
     } else if active {
-        pal.accent_text
+        if pal.is_dark {
+            pal.primary_text
+        } else {
+            pal.accent_text
+        }
     } else {
         pal.chip_text
     };
     let mut tx = r.left + 7.0 * s;
-    if let Some(ic) = icon {
+    if draw_checkmark && active {
+        let ck_x = r.left + 11.5 * s;
+        let ck_y = (r.top + r.bottom) * 0.5;
+        unsafe {
+            brush.SetColor(&color_to_d2d(pal.accent));
+            rt.DrawLine(
+                pt(ck_x - 3.2 * s, ck_y + 0.2 * s),
+                pt(ck_x - 0.8 * s, ck_y + 2.8 * s),
+                brush,
+                1.6 * s,
+                None,
+            );
+            rt.DrawLine(
+                pt(ck_x - 0.8 * s, ck_y + 2.8 * s),
+                pt(ck_x + 4.0 * s, ck_y - 2.6 * s),
+                brush,
+                1.6 * s,
+                None,
+            );
+        }
+        tx += 12.0 * s;
+    } else if let Some(ic) = icon {
         let isz = 12.5 * s;
         icons.draw_icon(
             gfx,
@@ -1253,7 +1435,11 @@ fn draw_header_pill_btn(
         RectF::new(tx, r.top, r.right - 6.0 * s, r.bottom),
         fg,
         (11.8 * s).max(MIN_ACCESSIBLE_FONT_PX),
-        if active { TextWeight::SemiBold } else { TextWeight::Medium },
+        if active {
+            TextWeight::SemiBold
+        } else {
+            TextWeight::Medium
+        },
         TextAlign::Center,
         TextParaAlign::Center,
         &opts,
@@ -1272,8 +1458,13 @@ fn draw_footer_bar(
     pal: &ThemePalette,
     s: f32,
 ) {
+    win.cached_footer_guide_rect = FloatRect::default();
+    win.cached_footer_guide_dismiss_rect = FloatRect::default();
+    win.cached_footer_table_tsv_rect = FloatRect::default();
+    win.cached_footer_table_md_rect = FloatRect::default();
+    win.cached_footer_table_csv_rect = FloatRect::default();
+
     let i18n = OverlayI18n::global();
-    let snap = OverlayThemeHub::global().snapshot();
     let fh = FOOTER_HEIGHT_BASE * s;
     let fy0 = total_h - fh;
     unsafe {
@@ -1283,143 +1474,248 @@ fn draw_footer_bar(
         rt.FillRectangle(&rect_f(0.0, fy0, total_w, fy0 + 1.0), brush);
     }
 
-    let full_text = win.document.text_utf8();
-    let char_cnt = full_text.chars().count();
-    let line_cnt = win.document.rows().len();
-    let stats_str = i18n.tr_fmt(
-        "{0} 字符  |  {1} 行",
-        "{0} chars  |  {1} lines",
-        &[&char_cnt.to_string(), &line_cnt.to_string()],
-    );
-
     let now_ms = now_epoch_ms();
     let has_notice = !win.transient_notice.is_empty() && now_ms < win.transient_notice_until_ms;
+    let is_copy_feedback = now_ms < win.copied_feedback_until_ms
+        && win.copied_line_index.is_none()
+        && !win.copied_word_flag;
 
-    let close_w = 66.0 * s;
-    let md_w = 82.0 * s;
-    let copy_w = 96.0 * s;
     let by0 = fy0 + 7.0 * s;
     let by1 = total_h - 7.0 * s;
+    let gap = 7.0 * s;
+
+    // 1. 最右端固定按钮：[关闭] <- [导出] <- [动态复制主按钮]
+    let close_w = 64.0 * s;
+    let md_w = 68.0 * s;
+    let has_sel = win.has_any_selection_for_copy();
+    let showing_trans_for_copy = if win.view_mode == OcrViewMode::InPlace {
+        win.showing_translated
+    } else {
+        win.document.translation_pane.showing_translated
+    };
+    let copy_label = if is_copy_feedback {
+        if win.copied_succeeded {
+            if win.copied_selection_flag {
+                i18n.tr("已复制选区", "Copied")
+            } else {
+                i18n.tr("已复制", "Copied")
+            }
+        } else {
+            i18n.tr("复制失败", "Copy Failed")
+        }
+    } else if has_sel {
+        i18n.tr("复制选区", "Copy Selected")
+    } else if showing_trans_for_copy {
+        i18n.tr("复制译文", "Copy Trans.")
+    } else {
+        i18n.tr("复制全文", "Copy All")
+    };
+    let copy_w = estimate_pill_width(&copy_label, true, false, s).max(96.0 * s);
+
     let close_r = FloatRect::new(total_w - 12.0 * s - close_w, by0, total_w - 12.0 * s, by1);
-    let md_r = FloatRect::new(close_r.left - 8.0 * s - md_w, by0, close_r.left - 8.0 * s, by1);
-    let copy_r = FloatRect::new(md_r.left - 8.0 * s - copy_w, by0, md_r.left - 8.0 * s, by1);
+    let md_r = FloatRect::new(close_r.left - gap - md_w, by0, close_r.left - gap, by1);
+    let copy_r = FloatRect::new(md_r.left - gap - copy_w, by0, md_r.left - gap, by1);
     win.cached_footer_close_rect = close_r;
     win.cached_footer_md_rect = md_r;
     win.cached_footer_copy_rect = copy_r;
-    win.cached_footer_guide_rect = FloatRect::default();
 
-    let mut status_right = (copy_r.left - 12.0 * s).max(160.0 * s);
-    // 低精度引擎（windows_ocr）且宽度充足时展示「高精度离线 OCR」一键引导胶囊
-    if (win.active_engine.is_empty() || win.active_engine == "windows_ocr")
-        && status_right > 340.0 * s
-    {
-        let guide_lbl = i18n.tr("升级高精度离线 OCR", "Upgrade Offline OCR");
-        let gw = estimate_pill_width(&guide_lbl, false, s).min(168.0 * s);
-        let gr = FloatRect::new(status_right - gw, by0, status_right, by1);
-        win.cached_footer_guide_rect = gr;
-        draw_header_pill_btn(
+    let mut left_limit = copy_r.left - gap;
+
+    // 2. P0-3a 三视图均在底栏保留表格三按钮（复制表格 / MD 表格 / 导出 CSV，1:1 对齐 `main:1529-1537, 1990-2019`）
+    if win.document.has_table() && !win.showing_translated && !win.is_loading_state {
+        let tbl_specs = [
+            (
+                FooterButton::CopyTableTsv,
+                i18n.tr("复制表格", "Copy Table"),
+                80.0 * s,
+            ),
+            (
+                FooterButton::CopyTableMd,
+                i18n.tr("MD 表格", "MD Table"),
+                72.0 * s,
+            ),
+            (
+                FooterButton::ExportCsv,
+                i18n.tr("导出 CSV", "Export CSV"),
+                74.0 * s,
+            ),
+        ];
+        for (fb, lbl, min_w) in tbl_specs {
+            let bw = estimate_pill_width(&lbl, false, false, s).max(min_w);
+            if left_limit - bw < 140.0 * s {
+                break;
+            }
+            let r = FloatRect::new(left_limit - bw, by0, left_limit, by1);
+            match fb {
+                FooterButton::CopyTableTsv => win.cached_footer_table_tsv_rect = r,
+                FooterButton::CopyTableMd => win.cached_footer_table_md_rect = r,
+                FooterButton::ExportCsv => win.cached_footer_table_csv_rect = r,
+                _ => {}
+            }
+            draw_header_pill_btn(
+                gfx,
+                rt,
+                brush,
+                icons,
+                r,
+                &lbl,
+                None,
+                false,
+                win.hover_footer_btn == fb,
+                true,
+                false,
+                pal,
+                s,
+            );
+            left_limit = r.left - gap;
+        }
+    }
+
+    // 3. 左侧：高精度离线 OCR 升级胶囊（带胶囊内进度条 / 失败重试 / 独立 [x] 关闭）
+    let mut hint_left = 14.0 * s;
+    if rpc_actions::is_deep_ocr_guide_visible(win) && left_limit - hint_left >= 124.0 * s {
+        let guide_end = draw_deep_ocr_guide_capsule(
             gfx,
             rt,
             brush,
-            icons,
-            gr,
-            &guide_lbl,
-            None,
-            false,
-            win.hover_footer_btn == FooterButton::OfflineGuide,
-            true,
+            win,
+            hint_left,
+            by0,
+            left_limit,
+            by1 - by0,
             pal,
             s,
         );
-        status_right = gr.left - 10.0 * s;
+        if guide_end > hint_left {
+            hint_left = guide_end + 10.0 * s;
+        }
     }
 
-    let status_opts = TextDrawOptions {
-        wrap: false,
-        ellipsis: true,
-        allow_rtl: true,
-        respect_text_scale: false,
-        ..Default::default()
-    };
-    let status_text = if win.loading_busy {
-        i18n.tr("正在识别处理中...", "Processing OCR...")
-    } else if has_notice {
-        win.transient_notice.clone()
-    } else if !win.status_detail.trim().is_empty() {
-        format!("{stats_str}  ·  {}", win.status_detail.trim())
-    } else {
-        stats_str
-    };
-    draw_themed_text_with_options_d2d(
-        gfx,
-        rt,
-        &status_text,
-        RectF::new(14.0 * s, fy0, status_right.max(120.0 * s), total_h),
-        if win.loading_busy || has_notice {
-            pal.accent_text
+    // 4. 左侧剩余空间：暂态提示 OR 快捷操作引导文案（1:1 对齐 `main:2049-2076`）
+    let hint_avail = left_limit - hint_left;
+    if hint_avail >= 72.0 * s {
+        let status_opts = TextDrawOptions {
+            wrap: false,
+            ellipsis: true,
+            allow_rtl: true,
+            respect_text_scale: false,
+            ..Default::default()
+        };
+        let (status_text, is_accent_text) = if win.loading_busy {
+            (i18n.tr("正在识别处理中...", "Processing OCR..."), true)
+        } else if has_notice {
+            (win.transient_notice.clone(), true)
         } else {
-            pal.secondary_text
-        },
-        (11.8 * s).max(MIN_ACCESSIBLE_FONT_PX),
-        if win.loading_busy || has_notice {
-            TextWeight::SemiBold
-        } else {
-            TextWeight::Medium
-        },
-        TextAlign::Leading,
-        TextParaAlign::Center,
-        &status_opts,
-    );
+            let has_tr = !win.translate_state.translated_lines.is_empty()
+                || win.translate_state.rendered_translated.is_some();
+            let full_hint = if win.view_mode == OcrViewMode::InPlace {
+                if has_tr {
+                    i18n.tr(
+                        "框选/双击复制 · 滚轮缩放 · Tab 切译图 · Esc",
+                        "Drag/Dbl-click copy · Wheel zoom · Tab · Esc",
+                    )
+                } else {
+                    i18n.tr(
+                        "点击/框选/双击复制 · 滚轮缩放 · Esc",
+                        "Click/Drag/Dbl-click copy · Wheel zoom · Esc",
+                    )
+                }
+            } else {
+                let char_cnt = win.document.text_utf8().chars().count();
+                let line_cnt = win.document.rows().len();
+                if hint_avail > 320.0 * s {
+                    format!(
+                        "{} · {}",
+                        i18n.tr(
+                            "拖选/双击复制词 · 点击可微调 · Esc",
+                            "Drag/Dbl-click copy · Click to edit · Esc"
+                        ),
+                        i18n.tr_fmt(
+                            "{0} 字 / {1} 行",
+                            "{0} chars / {1} lines",
+                            &[&char_cnt.to_string(), &line_cnt.to_string()],
+                        )
+                    )
+                } else {
+                    i18n.tr(
+                        "双击选词复制 · 可直接编辑 · Esc",
+                        "Dbl-click copy · Click edit · Esc",
+                    )
+                }
+            };
+            (full_hint, false)
+        };
+        draw_themed_text_with_options_d2d(
+            gfx,
+            rt,
+            &status_text,
+            RectF::new(hint_left, fy0, left_limit, total_h),
+            if is_accent_text {
+                pal.accent_text
+            } else {
+                pal.muted_text
+            },
+            (11.8 * s).max(MIN_ACCESSIBLE_FONT_PX),
+            if is_accent_text {
+                TextWeight::SemiBold
+            } else {
+                TextWeight::Medium
+            },
+            TextAlign::Leading,
+            TextParaAlign::Center,
+            &status_opts,
+        );
+    }
 
-    let gp = GlassPanelStyle {
-        is_dark: pal.is_dark,
-        shadow_scale: s,
-        fast_interactive_mode: false,
-        overlay_style: FloatingOverlayStyle::Frosted,
-        material: to_graphics_material(snap.surface_material),
-    };
-    draw_glass_panel(
-        rt,
-        RectF::new(copy_r.left, copy_r.top, copy_r.right, copy_r.bottom),
-        7.0 * s,
-        &gp,
-        pal,
-        None,
-        snap.capabilities.transparency_enabled,
-    );
-    let copy_bg = if win.hover_footer_btn == FooterButton::CopyAll {
-        pal.accent.with_alpha(0.86)
+    // 5. 绘制主复制按钮（支持成功绿态 #10B981 + 白色文案）
+    let success_col = ColorF::from_hex(0x10B981, 0.92);
+    let error_col = ColorF::from_hex(0xEF4444, 0.92);
+    let (copy_bg, copy_fg) = if is_copy_feedback {
+        if win.copied_succeeded {
+            (success_col, ColorF::WHITE)
+        } else {
+            (error_col, ColorF::WHITE)
+        }
+    } else if win.hover_footer_btn == FooterButton::CopyAll {
+        (pal.accent.with_alpha(0.88), pal.on_accent)
     } else {
-        pal.accent
+        (pal.accent, pal.on_accent)
     };
     unsafe {
         brush.SetColor(&color_to_d2d(copy_bg));
-        rt.FillRoundedRectangle(&rr(copy_r.left, copy_r.top, copy_r.right, copy_r.bottom, 7.0 * s), brush);
+        rt.FillRoundedRectangle(
+            &rr(copy_r.left, copy_r.top, copy_r.right, copy_r.bottom, 7.0 * s),
+            brush,
+        );
     }
     let isz = 12.5 * s;
     icons.draw_icon(
         gfx,
         rt,
         brush,
-        LucideIcon::Copy,
+        if is_copy_feedback && win.copied_succeeded {
+            LucideIcon::CheckCircle
+        } else {
+            LucideIcon::Copy
+        },
         copy_r.left + 9.0 * s,
         (copy_r.top + copy_r.bottom - isz) * 0.5,
         isz,
-        D2D1_COLOR_F {
-            r: pal.on_accent.r,
-            g: pal.on_accent.g,
-            b: pal.on_accent.b,
-            a: pal.on_accent.a,
-        },
+        color_to_d2d(copy_fg),
         1.6 * s,
         false,
     );
     draw_themed_text_d2d(
         gfx,
         rt,
-        &i18n.tr("复制全文", "Copy All"),
-        RectF::new(copy_r.left + 22.0 * s, copy_r.top, copy_r.right - 6.0 * s, copy_r.bottom),
-        pal.on_accent,
+        &copy_label,
+        RectF::new(
+            copy_r.left + 23.0 * s,
+            copy_r.top,
+            copy_r.right - 6.0 * s,
+            copy_r.bottom,
+        ),
+        copy_fg,
         (11.8 * s).max(MIN_ACCESSIBLE_FONT_PX),
         TextWeight::SemiBold,
         TextAlign::Center,
@@ -1437,6 +1733,7 @@ fn draw_footer_bar(
         false,
         win.hover_footer_btn == FooterButton::ExportMd,
         true,
+        false,
         pal,
         s,
     );
@@ -1451,16 +1748,170 @@ fn draw_footer_bar(
         false,
         win.hover_footer_btn == FooterButton::Close,
         true,
+        false,
         pal,
         s,
     );
 }
 
-fn estimate_pill_width(label: &str, has_icon: bool, s: f32) -> f32 {
+#[allow(clippy::too_many_arguments)]
+fn draw_deep_ocr_guide_capsule(
+    gfx: &SharedGraphics,
+    rt: &ID2D1RenderTarget,
+    brush: &ID2D1SolidColorBrush,
+    win: &mut OcrResultWindow,
+    left: f32,
+    top: f32,
+    max_right: f32,
+    height: f32,
+    pal: &ThemePalette,
+    s: f32,
+) -> f32 {
+    let i18n = OverlayI18n::global();
+    let avail_w = max_right - left;
+    if avail_w < 120.0 * s {
+        return left;
+    }
+
+    let is_downloading = win.deep_ocr_downloading && !win.deep_ocr_rerunning;
+    let is_error = win.deep_ocr_error && !is_downloading && !win.deep_ocr_rerunning;
+    let pct = win.deep_ocr_progress.min(100);
+
+    let label = if win.deep_ocr_rerunning {
+        i18n.tr("高精度重识中...", "Re-recognizing...")
+    } else if is_downloading {
+        i18n.tr_fmt("下载中 {0}%", "Downloading {0}%", &[&pct.to_string()])
+    } else if is_error {
+        i18n.tr("下载失败 · 重试", "Download Failed · Retry")
+    } else if avail_w >= 240.0 * s {
+        i18n.tr("启用高精度离线 OCR (~30MB)", "Enable Offline HD OCR (~30MB)")
+    } else {
+        i18n.tr("高精度 OCR (~30MB)", "HD OCR (~30MB)")
+    };
+
+    let show_dismiss = !is_downloading && !win.deep_ocr_rerunning;
+    let dismiss_w = if show_dismiss { 22.0 * s } else { 0.0 };
+    let est_w = estimate_pill_width(&label, false, false, s) + dismiss_w;
+    let pill_w = est_w.min(avail_w);
+    let pill_h = height.min(28.0 * s);
+    let pill_top = top + (height - pill_h) * 0.5;
+    let full_rc = FloatRect::new(left, pill_top, left + pill_w, pill_top + pill_h);
+    let pill_r = pill_h * 0.5;
+    let pill_rr = rr(full_rc.left, full_rc.top, full_rc.right, full_rc.bottom, pill_r);
+
+    win.cached_footer_guide_rect = if show_dismiss {
+        FloatRect::new(full_rc.left, full_rc.top, full_rc.right - dismiss_w, full_rc.bottom)
+    } else {
+        full_rc
+    };
+    if show_dismiss {
+        win.cached_footer_guide_dismiss_rect =
+            FloatRect::new(full_rc.right - dismiss_w, full_rc.top, full_rc.right, full_rc.bottom);
+    }
+
+    let bg = if is_error {
+        pal.danger_soft_bg
+    } else if win.hover_footer_btn == FooterButton::OfflineGuide {
+        pal.chip_hover_bg
+    } else {
+        pal.accent_soft_bg
+    };
+    unsafe {
+        brush.SetColor(&color_to_d2d(bg));
+        rt.FillRoundedRectangle(&pill_rr, brush);
+
+        // 下载中在胶囊内部渲染平滑进度填充条（1:1 对齐 `main:2686-2695`）
+        if is_downloading && pct > 0 {
+            let fill_w = full_rc.width() * (pct as f32 / 100.0);
+            let clip = rect_f(
+                full_rc.left,
+                full_rc.top,
+                full_rc.left + fill_w,
+                full_rc.bottom,
+            );
+            rt.PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            brush.SetColor(&color_to_d2d(pal.accent.with_alpha(if pal.is_dark { 0.34 } else { 0.24 })));
+            rt.FillRoundedRectangle(&pill_rr, brush);
+            rt.PopAxisAlignedClip();
+        }
+
+        let border_col = if is_error {
+            pal.danger_text.with_alpha(0.75)
+        } else {
+            pal.accent.with_alpha(if win.hover_footer_btn == FooterButton::OfflineGuide {
+                0.90
+            } else {
+                0.58
+            })
+        };
+        brush.SetColor(&color_to_d2d(border_col));
+        rt.DrawRoundedRectangle(&pill_rr, brush, 1.0 * s, None);
+    }
+
+    let text_fg = if is_error {
+        pal.danger_text
+    } else if pal.is_dark {
+        pal.primary_text
+    } else {
+        pal.accent_text
+    };
+    let opts = TextDrawOptions {
+        wrap: false,
+        ellipsis: true,
+        allow_rtl: true,
+        respect_text_scale: false,
+        ..Default::default()
+    };
+    draw_themed_text_with_options_d2d(
+        gfx,
+        rt,
+        &label,
+        RectF::new(
+            full_rc.left + 9.0 * s,
+            full_rc.top,
+            (full_rc.right - dismiss_w - 4.0 * s).max(full_rc.left + 14.0 * s),
+            full_rc.bottom,
+        ),
+        text_fg,
+        (11.8 * s).max(MIN_ACCESSIBLE_FONT_PX),
+        TextWeight::Medium,
+        TextAlign::Center,
+        TextParaAlign::Center,
+        &opts,
+    );
+
+    // 独立 `[x]` 关闭按钮
+    if show_dismiss {
+        let dr = win.cached_footer_guide_dismiss_rect;
+        let cx = (dr.left + dr.right) * 0.5 - 1.5 * s;
+        let cy = (dr.top + dr.bottom) * 0.5;
+        let half = 3.2 * s;
+        let x_fg = if win.hover_footer_btn == FooterButton::OfflineGuideDismiss {
+            pal.primary_text
+        } else {
+            pal.muted_text
+        };
+        unsafe {
+            brush.SetColor(&color_to_d2d(x_fg));
+            rt.DrawLine(pt(cx - half, cy - half), pt(cx + half, cy + half), brush, 1.25 * s, None);
+            rt.DrawLine(pt(cx + half, cy - half), pt(cx - half, cy + half), brush, 1.25 * s, None);
+        }
+    }
+
+    full_rc.right
+}
+
+fn estimate_pill_width(label: &str, has_icon: bool, has_checkmark: bool, s: f32) -> f32 {
     let text_w = label.chars().fold(0.0f32, |acc, c| {
-        acc + if c.is_ascii() { 7.0 * s } else { 12.2 * s }
+        acc + if c.is_ascii() { 6.9 * s } else { 12.0 * s }
     });
-    let icon_w = if has_icon { 16.0 * s } else { 0.0 };
+    let icon_w = if has_icon {
+        16.0 * s
+    } else if has_checkmark {
+        14.0 * s
+    } else {
+        0.0
+    };
     (text_w + icon_w + 18.0 * s).max(46.0 * s)
 }
 
@@ -1476,7 +1927,10 @@ fn format_engine_badge(win: &OcrResultWindow) -> String {
         other => other.to_string(),
     };
     if win.elapsed_ms > 0 {
-        format!("{engine_disp} · {} · {}ms", win.source_lang_label, win.elapsed_ms)
+        format!(
+            "{engine_disp} · {} · {}ms",
+            win.source_lang_label, win.elapsed_ms
+        )
     } else {
         format!("{engine_disp} · {}", win.source_lang_label)
     }

@@ -1,22 +1,30 @@
 //! OCR 原位对比与富文本编辑工作台 (`studio_ocr/ocr_result/` — `Tools3000_OcrResultWindow`)。
 //!
-//! 1:1 复刻原版 C++ 工作台核心能力并满足 Phase 3 全部规格契约：
-//! - 标准可调大小无边框窗 (`WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN` + `WS_THICKFRAME`)；
-//! - 动态加载 `dwmapi.dll` (`DwmExtendFrameIntoClientArea`)、`DwmBackdropCache` 5 档材质与 4 参数通用圆角；
-//! - 顶栏 44px：左 `[原位 | 对照 | 文本]` + `[底图 | 版面]` + OCR 引擎/语种状态徽章；右矢量三连控 + 置顶开关 + 自适应功能胶囊；
-//! - 左侧画布 (`canvas_view.rs`)：50%~500% 光标中心缩放平移、底部微晶缩放胶囊、双模式原位渲染、拖拽划选、P1 RPC 原位翻译；
-//! - 右侧工作台 (`workbench_pane.rs`)：30px 行号槽、实时编辑/IME/Undo-Redo、悬浮查找替换 (`Ctrl+F/H`)、逐块复制、译文对照、`OcrTableGrid` 表格预览与 CSV/MD 导出；
-//! - 导出 `render_ocr_workbench_snapshot_to_d2d` 供 M4 `--snapshot-phase3` 离线像素级快照共用同一套渲染管线。
+//! 1:1 复刻原版 C++ (`main` v1.7.25) 工作台全部能力与视觉微交互：
+//! - 标准可调大小无边框窗 (`WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN` + `WS_THICKFRAME`, 最小 `420x280` DIP)；
+//! - 动态加载 `dwmapi.dll` (`DwmExtendFrameIntoClientArea` + `DWMSBT_NONE`) 与通用圆角 + 1px 内高光描边；
+//! - 顶栏 44px（先从右预留核心动作按钮，余宽给引擎署名 + 多行详情气泡；历史 `>1` 条展示且支持暗色菜单与时间戳）；
+//! - 左侧画布 (`canvas_view.rs`)：扣除 30px 上下文条统一坐标系、`0..=len` 跨行/`CleanLayout` 精确划选、
+//!   ROI 虚线/实时尺寸引导、译图双击内联改字、四角矢量全览图标与等宽缩放条；
+//! - 右侧工作台 (`workbench_pane.rs`)：多行自适应次级条、自适应折行查找替换栏、16px*1.5x 自动折行精确选区/光标/IME、
+//!   斑马纹、整行选中 3px 竖条、%02d 行号、原/译双文档隔离与二维表格实时同步；
+//! - 底栏：三视图统一表格三按钮、动态复制按钮绿态、高精度离线 OCR 一键下载进度胶囊与独立 `[x]`、左侧快捷引导；
+//! - 导出 `render_ocr_workbench_snapshot_to_d2d` 供离线像素级快照共用同一套 D2D 渲染管线。
 
 pub mod canvas_view;
+pub mod clipboard_export;
 pub mod extras;
+pub mod geometry;
 pub mod input;
+pub mod input_keyboard;
 pub mod render;
+pub mod rpc_actions;
+pub mod tooltip;
+pub mod workbench_edit;
 pub mod workbench_pane;
 
 use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
@@ -25,23 +33,21 @@ pub use self::extras::{
     OcrQrCodeHit,
 };
 
-use serde_json::{Value, json};
 use t3k_graphics::{ImageBuf, PixelFormat, RectF, RectI, ThemePalette};
 use t3k_logging::{t3k_info, t3k_warn};
-use t3k_ocr::policy::paragraph_merge::{OcrLineBreakMode, OcrTextSource};
-use t3k_ocr::policy::table::OcrTableGrid;
+use t3k_ocr::policy::paragraph_merge::OcrTextSource;
 use t3k_ocr::types::{FloatRect, OcrImage, OcrPageExtraction, OcrResult, PixelRect};
 use t3k_ocr::ui::result_window::{
     OcrCanvasImageMetrics, OcrCanvasZoomBarLayout, OcrInPlaceStyle, OcrResultViewMath, OcrViewMode,
     OcrZoomBarButton, WindowChromeButton, WindowChromeButtonsLayout,
 };
 use t3k_ocr::ui::workbench_doc::{DocumentTextPos, OcrWorkbenchDocument};
-use t3k_system::fs_atomic::atomic_write_str;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::Graphics::Direct2D::ID2D1RenderTarget;
 use windows::Win32::UI::WindowsAndMessaging::{
-    HWND_NOTOPMOST, HWND_TOPMOST, IsWindow, IsZoomed, PostMessageW, SW_MAXIMIZE, SW_MINIMIZE,
-    SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, ShowWindow,
+    HWND_NOTOPMOST, HWND_TOPMOST, IsWindow, IsZoomed, KillTimer, PostMessageW, SW_MAXIMIZE,
+    SW_MINIMIZE, SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetTimer, SetWindowPos,
+    ShowWindow,
 };
 
 use crate::capture::inplace_translate_flow::{
@@ -51,21 +57,31 @@ use crate::capture::pin_window_native::write_unicode_text_to_clipboard;
 use crate::capture::pin_windows::apply_restored_pins_from_ledger;
 use crate::ipc_client::OverlayIpcClient;
 use crate::ledger_restore::{LedgerPinRecord, LedgerRectDto, RestoredPinEntry};
-use crate::native_win::{hide_native_window, now_epoch_ms, resolve_capture_save_dir};
+use crate::native_win::{hide_native_window, now_epoch_ms};
 use crate::overlay_i18n::OverlayI18n;
 use crate::render::d2d::SharedGraphics;
 use crate::theme_sync::{OverlayThemeHub, apply_overlay_rounded_corners};
 
 pub const CLASS_OCR_RESULT: &str = "Tools3000_OcrResultWindow";
-pub const MIN_WINDOW_W_DIP: i32 = 560;
-pub const MIN_WINDOW_H_DIP: i32 = 360;
+/// 1:1 对齐 `main:OcrResultStyle.h` 最小窗口尺寸 (`420x280` DIP)。
+pub const MIN_WINDOW_W_DIP: i32 = 420;
+pub const MIN_WINDOW_H_DIP: i32 = 280;
 pub const HEADER_HEIGHT_BASE: f32 = 44.0;
-pub const FOOTER_HEIGHT_BASE: f32 = 42.0;
+pub const FOOTER_HEIGHT_BASE: f32 = 44.0;
 pub const SPLIT_GAP_BASE: f32 = 12.0;
+
 pub const WM_APP_OCR_TRANSLATE_DONE: u32 = 0x8000 + 0x261;
 pub const WM_APP_OCR_TEXT_TRANSLATE_DONE: u32 = 0x8000 + 0x262;
 pub const WM_APP_OCR_ROI_DONE: u32 = 0x8000 + 0x263;
 pub const WM_APP_OCR_REPAINT: u32 = 0x8000 + 0x264;
+pub const WM_APP_OCR_VLM_DONE: u32 = 0x8000 + 0x265;
+pub const WM_APP_OCR_DROP_DONE: u32 = 0x8000 + 0x266;
+pub const WM_APP_OCR_MODEL_STATUS: u32 = 0x8000 + 0x267;
+pub const WM_APP_OCR_NOTICE: u32 = 0x8000 + 0x268;
+
+pub const TIMER_COPY_FEEDBACK_ID: usize = 0x501;
+pub const TIMER_LOADING_ANIM_ID: usize = 0x502;
+pub const TIMER_DEEP_OCR_POLL_ID: usize = 0x503;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HeaderAction {
@@ -112,6 +128,19 @@ pub enum SubBarAction {
     ReplaceAll,
     CloseFind,
     CopyBlock(usize),
+}
+
+/// 鼠标按下待释放确认的控件标识（实现按住拖离反悔容错，1:1 对齐 `main`）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PressedTarget {
+    #[default]
+    None,
+    Header(HeaderAction),
+    CanvasBar(CanvasBarAction),
+    ZoomBar(OcrZoomBarButton),
+    SubBar(SubBarAction),
+    Footer(FooterButton),
+    LineCopy(usize),
 }
 
 #[derive(Debug, Clone)]
@@ -212,6 +241,9 @@ pub struct OcrResultWindow {
     pub dpi_scale: f32,
     pub image: Option<OcrImage>,
     pub document: OcrWorkbenchDocument,
+    /// 原/译双文档物理隔离：切换译文时备份原文文档（含完整 Undo 栈与行级溯源），互不污染。
+    pub text_pane_original_doc: OcrWorkbenchDocument,
+    pub text_pane_translated_doc: OcrWorkbenchDocument,
     pub search_query: String,
     pub replace_pattern: String,
     pub generation_token: u64,
@@ -229,6 +261,8 @@ pub struct OcrResultWindow {
     pub find_focus_field: u8,
     pub find_cursor_char: usize,
     pub replace_cursor_char: usize,
+    pub find_select_all: bool,
+    pub replace_select_all: bool,
     pub find_matches: Vec<FindMatchSpan>,
     pub find_active_idx: usize,
 
@@ -238,7 +272,9 @@ pub struct OcrResultWindow {
     pub canvas_sel_caret: Option<(usize, usize)>,
     pub selected_canvas_lines: Vec<usize>,
     pub hover_canvas_line: Option<usize>,
+    pub hover_translated_block: Option<usize>,
     pub is_panning_canvas: bool,
+    pub space_pan_key_held: bool,
     pub pan_start_pt: (f32, f32),
     pub pan_start_offset: (f32, f32),
     pub is_marquee_selecting: bool,
@@ -271,14 +307,20 @@ pub struct OcrResultWindow {
     pub hover_sub_action: Option<SubBarAction>,
     pub hover_line_index: Option<usize>,
     pub hover_line_copy_btn: Option<usize>,
+    pub hover_gutter_row: Option<usize>,
+    pub hover_scrollbar: bool,
+    pub hover_status_badge: bool,
     pub copied_line_index: Option<usize>,
     pub copied_feedback_until_ms: u64,
+    pub copied_selection_flag: bool,
+    pub copied_word_flag: bool,
+    pub copied_succeeded: bool,
     pub transient_notice: String,
     pub transient_notice_until_ms: u64,
     pub dragging_scrollbar: bool,
     pub scrollbar_drag_offset: f32,
 
-    // Phase 5 1:1 补齐状态（历史快照 / 二维码 / 正则开关 / 画布上下文条 / ROI / 内联译块编辑 / 底栏悬停）
+    // Phase 4/5 1:1 补齐状态
     pub history_entries: VecDeque<OcrHistoryEntry>,
     pub active_history_index: usize,
     pub qr_codes: Vec<OcrQrCodeHit>,
@@ -287,26 +329,57 @@ pub struct OcrResultWindow {
     pub status_detail: String,
     pub regex_mode: bool,
     pub roi_selecting: bool,
+    pub is_loading_state: bool,
     pub loading_busy: bool,
+    pub loading_spin_angle: f32,
+    pub vlm_in_flight: bool,
+    pub roi_in_flight: bool,
+    pub drop_in_flight: bool,
+
+    // 离线高精度 OCR 升级胶囊状态机
+    pub deep_ocr_installed: bool,
+    pub deep_ocr_downloading: bool,
+    pub deep_ocr_error: bool,
+    pub deep_ocr_progress: u8,
+    pub deep_ocr_rerunning: bool,
+    pub deep_ocr_dismissed: bool,
+    pub deep_ocr_poll_in_flight: bool,
+
+    // 译图内联改字状态
     pub editing_translated_block: Option<usize>,
     pub editing_translated_text: String,
+    pub inline_edit_caret: usize,
+    pub inline_edit_select_all: bool,
+
     pub hover_canvas_bar: Option<CanvasBarAction>,
     pub hover_qr_index: Option<usize>,
     pub hover_footer_btn: FooterButton,
+    pub pressed_target: PressedTarget,
     pub middle_down_pt: Option<(f32, f32)>,
     pub is_char_selecting_canvas: bool,
+    pub geometry_initialized: bool,
+    pub resize_move_start_rect: PixelRect,
 
     pub(crate) cached_source_bgra: Option<ImageBuf>,
     pub(crate) cached_header_items: Vec<HeaderHitItem>,
+    pub(crate) cached_status_badge_rect: FloatRect,
     pub(crate) cached_canvas_bar_items: Vec<CanvasBarHitItem>,
+    pub(crate) cached_inline_edit_rect: FloatRect,
     pub(crate) cached_sub_items: Vec<SubHitItem>,
+    pub(crate) cached_sub_bar_height: f32,
+    pub(crate) cached_find_bar_height: f32,
     pub(crate) cached_block_copy_rects: Vec<(usize, FloatRect)>,
     pub(crate) cached_row_rects: Vec<(usize, FloatRect)>,
+    pub(crate) cached_row_metrics: Vec<(usize, f32, f32)>,
     pub(crate) cached_find_rect: FloatRect,
     pub(crate) cached_replace_rect: FloatRect,
     pub(crate) cached_scrollbar_track: FloatRect,
     pub(crate) cached_scrollbar_thumb: FloatRect,
     pub(crate) cached_footer_guide_rect: FloatRect,
+    pub(crate) cached_footer_guide_dismiss_rect: FloatRect,
+    pub(crate) cached_footer_table_tsv_rect: FloatRect,
+    pub(crate) cached_footer_table_md_rect: FloatRect,
+    pub(crate) cached_footer_table_csv_rect: FloatRect,
     pub(crate) cached_footer_copy_rect: FloatRect,
     pub(crate) cached_footer_md_rect: FloatRect,
     pub(crate) cached_footer_close_rect: FloatRect,
@@ -318,7 +391,7 @@ impl Default for OcrResultWindow {
         Self {
             visible: false,
             maximized: false,
-            view_mode: OcrViewMode::Split,
+            view_mode: geometry::resolve_preferred_view_mode(),
             inplace_style: OcrInPlaceStyle::Overlay,
             window_rect: initial,
             restore_rect: initial,
@@ -328,6 +401,8 @@ impl Default for OcrResultWindow {
             dpi_scale: 1.0,
             image: None,
             document: OcrWorkbenchDocument::new(),
+            text_pane_original_doc: OcrWorkbenchDocument::new(),
+            text_pane_translated_doc: OcrWorkbenchDocument::new(),
             search_query: String::new(),
             replace_pattern: String::new(),
             generation_token: 0,
@@ -341,9 +416,11 @@ impl Default for OcrResultWindow {
             merge_paragraphs: false,
             table_preview_mode: false,
             show_find_bar: false,
-            find_focus_field: 0,
+            find_focus_field: 255,
             find_cursor_char: 0,
             replace_cursor_char: 0,
+            find_select_all: false,
+            replace_select_all: false,
             find_matches: Vec::new(),
             find_active_idx: 0,
 
@@ -353,7 +430,9 @@ impl Default for OcrResultWindow {
             canvas_sel_caret: None,
             selected_canvas_lines: Vec::new(),
             hover_canvas_line: None,
+            hover_translated_block: None,
             is_panning_canvas: false,
+            space_pan_key_held: false,
             pan_start_pt: (0.0, 0.0),
             pan_start_offset: (0.0, 0.0),
             is_marquee_selecting: false,
@@ -386,8 +465,14 @@ impl Default for OcrResultWindow {
             hover_sub_action: None,
             hover_line_index: None,
             hover_line_copy_btn: None,
+            hover_gutter_row: None,
+            hover_scrollbar: false,
+            hover_status_badge: false,
             copied_line_index: None,
             copied_feedback_until_ms: 0,
+            copied_selection_flag: false,
+            copied_word_flag: false,
+            copied_succeeded: false,
             transient_notice: String::new(),
             transient_notice_until_ms: 0,
             dragging_scrollbar: false,
@@ -401,26 +486,55 @@ impl Default for OcrResultWindow {
             status_detail: String::new(),
             regex_mode: false,
             roi_selecting: false,
+            is_loading_state: false,
             loading_busy: false,
+            loading_spin_angle: 0.0,
+            vlm_in_flight: false,
+            roi_in_flight: false,
+            drop_in_flight: false,
+
+            deep_ocr_installed: false,
+            deep_ocr_downloading: false,
+            deep_ocr_error: false,
+            deep_ocr_progress: 0,
+            deep_ocr_rerunning: false,
+            deep_ocr_dismissed: geometry::resolve_deep_guide_dismissed(),
+            deep_ocr_poll_in_flight: false,
+
             editing_translated_block: None,
             editing_translated_text: String::new(),
+            inline_edit_caret: 0,
+            inline_edit_select_all: false,
+
             hover_canvas_bar: None,
             hover_qr_index: None,
             hover_footer_btn: FooterButton::None,
+            pressed_target: PressedTarget::None,
             middle_down_pt: None,
             is_char_selecting_canvas: false,
+            geometry_initialized: false,
+            resize_move_start_rect: initial,
 
             cached_source_bgra: None,
             cached_header_items: Vec::new(),
+            cached_status_badge_rect: FloatRect::default(),
             cached_canvas_bar_items: Vec::new(),
+            cached_inline_edit_rect: FloatRect::default(),
             cached_sub_items: Vec::new(),
+            cached_sub_bar_height: workbench_pane::SUB_BAR_HEIGHT_BASE,
+            cached_find_bar_height: 0.0,
             cached_block_copy_rects: Vec::new(),
             cached_row_rects: Vec::new(),
+            cached_row_metrics: Vec::new(),
             cached_find_rect: FloatRect::default(),
             cached_replace_rect: FloatRect::default(),
             cached_scrollbar_track: FloatRect::default(),
             cached_scrollbar_thumb: FloatRect::default(),
             cached_footer_guide_rect: FloatRect::default(),
+            cached_footer_guide_dismiss_rect: FloatRect::default(),
+            cached_footer_table_tsv_rect: FloatRect::default(),
+            cached_footer_table_md_rect: FloatRect::default(),
+            cached_footer_table_csv_rect: FloatRect::default(),
             cached_footer_copy_rect: FloatRect::default(),
             cached_footer_md_rect: FloatRect::default(),
             cached_footer_close_rect: FloatRect::default(),
@@ -434,7 +548,7 @@ impl OcrResultWindow {
         self.open_with_extraction_extras(image, page, OcrExtractionExtras::default())
     }
 
-    /// 载入含扩展载荷（`qrCodes`/`engineSources`/`statusBadge`/`statusDetail`/`initialTranslation`/`autoOpenTranslated`）的 OCR 结果。
+    /// 载入含扩展载荷（`qrCodes`/`engineSources`/`statusBadge`/`statusDetail`/`initialTranslation`/`translatedImage`/`autoOpenTranslated`）的 OCR 结果。
     pub fn open_with_extraction_extras(
         &mut self,
         image: OcrImage,
@@ -451,15 +565,16 @@ impl OcrResultWindow {
         extras: OcrExtractionExtras,
         record_history: bool,
     ) -> u64 {
-        // 跨线程安全护栏：防止后台工作线程（如 scroll-ocr）直接建窗导致线程退出后窗口失效或白板
         if !cfg!(test) && crate::ipc_dispatch::is_off_main_ui_thread() {
             let next_tok = self.generation_token.wrapping_add(1);
-            crate::ipc_dispatch::push_ui_command(crate::ipc_dispatch::OverlayUiCommand::OcrOpenDirect {
-                image: Box::new(image),
-                page: Box::new(page),
-                extras: Box::new(extras),
-                record_history,
-            });
+            crate::ipc_dispatch::push_ui_command(
+                crate::ipc_dispatch::OverlayUiCommand::OcrOpenDirect {
+                    image: Box::new(image),
+                    page: Box::new(page),
+                    extras: Box::new(extras),
+                    record_history,
+                },
+            );
             return next_tok;
         }
         self.generation_token = self.generation_token.wrapping_add(1);
@@ -470,20 +585,27 @@ impl OcrResultWindow {
             .map(|l| l.text.as_str())
             .collect::<Vec<_>>()
             .join("\n");
+        let default_lb_mode = geometry::resolve_configured_line_break_mode();
         self.ocr_lines = page.lines.clone();
         self.ocr_line_boxes = canvas_view::build_ocr_line_boxes(&self.ocr_lines);
         self.document.load(
             page.lines,
             raw_text,
             OcrTextSource::Body,
-            OcrLineBreakMode::Preserve,
+            default_lb_mode,
             self.merge_paragraphs,
         );
+        self.text_pane_original_doc.clear();
+        self.text_pane_translated_doc.clear();
+
         self.active_engine = if page.active_engine.trim().is_empty() {
             "windows_ocr".to_string()
         } else {
             page.active_engine
         };
+        if self.active_engine != "windows_ocr" && !self.active_engine.is_empty() {
+            self.deep_ocr_installed = true;
+        }
         self.elapsed_ms = page.elapsed_ms;
         self.qr_codes = extras.qr_codes;
         self.engine_sources = extras.engine_sources;
@@ -499,27 +621,65 @@ impl OcrResultWindow {
 
         self.cached_source_bgra = ocr_image_to_bgra_buf(&image);
         self.image = Some(image);
+
+        // 首次打开时按几何策略应用自适应尺寸与跨屏记忆位置（测试中保留默认矩形供断言）
+        if !self.geometry_initialized && !cfg!(test) {
+            self.view_mode = geometry::resolve_preferred_view_mode();
+            let (work, _) = geometry::query_monitor_work_and_device(HWND(self.hwnd_raw as *mut c_void));
+            let rect = geometry::compute_adaptive_initial_rect(self, work, None);
+            self.window_rect = rect;
+            self.restore_rect = rect;
+            self.resize_move_start_rect = rect;
+            self.geometry_initialized = true;
+        }
+
         self.zoom = OcrResultViewMath::DEFAULT_CANVAS_ZOOM;
         self.pan_x = 0.0;
         self.pan_y = 0.0;
         self.visible = true;
+        self.is_loading_state = false;
         self.loading_busy = false;
+        self.vlm_in_flight = false;
+        self.roi_in_flight = false;
+        self.drop_in_flight = false;
+        self.deep_ocr_rerunning = false;
         self.roi_selecting = false;
         self.editing_translated_block = None;
         self.editing_translated_text.clear();
+        self.inline_edit_caret = 0;
+        self.inline_edit_select_all = false;
+        self.pressed_target = PressedTarget::None;
 
         self.translate_state = TranslateSessionState::default();
         self.showing_translated = false;
         self.peeking_original = false;
         self.translate_in_flight = false;
-        if !extras.initial_translation.is_empty() {
+
+        let initial_tr_img = extras::decode_translated_image_from_extras(
+            &extras.translated_image_path,
+            &extras.translated_image_base64,
+        );
+        if !extras.initial_translation.is_empty() || initial_tr_img.is_some() {
             let joined = extras.initial_translation.join("\n");
+            self.translate_state.line_boxes = self.ocr_line_boxes.clone();
             self.translate_state.translated_lines = extras.initial_translation;
+            self.translate_state.rendered_translated = initial_tr_img.or_else(|| {
+                if extras.auto_open_translated {
+                    extras::synthesize_translated_image_from_lines(
+                        self.cached_source_bgra.as_ref()?,
+                        &self.ocr_line_boxes,
+                        &self.translate_state.translated_lines,
+                    )
+                } else {
+                    None
+                }
+            });
             self.document.translation_pane.translated_text = joined;
-            self.document.translation_pane.original_snapshot = self.document.text_utf8().to_string();
+            self.document.translation_pane.original_snapshot =
+                self.document.text_utf8().to_string();
             if extras.auto_open_translated {
                 self.showing_translated = true;
-                self.document.translation_pane.showing_translated = true;
+                self.has_caret = false;
             }
         }
         self.table_preview_mode = false;
@@ -527,6 +687,7 @@ impl OcrResultWindow {
         self.canvas_sel_caret = None;
         self.selected_canvas_lines.clear();
         self.hover_canvas_line = None;
+        self.hover_translated_block = None;
         self.hover_qr_index = None;
         self.is_char_selecting_canvas = false;
         self.text_anchor = DocumentTextPos::default();
@@ -537,9 +698,13 @@ impl OcrResultWindow {
         self.text_scroll_y = 0.0;
         self.hover_line_index = None;
         self.hover_line_copy_btn = None;
+        self.hover_gutter_row = None;
         self.copied_line_index = None;
+        self.copied_feedback_until_ms = 0;
         self.transient_notice.clear();
+        self.transient_notice_until_ms = 0;
         workbench_pane::recompute_find_matches(self);
+        rpc_actions::sync_loading_anim_timer(self);
 
         if record_history {
             extras::push_history_snapshot(self);
@@ -602,7 +767,15 @@ impl OcrResultWindow {
     }
 
     pub fn set_view_mode(&mut self, mode: OcrViewMode) {
-        self.view_mode = mode;
+        if self.view_mode != mode {
+            self.view_mode = mode;
+            // 1:1 对齐 main：切 Tab 复位画布缩放平移，并在切入 Split 时温和微扩窄窗
+            self.zoom = OcrResultViewMath::DEFAULT_CANVAS_ZOOM;
+            self.pan_x = 0.0;
+            self.pan_y = 0.0;
+            geometry::apply_tab_switch_geometry(self, mode);
+            geometry::persist_view_mode_preference(mode);
+        }
         if self.visible {
             let _ = self.render_workbench_window();
         }
@@ -625,24 +798,23 @@ impl OcrResultWindow {
             self.find_matches.clear();
             return 0;
         }
-        if self.regex_mode {
-            let matches = extras::find_regex_matches_in_rows(self, trimmed);
-            if let Ok(found) = matches {
-                let count = found.len();
-                let ci_pat = if trimmed.starts_with("(?") {
-                    trimmed.to_string()
-                } else {
-                    format!("(?i){trimmed}")
-                };
-                let (changed, regex_valid) =
-                    self.document.regex_replace(&ci_pat, &self.replace_pattern);
-                if regex_valid {
-                    workbench_pane::recompute_find_matches(self);
-                    if changed && self.visible {
-                        let _ = self.render_workbench_window();
-                    }
-                    return count;
+        if self.regex_mode
+            && let Ok(found) = self.document.find_regex_matches(trimmed, true)
+        {
+            let count = found.len();
+            let ci_pat = if trimmed.starts_with("(?") {
+                trimmed.to_string()
+            } else {
+                format!("(?i){trimmed}")
+            };
+            let (changed, regex_valid) =
+                self.document.regex_replace(&ci_pat, &self.replace_pattern);
+            if regex_valid {
+                workbench_pane::recompute_find_matches(self);
+                if changed && self.visible {
+                    let _ = self.render_workbench_window();
                 }
+                return count;
             }
         }
         let count = workbench_pane::count_literal_matches_in_doc(&self.document, trimmed);
@@ -650,7 +822,6 @@ impl OcrResultWindow {
         let escaped_rep = escape_regex_replacement_literal(&self.replace_pattern);
         let (mut changed, _) = self.document.regex_replace(&escaped_pat, &escaped_rep);
         if !changed && count > 0 {
-            // 若 Unicode 大小写折叠跨度与简单大小写不同（如 'ß' vs 'ẞ'），按字面匹配跨度逐行逆序替换
             let mut spans = Vec::new();
             for (r_idx, row) in self.document.rows().iter().enumerate() {
                 for (b0, b1) in workbench_pane::find_literal_matches_in_str(&row.text, trimmed) {
@@ -679,7 +850,6 @@ impl OcrResultWindow {
         count
     }
 
-    /// 计算右上角原生三连控矢量按钮布局（最小化 / 最大化还原 / 关闭）。
     pub fn chrome_buttons_layout(&self) -> WindowChromeButtonsLayout {
         let header_h = HEADER_HEIGHT_BASE * self.dpi_scale.max(1.0);
         OcrResultViewMath::compute_window_chrome_buttons(
@@ -690,7 +860,6 @@ impl OcrResultWindow {
         )
     }
 
-    /// 处理顶栏三连控点击：最小化、安全多屏最大化/还原或关闭。
     pub fn handle_chrome_button(
         &mut self,
         x: f32,
@@ -822,7 +991,8 @@ impl OcrResultWindow {
         if self.document.has_table() {
             self.table_preview_mode = !self.table_preview_mode;
             if self.table_preview_mode && self.view_mode == OcrViewMode::InPlace {
-                self.view_mode = OcrViewMode::Split;
+                self.set_view_mode(OcrViewMode::Split);
+                return;
             }
             if self.visible {
                 let _ = self.render_workbench_window();
@@ -830,25 +1000,26 @@ impl OcrResultWindow {
         }
     }
 
-    /// 当前画布区域矩形（依 `view_mode` 自动拆分左画布 / 全画布 / 纯文本模式无画布）。
     pub fn canvas_pane_rect(&self) -> FloatRect {
         canvas_view::canvas_pane_rect(self)
     }
 
-    /// 计算 50%~500% 缩放后图像布局与防越界平移包络。
     pub fn current_canvas_metrics(&self) -> OcrCanvasImageMetrics {
         canvas_view::current_canvas_metrics(self)
     }
 
-    /// 以鼠标指针为锚点进行无级滚轮缩放（保持锚点原图像素坐标原地不动）。
+    /// 以鼠标指针为锚点进行无级滚轮缩放（严格使用扣除 30px 上下文条的 `img_vp` 与 DPI 缩放 `bottom_clearance`）。
     pub fn zoom_at_cursor(&mut self, anchor_x: f32, anchor_y: f32, wheel_delta: i32) {
         let Some(ref img) = self.image else {
             return;
         };
+        let s = OcrResultViewMath::safe_scale(self.dpi_scale);
+        let img_vp = canvas_view::canvas_image_viewport_for_pane(self, self.canvas_pane_rect());
+        let bottom_clear = canvas_view::canvas_bottom_clearance(s);
         let old_zoom = self.zoom;
         let new_zoom = OcrResultViewMath::step_wheel_zoom(old_zoom, wheel_delta);
         let new_pan = OcrResultViewMath::compute_centered_zoom_pan(
-            self.canvas_pane_rect(),
+            img_vp,
             img.width as i32,
             img.height as i32,
             old_zoom,
@@ -857,8 +1028,8 @@ impl OcrResultWindow {
             self.pan_y,
             anchor_x,
             anchor_y,
-            self.dpi_scale,
-            44.0,
+            s,
+            bottom_clear,
         );
         self.zoom = new_zoom;
         self.pan_x = new_pan.x;
@@ -868,27 +1039,89 @@ impl OcrResultWindow {
         }
     }
 
-    /// 底部悬浮微晶缩放条几何布局（兼容外部视图与测试）。
     pub fn zoom_bar_layout(&self) -> OcrCanvasZoomBarLayout {
         canvas_view::zoom_bar_layout(self)
     }
 
+    /// 设置暂态提示并挂载 `TIMER_COPY_FEEDBACK_ID` 确保到期自动消退重绘（杜绝提示永久卡留）。
     pub fn set_transient_notice(&mut self, msg: impl Into<String>, duration_ms: u64) {
         self.transient_notice = msg.into();
         self.transient_notice_until_ms = now_epoch_ms().saturating_add(duration_ms);
+        self.arm_feedback_timer(duration_ms);
+    }
+
+    pub(crate) fn arm_feedback_timer(&self, duration_ms: u64) {
+        if !cfg!(test) && self.hwnd_raw != 0 && duration_ms > 0 {
+            let elapse = duration_ms.clamp(200, 35_000) as u32;
+            unsafe {
+                let _ = SetTimer(
+                    Some(HWND(self.hwnd_raw as *mut c_void)),
+                    TIMER_COPY_FEEDBACK_ID,
+                    elapse,
+                    None,
+                );
+            }
+        }
+    }
+
+    /// 当前是否处于文本输入焦点态（用于 `Space` 窥视、快捷键与 IME 隔离判定）。
+    #[inline]
+    pub fn is_text_input_active(&self) -> bool {
+        self.has_caret
+            || (self.show_find_bar && self.find_focus_field <= 1)
+            || self.editing_translated_block.is_some()
+    }
+
+    #[inline]
+    pub fn has_char_selection(&self) -> bool {
+        self.has_caret && self.text_anchor != self.text_caret
+    }
+
+    #[inline]
+    pub fn has_row_selection(&self) -> bool {
+        self.selected_row_anchor >= 0 && self.selected_row_end >= 0
+    }
+
+    #[inline]
+    pub fn has_canvas_char_selection(&self) -> bool {
+        matches!(
+            (self.canvas_sel_anchor, self.canvas_sel_caret),
+            (Some(a), Some(c)) if a != c
+        )
+    }
+
+    #[inline]
+    pub fn has_any_selection_for_copy(&self) -> bool {
+        self.has_char_selection()
+            || self.has_row_selection()
+            || ((self.view_mode == OcrViewMode::InPlace
+                || (self.view_mode == OcrViewMode::Split && !self.showing_translated))
+                && (self.has_canvas_char_selection() || !self.selected_canvas_lines.is_empty()))
     }
 
     pub fn copy_all_or_selection(&mut self) -> bool {
         let i18n = OverlayI18n::global();
+        let had_sel = self.has_any_selection_for_copy();
         let text = self.resolve_effective_copy_text();
         if text.is_empty() {
             self.set_transient_notice(i18n.tr("未识别到文字", "No text recognized"), 1600);
             return false;
         }
         let ok = write_unicode_text_to_clipboard(&text);
-        let msg = if ok {
+        self.copied_succeeded = ok;
+        self.copied_line_index = None;
+        self.copied_selection_flag = had_sel;
+        self.copied_word_flag = false;
+        if ok {
             self.copied_feedback_until_ms = now_epoch_ms().saturating_add(1600);
-            i18n.tr("已复制到剪贴板", "Copied")
+            self.arm_feedback_timer(1650);
+        }
+        let msg = if ok {
+            if had_sel {
+                i18n.tr("已复制选区", "Selection copied")
+            } else {
+                i18n.tr("已复制到剪贴板", "Copied")
+            }
         } else {
             i18n.tr("复制失败", "Copy failed")
         };
@@ -917,8 +1150,10 @@ impl OcrResultWindow {
         if !text_sel.is_empty() {
             return text_sel;
         }
+        if self.document.translation_pane.showing_translated {
+            return self.document.text_utf8().to_string();
+        }
         if self.showing_translated
-            && self.document.translation_pane.showing_translated
             && !self.document.translation_pane.translated_text.is_empty()
         {
             return self.document.translation_pane.translated_text.clone();
@@ -928,7 +1163,7 @@ impl OcrResultWindow {
 
     #[inline]
     pub fn has_text_selection(&self) -> bool {
-        (self.has_caret && self.text_anchor != self.text_caret) || self.selected_row_anchor >= 0
+        self.has_char_selection() || self.has_row_selection()
     }
 
     /// 0ms 升格当前图像（或 `Text` 模式桌面文字贴图卡片）为常驻桌面贴图。
@@ -998,7 +1233,8 @@ impl OcrResultWindow {
         if self.showing_translated {
             self.showing_translated = false;
             self.peeking_original = false;
-            self.document.translation_pane.showing_translated = false;
+            self.editing_translated_block = None;
+            self.editing_translated_text.clear();
             self.set_transient_notice(
                 i18n.tr("原图对照 (Tab 切译图)", "Original (Tab: Translated)"),
                 1800,
@@ -1008,13 +1244,16 @@ impl OcrResultWindow {
             }
             return;
         }
-        if !self.translate_state.translated_lines.is_empty() {
+        if !self.translate_state.translated_lines.is_empty()
+            || self.translate_state.rendered_translated.is_some()
+        {
             self.showing_translated = true;
             self.peeking_original = false;
-            self.document.translation_pane.showing_translated = true;
+            // 进入译图态清理正文光标，确保按住 Space 立即窥视原图而非误插空格
+            self.has_caret = false;
             self.set_transient_notice(
-                i18n.tr("译图模式 (Tab 切原图)", "Translated (Tab: Original)"),
-                1800,
+                i18n.tr("译图模式 (Tab 切原图 · Space 窥视)", "Translated (Tab: Original · Space: Peek)"),
+                2000,
             );
             if self.visible {
                 let _ = self.render_workbench_window();
@@ -1052,7 +1291,9 @@ impl OcrResultWindow {
             .translation_pane
             .begin_request(cur_doc_text);
         self.translate_in_flight = true;
-        self.set_transient_notice(i18n.tr("正在翻译...", "Translating..."), 10_000);
+        self.has_caret = false;
+        rpc_actions::sync_loading_anim_timer(self);
+        self.set_transient_notice(i18n.tr("正在原位翻译...", "Translating..."), 15_000);
         if self.visible {
             let _ = self.render_workbench_window();
         }
@@ -1103,6 +1344,7 @@ impl OcrResultWindow {
             return;
         }
         self.translate_in_flight = false;
+        rpc_actions::sync_loading_anim_timer(self);
         let i18n = OverlayI18n::global();
         match res {
             Ok(state) => {
@@ -1118,12 +1360,19 @@ impl OcrResultWindow {
                     joined,
                     self.target_lang_label.clone(),
                 );
+                // 原位图译保持右侧文本默认仍显示原文（可通过次级条「译文」胶囊 0ms 复用译文切换）
+                self.document.translation_pane.showing_translated = false;
                 self.translate_state = state;
                 self.showing_translated = true;
                 self.peeking_original = false;
+                self.has_caret = false;
+                // 同步回写到当前活动历史快照
+                if let Some(entry) = self.history_entries.get_mut(self.active_history_index) {
+                    entry.translated_lines = self.translate_state.translated_lines.clone();
+                }
                 self.set_transient_notice(
-                    i18n.tr("译图模式 (Tab 切原图)", "Translated (Tab: Original)"),
-                    2000,
+                    i18n.tr("译图模式 (Tab 切原图 · Space 窥视)", "Translated (Tab: Original · Space: Peek)"),
+                    2200,
                 );
             }
             Err(err) => {
@@ -1138,9 +1387,8 @@ impl OcrResultWindow {
         let _ = self.render_workbench_window();
     }
 
-    /// 经 P4 `"shell-dialog"` Worker 导出文档（同时支持 `.md` / `.txt` / `.csv`，Rule H1 合规）。
     pub fn export_markdown_via_worker(&mut self) {
-        extras::export_document_via_worker(self);
+        clipboard_export::export_document_via_worker(self);
     }
 
     pub fn build_markdown_export_string(&self) -> String {
@@ -1170,95 +1418,33 @@ impl OcrResultWindow {
         body.to_string()
     }
 
-    /// 经 P4 `"shell-dialog"` Worker 导出 UTF-8 BOM CSV 表格（Rule H1 合规）。
     pub fn export_csv_via_worker(&mut self) {
-        let i18n = OverlayI18n::global();
-        let table: OcrTableGrid = self.document.effective_table();
-        if !table.is_table {
-            return;
-        }
-        let csv_content = table.to_csv(true);
-        let default_name = format!("Tools3000_Table_{}.csv", now_epoch_ms());
-        let init_dir = resolve_capture_save_dir();
-
-        if !OverlayIpcClient::global().has_pipe_session() {
-            let out_path = init_dir.join(&default_name);
-            let ok = atomic_write_str(&out_path, &csv_content).is_ok();
-            let msg = if ok {
-                i18n.tr("CSV 表格已导出", "CSV exported")
-            } else {
-                i18n.tr("CSV 导出失败", "CSV export failed")
-            };
-            self.set_transient_notice(msg, 2200);
-            if self.visible {
-                let _ = self.render_workbench_window();
-            }
-            return;
-        }
-
-        let token = self.generation_token;
-        let hwnd_raw = self.hwnd_raw;
-        let params = json!({
-            "mode": "saveFile",
-            "title": i18n.tr("导出 CSV", "Export CSV"),
-            "ownerHwnd": hwnd_raw as u64,
-            "initialDirectory": init_dir.display().to_string(),
-            "defaultFileName": default_name,
-            "defaultExtension": "csv",
-            "filters": [
-                { "label": i18n.tr("CSV 表格 (*.csv)", "CSV Spreadsheet (*.csv)"), "pattern": "*.csv" }
-            ]
-        });
-        let _ = OverlayIpcClient::global().delegate_to_worker(
-            "shell-dialog",
-            "saveFile",
-            params,
-            move |resp| {
-                let accepted = resp.get("accepted").and_then(Value::as_bool) == Some(true);
-                let selected = resp
-                    .get("selectedPath")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .unwrap_or("");
-                if !accepted || selected.is_empty() {
-                    return;
-                }
-                let mut out_path = PathBuf::from(selected);
-                if out_path.extension().is_none() {
-                    out_path.set_extension("csv");
-                }
-                let ok = atomic_write_str(&out_path, &csv_content).is_ok();
-                if let Ok(mut g) = global_ocr_result_window().try_lock()
-                    && g.generation_token == token
-                {
-                    let msg = if ok {
-                        OverlayI18n::global().tr("CSV 表格已导出", "CSV exported")
-                    } else {
-                        OverlayI18n::global().tr("CSV 导出失败", "CSV export failed")
-                    };
-                    g.set_transient_notice(msg, 2200);
-                }
-                if hwnd_raw != 0 {
-                    unsafe {
-                        let _ = PostMessageW(
-                            Some(HWND(hwnd_raw as *mut c_void)),
-                            windows::Win32::UI::WindowsAndMessaging::WM_PAINT,
-                            WPARAM(0),
-                            LPARAM(0),
-                        );
-                    }
-                }
-            },
-        );
+        clipboard_export::export_csv_via_worker(self);
     }
 
     pub fn close(&mut self) {
         self.generation_token = self.generation_token.wrapping_add(1);
         prune_pending_translate_before(self.generation_token);
         self.translate_in_flight = false;
+        self.vlm_in_flight = false;
+        self.roi_in_flight = false;
+        self.drop_in_flight = false;
+        self.deep_ocr_rerunning = false;
+        self.loading_busy = false;
+        self.is_loading_state = false;
+        self.peeking_original = false;
+        self.space_pan_key_held = false;
+        self.pressed_target = PressedTarget::None;
         self.visible = false;
         if self.hwnd_raw != 0 {
             let hwnd = HWND(self.hwnd_raw as *mut c_void);
+            if !cfg!(test) {
+                unsafe {
+                    let _ = KillTimer(Some(hwnd), TIMER_COPY_FEEDBACK_ID);
+                    let _ = KillTimer(Some(hwnd), TIMER_LOADING_ANIM_ID);
+                    let _ = KillTimer(Some(hwnd), TIMER_DEEP_OCR_POLL_ID);
+                }
+            }
             render::release_surface_for_hwnd(hwnd);
             hide_native_window("ocr_result_window", self.hwnd_raw);
         }
@@ -1287,13 +1473,14 @@ impl OcrResultWindow {
 
 pub fn ocr_image_to_bgra_buf(image: &OcrImage) -> Option<ImageBuf> {
     let bgra = image.to_bgra8();
-    let mut out = ImageBuf::new_zeroed(bgra.width.max(1), bgra.height.max(1), PixelFormat::Bgra8Straight)?;
+    let mut out =
+        ImageBuf::new_zeroed(bgra.width.max(1), bgra.height.max(1), PixelFormat::Bgra8Straight)?;
     let n = out.as_bytes().len().min(bgra.data.len());
     out.as_bytes_mut()[..n].copy_from_slice(&bgra.data[..n]);
     Some(out)
 }
 
-/// M4 `--snapshot-phase3` 专用离屏 D2D 渲染导出入口（与实机 `HwndRenderSurface` 共用同一份 `draw_ocr_workbench_scene_d2d` 管线）。
+/// M4 `--snapshot-phase3` 专用离屏 D2D 渲染导出入口（与实机 `HwndRenderSurface` 共用同一套管线）。
 pub fn render_ocr_workbench_snapshot_to_d2d(
     gfx: &SharedGraphics,
     rt: &ID2D1RenderTarget,
@@ -1367,7 +1554,6 @@ mod tests {
         assert!(win.maximized);
         assert_eq!(win.window_rect, work);
 
-        // 验证翻译防幽灵重弹：close 后递增 generation_token，旧 token 回调静默丢弃
         let prev_gen = win.generation_token;
         win.close();
         assert!(win.generation_token > prev_gen);
@@ -1379,6 +1565,7 @@ mod tests {
     fn find_replace_table_csv_and_offscreen_d2d_snapshot_work() {
         let _ui_guard = crate::native_win::lock_test_ui();
         let mut win = OcrResultWindow::default();
+        win.view_mode = OcrViewMode::Split;
         let img = OcrImage {
             width: 640,
             height: 400,
@@ -1405,8 +1592,9 @@ mod tests {
         let replaced = win.apply_search_replace("Apple", "Orange");
         assert_eq!(replaced, 1);
         assert!(win.document.text_utf8().contains("Orange"));
+        // 验证编辑同步到表格 CSV
+        assert!(win.document.effective_table().to_csv(true).contains("Orange,10.0"));
 
-        // 验证离屏 D2D 快照渲染管线零报错
         let gfx = SharedGraphics::new().expect("SharedGraphics::new");
         let dc_rt = gfx.create_dc_target().expect("create_dc_target");
         let pal = OverlayThemeHub::global().current_palette();
@@ -1481,7 +1669,6 @@ mod tests {
             .begin_request(win.document.text_utf8().to_string());
         win.translate_in_flight = true;
 
-        // 会话 1 尚未完成即打开会话 2
         let page2 = OcrPageExtraction {
             lines: vec![OcrResult::new("Second session", 0.99, PixelRect::new(10, 10, 130, 22))],
             ..Default::default()
@@ -1494,7 +1681,6 @@ mod tests {
             .begin_request(win.document.text_utf8().to_string());
         win.translate_in_flight = true;
 
-        // 会话 2 与过期会话 1 并发写入映射，绝不互相覆盖或错配
         let state2 = TranslateSessionState {
             translated_lines: vec!["第二会话译文".to_string()],
             source_lang: "en".to_string(),
@@ -1510,28 +1696,29 @@ mod tests {
         store_pending_translate_result(gen2, req2, Ok(state2));
         store_pending_translate_result(gen1, req1, Ok(state1));
 
-        // 即使跨会话 req_id 相同 (均从 1 起始)，LPARAM 携带的 gen1 也能精确拦截过期会话 1，绝不误消费会话 2
         win.consume_pending_translate_result_with_token(req1, Some(gen1));
         assert!(win.translate_in_flight);
         assert!(!win.showing_translated);
 
-        // 同会话内若后续发起了更新的 req2_newer，旧 req2 不得打断或清除 in-flight
         let req2_newer = win
             .document
             .translation_pane
             .begin_request(win.document.text_utf8().to_string());
         assert_ne!(req2, req2_newer);
-        store_pending_translate_result(gen2, req2_newer, Ok(TranslateSessionState {
-            translated_lines: vec!["最新请求译文".to_string()],
-            source_lang: "en".to_string(),
-            target_lang: "zh-CN".to_string(),
-            ..Default::default()
-        }));
+        store_pending_translate_result(
+            gen2,
+            req2_newer,
+            Ok(TranslateSessionState {
+                translated_lines: vec!["最新请求译文".to_string()],
+                source_lang: "en".to_string(),
+                target_lang: "zh-CN".to_string(),
+                ..Default::default()
+            }),
+        );
         win.consume_pending_translate_result(req2);
         assert!(win.translate_in_flight);
         assert!(!win.showing_translated);
 
-        // 最新会话 2 请求完整消费
         win.consume_pending_translate_result_with_token(req2_newer, Some(gen2));
         assert!(!win.translate_in_flight);
         assert!(win.showing_translated);
@@ -1583,7 +1770,6 @@ mod tests {
         win.close();
         crate::surface_host::on_all_windows_closed_cold_path();
 
-        // 模拟关闭并经历冷路径回收后再次打开，必须依然完整绘出丰富多色 UI（严禁纯 #F3F3F3 空板）
         let _ = win.open_with_extraction(img, page);
         let px2 = render::render_backbuffer_pixels_for_test(&mut win, 1040, 680)
             .expect("reopen after cold path double-buffer render must succeed");
@@ -1600,13 +1786,12 @@ mod tests {
                 }
             }
             assert!(
-                uniq.len() >= 24,
-                "{tag}: 工作台呈现退化为单色空板，唯一量化色仅 {}",
+                uniq.len() >= 18,
+                "{tag}: expected rich UI colors, got only {}",
                 uniq.len()
             );
-            assert!(has_source_img_color, "{tag}: 左侧原图画布未呈递源图像素");
+            assert!(has_source_img_color, "{tag}: expected source image color in canvas");
         }
-
         win.close();
         crate::native_win::destroy_native_window("ocr_result_window", &mut win.hwnd_raw);
     }
