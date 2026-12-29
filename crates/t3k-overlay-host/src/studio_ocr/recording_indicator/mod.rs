@@ -615,7 +615,7 @@ pub fn toggle_sys_muted() -> bool {
 /// 切换暂停 / 恢复并向 P4 推流编码器同步控制命令。
 pub fn toggle_pause_recording() -> RecordState {
     let now = now_epoch_ms();
-    let (next_state, session_id) = {
+    let (next_state, session_id, target_rect, was_visible) = {
         let mut guard = state_lock().lock().unwrap_or_else(|p| p.into_inner());
         guard.state = match guard.state {
             RecordState::Recording => RecordState::Paused,
@@ -629,8 +629,16 @@ pub fn toggle_pause_recording() -> RecordState {
         if guard.visible {
             render_recording_windows_locked(&mut guard, now);
         }
-        (guard.state, guard.session_id.clone())
+        (
+            guard.state,
+            guard.session_id.clone(),
+            guard.border.target_rect,
+            guard.visible,
+        )
     };
+    if was_visible && matches!(next_state, RecordState::Recording | RecordState::Paused) {
+        crate::capture::live_window::sync_recording_shortcut_hint(next_state, target_rect);
+    }
     let action = if next_state == RecordState::Paused {
         "pause"
     } else {
@@ -728,21 +736,26 @@ pub fn toggle_send_to_back() -> bool {
 /// 跳过倒计时立即进入正式录制。
 pub fn skip_countdown() {
     let now = now_epoch_ms();
-    let mut guard = state_lock().lock().unwrap_or_else(|p| p.into_inner());
-    if !guard.visible || guard.floating_bar.countdown_remaining_sec == 0 {
-        return;
-    }
-    guard.floating_bar.countdown_remaining_sec = 0;
-    guard.state = RecordState::Recording;
-    guard.border = LivePassthroughBorderSpec::from_rect(guard.border.target_rect, true);
-    RECORDING_STARTED_MS.store(now, Ordering::Release);
-    destroy_countdown_window_locked(&mut guard);
-    render_recording_windows_locked(&mut guard, now);
+    let target_rect = {
+        let mut guard = state_lock().lock().unwrap_or_else(|p| p.into_inner());
+        if !guard.visible || guard.floating_bar.countdown_remaining_sec == 0 {
+            return;
+        }
+        guard.floating_bar.countdown_remaining_sec = 0;
+        guard.state = RecordState::Recording;
+        guard.border = LivePassthroughBorderSpec::from_rect(guard.border.target_rect, true);
+        RECORDING_STARTED_MS.store(now, Ordering::Release);
+        destroy_countdown_window_locked(&mut guard);
+        render_recording_windows_locked(&mut guard, now);
+        guard.border.target_rect
+    };
+    crate::capture::live_window::sync_recording_shortcut_hint(RecordState::Recording, target_rect);
 }
 
-/// 切换保存中状态指示条（屏蔽录制控制按钮防重入）。
+/// 切换保存中状态指示条（屏蔽录制控制按钮防重入，并立即隐藏录屏快捷键指引条防滞留）。
 #[allow(dead_code)]
 pub fn show_saving_indicator() {
+    crate::capture::live_window::shortcut_hint::hide_shortcut_hint_window();
     let now = now_epoch_ms();
     let mut guard = state_lock().lock().unwrap_or_else(|p| p.into_inner());
     guard.visible = true;
@@ -757,6 +770,7 @@ pub fn show_saving_indicator() {
 /// 切换完成态快捷浮岛（`INDICATOR_COMPLETED_WIDTH=448`：钉选 GIF / 打开文件夹 / 复制文件 / 关闭）。
 #[allow(dead_code)]
 pub fn show_completed_indicator(file_path: impl Into<String>, duration_sec: f64) {
+    crate::capture::live_window::shortcut_hint::hide_shortcut_hint_window();
     let now = now_epoch_ms();
     let path_str = file_path.into();
     let is_gif = Path::new(&path_str)
@@ -787,11 +801,57 @@ pub fn reload_recording_indicator_theme() {
     }
 }
 
+/// 取消/异常退出当前录屏会话并原子隐藏全部录屏浮窗与 `Tools3000_ShortcutHintOverlay`。
+pub fn cancel_recording_and_hide() -> bool {
+    let snap = {
+        let mut guard = state_lock().lock().unwrap_or_else(|p| p.into_inner());
+        if !guard.visible {
+            drop(guard);
+            crate::capture::live_window::shortcut_hint::hide_shortcut_hint_if_recording();
+            return false;
+        }
+        guard.visible = false;
+        guard.saving = false;
+        guard.completed = false;
+        guard.state = RecordState::Idle;
+        guard.floating_bar.countdown_remaining_sec = 0;
+        guard.is_dragging = false;
+        guard.pressed_button = IndicatorButton::None;
+        guard.hovered_button = IndicatorButton::None;
+        if guard.bar_hwnd_raw != 0 {
+            let h = HWND(guard.bar_hwnd_raw as *mut c_void);
+            unsafe {
+                let _ = KillTimer(Some(h), RENDER_TIMER_ID);
+            }
+        }
+        destroy_countdown_window_locked(&mut guard);
+        guard.clone()
+    };
+
+    crate::capture::live_window::shortcut_hint::hide_shortcut_hint_window();
+    stop_video_frame_producer();
+    hide_native_window("recording_countdown", snap.countdown_hwnd_raw);
+    hide_native_window("recording_indicator_border", snap.border_hwnd_raw);
+    hide_native_window("recording_indicator_bar", snap.bar_hwnd_raw);
+
+    if !snap.session_id.is_empty() && OverlayIpcClient::global().has_pipe_session() {
+        let _ = OverlayIpcClient::global().delegate_to_worker(
+            "record-encode",
+            "cancel",
+            json!({ "sessionId": snap.session_id }),
+            |_| {},
+        );
+    }
+    true
+}
+
 /// 停录并通过 IPC 委托 P1 -> P4 `Tools3000_Worker.exe` 完成 `record-encode` 封装收尾。
 pub fn stop_recording_and_hide() -> bool {
     let snap = {
         let mut guard = state_lock().lock().unwrap_or_else(|p| p.into_inner());
         if !guard.visible {
+            drop(guard);
+            crate::capture::live_window::shortcut_hint::hide_shortcut_hint_if_recording();
             return false;
         }
         guard.visible = false;
@@ -810,6 +870,8 @@ pub fn stop_recording_and_hide() -> bool {
         guard.clone()
     };
 
+    // P0 防滞留防线：录屏结束必须立即隐藏 Tools3000_ShortcutHintOverlay 并终止 45ms Watchdog 定时器
+    crate::capture::live_window::shortcut_hint::hide_shortcut_hint_window();
     stop_video_frame_producer();
 
     let safe_id = if snap.session_id.is_empty() {
@@ -994,7 +1056,10 @@ pub fn tick_recording_countdown_and_telemetry(now_ms: u64) {
         ) {
             guard.visible = false;
             guard.completed = false;
-            hide_native_window("recording_indicator_bar", guard.bar_hwnd_raw);
+            let bar_raw = guard.bar_hwnd_raw;
+            drop(guard);
+            hide_native_window("recording_indicator_bar", bar_raw);
+            crate::capture::live_window::shortcut_hint::hide_shortcut_hint_if_recording();
         }
         return;
     }
@@ -1011,6 +1076,12 @@ pub fn tick_recording_countdown_and_telemetry(now_ms: u64) {
                 RECORDING_STARTED_MS.store(now_ms, Ordering::Release);
                 destroy_countdown_window_locked(&mut guard);
                 render_recording_windows_locked(&mut guard, now_ms);
+                let rect = guard.border.target_rect;
+                drop(guard);
+                crate::capture::live_window::sync_recording_shortcut_hint(
+                    RecordState::Recording,
+                    rect,
+                );
                 return;
             }
             render_recording_windows_locked(&mut guard, now_ms);
@@ -1289,10 +1360,14 @@ fn execute_bar_button_action(btn: IndicatorButton) {
             let _ = copy_file_path_to_clipboard(&path);
         }
         IndicatorButton::Close => {
-            let mut guard = state_lock().lock().unwrap_or_else(|p| p.into_inner());
-            guard.visible = false;
-            guard.completed = false;
-            hide_native_window("recording_indicator_bar", guard.bar_hwnd_raw);
+            let bar_raw = {
+                let mut guard = state_lock().lock().unwrap_or_else(|p| p.into_inner());
+                guard.visible = false;
+                guard.completed = false;
+                guard.bar_hwnd_raw
+            };
+            hide_native_window("recording_indicator_bar", bar_raw);
+            crate::capture::live_window::shortcut_hint::hide_shortcut_hint_window();
         }
         IndicatorButton::None | IndicatorButton::Grip => {}
     }
@@ -1528,6 +1603,7 @@ pub(super) unsafe extern "system" fn recording_bar_wnd_proc(
             {
                 guard.bar_hwnd_raw = 0;
             }
+            crate::capture::live_window::shortcut_hint::hide_shortcut_hint_if_recording();
             LRESULT(0)
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
@@ -1756,5 +1832,63 @@ mod tests {
         f2[256] = 250;
         assert_ne!(fast_bgra_sample_hash(&f1), fast_bgra_sample_hash(&f2));
         stop_video_frame_producer();
+    }
+
+    #[test]
+    fn recording_stop_cancel_and_pause_sync_shortcut_hint_without_leak() {
+        use crate::capture::live_window::shortcut_hint::{
+            ShortcutHintContext, destroy_shortcut_hint_window, set_shortcut_hints_enabled_cache,
+            shortcut_hint_debug_state,
+        };
+        let _ui_guard = crate::native_win::lock_test_ui();
+        let _cleanup = TestWindowCleanup;
+        set_shortcut_hints_enabled_cache(true);
+
+        let target = RectI::new(120, 100, 920, 620);
+        let _ = start_or_update_recording_indicator(
+            "rec_hint_stop",
+            target,
+            RecordScopeMode::Region,
+            RecordState::Recording,
+            0,
+        );
+        crate::capture::live_window::sync_recording_shortcut_hint(RecordState::Recording, target);
+        let (ctx0, alpha0, presented0) = shortcut_hint_debug_state();
+        assert_eq!(ctx0, Some(ShortcutHintContext::Recording));
+        assert!(alpha0 > 0 && presented0);
+
+        // 暂停/恢复联动 RecordingPaused / Recording
+        assert_eq!(toggle_pause_recording(), RecordState::Paused);
+        assert_eq!(
+            shortcut_hint_debug_state().0,
+            Some(ShortcutHintContext::RecordingPaused)
+        );
+        assert_eq!(toggle_pause_recording(), RecordState::Recording);
+        assert_eq!(
+            shortcut_hint_debug_state().0,
+            Some(ShortcutHintContext::Recording)
+        );
+
+        // 正常停录必须立即隐藏 ShortcutHintOverlay 并复位状态
+        assert!(stop_recording_and_hide());
+        assert_eq!(shortcut_hint_debug_state(), (None, 0, false));
+
+        // 取消录屏路径同样必须隐藏 ShortcutHintOverlay 并复位状态
+        let _ = start_or_update_recording_indicator(
+            "rec_hint_cancel",
+            target,
+            RecordScopeMode::Region,
+            RecordState::Countdown,
+            3,
+        );
+        crate::capture::live_window::sync_recording_shortcut_hint(RecordState::Countdown, target);
+        assert_eq!(
+            shortcut_hint_debug_state().0,
+            Some(ShortcutHintContext::Recording)
+        );
+        assert!(cancel_recording_and_hide());
+        assert_eq!(shortcut_hint_debug_state(), (None, 0, false));
+
+        destroy_shortcut_hint_window();
     }
 }

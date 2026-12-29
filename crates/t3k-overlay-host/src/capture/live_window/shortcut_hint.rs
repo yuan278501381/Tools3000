@@ -14,7 +14,7 @@
 //!   光标 `< 24 DIP` 或局部 Soft 重叠降为 `alpha = 30`；全屏 Soft 选区 (`is_global_coverage_obstacle`) 恒定 `alpha = 255`；
 //! - 联动 `/capture/showShortcutHints` 配置开关（为 `false` 自动隐藏），退出隐藏自动复位 `expanded = false`。
 
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI8, AtomicIsize, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use t3k_graphics::{CaptureHudPalette, ColorF, PointF, RectF, RectI, ShortcutHintMetrics};
@@ -23,9 +23,9 @@ use windows::Win32::Graphics::Direct2D::{D2D1_ELLIPSE, ID2D1RenderTarget};
 use windows::Win32::Graphics::Gdi::{AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION, ScreenToClient};
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, DestroyWindow, GetCursorPos, HTCLIENT, HTTRANSPARENT, IDC_ARROW, IsWindowVisible,
-    KillTimer, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
-    SetTimer, SetWindowPos, ShowWindow, ULW_ALPHA, UpdateLayeredWindow, WM_CLOSE, WM_DESTROY,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST, WM_TIMER,
+    KillTimer, SW_HIDE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetTimer, SetWindowPos,
+    ShowWindow, ULW_ALPHA, UpdateLayeredWindow, WM_CLOSE, WM_DESTROY, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_NCHITTEST, WM_TIMER,
 };
 use windows_numerics::Vector2;
 
@@ -39,6 +39,7 @@ use crate::render::d2d::{
     SharedGraphics, TextAlign, TextParaAlign, TextWeight, rounded_rect,
     update_layered_window_alpha_only,
 };
+use crate::theme_sync::OverlayThemeHub;
 
 pub const CLASS_SHORTCUT_HINT_OVERLAY: &str = "Tools3000_ShortcutHintOverlay";
 
@@ -61,6 +62,11 @@ const TOGGLE_CHIP_TEXT: ColorF = ColorF::rgba(1.0, 1.0, 1.0, 0.96);
 
 static HINT_HWND: AtomicIsize = AtomicIsize::new(0);
 static HINT_EXPANDED: AtomicBool = AtomicBool::new(false);
+/// 会话级 `/capture/showShortcutHints` 配置缓存：`-1` 未初始化，`0` 关闭，`1` 开启。
+static SHORTCUT_HINTS_ENABLED_CACHE: AtomicI8 = AtomicI8::new(-1);
+/// 统计配置读盘次数与实际重绘呈现次数（防回归测试验证热路径 0 读盘 + 签名命中 0 重绘）。
+static SHORTCUT_HINT_CONFIG_DISK_READS: AtomicU64 = AtomicU64::new(0);
+static SHORTCUT_HINT_PRESENT_COUNT: AtomicU64 = AtomicU64::new(0);
 
 /// 快捷键微晶提示卡 10 种上下文。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -96,6 +102,18 @@ pub struct ShortcutHintItem {
     pub label: String,
 }
 
+/// 快捷键提示卡内容与布局状态签名：签名未变直接 0 重绘短路，消灭热路径冗余 DIB 重绘。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ShortcutHintContentSignature {
+    context: ShortcutHintContext,
+    expanded: bool,
+    work_area: RectI,
+    scale_bucket: i32,
+    enabled: bool,
+    lang_id: u8,
+    theme_bits: u8,
+}
+
 #[derive(Debug, Clone, Default)]
 struct HintRuntimeState {
     context: Option<ShortcutHintContext>,
@@ -113,6 +131,9 @@ struct HintRuntimeState {
     last_anim_ms: u64,
     animating: bool,
     expanded: bool,
+    last_content_sig: Option<ShortcutHintContentSignature>,
+    cached_size_wh: (i32, i32),
+    last_presented_sig: Option<(ShortcutHintContentSignature, RectI)>,
 }
 
 fn hint_state() -> &'static Mutex<HintRuntimeState> {
@@ -133,8 +154,8 @@ pub fn current_shortcut_hint_rect() -> RectF {
         .unwrap_or_default()
 }
 
-/// 读取沙箱配置 `/capture/showShortcutHints`（默认 `true`，1:1 对齐 `ShortcutHintOverlay.cpp:1690`）。
-pub fn is_shortcut_hints_enabled_in_config() -> bool {
+fn read_shortcut_hints_enabled_from_disk() -> bool {
+    SHORTCUT_HINT_CONFIG_DISK_READS.fetch_add(1, Ordering::Relaxed);
     let ns = t3k_isolation::RuntimeNamespace::from_env();
     let app_dir = t3k_system::resolve_app_data_directory(&ns).path;
     let cfg_path = app_dir.join("config").join("config.json");
@@ -148,6 +169,90 @@ pub fn is_shortcut_hints_enabled_in_config() -> bool {
         .and_then(|c| c.get("showShortcutHints"))
         .and_then(|v| v.as_bool())
         .unwrap_or(true)
+}
+
+/// 主动刷新 `/capture/showShortcutHints` 会话级缓存（仅在配置变更回调或冷启动时调用）。
+pub fn refresh_shortcut_hints_enabled_cache() -> bool {
+    let enabled = read_shortcut_hints_enabled_from_disk();
+    SHORTCUT_HINTS_ENABLED_CACHE.store(i8::from(enabled), Ordering::Release);
+    if !enabled {
+        hide_shortcut_hint_window();
+    }
+    enabled
+}
+
+/// 直接写入 `/capture/showShortcutHints` 会话级缓存（零磁盘 IO，供配置热同步回调复用）。
+pub fn set_shortcut_hints_enabled_cache(enabled: bool) {
+    let prev = SHORTCUT_HINTS_ENABLED_CACHE.swap(i8::from(enabled), Ordering::AcqRel);
+    if !enabled && prev != 0 {
+        hide_shortcut_hint_window();
+    } else if prev != i8::from(enabled)
+        && let Ok(mut st) = hint_state().lock()
+    {
+        st.last_presented_sig = None;
+    }
+}
+
+/// 清空 `/capture/showShortcutHints` 会话级缓存，迫使下次按需重读（冷路径/单测用）。
+#[allow(dead_code)]
+pub fn invalidate_shortcut_hints_enabled_cache() {
+    SHORTCUT_HINTS_ENABLED_CACHE.store(-1, Ordering::Release);
+}
+
+/// 查询 `/capture/showShortcutHints` 会话级缓存（热路径绝对 0 磁盘 IO，首次冷路径加载一次）。
+pub fn is_shortcut_hints_enabled_in_config() -> bool {
+    let cached = SHORTCUT_HINTS_ENABLED_CACHE.load(Ordering::Acquire);
+    if cached >= 0 {
+        return cached != 0;
+    }
+    let enabled = read_shortcut_hints_enabled_from_disk();
+    SHORTCUT_HINTS_ENABLED_CACHE.store(i8::from(enabled), Ordering::Release);
+    enabled
+}
+
+/// 若当前快捷键提示条正处于录屏上下文，则安全隐藏并清理定时器（不影响截屏上下文）。
+pub fn hide_shortcut_hint_if_recording() {
+    let is_recording_ctx = hint_state().lock().ok().is_some_and(|st| {
+        matches!(
+            st.context,
+            Some(ShortcutHintContext::Recording | ShortcutHintContext::RecordingPaused)
+        )
+    });
+    if is_recording_ctx {
+        hide_shortcut_hint_window();
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn shortcut_hint_debug_state() -> (Option<ShortcutHintContext>, u8, bool) {
+    hint_state()
+        .lock()
+        .ok()
+        .map(|st| (st.context, st.current_alpha, st.last_presented_sig.is_some()))
+        .unwrap_or((None, 0, false))
+}
+
+#[inline]
+fn current_content_signature(
+    ctx: ShortcutHintContext,
+    expanded: bool,
+    work_area: RectI,
+    scale: f32,
+    enabled: bool,
+) -> ShortcutHintContentSignature {
+    let lang_id = OverlayI18n::global().current_language() as u8;
+    let snap = OverlayThemeHub::global().snapshot();
+    let theme_bits =
+        (u8::from(snap.effective_dark)) | (u8::from(snap.capabilities.high_contrast) << 1);
+    ShortcutHintContentSignature {
+        context: ctx,
+        expanded,
+        work_area,
+        scale_bucket: (scale * 100.0).round() as i32,
+        enabled,
+        lang_id,
+        theme_bits,
+    }
 }
 
 pub fn context_supports_expand(ctx: ShortcutHintContext) -> bool {
@@ -842,70 +947,90 @@ pub fn show_shortcut_hint_context(
     ui_scale: f32,
     obstacles: &[ShortcutObstacle],
 ) {
-    if !is_shortcut_hints_enabled_in_config() {
+    let enabled = is_shortcut_hints_enabled_in_config();
+    if !enabled {
         hide_shortcut_hint_window();
         return;
     }
 
     let scale = ui_scale.clamp(0.85, 6.0);
     let expanded = HINT_EXPANDED.load(Ordering::Acquire) && context_supports_expand(ctx);
-    let items = if expanded {
-        expanded_items_for_context(ctx)
-    } else {
-        compact_items_for_context(ctx)
-    };
-    if items.is_empty() {
-        hide_shortcut_hint_window();
-        return;
-    }
+    let content_sig = current_content_signature(ctx, expanded, work_area, scale, enabled);
+
+    let (cached_size, prev_rect, prev_chip_local, prev_presented, prev_alpha, was_animating) =
+        hint_state()
+            .lock()
+            .ok()
+            .map(|st| {
+                let sz = (st.last_content_sig == Some(content_sig) && st.cached_size_wh.0 > 0)
+                    .then_some(st.cached_size_wh);
+                let pr = (st.rect.width() > 0 && st.work_area == work_area).then_some(st.rect);
+                (
+                    sz,
+                    pr,
+                    st.toggle_chip_local,
+                    st.last_presented_sig,
+                    st.current_alpha,
+                    st.animating,
+                )
+            })
+            .unwrap_or((None, None, RectF::default(), None, 0, false));
 
     let show_toggle = context_supports_expand(ctx);
-    let mut size_wh = (0, 0);
-    let _ = with_overlay_gfx(|gfx| {
-        size_wh = if expanded {
-            let (_, _, _, _, _, w, h) =
-                compute_expanded_layout_metrics(Some(gfx), &items, show_toggle, scale);
-            (w, h)
+    let mut items_opt: Option<Vec<ShortcutHintItem>> = None;
+    let size_wh = if let Some(sz) = cached_size {
+        sz
+    } else {
+        let items = if expanded {
+            expanded_items_for_context(ctx)
         } else {
-            let (_, _, w, h) = compute_compact_layout_metrics(
-                Some(gfx),
-                &items,
-                show_toggle,
-                work_area.width().max(320) as f32,
-                scale,
-            );
-            (w, h)
+            compact_items_for_context(ctx)
         };
-    });
-    if size_wh.0 <= 0 {
-        size_wh = if expanded {
-            let (_, _, _, _, _, w, h) =
-                compute_expanded_layout_metrics(None, &items, show_toggle, scale);
-            (w, h)
-        } else {
-            let (_, _, w, h) = compute_compact_layout_metrics(
-                None,
-                &items,
-                show_toggle,
-                work_area.width().max(320) as f32,
-                scale,
-            );
-            (w, h)
-        };
-    }
+        if items.is_empty() {
+            hide_shortcut_hint_window();
+            return;
+        }
+        let mut measured_wh = (0, 0);
+        let _ = with_overlay_gfx(|gfx| {
+            measured_wh = if expanded {
+                let (_, _, _, _, _, w, h) =
+                    compute_expanded_layout_metrics(Some(gfx), &items, show_toggle, scale);
+                (w, h)
+            } else {
+                let (_, _, w, h) = compute_compact_layout_metrics(
+                    Some(gfx),
+                    &items,
+                    show_toggle,
+                    work_area.width().max(320) as f32,
+                    scale,
+                );
+                (w, h)
+            };
+        });
+        if measured_wh.0 <= 0 {
+            measured_wh = if expanded {
+                let (_, _, _, _, _, w, h) =
+                    compute_expanded_layout_metrics(None, &items, show_toggle, scale);
+                (w, h)
+            } else {
+                let (_, _, w, h) = compute_compact_layout_metrics(
+                    None,
+                    &items,
+                    show_toggle,
+                    work_area.width().max(320) as f32,
+                    scale,
+                );
+                (w, h)
+            };
+        }
+        items_opt = Some(items);
+        measured_wh
+    };
 
     let mut cur_pt = POINT::default();
     let has_cur = unsafe { GetCursorPos(&mut cur_pt) }.is_ok();
     let cursor_opt = has_cur.then_some((cur_pt.x, cur_pt.y));
 
-    let (prev_rect, prev_chip_local) = hint_state()
-        .lock()
-        .ok()
-        .map(|st| {
-            let pr = (st.rect.width() > 0 && st.work_area == work_area).then_some(st.rect);
-            (pr, st.toggle_chip_local)
-        })
-        .unwrap_or((None, RectF::default()));
     let placed = resolve_avoidant_placement(
         size_wh.0,
         size_wh.1,
@@ -926,6 +1051,55 @@ pub fn show_shortcut_hint_context(
         chip_screen,
     );
 
+    let raw_hwnd = HINT_HWND.load(Ordering::Acquire);
+    let hwnd_alive_visible = if cfg!(test) {
+        prev_presented.is_some()
+    } else {
+        raw_hwnd != 0 && unsafe { IsWindowVisible(HWND(raw_hwnd as *mut _)).as_bool() }
+    };
+
+    // 状态签名去重短路：内容、DPI/工作区、展开态、开关均未变且窗体已呈现在屏 -> 0 D2D 重绘！
+    if hwnd_alive_visible && let Some((prev_sig, prev_placed)) = prev_presented && prev_sig == content_sig {
+        let same_size =
+            prev_placed.width() == placed.width() && prev_placed.height() == placed.height();
+        if same_size {
+            let need_pos_or_alpha =
+                prev_placed != placed || prev_alpha != alpha || was_animating;
+            if let Ok(mut st) = hint_state().lock() {
+                st.rect = placed;
+                st.obstacles = obstacles.to_vec();
+                st.current_alpha = alpha;
+                st.target_alpha = alpha;
+                st.anim_alpha = alpha as f32;
+                st.anim_x = placed.left as f32;
+                st.anim_y = placed.top as f32;
+                st.animating = false;
+                st.last_presented_sig = Some((content_sig, placed));
+            }
+            if need_pos_or_alpha && raw_hwnd != 0 {
+                apply_layered_position_and_alpha(
+                    HWND(raw_hwnd as *mut _),
+                    placed.left,
+                    placed.top,
+                    alpha,
+                );
+            }
+            return;
+        }
+    }
+
+    let items = items_opt.unwrap_or_else(|| {
+        if expanded {
+            expanded_items_for_context(ctx)
+        } else {
+            compact_items_for_context(ctx)
+        }
+    });
+    if items.is_empty() {
+        hide_shortcut_hint_window();
+        return;
+    }
+
     if let Ok(mut st) = hint_state().lock() {
         st.context = Some(ctx);
         st.custom_override = None;
@@ -941,9 +1115,16 @@ pub fn show_shortcut_hint_context(
         st.last_anim_ms = now_epoch_ms();
         st.animating = false;
         st.expanded = expanded;
+        st.last_content_sig = Some(content_sig);
+        st.cached_size_wh = size_wh;
+        st.last_presented_sig = None;
     }
 
-    let _ = present_hint_window(placed, scale, expanded, Some(ctx), &items, alpha);
+    if present_hint_window(placed, scale, expanded, Some(ctx), &items, alpha).is_ok()
+        && let Ok(mut st) = hint_state().lock()
+    {
+        st.last_presented_sig = Some((content_sig, placed));
+    }
 }
 
 /// 兼容 `toast_and_queue::ShortcutHintOverlay` 委托接口：显示自定义组合键提示胶囊。
@@ -974,6 +1155,8 @@ pub fn show_custom_shortcut_hint(combo: &str, description: &str, work_area: Rect
         st.anim_y = placed.top as f32;
         st.animating = false;
         st.expanded = false;
+        st.last_content_sig = None;
+        st.last_presented_sig = None;
     }
     let _ = present_hint_window(placed, scale, false, None, &items, OPAQUE_LAYERED_ALPHA);
     (placed, HINT_HWND.load(Ordering::Acquire) as usize)
@@ -1080,12 +1263,17 @@ pub fn hide_shortcut_hint_window() {
     // 1:1 对齐 main:2131：隐藏退出时自动复位为极简单行胶囊态，避免下次截图残留大卡片
     HINT_EXPANDED.store(false, Ordering::Release);
     if let Ok(mut st) = hint_state().lock() {
+        st.context = None;
+        st.custom_override = None;
         st.obstacles.clear();
         st.current_alpha = 0;
         st.target_alpha = 0;
         st.anim_alpha = 0.0;
         st.animating = false;
         st.expanded = false;
+        st.last_content_sig = None;
+        st.cached_size_wh = (0, 0);
+        st.last_presented_sig = None;
     }
     let raw = HINT_HWND.load(Ordering::Acquire);
     if raw != 0 {
@@ -1100,6 +1288,19 @@ pub fn hide_shortcut_hint_window() {
 
 pub fn destroy_shortcut_hint_window() {
     HINT_EXPANDED.store(false, Ordering::Release);
+    if let Ok(mut st) = hint_state().lock() {
+        st.context = None;
+        st.custom_override = None;
+        st.obstacles.clear();
+        st.current_alpha = 0;
+        st.target_alpha = 0;
+        st.anim_alpha = 0.0;
+        st.animating = false;
+        st.expanded = false;
+        st.last_content_sig = None;
+        st.cached_size_wh = (0, 0);
+        st.last_presented_sig = None;
+    }
     let raw = HINT_HWND.swap(0, Ordering::AcqRel);
     if raw != 0 {
         let hwnd = HWND(raw as *mut _);
@@ -1652,23 +1853,15 @@ fn present_hint_window(
         },
     )?;
 
+    SHORTCUT_HINT_PRESENT_COUNT.fetch_add(1, Ordering::Relaxed);
     if let Ok(mut st) = hint_state().lock() {
         st.toggle_chip_local = computed_toggle_rc;
     }
 
+    // present_layered_d2d_window 已在 UpdateLayeredWindow 成功后原子 SetWindowPos(SWP_SHOWWINDOW)，
+    // 此处严禁重复调用冗余 SetWindowPos / ShowWindow，仅启动 45ms 近场淡隐 Watchdog 定时器。
     if !cfg!(test) {
         unsafe {
-            let _ = SetWindowPos(
-                hwnd,
-                None,
-                rect.left,
-                rect.top,
-                rect.width().max(1),
-                rect.height().max(1),
-                SWP_NOACTIVATE | SWP_SHOWWINDOW,
-            );
-            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-            // 启动 45ms Watchdog 定时器，保障录屏等非覆盖层接管态下鼠标靠近仍平滑近场淡隐
             let _ = SetTimer(Some(hwnd), WATCHDOG_TIMER_ID, WATCHDOG_INTERVAL_MS, None);
         }
     }
@@ -1888,5 +2081,67 @@ mod tests {
         }
         assert!(done);
         assert_eq!(a, 30.0);
+    }
+
+    #[test]
+    fn shortcut_hint_config_cache_avoids_hot_path_disk_io_and_dedupes_identical_signature() {
+        let _ui_guard = crate::native_win::lock_test_ui();
+        hide_shortcut_hint_window();
+        set_shortcut_hints_enabled_cache(true);
+
+        let disk_before = SHORTCUT_HINT_CONFIG_DISK_READS.load(Ordering::Relaxed);
+        let present_before = SHORTCUT_HINT_PRESENT_COUNT.load(Ordering::Relaxed);
+        let work = RectI::new(0, 0, 1920, 1040);
+
+        // 首次展示触发 1 次呈现，0 次读盘
+        show_shortcut_hint_context(ShortcutHintContext::CaptureSelected, work, 1.5, &[]);
+        assert_eq!(
+            SHORTCUT_HINT_CONFIG_DISK_READS.load(Ordering::Relaxed),
+            disk_before,
+            "hot path must not read config.json from disk"
+        );
+        assert_eq!(
+            SHORTCUT_HINT_PRESENT_COUNT.load(Ordering::Relaxed),
+            present_before + 1
+        );
+
+        // 相同签名重复调用 10 次 -> 0 次读盘、0 次重绘短路
+        for _ in 0..10 {
+            show_shortcut_hint_context(ShortcutHintContext::CaptureSelected, work, 1.5, &[]);
+        }
+        assert_eq!(
+            SHORTCUT_HINT_CONFIG_DISK_READS.load(Ordering::Relaxed),
+            disk_before
+        );
+        assert_eq!(
+            SHORTCUT_HINT_PRESENT_COUNT.load(Ordering::Relaxed),
+            present_before + 1,
+            "identical signature must short-circuit with zero redraws"
+        );
+
+        // 上下文或 DPI 变更时必须触发重新呈现
+        show_shortcut_hint_context(ShortcutHintContext::CaptureEditingText, work, 1.5, &[]);
+        assert_eq!(
+            SHORTCUT_HINT_PRESENT_COUNT.load(Ordering::Relaxed),
+            present_before + 2
+        );
+        show_shortcut_hint_context(ShortcutHintContext::CaptureEditingText, work, 2.0, &[]);
+        assert_eq!(
+            SHORTCUT_HINT_PRESENT_COUNT.load(Ordering::Relaxed),
+            present_before + 3
+        );
+
+        // 配置热关停立即隐藏且不再呈现
+        set_shortcut_hints_enabled_cache(false);
+        show_shortcut_hint_context(ShortcutHintContext::CaptureSelected, work, 1.5, &[]);
+        assert_eq!(
+            SHORTCUT_HINT_PRESENT_COUNT.load(Ordering::Relaxed),
+            present_before + 3
+        );
+        assert_eq!(shortcut_hint_debug_state(), (None, 0, false));
+
+        // 恢复默认并清理
+        set_shortcut_hints_enabled_cache(true);
+        destroy_shortcut_hint_window();
     }
 }

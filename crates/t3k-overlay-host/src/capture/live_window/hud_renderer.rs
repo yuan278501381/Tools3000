@@ -42,9 +42,13 @@ use crate::capture::live_window::hud_size::{
 };
 pub use crate::capture::live_window::hud_size::SizeHudLayout;
 use crate::capture::live_window::hud_transient::strip_machine_status_prefix;
+use crate::capture::live_window::popover_widgets::{
+    draw_cached_dimmed_backdrop_with_hole_d2d, draw_cached_frozen_canvas_d2d,
+    draw_cached_frozen_subrect_d2d,
+};
 use crate::capture::markup_d2d::{
-    draw_active_inline_text_editor_d2d, draw_beauty_shell_preview_d2d, draw_markup_elements_d2d,
-    draw_text_replace_overlay_d2d, draw_watermark_preview_d2d,
+    draw_active_inline_text_editor_d2d, draw_beauty_shell_gpu_preview_subrect_d2d,
+    draw_markup_elements_d2d, draw_text_replace_overlay_d2d, draw_watermark_preview_d2d,
 };
 use crate::native_win::{
     TextDrawOptions, color_to_d2d, draw_image_buf_d2d, draw_themed_text_with_options_d2d,
@@ -488,98 +492,106 @@ pub fn draw_capture_backdrop_and_selection(
 ) {
     let w = input.bounds.width().max(1) as f32;
     let h = input.bounds.height().max(1) as f32;
-    unsafe {
-        rt.Clear(Some(&D2D1_COLOR_F {
-            r: 0.0,
-            g: 0.0,
-            b: 0.0,
-            a: 0.0,
-        }));
+    let opaque_frozen_fast = !input.modeless && !input.is_rec && input.frozen.is_some();
+    if !opaque_frozen_fast {
+        unsafe {
+            rt.Clear(Some(&D2D1_COLOR_F {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 0.0,
+            }));
+        }
     }
 
     if !input.modeless {
-        if let Some(img) = input.frozen {
-            crate::capture::live_window::popover_widgets::draw_cached_frozen_canvas_d2d(
-                rt,
-                img,
-                RectF::new(0.0, 0.0, w, h),
-            );
-        }
         let dim_a = if input.is_rec { 0.24 } else { 0.50 };
-        if let Ok(dim_br) = unsafe {
-            rt.CreateSolidColorBrush(&color_to_d2d(ColorF::rgba(0.0, 0.0, 0.0, dim_a)), None)
-        } {
-            if let Some(s) = input.sel {
-                let lx = (s.left - input.bounds.left) as f32;
-                let ty = (s.top - input.bounds.top) as f32;
-                let rx = (s.right - input.bounds.left) as f32;
-                let by = (s.bottom - input.bounds.top) as f32;
-                let sel_scale = input.sel_monitor.dpi_scale.clamp(1.0, 5.0);
-                let hole_rad = if !input.is_rec && input.corner_radius > 0.5 {
-                    (input.corner_radius * sel_scale)
-                        .clamp(0.0, (rx - lx).min(by - ty) * 0.48)
-                } else {
-                    0.0
-                };
-                let mut drew_rounded_hole = false;
-                if hole_rad > 0.5
-                    && let Ok(hole_geo) = unsafe {
-                        gfx.d2d_factory.CreateRoundedRectangleGeometry(&rounded_rect(
-                            rect_f(lx, ty, rx, by),
-                            hole_rad,
-                        ))
-                    }
-                    && let Ok(full_geo) = unsafe {
-                        gfx.d2d_factory
-                            .CreateRectangleGeometry(&rect_f(0.0, 0.0, w, h))
-                    }
-                    && let Ok(path) = unsafe { gfx.d2d_factory.CreatePathGeometry() }
-                    && let Ok(sink) = unsafe { path.Open() }
-                {
-                    let ok = unsafe {
-                        full_geo
-                            .CombineWithGeometry(
-                                &hole_geo,
-                                D2D1_COMBINE_MODE_EXCLUDE,
-                                None,
-                                0.25,
-                                &sink,
-                            )
-                            .is_ok()
-                            && sink.Close().is_ok()
-                    };
-                    if ok {
-                        unsafe {
-                            rt.FillGeometry(&path, &dim_br, None);
-                        }
-                        drew_rounded_hole = true;
-                    }
-                }
-                if !drew_rounded_hole {
-                    unsafe {
-                        rt.FillRectangle(&rect_f(0.0, 0.0, w, ty.max(0.0)), &dim_br);
-                        rt.FillRectangle(&rect_f(0.0, by.min(h), w, h), &dim_br);
-                        rt.FillRectangle(&rect_f(0.0, ty, lx.max(0.0), by), &dim_br);
-                        rt.FillRectangle(&rect_f(rx.min(w), ty, w, by), &dim_br);
-                    }
-                }
-            } else if let Some(sr) = input.snap_rect
-                && !input.dragging_sel
-            {
-                // 智能窗口/元素吸附预览开孔，令用户看清所吸附的窗体/控件
-                let lx = (sr.left - input.bounds.left) as f32;
-                let ty = (sr.top - input.bounds.top) as f32;
-                let rx = (sr.right - input.bounds.left) as f32;
-                let by = (sr.bottom - input.bounds.top) as f32;
-                unsafe {
-                    rt.FillRectangle(&rect_f(0.0, 0.0, w, ty.max(0.0)), &dim_br);
-                    rt.FillRectangle(&rect_f(0.0, by.min(h), w, h), &dim_br);
-                    rt.FillRectangle(&rect_f(0.0, ty, lx.max(0.0), by), &dim_br);
-                    rt.FillRectangle(&rect_f(rx.min(w), ty, w, by), &dim_br);
-                }
+        let (hole_opt, hole_rad) = if let Some(s) = input.sel {
+            let lx = (s.left - input.bounds.left) as f32;
+            let ty = (s.top - input.bounds.top) as f32;
+            let rx = (s.right - input.bounds.left) as f32;
+            let by = (s.bottom - input.bounds.top) as f32;
+            let sel_scale = input.sel_monitor.dpi_scale.clamp(1.0, 5.0);
+            let hr = if !input.is_rec && input.corner_radius > 0.5 {
+                (input.corner_radius * sel_scale)
+                    .clamp(0.0, (rx - lx).min(by - ty) * 0.48)
             } else {
-                unsafe {
-                    rt.FillRectangle(&rect_f(0.0, 0.0, w, h), &dim_br);
+                0.0
+            };
+            (Some(RectF::new(lx, ty, rx, by)), hr)
+        } else if let Some(sr) = input.snap_rect
+            && !input.dragging_sel
+        {
+            (
+                Some(RectF::new(
+                    (sr.left - input.bounds.left) as f32,
+                    (sr.top - input.bounds.top) as f32,
+                    (sr.right - input.bounds.left) as f32,
+                    (sr.bottom - input.bounds.top) as f32,
+                )),
+                0.0,
+            )
+        } else {
+            (None, 0.0)
+        };
+
+        let drew_prebaked = input.frozen.is_some_and(|img| {
+            draw_cached_dimmed_backdrop_with_hole_d2d(
+                gfx, rt, img, w, h, hole_opt, hole_rad, dim_a, None,
+            )
+        });
+        if !drew_prebaked {
+            if let Some(img) = input.frozen {
+                draw_cached_frozen_canvas_d2d(rt, img, RectF::new(0.0, 0.0, w, h));
+            }
+            if let Ok(dim_br) = unsafe {
+                rt.CreateSolidColorBrush(&color_to_d2d(ColorF::rgba(0.0, 0.0, 0.0, dim_a)), None)
+            } {
+                if let Some(hole) = hole_opt {
+                    let mut drew_rounded_hole = false;
+                    if hole_rad > 0.5
+                        && let Ok(hole_geo) = unsafe {
+                            gfx.d2d_factory
+                                .CreateRoundedRectangleGeometry(&rounded_rect(rect_f_to_d2d(hole), hole_rad))
+                        }
+                        && let Ok(full_geo) = unsafe {
+                            gfx.d2d_factory
+                                .CreateRectangleGeometry(&rect_f(0.0, 0.0, w, h))
+                        }
+                        && let Ok(path) = unsafe { gfx.d2d_factory.CreatePathGeometry() }
+                        && let Ok(sink) = unsafe { path.Open() }
+                    {
+                        let ok = unsafe {
+                            full_geo
+                                .CombineWithGeometry(
+                                    &hole_geo,
+                                    D2D1_COMBINE_MODE_EXCLUDE,
+                                    None,
+                                    0.25,
+                                    &sink,
+                                )
+                                .is_ok()
+                                && sink.Close().is_ok()
+                        };
+                        if ok {
+                            unsafe {
+                                rt.FillGeometry(&path, &dim_br, None);
+                            }
+                            drew_rounded_hole = true;
+                        }
+                    }
+                    if !drew_rounded_hole {
+                        unsafe {
+                            rt.FillRectangle(&rect_f(0.0, 0.0, w, hole.top.max(0.0)), &dim_br);
+                            rt.FillRectangle(&rect_f(0.0, hole.bottom.min(h), w, h), &dim_br);
+                            rt.FillRectangle(&rect_f(0.0, hole.top, hole.left.max(0.0), hole.bottom), &dim_br);
+                            rt.FillRectangle(&rect_f(hole.right.min(w), hole.top, w, hole.bottom), &dim_br);
+                        }
+                    }
+                } else {
+                    unsafe {
+                        rt.FillRectangle(&rect_f(0.0, 0.0, w, h), &dim_br);
+                    }
                 }
             }
         }
@@ -643,22 +655,36 @@ pub fn draw_capture_backdrop_and_selection(
         }
 
         if input.beauty_shell.enabled && !input.is_rec {
-            // 修复严重失真 Bug：向美化外壳预览传入裁切后的选区图而非未裁切的整屏图
-            let cropped_for_beauty = input.frozen.and_then(|fc| {
+            // 零每帧 CPU crop_image_buf & 零纹理重传：直接复用已上传 GPU `CAPTURE_FROZEN_BITMAP`！
+            let sel_scale = input.sel_monitor.dpi_scale.clamp(1.0, 5.0);
+            let bg_and_roi = input.frozen.map(|fc| {
                 let rel = RectI::new(
                     s.left - input.bounds.left,
                     s.top - input.bounds.top,
                     s.right - input.bounds.left,
                     s.bottom - input.bounds.top,
                 );
-                crate::native_win::crop_image_buf(fc, rel)
+                (fc, rel)
             });
-            draw_beauty_shell_preview_d2d(
+            draw_beauty_shell_gpu_preview_subrect_d2d(
                 gfx,
                 rt,
                 sel_local_f,
                 input.beauty_shell,
-                cropped_for_beauty.as_ref(),
+                sel_scale,
+                bg_and_roi,
+                0.50,
+                |target_rt| {
+                    if let Some(fc) = input.frozen {
+                        draw_cached_frozen_subrect_d2d(
+                            target_rt,
+                            fc,
+                            sel_local_f,
+                            sel_local_f,
+                            true,
+                        );
+                    }
+                },
             );
         }
 

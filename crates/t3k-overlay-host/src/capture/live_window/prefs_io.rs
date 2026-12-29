@@ -422,6 +422,9 @@ pub fn load_all_capture_prefs_into_overlay(
 
     ov.runtime_prefs = load_runtime_prefs_from_config(&store);
     set_show_crosshair_override(Some(ov.runtime_prefs.show_crosshair));
+    crate::capture::live_window::shortcut_hint::set_shortcut_hints_enabled_cache(
+        store.get_or("/capture/showShortcutHints", true),
+    );
 
     // 水印开关与文本/图片路径加载
     ov.watermark_enabled = store.get_or("/capture/watermark/enabled", false);
@@ -576,14 +579,20 @@ pub fn apply_toolbar_config_changed_payload(
             ov.runtime_prefs.action_shortcuts.scroll_capture = ShortcutBindingSpec::parse(s);
         }
     }
+    if let Some(v) = payload.get("showShortcutHints").and_then(Value::as_bool) {
+        crate::capture::live_window::shortcut_hint::set_shortcut_hints_enabled_cache(v);
+    }
     // 若载荷指示全量刷新（例如设置页修改了标注默认样式/美壳），同步重读磁盘配置
     if payload.get("reloadAll").and_then(Value::as_bool).unwrap_or(false)
         || payload.get("markup").is_some()
         || payload.get("beautyShell").is_some()
     {
         load_all_capture_prefs_into_overlay(ov, false);
+    } else if payload.get("showShortcutHints").is_none() {
+        let _ = crate::capture::live_window::shortcut_hint::refresh_shortcut_hints_enabled_cache();
     }
     crate::capture::live_window::toolbar_layout::reset_toolbar_anchor_cache();
+    crate::capture::live_window::scene_render::clear_toolbar_layout_cache();
 }
 
 // ── Tap-Only Shift 格式切换状态机（1:1 复刻 main:CaptureShortcutPolicy.h:549-586）────

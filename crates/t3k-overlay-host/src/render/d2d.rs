@@ -7,6 +7,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::sync::OnceLock;
@@ -31,14 +32,14 @@ use windows::Win32::Graphics::Direct2D::{
     ID2D1SolidColorBrush, ID2D1StrokeStyle,
 };
 use windows::Win32::Graphics::DirectWrite::{
-    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-    DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_FAR,
-    DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_READING_DIRECTION_RIGHT_TO_LEFT,
-    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING,
-    DWRITE_TEXT_METRICS, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
-    DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP, DWriteCreateFactory, IDWriteFactory,
-    IDWriteTextFormat,
+    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_ITALIC,
+    DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_BOLD,
+    DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+    DWRITE_PARAGRAPH_ALIGNMENT_FAR, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+    DWRITE_READING_DIRECTION_RIGHT_TO_LEFT, DWRITE_TEXT_ALIGNMENT_CENTER,
+    DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_METRICS,
+    DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
+    DWRITE_WORD_WRAPPING_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{
@@ -77,6 +78,38 @@ pub enum TextWeight {
 pub const CLEARTYPE_MAX_EFFECTIVE_SCALE: f32 = 1.05;
 /// 全仓界面最小允许字号（DIP）
 pub const MIN_UI_FONT_SIZE_DIP: f32 = 12.0;
+/// 线程局部 `IDWriteTextFormat` 有界 LRU 缓存上限（防止热路径每帧重建上百个 DWrite 对象）
+pub const MAX_TEXT_FORMAT_CACHE_ENTRIES: usize = 64;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TextFormatCacheKey {
+    factory_raw: usize,
+    family: String,
+    locale_tag: String,
+    size_bits: u32,
+    weight_u32: u32,
+    italic: bool,
+    align: u8,
+    para_align: u8,
+    rtl: bool,
+    wrap: bool,
+    ellipsis: bool,
+}
+
+thread_local! {
+    static TEXT_FORMAT_LRU_CACHE: RefCell<VecDeque<(TextFormatCacheKey, IDWriteTextFormat)>> =
+        const { RefCell::new(VecDeque::new()) };
+}
+
+/// 冷路径 / 退出清理线程局部 DirectWrite / 渲染对象缓存（确保 0 COM 残留）。
+pub fn clear_render_caches() {
+    TEXT_FORMAT_LRU_CACHE.with(|cell| cell.borrow_mut().clear());
+}
+
+#[cfg(test)]
+pub(crate) fn text_format_cache_len() -> usize {
+    TEXT_FORMAT_LRU_CACHE.with(|cell| cell.borrow().len())
+}
 
 #[inline]
 pub fn should_use_cleartype_for_scale(effective_scale: f32) -> bool {
@@ -345,28 +378,110 @@ impl SharedGraphics {
         wrap: bool,
         ellipsis: bool,
     ) -> Result<IDWriteTextFormat, String> {
-        let fam = to_wide(family);
-        let locale = to_wide(locale_tag);
         let dw_weight = match weight {
-            TextWeight::Medium => DWRITE_FONT_WEIGHT_MEDIUM,
-            TextWeight::SemiBold => DWRITE_FONT_WEIGHT_SEMI_BOLD,
-            TextWeight::Bold => DWRITE_FONT_WEIGHT_BOLD,
+            TextWeight::Medium => DWRITE_FONT_WEIGHT_MEDIUM.0 as u32,
+            TextWeight::SemiBold => DWRITE_FONT_WEIGHT_SEMI_BOLD.0 as u32,
+            TextWeight::Bold => DWRITE_FONT_WEIGHT_BOLD.0 as u32,
         };
         let safe_size = if size_dip.is_finite() {
             size_dip.max(MIN_UI_FONT_SIZE_DIP)
         } else {
             MIN_UI_FONT_SIZE_DIP
         };
-        unsafe {
+        self.create_text_format_cached_ex(
+            family,
+            locale_tag,
+            safe_size,
+            dw_weight,
+            false,
+            align,
+            para_align,
+            rtl,
+            wrap,
+            ellipsis,
+        )
+    }
+
+    /// 带线程局部 64 条有界 LRU 缓存的通用 `IDWriteTextFormat` 构造器（支持任意字重与斜体，供 UI 与标注层共享）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_text_format_cached_ex(
+        &self,
+        family: &str,
+        locale_tag: &str,
+        size_dip: f32,
+        weight_u32: u32,
+        italic: bool,
+        align: TextAlign,
+        para_align: TextParaAlign,
+        rtl: bool,
+        wrap: bool,
+        ellipsis: bool,
+    ) -> Result<IDWriteTextFormat, String> {
+        let safe_size = if size_dip.is_finite() {
+            size_dip.max(8.0)
+        } else {
+            MIN_UI_FONT_SIZE_DIP
+        };
+        // 将字号量化到 0.05 DIP 网格避免浮点微抖造成 LRU 假失配
+        let quantized_size = (safe_size * 20.0).round() / 20.0;
+        let size_bits = if quantized_size == 0.0 {
+            0.0f32.to_bits()
+        } else {
+            quantized_size.to_bits()
+        };
+        let align_u8 = match align {
+            TextAlign::Leading => 0u8,
+            TextAlign::Center => 1u8,
+            TextAlign::Trailing => 2u8,
+        };
+        let para_u8 = match para_align {
+            TextParaAlign::Near => 0u8,
+            TextParaAlign::Center => 1u8,
+            TextParaAlign::Far => 2u8,
+        };
+        let factory_raw = self.dwrite_factory.as_raw() as usize;
+
+        if let Some(hit) = TEXT_FORMAT_LRU_CACHE.with(|cell| {
+            let mut lru = cell.borrow_mut();
+            let pos = lru.iter().position(|(k, _)| {
+                k.factory_raw == factory_raw
+                    && k.size_bits == size_bits
+                    && k.weight_u32 == weight_u32
+                    && k.italic == italic
+                    && k.align == align_u8
+                    && k.para_align == para_u8
+                    && k.rtl == rtl
+                    && k.wrap == wrap
+                    && k.ellipsis == ellipsis
+                    && k.family == family
+                    && k.locale_tag == locale_tag
+            })?;
+            let entry = lru.remove(pos)?;
+            let cloned = entry.1.clone();
+            lru.push_back(entry);
+            Some(cloned)
+        }) {
+            return Ok(hit);
+        }
+
+        let fam = to_wide(family);
+        let locale = to_wide(locale_tag);
+        let dw_weight = DWRITE_FONT_WEIGHT(weight_u32 as i32);
+        let dw_style = if italic {
+            DWRITE_FONT_STYLE_ITALIC
+        } else {
+            DWRITE_FONT_STYLE_NORMAL
+        };
+        let fmt = unsafe {
             let fmt = self
                 .dwrite_factory
                 .CreateTextFormat(
                     PCWSTR(fam.as_ptr()),
                     None,
                     dw_weight,
-                    DWRITE_FONT_STYLE_NORMAL,
+                    dw_style,
                     DWRITE_FONT_STRETCH_NORMAL,
-                    safe_size,
+                    quantized_size,
                     PCWSTR(locale.as_ptr()),
                 )
                 .map_err(|e| format!("CreateTextFormat failed: {e}"))?;
@@ -389,16 +504,39 @@ impl SharedGraphics {
                 TextParaAlign::Far => DWRITE_PARAGRAPH_ALIGNMENT_FAR,
             });
             if ellipsis && !wrap
-                && let Ok(sign) = self.dwrite_factory.CreateEllipsisTrimmingSign(&fmt) {
-                    let trimming = DWRITE_TRIMMING {
-                        granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
-                        delimiter: 0,
-                        delimiterCount: 0,
-                    };
-                    let _ = fmt.SetTrimming(&trimming, &sign);
-                }
-            Ok(fmt)
-        }
+                && let Ok(sign) = self.dwrite_factory.CreateEllipsisTrimmingSign(&fmt)
+            {
+                let trimming = DWRITE_TRIMMING {
+                    granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                    delimiter: 0,
+                    delimiterCount: 0,
+                };
+                let _ = fmt.SetTrimming(&trimming, &sign);
+            }
+            fmt
+        };
+
+        let key = TextFormatCacheKey {
+            factory_raw,
+            family: family.to_string(),
+            locale_tag: locale_tag.to_string(),
+            size_bits,
+            weight_u32,
+            italic,
+            align: align_u8,
+            para_align: para_u8,
+            rtl,
+            wrap,
+            ellipsis,
+        };
+        TEXT_FORMAT_LRU_CACHE.with(|cell| {
+            let mut lru = cell.borrow_mut();
+            while lru.len() >= MAX_TEXT_FORMAT_CACHE_ENTRIES {
+                lru.pop_front();
+            }
+            lru.push_back((key, fmt.clone()));
+        });
+        Ok(fmt)
     }
 
     /// 面向纯原生 UI 的富样式文本格式构造器：
@@ -1006,7 +1144,7 @@ where
                 SourceConstantAlpha: source_alpha,
                 AlphaFormat: AC_SRC_ALPHA as u8,
             };
-            let _ = UpdateLayeredWindow(
+            if let Err(e) = UpdateLayeredWindow(
                 hwnd,
                 None,
                 Some(&dst_pt),
@@ -1016,7 +1154,9 @@ where
                 windows::Win32::Foundation::COLORREF(0),
                 Some(&blend),
                 ULW_ALPHA,
-            );
+            ) {
+                draw_err = Some(format!("UpdateLayeredWindow failed: {e}"));
+            }
         }
 
         let _ = SelectObject(mem_dc, old_obj);
@@ -1183,5 +1323,63 @@ mod tests {
             windows::core::Interface::as_raw(&gpu_fac_base),
             "SharedGraphics must reuse SharedGpuContext ID2D1Factory to prevent D2DERR_WRONG_FACTORY"
         );
+    }
+
+    #[test]
+    fn text_format_lru_cache_reuses_com_object_enforces_bound_and_clears() {
+        clear_render_caches();
+        assert_eq!(text_format_cache_len(), 0);
+        let g = SharedGraphics::new().expect("SharedGraphics::new");
+
+        let f1 = g
+            .create_text_format_styled_raw(
+                "Segoe UI",
+                "en-US",
+                14.0,
+                TextWeight::SemiBold,
+                TextAlign::Leading,
+                TextParaAlign::Center,
+                false,
+                false,
+                true,
+            )
+            .expect("first create");
+        let f2 = g
+            .create_text_format_styled_raw(
+                "Segoe UI",
+                "en-US",
+                14.0,
+                TextWeight::SemiBold,
+                TextAlign::Leading,
+                TextParaAlign::Center,
+                false,
+                false,
+                true,
+            )
+            .expect("cached hit");
+        assert_eq!(f1.as_raw(), f2.as_raw(), "LRU cache must reuse identical IDWriteTextFormat COM object");
+        assert_eq!(text_format_cache_len(), 1);
+
+        // 超过上限 64 条时自动淘汰最久未用项，容量恒 <= 64
+        for idx in 0..(MAX_TEXT_FORMAT_CACHE_ENTRIES + 12) {
+            let sz = 12.0 + (idx as f32) * 0.5;
+            let _ = g
+                .create_text_format_styled_raw(
+                    "Segoe UI",
+                    "en-US",
+                    sz,
+                    TextWeight::Medium,
+                    TextAlign::Leading,
+                    TextParaAlign::Near,
+                    false,
+                    false,
+                    false,
+                )
+                .expect("create entry");
+        }
+        assert_eq!(text_format_cache_len(), MAX_TEXT_FORMAT_CACHE_ENTRIES);
+
+        clear_render_caches();
+        assert_eq!(text_format_cache_len(), 0);
     }
 }

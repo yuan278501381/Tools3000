@@ -374,7 +374,7 @@ impl LayeredPresenter {
                 mem_dc,
                 source_alpha,
                 dirty_rect_local,
-            );
+            )?;
             Ok(())
         }
     }
@@ -386,7 +386,7 @@ fn submit_layered_surface(
     mem_dc: HDC,
     source_alpha: u8,
     dirty_rect_local: Option<RectI>,
-) {
+) -> Result<(), String> {
     let dst_pt = POINT {
         x: screen_rect.left,
         y: screen_rect.top,
@@ -426,12 +426,12 @@ fn submit_layered_surface(
                 .map_or(std::ptr::null(), |rc| rc as *const RECT),
         };
         if unsafe { func(hwnd, &info) }.as_bool() {
-            return;
+            return Ok(());
         }
     }
 
     unsafe {
-        let _ = UpdateLayeredWindow(
+        UpdateLayeredWindow(
             hwnd,
             None,
             Some(&dst_pt),
@@ -441,7 +441,8 @@ fn submit_layered_surface(
             COLORREF(0),
             Some(&blend),
             ULW_ALPHA,
-        );
+        )
+        .map_err(|e| format!("UpdateLayeredWindow failed: {e}"))
     }
 }
 
@@ -499,5 +500,25 @@ mod tests {
         // 隐藏/冷释放立即清零 DIB 缓存
         presenter.release_cold_resources();
         assert!(presenter.cached_surface_info().is_none());
+    }
+
+    #[test]
+    fn present_rect_propagates_error_when_update_layered_window_fails_for_invalid_hwnd() {
+        // 伪造非真实窗口句柄：UpdateLayeredWindow 必定失败，必须返回 Err 阻断上游显示空黑窗
+        let bogus_hwnd = HWND(0xDEAD_BEEFusize as *mut c_void);
+        let mut presenter = LayeredPresenter::new(bogus_hwnd);
+        let gfx = SharedGraphics::new().expect("create SharedGraphics");
+        let res = presenter.present_rect(
+            &gfx,
+            RectI::from_xywh(10, 10, 64, 32),
+            255,
+            None,
+            None,
+            |_, _| {},
+        );
+        assert!(
+            res.is_err(),
+            "UpdateLayeredWindow failure must return Err instead of swallowing error"
+        );
     }
 }

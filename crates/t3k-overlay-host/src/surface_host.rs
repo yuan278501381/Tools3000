@@ -286,6 +286,8 @@ pub fn on_all_windows_closed_explicit_cold_path() {
 fn on_all_windows_closed_cold_path_inner(force_explicit: bool) {
     crate::ui_native::purge_idle_windows();
     crate::capture::markup_d2d::clear_roi_bitmap_cache();
+    crate::capture::live_window::scene_render::clear_toolbar_layout_cache();
+    crate::render::d2d::clear_render_caches();
     crate::native_win::release_native_shared_gfx_cold_path();
     crate::window_manager::graphics_renderer::release_wm_shared_graphics_cold_path();
     let gpu_zeroed = SharedGpuContext::global().release_idle_devices_if_unused();

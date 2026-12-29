@@ -473,21 +473,73 @@ pub fn compute_effect_roi(elem: &MarkupElement, bw: i32, bh: i32) -> Option<Rect
     roi.is_valid().then_some(roi)
 }
 
-/// 裁剪 `ImageBuf` 指定区域为直通 `Bgra8Straight`。
+#[inline]
+fn read_pixel_bgra_straight(fmt: PixelFormat, row: &[u8], x: usize) -> [u8; 4] {
+    match fmt {
+        PixelFormat::Bgra8Straight => {
+            let o = x * 4;
+            [row[o], row[o + 1], row[o + 2], row[o + 3]]
+        }
+        PixelFormat::Bgra8Premul => {
+            let o = x * 4;
+            let a = row[o + 3];
+            if a == 255 {
+                [row[o], row[o + 1], row[o + 2], 255]
+            } else if a == 0 {
+                [0, 0, 0, 0]
+            } else {
+                let half = (a as u32) / 2;
+                [
+                    (((row[o] as u32) * 255 + half) / (a as u32)).min(255) as u8,
+                    (((row[o + 1] as u32) * 255 + half) / (a as u32)).min(255) as u8,
+                    (((row[o + 2] as u32) * 255 + half) / (a as u32)).min(255) as u8,
+                    a,
+                ]
+            }
+        }
+        PixelFormat::Bgr8 => {
+            let o = x * 3;
+            [row[o], row[o + 1], row[o + 2], 255]
+        }
+        PixelFormat::Gray8 => {
+            let v = row[x];
+            [v, v, v, 255]
+        }
+    }
+}
+
+/// 裁剪 `ImageBuf` 指定区域为直通 `Bgra8Straight`（零全图转换与整屏堆拷贝，仅按 ROI 逐行读取）。
 pub fn crop_bgra_roi(bg: &ImageBuf, roi: RectI) -> Option<ImageBuf> {
     let w = roi.width().max(0) as u32;
     let h = roi.height().max(0) as u32;
     if w == 0 || h == 0 {
         return None;
     }
-    let straight = bg.convert_to(PixelFormat::Bgra8Straight);
+    let bw = bg.width() as i32;
+    let bh = bg.height() as i32;
+    if roi.left < 0 || roi.top < 0 || roi.right > bw || roi.bottom > bh {
+        return None;
+    }
     let mut sub = ImageBuf::new_zeroed(w, h, PixelFormat::Bgra8Straight)?;
+    let fmt = bg.format();
     let row_bytes = (w as usize) * 4;
-    for y in 0..h {
-        let srow = straight.row((roi.top + y as i32) as u32);
-        let drow = sub.row_mut(y);
+    if fmt == PixelFormat::Bgra8Straight {
         let off = (roi.left as usize) * 4;
-        drow.copy_from_slice(&srow[off..off + row_bytes]);
+        for y in 0..h {
+            let srow = bg.row((roi.top + y as i32) as u32);
+            let drow = sub.row_mut(y);
+            drow.copy_from_slice(&srow[off..off + row_bytes]);
+        }
+    } else {
+        for y in 0..h {
+            let srow = bg.row((roi.top + y as i32) as u32);
+            let drow = sub.row_mut(y);
+            for x in 0..w as usize {
+                let px = read_pixel_bgra_straight(fmt, srow, roi.left as usize + x);
+                let doff = x * 4;
+                drow[doff..doff + 4].copy_from_slice(&px);
+            }
+        }
     }
     Some(sub)
 }
@@ -511,7 +563,7 @@ pub fn paste_bgra_roi(dst: &mut ImageBuf, roi: RectI, patch: &ImageBuf) {
     }
 }
 
-/// 以 `BORDER_REPLICATE` 边界复制裁剪图像块（杜绝放大镜靠近屏边出现黑边或错误拉伸）。
+/// 以 `BORDER_REPLICATE` 边界复制裁剪图像块（杜绝放大镜靠近屏边出现黑边或错误拉伸，零全图克隆）。
 pub fn crop_bgra_border_replicate(
     bg: &ImageBuf,
     x0: i32,
@@ -523,16 +575,17 @@ pub fn crop_bgra_border_replicate(
     if bw <= 0 || bh <= 0 || w == 0 || h == 0 {
         return None;
     }
-    let straight = bg.convert_to(PixelFormat::Bgra8Straight);
+    let fmt = bg.format();
     let mut sub = ImageBuf::new_zeroed(w, h, PixelFormat::Bgra8Straight)?;
     for y in 0..h {
         let sy = (y0 + y as i32).clamp(0, bh - 1) as u32;
-        let srow = straight.row(sy);
+        let srow = bg.row(sy);
         let drow = sub.row_mut(y);
         for x in 0..w {
-            let so = ((x0 + x as i32).clamp(0, bw - 1) as usize) * 4;
+            let sx = (x0 + x as i32).clamp(0, bw - 1) as usize;
+            let px = read_pixel_bgra_straight(fmt, srow, sx);
             let doff = (x as usize) * 4;
-            drow[doff..doff + 4].copy_from_slice(&srow[so..so + 4]);
+            drow[doff..doff + 4].copy_from_slice(&px);
         }
     }
     Some(sub)

@@ -58,7 +58,8 @@ pub use beauty_shell::{
     evaluate_beauty_torn_depth, normalize_beauty_torn_edges_mask, resolve_beauty_palette_rgb,
     resolve_concentric_radii, resolve_effective_beauty_padding, resolve_macos_shadow_margins,
     resolve_minimal_frame_margins, resolve_torn_edge_spec, sample_perimeter_luma,
-    sample_top_edge_bgr_and_dark,
+    sample_perimeter_luma_in_rect, sample_top_edge_bgr_and_dark,
+    sample_top_edge_bgr_and_dark_in_rect,
 };
 pub use constants::{
     BEAUTY_PADDING_AUTO, BEAUTY_PADDING_SLIDER_MAX, BEAUTY_PADDING_SLIDER_MIN,

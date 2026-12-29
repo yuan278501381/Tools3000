@@ -75,7 +75,7 @@ use windows::core::{Interface, PCWSTR};
 
 use crate::capture::capture_overlay::CaptureOverlayMultiMonitor;
 use crate::capture::markup_d2d::clear_roi_bitmap_cache;
-use crate::dcomp_presenter::DCompPresenter;
+use crate::dcomp_presenter::{DCompPresenter, FlipModelDirtyTracker};
 use crate::ipc_client::OverlayIpcClient;
 use crate::layered_presenter::LayeredPresenter;
 use crate::native_win::{
@@ -90,8 +90,7 @@ use crate::theme_sync::{OverlayThemeHub, to_graphics_material};
 
 use self::hover_menu::HOVER_MENU_TIMER_ID;
 use self::hud_renderer::{
-    CaptureSceneRenderInput, SizeHudLayout, clear_loupe_render_cache, compute_loupe_rect,
-    draw_loupe_hud,
+    CaptureSceneRenderInput, clear_loupe_render_cache, compute_loupe_rect, draw_loupe_hud,
 };
 use self::hud_size::{SizeHudFullContext, SizeHudRenderContext, draw_size_hud_full_d2d};
 use self::hud_transient::{
@@ -107,7 +106,10 @@ use self::popovers::{draw_active_popup_d2d, layout_active_popup_full};
 use self::prefs_io::{
     load_all_capture_prefs_into_overlay, save_all_capture_prefs_from_overlay,
 };
-use self::scene_render::{SceneRenderExtras, draw_capture_scene_full_d2d};
+use self::scene_render::{
+    SceneRenderExtras, clear_toolbar_layout_cache, draw_capture_scene_full_d2d,
+    solve_toolbar_layout_cached,
+};
 use self::screen_grab::{
     ScreenFreezeOptions, capture_frozen_virtual_desktop_with_options, enumerate_monitor_topology,
     resolve_include_cursor_config, resolve_monitor_work_for_point, resolve_monitor_work_for_rect,
@@ -118,7 +120,7 @@ use self::shortcut_hint::{
 };
 use self::toolbar_layout::{
     RecordToolbarExtras, ToolbarAvoidanceExtras, ToolbarExtraContext, ToolbarLayoutInput,
-    load_toolbar_custom_config, solve_toolbar_layout_with_avoidance,
+    load_toolbar_custom_config,
 };
 #[allow(unused_imports)]
 use self::toolbar_layout::draw_dual_toolbar_ex_d2d as _;
@@ -329,8 +331,27 @@ thread_local! {
     pub(super) static LAST_SPRING_TICK_MS: Cell<u64> = const { Cell::new(0) };
     pub(super) static LAST_PRESENT_MS: Cell<u64> = const { Cell::new(0) };
     pub(super) static DCOMP_PRESENTED_ONCE: Cell<bool> = const { Cell::new(false) };
+    pub(super) static CAPTURE_FLIP_DIRTY_TRACKER: RefCell<FlipModelDirtyTracker> = const { RefCell::new(FlipModelDirtyTracker::new()) };
     pub(super) static PENDING_DIRTY_RECT: RefCell<Option<RectI>> = const { RefCell::new(None) };
     pub(super) static PENDING_FORCE_FULL_DIRTY: Cell<bool> = const { Cell::new(false) };
+}
+
+/// 纯策略：判定截屏/录屏/非模态覆盖层 DComp 交换链是否需要逐像素透明合成 (`DXGI_ALPHA_MODE_PREMULTIPLIED`)。
+/// - 常规冻屏截图返回 `false`（启用 **`DXGI_ALPHA_MODE_IGNORE`**，解锁 DWM 不透明直通/MPO）；
+/// - 录屏 `LivePassthrough` 与非模态贴图/独立重标注返回 `true`（需要穿透看到实时桌面）。
+#[inline]
+pub const fn resolve_capture_transparent_per_pixel(is_recording: bool, is_modeless: bool) -> bool {
+    is_recording || is_modeless
+}
+
+#[inline]
+fn rect_f_intersects_padded(a: RectF, b: RectF, pad: f32) -> bool {
+    a.is_valid()
+        && b.is_valid()
+        && a.left - pad < b.right
+        && a.right + pad > b.left
+        && a.top - pad < b.bottom
+        && a.bottom + pad > b.top
 }
 
 /// 纯函数：合并两次内联文本编辑前后的屏幕外接框，输出带描边/阴影/光标余量的紧凑局部脏矩形（#110）。
@@ -593,27 +614,43 @@ pub(super) fn create_or_recreate_capture_hwnd(
     Ok(hwnd)
 }
 
-fn ensure_presenter_for_capture(hwnd: HWND, bounds: RectI) {
+fn ensure_presenter_for_capture(hwnd: HWND, bounds: RectI, transparent_per_pixel: bool) {
     let win_rect = apply_focus_assist_avoidance_rect(bounds);
     CAPTURE_PRESENTER.with(|cell| {
         let mut slot = cell.borrow_mut();
         if let Some(pres) = slot.as_mut() {
-            if let UnifiedSurfacePresenter::DComp(dc) = pres {
-                let _ = dc.resize(
-                    win_rect.width().max(1) as u32,
-                    win_rect.height().max(1) as u32,
-                    96,
-                );
+            match pres {
+                UnifiedSurfacePresenter::DComp(dc)
+                    if dc.is_transparent_per_pixel() == transparent_per_pixel =>
+                {
+                    let prev_sz = dc.size();
+                    let next_w = win_rect.width().max(1) as u32;
+                    let next_h = win_rect.height().max(1) as u32;
+                    let _ = dc.resize(next_w, next_h, 96);
+                    if prev_sz != (next_w, next_h) {
+                        DCOMP_PRESENTED_ONCE.with(|c| c.set(false));
+                        CAPTURE_FLIP_DIRTY_TRACKER.with(|t| t.borrow_mut().reset());
+                    }
+                    return;
+                }
+                UnifiedSurfacePresenter::Layered(_) => return,
+                UnifiedSurfacePresenter::DComp(_) => {
+                    // 透明直通模式切换（冻屏 IGNORE <-> 录屏/非模态 PREMULTIPLIED）必须重建交换链
+                    *slot = None;
+                    DCOMP_PRESENTED_ONCE.with(|c| c.set(false));
+                    CAPTURE_FLIP_DIRTY_TRACKER.with(|t| t.borrow_mut().reset());
+                }
             }
-            return;
         }
         let negotiated = UnifiedSurfacePresenter::negotiate_for_hwnd(
             hwnd,
             win_rect.width().max(1) as u32,
             win_rect.height().max(1) as u32,
             96,
-            true,
+            transparent_per_pixel,
         );
+        DCOMP_PRESENTED_ONCE.with(|c| c.set(false));
+        CAPTURE_FLIP_DIRTY_TRACKER.with(|t| t.borrow_mut().reset());
         *slot = Some(negotiated);
     });
 }
@@ -767,8 +804,10 @@ pub fn show_capture_overlay_live_for_role(is_recording: bool, is_ocr: bool) -> R
             .is_some_and(|p| p.kind() == SurfacePresenterKind::LayeredFallback)
     });
     let prefer_dcomp = DCompPresenter::should_prefer_dcomp() && !already_layered;
+    let transparent_per_pixel =
+        resolve_capture_transparent_per_pixel(is_recording, false) || freeze_out.canvas.is_none();
     let mut cap_hwnd = create_or_recreate_capture_hwnd(hinst, full_bounds, prefer_dcomp)?;
-    ensure_presenter_for_capture(cap_hwnd, full_bounds);
+    ensure_presenter_for_capture(cap_hwnd, full_bounds, transparent_per_pixel);
 
     let fell_back_to_layered = CAPTURE_PRESENTER.with(|c| {
         c.borrow()
@@ -968,6 +1007,7 @@ pub fn close_capture_overlay_with_reason(reason: &str) {
     NEEDS_RENDER.store(false, Ordering::Release);
     FOCUS_RECLAIM_ATTEMPTS.store(0, Ordering::Release);
     DCOMP_PRESENTED_ONCE.with(|c| c.set(false));
+    CAPTURE_FLIP_DIRTY_TRACKER.with(|t| t.borrow_mut().reset());
     PENDING_FORCE_FULL_DIRTY.with(|c| c.set(false));
     PENDING_DIRTY_RECT.with(|c| *c.borrow_mut() = None);
 
@@ -979,11 +1019,13 @@ pub fn close_capture_overlay_with_reason(reason: &str) {
     }
     hide_shortcut_hint_window();
 
-    // 释放全部会话级 GPU/D2D 缓存（[1.5]）
+    // 释放全部会话级 GPU/D2D/布局缓存（[1.5]）
     clear_loupe_render_cache();
     clear_transient_hud_cache();
     clear_roi_bitmap_cache();
+    clear_toolbar_layout_cache();
     popover_widgets::clear_capture_frosted_backdrop();
+    crate::render::d2d::clear_render_caches();
     CAPTURE_PRESENTER.with(|c| {
         *c.borrow_mut() = None;
     });
@@ -1041,10 +1083,19 @@ pub fn switch_capture_to_recording_live() -> Result<(), String> {
     });
     let cap_raw = CAPTURE_HWND.load(Ordering::Acquire);
     if cap_raw != 0 {
+        let h = HWND(cap_raw as *mut _);
         unsafe {
-            let _ = KillTimer(Some(HWND(cap_raw as *mut _)), HOVER_MENU_TIMER_ID);
+            let _ = KillTimer(Some(h), HOVER_MENU_TIMER_ID);
         }
+        // 从不透明冻屏截屏切至 LivePassthrough 录屏时，升级为 PREMULTIPLIED 透明合成链
+        let bounds = CaptureOverlayMultiMonitor::global()
+            .lock()
+            .ok()
+            .map(|g| g.virtual_bounds)
+            .unwrap_or_else(full_virtual_screen_rect);
+        ensure_presenter_for_capture(h, bounds, true);
     }
+    clear_toolbar_layout_cache();
     render_capture_overlay_frame();
     sync_shortcut_hint_for_current_state();
     Ok(())
@@ -1055,6 +1106,10 @@ pub fn destroy_live_capture_windows() {
     clear_loupe_render_cache();
     clear_transient_hud_cache();
     clear_roi_bitmap_cache();
+    clear_toolbar_layout_cache();
+    popover_widgets::clear_capture_frosted_backdrop();
+    crate::render::d2d::clear_render_caches();
+    CAPTURE_FLIP_DIRTY_TRACKER.with(|t| t.borrow_mut().reset());
     CAPTURE_PRESENTER.with(|c| *c.borrow_mut() = None);
     self::shortcut_hint::destroy_shortcut_hint_window();
     let cap_raw = CAPTURE_HWND.swap(0, Ordering::AcqRel);
@@ -1276,7 +1331,7 @@ pub(super) fn render_capture_overlay_frame_with_dirty(dirty_screen_rect: Option<
         let toolbar_layout = if let Some(s) = sel
             && !guard.scene.dragging
         {
-            let layout = solve_toolbar_layout_with_avoidance(
+            let layout = solve_toolbar_layout_cached(
                 &ToolbarLayoutInput {
                     selection: s,
                     mode: guard.scene.mode,
@@ -1447,11 +1502,14 @@ pub(super) fn render_capture_overlay_frame_with_dirty(dirty_screen_rect: Option<
         RectF::default()
     };
 
-    let mut out_size_hud = SizeHudLayout::default();
+    let mut out_size_hud = INTERACTION_STATE.with(|s| s.borrow().last_size_hud);
     let mut out_size_edge = INTERACTION_STATE.with(|s| s.borrow().last_size_hud_edge);
     let mut out_loupe_rc = cur_frame_loupe_rc;
     let mut out_popup_rc = active_popup_rects.first().copied().unwrap_or_default();
-    let mut out_tooltip_rc: Option<RectF> = None;
+    let mut out_tooltip_rc: Option<RectF> = CaptureOverlayMultiMonitor::global()
+        .lock()
+        .ok()
+        .and_then(|g| g.scene.active_popups.last_tooltip_rect);
     let mut out_transient = CaptureTransientHudOutput::default();
 
     let (
@@ -1520,10 +1578,33 @@ pub(super) fn render_capture_overlay_frame_with_dirty(dirty_screen_rect: Option<
     );
     let guide_labels = resolve_first_run_guide_labels(prefer_zh);
 
-    let dirty_plan = build_capture_viewport_dirty_plan(bounds, dirty_screen_rect);
-    let partial_clip_local = (!dirty_plan.full_viewport)
-        .then(|| dirty_plan.present_dirty_rects.first().copied())
-        .flatten();
+    let present_bounds = apply_focus_assist_avoidance_rect(bounds);
+    let is_dcomp_active = CAPTURE_PRESENTER.with(|c| {
+        c.borrow()
+            .as_ref()
+            .is_some_and(|p| p.kind() == SurfacePresenterKind::DirectComposition)
+    });
+    let (dirty_plan, partial_clip_local) = if is_dcomp_active {
+        CAPTURE_FLIP_DIRTY_TRACKER
+            .with(|t| t.borrow_mut().plan_frame(present_bounds, dirty_screen_rect))
+    } else {
+        let p = build_capture_viewport_dirty_plan(bounds, dirty_screen_rect);
+        let clip = (!p.full_viewport)
+            .then(|| p.present_dirty_rects.first().copied())
+            .flatten();
+        (p, clip)
+    };
+    let active_clip_local_f = partial_clip_local
+        .filter(|_| is_dcomp_active && DCOMP_PRESENTED_ONCE.with(|c| c.get()))
+        .map(|r| r.to_rect_f());
+    let active_clip_screen_f = active_clip_local_f.map(|r| {
+        RectF::new(
+            r.left + bounds.left as f32,
+            r.top + bounds.top as f32,
+            r.right + bounds.left as f32,
+            r.bottom + bounds.top as f32,
+        )
+    });
 
     let mut draw_all = |gfx: &crate::render::d2d::SharedGraphics, rt: &ID2D1RenderTarget| {
         let origin_offset = (-(bounds.left as f32), -(bounds.top as f32));
@@ -1621,13 +1702,14 @@ pub(super) fn render_capture_overlay_frame_with_dirty(dirty_screen_rect: Option<
             None
         };
 
-        // 1. 主场景（纯 GPU 外扩美壳 + 选区裁剪标注 + 圆角抗锯齿开孔 + 弹簧吸附框 + 内角圆角手柄 + 首次引导）
+        // 1. 主场景（GPU 预烘焙暗幕 + 纯 GPU 外扩美壳 + 选区裁剪标注 + 圆角几何缓存 + 弹簧吸附框）
         draw_capture_scene_full_d2d(
             gfx,
             rt,
             &scene_in,
             &SceneRenderExtras {
                 smoothed_snap_rect,
+                clip_rect_local: active_clip_local_f,
                 is_long_canvas,
                 long_canvas_scroll_y,
                 long_canvas_zoom,
@@ -1651,41 +1733,59 @@ pub(super) fn render_capture_overlay_frame_with_dirty(dirty_screen_rect: Option<
             &palette,
         );
 
-        // 2. [1.7] / [1.8] SizeHUD 完整渲染（物理 DPI 算 dp + 全量活跃弹层避让 + 当帧 Loupe + 动态圆镜 + 锁定态光标避让）
-        let size_base_ctx = SizeHudRenderContext {
-            floating_style: fstyle,
-            material,
-            backdrop: backdrop_ctx.as_ref(),
-            caps: &caps,
-            is_size_menu_open,
-            is_aspect_popup_open,
-            inline_edit: Some(&size_inline_snap),
-            side_bar_rect: toolbar_layout.side_bar_rect,
-            active_popup_rect: out_popup_rc,
-            loupe_hud_rect: cur_frame_loupe_rc,
-            shortcut_hint_rect: shortcut_hint_rc,
-            last_edge: out_size_edge,
+        let clip_hits = |rc: RectF, pad: f32| -> bool {
+            match active_clip_screen_f {
+                None => true,
+                Some(cs) => !rc.is_valid() || rect_f_intersects_padded(rc, cs, pad),
+            }
         };
-        let (sz_layout, sz_edge) = draw_size_hud_full_d2d(
-            gfx,
-            rt,
-            &scene_in,
-            &palette,
-            &SizeHudFullContext {
-                base: &size_base_ctx,
-                physical_dpi_scale,
-                active_popup_rects: &active_popup_rects,
-                is_interacting: dragging_select_initial || is_adjusting_sel || is_marking_or_manip,
-                active_tool,
-                dynamic_magnifier_radius: prefs.dynamic_magnifier_radius,
-                is_marking_or_manipulating: is_marking_or_manip,
-            },
-        );
-        out_size_hud = sz_layout;
-        out_size_edge = sz_edge;
 
-        // 3. [3.11] / [3.14] / [3.16] 双行工具栏完整渲染（拖拽 0.18f 淡出 + 自定义器互斥隐副栏 + Alt 拖排反馈 + 四季角饰）
-        if draw_toolbar {
+        // 2. [1.7] / [1.8] SizeHUD（局部打字帧若与脏区完全不相交则跳过重绘，保留缓存布局）
+        if clip_hits(prev_size_hud_rc, 48.0 * sel_mon.dpi_scale.clamp(1.0, 5.0)) {
+            let size_base_ctx = SizeHudRenderContext {
+                floating_style: fstyle,
+                material,
+                backdrop: backdrop_ctx.as_ref(),
+                caps: &caps,
+                is_size_menu_open,
+                is_aspect_popup_open,
+                inline_edit: Some(&size_inline_snap),
+                side_bar_rect: toolbar_layout.side_bar_rect,
+                active_popup_rect: out_popup_rc,
+                loupe_hud_rect: cur_frame_loupe_rc,
+                shortcut_hint_rect: shortcut_hint_rc,
+                last_edge: out_size_edge,
+            };
+            let (sz_layout, sz_edge) = draw_size_hud_full_d2d(
+                gfx,
+                rt,
+                &scene_in,
+                &palette,
+                &SizeHudFullContext {
+                    base: &size_base_ctx,
+                    physical_dpi_scale,
+                    active_popup_rects: &active_popup_rects,
+                    is_interacting: dragging_select_initial || is_adjusting_sel || is_marking_or_manip,
+                    active_tool,
+                    dynamic_magnifier_radius: prefs.dynamic_magnifier_radius,
+                    is_marking_or_manipulating: is_marking_or_manip,
+                },
+            );
+            out_size_hud = sz_layout;
+            out_size_edge = sz_edge;
+        }
+
+        // 3. [3.11] / [3.14] / [3.16] 双行工具栏（局部打字帧若与工具栏毛玻璃阴影区不相交则 0 绘制跳过！）
+        let tb_pad = 48.0 * toolbar_layout.ui_scale.clamp(1.0, 5.0);
+        let toolbar_hits_clip = match active_clip_screen_f {
+            None => true,
+            Some(cs) => {
+                rect_f_intersects_padded(toolbar_layout.primary_rect, cs, tb_pad)
+                    || rect_f_intersects_padded(toolbar_layout.secondary_rect, cs, tb_pad)
+                    || rect_f_intersects_padded(toolbar_layout.side_bar_rect, cs, tb_pad)
+            }
+        };
+        if draw_toolbar && toolbar_hits_clip {
             let pressed_cmd =
                 INTERACTION_STATE.with(|s| s.borrow().pressed_toolbar_cmd.map(|(c, _, _)| c));
             let toolbar_alpha = if is_adjusting_sel || is_marking_or_manip {
@@ -1726,7 +1826,14 @@ pub(super) fn render_capture_overlay_frame_with_dirty(dirty_screen_rect: Option<
         }
 
         // 4. 活跃 9 分支弹出层
+        let popup_hits_clip = match active_clip_screen_f {
+            None => true,
+            Some(cs) => active_popup_rects
+                .iter()
+                .any(|r| rect_f_intersects_padded(*r, cs, 48.0 * sel_mon.dpi_scale.clamp(1.0, 5.0))),
+        };
         if popup_open
+            && popup_hits_clip
             && let Ok(guard) = CaptureOverlayMultiMonitor::global().lock()
             && guard.active_popup.is_open()
         {
@@ -1751,8 +1858,13 @@ pub(super) fn render_capture_overlay_frame_with_dirty(dirty_screen_rect: Option<
             );
         }
 
-        // 5. 微晶 Tooltip（在弹层之上绘制）
-        if draw_toolbar && !suppress_tooltip_for_drag {
+        // 5. 微晶 Tooltip（局部打字帧若与原 Tooltip 不相交则跳过）
+        let tooltip_hits_clip = match (active_clip_screen_f, out_tooltip_rc) {
+            (None, _) => true,
+            (Some(cs), Some(tr)) => rect_f_intersects_padded(tr, cs, 24.0 * sel_mon.dpi_scale.clamp(1.0, 5.0)),
+            (Some(_), None) => false,
+        };
+        if draw_toolbar && !suppress_tooltip_for_drag && tooltip_hits_clip {
             let anchor = if popup_anchor.is_valid() {
                 popup_anchor
             } else {
@@ -1780,53 +1892,59 @@ pub(super) fn render_capture_overlay_frame_with_dirty(dirty_screen_rect: Option<
             );
         }
 
-        // 6. 瞬态 HUD（十字参考线门控、动态局部放大镜悬停圈、层级徽章 300ms 淡出、QR 胶囊、录屏顶舱、Toast）
-        out_transient = draw_capture_transient_huds_d2d(
-            gfx,
-            rt,
-            &CaptureTransientHudInput {
-                bounds,
-                sel,
-                snap_rect,
-                frozen: frozen.as_deref(),
-                cursor_pos,
-                is_rec,
-                modeless,
-                dragging_sel: dragging_select_initial,
-                resizing_sel,
-                active_tool,
-                prefs: &prefs,
-                ctrl_held,
-                toast_text: &loupe_toast_text,
-                toast_until_ms: loupe_toast_until_ms,
-                hierarchy_badge_text: &hierarchy_badge_text,
-                hierarchy_badge_until_ms,
-                qr_results: &qr_results,
-                qr_active_idx,
-                record_scope_idx,
-                multi_monitor,
-                cursor_mon,
-                sel_mon,
-                size_hud_rect: out_size_hud.outer_rect,
-                primary_toolbar_rect: toolbar_layout.primary_rect,
-                secondary_toolbar_rect: toolbar_layout.secondary_rect,
-                side_bar_rect: toolbar_layout.side_bar_rect,
-                active_popup_rect: out_popup_rc,
-            },
-            &palette,
-            fstyle,
-            material,
-            backdrop_ctx.as_ref(),
-            &caps,
-        );
+        // 6. 瞬态 HUD（仅全帧或活跃瞬态叠层存在时绘制，避免打字局部帧白跑）
+        let has_transient_items = !loupe_toast_text.is_empty()
+            || !hierarchy_badge_text.is_empty()
+            || !qr_results.is_empty()
+            || is_rec
+            || active_tool == Some(MarkupTool::Magnifier);
+        if active_clip_screen_f.is_none() || has_transient_items {
+            out_transient = draw_capture_transient_huds_d2d(
+                gfx,
+                rt,
+                &CaptureTransientHudInput {
+                    bounds,
+                    sel,
+                    snap_rect,
+                    frozen: frozen.as_deref(),
+                    cursor_pos,
+                    is_rec,
+                    modeless,
+                    dragging_sel: dragging_select_initial,
+                    resizing_sel,
+                    active_tool,
+                    prefs: &prefs,
+                    ctrl_held,
+                    toast_text: &loupe_toast_text,
+                    toast_until_ms: loupe_toast_until_ms,
+                    hierarchy_badge_text: &hierarchy_badge_text,
+                    hierarchy_badge_until_ms,
+                    qr_results: &qr_results,
+                    qr_active_idx,
+                    record_scope_idx,
+                    multi_monitor,
+                    cursor_mon,
+                    sel_mon,
+                    size_hud_rect: out_size_hud.outer_rect,
+                    primary_toolbar_rect: toolbar_layout.primary_rect,
+                    secondary_toolbar_rect: toolbar_layout.secondary_rect,
+                    side_bar_rect: toolbar_layout.side_bar_rect,
+                    active_popup_rect: out_popup_rc,
+                },
+                &palette,
+                fstyle,
+                material,
+                backdrop_ctx.as_ref(),
+                &caps,
+            );
+        }
 
-        // 7. 取色放大镜（仅 Selecting 态 / 录屏预选态 / 初次拉框显示，选定态调手柄或拖主体绝不误弹！）
-        if show_loupe {
+        // 7. 取色放大镜（仅 Selecting 态 / 录屏预选态 / 初次拉框显示）
+        if show_loupe && clip_hits(cur_frame_loupe_rc, 24.0 * cursor_mon.dpi_scale.clamp(1.0, 5.0)) {
             out_loupe_rc = draw_loupe_hud(gfx, rt, &scene_in);
         }
     };
 
-    let present_bounds = apply_focus_assist_avoidance_rect(bounds);
     let mut need_recreate_layered = false;
     CAPTURE_PRESENTER.with(|cell| {
         let mut slot = cell.borrow_mut();
@@ -1859,6 +1977,7 @@ pub(super) fn render_capture_overlay_frame_with_dirty(dirty_screen_rect: Option<
                         "CaptureOverlay DComp render_and_present failed ({err}), recreating WS_EX_LAYERED fallback"
                     );
                     DCOMP_PRESENTED_ONCE.with(|c| c.set(false));
+                    CAPTURE_FLIP_DIRTY_TRACKER.with(|t| t.borrow_mut().reset());
                     presenter.downgrade_to_layered(present_bounds, true);
                     need_recreate_layered = true;
                 } else {
@@ -1973,7 +2092,7 @@ pub(super) fn extract_selected_capture_image() -> Option<(RectI, ImageBuf)> {
 }
 
 /// 同步录屏快捷键提示条（[3.8] 传入真实物理显示器拓扑切片，彻底修复被钳死在录屏选区内！）。
-pub(super) fn sync_recording_shortcut_hint(rec_state: RecordState, sel_rect: RectI) {
+pub(crate) fn sync_recording_shortcut_hint(rec_state: RecordState, sel_rect: RectI) {
     let ctx = match rec_state {
         RecordState::Paused => ShortcutHintContext::RecordingPaused,
         _ => ShortcutHintContext::Recording,

@@ -10,9 +10,12 @@
 //! 5. 统一 `CornerRadiusHelper::corner_handles_for_pixel_radius` 绘制 Figma 内角圆角手柄；
 //! 6. 历史活画布顶部微晶状态徽章与 `CaptureFirstRunGuide` 首次截图微晶引导胶囊绘制。
 
+use std::cell::RefCell;
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use t3k_capture_grab::{HitArea, OverlayLifecycleState};
 use t3k_capture_markup::expand_canvas::build_default_checkerboard_preview;
-use t3k_capture_markup::{MarkupElement, PointI};
+use t3k_capture_markup::{BeautyShellOptions, MarkupElement, MarkupPreferences, PointI};
 use t3k_graphics::first_run_guide::{
     CaptureFirstRunGuideState, FirstRunGuideLabels,
 };
@@ -30,11 +33,16 @@ use windows_numerics::Vector2;
 use crate::capture::inplace_translate_flow::InPlaceTranslateMode;
 use crate::capture::live_window::hud_renderer::CaptureSceneRenderInput;
 use crate::capture::live_window::popover_widgets::{
-    draw_cached_frozen_canvas_d2d, draw_capture_first_run_guide_d2d,
+    draw_cached_dimmed_backdrop_with_hole_d2d, draw_cached_frozen_canvas_d2d,
+    draw_cached_frozen_subrect_d2d, draw_capture_first_run_guide_d2d,
+};
+use crate::capture::live_window::toolbar_layout::{
+    CaptureToolbarLayoutResult, RecordToolbarExtras, ToolbarAvoidanceExtras, ToolbarExtraContext,
+    ToolbarLayoutInput, solve_toolbar_layout_with_avoidance,
 };
 use crate::capture::markup_d2d::{
     compute_beauty_shell_outer_rect, draw_active_inline_text_editor_d2d,
-    draw_beauty_shell_gpu_preview_d2d, draw_markup_elements_clipped_d2d,
+    draw_beauty_shell_gpu_preview_subrect_d2d, draw_markup_elements_clipped_d2d,
     draw_text_replace_overlay_d2d, draw_watermark_preview_d2d,
 };
 use crate::native_win::{
@@ -44,9 +52,266 @@ use crate::native_win::{
 use crate::overlay_i18n::OverlayI18n;
 use crate::render::d2d::{SharedGraphics, TextAlign, TextParaAlign, TextWeight, rect_f, rounded_rect};
 
-/// 场景渲染扩展快照（携带弹簧平滑吸附框、长画布滚卷、历史活画布与首次引导状态）。
+/// 工具栏布局脏签名缓存（对标 `main` `toolbarLayoutValid`：选区/模式/工具/属性/语言/避让未变时 0 重算布局）。
+#[derive(Debug, Clone)]
+struct ToolbarLayoutCacheEntry {
+    sig_lo: u64,
+    sig_hi: u64,
+    selection: RectI,
+    result: CaptureToolbarLayoutResult,
+}
+
+thread_local! {
+    static TOOLBAR_LAYOUT_CACHE: RefCell<Option<ToolbarLayoutCacheEntry>> = const { RefCell::new(None) };
+}
+
+static TOOLBAR_LAYOUT_SOLVE_COUNT: AtomicU64 = AtomicU64::new(0);
+
+/// 清空工具栏布局脏签名缓存（会话关闭、配置热变更或显示拓扑变更时调用）。
+pub fn clear_toolbar_layout_cache() {
+    TOOLBAR_LAYOUT_CACHE.with(|cell| *cell.borrow_mut() = None);
+}
+
+#[cfg(test)]
+pub(crate) fn toolbar_layout_solve_count() -> u64 {
+    TOOLBAR_LAYOUT_SOLVE_COUNT.load(Ordering::Relaxed)
+}
+
+#[inline]
+fn fnv_mix(h: &mut u64, v: u64) {
+    *h ^= v;
+    *h = h.wrapping_mul(0x0100_0000_01b3);
+}
+
+#[inline]
+fn fnv_mix_bytes(h: &mut u64, bytes: &[u8]) {
+    fnv_mix(h, bytes.len() as u64);
+    for &b in bytes {
+        *h ^= b as u64;
+        *h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+}
+
+#[inline]
+fn fnv_mix_color(h: &mut u64, c: t3k_capture_markup::MarkupColor) {
+    fnv_mix(
+        h,
+        ((c.r as u64) << 24) | ((c.g as u64) << 16) | ((c.b as u64) << 8) | (c.a as u64),
+    );
+}
+
+#[inline]
+fn fnv_mix_rect_f(h: &mut u64, r: RectF) {
+    fnv_mix(h, r.left.to_bits() as u64);
+    fnv_mix(h, r.top.to_bits() as u64);
+    fnv_mix(h, r.right.to_bits() as u64);
+    fnv_mix(h, r.bottom.to_bits() as u64);
+}
+
+fn hash_markup_prefs(h: &mut u64, p: &MarkupPreferences) {
+    fnv_mix(h, p.current_tool as u64);
+    fnv_mix_color(h, p.current_color);
+    fnv_mix(h, p.current_stroke_width as u64);
+    fnv_mix(h, p.current_line_style as u64);
+    fnv_mix(h, p.current_fill_mode as u64);
+    fnv_mix(h, p.current_element_corner_radius.to_bits() as u64);
+    fnv_mix(h, p.current_smooth_curve as u64);
+    fnv_mix(h, p.current_outline_width as u64);
+    fnv_mix(h, p.current_shape_border_enabled as u64);
+    fnv_mix_color(h, p.current_shape_fill_color);
+    fnv_mix(h, p.current_shape_border_width as u64);
+    fnv_mix_color(h, p.current_shape_border_color);
+    fnv_mix(h, p.current_arrow_shadow as u64);
+    fnv_mix(h, p.current_arrow_outline_width as u64);
+    fnv_mix_color(h, p.current_arrow_outline_color);
+    fnv_mix(h, p.current_arrow_style as u64);
+    fnv_mix(h, p.current_start_cap as u64);
+    fnv_mix(h, p.current_end_cap as u64);
+    fnv_mix(h, p.current_line_arrow_enabled as u64);
+    fnv_mix(h, p.last_pen_slot_tool as u64);
+    fnv_mix(h, p.current_mosaic_type as u64);
+    fnv_mix(h, p.effect_freehand_mode as u64);
+    fnv_mix(h, p.effect_brush_width as u64);
+    fnv_mix(h, p.eraser_radius as u64);
+    fnv_mix(h, p.current_text_markup_mode as u64);
+    fnv_mix(h, p.current_number_shape as u64);
+    fnv_mix(h, p.current_number_format as u64);
+    fnv_mix(h, p.current_number_hide_label as u64);
+    fnv_mix(h, p.current_number_size_scale.to_bits() as u64);
+    fnv_mix(h, p.current_spotlight_dim_alpha.to_bits() as u64);
+    fnv_mix(h, p.current_spotlight_ellipse as u64);
+    fnv_mix(h, p.current_spotlight_border as u64);
+    fnv_mix(h, p.magnifier_callout_mode as u64);
+    fnv_mix(h, p.current_magnifier_callout_style as u64);
+    fnv_mix(h, p.current_magnifier_shape as u64);
+    fnv_mix(h, p.magnifier_show_badge as u64);
+    fnv_mix(h, p.dynamic_magnifier_scale.to_bits() as u64);
+    fnv_mix(h, p.dynamic_magnifier_radius as u64);
+    fnv_mix_color(h, p.current_magnifier_color);
+    fnv_mix_bytes(h, p.current_text_font_family.as_bytes());
+    fnv_mix(h, p.current_text_bold as u64);
+    fnv_mix(h, p.current_text_italic as u64);
+    fnv_mix(h, p.current_text_underline as u64);
+    fnv_mix(h, p.current_text_align as u64);
+    fnv_mix(h, p.current_text_outline as u64);
+    fnv_mix_color(h, p.current_text_outline_color);
+    fnv_mix(h, p.current_text_box_border as u64);
+    fnv_mix_color(h, p.current_text_box_border_color);
+    fnv_mix(h, p.current_text_box_border_width.to_bits() as u64);
+    fnv_mix(h, p.current_text_box_border_style as u64);
+    fnv_mix(h, p.current_text_box_corner_radius.to_bits() as u64);
+    fnv_mix(h, p.current_text_box_fill as u64);
+    fnv_mix_color(h, p.current_text_box_fill_color);
+    fnv_mix(h, p.current_text_shadow as u64);
+    fnv_mix(h, p.current_curved_text_mode as u64);
+    fnv_mix(h, p.current_curved_text_show_path as u64);
+    fnv_mix(h, p.current_curved_text_show_end_dots as u64);
+    fnv_mix(h, p.current_curved_text_path_style as u64);
+    fnv_mix(h, p.current_text_color_target as u64);
+    fnv_mix(h, p.has_custom_color as u64);
+    fnv_mix_color(h, p.custom_color);
+}
+
+fn hash_beauty_opts(h: &mut u64, b: &BeautyShellOptions) {
+    fnv_mix(h, b.enabled as u64);
+    fnv_mix(h, b.style as u64);
+    fnv_mix(h, b.mac_theme as u64);
+    fnv_mix(h, b.padding as u64);
+    fnv_mix(h, b.corner_radius.to_bits() as u64);
+    fnv_mix(h, b.shadow_radius.to_bits() as u64);
+    fnv_mix(h, b.shadow_opacity.to_bits() as u64);
+    fnv_mix(h, b.shadow_offset_y as u64);
+    fnv_mix(h, b.bg_type as u64);
+    fnv_mix(h, b.torn_edges_mask as u64);
+    fnv_mix(h, b.minimal_frame_show_shadow as u64);
+    fnv_mix(h, b.minimal_frame_border as u64);
+}
+
+fn compute_toolbar_layout_signature(
+    input: &ToolbarLayoutInput<'_>,
+    record_extras: RecordToolbarExtras,
+    translate_mode: Option<InPlaceTranslateMode>,
+    extra: &ToolbarExtraContext<'_>,
+    avoidance: ToolbarAvoidanceExtras,
+) -> (u64, u64) {
+    let mut h1: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut h2: u64 = 0x8422_2325_cbf2_9ce4;
+    fnv_mix(&mut h1, input.selection.left as u64);
+    fnv_mix(&mut h1, input.selection.top as u64);
+    fnv_mix(&mut h1, input.selection.right as u64);
+    fnv_mix(&mut h1, input.selection.bottom as u64);
+    fnv_mix(&mut h1, input.mode as u64);
+    fnv_mix(&mut h1, input.lifecycle as u64);
+    fnv_mix(&mut h1, input.active_tool.map_or(0xFF, |t| t as u64));
+    fnv_mix(&mut h1, input.can_undo as u64);
+    fnv_mix(&mut h1, input.can_redo as u64);
+    fnv_mix(&mut h1, input.has_annotations as u64);
+    fnv_mix(&mut h1, input.beauty_enabled as u64);
+    fnv_mix(&mut h1, input.watermark_enabled as u64);
+    fnv_mix(&mut h1, input.aspect_ratio as u64);
+    fnv_mix(&mut h1, input.has_custom_origin as u64);
+    fnv_mix(&mut h1, input.custom_origin.x.to_bits() as u64);
+    fnv_mix(&mut h1, input.custom_origin.y.to_bits() as u64);
+    fnv_mix(&mut h1, input.is_customizer_open as u64);
+    fnv_mix(&mut h1, input.record_format_idx as u64);
+    fnv_mix(&mut h1, input.record_fps as u64);
+    fnv_mix(&mut h1, input.record_bitrate_mbps as u64);
+    fnv_mix(&mut h1, input.record_studio_mode as u64);
+    fnv_mix(&mut h1, input.record_mic as u64);
+    fnv_mix(&mut h1, input.record_sys as u64);
+    fnv_mix(&mut h1, record_extras.scope_idx as u64);
+    fnv_mix(&mut h1, record_extras.show_click_effects as u64);
+    fnv_mix(&mut h1, record_extras.zoom_effect_mode as u64);
+    fnv_mix(&mut h1, record_extras.include_keycast as u64);
+    fnv_mix(&mut h1, record_extras.beauty_shadow as u64);
+    fnv_mix(&mut h1, translate_mode.map_or(0xFF, |m| m as u64));
+    fnv_mix(&mut h1, OverlayI18n::global().current_language() as u64);
+
+    if let Some((ax, ay, below)) = extra.locked_anchor {
+        fnv_mix(&mut h1, 1);
+        fnv_mix(&mut h1, ax.to_bits() as u64);
+        fnv_mix(&mut h1, ay.to_bits() as u64);
+        fnv_mix(&mut h1, below as u64);
+    } else {
+        fnv_mix(&mut h1, 0);
+    }
+    fnv_mix(&mut h1, extra.selection_corner_radius.to_bits() as u64);
+    fnv_mix(&mut h1, extra.has_saved_invert as u64);
+    fnv_mix(&mut h1, extra.is_modeless as u64);
+    fnv_mix_bytes(&mut h1, extra.record_mic_label.as_bytes());
+    fnv_mix_rect_f(&mut h1, avoidance.size_hud_rect);
+    fnv_mix(&mut h1, avoidance.show_shortcut_hints as u64);
+    if let Some(sh) = avoidance.shortcut_hint_rect {
+        fnv_mix(&mut h1, 1);
+        fnv_mix_rect_f(&mut h1, sh);
+    } else {
+        fnv_mix(&mut h1, 0);
+    }
+
+    hash_markup_prefs(&mut h2, input.prefs);
+    if let Some(bo) = extra.beauty_options {
+        fnv_mix(&mut h2, 1);
+        hash_beauty_opts(&mut h2, bo);
+    } else {
+        fnv_mix(&mut h2, 0);
+    }
+    fnv_mix(&mut h2, input.toolbar_order.len() as u64);
+    for id in input.toolbar_order {
+        fnv_mix_bytes(&mut h2, id.as_bytes());
+    }
+    fnv_mix(&mut h2, input.toolbar_hidden.len() as u64);
+    for id in input.toolbar_hidden {
+        fnv_mix_bytes(&mut h2, id.as_bytes());
+    }
+    fnv_mix(&mut h2, input.monitors.len() as u64);
+    for m in input.monitors {
+        fnv_mix_rect_f(&mut h2, m.bounds);
+        fnv_mix(&mut h2, m.dpi_scale.to_bits() as u64);
+    }
+    (h1, h2)
+}
+
+/// 带脏签名缓存的工具栏布局求解入口：输入未变化（如内联打字/闪烁光标/画布操作）直接 O(1) 复用上帧结果。
+pub fn solve_toolbar_layout_cached(
+    input: &ToolbarLayoutInput<'_>,
+    record_extras: RecordToolbarExtras,
+    translate_mode: Option<InPlaceTranslateMode>,
+    extra: &ToolbarExtraContext<'_>,
+    avoidance: ToolbarAvoidanceExtras,
+) -> CaptureToolbarLayoutResult {
+    let (sig_lo, sig_hi) =
+        compute_toolbar_layout_signature(input, record_extras, translate_mode, extra, avoidance);
+    if let Some(hit) = TOOLBAR_LAYOUT_CACHE.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .filter(|e| e.sig_lo == sig_lo && e.sig_hi == sig_hi && e.selection == input.selection)
+            .map(|e| e.result.clone())
+    }) {
+        return hit;
+    }
+    TOOLBAR_LAYOUT_SOLVE_COUNT.fetch_add(1, Ordering::Relaxed);
+    let solved = solve_toolbar_layout_with_avoidance(
+        input,
+        record_extras,
+        translate_mode,
+        extra,
+        avoidance,
+    );
+    TOOLBAR_LAYOUT_CACHE.with(|cell| {
+        *cell.borrow_mut() = Some(ToolbarLayoutCacheEntry {
+            sig_lo,
+            sig_hi,
+            selection: input.selection,
+            result: solved.clone(),
+        });
+    });
+    solved
+}
+
+/// 场景渲染扩展快照（携带弹簧平滑吸附框、长画布滚卷、历史活画布、局部脏裁剪区与首次引导状态）。
 pub struct SceneRenderExtras<'a> {
     pub smoothed_snap_rect: Option<RectF>,
+    pub clip_rect_local: Option<RectF>,
     pub is_long_canvas: bool,
     pub long_canvas_scroll_y: f32,
     pub long_canvas_zoom: f32,
@@ -73,58 +338,84 @@ pub fn draw_capture_scene_full_d2d(
 ) {
     let w = input.bounds.width().max(1) as f32;
     let h = input.bounds.height().max(1) as f32;
-    unsafe {
-        rt.Clear(Some(&D2D1_COLOR_F {
-            r: 0.0,
-            g: 0.0,
-            b: 0.0,
-            a: 0.0,
-        }));
+    let opaque_frozen_fast = !input.modeless && !input.is_rec && input.frozen.is_some();
+    if !opaque_frozen_fast {
+        unsafe {
+            rt.Clear(Some(&D2D1_COLOR_F {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 0.0,
+            }));
+        }
     }
 
     let sel_scale = input.sel_monitor.dpi_scale.clamp(1.0, 5.0);
     let dim_a = if input.is_rec { 0.24 } else { 0.50 };
 
-    // 1. 常规冻屏底图 + 中性暗幕（支持圆角开孔 + 美化外壳外扩同步挖洞 + 弹簧平滑 snap_rect 开孔）
+    // 1. 常规冻屏底图 + 中性暗幕：优先走 GPU 预烘焙 `CAPTURE_DIMMED_BITMAP` + 亮图精确贴图（0 全屏 Alpha 混合）
     if !input.modeless {
-        if let Some(img) = input.frozen {
-            draw_cached_frozen_canvas_d2d(rt, img, RectF::new(0.0, 0.0, w, h));
-        }
-        if let Ok(dim_br) = unsafe {
-            rt.CreateSolidColorBrush(&color_to_d2d(ColorF::rgba(0.0, 0.0, 0.0, dim_a)), None)
-        } {
-            if let Some(s) = input.sel {
-                let lx = (s.left - input.bounds.left) as f32;
-                let ty = (s.top - input.bounds.top) as f32;
-                let rx = (s.right - input.bounds.left) as f32;
-                let by = (s.bottom - input.bounds.top) as f32;
-                let sel_local_f = RectF::new(lx, ty, rx, by);
-                let hole_rect = if input.beauty_shell.enabled && !input.is_rec {
-                    compute_beauty_shell_outer_rect(sel_local_f, input.beauty_shell, sel_scale)
-                } else {
-                    sel_local_f
-                };
-                let hole_rad = if !input.is_rec && !input.beauty_shell.enabled && input.corner_radius > 0.5 {
-                    (input.corner_radius * sel_scale)
-                        .clamp(0.0, hole_rect.width().min(hole_rect.height()) * 0.48)
-                } else {
-                    0.0
-                };
-                draw_dim_with_hole_d2d(gfx, rt, w, h, hole_rect, hole_rad, &dim_br);
-            } else if let Some(sr_f) = extras.smoothed_snap_rect
-                .or_else(|| input.snap_rect.map(|r| r.to_rect_f()))
-                && !input.dragging_sel
-            {
-                let hole = RectF::new(
-                    sr_f.left - input.bounds.left as f32,
-                    sr_f.top - input.bounds.top as f32,
-                    sr_f.right - input.bounds.left as f32,
-                    sr_f.bottom - input.bounds.top as f32,
-                );
-                draw_dim_with_hole_d2d(gfx, rt, w, h, hole, 0.0, &dim_br);
+        let (hole_opt, hole_rad) = if let Some(s) = input.sel {
+            let lx = (s.left - input.bounds.left) as f32;
+            let ty = (s.top - input.bounds.top) as f32;
+            let rx = (s.right - input.bounds.left) as f32;
+            let by = (s.bottom - input.bounds.top) as f32;
+            let sel_local_f = RectF::new(lx, ty, rx, by);
+            let hole_rect = if input.beauty_shell.enabled && !input.is_rec {
+                compute_beauty_shell_outer_rect(sel_local_f, input.beauty_shell, sel_scale)
             } else {
-                unsafe {
-                    rt.FillRectangle(&rect_f(0.0, 0.0, w, h), &dim_br);
+                sel_local_f
+            };
+            let hr = if !input.is_rec && !input.beauty_shell.enabled && input.corner_radius > 0.5 {
+                (input.corner_radius * sel_scale)
+                    .clamp(0.0, hole_rect.width().min(hole_rect.height()) * 0.48)
+            } else {
+                0.0
+            };
+            (Some(hole_rect), hr)
+        } else if let Some(sr_f) = extras
+            .smoothed_snap_rect
+            .or_else(|| input.snap_rect.map(|r| r.to_rect_f()))
+            && !input.dragging_sel
+        {
+            let hole = RectF::new(
+                sr_f.left - input.bounds.left as f32,
+                sr_f.top - input.bounds.top as f32,
+                sr_f.right - input.bounds.left as f32,
+                sr_f.bottom - input.bounds.top as f32,
+            );
+            (Some(hole), 0.0)
+        } else {
+            (None, 0.0)
+        };
+
+        let drew_prebaked = input.frozen.is_some_and(|img| {
+            draw_cached_dimmed_backdrop_with_hole_d2d(
+                gfx,
+                rt,
+                img,
+                w,
+                h,
+                hole_opt,
+                hole_rad,
+                dim_a,
+                extras.clip_rect_local,
+            )
+        });
+
+        if !drew_prebaked {
+            if let Some(img) = input.frozen {
+                draw_cached_frozen_canvas_d2d(rt, img, RectF::new(0.0, 0.0, w, h));
+            }
+            if let Ok(dim_br) = unsafe {
+                rt.CreateSolidColorBrush(&color_to_d2d(ColorF::rgba(0.0, 0.0, 0.0, dim_a)), None)
+            } {
+                if let Some(hole) = hole_opt {
+                    draw_dim_with_hole_d2d(gfx, rt, w, h, hole, hole_rad, &dim_br);
+                } else {
+                    unsafe {
+                        rt.FillRectangle(&rect_f(0.0, 0.0, w, h), &dim_br);
+                    }
                 }
             }
         }
@@ -241,7 +532,7 @@ pub fn draw_capture_scene_full_d2d(
             .cloned()
             .collect();
 
-        // 美化外壳纯 GPU 外扩实时预览（先在选区裁剪层内画底图/译图/标注，再外扩美壳与撕裂裁切，100% 同构导出！）
+        // 美化外壳纯 GPU 外扩实时预览（复用已上传 GPU `CAPTURE_FROZEN_BITMAP` + 零拷贝 ROI 边缘采样，彻底消除 `crop_image_buf`！）
         let draw_inner = |target_rt: &ID2D1RenderTarget| {
             if input.modeless {
                 if let Some(bg) = long_slice_preview
@@ -251,6 +542,10 @@ pub fn draw_capture_scene_full_d2d(
                 {
                     draw_image_buf_d2d(target_rt, bg, sel_local_f, 1.0);
                 }
+            } else if input.beauty_shell.enabled && !input.is_rec
+                && let Some(img) = input.frozen
+            {
+                draw_cached_frozen_subrect_d2d(target_rt, img, sel_local_f, sel_local_f, true);
             }
             if let Some(tr_state) = input.translate_session {
                 let overlay_img = match tr_state.mode {
@@ -283,30 +578,30 @@ pub fn draw_capture_scene_full_d2d(
         };
 
         if input.beauty_shell.enabled && !input.is_rec {
-            let content_bg = if input.modeless {
+            let bg_ref_and_roi = if input.modeless {
                 long_slice_preview
                     .as_ref()
                     .or(checker_preview.as_ref())
                     .or(input.frozen)
-                    .cloned()
+                    .map(|img| (img, RectI::new(0, 0, img.width() as i32, img.height() as i32)))
             } else {
-                input.frozen.and_then(|fc| {
+                input.frozen.map(|fc| {
                     let rel = RectI::new(
                         s.left - input.bounds.left,
                         s.top - input.bounds.top,
                         s.right - input.bounds.left,
                         s.bottom - input.bounds.top,
                     );
-                    crop_image_buf(fc, rel)
+                    (fc, rel)
                 })
             };
-            draw_beauty_shell_gpu_preview_d2d(
+            draw_beauty_shell_gpu_preview_subrect_d2d(
                 gfx,
                 rt,
                 sel_local_f,
                 input.beauty_shell,
                 sel_scale,
-                content_bg.as_ref(),
+                bg_ref_and_roi,
                 dim_a,
                 draw_inner,
             );
