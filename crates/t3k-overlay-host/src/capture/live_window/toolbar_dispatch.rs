@@ -6,11 +6,13 @@
 use std::sync::atomic::Ordering;
 
 use serde_json::json;
+use t3k_capture_markup::expand_canvas::compose_expanded_output;
 use t3k_capture_markup::{
-    ActiveCapturePopup, MarkupTool, PopupRect, QrResultPopupState, ToolbarCustomizerPopupState,
+    ActiveCapturePopup, BeautyShell, ExportWatermarkArtifact, MarkupTool, PointI, PopupRect,
+    QrResultPopupState, ToolbarCustomizerPopupState, WatermarkRenderer,
 };
 use t3k_capture_record::{RecordScopeMode, RecordState};
-use t3k_graphics::{PixelFormat, RectI};
+use t3k_graphics::{ImageBuf, PixelFormat, RectI};
 use t3k_ocr::types::{OcrPageExtraction, OcrResult, PixelRect};
 use t3k_ocr::{OcrImage, OcrPixelFormat, detect_barcodes};
 
@@ -36,9 +38,8 @@ use super::shortcut_hint::{
 };
 use super::{
     CAPTURE_HWND, MODELESS_PIN_ID, RECORDING_MODE_FLAG, WM_APP_TRANSLATE_READY,
-    close_capture_overlay_with_reason, compose_modeless_pin_commit_image,
-    extract_selected_capture_image, render_capture_overlay_frame, sync_recording_shortcut_hint,
-    sync_shortcut_hint_for_current_state,
+    close_capture_overlay_with_reason, extract_selected_capture_image, render_capture_overlay_frame,
+    sync_recording_shortcut_hint, sync_shortcut_hint_for_current_state,
 };
 
 /// `WM_ACCESSIBILITY_INVOKE_TOOLBAR (0x804A)` 全量指令分发（兼容经典 `1..=13, 21` 及扩展 `14..=32`）。
@@ -769,6 +770,94 @@ pub(super) fn open_save_png_file_dialog(
     } else {
         Some(std::path::PathBuf::from(path_str))
     }
+}
+
+fn apply_capture_export_post_effects(
+    ov: &CaptureOverlayMultiMonitor,
+    mut cropped: ImageBuf,
+) -> ImageBuf {
+    if let Some(ref tr_state) = ov.translate_session {
+        let overlay_img = match tr_state.mode {
+            InPlaceTranslateMode::Source => None,
+            InPlaceTranslateMode::Translated => tr_state.rendered_translated.as_ref(),
+            InPlaceTranslateMode::Bilingual => tr_state
+                .rendered_bilingual
+                .as_ref()
+                .or(tr_state.rendered_translated.as_ref()),
+        };
+        if let Some(ov_img) = overlay_img
+            && ov_img.width() == cropped.width()
+            && ov_img.height() == cropped.height()
+        {
+            cropped = ov_img.convert_to(PixelFormat::Bgra8Straight);
+        }
+    }
+    if ov.beauty_shell.enabled
+        && let Some(beautified) = BeautyShell::apply(&cropped, &ov.beauty_shell)
+    {
+        cropped = beautified;
+    }
+    if ov.watermark_enabled || ov.watermark_config.policy_forced {
+        let mut cfg = ov.watermark_config.clone();
+        cfg.enabled = true;
+        let mut art = ExportWatermarkArtifact::unwatermarked(cropped);
+        let _ = WatermarkRenderer::apply_once_for_export(&mut art, &cfg, &ov.watermark_context, None);
+        cropped = art.image;
+    }
+    cropped
+}
+
+pub(crate) fn compose_capture_export_image(
+    ov: &CaptureOverlayMultiMonitor,
+    sel: RectI,
+    mut cropped: ImageBuf,
+) -> ImageBuf {
+    if let Some(ref tr_state) = ov.translate_session {
+        let overlay_img = match tr_state.mode {
+            InPlaceTranslateMode::Source => None,
+            InPlaceTranslateMode::Translated => tr_state.rendered_translated.as_ref(),
+            InPlaceTranslateMode::Bilingual => tr_state
+                .rendered_bilingual
+                .as_ref()
+                .or(tr_state.rendered_translated.as_ref()),
+        };
+        if let Some(ov_img) = overlay_img
+            && ov_img.width() == cropped.width()
+            && ov_img.height() == cropped.height()
+        {
+            cropped = ov_img.convert_to(PixelFormat::Bgra8Straight);
+        }
+    }
+    ov.rasterize_annotations_into_origin((sel.left, sel.top), &mut cropped);
+    if ov.beauty_shell.enabled
+        && let Some(beautified) = BeautyShell::apply(&cropped, &ov.beauty_shell)
+    {
+        cropped = beautified;
+    }
+    if ov.watermark_enabled || ov.watermark_config.policy_forced {
+        let mut cfg = ov.watermark_config.clone();
+        cfg.enabled = true;
+        let mut art = ExportWatermarkArtifact::unwatermarked(cropped);
+        let _ = WatermarkRenderer::apply_once_for_export(&mut art, &cfg, &ov.watermark_context, None);
+        cropped = art.image;
+    }
+    cropped
+}
+
+pub(crate) fn compose_modeless_pin_commit_image(
+    ov: &CaptureOverlayMultiMonitor,
+    sel: RectI,
+) -> Option<ImageBuf> {
+    let base = ov.frozen_canvas.as_deref()?;
+    let brc = ov.modeless_base_rect.unwrap_or(sel);
+    let local_target = RectI::new(0, 0, sel.width(), sel.height());
+    let base_origin = PointI::new(brc.left - sel.left, brc.top - sel.top);
+    let mut shifted = ov.document.elements().to_vec();
+    for el in &mut shifted {
+        el.translate(-sel.left, -sel.top);
+    }
+    compose_expanded_output(base, base_origin, local_target, &shifted)
+        .map(|comp| apply_capture_export_post_effects(ov, comp.composited))
 }
 
 /// 构造发往 P1 的 `capture.clipboardImageCopied` 旁路直通载荷（SSOT）。

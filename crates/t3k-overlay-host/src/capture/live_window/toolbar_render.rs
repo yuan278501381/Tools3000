@@ -750,14 +750,17 @@ pub fn hit_test_toolbar_button(
     None
 }
 
-/// 判断点是否落在主栏、副栏或侧边栏玻璃面板外框内（用于彻底阻断按钮缝隙透穿清空选区）。
+/// 判断点是否落在主栏、副栏、握把或侧边栏玻璃面板外框内（含 1px 抗锯齿外沿容差，彻底阻断按钮缝隙透穿清空选区）。
 #[inline]
 pub fn is_point_on_any_toolbar_chrome(
     layout: &CaptureToolbarLayoutResult,
     pt_screen: (i32, i32),
 ) -> bool {
     let p = PointF::new(pt_screen.0 as f32, pt_screen.1 as f32);
-    (layout.primary_rect.is_valid() && layout.primary_rect.contains_point(p))
-        || (layout.secondary_rect.is_valid() && layout.secondary_rect.contains_point(p))
-        || (layout.side_bar_rect.is_valid() && layout.side_bar_rect.contains_point(p))
+    (layout.primary_rect.is_valid() && layout.primary_rect.expand(1.0, 1.0).contains_point(p))
+        || (layout.secondary_rect.is_valid()
+            && layout.secondary_rect.expand(1.0, 1.0).contains_point(p))
+        || (layout.side_bar_rect.is_valid()
+            && layout.side_bar_rect.expand(1.0, 1.0).contains_point(p))
+        || (layout.grip_rect.is_valid() && layout.grip_rect.expand(1.0, 1.0).contains_point(p))
 }

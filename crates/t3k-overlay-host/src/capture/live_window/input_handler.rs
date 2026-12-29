@@ -967,6 +967,79 @@ pub fn handle_left_button_down(
     MouseDownOutcome::Handled
 }
 
+/// 判断当前是否处于任意左键交互拖拽态（用于 `WM_LBUTTONDOWN` 申请 `SetCapture` 及 `WM_MOUSEMOVE` 自愈守卫）。
+#[inline]
+pub fn is_pointer_drag_active(st: &CaptureInteractionState) -> bool {
+    st.dragging_select
+        || st.resizing_handle != HitArea::None
+        || st.dragging_toolbar
+        || st.alt_inline_drag.active
+        || st.dragging_slider.is_some()
+        || st.drawing_markup
+        || st.dragging_element_id.is_some()
+        || st.pressed_toolbar_cmd.is_some()
+}
+
+/// 处理 `WM_CAPTURECHANGED` / `WM_CANCELMODE`：安全收敛或复位全部拖拽态，杜绝放大镜永久残留与工具栏失踪。
+pub fn cancel_or_finalize_capture_loss(
+    ov: &mut CaptureOverlayMultiMonitor,
+    st: &mut CaptureInteractionState,
+) -> bool {
+    let was_active = is_pointer_drag_active(st) || ov.scene.dragging || ov.scene.is_dragging_toolbar;
+    if !was_active {
+        return false;
+    }
+    if st.dragging_select || st.drawing_markup || st.dragging_element_id.is_some() {
+        let cur = st.current_pt;
+        let _ = handle_left_button_up(ov, st, cur);
+    } else if st.resizing_handle != HitArea::None {
+        st.resizing_handle = HitArea::None;
+        ov.scene.dragging = false;
+        ov.locked_toolbar_anchor = None;
+    } else if st.dragging_toolbar {
+        st.dragging_toolbar = false;
+        ov.scene.is_dragging_toolbar = false;
+        ov.drag_cache.release_on_drag_end();
+    }
+    st.dragging_select = false;
+    st.resizing_handle = HitArea::None;
+    st.dragging_toolbar = false;
+    st.alt_inline_drag = AltInlineDragState::default();
+    st.dragging_slider = None;
+    st.pressed_toolbar_cmd = None;
+    st.drawing_markup = false;
+    st.dragging_element_id = None;
+    st.dragging_element_handle = None;
+    st.dragging_element_snapshot = None;
+    ov.scene.dragging = false;
+    ov.scene.is_dragging_toolbar = false;
+    true
+}
+
+/// 带左键实时按压标志的鼠标移动入口：若左键已松开却遗漏 `WM_LBUTTONUP`，自动自愈收口退出拖拽态并显露工具栏。
+pub fn handle_mouse_move_with_buttons(
+    ov: &mut CaptureOverlayMultiMonitor,
+    st: &mut CaptureInteractionState,
+    pt: (i32, i32),
+    lbutton_down: bool,
+) -> (HoverMenuDecision, bool) {
+    let stuck_drag = !lbutton_down
+        && (st.dragging_select
+            || st.resizing_handle != HitArea::None
+            || st.dragging_toolbar
+            || st.dragging_slider.is_some()
+            || st.drawing_markup
+            || st.dragging_element_id.is_some());
+    if stuck_drag {
+        st.current_pt = pt;
+        ov.cursor_pos = pt;
+        ov.scene.current_cursor = pt;
+        let _ = handle_left_button_up(ov, st, pt);
+        return (HoverMenuDecision::NoChange, true);
+    }
+    (handle_mouse_move(ov, st, pt), false)
+}
+
 /// 路由鼠标移动事件，返回悬停菜单状态机的最新决策（由消息循环设置/取消 `WM_TIMER` 或瞬切菜单）。
 pub fn handle_mouse_move(
     ov: &mut CaptureOverlayMultiMonitor,
@@ -1236,6 +1309,7 @@ pub fn handle_left_button_up(
     if st.resizing_handle != HitArea::None {
         st.resizing_handle = HitArea::None;
         ov.scene.dragging = false;
+        ov.locked_toolbar_anchor = None;
         return MouseDownOutcome::Handled;
     }
 
