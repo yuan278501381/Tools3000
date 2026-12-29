@@ -35,10 +35,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GWL_EXSTYLE, GetAncestor, GetClassNameW, GetForegroundWindow, GetGUIThreadInfo, GetTopWindow,
     GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
     HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IsChild, IsIconic, IsWindow, IsWindowVisible,
-    LSFW_UNLOCK, LockSetForegroundWindow, SW_RESTORE, SW_SHOW, SWP_FRAMECHANGED, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowLongPtrW,
-    SetWindowPos, ShowWindow, SwitchToThisWindow, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    LSFW_UNLOCK, LockSetForegroundWindow, MSG, PM_NOREMOVE, PeekMessageW, SW_RESTORE, SW_SHOW,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+    SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, SwitchToThisWindow, WM_USER,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
 };
 
 use crate::clipboard_win32::{
@@ -367,6 +367,16 @@ pub fn is_window_keyboard_focused(hwnd: HWND) -> bool {
     !f.0.is_null() && (f == hwnd || unsafe { IsChild(hwnd, f).as_bool() })
 }
 
+/// 确保当前后台工作线程已初始化 Win32 线程消息队列：
+/// `AttachThreadInput` 要求双方线程均拥有消息队列，否则会在新派生的 IPC / 导航工作线程上静默失败。
+#[inline]
+fn ensure_current_thread_message_queue() {
+    unsafe {
+        let mut msg = MSG::default();
+        let _ = PeekMessageW(&mut msg, None, WM_USER, WM_USER, PM_NOREMOVE);
+    }
+}
+
 /// 在目标窗口已进入前台或已附着输入线程时，同步补全 Win32 活动窗与键盘输入焦点（修复从
 /// `WS_EX_NOACTIVATE` 切入打字态时前景已切换但 `hwndFocus` 仍为空致 0 字符写入的问题）。
 fn ensure_target_window_keyboard_focus(
@@ -388,6 +398,7 @@ fn ensure_target_window_keyboard_focus(
     if is_window_keyboard_focused(hwnd) {
         return;
     }
+    ensure_current_thread_message_queue();
     let attached = unsafe { AttachThreadInput(cur_thread, target_thread, true).as_bool() };
     if attached {
         unsafe {
@@ -496,6 +507,7 @@ pub fn activate_window_foreground(hwnd: HWND) -> bool {
         0
     };
 
+    ensure_current_thread_message_queue();
     let attached_fg = fg_thread != 0
         && fg_thread != cur_thread
         && unsafe { AttachThreadInput(cur_thread, fg_thread, true).as_bool() };

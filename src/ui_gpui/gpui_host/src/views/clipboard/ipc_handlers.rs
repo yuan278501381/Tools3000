@@ -381,7 +381,9 @@ impl ClipboardAppView {
                 || self.note_input.read(cx).focus_handle(cx).is_focused(window)
                 || self.detail_editor.read(cx).focus_handle(cx).is_focused(window)
                 || self.is_typing_in_editor();
-            if typing_focused && win32_bridge::ensure_keyboard_focus_if_typing(hwnd) {
+            if (typing_focused || win32_bridge::is_hwnd_foreground(hwnd))
+                && win32_bridge::ensure_keyboard_focus_if_typing(hwnd)
+            {
                 self.window_focused = true;
             }
         }
@@ -403,6 +405,7 @@ impl ClipboardAppView {
                 s.select_all(window, cx);
             }
         });
+        window.refresh();
         cx.notify();
     }
 
@@ -419,6 +422,7 @@ impl ClipboardAppView {
                 s.focus(window, cx);
             });
         }
+        window.refresh();
         cx.notify();
     }
 

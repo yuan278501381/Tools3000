@@ -252,6 +252,17 @@ pub fn update_typing_hit_zones(
     CLIP_MODAL_TYPING_ACTIVE.store(modal_typing_active, Ordering::Release);
 }
 
+/// 纯策略：收到 `WM_ACTIVATE(WA_ACTIVE/WA_CLICKACTIVE)` 时结合真实 Win32 `WS_EX_NOACTIVATE` 位消解跨进程竞态：
+/// 当 P1 跨进程先摘除 `WS_EX_NOACTIVATE` 并前置激活剪贴板（例如无焦态按 `Ctrl+F`），而异步 `setNoActivate(false)`
+/// IPC 尚未送达时，若真实窗口已不含 `WS_EX_NOACTIVATE`，应立即视为已退出无焦态，避免吞掉首次激活事件。
+#[inline]
+pub const fn resolve_effective_no_activate_on_wm_activate(
+    cached_no_activate: bool,
+    hw_has_no_activate_style: bool,
+) -> bool {
+    cached_no_activate && hw_has_no_activate_style
+}
+
 /// 纯策略判定：`WM_MOUSEACTIVATE` 在无焦悬浮态 (`no_activate_mode == true`) 下是否应立即放行真激活 (`MA_ACTIVATE`)：
 /// - 仅响应真实鼠标按下消息（左键/右键/双击），绝不因鼠标移动误激活；
 /// - 处于备注弹窗/详情文本内联编辑态，或点击命中顶栏搜索框（±4px 焦点环容差）时返回 `true`，
@@ -1610,7 +1621,10 @@ unsafe fn clip_gpui_subclass_proc_inner(
                     search_rect,
                     mouse_msg,
                 ) {
-                    set_no_activate_mode(hwnd, false);
+                    // 无焦态首击搜索框/编辑态时同步剥离 WS_EX_NOACTIVATE 并立即落地前景与键盘焦点：
+                    // Windows 对进入鼠标按下流程时仍带 WS_EX_NOACTIVATE 的顶层窗不会仅凭 MA_ACTIVATE 自动前台化。
+                    let _ = activate_window_for_typing(hwnd);
+                    emit_local(LocalWin32Event::FocusChanged(true));
                     emit_host("requestFocus", json!({ "hwnd": hwnd.0 as isize as i64 }));
                     return LRESULT(MA_ACTIVATE as isize);
                 }
@@ -1636,9 +1650,18 @@ unsafe fn clip_gpui_subclass_proc_inner(
         WM_ACTIVATE => {
             let state = (wparam.0 & 0xFFFF) as u32;
             let active = state != WA_INACTIVE;
-            let no_activate = CLIP_NO_ACTIVATE_MODE.load(Ordering::Acquire);
+            let cached_no_activate = CLIP_NO_ACTIVATE_MODE.load(Ordering::Acquire);
             if active {
-                if should_emit_window_activated(active, no_activate) {
+                let hw_has_no_activate =
+                    (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_NOACTIVATE.0) != 0;
+                let effective_no_activate = resolve_effective_no_activate_on_wm_activate(
+                    cached_no_activate,
+                    hw_has_no_activate,
+                );
+                if cached_no_activate && !effective_no_activate {
+                    CLIP_NO_ACTIVATE_MODE.store(false, Ordering::Release);
+                }
+                if should_emit_window_activated(active, effective_no_activate) {
                     emit_local(LocalWin32Event::FocusChanged(true));
                     emit_host("windowActivated", json!({ "prevHwnd": lparam.0 }));
                 }
@@ -1803,5 +1826,13 @@ mod tests {
             search_rect,
             WM_LBUTTONDOWN
         ));
+    }
+
+    #[test]
+    fn wm_activate_syncs_cross_process_no_activate_strip() {
+        assert!(!resolve_effective_no_activate_on_wm_activate(true, false));
+        assert!(resolve_effective_no_activate_on_wm_activate(true, true));
+        assert!(!resolve_effective_no_activate_on_wm_activate(false, true));
+        assert!(!resolve_effective_no_activate_on_wm_activate(false, false));
     }
 }

@@ -994,6 +994,7 @@ mod tests {
 
     #[test]
     fn pin_item_does_not_toggle_list_pin_and_queue_events_mutate_paste_queue() {
+        let _guard = overlay_nav::test_global_focus_state_lock();
         let dir = std::env::temp_dir().join(format!("t3k_clip_bridge_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -1081,6 +1082,7 @@ mod tests {
 
     #[test]
     fn bidirectional_clipboard_note_sync_matches_by_item_id_and_content_hash() {
+        let _guard = overlay_nav::test_global_focus_state_lock();
         let dir = std::env::temp_dir().join(format!("t3k_note_sync_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();

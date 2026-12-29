@@ -944,12 +944,11 @@ fn render_text_detail(
                 .bg(pal.bg_elevated)
                 .border_1()
                 .border_color(pal.border_subtle)
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, _| {
+                .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, _, _| {
+                    if ev.button == MouseButton::Left {
                         this.request_interactive_focus();
-                    }),
-                )
+                    }
+                }))
                 .child(
                     t3k_textarea(&view.detail_viewer)
                         .readonly(true)

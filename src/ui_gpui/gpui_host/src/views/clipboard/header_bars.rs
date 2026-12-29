@@ -556,10 +556,14 @@ pub fn render_top_bar(
                         } else {
                             hsla(0.0, 0.0, 0.0, 0.0)
                         })
+                        .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, win, cx| {
+                            if ev.button == MouseButton::Left {
+                                this.focus_search_input_on_pointer_down(win, cx);
+                            }
+                        }))
                         .on_mouse_down(
                             MouseButton::Left,
-                            cx.listener(|this, _, win, cx| {
-                                this.focus_search_input_on_pointer_down(win, cx);
+                            cx.listener(|_, _, _, cx| {
                                 cx.stop_propagation();
                             }),
                         )
