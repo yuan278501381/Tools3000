@@ -5,7 +5,7 @@
 //!    - 开始菜单公共 + 当前用户（`FOLDERID_CommonPrograms` / `FOLDERID_Programs`）；
 //!    - 桌面公共 + 当前用户快捷方式（`FOLDERID_PublicDesktop` / `FOLDERID_Desktop`）；
 //!    - 用户自定义快捷方式目录（`customShortcutDirs`）；
-//!    - UWP / MSIX 应用目录（`FOLDERID_AppsFolder` COM `IShellItem2` -> `shell:AppsFolder\<AUMID>`）；
+//!    - UWP / MSIX 应用目录（纯零 COM 注册表 `AppModel\Repository\Packages` + `AppxManifest.xml` + `MrtCache` 纯文本缓存，彻底杜绝 `FOLDERID_AppsFolder` / `mrmcorer.dll` 拉入 `dxgi.dll` -> `shell:AppsFolder\<AUMID>`）；
 //!    - 注册表 `App Paths`（`HKLM` + `HKCU` `SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths`）；
 //!    - 用户便携软件目录（`portableDirs`）。
 //! 2. **13 款浏览器书签**：
@@ -564,164 +564,460 @@ fn extract_aumid_aliases(aumid: &str, out_aliases: &mut Vec<String>) {
     }
 }
 
-/// 源 4：扫描 Windows `FOLDERID_AppsFolder` UWP / MSIX 应用（输出 `shell:AppsFolder\<AUMID>`）。
+fn unescape_xml_attr(raw: &str) -> String {
+    raw.replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+}
+
+fn extract_xml_attr_ci(attrs: &str, target_name: &str) -> Option<String> {
+    let bytes = attrs.as_bytes();
+    let target_low = target_name.to_ascii_lowercase();
+    let t_len = target_low.len();
+    let mut i = 0usize;
+    while i + t_len < bytes.len() {
+        let boundary_ok = i == 0 || bytes[i - 1].is_ascii_whitespace() || bytes[i - 1] == b':';
+        if boundary_ok && attrs[i..i + t_len].eq_ignore_ascii_case(&target_low) {
+            let mut j = i + t_len;
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if j < bytes.len() && bytes[j] == b'=' {
+                j += 1;
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if j < bytes.len() && (bytes[j] == b'"' || bytes[j] == b'\'') {
+                    let quote = bytes[j];
+                    let start = j + 1;
+                    if let Some(rel_end) = attrs[start..].find(quote as char) {
+                        return Some(unescape_xml_attr(attrs[start..start + rel_end].trim()));
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn derive_package_family_name(pkg_full_name: &str) -> Option<(&str, String)> {
+    let first_us = pkg_full_name.find('_')?;
+    let last_us = pkg_full_name.rfind('_')?;
+    if first_us == 0 || last_us <= first_us {
+        return None;
+    }
+    let pkg_name = &pkg_full_name[..first_us];
+    let pub_id = &pkg_full_name[last_us + 1..];
+    if pkg_name.is_empty() || pub_id.len() < 10 {
+        return None;
+    }
+    Some((pkg_name, format!("{pkg_name}_{pub_id}")))
+}
+
+fn parse_appx_manifest_applications(xml: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut cursor = 0usize;
+    while let Some(rel_start) = xml[cursor..].find("<Application") {
+        let tag_start = cursor + rel_start;
+        let after_kw = tag_start + "<Application".len();
+        let next_b = xml.as_bytes().get(after_kw).copied().unwrap_or(0);
+        if !next_b.is_ascii_whitespace() {
+            cursor = after_kw;
+            continue;
+        }
+        let Some(rel_tag_end) = xml[after_kw..].find('>') else {
+            break;
+        };
+        let open_end = after_kw + rel_tag_end;
+        let open_attrs = &xml[after_kw..open_end];
+        let body_start = open_end + 1;
+        let Some(rel_close) = xml[body_start..].find("</Application>") else {
+            break;
+        };
+        let body = &xml[body_start..body_start + rel_close];
+        cursor = body_start + rel_close + "</Application>".len();
+
+        let Some(app_id) = extract_xml_attr_ci(open_attrs, "Id") else {
+            continue;
+        };
+        if app_id.is_empty() {
+            continue;
+        }
+
+        // 查找 <VisualElements ...> 或 <uap:VisualElements ...>
+        let mut ve_cursor = 0usize;
+        while let Some(rel_ve) = body[ve_cursor..].find("VisualElements") {
+            let ve_pos = ve_cursor + rel_ve;
+            let prev_ok = ve_pos > 0
+                && matches!(body.as_bytes()[ve_pos - 1], b'<' | b':');
+            let after_ve = ve_pos + "VisualElements".len();
+            let next_ok = body
+                .as_bytes()
+                .get(after_ve)
+                .is_some_and(u8::is_ascii_whitespace);
+            if prev_ok && next_ok {
+                if let Some(rel_ve_end) = body[after_ve..].find('>') {
+                    let ve_attrs = &body[after_ve..after_ve + rel_ve_end];
+                    let hidden = extract_xml_attr_ci(ve_attrs, "AppListEntry")
+                        .is_some_and(|v| v.eq_ignore_ascii_case("none"));
+                    if !hidden
+                        && let Some(dn) = extract_xml_attr_ci(ve_attrs, "DisplayName")
+                        && !dn.is_empty()
+                    {
+                        out.push((app_id.clone(), dn));
+                    }
+                }
+                break;
+            }
+            ve_cursor = after_ve;
+        }
+    }
+    out
+}
+
+#[cfg(windows)]
+fn load_mrt_cache_text_map() -> std::collections::HashMap<String, String> {
+    use std::collections::HashMap;
+    use windows::Win32::Foundation::{ERROR_NO_MORE_ITEMS, ERROR_SUCCESS};
+    use windows::Win32::System::Registry::{
+        HKEY, HKEY_CURRENT_USER, KEY_READ, REG_SZ, REG_VALUE_TYPE, RegCloseKey, RegEnumKeyExW,
+        RegEnumValueW, RegOpenKeyExW,
+    };
+    use windows::core::{PCWSTR, PWSTR};
+
+    const MAX_MRT_ENTRIES: usize = 8192;
+
+    struct RegKeyGuard(HKEY);
+    impl Drop for RegKeyGuard {
+        fn drop(&mut self) {
+            if !self.0.0.is_null() {
+                unsafe {
+                    let _ = RegCloseKey(self.0);
+                }
+            }
+        }
+    }
+
+    fn walk_mrt_key(hkey: HKEY, depth: u8, out: &mut HashMap<String, String>) {
+        if out.len() >= MAX_MRT_ENTRIES {
+            return;
+        }
+        // 读取当前层级的 REG_SZ 值（@{PackageFullName?ms-resource://...} -> 本地化名称）
+        let mut val_name_buf = [0u16; 512];
+        let mut val_data_buf = [0u8; 1024];
+        let mut v_idx = 0u32;
+        while out.len() < MAX_MRT_ENTRIES {
+            let mut name_len = val_name_buf.len() as u32;
+            let mut data_len = val_data_buf.len() as u32;
+            let mut val_type = 0u32;
+            let res = unsafe {
+                RegEnumValueW(
+                    hkey,
+                    v_idx,
+                    Some(PWSTR(val_name_buf.as_mut_ptr())),
+                    &mut name_len,
+                    None,
+                    Some(&mut val_type),
+                    Some(val_data_buf.as_mut_ptr()),
+                    Some(&mut data_len),
+                )
+            };
+            v_idx = v_idx.saturating_add(1);
+            if res == ERROR_NO_MORE_ITEMS {
+                break;
+            }
+            if res != ERROR_SUCCESS || name_len < 3 || REG_VALUE_TYPE(val_type) != REG_SZ || data_len < 4 {
+                continue;
+            }
+            if val_name_buf[0] != b'@' as u16 || val_name_buf[1] != b'{' as u16 {
+                continue;
+            }
+            let key_str = String::from_utf16_lossy(&val_name_buf[..name_len as usize]);
+            let key_low = key_str.to_ascii_lowercase();
+            if key_low.contains("/files/") {
+                continue;
+            }
+            let wide_val: Vec<u16> = val_data_buf[..data_len as usize]
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| u16::from_le_bytes(*c))
+                .take_while(|&ch| ch != 0)
+                .collect();
+            let text = String::from_utf16_lossy(&wide_val).trim().to_string();
+            if !text.is_empty() && !text.to_ascii_lowercase().starts_with("ms-resource:") {
+                out.entry(key_low).or_insert(text);
+            }
+        }
+
+        if depth >= 3 || out.len() >= MAX_MRT_ENTRIES {
+            return;
+        }
+        let mut sub_name_buf = [0u16; 260];
+        let mut k_idx = 0u32;
+        while out.len() < MAX_MRT_ENTRIES {
+            let mut sub_len = sub_name_buf.len() as u32;
+            let res = unsafe {
+                RegEnumKeyExW(
+                    hkey,
+                    k_idx,
+                    Some(PWSTR(sub_name_buf.as_mut_ptr())),
+                    &mut sub_len,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+            };
+            k_idx = k_idx.saturating_add(1);
+            if res == ERROR_NO_MORE_ITEMS {
+                break;
+            }
+            if res != ERROR_SUCCESS || sub_len == 0 {
+                continue;
+            }
+            let sub_name = String::from_utf16_lossy(&sub_name_buf[..sub_len as usize]);
+            let sub_w = to_wide_null(&sub_name);
+            let mut h_child = HKEY::default();
+            if unsafe {
+                RegOpenKeyExW(hkey, PCWSTR(sub_w.as_ptr()), None, KEY_READ, &mut h_child)
+            } == ERROR_SUCCESS
+                && !h_child.0.is_null()
+            {
+                let _child_guard = RegKeyGuard(h_child);
+                walk_mrt_key(h_child, depth + 1, out);
+            }
+        }
+    }
+
+    let mut map = HashMap::new();
+    let root_w = to_wide_null(r"Software\Classes\Local Settings\MrtCache");
+    let mut h_root = HKEY::default();
+    if unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(root_w.as_ptr()),
+            None,
+            KEY_READ,
+            &mut h_root,
+        )
+    } == ERROR_SUCCESS
+        && !h_root.0.is_null()
+    {
+        let _root_guard = RegKeyGuard(h_root);
+        walk_mrt_key(h_root, 0, &mut map);
+    }
+    map
+}
+
+fn resolve_ms_resource_from_mrt_cache(
+    mrt_cache: &std::collections::HashMap<String, String>,
+    pkg_full_name: &str,
+    pkg_name: &str,
+    raw_dn: &str,
+) -> Option<String> {
+    let trimmed = raw_dn.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if !trimmed.to_ascii_lowercase().starts_with("ms-resource:") {
+        return Some(trimmed.to_string());
+    }
+    let res_key = trimmed["ms-resource:".len()..].trim_start_matches('/');
+    if res_key.is_empty() {
+        return None;
+    }
+    let full_low = pkg_full_name.to_ascii_lowercase();
+    let pkg_low = pkg_name.to_ascii_lowercase();
+    let key_low = res_key.to_ascii_lowercase();
+    let raw_low = trimmed.to_ascii_lowercase();
+    let candidates = [
+        format!("@{{{full_low}?ms-resource://{pkg_low}/resources/{key_low}}}"),
+        format!("@{{{full_low}?ms-resource://{pkg_low}/{key_low}}}"),
+        format!("@{{{full_low}?{raw_low}}}"),
+    ];
+    for cand in &candidates {
+        if let Some(hit) = mrt_cache.get(cand) {
+            return Some(hit.clone());
+        }
+    }
+    None
+}
+
+/// 源 4：扫描 Windows UWP / MSIX 应用（输出 `shell:AppsFolder\<AUMID>`）。
+///
+/// 架构红线：严禁在 P1 主进程中调用 `SHGetKnownFolderItem(&FOLDERID_AppsFolder)` 或
+/// `SHLoadIndirectString`（Win11 下二者均会经 `twinapi.appcore.dll` / `mrmcorer.dll` ->
+/// `Windows.UI.dll` 间接拉入 `dxgi.dll`，违反 P1 全生命期 0 GPU DLL 硬门禁）；
+/// 改走 100% 纯 `advapi32` 注册表 `AppModel\Repository\Packages` + 只读 `AppxManifest.xml` +
+/// `HKCU\Software\Classes\Local Settings\MrtCache` 纯文本本地化映射，实测 0 GPU DLL 且毫秒级完成。
 #[cfg(windows)]
 pub fn scan_apps_folder_shell(
     seen_targets: &mut HashSet<String>,
     out: &mut Vec<InstalledAppEntry>,
 ) {
-    use windows::Win32::Foundation::PROPERTYKEY;
-    use windows::Win32::System::Com::{
-        COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize, IBindCtx,
+    use windows::Win32::Foundation::{ERROR_NO_MORE_ITEMS, ERROR_SUCCESS};
+    use windows::Win32::System::Registry::{
+        HKEY, HKEY_CURRENT_USER, KEY_READ, REG_EXPAND_SZ, REG_SZ, REG_VALUE_TYPE, RegCloseKey,
+        RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW,
     };
-    use windows::Win32::UI::Shell::{
-        BHID_EnumItems, FOLDERID_AppsFolder, IEnumShellItems, IShellItem, IShellItem2,
-        KF_FLAG_DONT_VERIFY, SHGetKnownFolderItem, SIGDN_DESKTOPABSOLUTEPARSING,
-        SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING,
-    };
-    use windows::core::{GUID, Interface};
+    use windows::core::{PCWSTR, PWSTR};
 
-    const PKEY_APP_USER_MODEL_ID: PROPERTYKEY = PROPERTYKEY {
-        fmtid: GUID::from_u128(0x9f4c2855_9f79_4b39_a8d0_e1d42de1d5f3),
-        pid: 5,
-    };
-    const PKEY_KEYWORDS: PROPERTYKEY = PROPERTYKEY {
-        fmtid: GUID::from_u128(0xf29f85e0_4ff9_1068_ab91_08002b27b3d9),
-        pid: 5,
-    };
-    const PKEY_LINK_TARGET_PARSING_PATH: PROPERTYKEY = PROPERTYKEY {
-        fmtid: GUID::from_u128(0xb9b4b3fc_2b51_4a42_b5d8_324146afcf25),
-        pid: 2,
-    };
+    const MAX_APPX_MANIFEST_BYTES: u64 = 512 * 1024;
 
-    struct ComGuard(bool);
-    impl Drop for ComGuard {
+    struct RegKeyGuard(HKEY);
+    impl Drop for RegKeyGuard {
         fn drop(&mut self) {
-            if self.0 {
-                unsafe { CoUninitialize() };
+            if !self.0.0.is_null() {
+                unsafe {
+                    let _ = RegCloseKey(self.0);
+                }
             }
         }
     }
-    let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-    let _com = ComGuard(hr.is_ok());
 
-    let Ok(apps_folder): windows::core::Result<IShellItem> =
-        (unsafe { SHGetKnownFolderItem(&FOLDERID_AppsFolder, KF_FLAG_DONT_VERIFY, None) })
-    else {
+    let mrt_cache = load_mrt_cache_text_map();
+    let pkgs_path_w = to_wide_null(
+        r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages",
+    );
+    let mut h_pkgs = HKEY::default();
+    if unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(pkgs_path_w.as_ptr()),
+            None,
+            KEY_READ,
+            &mut h_pkgs,
+        )
+    } != ERROR_SUCCESS
+        || h_pkgs.0.is_null()
+    {
         return;
-    };
-    let Ok(enum_items): windows::core::Result<IEnumShellItems> =
-        (unsafe { apps_folder.BindToHandler(None::<&IBindCtx>, &BHID_EnumItems) })
-    else {
-        return;
-    };
+    }
+    let _pkgs_guard = RegKeyGuard(h_pkgs);
 
-    let take_pwstr = |pw: windows::core::PWSTR| -> String {
-        if pw.0.is_null() {
-            return String::new();
-        }
-        let s = unsafe { pw.to_string() }.unwrap_or_default();
-        unsafe { CoTaskMemFree(Some(pw.0.cast())) };
-        s
-    };
+    let root_val_name_w = to_wide_null("PackageRootFolder");
+    let mut name_buf = [0u16; 260];
+    let mut idx = 0u32;
 
     while out.len() < MAX_LOCAL_APP_ENTRIES {
-        let mut batch: [Option<IShellItem>; 1] = [None];
-        let mut fetched = 0u32;
-        let next_res = unsafe { enum_items.Next(&mut batch, Some(&mut fetched)) };
-        if next_res.is_err() || fetched == 0 {
-            break;
-        }
-        let Some(item) = batch[0].take() else {
-            break;
+        let mut name_len = name_buf.len() as u32;
+        let enum_res = unsafe {
+            RegEnumKeyExW(
+                h_pkgs,
+                idx,
+                Some(PWSTR(name_buf.as_mut_ptr())),
+                &mut name_len,
+                None,
+                None,
+                None,
+                None,
+            )
         };
-
-        let display_name = unsafe { item.GetDisplayName(SIGDN_NORMALDISPLAY) }
-            .map(take_pwstr)
-            .unwrap_or_default()
-            .trim()
-            .to_string();
-        let mut parsing_name = unsafe { item.GetDisplayName(SIGDN_PARENTRELATIVEPARSING) }
-            .map(take_pwstr)
-            .unwrap_or_default();
-        if parsing_name.trim().is_empty() {
-            parsing_name = unsafe { item.GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING) }
-                .map(take_pwstr)
-                .unwrap_or_default();
+        idx = idx.saturating_add(1);
+        if enum_res == ERROR_NO_MORE_ITEMS {
+            break;
         }
-
-        let mut aumid = String::new();
-        let mut target_path = String::new();
-        let mut extra_aliases = Vec::new();
-
-        if let Ok(item2) = item.cast::<IShellItem2>() {
-            if let Ok(pw) = unsafe { item2.GetString(&PKEY_APP_USER_MODEL_ID) } {
-                aumid = take_pwstr(pw).trim().to_string();
-            }
-            if let Ok(pw) = unsafe { item2.GetString(&PKEY_KEYWORDS) } {
-                let kws = take_pwstr(pw);
-                for part in kws.split([';', ',', '\n']) {
-                    let t = part.trim();
-                    if !t.is_empty() && extra_aliases.len() < 12 {
-                        extra_aliases.push(t.to_string());
-                    }
-                }
-            }
-            if let Ok(pw) = unsafe { item2.GetString(&PKEY_LINK_TARGET_PARSING_PATH) } {
-                let raw_tgt = take_pwstr(pw);
-                let stripped = raw_tgt.trim().trim_matches('"');
-                if !stripped.is_empty() {
-                    target_path = expand_env_vars(stripped);
-                }
-            }
-        }
-
-        if display_name.is_empty() || parsing_name.trim().is_empty() {
+        if enum_res != ERROR_SUCCESS || name_len == 0 {
             continue;
         }
-        if !aumid.is_empty() {
-            extract_aumid_aliases(&aumid, &mut extra_aliases);
-        }
+        let pkg_full_name = String::from_utf16_lossy(&name_buf[..name_len as usize]);
+        let Some((pkg_name, pkg_family)) = derive_package_family_name(&pkg_full_name) else {
+            continue;
+        };
 
-        let mut app_id_view = parsing_name.trim();
-        if app_id_view.starts_with("::{")
-            && let Some(close_pos) = app_id_view.find("}\\")
+        let sub_w = to_wide_null(&pkg_full_name);
+        let mut h_sub = HKEY::default();
+        if unsafe {
+            RegOpenKeyExW(h_pkgs, PCWSTR(sub_w.as_ptr()), None, KEY_READ, &mut h_sub)
+        } != ERROR_SUCCESS
+            || h_sub.0.is_null()
         {
-            app_id_view = &app_id_view[close_pos + 2..];
+            continue;
         }
-        if app_id_view.is_empty() {
+        let _sub_guard = RegKeyGuard(h_sub);
+
+        let mut val_type = REG_VALUE_TYPE(0);
+        let mut byte_size = 0u32;
+        if unsafe {
+            RegQueryValueExW(
+                h_sub,
+                PCWSTR(root_val_name_w.as_ptr()),
+                None,
+                Some(&mut val_type),
+                None,
+                Some(&mut byte_size),
+            )
+        } != ERROR_SUCCESS
+            || !(4..=4096).contains(&byte_size)
+            || (val_type != REG_SZ && val_type != REG_EXPAND_SZ)
+        {
             continue;
         }
 
-        let b = app_id_view.as_bytes();
-        let is_drive_or_unc = app_id_view.starts_with(r"\\")
-            || (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/'));
-        let launch_path = if is_drive_or_unc {
-            if target_path.is_empty() {
-                target_path = app_id_view.to_string();
-            }
-            app_id_view.to_string()
-        } else if app_id_view.to_ascii_lowercase().starts_with("shell:") {
-            if aumid.is_empty() {
-                extract_aumid_aliases(app_id_view, &mut extra_aliases);
-            }
-            app_id_view.to_string()
-        } else {
-            if aumid.is_empty() {
-                extract_aumid_aliases(app_id_view, &mut extra_aliases);
-            }
-            format!(r"shell:AppsFolder\{app_id_view}")
+        let mut raw_bytes = vec![0u8; byte_size as usize];
+        if unsafe {
+            RegQueryValueExW(
+                h_sub,
+                PCWSTR(root_val_name_w.as_ptr()),
+                None,
+                Some(&mut val_type),
+                Some(raw_bytes.as_mut_ptr()),
+                Some(&mut byte_size),
+            )
+        } != ERROR_SUCCESS
+        {
+            continue;
+        }
+        let wide: Vec<u16> = raw_bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes(*c))
+            .take_while(|&ch| ch != 0)
+            .collect();
+        let pkg_root = String::from_utf16_lossy(&wide);
+        if pkg_root.trim().is_empty() {
+            continue;
+        }
+
+        let manifest_path = PathBuf::from(pkg_root.trim()).join("AppxManifest.xml");
+        let Ok(meta) = fs::metadata(&manifest_path) else {
+            continue;
+        };
+        if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_APPX_MANIFEST_BYTES {
+            continue;
+        }
+        let Ok(xml) = fs::read_to_string(&manifest_path) else {
+            continue;
         };
 
-        push_dedup_app(
-            out,
-            seen_targets,
-            display_name,
-            launch_path,
-            "apps_folder",
-            target_path,
-            extra_aliases,
-        );
+        for (app_id, raw_dn) in parse_appx_manifest_applications(&xml) {
+            if out.len() >= MAX_LOCAL_APP_ENTRIES {
+                break;
+            }
+            let Some(display_name) =
+                resolve_ms_resource_from_mrt_cache(&mrt_cache, &pkg_full_name, pkg_name, &raw_dn)
+            else {
+                continue;
+            };
+            let aumid = format!("{pkg_family}!{app_id}");
+            let mut extra_aliases = Vec::new();
+            extract_aumid_aliases(&aumid, &mut extra_aliases);
+            let launch_path = format!(r"shell:AppsFolder\{aumid}");
+            push_dedup_app(
+                out,
+                seen_targets,
+                display_name,
+                launch_path,
+                "apps_folder",
+                String::new(),
+                extra_aliases,
+            );
+        }
     }
 }
 
@@ -955,7 +1251,7 @@ pub fn scan_windows_installed_apps_with_options(
         scan_custom_shortcut_dirs(&options.custom_shortcut_dirs, &mut seen, &mut out);
     }
 
-    // 4. UWP / MSIX FOLDERID_AppsFolder COM 枚举
+    // 4. UWP / MSIX 纯注册表 + AppxManifest 枚举（0 COM / 0 dxgi.dll）
     scan_apps_folder_shell(&mut seen, &mut out);
 
     // 5. 注册表 App Paths (HKLM + HKCU)
@@ -1438,4 +1734,63 @@ pub fn scan_local_catalog_snapshot_with_options(
 /// 一次性后台离线扫描本机应用与浏览器书签快照（默认配置，严格只读，0 服务唤醒）。
 pub fn scan_local_catalog_snapshot() -> (Vec<InstalledAppEntry>, Vec<BookmarkEntry>) {
     scan_local_catalog_snapshot_with_options(&LocalCatalogScanOptions::default())
+}
+
+#[cfg(test)]
+mod appx_manifest_tests {
+    use super::*;
+
+    #[test]
+    fn parses_launchable_appx_applications_and_skips_hidden_entries() {
+        let xml = r##"
+<Package>
+  <Applications>
+    <Application Id="Microsoft.Xbox.App" Executable="XboxPcAppCE.exe">
+      <uap:VisualElements DisplayName="XBOX &amp; Games" BackgroundColor="#080808" />
+    </Application>
+    <Application Id="Microsoft.Xbox.AppL" Executable="XboxPcApp.exe">
+      <uap:VisualElements DisplayName="Hidden" AppListEntry="none" />
+    </Application>
+    <Application Id="App" Executable="Calc.exe">
+      <uap:VisualElements DisplayName="ms-resource:AppName" />
+    </Application>
+  </Applications>
+</Package>
+"##;
+        let apps = parse_appx_manifest_applications(xml);
+        assert_eq!(
+            apps,
+            vec![
+                ("Microsoft.Xbox.App".to_string(), "XBOX & Games".to_string()),
+                ("App".to_string(), "ms-resource:AppName".to_string()),
+            ]
+        );
+        assert_eq!(
+            derive_package_family_name("Microsoft.GamingApp_2701.1001.48.0_x64__8wekyb3d8bbwe"),
+            Some(("Microsoft.GamingApp", "Microsoft.GamingApp_8wekyb3d8bbwe".to_string()))
+        );
+        let mut mrt = std::collections::HashMap::new();
+        mrt.insert(
+            "@{microsoft.windowscalculator_11.0_x64__8wekyb3d8bbwe?ms-resource://microsoft.windowscalculator/resources/appname}".to_string(),
+            "计算器".to_string(),
+        );
+        assert_eq!(
+            resolve_ms_resource_from_mrt_cache(
+                &mrt,
+                "Microsoft.WindowsCalculator_11.0_x64__8wekyb3d8bbwe",
+                "Microsoft.WindowsCalculator",
+                "ms-resource:AppName",
+            ),
+            Some("计算器".to_string())
+        );
+        assert_eq!(
+            resolve_ms_resource_from_mrt_cache(
+                &mrt,
+                "Microsoft.GamingApp_2701.1001.48.0_x64__8wekyb3d8bbwe",
+                "Microsoft.GamingApp",
+                "XBOX",
+            ),
+            Some("XBOX".to_string())
+        );
+    }
 }

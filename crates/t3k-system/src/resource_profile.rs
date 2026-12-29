@@ -6,10 +6,9 @@
 //! - 显卡能力分层：`NoneOrSoftware` (`"software"`) / `Integrated` (`"integrated"`) / `Discrete` (`"discrete"`)；
 //! - 存储介质分层：`Ssd` / `Hdd` / `Unknown`（直接复用 `fs_atomic::is_path_on_rotational_disk`）；
 //! - 隔离沙箱测试支持：仅当 `TOOLS3000_RUNTIME_NS=Tools3000RustE2E` 时生效 `TOOLS3000_TEST_SIMULATE_RAM_GB=8|16|32`；
-//! - P1 零 GPU DLL 门禁：`HostHardwareSnapshot::probe_base()` 0 GPU DLL 加载；`HostHardwareSnapshot::probe()`
-//!   动态按需 `LoadLibraryExW("dxgi.dll")` 探测显卡，**严禁静态链接 `dxgi.lib`/`d3d11.lib`/`d2d1.lib`**。
+//! - P1 全生命期零 GPU DLL 门禁：`HostHardwareSnapshot::probe_base()` 与 `HostHardwareSnapshot::probe()`
+//!   均走纯 `advapi32` 注册表探测物理显卡与显存，**严禁静态链接或运行期动态加载 `dxgi.dll`/`d3d11.dll`/`d2d1.dll`**。
 
-use std::ffi::c_void;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -1051,113 +1050,206 @@ fn query_system_drive_rotational() -> bool {
     crate::memory::is_system_drive_rotational()
 }
 
-/// 动态 `LoadLibraryExW("dxgi.dll")` 探测最佳物理 GPU 适配器与专用显存（严禁静态链接 `dxgi.lib`）。
+fn classify_registry_gpu_adapter(
+    matching_device_id: &str,
+    driver_desc: &str,
+    qw_memory_size: u64,
+    dw_memory_size: u64,
+) -> Option<u64> {
+    let dev_low = matching_device_id.trim().to_ascii_lowercase();
+    let desc_low = driver_desc.trim().to_ascii_lowercase();
+    if dev_low.is_empty() && desc_low.is_empty() {
+        return None;
+    }
+    let is_physical_bus = dev_low.starts_with("pci\\ven_") || dev_low.starts_with("acpi\\");
+    if !is_physical_bus {
+        return None;
+    }
+    if dev_low.contains("ven_1414")
+        || dev_low.contains("basicdisplay")
+        || desc_low.contains("microsoft basic display")
+        || desc_low.contains("microsoft basic render")
+    {
+        return None;
+    }
+    if qw_memory_size > 0 {
+        return Some(qw_memory_size);
+    }
+    // Intel 核显 (VEN_8086 非 Arc 独显) 注册表 MemorySize 通常上报最大动态共享窗口而非独立显存
+    let is_intel_igpu = dev_low.contains("ven_8086") && !desc_low.contains("arc");
+    if is_intel_igpu {
+        return Some(128 * MIB_BYTES);
+    }
+    Some(dw_memory_size)
+}
+
+/// 纯注册表探测物理 GPU 适配器与专用显存（严禁静态链接或 `LoadLibraryExW("dxgi.dll")` 污染 P1）。
 fn probe_best_gpu_adapter_dynamic() -> (GpuAdapterClass, u64) {
     #[cfg(windows)]
     {
-        use windows::Win32::System::LibraryLoader::{
-            GetModuleHandleW, GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+        use windows::Win32::Foundation::{ERROR_NO_MORE_ITEMS, ERROR_SUCCESS};
+        use windows::Win32::System::Registry::{
+            HKEY, HKEY_LOCAL_MACHINE, KEY_READ, REG_BINARY, REG_DWORD, REG_QWORD, REG_SZ,
+            REG_VALUE_TYPE, RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW,
         };
-        use windows::core::{GUID, HRESULT, PCSTR, PCWSTR};
+        use windows::core::{PCWSTR, PWSTR};
 
-        #[repr(C)]
-        #[derive(Clone, Copy)]
-        struct RawLuid {
-            _low_part: u32,
-            _high_part: i32,
+        struct RegKeyGuard(HKEY);
+        impl Drop for RegKeyGuard {
+            fn drop(&mut self) {
+                if !self.0.0.is_null() {
+                    unsafe {
+                        let _ = RegCloseKey(self.0);
+                    }
+                }
+            }
         }
 
-        #[repr(C)]
-        struct DxgiAdapterDesc1 {
-            description: [u16; 128],
-            vendor_id: u32,
-            device_id: u32,
-            sub_sys_id: u32,
-            revision: u32,
-            dedicated_video_memory: usize,
-            dedicated_system_memory: usize,
-            shared_system_memory: usize,
-            adapter_luid: RawLuid,
-            flags: u32,
+        fn to_wide_null(s: &str) -> Vec<u16> {
+            s.encode_utf16().chain(std::iter::once(0)).collect()
         }
 
-        #[repr(C)]
-        struct ComObj {
-            vtbl: *const *const c_void,
+        fn query_reg_string(hkey: HKEY, name: &str) -> String {
+            let name_w = to_wide_null(name);
+            let mut val_type = REG_VALUE_TYPE(0);
+            let mut byte_len = 0u32;
+            if unsafe {
+                RegQueryValueExW(
+                    hkey,
+                    PCWSTR(name_w.as_ptr()),
+                    None,
+                    Some(&mut val_type),
+                    None,
+                    Some(&mut byte_len),
+                )
+            } != ERROR_SUCCESS
+                || val_type != REG_SZ
+                || !(2..=2048).contains(&byte_len)
+            {
+                return String::new();
+            }
+            let mut buf = vec![0u8; byte_len as usize];
+            if unsafe {
+                RegQueryValueExW(
+                    hkey,
+                    PCWSTR(name_w.as_ptr()),
+                    None,
+                    Some(&mut val_type),
+                    Some(buf.as_mut_ptr()),
+                    Some(&mut byte_len),
+                )
+            } != ERROR_SUCCESS
+            {
+                return String::new();
+            }
+            let wide: Vec<u16> = buf
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| u16::from_le_bytes(*c))
+                .take_while(|&ch| ch != 0)
+                .collect();
+            String::from_utf16_lossy(&wide)
         }
 
-        const DXGI_ADAPTER_FLAG_SOFTWARE: u32 = 2;
-        const MS_BASIC_RENDER_VENDOR_ID: u32 = 0x1414;
-        const IID_IDXGI_FACTORY1: GUID =
-            GUID::from_u128(0x770aae78_f26f_4dba_a829_253c83d1b387);
+        fn query_reg_u64(hkey: HKEY, name: &str) -> u64 {
+            let name_w = to_wide_null(name);
+            let mut val_type = REG_VALUE_TYPE(0);
+            let mut buf = [0u8; 8];
+            let mut byte_len = buf.len() as u32;
+            if unsafe {
+                RegQueryValueExW(
+                    hkey,
+                    PCWSTR(name_w.as_ptr()),
+                    None,
+                    Some(&mut val_type),
+                    Some(buf.as_mut_ptr()),
+                    Some(&mut byte_len),
+                )
+            } != ERROR_SUCCESS
+            {
+                return 0;
+            }
+            match (val_type, byte_len) {
+                (REG_QWORD, 8) | (REG_BINARY, 8) => u64::from_le_bytes(buf),
+                (REG_DWORD, 4) | (REG_BINARY, 4) => {
+                    u64::from(u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]))
+                }
+                _ => 0,
+            }
+        }
 
-        let dll_w: Vec<u16> = "dxgi.dll\0".encode_utf16().collect();
-        let hmod = unsafe { GetModuleHandleW(PCWSTR(dll_w.as_ptr())) }.or_else(|_| unsafe {
-            LoadLibraryExW(PCWSTR(dll_w.as_ptr()), None, LOAD_LIBRARY_SEARCH_SYSTEM32)
-        });
-        let Ok(hmod) = hmod else {
+        let class_path = to_wide_null(
+            r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}",
+        );
+        let mut h_class = HKEY::default();
+        if unsafe {
+            RegOpenKeyExW(
+                HKEY_LOCAL_MACHINE,
+                PCWSTR(class_path.as_ptr()),
+                None,
+                KEY_READ,
+                &mut h_class,
+            )
+        } != ERROR_SUCCESS
+            || h_class.0.is_null()
+        {
             return (GpuAdapterClass::NoneOrSoftware, 0);
-        };
-        let Some(proc) = (unsafe { GetProcAddress(hmod, PCSTR(c"CreateDXGIFactory1".as_ptr().cast())) })
-        else {
-            return (GpuAdapterClass::NoneOrSoftware, 0);
-        };
-
-        type CreateDxgiFactory1Fn =
-            unsafe extern "system" fn(*const GUID, *mut *mut c_void) -> HRESULT;
-        let create_fn: CreateDxgiFactory1Fn = unsafe {
-            std::mem::transmute::<unsafe extern "system" fn() -> isize, CreateDxgiFactory1Fn>(proc)
-        };
-
-        let mut factory_ptr: *mut c_void = std::ptr::null_mut();
-        let hr = unsafe { create_fn(&IID_IDXGI_FACTORY1, &mut factory_ptr) };
-        if hr.is_err() || factory_ptr.is_null() {
-            return (GpuAdapterClass::NoneOrSoftware, 0);
         }
-
-        type ReleaseFn = unsafe extern "system" fn(*mut c_void) -> u32;
-        type EnumAdapters1Fn =
-            unsafe extern "system" fn(*mut c_void, u32, *mut *mut c_void) -> HRESULT;
-        type GetDesc1Fn =
-            unsafe extern "system" fn(*mut c_void, *mut DxgiAdapterDesc1) -> HRESULT;
+        let _class_guard = RegKeyGuard(h_class);
 
         let mut found_hardware = false;
         let mut max_dedicated: u64 = 0;
+        let mut name_buf = [0u16; 64];
+        let mut idx = 0u32;
 
-        unsafe {
-            let factory_vtbl = (*(factory_ptr as *const ComObj)).vtbl;
-            let enum_adapters1: EnumAdapters1Fn =
-                std::mem::transmute(*factory_vtbl.add(12));
-            let factory_release: ReleaseFn = std::mem::transmute(*factory_vtbl.add(2));
-
-            let mut idx: u32 = 0;
-            loop {
-                let mut adapter_ptr: *mut c_void = std::ptr::null_mut();
-                let ehr = enum_adapters1(factory_ptr, idx, &mut adapter_ptr);
-                if ehr.is_err() || adapter_ptr.is_null() {
-                    break;
-                }
-
-                let adapter_vtbl = (*(adapter_ptr as *const ComObj)).vtbl;
-                let get_desc1: GetDesc1Fn = std::mem::transmute(*adapter_vtbl.add(10));
-                let adapter_release: ReleaseFn = std::mem::transmute(*adapter_vtbl.add(2));
-
-                let mut desc: DxgiAdapterDesc1 = std::mem::zeroed();
-                if get_desc1(adapter_ptr, &mut desc).is_ok() {
-                    let is_sw = (desc.flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0
-                        || desc.vendor_id == MS_BASIC_RENDER_VENDOR_ID;
-                    if !is_sw {
-                        found_hardware = true;
-                        let vram = desc.dedicated_video_memory as u64;
-                        if vram > max_dedicated {
-                            max_dedicated = vram;
-                        }
-                    }
-                }
-                let _ = adapter_release(adapter_ptr);
-                idx = idx.saturating_add(1);
+        loop {
+            let mut name_len = name_buf.len() as u32;
+            let res = unsafe {
+                RegEnumKeyExW(
+                    h_class,
+                    idx,
+                    Some(PWSTR(name_buf.as_mut_ptr())),
+                    &mut name_len,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+            };
+            idx = idx.saturating_add(1);
+            if res == ERROR_NO_MORE_ITEMS {
+                break;
             }
-            let _ = factory_release(factory_ptr);
+            if res != ERROR_SUCCESS || name_len != 4 {
+                continue;
+            }
+            let sub_name = String::from_utf16_lossy(&name_buf[..name_len as usize]);
+            if !sub_name.bytes().all(|b| b.is_ascii_digit()) {
+                continue;
+            }
+            let sub_w = to_wide_null(&sub_name);
+            let mut h_sub = HKEY::default();
+            if unsafe {
+                RegOpenKeyExW(h_class, PCWSTR(sub_w.as_ptr()), None, KEY_READ, &mut h_sub)
+            } != ERROR_SUCCESS
+                || h_sub.0.is_null()
+            {
+                continue;
+            }
+            let _sub_guard = RegKeyGuard(h_sub);
+
+            let dev_id = query_reg_string(h_sub, "MatchingDeviceId");
+            let desc = query_reg_string(h_sub, "DriverDesc");
+            let qw_mem = query_reg_u64(h_sub, "HardwareInformation.qwMemorySize");
+            let dw_mem = query_reg_u64(h_sub, "HardwareInformation.MemorySize");
+
+            if let Some(vram) = classify_registry_gpu_adapter(&dev_id, &desc, qw_mem, dw_mem) {
+                found_hardware = true;
+                if vram > max_dedicated {
+                    max_dedicated = vram;
+                }
+            }
         }
 
         if !found_hardware {
@@ -1335,5 +1427,51 @@ mod tests {
         let snap = HostHardwareSnapshot::probe();
         assert!(snap.total_phys_memory_bytes >= 2 * GIB_BYTES);
         assert!(snap.os_build_number > 0);
+        // 回归门禁：probe() 必须纯注册表识别 GPU，绝不向当前进程加载 dxgi.dll
+        #[cfg(windows)]
+        {
+            use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+            use windows::core::PCWSTR;
+            let dxgi_w: Vec<u16> = "dxgi.dll\0".encode_utf16().collect();
+            assert!(
+                unsafe { GetModuleHandleW(PCWSTR(dxgi_w.as_ptr())) }.is_err(),
+                "HostHardwareSnapshot::probe() must never load dxgi.dll into P1"
+            );
+        }
+    }
+
+    #[test]
+    fn registry_gpu_classifier_distinguishes_discrete_igpu_and_virtual_adapters() {
+        assert_eq!(
+            classify_registry_gpu_adapter(
+                r"pci\ven_10de&dev_25a0&subsys_0a611028",
+                "NVIDIA GeForce RTX 3050 Ti Laptop GPU",
+                4 * GIB_BYTES,
+                4_293_918_720,
+            ),
+            Some(4 * GIB_BYTES)
+        );
+        assert_eq!(
+            classify_registry_gpu_adapter(
+                r"PCI\VEN_8086&DEV_9A60&SUBSYS_0A611028",
+                "Intel(R) UHD Graphics",
+                0,
+                2_147_479_552,
+            ),
+            Some(128 * MIB_BYTES)
+        );
+        assert_eq!(
+            classify_registry_gpu_adapter(r"Root\OrayIddDriver", "OrayIddDriver Device", 0, 0),
+            None
+        );
+        assert_eq!(
+            classify_registry_gpu_adapter(
+                r"PCI\VEN_1414&DEV_008C",
+                "Microsoft Basic Render Driver",
+                0,
+                0,
+            ),
+            None
+        );
     }
 }
