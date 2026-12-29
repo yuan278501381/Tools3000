@@ -437,6 +437,13 @@ pub(crate) fn build_inpaint_download_manifest(model_dir: &Path, installed: bool)
 pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
     let data_dir = root.supervisor().data_dir().to_path_buf();
 
+    // 挂载 /capture/* 配置变更跨进程同步监听（实时向活跃 P3 广播 toolbarConfigChanged 并迁移历史 "shape"）
+    crate::runtime_inbound::capture_sync::attach_capture_config_sync_watcher(
+        root.config(),
+        root.registry(),
+        root.coordinator(),
+    );
+
     // 1. capture.browseDirectory -> P4 ShellDialog
     let reg_bd = root.registry();
     let dir_bd = data_dir.clone();
@@ -653,17 +660,20 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
         }))
     })?;
 
-    // 9. capture.editImageWithSidecar
+    // 9. capture.editImageWithSidecar（自动注入规范 capture_sidecars 目录；无 pinId 时强制 standalone=true 严禁建临时贴图）
     let reg_es = root.registry();
     let br_es = root.bridge();
+    let cfg_es = root.config();
+    let dir_es = data_dir.clone();
     root.register_host_fn("capture.editImageWithSidecar", move |req| {
+        let normalized = normalize_edit_image_with_sidecar_payload(&dir_es, &cfg_es, &req.payload);
         Ok(notify_resident(
             &reg_es,
             &br_es,
             ResidentRole::OverlayHost,
             "capture",
             "editImageWithSidecar",
-            req.payload.clone(),
+            normalized,
             false,
             true,
         ))
@@ -675,42 +685,32 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
         Ok(query_inpaint_model_status_value(&dir_ais))
     })?;
 
-    // 11. capture.hasImageSidecar（优先按真实 MarkupSidecarStore 像素哈希匹配 {hash}.t3kmark.json + {hash}.base.png）
+    // 11. capture.hasImageSidecar（严格对齐 P3 capture_sidecars 规范目录，按标准化 BGRA 像素 SHA-256 探测）
     let dir_sc = data_dir.clone();
     root.register_host_fn("capture.hasImageSidecar", move |req| {
         let key = req
             .payload
             .get("key")
             .or_else(|| req.payload.get("path"))
+            .or_else(|| req.payload.get("imagePath"))
             .and_then(Value::as_str)
             .unwrap_or("")
             .trim();
-        let sidecar_dir = dir_sc.join("editable_layers");
+        let sidecar_dir = crate::clipboard_ui_bridge::sidecar_probe::resolve_canonical_sidecar_dir(&dir_sc);
         let has_sidecar = if key.is_empty() || !sidecar_dir.is_dir() {
             false
         } else {
-            let mut found = false;
             let p = Path::new(key);
-            if p.is_file()
-                && let Ok(meta) = std::fs::metadata(p)
-                && meta.len() > 0
-                && meta.len() <= 32 * 1024 * 1024
-                && let Ok(bytes) = std::fs::read(p)
-                && let Ok(bgra) = t3k_capture_markup::sidecar::decode_png_bytes_to_bgra(&bytes)
-            {
-                let hash = t3k_capture_markup::sidecar::compute_image_pixel_hash_hex(&bgra);
-                found = sidecar_dir.join(format!("{hash}.t3kmark.json")).is_file()
-                    && sidecar_dir.join(format!("{hash}.base.png")).is_file();
-            }
+            let mut found = p.is_file()
+                && crate::clipboard_ui_bridge::sidecar_probe::sidecar_exists_for_image_path(&dir_sc, p);
             if !found {
                 let safe_key = key.replace(['\\', '/', ':', '*'], "_");
                 found = sidecar_dir.join(format!("{safe_key}.t3kmark.json")).is_file()
-                    || sidecar_dir.join(format!("{safe_key}.t3kmeta")).is_file()
-                    || sidecar_dir.join(format!("{safe_key}.json")).is_file();
+                    && sidecar_dir.join(format!("{safe_key}.base.png")).is_file();
             }
             found
         };
-        Ok(json!({ "hasSidecar": has_sidecar, "key": key }))
+        Ok(json!({ "hasSidecar": has_sidecar, "key": key, "sidecarDir": sidecar_dir.display().to_string() }))
     })?;
 
     // 12. capture.importAiInpaintModel（校验 ONNX ModelProto 完整性并原子写入 migan_pipeline_v2.onnx）
@@ -997,4 +997,80 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
     })?;
 
     Ok(())
+}
+
+/// 归一化 `capture.editImageWithSidecar` 下行载荷：
+/// - `sidecarDir` 缺省时统一补全为 `<data_dir>/capture_sidecars`（与 P3 `MarkupSidecarStore` 物理一致）；
+/// - 同步对齐 `imagePath` 与 `path`；
+/// - 若未传有效非零 `pinId`，清除空/`0` `pinId` 并补齐 `standalone: true`、`replaceSameBase`
+///   以及可选 `baseGroupKey`，确保独立图片重标注绝不在桌面新建幽灵贴图。
+pub(crate) fn normalize_edit_image_with_sidecar_payload(
+    data_dir: &Path,
+    cfg: &t3k_config::ConfigStore,
+    raw: &Value,
+) -> Value {
+    let mut out = if raw.is_object() {
+        raw.clone()
+    } else {
+        json!({})
+    };
+    let Some(obj) = out.as_object_mut() else {
+        return out;
+    };
+
+    let image_path = obj
+        .get("imagePath")
+        .or_else(|| obj.get("path"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    if let Some(ref ip) = image_path {
+        obj.insert("imagePath".to_string(), json!(ip));
+        obj.insert("path".to_string(), json!(ip));
+    }
+
+    let canonical_sidecar_dir =
+        crate::clipboard_ui_bridge::sidecar_probe::resolve_canonical_sidecar_dir(data_dir);
+    let has_valid_sidecar_dir = obj
+        .get("sidecarDir")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty());
+    if !has_valid_sidecar_dir {
+        obj.insert(
+            "sidecarDir".to_string(),
+            json!(canonical_sidecar_dir.display().to_string()),
+        );
+    }
+
+    let valid_pin_id = obj
+        .get("pinId")
+        .and_then(Value::as_u64)
+        .filter(|&pid| pid != 0);
+    if valid_pin_id.is_none() {
+        obj.remove("pinId");
+        obj.entry("standalone".to_string())
+            .or_insert_with(|| json!(true));
+        if !obj.contains_key("replaceSameBase") {
+            let replace_same_base =
+                crate::clipboard_ui_bridge::sidecar_probe::is_replace_base_reannotate_policy(cfg);
+            obj.insert("replaceSameBase".to_string(), json!(replace_same_base));
+        }
+        let has_group_key = obj
+            .get("baseGroupKey")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty());
+        if !has_group_key
+            && let Some(ref ip) = image_path
+            && let Some(bgk) =
+                crate::clipboard_ui_bridge::sidecar_probe::probe_base_group_key_for_image_path(
+                    data_dir,
+                    Path::new(ip),
+                )
+        {
+            obj.insert("baseGroupKey".to_string(), json!(bgk));
+        }
+    }
+
+    out
 }

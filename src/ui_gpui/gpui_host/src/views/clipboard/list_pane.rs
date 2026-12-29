@@ -990,6 +990,26 @@ fn render_standard_card_body(
                                     .child(view.tr("richTextBadge")),
                             )
                         })
+                        .when(d.is_image && item.has_sidecar, |r| {
+                            r.child(
+                                h_dir()
+                                    .px(spx(4.5))
+                                    .gap(px(2.5))
+                                    .items_center()
+                                    .rounded(px(R_CHIP))
+                                    .bg(pal.accent_soft)
+                                    .child(
+                                        lucide_svg("layers", view.sc(9.5)).text_color(pal.accent),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(fpx(TYPE_CAPTION))
+                                            .font_weight(WEIGHT_STRONG)
+                                            .text_color(pal.accent)
+                                            .child(view.tr("editableLayersBadge")),
+                                    ),
+                            )
+                        })
                         .child(div().flex_1())
                         .child(
                             div()
@@ -1062,6 +1082,16 @@ fn render_compact_card_body(
                 div()
                     .flex_shrink_0()
                     .child(lucide_svg("pin", view.sc(11.0)).text_color(pal.accent)),
+            )
+        })
+        .when(d.is_image && item.has_sidecar, |r| {
+            let layers_tip = view.tr("editableLayersBadge");
+            r.child(
+                div()
+                    .id(SharedString::from(format!("clip-compact-sidecar-{}", d.row)))
+                    .flex_shrink_0()
+                    .tooltip(move |w, cx| Tooltip::new(layers_tip.clone()).build(w, cx))
+                    .child(lucide_svg("layers", view.sc(11.5)).text_color(pal.accent)),
             )
         })
         .when(!d.queue_badge.is_empty(), |r| {
@@ -1544,8 +1574,8 @@ fn render_card_row(
                                     })),
                                 )
                             })
-                            // #464 重新标注入口：严格使用 "pencil"
-                            .when(is_image && !is_compact, |b| {
+                            // #464 重新标注入口：严格使用 "pencil"（全三档密度均可一键触发）
+                            .when(is_image, |b| {
                                 b.child(
                                     inline_action_btn(
                                         format!("clip-act-reannotate-{row}"),

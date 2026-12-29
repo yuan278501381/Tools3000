@@ -144,6 +144,27 @@ impl Default for ClipboardSettings {
     }
 }
 
+/// 再标注图片入库请求（支持 `append` 与 `replace_base` 原地替换历史同底图条目）。
+#[derive(Debug, Clone)]
+pub struct ReannotatedImageIngestRequest<'a> {
+    pub png_bytes: &'a [u8],
+    pub width: u32,
+    pub height: u32,
+    pub source_app: &'a str,
+    pub base_group_key: &'a str,
+    pub source_clipboard_id: Option<u64>,
+    pub fallback_same_base_ids: &'a [u64],
+    pub policy: SameBaseImagePolicy,
+}
+
+/// 再标注图片入库结果。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ReannotatedImageIngestResult {
+    pub item_id: u64,
+    pub replaced_existing: bool,
+    pub removed_duplicate_count: usize,
+}
+
 /// 剪贴板协调中枢（直连 `tools3000_clipboard_rs::ClipboardStore` + `EventBus` + `PasteQueueEngine`）。
 pub struct ClipboardManager {
     data_dir: PathBuf,
@@ -422,6 +443,219 @@ impl ClipboardManager {
             });
         }
         id
+    }
+
+    /// 采集再标注成品 PNG 图片：
+    /// - `SameBaseImagePolicy::Append`：正常新增一条历史记录；
+    /// - `SameBaseImagePolicy::ReplaceBase`：优先按 `base_group_key` 原地更新同底图条目；
+    ///   若源条目（`source_clipboard_id` 或 `fallback_same_base_ids`）原本没有 `sourceGroupKey`
+    ///   （例如外部软件复制入库的干净原图首次重新标注），则原子迁移其备注/分组/置顶态至新版本并
+    ///   彻底移除冗余旧壳（不污染回收站、不产生重复条目），同时打上 `base_group_key` 供后续原地同 ID 更新。
+    pub fn ingest_reannotated_image_png(
+        &self,
+        req: ReannotatedImageIngestRequest<'_>,
+    ) -> ReannotatedImageIngestResult {
+        let s = self.get_settings();
+        if !s.enabled
+            || !s.capture_images
+            || req.png_bytes.is_empty()
+            || is_excluded_process_name(req.source_app, &s.excluded_apps)
+        {
+            return ReannotatedImageIngestResult::default();
+        }
+        let max_bytes = (s.max_image_mb as usize).saturating_mul(1024 * 1024);
+        if max_bytes > 0 && req.png_bytes.len() > max_bytes {
+            t3k_warn!(
+                "[Clipboard] 再标注图片载荷超限，跳过入库: bytes={}, limit={}",
+                req.png_bytes.len(),
+                max_bytes
+            );
+            return ReannotatedImageIngestResult::default();
+        }
+
+        let hash = fnv1a_128_hex(req.png_bytes);
+        let rel_name = format!("{hash}.png");
+        let target_path = self.blobs_dir().join(&rel_name);
+        if !target_path.exists() && atomic_write_bytes(&target_path, req.png_bytes, false).is_err()
+        {
+            return ReannotatedImageIngestResult::default();
+        }
+
+        let norm_group_key = req.base_group_key.trim().to_ascii_lowercase();
+        let replace_same_group = req.policy.should_replace_same_group();
+
+        let (item_id, replaced_existing, removed_duplicate_count) = {
+            let mut store = self.store.lock().unwrap_or_else(|p| p.into_inner());
+
+            // 收集待替换旧条目的元数据（仅在 ReplaceBase 模式下启用）
+            let mut primary_old_meta: Option<(u64, String, String, bool)> = None;
+            let mut legacy_cleanup_ids: Vec<u64> = Vec::new();
+            let mut had_same_group_master = false;
+
+            if replace_same_group {
+                let mut seen_ids = std::collections::HashSet::new();
+                let mut probe_candidate = |cid: u64, is_explicit_source: bool| {
+                    if cid == 0 || !seen_ids.insert(cid) {
+                        return;
+                    }
+                    let Some(raw) = store.get_item_json(cid) else {
+                        return;
+                    };
+                    let Ok(val) = serde_json::from_str::<Value>(&raw) else {
+                        return;
+                    };
+                    if val.get("kind").and_then(Value::as_str) != Some("image") {
+                        return;
+                    }
+                    if val.get("deletedAt").and_then(Value::as_i64).unwrap_or(0) > 0 {
+                        return;
+                    }
+                    let pinned = val.get("pinned").and_then(Value::as_bool).unwrap_or(false);
+                    let existing_group = val
+                        .get("sourceGroupKey")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim()
+                        .to_ascii_lowercase();
+                    if !norm_group_key.is_empty() && existing_group == norm_group_key {
+                        had_same_group_master = true;
+                    }
+                    // 仅允许替换未置顶条目，或用户显式点选发起再标注的 source_clipboard_id
+                    if !pinned || is_explicit_source {
+                        let note = val
+                            .get("note")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        let group_id = val
+                            .get("groupId")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        if primary_old_meta.is_none() || is_explicit_source {
+                            primary_old_meta = Some((cid, note, group_id, pinned));
+                        }
+                        if existing_group != norm_group_key || norm_group_key.is_empty() {
+                            legacy_cleanup_ids.push(cid);
+                        }
+                    }
+                };
+
+                if let Some(src_id) = req.source_clipboard_id {
+                    probe_candidate(src_id, true);
+                }
+                for &fid in req.fallback_same_base_ids {
+                    probe_candidate(fid, false);
+                }
+
+                // 若未通过候选 ID 命中，检查底层 store 是否已有同 norm_group_key 活跃条目
+                if !had_same_group_master && !norm_group_key.is_empty() {
+                    let qraw = store.query_json_with_options("", "image", "", 5000, 0, false);
+                    if let Ok(qval) = serde_json::from_str::<Value>(&qraw)
+                        && let Some(arr) = qval.get("items").and_then(Value::as_array)
+                    {
+                        had_same_group_master = arr.iter().any(|it| {
+                            it.get("sourceGroupKey")
+                                .and_then(Value::as_str)
+                                .is_some_and(|k| k.eq_ignore_ascii_case(&norm_group_key))
+                        });
+                    }
+                }
+            }
+
+            let new_id = store.add_item_with_group(
+                ClipKind::Image as u8,
+                "",
+                &rel_name,
+                req.width,
+                req.height,
+                &hash,
+                req.source_app,
+                req.png_bytes.len() as u64,
+                s.max_items,
+                s.max_days,
+                "",
+                "",
+                &norm_group_key,
+                replace_same_group,
+            );
+
+            let mut removed_dups = 0usize;
+            if new_id != 0 && replace_same_group {
+                if let Some((old_id, old_note, old_group_id, old_pinned)) = primary_old_meta
+                    && old_id != new_id
+                {
+                    let cur_item = store
+                        .get_item_json(new_id)
+                        .and_then(|r| serde_json::from_str::<Value>(&r).ok());
+                    let cur_note_empty = cur_item
+                        .as_ref()
+                        .and_then(|v| v.get("note").and_then(Value::as_str))
+                        .map(|s| s.trim().is_empty())
+                        .unwrap_or(true);
+                    if !old_note.is_empty() && cur_note_empty {
+                        let _ = store.set_item_note(new_id, &old_note);
+                    }
+                    let cur_group_empty = cur_item
+                        .as_ref()
+                        .and_then(|v| v.get("groupId").and_then(Value::as_str))
+                        .map(|s| s.trim().is_empty())
+                        .unwrap_or(true);
+                    if !old_group_id.is_empty() && cur_group_empty {
+                        let _ = store.set_items_group(&[new_id], &old_group_id);
+                    }
+                    let cur_pinned = cur_item
+                        .as_ref()
+                        .and_then(|v| v.get("pinned").and_then(Value::as_bool))
+                        .unwrap_or(false);
+                    if old_pinned && !cur_pinned && req.source_clipboard_id == Some(old_id) {
+                        let _ = store.toggle_pin(new_id);
+                    }
+                }
+
+                // 彻底清理无 sourceGroupKey 的冗余同底图旧条（先删除再从回收站清除，0 残留重复条且不污染回收站）
+                let to_purge: Vec<u64> = legacy_cleanup_ids
+                    .into_iter()
+                    .filter(|&cid| cid != new_id)
+                    .collect();
+                for old_id in to_purge {
+                    if store.delete_item(old_id) {
+                        let _ = store.purge_trash_items(&[old_id]);
+                        removed_dups += 1;
+                    }
+                }
+            }
+
+            let replaced = replace_same_group && (had_same_group_master || removed_dups > 0);
+            (new_id, replaced, removed_dups)
+        };
+
+        if item_id != 0 {
+            if self.paste_queue.is_recording_fast() {
+                self.paste_queue.append_item(PasteQueueItem {
+                    history_id: item_id,
+                    kind: "image".to_string(),
+                    preview: format!("Image {}x{}", req.width, req.height),
+                    image_width: req.width,
+                    image_height: req.height,
+                    ..Default::default()
+                });
+            }
+            self.event_bus.publish(&ClipboardHistoryChangedEvent {
+                reason: if replaced_existing {
+                    "reannotate_replace_base".to_string()
+                } else {
+                    "ingest_image".to_string()
+                },
+                item_id: Some(item_id),
+            });
+        }
+
+        ReannotatedImageIngestResult {
+            item_id,
+            replaced_existing,
+            removed_duplicate_count,
+        }
     }
 
     fn write_optional_side_blob(&self, bytes: Option<&[u8]>, ext: &str) -> String {

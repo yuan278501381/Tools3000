@@ -157,10 +157,23 @@ impl ClipboardImageHandleCache {
         Some(handle)
     }
 
+    #[allow(dead_code)]
     pub fn get_preview_for_item(&self, item_id: u64) -> Option<Arc<RenderImage>> {
         self.preview
             .as_ref()
             .filter(|(id, _, _)| *id == item_id)
+            .map(|(_, _, e)| Arc::clone(&e.handle))
+    }
+
+    /// 精确匹配 `(item_id, file_name)` 的详情大图句柄，防止 `replace_base` 原地替换图片后短暂命中旧图缓存。
+    pub fn get_preview_for_item_file(
+        &self,
+        item_id: u64,
+        file_name: &str,
+    ) -> Option<Arc<RenderImage>> {
+        self.preview
+            .as_ref()
+            .filter(|(id, key, _)| *id == item_id && key.file_name == file_name)
             .map(|(_, _, e)| Arc::clone(&e.handle))
     }
 
@@ -288,6 +301,8 @@ mod tests {
         };
         assert!(cache.get_or_build_preview(99, &pkey, &bmp).is_some());
         assert!(cache.get_preview_for_item(99).is_some());
+        assert!(cache.get_preview_for_item_file(99, "hero.png").is_some());
+        assert!(cache.get_preview_for_item_file(99, "hero_v2.png").is_none());
 
         cache.trim_tiered(true, None);
         assert!(cache.get_preview_for_item(99).is_none());

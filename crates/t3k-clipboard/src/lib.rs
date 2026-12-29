@@ -16,7 +16,10 @@ pub mod policy;
 pub mod session;
 
 pub use events::{ClipboardHistoryChangedEvent, ClipboardImagesDeletedEvent};
-pub use manager::{ClipboardHostHooks, ClipboardManager, ClipboardModule, ClipboardSettings};
+pub use manager::{
+    ClipboardHostHooks, ClipboardManager, ClipboardModule, ClipboardSettings,
+    ReannotatedImageIngestRequest, ReannotatedImageIngestResult,
+};
 pub use paste_queue::{
     AutoFillStep, PasteQueueEngine, PasteQueueItem, PasteQueueSnapshot, make_single_line_preview,
     snapshot_to_json, split_non_empty_lines,
@@ -455,6 +458,78 @@ mod tests {
         assert_ne!(rich_id, 0);
         let item = mgr.get_item_json(rich_id).unwrap();
         assert_eq!(item["text"], "<b>Hello</b>");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reannotated_image_replace_base_replaces_legacy_and_same_group_without_duplicates() {
+        let dir = unique_temp_dir("reannotate_replace");
+        let bus = Arc::new(EventBus::new());
+        let mgr = ClipboardManager::open(dir.clone(), Arc::clone(&bus));
+
+        // 1. 模拟外部复制进来的普通图片（无 sourceGroupKey），附带备注
+        let png_orig = b"\x89PNG\r\n\x1a\nORIGINAL_CLEAN_IMAGE_V0".to_vec();
+        let orig_id = mgr.ingest_image_png(&png_orig, 200, 120, "chrome.exe", "", None);
+        assert!(orig_id > 0);
+        assert!(mgr.set_item_note(orig_id, "重要标注底图"));
+
+        // 2. replace_base 首次再标注：按 source_clipboard_id 替换无 groupKey 旧条，不产生重复、保留备注、不污染回收站
+        let png_v1 = b"\x89PNG\r\n\x1a\nREANNOTATED_IMAGE_V1".to_vec();
+        let res1 = mgr.ingest_reannotated_image_png(ReannotatedImageIngestRequest {
+            png_bytes: &png_v1,
+            width: 220,
+            height: 140,
+            source_app: "Tools3000.exe",
+            base_group_key: "base_pixel_sha256_abc123",
+            source_clipboard_id: Some(orig_id),
+            fallback_same_base_ids: &[],
+            policy: SameBaseImagePolicy::ReplaceBase,
+        });
+        assert!(res1.item_id > 0);
+        assert!(res1.replaced_existing);
+        assert_eq!(mgr.query_items_json("", "image", "", 20, 0, false)["total"], 1);
+        assert_eq!(mgr.query_trash_json("", 0, 20)["total"], 0);
+        let item_v1 = mgr.get_item_json(res1.item_id).expect("v1 item exists");
+        assert_eq!(item_v1["note"], "重要标注底图");
+        assert_eq!(item_v1["imageWidth"], 220);
+        assert_eq!(item_v1["sourceGroupKey"], "base_pixel_sha256_abc123");
+
+        // 3. replace_base 二次再标注：直接按 base_group_key 原地复用同一 ID 更新图片与尺寸
+        let png_v2 = b"\x89PNG\r\n\x1a\nREANNOTATED_IMAGE_V2_EXPANDED".to_vec();
+        let res2 = mgr.ingest_reannotated_image_png(ReannotatedImageIngestRequest {
+            png_bytes: &png_v2,
+            width: 260,
+            height: 180,
+            source_app: "Tools3000.exe",
+            base_group_key: "base_pixel_sha256_abc123",
+            source_clipboard_id: Some(res1.item_id),
+            fallback_same_base_ids: &[],
+            policy: SameBaseImagePolicy::ReplaceBase,
+        });
+        assert_eq!(res2.item_id, res1.item_id);
+        assert!(res2.replaced_existing);
+        assert_eq!(mgr.query_items_json("", "image", "", 20, 0, false)["total"], 1);
+        let item_v2 = mgr.get_item_json(res2.item_id).expect("v2 item exists");
+        assert_eq!(item_v2["note"], "重要标注底图");
+        assert_eq!(item_v2["imageWidth"], 260);
+        assert_ne!(item_v2["imageFile"], item_v1["imageFile"]);
+
+        // 4. append 模式：正常新增一条，总数变为 2
+        let png_v3 = b"\x89PNG\r\n\x1a\nREANNOTATED_IMAGE_V3_APPEND".to_vec();
+        let res3 = mgr.ingest_reannotated_image_png(ReannotatedImageIngestRequest {
+            png_bytes: &png_v3,
+            width: 300,
+            height: 200,
+            source_app: "Tools3000.exe",
+            base_group_key: "base_pixel_sha256_abc123",
+            source_clipboard_id: Some(res2.item_id),
+            fallback_same_base_ids: &[],
+            policy: SameBaseImagePolicy::Append,
+        });
+        assert_ne!(res3.item_id, res2.item_id);
+        assert!(!res3.replaced_existing);
+        assert_eq!(mgr.query_items_json("", "image", "", 20, 0, false)["total"], 2);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

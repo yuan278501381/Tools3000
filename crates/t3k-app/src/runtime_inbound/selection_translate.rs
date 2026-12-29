@@ -421,6 +421,12 @@ pub(crate) fn sync_overlay_tool_settings_from_config(coord: &P1RuntimeCoordinato
         ),
         OutboundPriority::ControlHigh,
     );
+    // 同步 /capture 工具栏、标注偏好、美壳、十字参考线与快捷键配置至活跃 P3 OverlayHost
+    let _ = super::capture_sync::broadcast_capture_toolbar_config_to_overlay(
+        cfg,
+        coord.registry(),
+        None,
+    );
 }
 
 /// 单独推送合并后的 `/windowManager` 配置至活跃 P3 OverlayHost。
