@@ -957,6 +957,130 @@ impl QuickLookNativeHost {
         self.video_host.is_owned_by_host(hwnd) || self.preview_host.is_owned_by_host(hwnd)
     }
 
+    /// 统一分派 `quicklook.*` 全部控制与原生宿主 RPC 命令（供 `ipc_dispatch.rs` 单入口接入）。
+    pub fn handle_ipc_dispatch(
+        &mut self,
+        method: &str,
+        payload: &serde_json::Value,
+        work: RectI,
+    ) -> Option<serde_json::Value> {
+        let parse_opt_rect = |v: Option<&serde_json::Value>| -> Option<RectI> {
+            let r = v?;
+            let left = r.get("left").or_else(|| r.get("x")).and_then(serde_json::Value::as_i64)? as i32;
+            let top = r.get("top").or_else(|| r.get("y")).and_then(serde_json::Value::as_i64)? as i32;
+            let right = if let Some(rt) = r.get("right").and_then(serde_json::Value::as_i64) {
+                rt as i32
+            } else {
+                left + (r.get("width").or_else(|| r.get("w")).and_then(serde_json::Value::as_i64)? as i32).max(1)
+            };
+            let bottom = if let Some(bt) = r.get("bottom").and_then(serde_json::Value::as_i64) {
+                bt as i32
+            } else {
+                top + (r.get("height").or_else(|| r.get("h")).and_then(serde_json::Value::as_i64)? as i32).max(1)
+            };
+            let rc = RectI::new(left, top, right, bottom);
+            rc.is_valid().then_some(rc)
+        };
+        let norm = method.strip_prefix("quicklook.").unwrap_or(method);
+        match norm {
+            "open" => {
+                let path = payload.get("path").and_then(serde_json::Value::as_str).unwrap_or("");
+                let w = payload.get("width").and_then(serde_json::Value::as_i64).unwrap_or(800) as i32;
+                let h = payload.get("height").and_then(serde_json::Value::as_i64).unwrap_or(600) as i32;
+                let duration_ms = payload.get("durationMs").and_then(serde_json::Value::as_u64).unwrap_or(0);
+                self.video_duration_ms = duration_ms;
+                self.video_position_ms = 0;
+                self.video_playing = false;
+                self.open_with_safe_path_probe_async(path, work, w, h);
+                None
+            }
+            "close" => {
+                self.close();
+                None
+            }
+            "videoPlay" => {
+                self.set_video_playing(true);
+                None
+            }
+            "videoPause" => {
+                self.set_video_playing(false);
+                None
+            }
+            "setOfficeViewModeForHwnd" => {
+                let owner_hwnd = payload
+                    .get("ownerHwnd")
+                    .or_else(|| payload.get("hwnd"))
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(0) as usize;
+                let path = payload.get("path").and_then(serde_json::Value::as_str).unwrap_or("");
+                let native = payload
+                    .get("native")
+                    .or_else(|| payload.get("enabled"))
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(true);
+                let rect = parse_opt_rect(payload.get("rect"));
+                Some(self.set_office_view_mode_for_hwnd(owner_hwnd, path, native, rect))
+            }
+            "syncNativeHostRect" => {
+                let owner_hwnd = payload
+                    .get("ownerHwnd")
+                    .or_else(|| payload.get("hwnd"))
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(0) as usize;
+                let rect = parse_opt_rect(payload.get("rect"))
+                    .unwrap_or_else(|| RectI::from_xywh(0, 0, 800, 600));
+                let visible = payload.get("visible").and_then(serde_json::Value::as_bool).unwrap_or(true);
+                self.sync_native_host_rect(owner_hwnd, rect, visible);
+                None
+            }
+            "videoStart" => {
+                let path = payload.get("path").and_then(serde_json::Value::as_str).unwrap_or("");
+                let owner_hwnd = payload
+                    .get("ownerHwnd")
+                    .or_else(|| payload.get("hwnd"))
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(0) as usize;
+                if owner_hwnd != 0 {
+                    let w = payload.get("width").and_then(serde_json::Value::as_i64).unwrap_or(800) as i32;
+                    let h = payload.get("height").and_then(serde_json::Value::as_i64).unwrap_or(600) as i32;
+                    let rect = parse_opt_rect(payload.get("rect"))
+                        .unwrap_or_else(|| RectI::from_xywh(0, 0, w, h));
+                    let auto_play = payload.get("autoPlay").and_then(serde_json::Value::as_bool).unwrap_or(true);
+                    let volume_pct = payload.get("volumePct").and_then(serde_json::Value::as_u64).unwrap_or(100) as u32;
+                    let muted = payload.get("muted").and_then(serde_json::Value::as_bool).unwrap_or(false);
+                    Some(self.start_native_video_for_hwnd(owner_hwnd, path, rect, auto_play, volume_pct, muted))
+                } else {
+                    let w = payload.get("width").and_then(serde_json::Value::as_i64).unwrap_or(800) as i32;
+                    let h = payload.get("height").and_then(serde_json::Value::as_i64).unwrap_or(600) as i32;
+                    let duration_ms = payload.get("durationMs").and_then(serde_json::Value::as_u64).unwrap_or(0);
+                    self.video_duration_ms = duration_ms;
+                    self.video_position_ms = 0;
+                    self.video_playing = false;
+                    self.open_with_safe_path_probe_async(path, work, w, h);
+                    None
+                }
+            }
+            "videoControl" => {
+                let action = payload.get("action").and_then(serde_json::Value::as_str).unwrap_or("");
+                self.apply_video_control(action, payload);
+                None
+            }
+            "openExternal" => {
+                let path = payload.get("path").and_then(serde_json::Value::as_str).unwrap_or("");
+                let target = if path.is_empty() {
+                    self.current_path.clone()
+                } else {
+                    path.to_string()
+                };
+                if !target.is_empty() {
+                    let _ = self.request_worker_shell_open(&target);
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
     /// 周期性轮询看门狗与视频播放进度（供主消息循环空闲 tick 调用）。
     pub fn poll_native_hosts(&mut self) {
         let _ = self.video_host.poll_watchdog();

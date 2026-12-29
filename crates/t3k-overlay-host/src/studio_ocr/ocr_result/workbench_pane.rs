@@ -506,7 +506,7 @@ pub fn active_caret_client_pos(win: &OcrResultWindow, pane: FloatRect) -> Option
         }
     })
     .flatten();
-    pos.or_else(|| Some((text_left as i32, text_y as i32, (font_px + 4.0) as i32)))
+    pos.or(Some((text_left as i32, text_y as i32, (font_px + 4.0) as i32)))
 }
 
 fn row_font_px(s: f32) -> f32 {

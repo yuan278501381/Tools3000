@@ -14,7 +14,6 @@ use t3k_capture_markup::MarkupSidecarStore;
 use t3k_capture_record::{RecordScopeMode, RecordState};
 use t3k_capture_scroll::CollageLayoutMode;
 use t3k_config::ConfigStore;
-use t3k_dialog::DialogMode;
 use t3k_gesture::{HotZone, TrackPoint};
 use t3k_graphics::{ImageBuf, PixelFormat, RectI};
 use t3k_keycast::KeycastRect;
@@ -22,7 +21,6 @@ use t3k_logging::t3k_warn;
 use t3k_ocr::types::{OcrPageExtraction, OcrResult};
 use t3k_ocr::ui::result_window::{OcrInPlaceStyle, OcrViewMode};
 use t3k_overlays::{AnnotatorTool, PasteQueueSnapshot};
-use t3k_system::safe_path::{PathMediaClass, ProbeStatus, SafePathProbeResult};
 use tools3000_ipc_client::HostEnvelope;
 
 use crate::capture::collage_editor::{CollageEditorWindow, decode_image_file_wic};
@@ -131,6 +129,7 @@ pub enum OverlayUiCommand {
     OcrHideTransient,
     ShowToast { text: String },
     PasteQueueShow { snapshot: PasteQueueSnapshot },
+    PasteQueueUpdateJson { payload: Value },
     PasteQueueHide,
     ShortcutHintShow { combo: String, desc: String },
     MarqueeShow { rect: RectI, label: String },
@@ -163,17 +162,16 @@ pub enum OverlayUiCommand {
     HotZonePulse,
     HotZoneHide,
     DialogRibbonShow {
-        hwnd: usize,
-        rect: RectI,
-        mode: DialogMode,
-        pos: String,
-        current_folder: String,
-        explorer_folders: Vec<String>,
-        favorite_folders: Vec<String>,
-        recent_folders: Vec<String>,
+        payload: Value,
     },
     DialogRibbonHide,
-    TranslateShowPopup { source: String, translated: String, x: i32, y: i32 },
+    TranslateShowPopup {
+        source: String,
+        translated: String,
+        zh_convert_dir: String,
+        x: i32,
+        y: i32,
+    },
     TranslateSelectionOrb { text: String, x: i32, y: i32 },
     TranslateHideOrb,
     TranslateTogglePin,
@@ -191,11 +189,12 @@ pub enum OverlayUiCommand {
     FileLocksmithClose,
     WindowStartPick,
     WindowCancelPick,
-    QuickLookOpen { path: String, w: i32, h: i32, duration_ms: u64 },
-    QuickLookOpenExternal { path: String },
-    QuickLookClose,
-    QuickLookVideoPlay { playing: bool },
-    QuickLookVideoControl { action: String, payload: Value },
+    QuickLookDispatch {
+        rpc_id: u64,
+        trace_id: Option<String>,
+        method: String,
+        payload: Value,
+    },
     WindowManagerDispatch { method: String, payload: Value },
 }
 
@@ -279,10 +278,12 @@ fn parse_optional_ltrb_or_xywh_rect(v: Option<&Value>) -> Option<RectI> {
     rect.is_valid().then_some(rect)
 }
 
+#[allow(dead_code)]
 fn parse_ltrb_or_xywh_rect(v: Option<&Value>, fallback: RectI) -> RectI {
     parse_optional_ltrb_or_xywh_rect(v).unwrap_or(fallback)
 }
 
+#[allow(dead_code)]
 fn parse_string_vec(v: Option<&Value>) -> Vec<String> {
     v.and_then(Value::as_array)
         .map(|arr| {
@@ -677,8 +678,9 @@ pub fn dispatch_host_command(env: &HostEnvelope) {
             }
         }
         ("pasteQueue", "show" | "update") | (_, "pasteQueue.show" | "pasteQueue.update") => {
-            let snap: PasteQueueSnapshot = serde_json::from_value(payload.clone()).unwrap_or_default();
-            push_ui_command(OverlayUiCommand::PasteQueueShow { snapshot: snap });
+            push_ui_command(OverlayUiCommand::PasteQueueUpdateJson {
+                payload: payload.clone(),
+            });
         }
         ("pasteQueue", "hide") | (_, "pasteQueue.hide") => push_ui_command(OverlayUiCommand::PasteQueueHide),
 
@@ -966,32 +968,8 @@ pub fn dispatch_host_command(env: &HostEnvelope) {
         ("gesture", "hotZoneHide") | (_, "gesture.hotZoneHide") => push_ui_command(OverlayUiCommand::HotZoneHide),
 
         ("dialog", "showRibbon") | (_, "dialog.showRibbon") => {
-            let hwnd = payload.get("hwnd").and_then(|v| v.as_u64()).unwrap_or(1) as usize;
-            let rect = parse_rect(payload.get("rect"), RectI::new(200, 160, 960, 680));
-            let mode = match payload.get("mode").and_then(|v| v.as_str()) {
-                Some("save") => DialogMode::SaveFile,
-                Some("folder") => DialogMode::PickFolder,
-                _ => DialogMode::OpenFile,
-            };
-            let pos = payload.get("position").and_then(|v| v.as_str()).unwrap_or("top").to_string();
-            let current_folder = payload
-                .get("currentFolder")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .trim()
-                .to_string();
-            let explorer_folders = parse_string_vec(payload.get("explorerFolders"));
-            let favorite_folders = parse_string_vec(payload.get("favoriteFolders"));
-            let recent_folders = parse_string_vec(payload.get("recentFolders"));
             push_ui_command(OverlayUiCommand::DialogRibbonShow {
-                hwnd,
-                rect,
-                mode,
-                pos,
-                current_folder,
-                explorer_folders,
-                favorite_folders,
-                recent_folders,
+                payload: payload.clone(),
             });
         }
         ("dialog", "hideRibbon") | (_, "dialog.hideRibbon") => push_ui_command(OverlayUiCommand::DialogRibbonHide),
@@ -1005,6 +983,12 @@ pub fn dispatch_host_command(env: &HostEnvelope) {
                 .to_string();
             let translated = payload
                 .get("translatedText")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let zh_convert_dir = payload
+                .get("zhConvertDirection")
+                .or_else(|| payload.get("direction"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string();
@@ -1022,6 +1006,7 @@ pub fn dispatch_host_command(env: &HostEnvelope) {
             push_ui_command(OverlayUiCommand::TranslateShowPopup {
                 source,
                 translated,
+                zh_convert_dir,
                 x,
                 y,
             });
@@ -1091,47 +1076,25 @@ pub fn dispatch_host_command(env: &HostEnvelope) {
             });
         }
 
-        ("quicklook", "open") | (_, "quicklook.open") => {
-            let path = payload.get("path").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let w = payload.get("width").and_then(|v| v.as_i64()).unwrap_or(800) as i32;
-            let h = payload.get("height").and_then(|v| v.as_i64()).unwrap_or(600) as i32;
-            let duration_ms = payload.get("durationMs").and_then(|v| v.as_u64()).unwrap_or(0);
-            push_ui_command(OverlayUiCommand::QuickLookOpen {
-                path,
-                w,
-                h,
-                duration_ms,
-            });
-        }
-        ("quicklook", "close") | (_, "quicklook.close") => push_ui_command(OverlayUiCommand::QuickLookClose),
-        ("quicklook", "videoPlay") | (_, "quicklook.videoPlay") => {
-            push_ui_command(OverlayUiCommand::QuickLookVideoPlay { playing: true });
-        }
-        ("quicklook", "videoPause") | (_, "quicklook.videoPause") => {
-            push_ui_command(OverlayUiCommand::QuickLookVideoPlay { playing: false });
-        }
-        ("quicklook", "videoStart") | (_, "quicklook.videoStart") => {
-            let path = payload.get("path").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let w = payload.get("width").and_then(|v| v.as_i64()).unwrap_or(800) as i32;
-            let h = payload.get("height").and_then(|v| v.as_i64()).unwrap_or(600) as i32;
-            let duration_ms = payload.get("durationMs").and_then(|v| v.as_u64()).unwrap_or(10_000);
-            push_ui_command(OverlayUiCommand::QuickLookOpen {
-                path,
-                w,
-                h,
-                duration_ms,
-            });
-        }
-        ("quicklook", "videoControl") | (_, "quicklook.videoControl") => {
-            let action = payload.get("action").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            push_ui_command(OverlayUiCommand::QuickLookVideoControl {
-                action,
+        ("quicklook", _)
+        | (
+            _,
+            "quicklook.open"
+                | "quicklook.close"
+                | "quicklook.videoPlay"
+                | "quicklook.videoPause"
+                | "quicklook.setOfficeViewModeForHwnd"
+                | "quicklook.syncNativeHostRect"
+                | "quicklook.videoStart"
+                | "quicklook.videoControl"
+                | "quicklook.openExternal",
+        ) => {
+            push_ui_command(OverlayUiCommand::QuickLookDispatch {
+                rpc_id: env.id,
+                trace_id: env.trace_id.clone(),
+                method: method.to_string(),
                 payload: payload.clone(),
             });
-        }
-        ("quicklook", "openExternal") | (_, "quicklook.openExternal") => {
-            let path = payload.get("path").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            push_ui_command(OverlayUiCommand::QuickLookOpenExternal { path });
         }
         _ => {}
     }
@@ -1207,13 +1170,32 @@ fn dispatch_named_hotkey_from_host(name: &str, payload: &Value) {
                 .and_then(|v| v.as_i64())
                 .map(|v| v as i32)
                 .unwrap_or(cursor_pt.y);
+            let src = payload
+                .get("sourceText")
+                .or_else(|| payload.get("text"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let translated = payload
+                .get("translatedText")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let zh_convert_dir = payload
+                .get("zhConvertDirection")
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+                .unwrap_or_else(|| {
+                    if name == "QuickTranslateZhConvert" {
+                        "auto".to_string()
+                    } else {
+                        String::new()
+                    }
+                });
             push_ui_command(OverlayUiCommand::TranslateShowPopup {
-                source: payload
-                    .get("text")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("Translate")
-                    .to_string(),
-                translated: String::new(),
+                source: src,
+                translated,
+                zh_convert_dir,
                 x,
                 y,
             });
@@ -1282,11 +1264,25 @@ pub fn process_ui_command_on_main_thread(cmd: OverlayUiCommand) {
     let work = query_primary_work_area();
     match cmd {
         OverlayUiCommand::ShowCaptureOverlay { is_recording, is_ocr } => {
+            if let Ok(mut t) = global_toast_overlay().lock() {
+                t.set_capture_active(true);
+            }
+            if let Ok(mut pq) = global_paste_queue_overlay().lock() {
+                pq.set_capture_active(true);
+            }
             if let Err(err) = show_capture_overlay_live_for_role(is_recording, is_ocr) {
                 t3k_warn!("P3 Overlay display failed: {err}");
             }
         }
-        OverlayUiCommand::CancelCaptureOverlay => hide_capture_overlay_live(),
+        OverlayUiCommand::CancelCaptureOverlay => {
+            hide_capture_overlay_live();
+            if let Ok(mut t) = global_toast_overlay().lock() {
+                t.set_capture_active(false);
+            }
+            if let Ok(mut pq) = global_paste_queue_overlay().lock() {
+                pq.set_capture_active(false);
+            }
+        }
         OverlayUiCommand::CaptureSwitchToRecord => {
             let _ = switch_capture_to_recording_live();
         }
@@ -1573,6 +1569,11 @@ pub fn process_ui_command_on_main_thread(cmd: OverlayUiCommand) {
                 g.update_and_show(snapshot, work);
             }
         }
+        OverlayUiCommand::PasteQueueUpdateJson { payload } => {
+            if let Ok(mut g) = global_paste_queue_overlay().lock() {
+                g.update_and_show_from_json(&payload, work);
+            }
+        }
         OverlayUiCommand::PasteQueueHide => {
             if let Ok(mut g) = global_paste_queue_overlay().lock() {
                 g.hide();
@@ -1770,19 +1771,9 @@ pub fn process_ui_command_on_main_thread(cmd: OverlayUiCommand) {
                 g.hide();
             }
         }
-        OverlayUiCommand::DialogRibbonShow {
-            hwnd,
-            rect,
-            mode,
-            pos,
-            current_folder,
-            explorer_folders,
-            favorite_folders,
-            recent_folders,
-        } => {
+        OverlayUiCommand::DialogRibbonShow { payload } => {
             if let Ok(mut g) = global_dialog_ribbon().lock() {
-                g.set_folders(current_folder, explorer_folders, favorite_folders, recent_folders);
-                g.attach_and_show(hwnd, rect, work, mode, &pos);
+                g.apply_show_ribbon_payload(&payload, work);
             }
         }
         OverlayUiCommand::DialogRibbonHide => {
@@ -1790,11 +1781,20 @@ pub fn process_ui_command_on_main_thread(cmd: OverlayUiCommand) {
                 g.hide();
             }
         }
-        OverlayUiCommand::TranslateShowPopup { source, translated, x, y } => {
+        OverlayUiCommand::TranslateShowPopup {
+            source,
+            translated,
+            zh_convert_dir,
+            x,
+            y,
+        } => {
             if let Ok(mut g) = global_quick_translate_popup().lock() {
-                g.show_at_cursor(&source, (x, y), work);
-                if !translated.is_empty() {
-                    g.apply_translation(translated);
+                if !zh_convert_dir.trim().is_empty() {
+                    g.show_zh_convert_at_cursor(&source, &zh_convert_dir, (x, y), work);
+                } else if !translated.is_empty() {
+                    g.show_pretranslated_at_cursor(&source, &translated, (x, y), work);
+                } else {
+                    g.show_at_cursor(&source, (x, y), work);
                 }
             }
         }
@@ -1825,29 +1825,7 @@ pub fn process_ui_command_on_main_thread(cmd: OverlayUiCommand) {
         }
         OverlayUiCommand::ClipboardHoverPreviewShow { payload } => {
             if let Ok(mut g) = global_clipboard_hover_preview().lock() {
-                let item_val = payload.get("item").unwrap_or(&payload);
-                let popup_rect = parse_ltrb_or_xywh_rect(
-                    payload.get("popupRect"),
-                    RectI::from_xywh(work.left + 80, work.top + 80, 420, 560),
-                );
-                let work_area = parse_ltrb_or_xywh_rect(payload.get("workArea"), work);
-                let anchor_y_px = payload
-                    .get("anchorYPx")
-                    .and_then(Value::as_i64)
-                    .map(|v| v as i32)
-                    .unwrap_or_else(|| {
-                        let dip = payload
-                            .get("anchorYDip")
-                            .and_then(Value::as_f64)
-                            .unwrap_or(96.0);
-                        let scale = payload
-                            .get("dpiScale")
-                            .and_then(Value::as_f64)
-                            .unwrap_or(1.0)
-                            .clamp(0.75, 4.0);
-                        popup_rect.top + (dip * scale).round() as i32
-                    });
-                g.show_from_json(item_val, popup_rect, anchor_y_px, work_area);
+                g.show_from_payload(&payload, work);
             }
         }
         OverlayUiCommand::ClipboardHoverPreviewReady {
@@ -1887,47 +1865,29 @@ pub fn process_ui_command_on_main_thread(cmd: OverlayUiCommand) {
                 g.cancel_or_finish();
             }
         }
-        OverlayUiCommand::QuickLookOpen { path, w, h, duration_ms } => {
-            if let Ok(mut g) = global_quicklook_host().lock() {
-                let probe = SafePathProbeResult {
-                    status: ProbeStatus::Ok,
-                    attributes: 0,
-                    media_class: PathMediaClass::LocalFixed,
-                    resolved_path: path.clone(),
-                    is_directory: false,
-                    is_cloud_placeholder: false,
-                    from_circuit_breaker: false,
-                    used_elevated_unc_fallback: false,
-                    win32_error: 0,
-                    file_size: 0,
+        OverlayUiCommand::QuickLookDispatch {
+            rpc_id,
+            trace_id,
+            method,
+            payload,
+        } => {
+            let resp_opt = global_quicklook_host()
+                .lock()
+                .ok()
+                .and_then(|mut g| g.handle_ipc_dispatch(&method, &payload, work));
+            if rpc_id != 0
+                && let Some(resp_payload) = resp_opt
+            {
+                let norm = method.strip_prefix("quicklook.").unwrap_or(&method);
+                let resp = HostEnvelope {
+                    kind: "rpc_resp".to_string(),
+                    id: rpc_id,
+                    target: "quicklook".to_string(),
+                    method: norm.to_string(),
+                    payload: resp_payload,
+                    trace_id,
                 };
-                g.video_duration_ms = duration_ms;
-                g.video_position_ms = 0;
-                g.video_playing = duration_ms > 0;
-                g.open_from_safe_probe(&path, &probe, work, w, h);
-            }
-        }
-        OverlayUiCommand::QuickLookOpenExternal { path } => {
-            if let Ok(g) = global_quicklook_host().lock() {
-                let target = if path.is_empty() { &g.current_path } else { &path };
-                if !target.is_empty() {
-                    let _ = g.request_worker_shell_open(target);
-                }
-            }
-        }
-        OverlayUiCommand::QuickLookClose => {
-            if let Ok(mut g) = global_quicklook_host().lock() {
-                g.close();
-            }
-        }
-        OverlayUiCommand::QuickLookVideoPlay { playing } => {
-            if let Ok(mut g) = global_quicklook_host().lock() {
-                g.set_video_playing(playing);
-            }
-        }
-        OverlayUiCommand::QuickLookVideoControl { action, payload } => {
-            if let Ok(mut g) = global_quicklook_host().lock() {
-                g.apply_video_control(&action, &payload);
+                let _ = OverlayIpcClient::global().send_raw_envelope(&resp);
             }
         }
         OverlayUiCommand::WindowManagerDispatch { method, payload } => {

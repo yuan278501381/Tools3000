@@ -414,6 +414,7 @@ impl MouseShakeTracker {
         *self = Self::default();
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn feed(
         &mut self,
         x: i32,

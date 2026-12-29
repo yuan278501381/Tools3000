@@ -188,6 +188,7 @@ fn v2(x: f32, y: f32) -> Vector2 {
 
 /// 零掉帧大半径圆环绘制器（1:1 对照 `main:drawSafeCircleStroke`）：
 /// 半径 <= 1200px 直走原生 `DrawEllipse`，超出后切换 128 段视口裁剪直线逼近，规避 D2D CPU 剖分悬崖。
+#[allow(clippy::too_many_arguments)]
 fn draw_safe_circle_stroke(
     rt: &ID2D1RenderTarget,
     cx: f32,

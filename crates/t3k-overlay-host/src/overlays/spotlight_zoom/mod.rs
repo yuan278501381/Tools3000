@@ -625,6 +625,7 @@ impl SpotlightZoomHostOverlay {
     }
 
     /// 构造纯函数 D2D 聚光灯场景描述（向后兼容旧版 `SpotlightRenderScene` 签名）。
+    #[allow(dead_code)]
     pub fn build_spotlight_scene(&self, now_ms: u64) -> SpotlightRenderScene {
         let rect = if self.last_render_bounds.is_valid() {
             RectI::new(

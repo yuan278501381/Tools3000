@@ -709,7 +709,7 @@ fn draw_outlined_text_layout(
     }
     // 高反差 8 向双层轮廓外描边 + 轻投影（1:1 对齐高可读外描边需求，浅色字落白底/深色字落黑底均清晰锐利）
     let stroke_r = (1.35 * dpi).clamp(1.0, 2.6);
-    let diag = stroke_r * 0.7071;
+    let diag = stroke_r * std::f32::consts::FRAC_1_SQRT_2;
     let ring_col = outline_color.with_alpha(0.88);
     let offsets = [
         (-stroke_r, 0.0),

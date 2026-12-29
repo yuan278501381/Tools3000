@@ -890,9 +890,11 @@ impl HotZoneIndicatorOverlay {
     }
 }
 
+#[allow(dead_code)]
 static GESTURE_TRAIL: OnceLock<Mutex<GestureTrailOverlay>> = OnceLock::new();
 static HOT_ZONE_IND: OnceLock<Mutex<HotZoneIndicatorOverlay>> = OnceLock::new();
 
+#[allow(dead_code)]
 pub fn global_gesture_trail() -> &'static Mutex<GestureTrailOverlay> {
     GESTURE_TRAIL.get_or_init(|| Mutex::new(GestureTrailOverlay::default()))
 }

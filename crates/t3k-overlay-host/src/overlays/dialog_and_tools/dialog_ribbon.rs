@@ -1433,12 +1433,13 @@ pub fn compute_dialog_ribbon_layout(
             }
         }
 
-        // 3. [最近 N ▾] 二级原生下拉菜单胶囊
+        // 3. [最近 N ▾] 二级原生下拉菜单胶囊（为左图标 21 + 右数字角标 20 + 下拉箭 14 留足空间防中文截断）
         let recent_lbl = i18n.tr("最近", "Recent");
         let recent_count = model.recent_folders.len().min(99);
         let badge = (recent_count > 0).then_some(recent_count);
-        let extra = if badge.is_some() { 54.0 * s } else { 36.0 * s };
-        let recent_w = (measure(&recent_lbl) + extra).clamp(68.0 * s, 128.0 * s);
+        let extra = if badge.is_some() { 68.0 * s } else { 44.0 * s };
+        let min_w = if badge.is_some() { 86.0 * s } else { 68.0 * s };
+        let recent_w = (measure(&recent_lbl) + extra).clamp(min_w, 140.0 * s);
         if cursor_x + recent_w <= max_left_x {
             items_ltr.push(RibbonButtonRect {
                 id: RibbonButtonId::RecentFolder(0),

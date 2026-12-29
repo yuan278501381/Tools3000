@@ -10,6 +10,7 @@
 pub mod drawers;
 pub mod export_ui;
 pub mod input;
+mod input_actions;
 pub mod render;
 pub mod timeline;
 pub mod video_decoder;
