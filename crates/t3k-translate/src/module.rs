@@ -177,6 +177,11 @@ impl TranslateService {
             "activeProfileId": s.active_profile_id,
             "profiles": serialize_profiles_for_ui_json(&s.profiles),
             "timeoutMs": s.timeout_ms,
+            "selectionIconEnabled": s.selection_icon_enabled,
+            "selectionIconBlacklist": s.selection_icon_blacklist,
+            "tripleSpaceTranslateEnabled": s.triple_space_translate_enabled,
+            "vlmOcrEnabled": s.vlm_ocr_enabled,
+            "vlmOcrModel": s.vlm_ocr_model,
         })
     }
 
@@ -219,6 +224,54 @@ impl TranslateService {
             }
             if let Some(v) = obj.get("timeoutMs").and_then(Value::as_i64) {
                 next.timeout_ms = v as i32;
+            }
+            if let Some(v) = obj.get("selectionIconEnabled").and_then(Value::as_bool) {
+                next.selection_icon_enabled = v;
+            }
+            if let Some(v) = obj.get("selectionIconBlacklist").and_then(Value::as_str) {
+                next.selection_icon_blacklist = v.to_string();
+            }
+            if let Some(v) = obj.get("tripleSpaceTranslateEnabled").and_then(Value::as_bool) {
+                next.triple_space_translate_enabled = v;
+            }
+            if let Some(v) = obj.get("vlmOcrEnabled").and_then(Value::as_bool) {
+                next.vlm_ocr_enabled = v;
+            }
+            if let Some(v) = obj.get("vlmOcrModel").and_then(Value::as_str) {
+                next.vlm_ocr_model = v.trim().to_string();
+            }
+            if let Some(v) = obj.get("openaiBaseUrl").and_then(Value::as_str) {
+                next.openai_base_url = v.trim().to_string();
+            }
+            if let Some(v) = obj.get("openaiModel").and_then(Value::as_str) {
+                next.openai_model = v.trim().to_string();
+            }
+            if let Some(v) = obj.get("openaiApiKey").and_then(Value::as_str)
+                && !v.trim().is_empty()
+                && !v.contains("****")
+            {
+                next.openai_api_key = v.trim().to_string();
+            }
+            if let Some(v) = obj.get("deeplBaseUrl").and_then(Value::as_str) {
+                next.deepl_base_url = v.trim().to_string();
+            }
+            if let Some(v) = obj.get("deeplApiKey").and_then(Value::as_str)
+                && !v.trim().is_empty()
+                && !v.contains("****")
+            {
+                next.deepl_api_key = v.trim().to_string();
+            }
+            if let Some(v) = obj.get("claudeBaseUrl").and_then(Value::as_str) {
+                next.claude_base_url = v.trim().to_string();
+            }
+            if let Some(v) = obj.get("claudeModel").and_then(Value::as_str) {
+                next.claude_model = v.trim().to_string();
+            }
+            if let Some(v) = obj.get("claudeApiKey").and_then(Value::as_str)
+                && !v.trim().is_empty()
+                && !v.contains("****")
+            {
+                next.claude_api_key = v.trim().to_string();
             }
         }
         self.save_settings(&next)?;

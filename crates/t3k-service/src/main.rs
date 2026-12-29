@@ -30,6 +30,7 @@ use t3k_service::ipc::auth::{is_current_process_local_system, query_current_proc
 use t3k_service::ipc::dispatch::{ServiceRuntimeState, bootstrap_local_volumes};
 use t3k_service::ipc::server::{NamedPipeServerHandle, PipeListenerConfig};
 use t3k_service::lifecycle::compliance::ServiceComplianceSnapshot;
+use t3k_service::lifecycle::daemons::ServiceBackgroundDaemons;
 use t3k_service::lifecycle::memory_policy::{
     COMPAT_PIPE_WORKER_COUNT, compute_main_pipe_worker_count,
 };
@@ -206,6 +207,8 @@ fn run_service_session(
         })
         .ok();
 
+    let daemons = ServiceBackgroundDaemons::start(Arc::clone(&state));
+
     if debug_console {
         let mut buf = [0u8; 1];
         let _ = std::io::stdin().read(&mut buf);
@@ -218,6 +221,8 @@ fn run_service_session(
         }
     }
 
+    state.request_shutdown();
+    daemons.shutdown_and_join();
     state.history_registry.flush_all();
     let _ = state.save_current_snapshot();
     main_server.shutdown_and_join();

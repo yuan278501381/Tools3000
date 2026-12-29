@@ -11,7 +11,6 @@ use serde_json::{Map, Value, json};
 use t3k_extension_sdk::{RpcError, RpcRequest};
 use t3k_hooks::build_emergency_flush_plan;
 use t3k_ipc::resolve_action_code;
-use t3k_system::fs_atomic::atomic_write_str;
 
 use crate::composition::HostCompositionRoot;
 use crate::managed_registry::{ResidentRole, WorkerMode};
@@ -113,6 +112,7 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
 
     let cfg_cw = root.config();
     let sync_cw = root.domain_sync();
+    let coord_cw = root.coordinator();
     root.register_host_fn("windowManager.captureWorkspace", move |req| {
         let name = req
             .payload
@@ -121,12 +121,16 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
             .unwrap_or("Workspace")
             .trim()
             .to_string();
+        let monitors = enumerate_system_monitors();
         let windows = enumerate_open_windows();
         let id = format!("ws_{}", monotonic_now_ms());
         let workspace = json!({
+            "version": 2,
             "id": id,
             "name": name,
             "capturedAtMs": monotonic_now_ms(),
+            "monitorSignature": monitors.iter().filter_map(|m| m.get("id").and_then(Value::as_str)).collect::<Vec<_>>().join("+"),
+            "monitors": monitors,
             "apps": windows,
         });
         let mut items = cfg_cw
@@ -136,11 +140,13 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
         items.push(workspace.clone());
         let _ = cfg_cw.set_value("/windowManager/workspaces/items", Value::Array(items));
         sync_cw.on_config_key_changed("/windowManager/workspaces/items");
+        crate::runtime_inbound::push_window_manager_config_to_overlay(&coord_cw);
         Ok(json!({ "success": true, "workspace": workspace }))
     })?;
 
     let cfg_csb = root.config();
     let sync_csb = root.domain_sync();
+    let coord_csb = root.coordinator();
     root.register_host_fn("windowManager.cleanStaleBindings", move |req| {
         let clean_mon = req
             .payload
@@ -183,34 +189,82 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
             && let Some(Value::Object(mut map)) = cfg_csb.get_value("/windowManager/snapZones/desktopBindings")
         {
             let before = map.len();
+            // 严格按 "monitorId|desktopId" 双段拆分核验，避免把有效 monitorId|activeDesktopId 误判清理
             map.retain(|k, _| {
-                let vd = k.split('|').next_back().unwrap_or(k);
-                active_vds.contains(&vd.to_ascii_lowercase())
+                if let Some((mon_part, vd_part)) = k.split_once('|') {
+                    let mon_ok = !clean_mon
+                        || mon_part.is_empty()
+                        || active_mons.contains(&mon_part.to_ascii_lowercase());
+                    let vd_ok = vd_part.is_empty()
+                        || active_vds.is_empty()
+                        || active_vds.contains(&vd_part.to_ascii_lowercase());
+                    mon_ok && vd_ok
+                } else {
+                    active_vds.is_empty() || active_vds.contains(&k.to_ascii_lowercase())
+                }
             });
             removed_vds = before.saturating_sub(map.len());
             let _ = cfg_csb.set_value("/windowManager/snapZones/desktopBindings", Value::Object(map));
             sync_csb.on_config_key_changed("/windowManager/snapZones/desktopBindings");
         }
 
+        let removed_total = removed_mons + removed_vds;
+        if removed_total > 0 {
+            crate::runtime_inbound::push_window_manager_config_to_overlay(&coord_csb);
+        }
         Ok(json!({
             "success": true,
             "removedMonitors": removed_mons,
             "removedDesktops": removed_vds,
+            "removedCount": removed_total,
         }))
     })?;
 
     let dir_cws = data_dir.clone();
     root.register_host_fn("windowManager.createWorkspaceShortcut", move |req| {
-        let ws_id = req.payload.get("workspaceId").and_then(Value::as_str).unwrap_or("ws");
-        let name = req.payload.get("name").and_then(Value::as_str).unwrap_or(ws_id);
+        let ws_id = req
+            .payload
+            .get("workspaceId")
+            .or_else(|| req.payload.get("id"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("ws");
+        let name = req
+            .payload
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(ws_id);
         let safe_name = name.replace(['\\', '/', ':', '*', '?', '"', '<', '>', '|'], "_");
-        let out_dir = dir_cws.join("workspace_shortcuts");
-        let _ = std::fs::create_dir_all(&out_dir);
-        let shortcut_path = out_dir.join(format!("{safe_name}.url"));
-        let content = format!("[InternetShortcut]\r\nURL=tools3000://workspace/{ws_id}\r\n");
-        atomic_write_str(&shortcut_path, &content)
-            .map_err(|e| RpcError::new("SHORTCUT_CREATE_FAILED", e.to_string()))?;
-        Ok(json!({ "success": true, "path": shortcut_path.display().to_string() }))
+        let out_dir = req
+            .payload
+            .get("targetDir")
+            .and_then(Value::as_str)
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                std::env::var_os("USERPROFILE")
+                    .map(|p| PathBuf::from(p).join("Desktop"))
+                    .unwrap_or_else(|| dir_cws.join("workspace_shortcuts"))
+            });
+        let shortcut_path = out_dir.join(format!("Tools3000 - {safe_name}.lnk"));
+        let host_exe = crate::supervisor::resolve_host_bin_dir().join(crate::constants::EXE_HOST_CORE);
+        let args = format!("--launch-workspace \"{ws_id}\"");
+        crate::todo_reminder_daemon::create_windows_shell_shortcut_lnk(
+            &shortcut_path,
+            &host_exe,
+            &args,
+            &format!("Launch Tools3000 Workspace: {name}"),
+            Some(&host_exe),
+            Some("Tools3000.App"),
+        )
+        .map_err(|e| RpcError::new("SHORTCUT_CREATE_FAILED", e))?;
+        Ok(json!({
+            "success": true,
+            "workspaceId": ws_id,
+            "path": shortcut_path.display().to_string(),
+        }))
     })?;
 
     let reg_wm_act = root.registry();
@@ -222,13 +276,17 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
             .and_then(Value::as_str)
             .ok_or_else(|| RpcError::new("INVALID_PARAMS", "missing 'action'"))?;
         let code = resolve_action_code(action).unwrap_or(0);
+        let mut forward_payload = req.payload.clone();
+        if let Some(obj) = forward_payload.as_object_mut() {
+            obj.insert("actionCode".to_string(), json!(code));
+        }
         let ov = notify_resident(
             &reg_wm_act,
             &br_wm_act,
             ResidentRole::OverlayHost,
             "windowManager",
             "execAction",
-            req.payload.clone(),
+            forward_payload,
             true,
             true,
         );
@@ -237,6 +295,7 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
 
     let cfg_pt = root.config();
     let sync_pt = root.domain_sync();
+    let coord_pt = root.coordinator();
     root.register_host_fn("windowManager.importPowerToysLayouts", move |req| {
         let src = req
             .payload
@@ -254,21 +313,23 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
         }
         let raw = std::fs::read_to_string(&src)
             .map_err(|e| RpcError::new("POWERTOYS_READ_FAILED", e.to_string()))?;
-        let parsed: Value = serde_json::from_str(&raw)
-            .map_err(|e| RpcError::new("POWERTOYS_INVALID_JSON", e.to_string()))?;
-        let imported = parsed
-            .get("custom-layouts")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        let count = imported.len();
+        let converted = convert_powertoys_fancyzones_layouts(&raw)
+            .map_err(|e| RpcError::new("POWERTOYS_INVALID_JSON", e))?;
+        let count = converted.len();
         let mut existing = cfg_pt
             .get_value("/windowManager/snapZones/layouts")
             .and_then(|v| v.as_array().cloned())
             .unwrap_or_default();
-        existing.extend(imported);
+        for lay in converted {
+            let new_id = lay.get("id").and_then(Value::as_str).unwrap_or("");
+            if !new_id.is_empty() {
+                existing.retain(|e| e.get("id").and_then(Value::as_str) != Some(new_id));
+            }
+            existing.push(lay);
+        }
         let _ = cfg_pt.set_value("/windowManager/snapZones/layouts", Value::Array(existing));
         sync_pt.on_config_key_changed("/windowManager/snapZones/layouts");
+        crate::runtime_inbound::push_window_manager_config_to_overlay(&coord_pt);
         Ok(json!({ "success": true, "importedCount": count }))
     })?;
 
@@ -356,9 +417,11 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
     })?;
 
     let reg_ofc = root.registry();
+    let cfg_ofc = root.config();
     root.register_host_fn("picasaViewer.openFormatConfig", move |_req| {
+        let lang = cfg_ofc.get_or("/general/language", "zh-CN".to_string());
         let outcome = reg_ofc
-            .spawn_viewer_demoted(&["--config".to_string()])
+            .spawn_viewer_demoted(&["--config".to_string(), "--lang".to_string(), lang])
             .map_err(|e| RpcError::new("VIEWER_CONFIG_FAILED", e))?;
         Ok(json!({ "success": true, "pid": outcome.pid }))
     })?;
@@ -397,10 +460,14 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
     let coord_ef = root.coordinator();
     root.register_host_fn("remote.emergencyFlush", move |_req| {
         let plan = build_emergency_flush_plan();
+        let sent = crate::input_exec::execute_emergency_modifier_flush();
         coord_ef
             .arbitrator()
             .set_context_bit(t3k_hooks::input_context_bits::REMOTE_SESSION, false);
-        Ok(json!({ "success": true, "flushedKeys": plan.len() }))
+        if let Some(hk) = coord_ef.hotkey_manager() {
+            let _ = hk.set_remote_suspended(false);
+        }
+        Ok(json!({ "success": true, "flushedKeys": plan.len(), "sentInputs": sent }))
     })?;
 
     let cfg_rr = root.config();
@@ -649,4 +716,244 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
     }
 
     Ok(())
+}
+
+/// 将 `picasaViewer` 设置同步写入 `HKCU\Software\Tools3000\PicasaViewer\Preferences`，确保独立看图器实时读取。
+pub(crate) fn sync_picasa_preferences_to_hkcu(prefs: &Value) {
+    #[cfg(windows)]
+    {
+        use std::ffi::c_void;
+        #[link(name = "advapi32")]
+        unsafe extern "system" {
+            fn RegCreateKeyExW(
+                h_key: *mut c_void,
+                lp_sub_key: *const u16,
+                reserved: u32,
+                lp_class: *const u16,
+                dw_options: u32,
+                sam_desired: u32,
+                lp_sec_attrs: *const c_void,
+                phk_result: *mut *mut c_void,
+                lpdw_disposition: *mut u32,
+            ) -> i32;
+            fn RegSetValueExW(
+                h_key: *mut c_void,
+                lp_value_name: *const u16,
+                reserved: u32,
+                dw_type: u32,
+                lp_data: *const u8,
+                cb_data: u32,
+            ) -> i32;
+            fn RegCloseKey(h_key: *mut c_void) -> i32;
+        }
+        const HKEY_CURRENT_USER: isize = -2147483647;
+        const KEY_SET_VALUE: u32 = 0x0002;
+        const REG_SZ: u32 = 1;
+        const REG_DWORD: u32 = 4;
+
+        let Some(obj) = prefs.as_object() else {
+            return;
+        };
+        let to_wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
+        let subkey = to_wide(r"Software\Tools3000\PicasaViewer\Preferences");
+        let mut hkey: *mut c_void = std::ptr::null_mut();
+        let rc = unsafe {
+            RegCreateKeyExW(
+                HKEY_CURRENT_USER as *mut c_void,
+                subkey.as_ptr(),
+                0,
+                std::ptr::null(),
+                0,
+                KEY_SET_VALUE,
+                std::ptr::null(),
+                &mut hkey,
+                std::ptr::null_mut(),
+            )
+        };
+        if rc != 0 || hkey.is_null() {
+            return;
+        }
+        for (k, v) in obj {
+            let name_w = to_wide(k);
+            match v {
+                Value::Bool(b) => {
+                    let dw = u32::from(*b).to_le_bytes();
+                    unsafe {
+                        let _ = RegSetValueExW(hkey, name_w.as_ptr(), 0, REG_DWORD, dw.as_ptr(), 4);
+                    }
+                }
+                Value::Number(n) => {
+                    if let Some(i) = n.as_i64() {
+                        let dw = (i as u32).to_le_bytes();
+                        unsafe {
+                            let _ = RegSetValueExW(hkey, name_w.as_ptr(), 0, REG_DWORD, dw.as_ptr(), 4);
+                        }
+                    }
+                }
+                Value::String(s) => {
+                    let val_w = to_wide(s);
+                    let byte_len = (val_w.len() * 2) as u32;
+                    unsafe {
+                        let _ = RegSetValueExW(
+                            hkey,
+                            name_w.as_ptr(),
+                            0,
+                            REG_SZ,
+                            val_w.as_ptr().cast(),
+                            byte_len,
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+        unsafe {
+            let _ = RegCloseKey(hkey);
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = prefs;
+    }
+}
+
+/// 将 PowerToys FancyZones `custom-layouts.json`（支持 `canvas` 与 `grid` 类型）转换为 Tools3000 `ZoneLayout` JSON 列表。
+fn convert_powertoys_fancyzones_layouts(raw: &str) -> Result<Vec<Value>, String> {
+    let parsed: Value = serde_json::from_str(raw).map_err(|e| format!("invalid JSON: {e}"))?;
+    let arr = parsed
+        .get("custom-layouts")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "missing 'custom-layouts' array".to_string())?;
+    let mut out = Vec::new();
+    for (idx, item) in arr.iter().enumerate() {
+        let uuid = item
+            .get("uuid")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .trim_matches(['{', '}']);
+        let id = if uuid.is_empty() {
+            format!("powertoys_layout_{idx}")
+        } else {
+            format!("pt_{uuid}")
+        };
+        let name = item
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("PowerToys Layout")
+            .to_string();
+        let kind = item
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let Some(info) = item.get("info").and_then(Value::as_object) else {
+            continue;
+        };
+
+        let mut zones: Vec<Value> = Vec::new();
+        if kind == "canvas" {
+            let ref_w = info
+                .get("ref-width")
+                .and_then(Value::as_f64)
+                .filter(|&v| v > 1.0)
+                .unwrap_or(1920.0);
+            let ref_h = info
+                .get("ref-height")
+                .and_then(Value::as_f64)
+                .filter(|&v| v > 1.0)
+                .unwrap_or(1080.0);
+            if let Some(z_arr) = info.get("zones").and_then(Value::as_array) {
+                for (z_idx, z) in z_arr.iter().enumerate() {
+                    let x = z.get("X").and_then(Value::as_f64).unwrap_or(0.0);
+                    let y = z.get("Y").and_then(Value::as_f64).unwrap_or(0.0);
+                    let w = z.get("width").and_then(Value::as_f64).unwrap_or(0.0);
+                    let h = z.get("height").and_then(Value::as_f64).unwrap_or(0.0);
+                    if w <= 0.0 || h <= 0.0 {
+                        continue;
+                    }
+                    zones.push(json!({
+                        "index": z_idx,
+                        "x": (x / ref_w).clamp(0.0, 1.0),
+                        "y": (y / ref_h).clamp(0.0, 1.0),
+                        "width": (w / ref_w).clamp(0.01, 1.0),
+                        "height": (h / ref_h).clamp(0.01, 1.0),
+                    }));
+                }
+            }
+        } else if kind == "grid" {
+            let rows_pct: Vec<f64> = info
+                .get("rows-percentage")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(Value::as_f64).collect())
+                .unwrap_or_default();
+            let cols_pct: Vec<f64> = info
+                .get("columns-percentage")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(Value::as_f64).collect())
+                .unwrap_or_default();
+            let row_sum = rows_pct.iter().sum::<f64>().max(1.0);
+            let col_sum = cols_pct.iter().sum::<f64>().max(1.0);
+            let mut row_starts = Vec::with_capacity(rows_pct.len() + 1);
+            let mut acc_r = 0.0;
+            row_starts.push(0.0);
+            for &rp in &rows_pct {
+                acc_r += rp / row_sum;
+                row_starts.push(acc_r.min(1.0));
+            }
+            let mut col_starts = Vec::with_capacity(cols_pct.len() + 1);
+            let mut acc_c = 0.0;
+            col_starts.push(0.0);
+            for &cp in &cols_pct {
+                acc_c += cp / col_sum;
+                col_starts.push(acc_c.min(1.0));
+            }
+
+            if let Some(matrix) = info.get("cell-child-map").and_then(Value::as_array) {
+                let mut bounds: std::collections::BTreeMap<i64, (usize, usize, usize, usize)> =
+                    std::collections::BTreeMap::new();
+                for (r, row_v) in matrix.iter().enumerate() {
+                    if let Some(row_cells) = row_v.as_array() {
+                        for (c, cell_v) in row_cells.iter().enumerate() {
+                            if let Some(zone_id) = cell_v.as_i64() {
+                                bounds
+                                    .entry(zone_id)
+                                    .and_modify(|b| {
+                                        b.0 = b.0.min(r);
+                                        b.1 = b.1.min(c);
+                                        b.2 = b.2.max(r);
+                                        b.3 = b.3.max(c);
+                                    })
+                                    .or_insert((r, c, r, c));
+                            }
+                        }
+                    }
+                }
+                for (z_idx, (_, (r0, c0, r1, c1))) in bounds.into_iter().enumerate() {
+                    let y0 = *row_starts.get(r0).unwrap_or(&0.0);
+                    let y1 = *row_starts.get(r1 + 1).unwrap_or(&1.0);
+                    let x0 = *col_starts.get(c0).unwrap_or(&0.0);
+                    let x1 = *col_starts.get(c1 + 1).unwrap_or(&1.0);
+                    zones.push(json!({
+                        "index": z_idx,
+                        "x": x0,
+                        "y": y0,
+                        "width": (x1 - x0).max(0.01),
+                        "height": (y1 - y0).max(0.01),
+                    }));
+                }
+            }
+        }
+        if !zones.is_empty() {
+            let spacing = info.get("spacing").and_then(Value::as_i64).unwrap_or(8);
+            out.push(json!({
+                "id": id,
+                "name": name,
+                "type": kind,
+                "spacing": spacing,
+                "zones": zones,
+            }));
+        }
+    }
+    Ok(out)
 }

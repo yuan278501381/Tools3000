@@ -19,8 +19,101 @@ use crate::managed_registry::{ResidentRole, WorkerMode};
 use super::{
     check_and_set_pointer, copy_unicode_text_safely, dispatch_p4_worker_job, monotonic_now_ms,
     notify_resident, open_folder_or_select, open_folder_or_select_with_config,
-    probe_local_path_nonblocking,
+    open_whitelisted_url, probe_local_path_nonblocking,
 };
+
+#[cfg(windows)]
+fn shell_execute_verb(verb: Option<&str>, file: &str, params: Option<&str>) -> Result<(), String> {
+    use windows::Win32::UI::Shell::{SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW};
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    use windows::core::PCWSTR;
+
+    let to_wide = |s: &str| -> Vec<u16> {
+        OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+    };
+    let verb_w = verb.map(to_wide);
+    let file_w = to_wide(file);
+    let params_w = params.filter(|s| !s.is_empty()).map(to_wide);
+
+    let mut sei = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOASYNC,
+        lpVerb: verb_w
+            .as_ref()
+            .map(|v| PCWSTR(v.as_ptr()))
+            .unwrap_or(PCWSTR::null()),
+        lpFile: PCWSTR(file_w.as_ptr()),
+        lpParameters: params_w
+            .as_ref()
+            .map(|v| PCWSTR(v.as_ptr()))
+            .unwrap_or(PCWSTR::null()),
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
+    unsafe { ShellExecuteExW(&mut sei) }
+        .map_err(|e| format!("ShellExecuteExW({file}) failed: {e}"))
+}
+
+#[cfg(not(windows))]
+fn shell_execute_verb(_verb: Option<&str>, _file: &str, _params: Option<&str>) -> Result<(), String> {
+    Err("ShellExecuteExW only supported on Windows".to_string())
+}
+
+fn execute_whitelisted_system_command(cmd_id: &str, as_admin: bool, dry_run: bool) -> Result<Value, RpcError> {
+    let spec = t3k_search::find_system_command_by_id(cmd_id).ok_or_else(|| {
+        RpcError::new(
+            "UNKNOWN_SYSTEM_COMMAND",
+            format!("command id '{cmd_id}' not in static whitelist"),
+        )
+    })?;
+    let effective_admin = as_admin || (spec.is_hosts_editor && spec.supports_run_as);
+    let verb = if effective_admin && spec.supports_run_as {
+        Some("runas")
+    } else {
+        Some("open")
+    };
+    let hosts_path;
+    let params: Option<&str> = if spec.is_hosts_editor {
+        let sys_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
+        hosts_path = format!(r"{sys_root}\System32\drivers\etc\hosts");
+        Some(hosts_path.as_str())
+    } else if !spec.exec_params.is_empty() {
+        Some(spec.exec_params)
+    } else {
+        None
+    };
+
+    if dry_run {
+        return Ok(json!({
+            "success": true,
+            "dryRun": true,
+            "commandId": spec.id,
+            "execFile": spec.exec_file,
+            "execParams": params.unwrap_or(""),
+            "verb": verb.unwrap_or("open"),
+        }));
+    }
+
+    if let Err(primary_err) = shell_execute_verb(verb, spec.exec_file, params) {
+        if !spec.fallback_exec_file.is_empty() {
+            shell_execute_verb(verb, spec.fallback_exec_file, None).map_err(|fb_err| {
+                RpcError::new(
+                    "OPEN_SYSTEM_COMMAND_FAILED",
+                    format!("{primary_err}; fallback failed: {fb_err}"),
+                )
+            })?;
+        } else {
+            return Err(RpcError::new("OPEN_SYSTEM_COMMAND_FAILED", primary_err));
+        }
+    }
+
+    Ok(json!({
+        "success": true,
+        "commandId": spec.id,
+        "path": format!("cmd://{}", spec.id),
+        "asAdmin": effective_admin && spec.supports_run_as,
+    }))
+}
 
 #[cfg(windows)]
 #[repr(C)]
@@ -115,14 +208,23 @@ fn extract_shell_small_icon_data_url(path_or_ext: &str, is_dir: bool) -> String 
     }
 }
 
-fn build_read_only_search_pipe_client(cfg: &t3k_config::ConfigStore) -> SearchPipeClient {
+fn build_read_only_search_pipe_client(
+    cfg: &t3k_config::ConfigStore,
+    ns: &t3k_isolation::RuntimeNamespace,
+) -> SearchPipeClient {
     let sid = t3k_system::query_current_process_user_sid().unwrap_or_default();
-    let token = cfg
+    let is_isolated_ns = !ns.allow_scm_service
+        || ns.prefix != t3k_isolation::constants::PROD_NAMESPACE_PREFIX;
+    let mut token = cfg
         .get_value("/search/pipeToken")
         .and_then(|v| v.as_str().map(str::to_string))
         .unwrap_or_default();
+    if is_isolated_ns && token.trim().is_empty() {
+        token = format!("iso_{}", ns.prefix);
+    }
     let bin_dir = crate::supervisor::resolve_host_bin_dir();
-    let portable = bin_dir.join("portable.flag").is_file() && !bin_dir.join("unins000.exe").is_file();
+    let portable = is_isolated_ns
+        || (bin_dir.join("portable.flag").is_file() && !bin_dir.join("unins000.exe").is_file());
     SearchPipeClient::new(sid, token, portable, Arc::new(Win32SearchPipeTransport))
 }
 
@@ -132,8 +234,10 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
     // 注入 DEMAND_START 显式拉起回调给 t3k-search（仅在 evaluate_demand_start_guard 放行时调用）
     let reg_hook = root.registry();
     let br_hook = root.bridge();
+    let cfg_hook = root.config();
+    let coord_hook = root.coordinator();
     t3k_search::set_global_demand_start_hook(Arc::new(move || {
-        reg_hook
+        let ok = reg_hook
             .ensure_resident(
                 ResidentRole::SearchService,
                 Some(Arc::clone(&br_hook)),
@@ -141,7 +245,21 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
                 true,
                 monotonic_now_ms(),
             )
-            .is_ok()
+            .is_ok();
+        if ok
+            && let Some(active_tok) = reg_hook.active_search_pipe_token()
+            && !active_tok.is_empty()
+        {
+            let cur = cfg_hook
+                .get_value("/search/pipeToken")
+                .and_then(|v| v.as_str().map(str::to_string))
+                .unwrap_or_default();
+            if cur != active_tok {
+                let _ = cfg_hook.set_value("/search/pipeToken", json!(active_tok));
+                coord_hook.sync_search_pipe_token();
+            }
+        }
+        ok
     }));
 
     // 1. search.batchGetIcons (支持 GPUI `items` 对象映射与兼容 `paths` 数组，0 进程内加载三方缩略图扩展)
@@ -268,12 +386,26 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
                     .and_then(|s| s.to_str())
                     .unwrap_or("")
                     .to_ascii_uppercase();
+                let mtime_ms = meta
+                    .as_ref()
+                    .and_then(|m| m.modified().ok())
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_millis() as u64)
+                    .unwrap_or(0);
+                let ctime_ms = meta
+                    .as_ref()
+                    .and_then(|m| m.created().ok())
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_millis() as u64)
+                    .unwrap_or(0);
                 let mut prop_map = Map::new();
                 for pid in &props {
                     let cell = match pid.as_str() {
                         "System.FileExtension" | "extension" => json!({ "d": ext }),
                         "System.Size" | "size" => json!({ "d": size_bytes.to_string(), "n": size_bytes as f64 }),
                         "System.ItemTypeText" | "type" => json!({ "d": if is_dir { "Folder" } else if ext.is_empty() { "File" } else { ext.as_str() } }),
+                        "System.DateModified" | "mtime" | "modified" => json!({ "d": mtime_ms.to_string(), "n": mtime_ms as f64 }),
+                        "System.DateCreated" | "ctime" | "created" => json!({ "d": ctime_ms.to_string(), "n": ctime_ms as f64 }),
                         _ => json!({ "d": "" }),
                     };
                     prop_map.insert(pid.clone(), cell);
@@ -324,17 +456,46 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
         })?;
     }
 
-    // 6. search.copyFile
+    // 6. search.copyFile (优先写入真实 Windows CF_HDROP 文件列表，支持单 path 与 paths 数组)
+    let coord_cf = root.coordinator();
     root.register_host_fn("search.copyFile", move |req| {
-        let raw = req
-            .payload
-            .get("path")
-            .and_then(Value::as_str)
-            .ok_or_else(|| RpcError::new("INVALID_PARAMS", "missing 'path'"))?;
-        let p = probe_local_path_nonblocking(raw)?;
-        copy_unicode_text_safely(&p.display().to_string())
-            .map_err(|e| RpcError::new("COPY_FILE_FAILED", e))?;
-        Ok(json!({ "success": true, "path": p.display().to_string() }))
+        let mut raw_paths: Vec<String> = Vec::new();
+        if let Some(arr) = req.payload.get("paths").and_then(Value::as_array) {
+            for v in arr.iter().take(128) {
+                if let Some(s) = v.as_str()
+                    && !s.trim().is_empty()
+                {
+                    raw_paths.push(s.to_string());
+                }
+            }
+        }
+        if raw_paths.is_empty() {
+            let raw = req
+                .payload
+                .get("path")
+                .and_then(Value::as_str)
+                .ok_or_else(|| RpcError::new("INVALID_PARAMS", "missing 'path'"))?;
+            raw_paths.push(raw.to_string());
+        }
+        let mut resolved = Vec::with_capacity(raw_paths.len());
+        for raw in &raw_paths {
+            let p = probe_local_path_nonblocking(raw)?;
+            resolved.push(p.display().to_string());
+        }
+        let hdrop_ok = crate::clipboard_win32::write_files_to_os_clipboard(
+            coord_cf.clipboard_mgr(),
+            &resolved,
+        );
+        if !hdrop_ok {
+            copy_unicode_text_safely(&resolved.join("\r\n"))
+                .map_err(|e| RpcError::new("COPY_FILE_FAILED", e))?;
+        }
+        Ok(json!({
+            "success": true,
+            "path": resolved.first().cloned().unwrap_or_default(),
+            "paths": resolved,
+            "format": if hdrop_ok { "CF_HDROP" } else { "CF_UNICODETEXT" },
+        }))
     })?;
 
     // 7-8. search.getDbStats / search.getIndexGeneration (严守 DEMAND_START，只读查询绝不唤醒服务)
@@ -342,10 +503,12 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
     let reg_stats = root.registry();
     let dir_stats = data_dir.clone();
     let cfg_stats = root.config();
+    let ns_stats = root.namespace().clone();
     root.register_host_fn("search.getDbStats", move |req| {
-        let pipe_client = build_read_only_search_pipe_client(&cfg_stats);
+        let pipe_client = build_read_only_search_pipe_client(&cfg_stats, &ns_stats);
         if let Some(mut live) = exchange_running_service_action(&pipe_client, &json!({ "action": "getDbStats" })) {
             if let Some(obj) = live.as_object_mut() {
+                obj.entry("running".to_string()).or_insert_with(|| json!(true));
                 obj.entry("serviceRunning".to_string()).or_insert_with(|| json!(true));
                 obj.entry("demandStartGuarded".to_string()).or_insert_with(|| json!(true));
             }
@@ -395,8 +558,9 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
     })?;
 
     let cfg_gen = root.config();
+    let ns_gen = root.namespace().clone();
     root.register_host_fn("search.getIndexGeneration", move |_req| {
-        let pipe_client = build_read_only_search_pipe_client(&cfg_gen);
+        let pipe_client = build_read_only_search_pipe_client(&cfg_gen, &ns_gen);
         if let Some(mut live) = exchange_running_service_action(&pipe_client, &json!({ "action": "getIndexGeneration" })) {
             if let Some(obj) = live.as_object_mut() {
                 let gen_val = obj
@@ -465,19 +629,48 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
             svc_bin.display(),
             ns_iss.prefix
         );
-        let out = std::process::Command::new("sc.exe")
-            .args([
-                "create",
-                "Tools3000_SearchService",
-                &bin_arg,
-                "start=",
-                "demand",
-                "DisplayName=",
-                "Tools3000 Search Service",
-            ])
+        let query_exists = std::process::Command::new("sc.exe")
+            .args(["query", "Tools3000_SearchService"])
             .output()
-            .map_err(|e| RpcError::new("SCM_CREATE_FAILED", e.to_string()))?;
+            .is_ok_and(|o| o.status.success());
+        let out = if query_exists {
+            std::process::Command::new("sc.exe")
+                .args([
+                    "config",
+                    "Tools3000_SearchService",
+                    &bin_arg,
+                    "start=",
+                    "demand",
+                    "DisplayName=",
+                    "Tools3000 Search Service",
+                ])
+                .output()
+                .map_err(|e| RpcError::new("SCM_CONFIG_FAILED", e.to_string()))?
+        } else {
+            std::process::Command::new("sc.exe")
+                .args([
+                    "create",
+                    "Tools3000_SearchService",
+                    &bin_arg,
+                    "start=",
+                    "demand",
+                    "DisplayName=",
+                    "Tools3000 Search Service",
+                ])
+                .output()
+                .map_err(|e| RpcError::new("SCM_CREATE_FAILED", e.to_string()))?
+        };
         let ok = out.status.success();
+        if ok {
+            // 允许标准登录用户按需启动/查询服务（DEMAND_START 必须允许无 UAC 唤醒）
+            let _ = std::process::Command::new("sc.exe")
+                .args([
+                    "sdset",
+                    "Tools3000_SearchService",
+                    "D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)(A;;CCLCSWRPLOCRRC;;;AU)",
+                ])
+                .output();
+        }
         comp_iss.record_audit(
             "search.installSystemService",
             svc_bin.display().to_string(),
@@ -486,6 +679,7 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
         );
         Ok(json!({
             "success": ok,
+            "updatedExisting": query_exists,
             "binary": svc_bin.display().to_string(),
             "allowScmService": true,
             "startType": "DEMAND_START",
@@ -510,36 +704,140 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
             .payload
             .get("path")
             .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
             .ok_or_else(|| RpcError::new("INVALID_PARAMS", "missing 'path'"))?;
+        let dry_run = req
+            .payload
+            .get("dryRunForTest")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+
+        // 1) 静态白名单系统命令 cmd://<id>
+        if let Some(cmd_id) = t3k_search::extract_command_id_from_uri(raw) {
+            let res = execute_whitelisted_system_command(&cmd_id, false, dry_run)?;
+            let _ = br_of.dispatch_sync(RpcRequest {
+                method: "search.recordRun".to_string(),
+                trace_id: req.trace_id.clone(),
+                payload: json!({ "path": format!("cmd://{cmd_id}") }),
+            });
+            return Ok(res);
+        }
+
+        // 2) 安全 HTTP/HTTPS 网址（书签/网页直达）
+        let low = raw.to_ascii_lowercase();
+        if low.starts_with("http://") || low.starts_with("https://") {
+            if !dry_run {
+                open_whitelisted_url(raw)?;
+            }
+            let _ = br_of.dispatch_sync(RpcRequest {
+                method: "search.recordRun".to_string(),
+                trace_id: req.trace_id.clone(),
+                payload: json!({ "path": raw }),
+            });
+            return Ok(json!({ "success": true, "path": raw, "kind": "url", "dryRun": dry_run }));
+        }
+
+        // 3) UWP shell:AppsFolder\... 应用启动
+        if low.starts_with("shell:appsfolder\\") {
+            if !dry_run {
+                shell_execute_verb(Some("open"), raw, None)
+                    .map_err(|e| RpcError::new("OPEN_UWP_FAILED", e))?;
+            }
+            let _ = br_of.dispatch_sync(RpcRequest {
+                method: "search.recordRun".to_string(),
+                trace_id: req.trace_id.clone(),
+                payload: json!({ "path": raw }),
+            });
+            return Ok(json!({ "success": true, "path": raw, "kind": "uwp", "dryRun": dry_run }));
+        }
+
+        // 4) 即时计算器结果 calc://... -> 直接复制结果文本
+        if let Some(expr) = raw.strip_prefix("calc://") {
+            let value_text = req
+                .payload
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(expr);
+            if !dry_run {
+                let _ = copy_unicode_text_safely(value_text);
+            }
+            return Ok(json!({ "success": true, "path": raw, "copied": value_text, "kind": "calculator" }));
+        }
+
+        // 5) 本地文件 / 目录（支持可选 launchArgs 参数透传）
         let p = probe_local_path_nonblocking(raw)?;
-        open_folder_or_select(&p, false).map_err(|e| RpcError::new("OPEN_FILE_FAILED", e))?;
+        let launch_args = req
+            .payload
+            .get("launchArgs")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if !dry_run {
+            if let Some(args) = launch_args {
+                shell_execute_verb(Some("open"), &p.display().to_string(), Some(args))
+                    .map_err(|e| RpcError::new("OPEN_FILE_FAILED", e))?;
+            } else {
+                open_folder_or_select(&p, false)
+                    .map_err(|e| RpcError::new("OPEN_FILE_FAILED", e))?;
+            }
+        }
         let _ = br_of.dispatch_sync(RpcRequest {
             method: "search.recordRun".to_string(),
             trace_id: req.trace_id.clone(),
             payload: json!({ "path": p.display().to_string() }),
         });
-        Ok(json!({ "success": true, "path": p.display().to_string() }))
+        Ok(json!({ "success": true, "path": p.display().to_string(), "dryRun": dry_run }))
     })?;
 
-    let reg_admin = root.registry();
-    let dir_admin = data_dir.clone();
+    let br_admin = root.bridge();
     root.register_host_fn("search.openFileAsAdmin", move |req| {
         let raw = req
             .payload
             .get("path")
             .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
             .ok_or_else(|| RpcError::new("INVALID_PARAMS", "missing 'path'"))?;
+        let dry_run = req
+            .payload
+            .get("dryRunForTest")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+
+        if let Some(cmd_id) = t3k_search::extract_command_id_from_uri(raw) {
+            let res = execute_whitelisted_system_command(&cmd_id, true, dry_run)?;
+            let _ = br_admin.dispatch_sync(RpcRequest {
+                method: "search.recordRun".to_string(),
+                trace_id: req.trace_id.clone(),
+                payload: json!({ "path": format!("cmd://{cmd_id}") }),
+            });
+            return Ok(res);
+        }
+
         let p = probe_local_path_nonblocking(raw)?;
-        Ok(dispatch_p4_worker_job(
-            &reg_admin,
-            &dir_admin,
-            WorkerMode::ShellMenu,
-            json!({
-                "action": "properties",
-                "path": p.display().to_string(),
-                "dryRunForTest": req.payload.get("dryRunForTest").and_then(Value::as_bool).unwrap_or(false),
-            }),
-        ))
+        let launch_args = req
+            .payload
+            .get("launchArgs")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if !dry_run {
+            shell_execute_verb(Some("runas"), &p.display().to_string(), launch_args)
+                .map_err(|e| RpcError::new("OPEN_AS_ADMIN_FAILED", e))?;
+        }
+        let _ = br_admin.dispatch_sync(RpcRequest {
+            method: "search.recordRun".to_string(),
+            trace_id: req.trace_id.clone(),
+            payload: json!({ "path": p.display().to_string() }),
+        });
+        Ok(json!({
+            "success": true,
+            "path": p.display().to_string(),
+            "verb": "runas",
+            "dryRun": dry_run,
+        }))
     })?;
 
     let cfg_of = root.config();
@@ -587,6 +885,7 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
     // 17-21. search.{rebuildIndex, renamePath, resetPlacement, setMaximized, setPinned}
     let sup_reb = root.supervisor();
     let cfg_reb = root.config();
+    let ns_reb = root.namespace().clone();
     root.register_host_fn("search.rebuildIndex", move |_req| {
         let enabled = cfg_reb
             .get_value("/search/enabled")
@@ -600,10 +899,21 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
                 monotonic_now_ms(),
             )
             .map_err(|e| RpcError::new("SEARCH_REBUILD_FAILED", e))?;
+        let mut pipe_resp = Value::Null;
+        if decision.allow_start_service {
+            let pipe_client = build_read_only_search_pipe_client(&cfg_reb, &ns_reb);
+            if let Some(resp) =
+                exchange_running_service_action(&pipe_client, &json!({ "action": "rebuild" }))
+            {
+                pipe_resp = resp;
+            }
+        }
         Ok(json!({
             "success": true,
             "allowStartService": decision.allow_start_service,
             "reason": decision.reason,
+            "rebuilding": pipe_resp.get("rebuilding").and_then(Value::as_bool).unwrap_or(false),
+            "serviceResponse": pipe_resp,
         }))
     })?;
 
@@ -711,18 +1021,33 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
     // 24-29. search.{stopService, sync, toggle, toggleMaximized, trimMemory, warmup}
     let reg_stop = root.registry();
     let ns_stop = root.namespace().clone();
+    let cfg_stop = root.config();
     root.register_host_fn("search.stopService", move |req| {
+        let dry_run = req
+            .payload
+            .get("dryRunForTest")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        // 1. 若服务已在线，优先发送优雅停机+刷盘指令（严守 DEMAND_START，绝不主动启动）
+        let mut graceful_sent = false;
+        if !dry_run {
+            let pipe_client = build_read_only_search_pipe_client(&cfg_stop, &ns_stop);
+            if exchange_running_service_action(
+                &pipe_client,
+                &json!({ "action": "shutdown", "saveSnapshot": true }),
+            )
+            .is_some()
+            {
+                graceful_sent = true;
+                std::thread::sleep(std::time::Duration::from_millis(120));
+            }
+        }
         let was_active = reg_stop.resident_pid(ResidentRole::SearchService).is_some();
         let stopped_resident = if was_active {
             reg_stop.stop_resident(ResidentRole::SearchService)
         } else {
             false
         };
-        let dry_run = req
-            .payload
-            .get("dryRunForTest")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
         let scm_stopped = if ns_stop.allow_scm_service && !dry_run {
             std::process::Command::new("sc.exe")
                 .args(["stop", "Tools3000_SearchService"])
@@ -734,20 +1059,31 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
         };
         Ok(json!({
             "success": true,
-            "wasRunning": was_active,
+            "gracefulShutdownSent": graceful_sent,
+            "wasRunning": was_active || graceful_sent,
             "stoppedResident": stopped_resident,
             "scmStopped": scm_stopped,
         }))
     })?;
 
     let br_sync = root.bridge();
+    let cfg_sync = root.config();
+    let ns_sync = root.namespace().clone();
     root.register_host_fn("search.sync", move |req| {
+        // 若服务已在线则执行增量 USN catchup（绝不唤醒未运行的服务）
+        let pipe_client = build_read_only_search_pipe_client(&cfg_sync, &ns_sync);
+        let catchup = exchange_running_service_action(&pipe_client, &json!({ "action": "catchup" }));
         let resp = br_sync.dispatch_sync(RpcRequest {
             method: "search.getIndexedFoldersStatus".to_string(),
             trace_id: req.trace_id.clone(),
             payload: json!({}),
         });
-        Ok(resp.data.unwrap_or_else(|| json!({ "success": true })))
+        let mut data = resp.data.unwrap_or_else(|| json!({ "success": true }));
+        if let Some(obj) = data.as_object_mut() {
+            obj.insert("success".to_string(), json!(true));
+            obj.insert("serviceCatchup".to_string(), catchup.unwrap_or(Value::Null));
+        }
+        Ok(data)
     })?;
 
     let reg_tog = root.registry();
@@ -779,10 +1115,28 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
     })?;
 
     let reg_st = root.registry();
-    root.register_host_fn("search.trimMemory", move |_req| {
-        // 严守 DEMAND_START：仅在已运行态才发送轻度修剪，绝不主动启动
+    let cfg_st = root.config();
+    let ns_st = root.namespace().clone();
+    root.register_host_fn("search.trimMemory", move |req| {
+        // 严守 DEMAND_START：仅在已运行态才发送修剪指令，绝不主动启动
+        let manual = req
+            .payload
+            .get("manual")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
         let pid = reg_st.resident_pid(ResidentRole::SearchService);
-        Ok(json!({ "success": true, "servicePid": pid, "wokeService": false }))
+        let pipe_client = build_read_only_search_pipe_client(&cfg_st, &ns_st);
+        let trim_resp = exchange_running_service_action(
+            &pipe_client,
+            &json!({ "action": "trimMemory", "manual": manual }),
+        );
+        Ok(json!({
+            "success": true,
+            "servicePid": pid,
+            "wokeService": false,
+            "trimmed": trim_resp.is_some(),
+            "serviceResponse": trim_resp.unwrap_or(Value::Null),
+        }))
     })?;
 
     let sup_wu = root.supervisor();
@@ -879,6 +1233,42 @@ mod tests {
         });
         assert!(gen_resp.ok);
         assert_eq!(gen_resp.data.unwrap()["running"], json!(false));
+        assert!(root.registry().resident_pid(ResidentRole::SearchService).is_none());
+
+        // 验证 openFile / openFileAsAdmin dryRun 对 cmd:// 白名单与 runas 路由（绝不误发 properties）
+        let cmd_ok = root.dispatch_rpc(RpcRequest {
+            method: "search.openFile".to_string(),
+            trace_id: "ss-cmd".to_string(),
+            payload: json!({ "path": "cmd://hosts", "dryRunForTest": true }),
+        });
+        assert!(cmd_ok.ok);
+        let cmd_data = cmd_ok.data.unwrap();
+        assert_eq!(cmd_data["commandId"], json!("hosts"));
+        assert_eq!(cmd_data["verb"], json!("runas"));
+
+        let cmd_bad = root.dispatch_rpc(RpcRequest {
+            method: "search.openFile".to_string(),
+            trace_id: "ss-cmd-bad".to_string(),
+            payload: json!({ "path": "cmd://nonexistent_evil", "dryRunForTest": true }),
+        });
+        assert!(!cmd_bad.ok);
+
+        let admin_ok = root.dispatch_rpc(RpcRequest {
+            method: "search.openFileAsAdmin".to_string(),
+            trace_id: "ss-admin".to_string(),
+            payload: json!({ "path": sys_exe, "dryRunForTest": true }),
+        });
+        assert!(admin_ok.ok);
+        assert_eq!(admin_ok.data.unwrap()["verb"], json!("runas"));
+
+        // trimMemory / sync 均严守 DEMAND_START（0 唤醒）
+        let trim_resp = root.dispatch_rpc(RpcRequest {
+            method: "search.trimMemory".to_string(),
+            trace_id: "ss-trim".to_string(),
+            payload: json!({}),
+        });
+        assert!(trim_resp.ok);
+        assert_eq!(trim_resp.data.unwrap()["wokeService"], json!(false));
         assert!(root.registry().resident_pid(ResidentRole::SearchService).is_none());
     }
 }

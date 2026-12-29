@@ -64,7 +64,7 @@ unsafe extern "system" fn find_clipboard_hwnd_proc(hwnd: HWND, lparam: LPARAM) -
     BOOL(1)
 }
 
-pub(super) fn find_clipboard_window_hwnd(gpui_pid: Option<u32>) -> Option<HWND> {
+pub(crate) fn find_clipboard_window_hwnd(gpui_pid: Option<u32>) -> Option<HWND> {
     let pid = gpui_pid?;
     let mut ctx = FindClipboardHwndCtx {
         target_pid: pid,
@@ -324,10 +324,20 @@ pub(super) fn handle_clipboard_hotkey_toggle(coord: &Arc<P1RuntimeCoordinator>) 
             crate::clipboard_ui_bridge::hide_clipboard_window_and_mark(coord, "hotkey");
         }
         ClipboardToggleAction::RaiseAndShow => {
-            let _ = coord
-                .registry()
-                .grant_foreground_if_needed(ResidentRole::GpuiHost, false);
-            crate::clipboard_ui_bridge::show_clipboard_window_with_sync(coord, "hotkey", false);
+            let preserve_focus = !coord
+                .clipboard_mgr()
+                .get_settings()
+                .auto_focus_search_on_show;
+            if !preserve_focus {
+                let _ = coord
+                    .registry()
+                    .grant_foreground_if_needed(ResidentRole::GpuiHost, false);
+            }
+            crate::clipboard_ui_bridge::show_clipboard_window_with_sync(
+                coord,
+                "hotkey",
+                preserve_focus,
+            );
         }
     }
 }

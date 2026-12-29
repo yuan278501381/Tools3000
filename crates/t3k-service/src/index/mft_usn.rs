@@ -302,6 +302,44 @@ impl VolumeIndex {
         self.cold_usn_queue.lock().unwrap_or_else(|e| e.into_inner()).len()
     }
 
+    /// 打开或复用底层卷句柄并只读查询实时 `UsnJournalID`（供冷启 EASYDB03 快照有效性核验）。
+    pub fn query_live_usn_journal_id(&self) -> Option<u64> {
+        if self.is_external_folder || self.is_volume_removed() {
+            return None;
+        }
+        let has_handle = self
+            .volume_handle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some();
+        if !has_handle && !self.open_volume_handle_with_heal() {
+            return None;
+        }
+        let handle_raw = {
+            let guard = self.volume_handle.lock().unwrap_or_else(|e| e.into_inner());
+            guard.as_ref()?.raw()
+        };
+        let mut journal = USN_JOURNAL_DATA_V0::default();
+        let mut returned: u32 = 0;
+        let ok = unsafe {
+            DeviceIoControl(
+                handle_raw,
+                FSCTL_QUERY_USN_JOURNAL,
+                None,
+                0,
+                Some((&mut journal as *mut USN_JOURNAL_DATA_V0).cast()),
+                std::mem::size_of::<USN_JOURNAL_DATA_V0>() as u32,
+                Some(&mut returned),
+                None,
+            )
+        };
+        if ok.is_ok() && journal.UsnJournalID != 0 {
+            Some(journal.UsnJournalID)
+        } else {
+            None
+        }
+    }
+
     /// 挂载只读 EASYDB03 基线并继承其 USN 游标。
     pub fn attach_snapshot_baseline(&self, baseline: std::sync::Arc<ReadOnlyVolumeBaseline>) {
         self.current_usn.store(baseline.last_usn, Ordering::Release);

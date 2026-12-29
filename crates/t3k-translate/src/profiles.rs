@@ -898,6 +898,14 @@ pub fn load_settings_from_store(store: &ConfigStore) -> TranslationSettings {
     s.timeout_ms = store
         .get_or("/translate/timeoutMs", DEFAULT_TIMEOUT_MS)
         .clamp(MIN_TIMEOUT_MS, MAX_TIMEOUT_MS);
+    s.selection_icon_enabled = store.get_or("/translate/selectionIconEnabled", false);
+    s.selection_icon_blacklist = store.get_or(
+        "/translate/selectionIconBlacklist",
+        TranslationSettings::default().selection_icon_blacklist,
+    );
+    s.triple_space_translate_enabled = store.get_or("/translate/tripleSpaceTranslateEnabled", false);
+    s.vlm_ocr_enabled = store.get_or("/translate/vlmOcrEnabled", false);
+    s.vlm_ocr_model = store.get_or("/translate/vlmOcrModel", String::new());
 
     if let Some(Value::Array(arr)) = store.get_value("/translate/profiles") {
         let mut loaded = Vec::with_capacity(arr.len().min(MAX_TRANSLATION_PROFILES));
@@ -1039,6 +1047,11 @@ pub fn save_settings_to_store(
             "activeProfileId": settings.active_profile_id.trim(),
             "profiles": profiles_json,
             "timeoutMs": settings.timeout_ms.clamp(MIN_TIMEOUT_MS, MAX_TIMEOUT_MS),
+            "selectionIconEnabled": settings.selection_icon_enabled,
+            "selectionIconBlacklist": settings.selection_icon_blacklist,
+            "tripleSpaceTranslateEnabled": settings.triple_space_translate_enabled,
+            "vlmOcrEnabled": settings.vlm_ocr_enabled,
+            "vlmOcrModel": settings.vlm_ocr_model.trim(),
         }
     });
 

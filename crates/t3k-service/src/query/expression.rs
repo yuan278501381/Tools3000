@@ -13,10 +13,11 @@ pub use crate::query::expression_parsers::{
     compute_path_depth, compute_pinyin_initials_ascii, normalize_fullwidth_colon,
 };
 use crate::query::expression_parsers::{
-    eval_numeric_comparison, expand_angle_groups, is_directory_empty_on_disk, match_ends_with,
-    match_text_pattern, match_whole_word, matches_pinyin_query, normalize_path_slashes_lower,
-    normalize_query_text, parse_single_token, split_content_terms, strip_duplicate_directive,
-    tokenize_raw_query, wildcard_match_case_sensitive,
+    RawToken, eval_numeric_comparison, expand_angle_groups, is_directory_empty_on_disk,
+    match_category_macro_with_suffix, match_ends_with, match_text_pattern, match_whole_word,
+    matches_pinyin_query, normalize_path_slashes_lower, normalize_query_text, parse_single_token,
+    split_content_terms, strip_duplicate_directive, tokenize_raw_query,
+    wildcard_match_case_sensitive,
 };
 
 /// 重复文件模式（`dupe:` / `sizedupe:`）。
@@ -291,6 +292,41 @@ impl SearchExpression {
                         continue;
                     }
                     working.text = rest.to_string();
+                }
+            }
+
+            // 检查分类宏紧邻后缀（如 `doc:报告`、`pic:logo`、`!doc:草稿`）：
+            // 拆分为「扩展名分类宏子句 AND 文件名关键词子句」，不再丢弃紧邻后缀！
+            if !working.quoted_literal {
+                let norm_macro = normalize_fullwidth_colon(&working.text);
+                let (macro_negated, macro_body) = if let Some(s) = norm_macro.strip_prefix('!') {
+                    (true, s)
+                } else {
+                    (false, norm_macro.as_str())
+                };
+                if let Some((spec, rest)) = match_category_macro_with_suffix(macro_body)
+                    && !rest.trim().is_empty()
+                {
+                    let macro_clause = SearchClause {
+                        is_negated: macro_negated,
+                        filter_type: SearchFilterType::Extension,
+                        ext_list: spec.extensions.iter().map(|s| (*s).to_string()).collect(),
+                        ..SearchClause::default()
+                    };
+                    current_group.clauses.push(macro_clause);
+                    let suffix_tok = RawToken {
+                        text: rest.to_string(),
+                        quoted_literal: false,
+                    };
+                    let mut suffix_clause = parse_single_token(&suffix_tok, options);
+                    if options.match_path && suffix_clause.filter_type == SearchFilterType::None {
+                        suffix_clause.match_full_path = true;
+                        expr.requires_full_path = true;
+                    }
+                    if !suffix_clause.pattern.is_empty() || !suffix_clause.raw_pattern.is_empty() {
+                        current_group.clauses.push(suffix_clause);
+                    }
+                    continue;
                 }
             }
 
@@ -785,5 +821,51 @@ mod tests {
         };
         assert!(!SearchExpression::parse("yl", no_py).matches_item(&music, Some('D')));
         assert!(SearchExpression::parse("pinyin:yl", no_py).matches_item(&music, Some('D')));
+    }
+
+    #[test]
+    fn phase6_category_macro_suffix_prefix_distribution_and_demorgan_negation() {
+        let opts = SearchParseOptions::default();
+
+        // 1. 分类宏紧邻后缀：doc:报告 必须同时要求是文档扩展名且包含“报告”
+        let report_docx = test_item(r"D:\Work\年度报告.docx");
+        let report_png = test_item(r"D:\Work\年度报告.png");
+        let memo_docx = test_item(r"D:\Work\备忘录.docx");
+        let e_doc = SearchExpression::parse("doc:报告", opts);
+        assert!(e_doc.matches_item(&report_docx, Some('D')));
+        assert!(!e_doc.matches_item(&report_png, Some('D')));
+        assert!(!e_doc.matches_item(&memo_docx, Some('D')));
+
+        let e_pic = SearchExpression::parse("pic:logo", opts);
+        assert!(e_pic.matches_item(&test_item(r"D:\Brand\logo_dark.png"), Some('D')));
+        assert!(!e_pic.matches_item(&test_item(r"D:\Brand\logo_dark.txt"), Some('D')));
+
+        // 2. 前缀分配：ext:<jpg|png> -> ext:jpg | ext:png
+        let e_ext = SearchExpression::parse("ext:<jpg|png>", opts);
+        assert!(e_ext.matches_item(&test_item(r"D:\a.jpg"), Some('D')));
+        assert!(e_ext.matches_item(&test_item(r"D:\b.png"), Some('D')));
+        assert!(!e_ext.matches_item(&test_item(r"D:\c.txt"), Some('D')));
+
+        // 3. 德摩根律否定分组：!<tmp|bak> -> !tmp !bak（两者均排除）
+        let e_not_or = SearchExpression::parse("!<tmp|bak>", opts);
+        assert!(!e_not_or.matches_item(&test_item(r"D:\foo_tmp.txt"), Some('D')));
+        assert!(!e_not_or.matches_item(&test_item(r"D:\foo_bak.txt"), Some('D')));
+        assert!(e_not_or.matches_item(&test_item(r"D:\foo_ok.txt"), Some('D')));
+
+        // 4. 德摩根律否定与分组：!<foo bar> -> !foo | !bar（仅同时含 foo 和 bar 时排除）
+        let e_not_and = SearchExpression::parse("!<foo bar>", opts);
+        assert!(!e_not_and.matches_item(&test_item(r"D:\foo_bar.txt"), Some('D')));
+        assert!(e_not_and.matches_item(&test_item(r"D:\foo_only.txt"), Some('D')));
+        assert!(e_not_and.matches_item(&test_item(r"D:\bar_only.txt"), Some('D')));
+
+        // 5. 比较运算符保护：size:<10kb 绝不可被 <...> 分组误展开
+        let mut small = test_item(r"D:\small.bin");
+        small.file_size = 1024;
+        let mut big = test_item(r"D:\big.bin");
+        big.file_size = 50 * 1024;
+        let e_size = SearchExpression::parse("size:<10kb", opts);
+        assert!(e_size.needs_metadata());
+        assert!(e_size.matches_item(&small, Some('D')));
+        assert!(!e_size.matches_item(&big, Some('D')));
     }
 }

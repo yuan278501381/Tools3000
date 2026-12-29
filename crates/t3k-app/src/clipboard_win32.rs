@@ -27,13 +27,11 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP,
     MOUSE_EVENT_FLAGS, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
-    MOUSEEVENTF_MOVE, MOUSEEVENTF_VIRTUALDESK, MOUSEINPUT, SendInput, VIRTUAL_KEY, VK_CONTROL,
-    VK_TAB,
+    MOUSEEVENTF_MOVE, MOUSEEVENTF_VIRTUALDESK, MOUSEINPUT, SendInput, VK_TAB,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    ASFW_ANY, AllowSetForegroundWindow, GetAncestor, GetForegroundWindow, GetSystemMetrics,
-    GetWindowThreadProcessId, IsIconic, IsWindow, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
-    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_RESTORE, SetForegroundWindow, ShowWindow,
+    GetAncestor, GetForegroundWindow, GetSystemMetrics, GetWindowThreadProcessId, IsWindow,
+    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
 };
 
 use crate::input_exec::{ClipboardImagePng, encode_base64_bytes};
@@ -68,6 +66,24 @@ unsafe extern "system" {
 }
 
 #[cfg(windows)]
+#[link(name = "version")]
+unsafe extern "system" {
+    fn GetFileVersionInfoSizeW(lptstrFilename: *const u16, lpdwHandle: *mut u32) -> u32;
+    fn GetFileVersionInfoW(
+        lptstrFilename: *const u16,
+        dwHandle: u32,
+        dwLen: u32,
+        lpData: *mut c_void,
+    ) -> i32;
+    fn VerQueryValueW(
+        pBlock: *const c_void,
+        lpSubBlock: *const u16,
+        lplpBuffer: *mut *mut c_void,
+        puLen: *mut u32,
+    ) -> i32;
+}
+
+#[cfg(windows)]
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn GlobalAlloc(uFlags: u32, dwBytes: usize) -> *mut c_void;
@@ -75,6 +91,31 @@ unsafe extern "system" {
     fn GlobalUnlock(hMem: *mut c_void) -> i32;
     fn GlobalFree(hMem: *mut c_void) -> *mut c_void;
     fn GlobalSize(hMem: *mut c_void) -> usize;
+    fn MultiByteToWideChar(
+        codePage: u32,
+        dwFlags: u32,
+        lpMultiByteStr: *const u8,
+        cbMultiByte: i32,
+        lpWideCharStr: *mut u16,
+        cchWideChar: i32,
+    ) -> i32;
+    fn CreateToolhelp32Snapshot(dwFlags: u32, th32ProcessID: u32) -> *mut c_void;
+    fn Process32FirstW(hSnapshot: *mut c_void, lppe: *mut RawProcessEntry32W) -> i32;
+    fn Process32NextW(hSnapshot: *mut c_void, lppe: *mut RawProcessEntry32W) -> i32;
+}
+
+#[repr(C)]
+struct RawProcessEntry32W {
+    dw_size: u32,
+    cnt_usage: u32,
+    th32_process_id: u32,
+    th32_default_heap_id: usize,
+    th32_module_id: u32,
+    cnt_threads: u32,
+    th32_parent_process_id: u32,
+    pc_pri_class_base: i32,
+    dw_flags: u32,
+    sz_exe_file: [u16; 260],
 }
 
 #[cfg(windows)]
@@ -162,6 +203,11 @@ pub struct RegisteredClipboardFormats {
     pub png: u32,
     pub html: u32,
     pub rtf: u32,
+    pub xml_spreadsheet: u32,
+    pub biff12: u32,
+    pub biff8: u32,
+    pub biff5: u32,
+    pub csv: u32,
 }
 
 fn to_wide_null(s: &str) -> Vec<u16> {
@@ -184,6 +230,11 @@ pub fn registered_formats() -> RegisteredClipboardFormats {
             png: reg("PNG"),
             html: reg("HTML Format"),
             rtf: reg("Rich Text Format"),
+            xml_spreadsheet: reg("XML Spreadsheet"),
+            biff12: reg("Biff12"),
+            biff8: reg("Biff8"),
+            biff5: reg("Biff5"),
+            csv: reg("Csv"),
         }
     })
 }
@@ -264,6 +315,13 @@ pub fn enumerate_clipboard_formats_locked(
                     summary.has_png = true;
                 } else if fmts.pin_meta != 0 && cur == fmts.pin_meta {
                     summary.has_pin_meta = true;
+                } else if (fmts.xml_spreadsheet != 0 && cur == fmts.xml_spreadsheet)
+                    || (fmts.biff12 != 0 && cur == fmts.biff12)
+                    || (fmts.biff8 != 0 && cur == fmts.biff8)
+                    || (fmts.biff5 != 0 && cur == fmts.biff5)
+                    || (fmts.csv != 0 && cur == fmts.csv)
+                {
+                    summary.has_spreadsheet_format = true;
                 } else if cur >= 0xC000 {
                     let len = unsafe {
                         GetClipboardFormatNameW(cur, name_buf.as_mut_ptr(), name_buf.len() as i32)
@@ -344,6 +402,39 @@ fn query_exe_path_for_hwnd(hwnd: HWND) -> Option<String> {
     }
 }
 
+/// 查询窗口所属进程的可执行文件名（如 `chrome.exe`）。
+pub fn query_exe_name_for_hwnd(hwnd: HWND) -> Option<String> {
+    let full = query_exe_path_for_hwnd(hwnd)?;
+    Path::new(&full)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .map(ToString::to_string)
+}
+
+fn query_exe_path_for_pid(pid: u32) -> Option<String> {
+    if pid == 0 {
+        return None;
+    }
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
+    let mut buf = vec![0u16; 512];
+    let mut len = buf.len() as u32;
+    let ok = unsafe {
+        QueryFullProcessImageNameW(
+            handle,
+            PROCESS_NAME_FORMAT(0),
+            windows::core::PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        )
+        .is_ok()
+    };
+    let _ = unsafe { CloseHandle(handle) };
+    if ok && len > 0 {
+        Some(String::from_utf16_lossy(&buf[..len as usize]))
+    } else {
+        None
+    }
+}
+
 /// 查询当前系统剪贴板来源应用：优先 `GetClipboardOwner()`，缺省或属于本进程空壳时回退 `GetForegroundWindow()`。
 /// 返回 `(exe_filename, exe_full_path)`。
 pub fn resolve_clipboard_source_app() -> (String, String) {
@@ -382,16 +473,167 @@ pub fn resolve_clipboard_source_app() -> (String, String) {
     (String::new(), String::new())
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct CachedAppMeta {
     name: String,
     exe_path: String,
     icon_data_url: String,
 }
 
-fn app_meta_cache() -> &'static Mutex<HashMap<String, CachedAppMeta>> {
-    static CACHE: OnceLock<Mutex<HashMap<String, CachedAppMeta>>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+const MAX_CACHED_SOURCE_APPS: usize = 256;
+
+#[derive(Default)]
+struct AppMetaDiskStore {
+    loaded_dir: Option<PathBuf>,
+    entries: HashMap<String, CachedAppMeta>,
+}
+
+fn app_meta_cache() -> &'static Mutex<AppMetaDiskStore> {
+    static CACHE: OnceLock<Mutex<AppMetaDiskStore>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(AppMetaDiskStore::default()))
+}
+
+/// 惰性从 `<clip_data_dir>/app_meta.json` 加载持久化的来源应用名称与图标缓存。
+pub fn ensure_app_meta_loaded_from_disk(clip_data_dir: &Path) {
+    let mut store = app_meta_cache().lock().unwrap_or_else(|p| p.into_inner());
+    if store.loaded_dir.as_deref() == Some(clip_data_dir) {
+        return;
+    }
+    store.loaded_dir = Some(clip_data_dir.to_path_buf());
+    let meta_path = clip_data_dir.join("app_meta.json");
+    if let Ok(raw) = std::fs::read_to_string(&meta_path)
+        && let Ok(parsed) = serde_json::from_str::<HashMap<String, CachedAppMeta>>(&raw)
+    {
+        for (k, v) in parsed {
+            let norm = normalize_process_key(&k);
+            if !norm.is_empty() {
+                store.entries.entry(norm).or_insert(v);
+            }
+        }
+    }
+}
+
+fn persist_app_meta_locked(store: &AppMetaDiskStore) {
+    let Some(ref dir) = store.loaded_dir else {
+        return;
+    };
+    let meta_path = dir.join("app_meta.json");
+    if let Ok(bytes) = serde_json::to_vec(&store.entries) {
+        let _ = t3k_system::fs_atomic::atomic_write_bytes(&meta_path, &bytes, false);
+    }
+}
+
+/// 从 EXE 版本资源提取 `FileDescription` / `ProductName` 友好名称（回退文件名美化）。
+fn query_exe_version_friendly_name(exe_path: &str) -> Option<String> {
+    if exe_path.trim().is_empty() || !Path::new(exe_path).is_file() {
+        return None;
+    }
+    let wide = to_wide_null(exe_path);
+    let mut handle = 0u32;
+    let size = unsafe { GetFileVersionInfoSizeW(wide.as_ptr(), &mut handle) };
+    if size == 0 || size > 4 * 1024 * 1024 {
+        return None;
+    }
+    let mut buf = vec![0u8; size as usize];
+    if unsafe { GetFileVersionInfoW(wide.as_ptr(), 0, size, buf.as_mut_ptr().cast()) } == 0 {
+        return None;
+    }
+
+    let mut lang_cp = vec![(0x0804u16, 0x04B0u16), (0x0409u16, 0x04B0u16), (0x0409u16, 0x04E4u16)];
+    let trans_q = to_wide_null(r"\VarFileInfo\Translation");
+    let mut trans_ptr: *mut c_void = std::ptr::null_mut();
+    let mut trans_len = 0u32;
+    if unsafe {
+        VerQueryValueW(
+            buf.as_ptr().cast(),
+            trans_q.as_ptr(),
+            &mut trans_ptr,
+            &mut trans_len,
+        )
+    } != 0
+        && !trans_ptr.is_null()
+        && trans_len >= 4
+    {
+        let pair = unsafe { std::slice::from_raw_parts(trans_ptr as *const u16, 2) };
+        lang_cp.insert(0, (pair[0], pair[1]));
+    }
+
+    for (lang, cp) in lang_cp {
+        for field in ["FileDescription", "ProductName"] {
+            let sub = to_wide_null(&format!(r"\StringFileInfo\{lang:04x}{cp:04x}\{field}"));
+            let mut val_ptr: *mut c_void = std::ptr::null_mut();
+            let mut val_len = 0u32;
+            if unsafe {
+                VerQueryValueW(
+                    buf.as_ptr().cast(),
+                    sub.as_ptr(),
+                    &mut val_ptr,
+                    &mut val_len,
+                )
+            } != 0
+                && !val_ptr.is_null()
+                && val_len > 1
+            {
+                let slice = unsafe {
+                    std::slice::from_raw_parts(val_ptr as *const u16, (val_len - 1) as usize)
+                };
+                let s = String::from_utf16_lossy(slice)
+                    .trim_matches(|c: char| c == '\0' || c.is_whitespace())
+                    .to_string();
+                if !s.is_empty() && !s.eq_ignore_ascii_case("TODO") {
+                    return Some(s);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// 通过进程快照批量反查正在运行进程的完整路径，用于历史记录中未记录路径的应用补齐图标。
+fn resolve_running_process_paths_batch(missing_keys: &[String]) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    if missing_keys.is_empty() {
+        return out;
+    }
+    const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
+    let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snap.is_null() || snap as isize == -1 {
+        return out;
+    }
+    let mut pe = RawProcessEntry32W {
+        dw_size: std::mem::size_of::<RawProcessEntry32W>() as u32,
+        cnt_usage: 0,
+        th32_process_id: 0,
+        th32_default_heap_id: 0,
+        th32_module_id: 0,
+        cnt_threads: 0,
+        th32_parent_process_id: 0,
+        pc_pri_class_base: 0,
+        dw_flags: 0,
+        sz_exe_file: [0u16; 260],
+    };
+    let mut ok = unsafe { Process32FirstW(snap, &mut pe) } != 0;
+    while ok && out.len() < missing_keys.len() {
+        let nul_pos = pe
+            .sz_exe_file
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(pe.sz_exe_file.len());
+        let exe = String::from_utf16_lossy(&pe.sz_exe_file[..nul_pos]);
+        let key = normalize_process_key(&exe);
+        if !out.contains_key(&key)
+            && missing_keys.iter().any(|m| m == &key)
+            && let Some(full) = query_exe_path_for_pid(pe.th32_process_id)
+        {
+            out.insert(key, full);
+        }
+        ok = unsafe { Process32NextW(snap, &mut pe) } != 0;
+    }
+    unsafe {
+        let _ = CloseHandle(windows::Win32::Foundation::HANDLE(snap));
+    }
+    out
 }
 
 fn friendly_app_name_from_exe(raw_source_app: &str) -> String {
@@ -442,14 +684,19 @@ pub fn remember_app_exe_path(exe_name: &str, exe_full_path: &str) {
     if key.is_empty() || exe_full_path.trim().is_empty() {
         return;
     }
-    let mut cache = app_meta_cache().lock().unwrap_or_else(|p| p.into_inner());
-    if let Some(entry) = cache.get_mut(&key) {
+    let mut store = app_meta_cache().lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(entry) = store.entries.get_mut(&key) {
         if entry.exe_path.is_empty() {
             entry.exe_path = exe_full_path.to_string();
         }
         return;
     }
-    cache.insert(
+    if store.entries.len() >= MAX_CACHED_SOURCE_APPS
+        && let Some(first_k) = store.entries.keys().next().cloned()
+    {
+        store.entries.remove(&first_k);
+    }
+    store.entries.insert(
         key,
         CachedAppMeta {
             name: friendly_app_name_from_exe(exe_name),
@@ -574,27 +821,70 @@ fn icon_handle_to_png_data_url(hicon: *mut c_void) -> Option<String> {
     ))
 }
 
-/// 批量为来源应用构建 `upsertAppMeta` 增量映射（命中缓存零磁盘 I/O）。
+/// 批量为来源应用构建 `upsertAppMeta` 增量映射（命中内存/磁盘缓存零 I/O；缺省时按需进程快照+版本资源+提取图标并原子落盘 `app_meta.json`）。
 pub fn build_app_meta_map_for_sources(raw_sources: &[String]) -> HashMap<String, Value> {
     let mut out = HashMap::new();
+    let mut unique_keys: Vec<(String, String)> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     for raw in raw_sources {
         let key = normalize_process_key(raw);
-        if key.is_empty() || out.contains_key(&key) {
-            continue;
+        if !key.is_empty() && seen.insert(key.clone()) {
+            unique_keys.push((key, raw.clone()));
         }
+    }
+    if unique_keys.is_empty() {
+        return out;
+    }
+
+    let mut need_path_lookup: Vec<String> = Vec::new();
+    {
+        let store = app_meta_cache().lock().unwrap_or_else(|p| p.into_inner());
+        for (key, raw) in &unique_keys {
+            let has_path = store
+                .entries
+                .get(key)
+                .is_some_and(|e| !e.exe_path.is_empty())
+                || Path::new(raw).is_absolute();
+            if !has_path {
+                need_path_lookup.push(key.clone());
+            }
+        }
+    }
+    let resolved_paths = if need_path_lookup.is_empty() {
+        HashMap::new()
+    } else {
+        resolve_running_process_paths_batch(&need_path_lookup)
+    };
+
+    let mut dirty = false;
+    for (key, raw) in unique_keys {
+        let maybe_path = resolved_paths.get(&key).cloned().or_else(|| {
+            Path::new(&raw)
+                .is_absolute()
+                .then_some(raw.clone())
+        });
         let cached = {
-            let mut guard = app_meta_cache().lock().unwrap_or_else(|p| p.into_inner());
-            let entry = guard.entry(key.clone()).or_insert_with(|| CachedAppMeta {
-                name: friendly_app_name_from_exe(raw),
-                exe_path: if Path::new(raw).is_absolute() {
-                    raw.clone()
-                } else {
-                    String::new()
-                },
-                icon_data_url: String::new(),
+            let mut store = app_meta_cache().lock().unwrap_or_else(|p| p.into_inner());
+            let entry = store.entries.entry(key.clone()).or_insert_with(|| {
+                dirty = true;
+                CachedAppMeta {
+                    name: friendly_app_name_from_exe(&raw),
+                    exe_path: maybe_path.clone().unwrap_or_default(),
+                    icon_data_url: String::new(),
+                }
             });
-            if entry.icon_data_url.is_empty() && !entry.exe_path.is_empty() {
+            if entry.exe_path.is_empty()
+                && let Some(ref p) = maybe_path
+            {
+                entry.exe_path = p.clone();
+                dirty = true;
+            }
+            if !entry.exe_path.is_empty() && entry.icon_data_url.is_empty() {
+                if let Some(ver_name) = query_exe_version_friendly_name(&entry.exe_path) {
+                    entry.name = ver_name;
+                }
                 entry.icon_data_url = extract_exe_small_icon_data_url(&entry.exe_path);
+                dirty = true;
             }
             entry.clone()
         };
@@ -606,6 +896,11 @@ pub fn build_app_meta_map_for_sources(raw_sources: &[String]) -> HashMap<String,
                 "iconDataUrl": cached.icon_data_url,
             }),
         );
+    }
+
+    if dirty {
+        let store = app_meta_cache().lock().unwrap_or_else(|p| p.into_inner());
+        persist_app_meta_locked(&store);
     }
     out
 }
@@ -873,11 +1168,217 @@ pub fn read_clipboard_image_png_locked(cf_png: u32) -> Option<ClipboardImagePng>
     dib_bytes_to_png_white_bg(&dib)
 }
 
-/// 完整响应一次已通过去抖门禁的剪贴板更新：隐私格式拦截 + 来源应用识别 + 表格保护 + 图片/文件/富文本入库。
+/// 在已持有剪贴板锁前提下读取文本：优先 `CF_UNICODETEXT`，缺失时按系统 ANSI 代码页 (`CP_ACP`) 回退 `CF_TEXT`。
+fn read_clipboard_text_with_ansi_fallback_locked() -> Option<String> {
+    if let Some(u) = crate::runtime_inbound::read_clipboard_unicode_text_locked() {
+        return Some(u);
+    }
+    let raw = read_null_term_bytes_locked(CF_TEXT, MAX_CLIPBOARD_BLOB_BYTES)?;
+    if raw.is_empty() {
+        return None;
+    }
+    const CP_ACP: u32 = 0;
+    let needed = unsafe {
+        MultiByteToWideChar(
+            CP_ACP,
+            0,
+            raw.as_ptr(),
+            raw.len() as i32,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if needed <= 0 {
+        return std::str::from_utf8(&raw).ok().map(ToString::to_string);
+    }
+    let mut wbuf = vec![0u16; needed as usize];
+    let written = unsafe {
+        MultiByteToWideChar(
+            CP_ACP,
+            0,
+            raw.as_ptr(),
+            raw.len() as i32,
+            wbuf.as_mut_ptr(),
+            needed,
+        )
+    };
+    if written <= 0 {
+        return None;
+    }
+    Some(String::from_utf16_lossy(&wbuf[..written as usize]))
+}
+
+/// 剪贴板非阻塞采集结果（支持 5 级退避重试与后台错峰大图读取）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClipboardCaptureOutcome {
+    Captured { id: u64, source_app: String },
+    BusyRetryNeeded,
+    DeferredImageScheduled,
+    Skipped,
+}
+
+/// 完整响应一次已通过去抖门禁的剪贴板更新（0ms 非阻塞试探，不冻结主消息泵）：
+/// - `OpenClipboard` 忙时立即返回 `BusyRetryNeeded` 交由 5 级退避定时器重试；
+/// - 隐私格式拦截 + 来源应用识别 + 表格保护 + `CF_TEXT` 兜底；
+/// - 大图/非原生 DIB 在后台线程错峰读取（校验 `seq == GetClipboardSequenceNumber()` 及 `maxImageMb`）避免触发外部软件 Delayed Rendering 卡顿；
+/// - 粘贴队列处于录制态时，自动将新入库条目追加至粘贴队列。
+pub fn capture_clipboard_update_into_manager_ex(
+    mgr: &std::sync::Arc<ClipboardManager>,
+    owner_hwnd: usize,
+    on_deferred_ingested: Option<std::sync::Arc<dyn Fn(u64) + Send + Sync>>,
+) -> ClipboardCaptureOutcome {
+    ensure_app_meta_loaded_from_disk(mgr.data_dir());
+    let settings = mgr.get_settings();
+    if !settings.enabled {
+        return ClipboardCaptureOutcome::Skipped;
+    }
+
+    let (source_app, _source_exe_path) = resolve_clipboard_source_app();
+    if t3k_clipboard::is_excluded_process_name(&source_app, &settings.excluded_apps) {
+        return ClipboardCaptureOutcome::Skipped;
+    }
+
+    let fmts = registered_formats();
+    let mut session = ScopedClipboardSession::new_win32();
+    // 0ms 非阻塞试探：严禁在主线程 Sleep 阻塞消息泵，被占时立即返回走 5 级退避定时器
+    if !session.open(owner_hwnd, 1, 0, Some(Duration::ZERO)) {
+        return ClipboardCaptureOutcome::BusyRetryNeeded;
+    }
+
+    if is_clipboard_sensitive_locked(fmts) {
+        return ClipboardCaptureOutcome::Skipped;
+    }
+
+    let seq_snapshot = unsafe { GetClipboardSequenceNumber() };
+    let (format_order, summary) = enumerate_clipboard_formats_locked(fmts);
+    let decision = decide_clipboard_capture_policy(
+        &format_order,
+        &summary,
+        &source_app,
+        settings.capture_images,
+        settings.capture_files,
+        fmts.png,
+        fmts.pin_meta,
+    );
+
+    let max_img_bytes = (settings.max_image_mb.clamp(1, 64) as usize) * 1024 * 1024;
+    let maybe_record_queue = |id: u64| {
+        if id != 0 && mgr.paste_queue().is_recording_fast() {
+            let _ = mgr.enqueue_history_ids(&[id], true);
+        }
+    };
+
+    match decision {
+        ClipboardCaptureDecision::CaptureFiles => {
+            let Some(paths) = crate::runtime_inbound::read_clipboard_drop_paths_locked() else {
+                return ClipboardCaptureOutcome::Skipped;
+            };
+            drop(session);
+            let (id, _) = mgr.ingest_files(&paths, &source_app);
+            if id != 0 {
+                maybe_record_queue(id);
+                ClipboardCaptureOutcome::Captured { id, source_app }
+            } else {
+                ClipboardCaptureOutcome::Skipped
+            }
+        }
+        ClipboardCaptureDecision::CaptureImage => {
+            // 错峰后台线程读取图像（避开与外部软件 Ctrl+C->Ctrl+V 抢锁及 Delayed Rendering 冻结主线程）
+            drop(session);
+            let mgr_bg = std::sync::Arc::clone(mgr);
+            let src_bg = source_app.clone();
+            let cf_png = fmts.png;
+            let _ = thread::Builder::new()
+                .name("t3k-clip-img-defer".to_string())
+                .spawn(move || {
+                    thread::sleep(Duration::from_millis(55));
+                    let cur_seq = unsafe { GetClipboardSequenceNumber() };
+                    if cur_seq != seq_snapshot {
+                        return;
+                    }
+                    let mut bg_session = ScopedClipboardSession::new_win32();
+                    if !bg_session.open(0, 4, 20, Some(Duration::from_millis(250))) {
+                        return;
+                    }
+                    if unsafe { GetClipboardSequenceNumber() } != seq_snapshot {
+                        return;
+                    }
+                    let Some(img) = read_clipboard_image_png_locked(cf_png) else {
+                        return;
+                    };
+                    drop(bg_session);
+                    if img.png_bytes.len() > max_img_bytes {
+                        return;
+                    }
+                    let id = mgr_bg.ingest_image_png(
+                        &img.png_bytes,
+                        img.width,
+                        img.height,
+                        &src_bg,
+                        "",
+                        None,
+                    );
+                    if id != 0 {
+                        if mgr_bg.paste_queue().is_recording_fast() {
+                            let _ = mgr_bg.enqueue_history_ids(&[id], true);
+                        }
+                        if let Some(cb) = on_deferred_ingested {
+                            cb(id);
+                        }
+                    }
+                });
+            ClipboardCaptureOutcome::DeferredImageScheduled
+        }
+        ClipboardCaptureDecision::CapturePlainTextOnly => {
+            // Excel / WPS 单元格复制：仅采集纯文本，绝不触碰延迟渲染 HTML/RTF/DIB！
+            let Some(text) = read_clipboard_text_with_ansi_fallback_locked() else {
+                return ClipboardCaptureOutcome::Skipped;
+            };
+            drop(session);
+            let id = mgr.ingest_text(&text, &source_app, None, None);
+            if id != 0 {
+                maybe_record_queue(id);
+                ClipboardCaptureOutcome::Captured { id, source_app }
+            } else {
+                ClipboardCaptureOutcome::Skipped
+            }
+        }
+        ClipboardCaptureDecision::CaptureRichText => {
+            let Some(text) = read_clipboard_text_with_ansi_fallback_locked() else {
+                return ClipboardCaptureOutcome::Skipped;
+            };
+            let html = if fmts.html != 0 {
+                read_null_term_bytes_locked(fmts.html, MAX_RICH_TEXT_BYTES).filter(|raw| {
+                    std::str::from_utf8(raw)
+                        .ok()
+                        .is_some_and(t3k_clipboard::is_valid_cf_html_payload)
+                })
+            } else {
+                None
+            };
+            let rtf = if fmts.rtf != 0 {
+                read_null_term_bytes_locked(fmts.rtf, MAX_RICH_TEXT_BYTES)
+            } else {
+                None
+            };
+            drop(session);
+            let id = mgr.ingest_text(&text, &source_app, html.as_deref(), rtf.as_deref());
+            if id != 0 {
+                maybe_record_queue(id);
+                ClipboardCaptureOutcome::Captured { id, source_app }
+            } else {
+                ClipboardCaptureOutcome::Skipped
+            }
+        }
+    }
+}
+
+/// 兼容旧签名的同步捕获包装（用于非重试单次调用点）。
 pub fn capture_clipboard_update_into_manager(
     mgr: &ClipboardManager,
     owner_hwnd: usize,
 ) -> Option<(u64, String)> {
+    ensure_app_meta_loaded_from_disk(mgr.data_dir());
     let settings = mgr.get_settings();
     if !settings.enabled {
         return None;
@@ -908,29 +1409,41 @@ pub fn capture_clipboard_update_into_manager(
         fmts.png,
         fmts.pin_meta,
     );
+    let max_img_bytes = (settings.max_image_mb.clamp(1, 64) as usize) * 1024 * 1024;
 
     match decision {
         ClipboardCaptureDecision::CaptureFiles => {
             let paths = crate::runtime_inbound::read_clipboard_drop_paths_locked()?;
             drop(session);
             let (id, _) = mgr.ingest_files(&paths, &source_app);
+            if id != 0 && mgr.paste_queue().is_recording_fast() {
+                let _ = mgr.enqueue_history_ids(&[id], true);
+            }
             (id != 0).then_some((id, source_app))
         }
         ClipboardCaptureDecision::CaptureImage => {
             let img = read_clipboard_image_png_locked(fmts.png)?;
             drop(session);
+            if img.png_bytes.len() > max_img_bytes {
+                return None;
+            }
             let id = mgr.ingest_image_png(&img.png_bytes, img.width, img.height, &source_app, "", None);
+            if id != 0 && mgr.paste_queue().is_recording_fast() {
+                let _ = mgr.enqueue_history_ids(&[id], true);
+            }
             (id != 0).then_some((id, source_app))
         }
         ClipboardCaptureDecision::CapturePlainTextOnly => {
-            // Excel / WPS 单元格复制：仅采集纯文本，绝不触碰延迟渲染 HTML/RTF/DIB！
-            let text = crate::runtime_inbound::read_clipboard_unicode_text_locked()?;
+            let text = read_clipboard_text_with_ansi_fallback_locked()?;
             drop(session);
             let id = mgr.ingest_text(&text, &source_app, None, None);
+            if id != 0 && mgr.paste_queue().is_recording_fast() {
+                let _ = mgr.enqueue_history_ids(&[id], true);
+            }
             (id != 0).then_some((id, source_app))
         }
         ClipboardCaptureDecision::CaptureRichText => {
-            let text = crate::runtime_inbound::read_clipboard_unicode_text_locked()?;
+            let text = read_clipboard_text_with_ansi_fallback_locked()?;
             let html = if fmts.html != 0 {
                 read_null_term_bytes_locked(fmts.html, MAX_RICH_TEXT_BYTES).filter(|raw| {
                     std::str::from_utf8(raw)
@@ -947,6 +1460,9 @@ pub fn capture_clipboard_update_into_manager(
             };
             drop(session);
             let id = mgr.ingest_text(&text, &source_app, html.as_deref(), rtf.as_deref());
+            if id != 0 && mgr.paste_queue().is_recording_fast() {
+                let _ = mgr.enqueue_history_ids(&[id], true);
+            }
             (id != 0).then_some((id, source_app))
         }
     }
@@ -1221,29 +1737,11 @@ pub fn resolve_blob_path(blobs_dir: &Path, raw: &str) -> PathBuf {
     }
 }
 
-/// 发送一次带内部标记 `TAG_INTERNAL_KB` 的 `Ctrl+V`。
+/// 发送一次带内部标记 `TAG_INTERNAL_KB` 与真实硬件扫描码的 `Ctrl+V`。
 pub fn send_ctrl_v_once() {
-    let vk_v = VIRTUAL_KEY(b'V' as u16);
-    let make_key = |vk: VIRTUAL_KEY, flags: KEYBD_EVENT_FLAGS| INPUT {
-        r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 {
-            ki: KEYBDINPUT {
-                wVk: vk,
-                wScan: 0,
-                dwFlags: flags,
-                time: 0,
-                dwExtraInfo: TAG_INTERNAL_KB,
-            },
-        },
-    };
-    let seq = [
-        make_key(VK_CONTROL, KEYBD_EVENT_FLAGS(0)),
-        make_key(vk_v, KEYBD_EVENT_FLAGS(0)),
-        make_key(vk_v, KEYEVENTF_KEYUP),
-        make_key(VK_CONTROL, KEYEVENTF_KEYUP),
-    ];
+    let inputs = crate::clipboard_win32_focus::build_ctrl_v_paste_inputs(false, false, false, false);
     unsafe {
-        let _ = SendInput(&seq, std::mem::size_of::<INPUT>() as i32);
+        let _ = SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
     }
 }
 
@@ -1268,23 +1766,12 @@ pub fn send_tab_once() {
 }
 
 pub fn schedule_synthetic_ctrl_v_paste(delay_ms: u64, restore_target_hwnd: isize) {
-    let _ = thread::Builder::new()
-        .name("t3k-clip-paste".to_string())
-        .spawn(move || {
-            if restore_target_hwnd != 0 {
-                let target = HWND(restore_target_hwnd as *mut c_void);
-                if unsafe { IsWindow(Some(target)).as_bool() && !IsIconic(target).as_bool() } {
-                    unsafe {
-                        let _ = AllowSetForegroundWindow(ASFW_ANY);
-                        let _ = SetForegroundWindow(target);
-                    }
-                }
-            }
-            if delay_ms > 0 {
-                thread::sleep(Duration::from_millis(delay_ms));
-            }
-            send_ctrl_v_once();
-        });
+    let _ = delay_ms;
+    crate::clipboard_win32_focus::schedule_synthetic_ctrl_v_paste_v2(
+        restore_target_hwnd,
+        restore_target_hwnd != 0,
+        None,
+    );
 }
 
 /// 判定目标进程是否为多进程 Chromium / Electron / WebView 宿主（覆盖 Chrome/Edge/Cursor/Antigravity/Claude 等 25 款宿主）。
@@ -1401,23 +1888,9 @@ pub fn schedule_smart_drop_paste(
             let already_fg = fg_before == target || fg_root == target;
 
             if !already_fg {
-                unsafe {
-                    if IsIconic(target).as_bool() {
-                        let _ = ShowWindow(target, SW_RESTORE);
-                    }
-                    let _ = AllowSetForegroundWindow(ASFW_ANY);
-                    let _ = SetForegroundWindow(target);
-                }
+                let _ = crate::clipboard_win32_focus::activate_window_foreground(target);
                 for _ in 0..22 {
-                    let cur = unsafe { GetForegroundWindow() };
-                    let cur_root = if !cur.0.is_null() {
-                        unsafe {
-                            GetAncestor(cur, windows::Win32::UI::WindowsAndMessaging::GA_ROOT)
-                        }
-                    } else {
-                        HWND(std::ptr::null_mut())
-                    };
-                    if cur == target || cur_root == target {
+                    if crate::clipboard_win32_focus::is_target_foreground_active(target) {
                         break;
                     }
                     thread::sleep(Duration::from_millis(10));

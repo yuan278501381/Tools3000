@@ -8,7 +8,7 @@ use std::thread;
 
 use serde_json::json;
 use t3k_actions::BuiltinCommandBus;
-use t3k_clipboard::{ClipboardManager, DebounceDecision};
+use t3k_clipboard::ClipboardManager;
 use t3k_config::{ConfigStore, PersistedConfigManager, constants::WILDCARD_NOTIFICATION_KEY};
 use t3k_gesture::{
     HotZone, MonitorRectInfo, module::GestureSharedState,
@@ -65,7 +65,6 @@ const LEGACY_STATS_PERSIST_FILENAME: &str = "input_stats.json";
 unsafe extern "system" {
     fn AddClipboardFormatListener(hwnd: HWND) -> i32;
     fn RemoveClipboardFormatListener(hwnd: HWND) -> i32;
-    fn GetClipboardSequenceNumber() -> u32;
 }
 
 /// P1 全量运行时接线协调器（承载真实配置持久化、托盘、剪贴板监听、33 全局热键、1000Hz 独立线程钩子、
@@ -117,6 +116,7 @@ pub struct P1RuntimeCoordinator {
     dialog_module: RwLock<Option<Arc<t3k_dialog::DialogFeatureModule>>>,
     search_module: RwLock<Option<(Arc<t3k_search::SearchFeatureModule>, String, bool)>>,
     dialog_win32_host: Mutex<Option<crate::dialog_win32_host::DialogWin32HostHandle>>,
+    todo_reminder_daemon: Mutex<Option<crate::todo_reminder_daemon::TodoReminderDaemonHandle>>,
     app_volume: Arc<t3k_capture_record::AppVolumeController>,
     audio_bridge: Arc<crate::audio_bridge::RecordingAudioBridge>,
     gesture_packet_count: Arc<AtomicU64>,
@@ -269,15 +269,31 @@ impl P1RuntimeCoordinator {
         let kbd_remapper = Arc::new(KeyboardRemapperController::new(
             KeyboardRemapperSettings::default(),
         ));
+        if let Some(kb_cfg) = config_store.get_value("/keyboardRemapper")
+            && kb_cfg.is_object()
+        {
+            let _ = kbd_remapper.update_settings_json(&kb_cfg);
+        }
         let mouse_remapper = Arc::new(MouseRemapperController::new(
             MouseRemapperSettings::default(),
         ));
+        if let Some(ms_cfg) = config_store.get_value("/mouseRemapper")
+            && ms_cfg.is_object()
+        {
+            let _ = mouse_remapper.update_settings_json(&ms_cfg);
+        }
         let text_expander_mgr = Arc::new(TextExpanderManager::default());
+        if let Some(te_cfg) = config_store.get_value("/textExpander")
+            && te_cfg.is_object()
+        {
+            let _ = text_expander_mgr.update_settings(&te_cfg);
+        }
         if !probe_mode {
             text_expander_mgr.set_rules_file_path(data_dir.join("text_expander_rules.json"));
+            let _ = text_expander_mgr.load_rules_from_disk();
         }
         let init_rules = text_expander_mgr.list_rules();
-        let init_fp = input_exec::text_expander_rules_fingerprint(&init_rules);
+        let init_ver = text_expander_mgr.rules_version();
         let mut init_matcher = TextExpanderMatcher::new();
         init_matcher.set_rules(init_rules);
 
@@ -336,6 +352,15 @@ impl P1RuntimeCoordinator {
             || resource_profile.app_data_on_hdd;
         let idle_watermark_guard =
             QuietIdleWatermarkGuard::from_budgets(&resource_profile.budgets, is_hdd_host);
+        let todo_reminder_daemon = if probe_mode {
+            None
+        } else {
+            crate::todo_reminder_daemon::TodoReminderDaemonHandle::start(
+                data_dir.clone(),
+                Arc::clone(&config_store),
+                Arc::clone(&registry),
+            )
+        };
         let coord = Arc::new(Self {
             namespace,
             data_dir,
@@ -364,7 +389,7 @@ impl P1RuntimeCoordinator {
             kbd_remapper,
             mouse_remapper,
             text_expander_mgr,
-            text_expander_matcher: Arc::new(Mutex::new((init_fp, init_matcher))),
+            text_expander_matcher: Arc::new(Mutex::new((init_ver, init_matcher))),
             gesture_shared,
             gesture_runtime: Mutex::new(None),
             input_hook_thread: Mutex::new(None),
@@ -382,6 +407,7 @@ impl P1RuntimeCoordinator {
             dialog_module: RwLock::new(None),
             search_module: RwLock::new(None),
             dialog_win32_host: Mutex::new(None),
+            todo_reminder_daemon: Mutex::new(todo_reminder_daemon),
             app_volume,
             audio_bridge,
             gesture_packet_count: Arc::new(AtomicU64::new(0)),
@@ -456,7 +482,7 @@ impl P1RuntimeCoordinator {
             {
                 h.notify_config_changed();
             }
-            if key == WILDCARD_NOTIFICATION_KEY || key.starts_with("/spotlight") || key.starts_with("/screenAnnotator") {
+            if key == WILDCARD_NOTIFICATION_KEY || key.starts_with("/spotlight") || key.starts_with("/screenAnnotator") || key.starts_with("/windowManager") {
                 c_watch.sync_overlay_tool_settings_from_config();
             }
             if key == WILDCARD_NOTIFICATION_KEY || key.starts_with("/keycast") || key == "/plugins/keycast/enabled" {
@@ -464,8 +490,10 @@ impl P1RuntimeCoordinator {
             }
             if key == WILDCARD_NOTIFICATION_KEY || key.starts_with("/clipboard") || key == "/plugins/clipboard/enabled" {
                 c_watch.sync_clipboard_settings_from_config(key);
+                c_watch.sync_hotkeys_from_config();
             }
             if key == WILDCARD_NOTIFICATION_KEY || key == "/general" || key.starts_with("/general/") || key == "/network" || key.starts_with("/network/") {
+                c_watch.sync_tray_settings_from_config();
                 c_watch.publish_visual_snapshot_and_broadcast();
             }
             if should_push_resource_profile_for_config_key(key) {
@@ -517,7 +545,8 @@ impl P1RuntimeCoordinator {
         }
         self.bound_hwnd.store(hwnd.0 as isize, Ordering::Release);
 
-        // 1. Shell_NotifyIconW 托盘挂载（含高 DPI 图标）
+        // 1. Shell_NotifyIconW 托盘挂载（先从 ConfigStore 回灌左键单击动作/功能配置 + 高 DPI 图标）
+        self.sync_tray_settings_from_config();
         let icon_handle = resolve_high_dpi_tray_icon_handle();
         if let Err(err) = self.tray.create(hwnd.0 as usize, icon_handle) {
             t3k_warn!("初始化托盘图标失败 (err={err})，将在 TaskbarCreated 广播时自动重建");
@@ -640,7 +669,7 @@ impl P1RuntimeCoordinator {
         *self.search_module.write().unwrap_or_else(|p| p.into_inner()) = Some((module, sid, portable));
     }
 
-    fn sync_search_pipe_token(&self) {
+    pub(crate) fn sync_search_pipe_token(&self) {
         if let Some((m, sid, portable)) = self.search_module.read().ok().and_then(|g| g.clone()) {
             let tok = self.config_store.get_value("/search/pipeToken").and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
             m.configure_pipe_identity(sid, tok, portable);
@@ -667,7 +696,7 @@ impl P1RuntimeCoordinator {
         &self.bridge
     }
 
-    pub(crate) fn data_dir(&self) -> &PathBuf {
+    pub fn data_dir(&self) -> &PathBuf {
         &self.data_dir
     }
 
@@ -837,6 +866,13 @@ impl P1RuntimeCoordinator {
         &self.text_expander_mgr
     }
 
+    pub fn foreground_process_name(&self) -> String {
+        self.cached_fg_context
+            .try_lock()
+            .map(|g| g.1.clone())
+            .unwrap_or_default()
+    }
+
     pub fn gesture_shared(&self) -> &Arc<GestureSharedState> {
         &self.gesture_shared
     }
@@ -926,10 +962,12 @@ impl P1RuntimeCoordinator {
             })),
         );
 
-        // 键盘槽 3 (LowLevel)：t3k-remapper 键盘映射分发 + 真实 SendInput/宏/程序注入执行
+        // 键盘槽 3 (LowLevel)：t3k-remapper 键盘映射分发 + 实时前台进程与全屏上下文透传
         let remap_kbd = Arc::clone(&self.kbd_remapper);
         let bus_kbd = Arc::clone(&self.actions_bus);
         let br_kbd = Arc::clone(&self.bridge);
+        let fg_kbd = Arc::clone(&self.cached_fg_context);
+        let fs_kbd = Arc::clone(&self.cached_fg_fullscreen);
         self.arbitrator.set_keyboard_slot(
             KeyboardSlotKind::LowLevel,
             input_context_bits::DEFAULT_KEYBOARD_BYPASS_MASK,
@@ -937,13 +975,19 @@ impl P1RuntimeCoordinator {
                 if ev.extra_info == TAG_REMAPPER_OUTPUT || ev.extra_info == TAG_INTERNAL_KB {
                     return false;
                 }
+                let fg_exe = fg_kbd
+                    .try_lock()
+                    .map(|g| g.1.clone())
+                    .unwrap_or_default();
+                let is_fs = fs_kbd.load(Ordering::Relaxed);
+                remap_kbd.set_fullscreen_suspended(is_fs);
                 let dec = remap_kbd.handle_hook_key(
                     ev.vk_code,
                     !ev.is_key_up,
                     ev.live_logical_mod_mask,
                     ev.is_injected,
                     ev.extra_info,
-                    None,
+                    if fg_exe.is_empty() { None } else { Some(fg_exe.as_str()) },
                 );
                 if dec.consumed && !dec.commands.is_empty() {
                     input_exec::execute_keyboard_commands(dec.commands, &bus_kbd, &br_kbd);
@@ -955,6 +999,7 @@ impl P1RuntimeCoordinator {
         // 键盘槽 9 (TextExpander)：共享 TextExpanderManager 模板展开注入 + Keycast P3 胶囊推送
         let te_mgr = Arc::clone(&self.text_expander_mgr);
         let te_matcher = Arc::clone(&self.text_expander_matcher);
+        let cb_te = Arc::clone(&self.clipboard_mgr);
         let kc_arc = Arc::clone(&self.keycast_state);
         let kc_tracker = Arc::clone(&self.keycast_kb_tracker);
         let fg_kc = Arc::clone(&self.cached_fg_context);
@@ -1068,7 +1113,7 @@ impl P1RuntimeCoordinator {
                     return false;
                 }
 
-                // 2. TextExpander 实时匹配与 SendInput 替换注入
+                // 2. TextExpander 实时匹配与 SendInput/剪贴板无损替换注入（O(1) rules_version 零克隆热路径）
                 let mut te_settings = te_mgr.get_settings();
                 if let Some(cfg_enabled) = cfg_te
                     .get_value("/textExpander/enabled")
@@ -1079,12 +1124,11 @@ impl P1RuntimeCoordinator {
                 if !te_settings.enabled {
                     return false;
                 }
-                let rules = te_mgr.list_rules();
-                let fp = input_exec::text_expander_rules_fingerprint(&rules);
+                let cur_ver = te_mgr.rules_version();
                 if let Ok(mut guard) = te_matcher.lock() {
-                    if guard.0 != fp {
-                        guard.1.set_rules(rules);
-                        guard.0 = fp;
+                    if guard.0 != cur_ver {
+                        guard.1.set_rules(te_mgr.list_rules());
+                        guard.0 = cur_ver;
                     }
                     if ev.vk_code == VK_BACK {
                         guard.1.backspace();
@@ -1096,14 +1140,25 @@ impl P1RuntimeCoordinator {
                         ev.live_logical_mod_mask,
                     ) && let Some(hit) = guard.1.push_char_with_policy(ch, &fg_exe, &te_settings)
                     {
+                        let clip_text = if hit.rule.replacement.contains("{clipboard}")
+                            || hit.rule.replacement.contains("{{clipboard}}")
+                            || hit.rule.content_mode != t3k_text_expander::ContentMode::Text
+                        {
+                            crate::builtin_commands_wiring::read_current_clipboard_unicode_text()
+                                .unwrap_or_default()
+                        } else {
+                            String::new()
+                        };
+                        let eval_opt = te_mgr.dynamic_evaluator();
+                        let ui_lang = cfg_te.get_or("/general/language", "zh-CN".to_string());
                         let script_res = evaluate_rule_expansion(
                             &hit.rule,
                             &hit.matched_text,
                             &hit.captures,
-                            "",
+                            &clip_text,
                             input_exec::current_local_datetime(),
-                            "zh-CN",
-                            None,
+                            &ui_lang,
+                            eval_opt.as_ref(),
                         );
                         if !script_res.success {
                             return false;
@@ -1117,10 +1172,24 @@ impl P1RuntimeCoordinator {
                         let backspaces = hit.erase_count.saturating_sub(1);
                         let text = expanded.text;
                         let left_steps = expanded.move_left_steps;
+                        let restore_cb = te_settings.restore_clipboard;
+                        let use_clip_paste =
+                            text.chars().count() > 32 || text.contains('\n') || text.contains('\r');
+                        let cb_bg = Arc::clone(&cb_te);
                         thread::spawn(move || {
-                            input_exec::execute_text_expansion_injection(
-                                backspaces, &text, left_steps,
-                            );
+                            if use_clip_paste {
+                                execute_text_expansion_via_clipboard_paste(
+                                    &cb_bg,
+                                    backspaces,
+                                    &text,
+                                    left_steps,
+                                    restore_cb,
+                                );
+                            } else {
+                                input_exec::execute_text_expansion_injection(
+                                    backspaces, &text, left_steps,
+                                );
+                            }
                         });
                         return true;
                     }
@@ -1129,9 +1198,10 @@ impl P1RuntimeCoordinator {
             })),
         );
 
-        // 鼠标槽 5 (MouseRemap)：共享 MouseRemapperController（try_lock 非阻塞快路径，杜绝钩子线程抢锁）
+        // 鼠标槽 5 (MouseRemap)：共享 MouseRemapperController（实时前台进程、全屏短路与物理修饰键掩码）
         let m_remap = Arc::clone(&self.mouse_remapper);
         let fg_ms = Arc::clone(&self.cached_fg_context);
+        let fs_ms = Arc::clone(&self.cached_fg_fullscreen);
         let bus_ms = Arc::clone(&self.actions_bus);
         let br_ms = Arc::clone(&self.bridge);
         self.arbitrator.set_mouse_slot(
@@ -1141,6 +1211,7 @@ impl P1RuntimeCoordinator {
                 if ev.msg == 0x0200
                     || ev.extra_info == TAG_INTERNAL_MOUSE
                     || ev.extra_info == TAG_REMAPPER_OUTPUT
+                    || fs_ms.load(Ordering::Relaxed)
                 {
                     return false;
                 }
@@ -1148,10 +1219,12 @@ impl P1RuntimeCoordinator {
                     .try_lock()
                     .map(|g| g.clone())
                     .unwrap_or_else(|_| (0, String::new(), String::new()));
+                let live_mods = query_live_modifier_mask_for_mouse();
                 let dec = m_remap.on_mouse_message(
                     ev.msg,
                     ev.mouse_data,
                     &MouseRemapContext {
+                        modifiers: live_mods,
                         now_ms: u64::from(ev.timestamp_ms),
                         foreground_process: fg_exe,
                         ..Default::default()
@@ -1204,6 +1277,9 @@ impl P1RuntimeCoordinator {
                     }
                     _ => {}
                 }
+                crate::clipboard_ui_bridge::overlay_nav::on_clipboard_low_level_mouse_click(
+                    &c_act, ev,
+                );
                 // 纯鼠标回显模式无锁原子 CAS 后台一次性冷唤醒 P3（仅离散点击与纵向滚轮，严禁阻塞热路径）
                 if matches!(ev.msg, 0x0201 | 0x0204 | 0x0207 | 0x020A)
                     && ev.extra_info != TAG_INTERNAL_MOUSE
@@ -1219,8 +1295,11 @@ impl P1RuntimeCoordinator {
             })),
         );
 
-        // 鼠标槽 1 (SelectionTranslate)：零剪贴板污染拖拽/双击选区浮标触发（已拆入 runtime_inbound::selection_translate）
+        // 鼠标槽 1 (SelectionTranslate) & 键盘槽 8 (TripleSpace)
         runtime_inbound::wire_selection_translate_slot(self);
+        runtime_inbound::wire_triple_space_translate_slot(self);
+        // 剪贴板无焦点键盘导航 (#560) + 粘贴队列 Ctrl+V/Esc 低级接管 + 无焦点悬停滚轮转发
+        crate::clipboard_ui_bridge::overlay_nav::wire_clipboard_overlay_interceptors(self);
     }
 
     /// 注册全部 **33 个具名全局热键** 与扩展具名热键（`"Toggle Screen Annotator"` / `"QuickTranslateZhConvert"`），并绑定实时域调度回调。
@@ -1336,60 +1415,14 @@ impl P1RuntimeCoordinator {
         crate::clipboard_ui_bridge::push_clipboard_settings_to_gpui(self);
     }
 
-    /// 响应 `WM_CLIPBOARDUPDATE`：经唯一 `ScopedClipboardSession` 读取，执行敏感格式拦截、
-    /// 来源应用识别、Excel/WPS 表格保护与图片/文件/富文本全格式采集；命中 85ms 去抖窗口时自动挂载一次性后缘补采定时器，绝不丢单。
-    pub fn handle_clipboard_update(&self) {
-        if self
-            .compliance
-            .should_suppress_clipboard_capture(&self.arbitrator, &self.config_store)
-        {
-            return;
-        }
-        let seq = unsafe { GetClipboardSequenceNumber() };
-        match self
-            .clipboard_mgr
-            .evaluate_clipboard_update(seq, monotonic_ms())
-        {
-            DebounceDecision::Accept => {}
-            DebounceDecision::Debounced { retry_after_ms } => {
-                let hwnd_raw = self.bound_hwnd.load(Ordering::Acquire);
-                if hwnd_raw != 0 {
-                    let delay = retry_after_ms.saturating_add(10).clamp(15, 250) as u32;
-                    unsafe {
-                        let _ = windows::Win32::UI::WindowsAndMessaging::SetTimer(
-                            Some(HWND(hwnd_raw as *mut c_void)),
-                            crate::message_loop::TIMER_ID_CLIPBOARD_DEBOUNCE,
-                            delay,
-                            None,
-                        );
-                    }
-                }
-                return;
-            }
-            DebounceDecision::SuppressedInternal | DebounceDecision::DuplicateSequence => {
-                return;
-            }
-        }
-
-        let hwnd_raw = self.bound_hwnd.load(Ordering::Acquire) as usize;
-        let _ = crate::clipboard_win32::capture_clipboard_update_into_manager(
-            &self.clipboard_mgr,
-            hwnd_raw,
-        );
+    /// 响应 `WM_CLIPBOARDUPDATE`：0ms 非阻塞试探 + 5 级退避重试 + 错峰大图读取 + 录制态队列同步。
+    pub fn handle_clipboard_update(self: &Arc<Self>) {
+        crate::clipboard_ui_bridge::handle_clipboard_update_with_retry(self, false);
     }
 
-    /// 消费一次性剪贴板后缘去抖定时器 (`TIMER_ID_CLIPBOARD_DEBOUNCE`)。
-    pub fn on_clipboard_debounce_timer(&self) {
-        let hwnd_raw = self.bound_hwnd.load(Ordering::Acquire);
-        if hwnd_raw != 0 {
-            unsafe {
-                let _ = windows::Win32::UI::WindowsAndMessaging::KillTimer(
-                    Some(HWND(hwnd_raw as *mut c_void)),
-                    crate::message_loop::TIMER_ID_CLIPBOARD_DEBOUNCE,
-                );
-            }
-        }
-        self.handle_clipboard_update();
+    /// 消费一次性剪贴板后缘去抖 / 退避重试定时器 (`TIMER_ID_CLIPBOARD_DEBOUNCE`)。
+    pub fn on_clipboard_debounce_timer(self: &Arc<Self>) {
+        crate::clipboard_ui_bridge::handle_clipboard_update_with_retry(self, true);
     }
 
     /// 处理托盘与 `TaskbarCreated` 消息。
@@ -1478,6 +1511,52 @@ impl P1RuntimeCoordinator {
         }
     }
 
+    /// 同步 `/general/trayLeftClickAction` 与 `/general/trayLeftClickFeature` 至运行态 `TrayIconController`。
+    pub fn sync_tray_settings_from_config(&self) {
+        let mut settings = t3k_tray::TraySettings::default();
+        if let Some(act) = self
+            .config_store
+            .get_value("/general/trayLeftClickAction")
+            .and_then(|v| v.as_str().map(str::to_string))
+        {
+            settings.left_click_action = t3k_tray::TrayLeftClickAction::parse_or_default(&act);
+        }
+        if let Some(feat) = self
+            .config_store
+            .get_value("/general/trayLeftClickFeature")
+            .and_then(|v| v.as_str().map(str::to_string))
+        {
+            settings.left_click_feature = t3k_tray::TrayLeftClickFeature::parse_or_default(&feat);
+        }
+        self.tray.update_settings(settings);
+    }
+
+    /// 语言切换后立即向活跃 P3 `OverlayHost` 与 P2 剪贴板广播新语种与 RTL 标志。
+    pub fn broadcast_language_change_to_residents(&self, resolved_lang: &str, is_rtl: bool) {
+        if self.registry.resident_pid(ResidentRole::OverlayHost).is_some() {
+            let _ = self.registry.send_resident_envelope(
+                ResidentRole::OverlayHost,
+                &HostEnvelope::cmd(
+                    "i18n",
+                    "setLanguage",
+                    json!({ "language": resolved_lang, "isRtl": is_rtl }),
+                ),
+                OutboundPriority::ControlHigh,
+            );
+        }
+        if self.registry.resident_pid(ResidentRole::GpuiHost).is_some() {
+            let _ = self.registry.send_resident_envelope(
+                ResidentRole::GpuiHost,
+                &HostEnvelope::cmd(
+                    "clipboard",
+                    "setAppearance",
+                    json!({ "languageTag": resolved_lang, "isRtl": is_rtl }),
+                ),
+                OutboundPriority::ControlHigh,
+            );
+        }
+    }
+
     /// 刷新 `RuntimeCapabilitiesHub` 与视觉主题快照，并向活跃 P2/P3 推送 `theme:snapshotChanged` / `capabilities:changed`。
     pub fn publish_visual_snapshot_and_broadcast(&self) {
         runtime_inbound::publish_visual_snapshot_and_broadcast(self);
@@ -1488,9 +1567,9 @@ impl P1RuntimeCoordinator {
         runtime_inbound::sync_overlay_tool_settings_from_config(self);
     }
 
-    /// 轮询前景敏感密码区（更新 Bit 13）、前景应用缓存及客户端 QuickSwitch 共享内存状态位（约 240ms 节流）；
+    /// 轮询前景敏感密码区（更新 Bit 13）、全屏/远控热键让位、自动日夜主题巡检与客户端 QuickSwitch 状态位（约 240ms 节流）；
     /// 同时每 80ms 驱动一次 `poll_hot_corner_hover_tick` 以保证 `SetCursorPos` 触发角 `< 100ms` 响应。
-    pub fn poll_foreground_input_guards(&self) {
+    pub fn poll_foreground_input_guards(self: &Arc<Self>) {
         static LAST_FG_GUARD_MS: AtomicU64 = AtomicU64::new(0);
         static LAST_WATERMARK_CHECK_MS: AtomicU64 = AtomicU64::new(0);
         static LAST_ACTIVITY_PKTS: AtomicU64 = AtomicU64::new(0);
@@ -1510,13 +1589,41 @@ impl P1RuntimeCoordinator {
             );
             self.cached_fg_fullscreen.store(is_fs, Ordering::Relaxed);
             if let Ok(mut guard) = self.cached_fg_context.try_lock() {
-                *guard = (hwnd as usize, exe.clone(), cls);
+                *guard = (hwnd as usize, exe.clone(), cls.clone());
             }
+            // 全屏/游戏模式暂停与远程桌面让位（严格对齐 main:main.cpp:270-335 顺序防死锁）
+            let fs_mode = self
+                .config_store
+                .get_value("/general/fullscreenMode")
+                .and_then(|v| v.as_str().map(str::to_string))
+                .unwrap_or_else(|| "smart".to_string());
+            let fs_scope = if !is_fs {
+                t3k_hooks::FullscreenSuspendScope::None
+            } else if fs_mode.eq_ignore_ascii_case("strict") {
+                t3k_hooks::FullscreenSuspendScope::StrictAll
+            } else if fs_mode.eq_ignore_ascii_case("off") || fs_mode.eq_ignore_ascii_case("never") {
+                t3k_hooks::FullscreenSuspendScope::None
+            } else {
+                t3k_hooks::FullscreenSuspendScope::SmartFullscreen
+            };
+            let _ = self.hotkeys.set_fullscreen_suspend_scope(fs_scope);
+            self.kbd_remapper
+                .set_fullscreen_suspended(fs_scope != t3k_hooks::FullscreenSuspendScope::None);
+            let remote_client_fg = !exe.is_empty()
+                && t3k_hooks::is_raw_input_remote_client(&exe, &cls)
+                && self
+                    .config_store
+                    .get_value("/remote_boost/enabled")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true);
+            let _ = self.hotkeys.set_remote_suspended(remote_client_fg);
             if !exe.is_empty() {
                 self.kbd_remapper.update_foreground_process(&exe);
                 self.mouse_remapper.update_foreground_process(&exe);
                 let _ = self.hotkeys.update_foreground_process(&exe);
             }
+            crate::clipboard_ui_bridge::overlay_nav::poll_clipboard_foreground_sync(self);
+            crate::rpc_domains::system_ops::poll_auto_theme_schedule_tick(self);
             let ctx_bits = self.arbitrator.context_bits();
             let busy_bits = input_context_bits::CAPTURE_FREEZE
                 | input_context_bits::CAPTURE_OVERLAY
@@ -1737,6 +1844,14 @@ impl P1RuntimeCoordinator {
         self.overlay_host_running.store(false, Ordering::Release);
         self.overlay_watcher_gen.fetch_add(1, Ordering::AcqRel);
         self.uninstall_win32_hooks(is_os_shutdown);
+        if let Some(mut rem_daemon) = self
+            .todo_reminder_daemon
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+        {
+            rem_daemon.stop();
+        }
         if let Some(rt) = self
             .gesture_runtime
             .lock()
@@ -1844,338 +1959,87 @@ pub(crate) fn should_push_resource_profile_for_config_key(key: &str) -> bool {
         || key.starts_with("/ocr/")
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use t3k_hooks::{KeyboardHookEvent, OsHotkeyBackend};
-    use t3k_system::SurfaceMaterialKind;
-
-    #[test]
-    fn coordinator_bootstraps_persisted_config_r31_migration_and_33_hotkeys() {
-        let dir = std::env::temp_dir().join(format!("t3k_rt_wire_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-
-        // 写入老版本配置，校验启动自动迁移 R3.1 独立开关 + 产生 .bak 热备
-        std::fs::write(
-            dir.join("config.json"),
-            r#"{"plugins":{"capture":{"enabled":false}},"general":{"theme":"dark","surfaceMaterial":"warm"}}"#,
-        )
-        .unwrap();
-
-        let mut ns = RuntimeNamespace::from_lookup(|_| None);
-        ns.prefix = format!("T3kWireTest_{}", std::process::id());
-        ns.allow_scm_service = false;
-
-        let store = Arc::new(ConfigStore::new());
-        let event_bus = Arc::new(EventBus::new());
-        let caps = Arc::new(RuntimeCapabilitiesHub::new_from_host());
-        let bridge = Arc::new(MessageBridge::new());
-        let stats = Arc::new(AtomicInputStats::new());
-        let hk_switch = Arc::new(SwitchableOsHotkeyBackend::with_deferred());
-        let hotkeys = Arc::new(HotkeyManager::new(Arc::clone(&hk_switch) as Arc<dyn OsHotkeyBackend>));
-        let actions_bus = Arc::new(BuiltinCommandBus::new());
-        let registry = Arc::new(ManagedChildRegistry::new(ns.clone(), PathBuf::from("."), dir.clone()));
-        let coord = P1RuntimeCoordinator::bootstrap(
-            ns, PathBuf::from("."), dir.clone(), Arc::clone(&store), event_bus, Arc::clone(&caps),
-            Arc::new(ResourceProfileSnapshot::probe_base_for_data_dir(&dir)), bridge,
-            Arc::clone(&stats), hotkeys, hk_switch, actions_bus, registry, false,
-        ).unwrap();
-
-        // 验证 R3.1 自动迁移并同步至 ConfigStore
-        assert_eq!(store.get_value("/features/screenshot/enabled"), Some(json!(false)));
-        assert_eq!(store.get_value("/features/recording/enabled"), Some(json!(false)));
-        assert_eq!(store.get_value("/features/pin/enabled"), Some(json!(false)));
-        assert_eq!(store.get_value("/ocr/enabled"), Some(json!(false)));
-
-        // 验证 VisualThemeSnapshot 已从磁盘配置同步
-        let vis = caps.visual_theme_snapshot();
-        assert_eq!(vis.theme_mode, "dark");
-        assert!(vis.effective_dark);
-        assert_eq!(vis.surface_material, SurfaceMaterialKind::Warm);
-
-        // 验证 1000Hz 键鼠事件通过 InputArbitrator 流汇与 key_up 防卡键 + /stats 热配置同步
-        coord.keyboard_hook().dispatch_event(KeyboardHookEvent { vk_code: b'K' as u32, now_tick_ms: 100, ..Default::default() });
-        coord.keyboard_hook().dispatch_event(KeyboardHookEvent { vk_code: b'K' as u32, now_tick_ms: 105, ..Default::default() });
-        coord.keyboard_hook().dispatch_event(KeyboardHookEvent { vk_code: b'K' as u32, is_key_up: true, now_tick_ms: 110, ..Default::default() });
-        coord.keyboard_hook().dispatch_event(KeyboardHookEvent { vk_code: b'K' as u32, now_tick_ms: 115, ..Default::default() });
-        assert_eq!(stats.drain_delta().total_keys, 2);
-        let _ = store.set_value("/stats/enabled", json!(false));
-        coord.keyboard_hook().dispatch_event(KeyboardHookEvent { vk_code: b'M' as u32, now_tick_ms: 120, ..Default::default() });
-        assert_eq!(stats.drain_delta().total_keys, 0);
-        let _ = store.set_value("/stats/enabled", json!(true));
-        let _ = store.set_value("/stats/countKeyRepeat", json!(true));
-        coord.keyboard_hook().dispatch_event(KeyboardHookEvent { vk_code: b'M' as u32, now_tick_ms: 125, ..Default::default() });
-        coord.keyboard_hook().dispatch_event(KeyboardHookEvent { vk_code: b'M' as u32, now_tick_ms: 130, ..Default::default() });
-        assert_eq!(stats.drain_delta().total_keys, 2);
-        // 留存 1 次未排空按键确保 shutdown_and_flush 触发 flush_stats_ledger_to_disk 落盘
-        coord.keyboard_hook().dispatch_event(KeyboardHookEvent { vk_code: b'N' as u32, now_tick_ms: 135, ..Default::default() });
-
-        // 验证关闭清理与统计落盘 (主路径 stats/stats.json + 依次回退兼容 data_dir/stats.json 与 input_stats.json)
-        let (legacy_stats, root_stats, primary_stats) = (dir.join(LEGACY_STATS_PERSIST_FILENAME), dir.join(STATS_PERSIST_FILENAME), dir.join("stats").join("stats.json"));
-        std::fs::write(&legacy_stats, "{}").unwrap();
-        assert_eq!(resolve_stats_persist_read_path(&dir), legacy_stats);
-        std::fs::write(&root_stats, "{}").unwrap();
-        assert_eq!(resolve_stats_persist_read_path(&dir), root_stats);
-        coord.shutdown_and_flush(false);
-        assert!(primary_stats.is_file());
-        assert_eq!(resolve_stats_persist_read_path(&dir), primary_stats);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn overlay_unexpected_exit_resets_transient_bits_and_triggers_fast_rebuild_with_ledger() {
-        use std::sync::atomic::{AtomicU32, Ordering as AtomicOrdering};
-        use super::super::managed_registry::{ManagedProcessBackend, ManagedSpawnOutcome, ManagedSpawnRequest};
-        use super::super::pin_session_ssot::{LedgerRect, PinSessionRecord};
-        struct FakeOverlayBackend { next_pid: AtomicU32, spawns: Mutex<Vec<ManagedSpawnRequest>> }
-        impl ManagedProcessBackend for FakeOverlayBackend {
-            fn is_current_process_elevated(&self) -> bool { false }
-            fn spawn(&self, req: &ManagedSpawnRequest) -> Result<ManagedSpawnOutcome, String> {
-                let pid = self.next_pid.fetch_add(1, AtomicOrdering::Relaxed);
-                self.spawns.lock().unwrap().push(req.clone());
-                Ok(ManagedSpawnOutcome { pid, launched_demoted_medium_il: false, bound_to_job_object: false, foreground_granted: false })
-            }
-            fn is_pid_alive(&self, _pid: u32) -> bool { true }
-            fn terminate_pid(&self, _pid: u32) -> bool { true }
-            fn allow_set_foreground(&self, _pid: u32) -> bool { true }
-        }
-        let dir = std::env::temp_dir().join(format!("t3k_rt_ov_rebuild_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let mut ns = RuntimeNamespace::from_lookup(|_| None);
-        ns.prefix = format!("T3kOvRebuild_{}", std::process::id());
-        ns.allow_scm_service = false;
-        let backend = Arc::new(FakeOverlayBackend { next_pid: AtomicU32::new(7100), spawns: Mutex::new(Vec::new()) });
-        let registry = Arc::new(ManagedChildRegistry::with_backend(
-            ns.clone(),
-            PathBuf::from(r"C:\test\bin"),
-            dir.clone(),
-            backend.clone(),
-        ));
-        let ledger = Arc::new(OverlaySessionLedger::new(
-            &ns.prefix,
-            std::process::id(),
-            Some(&dir),
-            false,
-        ));
-        let coherence = Arc::new(SharedInputCoherence::new());
-        let coh_name = format!(r"Local\{}_InputCoherence_{}", ns.prefix, std::process::id());
-        let _ = coherence.ensure_host_created_for_name(&coh_name);
-        let arbitrator = Arc::new(InputArbitrator::new(Some(Arc::clone(&coherence))));
-        let mouse_stream = Arc::new(MouseStreamCore::new());
-        let hk_switch = Arc::new(SwitchableOsHotkeyBackend::with_deferred());
-        let coord = make_test_coord(
-            ns,
-            dir.clone(),
-            registry,
-            ledger,
-            coherence,
-            arbitrator,
-            mouse_stream,
-            hk_switch,
-        );
-
-        // 无活跃贴图/置顶时，P3 退出保持休眠不重拉
-        assert_eq!(coord.handle_overlay_unexpected_exit(1000), None);
-        assert!(backend.spawns.lock().unwrap().is_empty());
-
-        // 模拟存在活跃贴图与瞬态模态位
-        let pixels = vec![0xFFu8; 4 * 2 * 4];
-        coord
-            .ledger()
-            .upsert_pin_with_bgra(
-                PinSessionRecord {
-                    pin_id: 99,
-                    rect: LedgerRect {
-                        x: 10,
-                        y: 20,
-                        width: 4,
-                        height: 2,
-                    },
-                    dpi: 96,
-                    opacity: 1.0,
-                    zoom_scale: 1.0,
-                    collapsed: false,
-                    locked: false,
-                    click_through: false,
-                    group_id: "g".to_string(),
-                    note_text: "note".to_string(),
-                    shm_mapping_name: String::new(),
-                    sidecar_key: "sk".to_string(),
-                    width: 4,
-                    height: 2,
-                    stride: 16,
-                    color_profile_crc: 1, ..Default::default() },
-                &pixels,
-                1100,
-            )
-            .unwrap();
-        coord
-            .arbitrator()
-            .set_context_bit(input_context_bits::CAPTURE_OVERLAY | input_context_bits::PAUSED, true);
-
-        let rebuilt_pid = coord
-            .handle_overlay_unexpected_exit(1500)
-            .expect("must immediately rebuild P3 when active sticky pins exist");
-        assert_eq!(rebuilt_pid, 7100);
-        // 瞬态模态位已复位，非瞬态位 PAUSED 保留
-        assert_eq!(
-            coord.arbitrator().context_bits() & input_context_bits::CAPTURE_OVERLAY,
-            0
-        );
-        assert_ne!(
-            coord.arbitrator().context_bits() & input_context_bits::PAUSED,
-            0
-        );
-        let spawns = backend.spawns.lock().unwrap();
-        assert_eq!(spawns.len(), 1);
-        assert!(spawns[0].executable.ends_with("Tools3000_Overlay.exe"));
-        assert!(spawns[0].args.iter().any(|a| a == "--pipe"));
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn overlay_exit_watcher_auto_rebuilds_p3_when_process_handle_signals() {
-        use std::sync::atomic::{AtomicU32, Ordering as AtomicOrdering};
-        use super::super::managed_registry::{
-            ManagedProcessBackend, ManagedSpawnOutcome, ManagedSpawnRequest,
+fn query_live_modifier_mask_for_mouse() -> u8 {
+    #[cfg(windows)]
+    {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{
+            GetAsyncKeyState, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
         };
-        use super::super::pin_session_ssot::{LedgerRect, PinSessionRecord};
-
-        struct WatcherTestBackend {
-            next_pid: AtomicU32,
-            spawns: Mutex<Vec<u32>>,
-        }
-        impl ManagedProcessBackend for WatcherTestBackend {
-            fn is_current_process_elevated(&self) -> bool { false }
-            fn spawn(&self, _req: &ManagedSpawnRequest) -> Result<ManagedSpawnOutcome, String> {
-                let pid = self.next_pid.fetch_add(1, AtomicOrdering::Relaxed);
-                self.spawns.lock().unwrap().push(pid);
-                Ok(ManagedSpawnOutcome { pid, launched_demoted_medium_il: false, bound_to_job_object: false, foreground_granted: false })
+        let mut mask = 0u8;
+        unsafe {
+            if (GetAsyncKeyState(i32::from(VK_CONTROL.0)) as u16 & 0x8000) != 0 {
+                mask |= t3k_hooks::constants::APP_MOD_MASK_CTRL;
             }
-            fn is_pid_alive(&self, _pid: u32) -> bool { false }
-            fn terminate_pid(&self, _pid: u32) -> bool { true }
-            fn allow_set_foreground(&self, _pid: u32) -> bool { true }
-            fn clone_process_handle(&self, pid: u32) -> Option<isize> {
-                if pid == 9100 {
-                    // 返回已触发状态的 Win32 事件句柄模拟目标 PID 立即崩溃退出
-                    #[link(name = "kernel32")]
-                    unsafe extern "system" {
-                        fn CreateEventW(attrs: *const c_void, manual: i32, initial: i32, name: *const u16) -> isize;
-                    }
-                    let ev = unsafe { CreateEventW(std::ptr::null(), 1, 1, std::ptr::null()) };
-                    (ev != 0).then_some(ev)
-                } else {
-                    None
-                }
+            if (GetAsyncKeyState(i32::from(VK_SHIFT.0)) as u16 & 0x8000) != 0 {
+                mask |= t3k_hooks::constants::APP_MOD_MASK_SHIFT;
+            }
+            if (GetAsyncKeyState(i32::from(VK_MENU.0)) as u16 & 0x8000) != 0 {
+                mask |= t3k_hooks::constants::APP_MOD_MASK_ALT;
+            }
+            if ((GetAsyncKeyState(i32::from(VK_LWIN.0)) as u16
+                | GetAsyncKeyState(i32::from(VK_RWIN.0)) as u16)
+                & 0x8000)
+                != 0
+            {
+                mask |= t3k_hooks::constants::APP_MOD_MASK_WIN;
             }
         }
-
-        let dir = std::env::temp_dir().join(format!("t3k_rt_watch_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let mut ns = RuntimeNamespace::from_lookup(|_| None);
-        ns.prefix = format!("T3kWatch_{}", std::process::id());
-        let backend = Arc::new(WatcherTestBackend { next_pid: AtomicU32::new(9100), spawns: Mutex::new(Vec::new()) });
-        let reg = Arc::new(ManagedChildRegistry::with_backend(ns.clone(), PathBuf::from(r"C:\test\bin"), dir.clone(), backend.clone()));
-        let ledger = Arc::new(OverlaySessionLedger::new(&ns.prefix, std::process::id(), Some(&dir), true));
-        let _ = ledger.upsert_pin_with_bgra(PinSessionRecord {
-            pin_id: 7, rect: LedgerRect { x: 0, y: 0, width: 2, height: 2 }, dpi: 96, opacity: 1.0, zoom_scale: 1.0,
-            collapsed: false, locked: false, click_through: false, group_id: String::new(), note_text: String::new(),
-            shm_mapping_name: String::new(), sidecar_key: String::new(), width: 2, height: 2, stride: 8, color_profile_crc: 1, ..Default::default() }, &[0u8; 16], 100);
-        let coh = Arc::new(SharedInputCoherence::new());
-        let arb = Arc::new(InputArbitrator::new(Some(Arc::clone(&coh))));
-        let ms = Arc::new(MouseStreamCore::new());
-        let hk_sw = Arc::new(SwitchableOsHotkeyBackend::with_deferred());
-        let coord = make_test_coord(ns, dir.clone(), reg.clone(), ledger, coh, arb, ms, hk_sw);
-        let c_sp = Arc::clone(&coord);
-        reg.set_resident_spawn_listener(Arc::new(move |role, pid| c_sp.on_resident_spawned(role, pid)));
-        let pid1 = reg.ensure_resident(ResidentRole::OverlayHost, Some(Arc::clone(&coord.bridge)), None, true, 500).unwrap();
-        assert_eq!(pid1, 9100);
-        for _ in 0..40 {
-            if reg.resident_pid(ResidentRole::OverlayHost) == Some(9101) { break; }
-            std::thread::sleep(std::time::Duration::from_millis(25));
-        }
-        assert_eq!(reg.resident_pid(ResidentRole::OverlayHost), Some(9101));
-        coord.shutting_down.store(true, Ordering::Release);
-        let _ = std::fs::remove_dir_all(&dir);
+        mask
     }
-
-    #[test]
-    fn resource_profile_hot_push_matches_domain_root_keys_and_watermark_guard_enforces_idle_policy() {
-        for key in [WILDCARD_NOTIFICATION_KEY, "/general", "/general/gpuiMemoryPolicy", "/search", "/search/keepWindowResident", "/ocr", "/ocr/backend"] {
-            assert!(should_push_resource_profile_for_config_key(key), "expected hot push for {key}");
-        }
-        for key in ["/hotkeys/list", "/clipboard/enabled", "/gesture/keepWarm"] {
-            assert!(!should_push_resource_profile_for_config_key(key), "unexpected hot push for {key}");
-        }
-
-        let dir = std::env::temp_dir().join(format!("t3k_rt_wm_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let mut ns = RuntimeNamespace::from_lookup(|_| None);
-        ns.prefix = format!("T3kWm_{}", std::process::id());
-        let reg = Arc::new(ManagedChildRegistry::new(ns.clone(), PathBuf::from("."), dir.clone()));
-        let ledger = Arc::new(OverlaySessionLedger::new(&ns.prefix, std::process::id(), Some(&dir), true));
-        let coh = Arc::new(SharedInputCoherence::new());
-        let arb = Arc::new(InputArbitrator::new(Some(Arc::clone(&coh))));
-        let ms = Arc::new(MouseStreamCore::new());
-        let hk_sw = Arc::new(SwitchableOsHotkeyBackend::with_deferred());
-        let coord = make_test_coord(ns, dir.clone(), reg, ledger, coh, arb, ms, hk_sw);
-        let threshold = coord.idle_watermark_guard.idle_threshold_ms();
-        let over_ws = coord.idle_watermark_guard.watermark_bytes().saturating_add(4 * 1024 * 1024);
-        assert!(!coord.evaluate_idle_watermark_trim(10_000, over_ws, true));
-        assert!(!coord.evaluate_idle_watermark_trim(10_000 + threshold / 2, over_ws, false));
-        assert!(coord.evaluate_idle_watermark_trim(10_000 + threshold + 500, over_ws, false));
-
-        // 校验扩展全局热键 Toggle Screen Annotator (含 /hotkeys/Screen Annotator 回退) 与 QuickTranslateZhConvert 注册、重绑与触发闭环
-        let _ = coord.config_store.set_value("/hotkeys/Screen Annotator", json!("Ctrl+Alt+F7"));
-        coord.register_thirty_three_global_hotkeys(&coord.hotkeys);
-        let snaps = coord.hotkeys.snapshot_all();
-        assert!(snaps.iter().any(|s| s.name == "Toggle Screen Annotator" && s.def == HotkeyDef::from_str_def("Ctrl+Alt+F7").unwrap()));
-        assert!(snaps.iter().any(|s| s.name == HOTKEY_QUICK_TRANSLATE_ZH_CONVERT));
-        let rebound = HotkeyDef::from_str_def("Ctrl+Alt+F8").unwrap();
-        assert!(coord.hotkeys.rebind_hotkey("Toggle Screen Annotator", rebound, false));
-        let ann_id = coord.hotkeys.snapshot_all().into_iter().find(|s| s.name == "Toggle Screen Annotator").unwrap().id;
-        assert!(coord.hotkeys.handle_wm_hotkey(ann_id));
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn make_test_coord(
-        ns: RuntimeNamespace, dir: PathBuf, registry: Arc<ManagedChildRegistry>, ledger: Arc<OverlaySessionLedger>,
-        coherence: Arc<SharedInputCoherence>, arbitrator: Arc<InputArbitrator>, mouse_stream: Arc<MouseStreamCore>, hotkey_switch: Arc<SwitchableOsHotkeyBackend>,
-    ) -> Arc<P1RuntimeCoordinator> {
-        let profile = Arc::new(ResourceProfileSnapshot::default());
-        let idle_watermark_guard = QuietIdleWatermarkGuard::from_budgets(&profile.budgets, true);
-        Arc::new(P1RuntimeCoordinator {
-            namespace: ns, data_dir: dir.clone(), probe_mode: true, config_store: Arc::new(ConfigStore::new()), persisted_config: None,
-            capabilities: Arc::new(RuntimeCapabilitiesHub::new_from_host()), resource_profile: profile, idle_watermark_guard,
-            force_no_keep_warm: AtomicBool::new(false), bridge: Arc::new(MessageBridge::new()),
-            compliance: Arc::new(ComplianceGuard::open(Some(&dir), true)), registry, ledger, arbitrator,
-            coherence: Arc::clone(&coherence), mouse_stream: Arc::clone(&mouse_stream),
-            keyboard_hook: Arc::new(KeyboardHookEngine::with_arbitrator(Some(coherence), Arc::new(InputArbitrator::default()))),
-            mouse_hook: Arc::new(MouseHookEngine::with_arbitrator(Some(mouse_stream), Arc::new(InputArbitrator::default()))),
-            hotkeys: Arc::new(HotkeyManager::new(Arc::clone(&hotkey_switch) as Arc<dyn OsHotkeyBackend>)), hotkey_switch,
-            actions_bus: Arc::new(BuiltinCommandBus::new()), tray: Arc::new(TrayIconController::with_win32_backend()),
-            clipboard_mgr: Arc::new(ClipboardManager::open(dir.join("clip"), Arc::new(EventBus::new()))),
-            stats: Arc::new(AtomicInputStats::new()), kbd_remapper: Arc::new(KeyboardRemapperController::new(KeyboardRemapperSettings::default())),
-            mouse_remapper: Arc::new(MouseRemapperController::new(MouseRemapperSettings::default())), text_expander_mgr: Arc::new(TextExpanderManager::default()),
-            text_expander_matcher: Arc::new(Mutex::new((0, TextExpanderMatcher::new()))), gesture_shared: Arc::new(GestureSharedState::new()),
-            gesture_runtime: Mutex::new(None), input_hook_thread: Mutex::new(None), keycast_state: Arc::new(Mutex::new(KeycastStateMachine::new(KeycastSettings::default()))),
-            keycast_kb_tracker: Arc::new(Mutex::new(crate::keycast_bridge::KeycastKeyboardTracker::new())),
-            cached_fg_context: Arc::new(Mutex::new((0, String::new(), String::new()))), cached_fg_fullscreen: Arc::new(AtomicBool::new(false)),
-            keycast_mouse_wake_enabled: Arc::new(AtomicBool::new(true)), keycast_mouse_wake_inflight: Arc::new(AtomicBool::new(false)),
-            keycast_mouse_wake_last_ms: Arc::new(AtomicU64::new(0)), overlay_host_running: Arc::new(AtomicBool::new(false)),
-            input_stream_ring: Mutex::new(None), cli_pipe_server: Mutex::new(None), update_service: RwLock::new(None),
-            dialog_module: RwLock::new(None), search_module: RwLock::new(None), dialog_win32_host: Mutex::new(None),
-            app_volume: Arc::new(t3k_capture_record::AppVolumeController::new()), audio_bridge: Arc::new(crate::audio_bridge::RecordingAudioBridge::new()),
-            gesture_packet_count: Arc::new(AtomicU64::new(0)), latest_cursor_xy: Mutex::new(None), hot_corner_tracker: Mutex::new(HotCornerRuntimeTracker::default()),
-            cached_monitors: Mutex::new((0, Vec::new())), bound_hwnd: AtomicIsize::new(0), clipboard_listener_installed: AtomicBool::new(false),
-            last_visual_rev: AtomicU64::new(0), overlay_watcher_gen: AtomicU64::new(0), shutting_down: AtomicBool::new(false),
-        })
+    #[cfg(not(windows))]
+    {
+        0
     }
 }
+
+/// `#522` 长文本/多行快捷短语无损剪贴板粘贴与还原管线（含退格等待 `compute_post_backspace_delay_ms`）。
+fn execute_text_expansion_via_clipboard_paste(
+    cb_mgr: &ClipboardManager,
+    backspaces: usize,
+    text: &str,
+    move_left_steps: usize,
+    restore_clipboard: bool,
+) {
+    let backup = if restore_clipboard {
+        crate::runtime_inbound::selection_translate::backup_clipboard_snapshot_for_expander(cb_mgr)
+    } else {
+        None
+    };
+
+    if backspaces > 0 {
+        input_exec::execute_text_expansion_injection(backspaces, "", 0);
+        let wait_ms = t3k_text_expander::compute_post_backspace_delay_ms(backspaces);
+        thread::sleep(std::time::Duration::from_millis(u64::from(wait_ms)));
+    }
+
+    if crate::rpc_domains::copy_unicode_text_safely(text).is_ok() {
+        thread::sleep(std::time::Duration::from_millis(12));
+        input_exec::send_combo(
+            t3k_hooks::constants::APP_MOD_MASK_CTRL,
+            0,
+            b'V' as u32,
+            TAG_INTERNAL_TEXT_EXPANDER,
+        );
+        if move_left_steps > 0 {
+            thread::sleep(std::time::Duration::from_millis(24));
+            input_exec::execute_text_expansion_injection(0, "", move_left_steps);
+        }
+        if let Some(snap) = backup {
+            thread::sleep(std::time::Duration::from_millis(160));
+            crate::runtime_inbound::selection_translate::restore_clipboard_snapshot_for_expander(
+                cb_mgr, snap,
+            );
+        }
+    } else {
+        if let Some(snap) = backup {
+            crate::runtime_inbound::selection_translate::restore_clipboard_snapshot_for_expander(
+                cb_mgr, snap,
+            );
+        }
+        input_exec::execute_text_expansion_injection(0, text, move_left_steps);
+    }
+}
+
+#[cfg(test)]
+#[path = "runtime_wiring_tests.rs"]
+mod tests;

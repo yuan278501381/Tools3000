@@ -789,6 +789,11 @@ impl HotkeyManager {
             .or_else(|| store.get_value("/plugins/search/enabled"))
             .and_then(|v| v.as_bool())
             .unwrap_or(true);
+        let clipboard_enabled = store
+            .get_value("/clipboard/enabled")
+            .or_else(|| store.get_value("/plugins/clipboard/enabled"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
         let mut st = self.lock_state();
         st.user_fullscreen_exempt = user_exempt;
         st.force_hook_hotkeys = force_hooks;
@@ -799,6 +804,14 @@ impl HotkeyManager {
         Self::apply_feature_enabled_locked(&mut st, "Toggle Search", search_enabled);
         Self::apply_feature_enabled_locked(&mut st, "Search In Current Folder", search_enabled);
         Self::apply_feature_enabled_locked(&mut st, "Takeover Win+S Search", search_enabled);
+        Self::apply_feature_enabled_locked(&mut st, "Toggle Clipboard", clipboard_enabled);
+        Self::apply_feature_enabled_locked(&mut st, "Paste Queue Next", clipboard_enabled);
+        Self::apply_feature_enabled_locked(
+            &mut st,
+            "Toggle Paste Queue Recording",
+            clipboard_enabled,
+        );
+        Self::apply_feature_enabled_locked(&mut st, "Paste Queue Auto-Fill Tab", clipboard_enabled);
         let names: Vec<String> = st.entries.keys().cloned().collect();
         for name in names {
             let is_forced = st.force_hook_hotkeys.contains(&name);

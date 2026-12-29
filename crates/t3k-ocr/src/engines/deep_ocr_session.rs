@@ -14,7 +14,8 @@ use std::time::Instant;
 
 use crate::engines::deep_postprocess::{
     DET_BINARY_THRESH, DET_BOX_SCORE_THRESH, DET_UNCLIP_RATIO, decode_ctc_greedy,
-    postprocess_db_map, project_char_spans_to_image, warp_perspective_quad,
+    postprocess_db_map, project_char_spans_to_image, select_server_refine_candidates,
+    warp_perspective_quad,
 };
 use crate::engines::ort_runtime::{
     DynamicOrtRuntime, GraphOptimizationLevel, ORT_API_VERSION_MIN, OrtAllocatorType, OrtEnvGuard,
@@ -22,10 +23,14 @@ use crate::engines::ort_runtime::{
     OrtValueGuard, is_valid_onnx_buffer, run_canary_self_test,
 };
 use crate::engines::tile_detector::{DEFAULT_DET_MAX_SIDE_LEN, DeepOcrTileDetector, dedup_tiled_detections};
+use crate::policy::compute::is_pathologically_slow_gpu_inference;
 use crate::policy::dedup::deduplicate_cross_block_overlaps;
 use crate::policy::homoglyph::correct_line_ascii_homoglyphs;
 use crate::policy::layout_xycut::assemble_recognized_blocks_with_layout;
 use crate::policy::paragraph_merge::smart_merge_paragraphs_with_layout;
+use crate::policy::probe_cache::{
+    OcrGpuProbeCacheRecord, OcrGpuProbeSignatureInput, OcrProbeCache,
+};
 use crate::policy::table::{OcrTableGrid, reconstruct_table};
 use crate::types::{
     CtcDecodeOutput, DbDetectedQuad, DeepOcrRunStats, OcrError, OcrImage, OcrResult, PixelRect,
@@ -42,7 +47,9 @@ pub const REC_MAX_WIDTH: u32 = 960;
 pub const REC_MIN_LINE_CONFIDENCE: f32 = 0.35;
 pub const MIN_DICT_KEYS_EMBEDDED: usize = 16;
 pub const MAX_ONNX_MODEL_BYTES: u64 = 192 * 1024 * 1024;
-pub const KNOWN_SCRIPT_DIRS: [&str; 4] = ["latin", "cyrillic", "arabic", "devanagari"];
+pub const KNOWN_SCRIPT_DIRS: [&str; 4] = ["korean", "cyrillic", "arabic", "thai"];
+const LEGACY_SCRIPT_DIRS: [&str; 2] = ["latin", "devanagari"];
+const HORIZONTAL_FLIP_VOTE_CONF_THRESH: f32 = 0.72;
 
 // ── 后端类别与模型包元数据 ────────────────────────────────────────────────────
 
@@ -82,6 +89,7 @@ pub struct OcrModelPack {
     pub det_model_path: PathBuf,
     pub cls_model_path: Option<PathBuf>,
     pub rec_model_path: PathBuf,
+    pub server_rec_model_path: Option<PathBuf>,
     pub dict_path: Option<PathBuf>,
     pub script_packs: Vec<OcrScriptPack>,
 }
@@ -545,15 +553,25 @@ pub fn discover_ocr_model_pack(model_dir: &Path) -> Result<OcrModelPack, OcrErro
     )
     .or_else(|| find_onnx_matching(model_dir, "cls"));
 
-    let rec_path = first_existing_file(
+    let server_rec_path = first_existing_file(
         model_dir,
         &[
             "PP-OCRv6_rec_medium.onnx",
+            "PP-OCRv5_rec_server.onnx",
+            "ch_PP-OCRv4_rec_server.onnx",
+        ],
+    );
+
+    let rec_path = first_existing_file(
+        model_dir,
+        &[
             "PP-OCRv6_rec_small.onnx",
+            "PP-OCRv6_rec_mobile.onnx",
             "ch_PP-OCRv5_rec.onnx",
             "ch_PP-OCRv5_rec_infer.onnx",
             "ch_PP-OCRv4_rec.onnx",
             "ch_PP-OCRv4_rec_infer.onnx",
+            "PP-OCRv6_rec_medium.onnx",
             "ch_PP-OCRv4_rec_server.onnx",
             "rec.onnx",
         ],
@@ -582,11 +600,34 @@ pub fn discover_ocr_model_pack(model_dir: &Path) -> Result<OcrModelPack, OcrErro
 
     let dict_path = first_existing_file(model_dir, &["ppocr_keys_v1.txt", "dict.txt", "keys.txt"]);
 
-    // 扫描 scripts/{latin,cyrillic,arabic,devanagari} 及根目录下兼容命名多语种扩展包
+    // 优先扫描根目录官方 4 大 PP-OCRv5 按需扩展包（korean/cyrillic/arabic/thai）及兼容扩展包
     let mut script_packs = Vec::new();
     let mut seen_scripts = HashSet::new();
+    for &(script_id, root_file) in &[
+        ("korean", "korean_PP-OCRv5_rec_mobile.onnx"),
+        ("cyrillic", "cyrillic_PP-OCRv5_rec_mobile.onnx"),
+        ("arabic", "arabic_PP-OCRv5_rec_mobile.onnx"),
+        ("thai", "th_PP-OCRv5_rec_mobile.onnx"),
+        ("latin", "latin_PP-OCRv5_rec_mobile.onnx"),
+        ("japan", "japan_PP-OCRv4_rec_mobile.onnx"),
+    ] {
+        let p = model_dir.join(root_file);
+        if p.is_file() && fs::metadata(&p).is_ok_and(|m| m.len() >= 16) {
+            seen_scripts.insert(script_id.to_string());
+            script_packs.push(OcrScriptPack {
+                script_id: script_id.to_string(),
+                rec_model_path: p,
+                dict_path: None,
+            });
+        }
+    }
+
+    // 向下兼容扫描 scripts/{korean,cyrillic,arabic,thai,latin,devanagari} 子目录
     let scripts_root = model_dir.join("scripts");
-    for script_id in KNOWN_SCRIPT_DIRS {
+    for script_id in KNOWN_SCRIPT_DIRS.iter().chain(LEGACY_SCRIPT_DIRS.iter()).copied() {
+        if seen_scripts.contains(script_id) {
+            continue;
+        }
         let sub_dir = scripts_root.join(script_id);
         if sub_dir.is_dir() {
             let sub_rec = first_existing_file(
@@ -594,6 +635,7 @@ pub fn discover_ocr_model_pack(model_dir: &Path) -> Result<OcrModelPack, OcrErro
                 &[
                     &format!("{script_id}.onnx"),
                     &format!("{script_id}_PP-OCRv5_rec_mobile.onnx"),
+                    "th_PP-OCRv5_rec_mobile.onnx",
                     "rec.onnx",
                 ],
             )
@@ -611,27 +653,8 @@ pub fn discover_ocr_model_pack(model_dir: &Path) -> Result<OcrModelPack, OcrErro
         }
     }
 
-    for &(script_id, root_file) in &[
-        ("latin", "latin_PP-OCRv5_rec_mobile.onnx"),
-        ("cyrillic", "cyrillic_PP-OCRv5_rec_mobile.onnx"),
-        ("arabic", "arabic_PP-OCRv5_rec_mobile.onnx"),
-        ("korean", "korean_PP-OCRv5_rec_mobile.onnx"),
-        ("thai", "th_PP-OCRv5_rec_mobile.onnx"),
-        ("japan", "japan_PP-OCRv4_rec_mobile.onnx"),
-    ] {
-        if seen_scripts.contains(script_id) {
-            continue;
-        }
-        let p = model_dir.join(root_file);
-        if p.is_file() && fs::metadata(&p).is_ok_and(|m| m.len() >= 16) {
-            seen_scripts.insert(script_id.to_string());
-            script_packs.push(OcrScriptPack {
-                script_id: script_id.to_string(),
-                rec_model_path: p,
-                dict_path: None,
-            });
-        }
-    }
+    // 仅当 server_rec_path 与主 rec_path 不同时启用独立二阶精修会话
+    let server_rec_model_path = server_rec_path.filter(|p| p != &rec_path);
 
     Ok(OcrModelPack {
         model_dir: model_dir.to_path_buf(),
@@ -639,6 +662,7 @@ pub fn discover_ocr_model_pack(model_dir: &Path) -> Result<OcrModelPack, OcrErro
         det_model_path: det_path,
         cls_model_path: cls_path,
         rec_model_path: rec_path,
+        server_rec_model_path,
         dict_path,
         script_packs,
     })
@@ -892,15 +916,21 @@ struct ActiveScriptSession {
     dict_keys: Vec<String>,
 }
 
-/// ONNX Runtime PP-OCRv4/v5/v6 真实推理会话（DML GPU 优先 + CPU EP 无缝回退 + 96x320 Canary 校验）。
+struct ServerRecSession {
+    session: OrtSessionGuard,
+    dict_keys: Vec<String>,
+}
+
+/// ONNX Runtime PP-OCRv4/v5/v6 真实推理会话（DML GPU 优先 + CPU EP 无缝回退 + 96x320 Canary 校验 + OcrProbeCache 慢 GPU 降级落盘 + 二阶 Server 精修）。
 ///
 /// 字段声明顺序严格锁定 Drop 逆序销毁铁律（Rust 按声明顺序从上到下 Drop）：
-/// 1. 全部 `OrtSessionGuard`（`script_session`、`det_session`、`cls_session`、`rec_session`）
+/// 1. 全部 `OrtSessionGuard`（`script_session`、`server_rec_session`、`det_session`、`cls_session`、`rec_session`）
 /// 2. `OrtMemoryInfoGuard` (`cpu_mem`)
 /// 3. `OrtEnvGuard` (`env`)
 /// 4. `Arc<DynamicOrtRuntime>` (`runtime`)
 pub struct DeepOcrSession {
     script_session: Option<ActiveScriptSession>,
+    server_rec_session: Option<ServerRecSession>,
     det_session: OrtSessionGuard,
     cls_session: Option<OrtSessionGuard>,
     rec_session: OrtSessionGuard,
@@ -909,12 +939,46 @@ pub struct DeepOcrSession {
     runtime: Arc<DynamicOrtRuntime>,
     pack: OcrModelPack,
     backend_kind: DeepOcrBackendKind,
+    probe_cache_path: Option<PathBuf>,
+    probe_signature: String,
     dict_keys: Vec<String>,
     vocab_with_blank: Vec<String>,
 }
 
+fn infer_probe_cache_path_from_model_dir(model_dir: &Path) -> Option<PathBuf> {
+    // 仅当 model_dir 符合 `<data_dir>/models/ocr` 规范层级时启用持久化探针缓存（避免临时测试目录污染）
+    let models_dir = model_dir.parent()?;
+    if !models_dir
+        .file_name()
+        .and_then(|s| s.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("models"))
+    {
+        return None;
+    }
+    let data_dir = models_dir.parent()?;
+    Some(OcrProbeCache::default_cache_path(data_dir))
+}
+
+fn build_pack_probe_signature(pack: &OcrModelPack) -> String {
+    let (det_bytes, det_mtime) = OcrProbeCache::query_file_stamp(&pack.det_model_path);
+    let (rec_bytes, rec_mtime) = OcrProbeCache::query_file_stamp(&pack.rec_model_path);
+    OcrProbeCache::build_signature(&OcrGpuProbeSignatureInput {
+        engine_generation: pack.generation.clone(),
+        model_tier: if pack.server_rec_model_path.is_some() {
+            "server".to_string()
+        } else {
+            "mobile".to_string()
+        },
+        det_file_bytes: det_bytes,
+        det_mtime_ticks: det_mtime,
+        rec_file_bytes: rec_bytes,
+        rec_mtime_ticks: rec_mtime,
+        ..Default::default()
+    })
+}
+
 impl DeepOcrSession {
-    /// 打开模型目录并初始化 ONNX Runtime 三段式流水线（含 DML 探测 + 96x320 Canary 自检与自动降级）。
+    /// 打开模型目录并初始化 ONNX Runtime 三段式流水线（含 OcrProbeCache + DML 探测 + 96x320 Canary 自检与自动降级）。
     pub fn try_open(
         model_dir: &Path,
         language: Option<&str>,
@@ -936,23 +1000,55 @@ impl DeepOcrSession {
         let pack = discover_ocr_model_pack(model_dir)?;
         let (dict_keys, vocab_with_blank) =
             load_ocr_dictionary(&pack.rec_model_path, pack.dict_path.as_deref())?;
+        let probe_cache_path = infer_probe_cache_path_from_model_dir(model_dir);
+        let probe_signature = build_pack_probe_signature(&pack);
 
-        let try_dml = prefer_dml && runtime.has_dml_symbol();
+        let cached_prefer_cpu = probe_cache_path
+            .as_deref()
+            .and_then(|p| OcrProbeCache::load_if_matches(&probe_signature, p))
+            .is_some_and(|rec| rec.prefer_cpu);
+
+        let try_dml = prefer_dml && !cached_prefer_cpu && runtime.has_dml_symbol();
         if try_dml {
+            let gpu_t0 = Instant::now();
             match Self::init_with_backend(
                 Arc::clone(&runtime),
                 &pack,
                 &dict_keys,
                 &vocab_with_blank,
                 DeepOcrBackendKind::OrtDirectMl,
+                probe_cache_path.clone(),
+                probe_signature.clone(),
             ) {
                 Ok(mut sess) => {
                     if let Err(err) = sess.verify_canary() {
                         t3k_logging::t3k_warn!(
-                            "DeepOcrSession DirectML Canary 自检失败，降级 CPU EP: {}",
+                            "DeepOcrSession DirectML Canary 自检失败，降级 CPU EP 并落盘探针缓存: {}",
                             err
                         );
+                        if let Some(ref cp) = probe_cache_path {
+                            let _ = OcrProbeCache::save_prefer_cpu_decision(
+                                &probe_signature,
+                                gpu_t0.elapsed().as_millis() as i64,
+                                0,
+                                "dml_canary_failed",
+                                cp,
+                            );
+                        }
                     } else {
+                        if let Some(ref cp) = probe_cache_path {
+                            let _ = OcrProbeCache::save(
+                                &OcrGpuProbeCacheRecord {
+                                    signature: probe_signature.clone(),
+                                    supports_batch_eval: true,
+                                    prefer_cpu: false,
+                                    gpu_probe_ms: gpu_t0.elapsed().as_millis() as i64,
+                                    cpu_probe_ms: 0,
+                                    demotion_reason: String::new(),
+                                },
+                                cp,
+                            );
+                        }
                         if let Some(lang) = normalize_script_language(language) {
                             let _ = sess.ensure_script_session(lang);
                         }
@@ -974,6 +1070,8 @@ impl DeepOcrSession {
             &dict_keys,
             &vocab_with_blank,
             DeepOcrBackendKind::OrtCpu,
+            probe_cache_path,
+            probe_signature,
         )?;
         // 析构前先完成自检
         if let Err(err) = cpu_sess.verify_canary() {
@@ -1031,6 +1129,8 @@ impl DeepOcrSession {
         dict_keys: &[String],
         vocab_with_blank: &[String],
         backend: DeepOcrBackendKind,
+        probe_cache_path: Option<PathBuf>,
+        probe_signature: String,
     ) -> Result<Self, OcrError> {
         let env = OrtEnvGuard::create(Arc::clone(&runtime), OrtLoggingLevel::Warning, "t3k_ocr")?;
         let cpu_mem = OrtMemoryInfoGuard::create_cpu(
@@ -1051,6 +1151,7 @@ impl DeepOcrSession {
 
         Ok(Self {
             script_session: None,
+            server_rec_session: None,
             det_session,
             cls_session,
             rec_session,
@@ -1059,9 +1160,88 @@ impl DeepOcrSession {
             runtime,
             pack: pack.clone(),
             backend_kind: backend,
+            probe_cache_path,
+            probe_signature,
             dict_keys: dict_keys.to_vec(),
             vocab_with_blank: vocab_with_blank.to_vec(),
         })
+    }
+
+    fn ensure_server_rec_session(&mut self) -> bool {
+        if self.server_rec_session.is_some() {
+            return true;
+        }
+        let Some(ref server_path) = self.pack.server_rec_model_path else {
+            return false;
+        };
+        let Ok((keys, _)) = load_ocr_dictionary(server_path, self.pack.dict_path.as_deref()) else {
+            return false;
+        };
+        let Ok(opts) = Self::build_session_options(&self.runtime, DeepOcrBackendKind::OrtCpu) else {
+            return false;
+        };
+        let Ok(session) = Self::load_session_compatible(&self.env, server_path, &opts) else {
+            return false;
+        };
+        self.server_rec_session = Some(ServerRecSession {
+            session,
+            dict_keys: keys,
+        });
+        true
+    }
+
+    fn recognize_single_crop_with_active_rec(
+        &mut self,
+        crop: &OcrImage,
+        use_script: bool,
+    ) -> Option<CtcDecodeOutput> {
+        let (batch_data, shape, valid_ratios) = preprocess_rec_batch_bgr_nchw_f32(&[crop]).ok()?;
+        let in_val = OrtValueGuard::from_f32_vec(
+            Arc::clone(&self.runtime),
+            &self.cpu_mem,
+            batch_data,
+            &shape,
+        )
+        .ok()?;
+        let (out_val, active_keys): (OrtValueGuard, &[String]) = if use_script {
+            let s_ref = self.script_session.as_mut()?;
+            let out = s_ref.session.run_single(&in_val).ok()?;
+            (out, &s_ref.dict_keys)
+        } else {
+            let out = self.rec_session.run_single(&in_val).ok()?;
+            (out, &self.dict_keys)
+        };
+        let (dims, logits) = out_val.extract_f32_tensor().ok()?;
+        let (seq_t, num_classes) = extract_tc_from_rec_dims(&dims).ok()?;
+        Some(decode_ctc_greedy_line(
+            &logits,
+            seq_t,
+            num_classes,
+            active_keys,
+            valid_ratios[0],
+        ))
+    }
+
+    fn recognize_single_crop_with_server_rec(&mut self, crop: &OcrImage) -> Option<CtcDecodeOutput> {
+        let (batch_data, shape, valid_ratios) = preprocess_rec_batch_bgr_nchw_f32(&[crop]).ok()?;
+        let in_val = OrtValueGuard::from_f32_vec(
+            Arc::clone(&self.runtime),
+            &self.cpu_mem,
+            batch_data,
+            &shape,
+        )
+        .ok()?;
+        let srv = self.server_rec_session.as_mut()?;
+        let out_val = srv.session.run_single(&in_val).ok()?;
+        let (dims, logits) = out_val.extract_f32_tensor().ok()?;
+        let (seq_t, num_classes) = extract_tc_from_rec_dims(&dims).ok()?;
+        Some(decode_ctc_greedy_line(
+            &logits,
+            seq_t,
+            num_classes,
+            &srv.dict_keys,
+            valid_ratios[0],
+        ))
     }
 
     #[inline]
@@ -1336,7 +1516,7 @@ impl DeepOcrSession {
         };
 
         let strip_count = prepared.len() as u32;
-        let mut decoded_lines = Vec::with_capacity(prepared.len());
+        let mut raw_decoded: Vec<CtcDecodeOutput> = Vec::with_capacity(prepared.len());
         const REC_BATCH_SIZE: usize = 8;
 
         for chunk in prepared.chunks(REC_BATCH_SIZE) {
@@ -1362,10 +1542,11 @@ impl DeepOcrSession {
             let (seq_t, num_classes) =
                 extract_tc_from_rec_dims(&dims).map_err(OcrError::RuntimeFailure)?;
             let sample_floats = seq_t.saturating_mul(num_classes);
-            for (b, prep) in chunk.iter().enumerate() {
+            for (b, _prep) in chunk.iter().enumerate() {
                 let off = b.saturating_mul(sample_floats);
                 if off + sample_floats > logits.len() {
-                    break;
+                    raw_decoded.push(CtcDecodeOutput::default());
+                    continue;
                 }
                 let dec = decode_ctc_greedy_line(
                     &logits[off..off + sample_floats],
@@ -1374,32 +1555,89 @@ impl DeepOcrSession {
                     active_keys,
                     valid_ratios[b],
                 );
-                if dec.text.is_empty() || dec.confidence < REC_MIN_LINE_CONFIDENCE {
+                raw_decoded.push(dec);
+            }
+        }
+
+        // Stage 3.2: 水平框 180° 翻转投票（低置信度水平条带经 Cls/180° 复识择优，防止倒置图文漏识）
+        if self.cls_session.is_some() {
+            for (idx, prep) in prepared.iter_mut().enumerate() {
+                if prep.rotated_vertical {
                     continue;
                 }
-                let char_boxes = project_char_spans_to_image(
-                    &dec.text,
-                    &dec.chars,
-                    prep.crop.width,
-                    prep.crop.height,
-                    prep.rotated_180,
-                    prep.rotated_vertical,
-                    Some(&prep.inv_h),
-                    prep.line_box,
-                    bgr.width as i32,
-                    bgr.height as i32,
-                );
-                let mut res = OcrResult {
-                    text: dec.text,
-                    confidence: dec.confidence,
-                    box_rect: prep.line_box,
-                    char_boxes,
-                    layout_region_id: 0,
-                    aligned_row_id: -1,
-                };
-                let _ = correct_line_ascii_homoglyphs(&mut res, Some(&bgr));
-                decoded_lines.push(res);
+                let cur_conf = raw_decoded.get(idx).map(|d| d.confidence).unwrap_or(0.0);
+                let cur_empty = raw_decoded.get(idx).is_none_or(|d| d.text.is_empty());
+                if cur_empty || cur_conf < HORIZONTAL_FLIP_VOTE_CONF_THRESH {
+                    let mut flipped = prep.crop.clone();
+                    if self.check_rotate_180(&mut flipped)
+                        && let Some(alt) = self.recognize_single_crop_with_active_rec(&flipped, use_script)
+                        && !alt.text.is_empty()
+                        && (cur_empty || alt.confidence > cur_conf + 0.04)
+                    {
+                        prep.crop = flipped;
+                        prep.rotated_180 = !prep.rotated_180;
+                        raw_decoded[idx] = alt;
+                    }
+                }
             }
+        }
+
+        // Stage 3.5: 二阶高精度 Server/Medium 精修（仅精修低置信度候选行，严守 GPU 12 / CPU 6 条预算）
+        let t_refine = Instant::now();
+        let mut server_refine_candidate_count = 0u32;
+        let mut server_refined_count = 0u32;
+        if !use_script && self.pack.server_rec_model_path.is_some() {
+            let candidates = select_server_refine_candidates(
+                &raw_decoded,
+                self.backend_kind == DeepOcrBackendKind::OrtDirectMl,
+            );
+            server_refine_candidate_count = candidates.len() as u32;
+            if !candidates.is_empty() && self.ensure_server_rec_session() {
+                for &cand_idx in &candidates {
+                    if let Some(prep) = prepared.get(cand_idx)
+                        && let Some(refined) = self.recognize_single_crop_with_server_rec(&prep.crop)
+                        && !refined.text.is_empty()
+                        && refined.confidence >= raw_decoded[cand_idx].confidence
+                    {
+                        raw_decoded[cand_idx] = refined;
+                        server_refined_count += 1;
+                    }
+                }
+            }
+        }
+        let refine_ms = if server_refine_candidate_count > 0 {
+            t_refine.elapsed().as_millis() as i64
+        } else {
+            0
+        };
+
+        let mut decoded_lines = Vec::with_capacity(prepared.len());
+        for (prep, dec) in prepared.iter().zip(raw_decoded) {
+            if dec.text.is_empty() || dec.confidence < REC_MIN_LINE_CONFIDENCE {
+                continue;
+            }
+            let char_boxes = project_char_spans_to_image(
+                &dec.text,
+                &dec.chars,
+                prep.crop.width,
+                prep.crop.height,
+                prep.rotated_180,
+                prep.rotated_vertical,
+                Some(&prep.inv_h),
+                prep.line_box,
+                bgr.width as i32,
+                bgr.height as i32,
+            );
+            let mut res = OcrResult {
+                text: dec.text,
+                confidence: dec.confidence,
+                box_rect: prep.line_box,
+                char_boxes,
+                layout_region_id: 0,
+                aligned_row_id: -1,
+            };
+            let _ = correct_line_ascii_homoglyphs(&mut res, Some(&bgr));
+            decoded_lines.push(res);
         }
         let rec_ms = t_rec.elapsed().as_millis() as i64;
 
@@ -1414,13 +1652,14 @@ impl DeepOcrSession {
             det_ms,
             pack_ms,
             rec_ms,
-            refine_ms: 0,
+            refine_ms,
             detected_quads,
             strip_count,
-            server_refine_candidate_count: 0,
-            server_refined_count: 0,
+            server_refine_candidate_count,
+            server_refined_count,
             active_sessions: if self.cls_session.is_some() { 3 } else { 2 }
-                + u32::from(self.script_session.is_some()),
+                + u32::from(self.script_session.is_some())
+                + u32::from(self.server_rec_session.is_some()),
             auto_script_switched: use_script,
             bucket_profile: String::new(),
             detected_script,
@@ -1428,6 +1667,26 @@ impl DeepOcrSession {
             engine_generation: self.pack.generation.clone(),
             active_backend: self.backend_kind.as_backend_name().to_string(),
         };
+
+        // 运行期病态慢 GPU 熔断落盘（保护后续调用免二次等待）
+        if self.backend_kind == DeepOcrBackendKind::OrtDirectMl
+            && is_pathologically_slow_gpu_inference(&stats)
+            && let Some(ref cp) = self.probe_cache_path
+        {
+            t3k_logging::t3k_warn!(
+                "DeepOcrSession 检测到运行期病态慢 GPU (total={}ms, rec={}ms, strips={})，持久化切换 CPU EP",
+                stats.total_ms,
+                stats.rec_ms,
+                stats.strip_count
+            );
+            let _ = OcrProbeCache::save_prefer_cpu_decision(
+                &self.probe_signature,
+                stats.total_ms,
+                0,
+                "runtime_pathologically_slow_gpu",
+                cp,
+            );
+        }
 
         Ok(DeepOcrPageOutput {
             lines: assembled,
@@ -1474,589 +1733,5 @@ fn quad_bounding_rect(corners: &[Point2f; 4], max_w: i32, max_h: i32) -> PixelRe
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::types::OcrPixelFormat;
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    fn temp_dir(tag: &str) -> PathBuf {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let dir = std::env::temp_dir().join(format!(
-            "t3k_deep_ocr_test_{tag}_{}_{}",
-            std::process::id(),
-            nanos
-        ));
-        fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
-    fn encode_varint(out: &mut Vec<u8>, mut v: u64) {
-        loop {
-            let b = (v & 0x7F) as u8;
-            v >>= 7;
-            if v == 0 {
-                out.push(b);
-                break;
-            }
-            out.push(b | 0x80);
-        }
-    }
-
-    fn append_ld_field(out: &mut Vec<u8>, field: u32, payload: &[u8]) {
-        encode_varint(out, (u64::from(field) << 3) | 2);
-        encode_varint(out, payload.len() as u64);
-        out.extend_from_slice(payload);
-    }
-
-    fn build_synthetic_model_proto(ir_version: u64, opset: u64, dict_text: Option<&str>) -> Vec<u8> {
-        let mut proto = Vec::new();
-        // field 1: ir_version
-        encode_varint(&mut proto, 1 << 3);
-        encode_varint(&mut proto, ir_version);
-        // field 7: graph (dummy non-empty)
-        append_ld_field(&mut proto, 7, b"\x12\x04main");
-        // field 8: opset_import { version = opset }
-        let mut opset_msg = Vec::new();
-        encode_varint(&mut opset_msg, 2 << 3);
-        encode_varint(&mut opset_msg, opset);
-        append_ld_field(&mut proto, 8, &opset_msg);
-        // field 14 (0x72): metadata_props
-        if let Some(dict) = dict_text {
-            let mut entry = Vec::new();
-            append_ld_field(&mut entry, 1, b"character");
-            append_ld_field(&mut entry, 2, dict.as_bytes());
-            append_ld_field(&mut proto, 14, &entry);
-        }
-        proto
-    }
-
-    #[test]
-    fn model_proto_extracts_embedded_dict_and_prepends_blank_and_clamps_ir_version() {
-        let keys_src: String = (0..24)
-            .map(|i| format!("{}", char::from(b'A' + (i as u8))))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let mut proto = build_synthetic_model_proto(10, 14, Some(&keys_src));
-
-        let summary = inspect_onnx_model_proto(&proto).expect("valid model proto");
-        assert_eq!(summary.ir_version, 10);
-        assert_eq!(summary.max_default_opset, 14);
-        assert!(summary.has_graph);
-        assert!(summary.has_embedded_dict);
-
-        let extracted = extract_embedded_character_dict_from_onnx(&proto).expect("dict extracted");
-        assert_eq!(extracted.len(), 24);
-        assert_eq!(extracted[0], "A");
-        assert_eq!(extracted[23], "X");
-
-        let vocab = build_ctc_vocab_with_blank(&extracted);
-        assert_eq!(vocab.len(), 25);
-        assert_eq!(vocab[0], "");
-        assert_eq!(vocab[1], "A");
-
-        assert!(clamp_onnx_ir_version(&mut proto));
-        let after = inspect_onnx_model_proto(&proto).unwrap();
-        assert_eq!(after.ir_version, 8);
-    }
-
-    #[test]
-    fn model_pack_discovery_finds_base_and_multi_language_scripts() {
-        let dir = temp_dir("pack");
-        let proto = build_synthetic_model_proto(8, 12, None);
-        fs::write(dir.join("ch_PP-OCRv5_det.onnx"), &proto).unwrap();
-        fs::write(dir.join("ch_ppocr_mobile_v2.0_cls.onnx"), &proto).unwrap();
-        fs::write(dir.join("ch_PP-OCRv5_rec.onnx"), &proto).unwrap();
-        fs::write(
-            dir.join("ppocr_keys_v1.txt"),
-            "0\n1\n2\n3\n4\n5\n6\n7\n8\n9\nA\nB\nC\nD\nE\nF\nG\n",
-        )
-        .unwrap();
-
-        for s in ["latin", "cyrillic", "arabic", "devanagari"] {
-            let sd = dir.join("scripts").join(s);
-            fs::create_dir_all(&sd).unwrap();
-            fs::write(sd.join(format!("{s}.onnx")), &proto).unwrap();
-        }
-
-        let pack = discover_ocr_model_pack(&dir).expect("discover pack");
-        assert_eq!(pack.generation, "v5");
-        assert!(pack.cls_model_path.is_some());
-        assert_eq!(pack.script_packs.len(), 4);
-
-        let (keys, vocab) =
-            load_ocr_dictionary(&pack.rec_model_path, pack.dict_path.as_deref()).unwrap();
-        assert_eq!(keys.len(), 17);
-        assert_eq!(vocab[0], "");
-        assert_eq!(vocab[1], "0");
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn preprocessing_32_aligned_det_48x192_cls_48px_rec_and_ctc_decode() {
-        let img = OcrImage::filled(100, 50, OcrPixelFormat::Bgr8, [255, 128, 0, 255]).unwrap();
-
-        let (det_buf, det_shape, rw, rh) = preprocess_det_bgr_nchw_f32(&img, 1280).unwrap();
-        assert_eq!(det_shape[0], 1);
-        assert_eq!(det_shape[1], 3);
-        assert_eq!(det_shape[2] % 32, 0);
-        assert_eq!(det_shape[3] % 32, 0);
-        assert_eq!(det_buf.len(), (3 * det_shape[2] * det_shape[3]) as usize);
-        assert!(rw > 1.0 && rh > 1.0);
-        // Channel 0 (B=255 -> 1.0): (1.0 - 0.485) / 0.229 ~= 2.2489
-        assert!((det_buf[0] - (1.0 - 0.485) / 0.229).abs() < 1e-3);
-
-        let (cls_buf, cls_shape) = preprocess_cls_bgr_nchw_f32(&img).unwrap();
-        assert_eq!(cls_shape, [1, 3, 48, 192]);
-        assert_eq!(cls_buf.len(), 3 * 48 * 192);
-        // Channel 0 (B=255): 255 * 2/255 - 1 = 1.0
-        assert!((cls_buf[0] - 1.0).abs() < 1e-3);
-
-        assert_eq!(compute_rec_scaled_width_48(100, 25), 192);
-        let (rec_buf, rec_shape, ratios) = preprocess_rec_batch_bgr_nchw_f32(&[&img]).unwrap();
-        assert_eq!(rec_shape, [1, 3, 48, 96]);
-        assert_eq!(rec_buf.len(), 3 * 48 * 96);
-        assert!((ratios[0] - 1.0).abs() < 1e-5);
-
-        let dict = vec!["T".into(), "3".into(), "K".into()];
-        let mut probs = vec![0.0f32; 6 * 4];
-        for (t, &cls) in [0usize, 1, 1, 2, 0, 3].iter().enumerate() {
-            probs[t * 4 + cls] = 0.95;
-            probs[t * 4 + ((cls + 1) % 4)] = 0.05;
-        }
-        let line = decode_ctc_greedy_line(&probs, 6, 4, &dict, 1.0);
-        assert_eq!(line.text, "T3K");
-        assert_eq!(line.chars.len(), 3);
-    }
-
-    #[test]
-    fn try_open_missing_dll_or_models_returns_clean_error_without_panic() {
-        let dir = temp_dir("empty_models");
-        let err = DeepOcrSession::try_open(&dir, None, true);
-        assert!(err.is_err());
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn deep_ocr_session_dml_canary_fallback_and_three_stage_pipeline_with_mock_ort() {
-        use crate::engines::ort_runtime::{
-            OrtAllocator, OrtApiBase, OrtApiV16, OrtCharT, OrtEnv, OrtMemoryInfo, OrtSession,
-            OrtSessionOptions, OrtStatus, OrtStatusPtr, OrtTensorTypeAndShapeInfo, OrtValue,
-        };
-        use std::collections::HashMap;
-        use std::ffi::{CString, c_char, c_int, c_void};
-        use std::ptr;
-        use std::sync::Mutex;
-        use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
-
-        static DML_SELECTED: AtomicBool = AtomicBool::new(false);
-        static LIVE_SESSIONS: AtomicIsize = AtomicIsize::new(0);
-        static LIVE_MEM_INFOS: AtomicIsize = AtomicIsize::new(0);
-        static LIVE_ENVS: AtomicIsize = AtomicIsize::new(0);
-        static LIFECYCLE_STATE: std::sync::OnceLock<Mutex<HashMap<usize, usize>>> =
-            std::sync::OnceLock::new();
-
-        fn env_sessions_map() -> &'static Mutex<HashMap<usize, usize>> {
-            LIFECYCLE_STATE.get_or_init(|| Mutex::new(HashMap::new()))
-        }
-
-        #[derive(Clone, Copy, PartialEq, Eq)]
-        enum SessionRole {
-            Det,
-            Cls,
-            Rec,
-        }
-        struct MockSession {
-            role: SessionRole,
-            is_dml: bool,
-            env_addr: usize,
-        }
-        struct MockOpts {
-            is_dml: bool,
-        }
-        struct MockTensor {
-            dims: Vec<i64>,
-            data: Vec<f32>,
-        }
-
-        unsafe extern "system" fn create_env(
-            _lvl: i32,
-            _id: *const c_char,
-            out: *mut *mut OrtEnv,
-        ) -> OrtStatusPtr {
-            let ptr = Box::into_raw(Box::new(1usize));
-            LIVE_ENVS.fetch_add(1, Ordering::SeqCst);
-            env_sessions_map().lock().unwrap().insert(ptr as usize, 0);
-            unsafe { *out = ptr.cast() };
-            ptr::null_mut()
-        }
-        unsafe extern "system" fn release_env(p: *mut OrtEnv) {
-            if !p.is_null() {
-                let addr = p as usize;
-                let remaining_sessions = env_sessions_map()
-                    .lock()
-                    .unwrap()
-                    .remove(&addr)
-                    .expect("ReleaseEnv called on unknown or already-freed OrtEnv");
-                assert_eq!(
-                    remaining_sessions, 0,
-                    "OrtEnv released while {remaining_sessions} bound OrtSession(s) still alive!"
-                );
-                assert_eq!(
-                    LIVE_MEM_INFOS.load(Ordering::SeqCst),
-                    0,
-                    "OrtEnv released before OrtMemoryInfo"
-                );
-                LIVE_ENVS.fetch_sub(1, Ordering::SeqCst);
-                unsafe { drop(Box::from_raw(p.cast::<usize>())) };
-            }
-        }
-        unsafe extern "system" fn disable_tel(_env: *const OrtEnv) -> OrtStatusPtr {
-            ptr::null_mut()
-        }
-        unsafe extern "system" fn create_opts(out: *mut *mut OrtSessionOptions) -> OrtStatusPtr {
-            DML_SELECTED.store(false, Ordering::SeqCst);
-            unsafe { *out = Box::into_raw(Box::new(MockOpts { is_dml: false })).cast() };
-            ptr::null_mut()
-        }
-        unsafe extern "system" fn release_opts(p: *mut OrtSessionOptions) {
-            if !p.is_null() {
-                unsafe { drop(Box::from_raw(p.cast::<MockOpts>())) };
-            }
-        }
-        unsafe extern "system" fn opt_noop_i32(_o: *mut OrtSessionOptions, _v: i32) -> OrtStatusPtr {
-            ptr::null_mut()
-        }
-        unsafe extern "system" fn opt_noop(_o: *mut OrtSessionOptions) -> OrtStatusPtr {
-            ptr::null_mut()
-        }
-        unsafe extern "system" fn append_dml(
-            o: *mut OrtSessionOptions,
-            _dev: c_int,
-        ) -> OrtStatusPtr {
-            unsafe { (*o.cast::<MockOpts>()).is_dml = true };
-            DML_SELECTED.store(true, Ordering::SeqCst);
-            ptr::null_mut()
-        }
-        unsafe extern "system" fn create_sess(
-            env: *const OrtEnv,
-            path: *const OrtCharT,
-            opts: *const OrtSessionOptions,
-            out: *mut *mut OrtSession,
-        ) -> OrtStatusPtr {
-            let env_addr = env as usize;
-            {
-                let mut map = env_sessions_map().lock().unwrap();
-                let cnt = map
-                    .get_mut(&env_addr)
-                    .expect("CreateSession called with freed/unknown OrtEnv");
-                *cnt += 1;
-            }
-            LIVE_SESSIONS.fetch_add(1, Ordering::SeqCst);
-
-            let mut len = 0usize;
-            while unsafe { *path.add(len) } != 0 {
-                len += 1;
-            }
-            let wide = unsafe { std::slice::from_raw_parts(path, len) };
-            let s = String::from_utf16_lossy(wide).to_ascii_lowercase();
-            let role = if s.contains("cls") {
-                SessionRole::Cls
-            } else if s.contains("rec") || s.contains("scripts") {
-                SessionRole::Rec
-            } else {
-                SessionRole::Det
-            };
-            let is_dml = unsafe { (*opts.cast::<MockOpts>()).is_dml };
-            unsafe {
-                *out = Box::into_raw(Box::new(MockSession {
-                    role,
-                    is_dml,
-                    env_addr,
-                }))
-                .cast()
-            };
-            ptr::null_mut()
-        }
-        unsafe extern "system" fn release_sess(p: *mut OrtSession) {
-            if !p.is_null() {
-                let boxed = unsafe { Box::from_raw(p.cast::<MockSession>()) };
-                {
-                    let mut map = env_sessions_map().lock().unwrap();
-                    let cnt = map
-                        .get_mut(&boxed.env_addr)
-                        .expect("OrtEnv already released before OrtSession::drop (UAF)");
-                    *cnt -= 1;
-                }
-                LIVE_SESSIONS.fetch_sub(1, Ordering::SeqCst);
-            }
-        }
-        unsafe extern "system" fn get_count(_s: *const OrtSession, out: *mut usize) -> OrtStatusPtr {
-            unsafe { *out = 1 };
-            ptr::null_mut()
-        }
-        unsafe extern "system" fn get_alloc(out: *mut *mut OrtAllocator) -> OrtStatusPtr {
-            static mut ALLOC: usize = 1;
-            unsafe { *out = (&raw mut ALLOC).cast() };
-            ptr::null_mut()
-        }
-        unsafe extern "system" fn get_name(
-            _s: *const OrtSession,
-            _idx: usize,
-            _alloc: *mut OrtAllocator,
-            out: *mut *mut c_char,
-        ) -> OrtStatusPtr {
-            unsafe { *out = CString::new("tensor").unwrap().into_raw() };
-            ptr::null_mut()
-        }
-        unsafe extern "system" fn alloc_free(_a: *mut OrtAllocator, p: *mut c_void) -> OrtStatusPtr {
-            if !p.is_null() {
-                unsafe { drop(CString::from_raw(p.cast())) };
-            }
-            ptr::null_mut()
-        }
-        unsafe extern "system" fn create_cpu_mem(
-            _at: i32,
-            _mt: i32,
-            out: *mut *mut OrtMemoryInfo,
-        ) -> OrtStatusPtr {
-            LIVE_MEM_INFOS.fetch_add(1, Ordering::SeqCst);
-            unsafe { *out = Box::into_raw(Box::new(2usize)).cast() };
-            ptr::null_mut()
-        }
-        unsafe extern "system" fn release_mem(p: *mut OrtMemoryInfo) {
-            if !p.is_null() {
-                LIVE_MEM_INFOS.fetch_sub(1, Ordering::SeqCst);
-                unsafe { drop(Box::from_raw(p.cast::<usize>())) };
-            }
-        }
-        unsafe extern "system" fn create_tensor(
-            _info: *const OrtMemoryInfo,
-            p_data: *mut c_void,
-            p_bytes: usize,
-            shape: *const i64,
-            shape_len: usize,
-            _elem_type: i32,
-            out: *mut *mut OrtValue,
-        ) -> OrtStatusPtr {
-            let dims = unsafe { std::slice::from_raw_parts(shape, shape_len) }.to_vec();
-            let data = unsafe {
-                std::slice::from_raw_parts(
-                    p_data.cast::<f32>(),
-                    p_bytes / std::mem::size_of::<f32>(),
-                )
-            }
-            .to_vec();
-            unsafe { *out = Box::into_raw(Box::new(MockTensor { dims, data })).cast() };
-            ptr::null_mut()
-        }
-        unsafe extern "system" fn release_val(p: *mut OrtValue) {
-            if !p.is_null() {
-                unsafe { drop(Box::from_raw(p.cast::<MockTensor>())) };
-            }
-        }
-        unsafe extern "system" fn run(
-            s: *mut OrtSession,
-            _ro: *const crate::engines::ort_runtime::OrtRunOptions,
-            _in_names: *const *const c_char,
-            inputs: *const *const OrtValue,
-            _in_len: usize,
-            _out_names: *const *const c_char,
-            _out_len: usize,
-            outputs: *mut *mut OrtValue,
-        ) -> OrtStatusPtr {
-            let sess = unsafe { &*s.cast::<MockSession>() };
-            assert!(
-                env_sessions_map().lock().unwrap().contains_key(&sess.env_addr),
-                "OrtSession::run executed while its bound OrtEnv was already freed"
-            );
-            let in_t = unsafe { &*(*inputs).cast::<MockTensor>() };
-            let out_t = match sess.role {
-                SessionRole::Det => {
-                    let h = in_t.dims[2] as usize;
-                    let w = in_t.dims[3] as usize;
-                    let mut map = vec![0.01f32; h * w];
-                    // DML 模式故意返回全 0 退化概率图，触发 Canary 自检失败并自动降级至 CPU EP！
-                    if !sess.is_dml {
-                        for y in (h / 5)..(h / 5 + 16).min(h) {
-                            for x in (w / 10)..(w * 9 / 10).min(w) {
-                                map[y * w + x] = 0.92;
-                            }
-                        }
-                    }
-                    MockTensor {
-                        dims: vec![1, 1, h as i64, w as i64],
-                        data: map,
-                    }
-                }
-                SessionRole::Cls => MockTensor {
-                    dims: vec![1, 2],
-                    data: vec![0.99, 0.01],
-                },
-                SessionRole::Rec => {
-                    let b = in_t.dims[0] as usize;
-                    let t_steps = 8usize;
-                    let num_cls = 19usize; // blank + 17 keys + space
-                    let mut logits = vec![0.0f32; b * t_steps * num_cls];
-                    for bi in 0..b {
-                        let base = bi * t_steps * num_cls;
-                        // 编码 "AB" (dict[10]="A" -> cls 11, dict[11]="B" -> cls 12)
-                        for (t, &cls) in [0usize, 11, 11, 0, 12, 12, 0, 0].iter().enumerate() {
-                            logits[base + t * num_cls + cls] = 0.96;
-                            logits[base + t * num_cls + ((cls + 1) % num_cls)] = 0.04;
-                        }
-                    }
-                    MockTensor {
-                        dims: vec![b as i64, t_steps as i64, num_cls as i64],
-                        data: logits,
-                    }
-                }
-            };
-            unsafe { *outputs = Box::into_raw(Box::new(out_t)).cast() };
-            ptr::null_mut()
-        }
-        unsafe extern "system" fn is_tensor(_v: *const OrtValue, out: *mut c_int) -> OrtStatusPtr {
-            unsafe { *out = 1 };
-            ptr::null_mut()
-        }
-        unsafe extern "system" fn get_shape_info(
-            v: *const OrtValue,
-            out: *mut *mut OrtTensorTypeAndShapeInfo,
-        ) -> OrtStatusPtr {
-            let t = unsafe { &*v.cast::<MockTensor>() };
-            unsafe { *out = Box::into_raw(Box::new(t.dims.clone())).cast() };
-            ptr::null_mut()
-        }
-        unsafe extern "system" fn release_shape_info(p: *mut OrtTensorTypeAndShapeInfo) {
-            if !p.is_null() {
-                unsafe { drop(Box::from_raw(p.cast::<Vec<i64>>())) };
-            }
-        }
-        unsafe extern "system" fn get_elem_type(
-            _i: *const OrtTensorTypeAndShapeInfo,
-            out: *mut i32,
-        ) -> OrtStatusPtr {
-            unsafe { *out = 1 };
-            ptr::null_mut()
-        }
-        unsafe extern "system" fn get_dims_count(
-            i: *const OrtTensorTypeAndShapeInfo,
-            out: *mut usize,
-        ) -> OrtStatusPtr {
-            unsafe { *out = (*i.cast::<Vec<i64>>()).len() };
-            ptr::null_mut()
-        }
-        unsafe extern "system" fn get_dims(
-            i: *const OrtTensorTypeAndShapeInfo,
-            out: *mut i64,
-            len: usize,
-        ) -> OrtStatusPtr {
-            let d = unsafe { &*i.cast::<Vec<i64>>() };
-            unsafe { ptr::copy_nonoverlapping(d.as_ptr(), out, len.min(d.len())) };
-            ptr::null_mut()
-        }
-        unsafe extern "system" fn get_elem_count(
-            i: *const OrtTensorTypeAndShapeInfo,
-            out: *mut usize,
-        ) -> OrtStatusPtr {
-            let d = unsafe { &*i.cast::<Vec<i64>>() };
-            unsafe { *out = d.iter().map(|&x| x as usize).product() };
-            ptr::null_mut()
-        }
-        unsafe extern "system" fn get_mut_data(
-            v: *mut OrtValue,
-            out: *mut *mut c_void,
-        ) -> OrtStatusPtr {
-            let t = unsafe { &mut *v.cast::<MockTensor>() };
-            unsafe { *out = t.data.as_mut_ptr().cast() };
-            ptr::null_mut()
-        }
-        unsafe extern "system" fn release_status(_p: *mut OrtStatus) {}
-
-        let mut api: OrtApiV16 = unsafe { std::mem::zeroed() };
-        api.create_env = Some(create_env);
-        api.disable_telemetry_events = Some(disable_tel);
-        api.create_session = Some(create_sess);
-        api.run = Some(run);
-        api.create_session_options = Some(create_opts);
-        api.set_session_execution_mode = Some(opt_noop_i32);
-        api.disable_mem_pattern = Some(opt_noop);
-        api.set_session_graph_optimization_level = Some(opt_noop_i32);
-        api.set_intra_op_num_threads = Some(opt_noop_i32);
-        api.set_inter_op_num_threads = Some(opt_noop_i32);
-        api.session_get_input_count = Some(get_count);
-        api.session_get_output_count = Some(get_count);
-        api.session_get_input_name = Some(get_name);
-        api.session_get_output_name = Some(get_name);
-        api.create_tensor_with_data_as_ort_value = Some(create_tensor);
-        api.is_tensor = Some(is_tensor);
-        api.get_tensor_mutable_data = Some(get_mut_data);
-        api.get_tensor_element_type = Some(get_elem_type);
-        api.get_dimensions_count = Some(get_dims_count);
-        api.get_dimensions = Some(get_dims);
-        api.get_tensor_shape_element_count = Some(get_elem_count);
-        api.get_tensor_type_and_shape = Some(get_shape_info);
-        api.create_cpu_memory_info = Some(create_cpu_mem);
-        api.allocator_free = Some(alloc_free);
-        api.get_allocator_with_default_options = Some(get_alloc);
-        api.release_env = Some(release_env);
-        api.release_status = Some(release_status);
-        api.release_memory_info = Some(release_mem);
-        api.release_session = Some(release_sess);
-        api.release_value = Some(release_val);
-        api.release_tensor_type_and_shape_info = Some(release_shape_info);
-        api.release_session_options = Some(release_opts);
-
-        let dir = temp_dir("mock_ort_3stage");
-        let keys_txt = "0\n1\n2\n3\n4\n5\n6\n7\n8\n9\nA\nB\nC\nD\nE\nF\nG\n";
-        let rec_proto = build_synthetic_model_proto(8, 12, Some(keys_txt));
-        let base_proto = build_synthetic_model_proto(8, 12, None);
-        fs::write(dir.join("ch_PP-OCRv5_det.onnx"), &base_proto).unwrap();
-        fs::write(dir.join("ch_ppocr_mobile_v2.0_cls.onnx"), &base_proto).unwrap();
-        fs::write(dir.join("ch_PP-OCRv5_rec.onnx"), &rec_proto).unwrap();
-        let latin_dir = dir.join("scripts").join("latin");
-        fs::create_dir_all(&latin_dir).unwrap();
-        fs::write(latin_dir.join("latin.onnx"), &rec_proto).unwrap();
-
-        let api_base = OrtApiBase {
-            get_api: None,
-            get_version_string: None,
-        };
-        let rt = Arc::new(DynamicOrtRuntime::from_mock_api_for_test(
-            &api_base,
-            &api,
-            Some(append_dml),
-        ));
-
-        {
-            // 1. DML 返回全 0 概率图 -> Canary 失败 -> 自动降级至 CPU EP 且 CPU Canary 通过！
-            let mut sess = DeepOcrSession::try_open_with_runtime(rt, &dir, Some("latin"), true)
-                .expect("DML canary failure must gracefully fall back to CPU EP");
-            assert_eq!(sess.backend_kind(), DeepOcrBackendKind::OrtCpu);
-            assert_eq!(sess.active_tier(), "ort_ppocr_cpu");
-            assert_eq!(sess.vocab_with_blank()[0], "");
-
-            // 2. 运行真实 3-Stage 推理闭环（含 script_session 与同一 OrtEnv 绑定）
-            let img =
-                OcrImage::filled(320, 120, OcrPixelFormat::Bgr8, [255, 255, 255, 255]).unwrap();
-            let page = sess.recognize(&img, Some("latin")).expect("recognize succeeds");
-            assert_eq!(page.tier, "ort_ppocr_cpu");
-            assert_eq!(page.lines.len(), 1);
-            assert_eq!(page.lines[0].text, "AB");
-            assert_eq!(page.lines[0].char_boxes.len(), 2);
-            assert_eq!(page.merged_text, "AB");
-            assert_eq!(page.stats.active_backend, "ort_cpu");
-        }
-
-        // 3. 严格验证：全部 Session 先于各自 OrtEnv 释放，无任何泄漏或 UAF
-        assert_eq!(LIVE_SESSIONS.load(Ordering::SeqCst), 0);
-        assert_eq!(LIVE_MEM_INFOS.load(Ordering::SeqCst), 0);
-        assert_eq!(LIVE_ENVS.load(Ordering::SeqCst), 0);
-        assert!(env_sessions_map().lock().unwrap().is_empty());
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-}
+#[path = "deep_ocr_session_tests.rs"]
+mod tests;

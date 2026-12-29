@@ -57,6 +57,10 @@ pub(crate) fn handle_gpui_inbound_event(coord: &Arc<P1RuntimeCoordinator>, env: 
         return;
     }
 
+    if overlay_nav::should_rearm_overlay_keyboard_nav_on_ui_action(method) {
+        overlay_nav::set_keyboard_nav_armed(true);
+    }
+
     match method {
         // ── 1. 查询 / 回收站 / 全文详情 ──
         "query" | "queryItems" => {
@@ -169,7 +173,11 @@ pub(crate) fn handle_gpui_inbound_event(coord: &Arc<P1RuntimeCoordinator>, env: 
         }
         "movePinnedItem" => {
             let id = p.get("id").and_then(Value::as_u64).unwrap_or(0);
-            let action = p.get("action").and_then(Value::as_i64).unwrap_or(0) as i32;
+            let action = p
+                .get("moveAction")
+                .or_else(|| p.get("action"))
+                .and_then(Value::as_i64)
+                .unwrap_or(0) as i32;
             let visible_ids = p
                 .get("visiblePinnedIds")
                 .and_then(Value::as_array)
@@ -306,7 +314,29 @@ pub(crate) fn handle_gpui_inbound_event(coord: &Arc<P1RuntimeCoordinator>, env: 
         }
         "clearHistory" => {
             let keep_pinned = p.get("keepPinned").and_then(Value::as_bool).unwrap_or(true);
-            let _ = coord.clipboard_mgr().clear_history(keep_pinned);
+            let snapshot_before = if coord.clipboard_mgr().get_settings().trash_retention_days > 0 {
+                coord
+                    .clipboard_mgr()
+                    .query_items_json("", "all", "", CLIPBOARD_MAX_QUERY_LIMIT, 0, keep_pinned)
+                    .get("items")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter(|it| {
+                                !keep_pinned
+                                    || !it.get("pinned").and_then(Value::as_bool).unwrap_or(false)
+                            })
+                            .filter_map(|it| it.get("id").and_then(Value::as_u64))
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            let removed = coord.clipboard_mgr().clear_history(keep_pinned);
+            if removed > 0 && !snapshot_before.is_empty() {
+                push_undo_toast_if_soft_deleted(coord, snapshot_before);
+            }
             refresh_current_clipboard_view(coord, 0);
             push_groups_snapshot(coord);
         }
@@ -480,6 +510,7 @@ pub(crate) fn handle_gpui_inbound_event(coord: &Arc<P1RuntimeCoordinator>, env: 
 
         // ── 7. 粘贴队列全套 13 条面板协议 ──
         "queueToggleRecord" => {
+            sync_system_clipboard_if_needed(coord);
             let _ = coord.clipboard_mgr().paste_queue().toggle_recording();
             let _ = sync_paste_queue_state_everywhere(coord);
             if p.get("hideAfter").and_then(Value::as_bool).unwrap_or(false) {
@@ -570,6 +601,8 @@ pub(crate) fn handle_gpui_inbound_event(coord: &Arc<P1RuntimeCoordinator>, env: 
             }
         }
         "queueClear" => {
+            crate::clipboard_win32_focus::cancel_serial_queue_delivery(true);
+            overlay_nav::reset_paste_queue_hijack_flags();
             if let Ok(g) = bridge_ui_state().lock() {
                 g.auto_fill_cancel.store(true, Ordering::Release);
             }
@@ -594,26 +627,21 @@ pub(crate) fn handle_gpui_inbound_event(coord: &Arc<P1RuntimeCoordinator>, env: 
         }
         "windowDeactivated" => {
             let event_epoch = p.get("showEpoch").and_then(Value::as_u64).unwrap_or(0);
-            let s = coord.clipboard_mgr().get_settings();
-            let should_hide = if let Ok(mut g) = bridge_ui_state().lock() {
+            let is_fresh = if let Ok(mut g) = bridge_ui_state().lock() {
                 if event_epoch != 0 && g.current_show_epoch != 0 && event_epoch < g.current_show_epoch
                 {
                     false
                 } else {
                     g.focused = false;
                     g.pending_reveal = false;
-                    s.hide_on_blur
-                        && g.visible
-                        && !g.pinned
-                        && !g.in_native_drag
-                        && !g.in_modal_dialog
-                        && !g.drag_session_hold
+                    g.visible
                 }
             } else {
                 false
             };
-            if should_hide {
-                hide_clipboard_window_and_mark(coord, "blur");
+            if is_fresh {
+                // 延迟 45ms 二次校验前台并遵守全部宽限（200ms show / 1200ms drag / 1200ms keep-open paste / IME 防闪关）
+                overlay_nav::schedule_deferred_deactivate_hide_check(coord, event_epoch);
             }
         }
         "boundsChanged" => {
@@ -628,32 +656,45 @@ pub(crate) fn handle_gpui_inbound_event(coord: &Arc<P1RuntimeCoordinator>, env: 
                     g.last_window_rect = Some((left, top, right, bottom));
                     g.last_window_dpi = dpi;
                 }
-                let scale = (dpi as f32) / 96.0;
-                let w_dip = (((right - left) as f32) / scale).round().clamp(380.0, 2400.0) as i32;
-                let h_dip = (((bottom - top) as f32) / scale).round().clamp(360.0, 1600.0) as i32;
-                let (dev, _, _) =
-                    resolve_monitor_device_for_point((left + right) / 2, (top + bottom) / 2);
                 let mut s = coord.clipboard_mgr().get_settings();
-                s.window_width_dip = w_dip;
-                s.window_height_dip = h_dip;
-                if s.show_preview_pane && !s.minimal_mode {
-                    s.split_pane_width_dip = w_dip;
-                } else {
-                    s.single_pane_width_dip = w_dip;
-                }
-                s.has_last_anchor = true;
-                s.last_x = left;
-                s.last_y = top;
-                s.last_monitor_device = dev.clone();
-                if s.window_position_mode == "fixed" && !s.lock_window_bounds {
-                    s.has_fixed_anchor = true;
-                    s.fixed_x = left;
-                    s.fixed_y = top;
-                    s.fixed_monitor_device = dev;
-                }
-                let updated = coord.clipboard_mgr().update_settings(s);
-                if let Ok(val) = serde_json::to_value(&updated) {
-                    let _ = coord.config_store().set_value("/clipboard", val);
+                // #553 策略 1：仅在 remember_last 模式下自动回写位置（及未锁定时宽高），绝不污染 follow_mouse/center/fixed
+                if s.window_position_mode == "remember_last" {
+                    let scale = (dpi as f32) / 96.0;
+                    let w_dip = (((right - left) as f32) / scale).round().clamp(380.0, 2400.0) as i32;
+                    let h_dip = (((bottom - top) as f32) / scale).round().clamp(360.0, 1600.0) as i32;
+                    let (dev, work, _) =
+                        resolve_monitor_device_for_point((left + right) / 2, (top + bottom) / 2);
+                    let avail_w = (work.2 - work.0 - (right - left)).max(1) as f64;
+                    let avail_h = (work.3 - work.1 - (bottom - top)).max(1) as f64;
+                    let rel_x = (((left - work.0) as f64) / avail_w).clamp(0.0, 1.0);
+                    let rel_y = (((top - work.1) as f64) / avail_h).clamp(0.0, 1.0);
+                    if overlay_nav::should_persist_interactive_resize(
+                        &s.window_position_mode,
+                        s.lock_window_bounds,
+                    ) {
+                        s.window_width_dip = w_dip;
+                        s.window_height_dip = h_dip;
+                        if overlay_nav::is_effective_single_pane_mode(
+                            s.show_preview_pane,
+                            s.minimal_mode,
+                        ) {
+                            s.single_pane_width_dip = w_dip.clamp(380, 1200);
+                        } else {
+                            s.split_pane_width_dip = w_dip.clamp(560, 2400);
+                        }
+                    }
+                    s.has_last_anchor = true;
+                    s.last_x = left;
+                    s.last_y = top;
+                    s.last_monitor_device = dev;
+                    let updated = coord.clipboard_mgr().update_settings(s);
+                    if let Ok(mut val) = serde_json::to_value(&updated) {
+                        if let Some(obj) = val.as_object_mut() {
+                            obj.insert("lastRelX".to_string(), json!(rel_x));
+                            obj.insert("lastRelY".to_string(), json!(rel_y));
+                        }
+                        let _ = coord.config_store().set_value("/clipboard", val);
+                    }
                 }
             }
         }
@@ -666,6 +707,9 @@ pub(crate) fn handle_gpui_inbound_event(coord: &Arc<P1RuntimeCoordinator>, env: 
             send_clipboard_cmd(coord, "setWindowState", build_window_state_payload(coord));
         }
         "sizeMoveBegin" => {
+            if let Ok(mut g) = bridge_ui_state().lock() {
+                g.in_size_move = true;
+            }
             if coord
                 .registry()
                 .resident_pid(ResidentRole::OverlayHost)
@@ -676,6 +720,11 @@ pub(crate) fn handle_gpui_inbound_event(coord: &Arc<P1RuntimeCoordinator>, env: 
                     &HostEnvelope::cmd("clipboard", "hoverPreviewHide", json!({})),
                     OutboundPriority::ControlHigh,
                 );
+            }
+        }
+        "sizeMoveEnd" => {
+            if let Ok(mut g) = bridge_ui_state().lock() {
+                g.in_size_move = false;
             }
         }
         "dpiChanged" => {
@@ -710,7 +759,11 @@ pub(crate) fn handle_gpui_inbound_event(coord: &Arc<P1RuntimeCoordinator>, env: 
             if let Ok(mut g) = bridge_ui_state().lock() {
                 g.pinned = next_pinned;
             }
-            send_clipboard_cmd(coord, "setTopmost", json!({ "topmost": next_pinned }));
+            // 对齐 main always-on-top: true 与 #22 契约：可见剪贴板窗始终保持 HWND_TOPMOST，
+            // setWindowPinned 仅控制失焦/粘贴是否自动隐藏，取消图钉绝不撤掉 Topmost 防止瞬时掉到底层。
+            if next_pinned {
+                send_clipboard_cmd(coord, "setTopmost", json!({ "topmost": true }));
+            }
             send_clipboard_cmd(coord, "setWindowState", build_window_state_payload(coord));
         }
         "toggleMaximize" => {
@@ -773,6 +826,7 @@ pub(crate) fn handle_gpui_inbound_event(coord: &Arc<P1RuntimeCoordinator>, env: 
             let s = coord.clipboard_mgr().get_settings();
             let pinned = if let Ok(mut g) = bridge_ui_state().lock() {
                 g.in_native_drag = false;
+                g.last_native_drag_end_ms = monotonic_ms();
                 if delivered && (g.pinned || s.keep_open_after_drag) {
                     g.drag_session_hold = true;
                 }
@@ -864,7 +918,12 @@ pub(crate) fn handle_gpui_inbound_event(coord: &Arc<P1RuntimeCoordinator>, env: 
         "windowReady" => {
             clear_clipboard_pending_reveal(None);
         }
-        "requestFocus" | "undoToastDismissed" => {}
+        "requestFocus" => {
+            overlay_nav::request_clipboard_interactive_focus(coord);
+        }
+        "undoToastDismissed" => {
+            overlay_nav::arm_undo_toast_deadline(0);
+        }
         _ => {}
     }
 }
@@ -899,7 +958,7 @@ mod tests {
         assert_eq!(cr - cl, 760);
         assert_eq!(cb - ct, 560);
         assert_eq!(cl, (1920 - 760) / 2);
-        assert_eq!(ct, (1040 - 560) / 2);
+        assert_eq!(ct, (((1040 - 560) as f64) * 0.38) as i32);
     }
 
     #[test]

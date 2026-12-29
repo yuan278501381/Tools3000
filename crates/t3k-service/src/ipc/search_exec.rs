@@ -16,6 +16,7 @@ use crate::content::policy::{
 };
 use crate::index::exclude_store::{PathExclusionMatcher, normalize_drive_json};
 use crate::index::mft_usn::{VolumeIndex, query_disk_file_metadata_no_open};
+use crate::index::sensitive_guard::should_skip_metadata_handle_touch;
 use crate::index::store::SearchResultItem;
 use crate::ipc::auth::{
     PipeClientAuthSession, ScopedImpersonationGuard, expand_query_env_for_client,
@@ -232,6 +233,13 @@ pub(crate) fn handle_open_viewport(
         };
         dupe_mode = expr.duplicate_mode();
         let matcher = PathExclusionMatcher::compile(&exclude_opts.patterns);
+        let needs_meta_filter = !is_empty_browse && expr.needs_metadata();
+        let needs_meta_sort = matches!(
+            sort_field,
+            ViewportSortField::Size | ViewportSortField::Modified | ViewportSortField::Created
+        );
+        let hydrate_started = Instant::now();
+        let mut hydrated_count = 0usize;
 
         let mut hits: Vec<ViewportSlotHit> = Vec::new();
         for (vi, vol) in active_vols.iter().enumerate() {
@@ -244,7 +252,7 @@ pub(crate) fn handle_open_viewport(
                     if (slot & 0xFFF) == 0 && is_cancelled() {
                         return;
                     }
-                    let Some(item) = store.materialize_slot(slot) else {
+                    let Some(mut item) = store.materialize_slot(slot) else {
                         continue;
                     };
                     if !exclude_opts.record_allowed(
@@ -255,6 +263,25 @@ pub(crate) fn handle_open_viewport(
                         item.file_attributes,
                     ) {
                         continue;
+                    }
+                    if needs_meta_filter
+                        && !item.is_directory
+                        && item.file_size == 0
+                        && item.last_write_time == 0
+                        && hydrated_count < 4096
+                        && hydrate_started.elapsed().as_millis() < 250
+                        && !should_skip_metadata_handle_touch(&item.file_name, &item.full_path)
+                    {
+                        hydrated_count += 1;
+                        if let Some((sz, ct, mt)) = query_disk_file_metadata_no_open(&item.full_path) {
+                            item.file_size = sz;
+                            if item.creation_time == 0 {
+                                item.creation_time = ct;
+                            }
+                            if item.last_write_time == 0 {
+                                item.last_write_time = mt;
+                            }
+                        }
                     }
                     if !is_empty_browse && !expr.matches_item(&item, vol.desc.drive_letter) {
                         continue;
@@ -281,11 +308,33 @@ pub(crate) fn handle_open_viewport(
             .history_registry
             .bucket_for(client_sid)
             .capture_run_snapshot(Some(auth));
+        let sort_hydrate_started = Instant::now();
+        let mut sort_hydrated = 0usize;
         let mut keyed: Vec<(ViewportSlotHit, SearchResultItem)> = hits
             .into_iter()
             .filter_map(|h| {
                 let vol = active_vols.get(h.volume_idx as usize)?;
                 let mut item = vol.with_store_read(|s| s.materialize_slot(h.slot_idx as usize))?;
+                if needs_meta_sort
+                    && !item.is_directory
+                    && item.file_size == 0
+                    && item.last_write_time == 0
+                    && sort_hydrated < 4096
+                    && sort_hydrate_started.elapsed().as_millis() < 250
+                    && !is_cancelled()
+                    && !should_skip_metadata_handle_touch(&item.file_name, &item.full_path)
+                {
+                    sort_hydrated += 1;
+                    if let Some((sz, ct, mt)) = query_disk_file_metadata_no_open(&item.full_path) {
+                        item.file_size = sz;
+                        if item.creation_time == 0 {
+                            item.creation_time = ct;
+                        }
+                        if item.last_write_time == 0 {
+                            item.last_write_time = mt;
+                        }
+                    }
+                }
                 item.match_rank = expr.calculate_rank(&item.file_name);
                 Some((h, item))
             })
@@ -675,6 +724,9 @@ where
     F: Fn() -> bool,
 {
     let matcher = PathExclusionMatcher::compile(&exclude_opts.patterns);
+    let needs_meta = expr.needs_metadata();
+    let hydrate_started = Instant::now();
+    let mut hydrated_count = 0usize;
     let mut results = Vec::new();
     let mut seen_paths = HashSet::new();
 
@@ -699,6 +751,25 @@ where
                     item.file_attributes,
                 ) {
                     continue;
+                }
+                if needs_meta
+                    && !item.is_directory
+                    && item.file_size == 0
+                    && item.last_write_time == 0
+                    && hydrated_count < 4096
+                    && hydrate_started.elapsed().as_millis() < 250
+                    && !should_skip_metadata_handle_touch(&item.file_name, &item.full_path)
+                {
+                    hydrated_count += 1;
+                    if let Some((sz, ct, mt)) = query_disk_file_metadata_no_open(&item.full_path) {
+                        item.file_size = sz;
+                        if item.creation_time == 0 {
+                            item.creation_time = ct;
+                        }
+                        if item.last_write_time == 0 {
+                            item.last_write_time = mt;
+                        }
+                    }
                 }
                 if !expr.matches_item(&item, vol.desc.drive_letter) {
                     continue;

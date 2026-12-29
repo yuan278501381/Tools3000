@@ -10,9 +10,10 @@ use windows::Media::Ocr::OcrEngine as WinRtOcrEngine;
 use windows::Storage::Streams::DataWriter;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 
+use crate::policy::dedup::deduplicate_cross_block_overlaps;
 use crate::policy::homoglyph::pad_image_for_windows_ocr;
 use crate::policy::layout_xycut::assemble_lines_with_xycut;
-use crate::types::{OcrError, OcrImage, OcrPixelFormat, OcrResult, OcrWordToken};
+use crate::types::{OcrError, OcrImage, OcrPixelFormat, OcrResult, OcrWordToken, PixelRect};
 
 /// Windows OCR 预处理缩放规划。
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -313,34 +314,36 @@ pub fn winrt_ocr_capabilities() -> &'static WinRtOcrCapabilities {
     WINRT_OCR_CAPS.get_or_init(probe_winrt_ocr_capabilities_once)
 }
 
-/// 基于 `windows 0.101.0` `Windows::Media::Ocr::OcrEngine` 执行本地离线文字识别。
-pub fn recognize_with_windows_ocr(
+const WINRT_TALL_TILE_OVERLAP_PX: u32 = 128;
+
+/// 规划超限长图的纵向重叠切片范围 `[(y_start, tile_height), ...]`。
+pub fn plan_winrt_vertical_tiles(height: u32, max_dim: u32) -> Vec<(u32, u32)> {
+    let limit = max_dim.max(512);
+    if height <= limit {
+        return vec![(0, height)];
+    }
+    let tile_h = limit.saturating_sub(32).max(512);
+    let overlap = WINRT_TALL_TILE_OVERLAP_PX.min(tile_h / 4);
+    let stride = tile_h.saturating_sub(overlap).max(128);
+    let mut tiles = Vec::new();
+    let mut y = 0u32;
+    while y < height {
+        let h = tile_h.min(height - y);
+        tiles.push((y, h));
+        if y + h >= height {
+            break;
+        }
+        y = y.saturating_add(stride);
+    }
+    tiles
+}
+
+fn recognize_single_bitmap_winrt(
+    engine: &WinRtOcrEngine,
     image: &OcrImage,
-    preferred_language_tag: Option<&str>,
+    max_dim: u32,
 ) -> Result<Vec<OcrResult>, OcrError> {
-    if image.is_empty() {
-        return Err(OcrError::InvalidInput("empty image".to_string()));
-    }
-    let caps = winrt_ocr_capabilities();
-    if !caps.available {
-        return Err(OcrError::EngineUnavailable(
-            "no Windows.Media.Ocr language packs installed".to_string(),
-        ));
-    }
-
-    ensure_com_mta_on_thread();
-    let engine = if let Some(tag) = preferred_language_tag.filter(|s| !s.trim().is_empty()) {
-        let lang = Language::CreateLanguage(&windows::core::HSTRING::from(tag))
-            .map_err(|e| OcrError::EngineUnavailable(format!("invalid language tag {tag}: {e}")))?;
-        WinRtOcrEngine::TryCreateFromLanguage(&lang)
-            .or_else(|_| WinRtOcrEngine::TryCreateFromUserProfileLanguages())
-            .map_err(|e| OcrError::EngineUnavailable(format!("OcrEngine init failed: {e}")))?
-    } else {
-        WinRtOcrEngine::TryCreateFromUserProfileLanguages()
-            .map_err(|e| OcrError::EngineUnavailable(format!("OcrEngine init failed: {e}")))?
-    };
-
-    let plan = plan_windows_ocr_scaling(image.width, image.height, caps.max_image_dimension);
+    let plan = plan_windows_ocr_scaling(image.width, image.height, max_dim);
     let padded = pad_image_for_windows_ocr(image, plan.border_pad).image;
     let scaled = if padded.width != plan.target_width || padded.height != plan.target_height {
         padded
@@ -433,6 +436,80 @@ pub fn recognize_with_windows_ocr(
     ))
 }
 
+fn recognize_tile_with_clahe_fallback(
+    engine: &WinRtOcrEngine,
+    tile: &OcrImage,
+    max_dim: u32,
+) -> Result<Vec<OcrResult>, OcrError> {
+    let dark = is_dark_background_image(tile);
+    let primary = recognize_single_bitmap_winrt(engine, tile, max_dim)?;
+    let primary_chars: usize = primary.iter().map(|r| r.text.chars().count()).sum();
+    if !dark && primary_chars > 0 {
+        return Ok(primary);
+    }
+    let (enhanced, _) = enhance_image_for_recognition(tile);
+    let alt = recognize_single_bitmap_winrt(engine, &enhanced, max_dim).unwrap_or_default();
+    let alt_chars: usize = alt.iter().map(|r| r.text.chars().count()).sum();
+    if alt_chars > primary_chars {
+        Ok(alt)
+    } else {
+        Ok(primary)
+    }
+}
+
+/// 基于 `windows 0.101.0` `Windows::Media::Ocr::OcrEngine` 执行本地离线文字识别（含暗底反相/CLAHE 增强与超限长图纵向重叠分片去重）。
+pub fn recognize_with_windows_ocr(
+    image: &OcrImage,
+    preferred_language_tag: Option<&str>,
+) -> Result<Vec<OcrResult>, OcrError> {
+    if image.is_empty() {
+        return Err(OcrError::InvalidInput("empty image".to_string()));
+    }
+    let caps = winrt_ocr_capabilities();
+    if !caps.available {
+        return Err(OcrError::EngineUnavailable(
+            "no Windows.Media.Ocr language packs installed".to_string(),
+        ));
+    }
+
+    ensure_com_mta_on_thread();
+    let engine = if let Some(tag) = preferred_language_tag.filter(|s| !s.trim().is_empty()) {
+        let lang = Language::CreateLanguage(&windows::core::HSTRING::from(tag))
+            .map_err(|e| OcrError::EngineUnavailable(format!("invalid language tag {tag}: {e}")))?;
+        WinRtOcrEngine::TryCreateFromLanguage(&lang)
+            .or_else(|_| WinRtOcrEngine::TryCreateFromUserProfileLanguages())
+            .map_err(|e| OcrError::EngineUnavailable(format!("OcrEngine init failed: {e}")))?
+    } else {
+        WinRtOcrEngine::TryCreateFromUserProfileLanguages()
+            .map_err(|e| OcrError::EngineUnavailable(format!("OcrEngine init failed: {e}")))?
+    };
+
+    // 超限长图按引擎最大边长切分为纵向重叠分片并回投全局坐标 + 跨片去重
+    if image.height > caps.max_image_dimension && image.height.saturating_mul(2) > image.width.saturating_mul(3) {
+        let tiles = plan_winrt_vertical_tiles(image.height, caps.max_image_dimension);
+        let mut all_lines = Vec::new();
+        for (y_off, tile_h) in tiles {
+            let roi = PixelRect::new(0, y_off as i32, image.width as i32, tile_h as i32);
+            let Some(tile_img) = image.crop(roi) else {
+                continue;
+            };
+            if let Ok(mut tile_lines) = recognize_tile_with_clahe_fallback(&engine, &tile_img, caps.max_image_dimension) {
+                for line in &mut tile_lines {
+                    line.box_rect.y += y_off as i32;
+                    for cb in &mut line.char_boxes {
+                        cb.y += y_off as i32;
+                    }
+                }
+                all_lines.extend(tile_lines);
+            }
+        }
+        let _ = deduplicate_cross_block_overlaps(&mut all_lines);
+        return Ok(all_lines);
+    }
+
+    recognize_tile_with_clahe_fallback(&engine, image, caps.max_image_dimension)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -489,5 +566,17 @@ mod tests {
         assert!(huge.target_width <= 2600);
         assert!(huge.target_height <= 2600);
         assert!(huge.scale_factor < 1.0);
+    }
+
+    #[test]
+    fn winrt_vertical_tiling_covers_full_tall_image_with_overlap() {
+        let tiles = plan_winrt_vertical_tiles(6400, 2600);
+        assert!(tiles.len() >= 3);
+        assert_eq!(tiles.first().unwrap().0, 0);
+        let last = tiles.last().unwrap();
+        assert_eq!(last.0 + last.1, 6400);
+        for w in tiles.windows(2) {
+            assert!(w[0].0 + w[0].1 > w[1].0, "adjacent tiles must overlap");
+        }
     }
 }

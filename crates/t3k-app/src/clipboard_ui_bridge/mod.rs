@@ -14,60 +14,81 @@
 
 use std::collections::HashSet;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
-use t3k_clipboard::{ClipboardSettings, PasteQueueItem};
+use t3k_clipboard::{ClipboardSettings, DebounceDecision};
 use t3k_extension_sdk::RpcRequest;
 use t3k_ipc::{HostEnvelope, OutboundPriority};
 use t3k_logging::t3k_warn;
 use windows::Win32::Foundation::{HWND, POINT};
-use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetForegroundWindow, GetWindowTextW};
+use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetForegroundWindow};
 
 use crate::clipboard_win32::{
-    build_app_meta_map_for_sources, open_folder_and_select, open_image_in_viewer,
-    resolve_blob_path, schedule_smart_drop_paste, schedule_synthetic_ctrl_v_paste,
-    send_ctrl_v_once, send_tab_once, write_history_item_to_os_clipboard,
-    write_text_and_rich_to_os_clipboard,
+    ClipboardCaptureOutcome, build_app_meta_map_for_sources,
+    capture_clipboard_update_into_manager_ex, ensure_app_meta_loaded_from_disk,
+    open_folder_and_select, open_image_in_viewer, resolve_blob_path, schedule_smart_drop_paste,
+    write_history_item_to_os_clipboard, write_text_and_rich_to_os_clipboard,
+};
+use crate::clipboard_win32_focus::{
+    cancel_serial_queue_delivery, enqueue_serial_queue_auto_fill_tab,
+    enqueue_serial_queue_single_paste, is_clipboard_popup_hwnd, normalize_valid_target_hwnd,
+    notify_popup_show_epoch_hint, resolve_paste_target_hwnd, schedule_synthetic_ctrl_v_paste_v2,
 };
 use crate::input_exec;
 use crate::managed_registry::ResidentRole;
 use crate::runtime_wiring::{P1RuntimeCoordinator, monotonic_ms};
 use crate::settings_compat_rpc::enumerate_system_monitors;
 
-const CLIPBOARD_DEFAULT_QUERY_LIMIT: usize = 200;
-const PASTE_AFTER_HIDE_DELAY_MS: u64 = 90;
+pub mod overlay_nav;
+
+const CLIPBOARD_FIRST_PAINT_LIMIT: usize = 48;
+const CLIPBOARD_DEFAULT_QUERY_LIMIT: usize = 5000;
+const CLIPBOARD_MAX_QUERY_LIMIT: usize = 5000;
+const PASTE_AFTER_HIDE_DELAY_MS: u64 = 35;
 const CLIPBOARD_PENDING_REVEAL_TIMEOUT_MS: u64 = 1500;
+const CLIPBOARD_OPEN_RETRY_DELAYS_MS: [u32; 5] = [45, 90, 160, 260, 420];
 
 static CLIPBOARD_SHOW_EPOCH: AtomicU64 = AtomicU64::new(1);
+static CLIPBOARD_OPEN_RETRY_COUNT: AtomicU32 = AtomicU32::new(0);
+
+#[cfg(windows)]
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn GetClipboardSequenceNumber() -> u32;
+}
 
 /// 剪贴板面板运行期会话状态（保留用户当前筛选态、窗口态、前序前景窗与拖拽态）。
 #[derive(Debug)]
-struct ClipboardBridgeUiState {
-    visible: bool,
-    focused: bool,
-    pending_reveal: bool,
-    pending_reveal_since_ms: u64,
-    pinned: bool,
-    maximized: bool,
-    trash_mode: bool,
-    last_query: String,
-    last_kind: String,
-    last_group_id: String,
-    last_limit: usize,
-    active_preview_image_id: u64,
-    previous_foreground_hwnd: isize,
-    current_show_epoch: u64,
-    in_native_drag: bool,
-    in_modal_dialog: bool,
-    drag_session_hold: bool,
-    last_window_rect: Option<(i32, i32, i32, i32)>,
-    last_window_dpi: u32,
-    sent_app_keys: HashSet<String>,
-    auto_fill_cancel: Arc<AtomicBool>,
+pub(crate) struct ClipboardBridgeUiState {
+    pub(crate) visible: bool,
+    pub(crate) focused: bool,
+    pub(crate) pending_reveal: bool,
+    pub(crate) pending_reveal_since_ms: u64,
+    pub(crate) show_time_ms: u64,
+    pub(crate) last_native_drag_end_ms: u64,
+    pub(crate) last_paste_keep_open_ms: u64,
+    pub(crate) pinned: bool,
+    pub(crate) maximized: bool,
+    pub(crate) trash_mode: bool,
+    pub(crate) last_query: String,
+    pub(crate) last_kind: String,
+    pub(crate) last_group_id: String,
+    pub(crate) last_limit: usize,
+    pub(crate) active_preview_image_id: u64,
+    pub(crate) previous_foreground_hwnd: isize,
+    pub(crate) current_show_epoch: u64,
+    pub(crate) in_native_drag: bool,
+    pub(crate) in_size_move: bool,
+    pub(crate) in_modal_dialog: bool,
+    pub(crate) drag_session_hold: bool,
+    pub(crate) last_window_rect: Option<(i32, i32, i32, i32)>,
+    pub(crate) last_window_dpi: u32,
+    pub(crate) sent_app_keys: HashSet<String>,
+    pub(crate) auto_fill_cancel: Arc<AtomicBool>,
 }
 
 impl Default for ClipboardBridgeUiState {
@@ -77,6 +98,9 @@ impl Default for ClipboardBridgeUiState {
             focused: false,
             pending_reveal: false,
             pending_reveal_since_ms: 0,
+            show_time_ms: 0,
+            last_native_drag_end_ms: 0,
+            last_paste_keep_open_ms: 0,
             pinned: false,
             maximized: false,
             trash_mode: false,
@@ -88,6 +112,7 @@ impl Default for ClipboardBridgeUiState {
             previous_foreground_hwnd: 0,
             current_show_epoch: 0,
             in_native_drag: false,
+            in_size_move: false,
             in_modal_dialog: false,
             drag_session_hold: false,
             last_window_rect: None,
@@ -98,7 +123,7 @@ impl Default for ClipboardBridgeUiState {
     }
 }
 
-fn bridge_ui_state() -> &'static Mutex<ClipboardBridgeUiState> {
+pub(crate) fn bridge_ui_state() -> &'static Mutex<ClipboardBridgeUiState> {
     static STATE: OnceLock<Mutex<ClipboardBridgeUiState>> = OnceLock::new();
     STATE.get_or_init(|| Mutex::new(ClipboardBridgeUiState::default()))
 }
@@ -162,11 +187,12 @@ pub(crate) fn clear_clipboard_pending_reveal(epoch_opt: Option<u64>) {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct MonitorGeometry {
-    pub(crate) device_name: String,
-    pub(crate) rect: (i32, i32, i32, i32),
-    pub(crate) work_area: (i32, i32, i32, i32),
-    pub(crate) dpi: u32,
+pub struct MonitorGeometry {
+    pub device_name: String,
+    pub rect: (i32, i32, i32, i32),
+    pub work_area: (i32, i32, i32, i32),
+    pub dpi: u32,
+    pub is_primary: bool,
 }
 
 /// 解析 `enumerate_system_monitors()` 返回的监视器描述（兼容嵌套 `rect`/`workArea.{x,y,w,h}` 与旧扁平键）。
@@ -256,12 +282,17 @@ pub(crate) fn parse_monitor_geometry(m: &Value) -> Option<MonitorGeometry> {
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
+    let is_primary = m
+        .get("isPrimary")
+        .and_then(Value::as_bool)
+        .unwrap_or(l == 0 && t == 0);
 
     Some(MonitorGeometry {
         device_name,
         rect: (l, t, l + w, t + h),
         work_area: (wl, wt, wr.max(wl + 1), wb.max(wt + 1)),
         dpi,
+        is_primary,
     })
 }
 
@@ -321,7 +352,7 @@ pub(crate) fn build_tray_anchor_payload(anchor_x: i32, anchor_y: i32) -> Value {
     })
 }
 
-/// 纯函数：依据工作区、光标点、DPI 与配置宽高计算屏幕安全钳制的剪贴板弹出物理矩形。
+/// 纯函数：依据工作区、光标点、DPI 与配置宽高计算屏幕安全钳制的剪贴板弹出物理矩形（委托 `overlay_nav::resolve_target_placement`）。
 pub fn compute_clipboard_popup_rect(
     cursor: (i32, i32),
     work: (i32, i32, i32, i32),
@@ -331,39 +362,31 @@ pub fn compute_clipboard_popup_rect(
     position_mode: &str,
     fixed_anchor: Option<(i32, i32)>,
 ) -> (i32, i32, i32, i32) {
-    let scale = (dpi.max(96) as f32) / 96.0;
-    let work_w = (work.2 - work.0).max(400);
-    let work_h = (work.3 - work.1).max(360);
-    let w = (((width_dip.clamp(380, 1800)) as f32) * scale)
-        .round()
-        .clamp(380.0, (work_w - 24).max(380) as f32) as i32;
-    let h = (((height_dip.clamp(360, 1200)) as f32) * scale)
-        .round()
-        .clamp(360.0, (work_h - 24).max(360) as f32) as i32;
-
-    let (raw_left, raw_top) = match position_mode {
-        "center" => (work.0 + (work_w - w) / 2, work.1 + (work_h - h) / 2),
-        "fixed" | "remember_last" => {
-            if let Some((fx, fy)) = fixed_anchor {
-                (fx, fy)
-            } else {
-                (work.0 + (work_w - w) / 2, work.1 + (work_h - h) / 2)
-            }
-        }
-        _ => (cursor.0 - w / 2, cursor.1 - h / 3),
+    let mon = MonitorGeometry {
+        device_name: "PRIMARY".to_string(),
+        rect: work,
+        work_area: work,
+        dpi: dpi.max(96),
+        is_primary: true,
     };
-
-    let margin = (12.0 * scale).round() as i32;
-    let min_l = work.0 + margin;
-    let max_l = (work.2 - w - margin).max(min_l);
-    let min_t = work.1 + margin;
-    let max_t = (work.3 - h - margin).max(min_t);
-    let left = raw_left.clamp(min_l, max_l);
-    let top = raw_top.clamp(min_t, max_t);
-    (left, top, left + w, top + h)
+    let input = overlay_nav::PlacementInput {
+        mode: position_mode.to_string(),
+        width_dip,
+        height_dip,
+        has_anchor: fixed_anchor.is_some(),
+        anchor_x: fixed_anchor.map_or(0, |p| p.0),
+        anchor_y: fixed_anchor.map_or(0, |p| p.1),
+        anchor_rel_x: 0.5,
+        anchor_rel_y: 0.38,
+        anchor_monitor_device: String::new(),
+        has_cursor_pos: true,
+        cursor_x: cursor.0,
+        cursor_y: cursor.1,
+    };
+    overlay_nav::resolve_target_placement(&input, &[mon], "PRIMARY").rect
 }
 
-fn send_clipboard_cmd(coord: &P1RuntimeCoordinator, method: &str, payload: Value) {
+pub(crate) fn send_clipboard_cmd(coord: &P1RuntimeCoordinator, method: &str, payload: Value) {
     let _ = coord.registry().send_resident_envelope(
         ResidentRole::GpuiHost,
         &HostEnvelope::cmd("clipboard", method, payload),
@@ -415,8 +438,10 @@ fn build_clipboard_settings_payload(coord: &P1RuntimeCoordinator) -> Value {
         "hidePinnedInOtherCategories": s.hide_pinned_in_other_categories,
         "hideOnBlur": s.hide_on_blur,
         "hideOnPaste": s.hide_on_paste,
+        "hideOnPin": s.hide_on_pin,
         "keepOpenAfterDrag": s.keep_open_after_drag,
         "singleClickPaste": s.single_click_paste,
+        "autoFocusSearchOnShow": s.auto_focus_search_on_show,
         "listDensity": s.list_density,
         "rememberDensityPerCategory": s.remember_density_per_category,
         "densityScopeHintDismissed": s.density_scope_hint_dismissed,
@@ -549,9 +574,14 @@ fn build_clipboard_appearance_payload(coord: &P1RuntimeCoordinator) -> Value {
         let rtl = raw_lang.eq_ignore_ascii_case("ar");
         (raw_lang, rtl)
     };
+    let surface_material = cfg
+        .get_value("/general/surfaceMaterial")
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_else(|| "mica".to_string());
     json!({
         "dark": dark,
         "accentColor": accent,
+        "surfaceMaterial": surface_material,
         "fontFamily": "auto",
         "languageTag": resolved_lang,
         "isRtl": is_rtl,
@@ -559,9 +589,19 @@ fn build_clipboard_appearance_payload(coord: &P1RuntimeCoordinator) -> Value {
     })
 }
 
-/// 全量推送粘贴队列状态至 P2 GPUI 面板与 P3 悬浮胶囊（唯一事实源：`PasteQueueEngine::to_json()`）。
+/// 全量推送粘贴队列状态至 P2 GPUI 面板与 P3 悬浮胶囊（唯一事实源：`PasteQueueEngine::to_json()`，双写 `nextPreviewText` 兼容 P3）。
 pub fn sync_paste_queue_state_everywhere(coord: &Arc<P1RuntimeCoordinator>) -> Value {
-    let state = coord.clipboard_mgr().paste_queue().to_json();
+    let mut state = coord.clipboard_mgr().paste_queue().to_json();
+    if let Some(obj) = state.as_object_mut() {
+        let next_preview = obj
+            .get("nextItem")
+            .and_then(|n| n.get("preview"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        obj.entry("nextPreviewText".to_string())
+            .or_insert_with(|| json!(next_preview));
+    }
     if coord
         .registry()
         .resident_pid(ResidentRole::GpuiHost)
@@ -645,6 +685,7 @@ pub(crate) fn sidecar_exists_for_image(coord: &P1RuntimeCoordinator, item: &Valu
 }
 
 fn push_unseen_app_meta_for_snapshot(coord: &P1RuntimeCoordinator, snapshot: &Value) {
+    ensure_app_meta_loaded_from_disk(coord.clipboard_mgr().data_dir());
     let Some(items) = snapshot.get("items").and_then(Value::as_array) else {
         return;
     };
@@ -663,16 +704,25 @@ fn push_unseen_app_meta_for_snapshot(coord: &P1RuntimeCoordinator, snapshot: &Va
     if unseen_raw.is_empty() {
         return;
     }
-    let meta_map = build_app_meta_map_for_sources(&unseen_raw);
-    if meta_map.is_empty() {
-        return;
-    }
-    if let Ok(mut guard) = bridge_ui_state().lock() {
-        for k in meta_map.keys() {
-            guard.sent_app_keys.insert(k.clone());
-        }
-    }
-    send_clipboard_cmd(coord, "upsertAppMeta", json!({ "apps": meta_map }));
+    let reg = Arc::clone(coord.registry());
+    let _ = thread::Builder::new()
+        .name("t3k-clip-appmeta".to_string())
+        .spawn(move || {
+            let meta_map = build_app_meta_map_for_sources(&unseen_raw);
+            if meta_map.is_empty() {
+                return;
+            }
+            if let Ok(mut guard) = bridge_ui_state().lock() {
+                for k in meta_map.keys() {
+                    guard.sent_app_keys.insert(k.clone());
+                }
+            }
+            let _ = reg.send_resident_envelope(
+                ResidentRole::GpuiHost,
+                &HostEnvelope::cmd("clipboard", "upsertAppMeta", json!({ "apps": meta_map })),
+                OutboundPriority::Normal,
+            );
+        });
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -693,7 +743,7 @@ fn push_items_snapshot(
         query,
         kind,
         group_id,
-        limit.clamp(1, 500),
+        limit.clamp(1, CLIPBOARD_MAX_QUERY_LIMIT),
         offset,
         exclude_pinned,
     );
@@ -733,7 +783,7 @@ pub fn refresh_current_clipboard_view(coord: &P1RuntimeCoordinator, request_seq:
     if trash_mode {
         let snap = coord
             .clipboard_mgr()
-            .query_trash_json(&query, 0, limit.clamp(1, 500));
+            .query_trash_json(&query, 0, limit.clamp(1, CLIPBOARD_MAX_QUERY_LIMIT));
         send_clipboard_cmd(
             coord,
             "setTrashSnapshot",
@@ -764,37 +814,154 @@ pub fn on_clipboard_history_changed_live(coord: &P1RuntimeCoordinator) {
     push_groups_snapshot(coord);
 }
 
-fn is_clipboard_self_window(hwnd: HWND) -> bool {
-    if hwnd.0.is_null() {
-        return false;
+/// 唤起剪贴板或切换录制前强制追平一次系统剪贴板序列号，杜绝刚复制完秒按 Alt+V 漏采最新一条。
+pub fn sync_system_clipboard_if_needed(coord: &Arc<P1RuntimeCoordinator>) {
+    if coord
+        .compliance()
+        .should_suppress_clipboard_capture(coord.arbitrator(), coord.config_store())
+    {
+        return;
     }
-    let mut buf = [0u16; 64];
-    let len = unsafe { GetWindowTextW(hwnd, &mut buf) };
-    if len <= 0 {
-        return false;
+    let seq = unsafe { GetClipboardSequenceNumber() };
+    let dec = coord
+        .clipboard_mgr()
+        .evaluate_clipboard_update(seq, monotonic_ms().saturating_add(200));
+    if matches!(dec, DebounceDecision::Accept) {
+        let hwnd_raw = coord.bound_hwnd_raw() as usize;
+        if let Some((_id, _)) = crate::clipboard_win32::capture_clipboard_update_into_manager(
+            coord.clipboard_mgr(),
+            hwnd_raw,
+        ) && coord.clipboard_mgr().paste_queue().is_recording_fast()
+        {
+            let _ = sync_paste_queue_state_everywhere(coord);
+        }
     }
-    String::from_utf16_lossy(&buf[..len as usize]) == "Tools3000_ClipboardUi"
 }
 
-/// 呼出并全量同步 P2 GPUI 剪贴板窗口（推 blobsDir/外观/配置/分组/完整队列/应用元数据/实时历史快照 + 屏幕安全定位）。
+/// 统一处理 `WM_CLIPBOARDUPDATE` 与 5 级非阻塞退避重试（`{45, 90, 160, 260, 420}ms`，绝不在主线程 `Sleep`）。
+pub fn handle_clipboard_update_with_retry(coord: &Arc<P1RuntimeCoordinator>, from_timer: bool) {
+    if coord
+        .compliance()
+        .should_suppress_clipboard_capture(coord.arbitrator(), coord.config_store())
+    {
+        return;
+    }
+    let hwnd_raw = coord.bound_hwnd_raw();
+    if from_timer && hwnd_raw != 0 {
+        unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::KillTimer(
+                Some(HWND(hwnd_raw as *mut c_void)),
+                crate::message_loop::TIMER_ID_CLIPBOARD_DEBOUNCE,
+            );
+        }
+    } else if !from_timer {
+        CLIPBOARD_OPEN_RETRY_COUNT.store(0, Ordering::Release);
+    }
+
+    let seq = unsafe { GetClipboardSequenceNumber() };
+    match coord
+        .clipboard_mgr()
+        .evaluate_clipboard_update(seq, monotonic_ms())
+    {
+        DebounceDecision::Accept => {}
+        DebounceDecision::Debounced { retry_after_ms } => {
+            if hwnd_raw != 0 {
+                let delay = retry_after_ms.saturating_add(10).clamp(15, 250) as u32;
+                unsafe {
+                    let _ = windows::Win32::UI::WindowsAndMessaging::SetTimer(
+                        Some(HWND(hwnd_raw as *mut c_void)),
+                        crate::message_loop::TIMER_ID_CLIPBOARD_DEBOUNCE,
+                        delay,
+                        None,
+                    );
+                }
+            }
+            return;
+        }
+        DebounceDecision::SuppressedInternal | DebounceDecision::DuplicateSequence => {
+            return;
+        }
+    }
+
+    let coord_cb = Arc::clone(coord);
+    let outcome = capture_clipboard_update_into_manager_ex(
+        coord.clipboard_mgr(),
+        hwnd_raw as usize,
+        Some(Arc::new(move |_id| {
+            if coord_cb.clipboard_mgr().paste_queue().is_recording_fast() {
+                let _ = sync_paste_queue_state_everywhere(&coord_cb);
+            }
+        })),
+    );
+    match outcome {
+        ClipboardCaptureOutcome::BusyRetryNeeded => {
+            let idx = CLIPBOARD_OPEN_RETRY_COUNT.fetch_add(1, Ordering::AcqRel) as usize;
+            if idx < CLIPBOARD_OPEN_RETRY_DELAYS_MS.len() && hwnd_raw != 0 {
+                unsafe {
+                    let _ = windows::Win32::UI::WindowsAndMessaging::SetTimer(
+                        Some(HWND(hwnd_raw as *mut c_void)),
+                        crate::message_loop::TIMER_ID_CLIPBOARD_DEBOUNCE,
+                        CLIPBOARD_OPEN_RETRY_DELAYS_MS[idx],
+                        None,
+                    );
+                }
+            } else {
+                CLIPBOARD_OPEN_RETRY_COUNT.store(0, Ordering::Release);
+            }
+        }
+        ClipboardCaptureOutcome::Captured { .. } => {
+            CLIPBOARD_OPEN_RETRY_COUNT.store(0, Ordering::Release);
+            if coord.clipboard_mgr().paste_queue().is_recording_fast() {
+                let _ = sync_paste_queue_state_everywhere(coord);
+            }
+        }
+        ClipboardCaptureOutcome::DeferredImageScheduled | ClipboardCaptureOutcome::Skipped => {
+            CLIPBOARD_OPEN_RETRY_COUNT.store(0, Ordering::Release);
+        }
+    }
+}
+
+/// 呼出并全量同步 P2 GPUI 剪贴板窗口（唤起前追平剪贴板 + 首屏 48 条快路径 + 异步全量 5000 条 + 多屏混合 DPI 求解）。
 pub fn show_clipboard_window_with_sync(
     coord: &Arc<P1RuntimeCoordinator>,
     source: &str,
     preserve_focus: bool,
 ) {
+    ensure_app_meta_loaded_from_disk(coord.clipboard_mgr().data_dir());
+    sync_system_clipboard_if_needed(coord);
+
     let now_ms = monotonic_ms();
     let fg_hwnd = unsafe { GetForegroundWindow() };
-    let fg_before = fg_hwnd.0 as isize;
-    if let Ok(mut g) = bridge_ui_state().lock() {
-        g.visible = true;
-        g.pending_reveal = true;
-        g.pending_reveal_since_ms = now_ms;
-        if fg_before != 0 && !is_clipboard_self_window(fg_hwnd) {
-            g.previous_foreground_hwnd = fg_before;
-        }
-        g.drag_session_hold = false;
-        g.sent_app_keys.clear();
-    }
+    let valid_fg = normalize_valid_target_hwnd(fg_hwnd, None);
+    let epoch = CLIPBOARD_SHOW_EPOCH.fetch_add(1, Ordering::AcqRel);
+    notify_popup_show_epoch_hint(epoch);
+
+    let (pinned, maximized, trash_mode, last_query, last_kind, last_group_id) =
+        if let Ok(mut g) = bridge_ui_state().lock() {
+            g.visible = true;
+            g.focused = !preserve_focus;
+            g.pending_reveal = true;
+            g.pending_reveal_since_ms = now_ms;
+            g.show_time_ms = now_ms;
+            g.current_show_epoch = epoch;
+            g.in_size_move = false;
+            if let Some(vh) = valid_fg {
+                g.previous_foreground_hwnd = vh.0 as isize;
+            }
+            g.drag_session_hold = false;
+            (
+                g.pinned,
+                g.maximized,
+                g.trash_mode,
+                g.last_query.clone(),
+                g.last_kind.clone(),
+                g.last_group_id.clone(),
+            )
+        } else {
+            (false, false, false, String::new(), "all".to_string(), String::new())
+        };
+    overlay_nav::set_keyboard_nav_armed(true);
+    overlay_nav::clear_consumed_nav_vks();
 
     if let Err(err) = coord.registry().ensure_resident(
         ResidentRole::GpuiHost,
@@ -807,6 +974,7 @@ pub fn show_clipboard_window_with_sync(
             g.visible = false;
             g.pending_reveal = false;
         }
+        overlay_nav::set_keyboard_nav_armed(false);
         t3k_warn!("拉起 GpuiHost 以显示剪贴板失败: {err}");
         return;
     }
@@ -829,40 +997,117 @@ pub fn show_clipboard_window_with_sync(
         "setQueueState",
         coord.clipboard_mgr().paste_queue().to_json(),
     );
-    refresh_current_clipboard_view(coord, 0);
+
+    // 首屏快路径：先秒推前 48 条，立即弹出窗口，随后后台异步补齐至最多 5000 条
+    if trash_mode {
+        refresh_current_clipboard_view(coord, 0);
+    } else {
+        push_items_snapshot(
+            coord,
+            &last_query,
+            &last_kind,
+            &last_group_id,
+            CLIPBOARD_FIRST_PAINT_LIMIT,
+            0,
+            None,
+            0,
+        );
+    }
 
     let s = coord.clipboard_mgr().get_settings();
     let ui_scale = read_configured_ui_scale(coord);
-    let (cursor, work, dpi) = query_cursor_monitor_metrics();
-    let desired_w = if s.show_preview_pane && !s.minimal_mode {
-        s.split_pane_width_dip.max(540)
-    } else {
-        s.single_pane_width_dip.max(380)
-    };
-    let anchor = if s.window_position_mode == "fixed" && s.has_fixed_anchor {
-        Some((s.fixed_x, s.fixed_y))
-    } else if s.window_position_mode == "remember_last" && s.has_last_anchor {
-        Some((s.last_x, s.last_y))
-    } else {
-        None
-    };
-    let (left, top, right, bottom) = compute_clipboard_popup_rect(
-        cursor,
-        work,
-        dpi,
-        desired_w,
-        s.window_height_dip,
-        &s.window_position_mode,
-        anchor,
+    let mut pt = POINT::default();
+    let _ = unsafe { GetCursorPos(&mut pt) };
+    let monitors: Vec<MonitorGeometry> = enumerate_system_monitors()
+        .iter()
+        .filter_map(parse_monitor_geometry)
+        .collect();
+    let active_dev = monitors
+        .iter()
+        .find(|m| pt.x >= m.rect.0 && pt.x < m.rect.2 && pt.y >= m.rect.1 && pt.y < m.rect.3)
+        .map(|m| m.device_name.clone())
+        .unwrap_or_default();
+
+    let eff_w_dip = ((overlay_nav::resolve_effective_width_dip(&s) as f32) * ui_scale)
+        .round()
+        .max(380.0) as i32;
+    let eff_h_dip = ((s.window_height_dip.clamp(360, 1600) as f32) * ui_scale)
+        .round()
+        .max(360.0) as i32;
+    let cfg_store = coord.config_store();
+    let (has_anchor, anchor_x, anchor_y, anchor_rel_x, anchor_rel_y, anchor_dev) =
+        if s.window_position_mode == "fixed" {
+            let rx = cfg_store
+                .get_value("/clipboard/fixedRelX")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.5);
+            let ry = cfg_store
+                .get_value("/clipboard/fixedRelY")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.38);
+            (
+                s.has_fixed_anchor,
+                s.fixed_x,
+                s.fixed_y,
+                rx,
+                ry,
+                s.fixed_monitor_device.clone(),
+            )
+        } else if s.window_position_mode == "remember_last" {
+            if s.has_last_anchor {
+                let rx = cfg_store
+                    .get_value("/clipboard/lastRelX")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.5);
+                let ry = cfg_store
+                    .get_value("/clipboard/lastRelY")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.38);
+                (true, s.last_x, s.last_y, rx, ry, s.last_monitor_device.clone())
+            } else if s.has_fixed_anchor {
+                let rx = cfg_store
+                    .get_value("/clipboard/fixedRelX")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.5);
+                let ry = cfg_store
+                    .get_value("/clipboard/fixedRelY")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.38);
+                (
+                    true,
+                    s.fixed_x,
+                    s.fixed_y,
+                    rx,
+                    ry,
+                    s.fixed_monitor_device.clone(),
+                )
+            } else {
+                (false, 0, 0, 0.5, 0.38, String::new())
+            }
+        } else {
+            (false, 0, 0, 0.5, 0.38, String::new())
+        };
+
+    let placement = overlay_nav::resolve_target_placement(
+        &overlay_nav::PlacementInput {
+            mode: s.window_position_mode.clone(),
+            width_dip: eff_w_dip,
+            height_dip: eff_h_dip,
+            has_anchor,
+            anchor_x,
+            anchor_y,
+            anchor_rel_x,
+            anchor_rel_y,
+            anchor_monitor_device: anchor_dev,
+            has_cursor_pos: true,
+            cursor_x: pt.x,
+            cursor_y: pt.y,
+        },
+        &monitors,
+        &active_dev,
     );
-    let epoch = CLIPBOARD_SHOW_EPOCH.fetch_add(1, Ordering::AcqRel);
-    let (pinned, maximized) = bridge_ui_state()
-        .lock()
-        .map(|mut g| {
-            g.current_show_epoch = epoch;
-            (g.pinned, g.maximized)
-        })
-        .unwrap_or((false, false));
+    let (left, top, right, bottom) = placement.rect;
+    let dpi = placement.target_dpi;
     let fixed_locked = s.window_position_mode == "fixed" && s.has_fixed_anchor;
     if !preserve_focus {
         let _ = coord
@@ -889,6 +1134,42 @@ pub fn show_clipboard_window_with_sync(
             "showEpoch": epoch,
         }),
     );
+
+    // 阶段 2：后台补推全量列表（最多 5000 条），避免阻塞首屏弹出延迟
+    if !trash_mode {
+        let c_bg = Arc::clone(coord);
+        let q_bg = last_query;
+        let k_bg = last_kind;
+        let g_bg = last_group_id;
+        let _ = thread::Builder::new()
+            .name("t3k-clip-full-sync".to_string())
+            .spawn(move || {
+                thread::sleep(Duration::from_millis(24));
+                let still_same = bridge_ui_state()
+                    .lock()
+                    .map(|g| {
+                        g.visible
+                            && !g.trash_mode
+                            && g.current_show_epoch == epoch
+                            && g.last_query == q_bg
+                            && g.last_kind == k_bg
+                            && g.last_group_id == g_bg
+                    })
+                    .unwrap_or(false);
+                if still_same {
+                    push_items_snapshot(
+                        &c_bg,
+                        &q_bg,
+                        &k_bg,
+                        &g_bg,
+                        CLIPBOARD_DEFAULT_QUERY_LIMIT,
+                        0,
+                        None,
+                        0,
+                    );
+                }
+            });
+    }
 }
 
 /// 捕获当前剪贴板窗口几何作为固定落位锚点（供设置页 `clipboard.captureFixedPlacement` 调用）。
@@ -953,8 +1234,38 @@ pub fn hide_clipboard_window_and_mark(coord: &P1RuntimeCoordinator, source: &str
         g.visible = false;
         g.focused = false;
         g.pending_reveal = false;
+        g.in_size_move = false;
     }
+    overlay_nav::set_keyboard_nav_armed(false);
+    overlay_nav::clear_consumed_nav_vks();
     send_clipboard_cmd(coord, "hide", json!({ "source": source }));
+}
+
+fn arm_paste_keep_open_grace() {
+    if let Ok(mut g) = bridge_ui_state().lock() {
+        g.last_paste_keep_open_ms = monotonic_ms();
+    }
+}
+
+fn parse_plain_text_flag(payload: &Value, default_plain: bool) -> bool {
+    payload
+        .get("plainTextOnly")
+        .or_else(|| payload.get("plainText"))
+        .and_then(Value::as_bool)
+        .unwrap_or(default_plain)
+}
+
+fn resolve_target_for_clipboard_paste(payload: &Value) -> isize {
+    if let Some(explicit) = payload.get("targetHwnd").and_then(Value::as_i64)
+        && explicit != 0
+    {
+        return explicit as isize;
+    }
+    let prev = bridge_ui_state()
+        .lock()
+        .map(|g| g.previous_foreground_hwnd)
+        .unwrap_or(0);
+    resolve_paste_target_hwnd(prev, None).map_or(prev, |h| h.0 as isize)
 }
 
 fn handle_clipboard_paste_item(coord: &Arc<P1RuntimeCoordinator>, payload: &Value) {
@@ -967,11 +1278,11 @@ fn handle_clipboard_paste_item(coord: &Arc<P1RuntimeCoordinator>, payload: &Valu
     };
     let s = coord.clipboard_mgr().get_settings();
     let auto_paste = parse_auto_paste_flag(payload, s.auto_paste);
-    let plain_text = payload
-        .get("plainText")
-        .and_then(Value::as_bool)
-        .unwrap_or(s.plain_text_by_default);
-    let pinned = bridge_ui_state().lock().map(|g| g.pinned).unwrap_or(false);
+    let plain_text = parse_plain_text_flag(payload, s.plain_text_by_default);
+    let (pinned, state_focused) = bridge_ui_state()
+        .lock()
+        .map(|g| (g.pinned, g.focused))
+        .unwrap_or((false, false));
     let hide_after = if !auto_paste {
         false
     } else {
@@ -980,30 +1291,40 @@ fn handle_clipboard_paste_item(coord: &Arc<P1RuntimeCoordinator>, payload: &Valu
             .and_then(Value::as_bool)
             .unwrap_or(s.hide_on_paste && !pinned)
     };
+    let fg_is_self = {
+        let fg = unsafe { GetForegroundWindow() };
+        !fg.0.is_null() && is_clipboard_popup_hwnd(fg)
+    };
     let was_focused = payload
         .get("wasFocused")
         .and_then(Value::as_bool)
-        .unwrap_or(false);
+        .unwrap_or(state_focused)
+        || fg_is_self;
 
     let written = write_history_item_to_os_clipboard(coord.clipboard_mgr(), &item, plain_text);
     if written && s.promote_on_paste {
         let _ = coord.clipboard_mgr().touch_item(id, now_unix_ms());
     }
+    let target_hwnd = if written && auto_paste {
+        resolve_target_for_clipboard_paste(payload)
+    } else {
+        0
+    };
     if hide_after {
         hide_clipboard_window_and_mark(coord, "pasteItem");
+    } else if written && auto_paste {
+        // 置顶/不关窗粘贴：武装 1200ms 宽限期并暂时退回无焦点态，归焦目标窗安全发键
+        arm_paste_keep_open_grace();
+        if let Ok(mut g) = bridge_ui_state().lock() {
+            g.focused = false;
+        }
+        send_clipboard_cmd(coord, "setNoActivate", json!({ "noActivate": true }));
     }
     if written && auto_paste {
-        let restore_hwnd = if was_focused {
-            bridge_ui_state()
-                .lock()
-                .map(|g| g.previous_foreground_hwnd)
-                .unwrap_or(0)
-        } else {
-            0
-        };
-        schedule_synthetic_ctrl_v_paste(
-            if hide_after { PASTE_AFTER_HIDE_DELAY_MS } else { 30 },
-            restore_hwnd,
+        schedule_synthetic_ctrl_v_paste_v2(
+            target_hwnd,
+            was_focused,
+            Some(Arc::clone(coord.keyboard_hook())),
         );
     }
 }
@@ -1019,7 +1340,10 @@ fn handle_clipboard_paste_items(coord: &Arc<P1RuntimeCoordinator>, payload: &Val
         .unwrap_or("\n");
     let s = coord.clipboard_mgr().get_settings();
     let auto_paste = parse_auto_paste_flag(payload, s.auto_paste);
-    let pinned = bridge_ui_state().lock().map(|g| g.pinned).unwrap_or(false);
+    let (pinned, state_focused) = bridge_ui_state()
+        .lock()
+        .map(|g| (g.pinned, g.focused))
+        .unwrap_or((false, false));
     let hide_after = if !auto_paste {
         false
     } else {
@@ -1028,10 +1352,15 @@ fn handle_clipboard_paste_items(coord: &Arc<P1RuntimeCoordinator>, payload: &Val
             .and_then(Value::as_bool)
             .unwrap_or(s.hide_on_paste && !pinned)
     };
+    let fg_is_self = {
+        let fg = unsafe { GetForegroundWindow() };
+        !fg.0.is_null() && is_clipboard_popup_hwnd(fg)
+    };
     let was_focused = payload
         .get("wasFocused")
         .and_then(Value::as_bool)
-        .unwrap_or(false);
+        .unwrap_or(state_focused)
+        || fg_is_self;
 
     let mut parts = Vec::with_capacity(ids.len());
     let mut included_ids = Vec::with_capacity(ids.len());
@@ -1061,81 +1390,76 @@ fn handle_clipboard_paste_items(coord: &Arc<P1RuntimeCoordinator>, payload: &Val
                 .touch_item(id, base_ms.saturating_add(idx as u64 + 1));
         }
     }
+    let target_hwnd = if written && auto_paste {
+        resolve_target_for_clipboard_paste(payload)
+    } else {
+        0
+    };
     if hide_after {
         hide_clipboard_window_and_mark(coord, "pasteItemsBatch");
+    } else if written && auto_paste {
+        arm_paste_keep_open_grace();
+        if let Ok(mut g) = bridge_ui_state().lock() {
+            g.focused = false;
+        }
+        send_clipboard_cmd(coord, "setNoActivate", json!({ "noActivate": true }));
     }
     if written && auto_paste {
-        let restore_hwnd = if was_focused {
-            bridge_ui_state()
-                .lock()
-                .map(|g| g.previous_foreground_hwnd)
-                .unwrap_or(0)
-        } else {
-            0
-        };
-        schedule_synthetic_ctrl_v_paste(
-            if hide_after { PASTE_AFTER_HIDE_DELAY_MS } else { 30 },
-            restore_hwnd,
+        schedule_synthetic_ctrl_v_paste_v2(
+            target_hwnd,
+            was_focused,
+            Some(Arc::clone(coord.keyboard_hook())),
         );
     }
 }
 
-/// 将单条队列项写入系统剪贴板（支持历史引用条目与内联文本项）。
-fn write_queue_item_to_clipboard(coord: &P1RuntimeCoordinator, item: &PasteQueueItem) -> bool {
-    if item.is_inline_text() {
-        let txt = if !item.inline_text.is_empty() {
-            item.inline_text.as_str()
-        } else {
-            item.preview.as_str()
-        };
-        if txt.is_empty() {
-            return false;
-        }
-        return write_text_and_rich_to_os_clipboard(coord.clipboard_mgr(), txt, None, None);
-    }
-    let Some(hist) = coord.clipboard_mgr().get_item_json(item.history_id) else {
-        return false;
-    };
-    let plain = coord.clipboard_mgr().get_settings().plain_text_by_default;
-    write_history_item_to_os_clipboard(coord.clipboard_mgr(), &hist, plain)
-}
-
-/// 统一执行「粘贴下一条队列项」（供热键、P3 胶囊与 GPUI 面板三端共用）。
+/// 统一执行「粘贴下一条队列项」（供热键、P3 胶囊与 GPUI 面板三端共用，经单后台串行 worker 投递防覆盖）。
 pub fn execute_paste_queue_next(coord: &Arc<P1RuntimeCoordinator>, payload: &Value) -> Value {
-    let (popped, _completed) = coord.clipboard_mgr().paste_queue().consume_next();
+    let (popped, completed) = coord.clipboard_mgr().paste_queue().consume_next();
     let hide_after = payload
         .get("hideAfter")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let was_focused = payload
-        .get("wasFocused")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
 
     if let Some(item) = popped {
-        let written = write_queue_item_to_clipboard(coord, &item);
+        let s = coord.clipboard_mgr().get_settings();
+        let plain = parse_plain_text_flag(payload, s.plain_text_by_default);
+        let target_hwnd = resolve_target_for_clipboard_paste(payload);
         if hide_after {
             hide_clipboard_window_and_mark(coord, "queuePasteNext");
+        } else {
+            arm_paste_keep_open_grace();
         }
-        if written {
-            let restore_hwnd = if was_focused {
-                bridge_ui_state()
-                    .lock()
-                    .map(|g| g.previous_foreground_hwnd)
-                    .unwrap_or(0)
-            } else {
-                0
-            };
-            schedule_synthetic_ctrl_v_paste(
-                if hide_after { PASTE_AFTER_HIDE_DELAY_MS } else { 25 },
-                restore_hwnd,
-            );
+        enqueue_serial_queue_single_paste(
+            Arc::clone(coord),
+            item,
+            plain,
+            target_hwnd,
+            if hide_after { PASTE_AFTER_HIDE_DELAY_MS } else { 0 },
+        );
+        if completed {
+            let c_toast = Arc::clone(coord);
+            let _ = thread::Builder::new()
+                .name("t3k-pq-done-toast".to_string())
+                .spawn(move || {
+                    if c_toast.registry().resident_pid(ResidentRole::OverlayHost).is_some() {
+                        let _ = c_toast.registry().send_resident_envelope(
+                            ResidentRole::OverlayHost,
+                            &HostEnvelope::cmd(
+                                "toast",
+                                "show",
+                                json!({ "text": "粘贴队列已全部贴完" }),
+                            ),
+                            OutboundPriority::Normal,
+                        );
+                    }
+                });
         }
     }
     sync_paste_queue_state_everywhere(coord)
 }
 
-/// 统一执行「Tab 自动连续填表」（逐条消费实时推进进度，可被 `queueStopAutoFill` 即时急停并保留未粘贴项）。
+/// 统一执行「Tab 自动连续填表」（单后台串行 worker 逐条推进，可被 `Esc` 或 `queueStopAutoFill` 毫秒急停）。
 pub fn execute_paste_queue_auto_fill_tab(
     coord: &Arc<P1RuntimeCoordinator>,
     payload: &Value,
@@ -1144,98 +1468,30 @@ pub fn execute_paste_queue_auto_fill_tab(
         .get("hideAfter")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let was_focused = payload
-        .get("wasFocused")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
     let snap = coord.clipboard_mgr().paste_queue().snapshot();
     if !snap.has_pending() {
         return sync_paste_queue_state_everywhere(coord);
     }
-    let planned_steps = snap.remaining_count();
-    let tab_delay_ms = coord
-        .clipboard_mgr()
-        .get_settings()
-        .paste_queue_tab_delay_ms
-        .clamp(15, 2000);
-
+    let s = coord.clipboard_mgr().get_settings();
+    let target_hwnd = resolve_target_for_clipboard_paste(payload);
     if hide_after {
         hide_clipboard_window_and_mark(coord, "queueAutoFillTab");
-    }
-
-    let cancel_flag = Arc::new(AtomicBool::new(false));
-    if let Ok(mut g) = bridge_ui_state().lock() {
-        g.auto_fill_cancel.store(true, Ordering::Release);
-        g.auto_fill_cancel = Arc::clone(&cancel_flag);
-    }
-    coord.clipboard_mgr().paste_queue().set_auto_filling(true);
-    let initial_state = sync_paste_queue_state_everywhere(coord);
-
-    let coord_bg = Arc::clone(coord);
-    let restore_hwnd = if was_focused {
-        bridge_ui_state()
-            .lock()
-            .map(|g| g.previous_foreground_hwnd)
-            .unwrap_or(0)
     } else {
-        0
-    };
-    let _ = thread::Builder::new()
-        .name("t3k-queue-autofill".to_string())
-        .spawn(move || {
-            if restore_hwnd != 0 {
-                let target = windows::Win32::Foundation::HWND(restore_hwnd as *mut c_void);
-                unsafe {
-                    if windows::Win32::UI::WindowsAndMessaging::IsWindow(Some(target)).as_bool() {
-                        let _ = windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(
-                            windows::Win32::UI::WindowsAndMessaging::ASFW_ANY,
-                        );
-                        let _ = windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow(target);
-                    }
-                }
-            }
-            thread::sleep(Duration::from_millis(if hide_after {
-                PASTE_AFTER_HIDE_DELAY_MS
-            } else {
-                40
-            }));
-            for step_idx in 0..planned_steps {
-                if cancel_flag.load(Ordering::Acquire) {
-                    break;
-                }
-                let (popped, completed) = coord_bg.clipboard_mgr().paste_queue().consume_next();
-                let Some(item) = popped else {
-                    break;
-                };
-                let _ = sync_paste_queue_state_everywhere(&coord_bg);
-                if write_queue_item_to_clipboard(&coord_bg, &item) {
-                    thread::sleep(Duration::from_millis(25));
-                    if cancel_flag.load(Ordering::Acquire) {
-                        break;
-                    }
-                    send_ctrl_v_once();
-                    let has_more = !completed && (step_idx + 1 < planned_steps);
-                    if has_more {
-                        thread::sleep(Duration::from_millis(u64::from(tab_delay_ms)));
-                        if cancel_flag.load(Ordering::Acquire) {
-                            break;
-                        }
-                        send_tab_once();
-                        thread::sleep(Duration::from_millis(45));
-                    }
-                }
-            }
-            coord_bg
-                .clipboard_mgr()
-                .paste_queue()
-                .set_auto_filling(false);
-            let _ = sync_paste_queue_state_everywhere(&coord_bg);
-        });
-    initial_state
+        arm_paste_keep_open_grace();
+    }
+    let _ = enqueue_serial_queue_auto_fill_tab(
+        Arc::clone(coord),
+        s.plain_text_by_default,
+        target_hwnd,
+        s.paste_queue_tab_delay_ms,
+        if hide_after { PASTE_AFTER_HIDE_DELAY_MS } else { 25 },
+    );
+    sync_paste_queue_state_everywhere(coord)
 }
 
 /// 停止正在运行的队列自动连填。
 pub fn stop_paste_queue_auto_fill(coord: &Arc<P1RuntimeCoordinator>) -> Value {
+    cancel_serial_queue_delivery(false);
     if let Ok(g) = bridge_ui_state().lock() {
         g.auto_fill_cancel.store(true, Ordering::Release);
     }
@@ -1365,12 +1621,15 @@ fn dispatch_pin_clipboard_item_to_overlay(
     let s = coord.clipboard_mgr().get_settings();
     let pinned = bridge_ui_state().lock().map(|g| g.pinned).unwrap_or(false);
     let should_hide = if drop_point.is_some() {
-        s.hide_on_pin && !s.keep_open_after_drag && !pinned
+        overlay_nav::should_hide_clipboard_after_pin(s.hide_on_pin, pinned, auto_ocr, auto_translate)
+            && !s.keep_open_after_drag
     } else {
-        s.hide_on_pin && !pinned
+        overlay_nav::should_hide_clipboard_after_pin(s.hide_on_pin, pinned, auto_ocr, auto_translate)
     };
     if should_hide {
         hide_clipboard_window_and_mark(coord, "pinItem");
+    } else {
+        arm_paste_keep_open_grace();
     }
 }
 
@@ -1427,6 +1686,7 @@ fn push_undo_toast_if_soft_deleted(coord: &P1RuntimeCoordinator, ids: Vec<u64>) 
         return;
     }
     let count = ids.len();
+    overlay_nav::arm_undo_toast_deadline(5500);
     send_clipboard_cmd(
         coord,
         "showUndoToast",
@@ -1617,6 +1877,7 @@ pub(crate) fn execute_tray_or_panel_action(
         "screenAnnotator" => coord.dispatch_named_hotkey_action("Screen Annotator"),
         "pauseGesture" => coord.dispatch_named_hotkey_action("Pause Gestures"),
         "emergencyFlush" => {
+            let _ = input_exec::execute_emergency_modifier_flush();
             coord.arbitrator().set_context_bit(
                 t3k_hooks::input_context_bits::CAPTURE_OVERLAY
                     | t3k_hooks::input_context_bits::CAPTURE_FREEZE
@@ -1624,12 +1885,14 @@ pub(crate) fn execute_tray_or_panel_action(
                     | t3k_hooks::input_context_bits::WINDOW_PICKER_MODAL
                     | t3k_hooks::input_context_bits::UI_RECORDING_HOTKEY
                     | t3k_hooks::input_context_bits::SESSION_LOCKED
-                    | t3k_hooks::input_context_bits::POWER_SUSPENDED,
+                    | t3k_hooks::input_context_bits::POWER_SUSPENDED
+                    | t3k_hooks::input_context_bits::REMOTE_SESSION,
                 false,
             );
             if let Some(hk) = coord.hotkey_manager() {
                 let _ = hk.set_paused(false);
                 let _ = hk.set_capture_modal_suspended(false);
+                let _ = hk.set_remote_suspended(false);
             }
         }
         "restartElevated" => {

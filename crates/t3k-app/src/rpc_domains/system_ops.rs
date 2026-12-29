@@ -630,63 +630,219 @@ fn resolve_process_icons_batch(process_names: &[Value]) -> (Map<String, Value>, 
     (icons_obj, paths_obj)
 }
 
-fn current_utc_hms_and_date() -> AutoThemeLocalDateTime {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let sec_of_day = (secs % 86_400) as i32;
-    let hour = sec_of_day / 3600;
-    let minute = (sec_of_day % 3600) / 60;
-    let days_since_epoch = secs / 86_400;
-    let z = days_since_epoch as i64 + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = mp + if mp < 10 { 3 } else { -9 };
-    let year = (y + if m <= 2 { 1 } else { 0 }) as i32;
+fn current_local_hms_and_date() -> AutoThemeLocalDateTime {
+    let local = crate::input_exec::current_local_datetime();
+    let tz_offset_minutes = query_local_tz_offset_minutes();
     AutoThemeLocalDateTime {
-        year,
-        month: m as u32,
-        day: d as u32,
-        hour: hour as u32,
-        minute: minute as u32,
-        tz_offset_minutes: 8 * 60,
+        year: local.year.max(1970),
+        month: local.month.clamp(1, 12),
+        day: local.day.clamp(1, 31),
+        hour: local.hour.min(23),
+        minute: local.minute.min(59),
+        tz_offset_minutes,
+    }
+}
+
+fn query_local_tz_offset_minutes() -> i32 {
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        struct SystemTimeBias {
+            _fields: [u16; 8],
+        }
+        #[repr(C)]
+        struct TimeZoneInformation {
+            bias: i32,
+            standard_name: [u16; 32],
+            standard_date: SystemTimeBias,
+            standard_bias: i32,
+            daylight_name: [u16; 32],
+            daylight_date: SystemTimeBias,
+            daylight_bias: i32,
+        }
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetTimeZoneInformation(lpTimeZoneInformation: *mut TimeZoneInformation) -> u32;
+        }
+        let mut tzi = TimeZoneInformation {
+            bias: 0,
+            standard_name: [0; 32],
+            standard_date: SystemTimeBias { _fields: [0; 8] },
+            standard_bias: 0,
+            daylight_name: [0; 32],
+            daylight_date: SystemTimeBias { _fields: [0; 8] },
+            daylight_bias: 0,
+        };
+        let state = unsafe { GetTimeZoneInformation(&mut tzi) };
+        let effective_bias = match state {
+            2 => tzi.bias.saturating_add(tzi.daylight_bias),
+            1 => tzi.bias.saturating_add(tzi.standard_bias),
+            _ => tzi.bias,
+        };
+        // Win32 Bias 满足 UTC = Local + Bias，因此东区偏移 = -Bias
+        (-effective_bias).clamp(-720, 840)
+    }
+    #[cfg(not(windows))]
+    {
+        0
     }
 }
 
 fn build_auto_theme_cfg_from_store(cfg: &t3k_config::ConfigStore) -> AutoThemeConfig {
+    let read_val = |flat: &str, nested: &str| {
+        cfg.get_value(flat).or_else(|| cfg.get_value(nested))
+    };
     let mut c = AutoThemeConfig::default();
-    if let Some(v) = cfg.get_value("/general/autoThemeEnabled").and_then(|v| v.as_bool()) {
+    if let Some(v) = read_val("/general/autoThemeEnabled", "/general/autoTheme/enabled").and_then(|v| v.as_bool()) {
         c.enabled = v;
     }
-    if let Some(s) = cfg.get_value("/general/autoThemeMode").and_then(|v| v.as_str().map(str::to_string))
+    if let Some(s) = read_val("/general/autoThemeMode", "/general/autoTheme/mode").and_then(|v| v.as_str().map(str::to_string))
         && let Some(m) = AutoThemeMode::parse(&s)
     {
         c.mode = m;
     }
-    if let Some(s) = cfg.get_value("/general/autoThemeScope").and_then(|v| v.as_str().map(str::to_string))
+    if let Some(s) = read_val("/general/autoThemeScope", "/general/autoTheme/scope").and_then(|v| v.as_str().map(str::to_string))
         && let Some(sc) = AutoThemeScope::parse(&s)
     {
         c.scope = sc;
     }
-    if let Some(s) = cfg.get_value("/general/autoThemeLightTime").and_then(|v| v.as_str().map(str::to_string)) {
+    if let Some(s) = read_val("/general/autoThemeLightTime", "/general/autoTheme/lightTime").and_then(|v| v.as_str().map(str::to_string)) {
         c.light_time = s;
     }
-    if let Some(s) = cfg.get_value("/general/autoThemeDarkTime").and_then(|v| v.as_str().map(str::to_string)) {
+    if let Some(s) = read_val("/general/autoThemeDarkTime", "/general/autoTheme/darkTime").and_then(|v| v.as_str().map(str::to_string)) {
         c.dark_time = s;
     }
-    if let Some(s) = cfg.get_value("/general/autoThemeCityId").and_then(|v| v.as_str().map(str::to_string)) {
+    if let Some(s) = read_val("/general/autoThemeCityId", "/general/autoTheme/cityId").and_then(|v| v.as_str().map(str::to_string)) {
         c.city_id = s;
     }
-    if let Some(b) = cfg.get_value("/general/autoThemeSystemRegistryConfirmed").and_then(|v| v.as_bool()) {
+    if let Some(v) = read_val("/general/autoThemeLatitude", "/general/autoTheme/latitude").and_then(|v| v.as_f64()) {
+        c.latitude = v;
+    }
+    if let Some(v) = read_val("/general/autoThemeLongitude", "/general/autoTheme/longitude").and_then(|v| v.as_f64()) {
+        c.longitude = v;
+    }
+    if let Some(v) = read_val("/general/autoThemeSunriseOffsetMin", "/general/autoTheme/sunriseOffsetMin").and_then(|v| v.as_i64()) {
+        c.sunrise_offset_min = v as i32;
+    }
+    if let Some(v) = read_val("/general/autoThemeSunsetOffsetMin", "/general/autoTheme/sunsetOffsetMin").and_then(|v| v.as_i64()) {
+        c.sunset_offset_min = v as i32;
+    }
+    if let Some(b) = read_val(
+        "/general/autoThemeSystemRegistryConfirmed",
+        "/general/autoTheme/systemRegistryConfirmed",
+    )
+    .and_then(|v| v.as_bool())
+    {
         c.system_registry_confirmed = b;
     }
     c
+}
+
+/// 按 `AutoThemeScope` 向 Windows `HKCU\...\Themes\Personalize` 写入深浅主题注册表并广播 `WM_SETTINGCHANGE("ImmersiveColorSet")`。
+fn apply_system_personalize_theme_registry(dark: bool, scope: AutoThemeScope, confirmed: bool) -> bool {
+    if !confirmed || matches!(scope, AutoThemeScope::Tools3000Only) {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW_FLAG: u32 = 0x0800_0000;
+        let light_val = if dark { "0" } else { "1" };
+        let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
+        let mut changed = false;
+        let targets: &[&str] = match scope {
+            AutoThemeScope::AppsOnly => &["AppsUseLightTheme"],
+            AutoThemeScope::SystemAndApps => &["AppsUseLightTheme", "SystemUsesLightTheme"],
+            AutoThemeScope::Tools3000Only => &[],
+        };
+        for name in targets {
+            if std::process::Command::new("reg.exe")
+                .creation_flags(CREATE_NO_WINDOW_FLAG)
+                .args(["ADD", key, "/v", name, "/t", "REG_DWORD", "/d", light_val, "/f"])
+                .output()
+                .is_ok_and(|o| o.status.success())
+            {
+                changed = true;
+            }
+        }
+        if changed {
+            #[link(name = "user32")]
+            unsafe extern "system" {
+                fn SendMessageTimeoutW(
+                    hwnd: isize,
+                    msg: u32,
+                    wparam: usize,
+                    lparam: isize,
+                    flags: u32,
+                    timeout: u32,
+                    res: *mut usize,
+                ) -> isize;
+            }
+            const HWND_BROADCAST: isize = 0xFFFF;
+            const WM_SETTINGCHANGE_CODE: u32 = 0x001A;
+            const SMTO_ABORTIFHUNG_CODE: u32 = 0x0002;
+            let wide: Vec<u16> = "ImmersiveColorSet\0".encode_utf16().collect();
+            let mut out = 0usize;
+            unsafe {
+                let _ = SendMessageTimeoutW(
+                    HWND_BROADCAST,
+                    WM_SETTINGCHANGE_CODE,
+                    0,
+                    wide.as_ptr() as isize,
+                    SMTO_ABORTIFHUNG_CODE,
+                    1500,
+                    &mut out,
+                );
+            }
+        }
+        changed
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (dark, scope, confirmed);
+        false
+    }
+}
+
+/// 低频自动日夜主题定时评估器（每 30 秒检查一次；录屏中自动静默避让防画面突变）。
+pub(crate) fn poll_auto_theme_schedule_tick(coord: &crate::runtime_wiring::P1RuntimeCoordinator) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static LAST_AUTO_THEME_POLL_MS: AtomicU64 = AtomicU64::new(0);
+    let now = crate::runtime_wiring::monotonic_ms();
+    let prev = LAST_AUTO_THEME_POLL_MS.load(Ordering::Relaxed);
+    if prev != 0 && now.saturating_sub(prev) < 30_000 {
+        return;
+    }
+    LAST_AUTO_THEME_POLL_MS.store(now, Ordering::Relaxed);
+    if coord
+        .arbitrator()
+        .is_silenced(t3k_hooks::input_context_bits::RECORDING)
+    {
+        return;
+    }
+    let at_cfg = build_auto_theme_cfg_from_store(coord.config_store());
+    if !at_cfg.enabled {
+        return;
+    }
+    let dt = current_local_hms_and_date();
+    let eval = evaluate_auto_theme_schedule(&at_cfg, &dt);
+    let desired_theme = if eval.effective_desired_dark { "dark" } else { "light" };
+    let cur_theme = coord
+        .config_store()
+        .get_value("/general/theme")
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_else(|| "system".to_string());
+    if cur_theme != desired_theme {
+        let _ = coord
+            .config_store()
+            .set_value("/general/theme", json!(desired_theme));
+        let _ = apply_system_personalize_theme_registry(
+            eval.effective_desired_dark,
+            at_cfg.scope,
+            at_cfg.system_registry_confirmed,
+        );
+        coord.publish_visual_snapshot_and_broadcast();
+    }
 }
 
 pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
@@ -1108,18 +1264,24 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
     let comp_at_apply = root.compliance();
     root.register_host_fn("general.applyAutoThemeNow", move |_req| {
         let at_cfg = build_auto_theme_cfg_from_store(&cfg_at_apply);
-        let dt = current_utc_hms_and_date();
+        let dt = current_local_hms_and_date();
         let eval = evaluate_auto_theme_schedule(&at_cfg, &dt);
         let desired_theme = if eval.effective_desired_dark { "dark" } else { "light" };
         if let Err(err) = comp_at_apply.check_write_pointer("/general/theme") {
             return Err(RpcError::new(err.error_code(), err.to_string()));
         }
         let _ = cfg_at_apply.set_value("/general/theme", json!(desired_theme));
+        let sys_reg_written = apply_system_personalize_theme_registry(
+            eval.effective_desired_dark,
+            at_cfg.scope,
+            at_cfg.system_registry_confirmed,
+        );
         coord_at_apply.publish_visual_snapshot_and_broadcast();
         Ok(json!({
             "success": true,
             "desiredDark": eval.effective_desired_dark,
             "theme": desired_theme,
+            "systemRegistryApplied": sys_reg_written,
             "lightMinute": eval.effective_light_minute,
             "darkMinute": eval.effective_dark_minute,
             "polarState": eval.polar_state.as_str(),
@@ -1143,7 +1305,7 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
     let cfg_at_state = root.config();
     root.register_host_fn("general.getAutoThemeState", move |_req| {
         let at_cfg = build_auto_theme_cfg_from_store(&cfg_at_state);
-        let dt = current_utc_hms_and_date();
+        let dt = current_local_hms_and_date();
         let eval = evaluate_auto_theme_schedule(&at_cfg, &dt);
         Ok(json!({
             "enabled": at_cfg.enabled,

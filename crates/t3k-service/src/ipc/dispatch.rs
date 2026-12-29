@@ -17,7 +17,10 @@ use crate::index::exclude_store::{
     normalize_volume_tokens_json,
 };
 use crate::index::mft_usn::VolumeIndex;
-use crate::index::snapshot_v3::{VolumeSnapshotInput, inspect_snapshot_stats, save_snapshot_v3};
+use crate::index::snapshot_v3::{
+    VolumeSnapshotInput, inspect_snapshot_stats, load_snapshot_v3, save_snapshot_v3,
+    should_rebuild_for_usn_journal_id_mismatch,
+};
 use crate::index::volume_mount::{
     DRIVE_FIXED_TYPE, DRIVE_RAMDISK_TYPE, DRIVE_REMOVABLE_TYPE, enumerate_local_fixed_volumes,
     is_drive_letter_volume_key, make_drive_volume_descriptor,
@@ -640,6 +643,41 @@ fn handle_named_action(
                     }
                 });
             }
+            if !diff.removed_keys.is_empty() {
+                let remount_set: HashSet<String> = diff.removed_keys.iter().cloned().collect();
+                let st_mount = Arc::clone(state);
+                let _ = std::thread::Builder::new()
+                    .name("t3k-remount-excluded".to_string())
+                    .spawn(move || {
+                        let descriptors = enumerate_local_fixed_volumes(None, true, true);
+                        for desc in descriptors {
+                            if !remount_set.contains(&desc.volume_key) {
+                                continue;
+                            }
+                            if st_mount
+                                .exclude_store
+                                .is_excluded_volume(&desc.volume_key, desc.drive_letter)
+                            {
+                                continue;
+                            }
+                            let already = st_mount
+                                .snapshot_volumes()
+                                .iter()
+                                .any(|v| !v.is_external_folder && v.desc.volume_key == desc.volume_key);
+                            if already {
+                                continue;
+                            }
+                            let vol = Arc::new(VolumeIndex::new_local(desc));
+                            st_mount.add_volume(Arc::clone(&vol));
+                            st_mount.dynamic_index_workers.fetch_add(1, Ordering::AcqRel);
+                            vol.enumerate_files();
+                            st_mount.dynamic_index_workers.fetch_sub(1, Ordering::AcqRel);
+                        }
+                        let _ = st_mount
+                            .content_plan_cache
+                            .invalidate(ContentPlanInvalidationReason::VolumeMountOrUnload);
+                    });
+            }
             json!({
                 "success": true,
                 "persisted": diff.persisted,
@@ -973,8 +1011,16 @@ fn handle_named_action(
     }
 }
 
-/// 启动期自动发现并加载本机固定卷（支持 `TOOLS3000_TEST_ONLY_DRIVE` 隔离单盘）。
+/// 启动期自动发现并加载本机固定卷（优先加载 `EASYDB03` 快照 + `UsnJournalID` 校验 + 秒级 USN 追平，
+/// 仅快照缺失或 JournalID 失配时才退回全量 MFT 枚举；支持 `TOOLS3000_TEST_ONLY_DRIVE` 隔离单盘）。
 pub fn bootstrap_local_volumes(state: &Arc<ServiceRuntimeState>, only_drive: Option<char>) {
+    let loaded_snapshot = state
+        .db_path
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .and_then(|p| load_snapshot_v3(&p).ok());
+
     let descriptors = enumerate_local_fixed_volumes(only_drive, true, true);
     for desc in descriptors {
         if state
@@ -996,10 +1042,36 @@ pub fn bootstrap_local_volumes(state: &Arc<ServiceRuntimeState>, only_drive: Opt
     let mut handles = Vec::with_capacity(vols.len());
     for vol in vols {
         let st = Arc::clone(state);
+        let matched_baseline = loaded_snapshot.as_ref().and_then(|snap| {
+            snap.volumes
+                .iter()
+                .find(|base| {
+                    if vol.desc.has_guid_bytes && base.has_guid {
+                        base.guid_bytes == vol.desc.guid_bytes
+                            && base.volume_serial == vol.desc.volume_serial
+                    } else {
+                        base.drive_letter == vol.desc.drive_letter
+                            && base.volume_serial == vol.desc.volume_serial
+                            && base.volume_serial != 0
+                    }
+                })
+                .cloned()
+        });
         if let Ok(h) = std::thread::Builder::new()
             .name(format!("t3k-idx-{}", vol.desc.volume_key))
             .spawn(move || {
-                vol.enumerate_files();
+                let mut loaded_from_snap = false;
+                if let Some(base) = matched_baseline
+                    && let Some(live_jid) = vol.query_live_usn_journal_id()
+                    && !should_rebuild_for_usn_journal_id_mismatch(base.usn_journal_id, live_jid)
+                {
+                    vol.attach_snapshot_baseline(base);
+                    let _ = vol.catch_up_usn_journal();
+                    loaded_from_snap = true;
+                }
+                if !loaded_from_snap {
+                    vol.enumerate_files();
+                }
                 st.initial_index_workers.fetch_sub(1, Ordering::AcqRel);
             })
         {

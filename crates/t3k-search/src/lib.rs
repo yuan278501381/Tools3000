@@ -19,7 +19,9 @@ pub mod matcher;
 pub mod module;
 pub mod pinyin_data;
 pub mod query_utils;
+pub mod scanner;
 pub mod startup_policy;
+pub mod system_commands;
 
 pub use catalog::{
     BUILTIN_SYSTEM_COMMANDS, BookmarkEntry, BookmarkFilterConfig, DefaultSearchSafePathProber,
@@ -62,8 +64,13 @@ pub use matcher::{
     score_word_boundary_match,
 };
 pub use module::{
-    SearchDemandStartHook, SearchFeatureModule, SearchSettingsSnapshot,
+    SearchDemandStartHook, SearchFeatureModule, SearchSettingsPersistHook, SearchSettingsSnapshot,
     exchange_running_service_action, set_global_demand_start_hook,
+};
+pub use scanner::{
+    is_noisy_start_menu_shortcut, scan_apps_from_directories,
+    scan_chromium_bookmarks_in_user_data_dir, scan_local_catalog_snapshot,
+    scan_windows_browser_bookmarks, scan_windows_start_menu_apps,
 };
 pub use query_utils::{
     ParsedQuickPrefix, QueryPrefixKind, ResultTypeSyncPatch, ResultTypeSyncState,
@@ -558,5 +565,89 @@ mod tests {
         assert_eq!(h_items[0]["search"], json!("cargo.toml"));
         assert_eq!(h_items[0]["searchCount"], json!(1));
         assert!(h_items[0]["lastSearchDate"].as_i64().is_some());
+    }
+
+    #[test]
+    fn phase6_full_122_system_commands_injection_guard_and_settings_demand_start() {
+        assert_eq!(BUILTIN_SYSTEM_COMMANDS.len(), 122);
+        assert!(find_system_command_by_id("env").is_some());
+        assert!(find_system_command_by_id("hosts").is_some_and(|c| c.is_hosts_editor));
+        assert!(find_system_command_by_id("wt").is_some_and(|c| c.fallback_exec_file == "powershell.exe"));
+        // 兼容旧版 ms_settings_* 别名
+        assert_eq!(
+            find_system_command_by_id("ms_settings_display").map(|c| c.id),
+            Some("display")
+        );
+        assert_eq!(
+            find_system_command_by_id("ms_settings_apps").map(|c| c.id),
+            Some("installed_apps")
+        );
+        // 零信任防注入校验
+        assert_eq!(extract_command_id_from_uri("cmd://env"), Some("env".to_string()));
+        assert_eq!(extract_command_id_from_uri("cmd://env && calc"), None);
+        assert_eq!(extract_command_id_from_uri("cmd://../evil"), None);
+        assert_eq!(extract_command_id_from_uri("cmd://"), None);
+
+        // 书签隔离目录扫描单测
+        let tmp = std::env::temp_dir().join(format!(
+            "t3k_search_scan_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let def_dir = tmp.join("Default");
+        std::fs::create_dir_all(&def_dir).unwrap();
+        std::fs::write(
+            def_dir.join("Bookmarks"),
+            r#"{"roots":{"bookmark_bar":{"type":"folder","name":"Bar","children":[{"type":"url","name":"Rust Lang","url":"https://www.rust-lang.org"},{"type":"url","name":"Bad JS","url":"javascript:alert(1)"}]}}}"#,
+        )
+        .unwrap();
+        let bms = scan_chromium_bookmarks_in_user_data_dir(&tmp, "Edge", 50);
+        assert_eq!(bms.len(), 1);
+        assert_eq!(bms[0].title, "Rust Lang");
+        assert_eq!(bms[0].browser_source, "Edge");
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        // set_settings_persist_hook + cancel + windowHidden 均严守 DEMAND_START（0 唤醒）
+        let persist_hits = Arc::new(AtomicUsize::new(0));
+        let ph = Arc::clone(&persist_hits);
+        let module = SearchFeatureModule::with_components(
+            Arc::new(Mutex::new(SearchCatalog::new())),
+            Arc::new(UserFolderIndexWorker::new()),
+            Arc::new(SearchPipeClient::new(
+                "S-1-5-21-999",
+                "tok-never-exist",
+                true,
+                Arc::new(t3k_ipc::Win32SearchPipeTransport),
+            )),
+        );
+        module.set_settings_persist_hook(Arc::new(move |_snap| {
+            ph.fetch_add(1, Ordering::AcqRel);
+        }));
+        let mut reg = ModuleRegistry::new();
+        reg.register(Box::new(module)).unwrap();
+
+        let upd = reg.dispatch_rpc(&RpcRequest {
+            method: "search.updateSettings".to_string(),
+            trace_id: "p6-upd".to_string(),
+            payload: json!({
+                "indexExcludeDrives": ["E", "F"],
+                "disabledContentExts": ["zip", "iso"],
+            }),
+        });
+        assert!(upd.ok);
+        assert_eq!(persist_hits.load(Ordering::Acquire), 1);
+
+        let cancel = reg.dispatch_rpc(&RpcRequest {
+            method: "search.cancel".to_string(),
+            trace_id: "p6-cancel".to_string(),
+            payload: json!({}),
+        });
+        assert!(cancel.ok);
+        let hidden = reg.dispatch_rpc(&RpcRequest {
+            method: "search.windowHidden".to_string(),
+            trace_id: "p6-hidden".to_string(),
+            payload: json!({}),
+        });
+        assert!(hidden.ok);
     }
 }

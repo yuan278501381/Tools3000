@@ -21,7 +21,7 @@ use t3k_gesture::{
     HotCornerConfig, HotZone, HotZoneGeometryParams, HotZoneTrigger, MonitorRectInfo, ScreenRect,
     TrackPoint,
 };
-use t3k_hooks::constants::{APP_MOD_MASK_CTRL, HOTKEY_PREFIX_WORKFLOW, TAG_INTERNAL_KB};
+use t3k_hooks::constants::{HOTKEY_PREFIX_WORKFLOW, TAG_INTERNAL_KB};
 use t3k_hooks::{
     HookHotkeyCallback, HotkeyDef, MouseHookEvent, OsHotkeyBackend, input_context_bits,
 };
@@ -390,6 +390,20 @@ pub(crate) fn handle_resident_inbound(
         crate::keycast_bridge::handle_keycast_position_dragged_from_overlay(coord, &env.payload);
         return;
     }
+    if method == "keycast.stateChanged" || (target == "keycast" && method == "stateChanged") {
+        if let Some(en) = env.payload.get("enabled").and_then(Value::as_bool) {
+            let _ = coord.config_store().set_value("/keycast/enabled", json!(en));
+            let _ = coord.config_store().set_value("/plugins/keycast/enabled", json!(en));
+            if coord.registry().resident_pid(ResidentRole::GpuiHost).is_some() {
+                let _ = coord.registry().send_resident_envelope(
+                    ResidentRole::GpuiHost,
+                    &HostEnvelope::event("keycast", "keycast:stateChanged", json!({ "enabled": en })),
+                    OutboundPriority::Normal,
+                );
+            }
+        }
+        return;
+    }
 
     if method == "overlay.restoreLedgerCompleted"
         || (target == "overlay" && method == "restoreLedgerCompleted")
@@ -550,6 +564,7 @@ pub(crate) fn handle_resident_inbound(
         coord
             .arbitrator()
             .set_context_bit(input_context_bits::RECORDING, true);
+        let _ = coord.hotkeys().set_recording_active(true);
         super::pin_ledger_bridge::sync_capture_modal_suspended_on_host_thread(coord, false);
         let _ = coord.bridge().dispatch_sync(RpcRequest {
             method: "captureRecord.startSession".to_string(),
@@ -725,6 +740,7 @@ pub(crate) fn handle_resident_inbound(
         coord
             .arbitrator()
             .set_context_bit(input_context_bits::RECORDING, false);
+        let _ = coord.hotkeys().set_recording_active(false);
         let _ = coord.bridge().dispatch_sync(RpcRequest {
             method: "captureRecord.stopSession".to_string(),
             trace_id: env.trace_id.clone().unwrap_or_default(),
@@ -769,7 +785,9 @@ pub(crate) fn handle_resident_inbound(
         return;
     }
 
-    if method == "window.picked" || (target == "window" && method == "picked") {
+    if matches!(method, "window.picked" | "window.screenPicked")
+        || (target == "window" && matches!(method, "picked" | "screenPicked"))
+    {
         coord
             .arbitrator()
             .set_context_bit(input_context_bits::WINDOW_PICKER_MODAL, false);
@@ -778,23 +796,98 @@ pub(crate) fn handle_resident_inbound(
             &HostEnvelope::event("window", "picked", env.payload.clone()),
             OutboundPriority::ControlHigh,
         );
+        let _ = coord.registry().send_resident_envelope(
+            ResidentRole::GpuiHost,
+            &HostEnvelope::event("window", "screenPicked", env.payload.clone()),
+            OutboundPriority::ControlHigh,
+        );
+        return;
+    }
+
+    if matches!(method, "window.pickCancelled" | "window.screenPickCancelled")
+        || (target == "window" && matches!(method, "pickCancelled" | "screenPickCancelled"))
+    {
+        coord
+            .arbitrator()
+            .set_context_bit(input_context_bits::WINDOW_PICKER_MODAL, false);
+        let _ = coord.registry().send_resident_envelope(
+            ResidentRole::GpuiHost,
+            &HostEnvelope::event("window", "screenPickCancelled", env.payload.clone()),
+            OutboundPriority::ControlHigh,
+        );
+        return;
+    }
+
+    if target == "pasteQueue" && matches!(method, "clear" | "stopAutoFill") {
+        if method == "clear" {
+            let _ = crate::clipboard_ui_bridge::stop_paste_queue_auto_fill(coord);
+            crate::clipboard_win32_focus::cancel_serial_queue_delivery(true);
+            coord.clipboard_mgr().paste_queue().clear();
+            let _ = crate::clipboard_ui_bridge::sync_paste_queue_state_everywhere(coord);
+        } else {
+            let _ = crate::clipboard_ui_bridge::stop_paste_queue_auto_fill(coord);
+        }
+        return;
+    }
+
+    if target == "windowManager"
+        && matches!(
+            method,
+            "editorResult" | "workspaceCaptured" | "dialogJump" | "openManager"
+        )
+    {
+        if method == "openManager" {
+            let _ = coord.registry().ensure_resident(
+                ResidentRole::GpuiHost,
+                Some(Arc::clone(coord.bridge())),
+                None,
+                false,
+                now,
+            );
+            let _ = coord.registry().send_resident_envelope(
+                ResidentRole::GpuiHost,
+                &HostEnvelope::cmd(
+                    "settings",
+                    "navigate",
+                    json!({ "page": "window_manager" }),
+                ),
+                OutboundPriority::ControlHigh,
+            );
+        } else if coord.registry().resident_pid(ResidentRole::GpuiHost).is_some() {
+            let _ = coord.registry().send_resident_envelope(
+                ResidentRole::GpuiHost,
+                &HostEnvelope::event("windowManager", method, env.payload.clone()),
+                OutboundPriority::ControlHigh,
+            );
+        }
         return;
     }
 
     if method == "capture.clipboardImageCopied"
         || (target == "capture" && method == "clipboardImageCopied")
     {
-        // 截图直通旁路：先登记系统剪贴板序列号避免 WM_CLIPBOARDUPDATE 争锁，再直接入库已落盘 PNG
-        let seq = env
+        // 防吞图守卫：先验证载荷自带有效 path 且成功读取 >= 24B 合法 PNG（宽高 > 0）后再直通入库并登记 bypass；
+        // 若无有效 path、文件读取失败或非合法 PNG，绝不登记 internal_clipboard_bypass，放行 WM_CLIPBOARDUPDATE 自然入库。
+        let Some(path) = env
             .payload
-            .get("sequenceNumber")
-            .and_then(Value::as_u64)
-            .map(|v| v as u32)
-            .unwrap_or_else(|| unsafe { GetClipboardSequenceNumber() });
-        if seq != 0 {
-            coord.clipboard_mgr().begin_internal_clipboard_bypass();
-            coord.clipboard_mgr().end_internal_clipboard_bypass(seq);
+            .get("path")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+        else {
+            return;
+        };
+        let Ok(bytes) = std::fs::read(path) else {
+            return;
+        };
+        if bytes.len() < 24 || &bytes[0..8] != b"\x89PNG\r\n\x1a\n" {
+            return;
         }
+        let w = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+        let h = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+        if w == 0 || h == 0 {
+            return;
+        }
+
         let source_app = env
             .payload
             .get("sourceApp")
@@ -806,21 +899,20 @@ pub(crate) fn handle_resident_inbound(
             .get("sourceGroupKey")
             .and_then(Value::as_str)
             .unwrap_or("");
-        if let Some(path) = env
-            .payload
-            .get("path")
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty())
-            && let Ok(bytes) = std::fs::read(path)
-            && bytes.len() >= 24
-            && &bytes[0..8] == b"\x89PNG\r\n\x1a\n"
-        {
-            let w = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
-            let h = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
-            if w > 0 && h > 0 {
-                let _ = coord
-                    .clipboard_mgr()
-                    .ingest_image_png(&bytes, w, h, source_app, group_key, None);
+        let ingested_id = coord
+            .clipboard_mgr()
+            .ingest_image_png(&bytes, w, h, source_app, group_key, None);
+        if ingested_id != 0 {
+            let seq = env
+                .payload
+                .get("sequenceNumber")
+                .and_then(Value::as_u64)
+                .map(|v| v as u32)
+                .filter(|&v| v != 0)
+                .unwrap_or_else(|| unsafe { GetClipboardSequenceNumber() });
+            if seq != 0 {
+                coord.clipboard_mgr().begin_internal_clipboard_bypass();
+                coord.clipboard_mgr().end_internal_clipboard_bypass(seq);
             }
         }
         return;
@@ -1036,6 +1128,8 @@ fn map_worker_mode_from_delegation(worker_mode: &str, action: &str) -> WorkerMod
     }
     if act.contains("ole") || act.contains("drag") {
         WorkerMode::OleDrag
+    } else if act.contains("appsfolder") || act.contains("apps_folder") || act.contains("apps-folder") {
+        WorkerMode::ExtractAppsFolderIcon
     } else if act.contains("menu") || act.contains("properties") {
         WorkerMode::ShellMenu
     } else if act.contains("ocr") || act.contains("barcode") {
@@ -1461,39 +1555,262 @@ pub(crate) fn accept_duplex_named_pipe(h: windows::Win32::Foundation::HANDLE) ->
     Ok(unsafe { std::fs::File::from_raw_handle(h.0) })
 }
 
-fn capture_selection_text_nondestructive(coord: &P1RuntimeCoordinator) -> String {
+/// 无损抓取当前选区文本：
+/// 1. 优先通过 Win32 原生编辑控件 (`EM_GETSEL` + `WM_GETTEXT`) 直接零污染读取；
+/// 2. 回退 `Ctrl+C` 抓取前先完整备份剪贴板（文本 / PNG 图片 / `CF_HDROP` 文件 / 空剪贴板），
+///    抓取结束后原样无损恢复（原剪贴板为空则清空），彻底杜绝破坏用户剪贴板图片或文件！
+pub(crate) fn capture_selection_text_nondestructive(coord: &P1RuntimeCoordinator) -> String {
+    if let Some(direct) = selection_translate::try_read_native_edit_selection_direct()
+        && !direct.trim().is_empty()
+    {
+        return direct;
+    }
+
+    enum ClipboardBackup {
+        Empty,
+        ImagePng(Vec<u8>),
+        Files(Vec<String>),
+        Text(String),
+    }
+
+    let fmts = crate::clipboard_win32::registered_formats();
     coord.clipboard_mgr().begin_internal_clipboard_bypass();
-    let backup_text = {
+    let backup = {
         let mut s = ScopedClipboardSession::new_win32();
-        if s.open(coord.bound_hwnd_raw() as usize, 2, 10, None) {
-            read_clipboard_unicode_text_locked()
+        if s.open(coord.bound_hwnd_raw() as usize, 3, 10, None) {
+            if let Some(paths) = read_clipboard_drop_paths_locked() {
+                ClipboardBackup::Files(paths)
+            } else if let Some(img) =
+                crate::clipboard_win32::read_clipboard_image_png_locked(fmts.png)
+            {
+                ClipboardBackup::ImagePng(img.png_bytes)
+            } else if let Some(txt) = read_clipboard_unicode_text_locked() {
+                ClipboardBackup::Text(txt)
+            } else {
+                ClipboardBackup::Empty
+            }
         } else {
-            None
+            ClipboardBackup::Empty
         }
     };
+
+    // 发送 Ctrl+C 前释放热键可能残留的 Alt/Shift/Win，防止 Chrome/IDE 误把 Alt+Ctrl+C 当其他快捷键
     let seq_before = unsafe { GetClipboardSequenceNumber() };
-    input_exec::send_combo(APP_MOD_MASK_CTRL, 0, b'C' as u32, TAG_INTERNAL_KB);
+    let copy_inputs = {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{
+            GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
+            KEYEVENTF_KEYUP, MAP_VIRTUAL_KEY_TYPE, MapVirtualKeyW, VIRTUAL_KEY, VK_CONTROL,
+            VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+        };
+        let is_down = |vk: VIRTUAL_KEY| (unsafe { GetAsyncKeyState(i32::from(vk.0)) } as u16 & 0x8000) != 0;
+        let mut v = Vec::with_capacity(12);
+        let mut push = |vk: u16, flags: KEYBD_EVENT_FLAGS| {
+            let scan = unsafe { MapVirtualKeyW(u32::from(vk), MAP_VIRTUAL_KEY_TYPE(0)) } as u16;
+            v.push(INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wVk: VIRTUAL_KEY(vk),
+                        wScan: scan,
+                        dwFlags: flags,
+                        time: 0,
+                        dwExtraInfo: TAG_INTERNAL_KB,
+                    },
+                },
+            });
+        };
+        if is_down(VK_MENU) {
+            push(t3k_hooks::constants::VK_NONAME as u16, KEYBD_EVENT_FLAGS(0));
+            push(t3k_hooks::constants::VK_NONAME as u16, KEYEVENTF_KEYUP);
+            push(VK_MENU.0, KEYEVENTF_KEYUP);
+        }
+        if is_down(VK_SHIFT) {
+            push(VK_SHIFT.0, KEYEVENTF_KEYUP);
+        }
+        if is_down(VK_LWIN) {
+            push(VK_LWIN.0, KEYEVENTF_KEYUP);
+        }
+        if is_down(VK_RWIN) {
+            push(VK_RWIN.0, KEYEVENTF_KEYUP);
+        }
+        push(VK_CONTROL.0, KEYBD_EVENT_FLAGS(0));
+        push(b'C' as u16, KEYBD_EVENT_FLAGS(0));
+        push(b'C' as u16, KEYEVENTF_KEYUP);
+        push(VK_CONTROL.0, KEYEVENTF_KEYUP);
+        v
+    };
+    unsafe {
+        let _ = windows::Win32::UI::Input::KeyboardAndMouse::SendInput(
+            &copy_inputs,
+            std::mem::size_of::<windows::Win32::UI::Input::KeyboardAndMouse::INPUT>() as i32,
+        );
+    }
 
     let mut captured = String::new();
-    for _ in 0..12 {
+    for _ in 0..14 {
         thread::sleep(std::time::Duration::from_millis(15));
         if unsafe { GetClipboardSequenceNumber() } != seq_before {
             let mut s = ScopedClipboardSession::new_win32();
-            if s.open(coord.bound_hwnd_raw() as usize, 2, 10, None) {
+            if s.open(coord.bound_hwnd_raw() as usize, 3, 10, None) {
                 captured = read_clipboard_unicode_text_locked().unwrap_or_default();
             }
             break;
         }
     }
 
-    if unsafe { GetClipboardSequenceNumber() } != seq_before
-        && let Some(ref orig) = backup_text
-    {
-        let _ = super::rpc_domains::copy_unicode_text_safely(orig);
+    if unsafe { GetClipboardSequenceNumber() } != seq_before {
+        match backup {
+            ClipboardBackup::ImagePng(png_bytes) => {
+                let _ = crate::clipboard_win32::write_image_png_to_os_clipboard(
+                    coord.clipboard_mgr(),
+                    &png_bytes,
+                );
+            }
+            ClipboardBackup::Files(paths) => {
+                let _ = crate::clipboard_win32::write_files_to_os_clipboard(
+                    coord.clipboard_mgr(),
+                    &paths,
+                );
+            }
+            ClipboardBackup::Text(orig) => {
+                let _ = crate::clipboard_win32::write_text_and_rich_to_os_clipboard(
+                    coord.clipboard_mgr(),
+                    &orig,
+                    None,
+                    None,
+                );
+            }
+            ClipboardBackup::Empty => {
+                #[link(name = "user32")]
+                unsafe extern "system" {
+                    fn EmptyClipboard() -> i32;
+                }
+                let mut s = ScopedClipboardSession::new_win32();
+                if s.open(coord.bound_hwnd_raw() as usize, 3, 10, None) {
+                    unsafe {
+                        let _ = EmptyClipboard();
+                    }
+                }
+            }
+        }
     }
     let final_seq = unsafe { GetClipboardSequenceNumber() };
     coord.clipboard_mgr().end_internal_clipboard_bypass(final_seq);
     captured
+}
+
+/// 异步执行划词快捷翻译 / 原位静默翻译替换 / 简繁互转热键动作（1:1 对齐 `main:main.cpp:2584-2620`）。
+pub(crate) fn trigger_selection_translate_action(
+    coord: &Arc<P1RuntimeCoordinator>,
+    mode: &str,
+) {
+    let coord_bg = Arc::clone(coord);
+    let mode_owned = mode.to_string();
+    let _ = thread::Builder::new()
+        .name(format!("t3k-sel-tr-{mode}"))
+        .spawn(move || {
+            let mut pt = windows::Win32::Foundation::POINT::default();
+            let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt) };
+            let fg_hwnd = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+            let captured = capture_selection_text_nondestructive(&coord_bg);
+            if captured.trim().is_empty() {
+                return;
+            }
+            match mode_owned.as_str() {
+                "Translate In-Place" | "in_place" => {
+                    let resp = coord_bg.bridge().dispatch_sync(RpcRequest {
+                        method: "translate.translate".to_string(),
+                        trace_id: "hk-tr-inplace".to_string(),
+                        payload: json!({ "text": captured }),
+                    });
+                    let translated = resp
+                        .data
+                        .as_ref()
+                        .and_then(|d| {
+                            d.get("translatedText")
+                                .or_else(|| d.get("text"))
+                                .and_then(Value::as_str)
+                        })
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    if !translated.is_empty()
+                        && crate::clipboard_win32::write_text_and_rich_to_os_clipboard(
+                            coord_bg.clipboard_mgr(),
+                            &translated,
+                            None,
+                            None,
+                        )
+                    {
+                        crate::clipboard_win32_focus::schedule_synthetic_ctrl_v_paste_v2(
+                            fg_hwnd.0 as isize,
+                            false,
+                            Some(Arc::clone(coord_bg.keyboard_hook())),
+                        );
+                    }
+                }
+                "QuickTranslateZhConvert" | "zh_convert" => {
+                    let profile_raw = coord_bg
+                        .config_store()
+                        .get_value("/translate/zhConvertProfile")
+                        .and_then(|v| v.as_str().map(str::to_string))
+                        .unwrap_or_else(|| "standard".to_string());
+                    let res = crate::opencc::convert_chinese_script(
+                        &captured,
+                        crate::opencc::ChineseConvertDirection::Auto,
+                        crate::opencc::ChineseConvertProfile::parse(&profile_raw),
+                    );
+                    let _ = coord_bg.registry().ensure_resident(
+                        ResidentRole::OverlayHost,
+                        Some(Arc::clone(coord_bg.bridge())),
+                        None,
+                        false,
+                        monotonic_ms(),
+                    );
+                    let _ = coord_bg.registry().send_resident_envelope(
+                        ResidentRole::OverlayHost,
+                        &HostEnvelope::cmd(
+                            "translate",
+                            "showQuickPopup",
+                            json!({
+                                "sourceText": captured,
+                                "text": captured,
+                                "mode": "zh_convert",
+                                "convertedText": res.text,
+                                "toTraditional": res.to_traditional,
+                                "profile": res.profile.as_str(),
+                                "x": pt.x,
+                                "y": pt.y,
+                            }),
+                        ),
+                        OutboundPriority::ControlHigh,
+                    );
+                }
+                _ => {
+                    let _ = coord_bg.registry().ensure_resident(
+                        ResidentRole::OverlayHost,
+                        Some(Arc::clone(coord_bg.bridge())),
+                        None,
+                        false,
+                        monotonic_ms(),
+                    );
+                    let _ = coord_bg.registry().send_resident_envelope(
+                        ResidentRole::OverlayHost,
+                        &HostEnvelope::cmd(
+                            "translate",
+                            "showQuickPopup",
+                            json!({
+                                "sourceText": captured,
+                                "text": captured,
+                                "x": pt.x,
+                                "y": pt.y,
+                            }),
+                        ),
+                        OutboundPriority::ControlHigh,
+                    );
+                }
+            }
+        });
 }
 
 fn handle_paste_queue_button_click(coord: &Arc<P1RuntimeCoordinator>, payload: &Value) {
@@ -1514,12 +1831,11 @@ fn handle_paste_queue_button_click(coord: &Arc<P1RuntimeCoordinator>, payload: &
         let _ = crate::clipboard_ui_bridge::sync_paste_queue_state_everywhere(coord);
         return;
     }
-    if action == "close" {
-        let _ = coord.registry().send_resident_envelope(
-            ResidentRole::OverlayHost,
-            &HostEnvelope::cmd("pasteQueue", "hide", json!({})),
-            OutboundPriority::ControlHigh,
-        );
+    if action == "close" || action == "dismiss" {
+        let _ = crate::clipboard_ui_bridge::stop_paste_queue_auto_fill(coord);
+        crate::clipboard_win32_focus::cancel_serial_queue_delivery(true);
+        coord.clipboard_mgr().paste_queue().clear();
+        let _ = crate::clipboard_ui_bridge::sync_paste_queue_state_everywhere(coord);
         return;
     }
     match action.as_str() {
@@ -1531,7 +1847,11 @@ fn handle_paste_queue_button_click(coord: &Arc<P1RuntimeCoordinator>, payload: &
             let _ = crate::clipboard_ui_bridge::sync_paste_queue_state_everywhere(coord);
         }
         "auto_fill" | "autofill" | "auto_fill_tab" | "autofilltab" => {
-            let _ = crate::clipboard_ui_bridge::execute_paste_queue_auto_fill_tab(coord, payload);
+            if coord.clipboard_mgr().paste_queue().is_auto_filling_fast() {
+                let _ = crate::clipboard_ui_bridge::stop_paste_queue_auto_fill(coord);
+            } else {
+                let _ = crate::clipboard_ui_bridge::execute_paste_queue_auto_fill_tab(coord, payload);
+            }
         }
         "stop_auto_fill" | "stopautofill" => {
             let _ = crate::clipboard_ui_bridge::stop_paste_queue_auto_fill(coord);
@@ -1694,6 +2014,9 @@ pub(crate) fn dispatch_named_hotkey_action(coord: &Arc<P1RuntimeCoordinator>, na
                 .arbitrator()
                 .set_context_bit(input_context_bits::PAUSED, next);
         }
+        "Translate Selection" | "Translate In-Place" | "QuickTranslateZhConvert" => {
+            trigger_selection_translate_action(coord, name);
+        }
         "Toggle Keycast" | "Keycast Toggle" => {
             crate::keycast_bridge::toggle_keycast_from_hotkey(coord);
         }
@@ -1761,7 +2084,7 @@ pub(crate) fn dispatch_named_hotkey_action(coord: &Arc<P1RuntimeCoordinator>, na
         .record_audit("hotkey.triggered", name, "dispatched", "L0");
 }
 
-mod clipboard_toggle;
+pub(crate) mod clipboard_toggle;
 
 mod hot_corner;
 pub(crate) use hot_corner::{
@@ -1769,172 +2092,13 @@ pub(crate) use hot_corner::{
     sync_workflow_hotkeys_from_config, wire_hot_corner_interceptor,
 };
 
-mod selection_translate;
+pub(crate) mod selection_translate;
 pub(crate) use selection_translate::{
-    publish_visual_snapshot_and_broadcast, sync_overlay_tool_settings_from_config,
-    wire_selection_translate_slot,
+    publish_visual_snapshot_and_broadcast, push_window_manager_config_to_overlay,
+    sync_overlay_tool_settings_from_config, wire_selection_translate_slot,
+    wire_triple_space_translate_slot,
 };
 
+
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn clipboard_hover_relative_image_file_resolves_to_absolute_image_path() {
-        let dir = std::env::temp_dir().join(format!("t3k_hover_blob_{}", std::process::id()));
-        let blobs = dir.join("blobs");
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&blobs).unwrap();
-        let file = blobs.join("shot_hover.png");
-        std::fs::write(&file, b"PNG_DATA").unwrap();
-
-        let item = json!({
-            "id": 1,
-            "kind": "image",
-            "imageFile": "shot_hover.png"
-        });
-        let hydrated = clipboard_toggle::hydrate_clipboard_hover_item_paths(item, &blobs);
-        let resolved = hydrated["imagePath"].as_str().expect("imagePath injected");
-        let p = std::path::Path::new(resolved);
-        assert!(p.is_absolute(), "imagePath must be absolute: {resolved}");
-        assert!(p.exists(), "resolved imagePath must exist: {resolved}");
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn overlay_hotkey_requires_foreground_distinguishes_modal_and_passive_actions() {
-        for modal_hotkey in [
-            "Screenshot",
-            "Repeat Last Capture",
-            "Delayed Capture",
-            "Quick Fullscreen Capture",
-            "Quick Window Capture",
-            "OCR",
-            "Record",
-            "Quick Fullscreen Record",
-            "Screen Annotator",
-            "Toggle Screen Annotator",
-            "Annotator Toggle",
-            "Toggle Spotlight",
-            "Spotlight Toggle",
-            "Capture Scroll",
-            "Quick Switch",
-            "Snap Zones Toggle",
-            "Layout Hub",
-            "Workspace Hub",
-            "Window Pick",
-        ] {
-            assert!(
-                overlay_hotkey_requires_foreground(modal_hotkey),
-                "{modal_hotkey} must require foreground"
-            );
-        }
-
-        for passive_hotkey in [
-            "Toggle Keycast",
-            "Keycast Toggle",
-            "Pin Paste",
-            "Pin From Clipboard",
-            "Paste Queue Next",
-            "Toggle Paste Queue Recording",
-            "Pin Toggle All",
-            "Always On Top Toggle",
-        ] {
-            assert!(
-                !overlay_hotkey_requires_foreground(passive_hotkey),
-                "{passive_hotkey} must preserve focus"
-            );
-        }
-    }
-
-    #[test]
-    fn modal_overlay_hotkeys_grant_foreground_and_passive_preserve_focus() {
-        use std::path::PathBuf;
-        use std::sync::Mutex;
-        use std::sync::atomic::{AtomicU32, Ordering};
-        use t3k_isolation::RuntimeNamespace;
-        use crate::managed_registry::{
-            ManagedChildRegistry, ManagedProcessBackend, ManagedSpawnOutcome, ManagedSpawnRequest,
-        };
-
-        struct FakeOverlayBackend {
-            next_pid: AtomicU32,
-            spawns: Mutex<Vec<ManagedSpawnRequest>>,
-            grants: Mutex<Vec<u32>>,
-        }
-
-        impl ManagedProcessBackend for FakeOverlayBackend {
-            fn is_current_process_elevated(&self) -> bool {
-                false
-            }
-            fn spawn(&self, req: &ManagedSpawnRequest) -> Result<ManagedSpawnOutcome, String> {
-                let pid = self.next_pid.fetch_add(1, Ordering::Relaxed);
-                self.spawns.lock().unwrap().push(req.clone());
-                if req.grant_foreground_to_child {
-                    self.grants.lock().unwrap().push(pid);
-                }
-                Ok(ManagedSpawnOutcome {
-                    pid,
-                    launched_demoted_medium_il: false,
-                    bound_to_job_object: false,
-                    foreground_granted: req.grant_foreground_to_child,
-                })
-            }
-            fn is_pid_alive(&self, _pid: u32) -> bool {
-                true
-            }
-            fn terminate_pid(&self, _pid: u32) -> bool {
-                true
-            }
-            fn allow_set_foreground(&self, pid: u32) -> bool {
-                self.grants.lock().unwrap().push(pid);
-                true
-            }
-        }
-
-        let ns = RuntimeNamespace::from_lookup(|_| None);
-        let backend = Arc::new(FakeOverlayBackend {
-            next_pid: AtomicU32::new(7000),
-            spawns: Mutex::new(Vec::new()),
-            grants: Mutex::new(Vec::new()),
-        });
-        let reg = ManagedChildRegistry::with_backend(
-            ns,
-            PathBuf::from(r"C:\bin"),
-            PathBuf::from(r"C:\data"),
-            backend.clone(),
-        );
-
-        // 1. 被动热键冷启 OverlayHost 严禁抢焦
-        assert!(!prepare_overlay_hotkey_resident(&reg, None, "Pin Toggle All", 100));
-        assert!(backend.grants.lock().unwrap().is_empty());
-        assert!(!backend.spawns.lock().unwrap()[0].grant_foreground_to_child);
-
-        // 2. Screen Annotator / Toggle Screen Annotator / Toggle Spotlight 必须授予 AllowSetForegroundWindow
-        for hk in ["Screen Annotator", "Toggle Screen Annotator", "Toggle Spotlight"] {
-            let before = backend.grants.lock().unwrap().len();
-            assert!(prepare_overlay_hotkey_resident(&reg, None, hk, 200));
-            assert!(
-                backend.grants.lock().unwrap().len() > before,
-                "{hk} must grant AllowSetForegroundWindow to OverlayHost"
-            );
-        }
-
-        // 3. 模态热键冷启路径同样在 spawn 期就标记 grant_foreground_to_child=true
-        let cold_backend = Arc::new(FakeOverlayBackend {
-            next_pid: AtomicU32::new(8000),
-            spawns: Mutex::new(Vec::new()),
-            grants: Mutex::new(Vec::new()),
-        });
-        let cold_reg = ManagedChildRegistry::with_backend(
-            RuntimeNamespace::from_lookup(|_| None),
-            PathBuf::from(r"C:\bin"),
-            PathBuf::from(r"C:\data"),
-            cold_backend.clone(),
-        );
-        assert!(prepare_overlay_hotkey_resident(&cold_reg, None, "Toggle Screen Annotator", 300));
-        assert!(cold_backend.spawns.lock().unwrap()[0].grant_foreground_to_child);
-        assert!(cold_backend.grants.lock().unwrap().contains(&8000));
-    }
-}
+mod tests;

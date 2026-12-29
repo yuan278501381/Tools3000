@@ -58,6 +58,7 @@ t3k-capture-record = { path = "../t3k-capture-record" }
 t3k-ocr = { path = "../t3k-ocr", default-features = false, features = ["client"] }
 serde.workspace = true
 serde_json.workspace = true
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 png = "0.17"
 windows = { package = "windows", version = "0.101.0", features = [
     "Win32_Foundation",

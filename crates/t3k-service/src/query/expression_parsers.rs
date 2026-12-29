@@ -193,41 +193,235 @@ fn strip_prefix_ignore_ascii_case<'a>(s: &'a str, prefix: &str) -> Option<&'a st
     }
 }
 
-fn match_category_macro(token: &str) -> Option<&'static CategoryMacroSpec> {
+pub(crate) fn match_category_macro_with_suffix(
+    token: &str,
+) -> Option<(&'static CategoryMacroSpec, &str)> {
     for spec in CATEGORY_MACROS {
         for alias in spec.aliases {
-            if strip_prefix_ignore_ascii_case(token, alias).is_some() {
-                return Some(spec);
+            if let Some(rest) = strip_prefix_ignore_ascii_case(token, alias) {
+                return Some((spec, rest));
             }
         }
     }
     None
 }
 
-/// 展开 Everything 风格 `<...>` 括号分组与前缀分配（保留 `size:<10mb` / `dm:<2026` 等比较运算符）。
+fn match_category_macro(token: &str) -> Option<&'static CategoryMacroSpec> {
+    match_category_macro_with_suffix(token).map(|(spec, _)| spec)
+}
+
+fn is_comparison_filter_prefix(prefix_lower: &str) -> bool {
+    let clean = prefix_lower.trim_start_matches('!');
+    matches!(
+        clean,
+        "size:"
+            | "大小:"
+            | "dm:"
+            | "datemodified:"
+            | "修改时间:"
+            | "修改日期:"
+            | "dc:"
+            | "datecreated:"
+            | "创建时间:"
+            | "创建日期:"
+            | "len:"
+            | "length:"
+            | "文件名长度:"
+            | "depth:"
+            | "parents:"
+            | "路径深度:"
+    )
+}
+
+fn split_group_top_level_or(inner: &str) -> Vec<String> {
+    let mut branches = Vec::new();
+    let mut cur = String::new();
+    let mut in_quotes = false;
+    let mut angle_depth = 0usize;
+    for ch in inner.chars() {
+        if ch == '"' {
+            in_quotes = !in_quotes;
+            cur.push(ch);
+            continue;
+        }
+        if !in_quotes {
+            if ch == '<' {
+                angle_depth += 1;
+            } else if ch == '>' && angle_depth > 0 {
+                angle_depth -= 1;
+            } else if ch == '|' && angle_depth == 0 {
+                let trimmed = cur.trim();
+                if !trimmed.is_empty() {
+                    branches.push(trimmed.to_string());
+                }
+                cur.clear();
+                continue;
+            }
+        }
+        cur.push(ch);
+    }
+    let trimmed = cur.trim();
+    if !trimmed.is_empty() {
+        branches.push(trimmed.to_string());
+    }
+    branches
+}
+
+fn split_group_and_terms(branch: &str) -> Vec<String> {
+    let mut terms = Vec::new();
+    let mut cur = String::new();
+    let mut in_quotes = false;
+    let mut angle_depth = 0usize;
+    for ch in branch.chars() {
+        if ch == '"' {
+            in_quotes = !in_quotes;
+            cur.push(ch);
+            continue;
+        }
+        if !in_quotes {
+            if ch == '<' {
+                angle_depth += 1;
+            } else if ch == '>' && angle_depth > 0 {
+                angle_depth -= 1;
+            } else if ch.is_whitespace() && angle_depth == 0 {
+                if !cur.is_empty() {
+                    terms.push(std::mem::take(&mut cur));
+                }
+                continue;
+            }
+        }
+        cur.push(ch);
+    }
+    if !cur.is_empty() {
+        terms.push(cur);
+    }
+    terms
+}
+
+fn apply_negated_prefix_to_term(term: &str) -> String {
+    if let Some(stripped) = term.strip_prefix('!') {
+        stripped.to_string()
+    } else {
+        format!("!{term}")
+    }
+}
+
+/// 展开 Everything 风格 `<...>` 括号分组、前缀分配（如 `ext:<jpg|png>` / `path:<a b>`）
+/// 与否定分组德摩根律（`!<a|b>` -> `!a !b`，`!<a b>` -> `!a | !b`），
+/// 同时严格保护 `size:<10mb` / `dm:<2026` 等比较运算符不被误展开。
 pub(crate) fn expand_angle_groups(input: &str) -> String {
-    if !input.contains('<') {
+    expand_angle_groups_depth(input, 0)
+}
+
+fn expand_angle_groups_depth(input: &str, depth: usize) -> String {
+    if depth >= 4 || !input.contains('<') {
         return input.to_string();
     }
     let chars: Vec<char> = input.chars().collect();
-    let mut out = String::with_capacity(input.len());
+    let mut out = String::with_capacity(input.len() + 16);
     let mut i = 0usize;
+    let mut in_quotes = false;
     while i < chars.len() {
         let ch = chars[i];
-        if ch == '<' {
-            let prev_is_colon = i > 0 && matches!(chars[i - 1], ':' | '\u{FF1A}');
-            if !prev_is_colon
-                && let Some(close) = find_matching_angle(&chars, i)
-            {
-                let inner: String = chars[i + 1..close].iter().collect();
-                if !out.is_empty() && !out.ends_with(' ') {
-                    out.push(' ');
+        if ch == '"' {
+            in_quotes = !in_quotes;
+            out.push(ch);
+            i += 1;
+            continue;
+        }
+        if !in_quotes && ch == '<' && let Some(close) = find_matching_angle(&chars, i) {
+            // 提取紧邻 '<' 之前同一词元内的前缀（如 "!"、"ext:"、"path:"、"!ext:"）
+            let mut prefix_len_chars = 0usize;
+            for prev_ch in out.chars().rev() {
+                if prev_ch.is_whitespace() || prev_ch == '|' {
+                    break;
                 }
-                out.push_str(&inner);
-                out.push(' ');
-                i = close + 1;
+                prefix_len_chars += 1;
+            }
+            let prefix_byte_start = out
+                .char_indices()
+                .rev()
+                .nth(prefix_len_chars.saturating_sub(1))
+                .map(|(idx, _)| idx)
+                .unwrap_or(out.len());
+            let raw_prefix = if prefix_len_chars > 0 {
+                out[prefix_byte_start..].to_string()
+            } else {
+                String::new()
+            };
+            let norm_prefix = normalize_fullwidth_colon(&raw_prefix);
+            let norm_prefix_lower = norm_prefix.to_ascii_lowercase();
+
+            if is_comparison_filter_prefix(&norm_prefix_lower) {
+                out.push(ch);
+                i += 1;
                 continue;
             }
+
+            let inner_raw: String = chars[i + 1..close].iter().collect();
+            let inner = expand_angle_groups_depth(&inner_raw, depth + 1);
+
+            if !raw_prefix.is_empty() {
+                out.truncate(prefix_byte_start);
+            }
+            if !out.is_empty() && !out.ends_with(' ') {
+                out.push(' ');
+            }
+
+            if norm_prefix == "!" {
+                // 德摩根律：!<a|b> -> !a !b；!<a b> -> !a | !b
+                let or_branches = split_group_top_level_or(&inner);
+                if or_branches.len() > 1 {
+                    let parts: Vec<String> = or_branches
+                        .into_iter()
+                        .map(|b| {
+                            let terms = split_group_and_terms(&b);
+                            if terms.len() == 1 {
+                                apply_negated_prefix_to_term(&terms[0])
+                            } else {
+                                terms
+                                    .into_iter()
+                                    .map(|t| apply_negated_prefix_to_term(&t))
+                                    .collect::<Vec<_>>()
+                                    .join(" | ")
+                            }
+                        })
+                        .collect();
+                    out.push_str(&parts.join(" "));
+                } else {
+                    let terms = split_group_and_terms(&inner);
+                    let parts: Vec<String> = terms
+                        .into_iter()
+                        .map(|t| apply_negated_prefix_to_term(&t))
+                        .collect();
+                    out.push_str(&parts.join(" | "));
+                }
+            } else if !norm_prefix.is_empty() && norm_prefix.ends_with(':') {
+                // 前缀分配：ext:<jpg|png> -> ext:jpg | ext:png；!ext:<tmp|log> -> !ext:tmp !ext:log
+                let negated_prefix = norm_prefix.starts_with('!');
+                let or_branches = split_group_top_level_or(&inner);
+                let distributed: Vec<String> = or_branches
+                    .into_iter()
+                    .map(|branch| {
+                        let terms = split_group_and_terms(&branch);
+                        terms
+                            .into_iter()
+                            .map(|t| format!("{norm_prefix}{t}"))
+                            .collect::<Vec<_>>()
+                            .join(if negated_prefix { " | " } else { " " })
+                    })
+                    .collect();
+                let joiner = if negated_prefix { " " } else { " | " };
+                out.push_str(&distributed.join(joiner));
+            } else {
+                if !raw_prefix.is_empty() {
+                    out.push_str(&raw_prefix);
+                }
+                out.push_str(&inner);
+            }
+            out.push(' ');
+            i = close + 1;
+            continue;
         }
         out.push(ch);
         i += 1;

@@ -394,6 +394,53 @@ fn hide_ribbon_if_active(rt: &Arc<DialogHostRuntime>) {
     }
 }
 
+fn query_dialog_visible_bounds(raw_hwnd: HWND) -> Option<RECT> {
+    use std::sync::OnceLock;
+    use windows::Win32::System::LibraryLoader::{
+        GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+    };
+    use windows::core::{HRESULT, PCWSTR};
+    type DwmGetWindowAttributeFn =
+        unsafe extern "system" fn(HWND, u32, *mut c_void, u32) -> HRESULT;
+    static DWM_GET_ATTR: OnceLock<Option<DwmGetWindowAttributeFn>> = OnceLock::new();
+    const DWMWA_EXTENDED_FRAME_BOUNDS_ATTR: u32 = 9;
+
+    let mut rc = RECT::default();
+    if let Some(f) = *DWM_GET_ATTR.get_or_init(|| {
+        let name: Vec<u16> = "dwmapi.dll\0".encode_utf16().collect();
+        let hmod = unsafe {
+            LoadLibraryExW(PCWSTR(name.as_ptr()), None, LOAD_LIBRARY_SEARCH_SYSTEM32)
+        }
+        .ok()?;
+        let proc = unsafe { GetProcAddress(hmod, windows::core::s!("DwmGetWindowAttribute")) }?;
+        Some(unsafe {
+            std::mem::transmute::<unsafe extern "system" fn() -> isize, DwmGetWindowAttributeFn>(
+                proc,
+            )
+        })
+    }) {
+        let hr = unsafe {
+            f(
+                raw_hwnd,
+                DWMWA_EXTENDED_FRAME_BOUNDS_ATTR,
+                (&mut rc as *mut RECT).cast(),
+                std::mem::size_of::<RECT>() as u32,
+            )
+        };
+        if hr.is_ok() && rc.right > rc.left && rc.bottom > rc.top {
+            return Some(rc);
+        }
+    }
+    if unsafe { GetWindowRect(raw_hwnd, &mut rc).is_ok() }
+        && rc.right > rc.left
+        && rc.bottom > rc.top
+    {
+        Some(rc)
+    } else {
+        None
+    }
+}
+
 fn show_or_update_ribbon(
     rt: &Arc<DialogHostRuntime>,
     hwnd: usize,
@@ -404,13 +451,9 @@ fn show_or_update_ribbon(
         return;
     }
     let raw_hwnd = HWND(hwnd as *mut c_void);
-    let mut rc = RECT::default();
-    if unsafe { GetWindowRect(raw_hwnd, &mut rc).is_err() }
-        || rc.right <= rc.left
-        || rc.bottom <= rc.top
-    {
+    let Some(rc) = query_dialog_visible_bounds(raw_hwnd) else {
         return;
-    }
+    };
     let screen_rc = ScreenRect::new(rc.left, rc.top, rc.right, rc.bottom);
     let mut current_folder = {
         let mut st = rt.state.lock().unwrap_or_else(|e| e.into_inner());

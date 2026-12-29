@@ -362,7 +362,7 @@ pub const NAMED_GLOBAL_HOTKEY_CATALOG: [NamedHotkeySpec; 33] = [
         name: "Paste Queue Next",
         default_shortcut: "Alt+Q",
         feature_group: HotkeyFeatureGroup::CoreEfficiency,
-        prefer_hook: false,
+        prefer_hook: true,
     },
     NamedHotkeySpec {
         name: "Toggle Paste Queue Recording",

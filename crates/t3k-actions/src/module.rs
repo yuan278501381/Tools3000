@@ -216,7 +216,7 @@ impl FeatureModule for ActionsFeatureModule {
                 .get("context")
                 .and_then(|v| serde_json::from_value(v.clone()).ok())
                 .unwrap_or_default();
-            let res = pipe.execute_four_stage_pipeline(&wf, &ctx, Some(sample));
+            let res = pipe.execute_four_stage_pipeline_with_options(&wf, &ctx, Some(sample), true);
             serde_json::to_value(res).map_err(|e| RpcError::new("SERIALIZE_ERROR", e.to_string()))
         })?;
 

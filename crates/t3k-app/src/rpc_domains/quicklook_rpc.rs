@@ -147,7 +147,8 @@ fn enrich_quicklook_page_render_result(res: &mut Value, fallback_img: &Path, inp
 pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
     let data_dir = root.supervisor().data_dir().to_path_buf();
 
-    // 1. quicklook.copyImage
+    // 1. quicklook.copyImage（读取 PNG 位图写入 PNG+CF_DIB，非 PNG 图片写 CF_HDROP 绝不降级成路径文本）
+    let coord_qlc = root.coordinator();
     root.register_host_fn("quicklook.copyImage", move |req| {
         let raw = req
             .payload
@@ -155,9 +156,24 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
             .and_then(Value::as_str)
             .ok_or_else(|| RpcError::new("INVALID_PARAMS", "missing 'path'"))?;
         let p = probe_local_path_nonblocking(raw)?;
-        copy_unicode_text_safely(&p.display().to_string())
-            .map_err(|e| RpcError::new("QUICKLOOK_COPY_FAILED", e))?;
-        Ok(json!({ "success": true, "path": p.display().to_string() }))
+        let bytes = std::fs::read(&p)
+            .map_err(|e| RpcError::new("QUICKLOOK_COPY_FAILED", e.to_string()))?;
+        let copied_img = if bytes.len() >= 24 && &bytes[0..8] == b"\x89PNG\r\n\x1a\n" {
+            crate::clipboard_win32::write_image_png_to_os_clipboard(coord_qlc.clipboard_mgr(), &bytes)
+        } else {
+            false
+        };
+        if !copied_img {
+            let ok = crate::clipboard_win32::write_files_to_os_clipboard(
+                coord_qlc.clipboard_mgr(),
+                &[p.display().to_string()],
+            );
+            if !ok {
+                copy_unicode_text_safely(&p.display().to_string())
+                    .map_err(|e| RpcError::new("QUICKLOOK_COPY_FAILED", e))?;
+            }
+        }
+        Ok(json!({ "success": true, "path": p.display().to_string(), "copiedAsImage": copied_img }))
     })?;
 
     // 2. quicklook.extractArchive -> P4 WorkerMode::RichPreview (支持 ZIP/7z/RAR/TAR/TAR.GZ，保持 office_pdf 兼容)

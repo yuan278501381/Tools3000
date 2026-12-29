@@ -198,6 +198,7 @@ pub struct HostCompositionRoot {
     stats: Arc<AtomicInputStats>,
     hotkeys: Arc<HotkeyManager>,
     update_svc: Arc<UpdateService>,
+    backup_svc: Arc<BackupService>,
     translate_svc: Arc<TranslateService>,
     shutdown: Arc<HostShutdownController>,
     supervisor: Arc<HostSupervisor>,
@@ -231,6 +232,7 @@ impl HostCompositionRoot {
         ));
         let actions_bus = Arc::new(BuiltinCommandBus::new());
         let update_svc = Arc::new(UpdateService::new(Arc::clone(&config)));
+        let backup_svc = Arc::new(BackupService::new(Arc::clone(&config)));
         let translate_svc = Arc::new(TranslateService::new(Arc::clone(&config)));
         let shutdown = Arc::new(HostShutdownController::new());
         let supervisor = Arc::new(HostSupervisor::with_data_dir(
@@ -276,6 +278,18 @@ impl HostCompositionRoot {
             Arc::clone(coordinator.compliance()),
             boot.data_dir.clone(),
         )));
+        if !boot.probe_mode {
+            backup_svc.set_config_file_path(boot.data_dir.join("config").join("config.json"));
+            backup_svc.set_data_dir(boot.data_dir.clone());
+        }
+        let reg_todo_reload = supervisor.managed_registry();
+        backup_svc.set_on_todo_restored(Arc::new(move || {
+            let _ = reg_todo_reload.send_resident_envelope(
+                crate::managed_registry::ResidentRole::GpuiHost,
+                &t3k_ipc::HostEnvelope::event("todo", "reload", json!({})),
+                t3k_ipc::OutboundPriority::Normal,
+            );
+        }));
         coordinator.set_update_service(Arc::clone(&update_svc));
         let audit = Arc::new(Mutex::new(CompositionAuditState::default()));
 
@@ -294,6 +308,7 @@ impl HostCompositionRoot {
             stats,
             hotkeys,
             update_svc,
+            backup_svc,
             translate_svc,
             shutdown,
             supervisor,
@@ -485,17 +500,35 @@ impl HostCompositionRoot {
         self.register_extension_module(Box::new(tray_mod))
             .map_err(|e| format!("注册 tray 失败: {e}"))?;
 
-        // 3. TextExpander（文本扩展器 — 共享 `coordinator.text_expander_mgr()`）
+        // 3. TextExpander（文本扩展器 — 共享 `coordinator.text_expander_mgr()` 并绑定 `/textExpander` 持久化）
+        {
+            let cfg_te = Arc::clone(&self.config);
+            let sync_te = Arc::clone(&self.domain_sync);
+            self.coordinator
+                .text_expander_mgr()
+                .set_settings_persist_hook(Arc::new(move |snap| {
+                    let _ = cfg_te.set_value("/textExpander", snap.clone());
+                    sync_te.on_config_key_changed("/textExpander");
+                }));
+        }
         self.register_extension_module(Box::new(TextExpanderModule::new(Arc::clone(
             self.coordinator.text_expander_mgr(),
         ))))
         .map_err(|e| format!("注册 text_expander 失败: {e}"))?;
 
-        // 4. Remapper（键鼠统一映射 — 共享 `coordinator.kbd_remapper()` & `mouse_remapper()`）
-        self.register_extension_module(Box::new(RemapperModule::new(
-            Arc::clone(self.coordinator.kbd_remapper()),
-            Arc::clone(self.coordinator.mouse_remapper()),
-        )))
+        // 4. Remapper（键鼠统一映射 — 共享 `coordinator.kbd_remapper()` & `mouse_remapper()` 并绑定持久化）
+        let cfg_rm = Arc::clone(&self.config);
+        let sync_rm = Arc::clone(&self.domain_sync);
+        self.register_extension_module(Box::new(
+            RemapperModule::new(
+                Arc::clone(self.coordinator.kbd_remapper()),
+                Arc::clone(self.coordinator.mouse_remapper()),
+            )
+            .with_persist_hook(Arc::new(move |ptr, val| {
+                let _ = cfg_rm.set_value(ptr, val.clone());
+                sync_rm.on_config_key_changed(ptr);
+            })),
+        ))
         .map_err(|e| format!("注册 remapper 失败: {e}"))?;
 
         // 5. Clipboard（剪贴板历史与粘贴队列 — 共享 `coordinator.clipboard_mgr()` 并注入 DIP 宿主钩子）
@@ -601,19 +634,41 @@ impl HostCompositionRoot {
 
         // 8. Search（多源融合搜索，严守 DEMAND_START 红线；注入真实 UserSID 与管道路由标识，同步 Everything IPC 开关而不唤醒 SearchService）
         let search_sid = t3k_system::query_current_process_user_sid().unwrap_or_default();
-        let search_token = self
+        let is_isolated_ns = probe_mode
+            || !self.namespace.allow_scm_service
+            || self.namespace.prefix != t3k_isolation::constants::PROD_NAMESPACE_PREFIX;
+        let mut search_token = self
             .config
             .get_value("/search/pipeToken")
             .and_then(|v| v.as_str().map(str::to_string))
             .unwrap_or_default();
+        if is_isolated_ns && search_token.trim().is_empty() {
+            search_token = format!("iso_{}", self.namespace.prefix);
+        }
         let bin_dir_srch = resolve_host_bin_dir();
-        let search_portable = bin_dir_srch.join("portable.flag").is_file()
-            && !bin_dir_srch.join("unins000.exe").is_file();
+        let search_portable = is_isolated_ns
+            || (bin_dir_srch.join("portable.flag").is_file()
+                && !bin_dir_srch.join("unins000.exe").is_file());
         let search_mod = Arc::new(SearchFeatureModule::with_pipe_identity(
             search_sid.clone(),
             search_token,
             search_portable,
         ));
+        search_mod
+            .folder_worker()
+            .set_snapshot_dir(self.data_dir.join("search_folder_cache"));
+        let cfg_search_persist = Arc::clone(&self.config);
+        search_mod.set_settings_persist_hook(Arc::new(move |snap| {
+            if let Ok(Value::Object(map)) = serde_json::to_value(snap) {
+                for (k, v) in map {
+                    let _ = cfg_search_persist.set_value(&format!("/search/{k}"), v);
+                }
+            }
+        }));
+        if !probe_mode {
+            // 仅离线扫描本机开始菜单应用与 Chromium 浏览器书签，严守 DEMAND_START 0 服务唤醒
+            search_mod.spawn_background_local_catalog_scan();
+        }
         self.coordinator.set_search_module(Arc::clone(&search_mod), search_sid, search_portable);
         self.register_extension_module(Box::new(SharedSearchModule(search_mod)))
             .map_err(|e| format!("注册 search 失败: {e}"))?;
@@ -634,10 +689,11 @@ impl HostCompositionRoot {
         ))))
         .map_err(|e| format!("注册 update 失败: {e}"))?;
 
-        // 10. Backup（.t3kpack v2 加密备份与云同步）
-        let backup_svc = Arc::new(BackupService::new(Arc::clone(&self.config)));
-        self.register_extension_module(Box::new(BackupFeatureModule::new(backup_svc)))
-            .map_err(|e| format!("注册 backup 失败: {e}"))?;
+        // 10. Backup（.t3kpack v2 加密备份与云同步 — 共享组合根实例，已绑定 pre-restore 与 data_dir）
+        self.register_extension_module(Box::new(BackupFeatureModule::new(Arc::clone(
+            &self.backup_svc,
+        ))))
+        .map_err(|e| format!("注册 backup 失败: {e}"))?;
 
         // 11. Translate（多引擎翻译与 AI 待办解析；先于 OCR 注册以确保 translate.* 单一事实源）
         self.register_extension_module(Box::new(TranslateFeatureModule::new(Arc::clone(
@@ -666,8 +722,17 @@ impl HostCompositionRoot {
         self.register_extension_module(Box::new(DiagnosticsFeatureModule::new(diag_svc)))
             .map_err(|e| format!("注册 diagnostics 失败: {e}"))?;
 
-        // 14. Actions（60+ 内置命令总线、动作流、超级面板与智能滚动，绑定 L3 审批校验器）
+        // 14. Actions（62 项内置命令总线、4 段式动作流跨领域步骤/采集/输出分发、超级面板与 L3 审批校验）
         let actions_pipeline = Arc::new(ActionPipelineEngine::new(Arc::clone(&self.config)));
+        crate::builtin_commands_wiring::register_all_62_builtin_commands(
+            self.coordinator.actions_bus(),
+            Arc::downgrade(&self.coordinator),
+        );
+        crate::builtin_commands_wiring::wire_action_pipeline_and_text_expander_extensions(
+            &actions_pipeline,
+            &self.coordinator,
+            &self.translate_svc,
+        );
         let comp_l3 = Arc::clone(self.coordinator.compliance());
         let l3_verifier = Arc::new(move |wf_id: &str, payload: &Value| -> Result<(), String> {
             let draft_id = payload
@@ -929,7 +994,7 @@ impl HostCompositionRoot {
             obj.insert("accentColor".to_string(), json!("blue"));
             obj.insert("surfaceMaterial".to_string(), json!("mica"));
             obj.insert("trayIconTheme".to_string(), json!("system"));
-            obj.insert("trayLeftClickAction".to_string(), json!("open_settings"));
+            obj.insert("trayLeftClickAction".to_string(), json!("double_click"));
             obj.insert("trayLeftClickFeature".to_string(), json!("screenshot"));
             obj.insert("seasonalDecorations".to_string(), json!("auto"));
             obj.insert("seasonalMotionMode".to_string(), json!("soft_enter"));
@@ -1048,10 +1113,15 @@ impl HostCompositionRoot {
             }
             if let Some(lang) = req.payload.get("language").and_then(Value::as_str) {
                 i18n_gen_upd.set_language(lang);
+                coord_gen_upd.broadcast_language_change_to_residents(
+                    i18n_gen_upd.effective_language().canonical_tag(),
+                    i18n_gen_upd.is_rtl(),
+                );
             }
             let changed = cfg_gen_upd
                 .merge_patch(&patch, "/general")
                 .map_err(|e| RpcError::new("GENERAL_UPDATE_FAILED", e))?;
+            coord_gen_upd.sync_tray_settings_from_config();
             let mut restart_action = "none";
             if let Some(want_admin) = req.payload.get("runAsAdmin").and_then(Value::as_bool) {
                 let currently_elevated = crate::elevation::is_current_process_elevated();
@@ -1116,12 +1186,17 @@ impl HostCompositionRoot {
         })?;
 
         let hk_pause = Arc::clone(&self.hotkeys);
+        let arb_pause = Arc::clone(self.coordinator.arbitrator());
         self.register_host_fn("hotkey.setPaused", move |req| {
             let paused = req
                 .payload
                 .get("paused")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
+            arb_pause.set_context_bit(
+                t3k_hooks::input_context_bits::UI_RECORDING_HOTKEY,
+                paused,
+            );
             let summary = hk_pause.set_paused(paused);
             Ok(json!({
                 "paused": hk_pause.is_paused(),
@@ -1175,6 +1250,8 @@ impl HostCompositionRoot {
         })?;
 
         let i18n_set = Arc::clone(&self.i18n);
+        let cfg_i18n_set = Arc::clone(&self.config);
+        let coord_i18n_set = Arc::clone(&self.coordinator);
         self.register_host_fn("i18n.setLanguage", move |req| {
             let tag = req
                 .payload
@@ -1182,9 +1259,13 @@ impl HostCompositionRoot {
                 .and_then(Value::as_str)
                 .unwrap_or("auto");
             i18n_set.set_language(tag);
+            let _ = cfg_i18n_set.set_value("/general/language", json!(tag));
+            let resolved = i18n_set.effective_language().canonical_tag();
+            let rtl = i18n_set.is_rtl();
+            coord_i18n_set.broadcast_language_change_to_residents(resolved, rtl);
             Ok(json!({
-                "language": i18n_set.effective_language().canonical_tag(),
-                "rtl": i18n_set.is_rtl(),
+                "language": resolved,
+                "rtl": rtl,
             }))
         })?;
 
@@ -1456,6 +1537,10 @@ impl HostCompositionRoot {
 
     pub fn update_service(&self) -> Arc<UpdateService> {
         Arc::clone(&self.update_svc)
+    }
+
+    pub fn backup_service(&self) -> Arc<BackupService> {
+        Arc::clone(&self.backup_svc)
     }
 
     pub fn translate_service(&self) -> Arc<TranslateService> {
