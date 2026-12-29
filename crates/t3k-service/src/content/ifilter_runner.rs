@@ -16,14 +16,16 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{
     DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_BROKEN_PIPE, ERROR_PIPE_NOT_CONNECTED,
-    GetLastError, HANDLE, HANDLE_FLAG_INHERIT, STILL_ACTIVE, SetHandleInformation, WAIT_OBJECT_0,
+    GetLastError, GlobalFree, HANDLE, HANDLE_FLAG_INHERIT, HGLOBAL, STILL_ACTIVE,
+    SetHandleInformation, WAIT_OBJECT_0,
 };
 use windows::Win32::Security::{
     CreateRestrictedToken, DISABLE_MAX_PRIVILEGE, DuplicateTokenEx, SECURITY_ATTRIBUTES,
     SecurityImpersonation, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_IMPERSONATE, TOKEN_QUERY,
     TokenPrimary,
 };
-use windows::Win32::Storage::FileSystem::{ReadFile, WriteFile};
+use windows::Win32::Storage::FileSystem::{FILE_BEGIN, ReadFile, SetFilePointerEx, WriteFile};
+use windows::Win32::System::Com::StructuredStorage::CreateStreamOnHGlobal;
 use windows::Win32::System::Com::{
     COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
 };
@@ -40,6 +42,7 @@ use windows::Win32::System::JobObjects::{
 use windows::Win32::System::LibraryLoader::{
     GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW, LoadLibraryW,
 };
+use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
 use windows::Win32::System::Pipes::{CreatePipe, PeekNamedPipe};
 use windows::Win32::System::Threading::{
     CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW, CREATE_SUSPENDED, CreateProcessAsUserW,
@@ -51,7 +54,7 @@ use windows::Win32::System::Threading::{
     WaitForSingleObject,
 };
 use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
-use windows::core::{PCSTR, PCWSTR, PWSTR};
+use windows::core::{Interface, PCSTR, PCWSTR, PWSTR};
 
 use crate::cli::CLI_FLAG_IFILTER_WORKER;
 use crate::content::policy::SlowFileCircuitBreaker;
@@ -997,30 +1000,65 @@ fn run_worker_body() -> u32 {
     // STA COM 单次初始化（仅在 Worker 子进程内动态探测 query.dll，主服务进程绝不加载）
     let co_ok = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE).is_ok() };
 
-    let mut extracted_text = String::new();
-    let allow_path = (req.flags & IFILTER_FLAG_ALLOW_PATH_FALLBACK) != 0;
-    if allow_path
-        && !path_str.is_empty()
-        && let Some(com_text) = try_load_ifilter_in_worker_only(&path_str)
-    {
-        extracted_text = com_text;
-    }
+    let effective_timeout_ms = if req.timeout_ms > 0 {
+        req.timeout_ms
+            .clamp(MIN_IFILTER_WORKER_TIMEOUT_MS, MAX_IFILTER_WORKER_TIMEOUT_MS)
+    } else {
+        DEFAULT_IFILTER_WORKER_TIMEOUT_MS
+    };
+    let deadline_tick = monotonic_tick_ms().saturating_add(effective_timeout_ms as u64);
 
-    // COM IFilter 无结果时，从已继承只读文件句柄执行安全纯内存 OLE2 提取兜底
-    if extracted_text.is_empty()
-        && let Some(ref file_h) = owned_file
-    {
-        let mut raw_bytes = Vec::new();
+    // 预先通过已继承的只读文件句柄读取内存流载荷（上限 64MiB，避免重开文件系统路径，
+    // 同步服务于 BindIFilterFromStream 主路径及 OLE2 二进制降级兜底）
+    const MAX_IFILTER_STREAM_BYTES: usize = 64 * 1024 * 1024;
+    let mut raw_bytes: Vec<u8> = Vec::new();
+    if let Some(ref file_h) = owned_file {
+        unsafe {
+            let _ = SetFilePointerEx(file_h.raw(), 0, None, FILE_BEGIN);
+        }
+        let target_limit = if req.file_size_bytes > 0 {
+            req.file_size_bytes.min(MAX_IFILTER_STREAM_BYTES as u64) as usize
+        } else {
+            8 * 1024 * 1024
+        };
+        raw_bytes.reserve(target_limit.min(1024 * 1024));
         let mut buf = [0u8; 65_536];
-        let limit = (req.file_size_bytes as usize).clamp(4096, 8 * 1024 * 1024);
-        while raw_bytes.len() < limit {
+        while raw_bytes.len() < target_limit && monotonic_tick_ms() < deadline_tick {
             let mut got = 0u32;
             let ok = unsafe { ReadFile(file_h.raw(), Some(&mut buf), Some(&mut got), None) };
             if ok.is_err() || got == 0 {
                 break;
             }
-            raw_bytes.extend_from_slice(&buf[..got as usize]);
+            let take = (got as usize).min(target_limit - raw_bytes.len());
+            raw_bytes.extend_from_slice(&buf[..take]);
         }
+    }
+
+    let mut extracted_text = String::new();
+    let allow_path = (req.flags & IFILTER_FLAG_ALLOW_PATH_FALLBACK) != 0;
+
+    // 路径 1（主路径）：优先基于继承句柄读取的内存流 (CreateStreamOnHGlobal) 调 BindIFilterFromStream，
+    // 不依赖文件系统路径权限（LocalSystem 降权受限令牌且 allow_path_fallback=false 场景仍可用）。
+    if !raw_bytes.is_empty()
+        && monotonic_tick_ms() < deadline_tick
+        && let Some(stream_text) =
+            try_bind_ifilter_from_stream_in_worker_only(&raw_bytes, deadline_tick)
+    {
+        extracted_text = stream_text;
+    }
+
+    // 路径 2（回退路径）：BindIFilterFromStream 失败且 allow_path_fallback 允许时回退 LoadIFilter
+    if extracted_text.is_empty()
+        && allow_path
+        && !path_str.is_empty()
+        && monotonic_tick_ms() < deadline_tick
+        && let Some(com_text) = try_load_ifilter_in_worker_only(&path_str, deadline_tick)
+    {
+        extracted_text = com_text;
+    }
+
+    // 路径 3（优雅降级）：COM IFilter 无结果时，复用继承句柄字节执行纯内存 OLE2 扫描兜底
+    if extracted_text.is_empty() && !raw_bytes.is_empty() {
         extracted_text = extract_ole2_binary_text_fallback(&raw_bytes, 1_048_576);
     }
 
@@ -1044,14 +1082,179 @@ fn run_worker_body() -> u32 {
     0
 }
 
-/// 仅在 `--ifilter-worker` 子进程内动态加载 `query.dll` 并调用 `LoadIFilter`（主进程硬阻断）。
-fn try_load_ifilter_in_worker_only(file_path: &str) -> Option<String> {
+fn load_query_dll_in_worker_only() -> Option<windows::Win32::Foundation::HMODULE> {
     if !is_inside_ifilter_worker_process() {
         return None;
     }
+    let dll_name = to_wide_null("query.dll");
+    unsafe {
+        LoadLibraryExW(PCWSTR(dll_name.as_ptr()), None, LOAD_LIBRARY_SEARCH_SYSTEM32)
+            .or_else(|_| LoadLibraryW(PCWSTR(dll_name.as_ptr())))
+            .ok()
+    }
+}
+
+/// 统一排空已绑定的 `IFilter` COM 接口正文（对照 `WindowsIFilterExtractor.cpp::drainInitializedIFilter`）。
+fn drain_ifilter_text(
+    filter: &windows::Win32::Storage::IndexServer::IFilter,
+    deadline_tick: u64,
+) -> Option<String> {
     use windows::Win32::Storage::IndexServer::{
-        CHUNK_TEXT, IFilter, IFILTER_INIT_APPLY_INDEX_ATTRIBUTES, STAT_CHUNK,
+        CHUNK_NO_BREAK, CHUNK_TEXT, FILTER_E_EMBEDDING_UNAVAILABLE, FILTER_E_END_OF_CHUNKS,
+        FILTER_E_LINK_UNAVAILABLE, FILTER_S_LAST_TEXT, IFILTER_INIT_APPLY_INDEX_ATTRIBUTES,
+        IFILTER_INIT_CANON_HYPHENS, IFILTER_INIT_CANON_PARAGRAPHS, IFILTER_INIT_CANON_SPACES,
+        IFILTER_INIT_HARD_LINE_BREAKS, STAT_CHUNK,
     };
+
+    const MAX_IFILTER_EXTRACTED_BYTES: usize = 15 * 1024 * 1024;
+
+    let init_flags = (IFILTER_INIT_CANON_PARAGRAPHS.0
+        | IFILTER_INIT_HARD_LINE_BREAKS.0
+        | IFILTER_INIT_CANON_HYPHENS.0
+        | IFILTER_INIT_CANON_SPACES.0
+        | IFILTER_INIT_APPLY_INDEX_ATTRIBUTES.0) as u32;
+
+    let mut out_flags = 0u32;
+    let init_hr = unsafe { filter.Init(init_flags, &[], &mut out_flags) };
+    if init_hr < 0 {
+        return None;
+    }
+
+    let mut extracted = String::new();
+    let mut text_buf = vec![0u16; 16_384];
+    for _ in 0..262_144u32 {
+        if monotonic_tick_ms() >= deadline_tick || extracted.len() >= MAX_IFILTER_EXTRACTED_BYTES {
+            break;
+        }
+        let mut stat = STAT_CHUNK::default();
+        let chunk_hr = unsafe { filter.GetChunk(&mut stat) };
+        if chunk_hr == FILTER_E_END_OF_CHUNKS.0 {
+            break;
+        }
+        if chunk_hr == FILTER_E_EMBEDDING_UNAVAILABLE.0 || chunk_hr == FILTER_E_LINK_UNAVAILABLE.0
+        {
+            continue;
+        }
+        if chunk_hr < 0 {
+            break;
+        }
+        if (stat.flags.0 & CHUNK_TEXT.0) == 0 {
+            continue;
+        }
+        if stat.breakType != CHUNK_NO_BREAK && !extracted.is_empty() && !extracted.ends_with('\n')
+        {
+            extracted.push('\n');
+        }
+
+        for _ in 0..65_536u32 {
+            if monotonic_tick_ms() >= deadline_tick
+                || extracted.len() >= MAX_IFILTER_EXTRACTED_BYTES
+            {
+                break;
+            }
+            let mut count = text_buf.len() as u32;
+            let text_hr = unsafe { filter.GetText(&mut count, PWSTR(text_buf.as_mut_ptr())) };
+            if text_hr < 0 || count == 0 {
+                break;
+            }
+            let n = (count as usize).min(text_buf.len());
+            let chunk_str = String::from_utf16_lossy(&text_buf[..n]);
+            for ch in chunk_str.chars() {
+                if extracted.len() >= MAX_IFILTER_EXTRACTED_BYTES {
+                    break;
+                }
+                if ch == '\0' {
+                    continue;
+                }
+                if ch == '\r' {
+                    if !extracted.ends_with('\n') {
+                        extracted.push('\n');
+                    }
+                } else {
+                    extracted.push(ch);
+                }
+            }
+            if text_hr == FILTER_S_LAST_TEXT.0 {
+                break;
+            }
+        }
+    }
+
+    if extracted.chars().any(|c| c > ' ' && c != '\u{FFFD}') {
+        Some(extracted)
+    } else {
+        None
+    }
+}
+
+/// 仅在 `--ifilter-worker` 子进程内基于内存字节创建 `IStream` (`CreateStreamOnHGlobal`)
+/// 并调用 `query.dll::BindIFilterFromStream`（主进程硬阻断）。
+fn try_bind_ifilter_from_stream_in_worker_only(
+    raw_bytes: &[u8],
+    deadline_tick: u64,
+) -> Option<String> {
+    if !is_inside_ifilter_worker_process() || raw_bytes.is_empty() {
+        return None;
+    }
+    use windows::Win32::Storage::IndexServer::IFilter;
+    use windows::core::HRESULT;
+
+    type PfnBindIFilterFromStream = unsafe extern "system" fn(
+        p_stm: *mut core::ffi::c_void,
+        punk_outer: *mut core::ffi::c_void,
+        pp_iunk: *mut *mut core::ffi::c_void,
+    ) -> HRESULT;
+
+    let hmod = load_query_dll_in_worker_only()?;
+    let sym = unsafe { GetProcAddress(hmod, PCSTR(c"BindIFilterFromStream".as_ptr().cast())) }?;
+    // SAFETY: BindIFilterFromStream 签名由 Windows SDK filter.h 永久保证。
+    let bind_fn: PfnBindIFilterFromStream = unsafe { core::mem::transmute(sym) };
+
+    let hglobal: HGLOBAL = unsafe { GlobalAlloc(GMEM_MOVEABLE, raw_bytes.len()).ok()? };
+    let lock_ptr = unsafe { GlobalLock(hglobal) };
+    if lock_ptr.is_null() {
+        let _ = unsafe { GlobalFree(Some(hglobal)) };
+        return None;
+    }
+    // SAFETY: GlobalAlloc 成功分配了 raw_bytes.len() 字节且 GlobalLock 返回有效写指针。
+    unsafe {
+        core::ptr::copy_nonoverlapping(raw_bytes.as_ptr(), lock_ptr.cast::<u8>(), raw_bytes.len());
+        let _ = GlobalUnlock(hglobal);
+    }
+
+    // fDeleteOnRelease = true：创建成功后由 COM IStream 接管 HGLOBAL 生命周期自动释放
+    let stream = match unsafe { CreateStreamOnHGlobal(hglobal, true) } {
+        Ok(s) => s,
+        Err(_) => {
+            let _ = unsafe { GlobalFree(Some(hglobal)) };
+            return None;
+        }
+    };
+
+    let mut raw_unk: *mut core::ffi::c_void = core::ptr::null_mut();
+    let hr = unsafe {
+        bind_fn(
+            Interface::as_raw(&stream),
+            core::ptr::null_mut(),
+            &mut raw_unk,
+        )
+    };
+    if hr.is_err() || raw_unk.is_null() {
+        return None;
+    }
+
+    // SAFETY: BindIFilterFromStream 成功返回拥有 1 次引用计数的 IFilter COM 接口指针；
+    // filter 晚于 stream 声明，Drop 时先释放 filter 再释放 stream。
+    let filter: IFilter = unsafe { <IFilter as Interface>::from_raw(raw_unk) };
+    drain_ifilter_text(&filter, deadline_tick)
+}
+
+/// 仅在 `--ifilter-worker` 子进程内动态加载 `query.dll` 并调用 `LoadIFilter`（主进程硬阻断）。
+fn try_load_ifilter_in_worker_only(file_path: &str, deadline_tick: u64) -> Option<String> {
+    if !is_inside_ifilter_worker_process() {
+        return None;
+    }
+    use windows::Win32::Storage::IndexServer::IFilter;
     use windows::core::HRESULT;
 
     type PfnLoadIFilter = unsafe extern "system" fn(
@@ -1060,12 +1263,7 @@ fn try_load_ifilter_in_worker_only(file_path: &str) -> Option<String> {
         pp_iunk: *mut *mut core::ffi::c_void,
     ) -> HRESULT;
 
-    let dll_name = to_wide_null("query.dll");
-    let hmod = unsafe {
-        LoadLibraryExW(PCWSTR(dll_name.as_ptr()), None, LOAD_LIBRARY_SEARCH_SYSTEM32)
-            .or_else(|_| LoadLibraryW(PCWSTR(dll_name.as_ptr())))
-            .ok()?
-    };
+    let hmod = load_query_dll_in_worker_only()?;
     let sym = unsafe { GetProcAddress(hmod, PCSTR(c"LoadIFilter".as_ptr().cast())) }?;
     // SAFETY: LoadIFilter 签名由 Windows SDK filter.h 永久保证。
     let load_fn: PfnLoadIFilter = unsafe { core::mem::transmute(sym) };
@@ -1078,50 +1276,6 @@ fn try_load_ifilter_in_worker_only(file_path: &str) -> Option<String> {
     }
 
     // SAFETY: LoadIFilter 成功返回拥有 1 次引用计数的 IFilter COM 接口指针。
-    let filter: IFilter = unsafe { core::mem::transmute(raw_unk) };
-    let mut out_flags = 0u32;
-    let init_hr = unsafe {
-        filter.Init(
-            IFILTER_INIT_APPLY_INDEX_ATTRIBUTES.0 as u32,
-            &[],
-            &mut out_flags,
-        )
-    };
-    if init_hr < 0 {
-        return None;
-    }
-
-    let mut extracted = String::new();
-    let mut text_buf = vec![0u16; 16_384];
-    for _ in 0..4096 {
-        let mut stat = STAT_CHUNK::default();
-        let chunk_hr = unsafe { filter.GetChunk(&mut stat) };
-        if chunk_hr < 0 {
-            break;
-        }
-        if (stat.flags.0 & CHUNK_TEXT.0) == 0 {
-            continue;
-        }
-        loop {
-            let mut count = text_buf.len() as u32;
-            let text_hr = unsafe { filter.GetText(&mut count, PWSTR(text_buf.as_mut_ptr())) };
-            if count > 0 {
-                let n = (count as usize).min(text_buf.len());
-                extracted.push_str(&String::from_utf16_lossy(&text_buf[..n]));
-                if extracted.len() >= 2 * 1024 * 1024 {
-                    return Some(extracted);
-                }
-            }
-            if text_hr < 0 || count == 0 {
-                break;
-            }
-        }
-        extracted.push('\n');
-    }
-
-    if extracted.is_empty() {
-        None
-    } else {
-        Some(extracted)
-    }
+    let filter: IFilter = unsafe { <IFilter as Interface>::from_raw(raw_unk) };
+    drain_ifilter_text(&filter, deadline_tick)
 }

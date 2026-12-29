@@ -21,12 +21,16 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::PCWSTR;
 
 use crate::content::policy::ContentPlanInvalidationReason;
-use crate::index::mft_usn::VolumeIndex;
+use crate::index::mft_usn::{UsnCatchUpOutcome, VolumeIndex};
 use crate::index::volume_mount::{
     DRIVE_FIXED_TYPE, DRIVE_RAMDISK_TYPE, DRIVE_REMOVABLE_TYPE, make_drive_volume_descriptor,
 };
 use crate::ipc::dispatch::ServiceRuntimeState;
-use crate::lifecycle::memory_policy::{ServiceMemoryMode, perform_process_memory_trim};
+use crate::lifecycle::memory_policy::{
+    CooperativeTrimCheckpointInput, IdleTrimAbortReason, IdleTrimEligibilityInput,
+    ServiceMemoryMode, SnapshotPersistenceAction, evaluate_cooperative_trim_yield,
+    evaluate_idle_trim_eligibility, perform_process_memory_trim,
+};
 use crate::lifecycle::runtime_support::log_info;
 use crate::win_utils::{current_epoch_ms, monotonic_tick_ms, to_wide_null};
 
@@ -35,7 +39,6 @@ const DBT_DEVICEQUERYREMOVE: usize = 0x8001;
 const DBT_DEVICEQUERYREMOVEFAILED: usize = 0x8002;
 const DBT_DEVICEREMOVECOMPLETE: usize = 0x8004;
 const DBT_DEVTYP_VOLUME: u32 = 0x0000_0002;
-const PERIODIC_SNAPSHOT_INTERVAL_MS: u64 = 30 * 60 * 1000;
 
 #[repr(C)]
 struct DevBroadcastHdr {
@@ -143,6 +146,7 @@ fn run_usn_poller_loop(state: Arc<ServiceRuntimeState>) {
             continue;
         }
         let mut any_updated = false;
+        let mut any_rebuilt = false;
         for vol in state.snapshot_volumes() {
             if should_stop(&state) {
                 break;
@@ -151,23 +155,35 @@ fn run_usn_poller_loop(state: Arc<ServiceRuntimeState>) {
                 && vol.is_ready_for_query()
                 && !vol.is_fallback_directory_walk()
                 && !vol.is_volume_removed()
-                && vol.catch_up_usn_journal()
             {
-                any_updated = true;
+                match vol.catch_up_usn_journal_detailed() {
+                    UsnCatchUpOutcome::Updated(_) => {
+                        any_updated = true;
+                    }
+                    UsnCatchUpOutcome::JournalGap(reason) => {
+                        log_info(&format!(
+                            "USN journal gap detected on volume {}: {}; rebuilding full volume index",
+                            vol.desc.volume_key, reason
+                        ));
+                        vol.enumerate_files();
+                        any_rebuilt = true;
+                        any_updated = true;
+                    }
+                    UsnCatchUpOutcome::UpToDate | UsnCatchUpOutcome::TransientError(_) => {}
+                }
             }
         }
-        if any_updated && !cold {
-            let _ = state
-                .content_plan_cache
-                .invalidate(ContentPlanInvalidationReason::RoutineUsnFlush);
+        if any_rebuilt {
+            let _ =
+                state.invalidate_content_plan_cache(ContentPlanInvalidationReason::VolumeRebuild);
+        } else if any_updated && !cold {
+            let _ =
+                state.invalidate_content_plan_cache(ContentPlanInvalidationReason::RoutineUsnFlush);
         }
     }
 }
 
 fn run_memory_watchdog_loop(state: Arc<ServiceRuntimeState>) {
-    let mut last_snapshot_tick = monotonic_tick_ms();
-    let mut last_snapshot_gen = compute_combined_generation(&state);
-
     while !should_stop(&state) {
         sleep_interruptible(&state, 5_000);
         if should_stop(&state) {
@@ -177,6 +193,8 @@ fn run_memory_watchdog_loop(state: Arc<ServiceRuntimeState>) {
             || state.rebuild_in_progress.load(Ordering::Acquire)
             || state.snapshot_in_progress.load(Ordering::Acquire)
             || state.in_flight_user_queries.load(Ordering::Acquire) > 0
+            || state.initial_index_workers.load(Ordering::Acquire) > 0
+            || state.dynamic_index_workers.load(Ordering::Acquire) > 0
         {
             continue;
         }
@@ -186,58 +204,89 @@ fn run_memory_watchdog_loop(state: Arc<ServiceRuntimeState>) {
         let idle_ms = now.saturating_sub(last_act);
         let mode = ServiceMemoryMode::from_u8(state.memory_mode.load(Ordering::Acquire));
 
-        // 1. 定期落盘防意外断电丢失增量 USN
-        let cur_gen = compute_combined_generation(&state);
-        if cur_gen != last_snapshot_gen
-            && now.saturating_sub(last_snapshot_tick) >= PERIODIC_SNAPSHOT_INTERVAL_MS
-            && state.save_current_snapshot()
-        {
-            last_snapshot_tick = now;
-            last_snapshot_gen = compute_combined_generation(&state);
+        // 1. 按 ServiceMemoryPolicy 周期持久化：优先轻量 EASYDL01 `.delta` 侧车，达压实阈值才重写主库
+        let persist_action = state.persist_snapshot_if_needed(false, false);
+        if persist_action != SnapshotPersistenceAction::None {
+            log_info(&format!(
+                "MemoryPolicyWatchdog periodic persistence completed: {:?}",
+                persist_action
+            ));
         }
 
-        // 2. 空闲期低峰工作集修剪 + 冷态 USN 攒批
-        let trim_threshold_ms = u64::from(state.idle_trim_minutes.load(Ordering::Acquire).max(1)) * 60_000;
-        if matches!(mode, ServiceMemoryMode::IdleTrim | ServiceMemoryMode::IdleStop)
-            && !state.trimmed_during_idle.load(Ordering::Acquire)
-            && idle_ms >= trim_threshold_ms
+        // 2. 空闲期低峰工作集修剪（严格经 evaluate_idle_trim_eligibility + evaluate_cooperative_trim_yield 合作让权保护）
+        let trim_threshold_ms =
+            u64::from(state.idle_trim_minutes.load(Ordering::Acquire).max(1)) * 60_000;
+        let elig_input = IdleTrimEligibilityInput {
+            is_manual_trim: false,
+            service_running: !should_stop(&state),
+            search_index_ready: state.search_index_ready.load(Ordering::Acquire),
+            is_full_resident_mode: mode == ServiceMemoryMode::FullResident,
+            in_flight_user_queries: state.in_flight_user_queries.load(Ordering::Acquire),
+            rebuild_in_progress: state.rebuild_in_progress.load(Ordering::Acquire),
+            snapshot_in_progress: state.snapshot_in_progress.load(Ordering::Acquire),
+            initial_index_workers: state.initial_index_workers.load(Ordering::Acquire),
+            dynamic_index_workers: state.dynamic_index_workers.load(Ordering::Acquire),
+            now_tick_ms: now,
+            last_user_activity_tick_ms: last_act,
+            trim_threshold_ms,
+        };
+
+        if !state.trimmed_during_idle.load(Ordering::Acquire)
+            && evaluate_idle_trim_eligibility(&elig_input) == IdleTrimAbortReason::Allowed
         {
-            state.content_engine.text_cache.clear();
-            state.viewport_store.clear_if_idle(60_000);
-            let _ = perform_process_memory_trim(
-                state.db_on_rotational_hdd.load(Ordering::Acquire),
-                false,
-            );
-            state
-                .last_trimmed_at_ms
-                .store(current_epoch_ms(), Ordering::Release);
-            state.trimmed_during_idle.store(true, Ordering::Release);
-            state.set_all_cold_usn_batching(true);
-            log_info("MemoryPolicyWatchdog performed idle working-set trim");
+            let start_epoch = state.activity_epoch.load(Ordering::Acquire);
+            let check_yield = || {
+                evaluate_cooperative_trim_yield(&CooperativeTrimCheckpointInput {
+                    is_manual_trim: false,
+                    service_running: !should_stop(&state),
+                    in_flight_user_queries: state.in_flight_user_queries.load(Ordering::Acquire),
+                    rebuild_in_progress: state.rebuild_in_progress.load(Ordering::Acquire),
+                    snapshot_in_progress: state.snapshot_in_progress.load(Ordering::Acquire),
+                    initial_index_workers: state.initial_index_workers.load(Ordering::Acquire),
+                    dynamic_index_workers: state.dynamic_index_workers.load(Ordering::Acquire),
+                    start_activity_epoch: start_epoch,
+                    current_activity_epoch: state.activity_epoch.load(Ordering::Acquire),
+                })
+            };
+
+            if check_yield() == IdleTrimAbortReason::Allowed {
+                state.content_engine.text_cache.clear();
+                state.viewport_store.clear_if_idle(60_000);
+                if check_yield() == IdleTrimAbortReason::Allowed {
+                    let (_, _, evicted) = perform_process_memory_trim(
+                        state.db_on_rotational_hdd.load(Ordering::Acquire),
+                        false,
+                    );
+                    if check_yield() == IdleTrimAbortReason::Allowed {
+                        state
+                            .last_trimmed_at_ms
+                            .store(current_epoch_ms(), Ordering::Release);
+                        state.trimmed_during_idle.store(true, Ordering::Release);
+                        state.set_all_cold_usn_batching(true);
+                        log_info(&format!(
+                            "MemoryPolicyWatchdog performed idle working-set trim (evicted_ws={evicted})"
+                        ));
+                    }
+                }
+            }
         }
 
         // 3. IdleStop 策略：长时间空闲自动落盘并优雅退出（严守 DEMAND_START 下次再按需唤醒）
-        let stop_threshold_ms = u64::from(state.idle_stop_minutes.load(Ordering::Acquire).max(1)) * 60_000;
-        if mode == ServiceMemoryMode::IdleStop && idle_ms >= stop_threshold_ms {
-            log_info("MemoryPolicyWatchdog idle_stop threshold reached; flushing snapshot and exiting");
+        let stop_threshold_ms =
+            u64::from(state.idle_stop_minutes.load(Ordering::Acquire).max(1)) * 60_000;
+        if mode == ServiceMemoryMode::IdleStop
+            && idle_ms >= stop_threshold_ms
+            && state.in_flight_user_queries.load(Ordering::Acquire) == 0
+            && !state.rebuild_in_progress.load(Ordering::Acquire)
+            && !state.snapshot_in_progress.load(Ordering::Acquire)
+        {
+            log_info("MemoryPolicyWatchdog idle_stop threshold reached; flushing persistence and exiting");
             state.history_registry.flush_all();
-            let _ = state.save_current_snapshot();
+            let _ = state.persist_snapshot_if_needed(true, false);
             state.request_shutdown();
             break;
         }
     }
-}
-
-fn compute_combined_generation(state: &ServiceRuntimeState) -> u64 {
-    let mut sum = 0u64;
-    for v in state.snapshot_volumes() {
-        if !v.is_external_folder {
-            sum = sum
-                .wrapping_add(v.index_generation())
-                .wrapping_add(v.pending_usn_change_count() as u64);
-        }
-    }
-    sum
 }
 
 /// 从 `DEV_BROADCAST_VOLUME.dbcv_unitmask` 解析受影响的盘符列表。
@@ -294,9 +343,9 @@ fn handle_volume_device_event(state: &Arc<ServiceRuntimeState>, event: usize, un
             });
             drop(guard);
             if removed {
-                let _ = state
-                    .content_plan_cache
-                    .invalidate(ContentPlanInvalidationReason::VolumeMountOrUnload);
+                let _ = state.invalidate_content_plan_cache(
+                    ContentPlanInvalidationReason::VolumeMountOrUnload,
+                );
             }
         }
         DBT_DEVICEARRIVAL => {
@@ -326,6 +375,7 @@ fn handle_volume_device_event(state: &Arc<ServiceRuntimeState>, event: usize, un
                             ) {
                                 desc.drive_type = dt;
                                 let vol = Arc::new(VolumeIndex::new_local(desc));
+                                vol.probe_and_set_rotational_disk();
                                 st_bg.add_volume(Arc::clone(&vol));
                                 st_bg.dynamic_index_workers.fetch_add(1, Ordering::AcqRel);
                                 vol.enumerate_files();
@@ -335,9 +385,9 @@ fn handle_volume_device_event(state: &Arc<ServiceRuntimeState>, event: usize, un
                         }
                     }
                     if mounted_any {
-                        let _ = st_bg
-                            .content_plan_cache
-                            .invalidate(ContentPlanInvalidationReason::VolumeMountOrUnload);
+                        let _ = st_bg.invalidate_content_plan_cache(
+                            ContentPlanInvalidationReason::VolumeMountOrUnload,
+                        );
                     }
                 });
         }

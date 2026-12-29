@@ -2,5 +2,8 @@
 
 pub mod extractors;
 pub mod ifilter_runner;
+pub mod pdf_extractor;
 pub mod policy;
+pub mod rtf_extractor;
 pub mod text_cache;
+pub mod zip_xml_extractor;

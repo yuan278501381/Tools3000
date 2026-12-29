@@ -68,6 +68,15 @@ pub enum SizeOp {
     Range,
 }
 
+/// 复合修饰符施加的对象类型范围（支持 `file:ww:` / `folder:startwith:` / `file:regex:` 等任意堆叠）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ClauseScopeFilter {
+    #[default]
+    Any,
+    FilesOnly,
+    FoldersOnly,
+}
+
 /// 7 大分类语义宏真值表（100% 对齐 `SearchCategoryMacros.h`）。
 pub struct CategoryMacroSpec {
     pub canonical_id: &'static str,
@@ -174,6 +183,9 @@ pub struct SearchClause {
     pub regex_invalid: bool,
     pub has_wildcard: bool,
     pub match_full_path: bool,
+    pub no_path_override: bool,
+    pub case_override: Option<bool>,
+    pub scope_filter: ClauseScopeFilter,
     pub drive_letter: Option<char>,
     pub size_op: SizeOp,
     pub size_bytes: u64,
@@ -196,6 +208,9 @@ impl Default for SearchClause {
             regex_invalid: false,
             has_wildcard: false,
             match_full_path: false,
+            no_path_override: false,
+            case_override: None,
+            scope_filter: ClauseScopeFilter::Any,
             drive_letter: None,
             size_op: SizeOp::Equal,
             size_bytes: 0,
@@ -319,7 +334,10 @@ impl SearchExpression {
                         quoted_literal: false,
                     };
                     let mut suffix_clause = parse_single_token(&suffix_tok, options);
-                    if options.match_path && suffix_clause.filter_type == SearchFilterType::None {
+                    if options.match_path
+                        && !suffix_clause.no_path_override
+                        && suffix_clause.filter_type == SearchFilterType::None
+                    {
                         suffix_clause.match_full_path = true;
                         expr.requires_full_path = true;
                     }
@@ -333,6 +351,9 @@ impl SearchExpression {
             let mut clause = parse_single_token(&working, options);
             if clause.filter_type == SearchFilterType::Content {
                 expr.has_content_filter = true;
+                if clause.case_override == Some(true) {
+                    expr.case_sensitive = true;
+                }
                 if !clause.raw_pattern.is_empty() {
                     for t in split_content_terms(&clause.raw_pattern) {
                         if !t.is_empty() {
@@ -359,7 +380,9 @@ impl SearchExpression {
                 clause.filter_type,
                 SearchFilterType::Path | SearchFilterType::Parent | SearchFilterType::PathDepth
             ) || clause.match_full_path
-                || (options.match_path && clause.filter_type == SearchFilterType::None)
+                || (options.match_path
+                    && !clause.no_path_override
+                    && clause.filter_type == SearchFilterType::None)
             {
                 clause.match_full_path = true;
                 expr.requires_full_path = true;
@@ -377,7 +400,11 @@ impl SearchExpression {
                 | SearchFilterType::PathDepth => true,
                 SearchFilterType::DateModified | SearchFilterType::DateCreated => true,
                 SearchFilterType::Regex => !clause.raw_pattern.is_empty() || clause.regex_invalid,
-                _ => !clause.pattern.is_empty() || !clause.raw_pattern.is_empty(),
+                _ => {
+                    !clause.pattern.is_empty()
+                        || !clause.raw_pattern.is_empty()
+                        || clause.scope_filter != ClauseScopeFilter::Any
+                }
             };
             if is_meaningful {
                 current_group.clauses.push(clause);
@@ -406,7 +433,7 @@ impl SearchExpression {
                 file_filter_expr: filter_expr,
                 content_terms: parsed.content_terms,
                 has_explicit_content_syntax: true,
-                case_sensitive: options.case_sensitive,
+                case_sensitive: parsed.case_sensitive,
             };
         }
 
@@ -500,6 +527,270 @@ impl SearchExpression {
         &self.normalized_query
     }
 
+    #[inline]
+fn ensure_lower_cached<'a>(cache: &'a mut Option<String>, raw: &str) -> &'a str {
+    cache.get_or_insert_with(|| raw.to_lowercase()).as_str()
+}
+
+/// 零路径拼接快速预筛（在调用 `materialize_slot` 拼完整路径前淘汰 95%+ 不匹配记录，严格 0 假阴性）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn quick_prefilter_name_and_meta(
+        &self,
+        file_name: &str,
+        is_directory: bool,
+        file_size: u64,
+        creation_time: u64,
+        last_write_time: u64,
+        drive_letter: Option<char>,
+        cached_pinyin_ascii: Option<&str>,
+    ) -> bool {
+        if self.or_groups.is_empty() {
+            return true;
+        }
+        let mut lower_name_cache: Option<String> = None;
+
+        for group in &self.or_groups {
+            let mut group_possible = true;
+            for clause in &group.clauses {
+                let Some(raw_hit) = self.eval_clause_prefilter(
+                    clause,
+                    file_name,
+                    &mut lower_name_cache,
+                    is_directory,
+                    file_size,
+                    creation_time,
+                    last_write_time,
+                    drive_letter,
+                    cached_pinyin_ascii,
+                ) else {
+                    // 依赖完整路径或未水合元数据的子句：保守放行，待物化完整路径后精确裁决
+                    continue;
+                };
+                let final_hit = if clause.is_negated { !raw_hit } else { raw_hit };
+                if !final_hit {
+                    group_possible = false;
+                    break;
+                }
+            }
+            if group_possible {
+                return true;
+            }
+        }
+        false
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn eval_clause_prefilter(
+        &self,
+        clause: &SearchClause,
+        file_name: &str,
+        lower_name_cache: &mut Option<String>,
+        is_directory: bool,
+        file_size: u64,
+        creation_time: u64,
+        last_write_time: u64,
+        drive_letter: Option<char>,
+        cached_pinyin_ascii: Option<&str>,
+    ) -> Option<bool> {
+        match clause.scope_filter {
+            ClauseScopeFilter::FilesOnly if is_directory => return Some(false),
+            ClauseScopeFilter::FoldersOnly if !is_directory => return Some(false),
+            _ => {}
+        }
+
+        let eff_case = clause.case_override.unwrap_or(self.case_sensitive);
+
+        match clause.filter_type {
+            SearchFilterType::FileOnly => {
+                if is_directory {
+                    return Some(false);
+                }
+                if clause.pattern.is_empty() {
+                    Some(true)
+                } else {
+                    let ln = ensure_lower_cached(lower_name_cache, file_name);
+                    Some(match_text_pattern(clause, file_name, ln, eff_case))
+                }
+            }
+            SearchFilterType::FolderOnly => {
+                if !is_directory {
+                    return Some(false);
+                }
+                if clause.pattern.is_empty() {
+                    Some(true)
+                } else {
+                    let ln = ensure_lower_cached(lower_name_cache, file_name);
+                    Some(match_text_pattern(clause, file_name, ln, eff_case))
+                }
+            }
+            SearchFilterType::Extension => {
+                if is_directory {
+                    return Some(false);
+                }
+                let Some(dot) = file_name.rfind('.') else {
+                    return Some(false);
+                };
+                if dot + 1 >= file_name.len() {
+                    return Some(false);
+                }
+                let ext = &file_name[dot + 1..];
+                if ext.is_ascii() {
+                    Some(clause.ext_list.iter().any(|allowed| allowed.eq_ignore_ascii_case(ext)))
+                } else {
+                    let ext_l = ext.to_lowercase();
+                    Some(clause.ext_list.iter().any(|allowed| allowed == &ext_l))
+                }
+            }
+            SearchFilterType::Drive => match (drive_letter, clause.drive_letter) {
+                (Some(actual), Some(want)) => Some(actual.eq_ignore_ascii_case(&want)),
+                _ => None,
+            },
+            SearchFilterType::Path | SearchFilterType::Parent | SearchFilterType::PathDepth | SearchFilterType::Empty => {
+                None
+            }
+            SearchFilterType::Exact => {
+                let ln = ensure_lower_cached(lower_name_cache, file_name);
+                if clause.has_wildcard {
+                    if eff_case {
+                        Some(wildcard_match_case_sensitive(file_name, &clause.raw_pattern))
+                    } else {
+                        Some(wildcard_match_lower(ln, &clause.pattern))
+                    }
+                } else if eff_case {
+                    Some(file_name == clause.raw_pattern)
+                } else {
+                    Some(ln == clause.pattern)
+                }
+            }
+            SearchFilterType::WholeWord => {
+                Some(match_whole_word(file_name, &clause.raw_pattern, eff_case))
+            }
+            SearchFilterType::StartsWith => {
+                if eff_case {
+                    Some(file_name.starts_with(&clause.raw_pattern))
+                } else {
+                    let ln = ensure_lower_cached(lower_name_cache, file_name);
+                    Some(ln.starts_with(&clause.pattern))
+                }
+            }
+            SearchFilterType::EndsWith => {
+                let ln = ensure_lower_cached(lower_name_cache, file_name);
+                Some(match_ends_with(file_name, ln, clause, eff_case))
+            }
+            SearchFilterType::Regex => {
+                if clause.match_full_path {
+                    return None;
+                }
+                if clause.regex_invalid {
+                    return Some(false);
+                }
+                let Some(ref re) = clause.linear_regex else {
+                    return Some(false);
+                };
+                let units: Vec<u16> = file_name.encode_utf16().collect();
+                Some(re.is_match(&units))
+            }
+            SearchFilterType::CaseSensitive => {
+                if clause.has_wildcard {
+                    Some(wildcard_match_case_sensitive(file_name, &clause.raw_pattern))
+                } else {
+                    Some(file_name.contains(&clause.raw_pattern))
+                }
+            }
+            SearchFilterType::PinyinOnly => {
+                if clause.pattern.is_empty() {
+                    return Some(true);
+                }
+                let ln = ensure_lower_cached(lower_name_cache, file_name);
+                if ln.contains(&clause.pattern) {
+                    return Some(true);
+                }
+                if let Some(py) = cached_pinyin_ascii
+                    && py.contains(&clause.pattern)
+                {
+                    return Some(true);
+                }
+                Some(matches_pinyin_query(file_name, &clause.pattern))
+            }
+            SearchFilterType::NoPinyin => {
+                let ln = ensure_lower_cached(lower_name_cache, file_name);
+                Some(match_text_pattern(clause, file_name, ln, eff_case))
+            }
+            SearchFilterType::Size => {
+                if is_directory {
+                    return Some(false);
+                }
+                if file_size == 0 && last_write_time == 0 {
+                    return None;
+                }
+                Some(eval_numeric_comparison(
+                    file_size,
+                    clause.size_op,
+                    clause.size_bytes,
+                    clause.size_max_bytes,
+                ))
+            }
+            SearchFilterType::DateModified => {
+                if !clause.has_valid_date_range {
+                    return Some(false);
+                }
+                if last_write_time == 0 {
+                    return None;
+                }
+                Some(
+                    last_write_time >= clause.date_min_filetime
+                        && last_write_time <= clause.date_max_filetime,
+                )
+            }
+            SearchFilterType::DateCreated => {
+                if !clause.has_valid_date_range {
+                    return Some(false);
+                }
+                if creation_time == 0 {
+                    return None;
+                }
+                Some(
+                    creation_time >= clause.date_min_filetime
+                        && creation_time <= clause.date_max_filetime,
+                )
+            }
+            SearchFilterType::NameLength => {
+                let len = file_name.chars().count() as u64;
+                Some(eval_numeric_comparison(
+                    len,
+                    clause.size_op,
+                    clause.size_bytes,
+                    clause.size_max_bytes,
+                ))
+            }
+            SearchFilterType::Content => Some(true),
+            SearchFilterType::None => {
+                if clause.match_full_path {
+                    return None;
+                }
+                let ln = ensure_lower_cached(lower_name_cache, file_name);
+                if match_text_pattern(clause, file_name, ln, eff_case) {
+                    return Some(true);
+                }
+                if self.pinyin_enabled
+                    && clause.case_override != Some(true)
+                    && !clause.has_wildcard
+                    && clause.pattern.is_ascii()
+                {
+                    if let Some(py) = cached_pinyin_ascii
+                        && py.contains(&clause.pattern)
+                    {
+                        return Some(true);
+                    }
+                    if matches_pinyin_query(file_name, &clause.pattern) {
+                        return Some(true);
+                    }
+                }
+                Some(false)
+            }
+        }
+    }
+
     /// 评估单条文件记录是否匹配当前表达式。
     pub fn matches_item(&self, item: &SearchResultItem, drive_letter: Option<char>) -> bool {
         if self.or_groups.is_empty() {
@@ -533,6 +824,13 @@ impl SearchExpression {
         lower_name: &str,
         lower_path: &str,
     ) -> bool {
+        match clause.scope_filter {
+            ClauseScopeFilter::FilesOnly if item.is_directory => return false,
+            ClauseScopeFilter::FoldersOnly if !item.is_directory => return false,
+            _ => {}
+        }
+        let eff_case = clause.case_override.unwrap_or(self.case_sensitive);
+
         match clause.filter_type {
             SearchFilterType::FileOnly => {
                 if item.is_directory {
@@ -541,7 +839,7 @@ impl SearchExpression {
                 if clause.pattern.is_empty() {
                     true
                 } else {
-                    match_text_pattern(clause, &item.file_name, lower_name, self.case_sensitive)
+                    match_text_pattern(clause, &item.file_name, lower_name, eff_case)
                 }
             }
             SearchFilterType::FolderOnly => {
@@ -551,7 +849,7 @@ impl SearchExpression {
                 if clause.pattern.is_empty() {
                     true
                 } else {
-                    match_text_pattern(clause, &item.file_name, lower_name, self.case_sensitive)
+                    match_text_pattern(clause, &item.file_name, lower_name, eff_case)
                 }
             }
             SearchFilterType::Extension => {
@@ -581,7 +879,14 @@ impl SearchExpression {
                 if clause.pattern.is_empty() {
                     return true;
                 }
-                if clause.has_wildcard {
+                if eff_case {
+                    let norm_path_case = item.full_path.replace('/', "\\");
+                    if clause.has_wildcard {
+                        wildcard_match_case_sensitive(&norm_path_case, &clause.raw_pattern)
+                    } else {
+                        norm_path_case.contains(&clause.raw_pattern)
+                    }
+                } else if clause.has_wildcard {
                     wildcard_match_lower(lower_path, &clause.pattern)
                 } else {
                     lower_path.contains(&clause.pattern)
@@ -606,25 +911,29 @@ impl SearchExpression {
             }
             SearchFilterType::Exact => {
                 if clause.has_wildcard {
-                    wildcard_match_lower(lower_name, &clause.pattern)
-                } else if self.case_sensitive {
+                    if eff_case {
+                        wildcard_match_case_sensitive(&item.file_name, &clause.raw_pattern)
+                    } else {
+                        wildcard_match_lower(lower_name, &clause.pattern)
+                    }
+                } else if eff_case {
                     item.file_name == clause.raw_pattern
                 } else {
                     lower_name == clause.pattern
                 }
             }
             SearchFilterType::WholeWord => {
-                match_whole_word(&item.file_name, &clause.raw_pattern, self.case_sensitive)
+                match_whole_word(&item.file_name, &clause.raw_pattern, eff_case)
             }
             SearchFilterType::StartsWith => {
-                if self.case_sensitive {
+                if eff_case {
                     item.file_name.starts_with(&clause.raw_pattern)
                 } else {
                     lower_name.starts_with(&clause.pattern)
                 }
             }
             SearchFilterType::EndsWith => {
-                match_ends_with(&item.file_name, lower_name, clause, self.case_sensitive)
+                match_ends_with(&item.file_name, lower_name, clause, eff_case)
             }
             SearchFilterType::Regex => {
                 if clause.regex_invalid {
@@ -656,7 +965,7 @@ impl SearchExpression {
                     || matches_pinyin_query(&item.file_name, &clause.pattern)
             }
             SearchFilterType::NoPinyin => {
-                match_text_pattern(clause, &item.file_name, lower_name, self.case_sensitive)
+                match_text_pattern(clause, &item.file_name, lower_name, eff_case)
             }
             SearchFilterType::Size => {
                 if item.is_directory {
@@ -705,10 +1014,11 @@ impl SearchExpression {
                 } else {
                     lower_name
                 };
-                if match_text_pattern(clause, target_raw, target_lower, self.case_sensitive) {
+                if match_text_pattern(clause, target_raw, target_lower, eff_case) {
                     return true;
                 }
                 if self.pinyin_enabled
+                    && clause.case_override != Some(true)
                     && !clause.match_full_path
                     && !clause.has_wildcard
                     && clause.pattern.is_ascii()
@@ -867,5 +1177,75 @@ mod tests {
         assert!(e_size.needs_metadata());
         assert!(e_size.matches_item(&small, Some('D')));
         assert!(!e_size.matches_item(&big, Some('D')));
+    }
+
+    #[test]
+    fn stacked_modifiers_all_aliases_and_zero_alloc_prefilter() {
+        let opts = SearchParseOptions::default();
+        let mut file_item = test_item(r"C:\Work\Alpha\my-engine.rs");
+        file_item.creation_time = 133_500_000_000_000_000;
+        file_item.last_write_time = 133_800_000_000_000_000;
+        let mut dir_item = test_item(r"C:\Work\Alpha\engine");
+        dir_item.is_directory = true;
+
+        // 1. 复合修饰符堆叠：case:path: / file:ww: / path:regex: / case:regex:
+        let e_cp = SearchExpression::parse(r"case:path:Work\Alpha", opts);
+        assert!(e_cp.matches_item(&file_item, Some('C')));
+        assert!(!SearchExpression::parse(r"case:path:work\alpha", opts).matches_item(&file_item, Some('C')));
+
+        let e_fww = SearchExpression::parse("file:ww:engine", opts);
+        assert!(e_fww.matches_item(&file_item, Some('C')));
+        assert!(!e_fww.matches_item(&dir_item, Some('C')));
+
+        let e_pr = SearchExpression::parse(r"path:regex:^C:\\Work\\Alpha", opts);
+        assert!(e_pr.matches_item(&file_item, Some('C')));
+
+        let e_cr = SearchExpression::parse("case:regex:Alpha", opts);
+        assert!(!e_cr.matches_item(&file_item, Some('C')));
+        assert!(SearchExpression::parse("case:path:regex:Alpha", opts).matches_item(&file_item, Some('C')));
+
+        // 2. nopath: / nocase: / nowfn: / noww: / nowildcards: / noregex: / child: / diacritics:
+        let path_opts = SearchParseOptions {
+            match_path: true,
+            case_sensitive: true,
+            ..opts
+        };
+        assert!(!SearchExpression::parse("nopath:Alpha", path_opts).matches_item(&file_item, Some('C')));
+        assert!(SearchExpression::parse("nocase:ENGINE", path_opts).matches_item(&file_item, Some('C')));
+        assert!(SearchExpression::parse("wfn:nowfn:engine", opts).matches_item(&file_item, Some('C')));
+        assert!(SearchExpression::parse("ww:noww:eng", opts).matches_item(&file_item, Some('C')));
+        assert!(!SearchExpression::parse("nowildcards:my-*.rs", opts).matches_item(&file_item, Some('C')));
+        assert!(SearchExpression::parse("diacritics:nodiacritics:ascii:noascii:utf8:engine", opts)
+            .matches_item(&file_item, Some('C')));
+        assert!(SearchExpression::parse("child:", opts).matches_item(&dir_item, Some('C')));
+        assert!(!SearchExpression::parse("child:", opts).matches_item(&file_item, Some('C')));
+        assert!(!SearchExpression::parse("noregex:regex:.*", opts).matches_item(&file_item, Some('C')));
+
+        // 3. 补齐过滤别名：length: / 文件名长度: / 路径深度: / 修改时间: / 创建时间:
+        assert!(SearchExpression::parse("length:12", opts).matches_item(&file_item, Some('C')));
+        assert!(SearchExpression::parse("文件名长度:10..15", opts).matches_item(&file_item, Some('C')));
+        assert!(SearchExpression::parse("路径深度:3", opts).matches_item(&file_item, Some('C')));
+        assert!(SearchExpression::parse("修改时间:>=2020-01-01", opts).matches_item(&file_item, Some('C')));
+        assert!(SearchExpression::parse("创建时间:>=2020-01-01", opts).matches_item(&file_item, Some('C')));
+
+        // 4. 零分配预筛无假阴性
+        assert!(e_fww.quick_prefilter_name_and_meta(
+            &file_item.file_name,
+            false,
+            file_item.file_size,
+            file_item.creation_time,
+            file_item.last_write_time,
+            Some('C'),
+            None,
+        ));
+        assert!(!e_fww.quick_prefilter_name_and_meta(
+            &dir_item.file_name,
+            true,
+            0,
+            0,
+            0,
+            Some('C'),
+            None,
+        ));
     }
 }

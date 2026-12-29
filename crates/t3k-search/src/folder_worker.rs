@@ -724,14 +724,23 @@ pub trait FolderIndexPipeSender: Send + Sync {
     fn send_request(&self, request: &Value) -> Result<Value, String>;
 }
 
+pub use crate::folder_monitor::{
+    DEFAULT_DELTA_DEBOUNCE_MS, FolderTreeState, push_chunked_delta_to_service,
+    scan_directory_records_safe,
+};
+use crate::folder_monitor::{DeviceChangeWatcher, FolderRuntime};
+
 /// 外部文件夹索引协调器（严格遵守 `DEMAND_START` 与 `SafePathProbe`）。
 pub struct UserFolderIndexWorker {
     active: Mutex<bool>,
     configs: Mutex<Vec<IndexedFolderConfig>>,
-    statuses: Mutex<HashMap<String, IndexedFolderStatus>>,
+    statuses: Arc<Mutex<HashMap<String, IndexedFolderStatus>>>,
     snapshot_dir: Mutex<Option<PathBuf>>,
     prober: Arc<dyn SearchSafePathProber>,
     pipe_sender: Mutex<Option<Arc<dyn FolderIndexPipeSender>>>,
+    runtimes: Arc<Mutex<HashMap<String, Arc<FolderRuntime>>>>,
+    device_watcher: Mutex<Option<DeviceChangeWatcher>>,
+    debounce_ms: u64,
 }
 
 impl Default for UserFolderIndexWorker {
@@ -749,10 +758,13 @@ impl UserFolderIndexWorker {
         Self {
             active: Mutex::new(false),
             configs: Mutex::new(Vec::new()),
-            statuses: Mutex::new(HashMap::new()),
+            statuses: Arc::new(Mutex::new(HashMap::new())),
             snapshot_dir: Mutex::new(None),
             prober,
             pipe_sender: Mutex::new(None),
+            runtimes: Arc::new(Mutex::new(HashMap::new())),
+            device_watcher: Mutex::new(None),
+            debounce_ms: DEFAULT_DELTA_DEBOUNCE_MS,
         }
     }
 
@@ -761,31 +773,102 @@ impl UserFolderIndexWorker {
         *slot = Some(dir);
     }
 
-    /// 更新受控目录配置（未激活时仅保存配置并更新只读状态，绝不触碰网络或拉起服务）。
+    pub fn snapshot_dir(&self) -> Option<PathBuf> {
+        self.snapshot_dir
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// 更新受控目录配置（未激活时仅保存配置并更新只读状态，绝不触碰网络或拉起服务；
+    /// 已激活时原地热更新/启停后台 `ReadDirectoryChangesW` 监听线程）。
     pub fn set_configs(&self, configs: Vec<IndexedFolderConfig>) {
-        let mut cfg_guard = self.configs.lock().unwrap_or_else(|e| e.into_inner());
-        let mut st_guard = self.statuses.lock().unwrap_or_else(|e| e.into_inner());
-        let mut valid_keys = HashSet::new();
-        for cfg in &configs {
-            if let Some(vk) = make_external_folder_volume_key(&cfg.path) {
-                valid_keys.insert(vk.clone());
-                let entry = st_guard.entry(vk.clone()).or_default();
-                entry.id = cfg.id.clone();
-                entry.volume_key = vk;
-                entry.path = cfg.path.clone();
-                entry.display_label = cfg.display_label.clone();
-                entry.remote_unc = cfg.remote_unc.clone();
-                entry.is_network_drive = cfg.is_network_drive;
-                entry.enabled = cfg.enabled;
-                entry.monitor_changes = cfg.monitor_changes;
-                entry.rescan_interval_minutes = cfg.rescan_interval_minutes;
-                if !cfg.enabled {
-                    entry.phase = "paused".to_string();
+        let mut next_by_key: HashMap<String, IndexedFolderConfig> = HashMap::new();
+        {
+            let mut cfg_guard = self.configs.lock().unwrap_or_else(|e| e.into_inner());
+            let mut st_guard = self.statuses.lock().unwrap_or_else(|e| e.into_inner());
+            let mut valid_keys = HashSet::new();
+            for cfg in &configs {
+                if let Some(vk) = make_external_folder_volume_key(&cfg.path) {
+                    valid_keys.insert(vk.clone());
+                    next_by_key.insert(vk.clone(), cfg.clone());
+                    let entry = st_guard.entry(vk.clone()).or_default();
+                    entry.id = cfg.id.clone();
+                    entry.volume_key = vk;
+                    entry.path = cfg.path.clone();
+                    entry.display_label = cfg.display_label.clone();
+                    entry.remote_unc = cfg.remote_unc.clone();
+                    entry.is_network_drive = cfg.is_network_drive;
+                    entry.enabled = cfg.enabled;
+                    entry.monitor_changes = cfg.monitor_changes;
+                    entry.rescan_interval_minutes = cfg.rescan_interval_minutes;
+                    if !cfg.enabled {
+                        entry.phase = "paused".to_string();
+                        entry.online = false;
+                    }
+                }
+            }
+            st_guard.retain(|k, _| valid_keys.contains(k));
+            *cfg_guard = configs;
+        }
+
+        if !self.is_active() {
+            return;
+        }
+        let sender_opt = self
+            .pipe_sender
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let snap_dir = self.snapshot_dir();
+        let mut to_stop: Vec<(String, String, Arc<FolderRuntime>)> = Vec::new();
+        {
+            let mut rts = self.runtimes.lock().unwrap_or_else(|e| e.into_inner());
+            let existing_keys: Vec<String> = rts.keys().cloned().collect();
+            for vk in existing_keys {
+                match next_by_key.get(&vk) {
+                    Some(next_cfg) if next_cfg.enabled => {
+                        if let Some(rt) = rts.get(&vk) {
+                            rt.update_config(next_cfg.clone());
+                        }
+                    }
+                    _ => {
+                        if let Some(rt) = rts.remove(&vk) {
+                            let fid = rt
+                                .config
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .id
+                                .clone();
+                            to_stop.push((vk, fid, rt));
+                        }
+                    }
+                }
+            }
+            if let Some(ref sender) = sender_opt {
+                for (vk, cfg) in next_by_key {
+                    if !cfg.enabled || rts.contains_key(&vk) {
+                        continue;
+                    }
+                    let rt = FolderRuntime::spawn(
+                        vk.clone(),
+                        cfg,
+                        Arc::clone(&self.statuses),
+                        snap_dir.clone(),
+                        Arc::clone(&self.prober),
+                        Arc::clone(sender),
+                        self.debounce_ms,
+                    );
+                    rts.insert(vk, rt);
                 }
             }
         }
-        st_guard.retain(|k, _| valid_keys.contains(k));
-        *cfg_guard = configs;
+        for (vk, fid, rt) in to_stop {
+            rt.stop_and_join();
+            if let Some(ref sender) = sender_opt {
+                let _ = sender.send_request(&build_folder_index_remove_payload(&vk, &fid));
+            }
+        }
     }
 
     pub fn get_configs(&self) -> Vec<IndexedFolderConfig> {
@@ -796,17 +879,119 @@ impl UserFolderIndexWorker {
         *self.active.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// 显式激活（仅允许在搜索服务已在线或用户显式触发同步时调用）。
+    /// 显式激活后台实时监控与定时重扫（仅允许在搜索服务已在线或用户显式触发同步时调用）。
     pub fn activate(&self, sender: Arc<dyn FolderIndexPipeSender>) {
         {
             let mut slot = self.pipe_sender.lock().unwrap_or_else(|e| e.into_inner());
-            *slot = Some(sender);
+            *slot = Some(Arc::clone(&sender));
         }
-        *self.active.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        let already_active = {
+            let mut act = self.active.lock().unwrap_or_else(|e| e.into_inner());
+            let prev = *act;
+            *act = true;
+            prev
+        };
+
+        // 启动隐藏 WM_DEVICECHANGE 设备插拔监听窗
+        {
+            let mut dw = self
+                .device_watcher
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if dw.is_none() {
+                let rts_weak = Arc::downgrade(&self.runtimes);
+                *dw = Some(DeviceChangeWatcher::start(Arc::new(move || {
+                    if let Some(rts) = rts_weak.upgrade() {
+                        let guard = rts.lock().unwrap_or_else(|e| e.into_inner());
+                        for rt in guard.values() {
+                            rt.device_changed_requested.store(true, std::sync::atomic::Ordering::Release);
+                            rt.signal_wake();
+                        }
+                    }
+                })));
+            }
+        }
+
+        let configs = self.get_configs();
+        let snap_dir = self.snapshot_dir();
+        let mut rts = self.runtimes.lock().unwrap_or_else(|e| e.into_inner());
+        for cfg in configs {
+            if !cfg.enabled {
+                continue;
+            }
+            let Some(vk) = make_external_folder_volume_key(&cfg.path) else {
+                continue;
+            };
+            if let Some(existing) = rts.get(&vk) {
+                if already_active {
+                    existing.signal_wake();
+                }
+            } else {
+                let rt = FolderRuntime::spawn(
+                    vk.clone(),
+                    cfg,
+                    Arc::clone(&self.statuses),
+                    snap_dir.clone(),
+                    Arc::clone(&self.prober),
+                    Arc::clone(&sender),
+                    self.debounce_ms,
+                );
+                rts.insert(vk, rt);
+            }
+        }
+    }
+
+    /// 触发指定目录（或全部目录）立即校准重扫。
+    pub fn trigger_sync_now(&self, folder_id_or_key: &str) -> bool {
+        if !self.is_active() {
+            return false;
+        }
+        let target = folder_id_or_key.trim();
+        let guard = self.runtimes.lock().unwrap_or_else(|e| e.into_inner());
+        let mut triggered = false;
+        for (vk, rt) in guard.iter() {
+            let cfg = rt.config.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            if target.is_empty()
+                || vk.eq_ignore_ascii_case(target)
+                || cfg.id == target
+                || cfg.path.eq_ignore_ascii_case(target)
+            {
+                rt.manual_sync_requested
+                    .store(true, std::sync::atomic::Ordering::Release);
+                rt.signal_wake();
+                triggered = true;
+            }
+        }
+        triggered
+    }
+
+    /// 通知全部后台监听线程检测到卷/设备变更（立即清零离线退避）。
+    pub fn notify_device_change(&self) {
+        let guard = self.runtimes.lock().unwrap_or_else(|e| e.into_inner());
+        for rt in guard.values() {
+            rt.device_changed_requested
+                .store(true, std::sync::atomic::Ordering::Release);
+            rt.signal_wake();
+        }
     }
 
     pub fn shutdown(&self) {
         *self.active.lock().unwrap_or_else(|e| e.into_inner()) = false;
+        if let Some(dw) = self
+            .device_watcher
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            dw.stop();
+        }
+        let drained: Vec<Arc<FolderRuntime>> = {
+            let mut rts = self.runtimes.lock().unwrap_or_else(|e| e.into_inner());
+            rts.drain().map(|(_, rt)| rt).collect()
+        };
+        for rt in drained {
+            rt.stop_and_join();
+        }
         let mut slot = self.pipe_sender.lock().unwrap_or_else(|e| e.into_inner());
         *slot = None;
     }
@@ -900,5 +1085,11 @@ impl UserFolderIndexWorker {
         let mut list: Vec<IndexedFolderStatus> = guard.values().cloned().collect();
         list.sort_by(|a, b| a.id.cmp(&b.id));
         list
+    }
+}
+
+impl Drop for UserFolderIndexWorker {
+    fn drop(&mut self) {
+        self.shutdown();
     }
 }

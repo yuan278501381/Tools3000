@@ -52,7 +52,7 @@ unsafe extern "system" fn console_ctrl_handler(ctrl_type: u32) -> BOOL {
             ShutdownHardWatchdog::global().arm("ConsoleCtrlShutdown");
             if let Some(st) = GLOBAL_RUNTIME.get() {
                 st.history_registry.flush_all();
-                let _ = st.save_current_snapshot();
+                let _ = st.persist_snapshot_if_needed(true, false);
                 st.request_shutdown();
             }
             BOOL::from(true)
@@ -60,7 +60,7 @@ unsafe extern "system" fn console_ctrl_handler(ctrl_type: u32) -> BOOL {
         CTRL_CLOSE_EVENT | CTRL_C_EVENT | CTRL_BREAK_EVENT => {
             if let Some(st) = GLOBAL_RUNTIME.get() {
                 st.history_registry.flush_all();
-                let _ = st.save_current_snapshot();
+                let _ = st.persist_snapshot_if_needed(true, false);
                 st.request_shutdown();
             }
             BOOL::from(true)
@@ -224,7 +224,7 @@ fn run_service_session(
     state.request_shutdown();
     daemons.shutdown_and_join();
     state.history_registry.flush_all();
-    let _ = state.save_current_snapshot();
+    let _ = state.persist_snapshot_if_needed(true, false);
     main_server.shutdown_and_join();
     if let Some(compat) = compat_server {
         compat.shutdown_and_join();

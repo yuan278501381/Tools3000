@@ -8,8 +8,8 @@
 //!   `t3k_ipc::SearchPipeClient` 按需唤醒。
 
 use std::collections::HashSet;
-use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
@@ -18,18 +18,23 @@ use t3k_extension_sdk::{
     ActivationPolicy, CompatDimension, ConfigSectionSpec, FaultDomain, FeatureModule, HotkeySpec,
     ModuleDescriptor, RpcRegistrationError, RpcRouter,
 };
-use t3k_ipc::{
-    SearchPipeClient, SearchPipeStatus, SearchPipeTransport, Win32SearchPipeTransport,
-};
+use t3k_ipc::{SearchPipeClient, SearchPipeStatus, Win32SearchPipeTransport};
 use t3k_logging::t3k_info;
+
+/// 本地应用与书签热刷新节流间隔（60s，对齐 `InstalledAppIndex::kAppRefreshThrottleMs`）。
+const LOCAL_CATALOG_REFRESH_THROTTLE_MS: u64 = 60_000;
+/// Everything IPC 兼容桥接单次查询最大返回条数上限（`max_results == 0` 表示不限，封顶 2000）。
+const EVERYTHING_IPC_MAX_RESULTS_CAP: usize = 2_000;
 
 /// 全局按需拉起搜索服务回调（仅在 `DEMAND_START` 守卫全部放行时由显式查询触发）。
 pub type SearchDemandStartHook = Arc<dyn Fn() -> bool + Send + Sync>;
 
 static GLOBAL_DEMAND_START_HOOK: OnceLock<Mutex<Option<SearchDemandStartHook>>> = OnceLock::new();
 
-/// 注册全局按需拉起搜索服务回调（供 P1 宿主在 `rpc_domains::search_shell` 绑定 `ResidentRole::SearchService`）。
+/// 注册全局按需拉起搜索服务回调（同时同步绑定到 `t3k_ipc::search_client`，供
+/// `Win32SearchPipeTransport::trigger_on_demand_start` 与 `t3k-search` 统一消费）。
 pub fn set_global_demand_start_hook(hook: SearchDemandStartHook) {
+    t3k_ipc::search_client::set_global_search_pipe_demand_start_hook(Arc::clone(&hook));
     let slot = GLOBAL_DEMAND_START_HOOK.get_or_init(|| Mutex::new(None));
     *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(hook);
 }
@@ -47,12 +52,7 @@ pub fn exchange_running_service_action(
     pipe_client: &SearchPipeClient,
     payload: &Value,
 ) -> Option<Value> {
-    let endpoint = pipe_client.resolve_active_endpoint(1)?;
-    let bytes = serde_json::to_vec(payload).ok()?;
-    let raw = Win32SearchPipeTransport
-        .exchange_frame(&endpoint.pipe_name, &bytes)
-        .ok()?;
-    serde_json::from_slice::<Value>(&raw).ok()
+    pipe_client.exchange_json_action(payload, false).ok()
 }
 
 fn exchange_service_action_with_demand(
@@ -60,38 +60,42 @@ fn exchange_service_action_with_demand(
     payload: &Value,
     allow_start: bool,
 ) -> Result<Value, String> {
-    let mut endpoint = pipe_client.resolve_active_endpoint(if allow_start { 40 } else { 1 });
-    if endpoint.is_none() && allow_start && try_invoke_demand_start_hook() {
+    if !allow_start {
+        return pipe_client.exchange_json_action(payload, false);
+    }
+    if pipe_client.resolve_active_endpoint(40).is_some() {
+        return pipe_client.exchange_json_action(payload, false);
+    }
+    // 先尝试全局按需启动钩子（生产路径），若未注册全局钩子则回退至 pipe_client 自身传输层钩子（测试/自定义传输）
+    let triggered = if try_invoke_demand_start_hook() {
+        true
+    } else {
+        pipe_client.trigger_on_demand_start()
+    };
+    if triggered {
         for _ in 0..10 {
-            endpoint = pipe_client.resolve_active_endpoint(40);
-            if endpoint.is_some() {
-                break;
+            if pipe_client.resolve_active_endpoint(40).is_some() {
+                return pipe_client.exchange_json_action(payload, false);
             }
             std::thread::sleep(std::time::Duration::from_millis(35));
         }
     }
-    let Some(ep) = endpoint else {
-        if allow_start {
-            return Ok(json!({
-                "success": true,
-                "available": false,
-                "status": "starting",
-                "initializing": true,
-                "results": [],
-            }));
-        }
-        return Err("search service not running".to_string());
-    };
-    let bytes = serde_json::to_vec(payload).map_err(|e| format!("serialize failed: {e}"))?;
-    let raw = Win32SearchPipeTransport.exchange_frame(&ep.pipe_name, &bytes)?;
-    serde_json::from_slice::<Value>(&raw).map_err(|e| format!("invalid service JSON: {e}"))
+    Ok(json!({
+        "success": true,
+        "available": false,
+        "status": "starting",
+        "initializing": true,
+        "results": [],
+    }))
 }
 
 use crate::catalog::{
-    RankingProfile, SearchCatalog, normalize_excluded_file_pattern_list_json,
-    normalize_excluded_path_list_json, normalize_format_list_json, normalize_home_section_order,
-    sanitize_pinned_categories_json, sanitize_pinned_items_json, search_bookmarks,
-    search_installed_apps, search_system_commands, should_mix_launcher_in_general_query,
+    DefaultSearchSafePathProber, RankingProfile, SearchCatalog,
+    annotate_pinned_items_missing_status_safe, default_frecency_storage_path,
+    normalize_excluded_file_pattern_list_json, normalize_excluded_path_list_json,
+    normalize_format_list_json, normalize_home_section_order, sanitize_pinned_categories_json,
+    sanitize_pinned_items_json, search_bookmarks_with_options, search_installed_apps,
+    search_system_commands, should_mix_launcher_in_general_query,
 };
 use crate::constants::{
     DEFAULT_SEARCH_HOTKEY, RPC_SEARCH_CANCEL, RPC_SEARCH_CLEAR_SEARCH_HISTORY,
@@ -106,18 +110,19 @@ use crate::constants::{
 };
 use crate::everything_ipc::{
     EverythingIpcBridge, EverythingIpcQuery, EverythingIpcQueryReply, EverythingIpcResultItem,
-    translate_external_query,
+    sort_result_items, translate_external_query,
 };
 use crate::folder_worker::{
-    ExternalFolderRecord, FolderIndexPipeSender, UserFolderIndexWorker,
-    parse_and_sanitize_indexed_folders_json,
+    ExternalFolderRecord, FolderIndexPipeSender, UserFolderIndexWorker, monotonic_tick_ms,
+    parse_and_sanitize_indexed_folders_json, scan_directory_records_safe,
 };
 use crate::query_utils::{
-    QueryPrefixKind, ResultTypeSyncState, normalize_default_search_category,
+    QueryPrefixKind, ResultTypeSyncState, ViewportFilterOptions, normalize_default_search_category,
     normalize_result_type_order, parse_quick_prefix, reconcile_search_result_type_settings,
     resolve_effective_default_pinned_search_id, resolve_viewport_filter_options,
     sanitize_pinned_searches_default,
 };
+use crate::scanner::{LocalCatalogScanOptions, normalize_scan_dir_list};
 use crate::startup_policy::{SearchLifecycleTrigger, evaluate_demand_start_guard};
 
 /// 搜索设置持久化回调（将变更写回 P1 `ConfigStore` `/search/*`）。
@@ -151,10 +156,32 @@ pub struct SearchSettingsSnapshot {
     pub web_search: Value,
     #[serde(default)]
     pub everything_ipc_compat: bool,
+    #[serde(default, alias = "excludedBookmarkBrowsers")]
+    pub bookmark_excluded_browsers: Vec<String>,
+    #[serde(default, alias = "excludedBookmarkFolders")]
+    pub bookmark_excluded_folders: Vec<String>,
+    #[serde(default, alias = "portableAppDirs")]
+    pub portable_dirs: Vec<String>,
+    #[serde(default)]
+    pub custom_shortcut_dirs: Vec<String>,
+    #[serde(default = "default_memory_mode")]
+    pub memory_mode: String,
 }
 
 fn default_folder_file_order() -> String {
     "folders_first".to_string()
+}
+
+fn default_memory_mode() -> String {
+    "idle_trim".to_string()
+}
+
+fn normalize_memory_mode(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "full_resident" | "fullresident" | "performance" => "full_resident",
+        "idle_stop" | "idlestop" | "low_memory" => "idle_stop",
+        _ => "idle_trim",
+    }
 }
 
 impl Default for SearchSettingsSnapshot {
@@ -185,8 +212,21 @@ impl Default for SearchSettingsSnapshot {
             pinned_categories: Value::Array(Vec::new()),
             web_search: json!({ "enabled": true, "showInResults": true }),
             everything_ipc_compat: false,
+            bookmark_excluded_browsers: Vec::new(),
+            bookmark_excluded_folders: Vec::new(),
+            portable_dirs: Vec::new(),
+            custom_shortcut_dirs: Vec::new(),
+            memory_mode: default_memory_mode(),
         }
     }
+}
+
+#[derive(Default)]
+struct LocalCatalogRefreshState {
+    last_refresh_tick_ms: u64,
+    in_flight: bool,
+    dirty: bool,
+    config_version: u64,
 }
 
 /// 搜索宿主功能模块。
@@ -199,7 +239,7 @@ pub struct SearchFeatureModule {
     next_query_id: Arc<AtomicU64>,
     everything_bridge: Arc<Mutex<EverythingIpcBridge>>,
     persist_hook: Arc<Mutex<Option<SearchSettingsPersistHook>>>,
-    local_scan_started: Arc<AtomicBool>,
+    local_scan_state: Arc<Mutex<LocalCatalogRefreshState>>,
 }
 
 impl Default for SearchFeatureModule {
@@ -230,8 +270,12 @@ impl SearchFeatureModule {
             force_portable,
             Arc::new(Win32SearchPipeTransport),
         ));
+        let mut cat = SearchCatalog::new();
+        if let Some(frec_path) = default_frecency_storage_path() {
+            cat.set_frecency_storage_path(frec_path);
+        }
         Self::with_components(
-            Arc::new(Mutex::new(SearchCatalog::new())),
+            Arc::new(Mutex::new(cat)),
             Arc::new(UserFolderIndexWorker::new()),
             pipe_client,
         )
@@ -251,7 +295,7 @@ impl SearchFeatureModule {
             next_query_id: Arc::new(AtomicU64::new(1)),
             everything_bridge: Arc::new(Mutex::new(EverythingIpcBridge::new())),
             persist_hook: Arc::new(Mutex::new(None)),
-            local_scan_started: Arc::new(AtomicBool::new(false)),
+            local_scan_state: Arc::new(Mutex::new(LocalCatalogRefreshState::default())),
         }
     }
 
@@ -260,9 +304,21 @@ impl SearchFeatureModule {
         *self.persist_hook.lock().unwrap_or_else(|e| e.into_inner()) = Some(hook);
     }
 
-    /// 在后台异步离线扫描一次本机开始菜单应用与 Chromium 浏览器书签（绝不阻塞启动，绝不唤醒搜索服务）。
+    /// 显式绑定启动器 Frecency 落盘路径（如 `<data_dir>/launcher_frecency.json`）。
+    pub fn set_frecency_storage_path(&self, path: PathBuf) {
+        let mut cat = self.catalog.lock().unwrap_or_else(|e| e.into_inner());
+        cat.set_frecency_storage_path(path);
+        cat.ensure_frecency_loaded();
+    }
+
+    /// 触发 60s 节流异步热刷新本机 6 源应用与 13 款浏览器书签（绝不阻塞启动，绝不唤醒搜索服务）。
     pub fn spawn_background_local_catalog_scan(&self) {
-        trigger_background_local_scan_once(&self.local_scan_started, &self.catalog);
+        trigger_background_local_scan_throttled(
+            &self.local_scan_state,
+            &self.settings,
+            &self.catalog,
+            false,
+        );
     }
 
     /// 运行时热更新 `SearchPipeClient` 端点身份（如写入 `pipe_token` / `client_sid`）。
@@ -302,80 +358,228 @@ impl SearchFeatureModule {
     }
 }
 
+/// 执行单次 Everything 1.4 兼容 IPC 查询（按需唤醒、支持 `max_results == 0` 不限封顶 2000、
+/// 透传 `case_sensitive`/`match_path`/`regex`/`whole_word`、排序并按 `offset` 分页）。
+pub fn execute_everything_ipc_query(
+    ipc_q: &EverythingIpcQuery,
+    pipe_client: &SearchPipeClient,
+    next_query_id: &AtomicU64,
+) -> EverythingIpcQueryReply {
+    let translated = translate_external_query(ipc_q);
+    if translated.query.trim().is_empty() {
+        return EverythingIpcQueryReply::default();
+    }
+    let guard = evaluate_demand_start_guard(
+        SearchLifecycleTrigger::ExternalEverythingQuery,
+        &translated.query,
+        false,
+        &ViewportFilterOptions::default(),
+        true,
+    );
+    let qid = next_query_id.fetch_add(1, Ordering::AcqRel);
+    let effective_max = if ipc_q.max_results == 0 {
+        EVERYTHING_IPC_MAX_RESULTS_CAP
+    } else {
+        (ipc_q.max_results as usize).min(EVERYTHING_IPC_MAX_RESULTS_CAP)
+    };
+    let offset = ipc_q.offset as usize;
+    let fetch_limit = if ipc_q.sort_type != 0 {
+        EVERYTHING_IPC_MAX_RESULTS_CAP
+    } else {
+        offset
+            .saturating_add(effective_max)
+            .clamp(1, EVERYTHING_IPC_MAX_RESULTS_CAP)
+    };
+
+    let svc_req = json!({
+        "action": "search",
+        "query": translated.query,
+        "queryId": qid,
+        "limit": fetch_limit,
+        "searchMode": "name",
+        "caseSensitive": translated.case_sensitive,
+        "matchPath": translated.match_path,
+        "regex": translated.regex,
+        "wholeWord": translated.whole_word,
+    });
+
+    let Ok(svc_resp) =
+        exchange_service_action_with_demand(pipe_client, &svc_req, guard.allow_start_service)
+    else {
+        return EverythingIpcQueryReply::default();
+    };
+
+    let mut all_items = Vec::new();
+    if let Some(arr) = svc_resp.get("results").and_then(Value::as_array) {
+        all_items.reserve(arr.len());
+        for entry in arr {
+            let full_path = entry
+                .get("path")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            if full_path.is_empty() {
+                continue;
+            }
+            let is_directory = entry
+                .get("isDirectory")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let (parent, split_name) = crate::everything_ipc::split_full_path(&full_path);
+            let fallback_name = entry
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let file_name = if split_name.is_empty() {
+                fallback_name
+            } else {
+                split_name
+            };
+            let attributes = entry
+                .get("attributes")
+                .and_then(Value::as_u64)
+                .map(|v| v as u32)
+                .unwrap_or(if is_directory { 0x10 } else { 0x80 });
+            all_items.push(EverythingIpcResultItem {
+                file_name,
+                path: parent,
+                full_path,
+                is_directory,
+                file_size: entry.get("size").and_then(Value::as_u64).unwrap_or(0),
+                date_created: entry
+                    .get("creationTime")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0),
+                date_modified: entry
+                    .get("lastWriteTime")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0),
+                date_accessed: entry
+                    .get("lastAccessTime")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0),
+                file_attributes: attributes,
+            });
+        }
+    }
+
+    if ipc_q.sort_type != 0 {
+        sort_result_items(&mut all_items, ipc_q.sort_type);
+    }
+
+    let mut total_folders = 0u32;
+    let mut total_files = 0u32;
+    for item in &all_items {
+        if item.is_directory {
+            total_folders += 1;
+        } else {
+            total_files += 1;
+        }
+    }
+    let total_items = all_items.len() as u32;
+    let paged: Vec<EverythingIpcResultItem> = all_items
+        .into_iter()
+        .skip(offset)
+        .take(effective_max)
+        .collect();
+
+    EverythingIpcQueryReply {
+        total_folders,
+        total_files,
+        total_items,
+        items: paged,
+    }
+}
+
 fn build_ipc_query_handler(
     pipe_client_slot: Arc<Mutex<Arc<SearchPipeClient>>>,
     next_query_id: Arc<AtomicU64>,
 ) -> crate::everything_ipc::QueryHandler {
     Arc::new(move |ipc_q: &EverythingIpcQuery| {
-        let translated = translate_external_query(ipc_q);
-        if translated.query.trim().is_empty() {
-            return EverythingIpcQueryReply::default();
-        }
-        let qid = next_query_id.fetch_add(1, Ordering::AcqRel);
-        let max_results = (ipc_q.max_results as usize).clamp(1, 2000);
         let pipe_client = Arc::clone(&pipe_client_slot.lock().unwrap_or_else(|e| e.into_inner()));
-        let resp = pipe_client.query_files(
-            &translated.query,
-            qid,
-            max_results,
-            false,
-            &[],
-            true,
-            true,
-            None,
-        );
-        let mut items = Vec::with_capacity(resp.items.len());
-        let mut total_folders = 0u32;
-        let mut total_files = 0u32;
-        for hit in resp.items {
-            if hit.is_directory {
-                total_folders += 1;
-            } else {
-                total_files += 1;
-            }
-            let (parent, name) = crate::everything_ipc::split_full_path(&hit.path);
-            let file_name = if name.is_empty() { hit.name } else { name };
-            items.push(EverythingIpcResultItem {
-                file_name,
-                path: parent,
-                full_path: hit.path,
-                is_directory: hit.is_directory,
-                file_size: hit.size,
-                date_created: 0,
-                date_modified: hit.last_write_time,
-                date_accessed: 0,
-                file_attributes: if hit.is_directory { 0x10 } else { 0x80 },
-            });
-        }
-        EverythingIpcQueryReply {
-            total_folders,
-            total_files,
-            total_items: items.len() as u32,
-            items,
-        }
+        execute_everything_ipc_query(ipc_q, &pipe_client, &next_query_id)
     })
 }
 
-fn trigger_background_local_scan_once(
-    started: &Arc<AtomicBool>,
+fn trigger_background_local_scan_throttled(
+    refresh_state: &Arc<Mutex<LocalCatalogRefreshState>>,
+    settings: &Arc<Mutex<SearchSettingsSnapshot>>,
     catalog: &Arc<Mutex<SearchCatalog>>,
+    force_dirty: bool,
 ) {
-    if started.swap(true, Ordering::AcqRel) {
-        return;
-    }
+    let now = monotonic_tick_ms();
+    let expected_ver = {
+        let mut st = refresh_state.lock().unwrap_or_else(|e| e.into_inner());
+        if force_dirty {
+            st.dirty = true;
+            st.config_version = st.config_version.wrapping_add(1);
+        }
+        let expired = st.last_refresh_tick_ms == 0
+            || now < st.last_refresh_tick_ms
+            || now.saturating_sub(st.last_refresh_tick_ms) >= LOCAL_CATALOG_REFRESH_THROTTLE_MS;
+        if st.in_flight || (!st.dirty && !expired) {
+            return;
+        }
+        st.in_flight = true;
+        st.dirty = false;
+        st.config_version
+    };
+
+    let scan_opts = {
+        let cfg = settings.lock().unwrap_or_else(|e| e.into_inner());
+        LocalCatalogScanOptions {
+            portable_dirs: cfg.portable_dirs.clone(),
+            custom_shortcut_dirs: cfg.custom_shortcut_dirs.clone(),
+        }
+    };
+
+    let state_bg = Arc::clone(refresh_state);
+    let settings_bg = Arc::clone(settings);
     let cat_bg = Arc::clone(catalog);
-    let _ = std::thread::Builder::new()
+    let spawn_res = std::thread::Builder::new()
         .name("t3k-search-local-scan".to_string())
         .spawn(move || {
-            let (apps, bookmarks) = crate::scanner::scan_local_catalog_snapshot();
-            let mut guard = cat_bg.lock().unwrap_or_else(|e| e.into_inner());
-            if guard.apps.is_empty() && !apps.is_empty() {
-                guard.apps = apps;
-            }
-            if guard.bookmarks.is_empty() && !bookmarks.is_empty() {
-                guard.bookmarks = bookmarks;
+            let (apps, bookmarks) = crate::scanner::scan_local_catalog_snapshot_with_options(&scan_opts);
+            let need_rerun = {
+                let mut st = state_bg.lock().unwrap_or_else(|e| e.into_inner());
+                let ver_matches = st.config_version == expected_ver;
+                if ver_matches {
+                    let mut guard = cat_bg.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.apps = apps;
+                    guard.bookmarks = bookmarks;
+                    st.last_refresh_tick_ms = monotonic_tick_ms();
+                }
+                st.in_flight = false;
+                st.dirty || !ver_matches
+            };
+            if need_rerun {
+                trigger_background_local_scan_throttled(&state_bg, &settings_bg, &cat_bg, false);
             }
         });
+    if spawn_res.is_err() {
+        let mut st = refresh_state.lock().unwrap_or_else(|e| e.into_inner());
+        st.in_flight = false;
+    }
+}
+
+fn sync_catalog_frecency_path_from_folder_worker(
+    catalog: &Arc<Mutex<SearchCatalog>>,
+    folder_worker: &Arc<UserFolderIndexWorker>,
+) {
+    if let Some(snap_dir) = folder_worker.snapshot_dir()
+        && let Some(data_dir) = snap_dir.parent()
+    {
+        let desired = data_dir.join("launcher_frecency.json");
+        let mut cat = catalog.lock().unwrap_or_else(|e| e.into_inner());
+        if cat.frecency_storage_path() != Some(desired.as_path()) {
+            cat.set_frecency_storage_path(desired);
+        }
+        cat.ensure_frecency_loaded();
+    } else {
+        let mut cat = catalog.lock().unwrap_or_else(|e| e.into_inner());
+        cat.ensure_frecency_loaded();
+    }
 }
 
 fn expand_common_env_vars(raw: &str) -> String {
@@ -428,10 +632,11 @@ fn query_local_prefix_hits(
             true,
             cfg.pinyin_enabled,
         ),
-        QueryPrefixKind::Bookmark => search_bookmarks(
+        QueryPrefixKind::Bookmark => search_bookmarks_with_options(
             &cat.bookmarks,
             &parsed.clean_query,
             limit,
+            true,
             Some(&cat.bookmark_filter),
             cfg.pinyin_enabled,
         ),
@@ -477,52 +682,28 @@ impl FolderIndexPipeSender for RunningPipeFolderSender {
 }
 
 fn scan_directory_records_for_folder_sync(root: &Path, max_records: usize) -> Vec<ExternalFolderRecord> {
+    scan_directory_records_safe(root, &DefaultSearchSafePathProber, max_records, None)
+        .unwrap_or_default()
+}
+
+fn parse_string_list_value(raw: &Value) -> Vec<String> {
     let mut out = Vec::new();
-    let mut stack: Vec<(std::path::PathBuf, u64)> = vec![(root.to_path_buf(), 0)];
-    let mut next_id: u64 = 1;
-    while let Some((dir, parent_id)) = stack.pop() {
-        if out.len() >= max_records {
-            break;
+    let mut seen = HashSet::new();
+    let mut push = |s: &str| {
+        let t = s.trim();
+        if !t.is_empty() && seen.insert(t.to_ascii_lowercase()) {
+            out.push(t.to_string());
         }
-        let Ok(rd) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for ent in rd.flatten() {
-            if out.len() >= max_records {
-                break;
+    };
+    if let Some(arr) = raw.as_array() {
+        for v in arr {
+            if let Some(s) = v.as_str() {
+                push(s);
             }
-            let Ok(ft) = ent.file_type() else {
-                continue;
-            };
-            if ft.is_symlink() {
-                continue;
-            }
-            let is_dir = ft.is_dir();
-            let name = ent.file_name().to_string_lossy().to_string();
-            if name.is_empty() {
-                continue;
-            }
-            let meta = ent.metadata().ok();
-            let size = if is_dir {
-                0
-            } else {
-                meta.as_ref().map(|m| m.len()).unwrap_or(0)
-            };
-            let id = next_id;
-            next_id += 1;
-            out.push(ExternalFolderRecord {
-                id,
-                parent_id,
-                file_name: name,
-                is_directory: is_dir,
-                attributes: if is_dir { 0x10 } else { 0x80 },
-                file_size: size,
-                creation_time: 0,
-                last_write_time: 0,
-            });
-            if is_dir {
-                stack.push((ent.path(), id));
-            }
+        }
+    } else if let Some(s) = raw.as_str() {
+        for part in s.split([';', '\r', '\n']) {
+            push(part);
         }
     }
     out
@@ -537,6 +718,7 @@ fn apply_settings_update(
     pipe_client_slot: &Arc<Mutex<Arc<SearchPipeClient>>>,
     next_query_id: &Arc<AtomicU64>,
     persist_hook: &Arc<Mutex<Option<SearchSettingsPersistHook>>>,
+    local_scan_state: &Arc<Mutex<LocalCatalogRefreshState>>,
     params: &Value,
 ) -> Value {
     let Some(obj) = params.as_object() else {
@@ -635,6 +817,45 @@ fn apply_settings_update(
     if let Some(v) = obj.get("pinnedCategories") {
         cfg.pinned_categories = sanitize_pinned_categories_json(v);
     }
+    let mut scan_dirs_changed = false;
+    if let Some(v) = obj
+        .get("bookmarkExcludedBrowsers")
+        .or_else(|| obj.get("excludedBookmarkBrowsers"))
+    {
+        let list = parse_string_list_value(v);
+        cfg.bookmark_excluded_browsers = list.clone();
+        let mut cat = catalog.lock().unwrap_or_else(|e| e.into_inner());
+        cat.bookmark_filter.excluded_browsers = list;
+    }
+    if let Some(v) = obj
+        .get("bookmarkExcludedFolders")
+        .or_else(|| obj.get("excludedBookmarkFolders"))
+    {
+        let list = parse_string_list_value(v);
+        cfg.bookmark_excluded_folders = list.clone();
+        let mut cat = catalog.lock().unwrap_or_else(|e| e.into_inner());
+        cat.bookmark_filter.excluded_folders = list;
+    }
+    if let Some(v) = obj
+        .get("portableDirs")
+        .or_else(|| obj.get("portableAppDirs"))
+    {
+        let list = normalize_scan_dir_list(&parse_string_list_value(v), 32);
+        if cfg.portable_dirs != list {
+            cfg.portable_dirs = list;
+            scan_dirs_changed = true;
+        }
+    }
+    if let Some(v) = obj.get("customShortcutDirs") {
+        let list = normalize_scan_dir_list(&parse_string_list_value(v), 32);
+        if cfg.custom_shortcut_dirs != list {
+            cfg.custom_shortcut_dirs = list;
+            scan_dirs_changed = true;
+        }
+    }
+    if let Some(v) = obj.get("memoryMode").and_then(Value::as_str) {
+        cfg.memory_mode = normalize_memory_mode(v).to_string();
+    }
     if let Some(v) = obj.get("indexedFolders") {
         let parsed = parse_and_sanitize_indexed_folders_json(v);
         folder_worker.set_configs(parsed);
@@ -674,6 +895,10 @@ fn apply_settings_update(
 
     if let Some(hook) = persist_hook.lock().unwrap_or_else(|e| e.into_inner()).clone() {
         hook(&cfg_snapshot);
+    }
+
+    if scan_dirs_changed {
+        trigger_background_local_scan_throttled(local_scan_state, settings_arc, catalog, true);
     }
 
     // 严守 DEMAND_START：仅当搜索服务已在线时热推送排除盘符与内存策略，绝不主动拉起服务
@@ -828,9 +1053,30 @@ impl FeatureModule for SearchFeatureModule {
 
                 let qid = qid_gen.fetch_add(1, Ordering::AcqRel);
                 let only_folders = parsed.kind == QueryPrefixKind::FolderOnly;
-                let pipe_snap = Arc::clone(&pipe.lock().unwrap_or_else(|e| e.into_inner()));
-                if guard.allow_start_service && pipe_snap.resolve_active_endpoint(20).is_none() {
-                    let _ = try_invoke_demand_start_hook();
+                let mut pipe_snap = Arc::clone(&pipe.lock().unwrap_or_else(|e| e.into_inner()));
+                let mut allow_transport_start = guard.allow_start_service;
+                if guard.allow_start_service && pipe_snap.resolve_active_endpoint(20).is_none()
+                    && try_invoke_demand_start_hook()
+                {
+                    allow_transport_start = false;
+                    let mut ready = false;
+                    for _ in 0..8 {
+                        pipe_snap = Arc::clone(&pipe.lock().unwrap_or_else(|e| e.into_inner()));
+                        if pipe_snap.resolve_active_endpoint(35).is_some() {
+                            ready = true;
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(35));
+                    }
+                    if !ready {
+                        return Ok(json!({
+                            "status": "starting",
+                            "available": false,
+                            "serviceTriggered": true,
+                            "queryId": qid,
+                            "results": local_hits,
+                        }));
+                    }
                 }
                 let resp = pipe_snap.query_files(
                     raw_query,
@@ -839,7 +1085,7 @@ impl FeatureModule for SearchFeatureModule {
                     only_folders,
                     &[],
                     explicit_user,
-                    guard.allow_start_service,
+                    allow_transport_start,
                     None,
                 );
                 let mut combined = local_hits;
@@ -903,11 +1149,13 @@ impl FeatureModule for SearchFeatureModule {
         {
             let settings = Arc::clone(&self.settings);
             let catalog = Arc::clone(&self.catalog);
+            let fw = Arc::clone(&self.folder_worker);
             let pipe = Arc::clone(&self.pipe_client);
-            let local_scan = Arc::clone(&self.local_scan_started);
+            let local_scan = Arc::clone(&self.local_scan_state);
             router.register_fn(SEARCH_MODULE_ID, RPC_SEARCH_OPEN_VIEWPORT, move |req| {
                 let started = std::time::Instant::now();
-                trigger_background_local_scan_once(&local_scan, &catalog);
+                sync_catalog_frecency_path_from_folder_worker(&catalog, &fw);
+                trigger_background_local_scan_throttled(&local_scan, &settings, &catalog, false);
                 let raw_query = req
                     .payload
                     .get("query")
@@ -1153,9 +1401,52 @@ impl FeatureModule for SearchFeatureModule {
         // 5. search.getSettings / updateSettings / saveSettings
         {
             let settings = Arc::clone(&self.settings);
+            let cat = Arc::clone(&self.catalog);
             router.register_fn(SEARCH_MODULE_ID, RPC_SEARCH_GET_SETTINGS, move |_req| {
                 let snap = settings.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                Ok(serde_json::to_value(&snap).unwrap_or_else(|_| json!({})))
+                let annotated_pinned = annotate_pinned_items_missing_status_safe(
+                    snap.pinned_items.clone(),
+                    &DefaultSearchSafePathProber,
+                );
+                let discovered_browsers: Vec<Value> = cat
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .discovered_browsers_summary()
+                    .into_iter()
+                    .map(|(browser, count)| json!({ "browser": browser, "count": count }))
+                    .collect();
+                let mut val = serde_json::to_value(&snap).unwrap_or_else(|_| json!({}));
+                if let Some(obj) = val.as_object_mut() {
+                    obj.insert("pinnedItems".to_string(), annotated_pinned);
+                    obj.insert(
+                        "bookmarkExcludedBrowsers".to_string(),
+                        json!(snap.bookmark_excluded_browsers),
+                    );
+                    obj.insert(
+                        "excludedBookmarkBrowsers".to_string(),
+                        json!(snap.bookmark_excluded_browsers),
+                    );
+                    obj.insert(
+                        "bookmarkExcludedFolders".to_string(),
+                        json!(snap.bookmark_excluded_folders),
+                    );
+                    obj.insert(
+                        "excludedBookmarkFolders".to_string(),
+                        json!(snap.bookmark_excluded_folders),
+                    );
+                    obj.insert("portableDirs".to_string(), json!(snap.portable_dirs));
+                    obj.insert("portableAppDirs".to_string(), json!(snap.portable_dirs));
+                    obj.insert(
+                        "customShortcutDirs".to_string(),
+                        json!(snap.custom_shortcut_dirs),
+                    );
+                    obj.insert("memoryMode".to_string(), json!(snap.memory_mode));
+                    obj.insert(
+                        "discoveredBookmarkBrowsers".to_string(),
+                        Value::Array(discovered_browsers),
+                    );
+                }
+                Ok(val)
             })?;
         }
         for method in [RPC_SEARCH_UPDATE_SETTINGS, RPC_SEARCH_SAVE_SETTINGS] {
@@ -1166,6 +1457,7 @@ impl FeatureModule for SearchFeatureModule {
             let pipe = Arc::clone(&self.pipe_client);
             let qid = Arc::clone(&self.next_query_id);
             let persist = Arc::clone(&self.persist_hook);
+            let scan_state = Arc::clone(&self.local_scan_state);
             router.register_fn(SEARCH_MODULE_ID, method, move |req| {
                 Ok(apply_settings_update(
                     &settings,
@@ -1175,6 +1467,7 @@ impl FeatureModule for SearchFeatureModule {
                     &pipe,
                     &qid,
                     &persist,
+                    &scan_state,
                     &req.payload,
                 ))
             })?;
@@ -1183,6 +1476,7 @@ impl FeatureModule for SearchFeatureModule {
         // 6. search.recordRun / recordSearch / history CRUD
         {
             let cat = Arc::clone(&self.catalog);
+            let fw = Arc::clone(&self.folder_worker);
             let pipe = Arc::clone(&self.pipe_client);
             router.register_fn(SEARCH_MODULE_ID, RPC_SEARCH_RECORD_RUN, move |req| {
                 if let Some(key) = req
@@ -1190,6 +1484,7 @@ impl FeatureModule for SearchFeatureModule {
                     .as_str()
                     .or_else(|| req.payload.get("path").and_then(Value::as_str))
                 {
+                    sync_catalog_frecency_path_from_folder_worker(&cat, &fw);
                     let now_ms = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .map(|d| d.as_millis() as i64)
@@ -1331,12 +1626,44 @@ impl FeatureModule for SearchFeatureModule {
                     .and_then(Value::as_str)
                     .map(str::trim)
                     .filter(|s| !s.is_empty());
-                let pipe_snap = Arc::clone(&pipe.lock().unwrap_or_else(|e| e.into_inner()));
-                if !pipe_snap.is_service_running_now(1) {
+                let mut pipe_snap = Arc::clone(&pipe.lock().unwrap_or_else(|e| e.into_inner()));
+                let mut running = pipe_snap.is_service_running_now(1);
+                let mut service_start_triggered = false;
+
+                // 严格按 ExplicitUserFolderSync 守卫显式唤醒服务（严守其余冷路径 DEMAND_START 红线）
+                if !running {
+                    let guard = evaluate_demand_start_guard(
+                        SearchLifecycleTrigger::ExplicitUserFolderSync,
+                        "",
+                        false,
+                        &ViewportFilterOptions::default(),
+                        true,
+                    );
+                    if guard.allow_start_service {
+                        service_start_triggered = if try_invoke_demand_start_hook() {
+                            true
+                        } else {
+                            pipe_snap.trigger_on_demand_start()
+                        };
+                        if service_start_triggered {
+                            for _ in 0..20 {
+                                pipe_snap = Arc::clone(&pipe.lock().unwrap_or_else(|e| e.into_inner()));
+                                if pipe_snap.is_service_running_now(40) {
+                                    running = true;
+                                    break;
+                                }
+                                std::thread::sleep(std::time::Duration::from_millis(50));
+                            }
+                        }
+                    }
+                }
+
+                if !running {
                     return Ok(json!({
                         "success": true,
                         "active": fw.is_active(),
                         "serviceRunning": false,
+                        "serviceStartTriggered": service_start_triggered,
                         "synced": 0,
                         "folders": fw.get_statuses(),
                     }));
@@ -1369,10 +1696,12 @@ impl FeatureModule for SearchFeatureModule {
                         synced += 1;
                     }
                 }
+                let _ = fw.trigger_sync_now(target_id.unwrap_or(""));
                 Ok(json!({
                     "success": true,
                     "active": fw.is_active(),
                     "serviceRunning": true,
+                    "serviceStartTriggered": service_start_triggered,
                     "synced": synced,
                     "folders": fw.get_statuses(),
                 }))
@@ -1423,10 +1752,16 @@ impl FeatureModule for SearchFeatureModule {
             )?;
         }
 
-        // 8. 窗口显隐与取消（绝不触发服务拉起）
-        router.register_fn(SEARCH_MODULE_ID, RPC_SEARCH_WINDOW_SHOWN, move |_req| {
-            Ok(json!({ "success": true, "serviceStarted": false }))
-        })?;
+        // 8. 窗口显隐与取消（绝不触发服务拉起；窗口展示仅做离线 60s 节流本地目录热刷新）
+        {
+            let settings = Arc::clone(&self.settings);
+            let catalog = Arc::clone(&self.catalog);
+            let local_scan = Arc::clone(&self.local_scan_state);
+            router.register_fn(SEARCH_MODULE_ID, RPC_SEARCH_WINDOW_SHOWN, move |_req| {
+                trigger_background_local_scan_throttled(&local_scan, &settings, &catalog, false);
+                Ok(json!({ "success": true, "serviceStarted": false }))
+            })?;
+        }
         {
             let pipe = Arc::clone(&self.pipe_client);
             router.register_fn(SEARCH_MODULE_ID, RPC_SEARCH_WINDOW_HIDDEN, move |_req| {

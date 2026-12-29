@@ -27,10 +27,10 @@ pub const WINDOWS_IFILTER_EXTENSIONS: [&str; 15] = [
 /// 额外归入高危重型调度档位的二进制/富文本扩展名。
 pub const EXTRA_HIGH_RISK_HEAVY_EXTENSIONS: [&str; 2] = ["xlsb", "rtf"];
 
-/// 纯内存 ZipXml 流式可高频取消的现代文档扩展名。
-pub const PURE_MEMORY_ZIP_XML_EXTENSIONS: [&str; 14] = [
+/// 纯内存 ZipXml 流式可高频取消的现代文档扩展名（含 `.ofd`/`.xps`/`.cdr`）。
+pub const PURE_MEMORY_ZIP_XML_EXTENSIONS: [&str; 17] = [
     "docx", "docm", "dotx", "xlsx", "xlsm", "xltx", "pptx", "pptm", "potx", "odt", "ods", "odp",
-    "epub", "xmind",
+    "epub", "xmind", "ofd", "xps", "cdr",
 ];
 
 /// 其余重型二进制/矢量/版式文档扩展名。

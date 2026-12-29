@@ -5,15 +5,13 @@
 //! - 内置 FNV-1a 64-bit + IEEE CRC32 双重载荷校验和；
 //! - 强绑定主库 `(baseline_timestamp, baseline_file_size_bytes)`，任意损坏/截断/错配静默拒载。
 
-use std::fs::{self, File};
-use std::io::Write;
+use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use windows::Win32::Storage::FileSystem::{MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW};
-use windows::core::PCWSTR;
-
+use crate::index::mft_usn::VolumeIndex;
 use crate::index::store::{FileIndexStore, FileRecordInit};
-use crate::win_utils::{current_epoch_ms, path_to_wide_null};
+use crate::win_utils::{atomic_write_bytes_safe, current_epoch_ms, path_contains_reparse_point};
 
 pub const DELTA_MAGIC_V1: u64 = 0x3130_4C44_5953_4145; // "EASYDL01"
 pub const DELTA_VERSION_V1: u32 = 1;
@@ -222,6 +220,27 @@ pub fn resolve_delta_sidecar_path(db_path: &Path) -> PathBuf {
     PathBuf::from(os)
 }
 
+/// 查询当前 `.delta` 侧车文件字节大小（不存在或异常返回 0）。
+pub fn delta_sidecar_size_bytes(db_path: &Path) -> u64 {
+    let p = resolve_delta_sidecar_path(db_path);
+    fs::metadata(&p).map(|m| if m.is_file() { m.len() } else { 0 }).unwrap_or(0)
+}
+
+/// 安全移除过期或损坏的 `.delta` 侧车文件（防重解析点穿越）。
+pub fn remove_delta_sidecar(db_path: &Path) -> bool {
+    if db_path.as_os_str().is_empty() {
+        return false;
+    }
+    let sidecar_path = resolve_delta_sidecar_path(db_path);
+    if path_contains_reparse_point(&sidecar_path) {
+        return false;
+    }
+    if !sidecar_path.exists() {
+        return false;
+    }
+    fs::remove_file(&sidecar_path).is_ok()
+}
+
 pub const fn validate_delta_header_against_baseline(
     header: &DeltaHeaderV1,
     expected_baseline_timestamp: u64,
@@ -279,6 +298,134 @@ pub struct LoadedDeltaSidecar {
     pub volumes: Vec<LoadedDeltaVolume>,
 }
 
+fn encode_single_volume_delta(
+    drive_letter: Option<char>,
+    volume_serial: u32,
+    usn_journal_id: u64,
+    last_usn: u64,
+    store: &FileIndexStore,
+    data_offset: u64,
+) -> (DeltaVolumeEntryV1, Vec<u8>) {
+    let mut live_buf: Vec<u8> = Vec::new();
+    let mut del_frns: Vec<u64> = Vec::new();
+    let mut live_count: u32 = 0;
+
+    store.for_each_delta_change(
+        |rec, name, file_size, creation_time, last_write_time| {
+            let is_ascii = name.is_ascii();
+            let mut flags = 0u8;
+            if rec.is_directory() {
+                flags |= DELTA_FLAG_DIRECTORY;
+            }
+            if is_ascii {
+                flags |= DELTA_FLAG_ASCII_NAME;
+            }
+            if rec.is_metadata_hydrated() {
+                flags |= DELTA_FLAG_METADATA_HYDRATED;
+            }
+
+            if is_ascii {
+                let bytes = name.as_bytes();
+                let clamped = bytes.len().min(MAX_DELTA_NAME_CHARS_V1 as usize);
+                let pod = DeltaRecordPodV1 {
+                    frn: rec.frn,
+                    parent_frn: rec.parent_frn,
+                    file_size,
+                    creation_time,
+                    last_write_time,
+                    attributes: rec.unpack_attributes(),
+                    name_char_count: clamped as u16,
+                    flags,
+                    reserved: 0,
+                };
+                live_buf.extend_from_slice(&pod.to_le_bytes());
+                live_buf.extend_from_slice(&bytes[..clamped]);
+            } else {
+                let units: Vec<u16> = name.encode_utf16().collect();
+                let clamped = units.len().min(MAX_DELTA_NAME_CHARS_V1 as usize);
+                let pod = DeltaRecordPodV1 {
+                    frn: rec.frn,
+                    parent_frn: rec.parent_frn,
+                    file_size,
+                    creation_time,
+                    last_write_time,
+                    attributes: rec.unpack_attributes(),
+                    name_char_count: clamped as u16,
+                    flags,
+                    reserved: 0,
+                };
+                live_buf.extend_from_slice(&pod.to_le_bytes());
+                for &u in &units[..clamped] {
+                    live_buf.extend_from_slice(&u.to_le_bytes());
+                }
+            }
+            live_count = live_count.saturating_add(1);
+        },
+        |frn| {
+            del_frns.push(frn);
+        },
+    );
+
+    for frn in &del_frns {
+        live_buf.extend_from_slice(&frn.to_le_bytes());
+    }
+
+    let entry = DeltaVolumeEntryV1 {
+        drive_letter: drive_letter
+            .map(|c| c.to_ascii_uppercase() as u16)
+            .unwrap_or(0),
+        reserved1: 0,
+        volume_serial,
+        usn_journal_id,
+        last_usn,
+        live_record_count: live_count,
+        deleted_frn_count: del_frns.len() as u32,
+        data_offset,
+        data_bytes: live_buf.len() as u64,
+    };
+    (entry, live_buf)
+}
+
+fn finalize_delta_sidecar_bytes(
+    baseline_timestamp: u64,
+    baseline_file_size_bytes: u64,
+    dir_entries: &[DeltaVolumeEntryV1],
+    vol_payloads: &[Vec<u8>],
+    total_payload_bytes: u64,
+) -> Result<Vec<u8>, String> {
+    if total_payload_bytes.saturating_add(64) > MAX_DELTA_SIDECAR_FILE_BYTES_V1 {
+        return Err("delta sidecar exceeds maximum size limit".to_string());
+    }
+    let mut payload = Vec::with_capacity(total_payload_bytes as usize);
+    for d in dir_entries {
+        payload.extend_from_slice(&d.to_le_bytes());
+    }
+    for vp in vol_payloads {
+        payload.extend_from_slice(vp);
+    }
+
+    let mut hasher = DeltaPayloadHasher::new();
+    hasher.update(&payload);
+
+    let header = DeltaHeaderV1 {
+        magic: DELTA_MAGIC_V1,
+        version: DELTA_VERSION_V1,
+        volume_count: dir_entries.len() as u32,
+        baseline_timestamp,
+        baseline_file_size_bytes,
+        saved_timestamp: current_epoch_ms().max(1),
+        payload_bytes: payload.len() as u64,
+        payload_fnv64: hasher.finish_fnv64(),
+        payload_crc32: hasher.finish_crc32(),
+        flags: 0,
+    };
+
+    let mut full = Vec::with_capacity(64 + payload.len());
+    full.extend_from_slice(&header.to_le_bytes());
+    full.extend_from_slice(&payload);
+    Ok(full)
+}
+
 /// 序列化为 `EASYDL01` 二进制载荷。
 pub fn encode_delta_sidecar_bytes(
     baseline_timestamp: u64,
@@ -297,114 +444,26 @@ pub fn encode_delta_sidecar_bytes(
     let mut data_cursor = (volumes.len() as u64) * 48;
 
     for v in volumes {
-        let mut live_buf: Vec<u8> = Vec::new();
-        let mut del_frns: Vec<u64> = Vec::new();
-        let mut live_count: u32 = 0;
-
-        v.store.for_each_delta_change(
-            |rec, name, file_size, creation_time, last_write_time| {
-                let is_ascii = name.is_ascii();
-                let mut flags = 0u8;
-                if rec.is_directory() {
-                    flags |= DELTA_FLAG_DIRECTORY;
-                }
-                if is_ascii {
-                    flags |= DELTA_FLAG_ASCII_NAME;
-                }
-                if rec.is_metadata_hydrated() {
-                    flags |= DELTA_FLAG_METADATA_HYDRATED;
-                }
-
-                if is_ascii {
-                    let bytes = name.as_bytes();
-                    let clamped = bytes.len().min(MAX_DELTA_NAME_CHARS_V1 as usize);
-                    let pod = DeltaRecordPodV1 {
-                        frn: rec.frn,
-                        parent_frn: rec.parent_frn,
-                        file_size,
-                        creation_time,
-                        last_write_time,
-                        attributes: rec.unpack_attributes(),
-                        name_char_count: clamped as u16,
-                        flags,
-                        reserved: 0,
-                    };
-                    live_buf.extend_from_slice(&pod.to_le_bytes());
-                    live_buf.extend_from_slice(&bytes[..clamped]);
-                } else {
-                    let units: Vec<u16> = name.encode_utf16().collect();
-                    let clamped = units.len().min(MAX_DELTA_NAME_CHARS_V1 as usize);
-                    let pod = DeltaRecordPodV1 {
-                        frn: rec.frn,
-                        parent_frn: rec.parent_frn,
-                        file_size,
-                        creation_time,
-                        last_write_time,
-                        attributes: rec.unpack_attributes(),
-                        name_char_count: clamped as u16,
-                        flags,
-                        reserved: 0,
-                    };
-                    live_buf.extend_from_slice(&pod.to_le_bytes());
-                    for &u in &units[..clamped] {
-                        live_buf.extend_from_slice(&u.to_le_bytes());
-                    }
-                }
-                live_count = live_count.saturating_add(1);
-            },
-            |frn| {
-                del_frns.push(frn);
-            },
+        let (entry, live_buf) = encode_single_volume_delta(
+            v.drive_letter,
+            v.volume_serial,
+            v.usn_journal_id,
+            v.last_usn,
+            v.store,
+            data_cursor,
         );
-
-        for frn in &del_frns {
-            live_buf.extend_from_slice(&frn.to_le_bytes());
-        }
-
-        let entry = DeltaVolumeEntryV1 {
-            drive_letter: v.drive_letter.map(|c| c.to_ascii_uppercase() as u16).unwrap_or(0),
-            reserved1: 0,
-            volume_serial: v.volume_serial,
-            usn_journal_id: v.usn_journal_id,
-            last_usn: v.last_usn,
-            live_record_count: live_count,
-            deleted_frn_count: del_frns.len() as u32,
-            data_offset: data_cursor,
-            data_bytes: live_buf.len() as u64,
-        };
         data_cursor += live_buf.len() as u64;
         dir_entries.push(entry);
         vol_payloads.push(live_buf);
     }
 
-    let mut payload = Vec::with_capacity(data_cursor as usize);
-    for d in &dir_entries {
-        payload.extend_from_slice(&d.to_le_bytes());
-    }
-    for vp in &vol_payloads {
-        payload.extend_from_slice(vp);
-    }
-
-    let mut hasher = DeltaPayloadHasher::new();
-    hasher.update(&payload);
-
-    let header = DeltaHeaderV1 {
-        magic: DELTA_MAGIC_V1,
-        version: DELTA_VERSION_V1,
-        volume_count: volumes.len() as u32,
+    finalize_delta_sidecar_bytes(
         baseline_timestamp,
         baseline_file_size_bytes,
-        saved_timestamp: current_epoch_ms().max(1),
-        payload_bytes: payload.len() as u64,
-        payload_fnv64: hasher.finish_fnv64(),
-        payload_crc32: hasher.finish_crc32(),
-        flags: 0,
-    };
-
-    let mut full = Vec::with_capacity(64 + payload.len());
-    full.extend_from_slice(&header.to_le_bytes());
-    full.extend_from_slice(&payload);
-    Ok(full)
+        &dir_entries,
+        &vol_payloads,
+        data_cursor,
+    )
 }
 
 /// 原子落盘 `EASYDL01` 侧车文件。
@@ -416,35 +475,55 @@ pub fn save_delta_sidecar(
 ) -> Result<PathBuf, String> {
     let sidecar_path = resolve_delta_sidecar_path(db_path);
     let raw = encode_delta_sidecar_bytes(baseline_timestamp, baseline_file_size_bytes, volumes)?;
-    let pid = std::process::id();
-    let tmp_path = sidecar_path.with_file_name(format!(
-        "{}.tmp.{pid}",
-        sidecar_path.file_name().and_then(|s| s.to_str()).unwrap_or("Tools3000.db.delta")
-    ));
-    let write_res = (|| -> std::io::Result<()> {
-        let mut f = File::create(&tmp_path)?;
-        f.write_all(&raw)?;
-        f.sync_all()?;
-        Ok(())
-    })();
-    if let Err(e) = write_res {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(format!("write delta sidecar tmp failed: {e}"));
-    }
-    let wide_tmp = path_to_wide_null(&tmp_path);
-    let wide_dst = path_to_wide_null(&sidecar_path);
-    let moved = unsafe {
-        MoveFileExW(
-            PCWSTR(wide_tmp.as_ptr()),
-            PCWSTR(wide_dst.as_ptr()),
-            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-        )
-    };
-    if let Err(e) = moved {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(format!("atomic replace delta sidecar failed: {e}"));
-    }
+    atomic_write_bytes_safe(&sidecar_path, &raw)?;
     Ok(sidecar_path)
+}
+
+/// 零克隆逐卷只读导出并原子落盘 `EASYDL01` 侧车文件（单次仅持有一卷短暂读锁）。
+pub fn save_delta_sidecar_from_volumes(
+    db_path: &Path,
+    baseline_timestamp: u64,
+    baseline_file_size_bytes: u64,
+    volumes: &[Arc<VolumeIndex>],
+) -> Result<(PathBuf, u64), String> {
+    if volumes.is_empty() || volumes.len() > MAX_DELTA_VOLUMES_V1 as usize {
+        return Err("invalid delta volume count".to_string());
+    }
+    if baseline_timestamp == 0 || baseline_file_size_bytes == 0 {
+        return Err("missing baseline identity for delta sidecar".to_string());
+    }
+
+    let mut dir_entries = Vec::with_capacity(volumes.len());
+    let mut vol_payloads: Vec<Vec<u8>> = Vec::with_capacity(volumes.len());
+    let mut data_cursor = (volumes.len() as u64) * 48;
+
+    for vol in volumes {
+        let (entry, live_buf) = vol.with_store_read(|store| {
+            encode_single_volume_delta(
+                vol.desc.drive_letter,
+                vol.desc.volume_serial,
+                vol.usn_journal_id(),
+                vol.current_usn(),
+                store,
+                data_cursor,
+            )
+        });
+        data_cursor += live_buf.len() as u64;
+        dir_entries.push(entry);
+        vol_payloads.push(live_buf);
+    }
+
+    let raw = finalize_delta_sidecar_bytes(
+        baseline_timestamp,
+        baseline_file_size_bytes,
+        &dir_entries,
+        &vol_payloads,
+        data_cursor,
+    )?;
+    let written = raw.len() as u64;
+    let sidecar_path = resolve_delta_sidecar_path(db_path);
+    atomic_write_bytes_safe(&sidecar_path, &raw)?;
+    Ok((sidecar_path, written))
 }
 
 /// 严格校验并解码 `EASYDL01` 二进制侧车（校验基线指纹 + FNV-1a 64 + IEEE CRC32）。
@@ -566,13 +645,20 @@ pub fn parse_delta_sidecar_bytes(
     Ok(LoadedDeltaSidecar { header, volumes })
 }
 
-/// 从磁盘加载并校验 `EASYDL01` 侧车文件。
+/// 从磁盘加载并校验 `EASYDL01` 侧车文件（含防重解析点与文件上限校验）。
 pub fn load_delta_sidecar(
     db_path: &Path,
     expected_baseline_timestamp: u64,
     expected_baseline_file_size_bytes: u64,
 ) -> Result<LoadedDeltaSidecar, String> {
     let sidecar_path = resolve_delta_sidecar_path(db_path);
+    if path_contains_reparse_point(&sidecar_path) {
+        return Err("refusing to read delta sidecar through reparse point".to_string());
+    }
+    let meta = fs::metadata(&sidecar_path).map_err(|e| format!("stat delta sidecar failed: {e}"))?;
+    if !meta.is_file() || meta.len() < 64 || meta.len() > MAX_DELTA_SIDECAR_FILE_BYTES_V1 {
+        return Err("delta sidecar file size out of range".to_string());
+    }
     let raw = fs::read(&sidecar_path).map_err(|e| format!("read delta sidecar failed: {e}"))?;
     parse_delta_sidecar_bytes(&raw, expected_baseline_timestamp, expected_baseline_file_size_bytes)
 }

@@ -1,18 +1,31 @@
 //! Win32 公共薄封装与跨架构基础工具（x64 & ARM64 安全，零 Emoji）。
 
 use std::ffi::OsStr;
+use std::fs::{self, File};
+use std::io::Write;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, HLOCAL, LocalFree};
 use windows::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS,
-    FILE_ATTRIBUTE_RECALL_ON_OPEN, FILE_ATTRIBUTE_REPARSE_POINT, GetFileAttributesW,
-    INVALID_FILE_ATTRIBUTES,
+    CreateFileW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_OFFLINE,
+    FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_RECALL_ON_OPEN,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    GetFileAttributesW, INVALID_FILE_ATTRIBUTES, MOVEFILE_REPLACE_EXISTING,
+    MOVEFILE_WRITE_THROUGH, MoveFileExW, OPEN_EXISTING,
 };
-use windows::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX};
-use windows::Win32::System::SystemInformation::GetTickCount64;
+use windows::Win32::System::IO::DeviceIoControl;
+use windows::Win32::System::Ioctl::{
+    DEVICE_SEEK_PENALTY_DESCRIPTOR, DEVICE_TRIM_DESCRIPTOR, IOCTL_STORAGE_GET_DEVICE_NUMBER,
+    IOCTL_STORAGE_QUERY_PROPERTY, PropertyStandardQuery, STORAGE_DEVICE_NUMBER,
+    STORAGE_PROPERTY_QUERY, StorageDeviceSeekPenaltyProperty, StorageDeviceTrimProperty,
+};
+use windows::Win32::System::ProcessStatus::{
+    K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
+};
+use windows::Win32::System::SystemInformation::{GetSystemWindowsDirectoryW, GetTickCount64};
 use windows::Win32::System::Threading::GetCurrentProcess;
 use windows::core::{PCWSTR, PWSTR};
 
@@ -269,4 +282,238 @@ pub fn normalize_path_key(raw: &str) -> String {
 /// 标准化用户 SID 字符串（去空白并转为大写，作为多用户分桶键）。
 pub fn normalize_sid_key(sid: &str) -> String {
     sid.trim().to_ascii_uppercase()
+}
+
+static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// 防重解析点 + 临时文件落盘 + `sync_all` + `MoveFileExW` 原子替换写出文件。
+pub fn atomic_write_bytes_safe(path: &Path, data: &[u8]) -> Result<(), String> {
+    if path.as_os_str().is_empty() {
+        return Err("target path is empty".to_string());
+    }
+    if path_contains_reparse_point(path) {
+        return Err("refusing atomic write through reparse point".to_string());
+    }
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+        && !ensure_directory_safe_no_reparse(parent)
+    {
+        return Err("failed to ensure safe parent directory".to_string());
+    }
+
+    let pid = std::process::id();
+    let seq = ATOMIC_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let base_name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("t3k_file");
+    let tmp_path = path.with_file_name(format!("{base_name}.tmp.{pid}.{seq}"));
+
+    let write_res = (|| -> std::io::Result<()> {
+        let mut f = File::create(&tmp_path)?;
+        f.write_all(data)?;
+        f.flush()?;
+        f.sync_all()?;
+        Ok(())
+    })();
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("write temp file failed: {e}"));
+    }
+
+    let wide_tmp = path_to_wide_null(&tmp_path);
+    let wide_dst = path_to_wide_null(path);
+    // SAFETY: wide_tmp / wide_dst 均为 NUL 终止 UTF-16 路径。
+    let moved = unsafe {
+        MoveFileExW(
+            PCWSTR(wide_tmp.as_ptr()),
+            PCWSTR(wide_dst.as_ptr()),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    };
+    if let Err(e) = moved {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("atomic MoveFileExW failed: {e}"));
+    }
+    Ok(())
+}
+
+fn query_handle_seek_penalty(handle: HANDLE) -> Option<bool> {
+    let query = STORAGE_PROPERTY_QUERY {
+        PropertyId: StorageDeviceSeekPenaltyProperty,
+        QueryType: PropertyStandardQuery,
+        AdditionalParameters: [0],
+    };
+    let mut desc = DEVICE_SEEK_PENALTY_DESCRIPTOR::default();
+    let mut bytes_ret: u32 = 0;
+    // SAFETY: query 与 desc 均指向有效栈内存且长度与类型精确匹配。
+    let ok = unsafe {
+        DeviceIoControl(
+            handle,
+            IOCTL_STORAGE_QUERY_PROPERTY,
+            Some((&query as *const STORAGE_PROPERTY_QUERY).cast()),
+            std::mem::size_of::<STORAGE_PROPERTY_QUERY>() as u32,
+            Some((&mut desc as *mut DEVICE_SEEK_PENALTY_DESCRIPTOR).cast()),
+            std::mem::size_of::<DEVICE_SEEK_PENALTY_DESCRIPTOR>() as u32,
+            Some(&mut bytes_ret),
+            None,
+        )
+    }
+    .is_ok();
+    if ok && (bytes_ret as usize) >= std::mem::size_of::<DEVICE_SEEK_PENALTY_DESCRIPTOR>() {
+        Some(desc.IncursSeekPenalty != 0)
+    } else {
+        None
+    }
+}
+
+fn query_handle_trim_rotational_fallback(handle: HANDLE) -> Option<bool> {
+    let query = STORAGE_PROPERTY_QUERY {
+        PropertyId: StorageDeviceTrimProperty,
+        QueryType: PropertyStandardQuery,
+        AdditionalParameters: [0],
+    };
+    let mut desc = DEVICE_TRIM_DESCRIPTOR::default();
+    let mut bytes_ret: u32 = 0;
+    // SAFETY: query 与 desc 均指向有效栈内存且长度与类型精确匹配。
+    let ok = unsafe {
+        DeviceIoControl(
+            handle,
+            IOCTL_STORAGE_QUERY_PROPERTY,
+            Some((&query as *const STORAGE_PROPERTY_QUERY).cast()),
+            std::mem::size_of::<STORAGE_PROPERTY_QUERY>() as u32,
+            Some((&mut desc as *mut DEVICE_TRIM_DESCRIPTOR).cast()),
+            std::mem::size_of::<DEVICE_TRIM_DESCRIPTOR>() as u32,
+            Some(&mut bytes_ret),
+            None,
+        )
+    }
+    .is_ok();
+    if ok && (bytes_ret as usize) >= std::mem::size_of::<DEVICE_TRIM_DESCRIPTOR>() {
+        Some(desc.TrimEnabled == 0)
+    } else {
+        None
+    }
+}
+
+/// 通过 `IOCTL_STORAGE_QUERY_PROPERTY` (`StorageDeviceSeekPenaltyProperty` + TRIM 兜底 + 物理盘兜底)
+/// 探测卷或设备路径底层介质是否为机械旋转硬盘（0 权限查询，非管理员亦可用）。
+pub fn detect_volume_rotational_disk(device_path: &str) -> bool {
+    if device_path.is_empty() {
+        return false;
+    }
+    let wide = to_wide_null(device_path);
+    // SAFETY: wide 为 NUL 终止设备路径（如 `\\.\C:` 或 `\\?\Volume{...}`），0 访问权限仅查询元数据。
+    let Ok(raw) = (unsafe {
+        CreateFileW(
+            PCWSTR(wide.as_ptr()),
+            0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAGS_AND_ATTRIBUTES(0),
+            None,
+        )
+    }) else {
+        return false;
+    };
+    let Some(vol_handle) = OwnedHandle::new(raw) else {
+        return false;
+    };
+
+    if let Some(rot) = query_handle_seek_penalty(vol_handle.raw()) {
+        return rot;
+    }
+    if let Some(rot) = query_handle_trim_rotational_fallback(vol_handle.raw()) {
+        return rot;
+    }
+
+    // 二级物理盘兜底：查询卷所属物理盘号再向 `\\.\PhysicalDriveN` 询问寻道惩罚/TRIM
+    let mut dev_num = STORAGE_DEVICE_NUMBER::default();
+    let mut bytes_ret: u32 = 0;
+    // SAFETY: dev_num 有效可写，长度精确匹配。
+    let got_dev = unsafe {
+        DeviceIoControl(
+            vol_handle.raw(),
+            IOCTL_STORAGE_GET_DEVICE_NUMBER,
+            None,
+            0,
+            Some((&mut dev_num as *mut STORAGE_DEVICE_NUMBER).cast()),
+            std::mem::size_of::<STORAGE_DEVICE_NUMBER>() as u32,
+            Some(&mut bytes_ret),
+            None,
+        )
+    }
+    .is_ok();
+    drop(vol_handle);
+
+    if got_dev && (bytes_ret as usize) >= std::mem::size_of::<STORAGE_DEVICE_NUMBER>() {
+        let phys_path = format!(r"\\.\PhysicalDrive{}", dev_num.DeviceNumber);
+        let wide_phys = to_wide_null(&phys_path);
+        // SAFETY: wide_phys 为 NUL 终止物理盘设备路径。
+        if let Ok(phys_raw) = (unsafe {
+            CreateFileW(
+                PCWSTR(wide_phys.as_ptr()),
+                0,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                None,
+                OPEN_EXISTING,
+                FILE_FLAGS_AND_ATTRIBUTES(0),
+                None,
+            )
+        }) && let Some(phys_handle) = OwnedHandle::new(phys_raw)
+        {
+            if let Some(rot) = query_handle_seek_penalty(phys_handle.raw()) {
+                return rot;
+            }
+            if let Some(rot) = query_handle_trim_rotational_fallback(phys_handle.raw()) {
+                return rot;
+            }
+        }
+    }
+    false
+}
+
+/// 探测指定盘符（如 `'C'`）是否位于机械旋转硬盘。
+pub fn detect_drive_rotational_disk(drive_letter: char) -> bool {
+    if !drive_letter.is_ascii_alphabetic() {
+        return false;
+    }
+    let dev = format!(r"\\.\{}:", drive_letter.to_ascii_uppercase());
+    detect_volume_rotational_disk(&dev)
+}
+
+/// 探测系统分页盘（Windows 系统盘）或数据库所在盘是否位于机械旋转硬盘。
+pub fn detect_system_or_db_on_rotational_hdd(db_path: Option<&Path>) -> bool {
+    let mut win_dir = [0u16; 260];
+    // SAFETY: win_dir 为有效栈缓冲。
+    let len = unsafe { GetSystemWindowsDirectoryW(Some(&mut win_dir)) } as usize;
+    let sys_drive = if len >= 2 && win_dir[1] == b':' as u16 && win_dir[0] <= 0x7F {
+        (win_dir[0] as u8 as char).to_ascii_uppercase()
+    } else {
+        'C'
+    };
+
+    let db_drive = db_path
+        .and_then(|p| p.to_str())
+        .and_then(|s| {
+            let trimmed = s.strip_prefix(r"\\?\").unwrap_or(s);
+            let b = trimmed.as_bytes();
+            if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+                Some((b[0] as char).to_ascii_uppercase())
+            } else {
+                None
+            }
+        })
+        .unwrap_or(sys_drive);
+
+    let sys_hdd = detect_drive_rotational_disk(sys_drive);
+    if sys_hdd {
+        return true;
+    }
+    if db_drive != sys_drive {
+        detect_drive_rotational_disk(db_drive)
+    } else {
+        false
+    }
 }

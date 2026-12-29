@@ -11,8 +11,8 @@ use windows::Win32::System::Time::{SystemTimeToFileTime, TzSpecificLocalTimeToSy
 use crate::index::exclude_store::wildcard_match_lower;
 use crate::ipc::protocol::MAX_REGEX_CHARACTERS;
 use crate::query::expression::{
-    CATEGORY_MACROS, CategoryMacroSpec, SearchClause, SearchDuplicateMode, SearchFilterType,
-    SearchParseOptions, SizeOp,
+    CATEGORY_MACROS, CategoryMacroSpec, ClauseScopeFilter, SearchClause, SearchDuplicateMode,
+    SearchFilterType, SearchParseOptions, SizeOp,
 };
 use crate::win_utils::{ONE_DAY_FILETIME, filetime_to_u64, fold_path_char_lower};
 
@@ -612,6 +612,164 @@ pub(crate) fn parse_single_token(raw_tok: &RawToken, options: SearchParseOptions
         return clause;
     }
 
+    // 对照 `main:src/service/SearchExpression.cpp:786-825`：
+    // 最多 16 轮多修饰符循环剥离，支持 `case:path:` / `file:ww:` / `path:regex:` 等任意组合堆叠。
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum ModPath {
+        Default,
+        ForcePath,
+        ForceNoPath,
+    }
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum ModGran {
+        Default,
+        Exact,
+        WholeWord,
+        StartsWith,
+        EndsWith,
+    }
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum ModScope {
+        Default,
+        FileOnly,
+        FolderOnly,
+        Parent,
+        Child,
+    }
+
+    let mut mod_path = ModPath::Default;
+    let mut mod_gran = ModGran::Default;
+    let mut mod_scope = ModScope::Default;
+    let mut mod_case: Option<bool> = None;
+    let mut mod_no_wildcards = false;
+    let mut mod_no_regex = false;
+    let mut mod_stripped_any = false;
+
+    for _ in 0..16 {
+        if token.is_empty() {
+            break;
+        }
+        let tb = token.as_bytes();
+        if token.starts_with('"')
+            || is_drive_path_prefix(&token)
+            || token.starts_with(r"\\")
+            || token.starts_with("//")
+            || (tb.len() == 2 && tb[0].is_ascii_alphabetic() && tb[1] == b':')
+        {
+            break;
+        }
+
+        let mut consumed: Option<&str> = None;
+        if let Some(r) = strip_prefix_ignore_ascii_case(&token, "path:")
+            .or_else(|| strip_prefix_ignore_ascii_case(&token, "路径:"))
+        {
+            mod_path = ModPath::ForcePath;
+            consumed = Some(r);
+        } else if let Some(r) = strip_prefix_ignore_ascii_case(&token, "nopath:") {
+            mod_path = ModPath::ForceNoPath;
+            consumed = Some(r);
+        } else if let Some(r) = strip_prefix_ignore_ascii_case(&token, "case:")
+            .or_else(|| strip_prefix_ignore_ascii_case(&token, "cs:"))
+        {
+            mod_case = Some(true);
+            consumed = Some(r);
+        } else if let Some(r) = strip_prefix_ignore_ascii_case(&token, "nocase:") {
+            mod_case = Some(false);
+            consumed = Some(r);
+        } else if let Some(r) = strip_prefix_ignore_ascii_case(&token, "wildcards:") {
+            mod_no_wildcards = false;
+            consumed = Some(r);
+        } else if let Some(r) = strip_prefix_ignore_ascii_case(&token, "nowildcards:") {
+            mod_no_wildcards = true;
+            consumed = Some(r);
+        } else if let Some(r) = strip_prefix_ignore_ascii_case(&token, "exact:")
+            .or_else(|| strip_prefix_ignore_ascii_case(&token, "wfn:"))
+            .or_else(|| strip_prefix_ignore_ascii_case(&token, "wholefilename:"))
+        {
+            mod_gran = ModGran::Exact;
+            consumed = Some(r);
+        } else if let Some(r) = strip_prefix_ignore_ascii_case(&token, "nowfn:")
+            .or_else(|| strip_prefix_ignore_ascii_case(&token, "nowholefilename:"))
+        {
+            mod_gran = ModGran::Default;
+            consumed = Some(r);
+        } else if let Some(r) = strip_prefix_ignore_ascii_case(&token, "ww:")
+            .or_else(|| strip_prefix_ignore_ascii_case(&token, "wholeword:"))
+        {
+            mod_gran = ModGran::WholeWord;
+            consumed = Some(r);
+        } else if let Some(r) = strip_prefix_ignore_ascii_case(&token, "noww:")
+            .or_else(|| strip_prefix_ignore_ascii_case(&token, "nowholeword:"))
+        {
+            mod_gran = ModGran::Default;
+            consumed = Some(r);
+        } else if let Some(r) = strip_prefix_ignore_ascii_case(&token, "startwith:")
+            .or_else(|| strip_prefix_ignore_ascii_case(&token, "startswith:"))
+        {
+            mod_gran = ModGran::StartsWith;
+            consumed = Some(r);
+        } else if let Some(r) = strip_prefix_ignore_ascii_case(&token, "endwith:")
+            .or_else(|| strip_prefix_ignore_ascii_case(&token, "endswith:"))
+        {
+            mod_gran = ModGran::EndsWith;
+            consumed = Some(r);
+        } else if let Some(r) = strip_prefix_ignore_ascii_case(&token, "infolder:")
+            .or_else(|| strip_prefix_ignore_ascii_case(&token, "nosubfolders:"))
+            .or_else(|| strip_prefix_ignore_ascii_case(&token, "parent:"))
+            .or_else(|| strip_prefix_ignore_ascii_case(&token, "p:"))
+        {
+            mod_scope = ModScope::Parent;
+            consumed = Some(r);
+        } else if let Some(r) = strip_prefix_ignore_ascii_case(&token, "child:") {
+            mod_scope = ModScope::Child;
+            consumed = Some(r);
+        } else if let Some(r) = strip_prefix_ignore_ascii_case(&token, "file:")
+            .or_else(|| strip_prefix_ignore_ascii_case(&token, "files:"))
+            .or_else(|| strip_prefix_ignore_ascii_case(&token, "文件:"))
+        {
+            mod_scope = ModScope::FileOnly;
+            consumed = Some(r);
+        } else if let Some(r) = strip_prefix_ignore_ascii_case(&token, "folder:")
+            .or_else(|| strip_prefix_ignore_ascii_case(&token, "folders:"))
+            .or_else(|| strip_prefix_ignore_ascii_case(&token, "dir:"))
+            .or_else(|| strip_prefix_ignore_ascii_case(&token, "文件夹:"))
+            .or_else(|| strip_prefix_ignore_ascii_case(&token, "目录:"))
+        {
+            mod_scope = ModScope::FolderOnly;
+            consumed = Some(r);
+        } else if let Some(r) = strip_prefix_ignore_ascii_case(&token, "noregex:") {
+            mod_no_regex = true;
+            consumed = Some(r);
+        } else if let Some(r) = strip_prefix_ignore_ascii_case(&token, "diacritics:")
+            .or_else(|| strip_prefix_ignore_ascii_case(&token, "nodiacritics:"))
+            .or_else(|| strip_prefix_ignore_ascii_case(&token, "ascii:"))
+            .or_else(|| strip_prefix_ignore_ascii_case(&token, "noascii:"))
+            .or_else(|| strip_prefix_ignore_ascii_case(&token, "utf8:"))
+        {
+            consumed = Some(r);
+        }
+
+        if let Some(rest) = consumed {
+            token = normalize_fullwidth_colon(rest);
+            mod_stripped_any = true;
+        } else {
+            break;
+        }
+    }
+
+    // 透传已剥离修饰符到子句元数据（无论后续走过滤器分支还是普通文本分支均保留叠加语义）
+    clause.case_override = mod_case;
+    clause.scope_filter = match mod_scope {
+        ModScope::FileOnly => ClauseScopeFilter::FilesOnly,
+        ModScope::FolderOnly => ClauseScopeFilter::FoldersOnly,
+        _ => ClauseScopeFilter::Any,
+    };
+    if mod_path == ModPath::ForcePath {
+        clause.match_full_path = true;
+    } else if mod_path == ModPath::ForceNoPath {
+        clause.no_path_override = true;
+    }
+
     if let Some(spec) = match_category_macro(&token) {
         clause.filter_type = SearchFilterType::Extension;
         clause.ext_list = spec.extensions.iter().map(|s| (*s).to_string()).collect();
@@ -631,8 +789,9 @@ pub(crate) fn parse_single_token(raw_tok: &RawToken, options: SearchParseOptions
         return clause;
     }
 
-    if let Some(rest) = strip_prefix_ignore_ascii_case(&token, "regex:")
-        .or_else(|| strip_prefix_ignore_ascii_case(&token, "r:"))
+    if !mod_no_regex
+        && let Some(rest) = strip_prefix_ignore_ascii_case(&token, "regex:")
+            .or_else(|| strip_prefix_ignore_ascii_case(&token, "r:"))
     {
         let pat = strip_outer_quotes(rest).to_string();
         clause.filter_type = SearchFilterType::Regex;
@@ -643,7 +802,8 @@ pub(crate) fn parse_single_token(raw_tok: &RawToken, options: SearchParseOptions
             return clause;
         }
         let pat_u16: Vec<u16> = pat.encode_utf16().collect();
-        match LinearUtf16Regex::compile(&pat_u16, options.case_sensitive) {
+        let regex_case = mod_case.unwrap_or(options.case_sensitive);
+        match LinearUtf16Regex::compile(&pat_u16, regex_case) {
             Ok(compiled) => {
                 clause.linear_regex = Some(Arc::new(compiled));
                 clause.regex_invalid = false;
@@ -672,101 +832,7 @@ pub(crate) fn parse_single_token(raw_tok: &RawToken, options: SearchParseOptions
     {
         let trimmed = rest.trim();
         clause.filter_type = SearchFilterType::Content;
-        finalize_literal(&mut clause, trimmed, false);
-        return clause;
-    }
-
-    if let Some(rest) = strip_prefix_ignore_ascii_case(&token, "file:")
-        .or_else(|| strip_prefix_ignore_ascii_case(&token, "files:"))
-        .or_else(|| strip_prefix_ignore_ascii_case(&token, "文件:"))
-    {
-        clause.filter_type = SearchFilterType::FileOnly;
-        let cleaned = strip_outer_quotes(rest).replace('/', "\\");
-        finalize_literal(&mut clause, &cleaned, false);
-        return clause;
-    }
-
-    if let Some(rest) = strip_prefix_ignore_ascii_case(&token, "folder:")
-        .or_else(|| strip_prefix_ignore_ascii_case(&token, "folders:"))
-        .or_else(|| strip_prefix_ignore_ascii_case(&token, "dir:"))
-        .or_else(|| strip_prefix_ignore_ascii_case(&token, "文件夹:"))
-        .or_else(|| strip_prefix_ignore_ascii_case(&token, "目录:"))
-    {
-        clause.filter_type = SearchFilterType::FolderOnly;
-        let cleaned = strip_outer_quotes(rest).replace('/', "\\");
-        finalize_literal(&mut clause, &cleaned, false);
-        return clause;
-    }
-
-    if let Some(rest) = strip_prefix_ignore_ascii_case(&token, "path:")
-        .or_else(|| strip_prefix_ignore_ascii_case(&token, "路径:"))
-    {
-        clause.filter_type = SearchFilterType::Path;
-        clause.match_full_path = true;
-        let cleaned = strip_outer_quotes(rest).replace('/', "\\");
-        finalize_literal(&mut clause, &cleaned, false);
-        return clause;
-    }
-
-    if let Some(rest) = strip_prefix_ignore_ascii_case(&token, "parent:")
-        .or_else(|| strip_prefix_ignore_ascii_case(&token, "p:"))
-        .or_else(|| strip_prefix_ignore_ascii_case(&token, "infolder:"))
-        .or_else(|| strip_prefix_ignore_ascii_case(&token, "nosubfolders:"))
-    {
-        clause.filter_type = SearchFilterType::Parent;
-        clause.match_full_path = true;
-        let cleaned = strip_outer_quotes(rest)
-            .replace('/', "\\")
-            .trim_end_matches('\\')
-            .to_string();
-        if cleaned.len() == 2
-            && cleaned.as_bytes()[0].is_ascii_alphabetic()
-            && cleaned.as_bytes()[1] == b':'
-        {
-            clause.parent_drive_root_only = true;
-        }
-        finalize_literal(&mut clause, &cleaned, true);
-        return clause;
-    }
-
-    if let Some(rest) = strip_prefix_ignore_ascii_case(&token, "exact:")
-        .or_else(|| strip_prefix_ignore_ascii_case(&token, "wfn:"))
-        .or_else(|| strip_prefix_ignore_ascii_case(&token, "wholefilename:"))
-    {
-        clause.filter_type = SearchFilterType::Exact;
-        finalize_literal(&mut clause, strip_outer_quotes(rest), false);
-        return clause;
-    }
-
-    if let Some(rest) = strip_prefix_ignore_ascii_case(&token, "ww:")
-        .or_else(|| strip_prefix_ignore_ascii_case(&token, "wholeword:"))
-    {
-        clause.filter_type = SearchFilterType::WholeWord;
-        finalize_literal(&mut clause, strip_outer_quotes(rest), true);
-        return clause;
-    }
-
-    if let Some(rest) = strip_prefix_ignore_ascii_case(&token, "startwith:")
-        .or_else(|| strip_prefix_ignore_ascii_case(&token, "startswith:"))
-    {
-        clause.filter_type = SearchFilterType::StartsWith;
-        finalize_literal(&mut clause, strip_outer_quotes(rest), true);
-        return clause;
-    }
-
-    if let Some(rest) = strip_prefix_ignore_ascii_case(&token, "endwith:")
-        .or_else(|| strip_prefix_ignore_ascii_case(&token, "endswith:"))
-    {
-        clause.filter_type = SearchFilterType::EndsWith;
-        finalize_literal(&mut clause, strip_outer_quotes(rest), true);
-        return clause;
-    }
-
-    if let Some(rest) = strip_prefix_ignore_ascii_case(&token, "case:")
-        .or_else(|| strip_prefix_ignore_ascii_case(&token, "cs:"))
-    {
-        clause.filter_type = SearchFilterType::CaseSensitive;
-        finalize_literal(&mut clause, strip_outer_quotes(rest), false);
+        finalize_literal(&mut clause, trimmed, mod_no_wildcards);
         return clause;
     }
 
@@ -780,7 +846,7 @@ pub(crate) fn parse_single_token(raw_tok: &RawToken, options: SearchParseOptions
 
     if let Some(rest) = strip_prefix_ignore_ascii_case(&token, "nopy:") {
         clause.filter_type = SearchFilterType::NoPinyin;
-        finalize_literal(&mut clause, strip_outer_quotes(rest), false);
+        finalize_literal(&mut clause, strip_outer_quotes(rest), mod_no_wildcards);
         return clause;
     }
 
@@ -797,16 +863,26 @@ pub(crate) fn parse_single_token(raw_tok: &RawToken, options: SearchParseOptions
         .or_else(|| strip_prefix_ignore_ascii_case(&token, "modified:"))
         .or_else(|| strip_prefix_ignore_ascii_case(&token, "日期:"))
         .or_else(|| strip_prefix_ignore_ascii_case(&token, "修改日期:"))
+        .or_else(|| strip_prefix_ignore_ascii_case(&token, "修改时间:"))
     {
-        parse_date_clause(strip_outer_quotes(rest), &mut clause, SearchFilterType::DateModified);
+        parse_date_clause(
+            strip_outer_quotes(rest),
+            &mut clause,
+            SearchFilterType::DateModified,
+        );
         return clause;
     }
 
     if let Some(rest) = strip_prefix_ignore_ascii_case(&token, "dc:")
         .or_else(|| strip_prefix_ignore_ascii_case(&token, "datecreated:"))
         .or_else(|| strip_prefix_ignore_ascii_case(&token, "创建日期:"))
+        .or_else(|| strip_prefix_ignore_ascii_case(&token, "创建时间:"))
     {
-        parse_date_clause(strip_outer_quotes(rest), &mut clause, SearchFilterType::DateCreated);
+        parse_date_clause(
+            strip_outer_quotes(rest),
+            &mut clause,
+            SearchFilterType::DateCreated,
+        );
         return clause;
     }
 
@@ -815,15 +891,150 @@ pub(crate) fn parse_single_token(raw_tok: &RawToken, options: SearchParseOptions
         return clause;
     }
 
-    if let Some(rest) = strip_prefix_ignore_ascii_case(&token, "len:") {
-        parse_numeric_clause(strip_outer_quotes(rest), &mut clause, SearchFilterType::NameLength);
+    if let Some(rest) = strip_prefix_ignore_ascii_case(&token, "len:")
+        .or_else(|| strip_prefix_ignore_ascii_case(&token, "length:"))
+        .or_else(|| strip_prefix_ignore_ascii_case(&token, "文件名长度:"))
+    {
+        parse_numeric_clause(
+            strip_outer_quotes(rest),
+            &mut clause,
+            SearchFilterType::NameLength,
+        );
         return clause;
     }
 
     if let Some(rest) = strip_prefix_ignore_ascii_case(&token, "depth:")
         .or_else(|| strip_prefix_ignore_ascii_case(&token, "parents:"))
+        .or_else(|| strip_prefix_ignore_ascii_case(&token, "路径深度:"))
     {
-        parse_numeric_clause(strip_outer_quotes(rest), &mut clause, SearchFilterType::PathDepth);
+        parse_numeric_clause(
+            strip_outer_quotes(rest),
+            &mut clause,
+            SearchFilterType::PathDepth,
+        );
+        return clause;
+    }
+
+    if mod_stripped_any {
+        let mut cleaned = strip_outer_quotes(&token).replace('/', "\\");
+        if mod_scope == ModScope::Parent {
+            clause.filter_type = SearchFilterType::Parent;
+            clause.match_full_path = true;
+            while cleaned.ends_with('\\') {
+                cleaned.pop();
+            }
+            if cleaned.len() == 2
+                && cleaned.as_bytes()[0].is_ascii_alphabetic()
+                && cleaned.as_bytes()[1] == b':'
+            {
+                clause.parent_drive_root_only = true;
+            }
+            finalize_literal(&mut clause, &cleaned, true);
+            return clause;
+        }
+        if mod_scope == ModScope::Child {
+            if clause.is_negated && cleaned.is_empty() {
+                clause.is_negated = false;
+                clause.filter_type = SearchFilterType::Empty;
+            } else {
+                clause.filter_type = SearchFilterType::FolderOnly;
+                clause.scope_filter = ClauseScopeFilter::FoldersOnly;
+            }
+            return clause;
+        }
+
+        // 剥离修饰符后若紧跟纯盘符 `D:` 或带分隔符绝对路径 `C:\Work`，透传 Drive / Path 同时保留 scope/case 叠加
+        let cb = cleaned.as_bytes();
+        if mod_path != ModPath::ForceNoPath
+            && mod_gran == ModGran::Default
+            && cb.len() == 2
+            && cb[0].is_ascii_alphabetic()
+            && cb[1] == b':'
+        {
+            clause.filter_type = SearchFilterType::Drive;
+            clause.drive_letter = Some((cb[0] as char).to_ascii_uppercase());
+            return clause;
+        }
+        if mod_path != ModPath::ForceNoPath
+            && mod_gran == ModGran::Default
+            && (is_drive_path_prefix(&cleaned) || cleaned.starts_with(r"\\"))
+        {
+            clause.filter_type = SearchFilterType::Path;
+            clause.match_full_path = true;
+            finalize_literal(&mut clause, &cleaned, mod_no_wildcards);
+            return clause;
+        }
+
+        if mod_path == ModPath::ForcePath {
+            clause.filter_type = SearchFilterType::Path;
+            clause.match_full_path = true;
+            if mod_gran == ModGran::StartsWith && !cleaned.is_empty() && !cleaned.ends_with('*') {
+                cleaned.push('*');
+            } else if mod_gran == ModGran::EndsWith
+                && !cleaned.is_empty()
+                && !cleaned.starts_with('*')
+            {
+                cleaned.insert(0, '*');
+            }
+            finalize_literal(&mut clause, &cleaned, mod_no_wildcards);
+            return clause;
+        }
+
+        match mod_gran {
+            ModGran::Exact => {
+                clause.filter_type = SearchFilterType::Exact;
+                finalize_literal(&mut clause, &cleaned, mod_no_wildcards);
+                return clause;
+            }
+            ModGran::WholeWord => {
+                clause.filter_type = SearchFilterType::WholeWord;
+                finalize_literal(&mut clause, &cleaned, true);
+                return clause;
+            }
+            ModGran::StartsWith => {
+                clause.filter_type = SearchFilterType::StartsWith;
+                finalize_literal(&mut clause, &cleaned, true);
+                return clause;
+            }
+            ModGran::EndsWith => {
+                clause.filter_type = SearchFilterType::EndsWith;
+                finalize_literal(&mut clause, &cleaned, true);
+                return clause;
+            }
+            ModGran::Default => {}
+        }
+
+        if mod_scope == ModScope::FileOnly {
+            clause.filter_type = SearchFilterType::FileOnly;
+            finalize_literal(&mut clause, &cleaned, mod_no_wildcards);
+            return clause;
+        }
+        if mod_scope == ModScope::FolderOnly {
+            clause.filter_type = SearchFilterType::FolderOnly;
+            finalize_literal(&mut clause, &cleaned, mod_no_wildcards);
+            return clause;
+        }
+        if mod_path == ModPath::ForceNoPath {
+            clause.no_path_override = true;
+            clause.match_full_path = false;
+            clause.filter_type = if mod_case == Some(true) {
+                SearchFilterType::CaseSensitive
+            } else {
+                SearchFilterType::None
+            };
+            finalize_literal(&mut clause, &cleaned, mod_no_wildcards);
+            return clause;
+        }
+        if mod_case == Some(true) {
+            clause.filter_type = SearchFilterType::CaseSensitive;
+            finalize_literal(&mut clause, &cleaned, mod_no_wildcards);
+            return clause;
+        }
+
+        if cleaned.contains('\\') {
+            clause.match_full_path = true;
+        }
+        finalize_literal(&mut clause, &cleaned, mod_no_wildcards);
         return clause;
     }
 

@@ -7,13 +7,16 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Mutex, RwLock};
 use std::time::Duration;
 
-use windows::Win32::Foundation::{ERROR_HANDLE_EOF, GetLastError, HANDLE};
+use windows::Win32::Foundation::{
+    ERROR_HANDLE_EOF, ERROR_JOURNAL_DELETE_IN_PROGRESS, ERROR_JOURNAL_ENTRY_DELETED,
+    ERROR_JOURNAL_NOT_ACTIVE, GetLastError, HANDLE,
+};
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
-    FILE_GENERIC_READ, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FIND_FIRST_EX_LARGE_FETCH,
-    FindClose, FindExInfoBasic, FindExSearchNameMatch, FindFirstFileExW, FindNextFileW,
-    GetFileAttributesExW, GetFileExInfoStandard, OPEN_EXISTING, WIN32_FILE_ATTRIBUTE_DATA,
-    WIN32_FIND_DATAW,
+    FILE_GENERIC_READ, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    FIND_FIRST_EX_LARGE_FETCH, FindClose, FindExInfoBasic, FindExSearchNameMatch, FindFirstFileExW,
+    FindNextFileW, GetFileAttributesExW, GetFileExInfoStandard, OPEN_EXISTING,
+    WIN32_FILE_ATTRIBUTE_DATA, WIN32_FIND_DATAW,
 };
 use windows::Win32::System::IO::DeviceIoControl;
 use windows::Win32::System::Ioctl::{
@@ -25,13 +28,21 @@ use windows::Win32::System::Ioctl::{
 };
 use windows::core::PCWSTR;
 
+use crate::index::delta_sidecar::LoadedDeltaVolume;
 use crate::index::sensitive_guard::should_skip_metadata_handle_touch;
+use crate::index::snapshot_v3::should_rebuild_for_usn_journal_id_mismatch;
 use crate::index::store::{FileIndexStore, FileRecordInit, ReadOnlyVolumeBaseline};
 use crate::index::volume_mount::{
     VolumeDescriptor, is_drive_letter_root, make_external_folder_volume_key, normalize_folder_root,
     to_upper_ascii_drive,
 };
-use crate::win_utils::{OwnedHandle, filetime_to_u64, monotonic_tick_ms, to_wide_null, utf16_to_string};
+use crate::lifecycle::memory_policy::{
+    HDD_MAX_INCREMENTAL_USN_SPAN_BYTES, SSD_MAX_INCREMENTAL_USN_SPAN_BYTES,
+};
+use crate::win_utils::{
+    OwnedHandle, detect_drive_rotational_disk, detect_volume_rotational_disk, filetime_to_u64,
+    monotonic_tick_ms, to_wide_null, utf16_to_string,
+};
 
 /// 句柄自愈最大连续重试次数。
 pub const MAX_HANDLE_SELF_HEAL_ATTEMPTS: usize = 3;
@@ -39,6 +50,51 @@ pub const MAX_HANDLE_SELF_HEAL_ATTEMPTS: usize = 3;
 pub const MAX_COLD_USN_BATCH_QUEUE: usize = 65_536;
 /// `FSCTL_ENUM_USN_DATA` / `FSCTL_READ_USN_JOURNAL` 每次系统调用缓冲大小（64 KiB）。
 pub const USN_IO_BUFFER_BYTES: usize = 64 * 1024;
+/// 单次 USN 追平最大批次安全上限（取消 64 批硬截断，持续追平至最新或达到安全上限防死循环）。
+pub const MAX_USN_CATCH_UP_BATCHES: usize = 65_536;
+
+/// 结构化 USN Journal 追平结果（显式区分正常变更、无变更、需要全量重建的断层以及暂时性 IO 错误）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UsnCatchUpOutcome {
+    /// 成功消费了若干条 USN 增量变更事件。
+    Updated(usize),
+    /// 索引已是最新，或外置卷/降级遍历无需 USN 追平。
+    UpToDate,
+    /// USN Journal 出现不可恢复断层（1181/1179/1178 或 JournalId 变更），必须立即全量重建。
+    JournalGap(String),
+    /// 非断层的暂时性 I/O 错误（如设备忙或句柄暂不可用）。
+    TransientError(String),
+}
+
+impl UsnCatchUpOutcome {
+    pub fn is_journal_gap(&self) -> bool {
+        matches!(self, Self::JournalGap(_))
+    }
+
+    pub fn is_updated(&self) -> bool {
+        matches!(self, Self::Updated(n) if *n > 0)
+    }
+}
+
+/// 判定 Win32 错误码是否属于必须回退全量重建的 USN Journal 断层错误。
+#[inline]
+pub const fn is_usn_journal_gap_win32_error(code: u32) -> bool {
+    code == ERROR_JOURNAL_ENTRY_DELETED.0
+        || code == ERROR_JOURNAL_NOT_ACTIVE.0
+        || code == ERROR_JOURNAL_DELETE_IN_PROGRESS.0
+}
+
+/// 判定错误文本是否标识 USN Journal 断层（供上层统一日志与自愈判定）。
+pub fn is_usn_journal_gap_error(err: &str) -> bool {
+    err.contains("usn_journal_gap")
+        || err.contains("ERROR_JOURNAL_ENTRY_DELETED")
+        || err.contains("ERROR_JOURNAL_NOT_ACTIVE")
+        || err.contains("ERROR_JOURNAL_DELETE_IN_PROGRESS")
+        || err.contains("journal_id_mismatch")
+        || err.contains("win32=1181")
+        || err.contains("win32=1179")
+        || err.contains("win32=1178")
+}
 
 /// 卷扫描阶段枚举（与 C++ `MftParser::ScanPhase` 兼容）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,6 +165,8 @@ pub struct VolumeIndex {
 
     usn_journal_id: AtomicU64,
     current_usn: AtomicU64,
+    last_persisted_usn: AtomicU64,
+    meaningful_mutations_since_persist: AtomicU64,
     index_generation: AtomicU64,
     scanned_records: AtomicU64,
     estimated_records: AtomicU64,
@@ -146,6 +204,8 @@ impl VolumeIndex {
             cold_usn_queue: Mutex::new(VecDeque::new()),
             usn_journal_id: AtomicU64::new(0),
             current_usn: AtomicU64::new(0),
+            last_persisted_usn: AtomicU64::new(0),
+            meaningful_mutations_since_persist: AtomicU64::new(0),
             index_generation: AtomicU64::new(1),
             scanned_records: AtomicU64::new(0),
             estimated_records: AtomicU64::new(0),
@@ -203,6 +263,8 @@ impl VolumeIndex {
             cold_usn_queue: Mutex::new(VecDeque::new()),
             usn_journal_id: AtomicU64::new(0),
             current_usn: AtomicU64::new(0),
+            last_persisted_usn: AtomicU64::new(0),
+            meaningful_mutations_since_persist: AtomicU64::new(0),
             index_generation: AtomicU64::new(1),
             scanned_records: AtomicU64::new(0),
             estimated_records: AtomicU64::new(0),
@@ -260,6 +322,53 @@ impl VolumeIndex {
 
     pub fn set_rotational_disk(&self, rotational: bool) {
         self.is_rotational_disk.store(rotational, Ordering::Release);
+    }
+
+    /// 探测当前卷底层物理介质是否为机械旋转硬盘并写入 `is_rotational_disk`。
+    pub fn probe_and_set_rotational_disk(&self) -> bool {
+        if self.is_external_folder {
+            self.set_rotational_disk(false);
+            return false;
+        }
+        let rot = if !self.desc.device_path.is_empty() {
+            detect_volume_rotational_disk(&self.desc.device_path)
+        } else if let Some(d) = self.desc.drive_letter {
+            detect_drive_rotational_disk(d)
+        } else {
+            false
+        };
+        self.set_rotational_disk(rot);
+        rot
+    }
+
+    pub fn meaningful_mutations_since_persist(&self) -> u64 {
+        self.meaningful_mutations_since_persist.load(Ordering::Acquire)
+    }
+
+    pub fn usn_span_since_persist_bytes(&self) -> u64 {
+        let cur = self.current_usn.load(Ordering::Acquire);
+        let prev = self.last_persisted_usn.load(Ordering::Acquire);
+        cur.saturating_sub(prev)
+    }
+
+    pub fn has_usn_advanced_since_persist(&self) -> bool {
+        self.current_usn.load(Ordering::Acquire) > self.last_persisted_usn.load(Ordering::Acquire)
+    }
+
+    pub fn is_near_usn_wrap(&self) -> bool {
+        let limit = if self.is_rotational_disk() {
+            HDD_MAX_INCREMENTAL_USN_SPAN_BYTES
+        } else {
+            SSD_MAX_INCREMENTAL_USN_SPAN_BYTES
+        };
+        self.usn_span_since_persist_bytes() >= (limit / 2)
+    }
+
+    /// 标记当前卷快照或 Delta 侧车已完成持久化，归零待落盘变更计数器。
+    pub fn mark_persisted(&self, persisted_usn: u64) {
+        self.last_persisted_usn.store(persisted_usn, Ordering::Release);
+        self.meaningful_mutations_since_persist
+            .store(0, Ordering::Release);
     }
 
     pub fn index_generation(&self) -> u64 {
@@ -342,13 +451,79 @@ impl VolumeIndex {
 
     /// 挂载只读 EASYDB03 基线并继承其 USN 游标。
     pub fn attach_snapshot_baseline(&self, baseline: std::sync::Arc<ReadOnlyVolumeBaseline>) {
-        self.current_usn.store(baseline.last_usn, Ordering::Release);
-        self.usn_journal_id.store(baseline.usn_journal_id, Ordering::Release);
-        let live = baseline.records.iter().filter(|r| !r.is_deleted()).count() as u64;
+        let base_usn = baseline.last_usn;
+        self.current_usn.store(base_usn, Ordering::Release);
+        self.last_persisted_usn.store(base_usn, Ordering::Release);
+        self.meaningful_mutations_since_persist
+            .store(0, Ordering::Release);
+        self.usn_journal_id
+            .store(baseline.usn_journal_id, Ordering::Release);
+        let live = baseline.live_record_count() as u64;
         self.with_store_write(|s| s.attach_baseline(baseline));
         self.scanned_records.store(live, Ordering::Release);
         self.bump_generation();
         self.set_ready_for_query(true);
+    }
+
+    /// 存盘成功后尝试无缝热切为新的只读 mmap 基线，立即释放全部私有堆内存。
+    pub fn try_swap_mapped_baseline_after_save(
+        &self,
+        baseline: std::sync::Arc<ReadOnlyVolumeBaseline>,
+        exported_generation: u64,
+    ) -> bool {
+        if self.index_generation() != exported_generation {
+            self.last_persisted_usn
+                .store(baseline.last_usn, Ordering::Release);
+            return false;
+        }
+        self.attach_snapshot_baseline(baseline);
+        true
+    }
+
+    /// 启动阶段回放与当前基线匹配的 `EASYDL01` 增量侧车并推进 USN 游标。
+    pub fn apply_delta_sidecar_volume(&self, delta: &LoadedDeltaVolume) -> bool {
+        if self.is_external_folder {
+            return false;
+        }
+        if delta.volume_serial != 0
+            && self.desc.volume_serial != 0
+            && delta.volume_serial != self.desc.volume_serial
+        {
+            return false;
+        }
+        let cur_jid = self.usn_journal_id.load(Ordering::Acquire);
+        if delta.usn_journal_id != 0
+            && cur_jid != 0
+            && should_rebuild_for_usn_journal_id_mismatch(delta.usn_journal_id, cur_jid)
+        {
+            return false;
+        }
+        let base_usn = self.current_usn.load(Ordering::Acquire);
+        if delta.last_usn > 0 && base_usn > 0 && delta.last_usn < base_usn {
+            return false;
+        }
+
+        self.with_store_write(|store| {
+            for &frn in &delta.deleted_frns {
+                store.erase(frn);
+            }
+            for (init, hydrated) in &delta.live_records {
+                store.upsert(init, *hydrated, true);
+            }
+            store.recompute_hierarchy_metadata();
+        });
+
+        let new_usn = delta.last_usn.max(base_usn);
+        self.current_usn.store(new_usn, Ordering::Release);
+        self.last_persisted_usn.store(new_usn, Ordering::Release);
+        self.meaningful_mutations_since_persist
+            .store(0, Ordering::Release);
+        if delta.usn_journal_id != 0 && cur_jid == 0 {
+            self.usn_journal_id
+                .store(delta.usn_journal_id, Ordering::Release);
+        }
+        self.bump_generation();
+        true
     }
 
     /// 尝试打开底层 NTFS 卷设备句柄（支持 3 次退避自愈）。
@@ -454,6 +629,14 @@ impl VolumeIndex {
             return false;
         }
 
+        // 清空既有基线与冷态暂存队列，避免 USN 断层自愈或全量重建时残留历史已删幽灵记录
+        self.cold_usn_queue
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        self.with_store_write(FileIndexStore::clear);
+        self.scanned_records.store(0, Ordering::Release);
+
         self.usn_journal_id.store(journal.UsnJournalID, Ordering::Release);
         let mut enum_data = MFT_ENUM_DATA_V0 {
             StartFileReferenceNumber: 0,
@@ -555,7 +738,10 @@ impl VolumeIndex {
         }
 
         self.with_store_write(FileIndexStore::recompute_hierarchy_metadata);
-        self.current_usn.store(journal.NextUsn.max(0) as u64, Ordering::Release);
+        let next_usn = journal.NextUsn.max(0) as u64;
+        self.current_usn.store(next_usn, Ordering::Release);
+        self.meaningful_mutations_since_persist
+            .fetch_add(1, Ordering::AcqRel);
         self.bump_generation();
         true
     }
@@ -678,24 +864,46 @@ impl VolumeIndex {
         total_inserted
     }
 
-    /// 执行一次非阻塞增量 USN Journal 追平 (`FSCTL_READ_USN_JOURNAL`)。
+    /// 执行一次非阻塞增量 USN Journal 追平 (`FSCTL_READ_USN_JOURNAL`)，返回兼容布尔值（是否有更新）。
     pub fn catch_up_usn_journal(&self) -> bool {
+        self.catch_up_usn_journal_detailed().is_updated()
+    }
+
+    /// 执行结构化 USN Journal 追平：
+    /// - 取消 64 批硬截断（持续追平至最新或安全上限 `MAX_USN_CATCH_UP_BATCHES`）；
+    /// - 显式区分 `ERROR_JOURNAL_ENTRY_DELETED (1181)` / `ERROR_JOURNAL_NOT_ACTIVE (1179)` /
+    ///   `ERROR_JOURNAL_DELETE_IN_PROGRESS (1178)` 及 `UsnJournalID` 变更并返回 `UsnCatchUpOutcome::JournalGap`；
+    /// - 绝不静默吞掉断层，供调用方立即触发全量 `enumerate_files()` 自愈重建。
+    pub fn catch_up_usn_journal_detailed(&self) -> UsnCatchUpOutcome {
         if self.is_external_folder || self.is_fallback_directory_walk() || self.is_volume_removed() {
-            return false;
+            return UsnCatchUpOutcome::UpToDate;
+        }
+        let has_handle = self
+            .volume_handle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some();
+        if !has_handle && !self.open_volume_handle_with_heal() {
+            return UsnCatchUpOutcome::TransientError("volume_handle_unavailable".to_string());
         }
         let handle_raw = {
             let guard = self.volume_handle.lock().unwrap_or_else(|e| e.into_inner());
             match guard.as_ref() {
                 Some(h) => h.raw(),
-                None => return false,
+                None => {
+                    return UsnCatchUpOutcome::TransientError(
+                        "volume_handle_unavailable".to_string(),
+                    );
+                }
             }
         };
         let journal_id = self.usn_journal_id.load(Ordering::Acquire);
         if journal_id == 0 {
-            return false;
+            return UsnCatchUpOutcome::UpToDate;
         }
 
-        let mut start_usn = self.current_usn.load(Ordering::Acquire) as i64;
+        let initial_usn = self.current_usn.load(Ordering::Acquire);
+        let mut start_usn = initial_usn as i64;
         let reason_mask = USN_REASON_FILE_CREATE
             | USN_REASON_FILE_DELETE
             | USN_REASON_RENAME_OLD_NAME
@@ -707,9 +915,14 @@ impl VolumeIndex {
             | USN_REASON_CLOSE;
 
         let mut buf = vec![0u8; USN_IO_BUFFER_BYTES];
-        let mut any_changed = false;
+        let mut applied_events = 0usize;
+        let is_rotational = self.is_rotational_disk();
 
-        for _ in 0..64 {
+        for batch_idx in 0..MAX_USN_CATCH_UP_BATCHES {
+            if self.stop_listening.load(Ordering::Acquire) || self.volume_removed.load(Ordering::Acquire)
+            {
+                break;
+            }
             let read_data = READ_USN_JOURNAL_DATA_V0 {
                 StartUsn: start_usn,
                 ReasonMask: reason_mask,
@@ -719,6 +932,7 @@ impl VolumeIndex {
                 UsnJournalID: journal_id,
             };
             let mut bytes_ret: u32 = 0;
+            // SAFETY: read_data 与 buf 均为有效栈/堆缓冲区且长度精确。
             let ok = unsafe {
                 DeviceIoControl(
                     handle_raw,
@@ -731,7 +945,30 @@ impl VolumeIndex {
                     None,
                 )
             };
-            if ok.is_err() || (bytes_ret as usize) <= 8 {
+            if ok.is_err() {
+                let err_code = unsafe { GetLastError().0 };
+                if is_usn_journal_gap_win32_error(err_code) {
+                    return UsnCatchUpOutcome::JournalGap(format!(
+                        "usn_journal_gap:win32={err_code}"
+                    ));
+                }
+                if let Some(live_jid) = self.query_live_usn_journal_id()
+                    && should_rebuild_for_usn_journal_id_mismatch(journal_id, live_jid)
+                {
+                    return UsnCatchUpOutcome::JournalGap(format!(
+                        "usn_journal_gap:journal_id_mismatch:saved={journal_id}:live={live_jid}"
+                    ));
+                }
+                if applied_events > 0 {
+                    self.current_usn
+                        .store(start_usn.max(0) as u64, Ordering::Release);
+                    return UsnCatchUpOutcome::Updated(applied_events);
+                }
+                return UsnCatchUpOutcome::TransientError(format!(
+                    "usn_read_failed:win32={err_code}"
+                ));
+            }
+            if (bytes_ret as usize) <= 8 {
                 break;
             }
             let next_usn = i64::from_le_bytes(buf[0..8].try_into().unwrap());
@@ -740,7 +977,8 @@ impl VolumeIndex {
                 let rec = unsafe {
                     core::ptr::read_unaligned(buf.as_ptr().add(offset).cast::<USN_RECORD_V2>())
                 };
-                if rec.RecordLength == 0 || offset + (rec.RecordLength as usize) > bytes_ret as usize {
+                if rec.RecordLength == 0 || offset + (rec.RecordLength as usize) > bytes_ret as usize
+                {
                     break;
                 }
                 if rec.MajorVersion == 2 {
@@ -766,7 +1004,9 @@ impl VolumeIndex {
                                         frn: rec.FileReferenceNumber,
                                         parent_frn: rec.ParentFileReferenceNumber,
                                         file_name,
-                                        is_directory: (rec.FileAttributes & FILE_ATTRIBUTE_DIRECTORY.0) != 0,
+                                        is_directory: (rec.FileAttributes
+                                            & FILE_ATTRIBUTE_DIRECTORY.0)
+                                            != 0,
                                         file_attributes: rec.FileAttributes,
                                         file_size: 0,
                                         creation_time: 0,
@@ -774,7 +1014,7 @@ impl VolumeIndex {
                                     },
                                 ));
                             }
-                            any_changed = true;
+                            applied_events += 1;
                         }
                     }
                 }
@@ -784,12 +1024,20 @@ impl VolumeIndex {
                 break;
             }
             start_usn = next_usn;
+            if is_rotational && batch_idx > 0 && batch_idx.is_multiple_of(16) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
         }
 
-        if any_changed {
-            self.current_usn.store(start_usn.max(0) as u64, Ordering::Release);
+        let final_usn = start_usn.max(0) as u64;
+        if final_usn > initial_usn {
+            self.current_usn.store(final_usn, Ordering::Release);
         }
-        any_changed
+        if applied_events > 0 {
+            UsnCatchUpOutcome::Updated(applied_events)
+        } else {
+            UsnCatchUpOutcome::UpToDate
+        }
     }
 
     /// 冷态 USN 攒批入队或热态直写索引。
@@ -811,6 +1059,8 @@ impl VolumeIndex {
                 store.erase(frn);
             }
         });
+        self.meaningful_mutations_since_persist
+            .fetch_add(1, Ordering::AcqRel);
         self.bump_generation();
     }
 
@@ -835,6 +1085,8 @@ impl VolumeIndex {
             }
             store.recompute_hierarchy_metadata();
         });
+        self.meaningful_mutations_since_persist
+            .fetch_add(count as u64, Ordering::AcqRel);
         self.bump_generation();
         count
     }
