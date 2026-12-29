@@ -517,3 +517,130 @@ fn scroll_overlay_backward_overshoot_prepends_top_and_shifts_crop_markers() {
     assert_eq!(ov.vertical_session.total_rows(), 188);
     ov.close();
 }
+
+#[test]
+fn scroll_control_bar_real_win32_lbutton_click_toggles_auto_scroll_and_direction_despite_release_capture()
+{
+    use std::ffi::c_void;
+    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SendMessageW, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    };
+
+    struct CleanupOverlay;
+    impl Drop for CleanupOverlay {
+        fn drop(&mut self) {
+            if let Ok(mut g) = ScrollCaptureOverlay::global().lock() {
+                g.close();
+            }
+        }
+    }
+    let _cleanup = CleanupOverlay;
+
+    let bar_hwnd = {
+        let mut g = ScrollCaptureOverlay::global().lock().unwrap();
+        g.close();
+        g.open(RectI::new(120, 120, 640, 460), ScrollOverlayMode::Vertical1D);
+        g.paused = true;
+        g.runtime_state = ScrollRuntimeState::PausedManual;
+        let f0 = make_pattern_frame(520, 340, 0);
+        let _ = g.push_frame(&f0);
+        g.render_all_windows().expect("render scroll overlay windows");
+        assert_ne!(g.control_bar_hwnd_raw, 0, "控制栏 HWND 必须已创建");
+        HWND(g.control_bar_hwnd_raw as *mut c_void)
+    };
+
+    // 1) 通过 WM_QUERY_SCROLL_CTRL_BTN_CENTER 查询 slot=1（独立自动滚动开关）真实坐标
+    let packed = unsafe {
+        SendMessageW(
+            bar_hwnd,
+            WM_QUERY_SCROLL_CTRL_BTN_CENTER,
+            Some(WPARAM(1)),
+            Some(LPARAM(0)),
+        )
+    }
+    .0 as usize;
+    assert_ne!(packed, 0, "slot=1 坐标查询不可返回 0");
+    let lp_slot1 = LPARAM(packed as isize);
+
+    // 2) 真实发送 WM_LBUTTONDOWN -> SetCapture -> WM_LBUTTONUP -> ReleaseCapture(同步派发 WM_CAPTURECHANGED)
+    //    旧 bug 中 ReleaseCapture 会先触发 WM_CAPTURECHANGED 清空 control_pressed_btn 导致 0 滚动！
+    unsafe {
+        let _ = SendMessageW(bar_hwnd, WM_LBUTTONDOWN, Some(WPARAM(0x0001)), Some(lp_slot1));
+        let _ = SendMessageW(bar_hwnd, WM_LBUTTONUP, Some(WPARAM(0)), Some(lp_slot1));
+    }
+    {
+        let mut g = ScrollCaptureOverlay::global().lock().unwrap();
+        assert_eq!(
+            g.runtime_state,
+            ScrollRuntimeState::AutoScrolling,
+            "真实点击控制栏 slot=1 后必须切入 AutoScrolling（绝不可被 ReleaseCapture->WM_CAPTURECHANGED 吞噬）"
+        );
+        assert!(!g.paused);
+
+        // 异步 Channel 2 MouseButtonDown 命中控制栏边缘 4px 内绝不可误中断自动滚动
+        let edge_x = g.control_bar_rect.left - 2;
+        let edge_y = (g.control_bar_rect.top + g.control_bar_rect.bottom) / 2;
+        g.handle_input_stream_slots(&[InputStreamSlot {
+            event_kind: InputStreamEventKind::MouseButtonDown as u32,
+            vk_or_button: 1,
+            x: edge_x,
+            y: edge_y,
+            ..Default::default()
+        }]);
+        assert_eq!(g.runtime_state, ScrollRuntimeState::AutoScrolling);
+    }
+
+    // 3) 再次点击 slot=1 必须切回 PausedManual
+    unsafe {
+        let _ = SendMessageW(bar_hwnd, WM_LBUTTONDOWN, Some(WPARAM(0x0001)), Some(lp_slot1));
+        let _ = SendMessageW(bar_hwnd, WM_LBUTTONUP, Some(WPARAM(0)), Some(lp_slot1));
+    }
+    {
+        let g = ScrollCaptureOverlay::global().lock().unwrap();
+        assert_eq!(g.runtime_state, ScrollRuntimeState::PausedManual);
+        assert!(g.paused);
+    }
+
+    // 4) 真实点击 slot=0（方向切换胶囊）必须弹出方向菜单并支持切换至横向模式
+    let packed_slot0 = unsafe {
+        SendMessageW(
+            bar_hwnd,
+            WM_QUERY_SCROLL_CTRL_BTN_CENTER,
+            Some(WPARAM(0)),
+            Some(LPARAM(0)),
+        )
+    }
+    .0 as usize;
+    assert_ne!(packed_slot0, 0);
+    let lp_slot0 = LPARAM(packed_slot0 as isize);
+    unsafe {
+        let _ = SendMessageW(bar_hwnd, WM_LBUTTONDOWN, Some(WPARAM(0x0001)), Some(lp_slot0));
+        let _ = SendMessageW(bar_hwnd, WM_LBUTTONUP, Some(WPARAM(0)), Some(lp_slot0));
+    }
+    let (pop_hwnd, item1_lp) = {
+        let g = ScrollCaptureOverlay::global().lock().unwrap();
+        assert!(g.popover_visible, "点击控制栏 slot=0 必须弹出方向菜单");
+        assert_eq!(g.popover_kind, control_bar::PopoverKind::Direction);
+        let r = g.popover_item_rects[1];
+        let ix = ((r.left + r.right) * 0.5).round() as i32;
+        let iy = ((r.top + r.bottom) * 0.5).round() as i32;
+        (
+            HWND(g.popover_hwnd_raw as *mut c_void),
+            LPARAM((((iy & 0xFFFF) << 16) | (ix & 0xFFFF)) as isize),
+        )
+    };
+    unsafe {
+        let _ = SendMessageW(pop_hwnd, WM_LBUTTONDOWN, Some(WPARAM(0x0001)), Some(item1_lp));
+        let _ = SendMessageW(pop_hwnd, WM_LBUTTONUP, Some(WPARAM(0)), Some(item1_lp));
+    }
+    {
+        let g = ScrollCaptureOverlay::global().lock().unwrap();
+        assert!(!g.popover_visible);
+        assert_eq!(
+            g.mode,
+            ScrollOverlayMode::Horizontal1D,
+            "点击方向弹窗第 2 项必须实时切换至横向模式"
+        );
+    }
+}

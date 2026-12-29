@@ -222,6 +222,8 @@ pub struct ScrollCaptureOverlay {
     pub popover_visible: bool,
     pub popover_kind: PopoverKind,
     pub popover_rect: RectI,
+    pub last_popover_rect: RectI,
+    pub last_popover_closed_ms: u64,
     pub popover_items: Vec<PopoverItem>,
     pub popover_item_rects: Vec<RectF>,
     pub popover_hovered: Option<usize>,
@@ -332,6 +334,8 @@ impl Default for ScrollCaptureOverlay {
             popover_visible: false,
             popover_kind: PopoverKind::None,
             popover_rect: RectI::default(),
+            last_popover_rect: RectI::default(),
+            last_popover_closed_ms: 0,
             popover_items: Vec::new(),
             popover_item_rects: Vec::new(),
             popover_hovered: None,
@@ -624,6 +628,10 @@ impl ScrollCaptureOverlay {
         self.crop = ScrollCropRange::default();
         self.crop_modified = false;
         self.active_crop_edge = 0;
+        self.popover_visible = false;
+        self.popover_kind = PopoverKind::None;
+        self.last_popover_rect = RectI::default();
+        self.last_popover_closed_ms = 0;
         self.loupe_visible = false;
         self.loupe_rect = None;
         self.loupe_auto_hide_at_ms = 0;
@@ -1352,20 +1360,29 @@ impl ScrollCaptureOverlay {
                     let _ = self.render_all_windows();
                 }
             } else if kind == InputStreamEventKind::MouseButtonDown as u32 {
-                let in_ctrl = slot.x >= self.control_bar_rect.left
-                    && slot.x <= self.control_bar_rect.right
-                    && slot.y >= self.control_bar_rect.top
-                    && slot.y <= self.control_bar_rect.bottom;
-                let in_pop = self.popover_visible
-                    && slot.x >= self.popover_rect.left
-                    && slot.x <= self.popover_rect.right
-                    && slot.y >= self.popover_rect.top
-                    && slot.y <= self.popover_rect.bottom;
+                let ctrl_pad = 4;
+                let in_ctrl = slot.x >= self.control_bar_rect.left - ctrl_pad
+                    && slot.x <= self.control_bar_rect.right + ctrl_pad
+                    && slot.y >= self.control_bar_rect.top - ctrl_pad
+                    && slot.y <= self.control_bar_rect.bottom + ctrl_pad;
+                let in_open_pop = self.popover_visible
+                    && slot.x >= self.popover_rect.left - ctrl_pad
+                    && slot.x <= self.popover_rect.right + ctrl_pad
+                    && slot.y >= self.popover_rect.top - ctrl_pad
+                    && slot.y <= self.popover_rect.bottom + ctrl_pad;
+                let in_recent_pop = !self.popover_visible
+                    && self.last_popover_closed_ms > 0
+                    && now_epoch_ms().saturating_sub(self.last_popover_closed_ms) <= 180
+                    && slot.x >= self.last_popover_rect.left - ctrl_pad
+                    && slot.x <= self.last_popover_rect.right + ctrl_pad
+                    && slot.y >= self.last_popover_rect.top - ctrl_pad
+                    && slot.y <= self.last_popover_rect.bottom + ctrl_pad;
+                let in_pop = in_open_pop || in_recent_pop;
                 let in_dock = slot.x >= self.thumbnail_rect.left
                     && slot.x <= self.thumbnail_rect.right
                     && slot.y >= self.thumbnail_rect.top
                     && slot.y <= self.thumbnail_rect.bottom;
-                if self.popover_visible && !in_ctrl && !in_pop {
+                if self.popover_visible && !in_ctrl && !in_open_pop {
                     control_bar::close_popover(self);
                 }
                 if !in_dock {
@@ -1685,9 +1702,15 @@ impl ScrollCaptureOverlay {
         self.finish_requested = false;
         self.runtime_state = ScrollRuntimeState::Idle;
         self.loupe_rect = None;
+        self.popover_visible = false;
+        self.popover_kind = PopoverKind::None;
+        self.last_popover_rect = RectI::default();
+        self.last_popover_closed_ms = 0;
         self.loupe_visible = false;
         self.popover_visible = false;
         self.popover_kind = PopoverKind::None;
+        self.last_popover_rect = RectI::default();
+        self.last_popover_closed_ms = 0;
         self.tooltip_visible = false;
         self.shortcut_hint_shown = false;
         self.dock_dragging_handle = 0;

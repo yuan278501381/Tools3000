@@ -1762,44 +1762,41 @@ unsafe extern "system" fn scroll_editor_wnd_proc(
         WM_LBUTTONDOWN => {
             let fx = (lparam.0 & 0xFFFF) as i16 as f32;
             let fy = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
-            if let Ok(mut g) = ScrollCaptureEditorWindow::global().lock() {
-                let (lay, _, _, _, _) = g.stage_metrics();
-                let btns = build_editor_buttons(&g, &lay);
-                if let Some(b) = btns.iter().find(|b| b.enabled && pt_in(b.rect, fx, fy)) {
-                    g.pressed_btn = Some(b.id);
-                    unsafe {
-                        let _ = SetCapture(hwnd);
+            let (need_capture, need_invalidate) =
+                if let Ok(mut g) = ScrollCaptureEditorWindow::global().lock() {
+                    let (lay, _, _, _, _) = g.stage_metrics();
+                    let btns = build_editor_buttons(&g, &lay);
+                    if let Some(b) = btns.iter().find(|b| b.enabled && pt_in(b.rect, fx, fy)) {
+                        g.pressed_btn = Some(b.id);
+                        (true, true)
+                    } else if let Some((edge, in_mini)) = hit_test_crop_edge(&g, fx, fy) {
+                        g.drag_kind = EditorDragKind::CropEdge(edge);
+                        g.drag_in_minimap = in_mini;
+                        (true, false)
+                    } else if pt_in(lay.minimap_panel_rect, fx, fy) {
+                        g.drag_kind = EditorDragKind::MinimapScrub;
+                        scrub_minimap_to_y(&mut g, fy);
+                        (true, true)
+                    } else if pt_in(lay.stage_rect, fx, fy) {
+                        g.drag_kind = EditorDragKind::PanStage;
+                        g.drag_start_x = fx;
+                        g.drag_start_y = fy;
+                        g.drag_orig_scroll_x = g.scroll_x;
+                        g.drag_orig_scroll_y = g.scroll_y;
+                        (true, false)
+                    } else {
+                        (false, false)
                     }
-                    invalidate(hwnd);
-                    return LRESULT(0);
+                } else {
+                    (false, false)
+                };
+            if need_capture {
+                unsafe {
+                    let _ = SetCapture(hwnd);
                 }
-                if let Some((edge, in_mini)) = hit_test_crop_edge(&g, fx, fy) {
-                    g.drag_kind = EditorDragKind::CropEdge(edge);
-                    g.drag_in_minimap = in_mini;
-                    unsafe {
-                        let _ = SetCapture(hwnd);
-                    }
-                    return LRESULT(0);
-                }
-                if pt_in(lay.minimap_panel_rect, fx, fy) {
-                    g.drag_kind = EditorDragKind::MinimapScrub;
-                    scrub_minimap_to_y(&mut g, fy);
-                    unsafe {
-                        let _ = SetCapture(hwnd);
-                    }
-                    invalidate(hwnd);
-                    return LRESULT(0);
-                }
-                if pt_in(lay.stage_rect, fx, fy) {
-                    g.drag_kind = EditorDragKind::PanStage;
-                    g.drag_start_x = fx;
-                    g.drag_start_y = fy;
-                    g.drag_orig_scroll_x = g.scroll_x;
-                    g.drag_orig_scroll_y = g.scroll_y;
-                    unsafe {
-                        let _ = SetCapture(hwnd);
-                    }
-                }
+            }
+            if need_invalidate {
+                invalidate(hwnd);
             }
             LRESULT(0)
         }
@@ -1884,7 +1881,9 @@ unsafe extern "system" fn scroll_editor_wnd_proc(
             LRESULT(0)
         }
         WM_CAPTURECHANGED => {
-            if let Ok(mut g) = ScrollCaptureEditorWindow::global().lock() {
+            if let Ok(mut g) = ScrollCaptureEditorWindow::global().try_lock()
+                && (g.drag_kind != EditorDragKind::None || g.pressed_btn.is_some())
+            {
                 g.drag_kind = EditorDragKind::None;
                 g.pressed_btn = None;
                 invalidate(hwnd);
@@ -1894,23 +1893,27 @@ unsafe extern "system" fn scroll_editor_wnd_proc(
         WM_LBUTTONUP => {
             let fx = (lparam.0 & 0xFFFF) as i16 as f32;
             let fy = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
+            // 先取出按压按钮并释锁再调 ReleaseCapture()，避免同步 WM_CAPTURECHANGED 抢先清空 pressed_btn
+            let pressed = ScrollCaptureEditorWindow::global().lock().ok().and_then(|mut g| {
+                g.drag_kind = EditorDragKind::None;
+                g.pressed_btn.take()
+            });
             unsafe {
                 let _ = ReleaseCapture();
             }
-            if let Ok(mut g) = ScrollCaptureEditorWindow::global().lock() {
-                g.drag_kind = EditorDragKind::None;
-                if let Some(pressed) = g.pressed_btn.take() {
-                    let (lay, _, _, _, _) = g.stage_metrics();
-                    let btns = build_editor_buttons(&g, &lay);
-                    let released = btns
-                        .iter()
-                        .find(|b| b.enabled && pt_in(b.rect, fx, fy))
-                        .map(|b| b.id);
-                    if released == Some(pressed) {
-                        execute_editor_button(&mut g, hwnd, pressed);
-                    } else {
-                        invalidate(hwnd);
-                    }
+            if let Some(pressed) = pressed
+                && let Ok(mut g) = ScrollCaptureEditorWindow::global().lock()
+            {
+                let (lay, _, _, _, _) = g.stage_metrics();
+                let btns = build_editor_buttons(&g, &lay);
+                let released = btns
+                    .iter()
+                    .find(|b| b.enabled && pt_in(b.rect, fx, fy))
+                    .map(|b| b.id);
+                if released == Some(pressed) {
+                    execute_editor_button(&mut g, hwnd, pressed);
+                } else {
+                    invalidate(hwnd);
                 }
             }
             LRESULT(0)

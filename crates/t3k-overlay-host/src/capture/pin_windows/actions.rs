@@ -40,16 +40,15 @@ pub use super::edit_and_ocr::{
 };
 use super::ledger_sync::{notify_host_upsert_pin_bgra, sync_pin_metadata_throttled};
 use super::{
-    PinGroupBarDisplayMode, PinHostInstance, close_other_pins, close_pin_window, pin_registry,
-    query_work_area_for_rect, save_pin_sidecar_if_enabled, start_pin_ole_file_drag,
+    PinGroupBarDisplayMode, PinHideBatch, PinHostInstance, close_other_pins, close_pin_window,
+    pin_registry, query_work_area_for_rect, save_pin_sidecar_if_enabled, start_pin_ole_file_drag,
 };
 use crate::capture::pin_window_native::{
-    arm_pin_hover_bridge_timer, arm_pin_hud_expire_timer,
-    context_menu::sync_pin_context_menu_with_counts, hide_pin_context_menu_window,
-    hide_pin_text_replace_edit_popup, mark_pin_note_popup_closed, refresh_global_group_bar_window,
-    show_pin_note_popup_window, sync_pin_border_chrome, sync_pin_floating_bar,
-    sync_pin_fold_peek_window, sync_pin_main_window, sync_pin_note_caption_window,
-    sync_pin_note_caption_window_fast, sync_pin_translate_bar_window,
+    activate_pin_note_popup_window, arm_pin_hover_bridge_timer, arm_pin_hud_expire_timer,
+    context_menu::sync_pin_context_menu_with_counts, mark_pin_note_popup_closed,
+    prepare_pin_note_popup_window, refresh_global_group_bar_window, sync_pin_border_chrome,
+    sync_pin_floating_bar, sync_pin_fold_peek_window, sync_pin_main_window,
+    sync_pin_note_caption_window, sync_pin_note_caption_window_fast, sync_pin_translate_bar_window,
     trigger_global_group_bar_transient_peek, write_unicode_text_to_clipboard,
 };
 use crate::ipc_client::OverlayIpcClient;
@@ -163,18 +162,27 @@ pub fn toggle_pin_click_toolbar(pin_id: u64) -> bool {
 
 /// 失焦或进入模态编辑时收起 Click 模式钉住的常规悬浮工具栏。
 pub fn dismiss_pin_click_toolbar(pin_id: u64) {
-    let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
-    let Some(inst) = reg.instances.get_mut(&pin_id) else {
-        return;
-    };
-    if inst.click_toolbar_pinned {
-        inst.click_toolbar_pinned = false;
-        if !inst.ocr_selection_mode && !inst.text_replace_mode {
-            inst.floating_bar.visible = false;
-            inst.floating_bar.sticky = false;
-            inst.floating_bar.hover_index = None;
-            let _ = sync_pin_floating_bar(inst);
+    let hide_bar_raw = {
+        let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+        let Some(inst) = reg.instances.get_mut(&pin_id) else {
+            return;
+        };
+        if inst.click_toolbar_pinned {
+            inst.click_toolbar_pinned = false;
+            if !inst.ocr_selection_mode && !inst.text_replace_mode {
+                inst.floating_bar.visible = false;
+                inst.floating_bar.sticky = false;
+                inst.floating_bar.hover_index = None;
+                inst.floating_bar.hwnd_raw
+            } else {
+                0
+            }
+        } else {
+            0
         }
+    };
+    if hide_bar_raw != 0 {
+        hide_native_window(&format!("pin_bar_{pin_id}"), hide_bar_raw);
     }
 }
 
@@ -677,10 +685,15 @@ pub fn set_pin_double_click_action(pin_id: u64, action: PinDoubleClickAction) {
 }
 
 pub fn handle_pin_f2_shortcut(pin_id: u64) {
-    let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
-    if let Some(inst) = reg.instances.get_mut(&pin_id) {
-        inst.note_popup.draft_text = inst.note_caption.caption.clone();
-        let _ = show_pin_note_popup_window(inst);
+    let prepared = {
+        let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+        reg.instances.get_mut(&pin_id).and_then(|inst| {
+            inst.note_popup.draft_text = inst.note_caption.caption.clone();
+            prepare_pin_note_popup_window(inst).ok()
+        })
+    };
+    if let Some((hwnd_raw, edit_raw, hide_bar_raw)) = prepared {
+        activate_pin_note_popup_window(pin_id, hwnd_raw, edit_raw, hide_bar_raw);
     }
 }
 
@@ -767,100 +780,105 @@ pub fn prepare_pin_reedit_payload(pin_id: u64) -> Option<PinReeditPayload> {
         toggle_pin_fold(pin_id);
     }
 
-    let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
-    let inst = reg.instances.get_mut(&pin_id)?;
-    inst.ensure_hot_image_materialized();
+    let (payload, hide_batch) = {
+        let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+        let inst = reg.instances.get_mut(&pin_id)?;
+        inst.ensure_hot_image_materialized();
 
-    if inst.crop_mode {
-        inst.crop_mode = false;
-        inst.crop_dragging = false;
-        inst.crop_client_start = None;
-        inst.crop_client_end = None;
-    }
-    inst.ocr_selection_mode = false;
-    inst.ocr_selected_rects.clear();
-    inst.ocr_selected_text.clear();
-    inst.text_replace_mode = false;
-    inst.click_toolbar_pinned = false;
+        if inst.crop_mode {
+            inst.crop_mode = false;
+            inst.crop_dragging = false;
+            inst.crop_client_start = None;
+            inst.crop_client_end = None;
+        }
+        inst.ocr_selection_mode = false;
+        inst.ocr_selected_rects.clear();
+        inst.ocr_selected_text.clear();
+        inst.text_replace_mode = false;
+        inst.click_toolbar_pinned = false;
+        inst.floating_bar.visible = false;
+        inst.floating_bar.sticky = false;
 
-    // 严格读取干净底图（未压平矢量、未烘焙反色/灰度滤镜、未烘焙原位译图！）
-    let raw_clean_base = inst
-        .clean_base_image
-        .as_ref()
-        .filter(|cb| cb.width() == inst.image.width() && cb.height() == inst.image.height())
-        .cloned()
-        .unwrap_or_else(|| inst.image.clone());
-    let norm_rot = inst.rotation_deg.rem_euclid(360);
-    let had_geom = norm_rot != 0 || inst.flip_h || inst.flip_v;
-    let (clean_base_image, markup_elements) = if had_geom {
-        // 仅应用纯几何旋转/翻转以匹配用户视觉朝向，绝不应用 grayscale / inverted！
-        let oriented = apply_image_transforms_bgra(
-            &raw_clean_base,
-            norm_rot,
-            inst.flip_h,
-            inst.flip_v,
-            false,
-            false,
-        )
-        .unwrap_or(raw_clean_base);
-        let oriented_composite = if !inst.markup_elements.is_empty() {
-            apply_image_transforms_bgra(
-                &inst.image,
+        // 严格读取干净底图（未压平矢量、未烘焙反色/灰度滤镜、未烘焙原位译图！）
+        let raw_clean_base = inst
+            .clean_base_image
+            .as_ref()
+            .filter(|cb| cb.width() == inst.image.width() && cb.height() == inst.image.height())
+            .cloned()
+            .unwrap_or_else(|| inst.image.clone());
+        let norm_rot = inst.rotation_deg.rem_euclid(360);
+        let had_geom = norm_rot != 0 || inst.flip_h || inst.flip_v;
+        let (clean_base_image, markup_elements) = if had_geom {
+            // 仅应用纯几何旋转/翻转以匹配用户视觉朝向，绝不应用 grayscale / inverted！
+            let oriented = apply_image_transforms_bgra(
+                &raw_clean_base,
                 norm_rot,
                 inst.flip_h,
                 inst.flip_v,
                 false,
                 false,
             )
-            .unwrap_or(oriented)
+            .unwrap_or(raw_clean_base);
+            let oriented_composite = if !inst.markup_elements.is_empty() {
+                apply_image_transforms_bgra(
+                    &inst.image,
+                    norm_rot,
+                    inst.flip_h,
+                    inst.flip_v,
+                    false,
+                    false,
+                )
+                .unwrap_or(oriented)
+            } else {
+                oriented
+            };
+            if inst.markup_elements.is_empty() {
+                (oriented_composite, Vec::new())
+            } else {
+                // 若贴图曾旋转翻转且已有矢量，先保持视觉一致避免坐标错位
+                (oriented_composite, Vec::new())
+            }
         } else {
-            oriented
+            (raw_clean_base, inst.markup_elements.clone())
         };
-        if inst.markup_elements.is_empty() {
-            (oriented_composite, Vec::new())
-        } else {
-            // 若贴图曾旋转翻转且已有矢量，先保持视觉一致避免坐标错位
-            (oriented_composite, Vec::new())
-        }
-    } else {
-        (raw_clean_base, inst.markup_elements.clone())
+
+        let work = query_work_area_for_rect(inst.rect);
+        let geo = compute_pin_reedit_canvas_geometry(
+            inst.rect,
+            clean_base_image.width().max(1) as i32,
+            clean_base_image.height().max(1) as i32,
+            work,
+        );
+
+        inst.pending_reedit_ctx = Some(PinPendingReeditContext {
+            original_pin_rect: inst.rect,
+            original_zoom_scale: inst.zoom_scale,
+            base_canvas_rect: geo.base_canvas_rect,
+            had_geometric_transform: had_geom,
+            requires_long_canvas: geo.requires_long_canvas,
+        });
+
+        inst.all_hidden = true;
+        // 严禁在持有 pin_registry 锁期间调用 ShowWindow(SW_HIDE)！
+        // 先在锁内采集全部待隐藏句柄，drop(reg) 后再统一执行，彻底杜绝前台贴图 WM_KILLFOCUS 同线程自死锁。
+        let mut hide_batch = PinHideBatch::default();
+        hide_batch.push_pin_aux(inst);
+        hide_batch.push_pin_main(inst);
+
+        let payload = PinReeditPayload {
+            pin_id,
+            clean_base_image,
+            markup_elements,
+            base_canvas_rect: geo.base_canvas_rect,
+            original_pin_rect: inst.rect,
+            original_zoom_scale: inst.zoom_scale,
+            requires_long_canvas: geo.requires_long_canvas,
+        };
+        (payload, hide_batch)
     };
+    hide_batch.execute_unlocked();
 
-    let work = query_work_area_for_rect(inst.rect);
-    let geo = compute_pin_reedit_canvas_geometry(
-        inst.rect,
-        clean_base_image.width().max(1) as i32,
-        clean_base_image.height().max(1) as i32,
-        work,
-    );
-
-    inst.pending_reedit_ctx = Some(PinPendingReeditContext {
-        original_pin_rect: inst.rect,
-        original_zoom_scale: inst.zoom_scale,
-        base_canvas_rect: geo.base_canvas_rect,
-        had_geometric_transform: had_geom,
-        requires_long_canvas: geo.requires_long_canvas,
-    });
-
-    inst.all_hidden = true;
-    hide_pin_text_replace_edit_popup(inst);
-    hide_native_window(&format!("pin_{pin_id}"), inst.hwnd_raw);
-    hide_native_window(&format!("pin_bar_{pin_id}"), inst.floating_bar.hwnd_raw);
-    hide_native_window(&format!("pin_border_{pin_id}"), inst.border_chrome.hwnd_raw);
-    hide_native_window(&format!("pin_caption_{pin_id}"), inst.note_caption.hwnd_raw);
-    hide_native_window(&format!("pin_tr_{pin_id}"), inst.translate_bar.hwnd_raw);
-    hide_native_window(&format!("pin_fold_{pin_id}"), inst.fold_peek.hwnd_raw);
-    hide_pin_context_menu_window(inst);
-
-    Some(PinReeditPayload {
-        pin_id,
-        clean_base_image,
-        markup_elements,
-        base_canvas_rect: geo.base_canvas_rect,
-        original_pin_rect: inst.rect,
-        original_zoom_scale: inst.zoom_scale,
-        requires_long_canvas: geo.requires_long_canvas,
-    })
+    Some(payload)
 }
 
 /// 1:1 复刻 `main:PinWindowOcr.cpp:1211-1294`：
@@ -1072,28 +1090,15 @@ pub fn execute_pin_context_menu_item(pin_id: u64, idx: usize) {
     }
 }
 
-/// 1:1 复刻 `PinWindow::syncPinZOrderPool`：协调贴图本体、柔和光边与附属悬浮浮条/菜单的同池 Z-Order。
-pub(crate) fn sync_pin_zorder_pool_locked(
+/// 锁内采集同池 Z-Order 变更指令，严格在 `drop(reg)` 释锁后再执行 `SetWindowPos`。
+pub(crate) fn collect_pin_zorder_ops_locked(
     reg: &super::PinHostRegistry,
     raised_pin_id: Option<u64>,
-) {
-    let apply_band = |raw: usize, insert_after: HWND| {
-        if raw == 0 {
-            return;
-        }
-        let hw = HWND(raw as *mut c_void);
-        if unsafe { IsWindow(Some(hw)).as_bool() } {
-            unsafe {
-                let _ = SetWindowPos(
-                    hw,
-                    Some(insert_after),
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-                );
-            }
+) -> Vec<(usize, isize)> {
+    let mut ops = Vec::new();
+    let push_band = |ops: &mut Vec<(usize, isize)>, raw: usize, insert_after: HWND| {
+        if raw != 0 {
+            ops.push((raw, insert_after.0 as isize));
         }
     };
 
@@ -1108,24 +1113,24 @@ pub(crate) fn sync_pin_zorder_pool_locked(
         let is_raised = raised_pin_id == Some(inst.pin_id);
         if inst.always_on_top {
             if is_raised {
-                apply_band(inst.hwnd_raw, HWND_TOPMOST);
+                push_band(&mut ops, inst.hwnd_raw, HWND_TOPMOST);
             } else {
                 let ex = unsafe { GetWindowLongPtrW(owner, GWL_EXSTYLE) } as u32;
                 if (ex & WS_EX_TOPMOST.0) == 0 {
-                    apply_band(inst.hwnd_raw, HWND_TOPMOST);
+                    push_band(&mut ops, inst.hwnd_raw, HWND_TOPMOST);
                 }
             }
         } else {
-            apply_band(inst.hwnd_raw, HWND_NOTOPMOST);
+            push_band(&mut ops, inst.hwnd_raw, HWND_NOTOPMOST);
             if is_raised {
-                apply_band(inst.hwnd_raw, HWND_TOP);
+                push_band(&mut ops, inst.hwnd_raw, HWND_TOP);
             }
         }
         if inst.border_chrome.visible && inst.border_chrome.hwnd_raw != 0 {
             if !inst.always_on_top {
-                apply_band(inst.border_chrome.hwnd_raw, HWND_NOTOPMOST);
+                push_band(&mut ops, inst.border_chrome.hwnd_raw, HWND_NOTOPMOST);
             }
-            apply_band(inst.border_chrome.hwnd_raw, owner);
+            push_band(&mut ops, inst.border_chrome.hwnd_raw, owner);
         }
         let aux_band = if inst.always_on_top {
             HWND_TOPMOST
@@ -1133,21 +1138,45 @@ pub(crate) fn sync_pin_zorder_pool_locked(
             HWND_NOTOPMOST
         };
         if inst.floating_bar.visible {
-            apply_band(inst.floating_bar.hwnd_raw, aux_band);
+            push_band(&mut ops, inst.floating_bar.hwnd_raw, aux_band);
         }
         if inst.note_caption.visible {
-            apply_band(inst.note_caption.hwnd_raw, aux_band);
+            push_band(&mut ops, inst.note_caption.hwnd_raw, aux_band);
         }
         if inst.translate_bar.visible {
-            apply_band(inst.translate_bar.hwnd_raw, aux_band);
+            push_band(&mut ops, inst.translate_bar.hwnd_raw, aux_band);
         }
         if inst.fold_peek.visible {
-            apply_band(inst.fold_peek.hwnd_raw, aux_band);
+            push_band(&mut ops, inst.fold_peek.hwnd_raw, aux_band);
         }
         if inst.context_menu.visible {
-            apply_band(inst.context_menu.hwnd_raw, HWND_TOPMOST);
+            push_band(&mut ops, inst.context_menu.hwnd_raw, HWND_TOPMOST);
             if inst.context_menu.active_submenu.visible {
-                apply_band(inst.context_menu.submenu_hwnd_raw, HWND_TOPMOST);
+                push_band(&mut ops, inst.context_menu.submenu_hwnd_raw, HWND_TOPMOST);
+            }
+        }
+    }
+    ops
+}
+
+/// 1:1 复刻 `PinWindow::syncPinZOrderPool`：锁外批量执行同池 Z-Order `SetWindowPos`。
+pub(crate) fn apply_pin_zorder_ops_unlocked(ops: &[(usize, isize)]) {
+    for &(raw, insert_after_raw) in ops {
+        if raw == 0 {
+            continue;
+        }
+        let hw = HWND(raw as *mut c_void);
+        if unsafe { IsWindow(Some(hw)).as_bool() } {
+            unsafe {
+                let _ = SetWindowPos(
+                    hw,
+                    Some(HWND(insert_after_raw as *mut c_void)),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                );
             }
         }
     }
@@ -1155,26 +1184,34 @@ pub(crate) fn sync_pin_zorder_pool_locked(
 
 #[allow(dead_code)]
 pub fn sync_pin_zorder_pool(raised_pin_id: Option<u64>) {
-    let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
-    sync_pin_zorder_pool_locked(&reg, raised_pin_id);
+    let ops = {
+        let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+        collect_pin_zorder_ops_locked(&reg, raised_pin_id)
+    };
+    apply_pin_zorder_ops_unlocked(&ops);
 }
 
 /// 切换贴图始终置顶状态 (`P`)：真实切换 `HWND_TOPMOST` <-> `HWND_NOTOPMOST` 并协调同池 Z-Order。
 pub fn toggle_pin_always_on_top(pin_id: u64) {
-    let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
-    let updated = if let Some(inst) = reg.instances.get_mut(&pin_id) {
-        inst.always_on_top = !inst.always_on_top;
-        if inst.floating_bar.visible && !inst.note_popup.open {
-            let _ = sync_pin_floating_bar(inst);
+    let zorder_ops = {
+        let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+        let updated = if let Some(inst) = reg.instances.get_mut(&pin_id) {
+            inst.always_on_top = !inst.always_on_top;
+            if inst.floating_bar.visible && !inst.note_popup.open {
+                let _ = sync_pin_floating_bar(inst);
+            }
+            sync_pin_metadata_throttled(inst, true);
+            true
+        } else {
+            false
+        };
+        if updated {
+            collect_pin_zorder_ops_locked(&reg, Some(pin_id))
+        } else {
+            Vec::new()
         }
-        sync_pin_metadata_throttled(inst, true);
-        true
-    } else {
-        false
     };
-    if updated {
-        sync_pin_zorder_pool_locked(&reg, Some(pin_id));
-    }
+    apply_pin_zorder_ops_unlocked(&zorder_ops);
 }
 
 /// 仅锁定贴图拖动与滚轮缩放，严禁修改 `HWND_TOPMOST` Z-Order 状态。
@@ -1194,86 +1231,91 @@ pub fn toggle_pin_lock(pin_id: u64) {
 }
 
 pub fn toggle_pin_fold(pin_id: u64) {
-    let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
-    if let Some(inst) = reg.instances.get_mut(&pin_id) {
-        let work = query_work_area_for_rect(inst.rect);
-        let ui_scale =
-            compute_effective_ui_scale_for_point((inst.rect.left, inst.rect.top)).clamp(1.0, 3.0);
+    let mut hide_batch = PinHideBatch::default();
+    {
+        let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(inst) = reg.instances.get_mut(&pin_id) {
+            let work = query_work_area_for_rect(inst.rect);
+            let ui_scale =
+                compute_effective_ui_scale_for_point((inst.rect.left, inst.rect.top))
+                    .clamp(1.0, 3.0);
 
-        if !inst.collapsed {
-            inst.ensure_hot_image_materialized();
-            inst.unfolded_rect = Some(inst.rect);
-            inst.fold_capsule_moved = false;
-            let active_img = inst.active_render_image();
-            let sal = compute_smart_fold_crop_plan(
-                &active_img,
-                &PinFoldSaliencyOptions {
-                    mode: inst.fold_thumb_mode,
-                    display_scale: ui_scale,
-                    ..Default::default()
-                },
-            );
-            inst.fold_crop_plan = Some(sal.plan);
-            let (fw, fh) = PinFoldThumbnailPolicy::compute_thumb_window_size(
-                ui_scale,
-                inst.base_width,
-                inst.base_height,
-                inst.fold_thumb_mode,
-            );
-            let origin = PinFoldThumbnailPolicy::compute_fold_window_origin(
-                inst.rect,
-                (fw, fh),
-                None,
-                work,
-                PinZoomAnchorMode::Center,
-            );
-            inst.rect = RectI::from_xywh(origin.x, origin.y, fw, fh);
-            inst.collapsed = true;
-            inst.fold_hover_since_ms = 0;
-            inst.fold_peek.visible = false;
-            inst.border_chrome.visible = false;
-            inst.floating_bar.visible = false;
+            if !inst.collapsed {
+                inst.ensure_hot_image_materialized();
+                inst.unfolded_rect = Some(inst.rect);
+                inst.fold_capsule_moved = false;
+                let active_img = inst.active_render_image();
+                let sal = compute_smart_fold_crop_plan(
+                    &active_img,
+                    &PinFoldSaliencyOptions {
+                        mode: inst.fold_thumb_mode,
+                        display_scale: ui_scale,
+                        ..Default::default()
+                    },
+                );
+                inst.fold_crop_plan = Some(sal.plan);
+                let (fw, fh) = PinFoldThumbnailPolicy::compute_thumb_window_size(
+                    ui_scale,
+                    inst.base_width,
+                    inst.base_height,
+                    inst.fold_thumb_mode,
+                );
+                let origin = PinFoldThumbnailPolicy::compute_fold_window_origin(
+                    inst.rect,
+                    (fw, fh),
+                    None,
+                    work,
+                    PinZoomAnchorMode::Center,
+                );
+                inst.rect = RectI::from_xywh(origin.x, origin.y, fw, fh);
+                inst.collapsed = true;
+                inst.fold_hover_since_ms = 0;
+                inst.fold_peek.visible = false;
+                inst.border_chrome.visible = false;
+                inst.floating_bar.visible = false;
 
-            hide_pin_text_replace_edit_popup(inst);
-            hide_native_window(&format!("pin_border_{pin_id}"), inst.border_chrome.hwnd_raw);
-            hide_native_window(&format!("pin_bar_{pin_id}"), inst.floating_bar.hwnd_raw);
-            hide_native_window(&format!("pin_caption_{pin_id}"), inst.note_caption.hwnd_raw);
-            hide_native_window(&format!("pin_tr_{pin_id}"), inst.translate_bar.hwnd_raw);
-            hide_native_window(&format!("pin_fold_{pin_id}"), inst.fold_peek.hwnd_raw);
-            let _ = sync_pin_main_window(inst, true);
-        } else {
-            inst.ensure_hot_image_materialized();
-            let unfolded_w = ((inst.base_width as f32) * inst.zoom_scale)
-                .round()
-                .max(40.0) as i32;
-            let unfolded_h = ((inst.base_height as f32) * inst.zoom_scale)
-                .round()
-                .max(40.0) as i32;
-            let saved = inst.unfolded_rect.unwrap_or(inst.rect);
-            inst.rect = PinFoldThumbnailPolicy::compute_unfold_window_rect(
-                inst.rect,
-                saved,
-                inst.fold_capsule_moved,
-                (unfolded_w, unfolded_h),
-                work,
-            );
-            inst.collapsed = false;
-            inst.fold_hover_since_ms = 0;
-            inst.fold_peek.visible = false;
-            inst.border_chrome.visible =
-                inst.border_chrome.show_border || inst.border_chrome.show_shadow;
-            hide_native_window(&format!("pin_fold_{pin_id}"), inst.fold_peek.hwnd_raw);
-            let _ = sync_pin_main_window(inst, false);
-            if inst.border_chrome.visible {
-                let _ = sync_pin_border_chrome(inst);
+                hide_batch.push_pin_text_replace_edit(inst);
+                hide_batch.push(format!("pin_border_{pin_id}"), inst.border_chrome.hwnd_raw);
+                hide_batch.push(format!("pin_bar_{pin_id}"), inst.floating_bar.hwnd_raw);
+                hide_batch.push(format!("pin_caption_{pin_id}"), inst.note_caption.hwnd_raw);
+                hide_batch.push(format!("pin_tr_{pin_id}"), inst.translate_bar.hwnd_raw);
+                hide_batch.push(format!("pin_fold_{pin_id}"), inst.fold_peek.hwnd_raw);
+                let _ = sync_pin_main_window(inst, true);
+            } else {
+                inst.ensure_hot_image_materialized();
+                let unfolded_w = ((inst.base_width as f32) * inst.zoom_scale)
+                    .round()
+                    .max(40.0) as i32;
+                let unfolded_h = ((inst.base_height as f32) * inst.zoom_scale)
+                    .round()
+                    .max(40.0) as i32;
+                let saved = inst.unfolded_rect.unwrap_or(inst.rect);
+                inst.rect = PinFoldThumbnailPolicy::compute_unfold_window_rect(
+                    inst.rect,
+                    saved,
+                    inst.fold_capsule_moved,
+                    (unfolded_w, unfolded_h),
+                    work,
+                );
+                inst.collapsed = false;
+                inst.fold_hover_since_ms = 0;
+                inst.fold_peek.visible = false;
+                inst.border_chrome.visible =
+                    inst.border_chrome.show_border || inst.border_chrome.show_shadow;
+                hide_batch.push(format!("pin_fold_{pin_id}"), inst.fold_peek.hwnd_raw);
+                let _ = sync_pin_main_window(inst, false);
+                if inst.border_chrome.visible {
+                    let _ = sync_pin_border_chrome(inst);
+                }
+                if inst.translate_bar.visible {
+                    let _ = sync_pin_translate_bar_window(inst);
+                }
             }
-            if inst.translate_bar.visible {
-                let _ = sync_pin_translate_bar_window(inst);
-            }
+            sync_pin_metadata_throttled(inst, true);
         }
-        sync_pin_metadata_throttled(inst, true);
+        let _ = reg.enforce_memory_budget_locked();
     }
-    let _ = reg.enforce_memory_budget_locked();
+    hide_batch.execute_unlocked();
 }
 
 pub fn update_pin_fold_peek_hover(pin_id: u64, hovering: bool) {
@@ -1306,15 +1348,22 @@ pub fn update_pin_fold_peek_hover(pin_id: u64, hovering: bool) {
     }
 }
 
-/// 真实同步贴图 Win32 `WS_EX_TRANSPARENT` 扩展样式（零句柄泄露、零幽灵残窗）。
-fn apply_pin_click_through_locked(inst: &mut PinHostInstance, enable: bool) {
-    inst.click_through = enable;
-    if inst.hwnd_raw != 0 {
-        let hwnd = HWND(inst.hwnd_raw as *mut c_void);
+struct PinClickThroughWinOp {
+    hwnd_raw: usize,
+    always_on_top: bool,
+    enable: bool,
+}
+
+fn apply_pin_click_through_win_ops_unlocked(ops: &[PinClickThroughWinOp]) {
+    for op in ops {
+        if op.hwnd_raw == 0 {
+            continue;
+        }
+        let hwnd = HWND(op.hwnd_raw as *mut c_void);
         if unsafe { IsWindow(Some(hwnd)).as_bool() } {
             unsafe {
                 let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-                let next_ex = if enable {
+                let next_ex = if op.enable {
                     ex | (WS_EX_TRANSPARENT.0 as isize)
                 } else {
                     ex & !(WS_EX_TRANSPARENT.0 as isize)
@@ -1322,12 +1371,12 @@ fn apply_pin_click_through_locked(inst: &mut PinHostInstance, enable: bool) {
                 if next_ex != ex {
                     SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next_ex);
                 }
-                let band = if inst.always_on_top {
+                let band = if op.always_on_top {
                     HWND_TOPMOST
                 } else {
                     HWND_NOTOPMOST
                 };
-                let flags = if enable {
+                let flags = if op.enable {
                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED
                 } else {
                     SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_FRAMECHANGED
@@ -1336,12 +1385,21 @@ fn apply_pin_click_through_locked(inst: &mut PinHostInstance, enable: bool) {
             }
         }
     }
+}
+
+/// 锁内更新穿透状态并采集待执行 Win32 样式/隐藏操作（严禁持锁调 `SetWindowPos`/`ShowWindow`）。
+fn prepare_pin_click_through_locked(
+    inst: &mut PinHostInstance,
+    enable: bool,
+    hide_batch: &mut PinHideBatch,
+) -> PinClickThroughWinOp {
+    inst.click_through = enable;
     if enable {
         inst.floating_bar.visible = false;
         inst.floating_bar.sticky = false;
-        hide_native_window(&format!("pin_bar_{}", inst.pin_id), inst.floating_bar.hwnd_raw);
-        hide_pin_context_menu_window(inst);
-        hide_pin_text_replace_edit_popup(inst);
+        hide_batch.push(format!("pin_bar_{}", inst.pin_id), inst.floating_bar.hwnd_raw);
+        hide_batch.push_pin_context_menu(inst);
+        hide_batch.push_pin_text_replace_edit(inst);
         inst.border_chrome.visible = true;
     }
     let _ = sync_pin_main_window(inst, true);
@@ -1349,19 +1407,28 @@ fn apply_pin_click_through_locked(inst: &mut PinHostInstance, enable: bool) {
         let _ = sync_pin_border_chrome(inst);
     }
     sync_pin_metadata_throttled(inst, true);
+    PinClickThroughWinOp {
+        hwnd_raw: inst.hwnd_raw,
+        always_on_top: inst.always_on_top,
+        enable,
+    }
 }
 
 pub fn toggle_pin_click_through(pin_id: u64) {
-    let next_state = {
+    let mut hide_batch = PinHideBatch::default();
+    let (next_state, win_op, zorder_ops) = {
         let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
         let Some(inst) = reg.instances.get_mut(&pin_id) else {
             return;
         };
         let enable = !inst.click_through;
-        apply_pin_click_through_locked(inst, enable);
-        sync_pin_zorder_pool_locked(&reg, (!enable).then_some(pin_id));
-        enable
+        let op = prepare_pin_click_through_locked(inst, enable, &mut hide_batch);
+        let zops = collect_pin_zorder_ops_locked(&reg, (!enable).then_some(pin_id));
+        (enable, op, zops)
     };
+    apply_pin_click_through_win_ops_unlocked(&[win_op]);
+    hide_batch.execute_unlocked();
+    apply_pin_zorder_ops_unlocked(&zorder_ops);
     let i18n = OverlayI18n::global();
     let msg = if next_state {
         i18n.tr(
@@ -1423,12 +1490,25 @@ pub fn toggle_click_through_under_cursor() -> bool {
         return false;
     };
     if let Some(enable) = force_val {
-        let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(inst) = reg.instances.get_mut(&pin_id) {
-            apply_pin_click_through_locked(inst, enable);
-            sync_pin_zorder_pool_locked(&reg, Some(pin_id));
+        let mut hide_batch = PinHideBatch::default();
+        let (win_op, zorder_ops) = {
+            let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+            let op = reg
+                .instances
+                .get_mut(&pin_id)
+                .map(|inst| prepare_pin_click_through_locked(inst, enable, &mut hide_batch));
+            let zops = if op.is_some() {
+                collect_pin_zorder_ops_locked(&reg, Some(pin_id))
+            } else {
+                Vec::new()
+            };
+            (op, zops)
+        };
+        if let Some(op) = win_op {
+            apply_pin_click_through_win_ops_unlocked(&[op]);
         }
-        drop(reg);
+        hide_batch.execute_unlocked();
+        apply_pin_zorder_ops_unlocked(&zorder_ops);
         let msg = OverlayI18n::global().tr("贴图已退出鼠标穿透模式", "Click-through disabled");
         show_pin_toast(&msg);
     } else {
@@ -1441,20 +1521,26 @@ pub fn toggle_click_through_under_cursor() -> bool {
 /// 恢复全部处于鼠标穿透状态的贴图为可交互状态并弹出提示，返回本次恢复张数。
 #[allow(dead_code)]
 pub fn cancel_all_click_through() -> usize {
-    let restored_count = {
+    let mut hide_batch = PinHideBatch::default();
+    let (win_ops, zorder_ops) = {
         let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
-        let mut cnt = 0usize;
+        let mut ops = Vec::new();
         for inst in reg.instances.values_mut() {
             if inst.click_through {
-                apply_pin_click_through_locked(inst, false);
-                cnt += 1;
+                ops.push(prepare_pin_click_through_locked(inst, false, &mut hide_batch));
             }
         }
-        if cnt > 0 {
-            sync_pin_zorder_pool_locked(&reg, None);
-        }
-        cnt
+        let zops = if !ops.is_empty() {
+            collect_pin_zorder_ops_locked(&reg, None)
+        } else {
+            Vec::new()
+        };
+        (ops, zops)
     };
+    let restored_count = win_ops.len();
+    apply_pin_click_through_win_ops_unlocked(&win_ops);
+    hide_batch.execute_unlocked();
+    apply_pin_zorder_ops_unlocked(&zorder_ops);
     if restored_count > 0 {
         let msg = OverlayI18n::global().tr(
             "已解除全部贴图鼠标穿透模式",
@@ -1656,6 +1742,7 @@ pub fn create_new_group_and_assign(pin_id: u64) -> i32 {
 }
 
 pub fn set_global_group_filter(filter: i32) {
+    let mut hide_batch = PinHideBatch::default();
     {
         let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
         reg.ensure_group_bar_mode_loaded();
@@ -1677,12 +1764,13 @@ pub fn set_global_group_filter(filter: i32) {
                     let _ = sync_pin_border_chrome(inst);
                 }
             } else {
-                super::hide_all_pin_auxiliary_windows(inst);
-                hide_native_window(&format!("pin_{}", inst.pin_id), inst.hwnd_raw);
+                hide_batch.push_pin_aux(inst);
+                hide_batch.push_pin_main(inst);
             }
         }
         let _ = reg.enforce_memory_budget_locked();
     }
+    hide_batch.execute_unlocked();
     trigger_global_group_bar_transient_peek(2600);
     refresh_global_group_bar_window();
 }

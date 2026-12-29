@@ -22,12 +22,16 @@ pub mod translate_bar;
 mod wnd_input;
 
 pub use chrome_and_bar::{sync_pin_border_chrome, sync_pin_floating_bar, sync_pin_fold_peek_window};
-pub use context_menu::hide_pin_context_menu_window;
 #[allow(unused_imports)]
-pub use context_menu::{open_pin_standalone_submenu, sync_pin_context_menu};
+pub use context_menu::{
+    hide_pin_context_menu_window, open_pin_standalone_submenu, sync_pin_context_menu,
+};
 #[allow(unused_imports)]
 pub use note_and_group::{
-    hide_pin_text_replace_edit_popup, mark_pin_note_popup_closed, refresh_global_group_bar_window,
+    activate_pin_note_popup_window, activate_pin_text_replace_edit_popup,
+    hide_pin_text_replace_edit_popup, mark_pin_note_popup_closed,
+    mark_pin_text_replace_edit_popup_closed, prepare_pin_note_popup_window,
+    prepare_pin_text_replace_edit_popup, refresh_global_group_bar_window,
     refresh_global_group_bar_window_ex, refresh_global_group_bar_window_fast,
     show_pin_note_popup_window, show_pin_text_replace_edit_popup, sync_pin_group_bar_window,
     sync_pin_note_caption_window, sync_pin_note_caption_window_fast,

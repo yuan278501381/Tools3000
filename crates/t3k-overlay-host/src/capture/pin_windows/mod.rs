@@ -1503,53 +1503,106 @@ pub fn create_pin_from_shm_or_clipboard(payload: &serde_json::Value) -> Result<u
 }
 
 pub fn toggle_all_pins_visibility() {
-    let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
-    reg.all_hidden_flag = !reg.all_hidden_flag;
-    let hide = reg.all_hidden_flag;
-    for inst in reg.instances.values_mut() {
-        inst.all_hidden = hide;
-        if hide {
-            hide_all_pin_auxiliary_windows(inst);
-            hide_native_window(&format!("pin_{}", inst.pin_id), inst.hwnd_raw);
-        } else {
-            inst.ensure_hot_image_materialized();
-            let _ = sync_pin_main_window(inst, true);
-            if inst.border_chrome.visible && !inst.collapsed {
-                let _ = sync_pin_border_chrome(inst);
+    let mut hide_batch = PinHideBatch::default();
+    {
+        let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+        reg.all_hidden_flag = !reg.all_hidden_flag;
+        let hide = reg.all_hidden_flag;
+        for inst in reg.instances.values_mut() {
+            inst.all_hidden = hide;
+            if hide {
+                hide_batch.push_pin_aux(inst);
+                hide_batch.push_pin_main(inst);
+            } else {
+                inst.ensure_hot_image_materialized();
+                let _ = sync_pin_main_window(inst, true);
+                if inst.border_chrome.visible && !inst.collapsed {
+                    let _ = sync_pin_border_chrome(inst);
+                }
             }
         }
+        let _ = reg.enforce_memory_budget_locked();
     }
-    let _ = reg.enforce_memory_budget_locked();
-    drop(reg);
+    hide_batch.execute_unlocked();
     refresh_global_group_bar_window();
 }
 
 pub fn hide_all_pins() {
-    let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
-    reg.all_hidden_flag = true;
-    for inst in reg.instances.values_mut() {
-        inst.all_hidden = true;
-        hide_all_pin_auxiliary_windows(inst);
-        hide_native_window(&format!("pin_{}", inst.pin_id), inst.hwnd_raw);
+    let mut hide_batch = PinHideBatch::default();
+    {
+        let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+        reg.all_hidden_flag = true;
+        for inst in reg.instances.values_mut() {
+            inst.all_hidden = true;
+            hide_batch.push_pin_aux(inst);
+            hide_batch.push_pin_main(inst);
+        }
+        let _ = reg.enforce_memory_budget_locked();
     }
-    let _ = reg.enforce_memory_budget_locked();
-    drop(reg);
+    hide_batch.execute_unlocked();
     refresh_global_group_bar_window();
 }
 
-pub(crate) fn hide_all_pin_auxiliary_windows(inst: &PinHostInstance) {
-    hide_native_window(&format!("pin_caption_{}", inst.pin_id), inst.note_caption.hwnd_raw);
-    hide_native_window(&format!("pin_bar_{}", inst.pin_id), inst.floating_bar.hwnd_raw);
-    hide_native_window(&format!("pin_border_{}", inst.pin_id), inst.border_chrome.hwnd_raw);
-    hide_native_window(&format!("pin_tr_{}", inst.pin_id), inst.translate_bar.hwnd_raw);
-    hide_native_window(&format!("pin_fold_{}", inst.pin_id), inst.fold_peek.hwnd_raw);
-    hide_native_window(&format!("pin_menu_{}", inst.pin_id), inst.context_menu.hwnd_raw);
-    hide_native_window(&format!("pin_submenu_{}", inst.pin_id), inst.context_menu.submenu_hwnd_raw);
-    hide_native_window(&format!("pin_note_popup_{}", inst.pin_id), inst.note_popup.hwnd_raw);
-    hide_native_window(
-        &format!("pin_tr_edit_{}", inst.pin_id),
-        inst.text_replace_edit_hwnd_raw,
-    );
+/// 锁内采集待隐藏的贴图 HWND 批次，严格在 `drop(reg)` 释放 `pin_registry()` 后统一调用 Win32 `ShowWindow(SW_HIDE)`，
+/// 彻底杜绝前台聚焦贴图同步派发 `WM_KILLFOCUS` 导致的同线程自死锁。
+#[derive(Default)]
+pub(crate) struct PinHideBatch {
+    targets: Vec<(String, usize)>,
+}
+
+impl PinHideBatch {
+    pub fn push(&mut self, tag: String, hwnd_raw: usize) {
+        if hwnd_raw != 0 {
+            self.targets.push((tag, hwnd_raw));
+        }
+    }
+
+    pub fn push_pin_main(&mut self, inst: &PinHostInstance) {
+        self.push(format!("pin_{}", inst.pin_id), inst.hwnd_raw);
+    }
+
+    pub fn push_pin_context_menu(&mut self, inst: &mut PinHostInstance) {
+        inst.context_menu.visible = false;
+        inst.context_menu.standalone_kind = PinSubmenuKind::None;
+        inst.context_menu.active_submenu.visible = false;
+        inst.context_menu.active_submenu.kind = PinSubmenuKind::None;
+        inst.context_menu.active_submenu.hovered_index = None;
+        self.push(format!("pin_menu_{}", inst.pin_id), inst.context_menu.hwnd_raw);
+        self.push(
+            format!("pin_submenu_{}", inst.pin_id),
+            inst.context_menu.submenu_hwnd_raw,
+        );
+    }
+
+    pub fn push_pin_text_replace_edit(&mut self, inst: &mut PinHostInstance) {
+        let tr_raw =
+            crate::capture::pin_window_native::mark_pin_text_replace_edit_popup_closed(inst);
+        self.push(format!("pin_tr_edit_{}", inst.pin_id), tr_raw);
+    }
+
+    pub fn push_pin_aux(&mut self, inst: &mut PinHostInstance) {
+        self.push_pin_context_menu(inst);
+        self.push_pin_text_replace_edit(inst);
+        if inst.note_popup.hwnd_raw != 0 {
+            inst.note_popup.open = false;
+            crate::capture::pin_window_native::mark_pin_note_popup_closed(inst.note_popup.hwnd_raw);
+            self.push(
+                format!("pin_note_popup_{}", inst.pin_id),
+                inst.note_popup.hwnd_raw,
+            );
+        }
+        self.push(format!("pin_caption_{}", inst.pin_id), inst.note_caption.hwnd_raw);
+        self.push(format!("pin_bar_{}", inst.pin_id), inst.floating_bar.hwnd_raw);
+        self.push(format!("pin_border_{}", inst.pin_id), inst.border_chrome.hwnd_raw);
+        self.push(format!("pin_tr_{}", inst.pin_id), inst.translate_bar.hwnd_raw);
+        self.push(format!("pin_fold_{}", inst.pin_id), inst.fold_peek.hwnd_raw);
+    }
+
+    pub fn execute_unlocked(self) {
+        for (tag, raw) in self.targets {
+            hide_native_window(&tag, raw);
+        }
+    }
 }
 
 /// 接入 `compute_adaptive_pin_grid_tile_layout`：对当前可见贴图执行不重叠自适应网格整理。

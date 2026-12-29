@@ -24,15 +24,15 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::Ime::{ISC_SHOWUIALLCANDIDATEWINDOW, ISC_SHOWUICOMPOSITIONWINDOW};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT,
-    TrackMouseEvent, VK_CONTROL, VK_ESCAPE, VK_F2, VK_LMENU, VK_MENU, VK_RETURN, VK_RMENU,
-    VK_SHIFT, VK_SPACE,
+    GetAsyncKeyState, GetFocus, GetKeyState, ReleaseCapture, SetCapture, TME_LEAVE,
+    TRACKMOUSEEVENT, TrackMouseEvent, VK_CONTROL, VK_ESCAPE, VK_F2, VK_LMENU, VK_MENU, VK_RETURN,
+    VK_RMENU, VK_SHIFT, VK_SPACE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, GetCursorPos, GetWindowRect, IDC_CROSS, IDC_HAND, IDC_IBEAM, IDC_SIZEALL,
     IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, KillTimer, LoadCursorW, MA_ACTIVATE,
-    SW_HIDE, SetCursor, SetTimer, ShowWindow, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CLOSE,
-    WM_CREATE, WM_DESTROY, WM_IME_CHAR, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION,
+    PostMessageW, SW_HIDE, SetCursor, SetTimer, ShowWindow, WM_CANCELMODE, WM_CAPTURECHANGED,
+    WM_CLOSE, WM_CREATE, WM_DESTROY, WM_IME_CHAR, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION,
     WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL,
     WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFOCUS, WM_SYSCHAR, WM_SYSKEYDOWN,
@@ -69,11 +69,12 @@ use crate::capture::pin_windows::{
     toggle_pin_translation_overlay, undo_pin_markup, update_pin_crop_drag,
     update_pin_fold_peek_hover, update_pin_ocr_drag_selection,
 };
-use crate::native_win::compute_effective_ui_scale_for_point;
+use crate::native_win::{compute_effective_ui_scale_for_point, hide_native_window};
 
 const MK_LBUTTON_FLAG: usize = 0x0001;
 const MK_RBUTTON_FLAG: usize = 0x0002;
 const MK_CONTROL_FLAG: usize = 0x0008;
+const WM_APP_PIN_KILLFOCUS_DEFERRED: u32 = 0x8000 + 0x244;
 
 #[derive(Default)]
 struct PinPointerState {
@@ -264,37 +265,95 @@ pub(crate) unsafe extern "system" fn pin_window_wnd_proc(
             LRESULT(0)
         }
         WM_KILLFOCUS => {
-            if let Ok(mut p) = pointer_state().lock() {
+            if let Ok(mut p) = pointer_state().try_lock() {
                 p.pending_right_drag_pin_id = 0;
                 p.resizing_pin_id = 0;
                 p.resize_drag = PinResizeDrag::default();
             }
             if let Some(pin_id) = lookup_pin_id_by_hwnd(hwnd) {
                 let next_hwnd = wparam.0;
-                let keep_click_bar = pin_registry()
-                    .try_lock()
-                    .ok()
-                    .and_then(|r| {
-                        r.instances.get(&pin_id).map(|i| {
-                            (next_hwnd != 0 && next_hwnd == i.floating_bar.hwnd_raw)
-                                || (next_hwnd != 0 && next_hwnd == i.translate_bar.hwnd_raw)
-                                || i.context_menu.visible
-                                || i.note_popup.open
-                        })
-                    })
-                    .unwrap_or(false);
-                if !keep_click_bar {
-                    dismiss_pin_click_toolbar(pin_id);
+                match pin_registry().try_lock() {
+                    Ok(mut reg) => {
+                        let mut hide_bar_raw = 0usize;
+                        if let Some(inst) = reg.instances.get_mut(&pin_id) {
+                            let keep_click_bar = (next_hwnd != 0
+                                && next_hwnd == inst.floating_bar.hwnd_raw)
+                                || (next_hwnd != 0 && next_hwnd == inst.translate_bar.hwnd_raw)
+                                || inst.context_menu.visible
+                                || inst.note_popup.open;
+                            if !keep_click_bar && inst.click_toolbar_pinned {
+                                inst.click_toolbar_pinned = false;
+                                if !inst.ocr_selection_mode && !inst.text_replace_mode {
+                                    inst.floating_bar.visible = false;
+                                    inst.floating_bar.sticky = false;
+                                    inst.floating_bar.hover_index = None;
+                                    hide_bar_raw = inst.floating_bar.hwnd_raw;
+                                }
+                            }
+                            if inst.border_chrome.focused {
+                                inst.border_chrome.focused = false;
+                                if inst.border_chrome.visible
+                                    && !inst.collapsed
+                                    && !inst.all_hidden
+                                {
+                                    let _ = sync_pin_border_chrome(inst);
+                                }
+                            }
+                        }
+                        drop(reg);
+                        if hide_bar_raw != 0 {
+                            hide_native_window(&format!("pin_bar_{pin_id}"), hide_bar_raw);
+                        }
+                    }
+                    Err(std::sync::TryLockError::WouldBlock) => {
+                        // 同线程持 pin_registry 锁期间由 ShowWindow/SetForegroundWindow 同步重入：
+                        // 绝不可回退调用会阻塞 .lock() 的 dismiss_pin_click_toolbar，改为投递异步消息延后收尾。
+                        unsafe {
+                            let _ = PostMessageW(
+                                Some(hwnd),
+                                WM_APP_PIN_KILLFOCUS_DEFERRED,
+                                WPARAM(pin_id as usize),
+                                LPARAM(next_hwnd as isize),
+                            );
+                        }
+                    }
+                    Err(std::sync::TryLockError::Poisoned(_)) => {}
                 }
-                if let Ok(mut reg) = pin_registry().try_lock()
-                    && let Some(inst) = reg.instances.get_mut(&pin_id)
-                    && inst.border_chrome.focused
-                {
+            }
+            LRESULT(0)
+        }
+        WM_APP_PIN_KILLFOCUS_DEFERRED => {
+            let pin_id = wparam.0 as u64;
+            let next_hwnd = lparam.0 as usize;
+            if unsafe { GetFocus() } == hwnd {
+                return LRESULT(0);
+            }
+            let mut hide_bar_raw = 0usize;
+            if let Ok(mut reg) = pin_registry().try_lock()
+                && let Some(inst) = reg.instances.get_mut(&pin_id)
+            {
+                let keep_click_bar = (next_hwnd != 0 && next_hwnd == inst.floating_bar.hwnd_raw)
+                    || (next_hwnd != 0 && next_hwnd == inst.translate_bar.hwnd_raw)
+                    || inst.context_menu.visible
+                    || inst.note_popup.open;
+                if !keep_click_bar && inst.click_toolbar_pinned {
+                    inst.click_toolbar_pinned = false;
+                    if !inst.ocr_selection_mode && !inst.text_replace_mode {
+                        inst.floating_bar.visible = false;
+                        inst.floating_bar.sticky = false;
+                        inst.floating_bar.hover_index = None;
+                        hide_bar_raw = inst.floating_bar.hwnd_raw;
+                    }
+                }
+                if inst.border_chrome.focused {
                     inst.border_chrome.focused = false;
-                    if inst.border_chrome.visible && !inst.collapsed {
+                    if inst.border_chrome.visible && !inst.collapsed && !inst.all_hidden {
                         let _ = sync_pin_border_chrome(inst);
                     }
                 }
+            }
+            if hide_bar_raw != 0 {
+                hide_native_window(&format!("pin_bar_{pin_id}"), hide_bar_raw);
             }
             LRESULT(0)
         }
@@ -311,6 +370,10 @@ pub(crate) unsafe extern "system" fn pin_window_wnd_proc(
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
         WM_SETCURSOR => {
+            // 若同线程已持有 pin_registry 锁（如 ShowWindow/SetWindowPos 同步重入），直接交还 DefWindowProc 防止自死锁
+            if pin_registry().try_lock().is_err() {
+                return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+            }
             if let Some(pin_id) = lookup_pin_id_by_hwnd(hwnd) {
                 // 1) 正在执行 8 向缩放时固定对应方向光标
                 if let Ok(p) = pointer_state().try_lock()
@@ -823,14 +886,13 @@ pub(crate) unsafe extern "system" fn pin_window_wnd_proc(
             LRESULT(0)
         }
         WM_LBUTTONUP => {
-            unsafe {
-                let _ = ReleaseCapture();
-            }
             let mut cur_screen = POINT::default();
             let _ = unsafe { GetCursorPos(&mut cur_screen) };
             let dpi_scale =
                 compute_effective_ui_scale_for_point((cur_screen.x, cur_screen.y)).clamp(1.0, 4.0);
 
+            // 必须先提取并消费 pointer_state，再调 ReleaseCapture()：
+            // 否则 Win32 同步派发 WM_CAPTURECHANGED 会先清空 dragging/resizing/started_on_canvas！
             let (
                 ended_drag,
                 ended_resize,
@@ -863,6 +925,9 @@ pub(crate) unsafe extern "system" fn pin_window_wnd_proc(
                     (0, None, 0, false, false, false, false)
                 }
             };
+            unsafe {
+                let _ = ReleaseCapture();
+            }
 
             if let Some((pid, drag)) = ended_resize {
                 let cur_scale = pin_registry()
@@ -979,9 +1044,6 @@ pub(crate) unsafe extern "system" fn pin_window_wnd_proc(
             LRESULT(0)
         }
         WM_RBUTTONUP => {
-            unsafe {
-                let _ = ReleaseCapture();
-            }
             let consumed = pointer_state()
                 .lock()
                 .ok()
@@ -992,6 +1054,9 @@ pub(crate) unsafe extern "system" fn pin_window_wnd_proc(
                     c
                 })
                 .unwrap_or(false);
+            unsafe {
+                let _ = ReleaseCapture();
+            }
             if consumed {
                 return LRESULT(0);
             }

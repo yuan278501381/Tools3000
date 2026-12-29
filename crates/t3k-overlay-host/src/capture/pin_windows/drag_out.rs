@@ -41,11 +41,11 @@ use windows::core::{BOOL, GUID, HRESULT, IUnknown, Interface, Ref, implement};
 const MK_LBUTTON_MASK: u32 = 0x0001;
 const MK_RBUTTON_MASK: u32 = 0x0002;
 
-use super::pin_registry;
 use super::save_and_sidecar::{
     PinRuntimePreferences, apply_pin_export_watermark_if_enabled, build_pin_default_save_filename,
 };
-use crate::native_win::{hide_native_window, now_epoch_ms};
+use super::{PinHideBatch, pin_registry};
+use crate::native_win::now_epoch_ms;
 
 static DRAG_TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -549,6 +549,7 @@ fn execute_native_ole_hdrop_drag(
 
 /// 启动贴图原生 OLE 文件拖出（1:1 复刻 `main:PinWindow::startDragOutFile`，支持右键 / Ctrl+左键 / 悬浮栏拖出）。
 pub fn start_pin_ole_file_drag(pin_id: u64, triggered_by_right_button: bool) -> Result<bool, String> {
+    let mut hide_batch = PinHideBatch::default();
     let (img, note) = {
         let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
         let inst = reg
@@ -557,11 +558,12 @@ pub fn start_pin_ole_file_drag(pin_id: u64, triggered_by_right_button: bool) -> 
             .ok_or_else(|| format!("pin {pin_id} not found"))?;
         inst.ensure_hot_image_materialized();
         inst.floating_bar.visible = false;
-        hide_native_window(&format!("pin_bar_{pin_id}"), inst.floating_bar.hwnd_raw);
-        hide_native_window(&format!("pin_tr_{pin_id}"), inst.translate_bar.hwnd_raw);
-        hide_native_window(&format!("pin_caption_{pin_id}"), inst.note_caption.hwnd_raw);
+        hide_batch.push(format!("pin_bar_{pin_id}"), inst.floating_bar.hwnd_raw);
+        hide_batch.push(format!("pin_tr_{pin_id}"), inst.translate_bar.hwnd_raw);
+        hide_batch.push(format!("pin_caption_{pin_id}"), inst.note_caption.hwnd_raw);
         (inst.active_render_image(), inst.note_caption.caption.clone())
     };
+    hide_batch.execute_unlocked();
     unsafe {
         let _ = ReleaseCapture();
     }

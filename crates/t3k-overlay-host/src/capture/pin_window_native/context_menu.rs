@@ -906,9 +906,20 @@ fn dispatch_menu_action(pin_id: u64, action: MenuActionKind, anchor_screen: (i32
 }
 
 fn close_menu_for_pin(pin_id: u64) {
-    let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
-    if let Some(inst) = reg.instances.get_mut(&pin_id) {
-        hide_pin_context_menu_window(inst);
+    let to_hide = {
+        let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+        reg.instances.get_mut(&pin_id).map(|inst| {
+            inst.context_menu.visible = false;
+            inst.context_menu.standalone_kind = PinSubmenuKind::None;
+            inst.context_menu.active_submenu.visible = false;
+            inst.context_menu.active_submenu.kind = PinSubmenuKind::None;
+            inst.context_menu.active_submenu.hovered_index = None;
+            (inst.context_menu.hwnd_raw, inst.context_menu.submenu_hwnd_raw)
+        })
+    };
+    if let Some((menu_raw, sub_raw)) = to_hide {
+        hide_native_window(&format!("pin_menu_{pin_id}"), menu_raw);
+        hide_native_window(&format!("pin_submenu_{pin_id}"), sub_raw);
     }
 }
 

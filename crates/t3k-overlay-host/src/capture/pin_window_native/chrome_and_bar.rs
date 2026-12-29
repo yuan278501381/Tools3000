@@ -1823,13 +1823,14 @@ unsafe extern "system" fn pin_floating_bar_wnd_proc(
             LRESULT(0)
         }
         WM_LBUTTONUP => {
-            unsafe {
-                let _ = ReleaseCapture();
-            }
+            // 先取出按压态再调 ReleaseCapture()，避免同步 WM_CAPTURECHANGED 抢先清空 pressed 导致按钮失灵
             let pressed = floating_pressed_map()
                 .lock()
                 .ok()
                 .and_then(|mut pm| pm.remove(&(hwnd.0 as isize)).flatten());
+            unsafe {
+                let _ = ReleaseCapture();
+            }
             if let (Some(pin_id), Some(pressed_info)) = (lookup_pin_id_by_hwnd(hwnd), pressed) {
                 if pressed_info.drag_out_started {
                     return LRESULT(0);

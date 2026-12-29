@@ -946,3 +946,146 @@ fn pin_edit_shortcut_modeless_hwnd_visible_ime_wm_char_no_deadlock_and_clean_clo
         assert!(inst.pending_reedit_ctx.is_none());
     }
 }
+
+#[test]
+fn pin_focused_wm_killfocus_reentry_prepare_reedit_and_hide_zero_deadlock() {
+    use crate::capture::capture_overlay::CaptureOverlayMultiMonitor;
+    use t3k_capture_pin::PinToolbarTriggerMode;
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        DispatchMessageW, IsWindowVisible, MSG, PM_REMOVE, PeekMessageW, SW_SHOW, SendMessageW,
+        SetForegroundWindow, ShowWindow, TranslateMessage, WM_CLOSE, WM_KILLFOCUS,
+    };
+
+    let _ui_guard = lock_test_ui();
+    close_all_pins();
+    crate::capture::live_window::hide_capture_overlay_live();
+
+    struct CleanupAll;
+    impl Drop for CleanupAll {
+        fn drop(&mut self) {
+            crate::capture::live_window::hide_capture_overlay_live();
+            close_all_pins();
+        }
+    }
+    let _cleanup = CleanupAll;
+
+    let img = make_solid_image(240, 180, 42, 132, 222, 255);
+    let pin_id = create_pin_from_image(
+        None,
+        img,
+        RectI::from_xywh(240, 180, 240, 180),
+        String::new(),
+        String::new(),
+        false,
+    )
+    .expect("create pin");
+
+    let pin_hwnd = {
+        let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+        let inst = reg.instances.get_mut(&pin_id).expect("pin exists");
+        inst.toolbar_trigger_mode = PinToolbarTriggerMode::Click;
+        inst.border_chrome.focused = true;
+        HWND(inst.hwnd_raw as *mut std::ffi::c_void)
+    };
+    assert_ne!(pin_hwnd.0 as usize, 0);
+    assert!(toggle_pin_click_toolbar(pin_id), "Click 模式必须可钉住悬浮栏");
+
+    // 1) 同线程持 pin_registry 锁期间直接同步重入 WM_KILLFOCUS：
+    //    必须走异步延后收尾而非阻塞调 dismiss_pin_click_toolbar(.lock()) 自死锁！
+    {
+        let _locked = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+        unsafe {
+            let _ = SendMessageW(pin_hwnd, WM_KILLFOCUS, Some(WPARAM(0)), Some(LPARAM(0)));
+        }
+    }
+    // 释锁后泵出异步延后 WM_APP_PIN_KILLFOCUS_DEFERRED，验证 Click 悬浮栏与焦点态被安全收尾
+    unsafe {
+        let mut msg = MSG::default();
+        while PeekMessageW(&mut msg, Some(pin_hwnd), 0, 0, PM_REMOVE).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+    {
+        let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+        let inst = reg.instances.get(&pin_id).expect("pin exists");
+        assert!(
+            !inst.click_toolbar_pinned,
+            "延后 WM_KILLFOCUS 必须在释锁后安全收起 Click 悬浮栏"
+        );
+        assert!(!inst.border_chrome.focused);
+    }
+
+    // 2) 让真实贴图窗可见并获得键盘焦点后调用按 E（prepare_pin_reedit_payload -> ShowWindow(SW_HIDE) -> 真实 OS 同步 WM_KILLFOCUS）：
+    //    必须 0 死锁隐藏贴图并弹出可见非模态编辑层！
+    assert!(toggle_pin_click_toolbar(pin_id));
+    unsafe {
+        let _ = ShowWindow(pin_hwnd, SW_SHOW);
+        let _ = SetForegroundWindow(pin_hwnd);
+        let _ = SetFocus(Some(pin_hwnd));
+    }
+    assert!(unsafe { IsWindowVisible(pin_hwnd).as_bool() });
+    let had_real_focus = unsafe { GetFocus() } == pin_hwnd;
+    let _ = had_real_focus;
+    handle_pin_edit_shortcut(pin_id);
+
+    let (cap_hwnd_raw, modeless) = {
+        let g = CaptureOverlayMultiMonitor::global()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        (g.hwnd_raw, g.is_modeless_session())
+    };
+    assert!(modeless, "前台聚焦贴图按 E 必须无死锁进入非模态编辑");
+    assert_ne!(cap_hwnd_raw, 0);
+    assert!(
+        !unsafe { IsWindowVisible(pin_hwnd).as_bool() },
+        "进入非模态编辑后原贴图 HWND 必须不可见"
+    );
+
+    // 取消非模态编辑恢复贴图状态（注意 cfg!(test) 下 present_layered_d2d_window 主动保持窗体静默隐藏，校验逻辑状态与 pending_reedit_ctx）
+    unsafe {
+        let _ = SendMessageW(
+            HWND(cap_hwnd_raw as *mut std::ffi::c_void),
+            WM_CLOSE,
+            Some(WPARAM(0)),
+            Some(LPARAM(0)),
+        );
+    }
+    {
+        let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+        let inst = reg.instances.get(&pin_id).expect("pin exists");
+        assert!(!inst.all_hidden, "关闭非模态编辑后原贴图必须恢复非隐藏态");
+        assert!(inst.pending_reedit_ctx.is_none());
+    }
+
+    // 3) 可见聚焦态下 hide_all_pins / set_global_group_filter 同类隐藏路径同样 0 死锁
+    unsafe {
+        let _ = ShowWindow(pin_hwnd, SW_SHOW);
+        let _ = SetForegroundWindow(pin_hwnd);
+        let _ = SetFocus(Some(pin_hwnd));
+    }
+    assert!(unsafe { IsWindowVisible(pin_hwnd).as_bool() });
+    hide_all_pins();
+    assert!(!unsafe { IsWindowVisible(pin_hwnd).as_bool() });
+    toggle_all_pins_visibility();
+    {
+        let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+        assert!(!reg.instances.get(&pin_id).unwrap().all_hidden);
+    }
+
+    unsafe {
+        let _ = ShowWindow(pin_hwnd, SW_SHOW);
+        let _ = SetForegroundWindow(pin_hwnd);
+        let _ = SetFocus(Some(pin_hwnd));
+    }
+    assert!(unsafe { IsWindowVisible(pin_hwnd).as_bool() });
+    set_global_group_filter(3);
+    assert!(!unsafe { IsWindowVisible(pin_hwnd).as_bool() });
+    set_global_group_filter(-1);
+    {
+        let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+        assert!(!reg.instances.get(&pin_id).unwrap().all_hidden);
+    }
+}

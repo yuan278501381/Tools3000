@@ -24,7 +24,7 @@ use super::actions::{
 };
 use super::ledger_sync::{notify_host_upsert_pin_bgra, sync_pin_metadata_throttled};
 use super::{
-    compute_smart_spawn_rect, create_pin_from_image, pin_registry,
+    PinHideBatch, compute_smart_spawn_rect, create_pin_from_image, pin_registry,
     render_clipboard_text_or_color_pin_card,
 };
 use crate::capture::collage_editor::CollageEditorWindow;
@@ -33,9 +33,9 @@ use crate::capture::inplace_translate_flow::{
     run_ocr_line_boxes, run_text_replace_apply,
 };
 use crate::capture::pin_window_native::{
-    hide_pin_text_replace_edit_popup, read_clipboard_dib_as_image_buf, read_clipboard_unicode_text,
-    show_pin_text_replace_edit_popup, sync_pin_floating_bar, sync_pin_main_window,
-    sync_pin_translate_bar_window, write_unicode_text_to_clipboard,
+    activate_pin_text_replace_edit_popup, prepare_pin_text_replace_edit_popup,
+    read_clipboard_dib_as_image_buf, read_clipboard_unicode_text, sync_pin_floating_bar,
+    sync_pin_main_window, sync_pin_translate_bar_window, write_unicode_text_to_clipboard,
 };
 use crate::ipc_client::OverlayIpcClient;
 use crate::overlay_i18n::OverlayI18n;
@@ -57,6 +57,7 @@ fn pending_translate_results() -> &'static Mutex<HashMap<u64, Result<TranslateSe
 // ── OCR 划选与工坊模式 ────────────────────────────────────────────────────────
 
 pub fn toggle_pin_ocr_mode(pin_id: u64) {
+    let mut hide_batch = PinHideBatch::default();
     let spawn_info = {
         let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
         let Some(inst) = reg.instances.get_mut(&pin_id) else {
@@ -68,7 +69,7 @@ pub fn toggle_pin_ocr_mode(pin_id: u64) {
         inst.ensure_hot_image_materialized();
         inst.ocr_selection_mode = !inst.ocr_selection_mode;
         inst.text_replace_mode = false;
-        hide_pin_text_replace_edit_popup(inst);
+        hide_batch.push_pin_text_replace_edit(inst);
         if !inst.ocr_selection_mode {
             inst.ocr_drag_start = None;
             inst.ocr_drag_end = None;
@@ -102,6 +103,7 @@ pub fn toggle_pin_ocr_mode(pin_id: u64) {
         }
     };
 
+    hide_batch.execute_unlocked();
     if let Some((img, script, hwnd_raw)) = spawn_info {
         spawn_pin_ocr_worker(pin_id, img, script, hwnd_raw);
     }
@@ -606,6 +608,8 @@ pub fn hide_pin_translate_bar(pin_id: u64) {
 // ── 原位改字闭环（彻底接线 apply_pin_text_replace_on_line） ─────────────────────
 
 pub fn start_pin_text_replace(pin_id: u64) {
+    let mut hide_batch = PinHideBatch::default();
+    let mut activate_popup: Option<(usize, usize)> = None;
     let spawn_info = {
         let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
         let Some(inst) = reg.instances.get_mut(&pin_id) else {
@@ -618,7 +622,7 @@ pub fn start_pin_text_replace(pin_id: u64) {
         inst.text_replace_mode = !inst.text_replace_mode;
         inst.ocr_selection_mode = false;
         if !inst.text_replace_mode {
-            hide_pin_text_replace_edit_popup(inst);
+            hide_batch.push_pin_text_replace_edit(inst);
             inst.text_replace_state.active_index = None;
             inst.floating_bar.mode = PinFloatingBarKind::HoverToolbar;
             inst.floating_bar.sticky = false;
@@ -653,13 +657,17 @@ pub fn start_pin_text_replace(pin_id: u64) {
                 let _ = sync_pin_floating_bar(inst);
                 if let Some(idx) = auto_idx {
                     inst.text_replace_state.active_index = Some(idx);
-                    let _ = show_pin_text_replace_edit_popup(inst, idx);
+                    activate_popup = prepare_pin_text_replace_edit_popup(inst, idx).ok();
                 }
                 None
             }
         }
     };
 
+    hide_batch.execute_unlocked();
+    if let Some((hwnd_raw, edit_raw)) = activate_popup {
+        activate_pin_text_replace_edit_popup(hwnd_raw, edit_raw);
+    }
     if let Some((img, script, hwnd_raw)) = spawn_info {
         spawn_pin_ocr_worker(pin_id, img, script, hwnd_raw);
     }
@@ -667,38 +675,45 @@ pub fn start_pin_text_replace(pin_id: u64) {
 
 /// 在原位改字模式下根据主贴图窗客户区点击坐标命中 OCR 文字行并打开原生行内编辑框。
 pub fn begin_pin_text_replace_edit_at_client_pt(pin_id: u64, client_x: i32, client_y: i32) -> bool {
-    let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
-    let Some(inst) = reg.instances.get_mut(&pin_id) else {
-        return false;
+    let activate_popup = {
+        let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+        let Some(inst) = reg.instances.get_mut(&pin_id) else {
+            return false;
+        };
+        if !inst.text_replace_mode || inst.collapsed {
+            return false;
+        }
+        let scale = inst.zoom_scale.max(0.05);
+        let ix = (client_x as f32 / scale).round() as i32;
+        let iy = (client_y as f32 / scale).round() as i32;
+        let lines = if !inst.text_replace_state.line_boxes.is_empty() {
+            &inst.text_replace_state.line_boxes
+        } else {
+            &inst.ocr_lines
+        };
+        let hit = lines.iter().position(|b| {
+            ix >= b.rect.left - 4
+                && ix <= b.rect.right + 4
+                && iy >= b.rect.top - 4
+                && iy <= b.rect.bottom + 4
+        });
+        let Some(line_idx) = hit else {
+            return false;
+        };
+        if inst.text_replace_state.line_boxes.is_empty() {
+            inst.text_replace_state.line_boxes = inst.ocr_lines.clone();
+        }
+        inst.text_replace_state.active_index = Some(line_idx);
+        inst.text_replace_state.draft_text =
+            inst.text_replace_state.line_boxes[line_idx].text.clone();
+        let popup = prepare_pin_text_replace_edit_popup(inst, line_idx).ok();
+        let _ = sync_pin_main_window(inst, false);
+        let _ = sync_pin_floating_bar(inst);
+        popup
     };
-    if !inst.text_replace_mode || inst.collapsed {
-        return false;
+    if let Some((hwnd_raw, edit_raw)) = activate_popup {
+        activate_pin_text_replace_edit_popup(hwnd_raw, edit_raw);
     }
-    let scale = inst.zoom_scale.max(0.05);
-    let ix = (client_x as f32 / scale).round() as i32;
-    let iy = (client_y as f32 / scale).round() as i32;
-    let lines = if !inst.text_replace_state.line_boxes.is_empty() {
-        &inst.text_replace_state.line_boxes
-    } else {
-        &inst.ocr_lines
-    };
-    let hit = lines.iter().position(|b| {
-        ix >= b.rect.left - 4
-            && ix <= b.rect.right + 4
-            && iy >= b.rect.top - 4
-            && iy <= b.rect.bottom + 4
-    });
-    let Some(line_idx) = hit else {
-        return false;
-    };
-    if inst.text_replace_state.line_boxes.is_empty() {
-        inst.text_replace_state.line_boxes = inst.ocr_lines.clone();
-    }
-    inst.text_replace_state.active_index = Some(line_idx);
-    inst.text_replace_state.draft_text = inst.text_replace_state.line_boxes[line_idx].text.clone();
-    let _ = show_pin_text_replace_edit_popup(inst, line_idx);
-    let _ = sync_pin_main_window(inst, false);
-    let _ = sync_pin_floating_bar(inst);
     true
 }
 
@@ -765,18 +780,22 @@ pub fn commit_active_pin_text_replace(pin_id: u64, draft_override: Option<String
 
 /// 取消并退出贴图原位改字模式。
 pub fn cancel_pin_text_replace(pin_id: u64) {
-    let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
-    if let Some(inst) = reg.instances.get_mut(&pin_id) {
-        hide_pin_text_replace_edit_popup(inst);
-        inst.text_replace_mode = false;
-        inst.text_replace_state.active_index = None;
-        inst.floating_bar.mode = PinFloatingBarKind::HoverToolbar;
-        inst.floating_bar.sticky = false;
-        let _ = sync_pin_main_window(inst, false);
-        if inst.floating_bar.visible {
-            let _ = sync_pin_floating_bar(inst);
+    let mut hide_batch = PinHideBatch::default();
+    {
+        let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(inst) = reg.instances.get_mut(&pin_id) {
+            hide_batch.push_pin_text_replace_edit(inst);
+            inst.text_replace_mode = false;
+            inst.text_replace_state.active_index = None;
+            inst.floating_bar.mode = PinFloatingBarKind::HoverToolbar;
+            inst.floating_bar.sticky = false;
+            let _ = sync_pin_main_window(inst, false);
+            if inst.floating_bar.visible {
+                let _ = sync_pin_floating_bar(inst);
+            }
         }
     }
+    hide_batch.execute_unlocked();
 }
 
 /// 真实执行贴图原位无痕改字：压入撤销栈、按当前 `text_replace_bg_mode` 擦底重绘、刷新主图与 P1 SHM。
@@ -802,28 +821,32 @@ pub fn apply_pin_text_replace_on_line(
         (inst.image.clone(), item, inst.text_replace_bg_mode)
     };
     let (_elem, updated_img) = run_text_replace_apply(&img, &box_item, new_text, bg_mode)?;
-    let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
-    if let Some(inst) = reg.instances.get_mut(&pin_id) {
-        inst.push_edit_undo_snapshot();
-        hide_pin_text_replace_edit_popup(inst);
-        inst.push_history_image(updated_img.clone());
-        inst.image = updated_img;
-        inst.clean_base_image = None;
-        inst.sync_hot_image_slot();
-        inst.rebuild_transformed_cache();
-        inst.ocr_lines.clear();
-        inst.text_replace_state.line_boxes.clear();
-        inst.text_replace_mode = false;
-        inst.text_replace_state.active_index = None;
-        inst.floating_bar.mode = PinFloatingBarKind::HoverToolbar;
-        inst.floating_bar.sticky = false;
-        let _ = sync_pin_main_window(inst, false);
-        if inst.floating_bar.visible {
-            let _ = sync_pin_floating_bar(inst);
+    let mut hide_batch = PinHideBatch::default();
+    {
+        let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(inst) = reg.instances.get_mut(&pin_id) {
+            inst.push_edit_undo_snapshot();
+            hide_batch.push_pin_text_replace_edit(inst);
+            inst.push_history_image(updated_img.clone());
+            inst.image = updated_img;
+            inst.clean_base_image = None;
+            inst.sync_hot_image_slot();
+            inst.rebuild_transformed_cache();
+            inst.ocr_lines.clear();
+            inst.text_replace_state.line_boxes.clear();
+            inst.text_replace_mode = false;
+            inst.text_replace_state.active_index = None;
+            inst.floating_bar.mode = PinFloatingBarKind::HoverToolbar;
+            inst.floating_bar.sticky = false;
+            let _ = sync_pin_main_window(inst, false);
+            if inst.floating_bar.visible {
+                let _ = sync_pin_floating_bar(inst);
+            }
+            notify_host_upsert_pin_bgra(inst);
+            sync_pin_metadata_throttled(inst, true);
         }
-        notify_host_upsert_pin_bgra(inst);
-        sync_pin_metadata_throttled(inst, true);
     }
+    hide_batch.execute_unlocked();
     Ok(())
 }
 
@@ -941,12 +964,13 @@ pub fn undo_pin_markup(pin_id: u64) {
     if has_crop_undo && super::crop_and_color::undo_last_pin_crop(pin_id) {
         return;
     }
+    let mut hide_batch = PinHideBatch::default();
     let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
     let Some(inst) = reg.instances.get_mut(&pin_id) else {
         return;
     };
     if inst.text_replace_mode {
-        hide_pin_text_replace_edit_popup(inst);
+        hide_batch.push_pin_text_replace_edit(inst);
         inst.text_replace_mode = false;
         inst.text_replace_state.active_index = None;
         inst.floating_bar.mode = PinFloatingBarKind::HoverToolbar;
@@ -955,6 +979,8 @@ pub fn undo_pin_markup(pin_id: u64) {
         if inst.floating_bar.visible {
             let _ = sync_pin_floating_bar(inst);
         }
+        drop(reg);
+        hide_batch.execute_unlocked();
         return;
     }
     if let Some(prev) = inst.undo_stack.pop() {
