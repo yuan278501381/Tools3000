@@ -22,6 +22,79 @@ use super::{
 
 static VLM_FB_SEQ: AtomicU64 = AtomicU64::new(1);
 
+fn maybe_push_ocr_result_to_overlay(
+    reg: &std::sync::Arc<crate::managed_registry::ManagedChildRegistry>,
+    br: &std::sync::Arc<t3k_ipc::MessageBridge>,
+    req_payload: &Value,
+    result: &Value,
+) {
+    let want_notify = req_payload
+        .get("notifyResultWindow")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        || req_payload.get("windowId").is_some()
+        || req_payload.get("requestSeq").is_some();
+    if !want_notify {
+        return;
+    }
+    let mut evt_payload = result.clone();
+    if let Some(obj) = evt_payload.as_object_mut() {
+        for key in ["windowId", "requestSeq", "rect"] {
+            if let Some(v) = req_payload.get(key) {
+                obj.entry(key.to_string()).or_insert_with(|| v.clone());
+            }
+        }
+    }
+    let _ = notify_resident(
+        reg,
+        br,
+        ResidentRole::OverlayHost,
+        "ocr",
+        "resultReady",
+        evt_payload,
+        true,
+        false,
+    );
+}
+
+fn crop_png_bytes_optional(png_bytes: &[u8], rect_val: Option<&Value>) -> Option<Vec<u8>> {
+    let rect = rect_val.and_then(Value::as_object)?;
+    let rx = rect.get("x").and_then(Value::as_i64).unwrap_or(0).max(0) as u32;
+    let ry = rect.get("y").and_then(Value::as_i64).unwrap_or(0).max(0) as u32;
+    let rw = rect
+        .get("width")
+        .or_else(|| rect.get("w"))
+        .and_then(Value::as_i64)
+        .unwrap_or(0)
+        .max(0) as u32;
+    let rh = rect
+        .get("height")
+        .or_else(|| rect.get("h"))
+        .and_then(Value::as_i64)
+        .unwrap_or(0)
+        .max(0) as u32;
+    if rw == 0 || rh == 0 {
+        return None;
+    }
+    let (w, h, rgba) = crate::clipboard_win32::decode_png_to_rgba(png_bytes)?;
+    if rx >= w || ry >= h {
+        return None;
+    }
+    let cw = rw.min(w - rx);
+    let ch = rh.min(h - ry);
+    if cw == 0 || ch == 0 {
+        return None;
+    }
+    let mut cropped = vec![0u8; (cw as usize) * (ch as usize) * 4];
+    for row in 0..ch {
+        let src_off = (((ry + row) * w + rx) as usize) * 4;
+        let dst_off = ((row * cw) as usize) * 4;
+        let len = (cw as usize) * 4;
+        cropped[dst_off..dst_off + len].copy_from_slice(&rgba[src_off..src_off + len]);
+    }
+    crate::clipboard_win32::encode_rgba_to_png(cw, ch, &cropped)
+}
+
 fn configured_http_proxy(cfg: &t3k_config::ConfigStore) -> Option<String> {
     cfg.get_value("/network/proxyUrl")
         .or_else(|| cfg.get_value("/general/proxyUrl"))
@@ -455,6 +528,7 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
 
     // 10. ocr.recognizeImageFile -> P4 WorkerMode::Ocr（完整透传 computeBackend / safeCpuMode / modelTier / scriptMode）
     let reg_rec = root.registry();
+    let br_rec = root.bridge();
     let dir_rec = data_dir.clone();
     let cfg_rec = root.config();
     root.register_host_fn("ocr.recognizeImageFile", move |req| {
@@ -494,7 +568,7 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
             .and_then(Value::as_str)
             .map(str::to_string)
             .unwrap_or_else(|| cfg_rec.get_or("/ocr/scriptMode", "auto".to_string()));
-        Ok(dispatch_p4_worker_job(
+        let res = dispatch_p4_worker_job(
             &reg_rec,
             &dir_rec,
             WorkerMode::Ocr,
@@ -507,13 +581,119 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
                 "modelTier": model_tier,
                 "scriptMode": script_mode,
             }),
-        ))
+        );
+        maybe_push_ocr_result_to_overlay(&reg_rec, &br_rec, &req.payload, &res);
+        Ok(res)
     })?;
 
-    // 11. ocr.recognizeVlm -> 真实 WinHTTP VLM Vision OCR，失败/推荐降级时自动无缝回退本地 P4 OCR
+    // 10b. ocr.recognizeRegion -> 支持路径/Base64 + 可选 rect 裁切，经 P4 WorkerMode::Ocr 识别并可回推 OCR 结果窗
+    let reg_rgn = root.registry();
+    let br_rgn = root.bridge();
+    let dir_rgn = data_dir.clone();
+    let cfg_rgn = root.config();
+    root.register_host_fn("ocr.recognizeRegion", move |req| {
+        let mut temp_file_to_clean: Option<PathBuf> = None;
+        let image_path: PathBuf = if let Some(b64_raw) =
+            req.payload.get("imageBase64").and_then(Value::as_str)
+            && !b64_raw.trim().is_empty()
+        {
+            let raw_bytes = decode_base64_image_bytes(b64_raw)
+                .ok_or_else(|| RpcError::new("INVALID_PARAMS", "invalid 'imageBase64'"))?;
+            let final_bytes = crop_png_bytes_optional(&raw_bytes, req.payload.get("rect"))
+                .unwrap_or(raw_bytes);
+            let tmp_dir = dir_rgn.join("tmp_worker_jobs");
+            let _ = std::fs::create_dir_all(&tmp_dir);
+            let seq = VLM_FB_SEQ.fetch_add(1, Ordering::Relaxed);
+            let tmp = tmp_dir.join(format!("ocr_rgn_{}_{}.png", std::process::id(), seq));
+            std::fs::write(&tmp, &final_bytes)
+                .map_err(|e| RpcError::new("OCR_TMP_WRITE_FAILED", e.to_string()))?;
+            temp_file_to_clean = Some(tmp.clone());
+            tmp
+        } else if let Some(raw_path) = req
+            .payload
+            .get("path")
+            .or_else(|| req.payload.get("imagePath"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+        {
+            let p = probe_local_path_nonblocking(raw_path)?;
+            if req.payload.get("rect").is_some()
+                && let Ok(bytes) = std::fs::read(&p)
+                && let Some(cropped) = crop_png_bytes_optional(&bytes, req.payload.get("rect"))
+            {
+                let tmp_dir = dir_rgn.join("tmp_worker_jobs");
+                let _ = std::fs::create_dir_all(&tmp_dir);
+                let seq = VLM_FB_SEQ.fetch_add(1, Ordering::Relaxed);
+                let tmp = tmp_dir.join(format!("ocr_rgn_{}_{}.png", std::process::id(), seq));
+                std::fs::write(&tmp, &cropped)
+                    .map_err(|e| RpcError::new("OCR_TMP_WRITE_FAILED", e.to_string()))?;
+                temp_file_to_clean = Some(tmp.clone());
+                tmp
+            } else {
+                p
+            }
+        } else {
+            return Err(RpcError::new(
+                "INVALID_PARAMS",
+                "ocr.recognizeRegion requires 'path', 'imagePath', or 'imageBase64'",
+            ));
+        };
+
+        let model_dir = dir_rgn.join("models").join("ocr").display().to_string();
+        let language = req
+            .payload
+            .get("language")
+            .cloned()
+            .unwrap_or_else(|| json!("auto"));
+        let compute_backend = req
+            .payload
+            .get("computeBackend")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .unwrap_or_else(|| cfg_rgn.get_or("/ocr/computeBackend", "auto".to_string()));
+        let safe_cpu_mode = req
+            .payload
+            .get("safeCpuMode")
+            .and_then(Value::as_bool)
+            .unwrap_or_else(|| cfg_rgn.get_or("/ocr/safeCpuMode", false));
+        let model_tier = req
+            .payload
+            .get("modelTier")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .unwrap_or_else(|| cfg_rgn.get_or("/ocr/modelTier", "mobile".to_string()));
+        let script_mode = req
+            .payload
+            .get("scriptMode")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .unwrap_or_else(|| cfg_rgn.get_or("/ocr/scriptMode", "auto".to_string()));
+        let res = dispatch_p4_worker_job(
+            &reg_rgn,
+            &dir_rgn,
+            WorkerMode::Ocr,
+            json!({
+                "imagePath": image_path.display().to_string(),
+                "language": language,
+                "modelDir": model_dir,
+                "computeBackend": compute_backend,
+                "safeCpuMode": safe_cpu_mode,
+                "modelTier": model_tier,
+                "scriptMode": script_mode,
+            }),
+        );
+        if let Some(tmp) = temp_file_to_clean {
+            let _ = std::fs::remove_file(tmp);
+        }
+        maybe_push_ocr_result_to_overlay(&reg_rgn, &br_rgn, &req.payload, &res);
+        Ok(res)
+    })?;
+
+    // 11. ocr.recognizeVlm -> 真实 WinHTTP VLM Vision OCR，失败/推荐降级时自动无缝回退本地 P4 OCR，并支持回推结果窗
     let comp_vlm = root.compliance();
     let cfg_vlm = root.config();
     let reg_vlm = root.registry();
+    let br_vlm = root.bridge();
     let dir_vlm = data_dir.clone();
     root.register_host_fn("ocr.recognizeVlm", move |req| {
         let outcome = crate::translate_gateway::execute_vlm_recognize(
@@ -527,8 +707,10 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
             .and_then(Value::as_bool)
             .unwrap_or(false);
         if outcome.success {
-            return serde_json::to_value(&outcome)
-                .map_err(|e| RpcError::new("SERIALIZE_FAILED", e.to_string()));
+            let val = serde_json::to_value(&outcome)
+                .map_err(|e| RpcError::new("SERIALIZE_FAILED", e.to_string()))?;
+            maybe_push_ocr_result_to_overlay(&reg_vlm, &br_vlm, &req.payload, &val);
+            return Ok(val);
         }
         if matches!(
             outcome.error_code.as_str(),
@@ -577,6 +759,7 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
                     obj.insert("fallbackReason".to_string(), json!(outcome.error_detail));
                     obj.insert("vlmErrorCode".to_string(), json!(outcome.error_code));
                 }
+                maybe_push_ocr_result_to_overlay(&reg_vlm, &br_vlm, &req.payload, &local);
                 return Ok(local);
             }
             if let Some(b64_raw) = req.payload.get("imageBase64").and_then(Value::as_str)
@@ -607,6 +790,7 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
                         obj.insert("fallbackReason".to_string(), json!(outcome.error_detail));
                         obj.insert("vlmErrorCode".to_string(), json!(outcome.error_code));
                     }
+                    maybe_push_ocr_result_to_overlay(&reg_vlm, &br_vlm, &req.payload, &local);
                     return Ok(local);
                 }
             }

@@ -1,10 +1,11 @@
-//! `translate.*` (11) / `todo.*` (10) / `backup.*` (6) / `feedback.*` (7) / `history.*` (3) 补齐路由。
+//! `translate.*` (15) / `todo.*` (10) / `backup.*` (6) / `history.*` (3) 补齐路由。
+//! 注：`feedback.*` 宿主增强路由已独立拆分至 `feedback_ops.rs`；`feedback.submit` 由 `DiagnosticsService` + DIP `FeedbackRelaySubmitter` 闭环处理。
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde_json::{Value, json};
-use t3k_extension_sdk::{RpcError, RpcRequest};
+use t3k_extension_sdk::RpcError;
 use t3k_system::fs_atomic::atomic_write_str;
 
 use crate::composition::HostCompositionRoot;
@@ -14,6 +15,26 @@ use super::{
     check_airgap, copy_unicode_text_safely, dispatch_p4_worker_job, notify_resident,
     open_folder_or_select, open_whitelisted_url, probe_local_path_nonblocking,
 };
+
+/// 迁回官方 `data_dir/translate/{history,vocab}.json` 路径；若新路径不存在但旧根路径存在则自动平滑迁移。
+fn resolve_and_migrate_translate_store_path(
+    data_dir: &Path,
+    new_file_name: &str,
+    legacy_file_name: &str,
+) -> PathBuf {
+    let target_dir = data_dir.join("translate");
+    let target_path = target_dir.join(new_file_name);
+    let legacy_path = data_dir.join(legacy_file_name);
+    if !target_path.exists() && legacy_path.is_file() {
+        let _ = std::fs::create_dir_all(&target_dir);
+        if std::fs::rename(&legacy_path, &target_path).is_err()
+            && std::fs::copy(&legacy_path, &target_path).is_ok()
+        {
+            let _ = std::fs::remove_file(&legacy_path);
+        }
+    }
+    target_path
+}
 
 fn read_json_array_file(path: &PathBuf) -> Vec<Value> {
     std::fs::read_to_string(path)
@@ -91,9 +112,11 @@ fn format_vocab_as_anki_tsv(items: &[Value]) -> String {
 pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
     let data_dir = root.supervisor().data_dir().to_path_buf();
 
-    // ── 1. translate.* (11 条) ───────────────────────────────────────────────
-    let tr_hist_path = data_dir.join("translate_history.json");
-    let tr_vocab_path = data_dir.join("translate_vocab.json");
+    // ── 1. translate.* (15 条) ───────────────────────────────────────────────
+    let tr_hist_path =
+        resolve_and_migrate_translate_store_path(&data_dir, "history.json", "translate_history.json");
+    let tr_vocab_path =
+        resolve_and_migrate_translate_store_path(&data_dir, "vocab.json", "translate_vocab.json");
 
     let tr_hist_lock = Arc::new(std::sync::Mutex::new(()));
     {
@@ -161,20 +184,23 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
     let cfg_cs = root.config();
     root.register_host_fn("translate.convertChineseScript", move |req| {
         let text = req.payload.get("text").and_then(Value::as_str).unwrap_or("");
-        let direction = if let Some(explicit) = req.payload.get("toTraditional").and_then(Value::as_bool)
-        {
+        // 优先尊重显式 `direction`（含 `"auto"`）；仅当未传 `direction` 且显式传了 `toTraditional` 时才按布尔强指方向
+        let explicit_dir = req
+            .payload
+            .get("direction")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let direction = if let Some(dir_raw) = explicit_dir {
+            crate::opencc::ChineseConvertDirection::parse(dir_raw)
+        } else if let Some(explicit) = req.payload.get("toTraditional").and_then(Value::as_bool) {
             if explicit {
                 crate::opencc::ChineseConvertDirection::ToTraditional
             } else {
                 crate::opencc::ChineseConvertDirection::ToSimplified
             }
         } else {
-            let dir_raw = req
-                .payload
-                .get("direction")
-                .and_then(Value::as_str)
-                .unwrap_or("auto");
-            crate::opencc::ChineseConvertDirection::parse(dir_raw)
+            crate::opencc::ChineseConvertDirection::Auto
         };
         let profile_raw = req
             .payload
@@ -670,6 +696,147 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
         }))
     })?;
 
+    // 12. translate.getConfig -> 返回启用的 providers 列表与 primaryEngine，供 Overlay 划词译浮窗实时同步引擎下拉
+    let tr_svc_gc = root.translate_service();
+    let cfg_gc = root.config();
+    root.register_host_fn("translate.getConfig", move |_req| {
+        let settings = tr_svc_gc.load_settings();
+        let primary = if !settings.active_profile_id.trim().is_empty() {
+            settings.active_profile_id.clone()
+        } else {
+            cfg_gc.get_or("/translate/provider", "auto_free".to_string())
+        };
+        let mut providers: Vec<Value> = settings
+            .profiles
+            .iter()
+            .filter(|p| p.enabled)
+            .map(|p| {
+                let detail = if !p.model.trim().is_empty() {
+                    p.model.clone()
+                } else {
+                    p.name.clone()
+                };
+                json!({
+                    "id": p.id,
+                    "name": p.name,
+                    "label": p.name,
+                    "detail": detail,
+                    "model": p.model,
+                    "kind": p.kind,
+                    "enabled": p.enabled,
+                    "isFree": p.api_key.trim().is_empty(),
+                })
+            })
+            .collect();
+        if providers.is_empty() {
+            providers = vec![
+                json!({ "id": "edge_free", "name": "Microsoft Edge", "label": "Microsoft Edge", "detail": "Edge Free", "enabled": true, "isFree": true }),
+                json!({ "id": "google_free", "name": "Google Translate", "label": "Google Translate", "detail": "Google Free", "enabled": true, "isFree": true }),
+                json!({ "id": "bing_free", "name": "Bing Translate", "label": "Bing Translate", "detail": "Bing Free", "enabled": true, "isFree": true }),
+                json!({ "id": "index_translate", "name": "Index-Translate", "label": "Index-Translate", "detail": "Bilibili Index", "enabled": true, "isFree": true }),
+            ];
+        }
+        let zh_profile = cfg_gc.get_or("/translate/zhConvertProfile", "standard".to_string());
+        Ok(json!({
+            "success": true,
+            "ok": true,
+            "primaryEngine": primary,
+            "engineId": primary,
+            "provider": primary,
+            "activeProfileId": settings.active_profile_id,
+            "targetLang": settings.target_lang,
+            "secondaryTargetLang": settings.secondary_target_lang,
+            "zhConvertProfile": zh_profile,
+            "providers": providers,
+        }))
+    })?;
+
+    // 13. translate.replaceInPlace -> 归还前台焦点 + 经剪贴板 SelfWriteGuard 写入并模拟 Ctrl+V 原位替换
+    let coord_rip = root.coordinator();
+    root.register_host_fn("translate.replaceInPlace", move |req| {
+        let text = req
+            .payload
+            .get("text")
+            .or_else(|| req.payload.get("replacement"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if text.is_empty() {
+            return Err(RpcError::new("INVALID_PARAMS", "missing 'text'"));
+        }
+        let dry_run = req
+            .payload
+            .get("dryRunForTest")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let delay_ms = req
+            .payload
+            .get("delayMs")
+            .and_then(Value::as_u64)
+            .unwrap_or(80)
+            .clamp(10, 1000);
+        let target_hwnd = req
+            .payload
+            .get("targetHwnd")
+            .and_then(Value::as_i64)
+            .unwrap_or(0) as isize;
+        if dry_run {
+            return Ok(json!({
+                "success": true,
+                "ok": true,
+                "dryRun": true,
+                "chars": text.chars().count(),
+            }));
+        }
+        let wrote = crate::clipboard_win32::write_text_and_rich_to_os_clipboard(
+            coord_rip.clipboard_mgr(),
+            text,
+            None,
+            None,
+        );
+        if !wrote {
+            return Err(RpcError::new(
+                "CLIPBOARD_WRITE_FAILED",
+                "failed to write replacement text to clipboard",
+            ));
+        }
+        crate::clipboard_win32::schedule_synthetic_ctrl_v_paste(delay_ms, target_hwnd);
+        Ok(json!({
+            "success": true,
+            "ok": true,
+            "chars": text.chars().count(),
+            "scheduledDelayMs": delay_ms,
+        }))
+    })?;
+
+    // 14. translate.openSettings -> 通知 GPUI 设置中心打开并导航至翻译页
+    let reg_os = root.registry();
+    let br_os = root.bridge();
+    root.register_host_fn("translate.openSettings", move |_req| {
+        Ok(notify_resident(
+            &reg_os,
+            &br_os,
+            ResidentRole::GpuiHost,
+            "settings",
+            "navigate",
+            json!({
+                "section": "translate",
+                "tab": "translate",
+                "page": "translate",
+            }),
+            false,
+            true,
+        ))
+    })?;
+
+    // 15. translate.orbRectChanged -> 接收划词翻译浮球屏幕矩形同步（避免未知方法报错）
+    root.register_host_fn("translate.orbRectChanged", move |req| {
+        Ok(json!({
+            "success": true,
+            "ok": true,
+            "visible": req.payload.get("visible").and_then(Value::as_bool).unwrap_or(false),
+        }))
+    })?;
+
     // ── 2. todo.* (10 条) ────────────────────────────────────────────────────
     for (method, title, mode, pattern) in [
         ("todo.browseAttachmentFiles", "Select Todo Attachments", WorkerMode::ShellDialog, "*.*"),
@@ -808,7 +975,7 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
             &args,
             &format!("Tools3000 To Do - {raw_name}"),
             Some(&host_exe),
-            Some("Tools3000.App"),
+            Some("Yy1.Tools3000"),
         )
         .map_err(|e| RpcError::new("PIN_LIST_SHORTCUT_FAILED", e))?;
         let reveal = req
@@ -938,8 +1105,12 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
     // ── 3. backup.* (6 条) ───────────────────────────────────────────────────
     for (method, title, dlg_mode, pat) in [
         ("backup.browseDirectory", "Select Backup Folder", "pick_folder", "*"),
-        ("backup.chooseLocalExportPath", "Export Backup Package", "save_file", "*.t3kpack"),
-        ("backup.chooseLocalImportFile", "Import Backup Package", "open_file", "*.t3kpack"),
+        (
+            "backup.chooseLocalExportPath",
+            "Export Backup Package",
+            "save_file",
+            "*.t3kpack;*.enc.t3kpack",
+        ),
     ] {
         let reg = root.registry();
         let dir = data_dir.clone();
@@ -956,10 +1127,72 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
         })?;
     }
 
+    // backup.chooseLocalImportFile: 补全 .enc.t3kpack/.t3kbak/.json 过滤器并在选中后立即 inspect
+    let reg_bci = root.registry();
+    let dir_bci = data_dir.clone();
+    let bkp_bci = root.backup_service();
+    root.register_host_fn("backup.chooseLocalImportFile", move |req| {
+        let passphrase = req
+            .payload
+            .get("passphrase")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let mut job = json!({
+            "mode": "open_file",
+            "title": "Import Backup Package",
+            "filters": [
+                {
+                    "label": "Tools3000 Backup (*.t3kpack;*.enc.t3kpack;*.t3kbak;*.json)",
+                    "pattern": "*.t3kpack;*.enc.t3kpack;*.t3kbak;*.json"
+                },
+                { "label": "All Files (*.*)", "pattern": "*.*" }
+            ],
+        });
+        if let Some(p) = req.payload.get("autoSelectPathForTest") {
+            job["autoSelectPathForTest"] = p.clone();
+        }
+        let mut dlg = dispatch_p4_worker_job(&reg_bci, &dir_bci, WorkerMode::ShellDialog, job);
+        let picked = dlg
+            .get("path")
+            .and_then(Value::as_str)
+            .or_else(|| {
+                dlg.get("paths")
+                    .and_then(Value::as_array)
+                    .and_then(|a| a.first())
+                    .and_then(Value::as_str)
+            })
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        if let Some(picked_str) = picked {
+            let p = PathBuf::from(&picked_str);
+            if p.is_file() {
+                let size = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+                if let Some(obj) = dlg.as_object_mut() {
+                    obj.insert("path".to_string(), json!(picked_str));
+                    obj.insert("sizeBytes".to_string(), json!(size));
+                    match bkp_bci.inspect_local_file(&p, passphrase) {
+                        Ok(summary) => {
+                            obj.insert("valid".to_string(), json!(true));
+                            obj.insert("summary".to_string(), summary.clone());
+                            obj.insert("inspect".to_string(), summary);
+                        }
+                        Err(err) => {
+                            obj.insert("valid".to_string(), json!(false));
+                            obj.insert("inspectError".to_string(), json!(err));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(dlg)
+    })?;
+
     let comp_bi = root.compliance();
     let cfg_bi = root.config();
     let bkp_bi = root.backup_service();
     let sync_bi = root.domain_sync();
+    let coord_bi = root.coordinator();
     root.register_host_fn("backup.importLocalPackage", move |req| {
         let raw = req
             .payload
@@ -971,14 +1204,20 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
             .get("passphrase")
             .and_then(Value::as_str)
             .unwrap_or_default();
+        let scope_override = req
+            .payload
+            .get("scope")
+            .and_then(|v| serde_json::from_value::<t3k_backup::BackupScope>(v.clone()).ok());
         let p = probe_local_path_nonblocking(raw)?;
         if !comp_bi.locked_pointers().is_empty() && !cfg_bi.is_airgap_mode_enabled() {
             comp_bi.record_audit("backup.importLocalPackage", p.display().to_string(), "gpo_checked", "L2");
         }
         let res = bkp_bi
-            .import_local_package(&p, passphrase)
+            .import_local_package_with_scope(&p, passphrase, scope_override.as_ref())
             .map_err(|e| RpcError::new("BACKUP_IMPORT_FAILED", e))?;
         sync_bi.on_config_key_changed("/");
+        sync_bi.flush_pending();
+        coord_bi.publish_visual_snapshot_and_broadcast();
         comp_bi.record_audit("backup.importLocalPackage", p.display().to_string(), "ok", "L2");
         Ok(res)
     })?;
@@ -1018,103 +1257,59 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
     let comp_bs = root.compliance();
     let cfg_bs = root.config();
     let bkp_bs = root.backup_service();
+    let sync_bs = root.domain_sync();
+    let coord_bs = root.coordinator();
     root.register_host_fn("backup.syncNow", move |req| {
         check_airgap(&comp_bs, &cfg_bs, "backup.syncNow", "backup_remote_sync")?;
+        let direction = req
+            .payload
+            .get("direction")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("auto");
+        let passphrase = req
+            .payload
+            .get("passphrase")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let draft = req
+            .payload
+            .get("draft")
+            .or_else(|| req.payload.get("settings"))
+            .filter(|v| v.is_object());
         let force_upload = req
             .payload
             .get("forceUpload")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        bkp_bs
-            .sync_now(force_upload)
-            .map_err(|e| RpcError::new("BACKUP_SYNC_FAILED", e))
-    })?;
-
-    // ── 4. feedback.* (7 条) ─────────────────────────────────────────────────
-    let comp_fc = root.compliance();
-    root.register_host_fn("feedback.copyBundleFiles", move |req| {
-        let path = req.payload.get("path").and_then(Value::as_str).unwrap_or("");
-        if !path.is_empty() {
-            copy_unicode_text_safely(path).map_err(|e| RpcError::new("COPY_BUNDLE_FAILED", e))?;
+        let res = bkp_bs
+            .sync_now_with_options(direction, passphrase, draft, force_upload)
+            .map_err(|e| RpcError::new("BACKUP_SYNC_FAILED", e))?;
+        let pulled_or_restored = res
+            .get("restored")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+            || res
+                .get("action")
+                .and_then(Value::as_str)
+                .is_some_and(|a| {
+                    matches!(
+                        a,
+                        "downloaded" | "restored" | "pulled" | "pull" | "restore"
+                    )
+                })
+            || direction.eq_ignore_ascii_case("pull")
+            || direction.eq_ignore_ascii_case("download");
+        if pulled_or_restored {
+            sync_bs.on_config_key_changed("/");
+            sync_bs.flush_pending();
+            coord_bs.publish_visual_snapshot_and_broadcast();
         }
-        comp_fc.record_audit("feedback.copyBundleFiles", path, "ok", "L0");
-        Ok(json!({ "success": true }))
+        Ok(res)
     })?;
 
-    let comp_fu = root.compliance();
-    let cfg_fu = root.config();
-    root.register_host_fn("feedback.openExternalUrl", move |req| {
-        let url = req
-            .payload
-            .get("url")
-            .and_then(Value::as_str)
-            .ok_or_else(|| RpcError::new("INVALID_PARAMS", "missing 'url'"))?;
-        check_airgap(&comp_fu, &cfg_fu, "feedback.openExternalUrl", url)?;
-        open_whitelisted_url(url)?;
-        Ok(json!({ "success": true }))
-    })?;
-
-    for (method, title, pat) in [
-        ("feedback.pickImageFiles", "Select Feedback Images", "*.png;*.jpg;*.jpeg;*.webp"),
-        ("feedback.pickMediaFiles", "Select Feedback Media", "*.png;*.jpg;*.mp4;*.mkv;*.log"),
-    ] {
-        let reg = root.registry();
-        let dir = data_dir.clone();
-        root.register_host_fn(method, move |req| {
-            let mut job = json!({
-                "mode": "open_files",
-                "title": title,
-                "filters": [{ "label": "Attachments", "pattern": pat }],
-            });
-            if let Some(p) = req.payload.get("autoSelectPathForTest") {
-                job["autoSelectPathForTest"] = p.clone();
-            }
-            Ok(dispatch_p4_worker_job(&reg, &dir, WorkerMode::ShellDialog, job))
-        })?;
-    }
-
-    root.register_host_fn("feedback.readClipboardImage", move |_req| {
-        if let Some(img) = crate::input_exec::read_clipboard_image_png() {
-            let b64 = crate::input_exec::encode_base64_bytes(&img.png_bytes);
-            let data_url = format!("data:image/png;base64,{b64}");
-            Ok(json!({
-                "hasImage": true,
-                "width": img.width,
-                "height": img.height,
-                "mime": "image/png",
-                "byteLen": img.png_bytes.len(),
-                "base64": b64,
-                "dataUrl": data_url,
-            }))
-        } else {
-            Ok(json!({ "hasImage": false }))
-        }
-    })?;
-
-    let br_fh = root.bridge();
-    root.register_host_fn("feedback.refreshHistory", move |req| {
-        let resp = br_fh.dispatch_sync(RpcRequest {
-            method: "feedback.getHistory".to_string(),
-            trace_id: req.trace_id.clone(),
-            payload: json!({}),
-        });
-        Ok(resp.data.unwrap_or_else(|| json!({ "items": [] })))
-    })?;
-
-    let dir_fb = data_dir.clone();
-    root.register_host_fn("feedback.revealBundle", move |req| {
-        let target = req
-            .payload
-            .get("path")
-            .and_then(Value::as_str)
-            .map(PathBuf::from)
-            .unwrap_or_else(|| dir_fb.join("diagnostics"));
-        let _ = std::fs::create_dir_all(&target);
-        let _ = open_folder_or_select(&target, target.is_file());
-        Ok(json!({ "success": true, "path": target.display().to_string() }))
-    })?;
-
-    // ── 5. history.* (3 条) ──────────────────────────────────────────────────
+    // ── 4. history.* (3 条；feedback.* 已独立由 feedback_ops.rs 注册，避免重复路由) ──
     let reg_he = root.registry();
     let br_he = root.bridge();
     root.register_host_fn("history.editMarkup", move |req| {

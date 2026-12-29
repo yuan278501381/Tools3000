@@ -17,9 +17,9 @@ use crate::composition::HostCompositionRoot;
 use crate::managed_registry::{ResidentRole, WorkerMode};
 
 use super::{
-    check_and_set_pointer, copy_unicode_text_safely, dispatch_p4_worker_job, monotonic_now_ms,
-    notify_resident, open_folder_or_select, open_folder_or_select_with_config,
-    open_whitelisted_url, probe_local_path_nonblocking,
+    check_and_set_pointer, copy_unicode_text_safely, dispatch_p4_worker_job,
+    dispatch_shell_menu_worker, monotonic_now_ms, notify_resident, open_folder_or_select,
+    open_folder_or_select_with_config, open_whitelisted_url, probe_local_path_nonblocking,
 };
 
 #[cfg(windows)]
@@ -356,23 +356,50 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
             .filter_map(Value::as_str)
             .take(128)
             .map(|p| {
+                let is_dir = Path::new(p).is_dir();
                 let ext = Path::new(p)
                     .extension()
                     .and_then(|s| s.to_str())
                     .unwrap_or("")
                     .to_ascii_lowercase();
+                let cache_key = if is_dir {
+                    "::dir::".to_string()
+                } else {
+                    format!("path:{}", p.replace('/', "\\").to_ascii_lowercase())
+                };
+                let cached = {
+                    cache_lock
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .get(&cache_key)
+                        .cloned()
+                };
+                let icon_data_url = match cached {
+                    Some(u) => u,
+                    None => {
+                        let extracted = extract_shell_small_icon_data_url(p, is_dir);
+                        if !extracted.is_empty() {
+                            let mut c = cache_lock.lock().unwrap_or_else(|e| e.into_inner());
+                            if c.len() >= 512 {
+                                c.clear();
+                            }
+                            c.insert(cache_key, extracted.clone());
+                        }
+                        extracted
+                    }
+                };
                 json!({
                     "path": p,
                     "extension": ext,
-                    "isDir": Path::new(p).is_dir(),
-                    "iconDataUrl": "",
+                    "isDir": is_dir,
+                    "iconDataUrl": icon_data_url,
                 })
             })
             .collect();
         Ok(json!({ "icons": items }))
     })?;
 
-    // 2. search.batchGetProperties (支持 GPUI `items`+`properties` 与兼容 `paths`，经 safe_path 阻断云盘离线占位符)
+    // 2. search.batchGetProperties (支持 GPUI `items`+`properties` 5 大分桶 + LRU 缓存，与兼容 `paths`)
     root.register_host_fn("search.batchGetProperties", move |req| {
         if let Some(items) = req.payload.get("items").and_then(Value::as_array) {
             let props: Vec<String> = req
@@ -391,49 +418,7 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
                 let Some(path_str) = item.get("path").and_then(Value::as_str) else {
                     continue;
                 };
-                let probe = probe_path_safe(Path::new(path_str), &SafeProbeOptions::default());
-                let meta = if probe.is_ok() {
-                    std::fs::metadata(path_str).ok()
-                } else {
-                    None
-                };
-                let is_dir = meta
-                    .as_ref()
-                    .map(|m| m.is_dir())
-                    .unwrap_or_else(|| item.get("isDirectory").and_then(Value::as_bool).unwrap_or(probe.is_directory));
-                let size_bytes = meta
-                    .as_ref()
-                    .map(|m| m.len())
-                    .unwrap_or_else(|| item.get("size").and_then(Value::as_u64).unwrap_or(probe.file_size));
-                let ext = Path::new(path_str)
-                    .extension()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("")
-                    .to_ascii_uppercase();
-                let mtime_ms = meta
-                    .as_ref()
-                    .and_then(|m| m.modified().ok())
-                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                    .map(|d| d.as_millis() as u64)
-                    .unwrap_or(0);
-                let ctime_ms = meta
-                    .as_ref()
-                    .and_then(|m| m.created().ok())
-                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                    .map(|d| d.as_millis() as u64)
-                    .unwrap_or(0);
-                let mut prop_map = Map::new();
-                for pid in &props {
-                    let cell = match pid.as_str() {
-                        "System.FileExtension" | "extension" => json!({ "d": ext }),
-                        "System.Size" | "size" => json!({ "d": size_bytes.to_string(), "n": size_bytes as f64 }),
-                        "System.ItemTypeText" | "type" => json!({ "d": if is_dir { "Folder" } else if ext.is_empty() { "File" } else { ext.as_str() } }),
-                        "System.DateModified" | "mtime" | "modified" => json!({ "d": mtime_ms.to_string(), "n": mtime_ms as f64 }),
-                        "System.DateCreated" | "ctime" | "created" => json!({ "d": ctime_ms.to_string(), "n": ctime_ms as f64 }),
-                        _ => json!({ "d": "" }),
-                    };
-                    prop_map.insert(pid.clone(), cell);
-                }
+                let prop_map = super::search_props::extract_item_properties(item, &props);
                 values.insert(path_str.to_string(), Value::Object(prop_map));
             }
             return Ok(json!({ "values": Value::Object(values) }));
@@ -870,12 +855,28 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
             .payload
             .get("path")
             .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
             .ok_or_else(|| RpcError::new("INVALID_PARAMS", "missing 'path'"))?;
+        let low = raw.to_ascii_lowercase();
+        if low.starts_with("http://") || low.starts_with("https://") {
+            open_whitelisted_url(raw)?;
+            return Ok(json!({ "success": true, "path": raw, "kind": "url" }));
+        }
+        if low.starts_with("shell:appsfolder\\") {
+            shell_execute_verb(Some("open"), raw, None)
+                .map_err(|e| RpcError::new("OPEN_UWP_FAILED", e))?;
+            return Ok(json!({ "success": true, "path": raw, "kind": "uwp" }));
+        }
         let p = probe_local_path_nonblocking(raw)?;
-        let dir = if p.is_file() { p.parent().unwrap_or(&p) } else { &p };
-        open_folder_or_select_with_config(Some(&cfg_of), dir, false)
+        let select_item = !p.is_dir();
+        open_folder_or_select_with_config(Some(&cfg_of), &p, select_item)
             .map_err(|e| RpcError::new("OPEN_FOLDER_FAILED", e))?;
-        Ok(json!({ "success": true, "path": dir.display().to_string() }))
+        Ok(json!({
+            "success": true,
+            "path": p.display().to_string(),
+            "revealedItem": select_item,
+        }))
     })?;
 
     root.register_host_fn("search.openWithNotepad", move |req| {
@@ -973,48 +974,91 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
     let cfg_rp = root.config();
     let sync_rp = root.domain_sync();
     let comp_rp = root.compliance();
+    let reg_rp = root.registry();
+    let br_rp = root.bridge();
     root.register_host_fn("search.resetPlacement", move |_req| {
         check_and_set_pointer(&comp_rp, &cfg_rp, &sync_rp, "search.resetPlacement", "/search/windowPlacement", Value::Null)?;
-        Ok(json!({ "success": true }))
+        let ui = notify_resident(
+            &reg_rp,
+            &br_rp,
+            ResidentRole::GpuiHost,
+            "search",
+            "resetPlacement",
+            json!({}),
+            true,
+            false,
+        );
+        Ok(json!({ "success": true, "ui": ui }))
     })?;
 
     let cfg_sm = root.config();
     let sync_sm = root.domain_sync();
     let comp_sm = root.compliance();
+    let reg_sm = root.registry();
+    let br_sm = root.bridge();
     root.register_host_fn("search.setMaximized", move |req| {
         let m = req.payload.get("maximized").and_then(Value::as_bool).unwrap_or(false);
         check_and_set_pointer(&comp_sm, &cfg_sm, &sync_sm, "search.setMaximized", "/search/maximized", json!(m))?;
-        Ok(json!({ "success": true, "maximized": m }))
+        let ui = notify_resident(
+            &reg_sm,
+            &br_sm,
+            ResidentRole::GpuiHost,
+            "search",
+            "setMaximized",
+            json!({ "maximized": m }),
+            true,
+            false,
+        );
+        Ok(json!({ "success": true, "maximized": m, "ui": ui }))
     })?;
 
     let cfg_sp = root.config();
     let sync_sp = root.domain_sync();
     let comp_sp = root.compliance();
+    let reg_sp = root.registry();
+    let br_sp = root.bridge();
     root.register_host_fn("search.setPinned", move |req| {
         let p = req.payload.get("pinned").and_then(Value::as_bool).unwrap_or(false);
         check_and_set_pointer(&comp_sp, &cfg_sp, &sync_sp, "search.setPinned", "/search/pinned", json!(p))?;
-        Ok(json!({ "success": true, "pinned": p }))
+        let ui = notify_resident(
+            &reg_sp,
+            &br_sp,
+            ResidentRole::GpuiHost,
+            "search",
+            "setPinned",
+            json!({ "pinned": p }),
+            true,
+            false,
+        );
+        Ok(json!({ "success": true, "pinned": p, "ui": ui }))
     })?;
 
-    // 22-23. search.{showFileProperties, showShellContextMenu} -> P4 ShellMenu
+    // 22-23. search.{showFileProperties, showShellContextMenu} -> 不 60s 强杀的 ShellMenu Worker
     let reg_prop = root.registry();
     let dir_prop = data_dir.clone();
     root.register_host_fn("search.showFileProperties", move |req| {
         let raw = req
             .payload
             .get("path")
+            .or_else(|| req.payload.get("filePath"))
             .and_then(Value::as_str)
             .ok_or_else(|| RpcError::new("INVALID_PARAMS", "missing 'path'"))?;
         let p = probe_local_path_nonblocking(raw)?;
-        Ok(dispatch_p4_worker_job(
+        let dry_run = req
+            .payload
+            .get("dryRunForTest")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        Ok(dispatch_shell_menu_worker(
             &reg_prop,
             &dir_prop,
-            WorkerMode::ShellMenu,
             json!({
                 "action": "properties",
                 "path": p.display().to_string(),
-                "dryRunForTest": req.payload.get("dryRunForTest").and_then(Value::as_bool).unwrap_or(false),
+                "dryRunForTest": dry_run,
             }),
+            false,
+            dry_run,
         ))
     })?;
 
@@ -1028,17 +1072,31 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
             .and_then(Value::as_str)
             .ok_or_else(|| RpcError::new("INVALID_PARAMS", "missing 'path'"))?;
         let p = probe_local_path_nonblocking(raw)?;
-        Ok(dispatch_p4_worker_job(
+        let extended = req
+            .payload
+            .get("extended")
+            .or_else(|| req.payload.get("extendedVerbs"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let dry_run = req
+            .payload
+            .get("dryRunForTest")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        Ok(dispatch_shell_menu_worker(
             &reg_ctx,
             &dir_ctx,
-            WorkerMode::ShellMenu,
             json!({
                 "action": "context_menu",
                 "path": p.display().to_string(),
-                "screenX": req.payload.get("x"),
-                "screenY": req.payload.get("y"),
-                "dryRunForTest": req.payload.get("dryRunForTest").and_then(Value::as_bool).unwrap_or(false),
+                "screenX": req.payload.get("x").or_else(|| req.payload.get("screenX")),
+                "screenY": req.payload.get("y").or_else(|| req.payload.get("screenY")),
+                "extended": extended,
+                "extendedVerbs": extended,
+                "dryRunForTest": dry_run,
             }),
+            true,
+            dry_run,
         ))
     })?;
 
@@ -1128,6 +1186,8 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
     let cfg_tm = root.config();
     let sync_tm = root.domain_sync();
     let comp_tm = root.compliance();
+    let reg_tm = root.registry();
+    let br_tm = root.bridge();
     root.register_host_fn("search.toggleMaximized", move |_req| {
         let cur = cfg_tm
             .get_value("/search/maximized")
@@ -1135,7 +1195,17 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
             .unwrap_or(false);
         let next = !cur;
         check_and_set_pointer(&comp_tm, &cfg_tm, &sync_tm, "search.toggleMaximized", "/search/maximized", json!(next))?;
-        Ok(json!({ "success": true, "maximized": next }))
+        let ui = notify_resident(
+            &reg_tm,
+            &br_tm,
+            ResidentRole::GpuiHost,
+            "search",
+            "toggleMaximized",
+            json!({ "maximized": next }),
+            true,
+            false,
+        );
+        Ok(json!({ "success": true, "maximized": next, "ui": ui }))
     })?;
 
     let reg_st = root.registry();

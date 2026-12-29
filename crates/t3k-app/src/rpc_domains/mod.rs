@@ -12,21 +12,27 @@
 //!   `spotlight.resetDefaults`, `superPanel.show`, `superpanel.showQuickTranslate`, `workflow.setHotkey`
 //!   及 R3 `clipboard.startOleDrag` / `workflow.{approveDraft,rejectDraft,approvalStatus}`
 
+pub mod auto_theme_ops;
 pub mod capture_rpc;
+pub mod feedback_ops;
 pub mod hotkey_i18n_stats;
 pub mod ocr_models_mgr;
 pub mod ocr_rpc;
 pub mod quicklook_rpc;
+pub mod resilient_downloader;
+pub mod search_props;
 pub mod search_shell;
+pub mod shell_menu_ops;
 pub mod system_ops;
 pub mod translate_todo_backup_feedback;
+pub mod update_ops;
 pub mod window_picasa_rpc;
 
 use std::ffi::{OsStr, c_void};
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -64,11 +70,15 @@ unsafe extern "system" {
 const CF_UNICODETEXT: u32 = 13;
 const GMEM_MOVEABLE: u32 = 0x0002;
 static JOB_SEQ: AtomicU64 = AtomicU64::new(1);
+static LAST_SHELL_MENU_WORKER_PID: AtomicU32 = AtomicU32::new(0);
 static L3_APPROVAL_QUEUE: OnceLock<Mutex<ApprovalDraftQueue>> = OnceLock::new();
 
 /// 向 `HostCompositionRoot` 注册全部 204 条 `main` 补齐路由 + R3 新增合规/审批/拖拽路由。
 pub fn register_all(root: &HostCompositionRoot) -> Result<(), String> {
     system_ops::register(root)?;
+    auto_theme_ops::register(root)?;
+    update_ops::register(root)?;
+    feedback_ops::register(root)?;
     hotkey_i18n_stats::register(root)?;
     search_shell::register(root)?;
     capture_rpc::register(root)?;
@@ -81,10 +91,13 @@ pub fn register_all(root: &HostCompositionRoot) -> Result<(), String> {
     for async_method in [
         "app.checkForUpdates",
         "app.downloadUpdate",
+        "app.exportLogs",
         "app.installUpdate",
         "system.migrateDataDir",
         "system.browseDataDirTarget",
         "system.browseFileLocksmithTarget",
+        "system.showShellContextMenu",
+        "system.showFileProperties",
         "search.installSystemService",
         "search.stopService",
         "search.showShellContextMenu",
@@ -94,12 +107,14 @@ pub fn register_all(root: &HostCompositionRoot) -> Result<(), String> {
         "search.batchGetProperties",
         "capture.browseDirectory",
         "capture.downloadInpaintModel",
+        "capture.cancelInpaintModelDownload",
         "capture.pickWatermarkImage",
         "capture.runRegionWorkflow",
         "ocr.downloadModel",
         "ocr.downloadScriptPack",
         "ocr.testCustomVlm",
         "ocr.recognizeImageFile",
+        "ocr.recognizeRegion",
         "ocr.recognizeVlm",
         "quicklook.extractArchive",
         "quicklook.probeVideo",
@@ -113,6 +128,10 @@ pub fn register_all(root: &HostCompositionRoot) -> Result<(), String> {
         "translate.multiTranslate",
         "feedback.submit",
         "feedback.solvePow",
+        "feedback.refreshHistory",
+        "feedback.pickImageFiles",
+        "feedback.pickMediaFiles",
+        "feedback.readClipboardImage",
         "backup.browseDirectory",
         "backup.chooseLocalExportPath",
         "backup.chooseLocalImportFile",
@@ -678,8 +697,118 @@ pub(crate) fn probe_local_path_for_quicklook(raw: &str) -> Result<PathBuf, RpcEr
     Ok(PathBuf::from(trimmed))
 }
 
-/// 打开目录或选中文件（经 `explorer.exe` 独立外壳进程，0 `ShellExecute`）。
+/// 专用不强杀的 `ShellMenu` Worker 派发（允许属性页 / 异步 `InvokeCommand` 长期保活，仅在重开右键菜单时清理旧菜单 Worker）。
+pub(crate) fn dispatch_shell_menu_worker(
+    reg: &Arc<ManagedChildRegistry>,
+    data_dir: &Path,
+    mut job_payload: Value,
+    track_as_menu: bool,
+    dry_run: bool,
+) -> Value {
+    if dry_run {
+        return dispatch_p4_worker_job(reg, data_dir, WorkerMode::ShellMenu, job_payload);
+    }
+    let bin_dir = resolve_host_bin_dir();
+    let worker_exe = bin_dir.join(EXE_WORKER);
+    if !worker_exe.is_file() {
+        return json!({
+            "success": false,
+            "ranOutOfProcess": false,
+            "workerAvailable": false,
+            "mode": WorkerMode::ShellMenu.as_flag(),
+            "error": "Tools3000_Worker.exe not present in bin directory",
+        });
+    }
+
+    // 重开右键菜单时先温和清理上一轮遗留菜单 Worker，绝不误杀属性页 Worker
+    if track_as_menu {
+        let prev_pid = LAST_SHELL_MENU_WORKER_PID.swap(0, Ordering::AcqRel);
+        if prev_pid != 0 {
+            let _ = reg.terminate_pid(prev_pid);
+            reg.reap_pid(prev_pid);
+        }
+    }
+
+    let seq = JOB_SEQ.fetch_add(1, Ordering::Relaxed);
+    let jobs_dir = data_dir.join("tmp_worker_jobs");
+    let _ = std::fs::create_dir_all(&jobs_dir);
+    let job_path = jobs_dir.join(format!("job_shell_menu_{}_{}.json", std::process::id(), seq));
+    let out_path = jobs_dir.join(format!("out_shell_menu_{}_{}.json", std::process::id(), seq));
+    if let Some(obj) = job_payload.as_object_mut() {
+        obj.entry("outputPath".to_string())
+            .or_insert_with(|| json!(out_path.display().to_string()));
+    }
+    if let Ok(text) = serde_json::to_string_pretty(&job_payload)
+        && atomic_write_str(&job_path, &text).is_err()
+    {
+        return json!({
+            "success": false,
+            "error": "failed to write shell-menu worker job file",
+        });
+    }
+
+    let extra_args = vec!["--job".to_string(), job_path.display().to_string()];
+    let outcome = match reg.spawn_ephemeral_worker(WorkerMode::ShellMenu, &extra_args) {
+        Ok(o) => o,
+        Err(err) => {
+            let _ = std::fs::remove_file(&job_path);
+            return json!({
+                "success": false,
+                "ranOutOfProcess": false,
+                "mode": WorkerMode::ShellMenu.as_flag(),
+                "error": err,
+            });
+        }
+    };
+    let pid = outcome.pid;
+    if track_as_menu {
+        LAST_SHELL_MENU_WORKER_PID.store(pid, Ordering::Release);
+    }
+
+    // 后台长期等待自然退出并回收句柄与临时文件（绝不 60s 强杀，确保属性页/解压/压缩等长操作不被中断）
+    let reg_reap = Arc::clone(reg);
+    let job_cleanup = job_path.clone();
+    let out_cleanup = out_path.clone();
+    let _ = std::thread::Builder::new()
+        .name(format!("t3k-shellmenu-reap-{pid}"))
+        .spawn(move || {
+            loop {
+                match reg_reap.wait_for_pid_exit(pid, 60_000) {
+                    Ok(Some(_)) | Err(_) => break,
+                    Ok(None) => continue,
+                }
+            }
+            if track_as_menu {
+                let _ = LAST_SHELL_MENU_WORKER_PID.compare_exchange(
+                    pid,
+                    0,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                );
+            }
+            reg_reap.reap_pid(pid);
+            let _ = std::fs::remove_file(&job_cleanup);
+            let _ = std::fs::remove_file(&out_cleanup);
+        });
+
+    json!({
+        "success": true,
+        "ranOutOfProcess": true,
+        "keepAlive": true,
+        "workerPid": pid,
+        "demotedMediumIl": outcome.launched_demoted_medium_il,
+        "boundToJobObject": outcome.bound_to_job_object,
+        "foregroundGranted": outcome.foreground_granted,
+        "mode": WorkerMode::ShellMenu.as_flag(),
+    })
+}
+
+/// 打开目录或选中文件（统一委派 `FileManagerLauncher`，失败时安全回退 `explorer.exe`）。
 pub(crate) fn open_folder_or_select(path: &Path, select_item: bool) -> Result<(), String> {
+    open_folder_or_select_with_config(None, path, select_item)
+}
+
+fn open_folder_or_select_explorer_fallback(path: &Path, select_item: bool) -> Result<(), String> {
     let mut cmd = Command::new("explorer.exe");
     if select_item {
         cmd.arg(format!("/select,{}", path.display()));
@@ -705,12 +834,12 @@ pub(crate) fn open_folder_or_select_with_config(
     } else if path.is_dir() {
         t3k_dialog::FileManagerLauncher::open_directory(&fm_cfg, &target)
     } else {
-        false
+        t3k_dialog::FileManagerLauncher::reveal_item_in_folder(&fm_cfg, &target)
     };
     if launched {
         Ok(())
     } else {
-        open_folder_or_select(path, select_item)
+        open_folder_or_select_explorer_fallback(path, select_item)
     }
 }
 
