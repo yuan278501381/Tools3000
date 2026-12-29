@@ -24,7 +24,7 @@ use crate::overlay_i18n::OverlayI18n;
 use crate::overlays::annotator_overlay::render::AnnotatorBoardMode;
 use crate::overlays::shared_ui::{
     draw_dwrite_text, draw_ellipse, draw_line, draw_rounded_rect, fill_ellipse, fill_rounded_rect,
-    overlay_text_format, rtl_rect,
+    overlay_dpi_scaled_font_px, overlay_text_format, rtl_rect,
 };
 use crate::render::d2d::{SharedGraphics, TextAlign, TextParaAlign, TextWeight, rounded_rect};
 
@@ -120,6 +120,84 @@ pub fn mode_localized_name(mode: AnnotatorMode, i18n: &OverlayI18n) -> String {
     match mode {
         AnnotatorMode::Passthrough => i18n.tr("鼠标穿透 (F9)", "Passthrough (F9)"),
         AnnotatorMode::Drawing | AnnotatorMode::Inactive => i18n.tr("交互模式", "Interactive"),
+    }
+}
+
+/// 返回屏幕画笔工具栏指定按钮的悬停提示文案与独立快捷键键帽（对齐 `main:ScreenAnnotatorTypes.h` 键位映射）。
+pub fn toolbar_item_tooltip(
+    item: ToolbarItemKind,
+    is_text_mode: bool,
+    passthrough: bool,
+    i18n: &OverlayI18n,
+) -> Option<(String, Option<&'static str>)> {
+    match item {
+        ToolbarItemKind::None => None,
+        ToolbarItemKind::Grip => Some((i18n.tr("拖动工具栏", "Drag toolbar"), None)),
+        ToolbarItemKind::ToolPen => Some((i18n.tr("画笔", "Pen"), Some("1"))),
+        ToolbarItemKind::ToolHighlighter => Some((i18n.tr("荧光划线", "Highlighter"), Some("2"))),
+        ToolbarItemKind::ToolLine => Some((i18n.tr("直线", "Line"), Some("3"))),
+        ToolbarItemKind::ToolArrow => Some((i18n.tr("箭头", "Arrow"), Some("4"))),
+        ToolbarItemKind::ToolRect => Some((i18n.tr("矩形框", "Rectangle"), Some("5"))),
+        ToolbarItemKind::ToolEllipse => Some((i18n.tr("椭圆", "Ellipse"), Some("6"))),
+        ToolbarItemKind::ToolText => Some((i18n.tr("文本", "Text"), Some("7"))),
+        ToolbarItemKind::ToolEraser => Some((i18n.tr("橡皮擦", "Eraser"), Some("8"))),
+        ToolbarItemKind::Color0 => Some((i18n.tr("红色", "Red"), Some("R"))),
+        ToolbarItemKind::Color1 => Some((i18n.tr("蓝色", "Blue"), Some("B"))),
+        ToolbarItemKind::Color2 => Some((i18n.tr("黄色", "Yellow"), Some("Y"))),
+        ToolbarItemKind::Color3 => Some((i18n.tr("绿色", "Green"), Some("G"))),
+        ToolbarItemKind::Color4 => Some((i18n.tr("橙色", "Orange"), Some("O"))),
+        ToolbarItemKind::Color5 => Some((i18n.tr("白色", "White"), Some("W"))),
+        ToolbarItemKind::StrokeWidthBadge => Some((
+            if is_text_mode {
+                i18n.tr("字号 · 点击/滚轮调节", "Font size · Click/Wheel")
+            } else {
+                i18n.tr("线宽 · 点击/滚轮调节", "Stroke width · Click/Wheel")
+            },
+            Some("[ / ]"),
+        )),
+        ToolbarItemKind::TogglePassthrough => Some((
+            if passthrough {
+                i18n.tr("恢复标注绘图", "Resume drawing")
+            } else {
+                i18n.tr("鼠标穿透桌面", "Mouse passthrough")
+            },
+            Some("F9"),
+        )),
+        ToolbarItemKind::Undo => Some((i18n.tr("撤销", "Undo"), Some("Ctrl+Z"))),
+        ToolbarItemKind::Redo => Some((i18n.tr("重做", "Redo"), Some("Ctrl+Y"))),
+        ToolbarItemKind::Clear => Some((i18n.tr("清空画布", "Clear canvas"), Some("E"))),
+        ToolbarItemKind::Close => Some((i18n.tr("退出标注", "Exit annotator"), Some("Esc"))),
+    }
+}
+
+/// 返回工具栏指定交互项的局部锚点矩形（供悬停 Tooltip 精确居中对齐防遮挡）。
+pub fn toolbar_item_anchor_rect(
+    layout: &AnnotatorToolbarLayout,
+    item: ToolbarItemKind,
+) -> Option<RectF> {
+    match item {
+        ToolbarItemKind::None => None,
+        ToolbarItemKind::Grip => Some(layout.grip_rect),
+        ToolbarItemKind::ToolPen => Some(layout.tool_rects[0]),
+        ToolbarItemKind::ToolHighlighter => Some(layout.tool_rects[1]),
+        ToolbarItemKind::ToolLine => Some(layout.tool_rects[2]),
+        ToolbarItemKind::ToolArrow => Some(layout.tool_rects[3]),
+        ToolbarItemKind::ToolRect => Some(layout.tool_rects[4]),
+        ToolbarItemKind::ToolEllipse => Some(layout.tool_rects[5]),
+        ToolbarItemKind::ToolText => Some(layout.tool_rects[6]),
+        ToolbarItemKind::ToolEraser => Some(layout.tool_rects[7]),
+        ToolbarItemKind::Color0 => Some(layout.color_rects[0]),
+        ToolbarItemKind::Color1 => Some(layout.color_rects[1]),
+        ToolbarItemKind::Color2 => Some(layout.color_rects[2]),
+        ToolbarItemKind::Color3 => Some(layout.color_rects[3]),
+        ToolbarItemKind::Color4 => Some(layout.color_rects[4]),
+        ToolbarItemKind::Color5 => Some(layout.color_rects[5]),
+        ToolbarItemKind::StrokeWidthBadge => Some(layout.width_badge_rect),
+        ToolbarItemKind::TogglePassthrough => Some(layout.passthrough_rect),
+        ToolbarItemKind::Undo => Some(layout.undo_rect),
+        ToolbarItemKind::Redo => Some(layout.redo_rect),
+        ToolbarItemKind::Clear => Some(layout.clear_rect),
+        ToolbarItemKind::Close => Some(layout.close_rect),
     }
 }
 
@@ -600,7 +678,7 @@ pub fn render_annotator_toolbar_scene_d2d(
         if let Ok(fmt) = overlay_text_format(
             &gfx.dwrite_factory,
             None,
-            11.5 * s,
+            overlay_dpi_scaled_font_px(11.8, s),
             TextWeight::SemiBold,
             TextAlign::Center,
             TextParaAlign::Center,

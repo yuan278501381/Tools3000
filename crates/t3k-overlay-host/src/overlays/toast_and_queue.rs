@@ -67,8 +67,8 @@ use crate::native_win::{
 use crate::overlay_i18n::OverlayI18n;
 use crate::overlays::shared_ui::{
     clamp_popup_rect_to_work_area, draw_dwrite_text, draw_rounded_rect, fill_rounded_rect,
-    overlay_effective_scale, overlay_effective_scale_for_point, overlay_text_format,
-    query_monitor_work_area_at_point, rtl_rect,
+    overlay_dpi_scaled_font_px, overlay_effective_scale, overlay_effective_scale_for_point,
+    overlay_text_format, query_monitor_work_area_at_point, rtl_rect,
 };
 use crate::render::d2d::{SharedGraphics, TextAlign, TextParaAlign, TextWeight, rect_f, rounded_rect};
 use crate::theme_sync::OverlayThemeHub;
@@ -1006,10 +1006,11 @@ pub struct ShortcutHintOverlay {
 
 impl ShortcutHintOverlay {
     pub fn show(&mut self, combo: &str, description: &str, work_area: RectI) {
-        let caps = OverlayThemeHub::global().capabilities();
-        let scale = ShortcutHintMetrics::scale_for_dpi(96);
-        let font_px =
-            (ShortcutHintMetrics::BASE_LABEL_FONT * scale * caps.text_scale_factor).max(11.8);
+        let scale = overlay_effective_scale_for_point((
+            work_area.left + work_area.width() / 2,
+            work_area.bottom - 40,
+        ));
+        let font_px = overlay_dpi_scaled_font_px(ShortcutHintMetrics::BASE_LABEL_FONT, scale);
         let (rect, hwnd_raw) = crate::capture::live_window::shortcut_hint::show_custom_shortcut_hint(
             combo,
             description,
@@ -1044,16 +1045,18 @@ pub struct QuickRegionMarqueeHostOverlay {
 impl QuickRegionMarqueeHostOverlay {
     pub fn update_drag_box(&mut self, selection: RectI, workflow_label: &str) {
         let caps = OverlayThemeHub::global().capabilities();
-        let work = query_monitor_work_area_at_point((
+        let center = (
             selection.left + selection.width() / 2,
             selection.top + selection.height() / 2,
-        ));
+        );
+        let work = query_monitor_work_area_at_point(center);
+        let scale = overlay_effective_scale_for_point(center).clamp(0.75, 4.0);
         if let Some(geo) = QuickRegionMarqueeOverlay::compute_marquee_geometry(
             selection,
             work,
             work,
-            (workflow_label.chars().count() as f32) * 14.0,
-            1.0,
+            (workflow_label.chars().count() as f32) * 14.0 * scale,
+            scale,
             caps.text_scale_factor,
         ) {
             self.outer_bounds = geo.window_screen_rect;
@@ -1082,11 +1085,17 @@ impl QuickRegionMarqueeHostOverlay {
         )?;
         let sel = self.marquee_rect;
         let lbl = self.workflow_label.clone();
+        let scale = overlay_effective_scale_for_point((
+            sel.left + sel.width() / 2,
+            sel.top + sel.height() / 2,
+        ))
+        .clamp(0.75, 4.0);
+        let font_px = overlay_dpi_scaled_font_px(12.0, scale);
         present_layered_d2d_window(
             "quick_region_marquee",
             hwnd,
             rect,
-            6,
+            (6.0 * scale).round() as i32,
             245,
             true,
             None,
@@ -1109,10 +1118,13 @@ impl QuickRegionMarqueeHostOverlay {
                         )
                     }
                 {
-                    let rr = rounded_rect(rect_f(lx + 1.0, ty + 1.0, rx - 1.0, by - 1.0), 6.0);
+                    let rr = rounded_rect(
+                        rect_f(lx + 1.0, ty + 1.0, rx - 1.0, by - 1.0),
+                        6.0 * scale,
+                    );
                     unsafe {
                         rt.FillRoundedRectangle(&rr, &fill);
-                        rt.DrawRoundedRectangle(&rr, &br, 2.0, None);
+                        rt.DrawRoundedRectangle(&rr, &br, (2.0 * scale).max(1.5), None);
                     }
                 }
                 if !lbl.is_empty() {
@@ -1121,13 +1133,13 @@ impl QuickRegionMarqueeHostOverlay {
                         rt,
                         &lbl,
                         RectF::new(
-                            lx + 6.0,
-                            (by + 2.0).min(rect.height() as f32 - 22.0),
+                            lx + 6.0 * scale,
+                            (by + 2.0 * scale).min(rect.height() as f32 - 22.0 * scale),
                             rx,
                             rect.height() as f32,
                         ),
                         palette.primary_text,
-                        12.0,
+                        font_px,
                         TextWeight::SemiBold,
                         TextAlign::Leading,
                         TextParaAlign::Near,
@@ -1223,7 +1235,7 @@ unsafe extern "system" fn paste_queue_wnd_proc(
             let mut cursor_kind = NativeCursorKind::Arrow;
             let mut pt = POINT::default();
             if unsafe { GetCursorPos(&mut pt).is_ok() && ScreenToClient(hwnd, &mut pt).as_bool() }
-                && let Ok(g) = global_paste_queue_overlay().lock()
+                && let Ok(g) = global_paste_queue_overlay().try_lock()
             {
                 if g.dragging {
                     cursor_kind = NativeCursorKind::Grabbing;
@@ -1535,7 +1547,7 @@ unsafe extern "system" fn paste_queue_wnd_proc(
             LRESULT(0)
         }
         WM_CAPTURECHANGED | WM_CANCELMODE => {
-            if let Ok(mut g) = global_paste_queue_overlay().lock() {
+            if let Ok(mut g) = global_paste_queue_overlay().try_lock() {
                 let changed = g.dragging || g.pressed_button != PasteQueueButtonId::None;
                 g.dragging = false;
                 g.pressed_button = PasteQueueButtonId::None;
@@ -1549,7 +1561,7 @@ unsafe extern "system" fn paste_queue_wnd_proc(
             LRESULT(0)
         }
         WM_DPICHANGED | WM_DISPLAYCHANGE => {
-            if let Ok(mut g) = global_paste_queue_overlay().lock()
+            if let Ok(mut g) = global_paste_queue_overlay().try_lock()
                 && g.visible
             {
                 g.refresh_placement_and_dpi();

@@ -728,7 +728,7 @@ pub unsafe extern "system" fn annotator_canvas_wnd_proc(
     match msg {
         WM_ERASEBKGND => LRESULT(1),
         WM_NCHITTEST => {
-            if let Ok(g) = global_screen_annotator().lock() {
+            if let Ok(g) = global_screen_annotator().try_lock() {
                 if g.effective_mode() == AnnotatorMode::Passthrough {
                     return LRESULT(HTTRANSPARENT as isize);
                 }
@@ -753,7 +753,7 @@ pub unsafe extern "system" fn annotator_canvas_wnd_proc(
             LRESULT(HTCLIENT as isize)
         }
         WM_SETCURSOR => {
-            if let Ok(g) = global_screen_annotator().lock()
+            if let Ok(g) = global_screen_annotator().try_lock()
                 && g.effective_mode() == AnnotatorMode::Drawing
             {
                 let cur_id = if g.active_tool == AnnotatorTool::Text && !g.laser_active {
@@ -962,36 +962,36 @@ pub unsafe extern "system" fn annotator_canvas_wnd_proc(
             LRESULT(0)
         }
         WM_LBUTTONUP => {
+            let mut need_release = false;
             if let Ok(mut g) = global_screen_annotator().lock() {
                 if g.text_selecting {
                     g.text_selecting = false;
-                    unsafe {
-                        let _ = ReleaseCapture();
-                    }
+                    need_release = true;
                     let (ix, iy, lh) = g.active_text_caret_canvas_pos();
                     sync_text_ime_candidate_pos(hwnd, ix, iy, lh);
                     let _ = g.render_canvas();
-                    return LRESULT(0);
-                }
-                if g.dragging_stroke_id.is_some() {
+                } else if g.dragging_stroke_id.is_some() {
                     g.end_drag_existing_stroke();
-                    unsafe {
-                        let _ = ReleaseCapture();
-                    }
+                    need_release = true;
                     let _ = g.render_canvas();
                     let _ = g.render_toolbar();
-                    return LRESULT(0);
+                } else {
+                    g.end_input_stroke(true);
+                    need_release = true;
+                    let _ = g.render_canvas();
+                    let _ = g.render_toolbar();
                 }
-                g.end_input_stroke(true);
+            }
+            // 先释放 MutexGuard 再 ReleaseCapture，杜绝同步 WM_CAPTURECHANGED 同线程自死锁
+            if need_release {
                 unsafe {
                     let _ = ReleaseCapture();
                 }
-                let _ = g.render_canvas();
-                let _ = g.render_toolbar();
             }
             LRESULT(0)
         }
         WM_RBUTTONUP => {
+            let mut need_release = false;
             if let Ok(mut g) = global_screen_annotator().lock() {
                 if g.is_editing_text {
                     g.commit_active_text_edit(true);
@@ -1000,16 +1000,19 @@ pub unsafe extern "system" fn annotator_canvas_wnd_proc(
                     let _ = g.render_toolbar();
                 } else if g.active_stroke_doc.is_some() || g.active_stroke.is_some() {
                     g.end_input_stroke(false);
-                    unsafe {
-                        let _ = ReleaseCapture();
-                    }
+                    need_release = true;
                     let _ = g.render_canvas();
+                }
+            }
+            if need_release {
+                unsafe {
+                    let _ = ReleaseCapture();
                 }
             }
             LRESULT(0)
         }
         WM_CAPTURECHANGED => {
-            if let Ok(mut g) = global_screen_annotator().lock() {
+            if let Ok(mut g) = global_screen_annotator().try_lock() {
                 if g.dragging_stroke_id.is_some() {
                     g.end_drag_existing_stroke();
                 } else if g.active_stroke_doc.is_some() {
@@ -1167,7 +1170,7 @@ pub unsafe extern "system" fn annotator_canvas_wnd_proc(
             LRESULT(0)
         }
         WM_DISPLAYCHANGE => {
-            if let Ok(mut g) = global_screen_annotator().lock()
+            if let Ok(mut g) = global_screen_annotator().try_lock()
                 && g.inner.mode() != AnnotatorMode::Inactive
             {
                 let virt = crate::native_win::query_virtual_screen_avoidance_rect();
@@ -1489,7 +1492,7 @@ pub unsafe extern "system" fn annotator_toolbar_wnd_proc(
             LRESULT(0)
         }
         WM_SETCURSOR => {
-            if let Ok(g) = global_screen_annotator().lock() {
+            if let Ok(g) = global_screen_annotator().try_lock() {
                 let mut cur_id = match g.toolbar_hovered {
                     ToolbarItemKind::None | ToolbarItemKind::Grip => IDC_SIZEALL,
                     _ => IDC_HAND,
@@ -1519,33 +1522,37 @@ pub unsafe extern "system" fn annotator_toolbar_wnd_proc(
             LRESULT(1)
         }
         WM_DPICHANGED => {
-            if let Ok(mut g) = global_screen_annotator().lock() {
+            if let Ok(mut g) = global_screen_annotator().try_lock() {
                 let _ = g.render_toolbar();
             }
             LRESULT(0)
         }
         WM_LBUTTONDOWN => {
             let (mx, my) = lparam_xy(lparam);
+            let mut want_capture = false;
             if let Ok(mut g) = global_screen_annotator().lock() {
                 let hit = hit_test_toolbar_item(&g.toolbar_layout, mx, my);
                 if matches!(hit, ToolbarItemKind::None | ToolbarItemKind::Grip) {
                     g.toolbar_dragging = true;
+                    g.hide_toolbar_hover_tooltip();
                     let mut cur = POINT::default();
                     let _ = unsafe { GetCursorPos(&mut cur) };
                     g.toolbar_drag_cursor_start = (cur.x, cur.y);
                     let mut wr = RECT::default();
                     let _ = unsafe { GetWindowRect(hwnd, &mut wr) };
                     g.toolbar_drag_win_start = (wr.left, wr.top);
-                    unsafe {
-                        let _ = SetCapture(hwnd);
-                    }
-                    return LRESULT(0);
+                    want_capture = true;
+                } else {
+                    g.toolbar_pressed = hit;
+                    g.hide_toolbar_hover_tooltip();
+                    want_capture = true;
+                    let _ = g.render_toolbar();
                 }
-                g.toolbar_pressed = hit;
+            }
+            if want_capture {
                 unsafe {
                     let _ = SetCapture(hwnd);
                 }
-                let _ = g.render_toolbar();
             }
             LRESULT(0)
         }
@@ -1560,6 +1567,7 @@ pub unsafe extern "system" fn annotator_toolbar_wnd_proc(
                 };
                 let _ = TrackMouseEvent(&mut tme);
             }
+            let mut moved_origin: Option<(i32, i32)> = None;
             if let Ok(mut g) = global_screen_annotator().lock() {
                 if g.toolbar_dragging {
                     let mut cur = POINT::default();
@@ -1576,56 +1584,63 @@ pub unsafe extern "system" fn annotator_toolbar_wnd_proc(
                             g.safe_canvas_rect,
                         );
                         g.toolbar_pos = Some((cx, cy));
-                        unsafe {
-                            let _ = SetWindowPos(
-                                hwnd,
-                                None,
-                                cx,
-                                cy,
-                                0,
-                                0,
-                                SWP_NOSIZE | SWP_NOACTIVATE,
-                            );
-                        }
+                        moved_origin = Some((cx, cy));
                     }
-                    return LRESULT(0);
+                } else {
+                    let hit = hit_test_toolbar_item(&g.toolbar_layout, mx, my);
+                    if hit != g.toolbar_hovered {
+                        g.toolbar_hovered = hit;
+                        let _ = g.render_toolbar();
+                    }
                 }
-                let hit = hit_test_toolbar_item(&g.toolbar_layout, mx, my);
-                if hit != g.toolbar_hovered {
-                    g.toolbar_hovered = hit;
-                    let _ = g.render_toolbar();
+            }
+            if let Some((cx, cy)) = moved_origin {
+                unsafe {
+                    let _ = SetWindowPos(hwnd, None, cx, cy, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
                 }
             }
             LRESULT(0)
         }
         WM_MOUSELEAVE => {
-            if let Ok(mut g) = global_screen_annotator().lock()
-                && g.toolbar_hovered != ToolbarItemKind::None
-            {
-                g.toolbar_hovered = ToolbarItemKind::None;
-                let _ = g.render_toolbar();
+            if let Ok(mut g) = global_screen_annotator().lock() {
+                g.hide_toolbar_hover_tooltip();
+                if g.toolbar_hovered != ToolbarItemKind::None {
+                    g.toolbar_hovered = ToolbarItemKind::None;
+                    let _ = g.render_toolbar();
+                }
             }
             LRESULT(0)
         }
         WM_LBUTTONUP => {
             let (mx, my) = lparam_xy(lparam);
+            let mut click_to_run: Option<ToolbarItemKind> = None;
+            let mut need_rerender = false;
             if let Ok(mut g) = global_screen_annotator().lock() {
                 let was_dragging = g.toolbar_dragging;
                 let pressed = g.toolbar_pressed;
                 g.toolbar_dragging = false;
                 g.toolbar_pressed = ToolbarItemKind::None;
-                unsafe {
-                    let _ = ReleaseCapture();
+                if !was_dragging {
+                    let hit = hit_test_toolbar_item(&g.toolbar_layout, mx, my);
+                    if pressed != ToolbarItemKind::None && pressed == hit {
+                        click_to_run = Some(hit);
+                    } else {
+                        need_rerender = true;
+                    }
                 }
-                if was_dragging {
-                    return LRESULT(0);
-                }
-                let hit = hit_test_toolbar_item(&g.toolbar_layout, mx, my);
-                if pressed != ToolbarItemKind::None && pressed == hit {
+            }
+            // 先释放锁再调 ReleaseCapture，杜绝同步 WM_CAPTURECHANGED 重入锁死锁
+            unsafe {
+                let _ = ReleaseCapture();
+            }
+            if let Some(hit) = click_to_run {
+                if let Ok(mut g) = global_screen_annotator().lock() {
                     handle_toolbar_click(&mut g, hit);
-                } else {
-                    let _ = g.render_toolbar();
                 }
+            } else if need_rerender
+                && let Ok(mut g) = global_screen_annotator().lock()
+            {
+                let _ = g.render_toolbar();
             }
             LRESULT(0)
         }
@@ -1640,17 +1655,18 @@ pub unsafe extern "system" fn annotator_toolbar_wnd_proc(
             LRESULT(0)
         }
         WM_CANCELMODE | WM_CAPTURECHANGED => {
-            if let Ok(mut g) = global_screen_annotator().lock() {
+            if let Ok(mut g) = global_screen_annotator().try_lock() {
                 let need_redraw = g.toolbar_pressed != ToolbarItemKind::None;
                 g.toolbar_dragging = false;
                 g.toolbar_pressed = ToolbarItemKind::None;
-                if msg == WM_CANCELMODE {
-                    unsafe {
-                        let _ = ReleaseCapture();
-                    }
-                }
+                g.hide_toolbar_hover_tooltip();
                 if need_redraw {
                     let _ = g.render_toolbar();
+                }
+            }
+            if msg == WM_CANCELMODE {
+                unsafe {
+                    let _ = ReleaseCapture();
                 }
             }
             LRESULT(0)

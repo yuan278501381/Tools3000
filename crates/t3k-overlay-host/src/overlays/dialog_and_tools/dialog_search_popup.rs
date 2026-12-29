@@ -1304,7 +1304,7 @@ unsafe extern "system" fn dialog_search_popup_wnd_proc(
         }
         WM_CTLCOLOREDIT => {
             let hdc = HDC(wparam.0 as *mut c_void);
-            if let Ok(g) = global_dialog_search_popup().lock()
+            if let Ok(g) = global_dialog_search_popup().try_lock()
                 && g.edit_bg_brush_raw != 0
             {
                 unsafe {
@@ -1322,7 +1322,8 @@ unsafe extern "system" fn dialog_search_popup_wnd_proc(
             if id == SEARCH_EDIT_CTRL_ID && code == EN_CHANGE_CODE {
                 let edit = HWND(lparam.0 as *mut c_void);
                 let text = read_edit_text_utf8(edit);
-                if let Ok(mut g) = global_dialog_search_popup().lock()
+                // SetWindowTextW 会同步派发 EN_CHANGE，必须 try_lock 避免与 open_for_target 同线程自死锁
+                if let Ok(mut g) = global_dialog_search_popup().try_lock()
                     && !g.suppress_next_change
                 {
                     g.on_query_changed(&text);
@@ -1368,7 +1369,7 @@ unsafe extern "system" fn dialog_search_popup_wnd_proc(
             let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
             let mut rc = RECT::default();
             let _ = unsafe { GetClientRect(hwnd, &mut rc) };
-            if let Ok(g) = global_dialog_search_popup().lock() {
+            if let Ok(g) = global_dialog_search_popup().try_lock() {
                 dialog_search_popup_render::paint_search_popup_to_dc(
                     &g,
                     hdc,
@@ -1509,7 +1510,7 @@ unsafe extern "system" fn dialog_search_popup_wnd_proc(
                     .map(|r| r.is_own_overlay_hwnd(next_active))
                     .unwrap_or(false);
                 let mut closed = false;
-                if let Ok(mut g) = global_dialog_search_popup().lock() {
+                if let Ok(mut g) = global_dialog_search_popup().try_lock() {
                     let is_self_child = next_active != 0
                         && (next_active == g.hwnd_raw || next_active == g.edit_hwnd_raw);
                     if g.visible && !is_self_child && !is_ribbon_own {

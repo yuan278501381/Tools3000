@@ -101,7 +101,7 @@ use crate::native_win::{
 use crate::overlay_i18n::OverlayI18n;
 use crate::overlays::shared_ui::{
     draw_badge_pill_d2d, draw_dwrite_text, draw_glass_capsule_d2d, draw_rounded_rect,
-    overlay_text_format, rtl_rect,
+    overlay_dpi_scaled_font_px, overlay_text_format, rtl_rect,
 };
 use crate::render::d2d::{SharedGraphics, TextAlign, TextParaAlign, TextWeight};
 
@@ -480,20 +480,27 @@ pub fn render_cinemazoom_badge_d2d(
     if !rect.is_valid() {
         return;
     }
+    let s = (rect.height() / 36.0).clamp(0.85, 3.0);
     let is_rtl = i18n.is_rtl();
     draw_glass_capsule_d2d(
         rt,
         rect,
-        11.0,
+        11.0 * s,
         palette,
         floating_style,
         backdrop,
         true,
     );
 
+    let icon_sz = 16.0 * s;
     let icon_rc = rtl_rect(
         rect,
-        RectF::from_xywh(rect.left + 10.0, rect.top + (rect.height() - 16.0) * 0.5, 16.0, 16.0),
+        RectF::from_xywh(
+            rect.left + 10.0 * s,
+            rect.top + (rect.height() - icon_sz) * 0.5,
+            icon_sz,
+            icon_sz,
+        ),
         is_rtl,
     );
     render_vector_icon_d2d(
@@ -502,23 +509,28 @@ pub fn render_cinemazoom_badge_d2d(
         VectorIconId::ToolMagnifier,
         icon_rc,
         palette.accent_text,
-        Some(1.8),
+        Some((1.8 * s).max(1.5)),
     );
 
     let title = i18n.tr("平滑放大", "Cinema Zoom");
     let z_str = format!("{:.1}", zoom_factor.max(1.0));
     let zoom_lbl = i18n.tr_fmt("缩放 {0}x", "Zoom {0}x", &[&z_str]);
 
-    let pill_w = 72.0;
+    let pill_w = 72.0 * s;
     let title_rc = rtl_rect(
         rect,
-        RectF::new(rect.left + 32.0, rect.top, rect.right - pill_w - 14.0, rect.bottom),
+        RectF::new(
+            rect.left + 32.0 * s,
+            rect.top,
+            rect.right - pill_w - 14.0 * s,
+            rect.bottom,
+        ),
         is_rtl,
     );
     if let Ok(fmt) = overlay_text_format(
         &gfx.dwrite_factory,
         None,
-        12.2,
+        overlay_dpi_scaled_font_px(12.2, s),
         TextWeight::SemiBold,
         TextAlign::Leading,
         TextParaAlign::Center,
@@ -530,19 +542,24 @@ pub fn render_cinemazoom_badge_d2d(
 
     let badge_rc = rtl_rect(
         rect,
-        RectF::from_xywh(rect.right - pill_w - 8.0, rect.top + 6.0, pill_w, rect.height() - 12.0),
+        RectF::from_xywh(
+            rect.right - pill_w - 8.0 * s,
+            rect.top + 6.0 * s,
+            pill_w,
+            rect.height() - 12.0 * s,
+        ),
         is_rtl,
     );
     draw_badge_pill_d2d(
         gfx,
         rt,
         badge_rc,
-        7.0,
+        7.0 * s,
         &zoom_lbl,
         palette.accent_soft_bg,
         Some(palette.accent_border),
         palette.accent_text,
-        11.8,
+        overlay_dpi_scaled_font_px(11.8, s),
         i18n,
     );
 }

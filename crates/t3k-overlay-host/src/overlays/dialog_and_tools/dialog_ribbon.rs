@@ -34,29 +34,24 @@ use t3k_graphics::{RectF, RectI, VectorIconId};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::ScreenToClient;
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Controls::{
-    TOOLTIPS_CLASSW, TTF_SUBCLASS, TTM_ADDTOOLW, TTM_POP, TTM_UPDATETIPTEXTW, TTTOOLINFOW,
-    TTS_ALWAYSTIP, TTS_NOPREFIX, WM_MOUSELEAVE,
-};
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_ESCAPE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GW_HWNDPREV, GWL_EXSTYLE, GetCursorPos,
-    GetWindow, GetWindowLongPtrW, GetWindowLongW, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST,
+    DefWindowProcW, DestroyWindow, GW_HWNDPREV, GWL_EXSTYLE, GetCursorPos, GetWindow,
+    GetWindowLongPtrW, GetWindowLongW, HTTRANSPARENT, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST,
     IDC_ARROW, IDC_HAND, IsWindow, LoadCursorW, MA_NOACTIVATE, MNC_CLOSE, SC_CONTEXTHELP,
-    SC_KEYMENU, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOREDRAW, SWP_NOSIZE,
-    SWP_NOZORDER, SWP_SHOWWINDOW, SendMessageW, SetCursor, SetForegroundWindow, SetWindowLongW,
-    SetWindowPos, WINDOW_STYLE, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CLOSE, WM_HELP, WM_KEYDOWN,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MENUCHAR, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_SETCURSOR,
-    WM_SYSCOMMAND, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    SC_KEYMENU, SW_HIDE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOREDRAW, SWP_NOSIZE,
+    SWP_NOZORDER, SWP_SHOWWINDOW, SetCursor, SetForegroundWindow, SetWindowLongW, SetWindowPos,
+    ShowWindow, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CLOSE, WM_HELP, WM_KEYDOWN, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MENUCHAR, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCHITTEST, WM_SETCURSOR,
+    WM_SYSCOMMAND, WS_EX_NOACTIVATE, WS_EX_TOPMOST,
 };
-use windows::core::PCWSTR;
 
 use self::dialog_ribbon_menu::{
     NativeMenuOutcome, PendingNativeMenu, RecentMenuSnapshot, WorkspaceMenuSnapshot,
-    apply_tooltip_window_theme, run_native_popup_menu_unlocked,
+    run_native_popup_menu_unlocked,
 };
 use self::dialog_ribbon_render::render_dialog_ribbon_scene_d2d_internal;
 use super::dialog_search_popup::{DialogSearchLocalContext, global_dialog_search_popup};
@@ -64,21 +59,22 @@ use super::global_dialog_ribbon;
 use crate::ipc_client::OverlayIpcClient;
 use crate::native_win::{
     ensure_layered_popup_window, hide_native_window, make_backdrop_query,
-    present_layered_glass_d2d_window, to_wide_null, with_overlay_gfx,
+    present_layered_glass_d2d_window, with_overlay_gfx,
 };
 use crate::overlay_i18n::OverlayI18n;
 use crate::overlays::shared_ui::{
-    overlay_effective_scale_for_point, query_monitor_work_area_for_rect,
+    compute_floating_tooltip_rect, draw_floating_tooltip_at_rect_d2d,
+    floating_tooltip_shadow_pad_px, measure_floating_tooltip_d2d,
+    overlay_effective_scale_for_point, query_monitor_work_area_for_rect, split_tooltip_shortcut,
 };
 use crate::theme_sync::OverlayThemeHub;
 
 pub const CLASS_DIALOG_RIBBON: &str = "Tools3000_DialogRibbonOverlay";
+const CLASS_DIALOG_RIBBON_TOOLTIP: &str = "Tools3000_DialogRibbonTooltip";
 
 /// 顶部停靠胶囊标准高度（DR-04：收紧至 26 DIP 严丝合缝贴合 Win10/11 文件对话框标题栏）。
 pub const RIBBON_TOP_HEIGHT_DIP: f32 = 26.0;
 
-const TTM_SETMAXTIPWIDTH_MSG: u32 = 0x0418;
-const TTM_NEWTOOLRECTW_MSG: u32 = 0x0434;
 const DEFAULT_INLINE_SEARCH_HOTKEY_HINT: &str = "Ctrl+G";
 
 /// 丝带交互按钮逻辑标识。
@@ -882,149 +878,145 @@ impl DialogRibbonOverlay {
         self.render_ribbon()
     }
 
-    fn ensure_native_tooltip_created(&mut self) {
-        if self.hwnd_raw == 0 || self.tooltip_hwnd_raw != 0 || cfg!(test) {
-            return;
-        }
-        let owner = HWND(self.hwnd_raw as *mut c_void);
-        let Ok(hinst) = (unsafe { GetModuleHandleW(PCWSTR::null()) }) else {
-            return;
-        };
-        let Ok(tt) = (unsafe {
-            CreateWindowExW(
-                WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
-                TOOLTIPS_CLASSW,
-                PCWSTR::null(),
-                WS_POPUP | WINDOW_STYLE(TTS_NOPREFIX | TTS_ALWAYSTIP),
-                0,
-                0,
-                0,
-                0,
-                Some(owner),
-                None,
-                Some(hinst.into()),
-                None,
-            )
-        }) else {
-            return;
-        };
-
-        let scale = overlay_effective_scale_for_point((self.ribbon_rect.left, self.ribbon_rect.top));
-        let is_dark = OverlayThemeHub::global().snapshot().effective_dark;
-        apply_tooltip_window_theme(tt, is_dark);
-
-        let mut empty_w = [0u16; 1];
-        let mut ti = TTTOOLINFOW {
-            cbSize: size_of::<TTTOOLINFOW>() as u32,
-            uFlags: TTF_SUBCLASS,
-            hwnd: owner,
-            uId: 1,
-            rect: RECT {
-                left: 0,
-                top: 0,
-                right: self.ribbon_rect.width().max(1),
-                bottom: self.ribbon_rect.height().max(1),
-            },
-            hinst: hinst.into(),
-            lpszText: windows::core::PWSTR(empty_w.as_mut_ptr()),
-            ..Default::default()
-        };
-        unsafe {
-            let _ = SendMessageW(
-                tt,
-                TTM_ADDTOOLW,
-                Some(WPARAM(0)),
-                Some(LPARAM((&mut ti as *mut TTTOOLINFOW) as isize)),
-            );
-            let _ = SendMessageW(
-                tt,
-                TTM_SETMAXTIPWIDTH_MSG,
-                Some(WPARAM(0)),
-                Some(LPARAM((420.0 * scale).round() as isize)),
-            );
-        }
-        self.tooltip_hwnd_raw = tt.0 as usize;
-    }
-
-    fn sync_tooltip_geometry_and_theme(&self, scale: f32, is_dark: bool) {
-        if self.tooltip_hwnd_raw == 0 || self.hwnd_raw == 0 || cfg!(test) {
-            return;
-        }
-        let tt = HWND(self.tooltip_hwnd_raw as *mut c_void);
-        let owner = HWND(self.hwnd_raw as *mut c_void);
-        if !unsafe { IsWindow(Some(tt)).as_bool() && IsWindow(Some(owner)).as_bool() } {
-            return;
-        }
-        apply_tooltip_window_theme(tt, is_dark);
-        let mut ti = TTTOOLINFOW {
-            cbSize: size_of::<TTTOOLINFOW>() as u32,
-            hwnd: owner,
-            uId: 1,
-            rect: RECT {
-                left: 0,
-                top: 0,
-                right: self.ribbon_rect.width().max(1),
-                bottom: self.ribbon_rect.height().max(1),
-            },
-            ..Default::default()
-        };
-        unsafe {
-            let _ = SendMessageW(
-                tt,
-                TTM_SETMAXTIPWIDTH_MSG,
-                Some(WPARAM(0)),
-                Some(LPARAM((420.0 * scale).round() as isize)),
-            );
-            let _ = SendMessageW(
-                tt,
-                TTM_NEWTOOLRECTW_MSG,
-                Some(WPARAM(0)),
-                Some(LPARAM((&mut ti as *mut TTTOOLINFOW) as isize)),
-            );
+    fn hide_tooltip_window(&self) {
+        if self.tooltip_hwnd_raw != 0 {
+            hide_native_window("dialog_ribbon_tooltip", self.tooltip_hwnd_raw);
         }
     }
 
-    /// DR-04: 刷新悬停按钮对应的完整路径原生 Tooltip。
+    /// 以纯 Direct2D 微晶玻璃气泡刷新当前悬停按钮 Tooltip（支持快捷键键帽分离、长路径折行、High-DPI 缩放与工作区防裁切）。
+    fn present_tooltip_bubble(&mut self, utf8_tip: &str) {
+        let trimmed = utf8_tip.trim();
+        if trimmed.is_empty() || !self.visible || self.hwnd_raw == 0 || cfg!(test) {
+            self.hide_tooltip_window();
+            return;
+        }
+        let scale = overlay_effective_scale_for_point((self.ribbon_rect.left, self.ribbon_rect.top))
+            .clamp(0.75, 4.0);
+        let i18n = OverlayI18n::global();
+        let (label, shortcut) = split_tooltip_shortcut(trimmed);
+        let multiline = shortcut.is_none()
+            && (label.contains('\\') || label.contains('/') || label.chars().count() > 28);
+        let max_w_dip = if multiline { 420.0 } else { 320.0 };
+        let Some((tip_w, tip_h)) = with_overlay_gfx(|gfx| {
+            measure_floating_tooltip_d2d(gfx, label, shortcut, scale, 11.8, multiline, max_w_dip, i18n)
+        })
+        .flatten() else {
+            self.hide_tooltip_window();
+            return;
+        };
+
+        let anchor_local = self
+            .hovered_button
+            .as_ref()
+            .and_then(|id| self.last_buttons.iter().find(|b| &b.id == id))
+            .map(|b| b.rect)
+            .unwrap_or_else(|| {
+                RectF::from_xywh(
+                    0.0,
+                    0.0,
+                    self.ribbon_rect.width().max(1) as f32,
+                    self.ribbon_rect.height().max(1) as f32,
+                )
+            });
+        let anchor_screen = RectF::new(
+            self.ribbon_rect.left as f32 + anchor_local.left,
+            self.ribbon_rect.top as f32,
+            self.ribbon_rect.left as f32 + anchor_local.right,
+            self.ribbon_rect.bottom as f32,
+        );
+        let work = query_monitor_work_area_for_rect(self.ribbon_rect);
+        let margin = 8.0 * scale;
+        let work_bounds = RectF::new(
+            work.left as f32 + margin,
+            work.top as f32 + margin,
+            (work.right as f32 - margin).max(work.left as f32 + margin + tip_w),
+            (work.bottom as f32 - margin).max(work.top as f32 + margin + tip_h),
+        );
+        let prefer_above = self
+            .last_ribbon_position
+            .to_ascii_lowercase()
+            .starts_with("bottom");
+        let tip_screen = compute_floating_tooltip_rect(
+            tip_w,
+            tip_h,
+            anchor_screen,
+            work_bounds,
+            6.0 * scale,
+            prefer_above,
+        );
+        let sp = floating_tooltip_shadow_pad_px(scale);
+        let pop_rect = RectI::from_xywh(
+            (tip_screen.left - sp).floor() as i32,
+            (tip_screen.top - sp).floor() as i32,
+            (tip_w + sp * 2.0).ceil() as i32,
+            (tip_h + sp * 2.0).ceil() as i32,
+        );
+
+        let Ok(tt_hwnd) = ensure_layered_popup_window(
+            &mut self.tooltip_hwnd_raw,
+            CLASS_DIALOG_RIBBON_TOOLTIP,
+            "Tools3000 Dialog Ribbon Tooltip",
+            Some(dialog_ribbon_tooltip_wnd_proc),
+            IDC_ARROW,
+            pop_rect,
+            true,
+            true,
+            false,
+            0,
+        ) else {
+            return;
+        };
+        let snap = OverlayThemeHub::global().snapshot();
+        let bq = make_backdrop_query(pop_rect, &snap);
+        let _ = present_layered_glass_d2d_window(
+            "dialog_ribbon_tooltip",
+            tt_hwnd,
+            pop_rect,
+            0,
+            252,
+            true,
+            Some(&bq),
+            |gfx, rt, palette, _, _| {
+                let local_tip = RectF::from_xywh(sp, sp, tip_w, tip_h);
+                draw_floating_tooltip_at_rect_d2d(
+                    gfx,
+                    rt,
+                    local_tip,
+                    label,
+                    shortcut,
+                    scale,
+                    11.8,
+                    multiline,
+                    palette,
+                    OverlayI18n::global(),
+                );
+            },
+        );
+        apply_relative_z_order(
+            tt_hwnd,
+            self.hwnd_raw,
+            pop_rect,
+            SWP_SHOWWINDOW | SWP_NOACTIVATE,
+        );
+    }
+
+    fn sync_tooltip_geometry_and_theme(&mut self) {
+        if self.current_tooltip_text.is_empty() || !self.visible {
+            self.hide_tooltip_window();
+            return;
+        }
+        let tip = self.current_tooltip_text.clone();
+        self.present_tooltip_bubble(&tip);
+    }
+
+    /// DR-04: 刷新悬停按钮对应的微晶玻璃 Tooltip（含快捷键键帽分离与完整路径防裁切）。
     pub fn update_tooltip_text(&mut self, utf8_tip: &str) {
         if self.current_tooltip_text == utf8_tip {
             return;
         }
         self.current_tooltip_text = utf8_tip.to_string();
-        if self.hwnd_raw == 0 || cfg!(test) {
-            return;
-        }
-        self.ensure_native_tooltip_created();
-        if self.tooltip_hwnd_raw == 0 {
-            return;
-        }
-        let tt = HWND(self.tooltip_hwnd_raw as *mut c_void);
-        let owner = HWND(self.hwnd_raw as *mut c_void);
-        if !unsafe { IsWindow(Some(tt)).as_bool() && IsWindow(Some(owner)).as_bool() } {
-            return;
-        }
-        let mut tip_w = to_wide_null(utf8_tip);
-        let Ok(hinst) = (unsafe { GetModuleHandleW(PCWSTR::null()) }) else {
-            return;
-        };
-        let mut ti = TTTOOLINFOW {
-            cbSize: size_of::<TTTOOLINFOW>() as u32,
-            hwnd: owner,
-            uId: 1,
-            hinst: hinst.into(),
-            lpszText: windows::core::PWSTR(tip_w.as_mut_ptr()),
-            ..Default::default()
-        };
-        unsafe {
-            let _ = SendMessageW(
-                tt,
-                TTM_UPDATETIPTEXTW,
-                Some(WPARAM(0)),
-                Some(LPARAM((&mut ti as *mut TTTOOLINFOW) as isize)),
-            );
-            if utf8_tip.is_empty() {
-                let _ = SendMessageW(tt, TTM_POP, Some(WPARAM(0)), Some(LPARAM(0)));
-            }
-        }
+        self.present_tooltip_bubble(utf8_tip);
     }
 
     fn render_ribbon(&mut self) -> Result<(), String> {
@@ -1079,9 +1071,9 @@ impl DialogRibbonOverlay {
             },
         );
         self.last_buttons = computed_buttons;
-        self.sync_tooltip_geometry_and_theme(scale, snap.effective_dark);
         // DR-03: 渲染后立即将 Z-Order 纠正为相对目标对话框正上方（彻底剥离全局 WS_EX_TOPMOST）
         apply_relative_z_order(hwnd, self.target_dialog_hwnd, rect, SWP_SHOWWINDOW);
+        self.sync_tooltip_geometry_and_theme();
         res
     }
 
@@ -1544,11 +1536,11 @@ pub(super) unsafe extern "system" fn dialog_ribbon_wnd_proc(
             if let Ok(mut g) = global_dialog_ribbon().try_lock() {
                 let hit = g.hit_test(x, y);
                 let tip = g.tooltip_for_hit(&hit);
-                g.update_tooltip_text(&tip);
                 if hit != g.hovered_button {
                     g.hovered_button = hit;
                     let _ = g.render_ribbon();
                 }
+                g.update_tooltip_text(&tip);
             }
             LRESULT(0)
         }
@@ -1567,6 +1559,7 @@ pub(super) unsafe extern "system" fn dialog_ribbon_wnd_proc(
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
             let mut captured = false;
             if let Ok(mut g) = global_dialog_ribbon().lock() {
+                g.update_tooltip_text("");
                 let hit = g.hit_test(x, y);
                 if hit.is_some() {
                     g.pressed_button = hit.clone();
@@ -1675,6 +1668,33 @@ pub(super) unsafe extern "system" fn dialog_ribbon_wnd_proc(
         WM_CLOSE => {
             if let Ok(mut g) = global_dialog_ribbon().lock() {
                 g.dismiss_for_current_dialog();
+            }
+            LRESULT(0)
+        }
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+unsafe extern "system" fn dialog_ribbon_tooltip_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
+        WM_SYSCOMMAND => {
+            let cmd = (wparam.0 as u32) & 0xFFF0;
+            if cmd == SC_KEYMENU || cmd == SC_CONTEXTHELP {
+                return LRESULT(0);
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        WM_HELP => LRESULT(1),
+        WM_CLOSE => {
+            unsafe {
+                let _ = ShowWindow(hwnd, SW_HIDE);
             }
             LRESULT(0)
         }

@@ -863,16 +863,22 @@ impl SpotlightZoomHostOverlay {
         let zoom_val = self.zoom_factor.clamp(MIN_ZOOM_FACTOR, MAX_ZOOM_FACTOR);
 
         if hardware_mag {
-            let badge_w = 196;
-            let badge_h = 38;
-            let pad = 6;
-            let win_w = badge_w + pad * 2;
-            let win_h = badge_h + pad * 2;
             let anchor_vp = self
                 .visible_logical_viewport_rect()
                 .unwrap_or_else(|| self.avoidance_rect());
-            let win_x = (anchor_vp.right - win_w - 16).max(anchor_vp.left + 8);
-            let win_y = anchor_vp.top + 14;
+            let scale = overlay_effective_scale_for_point((
+                anchor_vp.right - 120,
+                anchor_vp.top + 32,
+            ))
+            .clamp(0.85, 3.0);
+            let badge_w = (196.0 * scale).round() as i32;
+            let badge_h = (38.0 * scale).round() as i32;
+            let pad = (6.0 * scale).round() as i32;
+            let win_w = badge_w + pad * 2;
+            let win_h = badge_h + pad * 2;
+            let win_x = (anchor_vp.right - win_w - (16.0 * scale).round() as i32)
+                .max(anchor_vp.left + (8.0 * scale).round() as i32);
+            let win_y = anchor_vp.top + (14.0 * scale).round() as i32;
             let rect = RectI::from_xywh(win_x, win_y, win_w, win_h);
             let hwnd = ensure_layered_popup_window(
                 &mut self.zoom_hwnd_raw,

@@ -919,7 +919,7 @@ impl FileLocksmithWindow {
             "file_locksmith_window",
             hwnd,
             rect,
-            12,
+            (12.0 * scale).round() as i32,
             252,
             false,
             Some(self.pinned),
@@ -974,11 +974,28 @@ pub(super) unsafe extern "system" fn file_locksmith_wnd_proc(
         WM_NCCALCSIZE => LRESULT(0),
         WM_GETMINMAXINFO => {
             if lparam.0 != 0 {
+                // P0 根治：CreateWindowExW(..., WS_THICKFRAME) 同步派发 WM_GETMINMAXINFO，
+                // 严禁调用阻塞 .lock() 引发与 main.rs:582 同线程自死锁！
                 let scale = global_file_locksmith()
-                    .lock()
+                    .try_lock()
                     .ok()
                     .map(|g| overlay_effective_scale_for_point((g.rect.left, g.rect.top)))
-                    .unwrap_or(1.0);
+                    .unwrap_or_else(|| {
+                        let mut wr = RECT::default();
+                        if unsafe { GetWindowRect(hwnd, &mut wr).is_ok() }
+                            && wr.right > wr.left
+                            && wr.bottom > wr.top
+                        {
+                            overlay_effective_scale_for_point((wr.left, wr.top))
+                        } else {
+                            let mut pt = POINT::default();
+                            if unsafe { GetCursorPos(&mut pt).is_ok() } {
+                                overlay_effective_scale_for_point((pt.x, pt.y))
+                            } else {
+                                overlay_effective_scale_for_point((0, 0))
+                            }
+                        }
+                    });
                 let s = scale.clamp(0.85, 3.0);
                 let mmi = unsafe { &mut *(lparam.0 as *mut MINMAXINFO) };
                 mmi.ptMinTrackSize.x = (520.0 * s).round() as i32;
@@ -995,7 +1012,7 @@ pub(super) unsafe extern "system" fn file_locksmith_wnd_proc(
                 let ly = sy - wr.top;
                 let w = (wr.right - wr.left).max(1);
                 let h = (wr.bottom - wr.top).max(1);
-                if let Ok(g) = global_file_locksmith().lock() {
+                if let Ok(g) = global_file_locksmith().try_lock() {
                     if g.hit_test(lx as f32, ly as f32).is_some() {
                         return LRESULT(HTCLIENT as isize);
                     }
@@ -1013,7 +1030,7 @@ pub(super) unsafe extern "system" fn file_locksmith_wnd_proc(
                 if unsafe { GetWindowRect(hwnd, &mut wr).is_ok() }
                     && wr.right > wr.left
                     && wr.bottom > wr.top
-                    && let Ok(mut g) = global_file_locksmith().lock()
+                    && let Ok(mut g) = global_file_locksmith().try_lock()
                     && g.visible
                 {
                     let next_rect = RectI::from(wr);
@@ -1068,7 +1085,7 @@ pub(super) unsafe extern "system" fn file_locksmith_wnd_proc(
                 let suggested = unsafe { *(lparam.0 as *const RECT) };
                 if suggested.right > suggested.left
                     && suggested.bottom > suggested.top
-                    && let Ok(mut g) = global_file_locksmith().lock()
+                    && let Ok(mut g) = global_file_locksmith().try_lock()
                 {
                     g.rect = RectI::from(suggested);
                     if g.visible {
@@ -1086,7 +1103,7 @@ pub(super) unsafe extern "system" fn file_locksmith_wnd_proc(
             let mut cursor_kind = NativeCursorKind::Arrow;
             let mut pt = POINT::default();
             if unsafe { GetCursorPos(&mut pt).is_ok() && ScreenToClient(hwnd, &mut pt).as_bool() }
-                && let Ok(g) = global_file_locksmith().lock()
+                && let Ok(g) = global_file_locksmith().try_lock()
             {
                 if g.dragging {
                     cursor_kind = NativeCursorKind::Grabbing;
@@ -1240,7 +1257,7 @@ pub(super) unsafe extern "system" fn file_locksmith_wnd_proc(
             LRESULT(0)
         }
         WM_CAPTURECHANGED | WM_CANCELMODE => {
-            if let Ok(mut g) = global_file_locksmith().lock() {
+            if let Ok(mut g) = global_file_locksmith().try_lock() {
                 let changed = g.dragging || g.pressed_target.is_some();
                 g.dragging = false;
                 g.pressed_target = None;
@@ -1447,6 +1464,24 @@ mod tests {
         assert!(fl.hwnd_raw != 0);
         fl.close();
         assert!(!fl.visible);
+        crate::native_win::destroy_native_window("file_locksmith_window", &mut fl.hwnd_raw);
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn locksmith_global_lock_open_and_scan_never_deadlocks_on_create_window() {
+        // P0 防回退：1:1 复现 main.rs:582 持有 global_file_locksmith().lock() 时调用 open_and_scan()，
+        // CreateWindowExW(..., WS_THICKFRAME) 同步派发 WM_GETMINMAXINFO / WM_SIZE 绝不可同线程自死锁！
+        let _ui = crate::native_win::lock_test_ui();
+        let tmp = std::env::temp_dir().join("t3k_fl_global_deadlock_guard.tmp");
+        let _ = std::fs::write(&tmp, b"lock");
+        let mut fl = global_file_locksmith()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        fl.open_and_scan(&tmp.to_string_lossy());
+        assert!(fl.visible);
+        assert_ne!(fl.hwnd_raw, 0, "HWND must be created without WM_GETMINMAXINFO/WM_SIZE self-deadlock");
+        fl.close();
         crate::native_win::destroy_native_window("file_locksmith_window", &mut fl.hwnd_raw);
         let _ = std::fs::remove_file(&tmp);
     }

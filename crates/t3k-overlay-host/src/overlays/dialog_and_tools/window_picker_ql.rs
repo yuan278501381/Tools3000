@@ -58,8 +58,8 @@ use crate::overlay_i18n::OverlayI18n;
 use crate::overlays::shared_ui::{
     IconPillButtonParams, draw_badge_pill_d2d, draw_dwrite_text, draw_glass_capsule_d2d,
     draw_icon_pill_button_d2d, draw_line, draw_rounded_rect, draw_themed_window_card_d2d,
-    fill_rounded_rect, overlay_effective_scale_for_point, overlay_text_format,
-    resolve_wcag_accessible_fg, rtl_rect,
+    fill_rounded_rect, overlay_dpi_scaled_font_px, overlay_effective_scale_for_point,
+    overlay_text_format, resolve_wcag_accessible_fg, rtl_rect,
 };
 use crate::render::d2d::{SharedGraphics, TextAlign, TextParaAlign, TextWeight};
 use crate::theme_sync::OverlayThemeHub;
@@ -648,7 +648,7 @@ pub fn render_window_picker_scene_with_hud_d2d(
     if let Ok(tfmt) = overlay_text_format(
         &gfx.dwrite_factory,
         None,
-        13.0,
+        overlay_dpi_scaled_font_px(13.0, s),
         TextWeight::SemiBold,
         TextAlign::Leading,
         TextParaAlign::Center,
@@ -661,7 +661,7 @@ pub fn render_window_picker_scene_with_hud_d2d(
     if let Ok(mfmt) = overlay_text_format(
         &gfx.dwrite_factory,
         None,
-        11.8,
+        overlay_dpi_scaled_font_px(11.8, s),
         TextWeight::Medium,
         TextAlign::Leading,
         TextParaAlign::Center,
@@ -1487,7 +1487,7 @@ pub fn render_quicklook_scene_with_interaction_d2d(
             rect: open_rc,
             radius: 7.0 * s,
             icon: Some(VectorIconId::ActionExternalLink),
-            icon_size_dip: 14.0 * s.min(1.2),
+            icon_size_dip: 14.0 * s,
             hovered: hovered_button == Some("open_external") || pressed_button == Some("open_external"),
             active: pressed_button == Some("open_external"),
             ..Default::default()
@@ -1502,7 +1502,7 @@ pub fn render_quicklook_scene_with_interaction_d2d(
             rect: close_rc,
             radius: 7.0 * s,
             icon: Some(VectorIconId::ActionClose),
-            icon_size_dip: 14.0 * s.min(1.2),
+            icon_size_dip: 14.0 * s,
             hovered: hovered_button == Some("close") || pressed_button == Some("close"),
             active: pressed_button == Some("close"),
             danger: hovered_button == Some("close") || pressed_button == Some("close"),
@@ -1546,7 +1546,7 @@ pub fn render_quicklook_scene_with_interaction_d2d(
             palette.chip_bg,
             Some(badge_col.with_alpha(0.45)),
             badge_col,
-            11.8,
+            overlay_dpi_scaled_font_px(11.8, s),
             i18n,
         );
     }
@@ -1554,7 +1554,7 @@ pub fn render_quicklook_scene_with_interaction_d2d(
     if let Ok(tfmt) = overlay_text_format(
         &gfx.dwrite_factory,
         None,
-        14.0,
+        overlay_dpi_scaled_font_px(14.0, s),
         TextWeight::SemiBold,
         TextAlign::Leading,
         TextParaAlign::Center,
@@ -1579,7 +1579,7 @@ pub fn render_quicklook_scene_with_interaction_d2d(
         rt,
         PointF::new(bounds.left + pad, bounds.top + 48.0 * s),
         PointF::new(bounds.right - pad, bounds.top + 48.0 * s),
-        1.0,
+        (1.0 * s).max(1.0),
         palette.divider,
     );
 
@@ -1590,7 +1590,7 @@ pub fn render_quicklook_scene_with_interaction_d2d(
         bounds.bottom - 44.0 * s,
     );
     fill_rounded_rect(rt, body_rc, 8.0 * s, palette.chip_bg);
-    draw_rounded_rect(rt, body_rc, 8.0 * s, 1.0, palette.chip_border);
+    draw_rounded_rect(rt, body_rc, 8.0 * s, (1.0 * s).max(1.0), palette.chip_border);
 
     let body_text = if video_duration_ms > 0 {
         format!(
@@ -1616,7 +1616,7 @@ pub fn render_quicklook_scene_with_interaction_d2d(
     if let Ok(bfmt) = overlay_text_format(
         &gfx.dwrite_factory,
         None,
-        12.5,
+        overlay_dpi_scaled_font_px(12.5, s),
         TextWeight::Medium,
         TextAlign::Leading,
         TextParaAlign::Near,
@@ -1645,7 +1645,7 @@ pub fn render_quicklook_scene_with_interaction_d2d(
                 } else {
                     VectorIconId::ActionSpeaker
                 }),
-                icon_size_dip: 14.0 * s.min(1.2),
+                icon_size_dip: 14.0 * s,
                 hovered: hovered_button == Some("toggle_mute") || pressed_button == Some("toggle_mute"),
                 active: pressed_button == Some("toggle_mute"),
                 ..Default::default()
@@ -1658,7 +1658,7 @@ pub fn render_quicklook_scene_with_interaction_d2d(
         && let Ok(ffmt) = overlay_text_format(
             &gfx.dwrite_factory,
             None,
-            11.8,
+            overlay_dpi_scaled_font_px(11.8, s),
             TextWeight::Medium,
             TextAlign::Trailing,
             TextParaAlign::Center,
@@ -1782,7 +1782,7 @@ pub(super) unsafe extern "system" fn quicklook_wnd_proc(
                     let x = (pt.x - rc.left) as f32;
                     let y = (pt.y - rc.top) as f32;
                     let is_rtl = OverlayI18n::global().is_rtl();
-                    if let Ok(g) = global_quicklook_host().lock() {
+                    if let Ok(g) = global_quicklook_host().try_lock() {
                         over_btn = g.hit_test_at(x, y, is_rtl).is_some();
                     }
                 }
@@ -1830,15 +1830,19 @@ pub(super) unsafe extern "system" fn quicklook_wnd_proc(
             let x = (lparam.0 & 0xFFFF) as i16 as f32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
             let is_rtl = OverlayI18n::global().is_rtl();
+            let mut want_capture = false;
             if let Ok(mut g) = global_quicklook_host().lock() {
                 let hit = g.hit_test_at(x, y, is_rtl);
                 g.pressed_button = hit;
                 if hit.is_some() {
-                    let _ = unsafe { SetCapture(hwnd) };
+                    want_capture = true;
                     if g.visible {
                         let _ = g.render_quicklook();
                     }
                 }
+            }
+            if want_capture {
+                let _ = unsafe { SetCapture(hwnd) };
             }
             LRESULT(0)
         }
@@ -1859,7 +1863,7 @@ pub(super) unsafe extern "system" fn quicklook_wnd_proc(
             LRESULT(0)
         }
         WM_CAPTURECHANGED => {
-            if let Ok(mut g) = global_quicklook_host().lock()
+            if let Ok(mut g) = global_quicklook_host().try_lock()
                 && g.pressed_button.take().is_some()
                 && g.visible
             {

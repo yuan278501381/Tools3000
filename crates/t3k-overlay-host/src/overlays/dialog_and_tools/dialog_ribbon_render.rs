@@ -45,7 +45,7 @@ fn plan_ribbon_buttons(
     } else {
         RIBBON_TOP_HEIGHT_DIP * s
     };
-    let btn_h = (h - 4.0 * s).clamp(18.0, 48.0 * s);
+    let btn_h = (h - 4.0 * s).clamp(18.0 * s, 48.0 * s);
     let btn_y = bounds.top + (h - btn_h) * 0.5;
     let search_w = (btn_h + 2.0 * s).max(22.0 * s);
     let close_w = btn_h.max(20.0 * s);
@@ -107,7 +107,7 @@ fn plan_ribbon_buttons(
         } else {
             raw_w
         };
-        let avail_title = (final_w - pad_x * 2.0 - close_w - gap).max(60.0);
+        let avail_title = (final_w - pad_x * 2.0 - close_w - gap).max(60.0 * s);
         let title_w = natural_title_w.min(avail_title);
         let mut cx = bounds.left + pad_x;
         items_ltr.push(RibbonButtonRect {
@@ -445,7 +445,7 @@ pub(super) fn render_dialog_ribbon_scene_d2d_internal(
             .map(|f| measure_text_width_dip(&gfx.dwrite_factory, &count_str, &f))
             .unwrap_or(10.0 * s);
             let badge_w = (badge_fmt_w + 8.0 * s).max(18.0 * s);
-            let badge_h = (btn.rect.height() - 4.0 * s).max(14.0 * s.min(1.5));
+            let badge_h = (btn.rect.height() - 4.0 * s).max(14.0 * s);
             let chev_reserve = 12.0 * s;
             let badge_x_ltr = btn.rect.right - chev_reserve - badge_w - 3.0 * s;
             let badge_rc = rtl_rect(
@@ -492,7 +492,7 @@ pub(super) fn render_dialog_ribbon_scene_d2d_internal(
                     RectF::from_xywh(
                         text_l,
                         btn.rect.top,
-                        (badge_x_ltr - text_l - 2.5 * s).max(12.0),
+                        (badge_x_ltr - text_l - 2.5 * s).max(12.0 * s),
                         btn.rect.height(),
                     ),
                     is_rtl,
@@ -583,7 +583,7 @@ pub(super) fn render_dialog_ribbon_scene_d2d_internal(
                     RectF::from_xywh(
                         text_l,
                         btn.rect.top,
-                        (btn.rect.right - 13.0 * s - text_l).max(16.0),
+                        (btn.rect.right - 13.0 * s - text_l).max(16.0 * s),
                         btn.rect.height(),
                     ),
                     is_rtl,

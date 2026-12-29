@@ -395,3 +395,41 @@ fn annotator_canvas_redraw_claims_foreground_once_on_entry_and_keeps_toolbar_abo
     crate::native_win::destroy_native_window("screen_annotator", &mut host.hwnd_raw);
     crate::native_win::destroy_native_window("annotator_toolbar", &mut host.toolbar_hwnd_raw);
 }
+
+#[test]
+fn annotator_toolbar_tooltips_cover_all_items_with_shortcuts_and_valid_anchors() {
+    let layout = compute_annotator_toolbar_layout(1.5, false);
+    let i18n = OverlayI18n::global();
+    let expected: &[(ToolbarItemKind, Option<&str>)] = &[
+        (ToolbarItemKind::Grip, None),
+        (ToolbarItemKind::ToolPen, Some("1")),
+        (ToolbarItemKind::ToolHighlighter, Some("2")),
+        (ToolbarItemKind::ToolLine, Some("3")),
+        (ToolbarItemKind::ToolArrow, Some("4")),
+        (ToolbarItemKind::ToolRect, Some("5")),
+        (ToolbarItemKind::ToolEllipse, Some("6")),
+        (ToolbarItemKind::ToolText, Some("7")),
+        (ToolbarItemKind::ToolEraser, Some("8")),
+        (ToolbarItemKind::Color0, Some("R")),
+        (ToolbarItemKind::Color1, Some("B")),
+        (ToolbarItemKind::Color2, Some("Y")),
+        (ToolbarItemKind::Color3, Some("G")),
+        (ToolbarItemKind::Color4, Some("O")),
+        (ToolbarItemKind::Color5, Some("W")),
+        (ToolbarItemKind::StrokeWidthBadge, Some("[ / ]")),
+        (ToolbarItemKind::TogglePassthrough, Some("F9")),
+        (ToolbarItemKind::Undo, Some("Ctrl+Z")),
+        (ToolbarItemKind::Redo, Some("Ctrl+Y")),
+        (ToolbarItemKind::Clear, Some("E")),
+        (ToolbarItemKind::Close, Some("Esc")),
+    ];
+    for &(kind, exp_kbd) in expected {
+        let (lbl, kbd) =
+            toolbar_item_tooltip(kind, false, false, i18n).expect("tooltip must exist");
+        assert!(!lbl.is_empty(), "empty tooltip label for {kind:?}");
+        assert_eq!(kbd, exp_kbd, "shortcut keycap mismatch for {kind:?}");
+        let anchor = toolbar_item_anchor_rect(&layout, kind).expect("anchor must exist");
+        assert!(anchor.is_valid(), "invalid anchor rect for {kind:?}");
+    }
+    assert!(toolbar_item_tooltip(ToolbarItemKind::None, false, false, i18n).is_none());
+}

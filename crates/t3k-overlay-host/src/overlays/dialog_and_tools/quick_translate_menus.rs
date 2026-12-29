@@ -797,7 +797,7 @@ pub(crate) unsafe extern "system" fn selection_badge_wnd_proc(
             LRESULT(0)
         }
         WM_CAPTURECHANGED | WM_CANCELMODE => {
-            if let Ok(mut g) = global_selection_translate_badge().lock()
+            if let Ok(mut g) = global_selection_translate_badge().try_lock()
                 && g.pressed
             {
                 g.pressed = false;
