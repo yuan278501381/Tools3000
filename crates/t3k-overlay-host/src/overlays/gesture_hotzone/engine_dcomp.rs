@@ -14,17 +14,15 @@
 //!    即便跨进程管道因满载短暂抖动，高优 MMCSS 线程仍直追物理光标尖端 GPU 连续绘制，永不断线卡段！
 
 use std::collections::VecDeque;
-use std::ffi::{OsStr, c_void};
-use std::os::windows::ffi::OsStrExt;
+use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use t3k_gesture::{
-    DEFAULT_PULSE_FADE_MS, DEFAULT_PULSE_HOLD_MS, DEFAULT_TRAIL_FADE_HOLD_MS,
-    DEFAULT_TRAIL_FADE_OUT_MS, SPEECHLESS_FADE_HOLD_MS, SPEECHLESS_FADE_OUT_MS, ScreenRect,
-    TrackPoint, compute_fullscreen_avoidance_span, compute_gesture_hud_center, gesture_fade_alpha,
+    DEFAULT_PULSE_FADE_MS, DEFAULT_PULSE_HOLD_MS, GestureHudPosition, ScreenRect, TrackPoint,
+    compute_fullscreen_avoidance_span, compute_gesture_hud_center, gesture_fade_alpha,
     gesture_fade_should_finish, gesture_should_interpolate_cursor_tip,
     gesture_success_pulse_intensity, is_gesture_speechless_marker,
     should_show_gesture_result_toast,
@@ -35,17 +33,13 @@ use t3k_system::memory::{
     close_low_memory_notification, create_low_memory_notification, query_low_memory_notification,
     trim_working_set_guarded,
 };
-use windows::Win32::Foundation::{
-    CloseHandle, FreeLibrary, HANDLE, HWND, LPARAM, LRESULT, POINT, WPARAM,
-};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DWM_WINDOW_CORNER_PREFERENCE, DWMWA_TRANSITIONS_FORCEDISABLED,
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmFlush, DwmSetWindowAttribute,
 };
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
-use windows::Win32::System::LibraryLoader::{
-    GetModuleHandleW, GetProcAddress, LoadLibraryW,
-};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{
     CreateEventW, GetCurrentThread, SetEvent, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
     WaitForSingleObject,
@@ -54,14 +48,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos,
     GetSystemMetrics, HTTRANSPARENT, HWND_TOPMOST, IsWindow, IsWindowVisible, MA_NOACTIVATE, MSG,
     MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, QS_ALLINPUT,
-    RegisterClassExW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
-    SM_YVIRTUALSCREEN, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
-    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetPropW, SetWindowDisplayAffinity, SetWindowPos,
-    ShowWindow, TranslateMessage, WDA_NONE, WINDOW_EX_STYLE, WM_CLOSE, WM_DISPLAYCHANGE,
-    WM_DPICHANGED, WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_NCHITTEST, WM_PAINT, WM_QUIT, WNDCLASSEXW,
+    RegisterClassExW, SC_CONTEXTHELP, SC_KEYMENU, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetPropW,
+    SetWindowDisplayAffinity, SetWindowPos, ShowWindow, TranslateMessage, WDA_NONE,
+    WINDOW_EX_STYLE, WM_CLOSE, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ERASEBKGND, WM_HELP,
+    WM_MOUSEACTIVATE, WM_NCHITTEST, WM_PAINT, WM_QUIT, WM_SYSCOMMAND, WNDCLASSEXW,
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
 };
-use windows::core::{PCWSTR, s};
+use windows::core::PCWSTR;
 
 use crate::native_win::{
     ensure_layered_popup_window, hide_native_window, now_epoch_ms, present_layered_d2d_window,
@@ -73,8 +68,13 @@ use crate::overlays::gesture_hotzone::dcomp_compositor::{
     normalize_gesture_compositor_overlay_ex_style, normalize_gesture_layered_fallback_ex_style,
 };
 use crate::overlays::gesture_hotzone::pacer::{NativeGesturePacer, PacerPhase};
+use crate::overlays::gesture_hotzone::stroke_state::{
+    RenderStrokeState, ScopedMmcss, append_dedup_points, to_wide_null,
+};
 use crate::overlays::gesture_hotzone::trail_render::{
-    GestureTrailVisualStyle, draw_hud_card_v1725, draw_trail_geometry_v1725, resolve_trail_rgb,
+    GestureTrailVisualStyle, StandaloneToastIcon, compute_screen_record_banner_center,
+    draw_hud_card_v1725, draw_screen_record_banner_v1725, draw_standalone_toast_v1725,
+    draw_trail_geometry_v1725, resolve_trail_rgb,
 };
 use crate::render::d2d::SharedGraphics;
 use crate::surface_host::{mark_layered_window_visible, mark_window_hidden};
@@ -82,7 +82,6 @@ use crate::theme_sync::OverlayThemeHub;
 
 pub const CLASS_GESTURE_DCOMP_OVERLAY: &str = "Tools3000_GestureOverlay";
 
-const MAX_TRAIL_POINTS: usize = 4096;
 const IDLE_SURFACE_RELEASE_DELAY: Duration = Duration::from_secs(15);
 const STALE_DRAWING_WATCHDOG_MS: u64 = 10_000;
 
@@ -197,154 +196,6 @@ fn release_idle_compositor_and_trim_cold_path(
     );
 }
 
-fn to_wide_null(s: &str) -> Vec<u16> {
-    OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
-}
-
-/// 动态挂载 Windows MMCSS 实时图形调度服务 (`avrt.dll`)，闲置态 0 占用。
-struct ScopedMmcss {
-    avrt_mod: windows::Win32::Foundation::HMODULE,
-    set_fn: Option<unsafe extern "system" fn(*const u16, *mut u32) -> HANDLE>,
-    revert_fn: Option<unsafe extern "system" fn(HANDLE) -> i32>,
-    set_prio_fn: Option<unsafe extern "system" fn(HANDLE, i32) -> i32>,
-    winmm_mod: windows::Win32::Foundation::HMODULE,
-    time_begin_fn: Option<unsafe extern "system" fn(u32) -> u32>,
-    time_end_fn: Option<unsafe extern "system" fn(u32) -> u32>,
-    active_task: HANDLE,
-    timer_period_active: bool,
-}
-
-impl ScopedMmcss {
-    fn new() -> Self {
-        unsafe {
-            let avrt_name = to_wide_null("avrt.dll");
-            let avrt_mod = LoadLibraryW(PCWSTR(avrt_name.as_ptr())).unwrap_or_default();
-            let (set_fn, revert_fn, set_prio_fn) = if !avrt_mod.is_invalid() && !avrt_mod.0.is_null() {
-                (
-                    GetProcAddress(avrt_mod, s!("AvSetMmThreadCharacteristicsW")).map(|f| {
-                        std::mem::transmute::<
-                            unsafe extern "system" fn() -> isize,
-                            unsafe extern "system" fn(*const u16, *mut u32) -> HANDLE,
-                        >(f)
-                    }),
-                    GetProcAddress(avrt_mod, s!("AvRevertMmThreadCharacteristics")).map(|f| {
-                        std::mem::transmute::<
-                            unsafe extern "system" fn() -> isize,
-                            unsafe extern "system" fn(HANDLE) -> i32,
-                        >(f)
-                    }),
-                    GetProcAddress(avrt_mod, s!("AvSetMmThreadPriority")).map(|f| {
-                        std::mem::transmute::<
-                            unsafe extern "system" fn() -> isize,
-                            unsafe extern "system" fn(HANDLE, i32) -> i32,
-                        >(f)
-                    }),
-                )
-            } else {
-                (None, None, None)
-            };
-
-            let winmm_name = to_wide_null("winmm.dll");
-            let winmm_mod = LoadLibraryW(PCWSTR(winmm_name.as_ptr())).unwrap_or_default();
-            let (time_begin_fn, time_end_fn) = if !winmm_mod.is_invalid() && !winmm_mod.0.is_null() {
-                (
-                    GetProcAddress(winmm_mod, s!("timeBeginPeriod")).map(|f| {
-                        std::mem::transmute::<
-                            unsafe extern "system" fn() -> isize,
-                            unsafe extern "system" fn(u32) -> u32,
-                        >(f)
-                    }),
-                    GetProcAddress(winmm_mod, s!("timeEndPeriod")).map(|f| {
-                        std::mem::transmute::<
-                            unsafe extern "system" fn() -> isize,
-                            unsafe extern "system" fn(u32) -> u32,
-                        >(f)
-                    }),
-                )
-            } else {
-                (None, None)
-            };
-
-            Self {
-                avrt_mod,
-                set_fn,
-                revert_fn,
-                set_prio_fn,
-                winmm_mod,
-                time_begin_fn,
-                time_end_fn,
-                active_task: HANDLE::default(),
-                timer_period_active: false,
-            }
-        }
-    }
-
-    fn enter(&mut self) {
-        if !self.timer_period_active
-            && let Some(begin_fn) = self.time_begin_fn
-            && unsafe { begin_fn(1) } == 0
-        {
-            self.timer_period_active = true;
-        }
-        if !self.active_task.is_invalid() && !self.active_task.0.is_null() {
-            return;
-        }
-        let Some(set_fn) = self.set_fn else {
-            return;
-        };
-        let mut idx = 0u32;
-        let primary = to_wide_null("DisplayPostProcessing");
-        let mut h = unsafe { set_fn(primary.as_ptr(), &mut idx) };
-        if h.is_invalid() || h.0.is_null() {
-            idx = 0;
-            let fallback = to_wide_null("Games");
-            h = unsafe { set_fn(fallback.as_ptr(), &mut idx) };
-        }
-        if !h.is_invalid() && !h.0.is_null() {
-            self.active_task = h;
-            if let Some(prio_fn) = self.set_prio_fn {
-                // AVRT_PRIORITY_HIGH = 1
-                unsafe {
-                    let _ = prio_fn(h, 1);
-                }
-            }
-        }
-    }
-
-    fn leave(&mut self) {
-        if !self.active_task.is_invalid() && !self.active_task.0.is_null() {
-            if let Some(revert_fn) = self.revert_fn {
-                unsafe {
-                    let _ = revert_fn(self.active_task);
-                }
-            }
-            self.active_task = HANDLE::default();
-        }
-        if self.timer_period_active {
-            if let Some(end_fn) = self.time_end_fn {
-                unsafe {
-                    let _ = end_fn(1);
-                }
-            }
-            self.timer_period_active = false;
-        }
-    }
-}
-
-impl Drop for ScopedMmcss {
-    fn drop(&mut self) {
-        self.leave();
-        unsafe {
-            if !self.avrt_mod.is_invalid() && !self.avrt_mod.0.is_null() {
-                let _ = FreeLibrary(self.avrt_mod);
-            }
-            if !self.winmm_mod.is_invalid() && !self.winmm_mod.0.is_null() {
-                let _ = FreeLibrary(self.winmm_mod);
-            }
-        }
-    }
-}
-
 /// 下发到专属高优先级手势渲染线程的轻量指令。
 #[derive(Debug, Clone)]
 pub enum GestureRenderCmd {
@@ -385,6 +236,27 @@ pub enum GestureRenderCmd {
     Cancel {
         epoch: u64,
     },
+    /// 独立居中实时 OSD（用于亮度/应用音量/录制捕获/黑名单反馈，1:1 对齐 `showStandaloneToast`）。
+    #[allow(dead_code)]
+    ShowStandaloneToast {
+        text: String,
+        icon: StandaloneToastIcon,
+        hold_ms: u32,
+        fade_out_ms: u32,
+    },
+    /// 开启或更新全屏手势录制顶部常驻引导横幅（空文本等价关闭，1:1 对齐 `setScreenRecordBanner`）。
+    #[allow(dead_code)]
+    SetScreenRecordBanner {
+        banner_text: String,
+    },
+    /// 退出全屏手势录制引导横幅，按需淡出或弹独立 OSD 展示捕获结果（1:1 对齐 `finishScreenRecordBanner`）。
+    #[allow(dead_code)]
+    FinishScreenRecordBanner {
+        captured_label: String,
+    },
+    /// 在全屏录制横幅常驻期间仅清空已绘轨迹线、保留顶部横幅（1:1 对齐 `clearTrailForScreenRecord`）。
+    #[allow(dead_code)]
+    ClearTrailForScreenRecord,
     Shutdown,
 }
 
@@ -400,8 +272,10 @@ pub struct GestureRenderEngine {
     wake_event_raw: AtomicU64,
     running: Arc<AtomicBool>,
     visible: Arc<AtomicBool>,
-    /// 覆盖已入队（尚未 Commit 首帧）/ 正在绘制 / 正在淡出全生命周期，杜绝冷修剪在首帧前误打断 D2D 管线。
+    /// 覆盖已入队（尚未 Commit 首帧）/ 正在绘制 / 正在淡出 / 录制横幅常驻全生命周期，杜绝冷修剪误打断。
     active_or_pending: Arc<AtomicBool>,
+    /// 全屏手势录制顶部引导横幅常驻状态（供外部即时查询）。
+    screen_record_banner_active: Arc<AtomicBool>,
     /// 低内存通知 / 设置页「立即清理内存」触发的阶段 2 立即释放信号。
     stage2_release_requested: Arc<AtomicBool>,
     /// 协调 P3 主循环冷路径 `trim_cold_path` 与独立渲染线程帧提交的零竞争互斥门禁（主循环仅 `try_lock` 绝不阻塞渲染）。
@@ -424,6 +298,7 @@ impl GestureRenderEngine {
             running: Arc::new(AtomicBool::new(false)),
             visible: Arc::new(AtomicBool::new(false)),
             active_or_pending: Arc::new(AtomicBool::new(false)),
+            screen_record_banner_active: Arc::new(AtomicBool::new(false)),
             stage2_release_requested: Arc::new(AtomicBool::new(false)),
             cold_trim_gate: Arc::new(Mutex::new(())),
             keep_warm: Arc::new(AtomicBool::new(false)),
@@ -443,9 +318,60 @@ impl GestureRenderEngine {
         self.visible.load(Ordering::Acquire)
     }
 
-    /// 精确判定手势渲染引擎是否存在任意活跃或待提交工作（已入队未 Commit、绘制中、淡出中或窗体可见）。
+    #[allow(dead_code)]
+    pub fn is_screen_record_banner_active(&self) -> bool {
+        self.screen_record_banner_active.load(Ordering::Acquire)
+    }
+
+    /// 显示独立居中实时 OSD（用于亮度/应用音量/录制捕获/黑名单等无轨迹瞬态提示）。
+    #[allow(dead_code)]
+    pub fn show_standalone_toast(
+        &self,
+        text: impl Into<String>,
+        icon: StandaloneToastIcon,
+        hold_ms: u32,
+        fade_out_ms: u32,
+    ) {
+        let text = text.into();
+        if text.trim().is_empty() {
+            return;
+        }
+        self.send(GestureRenderCmd::ShowStandaloneToast {
+            text,
+            icon,
+            hold_ms,
+            fade_out_ms,
+        });
+    }
+
+    /// 开启或更新全屏手势录制顶部常驻引导横幅（传空字符串即关闭隐藏）。
+    #[allow(dead_code)]
+    pub fn set_screen_record_banner(&self, banner_text: impl Into<String>) {
+        self.send(GestureRenderCmd::SetScreenRecordBanner {
+            banner_text: banner_text.into(),
+        });
+    }
+
+    /// 结束全屏手势录制顶部引导横幅，按需展示捕获结果卡片。
+    #[allow(dead_code)]
+    pub fn finish_screen_record_banner(&self, captured_label: impl Into<String>) {
+        self.send(GestureRenderCmd::FinishScreenRecordBanner {
+            captured_label: captured_label.into(),
+        });
+    }
+
+    /// 录制态清屏：仅清除已绘手势轨迹并保持顶部录制横幅常驻显示。
+    #[allow(dead_code)]
+    pub fn clear_trail_for_screen_record(&self) {
+        self.send(GestureRenderCmd::ClearTrailForScreenRecord);
+    }
+
+    /// 精确判定手势渲染引擎是否存在任意活跃或待提交工作（已入队未 Commit、绘制中、淡出中、录制横幅常驻或窗体可见）。
     pub fn has_active_or_pending_work(&self) -> bool {
-        if self.visible.load(Ordering::Acquire) || self.active_or_pending.load(Ordering::Acquire) {
+        if self.visible.load(Ordering::Acquire)
+            || self.active_or_pending.load(Ordering::Acquire)
+            || self.screen_record_banner_active.load(Ordering::Acquire)
+        {
             return true;
         }
         let (lock, _) = &*self.queue;
@@ -488,6 +414,7 @@ impl GestureRenderEngine {
         let running = Arc::clone(&self.running);
         let visible = Arc::clone(&self.visible);
         let active_or_pending = Arc::clone(&self.active_or_pending);
+        let screen_record_banner_active = Arc::clone(&self.screen_record_banner_active);
         let stage2_release_requested = Arc::clone(&self.stage2_release_requested);
         let cold_trim_gate = Arc::clone(&self.cold_trim_gate);
         let builder = thread::Builder::new().name("t3k-gesture-render".to_string());
@@ -497,6 +424,7 @@ impl GestureRenderEngine {
                 running,
                 visible,
                 active_or_pending,
+                screen_record_banner_active,
                 stage2_release_requested,
                 cold_trim_gate,
                 HANDLE(wake_raw as usize as *mut c_void),
@@ -521,14 +449,33 @@ impl GestureRenderEngine {
 
     /// 投递一条指令并立即唤醒高优先级渲染线程（可在 P3 管道接收线程直接调用，零阻塞）。
     pub fn send(&self, cmd: GestureRenderCmd) {
-        if let GestureRenderCmd::Configure { keep_warm, .. } = &cmd {
-            self.keep_warm.store(*keep_warm, Ordering::Release);
+        match &cmd {
+            GestureRenderCmd::Configure { keep_warm, .. } => {
+                self.keep_warm.store(*keep_warm, Ordering::Release);
+            }
+            GestureRenderCmd::SetScreenRecordBanner { banner_text } => {
+                self.screen_record_banner_active
+                    .store(!banner_text.trim().is_empty(), Ordering::Release);
+            }
+            GestureRenderCmd::ShowStandaloneToast { .. }
+            | GestureRenderCmd::FinishScreenRecordBanner { .. }
+            | GestureRenderCmd::HideImmediate { .. }
+            | GestureRenderCmd::Cancel { .. }
+            | GestureRenderCmd::Shutdown => {
+                self.screen_record_banner_active
+                    .store(false, Ordering::Release);
+            }
+            _ => {}
         }
         if matches!(
             cmd,
             GestureRenderCmd::Begin { .. }
                 | GestureRenderCmd::Points { .. }
                 | GestureRenderCmd::End { .. }
+                | GestureRenderCmd::ShowStandaloneToast { .. }
+                | GestureRenderCmd::SetScreenRecordBanner { .. }
+                | GestureRenderCmd::FinishScreenRecordBanner { .. }
+                | GestureRenderCmd::ClearTrailForScreenRecord
         ) {
             self.active_or_pending.store(true, Ordering::Release);
         }
@@ -624,6 +571,14 @@ unsafe extern "system" fn dcomp_gesture_wnd_proc(
         }
         WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_SYSCOMMAND => {
+            let cmd = (wparam.0 & 0xFFF0) as u32;
+            if cmd == SC_KEYMENU || cmd == SC_CONTEXTHELP {
+                return LRESULT(0);
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        WM_HELP => LRESULT(1),
         WM_CLOSE => {
             unsafe {
                 let _ = ShowWindow(hwnd, SW_HIDE);
@@ -759,82 +714,13 @@ fn create_dcomp_overlay_window(virt: ScreenRect) -> Result<(HWND, HWND, bool), S
     Ok((hwnd, helper_hwnd, using_no_redir))
 }
 
-struct RenderStrokeState {
-    style: GestureTrailVisualStyle,
-    active_epoch: u64,
-    ended_epoch: u64,
-    is_drawing: bool,
-    is_fading: bool,
-    fade_clock_started: bool,
-    fade_start: Instant,
-    post_pulse_baked: bool,
-    fade_alpha: f32,
-    pulse_intensity: f32,
-    live_stroke_surface: bool,
-    points: Vec<TrackPoint>,
-    hud_label: String,
-    is_recognized: bool,
-    cancelled: bool,
-    excessive: bool,
-    last_point_ms: u64,
-    dirty: bool,
-    need_raise_zorder: bool,
-    layered_fallback_hwnd: usize,
-}
-
-impl Default for RenderStrokeState {
-    fn default() -> Self {
-        Self {
-            style: GestureTrailVisualStyle::default(),
-            active_epoch: 0,
-            ended_epoch: 0,
-            is_drawing: false,
-            is_fading: false,
-            fade_clock_started: false,
-            fade_start: Instant::now(),
-            post_pulse_baked: false,
-            fade_alpha: 1.0,
-            pulse_intensity: 0.0,
-            live_stroke_surface: false,
-            points: Vec::with_capacity(256),
-            hud_label: String::new(),
-            is_recognized: false,
-            cancelled: false,
-            excessive: false,
-            last_point_ms: 0,
-            dirty: false,
-            need_raise_zorder: false,
-            layered_fallback_hwnd: 0,
-        }
-    }
-}
-
-fn append_dedup_points(dst: &mut Vec<TrackPoint>, src: &[TrackPoint]) -> bool {
-    let mut changed = false;
-    for &p in src {
-        if let Some(&last) = dst.last() {
-            let dx = (p.x - last.x) as f32;
-            let dy = (p.y - last.y) as f32;
-            let min_d = if dst.len() > 120 { 2.5 } else { 1.0 };
-            if dx * dx + dy * dy < min_d * min_d {
-                continue;
-            }
-        }
-        if dst.len() < MAX_TRAIL_POINTS {
-            dst.push(p);
-        } else if let Some(last) = dst.last_mut() {
-            *last = p;
-        }
-        changed = true;
-    }
-    changed
-}
-
+#[allow(clippy::too_many_arguments)]
 fn run_gesture_render_thread(
     queue: Arc<(Mutex<SharedQueueState>, Condvar)>,
     running: Arc<AtomicBool>,
     visible_flag: Arc<AtomicBool>,
     active_or_pending: Arc<AtomicBool>,
+    banner_active_flag: Arc<AtomicBool>,
     stage2_release_requested: Arc<AtomicBool>,
     cold_trim_gate: Arc<Mutex<()>>,
     wake_event: HANDLE,
@@ -877,7 +763,8 @@ fn run_gesture_render_thread(
     let hide_all = |st: &mut RenderStrokeState,
                     comp: &mut Option<DCompCompositorState>,
                     hwnd: HWND,
-                    visible_flag: &AtomicBool| {
+                    visible_flag: &AtomicBool,
+                    banner_active_flag: &AtomicBool| {
         st.is_drawing = false;
         st.is_fading = false;
         st.fade_clock_started = false;
@@ -889,6 +776,12 @@ fn run_gesture_render_thread(
         st.is_recognized = false;
         st.cancelled = false;
         st.excessive = false;
+        st.standalone_toast_mode = false;
+        st.standalone_toast_icon = StandaloneToastIcon::None;
+        st.screen_record_banner_active = false;
+        st.screen_record_banner_presented = false;
+        st.screen_record_banner_text.clear();
+        banner_active_flag.store(false, Ordering::Release);
         st.fade_alpha = 1.0;
         st.pulse_intensity = 0.0;
         if let Some(c) = comp.as_mut() {
@@ -947,12 +840,18 @@ fn run_gesture_render_thread(
                     st.is_fading = false;
                     st.fade_clock_started = false;
                     st.post_pulse_baked = false;
+                    st.standalone_toast_mode = false;
+                    st.standalone_toast_icon = StandaloneToastIcon::None;
                     st.live_stroke_surface = false;
                     st.points.clear();
                     let _ = append_dedup_points(&mut st.points, &points);
                     st.hud_label = hud_label.trim().to_string();
                     st.excessive = is_gesture_speechless_marker(&st.hud_label);
-                    st.is_recognized = recognized || !st.hud_label.is_empty();
+                    st.is_recognized =
+                        st.screen_record_banner_active || recognized || !st.hud_label.is_empty();
+                    if st.screen_record_banner_active {
+                        st.screen_record_banner_presented = false;
+                    }
                     st.cancelled = false;
                     st.fade_alpha = 1.0;
                     st.pulse_intensity = 0.0;
@@ -1032,9 +931,17 @@ fn run_gesture_render_thread(
                                 is_exc,
                             ));
                     if (!fade_enabled && !is_exc) || !has_visual {
-                        hide_all(&mut st, &mut compositor, hwnd, &visible_flag);
+                        hide_all(
+                            &mut st,
+                            &mut compositor,
+                            hwnd,
+                            &visible_flag,
+                            &banner_active_flag,
+                        );
                         pacer.set_idle();
                     } else {
+                        st.standalone_toast_mode = false;
+                        st.standalone_toast_icon = StandaloneToastIcon::None;
                         st.is_fading = true;
                         st.fade_clock_started = false;
                         st.post_pulse_baked = false;
@@ -1049,7 +956,13 @@ fn run_gesture_render_thread(
                         if epoch != 0 {
                             st.ended_epoch = st.ended_epoch.max(epoch);
                         }
-                        hide_all(&mut st, &mut compositor, hwnd, &visible_flag);
+                        hide_all(
+                            &mut st,
+                            &mut compositor,
+                            hwnd,
+                            &visible_flag,
+                            &banner_active_flag,
+                        );
                         pacer.set_idle();
                     }
                     let (lock, cv) = &*queue;
@@ -1064,7 +977,74 @@ fn run_gesture_render_thread(
                         if epoch != 0 {
                             st.ended_epoch = st.ended_epoch.max(epoch);
                         }
-                        hide_all(&mut st, &mut compositor, hwnd, &visible_flag);
+                        hide_all(
+                            &mut st,
+                            &mut compositor,
+                            hwnd,
+                            &visible_flag,
+                            &banner_active_flag,
+                        );
+                        pacer.set_idle();
+                    }
+                }
+                GestureRenderCmd::ShowStandaloneToast {
+                    text,
+                    icon,
+                    hold_ms,
+                    fade_out_ms,
+                } => {
+                    if st.apply_standalone_toast(&text, icon, hold_ms, fade_out_ms) {
+                        banner_active_flag.store(false, Ordering::Release);
+                        pacer.begin_fadeout();
+                    }
+                }
+                GestureRenderCmd::SetScreenRecordBanner { banner_text } => {
+                    if st.apply_set_screen_record_banner(&banner_text) {
+                        banner_active_flag.store(true, Ordering::Release);
+                        pacer.begin_stroke();
+                    } else {
+                        hide_all(
+                            &mut st,
+                            &mut compositor,
+                            hwnd,
+                            &visible_flag,
+                            &banner_active_flag,
+                        );
+                        pacer.set_idle();
+                    }
+                }
+                GestureRenderCmd::FinishScreenRecordBanner { captured_label } => {
+                    banner_active_flag.store(false, Ordering::Release);
+                    if st.apply_finish_screen_record_banner(&captured_label) {
+                        pacer.begin_fadeout();
+                    } else {
+                        hide_all(
+                            &mut st,
+                            &mut compositor,
+                            hwnd,
+                            &visible_flag,
+                            &banner_active_flag,
+                        );
+                        pacer.set_idle();
+                    }
+                }
+                GestureRenderCmd::ClearTrailForScreenRecord => {
+                    if st.apply_clear_trail_for_screen_record() {
+                        if let Some(ref mut c) = compositor {
+                            unsafe {
+                                let _ = c.trail_visual.SetContent(None);
+                            }
+                            c.trail_bound = false;
+                        }
+                        pacer.begin_stroke();
+                    } else {
+                        hide_all(
+                            &mut st,
+                            &mut compositor,
+                            hwnd,
+                            &visible_flag,
+                            &banner_active_flag,
+                        );
                         pacer.set_idle();
                     }
                 }
@@ -1108,26 +1088,44 @@ fn run_gesture_render_thread(
             }
         }
 
-        // 3. 活跃绘制态超时兜底看门狗（10s 无任何输入防极端跨进程断链残留，绝不用 GetAsyncKeyState 误杀）
-        if st.is_drawing && !st.is_fading && now_ms.saturating_sub(st.last_point_ms) >= STALE_DRAWING_WATCHDOG_MS {
-            hide_all(&mut st, &mut compositor, hwnd, &visible_flag);
+        // 3. 活跃绘制态超时兜底看门狗（10s 无任何输入防极端跨进程断链残留；录制横幅常驻态绝不误清）
+        if st.is_drawing
+            && !st.is_fading
+            && !st.screen_record_banner_active
+            && now_ms.saturating_sub(st.last_point_ms) >= STALE_DRAWING_WATCHDOG_MS
+        {
+            hide_all(
+                &mut st,
+                &mut compositor,
+                hwnd,
+                &visible_flag,
+                &banner_active_flag,
+            );
             pacer.set_idle();
         }
 
-        let active_now = st.is_drawing || st.is_fading;
+        let banner_holding = st.screen_record_banner_active;
+        let active_now = st.is_drawing
+            || st.is_fading
+            || (banner_holding && !st.is_banner_static_idle());
         if !active_now {
             mmcss.leave();
             pacer.set_idle();
 
             // 阶段 1 (15s 无绘制空闲释放表面) + 阶段 2 (硬件分档 15s/25s/45s 或低内存/手动清理彻底销毁合成器并归零 GPU 引用计数)
+            // 注意：全屏录制顶部横幅常驻期间严禁释放表面或销毁合成器！
             let now_inst = Instant::now();
             let comp_release_delay = current_compositor_idle_release_delay();
-            let explicit_stage2 = stage2_release_requested.swap(false, Ordering::AcqRel)
-                || consume_trim_memory_epoch(&mut last_trim_mem_epoch);
-            let low_mem_now = consume_low_memory_epoch(&mut last_low_mem_epoch);
+            let explicit_stage2 = !banner_holding
+                && (stage2_release_requested.swap(false, Ordering::AcqRel)
+                    || consume_trim_memory_epoch(&mut last_trim_mem_epoch));
+            let low_mem_now = !banner_holding && consume_low_memory_epoch(&mut last_low_mem_epoch);
             let mut wait_ms = u32::MAX;
 
-            if explicit_stage2 || low_mem_now {
+            if banner_holding {
+                idle_surface_since = None;
+                idle_comp_since = None;
+            } else if explicit_stage2 || low_mem_now {
                 let _trim_guard = cold_trim_gate.lock().unwrap_or_else(|p| p.into_inner());
                 release_idle_compositor_and_trim_cold_path(
                     &mut compositor,
@@ -1171,12 +1169,12 @@ fn run_gesture_render_thread(
                 idle_comp_since = None;
             }
 
-            // 仅在队列严格为空时才清除 active_or_pending，杜绝在刚入队首笔时与 25s 冷修剪竞态
+            // 仅在队列严格为空且非录制横幅常驻时才清除 active_or_pending，杜绝冷修剪竞态
             let has_pending = {
                 let (lock, _) = &*queue;
                 let g = lock.lock().unwrap_or_else(|p| p.into_inner());
                 let pending = !g.cmds.is_empty();
-                if !pending {
+                if !pending && !banner_holding {
                     active_or_pending.store(false, Ordering::Release);
                 }
                 pending
@@ -1203,7 +1201,7 @@ fn run_gesture_render_thread(
         mmcss.enter();
         if st.is_fading && pacer.phase() != PacerPhase::Fadeout {
             pacer.begin_fadeout();
-        } else if st.is_drawing && pacer.phase() != PacerPhase::Active {
+        } else if (st.is_drawing || banner_holding) && pacer.phase() != PacerPhase::Active {
             pacer.begin_stroke();
         }
 
@@ -1212,48 +1210,55 @@ fn run_gesture_render_thread(
             continue;
         }
 
-        // 5. 处理淡出与松手高光脉冲节拍
+        // 5. 处理淡出与松手高光脉冲节拍（兼容独立 OSD 与普通手势结果卡）
         if st.is_fading {
-            let (hold_ms, fade_ms) = if st.excessive {
-                (SPEECHLESS_FADE_HOLD_MS, SPEECHLESS_FADE_OUT_MS)
-            } else {
-                (DEFAULT_TRAIL_FADE_HOLD_MS, DEFAULT_TRAIL_FADE_OUT_MS)
-            };
+            let (hold_ms, fade_ms) = st.effective_fade_durations();
             let elapsed_ms = if st.fade_clock_started {
                 st.fade_start.elapsed().as_millis().min(u32::MAX as u128) as u32
             } else {
                 0
             };
             if gesture_fade_should_finish(st.fade_clock_started, elapsed_ms, hold_ms, fade_ms) {
-                hide_all(&mut st, &mut compositor, hwnd, &visible_flag);
+                hide_all(
+                    &mut st,
+                    &mut compositor,
+                    hwnd,
+                    &visible_flag,
+                    &banner_active_flag,
+                );
                 pacer.set_idle();
                 continue;
             }
             let alpha = gesture_fade_alpha(st.fade_clock_started, elapsed_ms, hold_ms, fade_ms);
-            let pulse = gesture_success_pulse_intensity(
-                true,
-                st.is_recognized,
-                st.fade_clock_started,
-                elapsed_ms,
-                DEFAULT_PULSE_HOLD_MS,
-                DEFAULT_PULSE_FADE_MS,
-            );
+            let pulse = if st.standalone_toast_mode {
+                0.0
+            } else {
+                gesture_success_pulse_intensity(
+                    true,
+                    st.is_recognized,
+                    st.fade_clock_started,
+                    elapsed_ms,
+                    DEFAULT_PULSE_HOLD_MS,
+                    DEFAULT_PULSE_FADE_MS,
+                )
+            };
             st.fade_alpha = alpha;
             st.pulse_intensity = pulse;
 
-            // DComp 硬件 0 重绘淡出快车道：脉冲结束并固化一帧后，仅修改 EffectGroup Opacity！
+            // DComp 硬件 0 重绘淡出快车道：独立 OSD 首帧固化后、或普通卡片脉冲结束固化后，仅修改 EffectGroup Opacity！
+            let pulse_done = st.standalone_toast_mode
+                || !st.is_recognized
+                || elapsed_ms >= DEFAULT_PULSE_HOLD_MS + DEFAULT_PULSE_FADE_MS;
             if let Some(ref c) = compositor
                 && st.fade_clock_started
-                && (!st.is_recognized || elapsed_ms >= DEFAULT_PULSE_HOLD_MS + DEFAULT_PULSE_FADE_MS)
+                && pulse_done
                 && st.post_pulse_baked
             {
                 c.set_visual_opacity(alpha);
                 pacer.advance_deadline();
                 continue;
             }
-            if st.fade_clock_started
-                && (!st.is_recognized || elapsed_ms >= DEFAULT_PULSE_HOLD_MS + DEFAULT_PULSE_FADE_MS)
-            {
+            if st.fade_clock_started && pulse_done {
                 st.pulse_intensity = 0.0;
                 st.post_pulse_baked = true;
             }
@@ -1265,6 +1270,7 @@ fn run_gesture_render_thread(
         let has_cursor = unsafe { GetCursorPos(&mut cursor_pt_win) }.is_ok();
         if st.is_drawing
             && !st.is_fading
+            && !st.standalone_toast_mode
             && has_cursor
             && let Some(&last) = st.points.last()
             && gesture_should_interpolate_cursor_tip(
@@ -1302,17 +1308,29 @@ fn run_gesture_render_thread(
         let trail_rgb = resolve_trail_rgb(&st.style, &palette);
         let i18n = OverlayI18n::global();
 
+        let banner_mode = st.is_banner_mode();
+        let standalone_mode = st.standalone_toast_mode;
+        let effective_text = st.effective_toast_text().to_string();
         let show_toast = st.excessive
+            || (standalone_mode && !effective_text.trim().is_empty())
+            || (banner_mode && !effective_text.trim().is_empty())
             || (st.style.show_action_hint
                 && should_show_gesture_result_toast(
                     st.is_recognized && !st.cancelled,
-                    !st.hud_label.trim().is_empty(),
+                    !effective_text.trim().is_empty(),
                     st.excessive,
                 ));
-        let draw_line = st.style.show_trail && !st.points.is_empty();
+        let draw_line =
+            !standalone_mode && (banner_mode || st.style.show_trail) && !st.points.is_empty();
         if !draw_line && !show_toast {
             if st.is_fading {
-                hide_all(&mut st, &mut compositor, hwnd, &visible_flag);
+                hide_all(
+                    &mut st,
+                    &mut compositor,
+                    hwnd,
+                    &visible_flag,
+                    &banner_active_flag,
+                );
                 pacer.set_idle();
             }
             continue;
@@ -1364,14 +1382,14 @@ fn run_gesture_render_thread(
                     !palette.is_dark,
                     palette.is_high_contrast,
                     &st.style,
-                    st.is_recognized && !st.cancelled,
+                    banner_mode || (st.is_recognized && !st.cancelled),
                     &mut tree_dirty,
                     &mut deferred,
                 );
                 if trail_ok {
                     st.live_stroke_surface = true;
                 }
-            } else if st.live_stroke_surface {
+            } else if st.live_stroke_surface || comp.trail_bound {
                 unsafe {
                     let _ = comp.trail_visual.SetContent(None);
                 }
@@ -1381,14 +1399,18 @@ fn run_gesture_render_thread(
             }
 
             if trail_ok {
-                if show_toast {
-                    let _ = comp.render_toast(
+                let toast_ok = if show_toast {
+                    comp.render_toast_ex(
                         &gfx,
-                        &st.hud_label,
+                        &effective_text,
                         st.excessive,
-                        st.is_recognized && !st.cancelled,
+                        banner_mode || (st.is_recognized && !st.cancelled),
                         st.is_fading,
-                        st.pulse_intensity,
+                        if standalone_mode || banner_mode {
+                            0.0
+                        } else {
+                            st.pulse_intensity
+                        },
                         st.fade_alpha,
                         st.style.hud_position,
                         display_meta.work_rect,
@@ -1398,11 +1420,15 @@ fn run_gesture_render_thread(
                         trail_rgb,
                         &palette,
                         i18n,
+                        banner_mode,
+                        standalone_mode,
+                        st.standalone_toast_icon,
                         &mut tree_dirty,
-                    );
+                    )
                 } else {
                     comp.hide_toast(&mut tree_dirty);
-                }
+                    true
+                };
                 if let Some(ref eff) = comp.trail_effect {
                     unsafe {
                         let _ = eff.SetOpacity2(st.fade_alpha.clamp(0.0, 1.0));
@@ -1416,25 +1442,31 @@ fn run_gesture_render_thread(
                 }
                 deferred.release();
 
-                let was_visible = unsafe { IsWindowVisible(hwnd) }.as_bool();
-                if !was_visible || st.need_raise_zorder {
-                    st.need_raise_zorder = false;
-                    unsafe {
-                        let _ = SetWindowPos(
-                            hwnd,
-                            Some(HWND_TOPMOST),
-                            0,
-                            0,
-                            0,
-                            0,
-                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW,
-                        );
-                        if !was_visible {
-                            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                if draw_line || (show_toast && toast_ok) {
+                    let was_visible = unsafe { IsWindowVisible(hwnd) }.as_bool();
+                    if !was_visible || st.need_raise_zorder {
+                        st.need_raise_zorder = false;
+                        unsafe {
+                            let _ = SetWindowPos(
+                                hwnd,
+                                Some(HWND_TOPMOST),
+                                0,
+                                0,
+                                0,
+                                0,
+                                SWP_NOMOVE
+                                    | SWP_NOSIZE
+                                    | SWP_NOACTIVATE
+                                    | SWP_NOOWNERZORDER
+                                    | SWP_SHOWWINDOW,
+                            );
+                            if !was_visible {
+                                let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                            }
                         }
                     }
+                    presented = true;
                 }
-                presented = true;
             } else {
                 // 设备丢失，清空并回退 GDI
                 deferred.release();
@@ -1447,6 +1479,7 @@ fn run_gesture_render_thread(
         if !presented {
             presented = render_layered_fallback_frame(
                 &mut st,
+                &effective_text,
                 virt,
                 display_meta.work_rect,
                 anchor,
@@ -1454,6 +1487,8 @@ fn run_gesture_render_thread(
                 trail_rgb,
                 show_toast,
                 draw_line,
+                banner_mode,
+                standalone_mode,
             );
         }
         drop(_frame_trim_guard);
@@ -1462,12 +1497,24 @@ fn run_gesture_render_thread(
             if !visible_flag.swap(true, Ordering::AcqRel) {
                 mark_layered_window_visible("gesture_trail_overlay", now_epoch_ms());
             }
+            if banner_mode {
+                st.screen_record_banner_presented = true;
+            }
             if st.is_fading && !st.fade_clock_started {
                 st.fade_start = Instant::now();
                 st.fade_clock_started = true;
+                if standalone_mode {
+                    st.post_pulse_baked = true;
+                }
             }
         } else if st.is_fading {
-            hide_all(&mut st, &mut compositor, hwnd, &visible_flag);
+            hide_all(
+                &mut st,
+                &mut compositor,
+                hwnd,
+                &visible_flag,
+                &banner_active_flag,
+            );
             pacer.set_idle();
             continue;
         }
@@ -1476,7 +1523,13 @@ fn run_gesture_render_thread(
     }
 
     // 优雅收尾销毁所有窗口与 DComp 资源
-    hide_all(&mut st, &mut compositor, hwnd, &visible_flag);
+    hide_all(
+        &mut st,
+        &mut compositor,
+        hwnd,
+        &visible_flag,
+        &banner_active_flag,
+    );
     active_or_pending.store(false, Ordering::Release);
     drop(compositor);
     unsafe {
@@ -1493,6 +1546,7 @@ fn run_gesture_render_thread(
 #[allow(clippy::too_many_arguments)]
 fn render_layered_fallback_frame(
     st: &mut RenderStrokeState,
+    effective_text: &str,
     virt: ScreenRect,
     work_rect: ScreenRect,
     anchor: TrackPoint,
@@ -1500,6 +1554,8 @@ fn render_layered_fallback_frame(
     trail_rgb: (f32, f32, f32),
     show_toast: bool,
     draw_line: bool,
+    banner_mode: bool,
+    standalone_mode: bool,
 ) -> bool {
     let margin = 56i32;
     let (mut l, mut t, mut r, mut b) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
@@ -1511,16 +1567,18 @@ fn render_layered_fallback_frame(
             b = b.max(p.y + margin);
         }
     }
-    let est_w = (360.0 * dpi_scale).ceil() as i32;
-    let est_h = (110.0 * dpi_scale).ceil() as i32;
-    let hud_center = compute_gesture_hud_center(
-        st.style.hud_position,
-        work_rect,
-        anchor,
-        est_w,
-        est_h,
-        dpi_scale,
-    );
+    let est_w = ((if banner_mode { 760.0 } else { 420.0 }) * dpi_scale).ceil() as i32;
+    let est_h = (116.0 * dpi_scale).ceil() as i32;
+    let hud_center = if banner_mode {
+        compute_screen_record_banner_center(work_rect, dpi_scale)
+    } else {
+        let effective_pos = if standalone_mode {
+            GestureHudPosition::Center
+        } else {
+            st.style.hud_position
+        };
+        compute_gesture_hud_center(effective_pos, work_rect, anchor, est_w, est_h, dpi_scale)
+    };
     if show_toast {
         l = l.min(hud_center.x - est_w / 2);
         t = t.min(hud_center.y - est_h / 2);
@@ -1561,13 +1619,18 @@ fn render_layered_fallback_frame(
     }
 
     let pts = st.points.clone();
-    let hud_label = st.hud_label.clone();
+    let hud_label = effective_text.to_string();
     let style = st.style.clone();
-    let recognized = st.is_recognized && !st.cancelled;
+    let recognized = banner_mode || (st.is_recognized && !st.cancelled);
     let is_fading = st.is_fading;
     let excessive = st.excessive;
     let fade_alpha = st.fade_alpha;
-    let pulse = st.pulse_intensity;
+    let pulse = if standalone_mode || banner_mode {
+        0.0
+    } else {
+        st.pulse_intensity
+    };
+    let standalone_icon = st.standalone_toast_icon;
     let hud_local = PointF::new(
         (hud_center.x - rect.left) as f32,
         (hud_center.y - rect.top) as f32,
@@ -1600,22 +1663,52 @@ fn render_layered_fallback_frame(
             }
             if show_toast {
                 let i18n = OverlayI18n::global();
-                draw_hud_card_v1725(
-                    gfx,
-                    rt,
-                    hud_local,
-                    (work_rect.width() - 32).max(200) as f32,
-                    &hud_label,
-                    dpi_scale,
-                    trail_rgb,
-                    palette,
-                    recognized,
-                    is_fading,
-                    excessive,
-                    fade_alpha,
-                    pulse,
-                    i18n,
-                );
+                let max_w = (work_rect.width() - 32).max(200) as f32;
+                if banner_mode && !excessive {
+                    draw_screen_record_banner_v1725(
+                        gfx,
+                        rt,
+                        hud_local,
+                        max_w,
+                        &hud_label,
+                        dpi_scale,
+                        trail_rgb,
+                        palette,
+                        fade_alpha,
+                        i18n,
+                    );
+                } else if standalone_mode && !excessive {
+                    draw_standalone_toast_v1725(
+                        gfx,
+                        rt,
+                        hud_local,
+                        max_w,
+                        &hud_label,
+                        standalone_icon,
+                        dpi_scale,
+                        trail_rgb,
+                        palette,
+                        fade_alpha,
+                        i18n,
+                    );
+                } else {
+                    draw_hud_card_v1725(
+                        gfx,
+                        rt,
+                        hud_local,
+                        max_w,
+                        &hud_label,
+                        dpi_scale,
+                        trail_rgb,
+                        palette,
+                        recognized,
+                        is_fading,
+                        excessive,
+                        fade_alpha,
+                        pulse,
+                        i18n,
+                    );
+                }
             }
         },
     )

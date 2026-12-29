@@ -511,6 +511,33 @@ pub fn resolve_effective_hot_zone_profile<'a>(
     Some(shared)
 }
 
+/// 悬停触发后防连发默认冷却时长（毫秒，1:1 对齐 `HotCornerEngine.cpp:604`）。
+pub const DEFAULT_HOTCORNER_COOLDOWN_MS: u64 = 1_000;
+/// 多屏相邻共享边静止确认最小门控时长（毫秒，1:1 对齐 `HotCornerEngine.cpp:762`）。
+pub const SHARED_BOUNDARY_MIN_DELAY_MS: u64 = 350;
+
+/// 单次指针巡检输入上下文（支持左/右键拖拽阻断与浮层/手势互斥）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HotCornerTickInput {
+    pub pt: TrackPoint,
+    pub now_ms: u64,
+    pub fullscreen_active: bool,
+    pub pointer_buttons_down: bool,
+    pub overlay_or_gesture_blocking: bool,
+}
+
+/// 单次指针巡检状态机输出（供驱动微光指示条、动态读条进度与 150ms 脉冲反馈）。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct HotCornerTickOutcome {
+    pub triggered: Option<HotCornerConfig>,
+    pub active_zone: HotZone,
+    pub active_monitor_id: String,
+    pub dwell_progress: f32,
+    pub should_show_indicator: bool,
+    pub zone_changed: bool,
+    pub pulsed: bool,
+}
+
 /// 触发角引擎完整配置与状态机。
 #[derive(Debug, Clone)]
 pub struct HotCornerState {
@@ -525,6 +552,17 @@ pub struct HotCornerState {
     pub active_monitor_id: String,
     pub entered_at_ms: u64,
     pub hover_fired_for_entry: bool,
+    pub hover_cooldown_ms: u64,
+    pub last_hover_trigger_ms: Option<u64>,
+    pub shared_boundary_min_delay_ms: u64,
+    pub active_is_shared_boundary: bool,
+    pub anchor_pt: Option<TrackPoint>,
+    pub last_pt: Option<TrackPoint>,
+    pub dwell_progress: f32,
+    pub pending_shared_zone: HotZone,
+    pub pending_shared_monitor_id: String,
+    pub pending_shared_since_ms: u64,
+    pub pending_shared_anchor: Option<TrackPoint>,
 }
 
 impl Default for HotCornerState {
@@ -541,12 +579,255 @@ impl Default for HotCornerState {
             active_monitor_id: String::new(),
             entered_at_ms: 0,
             hover_fired_for_entry: false,
+            hover_cooldown_ms: DEFAULT_HOTCORNER_COOLDOWN_MS,
+            last_hover_trigger_ms: None,
+            shared_boundary_min_delay_ms: SHARED_BOUNDARY_MIN_DELAY_MS,
+            active_is_shared_boundary: false,
+            anchor_pt: None,
+            last_pt: None,
+            dwell_progress: 0.0,
+            pending_shared_zone: HotZone::None,
+            pending_shared_monitor_id: String::new(),
+            pending_shared_since_ms: 0,
+            pending_shared_anchor: None,
         }
     }
 }
 
 impl HotCornerState {
-    /// 更新光标位置并评估是否到达悬停触发时刻（兼容负坐标多屏、共享边屏蔽与全屏避让）。
+    /// 校验目标显示器上的指定热区是否至少绑定了一项有效触发动作（6 模态任一非空）。
+    pub fn has_effective_zone_action(&self, monitor_id: &str, zone: HotZone) -> bool {
+        if zone == HotZone::None {
+            return false;
+        }
+        resolve_effective_hot_zone_profile(&self.shared, &self.monitors, monitor_id)
+            .is_some_and(|prof| prof.zone_has_action(zone))
+    }
+
+    /// 重置当前悬停读条计时（例如鼠标左/右键按下拖拽期间调用，防拖文件到角落误触）。
+    pub fn reset_hover_dwell(&mut self, pt: TrackPoint, now_ms: u64) {
+        self.entered_at_ms = now_ms;
+        self.anchor_pt = Some(pt);
+        self.last_pt = Some(pt);
+        self.dwell_progress = 0.0;
+    }
+
+    fn clear_pending_shared(&mut self) {
+        self.pending_shared_zone = HotZone::None;
+        self.pending_shared_monitor_id.clear();
+        self.pending_shared_since_ms = 0;
+        self.pending_shared_anchor = None;
+    }
+
+    fn clear_active_zone(&mut self) {
+        self.active_zone = HotZone::None;
+        self.active_monitor_id.clear();
+        self.hover_fired_for_entry = false;
+        self.active_is_shared_boundary = false;
+        self.anchor_pt = None;
+        self.last_pt = None;
+        self.dwell_progress = 0.0;
+        self.clear_pending_shared();
+    }
+
+    fn build_outcome(&self, prev_zone: HotZone, prev_mon: &str) -> HotCornerTickOutcome {
+        HotCornerTickOutcome {
+            triggered: None,
+            active_zone: self.active_zone,
+            active_monitor_id: self.active_monitor_id.clone(),
+            dwell_progress: self.dwell_progress,
+            should_show_indicator: self.show_zone_indicator && self.active_zone != HotZone::None,
+            zone_changed: self.active_zone != prev_zone || self.active_monitor_id != prev_mon,
+            pulsed: false,
+        }
+    }
+
+    /// 完整悬停状态机评估（1:1 对齐 `main:src/gesture/HotCornerEngine.cpp:685-775`）：
+    /// 1. 空热区过滤：目标热区无任何绑定动作时不亮微光条也不触发；
+    /// 2. 1000ms 触发冷却防连发；
+    /// 3. 左/右键按下拖拽期间重置悬停计时防拖文件误触；
+    /// 4. 多屏相邻共享边 `>= 350ms` 静止确认门控（光标跨屏路过共享边不误亮）。
+    pub fn on_pointer_tick_with_input(
+        &mut self,
+        input: HotCornerTickInput,
+        monitors: &[MonitorRectInfo],
+        params: &HotZoneGeometryParams,
+    ) -> HotCornerTickOutcome {
+        let prev_zone = self.active_zone;
+        let prev_mon = self.active_monitor_id.clone();
+
+        if !self.enabled
+            || (self.auto_bypass_fullscreen && input.fullscreen_active)
+            || input.overlay_or_gesture_blocking
+        {
+            self.clear_active_zone();
+            return self.build_outcome(prev_zone, &prev_mon);
+        }
+
+        let Some(mon) = find_monitor_for_point(monitors, input.pt) else {
+            self.clear_active_zone();
+            return self.build_outcome(prev_zone, &prev_mon);
+        };
+
+        let prev_hint = if self.active_monitor_id == mon.id && self.active_zone != HotZone::None {
+            self.active_zone
+        } else if self.pending_shared_monitor_id == mon.id
+            && self.pending_shared_zone != HotZone::None
+        {
+            self.pending_shared_zone
+        } else {
+            HotZone::None
+        };
+
+        let detected = detect_hot_zone_in_monitor(input.pt, mon, prev_hint, params);
+        if detected == HotZone::None {
+            self.clear_active_zone();
+            return self.build_outcome(prev_zone, &prev_mon);
+        }
+
+        let is_shared = is_shared_monitor_boundary(input.pt, detected, mon, monitors);
+        if self.ignore_shared_edges && is_shared {
+            self.clear_active_zone();
+            return self.build_outcome(prev_zone, &prev_mon);
+        }
+
+        // 1. 空热区过滤：无任何有效绑定动作时不亮指示条也不触发
+        let Some(prof) = resolve_effective_hot_zone_profile(&self.shared, &self.monitors, &mon.id)
+        else {
+            self.clear_active_zone();
+            return self.build_outcome(prev_zone, &prev_mon);
+        };
+        if !prof.zone_has_action(detected) {
+            self.clear_active_zone();
+            return self.build_outcome(prev_zone, &prev_mon);
+        }
+        let hover_cfg = prof.get(detected, HotZoneTrigger::Hover).cloned();
+
+        // 2. 多屏相邻共享边 >= 350ms 静止确认门控（光标跨屏路过共享边绝不误亮指示条）
+        let already_active_same =
+            self.active_zone == detected && self.active_monitor_id == mon.id;
+        if is_shared {
+            if !already_active_same {
+                // 清掉可能来自其他热区的旧活跃态
+                if self.active_zone != HotZone::None {
+                    self.active_zone = HotZone::None;
+                    self.active_monitor_id.clear();
+                    self.hover_fired_for_entry = false;
+                    self.active_is_shared_boundary = false;
+                    self.dwell_progress = 0.0;
+                }
+                if input.pointer_buttons_down {
+                    self.clear_pending_shared();
+                    self.last_pt = Some(input.pt);
+                    return self.build_outcome(prev_zone, &prev_mon);
+                }
+                let same_pending = self.pending_shared_zone == detected
+                    && self.pending_shared_monitor_id == mon.id;
+                let moved = !same_pending
+                    || self.last_pt.is_some_and(|lp| lp != input.pt)
+                    || self.pending_shared_anchor.is_some_and(|ap| {
+                        (input.pt.x - ap.x).abs() > 1 || (input.pt.y - ap.y).abs() > 1
+                    });
+                if moved {
+                    self.pending_shared_zone = detected;
+                    self.pending_shared_monitor_id = mon.id.clone();
+                    self.pending_shared_since_ms = input.now_ms;
+                    self.pending_shared_anchor = Some(input.pt);
+                    self.last_pt = Some(input.pt);
+                    return self.build_outcome(prev_zone, &prev_mon);
+                }
+                self.last_pt = Some(input.pt);
+                let still_ms = input.now_ms.saturating_sub(self.pending_shared_since_ms);
+                if still_ms < self.shared_boundary_min_delay_ms {
+                    return self.build_outcome(prev_zone, &prev_mon);
+                }
+                // 静止满足 >= 350ms 门控，正式激活该共享边热区并保留起始静止时刻
+                self.active_zone = detected;
+                self.active_monitor_id = mon.id.clone();
+                self.entered_at_ms = self.pending_shared_since_ms;
+                self.anchor_pt = self.pending_shared_anchor.or(Some(input.pt));
+                self.active_is_shared_boundary = true;
+                self.hover_fired_for_entry = false;
+                self.clear_pending_shared();
+            } else {
+                // 已激活共享边后，若发生移动则按 HotCornerEngine.cpp:750-758 重置悬停计时
+                if input.pointer_buttons_down {
+                    self.reset_hover_dwell(input.pt, input.now_ms);
+                    return self.build_outcome(prev_zone, &prev_mon);
+                }
+                let moved = self.last_pt.is_some_and(|lp| lp != input.pt)
+                    || self.anchor_pt.is_some_and(|ap| {
+                        (input.pt.x - ap.x).abs() > 1 || (input.pt.y - ap.y).abs() > 1
+                    });
+                if moved {
+                    self.reset_hover_dwell(input.pt, input.now_ms);
+                    return self.build_outcome(prev_zone, &prev_mon);
+                }
+            }
+        } else {
+            self.clear_pending_shared();
+            if !already_active_same {
+                self.active_zone = detected;
+                self.active_monitor_id = mon.id.clone();
+                self.entered_at_ms = input.now_ms;
+                self.anchor_pt = Some(input.pt);
+                self.last_pt = Some(input.pt);
+                self.active_is_shared_boundary = false;
+                self.hover_fired_for_entry = false;
+                self.dwell_progress = 0.0;
+                return self.build_outcome(prev_zone, &prev_mon);
+            }
+        }
+
+        // 3. 鼠标左/右键按下拖拽期间重置悬停计时防拖文件误触
+        if input.pointer_buttons_down {
+            self.reset_hover_dwell(input.pt, input.now_ms);
+            return self.build_outcome(prev_zone, &prev_mon);
+        }
+
+        self.last_pt = Some(input.pt);
+
+        let Some(hover) = hover_cfg.filter(|c| !c.is_empty()) else {
+            self.dwell_progress = 0.0;
+            return self.build_outcome(prev_zone, &prev_mon);
+        };
+        if self.hover_fired_for_entry {
+            self.dwell_progress = 1.0;
+            return self.build_outcome(prev_zone, &prev_mon);
+        }
+
+        let base_delay_ms = self
+            .trigger_delay_ms
+            .clamp(MIN_HOTCORNER_DELAY_MS, MAX_HOTCORNER_DELAY_MS) as u64;
+        let required_delay_ms = if is_shared {
+            base_delay_ms.max(self.shared_boundary_min_delay_ms)
+        } else {
+            base_delay_ms
+        };
+        let elapsed_ms = input.now_ms.saturating_sub(self.entered_at_ms);
+        self.dwell_progress = if required_delay_ms > 0 {
+            (elapsed_ms as f32 / required_delay_ms as f32).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+
+        // 4. 触发后 1000ms 冷却防连发
+        let cooldown_ready = self.last_hover_trigger_ms.is_none_or(|last| {
+            input.now_ms.saturating_sub(last) >= self.hover_cooldown_ms
+        });
+        let mut outcome = self.build_outcome(prev_zone, &prev_mon);
+        if elapsed_ms >= required_delay_ms && cooldown_ready {
+            self.hover_fired_for_entry = true;
+            self.last_hover_trigger_ms = Some(input.now_ms);
+            self.dwell_progress = 1.0;
+            outcome.dwell_progress = 1.0;
+            outcome.triggered = Some(hover);
+            outcome.pulsed = true;
+        }
+        outcome
+    }
+
+    /// 更新光标位置并评估是否到达悬停触发时刻（兼容原签名，内置空热区过滤、1000ms 冷却与 350ms 共享边门控）。
     pub fn on_pointer_tick(
         &mut self,
         pt: TrackPoint,
@@ -555,54 +836,18 @@ impl HotCornerState {
         fullscreen_active: bool,
         params: &HotZoneGeometryParams,
     ) -> Option<HotCornerConfig> {
-        if !self.enabled || (self.auto_bypass_fullscreen && fullscreen_active) {
-            self.active_zone = HotZone::None;
-            self.hover_fired_for_entry = false;
-            return None;
-        }
-        let Some(mon) = find_monitor_for_point(monitors, pt) else {
-            self.active_zone = HotZone::None;
-            self.hover_fired_for_entry = false;
-            return None;
-        };
-        let cur_zone = if self.active_monitor_id == mon.id {
-            self.active_zone
-        } else {
-            HotZone::None
-        };
-        let detected = detect_hot_zone_in_monitor(pt, mon, cur_zone, params);
-        if detected == HotZone::None {
-            self.active_zone = HotZone::None;
-            self.active_monitor_id.clear();
-            self.hover_fired_for_entry = false;
-            return None;
-        }
-        if self.ignore_shared_edges && is_shared_monitor_boundary(pt, detected, mon, monitors) {
-            self.active_zone = HotZone::None;
-            self.hover_fired_for_entry = false;
-            return None;
-        }
-
-        if detected != self.active_zone || mon.id != self.active_monitor_id {
-            self.active_zone = detected;
-            self.active_monitor_id = mon.id.clone();
-            self.entered_at_ms = now_ms;
-            self.hover_fired_for_entry = false;
-            return None;
-        }
-
-        if !self.hover_fired_for_entry
-            && now_ms.saturating_sub(self.entered_at_ms)
-                >= self.trigger_delay_ms.clamp(MIN_HOTCORNER_DELAY_MS, MAX_HOTCORNER_DELAY_MS) as u64
-        {
-            let prof = resolve_effective_hot_zone_profile(&self.shared, &self.monitors, &mon.id)?;
-            let cfg = prof.get(detected, HotZoneTrigger::Hover)?;
-            if !cfg.is_empty() {
-                self.hover_fired_for_entry = true;
-                return Some(cfg.clone());
-            }
-        }
-        None
+        self.on_pointer_tick_with_input(
+            HotCornerTickInput {
+                pt,
+                now_ms,
+                fullscreen_active,
+                pointer_buttons_down: false,
+                overlay_or_gesture_blocking: false,
+            },
+            monitors,
+            params,
+        )
+        .triggered
     }
 
     /// JSON 编解码：支持旧版 4 角与新版 8 热区，同时守护 `#399/#416` `schemaInitialized` 防止幽灵复活。
@@ -883,4 +1128,262 @@ pub fn parse_hotcorner_action_json(value: &Value) -> Option<HotCornerConfig> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dual_monitors() -> Vec<MonitorRectInfo> {
+        vec![
+            MonitorRectInfo {
+                id: "LEFT".to_string(),
+                device_name: r"\\.\DISPLAY2".to_string(),
+                display_name: "Left".to_string(),
+                index: 2,
+                is_primary: false,
+                rc_monitor: ScreenRect::new(-1920, 0, 0, 1080),
+                dpi_scale: 1.0,
+            },
+            MonitorRectInfo {
+                id: "PRIMARY".to_string(),
+                device_name: r"\\.\DISPLAY1".to_string(),
+                display_name: "Primary".to_string(),
+                index: 1,
+                is_primary: true,
+                rc_monitor: ScreenRect::new(0, 0, 1920, 1080),
+                dpi_scale: 1.0,
+            },
+        ]
+    }
+
+    #[test]
+    fn empty_hot_zone_never_illuminates_indicator_or_triggers() {
+        let monitors = dual_monitors();
+        let params = HotZoneGeometryParams::default();
+        let mut st = HotCornerState {
+            enabled: true,
+            trigger_delay_ms: 200,
+            show_zone_indicator: true,
+            ..HotCornerState::default()
+        };
+        // 仅在 TopRight 绑定动作，TopLeft 保持空热区
+        st.shared.set(
+            HotZone::TopRight,
+            HotZoneTrigger::Hover,
+            HotCornerConfig {
+                action: "builtin:capture".to_string(),
+                command_param: String::new(),
+            },
+        );
+
+        // 移入未绑定的主屏右下角 (1919, 1079) -> 绝不激活、绝不显示指示条
+        let o1 = st.on_pointer_tick_with_input(
+            HotCornerTickInput {
+                pt: TrackPoint::new(1919, 1079),
+                now_ms: 1000,
+                ..Default::default()
+            },
+            &monitors,
+            &params,
+        );
+        assert_eq!(o1.active_zone, HotZone::None);
+        assert!(!o1.should_show_indicator);
+        assert!(o1.triggered.is_none());
+
+        // 移入已绑定的主屏右上角 (1919, 0) -> 正常激活并亮微光指示条
+        let o2 = st.on_pointer_tick_with_input(
+            HotCornerTickInput {
+                pt: TrackPoint::new(1919, 0),
+                now_ms: 1100,
+                ..Default::default()
+            },
+            &monitors,
+            &params,
+        );
+        assert_eq!(o2.active_zone, HotZone::TopRight);
+        assert!(o2.should_show_indicator);
+    }
+
+    #[test]
+    fn hover_cooldown_1000ms_prevents_rapid_retrigger_after_reentry() {
+        let monitors = dual_monitors();
+        let params = HotZoneGeometryParams::default();
+        let mut st = HotCornerState {
+            enabled: true,
+            trigger_delay_ms: 200,
+            show_zone_indicator: true,
+            ..HotCornerState::default()
+        };
+        st.shared.set(
+            HotZone::TopRight,
+            HotZoneTrigger::Hover,
+            HotCornerConfig {
+                action: "builtin:capture".to_string(),
+                command_param: String::new(),
+            },
+        );
+
+        // 第一次进入并悬停 200ms 触发
+        assert!(st
+            .on_pointer_tick(TrackPoint::new(1919, 0), 1000, &monitors, false, &params)
+            .is_none());
+        let hit1 = st.on_pointer_tick(TrackPoint::new(1919, 0), 1200, &monitors, false, &params);
+        assert!(hit1.is_some());
+
+        // 迅速离开再立即回到角落（处于 1000ms 冷却期内）：绝不连发
+        assert!(st
+            .on_pointer_tick(TrackPoint::new(900, 500), 1300, &monitors, false, &params)
+            .is_none());
+        assert!(st
+            .on_pointer_tick(TrackPoint::new(1919, 0), 1400, &monitors, false, &params)
+            .is_none());
+        assert!(st
+            .on_pointer_tick(TrackPoint::new(1919, 0), 1800, &monitors, false, &params)
+            .is_none());
+
+        // 越过 1200 + 1000 = 2200ms 冷却期后才允许再次触发
+        let hit2 = st.on_pointer_tick(TrackPoint::new(1919, 0), 2250, &monitors, false, &params);
+        assert!(hit2.is_some());
+    }
+
+    #[test]
+    fn dragging_with_mouse_buttons_down_resets_hover_dwell_timer() {
+        let monitors = dual_monitors();
+        let params = HotZoneGeometryParams::default();
+        let mut st = HotCornerState {
+            enabled: true,
+            trigger_delay_ms: 250,
+            show_zone_indicator: true,
+            ..HotCornerState::default()
+        };
+        st.shared.set(
+            HotZone::TopRight,
+            HotZoneTrigger::Hover,
+            HotCornerConfig {
+                action: "builtin:search".to_string(),
+                command_param: String::new(),
+            },
+        );
+
+        // 拖文件到右上角持续按住鼠标键 600ms：计时被反复重置，绝不误触发
+        for t in [1000u64, 1150, 1300, 1450, 1600] {
+            let out = st.on_pointer_tick_with_input(
+                HotCornerTickInput {
+                    pt: TrackPoint::new(1919, 0),
+                    now_ms: t,
+                    pointer_buttons_down: true,
+                    ..Default::default()
+                },
+                &monitors,
+                &params,
+            );
+            assert!(out.triggered.is_none());
+            assert_eq!(out.dwell_progress, 0.0);
+        }
+
+        // 松手后 100ms 仍未达 250ms 延迟，不触发但读条递增
+        let mid = st.on_pointer_tick_with_input(
+            HotCornerTickInput {
+                pt: TrackPoint::new(1919, 0),
+                now_ms: 1700,
+                pointer_buttons_down: false,
+                ..Default::default()
+            },
+            &monitors,
+            &params,
+        );
+        assert!(mid.triggered.is_none());
+        assert!(mid.dwell_progress > 0.3 && mid.dwell_progress < 0.6);
+
+        // 松手满 250ms 后正常触发并产生脉冲
+        let fired = st.on_pointer_tick_with_input(
+            HotCornerTickInput {
+                pt: TrackPoint::new(1919, 0),
+                now_ms: 1860,
+                pointer_buttons_down: false,
+                ..Default::default()
+            },
+            &monitors,
+            &params,
+        );
+        assert!(fired.triggered.is_some());
+        assert!(fired.pulsed);
+        assert_eq!(fired.dwell_progress, 1.0);
+    }
+
+    #[test]
+    fn shared_monitor_boundary_requires_350ms_stillness_and_suppresses_pass_through_glow() {
+        let monitors = dual_monitors();
+        let params = HotZoneGeometryParams::default();
+        let mut st = HotCornerState {
+            enabled: true,
+            trigger_delay_ms: 200,
+            show_zone_indicator: true,
+            ignore_shared_edges: false, // 允许共享边触发，但必须受 >= 350ms 静止确认保护
+            ..HotCornerState::default()
+        };
+        st.shared.set(
+            HotZone::RightEdge,
+            HotZoneTrigger::Hover,
+            HotCornerConfig {
+                action: "builtin:search".to_string(),
+                command_param: String::new(),
+            },
+        );
+
+        // 1. 光标在左屏右边（与主屏共享的拼接边 x=-1）滑过：移动中绝不亮指示条也不触发
+        let pass1 = st.on_pointer_tick_with_input(
+            HotCornerTickInput {
+                pt: TrackPoint::new(-1, 500),
+                now_ms: 1000,
+                ..Default::default()
+            },
+            &monitors,
+            &params,
+        );
+        assert_eq!(pass1.active_zone, HotZone::None);
+        assert!(!pass1.should_show_indicator);
+
+        let pass2 = st.on_pointer_tick_with_input(
+            HotCornerTickInput {
+                pt: TrackPoint::new(-1, 510),
+                now_ms: 1200,
+                ..Default::default()
+            },
+            &monitors,
+            &params,
+        );
+        assert_eq!(pass2.active_zone, HotZone::None);
+        assert!(!pass2.should_show_indicator);
+
+        // 2. 光标在 (-1, 510) 处静止 300ms (< 350ms 门控)：仍不亮指示条也不触发
+        let wait_short = st.on_pointer_tick_with_input(
+            HotCornerTickInput {
+                pt: TrackPoint::new(-1, 510),
+                now_ms: 1500,
+                ..Default::default()
+            },
+            &monitors,
+            &params,
+        );
+        assert_eq!(wait_short.active_zone, HotZone::None);
+        assert!(!wait_short.should_show_indicator);
+        assert!(wait_short.triggered.is_none());
+
+        // 3. 静止满 350ms (1200 + 350 = 1550ms)：通过门控，点亮指示条并触发悬停动作
+        let confirmed = st.on_pointer_tick_with_input(
+            HotCornerTickInput {
+                pt: TrackPoint::new(-1, 510),
+                now_ms: 1560,
+                ..Default::default()
+            },
+            &monitors,
+            &params,
+        );
+        assert_eq!(confirmed.active_zone, HotZone::RightEdge);
+        assert!(confirmed.should_show_indicator);
+        assert!(confirmed.triggered.is_some());
+        assert!(confirmed.pulsed);
+    }
 }

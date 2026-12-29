@@ -1521,26 +1521,12 @@ fn ensure_class_registered() {
 
 fn load_embedded_icons(hinst: HINSTANCE) -> (HICON, HICON) {
     unsafe {
-        let doc_icon = LoadImageW(
-            Some(hinst),
-            PCWSTR(std::ptr::dangling::<u16>()),
-            IMAGE_ICON,
-            256,
-            256,
-            LR_DEFAULTCOLOR,
-        )
-        .map(|h| HICON(h.0))
-        .unwrap_or_default();
-        let app_icon = LoadImageW(
-            Some(hinst),
-            PCWSTR(std::ptr::dangling::<u16>()),
-            IMAGE_ICON,
-            128,
-            128,
-            LR_DEFAULTCOLOR,
-        )
-        .map(|h| HICON(h.0))
-        .unwrap_or_default();
+        let doc_icon = LoadImageW(Some(hinst), crate::constants::resource_int_pcwstr(crate::constants::RES_ID_DOC_ICON), IMAGE_ICON, 256, 256, LR_DEFAULTCOLOR)
+            .map(|h| HICON(h.0))
+            .unwrap_or_default();
+        let app_icon = LoadImageW(Some(hinst), crate::constants::resource_int_pcwstr(crate::constants::RES_ID_APP_ICON), IMAGE_ICON, 128, 128, LR_DEFAULTCOLOR)
+            .map(|h| HICON(h.0))
+            .unwrap_or_default();
         (doc_icon, app_icon)
     }
 }
@@ -2138,6 +2124,8 @@ unsafe extern "system" fn assoc_wnd_proc(
         let st = &mut *ptr;
         match msg {
             WM_ERASEBKGND => return LRESULT(1),
+            windows::Win32::UI::WindowsAndMessaging::WM_HELP => return LRESULT(0),
+            windows::Win32::UI::WindowsAndMessaging::WM_SYSCOMMAND if matches!((wparam.0 as u32) & 0xFFF0, windows::Win32::UI::WindowsAndMessaging::SC_KEYMENU | windows::Win32::UI::WindowsAndMessaging::SC_CONTEXTHELP) => return LRESULT(0),
             WM_DPICHANGED => {
                 let new_dpi = (((wparam.0 >> 16) & 0xFFFF) as u32).clamp(96, 384);
                 st.dpi = new_dpi;

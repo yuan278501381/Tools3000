@@ -636,6 +636,26 @@ pub fn compute_overlay_placement(
     }
 }
 
+/// 紧致窗口在自由拖拽自定义定位模式下的精确工作区夹紧（严禁用 1200px 宽默认画布预夹紧导致右半屏/底边弹回）。
+pub fn clamp_custom_compact_placement(
+    bounds: KeycastRect,
+    custom_x: i32,
+    custom_y: i32,
+    compact_w: i32,
+    compact_h: i32,
+) -> KeycastRect {
+    let safe_w = compact_w.max(1);
+    let safe_h = compact_h.max(1);
+    if bounds.width() <= 0 || bounds.height() <= 0 {
+        return KeycastRect::new(custom_x, custom_y, custom_x + safe_w, custom_y + safe_h);
+    }
+    let max_x = bounds.left.max(bounds.right - safe_w);
+    let max_y = bounds.top.max(bounds.bottom - safe_h);
+    let x = custom_x.clamp(bounds.left, max_x);
+    let y = custom_y.clamp(bounds.top, max_y);
+    KeycastRect::new(x, y, x + safe_w, y + safe_h)
+}
+
 /// 计算单行按键胶囊在屏幕坐标系内的真实可见矩形。
 pub fn compute_single_capsule_screen_rect(
     placement: KeycastPlacementRect,
@@ -820,5 +840,26 @@ pub fn resolve_style_tokens(
                 1.0,
             ),
         }
+    }
+}
+
+#[cfg(test)]
+mod custom_compact_tests {
+    use super::*;
+
+    #[test]
+    fn custom_compact_placement_preserves_right_half_and_bottom_edge_coords() {
+        let bounds = KeycastRect::new(0, 0, 1920, 1040);
+        // 拖拽至右半屏与底边：实际紧致窗宽 240、高 84，不应被 1200px 默认画布拉回 x=720
+        let r = clamp_custom_compact_placement(bounds, 1620, 940, 240, 84);
+        assert_eq!(r.left, 1620);
+        assert_eq!(r.top, 940);
+        assert_eq!(r.right, 1860);
+        assert_eq!(r.bottom, 1024);
+
+        // 超出右边界/下边界时按紧致尺寸贴边夹紧，而非拉回中左区
+        let r_edge = clamp_custom_compact_placement(bounds, 1850, 1010, 240, 84);
+        assert_eq!(r_edge.left, 1920 - 240);
+        assert_eq!(r_edge.top, 1040 - 84);
     }
 }

@@ -543,8 +543,21 @@ pub fn measure_keycast_compact_size(
             + metrics.capsule_height.max(mouse_dims.map_or(0.0, |d| d.1))
     };
 
-    let need_w = (max_row_w + edge_pad * 2.0 + max_slide_pad + 18.0 * scale).ceil() as i32;
-    let need_h = (total_rows_h + top_safe_pad + bottom_pad + max_y_pad + 12.0 * scale).ceil() as i32;
+    let anchor = KeycastAnchor::parse_or_default(&settings.position);
+    let h_slide_factor = if anchor.horizontal_align() == KeycastHorizontalAlign::Center {
+        2.0
+    } else {
+        1.0
+    };
+    let v_slide_factor = if !docked && anchor.vertical_align() == KeycastVerticalAlign::Middle {
+        2.0
+    } else {
+        1.0
+    };
+    let need_w =
+        (max_row_w + edge_pad * 2.0 + h_slide_factor * max_slide_pad + 18.0 * scale).ceil() as i32;
+    let need_h = (total_rows_h + top_safe_pad + bottom_pad + v_slide_factor * max_y_pad + 12.0 * scale)
+        .ceil() as i32;
     (need_w.clamp(120, max_w), need_h.clamp(64, max_h))
 }
 

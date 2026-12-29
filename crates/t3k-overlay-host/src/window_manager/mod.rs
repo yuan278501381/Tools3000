@@ -10,6 +10,7 @@
 pub mod graphics_renderer;
 pub mod hook_policy;
 pub mod runtime;
+mod runtime_dispatch;
 
 use crate::ipc_client::{CoherenceBlockReader, delegate_to_worker};
 use crate::ui_native;
@@ -21,9 +22,9 @@ use t3k_window_manager::core::win_utils::{enumerate_monitors, monitors_to_json, 
 use t3k_window_manager::features::workspaces::capture_workspace_v2_json;
 use t3k_window_manager::pal::{
     AppsFolderIconDelegate, LayoutHubViewState, OverlayUiHost, QuickSwitchViewState,
-    WorkspaceCaptureViewState, WorkspaceHubViewState, WorkspaceProgressViewState,
-    register_apps_folder_icon_delegate, register_overlay_graphics_renderer,
-    register_overlay_ui_host,
+    WindowKitHostEventSink, WorkspaceCaptureViewState, WorkspaceHubViewState,
+    WorkspaceProgressViewState, register_apps_folder_icon_delegate, register_host_event_sink,
+    register_overlay_graphics_renderer, register_overlay_ui_host,
 };
 
 #[derive(Debug, Default)]
@@ -118,11 +119,27 @@ impl AppsFolderIconDelegate for WorkerAppsFolderIconDelegate {
     }
 }
 
+/// 将 WindowKit 5 窗反向事件经 P3 -> P1 命名管道回传至 P1 控制核（`editorResult`/`workspaceCaptured`/`dialogJump`/`openManager`）。
+#[derive(Debug, Default)]
+pub struct IpcWindowKitHostEventSink;
+
+impl WindowKitHostEventSink for IpcWindowKitHostEventSink {
+    fn emit_host_event(&self, event_name: &str, payload_json: &str) -> bool {
+        if cfg!(test) {
+            return true;
+        }
+        let payload = serde_json::from_str::<serde_json::Value>(payload_json)
+            .unwrap_or_else(|_| serde_json::json!({ "raw": payload_json }));
+        tools3000_ipc_client::emit_event("windowManager", event_name, payload)
+    }
+}
+
 /// 将 P3 原生 D2D/DirectWrite 5 窗宿主与渲染器注入 `t3k-window-manager` PAL。
 pub fn register_window_manager_pal() {
     register_overlay_ui_host(Arc::new(NativeOverlayUiHost));
     register_overlay_graphics_renderer(Arc::new(NativeOverlayGraphicsRenderer));
     register_apps_folder_icon_delegate(Arc::new(WorkerAppsFolderIconDelegate));
+    register_host_event_sink(Arc::new(IpcWindowKitHostEventSink));
 }
 
 /// 在 `--pipe` 或 `--managed` 运行期激活 WindowKit 5 窗运行时协调器。

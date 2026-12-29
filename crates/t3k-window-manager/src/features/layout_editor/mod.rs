@@ -8,6 +8,8 @@ pub use state::*;
 #[cfg(feature = "windows-pal")]
 mod win_render;
 #[cfg(feature = "windows-pal")]
+mod interaction;
+#[cfg(feature = "windows-pal")]
 mod win_host;
 #[cfg(feature = "windows-pal")]
 pub use win_host::*;

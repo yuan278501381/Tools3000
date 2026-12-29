@@ -57,7 +57,7 @@ impl<'a> HotZoneRenderParams<'a> {
             origin: (0.0, 0.0),
             rect_size,
             dpi_scale,
-            dwell_progress: 0.45,
+            dwell_progress: 0.0,
             pulsed: false,
             action_label: "",
             show_label_capsule: false,
@@ -240,12 +240,14 @@ fn build_corner_arc_stroke_geometry(
     }
 }
 
-/// 在给定边界矩形内绘制单个热区（角落柔和发光弧线 / 贴边微晶发光条 + 驻留进度）。
+/// 在给定边界矩形内绘制单个热区（角落柔和发光弧线 / 贴边微晶发光条 + 实时驻留进度 + 150ms 脉冲高亮）。
+#[allow(clippy::too_many_arguments)]
 fn draw_hotzone_indicator_shape(
     gfx: &SharedGraphics,
     rt: &ID2D1RenderTarget,
     zone: HotZone,
     bounds: RectF,
+    dpi_scale: f32,
     dwell_progress: f32,
     pulsed: bool,
     palette: &ThemePalette,
@@ -253,9 +255,14 @@ fn draw_hotzone_indicator_shape(
     if zone == HotZone::None || !bounds.is_valid() {
         return;
     }
-    let dwell = dwell_progress.clamp(0.0, 1.0);
+    let scale = dpi_scale.clamp(1.0, 4.0);
+    let dwell = if pulsed {
+        1.0
+    } else {
+        dwell_progress.clamp(0.0, 1.0)
+    };
     let accent = palette.accent;
-    let boost = if pulsed { 0.30 } else { 0.10 + 0.18 * dwell };
+    let boost = if pulsed { 0.30 } else { 0.08 + 0.20 * dwell };
     let core_col = ColorF::rgba(
         (accent.r + boost * (1.0 - accent.r)).clamp(0.0, 1.0),
         (accent.g + boost * (1.0 - accent.g)).clamp(0.0, 1.0),
@@ -265,25 +272,25 @@ fn draw_hotzone_indicator_shape(
         } else if pulsed {
             0.94
         } else {
-            0.66 + 0.26 * dwell
+            0.64 + 0.28 * dwell
         },
     );
     let halo_col = accent.with_alpha(if palette.is_high_contrast {
         0.0
     } else if pulsed {
-        0.42
+        0.44
     } else {
-        0.24 + 0.18 * dwell
+        0.22 + 0.20 * dwell
     });
     let rim_col = if palette.is_high_contrast {
         palette.panel_outer_border
     } else {
-        ColorF::rgba(1.0, 1.0, 1.0, if pulsed { 0.85 } else { 0.56 })
+        ColorF::rgba(1.0, 1.0, 1.0, if pulsed { 0.88 } else { 0.50 + 0.22 * dwell })
     };
 
     if zone.is_corner() {
         let max_r = bounds.width().min(bounds.height()).max(4.0);
-        let active_r = max_r * (0.62 + 0.38 * dwell);
+        let active_r = max_r * (0.58 + 0.42 * dwell);
         if !palette.is_high_contrast
             && let Some(halo_geo) = build_corner_sector_geometry(gfx, zone, bounds, max_r)
             && let Some(halo_br) = create_solid_brush(rt, halo_col)
@@ -301,30 +308,42 @@ fn draw_hotzone_indicator_shape(
                 rt.FillGeometry(&core_geo, &b, None);
             }
         }
-        if let Some(arc_geo) = build_corner_arc_stroke_geometry(gfx, zone, bounds, active_r - 0.75)
+        let arc_inset = (0.75 * scale).min(active_r * 0.25);
+        if let Some(arc_geo) =
+            build_corner_arc_stroke_geometry(gfx, zone, bounds, (active_r - arc_inset).max(2.0))
             && let Some(rim_br) = create_solid_brush(rt, rim_col)
         {
             let b: ID2D1Brush = rim_br.cast().unwrap();
             let round = gfx.get_or_create_round_stroke_style();
+            let stroke_w = if palette.is_high_contrast {
+                (1.6 * scale).min(3.5)
+            } else if pulsed {
+                (1.5 * scale).min(3.2)
+            } else {
+                (1.15 * scale).min(2.6)
+            };
             unsafe {
-                rt.DrawGeometry(
-                    &arc_geo,
-                    &b,
-                    if palette.is_high_contrast { 1.6 } else { 1.25 },
-                    round.as_ref(),
-                );
+                rt.DrawGeometry(&arc_geo, &b, stroke_w, round.as_ref());
             }
         }
         return;
     }
 
-    // 4 贴边指示条：柔和半透明底条 + 中心向外扩展的驻留进度高亮芯 + 镜面边线
-    let radius = (bounds.width().min(bounds.height()) * 0.5).max(1.5);
+    // 4 贴边指示条：柔和半透明底条 + 中心向外扩展的驻留进度高亮芯 + DPI 感知圆角/高光边线
+    let min_side = bounds.width().min(bounds.height());
+    let radius = (min_side * 0.5).min(3.2 * scale).max(1.5);
     let is_horiz = matches!(zone, HotZone::TopEdge | HotZone::BottomEdge);
 
     if palette.is_high_contrast {
         fill_rounded_rect(rt, bounds, radius, core_col);
-        draw_rounded_rect(rt, bounds.inset(0.6, 0.6), (radius - 0.6).max(0.5), 1.4, rim_col);
+        let inset = (0.6 * scale).min(min_side * 0.2);
+        draw_rounded_rect(
+            rt,
+            bounds.inset(inset, inset),
+            (radius - inset).max(0.5),
+            (1.4 * scale).min(3.0),
+            rim_col,
+        );
         return;
     }
 
@@ -374,23 +393,44 @@ fn draw_hotzone_indicator_shape(
         }
     }
 
-    // 驻留进度高光芯（从中心双向展开，直观提示热区触发进度）
-    let prog_frac = 0.22 + 0.78 * dwell;
+    // 驻留进度高光芯（从中心双向展开，直观提示热区悬停进度；150ms 触发脉冲时满幅增亮）
+    let prog_frac = if pulsed { 1.0 } else { 0.18 + 0.82 * dwell };
+    let inset_px = (0.6 * scale).min(min_side * 0.22);
     let prog_rect = if is_horiz {
         let pw = (bounds.width() * prog_frac).max(bounds.height());
         let px = bounds.left + (bounds.width() - pw) * 0.5;
-        RectF::from_xywh(px, bounds.top + 0.6, pw, (bounds.height() - 1.2).max(1.5))
+        RectF::from_xywh(
+            px,
+            bounds.top + inset_px,
+            pw,
+            (bounds.height() - inset_px * 2.0).max(1.5),
+        )
     } else {
         let ph = (bounds.height() * prog_frac).max(bounds.width());
         let py = bounds.top + (bounds.height() - ph) * 0.5;
-        RectF::from_xywh(bounds.left + 0.6, py, (bounds.width() - 1.2).max(1.5), ph)
+        RectF::from_xywh(
+            bounds.left + inset_px,
+            py,
+            (bounds.width() - inset_px * 2.0).max(1.5),
+            ph,
+        )
     };
     fill_rounded_rect(
         rt,
         prog_rect,
         (prog_rect.width().min(prog_rect.height()) * 0.5).max(1.0),
-        rim_col.scale_alpha(0.72),
+        rim_col.scale_alpha(if pulsed { 0.88 } else { 0.68 }),
     );
+    if pulsed {
+        let border_inset = (0.5 * scale).min(min_side * 0.18);
+        draw_rounded_rect(
+            rt,
+            bounds.inset(border_inset, border_inset),
+            (radius - border_inset).max(0.5),
+            (1.1 * scale).min(2.4),
+            rim_col.scale_alpha(0.75),
+        );
+    }
 }
 
 /// 统一 D2D 8 热区指示器渲染入口（实机 `<= 24px` 指示条与 `--snapshot-phase4` 共用）。
@@ -419,6 +459,7 @@ pub fn render_hotzone_scene_d2d(
             rt,
             params.zone,
             bounds,
+            scale,
             params.dwell_progress,
             params.pulsed,
             palette,
@@ -451,6 +492,7 @@ pub fn render_hotzone_scene_d2d(
         rt,
         params.zone,
         indicator_bounds,
+        scale,
         params.dwell_progress,
         params.pulsed,
         palette,

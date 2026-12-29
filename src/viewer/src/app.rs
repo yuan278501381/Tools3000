@@ -14,11 +14,13 @@ use crate::constants::{
     AUTOREPEAT_INTERVAL_MS, BACKDROP_OPEN_DURATION_SEC, CLOSE_ANIM_DURATION_SEC,
     CLOSE_END_SCALE_RATIO, FILMSTRIP_ITEM_GAP_DIP, FILMSTRIP_ITEM_SIZE_DIP,
     FILMSTRIP_SCROLL_DAMPING, HOVER_ANIM_DAMPING, IPC_COPYDATA_OPEN_PATH,
-    LOADING_INDICATOR_DELAY_MS, OPEN_ANIM_DURATION_SEC, SLIDESHOW_CROSSFADE_DURATION_SEC,
+    LOADING_INDICATOR_DELAY_MS, OPEN_ANIM_DURATION_SEC, RES_ID_APP_ICON,
+    SLIDESHOW_CROSSFADE_DURATION_SEC,
     SLIDESHOW_ENTER_DIM_DURATION_SEC, SLIDESHOW_EXIT_DIM_DURATION_SEC, SLIDESHOW_INTERVAL_MS,
     SLIDE_FAST_REPEAT_DURATION_SEC, SLIDE_TRANSITION_DURATION_SEC, TOAST_DURATION_MS,
     WINDOWED_MAX_WORKAREA_RATIO, WINDOWED_MIN_CLIENT_H_DIP, WINDOWED_MIN_CLIENT_W_DIP,
     WINDOWED_TRACK_MIN_H_DIP, WINDOWED_TRACK_MIN_W_DIP, ZOOM_BADGE_FADE_MS, ZOOM_BADGE_HOLD_MS,
+    resource_int_pcwstr,
 };
 use crate::folder::{is_supported_image_path, normalize_full_path, scan_sibling_images};
 use crate::i18n::ViewerLanguage;
@@ -75,20 +77,21 @@ use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDR
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow, DispatchMessageW, FindWindowW,
     GetClientRect, GetCursorPos, GetMessageW, GetWindowLongPtrW, GetWindowRect, IsIconic,
-    IsZoomed, LoadCursorW, LoadImageW, MsgWaitForMultipleObjects, PeekMessageW, PostMessageW,
+    IsZoomed, LoadCursorW, LoadImageW, MsgWaitForMultipleObjectsEx, PeekMessageW, PostMessageW,
     PostQuitMessage, RegisterClassExW, SendMessageTimeoutW, SendMessageW, SetForegroundWindow,
     SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, TranslateMessage, CS_DBLCLKS,
     GWLP_USERDATA, GWL_STYLE, HICON, HTCAPTION, HWND_NOTOPMOST, HWND_TOPMOST, ICON_BIG, ICON_SMALL,
-    IDC_ARROW, IMAGE_ICON, LR_DEFAULTCOLOR, LR_SHARED, MINMAXINFO, MSG, PM_REMOVE, QS_ALLINPUT,
-    SC_MAXIMIZE, SIZE_MINIMIZED, SMTO_ABORTIFHUNG, SMTO_NORMAL, SM_CXICON, SM_CXSMICON, SM_CYICON,
-    SM_CYSMICON, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_MAXIMIZE,
-    SW_RESTORE, SW_SHOW, WM_ACTIVATE, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CLOSE, WM_COPYDATA,
-    WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_DROPFILES, WM_ENDSESSION, WM_GETMINMAXINFO,
-    WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_PAINT,
-    WM_QUERYENDSESSION, WM_QUIT, WM_RBUTTONUP,
-    WM_SETICON, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOMMAND, WM_DWMCOMPOSITIONCHANGED, WNDCLASSEXW,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
+    IDC_ARROW, IMAGE_ICON, LR_DEFAULTCOLOR, LR_SHARED, MINMAXINFO, MSG, MWMO_INPUTAVAILABLE,
+    PM_REMOVE, QS_ALLINPUT, SC_CONTEXTHELP, SC_KEYMENU, SC_MAXIMIZE, SIZE_MINIMIZED,
+    SMTO_ABORTIFHUNG, SMTO_NORMAL, SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_MAXIMIZE, SW_RESTORE,
+    SW_SHOW, WM_ACTIVATE, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CLOSE, WM_COPYDATA, WM_DESTROY,
+    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_DROPFILES, WM_DWMCOMPOSITIONCHANGED, WM_ENDSESSION,
+    WM_GETMINMAXINFO, WM_HELP, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE, WM_NCLBUTTONDBLCLK,
+    WM_NCLBUTTONDOWN, WM_PAINT, WM_QUERYENDSESSION, WM_QUIT, WM_RBUTTONUP, WM_SETICON,
+    WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOMMAND, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP,
+    WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
 };
 
 fn to_wide(s: &str) -> Vec<u16> {
@@ -770,7 +773,22 @@ impl ViewerApp {
                         (*raw_ptr).on_tick();
                     }
                 } else if let Some(watch_h) = config_watch.raw_handle() {
-                    let wait = MsgWaitForMultipleObjects(Some(&[watch_h]), false, INFINITE, QS_ALLINPUT);
+                    while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                        if msg.message == WM_QUIT {
+                            break 'main_loop;
+                        }
+                        let _ = TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+                    if (*raw_ptr).anim_timer_running {
+                        continue;
+                    }
+                    let wait = MsgWaitForMultipleObjectsEx(
+                        Some(&[watch_h]),
+                        INFINITE,
+                        QS_ALLINPUT,
+                        MWMO_INPUTAVAILABLE,
+                    );
                     if wait == WAIT_OBJECT_0 {
                         config_watch.arm_next();
                         (*raw_ptr).refresh_theme_from_system_or_config(false);
@@ -2826,10 +2844,10 @@ impl ViewerApp {
             }
             self.render_now();
         } else if keep_ticking {
-            // 精准计算距下一次帧切换/轮播/连发/提示淡出的剩余时间，用 MsgWaitForMultipleObjects 实现 0 延迟输入唤醒与精准节拍
+            // 精准计算距下一次帧切换/轮播/连发/提示淡出的剩余时间，用 MsgWaitForMultipleObjectsEx(MWMO_INPUTAVAILABLE) 实现 0 延迟输入唤醒与精准节拍
             let wait_ms = self.compute_next_idle_wait_ms(now);
             unsafe {
-                let _ = MsgWaitForMultipleObjects(None, false, wait_ms, QS_ALLINPUT);
+                let _ = MsgWaitForMultipleObjectsEx(None, wait_ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
             }
         }
 
@@ -3338,8 +3356,12 @@ impl ViewerApp {
                 }
                 None
             }
+            WM_HELP => Some(LRESULT(0)),
             WM_SYSCOMMAND => {
                 let cmd = (wparam.0 as u32) & 0xFFF0;
+                if cmd == SC_KEYMENU || cmd == SC_CONTEXTHELP {
+                    return Some(LRESULT(0));
+                }
                 if cmd == SC_MAXIMIZE
                     && should_restore_overlay_on_titlebar_maximize(
                         self.window_mode,
@@ -4499,7 +4521,7 @@ unsafe fn load_embedded_icon(hinst: HINSTANCE, cx: i32, cy: i32, shared: bool) -
     } else {
         LR_DEFAULTCOLOR
     };
-    let res_id = PCWSTR(std::ptr::dangling::<u16>());
+    let res_id = resource_int_pcwstr(RES_ID_APP_ICON);
     LoadImageW(Some(hinst), res_id, IMAGE_ICON, cx, cy, flags)
         .map(|h| HICON(h.0))
         .unwrap_or_default()

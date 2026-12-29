@@ -384,6 +384,32 @@ pub fn apps_folder_icon_delegate() -> Option<Arc<dyn AppsFolderIconDelegate>> {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// 3.5 P3 -> P1 跨进程控制面事件回传抽象（替代旧 C++ FindWindowW 隐藏消息窗）
+// ─────────────────────────────────────────────────────────────────────────────
+
+pub trait WindowKitHostEventSink: Send + Sync {
+    /// 向 P1 宿主发射 WindowKit 控制面事件（`editorResult` / `workspaceCaptured` / `dialogJump` / `openManager`）。
+    fn emit_host_event(&self, event_name: &str, payload_json: &str) -> bool;
+}
+
+static HOST_EVENT_SINK: OnceLock<RwLock<Option<Arc<dyn WindowKitHostEventSink>>>> = OnceLock::new();
+
+pub fn register_host_event_sink(sink: Arc<dyn WindowKitHostEventSink>) {
+    let lock = HOST_EVENT_SINK.get_or_init(|| RwLock::new(None));
+    if let Ok(mut g) = lock.write() {
+        *g = Some(sink);
+    }
+}
+
+pub fn emit_host_event(event_name: &str, payload_json: &str) -> bool {
+    HOST_EVENT_SINK
+        .get()
+        .and_then(|lock| lock.read().ok().and_then(|g| g.clone()))
+        .map(|sink| sink.emit_host_event(event_name, payload_json))
+        .unwrap_or(false)
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // 4. Windows PAL 图形层解耦桥（供 Overlay 边框/分区/编辑器调用）
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -598,6 +624,24 @@ mod tests {
         assert_eq!(g, 11);
         bound.hide_quick_switch_and_activate(0x4567, g);
         assert_eq!(host.last_activated.load(Ordering::Acquire), 0x4567);
+
+        struct TestSink(std::sync::Mutex<Vec<(String, String)>>);
+        impl WindowKitHostEventSink for TestSink {
+            fn emit_host_event(&self, event_name: &str, payload_json: &str) -> bool {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push((event_name.to_string(), payload_json.to_string()));
+                true
+            }
+        }
+        let sink = Arc::new(TestSink(std::sync::Mutex::new(Vec::new())));
+        register_host_event_sink(Arc::clone(&sink) as Arc<dyn WindowKitHostEventSink>);
+        assert!(emit_host_event("editorResult", r#"{"saved":true}"#));
+        assert!(emit_host_event("workspaceCaptured", r#"{"captured":true}"#));
+        assert!(emit_host_event("dialogJump", r#"{"path":"C:\\Work"}"#));
+        assert!(emit_host_event("openManager", r#"{"tab":"workspaces"}"#));
+        assert_eq!(sink.0.lock().unwrap().len(), 4);
 
         register_apps_folder_icon_delegate(Arc::new(TestIconDelegate));
         let del = apps_folder_icon_delegate().expect("icon delegate");

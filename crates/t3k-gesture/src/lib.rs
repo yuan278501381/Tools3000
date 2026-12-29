@@ -43,9 +43,10 @@ pub use geometry::{
     simplify_polyline_rdp,
 };
 pub use hot_corner::{
-    ALL_HOT_ZONE_TRIGGERS, ALL_HOT_ZONES, HotCornerConfig, HotCornerState, HotZone,
-    HotZoneGeometryParams, HotZoneProfile, HotZoneSlotSet, HotZoneTrigger,
-    MonitorHotZoneOverride, MonitorRectInfo, MonitorScopeMode, compute_zone_hit_rect,
+    ALL_HOT_ZONE_TRIGGERS, ALL_HOT_ZONES, DEFAULT_HOTCORNER_COOLDOWN_MS, HotCornerConfig,
+    HotCornerState, HotCornerTickInput, HotCornerTickOutcome, HotZone, HotZoneGeometryParams,
+    HotZoneProfile, HotZoneSlotSet, HotZoneTrigger, MonitorHotZoneOverride, MonitorRectInfo,
+    MonitorScopeMode, SHARED_BOUNDARY_MIN_DELAY_MS, compute_zone_hit_rect,
     compute_zone_indicator_rect, detect_hot_zone_in_monitor, find_monitor_for_point,
     hotcorner_action_to_json, is_shared_monitor_boundary, parse_hotcorner_action_json,
     resolve_effective_hot_zone_profile, scale_hot_zone_dip,
@@ -101,11 +102,19 @@ pub use profile::{
     resolve_special_target_bypass,
 };
 pub use recognizer::{
-    CompiledDirectionTemplate, Direction, GestureRecognizer, GestureResult, GestureSpatialContext,
-    ProfileRecognitionHints, RecognizerConfig, code_to_directions, compile_direction_templates,
-    directions_to_arrow_string, directions_to_code, expand_single_diagonal_code,
-    match_best_compiled_direction_template, pack_directions, simplify_directions,
-    unpack_directions,
+    CompiledDirectionTemplate, CompiledShapePrototype, CompiledShapeTemplate, Direction,
+    DirectionSegment, GestureRecognizer, GestureResult, GestureSpatialContext,
+    LEADING_INERTIA_LARGE_STROKE_RATIO, LEADING_INERTIA_MAX_PX, LEADING_INERTIA_MAX_RATIO,
+    LEADING_INERTIA_MIN_SECOND_SEG_PX, LeadingInertiaTrimCandidate, LiveGestureEvaluation,
+    PolylineCornerMetrics, ProfileRecognitionHints, RecognizedSegmentInfo, RecognizerConfig,
+    ResolvedStrokeMapping, ShapeMatchCandidate, ShapeMatchDiagnostics, ShapeMatchResult,
+    analyze_polyline_corners, code_to_directions, compile_direction_templates,
+    compile_gesture_shape_templates, compute_gesture_shape_similarity, directions_to_arrow_string,
+    directions_to_code, expand_single_diagonal_code, is_closed_ortho_box_directions,
+    match_best_compiled_direction_template, match_best_compiled_gesture_shape,
+    match_best_gesture_shape, pack_directions, refine_code_with_path,
+    resolve_sharp_diagonal_segments, resolve_stroke_mapping, simplify_directions,
+    simplify_segments_detailed, try_trim_leading_inertia, unpack_directions,
 };
 pub use reinject_guard::{
     GestureTriggerMask, MouseEventType, ReinjectFailureGuard, ReinjectFailureOutcome,

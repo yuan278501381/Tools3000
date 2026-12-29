@@ -27,7 +27,7 @@ pub use state::{
 pub use style::{
     HighContrastPolicy, KeycastAnchor, KeycastCapsuleMetrics, KeycastHorizontalAlign,
     KeycastPlacementRect, KeycastRect, KeycastSettings, KeycastStyleTokens, KeycastVerticalAlign,
-    RgbaColor, compute_capsule_metrics, compute_overlay_placement,
+    RgbaColor, clamp_custom_compact_placement, compute_capsule_metrics, compute_overlay_placement,
     compute_single_capsule_screen_rect, is_valid_filter_mode, is_valid_key_anim,
     is_valid_position_string, normalize_exe_name, normalize_position, parse_hex_color,
     resolve_accent_color, resolve_style_tokens, sanitize_settings, window_size_for_dpi,

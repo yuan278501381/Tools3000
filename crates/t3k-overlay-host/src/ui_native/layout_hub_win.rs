@@ -15,7 +15,7 @@ use crate::ui_native::layout_hub_paint::{
 };
 use crate::ui_native::text_input::{CARET_BLINK_MS, NativeTextInput};
 use crate::ui_native::theme::{ThemeFonts, ThemePalette};
-use crate::ui_native::widgets::{RectF, ScrollState, slider_value_from_x};
+use crate::ui_native::widgets::{RectF, ScrollState, slider_value_from_x_rtl};
 use crate::ui_native::{LayoutHubViewState, SlintUiEvent, push_ui_event};
 use std::cell::RefCell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -38,6 +38,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 const LAYOUT_HUB_CLASS: &str = "Tools3000_WindowKit_LayoutHub";
 const TIMER_HUB_CARET: usize = 201;
+const TITLE_DRAG_THRESHOLD_DIP: f32 = 4.0;
 
 #[inline]
 fn now_ms() -> u64 {
@@ -134,6 +135,8 @@ pub struct LayoutHubNativeWindow {
     hover: HubHit,
     pressed: HubHit,
     dragging_slider: Option<HubSliderKind>,
+    title_press_pos: Option<(f32, f32)>,
+    title_drag_fired: bool,
     mouse_tracked: bool,
     ctx_open: bool,
     ctx_layout_id: String,
@@ -179,6 +182,8 @@ impl LayoutHubNativeWindow {
                 hover: HubHit::None,
                 pressed: HubHit::None,
                 dragging_slider: None,
+                title_press_pos: None,
+                title_drag_fired: false,
                 mouse_tracked: false,
                 ctx_open: false,
                 ctx_layout_id: String::new(),
@@ -279,6 +284,8 @@ impl LayoutHubNativeWindow {
         self.ctx_open = false;
         self.combo_open = false;
         self.dragging_slider = None;
+        self.title_press_pos = None;
+        self.title_drag_fired = false;
         self.hover = HubHit::None;
         self.pressed = HubHit::None;
         self.name_input.set_focused(false);
@@ -502,25 +509,44 @@ impl LayoutHubNativeWindow {
     }
 
     fn update_slider_from_x(&mut self, kind: HubSliderKind, mouse_x: f32) -> bool {
+        let is_rtl = self
+            .state
+            .as_ref()
+            .map(|s| s.theme.lang.is_rtl())
+            .unwrap_or(false);
         let mut changed = false;
         match kind {
             HubSliderKind::ZoneCount => {
-                let next = slider_value_from_x(self.layout.modal_slider_zones, mouse_x, 1, 12, 1);
+                let next =
+                    slider_value_from_x_rtl(self.layout.modal_slider_zones, mouse_x, 1, 12, 1, is_rtl);
                 if next != self.draft_zone_count {
                     self.draft_zone_count = next;
                     changed = true;
                 }
             }
             HubSliderKind::Spacing => {
-                let next =
-                    slider_value_from_x(self.layout.modal_slider_spacing, mouse_x, 0, 64, 2);
+                let next = slider_value_from_x_rtl(
+                    self.layout.modal_slider_spacing,
+                    mouse_x,
+                    0,
+                    64,
+                    2,
+                    is_rtl,
+                );
                 if next != self.draft_spacing {
                     self.draft_spacing = next;
                     changed = true;
                 }
             }
             HubSliderKind::HighlightDist => {
-                let next = slider_value_from_x(self.layout.modal_slider_dist, mouse_x, 0, 80, 2);
+                let next = slider_value_from_x_rtl(
+                    self.layout.modal_slider_dist,
+                    mouse_x,
+                    0,
+                    80,
+                    2,
+                    is_rtl,
+                );
                 if next != self.draft_highlight_distance {
                     self.draft_highlight_distance = next;
                     changed = true;
@@ -691,6 +717,7 @@ unsafe extern "system" fn hub_wnd_proc(
                     let py = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
                     let mut need_track = false;
                     let mut repaint = false;
+                    let mut trigger_title_drag = false;
                     crate::ui_native::with_shared_gfx(|gfx, _| {
                         HUB_SLOT.with(|c| {
                             if let Ok(mut opt) = c.try_borrow_mut()
@@ -702,6 +729,16 @@ unsafe extern "system" fn hub_wnd_proc(
                                     let scale = win.surface.dpi_scale();
                                     let x = px / scale;
                                     let y = py / scale;
+                                    if let Some((dx0, dy0)) = win.title_press_pos
+                                        && !win.title_drag_fired
+                                        && ((x - dx0).abs() > TITLE_DRAG_THRESHOLD_DIP
+                                            || (y - dy0).abs() > TITLE_DRAG_THRESHOLD_DIP)
+                                    {
+                                        win.title_drag_fired = true;
+                                        win.title_press_pos = None;
+                                        trigger_title_drag = true;
+                                        return;
+                                    }
                                     if let Some(sk) = win.dragging_slider {
                                         if win.update_slider_from_x(sk, x) {
                                             repaint = true;
@@ -743,6 +780,10 @@ unsafe extern "system" fn hub_wnd_proc(
                         };
                         let _ = TrackMouseEvent(&mut tme);
                     }
+                    if trigger_title_drag {
+                        begin_native_window_move(hwnd);
+                        return LRESULT(0);
+                    }
                     if repaint {
                         let _ = InvalidateRect(Some(hwnd), None, false);
                     }
@@ -754,6 +795,7 @@ unsafe extern "system" fn hub_wnd_proc(
                             && let Some(win) = opt.as_mut() {
                                 win.mouse_tracked = false;
                                 win.hover = HubHit::None;
+                                win.title_press_pos = None;
                             }
                     });
                     let _ = InvalidateRect(Some(hwnd), None, false);
@@ -787,10 +829,12 @@ unsafe extern "system" fn hub_wnd_proc(
                     let px = (lparam.0 & 0xFFFF) as i16 as f32;
                     let py = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
                     let hit = HUB_SLOT.with(|c| {
-                        c.try_borrow()
+                        c.try_borrow_mut()
                             .ok()
-                            .and_then(|o| {
-                                o.as_ref().map(|w| {
+                            .and_then(|mut o| {
+                                o.as_mut().map(|w| {
+                                    w.title_press_pos = None;
+                                    w.title_drag_fired = true;
                                     let sc = w.surface.dpi_scale();
                                     w.hit_test(px / sc, py / sc)
                                 })
@@ -819,7 +863,6 @@ unsafe extern "system" fn hub_wnd_proc(
                     let px = (lparam.0 & 0xFFFF) as i16 as f32;
                     let py = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
                     let shift = (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0;
-                    let mut drag_win = false;
                     let mut need_capture = false;
                     let mut win_cmd: Option<i32> = None;
 
@@ -834,7 +877,10 @@ unsafe extern "system" fn hub_wnd_proc(
                                     win.pressed = hit;
 
                                     match hit {
-                                        HubHit::TitleDrag => drag_win = true,
+                                        HubHit::TitleDrag => {
+                                            win.title_press_pos = Some((x, y));
+                                            win.title_drag_fired = false;
+                                        }
                                         HubHit::TitleMin => win_cmd = Some(1),
                                         HubHit::TitleMax => win_cmd = Some(2),
                                         HubHit::TitleClose => win_cmd = Some(3),
@@ -1054,9 +1100,6 @@ unsafe extern "system" fn hub_wnd_proc(
                         }
                         _ => {}
                     }
-                    if drag_win {
-                        begin_native_window_move(hwnd);
-                    }
                     let _ = InvalidateRect(Some(hwnd), None, false);
                     LRESULT(0)
                 }
@@ -1066,6 +1109,8 @@ unsafe extern "system" fn hub_wnd_proc(
                             && let Some(win) = opt.as_mut() {
                                 win.pressed = HubHit::None;
                                 win.dragging_slider = None;
+                                win.title_press_pos = None;
+                                win.title_drag_fired = false;
                                 win.scroll.dragging_thumb = false;
                                 win.name_input.handle_mouse_up();
                             }
@@ -1101,6 +1146,19 @@ unsafe extern "system" fn hub_wnd_proc(
                                         push_ui_event(SlintUiEvent::HubCreateConfirm {
                                             name: win.name_input.text.clone(),
                                             is_canvas: win.draft_create_canvas,
+                                        });
+                                        return true;
+                                    }
+                                    if mode == 2 {
+                                        push_ui_event(SlintUiEvent::HubModalSave {
+                                            name: win.name_input.text.clone(),
+                                            zone_count: win.draft_zone_count,
+                                            show_spacing: win.draft_show_spacing,
+                                            spacing: win.draft_spacing,
+                                            highlight_distance: win.draft_highlight_distance,
+                                            hotkey_index: win.draft_hotkey_index,
+                                            default_horizontal: win.draft_default_horizontal,
+                                            default_vertical: win.draft_default_vertical,
                                         });
                                         return true;
                                     }
