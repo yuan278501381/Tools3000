@@ -7,7 +7,176 @@
 //! 4. 1000Hz 高回报率鼠标步调合批 (`PointerCoalescer`) + `EndDraw()` 后二次采集与上一帧并集补绘副屏。
 
 use serde::{Deserialize, Serialize};
-use t3k_graphics::{RectF, RectI};
+use t3k_graphics::{MonitorWorkArea, RectF, RectI};
+
+/// 单块物理显示器完整拓扑描述符（严格拆分真实物理 `physical_dpi_scale` 与有效 UI `effective_ui_scale`，
+/// 且同时保留完整 `monitor_rect (rcMonitor)` 与工作区 `work_rect (rcWork)` 以杜绝任务栏区跨屏传送）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PhysicalMonitorArea {
+    /// 完整物理显示器屏幕矩形 (`rcMonitor`，含任务栏区，兼容负坐标副屏)。
+    pub monitor_rect: RectI,
+    /// 可用工作区矩形 (`rcWork`，剔除任务栏)。
+    pub work_rect: RectF,
+    /// 显示器真实物理 DPI 缩放倍率 (`GetDpiForMonitor / 96.0`)：`dp` 尺寸换算的唯一真相源！
+    pub physical_dpi_scale: f32,
+    /// 有效 UI 视觉缩放倍率 (`physical_dpi_scale * max(displayAutoScale, textScale)` 或用户缩放)。
+    pub effective_ui_scale: f32,
+    pub is_primary: bool,
+}
+
+impl PhysicalMonitorArea {
+    #[inline]
+    pub fn new(
+        monitor_rect: RectI,
+        work_rect: RectF,
+        physical_dpi_scale: f32,
+        effective_ui_scale: f32,
+        is_primary: bool,
+    ) -> Self {
+        Self {
+            monitor_rect,
+            work_rect,
+            physical_dpi_scale: physical_dpi_scale.clamp(1.0, 5.0),
+            effective_ui_scale: effective_ui_scale.clamp(0.85, 6.0),
+            is_primary,
+        }
+    }
+
+    /// 导出供 HUD 排版/避让引擎使用的工作区（携带 `effective_ui_scale`）。
+    #[inline]
+    pub const fn to_work_area_effective(&self) -> MonitorWorkArea {
+        MonitorWorkArea::new(self.work_rect, self.effective_ui_scale)
+    }
+
+    /// 导出携带真实物理 DPI 缩放的工作区视图。
+    #[inline]
+    pub const fn to_work_area_physical(&self) -> MonitorWorkArea {
+        MonitorWorkArea::new(self.work_rect, self.physical_dpi_scale)
+    }
+
+    /// 1:1 对齐 `main:CaptureRendererSizeHud.cpp:54-60`：`dp` 严格除以显示器真实物理 `physical_dpi_scale`。
+    #[inline]
+    pub fn px_to_dp(&self, px: i32) -> i32 {
+        let denom = if self.physical_dpi_scale > 0.0 {
+            self.physical_dpi_scale.clamp(1.0, 5.0)
+        } else {
+            1.0
+        };
+        ((px as f32) / denom).round().max(1.0) as i32
+    }
+}
+
+/// 严格按完整物理显示器矩形 (`rcMonitor`，含任务栏区) 锁定屏幕坐标点所属物理显示器，彻底杜绝任务栏区跨屏传送。
+pub fn select_monitor_for_point_physical(
+    pt: (i32, i32),
+    monitors: &[PhysicalMonitorArea],
+) -> Option<&PhysicalMonitorArea> {
+    if monitors.is_empty() {
+        return None;
+    }
+    if let Some(hit) = monitors.iter().find(|m| {
+        pt.0 >= m.monitor_rect.left
+            && pt.0 < m.monitor_rect.right
+            && pt.1 >= m.monitor_rect.top
+            && pt.1 < m.monitor_rect.bottom
+    }) {
+        return Some(hit);
+    }
+    let mut best_idx = 0usize;
+    let mut best_dist_sq = i64::MAX;
+    for (i, m) in monitors.iter().enumerate() {
+        let cx = pt.0.clamp(m.monitor_rect.left, m.monitor_rect.right - 1);
+        let cy = pt.1.clamp(m.monitor_rect.top, m.monitor_rect.bottom - 1);
+        let dx = (pt.0 - cx) as i64;
+        let dy = (pt.1 - cy) as i64;
+        let d2 = dx * dx + dy * dy;
+        if d2 < best_dist_sq {
+            best_dist_sq = d2;
+            best_idx = i;
+        }
+    }
+    monitors.get(best_idx)
+}
+
+/// 严格按完整物理显示器矩形 (`rcMonitor`) 最大重叠面积（次选最近边界距离）锁定锚点矩形所属物理显示器。
+pub fn select_monitor_for_rect_physical(
+    anchor: RectF,
+    monitors: &[PhysicalMonitorArea],
+) -> Option<&PhysicalMonitorArea> {
+    if monitors.is_empty() {
+        return None;
+    }
+    let mut best_overlap: Option<(usize, f32)> = None;
+    for (i, m) in monitors.iter().enumerate() {
+        let area = anchor.intersection_area(m.monitor_rect.to_rect_f());
+        if area > 0.0 && best_overlap.is_none_or(|(_, ba)| area > ba) {
+            best_overlap = Some((i, area));
+        }
+    }
+    if let Some((idx, _)) = best_overlap {
+        return monitors.get(idx);
+    }
+    let center = anchor.center();
+    select_monitor_for_point_physical((center.x.round() as i32, center.y.round() as i32), monitors)
+}
+
+/// 先按完整 `monitor_rects (rcMonitor)` 锁定物理显示器，再返回对应 `monitors[idx]` 工作区 (`rcWork`)。
+pub fn resolve_monitor_work_for_point_with_rects(
+    pt: (i32, i32),
+    monitor_rects: &[RectI],
+    monitors: &[MonitorWorkArea],
+) -> Option<MonitorWorkArea> {
+    if monitors.is_empty() || monitor_rects.len() != monitors.len() {
+        return None;
+    }
+    if let Some(idx) = monitor_rects.iter().position(|r| {
+        pt.0 >= r.left && pt.0 < r.right && pt.1 >= r.top && pt.1 < r.bottom
+    }) {
+        return Some(monitors[idx]);
+    }
+    let mut best_idx = 0usize;
+    let mut best_d2 = i64::MAX;
+    for (i, r) in monitor_rects.iter().enumerate() {
+        let cx = pt.0.clamp(r.left, r.right.saturating_sub(1).max(r.left));
+        let cy = pt.1.clamp(r.top, r.bottom.saturating_sub(1).max(r.top));
+        let dx = (pt.0 - cx) as i64;
+        let dy = (pt.1 - cy) as i64;
+        let d2 = dx * dx + dy * dy;
+        if d2 < best_d2 {
+            best_d2 = d2;
+            best_idx = i;
+        }
+    }
+    Some(monitors[best_idx])
+}
+
+/// 先按完整 `monitor_rects (rcMonitor)` 最大重叠面积锁定物理显示器，再返回对应 `monitors[idx]` 工作区 (`rcWork`)。
+pub fn resolve_monitor_work_for_rect_with_rects(
+    anchor: RectF,
+    monitor_rects: &[RectI],
+    monitors: &[MonitorWorkArea],
+) -> Option<MonitorWorkArea> {
+    if monitors.is_empty() || monitor_rects.len() != monitors.len() {
+        return None;
+    }
+    let mut best_overlap: Option<(usize, f32)> = None;
+    for (i, r) in monitor_rects.iter().enumerate() {
+        let area = anchor.intersection_area(r.to_rect_f());
+        if area > 0.0 && best_overlap.is_none_or(|(_, ba)| area > ba) {
+            best_overlap = Some((i, area));
+        }
+    }
+    if let Some((idx, _)) = best_overlap {
+        return Some(monitors[idx]);
+    }
+    let c = anchor.center();
+    resolve_monitor_work_for_point_with_rects(
+        (c.x.round() as i32, c.y.round() as i32),
+        monitor_rects,
+        monitors,
+    )
+}
 
 use crate::dirty_bounds::{CaptureOverlaySceneState, collect_dynamic_hud_bounds, merge_visual_bounds};
 use crate::traits::{OverlayRenderOutput, OverlaySceneContext, OverlaySceneRenderer};
@@ -1102,5 +1271,43 @@ mod tests {
         ));
         assert_eq!(coal.coalesced_drop_count(), 1);
         assert_eq!(coal.flush_pending_tail(20.0), Some((105, 102)));
+    }
+
+    #[test]
+    fn taskbar_region_stays_locked_to_physical_monitor_and_dp_uses_physical_dpi() {
+        // 上下堆叠异构双屏：
+        // 上屏 4K@150% (phys_dpi=1.5, eff_ui=1.68): rcMonitor=[0..3840, 0..2160], rcWork=[0..3840, 0..2088] (底部 72px 任务栏)
+        // 下屏 1080p@100% (phys_dpi=1.0, eff_ui=1.0): rcMonitor=[0..1920, 2160..3240], rcWork=[0..1920, 2160..3200]
+        let top_mon = PhysicalMonitorArea::new(
+            RectI::new(0, 0, 3840, 2160),
+            RectF::new(0.0, 0.0, 3840.0, 2088.0),
+            1.5,
+            1.68,
+            true,
+        );
+        let bottom_mon = PhysicalMonitorArea::new(
+            RectI::new(0, 2160, 1920, 3240),
+            RectF::new(0.0, 2160.0, 1920.0, 3200.0),
+            1.0,
+            1.0,
+            false,
+        );
+        let monitors = [top_mon, bottom_mon];
+
+        // 光标移到上屏任务栏最底端 (900, 2150)：距离下屏 rcWork(2160) 仅 10px、距离上屏 rcWork(2088) 达 62px，
+        // 旧算法按 rcWork 最近距离会瞬间传送到下屏！新算法先锁 rcMonitor，必须稳稳留在上屏！
+        let picked = select_monitor_for_point_physical((900, 2150), &monitors).unwrap();
+        assert_eq!(picked.monitor_rect, top_mon.monitor_rect);
+        assert_eq!(picked.work_rect, top_mon.work_rect);
+        assert!((picked.physical_dpi_scale - 1.5).abs() < 1e-4);
+        assert!((picked.effective_ui_scale - 1.68).abs() < 1e-4);
+
+        // 1500px 在 4K@150% (phys=1.5, eff=1.68) 下 dp 必须精确等于 1000dp（绝非误除 1.68 得到的 893dp！）
+        assert_eq!(picked.px_to_dp(1500), 1000);
+
+        // 光标越过边界进入下屏 (900, 2165) -> 立即归属下屏
+        let picked_bottom = select_monitor_for_point_physical((900, 2165), &monitors).unwrap();
+        assert_eq!(picked_bottom.monitor_rect, bottom_mon.monitor_rect);
+        assert_eq!(picked_bottom.px_to_dp(1500), 1500);
     }
 }

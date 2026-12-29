@@ -8,12 +8,28 @@
 //! 5. **多屏覆盖层自排除**：识别并过滤自身 `Tools3000_CaptureOverlay` / `Tools3000_ScrollCaptureOverlay`。
 
 pub mod edge_snap;
+pub mod policy;
+pub mod uia_worker;
+pub mod win32_snapshot;
+
 pub use edge_snap::*;
+pub use policy::*;
+pub use win32_snapshot::{
+    BrowserContentChildSnapshot, CachedChildHwndSnapshot, capture_top_level_window_snapshot,
+    classify_win32_class_name, format_candidate_desc, is_any_capture_overlay_covering_point,
+    is_browser_or_electron_top_level_class, is_ignored_top_level_class_meta,
+    query_monitor_local_rect_for_point, query_window_process_name_and_path, sanitize_label_text,
+    scan_child_hwnds_for_top_window, should_skip_deep_accessibility_probe_for_hwnd,
+};
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
-use t3k_graphics::RectI;
+use t3k_graphics::{ImageBuf, RectI};
+
+use self::uia_worker::{AsyncProbeRequest, AsyncUiaWorker};
 
 /// 截图主/副覆盖层窗口类名（自排除 SSOT）。
 pub const CAPTURE_OVERLAY_CLASS_NAME: &str = "Tools3000_CaptureOverlay";
@@ -178,7 +194,7 @@ pub fn is_self_capture_overlay_class(class_name: &str) -> bool {
 }
 
 /// 顶层窗口快照（供多屏自排除与零阻塞内存命中查询）。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct TopWindowSnapshot {
     pub hwnd_token: u64,
     pub class_name: String,
@@ -190,6 +206,8 @@ pub struct TopWindowSnapshot {
     pub is_visible: bool,
     pub is_taskbar: bool,
     pub is_browser_or_electron: bool,
+    pub frame_corner_radius: f32,
+    pub skip_deep_uia: bool,
 }
 
 /// 多屏覆盖层自排除过滤：判定某窗口是否属于自身覆盖层（按句柄集合或 `Tools3000_CaptureOverlay` 类名）。
@@ -892,18 +910,49 @@ pub fn should_cache_async_refine_result(res: &AsyncRefinedHierarchyResult) -> bo
         && res.elapsed_ms < ASYNC_REFINE_AWAIT_FALLBACK_MS
 }
 
-/// 会话级窗口与控件分层捕捉器（整合自排除、同步 Z-Order 命中、260ms 防毒化缓存与纯 Rust 边缘吸附）。
-#[derive(Debug, Default)]
+/// 会话级窗口与控件分层捕捉器（整合自排除、同步 Z-Order 命中、懒扫描子 HWND、
+/// 后台 MTA UIA/MSAA 异步探测、260ms 防毒化 4x4 缓存与纯 Rust 边缘吸附）。
+#[derive(Debug)]
 pub struct WindowElementDetector {
     excluded_overlay_hwnds: Vec<u64>,
     virtual_origin: (i32, i32),
     screen_size: (i32, i32),
     windows: Vec<TopWindowSnapshot>,
-    point_cache: FrozenPointDetectionCache,
-    generation: u64,
+    child_cache: HashMap<u64, (Vec<CachedChildHwndSnapshot>, Vec<BrowserContentChildSnapshot>)>,
+    frozen_screen: Option<Arc<ImageBuf>>,
+    point_cache: Arc<Mutex<FrozenPointDetectionCache>>,
+    generation: Arc<AtomicU64>,
+    session_id: Arc<AtomicU64>,
+    worker: AsyncUiaWorker,
+}
+
+impl Default for WindowElementDetector {
+    fn default() -> Self {
+        let generation = Arc::new(AtomicU64::new(0));
+        let session_id = Arc::new(AtomicU64::new(0));
+        let point_cache = Arc::new(Mutex::new(FrozenPointDetectionCache::default()));
+        let worker = AsyncUiaWorker::new(
+            Arc::clone(&generation),
+            Arc::clone(&session_id),
+            Arc::clone(&point_cache),
+        );
+        Self {
+            excluded_overlay_hwnds: Vec::new(),
+            virtual_origin: (0, 0),
+            screen_size: (0, 0),
+            windows: Vec::new(),
+            child_cache: HashMap::new(),
+            frozen_screen: None,
+            point_cache,
+            generation,
+            session_id,
+            worker,
+        }
+    }
 }
 
 impl WindowElementDetector {
+    /// 启动离线/可注入会话（供单元测试与自定义窗口快照复用）。
     pub fn begin_session(
         &mut self,
         excluded_overlay_hwnds: Vec<u64>,
@@ -911,7 +960,8 @@ impl WindowElementDetector {
         screen_size: (i32, i32),
         raw_windows: Vec<TopWindowSnapshot>,
     ) {
-        self.generation += 1;
+        self.generation.fetch_add(1, Ordering::AcqRel);
+        self.session_id.fetch_add(1, Ordering::AcqRel);
         self.excluded_overlay_hwnds = excluded_overlay_hwnds;
         self.virtual_origin = virtual_origin;
         self.screen_size = screen_size;
@@ -921,17 +971,55 @@ impl WindowElementDetector {
                 w.is_visible && !should_exclude_overlay_window(w, &self.excluded_overlay_hwnds)
             })
             .collect();
-        self.point_cache.clear();
+        self.child_cache.clear();
+        self.frozen_screen = None;
+        if let Ok(mut cache) = self.point_cache.lock() {
+            cache.clear();
+        }
+        self.worker.clear_session();
+    }
+
+    /// 启动真实 Win32 冻屏会话：一次性拍 Z-Order 快照（含 `DWMWA_EXTENDED_FRAME_BOUNDS` 与幽灵窗过滤）
+    /// 并绑定零拷贝只读 `Arc<ImageBuf>` 冻屏底图供后台线程执行边缘吸附与视觉卡片补全。
+    pub fn begin_live_session(
+        &mut self,
+        excluded_overlay_hwnds: Vec<u64>,
+        virtual_origin: (i32, i32),
+        screen_size: (i32, i32),
+        frozen_screen: Option<Arc<ImageBuf>>,
+    ) {
+        let snap = capture_top_level_window_snapshot(
+            &excluded_overlay_hwnds,
+            virtual_origin,
+            screen_size,
+        );
+        self.begin_session(excluded_overlay_hwnds, virtual_origin, screen_size, snap);
+        self.frozen_screen = frozen_screen;
+    }
+
+    pub fn set_frozen_screen(&mut self, frozen_screen: Option<Arc<ImageBuf>>) {
+        self.frozen_screen = frozen_screen;
+    }
+
+    pub fn windows(&self) -> &[TopWindowSnapshot] {
+        &self.windows
     }
 
     pub fn end_session(&mut self) {
-        self.generation += 1;
+        self.generation.fetch_add(1, Ordering::AcqRel);
+        self.session_id.fetch_add(1, Ordering::AcqRel);
+        self.excluded_overlay_hwnds.clear();
         self.windows.clear();
-        self.point_cache.clear();
+        self.child_cache.clear();
+        self.frozen_screen = None;
+        if let Ok(mut cache) = self.point_cache.lock() {
+            cache.clear();
+        }
+        self.worker.clear_session();
     }
 
     pub fn current_generation(&self) -> u64 {
-        self.generation
+        self.generation.load(Ordering::Acquire)
     }
 
     /// 零阻塞同步 Z-Order 命中查询（已自动排除所有多屏 `Tools3000_CaptureOverlay` 覆盖层窗口）。
@@ -940,44 +1028,125 @@ impl WindowElementDetector {
         screen_pt: (i32, i32),
         dpi_scale: f32,
     ) -> (Vec<DetectedElementCandidate>, Option<u64>) {
+        self.query_sync_internal(screen_pt, dpi_scale, None)
+    }
+
+    /// 零阻塞同步 Z-Order + 懒扫描子 HWND + 4x4 量化点缓存命中查询（返回 `(candidates, top_hwnd, cache_hit)`）。
+    pub fn query_sync_cached(
+        &mut self,
+        screen_pt: (i32, i32),
+        dpi_scale: f32,
+    ) -> (Vec<DetectedElementCandidate>, Option<u64>, bool) {
         let local_pt = (
             screen_pt.0 - self.virtual_origin.0,
             screen_pt.1 - self.virtual_origin.1,
         );
-        let mut hit_win: Option<&TopWindowSnapshot> = None;
+        let hit_top_token = self.find_hit_window_index(local_pt, dpi_scale).map(|i| self.windows[i].hwnd_token);
 
-        // 1. 精确命中窗口外框
-        for w in &self.windows {
+        if let Some(top_tok) = hit_top_token
+            && let Some(cached) = self.lookup_frozen_point_cache(top_tok, screen_pt)
+        {
+            return (cached, Some(top_tok), true);
+        }
+
+        if let Some(hit_idx) = self.find_hit_window_index(local_pt, dpi_scale) {
+            let win = &self.windows[hit_idx];
+            let tok = win.hwnd_token;
+            if !self.child_cache.contains_key(&tok) {
+                let scanned = scan_child_hwnds_for_top_window(
+                    tok,
+                    win.local_frame_rect,
+                    self.virtual_origin,
+                    win.skip_deep_uia,
+                );
+                self.child_cache.insert(tok, scanned);
+            }
+        }
+        let child_slice = hit_top_token
+            .and_then(|tok| self.child_cache.get(&tok))
+            .map(|(children, _)| children.as_slice());
+        let (cands, top) = self.query_sync_internal(screen_pt, dpi_scale, child_slice);
+        (cands, top, false)
+    }
+
+    fn find_hit_window_index(&self, local_pt: (i32, i32), dpi_scale: f32) -> Option<usize> {
+        for (i, w) in self.windows.iter().enumerate() {
             if local_pt.0 >= w.local_frame_rect.left
                 && local_pt.0 < w.local_frame_rect.right
                 && local_pt.1 >= w.local_frame_rect.top
                 && local_pt.1 < w.local_frame_rect.bottom
             {
-                hit_win = Some(w);
-                break;
+                return Some(i);
             }
         }
-        // 2. #488 机制 B：未命中精确框时检查普通顶层应用窗口外侧 4 DIP 阴影宽容吸附带
-        if hit_win.is_none() {
-            for w in &self.windows {
-                if is_eligible_for_window_frame_outer_slop(w.is_taskbar, &w.class_name)
-                    && is_point_in_window_frame_outer_slop(
-                        w.local_frame_rect,
-                        local_pt,
-                        dpi_scale,
-                        WINDOW_FRAME_OUTER_SLOP_DIP,
-                    )
-                {
-                    hit_win = Some(w);
-                    break;
+        let mut best_outer: Option<(usize, i32)> = None;
+        for (i, w) in self.windows.iter().enumerate() {
+            if is_eligible_for_window_frame_outer_slop(w.is_taskbar, &w.class_name)
+                && is_point_in_window_frame_outer_slop(
+                    w.local_frame_rect,
+                    local_pt,
+                    dpi_scale,
+                    WINDOW_FRAME_OUTER_SLOP_DIP,
+                )
+            {
+                let dist = distance_outside_rect_px(w.local_frame_rect, local_pt);
+                if best_outer.is_none_or(|(_, bd)| dist < bd) {
+                    best_outer = Some((i, dist));
                 }
             }
         }
+        best_outer.map(|(i, _)| i)
+    }
 
-        let mut raw = Vec::new();
+    fn query_sync_internal(
+        &self,
+        screen_pt: (i32, i32),
+        dpi_scale: f32,
+        children_opt: Option<&[CachedChildHwndSnapshot]>,
+    ) -> (Vec<DetectedElementCandidate>, Option<u64>) {
+        let local_pt = (
+            screen_pt.0 - self.virtual_origin.0,
+            screen_pt.1 - self.virtual_origin.1,
+        );
+        let hit_win = self
+            .find_hit_window_index(local_pt, dpi_scale)
+            .map(|idx| &self.windows[idx]);
+
+        let mut raw = Vec::with_capacity(12);
         let top_hwnd = hit_win.map(|w| w.hwnd_token);
         if let Some(w) = hit_win {
-            if w.has_distinct_client && w.local_client_rect.is_valid() {
+            if let Some(children) = children_opt {
+                for ch in children {
+                    if local_pt.0 >= ch.local_rect.left
+                        && local_pt.0 < ch.local_rect.right
+                        && local_pt.1 >= ch.local_rect.top
+                        && local_pt.1 < ch.local_rect.bottom
+                    {
+                        if max_edge_delta(ch.local_rect, w.local_frame_rect)
+                            <= HIERARCHY_NEAR_SAME_EDGE_TOL_PX
+                        {
+                            continue;
+                        }
+                        raw.push(DetectedElementCandidate {
+                            rect: ch.local_rect,
+                            description: ch.description.clone(),
+                            corner_radius: ch.corner_radius,
+                            kind: DetectedCandidateKind::Win32Child,
+                            z_priority: DetectedCandidateKind::Win32Child.default_priority(),
+                            is_container_fallback: false,
+                            uia_control_type: 0,
+                        });
+                    }
+                }
+            }
+
+            if w.has_distinct_client
+                && w.local_client_rect.is_valid()
+                && local_pt.0 >= w.local_client_rect.left
+                && local_pt.0 < w.local_client_rect.right
+                && local_pt.1 >= w.local_client_rect.top
+                && local_pt.1 < w.local_client_rect.bottom
+            {
                 raw.push(DetectedElementCandidate {
                     rect: w.local_client_rect,
                     description: format!("{} (Client)", w.title),
@@ -991,13 +1160,30 @@ impl WindowElementDetector {
             raw.push(DetectedElementCandidate {
                 rect: w.local_frame_rect,
                 description: w.title.clone(),
-                corner_radius: 8.0,
+                corner_radius: if w.frame_corner_radius > 0.0 {
+                    w.frame_corner_radius
+                } else {
+                    8.0
+                },
                 kind: DetectedCandidateKind::WindowFrame,
                 z_priority: DetectedCandidateKind::WindowFrame.default_priority(),
                 is_container_fallback: true,
                 uia_control_type: uia_control_type::WINDOW,
             });
         }
+
+        if let Some(mon_rc) = query_monitor_local_rect_for_point(screen_pt, self.virtual_origin) {
+            raw.push(DetectedElementCandidate {
+                rect: mon_rc,
+                description: format!("Display ({}x{})", mon_rc.width(), mon_rc.height()),
+                corner_radius: 0.0,
+                kind: DetectedCandidateKind::MonitorDisplay,
+                z_priority: DetectedCandidateKind::MonitorDisplay.default_priority(),
+                is_container_fallback: true,
+                uia_control_type: 0,
+            });
+        }
+
         raw.push(DetectedElementCandidate {
             rect: RectI::from_xywh(0, 0, self.screen_size.0, self.screen_size.1),
             description: "Virtual Desktop".to_string(),
@@ -1017,26 +1203,105 @@ impl WindowElementDetector {
         (normalized, top_hwnd)
     }
 
+    /// 向独立后台 MTA 线程派发四级异步 UIA/MSAA + 视觉卡片精细探测任务。
+    /// 完成后投递 `CAPTURE_ELEMENT_REFINED_MSG (WM_APP + 76)` 唤醒 `notify_hwnd`。
+    pub fn request_async_refine(
+        &mut self,
+        notify_hwnd: u64,
+        screen_pt: (i32, i32),
+        top_hwnd_token: u64,
+        base_sync_candidates: Vec<DetectedElementCandidate>,
+    ) -> u64 {
+        let next_gen = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
+        let local_pt = (
+            screen_pt.0 - self.virtual_origin.0,
+            screen_pt.1 - self.virtual_origin.1,
+        );
+        let mut top_local_bounds = RectI::from_xywh(0, 0, self.screen_size.0, self.screen_size.1);
+        let mut skip_deep_uia = false;
+        let mut is_browser_or_electron = false;
+        let mut preferred_entry_hwnd = 0u64;
+
+        if let Some(win) = self.windows.iter().find(|w| w.hwnd_token == top_hwnd_token) {
+            top_local_bounds = win.local_frame_rect;
+            let in_frame = local_pt.0 >= win.local_frame_rect.left
+                && local_pt.0 < win.local_frame_rect.right
+                && local_pt.1 >= win.local_frame_rect.top
+                && local_pt.1 < win.local_frame_rect.bottom;
+            skip_deep_uia = win.skip_deep_uia || !in_frame;
+            is_browser_or_electron = win.is_browser_or_electron;
+            if let Some((_, browser_children)) = self.child_cache.get(&top_hwnd_token) {
+                let mut best_area = i64::MAX;
+                for bc in browser_children {
+                    if local_pt.0 >= bc.local_rect.left
+                        && local_pt.0 < bc.local_rect.right
+                        && local_pt.1 >= bc.local_rect.top
+                        && local_pt.1 < bc.local_rect.bottom
+                    {
+                        let area = (bc.local_rect.width() as i64) * (bc.local_rect.height() as i64);
+                        if area > 0 && area < best_area {
+                            best_area = area;
+                            preferred_entry_hwnd = bc.hwnd_token;
+                        }
+                    }
+                }
+            }
+        }
+
+        let req = AsyncProbeRequest {
+            generation: next_gen,
+            session_id: self.session_id.load(Ordering::Acquire),
+            notify_hwnd,
+            excluded_overlay_hwnds: self.excluded_overlay_hwnds.clone(),
+            top_hwnd: top_hwnd_token,
+            preferred_entry_hwnd,
+            screen_pt,
+            virtual_origin: self.virtual_origin,
+            screen_size: self.screen_size,
+            top_local_bounds,
+            skip_deep_uia,
+            enable_frozen_edge_snap: preferred_entry_hwnd != 0 || is_browser_or_electron,
+            base_sync_candidates,
+            frozen_screen: self.frozen_screen.as_ref().map(Arc::clone),
+        };
+        self.worker.submit(req);
+        next_gen
+    }
+
+    /// 在 UI 线程消费最新的后台精细探测结果（自动校验代际号，过期自动丢弃）。
+    pub fn consume_refined_result(&self) -> Option<AsyncRefinedHierarchyResult> {
+        self.worker.consume_ready()
+    }
+
     pub fn lookup_frozen_point_cache(
         &mut self,
         top_hwnd_token: u64,
         screen_pt: (i32, i32),
     ) -> Option<Vec<DetectedElementCandidate>> {
-        self.point_cache.lookup(top_hwnd_token, screen_pt)
+        self.point_cache
+            .lock()
+            .ok()?
+            .lookup(top_hwnd_token, screen_pt)
     }
 
     /// 吸收异步精细探测结果：严格遵守 `ASYNC_REFINE_AWAIT_FALLBACK_MS = 260` 超时严禁写缓存防毒化！
     /// 返回 `true` 表示结果安全有效且已写入缓存。
     pub fn commit_async_refine_result(&mut self, res: &AsyncRefinedHierarchyResult) -> bool {
-        if res.generation != self.generation || !should_cache_async_refine_result(res) {
+        if res.generation != self.generation.load(Ordering::Acquire)
+            || !should_cache_async_refine_result(res)
+        {
             return false;
         }
-        self.point_cache.put(
-            res.top_hwnd_token,
-            res.query_screen_pt,
-            res.candidates.clone(),
-        );
-        true
+        if let Ok(mut cache) = self.point_cache.lock() {
+            cache.put(
+                res.top_hwnd_token,
+                res.query_screen_pt,
+                res.candidates.clone(),
+            );
+            true
+        } else {
+            false
+        }
     }
 }
 
@@ -1140,6 +1405,7 @@ mod tests {
                     is_visible: true,
                     is_taskbar: false,
                     is_browser_or_electron: false,
+                    ..Default::default()
                 },
                 TopWindowSnapshot {
                     hwnd_token: 0x2000,
@@ -1152,6 +1418,7 @@ mod tests {
                     is_visible: true,
                     is_taskbar: false,
                     is_browser_or_electron: true,
+                    ..Default::default()
                 },
             ],
         );
