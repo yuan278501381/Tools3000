@@ -435,3 +435,92 @@ fn standalone_sidecar_and_long_image_sessions_do_not_spawn_pins_and_match_p1_con
     assert!(ov.is_long_canvas_session);
     assert_eq!(ov.modeless_target.pin_id(), None);
 }
+
+#[test]
+fn opaque_freeze_alpha_policy_and_toolbar_layout_dirty_cache_work() {
+    use crate::capture::live_window::scene_render::{
+        clear_toolbar_layout_cache, solve_toolbar_layout_cached, toolbar_layout_solve_count,
+    };
+    use t3k_capture_grab::{AspectRatioPreset, OverlayLifecycleState, OverlayModeKind};
+    use t3k_capture_markup::{BeautyShellOptions, MarkupPreferences};
+    use t3k_graphics::MonitorWorkArea;
+
+    // 1. 常规冻屏截图必须返回 false（启用 DXGI_ALPHA_MODE_IGNORE 直通/MPO）；仅录屏与非模态返回 true
+    assert!(!resolve_capture_transparent_per_pixel(false, false));
+    assert!(resolve_capture_transparent_per_pixel(true, false));
+    assert!(resolve_capture_transparent_per_pixel(false, true));
+    assert!(resolve_capture_transparent_per_pixel(true, true));
+
+    // 2. 工具栏布局脏签名缓存：相同状态连续求解（如内联打字多帧）0 重算，任一维度改变立刻失效重算
+    clear_toolbar_layout_cache();
+    let prefs = MarkupPreferences::default();
+    let beauty = BeautyShellOptions::default();
+    let monitors = [MonitorWorkArea {
+        bounds: RectF::new(0.0, 0.0, 3456.0, 2100.0),
+        dpi_scale: 1.5,
+    }];
+    let order = vec!["rect".to_string(), "text".to_string(), "copy".to_string()];
+    let hidden: Vec<String> = Vec::new();
+    let sel = RectI::new(400, 300, 1400, 1000);
+    let rec_extras = RecordToolbarExtras::default();
+    let avoid = ToolbarAvoidanceExtras::default();
+    let extra = ToolbarExtraContext {
+        beauty_options: Some(&beauty),
+        locked_anchor: None,
+        selection_corner_radius: 0.0,
+        has_saved_invert: false,
+        is_modeless: false,
+        record_mic_label: "",
+    };
+
+    let c0 = toolbar_layout_solve_count();
+    let input = ToolbarLayoutInput {
+        selection: sel,
+        mode: OverlayModeKind::Screenshot,
+        lifecycle: OverlayLifecycleState::Selected,
+        active_tool: Some(MarkupTool::Text),
+        prefs: &prefs,
+        can_undo: true,
+        can_redo: false,
+        has_annotations: true,
+        beauty_enabled: false,
+        watermark_enabled: false,
+        aspect_ratio: AspectRatioPreset::Free,
+        toolbar_order: &order,
+        toolbar_hidden: &hidden,
+        has_custom_origin: false,
+        custom_origin: t3k_graphics::PointF::new(0.0, 0.0),
+        monitors: &monitors,
+        is_customizer_open: false,
+        record_format_idx: 0,
+        record_fps: 30,
+        record_bitrate_mbps: 8,
+        record_studio_mode: false,
+        record_mic: true,
+        record_sys: true,
+    };
+    let l1 = solve_toolbar_layout_cached(&input, rec_extras, None, &extra, avoid);
+    assert_eq!(toolbar_layout_solve_count(), c0 + 1);
+
+    for _ in 0..8 {
+        let l_hit = solve_toolbar_layout_cached(&input, rec_extras, None, &extra, avoid);
+        assert_eq!(l_hit.primary_rect, l1.primary_rect);
+    }
+    assert_eq!(
+        toolbar_layout_solve_count(),
+        c0 + 1,
+        "unchanged toolbar layout signature (typing frames) must hit cache with 0 recomputations"
+    );
+
+    // 修改文字粗体属性或选区尺寸必须立即失效重算
+    let mut prefs2 = prefs.clone();
+    prefs2.current_text_bold = !prefs2.current_text_bold;
+    let input_changed = ToolbarLayoutInput {
+        prefs: &prefs2,
+        ..input
+    };
+    let _ = solve_toolbar_layout_cached(&input_changed, rec_extras, None, &extra, avoid);
+    assert_eq!(toolbar_layout_solve_count(), c0 + 2);
+
+    clear_toolbar_layout_cache();
+}

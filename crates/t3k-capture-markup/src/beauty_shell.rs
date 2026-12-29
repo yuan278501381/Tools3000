@@ -14,7 +14,7 @@
 use std::f32::consts::PI;
 
 use serde::{Deserialize, Serialize};
-use t3k_graphics::{ImageBuf, PixelFormat, box_blur_3pass, rgb_to_luma_u8};
+use t3k_graphics::{ImageBuf, PixelFormat, RectI, box_blur_3pass, rgb_to_luma_u8};
 
 use crate::constants::{
     BEAUTY_MAC_SHADOW_MARGIN_BOTTOM, BEAUTY_MAC_SHADOW_MARGIN_TOP, BEAUTY_MAC_SHADOW_MARGIN_X,
@@ -386,29 +386,68 @@ pub fn apply_rounded_corners(src: &ImageBuf, radius: f32) -> ImageBuf {
     out
 }
 
-/// 采样顶边 6px 均值 BGR 与暗底判定（驱动 macOS 自动顶栏色温融合）。
-pub fn sample_top_edge_bgr_and_dark(src: &ImageBuf) -> ([f32; 3], bool) {
+#[inline]
+fn sample_bgr_pixel_zero_copy(src: &ImageBuf, x: u32, y: u32) -> [f32; 3] {
+    let row = src.row(y);
+    let xi = x as usize;
+    match src.format() {
+        PixelFormat::Bgra8Straight => {
+            let o = xi * 4;
+            [row[o] as f32, row[o + 1] as f32, row[o + 2] as f32]
+        }
+        PixelFormat::Bgra8Premul => {
+            let o = xi * 4;
+            let a = row[o + 3] as f32;
+            if a >= 254.5 {
+                [row[o] as f32, row[o + 1] as f32, row[o + 2] as f32]
+            } else if a <= 0.5 {
+                [0.0, 0.0, 0.0]
+            } else {
+                let s = 255.0 / a;
+                [
+                    (row[o] as f32 * s).min(255.0),
+                    (row[o + 1] as f32 * s).min(255.0),
+                    (row[o + 2] as f32 * s).min(255.0),
+                ]
+            }
+        }
+        PixelFormat::Bgr8 => {
+            let o = xi * 3;
+            [row[o] as f32, row[o + 1] as f32, row[o + 2] as f32]
+        }
+        PixelFormat::Gray8 => {
+            let v = row[xi] as f32;
+            [v, v, v]
+        }
+    }
+}
+
+/// 零拷贝采样图像指定子矩形顶边 6px 均值 BGR 与暗底判定（消除美壳每帧 `crop_image_buf` 拷贝）。
+pub fn sample_top_edge_bgr_and_dark_in_rect(src: &ImageBuf, roi: RectI) -> ([f32; 3], bool) {
     let fallback = [246.0f32, 244.0, 242.0];
-    let w = src.width();
-    let h = src.height();
+    let bw = src.width() as i32;
+    let bh = src.height() as i32;
+    let l = roi.left.clamp(0, bw);
+    let t = roi.top.clamp(0, bh);
+    let r = roi.right.clamp(l, bw);
+    let b = roi.bottom.clamp(t, bh);
+    let (w, h) = ((r - l) as u32, (b - t) as u32);
     if w == 0 || h == 0 {
         return (fallback, false);
     }
-    let bgra = src.convert_to(PixelFormat::Bgra8Straight);
     let sample_rows = h.min(6);
-    let step_x = (w / 64).max(1) as usize;
+    let step_x = (w / 64).max(1);
     let mut sum = [0.0f64; 3];
     let mut count = 0usize;
-    for y in 0..sample_rows {
-        let row = bgra.row(y);
-        let mut x = 0usize;
-        while x < w as usize {
-            let o = x * 4;
-            sum[0] += row[o] as f64;
-            sum[1] += row[o + 1] as f64;
-            sum[2] += row[o + 2] as f64;
+    for dy in 0..sample_rows {
+        let mut dx = 0u32;
+        while dx < w {
+            let p = sample_bgr_pixel_zero_copy(src, l as u32 + dx, t as u32 + dy);
+            sum[0] += p[0] as f64;
+            sum[1] += p[1] as f64;
+            sum[2] += p[2] as f64;
             count += 1;
-            x += step_x;
+            dx += step_x;
         }
     }
     if count == 0 {
@@ -420,51 +459,68 @@ pub fn sample_top_edge_bgr_and_dark(src: &ImageBuf) -> ([f32; 3], bool) {
     (avg, luma < 132.0)
 }
 
-/// 采样图像四边外圈亮度（驱动极简边影浅/深自适应发丝边框）。
-pub fn sample_perimeter_luma(src: &ImageBuf) -> f32 {
-    let w = src.width();
-    let h = src.height();
+/// 采样顶边 6px 均值 BGR 与暗底判定（驱动 macOS 自动顶栏色温融合）。
+pub fn sample_top_edge_bgr_and_dark(src: &ImageBuf) -> ([f32; 3], bool) {
+    sample_top_edge_bgr_and_dark_in_rect(
+        src,
+        RectI::new(0, 0, src.width() as i32, src.height() as i32),
+    )
+}
+
+/// 零拷贝采样图像指定子矩形四边外圈亮度（驱动极简边影浅/深自适应发丝边框）。
+pub fn sample_perimeter_luma_in_rect(src: &ImageBuf, roi: RectI) -> f32 {
+    let bw = src.width() as i32;
+    let bh = src.height() as i32;
+    let l = roi.left.clamp(0, bw);
+    let t = roi.top.clamp(0, bh);
+    let r = roi.right.clamp(l, bw);
+    let b = roi.bottom.clamp(t, bh);
+    let (w, h) = ((r - l) as u32, (b - t) as u32);
     if w == 0 || h == 0 {
         return 240.0;
     }
-    let bgra = src.convert_to(PixelFormat::Bgra8Straight);
     let band_y = h.min(4);
     let band_x = w.min(4);
     let step_x = (w / 64).max(1);
     let step_y = (h / 64).max(1);
     let mut sum = 0.0f64;
     let mut count = 0usize;
-    let mut accum = |b: u8, g: u8, r: u8| {
-        sum += rgb_to_luma_u8(r, g, b) as f64;
+    let mut accum = |p: [f32; 3]| {
+        let r_u8 = p[2].round().clamp(0.0, 255.0) as u8;
+        let g_u8 = p[1].round().clamp(0.0, 255.0) as u8;
+        let b_u8 = p[0].round().clamp(0.0, 255.0) as u8;
+        sum += rgb_to_luma_u8(r_u8, g_u8, b_u8) as f64;
         count += 1;
     };
-    for y in 0..band_y {
-        let top_row = bgra.row(y);
-        let bot_row = bgra.row(h - 1 - y);
-        let mut x = 0u32;
-        while x < w {
-            let o = (x as usize) * 4;
-            accum(top_row[o], top_row[o + 1], top_row[o + 2]);
-            accum(bot_row[o], bot_row[o + 1], bot_row[o + 2]);
-            x += step_x;
+    for dy in 0..band_y {
+        let mut dx = 0u32;
+        while dx < w {
+            accum(sample_bgr_pixel_zero_copy(src, l as u32 + dx, t as u32 + dy));
+            accum(sample_bgr_pixel_zero_copy(src, l as u32 + dx, (b as u32 - 1) - dy));
+            dx += step_x;
         }
     }
-    let mut y = band_y;
-    while y < h.saturating_sub(band_y) {
-        let row = bgra.row(y);
+    let mut dy = band_y;
+    while dy < h.saturating_sub(band_y) {
         for dx in 0..band_x {
-            let ol = (dx as usize) * 4;
-            let or = ((w - 1 - dx) as usize) * 4;
-            accum(row[ol], row[ol + 1], row[ol + 2]);
-            accum(row[or], row[or + 1], row[or + 2]);
+            accum(sample_bgr_pixel_zero_copy(src, l as u32 + dx, t as u32 + dy));
+            accum(sample_bgr_pixel_zero_copy(src, (r as u32 - 1) - dx, t as u32 + dy));
         }
-        y += step_y;
+        dy += step_y;
     }
     if count == 0 {
         240.0
     } else {
         (sum / count as f64) as f32
     }
+}
+
+/// 采样图像四边外圈亮度（驱动极简边影浅/深自适应发丝边框）。
+pub fn sample_perimeter_luma(src: &ImageBuf) -> f32 {
+    sample_perimeter_luma_in_rect(
+        src,
+        RectI::new(0, 0, src.width() as i32, src.height() as i32),
+    )
 }
 
 #[inline]

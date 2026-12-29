@@ -8,6 +8,7 @@
 //! - 修复 `[R-5]` 非模态覆盖层负坐标副屏局部坐标穿透与静止态 `SetWindowRgn` 复合并集；
 //! - 接通 `open_system_color_picker_ex` 系统拾色器定位置顶 Hook 与自定义色持久化。
 
+use std::cell::Cell;
 use std::sync::atomic::Ordering;
 
 use t3k_capture_grab::CAPTURE_ELEMENT_REFINED_MSG;
@@ -63,17 +64,22 @@ use crate::capture::live_window::toolbar_layout::{ToolbarCommand, hit_test_toolb
 use crate::native_win::{full_virtual_screen_rect, now_epoch_ms};
 
 use super::{
-    CAPTURE_HWND, CAPTURE_PRESENTER, FOCUS_RECLAIM_ATTEMPTS, FOCUS_RECLAIM_INTERVAL_MS,
-    FOCUS_RECLAIM_MAX_ATTEMPTS, FOCUS_RECLAIM_TIMER_ID, IME_SYNC_STATE, INTERACTION_STATE,
-    LAST_SPRING_TICK_MS, MOUSE_KEY_LBUTTON, NEEDS_RENDER, RENDER_TIMER_ACTIVE, RENDER_TIMER_ID,
-    TOOLBAR_INVOKE_IN_FLIGHT, WM_ACCESSIBILITY_INVOKE_TOOLBAR, WM_APP_TRANSLATE_READY,
-    can_dispatch_toolbar_invoke, cancel_active_composition_if_any,
+    CAPTURE_FLIP_DIRTY_TRACKER, CAPTURE_HWND, CAPTURE_PRESENTER, FOCUS_RECLAIM_ATTEMPTS,
+    FOCUS_RECLAIM_INTERVAL_MS, FOCUS_RECLAIM_MAX_ATTEMPTS, FOCUS_RECLAIM_TIMER_ID, IME_SYNC_STATE,
+    INTERACTION_STATE, LAST_SPRING_TICK_MS, MOUSE_KEY_LBUTTON, NEEDS_RENDER, RENDER_TIMER_ACTIVE,
+    RENDER_TIMER_ID, TOOLBAR_INVOKE_IN_FLIGHT, WM_ACCESSIBILITY_INVOKE_TOOLBAR,
+    WM_APP_TRANSLATE_READY, can_dispatch_toolbar_invoke, cancel_active_composition_if_any,
     close_capture_overlay_with_reason, compute_inline_text_dirty_rect, current_allow_text_input,
     dispatch_capture_char_for_state, flush_pending_capture_render, is_capture_overlay_active,
     is_text_input_active, normalize_modifier_vk, render_capture_overlay_frame,
     render_capture_overlay_frame_with_dirty, request_capture_redraw, resolve_capture_shortcut_vk,
     sync_capture_ime_state, sync_render_timer, sync_shortcut_hint_for_current_state,
 };
+
+thread_local! {
+    /// 追踪 480ms 文本光标闪烁相位：仅当亮/灭状态真正翻转时才触发局部重绘，避免静止打字空转 60FPS。
+    static LAST_TEXT_CARET_BLINK_PHASE: Cell<Option<bool>> = const { Cell::new(None) };
+}
 
 /// 轻量鼠标移动视觉快照：用于判定 `Selected` 态空白区移动是否零视觉变化从而 100% 跳过整屏重绘（#110）。
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -501,6 +507,8 @@ pub(super) unsafe extern "system" fn capture_overlay_wnd_proc(
                     g.monitor_topology = Some(topo);
                     g.locked_toolbar_anchor = None;
                 }
+                crate::capture::live_window::scene_render::clear_toolbar_layout_cache();
+                CAPTURE_FLIP_DIRTY_TRACKER.with(|t| t.borrow_mut().reset());
                 render_capture_overlay_frame();
                 sync_shortcut_hint_for_current_state();
             }
@@ -910,14 +918,25 @@ pub(super) unsafe extern "system" fn capture_overlay_wnd_proc(
                         need_redraw = true;
                     }
                     if is_text_input_active(&g) && !need_redraw {
-                        let bx = text_ime::active_inline_text_box_screen(&g);
-                        text_caret_dirty = compute_inline_text_dirty_rect(
-                            bx,
-                            bx,
-                            g.scene.dpi_scale,
-                            g.virtual_bounds,
-                        );
-                        need_redraw = true;
+                        let blink_origin = g
+                            .inline_text_edit
+                            .as_ref()
+                            .map_or(0, |ie| ie.blink_start_ms);
+                        let phase = ((now.saturating_sub(blink_origin) / 480) % 2) == 0;
+                        let changed = LAST_TEXT_CARET_BLINK_PHASE
+                            .with(|c| c.replace(Some(phase)) != Some(phase));
+                        if changed {
+                            let bx = text_ime::active_inline_text_box_screen(&g);
+                            text_caret_dirty = compute_inline_text_dirty_rect(
+                                bx,
+                                bx,
+                                g.scene.dpi_scale,
+                                g.virtual_bounds,
+                            );
+                            need_redraw = true;
+                        }
+                    } else if !is_text_input_active(&g) {
+                        LAST_TEXT_CARET_BLINK_PHASE.with(|c| c.set(None));
                     }
                 }
                 if NEEDS_RENDER.load(Ordering::Acquire) {

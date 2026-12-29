@@ -31,13 +31,16 @@ pub use t3k_graphics::{
     should_show_capture_first_run_guide,
 };
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT,
+    D2D_SIZE_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_PROPERTIES, D2D1_CAP_STYLE_ROUND,
-    D2D1_DASH_STYLE_CUSTOM, D2D1_DASH_STYLE_DASH, D2D1_DASH_STYLE_DASH_DOT, D2D1_DASH_STYLE_DOT,
-    D2D1_GAMMA_2_2, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_LINE_JOIN_ROUND,
-    D2D1_STROKE_STYLE_PROPERTIES, ID2D1Bitmap, ID2D1RenderTarget, ID2D1StrokeStyle,
+    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+    D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_BITMAP_PROPERTIES, D2D1_CAP_STYLE_ROUND,
+    D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE, D2D1_DASH_STYLE_CUSTOM, D2D1_DASH_STYLE_DASH,
+    D2D1_DASH_STYLE_DASH_DOT, D2D1_DASH_STYLE_DOT, D2D1_GAMMA_2_2, D2D1_LAYER_OPTIONS_NONE,
+    D2D1_LAYER_PARAMETERS, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_LINE_JOIN_ROUND,
+    D2D1_STROKE_STYLE_PROPERTIES, ID2D1Bitmap, ID2D1Geometry, ID2D1Layer, ID2D1RenderTarget,
+    ID2D1RoundedRectangleGeometry, ID2D1StrokeStyle,
 };
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED};
 use windows::Win32::Graphics::DirectWrite::{IDWriteFactory, IDWriteFontCollection};
@@ -66,9 +69,29 @@ struct CachedFrozenCanvasBitmap {
     bitmap: ID2D1Bitmap,
 }
 
+struct CachedDimmedCanvasBitmap {
+    frozen_key: u64,
+    rt_ptr: usize,
+    dim_alpha_bucket: u16,
+    bitmap: ID2D1Bitmap,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RoundedHoleGeoKey {
+    factory_raw: usize,
+    left_q: i32,
+    top_q: i32,
+    right_q: i32,
+    bottom_q: i32,
+    radius_q: i32,
+}
+
 thread_local! {
     static CAPTURE_FROSTED_BACKDROP: RefCell<Option<CachedCaptureBackdrop>> = const { RefCell::new(None) };
     static CAPTURE_FROZEN_BITMAP: RefCell<Option<CachedFrozenCanvasBitmap>> = const { RefCell::new(None) };
+    static CAPTURE_DIMMED_BITMAP: RefCell<Option<CachedDimmedCanvasBitmap>> = const { RefCell::new(None) };
+    static CACHED_ROUNDED_HOLE_GEO: RefCell<Option<(RoundedHoleGeoKey, ID2D1RoundedRectangleGeometry)>> = const { RefCell::new(None) };
+    static CACHED_ROUNDED_HOLE_LAYER: RefCell<Option<(usize, ID2D1Layer)>> = const { RefCell::new(None) };
     static ACCENT_ICON_CACHE: RefCell<VectorIconGeometryCache> = RefCell::new(VectorIconGeometryCache::new());
 }
 
@@ -407,20 +430,13 @@ fn compute_frozen_cache_key(img: &ImageBuf) -> u64 {
         ^ mid
 }
 
-/// 同一截图会话内将整屏冻屏底图仅上传 GPU 显存 1 次 (`ID2D1Bitmap`)，后续 1000Hz 交互帧
-/// 全走 0 CPU 拷贝、0 像素预乘、0 显存重传硬件直绘 (`< 0.15ms`)，彻底根治截图卡顿。
-pub fn draw_cached_frozen_canvas_d2d(
-    rt: &ID2D1RenderTarget,
-    img: &ImageBuf,
-    dst: RectF,
-) {
-    if img.width() == 0 || img.height() == 0 || dst.width() <= 0.0 || dst.height() <= 0.0 {
-        return;
+fn ensure_cached_frozen_bitmap(rt: &ID2D1RenderTarget, img: &ImageBuf) -> Option<ID2D1Bitmap> {
+    if img.width() == 0 || img.height() == 0 {
+        return None;
     }
     let key = compute_frozen_cache_key(img);
     let rt_ptr = rt.as_raw() as usize;
-
-    let bmp_opt: Option<ID2D1Bitmap> = CAPTURE_FROZEN_BITMAP.with(|cell| {
+    CAPTURE_FROZEN_BITMAP.with(|cell| {
         let mut slot = cell.borrow_mut();
         if let Some(cached) = slot.as_ref()
             && cached.frozen_key == key
@@ -428,7 +444,6 @@ pub fn draw_cached_frozen_canvas_d2d(
         {
             return Some(cached.bitmap.clone());
         }
-
         let converted;
         let (src_bytes, src_stride) = if img.format() == PixelFormat::Bgra8Premul {
             (img.as_bytes(), img.stride())
@@ -462,20 +477,292 @@ pub fn draw_cached_frozen_canvas_d2d(
             bitmap: created.clone(),
         });
         Some(created)
-    });
+    })
+}
 
-    if let Some(bmp) = bmp_opt {
-        let dst_d2d = rect_f_to_d2d(dst);
+/// GPU 离屏预烘焙暗化冻屏位图 (`CAPTURE_DIMMED_BITMAP`)：
+/// 同一冻屏会话仅烘焙 1 次，彻底消除每帧 3.5K 全屏 Alpha 暗幕混合与圆角布尔几何裁剪！
+fn ensure_cached_dimmed_bitmap(
+    rt: &ID2D1RenderTarget,
+    img: &ImageBuf,
+    bright_bmp: &ID2D1Bitmap,
+    dim_alpha: f32,
+) -> Option<ID2D1Bitmap> {
+    let key = compute_frozen_cache_key(img);
+    let rt_ptr = rt.as_raw() as usize;
+    let alpha_bucket = (dim_alpha.clamp(0.0, 1.0) * 1000.0).round() as u16;
+    CAPTURE_DIMMED_BITMAP.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if let Some(cached) = slot.as_ref()
+            && cached.frozen_key == key
+            && cached.rt_ptr == rt_ptr
+            && cached.dim_alpha_bucket == alpha_bucket
+        {
+            return Some(cached.bitmap.clone());
+        }
+        let w = img.width();
+        let h = img.height();
+        let pf = D2D1_PIXEL_FORMAT {
+            format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+        };
+        let sz_f = D2D_SIZE_F {
+            width: w as f32,
+            height: h as f32,
+        };
+        let sz_u = D2D_SIZE_U {
+            width: w,
+            height: h,
+        };
+        let compat = unsafe {
+            rt.CreateCompatibleRenderTarget(
+                Some(&sz_f),
+                Some(&sz_u),
+                Some(&pf),
+                D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE,
+            )
+            .ok()?
+        };
+        let crt: ID2D1RenderTarget = compat.cast().ok()?;
+        let dim_br = unsafe {
+            crt.CreateSolidColorBrush(
+                &color_to_d2d(ColorF::rgba(0.0, 0.0, 0.0, dim_alpha.clamp(0.0, 1.0))),
+                None,
+            )
+            .ok()?
+        };
+        let full_rc = rect_f(0.0, 0.0, w as f32, h as f32);
         unsafe {
-            rt.DrawBitmap(
-                &bmp,
-                Some(&dst_d2d),
+            crt.BeginDraw();
+            crt.DrawBitmap(
+                bright_bmp,
+                Some(&full_rc),
                 1.0,
-                D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
                 None,
             );
+            crt.FillRectangle(&full_rc, &dim_br);
+            if crt.EndDraw(None, None).is_err() {
+                return None;
+            }
+        }
+        let dimmed = unsafe { compat.GetBitmap().ok()? };
+        *slot = Some(CachedDimmedCanvasBitmap {
+            frozen_key: key,
+            rt_ptr,
+            dim_alpha_bucket: alpha_bucket,
+            bitmap: dimmed.clone(),
+        });
+        Some(dimmed)
+    })
+}
+
+fn get_or_create_rounded_hole_geometry(
+    gfx: &SharedGraphics,
+    hole: RectF,
+    rad: f32,
+) -> Option<ID2D1RoundedRectangleGeometry> {
+    let key = RoundedHoleGeoKey {
+        factory_raw: gfx.d2d_factory.as_raw() as usize,
+        left_q: (hole.left * 4.0).round() as i32,
+        top_q: (hole.top * 4.0).round() as i32,
+        right_q: (hole.right * 4.0).round() as i32,
+        bottom_q: (hole.bottom * 4.0).round() as i32,
+        radius_q: (rad * 4.0).round() as i32,
+    };
+    CACHED_ROUNDED_HOLE_GEO.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if let Some((k, geo)) = slot.as_ref()
+            && *k == key
+        {
+            return Some(geo.clone());
+        }
+        let created = unsafe {
+            gfx.d2d_factory
+                .CreateRoundedRectangleGeometry(&rounded_rect(rect_f_to_d2d(hole), rad))
+                .ok()?
+        };
+        *slot = Some((key, created.clone()));
+        Some(created)
+    })
+}
+
+fn get_or_create_rounded_hole_layer(rt: &ID2D1RenderTarget) -> Option<ID2D1Layer> {
+    let rt_ptr = rt.as_raw() as usize;
+    CACHED_ROUNDED_HOLE_LAYER.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if let Some((ptr, layer)) = slot.as_ref()
+            && *ptr == rt_ptr
+        {
+            return Some(layer.clone());
+        }
+        let created = unsafe { rt.CreateLayer(None).ok()? };
+        *slot = Some((rt_ptr, created.clone()));
+        Some(created)
+    })
+}
+
+#[inline]
+fn draw_bitmap_subrect_clipped(
+    rt: &ID2D1RenderTarget,
+    bmp: &ID2D1Bitmap,
+    region: RectF,
+    clip: Option<RectF>,
+    interp: windows::Win32::Graphics::Direct2D::D2D1_BITMAP_INTERPOLATION_MODE,
+) {
+    let eff = if let Some(c) = clip {
+        let l = region.left.max(c.left);
+        let t = region.top.max(c.top);
+        let r = region.right.min(c.right);
+        let b = region.bottom.min(c.bottom);
+        if r <= l || b <= t {
+            return;
+        }
+        RectF::new(l, t, r, b)
+    } else if region.is_valid() {
+        region
+    } else {
+        return;
+    };
+    let d2d = rect_f_to_d2d(eff);
+    unsafe {
+        rt.DrawBitmap(bmp, Some(&d2d), 1.0, interp, Some(&d2d));
+    }
+}
+
+/// 复用已上传的 GPU `CAPTURE_FROZEN_BITMAP` 直接绘制任意子区域（供美壳预览与亮区贴图 0 CPU 拷贝复用）。
+pub fn draw_cached_frozen_subrect_d2d(
+    rt: &ID2D1RenderTarget,
+    img: &ImageBuf,
+    src: RectF,
+    dst: RectF,
+    nearest: bool,
+) {
+    if !src.is_valid() || !dst.is_valid() {
+        return;
+    }
+    if let Some(bmp) = ensure_cached_frozen_bitmap(rt, img) {
+        let src_d2d = rect_f_to_d2d(src);
+        let dst_d2d = rect_f_to_d2d(dst);
+        let mode = if nearest {
+            D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR
+        } else {
+            D2D1_BITMAP_INTERPOLATION_MODE_LINEAR
+        };
+        unsafe {
+            rt.DrawBitmap(&bmp, Some(&dst_d2d), 1.0, mode, Some(&src_d2d));
         }
     }
+}
+
+/// 同一截图会话内将整屏冻屏底图仅上传 GPU 显存 1 次 (`ID2D1Bitmap`)，后续 1000Hz 交互帧
+/// 全走 0 CPU 拷贝、0 像素预乘、0 显存重传硬件直绘 (`< 0.15ms`)，彻底根治截图卡顿。
+pub fn draw_cached_frozen_canvas_d2d(
+    rt: &ID2D1RenderTarget,
+    img: &ImageBuf,
+    dst: RectF,
+) {
+    if img.width() == 0 || img.height() == 0 || dst.width() <= 0.0 || dst.height() <= 0.0 {
+        return;
+    }
+    if let Some(bmp) = ensure_cached_frozen_bitmap(rt, img) {
+        let dst_d2d = rect_f_to_d2d(dst);
+        let mode = if (dst.width() - img.width() as f32).abs() < 0.5
+            && (dst.height() - img.height() as f32).abs() < 0.5
+        {
+            D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR
+        } else {
+            D2D1_BITMAP_INTERPOLATION_MODE_LINEAR
+        };
+        unsafe {
+            rt.DrawBitmap(&bmp, Some(&dst_d2d), 1.0, mode, None);
+        }
+    }
+}
+
+/// GPU 预烘焙暗化背景 + 精确亮图选区开孔绘制（0 每帧 3.5K 全屏 Alpha 混合、0 每帧圆角布尔几何重建）：
+/// - 返回 `true` 表示已由预烘焙 `CAPTURE_DIMMED_BITMAP` + `CAPTURE_FROZEN_BITMAP` 完整绘制；
+/// - 若设备不支持离屏兼容目标则返回 `false`，供调用方无缝回退传统绘制。
+#[allow(clippy::too_many_arguments)]
+pub fn draw_cached_dimmed_backdrop_with_hole_d2d(
+    gfx: &SharedGraphics,
+    rt: &ID2D1RenderTarget,
+    img: &ImageBuf,
+    full_w: f32,
+    full_h: f32,
+    hole_rect: Option<RectF>,
+    hole_rad: f32,
+    dim_alpha: f32,
+    clip_local: Option<RectF>,
+) -> bool {
+    let Some(bright_bmp) = ensure_cached_frozen_bitmap(rt, img) else {
+        return false;
+    };
+    let Some(dimmed_bmp) = ensure_cached_dimmed_bitmap(rt, img, &bright_bmp, dim_alpha) else {
+        return false;
+    };
+    let interp = D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR;
+    let full_rc = RectF::new(0.0, 0.0, full_w, full_h);
+
+    let Some(hole) = hole_rect else {
+        draw_bitmap_subrect_clipped(rt, &dimmed_bmp, full_rc, clip_local, interp);
+        return true;
+    };
+
+    let lx = hole.left.clamp(0.0, full_w);
+    let ty = hole.top.clamp(0.0, full_h);
+    let rx = hole.right.clamp(lx, full_w);
+    let by = hole.bottom.clamp(ty, full_h);
+    let clamped_hole = RectF::new(lx, ty, rx, by);
+
+    if hole_rad <= 0.5 || !clamped_hole.is_valid() {
+        // 矩形选区：4 条带贴预烘焙暗图 + 选区内贴亮图，全程 NEAREST_NEIGHBOR 1x 写带宽 0 Alpha 混合！
+        if ty > 0.0 {
+            draw_bitmap_subrect_clipped(rt, &dimmed_bmp, RectF::new(0.0, 0.0, full_w, ty), clip_local, interp);
+        }
+        if by < full_h {
+            draw_bitmap_subrect_clipped(rt, &dimmed_bmp, RectF::new(0.0, by, full_w, full_h), clip_local, interp);
+        }
+        if lx > 0.0 && by > ty {
+            draw_bitmap_subrect_clipped(rt, &dimmed_bmp, RectF::new(0.0, ty, lx, by), clip_local, interp);
+        }
+        if rx < full_w && by > ty {
+            draw_bitmap_subrect_clipped(rt, &dimmed_bmp, RectF::new(rx, ty, full_w, by), clip_local, interp);
+        }
+        if clamped_hole.is_valid() {
+            draw_bitmap_subrect_clipped(rt, &bright_bmp, clamped_hole, clip_local, interp);
+        }
+        return true;
+    }
+
+    // 圆角选区：先贴暗化背景，再复用缓存的圆角几何 + ID2D1Layer 精确贴亮图，0 每帧布尔 CombineWithGeometry！
+    draw_bitmap_subrect_clipped(rt, &dimmed_bmp, full_rc, clip_local, interp);
+    if let Some(rr_geo) = get_or_create_rounded_hole_geometry(gfx, clamped_hole, hole_rad)
+        && let Ok(mask_geo) = rr_geo.cast::<ID2D1Geometry>()
+        && let Some(layer) = get_or_create_rounded_hole_layer(rt)
+    {
+        let mut params = D2D1_LAYER_PARAMETERS {
+            contentBounds: rect_f_to_d2d(clamped_hole),
+            geometricMask: std::mem::ManuallyDrop::new(Some(mask_geo)),
+            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            maskTransform: windows_numerics::Matrix3x2::identity(),
+            opacity: 1.0,
+            opacityBrush: std::mem::ManuallyDrop::new(None),
+            layerOptions: D2D1_LAYER_OPTIONS_NONE,
+        };
+        unsafe {
+            rt.PushLayer(&params, &layer);
+        }
+        draw_bitmap_subrect_clipped(rt, &bright_bmp, clamped_hole, clip_local, interp);
+        unsafe {
+            rt.PopLayer();
+            std::mem::ManuallyDrop::drop(&mut params.geometricMask);
+            std::mem::ManuallyDrop::drop(&mut params.opacityBrush);
+        }
+        return true;
+    }
+    draw_bitmap_subrect_clipped(rt, &bright_bmp, clamped_hole, clip_local, interp);
+    true
 }
 
 const CAPTURE_BACKDROP_MAX_LONG_EDGE_FAST_HW: u32 = 512;
@@ -721,12 +1008,21 @@ pub fn acquire_capture_frosted_backdrop(
     })
 }
 
-/// 隐藏或关闭截图浮层时立即释放微晶模糊背板与整屏冻屏 GPU `ID2D1Bitmap`，确保冷态 0 显存残留。
+/// 隐藏或关闭截图浮层时立即释放微晶模糊背板、预烘焙暗化位图、圆角缓存与整屏冻屏 GPU `ID2D1Bitmap`，确保冷态 0 显存残留。
 pub fn clear_capture_frosted_backdrop() {
     CAPTURE_FROSTED_BACKDROP.with(|cell| {
         *cell.borrow_mut() = None;
     });
     CAPTURE_FROZEN_BITMAP.with(|cell| {
+        *cell.borrow_mut() = None;
+    });
+    CAPTURE_DIMMED_BITMAP.with(|cell| {
+        *cell.borrow_mut() = None;
+    });
+    CACHED_ROUNDED_HOLE_GEO.with(|cell| {
+        *cell.borrow_mut() = None;
+    });
+    CACHED_ROUNDED_HOLE_LAYER.with(|cell| {
         *cell.borrow_mut() = None;
     });
 }

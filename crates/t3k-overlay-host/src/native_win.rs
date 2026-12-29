@@ -278,6 +278,7 @@ pub fn release_native_shared_gfx_cold_path() {
     NATIVE_FAST_BGRA_SCRATCH.with(|cell| {
         *cell.borrow_mut() = FastBgraScratch::default();
     });
+    crate::render::d2d::clear_render_caches();
 }
 
 /// 仅释放指定 `HWND` 关联的 `LayeredPresenter` 缓存（供 Keycast 等独立浮窗淡出后快速回收 DIB/DC）。
@@ -920,7 +921,7 @@ fn present_bgra_layered_fast_inner(
                 SourceConstantAlpha: alpha,
                 AlphaFormat: AC_SRC_ALPHA as u8,
             };
-            let _ = UpdateLayeredWindow(
+            UpdateLayeredWindow(
                 hwnd,
                 None,
                 Some(&pt_dst),
@@ -930,7 +931,8 @@ fn present_bgra_layered_fast_inner(
                 COLORREF(0),
                 Some(&blend),
                 ULW_ALPHA,
-            );
+            )
+            .map_err(|e| format!("UpdateLayeredWindow(fast) failed: {e}"))?;
             if cfg!(test) {
                 if IsWindowVisible(hwnd).as_bool() {
                     let _ = ShowWindow(hwnd, SW_HIDE);
