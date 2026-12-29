@@ -54,6 +54,10 @@ use crate::native_win::{
 };
 use crate::overlay_i18n::OverlayI18n;
 use crate::render::d2d::{TextAlign, TextParaAlign, TextWeight, rect_f, rounded_rect};
+use crate::studio_ocr::glass_tooltip::{
+    draw_glass_tooltip_bubble, measure_glass_tooltip, measure_glass_tooltip_global,
+    measure_themed_text_width_global,
+};
 use crate::theme_sync::OverlayThemeHub;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -300,6 +304,9 @@ pub(crate) fn draw_pin_floating_bar_scene_d2d(
             gfx,
             rt,
             palette,
+            style,
+            material,
+            transparency_enabled,
             bw,
             bh,
             bar_local_top,
@@ -567,13 +574,15 @@ pub(crate) fn build_floating_bar_items(
 
     let mut raw_items: Vec<(FloatingBarItemLayout, f32)> = Vec::new();
     let measure_pill = |txt: &str, min_dip: f32| -> f32 {
-        let chars_w = txt
-            .chars()
-            .map(|c| if c.is_ascii() { 7.4 } else { 12.6 })
-            .sum::<f32>()
-            * scale
-            + 16.0 * scale;
-        chars_w.max(min_dip * scale).round()
+        let measured = measure_themed_text_width_global(
+            txt,
+            12.0 * scale,
+            TextWeight::Medium,
+            None,
+            true,
+            true,
+        );
+        (measured + 16.0 * scale).max(min_dip * scale).round()
     };
 
     let push_icon = |list: &mut Vec<(FloatingBarItemLayout, f32)>,
@@ -1049,6 +1058,9 @@ fn draw_floating_bar_tooltip(
     gfx: &crate::render::d2d::SharedGraphics,
     rt: &windows::Win32::Graphics::Direct2D::ID2D1RenderTarget,
     palette: &t3k_graphics::ThemePalette,
+    style: t3k_graphics::FloatingOverlayStyle,
+    material: t3k_graphics::SurfaceMaterial,
+    transparency_enabled: bool,
     bw: f32,
     bh: f32,
     bar_local_top: f32,
@@ -1061,39 +1073,29 @@ fn draw_floating_bar_tooltip(
     if tip.is_empty() || tooltip_h <= 0 {
         return;
     }
-    let tip_w = ((tip.chars().count() as f32) * 8.5 * ui_scale + 20.0 * ui_scale)
-        .clamp(76.0 * ui_scale, bw);
+    let metrics = measure_glass_tooltip(gfx, tip, ui_scale, true);
+    let tip_w = metrics.total_w.min((bw - 4.0).max(48.0 * ui_scale));
+    let tip_h = (tooltip_h as f32).max(metrics.total_h);
     let btn_cx = (btn_rc.left + btn_rc.right) * 0.5;
     let tip_x = (btn_cx - tip_w * 0.5).clamp(2.0, (bw - tip_w - 2.0).max(2.0));
     let tip_y = if tip_at_top {
-        0.0
+        (bar_local_top - tip_h - (5.0 * ui_scale).round()).max(1.0)
     } else {
-        bar_local_top + bh + 3.0
+        bar_local_top + bh + (5.0 * ui_scale).round()
     };
-    let tip_rc = RectF::new(tip_x, tip_y, tip_x + tip_w, tip_y + tooltip_h as f32);
-    if let Ok(br) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(palette.panel_bg), None) }
-        && let Ok(bd) =
-            unsafe { rt.CreateSolidColorBrush(&color_to_d2d(palette.panel_border), None) }
-    {
-        let rr = rounded_rect(
-            rect_f(tip_rc.left, tip_rc.top, tip_rc.right, tip_rc.bottom),
-            6.0 * ui_scale,
-        );
-        unsafe {
-            rt.FillRoundedRectangle(&rr, &br);
-            rt.DrawRoundedRectangle(&rr, &bd, 1.0, None);
-        }
-    }
-    draw_themed_text_d2d(
+    let tip_rc = RectF::new(tip_x, tip_y, tip_x + tip_w, tip_y + tip_h);
+    draw_glass_tooltip_bubble(
         gfx,
         rt,
-        tip,
         tip_rc,
-        palette.primary_text,
-        12.0,
-        TextWeight::Medium,
-        TextAlign::Center,
-        TextParaAlign::Center,
+        tip,
+        ui_scale,
+        palette,
+        style,
+        material,
+        transparency_enabled,
+        None,
+        true,
     );
 }
 
@@ -1125,27 +1127,56 @@ pub fn sync_pin_floating_bar(inst: &mut PinHostInstance) -> Result<(), String> {
         .floating_bar
         .hover_index
         .filter(|&i| items.get(i).is_some_and(|it| !it.tooltip.is_empty()));
-    let tooltip_h = if hover_idx.is_some() {
-        (24.0 * ui_scale).round() as i32
+
+    // 1:1 对齐 main:PinFloatingBarWindow.cpp：
+    // 独立按真实 DirectWrite 测量 Tooltip 屏幕矩形（朝远离贴图方向展开、不按工具栏宽度截断、不溢出工作区），
+    // 再合并主面板与 Tooltip 包围盒并预留柔和阴影边距，确保弹出 Tooltip 时主面板像素坐标 100% 纹丝不动！
+    let tip_scr_rect = hover_idx.and_then(|hi| {
+        let item = items.get(hi)?;
+        if item.tooltip.is_empty() {
+            return None;
+        }
+        let metrics = measure_glass_tooltip_global(&item.tooltip, ui_scale, true);
+        let tip_gap = (6.0 * ui_scale).round() as i32;
+        let edge_pad = (4.0 * ui_scale).round() as i32;
+        let wa_l = work.left + edge_pad;
+        let wa_r = (work.right - edge_pad).max(wa_l + 64);
+        let wa_t = work.top + edge_pad;
+        let wa_b = (work.bottom - edge_pad).max(wa_t + 32);
+
+        let max_w = (wa_r - wa_l).max(64);
+        let tip_w = (metrics.total_w.ceil() as i32).min(max_w);
+        let tip_h = metrics.total_h.ceil() as i32;
+
+        let anchor_cx = bar_rect.left + ((item.rect.left + item.rect.right) * 0.5).round() as i32;
+        let tip_l = (anchor_cx - tip_w / 2).clamp(wa_l, (wa_r - tip_w).max(wa_l));
+
+        let prefer_above = bar_rect.bottom <= inst.rect.top;
+        let mut tip_t = if prefer_above {
+            bar_rect.top - tip_gap - tip_h
+        } else {
+            bar_rect.bottom + tip_gap
+        };
+        if prefer_above && tip_t < wa_t {
+            tip_t = bar_rect.bottom + tip_gap;
+        } else if !prefer_above && tip_t + tip_h > wa_b && bar_rect.top - tip_gap - tip_h >= wa_t {
+            tip_t = bar_rect.top - tip_gap - tip_h;
+        }
+        tip_t = tip_t.clamp(wa_t, (wa_b - tip_h).max(wa_t));
+        Some(RectI::from_xywh(tip_l, tip_t, tip_w, tip_h))
+    });
+
+    let shadow_pad = if tip_scr_rect.is_some() {
+        (10.0 * ui_scale).ceil() as i32
     } else {
         0
     };
-    let win_rect = if hover_idx.is_some() {
-        if bar_rect.top - tooltip_h - 4 >= work.top + 4 {
-            RectI::new(
-                bar_rect.left,
-                bar_rect.top - tooltip_h - 4,
-                bar_rect.right,
-                bar_rect.bottom,
-            )
-        } else {
-            RectI::new(
-                bar_rect.left,
-                bar_rect.top,
-                bar_rect.right,
-                bar_rect.bottom + tooltip_h + 4,
-            )
-        }
+    let win_rect = if let Some(tr) = tip_scr_rect {
+        let u_l = bar_rect.left.min(tr.left) - shadow_pad;
+        let u_t = bar_rect.top.min(tr.top) - shadow_pad;
+        let u_r = bar_rect.right.max(tr.right) + shadow_pad;
+        let u_b = bar_rect.bottom.max(tr.bottom) + shadow_pad;
+        RectI::new(u_l, u_t, u_r, u_b)
     } else {
         bar_rect
     };
@@ -1167,12 +1198,20 @@ pub fn sync_pin_floating_bar(inst: &mut PinHostInstance) -> Result<(), String> {
 
     let snap = OverlayThemeHub::global().snapshot();
     let bq = make_backdrop_query(bar_rect, &snap);
+    let bar_local_left = (bar_rect.left - win_rect.left) as f32;
     let bar_local_top = (bar_rect.top - win_rect.top) as f32;
-    let tip_at_top = bar_rect.top > win_rect.top;
+    let tip_local_rect = tip_scr_rect.map(|tr| {
+        RectF::new(
+            (tr.left - win_rect.left) as f32,
+            (tr.top - win_rect.top) as f32,
+            (tr.right - win_rect.left) as f32,
+            (tr.bottom - win_rect.top) as f32,
+        )
+    });
     let material = crate::theme_sync::to_graphics_material(snap.surface_material);
     let transparency_enabled = snap.capabilities.transparency_enabled;
 
-    present_layered_glass_d2d_window(
+    let res = present_layered_glass_d2d_window(
         &format!("pin_bar_{}", inst.pin_id),
         hwnd,
         win_rect,
@@ -1183,7 +1222,7 @@ pub fn sync_pin_floating_bar(inst: &mut PinHostInstance) -> Result<(), String> {
         |gfx, rt, palette, style, bg_ctx| {
             let bw = bar_w as f32;
             let bh = bar_h as f32;
-            if tooltip_h == 0 && bar_local_top <= 0.5 {
+            if tip_local_rect.is_none() && bar_local_left <= 0.5 && bar_local_top <= 0.5 {
                 draw_themed_card_with_backdrop_d2d(
                     rt,
                     bw,
@@ -1194,7 +1233,12 @@ pub fn sync_pin_floating_bar(inst: &mut PinHostInstance) -> Result<(), String> {
                     bg_ctx,
                 );
             } else {
-                let card_rect = RectF::new(0.0, bar_local_top, bw, bar_local_top + bh);
+                let card_rect = RectF::new(
+                    bar_local_left,
+                    bar_local_top,
+                    bar_local_left + bw,
+                    bar_local_top + bh,
+                );
                 t3k_graphics::draw_glass_panel(
                     rt,
                     card_rect,
@@ -1214,7 +1258,7 @@ pub fn sync_pin_floating_bar(inst: &mut PinHostInstance) -> Result<(), String> {
 
             for (idx, it) in items.iter().enumerate() {
                 if matches!(it.cmd, FloatingBarCmd::Divider) {
-                    let sx = (it.rect.left + it.rect.right) * 0.5;
+                    let sx = bar_local_left + (it.rect.left + it.rect.right) * 0.5;
                     draw_separator(
                         rt,
                         sx,
@@ -1226,9 +1270,9 @@ pub fn sync_pin_floating_bar(inst: &mut PinHostInstance) -> Result<(), String> {
                     continue;
                 }
                 let shifted = RectF::new(
-                    it.rect.left,
+                    it.rect.left + bar_local_left,
                     it.rect.top + bar_local_top,
-                    it.rect.right,
+                    it.rect.right + bar_local_left,
                     it.rect.bottom + bar_local_top,
                 );
                 let is_hov = hover_idx == Some(idx);
@@ -1272,14 +1316,19 @@ pub fn sync_pin_floating_bar(inst: &mut PinHostInstance) -> Result<(), String> {
                             rt.FillEllipse(&ell, &br);
                         }
                     }
-                    let txt_rc = RectF::new(shifted.left + 16.0 * ui_scale, shifted.top, shifted.right - 4.0, shifted.bottom);
+                    let txt_rc = RectF::new(
+                        shifted.left + 16.0 * ui_scale,
+                        shifted.top,
+                        shifted.right - 4.0 * ui_scale,
+                        shifted.bottom,
+                    );
                     draw_themed_text_d2d(
                         gfx,
                         rt,
                         &it.label,
                         txt_rc,
                         fg,
-                        12.0,
+                        12.0 * ui_scale,
                         TextWeight::SemiBold,
                         TextAlign::Center,
                         TextParaAlign::Center,
@@ -1309,7 +1358,7 @@ pub fn sync_pin_floating_bar(inst: &mut PinHostInstance) -> Result<(), String> {
                         &it.label,
                         lbl_rc,
                         fg,
-                        12.0,
+                        12.0 * ui_scale,
                         TextWeight::Medium,
                         TextAlign::Center,
                         TextParaAlign::Center,
@@ -1321,7 +1370,7 @@ pub fn sync_pin_floating_bar(inst: &mut PinHostInstance) -> Result<(), String> {
                         &it.label,
                         shifted,
                         fg,
-                        12.0,
+                        12.0 * ui_scale,
                         TextWeight::Medium,
                         TextAlign::Center,
                         TextParaAlign::Center,
@@ -1329,25 +1378,39 @@ pub fn sync_pin_floating_bar(inst: &mut PinHostInstance) -> Result<(), String> {
                 }
             }
 
-            if let Some(hi) = hover_idx
+            if let (Some(hi), Some(tip_rc)) = (hover_idx, tip_local_rect)
                 && let Some(item) = items.get(hi)
             {
-                draw_floating_bar_tooltip(
+                draw_glass_tooltip_bubble(
                     gfx,
                     rt,
-                    palette,
-                    bw,
-                    bh,
-                    bar_local_top,
-                    ui_scale,
-                    tooltip_h,
-                    tip_at_top,
-                    item.rect,
+                    tip_rc,
                     &item.tooltip,
+                    ui_scale,
+                    palette,
+                    style,
+                    material,
+                    transparency_enabled,
+                    None,
+                    true,
                 );
             }
         },
-    )
+    );
+
+    // 若贴图翻译条已展开且与常规悬浮工具栏屏幕矩形相交，立即重新避让翻译条，彻底消除两栏重叠重影
+    if inst.translate_bar.visible
+        && !inst.collapsed
+        && !inst.all_hidden
+        && inst.translate_bar.rect.width() > 0
+        && inst.translate_bar.rect.height() > 0
+        && (bar_rect.intersects(inst.translate_bar.rect)
+            || win_rect.intersects(inst.translate_bar.rect))
+    {
+        let _ = super::translate_bar::sync_pin_translate_bar_window_ex(inst, false);
+    }
+
+    res
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1384,17 +1447,17 @@ pub(crate) fn draw_pin_fold_peek_scene_d2d(
     if !note.trim().is_empty() {
         let badge_h = 20.0 * ui_scale;
         let badge_rc = RectF::new(
-            pad + 4.0,
-            pad + draw_h - badge_h - 4.0,
-            pad + draw_w - 4.0,
-            pad + draw_h - 4.0,
+            pad + 4.0 * ui_scale,
+            pad + draw_h - badge_h - 4.0 * ui_scale,
+            pad + draw_w - 4.0 * ui_scale,
+            pad + draw_h - 4.0 * ui_scale,
         );
         if let Ok(br) =
             unsafe { rt.CreateSolidColorBrush(&color_to_d2d(palette.panel_bg), None) }
         {
             let rr = rounded_rect(
                 rect_f(badge_rc.left, badge_rc.top, badge_rc.right, badge_rc.bottom),
-                5.0,
+                5.0 * ui_scale,
             );
             unsafe {
                 rt.FillRoundedRectangle(&rr, &br);
@@ -1406,7 +1469,7 @@ pub(crate) fn draw_pin_fold_peek_scene_d2d(
             note,
             badge_rc,
             palette.primary_text,
-            12.0,
+            12.0 * ui_scale,
             TextWeight::Medium,
             TextAlign::Center,
             TextParaAlign::Center,
@@ -1565,11 +1628,21 @@ unsafe extern "system" fn pin_floating_bar_wnd_proc(
                     if let Ok(reg) = pin_registry().try_lock()
                         && let Some(inst) = reg.instances.get(&pin_id)
                     {
+                        let bar_local_left =
+                            (inst.floating_bar.anchor_rect.left - inst.floating_bar.win_rect.left)
+                                as f32;
                         let bar_local_top =
                             (inst.floating_bar.anchor_rect.top - inst.floating_bar.win_rect.top)
                                 as f32;
                         let (items, _, _) = build_floating_bar_items(inst, ui_scale, rtl);
-                        if hit_test_floating_bar_items(&items, bar_local_top, x, y).is_some() {
+                        if hit_test_floating_bar_items(
+                            &items,
+                            bar_local_top,
+                            x - bar_local_left,
+                            y,
+                        )
+                        .is_some()
+                        {
                             cur_id = IDC_HAND;
                         }
                     }
@@ -1603,10 +1676,14 @@ unsafe extern "system" fn pin_floating_bar_wnd_proc(
                 let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
                 if let Some(inst) = reg.instances.get_mut(&pin_id) {
                     inst.floating_bar.hover_outside_since_ms = 0;
+                    let bar_local_left =
+                        (inst.floating_bar.anchor_rect.left - inst.floating_bar.win_rect.left)
+                            as f32;
                     let bar_local_top =
                         (inst.floating_bar.anchor_rect.top - inst.floating_bar.win_rect.top) as f32;
                     let (items, _, _) = build_floating_bar_items(inst, ui_scale, rtl);
-                    let hit = hit_test_floating_bar_items(&items, bar_local_top, x, y);
+                    let hit =
+                        hit_test_floating_bar_items(&items, bar_local_top, x - bar_local_left, y);
                     if inst.floating_bar.hover_index != hit {
                         inst.floating_bar.hover_index = hit;
                         let _ = sync_pin_floating_bar(inst);
@@ -1640,11 +1717,14 @@ unsafe extern "system" fn pin_floating_bar_wnd_proc(
                 let hit = {
                     let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
                     reg.instances.get(&pin_id).and_then(|inst| {
+                        let bar_local_left =
+                            (inst.floating_bar.anchor_rect.left - inst.floating_bar.win_rect.left)
+                                as f32;
                         let bar_local_top =
                             (inst.floating_bar.anchor_rect.top - inst.floating_bar.win_rect.top)
                                 as f32;
                         let (items, _, _) = build_floating_bar_items(inst, ui_scale, rtl);
-                        hit_test_floating_bar_items(&items, bar_local_top, x, y)
+                        hit_test_floating_bar_items(&items, bar_local_top, x - bar_local_left, y)
                     })
                 };
                 if let Ok(mut pm) = floating_pressed_map().lock() {
@@ -1677,14 +1757,22 @@ unsafe extern "system" fn pin_floating_bar_wnd_proc(
                 let matched = {
                     let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
                     reg.instances.get(&pin_id).and_then(|inst| {
+                        let bar_local_left =
+                            (inst.floating_bar.anchor_rect.left - inst.floating_bar.win_rect.left)
+                                as f32;
                         let bar_local_top =
                             (inst.floating_bar.anchor_rect.top - inst.floating_bar.win_rect.top)
                                 as f32;
                         let (items, _, _) = build_floating_bar_items(inst, ui_scale, rtl);
-                        let hit = hit_test_floating_bar_items(&items, bar_local_top, x, y)?;
+                        let hit = hit_test_floating_bar_items(
+                            &items,
+                            bar_local_top,
+                            x - bar_local_left,
+                            y,
+                        )?;
                         if hit == pressed_idx {
                             let it = items.get(hit)?;
-                            let anchor_x = inst.floating_bar.win_rect.left
+                            let anchor_x = inst.floating_bar.anchor_rect.left
                                 + ((it.rect.left + it.rect.right) * 0.5).round() as i32;
                             let anchor_y = inst.floating_bar.anchor_rect.bottom;
                             Some((it.cmd, (anchor_x, anchor_y)))

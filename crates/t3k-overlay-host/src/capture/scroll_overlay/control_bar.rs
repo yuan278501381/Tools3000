@@ -37,6 +37,9 @@ use crate::native_win::{
 };
 use crate::overlay_i18n::OverlayI18n;
 use crate::render::d2d::{SharedGraphics, TextAlign, TextParaAlign, TextWeight, rect_f, rounded_rect};
+use crate::studio_ocr::glass_tooltip::{
+    draw_glass_tooltip_bubble, measure_glass_tooltip_global, measure_themed_text_width_global,
+};
 use crate::theme_sync::OverlayThemeHub;
 
 use super::{
@@ -185,10 +188,25 @@ pub fn build_control_bar_layout(
     let dot_r = 3.5 * s;
     let dot_gap = 5.0 * s;
 
-    let metrics_chars = metrics_text.chars().count().max(9) as f32;
-    let mut metrics_w = (metrics_chars * 7.2 * s + 6.0 * s).clamp(74.0 * s, 108.0 * s);
+    let measured_metrics_w = measure_themed_text_width_global(
+        metrics_text,
+        12.0 * s,
+        TextWeight::SemiBold,
+        Some("Consolas"),
+        false,
+        true,
+    );
+    let mut metrics_w = (measured_metrics_w + 6.0 * s).clamp(74.0 * s, 128.0 * s);
     let dir_lbl = short_direction_label(mode);
-    let dir_text_w = (dir_lbl.chars().count() as f32 * 10.0 * s).clamp(24.0 * s, 60.0 * s);
+    let measured_dir_w = measure_themed_text_width_global(
+        &dir_lbl,
+        12.0 * s,
+        TextWeight::SemiBold,
+        None,
+        true,
+        true,
+    );
+    let dir_text_w = measured_dir_w.clamp(24.0 * s, 72.0 * s);
 
     let mut sep_gap = 6.0 * s;
     let mut btn_gap = 3.0 * s;
@@ -693,7 +711,7 @@ pub fn draw_scroll_control_bar_scene_d2d(
         metrics_text,
         RectF::new(dot_cx + 7.0 * s, st_rc.top, st_rc.right, st_rc.bottom),
         palette.primary_text,
-        12.0,
+        12.0 * s,
         TextWeight::SemiBold,
         TextAlign::Leading,
         TextParaAlign::Center,
@@ -796,7 +814,7 @@ pub fn draw_scroll_control_bar_scene_d2d(
                         &layout.dir_label,
                         RectF::new(rc.left + 21.0 * s, rc.top, rc.right - 13.0 * s, rc.bottom),
                         fg_col,
-                        12.0,
+                        12.0 * s,
                         TextWeight::SemiBold,
                         TextAlign::Leading,
                         TextParaAlign::Center,
@@ -1207,7 +1225,7 @@ pub fn render_popover_window(ov: &mut ScrollCaptureOverlay) -> Result<(), String
                     &item.label,
                     RectF::new(text_l, rc.top, text_r, rc.bottom),
                     fg,
-                    12.2,
+                    12.2 * s,
                     TextWeight::SemiBold,
                     TextAlign::Leading,
                     TextParaAlign::Center,
@@ -1219,7 +1237,7 @@ pub fn render_popover_window(ov: &mut ScrollCaptureOverlay) -> Result<(), String
                         &item.hint,
                         RectF::new(text_l + 48.0 * s, rc.top, text_r, rc.bottom),
                         palette.muted_text,
-                        11.8,
+                        11.8 * s,
                         TextWeight::Medium,
                         TextAlign::Trailing,
                         TextParaAlign::Center,
@@ -1269,10 +1287,15 @@ fn render_tooltip_window(ov: &mut ScrollCaptureOverlay) -> Result<(), String> {
             ScrollRuntimeState::HoldAtBottom => {
                 i18n.tr("已触底驻留 · 可手滚补截", "Reached end · Wheel ready")
             }
-            _ => i18n.tr("手动就绪 · 滚轮或方向键平移", "Manual ready · Scroll freely"),
+            _ => i18n.tr("手动就绪 · 滚轮或方向键平移", "Manual ready · Scroll or pan freely"),
         };
+        let frames_str = i18n.tr_fmt(
+            "{0} 帧",
+            "{0} f",
+            &[&ov.stitched_frames.max(1).to_string()],
+        );
         let (cw, ch) = ov.effective_cropped_output_dimensions();
-        format!("{st_txt} · {} · {cw} × {ch} px", ov.stitched_frames.max(1))
+        format!("{st_txt} · {frames_str} · {cw} × {ch} px")
     } else {
         String::new()
     };
@@ -1289,23 +1312,40 @@ fn render_tooltip_window(ov: &mut ScrollCaptureOverlay) -> Result<(), String> {
         ov.control_layout.grip_rect
     };
     let ctrl = ov.control_bar_rect;
-    let tw = ((tip_text.chars().count() as f32 * 10.5 * s + 24.0 * s).clamp(96.0 * s, 320.0 * s)).ceil() as i32;
-    let th = (28.0 * s).round() as i32;
     let work = super::auto_scroll::query_work_area_for_rect(ov.capture_frame_rect);
+
+    // 1:1 对齐 main：使用真实 DirectWrite 精确度量微晶玻璃 Tooltip 与快捷键键帽，并外扩阴影留白防裁切
+    let metrics = measure_glass_tooltip_global(&tip_text, s, true);
+    let max_tip_w = (work.width() - (24.0 * s).round() as i32).max((180.0 * s).round() as i32);
+    let tw = (metrics.total_w.ceil() as i32).clamp((64.0 * s).round() as i32, max_tip_w);
+    let th = (metrics.total_h.ceil() as i32).max((26.0 * s).round() as i32);
+
+    let margin = (8.0 * s).round() as i32;
+    let gap = (6.0 * s).round() as i32;
     let ax = ctrl.left + ((anchor.left + anchor.right) * 0.5).round() as i32;
-    let tx = (ax - tw / 2).clamp(work.left + 8, (work.right - tw - 8).max(work.left + 8));
-    let mut ty = ctrl.top - th - (6.0 * s).round() as i32;
-    if ty < work.top + 8 {
-        ty = ctrl.bottom + (6.0 * s).round() as i32;
+    let tx = (ax - tw / 2).clamp(work.left + margin, (work.right - tw - margin).max(work.left + margin));
+    let mut ty = ctrl.top - th - gap;
+    if ty < work.top + margin {
+        ty = ctrl.bottom + gap;
     }
     if ty + th > ctrl.top && ty < ctrl.bottom {
         hide_tooltip(ov);
         return Ok(());
     }
-    let rect = RectI::from_xywh(tx, ty, tw, th);
+    let panel_rect = RectI::from_xywh(tx, ty, tw, th);
+    let sh_x = (10.0 * s).ceil() as i32;
+    let sh_top = (8.0 * s).ceil() as i32;
+    let sh_bot = (12.0 * s).ceil() as i32;
+    let win_rect = RectI::new(
+        panel_rect.left - sh_x,
+        panel_rect.top - sh_top,
+        panel_rect.right + sh_x,
+        panel_rect.bottom + sh_bot,
+    );
+
     ov.tooltip_visible = true;
     ov.tooltip_text = tip_text.clone();
-    ov.tooltip_rect = rect;
+    ov.tooltip_rect = panel_rect;
 
     let hwnd = ensure_layered_popup_window(
         &mut ov.tooltip_hwnd_raw,
@@ -1313,7 +1353,7 @@ fn render_tooltip_window(ov: &mut ScrollCaptureOverlay) -> Result<(), String> {
         "Tools3000 Scroll Tooltip",
         Some(scroll_tooltip_wnd_proc),
         IDC_ARROW,
-        rect,
+        win_rect,
         true,
         true,
         true,
@@ -1321,27 +1361,37 @@ fn render_tooltip_window(ov: &mut ScrollCaptureOverlay) -> Result<(), String> {
     )?;
     apply_display_affinity(hwnd, true);
     let snap = OverlayThemeHub::global().snapshot();
-    let bq = make_backdrop_query(rect, &snap);
+    let material = crate::theme_sync::to_graphics_material(snap.surface_material);
+    let transparency_enabled = snap.capabilities.transparency_enabled;
+    let bq = make_backdrop_query(panel_rect, &snap);
+    let local_tip_rc = RectF::new(
+        sh_x as f32,
+        sh_top as f32,
+        (sh_x + tw) as f32,
+        (sh_top + th) as f32,
+    );
+
     present_layered_glass_d2d_window(
         "scroll_tooltip",
         hwnd,
-        rect,
-        8,
-        246,
+        win_rect,
+        (8.0 * s).round() as i32,
+        255,
         true,
         Some(&bq),
         |gfx, rt, palette, style, bg_ctx| {
-            draw_themed_card_with_backdrop_d2d(rt, tw as f32, th as f32, 8.0 * s, palette, style, bg_ctx);
-            draw_themed_text_d2d(
+            draw_glass_tooltip_bubble(
                 gfx,
                 rt,
+                local_tip_rc,
                 &tip_text,
-                RectF::new(8.0 * s, 2.0, (tw as f32) - 8.0 * s, (th as f32) - 2.0),
-                palette.primary_text,
-                11.8,
-                TextWeight::Medium,
-                TextAlign::Center,
-                TextParaAlign::Center,
+                s,
+                palette,
+                style,
+                material,
+                transparency_enabled,
+                bg_ctx,
+                true,
             );
         },
     )

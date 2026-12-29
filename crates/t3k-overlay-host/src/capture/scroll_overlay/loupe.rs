@@ -562,7 +562,7 @@ fn draw_scroll_loupe_scene_d2d_ex(
             footer_rc.bottom,
         ),
         palette.primary_text,
-        11.8,
+        11.8 * s,
         TextWeight::SemiBold,
         TextAlign::Leading,
         TextParaAlign::Center,
@@ -589,7 +589,7 @@ fn draw_scroll_loupe_scene_d2d_ex(
             } else {
                 palette.muted_text
             },
-            11.8,
+            11.8 * s,
             TextWeight::Medium,
             TextAlign::Trailing,
             TextParaAlign::Center,

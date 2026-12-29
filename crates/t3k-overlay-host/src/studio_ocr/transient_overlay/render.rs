@@ -5,7 +5,7 @@ use t3k_ocr::policy::geometry::TransientClosePolicy;
 use t3k_ocr::types::{OcrQrResult, OcrResult, PixelRect};
 use t3k_ocr::ui::transient_overlay::TransientOverlayMode;
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D_RECT_F, D2D_SIZE_F, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_OPEN,
+    D2D_SIZE_F, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_OPEN,
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_LARGE, D2D1_ELLIPSE, D2D1_SWEEP_DIRECTION_CLOCKWISE,
@@ -20,6 +20,10 @@ use crate::overlay_i18n::OverlayI18n;
 use crate::render::d2d::{
     SharedGraphics, TextAlign, TextParaAlign, TextWeight, rect_f, rounded_rect,
 };
+use crate::studio_ocr::glass_tooltip::{
+    draw_glass_tooltip_bubble, measure_glass_tooltip, measure_themed_text_width_px,
+};
+use crate::theme_sync::{OverlayThemeHub, to_graphics_material};
 
 pub(super) const BASE_SHADOW_PAD_DIP: f32 = 10.0;
 pub(super) const BASE_BAR_HEIGHT_DIP: f32 = 34.0;
@@ -510,8 +514,16 @@ pub(crate) fn draw_transient_overlay_scene_d2d(
         if scene.peeking_original {
             let peek_lbl = i18n.tr("透视原图 · 松开回译图", "Original (Release to return)");
             let badge_h = 24.0 * s;
-            let char_w = if is_zh_ui(i18n) { 11.5 } else { 7.4 };
-            let badge_w = (peek_lbl.chars().count() as f32 * char_w * s + 22.0 * s)
+            let measured_w = measure_themed_text_width_px(
+                gfx,
+                &peek_lbl,
+                11.8 * s,
+                TextWeight::Medium,
+                None,
+                true,
+                false,
+            );
+            let badge_w = (measured_w + 22.0 * s)
                 .min((scene.image_rect.width() - 16.0 * s).max(60.0 * s));
             let brc = RectF::new(
                 scene.image_rect.left + 8.0 * s,
@@ -550,7 +562,16 @@ pub(crate) fn draw_transient_overlay_scene_d2d(
             } else {
                 scene.notice_text.to_string()
             };
-            let pill_w = (msg.chars().count() as f32 * 11.0 * s + 44.0 * s)
+            let measured_w = measure_themed_text_width_px(
+                gfx,
+                &msg,
+                11.8 * s,
+                TextWeight::Medium,
+                None,
+                true,
+                false,
+            );
+            let pill_w = (measured_w + (if scene.busy { 44.0 } else { 28.0 }) * s)
                 .clamp(140.0 * s, (scene.image_rect.width() - 12.0 * s).max(140.0 * s));
             let pill_h = 32.0 * s;
             let pcx = (scene.image_rect.left + scene.image_rect.right) * 0.5;
@@ -738,55 +759,42 @@ pub(crate) fn draw_transient_overlay_scene_d2d(
             && let Some(hov_btn) = scene.bar_buttons.get(hov_idx)
             && !hov_btn.tooltip.is_empty()
         {
+            // 1:1 对齐 main:TransientResultOverlay.cpp：
+            // 真实 DirectWrite 度量 + 微晶玻璃气泡 + 快捷键键帽胶囊分离 + 零遮挡防裁切定位
             let max_tip_w = (scene.width - pad).max(80.0 * s);
-            let char_w = if is_zh_ui(i18n) { 11.0 } else { 7.2 };
-            let tip_pad_x = 9.0 * s;
-            let tip_h = 24.0 * s;
-            let tip_w = (hov_btn.tooltip.chars().count() as f32 * char_w * s + tip_pad_x * 2.0)
-                .min(max_tip_w);
+            let metrics = measure_glass_tooltip(gfx, &hov_btn.tooltip, s, false);
+            let tip_w = metrics.total_w.min(max_tip_w);
+            let tip_h = metrics.total_h;
             let btn_cx = (hov_btn.rect.left + hov_btn.rect.right) * 0.5;
             let tip_left = (btn_cx - tip_w * 0.5)
                 .clamp(pad * 0.5, (scene.width - tip_w - pad * 0.5).max(pad * 0.5));
-            let tip_top = if scene.bar_on_top {
-                scene.bar_rect.bottom + 5.0 * s
+            let gap = 5.0 * s;
+            let mut tip_top = if scene.bar_on_top {
+                scene.bar_rect.bottom + gap
             } else {
-                (scene.bar_rect.top - tip_h - 5.0 * s).max(2.0)
+                scene.bar_rect.top - tip_h - gap
             };
+            if tip_top < 2.0 * s {
+                tip_top = (scene.bar_rect.bottom + gap)
+                    .min((scene.height - tip_h - 2.0 * s).max(2.0 * s));
+            } else if tip_top + tip_h > scene.height - 2.0 * s {
+                tip_top = (scene.bar_rect.top - tip_h - gap).max(2.0 * s);
+            }
             let tip_rc = RectF::new(tip_left, tip_top, tip_left + tip_w, tip_top + tip_h);
-            let tip_d2d: D2D_RECT_F = rect_f(tip_rc.left, tip_rc.top, tip_rc.right, tip_rc.bottom);
-            if !palette.is_high_contrast
-                && let Ok(sh_br) = rt.CreateSolidColorBrush(&color_to_d2d(shadow_col), None)
-            {
-                let tsh = rect_f(
-                    tip_rc.left - 1.0 * s,
-                    tip_rc.top + 1.0 * s,
-                    tip_rc.right + 1.0 * s,
-                    tip_rc.bottom + 3.0 * s,
-                );
-                rt.FillRoundedRectangle(&rounded_rect(tsh, 7.0 * s), &sh_br);
-            }
-            if let Ok(bg_br) = rt.CreateSolidColorBrush(&color_to_d2d(bg_col), None) {
-                rt.FillRoundedRectangle(&rounded_rect(tip_d2d, 6.0 * s), &bg_br);
-            }
-            if let Ok(bd_br) = rt.CreateSolidColorBrush(&color_to_d2d(border_col), None) {
-                rt.DrawRoundedRectangle(&rounded_rect(tip_d2d, 6.0 * s), &bd_br, 1.0 * s, None);
-            }
-            draw_themed_text_with_options_d2d(
+            let hub = OverlayThemeHub::global();
+            let snap = hub.snapshot();
+            draw_glass_tooltip_bubble(
                 gfx,
                 rt,
+                tip_rc,
                 &hov_btn.tooltip,
-                RectF::new(
-                    tip_rc.left + tip_pad_x,
-                    tip_rc.top,
-                    tip_rc.right - tip_pad_x,
-                    tip_rc.bottom,
-                ),
-                palette.primary_text,
-                11.8 * s,
-                TextWeight::Medium,
-                TextAlign::Center,
-                TextParaAlign::Center,
-                &text_opts,
+                s,
+                palette,
+                hub.current_floating_style(),
+                to_graphics_material(snap.surface_material),
+                snap.capabilities.transparency_enabled,
+                None,
+                false,
             );
         }
     }

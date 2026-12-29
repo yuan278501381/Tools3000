@@ -1026,9 +1026,22 @@ pub(crate) fn draw_pin_main_window_scene_d2d(
         && w >= 72.0
         && h >= 44.0
     {
-        let pill_w = (hud.chars().count() as f32 * 8.0 + 18.0).clamp(54.0, w - 12.0);
-        let pill_h = 24.0;
-        let pill_rc = RectF::new(8.0, 8.0, 8.0 + pill_w, 8.0 + pill_h);
+        let hud_scale = crate::native_win::compute_effective_ui_scale(None).clamp(1.0, 2.5);
+        let font_px = 11.8 * hud_scale;
+        let measured_w = crate::studio_ocr::glass_tooltip::measure_themed_text_width_px(
+            gfx,
+            hud,
+            font_px,
+            TextWeight::SemiBold,
+            None,
+            true,
+            true,
+        );
+        let pad = 8.0 * hud_scale;
+        let pill_w = (measured_w + 18.0 * hud_scale)
+            .clamp(54.0 * hud_scale, (w - pad * 1.5).max(54.0));
+        let pill_h = (24.0 * hud_scale).min((h - pad * 1.5).max(20.0));
+        let pill_rc = RectF::new(pad, pad, pad + pill_w, pad + pill_h);
         if let Ok(bg) = unsafe {
             rt.CreateSolidColorBrush(
                 &color_to_d2d(ColorF::rgba(0.08, 0.09, 0.12, 0.82)),
@@ -1037,7 +1050,7 @@ pub(crate) fn draw_pin_main_window_scene_d2d(
         } {
             let rr = rounded_rect(
                 rect_f(pill_rc.left, pill_rc.top, pill_rc.right, pill_rc.bottom),
-                6.0,
+                6.0 * hud_scale,
             );
             unsafe {
                 rt.FillRoundedRectangle(&rr, &bg);
@@ -1049,7 +1062,7 @@ pub(crate) fn draw_pin_main_window_scene_d2d(
             hud,
             pill_rc,
             ColorF::WHITE,
-            11.8,
+            font_px,
             TextWeight::SemiBold,
             TextAlign::Center,
             TextParaAlign::Center,

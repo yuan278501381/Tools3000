@@ -29,6 +29,9 @@ use crate::native_win::{
 use crate::overlay_i18n::OverlayI18n;
 use crate::render::d2d::{SharedGraphics, TextAlign, TextParaAlign, TextWeight, rect_f, rounded_rect};
 use crate::render::svg_path::{IconCache, LucideIcon};
+use crate::studio_ocr::glass_tooltip::{
+    draw_glass_tooltip_bubble, measure_glass_tooltip, measure_themed_text_width_px,
+};
 use crate::theme_sync::{OverlayThemeHub, to_graphics_material};
 
 thread_local! {
@@ -509,11 +512,11 @@ pub fn draw_collage_editor_scene_d2d(
             RectF::new(
                 16.0 * s,
                 0.0,
-                (stage_layout.mode_start_x - 10.0 * s).max(110.0),
+                (stage_layout.mode_start_x - 10.0 * s).max(110.0 * s),
                 stage_layout.header_rect.bottom,
             ),
             palette.primary_text,
-            13.2,
+            14.0 * s,
             TextWeight::SemiBold,
             TextAlign::Leading,
             TextParaAlign::Center,
@@ -861,7 +864,7 @@ pub fn draw_collage_editor_scene_d2d(
             &zoom_txt,
             z_rc,
             palette.muted_text,
-            11.8,
+            12.0 * s,
             TextWeight::Medium,
             TextAlign::Center,
             TextParaAlign::Center,
@@ -992,7 +995,7 @@ pub fn draw_collage_editor_scene_d2d(
                 &btn.label,
                 btn.rect,
                 fg,
-                12.0,
+                12.0 * s,
                 if btn.primary || btn.active {
                     TextWeight::SemiBold
                 } else {
@@ -1005,7 +1008,16 @@ pub fn draw_collage_editor_scene_d2d(
 
         // 6. 底部短暂 Toast 反馈胶囊
         if now_epoch_ms() < editor.toast_until_ms && !editor.toast_text.is_empty() {
-            let tw = ((editor.toast_text.chars().count() as f32 * 11.0 * s) + 32.0 * s).clamp(140.0 * s, 380.0 * s);
+            let measured_tw = measure_themed_text_width_px(
+                gfx,
+                &editor.toast_text,
+                12.0 * s,
+                TextWeight::SemiBold,
+                None,
+                true,
+                true,
+            );
+            let tw = (measured_tw + 32.0 * s).clamp(140.0 * s, (w - 24.0 * s).max(140.0 * s));
             let th = 30.0 * s;
             let trc = RectF::new((w - tw) * 0.5, stage_layout.stage_rect.bottom - th - 14.0 * s, (w + tw) * 0.5, stage_layout.stage_rect.bottom - 14.0 * s);
             if let Ok(tbr) = rt.CreateSolidColorBrush(&color_to_d2d(palette.panel_bg), None) {
@@ -1020,13 +1032,101 @@ pub fn draw_collage_editor_scene_d2d(
                 &editor.toast_text,
                 trc,
                 palette.primary_text,
-                12.0,
+                12.0 * s,
                 TextWeight::SemiBold,
                 TextAlign::Center,
                 TextParaAlign::Center,
             );
         }
 
+        // 7. 顶栏 / 副栏 / 底栏按钮悬停微晶玻璃 Tooltip 与快捷键键帽（零遮挡、严防出界）
+        if editor.dragging_tile.is_none()
+            && editor.resizing_tile.is_none()
+            && editor.pressed_btn.is_none()
+            && let Some(hov_id) = editor.hover_btn
+            && let Some(hov_btn) = stage_layout.buttons.iter().find(|b| b.id == hov_id)
+        {
+            let tip = resolve_collage_btn_tooltip(hov_id, editor.maximized, i18n);
+            if !tip.is_empty() {
+                let metrics = measure_glass_tooltip(gfx, &tip, s, true);
+                let pad_edge = 10.0 * s;
+                let max_tip_w = (w - pad_edge * 2.0).max(80.0 * s);
+                let tip_w = metrics.total_w.min(max_tip_w);
+                let tip_h = metrics.total_h;
+                let anchor_cx = (hov_btn.rect.left + hov_btn.rect.right) * 0.5;
+                let tip_l = (anchor_cx - tip_w * 0.5)
+                    .clamp(pad_edge, (w - pad_edge - tip_w).max(pad_edge));
+                let is_footer_btn = hov_btn.rect.top >= stage_layout.footer_rect.top - 1.0;
+                let gap = 6.0 * s;
+                let mut tip_t = if is_footer_btn {
+                    hov_btn.rect.top - tip_h - gap
+                } else {
+                    hov_btn.rect.bottom + gap
+                };
+                if tip_t < pad_edge {
+                    tip_t = (hov_btn.rect.bottom + gap).min((h - pad_edge - tip_h).max(pad_edge));
+                } else if tip_t + tip_h > h - pad_edge {
+                    tip_t = (hov_btn.rect.top - tip_h - gap).max(pad_edge);
+                }
+                let tip_rc = RectF::new(tip_l, tip_t, tip_l + tip_w, tip_t + tip_h);
+                draw_glass_tooltip_bubble(
+                    gfx,
+                    rt,
+                    tip_rc,
+                    &tip,
+                    s,
+                    palette,
+                    floating_style,
+                    gp_style.material,
+                    snap.capabilities.transparency_enabled,
+                    None,
+                    true,
+                );
+            }
+        }
+
         rt.SetTransform(&prev_tf);
+    }
+}
+
+fn resolve_collage_btn_tooltip(
+    id: CollageBtnId,
+    maximized: bool,
+    i18n: &OverlayI18n,
+) -> String {
+    match id {
+        CollageBtnId::WinMin => i18n.tr("最小化", "Minimize"),
+        CollageBtnId::WinMax => {
+            if maximized {
+                i18n.tr("还原窗口", "Restore Window")
+            } else {
+                i18n.tr("最大化窗口", "Maximize Window")
+            }
+        }
+        CollageBtnId::WinClose => i18n.tr("关闭拼图工作台 (Esc)", "Close Collage (Esc)"),
+        CollageBtnId::ModeVertical => i18n.tr("纵向无缝长拼", "Vertical Strip"),
+        CollageBtnId::ModeHorizontal => i18n.tr("横向全景横拼", "Horizontal Strip"),
+        CollageBtnId::ModeGrid2 => i18n.tr("2 列自动网格", "2-Column Grid"),
+        CollageBtnId::ModeGrid3 => i18n.tr("3 列自动网格", "3-Column Grid"),
+        CollageBtnId::ModeGrid4 => i18n.tr("4 列自动网格", "4-Column Grid"),
+        CollageBtnId::ModeFreeform => i18n.tr("自由画布（可拖拽缩放与 8px 磁吸）", "Freeform Canvas (Drag & Snap)"),
+        CollageBtnId::ToggleUniform => i18n.tr("切换统一等宽 / 等高对齐", "Toggle Uniform Alignment"),
+        CollageBtnId::CycleGap => i18n.tr("循环切换图片间距", "Cycle Tile Spacing"),
+        CollageBtnId::CyclePad => i18n.tr("循环切换画布外边距", "Cycle Outer Padding"),
+        CollageBtnId::CycleRadius => i18n.tr("循环切换卡片圆角", "Cycle Corner Radius"),
+        CollageBtnId::ToggleShadow => i18n.tr("开关卡片立体投影", "Toggle Drop Shadow"),
+        CollageBtnId::BgSwatch(0) => i18n.tr("纯白画布背景", "White Background"),
+        CollageBtnId::BgSwatch(1) => i18n.tr("深黑画布背景", "Dark Background"),
+        CollageBtnId::BgSwatch(2) => i18n.tr("透明画布背景", "Transparent Background"),
+        CollageBtnId::BgSwatch(3) => i18n.tr("天青渐变背景", "Sky Gradient Background"),
+        CollageBtnId::BgSwatch(4) => i18n.tr("落日渐变背景", "Sunset Gradient Background"),
+        CollageBtnId::BgSwatch(_) => i18n.tr("翡翠渐变背景", "Emerald Gradient Background"),
+        CollageBtnId::AddCapture => i18n.tr("继续截取新区域加入拼图", "Capture another region into collage"),
+        CollageBtnId::PasteClip => i18n.tr("粘贴剪贴板图片 (Ctrl+V)", "Paste Clipboard Image (Ctrl+V)"),
+        CollageBtnId::PickImages => i18n.tr("从磁盘选择本地图片追加", "Pick local image files"),
+        CollageBtnId::EnterMarkup => i18n.tr("进入截图标注工具精修 (Ctrl+E)", "Open in Markup Editor (Ctrl+E)"),
+        CollageBtnId::Pin => i18n.tr("贴图置顶到桌面 (Ctrl+T)", "Pin to Desktop (Ctrl+T)"),
+        CollageBtnId::SaveAs => i18n.tr("另存为高清图片 (Ctrl+S)", "Save Image As (Ctrl+S)"),
+        CollageBtnId::CopyDone => i18n.tr("复制拼图并完成 (Ctrl+C / Enter)", "Copy & Done (Ctrl+C / Enter)"),
     }
 }
