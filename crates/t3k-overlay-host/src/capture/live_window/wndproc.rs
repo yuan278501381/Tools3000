@@ -41,11 +41,11 @@ use crate::capture::live_window::hover_menu::{HOVER_MENU_TIMER_ID, HoverMenuDeci
 use crate::capture::live_window::input_handler::{
     CaptureInteractionState, DoubleClickOutcome, KeyOutcome, MouseDownOutcome, RightClickOutcome,
     ToolbarExecResult, apply_async_refined_hierarchy, apply_toolbar_command_with_anchor,
-    cancel_or_finalize_capture_loss, current_selection_rect, handle_key_down_ex, handle_key_up,
-    handle_left_button_double_click, handle_left_button_down, handle_left_button_up,
-    handle_middle_button_up, handle_mouse_move_with_buttons, handle_mouse_wheel_with_mods,
-    handle_right_button_up, is_pointer_drag_active, is_vk_down, open_hover_menu_target,
-    sync_selected_element_from_preferences,
+    apply_user_pref_edit, cancel_or_finalize_capture_loss, current_selection_rect,
+    handle_key_down_ex, handle_key_up, handle_left_button_double_click, handle_left_button_down,
+    handle_left_button_up, handle_middle_button_up, handle_mouse_move_with_buttons,
+    handle_mouse_wheel_with_mods, handle_right_button_up, is_pointer_drag_active, is_vk_down,
+    open_hover_menu_target,
 };
 use crate::capture::live_window::live_preview::is_modal_system_dialog_active;
 use crate::capture::live_window::popover_customizer::is_customizer_dragging;
@@ -55,7 +55,10 @@ use crate::capture::live_window::popover_style::{
 use crate::capture::live_window::popovers::{
     SliderDragTarget, layout_active_popup_full, open_system_color_picker_ex,
 };
-use crate::capture::live_window::prefs_io::save_all_capture_prefs_from_overlay;
+use crate::capture::live_window::prefs_io::{
+    CapturePrefsFlushSnapshot, flush_capture_prefs_snapshot_async,
+    save_all_capture_prefs_from_overlay,
+};
 use crate::capture::live_window::screen_grab::{
     enumerate_monitor_topology, resolve_monitor_work_for_point,
 };
@@ -138,7 +141,7 @@ fn capture_mouse_move_visual_snap(
         && ov.scene.lifecycle == t3k_capture_grab::OverlayLifecycleState::Selecting;
     let tool_cursor_preview = matches!(
         ov.active_tool,
-        Some(MarkupTool::Magnifier | MarkupTool::Eraser)
+        Some(MarkupTool::Magnifier | MarkupTool::Eraser | MarkupTool::Number)
     ) || (matches!(
         ov.active_tool,
         Some(MarkupTool::Mosaic | MarkupTool::Blur | MarkupTool::Inpaint)
@@ -469,17 +472,18 @@ fn open_custom_color_for_channel(hwnd: HWND, kind: t3k_capture_markup::StylePopo
         g.preferences.has_custom_color = true;
         g.preferences.custom_color = chosen;
         if kind == t3k_capture_markup::StylePopoverType::None {
-            if g.active_tool == Some(MarkupTool::Magnifier) {
-                g.preferences.current_magnifier_color = chosen;
-            }
-            g.preferences.current_color = chosen;
-            g.preferences.commit_active_to_slots();
-            sync_selected_element_from_preferences(&mut g);
+            apply_user_pref_edit(&mut g, false, |p| {
+                if p.current_tool == MarkupTool::Magnifier {
+                    p.current_magnifier_color = chosen;
+                }
+                p.current_color = chosen;
+            });
         } else {
             apply_color_to_style_channel(&mut g, kind, chosen, true);
-            g.prefs_dirty = true;
         }
         let _ = save_all_capture_prefs_from_overlay(&g);
+        g.prefs_dirty = false;
+        g.prefs_dirty_since_ms = 0;
     }
     render_capture_overlay_frame();
     update_capture_cursor_now();
@@ -990,7 +994,14 @@ pub(super) unsafe extern "system" fn capture_overlay_wnd_proc(
                 });
                 let mut need_redraw = NEEDS_RENDER.load(Ordering::Acquire);
                 let mut text_caret_dirty: Option<RectI> = None;
+                let mut debounced_prefs_snap: Option<CapturePrefsFlushSnapshot> = None;
                 if let Ok(mut g) = CaptureOverlayMultiMonitor::global().lock() {
+                    // D-08：属性更改 150ms 防抖异步原子落盘（防异常退出丢配置且不阻塞渲染主循环）
+                    if g.prefs_dirty && now.saturating_sub(g.prefs_dirty_since_ms) >= 150 {
+                        g.prefs_dirty = false;
+                        g.prefs_dirty_since_ms = 0;
+                        debounced_prefs_snap = Some(CapturePrefsFlushSnapshot::capture_from(&g));
+                    }
                     if !g.loupe_toast_text.is_empty()
                         && g.loupe_toast_until_ms > 0
                         && now >= g.loupe_toast_until_ms
@@ -1054,6 +1065,9 @@ pub(super) unsafe extern "system" fn capture_overlay_wnd_proc(
                     } else if g.scene.active_popups.last_tooltip_rect.is_some() {
                         LAST_TOOLTIP_SYNC_PT.with(|c| c.set(None));
                     }
+                }
+                if let Some(snap) = debounced_prefs_snap {
+                    flush_capture_prefs_snapshot_async(snap);
                 }
                 if NEEDS_RENDER.load(Ordering::Acquire) {
                     flush_pending_capture_render();

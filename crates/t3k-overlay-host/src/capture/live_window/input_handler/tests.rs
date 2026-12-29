@@ -251,8 +251,9 @@ fn active_arrow_tool_selects_drags_existing_arrow_and_wheel_updates_document() {
     assert_eq!(moved.start_pt, PointI::new(230, 240));
     assert_eq!(moved.end_pt, PointI::new(450, 240));
 
-    // 撤销 1 次即恢复拖拽前起点，绝不每帧压入一条撤销栈
+    // 撤销 1 次即恢复拖拽前起点，绝不每帧压入一条撤销栈；Undo/Redo 均清空陈旧选中态（D-20）
     assert!(ov.undo_annotation());
+    assert_eq!(ov.selected_element_id, None);
     let undone = ov
         .document
         .elements()
@@ -261,8 +262,16 @@ fn active_arrow_tool_selects_drags_existing_arrow_and_wheel_updates_document() {
         .expect("arrow exists");
     assert_eq!(undone.start_pt, PointI::new(200, 220));
     assert!(ov.redo_annotation());
+    assert_eq!(ov.selected_element_id, None);
 
-    // 2) 端点拖拽
+    // 2) 重新单击选中箭头后拖拽端点（未选中态不暴露隐形控制柄）
+    assert_eq!(
+        handle_left_button_down(&mut ov, &mut st, (300, 240)),
+        MouseDownOutcome::Handled
+    );
+    handle_left_button_up(&mut ov, &mut st, (300, 240));
+    assert_eq!(ov.selected_element_id, Some(arrow_id));
+
     assert_eq!(
         handle_left_button_down(&mut ov, &mut st, (450, 240)),
         MouseDownOutcome::Handled
@@ -380,7 +389,7 @@ fn curved_arrow_control_point_toggle_curve_magnifier_eraser_and_inpaint_wheel_wo
     set_selection_rect(&mut ov, RectI::new(50, 50, 900, 700));
     let mut st = CaptureInteractionState::default();
 
-    // 1) 提交 CurvedArrow 时保留曲线中点控制点 (pen_points.len() == 3) 并可拖动 SelectionHandle::Top
+    // 1) 提交 CurvedArrow 时保留曲线中点控制点 (pen_points.len() == 3) 并可拖动 SelectionHandle::MidpointBend
     ov.select_markup_tool(MarkupTool::CurvedArrow);
     let _ = handle_left_button_down(&mut ov, &mut st, (150, 200));
     handle_mouse_move(&mut ov, &mut st, (350, 200));
@@ -388,15 +397,16 @@ fn curved_arrow_control_point_toggle_curve_magnifier_eraser_and_inpaint_wheel_wo
     assert_eq!(ov.document.len(), 1);
     let curved = ov.document.elements()[0].clone();
     assert_eq!(curved.pen_points.len(), 3);
-    let ctrl_pt = curved.pen_points[1];
+    let mid_pt = t3k_capture_markup::compute_arrow_or_line_curve_handle(&curved);
     assert_eq!(
-        handle_left_button_down(&mut ov, &mut st, (ctrl_pt.x, ctrl_pt.y)),
+        handle_left_button_down(&mut ov, &mut st, (mid_pt.x, mid_pt.y)),
         MouseDownOutcome::Handled
     );
-    assert_eq!(st.dragging_element_handle, Some(SelectionHandle::Top));
-    handle_mouse_move(&mut ov, &mut st, (ctrl_pt.x, ctrl_pt.y - 30));
-    handle_left_button_up(&mut ov, &mut st, (ctrl_pt.x, ctrl_pt.y - 30));
-    assert_eq!(ov.document.elements()[0].pen_points[1].y, ctrl_pt.y - 30);
+    assert_eq!(st.dragging_element_handle, Some(SelectionHandle::MidpointBend));
+    let before_ctrl_y = curved.pen_points[1].y;
+    handle_mouse_move(&mut ov, &mut st, (mid_pt.x, mid_pt.y - 30));
+    handle_left_button_up(&mut ov, &mut st, (mid_pt.x, mid_pt.y - 30));
+    assert!(ov.document.elements()[0].pen_points[1].y < before_ctrl_y);
 
     // 2) Pen 下 ToggleCurveMode 仅切换 current_smooth_curve，不强切为 CurvedArrow；异工具切换清选中
     ov.select_markup_tool(MarkupTool::Pen);

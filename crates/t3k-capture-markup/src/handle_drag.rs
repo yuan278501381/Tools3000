@@ -22,7 +22,8 @@ use crate::geometry::{
     compute_anchored_rotated_resize, normalize_angle_deg, rotate_vec_2d,
 };
 use crate::hit_test::{
-    compute_arrow_or_line_curve_handle, element_selection_box, is_endpoint_handle_tool,
+    compute_arrow_or_line_curve_handle, compute_number_scale_handle_pt, element_selection_box,
+    is_endpoint_handle_tool,
 };
 use crate::rasterizer::resolve_cubic_ribbon_points;
 use crate::types::{ArrowStyle, MarkupElement, MarkupTool, PointI};
@@ -680,7 +681,7 @@ pub fn apply_element_drag_handle_with_options(
         return out;
     }
 
-    // 5. 序号气泡（引出箭头拖拽 + 半径倍率缩放）
+    // 5. 序号气泡（引出箭头拖拽 + 外环径向单缩放柄缩放，兼容右上/左上镜像）
     if elem.tool == MarkupTool::Number {
         if elem.has_leader_arrow {
             match handle {
@@ -695,11 +696,27 @@ pub fn apply_element_drag_handle_with_options(
                 _ => {}
             }
         }
+        if handle == SelectionHandle::RightTop {
+            let orig_h = compute_number_scale_handle_pt(elem);
+            let vx = (orig_h.x - elem.start_pt.x) as f32;
+            let vy = (orig_h.y - elem.start_pt.y) as f32;
+            let orig_dist = vx.hypot(vy).max(1.0);
+            let proj_delta = (dx as f32 * vx + dy as f32 * vy) / orig_dist;
+            let cur_scale = if out.number_size_scale > 0.0 {
+                out.number_size_scale
+            } else {
+                out.effective_number_scale()
+            };
+            let eff_dpi = out.dpi_scale.clamp(1.0, 4.0);
+            let delta_scale = proj_delta / (16.0 * eff_dpi);
+            out.number_size_scale = (cur_scale + delta_scale).clamp(0.20, 3.00);
+            return out;
+        }
         let sign_delta = match handle {
             SelectionHandle::Right | SelectionHandle::RightBottom => dx.max(dy),
             SelectionHandle::Bottom | SelectionHandle::LeftBottom => dy.max(-dx),
             SelectionHandle::Left | SelectionHandle::LeftTop => (-dx).max(-dy),
-            SelectionHandle::Top | SelectionHandle::RightTop => (-dy).max(dx),
+            SelectionHandle::Top => -dy,
             _ => 0,
         };
         let cur_scale = if out.number_size_scale > 0.0 {

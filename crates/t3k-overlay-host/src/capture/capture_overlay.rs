@@ -166,6 +166,8 @@ pub struct CaptureOverlayMultiMonitor {
     pub preferences: MarkupPreferences,
     pub runtime_prefs: crate::capture::live_window::prefs_io::CaptureRuntimePrefs,
     pub prefs_dirty: bool,
+    /// 最近一次偏好标脏的时间戳（ms，用于 150ms 防抖异步原子落盘，D-08）。
+    pub prefs_dirty_since_ms: u64,
     pub rasterizer: MarkupRasterizer,
     pub presenter_kind: SurfacePresenterKind,
     pub frozen_canvas: Option<Arc<ImageBuf>>,
@@ -297,6 +299,7 @@ impl Default for CaptureOverlayMultiMonitor {
             preferences: MarkupPreferences::default(),
             runtime_prefs: crate::capture::live_window::prefs_io::CaptureRuntimePrefs::default(),
             prefs_dirty: false,
+            prefs_dirty_since_ms: 0,
             rasterizer: MarkupRasterizer,
             presenter_kind: if dcomp_ok {
                 SurfacePresenterKind::DirectComposition
@@ -462,6 +465,8 @@ impl CaptureOverlayMultiMonitor {
             Arc::new(ready)
         });
         self.active = true;
+        self.prefs_dirty = false;
+        self.prefs_dirty_since_ms = 0;
         self.document = MarkupDocument::new();
         self.selected_element_id = None;
         self.inline_text_edit = None;
@@ -590,6 +595,8 @@ impl CaptureOverlayMultiMonitor {
         self.live_selection_backup = None;
         self.first_run_guide.reset();
         self.frozen_canvas = Some(Arc::new(clean_base));
+        self.prefs_dirty = false;
+        self.prefs_dirty_since_ms = 0;
         self.document = MarkupDocument::new();
         for mut el in existing_elements {
             el.translate(canvas_rect.left, canvas_rect.top);
@@ -752,7 +759,29 @@ impl CaptureOverlayMultiMonitor {
         }
     }
 
-    /// 切换当前标注工具并同步 `#551` 独立工具参数槽位；切工具前自动提交并静默清理空文本框。
+    /// 标记偏好配置为脏并记录防抖时间戳（150ms 后由渲染定时器触发后台异步原子落盘，D-08）。
+    #[inline]
+    pub fn mark_prefs_dirty(&mut self, now_epoch_ms: u64) {
+        self.prefs_dirty = true;
+        self.prefs_dirty_since_ms = now_epoch_ms;
+    }
+
+    /// 获取供二级属性条与弹窗展示的零污染偏好视图（有选中图元时回显图元真实属性，绝不污染工具默认 Profile，D-08）。
+    #[inline]
+    pub fn effective_preferences_for_ui(&self) -> std::borrow::Cow<'_, MarkupPreferences> {
+        let selected = self
+            .selected_element_id
+            .and_then(|id| self.document.elements().iter().find(|e| e.id == id));
+        self.preferences.effective_for_ui(selected)
+    }
+
+    /// 同步 `self.toolbar.preferences` 为当前 UI 检视视图（不触碰默认 `self.preferences`）。
+    #[inline]
+    pub fn sync_toolbar_ui_preferences(&mut self) {
+        self.toolbar.preferences = self.effective_preferences_for_ui().into_owned();
+    }
+
+    /// 切换当前标注工具并同步 16 工具独立持久化 Profile；切工具前自动提交并静默清理空文本框。
     pub fn select_markup_tool(&mut self, tool: MarkupTool) {
         crate::capture::live_window::text_ime::commit_inline_text_edit(self);
         if let Some(sel_id) = self.selected_element_id
@@ -767,10 +796,10 @@ impl CaptureOverlayMultiMonitor {
         }
         self.close_all_popups(true);
         self.preferences.select_tool(tool);
-        self.toolbar.preferences = self.preferences.clone();
         self.active_tool = Some(tool);
         self.scene.is_markup_tool_active = true;
         self.scene.lifecycle = OverlayLifecycleState::Selected;
+        self.sync_toolbar_ui_preferences();
     }
 
     /// 1:1 对照 `main:CaptureInput::toggleOrSetTool`：再次点击已激活标注工具退出至选区调整态。
@@ -790,16 +819,20 @@ impl CaptureOverlayMultiMonitor {
         self.selected_element_id = None;
         self.active_tool = None;
         self.scene.is_markup_tool_active = false;
+        self.sync_toolbar_ui_preferences();
     }
 
-    /// 提交新图元到 `MarkupDocument`（自动分配 ID 与递增序号）。
+    /// 提交新图元到 `MarkupDocument`（按 `should_auto_select_after_commit` 分流：
+    /// 自由画笔/荧光笔/自由打码/消除落笔清空选中态保障顺滑连画，几何构造图元自动选中便于微调，D-01）。
     pub fn push_annotation(&mut self, element: MarkupElement) -> u64 {
+        let auto_select = t3k_capture_markup::should_auto_select_after_commit(&element);
         let id = self.document.push_element(element);
-        self.selected_element_id = Some(id);
+        self.selected_element_id = if auto_select { Some(id) } else { None };
+        self.sync_toolbar_ui_preferences();
         id
     }
 
-    /// 撤销一步标注操作（内联文本编辑态保活不强踢出）。
+    /// 撤销一步标注操作（内联文本编辑态保活不强踢出；常规态清空陈旧选中框并同步刷新属性栏，D-20）。
     pub fn undo_annotation(&mut self) -> bool {
         let editing_id = self.inline_text_edit.as_ref().map(|ie| ie.element_id);
         let ok = self.document.undo();
@@ -812,17 +845,22 @@ impl CaptureOverlayMultiMonitor {
                 }
             } else {
                 self.inline_text_edit = None;
+                self.selected_element_id = None;
             }
+        } else if ok {
+            // D-20：对齐 main:CaptureInputKeyboard.cpp:1798-1827，非文本编辑态 Undo 清空陈旧选中框并刷新属性栏
+            self.selected_element_id = None;
         }
         if let Some(sel_id) = self.selected_element_id
             && !self.document.elements().iter().any(|e| e.id == sel_id)
         {
             self.selected_element_id = None;
         }
+        self.sync_toolbar_ui_preferences();
         ok
     }
 
-    /// 重做一步标注操作（内联文本编辑态保活）。
+    /// 重做一步标注操作（内联文本编辑态保活；常规态清空陈旧选中框并同步刷新属性栏，D-20）。
     pub fn redo_annotation(&mut self) -> bool {
         let editing_id = self.inline_text_edit.as_ref().map(|ie| ie.element_id);
         let ok = self.document.redo();
@@ -835,8 +873,17 @@ impl CaptureOverlayMultiMonitor {
                 }
             } else {
                 self.inline_text_edit = None;
+                self.selected_element_id = None;
             }
+        } else if ok {
+            self.selected_element_id = None;
         }
+        if let Some(sel_id) = self.selected_element_id
+            && !self.document.elements().iter().any(|e| e.id == sel_id)
+        {
+            self.selected_element_id = None;
+        }
+        self.sync_toolbar_ui_preferences();
         ok
     }
 
@@ -844,7 +891,9 @@ impl CaptureOverlayMultiMonitor {
     pub fn clear_annotations(&mut self) -> bool {
         self.inline_text_edit = None;
         self.selected_element_id = None;
-        self.document.clear()
+        let ok = self.document.clear();
+        self.sync_toolbar_ui_preferences();
+        ok
     }
 
     /// 删除当前选中图元（支持 Undo 恢复）。
@@ -855,6 +904,7 @@ impl CaptureOverlayMultiMonitor {
         if self.document.remove_element(id).is_some() {
             self.selected_element_id = None;
             self.inline_text_edit = None;
+            self.sync_toolbar_ui_preferences();
             true
         } else {
             false
@@ -947,6 +997,8 @@ impl CaptureOverlayMultiMonitor {
         self.history_recall_active = false;
         self.history_recall_index = 0;
         self.history_total_count = 0;
+        self.prefs_dirty = false;
+        self.prefs_dirty_since_ms = 0;
         self.document = MarkupDocument::new();
         self.selected_element_id = None;
         self.inline_text_edit = None;

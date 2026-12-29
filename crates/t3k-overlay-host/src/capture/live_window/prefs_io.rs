@@ -442,73 +442,112 @@ pub fn load_all_capture_prefs_into_overlay(
         .clamp(0.4, 3.0) as f32;
 }
 
+/// 异步防抖落盘快照载体（在 UI 线程无锁拷贝后由后台线程原子写盘，绝不阻塞 144Hz 渲染主循环，D-08）。
+#[derive(Clone)]
+pub struct CapturePrefsFlushSnapshot {
+    pub preferences: MarkupPreferences,
+    pub beauty_shell: BeautyShellOptions,
+    pub corner_radius: f32,
+    pub size_unit_dp: bool,
+    pub show_pos_in_hud: bool,
+    pub show_unit_in_hud: bool,
+    pub runtime_prefs: CaptureRuntimePrefs,
+}
+
+impl CapturePrefsFlushSnapshot {
+    pub fn capture_from(ov: &CaptureOverlayMultiMonitor) -> Self {
+        Self {
+            preferences: ov.preferences.clone(),
+            beauty_shell: ov.beauty_shell.clone(),
+            corner_radius: ov.scene.corner_radius,
+            size_unit_dp: ov.size_unit_dp,
+            show_pos_in_hud: ov.show_pos_in_hud,
+            show_unit_in_hud: ov.show_unit_in_hud,
+            runtime_prefs: ov.runtime_prefs.clone(),
+        }
+    }
+
+    pub fn write_atomic(&self) -> Result<(), String> {
+        let cfg_path = resolve_sandbox_config_path();
+        let existing = std::fs::read_to_string(&cfg_path)
+            .ok()
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .filter(Value::is_object)
+            .unwrap_or_else(|| json!({}));
+        let store = ConfigStore::from_value(existing);
+
+        let _ = self.preferences.save_to_config(&store);
+        save_beauty_shell_to_config(&self.beauty_shell, &store);
+        let _ = store.set_value(
+            "/screenshot/cornerRadius",
+            json!(self.corner_radius.clamp(0.0, 48.0)),
+        );
+        let _ = store.set_value(
+            "/capture/sizeUnit",
+            json!(if self.size_unit_dp { "dp" } else { "px" }),
+        );
+        let _ = store.set_value("/capture/showSizePosition", json!(self.show_pos_in_hud));
+        let _ = store.set_value("/capture/showSizeUnit", json!(self.show_unit_in_hud));
+        let _ = store.set_value(
+            "/capture/showCrosshair",
+            json!(self.runtime_prefs.show_crosshair),
+        );
+        let _ = store.set_value(
+            "/capture/copyColorAutoExit",
+            json!(self.runtime_prefs.copy_color_auto_exit),
+        );
+        let _ = store.set_value(
+            "/capture/afterSelectionAction",
+            json!(self.runtime_prefs.after_selection_action),
+        );
+        let _ = store.set_value(
+            "/capture/detectGranularity",
+            json!(self.runtime_prefs.detect_granularity),
+        );
+        if self.runtime_prefs.first_run_guide_dismissed {
+            let tip_ptr = format!("/ui/dismissedTips/{CAPTURE_FIRST_RUN_GUIDE_TIP_ID}");
+            let _ = store.set_value(&tip_ptr, json!(true));
+            let _ = store.set_value("/capture/firstRunGuideDismissed", json!(true));
+        }
+
+        let snap = store.snapshot();
+        if let Some(parent) = cfg_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let bytes = serde_json::to_vec_pretty(&snap).map_err(|e| e.to_string())?;
+        atomic_write_bytes(&cfg_path, &bytes, false).map_err(|e| e.to_string())?;
+
+        if OverlayIpcClient::global().has_pipe_session() {
+            let _ = OverlayIpcClient::global().notify_host(
+                "capture.prefsChanged",
+                json!({
+                    "sizeUnit": if self.size_unit_dp { "dp" } else { "px" },
+                    "showSizePosition": self.show_pos_in_hud,
+                    "showSizeUnit": self.show_unit_in_hud,
+                    "showCrosshair": self.runtime_prefs.show_crosshair,
+                    "copyColorAutoExit": self.runtime_prefs.copy_color_auto_exit,
+                    "afterSelectionAction": self.runtime_prefs.after_selection_action,
+                    "detectGranularity": self.runtime_prefs.detect_granularity,
+                    "cornerRadius": self.corner_radius,
+                }),
+            );
+        }
+        Ok(())
+    }
+}
+
+/// 在后台独立线程中执行一次防抖异步原子落盘（D-08，不阻塞主线程渲染与输入）。
+pub fn flush_capture_prefs_snapshot_async(snap: CapturePrefsFlushSnapshot) {
+    let _ = std::thread::Builder::new()
+        .name("t3k-capture-prefs-flush".to_string())
+        .spawn(move || {
+            let _ = snap.write_atomic();
+        });
+}
+
 /// 将当前 `CaptureOverlayMultiMonitor` 的标注/美壳/SizeHUD/圆角/引导状态原子落盘到 `config.json`。
 pub fn save_all_capture_prefs_from_overlay(ov: &CaptureOverlayMultiMonitor) -> Result<(), String> {
-    let cfg_path = resolve_sandbox_config_path();
-    let existing = std::fs::read_to_string(&cfg_path)
-        .ok()
-        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-        .filter(Value::is_object)
-        .unwrap_or_else(|| json!({}));
-    let store = ConfigStore::from_value(existing);
-
-    let _ = ov.preferences.save_to_config(&store);
-    save_beauty_shell_to_config(&ov.beauty_shell, &store);
-    let _ = store.set_value(
-        "/screenshot/cornerRadius",
-        json!(ov.scene.corner_radius.clamp(0.0, 48.0)),
-    );
-    let _ = store.set_value(
-        "/capture/sizeUnit",
-        json!(if ov.size_unit_dp { "dp" } else { "px" }),
-    );
-    let _ = store.set_value("/capture/showSizePosition", json!(ov.show_pos_in_hud));
-    let _ = store.set_value("/capture/showSizeUnit", json!(ov.show_unit_in_hud));
-    let _ = store.set_value(
-        "/capture/showCrosshair",
-        json!(ov.runtime_prefs.show_crosshair),
-    );
-    let _ = store.set_value(
-        "/capture/copyColorAutoExit",
-        json!(ov.runtime_prefs.copy_color_auto_exit),
-    );
-    let _ = store.set_value(
-        "/capture/afterSelectionAction",
-        json!(ov.runtime_prefs.after_selection_action),
-    );
-    let _ = store.set_value(
-        "/capture/detectGranularity",
-        json!(ov.runtime_prefs.detect_granularity),
-    );
-    if ov.runtime_prefs.first_run_guide_dismissed {
-        let tip_ptr = format!("/ui/dismissedTips/{CAPTURE_FIRST_RUN_GUIDE_TIP_ID}");
-        let _ = store.set_value(&tip_ptr, json!(true));
-        let _ = store.set_value("/capture/firstRunGuideDismissed", json!(true));
-    }
-
-    let snap = store.snapshot();
-    if let Some(parent) = cfg_path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let bytes = serde_json::to_vec_pretty(&snap).map_err(|e| e.to_string())?;
-    atomic_write_bytes(&cfg_path, &bytes, false).map_err(|e| e.to_string())?;
-
-    if OverlayIpcClient::global().has_pipe_session() {
-        let _ = OverlayIpcClient::global().notify_host(
-            "capture.prefsChanged",
-            json!({
-                "sizeUnit": if ov.size_unit_dp { "dp" } else { "px" },
-                "showSizePosition": ov.show_pos_in_hud,
-                "showSizeUnit": ov.show_unit_in_hud,
-                "showCrosshair": ov.runtime_prefs.show_crosshair,
-                "copyColorAutoExit": ov.runtime_prefs.copy_color_auto_exit,
-                "afterSelectionAction": ov.runtime_prefs.after_selection_action,
-                "detectGranularity": ov.runtime_prefs.detect_granularity,
-                "cornerRadius": ov.scene.corner_radius,
-            }),
-        );
-    }
-    Ok(())
+    CapturePrefsFlushSnapshot::capture_from(ov).write_atomic()
 }
 
 /// 响应来自 P1 的 `capture.toolbarConfigChanged` 跨进程实时热刷广播（[3.14]）。
@@ -673,17 +712,12 @@ pub const fn loupe_color_format_short_name(fmt: usize) -> &'static str {
     }
 }
 
-/// `main` 二级属性栏 1..7 预设画笔色（1:1 对齐 `presetColorFromDigit`）。
+/// `main` 二级属性栏 1..7 预设画笔色（统一引用 `t3k_capture_markup::QUICK_PALETTE_COLORS` 单一事实源，D-21）。
 pub const fn preset_color_from_digit_vk(vk: u16) -> Option<MarkupColor> {
-    match vk {
-        0x31 => Some(MarkupColor::rgba(239, 68, 68, 255)),  // 1: 绯红
-        0x32 => Some(MarkupColor::rgba(249, 115, 22, 255)), // 2: 暖橙
-        0x33 => Some(MarkupColor::rgba(245, 158, 11, 255)), // 3: 琥珀
-        0x34 => Some(MarkupColor::rgba(16, 185, 129, 255)), // 4: 翡翠
-        0x35 => Some(MarkupColor::rgba(59, 130, 246, 255)), // 5: 皇蓝
-        0x36 => Some(MarkupColor::rgba(139, 92, 246, 255)), // 6: 丁香
-        0x37 => Some(MarkupColor::rgba(24, 24, 27, 255)),   // 7: 曜黑
-        _ => None,
+    if vk >= 0x31 && vk <= 0x37 {
+        Some(t3k_capture_markup::QUICK_PALETTE_COLORS[(vk - 0x31) as usize])
+    } else {
+        None
     }
 }
 

@@ -113,7 +113,8 @@ pub use handle_drag::{
 pub use hit_test::{
     CornerRadiusHandlePoint, HitTestContext, MarkupHitResult, can_show_corner_radius_handles,
     compute_arrow_or_line_curve_handle, compute_corner_radius_handles,
-    compute_magnifier_focus_handle_pt, compute_text_move_grip_rect, element_selection_box,
+    compute_magnifier_focus_handle_pt, compute_number_badge_half_extents,
+    compute_number_scale_handle_pt, compute_text_move_grip_rect, element_selection_box,
     hit_test_corner_radius_handles, hit_test_element, hit_test_element_with_context,
     hit_test_elements, hit_test_elements_with_context, hit_test_elements_with_selection,
     is_endpoint_handle_tool,

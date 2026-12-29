@@ -20,7 +20,7 @@ use t3k_graphics::{
 use windows::Win32::Graphics::Direct2D::ID2D1RenderTarget;
 
 use crate::capture::capture_overlay::CaptureOverlayMultiMonitor;
-use crate::capture::live_window::input_handler::sync_selected_element_from_preferences;
+use crate::capture::live_window::input_handler::apply_user_pref_edit;
 use crate::capture::live_window::popover_types::{
     POPOVER_COLOR_PALETTE, PopoverHitAction, PopoverHitItem, PopupClickOutcome, SliderDragTarget,
     resolve_anchored_popup_rect,
@@ -71,7 +71,7 @@ pub fn canonical_style_popover(kind: StylePopoverType) -> StylePopoverType {
 }
 
 pub fn style_popover_is_enabled(ov: &CaptureOverlayMultiMonitor, kind: StylePopoverType) -> bool {
-    let p = &ov.preferences;
+    let p = ov.effective_preferences_for_ui();
     let curved = p.current_curved_text_mode || ov.active_tool == Some(MarkupTool::CurvedText);
     match canonical_style_popover(kind) {
         StylePopoverType::ShapeBorder => p.current_shape_border_enabled,
@@ -95,7 +95,7 @@ pub fn style_popover_active_color(
     ov: &CaptureOverlayMultiMonitor,
     kind: StylePopoverType,
 ) -> MarkupColor {
-    let p = &ov.preferences;
+    let p = ov.effective_preferences_for_ui();
     match canonical_style_popover(kind) {
         StylePopoverType::ShapeBorder | StylePopoverType::TextColor => p.current_color,
         StylePopoverType::ShapeFill => p.current_shape_fill_color,
@@ -108,7 +108,7 @@ pub fn style_popover_active_color(
 
 pub fn style_popover_title(ov: &CaptureOverlayMultiMonitor, kind: StylePopoverType) -> String {
     let i18n = OverlayI18n::global();
-    let p = &ov.preferences;
+    let p = ov.effective_preferences_for_ui();
     let curved = p.current_curved_text_mode || ov.active_tool == Some(MarkupTool::CurvedText);
     match canonical_style_popover(kind) {
         StylePopoverType::ShapeBorder => i18n.tr("图形边框", "Shape Border"),
@@ -148,7 +148,7 @@ pub fn layout_style_popover(
 ) -> (PopupRect, Vec<PopoverHitItem>) {
     let kind = canonical_style_popover(raw_kind);
     let scale = mon.dpi_scale.clamp(0.85, 5.0);
-    let p = &ov.preferences;
+    let p = ov.effective_preferences_for_ui();
     let i18n = OverlayI18n::global();
     let curved = p.current_curved_text_mode || ov.active_tool == Some(MarkupTool::CurvedText);
 
@@ -514,46 +514,47 @@ pub fn draw_style_popover_content_d2d(
             _ => None,
         }
     });
+    let ui_p = ov.effective_preferences_for_ui();
     let header_badge_text: Option<String> = hovered_color_badge.or_else(|| {
         match kind {
             StylePopoverType::TextColor => {
-                let c = ov.preferences.current_color;
+                let c = ui_p.current_color;
                 Some(format!("#{:02X}{:02X}{:02X}", c.r, c.g, c.b))
             }
             StylePopoverType::TextOutline => {
-                let c = ov.preferences.current_text_outline_color;
+                let c = ui_p.current_text_outline_color;
                 if c.is_auto() {
                     Some("AUTO".to_string())
                 } else {
-                    Some(format!("{}px", ov.preferences.current_outline_width.clamp(1, 8)))
+                    Some(format!("{}px", ui_p.current_outline_width.clamp(1, 8)))
                 }
             }
             StylePopoverType::ShapeBorder => {
-                Some(format!("{}px", ov.preferences.current_stroke_width.clamp(1, 30)))
+                Some(format!("{}px", ui_p.current_stroke_width.clamp(1, 30)))
             }
             StylePopoverType::ShapeFill => {
-                let pct = (((ov.preferences.current_shape_fill_color.a as f32) * 100.0 / 255.0)
+                let pct = (((ui_p.current_shape_fill_color.a as f32) * 100.0 / 255.0)
                     .round() as i32)
                     .clamp(10, 100);
                 Some(format!("{pct}%"))
             }
             StylePopoverType::TextBoxFill => {
-                let pct = (((ov.preferences.current_text_box_fill_color.a as f32) * 100.0 / 255.0)
+                let pct = (((ui_p.current_text_box_fill_color.a as f32) * 100.0 / 255.0)
                     .round() as i32)
                     .clamp(10, 100);
                 Some(format!("{pct}%"))
             }
             StylePopoverType::TextBoxBorder => {
-                let bw = ov.preferences.current_text_box_border_width.round() as i32;
+                let bw = ui_p.current_text_box_border_width.round() as i32;
                 Some(format!("{bw}px"))
             }
             StylePopoverType::EffectBrushStyle | StylePopoverType::EraserStyle => {
                 let val = if kind == StylePopoverType::EraserStyle {
-                    ov.preferences.eraser_radius.clamp(8, 60)
-                } else if ov.preferences.effect_freehand_mode {
-                    ov.preferences.effect_brush_width.clamp(8, 64)
+                    ui_p.eraser_radius.clamp(8, 60)
+                } else if ui_p.effect_freehand_mode {
+                    ui_p.effect_brush_width.clamp(8, 64)
                 } else {
-                    ov.preferences.current_stroke_width.clamp(2, 32)
+                    ui_p.current_stroke_width.clamp(2, 32)
                 };
                 Some(format!("{val}px"))
             }
@@ -873,11 +874,11 @@ pub fn draw_style_popover_content_d2d(
             }
             PopoverHitAction::StyleSliderTrack { kind: sk, min, max } => {
                 let val = if *sk == StylePopoverType::EraserStyle {
-                    ov.preferences.eraser_radius.clamp(*min, *max)
-                } else if ov.preferences.effect_freehand_mode {
-                    ov.preferences.effect_brush_width.clamp(*min, *max)
+                    ui_p.eraser_radius.clamp(*min, *max)
+                } else if ui_p.effect_freehand_mode {
+                    ui_p.effect_brush_width.clamp(*min, *max)
                 } else {
-                    ov.preferences.current_stroke_width.clamp(*min, *max)
+                    ui_p.current_stroke_width.clamp(*min, *max)
                 };
                 let ratio = if *max > *min {
                     ((val - *min) as f32 / (*max - *min) as f32).clamp(0.0, 1.0)
@@ -899,62 +900,59 @@ pub fn apply_style_popover_action(
     click_x: f32,
 ) -> PopupClickOutcome {
     let i18n = OverlayI18n::global();
+    let ui_p = ov.effective_preferences_for_ui().into_owned();
     let curved =
-        ov.preferences.current_curved_text_mode || ov.active_tool == Some(MarkupTool::CurvedText);
+        ui_p.current_curved_text_mode || ov.active_tool == Some(MarkupTool::CurvedText);
 
     match *action {
         PopoverHitAction::StyleToggleEnable(raw_kind) => {
             let kind = canonical_style_popover(raw_kind);
             let next_on = !style_popover_is_enabled(ov, kind);
-            match kind {
+            let mut toast_msg: Option<String> = None;
+            apply_user_pref_edit(ov, false, |p| match kind {
                 StylePopoverType::ShapeBorder => {
-                    ov.preferences.current_shape_border_enabled = next_on;
-                    if !next_on && !ov.preferences.current_fill_mode {
-                        // 1:1 防双关隐形保护
-                        ov.preferences.current_fill_mode = true;
-                        ov.loupe_toast_text = i18n.tr(
+                    p.current_shape_border_enabled = next_on;
+                    if !next_on && !p.current_fill_mode {
+                        p.current_fill_mode = true;
+                        toast_msg = Some(i18n.tr(
                             "已关闭边框，自动开启填充以防图形隐形",
                             "Border OFF - Fill auto-enabled",
-                        );
-                        ov.loupe_toast_until_ms = now_epoch_ms() + 1800;
+                        ));
                     }
-                    ov.preferences.commit_active_to_slots();
                 }
                 StylePopoverType::ShapeFill => {
-                    ov.preferences.current_fill_mode = next_on;
-                    if !next_on && !ov.preferences.current_shape_border_enabled {
-                        ov.preferences.current_shape_border_enabled = true;
-                        ov.loupe_toast_text = i18n.tr(
+                    p.current_fill_mode = next_on;
+                    if !next_on && !p.current_shape_border_enabled {
+                        p.current_shape_border_enabled = true;
+                        toast_msg = Some(i18n.tr(
                             "已关闭填充，自动开启边框以防图形隐形",
                             "Fill OFF - Border auto-enabled",
-                        );
-                        ov.loupe_toast_until_ms = now_epoch_ms() + 1800;
+                        ));
                     }
-                    ov.preferences.commit_active_to_slots();
                 }
-                StylePopoverType::TextOutline => {
-                    ov.preferences.current_text_outline = next_on;
-                }
+                StylePopoverType::TextOutline => p.current_text_outline = next_on,
                 StylePopoverType::TextBoxBorder => {
                     if curved {
-                        ov.preferences.current_curved_text_show_path = next_on;
+                        p.current_curved_text_show_path = next_on;
                     } else {
-                        ov.preferences.current_text_box_border = next_on;
+                        p.current_text_box_border = next_on;
                     }
                 }
-                StylePopoverType::TextBoxFill => {
-                    ov.preferences.current_text_box_fill = next_on;
-                }
+                StylePopoverType::TextBoxFill => p.current_text_box_fill = next_on,
                 _ => {}
+            });
+            if let Some(msg) = toast_msg {
+                ov.loupe_toast_text = msg;
+                ov.loupe_toast_until_ms = now_epoch_ms() + 1800;
             }
-            sync_selected_element_from_preferences(ov);
             PopupClickOutcome::Consumed
         }
         PopoverHitAction::StylePickAutoColor(raw_kind) => {
             if canonical_style_popover(raw_kind) == StylePopoverType::TextOutline {
-                ov.preferences.current_text_outline = true;
-                ov.preferences.current_text_outline_color = MarkupColor::AUTO;
-                sync_selected_element_from_preferences(ov);
+                apply_user_pref_edit(ov, false, |p| {
+                    p.current_text_outline = true;
+                    p.current_text_outline_color = MarkupColor::AUTO;
+                });
             }
             PopupClickOutcome::Consumed
         }
@@ -968,95 +966,95 @@ pub fn apply_style_popover_action(
         }
         PopoverHitAction::StylePickLineStyle(raw_kind, ls) => {
             let kind = canonical_style_popover(raw_kind);
-            if kind == StylePopoverType::ShapeBorder {
-                ov.preferences.current_line_style = ls;
-                ov.preferences.current_shape_border_enabled = true;
-                ov.preferences.commit_active_to_slots();
-            } else if kind == StylePopoverType::TextBoxBorder {
-                if curved {
-                    ov.preferences.current_curved_text_show_path = true;
-                    ov.preferences.current_curved_text_path_style = ls;
-                } else {
-                    ov.preferences.current_text_box_border = true;
-                    ov.preferences.current_text_box_border_style = ls;
+            apply_user_pref_edit(ov, false, |p| {
+                if kind == StylePopoverType::ShapeBorder {
+                    p.current_line_style = ls;
+                    p.current_shape_border_enabled = true;
+                } else if kind == StylePopoverType::TextBoxBorder {
+                    if curved {
+                        p.current_curved_text_show_path = true;
+                        p.current_curved_text_path_style = ls;
+                    } else {
+                        p.current_text_box_border = true;
+                        p.current_text_box_border_style = ls;
+                    }
                 }
-            }
-            sync_selected_element_from_preferences(ov);
+            });
             PopupClickOutcome::Consumed
         }
         PopoverHitAction::StylePickWidth(raw_kind, wv) => {
             let kind = canonical_style_popover(raw_kind);
-            match kind {
+            if kind == StylePopoverType::EraserStyle {
+                let rad = wv.clamp(8, 60);
+                ov.preferences.eraser_radius = rad;
+                ov.preferences.profile_for_mut(MarkupTool::Eraser).stroke_width = rad;
+                if ov.preferences.current_tool == MarkupTool::Eraser {
+                    ov.preferences.current_stroke_width = rad;
+                }
+                ov.sync_toolbar_ui_preferences();
+                ov.mark_prefs_dirty(now_epoch_ms());
+                return PopupClickOutcome::Consumed;
+            }
+            apply_user_pref_edit(ov, false, |p| match kind {
                 StylePopoverType::ShapeBorder => {
-                    ov.preferences.current_stroke_width = wv.clamp(1, 30);
-                    ov.preferences.current_shape_border_width = wv.clamp(1, 30);
-                    ov.preferences.current_shape_border_enabled = true;
-                    ov.preferences.commit_active_to_slots();
+                    p.set_current_stroke_width(wv.clamp(1, 12));
+                    p.current_shape_border_enabled = true;
                 }
                 StylePopoverType::TextOutline => {
-                    ov.preferences.current_outline_width = wv.clamp(1, 8);
-                    ov.preferences.current_text_outline = true;
+                    p.current_outline_width = wv.clamp(1, 8);
+                    p.current_text_outline = true;
                 }
                 StylePopoverType::TextBoxBorder => {
-                    ov.preferences.current_text_box_border_width = wv.clamp(1, 8) as f32;
-                    ov.preferences.current_text_box_border = true;
+                    p.current_text_box_border_width = wv.clamp(1, 8) as f32;
+                    p.current_text_box_border = true;
                 }
                 StylePopoverType::EffectBrushStyle => {
-                    if ov.preferences.effect_freehand_mode {
-                        ov.preferences.effect_brush_width = wv.clamp(8, 64);
+                    if ui_p.effect_freehand_mode {
+                        p.effect_brush_width = wv.clamp(8, 64);
                     } else {
-                        ov.preferences.current_stroke_width = wv.clamp(2, 32);
-                        ov.preferences.commit_active_to_slots();
+                        p.set_current_stroke_width(wv.clamp(2, 32));
                     }
                 }
-                StylePopoverType::EraserStyle => {
-                    ov.preferences.eraser_radius = wv.clamp(8, 60);
-                }
                 _ => {}
-            }
-            sync_selected_element_from_preferences(ov);
+            });
             PopupClickOutcome::Consumed
         }
         PopoverHitAction::StylePickOpacity(raw_kind, pct) => {
             let kind = canonical_style_popover(raw_kind);
             let alpha = ((pct as f32 * 255.0 / 100.0).round() as i32).clamp(26, 255) as u8;
-            match kind {
+            apply_user_pref_edit(ov, false, |p| match kind {
                 StylePopoverType::ShapeFill => {
-                    ov.preferences.current_shape_fill_color.a = alpha;
-                    ov.preferences.current_fill_mode = true;
-                    ov.preferences.commit_active_to_slots();
+                    p.current_shape_fill_color.a = alpha;
+                    p.current_fill_mode = true;
                 }
-                StylePopoverType::TextColor => {
-                    ov.preferences.current_color.a = alpha;
-                    ov.preferences.commit_active_to_slots();
-                }
+                StylePopoverType::TextColor => p.current_color.a = alpha,
                 StylePopoverType::TextBoxFill => {
-                    ov.preferences.current_text_box_fill_color.a = alpha;
-                    ov.preferences.current_text_box_fill = true;
+                    p.current_text_box_fill_color.a = alpha;
+                    p.current_text_box_fill = true;
                 }
                 _ => {}
-            }
-            sync_selected_element_from_preferences(ov);
+            });
             PopupClickOutcome::Consumed
         }
         PopoverHitAction::StylePickRadius(raw_kind, rad) => {
             if canonical_style_popover(raw_kind) == StylePopoverType::TextBoxBorder {
-                ov.preferences.current_text_box_corner_radius = rad.clamp(0.0, 24.0);
-                ov.preferences.current_text_box_border = true;
-                sync_selected_element_from_preferences(ov);
+                apply_user_pref_edit(ov, false, |p| {
+                    p.current_text_box_corner_radius = rad.clamp(0.0, 24.0);
+                    p.current_text_box_border = true;
+                });
             }
             PopupClickOutcome::Consumed
         }
         PopoverHitAction::StyleToggleCurvedDots => {
-            ov.preferences.current_curved_text_show_end_dots =
-                !ov.preferences.current_curved_text_show_end_dots;
-            ov.preferences.current_curved_text_show_path = true;
-            sync_selected_element_from_preferences(ov);
+            let next = !ui_p.current_curved_text_show_end_dots;
+            apply_user_pref_edit(ov, false, |p| {
+                p.current_curved_text_show_end_dots = next;
+                p.current_curved_text_show_path = true;
+            });
             PopupClickOutcome::Consumed
         }
         PopoverHitAction::StylePickEffectMode(freehand) => {
-            ov.preferences.effect_freehand_mode = freehand;
-            sync_selected_element_from_preferences(ov);
+            apply_user_pref_edit(ov, false, |p| p.effect_freehand_mode = freehand);
             PopupClickOutcome::Consumed
         }
         PopoverHitAction::StyleSliderTrack { kind, min, max } => {
@@ -1089,50 +1087,40 @@ pub fn apply_color_to_style_channel(
         255
     };
     let next_col = MarkupColor::rgba(col.r, col.g, col.b, keep_a);
-    let curved =
-        ov.preferences.current_curved_text_mode || ov.active_tool == Some(MarkupTool::CurvedText);
+    let curved = ov.effective_preferences_for_ui().current_curved_text_mode
+        || ov.active_tool == Some(MarkupTool::CurvedText);
 
-    match kind {
+    apply_user_pref_edit(ov, false, |p| match kind {
         StylePopoverType::ShapeBorder => {
-            ov.preferences.current_color = next_col;
-            ov.preferences.current_shape_border_enabled = true;
-            ov.preferences.commit_active_to_slots();
+            p.current_color = next_col;
+            p.current_shape_border_enabled = true;
         }
         StylePopoverType::ShapeFill => {
-            ov.preferences.current_shape_fill_color = next_col;
-            ov.preferences.current_fill_mode = true;
-            ov.preferences.commit_active_to_slots();
+            p.current_shape_fill_color = next_col;
+            p.current_fill_mode = true;
         }
-        StylePopoverType::TextColor => {
-            ov.preferences.current_color = next_col;
-            ov.preferences.commit_active_to_slots();
-        }
+        StylePopoverType::TextColor => p.current_color = next_col,
         StylePopoverType::TextOutline => {
-            ov.preferences.current_text_outline = true;
-            ov.preferences.current_text_outline_color = MarkupColor::rgba(col.r, col.g, col.b, 255);
-            if ov.preferences.current_outline_width <= 0 {
-                ov.preferences.current_outline_width = 2;
+            p.current_text_outline = true;
+            p.current_text_outline_color = MarkupColor::rgba(col.r, col.g, col.b, 255);
+            if p.current_outline_width <= 0 {
+                p.current_outline_width = 2;
             }
         }
         StylePopoverType::TextBoxBorder => {
-            ov.preferences.current_text_box_border_color =
-                MarkupColor::rgba(col.r, col.g, col.b, 255);
+            p.current_text_box_border_color = MarkupColor::rgba(col.r, col.g, col.b, 255);
             if curved {
-                ov.preferences.current_curved_text_show_path = true;
+                p.current_curved_text_show_path = true;
             } else {
-                ov.preferences.current_text_box_border = true;
+                p.current_text_box_border = true;
             }
         }
         StylePopoverType::TextBoxFill => {
-            ov.preferences.current_text_box_fill = true;
-            ov.preferences.current_text_box_fill_color = next_col;
+            p.current_text_box_fill = true;
+            p.current_text_box_fill_color = next_col;
         }
-        _ => {
-            ov.preferences.current_color = next_col;
-            ov.preferences.commit_active_to_slots();
-        }
-    }
-    sync_selected_element_from_preferences(ov);
+        _ => p.current_color = next_col,
+    });
 }
 
 /// 连续拖拽更新 `EffectBrushStyle` / `EraserStyle` 内嵌滑块（1:1 绑定 `eraser_radius` / `effect_brush_width` / 强度）。
@@ -1149,18 +1137,26 @@ pub fn apply_style_slider_at_x(
     let val = (min as f32 + ratio * ((max - min) as f32))
         .round()
         .clamp(min as f32, max as f32) as i32;
+    let is_freehand = ov.effective_preferences_for_ui().effect_freehand_mode;
     match canonical_style_popover(kind) {
         StylePopoverType::EraserStyle => {
-            ov.preferences.eraser_radius = val.clamp(8, 60);
+            let rad = val.clamp(8, 60);
+            ov.preferences.eraser_radius = rad;
+            ov.preferences.profile_for_mut(MarkupTool::Eraser).stroke_width = rad;
+            if ov.preferences.current_tool == MarkupTool::Eraser {
+                ov.preferences.current_stroke_width = rad;
+            }
+            ov.sync_toolbar_ui_preferences();
+            ov.mark_prefs_dirty(now_epoch_ms());
         }
         StylePopoverType::EffectBrushStyle => {
-            if ov.preferences.effect_freehand_mode {
-                ov.preferences.effect_brush_width = val.clamp(8, 64);
-            } else {
-                ov.preferences.current_stroke_width = val.clamp(2, 32);
-                ov.preferences.commit_active_to_slots();
-            }
-            sync_selected_element_from_preferences(ov);
+            apply_user_pref_edit(ov, true, |p| {
+                if is_freehand {
+                    p.effect_brush_width = val.clamp(8, 64);
+                } else {
+                    p.set_current_stroke_width(val.clamp(2, 32));
+                }
+            });
         }
         _ => {}
     }

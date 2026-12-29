@@ -32,9 +32,7 @@ use crate::capture::live_window::input_handler::{
     CaptureInteractionState, current_selection_rect, expand_modeless_selection_for_element,
     is_vk_down, set_selection_rect,
 };
-use crate::capture::live_window::input_probe::{
-    sync_selected_element_from_preferences, sync_selected_element_from_preferences_coalesced,
-};
+use crate::capture::live_window::input_probe::apply_user_pref_edit;
 use crate::capture::live_window::popover_customizer::is_customizer_dragging;
 use crate::capture::live_window::prefs_io::{
     CaptureKeyAction, CaptureKeyEvalContext, alternate_loupe_color_format,
@@ -431,7 +429,10 @@ pub fn handle_key_down_ex(
                 st.multi_point_vertices.clear();
                 return KeyOutcome::Redraw;
             }
-            if ov.selected_element_id.is_some() || ov.active_tool.is_some() {
+            // D-18：1:1 对齐 main:CaptureShortcutPolicy.h:1030-1044「零沉没成本一键直退」
+            // 仅当画布已有标注（保护用户劳动成果）时先退标注工具/清选；零标注时按 1 次 Esc 直接退出！
+            let has_any_markup = !ov.document.is_empty();
+            if has_any_markup && (ov.selected_element_id.is_some() || ov.active_tool.is_some()) {
                 ov.deactivate_markup_tool();
                 return KeyOutcome::Redraw;
             }
@@ -618,9 +619,12 @@ pub fn handle_key_down_ex(
             if sel_opt.is_some() {
                 // 已选区态按 C/K 同步更新当前画笔色与已选图元色（[1.1]）
                 let sampled_col = t3k_capture_markup::MarkupColor::rgba(px[2], px[1], px[0], 255);
-                ov.preferences.current_color = sampled_col;
-                ov.preferences.commit_active_to_slots();
-                sync_selected_element_from_preferences(ov);
+                apply_user_pref_edit(ov, false, |p| {
+                    if p.current_tool == MarkupTool::Magnifier {
+                        p.current_magnifier_color = sampled_col;
+                    }
+                    p.current_color = sampled_col;
+                });
             }
             if copied {
                 let copied_prefix = i18n.tr("已复制", "Color Copied");
@@ -710,12 +714,12 @@ pub fn handle_key_down_ex(
             KeyOutcome::Ignored
         }
         CaptureKeyAction::AdjustNumberCounter { delta } => {
-            let cur = ov
-                .document
-                .peek_next_number_for(ov.preferences.current_number_format);
+            // D-15：使用 set_next_number_for(fmt, next) 修复非阿拉伯制式（A,B,C / 罗马 / 中文）计数器不更新
+            let fmt = ov.preferences.current_number_format;
+            let cur = ov.document.peek_next_number_for(fmt);
             let next = (cur + delta).max(1);
-            ov.document.set_next_number(next);
-            ov.loupe_toast_text = format!("{}: {next}", i18n.tr("当前序号", "Step"));
+            ov.document.set_next_number_for(fmt, next);
+            ov.loupe_toast_text = format!("{}: {}", i18n.tr("当前序号", "Step"), fmt.format_value(next));
             ov.loupe_toast_until_ms = now_epoch_ms() + 1000;
             KeyOutcome::Redraw
         }
@@ -726,26 +730,25 @@ pub fn handle_key_down_ex(
             } else {
                 ov.scene.corner_radius = (ov.scene.corner_radius + d).clamp(0.0, 48.0);
             }
-            ov.prefs_dirty = true;
+            ov.mark_prefs_dirty(now_epoch_ms());
             KeyOutcome::Redraw
         }
         CaptureKeyAction::AdjustStrokeWidth { delta } => {
-            let w = (ov.preferences.current_stroke_width + delta).clamp(1, 48);
-            ov.preferences.current_stroke_width = w;
-            ov.preferences.current_shape_border_width = w;
-            ov.preferences.commit_active_to_slots();
-            sync_selected_element_from_preferences_coalesced(ov);
-            ov.loupe_toast_text = format!("{}: {w} px", i18n.tr("线条粗细", "Stroke Width"));
+            let cur_w = ov.effective_preferences_for_ui().current_stroke_width;
+            let next_w = (cur_w + delta).clamp(1, 32);
+            apply_user_pref_edit(ov, true, |p| p.set_current_stroke_width(next_w));
+            let eff_w = ov.effective_preferences_for_ui().current_stroke_width;
+            ov.loupe_toast_text = format!("{}: {eff_w} px", i18n.tr("线条粗细", "Stroke Width"));
             ov.loupe_toast_until_ms = now_epoch_ms() + 950;
             KeyOutcome::Redraw
         }
         CaptureKeyAction::SelectPresetColor(col) => {
-            if ov.active_tool == Some(MarkupTool::Magnifier) {
-                ov.preferences.current_magnifier_color = col;
-            }
-            ov.preferences.current_color = col;
-            ov.preferences.commit_active_to_slots();
-            sync_selected_element_from_preferences(ov);
+            apply_user_pref_edit(ov, false, |p| {
+                if p.current_tool == MarkupTool::Magnifier {
+                    p.current_magnifier_color = col;
+                }
+                p.current_color = col;
+            });
             KeyOutcome::Redraw
         }
         CaptureKeyAction::ToggleMarkupTool(tool) => {

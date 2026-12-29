@@ -6,9 +6,11 @@
 
 use t3k_capture_grab::{AspectRatioPreset, HitArea, OverlayLifecycleState, OverlayModeKind};
 use t3k_capture_markup::{
-    ActiveCapturePopup, ArrowStyle, AspectRatioPopupState, DropdownMenuPopupState, MarkupTool,
-    PointI, PopupRect, SliderPopupState, SliderPopupType, StylePopoverPopupState,
-    StylePopoverType, SubmenuPopupState, ToolbarCustomizerPopupState, resolve_sweep_fade_points,
+    ActiveCapturePopup, ArrowStyle, AspectRatioPopupState, DropdownMenuPopupState, HitTestContext,
+    MarkupTool, PointI, PopupRect, SelectionHandle, SliderPopupState, SliderPopupType,
+    StylePopoverPopupState, StylePopoverType, SubmenuPopupState, ToolbarCustomizerPopupState,
+    hit_test_element_with_context, reset_element_rotation, reset_text_box_auto_size,
+    resolve_sweep_fade_points, toggle_element_corner_radius,
 };
 use t3k_graphics::{PointF, RectF};
 use t3k_screen_selector::ScreenRect;
@@ -16,8 +18,8 @@ use t3k_screen_selector::ScreenRect;
 use crate::capture::capture_overlay::{CaptureOverlayMultiMonitor, InlineTextEditState};
 use crate::capture::live_window::hover_menu::HoverMenuTarget;
 use crate::capture::live_window::input_handler::{
-    CaptureInteractionState, current_selection_rect, hit_test_markup_elements,
-    sync_selected_element_from_preferences,
+    CaptureInteractionState, apply_user_pref_edit, current_selection_rect,
+    hit_test_markup_elements_for_selection,
 };
 use crate::capture::live_window::live_preview::build_element_from_drag;
 use crate::capture::live_window::popovers::apply_fixed_selection_size;
@@ -141,14 +143,12 @@ pub fn apply_toolbar_command_with_anchor(
             ToolbarExecResult::Done
         }
         ToolbarCommand::SelectColor(col) => {
-            if ov.active_tool == Some(MarkupTool::Magnifier) {
-                ov.preferences.current_magnifier_color = col;
-                ov.preferences.current_color = col;
-            } else {
-                ov.preferences.current_color = col;
-            }
-            ov.preferences.commit_active_to_slots();
-            sync_selected_element_from_preferences(ov);
+            apply_user_pref_edit(ov, false, |p| {
+                if p.current_tool == MarkupTool::Magnifier {
+                    p.current_magnifier_color = col;
+                }
+                p.current_color = col;
+            });
             ov.close_all_popups(false);
             ToolbarExecResult::Done
         }
@@ -157,25 +157,20 @@ pub fn apply_toolbar_command_with_anchor(
             ToolbarExecResult::OpenCustomColor(StylePopoverType::None)
         }
         ToolbarCommand::ClearColorChannel => {
-            ov.preferences.set_current_fill_mode(false);
-            sync_selected_element_from_preferences(ov);
+            apply_user_pref_edit(ov, false, |p| p.set_current_fill_mode(false));
             ToolbarExecResult::Done
         }
         ToolbarCommand::ToggleShapeFill => {
-            let next = !ov.preferences.current_fill_mode;
-            ov.preferences.set_current_fill_mode(next);
-            sync_selected_element_from_preferences(ov);
+            let next = !ov.effective_preferences_for_ui().current_fill_mode;
+            apply_user_pref_edit(ov, false, |p| p.set_current_fill_mode(next));
             ToolbarExecResult::Done
         }
         ToolbarCommand::ToggleShapeBorder => {
-            let next = !ov.preferences.current_shape_border_enabled;
-            let fc = ov.preferences.current_shape_fill_color;
-            ov.preferences.set_current_shape_fill_style(
-                ov.preferences.current_fill_mode,
-                next,
-                fc,
-            );
-            sync_selected_element_from_preferences(ov);
+            let ui_p = ov.effective_preferences_for_ui().into_owned();
+            let next = !ui_p.current_shape_border_enabled;
+            let fill = ui_p.current_fill_mode;
+            let fc = ui_p.current_shape_fill_color;
+            apply_user_pref_edit(ov, false, |p| p.set_current_shape_fill_style(fill, next, fc));
             ToolbarExecResult::Done
         }
         ToolbarCommand::OpenStylePopover(kind) => {
@@ -211,61 +206,61 @@ pub fn apply_toolbar_command_with_anchor(
             ToolbarExecResult::Done
         }
         ToolbarCommand::SelectStartCap(cap) => {
-            ov.preferences.current_start_cap = cap;
-            sync_selected_element_from_preferences(ov);
+            apply_user_pref_edit(ov, false, |p| p.current_start_cap = cap);
             ov.close_all_popups(false);
             ToolbarExecResult::Done
         }
         ToolbarCommand::SelectEndCap(cap) => {
-            ov.preferences.current_end_cap = cap;
-            sync_selected_element_from_preferences(ov);
+            apply_user_pref_edit(ov, false, |p| p.current_end_cap = cap);
             ov.close_all_popups(false);
             ToolbarExecResult::Done
         }
         ToolbarCommand::SelectMosaicType(t) => {
-            ov.preferences.current_mosaic_type = t;
+            // D-08：切马赛克/模糊类型立即持久化至对应独立 Profile 并标脏落盘
+            ov.preferences.current_mosaic_type = t.clamp(0, 1);
+            ov.preferences.profile_for_mut(MarkupTool::Mosaic).mosaic_type = t.clamp(0, 1);
             ov.select_markup_tool(if t == 1 { MarkupTool::Blur } else { MarkupTool::Mosaic });
+            ov.mark_prefs_dirty(now_epoch_ms());
             ToolbarExecResult::Done
         }
         ToolbarCommand::ToggleEffectFreehand(free) => {
-            ov.preferences.effect_freehand_mode = free;
-            sync_selected_element_from_preferences(ov);
+            apply_user_pref_edit(ov, false, |p| p.effect_freehand_mode = free);
             ToolbarExecResult::Done
         }
         ToolbarCommand::SelectTextMarkupMode(mode) => {
-            ov.preferences.current_text_markup_mode = mode;
-            sync_selected_element_from_preferences(ov);
+            apply_user_pref_edit(ov, false, |p| p.current_text_markup_mode = mode);
             ToolbarExecResult::Done
         }
         ToolbarCommand::SetLineCurveMode(curve) => {
-            ov.preferences.current_smooth_curve = curve;
-            sync_selected_element_from_preferences(ov);
+            apply_user_pref_edit(ov, false, |p| p.current_smooth_curve = curve);
             ToolbarExecResult::Done
         }
         ToolbarCommand::ToggleCurveMode => {
             match ov.active_tool {
                 Some(MarkupTool::Arrow | MarkupTool::CurvedArrow) => {
-                    let next_tool = if ov.active_tool == Some(MarkupTool::CurvedArrow) {
-                        MarkupTool::Arrow
-                    } else {
+                    let is_currently_curved = ov.active_tool == Some(MarkupTool::CurvedArrow)
+                        || ov.effective_preferences_for_ui().current_smooth_curve;
+                    let next_curved = !is_currently_curved;
+                    let next_tool = if next_curved {
                         MarkupTool::CurvedArrow
+                    } else {
+                        MarkupTool::Arrow
                     };
-                    ov.preferences.current_smooth_curve = next_tool == MarkupTool::CurvedArrow;
                     if let Some(eid) = ov.selected_element_id
                         && let Some(mut elem) =
                             ov.document.elements().iter().find(|e| e.id == eid).cloned()
                         && matches!(elem.tool, MarkupTool::Arrow | MarkupTool::CurvedArrow)
                     {
                         elem.tool = next_tool;
-                        elem.smooth_curve = next_tool == MarkupTool::CurvedArrow;
-                        if next_tool == MarkupTool::CurvedArrow && elem.pen_points.len() != 3 {
+                        elem.smooth_curve = next_curved;
+                        if next_curved && elem.pen_points.len() != 3 {
                             let [p0, ctrl, p2] = resolve_sweep_fade_points(&elem);
                             elem.pen_points = vec![
                                 PointI::new(p0.0.round() as i32, p0.1.round() as i32),
                                 PointI::new(ctrl.0.round() as i32, ctrl.1.round() as i32),
                                 PointI::new(p2.0.round() as i32, p2.1.round() as i32),
                             ];
-                        } else if next_tool == MarkupTool::Arrow
+                        } else if !next_curved
                             && elem.arrow_style != ArrowStyle::SweepFade
                             && elem.arrow_style != ArrowStyle::CubicRibbon
                         {
@@ -273,41 +268,49 @@ pub fn apply_toolbar_command_with_anchor(
                         }
                         ov.document.update_element(eid, elem);
                     }
+                    // D-07：仅写入 Arrow 独立 Profile，绝不污染 Pen 平滑开关
+                    ov.preferences.profile_for_mut(MarkupTool::Arrow).smooth_curve = next_curved;
+                    ov.preferences.current_smooth_curve = next_curved;
                     ov.select_markup_tool(next_tool);
+                    ov.mark_prefs_dirty(now_epoch_ms());
                 }
                 _ => {
-                    ov.preferences.current_smooth_curve = !ov.preferences.current_smooth_curve;
-                    sync_selected_element_from_preferences(ov);
+                    let next = !ov.effective_preferences_for_ui().current_smooth_curve;
+                    apply_user_pref_edit(ov, false, |p| p.current_smooth_curve = next);
                 }
             }
             ToolbarExecResult::Done
         }
         ToolbarCommand::ToggleTextBold => {
-            ov.preferences.current_text_bold = !ov.preferences.current_text_bold;
-            sync_selected_element_from_preferences(ov);
+            let next = !ov.effective_preferences_for_ui().current_text_bold;
+            apply_user_pref_edit(ov, false, |p| p.current_text_bold = next);
             ToolbarExecResult::Done
         }
         ToolbarCommand::ToggleTextItalic => {
-            ov.preferences.current_text_italic = !ov.preferences.current_text_italic;
-            sync_selected_element_from_preferences(ov);
+            let next = !ov.effective_preferences_for_ui().current_text_italic;
+            apply_user_pref_edit(ov, false, |p| p.current_text_italic = next);
             ToolbarExecResult::Done
         }
         ToolbarCommand::ToggleTextUnderline => {
-            ov.preferences.current_text_underline = !ov.preferences.current_text_underline;
-            sync_selected_element_from_preferences(ov);
+            let next = !ov.effective_preferences_for_ui().current_text_underline;
+            apply_user_pref_edit(ov, false, |p| p.current_text_underline = next);
             ToolbarExecResult::Done
         }
         ToolbarCommand::ToggleCurvedText => {
-            ov.preferences.current_curved_text_mode = !ov.preferences.current_curved_text_mode;
-            let next = if ov.preferences.current_curved_text_mode {
+            let next_curved = !ov.effective_preferences_for_ui().current_curved_text_mode;
+            ov.preferences.profile_for_mut(MarkupTool::Text).curved_text_mode = next_curved;
+            ov.preferences.current_curved_text_mode = next_curved;
+            let next = if next_curved {
                 MarkupTool::CurvedText
             } else {
                 MarkupTool::Text
             };
             ov.select_markup_tool(next);
+            ov.mark_prefs_dirty(now_epoch_ms());
             ToolbarExecResult::Done
         }
         ToolbarCommand::SetCurvedTextMode(curved) => {
+            ov.preferences.profile_for_mut(MarkupTool::Text).curved_text_mode = curved;
             ov.preferences.current_curved_text_mode = curved;
             let next = if curved {
                 MarkupTool::CurvedText
@@ -315,11 +318,11 @@ pub fn apply_toolbar_command_with_anchor(
                 MarkupTool::Text
             };
             ov.select_markup_tool(next);
+            ov.mark_prefs_dirty(now_epoch_ms());
             ToolbarExecResult::Done
         }
         ToolbarCommand::SetNumberShape(shape) => {
-            ov.preferences.current_number_shape = shape;
-            sync_selected_element_from_preferences(ov);
+            apply_user_pref_edit(ov, false, |p| p.current_number_shape = shape);
             ToolbarExecResult::Done
         }
         ToolbarCommand::ResetNumberCounter => {
@@ -330,27 +333,24 @@ pub fn apply_toolbar_command_with_anchor(
             ToolbarExecResult::Done
         }
         ToolbarCommand::SetSpotlightEllipse(ell) => {
-            ov.preferences.current_spotlight_ellipse = ell;
-            sync_selected_element_from_preferences(ov);
+            apply_user_pref_edit(ov, false, |p| p.current_spotlight_ellipse = ell);
             ToolbarExecResult::Done
         }
         ToolbarCommand::ToggleSpotlightBorder => {
-            ov.preferences.current_spotlight_border = !ov.preferences.current_spotlight_border;
-            sync_selected_element_from_preferences(ov);
+            let next = !ov.effective_preferences_for_ui().current_spotlight_border;
+            apply_user_pref_edit(ov, false, |p| p.current_spotlight_border = next);
             ToolbarExecResult::Done
         }
         ToolbarCommand::SetMagnifierCalloutMode(callout) => {
-            ov.preferences.magnifier_callout_mode = callout;
-            sync_selected_element_from_preferences(ov);
+            apply_user_pref_edit(ov, false, |p| p.magnifier_callout_mode = callout);
             ToolbarExecResult::Done
         }
         ToolbarCommand::SetMagnifierShape(shape) => {
-            ov.preferences.current_magnifier_shape = shape;
-            sync_selected_element_from_preferences(ov);
+            apply_user_pref_edit(ov, false, |p| p.current_magnifier_shape = shape);
             ToolbarExecResult::Done
         }
         ToolbarCommand::CycleMagnifierScale => {
-            let cur = ov.preferences.dynamic_magnifier_scale;
+            let cur = ov.effective_preferences_for_ui().dynamic_magnifier_scale;
             let next = if cur < 1.8 {
                 2.0
             } else if cur < 2.8 {
@@ -360,15 +360,14 @@ pub fn apply_toolbar_command_with_anchor(
             } else {
                 1.5
             };
-            ov.preferences.dynamic_magnifier_scale = next;
-            sync_selected_element_from_preferences(ov);
+            apply_user_pref_edit(ov, false, |p| p.dynamic_magnifier_scale = next);
             ov.loupe_toast_text = format!("{}: {:.1}x", i18n.tr("放大倍率", "Magnifier"), next);
             ov.loupe_toast_until_ms = now_epoch_ms() + 1100;
             ToolbarExecResult::Done
         }
         ToolbarCommand::ToggleMagnifierBadge => {
-            ov.preferences.magnifier_show_badge = !ov.preferences.magnifier_show_badge;
-            sync_selected_element_from_preferences(ov);
+            let next = !ov.effective_preferences_for_ui().magnifier_show_badge;
+            apply_user_pref_edit(ov, false, |p| p.magnifier_show_badge = next);
             ToolbarExecResult::Done
         }
         ToolbarCommand::ToggleBeautyShell => {
@@ -681,12 +680,32 @@ pub fn handle_right_button_up(
         return RightClickOutcome::Redraw;
     }
 
-    // 5. 正在拖拽选区/图元/标绘 -> 取消当前拖拽
+    // 5. 正在拖拽选区/图元/圆角/标绘 -> 取消当前拖拽并完整回滚图元快照（D-19：杜绝半路脏状态且不污染 Undo）
+    if let Some(eid) = st.dragging_element_id.take() {
+        if let Some(snap) = st.dragging_element_snapshot.take() {
+            ov.document.update_element_silent(eid, snap);
+        }
+        st.dragging_element_handle = None;
+        st.dragging_element_corner_idx = None;
+        st.rotating_snap_result = None;
+        ov.sync_toolbar_ui_preferences();
+        return RightClickOutcome::Redraw;
+    }
+    if st.dragging_corner_radius.take().is_some() {
+        if ov.beauty_shell.enabled {
+            ov.beauty_shell.corner_radius = st.corner_drag_start_radius;
+        } else {
+            ov.scene.corner_radius = st.corner_drag_start_radius;
+        }
+        ov.is_adjusting_selection = false;
+        return RightClickOutcome::Redraw;
+    }
     if st.dragging_select || st.resizing_handle != HitArea::None || st.drawing_markup {
         st.dragging_select = false;
         st.resizing_handle = HitArea::None;
         st.drawing_markup = false;
         st.pen_points.clear();
+        st.highlight_text_spans.clear();
         ov.scene.dragging = false;
         ov.is_adjusting_selection = false;
         return RightClickOutcome::Redraw;
@@ -698,9 +717,10 @@ pub fn handle_right_button_up(
         return RightClickOutcome::Redraw;
     }
 
-    // 7. 有选中图元 -> 取消选中
+    // 7. 有选中图元 -> 取消选中并恢复工具默认回显
     if ov.selected_element_id.is_some() {
         ov.selected_element_id = None;
+        ov.sync_toolbar_ui_preferences();
         return RightClickOutcome::Redraw;
     }
 
@@ -814,6 +834,73 @@ pub fn handle_left_button_double_click(
         return DoubleClickOutcome::Redraw;
     }
 
+    // 5a. 双击当前选中图元的专属交互控柄（D-05 旋转归零 / D-12 圆角直角切换 / D-13 文本框边界重置自动宽高）
+    let mon = resolve_monitor_work_for_point(pt, &ov.monitor_works, ov.virtual_bounds);
+    let hit_rad = (8.0 * mon.dpi_scale.clamp(1.0, 4.0)).round() as i32;
+    let canvas_height = ov.virtual_bounds.height();
+    let editing_text_id = ov.inline_text_edit.as_ref().map(|ie| ie.element_id);
+    if let Some(sel_id) = ov.selected_element_id
+        && let Some(sel_elem) = ov.document.elements().iter().find(|e| e.id == sel_id).cloned()
+        && let Some(dbl_handle) = hit_test_element_with_context(
+            &sel_elem,
+            PointI::new(pt.0, pt.1),
+            hit_rad,
+            true,
+            HitTestContext {
+                canvas_height,
+                is_editing_text: editing_text_id == Some(sel_id),
+            },
+        )
+    {
+        let i18n = OverlayI18n::global();
+        if dbl_handle == SelectionHandle::Rotate && sel_elem.supports_rotation() {
+            if sel_elem.rotation_deg.abs() >= 0.05 {
+                let reset = reset_element_rotation(&sel_elem);
+                ov.document.update_element(sel_id, reset);
+                ov.loupe_toast_text = format!("{}: 0°", i18n.tr("旋转角度", "Rotation"));
+                ov.loupe_toast_until_ms = now_epoch_ms() + 1200;
+            }
+            return DoubleClickOutcome::Redraw;
+        }
+        if dbl_handle == SelectionHandle::CornerRadius && sel_elem.supports_corner_radius_handles() {
+            let next = toggle_element_corner_radius(&sel_elem, 12.0);
+            let new_r = next.corner_radius;
+            let tool = next.tool;
+            ov.document.update_element(sel_id, next);
+            ov.preferences.profile_for_mut(tool).corner_radius = new_r;
+            if ov.preferences.current_tool == tool {
+                ov.preferences.current_element_corner_radius = new_r;
+            }
+            ov.sync_toolbar_ui_preferences();
+            ov.mark_prefs_dirty(now_epoch_ms());
+            ov.loupe_toast_text = format!(
+                "{}: {} px",
+                i18n.tr("圆角半径", "Corner Radius"),
+                new_r.round() as i32
+            );
+            ov.loupe_toast_until_ms = now_epoch_ms() + 1200;
+            return DoubleClickOutcome::Redraw;
+        }
+        if sel_elem.tool == MarkupTool::Text
+            && !sel_elem.is_curved_text
+            && matches!(
+                dbl_handle,
+                SelectionHandle::Left
+                    | SelectionHandle::Right
+                    | SelectionHandle::Top
+                    | SelectionHandle::Bottom
+            )
+        {
+            let mut reset = reset_text_box_auto_size(&sel_elem);
+            crate::capture::live_window::text_ime::sync_text_element_bounds(
+                &mut reset,
+                current_selection_rect(ov),
+            );
+            ov.document.update_element(sel_id, reset);
+            return DoubleClickOutcome::Redraw;
+        }
+    }
+
     // 5. 内联文本编辑态下双击选词（绝不触发双击完成复制！）
     if let Some(inline) = ov.inline_text_edit.clone()
         && let Some(elem) = ov.document.elements().iter().find(|e| e.id == inline.element_id)
@@ -824,11 +911,14 @@ pub fn handle_left_button_double_click(
     }
 
     // 5b. 双击已有文本框 -> 进入内联文本编辑态
-    let mon = resolve_monitor_work_for_point(pt, &ov.monitor_works, ov.virtual_bounds);
-    let hit_rad = (8.0 * mon.dpi_scale.clamp(1.0, 4.0)).round() as i32;
-    if let Some((eid, _)) =
-        hit_test_markup_elements(ov.document.elements(), PointI::new(pt.0, pt.1), hit_rad)
-    {
+    if let Some((eid, _)) = hit_test_markup_elements_for_selection(
+        ov.document.elements(),
+        PointI::new(pt.0, pt.1),
+        hit_rad,
+        ov.selected_element_id,
+        editing_text_id,
+        canvas_height,
+    ) {
         if let Some(elem) = ov.document.elements().iter().find(|e| e.id == eid)
             && matches!(elem.tool, MarkupTool::Text | MarkupTool::CurvedText)
         {

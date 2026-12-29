@@ -130,7 +130,18 @@ fn inactive_overlay_ignores_escape_keydown_and_char_input() {
     assert!(!ov.active_popup.is_open());
     assert!(!dispatch_capture_char_for_state(&mut ov, VK_ESCAPE.0 as u32));
 
-    // 标注工具激活时按 Esc 只退工具不关覆层
+    // D-18：零标注（零沉没成本）时即使激活标注工具，按 1 次 Esc 直接退出覆层
+    ov.active_tool = Some(MarkupTool::Arrow);
+    assert_eq!(
+        dispatch_capture_keydown_for_state(&mut ov, VK_ESCAPE.0),
+        KeyOutcome::CloseOverlay
+    );
+
+    // 已有标注时按 Esc 先退工具/清选保护劳动成果，再按 Esc 才退出覆层
+    let mut r = t3k_capture_markup::MarkupElement::new(0, MarkupTool::Rectangle);
+    r.start_pt = PointI::new(100, 100);
+    r.end_pt = PointI::new(200, 180);
+    let _ = ov.push_annotation(r);
     ov.active_tool = Some(MarkupTool::Arrow);
     assert_eq!(
         dispatch_capture_keydown_for_state(&mut ov, VK_ESCAPE.0),

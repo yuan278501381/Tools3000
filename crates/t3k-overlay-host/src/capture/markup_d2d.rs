@@ -16,7 +16,8 @@ use std::mem::ManuallyDrop;
 
 use t3k_capture_markup::{
     AdaptiveDashResult, ArrowStyle, BeautyBackgroundType, BeautyMacTheme, BeautyShellOptions,
-    BeautyShellStyle, LineCapGeometry, LineCapStyle, LineStyle, MarkupColor, MarkupElement,
+    BeautyShellStyle, LineCapGeometry, LineCapStyle, LineStyle, MAGNIFIER_MAX_SCALE,
+    MAGNIFIER_MIN_SCALE, MarkupColor, MarkupElement,
     MarkupRasterizer, MarkupTool, NumberBadgeShape, PointI, TextAlign, TextMarkupMode,
     TextReplaceEngine, TextReplaceRenderSpec, WatermarkConfig, WatermarkContext, WatermarkMode,
     WatermarkRenderer, apply_blur_effect, apply_inpaint_element_to_canvas, apply_mosaic_effect,
@@ -26,7 +27,7 @@ use t3k_capture_markup::{
     build_torn_edge_contour_points, compute_adaptive_text_outline_color, compute_cap_trim_metrics,
     compute_effect_roi, compute_loupe_boundary_distance, crop_bgra_border_replicate, crop_bgra_roi,
     element_selection_box, eval_wavy_points, generate_catmull_rom_spline, hash_element_roi_key,
-    is_endpoint_handle_tool, layout_curved_glyphs, needs_catmull_rom_smoothing,
+    layout_curved_glyphs, needs_catmull_rom_smoothing,
     resolve_arrow_outline_color, resolve_beauty_palette_rgb, resolve_concentric_radii,
     resolve_cubic_ribbon_points, resolve_curved_text_control_points,
     resolve_effective_beauty_padding, resolve_effective_line_caps, resolve_sweep_fade_points,
@@ -234,6 +235,37 @@ fn mat_translate(dx: f32, dy: f32) -> Matrix3x2 { Matrix3x2 { m11: 1.0, m12: 0.0
 fn infinite_rect() -> D2D_RECT_F { rect_f(-1.0e7, -1.0e7, 1.0e7, 1.0e7) }
 
 #[inline]
+pub(crate) fn mul_mat_pub(a: Matrix3x2, b: Matrix3x2) -> Matrix3x2 {
+    mul_mat(a, b)
+}
+
+#[inline]
+pub(crate) fn mat_rotate_at_pub(deg: f32, cx: f32, cy: f32) -> Matrix3x2 {
+    mat_rotate_at(deg, cx, cy)
+}
+
+pub(crate) fn make_custom_dash_style_pub(gfx: &SharedGraphics, dashes: &[f32]) -> Option<ID2D1StrokeStyle> {
+    make_custom_dash_style(gfx, dashes)
+}
+
+pub(crate) fn build_polygon_geometry_pub(gfx: &SharedGraphics, pts: &[(f32, f32)], closed: bool) -> Option<ID2D1PathGeometry> {
+    build_polygon_geometry(gfx, pts, closed)
+}
+
+pub(crate) fn make_text_format_pub(gfx: &SharedGraphics, spec: &D2dTextFormatSpec<'_>) -> Option<IDWriteTextFormat> {
+    make_text_format(gfx, spec)
+}
+
+pub(crate) fn draw_number_badge_d2d_pub(
+    gfx: &SharedGraphics,
+    rt: &ID2D1RenderTarget,
+    brush: &ID2D1SolidColorBrush,
+    elem: &MarkupElement,
+) {
+    draw_number_badge_d2d(gfx, rt, brush, elem);
+}
+
+#[inline]
 fn mul_mat(a: Matrix3x2, b: Matrix3x2) -> Matrix3x2 {
     Matrix3x2 {
         m11: a.m11 * b.m11 + a.m12 * b.m21, m12: a.m11 * b.m12 + a.m12 * b.m22,
@@ -280,9 +312,9 @@ fn get_or_create_dash_4_3_stroke(gfx: &SharedGraphics) -> Option<ID2D1StrokeStyl
     Some(created)
 }
 
-struct D2dTextFormatSpec<'a> {
-    family: &'a str, locale: &'a str, font_sz: f32, bold: bool, italic: bool,
-    align: TextAlign, center_para: bool, wrap: bool, rtl: bool,
+pub(crate) struct D2dTextFormatSpec<'a> {
+    pub(crate) family: &'a str, pub(crate) locale: &'a str, pub(crate) font_sz: f32, pub(crate) bold: bool, pub(crate) italic: bool,
+    pub(crate) align: TextAlign, pub(crate) center_para: bool, pub(crate) wrap: bool, pub(crate) rtl: bool,
 }
 
 fn make_text_format(gfx: &SharedGraphics, spec: &D2dTextFormatSpec<'_>) -> Option<IDWriteTextFormat> {
@@ -1161,7 +1193,7 @@ fn draw_magnifier_d2d(
 ) {
     let eff_dpi = elem.dpi_scale.clamp(1.0, 4.0);
     let sqrt_s = eff_dpi.sqrt();
-    let mag_scale = elem.magnifier_scale.clamp(1.5, 6.0);
+    let mag_scale = elem.magnifier_scale.clamp(MAGNIFIER_MIN_SCALE, MAGNIFIER_MAX_SCALE);
     let (rxi, ryi) = elem.effective_magnifier_radii_px();
     let (rx, ry) = (rxi as f32, ryi as f32);
     let (src_cx, src_cy) = (elem.start_pt.x as f32, elem.start_pt.y as f32);
@@ -1374,51 +1406,14 @@ fn draw_number_badge_d2d(gfx: &SharedGraphics, rt: &ID2D1RenderTarget, brush: &I
     }
 }
 
-fn draw_selection_overlay_d2d(gfx: &SharedGraphics, rt: &ID2D1RenderTarget, brush: &ID2D1SolidColorBrush, elem: &MarkupElement) {
-    let accent = rgba(59.0 / 255.0, 130.0 / 255.0, 246.0 / 255.0, 0.96);
-    let green = rgba(16.0 / 255.0, 185.0 / 255.0, 129.0 / 255.0, 0.96);
-    let white = rgba(1.0, 1.0, 1.0, 0.98);
-    let dash = make_custom_dash_style(gfx, &[4.0, 3.0]);
-    let rs = gfx.get_or_create_round_stroke_style();
-    let draw_h = |cx: f32, cy: f32, fill_c: D2D1_COLOR_F, ring_c: D2D1_COLOR_F| unsafe {
-        let ell = D2D1_ELLIPSE { point: pt2f(cx, cy), radiusX: 4.5, radiusY: 4.5 };
-        brush.SetColor(&fill_c); rt.FillEllipse(&ell, brush);
-        brush.SetColor(&ring_c); rt.DrawEllipse(&ell, brush, 1.6, rs.as_ref());
-    };
-    if elem.is_curved_text || elem.tool == MarkupTool::CurvedText {
-        let cp = resolve_curved_text_control_points(elem);
-        unsafe {
-            brush.SetColor(&rgba(0.60, 0.64, 0.69, 0.72));
-            rt.DrawLine(pt2f(cp[0].0, cp[0].1), pt2f(cp[1].0, cp[1].1), brush, 1.1, dash.as_ref());
-            rt.DrawLine(pt2f(cp[3].0, cp[3].1), pt2f(cp[2].0, cp[2].1), brush, 1.1, dash.as_ref());
-        }
-        draw_h(cp[0].0, cp[0].1, white, accent); draw_h(cp[3].0, cp[3].1, white, accent);
-        draw_h(cp[1].0, cp[1].1, green, white); draw_h(cp[2].0, cp[2].1, green, white);
-        return;
-    }
-    let mut base_tf = Matrix3x2::default();
-    unsafe { rt.GetTransform(&mut base_tf) };
-    let rb = elem.bounding_box();
-    if elem.supports_rotation() && elem.rotation_deg.abs() >= 0.05 {
-        unsafe { rt.SetTransform(&mul_mat(mat_rotate_at(elem.rotation_deg, (rb.left + rb.right) as f32 * 0.5, (rb.top + rb.bottom) as f32 * 0.5), base_tf)); }
-    }
-    if is_endpoint_handle_tool(elem) || (elem.tool == MarkupTool::Number && elem.has_leader_arrow) {
-        draw_h(elem.start_pt.x as f32, elem.start_pt.y as f32, white, accent);
-        draw_h(elem.end_pt.x as f32, elem.end_pt.y as f32, white, accent);
-        if (elem.tool == MarkupTool::CurvedArrow || elem.arrow_style == ArrowStyle::SweepFade) && elem.pen_points.len() == 3 {
-            draw_h(elem.pen_points[1].x as f32, elem.pen_points[1].y as f32, green, white);
-        } else if elem.arrow_style == ArrowStyle::CubicRibbon && elem.pen_points.len() >= 4 {
-            draw_h(elem.pen_points[1].x as f32, elem.pen_points[1].y as f32, green, white);
-            draw_h(elem.pen_points[2].x as f32, elem.pen_points[2].y as f32, green, white);
-        }
-    } else {
-        let sel = element_selection_box(elem);
-        let (l, t, r, b) = (sel.left as f32 - 3.0, sel.top as f32 - 3.0, sel.right as f32 + 3.0, sel.bottom as f32 + 3.0);
-        let (cx, cy) = ((l + r) * 0.5, (t + b) * 0.5);
-        unsafe { brush.SetColor(&accent); rt.DrawRectangle(&rect_f(l, t, r, b), brush, 1.4, dash.as_ref()); }
-        for (hx, hy) in [(l, t), (cx, t), (r, t), (r, cy), (r, b), (cx, b), (l, b), (l, cy)] { draw_h(hx, hy, white, accent); }
-    }
-    unsafe { rt.SetTransform(&base_tf) };
+fn draw_selection_overlay_d2d(
+    gfx: &SharedGraphics,
+    rt: &ID2D1RenderTarget,
+    brush: &ID2D1SolidColorBrush,
+    elem: &MarkupElement,
+    canvas_height: i32,
+) {
+    crate::capture::markup_d2d_handles::draw_selection_overlay_d2d(gfx, rt, brush, elem, canvas_height);
 }
 
 fn draw_foreground_element_d2d(
@@ -1624,7 +1619,7 @@ pub fn draw_markup_elements_clipped_d2d(
         render_layers();
     }
     if let Some(sel_id) = selected_id && let Some(sel_elem) = elements.iter().find(|e| e.id == sel_id) {
-        draw_selection_overlay_d2d(gfx, rt, &brush, sel_elem);
+        draw_selection_overlay_d2d(gfx, rt, &brush, sel_elem, rt_sz.height.round() as i32);
     }
     unsafe { rt.SetTransform(&old_tf) };
 }
@@ -1801,6 +1796,8 @@ pub fn draw_active_inline_text_editor_d2d(
                 rt.DrawLine(pt2f(x + cx, y + hm.top), pt2f(x + cx, y + hm.top + hm.height.max(font_sz * 1.15)), &brush, 1.8, None);
             }
         }
+        // D-13：内联文本编辑态同步呈现顶边微晶拖移抓手胶囊，支持随时拖拽移动文本框而不退出打字态
+        crate::capture::markup_d2d_handles::draw_text_move_grip_d2d(gfx, rt, &brush, bbox, eff_dpi);
         rt.SetTransform(&old_tf);
     }
 }

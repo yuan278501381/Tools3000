@@ -19,7 +19,7 @@ use std::time::Instant;
 
 use t3k_capture_grab::CaptureViewportDirtyPlan;
 use t3k_capture_markup::expand_canvas::SelectionHandle;
-use t3k_capture_markup::{MarkupElement, MarkupTool, element_selection_box};
+use t3k_capture_markup::{MarkupElement, MarkupTool};
 use t3k_graphics::{ImageBuf, RectF, RectI};
 use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::Graphics::Direct2D::Common::{D2D_SIZE_F, D2D1_COLOR_F};
@@ -509,16 +509,21 @@ pub fn should_coalesce_capture_mousemove(
     }
 }
 
-/// 计算单条图元在全屏坐标系下的紧凑渲染外接盒（含选中手柄、阴影与粗描边余量）。
+/// 计算单条图元在全屏坐标系下的紧凑渲染外接盒（使用 `elem.dirty_bounds()` 覆盖放大镜源点/引出线、旋转角点与棒棒糖旋转柄余量）。
 pub fn compute_element_screen_bounds(
     elem: &MarkupElement,
     dpi_scale: f32,
 ) -> Option<RectF> {
-    let bx = element_selection_box(elem);
+    let bx = elem.dirty_bounds();
     if !bx.is_valid() {
         return None;
     }
-    let pad = (elem.thickness.max(4.0) * 2.5 + 26.0 * dpi_scale.clamp(1.0, 5.0)).ceil();
+    let rot_pad = if elem.supports_rotation() {
+        38.0 * dpi_scale.clamp(1.0, 5.0).sqrt()
+    } else {
+        0.0
+    };
+    let pad = (elem.thickness.max(4.0) * 2.5 + 26.0 * dpi_scale.clamp(1.0, 5.0) + rot_pad).ceil();
     Some(RectF::new(
         bx.left as f32 - pad,
         bx.top as f32 - pad,
@@ -630,7 +635,9 @@ pub fn can_use_drag_sprite_fast_path(
     if dragging_element_id != Some(elem.id) || editing_text_id == Some(elem.id) {
         return false;
     }
-    if dragging_handle != Some(SelectionHandle::Body) {
+    if dragging_handle != Some(SelectionHandle::Body)
+        && dragging_handle != Some(SelectionHandle::TextMoveBorder)
+    {
         return false;
     }
     is_element_sprite_draggable(elem)
@@ -672,11 +679,18 @@ pub fn try_acquire_drag_sprite_for_render(
     if !is_element_sprite_draggable(elem) {
         return None;
     }
-    let bx = element_selection_box(elem);
+    let bx = elem.dirty_bounds();
     if !bx.is_valid() {
         return None;
     }
-    let pad = (elem.thickness.max(4.0) * 2.5 + DRAG_SPRITE_PATCH_PAD_DIP * dpi_scale.clamp(1.0, 4.0)).ceil();
+    let pad = (elem.thickness.max(4.0) * 2.5
+        + DRAG_SPRITE_PATCH_PAD_DIP * dpi_scale.clamp(1.0, 4.0)
+        + if elem.supports_rotation() {
+            38.0 * dpi_scale.clamp(1.0, 4.0).sqrt()
+        } else {
+            0.0
+        })
+    .ceil();
     let cur_local = RectF::new(
         (bx.left - bounds.left) as f32 - pad,
         (bx.top - bounds.top) as f32 - pad,

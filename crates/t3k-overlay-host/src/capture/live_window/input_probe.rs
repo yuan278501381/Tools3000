@@ -17,7 +17,10 @@ use t3k_capture_grab::element_detector::{
     ElementDetectGranularity, is_within_detection_spatial_deadzone,
     resolve_hierarchy_selection_target,
 };
-use t3k_capture_markup::{LineCapStyle, MarkupElement, MarkupTool};
+use t3k_capture_markup::{
+    LineCapStyle, MAGNIFIER_MAX_RADIUS, MAGNIFIER_MAX_SCALE, MAGNIFIER_MIN_RADIUS,
+    MAGNIFIER_MIN_SCALE, MarkupElement, MarkupPreferences, MarkupTool,
+};
 use t3k_graphics::RectI;
 
 use crate::capture::capture_overlay::CaptureOverlayMultiMonitor;
@@ -268,107 +271,17 @@ fn commit_detected_local_candidates(
     true
 }
 
-/// 将选中图元的属性回填至 `ov.preferences` 与当前激活工具（便于工具栏即时映射样式）。
+/// 选中历史图元时仅切换对应工具栏面板并刷新零污染回显视图，绝不污染全局默认工具 Profile（彻底根治 D-08）。
 pub fn sync_preferences_from_element(ov: &mut CaptureOverlayMultiMonitor, elem: &MarkupElement) {
-    if !matches!(elem.tool, MarkupTool::Eraser | MarkupTool::TextReplace) {
-        ov.active_tool = Some(elem.tool);
-        ov.preferences.select_tool(elem.tool);
-        ov.scene.is_markup_tool_active = true;
-    }
-    ov.preferences.current_color = elem.color;
-    match elem.tool {
-        MarkupTool::Text | MarkupTool::CurvedText => {
-            ov.preferences.current_stroke_width = elem.font_size.round().clamp(10.0, 144.0) as i32;
-            ov.preferences.current_text_font_family = elem.font_family.clone();
-            ov.preferences.current_text_bold = elem.font_bold;
-            ov.preferences.current_text_italic = elem.font_italic;
-            ov.preferences.current_text_underline = elem.font_underline;
-            ov.preferences.current_text_align = elem.text_align;
-            ov.preferences.current_text_outline = elem.text_outline;
-            ov.preferences.current_text_outline_color = elem.text_outline_color;
-            ov.preferences.current_outline_width =
-                elem.outline_thickness.round().clamp(0.0, 12.0) as i32;
-            ov.preferences.current_text_box_border = elem.text_box_border;
-            ov.preferences.current_text_box_border_color = elem.text_box_border_color;
-            ov.preferences.current_text_box_border_width = elem.text_box_border_width;
-            ov.preferences.current_text_box_border_style = elem.text_box_border_style;
-            ov.preferences.current_text_box_corner_radius = elem.text_box_corner_radius;
-            ov.preferences.current_text_box_fill = elem.text_box_fill;
-            ov.preferences.current_text_box_fill_color = elem.text_box_fill_color;
-            ov.preferences.current_text_shadow = elem.text_shadow;
-            ov.preferences.current_curved_text_mode = elem.is_curved_text;
-            ov.preferences.current_curved_text_show_path = elem.curved_text_show_path;
-            ov.preferences.current_curved_text_show_end_dots = elem.curved_text_show_end_dots;
-            ov.preferences.current_curved_text_path_style = elem.curved_text_path_style;
-        }
-        MarkupTool::Blur => {
-            ov.preferences.current_stroke_width = elem.blur_radius.round().clamp(2.0, 48.0) as i32;
-            ov.preferences.effect_freehand_mode = elem.effect_freehand_mode;
-            ov.preferences.effect_brush_width = elem.effect_brush_width;
-        }
-        MarkupTool::Mosaic => {
-            ov.preferences.current_stroke_width = (elem.mosaic_block_size / 2).clamp(2, 48);
-            ov.preferences.effect_freehand_mode = elem.effect_freehand_mode;
-            ov.preferences.effect_brush_width = elem.effect_brush_width;
-        }
-        MarkupTool::Inpaint => {
-            ov.preferences.current_stroke_width = elem.inpaint_strength.clamp(2, 32);
-            ov.preferences.effect_freehand_mode = elem.effect_freehand_mode;
-            ov.preferences.effect_brush_width = elem.effect_brush_width;
-        }
-        MarkupTool::Spotlight => {
-            ov.preferences.current_spotlight_dim_alpha = elem.spotlight_dim_alpha;
-            ov.preferences.current_spotlight_ellipse = elem.spotlight_ellipse;
-            ov.preferences.current_spotlight_border = elem.spotlight_border;
-            ov.preferences.current_element_corner_radius = elem.corner_radius;
-        }
-        MarkupTool::Magnifier => {
-            ov.preferences.dynamic_magnifier_scale = elem.magnifier_scale;
-            ov.preferences.dynamic_magnifier_radius = elem.magnifier_radius;
-            ov.preferences.magnifier_callout_mode = elem.magnifier_callout_mode;
-            ov.preferences.current_magnifier_callout_style = elem.magnifier_callout_style;
-            ov.preferences.magnifier_show_badge = elem.magnifier_show_badge;
-            ov.preferences.current_magnifier_shape = elem.number_shape;
-            ov.preferences.current_magnifier_color = elem.color;
-        }
-        MarkupTool::Number => {
-            ov.preferences.current_stroke_width = elem.thickness.round().clamp(1.0, 32.0) as i32;
-            ov.preferences.current_number_size_scale = elem.number_size_scale;
-            ov.preferences.current_number_shape = elem.number_shape;
-            ov.preferences.current_number_format = elem.number_format;
-            ov.preferences.current_number_hide_label = elem.hide_number_label;
-            ov.preferences.current_fill_mode = elem.fill;
-        }
-        MarkupTool::Arrow | MarkupTool::CurvedArrow => {
-            ov.preferences.current_stroke_width = elem.thickness.round().clamp(1.0, 48.0) as i32;
-            ov.preferences.current_arrow_style = elem.arrow_style;
-            ov.preferences.current_arrow_shadow = elem.arrow_shadow;
-            ov.preferences.current_arrow_outline_width =
-                elem.arrow_outline_width.round().clamp(0.0, 12.0) as i32;
-            ov.preferences.current_arrow_outline_color = elem.arrow_outline_color;
-            ov.preferences.current_start_cap = elem.start_cap;
-            ov.preferences.current_end_cap = elem.end_cap;
-            ov.preferences.current_line_style = elem.line_style;
-            ov.preferences.current_smooth_curve = elem.smooth_curve;
-        }
-        _ => {
-            ov.preferences.current_stroke_width = elem.thickness.round().clamp(1.0, 48.0) as i32;
-            ov.preferences.current_shape_border_width =
-                elem.shape_border_width.round().clamp(1.0, 48.0) as i32;
-            ov.preferences.current_shape_border_color = elem.shape_border_color;
-            ov.preferences.current_line_style = elem.line_style;
-            ov.preferences.current_fill_mode = elem.fill;
-            ov.preferences.current_shape_border_enabled = elem.shape_border_enabled;
-            ov.preferences.current_shape_fill_color = elem.shape_fill_color;
-            ov.preferences.current_element_corner_radius = elem.corner_radius;
-            ov.preferences.current_smooth_curve = elem.smooth_curve;
-            ov.preferences.current_start_cap = elem.start_cap;
-            ov.preferences.current_end_cap = elem.end_cap;
-            ov.preferences.current_text_markup_mode = elem.text_markup_mode;
+    if !matches!(elem.tool, MarkupTool::Eraser | MarkupTool::TextReplace | MarkupTool::Watermark) {
+        if ov.active_tool != Some(elem.tool) {
+            // 仅安全切换默认 Profile 槽位（绝不向 tool_profiles 写回旧图元的属性）
+            ov.preferences.select_tool(elem.tool);
+            ov.active_tool = Some(elem.tool);
+            ov.scene.is_markup_tool_active = true;
         }
     }
-    ov.preferences.commit_active_to_slots();
-    ov.toolbar.preferences = ov.preferences.clone();
+    ov.sync_toolbar_ui_preferences();
 }
 
 #[derive(Clone, Copy)]
@@ -378,25 +291,125 @@ enum SyncCommitMode {
     Silent,
 }
 
-/// 将 `ov.preferences` 样式实时回写至当前选中的矢量图元（并写入 `ov.document` Undo 历史与标脏持久化）。
+/// 统一用户主动编辑属性提交器（D-04 / D-06 / D-07 / D-08 / D-22）：
+/// 1. 若当前有选中历史图元：在图元自身的零污染检视快照上应用变更并只更新被修改属性，绝不把旧图元未改动属性串改；
+/// 2. 同步将用户主动修改提交到对应工具的独立 `ToolStyleProfile` 槽位（绝不串台其他工具）；
+/// 3. 刷新二级栏回显并立即置脏 + 启动 150ms 防抖异步原子落盘。
+pub fn apply_user_pref_edit<F>(
+    ov: &mut CaptureOverlayMultiMonitor,
+    coalesced: bool,
+    mutate: F,
+) where
+    F: FnMut(&mut MarkupPreferences),
+{
+    apply_user_pref_edit_with_mode(
+        ov,
+        if coalesced {
+            SyncCommitMode::CoalescedUndo
+        } else {
+            SyncCommitMode::PushUndo
+        },
+        mutate,
+    );
+}
+
+/// 滑块连续拖动期间静默应用属性编辑（不每像素压 Undo 栈，但实时预览并同步 Profile 标脏）。
+#[allow(dead_code)]
+pub fn apply_user_pref_edit_silent<F>(ov: &mut CaptureOverlayMultiMonitor, mutate: F)
+where
+    F: FnMut(&mut MarkupPreferences),
+{
+    apply_user_pref_edit_with_mode(ov, SyncCommitMode::Silent, mutate);
+}
+
+fn apply_user_pref_edit_with_mode<F>(
+    ov: &mut CaptureOverlayMultiMonitor,
+    mode: SyncCommitMode,
+    mut mutate: F,
+) where
+    F: FnMut(&mut MarkupPreferences),
+{
+    let selected_elem = ov
+        .selected_element_id
+        .and_then(|eid| ov.document.elements().iter().find(|e| e.id == eid).cloned());
+    let target_tool = selected_elem
+        .as_ref()
+        .map(|e| e.tool)
+        .or(ov.active_tool)
+        .unwrap_or(ov.preferences.current_tool);
+
+    if ov.preferences.current_tool != target_tool {
+        ov.preferences.select_tool(target_tool);
+    }
+
+    // 1. 先在选中图元自身的无污染检视快照上执行修改，仅改变用户主动调整的属性
+    if let Some(mut elem) = selected_elem {
+        let eid = elem.id;
+        let mut elem_prefs = ov.preferences.snapshot_for_element_inspection(&elem);
+        mutate(&mut elem_prefs);
+        let sel = current_selection_rect(ov);
+        write_prefs_into_element(&mut elem, &elem_prefs, sel);
+        match mode {
+            SyncCommitMode::PushUndo => {
+                ov.document.update_element(eid, elem);
+            }
+            SyncCommitMode::CoalescedUndo => {
+                ov.document
+                    .update_element_coalesced(eid, elem, now_epoch_ms(), 450);
+            }
+            SyncCommitMode::Silent => {
+                ov.document.update_element_silent(eid, elem);
+            }
+        }
+    }
+
+    // 2. 将用户主动修改提交到目标工具的独立持久化 Profile（严格隔离其余 15 个工具）
+    mutate(&mut ov.preferences);
+    ov.preferences.commit_user_edit_to_profile(target_tool);
+    ov.sync_toolbar_ui_preferences();
+    ov.mark_prefs_dirty(now_epoch_ms());
+}
+
+/// 将 `ov.preferences` 样式实时回写至当前选中的矢量图元（并写入 `ov.document` Undo 历史、提交工具 Profile 与标脏防抖落盘）。
+#[allow(dead_code)]
 pub fn sync_selected_element_from_preferences(ov: &mut CaptureOverlayMultiMonitor) {
-    ov.prefs_dirty = true;
-    ov.toolbar.preferences = ov.preferences.clone();
+    let target_tool = ov
+        .selected_element_id
+        .and_then(|eid| ov.document.elements().iter().find(|e| e.id == eid).map(|e| e.tool))
+        .or(ov.active_tool)
+        .unwrap_or(ov.preferences.current_tool);
+    ov.preferences.commit_user_edit_to_profile(target_tool);
     sync_selected_element_inner(ov, SyncCommitMode::PushUndo);
+    ov.sync_toolbar_ui_preferences();
+    ov.mark_prefs_dirty(now_epoch_ms());
 }
 
 /// 滚轮连续微调时进入 450ms 合并 Undo 栈（[4.6] 彻底告别滚轮调已选图元无法 Ctrl+Z 撤销）。
+#[allow(dead_code)]
 pub fn sync_selected_element_from_preferences_coalesced(ov: &mut CaptureOverlayMultiMonitor) {
-    ov.prefs_dirty = true;
-    ov.toolbar.preferences = ov.preferences.clone();
+    let target_tool = ov
+        .selected_element_id
+        .and_then(|eid| ov.document.elements().iter().find(|e| e.id == eid).map(|e| e.tool))
+        .or(ov.active_tool)
+        .unwrap_or(ov.preferences.current_tool);
+    ov.preferences.commit_user_edit_to_profile(target_tool);
     sync_selected_element_inner(ov, SyncCommitMode::CoalescedUndo);
+    ov.sync_toolbar_ui_preferences();
+    ov.mark_prefs_dirty(now_epoch_ms());
 }
 
 /// 滑块拖动连续预览时静默更新选中图元（不压入 `undo_stack`，松手时单次提交）。
 #[allow(dead_code)]
 pub fn sync_selected_element_from_preferences_silent(ov: &mut CaptureOverlayMultiMonitor) {
-    ov.toolbar.preferences = ov.preferences.clone();
+    let target_tool = ov
+        .selected_element_id
+        .and_then(|eid| ov.document.elements().iter().find(|e| e.id == eid).map(|e| e.tool))
+        .or(ov.active_tool)
+        .unwrap_or(ov.preferences.current_tool);
+    ov.preferences.commit_user_edit_to_profile(target_tool);
     sync_selected_element_inner(ov, SyncCommitMode::Silent);
+    ov.sync_toolbar_ui_preferences();
+    ov.mark_prefs_dirty(now_epoch_ms());
 }
 
 fn sync_selected_element_inner(ov: &mut CaptureOverlayMultiMonitor, mode: SyncCommitMode) {
@@ -406,109 +419,8 @@ fn sync_selected_element_inner(ov: &mut CaptureOverlayMultiMonitor, mode: SyncCo
     let Some(mut elem) = ov.document.elements().iter().find(|e| e.id == eid).cloned() else {
         return;
     };
-    elem.color = ov.preferences.current_color;
-    match elem.tool {
-        MarkupTool::Text | MarkupTool::CurvedText => {
-            elem.font_size = ov.preferences.current_stroke_width.clamp(10, 144) as f32;
-            elem.font_family = ov.preferences.current_text_font_family.clone();
-            elem.font_bold = ov.preferences.current_text_bold;
-            elem.font_italic = ov.preferences.current_text_italic;
-            elem.font_underline = ov.preferences.current_text_underline;
-            elem.text_align = ov.preferences.current_text_align;
-            elem.text_outline = ov.preferences.current_text_outline;
-            elem.text_outline_color = ov.preferences.current_text_outline_color;
-            elem.outline_thickness = ov.preferences.current_outline_width.clamp(0, 12) as f32;
-            elem.text_box_border = ov.preferences.current_text_box_border;
-            elem.text_box_border_color = ov.preferences.current_text_box_border_color;
-            elem.text_box_border_width = ov.preferences.current_text_box_border_width;
-            elem.text_box_border_style = ov.preferences.current_text_box_border_style;
-            elem.text_box_corner_radius = ov.preferences.current_text_box_corner_radius;
-            elem.text_box_fill = ov.preferences.current_text_box_fill;
-            elem.text_box_fill_color = ov.preferences.current_text_box_fill_color;
-            elem.text_shadow = ov.preferences.current_text_shadow;
-            elem.is_curved_text = ov.preferences.current_curved_text_mode;
-            elem.curved_text_show_path = ov.preferences.current_curved_text_show_path;
-            elem.curved_text_show_end_dots = ov.preferences.current_curved_text_show_end_dots;
-            elem.curved_text_path_style = ov.preferences.current_curved_text_path_style;
-            let sel = current_selection_rect(ov);
-            sync_text_element_bounds(&mut elem, sel);
-        }
-        MarkupTool::Blur => {
-            elem.blur_radius = ov.preferences.current_stroke_width.clamp(2, 48) as f32;
-            elem.effect_freehand_mode = ov.preferences.effect_freehand_mode;
-            elem.effect_brush_width = ov.preferences.effect_brush_width;
-        }
-        MarkupTool::Mosaic => {
-            elem.mosaic_block_size = (ov.preferences.current_stroke_width * 2).clamp(4, 96);
-            elem.effect_freehand_mode = ov.preferences.effect_freehand_mode;
-            elem.effect_brush_width = ov.preferences.effect_brush_width;
-        }
-        MarkupTool::Inpaint => {
-            elem.inpaint_strength = ov.preferences.current_stroke_width.clamp(2, 32);
-            elem.effect_freehand_mode = ov.preferences.effect_freehand_mode;
-            elem.effect_brush_width = ov.preferences.effect_brush_width;
-        }
-        MarkupTool::Spotlight => {
-            elem.spotlight_dim_alpha = ov.preferences.current_spotlight_dim_alpha.clamp(0.15, 0.85);
-            elem.spotlight_ellipse = ov.preferences.current_spotlight_ellipse;
-            elem.spotlight_border = ov.preferences.current_spotlight_border;
-            elem.corner_radius = ov.preferences.current_element_corner_radius.clamp(0.0, 48.0);
-        }
-        MarkupTool::Magnifier => {
-            elem.magnifier_scale = ov.preferences.dynamic_magnifier_scale.clamp(1.5, 8.0);
-            elem.magnifier_radius = ov.preferences.dynamic_magnifier_radius.clamp(24, 240);
-            elem.magnifier_callout_mode = ov.preferences.magnifier_callout_mode;
-            elem.magnifier_callout_style = ov.preferences.current_magnifier_callout_style;
-            elem.magnifier_show_badge = ov.preferences.magnifier_show_badge;
-            elem.number_shape = ov.preferences.current_magnifier_shape;
-            elem.color = ov.preferences.current_magnifier_color;
-        }
-        MarkupTool::Number => {
-            elem.thickness = ov.preferences.current_stroke_width.clamp(1, 32) as f32;
-            elem.number_size_scale = ov.preferences.current_number_size_scale.clamp(0.20, 3.00);
-            elem.number_shape = ov.preferences.current_number_shape;
-            elem.number_format = ov.preferences.current_number_format;
-            elem.hide_number_label = ov.preferences.current_number_hide_label;
-            elem.fill = ov.preferences.current_fill_mode;
-        }
-        MarkupTool::Arrow | MarkupTool::CurvedArrow => {
-            elem.thickness = ov.preferences.current_stroke_width.clamp(1, 48) as f32;
-            elem.arrow_style = ov.preferences.current_arrow_style;
-            elem.arrow_shadow = ov.preferences.current_arrow_shadow;
-            elem.arrow_outline_width =
-                ov.preferences.current_arrow_outline_width.clamp(0, 12) as f32;
-            elem.arrow_outline_color = ov.preferences.current_arrow_outline_color;
-            elem.start_cap = ov.preferences.current_start_cap;
-            elem.end_cap = ov.preferences.current_end_cap;
-            elem.has_custom_caps = elem.start_cap != LineCapStyle::None
-                || elem.end_cap != LineCapStyle::None;
-            elem.line_style = ov.preferences.current_line_style;
-            elem.smooth_curve = ov.preferences.current_smooth_curve;
-        }
-        _ => {
-            let w = ov.preferences.current_stroke_width.clamp(1, 48) as f32;
-            elem.thickness = w;
-            elem.shape_border_width = ov.preferences.current_shape_border_width.clamp(1, 48) as f32;
-            if matches!(
-                elem.tool,
-                MarkupTool::Rectangle | MarkupTool::RoundedRectangle | MarkupTool::Ellipse
-            ) {
-                elem.shape_border_width = w;
-                elem.shape_border_color = ov.preferences.current_shape_border_color;
-            }
-            elem.line_style = ov.preferences.current_line_style;
-            elem.fill = ov.preferences.current_fill_mode;
-            elem.shape_border_enabled = ov.preferences.current_shape_border_enabled;
-            elem.shape_fill_color = ov.preferences.current_shape_fill_color;
-            elem.corner_radius = ov.preferences.current_element_corner_radius.clamp(0.0, 48.0);
-            elem.smooth_curve = ov.preferences.current_smooth_curve;
-            elem.start_cap = ov.preferences.current_start_cap;
-            elem.end_cap = ov.preferences.current_end_cap;
-            elem.has_custom_caps = elem.start_cap != LineCapStyle::None
-                || elem.end_cap != LineCapStyle::None;
-            elem.text_markup_mode = ov.preferences.current_text_markup_mode;
-        }
-    }
+    let sel = current_selection_rect(ov);
+    write_prefs_into_element(&mut elem, &ov.preferences, sel);
     match mode {
         SyncCommitMode::PushUndo => {
             ov.document.update_element(eid, elem);
@@ -519,6 +431,125 @@ fn sync_selected_element_inner(ov: &mut CaptureOverlayMultiMonitor, mode: SyncCo
         }
         SyncCommitMode::Silent => {
             ov.document.update_element_silent(eid, elem);
+        }
+    }
+}
+
+fn write_prefs_into_element(
+    elem: &mut MarkupElement,
+    prefs: &MarkupPreferences,
+    sel: Option<RectI>,
+) {
+    elem.color = prefs.current_color;
+    match elem.tool {
+        MarkupTool::Text | MarkupTool::CurvedText => {
+            elem.font_size = prefs.current_stroke_width.clamp(10, 144) as f32;
+            elem.font_family = prefs.current_text_font_family.clone();
+            elem.font_bold = prefs.current_text_bold;
+            elem.font_italic = prefs.current_text_italic;
+            elem.font_underline = prefs.current_text_underline;
+            elem.text_align = prefs.current_text_align;
+            elem.text_outline = prefs.current_text_outline;
+            elem.text_outline_color = prefs.current_text_outline_color;
+            elem.outline_thickness = prefs.current_outline_width.clamp(0, 12) as f32;
+            elem.text_box_border = prefs.current_text_box_border;
+            elem.text_box_border_color = prefs.current_text_box_border_color;
+            elem.text_box_border_width = prefs.current_text_box_border_width;
+            elem.text_box_border_style = prefs.current_text_box_border_style;
+            elem.text_box_corner_radius = prefs.current_text_box_corner_radius;
+            elem.text_box_fill = prefs.current_text_box_fill;
+            elem.text_box_fill_color = prefs.current_text_box_fill_color;
+            elem.text_shadow = prefs.current_text_shadow;
+            elem.is_curved_text = prefs.current_curved_text_mode;
+            elem.curved_text_show_path = prefs.current_curved_text_show_path;
+            elem.curved_text_show_end_dots = prefs.current_curved_text_show_end_dots;
+            elem.curved_text_path_style = prefs.current_curved_text_path_style;
+            sync_text_element_bounds(elem, sel);
+        }
+        MarkupTool::Blur => {
+            elem.blur_radius = prefs.current_stroke_width.clamp(2, 40) as f32;
+            elem.effect_freehand_mode = prefs.effect_freehand_mode;
+            elem.effect_brush_width = prefs.effect_brush_width.clamp(8, 64);
+        }
+        MarkupTool::Mosaic => {
+            elem.mosaic_block_size = (prefs.current_stroke_width * 2).clamp(4, 80);
+            elem.effect_freehand_mode = prefs.effect_freehand_mode;
+            elem.effect_brush_width = prefs.effect_brush_width.clamp(8, 64);
+        }
+        MarkupTool::Inpaint => {
+            elem.inpaint_strength = prefs.current_stroke_width.clamp(2, 32);
+            elem.effect_freehand_mode = prefs.effect_freehand_mode;
+            elem.effect_brush_width = prefs.effect_brush_width.clamp(8, 64);
+        }
+        MarkupTool::Spotlight => {
+            elem.spotlight_dim_alpha = prefs.current_spotlight_dim_alpha.clamp(0.15, 0.85);
+            elem.spotlight_ellipse = prefs.current_spotlight_ellipse;
+            elem.spotlight_border = prefs.current_spotlight_border;
+            elem.corner_radius = prefs.current_element_corner_radius.clamp(0.0, 60.0);
+        }
+        MarkupTool::Magnifier => {
+            elem.thickness = prefs.current_stroke_width.clamp(1, 12) as f32;
+            elem.magnifier_scale = prefs
+                .dynamic_magnifier_scale
+                .clamp(MAGNIFIER_MIN_SCALE, MAGNIFIER_MAX_SCALE);
+            elem.magnifier_radius = prefs
+                .dynamic_magnifier_radius
+                .clamp(MAGNIFIER_MIN_RADIUS, MAGNIFIER_MAX_RADIUS);
+            elem.magnifier_callout_mode = prefs.magnifier_callout_mode;
+            elem.magnifier_callout_style = prefs.current_magnifier_callout_style;
+            elem.magnifier_show_badge = prefs.magnifier_show_badge;
+            elem.number_shape = prefs.current_magnifier_shape;
+            elem.color = prefs.current_magnifier_color;
+        }
+        MarkupTool::Number => {
+            elem.thickness = prefs.current_stroke_width.clamp(1, 32) as f32;
+            elem.number_size_scale = prefs.current_number_size_scale.clamp(0.20, 3.00);
+            elem.number_shape = prefs.current_number_shape;
+            elem.number_format = prefs.current_number_format;
+            elem.hide_number_label = prefs.current_number_hide_label;
+            elem.fill = prefs.current_fill_mode;
+        }
+        MarkupTool::Arrow | MarkupTool::CurvedArrow => {
+            elem.thickness = prefs.current_stroke_width.clamp(1, 32) as f32;
+            elem.arrow_style = prefs.current_arrow_style;
+            elem.arrow_shadow = prefs.current_arrow_shadow;
+            elem.arrow_outline_width = prefs.current_arrow_outline_width.clamp(0, 12) as f32;
+            elem.arrow_outline_color = prefs.current_arrow_outline_color;
+            elem.start_cap = prefs.current_start_cap;
+            elem.end_cap = prefs.current_end_cap;
+            elem.has_custom_caps = elem.start_cap != LineCapStyle::None
+                || elem.end_cap != LineCapStyle::None;
+            elem.line_style = prefs.current_line_style;
+            elem.smooth_curve = prefs.current_smooth_curve;
+        }
+        MarkupTool::Rectangle | MarkupTool::RoundedRectangle | MarkupTool::Ellipse => {
+            let bw = if prefs.current_shape_border_width > 0 {
+                prefs.current_shape_border_width.clamp(1, 12) as f32
+            } else {
+                prefs.current_stroke_width.clamp(1, 12) as f32
+            };
+            elem.thickness = bw;
+            elem.shape_border_width = bw;
+            elem.shape_border_color = prefs.current_shape_border_color;
+            elem.line_style = prefs.current_line_style;
+            elem.fill = prefs.current_fill_mode;
+            elem.shape_border_enabled = prefs.current_shape_border_enabled;
+            elem.shape_fill_color = prefs.current_shape_fill_color;
+            if matches!(elem.tool, MarkupTool::Rectangle | MarkupTool::RoundedRectangle) {
+                elem.corner_radius = prefs.current_element_corner_radius.clamp(0.0, 60.0);
+            }
+        }
+        _ => {
+            let w = prefs.current_stroke_width.clamp(1, 32) as f32;
+            elem.thickness = w;
+            elem.line_style = prefs.current_line_style;
+            elem.smooth_curve = prefs.current_smooth_curve;
+            elem.start_cap = prefs.current_start_cap;
+            elem.end_cap = prefs.current_end_cap;
+            elem.has_custom_caps = prefs.current_line_arrow_enabled
+                || elem.start_cap != LineCapStyle::None
+                || elem.end_cap != LineCapStyle::None;
+            elem.text_markup_mode = prefs.current_text_markup_mode;
         }
     }
 }

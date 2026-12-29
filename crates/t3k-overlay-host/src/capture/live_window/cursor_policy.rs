@@ -14,8 +14,11 @@ use std::sync::{Mutex, OnceLock};
 
 use t3k_capture_grab::{HitArea, OverlayModeKind};
 use t3k_capture_markup::expand_canvas::SelectionHandle;
-use t3k_capture_markup::hit_test::{hit_test_element, hit_test_elements};
-use t3k_capture_markup::{ActiveCapturePopup, MarkupTool, PointI};
+use t3k_capture_markup::{
+    ActiveCapturePopup, HitTestContext, MarkupTool, PointI, element_selection_box,
+    hit_test_corner_radius_handles, hit_test_element_with_context, hit_test_elements_with_context,
+    world_to_local_2d,
+};
 use t3k_graphics::{CornerRadiusHelper, PointF, RectF};
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateDIBSection, DIB_RGB_COLORS,
@@ -297,7 +300,7 @@ pub const fn cursor_for_hit_area(area: HitArea) -> CaptureCursorKind {
     }
 }
 
-/// 矢量图元控制柄 (`SelectionHandle`) 到光标形态的映射。
+/// 矢量图元控制柄 (`SelectionHandle`) 到光标形态的完整映射（覆盖全部 17 个手柄变体）。
 #[inline]
 pub const fn cursor_for_selection_handle(handle: SelectionHandle) -> CaptureCursorKind {
     match handle {
@@ -305,7 +308,15 @@ pub const fn cursor_for_selection_handle(handle: SelectionHandle) -> CaptureCurs
         SelectionHandle::RightTop | SelectionHandle::LeftBottom => CaptureCursorKind::SizeNeSw,
         SelectionHandle::Left | SelectionHandle::Right => CaptureCursorKind::SizeWe,
         SelectionHandle::Top | SelectionHandle::Bottom => CaptureCursorKind::SizeNs,
-        SelectionHandle::Body => CaptureCursorKind::SizeAll,
+        SelectionHandle::Body
+        | SelectionHandle::TextMoveBorder
+        | SelectionHandle::LensOffset => CaptureCursorKind::SizeAll,
+        SelectionHandle::FocusSource => CaptureCursorKind::Hand,
+        SelectionHandle::Rotate => CaptureCursorKind::Rotate,
+        SelectionHandle::CornerRadius => CaptureCursorKind::CornerRadius(0),
+        SelectionHandle::BezierControl(_)
+        | SelectionHandle::PolylineVertex(_)
+        | SelectionHandle::MidpointBend => CaptureCursorKind::Cross,
     }
 }
 
@@ -483,23 +494,53 @@ pub fn resolve_capture_cursor_kind(
             ov.active_tool,
             Some(MarkupTool::Eraser | MarkupTool::TextReplace)
         );
+        let continuous_freehand_active = matches!(ov.active_tool, Some(MarkupTool::Pen))
+            || (ov.active_tool == Some(MarkupTool::Highlight)
+                && ov.preferences.current_text_markup_mode
+                    != t3k_capture_markup::TextMarkupMode::RectRegion)
+            || (matches!(
+                ov.active_tool,
+                Some(MarkupTool::Mosaic | MarkupTool::Blur | MarkupTool::Inpaint)
+            ) && ov.preferences.effect_freehand_mode);
         if !eraser_active {
             let local_pt = PointI::new(pt.0, pt.1);
-            if let Some(sel_id) = ov.selected_element_id
-                && let Some(sel_elem) = ov.document.elements().iter().find(|e| e.id == sel_id)
-                && let Some(handle) = hit_test_element(sel_elem, local_pt, hit_rad, true)
-            {
-                if !in_selection && handle == SelectionHandle::Body {
-                    // 选区外部仅放行伸出选区边缘的缩放/端点控点
-                } else {
-                    if matches!(sel_elem.tool, MarkupTool::Text | MarkupTool::CurvedText) {
-                        let editing_this = ov
-                            .inline_text_edit
-                            .as_ref()
-                            .is_some_and(|ie| ie.element_id == sel_elem.id);
+            let canvas_height = ov.virtual_bounds.height();
+            let editing_text_id = ov.inline_text_edit.as_ref().map(|ie| ie.element_id);
+
+            let resolve_elem_handle_cursor =
+                |elem: &t3k_capture_markup::MarkupElement, handle: SelectionHandle| -> CaptureCursorKind {
+                    if handle == SelectionHandle::Rotate {
+                        return CaptureCursorKind::Rotate;
+                    }
+                    if handle == SelectionHandle::TextMoveBorder {
+                        return CaptureCursorKind::SizeAll;
+                    }
+                    if handle == SelectionHandle::CornerRadius {
+                        let bx = element_selection_box(elem);
+                        let center = (
+                            (bx.left + bx.right) as f32 * 0.5,
+                            (bx.top + bx.bottom) as f32 * 0.5,
+                        );
+                        let lp = if elem.supports_rotation() && elem.rotation_deg.abs() >= 0.05 {
+                            world_to_local_2d((pt.0 as f32, pt.1 as f32), center, elem.rotation_deg)
+                        } else {
+                            (pt.0 as f32, pt.1 as f32)
+                        };
+                        let idx = hit_test_corner_radius_handles(
+                            bx,
+                            elem.corner_radius,
+                            lp,
+                            elem.dpi_scale.clamp(1.0, 4.0),
+                            hit_rad as f32,
+                        )
+                        .unwrap_or(0);
+                        return CaptureCursorKind::CornerRadius(idx);
+                    }
+                    if matches!(elem.tool, MarkupTool::Text | MarkupTool::CurvedText) {
+                        let editing_this = editing_text_id == Some(elem.id);
                         if handle == SelectionHandle::Body
                             || (editing_this
-                                && sel_elem.text.is_empty()
+                                && elem.text.is_empty()
                                 && handle == SelectionHandle::LeftTop)
                         {
                             return if editing_this {
@@ -509,9 +550,8 @@ pub fn resolve_capture_cursor_kind(
                             };
                         }
                     }
-                    // 对箭头/线段端点控点展示精准十字定位（修复原误变 SizeAll 的缺陷）
                     if matches!(
-                        sel_elem.tool,
+                        elem.tool,
                         MarkupTool::Arrow
                             | MarkupTool::CurvedArrow
                             | MarkupTool::Line
@@ -520,46 +560,59 @@ pub fn resolve_capture_cursor_kind(
                     {
                         return CaptureCursorKind::Cross;
                     }
-                    // 放大镜焦源/偏移控点使用精准手型/移动光标
-                    if sel_elem.tool == MarkupTool::Magnifier && handle != SelectionHandle::Body {
-                        return CaptureCursorKind::Hand;
+                    if elem.tool == MarkupTool::Magnifier {
+                        return match handle {
+                            SelectionHandle::FocusSource => CaptureCursorKind::Hand,
+                            SelectionHandle::LensOffset | SelectionHandle::Body => {
+                                CaptureCursorKind::SizeAll
+                            }
+                            other => cursor_for_selection_handle(other),
+                        };
                     }
-                    return cursor_for_selection_handle(handle);
+                    cursor_for_selection_handle(handle)
+                };
+
+            if let Some(sel_id) = ov.selected_element_id
+                && let Some(sel_elem) = ov.document.elements().iter().find(|e| e.id == sel_id)
+                && let Some(handle) = hit_test_element_with_context(
+                    sel_elem,
+                    local_pt,
+                    hit_rad,
+                    true,
+                    HitTestContext {
+                        canvas_height,
+                        is_editing_text: editing_text_id == Some(sel_id),
+                    },
+                )
+            {
+                if !in_selection && handle == SelectionHandle::Body {
+                    // 选区外部仅放行伸出选区边缘的缩放/旋转/端点控点
+                } else {
+                    return resolve_elem_handle_cursor(sel_elem, handle);
                 }
             }
 
             if in_selection
-                && let Some(hit) = hit_test_elements(ov.document.elements(), local_pt, hit_rad)
+                && let Some(hit) = hit_test_elements_with_context(
+                    ov.document.elements(),
+                    local_pt,
+                    hit_rad,
+                    ov.selected_element_id,
+                    editing_text_id,
+                    canvas_height,
+                )
             {
-                let hovered_elem = ov.document.elements().iter().find(|e| e.id == hit.element_id);
-                // 未选中的纯圆形序号徽章没有可见 8 向方形角点，悬停在其外接正方形空白角点时忽略假角点命中
-                let is_unselected_circle_number_corner = hovered_elem.is_some_and(|e| {
-                    e.tool == MarkupTool::Number
-                        && !e.has_leader_arrow
-                        && ov.selected_element_id != Some(e.id)
-                        && hit.handle != SelectionHandle::Body
-                });
-                if !is_unselected_circle_number_corner {
-                    if hovered_elem
-                        .is_some_and(|e| matches!(e.tool, MarkupTool::Text | MarkupTool::CurvedText))
-                        && hit.handle == SelectionHandle::Body
+                // 连续自由画笔/荧光笔/自由涂抹态不劫持画布落笔：仅放行未选中放大镜源点靶心直拖
+                if !continuous_freehand_active || hit.handle == SelectionHandle::FocusSource {
+                    if let Some(hovered_elem) =
+                        ov.document.elements().iter().find(|e| e.id == hit.element_id)
                     {
-                        return CaptureCursorKind::IBeam;
-                    }
-                    if hovered_elem.is_some_and(|e| {
-                        matches!(
-                            e.tool,
-                            MarkupTool::Arrow
-                                | MarkupTool::CurvedArrow
-                                | MarkupTool::Line
-                                | MarkupTool::DashedLine
-                        )
-                    }) {
-                        return if hit.handle == SelectionHandle::Body {
-                            CaptureCursorKind::SizeAll
-                        } else {
-                            CaptureCursorKind::Cross
-                        };
+                        if matches!(hovered_elem.tool, MarkupTool::Text | MarkupTool::CurvedText)
+                            && hit.handle == SelectionHandle::Body
+                        {
+                            return CaptureCursorKind::IBeam;
+                        }
+                        return resolve_elem_handle_cursor(hovered_elem, hit.handle);
                     }
                     return cursor_for_selection_handle(hit.handle);
                 }
@@ -840,14 +893,21 @@ mod tests {
         rect.start_pt = PointI::new(220, 360);
         rect.end_pt = PointI::new(420, 480);
         rect.thickness = 3.0;
-        let _rect_id = ov.push_annotation(rect);
+        let rect_id = ov.push_annotation(rect);
         ov.selected_element_id = Some(arrow_id);
 
         let st = CaptureInteractionState::default();
-        // 即使当前激活工具是 Arrow，鼠标悬停在旧箭头主体上为 SizeAll，悬停在端点上为精确 Cross，矩形角点为 SizeNwSe
+        // 即使当前激活工具是 Arrow：
+        // - 悬停在旧箭头主体段上为 SizeAll
+        // - 悬停在已选中箭头中点弯曲绿柄 (320, 260) 与端点 (220, 260) 上均为精确 Cross (D-10)
+        // - 未选中矩形角点仅命中主体 SizeAll（防未选中隐形手柄误触），选中矩形后角点升级为 SizeNwSe
+        assert_eq!(
+            resolve_capture_cursor_kind(&ov, &st, (270, 260)),
+            CaptureCursorKind::SizeAll
+        );
         assert_eq!(
             resolve_capture_cursor_kind(&ov, &st, (320, 260)),
-            CaptureCursorKind::SizeAll
+            CaptureCursorKind::Cross
         );
         assert_eq!(
             resolve_capture_cursor_kind(&ov, &st, (220, 260)),
@@ -855,8 +915,14 @@ mod tests {
         );
         assert_eq!(
             resolve_capture_cursor_kind(&ov, &st, (220, 360)),
+            CaptureCursorKind::SizeAll
+        );
+        ov.selected_element_id = Some(rect_id);
+        assert_eq!(
+            resolve_capture_cursor_kind(&ov, &st, (220, 360)),
             CaptureCursorKind::SizeNwSe
         );
+        ov.selected_element_id = Some(arrow_id);
         // 空白处保持 Cross
         assert_eq!(
             resolve_capture_cursor_kind(&ov, &st, (650, 620)),
