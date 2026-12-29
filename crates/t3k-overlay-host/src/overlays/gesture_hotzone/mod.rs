@@ -247,6 +247,7 @@ const TRAIL_FADE_OUT_MS: f32 = 180.0;
 /// 跨进程极端丢包兜底看门狗（绝不使用 `GetAsyncKeyState` 误杀被钩子吞掉的触发键！）。
 const TRAIL_STALE_WATCHDOG_MS: u64 = 2800;
 
+#[allow(dead_code)]
 impl GestureTrailOverlay {
     fn ensure_topology_cached(&mut self) -> (GestureScreenRect, Vec<GestureScreenRect>) {
         if let Some(virt) = self.cached_virt

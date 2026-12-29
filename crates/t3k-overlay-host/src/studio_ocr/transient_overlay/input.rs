@@ -572,7 +572,7 @@ pub(super) unsafe extern "system" fn transient_overlay_wnd_proc(
                 let clicked = transient_ui_states().lock().ok().and_then(|m| {
                     let ui = m.get(&id)?;
                     let b = ui.bar_buttons.get(btn_idx)?;
-                    pt_in_rect_f(b.rect, px, py).then(|| (b.id, b.rect))
+                    pt_in_rect_f(b.rect, px, py).then_some((b.id, b.rect))
                 });
                 if let Some((action, brc)) = clicked {
                     match action {

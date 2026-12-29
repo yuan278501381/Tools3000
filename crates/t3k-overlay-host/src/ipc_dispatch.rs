@@ -50,10 +50,10 @@ use crate::overlays::dialog_and_tools::{
     global_quicklook_host, global_screen_window_picker, global_selection_translate_badge,
 };
 use crate::overlays::gesture_hotzone::{
-    GestureRenderCmd, GestureRenderEngine, GestureTrailVisualStyle, global_gesture_trail,
+    GestureRenderCmd, GestureRenderEngine, GestureTrailVisualStyle, StandaloneToastIcon,
     global_hot_zone_indicator,
 };
-use crate::overlays::keycast_overlay::global_keycast_overlay;
+use crate::overlays::keycast_overlay::{global_keycast_overlay, query_active_monitor_work_area};
 use crate::overlays::spotlight_zoom::global_spotlight_overlay;
 use crate::overlays::toast_and_queue::{
     ClipboardHoverPreviewItem, global_clipboard_hover_preview, global_paste_queue_overlay,
@@ -152,41 +152,15 @@ pub enum OverlayUiCommand {
     AnnotatorClear,
     AnnotatorSetTool { tool: AnnotatorTool },
     AnnotatorSelectLaser,
-    #[allow(dead_code)]
-    GestureTrailBegin {
-        epoch: u64,
-        points: Vec<TrackPoint>,
-        code: String,
-        label: String,
-        trigger_vk: u16,
-    },
-    #[allow(dead_code)]
-    GestureTrailPoint {
-        epoch: u64,
-        points: Vec<TrackPoint>,
-        code: String,
-        label: String,
-        recognized: bool,
-        cancelled: bool,
-    },
-    #[allow(dead_code)]
-    GestureTrailEnd {
-        epoch: u64,
-        code: String,
-        hud_label: String,
-        recognized: bool,
-        cancelled: bool,
-        fade_enabled: bool,
-    },
-    #[allow(dead_code)]
-    GestureTrailClear {
-        epoch: u64,
-    },
     HotZoneShow {
         zone: HotZone,
         monitor_rect: Option<RectI>,
         dpi_scale: Option<f32>,
     },
+    HotZoneProgress {
+        progress: f32,
+    },
+    HotZonePulse,
     HotZoneHide,
     DialogRibbonShow {
         hwnd: usize,
@@ -920,6 +894,53 @@ pub fn dispatch_host_command(env: &HostEnvelope) {
             let epoch = payload.get("epoch").and_then(|v| v.as_u64()).unwrap_or(0);
             GestureRenderEngine::global().send(GestureRenderCmd::Cancel { epoch });
         }
+        ("gesture", "standaloneToast" | "showStandaloneToast")
+        | (_, "gesture.standaloneToast" | "gesture.showStandaloneToast") => {
+            let text = payload
+                .get("text")
+                .or_else(|| payload.get("label"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            if !text.trim().is_empty() {
+                let icon = payload
+                    .get("icon")
+                    .and_then(Value::as_str)
+                    .map(StandaloneToastIcon::from_key)
+                    .unwrap_or(StandaloneToastIcon::None);
+                let hold_ms = payload
+                    .get("holdMs")
+                    .or_else(|| payload.get("durationMs"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(900) as u32;
+                let fade_out_ms = payload
+                    .get("fadeOutMs")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(280) as u32;
+                GestureRenderEngine::global().show_standalone_toast(text, icon, hold_ms, fade_out_ms);
+            }
+        }
+        ("gesture", "setScreenRecordBanner") | (_, "gesture.setScreenRecordBanner") => {
+            let text = payload
+                .get("text")
+                .or_else(|| payload.get("bannerText"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            GestureRenderEngine::global().set_screen_record_banner(text);
+        }
+        ("gesture", "finishScreenRecordBanner") | (_, "gesture.finishScreenRecordBanner") => {
+            let label = payload
+                .get("capturedLabel")
+                .or_else(|| payload.get("text"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            GestureRenderEngine::global().finish_screen_record_banner(label);
+        }
+        ("gesture", "clearTrailForScreenRecord") | (_, "gesture.clearTrailForScreenRecord") => {
+            GestureRenderEngine::global().clear_trail_for_screen_record();
+        }
         ("gesture", "hotZoneShow") | (_, "gesture.hotZoneShow") => {
             let zstr = payload.get("zone").and_then(|v| v.as_str()).unwrap_or("topRight");
             let zone = HotZone::from_key(zstr).unwrap_or(HotZone::TopRight);
@@ -930,6 +951,17 @@ pub fn dispatch_host_command(env: &HostEnvelope) {
                 monitor_rect,
                 dpi_scale,
             });
+        }
+        ("gesture", "hotZoneProgress") | (_, "gesture.hotZoneProgress") => {
+            let progress = payload
+                .get("progress")
+                .or_else(|| payload.get("dwellProgress"))
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0) as f32;
+            push_ui_command(OverlayUiCommand::HotZoneProgress { progress });
+        }
+        ("gesture", "hotZonePulse") | (_, "gesture.hotZonePulse") => {
+            push_ui_command(OverlayUiCommand::HotZonePulse);
         }
         ("gesture", "hotZoneHide") | (_, "gesture.hotZoneHide") => push_ui_command(OverlayUiCommand::HotZoneHide),
 
@@ -1464,8 +1496,9 @@ pub fn process_ui_command_on_main_thread(cmd: OverlayUiCommand) {
         }
         OverlayUiCommand::RecordingKeycastToggle { enabled } => {
             if let Ok(mut g) = global_keycast_overlay().lock() {
+                let active_work = query_active_monitor_work_area(work);
                 let target_on = enabled.unwrap_or(!g.machine.settings().enabled);
-                g.show_status_capsule(target_on, work);
+                g.show_status_capsule(target_on, active_work);
             }
         }
         OverlayUiCommand::OcrShowResult { data } => {
@@ -1583,24 +1616,28 @@ pub fn process_ui_command_on_main_thread(cmd: OverlayUiCommand) {
                 let ts_ms = now_epoch_ms();
                 let pre_filtered = payload.get("preFiltered").and_then(|v| v.as_bool()).unwrap_or(false);
                 let ev = crate::overlays::keycast_overlay::build_keycast_event_from_ipc_payload(combo, &payload);
-                let _ = g.push_key_event_with_filter_hint(&ev, ts_ms, &fg, work, pre_filtered);
+                let active_work = query_active_monitor_work_area(work);
+                let _ = g.push_key_event_with_filter_hint(&ev, ts_ms, &fg, active_work, pre_filtered);
             }
         }
         OverlayUiCommand::KeycastUpdateSettings { payload } => {
             if let Ok(mut g) = global_keycast_overlay().lock() {
-                g.apply_settings_patch(&payload, work);
+                let active_work = query_active_monitor_work_area(work);
+                g.apply_settings_patch(&payload, active_work);
             }
         }
         OverlayUiCommand::KeycastPreviewPosition { payload } => {
             if let Ok(mut g) = global_keycast_overlay().lock() {
-                let _ = g.preview_position(&payload, work);
+                let active_work = query_active_monitor_work_area(work);
+                let _ = g.preview_position(&payload, active_work);
             }
         }
         OverlayUiCommand::KeycastTrigger { payload } => {
             if let Ok(mut g) = global_keycast_overlay().lock() {
                 let combo = payload.get("combo").and_then(|v| v.as_str()).unwrap_or("Win + E");
                 let force = payload.get("force").and_then(|v| v.as_bool()).unwrap_or(true);
-                let _ = g.trigger_demo(combo, force, work);
+                let active_work = query_active_monitor_work_area(work);
+                let _ = g.trigger_demo(combo, force, active_work);
             }
         }
         OverlayUiCommand::KeycastSetDockingRegion { payload } => {
@@ -1615,7 +1652,8 @@ pub fn process_ui_command_on_main_thread(cmd: OverlayUiCommand) {
                 } else {
                     None
                 };
-                g.set_docking_region(region, work);
+                let active_work = query_active_monitor_work_area(work);
+                g.set_docking_region(region, active_work);
             }
         }
         OverlayUiCommand::KeycastClear => {
@@ -1625,8 +1663,8 @@ pub fn process_ui_command_on_main_thread(cmd: OverlayUiCommand) {
         }
         OverlayUiCommand::KeycastToggle => {
             if let Ok(mut g) = global_keycast_overlay().lock() {
-                let target_on = !g.machine.settings().enabled;
-                g.show_status_capsule(target_on, work);
+                let active_work = query_active_monitor_work_area(work);
+                let _ = g.toggle_and_sync_state(active_work);
             }
         }
         OverlayUiCommand::SpotlightToggle => {
@@ -1691,65 +1729,8 @@ pub fn process_ui_command_on_main_thread(cmd: OverlayUiCommand) {
                 g.select_laser();
             }
         }
-        OverlayUiCommand::GestureTrailBegin {
-            epoch,
-            points,
-            code,
-            label,
-            trigger_vk,
-        } => {
-            if let Ok(mut g) = global_gesture_trail().lock() {
-                g.begin_trail(epoch, &points, &code, &label, trigger_vk, now_epoch_ms());
-            }
-        }
-        OverlayUiCommand::GestureTrailPoint {
-            epoch,
-            points,
-            code,
-            label,
-            recognized,
-            cancelled,
-        } => {
-            if let Ok(mut g) = global_gesture_trail().lock() {
-                g.append_points_deferred(
-                    epoch,
-                    &points,
-                    &code,
-                    &label,
-                    recognized,
-                    cancelled,
-                    now_epoch_ms(),
-                );
-            }
-        }
-        OverlayUiCommand::GestureTrailEnd {
-            epoch,
-            code,
-            hud_label,
-            recognized,
-            cancelled,
-            fade_enabled,
-        } => {
-            if let Ok(mut g) = global_gesture_trail().lock() {
-                g.end_trail_with_options(
-                    epoch,
-                    &code,
-                    &hud_label,
-                    recognized,
-                    cancelled,
-                    fade_enabled,
-                    now_epoch_ms(),
-                );
-            }
-        }
-        OverlayUiCommand::GestureTrailClear { epoch } => {
-            if let Ok(mut g) = global_gesture_trail().lock() {
-                g.clear_with_epoch(epoch);
-            }
-        }
         OverlayUiCommand::HotZoneShow { zone, monitor_rect, dpi_scale } => {
             if let Ok(mut g) = global_hot_zone_indicator().lock() {
-                let _ = dpi_scale;
                 let mon = monitor_rect
                     .filter(|r| r.is_valid())
                     .unwrap_or_else(|| {
@@ -1771,7 +1752,17 @@ pub fn process_ui_command_on_main_thread(cmd: OverlayUiCommand) {
                             .or_else(|| topo.monitor_rects.first().copied())
                             .unwrap_or(virt)
                     });
-                g.show_zone(zone, mon);
+                g.show_zone_with_dpi(zone, mon, dpi_scale);
+            }
+        }
+        OverlayUiCommand::HotZoneProgress { progress } => {
+            if let Ok(mut g) = global_hot_zone_indicator().lock() {
+                g.set_dwell_progress(progress);
+            }
+        }
+        OverlayUiCommand::HotZonePulse => {
+            if let Ok(mut g) = global_hot_zone_indicator().lock() {
+                g.pulse_trigger();
             }
         }
         OverlayUiCommand::HotZoneHide => {
