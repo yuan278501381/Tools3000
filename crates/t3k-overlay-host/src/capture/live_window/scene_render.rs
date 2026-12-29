@@ -15,7 +15,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use t3k_capture_grab::{HitArea, OverlayLifecycleState};
 use t3k_capture_markup::expand_canvas::build_default_checkerboard_preview;
-use t3k_capture_markup::{BeautyShellOptions, MarkupElement, MarkupPreferences, PointI};
+use t3k_capture_markup::{
+    BeautyShellOptions, MarkupElement, MarkupPreferences, MarkupTool, PointI, RotationSnapResult,
+    hit_test_elements_with_context,
+};
 use t3k_graphics::first_run_guide::{
     CaptureFirstRunGuideState, FirstRunGuideLabels,
 };
@@ -44,6 +47,9 @@ use crate::capture::markup_d2d::{
     compute_beauty_shell_outer_rect, draw_active_inline_text_editor_d2d,
     draw_beauty_shell_gpu_preview_subrect_d2d, draw_markup_elements_clipped_d2d,
     draw_text_replace_overlay_d2d, draw_watermark_preview_d2d,
+};
+use crate::capture::markup_d2d_handles::{
+    draw_brush_cursor_circle_d2d, draw_number_ghost_cursor_d2d, draw_rotation_angle_bubble_d2d,
 };
 use crate::native_win::{
     TextDrawOptions, color_to_d2d, crop_image_buf, draw_image_buf_d2d,
@@ -326,6 +332,14 @@ pub struct SceneRenderExtras<'a> {
     pub backdrop: Option<&'a GlassBackdropContext>,
     pub caps: &'a RuntimeCapabilitiesSnapshot,
     pub lifecycle: OverlayLifecycleState,
+    /// 当前激活标注工具与 UI 偏好快照（用于实时双环笔刷光标 D-09 与幽灵序号预览 D-15）。
+    pub active_tool: Option<MarkupTool>,
+    pub prefs: &'a MarkupPreferences,
+    pub next_number_value: i32,
+    pub is_busy_interacting: bool,
+    pub has_open_popup: bool,
+    /// 旋转拖拽实时磁吸角度（驱动角度气泡 D-05）。
+    pub rotating_snap: Option<(u64, RotationSnapResult)>,
 }
 
 /// 渲染主场景：完整融合纯 GPU 外扩美壳、选区裁剪标注、圆角抗锯齿开孔、内角圆角手柄、长画布与首次引导。
@@ -677,6 +691,77 @@ pub fn draw_capture_scene_full_d2d(
             extras,
             palette,
         );
+
+        // D-05：旋转拖拽实时角度微晶气泡
+        if let Some((rot_eid, snap)) = extras.rotating_snap
+            && let Some(rot_elem) = shifted_elements.iter().find(|e| e.id == rot_eid)
+        {
+            draw_rotation_angle_bubble_d2d(
+                gfx,
+                rt,
+                rot_elem,
+                snap,
+                sel_scale,
+                h.round() as i32,
+            );
+        }
+
+        // D-09 / D-15：选区内空心双环笔刷光标（橡皮擦 / 自由涂抹）与半透明幽灵序号跟随预览
+        let cur_f = t3k_graphics::PointF::new(input.cursor_pos.0 as f32, input.cursor_pos.1 as f32);
+        let on_toolbar_chrome = (input.primary_toolbar_rect.is_valid()
+            && input.primary_toolbar_rect.contains_point(cur_f))
+            || (input.secondary_toolbar_rect.is_valid()
+                && input.secondary_toolbar_rect.contains_point(cur_f));
+        let cur_local = (
+            (input.cursor_pos.0 - input.bounds.left) as f32,
+            (input.cursor_pos.1 - input.bounds.top) as f32,
+        );
+        let in_sel_local = cur_local.0 >= sel_local_f.left
+            && cur_local.0 <= sel_local_f.right
+            && cur_local.1 >= sel_local_f.top
+            && cur_local.1 <= sel_local_f.bottom;
+        if !input.is_rec && !input.dragging_sel && !extras.has_open_popup && !on_toolbar_chrome && in_sel_local {
+            match extras.active_tool {
+                Some(MarkupTool::Eraser) => {
+                    let r_px = (extras.prefs.eraser_radius.clamp(6, 64) as f32) * sel_scale;
+                    draw_brush_cursor_circle_d2d(rt, cur_local, r_px, sel_scale);
+                }
+                Some(MarkupTool::Mosaic | MarkupTool::Blur | MarkupTool::Inpaint)
+                    if extras.prefs.effect_freehand_mode =>
+                {
+                    let r_px = (extras.prefs.effect_brush_width.clamp(8, 64) as f32 * 0.5) * sel_scale;
+                    draw_brush_cursor_circle_d2d(rt, cur_local, r_px, sel_scale);
+                }
+                Some(MarkupTool::Number)
+                    if !extras.is_busy_interacting
+                        && input.inline_text_edit.is_none()
+                        && input.hovered_handle == HitArea::Body =>
+                {
+                    let hit_r = (8.0 * sel_scale).round() as i32;
+                    let over_existing = hit_test_elements_with_context(
+                        input.elements,
+                        PointI::new(input.cursor_pos.0, input.cursor_pos.1),
+                        hit_r,
+                        input.selected_element_id,
+                        None,
+                        input.bounds.height(),
+                    )
+                    .is_some();
+                    if !over_existing {
+                        draw_number_ghost_cursor_d2d(
+                            gfx,
+                            rt,
+                            cur_local,
+                            sel_scale,
+                            extras.prefs,
+                            extras.next_number_value,
+                            sel_local_f,
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
     }
 
     // 4. 历史活画布顶部微晶状态条（无 Shift `/` 进入，`,` / `.` 翻页）

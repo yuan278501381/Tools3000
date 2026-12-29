@@ -29,16 +29,8 @@ use crate::capture::live_window::toolbar_layout::{
 };
 use crate::overlay_i18n::OverlayI18n;
 
-/// 7 枚经典高频快捷色板（供箭头/直线/画笔/荧光笔/序号/聚光灯/放大镜二级栏使用）。
-pub const QUICK_PALETTE_COLORS: [MarkupColor; 7] = [
-    MarkupColor::RED,
-    MarkupColor::ORANGE,
-    MarkupColor::YELLOW,
-    MarkupColor::GREEN,
-    MarkupColor::BLUE,
-    MarkupColor::BLACK,
-    MarkupColor::WHITE,
-];
+/// 7 枚经典高频快捷色板（直接复用领域层 `t3k_capture_markup::QUICK_PALETTE_COLORS` 单一事实源，D-21）。
+pub use t3k_capture_markup::QUICK_PALETTE_COLORS;
 
 /// 判断按钮是否属于「悬停自动展开 + 安全走廊延迟收起」的次级弹出触发器。
 /// 1:1 对照 `main:CaptureInputBeautyAndPopovers.cpp::resolveHoverMenuSpec`。

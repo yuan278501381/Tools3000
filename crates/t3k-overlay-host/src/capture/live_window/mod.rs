@@ -271,6 +271,7 @@ pub fn should_run_render_timer(ov: &CaptureOverlayMultiMonitor, now_ms: u64) -> 
         || text_cursor_active
         || hover_menu_pending
         || tooltip_pending
+        || ov.prefs_dirty
 }
 
 /// 按需启停 16ms `RENDER_TIMER_ID`。
@@ -1217,7 +1218,7 @@ pub(super) fn render_capture_overlay_frame_with_dirty(dirty_screen_rect: Option<
         physical_dpi_scale,
         toolbar_layout,
         popup_anchor,
-        prefs,
+        (prefs, next_number_value),
         active_popup_rects,
         is_long_canvas,
         long_canvas_scroll_y,
@@ -1278,6 +1279,10 @@ pub(super) fn render_capture_overlay_frame_with_dirty(dirty_screen_rect: Option<
         }
 
         let is_modeless = guard.is_modeless_session();
+        let ui_prefs = guard.effective_preferences_for_ui().into_owned();
+        let next_number_value = guard
+            .document
+            .peek_next_number_for(ui_prefs.current_number_format);
         let toolbar_layout = if let Some(s) = sel
             && !guard.scene.dragging
         {
@@ -1287,7 +1292,7 @@ pub(super) fn render_capture_overlay_frame_with_dirty(dirty_screen_rect: Option<
                     mode: guard.scene.mode,
                     lifecycle: guard.scene.lifecycle,
                     active_tool: guard.active_tool,
-                    prefs: &guard.preferences,
+                    prefs: &ui_prefs,
                     can_undo: guard.document.can_undo(),
                     can_redo: guard.document.can_redo(),
                     has_annotations: !guard.document.is_empty(),
@@ -1422,7 +1427,7 @@ pub(super) fn render_capture_overlay_frame_with_dirty(dirty_screen_rect: Option<
             physical_dpi,
             toolbar_layout,
             popup_anchor,
-            guard.preferences.clone(),
+            (ui_prefs, next_number_value),
             active_popup_rects,
             guard.is_long_canvas_session,
             guard.long_canvas_scroll_y,
@@ -1501,6 +1506,7 @@ pub(super) fn render_capture_overlay_frame_with_dirty(dirty_screen_rect: Option<
         corner_hovered,
         corner_dragging,
         alt_drag_snap,
+        rotating_snap_pair,
     ) = INTERACTION_STATE.with(|s| {
         let st = s.borrow();
         let resizing = st.resizing_handle != t3k_capture_grab::HitArea::None;
@@ -1526,6 +1532,7 @@ pub(super) fn render_capture_overlay_frame_with_dirty(dirty_screen_rect: Option<
             st.hovered_corner_radius,
             st.dragging_corner_radius.is_some(),
             st.alt_inline_drag.active.then(|| st.alt_inline_drag.clone()),
+            st.dragging_element_id.zip(st.rotating_snap_result),
         )
     });
     if dragging_elem_id.is_none() {
@@ -1742,6 +1749,12 @@ pub(super) fn render_capture_overlay_frame_with_dirty(dirty_screen_rect: Option<
                 backdrop: backdrop_ctx.as_ref(),
                 caps: &caps,
                 lifecycle,
+                active_tool,
+                prefs: &prefs,
+                next_number_value,
+                is_busy_interacting: suppress_tooltip_for_drag,
+                has_open_popup: popup_open,
+                rotating_snap: rotating_snap_pair,
             },
             &palette,
         );
@@ -2168,3 +2181,5 @@ pub(crate) fn sync_recording_shortcut_hint(rec_state: RecordState, sel_rect: Rec
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod round2a_wiring_tests;

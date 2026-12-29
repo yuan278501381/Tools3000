@@ -9,7 +9,10 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use t3k_capture_markup::{MarkupColor, MarkupElement, MarkupTool, PointI};
+use t3k_capture_markup::{
+    MAGNIFIER_MAX_RADIUS, MAGNIFIER_MAX_SCALE, MAGNIFIER_MIN_RADIUS, MAGNIFIER_MIN_SCALE,
+    MarkupColor, MarkupElement, MarkupTool, PointI,
+};
 use windows::Win32::Foundation::{COLORREF, HWND};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::core::{s, w};
@@ -180,11 +183,12 @@ pub fn build_element_from_drag(
     }
 
     let p = &ov.preferences;
+    // D-07：严格读取目标工具独立 Profile 的平滑/曲线开关，彻底杜绝 Pen 平滑把 Arrow 变 CurvedArrow
+    let arrow_curve_mode = p.profile_for(MarkupTool::Arrow).smooth_curve;
+    let rect_corner_r = p.profile_for(MarkupTool::Rectangle).corner_radius;
     let eff_tool = match tool {
-        MarkupTool::Rectangle if p.current_element_corner_radius > 0.5 => {
-            MarkupTool::RoundedRectangle
-        }
-        MarkupTool::Arrow if p.current_smooth_curve => MarkupTool::CurvedArrow,
+        MarkupTool::Rectangle if rect_corner_r > 0.5 => MarkupTool::RoundedRectangle,
+        MarkupTool::Arrow if arrow_curve_mode => MarkupTool::CurvedArrow,
         MarkupTool::Text if p.current_curved_text_mode => MarkupTool::CurvedText,
         other => other,
     };
@@ -197,14 +201,39 @@ pub fn build_element_from_drag(
     } else {
         p.current_color
     };
-    elem.thickness = p.current_stroke_width.max(1) as f32;
+    let is_shape = matches!(
+        eff_tool,
+        MarkupTool::Rectangle | MarkupTool::RoundedRectangle | MarkupTool::Ellipse
+    );
+    // D-06：矩形/椭圆边框宽度与线条粗细严格双向同源，绝不落回陈旧 border_width
+    let shape_bw = if p.current_shape_border_width > 0 {
+        p.current_shape_border_width.clamp(1, 12) as f32
+    } else {
+        p.current_stroke_width.clamp(1, 12) as f32
+    };
+    elem.thickness = if is_shape {
+        shape_bw
+    } else {
+        p.current_stroke_width.max(1) as f32
+    };
     elem.line_style = p.current_line_style;
     elem.fill = p.current_fill_mode;
-    elem.corner_radius = p.current_element_corner_radius;
-    elem.smooth_curve = p.current_smooth_curve;
+    elem.corner_radius = match eff_tool {
+        MarkupTool::Rectangle | MarkupTool::RoundedRectangle => rect_corner_r,
+        MarkupTool::Spotlight => p.profile_for(MarkupTool::Spotlight).corner_radius,
+        _ => p.current_element_corner_radius,
+    };
+    elem.smooth_curve = match eff_tool {
+        MarkupTool::Arrow | MarkupTool::CurvedArrow => {
+            eff_tool == MarkupTool::CurvedArrow || arrow_curve_mode
+        }
+        MarkupTool::Pen => p.profile_for(MarkupTool::Pen).smooth_curve,
+        MarkupTool::Line | MarkupTool::DashedLine => p.profile_for(MarkupTool::Line).smooth_curve,
+        _ => false,
+    };
     elem.shape_border_enabled = p.current_shape_border_enabled;
     elem.shape_fill_color = p.current_shape_fill_color;
-    elem.shape_border_width = p.current_shape_border_width as f32;
+    elem.shape_border_width = shape_bw;
     elem.shape_border_color = p.current_shape_border_color;
     elem.arrow_style = p.current_arrow_style;
     elem.arrow_shadow = matches!(eff_tool, MarkupTool::Arrow | MarkupTool::CurvedArrow)
@@ -319,11 +348,15 @@ pub fn build_element_from_drag(
             elem.magnifier_callout_mode = effective_callout;
             elem.magnifier_callout_style = p.current_magnifier_callout_style;
             elem.magnifier_show_badge = p.magnifier_show_badge;
-            elem.magnifier_scale = p.dynamic_magnifier_scale.clamp(1.5, 8.0);
+            elem.magnifier_scale = p
+                .dynamic_magnifier_scale
+                .clamp(MAGNIFIER_MIN_SCALE, MAGNIFIER_MAX_SCALE);
             elem.number_shape = p.current_magnifier_shape;
             let drag_dist = ((end.x - start.x) as f32).hypot((end.y - start.y) as f32);
             if effective_callout {
-                elem.magnifier_radius = p.dynamic_magnifier_radius.clamp(28, 240);
+                elem.magnifier_radius = p
+                    .dynamic_magnifier_radius
+                    .clamp(MAGNIFIER_MIN_RADIUS, MAGNIFIER_MAX_RADIUS);
                 if drag_dist < 18.0 {
                     // 接入 8 向净空智能引出计算（告别边缘单击越界，[1.6]）
                     let sel_b = crate::capture::live_window::input_handler::current_selection_rect(ov)
@@ -346,9 +379,11 @@ pub fn build_element_from_drag(
             } else {
                 let dpi = ov.scene.dpi_scale.clamp(1.0, 4.0);
                 let rad = if drag_dist >= 16.0 {
-                    ((drag_dist / dpi).round() as i32).clamp(28, 240)
+                    ((drag_dist / dpi).round() as i32)
+                        .clamp(MAGNIFIER_MIN_RADIUS, MAGNIFIER_MAX_RADIUS)
                 } else {
-                    p.dynamic_magnifier_radius.clamp(28, 240)
+                    p.dynamic_magnifier_radius
+                        .clamp(MAGNIFIER_MIN_RADIUS, MAGNIFIER_MAX_RADIUS)
                 };
                 elem.magnifier_radius = rad;
                 elem.end_pt = start;
@@ -408,7 +443,7 @@ pub fn build_live_preview_element(
         return None;
     }
     let tool = ov.active_tool?;
-    build_element_from_drag(
+    let mut elem = build_element_from_drag(
         ov,
         tool,
         st.drag_origin,
@@ -416,5 +451,11 @@ pub fn build_live_preview_element(
         &st.pen_points,
         shift_down,
         true,
-    )
+    )?;
+    // D-14：荧光笔划词 OCR 命中文本行时，实时预览直接吸附至逐行 text_spans
+    if tool == MarkupTool::Highlight && !st.highlight_text_spans.is_empty() {
+        elem.text_spans = st.highlight_text_spans.clone();
+        elem.pen_points.clear();
+    }
+    Some(elem)
 }

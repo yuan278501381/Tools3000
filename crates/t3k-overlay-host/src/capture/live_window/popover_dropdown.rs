@@ -22,7 +22,7 @@ use t3k_system::RuntimeCapabilitiesSnapshot;
 use windows::Win32::Graphics::Direct2D::ID2D1RenderTarget;
 
 use crate::capture::capture_overlay::CaptureOverlayMultiMonitor;
-use crate::capture::live_window::input_handler::sync_selected_element_from_preferences;
+use crate::capture::live_window::input_handler::apply_user_pref_edit;
 use crate::capture::live_window::popover_types::{
     DROPDOWN_FONT_VISIBLE_ROWS, PopoverHitAction, PopoverHitItem, PopupClickOutcome,
     SliderDragTarget, icon_slot_for_optical_size, resolve_anchored_popup_rect,
@@ -59,7 +59,7 @@ pub fn layout_dropdown_menu(
         i18n.current_language(),
         t3k_i18n::UiLanguage::ZhCN | t3k_i18n::UiLanguage::ZhTW
     );
-    let p = &ov.preferences;
+    let p = ov.effective_preferences_for_ui();
     let curved = p.current_curved_text_mode || ov.active_tool == Some(MarkupTool::CurvedText);
 
     struct RowSpec {
@@ -800,7 +800,7 @@ pub fn layout_submenu_popup(
 ) -> (PopupRect, Vec<PopoverHitItem>) {
     let scale = mon.dpi_scale.clamp(0.85, 5.0);
     let i18n = OverlayI18n::global();
-    let p = &ov.preferences;
+    let p = ov.effective_preferences_for_ui();
 
     let mut entries: Vec<(String, PopoverHitAction, bool)> = Vec::new();
     match kind {
@@ -941,7 +941,7 @@ pub fn layout_submenu_popup(
 /// 构建 `SliderPopup` 布局与当前值规格。
 pub fn slider_popup_spec(ov: &CaptureOverlayMultiMonitor, kind: SliderPopupType) -> (String, f32, f32, f32, &'static str) {
     let i18n = OverlayI18n::global();
-    let p = &ov.preferences;
+    let p = ov.effective_preferences_for_ui();
     match kind {
         SliderPopupType::SelectionCornerRadius => {
             let cur = if ov.beauty_shell.enabled {
@@ -1001,13 +1001,22 @@ pub fn slider_popup_spec(ov: &CaptureOverlayMultiMonitor, kind: SliderPopupType)
             "px",
         ),
         _ => {
-            let title = match ov.active_tool {
-                Some(MarkupTool::Number) => i18n.tr("序号尺寸", "Badge Size"),
-                Some(MarkupTool::Magnifier) => i18n.tr("镜框粗细", "Rim Width"),
-                Some(MarkupTool::Watermark) => i18n.tr("水印大小", "Watermark Size"),
-                _ => i18n.tr("线条粗细", "Stroke Width"),
+            let (title, max_w) = match ov.active_tool {
+                Some(MarkupTool::Number) => (i18n.tr("序号尺寸", "Badge Size"), 28.0),
+                Some(MarkupTool::Magnifier) => (i18n.tr("镜框粗细", "Rim Width"), 12.0),
+                Some(MarkupTool::Rectangle | MarkupTool::RoundedRectangle | MarkupTool::Ellipse) => {
+                    (i18n.tr("边框粗细", "Border Width"), 12.0)
+                }
+                Some(MarkupTool::Watermark) => (i18n.tr("水印大小", "Watermark Size"), 28.0),
+                _ => (i18n.tr("线条粗细", "Stroke Width"), 28.0),
             };
-            (title, 1.0, 28.0, p.current_stroke_width.clamp(1, 28) as f32, "px")
+            (
+                title,
+                1.0,
+                max_w,
+                (p.current_stroke_width as f32).clamp(1.0, max_w),
+                "px",
+            )
         }
     }
 }
@@ -1504,60 +1513,56 @@ pub fn apply_dropdown_or_slider_action(
             return PopupClickOutcome::Consumed;
         }
         PopoverHitAction::DropdownLineStyle(ls) => {
-            ov.preferences.current_line_style = *ls;
-            sync_selected_element_from_preferences(ov);
+            apply_user_pref_edit(ov, false, |p| p.current_line_style = *ls);
             ov.close_all_popups(false);
         }
         PopoverHitAction::DropdownArrowStyle(st) => {
-            ov.preferences.current_arrow_style = *st;
-            sync_selected_element_from_preferences(ov);
+            apply_user_pref_edit(ov, false, |p| p.current_arrow_style = *st);
             ov.close_all_popups(false);
         }
         PopoverHitAction::DropdownStartCap(cap) => {
-            ov.preferences.current_start_cap = *cap;
-            sync_selected_element_from_preferences(ov);
+            apply_user_pref_edit(ov, false, |p| p.current_start_cap = *cap);
             ov.close_all_popups(false);
         }
         PopoverHitAction::DropdownEndCap(cap) => {
-            ov.preferences.current_end_cap = *cap;
-            sync_selected_element_from_preferences(ov);
+            apply_user_pref_edit(ov, false, |p| p.current_end_cap = *cap);
             ov.close_all_popups(false);
         }
         PopoverHitAction::DropdownShapeMode(tool) => {
             ov.select_markup_tool(*tool);
         }
         PopoverHitAction::DropdownNumberFormat(fmt) => {
-            ov.preferences.current_number_format = *fmt;
-            ov.preferences.current_number_hide_label = false;
-            ov.selected_element_id = None;
+            // D-08 / D-23：保留已选中序号并同步更新格式，同时置脏触发防抖落盘
+            apply_user_pref_edit(ov, false, |p| {
+                p.current_number_format = *fmt;
+                p.current_number_hide_label = false;
+            });
             ov.close_all_popups(false);
         }
         PopoverHitAction::DropdownNumberHideLabelToggle => {
-            ov.preferences.current_number_hide_label = !ov.preferences.current_number_hide_label;
-            sync_selected_element_from_preferences(ov);
+            let next = !ov.effective_preferences_for_ui().current_number_hide_label;
+            apply_user_pref_edit(ov, false, |p| p.current_number_hide_label = next);
             ov.close_all_popups(false);
         }
         PopoverHitAction::DropdownMagnifierStyle(st) => {
-            ov.preferences.current_magnifier_callout_style = *st;
-            ov.preferences.magnifier_callout_mode = true;
-            sync_selected_element_from_preferences(ov);
+            apply_user_pref_edit(ov, false, |p| {
+                p.current_magnifier_callout_style = *st;
+                p.magnifier_callout_mode = true;
+            });
             ov.close_all_popups(false);
         }
         PopoverHitAction::DropdownFontFamily(fam) => {
-            ov.preferences.current_text_font_family = fam.clone();
-            sync_selected_element_from_preferences(ov);
+            apply_user_pref_edit(ov, false, |p| p.current_text_font_family = fam.clone());
             ov.close_all_popups(false);
         }
         PopoverHitAction::DropdownTextStyleCmd(id) => {
             let keep_open = apply_text_style_panel_cmd(ov, *id);
-            sync_selected_element_from_preferences(ov);
             if !keep_open {
                 ov.close_all_popups(false);
             }
         }
         PopoverHitAction::DropdownArrowAppearanceCmd(id) => {
             apply_arrow_appearance_cmd(ov, *id);
-            sync_selected_element_from_preferences(ov);
         }
         PopoverHitAction::DropdownBeautyStyle(st) => {
             ov.beauty_shell.style = *st;
@@ -1700,14 +1705,14 @@ pub fn apply_dropdown_or_slider_action(
 }
 
 fn apply_text_style_panel_cmd(ov: &mut CaptureOverlayMultiMonitor, id: i32) -> bool {
-    let p = &mut ov.preferences;
-    match id {
+    let ui_p = ov.effective_preferences_for_ui().into_owned();
+    let keep_open = !matches!(id, 10..=15);
+    apply_user_pref_edit(ov, false, |p| match id {
         10 => {
             p.current_text_outline = false;
             p.current_text_box_border = false;
             p.current_text_box_fill = false;
             p.current_text_shadow = false;
-            false
         }
         11 => {
             p.current_color = MarkupColor::WHITE;
@@ -1716,8 +1721,6 @@ fn apply_text_style_panel_cmd(ov: &mut CaptureOverlayMultiMonitor, id: i32) -> b
             p.current_text_box_border = false;
             p.current_text_box_fill = false;
             p.current_text_shadow = true;
-            p.commit_active_to_slots();
-            false
         }
         12 => {
             p.current_color = MarkupColor::BLACK;
@@ -1729,8 +1732,6 @@ fn apply_text_style_panel_cmd(ov: &mut CaptureOverlayMultiMonitor, id: i32) -> b
             p.current_text_box_fill = true;
             p.current_text_box_fill_color = MarkupColor::WHITE;
             p.current_text_shadow = true;
-            p.commit_active_to_slots();
-            false
         }
         13 => {
             p.current_color = MarkupColor::BLACK;
@@ -1742,8 +1743,6 @@ fn apply_text_style_panel_cmd(ov: &mut CaptureOverlayMultiMonitor, id: i32) -> b
             p.current_text_box_fill = true;
             p.current_text_box_fill_color = MarkupColor::rgba(254, 243, 199, 245);
             p.current_text_shadow = true;
-            p.commit_active_to_slots();
-            false
         }
         14 => {
             p.current_curved_text_show_path = false;
@@ -1751,7 +1750,6 @@ fn apply_text_style_panel_cmd(ov: &mut CaptureOverlayMultiMonitor, id: i32) -> b
             p.current_text_outline_color = MarkupColor::WHITE;
             p.current_text_shadow = true;
             p.current_text_align = TextAlign::Center;
-            false
         }
         15 => {
             p.current_color = MarkupColor::rgba(45, 55, 72, 255);
@@ -1764,49 +1762,19 @@ fn apply_text_style_panel_cmd(ov: &mut CaptureOverlayMultiMonitor, id: i32) -> b
             p.current_curved_text_path_style = LineStyle::DashDot;
             p.current_text_shadow = true;
             p.current_text_align = TextAlign::Center;
-            p.commit_active_to_slots();
-            false
         }
-        20 => {
-            p.current_text_bold = !p.current_text_bold;
-            true
-        }
-        21 => {
-            p.current_text_italic = !p.current_text_italic;
-            true
-        }
-        22 => {
-            p.current_text_underline = !p.current_text_underline;
-            true
-        }
-        23 => {
-            p.current_text_shadow = !p.current_text_shadow;
-            true
-        }
-        70 => {
-            p.current_curved_text_show_path = !p.current_curved_text_show_path;
-            true
-        }
-        71 => {
-            p.current_curved_text_show_end_dots = !p.current_curved_text_show_end_dots;
-            true
-        }
-        300 => {
-            p.current_text_align = TextAlign::Left;
-            true
-        }
-        301 => {
-            p.current_text_align = TextAlign::Center;
-            true
-        }
-        302 => {
-            p.current_text_align = TextAlign::Right;
-            true
-        }
+        20 => p.current_text_bold = !ui_p.current_text_bold,
+        21 => p.current_text_italic = !ui_p.current_text_italic,
+        22 => p.current_text_underline = !ui_p.current_text_underline,
+        23 => p.current_text_shadow = !ui_p.current_text_shadow,
+        70 => p.current_curved_text_show_path = !ui_p.current_curved_text_show_path,
+        71 => p.current_curved_text_show_end_dots = !ui_p.current_curved_text_show_end_dots,
+        300 => p.current_text_align = TextAlign::Left,
+        301 => p.current_text_align = TextAlign::Center,
+        302 => p.current_text_align = TextAlign::Right,
         400 | 404 | 408 | 412 => {
             p.current_text_box_corner_radius = (id - 400) as f32;
             p.current_text_box_border = true;
-            true
         }
         500..=503 => {
             p.current_text_box_border_style = match id {
@@ -1816,12 +1784,10 @@ fn apply_text_style_panel_cmd(ov: &mut CaptureOverlayMultiMonitor, id: i32) -> b
                 _ => LineStyle::Solid,
             };
             p.current_text_box_border = true;
-            true
         }
         601 | 602 | 603 | 605 => {
             p.current_text_box_border_width = (id - 600) as f32;
             p.current_text_box_border = true;
-            true
         }
         800..=803 => {
             p.current_curved_text_path_style = match id {
@@ -1831,23 +1797,22 @@ fn apply_text_style_panel_cmd(ov: &mut CaptureOverlayMultiMonitor, id: i32) -> b
                 _ => LineStyle::Solid,
             };
             p.current_curved_text_show_path = true;
-            true
         }
         901..=904 => {
             p.current_outline_width = id - 900;
             p.current_text_outline = true;
-            true
         }
-        _ => true,
-    }
+        _ => {}
+    });
+    keep_open
 }
 
 fn apply_arrow_appearance_cmd(ov: &mut CaptureOverlayMultiMonitor, id: i32) {
-    let p = &mut ov.preferences;
-    match id {
-        10 => p.current_arrow_shadow = !p.current_arrow_shadow,
+    let ui_p = ov.effective_preferences_for_ui().into_owned();
+    apply_user_pref_edit(ov, false, |p| match id {
+        10 => p.current_arrow_shadow = !ui_p.current_arrow_shadow,
         11 => {
-            p.current_arrow_outline_width = if p.current_arrow_outline_width > 0 { 0 } else { 2 };
+            p.current_arrow_outline_width = if ui_p.current_arrow_outline_width > 0 { 0 } else { 2 };
         }
         201..=204 => p.current_arrow_outline_width = id - 200,
         300..=306 => {
@@ -1866,10 +1831,10 @@ fn apply_arrow_appearance_cmd(ov: &mut CaptureOverlayMultiMonitor, id: i32) {
             }
         }
         _ => {}
-    }
+    });
 }
 
-/// 连续拖拽更新 `SliderPopup`。
+/// 连续拖拽更新 `SliderPopup`（D-06：StrokeWidth 经 `set_current_stroke_width` 同步矩形/椭圆边框粗细）。
 pub fn apply_slider_popup_at_x(
     ov: &mut CaptureOverlayMultiMonitor,
     kind: SliderPopupType,
@@ -1888,32 +1853,40 @@ pub fn apply_slider_popup_at_x(
             } else {
                 ov.scene.corner_radius = val.round().clamp(0.0, 80.0);
             }
+            ov.mark_prefs_dirty(now_epoch_ms());
         }
         SliderPopupType::CornerRadius => {
-            ov.preferences.current_element_corner_radius = val.round().clamp(0.0, 40.0);
+            let r = val.round().clamp(0.0, 40.0);
+            apply_user_pref_edit(ov, true, |p| p.current_element_corner_radius = r);
         }
         SliderPopupType::SpotlightDim => {
-            ov.preferences.current_spotlight_dim_alpha = (val.round() / 100.0).clamp(0.15, 0.85);
+            let a = (val.round() / 100.0).clamp(0.15, 0.85);
+            apply_user_pref_edit(ov, true, |p| p.current_spotlight_dim_alpha = a);
         }
         SliderPopupType::TextFontSize => {
             let sz = val.round().clamp(10.0, 144.0) as i32;
-            ov.preferences.current_stroke_width = sz;
-            ov.preferences.family_text.stroke_width = sz;
+            apply_user_pref_edit(ov, true, |p| {
+                p.set_current_stroke_width(sz);
+                p.family_text.stroke_width = sz;
+                p.profile_for_mut(MarkupTool::Text).stroke_width = sz;
+            });
         }
         SliderPopupType::OutlineWidth => {
-            ov.preferences.current_outline_width = val.round().clamp(0.0, 12.0) as i32;
-            ov.preferences.current_text_outline = ov.preferences.current_outline_width > 0;
+            let ow = val.round().clamp(0.0, 12.0) as i32;
+            apply_user_pref_edit(ov, true, |p| {
+                p.current_outline_width = ow;
+                p.current_text_outline = ow > 0;
+            });
         }
         SliderPopupType::MosaicBlockSize => {
-            ov.preferences.current_stroke_width = val.round().clamp(2.0, 32.0) as i32;
-            ov.preferences.commit_active_to_slots();
+            let v = val.round().clamp(2.0, 32.0) as i32;
+            apply_user_pref_edit(ov, true, |p| p.set_current_stroke_width(v));
         }
         SliderPopupType::StrokeWidth | SliderPopupType::None => {
-            ov.preferences.current_stroke_width = val.round().clamp(1.0, 28.0) as i32;
-            ov.preferences.commit_active_to_slots();
+            let v = val.round().clamp(1.0, 28.0) as i32;
+            apply_user_pref_edit(ov, true, |p| p.set_current_stroke_width(v));
         }
     }
-    sync_selected_element_from_preferences(ov);
 }
 
 /// 连续拖拽更新 `BeautyShellPadding` 底部内嵌滑块。
@@ -1943,68 +1916,98 @@ pub fn handle_slider_popup_wheel(
     if delta_steps == 0 {
         return false;
     }
-    let changed = match kind {
+    let ui_p = ov.effective_preferences_for_ui().into_owned();
+    match kind {
         SliderPopupType::SelectionCornerRadius => {
             let step = (delta_steps * 2) as f32;
-            if ov.beauty_shell.enabled {
+            let diff = if ov.beauty_shell.enabled {
                 let next = (ov.beauty_shell.corner_radius + step).clamp(0.0, 32.0);
-                let diff = (next - ov.beauty_shell.corner_radius).abs() > 0.01;
+                let d = (next - ov.beauty_shell.corner_radius).abs() > 0.01;
                 ov.beauty_shell.corner_radius = next;
-                diff
+                d
             } else {
                 let next = (ov.scene.corner_radius + step).clamp(0.0, 80.0);
-                let diff = (next - ov.scene.corner_radius).abs() > 0.01;
+                let d = (next - ov.scene.corner_radius).abs() > 0.01;
                 ov.scene.corner_radius = next;
-                diff
+                d
+            };
+            if diff {
+                ov.mark_prefs_dirty(now_epoch_ms());
             }
+            diff
         }
         SliderPopupType::CornerRadius => {
-            let next = (ov.preferences.current_element_corner_radius + (delta_steps * 2) as f32)
+            let next = (ui_p.current_element_corner_radius + (delta_steps * 2) as f32)
                 .clamp(0.0, 40.0);
-            let diff = (next - ov.preferences.current_element_corner_radius).abs() > 0.01;
-            ov.preferences.current_element_corner_radius = next;
+            let diff = (next - ui_p.current_element_corner_radius).abs() > 0.01;
+            if diff {
+                apply_user_pref_edit(ov, true, |p| p.current_element_corner_radius = next);
+            }
             diff
         }
         SliderPopupType::SpotlightDim => {
-            let cur_pct = (ov.preferences.current_spotlight_dim_alpha * 100.0).round();
+            let cur_pct = (ui_p.current_spotlight_dim_alpha * 100.0).round();
             let next_pct = (cur_pct + (delta_steps * 5) as f32).clamp(15.0, 85.0);
             let diff = (next_pct - cur_pct).abs() > 0.5;
-            ov.preferences.current_spotlight_dim_alpha = next_pct / 100.0;
+            if diff {
+                apply_user_pref_edit(ov, true, |p| p.current_spotlight_dim_alpha = next_pct / 100.0);
+            }
             diff
         }
         SliderPopupType::TextFontSize => {
-            let cur = ov.preferences.family_text.stroke_width.clamp(10, 144);
+            let cur = ui_p.family_text.stroke_width.clamp(10, 144);
             let next = (cur + delta_steps * 2).clamp(10, 144);
-            ov.preferences.current_stroke_width = next;
-            ov.preferences.family_text.stroke_width = next;
+            if next != cur {
+                apply_user_pref_edit(ov, true, |p| {
+                    p.current_stroke_width = next;
+                    p.family_text.stroke_width = next;
+                    p.profile_for_mut(MarkupTool::Text).stroke_width = next;
+                });
+            }
             next != cur
         }
         SliderPopupType::OutlineWidth => {
-            let cur = ov.preferences.current_outline_width.clamp(0, 12);
+            let cur = ui_p.current_outline_width.clamp(0, 12);
             let next = (cur + delta_steps).clamp(0, 12);
-            ov.preferences.current_outline_width = next;
-            ov.preferences.current_text_outline = next > 0;
+            if next != cur {
+                apply_user_pref_edit(ov, true, |p| {
+                    p.current_outline_width = next;
+                    p.current_text_outline = next > 0;
+                });
+            }
             next != cur
         }
         SliderPopupType::MosaicBlockSize => {
-            let cur = ov.preferences.current_stroke_width.clamp(2, 32);
+            let cur = ui_p.current_stroke_width.clamp(2, 32);
             let next = (cur + delta_steps * 2).clamp(2, 32);
-            ov.preferences.current_stroke_width = next;
-            ov.preferences.commit_active_to_slots();
+            if next != cur {
+                apply_user_pref_edit(ov, true, |p| p.set_current_stroke_width(next));
+            }
             next != cur
         }
         SliderPopupType::StrokeWidth | SliderPopupType::None => {
-            let cur = ov.preferences.current_stroke_width.clamp(1, 28);
-            let next = (cur + delta_steps).clamp(1, 28);
-            ov.preferences.current_stroke_width = next;
-            ov.preferences.commit_active_to_slots();
+            let max_w = if matches!(
+                ov.active_tool,
+                Some(
+                    MarkupTool::Rectangle
+                        | MarkupTool::RoundedRectangle
+                        | MarkupTool::Ellipse
+                        | MarkupTool::Magnifier
+                )
+            ) {
+                12
+            } else {
+                28
+            };
+            let cur = ui_p.current_stroke_width.clamp(1, max_w);
+            let next = (cur + delta_steps).clamp(1, max_w);
+            if next != cur {
+                // D-06：统一走 set_current_stroke_width 同步矩形/椭圆边框粗细
+                apply_user_pref_edit(ov, true, |p| p.set_current_stroke_width(next));
+            }
             next != cur
         }
-    };
-    if changed {
-        sync_selected_element_from_preferences(ov);
     }
-    changed
 }
 
 #[cfg(test)]

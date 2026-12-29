@@ -423,3 +423,168 @@ fn multi_filter_local_roi_composition_matches_full_canvas_and_caches_inline_text
         "clear_roi_bitmap_cache must clear inline text layout cache"
     );
 }
+
+fn region_has_visible_pixel(px: &[u8], w: i32, cx: i32, cy: i32, radius: i32) -> bool {
+    for y in (cy - radius).max(0)..=(cy + radius) {
+        for x in (cx - radius).max(0)..=(cx + radius) {
+            let idx = ((y * w + x) * 4) as usize;
+            if idx + 3 < px.len() && px[idx + 3] > 16 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+#[test]
+fn d2d_selection_overlay_freehand_has_no_bbox_rect_and_number_has_clear_center() {
+    use crate::capture::markup_d2d_handles::draw_selection_overlay_d2d;
+    use t3k_capture_markup::{
+        compute_magnifier_focus_handle_pt, compute_number_scale_handle_pt,
+    };
+
+    // 1. D-02：斜对角自由画笔选中轮廓仅沿真实笔迹绘制，外接矩形空白右上/左下两角 100% 零像素
+    let mut pen = MarkupElement::new(1, MarkupTool::Pen);
+    pen.pen_points = vec![
+        PointI::new(40, 40),
+        PointI::new(100, 100),
+        PointI::new(160, 160),
+    ];
+    pen.start_pt = PointI::new(40, 40);
+    pen.end_pt = PointI::new(160, 160);
+    pen.dpi_scale = 1.0;
+
+    let pen_px = render_d2d_to_bgra(220, 220, |gfx, rt| {
+        let br = unsafe { rt.CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 1.0), None).unwrap() };
+        draw_selection_overlay_d2d(gfx, rt, &br, &pen, 220);
+    });
+    assert!(
+        region_has_visible_pixel(&pen_px, 220, 100, 100, 4),
+        "自由画笔路径中段必须绘制路径虚线"
+    );
+    assert!(
+        !region_has_visible_pixel(&pen_px, 220, 160, 40, 10),
+        "自由画笔外接矩形右上空白角严禁出现矩形蓝框或 8 向角柄"
+    );
+    assert!(
+        !region_has_visible_pixel(&pen_px, 220, 40, 160, 10),
+        "自由画笔外接矩形左下空白角严禁出现矩形蓝框或 8 向角柄"
+    );
+
+    // 2. D-15：带引出线的序号徽章绝不在圆心 start_pt 画控制柄遮挡数字，只在环外画单缩放柄与箭尖柄
+    let mut num = MarkupElement::new(2, MarkupTool::Number);
+    num.start_pt = PointI::new(80, 100);
+    num.end_pt = PointI::new(170, 140);
+    num.has_leader_arrow = true;
+    num.number_value = 3;
+    num.dpi_scale = 1.0;
+    let scale_pt = compute_number_scale_handle_pt(&num);
+
+    let num_px = render_d2d_to_bgra(240, 220, |gfx, rt| {
+        let br = unsafe { rt.CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 1.0), None).unwrap() };
+        draw_selection_overlay_d2d(gfx, rt, &br, &num, 220);
+    });
+    assert!(
+        !region_has_visible_pixel(&num_px, 240, 80, 100, 6),
+        "序号徽章圆心绝不可绘制控制柄遮挡数字"
+    );
+    assert!(
+        region_has_visible_pixel(&num_px, 240, scale_pt.x, scale_pt.y, 5),
+        "序号外环单缩放柄必须可见"
+    );
+    assert!(
+        region_has_visible_pixel(&num_px, 240, 170, 140, 5),
+        "序号引出箭尖控制柄必须可见"
+    );
+
+    // 3. D-03：分离态圆形放大镜仅包镜面圆环 + 绘制青翠源点靶心，联合大矩形空白角零像素
+    let mut mag = MarkupElement::new(3, MarkupTool::Magnifier);
+    mag.start_pt = PointI::new(60, 60);
+    mag.end_pt = PointI::new(190, 160);
+    mag.magnifier_radius = 36;
+    mag.magnifier_radius_y = 36;
+    mag.number_shape = NumberBadgeShape::Circle;
+    mag.dpi_scale = 1.0;
+    let focus_pt = compute_magnifier_focus_handle_pt(&mag, 1.0);
+
+    let mag_px = render_d2d_to_bgra(260, 240, |gfx, rt| {
+        let br = unsafe { rt.CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 1.0), None).unwrap() };
+        draw_selection_overlay_d2d(gfx, rt, &br, &mag, 240);
+    });
+    assert!(
+        region_has_visible_pixel(&mag_px, 260, focus_pt.x, focus_pt.y, 4),
+        "放大镜源点青翠靶心必须渲染"
+    );
+    assert!(
+        region_has_visible_pixel(&mag_px, 260, 190, 124, 5),
+        "放大镜圆形镜面顶部象限柄必须渲染"
+    );
+    assert!(
+        !region_has_visible_pixel(&mag_px, 260, 60, 196, 8),
+        "放大镜联合大矩形左下空白角严禁出现外接大蓝框"
+    );
+}
+
+#[test]
+fn d2d_brush_cursor_circle_and_number_ghost_and_rotation_bubble_render_cleanly() {
+    use crate::capture::markup_d2d_handles::{
+        draw_brush_cursor_circle_d2d, draw_number_ghost_cursor_d2d,
+        draw_rotation_angle_bubble_d2d,
+    };
+    use t3k_capture_markup::{MarkupPreferences, RotationSnapResult};
+
+    // 1. D-09：双环空心圆笔刷光标（圆周有像素、圆心留空）
+    let brush_px = render_d2d_to_bgra(160, 160, |_gfx, rt| {
+        draw_brush_cursor_circle_d2d(rt, (80.0, 80.0), 30.0, 1.0);
+    });
+    assert!(
+        region_has_visible_pixel(&brush_px, 160, 110, 80, 3),
+        "双环空心圆笔刷光标圆周必须可见"
+    );
+    assert!(
+        !region_has_visible_pixel(&brush_px, 160, 80, 80, 6),
+        "空心圆笔刷光标圆心必须留空避免遮挡涂抹细节"
+    );
+
+    // 2. D-15：幽灵序号半透明光标预览
+    let prefs = MarkupPreferences::default();
+    let ghost_px = render_d2d_to_bgra(160, 160, |gfx, rt| {
+        draw_number_ghost_cursor_d2d(
+            gfx,
+            rt,
+            (80.0, 80.0),
+            1.0,
+            &prefs,
+            7,
+            RectF::new(0.0, 0.0, 160.0, 160.0),
+        );
+    });
+    assert!(
+        region_has_visible_pixel(&ghost_px, 160, 80, 80, 12),
+        "幽灵序号光标预览必须有可见像素"
+    );
+
+    // 3. D-05：旋转拖拽实时角度气泡
+    let mut rect = MarkupElement::new(9, MarkupTool::Rectangle);
+    rect.start_pt = PointI::new(60, 80);
+    rect.end_pt = PointI::new(160, 150);
+    rect.rotation_deg = 45.0;
+    let bubble_px = render_d2d_to_bgra(220, 220, |gfx, rt| {
+        draw_rotation_angle_bubble_d2d(
+            gfx,
+            rt,
+            &rect,
+            RotationSnapResult {
+                angle_deg: 45.0,
+                snapped_to_cardinal: true,
+                snapped_to_image_edge: false,
+            },
+            1.0,
+            220,
+        );
+    });
+    assert!(
+        bubble_px.as_chunks::<4>().0.iter().any(|p| p[3] > 20),
+        "旋转拖拽角度微晶气泡必须正常绘制"
+    );
+}
