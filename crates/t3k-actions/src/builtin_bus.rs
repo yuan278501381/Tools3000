@@ -276,6 +276,8 @@ pub enum BuiltinCommand {
     TakeScreenshotFromGestureBounds = 60,
     CaptureRegionOcrSilentCopyFromGestureBounds = 61,
     ToggleDesktopIcons = 62,
+    FileLocksmith = 63,
+    QuickLook = 64,
 }
 
 /// 单项内置命令的静态元数据描述。
@@ -355,6 +357,8 @@ pub const BUILTIN_COMMAND_CATALOG: &[BuiltinCommandMeta] = &[
     BuiltinCommandMeta { index: 60, code: "builtin.take_screenshot_from_gesture_bounds", category: "capture", active: true, window_management: false, repeatable: false },
     BuiltinCommandMeta { index: 61, code: "builtin.capture_region_ocr_silent_copy_from_gesture_bounds", category: "capture", active: true, window_management: false, repeatable: false },
     BuiltinCommandMeta { index: 62, code: "builtin.toggle_desktop_icons", category: "system", active: true, window_management: false, repeatable: false },
+    BuiltinCommandMeta { index: 63, code: "builtin.file_locksmith", category: "system", active: true, window_management: false, repeatable: false },
+    BuiltinCommandMeta { index: 64, code: "builtin.quicklook", category: "system", active: true, window_management: false, repeatable: false },
 ];
 
 impl BuiltinCommand {
@@ -423,6 +427,8 @@ impl BuiltinCommand {
             60 => Some(Self::TakeScreenshotFromGestureBounds),
             61 => Some(Self::CaptureRegionOcrSilentCopyFromGestureBounds),
             62 => Some(Self::ToggleDesktopIcons),
+            63 => Some(Self::FileLocksmith),
+            64 => Some(Self::QuickLook),
             _ => None,
         }
     }
@@ -558,6 +564,8 @@ pub struct CommandExecutionContext {
     pub prefer_foreground_window: bool,
     pub spatial_bounds: Option<ScreenRectPx>,
     pub spatial_dpi_scale: f64,
+    #[serde(default)]
+    pub cursor_pos: Option<(i32, i32)>,
 }
 
 /// 内置命令执行结果。

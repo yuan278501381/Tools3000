@@ -394,6 +394,10 @@ mod win_audio_ctrl {
         None
     }
 
+    pub(super) fn resolve_effective_target_window_raw(candidate_raw: isize) -> isize {
+        resolve_effective_target_window(candidate_raw).map_or(0, |h| h.0 as isize)
+    }
+
     pub(super) fn query_process_image_path(pid: u32) -> String {
         if pid == 0 {
             return String::new();
@@ -743,6 +747,10 @@ mod win_audio_ctrl {
 mod win_audio_ctrl {
     use super::*;
 
+    pub(super) fn resolve_effective_target_window_raw(candidate_raw: isize) -> isize {
+        candidate_raw
+    }
+
     pub(super) fn execute_sync_win32(
         _target_hwnd_raw: isize,
         kind: AppVolumeActionKind,
@@ -844,7 +852,7 @@ impl AppVolumeController {
         win_audio_ctrl::execute_sync_win32(target_hwnd, kind, delta_percent)
     }
 
-    /// 异步步进调节目标窗口所属应用的独立音量（高频滚轮自动就地合并增量）。
+    /// 异步步进调节目标窗口所属应用的独立音量（先归一化目标 HWND 再合并高频滚轮增量）。
     pub fn adjust_volume_async(
         &self,
         target_hwnd: isize,
@@ -854,6 +862,7 @@ impl AppVolumeController {
         if delta_percent == 0 {
             return;
         }
+        let resolved_hwnd = win_audio_ctrl::resolve_effective_target_window_raw(target_hwnd);
         self.ensure_worker_started();
         let (lock, cv) = &*self.shared;
         {
@@ -861,7 +870,7 @@ impl AppVolumeController {
             g.stop = false;
             if let Some(last) = g.queue.back_mut()
                 && last.kind == AppVolumeActionKind::AdjustDelta
-                && last.target_hwnd == target_hwnd
+                && last.target_hwnd == resolved_hwnd
             {
                 last.delta_percent = (last.delta_percent + delta_percent).clamp(-100, 100);
                 if on_done.is_some() {
@@ -869,7 +878,7 @@ impl AppVolumeController {
                 }
             } else {
                 g.queue.push_back(PendingTask {
-                    target_hwnd,
+                    target_hwnd: resolved_hwnd,
                     kind: AppVolumeActionKind::AdjustDelta,
                     delta_percent: delta_percent.clamp(-100, 100),
                     callback: on_done,
@@ -879,19 +888,20 @@ impl AppVolumeController {
         cv.notify_one();
     }
 
-    /// 异步切换目标窗口所属应用的静音状态。
+    /// 异步切换目标窗口所属应用的静音状态（入队前先归一化目标 HWND）。
     pub fn toggle_mute_async(
         &self,
         target_hwnd: isize,
         on_done: Option<AppVolumeFeedbackCallback>,
     ) {
+        let resolved_hwnd = win_audio_ctrl::resolve_effective_target_window_raw(target_hwnd);
         self.ensure_worker_started();
         let (lock, cv) = &*self.shared;
         {
             let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
             g.stop = false;
             g.queue.push_back(PendingTask {
-                target_hwnd,
+                target_hwnd: resolved_hwnd,
                 kind: AppVolumeActionKind::ToggleMute,
                 delta_percent: 0,
                 callback: on_done,

@@ -1,6 +1,14 @@
 //! `ActionPipelineEngine` 4 段式动作流状态机（条件 / 变量插值 / 步骤编排 / 错误中止）与超级面板上下文推荐。
+//!
+//! 1:1 对齐 `main:src/core/commands/ActionPipelineEngine.cpp`：
+//! - 完整 `WorkflowDefinition`（含 `luaScript` / `externalScript` / `externalInterpreterPath` 与 `input`/`output`/`sceneTag` 序列化）；
+//! - 40+ 标准文本/文件/图像/脚本步骤与 `lua:<name>` 前缀分发及 `region_capture` 选区触发钩子；
+//! - `/workflows/presetOverrides` 单源预设覆写与 `mouseDragTrigger` 去重；
+//! - `workflow.getAll` 完整目录（`superPanelBuiltins` / `capabilities` / `detectedInterpreters` / `inputs` / `steps` / `outputs`）；
+//! - `superpanel.recommend` 完整上下文推荐（含 6 项 `builtin_preset` + 4 项兜底工具 + `"id"` + `"contextPreview"`）。
 
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -10,17 +18,23 @@ use serde_json::{Value, json};
 use t3k_config::ConfigStore;
 
 use crate::constants::{
-    CFG_SUPER_PANEL_HIDDEN_BUILTINS, CFG_WORKFLOWS_ITEMS, MAX_PIPELINE_STEPS,
-    MAX_REGEX_PATTERN_BYTES, RECOMMENDED_MOUSE_DRAG_TRIGGERS, TRANSLATE_IN_PLACE_DEFAULT_HOTKEY,
-    TRANSLATE_IN_PLACE_HOTKEY_PATH, TRANSLATE_IN_PLACE_PRESET_ALIAS, TRANSLATE_IN_PLACE_PRESET_ID,
-    ZH_CONVERT_HOTKEY_PATH, ZH_CONVERT_PRESET_ID,
+    CFG_WORKFLOWS_ITEMS, CFG_WORKFLOWS_PRESET_OVERRIDES, MAX_PIPELINE_STEPS,
+    MAX_REGEX_PATTERN_BYTES, TRANSLATE_IN_PLACE_DEFAULT_HOTKEY, TRANSLATE_IN_PLACE_HOTKEY_PATH,
+    TRANSLATE_IN_PLACE_PRESET_ALIAS, TRANSLATE_IN_PLACE_PRESET_ID, ZH_CONVERT_HOTKEY_PATH,
+    ZH_CONVERT_PRESET_ID,
+};
+use crate::script_runner::{
+    ExternalScriptSpec, clamp_external_script_timeout_ms, effective_external_interpreter_path,
+    external_script_spec_from_json, external_script_spec_to_json, normalize_external_interpreter,
+    run_external_script_with_pipe,
 };
 use crate::text_transforms::{
     apply_wrap_template, base64_decode, base64_encode, clean_pdf_newlines,
-    compute_word_count_summary, dedupe_lines, extract_urls, interpolate_variables,
-    looks_like_code_or_json, looks_like_url, normalize_spaces, sort_lines, strip_markdown,
-    to_camel_case, to_constant_case, to_kebab_case, to_pascal_case, to_snake_case, url_decode_utf8,
-    url_encode_utf8,
+    compute_word_count_summary, convert_timestamp_smart, dedupe_lines, extract_urls,
+    interpolate_variables, lcmap_chinese_convert_fallback, looks_like_code_or_json, looks_like_url,
+    normalize_punctuation, normalize_spaces, parse_file_paths_input, run_file_hash_step,
+    sort_lines, strip_markdown, to_camel_case, to_constant_case, to_kebab_case, to_pascal_case,
+    to_snake_case, url_decode_utf8, url_encode_utf8,
 };
 
 /// 4 段式动作流生命周期阶段。
@@ -110,7 +124,7 @@ pub struct DetectedContextSnapshot {
     pub cursor_y: i32,
 }
 
-/// 4 段式动作流定义模型。
+/// 4 段式动作流定义模型（1:1 对齐 `main:WorkflowDefinition`）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkflowDefinition {
@@ -140,6 +154,12 @@ pub struct WorkflowDefinition {
     pub app_whitelist: Vec<String>,
     #[serde(default)]
     pub app_blacklist: Vec<String>,
+    #[serde(default)]
+    pub lua_script: String,
+    #[serde(default)]
+    pub external_script: ExternalScriptSpec,
+    #[serde(default)]
+    pub external_interpreter_path: String,
     #[serde(default)]
     pub mouse_drag_trigger: String,
     #[serde(default)]
@@ -185,6 +205,9 @@ impl Default for WorkflowDefinition {
             hotkey: String::new(),
             app_whitelist: Vec::new(),
             app_blacklist: Vec::new(),
+            lua_script: String::new(),
+            external_script: ExternalScriptSpec::default(),
+            external_interpreter_path: String::new(),
             mouse_drag_trigger: String::new(),
             step_pattern: String::new(),
             step_replacement: String::new(),
@@ -192,6 +215,219 @@ impl Default for WorkflowDefinition {
             variables: HashMap::new(),
         }
     }
+}
+
+/// 根据 `inputSource` 推导场景标签 (`sceneTag`)。
+pub fn derive_scene_tag(input_source: &str) -> &'static str {
+    match input_source.trim() {
+        "selected_text" => "selected_text",
+        "selected_files" => "selected_files",
+        "region_capture" => "region_capture",
+        "clipboard" => "clipboard",
+        _ => "smart_auto",
+    }
+}
+
+/// 规范化动作流分组标签（去首尾空白、上限 32 字节 UTF-8 安全截断）。
+pub fn normalize_category(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if trimmed.len() <= 32 {
+        return trimmed.to_string();
+    }
+    let mut cut = 32;
+    while cut > 0 && !trimmed.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    trimmed[..cut].to_string()
+}
+
+/// 将任意工作流 JSON（兼容 `input`/`inputSource`、`output`/`outputAction` 及扁平外部脚本草稿字段）解析为 `WorkflowDefinition`。
+pub fn workflow_from_json(val: &Value) -> WorkflowDefinition {
+    let Some(obj) = val.as_object() else {
+        return WorkflowDefinition::default();
+    };
+    let mut wf = WorkflowDefinition {
+        id: obj
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string(),
+        name: obj
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        description: obj
+            .get("description")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        icon: obj
+            .get("icon")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("zap")
+            .to_string(),
+        enabled: obj.get("enabled").and_then(Value::as_bool).unwrap_or(true),
+        builtin_preset: obj
+            .get("builtinPreset")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        input_source: obj
+            .get("input")
+            .or_else(|| obj.get("inputSource"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("selected_text")
+            .to_string(),
+        condition: obj
+            .get("condition")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default(),
+        steps: obj
+            .get("steps")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default(),
+        output_action: obj
+            .get("output")
+            .or_else(|| obj.get("outputAction"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("copy_clipboard")
+            .to_string(),
+        target_lang: obj
+            .get("targetLang")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("auto")
+            .to_string(),
+        hotkey: obj
+            .get("hotkey")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string(),
+        app_whitelist: parse_normalized_app_list_json(obj.get("appWhitelist")),
+        app_blacklist: parse_normalized_app_list_json(obj.get("appBlacklist")),
+        lua_script: obj
+            .get("luaScript")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        external_script: obj
+            .get("externalScript")
+            .map(external_script_spec_from_json)
+            .unwrap_or_default(),
+        external_interpreter_path: String::new(),
+        mouse_drag_trigger: normalize_mouse_drag_trigger(
+            obj.get("mouseDragTrigger")
+                .and_then(Value::as_str)
+                .unwrap_or(""),
+        ),
+        step_pattern: obj
+            .get("stepPattern")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        step_replacement: obj
+            .get("stepReplacement")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        category: normalize_category(obj.get("category").and_then(Value::as_str).unwrap_or("")),
+        variables: obj
+            .get("variables")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default(),
+    };
+
+    // 兼容顶层扁平外部脚本字段（与编辑器草稿及 main:workflowFromJson 完全一致）
+    if let Some(interp) = obj.get("externalInterpreter").and_then(Value::as_str) {
+        wf.external_script.interpreter = normalize_external_interpreter(interp);
+    }
+    if let Some(sp) = obj.get("externalScriptPath").and_then(Value::as_str) {
+        wf.external_script.script_path = sp.trim().to_string();
+    }
+    if let Some(code) = obj
+        .get("externalScriptBody")
+        .or_else(|| obj.get("externalScriptCode"))
+        .and_then(Value::as_str)
+    {
+        wf.external_script.script_code = code.to_string();
+    }
+    if let Some(args) = obj
+        .get("externalScriptArgs")
+        .or_else(|| obj.get("externalArgs"))
+        .and_then(Value::as_str)
+    {
+        wf.external_script.args = args.to_string();
+    }
+    if let Some(ms) = obj.get("externalTimeoutMs").and_then(Value::as_u64) {
+        wf.external_script.timeout_ms = clamp_external_script_timeout_ms(ms as u32);
+    }
+    let mut top_interp = obj
+        .get("externalInterpreterPath")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if top_interp.is_empty() {
+        top_interp = effective_external_interpreter_path(&wf.external_script);
+    }
+    wf.external_interpreter_path = top_interp.clone();
+    wf.external_script.external_interpreter_path = top_interp.clone();
+    wf.external_script.interpreter_path = top_interp;
+    wf
+}
+
+/// 将 `WorkflowDefinition` 序列化为 1:1 对齐 `main:workflowToJson` 的标准 JSON（同时提供 `input`/`output`/`sceneTag` 与 `inputSource`/`outputAction`）。
+pub fn workflow_to_json(wf: &WorkflowDefinition) -> Value {
+    let mut eff_interp = wf.external_interpreter_path.trim().to_string();
+    if eff_interp.is_empty() {
+        eff_interp = effective_external_interpreter_path(&wf.external_script);
+    }
+    let mut synced_ext = wf.external_script.clone();
+    synced_ext.external_interpreter_path = eff_interp.clone();
+    synced_ext.interpreter_path = eff_interp.clone();
+
+    json!({
+        "id": wf.id,
+        "name": wf.name,
+        "description": wf.description,
+        "icon": wf.icon,
+        "enabled": wf.enabled,
+        "builtinPreset": wf.builtin_preset,
+        "input": wf.input_source,
+        "inputSource": wf.input_source,
+        "sceneTag": derive_scene_tag(&wf.input_source),
+        "steps": wf.steps,
+        "output": wf.output_action,
+        "outputAction": wf.output_action,
+        "targetLang": wf.target_lang,
+        "hotkey": wf.hotkey,
+        "appWhitelist": wf.app_whitelist,
+        "appBlacklist": wf.app_blacklist,
+        "luaScript": wf.lua_script,
+        "externalScript": external_script_spec_to_json(&synced_ext),
+        "externalInterpreterPath": eff_interp,
+        "mouseDragTrigger": normalize_mouse_drag_trigger(&wf.mouse_drag_trigger),
+        "stepPattern": wf.step_pattern,
+        "stepReplacement": wf.step_replacement,
+        "category": normalize_category(&wf.category),
+        "condition": wf.condition,
+        "variables": wf.variables,
+    })
 }
 
 /// 单步执行轨迹记录。
@@ -246,26 +482,28 @@ pub struct SuperPanelBuiltinSpec {
     pub zh_desc: &'static str,
     pub en_desc: &'static str,
     pub trigger_scene: &'static str,
+    pub trigger_hint_zh: &'static str,
+    pub trigger_hint_en: &'static str,
 }
 
-/// 16 项纯净超级面板内置项单一事实源。
+/// 16 项纯净超级面板内置项单一事实源（1:1 对齐 `main:kSuperPanelBuiltinCatalog`）。
 pub const SUPER_PANEL_BUILTIN_CATALOG: &[SuperPanelBuiltinSpec] = &[
-    SuperPanelBuiltinSpec { id: "sp.tool.screenshot", action_id: "builtin.screenshot", group: "tools", icon: "camera", zh_title: "智能屏幕截图", en_title: "Smart Screenshot", zh_desc: "标注、贴图、长截图与录屏", en_desc: "Capture, annotate, scroll or pin", trigger_scene: "always" },
-    SuperPanelBuiltinSpec { id: "sp.tool.search", action_id: "builtin.toggle_search", group: "tools", icon: "search", zh_title: "全局极速秒搜", en_title: "Instant Global Search", zh_desc: "全盘文件、应用与快捷计算", en_desc: "Files, apps, calculator & folders", trigger_scene: "always" },
-    SuperPanelBuiltinSpec { id: "sp.tool.clipboard", action_id: "builtin.clipboard_history", group: "tools", icon: "clipboard-list", zh_title: "历史剪贴板", en_title: "Clipboard History", zh_desc: "极速检索最近 5000 条记录", en_desc: "Search recent 5000 clips", trigger_scene: "always" },
-    SuperPanelBuiltinSpec { id: "sp.tool.todo", action_id: "builtin.open_todo", group: "tools", icon: "check-square", zh_title: "待办清单 To Do", en_title: "Open To Do", zh_desc: "纯 Rust 极速独立任务中心", en_desc: "Manage My Day & planned tasks", trigger_scene: "always" },
-    SuperPanelBuiltinSpec { id: "sp.tool.window_switch", action_id: "builtin.window_quick_switch", group: "tools", icon: "layers", zh_title: "窗口极速切换器", en_title: "Window Quick Switch", zh_desc: "跨桌面直达任意活跃窗口", en_desc: "Jump across open windows", trigger_scene: "always" },
-    SuperPanelBuiltinSpec { id: "sp.ctx.open_url", action_id: "builtin.open_url", group: "context", icon: "external-link", zh_title: "打开网页链接", en_title: "Open URL", zh_desc: "浏览器直达当前网址", en_desc: "Launch link in browser", trigger_scene: "url_text" },
-    SuperPanelBuiltinSpec { id: "sp.ctx.quick_translate", action_id: "builtin.quick_translate", group: "context", icon: "sparkles", zh_title: "划词翻译浮窗", en_title: "Quick Translate Popup", zh_desc: "光标旁即时译文与多引擎对照", en_desc: "Instant popup with multi-engine view", trigger_scene: "selected_text" },
-    SuperPanelBuiltinSpec { id: "sp.ctx.web_search", action_id: "builtin.web_search", group: "context", icon: "search", zh_title: "网页搜索选中词", en_title: "Web Search Selection", zh_desc: "使用默认搜索引擎直达", en_desc: "Search selected text on web", trigger_scene: "selected_text" },
-    SuperPanelBuiltinSpec { id: "sp.ctx.base64_encode", action_id: "builtin.base64_encode", group: "context", icon: "code", zh_title: "Base64 编码复制", en_title: "Base64 Encode", zh_desc: "编码选中文本并写入剪贴板", en_desc: "Encode selection to Base64", trigger_scene: "selected_text" },
-    SuperPanelBuiltinSpec { id: "sp.ctx.url_encode", action_id: "builtin.url_encode", group: "context", icon: "link", zh_title: "URL 百分号编码", en_title: "URL Encode", zh_desc: "RFC 3986 安全编码复制", en_desc: "Percent-encode selection", trigger_scene: "selected_text" },
-    SuperPanelBuiltinSpec { id: "sp.ctx.quicklook", action_id: "builtin.quicklook", group: "context", icon: "eye", zh_title: "空格快速预览", en_title: "QuickLook Preview", zh_desc: "独立零连坐原生预览窗口", en_desc: "Open in isolated QuickLook sandbox", trigger_scene: "selected_files" },
-    SuperPanelBuiltinSpec { id: "sp.ctx.pin_image_file", action_id: "builtin.pin_image_file", group: "context", icon: "pin", zh_title: "悬浮贴图置顶", en_title: "Pin Image On Top", zh_desc: "把选中图片直接贴在桌面", en_desc: "Pin selected image on screen", trigger_scene: "selected_image" },
-    SuperPanelBuiltinSpec { id: "sp.ctx.picasa_viewer", action_id: "builtin.picasa_viewer", group: "context", icon: "image", zh_title: "极速看图打开", en_title: "Open in Picasa Viewer", zh_desc: "纯 Rust GPU 极速看图", en_desc: "View with native GPU image viewer", trigger_scene: "selected_image" },
-    SuperPanelBuiltinSpec { id: "sp.ctx.file_locksmith", action_id: "builtin.file_locksmith", group: "context", icon: "lock-open", zh_title: "查看文件占用", en_title: "File Locksmith", zh_desc: "探测锁定进程并安全解除", en_desc: "Inspect processes locking this file", trigger_scene: "selected_files" },
-    SuperPanelBuiltinSpec { id: "sp.ctx.copy_file_paths", action_id: "builtin.copy_file_paths", group: "context", icon: "copy", zh_title: "复制完整路径", en_title: "Copy Full Path", zh_desc: "写入纯文本路径到剪贴板", en_desc: "Copy absolute paths to clipboard", trigger_scene: "selected_files" },
-    SuperPanelBuiltinSpec { id: "sp.ctx.paste_as_pin", action_id: "builtin.paste_as_pin", group: "context", icon: "pin", zh_title: "剪贴板图片贴图", en_title: "Pin Clipboard Image", zh_desc: "将截图悬浮置顶于屏幕", en_desc: "Pin clipboard image on screen", trigger_scene: "clipboard_image" },
+    SuperPanelBuiltinSpec { id: "sp.tool.screenshot", action_id: "builtin.screenshot", group: "tools", icon: "camera", zh_title: "智能屏幕截图", en_title: "Smart Screenshot", zh_desc: "标注、贴图、锤子长截图与录屏", en_desc: "Capture, annotate, scroll or pin", trigger_scene: "always", trigger_hint_zh: "快捷工具", trigger_hint_en: "Always" },
+    SuperPanelBuiltinSpec { id: "sp.tool.search", action_id: "builtin.toggle_search", group: "tools", icon: "search", zh_title: "全局极速秒搜", en_title: "Instant Global Search", zh_desc: "全盘文件、应用与快捷计算", en_desc: "Files, apps, calculator & folders", trigger_scene: "always", trigger_hint_zh: "快捷工具", trigger_hint_en: "Always" },
+    SuperPanelBuiltinSpec { id: "sp.tool.clipboard", action_id: "builtin.clipboard_history", group: "tools", icon: "clipboard-list", zh_title: "历史剪贴板", en_title: "Clipboard History", zh_desc: "极速检索最近 5000 条记录", en_desc: "Search recent 5000 clips", trigger_scene: "always", trigger_hint_zh: "快捷工具", trigger_hint_en: "Always" },
+    SuperPanelBuiltinSpec { id: "sp.tool.todo", action_id: "builtin.open_todo", group: "tools", icon: "check-square", zh_title: "待办清单 To Do", en_title: "Open To Do", zh_desc: "纯 Rust 极速独立任务中心", en_desc: "Manage My Day & planned tasks", trigger_scene: "always", trigger_hint_zh: "快捷工具", trigger_hint_en: "Always" },
+    SuperPanelBuiltinSpec { id: "sp.tool.window_switch", action_id: "builtin.window_quick_switch", group: "tools", icon: "layers", zh_title: "窗口极速切换器", en_title: "Window Quick Switch", zh_desc: "跨桌面直达任意活跃窗口", en_desc: "Jump across open windows", trigger_scene: "always", trigger_hint_zh: "快捷工具", trigger_hint_en: "Always" },
+    SuperPanelBuiltinSpec { id: "sp.ctx.open_url", action_id: "builtin.open_url", group: "context", icon: "external-link", zh_title: "打开网页链接", en_title: "Open URL", zh_desc: "浏览器直达当前网址", en_desc: "Launch link in browser", trigger_scene: "url_text", trigger_hint_zh: "已识别网址", trigger_hint_en: "Selected URL" },
+    SuperPanelBuiltinSpec { id: "sp.ctx.quick_translate", action_id: "builtin.quick_translate", group: "context", icon: "sparkles", zh_title: "划词翻译浮窗", en_title: "Quick Translate Popup", zh_desc: "光标旁即时译文、朗读查词与展开多引擎对照", en_desc: "Instant popup with TTS, dictionary & multi-engine view", trigger_scene: "selected_text", trigger_hint_zh: "选中文本", trigger_hint_en: "Selected Text" },
+    SuperPanelBuiltinSpec { id: "sp.ctx.web_search", action_id: "builtin.web_search", group: "context", icon: "search", zh_title: "网页搜索选中词", en_title: "Web Search Selection", zh_desc: "使用默认搜索引擎直达", en_desc: "Search selected text on web", trigger_scene: "selected_text", trigger_hint_zh: "选中文本", trigger_hint_en: "Selected Text" },
+    SuperPanelBuiltinSpec { id: "sp.ctx.base64_encode", action_id: "builtin.base64_encode", group: "context", icon: "code", zh_title: "Base64 编码复制", en_title: "Base64 Encode", zh_desc: "编码选中文本并写入剪贴板", en_desc: "Encode selection to Base64", trigger_scene: "selected_text", trigger_hint_zh: "选中文本", trigger_hint_en: "Selected Text" },
+    SuperPanelBuiltinSpec { id: "sp.ctx.url_encode", action_id: "builtin.url_encode", group: "context", icon: "link", zh_title: "URL 百分号编码", en_title: "URL Encode", zh_desc: "RFC 3986 安全编码复制", en_desc: "Percent-encode selection", trigger_scene: "selected_text", trigger_hint_zh: "选中文本", trigger_hint_en: "Selected Text" },
+    SuperPanelBuiltinSpec { id: "sp.ctx.quicklook", action_id: "builtin.quicklook", group: "context", icon: "eye", zh_title: "空格快速预览", en_title: "QuickLook Preview", zh_desc: "独立零连坐原生预览窗口", en_desc: "Open in isolated QuickLook sandbox", trigger_scene: "selected_files", trigger_hint_zh: "选中文件", trigger_hint_en: "Selected Files" },
+    SuperPanelBuiltinSpec { id: "sp.ctx.pin_image_file", action_id: "builtin.pin_image_file", group: "context", icon: "pin", zh_title: "悬浮贴图置顶", en_title: "Pin Image On Top", zh_desc: "把选中图片直接贴在桌面", en_desc: "Pin selected image on screen", trigger_scene: "selected_image", trigger_hint_zh: "图片", trigger_hint_en: "Selected Image" },
+    SuperPanelBuiltinSpec { id: "sp.ctx.picasa_viewer", action_id: "builtin.picasa_viewer", group: "context", icon: "image", zh_title: "极速看图打开", en_title: "Open in Picasa Viewer", zh_desc: "纯 Rust GPU 极速看图", en_desc: "View with native GPU image viewer", trigger_scene: "selected_image", trigger_hint_zh: "图片", trigger_hint_en: "Selected Image" },
+    SuperPanelBuiltinSpec { id: "sp.ctx.file_locksmith", action_id: "builtin.file_locksmith", group: "context", icon: "lock-open", zh_title: "查看文件占用", en_title: "File Locksmith", zh_desc: "探测锁定进程并安全解除", en_desc: "Inspect processes locking this file", trigger_scene: "selected_files", trigger_hint_zh: "选中文件", trigger_hint_en: "Selected Files" },
+    SuperPanelBuiltinSpec { id: "sp.ctx.copy_file_paths", action_id: "builtin.copy_file_paths", group: "context", icon: "copy", zh_title: "复制完整路径", en_title: "Copy Full Path", zh_desc: "写入纯文本路径到剪贴板", en_desc: "Copy absolute paths to clipboard", trigger_scene: "selected_files", trigger_hint_zh: "选中文件", trigger_hint_en: "Selected Files" },
+    SuperPanelBuiltinSpec { id: "sp.ctx.paste_as_pin", action_id: "builtin.paste_as_pin", group: "context", icon: "pin", zh_title: "剪贴板图片贴图", en_title: "Pin Clipboard Image", zh_desc: "将截图悬浮置顶于屏幕", en_desc: "Pin clipboard image on screen", trigger_scene: "clipboard_image", trigger_hint_zh: "剪贴板图片", trigger_hint_en: "Clipboard Image" },
 ];
 
 /// OCP 可扩展步骤函数类型（输入当前文本、工作流定义、动态插值变量表）。
@@ -274,6 +512,17 @@ pub type StepHandlerFn = Arc<
         + Send
         + Sync,
 >;
+
+/// `lua:<name>` 命名 Lua 步骤执行钩子（由宿主绑定 Lua 运行时执行指定函数）。
+pub type LuaNamedStepFn = Arc<
+    dyn Fn(&str, &str, &WorkflowDefinition, &HashMap<String, String>) -> Result<String, String>
+        + Send
+        + Sync,
+>;
+
+/// `input_source == "region_capture"` 交互式选区截屏动作流派发钩子（由宿主唤起 P3 框选）。
+pub type RegionWorkflowDispatcherFn =
+    Arc<dyn Fn(&WorkflowDefinition, &DetectedContextSnapshot) -> Result<String, String> + Send + Sync>;
 
 /// 段 2 动态输入采集钩子（当无显式输入且上下文文本为空时，即时采集当前前台选区或剪贴板）。
 pub type InputCollectorFn = Arc<dyn Fn(&WorkflowDefinition) -> Option<String> + Send + Sync>;
@@ -286,6 +535,52 @@ fn normalize_exe_name(raw: &str) -> String {
     let trimmed = raw.trim();
     let leaf = trimmed.rsplit(['\\', '/']).next().unwrap_or(trimmed);
     leaf.to_ascii_lowercase()
+}
+
+fn normalize_app_name_list(raw: &[String]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::with_capacity(raw.len());
+    for item in raw {
+        let norm = normalize_exe_name(item);
+        if !norm.is_empty() && seen.insert(norm.clone()) {
+            out.push(norm);
+        }
+    }
+    out
+}
+
+fn parse_normalized_app_list_json(val: Option<&Value>) -> Vec<String> {
+    let Some(arr) = val.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let raw: Vec<String> = arr
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect();
+    normalize_app_name_list(&raw)
+}
+
+fn escape_json_pointer_token(token: &str) -> String {
+    token.replace('~', "~0").replace('/', "~1")
+}
+
+fn preset_override_pointer(preset_id: &str) -> String {
+    format!(
+        "{}/{}",
+        CFG_WORKFLOWS_PRESET_OVERRIDES,
+        escape_json_pointer_token(preset_id)
+    )
+}
+
+fn build_preset_override_json(wf: &WorkflowDefinition) -> Value {
+    json!({
+        "enabled": wf.enabled,
+        "hotkey": wf.hotkey.trim(),
+        "mouseDragTrigger": normalize_mouse_drag_trigger(&wf.mouse_drag_trigger),
+        "category": normalize_category(&wf.category),
+        "appBlacklist": normalize_app_name_list(&wf.app_blacklist),
+    })
 }
 
 /// 校验工作流是否允许在指定前台进程中运行（大小写不敏感白/黑名单判定）。
@@ -434,7 +729,7 @@ fn canonical_preset_id(id: &str) -> String {
     }
 }
 
-fn is_image_file_path(path: &str) -> bool {
+pub(crate) fn is_image_file_path(path: &str) -> bool {
     let low = path.to_ascii_lowercase();
     [
         ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".ico", ".tif", ".tiff", ".avif",
@@ -444,10 +739,23 @@ fn is_image_file_path(path: &str) -> bool {
     .any(|ext| low.ends_with(ext))
 }
 
+pub(crate) fn truncate_preview_utf8(s: &str, max_bytes: usize) -> String {
+    if s.len() <= max_bytes {
+        return s.to_string();
+    }
+    let mut cut = max_bytes.saturating_sub(3);
+    while cut > 0 && !s.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    format!("{}...", &s[..cut])
+}
+
 /// 4 段式动作流与超级面板上下文推荐核心引擎。
 pub struct ActionPipelineEngine {
-    config: Arc<ConfigStore>,
+    pub(crate) config: Arc<ConfigStore>,
     steps: Mutex<HashMap<String, StepHandlerFn>>,
+    lua_named_handler: Mutex<Option<LuaNamedStepFn>>,
+    region_dispatcher: Mutex<Option<RegionWorkflowDispatcherFn>>,
     input_collector: Mutex<Option<InputCollectorFn>>,
     output_dispatcher: Mutex<Option<OutputDispatcherFn>>,
 }
@@ -457,6 +765,8 @@ impl ActionPipelineEngine {
         let engine = Self {
             config,
             steps: Mutex::new(HashMap::new()),
+            lua_named_handler: Mutex::new(None),
+            region_dispatcher: Mutex::new(None),
             input_collector: Mutex::new(None),
             output_dispatcher: Mutex::new(None),
         };
@@ -476,6 +786,22 @@ impl ActionPipelineEngine {
     pub fn set_output_dispatcher(&self, dispatcher: OutputDispatcherFn) {
         *self
             .output_dispatcher
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(dispatcher);
+    }
+
+    /// 注入 `lua:<name>` 命名 Lua 函数步骤执行器（由 P1 宿主对接 Lua 沙箱）。
+    pub fn set_lua_named_step_handler(&self, handler: LuaNamedStepFn) {
+        *self
+            .lua_named_handler
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(handler);
+    }
+
+    /// 注入 `input_source == "region_capture"` 选区截屏动作流派发器（由 P1 宿主拉起 P3 框选）。
+    pub fn set_region_workflow_dispatcher(&self, dispatcher: RegionWorkflowDispatcherFn) {
+        *self
+            .region_dispatcher
             .lock()
             .unwrap_or_else(|p| p.into_inner()) = Some(dispatcher);
     }
@@ -503,6 +829,9 @@ impl ActionPipelineEngine {
         self.register_text_step("trim_text", |in_s, _, _| Ok(in_s.trim().to_string()));
         self.register_text_step("clean_newlines", |in_s, _, _| Ok(clean_pdf_newlines(in_s)));
         self.register_text_step("normalize_spaces", |in_s, _, _| Ok(normalize_spaces(in_s)));
+        self.register_text_step("normalize_punctuation", |in_s, _, _| {
+            Ok(normalize_punctuation(in_s))
+        });
         self.register_text_step("to_uppercase", |in_s, _, _| Ok(in_s.to_ascii_uppercase()));
         self.register_text_step("to_lowercase", |in_s, _, _| Ok(in_s.to_ascii_lowercase()));
         self.register_text_step("to_camel_case", |in_s, _, _| Ok(to_camel_case(in_s)));
@@ -537,6 +866,9 @@ impl ActionPipelineEngine {
         self.register_text_step("dedupe_lines", |in_s, _, _| Ok(dedupe_lines(in_s)));
         self.register_text_step("sort_lines", |in_s, _, _| Ok(sort_lines(in_s)));
         self.register_text_step("strip_markdown", |in_s, _, _| Ok(strip_markdown(in_s)));
+        self.register_text_step("timestamp_convert", |in_s, _, _| {
+            convert_timestamp_smart(in_s).map_err(str::to_string)
+        });
         self.register_text_step("word_count", |in_s, _, _| {
             Ok(compute_word_count_summary(in_s))
         });
@@ -557,20 +889,153 @@ impl ActionPipelineEngine {
         self.register_text_step("interpolate_vars", |in_s, _, vars| {
             Ok(interpolate_variables(in_s, vars))
         });
+
+        // 简繁转换默认离线兜底（宿主 t3k-app 会覆盖为完整 OpenCC 词库版）
+        let register_zh_pair = |name: &str, to_trad: Option<bool>| {
+            self.register_text_step(name, move |in_s, wf, _| {
+                if in_s.is_empty() {
+                    return Err("empty_input".to_string());
+                }
+                let dir_trad = match to_trad {
+                    Some(t) => t,
+                    None => {
+                        if wf.target_lang.eq_ignore_ascii_case("zh-TW")
+                            || wf.target_lang.eq_ignore_ascii_case("s2t")
+                        {
+                            true
+                        } else if wf.target_lang.eq_ignore_ascii_case("zh-CN")
+                            || wf.target_lang.eq_ignore_ascii_case("t2s")
+                        {
+                            false
+                        } else {
+                            let s2t = lcmap_chinese_convert_fallback(in_s, true);
+                            return Ok(if s2t != in_s {
+                                s2t
+                            } else {
+                                lcmap_chinese_convert_fallback(in_s, false)
+                            });
+                        }
+                    }
+                };
+                Ok(lcmap_chinese_convert_fallback(in_s, dir_trad))
+            });
+        };
+        register_zh_pair("zh_convert", None);
+        register_zh_pair("zh_toggle", None);
+        register_zh_pair("zh_to_traditional", Some(true));
+        register_zh_pair("zh_s2t", Some(true));
+        register_zh_pair("zh_to_simplified", Some(false));
+        register_zh_pair("zh_t2s", Some(false));
+
+        // 文件提取与哈希标准步骤
+        self.register_text_step("file_extract_paths", |in_s, _, _| {
+            let paths = parse_file_paths_input(in_s);
+            if paths.is_empty() {
+                return Err("no_file_paths".to_string());
+            }
+            let out: Vec<String> = paths
+                .into_iter()
+                .map(|raw| {
+                    let p = Path::new(&raw);
+                    p.to_string_lossy().into_owned()
+                })
+                .collect();
+            Ok(out.join("\n"))
+        });
+        self.register_text_step("file_extract_names", |in_s, _, _| {
+            let paths = parse_file_paths_input(in_s);
+            if paths.is_empty() {
+                return Err("no_file_paths".to_string());
+            }
+            let out: Vec<String> = paths
+                .into_iter()
+                .map(|raw| {
+                    Path::new(&raw)
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .unwrap_or(raw)
+                })
+                .collect();
+            Ok(out.join("\n"))
+        });
+        self.register_text_step("file_sha256", |in_s, _, _| run_file_hash_step(in_s, false));
+        self.register_text_step("file_md5", |in_s, _, _| run_file_hash_step(in_s, true));
+        self.register_text_step("file_hash", |in_s, _, _| run_file_hash_step(in_s, false));
+
+        // 外部解释器脚本标准步骤（内置复用 ActionScriptRunner 全功能安全管道）
+        self.register_text_step("external_script", |in_s, wf, vars| {
+            let mut spec = wf.external_script.clone();
+            let top_interp = wf.external_interpreter_path.trim();
+            if !top_interp.is_empty() {
+                spec.external_interpreter_path = top_interp.to_string();
+                if spec.interpreter_path.trim().is_empty() {
+                    spec.interpreter_path = top_interp.to_string();
+                }
+            }
+            if spec.script_code.trim().is_empty()
+                && spec.script_path.trim().is_empty()
+                && !wf.step_pattern.trim().is_empty()
+            {
+                spec.script_path = wf.step_pattern.trim().to_string();
+            }
+            let mut env_vars = HashMap::new();
+            env_vars.insert("TOOLS3000_WORKFLOW_ID".to_string(), wf.id.clone());
+            env_vars.insert("TOOLS3000_INPUT_SOURCE".to_string(), wf.input_source.clone());
+            if let Some(proc_name) = vars.get("process") {
+                env_vars.insert("TOOLS3000_FG_PROCESS".to_string(), proc_name.clone());
+            }
+            let run_res = run_external_script_with_pipe(&spec, in_s, &env_vars);
+            if run_res.success {
+                Ok(run_res.stdout_utf8)
+            } else {
+                Err(if run_res.error.is_empty() {
+                    "external_script_failed".to_string()
+                } else {
+                    run_res.error
+                })
+            }
+        });
+
+        // 视觉/图像标准步骤占位（由宿主 t3k-app 覆写为真实 P3/P4 OCR/VLM/QR/剪贴板/存盘桥接）
+        for img_step in [
+            "ocr",
+            "ocr_extract",
+            "ocr_vlm",
+            "image_translate",
+            "qr_decode",
+            "image_copy",
+            "image_save",
+        ] {
+            let step_id = img_step.to_string();
+            self.register_text_step(img_step, move |in_s, _, _| {
+                if in_s.trim().is_empty() {
+                    Err("ocr_requires_image".to_string())
+                } else {
+                    Err(format!("{step_id}_requires_host_bridge"))
+                }
+            });
+        }
     }
 
     /// 返回内置 6 项世界级预设动作流。
     pub fn get_builtin_presets(&self) -> Vec<WorkflowDefinition> {
-        let translate_hk = self.config.get_or(
-            TRANSLATE_IN_PLACE_HOTKEY_PATH,
-            TRANSLATE_IN_PLACE_DEFAULT_HOTKEY.to_string(),
-        );
-        let zh_hk = self.config.get_or(ZH_CONVERT_HOTKEY_PATH, String::new());
+        let translate_hk = self
+            .config
+            .get_value(TRANSLATE_IN_PLACE_HOTKEY_PATH)
+            .and_then(|v| v.as_str().map(|s| s.trim().to_string()))
+            .unwrap_or_else(|| TRANSLATE_IN_PLACE_DEFAULT_HOTKEY.to_string());
+        let zh_hk = self
+            .config
+            .get_or(ZH_CONVERT_HOTKEY_PATH, String::new())
+            .trim()
+            .to_string();
         vec![
             WorkflowDefinition {
                 id: TRANSLATE_IN_PLACE_PRESET_ID.to_string(),
                 name: "无弹窗原位翻译替换".to_string(),
-                description: "读取选中文本 -> 智能双向翻译 -> 静默原位替换".to_string(),
+                description: "读取当前选中文本 -> 智能双向翻译 -> 5 护栏静默原位替换（只读自动降级浮窗）".to_string(),
                 icon: "languages".to_string(),
                 builtin_preset: true,
                 input_source: "selected_text".to_string(),
@@ -582,7 +1047,7 @@ impl ActionPipelineEngine {
             WorkflowDefinition {
                 id: ZH_CONVERT_PRESET_ID.to_string(),
                 name: "离线简繁互转替换".to_string(),
-                description: "读取选中文本 -> 离线简繁互转 -> 静默原位替换".to_string(),
+                description: "读取当前选中文本 -> OpenCC 离线简繁互转 -> 静默原位替换（只读自动降级浮窗）".to_string(),
                 icon: "languages".to_string(),
                 builtin_preset: true,
                 input_source: "selected_text".to_string(),
@@ -609,7 +1074,7 @@ impl ActionPipelineEngine {
             WorkflowDefinition {
                 id: "preset.capture_ocr_copy".to_string(),
                 name: "框选一步识字并复制".to_string(),
-                description: "拉起截图选区 -> 离线 OCR 识别 -> 自动复制文字".to_string(),
+                description: "拉起截图选区 -> 离线 DeepOCR 识别 -> 自动复制文字".to_string(),
                 icon: "scan-text".to_string(),
                 builtin_preset: true,
                 input_source: "region_capture".to_string(),
@@ -620,7 +1085,7 @@ impl ActionPipelineEngine {
             WorkflowDefinition {
                 id: "preset.capture_translate".to_string(),
                 name: "框选一步原位译图".to_string(),
-                description: "拉起截图选区 -> 离线 OCR + 自动翻译并原位覆盖".to_string(),
+                description: "拉起截图选区 -> 离线 OCR + 自动翻译并原位覆盖译文".to_string(),
                 icon: "camera".to_string(),
                 builtin_preset: true,
                 input_source: "region_capture".to_string(),
@@ -631,7 +1096,7 @@ impl ActionPipelineEngine {
             WorkflowDefinition {
                 id: "preset.send_to_todo".to_string(),
                 name: "选中内容一键转待办".to_string(),
-                description: "提取当前选中文本或文件路径 -> 追加至待办清单".to_string(),
+                description: "提取当前选中文本或文件路径 -> 立即追加至 Tools3000 待办「我的一天」".to_string(),
                 icon: "check-square".to_string(),
                 builtin_preset: true,
                 input_source: "smart_auto".to_string(),
@@ -642,7 +1107,7 @@ impl ActionPipelineEngine {
         ]
     }
 
-    /// 列出全部内置预设与用户自定义工作流。
+    /// 列出全部内置预设与用户自定义工作流（合并 `/workflows/items` 与 `/workflows/presetOverrides`）。
     pub fn list_all_workflows(&self) -> Vec<WorkflowDefinition> {
         let mut list = self.get_builtin_presets();
         let stored: Value = self
@@ -651,23 +1116,84 @@ impl ActionPipelineEngine {
             .unwrap_or_else(|| Value::Array(Vec::new()));
         if let Some(arr) = stored.as_array() {
             for item in arr {
-                if let Ok(mut wf) = serde_json::from_value::<WorkflowDefinition>(item.clone())
-                    && !wf.id.trim().is_empty()
-                    && !wf.name.trim().is_empty()
-                {
-                    let canon = canonical_preset_id(&wf.id);
-                    if let Some(existing) = list.iter_mut().find(|p| p.id == canon) {
-                        existing.enabled = wf.enabled;
-                        if !wf.hotkey.is_empty() {
-                            existing.hotkey = wf.hotkey;
-                        }
-                    } else {
-                        wf.builtin_preset = false;
-                        wf.mouse_drag_trigger =
-                            normalize_mouse_drag_trigger(&wf.mouse_drag_trigger);
-                        list.push(wf);
-                    }
+                let mut wf = workflow_from_json(item);
+                if wf.id.trim().is_empty() || wf.name.trim().is_empty() {
+                    continue;
                 }
+                let canon = canonical_preset_id(&wf.id);
+                if let Some(existing) = list.iter_mut().find(|p| p.id == canon) {
+                    existing.enabled = wf.enabled;
+                    if !wf.hotkey.is_empty() {
+                        existing.hotkey = wf.hotkey;
+                    }
+                    if !wf.mouse_drag_trigger.is_empty() {
+                        existing.mouse_drag_trigger = wf.mouse_drag_trigger;
+                    }
+                    if !wf.app_blacklist.is_empty() {
+                        existing.app_blacklist = normalize_app_name_list(&wf.app_blacklist);
+                    }
+                } else {
+                    wf.builtin_preset = false;
+                    wf.mouse_drag_trigger = normalize_mouse_drag_trigger(&wf.mouse_drag_trigger);
+                    list.push(wf);
+                }
+            }
+        }
+
+        if let Some(overrides) = self
+            .config
+            .get_value(CFG_WORKFLOWS_PRESET_OVERRIDES)
+            .and_then(|v| v.as_object().cloned())
+        {
+            let apply_ov = |target: &mut WorkflowDefinition, ov: &Value| {
+                let Some(obj) = ov.as_object() else {
+                    return;
+                };
+                if let Some(en) = obj.get("enabled").and_then(Value::as_bool) {
+                    target.enabled = en;
+                }
+                if let Some(hk) = obj.get("hotkey").and_then(Value::as_str) {
+                    target.hotkey = hk.trim().to_string();
+                }
+                if let Some(trig) = obj.get("mouseDragTrigger").and_then(Value::as_str) {
+                    target.mouse_drag_trigger = normalize_mouse_drag_trigger(trig);
+                }
+                if let Some(cat) = obj.get("category").and_then(Value::as_str) {
+                    target.category = normalize_category(cat);
+                }
+                if let Some(bl) = obj.get("appBlacklist") {
+                    target.app_blacklist = parse_normalized_app_list_json(Some(bl));
+                }
+            };
+            for wf in &mut list {
+                if !wf.builtin_preset {
+                    continue;
+                }
+                if wf.id == TRANSLATE_IN_PLACE_PRESET_ID
+                    && let Some(alias_ov) = overrides.get(TRANSLATE_IN_PLACE_PRESET_ALIAS)
+                {
+                    apply_ov(wf, alias_ov);
+                }
+                if let Some(ov) = overrides.get(&wf.id) {
+                    apply_ov(wf, ov);
+                }
+            }
+        }
+
+        // 原位翻译与简繁互转热键单一事实源对齐
+        for wf in &mut list {
+            if wf.builtin_preset && wf.id == TRANSLATE_IN_PLACE_PRESET_ID {
+                wf.hotkey = self
+                    .config
+                    .get_value(TRANSLATE_IN_PLACE_HOTKEY_PATH)
+                    .and_then(|v| v.as_str().map(|s| s.trim().to_string()))
+                    .unwrap_or_else(|| TRANSLATE_IN_PLACE_DEFAULT_HOTKEY.to_string());
+            } else if wf.builtin_preset && wf.id == ZH_CONVERT_PRESET_ID {
+                wf.hotkey = self
+                    .config
+                    .get_or(ZH_CONVERT_HOTKEY_PATH, String::new())
+                    .trim()
+                    .to_string();
             }
         }
         list
@@ -680,10 +1206,88 @@ impl ActionPipelineEngine {
             .find(|wf| wf.id == canon)
     }
 
-    /// 保存或更新用户自定义工作流。
+    fn clear_duplicate_mouse_drag_triggers(&self, owner_canon_id: &str, trigger: &str) {
+        if trigger.is_empty() {
+            return;
+        }
+        if let Some(mut items) = self
+            .config
+            .get_value(CFG_WORKFLOWS_ITEMS)
+            .and_then(|v| v.as_array().cloned())
+        {
+            let mut mutated = false;
+            for item in &mut items {
+                if let Some(obj) = item.as_object_mut() {
+                    let item_id = obj
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .map(canonical_preset_id)
+                        .unwrap_or_default();
+                    if item_id.is_empty() || item_id == owner_canon_id {
+                        continue;
+                    }
+                    let item_trig = normalize_mouse_drag_trigger(
+                        obj.get("mouseDragTrigger")
+                            .and_then(Value::as_str)
+                            .unwrap_or(""),
+                    );
+                    if item_trig == trigger {
+                        obj.insert("mouseDragTrigger".to_string(), json!(""));
+                        mutated = true;
+                    }
+                }
+            }
+            if mutated {
+                let _ = self
+                    .config
+                    .set_value(CFG_WORKFLOWS_ITEMS, Value::Array(items));
+            }
+        }
+
+        if let Some(overrides) = self
+            .config
+            .get_value(CFG_WORKFLOWS_PRESET_OVERRIDES)
+            .and_then(|v| v.as_object().cloned())
+        {
+            for (k, v) in overrides {
+                if canonical_preset_id(&k) == owner_canon_id {
+                    continue;
+                }
+                if let Some(mut ov_obj) = v.as_object().cloned() {
+                    let ov_trig = normalize_mouse_drag_trigger(
+                        ov_obj
+                            .get("mouseDragTrigger")
+                            .and_then(Value::as_str)
+                            .unwrap_or(""),
+                    );
+                    if ov_trig == trigger {
+                        ov_obj.insert("mouseDragTrigger".to_string(), json!(""));
+                        let _ = self
+                            .config
+                            .set_value(&preset_override_pointer(&k), Value::Object(ov_obj));
+                    }
+                }
+            }
+        }
+    }
+
+    /// 保存或更新用户自定义工作流（内置预设写入 `/workflows/presetOverrides` 单源节点）。
     pub fn save_user_workflow(&self, mut wf: WorkflowDefinition) -> Result<WorkflowDefinition, String> {
         wf.id = wf.id.trim().to_string();
         wf.name = wf.name.trim().to_string();
+        wf.hotkey = wf.hotkey.trim().to_string();
+        wf.mouse_drag_trigger = normalize_mouse_drag_trigger(&wf.mouse_drag_trigger);
+        wf.category = normalize_category(&wf.category);
+        wf.app_whitelist = normalize_app_name_list(&wf.app_whitelist);
+        wf.app_blacklist = normalize_app_name_list(&wf.app_blacklist);
+        wf.external_interpreter_path = wf.external_interpreter_path.trim().to_string();
+        if wf.external_interpreter_path.is_empty() {
+            wf.external_interpreter_path =
+                effective_external_interpreter_path(&wf.external_script);
+        }
+        wf.external_script.external_interpreter_path = wf.external_interpreter_path.clone();
+        wf.external_script.interpreter_path = wf.external_interpreter_path.clone();
+
         if wf.id.is_empty() {
             return Err("workflow_id_empty".to_string());
         }
@@ -693,15 +1297,61 @@ impl ActionPipelineEngine {
         if !wf.id.starts_with("workflow.") && !wf.id.starts_with("preset.") {
             wf.id = format!("workflow.{}", wf.id);
         }
-        wf.mouse_drag_trigger = normalize_mouse_drag_trigger(&wf.mouse_drag_trigger);
-        wf.builtin_preset = wf.id.starts_with("preset.");
 
+        if wf.id.starts_with("preset.") {
+            let canon = canonical_preset_id(&wf.id);
+            if !self.get_builtin_presets().iter().any(|p| p.id == canon) {
+                return Err("workflow_not_found".to_string());
+            }
+            wf.id = canon.clone();
+            wf.builtin_preset = true;
+            self.config
+                .set_value(&preset_override_pointer(&canon), build_preset_override_json(&wf))?;
+            if canon == TRANSLATE_IN_PLACE_PRESET_ID {
+                let _ = self
+                    .config
+                    .set_value(TRANSLATE_IN_PLACE_HOTKEY_PATH, json!(wf.hotkey));
+            } else if canon == ZH_CONVERT_PRESET_ID {
+                let _ = self
+                    .config
+                    .set_value(ZH_CONVERT_HOTKEY_PATH, json!(wf.hotkey));
+            }
+            // 清理遗留写入 `/workflows/items` 中的同 ID 预设条目
+            if let Some(items) = self
+                .config
+                .get_value(CFG_WORKFLOWS_ITEMS)
+                .and_then(|v| v.as_array().cloned())
+            {
+                let before = items.len();
+                let cleaned: Vec<Value> = items
+                    .into_iter()
+                    .filter(|it| {
+                        it.get("id")
+                            .and_then(Value::as_str)
+                            .map(canonical_preset_id)
+                            .as_deref()
+                            != Some(canon.as_str())
+                    })
+                    .collect();
+                if cleaned.len() != before {
+                    let _ = self
+                        .config
+                        .set_value(CFG_WORKFLOWS_ITEMS, Value::Array(cleaned));
+                }
+            }
+            if wf.enabled && !wf.mouse_drag_trigger.is_empty() {
+                self.clear_duplicate_mouse_drag_triggers(&canon, &wf.mouse_drag_trigger);
+            }
+            return Ok(wf);
+        }
+
+        wf.builtin_preset = false;
         let mut items: Vec<Value> = self
             .config
             .get_value(CFG_WORKFLOWS_ITEMS)
             .and_then(|v| v.as_array().cloned())
             .unwrap_or_default();
-        let serialized = serde_json::to_value(&wf).map_err(|e| e.to_string())?;
+        let serialized = workflow_to_json(&wf);
         let mut replaced = false;
         for slot in &mut items {
             if slot.get("id").and_then(Value::as_str) == Some(wf.id.as_str()) {
@@ -715,6 +1365,9 @@ impl ActionPipelineEngine {
         }
         self.config
             .set_value(CFG_WORKFLOWS_ITEMS, Value::Array(items))?;
+        if wf.enabled && !wf.mouse_drag_trigger.is_empty() {
+            self.clear_duplicate_mouse_drag_triggers(&wf.id, &wf.mouse_drag_trigger);
+        }
         Ok(wf)
     }
 
@@ -783,6 +1436,33 @@ impl ActionPipelineEngine {
             return res;
         }
 
+        // ── 选区截屏动作流直通分支 (`input_source == "region_capture"`) ────────
+        if !dry_run
+            && explicit_input.is_none()
+            && wf.input_source == "region_capture"
+            && let Some(region_disp) = self
+                .region_dispatcher
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone()
+        {
+            res.stage_reached = Some(PipelineStage::InputAcquisition);
+            match region_disp(wf, ctx) {
+                Ok(note) => {
+                    res.output = note;
+                    res.success = true;
+                    res.stage_reached = Some(PipelineStage::Completed);
+                }
+                Err(err) => {
+                    res.aborted_on_error = true;
+                    res.error = err;
+                    res.stage_reached = Some(PipelineStage::Aborted);
+                }
+            }
+            res.elapsed_ms = started.elapsed().as_millis() as u64;
+            return res;
+        }
+
         // ── 段 2：输入源采集与条件求值 ────────────────────────────────────────
         res.stage_reached = Some(PipelineStage::InputAcquisition);
         let mut initial_input = match explicit_input {
@@ -833,7 +1513,7 @@ impl ActionPipelineEngine {
             }
         }
 
-        // ── 段 3：有序步骤链执行（动态变量插值 + 错误立即中止） ────────────────
+        // ── 段 3：有序步骤链执行（动态变量插值 + `lua:<name>` + 错误立即中止） ──
         res.stage_reached = Some(PipelineStage::StepExecution);
         if wf.steps.len() > MAX_PIPELINE_STEPS {
             res.aborted_on_error = true;
@@ -854,6 +1534,46 @@ impl ActionPipelineEngine {
             vars.insert("prev".to_string(), current.clone());
             vars.insert("text".to_string(), current.clone());
             let step_started = Instant::now();
+
+            // 支持 `lua:<name>` 命名脚本前缀步骤
+            if let Some(script_fn_name) = step_name.strip_prefix("lua:") {
+                let named_opt = self
+                    .lua_named_handler
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .clone();
+                let outcome = match named_opt {
+                    Some(handler) => handler(script_fn_name, &current, wf, &vars),
+                    None => Err("lua_not_initialized".to_string()),
+                };
+                match outcome {
+                    Ok(next_out) => {
+                        res.step_traces.push(StepExecutionTrace {
+                            step_name: step_name.clone(),
+                            success: true,
+                            error: String::new(),
+                            elapsed_ms: step_started.elapsed().as_millis() as u64,
+                        });
+                        current = next_out;
+                        continue;
+                    }
+                    Err(err) => {
+                        res.step_traces.push(StepExecutionTrace {
+                            step_name: step_name.clone(),
+                            success: false,
+                            error: err.clone(),
+                            elapsed_ms: step_started.elapsed().as_millis() as u64,
+                        });
+                        res.aborted_on_error = true;
+                        res.failed_step = step_name.clone();
+                        res.error = err;
+                        res.stage_reached = Some(PipelineStage::Aborted);
+                        res.elapsed_ms = started.elapsed().as_millis() as u64;
+                        return res;
+                    }
+                }
+            }
+
             let handler_opt = {
                 let g = match self.steps.lock() {
                     Ok(g) => g,
@@ -925,217 +1645,5 @@ impl ActionPipelineEngine {
         res.stage_reached = Some(PipelineStage::Completed);
         res.elapsed_ms = started.elapsed().as_millis() as u64;
         res
-    }
-
-    pub fn get_super_panel_hidden_builtin_ids(&self) -> Vec<String> {
-        let raw: Vec<String> = self
-            .config
-            .get_or(CFG_SUPER_PANEL_HIDDEN_BUILTINS, Vec::new());
-        let mut seen = HashSet::new();
-        let mut out = Vec::new();
-        for item in raw {
-            let trimmed = item.trim();
-            if let Some(spec) = SUPER_PANEL_BUILTIN_CATALOG
-                .iter()
-                .find(|s| s.id == trimmed || s.action_id == trimmed)
-                && seen.insert(spec.id)
-            {
-                out.push(spec.id.to_string());
-            }
-        }
-        out
-    }
-
-    pub fn set_super_panel_hidden_builtin_ids(&self, hidden_ids: &[String]) -> Result<bool, String> {
-        let mut seen = HashSet::new();
-        let mut cleaned = Vec::new();
-        for item in hidden_ids {
-            let trimmed = item.trim();
-            if let Some(spec) = SUPER_PANEL_BUILTIN_CATALOG
-                .iter()
-                .find(|s| s.id == trimmed || s.action_id == trimmed)
-                && seen.insert(spec.id)
-            {
-                cleaned.push(Value::String(spec.id.to_string()));
-            }
-        }
-        self.config
-            .set_value(CFG_SUPER_PANEL_HIDDEN_BUILTINS, Value::Array(cleaned))
-    }
-
-    /// 按当前上下文生成排序后的超级面板推荐动作胶囊列表。
-    pub fn build_recommended_actions(
-        &self,
-        ctx: &DetectedContextSnapshot,
-        is_chinese_ui: bool,
-        filter_query: &str,
-    ) -> Vec<RecommendedActionChip> {
-        let kind = classify_context(ctx);
-        let hidden: HashSet<String> = self
-            .get_super_panel_hidden_builtin_ids()
-            .into_iter()
-            .collect();
-        let mut chips = Vec::with_capacity(20);
-
-        let mut push_builtin = |builtin_id: &str, priority: i32| {
-            if hidden.contains(builtin_id) {
-                return;
-            }
-            if let Some(spec) = SUPER_PANEL_BUILTIN_CATALOG
-                .iter()
-                .find(|s| s.id == builtin_id)
-            {
-                chips.push(RecommendedActionChip {
-                    action_id: spec.action_id.to_string(),
-                    label: if is_chinese_ui {
-                        spec.zh_title.to_string()
-                    } else {
-                        spec.en_title.to_string()
-                    },
-                    subtitle: if is_chinese_ui {
-                        spec.zh_desc.to_string()
-                    } else {
-                        spec.en_desc.to_string()
-                    },
-                    icon: spec.icon.to_string(),
-                    category: spec.group.to_string(),
-                    priority,
-                    builtin_id: spec.id.to_string(),
-                    workflow_category: String::new(),
-                });
-            }
-        };
-
-        match kind {
-            ActionContextKind::SelectedText
-            | ActionContextKind::UrlText
-            | ActionContextKind::CodeOrJsonText => {
-                if kind == ActionContextKind::UrlText {
-                    push_builtin("sp.ctx.open_url", 120);
-                }
-                push_builtin("sp.ctx.quick_translate", 105);
-                push_builtin("sp.ctx.web_search", 94);
-                push_builtin("sp.ctx.base64_encode", 86);
-                push_builtin("sp.ctx.url_encode", 84);
-            }
-            ActionContextKind::SelectedFiles => {
-                let first_is_img = ctx
-                    .selected_files
-                    .first()
-                    .is_some_and(|p| is_image_file_path(p));
-                push_builtin("sp.ctx.quicklook", 120);
-                if first_is_img {
-                    push_builtin("sp.ctx.pin_image_file", 112);
-                    push_builtin("sp.ctx.picasa_viewer", 108);
-                }
-                push_builtin("sp.ctx.file_locksmith", 102);
-                push_builtin("sp.ctx.copy_file_paths", 96);
-            }
-            ActionContextKind::ClipboardImage => {
-                push_builtin("sp.ctx.paste_as_pin", 120);
-            }
-            ActionContextKind::General => {
-                push_builtin("sp.tool.screenshot", 110);
-                push_builtin("sp.tool.search", 96);
-                push_builtin("sp.tool.clipboard", 92);
-                push_builtin("sp.tool.todo", 88);
-                push_builtin("sp.tool.window_switch", 84);
-            }
-        }
-
-        // 纳入已启用且符合前台进程规则的用户动作流
-        for wf in self.list_all_workflows() {
-            if !wf.enabled || wf.builtin_preset {
-                continue;
-            }
-            if !is_app_allowed_for_workflow(&wf, &ctx.foreground_process) {
-                continue;
-            }
-            chips.push(RecommendedActionChip {
-                action_id: wf.id.clone(),
-                label: wf.name.clone(),
-                subtitle: if wf.description.is_empty() {
-                    if is_chinese_ui {
-                        "自定义多模态动作流".to_string()
-                    } else {
-                        "Custom Action Flow".to_string()
-                    }
-                } else {
-                    wf.description.clone()
-                },
-                icon: wf.icon.clone(),
-                category: if wf.category.is_empty() {
-                    "workflow".to_string()
-                } else {
-                    wf.category.clone()
-                },
-                priority: 75,
-                builtin_id: String::new(),
-                workflow_category: wf.category.clone(),
-            });
-        }
-
-        let q = filter_query.trim().to_ascii_lowercase();
-        let mut filtered: Vec<RecommendedActionChip> = chips
-            .into_iter()
-            .filter(|c| {
-                q.is_empty()
-                    || c.label.to_ascii_lowercase().contains(&q)
-                    || c.subtitle.to_ascii_lowercase().contains(&q)
-                    || c.action_id.to_ascii_lowercase().contains(&q)
-                    || c.category.to_ascii_lowercase().contains(&q)
-            })
-            .collect();
-        filtered.sort_by_key(|a| std::cmp::Reverse(a.priority));
-        filtered
-    }
-
-    /// 构造超级面板渲染完整 JSON 载荷。
-    pub fn build_super_panel_payload(
-        &self,
-        ctx: &DetectedContextSnapshot,
-        is_chinese_ui: bool,
-        filter_query: &str,
-    ) -> Value {
-        let kind = classify_context(ctx);
-        let (kind_str, badge) = match kind {
-            ActionContextKind::SelectedText => {
-                ("selected_text", if is_chinese_ui { "已选中文本" } else { "Selected Text" })
-            }
-            ActionContextKind::UrlText => {
-                ("url_text", if is_chinese_ui { "已识别网址" } else { "Detected URL" })
-            }
-            ActionContextKind::CodeOrJsonText => {
-                ("code_text", if is_chinese_ui { "代码 / JSON 片段" } else { "Code / JSON" })
-            }
-            ActionContextKind::SelectedFiles => {
-                ("selected_files", if is_chinese_ui { "已选文件" } else { "Selected Files" })
-            }
-            ActionContextKind::ClipboardImage => {
-                ("clipboard_image", if is_chinese_ui { "剪贴板图片" } else { "Clipboard Image" })
-            }
-            ActionContextKind::General => {
-                ("general", if is_chinese_ui { "快捷工具" } else { "Quick Tools" })
-            }
-        };
-        let actions = self.build_recommended_actions(ctx, is_chinese_ui, filter_query);
-        json!({
-            "contextKind": kind_str,
-            "contextBadge": badge,
-            "foregroundProcess": ctx.foreground_process,
-            "isEditable": ctx.is_editable_focus,
-            "cursorX": ctx.cursor_x,
-            "cursorY": ctx.cursor_y,
-            "actionsAuthoritative": true,
-            "actions": actions,
-        })
-    }
-
-    pub fn build_catalog_json(&self) -> Value {
-        json!({
-            "items": self.list_all_workflows(),
-            "mouseDragTriggers": RECOMMENDED_MOUSE_DRAG_TRIGGERS,
-            "hiddenBuiltinIds": self.get_super_panel_hidden_builtin_ids(),
-        })
     }
 }
