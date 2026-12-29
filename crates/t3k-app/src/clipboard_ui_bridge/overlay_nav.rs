@@ -24,8 +24,9 @@ use t3k_hooks::{
 use t3k_ipc::{HostEnvelope, OutboundPriority};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, VIRTUAL_KEY, VK_CONTROL, VK_LBUTTON, VK_LWIN, VK_MBUTTON, VK_MENU,
-    VK_RBUTTON, VK_RWIN, VK_SHIFT, VK_XBUTTON1, VK_XBUTTON2,
+    GetAsyncKeyState, VIRTUAL_KEY, VK_CONTROL, VK_LBUTTON, VK_LCONTROL, VK_LMENU, VK_LSHIFT,
+    VK_LWIN, VK_MBUTTON, VK_MENU, VK_RBUTTON, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT,
+    VK_XBUTTON1, VK_XBUTTON2,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GW_HWNDPREV, GWL_EXSTYLE, GetForegroundWindow, GetSystemMetrics, GetWindow, GetWindowLongPtrW,
@@ -942,6 +943,21 @@ fn is_vk_down_async(vk: VIRTUAL_KEY) -> bool {
     (unsafe { GetAsyncKeyState(i32::from(vk.0)) } as u16 & 0x8000) != 0
 }
 
+#[inline]
+fn is_any_ctrl_down() -> bool {
+    is_vk_down_async(VK_CONTROL) || is_vk_down_async(VK_LCONTROL) || is_vk_down_async(VK_RCONTROL)
+}
+
+#[inline]
+fn is_any_alt_down() -> bool {
+    is_vk_down_async(VK_MENU) || is_vk_down_async(VK_LMENU) || is_vk_down_async(VK_RMENU)
+}
+
+#[inline]
+fn is_any_shift_down() -> bool {
+    is_vk_down_async(VK_SHIFT) || is_vk_down_async(VK_LSHIFT) || is_vk_down_async(VK_RSHIFT)
+}
+
 fn push_paste_queue_toast(coord: &Arc<P1RuntimeCoordinator>, zh: &str, en: &str) {
     let lang = coord
         .config_store()
@@ -1026,9 +1042,9 @@ fn handle_paste_queue_low_level_key(
         return false;
     }
 
-    let ctrl = (ev.live_logical_mod_mask & APP_MOD_MASK_CTRL) != 0 || is_vk_down_async(VK_CONTROL);
-    let alt = (ev.live_logical_mod_mask & APP_MOD_MASK_ALT) != 0 || is_vk_down_async(VK_MENU);
-    let shift = (ev.live_logical_mod_mask & APP_MOD_MASK_SHIFT) != 0 || is_vk_down_async(VK_SHIFT);
+    let ctrl = (ev.live_logical_mod_mask & APP_MOD_MASK_CTRL) != 0 || is_any_ctrl_down();
+    let alt = (ev.live_logical_mod_mask & APP_MOD_MASK_ALT) != 0 || is_any_alt_down();
+    let shift = (ev.live_logical_mod_mask & APP_MOD_MASK_SHIFT) != 0 || is_any_shift_down();
     let win = (ev.live_logical_mod_mask & APP_MOD_MASK_WIN) != 0
         || is_vk_down_async(VK_LWIN)
         || is_vk_down_async(VK_RWIN);
@@ -1152,9 +1168,9 @@ fn handle_overlay_nav_keyboard_event(
         return false;
     }
 
-    let ctrl = (ev.live_logical_mod_mask & APP_MOD_MASK_CTRL) != 0 || is_vk_down_async(VK_CONTROL);
-    let alt = (ev.live_logical_mod_mask & APP_MOD_MASK_ALT) != 0 || is_vk_down_async(VK_MENU);
-    let shift = (ev.live_logical_mod_mask & APP_MOD_MASK_SHIFT) != 0 || is_vk_down_async(VK_SHIFT);
+    let ctrl = (ev.live_logical_mod_mask & APP_MOD_MASK_CTRL) != 0 || is_any_ctrl_down();
+    let alt = (ev.live_logical_mod_mask & APP_MOD_MASK_ALT) != 0 || is_any_alt_down();
+    let shift = (ev.live_logical_mod_mask & APP_MOD_MASK_SHIFT) != 0 || is_any_shift_down();
     let win = (ev.live_logical_mod_mask & APP_MOD_MASK_WIN) != 0
         || is_vk_down_async(VK_LWIN)
         || is_vk_down_async(VK_RWIN);
@@ -1342,8 +1358,8 @@ fn handle_overlay_hover_wheel(coord: &P1RuntimeCoordinator, ev: &MouseHookEvent)
     let fg = unsafe { GetForegroundWindow() };
     let fg_matches_self =
         !fg.0.is_null() && (fg == hwnd || unsafe { IsChild(hwnd, fg).as_bool() });
-    let blocked_mod = is_vk_down_async(VK_CONTROL)
-        || is_vk_down_async(VK_MENU)
+    let blocked_mod = is_any_ctrl_down()
+        || is_any_alt_down()
         || is_vk_down_async(VK_LWIN)
         || is_vk_down_async(VK_RWIN);
 

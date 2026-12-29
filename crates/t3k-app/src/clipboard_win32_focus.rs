@@ -27,8 +27,9 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
-    KEYEVENTF_KEYUP, MAP_VIRTUAL_KEY_TYPE, MapVirtualKeyW, SendInput, SetActiveWindow, SetFocus,
-    VIRTUAL_KEY, VK_CONTROL, VK_F24, VK_LBUTTON, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT, VK_TAB,
+    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAP_VIRTUAL_KEY_TYPE, MapVirtualKeyW, SendInput,
+    SetActiveWindow, SetFocus, VIRTUAL_KEY, VK_CONTROL, VK_F24, VK_LBUTTON, VK_LCONTROL, VK_LMENU,
+    VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_TAB,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     ASFW_ANY, AllowSetForegroundWindow, BringWindowToTop, GA_ROOT, GUITHREADINFO, GW_HWNDNEXT,
@@ -432,7 +433,17 @@ pub fn clear_no_activate_style_and_activate_foreground(hwnd: HWND) -> bool {
             );
         }
     }
-    activate_window_foreground(hwnd)
+    let activated = activate_window_foreground(hwnd);
+    if activated || is_target_foreground_active(hwnd) {
+        // 仅针对剪贴板自绘单顶层窗口在切入交互打字态时显式补齐 `hwndFocus`；
+        // 外部目标应用窗由 `activate_window_foreground` 走纯前景激活，绝不强行 `SetFocus(root)` 抢走子编辑框焦点。
+        let cur_thread = unsafe { GetCurrentThreadId() };
+        let target_thread = unsafe { GetWindowThreadProcessId(hwnd, None) };
+        ensure_target_window_keyboard_focus(hwnd, target_thread, cur_thread, false);
+        true
+    } else {
+        false
+    }
 }
 
 /// 1:1 复刻 `main:WinUtils::activateWindowForeground` 3 级破前景锁：
@@ -440,6 +451,9 @@ pub fn clear_no_activate_style_and_activate_foreground(hwnd: HWND) -> bool {
 /// - 1 级破锁：`AttachThreadInput`（挂前台与目标线程）+ `HWND_TOPMOST`/`HWND_NOTOPMOST` 脉冲 + `BringWindowToTop` + `SetForegroundWindow`；
 /// - 2 级破锁：注入中性 `VK_F24` 重置 `ForegroundLockTimeout` 后重试；
 /// - 3 级破锁：Shell 同款 `SwitchToThisWindow(hwnd, TRUE)` 兼容跨完整性/UIPI 拦截。
+///
+/// 关键约束：对外部进程顶层窗口**严禁**调用 `SetFocus(Some(hwnd))`，以免把原本在子编辑控件（如 WinForms
+/// `TextBox` / `Edit`）上的输入焦点强行抢到外层顶层窗壳子上导致后续 `Ctrl+V` 失效。
 pub fn activate_window_foreground(hwnd: HWND) -> bool {
     if hwnd.0.is_null() || !unsafe { IsWindow(Some(hwnd)).as_bool() } {
         return false;
@@ -495,7 +509,9 @@ pub fn activate_window_foreground(hwnd: HWND) -> bool {
                 SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
             );
             let _ = BringWindowToTop(hwnd);
-            ensure_target_window_keyboard_focus(hwnd, target_thread, cur_thread, false);
+            if target_thread == cur_thread {
+                let _ = SetActiveWindow(hwnd);
+            }
             return true;
         }
     }
@@ -515,8 +531,6 @@ pub fn activate_window_foreground(hwnd: HWND) -> bool {
         && target_thread != cur_thread
         && target_thread != fg_thread
         && unsafe { AttachThreadInput(cur_thread, target_thread, true).as_bool() };
-    let target_input_attached =
-        target_thread == cur_thread || attached_target || (attached_fg && target_thread == fg_thread);
 
     // 1 级破锁
     elevate_z_order();
@@ -526,9 +540,8 @@ pub fn activate_window_foreground(hwnd: HWND) -> bool {
             let _ = ShowWindow(hwnd, SW_RESTORE);
         }
         let r = SetForegroundWindow(hwnd).as_bool();
-        if target_input_attached {
+        if target_thread == cur_thread {
             let _ = SetActiveWindow(hwnd);
-            let _ = SetFocus(Some(hwnd));
         }
         r
     };
@@ -540,9 +553,8 @@ pub fn activate_window_foreground(hwnd: HWND) -> bool {
         unsafe {
             let _ = BringWindowToTop(hwnd);
             ok = SetForegroundWindow(hwnd).as_bool();
-            if target_input_attached {
+            if target_thread == cur_thread {
                 let _ = SetActiveWindow(hwnd);
-                let _ = SetFocus(Some(hwnd));
             }
         }
     }
@@ -556,9 +568,8 @@ pub fn activate_window_foreground(hwnd: HWND) -> bool {
         unsafe {
             let _ = BringWindowToTop(hwnd);
             ok = SetForegroundWindow(hwnd).as_bool();
-            if target_input_attached {
+            if target_thread == cur_thread {
                 let _ = SetActiveWindow(hwnd);
-                let _ = SetFocus(Some(hwnd));
             }
         }
     }
@@ -583,12 +594,7 @@ pub fn activate_window_foreground(hwnd: HWND) -> bool {
         }
     }
 
-    if is_fg_owned() {
-        ensure_target_window_keyboard_focus(hwnd, target_thread, cur_thread, false);
-        true
-    } else {
-        ok
-    }
+    ok || is_fg_owned()
 }
 
 /// 纯函数：按目标进程家族返回焦点落位后的自适应回稳延迟（毫秒）。
@@ -632,6 +638,219 @@ pub fn resolve_post_focus_settle_delay_ms(target_exe: &str, same_process: bool) 
     }
 }
 
+/// 左右侧别与通用修饰键的实时快照：
+/// Windows `win32k` 对 `VK_LMENU`/`VK_RMENU`/`VK_LSHIFT`/`VK_RSHIFT` 独立维护按下状态，
+/// 若仅发送通用 `VK_MENU`/`VK_SHIFT` `KEYUP`，无法清零通过侧别 VK 按下的状态，会导致随后的 `Ctrl+V`
+/// 退化为 `Alt+Ctrl+V` / `Ctrl+Shift+V` 被目标编辑控件（如 WinForms `TextBox`）丢弃。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ModifierKeySnapshot {
+    pub lalt: bool,
+    pub ralt: bool,
+    pub generic_alt: bool,
+    pub lshift: bool,
+    pub rshift: bool,
+    pub generic_shift: bool,
+    pub lwin: bool,
+    pub rwin: bool,
+    pub lctrl: bool,
+    pub rctrl: bool,
+    pub generic_ctrl: bool,
+}
+
+impl ModifierKeySnapshot {
+    pub fn sample_live() -> Self {
+        Self {
+            lalt: is_vk_down_async(VK_LMENU),
+            ralt: is_vk_down_async(VK_RMENU),
+            generic_alt: is_vk_down_async(VK_MENU),
+            lshift: is_vk_down_async(VK_LSHIFT),
+            rshift: is_vk_down_async(VK_RSHIFT),
+            generic_shift: is_vk_down_async(VK_SHIFT),
+            lwin: is_vk_down_async(VK_LWIN),
+            rwin: is_vk_down_async(VK_RWIN),
+            lctrl: is_vk_down_async(VK_LCONTROL),
+            rctrl: is_vk_down_async(VK_RCONTROL),
+            generic_ctrl: is_vk_down_async(VK_CONTROL),
+        }
+    }
+
+    #[inline]
+    pub const fn any_alt(self) -> bool {
+        self.lalt || self.ralt || self.generic_alt
+    }
+
+    #[inline]
+    pub const fn any_shift(self) -> bool {
+        self.lshift || self.rshift || self.generic_shift
+    }
+
+    #[inline]
+    pub const fn any_win(self) -> bool {
+        self.lwin || self.rwin
+    }
+
+    #[inline]
+    pub const fn any_ctrl(self) -> bool {
+        self.lctrl || self.rctrl || self.generic_ctrl
+    }
+
+    #[inline]
+    pub const fn has_non_ctrl_modifiers(self) -> bool {
+        self.any_alt() || self.any_shift() || self.any_win()
+    }
+
+    /// 仅对「启动粘贴时已按住且发键前仍持续按住」的修饰键族按发键前真实侧别做交集软释放，
+    /// 避免误弹用户在等待期间新按下的热键修饰键。
+    #[inline]
+    pub const fn intersect(at_launch: Self, live_now: Self) -> Self {
+        let alt_held = at_launch.any_alt() && live_now.any_alt();
+        let shift_held = at_launch.any_shift() && live_now.any_shift();
+        let ctrl_held = at_launch.any_ctrl() && live_now.any_ctrl();
+        Self {
+            lalt: alt_held && live_now.lalt,
+            ralt: alt_held && live_now.ralt,
+            generic_alt: alt_held && live_now.generic_alt,
+            lshift: shift_held && live_now.lshift,
+            rshift: shift_held && live_now.rshift,
+            generic_shift: shift_held && live_now.generic_shift,
+            lwin: at_launch.lwin && live_now.lwin,
+            rwin: at_launch.rwin && live_now.rwin,
+            lctrl: ctrl_held && live_now.lctrl,
+            rctrl: ctrl_held && live_now.rctrl,
+            generic_ctrl: ctrl_held && live_now.generic_ctrl,
+        }
+    }
+
+    /// 汇总供 `KeyboardHookEngine::notify_modifiers_soft_released` 保活物理真态的修饰键掩码。
+    #[inline]
+    pub const fn soft_release_mask(self, include_ctrl: bool) -> u8 {
+        let mut mask = 0u8;
+        if self.any_alt() {
+            mask |= APP_MOD_MASK_ALT;
+        }
+        if self.any_shift() {
+            mask |= APP_MOD_MASK_SHIFT;
+        }
+        if self.any_win() {
+            mask |= APP_MOD_MASK_WIN;
+        }
+        if include_ctrl && self.any_ctrl() {
+            mask |= APP_MOD_MASK_CTRL;
+        }
+        mask
+    }
+}
+
+fn make_kb_input(vk: u16, flags: KEYBD_EVENT_FLAGS, extra_info: usize) -> INPUT {
+    let scan = if vk == VK_NONAME as u16 {
+        0
+    } else {
+        unsafe { MapVirtualKeyW(u32::from(vk), MAPVK_VK_TO_VSC_CODE) } as u16
+    };
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VIRTUAL_KEY(vk),
+                wScan: scan,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: extra_info,
+            },
+        },
+    }
+}
+
+/// 纯函数：按真实左右侧别构造修饰键软释放序列（释放 Alt 前必前置 `0xFC` Down+Up 中和脉冲防菜单栏劫持）。
+pub fn build_modifier_release_inputs(
+    plan: ModifierKeySnapshot,
+    include_generic_fallback: bool,
+    include_ctrl: bool,
+    suppress_alt_menu: bool,
+    extra_info: usize,
+) -> Vec<INPUT> {
+    let mut inputs = Vec::with_capacity(12);
+    if plan.any_alt() {
+        if suppress_alt_menu {
+            // Issue #153：软释放残留 Alt 之前必须前置 0xFC (VK_NONAME) Down+Up 中和脉冲
+            inputs.push(make_kb_input(
+                VK_NONAME as u16,
+                KEYBD_EVENT_FLAGS(0),
+                extra_info,
+            ));
+            inputs.push(make_kb_input(
+                VK_NONAME as u16,
+                KEYEVENTF_KEYUP,
+                extra_info,
+            ));
+        }
+        if plan.lalt {
+            inputs.push(make_kb_input(VK_LMENU.0, KEYEVENTF_KEYUP, extra_info));
+        }
+        if plan.ralt {
+            inputs.push(make_kb_input(
+                VK_RMENU.0,
+                KEYEVENTF_KEYUP | KEYEVENTF_EXTENDEDKEY,
+                extra_info,
+            ));
+        }
+        if include_generic_fallback || (!plan.lalt && !plan.ralt) {
+            inputs.push(make_kb_input(VK_MENU.0, KEYEVENTF_KEYUP, extra_info));
+        }
+    }
+    if plan.any_shift() {
+        if plan.lshift {
+            inputs.push(make_kb_input(VK_LSHIFT.0, KEYEVENTF_KEYUP, extra_info));
+        }
+        if plan.rshift {
+            inputs.push(make_kb_input(VK_RSHIFT.0, KEYEVENTF_KEYUP, extra_info));
+        }
+        if include_generic_fallback || (!plan.lshift && !plan.rshift) {
+            inputs.push(make_kb_input(VK_SHIFT.0, KEYEVENTF_KEYUP, extra_info));
+        }
+    }
+    if plan.lwin {
+        inputs.push(make_kb_input(
+            VK_LWIN.0,
+            KEYEVENTF_KEYUP | KEYEVENTF_EXTENDEDKEY,
+            extra_info,
+        ));
+    }
+    if plan.rwin {
+        inputs.push(make_kb_input(
+            VK_RWIN.0,
+            KEYEVENTF_KEYUP | KEYEVENTF_EXTENDEDKEY,
+            extra_info,
+        ));
+    }
+    if include_ctrl && plan.any_ctrl() {
+        if plan.lctrl {
+            inputs.push(make_kb_input(VK_LCONTROL.0, KEYEVENTF_KEYUP, extra_info));
+        }
+        if plan.rctrl {
+            inputs.push(make_kb_input(
+                VK_RCONTROL.0,
+                KEYEVENTF_KEYUP | KEYEVENTF_EXTENDEDKEY,
+                extra_info,
+            ));
+        }
+        if include_generic_fallback || (!plan.lctrl && !plan.rctrl) {
+            inputs.push(make_kb_input(VK_CONTROL.0, KEYEVENTF_KEYUP, extra_info));
+        }
+    }
+    inputs
+}
+
+/// 纯函数：构造纯净 `Ctrl+V` 4 步标准键击序列（带 `MapVirtualKeyW` 真实扫描码与内部标记）。
+pub fn build_ctrl_v_only_inputs(extra_info: usize) -> Vec<INPUT> {
+    vec![
+        make_kb_input(VK_CONTROL.0, KEYBD_EVENT_FLAGS(0), extra_info),
+        make_kb_input(b'V' as u16, KEYBD_EVENT_FLAGS(0), extra_info),
+        make_kb_input(b'V' as u16, KEYEVENTF_KEYUP, extra_info),
+        make_kb_input(VK_CONTROL.0, KEYEVENTF_KEYUP, extra_info),
+    ]
+}
+
 /// 纯函数：构造高可靠 `Ctrl+V` 键击序列（带 `MapVirtualKeyW` 真实扫描码、释放 `VK_MENU` 前前置 `0xFC` 中和 Alt 菜单防吞键）。
 pub fn build_ctrl_v_paste_inputs(
     release_alt: bool,
@@ -639,43 +858,15 @@ pub fn build_ctrl_v_paste_inputs(
     release_lwin: bool,
     release_rwin: bool,
 ) -> Vec<INPUT> {
-    let mut inputs = Vec::with_capacity(12);
-    let mut append_key = |vk: u16, flags: KEYBD_EVENT_FLAGS| {
-        let scan = unsafe { MapVirtualKeyW(u32::from(vk), MAPVK_VK_TO_VSC_CODE) } as u16;
-        inputs.push(INPUT {
-            r#type: INPUT_KEYBOARD,
-            Anonymous: INPUT_0 {
-                ki: KEYBDINPUT {
-                    wVk: VIRTUAL_KEY(vk),
-                    wScan: scan,
-                    dwFlags: flags,
-                    time: 0,
-                    dwExtraInfo: TAG_INTERNAL_KB,
-                },
-            },
-        });
+    let plan = ModifierKeySnapshot {
+        generic_alt: release_alt,
+        generic_shift: release_shift,
+        lwin: release_lwin,
+        rwin: release_rwin,
+        ..Default::default()
     };
-
-    if release_alt {
-        // Issue #153：软释放残留 VK_MENU 之前必须前置 0xFC (VK_NONAME) Down+Up 中和脉冲
-        append_key(VK_NONAME as u16, KEYBD_EVENT_FLAGS(0));
-        append_key(VK_NONAME as u16, KEYEVENTF_KEYUP);
-        append_key(VK_MENU.0, KEYEVENTF_KEYUP);
-    }
-    if release_shift {
-        append_key(VK_SHIFT.0, KEYEVENTF_KEYUP);
-    }
-    if release_lwin {
-        append_key(VK_LWIN.0, KEYEVENTF_KEYUP);
-    }
-    if release_rwin {
-        append_key(VK_RWIN.0, KEYEVENTF_KEYUP);
-    }
-
-    append_key(VK_CONTROL.0, KEYBD_EVENT_FLAGS(0));
-    append_key(b'V' as u16, KEYBD_EVENT_FLAGS(0));
-    append_key(b'V' as u16, KEYEVENTF_KEYUP);
-    append_key(VK_CONTROL.0, KEYEVENTF_KEYUP);
+    let mut inputs = build_modifier_release_inputs(plan, false, false, true, TAG_INTERNAL_KB);
+    inputs.extend(build_ctrl_v_only_inputs(TAG_INTERNAL_KB));
     inputs
 }
 
@@ -740,10 +931,7 @@ pub fn schedule_synthetic_ctrl_v_paste_v2(
     let already_active = is_target_foreground_active(resolved);
 
     let launch_epoch = POPUP_SHOW_EPOCH_HINT.load(Ordering::Acquire);
-    let alt_down_at_launch = is_vk_down_async(VK_MENU);
-    let shift_down_at_launch = is_vk_down_async(VK_SHIFT);
-    let lwin_down_at_launch = is_vk_down_async(VK_LWIN);
-    let rwin_down_at_launch = is_vk_down_async(VK_RWIN);
+    let mods_at_launch = ModifierKeySnapshot::sample_live();
     let target_raw = resolved.0 as isize;
 
     let _ = thread::Builder::new()
@@ -808,37 +996,64 @@ pub fn schedule_synthetic_ctrl_v_paste_v2(
                 return;
             }
 
-            let need_release_alt = alt_down_at_launch && is_vk_down_async(VK_MENU);
-            let need_release_shift = shift_down_at_launch && is_vk_down_async(VK_SHIFT);
-            let need_release_lwin = lwin_down_at_launch && is_vk_down_async(VK_LWIN);
-            let need_release_rwin = rwin_down_at_launch && is_vk_down_async(VK_RWIN);
+            // 二阶段修饰键侧别软释放：
+            // 当用户按住 VK_LMENU (Alt+1) 或 VK_LSHIFT (Shift+Enter) 尚未松手时，
+            // 先按真实侧别释放修饰键（含前置 0xFC 消 Alt 菜单），留出 10ms 让 win32k 与目标线程
+            // 同步清除逻辑修饰位，必要时追加通用键兜底释放，最后再发纯净 Ctrl+V。
+            let release_plan =
+                ModifierKeySnapshot::intersect(mods_at_launch, ModifierKeySnapshot::sample_live());
+            let soft_mask = release_plan.soft_release_mask(false);
+            let mut stage1_sent = 0u32;
+            let mut stage1_total = 0usize;
+            if soft_mask != 0 {
+                if let Some(ref kb) = keyboard_hook {
+                    kb.notify_modifiers_soft_released(soft_mask, monotonic_ms());
+                }
+                let stage1 = build_modifier_release_inputs(
+                    release_plan,
+                    false,
+                    false,
+                    true,
+                    TAG_INTERNAL_KB,
+                );
+                stage1_total = stage1.len();
+                if !stage1.is_empty() {
+                    stage1_sent =
+                        unsafe { SendInput(&stage1, std::mem::size_of::<INPUT>() as i32) };
+                    thread::sleep(Duration::from_millis(10));
+                    let residual = ModifierKeySnapshot::intersect(
+                        mods_at_launch,
+                        ModifierKeySnapshot::sample_live(),
+                    );
+                    if residual.has_non_ctrl_modifiers() {
+                        if let Some(ref kb) = keyboard_hook {
+                            kb.notify_modifiers_soft_released(
+                                residual.soft_release_mask(false),
+                                monotonic_ms(),
+                            );
+                        }
+                        let fallback = build_modifier_release_inputs(
+                            residual,
+                            true,
+                            false,
+                            true,
+                            TAG_INTERNAL_KB,
+                        );
+                        if !fallback.is_empty() {
+                            let _ = unsafe {
+                                SendInput(&fallback, std::mem::size_of::<INPUT>() as i32)
+                            };
+                            thread::sleep(Duration::from_millis(8));
+                        }
+                    }
+                }
+            }
 
-            let mut soft_mask = 0u8;
-            if need_release_alt {
-                soft_mask |= APP_MOD_MASK_ALT;
-            }
-            if need_release_shift {
-                soft_mask |= APP_MOD_MASK_SHIFT;
-            }
-            if need_release_lwin || need_release_rwin {
-                soft_mask |= APP_MOD_MASK_WIN;
-            }
-            if soft_mask != 0
-                && let Some(ref kb) = keyboard_hook
-            {
-                kb.notify_modifiers_soft_released(soft_mask, monotonic_ms());
-            }
-
-            let inputs = build_ctrl_v_paste_inputs(
-                need_release_alt,
-                need_release_shift,
-                need_release_lwin,
-                need_release_rwin,
-            );
-            let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
+            let ctrl_v = build_ctrl_v_only_inputs(TAG_INTERNAL_KB);
+            let sent = unsafe { SendInput(&ctrl_v, std::mem::size_of::<INPUT>() as i32) };
             t3k_info!(
-                "ClipboardPaste: 已投递自动 Ctrl+V (target={target_exe}, fgReady={target_active}, recovered={recovered_from_focus_loss}, sent={sent}/{})",
-                inputs.len()
+                "ClipboardPaste: 已投递自动 Ctrl+V (target={target_exe}, fgReady={target_active}, recovered={recovered_from_focus_loss}, softMask=0x{soft_mask:X}, modRel={stage1_sent}/{stage1_total}, sent={sent}/{})",
+                ctrl_v.len()
             );
         });
 }
@@ -889,80 +1104,64 @@ pub fn send_synthesized_combo_to_target(
         }
     }
 
-    let alt_down = is_vk_down_async(VK_MENU);
-    let shift_down = is_vk_down_async(VK_SHIFT);
-    let lwin_down = is_vk_down_async(VK_LWIN);
-    let rwin_down = is_vk_down_async(VK_RWIN);
-    let ctrl_already_down = is_vk_down_async(VK_CONTROL);
-
-    let mut soft_mods = 0u8;
-    if alt_down {
-        soft_mods |= APP_MOD_MASK_ALT;
-    }
-    if shift_down {
-        soft_mods |= APP_MOD_MASK_SHIFT;
-    }
-    if lwin_down || rwin_down {
-        soft_mods |= APP_MOD_MASK_WIN;
-    }
-    if !with_ctrl && ctrl_already_down {
-        soft_mods |= APP_MOD_MASK_CTRL;
-    }
+    let live_mods = ModifierKeySnapshot::sample_live();
+    let ctrl_already_down = live_mods.any_ctrl();
+    let soft_mods = live_mods.soft_release_mask(!with_ctrl);
     if soft_mods != 0
         && let Some(kb) = keyboard_hook
     {
         kb.notify_modifiers_soft_released(soft_mods, monotonic_ms());
     }
 
-    let mut inputs = Vec::with_capacity(14);
-    let mut push_key = |vk: u16, flags: KEYBD_EVENT_FLAGS| {
-        let scan = unsafe { MapVirtualKeyW(u32::from(vk), MAPVK_VK_TO_VSC_CODE) } as u16;
-        inputs.push(INPUT {
-            r#type: INPUT_KEYBOARD,
-            Anonymous: INPUT_0 {
-                ki: KEYBDINPUT {
-                    wVk: VIRTUAL_KEY(vk),
-                    wScan: scan,
-                    dwFlags: flags,
-                    time: 0,
-                    dwExtraInfo: TAG_INTERNAL_PASTE_QUEUE,
-                },
-            },
-        });
-    };
-
-    if alt_down {
-        if suppress_alt_menu {
-            push_key(VK_NONAME as u16, KEYBD_EVENT_FLAGS(0));
-            push_key(VK_NONAME as u16, KEYEVENTF_KEYUP);
-        }
-        push_key(VK_MENU.0, KEYEVENTF_KEYUP);
-    }
-    if shift_down {
-        push_key(VK_SHIFT.0, KEYEVENTF_KEYUP);
-    }
-    if lwin_down {
-        push_key(VK_LWIN.0, KEYEVENTF_KEYUP);
-    }
-    if rwin_down {
-        push_key(VK_RWIN.0, KEYEVENTF_KEYUP);
+    let mod_release = build_modifier_release_inputs(
+        live_mods,
+        false,
+        !with_ctrl,
+        suppress_alt_menu,
+        TAG_INTERNAL_PASTE_QUEUE,
+    );
+    if !mod_release.is_empty() {
+        let _ = unsafe { SendInput(&mod_release, std::mem::size_of::<INPUT>() as i32) };
+        thread::sleep(Duration::from_millis(10));
     }
 
+    let mut inputs = Vec::with_capacity(4);
     if with_ctrl {
         if !ctrl_already_down {
-            push_key(VK_CONTROL.0, KEYBD_EVENT_FLAGS(0));
+            inputs.push(make_kb_input(
+                VK_CONTROL.0,
+                KEYBD_EVENT_FLAGS(0),
+                TAG_INTERNAL_PASTE_QUEUE,
+            ));
         }
-        push_key(key_vk, KEYBD_EVENT_FLAGS(0));
-        push_key(key_vk, KEYEVENTF_KEYUP);
+        inputs.push(make_kb_input(
+            key_vk,
+            KEYBD_EVENT_FLAGS(0),
+            TAG_INTERNAL_PASTE_QUEUE,
+        ));
+        inputs.push(make_kb_input(
+            key_vk,
+            KEYEVENTF_KEYUP,
+            TAG_INTERNAL_PASTE_QUEUE,
+        ));
         if !ctrl_already_down {
-            push_key(VK_CONTROL.0, KEYEVENTF_KEYUP);
+            inputs.push(make_kb_input(
+                VK_CONTROL.0,
+                KEYEVENTF_KEYUP,
+                TAG_INTERNAL_PASTE_QUEUE,
+            ));
         }
     } else {
-        if ctrl_already_down {
-            push_key(VK_CONTROL.0, KEYEVENTF_KEYUP);
-        }
-        push_key(key_vk, KEYBD_EVENT_FLAGS(0));
-        push_key(key_vk, KEYEVENTF_KEYUP);
+        inputs.push(make_kb_input(
+            key_vk,
+            KEYBD_EVENT_FLAGS(0),
+            TAG_INTERNAL_PASTE_QUEUE,
+        ));
+        inputs.push(make_kb_input(
+            key_vk,
+            KEYEVENTF_KEYUP,
+            TAG_INTERNAL_PASTE_QUEUE,
+        ));
     }
 
     let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
@@ -1259,5 +1458,103 @@ mod tests {
             assert_eq!(with_alt_shift[3].Anonymous.ki.wVk, VK_SHIFT);
             assert_eq!(with_alt_shift[3].Anonymous.ki.dwFlags, KEYEVENTF_KEYUP);
         }
+    }
+
+    #[test]
+    fn modifier_release_inputs_release_exact_side_vks_for_held_alt_and_shift() {
+        // 1. E2E r7 Step 1 核心回归：按住 VK_LMENU (Alt+1) 必须先注 0xFC 再精准释 VK_LMENU
+        let lalt_held = ModifierKeySnapshot {
+            lalt: true,
+            generic_alt: true,
+            ..Default::default()
+        };
+        let stage1 = build_modifier_release_inputs(lalt_held, false, false, true, TAG_INTERNAL_KB);
+        assert_eq!(stage1.len(), 3);
+        unsafe {
+            assert_eq!(stage1[0].Anonymous.ki.wVk, VIRTUAL_KEY(VK_NONAME as u16));
+            assert_eq!(stage1[0].Anonymous.ki.dwFlags, KEYBD_EVENT_FLAGS(0));
+            assert_eq!(stage1[1].Anonymous.ki.wVk, VIRTUAL_KEY(VK_NONAME as u16));
+            assert_eq!(stage1[1].Anonymous.ki.dwFlags, KEYEVENTF_KEYUP);
+            assert_eq!(stage1[2].Anonymous.ki.wVk, VK_LMENU);
+            assert_eq!(stage1[2].Anonymous.ki.dwFlags, KEYEVENTF_KEYUP);
+        }
+        assert_eq!(lalt_held.soft_release_mask(false), APP_MOD_MASK_ALT);
+
+        // 2. 右 Alt (VK_RMENU) 必须带 KEYEVENTF_EXTENDEDKEY，右/左 Shift 分别释 VK_LSHIFT/VK_RSHIFT
+        let ralt_lshift = ModifierKeySnapshot {
+            ralt: true,
+            generic_alt: true,
+            lshift: true,
+            rshift: true,
+            generic_shift: true,
+            lwin: true,
+            ..Default::default()
+        };
+        let rel = build_modifier_release_inputs(ralt_lshift, false, false, true, TAG_INTERNAL_KB);
+        // 0xFC(2) + VK_RMENU(1) + VK_LSHIFT(1) + VK_RSHIFT(1) + VK_LWIN(1) = 6
+        assert_eq!(rel.len(), 6);
+        unsafe {
+            assert_eq!(rel[2].Anonymous.ki.wVk, VK_RMENU);
+            assert_eq!(
+                rel[2].Anonymous.ki.dwFlags,
+                KEYEVENTF_KEYUP | KEYEVENTF_EXTENDEDKEY
+            );
+            assert_eq!(rel[3].Anonymous.ki.wVk, VK_LSHIFT);
+            assert_eq!(rel[3].Anonymous.ki.dwFlags, KEYEVENTF_KEYUP);
+            assert_eq!(rel[4].Anonymous.ki.wVk, VK_RSHIFT);
+            assert_eq!(rel[4].Anonymous.ki.dwFlags, KEYEVENTF_KEYUP);
+            assert_eq!(rel[5].Anonymous.ki.wVk, VK_LWIN);
+            assert_eq!(
+                rel[5].Anonymous.ki.dwFlags,
+                KEYEVENTF_KEYUP | KEYEVENTF_EXTENDEDKEY
+            );
+        }
+
+        // 3. 启动未按 Alt、等待期用户新按 Alt 时，交集必须为空（严禁误弹新按修饰键）
+        let none_at_launch = ModifierKeySnapshot::default();
+        let intersect_new = ModifierKeySnapshot::intersect(none_at_launch, lalt_held);
+        assert!(!intersect_new.any_alt());
+        assert_eq!(intersect_new.soft_release_mask(false), 0);
+
+        // 4. 兜底轮（include_generic_fallback = true）同时释放侧别与通用 VK，彻底清零残留
+        let fallback = build_modifier_release_inputs(lalt_held, true, false, true, TAG_INTERNAL_KB);
+        assert_eq!(fallback.len(), 4);
+        unsafe {
+            assert_eq!(fallback[2].Anonymous.ki.wVk, VK_LMENU);
+            assert_eq!(fallback[3].Anonymous.ki.wVk, VK_MENU);
+        }
+
+        // 5. 纯净 Ctrl+V 第二阶段序列严格为 4 步且带 TAG_INTERNAL_KB
+        let ctrl_v = build_ctrl_v_only_inputs(TAG_INTERNAL_KB);
+        assert_eq!(ctrl_v.len(), 4);
+        unsafe {
+            assert_eq!(ctrl_v[0].Anonymous.ki.wVk, VK_CONTROL);
+            assert_eq!(ctrl_v[1].Anonymous.ki.wVk, VIRTUAL_KEY(b'V' as u16));
+            assert_eq!(ctrl_v[2].Anonymous.ki.wVk, VIRTUAL_KEY(b'V' as u16));
+            assert_eq!(ctrl_v[2].Anonymous.ki.dwFlags, KEYEVENTF_KEYUP);
+            assert_eq!(ctrl_v[3].Anonymous.ki.wVk, VK_CONTROL);
+            assert_eq!(ctrl_v[3].Anonymous.ki.dwFlags, KEYEVENTF_KEYUP);
+        }
+    }
+
+    #[test]
+    fn activate_window_foreground_never_calls_set_focus_on_external_root_window() {
+        // 防回归守卫：activate_window_foreground 必须保持与 main 一致，绝不调用 SetFocus 抢走外部子编辑框焦点
+        let src = include_str!("clipboard_win32_focus.rs");
+        let start = src
+            .find("pub fn activate_window_foreground(")
+            .expect("activate_window_foreground exists");
+        let end = src
+            .find("pub fn resolve_post_focus_settle_delay_ms(")
+            .expect("resolve_post_focus_settle_delay_ms exists");
+        let body = &src[start..end];
+        assert!(
+            !body.contains("SetFocus("),
+            "activate_window_foreground must not call SetFocus on external top-level windows"
+        );
+        assert!(
+            !body.contains("ensure_target_window_keyboard_focus("),
+            "ensure_target_window_keyboard_focus belongs only in clear_no_activate_style_and_activate_foreground"
+        );
     }
 }

@@ -40,7 +40,7 @@ use crate::theme_bridge::cached_mono_font_family;
 use crate::typography::{
     fpx, lh_body_px, spx, TypographyExt, TYPE_BODY, TYPE_CAPTION, WEIGHT_BODY, WEIGHT_STRONG,
 };
-use crate::ui_primitives::{R_CARD, R_CHIP, R_CONTROL};
+use crate::ui_primitives::{floating_shadows, R_CARD, R_CHIP, R_CONTROL};
 
 use super::{now_unix_ms, ClipPalette, ClipboardAppView, PendingCardDrag};
 
@@ -349,23 +349,34 @@ fn render_selection_or_slot_badge(
                 .into_any_element(),
         )
     } else {
+        let slot_num = row + 1;
+        let slot_tip = format!("Alt+{slot_num} · {}", view.tr("hintQuickPaste"));
         Some(
             div()
+                .id(SharedString::from(format!("clip-slot-kbd-{row}")))
                 .size(px(badge_sz))
                 .flex_shrink_0()
-                .rounded_full()
+                .rounded(px(5.0))
                 .bg(pal.bg_elevated)
-                .border_1()
-                .border_color(pal.border_subtle)
+                .border_t_1()
+                .border_l_1()
+                .border_r_1()
+                .border_b(px(2.0))
+                .border_color(if pal.high_contrast {
+                    pal.border_strong
+                } else {
+                    pal.border_subtle
+                })
                 .flex()
                 .items_center()
                 .justify_center()
                 .font_family(d.mono.clone())
-                .text_color(pal.text_muted)
+                .text_color(pal.text_secondary)
                 .text_size(fpx(TYPE_CAPTION))
                 .font_weight(WEIGHT_STRONG)
                 .tabular_nums()
-                .child((row + 1).to_string())
+                .tooltip(move |w, cx| Tooltip::new(slot_tip.clone()).build(w, cx))
+                .child(slot_num.to_string())
                 .into_any_element(),
         )
     }
@@ -1451,6 +1462,7 @@ fn render_card_row(
                         .bg(pal.overlay_bg)
                         .border_1()
                         .border_color(pal.border_strong)
+                        .shadow(floating_shadows(pal.dark))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .when(view.trash.trash_mode, |b| {
                             b.child(

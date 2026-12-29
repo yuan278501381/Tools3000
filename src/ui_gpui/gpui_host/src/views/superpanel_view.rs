@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -31,8 +32,9 @@ use crate::i18n::{self, h_dir, icon_chevron_forward, is_rtl, ltr_isolate, RtlSty
 use crate::theme_bridge::{current_surface_material, GpuiPalette, SurfaceMaterial};
 use crate::ui_primitives::{
     animated_popup_enter, app_icon_badge, clear_search_capsule, desktop_status_bar, flat_divider,
-    floating_shadows, get_cached_process_icon, kbd_cap, micro_tag, t3k_btn_icon, t3k_button,
-    t3k_input_bare, truncated_text_with_tooltip, BTN_H_COMPACT, R_CARD, R_CONTROL, R_OVERLAY,
+    floating_shadows, get_cached_process_icon, kbd_cap, kbd_cap_compact, micro_tag, t3k_btn_icon,
+    t3k_button, t3k_input_bare, truncated_text_with_tooltip, BTN_H_COMPACT, R_CARD, R_CONTROL,
+    R_OVERLAY,
 };
 use crate::window_shell::{
     hide_own_window_by_title, is_own_window_visible, should_auto_dismiss_popup,
@@ -1105,8 +1107,10 @@ impl Render for SuperPanelView {
                                         .text_start_dir(),
                                     )
                                     .when(has_source, |row| {
+                                        let src_tip = SharedString::from(display_app_name.clone());
                                         row.child(
                                             div()
+                                                .id("superpanel-source-app-chip")
                                                 .flex_shrink_0()
                                                 .max_w(crate::typography::spx(130.0))
                                                 .px(crate::typography::spx(6.5))
@@ -1119,6 +1123,9 @@ impl Render for SuperPanelView {
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(pal.text_secondary)
                                                 .truncate()
+                                                .tooltip(move |w, cx| {
+                                                    Tooltip::new(src_tip.clone()).build(w, cx)
+                                                })
                                                 .child(ltr_isolate(&display_app_name)),
                                         )
                                     }),
@@ -1448,24 +1455,23 @@ impl Render for SuperPanelView {
                                             )
                                         })
                                         .when(idx < 9, |r| {
+                                            let slot_tip = SharedString::from(format!(
+                                                "Alt+{}",
+                                                idx + 1
+                                            ));
                                             r.child(
                                                 div()
-                                                    .min_w(crate::typography::spx(18.0))
-                                                    .h(crate::typography::spx(18.0))
-                                                    .px(crate::typography::spx(4.0))
-                                                    .rounded(crate::typography::spx(4.0))
-                                                    .bg(pal.control_track)
-                                                    .border_1()
-                                                    .border_color(pal.border_hairline)
-                                                    .flex()
-                                                    .items_center()
-                                                    .justify_center()
-                                                    .text_size(crate::typography::fpx(
-                                                        crate::typography::TYPE_CAPTION,
-                                                    ))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(pal.text_muted)
-                                                    .child((idx + 1).to_string()),
+                                                    .id(SharedString::from(format!(
+                                                        "sp-act-slot-{idx}"
+                                                    )))
+                                                    .flex_shrink_0()
+                                                    .tooltip(move |w, cx| {
+                                                        Tooltip::new(slot_tip.clone()).build(w, cx)
+                                                    })
+                                                    .child(kbd_cap_compact(
+                                                        &(idx + 1).to_string(),
+                                                        pal,
+                                                    )),
                                             )
                                         }),
                                 )
@@ -1564,25 +1570,15 @@ impl Render for SuperPanelView {
                                 row.child(kbd_cap("Enter", pal))
                             })
                             .when(!selected && idx < 9, |row| {
+                                let slot_tip = SharedString::from(format!("Alt+{}", idx + 1));
                                 row.child(
                                     div()
+                                        .id(SharedString::from(format!("sp-app-slot-{idx}")))
                                         .flex_shrink_0()
-                                        .min_w(crate::typography::spx(18.0))
-                                        .h(crate::typography::spx(18.0))
-                                        .px(crate::typography::spx(4.0))
-                                        .rounded(crate::typography::spx(4.0))
-                                        .bg(pal.control_track)
-                                        .border_1()
-                                        .border_color(pal.border_hairline)
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .text_size(crate::typography::fpx(
-                                            crate::typography::TYPE_CAPTION,
-                                        ))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(pal.text_muted)
-                                        .child((idx + 1).to_string()),
+                                        .tooltip(move |w, cx| {
+                                            Tooltip::new(slot_tip.clone()).build(w, cx)
+                                        })
+                                        .child(kbd_cap_compact(&(idx + 1).to_string(), pal)),
                                 )
                             })
                             .into_any_element()
@@ -1913,44 +1909,78 @@ impl Render for SuperPanelView {
                     .children(list_rows)
                     .overflow_y_scrollbar()
             })
-            // 3. 底部极简键盘指引栏（弹性换行防长语种重叠）
-            .child(
+            // 3. 底部极简键盘指引栏（独立微晶键帽胶囊 + 弹性换行，完整保留 16 语种词典语序）
+            .child({
+                let render_kbd_sentence = |formatted: &str| {
+                    let mut row = h_dir()
+                        .min_w_0()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(crate::typography::spx(4.0));
+                    for seg in formatted.split('\u{0001}') {
+                        if let Some((kbd, tail)) = seg.split_once('\u{0002}') {
+                            if !kbd.is_empty() {
+                                row = row.child(kbd_cap_compact(kbd, pal));
+                            }
+                            let t = tail.trim();
+                            if !t.is_empty() {
+                                row = row.child(
+                                    div()
+                                        .text_size(crate::typography::fpx(
+                                            crate::typography::TYPE_CAPTION,
+                                        ))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(pal.text_muted)
+                                        .child(t.to_string()),
+                                );
+                            }
+                        } else {
+                            let t = seg.trim();
+                            if !t.is_empty() {
+                                row = row.child(
+                                    div()
+                                        .text_size(crate::typography::fpx(
+                                            crate::typography::TYPE_CAPTION,
+                                        ))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(pal.text_muted)
+                                        .child(t.to_string()),
+                                );
+                            }
+                        }
+                    }
+                    row
+                };
+                let left_hint = if has_multi_categories {
+                    i18n::tr_zh_fmt_str(
+                        "{{arrows}} 选择 · {{tab}} 分组 · {{enter}} 执行",
+                        &[
+                            ("arrows", "\u{0001}↑↓\u{0002}"),
+                            ("tab", "\u{0001}Tab\u{0002}"),
+                            ("enter", "\u{0001}Enter\u{0002}"),
+                        ],
+                    )
+                } else {
+                    i18n::tr_zh_fmt_str(
+                        "{{arrows}} 选择 · {{enter}} 执行",
+                        &[
+                            ("arrows", "\u{0001}↑↓\u{0002}"),
+                            ("enter", "\u{0001}Enter\u{0002}"),
+                        ],
+                    )
+                };
+                let right_hint =
+                    i18n::tr_zh_fmt_str("{{esc}} 关闭", &[("esc", "\u{0001}Esc\u{0002}")]);
                 desktop_status_bar(pal)
                     .flex_row_dir()
                     .flex_wrap()
                     .h_auto()
-                    .min_h(crate::typography::spx(24.0))
-                    .py(crate::typography::spx(3.0))
+                    .min_h(crate::typography::spx(26.0))
+                    .py(crate::typography::spx(3.5))
                     .gap(crate::typography::spx(8.0))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .text_start_dir()
-                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(pal.text_muted)
-                            .child(if has_multi_categories {
-                                i18n::tr_zh_fmt(
-                                    "{{arrows}} 选择 · {{tab}} 分组 · {{enter}} 执行",
-                                    &[("arrows", "↑↓"), ("tab", "Tab"), ("enter", "Enter")],
-                                )
-                            } else {
-                                i18n::tr_zh_fmt(
-                                    "{{arrows}} 选择 · {{enter}} 执行",
-                                    &[("arrows", "↑↓"), ("enter", "Enter")],
-                                )
-                            }),
-                    )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .text_end_dir()
-                            .text_size(crate::typography::fpx(crate::typography::TYPE_CAPTION))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(pal.text_muted)
-                            .child(i18n::tr_zh_fmt("{{esc}} 关闭", &[("esc", "Esc")])),
-                    ),
-            );
+                    .child(render_kbd_sentence(&left_hint))
+                    .child(render_kbd_sentence(&right_hint).flex_shrink_0())
+            });
 
         animated_popup_enter(
             SharedString::from(format!("superpanel-enter-{}", self.show_gen)),

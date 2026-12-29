@@ -25,7 +25,9 @@ use t3k_extension_sdk::RpcRequest;
 use t3k_ipc::{HostEnvelope, OutboundPriority};
 use t3k_logging::t3k_warn;
 use windows::Win32::Foundation::{HWND, POINT};
-use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetForegroundWindow};
+use windows::Win32::UI::WindowsAndMessaging::{
+    ASFW_ANY, AllowSetForegroundWindow, GetCursorPos, GetForegroundWindow, IsIconic,
+};
 
 use crate::clipboard_win32::{
     ClipboardCaptureOutcome, build_app_meta_map_for_sources,
@@ -34,12 +36,14 @@ use crate::clipboard_win32::{
     write_history_item_to_os_clipboard, write_text_and_rich_to_os_clipboard,
 };
 use crate::clipboard_win32_focus::{
-    cancel_serial_queue_delivery, enqueue_serial_queue_auto_fill_tab,
-    enqueue_serial_queue_single_paste, is_clipboard_popup_hwnd, normalize_valid_target_hwnd,
-    notify_popup_show_epoch_hint, resolve_paste_target_hwnd, schedule_synthetic_ctrl_v_paste_v2,
+    active_clipboard_popup_hwnd, cancel_serial_queue_delivery,
+    enqueue_serial_queue_auto_fill_tab, enqueue_serial_queue_single_paste, is_clipboard_popup_hwnd,
+    normalize_valid_target_hwnd, notify_popup_show_epoch_hint, resolve_paste_target_hwnd,
+    schedule_synthetic_ctrl_v_paste_v2, set_active_clipboard_popup_hwnd,
 };
 use crate::input_exec;
 use crate::managed_registry::ResidentRole;
+use crate::runtime_inbound::clipboard_toggle::find_clipboard_window_hwnd;
 use crate::runtime_wiring::{P1RuntimeCoordinator, monotonic_ms};
 use crate::settings_compat_rpc::enumerate_system_monitors;
 
@@ -933,6 +937,12 @@ pub fn show_clipboard_window_with_sync(
     sync_system_clipboard_if_needed(coord);
 
     let now_ms = monotonic_ms();
+    if active_clipboard_popup_hwnd() == 0
+        && let Some(clip_hwnd) =
+            find_clipboard_window_hwnd(coord.registry().resident_pid(ResidentRole::GpuiHost))
+    {
+        set_active_clipboard_popup_hwnd(clip_hwnd.0 as isize);
+    }
     let fg_hwnd = unsafe { GetForegroundWindow() };
     let valid_fg = normalize_valid_target_hwnd(fg_hwnd, None);
     let epoch = CLIPBOARD_SHOW_EPOCH.fetch_add(1, Ordering::AcqRel);
@@ -949,6 +959,11 @@ pub fn show_clipboard_window_with_sync(
             g.in_size_move = false;
             if let Some(vh) = valid_fg {
                 g.previous_foreground_hwnd = vh.0 as isize;
+            } else if g.previous_foreground_hwnd != 0 {
+                let prev = HWND(g.previous_foreground_hwnd as *mut c_void);
+                if normalize_valid_target_hwnd(prev, None).is_none() {
+                    g.previous_foreground_hwnd = 0;
+                }
             }
             g.drag_session_hold = false;
             (
@@ -1263,17 +1278,47 @@ fn parse_plain_text_flag(payload: &Value, default_plain: bool) -> bool {
         .unwrap_or(default_plain)
 }
 
-fn resolve_target_for_clipboard_paste(payload: &Value) -> isize {
-    if let Some(explicit) = payload.get("targetHwnd").and_then(Value::as_i64)
-        && explicit != 0
-    {
-        return explicit as isize;
+/// 纯策略（1:1 复刻 `main:SlintClipboardWindow::resolveTargetForPaste`）：
+/// 当剪贴板面板此前曾获取焦点（`was_focused == true`）且 `prev_valid_unminimized` 有效时，
+/// 优先归焦前序目标窗，防止面板隐藏瞬间 Windows 将前景随机切换至其它后台窗导致误贴。
+#[inline]
+pub(crate) const fn resolve_clipboard_paste_target_priority(
+    explicit_target: isize,
+    was_focused: bool,
+    prev_valid_unminimized: isize,
+    fallback_target: isize,
+) -> isize {
+    if explicit_target != 0 {
+        return explicit_target;
+    }
+    if was_focused && prev_valid_unminimized != 0 {
+        return prev_valid_unminimized;
+    }
+    fallback_target
+}
+
+fn resolve_target_for_clipboard_paste(payload: &Value, was_focused: bool) -> isize {
+    let explicit = payload
+        .get("targetHwnd")
+        .and_then(Value::as_i64)
+        .unwrap_or(0) as isize;
+    if explicit != 0 {
+        return explicit;
     }
     let prev = bridge_ui_state()
         .lock()
         .map(|g| g.previous_foreground_hwnd)
         .unwrap_or(0);
-    resolve_paste_target_hwnd(prev, None).map_or(prev, |h| h.0 as isize)
+    let prev_valid_unminimized = if prev != 0 {
+        let h = HWND(prev as *mut c_void);
+        normalize_valid_target_hwnd(h, None)
+            .filter(|vh| !unsafe { IsIconic(*vh).as_bool() })
+            .map_or(0, |vh| vh.0 as isize)
+    } else {
+        0
+    };
+    let fallback = resolve_paste_target_hwnd(prev, None).map_or(prev, |h| h.0 as isize);
+    resolve_clipboard_paste_target_priority(explicit, was_focused, prev_valid_unminimized, fallback)
 }
 
 fn handle_clipboard_paste_item(coord: &Arc<P1RuntimeCoordinator>, payload: &Value) {
@@ -1303,18 +1348,21 @@ fn handle_clipboard_paste_item(coord: &Arc<P1RuntimeCoordinator>, payload: &Valu
         let fg = unsafe { GetForegroundWindow() };
         !fg.0.is_null() && is_clipboard_popup_hwnd(fg)
     };
-    let was_focused = payload
+    let payload_was_focused = payload
         .get("wasFocused")
         .and_then(Value::as_bool)
-        .unwrap_or(state_focused)
-        || fg_is_self;
+        .unwrap_or(false);
+    let was_focused = state_focused || payload_was_focused || fg_is_self;
 
     let written = write_history_item_to_os_clipboard(coord.clipboard_mgr(), &item, plain_text);
+    if !written {
+        t3k_warn!("ClipboardPaste: 写入条目 id={id} 到系统剪贴板失败，跳过自动粘贴");
+    }
     if written && s.promote_on_paste {
         let _ = coord.clipboard_mgr().touch_item(id, now_unix_ms());
     }
     let target_hwnd = if written && auto_paste {
-        resolve_target_for_clipboard_paste(payload)
+        resolve_target_for_clipboard_paste(payload, was_focused)
     } else {
         0
     };
@@ -1330,6 +1378,11 @@ fn handle_clipboard_paste_item(coord: &Arc<P1RuntimeCoordinator>, payload: &Valu
         send_clipboard_cmd(coord, "setNoActivate", json!({ "noActivate": true }));
     }
     if written && auto_paste {
+        if was_focused && target_hwnd != 0 {
+            unsafe {
+                let _ = AllowSetForegroundWindow(ASFW_ANY);
+            }
+        }
         schedule_synthetic_ctrl_v_paste_v2(
             target_hwnd,
             was_focused,
@@ -1365,11 +1418,11 @@ fn handle_clipboard_paste_items(coord: &Arc<P1RuntimeCoordinator>, payload: &Val
         let fg = unsafe { GetForegroundWindow() };
         !fg.0.is_null() && is_clipboard_popup_hwnd(fg)
     };
-    let was_focused = payload
+    let payload_was_focused = payload
         .get("wasFocused")
         .and_then(Value::as_bool)
-        .unwrap_or(state_focused)
-        || fg_is_self;
+        .unwrap_or(false);
+    let was_focused = state_focused || payload_was_focused || fg_is_self;
 
     let mut parts = Vec::with_capacity(ids.len());
     let mut included_ids = Vec::with_capacity(ids.len());
@@ -1391,6 +1444,12 @@ fn handle_clipboard_paste_items(coord: &Arc<P1RuntimeCoordinator>, payload: &Val
     }
     let joined = parts.join(sep);
     let written = write_text_and_rich_to_os_clipboard(coord.clipboard_mgr(), &joined, None, None);
+    if !written {
+        t3k_warn!(
+            "ClipboardPaste: 写入批量合并文本 ({} 条) 到系统剪贴板失败，跳过自动粘贴",
+            included_ids.len()
+        );
+    }
     if written && s.promote_on_paste {
         let base_ms = now_unix_ms();
         for (idx, &id) in included_ids.iter().rev().enumerate() {
@@ -1400,7 +1459,7 @@ fn handle_clipboard_paste_items(coord: &Arc<P1RuntimeCoordinator>, payload: &Val
         }
     }
     let target_hwnd = if written && auto_paste {
-        resolve_target_for_clipboard_paste(payload)
+        resolve_target_for_clipboard_paste(payload, was_focused)
     } else {
         0
     };
@@ -1415,6 +1474,11 @@ fn handle_clipboard_paste_items(coord: &Arc<P1RuntimeCoordinator>, payload: &Val
         send_clipboard_cmd(coord, "setNoActivate", json!({ "noActivate": true }));
     }
     if written && auto_paste {
+        if was_focused && target_hwnd != 0 {
+            unsafe {
+                let _ = AllowSetForegroundWindow(ASFW_ANY);
+            }
+        }
         schedule_synthetic_ctrl_v_paste_v2(
             target_hwnd,
             was_focused,
@@ -1430,11 +1494,15 @@ pub fn execute_paste_queue_next(coord: &Arc<P1RuntimeCoordinator>, payload: &Val
         .get("hideAfter")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let was_focused = payload
+        .get("wasFocused")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
 
     if let Some(item) = popped {
         let s = coord.clipboard_mgr().get_settings();
         let plain = parse_plain_text_flag(payload, s.plain_text_by_default);
-        let target_hwnd = resolve_target_for_clipboard_paste(payload);
+        let target_hwnd = resolve_target_for_clipboard_paste(payload, was_focused);
         if hide_after {
             hide_clipboard_window_and_mark(coord, "queuePasteNext");
         } else {
@@ -1478,12 +1546,16 @@ pub fn execute_paste_queue_auto_fill_tab(
         .get("hideAfter")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let was_focused = payload
+        .get("wasFocused")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let snap = coord.clipboard_mgr().paste_queue().snapshot();
     if !snap.has_pending() {
         return sync_paste_queue_state_everywhere(coord);
     }
     let s = coord.clipboard_mgr().get_settings();
-    let target_hwnd = resolve_target_for_clipboard_paste(payload);
+    let target_hwnd = resolve_target_for_clipboard_paste(payload, was_focused);
     if hide_after {
         hide_clipboard_window_and_mark(coord, "queueAutoFillTab");
     } else {
