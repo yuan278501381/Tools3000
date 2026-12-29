@@ -17,7 +17,7 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::ffi::c_void;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU32, AtomicU64, Ordering};
 use std::sync::OnceLock;
 
 use serde_json::{json, Value};
@@ -48,9 +48,9 @@ use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetDoubleClickTime, GetKeyState, ReleaseCapture, SetActiveWindow, SetFocus,
-    TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_CONTROL, VK_ESCAPE, VK_LBUTTON, VK_LWIN,
-    VK_MBUTTON, VK_MENU, VK_RBUTTON, VK_RWIN, VK_SHIFT,
+    GetAsyncKeyState, GetDoubleClickTime, GetFocus, GetKeyState, ReleaseCapture, SetActiveWindow,
+    SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_CONTROL, VK_ESCAPE, VK_LBUTTON,
+    VK_LWIN, VK_MBUTTON, VK_MENU, VK_RBUTTON, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -58,16 +58,17 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsChild,
     IsIconic, IsWindow, IsWindowVisible, IsZoomed, LockSetForegroundWindow, PostMessageW,
     SendMessageTimeoutW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    SwitchToThisWindow, ASFW_ANY, GWL_EXSTYLE, GWL_STYLE, HWND_NOTOPMOST, HWND_TOPMOST,
-    LSFW_UNLOCK, MA_NOACTIVATE, MINMAXINFO, MNC_CLOSE, NCCALCSIZE_PARAMS, SC_CONTEXTHELP,
-    SC_KEYMENU, SIZE_MINIMIZED, SMTO_ABORTIFHUNG, SM_REMOTESESSION, SM_SWAPBUTTON, STYLESTRUCT,
-    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
-    SW_HIDE, SW_MAXIMIZE, SW_RESTORE, SW_SHOWNOACTIVATE, WA_INACTIVE, WM_ACTIVATE, WM_APP,
-    WM_CLOSE, WM_DPICHANGED, WM_DWMCOMPOSITIONCHANGED, WM_ENDSESSION, WM_ENTERSIZEMOVE,
-    WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_HELP, WM_KEYDOWN, WM_MENUCHAR,
+    ShowWindowAsync, SwitchToThisWindow, ASFW_ANY, GWL_EXSTYLE, GWL_STYLE, HWND_NOTOPMOST,
+    HWND_TOPMOST, LSFW_UNLOCK, MA_ACTIVATE, MA_NOACTIVATE, MINMAXINFO, MNC_CLOSE,
+    NCCALCSIZE_PARAMS, SC_CONTEXTHELP, SC_KEYMENU, SIZE_MAXIMIZED, SIZE_MINIMIZED, SIZE_RESTORED,
+    SMTO_ABORTIFHUNG, SM_REMOTESESSION, SM_SWAPBUTTON, STYLESTRUCT, SWP_FRAMECHANGED,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_MAXIMIZE,
+    SW_RESTORE, SW_SHOWNOACTIVATE, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CLOSE, WM_DPICHANGED,
+    WM_DWMCOMPOSITIONCHANGED, WM_ENDSESSION, WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITSIZEMOVE,
+    WM_GETMINMAXINFO, WM_HELP, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_MENUCHAR,
     WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCPAINT,
-    WM_NULL, WM_QUERYENDSESSION, WM_SETTINGCHANGE, WM_SIZE, WM_STYLECHANGING, WM_SYSCOMMAND,
-    WM_SYSKEYDOWN, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WM_NULL, WM_QUERYENDSESSION, WM_RBUTTONDOWN, WM_SETTINGCHANGE, WM_SIZE, WM_STYLECHANGING,
+    WM_SYSCOMMAND, WM_SYSKEYDOWN, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
 };
 
 const CLIP_SUBCLASS_ID: usize = 0x5433_4743; // "T3GC"
@@ -98,6 +99,12 @@ static CLIP_SUPPRESS_DEACTIVATE_NOTIFY: AtomicBool = AtomicBool::new(false);
 static CLIP_OS_SHUTDOWN_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 static CLIP_LAST_CAPS_REVISION: AtomicU64 = AtomicU64::new(0);
 static UNDO_TOAST_ACTIVE: AtomicBool = AtomicBool::new(false);
+static CLIP_SEARCH_RECT_LEFT: AtomicI32 = AtomicI32::new(0);
+static CLIP_SEARCH_RECT_TOP: AtomicI32 = AtomicI32::new(0);
+static CLIP_SEARCH_RECT_RIGHT: AtomicI32 = AtomicI32::new(0);
+static CLIP_SEARCH_RECT_BOTTOM: AtomicI32 = AtomicI32::new(0);
+static CLIP_MODAL_TYPING_ACTIVE: AtomicBool = AtomicBool::new(false);
+static CLIP_LAST_RESYNC_SIZE_PACKED: AtomicU64 = AtomicU64::new(0);
 
 static PENDING_NATIVE_DRAG_ITEM_ID: AtomicU64 = AtomicU64::new(0);
 static PENDING_PIN_DRAG_ITEM_ID: AtomicU64 = AtomicU64::new(0);
@@ -228,6 +235,106 @@ pub fn current_show_epoch() -> u64 {
 #[inline]
 pub fn set_undo_toast_active(active: bool) {
     UNDO_TOAST_ACTIVE.store(active, Ordering::Release);
+}
+
+/// 同步顶栏搜索框的客户区物理矩形与模态打字状态（供 `WM_MOUSEACTIVATE` 精准放行打字区激活）
+pub fn update_typing_hit_zones(
+    search_left: i32,
+    search_top: i32,
+    search_right: i32,
+    search_bottom: i32,
+    modal_typing_active: bool,
+) {
+    CLIP_SEARCH_RECT_LEFT.store(search_left, Ordering::Release);
+    CLIP_SEARCH_RECT_TOP.store(search_top, Ordering::Release);
+    CLIP_SEARCH_RECT_RIGHT.store(search_right, Ordering::Release);
+    CLIP_SEARCH_RECT_BOTTOM.store(search_bottom, Ordering::Release);
+    CLIP_MODAL_TYPING_ACTIVE.store(modal_typing_active, Ordering::Release);
+}
+
+/// 纯策略判定：`WM_MOUSEACTIVATE` 在无焦悬浮态 (`no_activate_mode == true`) 下是否应立即放行真激活 (`MA_ACTIVATE`)：
+/// - 仅响应真实鼠标按下消息（左键/右键/双击），绝不因鼠标移动误激活；
+/// - 处于备注弹窗/详情文本内联编辑态，或点击命中顶栏搜索框（±4px 焦点环容差）时返回 `true`，
+///   让 Windows 在 `WM_LBUTTONDOWN` 之前同步激活剪贴板并置键盘焦点，彻底消除跨进程前台锁阻断打字；
+/// - 点击卡片列表、筛选条、预览区或窗口控制按钮仍返回 `false`（继续返回 `MA_NOACTIVATE` 保持无焦悬浮态）。
+pub fn should_activate_on_mouse_activate(
+    no_activate_mode: bool,
+    modal_typing_active: bool,
+    client_x: i32,
+    client_y: i32,
+    search_rect: (i32, i32, i32, i32),
+    mouse_msg: u32,
+) -> bool {
+    if !no_activate_mode {
+        return false;
+    }
+    let is_mouse_press = matches!(
+        mouse_msg,
+        WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_LBUTTONDBLCLK
+    );
+    if !is_mouse_press {
+        return false;
+    }
+    if modal_typing_active {
+        return true;
+    }
+    let (l, t, r, b) = search_rect;
+    if r > l && b > t {
+        const TOL: i32 = 4;
+        return client_x >= l.saturating_sub(TOL)
+            && client_x <= r.saturating_add(TOL)
+            && client_y >= t.saturating_sub(TOL)
+            && client_y <= b.saturating_add(TOL);
+    }
+    false
+}
+
+/// 查询当前剪贴板窗口的真实 Win32 客户区逻辑宽高（用于视图层第二道防线校验 `viewport_size` 漂移）
+pub fn client_logical_size(hwnd: HWND, scale_factor: f32) -> Option<(f32, f32)> {
+    if hwnd.0.is_null() || !unsafe { IsWindow(Some(hwnd)).as_bool() } {
+        return None;
+    }
+    let mut rc = RECT::default();
+    if unsafe { GetClientRect(hwnd, &mut rc).is_err() } {
+        return None;
+    }
+    let phys_w = rc.right - rc.left;
+    let phys_h = rc.bottom - rc.top;
+    if phys_w < 100 || phys_h < 100 {
+        return None;
+    }
+    let s = scale_factor.max(1.0);
+    Some((phys_w as f32 / s, phys_h as f32 / s))
+}
+
+/// 若渲染层探测到 GPUI `viewport_size` 与真实 Win32 客户区尺寸发生滞后漂移，
+/// 幂等异步 `PostMessageW(WM_SIZE)` 脱离 `AppCell` 借用栈触发 GPUI 重同步 SwapChain 与视口（同尺寸仅发 1 次防死循环）。
+pub fn post_async_wm_size_resync_if_needed(hwnd: HWND) -> bool {
+    if hwnd.0.is_null() || !unsafe { IsWindow(Some(hwnd)).as_bool() } {
+        return false;
+    }
+    let mut rc = RECT::default();
+    if unsafe { GetClientRect(hwnd, &mut rc).is_err() } {
+        return false;
+    }
+    let phys_w = (rc.right - rc.left).max(0) as u32;
+    let phys_h = (rc.bottom - rc.top).max(0) as u32;
+    if phys_w < 100 || phys_h < 100 {
+        return false;
+    }
+    let packed = ((hwnd.0 as usize as u64 & 0xFFFF_FFFF) << 32)
+        | ((phys_h & 0xFFFF) as u64) << 16
+        | (phys_w & 0xFFFF) as u64;
+    if CLIP_LAST_RESYNC_SIZE_PACKED.swap(packed, Ordering::AcqRel) == packed {
+        return false;
+    }
+    let size_type = if unsafe { IsZoomed(hwnd).as_bool() } {
+        SIZE_MAXIMIZED as usize
+    } else {
+        SIZE_RESTORED as usize
+    };
+    let lp = LPARAM((((phys_h & 0xFFFF) << 16) | (phys_w & 0xFFFF)) as isize);
+    unsafe { PostMessageW(Some(hwnd), WM_SIZE, WPARAM(size_type), lp).is_ok() }
 }
 
 #[inline]
@@ -400,6 +507,124 @@ unsafe fn is_clipboard_foreground_owned(hwnd: HWND) -> bool {
     !fg.0.is_null() && (fg == hwnd || unsafe { IsChild(hwnd, fg).as_bool() })
 }
 
+#[inline]
+unsafe fn is_clipboard_keyboard_focus_owned(hwnd: HWND) -> bool {
+    let focus = unsafe { GetFocus() };
+    !focus.0.is_null() && (focus == hwnd || unsafe { IsChild(hwnd, focus).as_bool() })
+}
+
+/// 统一 3 级前景破锁与 Win32 键盘焦点落地：
+/// 同时服务于 `restore_and_show_clipboard_hwnd`（呼出获焦）与 `activate_window_for_typing`（无焦态点击输入框升级为真获焦）。
+unsafe fn promote_clipboard_foreground_and_keyboard_focus(
+    hwnd: HWND,
+    topmost: bool,
+    ensure_visible: bool,
+) -> bool {
+    let insert_after = if topmost { HWND_TOPMOST } else { HWND_NOTOPMOST };
+    let show_flag = if ensure_visible {
+        SWP_SHOWWINDOW
+    } else {
+        windows::Win32::UI::WindowsAndMessaging::SET_WINDOW_POS_FLAGS(0)
+    };
+    unsafe {
+        let _ = SetWindowPos(
+            hwnd,
+            Some(insert_after),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | show_flag,
+        );
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+        let _ = LockSetForegroundWindow(LSFW_UNLOCK);
+        let _ = BringWindowToTop(hwnd);
+        let _ = SetForegroundWindow(hwnd);
+        let _ = SetActiveWindow(hwnd);
+        let _ = SetFocus(Some(hwnd));
+
+        if !is_clipboard_foreground_owned(hwnd) || !is_clipboard_keyboard_focus_owned(hwnd) {
+            let fg = GetForegroundWindow();
+            let cur_tid = GetCurrentThreadId();
+            let fg_tid = if !fg.0.is_null() {
+                GetWindowThreadProcessId(fg, None)
+            } else {
+                0
+            };
+            let mut probe_res: usize = 0;
+            let fg_healthy = !fg.0.is_null()
+                && fg_tid != 0
+                && fg_tid != cur_tid
+                && SendMessageTimeoutW(
+                    fg,
+                    WM_NULL,
+                    WPARAM(0),
+                    LPARAM(0),
+                    SMTO_ABORTIFHUNG,
+                    50,
+                    Some(&mut probe_res),
+                )
+                .0 != 0;
+            let attached = if fg_healthy {
+                AttachThreadInput(cur_tid, fg_tid, true).as_bool()
+            } else {
+                false
+            };
+
+            let _ = SetWindowPos(
+                hwnd,
+                Some(insert_after),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | show_flag,
+            );
+            let _ = BringWindowToTop(hwnd);
+            let _ = SetForegroundWindow(hwnd);
+            let _ = SetActiveWindow(hwnd);
+            let _ = SetFocus(Some(hwnd));
+
+            if attached {
+                let _ = AttachThreadInput(cur_tid, fg_tid, false);
+            }
+            if !is_clipboard_foreground_owned(hwnd) {
+                SwitchToThisWindow(hwnd, true);
+                let _ = SetWindowPos(
+                    hwnd,
+                    Some(insert_after),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | show_flag,
+                );
+                let _ = BringWindowToTop(hwnd);
+                let _ = SetForegroundWindow(hwnd);
+                let _ = SetActiveWindow(hwnd);
+                let _ = SetFocus(Some(hwnd));
+            }
+        }
+
+        if topmost {
+            let _ = SetWindowPos(
+                hwnd,
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
+        if is_clipboard_foreground_owned(hwnd) && !is_clipboard_keyboard_focus_owned(hwnd) {
+            let _ = SetActiveWindow(hwnd);
+            let _ = SetFocus(Some(hwnd));
+        }
+        is_clipboard_foreground_owned(hwnd)
+    }
+}
+
 /// 若窗口处于最小化态：
 /// - `preserve_focus == false` 时执行 `SW_RESTORE`；
 /// - `preserve_focus == true` 时严禁调用会激活窗口的 `SW_RESTORE`，改为非激活 `SW_SHOWNOACTIVATE`。
@@ -447,96 +672,7 @@ pub fn restore_and_show_clipboard_hwnd(
     }
 
     set_window_topmost(hwnd, topmost);
-    let insert_after = if topmost { HWND_TOPMOST } else { HWND_NOTOPMOST };
-    unsafe {
-        let _ = SetWindowPos(
-            hwnd,
-            Some(insert_after),
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
-        );
-        let _ = AllowSetForegroundWindow(ASFW_ANY);
-        let _ = LockSetForegroundWindow(LSFW_UNLOCK);
-        let _ = BringWindowToTop(hwnd);
-        let _ = SetForegroundWindow(hwnd);
-
-        if !is_clipboard_foreground_owned(hwnd) {
-            let fg = GetForegroundWindow();
-            let cur_tid = GetCurrentThreadId();
-            let fg_tid = if !fg.0.is_null() {
-                GetWindowThreadProcessId(fg, None)
-            } else {
-                0
-            };
-            let mut probe_res: usize = 0;
-            let fg_healthy = !fg.0.is_null()
-                && fg_tid != 0
-                && fg_tid != cur_tid
-                && SendMessageTimeoutW(
-                    fg,
-                    WM_NULL,
-                    WPARAM(0),
-                    LPARAM(0),
-                    SMTO_ABORTIFHUNG,
-                    50,
-                    Some(&mut probe_res),
-                )
-                .0 != 0;
-            let attached = if fg_healthy {
-                AttachThreadInput(cur_tid, fg_tid, true).as_bool()
-            } else {
-                false
-            };
-
-            let _ = SetWindowPos(
-                hwnd,
-                Some(insert_after),
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
-            );
-            let _ = BringWindowToTop(hwnd);
-            let _ = SetForegroundWindow(hwnd);
-            let _ = SetActiveWindow(hwnd);
-            let _ = SetFocus(Some(hwnd));
-
-            if attached {
-                let _ = AttachThreadInput(cur_tid, fg_tid, false);
-            }
-            if !is_clipboard_foreground_owned(hwnd) {
-                SwitchToThisWindow(hwnd, true);
-                let _ = SetWindowPos(
-                    hwnd,
-                    Some(insert_after),
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
-                );
-                let _ = BringWindowToTop(hwnd);
-                let _ = SetForegroundWindow(hwnd);
-            }
-        }
-
-        if topmost {
-            let _ = SetWindowPos(
-                hwnd,
-                Some(HWND_TOPMOST),
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-            );
-        }
-        is_clipboard_foreground_owned(hwnd)
-    }
+    unsafe { promote_clipboard_foreground_and_keyboard_focus(hwnd, topmost, true) }
 }
 
 /// 0ms 本地强制隐藏，确保 X 按钮 / Esc / WM_CLOSE 永不被阻塞
@@ -611,13 +747,28 @@ pub fn set_no_activate_mode(hwnd: HWND, no_activate: bool) {
     }
 }
 
-pub fn activate_window_for_typing(hwnd: HWND) {
+pub fn activate_window_for_typing(hwnd: HWND) -> bool {
     set_no_activate_mode(hwnd, false);
-    if !hwnd.0.is_null() && unsafe { IsWindow(Some(hwnd)).as_bool() } {
-        unsafe {
-            let _ = AllowSetForegroundWindow(ASFW_ANY);
-            let _ = BringWindowToTop(hwnd);
-            let _ = SetForegroundWindow(hwnd);
+    if hwnd.0.is_null() || !unsafe { IsWindow(Some(hwnd)).as_bool() } {
+        return false;
+    }
+    unsafe { promote_clipboard_foreground_and_keyboard_focus(hwnd, true, false) }
+}
+
+/// 收到 P1 `setNoActivate(false)` 响应后，若剪贴板输入框正处于打字态则自愈前景与 Win32 键盘焦点
+pub fn ensure_keyboard_focus_if_typing(hwnd: HWND) -> bool {
+    if hwnd.0.is_null() || !unsafe { IsWindow(Some(hwnd)).as_bool() } {
+        return false;
+    }
+    unsafe {
+        if is_clipboard_foreground_owned(hwnd) {
+            if !is_clipboard_keyboard_focus_owned(hwnd) {
+                let _ = SetActiveWindow(hwnd);
+                let _ = SetFocus(Some(hwnd));
+            }
+            true
+        } else {
+            promote_clipboard_foreground_and_keyboard_focus(hwnd, true, false)
         }
     }
 }
@@ -666,8 +817,9 @@ pub fn set_window_maximized(hwnd: HWND, maximized: bool) {
         return;
     }
     CLIP_LAST_MAXIMIZED.store(maximized, Ordering::Release);
+    // 使用 ShowWindowAsync 严防在 GPUI 持有 AppCell 可变借用期间同步重入 WM_SIZE 吞掉视口 resize
     unsafe {
-        let _ = ShowWindow(hwnd, if maximized { SW_MAXIMIZE } else { SW_RESTORE });
+        let _ = ShowWindowAsync(hwnd, if maximized { SW_MAXIMIZE } else { SW_RESTORE });
     }
 }
 
@@ -1410,6 +1562,7 @@ unsafe fn clip_gpui_subclass_proc_inner(
             return res;
         }
         WM_SIZE => {
+            CLIP_LAST_RESYNC_SIZE_PACKED.store(0, Ordering::Release);
             let res = DefSubclassProc(hwnd, msg, wparam, lparam);
             let maxd = IsZoomed(hwnd).as_bool();
             let prev_maxd = CLIP_LAST_MAXIMIZED.swap(maxd, Ordering::AcqRel);
@@ -1431,7 +1584,36 @@ unsafe fn clip_gpui_subclass_proc_inner(
             return res;
         }
         WM_MOUSEACTIVATE => {
-            if CLIP_NO_ACTIVATE_MODE.load(Ordering::Acquire) {
+            let no_activate = CLIP_NO_ACTIVATE_MODE.load(Ordering::Acquire);
+            if no_activate {
+                let mouse_msg = ((lparam.0 as usize >> 16) & 0xFFFF) as u32;
+                let modal_typing = CLIP_MODAL_TYPING_ACTIVE.load(Ordering::Acquire);
+                let search_rect = (
+                    CLIP_SEARCH_RECT_LEFT.load(Ordering::Acquire),
+                    CLIP_SEARCH_RECT_TOP.load(Ordering::Acquire),
+                    CLIP_SEARCH_RECT_RIGHT.load(Ordering::Acquire),
+                    CLIP_SEARCH_RECT_BOTTOM.load(Ordering::Acquire),
+                );
+                let mut pt = POINT::default();
+                let (cx, cy) = if GetCursorPos(&mut pt).is_ok()
+                    && ScreenToClient(hwnd, &mut pt).as_bool()
+                {
+                    (pt.x, pt.y)
+                } else {
+                    (-10_000, -10_000)
+                };
+                if should_activate_on_mouse_activate(
+                    no_activate,
+                    modal_typing,
+                    cx,
+                    cy,
+                    search_rect,
+                    mouse_msg,
+                ) {
+                    set_no_activate_mode(hwnd, false);
+                    emit_host("requestFocus", json!({ "hwnd": hwnd.0 as isize as i64 }));
+                    return LRESULT(MA_ACTIVATE as isize);
+                }
                 return LRESULT(MA_NOACTIVATE as isize);
             }
         }
@@ -1555,5 +1737,71 @@ mod tests {
         assert_eq!(sc_size_wparam_for_resize_dir(0), None);
         assert_eq!(sc_size_wparam_for_resize_dir(9), None);
         assert_eq!(sc_size_wparam_for_resize_dir(-1), None);
+    }
+
+    #[test]
+    fn mouse_activate_promotes_typing_zones_while_preserving_focus_free_list_clicks() {
+        let search_rect = (140, 12, 770, 72);
+        // 1. 无焦悬浮态点击顶栏搜索框正中央（含 150% DPI 靶心 x=456, y=42）-> 放行真激活 MA_ACTIVATE
+        assert!(should_activate_on_mouse_activate(
+            true,
+            false,
+            456,
+            42,
+            search_rect,
+            WM_LBUTTONDOWN
+        ));
+        // 2. 宽容 4px 焦点环边缘点击同样放行，但纯鼠标移动绝不触发误激活
+        assert!(should_activate_on_mouse_activate(
+            true,
+            false,
+            136,
+            76,
+            search_rect,
+            WM_LBUTTONDOWN
+        ));
+        assert!(!should_activate_on_mouse_activate(
+            true,
+            false,
+            456,
+            42,
+            search_rect,
+            WM_MOUSEMOVE
+        ));
+        // 3. 点击卡片列表区（y=192）与顶栏右侧控制按钮（x=1008）严格维持无焦悬浮态 MA_NOACTIVATE
+        assert!(!should_activate_on_mouse_activate(
+            true,
+            false,
+            210,
+            192,
+            search_rect,
+            WM_LBUTTONDOWN
+        ));
+        assert!(!should_activate_on_mouse_activate(
+            true,
+            false,
+            1008,
+            42,
+            search_rect,
+            WM_LBUTTONDOWN
+        ));
+        // 4. 备注弹窗或详情文本编辑态打开时，任意左/右键按下均放行激活打字
+        assert!(should_activate_on_mouse_activate(
+            true,
+            true,
+            210,
+            300,
+            search_rect,
+            WM_LBUTTONDOWN
+        ));
+        // 5. 已经处于常规激活态时无需拦截
+        assert!(!should_activate_on_mouse_activate(
+            false,
+            false,
+            456,
+            42,
+            search_rect,
+            WM_LBUTTONDOWN
+        ));
     }
 }

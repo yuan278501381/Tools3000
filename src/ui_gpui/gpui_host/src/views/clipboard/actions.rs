@@ -63,9 +63,9 @@ impl ClipboardAppView {
 
     pub fn request_interactive_focus(&mut self) {
         let hwnd = win32_bridge::active_hwnd();
-        win32_bridge::activate_window_for_typing(hwnd);
+        let _ = win32_bridge::activate_window_for_typing(hwnd);
         self.window_focused = true;
-        emit_clipboard_action("requestFocus", json!({}));
+        emit_clipboard_action("requestFocus", json!({ "hwnd": hwnd.0 as isize as i64 }));
     }
 
     pub fn request_hide_window(&mut self, cx: &mut Context<Self>) {

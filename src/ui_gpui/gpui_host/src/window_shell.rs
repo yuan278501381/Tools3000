@@ -983,9 +983,9 @@ pub fn predict_popup_origin_dip(
     ))
 }
 
-/// 按锚点与工作区边界精确落位无边框悬浮弹窗（托盘/超级面板）并一次性原地显现置顶激活
+/// 仅在隐藏态按锚点与工作区边界精确落位无边框悬浮弹窗（不提前显现，供调用方脱离 `AppCell` 后先完成 `WM_SIZE` 同步与首帧渲染）
 #[allow(clippy::too_many_arguments)]
-pub fn place_and_focus_popup_window(
+pub fn place_hidden_popup_window(
     expected_title: &str,
     anchor_x: i32,
     anchor_y: i32,
@@ -1043,8 +1043,49 @@ pub fn place_and_focus_popup_window(
         prefer_above,
     );
 
-    apply_window_rect_two_stage(hwnd, x, y, phys_w, phys_h, true, false);
+    apply_window_rect_two_stage(hwnd, x, y, phys_w, phys_h, true, true);
+    true
+}
+
+/// 一次性原地显现并置顶激活已精确落位的无边框悬浮弹窗（托盘/超级面板）
+pub fn focus_popup_window_by_title(expected_title: &str) -> bool {
+    let Some(hwnd) = find_own_window_by_title(expected_title) else {
+        return false;
+    };
     force_foreground_window(hwnd, false, true)
+}
+
+/// 按锚点与工作区边界精确落位无边框悬浮弹窗（托盘/超级面板）并一次性原地显现置顶激活
+#[allow(clippy::too_many_arguments)]
+pub fn place_and_focus_popup_window(
+    expected_title: &str,
+    anchor_x: i32,
+    anchor_y: i32,
+    work_left: i32,
+    work_top: i32,
+    work_right: i32,
+    work_bottom: i32,
+    width_dip: f32,
+    height_dip: f32,
+    scale: f64,
+    prefer_above: bool,
+) -> bool {
+    if !place_hidden_popup_window(
+        expected_title,
+        anchor_x,
+        anchor_y,
+        work_left,
+        work_top,
+        work_right,
+        work_bottom,
+        width_dip,
+        height_dip,
+        scale,
+        prefer_above,
+    ) {
+        return false;
+    }
+    focus_popup_window_by_title(expected_title)
 }
 
 /// 保持托盘弹窗底部与左侧锚点原地不动，仅随内部面板（如贴图分组抽屉/样式编辑器）

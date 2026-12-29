@@ -375,6 +375,37 @@ pub(crate) fn resolve_top_bar_layout_plan(
     }
 }
 
+/// 纯函数：与 `render_top_bar` 同源计算顶栏搜索框客户区逻辑矩形 `(left, top, right, bottom)`，
+/// 供 `WM_MOUSEACTIVATE` 在无焦悬浮态精准放行点击搜索框真激活（并自动适配 RTL 镜像与窄屏折叠）。
+pub(crate) fn compute_top_bar_search_rect_logical(
+    window_width: f32,
+    effective_scale: f32,
+    plan: &TopBarLayoutPlan,
+    is_rtl: bool,
+) -> (f32, f32, f32, f32) {
+    let scale = effective_scale.max(1.0);
+    let bar_h = (48.0 * scale).round().max(1.0);
+    let icon_w = (16.0 * scale).round().min(22.0);
+    // 标题实际渲染宽度通常短于 title_max_w（如中文「历史剪贴板」约 65px），取保守左缘防漏判搜索框左侧点击
+    let title_min_w = if plan.show_title_text {
+        (56.0 * scale).round()
+    } else {
+        0.0
+    };
+    let left_offset = plan.pad_x + icon_w + title_min_w + plan.row_gap;
+    let right_margin = plan.pad_x + plan.right_cluster_est_w + plan.row_gap;
+    let (l, r) = if is_rtl {
+        let rtl_l = right_margin;
+        let rtl_r = (window_width - left_offset).max(rtl_l + 48.0);
+        (rtl_l, rtl_r)
+    } else {
+        let ltr_l = left_offset;
+        let ltr_r = (window_width - right_margin).max(ltr_l + 48.0);
+        (ltr_l, ltr_r)
+    };
+    (l.max(0.0), 8.0, r.min(window_width), bar_h)
+}
+
 /// 48px 顶栏（对齐 `main:clipboard.slint`）：
 /// 顶部 8px 专有拖窗手柄带 + 左侧图标与标题 + 同心焦点环搜索框 + 精简窗控簇
 pub fn render_top_bar(
@@ -525,7 +556,13 @@ pub fn render_top_bar(
                         } else {
                             hsla(0.0, 0.0, 0.0, 0.0)
                         })
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, win, cx| {
+                                this.focus_search_input_on_pointer_down(win, cx);
+                                cx.stop_propagation();
+                            }),
+                        )
                         .child(
                             h_dir()
                                 .id("clip-search-box")

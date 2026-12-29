@@ -831,6 +831,18 @@ impl SuperPanelView {
         cx.notify();
     }
 
+    /// 窗口真正显现并激活后调用：重置失焦自动收起宽限起点、重新聚焦过滤框并强制提交首帧，
+    /// 彻底消除冷启耗时耗尽 280ms 宽限期与隐藏态首帧未提交导致的纯白屏。
+    pub fn on_revealed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.shown_at = Instant::now();
+        self.filter_input.update(cx, |st, cx| {
+            st.focus(window, cx);
+        });
+        self.start_auto_dismiss_watchdog(cx);
+        window.refresh();
+        cx.notify();
+    }
+
     pub fn sync_appearance_from_host(
         &mut self,
         dark: bool,

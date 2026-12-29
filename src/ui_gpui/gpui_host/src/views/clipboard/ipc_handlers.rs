@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use gpui_kit::{Context, Window};
+use gpui_kit::{Context, Focusable as _, Window};
 use serde_json::{json, Value};
 use t3k_clipboard_ui_core::a11y_theme::{clamp_ui_scale, resolve_clipboard_effective_ui_scale};
 use t3k_clipboard_ui_core::domain::parse_file_entries;
@@ -20,6 +20,7 @@ use t3k_clipboard_ui_core::protocol::{
 use t3k_clipboard_ui_core::scroll_pool::prefetch_thumbs_around;
 use t3k_clipboard_ui_core::selection::SelectionState;
 use t3k_clipboard_ui_core::state_helpers::plan_items_snapshot_update;
+use tools3000_win32_shell::DwmBackdropMode;
 
 use crate::theme_bridge::{
     apply_gpui_theme, current_surface_material, desired_gpui_background_appearance,
@@ -30,14 +31,38 @@ use crate::theme_bridge::{
 use super::role_host::emit_clipboard_action;
 use super::{win32_bridge, ClipboardAppView};
 
+/// 脱离 `AppCell` / `Window` 借用栈后执行的 Win32 落位与显窗计划：
+/// 彻底根治在 `handle.update(cx, ...)` 期间同步调用 `SetWindowPos` 引发 `WM_SIZE` 重入失败、
+/// 导致 `gpui::Window::viewport_size` 卡死在 `CW_USEDEFAULT` 而裁切 150% DPI 右侧与底栏的缺陷。
+#[derive(Debug, Clone, Copy)]
+pub struct PreparedClipboardShowPlan {
+    pub hwnd_raw: isize,
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+    pub maximized: bool,
+    pub preserve_focus: bool,
+    pub auto_focus_search: bool,
+    pub topmost: bool,
+    pub dark: bool,
+    pub dwm_mode: DwmBackdropMode,
+    pub show_epoch: u64,
+}
+
 impl ClipboardAppView {
-    /// 同步剪贴板窗口的 5 档表面材质与 Win11 DWM / Win10 RGN 圆角属性（跨实底/半透边界才切 GPUI 背景态，0 闪烁）
-    pub fn sync_window_material_chrome(&mut self, window: &mut Window) {
+    /// 仅同步 GPUI 视图背景材质状态（不触发 Win32 几何消息，可在 `handle.update` 内安全调用）
+    pub fn sync_gpui_background_appearance_only(&mut self, window: &mut Window) {
         let target_bg = desired_gpui_background_appearance(self.surface_material);
         if should_sync_gpui_background_appearance(self.last_bg_appearance, target_bg) {
             window.set_background_appearance(target_bg);
             self.last_bg_appearance = target_bg;
         }
+    }
+
+    /// 同步剪贴板窗口的 5 档表面材质与 Win11 DWM / Win10 RGN 圆角属性（跨实底/半透边界才切 GPUI 背景态，0 闪烁）
+    pub fn sync_window_material_chrome(&mut self, window: &mut Window) {
+        self.sync_gpui_background_appearance_only(window);
         let hwnd = win32_bridge::active_hwnd();
         win32_bridge::apply_popup_chrome_with_material(
             hwnd,
@@ -48,12 +73,13 @@ impl ClipboardAppView {
         );
     }
 
-    pub fn apply_show_payload(
+    /// 阶段 1（持有 `AppCell` 期间）：纯 Rust 状态准备并产出脱锁 Win32 落位计划（0 `SetWindowPos` / 0 `ShowWindow`）
+    pub fn prepare_show_payload_state(
         &mut self,
         payload: ShowPayload,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> PreparedClipboardShowPlan {
         self.visible = true;
         self.dpi = payload.dpi.max(96);
         self.pinned = payload.pinned;
@@ -83,43 +109,59 @@ impl ClipboardAppView {
             self.selection.active_index = idx;
             self.ensure_row_visible(idx);
         }
+        self.sync_gpui_background_appearance_only(window);
 
-        let hwnd = win32_bridge::active_hwnd();
-        win32_bridge::set_no_activate_mode(hwnd, payload.preserve_focus);
-        win32_bridge::restore_hwnd_if_iconic(hwnd, payload.preserve_focus);
-        self.sync_window_material_chrome(window);
-        // 对齐 main:clipboard.slint `always-on-top: true`：可见悬浮期始终保持 HWND_TOPMOST，
-        // `pinned` 仅控制失焦/粘贴后不自动隐藏，消除取消置顶后被普通窗遮挡的矛盾。
-        let topmost = true;
-        if payload.rect.width() >= 300 && payload.rect.height() >= 240 && !self.maximized {
-            win32_bridge::apply_window_rect_two_stage(
-                hwnd,
-                payload.rect.left,
-                payload.rect.top,
-                payload.rect.right,
-                payload.rect.bottom,
-                topmost,
-            );
-        } else if !self.maximized {
-            let scale = (self.dpi.max(96) as f32) / 96.0;
-            let w = (760.0 * scale).round() as i32;
-            let h = (560.0 * scale).round() as i32;
-            let (l, t) = win32_bridge::compute_fallback_centered_origin(w, h);
-            win32_bridge::apply_window_rect_two_stage(hwnd, l, t, l + w, t + h, topmost);
+        let (left, top, right, bottom) =
+            if payload.rect.width() >= 300 && payload.rect.height() >= 240 {
+                (
+                    payload.rect.left,
+                    payload.rect.top,
+                    payload.rect.right,
+                    payload.rect.bottom,
+                )
+            } else {
+                let scale = (self.dpi.max(96) as f32) / 96.0;
+                let w = (760.0 * scale).round() as i32;
+                let h = (560.0 * scale).round() as i32;
+                let (l, t) = win32_bridge::compute_fallback_centered_origin(w, h);
+                (l, t, l + w, t + h)
+            };
+
+        self.sync_active_preview_and_media(cx);
+        cx.notify();
+
+        PreparedClipboardShowPlan {
+            hwnd_raw: win32_bridge::active_hwnd_raw(),
+            left,
+            top,
+            right,
+            bottom,
+            maximized: self.maximized,
+            preserve_focus: payload.preserve_focus,
+            auto_focus_search: payload.auto_focus_search,
+            // 对齐 main:clipboard.slint `always-on-top: true`：可见悬浮期始终保持 HWND_TOPMOST
+            topmost: true,
+            dark: self.dark,
+            dwm_mode: self.surface_material.dwm_mode(),
+            show_epoch: payload.show_epoch,
         }
-        if self.maximized {
-            win32_bridge::set_window_maximized(hwnd, true);
-        }
-        let fg_activated = win32_bridge::restore_and_show_clipboard_hwnd(
-            hwnd,
-            payload.preserve_focus,
-            topmost,
-        );
-        if !payload.preserve_focus {
+    }
+
+    /// 阶段 3（脱锁 Win32 落位与显现完成后）：同步焦点、发射 `showAck` 并强制刷新视口首帧
+    pub fn finalize_after_show(
+        &mut self,
+        show_epoch: u64,
+        preserve_focus: bool,
+        auto_focus_search: bool,
+        fg_activated: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !preserve_focus {
             if fg_activated {
                 self.window_focused = true;
             }
-            if payload.auto_focus_search {
+            if auto_focus_search {
                 self.focus_search_input(window, cx);
             } else {
                 // 关键修复：auto_focus_search == false 且允许获焦时必须显式聚焦根 focus_handle，
@@ -130,11 +172,12 @@ impl ClipboardAppView {
         emit_clipboard_action(
             "showAck",
             json!({
-                "showEpoch": payload.show_epoch,
-                "preserveFocus": payload.preserve_focus,
+                "showEpoch": show_epoch,
+                "preserveFocus": preserve_focus,
             }),
         );
         self.sync_active_preview_and_media(cx);
+        window.refresh();
         cx.notify();
     }
 
@@ -321,38 +364,26 @@ impl ClipboardAppView {
         cx.notify();
     }
 
-    pub fn apply_bounds(
-        &mut self,
-        left: i32,
-        top: i32,
-        right: i32,
-        bottom: i32,
-        maximized: bool,
-        cx: &mut Context<Self>,
-    ) {
+    /// 更新边界前的纯状态记录（返回 `topmost` 标志；实际 `SetWindowPos` 由外层脱离 `AppCell` 后异步执行）
+    pub fn apply_bounds_state_only(&mut self, maximized: bool, cx: &mut Context<Self>) -> bool {
         self.maximized = maximized;
-        let hwnd = win32_bridge::active_hwnd();
-        if maximized {
-            win32_bridge::set_window_maximized(hwnd, true);
-        } else {
-            win32_bridge::set_window_maximized(hwnd, false);
-            win32_bridge::apply_window_rect_two_stage(
-                hwnd,
-                left,
-                top,
-                right,
-                bottom,
-                self.pinned || self.visible,
-            );
-        }
         cx.notify();
+        self.pinned || self.visible
     }
 
-    pub fn apply_no_activate(&mut self, no_activate: bool) {
+    pub fn apply_no_activate(&mut self, no_activate: bool, window: &Window, cx: &Context<Self>) {
         let hwnd = win32_bridge::active_hwnd();
         win32_bridge::set_no_activate_mode(hwnd, no_activate);
         if no_activate {
             self.window_focused = false;
+        } else {
+            let typing_focused = self.search_input.read(cx).focus_handle(cx).is_focused(window)
+                || self.note_input.read(cx).focus_handle(cx).is_focused(window)
+                || self.detail_editor.read(cx).focus_handle(cx).is_focused(window)
+                || self.is_typing_in_editor();
+            if typing_focused && win32_bridge::ensure_keyboard_focus_if_typing(hwnd) {
+                self.window_focused = true;
+            }
         }
     }
 
@@ -372,6 +403,22 @@ impl ClipboardAppView {
                 s.select_all(window, cx);
             }
         });
+        cx.notify();
+    }
+
+    /// 鼠标点击搜索框容器（含左图标/内边距）时主动触发交互获焦与输入聚焦（不覆写用户点击光标位置）
+    pub fn focus_search_input_on_pointer_down(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.request_interactive_focus();
+        let already_focused = self.search_input.read(cx).focus_handle(cx).is_focused(window);
+        if !already_focused {
+            self.search_input.update(cx, |s, cx| {
+                s.focus(window, cx);
+            });
+        }
         cx.notify();
     }
 
