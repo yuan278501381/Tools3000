@@ -329,7 +329,8 @@ impl ClipboardAppView {
     }
 
     pub fn apply_item_detail(&mut self, id: u64, raw: Value, cx: &mut Context<Self>) {
-        if let Some(has_sc) = raw.get("hasSidecar").and_then(Value::as_bool) {
+        let explicit_has_sc = raw.get("hasSidecar").and_then(Value::as_bool);
+        if let Some(has_sc) = explicit_has_sc {
             if let Some(it) = self.items.iter_mut().find(|i| i.id == id) {
                 it.has_sidecar = has_sc;
             }
@@ -339,19 +340,35 @@ impl ClipboardAppView {
         }
         if let Ok(full) = serde_json::from_value::<ClipboardItemDto>(raw)
             && full.id == id
-                && (!full.preview.is_empty() || full.text.is_some() || !full.image_file.is_empty())
-            {
-                if let Some(it) = self.items.iter_mut().find(|i| i.id == id) {
-                    if full.text.is_some() {
-                        it.text = full.text.clone();
-                    }
-                    it.has_sidecar = it.has_sidecar || full.has_sidecar;
+            && (!full.preview.is_empty() || full.text.is_some() || !full.image_file.is_empty())
+        {
+            let mut image_file_changed = false;
+            if let Some(it) = self.items.iter_mut().find(|i| i.id == id) {
+                if full.text.is_some() {
+                    it.text = full.text.clone();
                 }
-                if self.active_item().is_some_and(|a| a.id == id) {
-                    self.detail_item = Some(full);
-                    self.trigger_detail_media_and_files();
+                if !full.image_file.is_empty() && it.image_file != full.image_file {
+                    it.image_file = full.image_file.clone();
+                    it.image_width = full.image_width;
+                    it.image_height = full.image_height;
+                    it.byte_size = full.byte_size;
+                    image_file_changed = true;
+                }
+                if let Some(has_sc) = explicit_has_sc {
+                    it.has_sidecar = has_sc;
                 }
             }
+            if self.active_item().is_some_and(|a| a.id == id) {
+                if image_file_changed {
+                    self.image_handles.clear_preview();
+                }
+                self.detail_item = Some(full);
+                self.trigger_detail_media_and_files();
+            }
+            if image_file_changed {
+                self.prefetch_visible_thumbs();
+            }
+        }
         cx.notify();
     }
 

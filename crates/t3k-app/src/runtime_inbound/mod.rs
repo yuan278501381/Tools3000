@@ -396,6 +396,9 @@ pub(crate) fn handle_resident_inbound(
     if super::pin_ledger_bridge::try_handle_inbound(coord, env) {
         return;
     }
+    if capture_sync::try_handle_capture_sync_inbound(coord, env) {
+        return;
+    }
     if input_bridges::try_handle_extra_overlay_inbound(coord, env) {
         return;
     }
@@ -884,61 +887,6 @@ pub(crate) fn handle_resident_inbound(
                 &HostEnvelope::event("windowManager", method, env.payload.clone()),
                 OutboundPriority::ControlHigh,
             );
-        }
-        return;
-    }
-
-    if method == "capture.clipboardImageCopied"
-        || (target == "capture" && method == "clipboardImageCopied")
-    {
-        // 防吞图守卫：先验证载荷自带有效 path 且成功读取 >= 24B 合法 PNG（宽高 > 0）后再直通入库并登记 bypass；
-        // 若无有效 path、文件读取失败或非合法 PNG，绝不登记 internal_clipboard_bypass，放行 WM_CLIPBOARDUPDATE 自然入库。
-        let Some(path) = env
-            .payload
-            .get("path")
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty())
-        else {
-            return;
-        };
-        let Ok(bytes) = std::fs::read(path) else {
-            return;
-        };
-        if bytes.len() < 24 || &bytes[0..8] != b"\x89PNG\r\n\x1a\n" {
-            return;
-        }
-        let w = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
-        let h = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
-        if w == 0 || h == 0 {
-            return;
-        }
-
-        let source_app = env
-            .payload
-            .get("sourceApp")
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or("Tools3000.exe");
-        let group_key = env
-            .payload
-            .get("sourceGroupKey")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        let ingested_id = coord
-            .clipboard_mgr()
-            .ingest_image_png(&bytes, w, h, source_app, group_key, None);
-        if ingested_id != 0 {
-            let seq = env
-                .payload
-                .get("sequenceNumber")
-                .and_then(Value::as_u64)
-                .map(|v| v as u32)
-                .filter(|&v| v != 0)
-                .unwrap_or_else(|| unsafe { GetClipboardSequenceNumber() });
-            if seq != 0 {
-                coord.clipboard_mgr().begin_internal_clipboard_bypass();
-                coord.clipboard_mgr().end_internal_clipboard_bypass(seq);
-            }
         }
         return;
     }
@@ -2131,6 +2079,7 @@ pub(crate) fn dispatch_named_hotkey_action(coord: &Arc<P1RuntimeCoordinator>, na
         .record_audit("hotkey.triggered", name, "dispatched", "L0");
 }
 
+pub(crate) mod capture_sync;
 pub(crate) mod clipboard_toggle;
 pub(crate) mod input_bridges;
 

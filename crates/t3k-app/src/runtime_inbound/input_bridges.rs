@@ -1409,24 +1409,17 @@ pub(crate) fn try_handle_extra_overlay_inbound(
         return true;
     }
 
-    // 2. translate.openSettings / settings.openPage -> 拉起 P2 设置对应页面
+    // 2. translate.openSettings / settings.openPage -> 拉起 P2 设置对应页面（完整透传 subTab 与前台授权）
     if method == "translate.openSettings"
         || (target == "translate" && method == "openSettings")
         || method == "settings.openPage"
         || (target == "settings" && method == "openPage")
     {
-        let page = env
-            .payload
-            .get("page")
-            .or_else(|| env.payload.get("navId"))
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or(if target == "translate" || method.starts_with("translate.") {
-                "translate"
-            } else {
-                "ocr"
-            })
-            .to_string();
+        let nav_payload = super::capture_sync::build_settings_navigate_payload(
+            target,
+            method,
+            &env.payload,
+        );
         let _ = coord.registry().ensure_resident(
             ResidentRole::GpuiHost,
             Some(Arc::clone(coord.bridge())),
@@ -1434,9 +1427,12 @@ pub(crate) fn try_handle_extra_overlay_inbound(
             false,
             now_ms,
         );
+        let _ = coord
+            .registry()
+            .grant_foreground_if_needed(ResidentRole::GpuiHost, false);
         let _ = coord.registry().send_resident_envelope(
             ResidentRole::GpuiHost,
-            &HostEnvelope::cmd("settings", "navigate", json!({ "page": page })),
+            &HostEnvelope::cmd("settings", "navigate", nav_payload),
             OutboundPriority::ControlHigh,
         );
         return true;

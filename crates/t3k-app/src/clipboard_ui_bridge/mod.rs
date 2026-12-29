@@ -48,6 +48,7 @@ use crate::runtime_wiring::{P1RuntimeCoordinator, monotonic_ms};
 use crate::settings_compat_rpc::enumerate_system_monitors;
 
 pub mod overlay_nav;
+pub(crate) mod sidecar_probe;
 pub(crate) mod tray_native;
 
 const CLIPBOARD_FIRST_PAINT_LIMIT: usize = 48;
@@ -645,49 +646,7 @@ pub fn sync_paste_queue_state_everywhere(coord: &Arc<P1RuntimeCoordinator>) -> V
 }
 
 pub(crate) fn sidecar_exists_for_image(coord: &P1RuntimeCoordinator, item: &Value) -> bool {
-    let sidecar_dir = coord.data_dir().join("editable_layers");
-    if !sidecar_dir.is_dir() {
-        return false;
-    }
-    let has_any_sidecar = std::fs::read_dir(&sidecar_dir)
-        .ok()
-        .into_iter()
-        .flatten()
-        .filter_map(Result::ok)
-        .any(|e| {
-            e.file_name()
-                .to_str()
-                .is_some_and(|n| n.ends_with(".t3kmark.json"))
-        });
-    if !has_any_sidecar {
-        return false;
-    }
-    let rel = item
-        .get("imageFile")
-        .or_else(|| item.get("imagePath"))
-        .or_else(|| item.get("blobFile"))
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim();
-    if rel.is_empty() {
-        return false;
-    }
-    let full = resolve_blob_path(&coord.clipboard_mgr().blobs_dir(), rel);
-    let Ok(meta) = std::fs::metadata(&full) else {
-        return false;
-    };
-    if !meta.is_file() || meta.len() == 0 || meta.len() > 32 * 1024 * 1024 {
-        return false;
-    }
-    let Ok(bytes) = std::fs::read(&full) else {
-        return false;
-    };
-    let Ok(bgra) = t3k_capture_markup::sidecar::decode_png_bytes_to_bgra(&bytes) else {
-        return false;
-    };
-    let hash = t3k_capture_markup::sidecar::compute_image_pixel_hash_hex(&bgra);
-    sidecar_dir.join(format!("{hash}.t3kmark.json")).is_file()
-        && sidecar_dir.join(format!("{hash}.base.png")).is_file()
+    sidecar_probe::sidecar_exists_for_image_item(coord, item)
 }
 
 fn push_unseen_app_meta_for_snapshot(coord: &P1RuntimeCoordinator, snapshot: &Value) {
@@ -745,7 +704,7 @@ fn push_items_snapshot(
     let s = coord.clipboard_mgr().get_settings();
     let exclude_pinned =
         should_exclude_pinned_for_query(kind, s.hide_pinned_in_other_categories, explicit_exclude_pinned);
-    let snapshot = coord.clipboard_mgr().query_items_json(
+    let mut snapshot = coord.clipboard_mgr().query_items_json(
         query,
         kind,
         group_id,
@@ -753,6 +712,7 @@ fn push_items_snapshot(
         offset,
         exclude_pinned,
     );
+    sidecar_probe::hydrate_snapshot_sidecar_flags(coord, &mut snapshot);
     push_unseen_app_meta_for_snapshot(coord, &snapshot);
     send_clipboard_cmd(
         coord,

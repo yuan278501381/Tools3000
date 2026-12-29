@@ -233,3 +233,339 @@
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
+
+    fn make_solid_png_2x2(r: u8, g: u8, b: u8) -> Vec<u8> {
+        let mut png_bytes = Vec::new();
+        let mut enc = png::Encoder::new(&mut png_bytes, 2, 2);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut writer = enc.write_header().unwrap();
+        let px = [r, g, b, 255u8];
+        let mut data = Vec::with_capacity(16);
+        for _ in 0..4 {
+            data.extend_from_slice(&px);
+        }
+        writer.write_image_data(&data).unwrap();
+        drop(writer);
+        png_bytes
+    }
+
+    #[test]
+    fn reannotated_image_replace_base_and_sidecar_probe_e2e_no_duplicates() {
+        use crate::clipboard_ui_bridge::sidecar_probe;
+        use crate::rpc_domains::capture_rpc::normalize_edit_image_with_sidecar_payload;
+        use crate::settings_compat_rpc::tests::make_test_root;
+
+        let root = make_test_root("ReeditReplaceBaseE2E");
+        let coord = root.coordinator();
+
+        // 1. 验证 P1 与 P3 Sidecar 规范目录路径 100% 一致 (`<data_dir>/capture_sidecars`)
+        let canonical_sidecar_dir = sidecar_probe::resolve_canonical_sidecar_dir(coord.data_dir());
+        assert_eq!(
+            canonical_sidecar_dir,
+            coord
+                .data_dir()
+                .join(t3k_capture_markup::constants::SIDECAR_SUBDIR_NAME)
+        );
+
+        // 2. 原始外部截图入库（无 sourceGroupKey），附带备注
+        let png_base = make_solid_png_2x2(10, 20, 30);
+        let orig_id = coord
+            .clipboard_mgr()
+            .ingest_image_png(&png_base, 2, 2, "chrome.exe", "", None);
+        assert!(orig_id > 0);
+        assert!(coord.clipboard_mgr().set_item_note(orig_id, "待重标注截图"));
+
+        let orig_item = coord.clipboard_mgr().get_item_json(orig_id).unwrap();
+        assert!(!sidecar_probe::sidecar_exists_for_image_item(&coord, &orig_item));
+
+        // 3. 开启 replace_base 策略并校验 P1 -> P3 editImageWithSidecar 载荷规范（standalone=true 且绝无 pinId）
+        let _ = coord
+            .config_store()
+            .set_value("/capture/reannotateClipboardPolicy", json!("replace_base"));
+        assert_eq!(
+            coord.clipboard_mgr().get_settings().same_base_image_policy,
+            t3k_clipboard::SameBaseImagePolicy::ReplaceBase
+        );
+        let reedit_req = sidecar_probe::build_clipboard_reedit_payload(&coord, orig_id, &orig_item)
+            .expect("reedit payload");
+        assert_eq!(reedit_req["standalone"], json!(true));
+        assert!(reedit_req.get("pinId").is_none());
+        assert_eq!(reedit_req["sourceClipboardId"], json!(orig_id));
+        assert_eq!(reedit_req["replaceSameBase"], json!(true));
+        assert_eq!(
+            reedit_req["sidecarDir"],
+            json!(canonical_sidecar_dir.display().to_string())
+        );
+
+        // 同时验证 capture_rpc 入口在 pinId 缺失或为 0 时剔除 pinId 并补 standalone=true；非零 pinId 保留
+        let norm_standalone = normalize_edit_image_with_sidecar_payload(
+            coord.data_dir(),
+            coord.config_store(),
+            &json!({ "imagePath": reedit_req["imagePath"], "pinId": 0 }),
+        );
+        assert!(norm_standalone.get("pinId").is_none());
+        assert_eq!(norm_standalone["standalone"], json!(true));
+        assert_eq!(norm_standalone["replaceSameBase"], json!(true));
+        assert_eq!(
+            norm_standalone["sidecarDir"],
+            json!(canonical_sidecar_dir.display().to_string())
+        );
+        let norm_pin = normalize_edit_image_with_sidecar_payload(
+            coord.data_dir(),
+            coord.config_store(),
+            &json!({ "pinId": 88 }),
+        );
+        assert_eq!(norm_pin["pinId"], json!(88));
+        assert!(norm_pin.get("standalone").is_none());
+
+        // 4. 模拟 P3 落盘 Sidecar（v1 标注图 + clean_base）并发回 capture.reannotatedImage（pngBase64）
+        let png_v1 = make_solid_png_2x2(200, 30, 40);
+        let bgra_base = t3k_capture_markup::sidecar::decode_png_bytes_to_bgra(&png_base).unwrap();
+        let bgra_v1 = t3k_capture_markup::sidecar::decode_png_bytes_to_bgra(&png_v1).unwrap();
+        let store = t3k_capture_markup::MarkupSidecarStore::new(
+            canonical_sidecar_dir.clone(),
+            Arc::clone(coord.config_store()),
+        );
+        let elem = t3k_capture_markup::MarkupElement {
+            tool: t3k_capture_markup::MarkupTool::Arrow,
+            ..Default::default()
+        };
+        let saved_v1 = store
+            .save_sidecar(&bgra_v1, &bgra_base, std::slice::from_ref(&elem))
+            .unwrap();
+        assert!(saved_v1.saved);
+
+        let v1_b64 = crate::input_exec::encode_base64_bytes(&png_v1);
+        handle_resident_inbound(
+            &coord,
+            ResidentRole::OverlayHost,
+            &HostEnvelope::event(
+                "capture",
+                "reannotatedImage",
+                json!({
+                    "pngBase64": v1_b64,
+                    "baseGroupKey": saved_v1.base_hash,
+                    "sourceClipboardId": orig_id,
+                    "replaceSameBase": true,
+                    "sidecarDir": canonical_sidecar_dir.display().to_string(),
+                    "hasSidecar": true,
+                    "width": 2,
+                    "height": 2,
+                    "skipClipboardBypass": true,
+                }),
+            ),
+        );
+
+        let mut snap1 = coord
+            .clipboard_mgr()
+            .query_items_json("", "image", "", 20, 0, false);
+        sidecar_probe::hydrate_snapshot_sidecar_flags(&coord, &mut snap1);
+        assert_eq!(snap1["total"], json!(1), "replace_base must not leave duplicate items");
+        let id_v1 = snap1["items"][0]["id"].as_u64().unwrap();
+        assert_eq!(snap1["items"][0]["note"], json!("待重标注截图"));
+        assert_eq!(snap1["items"][0]["hasSidecar"], json!(true));
+
+        // 验证 capture.hasImageSidecar RPC 对真实剪贴板 blob 路径命中 true
+        let v1_blob_path = crate::clipboard_win32::resolve_blob_path(
+            &coord.clipboard_mgr().blobs_dir(),
+            snap1["items"][0]["imageFile"].as_str().unwrap(),
+        );
+        let rpc_has = root.bridge().dispatch_sync(RpcRequest {
+            method: "capture.hasImageSidecar".to_string(),
+            trace_id: "t-has-sc".to_string(),
+            payload: json!({ "path": v1_blob_path.display().to_string() }),
+        });
+        assert!(rpc_has.ok);
+        assert_eq!(rpc_has.data.unwrap()["hasSidecar"], json!(true));
+
+        // 5. 同底图二次重标注（不传 sourceClipboardId，仅凭 baseGroupKey 原地复用同一 ID 替换）
+        let png_v2 = make_solid_png_2x2(40, 210, 80);
+        let bgra_v2 = t3k_capture_markup::sidecar::decode_png_bytes_to_bgra(&png_v2).unwrap();
+        let saved_v2 = store.save_sidecar(&bgra_v2, &bgra_base, &[elem]).unwrap();
+        assert!(saved_v2.saved);
+        assert_eq!(saved_v2.base_hash, saved_v1.base_hash);
+
+        let tmp_v2 = coord.data_dir().join("reannotated_v2.png");
+        std::fs::write(&tmp_v2, &png_v2).unwrap();
+        handle_resident_inbound(
+            &coord,
+            ResidentRole::OverlayHost,
+            &HostEnvelope::event(
+                "capture",
+                "reannotatedImage",
+                json!({
+                    "imagePath": tmp_v2.display().to_string(),
+                    "baseGroupKey": saved_v2.base_hash,
+                    "replaceSameBase": true,
+                    "skipClipboardBypass": true,
+                }),
+            ),
+        );
+        let mut snap2 = coord
+            .clipboard_mgr()
+            .query_items_json("", "image", "", 20, 0, false);
+        sidecar_probe::hydrate_snapshot_sidecar_flags(&coord, &mut snap2);
+        assert_eq!(snap2["total"], json!(1));
+        assert_eq!(snap2["items"][0]["id"], json!(id_v1));
+        assert_eq!(snap2["items"][0]["hasSidecar"], json!(true));
+
+        // 6. append 模式正常新增一条
+        let png_v3 = make_solid_png_2x2(90, 90, 220);
+        let v3_b64 = crate::input_exec::encode_base64_bytes(&png_v3);
+        handle_resident_inbound(
+            &coord,
+            ResidentRole::OverlayHost,
+            &HostEnvelope::event(
+                "capture",
+                "reannotatedImage",
+                json!({
+                    "pngBase64": v3_b64,
+                    "baseGroupKey": saved_v2.base_hash,
+                    "replaceSameBase": false,
+                    "skipClipboardBypass": true,
+                }),
+            ),
+        );
+        let snap3 = coord
+            .clipboard_mgr()
+            .query_items_json("", "image", "", 20, 0, false);
+        assert_eq!(snap3["total"], json!(2));
+    }
+
+    #[test]
+    fn toolbar_config_sync_migrates_legacy_shape_and_routes_settings_navigate() {
+        use crate::settings_compat_rpc::tests::make_test_root;
+
+        // 1. 历史 "shape" 兼容展开：顺序展开为 3 项 (rect/ellipse/line)，隐藏展开为 4 项 (+spotlight)
+        let norm_order = capture_sync::normalize_capture_toolbar_order(&[
+            "shape".to_string(),
+            "arrow".to_string(),
+            "customize".to_string(),
+            "rect".to_string(),
+        ]);
+        assert_eq!(&norm_order[0..4], &["rect", "ellipse", "line", "arrow"]);
+        assert_eq!(norm_order.len(), capture_sync::DEFAULT_CAPTURE_TOOLBAR_ORDER.len());
+        assert!(!norm_order.iter().any(|s| s == "shape" || s == "customize"));
+
+        let norm_hidden = capture_sync::normalize_capture_toolbar_hidden(&[
+            "shape".to_string(),
+            "watermark".to_string(),
+            "confirm".to_string(),
+        ]);
+        assert_eq!(
+            norm_hidden,
+            vec!["rect", "ellipse", "line", "spotlight", "watermark"]
+        );
+
+        // 2. 配置键监听白名单覆盖全部要求前缀与键
+        for key in [
+            "/capture/toolbarOrder",
+            "/capture/toolbarHidden",
+            "/capture/markup/strokeColor",
+            "/capture/beautyShell/enabled",
+            "/capture/showCrosshair",
+            "/capture/copyColorAutoExit",
+            "/capture/actionShortcuts/copy",
+            "/capture/keys/rect",
+            "/capture/reannotateClipboardPolicy",
+        ] {
+            assert!(
+                capture_sync::is_capture_toolbar_sync_config_key(key),
+                "config key {key} must trigger toolbarConfigChanged broadcast"
+            );
+        }
+
+        // 3. ConfigStore 写入旧 "shape" 与各项截图设置 -> payload 自动迁移并全量打包
+        let root = make_test_root("ToolbarConfigSync");
+        let coord = root.coordinator();
+        let cfg = coord.config_store();
+        let _ = cfg.set_value("/capture/toolbarOrder", json!(["shape", "pen"]));
+        let _ = cfg.set_value("/capture/toolbarHidden", json!(["shape"]));
+        let _ = cfg.set_value("/capture/showCrosshair", json!(true));
+        let _ = cfg.set_value("/capture/copyColorAutoExit", json!(false));
+        let _ = cfg.set_value("/capture/markup/strokeWidth", json!(6));
+        let _ = cfg.set_value("/capture/beautyShell/enabled", json!(true));
+        let _ = cfg.set_value("/capture/actionShortcuts/save", json!("Ctrl+S"));
+
+        let payload =
+            capture_sync::build_capture_toolbar_config_payload(cfg, Some("/capture/toolbarOrder"));
+        assert_eq!(payload["showCrosshair"], json!(true));
+        assert_eq!(payload["copyColorAutoExit"], json!(false));
+        assert_eq!(payload["markup"]["strokeWidth"], json!(6));
+        assert_eq!(payload["beautyShell"]["enabled"], json!(true));
+        assert_eq!(payload["actionShortcuts"]["save"], json!("Ctrl+S"));
+        let order_arr: Vec<&str> = payload["toolbarOrder"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(&order_arr[0..4], &["rect", "ellipse", "line", "pen"]);
+        let hidden_arr: Vec<&str> = payload["toolbarHidden"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(hidden_arr, vec!["rect", "ellipse", "line", "spotlight"]);
+        // 已自动回写迁移结果至 ConfigStore
+        assert_eq!(
+            cfg.get_value("/capture/toolbarHidden"),
+            Some(json!(["rect", "ellipse", "line", "spotlight"]))
+        );
+
+        // 4. P3 上行 capture.toolbarConfigChanged 消费并持久化写回 P1 ConfigStore
+        handle_resident_inbound(
+            &coord,
+            ResidentRole::OverlayHost,
+            &HostEnvelope::event(
+                "capture",
+                "toolbarConfigChanged",
+                json!({
+                    "toolbarOrder": ["arrow", "shape"],
+                    "toolbarHidden": ["watermark", "shape"],
+                    "showCrosshair": false,
+                }),
+            ),
+        );
+        let persisted_order: Vec<String> = cfg
+            .get_value("/capture/toolbarOrder")
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .collect();
+        assert_eq!(&persisted_order[0..4], &["arrow", "rect", "ellipse", "line"]);
+        assert_eq!(
+            cfg.get_value("/capture/toolbarHidden"),
+            Some(json!(["watermark", "rect", "ellipse", "line", "spotlight"]))
+        );
+        assert_eq!(cfg.get_value("/capture/showCrosshair"), Some(json!(false)));
+
+        // 5. P3 触发「编辑快捷键」/ settings.navigate 正确构造 page + subTab
+        let nav1 = capture_sync::build_settings_navigate_payload(
+            "settings",
+            "navigate",
+            &json!({ "page": "capture", "subTab": "shortcuts" }),
+        );
+        assert_eq!(nav1, json!({ "page": "capture", "subTab": "shortcuts" }));
+
+        let nav2 = capture_sync::build_settings_navigate_payload(
+            "capture",
+            "editShortcuts",
+            &json!({}),
+        );
+        assert_eq!(nav2, json!({ "page": "capture", "subTab": "shortcuts" }));
+
+        let nav3 = capture_sync::build_settings_navigate_payload(
+            "overlay",
+            "openSettings",
+            &json!({ "navId": "capture", "subTab": "toolbar_customizer" }),
+        );
+        assert_eq!(
+            nav3,
+            json!({ "page": "capture", "subTab": "toolbar_customizer" })
+        );
+    }

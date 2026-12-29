@@ -214,20 +214,19 @@ pub(crate) fn handle_gpui_inbound_event(coord: &Arc<P1RuntimeCoordinator>, env: 
             }
         }
         "editImage" => {
+            let capture_enabled = coord
+                .config_store()
+                .get_value("/plugins/capture/enabled")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            if !capture_enabled {
+                return;
+            }
             if let Some(id) = p.get("id").and_then(Value::as_u64)
                 && let Some(item) = coord.clipboard_mgr().get_item_json(id)
-                && let Some(rel) = item
-                    .get("imageFile")
-                    .or_else(|| item.get("imagePath"))
-                    .or_else(|| item.get("blobFile"))
-                    .and_then(Value::as_str)
+                && let Some(reedit_payload) = sidecar_probe::build_clipboard_reedit_payload(coord, id, &item)
             {
-                let full_path = resolve_blob_path(&coord.clipboard_mgr().blobs_dir(), rel);
-                let sidecar_dir = coord.data_dir().join("editable_layers");
-                let content_hash = item
-                    .get("contentHash")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
+                hide_clipboard_window_and_mark(coord, "editImage");
                 let _ = coord.registry().ensure_resident(
                     ResidentRole::OverlayHost,
                     Some(Arc::clone(coord.bridge())),
@@ -235,20 +234,12 @@ pub(crate) fn handle_gpui_inbound_event(coord: &Arc<P1RuntimeCoordinator>, env: 
                     false,
                     monotonic_ms(),
                 );
+                let _ = coord
+                    .registry()
+                    .grant_foreground_if_needed(ResidentRole::OverlayHost, false);
                 let _ = coord.registry().send_resident_envelope(
                     ResidentRole::OverlayHost,
-                    &HostEnvelope::cmd(
-                        "capture",
-                        "editImageWithSidecar",
-                        json!({
-                            "path": full_path.display().to_string(),
-                            "imagePath": full_path.display().to_string(),
-                            "sidecarDir": sidecar_dir.display().to_string(),
-                            "itemId": id,
-                            "clipboardItemId": id,
-                            "contentHash": content_hash,
-                        }),
-                    ),
+                    &HostEnvelope::cmd("capture", "editImageWithSidecar", reedit_payload),
                     OutboundPriority::ControlHigh,
                 );
             }
@@ -1340,9 +1331,13 @@ mod tests {
         let item = coord.clipboard_mgr().get_item_json(clip_id).unwrap();
         assert!(!sidecar_exists_for_image(&coord, &item));
 
-        let sidecar_dir = coord.data_dir().join("editable_layers");
-        let store = t3k_capture_markup::MarkupSidecarStore::new(
+        let sidecar_dir = sidecar_probe::resolve_canonical_sidecar_dir(coord.data_dir());
+        assert_eq!(
             sidecar_dir,
+            coord.data_dir().join(t3k_capture_markup::constants::SIDECAR_SUBDIR_NAME)
+        );
+        let store = t3k_capture_markup::MarkupSidecarStore::new(
+            sidecar_dir.clone(),
             Arc::clone(coord.config_store()),
         );
         let bgra = t3k_capture_markup::sidecar::decode_png_bytes_to_bgra(&png).unwrap();
@@ -1353,6 +1348,27 @@ mod tests {
         let saved = store.save_sidecar(&bgra, &bgra, &[elem]).unwrap();
         assert!(saved.saved);
         assert!(sidecar_exists_for_image(&coord, &item));
+
+        // 列表快照批量注入 hasSidecar 必须实时命中
+        let mut snap = coord.clipboard_mgr().query_items_json("", "all", "", 20, 0, false);
+        sidecar_probe::hydrate_snapshot_sidecar_flags(&coord, &mut snap);
+        assert_eq!(snap["items"][0]["hasSidecar"], json!(true));
+
+        // 剪贴板重标注发往 P3 的载荷必须满足 standalone=true、规范 sidecarDir 且严禁包含 pinId
+        let _ = coord
+            .config_store()
+            .set_value("/capture/reannotateClipboardPolicy", json!("replace_base"));
+        let reedit_payload = sidecar_probe::build_clipboard_reedit_payload(&coord, clip_id, &item)
+            .expect("reedit payload");
+        assert_eq!(reedit_payload["standalone"], json!(true));
+        assert!(reedit_payload.get("pinId").is_none(), "clipboard reedit must never carry pinId");
+        assert_eq!(reedit_payload["sourceClipboardId"], json!(clip_id));
+        assert_eq!(reedit_payload["replaceSameBase"], json!(true));
+        assert_eq!(
+            reedit_payload["sidecarDir"],
+            json!(sidecar_dir.display().to_string())
+        );
+        assert_eq!(reedit_payload["baseGroupKey"], json!(saved.base_hash));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

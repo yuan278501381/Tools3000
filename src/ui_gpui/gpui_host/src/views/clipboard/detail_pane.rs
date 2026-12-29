@@ -352,7 +352,9 @@ fn render_image_detail(
     cx: &mut Context<ClipboardAppView>,
 ) -> AnyElement {
     let item_id = item.id;
-    let preview_handle = view.image_handles.get_preview_for_item(item_id);
+    let preview_handle = view
+        .image_handles
+        .get_preview_for_item_file(item_id, &item.image_file);
     let btn_h = view.sc(26.0);
     // 根据动态内容区可用高度自适应图片预览盒，避免不同横幅组合下裁切底部 6 枚操作按钮
     let avail_body_h = (view.list_viewport_h - view.sc(150.0)).max(view.sc(140.0));
