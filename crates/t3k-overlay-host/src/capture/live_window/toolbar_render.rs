@@ -5,6 +5,8 @@
 //! - 渲染 Figma/Keynote 独立属性色卡（带当前颜色底部色条 + 关闭态斜杠指示 + 下拉小三角）；
 //! - 渲染 Apple Segmented Control 内凹轨道分组、按压下沉反馈与悬停微晶 Tooltip（分离快捷键键帽）。
 
+use std::cell::RefCell;
+
 use t3k_capture_markup::{
     ActiveCapturePopup, ArrowStyle, LineStyle, MarkupPreferences, SubmenuKind,
 };
@@ -21,20 +23,23 @@ use t3k_graphics::{
 use t3k_system::RuntimeCapabilitiesSnapshot;
 use windows::Win32::Graphics::Direct2D::{
     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_LAYER_OPTIONS_NONE, D2D1_LAYER_PARAMETERS,
-    ID2D1RenderTarget,
+    ID2D1Layer, ID2D1RenderTarget,
 };
 use windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_METRICS;
+use windows::core::Interface;
 use windows_numerics::Matrix3x2;
 
 use crate::capture::capture_overlay::CaptureOverlayMultiMonitor;
+use crate::capture::live_window::binding_popup::live_shortcut_override_label;
+use crate::capture::live_window::drag_sprite::compute_toolbar_fade_bounds_local;
 use crate::capture::live_window::hover_menu::resolve_non_overlapping_tooltip_rect;
 use crate::capture::live_window::popover_dropdown::layout_submenu_popup;
 use crate::capture::live_window::popover_style::layout_style_popover;
 use crate::capture::live_window::popover_types::PopoverHitAction;
 use crate::capture::live_window::popover_widgets::{
     draw_beauty_bg_swatch_d2d, draw_beauty_style_preview_d2d, draw_color_swatch_bar_d2d,
-    draw_dropdown_chevron_d2d, draw_line_cap_preview_d2d, draw_segmented_active_card_d2d,
-    draw_segmented_track_d2d, render_vector_icon_with_accent_d2d,
+    draw_dropdown_chevron_d2d, draw_line_cap_preview_d2d, draw_segmented_active_card_themed_d2d,
+    draw_segmented_track_themed_d2d, render_vector_icon_with_accent_d2d,
 };
 use crate::capture::live_window::toolbar_layout::{
     AltInlineDragState, CaptureToolbarLayoutResult, ToolbarButtonItem, ToolbarCommand,
@@ -159,7 +164,32 @@ pub fn draw_dual_toolbar_ex_d2d(
     );
 }
 
-/// 完整扩展版双行工具栏渲染器（供 1B 传入拖拽 0.18f 淡出透明、Alt 栏内直拖反馈、选区季节装饰几何）。
+thread_local! {
+    /// 复用工具栏碰撞淡出 `ID2D1Layer`（绑定当前 RenderTarget 指针，会话关闭立即释放，杜绝每帧新建/销毁层）。
+    static CACHED_TOOLBAR_FADE_LAYER: RefCell<Option<(usize, ID2D1Layer)>> = const { RefCell::new(None) };
+}
+
+/// 冷路径释放工具栏缓存的 D2D `ID2D1Layer`（覆盖层关闭或销毁时调用）。
+pub fn clear_toolbar_render_cache() {
+    CACHED_TOOLBAR_FADE_LAYER.with(|c| *c.borrow_mut() = None);
+}
+
+fn acquire_cached_toolbar_fade_layer(rt: &ID2D1RenderTarget) -> Option<ID2D1Layer> {
+    let rt_ptr = rt.as_raw() as usize;
+    CACHED_TOOLBAR_FADE_LAYER.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if let Some((cached_ptr, ref layer)) = *slot
+            && cached_ptr == rt_ptr
+        {
+            return Some(layer.clone());
+        }
+        let layer = unsafe { rt.CreateLayer(None) }.ok()?;
+        *slot = Some((rt_ptr, layer.clone()));
+        Some(layer)
+    })
+}
+
+/// 完整扩展版双行工具栏渲染器（兼容旧调用签名，默认 `fast_interactive_mode = false`）。
 #[allow(clippy::too_many_arguments)]
 pub fn draw_dual_toolbar_full_d2d(
     gfx: &SharedGraphics,
@@ -181,6 +211,54 @@ pub fn draw_dual_toolbar_full_d2d(
     selection_local: RectF,
     alt_inline_drag: Option<&AltInlineDragState>,
 ) {
+    draw_dual_toolbar_full_ex_d2d(
+        gfx,
+        rt,
+        origin_offset,
+        layout,
+        cursor_screen,
+        palette,
+        floating_style,
+        material,
+        backdrop,
+        caps,
+        prefs,
+        pressed_command,
+        suppress_side_bar,
+        suppress_secondary_bar,
+        suppress_tooltip,
+        toolbar_alpha,
+        selection_local,
+        alt_inline_drag,
+        false,
+    );
+}
+
+/// 高性能扩展版双行工具栏渲染器：
+/// - 淡出层严格按工具栏局部外扩阴影矩形裁剪并复用 `ID2D1Layer`（淘汰每帧 30~50MB 全屏 `CreateLayer`）；
+/// - `fast_interactive_mode == true` 时在拖拽工具栏期间跳过 7 层投影与实时折射重算，锁定 144Hz 跟手。
+#[allow(clippy::too_many_arguments)]
+pub fn draw_dual_toolbar_full_ex_d2d(
+    gfx: &SharedGraphics,
+    rt: &ID2D1RenderTarget,
+    origin_offset: (f32, f32),
+    layout: &CaptureToolbarLayoutResult,
+    cursor_screen: (i32, i32),
+    palette: &ThemePalette,
+    floating_style: FloatingOverlayStyle,
+    material: SurfaceMaterial,
+    backdrop: Option<&GlassBackdropContext>,
+    caps: &RuntimeCapabilitiesSnapshot,
+    prefs: &MarkupPreferences,
+    pressed_command: Option<ToolbarCommand>,
+    suppress_side_bar: bool,
+    suppress_secondary_bar: bool,
+    suppress_tooltip: bool,
+    toolbar_alpha: f32,
+    selection_local: RectF,
+    alt_inline_drag: Option<&AltInlineDragState>,
+    fast_interactive_mode: bool,
+) {
     if !layout.primary_rect.is_valid() {
         return;
     }
@@ -194,43 +272,63 @@ pub fn draw_dual_toolbar_full_d2d(
         )
     };
 
+    let primary_local = to_local(layout.primary_rect);
+    let secondary_local = if !suppress_secondary_bar {
+        to_local(layout.secondary_rect)
+    } else {
+        RectF::default()
+    };
+    let side_local = if !suppress_side_bar {
+        to_local(layout.side_bar_rect)
+    } else {
+        RectF::default()
+    };
+
     let alpha_clamped = toolbar_alpha.clamp(0.05, 1.0);
     let mut fade_layer_params: Option<D2D1_LAYER_PARAMETERS> = None;
-    if alpha_clamped < 0.99
-        && let Ok(layer) = unsafe { rt.CreateLayer(None) }
-    {
+    if alpha_clamped < 0.99 {
         let rt_sz = unsafe { rt.GetSize() };
-        let params = D2D1_LAYER_PARAMETERS {
-            contentBounds: rect_f_to_d2d(RectF::new(0.0, 0.0, rt_sz.width.max(1.0), rt_sz.height.max(1.0))),
-            geometricMask: std::mem::ManuallyDrop::new(None),
-            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-            maskTransform: Matrix3x2::identity(),
-            opacity: alpha_clamped,
-            opacityBrush: std::mem::ManuallyDrop::new(None),
-            layerOptions: D2D1_LAYER_OPTIONS_NONE,
-        };
-        unsafe {
-            rt.PushLayer(&params, &layer);
+        if let Some(fade_bounds) = compute_toolbar_fade_bounds_local(
+            primary_local,
+            secondary_local,
+            side_local,
+            scale,
+            rt_sz.width,
+            rt_sz.height,
+        ) && let Some(layer) = acquire_cached_toolbar_fade_layer(rt)
+        {
+            let params = D2D1_LAYER_PARAMETERS {
+                contentBounds: rect_f_to_d2d(fade_bounds),
+                geometricMask: std::mem::ManuallyDrop::new(None),
+                maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                maskTransform: Matrix3x2::identity(),
+                opacity: alpha_clamped,
+                opacityBrush: std::mem::ManuallyDrop::new(None),
+                layerOptions: D2D1_LAYER_OPTIONS_NONE,
+            };
+            unsafe {
+                rt.PushLayer(&params, &layer);
+            }
+            fade_layer_params = Some(params);
         }
-        fade_layer_params = Some(params);
     }
 
+    let eff_backdrop = if fast_interactive_mode { None } else { backdrop };
     let gp_style = GlassPanelStyle {
         is_dark: palette.is_dark,
         shadow_scale: scale,
-        fast_interactive_mode: caps.is_software_adapter,
+        fast_interactive_mode: caps.is_software_adapter || fast_interactive_mode,
         overlay_style: floating_style,
         material,
     };
 
-    let primary_local = to_local(layout.primary_rect);
     draw_glass_panel(
         rt,
         primary_local,
         12.5 * scale,
         &gp_style,
         palette,
-        backdrop,
+        eff_backdrop,
         caps.transparency_enabled,
     );
 
@@ -315,7 +413,7 @@ pub fn draw_dual_toolbar_full_d2d(
                             first.right.max(last.right) + 2.0 * scale,
                             first.bottom.max(last.bottom) + 1.5 * scale,
                         );
-                        draw_segmented_track_d2d(rt, track, 7.8 * scale, scale, palette.is_dark);
+                        draw_segmented_track_themed_d2d(rt, track, 7.8 * scale, scale, palette);
                     }
                     seg_start = Some(i);
                     continue;
@@ -335,7 +433,7 @@ pub fn draw_dual_toolbar_full_d2d(
                         first.right.max(last.right) + 2.0 * scale,
                         first.bottom.max(last.bottom) + 1.5 * scale,
                     );
-                    draw_segmented_track_d2d(rt, track, 7.8 * scale, scale, palette.is_dark);
+                    draw_segmented_track_themed_d2d(rt, track, 7.8 * scale, scale, palette);
                 }
             }
 
@@ -403,12 +501,12 @@ pub fn draw_dual_toolbar_full_d2d(
                 }
 
                 if btn.in_segmented_group && btn.is_active {
-                    draw_segmented_active_card_d2d(
+                    draw_segmented_active_card_themed_d2d(
                         rt,
                         local_rc,
                         6.5 * scale,
                         scale,
-                        palette.is_dark,
+                        palette,
                     );
                 } else {
                     draw_button_pill(
@@ -427,7 +525,11 @@ pub fn draw_dual_toolbar_full_d2d(
                 }
 
                 let fg = if btn.is_disabled {
-                    palette.muted_text.with_alpha(0.42)
+                    if palette.is_high_contrast {
+                        palette.muted_text
+                    } else {
+                        palette.muted_text.scale_alpha(0.42)
+                    }
                 } else if btn.is_confirm {
                     palette.on_accent
                 } else if btn.is_danger && is_hovered {
@@ -901,7 +1003,8 @@ pub fn split_tooltip_label_and_keycap(
         } else {
             "Save As · Right-click to quick save"
         };
-        let kbd = known_shortcut_label_for_button_id("save").map(String::from);
+        let kbd = live_shortcut_override_label("save")
+            .or_else(|| known_shortcut_label_for_button_id("save").map(String::from));
         return (label.to_string(), kbd);
     }
 
@@ -920,8 +1023,17 @@ pub fn split_tooltip_label_and_keycap(
         };
         if matched {
             let label = tip[..open].trim_end();
-            return (label.to_string(), Some(cand.to_string()));
+            let live_kbd = custom_id
+                .and_then(live_shortcut_override_label)
+                .unwrap_or_else(|| cand.to_string());
+            return (label.to_string(), Some(live_kbd));
         }
+    }
+
+    if let Some(id) = custom_id
+        && let Some(live_kbd) = live_shortcut_override_label(id)
+    {
+        return (tip.to_string(), Some(live_kbd));
     }
 
     (tip.to_string(), None)

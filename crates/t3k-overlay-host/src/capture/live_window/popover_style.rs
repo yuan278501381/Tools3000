@@ -27,8 +27,8 @@ use crate::capture::live_window::popover_types::{
 };
 use crate::capture::live_window::popover_widgets::{
     draw_capsule_switch_d2d, draw_checkmark_d2d, draw_line_style_preview_d2d,
-    draw_polished_slider_d2d, draw_popover_divider_d2d, draw_segmented_active_card_d2d,
-    draw_segmented_track_d2d, draw_value_badge_d2d,
+    draw_polished_slider_d2d, draw_popover_divider_themed_d2d,
+    draw_segmented_active_card_themed_d2d, draw_segmented_track_themed_d2d, draw_value_badge_d2d,
 };
 use crate::native_win::{
     TextDrawOptions, color_to_d2d, draw_themed_text_with_options_d2d, now_epoch_ms, rect_f_to_d2d,
@@ -586,13 +586,13 @@ pub fn draw_style_popover_content_d2d(
         );
     }
 
-    draw_popover_divider_d2d(
+    draw_popover_divider_themed_d2d(
         rt,
         panel_local.left + pad,
         panel_local.right - pad,
         panel_local.top + 36.0 * scale,
         scale,
-        palette.is_dark,
+        palette,
     );
 
     // 分段轨道背景检测
@@ -613,12 +613,12 @@ pub fn draw_style_popover_content_d2d(
             }
         }
         if count >= 2 {
-            draw_segmented_track_d2d(
+            draw_segmented_track_themed_d2d(
                 rt,
                 RectF::new(min_x, min_y, max_x, max_y),
                 7.0 * scale,
                 scale,
-                palette.is_dark,
+                palette,
             );
         }
     };
@@ -642,14 +642,44 @@ pub fn draw_style_popover_content_d2d(
                 draw_capsule_switch_d2d(rt, local_rc, h.is_selected, hovered, scale, palette);
             }
             PopoverHitAction::StylePickAutoColor(_) => {
+                // 黑白自适应反差双拼环（左曜石黑 + 右纯白 + 清晰外边 + 选中态主题蓝光环），兼容深浅/毛玻璃/高对比度
                 let cx = (local_rc.left + local_rc.right) * 0.5;
                 let cy = (local_rc.top + local_rc.bottom) * 0.5;
-                let r = (if h.is_selected { 8.5 } else { 10.0 }) * scale;
-                if let Ok(br) =
-                    unsafe { rt.CreateSolidColorBrush(&color_to_d2d(ColorF::from_hex(0xE2E8F0, 1.0)), None) }
-                {
+                let r = (if h.is_selected { 9.0 } else { 10.0 }) * scale;
+                let left_clip = rect_f_to_d2d(RectF::new(cx - r - 1.0, cy - r - 1.0, cx, cy + r + 1.0));
+                let right_clip = rect_f_to_d2d(RectF::new(cx, cy - r - 1.0, cx + r + 1.0, cy + r + 1.0));
+                let circle = d2d_ellipse(PointF::new(cx, cy), r, r);
+                if let (Ok(dark_br), Ok(light_br)) = unsafe {
+                    (
+                        rt.CreateSolidColorBrush(&color_to_d2d(ColorF::from_hex(0x0F172A, 1.0)), None),
+                        rt.CreateSolidColorBrush(&color_to_d2d(ColorF::WHITE), None),
+                    )
+                } {
                     unsafe {
-                        rt.FillEllipse(&d2d_ellipse(PointF::new(cx, cy), r, r), &br);
+                        rt.PushAxisAlignedClip(
+                            &left_clip,
+                            windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                        );
+                        rt.FillEllipse(&circle, &dark_br);
+                        rt.PopAxisAlignedClip();
+                        rt.PushAxisAlignedClip(
+                            &right_clip,
+                            windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                        );
+                        rt.FillEllipse(&circle, &light_br);
+                        rt.PopAxisAlignedClip();
+                    }
+                }
+                let rim_col = if palette.is_high_contrast {
+                    palette.panel_border
+                } else if palette.is_dark {
+                    ColorF::rgba(1.0, 1.0, 1.0, 0.42)
+                } else {
+                    ColorF::rgba(15.0 / 255.0, 23.0 / 255.0, 42.0 / 255.0, 0.34)
+                };
+                if let Ok(rb) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(rim_col), None) } {
+                    unsafe {
+                        rt.DrawEllipse(&circle, &rb, (1.0 * scale).max(1.0), None);
                     }
                 }
                 if h.is_selected
@@ -658,29 +688,13 @@ pub fn draw_style_popover_content_d2d(
                 {
                     unsafe {
                         rt.DrawEllipse(
-                            &d2d_ellipse(PointF::new(cx, cy), 11.6 * scale, 11.6 * scale),
+                            &d2d_ellipse(PointF::new(cx, cy), 11.8 * scale, 11.8 * scale),
                             &ring,
-                            1.6 * scale,
+                            1.8 * scale,
                             None,
                         );
                     }
                 }
-                draw_themed_text_with_options_d2d(
-                    gfx,
-                    rt,
-                    "A",
-                    local_rc,
-                    ColorF::from_hex(0x0F172A, 1.0),
-                    seg_font_px,
-                    TextWeight::Bold,
-                    TextAlign::Center,
-                    TextParaAlign::Center,
-                    &TextDrawOptions {
-                        respect_text_scale: false,
-                        wrap: false,
-                        ..Default::default()
-                    },
-                );
             }
             PopoverHitAction::StylePickColor(_, col) => {
                 draw_preset_color_swatch(
@@ -706,7 +720,7 @@ pub fn draw_style_popover_content_d2d(
             PopoverHitAction::StylePickLineStyle(_, ls) => {
                 let inner = local_rc.inset(2.0 * scale, 2.0 * scale);
                 if h.is_selected {
-                    draw_segmented_active_card_d2d(rt, inner, 5.5 * scale, scale, palette.is_dark);
+                    draw_segmented_active_card_themed_d2d(rt, inner, 5.5 * scale, scale, palette);
                 } else if hovered
                     && let Ok(hb) =
                         unsafe { rt.CreateSolidColorBrush(&color_to_d2d(palette.hover_bg), None) }
@@ -728,7 +742,7 @@ pub fn draw_style_popover_content_d2d(
             PopoverHitAction::StylePickWidth(_, _) => {
                 let inner = local_rc.inset(2.0 * scale, 2.0 * scale);
                 if h.is_selected {
-                    draw_segmented_active_card_d2d(rt, inner, 5.5 * scale, scale, palette.is_dark);
+                    draw_segmented_active_card_themed_d2d(rt, inner, 5.5 * scale, scale, palette);
                 } else if hovered
                     && let Ok(hb) =
                         unsafe { rt.CreateSolidColorBrush(&color_to_d2d(palette.hover_bg), None) }
@@ -765,7 +779,7 @@ pub fn draw_style_popover_content_d2d(
             | PopoverHitAction::StylePickEffectMode(_) => {
                 let inner = local_rc.inset(2.0 * scale, 2.0 * scale);
                 if h.is_selected {
-                    draw_segmented_active_card_d2d(rt, inner, 5.5 * scale, scale, palette.is_dark);
+                    draw_segmented_active_card_themed_d2d(rt, inner, 5.5 * scale, scale, palette);
                 } else if hovered
                     && let Ok(hb) =
                         unsafe { rt.CreateSolidColorBrush(&color_to_d2d(palette.hover_bg), None) }

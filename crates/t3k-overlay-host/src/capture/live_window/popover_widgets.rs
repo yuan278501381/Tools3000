@@ -1030,7 +1030,42 @@ pub fn clear_capture_frosted_backdrop() {
     });
 }
 
-/// 绘制像素对齐的水平微晶分隔线。
+/// 绘制像素对齐的水平微晶分隔线（完整兼容浅/深主题与 WCAG AAA 高对比度）。
+pub fn draw_popover_divider_themed_d2d(
+    rt: &ID2D1RenderTarget,
+    left: f32,
+    right: f32,
+    y: f32,
+    scale: f32,
+    palette: &ThemePalette,
+) {
+    let col = if palette.is_high_contrast {
+        palette.divider
+    } else if palette.is_dark {
+        ColorF::rgba(1.0, 1.0, 1.0, 0.11)
+    } else {
+        ColorF::rgba(15.0 / 255.0, 23.0 / 255.0, 42.0 / 255.0, 0.09)
+    };
+    if let Ok(br) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(col), None) } {
+        let ly = y.floor() + 0.5;
+        let width = if palette.is_high_contrast {
+            (1.25 * scale).max(1.25)
+        } else {
+            (1.0 * scale).max(1.0)
+        };
+        unsafe {
+            rt.DrawLine(
+                Vector2 { x: left, y: ly },
+                Vector2 { x: right, y: ly },
+                &br,
+                width,
+                None,
+            );
+        }
+    }
+}
+
+/// 绘制像素对齐的水平微晶分隔线（兼容旧签名，高对比度自动透传全局 `ThemePalette`）。
 pub fn draw_popover_divider_d2d(
     rt: &ID2D1RenderTarget,
     left: f32,
@@ -1039,45 +1074,38 @@ pub fn draw_popover_divider_d2d(
     scale: f32,
     is_dark: bool,
 ) {
-    let col = if is_dark {
-        ColorF::rgba(1.0, 1.0, 1.0, 0.11)
-    } else {
-        ColorF::rgba(15.0 / 255.0, 23.0 / 255.0, 42.0 / 255.0, 0.09)
-    };
-    if let Ok(br) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(col), None) } {
-        let ly = y.floor() + 0.5;
-        unsafe {
-            rt.DrawLine(
-                Vector2 { x: left, y: ly },
-                Vector2 { x: right, y: ly },
-                &br,
-                (1.0 * scale).max(1.0),
-                None,
-            );
-        }
+    let mut pal = crate::theme_sync::OverlayThemeHub::global().current_palette();
+    if !pal.is_high_contrast {
+        pal.is_dark = is_dark;
     }
+    draw_popover_divider_themed_d2d(rt, left, right, y, scale, &pal);
 }
 
-/// 绘制 Apple Segmented Control 高定内凹微晶分段轨道底槽。
-pub fn draw_segmented_track_d2d(
+/// 绘制 Apple Segmented Control 高定内凹微晶分段轨道底槽（兼容高对比度 WCAG AAA）。
+pub fn draw_segmented_track_themed_d2d(
     rt: &ID2D1RenderTarget,
     rect: RectF,
     radius: f32,
     scale: f32,
-    is_dark: bool,
+    palette: &ThemePalette,
 ) {
     if !rect.is_valid() {
         return;
     }
-    let bg_col = if is_dark {
-        ColorF::rgba(1.0, 1.0, 1.0, 0.068)
+    let (bg_col, rim_col, rim_w) = if palette.is_high_contrast {
+        (palette.panel_bg, palette.panel_border, (1.25 * scale).max(1.25))
+    } else if palette.is_dark {
+        (
+            ColorF::rgba(1.0, 1.0, 1.0, 0.065),
+            ColorF::rgba(1.0, 1.0, 1.0, 0.10),
+            0.85 * scale,
+        )
     } else {
-        ColorF::rgba(15.0 / 255.0, 23.0 / 255.0, 42.0 / 255.0, 0.055)
-    };
-    let rim_col = if is_dark {
-        ColorF::rgba(1.0, 1.0, 1.0, 0.09)
-    } else {
-        ColorF::rgba(15.0 / 255.0, 23.0 / 255.0, 42.0 / 255.0, 0.07)
+        (
+            ColorF::rgba(15.0 / 255.0, 23.0 / 255.0, 42.0 / 255.0, 0.052),
+            ColorF::rgba(15.0 / 255.0, 23.0 / 255.0, 42.0 / 255.0, 0.075),
+            0.85 * scale,
+        )
     };
     let rr = rounded_rect(rect_f_to_d2d(rect), radius);
     if let Ok(bg) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(bg_col), None) } {
@@ -1087,44 +1115,77 @@ pub fn draw_segmented_track_d2d(
     }
     if let Ok(rim) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(rim_col), None) } {
         unsafe {
-            rt.DrawRoundedRectangle(&rr, &rim, 0.75 * scale, None);
+            rt.DrawRoundedRectangle(&rr, &rim, rim_w, None);
         }
     }
 }
 
-/// 绘制 Apple Segmented Control 选中态悬浮白卡（带轻底影与微细高光描边）。
-pub fn draw_segmented_active_card_d2d(
+/// 绘制 Apple Segmented Control 高定内凹微晶分段轨道底槽（兼容旧签名）。
+pub fn draw_segmented_track_d2d(
     rt: &ID2D1RenderTarget,
     rect: RectF,
     radius: f32,
     scale: f32,
     is_dark: bool,
 ) {
+    let mut pal = crate::theme_sync::OverlayThemeHub::global().current_palette();
+    if !pal.is_high_contrast {
+        pal.is_dark = is_dark;
+    }
+    draw_segmented_track_themed_d2d(rt, rect, radius, scale, &pal);
+}
+
+/// 绘制 Apple Segmented Control 选中态悬浮卡（完整兼容高对比度 WCAG AAA 实底强边）。
+pub fn draw_segmented_active_card_themed_d2d(
+    rt: &ID2D1RenderTarget,
+    rect: RectF,
+    radius: f32,
+    scale: f32,
+    palette: &ThemePalette,
+) {
     if !rect.is_valid() {
         return;
     }
-    let shadow_col = if is_dark {
-        ColorF::rgba(0.0, 0.0, 0.0, 0.28)
+    let rr = rounded_rect(rect_f_to_d2d(rect), radius);
+    if palette.is_high_contrast {
+        if let Ok(bg) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(palette.accent_soft_bg), None) } {
+            unsafe {
+                rt.FillRoundedRectangle(&rr, &bg);
+            }
+        }
+        if let Ok(rim) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(palette.accent_border), None) } {
+            unsafe {
+                rt.DrawRoundedRectangle(&rr, &rim, (1.4 * scale).max(1.4), None);
+            }
+        }
+        return;
+    }
+    let shadow_col = if palette.is_dark {
+        ColorF::rgba(0.0, 0.0, 0.0, 0.30)
     } else {
-        ColorF::rgba(15.0 / 255.0, 23.0 / 255.0, 42.0 / 255.0, 0.09)
+        ColorF::rgba(15.0 / 255.0, 23.0 / 255.0, 42.0 / 255.0, 0.085)
     };
-    let card_col = if is_dark {
-        ColorF::rgba(1.0, 1.0, 1.0, 0.16)
+    let card_col = if palette.is_dark {
+        ColorF::rgb_u8(54, 59, 72, 0.96)
     } else {
-        ColorF::WHITE
+        ColorF::rgba(1.0, 1.0, 1.0, 0.97)
     };
-    let rim_col = if is_dark {
-        ColorF::rgba(1.0, 1.0, 1.0, 0.20)
+    let rim_col = if palette.is_dark {
+        ColorF::rgba(1.0, 1.0, 1.0, 0.14)
     } else {
-        ColorF::rgba(15.0 / 255.0, 23.0 / 255.0, 42.0 / 255.0, 0.10)
+        ColorF::rgba(15.0 / 255.0, 23.0 / 255.0, 42.0 / 255.0, 0.085)
     };
-    let sh_rc = RectF::new(rect.left, rect.top + 1.0 * scale, rect.right, rect.bottom + 1.4 * scale);
+    let sh_rc = RectF::new(
+        rect.left,
+        rect.top + 0.9 * scale,
+        rect.right,
+        rect.bottom + 1.1 * scale,
+    );
     if let Ok(sh) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(shadow_col), None) } {
         unsafe {
             rt.FillRoundedRectangle(&rounded_rect(rect_f_to_d2d(sh_rc), radius), &sh);
         }
     }
-    let rr = rounded_rect(rect_f_to_d2d(rect), radius);
     if let Ok(bg) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(card_col), None) } {
         unsafe {
             rt.FillRoundedRectangle(&rr, &bg);
@@ -1135,6 +1196,21 @@ pub fn draw_segmented_active_card_d2d(
             rt.DrawRoundedRectangle(&rr, &rim, 0.75 * scale, None);
         }
     }
+}
+
+/// 绘制 Apple Segmented Control 选中态悬浮白卡（兼容旧签名）。
+pub fn draw_segmented_active_card_d2d(
+    rt: &ID2D1RenderTarget,
+    rect: RectF,
+    radius: f32,
+    scale: f32,
+    is_dark: bool,
+) {
+    let mut pal = crate::theme_sync::OverlayThemeHub::global().current_palette();
+    if !pal.is_high_contrast {
+        pal.is_dark = is_dark;
+    }
+    draw_segmented_active_card_themed_d2d(rt, rect, radius, scale, &pal);
 }
 
 /// 绘制精致圆润胶囊 Switch 开关（替代生硬「开/关」文字方块）。
@@ -1154,19 +1230,31 @@ pub fn draw_capsule_switch_d2d(
     let r = h * 0.5;
 
     let track_col = if on {
-        if hovered {
+        if palette.is_high_contrast {
+            palette.toggle_on_bg
+        } else if hovered {
             palette.accent.shift_luminance(0.04, 1.0)
         } else {
             palette.accent
         }
+    } else if palette.is_high_contrast {
+        palette.toggle_off_bg
     } else if palette.is_dark {
         ColorF::rgba(1.0, 1.0, 1.0, if hovered { 0.24 } else { 0.16 })
     } else {
         ColorF::rgba(100.0 / 255.0, 116.0 / 255.0, 139.0 / 255.0, if hovered { 0.36 } else { 0.26 })
     };
+    let pill_rr = rounded_rect(rect_f_to_d2d(pill), r);
     if let Ok(br) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(track_col), None) } {
         unsafe {
-            rt.FillRoundedRectangle(&rounded_rect(rect_f_to_d2d(pill), r), &br);
+            rt.FillRoundedRectangle(&pill_rr, &br);
+        }
+    }
+    if palette.is_high_contrast
+        && let Ok(rim) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(palette.panel_border), None) }
+    {
+        unsafe {
+            rt.DrawRoundedRectangle(&pill_rr, &rim, (1.25 * scale).max(1.25), None);
         }
     }
 
@@ -1175,9 +1263,11 @@ pub fn draw_capsule_switch_d2d(
     let knob_x = if on { pill.right - pad - knob_r } else { pill.left + pad + knob_r };
     let knob_y = (pill.top + pill.bottom) * 0.5;
 
-    if let Ok(sh) = unsafe {
-        rt.CreateSolidColorBrush(&color_to_d2d(ColorF::rgba(0.0, 0.0, 0.0, 0.22)), None)
-    } {
+    if !palette.is_high_contrast
+        && let Ok(sh) = unsafe {
+            rt.CreateSolidColorBrush(&color_to_d2d(ColorF::rgba(0.0, 0.0, 0.0, 0.22)), None)
+        }
+    {
         unsafe {
             rt.FillEllipse(
                 &d2d_ellipse(PointF::new(knob_x, knob_y + 0.8 * scale), knob_r, knob_r),
@@ -1185,7 +1275,13 @@ pub fn draw_capsule_switch_d2d(
             );
         }
     }
-    if let Ok(kb) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(ColorF::WHITE), None) } {
+    // 高对比度下使用 `on_accent`（深色高对比度黄底配纯黑圆球，对比度 >15:1 严守 WCAG AAA）
+    let knob_col = if palette.is_high_contrast {
+        if on { palette.on_accent } else { palette.primary_text }
+    } else {
+        ColorF::WHITE
+    };
+    if let Ok(kb) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(knob_col), None) } {
         unsafe {
             rt.FillEllipse(&d2d_ellipse(PointF::new(knob_x, knob_y), knob_r, knob_r), &kb);
         }
@@ -1291,14 +1387,24 @@ pub fn draw_polished_slider_d2d(
     );
     let n = norm.clamp(0.0, 1.0);
     let knob_x = track_hit_rc.left + track_hit_rc.width() * n;
-    let track_bg = if palette.is_dark {
+    let track_bg = if palette.is_high_contrast {
+        palette.toggle_off_bg
+    } else if palette.is_dark {
         ColorF::rgba(1.0, 1.0, 1.0, 0.14)
     } else {
         ColorF::rgb_u8(203, 213, 225, 0.96)
     };
+    let bar_rr = rounded_rect(bar_rc, bar_h * 0.5);
     if let Ok(bg) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(track_bg), None) } {
         unsafe {
-            rt.FillRoundedRectangle(&rounded_rect(bar_rc, bar_h * 0.5), &bg);
+            rt.FillRoundedRectangle(&bar_rr, &bg);
+        }
+    }
+    if palette.is_high_contrast
+        && let Ok(rim) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(palette.panel_border), None) }
+    {
+        unsafe {
+            rt.DrawRoundedRectangle(&bar_rr, &rim, (1.0 * scale).max(1.0), None);
         }
     }
     if knob_x > track_hit_rc.left
@@ -1312,7 +1418,9 @@ pub fn draw_polished_slider_d2d(
         }
     }
     let knob_r = (if hovered { 6.6 } else { 5.8 }) * scale;
-    if let Ok(glow) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(palette.accent_soft_bg), None) } {
+    if !palette.is_high_contrast
+        && let Ok(glow) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(palette.accent_soft_bg), None) }
+    {
         unsafe {
             rt.FillEllipse(
                 &d2d_ellipse(PointF::new(knob_x, cy), knob_r + 2.6 * scale, knob_r + 2.6 * scale),
@@ -1320,17 +1428,28 @@ pub fn draw_polished_slider_d2d(
             );
         }
     }
-    if let Ok(white) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(ColorF::WHITE), None) } {
+    // 高对比度下使用 `on_accent`（深色高对比度黄轨配深黑拇指球 + 强外边）杜绝白压黄对比度崩坏
+    let knob_fill = if palette.is_high_contrast {
+        palette.on_accent
+    } else {
+        ColorF::WHITE
+    };
+    let knob_rim = if palette.is_high_contrast {
+        palette.accent_border
+    } else {
+        palette.accent
+    };
+    if let Ok(kb) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(knob_fill), None) } {
         unsafe {
-            rt.FillEllipse(&d2d_ellipse(PointF::new(knob_x, cy), knob_r, knob_r), &white);
+            rt.FillEllipse(&d2d_ellipse(PointF::new(knob_x, cy), knob_r, knob_r), &kb);
         }
     }
-    if let Ok(rim) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(palette.accent), None) } {
+    if let Ok(rim) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(knob_rim), None) } {
         unsafe {
             rt.DrawEllipse(
                 &d2d_ellipse(PointF::new(knob_x, cy), knob_r, knob_r),
                 &rim,
-                1.6 * scale,
+                if palette.is_high_contrast { 2.0 * scale } else { 1.6 * scale },
                 None,
             );
         }

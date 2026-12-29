@@ -7,8 +7,10 @@
 //! - Click 触发模式下干净单击空白画布双向切换悬浮工具栏显隐；
 //! - 局部裁剪 (`K`) 鼠标框选 / 双击确认 / `Enter` 确认 / `Esc` 取消，吸色 (`C` / `Shift+C`) 与 `Ctrl+S` P4 隔离另存为。
 
+use std::cell::RefCell;
 use std::mem::size_of;
 use std::sync::{Mutex, OnceLock};
+use std::time::Instant;
 
 use t3k_capture_markup::PointI;
 use t3k_capture_pin::{
@@ -21,6 +23,7 @@ use t3k_capture_pin::{
 };
 use t3k_graphics::RectI;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromPoint};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::Ime::{ISC_SHOWUIALLCANDIDATEWINDOW, ISC_SHOWUICOMPOSITIONWINDOW};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -30,22 +33,27 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, GetCursorPos, GetWindowRect, IDC_CROSS, IDC_HAND, IDC_IBEAM, IDC_SIZEALL,
-    IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, KillTimer, LoadCursorW, MA_ACTIVATE,
-    PostMessageW, SW_HIDE, SetCursor, SetTimer, ShowWindow, WM_CANCELMODE, WM_CAPTURECHANGED,
-    WM_CLOSE, WM_CREATE, WM_DESTROY, WM_IME_CHAR, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION,
-    WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFOCUS, WM_SYSCHAR, WM_SYSKEYDOWN,
-    WM_SYSKEYUP, WM_TIMER,
+    IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, KillTimer, LoadCursorW, MA_ACTIVATE, MSG,
+    PM_NOREMOVE, PM_REMOVE, PeekMessageW, PostMessageW, SW_HIDE, SetCursor, SetTimer, ShowWindow,
+    WM_CANCELMODE, WM_CAPTURECHANGED, WM_CLOSE, WM_CREATE, WM_DESTROY, WM_IME_CHAR,
+    WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION,
+    WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP,
+    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR,
+    WM_SETFOCUS, WM_SYSCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER,
 };
 use windows::core::PCWSTR;
 
 use super::{
     TIMER_FOLD_PEEK_ID, TIMER_HOVER_BRIDGE_ID, TIMER_HUD_EXPIRE_ID, arm_pin_hover_bridge_timer,
     cancel_active_ime_composition, clear_pin_ime_cache_for_hwnd, emit_alt_menu_neutralize_pulse,
-    filter_pin_window_sys_help, focus_pin_window, is_pin_text_input_active, lookup_pin_id_by_hwnd,
-    resolve_pin_shortcut_vk, sync_pin_border_chrome, sync_pin_floating_bar, sync_pin_ime_state,
-    sync_pin_main_window, unregister_hwnd_pin_id,
+    fast_move_pin_during_drag_with_mods, filter_pin_window_sys_help,
+    finalize_pin_drag_visuals_after_move, focus_pin_window, is_pin_text_input_active,
+    lookup_pin_id_by_hwnd, resolve_pin_shortcut_vk, sync_pin_border_chrome, sync_pin_floating_bar,
+    sync_pin_ime_state, sync_pin_main_window, unregister_hwnd_pin_id,
+};
+use crate::capture::live_window::drag_sprite::{
+    query_monitor_refresh_hz, resolve_frame_pacing_interval_ms, resolve_remaining_pacing_delay_ms,
+    should_defer_render_for_pacing,
 };
 use crate::capture::pin_windows::{
     PinRuntimePreferences, WM_APP_PIN_OCR_DONE, WM_APP_PIN_TRANSLATE_DONE,
@@ -55,8 +63,8 @@ use crate::capture::pin_windows::{
     commit_pin_crop, consume_pending_pin_ocr, consume_pending_pin_translate, copy_all_pin_ocr_text,
     copy_pin_ocr_or_image, dismiss_pin_click_toolbar, ensure_pin_live_ocr_async,
     expire_pin_hud_if_due, flip_pin_horizontal, flip_pin_vertical, handle_pin_click_action,
-    handle_pin_double_click, handle_pin_drag_end, handle_pin_drag_move_with_mods,
-    handle_pin_edit_shortcut, handle_pin_f2_shortcut, handle_pin_hover_enter,
+    handle_pin_double_click, handle_pin_drag_end, handle_pin_edit_shortcut,
+    handle_pin_f2_shortcut, handle_pin_hover_enter,
     handle_pin_middle_click, handle_pin_opacity_wheel_fine, handle_pin_zoom_wheel_at,
     hit_test_pin_ocr_block_at_client_pt, navigate_pin_history, nudge_pin_position,
     open_pin_context_menu, paste_pin_history_or_clipboard, pick_pin_color_at_client_point,
@@ -75,6 +83,31 @@ const MK_LBUTTON_FLAG: usize = 0x0001;
 const MK_RBUTTON_FLAG: usize = 0x0002;
 const MK_CONTROL_FLAG: usize = 0x0008;
 const WM_APP_PIN_KILLFOCUS_DEFERRED: u32 = 0x8000 + 0x244;
+/// 贴图 8 向边缘拖拽缩放 QPC 尾帧步调定时器（防止 1000Hz 高回报率鼠标每毫秒重建 DIBSection）。
+const TIMER_RESIZE_PACE_ID: usize = 0x7410;
+
+#[derive(Default)]
+struct PinResizePacerState {
+    last_resize_start: Option<Instant>,
+    timer_armed: bool,
+    pending: Option<(u64, PinResizeDrag, f32)>,
+}
+
+thread_local! {
+    static PIN_RESIZE_PACER: RefCell<PinResizePacerState> = RefCell::new(PinResizePacerState::default());
+}
+
+fn clear_pin_resize_pacer(hwnd: HWND) {
+    PIN_RESIZE_PACER.with(|c| {
+        let mut st = c.borrow_mut();
+        if st.timer_armed {
+            unsafe {
+                let _ = KillTimer(Some(hwnd), TIMER_RESIZE_PACE_ID);
+            }
+        }
+        *st = PinResizePacerState::default();
+    });
+}
 
 #[derive(Default)]
 struct PinPointerState {
@@ -629,6 +662,33 @@ pub(crate) unsafe extern "system" fn pin_window_wnd_proc(
             LRESULT(0)
         }
         WM_MOUSEMOVE => {
+            // 1000Hz 鼠标合批：PM_REMOVE 合并最多 32 条同按压态连续 WM_MOUSEMOVE，杜绝贴图拖拽/缩放积压队列
+            let mut latest_wparam = wparam;
+            let mut latest_lparam = lparam;
+            let initial_buttons = wparam.0 & 0x001F;
+            let mut peek = MSG::default();
+            for _ in 0..32 {
+                if !unsafe {
+                    PeekMessageW(&mut peek, Some(hwnd), WM_MOUSEMOVE, WM_MOUSEMOVE, PM_NOREMOVE)
+                }
+                .as_bool()
+                {
+                    break;
+                }
+                if (peek.wParam.0 & 0x001F) != initial_buttons {
+                    break;
+                }
+                if !unsafe {
+                    PeekMessageW(&mut peek, Some(hwnd), WM_MOUSEMOVE, WM_MOUSEMOVE, PM_REMOVE)
+                }
+                .as_bool()
+                {
+                    break;
+                }
+                latest_wparam = peek.wParam;
+                latest_lparam = peek.lParam;
+            }
+
             unsafe {
                 let mut tme = TRACKMOUSEEVENT {
                     cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
@@ -642,15 +702,15 @@ pub(crate) unsafe extern "system" fn pin_window_wnd_proc(
             let mut cur_screen = POINT::default();
             let _ = unsafe { GetCursorPos(&mut cur_screen) };
             let cur_pt = PointI::new(cur_screen.x, cur_screen.y);
-            let cx = (lparam.0 & 0xFFFF) as i16 as i32;
-            let cy = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            let cx = (latest_lparam.0 & 0xFFFF) as i16 as i32;
+            let cy = ((latest_lparam.0 >> 16) & 0xFFFF) as i16 as i32;
             let dpi_scale = compute_effective_ui_scale_for_point((cur_pt.x, cur_pt.y)).clamp(1.0, 4.0);
 
             // 1) 右键按住拖拽超阈值 -> 启动原生 OLE 文件拖出（0 冲突，松手不再弹菜单）
             let trigger_right_drag = {
                 if let Ok(mut p) = pointer_state().lock() {
                     if p.pending_right_drag_pin_id != 0 {
-                        if (wparam.0 & MK_RBUTTON_FLAG) == 0 {
+                        if (latest_wparam.0 & MK_RBUTTON_FLAG) == 0 {
                             p.pending_right_drag_pin_id = 0;
                             None
                         } else if has_exceeded_right_drag_out_threshold(
@@ -684,7 +744,7 @@ pub(crate) unsafe extern "system" fn pin_window_wnd_proc(
             let trigger_ctrl_drag = {
                 if let Ok(mut p) = pointer_state().lock() {
                     if p.pending_ctrl_drag_pin_id != 0 {
-                        if (wparam.0 & MK_LBUTTON_FLAG) == 0 {
+                        if (latest_wparam.0 & MK_LBUTTON_FLAG) == 0 {
                             p.pending_ctrl_drag_pin_id = 0;
                             None
                         } else if has_exceeded_right_drag_out_threshold(
@@ -713,13 +773,13 @@ pub(crate) unsafe extern "system" fn pin_window_wnd_proc(
                 return LRESULT(0);
             }
 
-            // 3) 8 向边缘拖拽等比缩放
+            // 3) 8 向边缘拖拽等比缩放（接入 QPC 刷新率自适应步调，杜绝 1000Hz 重建 DIBSection）
             let active_resize = pointer_state()
                 .lock()
                 .ok()
                 .and_then(|mut p| {
                     if p.resizing_pin_id != 0 && p.resize_drag.is_active() {
-                        if (wparam.0 & MK_LBUTTON_FLAG) == 0 {
+                        if (latest_wparam.0 & MK_LBUTTON_FLAG) == 0 {
                             p.resizing_pin_id = 0;
                             p.resize_drag = PinResizeDrag::default();
                             None
@@ -738,7 +798,38 @@ pub(crate) unsafe extern "system" fn pin_window_wnd_proc(
                     .and_then(|r| r.instances.get(&pid).map(|i| (i.base_width, i.base_height)));
                 if let Some((bw, bh)) = dims {
                     let next_scale = drag.scale_at(cur_pt, bw, bh);
-                    apply_pin_resize_drag_scale(pid, drag, next_scale, false);
+                    let hmon = unsafe { MonitorFromPoint(cur_screen, MONITOR_DEFAULTTONEAREST) };
+                    let pacing_ms = resolve_frame_pacing_interval_ms(query_monitor_refresh_hz(hmon));
+                    let run_now = PIN_RESIZE_PACER.with(|cell| {
+                        let mut st = cell.borrow_mut();
+                        let elapsed = st
+                            .last_resize_start
+                            .map_or(1_000_000.0, |t| t.elapsed().as_secs_f64() * 1000.0);
+                        if should_defer_render_for_pacing(elapsed, pacing_ms, false) {
+                            st.pending = Some((pid, drag, next_scale));
+                            if !st.timer_armed {
+                                st.timer_armed = true;
+                                let delay = resolve_remaining_pacing_delay_ms(elapsed, pacing_ms);
+                                unsafe {
+                                    let _ = SetTimer(Some(hwnd), TIMER_RESIZE_PACE_ID, delay, None);
+                                }
+                            }
+                            false
+                        } else {
+                            if st.timer_armed {
+                                st.timer_armed = false;
+                                unsafe {
+                                    let _ = KillTimer(Some(hwnd), TIMER_RESIZE_PACE_ID);
+                                }
+                            }
+                            st.pending = None;
+                            st.last_resize_start = Some(Instant::now());
+                            true
+                        }
+                    });
+                    if run_now {
+                        apply_pin_resize_drag_scale(pid, drag, next_scale, false);
+                    }
                 }
                 return LRESULT(0);
             }
@@ -802,7 +893,7 @@ pub(crate) unsafe extern "system" fn pin_window_wnd_proc(
                     .unwrap_or(false);
                 if !need_threshold || exceeded {
                     let alt_held = is_vk_down(VK_MENU.0);
-                    handle_pin_drag_move_with_mods(
+                    fast_move_pin_during_drag_with_mods(
                         pid,
                         start_rect,
                         cur_pt.x - start_cursor.0,
@@ -833,6 +924,24 @@ pub(crate) unsafe extern "system" fn pin_window_wnd_proc(
             LRESULT(0)
         }
         WM_TIMER => {
+            if wparam.0 == TIMER_RESIZE_PACE_ID {
+                let pending = PIN_RESIZE_PACER.with(|cell| {
+                    let mut st = cell.borrow_mut();
+                    st.timer_armed = false;
+                    unsafe {
+                        let _ = KillTimer(Some(hwnd), TIMER_RESIZE_PACE_ID);
+                    }
+                    let p = st.pending.take();
+                    if p.is_some() {
+                        st.last_resize_start = Some(Instant::now());
+                    }
+                    p
+                });
+                if let Some((pid, drag, next_scale)) = pending {
+                    apply_pin_resize_drag_scale(pid, drag, next_scale, false);
+                }
+                return LRESULT(0);
+            }
             if wparam.0 == TIMER_FOLD_PEEK_ID
                 && let Some(pin_id) = lookup_pin_id_by_hwnd(hwnd)
             {
@@ -929,11 +1038,15 @@ pub(crate) unsafe extern "system" fn pin_window_wnd_proc(
                 let _ = ReleaseCapture();
             }
 
+            let pending_resize_scale = PIN_RESIZE_PACER.with(|c| c.borrow().pending.map(|(_, _, sc)| sc));
+            clear_pin_resize_pacer(hwnd);
             if let Some((pid, drag)) = ended_resize {
-                let cur_scale = pin_registry()
-                    .lock()
-                    .ok()
-                    .and_then(|r| r.instances.get(&pid).map(|i| i.zoom_scale));
+                let cur_scale = pending_resize_scale.or_else(|| {
+                    pin_registry()
+                        .lock()
+                        .ok()
+                        .and_then(|r| r.instances.get(&pid).map(|i| i.zoom_scale))
+                });
                 if let Some(sc) = cur_scale {
                     apply_pin_resize_drag_scale(pid, drag, sc, true);
                 }
@@ -948,6 +1061,7 @@ pub(crate) unsafe extern "system" fn pin_window_wnd_proc(
                 return LRESULT(0);
             }
             if ended_drag != 0 && moved_beyond {
+                finalize_pin_drag_visuals_after_move(ended_drag);
                 handle_pin_drag_end(ended_drag);
             }
             // Click 模式下干净单击空白画布松手 -> 双向切换悬浮工具栏显隐
@@ -976,6 +1090,7 @@ pub(crate) unsafe extern "system" fn pin_window_wnd_proc(
             LRESULT(0)
         }
         WM_CANCELMODE | WM_CAPTURECHANGED => {
+            clear_pin_resize_pacer(hwnd);
             if let Ok(mut p) = pointer_state().lock() {
                 p.clear_left_ops();
                 p.pending_right_drag_pin_id = 0;
@@ -1293,6 +1408,7 @@ pub(crate) unsafe extern "system" fn pin_window_wnd_proc(
             LRESULT(0)
         }
         WM_DESTROY => {
+            clear_pin_resize_pacer(hwnd);
             unsafe {
                 let _ = KillTimer(Some(hwnd), TIMER_FOLD_PEEK_ID);
                 let _ = KillTimer(Some(hwnd), TIMER_HUD_EXPIRE_ID);

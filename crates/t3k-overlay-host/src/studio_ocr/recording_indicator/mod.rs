@@ -1307,16 +1307,22 @@ fn execute_bar_button_action(btn: IndicatorButton) {
             let _ = toggle_send_to_back();
         }
         IndicatorButton::Shortcuts => {
-            if OverlayIpcClient::global().has_pipe_session() {
-                let _ = OverlayIpcClient::global().send_raw_envelope(&HostEnvelope {
-                    kind: "event".to_string(),
-                    id: 0,
-                    target: "recording".to_string(),
-                    method: "openShortcuts".to_string(),
-                    payload: json!({ "scope": "record" }),
-                    trace_id: None,
-                });
-            }
+            // 修复原 `"openShortcuts"` 跨进程静默丢弃断链：直接就地弹出原生 `CaptureBindingPopup`（录屏 Tab），不打断录制
+            let (owner_hwnd, anchor) = {
+                let st = state_lock().lock().unwrap_or_else(|p| p.into_inner());
+                let h = HWND(st.bar_hwnd_raw as *mut c_void);
+                let rc = if st.floating_bar.bar_rect.is_valid() {
+                    st.floating_bar.bar_rect
+                } else {
+                    RectI::from_xywh(600, 120, 320, 44)
+                };
+                (h, rc)
+            };
+            crate::capture::live_window::binding_popup::open_binding_popup(
+                owner_hwnd,
+                crate::capture::live_window::binding_popup::BindingScope::Record,
+                anchor,
+            );
         }
         IndicatorButton::Snapshot => {
             let _ = take_recording_snapshot();
