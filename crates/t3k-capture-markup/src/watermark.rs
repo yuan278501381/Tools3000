@@ -1,18 +1,23 @@
 //! 单一水印导出事实源 (`WatermarkRenderer`)：
-//! 1. 全出口仅压印 1 次（内置 `ExportWatermarkStamp` 防双水印护栏与统一固定时间戳，杜绝跨分钟 Hash 失配）；
-//! 2. 支持 3 种模式：`ImageLogo`（透明图片 Logo 角标）、`CornerText`（单点品牌/时间戳角标）、
-//!    `TiledTraceability`（全屏斜向等距平铺企业合规溯源水印，逐像素极性自适应显影）；
+//! 1. 全出口仅压印 1 次（内置 `ExportWatermarkArtifact` 防双水印护栏与统一固定时间戳，杜绝跨分钟 Hash 失配）；
+//! 2. 支持 3 种模式：`ImageLogo`（透明图片 Logo 角标）、`CornerText`（微晶胶囊底衬 + DirectWrite 真字体角标）、
+//!    `TiledTraceability`（全屏斜向等距平铺企业合规溯源水印，DirectWrite 真字体 + 逐像素极性自适应显影）；
 //! 3. 统一配置读写 `/capture/watermarkEnabled`，自动兼容清理历史旧键 `/capture/watermark/enabled`，
 //!    叠加企业组策略 `policy_forced` 强制锁定。
 
 use serde::{Deserialize, Serialize};
 use t3k_config::ConfigStore;
 use t3k_graphics::{ImageBuf, PixelFormat, RectI, rgb_to_luma_u8};
-use tiny_skia::{Pixmap, Transform};
+use tiny_skia::{BlendMode, Color, FillRule, LineCap, LineJoin, Paint, Rect, Stroke, Transform};
 
 use crate::constants::{CONFIG_LEGACY_WATERMARK_ENABLED, CONFIG_WATERMARK_ENABLED};
-use crate::rasterizer::{draw_vector_text_line, image_buf_to_pixmap, pixmap_to_image_buf};
-use crate::types::MarkupColor;
+use crate::rasterizer::{
+    build_rounded_rect_path, image_buf_to_pixmap, pixmap_to_image_buf, sample_region_luminance,
+};
+use crate::text_raster::{
+    TextRasterStyle, draw_centered_text_onto_canvas, measure_text_layout, rasterize_text_alpha_tile,
+};
+use crate::types::{MarkupColor, TextAlign};
 
 /// 水印渲染模式。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -230,10 +235,18 @@ impl WatermarkRenderer {
 
         match config.mode {
             WatermarkMode::ImageLogo => {
-                let logo = logo_bgra?;
+                let loaded;
+                let logo = if let Some(img) = logo_bgra {
+                    img
+                } else if !config.image_path.trim().is_empty() {
+                    let bytes = std::fs::read(config.image_path.trim()).ok()?;
+                    loaded = crate::sidecar::decode_png_bytes_to_bgra(&bytes).ok()?;
+                    &loaded
+                } else {
+                    return None;
+                };
                 let target_w = ((logo.width() as f32) * scale).round().clamp(16.0, w as f32) as u32;
-                let target_h =
-                    ((logo.height() as f32) * scale).round().clamp(16.0, h as f32) as u32;
+                let target_h = ((logo.height() as f32) * scale).round().clamp(16.0, h as f32) as u32;
                 let scaled = t3k_graphics::resize_bilinear(logo, target_w, target_h)?;
                 let bounds = Self::compute_single_badge_bounds(w, h, target_w, target_h, config);
                 blend_logo_onto(target, &scaled, bounds.left, bounds.top, opacity);
@@ -243,30 +256,73 @@ impl WatermarkRenderer {
                 if resolved_text.trim().is_empty() {
                     return None;
                 }
-                let font_sz = (14.0 * scale).clamp(10.0, 48.0);
-                let cell = (font_sz / 7.5).clamp(1.2, 24.0);
-                let text_w = (resolved_text.chars().count() as f32 * cell * 6.0).ceil() as u32 + 12;
-                let text_h = (cell * 7.0).ceil() as u32 + 8;
-                let bounds = Self::compute_single_badge_bounds(w, h, text_w, text_h, config);
-                let bg_luma = crate::rasterizer::sample_region_luminance(target, bounds);
-                let alpha_u8 = (opacity * 255.0).round() as u8;
-                let ink = if bg_luma > 0.55 {
-                    MarkupColor::rgba(15, 23, 42, alpha_u8)
-                } else {
-                    MarkupColor::rgba(255, 255, 255, alpha_u8)
+                let font_sz = (14.0 * scale).clamp(11.8, 48.0);
+                let measure_style = TextRasterStyle {
+                    font_size: font_sz,
+                    bold: true,
+                    align: TextAlign::Center,
+                    ..Default::default()
                 };
-                if let Some(mut pixmap) = image_buf_to_pixmap(target) {
-                    draw_vector_text_line(
-                        &mut pixmap,
-                        resolved_text,
-                        (bounds.left + 6) as f32,
-                        (bounds.top + 4) as f32,
-                        font_sz,
-                        ink,
-                        Transform::identity(),
-                    );
-                    *target = pixmap_to_image_buf(&pixmap);
+                let m = measure_text_layout(resolved_text, &measure_style);
+                let pad_x = (font_sz * 0.72).clamp(8.0, 20.0);
+                let pad_y = (font_sz * 0.42).clamp(4.0, 12.0);
+                let badge_w = (m.width + pad_x * 2.0).ceil().max(32.0) as u32;
+                let badge_h = (m.height + pad_y * 2.0).ceil().max(22.0) as u32;
+                let bounds = Self::compute_single_badge_bounds(w, h, badge_w, badge_h, config);
+                let bg_luma = sample_region_luminance(target, bounds);
+
+                // 1:1 对齐 main:WatermarkRenderer.cpp:620-660：自适应深色微晶胶囊底衬 + 1px 玻璃高光边框防隐身
+                let pill_a = ((if bg_luma >= 0.54 { 0.62 } else { 0.68 }) * opacity * 255.0)
+                    .round()
+                    .clamp(12.0, 255.0) as u8;
+                let border_a = (0.22 * opacity * 255.0).round().clamp(6.0, 255.0) as u8;
+                let rad = ((bounds.height() as f32 * 0.28).min(font_sz * 0.72)).clamp(4.0, 12.0);
+                if let Some(mut pm) = image_buf_to_pixmap(target)
+                    && let Some(rc) = Rect::from_ltrb(
+                        bounds.left as f32 + 0.5,
+                        bounds.top as f32 + 0.5,
+                        bounds.right as f32 - 0.5,
+                        bounds.bottom as f32 - 0.5,
+                    )
+                    && let Some(pill) = build_rounded_rect_path(rc, rad)
+                {
+                    let mut bg_p = Paint::default();
+                    bg_p.set_color(Color::from_rgba8(17, 24, 41, pill_a));
+                    bg_p.anti_alias = true;
+                    bg_p.blend_mode = BlendMode::SourceOver;
+                    pm.fill_path(&pill, &bg_p, FillRule::Winding, Transform::identity(), None);
+
+                    let mut bd_p = Paint::default();
+                    bd_p.set_color(Color::from_rgba8(255, 255, 255, border_a));
+                    bd_p.anti_alias = true;
+                    let stroke = Stroke {
+                        width: 1.0,
+                        line_cap: LineCap::Round,
+                        line_join: LineJoin::Round,
+                        ..Default::default()
+                    };
+                    pm.stroke_path(&pill, &bd_p, &stroke, Transform::identity(), None);
+                    *target = pixmap_to_image_buf(&pm);
                 }
+
+                let text_a = (0.96 * opacity * 255.0).round().clamp(16.0, 255.0) as u8;
+                let draw_style = TextRasterStyle {
+                    font_size: font_sz,
+                    bold: true,
+                    align: TextAlign::Center,
+                    color: MarkupColor::rgba(250, 252, 255, text_a),
+                    ..Default::default()
+                };
+                draw_centered_text_onto_canvas(
+                    target,
+                    (bounds.left + bounds.right) as f32 * 0.5,
+                    (bounds.top + bounds.bottom) as f32 * 0.5,
+                    bounds.width() as f32,
+                    bounds.height() as f32,
+                    resolved_text,
+                    &draw_style,
+                    0.0,
+                );
                 Some(bounds)
             }
             WatermarkMode::TiledTraceability => {
@@ -282,52 +338,76 @@ impl WatermarkRenderer {
     fn apply_tiled_traceability(target: &mut ImageBuf, text: &str, scale: f32, opacity: f32) {
         let w = target.width();
         let h = target.height();
-        let font_sz = (13.0 * scale).clamp(10.0, 36.0);
-        let cell = (font_sz / 7.5).clamp(1.2, 16.0);
-        let text_w = (text.chars().count() as f32 * cell * 6.0).max(48.0);
-        let step_x = (text_w * 1.45).max(140.0) as i32;
-        let step_y = (font_sz * 6.0).max(86.0) as i32;
-
-        // 先在空白透明蒙版上以纯白绘制斜向平铺字形，再逐像素按底图局部亮度决定黑/白极性混合
-        let Some(mut mask_pm) = Pixmap::new(w, h) else {
+        let font_sz = (13.5 * scale).clamp(11.0, 38.0);
+        let style = TextRasterStyle {
+            font_size: font_sz,
+            bold: true,
+            align: if text.contains('\n') {
+                TextAlign::Left
+            } else {
+                TextAlign::Center
+            },
+            color: MarkupColor::WHITE,
+            ..Default::default()
+        };
+        let Some((tile_w, tile_h, tile_alpha)) = rasterize_text_alpha_tile(text, &style, -24.0) else {
             return;
         };
+        let m = measure_text_layout(text, &style);
+        let step_x = (m.width * 1.45).max(140.0).round() as i32;
+        let step_y = (m.height + font_sz * 3.8).max(86.0).round() as i32;
+
+        // 将单瓦片斜向真字形铺满全局 Alpha 掩膜，再逐像素按底图亮度自适应黑/白极性混合
+        let mut mask = vec![0u8; (w as usize) * (h as usize)];
+        let wi = w as i32;
+        let hi = h as i32;
+        let twi = tile_w as i32;
+        let thi = tile_h as i32;
+
         let mut row_idx = 0i32;
-        let mut y = -(h as i32 / 2);
-        while y < (h as i32) + step_y {
+        let mut cy = -(hi / 4);
+        while cy < hi + step_y {
             let x_shift = if (row_idx & 1) == 0 { 0 } else { step_x / 2 };
-            let mut x = -(w as i32 / 2) + x_shift;
-            while x < (w as i32) + step_x {
-                let tf = Transform::from_rotate_at(-24.0, x as f32, y as f32);
-                draw_vector_text_line(
-                    &mut mask_pm,
-                    text,
-                    x as f32,
-                    y as f32,
-                    font_sz,
-                    MarkupColor::WHITE,
-                    tf,
-                );
-                x += step_x;
+            let mut cx = -(wi / 4) + x_shift;
+            while cx < wi + step_x {
+                let x0 = cx - twi / 2;
+                let y0 = cy - thi / 2;
+                for ty in 0..thi {
+                    let gy = y0 + ty;
+                    if gy < 0 || gy >= hi {
+                        continue;
+                    }
+                    let trow = (ty as usize) * (tile_w as usize);
+                    let mrow = (gy as usize) * (w as usize);
+                    for tx in 0..twi {
+                        let gx = x0 + tx;
+                        if gx < 0 || gx >= wi {
+                            continue;
+                        }
+                        let a = tile_alpha[trow + tx as usize];
+                        if a > mask[mrow + gx as usize] {
+                            mask[mrow + gx as usize] = a;
+                        }
+                    }
+                }
+                cx += step_x;
             }
-            y += step_y;
+            cy += step_y;
             row_idx += 1;
         }
 
         let mut bgra = target.convert_to(PixelFormat::Bgra8Straight);
-        let mdata = mask_pm.data();
         for py in 0..h {
             let drow = bgra.row_mut(py);
-            let moff_row = (py as usize) * (w as usize) * 4;
+            let mrow_off = (py as usize) * (w as usize);
             for px in 0..(w as usize) {
-                let cov = mdata[moff_row + px * 4 + 3];
+                let cov = mask[mrow_off + px];
                 if cov == 0 {
                     continue;
                 }
                 let eff_a = (cov as f32 / 255.0) * opacity;
                 let o = px * 4;
                 let luma = rgb_to_luma_u8(drow[o + 2], drow[o + 1], drow[o]);
-                // 逐像素极性自适应：亮背景压暗水印，暗背景压亮水印，保证双极性可溯源
                 let target_v: f32 = if luma >= 128 { 18.0 } else { 242.0 };
                 for c in 0..3 {
                     let base = drow[o + c] as f32;

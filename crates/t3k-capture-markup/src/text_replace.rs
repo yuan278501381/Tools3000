@@ -6,14 +6,13 @@
 //! 3. 新文字重绘布局（支持同行右侧原图顺延让位 `reflow_right_tail` 与编辑态焦框/光标测算）。
 
 use t3k_graphics::{ImageBuf, PixelFormat, RectF, RectI, rgb_to_luma_u8};
-use tiny_skia::Transform;
 
 use crate::inpaint::{
     InpaintSceneKind, analyze_inpaint_background, render_clean_plane_inpaint,
     render_fast_pyramid_telea,
 };
-use crate::rasterizer::{draw_vector_text_line, image_buf_to_pixmap, pixmap_to_image_buf};
-use crate::types::{MarkupColor, TextReplaceBgMode, TextReplaceFontClass};
+use crate::text_raster::{TextRasterStyle, draw_text_onto_canvas, measure_text_layout};
+use crate::types::{MarkupColor, TextAlign, TextReplaceBgMode, TextReplaceFontClass};
 
 /// 2D 线性渐变背景平面 `c(x, y) = c0 + cx * dx + cy * dy`。
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -343,11 +342,25 @@ impl TextReplaceEngine {
             }
         }
 
-        // 2. 重绘替换文字
+        // 2. 重绘替换文字（DirectWrite 真字体光栅化，完美支持中文/CJK/等宽/衬线/粗细）
         let draw_x = spec.source_rect.left as f32 + spec.offset_x;
         let draw_y = spec.source_rect.top as f32 + spec.offset_y;
-        let cell = (effective_size / 7.5).clamp(1.2, 24.0);
-        let new_text_w = (spec.new_text.chars().count() as f32 * cell * 6.0).ceil() as i32;
+        let font_family = match style.map(|s| s.font_class).unwrap_or(spec.font_class) {
+            TextReplaceFontClass::Monospace => "Cascadia Mono",
+            TextReplaceFontClass::Serif => "SimSun",
+            TextReplaceFontClass::UiSans => "Microsoft YaHei UI",
+        };
+        let font_weight = style.map(|s| s.font_weight).unwrap_or(spec.font_weight);
+        let text_style = TextRasterStyle {
+            font_family: font_family.to_string(),
+            font_size: effective_size,
+            bold: font_weight >= 600,
+            align: TextAlign::Left,
+            color: effective_color,
+            ..Default::default()
+        };
+        let measured = measure_text_layout(&spec.new_text, &text_style);
+        let new_text_w = measured.width.ceil() as i32;
 
         // 同行右侧原图顺延让位（当替换文案更长且右侧存在同行尾文字时平滑右移）
         if spec.reflow_right_tail && spec.right_tail_rect.is_valid() {
@@ -395,17 +408,18 @@ impl TextReplaceEngine {
             }
         }
 
-        if let Some(mut pixmap) = image_buf_to_pixmap(&bgra) {
-            draw_vector_text_line(
-                &mut pixmap,
-                &spec.new_text,
+        if !spec.new_text.is_empty() {
+            draw_text_onto_canvas(
+                &mut bgra,
                 draw_x,
                 draw_y,
-                effective_size,
-                effective_color,
-                Transform::identity(),
+                measured.width.max(spec.source_rect.width() as f32),
+                measured.height.max(spec.source_rect.height() as f32),
+                &spec.new_text,
+                &text_style,
+                0.0,
+                None,
             );
-            bgra = pixmap_to_image_buf(&pixmap);
         }
 
         *canvas = if canvas.format() == PixelFormat::Bgra8Straight {

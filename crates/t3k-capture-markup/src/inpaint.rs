@@ -939,23 +939,53 @@ pub fn apply_inpaint_element_to_canvas(
     let mut mask = ImageBuf::new_zeroed(rw, rh, PixelFormat::Gray8)?;
     let mut has_mask = false;
     if element.effect_freehand_mode && !element.pen_points.is_empty() {
-        let brush_r = (element.effect_brush_width.max(4) / 2).max(2);
+        let brush_r = (element.effect_brush_width.max(4) as f32 * 0.5).max(2.0);
+        let r_ceil = brush_r.ceil() as i32;
         let r2 = brush_r * brush_r;
-        for pt in &element.pen_points {
-            let (cx, cy) = (pt.x - rx0, pt.y - ry0);
-            let (y0, y1) = ((cy - brush_r).max(0), (cy + brush_r).min(rh as i32 - 1));
-            let (x0, x1) = ((cx - brush_r).max(0), (cx + brush_r).min(rw as i32 - 1));
-            if x0 > x1 || y0 > y1 { continue; }
-            for my in y0..=y1 {
+        let mut stamp_capsule = |ax: f32, ay: f32, bx: f32, by: f32| {
+            let min_x = (ax.min(bx).floor() as i32 - r_ceil).max(0);
+            let max_x = (ax.max(bx).ceil() as i32 + r_ceil).min(rw as i32 - 1);
+            let min_y = (ay.min(by).floor() as i32 - r_ceil).max(0);
+            let max_y = (ay.max(by).ceil() as i32 + r_ceil).min(rh as i32 - 1);
+            if min_x > max_x || min_y > max_y {
+                return;
+            }
+            let vx = bx - ax;
+            let vy = by - ay;
+            let len_sq = vx * vx + vy * vy;
+            for my in min_y..=max_y {
                 let mrow = mask.row_mut(my as u32);
-                let dy = my - cy;
-                for mx in x0..=x1 {
-                    let dx = mx - cx;
+                let py = my as f32;
+                for mx in min_x..=max_x {
+                    let px = mx as f32;
+                    let t = if len_sq > 1e-6 {
+                        (((px - ax) * vx + (py - ay) * vy) / len_sq).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    let dx = px - (ax + vx * t);
+                    let dy = py - (ay + vy * t);
                     if dx * dx + dy * dy <= r2 {
                         mrow[mx as usize] = 255;
                         has_mask = true;
                     }
                 }
+            }
+        };
+        if element.pen_points.len() == 1 {
+            let p = element.pen_points[0];
+            let (cx, cy) = ((p.x - rx0) as f32, (p.y - ry0) as f32);
+            stamp_capsule(cx, cy, cx, cy);
+        } else {
+            for w_pts in element.pen_points.windows(2) {
+                let a = w_pts[0];
+                let b = w_pts[1];
+                stamp_capsule(
+                    (a.x - rx0) as f32,
+                    (a.y - ry0) as f32,
+                    (b.x - rx0) as f32,
+                    (b.y - ry0) as f32,
+                );
             }
         }
     } else {
