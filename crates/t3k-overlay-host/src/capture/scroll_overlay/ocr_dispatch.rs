@@ -23,10 +23,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::PCWSTR;
 
-use crate::capture::collage_editor::export::compute_centered_markup_rect;
+use crate::capture::collage_editor::export::CaptureExportConfig;
 use crate::native_win::to_wide_null;
 
 use super::auto_scroll::query_work_area_for_rect;
+use super::standalone_edit::{
+    StandaloneEditSourceKind, build_standalone_edit_request, launch_standalone_edit,
+};
 
 pub const CLASS_SCROLL_OCR_DISPATCHER: &str = "Tools3000_ScrollOcrDispatcher";
 pub const WM_APP_SCROLL_OCR_READY: u32 = WM_APP + 0x73;
@@ -236,14 +239,21 @@ pub fn dispatch_scroll_ocr_async(img: ImageBuf) -> u64 {
     req_seq
 }
 
-/// 供外部安全进入直通二次标注（等比居中于目标显示器工作区，严禁越界或拉伸铺满全屏）。
+/// 供外部安全进入 1:1 长画布独立标注（彻底告别 `pin_id = 0` 破损路径）。
 #[allow(dead_code)]
 pub fn open_direct_annotate_from_scroll(img: ImageBuf, anchor_rect: RectI) {
     let work = query_work_area_for_rect(anchor_rect);
-    let rect = compute_centered_markup_rect(
-        img.width().max(1) as i32,
-        img.height().max(1) as i32,
+    let cfg = CaptureExportConfig::load_current();
+    let req = build_standalone_edit_request(
+        img,
+        None,
         work,
+        1,
+        StandaloneEditSourceKind::ScrollCapture,
+        cfg.format,
+        cfg.quality,
+        cfg.filename_template,
+        Some(cfg.save_dir),
     );
-    let _ = crate::capture::live_window::begin_modeless_pin_edit_live(0, rect, img);
+    let _ = launch_standalone_edit(req);
 }

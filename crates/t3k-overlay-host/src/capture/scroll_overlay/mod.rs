@@ -14,6 +14,7 @@ pub mod editor_overlay;
 pub mod frame;
 pub mod loupe;
 pub mod ocr_dispatch;
+pub mod standalone_edit;
 
 #[cfg(test)]
 mod tests;
@@ -42,15 +43,16 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::capture::collage_editor::export::{
-    compute_centered_markup_rect, encode_image_for_path, pick_save_file_native_comdlg,
-    resolve_save_path_with_extension,
+    CaptureExportConfig, compute_centered_markup_rect, emit_overlay_completion_toast,
+    encode_image_for_path_with_quality, filter_index_for_format, format_capture_export_filename,
+    normalize_capture_format, notify_clipboard_image_copied_if_png,
+    resolve_save_path_with_extension, save_dialog_filters_json, save_image_with_export_config,
 };
 use crate::dcomp_presenter::DCompPresenter;
 use crate::ipc_client::OverlayIpcClient;
 use crate::native_win::{
     capture_virtual_screen_bgra, compute_effective_ui_scale_for_point, crop_image_buf,
-    destroy_native_window, hide_native_window, load_sandbox_config, now_epoch_ms,
-    resolve_capture_save_dir, write_image_to_clipboard_dib,
+    destroy_native_window, hide_native_window, now_epoch_ms, write_image_to_clipboard_dib,
 };
 use crate::overlay_i18n::OverlayI18n;
 use crate::render::d2d::SharedGraphics;
@@ -74,6 +76,15 @@ pub use self::ocr_dispatch::{
     CLASS_SCROLL_OCR_DISPATCHER, WM_APP_SCROLL_OCR_READY, allocate_scroll_ocr_request_seq,
     consume_pending_scroll_ocr_on_ui_thread, current_scroll_ocr_request_seq,
     dispatch_scroll_ocr_async, open_direct_annotate_from_scroll, should_accept_scroll_ocr_result,
+};
+#[cfg(test)]
+pub use self::standalone_edit::clear_standalone_edit_launcher_for_test;
+#[allow(unused_imports)]
+pub use self::standalone_edit::{
+    StandaloneEditDispatchOutcome, StandaloneEditLaunchRequest, StandaloneEditLauncherFn,
+    StandaloneEditSourceKind, build_standalone_edit_request, has_pending_standalone_edit_request,
+    launch_standalone_edit, register_standalone_edit_launcher, should_prefer_long_canvas_for_image,
+    take_pending_standalone_edit_request,
 };
 
 pub const CLASS_SCROLL_OVERLAY: &str = "Tools3000_ScrollCaptureOverlay";
@@ -234,6 +245,7 @@ pub struct ScrollCaptureOverlay {
     pub show_editor_on_finish: bool,
     pub configured_save_dir: Option<PathBuf>,
     pub configured_image_format: String,
+    pub export_config: CaptureExportConfig,
     pub pin_auto_fit: bool,
     pub poll_timer_active: bool,
     pub finish_requested: bool,
@@ -343,6 +355,7 @@ impl Default for ScrollCaptureOverlay {
             show_editor_on_finish: false,
             configured_save_dir: None,
             configured_image_format: "png".to_string(),
+            export_config: CaptureExportConfig::default(),
             pin_auto_fit: true,
             poll_timer_active: false,
             finish_requested: false,
@@ -578,32 +591,13 @@ impl ScrollCaptureOverlay {
 
     pub fn open(&mut self, frame_rect: RectI, mode: ScrollOverlayMode) {
         self.generation_token = self.generation_token.wrapping_add(1);
-        let cfg = load_sandbox_config();
-        let cap_cfg = cfg.get("capture");
-        let auto_start = cap_cfg
-            .and_then(|c| c.get("scrollAutoStart"))
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        self.show_editor_on_finish = cap_cfg
-            .and_then(|c| c.get("scrollShowEditorOnFinish"))
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        self.configured_save_dir = cap_cfg
-            .and_then(|c| c.get("saveDirectory").or_else(|| c.get("savePath")))
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(PathBuf::from);
-        self.configured_image_format = cap_cfg
-            .and_then(|c| c.get("imageFormat").or_else(|| c.get("defaultFormat")))
-            .and_then(|v| v.as_str())
-            .map(|s| s.trim().to_ascii_lowercase())
-            .filter(|s| matches!(s.as_str(), "png" | "jpg" | "jpeg" | "webp"))
-            .unwrap_or_else(|| "png".to_string());
-        self.pin_auto_fit = cap_cfg
-            .and_then(|c| c.get("pinAutoFit"))
-            .and_then(|v| v.as_bool())
-            .unwrap_or(true);
+        let exp_cfg = CaptureExportConfig::load_current();
+        let auto_start = exp_cfg.scroll_auto_start;
+        self.show_editor_on_finish = exp_cfg.scroll_show_editor_on_finish;
+        self.configured_save_dir = Some(exp_cfg.save_dir.clone());
+        self.configured_image_format = exp_cfg.format.clone();
+        self.pin_auto_fit = exp_cfg.pin_auto_fit;
+        self.export_config = exp_cfg;
 
         let center_pt = (
             (frame_rect.left + frame_rect.right) / 2,
@@ -738,6 +732,14 @@ impl ScrollCaptureOverlay {
                     self.stitched_frames = self.vertical_session.segment_count();
                     self.stitched_revision = self.stitched_revision.wrapping_add(1);
                     self.resync_tracking_active = self.vertical_session.resync_active();
+                    // 向上越顶反向扩图时同步平移无损裁切标尺，确保裁切线稳固锚定原内容行
+                    if outcome.prepended_rows > 0 && self.crop_modified {
+                        let shift = outcome.prepended_rows as i32;
+                        self.crop.top_row = self.crop.top_row.saturating_add(shift);
+                        if self.crop.bottom_row > 0 {
+                            self.crop.bottom_row = self.crop.bottom_row.saturating_add(shift);
+                        }
+                    }
                     if outcome.resync_recovered {
                         self.seam_warning_curr_frame = None;
                         self.resync_alert_until_ms = 0;
@@ -1448,21 +1450,15 @@ impl ScrollCaptureOverlay {
         Some(cropped.convert_to(PixelFormat::Bgra8Straight))
     }
 
-    fn write_image_with_configured_format(
-        img: &ImageBuf,
-        save_dir: &PathBuf,
-        fmt: &str,
-    ) -> Option<PathBuf> {
-        let _ = std::fs::create_dir_all(save_dir);
-        let ext = match fmt {
-            "jpg" | "jpeg" => "jpg",
-            "webp" => "webp",
-            _ => "png",
-        };
-        let path = save_dir.join(format!("Tools3000_Scroll_{}.{ext}", now_epoch_ms()));
-        let bytes = encode_image_for_path(img, &path).ok()?;
-        t3k_system::fs_atomic::atomic_write_bytes(&path, &bytes, false).ok()?;
-        Some(path)
+    fn effective_export_config(&self) -> CaptureExportConfig {
+        let mut cfg = self.export_config.clone();
+        if let Some(ref dir) = self.configured_save_dir {
+            cfg.save_dir = dir.clone();
+        }
+        if !self.configured_image_format.trim().is_empty() {
+            cfg.format = normalize_capture_format(&self.configured_image_format);
+        }
+        cfg
     }
 
     pub fn finish_and_save(&mut self) {
@@ -1481,60 +1477,97 @@ impl ScrollCaptureOverlay {
         let full_img_opt = self.full_stitched_image();
         let img_opt = self.cropped_stitched_image();
         let crop_snapshot = self.crop;
+        let crop_modified = self.crop_modified;
         let frame_rect = self.capture_frame_rect;
         let frames = self.stitched_frames.max(1);
         let show_editor = self.show_editor_on_finish;
-        let img_fmt = self.configured_image_format.clone();
         let pin_auto_fit = self.pin_auto_fit;
-        let save_dir = self
-            .configured_save_dir
-            .clone()
-            .unwrap_or_else(resolve_capture_save_dir);
+        let exp_cfg = self.effective_export_config();
+        let save_dir = exp_cfg.save_dir.clone();
 
         match action {
             ScrollFinishAction::Confirm => {
                 if show_editor && let Some(full_img) = full_img_opt {
-                    // 彻底修复：scrollShowEditorOnFinish 进入长图精修工作台，绝不误跳拼图编辑器！
+                    // scrollShowEditorOnFinish 开启时进入长图精修工作台，绝不误跳拼图编辑器
                     self.close();
                     if let Ok(mut ed) = ScrollCaptureEditorWindow::global().lock() {
                         ed.open(full_img, crop_snapshot, frames, frame_rect, Some(save_dir));
                     }
                     return;
                 }
+                self.close();
                 if let Some(img) = img_opt {
-                    let saved = Self::write_image_with_configured_format(&img, &save_dir, &img_fmt);
-                    let copied = write_image_to_clipboard_dib(&img);
+                    let saved = if exp_cfg.save_to_file {
+                        save_image_with_export_config(&img, &exp_cfg, "Tools3000_Scroll").ok()
+                    } else {
+                        None
+                    };
+                    let copied = if exp_cfg.copy_to_clipboard {
+                        write_image_to_clipboard_dib(&img)
+                    } else {
+                        false
+                    };
+                    let _ = notify_clipboard_image_copied_if_png(
+                        saved.as_deref(),
+                        copied,
+                        "Tools3000.exe",
+                    );
+                    let i18n = OverlayI18n::global();
+                    let toast_msg = match (saved.is_some(), copied) {
+                        (true, true) => i18n.tr(
+                            "长截图已保存并复制到剪贴板",
+                            "Scroll capture saved and copied to clipboard",
+                        ),
+                        (true, false) => i18n.tr("长截图已保存", "Scroll capture saved"),
+                        (false, true) => i18n.tr(
+                            "长截图已复制到剪贴板",
+                            "Scroll capture copied to clipboard",
+                        ),
+                        (false, false) => i18n.tr("长截图已完成", "Scroll capture completed"),
+                    };
+                    emit_overlay_completion_toast(&toast_msg, frame_rect);
                     t3k_logging::t3k_info!(
-                        "[ScrollCapture] 长截图完成: frames={}, copied={}, fmt={}, file={}",
+                        "[ScrollCapture] 长截图完成: frames={}, copied={}, fmt={}, quality={}, file={}",
                         frames,
                         copied,
-                        img_fmt,
+                        exp_cfg.format,
+                        exp_cfg.quality,
                         saved
                             .as_ref()
                             .map(|p| p.display().to_string())
                             .unwrap_or_default()
                     );
                 }
-                self.close();
             }
             ScrollFinishAction::Copy => {
-                if let Some(ref img) = img_opt {
-                    let _ = write_image_to_clipboard_dib(img);
-                }
                 self.close();
+                if let Some(ref img) = img_opt
+                    && write_image_to_clipboard_dib(img)
+                {
+                    let msg = OverlayI18n::global().tr(
+                        "长截图已复制到剪贴板",
+                        "Scroll capture copied to clipboard",
+                    );
+                    emit_overlay_completion_toast(&msg, frame_rect);
+                }
             }
             ScrollFinishAction::SaveAs => {
                 if let Some(img) = img_opt {
-                    let ext = match img_fmt.as_str() {
-                        "jpg" | "jpeg" => "jpg",
-                        "webp" => "webp",
-                        _ => "png",
-                    };
-                    let def_name = format!("Tools3000_Scroll_{}.{ext}", now_epoch_ms());
+                    let ext = normalize_capture_format(&exp_cfg.format);
+                    let def_name = format_capture_export_filename(
+                        &exp_cfg.save_as_filename_template,
+                        "Tools3000_Scroll",
+                        &ext,
+                        img.width(),
+                        img.height(),
+                        None,
+                    );
+                    let init_filter_idx = filter_index_for_format(&ext);
+                    let quality = exp_cfg.quality;
                     let client = OverlayIpcClient::global();
+                    self.close();
                     if client.has_pipe_session() && !cfg!(test) {
                         let dir_str = save_dir.display().to_string();
-                        self.close();
                         let _ = client.delegate_to_worker(
                             "shell-dialog",
                             "saveFile",
@@ -1543,11 +1576,8 @@ impl ScrollCaptureOverlay {
                                 "defaultFileName": def_name,
                                 "defaultExtension": ext,
                                 "initialDirectory": dir_str,
-                                "filters": [
-                                    { "label": "PNG (*.png)", "pattern": "*.png" },
-                                    { "label": "JPEG (*.jpg)", "pattern": "*.jpg" },
-                                    { "label": "WebP (*.webp)", "pattern": "*.webp" }
-                                ]
+                                "initialFilterIndex": init_filter_idx,
+                                "filters": save_dialog_filters_json()
                             }),
                             move |resp| {
                                 let accepted = resp
@@ -1557,36 +1587,36 @@ impl ScrollCaptureOverlay {
                                 let filter_idx = resp
                                     .get("selectedFilterIndex")
                                     .and_then(|v| v.as_u64())
-                                    .unwrap_or(1) as u32;
+                                    .unwrap_or(u64::from(init_filter_idx)) as u32;
                                 if accepted
                                     && let Some(path_str) =
                                         resp.get("selectedPath").and_then(|v| v.as_str())
                                     && !path_str.trim().is_empty()
                                 {
-                                    let target = resolve_save_path_with_extension(path_str, filter_idx);
-                                    if let Ok(bytes) = encode_image_for_path(&img, &target) {
-                                        let _ = t3k_system::fs_atomic::atomic_write_bytes(
-                                            &target, &bytes, false,
-                                        );
+                                    let target =
+                                        resolve_save_path_with_extension(path_str, filter_idx);
+                                    if let Ok(bytes) = encode_image_for_path_with_quality(
+                                        &img, &target, quality,
+                                    ) && t3k_system::fs_atomic::atomic_write_bytes(
+                                        &target, &bytes, false,
+                                    )
+                                    .is_ok()
+                                    {
+                                        let msg = OverlayI18n::global()
+                                            .tr("长截图已保存", "Scroll capture saved");
+                                        emit_overlay_completion_toast(&msg, frame_rect);
                                     }
                                 }
                             },
                         );
                         return;
                     }
-                    let owner = self.control_bar_hwnd_raw;
-                    self.close();
-                    if !cfg!(test) {
-                        let title = OverlayI18n::global().tr("另存为长截图", "Save Scroll Capture As");
-                        if let Some((target, _)) =
-                            pick_save_file_native_comdlg(owner, &save_dir, &def_name, &title)
-                            && let Ok(bytes) = encode_image_for_path(&img, &target)
-                        {
-                            let _ = t3k_system::fs_atomic::atomic_write_bytes(&target, &bytes, false);
-                        }
-                        return;
+                    // 无 P4 管道或测试期：严禁调用进程内 comdlg32，按配置模板与格式安全落盘并弹 Toast
+                    if save_image_with_export_config(&img, &exp_cfg, "Tools3000_Scroll").is_ok() {
+                        let msg =
+                            OverlayI18n::global().tr("长截图已保存", "Scroll capture saved");
+                        emit_overlay_completion_toast(&msg, frame_rect);
                     }
-                    let _ = Self::write_image_with_configured_format(&img, &save_dir, &img_fmt);
                     return;
                 }
                 self.close();
@@ -1613,12 +1643,28 @@ impl ScrollCaptureOverlay {
                 }
             }
             ScrollFinishAction::Annotate => {
-                // 保留完整未裁切原图与无损裁切区间进入长图精修工作台（工作台内可无损微调裁切或一键安全进入二次标注）
+                // 1:1 对齐 main:ScreenCapture.cpp:732-758：一步打包完整 1:1 原图 + 无损裁切区间直通 1:1 长画布标注，
+                // 不再先跳无标注纯裁剪窗，更绝不掉入 pin_id = 0 破损路径！
                 self.close();
-                if let Some(full_img) = full_img_opt
-                    && let Ok(mut ed) = ScrollCaptureEditorWindow::global().lock()
-                {
-                    ed.open(full_img, crop_snapshot, frames, frame_rect, Some(save_dir));
+                if let Some(full_img) = full_img_opt {
+                    let work = query_work_area_for_rect(frame_rect);
+                    let initial_crop = if crop_modified {
+                        Some(crop_snapshot)
+                    } else {
+                        None
+                    };
+                    let req = build_standalone_edit_request(
+                        full_img,
+                        initial_crop,
+                        work,
+                        frames,
+                        StandaloneEditSourceKind::ScrollCapture,
+                        exp_cfg.format,
+                        exp_cfg.quality,
+                        exp_cfg.filename_template,
+                        Some(save_dir),
+                    );
+                    let _ = launch_standalone_edit(req);
                 }
             }
             ScrollFinishAction::Ocr => {

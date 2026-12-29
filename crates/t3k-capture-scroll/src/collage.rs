@@ -20,6 +20,63 @@ pub const MAX_COLLAGE_CANVAS_DIM: i32 = 12_000;
 pub const MAX_COLLAGE_CANVAS_PIXELS: i64 = 36 * 1024 * 1024;
 const ROTATE_TILE_BLOCK: u32 = 32;
 
+/// 拼图样式循环预设档位（单一事实源，1:1 对齐 `main:CollageEditorWindow.cpp:589-604`）。
+pub const COLLAGE_GAP_PRESETS: [i32; 5] = [0, 8, 12, 20, 32];
+pub const COLLAGE_PADDING_PRESETS: [i32; 5] = [0, 12, 20, 36, 48];
+pub const COLLAGE_CORNER_RADIUS_PRESETS: [i32; 4] = [0, 8, 12, 20];
+
+/// 深色画布背景单一真源 RGB（对齐 `main:CollageEditorWindow.cpp:802` `rgb(26, 30, 38)`）。
+#[inline]
+pub const fn collage_dark_bg_rgb() -> [u8; 3] {
+    [26, 30, 38]
+}
+
+/// 拼图 3 款渐变背景唯一真源 RGB 起止色（对齐 `main:CollageEditorWindow.cpp:808-820`）。
+///
+/// 梯度方向统一为画布左上角 `(0, 0)` 到右下角 `(W, H)` 的正交投影。
+#[inline]
+pub const fn collage_gradient_stops_rgb(bg: CollageBackgroundStyle) -> Option<([u8; 3], [u8; 3])> {
+    match bg {
+        CollageBackgroundStyle::GradientSky => Some(([224, 236, 255], [243, 232, 255])),
+        CollageBackgroundStyle::GradientSunset => Some(([255, 234, 224], [252, 224, 244])),
+        CollageBackgroundStyle::GradientEmerald => Some(([220, 252, 240], [224, 242, 254])),
+        _ => None,
+    }
+}
+
+/// 拼图背景色板圆点展示 RGB（单一真源，供工作台副栏色板复用）。
+#[inline]
+pub const fn collage_swatch_rgb(bg: CollageBackgroundStyle) -> [u8; 3] {
+    match bg {
+        CollageBackgroundStyle::White => [255, 255, 255],
+        CollageBackgroundStyle::Dark => collage_dark_bg_rgb(),
+        CollageBackgroundStyle::Transparent => [214, 222, 232],
+        CollageBackgroundStyle::GradientSky => [224, 236, 255],
+        CollageBackgroundStyle::GradientSunset => [255, 234, 224],
+        CollageBackgroundStyle::GradientEmerald => [220, 252, 240],
+    }
+}
+
+/// 计算对角线线性渐变在 `(x, y)` 处的插值因子（与 Direct2D `LinearGradientBrush((0,0)->(W,H))` 精确一致）。
+#[inline]
+pub fn collage_diagonal_gradient_t(x: u32, y: u32, w: u32, h: u32) -> f32 {
+    let dx = w.saturating_sub(1).max(1) as f32;
+    let dy = h.saturating_sub(1).max(1) as f32;
+    let denom = dx * dx + dy * dy;
+    (((x as f32) * dx + (y as f32) * dy) / denom).clamp(0.0, 1.0)
+}
+
+/// 循环步进样式预设档位（找到第一个大于当前值的预设，否则回绕至首档）。
+#[inline]
+pub fn cycle_collage_preset(current: i32, presets: &[i32]) -> i32 {
+    for &v in presets {
+        if v > current {
+            return v;
+        }
+    }
+    presets.first().copied().unwrap_or(current)
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CollageLayoutMode {
@@ -503,7 +560,8 @@ impl CollageLayoutEngine {
                 continue;
             };
 
-            let rad = (opts.corner_radius_px as u32).min(dw.min(dh) / 2);
+            let rad = ((opts.corner_radius_px as f64 * layout.down_scale).round() as u32)
+                .min(dw.min(dh) / 2);
             let mask = build_rounded_rect_mask(dw, dh, rad as f32);
 
             if opts.drop_shadow && opts.background != CollageBackgroundStyle::Transparent {
@@ -557,21 +615,20 @@ impl CollageLayoutEngine {
 fn fill_background(canvas: &mut ImageBuf, bg: CollageBackgroundStyle) {
     let w = canvas.width();
     let h = canvas.height();
+    if let Some((rgb0, rgb1)) = collage_gradient_stops_rgb(bg) {
+        fill_diagonal_gradient_rgb(canvas, w, h, rgb0, rgb1);
+        return;
+    }
     match bg {
         CollageBackgroundStyle::Transparent => {
             canvas.as_bytes_mut().fill(0);
         }
         CollageBackgroundStyle::White => fill_solid(canvas, [255, 255, 255, 255]),
-        CollageBackgroundStyle::Dark => fill_solid(canvas, [28, 26, 24, 255]),
-        CollageBackgroundStyle::GradientSky => {
-            fill_diagonal_gradient(canvas, w, h, [250, 232, 210], [235, 214, 178])
+        CollageBackgroundStyle::Dark => {
+            let [r, g, b] = collage_dark_bg_rgb();
+            fill_solid(canvas, [b, g, r, 255]);
         }
-        CollageBackgroundStyle::GradientSunset => {
-            fill_diagonal_gradient(canvas, w, h, [224, 232, 252], [198, 214, 248])
-        }
-        CollageBackgroundStyle::GradientEmerald => {
-            fill_diagonal_gradient(canvas, w, h, [226, 246, 232], [202, 234, 212])
-        }
+        _ => {}
     }
 }
 
@@ -584,17 +641,30 @@ fn fill_solid(canvas: &mut ImageBuf, bgra: [u8; 4]) {
     }
 }
 
-fn fill_diagonal_gradient(canvas: &mut ImageBuf, w: u32, h: u32, start_bgr: [u8; 3], end_bgr: [u8; 3]) {
-    let denom = ((w + h).saturating_sub(2)).max(1) as f32;
+fn fill_diagonal_gradient_rgb(
+    canvas: &mut ImageBuf,
+    w: u32,
+    h: u32,
+    start_rgb: [u8; 3],
+    end_rgb: [u8; 3],
+) {
     for y in 0..h {
         let row = canvas.row_mut(y);
         for x in 0..w {
-            let t = ((x + y) as f32) / denom;
+            let t = collage_diagonal_gradient_t(x, y, w, h);
+            let r = (f32::from(start_rgb[0]) * (1.0 - t) + f32::from(end_rgb[0]) * t)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+            let g = (f32::from(start_rgb[1]) * (1.0 - t) + f32::from(end_rgb[1]) * t)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+            let b = (f32::from(start_rgb[2]) * (1.0 - t) + f32::from(end_rgb[2]) * t)
+                .round()
+                .clamp(0.0, 255.0) as u8;
             let off = (x as usize) * 4;
-            for c in 0..3 {
-                let v = f32::from(start_bgr[c]) * (1.0 - t) + f32::from(end_bgr[c]) * t;
-                row[off + c] = v.round().clamp(0.0, 255.0) as u8;
-            }
+            row[off] = b;
+            row[off + 1] = g;
+            row[off + 2] = r;
             row[off + 3] = 255;
         }
     }
@@ -815,5 +885,65 @@ mod tests {
         assert!(snapped.snapped_y);
         assert!((snapped.y - 20.0).abs() < 1e-3);
         assert!(!snapped.guides.is_empty());
+    }
+
+    #[test]
+    fn collage_color_ssot_and_preset_steps_match_authoritative_main() {
+        assert_eq!(COLLAGE_GAP_PRESETS, [0, 8, 12, 20, 32]);
+        assert_eq!(COLLAGE_PADDING_PRESETS, [0, 12, 20, 36, 48]);
+        assert_eq!(COLLAGE_CORNER_RADIUS_PRESETS, [0, 8, 12, 20]);
+        assert_eq!(cycle_collage_preset(36, &COLLAGE_PADDING_PRESETS), 48);
+        assert_eq!(cycle_collage_preset(48, &COLLAGE_PADDING_PRESETS), 0);
+        assert_eq!(cycle_collage_preset(12, &COLLAGE_GAP_PRESETS), 20);
+        assert_eq!(cycle_collage_preset(12, &COLLAGE_CORNER_RADIUS_PRESETS), 20);
+        assert_eq!(collage_dark_bg_rgb(), [26, 30, 38]);
+
+        let tile = CollageTileItem::new(
+            ImageBuf::filled_bgra(16, 16, PixelFormat::Bgra8Straight, [0, 0, 0, 255]).unwrap(),
+        );
+        // Dark 画布四角必须严格等于 SSOT [26, 30, 38] RGB
+        let dark_out = CollageLayoutEngine::compose_collage(
+            std::slice::from_ref(&tile),
+            CollageStyleOptions {
+                padding_px: 48,
+                gap_px: 0,
+                corner_radius_px: 0,
+                drop_shadow: false,
+                background: CollageBackgroundStyle::Dark,
+                ..Default::default()
+            },
+        )
+        .expect("dark compose");
+        assert_eq!(dark_out.width(), 16 + 48 * 2);
+        assert_eq!(dark_out.height(), 16 + 48 * 2);
+        let px = &dark_out.row(0)[0..4];
+        assert_eq!([px[2], px[1], px[0]], collage_dark_bg_rgb());
+
+        // 三款渐变背景左上角/右下角像素必须严格对齐 SSOT 起止 RGB
+        for bg in [
+            CollageBackgroundStyle::GradientSky,
+            CollageBackgroundStyle::GradientSunset,
+            CollageBackgroundStyle::GradientEmerald,
+        ] {
+            let composed = CollageLayoutEngine::compose_collage(
+                std::slice::from_ref(&tile),
+                CollageStyleOptions {
+                    padding_px: 20,
+                    gap_px: 0,
+                    corner_radius_px: 0,
+                    drop_shadow: false,
+                    background: bg,
+                    ..Default::default()
+                },
+            )
+            .expect("gradient compose");
+            let (rgb0, rgb1) = collage_gradient_stops_rgb(bg).expect("gradient stops");
+            let tl = &composed.row(0)[0..4];
+            assert_eq!([tl[2], tl[1], tl[0]], rgb0);
+            let w = composed.width() as usize;
+            let h = composed.height();
+            let br = &composed.row(h - 1)[(w - 1) * 4..w * 4];
+            assert_eq!([br[2], br[1], br[0]], rgb1);
+        }
     }
 }

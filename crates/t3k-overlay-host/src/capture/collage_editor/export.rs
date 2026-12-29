@@ -1,16 +1,22 @@
-//! `collage_editor/export` — 拼图对齐合成、多屏安全视口、多格式编码 (`PNG/JPG/WebP`)、
-//! `CF_HDROP` 多图剪贴板导入与动态 `comdlg32.dll` `GetSaveFileNameW` 另存为。
+//! `collage_editor/export` — 拼图颜色/合成 SSOT 转发、统一导出配置、命名模板、
+//! 多格式编码 (`PNG/JPG/WebP/BMP` + 质量参数)、完成 Toast 与 `CF_HDROP` 多图剪贴板导入。
 
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::path::{Path, PathBuf};
-use std::ptr::{null, null_mut};
+use std::ptr::null;
+use std::sync::{Mutex, OnceLock};
 
-use t3k_capture_scroll::{
-    CollageBackgroundStyle, CollageLayoutEngine, CollageStyleOptions, CollageTileItem,
-    resize_image_high_quality,
+use serde_json::{Value, json};
+use t3k_capture_grab::{
+    CaptureFilenameTemplate, DEFAULT_CAPTURE_FILENAME_TEMPLATE, FilenameLocalTime,
+    FilenameTemplateContext,
 };
-use t3k_graphics::{ImageBuf, PixelFormat, RectI, gaussian_blur_separable};
+pub use t3k_capture_scroll::{
+    CollageLayoutEngine, CollageStyleOptions, CollageTileItem, collage_dark_bg_rgb,
+    collage_gradient_stops_rgb,
+};
+use t3k_graphics::{ImageBuf, PixelFormat, RectI};
 use windows::Win32::Foundation::{HGLOBAL, HWND, RECT};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect, MonitorFromWindow,
@@ -20,20 +26,25 @@ use windows::Win32::Graphics::Imaging::{
     GUID_WICPixelFormat24bppBGR, GUID_WICPixelFormat32bppBGRA, IWICImagingFactory,
     WICBitmapEncoderNoCache,
 };
-use windows::Win32::System::Com::StructuredStorage::CreateStreamOnHGlobal;
+use windows::Win32::System::Com::StructuredStorage::{CreateStreamOnHGlobal, PROPBAG2};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
     CoUninitialize, IStream, STATFLAG_NONAME, STATSTG, STREAM_SEEK_SET,
 };
 use windows::Win32::System::DataExchange::{
-    CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
+    CloseClipboard, GetClipboardData, GetClipboardSequenceNumber, IsClipboardFormatAvailable,
+    OpenClipboard,
 };
-use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+use windows::Win32::System::SystemInformation::GetLocalTime;
+use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::IsWindow;
-use windows::core::{GUID, s, w};
+use windows::core::{GUID, PWSTR};
 
-use crate::native_win::query_primary_work_area;
+use crate::ipc_client::OverlayIpcClient;
+use crate::native_win::{
+    load_sandbox_config, query_primary_work_area, resolve_capture_save_dir, to_wide_null,
+};
 
 use super::decode_image_file_wic;
 
@@ -42,21 +53,358 @@ const CF_HDROP_FMT: u32 = 15;
 /// Windows WIC WebP 容器 GUID (`E094B0E2-67F2-45B3-B0EA-115337CA7CF3`)。
 const GUID_CONTAINER_FORMAT_WEBP: GUID = GUID::from_u128(0xe094_b0e2_67f2_45b3_b0ea_1153_37ca_7cf3);
 
-/// 拼图 3 款渐变背景唯一真源 RGB 起止色（严格对齐实时预览与 `main:CollageEditorWindow.cpp:808-820`）。
-///
-/// 梯度方向统一为画布左上角 `(0, 0)` 到右下角 `(W, H)` 的线性对角投影。
-pub const fn collage_gradient_stops_rgb(bg: CollageBackgroundStyle) -> Option<([u8; 3], [u8; 3])> {
-    match bg {
-        CollageBackgroundStyle::GradientSky => Some(([224, 236, 255], [243, 232, 255])),
-        CollageBackgroundStyle::GradientSunset => Some(([255, 234, 224], [252, 224, 244])),
-        CollageBackgroundStyle::GradientEmerald => Some(([220, 252, 240], [224, 242, 254])),
-        _ => None,
+/// 长截图 / 拼图工作台 / 多区拼图捕获统一导出配置（1:1 对齐 `main:ScreenCapture.cpp:96-112`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CaptureExportConfig {
+    /// 真实配置键 `/capture/format`（回退 `imageFormat`/`defaultFormat`），规范为 `png`/`jpg`/`webp`/`bmp`。
+    pub format: String,
+    /// 真实配置键 `/capture/quality`（1..=100，默认 90）。
+    pub quality: u8,
+    /// 真实配置键 `/capture/filenameTemplate`（默认 `Tools3000_{datetime}`）。
+    pub filename_template: String,
+    /// 另存为模板 `/capture/saveAsFilenameTemplate`（空时回退 `filename_template`）。
+    pub save_as_filename_template: String,
+    /// 保存目录 `/capture/saveDirectory`（回退 `/capture/savePath` -> 系统截图目录）。
+    pub save_dir: PathBuf,
+    /// 自动落盘开关 `/capture/saveToFile`（默认 `true`）。
+    pub save_to_file: bool,
+    /// 自动复制剪贴板开关 `/capture/copyToClipboard`（默认 `true`）。
+    pub copy_to_clipboard: bool,
+    /// 无损矢量 Sidecar 开关 `/capture/keepEditableLayers`（默认 `true`）。
+    pub keep_editable_layers: bool,
+    /// 贴图自适应屏幕缩放 `/capture/pinAutoFit`（默认 `true`）。
+    pub pin_auto_fit: bool,
+    /// 长截图是否进入自动滚动 `/capture/scrollAutoStart`（默认 `false`）。
+    pub scroll_auto_start: bool,
+    /// 长截图确认后是否进精修窗 `/capture/scrollShowEditorOnFinish`（默认 `false`）。
+    pub scroll_show_editor_on_finish: bool,
+}
+
+impl Default for CaptureExportConfig {
+    fn default() -> Self {
+        Self {
+            format: "png".to_string(),
+            quality: 90,
+            filename_template: DEFAULT_CAPTURE_FILENAME_TEMPLATE.to_string(),
+            save_as_filename_template: DEFAULT_CAPTURE_FILENAME_TEMPLATE.to_string(),
+            save_dir: resolve_capture_save_dir(),
+            save_to_file: true,
+            copy_to_clipboard: true,
+            keep_editable_layers: true,
+            pin_auto_fit: true,
+            scroll_auto_start: false,
+            scroll_show_editor_on_finish: false,
+        }
     }
 }
 
-/// 深色画布唯一真源 RGB（对齐 `main:CollageEditorWindow.cpp:802` `rgb(26, 30, 38)`）。
-pub const fn collage_dark_bg_rgb() -> [u8; 3] {
-    [26, 30, 38]
+/// 规范化配置图像格式字符串（支持 `png`/`jpg`/`jpeg`/`webp`/`bmp`，未知值安全回退 `png`）。
+pub fn normalize_capture_format(raw: &str) -> String {
+    match raw.trim().trim_start_matches('.').to_ascii_lowercase().as_str() {
+        "jpg" | "jpeg" => "jpg".to_string(),
+        "webp" => "webp".to_string(),
+        "bmp" => "bmp".to_string(),
+        _ => "png".to_string(),
+    }
+}
+
+impl CaptureExportConfig {
+    /// 从沙箱配置 JSON 根节点解析 `/capture/*` 全部导出参数（纯函数，支持离线单测）。
+    pub fn from_json(root: &Value) -> Self {
+        let cap = root.get("capture");
+        let raw_fmt = cap
+            .and_then(|c| {
+                c.get("format")
+                    .or_else(|| c.get("imageFormat"))
+                    .or_else(|| c.get("defaultFormat"))
+            })
+            .and_then(Value::as_str)
+            .unwrap_or("png");
+        let format = normalize_capture_format(raw_fmt);
+
+        let quality = cap
+            .and_then(|c| c.get("quality"))
+            .and_then(|v| v.as_i64().or_else(|| v.as_u64().map(|u| u as i64)))
+            .map(|q| q.clamp(1, 100) as u8)
+            .unwrap_or(90);
+
+        let filename_template = cap
+            .and_then(|c| c.get("filenameTemplate"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(DEFAULT_CAPTURE_FILENAME_TEMPLATE)
+            .to_string();
+
+        let save_as_filename_template = cap
+            .and_then(|c| c.get("saveAsFilenameTemplate"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&filename_template)
+            .to_string();
+
+        let save_dir = cap
+            .and_then(|c| c.get("saveDirectory").or_else(|| c.get("savePath")))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(resolve_capture_save_dir);
+
+        let save_to_file = cap
+            .and_then(|c| c.get("saveToFile"))
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let copy_to_clipboard = cap
+            .and_then(|c| c.get("copyToClipboard"))
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let keep_editable_layers = cap
+            .and_then(|c| c.get("keepEditableLayers"))
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let pin_auto_fit = cap
+            .and_then(|c| c.get("pinAutoFit"))
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let scroll_auto_start = cap
+            .and_then(|c| c.get("scrollAutoStart"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let scroll_show_editor_on_finish = cap
+            .and_then(|c| c.get("scrollShowEditorOnFinish"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+
+        Self {
+            format,
+            quality,
+            filename_template,
+            save_as_filename_template,
+            save_dir,
+            save_to_file,
+            copy_to_clipboard,
+            keep_editable_layers,
+            pin_auto_fit,
+            scroll_auto_start,
+            scroll_show_editor_on_finish,
+        }
+    }
+
+    /// 加载当前运行期沙箱配置。
+    pub fn load_current() -> Self {
+        let cfg = load_sandbox_config();
+        Self::from_json(&cfg)
+    }
+}
+
+/// 读取当前 Windows 本地时间供 `CaptureFilenameTemplate` 使用。
+pub fn current_filename_local_time() -> FilenameLocalTime {
+    let st = unsafe { GetLocalTime() };
+    FilenameLocalTime {
+        year: i32::from(st.wYear),
+        month: u32::from(st.wMonth),
+        day: u32::from(st.wDay),
+        hour: u32::from(st.wHour),
+        minute: u32::from(st.wMinute),
+        second: u32::from(st.wSecond),
+    }
+}
+
+/// 按 `/capture/filenameTemplate` 与来源前缀格式化导出文件名（1:1 复刻 `CaptureFilenameTemplate` 语义）。
+pub fn format_capture_export_filename(
+    template: &str,
+    default_prefix: &str,
+    extension: &str,
+    width: u32,
+    height: u32,
+    local_time: Option<FilenameLocalTime>,
+) -> String {
+    let lt = local_time.unwrap_or_else(current_filename_local_time);
+    let ymd = (lt.year.max(0) as u32) * 10_000 + lt.month * 100 + lt.day;
+    let seq = CaptureFilenameTemplate::next_daily_sequence_number(ymd);
+    let eff_tmpl = if template.trim().is_empty() {
+        DEFAULT_CAPTURE_FILENAME_TEMPLATE
+    } else {
+        template.trim()
+    };
+    // 若用户保持默认模板 `Tools3000_{datetime}` 且来源有专属前缀（如 `Tools3000_Scroll` / `Tools3000_Collage`），
+    // 自动替换前缀部分以保留清晰来源辨识度；若用户自定义了模板则 100% 尊重用户模板。
+    let resolved_tmpl = if eff_tmpl == DEFAULT_CAPTURE_FILENAME_TEMPLATE
+        && !default_prefix.trim().is_empty()
+        && default_prefix != "Tools3000"
+    {
+        format!("{default_prefix}_{{datetime}}")
+    } else {
+        eff_tmpl.to_string()
+    };
+    let ctx = FilenameTemplateContext {
+        local_time: lt,
+        app_name: "Tools3000".to_string(),
+        window_title: String::new(),
+        sequence_number: seq,
+        default_prefix: default_prefix.to_string(),
+        width,
+        height,
+    };
+    CaptureFilenameTemplate::format_filename(&resolved_tmpl, &ctx, extension)
+}
+
+/// 在目标目录下防覆写顺延路径（同名存在时自动加 `_1` / `_2` ...）。
+pub fn resolve_non_colliding_path(dir: &Path, filename: &str) -> PathBuf {
+    let base = dir.join(filename);
+    if !base.exists() {
+        return base;
+    }
+    let stem = base
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Tools3000");
+    let ext = base
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("png");
+    for idx in 1..=999u32 {
+        let cand = dir.join(format!("{stem}_{idx}.{ext}"));
+        if !cand.exists() {
+            return cand;
+        }
+    }
+    base
+}
+
+/// 按统一配置（格式/质量/命名模板/保存目录）编码并原子写入磁盘。
+pub fn save_image_with_export_config(
+    img: &ImageBuf,
+    cfg: &CaptureExportConfig,
+    default_prefix: &str,
+) -> Result<PathBuf, String> {
+    let _ = std::fs::create_dir_all(&cfg.save_dir);
+    let ext = normalize_capture_format(&cfg.format);
+    let file_name = format_capture_export_filename(
+        &cfg.filename_template,
+        default_prefix,
+        &ext,
+        img.width(),
+        img.height(),
+        None,
+    );
+    let target = resolve_non_colliding_path(&cfg.save_dir, &file_name);
+    let bytes = encode_image_for_path_with_quality(img, &target, cfg.quality)?;
+    t3k_system::fs_atomic::atomic_write_bytes(&target, &bytes, false)
+        .map_err(|e| format!("atomic_write_bytes failed: {e}"))?;
+    Ok(target)
+}
+
+/// 4 档另存为对话框过滤器（严格对齐 P4 `shell-dialog` 协议，支持 PNG/JPEG/WebP/BMP）。
+pub fn save_dialog_filters_json() -> Value {
+    json!([
+        { "label": "PNG (*.png)", "pattern": "*.png" },
+        { "label": "JPEG (*.jpg)", "pattern": "*.jpg" },
+        { "label": "WebP (*.webp)", "pattern": "*.webp" },
+        { "label": "BMP (*.bmp)", "pattern": "*.bmp" }
+    ])
+}
+
+/// 格式字符串映射到 1-based 过滤器序号 (`png=1, jpg=2, webp=3, bmp=4`)。
+pub fn filter_index_for_format(fmt: &str) -> u32 {
+    match normalize_capture_format(fmt).as_str() {
+        "jpg" => 2,
+        "webp" => 3,
+        "bmp" => 4,
+        _ => 1,
+    }
+}
+
+/// 若路径缺少扩展名，按另存为过滤器序号自动补全 `.png` / `.jpg` / `.webp` / `.bmp`。
+pub fn resolve_save_path_with_extension(raw_path: &str, filter_index: u32) -> PathBuf {
+    let trimmed = raw_path.trim();
+    let mut path = PathBuf::from(trimmed);
+    let has_known_ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
+    if !has_known_ext {
+        let ext = match filter_index {
+            2 => "jpg",
+            3 => "webp",
+            4 => "bmp",
+            _ => "png",
+        };
+        let appended = format!("{trimmed}.{ext}");
+        path = PathBuf::from(appended);
+    }
+    path
+}
+
+fn last_test_toast_slot() -> &'static Mutex<Option<String>> {
+    static SLOT: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+    SLOT.get_or_init(|| Mutex::new(None))
+}
+
+/// 测试期取出最近一次全局完成 Toast 文案（便于断言覆盖）。
+#[cfg(test)]
+pub fn take_last_test_completion_toast() -> Option<String> {
+    last_test_toast_slot().lock().ok().and_then(|mut g| g.take())
+}
+
+/// 弹出全局清透毛玻璃完成 Toast（目标显示器工作区锚定，测试期记录文案不建 Win32 窗）。
+pub fn emit_overlay_completion_toast(msg: &str, anchor_rect: RectI) {
+    if msg.trim().is_empty() {
+        return;
+    }
+    if cfg!(test) {
+        if let Ok(mut g) = last_test_toast_slot().lock() {
+            *g = Some(msg.to_string());
+        }
+        return;
+    }
+    let work = query_work_area_for_hwnd_or_rect(0, anchor_rect);
+    if let Ok(mut toast) = crate::overlays::toast_and_queue::global_toast_overlay().lock() {
+        let _ = toast.show(msg, work);
+    }
+}
+
+/// 构造并发送 P1 剪贴板历史旁路直通事件 `capture.clipboardImageCopied`。
+///
+/// 防吞图铁律（对齐 `t3k-app/src/runtime_inbound/mod.rs:891-935`）：
+/// - 仅当 `copied == true` 且落盘文件为真实 `.png` 时发射带完整 `path`/`sourceApp`/`sequenceNumber` 的载荷；
+/// - 纯复制（无落盘）或非 PNG 格式（JPG/WebP/BMP）不发射该事件，放行 `WM_CLIPBOARDUPDATE` 自然入库。
+pub fn notify_clipboard_image_copied_if_png(
+    saved_path: Option<&Path>,
+    copied: bool,
+    source_app: &str,
+) -> bool {
+    if !copied {
+        return false;
+    }
+    let Some(path) = saved_path else {
+        return false;
+    };
+    let is_png = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("png"));
+    if !is_png {
+        return false;
+    }
+    let path_str = path.to_string_lossy();
+    if path_str.trim().is_empty() {
+        return false;
+    }
+    let client = OverlayIpcClient::global();
+    if !client.has_pipe_session() {
+        return false;
+    }
+    let clip_seq = unsafe { GetClipboardSequenceNumber() };
+    let payload = json!({
+        "path": path_str,
+        "sourceApp": if source_app.trim().is_empty() { "Tools3000.exe" } else { source_app },
+        "sequenceNumber": clip_seq,
+    });
+    client.notify_host("capture.clipboardImageCopied", payload)
 }
 
 /// 查询窗口或参考矩形所在的真实显示器工作区（副屏全链路兼容）。
@@ -135,278 +483,13 @@ pub fn compute_centered_markup_rect(img_w: i32, img_h: i32, work: RectI) -> Rect
     RectI::from_xywh(left, top, fit_w, fit_h)
 }
 
-/// 按与实时 Direct2D 预览 1:1 一致的背景色彩、对角线梯度方向、柔和投影与抗锯齿圆角合成最终拼图。
+/// 统一委托底层唯一事实源 `t3k_capture_scroll::CollageLayoutEngine::compose_collage`，
+/// 彻底消除预览与导出之间的颜色/渐变/圆角双源分裂。
 pub fn compose_collage_aligned(
     items: &[CollageTileItem],
     raw_opts: CollageStyleOptions,
 ) -> Option<ImageBuf> {
-    let opts = CollageLayoutEngine::clamp_options(raw_opts);
-    let layout = CollageLayoutEngine::compute_layout(items, opts);
-    if layout.canvas_width <= 0 || layout.canvas_height <= 0 {
-        return None;
-    }
-    let cw = layout.canvas_width as u32;
-    let ch = layout.canvas_height as u32;
-    let mut canvas = ImageBuf::new_zeroed(cw, ch, PixelFormat::Bgra8Straight)?;
-    fill_aligned_background(&mut canvas, opts.background);
-
-    let n = items.len().min(layout.tile_rects.len());
-    for i in 0..n {
-        let rc = layout.tile_rects[i];
-        let x0 = rc.left.clamp(0, layout.canvas_width);
-        let y0 = rc.top.clamp(0, layout.canvas_height);
-        let x1 = rc.right.clamp(x0, layout.canvas_width);
-        let y1 = rc.bottom.clamp(y0, layout.canvas_height);
-        let dw = (x1 - x0) as u32;
-        let dh = (y1 - y0) as u32;
-        if dw == 0 || dh == 0 {
-            continue;
-        }
-
-        let bgra = items[i].image.convert_to(PixelFormat::Bgra8Straight);
-        let Some(rotated) = CollageLayoutEngine::rotate_image_quarter(&bgra, items[i].rotation_quarter)
-        else {
-            continue;
-        };
-        let Some(tile) = resize_image_high_quality(&rotated, dw, dh) else {
-            continue;
-        };
-
-        let rad = ((opts.corner_radius_px as f64 * layout.down_scale).round() as u32)
-            .min(dw.min(dh) / 2);
-        let mask = build_aa_rounded_mask(dw, dh, rad as f32);
-
-        if opts.drop_shadow && opts.background != CollageBackgroundStyle::Transparent {
-            draw_aligned_drop_shadow(
-                &mut canvas,
-                x0 as u32,
-                y0 as u32,
-                dw,
-                dh,
-                mask.as_deref(),
-                opts.background == CollageBackgroundStyle::Dark,
-            );
-        }
-        blit_tile_with_alpha_mask(&mut canvas, &tile, mask.as_deref(), x0 as u32, y0 as u32);
-    }
-
-    Some(canvas)
-}
-
-/// 计算对角线线性渐变在 `(x, y)` 处的插值因子（与 Direct2D `LinearGradientBrush((0,0)->(W,H))` 精确一致）。
-#[inline]
-pub fn diagonal_gradient_t(x: u32, y: u32, w: u32, h: u32) -> f32 {
-    let dx = w.saturating_sub(1).max(1) as f32;
-    let dy = h.saturating_sub(1).max(1) as f32;
-    let denom = dx * dx + dy * dy;
-    (((x as f32) * dx + (y as f32) * dy) / denom).clamp(0.0, 1.0)
-}
-
-fn fill_aligned_background(canvas: &mut ImageBuf, bg: CollageBackgroundStyle) {
-    let w = canvas.width();
-    let h = canvas.height();
-    if let Some((rgb0, rgb1)) = collage_gradient_stops_rgb(bg) {
-        for y in 0..h {
-            let row = canvas.row_mut(y);
-            for x in 0..w {
-                let t = diagonal_gradient_t(x, y, w, h);
-                let r = (f32::from(rgb0[0]) * (1.0 - t) + f32::from(rgb1[0]) * t)
-                    .round()
-                    .clamp(0.0, 255.0) as u8;
-                let g = (f32::from(rgb0[1]) * (1.0 - t) + f32::from(rgb1[1]) * t)
-                    .round()
-                    .clamp(0.0, 255.0) as u8;
-                let b = (f32::from(rgb0[2]) * (1.0 - t) + f32::from(rgb1[2]) * t)
-                    .round()
-                    .clamp(0.0, 255.0) as u8;
-                let off = (x as usize) * 4;
-                row[off] = b;
-                row[off + 1] = g;
-                row[off + 2] = r;
-                row[off + 3] = 255;
-            }
-        }
-        return;
-    }
-    match bg {
-        CollageBackgroundStyle::Transparent => {
-            canvas.as_bytes_mut().fill(0);
-        }
-        CollageBackgroundStyle::White => fill_solid_bgra(canvas, [255, 255, 255, 255]),
-        CollageBackgroundStyle::Dark => {
-            let [r, g, b] = collage_dark_bg_rgb();
-            fill_solid_bgra(canvas, [b, g, r, 255]);
-        }
-        _ => {}
-    }
-}
-
-fn fill_solid_bgra(canvas: &mut ImageBuf, bgra: [u8; 4]) {
-    for y in 0..canvas.height() {
-        let row = canvas.row_mut(y);
-        for px in row.as_chunks_mut::<4>().0 {
-            *px = bgra;
-        }
-    }
-}
-
-/// 4x4 超采样抗锯齿圆角矩形 Alpha 掩膜（纯数学零外部依赖）。
-fn build_aa_rounded_mask(w: u32, h: u32, radius: f32) -> Option<Vec<u8>> {
-    if radius <= 0.5 || w == 0 || h == 0 {
-        return None;
-    }
-    let rad = radius.min((w as f32) * 0.5).min((h as f32) * 0.5);
-    let r_ceil = rad.ceil() as u32;
-    let mut mask = vec![255u8; (w as usize) * (h as usize)];
-    let wf = w as f32;
-    let hf = h as f32;
-    let r2 = rad * rad;
-
-    for y in 0..h {
-        let in_v_corner = y < r_ceil || y + r_ceil >= h;
-        if !in_v_corner {
-            continue;
-        }
-        let row_off = (y as usize) * (w as usize);
-        for x in 0..w {
-            let in_h_corner = x < r_ceil || x + r_ceil >= w;
-            if !in_h_corner {
-                continue;
-            }
-            let mut inside = 0u32;
-            for sy in 0..4 {
-                let py = (y as f32) + (sy as f32 + 0.5) * 0.25;
-                let dy = if py < rad {
-                    rad - py
-                } else if py > hf - rad {
-                    py - (hf - rad)
-                } else {
-                    0.0
-                };
-                for sx in 0..4 {
-                    let px = (x as f32) + (sx as f32 + 0.5) * 0.25;
-                    let dx = if px < rad {
-                        rad - px
-                    } else if px > wf - rad {
-                        px - (wf - rad)
-                    } else {
-                        0.0
-                    };
-                    if dx * dx + dy * dy <= r2 {
-                        inside += 1;
-                    }
-                }
-            }
-            mask[row_off + (x as usize)] = ((inside * 255 + 8) / 16) as u8;
-        }
-    }
-    Some(mask)
-}
-
-fn draw_aligned_drop_shadow(
-    canvas: &mut ImageBuf,
-    x0: u32,
-    y0: u32,
-    w: u32,
-    h: u32,
-    mask: Option<&[u8]>,
-    is_dark_bg: bool,
-) {
-    let pad = 12u32;
-    let offset_y = 4i32;
-    let sw = w + pad * 2;
-    let sh = h + pad * 2;
-    let Some(mut shadow_buf) = ImageBuf::new_zeroed(sw, sh, PixelFormat::Bgra8Straight) else {
-        return;
-    };
-    let peak_alpha = if is_dark_bg { 95u8 } else { 54u8 };
-    for y in 0..h {
-        let drow = shadow_buf.row_mut(y + pad);
-        let m_off = (y as usize) * (w as usize);
-        for x in 0..w {
-            let m = mask.map_or(255u8, |md| md[m_off + (x as usize)]);
-            let a = ((u16::from(m) * u16::from(peak_alpha)) / 255) as u8;
-            drow[((x + pad) as usize) * 4 + 3] = a;
-        }
-    }
-    let blurred = gaussian_blur_separable(&shadow_buf, 4.2, 4.2);
-
-    let cw = canvas.width() as i32;
-    let ch = canvas.height() as i32;
-    for sy in 0..sh {
-        let cy = (y0 as i32) - (pad as i32) + (sy as i32) + offset_y;
-        if cy < 0 || cy >= ch {
-            continue;
-        }
-        let srow = blurred.row(sy);
-        let drow = canvas.row_mut(cy as u32);
-        for sx in 0..sw {
-            let cx = (x0 as i32) - (pad as i32) + (sx as i32);
-            if cx < 0 || cx >= cw {
-                continue;
-            }
-            let sa = srow[(sx as usize) * 4 + 3];
-            if sa == 0 {
-                continue;
-            }
-            let a_f = f32::from(sa) / 255.0;
-            let inv = 1.0 - a_f;
-            let doff = (cx as usize) * 4;
-            for c in 0..3 {
-                drow[doff + c] = (f32::from(drow[doff + c]) * inv).round().clamp(0.0, 255.0) as u8;
-            }
-        }
-    }
-}
-
-fn blit_tile_with_alpha_mask(
-    canvas: &mut ImageBuf,
-    tile: &ImageBuf,
-    mask: Option<&[u8]>,
-    dst_x: u32,
-    dst_y: u32,
-) {
-    let tw = tile.width();
-    let th = tile.height();
-    let cw = canvas.width();
-    let ch = canvas.height();
-    for y in 0..th {
-        if dst_y + y >= ch {
-            break;
-        }
-        let srow = tile.row(y);
-        let drow = canvas.row_mut(dst_y + y);
-        let m_off = (y as usize) * (tw as usize);
-        for x in 0..tw {
-            if dst_x + x >= cw {
-                break;
-            }
-            let soff = (x as usize) * 4;
-            let doff = ((dst_x + x) as usize) * 4;
-            let ma = mask.map_or(255u8, |md| md[m_off + (x as usize)]);
-            if ma == 0 {
-                continue;
-            }
-            let src_a = ((u16::from(srow[soff + 3]) * u16::from(ma)) / 255) as u8;
-            if src_a == 255 {
-                drow[doff..doff + 3].copy_from_slice(&srow[soff..soff + 3]);
-                drow[doff + 3] = 255;
-            } else if src_a > 0 {
-                let sa = f32::from(src_a) / 255.0;
-                let da = f32::from(drow[doff + 3]) / 255.0;
-                let out_a = sa + da * (1.0 - sa);
-                if out_a > 1e-5 {
-                    for c in 0..3 {
-                        let blended = (f32::from(srow[soff + c]) * sa
-                            + f32::from(drow[doff + c]) * da * (1.0 - sa))
-                            / out_a;
-                        drow[doff + c] = blended.round().clamp(0.0, 255.0) as u8;
-                    }
-                }
-                drow[doff + 3] = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
-            }
-        }
-    }
+    CollageLayoutEngine::compose_collage(items, raw_opts)
 }
 
 /// 从系统剪贴板读取图片：优先批量解析 `CF_HDROP` 文件列表（受剩余容量上限保护），无文件时回退 `CF_DIB`。
@@ -479,39 +562,83 @@ fn read_clipboard_hdrop_paths() -> Vec<String> {
     paths
 }
 
-/// 若路径缺少扩展名，按另存为过滤器序号自动补全 `.png` / `.jpg` / `.webp`。
-pub fn resolve_save_path_with_extension(raw_path: &str, filter_index: u32) -> PathBuf {
-    let trimmed = raw_path.trim();
-    let mut path = PathBuf::from(trimmed);
-    let has_known_ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|s| !s.trim().is_empty())
-        .unwrap_or(false);
-    if !has_known_ext {
-        let ext = match filter_index {
-            2 => "jpg",
-            3 => "webp",
-            _ => "png",
-        };
-        let appended = format!("{trimmed}.{ext}");
-        path = PathBuf::from(appended);
-    }
-    path
+/// 根据目标扩展名（`.png` / `.jpg` / `.jpeg` / `.webp` / `.bmp`）以默认质量 90 编码图像。
+pub fn encode_image_for_path(img: &ImageBuf, path: &Path) -> Result<Vec<u8>, String> {
+    encode_image_for_path_with_quality(img, path, 90)
 }
 
-/// 根据目标扩展名（`.png` / `.jpg` / `.jpeg` / `.webp`）将 `ImageBuf` 编码为对应格式字节流。
-pub fn encode_image_for_path(img: &ImageBuf, path: &Path) -> Result<Vec<u8>, String> {
+/// 根据目标扩展名与质量参数 (`1..=100`) 编码图像（完整支持 PNG / JPEG / WebP / BMP）。
+pub fn encode_image_for_path_with_quality(
+    img: &ImageBuf,
+    path: &Path,
+    quality: u8,
+) -> Result<Vec<u8>, String> {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
         .unwrap_or("png")
         .to_ascii_lowercase();
+    let q = quality.clamp(1, 100);
     match ext.as_str() {
-        "jpg" | "jpeg" => encode_image_wic_jpeg(img),
-        "webp" => encode_image_wic_webp(img).or_else(|_| encode_image_vp8l_fallback(img)),
+        "jpg" | "jpeg" => encode_image_wic_jpeg_with_quality(img, q),
+        "webp" => encode_image_wic_webp_with_quality(img, q)
+            .or_else(|_| encode_image_vp8l_fallback(img)),
+        "bmp" => encode_image_bmp_24(img),
         _ => CollageLayoutEngine::encode_png(img),
     }
+}
+
+/// 纯 Rust 零依赖 24-bit BGR BMP 编码器（透明像素白底预乘，每行 4 字节对齐，支持任意架构）。
+pub fn encode_image_bmp_24(img: &ImageBuf) -> Result<Vec<u8>, String> {
+    let bgra = img.convert_to(PixelFormat::Bgra8Straight).to_tight();
+    let w = bgra.width();
+    let h = bgra.height();
+    if w == 0 || h == 0 {
+        return Err("empty image".to_string());
+    }
+    let row_bytes = (w as usize) * 3;
+    let padded_stride = (row_bytes + 3) & !3;
+    let pixel_bytes = padded_stride
+        .checked_mul(h as usize)
+        .ok_or_else(|| "bmp size overflow".to_string())?;
+    let file_size = 54usize
+        .checked_add(pixel_bytes)
+        .ok_or_else(|| "bmp file size overflow".to_string())?;
+    if file_size > u32::MAX as usize {
+        return Err("bmp exceeds 4GiB limit".to_string());
+    }
+
+    let mut out = vec![0u8; file_size];
+    // BITMAPFILEHEADER (14 bytes)
+    out[0..2].copy_from_slice(b"BM");
+    out[2..6].copy_from_slice(&(file_size as u32).to_le_bytes());
+    out[10..14].copy_from_slice(&54u32.to_le_bytes());
+    // BITMAPINFOHEADER (40 bytes)
+    out[14..18].copy_from_slice(&40u32.to_le_bytes());
+    out[18..22].copy_from_slice(&(w as i32).to_le_bytes());
+    out[22..26].copy_from_slice(&(h as i32).to_le_bytes());
+    out[26..28].copy_from_slice(&1u16.to_le_bytes()); // biPlanes
+    out[28..30].copy_from_slice(&24u16.to_le_bytes()); // biBitCount
+    out[34..38].copy_from_slice(&(pixel_bytes as u32).to_le_bytes());
+
+    // 标准自底向上行序，带白底透明混合
+    for y in 0..h {
+        let src_y = h - 1 - y;
+        let srow = bgra.row(src_y);
+        let dst_off = 54 + (y as usize) * padded_stride;
+        let drow = &mut out[dst_off..dst_off + row_bytes];
+        for x in 0..w as usize {
+            let b = u16::from(srow[x * 4]);
+            let g = u16::from(srow[x * 4 + 1]);
+            let r = u16::from(srow[x * 4 + 2]);
+            let a = u16::from(srow[x * 4 + 3]);
+            let inv = 255 - a;
+            drow[x * 3] = ((b * a + 255 * inv + 127) / 255) as u8;
+            drow[x * 3 + 1] = ((g * a + 255 * inv + 127) / 255) as u8;
+            drow[x * 3 + 2] = ((r * a + 255 * inv + 127) / 255) as u8;
+        }
+    }
+    Ok(out)
 }
 
 struct ExportComGuard {
@@ -572,6 +699,7 @@ fn encode_image_wic_with_container(
     img: &ImageBuf,
     container_guid: &GUID,
     flatten_white_bgr24: bool,
+    image_quality: Option<u8>,
 ) -> Result<Vec<u8>, String> {
     let bgra = img.convert_to(PixelFormat::Bgra8Straight).to_tight();
     let w = bgra.width();
@@ -607,6 +735,18 @@ fn encode_image_wic_with_container(
             .CreateNewFrame(&mut frame, &mut prop_bag)
             .map_err(|e| format!("WIC CreateNewFrame failed: {e}"))?;
         let frame = frame.ok_or_else(|| "WIC CreateNewFrame returned null".to_string())?;
+
+        if let (Some(q), Some(bag)) = (image_quality, prop_bag.as_ref()) {
+            let mut prop_name = to_wide_null("ImageQuality");
+            let prop = PROPBAG2 {
+                pstrName: PWSTR(prop_name.as_mut_ptr()),
+                ..Default::default()
+            };
+            let q_f32 = (f32::from(q.clamp(1, 100)) / 100.0).clamp(0.01, 1.0);
+            let var = VARIANT::from(q_f32);
+            let _ = bag.Write(1, &prop, &var);
+        }
+
         frame
             .Initialize(prop_bag.as_ref())
             .map_err(|e| format!("WIC frame Initialize failed: {e}"))?;
@@ -659,17 +799,22 @@ fn encode_image_wic_with_container(
     }
 }
 
+#[allow(dead_code)]
 pub fn encode_image_wic_jpeg(img: &ImageBuf) -> Result<Vec<u8>, String> {
-    encode_image_wic_with_container(img, &GUID_ContainerFormatJpeg, true)
+    encode_image_wic_jpeg_with_quality(img, 90)
+}
+
+pub fn encode_image_wic_jpeg_with_quality(img: &ImageBuf, quality: u8) -> Result<Vec<u8>, String> {
+    encode_image_wic_with_container(img, &GUID_ContainerFormatJpeg, true, Some(quality))
 }
 
 #[allow(dead_code)]
 pub fn encode_image_wic_png(img: &ImageBuf) -> Result<Vec<u8>, String> {
-    encode_image_wic_with_container(img, &GUID_ContainerFormatPng, false)
+    encode_image_wic_with_container(img, &GUID_ContainerFormatPng, false, None)
 }
 
-pub fn encode_image_wic_webp(img: &ImageBuf) -> Result<Vec<u8>, String> {
-    encode_image_wic_with_container(img, &GUID_CONTAINER_FORMAT_WEBP, false)
+pub fn encode_image_wic_webp_with_quality(img: &ImageBuf, quality: u8) -> Result<Vec<u8>, String> {
+    encode_image_wic_with_container(img, &GUID_CONTAINER_FORMAT_WEBP, false, Some(quality))
 }
 
 /// 纯 Rust 无损 WebP (`RIFF` / `WEBP` / `VP8L`) 兜底编码器（当系统未安装 WIC WebP 编码器时自动启用）。
@@ -714,43 +859,24 @@ pub fn encode_image_vp8l_fallback(img: &ImageBuf) -> Result<Vec<u8>, String> {
         }
     }
 
-    // 写一棵标准 256-symbol 全 8-bit 等长前缀树（符号 i -> 反转 8 bit 的 i），
-    // 树头使用 code-length-code=8 (symbol 8 -> 1 bit '0') 配合符号 16 (repeat prev 3..6) 或逐项写入。
     fn write_flat_8bit_tree(bw: &mut BitWriter, alphabet_size: usize) {
-        // normal code (is_simple = 0)
         bw.put(0, 1);
-        // kCodeLengthCodeOrder = [17,18,0,1,2,3,4,5,16,6,7,8,9,10,11,12,13,14,15]
-        // 我们需要的 code-length symbols:
-        //   symbol 8 (idx 11) -> length 1 (code 0)
-        //   symbol 16 (idx 8, repeat prev 3..6) -> length 1 (code 1)
-        // 如果 alphabet_size > 256（如 Green=280），则尾部 24 个零长度还需要 symbol 18 (idx 1)！
         if alphabet_size == 256 {
-            // num_code_lengths = 12 (idx 0..11 => count - 4 = 8)
             bw.put(8, 4);
-            // idx 0..7 = 0; idx 8 (sym 16) = 1; idx 9..10 = 0; idx 11 (sym 8) = 1
             for i in 0..12 {
                 let cl = if i == 8 || i == 11 { 1 } else { 0 };
                 bw.put(cl, 3);
             }
-            // use_max_symbol = 0
             bw.put(0, 1);
-            // 符号 8 的规范码 = 0 (1 bit), 符号 16 的规范码 = 1 (1 bit)
-            // 先写 1 个 sym 8 (1 次)，剩余 255 次用 sym 16 (每次最多重复 6 次: 255 = 42*6 + 3)
-            bw.put(0, 1); // sym 8 -> len[0] = 8
+            bw.put(0, 1);
             for _ in 0..42 {
-                bw.put(1, 1); // sym 16
-                bw.put(3, 2); // 3 + 3 = 6 repeats
+                bw.put(1, 1);
+                bw.put(3, 2);
             }
-            bw.put(1, 1); // sym 16
-            bw.put(0, 2); // 3 + 0 = 3 repeats => total 1 + 252 + 3 = 256
+            bw.put(1, 1);
+            bw.put(0, 2);
         } else {
-            // alphabet_size == 280 (256 个 8 + 24 个 0)
-            // 使用 use_max_symbol = 0 + symbol 18 (重复零 11..138 次) 显式闭合全部 280 个符号：
-            //   symbol 8  (idx 11) -> code_len=1, canonical=0    (LSB 1 bit: 0)
-            //   symbol 16 (idx 8)  -> code_len=2, canonical=0b10 (LSB 2 bits: 0b01)
-            //   symbol 18 (idx 1)  -> code_len=2, canonical=0b11 (LSB 2 bits: 0b11)
-            // Kraft 和 = 1/2 + 1/4 + 1/4 = 1（满树），完全遵循 RFC 9649 Section 4.2.2。
-            bw.put(8, 4); // num_code_lengths = 12 (idx 0..11)
+            bw.put(8, 4);
             for i in 0..12 {
                 let cl = match i {
                     11 => 1,
@@ -759,21 +885,20 @@ pub fn encode_image_vp8l_fallback(img: &ImageBuf) -> Result<Vec<u8>, String> {
                 };
                 bw.put(cl, 3);
             }
-            bw.put(0, 1); // use_max_symbol = 0
-            bw.put(0, 1); // sym 8 -> len[0] = 8
+            bw.put(0, 1);
+            bw.put(0, 1);
             for _ in 0..42 {
-                bw.put(0b01, 2); // sym 16
-                bw.put(3, 2); // 3 + 3 = 6 repeats
+                bw.put(0b01, 2);
+                bw.put(3, 2);
             }
-            bw.put(0b01, 2); // sym 16
-            bw.put(0, 2); // 3 + 0 = 3 repeats => 256 个 8
-            bw.put(0b11, 2); // sym 18 (重复 0: 11 + 7-bit extra)
-            bw.put((alphabet_size - 256 - 11) as u64, 7); // 24 个 0 => 精确 280
+            bw.put(0b01, 2);
+            bw.put(0, 2);
+            bw.put(0b11, 2);
+            bw.put((alphabet_size - 256 - 11) as u64, 7);
         }
     }
 
     fn write_single_zero_tree(bw: &mut BitWriter) {
-        // simple code: is_simple=1, num_symbols-1=0 (1 symbol), is_first_8bits=0 (1 bit), symbol=0
         bw.put(1, 1);
         bw.put(0, 1);
         bw.put(0, 1);
@@ -787,28 +912,22 @@ pub fn encode_image_vp8l_fallback(img: &ImageBuf) -> Result<Vec<u8>, String> {
 
     let px_count = (w as usize) * (h as usize);
     let mut bw = BitWriter::new(px_count * 4 + 128);
-    // VP8L signature 0x2F
     bw.put(0x2F, 8);
     bw.put(u64::from(w - 1), 14);
     bw.put(u64::from(h - 1), 14);
-    bw.put(1, 1); // alpha_is_used = 1
-    bw.put(0, 3); // version = 0
-
-    // no transforms
+    bw.put(1, 1);
+    bw.put(0, 3);
     bw.put(0, 1);
-    // no color cache
     bw.put(0, 1);
-    // no meta prefix codes (single prefix code group)
+    bw.put(0, 1);
     bw.put(0, 1);
 
-    // 5 prefix code trees: Green (280), Red (256), Blue (256), Alpha (256), Distance (40)
     write_flat_8bit_tree(&mut bw, 280);
     write_flat_8bit_tree(&mut bw, 256);
     write_flat_8bit_tree(&mut bw, 256);
     write_flat_8bit_tree(&mut bw, 256);
     write_single_zero_tree(&mut bw);
 
-    // Pixel stream: order is G, R, B, A (each encoded via 8-bit reversed canonical code)
     let bytes = bgra.as_bytes();
     for px in bytes.as_chunks::<4>().0 {
         let b = rev8[px[0] as usize];
@@ -837,109 +956,4 @@ pub fn encode_image_vp8l_fallback(img: &ImageBuf) -> Result<Vec<u8>, String> {
         out.push(0);
     }
     Ok(out)
-}
-
-/// 按需动态加载 `comdlg32.dll` 调用 `GetSaveFileNameW`（PNG / JPG / WebP 过滤器 + 自动补全扩展名）。
-pub fn pick_save_file_native_comdlg(
-    owner_hwnd: usize,
-    initial_dir: &Path,
-    default_name: &str,
-    title: &str,
-) -> Option<(PathBuf, u32)> {
-    if cfg!(test) {
-        return None;
-    }
-
-    #[repr(C)]
-    struct OpenFileNameWAbi {
-        l_struct_size: u32,
-        hwnd_owner: *mut c_void,
-        h_instance: *mut c_void,
-        lpstr_filter: *const u16,
-        lpstr_custom_filter: *mut u16,
-        n_max_cust_filter: u32,
-        n_filter_index: u32,
-        lpstr_file: *mut u16,
-        n_max_file: u32,
-        lpstr_file_title: *mut u16,
-        n_max_file_title: u32,
-        lpstr_initial_dir: *const u16,
-        lpstr_title: *const u16,
-        flags: u32,
-        n_file_offset: u16,
-        n_file_extension: u16,
-        lpstr_def_ext: *const u16,
-        l_cust_data: isize,
-        lpfn_hook: *const c_void,
-        lp_template_name: *const u16,
-        pv_reserved: *mut c_void,
-        dw_reserved: u32,
-        flags_ex: u32,
-    }
-    type GetSaveFileNameWFn = unsafe extern "system" fn(*mut OpenFileNameWAbi) -> i32;
-
-    const OFN_OVERWRITEPROMPT_FLAG: u32 = 0x0000_0002;
-    const OFN_NOCHANGEDIR_FLAG: u32 = 0x0000_0008;
-    const OFN_PATHMUSTEXIST_FLAG: u32 = 0x0000_0800;
-
-    let hmod = unsafe { LoadLibraryW(w!("comdlg32.dll")) }.ok()?;
-    let proc = unsafe { GetProcAddress(hmod, s!("GetSaveFileNameW")) }?;
-    let get_save_file_name_w: GetSaveFileNameWFn = unsafe { std::mem::transmute(proc) };
-
-    let _ = std::fs::create_dir_all(initial_dir);
-    let mut file_buf = vec![0u16; 1024];
-    for (i, u) in default_name.encode_utf16().enumerate().take(file_buf.len() - 1) {
-        file_buf[i] = u;
-    }
-    let init_dir_w: Vec<u16> = initial_dir
-        .display()
-        .to_string()
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect();
-    let title_w: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
-    let filter_w: Vec<u16> =
-        "PNG (*.png)\0*.png\0JPEG (*.jpg;*.jpeg)\0*.jpg;*.jpeg\0WebP (*.webp)\0*.webp\0\0"
-            .encode_utf16()
-            .collect();
-    let def_ext_w: Vec<u16> = "png\0".encode_utf16().collect();
-
-    let mut ofn = OpenFileNameWAbi {
-        l_struct_size: size_of::<OpenFileNameWAbi>() as u32,
-        hwnd_owner: owner_hwnd as *mut c_void,
-        h_instance: null_mut(),
-        lpstr_filter: filter_w.as_ptr(),
-        lpstr_custom_filter: null_mut(),
-        n_max_cust_filter: 0,
-        n_filter_index: 1,
-        lpstr_file: file_buf.as_mut_ptr(),
-        n_max_file: file_buf.len() as u32,
-        lpstr_file_title: null_mut(),
-        n_max_file_title: 0,
-        lpstr_initial_dir: init_dir_w.as_ptr(),
-        lpstr_title: title_w.as_ptr(),
-        flags: OFN_OVERWRITEPROMPT_FLAG | OFN_NOCHANGEDIR_FLAG | OFN_PATHMUSTEXIST_FLAG,
-        n_file_offset: 0,
-        n_file_extension: 0,
-        lpstr_def_ext: def_ext_w.as_ptr(),
-        l_cust_data: 0,
-        lpfn_hook: null(),
-        lp_template_name: null(),
-        pv_reserved: null_mut(),
-        dw_reserved: 0,
-        flags_ex: 0,
-    };
-
-    let _modal_guard = crate::capture::live_window::live_preview::ModalSystemDialogGuard::enter();
-    let ok = unsafe { get_save_file_name_w(&mut ofn) };
-    if ok == 0 {
-        return None;
-    }
-    let nul_pos = file_buf.iter().position(|&c| c == 0).unwrap_or(file_buf.len());
-    let chosen = String::from_utf16_lossy(&file_buf[..nul_pos]);
-    if chosen.trim().is_empty() {
-        return None;
-    }
-    let filter_idx = ofn.n_filter_index.clamp(1, 3);
-    Some((resolve_save_path_with_extension(&chosen, filter_idx), filter_idx))
 }

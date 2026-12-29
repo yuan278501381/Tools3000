@@ -10,9 +10,19 @@
 //!
 //! Copyright (c) 2026 Yy1 (yuan278501381) & Tools3000 contributors. GPL-3.0 License.
 
+use std::collections::VecDeque;
+
 use serde::{Deserialize, Serialize};
 use t3k_graphics::{ImageBuf, PixelFormat, RectI, rgb_to_luma_u8};
 
+use crate::sidebar::{
+    STATIC_LEFT_MIN_COLS, STATIC_RIGHT_MIN_COLS, SidebarSuppressionConfig,
+    detect_static_horizontal_margins, sample_dominant_region_color, suppress_sidebars_in_patch,
+};
+pub use crate::stitch_guards::{
+    StickyBottomVerifyResult, is_duplicate_segment_in_tail, is_short_duplicate_segment_in_tail,
+    verify_and_clamp_sticky_bottom_trim,
+};
 use crate::zncc_match::{
     detect_self_repetition, find_primary_and_secondary_peaks, zncc_match_gray_u8,
 };
@@ -430,6 +440,32 @@ pub fn evaluate_overlap_at_delta(
     dyn_bottom: usize,
     delta: i32,
 ) -> OverlapVerification {
+    let (roi_x, roi_w) = compute_content_horiz_roi(upper.width());
+    evaluate_overlap_on_x_range(
+        upper,
+        lower,
+        u_act,
+        l_act,
+        dyn_top,
+        dyn_bottom,
+        delta,
+        roi_x as usize,
+        (roi_x + roi_w) as usize,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn evaluate_overlap_on_x_range(
+    upper: &ImageBuf,
+    lower: &ImageBuf,
+    u_act: &[u8],
+    l_act: &[u8],
+    dyn_top: usize,
+    dyn_bottom: usize,
+    delta: i32,
+    x_start: usize,
+    x_end: usize,
+) -> OverlapVerification {
     let mut out = OverlapVerification {
         trimmed_mad: 999.0,
         mean_mad: 999.0,
@@ -454,10 +490,14 @@ pub fn evaluate_overlap_at_delta(
 
     let ub = to_tight_bgr8(upper);
     let lb = to_tight_bgr8(lower);
-    let (roi_x, roi_w) = compute_content_horiz_roi(ub.width());
-    let x_start = roi_x as usize;
-    let x_end = (roi_x + roi_w) as usize;
-    let step_x = (roi_w as usize / 240).max(1);
+    let w_usize = ub.width() as usize;
+    let x_start = x_start.min(w_usize);
+    let x_end = x_end.clamp(x_start, w_usize);
+    let roi_w = x_end.saturating_sub(x_start);
+    if roi_w == 0 {
+        return out;
+    }
+    let step_x = (roi_w / 240).max(1);
 
     let anomaly_rects = detect_dynamic_anomaly_regions(&ub, &lb, delta, dyn_top, dyn_bottom);
 
@@ -804,14 +844,33 @@ pub fn analyze_frame_transition(upper: &ImageBuf, lower: &ImageBuf) -> ScrollFra
     tr
 }
 
-/// 1D 垂直长截图增量拼接器（防固定页眉/页脚重影 + 接缝平滑羽化 + 撤回最后一段）。
+/// 1D 垂直长截图增量拼接器（加固 2 双帧底栏实证锁 + 加固 3 尾部防重 + 固定侧边栏抑制 +
+/// 双向世界坐标上滚越顶 `prepend_frame` + 接缝平滑羽化 + 精准撤回）。
 #[derive(Debug, Clone)]
 pub struct VerticalScrollStitcher {
     width: u32,
-    segments: Vec<ImageBuf>,
+    segments: VecDeque<ImageBuf>,
+    undo_is_prepend: Vec<bool>,
     last_frame: Option<ImageBuf>,
     known_sticky_top: usize,
+    known_sticky_top_hits: i32,
     known_sticky_bottom: usize,
+    known_sticky_bottom_hits: i32,
+    known_sticky_left_cols: usize,
+    known_sticky_left_divider: usize,
+    known_sticky_left_hits: i32,
+    sticky_left_bg: Option<[u8; 3]>,
+    known_sticky_right_cols: usize,
+    known_sticky_right_divider: usize,
+    known_sticky_right_hits: i32,
+    sticky_right_bg: Option<[u8; 3]>,
+    first_downward_sidebar_blended: bool,
+    first_upward_sidebar_blended: bool,
+    first_frame_bottom_row: Option<Vec<u8>>,
+    first_frame_top_row: Option<Vec<u8>>,
+    world_min_y: i32,
+    world_max_y: i32,
+    current_view_top_y: i32,
     total_rows: usize,
     trim_history: Vec<usize>,
 }
@@ -826,10 +885,28 @@ impl VerticalScrollStitcher {
     pub fn new() -> Self {
         Self {
             width: 0,
-            segments: Vec::new(),
+            segments: VecDeque::new(),
+            undo_is_prepend: Vec::new(),
             last_frame: None,
             known_sticky_top: 0,
+            known_sticky_top_hits: 0,
             known_sticky_bottom: 0,
+            known_sticky_bottom_hits: 0,
+            known_sticky_left_cols: 0,
+            known_sticky_left_divider: 0,
+            known_sticky_left_hits: 0,
+            sticky_left_bg: None,
+            known_sticky_right_cols: 0,
+            known_sticky_right_divider: 0,
+            known_sticky_right_hits: 0,
+            sticky_right_bg: None,
+            first_downward_sidebar_blended: false,
+            first_upward_sidebar_blended: false,
+            first_frame_bottom_row: None,
+            first_frame_top_row: None,
+            world_min_y: 0,
+            world_max_y: 0,
+            current_view_top_y: 0,
             total_rows: 0,
             trim_history: Vec::new(),
         }
@@ -851,13 +928,157 @@ impl VerticalScrollStitcher {
         self.known_sticky_bottom
     }
 
-    /// 推入一帧新截图，返回本帧过渡分析结果（自动忽略静止帧，自动剥离固定页眉/页脚防重影）。
+    pub fn world_bounds_y(&self) -> (i32, i32) {
+        (self.world_min_y, self.world_max_y)
+    }
+
+    fn update_static_sidebars(&mut self, prev: &ImageBuf, curr: &ImageBuf, tr: &ScrollFrameTransition) {
+        let hm = detect_static_horizontal_margins(
+            prev,
+            curr,
+            tr.sticky_top_rows.max(0) as usize,
+            tr.sticky_bottom_rows.max(0) as usize,
+        );
+        let ref_h = prev.height().min(curr.height()) as i32;
+        let dyn_top = tr.sticky_top_rows.clamp(0, ref_h);
+        let dyn_bottom = (ref_h - tr.sticky_bottom_rows.max(0)).clamp(dyn_top, ref_h);
+        let dyn_h = (dyn_bottom - dyn_top).max(1);
+
+        if hm.left_cols >= STATIC_LEFT_MIN_COLS {
+            if self.known_sticky_left_cols == 0 {
+                self.known_sticky_left_cols = hm.left_cols;
+                self.known_sticky_left_divider = hm.left_divider_cols;
+                self.known_sticky_left_hits = if hm.left_has_strong_evidence { 2 } else { 1 };
+            } else if self.known_sticky_left_cols.abs_diff(hm.left_cols) <= 4 {
+                self.known_sticky_left_cols = (self.known_sticky_left_cols + hm.left_cols) / 2;
+                self.known_sticky_left_divider =
+                    self.known_sticky_left_divider.max(hm.left_divider_cols);
+                self.known_sticky_left_hits += 1;
+            }
+            if self.known_sticky_left_hits >= 2 && self.sticky_left_bg.is_none() {
+                let fill_w = self
+                    .known_sticky_left_cols
+                    .saturating_sub(self.known_sticky_left_divider.min(2))
+                    .max(1) as i32;
+                self.sticky_left_bg = sample_dominant_region_color(
+                    prev,
+                    RectI::from_xywh(0, dyn_top, fill_w, dyn_h),
+                );
+            }
+        }
+
+        if hm.right_cols >= STATIC_RIGHT_MIN_COLS {
+            if self.known_sticky_right_cols == 0 {
+                self.known_sticky_right_cols = hm.right_cols;
+                self.known_sticky_right_divider = hm.right_divider_cols;
+                self.known_sticky_right_hits = if hm.right_has_strong_evidence { 2 } else { 1 };
+            } else if self.known_sticky_right_cols.abs_diff(hm.right_cols) <= 4 {
+                self.known_sticky_right_cols = (self.known_sticky_right_cols + hm.right_cols) / 2;
+                self.known_sticky_right_divider =
+                    self.known_sticky_right_divider.max(hm.right_divider_cols);
+                self.known_sticky_right_hits += 1;
+            }
+            if self.known_sticky_right_hits >= 2 && self.sticky_right_bg.is_none() {
+                let keep_div = self.known_sticky_right_divider.min(2);
+                let cols = prev.width() as i32;
+                let start_x = (cols - self.known_sticky_right_cols as i32 + keep_div as i32)
+                    .clamp(0, (cols - 1).max(0));
+                let fill_w = (cols - start_x).max(1);
+                self.sticky_right_bg = sample_dominant_region_color(
+                    prev,
+                    RectI::from_xywh(start_x, dyn_top, fill_w, dyn_h),
+                );
+            }
+        }
+    }
+
+    fn apply_sidebar_suppression(&mut self, segment: &mut ImageBuf, is_prepend: bool) {
+        let cfg = SidebarSuppressionConfig {
+            left_cols: if self.known_sticky_left_hits >= 2 {
+                self.known_sticky_left_cols
+            } else {
+                0
+            },
+            left_divider_cols: self.known_sticky_left_divider,
+            left_bg_bgr: self.sticky_left_bg,
+            right_cols: if self.known_sticky_right_hits >= 2 {
+                self.known_sticky_right_cols
+            } else {
+                0
+            },
+            right_divider_cols: self.known_sticky_right_divider,
+            right_bg_bgr: self.sticky_right_bg,
+        };
+        if cfg.left_cols == 0 && cfg.right_cols == 0 {
+            return;
+        }
+        let first_blend = if is_prepend {
+            !self.first_upward_sidebar_blended
+        } else {
+            !self.first_downward_sidebar_blended
+        };
+        let top_row = if !is_prepend && first_blend {
+            self.first_frame_bottom_row.as_deref()
+        } else {
+            None
+        };
+        let bot_row = if is_prepend && first_blend {
+            self.first_frame_top_row.as_deref()
+        } else {
+            None
+        };
+        suppress_sidebars_in_patch(segment, &cfg, top_row, bot_row);
+        if !is_prepend && first_blend {
+            self.first_downward_sidebar_blended = true;
+        }
+        if is_prepend && first_blend {
+            self.first_upward_sidebar_blended = true;
+        }
+    }
+
+    fn extract_tail_window(&self, trim_prev_rows: usize, max_rows: usize) -> Option<ImageBuf> {
+        let avail = self.total_rows.saturating_sub(trim_prev_rows);
+        let want = avail.min(max_rows);
+        if want == 0 || self.width == 0 {
+            return None;
+        }
+        let mut out = ImageBuf::new_zeroed(self.width, want as u32, PixelFormat::Bgr8)?;
+        let mut skip_from_end = trim_prev_rows;
+        let mut remaining_to_fill = want;
+        for seg in self.segments.iter().rev() {
+            if remaining_to_fill == 0 {
+                break;
+            }
+            let sh = seg.height() as usize;
+            if skip_from_end >= sh {
+                skip_from_end -= sh;
+                continue;
+            }
+            let usable_end = sh - skip_from_end;
+            skip_from_end = 0;
+            let take = usable_end.min(remaining_to_fill);
+            let src_start = usable_end - take;
+            let dst_start = remaining_to_fill - take;
+            for r in 0..take {
+                out.row_mut((dst_start + r) as u32)
+                    .copy_from_slice(seg.row((src_start + r) as u32));
+            }
+            remaining_to_fill -= take;
+        }
+        Some(out)
+    }
+
+    /// 推入一帧新截图，返回本帧过渡分析结果（自动忽略静止帧，支持底栏静止锁、尾部防重、侧栏抑制与上滚越顶扩图）。
     pub fn push_frame(&mut self, frame: &ImageBuf) -> ScrollFrameTransition {
         let bgr = to_tight_bgr8(frame);
-        let Some(prev) = self.last_frame.as_ref() else {
+        let Some(prev) = self.last_frame.clone() else {
             self.width = bgr.width();
             self.total_rows = bgr.height() as usize;
-            self.segments.push(bgr.clone());
+            self.world_min_y = 0;
+            self.world_max_y = bgr.height() as i32;
+            self.current_view_top_y = 0;
+            self.segments.push_back(bgr.clone());
+            self.undo_is_prepend.push(false);
             self.trim_history.push(0);
             self.last_frame = Some(bgr);
             return ScrollFrameTransition {
@@ -872,60 +1093,238 @@ impl VerticalScrollStitcher {
             return ScrollFrameTransition::default();
         }
 
-        let tr = analyze_frame_transition(prev, &bgr);
-        if tr.is_unchanged || tr.is_low_texture || !tr.matched || tr.scroll_delta <= 0 {
+        let tr = analyze_frame_transition(&prev, &bgr);
+        if tr.is_unchanged || tr.is_low_texture {
             return tr;
         }
 
-        let sticky_top = tr.sticky_top_rows.max(0) as usize;
-        let sticky_bot = tr.sticky_bottom_rows.max(0) as usize;
-        if sticky_top > 0 {
-            self.known_sticky_top = self.known_sticky_top.max(sticky_top);
-        }
-        if sticky_bot > 0 {
-            self.known_sticky_bottom = self.known_sticky_bottom.max(sticky_bot);
+        // 反向滚动（双向世界坐标追踪 + 上滚越顶反向扩图 prepend_frame）
+        if tr.is_backward_scroll && tr.signed_scroll_delta < 0 {
+            self.update_static_sidebars(&prev, &bgr, &tr);
+            let new_view_top = self.current_view_top_y + tr.signed_scroll_delta;
+            if new_view_top >= self.world_min_y {
+                self.current_view_top_y = new_view_top;
+                self.last_frame = Some(bgr);
+                return tr;
+            }
+            let prepend_rows = (self.world_min_y - new_view_top) as usize;
+            self.prepend_frame_inner(&prev, bgr, &tr, prepend_rows);
+            return tr;
         }
 
-        // 若上一帧尾部留有固定页脚，先从上一分段尾部裁除该固定页脚（防页脚重影）
-        let mut trimmed_prev = 0usize;
-        if sticky_bot > 0
-            && let Some(last_seg) = self.segments.last_mut()
-            && (last_seg.height() as usize) > sticky_bot + 4
+        if !tr.matched || tr.scroll_delta <= 0 {
+            return tr;
+        }
+
+        self.update_static_sidebars(&prev, &bgr, &tr);
+
+        // 双向世界坐标追踪：画布内向下回看仅重定位不重复拼接
+        let frame_h = bgr.height() as i32;
+        let new_view_top = self.current_view_top_y + tr.scroll_delta;
+        let new_view_bottom = new_view_top + frame_h;
+        if new_view_bottom <= self.world_max_y {
+            self.current_view_top_y = new_view_top;
+            self.last_frame = Some(bgr);
+            return tr;
+        }
+        let effective_delta = tr.scroll_delta.min(new_view_bottom - self.world_max_y);
+        if effective_delta <= 0 {
+            self.current_view_top_y = new_view_top;
+            self.last_frame = Some(bgr);
+            return tr;
+        }
+
+        // 跟踪顶部固定页眉稳定性（供上滚越顶使用）
+        if tr.sticky_top_rows >= 12 {
+            let st = tr.sticky_top_rows as usize;
+            if self.known_sticky_top > 0 && self.known_sticky_top.abs_diff(st) <= 10 {
+                self.known_sticky_top = (self.known_sticky_top + st) / 2;
+                self.known_sticky_top_hits += 1;
+            } else if self.known_sticky_top_hits < 2 {
+                self.known_sticky_top = st;
+                self.known_sticky_top_hits = 1;
+            }
+        } else if tr.sticky_top_rows > 0 && self.known_sticky_top == 0 {
+            self.known_sticky_top = tr.sticky_top_rows as usize;
+        }
+
+        // 加固 2：固定底栏双帧原地静止实证锁
+        let mut candidate_bottom = tr.sticky_bottom_rows.max(0);
+        if candidate_bottom < 24
+            && self.known_sticky_bottom_hits >= 2
+            && self.known_sticky_bottom >= 24
+            && (candidate_bottom as usize) + 8 < self.known_sticky_bottom
         {
-            let keep_h = (last_seg.height() as usize) - sticky_bot;
+            candidate_bottom = (self.known_sticky_bottom as i32).min((frame_h * 45) / 100);
+        }
+        let effective_sticky_bottom = if candidate_bottom > 0 {
+            verify_and_clamp_sticky_bottom_trim(
+                &prev,
+                &bgr,
+                candidate_bottom,
+                tr.scroll_delta,
+                self.known_sticky_bottom_hits,
+            )
+            .verified_trim_rows
+            .max(0) as usize
+        } else {
+            0
+        };
+        if effective_sticky_bottom >= 24 {
+            if self.known_sticky_bottom > 0
+                && self.known_sticky_bottom.abs_diff(effective_sticky_bottom) <= 12
+            {
+                self.known_sticky_bottom =
+                    (self.known_sticky_bottom + effective_sticky_bottom) / 2;
+                self.known_sticky_bottom_hits += 1;
+            } else if self.known_sticky_bottom_hits < 2 {
+                self.known_sticky_bottom = effective_sticky_bottom;
+                self.known_sticky_bottom_hits = 1;
+            }
+        } else if effective_sticky_bottom > 0 && self.known_sticky_bottom == 0 {
+            self.known_sticky_bottom = effective_sticky_bottom;
+        }
+
+        let prev_rows = self.segments.back().map_or(0, |s| s.height() as usize);
+        let max_safe_trim = effective_sticky_bottom
+            .min(prev_rows.saturating_sub(1))
+            .min(
+                (frame_h - tr.sticky_top_rows.max(0) - effective_delta)
+                    .max(0) as usize,
+            )
+            .min((frame_h as usize).saturating_sub(1));
+        let offset = ((frame_h as usize).saturating_sub(max_safe_trim + effective_delta as usize))
+            .min(frame_h as usize);
+        let remaining = (frame_h as usize).saturating_sub(offset);
+        if remaining == 0 {
+            return tr;
+        }
+
+        // 加固 3：24~55px 短段与 >=56px 长段尾部防重（豁免周期表格）
+        let dyn_rows = remaining.saturating_sub(max_safe_trim);
+        if self.segments.len() >= 2
+            && (dyn_rows as i32) >= MIN_SHORT_DUP_SEGMENT_ROWS
+            && offset + dyn_rows <= frame_h as usize
+            && let Some(new_dyn) = crop_rows(&bgr, offset, dyn_rows)
+            && let Some(tail_win) = self.extract_tail_window(max_safe_trim, 960)
+            && is_duplicate_segment_in_tail(&tail_win, &new_dyn).0
+        {
+            return tr;
+        }
+
+        if !self.first_downward_sidebar_blended && (prev.height() as usize) > max_safe_trim {
+            let y = (prev.height() as usize) - 1 - max_safe_trim;
+            self.first_frame_bottom_row = Some(prev.row(y as u32).to_vec());
+        }
+
+        let mut trimmed_prev = 0usize;
+        if max_safe_trim > 0
+            && let Some(last_seg) = self.segments.back_mut()
+            && (last_seg.height() as usize) > max_safe_trim
+        {
+            let keep_h = (last_seg.height() as usize) - max_safe_trim;
             if let Some(cropped) = crop_rows(last_seg, 0, keep_h) {
                 *last_seg = cropped;
-                self.total_rows -= sticky_bot;
-                trimmed_prev = sticky_bot;
+                self.total_rows -= max_safe_trim;
+                trimmed_prev = max_safe_trim;
             }
         }
 
-        let start_row = (tr.lower_start_row.max(0) as usize).min(bgr.height() as usize);
-        let add_h = (bgr.height() as usize).saturating_sub(start_row);
-        if add_h == 0 {
-            return tr;
-        }
-
-        if let Some(mut new_seg) = crop_rows(&bgr, start_row, add_h) {
-            // 对新分段顶部 3 行与上一段末尾做轻微线性接缝羽化（当像素差较小且平缓时消除微亮差）
-            if let Some(prev_seg) = self.segments.last() {
+        if let Some(mut new_seg) = crop_rows(&bgr, offset, remaining) {
+            self.apply_sidebar_suppression(&mut new_seg, false);
+            if let Some(prev_seg) = self.segments.back() {
                 feather_vertical_seam(prev_seg, &mut new_seg);
             }
             self.total_rows += new_seg.height() as usize;
-            self.segments.push(new_seg);
+            self.world_max_y += effective_delta;
+            self.current_view_top_y = new_view_top;
+            self.segments.push_back(new_seg);
+            self.undo_is_prepend.push(false);
             self.trim_history.push(trimmed_prev);
             self.last_frame = Some(bgr);
         }
         tr
     }
 
-    /// 撤回最后一次成功拼接的增量段（保留首帧）。
+    fn prepend_frame_inner(
+        &mut self,
+        prev: &ImageBuf,
+        bgr: ImageBuf,
+        tr: &ScrollFrameTransition,
+        prepend_rows: usize,
+    ) {
+        let frame_h = bgr.height() as usize;
+        if prepend_rows == 0 || frame_h == 0 {
+            return;
+        }
+        let mut effective_sticky_top = tr.sticky_top_rows.max(0) as usize;
+        if effective_sticky_top >= 12 {
+            if self.known_sticky_top > 0
+                && self.known_sticky_top.abs_diff(effective_sticky_top) <= 10
+            {
+                self.known_sticky_top = (self.known_sticky_top + effective_sticky_top) / 2;
+                self.known_sticky_top_hits += 1;
+            } else if self.known_sticky_top_hits < 2 {
+                self.known_sticky_top = effective_sticky_top;
+                self.known_sticky_top_hits = 1;
+            }
+        } else if self.known_sticky_top_hits >= 2 && self.known_sticky_top >= 12 {
+            effective_sticky_top = self.known_sticky_top;
+        }
+
+        let sticky_bot = (tr.sticky_bottom_rows.max(0) as usize).min(frame_h.saturating_sub(1));
+        let top_seg_rows = self.segments.front().map_or(0, |s| s.height() as usize);
+        let max_prepend = frame_h.saturating_sub(sticky_bot).max(1);
+        let safe_prepend = prepend_rows.clamp(1, max_prepend);
+        let trim_top_rows = effective_sticky_top
+            .min(top_seg_rows.saturating_sub(1))
+            .min(frame_h.saturating_sub(sticky_bot + safe_prepend))
+            .min(frame_h.saturating_sub(1));
+        let head_seg_rows = (trim_top_rows + safe_prepend).clamp(1, frame_h);
+
+        if !self.first_upward_sidebar_blended && (prev.height() as usize) > trim_top_rows {
+            self.first_frame_top_row = Some(prev.row(trim_top_rows as u32).to_vec());
+        }
+
+        if trim_top_rows > 0
+            && let Some(front_seg) = self.segments.front_mut()
+            && (front_seg.height() as usize) > trim_top_rows
+        {
+            let keep_h = (front_seg.height() as usize) - trim_top_rows;
+            if let Some(cropped) = crop_rows(front_seg, trim_top_rows, keep_h) {
+                *front_seg = cropped;
+                self.total_rows -= trim_top_rows;
+            }
+        }
+
+        if let Some(mut head_seg) = crop_rows(&bgr, 0, head_seg_rows) {
+            self.apply_sidebar_suppression(&mut head_seg, true);
+            if let Some(existing_top) = self.segments.front_mut() {
+                feather_prepend_seam(existing_top, &bgr, head_seg_rows);
+            }
+            self.total_rows += head_seg.height() as usize;
+            self.world_min_y -= safe_prepend as i32;
+            self.current_view_top_y = self.world_min_y;
+            self.segments.push_front(head_seg);
+            self.undo_is_prepend.push(true);
+            self.trim_history.push(trim_top_rows);
+            self.last_frame = Some(bgr);
+        }
+    }
+
+    /// 撤回最后一次成功拼接的增量段（支持尾追加与顶前置，保留首帧）。
     pub fn undo_last_segment(&mut self) -> bool {
         if self.segments.len() <= 1 {
             return false;
         }
-        if let Some(removed) = self.segments.pop() {
-            self.total_rows = self.total_rows.saturating_sub(removed.height() as usize);
+        let was_prepend = self.undo_is_prepend.pop().unwrap_or(false);
+        let removed = if was_prepend {
+            self.segments.pop_front()
+        } else {
+            self.segments.pop_back()
+        };
+        if let Some(seg) = removed {
+            self.total_rows = self.total_rows.saturating_sub(seg.height() as usize);
             let _ = self.trim_history.pop();
             return true;
         }
@@ -958,12 +1357,16 @@ pub fn stitch_vertical_frames(frames: &[ImageBuf]) -> Option<ImageBuf> {
     stitcher.build_stitched_image()
 }
 
-fn to_tight_bgr8(img: &ImageBuf) -> ImageBuf {
+pub(crate) fn to_tight_bgr8(img: &ImageBuf) -> ImageBuf {
     if img.format() == PixelFormat::Bgr8 {
         img.to_tight()
     } else {
         img.convert_to(PixelFormat::Bgr8).to_tight()
     }
+}
+
+pub(crate) fn crop_rows_bgr(src: &ImageBuf, start_row: usize, row_count: usize) -> Option<ImageBuf> {
+    crop_rows(src, start_row, row_count)
 }
 
 fn crop_rows(src: &ImageBuf, start_row: usize, row_count: usize) -> Option<ImageBuf> {
@@ -976,6 +1379,57 @@ fn crop_rows(src: &ImageBuf, start_row: usize, row_count: usize) -> Option<Image
             .copy_from_slice(src.row((start_row + y) as u32));
     }
     Some(out)
+}
+
+pub(crate) fn crop_rect_bgr(
+    src: &ImageBuf,
+    x0: usize,
+    y0: usize,
+    w: usize,
+    h: usize,
+) -> Option<ImageBuf> {
+    if w == 0 || h == 0 || x0 + w > src.width() as usize || y0 + h > src.height() as usize {
+        return None;
+    }
+    let mut out = ImageBuf::new_zeroed(w as u32, h as u32, PixelFormat::Bgr8)?;
+    let byte_off = x0 * 3;
+    let byte_len = w * 3;
+    for y in 0..h {
+        let srow = src.row((y0 + y) as u32);
+        out.row_mut(y as u32)
+            .copy_from_slice(&srow[byte_off..byte_off + byte_len]);
+    }
+    Some(out)
+}
+
+fn feather_prepend_seam(existing_top: &mut ImageBuf, full_curr: &ImageBuf, seam_row_in_frame: usize) {
+    if existing_top.width() != full_curr.width()
+        || existing_top.format() != PixelFormat::Bgr8
+        || full_curr.format() != PixelFormat::Bgr8
+        || (existing_top.height() as usize) < SEAM_FEATHER_ROWS
+        || seam_row_in_frame + SEAM_FEATHER_ROWS > full_curr.height() as usize
+    {
+        return;
+    }
+    let w = existing_top.width() as usize;
+    for i in 0..SEAM_FEATHER_ROWS {
+        let w_curr = (SEAM_FEATHER_ROWS - i) as f32 / (SEAM_FEATHER_ROWS + 1) as f32;
+        let w_old = 1.0 - w_curr;
+        let e_row = existing_top.row_mut(i as u32);
+        let c_row = full_curr.row((seam_row_in_frame + i) as u32);
+        for x in 0..w {
+            let off = x * 3;
+            let l1 = (i32::from(e_row[off]) - i32::from(c_row[off])).abs()
+                + (i32::from(e_row[off + 1]) - i32::from(c_row[off + 1])).abs()
+                + (i32::from(e_row[off + 2]) - i32::from(c_row[off + 2])).abs();
+            if l1 <= 36 {
+                for c in 0..3 {
+                    let blended = f32::from(e_row[off + c]) * w_old + f32::from(c_row[off + c]) * w_curr;
+                    e_row[off + c] = blended.round().clamp(0.0, 255.0) as u8;
+                }
+            }
+        }
+    }
 }
 
 fn feather_vertical_seam(prev_seg: &ImageBuf, next_seg: &mut ImageBuf) {
@@ -1112,5 +1566,112 @@ mod tests {
             guard.on_step(false, false, true, 40, 300, 12, 3600),
             ManualResyncDecision::ReadyToResync
         );
+    }
+
+    fn make_unique_doc(w: u32, h: u32) -> ImageBuf {
+        let mut doc = ImageBuf::new_zeroed(w, h, PixelFormat::Bgr8).unwrap();
+        for y in 0..h {
+            let row = doc.row_mut(y);
+            for x in 0..w {
+                let hval = (x.wrapping_mul(374_761_393) ^ y.wrapping_mul(668_265_263)) >> 24;
+                let line_band = if (y % 18) >= 4 && (y % 18) <= 12 {
+                    let word = ((x.wrapping_add(y.wrapping_mul(13))) % 23) < 9;
+                    if word { 110 } else { 18 }
+                } else {
+                    0
+                };
+                let off = (x as usize) * 3;
+                row[off] = ((45 + (hval % 70) + line_band) % 255) as u8;
+                row[off + 1] = ((55 + ((hval * 5) % 80) + line_band / 2) % 255) as u8;
+                row[off + 2] = ((65 + ((hval * 11) % 90) + (y % 37)) % 255) as u8;
+            }
+        }
+        doc
+    }
+
+    #[test]
+    fn sidebar_suppression_cleans_left_nav_and_preserves_divider_while_prepend_expands_top() {
+        let w = 260u32;
+        let view_h = 150u32;
+        let doc = make_unique_doc(w, 360);
+        let sidebar_w = 56u32;
+
+        // 构造带深灰左侧固定导航栏 (55px) + 1px 竖直深色分隔线 (x=55) + 8px 正文纯白左边距 (x=56..64) 的真实页面帧
+        let make_frame_with_sidebar = |doc_y: u32| -> ImageBuf {
+            let mut f = crop_rows(&doc, doc_y as usize, view_h as usize).unwrap();
+            for y in 0..view_h {
+                let row = f.row_mut(y);
+                for x in 0..(sidebar_w + 8) {
+                    let off = (x as usize) * 3;
+                    if x >= sidebar_w {
+                        // 正文区 8px 纯色左边距（与正文底色相近，回缩后应精确停在竖分隔线 x=55）
+                        row[off..off + 3].copy_from_slice(&[245, 245, 245]);
+                    } else if x == sidebar_w - 1 {
+                        // 1px 竖分隔线
+                        row[off..off + 3].copy_from_slice(&[120, 120, 120]);
+                    } else {
+                        let is_item = (8..42).contains(&x) && (y % 24) >= 6 && (y % 24) <= 14;
+                        let px = if is_item { [210, 210, 210] } else { [36, 40, 48] };
+                        row[off..off + 3].copy_from_slice(&px);
+                    }
+                }
+            }
+            // 正文空白底色衬托（每隔 18 行中 6 行留白，使正文主底色为 [245,245,245]）
+            for y in 0..view_h {
+                if (y + doc_y) % 18 < 10 {
+                    let row = f.row_mut(y);
+                    for x in (sidebar_w + 8)..w {
+                        let off = (x as usize) * 3;
+                        if (x % 3) != 0 {
+                            row[off..off + 3].copy_from_slice(&[245, 245, 245]);
+                        }
+                    }
+                }
+            }
+            f
+        };
+
+        let f_mid = make_frame_with_sidebar(80);
+        let f_down = make_frame_with_sidebar(130);
+        let f_up_overshoot = make_frame_with_sidebar(30);
+
+        let hm = detect_static_horizontal_margins(&f_mid, &f_down, 0, 0);
+        assert!(
+            hm.left_cols >= 54 && hm.left_cols <= 58,
+            "left sidebar should be detected (~56px), got {hm:?}"
+        );
+        assert!(hm.left_divider_cols >= 1, "vertical divider must be detected");
+
+        let mut stitcher = VerticalScrollStitcher::new();
+        assert!(stitcher.push_frame(&f_mid).matched);
+        assert!(stitcher.push_frame(&f_down).matched);
+        assert_eq!(stitcher.total_rows(), 200);
+        // 向下滚动再回看 f_mid（画布内回看，不重复增高），再继续向上越顶滚至 y=30（反向扩图 +50px）
+        let tr_back_in = stitcher.push_frame(&f_mid);
+        assert!(tr_back_in.is_backward_scroll);
+        assert_eq!(stitcher.total_rows(), 200, "in-canvas backward scroll must not grow height");
+
+        let tr_overshoot = stitcher.push_frame(&f_up_overshoot);
+        assert!(tr_overshoot.is_backward_scroll);
+        assert_eq!(stitcher.total_rows(), 250, "top overshoot must prepend 50 rows");
+        assert_eq!(stitcher.world_bounds_y(), (-50, 200));
+
+        // 验证下游段左侧导航栏文字被主背景色无痕抑制，同时第 55 列竖分隔线被保留
+        let stitched = stitcher.build_stitched_image().expect("stitched");
+        assert_eq!(stitched.height(), 250);
+        let bottom_row = stitched.row(235);
+        let nav_px = &bottom_row[20 * 3..20 * 3 + 3];
+        assert!(
+            (i32::from(nav_px[0]) - 36).abs() <= 4
+                && (i32::from(nav_px[1]) - 40).abs() <= 4
+                && (i32::from(nav_px[2]) - 48).abs() <= 4,
+            "sidebar text should be suppressed to dominant bg, got {nav_px:?}"
+        );
+        let div_px = &bottom_row[((sidebar_w - 1) as usize) * 3..((sidebar_w - 1) as usize) * 3 + 3];
+        assert_eq!(div_px, &[120, 120, 120], "1px vertical divider must be preserved");
+
+        // 撤回刚前置的顶段应精确恢复至 200 行
+        assert!(stitcher.undo_last_segment());
+        assert_eq!(stitcher.total_rows(), 200);
     }
 }

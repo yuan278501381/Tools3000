@@ -3,7 +3,10 @@
 use std::ffi::c_void;
 use std::mem::size_of;
 
-use t3k_capture_scroll::{collage::MAX_COLLAGE_TILES, CollageLayoutEngine, CollageLayoutMode};
+use t3k_capture_scroll::{
+    COLLAGE_CORNER_RADIUS_PRESETS, COLLAGE_GAP_PRESETS, COLLAGE_PADDING_PRESETS,
+    CollageLayoutEngine, CollageLayoutMode, collage::MAX_COLLAGE_TILES, cycle_collage_preset,
+};
 use t3k_graphics::{RectF, RectI};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -50,13 +53,45 @@ fn pt_in(r: RectF, x: f32, y: f32) -> bool {
     r.width() > 0.0 && r.height() > 0.0 && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom
 }
 
-fn cycle_step(cur: i32, presets: &[i32]) -> i32 {
-    for &v in presets {
-        if v > cur {
-            return v;
-        }
+/// 以鼠标光标为锚点执行滚轮缩放，同步补偿 `view_pan_x/y` 确保光标下画布逻辑点绝对不动（1:1 对齐 `main`）。
+pub fn apply_cursor_anchored_wheel_zoom(
+    editor: &mut CollageEditorWindow,
+    stage_rect: RectF,
+    cursor_x: f32,
+    cursor_y: f32,
+    wheel_delta: f32,
+) -> bool {
+    if wheel_delta == 0.0 || stage_rect.width() <= 1.0 || stage_rect.height() <= 1.0 {
+        return false;
     }
-    presets[0]
+    let factor = if wheel_delta > 0.0 { 1.12 } else { 1.0 / 1.12 };
+    let (scale_old, ox_old, oy_old) = compute_canvas_transform(editor, stage_rect, editor.dpi_scale);
+    if scale_old <= 1e-6 {
+        return false;
+    }
+
+    let (anchor_x, anchor_y) = if pt_in(stage_rect, cursor_x, cursor_y) {
+        (cursor_x, cursor_y)
+    } else {
+        (
+            (stage_rect.left + stage_rect.right) * 0.5,
+            (stage_rect.top + stage_rect.bottom) * 0.5,
+        )
+    };
+    let canvas_x = (anchor_x - ox_old) / scale_old;
+    let canvas_y = (anchor_y - oy_old) / scale_old;
+
+    let next_zoom = (editor.view_zoom * factor).clamp(0.04, 6.0);
+    editor.view_zoom = next_zoom;
+
+    // 临时清零平移求新缩放下的自然居中基准原点，反解出精确补偿量，保证零公式漂移
+    editor.view_pan_x = 0.0;
+    editor.view_pan_y = 0.0;
+    let (scale_new, base_ox_new, base_oy_new) =
+        compute_canvas_transform(editor, stage_rect, editor.dpi_scale);
+    editor.view_pan_x = anchor_x - canvas_x * scale_new - base_ox_new;
+    editor.view_pan_y = anchor_y - canvas_y * scale_new - base_oy_new;
+    true
 }
 
 fn hit_test_tile(editor: &CollageEditorWindow, stage_rect: RectF, x: f32, y: f32) -> Option<usize> {
@@ -133,18 +168,21 @@ fn handle_button_click(editor: &mut CollageEditorWindow, hwnd: HWND, id: Collage
             invalidate(hwnd);
         }
         CollageBtnId::CycleGap => {
-            editor.options.gap_px = cycle_step(editor.options.gap_px, &[0, 8, 16, 24, 32]);
+            editor.options.gap_px = cycle_collage_preset(editor.options.gap_px, &COLLAGE_GAP_PRESETS);
             editor.recompute_layout();
             invalidate(hwnd);
         }
         CollageBtnId::CyclePad => {
-            editor.options.padding_px = cycle_step(editor.options.padding_px, &[0, 12, 24, 36]);
+            editor.options.padding_px =
+                cycle_collage_preset(editor.options.padding_px, &COLLAGE_PADDING_PRESETS);
             editor.recompute_layout();
             invalidate(hwnd);
         }
         CollageBtnId::CycleRadius => {
-            editor.options.corner_radius_px =
-                cycle_step(editor.options.corner_radius_px, &[0, 8, 16, 24]);
+            editor.options.corner_radius_px = cycle_collage_preset(
+                editor.options.corner_radius_px,
+                &COLLAGE_CORNER_RADIUS_PRESETS,
+            );
             editor.recompute_layout();
             invalidate(hwnd);
         }
@@ -462,10 +500,26 @@ pub unsafe extern "system" fn collage_editor_wnd_proc(
         }
         WM_MOUSEWHEEL => {
             let delta = ((wparam.0 >> 16) as i16) as f32;
-            let factor = if delta > 0.0 { 1.12 } else { 1.0 / 1.12 };
+            let sx = (lparam.0 & 0xFFFF) as i16 as i32;
+            let sy = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            let mut cpt = POINT { x: sx, y: sy };
+            let _ = unsafe { ScreenToClient(hwnd, &mut cpt) };
             if let Ok(mut g) = CollageEditorWindow::global().lock() {
-                g.view_zoom = (g.view_zoom * factor).clamp(0.04, 6.0);
-                invalidate(hwnd);
+                let lay = compute_stage_layout(
+                    g.window_rect.width().max(320) as f32,
+                    g.window_rect.height().max(240) as f32,
+                    g.dpi_scale,
+                    &g,
+                );
+                if apply_cursor_anchored_wheel_zoom(
+                    &mut g,
+                    lay.stage_rect,
+                    cpt.x as f32,
+                    cpt.y as f32,
+                    delta,
+                ) {
+                    invalidate(hwnd);
+                }
             }
             LRESULT(0)
         }
@@ -925,5 +979,58 @@ mod tests {
         assert_eq!(resolve_collage_cursor_kind(&ed, 10.0, 10.0), IDC_HAND);
         ed.resizing_tile = Some(0);
         assert_eq!(resolve_collage_cursor_kind(&ed, 10.0, 10.0), IDC_SIZENWSE);
+    }
+
+    #[test]
+    fn collage_cursor_anchored_wheel_zoom_preserves_canvas_point_under_cursor() {
+        use t3k_graphics::{ImageBuf, PixelFormat};
+
+        let mut ed = CollageEditorWindow::default();
+        ed.open_with_tiles(
+            vec![
+                ImageBuf::filled_bgra(800, 600, PixelFormat::Bgra8Straight, [40, 80, 160, 255])
+                    .unwrap(),
+                ImageBuf::filled_bgra(800, 600, PixelFormat::Bgra8Straight, [160, 80, 40, 255])
+                    .unwrap(),
+            ],
+            CollageLayoutMode::Horizontal,
+        );
+        let stage = RectF::new(0.0, 86.0, 1040.0, 666.0);
+        let anchor_x = 760.0f32;
+        let anchor_y = 220.0f32;
+
+        let (sc0, ox0, oy0) = compute_canvas_transform(&ed, stage, ed.dpi_scale);
+        let cx0 = (anchor_x - ox0) / sc0;
+        let cy0 = (anchor_y - oy0) / sc0;
+
+        // 连续放大 4 次再缩小 2 次，光标下画布逻辑点 (cx, cy) 必须严格保持不变！
+        for step in [120.0f32, 120.0, 120.0, 120.0, -120.0, -120.0] {
+            assert!(apply_cursor_anchored_wheel_zoom(&mut ed, stage, anchor_x, anchor_y, step));
+            let (sc1, ox1, oy1) = compute_canvas_transform(&ed, stage, ed.dpi_scale);
+            let mapped_x = ox1 + cx0 * sc1;
+            let mapped_y = oy1 + cy0 * sc1;
+            assert!(
+                (mapped_x - anchor_x).abs() < 0.05 && (mapped_y - anchor_y).abs() < 0.05,
+                "cursor anchor drifted: expected ({anchor_x}, {anchor_y}), got ({mapped_x}, {mapped_y})"
+            );
+        }
+        assert!(
+            ed.view_pan_x.abs() > 1.0 && ed.view_pan_y.abs() > 1.0,
+            "off-center cursor zoom must compensate view_pan_x/y"
+        );
+
+        // 验证间距/边距/圆角循环档位包含 48px 边距且 1:1 对齐权威预设
+        assert_eq!(cycle_collage_preset(0, &COLLAGE_GAP_PRESETS), 8);
+        assert_eq!(cycle_collage_preset(8, &COLLAGE_GAP_PRESETS), 12);
+        assert_eq!(cycle_collage_preset(12, &COLLAGE_GAP_PRESETS), 20);
+        assert_eq!(cycle_collage_preset(20, &COLLAGE_GAP_PRESETS), 32);
+        assert_eq!(cycle_collage_preset(32, &COLLAGE_GAP_PRESETS), 0);
+
+        assert_eq!(cycle_collage_preset(36, &COLLAGE_PADDING_PRESETS), 48);
+        assert_eq!(cycle_collage_preset(48, &COLLAGE_PADDING_PRESETS), 0);
+        assert_eq!(cycle_collage_preset(12, &COLLAGE_CORNER_RADIUS_PRESETS), 20);
+        assert_eq!(cycle_collage_preset(20, &COLLAGE_CORNER_RADIUS_PRESETS), 0);
+
+        ed.close();
     }
 }

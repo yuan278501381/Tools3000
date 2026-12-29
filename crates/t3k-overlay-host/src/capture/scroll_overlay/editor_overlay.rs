@@ -52,15 +52,17 @@ use windows::core::PCWSTR;
 use windows_numerics::Vector2;
 
 use crate::capture::collage_editor::export::{
-    compute_centered_markup_rect, encode_image_for_path, pick_save_file_native_comdlg,
-    query_work_area_for_hwnd_or_rect, resolve_save_path_with_extension,
+    CaptureExportConfig, compute_centered_markup_rect, emit_overlay_completion_toast,
+    encode_image_for_path_with_quality, filter_index_for_format, format_capture_export_filename,
+    normalize_capture_format, notify_clipboard_image_copied_if_png,
+    query_work_area_for_hwnd_or_rect, resolve_save_path_with_extension, save_dialog_filters_json,
+    save_image_with_export_config,
 };
 use crate::ipc_client::OverlayIpcClient;
 use crate::native_win::{
     TextDrawOptions, color_to_d2d, compute_effective_ui_scale, compute_effective_ui_scale_for_point,
     crop_image_buf, draw_image_buf_d2d, draw_themed_text_d2d, draw_themed_text_with_options_d2d,
-    now_epoch_ms, resolve_capture_save_dir, to_wide_null, with_overlay_gfx,
-    write_image_png_to_dir, write_image_to_clipboard_dib,
+    now_epoch_ms, to_wide_null, with_overlay_gfx, write_image_to_clipboard_dib,
 };
 use crate::overlay_i18n::OverlayI18n;
 use crate::render::d2d::{HwndRenderSurface, SharedGraphics, TextAlign, TextParaAlign, TextWeight, rect_f, rounded_rect};
@@ -622,25 +624,57 @@ impl ScrollCaptureEditorWindow {
     }
 
     pub fn action_copy(&mut self, close_after: bool) {
-        if let Some(img) = self.cropped_image() {
-            let _ = write_image_to_clipboard_dib(&img);
-            self.show_toast(OverlayI18n::global().tr("已复制到剪贴板", "Copied to clipboard"));
+        let anchor_rect = self.window_rect;
+        let copied = self
+            .cropped_image()
+            .is_some_and(|img| write_image_to_clipboard_dib(&img));
+        let msg = OverlayI18n::global().tr("已复制到剪贴板", "Copied to clipboard");
+        if copied && !close_after {
+            self.show_toast(msg.clone());
         }
         if close_after {
             self.close();
         }
+        if copied {
+            emit_overlay_completion_toast(&msg, anchor_rect);
+        }
     }
 
     pub fn action_confirm(&mut self) {
-        if let Some(img) = self.cropped_image() {
-            let dir = self
-                .save_dir
-                .clone()
-                .unwrap_or_else(resolve_capture_save_dir);
-            let _ = write_image_png_to_dir(&img, &dir, "scroll");
-            let _ = write_image_to_clipboard_dib(&img);
+        let anchor_rect = self.window_rect;
+        let mut cfg = CaptureExportConfig::load_current();
+        if let Some(ref dir) = self.save_dir {
+            cfg.save_dir = dir.clone();
         }
+        let img_opt = self.cropped_image();
         self.close();
+        if let Some(img) = img_opt {
+            let saved = if cfg.save_to_file {
+                save_image_with_export_config(&img, &cfg, "Tools3000_Scroll").ok()
+            } else {
+                None
+            };
+            let copied = if cfg.copy_to_clipboard {
+                write_image_to_clipboard_dib(&img)
+            } else {
+                false
+            };
+            let _ = notify_clipboard_image_copied_if_png(saved.as_deref(), copied, "Tools3000.exe");
+            let i18n = OverlayI18n::global();
+            let toast_msg = match (saved.is_some(), copied) {
+                (true, true) => i18n.tr(
+                    "长截图已保存并复制到剪贴板",
+                    "Scroll capture saved and copied to clipboard",
+                ),
+                (true, false) => i18n.tr("长截图已保存", "Scroll capture saved"),
+                (false, true) => i18n.tr(
+                    "长截图已复制到剪贴板",
+                    "Scroll capture copied to clipboard",
+                ),
+                (false, false) => i18n.tr("长截图已完成", "Scroll capture completed"),
+            };
+            emit_overlay_completion_toast(&toast_msg, anchor_rect);
+        }
     }
 
     pub fn action_pin(&mut self) {
@@ -669,13 +703,24 @@ impl ScrollCaptureEditorWindow {
             return;
         };
         let work = query_work_area_for_hwnd_or_rect(self.hwnd_raw, self.window_rect);
-        let rect = compute_centered_markup_rect(
-            img.width().max(1) as i32,
-            img.height().max(1) as i32,
-            work,
-        );
+        let frames = self.frame_count.max(1);
+        let mut cfg = CaptureExportConfig::load_current();
+        if let Some(ref dir) = self.save_dir {
+            cfg.save_dir = dir.clone();
+        }
         self.close();
-        let _ = crate::capture::live_window::begin_modeless_pin_edit_live(0, rect, img);
+        let req = super::build_standalone_edit_request(
+            img,
+            None,
+            work,
+            frames,
+            super::StandaloneEditSourceKind::ScrollEditor,
+            cfg.format,
+            cfg.quality,
+            cfg.filename_template,
+            Some(cfg.save_dir),
+        );
+        let _ = super::launch_standalone_edit(req);
     }
 
     pub fn action_ocr(&mut self) {
@@ -690,11 +735,22 @@ impl ScrollCaptureEditorWindow {
         let Some(img) = self.cropped_image() else {
             return;
         };
-        let save_dir = self
-            .save_dir
-            .clone()
-            .unwrap_or_else(resolve_capture_save_dir);
-        let def_name = format!("Tools3000_Scroll_{}.png", now_epoch_ms());
+        let mut cfg = CaptureExportConfig::load_current();
+        if let Some(ref dir) = self.save_dir {
+            cfg.save_dir = dir.clone();
+        }
+        let ext = normalize_capture_format(&cfg.format);
+        let def_name = format_capture_export_filename(
+            &cfg.save_as_filename_template,
+            "Tools3000_Scroll",
+            &ext,
+            img.width(),
+            img.height(),
+            None,
+        );
+        let init_filter_idx = filter_index_for_format(&ext);
+        let quality = cfg.quality;
+        let anchor_rect = self.window_rect;
         let client = OverlayIpcClient::global();
         if client.has_pipe_session() && !cfg!(test) {
             let gen_token = self.generation_token;
@@ -705,14 +761,11 @@ impl ScrollCaptureEditorWindow {
                 json!({
                     "mode": "saveFile",
                     "defaultFileName": def_name,
-                    "defaultExtension": "png",
-                    "initialDirectory": save_dir.display().to_string(),
+                    "defaultExtension": ext,
+                    "initialDirectory": cfg.save_dir.display().to_string(),
+                    "initialFilterIndex": init_filter_idx,
                     "ownerHwnd": hwnd_raw as u64,
-                    "filters": [
-                        { "label": "PNG (*.png)", "pattern": "*.png" },
-                        { "label": "JPEG (*.jpg)", "pattern": "*.jpg" },
-                        { "label": "WebP (*.webp)", "pattern": "*.webp" }
-                    ]
+                    "filters": save_dialog_filters_json()
                 }),
                 move |resp| {
                     let accepted = resp
@@ -725,45 +778,43 @@ impl ScrollCaptureEditorWindow {
                     let filter_idx = resp
                         .get("selectedFilterIndex")
                         .and_then(|v| v.as_u64())
-                        .unwrap_or(1) as u32;
+                        .unwrap_or(u64::from(init_filter_idx)) as u32;
                     if let Some(path_str) = resp.get("selectedPath").and_then(|v| v.as_str())
                         && !path_str.trim().is_empty()
                     {
                         let target = resolve_save_path_with_extension(path_str, filter_idx);
-                        if let Ok(bytes) = encode_image_for_path(&img, &target)
+                        if let Ok(bytes) = encode_image_for_path_with_quality(&img, &target, quality)
                             && t3k_system::fs_atomic::atomic_write_bytes(&target, &bytes, false)
                                 .is_ok()
-                            && let Ok(mut g) = ScrollCaptureEditorWindow::global().lock()
-                            && g.generation_token == gen_token
                         {
-                            g.show_toast(OverlayI18n::global().tr("长图已保存", "Saved"));
-                            if g.hwnd_raw != 0 {
-                                unsafe {
-                                    let _ = InvalidateRect(
-                                        Some(HWND(g.hwnd_raw as *mut c_void)),
-                                        None,
-                                        false,
-                                    );
+                            let msg = OverlayI18n::global().tr("长图已保存", "Saved");
+                            if let Ok(mut g) = ScrollCaptureEditorWindow::global().lock()
+                                && g.generation_token == gen_token
+                            {
+                                g.show_toast(msg.clone());
+                                if g.hwnd_raw != 0 {
+                                    unsafe {
+                                        let _ = InvalidateRect(
+                                            Some(HWND(g.hwnd_raw as *mut c_void)),
+                                            None,
+                                            false,
+                                        );
+                                    }
                                 }
                             }
+                            emit_overlay_completion_toast(&msg, anchor_rect);
                         }
                     }
                 },
             );
             return;
         }
-        if !cfg!(test) {
-            let title = OverlayI18n::global().tr("另存为长截图", "Save Scroll Capture As");
-            if let Some((target, _)) =
-                pick_save_file_native_comdlg(self.hwnd_raw, &save_dir, &def_name, &title)
-                && let Ok(bytes) = encode_image_for_path(&img, &target)
-                && t3k_system::fs_atomic::atomic_write_bytes(&target, &bytes, false).is_ok()
-            {
-                self.show_toast(OverlayI18n::global().tr("长图已保存", "Saved"));
-            }
-            return;
+        // 无 P4 管道或测试期：严禁调用进程内 comdlg32，按配置模板与格式安全落盘并弹 Toast
+        if save_image_with_export_config(&img, &cfg, "Tools3000_Scroll").is_ok() {
+            let msg = OverlayI18n::global().tr("长图已保存", "Saved");
+            self.show_toast(msg.clone());
+            emit_overlay_completion_toast(&msg, anchor_rect);
         }
-        let _ = write_image_png_to_dir(&img, &save_dir, "scroll");
     }
 
     pub fn close(&mut self) {
