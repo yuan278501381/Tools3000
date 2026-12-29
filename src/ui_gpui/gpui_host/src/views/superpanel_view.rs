@@ -1469,7 +1469,7 @@ impl Render for SuperPanelView {
                                                         Tooltip::new(slot_tip.clone()).build(w, cx)
                                                     })
                                                     .child(kbd_cap_compact(
-                                                        &(idx + 1).to_string(),
+                                                        (idx + 1).to_string(),
                                                         pal,
                                                     )),
                                             )
@@ -1578,7 +1578,7 @@ impl Render for SuperPanelView {
                                         .tooltip(move |w, cx| {
                                             Tooltip::new(slot_tip.clone()).build(w, cx)
                                         })
-                                        .child(kbd_cap_compact(&(idx + 1).to_string(), pal)),
+                                        .child(kbd_cap_compact((idx + 1).to_string(), pal)),
                                 )
                             })
                             .into_any_element()

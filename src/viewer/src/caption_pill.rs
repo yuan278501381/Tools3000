@@ -245,13 +245,10 @@ pub(crate) unsafe fn draw_hud_pill_surface(
 /// 仅命中短快捷键令牌，自动放过自然语言说明括号与无括号提示。
 pub(crate) fn split_tip_and_shortcut_badge(tip: &str) -> Option<(&str, &str)> {
     let trimmed = tip.trim();
-    let (body, open_char) = if let Some(b) = trimmed.strip_suffix(')') {
-        (b, '(')
-    } else if let Some(b) = trimmed.strip_suffix('）') {
-        (b, '（')
-    } else {
-        return None;
-    };
+    let (body, open_char) = trimmed
+        .strip_suffix(')')
+        .map(|b| (b, '('))
+        .or_else(|| trimmed.strip_suffix('）').map(|b| (b, '（')))?;
     let open_idx = body.rfind(open_char)?;
     let prefix = body[..open_idx].trim();
     let kbd = body[open_idx + open_char.len_utf8()..].trim();
@@ -1201,11 +1198,13 @@ mod tests {
         });
         let open_at = Instant::now();
         let pano_cam = PanoramaCamera::new();
-        let mut hc_theme = crate::theme::ViewerVisualTheme::default();
-        hc_theme.high_contrast = true;
-        hc_theme.panel_bg = [0.0, 0.0, 0.0, 1.0];
-        hc_theme.panel_border = [1.0, 1.0, 1.0, 1.0];
-        hc_theme.text_primary = [1.0, 1.0, 1.0, 1.0];
+        let hc_theme = crate::theme::ViewerVisualTheme {
+            high_contrast: true,
+            panel_bg: [0.0, 0.0, 0.0, 1.0],
+            panel_border: [1.0, 1.0, 1.0, 1.0],
+            text_primary: [1.0, 1.0, 1.0, 1.0],
+            ..Default::default()
+        };
 
         let params = RenderFrameParams {
             now: open_at + Duration::from_secs(2),

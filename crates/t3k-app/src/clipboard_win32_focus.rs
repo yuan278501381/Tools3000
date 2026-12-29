@@ -745,7 +745,7 @@ fn make_kb_input(vk: u16, flags: KEYBD_EVENT_FLAGS, extra_info: usize) -> INPUT 
     let scan = if vk == VK_NONAME as u16 {
         0
     } else {
-        unsafe { MapVirtualKeyW(u32::from(vk), MAPVK_VK_TO_VSC_CODE) } as u16
+        unsafe { MapVirtualKeyW(u32::from(vk), MAPVK_VK_TO_VSC_CODE) as u16 }
     };
     INPUT {
         r#type: INPUT_KEYBOARD,

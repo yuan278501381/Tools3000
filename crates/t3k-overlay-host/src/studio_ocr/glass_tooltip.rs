@@ -108,7 +108,7 @@ pub(crate) fn looks_like_shortcut_keycap(raw: &str) -> bool {
     }
 
     // 排除技术格式/说明缩写（如 `HTML + TSV`、`PNG + DIB`、`CF_HTML + TSV`、`OCR`）
-    for tok in cand.split(|c: char| matches!(c, ' ' | '+' | '/' | ',' | ';')) {
+    for tok in cand.split([' ', '+', '/', ',', ';']) {
         let t = tok.trim();
         if t.is_empty() {
             continue;
@@ -145,7 +145,7 @@ pub(crate) fn looks_like_shortcut_keycap(raw: &str) -> bool {
     if has_multi_lower_word {
         // 允许像 `Shift+Click`、`Ctrl+Enter`、`Alt+Space` 这类组合，拦截长英文短语
         let all_parts_keylike = cand
-            .split(|c: char| matches!(c, ' ' | '+' | '/'))
+            .split([' ', '+', '/'])
             .filter(|s| !s.is_empty())
             .all(|part| {
                 part.len() <= 2

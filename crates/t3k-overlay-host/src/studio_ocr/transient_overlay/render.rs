@@ -769,6 +769,7 @@ pub(crate) fn draw_transient_overlay_scene_d2d(
             let tip_left = (btn_cx - tip_w * 0.5)
                 .clamp(pad * 0.5, (scene.width - tip_w - pad * 0.5).max(pad * 0.5));
             let gap = 5.0 * s;
+            let scene_h = scene.image_rect.bottom.max(scene.bar_rect.bottom) + pad;
             let mut tip_top = if scene.bar_on_top {
                 scene.bar_rect.bottom + gap
             } else {
@@ -776,8 +777,8 @@ pub(crate) fn draw_transient_overlay_scene_d2d(
             };
             if tip_top < 2.0 * s {
                 tip_top = (scene.bar_rect.bottom + gap)
-                    .min((scene.height - tip_h - 2.0 * s).max(2.0 * s));
-            } else if tip_top + tip_h > scene.height - 2.0 * s {
+                    .min((scene_h - tip_h - 2.0 * s).max(2.0 * s));
+            } else if tip_top + tip_h > scene_h - 2.0 * s {
                 tip_top = (scene.bar_rect.top - tip_h - gap).max(2.0 * s);
             }
             let tip_rc = RectF::new(tip_left, tip_top, tip_left + tip_w, tip_top + tip_h);

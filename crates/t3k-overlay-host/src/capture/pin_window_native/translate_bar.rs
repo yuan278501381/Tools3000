@@ -261,12 +261,11 @@ fn collect_floating_bar_avoid_rect(inst: &PinHostInstance) -> Option<RectI> {
     if !inst.floating_bar.visible {
         return None;
     }
-    let mut avoid: Option<RectI> = None;
-    let mut merge = |r: RectI| {
+    let merge = |avoid: &mut Option<RectI>, r: RectI| {
         if r.width() <= 0 || r.height() <= 0 {
             return;
         }
-        avoid = Some(match avoid {
+        *avoid = Some(match *avoid {
             Some(a) => RectI::new(
                 a.left.min(r.left),
                 a.top.min(r.top),
@@ -276,14 +275,15 @@ fn collect_floating_bar_avoid_rect(inst: &PinHostInstance) -> Option<RectI> {
             None => r,
         });
     };
-    merge(inst.floating_bar.anchor_rect);
-    merge(inst.floating_bar.win_rect);
+    let mut avoid: Option<RectI> = None;
+    merge(&mut avoid, inst.floating_bar.anchor_rect);
+    merge(&mut avoid, inst.floating_bar.win_rect);
     if avoid.is_none() && inst.floating_bar.hwnd_raw != 0 {
         let fh = HWND(inst.floating_bar.hwnd_raw as *mut std::ffi::c_void);
         if unsafe { IsWindow(Some(fh)).as_bool() && IsWindowVisible(fh).as_bool() } {
             let mut rc = RECT::default();
             if unsafe { GetWindowRect(fh, &mut rc).is_ok() } {
-                merge(RectI::new(rc.left, rc.top, rc.right, rc.bottom));
+                merge(&mut avoid, RectI::new(rc.left, rc.top, rc.right, rc.bottom));
             }
         }
     }
