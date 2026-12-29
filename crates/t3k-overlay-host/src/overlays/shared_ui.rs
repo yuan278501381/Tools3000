@@ -101,6 +101,17 @@ pub fn overlay_scaled_font_px(base_dip: f32) -> f32 {
     OverlayThemeHub::global().scaled_font_px(base_dip)
 }
 
+/// 计算同时乘以 `TextScaleFactor` 与物理 `dpi_scale` 的安全字号（适配 96 DPI `LayeredPresenter`）。
+#[inline]
+pub fn overlay_dpi_scaled_font_px(base_dip: f32, dpi_scale: f32) -> f32 {
+    let safe_dpi = if dpi_scale.is_finite() {
+        dpi_scale.clamp(0.75, 4.0)
+    } else {
+        1.0
+    };
+    (overlay_scaled_font_px(base_dip) * safe_dpi).max(MIN_ACCESSIBLE_FONT_PX)
+}
+
 /// 原子读取当前浮层主题快照、5 档材质调色板与悬浮窗体风格。
 #[inline]
 pub fn overlay_theme_parts() -> (VisualThemeSnapshot, ThemePalette, FloatingOverlayStyle) {
@@ -1118,6 +1129,8 @@ pub struct IconPillButtonParams<'a> {
     pub font_size_dip: f32,
     pub icon_size_dip: f32,
     pub stroke_override: Option<f32>,
+    /// 尾侧内缩像素（LTR 右侧 / RTL 左侧），用于下拉胶囊避让右侧 chevron 箭头。
+    pub trailing_inset_px: f32,
 }
 
 impl<'a> Default for IconPillButtonParams<'a> {
@@ -1135,6 +1148,7 @@ impl<'a> Default for IconPillButtonParams<'a> {
             font_size_dip: 12.5,
             icon_size_dip: 15.0,
             stroke_override: None,
+            trailing_inset_px: 0.0,
         }
     }
 }
@@ -1291,9 +1305,26 @@ pub fn draw_icon_pill_button_d2d(
 
     let label = params.label.map(str::trim).filter(|s| !s.is_empty());
     let is_rtl = i18n.is_rtl();
+    let trailing = if params.trailing_inset_px.is_finite() {
+        params
+            .trailing_inset_px
+            .max(0.0)
+            .min((rect.width() - 8.0).max(0.0))
+    } else {
+        0.0
+    };
+    let content_rect = if trailing > 0.0 {
+        if is_rtl {
+            RectF::new(rect.left + trailing, rect.top, rect.right, rect.bottom)
+        } else {
+            RectF::new(rect.left, rect.top, rect.right - trailing, rect.bottom)
+        }
+    } else {
+        rect
+    };
     let icon_sz = params
         .icon_size_dip
-        .clamp(12.0, (rect.height() - 4.0).max(12.0));
+        .clamp(12.0, (content_rect.height() - 4.0).max(12.0));
 
     match (params.icon, label) {
         (Some(icon), Some(text)) => {
@@ -1315,7 +1346,7 @@ pub fn draw_icon_pill_button_d2d(
             };
             let raw_text_w = measure_text_width_dip(&gfx.dwrite_factory, text, &fmt);
             let (icon_rect, text_rect) =
-                compute_icon_pill_icon_and_text_rects(rect, icon_sz, raw_text_w, is_rtl);
+                compute_icon_pill_icon_and_text_rects(content_rect, icon_sz, raw_text_w, is_rtl);
 
             render_vector_icon_d2d(
                 gfx,
@@ -1328,8 +1359,8 @@ pub fn draw_icon_pill_button_d2d(
             draw_dwrite_text(rt, text, &fmt, text_rect, fg);
         }
         (Some(icon), None) => {
-            let icon_x = rect.left + (rect.width() - icon_sz) * 0.5;
-            let icon_y = rect.top + (rect.height() - icon_sz) * 0.5;
+            let icon_x = content_rect.left + (content_rect.width() - icon_sz) * 0.5;
+            let icon_y = content_rect.top + (content_rect.height() - icon_sz) * 0.5;
             render_vector_icon_d2d(
                 gfx,
                 rt,
@@ -1349,12 +1380,24 @@ pub fn draw_icon_pill_button_d2d(
                 } else {
                     TextWeight::Medium
                 },
-                TextAlign::Center,
+                if trailing > 0.0 {
+                    TextAlign::Leading
+                } else {
+                    TextAlign::Center
+                },
                 TextParaAlign::Center,
                 false,
                 i18n,
             ) {
-                draw_dwrite_text(rt, text, &fmt, rect.inset(6.0, 0.0), fg);
+                let pad_l = if is_rtl && trailing > 0.0 { 2.0 } else { 6.0 };
+                let pad_r = if !is_rtl && trailing > 0.0 { 2.0 } else { 6.0 };
+                let text_rc = RectF::new(
+                    (content_rect.left + pad_l).min(content_rect.right),
+                    content_rect.top,
+                    (content_rect.right - pad_r).max(content_rect.left + 1.0),
+                    content_rect.bottom,
+                );
+                draw_dwrite_text(rt, text, &fmt, text_rc, fg);
             }
         }
         (None, None) => {}
@@ -1649,5 +1692,15 @@ mod tests {
             compute_icon_pill_icon_and_text_rects(pill_rect, 13.0, raw_w, true);
         assert!(text_rtl.right <= icon_rtl.left - 6.0 + 1e-4);
         assert!(text_rtl.width() > raw_w + 10.0);
+    }
+
+    #[test]
+    fn overlay_dpi_scaled_font_px_scales_with_dpi_and_respects_floor() {
+        let base_1x = overlay_dpi_scaled_font_px(12.0, 1.0);
+        let base_2x = overlay_dpi_scaled_font_px(12.0, 2.0);
+        assert!(base_1x >= MIN_ACCESSIBLE_FONT_PX);
+        assert!((base_2x - base_1x * 2.0).abs() < 1e-3);
+        assert!(overlay_dpi_scaled_font_px(8.0, 0.5) >= MIN_ACCESSIBLE_FONT_PX);
+        assert!(overlay_dpi_scaled_font_px(12.0, f32::NAN) >= MIN_ACCESSIBLE_FONT_PX);
     }
 }

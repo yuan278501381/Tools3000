@@ -12,21 +12,20 @@
 //! 5. 文本模式经 DirectWrite `IDWriteTextLayout::GetMetrics`（联动 `TextScaleFactor` 与 24 行上限）实测高度并施加 `PushAxisAlignedClip`
 //!    杜绝正文溢出盖住底栏；图片底栏补齐 `note` 备注与 `Space 查看原图` 提示；文件清单补齐编号、`[...parent]` 与 `... 另有 N 个文件`。
 
+#[path = "clipboard_hover_preview_render.rs"]
+mod render;
+
+#[allow(unused_imports)]
+pub(crate) use render::{build_preview_text_snippet, parse_hex_color_rgba};
+pub use render::render_clipboard_hover_preview_scene_d2d;
+
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use t3k_graphics::{
-    ColorF, FloatingOverlayStyle, GlassBackdropContext, ImageBuf, PixelFormat, RectF, RectI,
-    ThemePalette, VectorIconId,
-};
+use t3k_graphics::{ImageBuf, PixelFormat, RectI};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Direct2D::Common::D2D1_GRADIENT_STOP;
-use windows::Win32::Graphics::Direct2D::{
-    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2,
-    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, ID2D1RenderTarget,
-};
 use windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_METRICS;
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Imaging::{
@@ -44,27 +43,23 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_NCHITTEST, WM_SYSCOMMAND, WM_TIMER, WS_EX_TRANSPARENT,
 };
 use windows::core::{Interface, PCWSTR};
-use windows_numerics::Vector2;
 
 use crate::native_win::{
-    color_to_d2d, draw_image_buf_d2d, ensure_layered_popup_window, hide_native_window,
-    make_backdrop_query, present_layered_glass_d2d_window, rect_f_to_d2d, render_vector_icon_d2d,
-    to_wide_null, with_overlay_gfx,
+    ensure_layered_popup_window, hide_native_window, make_backdrop_query,
+    present_layered_glass_d2d_window, to_wide_null, with_overlay_gfx,
 };
 use crate::overlay_i18n::OverlayI18n;
 use crate::overlays::shared_ui::{
-    draw_badge_pill_d2d, draw_dwrite_text, draw_rounded_rect, draw_themed_window_card_d2d,
-    fill_rounded_rect, measure_text_size_dip, overlay_effective_scale,
-    overlay_effective_scale_for_point, overlay_scaled_font_px, overlay_text_format,
-    resolve_wcag_accessible_fg, rtl_rect,
+    overlay_dpi_scaled_font_px, overlay_effective_scale, overlay_effective_scale_for_point,
+    overlay_text_format,
 };
-use crate::render::d2d::{SharedGraphics, TextAlign, TextParaAlign, TextWeight, rect_f};
+use crate::render::d2d::{TextAlign, TextParaAlign, TextWeight};
 use crate::theme_sync::OverlayThemeHub;
 
 pub const CLASS_CLIPBOARD_HOVER_PREVIEW: &str = "Tools3000_ClipboardHoverPreviewWnd";
 
 const TIMER_ID_HOVER_WATCHDOG: usize = 0x30A1;
-const MAX_ZORDER_OCCLUSION_SCAN: usize = 64;
+const MAX_ZORDER_OCCLUSION_SCAN: usize = 256;
 const MAX_WIC_DECODE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_TEXT_PREVIEW_LINES: usize = 24;
 const MAX_FILE_PREVIEW_ROWS: usize = 14;
@@ -137,18 +132,19 @@ impl ClipboardHoverPreviewPolicy {
     pub const MAX_VIEWPORT_HEIGHT_RATIO: f64 = 0.86;
     pub const DOCK_GAP_DIP: f32 = 10.0;
     pub const WORK_MARGIN_DIP: f32 = 8.0;
+    pub const SHADOW_PAD_DIP: f32 = 12.0;
+    pub const IMAGE_PAD_DIP: f32 = 10.0;
+    pub const IMAGE_FOOTER_H_DIP: f32 = 28.0;
 
-    /// 卡片内非图片区域的横向/纵向装饰开销（与 `render_clipboard_hover_preview_scene_d2d` 同步）。
+    /// 卡片外阴影 + 非图片区域的横向/纵向装饰开销（1:1 对齐 `main:renderImagePayloadOnMainThread`）。
     #[inline]
     pub fn image_chrome_size_px(ui_scale: f32) -> (i32, i32) {
         let s = if ui_scale > 0.25 { ui_scale } else { 1.0 };
-        let pad = (14.0 * s).round() as i32;
-        let img_pad = (8.0 * s).round() as i32;
-        let header_h = (26.0 * s).round() as i32;
-        let footer_h = (26.0 * s).round() as i32;
-        let gaps = (18.0 * s).round() as i32;
-        let chrome_w = (pad + img_pad) * 2;
-        let chrome_h = (pad + img_pad) * 2 + header_h + footer_h + gaps;
+        let shadow_pad = (Self::SHADOW_PAD_DIP * s).round() as i32;
+        let pad = (Self::IMAGE_PAD_DIP * s).round() as i32;
+        let footer_h = (Self::IMAGE_FOOTER_H_DIP * s).round() as i32;
+        let chrome_w = (shadow_pad + pad) * 2;
+        let chrome_h = (shadow_pad + pad) * 2 + footer_h;
         (chrome_w, chrome_h)
     }
 
@@ -333,7 +329,8 @@ impl ClipboardHoverPreviewPolicy {
         }
     }
 
-    /// 格式化单条文件预览行：`1. filename  [...parent]`（对齐 `main:ClipboardHoverPreviewWindow.cpp:133-157`）。
+    /// 格式化单条文件预览行：`1. filename` + `[parent]`（超 42 字符保留尾部 39 字符 `[...tail]`，
+    /// 1:1 对齐 `main:ClipboardHoverPreviewWindow.cpp:148-155`）。
     pub fn format_file_preview_row(index_1based: usize, full_path: &str) -> (String, String) {
         let trimmed = full_path.trim().trim_end_matches(['\\', '/']);
         let name = trimmed
@@ -344,11 +341,20 @@ impl ClipboardHoverPreviewPolicy {
         let parent_hint = trimmed
             .rsplit_once(['\\', '/'])
             .map(|(dir, _)| {
-                let tail = dir.rsplit(['\\', '/']).next().unwrap_or(dir).trim();
-                if tail.is_empty() {
+                let dir_trimmed = dir.trim();
+                if dir_trimmed.is_empty() {
                     String::new()
                 } else {
-                    format!("[...{tail}]")
+                    let char_count = dir_trimmed.chars().count();
+                    if char_count > 42 {
+                        let tail: String = dir_trimmed
+                            .chars()
+                            .skip(char_count.saturating_sub(39))
+                            .collect();
+                        format!("[...{tail}]")
+                    } else {
+                        format!("[{dir_trimmed}]")
+                    }
                 }
             })
             .unwrap_or_default();
@@ -773,13 +779,12 @@ fn measure_wrapped_text_height_px(
     is_code: bool,
     max_width_px: f32,
     dpi_scale: f32,
-    text_scale_factor: f32,
 ) -> Option<f32> {
-    let font_px = (12.0 * dpi_scale.clamp(0.75, 4.0) * text_scale_factor.clamp(1.0, 2.25)).max(11.8);
+    let font_px = overlay_dpi_scaled_font_px(if is_code { 12.5 } else { 13.0 }, dpi_scale);
     let line_h = font_px * 1.42;
     let max_h = line_h * (MAX_TEXT_PREVIEW_LINES as f32);
     let i18n = OverlayI18n::global();
-    let sample: String = text.chars().take(2400).collect();
+    let sample = build_preview_text_snippet(text);
 
     with_overlay_gfx(|gfx| {
         let fmt = overlay_text_format(
@@ -836,15 +841,30 @@ impl ClipboardHoverPreviewWindow {
         }
     }
 
+    /// P1-CH-1: 剪贴板拖拽卡片或关闭弹窗期抑制悬停预览；进入抑制态时立即隐藏并作废在途 WIC 解码。
+    pub fn set_suppressed(&mut self, suppressed: bool) {
+        self.suppressed = suppressed;
+        if suppressed {
+            self.hide();
+        }
+    }
+
     /// 供 `ipc_dispatch.rs` 接入的完整 payload 入口：自动提取 `hostHwnd`/`hostRect`/`popupRect`/`workArea`/`anchorYPx`/`item`。
     pub fn show_from_payload(&mut self, payload: &serde_json::Value, fallback_work: RectI) {
+        if self.suppressed {
+            self.hide();
+            return;
+        }
         let host_hwnd = payload
             .get("hostHwnd")
             .or_else(|| payload.get("anchorHwnd"))
             .or_else(|| payload.get("popupHwnd"))
+            .or_else(|| payload.get("hwnd"))
             .and_then(serde_json::Value::as_u64)
             .unwrap_or(0) as usize;
-        self.host_hwnd = host_hwnd;
+        if host_hwnd != 0 {
+            self.host_hwnd = host_hwnd;
+        }
 
         let item_val = payload.get("item").unwrap_or(payload);
         let popup_rect = parse_rect_value(payload.get("hostRect"))
@@ -887,6 +907,7 @@ impl ClipboardHoverPreviewWindow {
             .clamp(1.0, 2.25);
         let gap_px = (ClipboardHoverPreviewPolicy::DOCK_GAP_DIP * s).round() as i32;
         let margin_px = (ClipboardHoverPreviewPolicy::WORK_MARGIN_DIP * s).round() as i32;
+        let shadow_pad_2 = ((ClipboardHoverPreviewPolicy::SHADOW_PAD_DIP * s).round() as i32) * 2;
         let max_w_work = (work_area.width() - margin_px * 2).max(220);
         let max_h_work = (work_area.height() - margin_px * 2).max(140);
 
@@ -912,54 +933,56 @@ impl ClipboardHoverPreviewWindow {
                         bounds.max_box_h,
                     );
                     let min_win_w =
-                        (ClipboardHoverPreviewPolicy::MIN_PREVIEW_W_DIP * s).round() as i32;
+                        (ClipboardHoverPreviewPolicy::MIN_PREVIEW_W_DIP * s).round() as i32
+                            + shadow_pad_2;
                     let w = (layout.dst_w + chrome_w).max(min_win_w).min(max_w_work);
                     let h = (layout.dst_h + chrome_h)
-                        .max((160.0 * s).round() as i32)
+                        .max((136.0 * s).round() as i32 + shadow_pad_2)
                         .min(max_h_work);
                     (w, h)
                 } else {
                     (
-                        (360.0 * s).round().min(max_w_work as f32) as i32,
-                        (260.0 * s).round().min(max_h_work as f32) as i32,
+                        ((360.0 * s).round() as i32 + shadow_pad_2).min(max_w_work),
+                        ((240.0 * s).round() as i32 + shadow_pad_2).min(max_h_work),
                     )
                 }
             }
             HoverPreviewKind::Color => (
-                (ClipboardHoverPreviewPolicy::COLOR_PREVIEW_W_DIP * s)
-                    .round()
-                    .min(max_w_work as f32) as i32,
-                (ClipboardHoverPreviewPolicy::COLOR_PREVIEW_H_DIP * s * ts.sqrt())
-                    .round()
-                    .min(max_h_work as f32) as i32,
+                ((ClipboardHoverPreviewPolicy::COLOR_PREVIEW_W_DIP * s).round() as i32
+                    + shadow_pad_2)
+                    .min(max_w_work),
+                ((ClipboardHoverPreviewPolicy::COLOR_PREVIEW_H_DIP * s * ts.sqrt()).round() as i32
+                    + shadow_pad_2)
+                    .min(max_h_work),
             ),
             HoverPreviewKind::FileList => {
-                let w = (ClipboardHoverPreviewPolicy::FILES_PREVIEW_W_DIP * s)
+                let card_w = (ClipboardHoverPreviewPolicy::FILES_PREVIEW_W_DIP * s)
                     .round()
-                    .min(max_w_work as f32) as i32;
+                    .min((work_area.width() as f32) * 0.60) as i32;
                 let visible_rows = item.file_paths.len().clamp(1, MAX_FILE_PREVIEW_ROWS);
                 let extra_more_row = usize::from(item.file_paths.len() > MAX_FILE_PREVIEW_ROWS);
                 let row_h = 22.0 * s * ts.sqrt();
-                let h = ((104.0 * s) + ((visible_rows + extra_more_row) as f32) * row_h)
+                let card_h = ((62.0 * s) + ((visible_rows + extra_more_row) as f32) * row_h)
                     .clamp(
-                        152.0 * s,
+                        96.0 * s,
                         ClipboardHoverPreviewPolicy::FILES_PREVIEW_MAX_H_DIP * s * ts.sqrt(),
                     )
-                    .round()
-                    .min(max_h_work as f32) as i32;
-                (w, h)
+                    .round() as i32;
+                (
+                    (card_w + shadow_pad_2).min(max_w_work),
+                    (card_h + shadow_pad_2).min(max_h_work),
+                )
             }
             HoverPreviewKind::Text | HoverPreviewKind::Code => {
-                let w = (ClipboardHoverPreviewPolicy::TEXT_PREVIEW_W_DIP * s)
+                let card_w = (ClipboardHoverPreviewPolicy::TEXT_PREVIEW_W_DIP * s)
                     .round()
-                    .min(max_w_work as f32) as i32;
-                let inner_w = (w as f32 - 48.0 * s).max(120.0);
+                    .min((work_area.width() as f32) * 0.60) as i32;
+                let inner_w = (card_w as f32 - 28.0 * s).max(120.0);
                 let measured_text_h = measure_wrapped_text_height_px(
                     &item.content,
                     item.kind == HoverPreviewKind::Code,
                     inner_w,
                     s,
-                    ts,
                 )
                 .unwrap_or_else(|| {
                     let chars_per_line = (inner_w / (7.5 * s * ts)).floor().max(24.0) as usize;
@@ -972,17 +995,19 @@ impl ClipboardHoverPreviewWindow {
                     let eff_lines = wrapped_lines
                         .max(item.line_count)
                         .clamp(2, MAX_TEXT_PREVIEW_LINES) as f32;
-                    eff_lines * 18.0 * s * ts
+                    eff_lines * 18.5 * s * ts
                 });
-                let chrome_h = 104.0 * s;
-                let max_h_scaled =
+                let chrome_h = 56.0 * s;
+                let max_card_h =
                     (ClipboardHoverPreviewPolicy::TEXT_PREVIEW_MAX_H_DIP * s * ts.sqrt())
-                        .min(max_h_work as f32);
-                let h = (chrome_h + measured_text_h + 18.0 * s)
-                    .clamp(152.0 * s, max_h_scaled.max(152.0 * s))
-                    .round()
-                    .min(max_h_work as f32) as i32;
-                (w, h)
+                        .min((work_area.height() as f32) * 0.78);
+                let card_h = (chrome_h + measured_text_h + 10.0 * s)
+                    .clamp(96.0 * s, max_card_h.max(96.0 * s))
+                    .round() as i32;
+                (
+                    (card_w + shadow_pad_2).min(max_w_work),
+                    (card_h + shadow_pad_2).min(max_h_work),
+                )
             }
         };
 
@@ -1004,6 +1029,10 @@ impl ClipboardHoverPreviewWindow {
         anchor_y_px: i32,
         work_area: RectI,
     ) {
+        if self.suppressed {
+            self.hide();
+            return;
+        }
         // CH-02: 图片解码失败（无像素缓冲但有文件路径）时静默不弹预览框
         if item.kind == HoverPreviewKind::Image
             && item.image_buf.is_none()
@@ -1067,6 +1096,10 @@ impl ClipboardHoverPreviewWindow {
         anchor_y_px: i32,
         work_area: RectI,
     ) {
+        if self.suppressed {
+            self.hide();
+            return;
+        }
         if HOVER_PREVIEW_REQ_SEQ.load(Ordering::Acquire) != req_seq {
             return;
         }
@@ -1107,6 +1140,10 @@ impl ClipboardHoverPreviewWindow {
         anchor_y_px: i32,
         work_area: RectI,
     ) {
+        if self.suppressed {
+            self.hide();
+            return;
+        }
         if let Some(h) = item_json
             .get("hostHwnd")
             .or_else(|| item_json.get("anchorHwnd"))
@@ -1299,563 +1336,6 @@ impl ClipboardHoverPreviewWindow {
     }
 }
 
-/// 解析 `#RGB` / `#RRGGBB` / `#RRGGBBAA` 十六进制色值为 `(r, g, b, a)`。
-pub(crate) fn parse_hex_color_rgba(raw: &str) -> Option<(u8, u8, u8, u8)> {
-    let t = raw.trim().trim_start_matches('#');
-    let h = |s: &str| u8::from_str_radix(s, 16).ok();
-    match t.len() {
-        3 => Some((h(&t[0..1])? * 17, h(&t[1..2])? * 17, h(&t[2..3])? * 17, 255)),
-        6 => Some((h(&t[0..2])?, h(&t[2..4])?, h(&t[4..6])?, 255)),
-        8 => Some((h(&t[0..2])?, h(&t[2..4])?, h(&t[4..6])?, h(&t[6..8])?)),
-        _ => None,
-    }
-}
-
-fn rgb_to_hsl_tuple(r: u8, g: u8, b: u8) -> (u16, u8, u8) {
-    let rf = (r as f32) / 255.0;
-    let gf = (g as f32) / 255.0;
-    let bf = (b as f32) / 255.0;
-    let max = rf.max(gf).max(bf);
-    let min = rf.min(gf).min(bf);
-    let delta = max - min;
-    let l = (max + min) * 0.5;
-    let s = if delta < 1e-6 {
-        0.0
-    } else {
-        delta / (1.0 - (2.0 * l - 1.0).abs()).max(1e-6)
-    };
-    let h = if delta < 1e-6 {
-        0.0
-    } else if (max - rf).abs() < 1e-6 {
-        60.0 * (((gf - bf) / delta).rem_euclid(6.0))
-    } else if (max - gf).abs() < 1e-6 {
-        60.0 * (((bf - rf) / delta) + 2.0)
-    } else {
-        60.0 * (((rf - gf) / delta) + 4.0)
-    };
-    (
-        (h.round() as u16) % 360,
-        (s * 100.0).round().clamp(0.0, 100.0) as u8,
-        (l * 100.0).round().clamp(0.0, 100.0) as u8,
-    )
-}
-
-fn format_compact_bytes(bytes: u64) -> String {
-    if bytes == 0 {
-        return String::new();
-    }
-    if bytes < 1024 {
-        format!("{bytes} B")
-    } else if bytes < 1024 * 1024 {
-        format!("{:.1} KB", bytes as f64 / 1024.0)
-    } else {
-        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
-    }
-}
-
-fn draw_transparent_png_contrast_backing(rt: &ID2D1RenderTarget, dst_rect: RectF, s: f32) {
-    // 暗色主题透明 PNG 对比底托：浅灰圆角托底 + 低对比细棋盘格
-    fill_rounded_rect(rt, dst_rect, 6.0 * s, ColorF::rgb_u8(226, 232, 240, 0.94));
-    let tile = (10.0 * s).clamp(8.0, 18.0);
-    let Ok(tile_brush) =
-        (unsafe { rt.CreateSolidColorBrush(&color_to_d2d(ColorF::rgb_u8(203, 213, 225, 0.72)), None) })
-    else {
-        return;
-    };
-    unsafe {
-        rt.PushAxisAlignedClip(&rect_f_to_d2d(dst_rect), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-    }
-    let cols = ((dst_rect.width() / tile).ceil() as usize).min(240);
-    let rows = ((dst_rect.height() / tile).ceil() as usize).min(240);
-    for r in 0..rows {
-        let y0 = dst_rect.top + (r as f32) * tile;
-        let y1 = (y0 + tile).min(dst_rect.bottom);
-        for c in 0..cols {
-            if (r + c) % 2 == 0 {
-                continue;
-            }
-            let x0 = dst_rect.left + (c as f32) * tile;
-            let x1 = (x0 + tile).min(dst_rect.right);
-            unsafe {
-                rt.FillRectangle(&rect_f(x0, y0, x1, y1), &tile_brush);
-            }
-        }
-    }
-    unsafe {
-        rt.PopAxisAlignedClip();
-    }
-}
-
-fn draw_long_image_fade_band_d2d(
-    gfx: &SharedGraphics,
-    rt: &ID2D1RenderTarget,
-    dst_rect: RectF,
-    s: f32,
-    palette: &ThemePalette,
-    i18n: &OverlayI18n,
-) {
-    let fade_h = (52.0 * s).min(dst_rect.height() * 0.36).max(28.0 * s);
-    let band = RectF::new(
-        dst_rect.left,
-        dst_rect.bottom - fade_h,
-        dst_rect.right,
-        dst_rect.bottom,
-    );
-    let is_dark = palette.panel_bg.r < 0.35;
-    let base_rgb = if is_dark {
-        ColorF::rgb_u8(16, 18, 26, 0.0)
-    } else {
-        ColorF::rgb_u8(244, 247, 252, 0.0)
-    };
-    let stops = [
-        D2D1_GRADIENT_STOP { position: 0.0, color: color_to_d2d(base_rgb.with_alpha(0.0)) },
-        D2D1_GRADIENT_STOP { position: 0.55, color: color_to_d2d(base_rgb.with_alpha(0.58)) },
-        D2D1_GRADIENT_STOP { position: 1.0, color: color_to_d2d(base_rgb.with_alpha(0.92)) },
-    ];
-    let drew_grad = unsafe {
-        rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)
-            .ok()
-            .and_then(|coll| {
-                let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                    startPoint: Vector2 { x: band.left, y: band.top },
-                    endPoint: Vector2 { x: band.left, y: band.bottom },
-                };
-                rt.CreateLinearGradientBrush(&props, None, &coll).ok()
-            })
-            .map(|grad_brush| rt.FillRectangle(&rect_f_to_d2d(band), &grad_brush))
-            .is_some()
-    };
-    if !drew_grad {
-        fill_rounded_rect(rt, band, 6.0 * s, base_rgb.with_alpha(0.76));
-    }
-
-    let hint = i18n.tr("长图预览", "Long image preview");
-    let pill_h = 22.0 * s;
-    let pill_w = (108.0 * s).min((dst_rect.width() - 16.0 * s).max(64.0 * s));
-    let pill_rect = RectF::from_xywh(
-        dst_rect.left + (dst_rect.width() - pill_w) * 0.5,
-        dst_rect.bottom - pill_h - 6.0 * s,
-        pill_w,
-        pill_h,
-    );
-    draw_badge_pill_d2d(
-        gfx,
-        rt,
-        pill_rect,
-        pill_h * 0.5,
-        &hint,
-        ColorF::rgba(0.08, 0.10, 0.14, 0.82),
-        Some(ColorF::rgba(1.0, 1.0, 1.0, 0.22)),
-        ColorF::rgba(0.98, 0.99, 1.0, 0.98),
-        overlay_scaled_font_px(11.8),
-        i18n,
-    );
-}
-
-/// 纯 D2D 渲染剪贴板悬停富媒体预览卡（供运行时与 M4 `--snapshot-phase4` 离线快拍共用）。
-#[allow(clippy::too_many_arguments)]
-pub fn render_clipboard_hover_preview_scene_d2d(
-    gfx: &SharedGraphics,
-    rt: &ID2D1RenderTarget,
-    rect_w: f32,
-    rect_h: f32,
-    model: &ClipboardHoverPreviewSceneModel,
-    palette: &ThemePalette,
-    style: FloatingOverlayStyle,
-    bg_ctx: Option<&GlassBackdropContext>,
-) {
-    let s = model.scale.max(0.75);
-    let container = RectF::new(0.0, 0.0, rect_w, rect_h);
-    let i18n = OverlayI18n::global();
-    let rtl = i18n.is_rtl();
-    let item = &model.item;
-    let is_dark = palette.panel_bg.r < 0.35;
-
-    let corner = 14.0 * s;
-    draw_themed_window_card_d2d(rt, container, corner, palette, style, bg_ctx, true);
-
-    let pad = 14.0 * s;
-    let header_h = 26.0 * s;
-    let kind_label = match item.kind {
-        HoverPreviewKind::Text => i18n.tr("文本", "Text"),
-        HoverPreviewKind::Code => {
-            if item.language_hint.is_empty() {
-                "Code".to_string()
-            } else {
-                item.language_hint.clone()
-            }
-        }
-        HoverPreviewKind::Image => i18n.tr("预览图像", "Preview Image"),
-        HoverPreviewKind::FileList => i18n.tr("文件", "Files"),
-        HoverPreviewKind::Color => i18n.tr("颜色", "Color"),
-    };
-
-    // Header 徽章 + 来源应用/时间戳
-    let badge_raw = RectF::new(pad, pad, pad + 88.0 * s, pad + header_h);
-    let badge_rect = rtl_rect(container, badge_raw, rtl);
-    draw_badge_pill_d2d(
-        gfx,
-        rt,
-        badge_rect,
-        header_h * 0.5,
-        &kind_label,
-        palette.accent_soft_bg,
-        Some(palette.accent_border),
-        palette.accent_text,
-        overlay_scaled_font_px(11.8),
-        i18n,
-    );
-
-    let meta_right = if !item.source_app.is_empty() && !item.timestamp_label.is_empty() {
-        format!("{} · {}", item.source_app, item.timestamp_label)
-    } else if !item.source_app.is_empty() {
-        item.source_app.clone()
-    } else {
-        item.timestamp_label.clone()
-    };
-    if !meta_right.is_empty() {
-        let meta_raw = RectF::new(badge_raw.right + 8.0 * s, pad, rect_w - pad, pad + header_h);
-        let meta_rect = rtl_rect(container, meta_raw, rtl);
-        let meta_fg =
-            resolve_wcag_accessible_fg(palette.secondary_text, palette.panel_bg, palette);
-        if let Ok(fmt) = overlay_text_format(
-            &gfx.dwrite_factory,
-            None,
-            overlay_scaled_font_px(11.8),
-            TextWeight::Medium,
-            if rtl { TextAlign::Leading } else { TextAlign::Trailing },
-            TextParaAlign::Center,
-            false,
-            i18n,
-        ) {
-            draw_dwrite_text(rt, &meta_right, &fmt, meta_rect, meta_fg);
-        }
-    }
-
-    let footer_h = 26.0 * s;
-    let body_top = pad + header_h + 10.0 * s;
-    let body_bottom = (rect_h - pad - footer_h - 8.0 * s).max(body_top + 36.0 * s);
-    let body_rect = RectF::new(pad, body_top, (rect_w - pad).max(pad + 60.0), body_bottom);
-    fill_rounded_rect(rt, body_rect, 10.0 * s, palette.chip_bg);
-    draw_rounded_rect(rt, body_rect, 10.0 * s, 1.0, palette.chip_border);
-
-    let body_fg = resolve_wcag_accessible_fg(palette.primary_text, palette.panel_bg, palette);
-    let mut text_align = if rtl { TextAlign::Trailing } else { TextAlign::Leading };
-    let mut resolved_img_layout: Option<HoverImageLayout> = item.image_layout;
-
-    match item.kind {
-        HoverPreviewKind::Image => {
-            let img_pad = 8.0 * s;
-            let img_box = RectF::new(
-                body_rect.left + img_pad,
-                body_rect.top + img_pad,
-                body_rect.right - img_pad,
-                body_rect.bottom - img_pad,
-            );
-            if let Some(ref img) = item.image_buf {
-                let orig_w = item.image_width.max(img.width()).max(1) as i32;
-                let orig_h = item.image_height.max(img.height()).max(1) as i32;
-                let layout = resolved_img_layout.unwrap_or_else(|| {
-                    ClipboardHoverPreviewPolicy::solve_image_layout(
-                        orig_w,
-                        orig_h,
-                        img_box.width().round().max(1.0) as i32,
-                        img_box.height().round().max(1.0) as i32,
-                    )
-                });
-                resolved_img_layout = Some(layout);
-
-                let dw = (layout.dst_w as f32).min(img_box.width()).max(1.0);
-                let dh = (layout.dst_h as f32).min(img_box.height()).max(1.0);
-                let dx = img_box.left + (img_box.width() - dw) * 0.5;
-                let dy = if layout.kind == HoverImageLayoutKind::LongVerticalTopCrop {
-                    img_box.top
-                } else {
-                    img_box.top + (img_box.height() - dh) * 0.5
-                };
-                let dst_rect = RectF::new(dx, dy, dx + dw, dy + dh);
-
-                // CH-02: 暗色主题下透明 PNG 自动铺设棋盘格浅灰对比底托
-                let needs_alpha_backing =
-                    is_dark && (item.has_alpha || detect_image_has_transparency(img));
-                if needs_alpha_backing {
-                    draw_transparent_png_contrast_backing(rt, dst_rect, s);
-                }
-
-                if layout.kind == HoverImageLayoutKind::LongVerticalTopCrop
-                    && img.height() > (layout.src_crop_h.max(1) as u32)
-                {
-                    let cropped = crop_image_buf_top(img, layout.src_crop_h as u32);
-                    draw_image_buf_d2d(rt, &cropped, dst_rect, 1.0);
-                } else {
-                    draw_image_buf_d2d(rt, img, dst_rect, 1.0);
-                }
-
-                match layout.kind {
-                    HoverImageLayoutKind::StandardContain if layout.zoom_percent < 100 => {
-                        let z_label = format!("{}%", layout.zoom_percent);
-                        let pill_w = 50.0 * s;
-                        let pill_h = 22.0 * s;
-                        let pill_rect = RectF::new(
-                            (dst_rect.right - pill_w - 6.0 * s).max(img_box.left),
-                            (dst_rect.bottom - pill_h - 6.0 * s).max(img_box.top),
-                            dst_rect.right - 6.0 * s,
-                            dst_rect.bottom - 6.0 * s,
-                        );
-                        draw_badge_pill_d2d(
-                            gfx,
-                            rt,
-                            pill_rect,
-                            pill_h * 0.5,
-                            &z_label,
-                            ColorF::rgba(0.08, 0.09, 0.11, 0.78),
-                            Some(ColorF::rgba(1.0, 1.0, 1.0, 0.22)),
-                            ColorF::rgba(0.98, 0.99, 1.0, 1.0),
-                            overlay_scaled_font_px(11.8),
-                            i18n,
-                        );
-                    }
-                    HoverImageLayoutKind::LongVerticalTopCrop => {
-                        draw_long_image_fade_band_d2d(gfx, rt, dst_rect, s, palette, i18n);
-                    }
-                    _ => {}
-                }
-            }
-        }
-        HoverPreviewKind::Color => {
-            let swatch_pad = 10.0 * s;
-            let raw_hex = if !item.color_hex.is_empty() {
-                item.color_hex.as_str()
-            } else {
-                item.content.trim()
-            };
-            let (r, g, b, a) = parse_hex_color_rgba(raw_hex).unwrap_or((59, 130, 246, 255));
-            let swatch_color = ColorF::rgba(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, a as f32 / 255.0);
-            let swatch_h = (body_rect.height() * 0.48).clamp(44.0 * s, 84.0 * s);
-            let swatch_rect = RectF::new(
-                body_rect.left + swatch_pad,
-                body_rect.top + swatch_pad,
-                body_rect.right - swatch_pad,
-                body_rect.top + swatch_pad + swatch_h,
-            );
-            fill_rounded_rect(rt, swatch_rect, 8.0 * s, swatch_color);
-            draw_rounded_rect(rt, swatch_rect, 8.0 * s, 1.0, palette.chip_border);
-
-            let (h_deg, sat_pct, lit_pct) = rgb_to_hsl_tuple(r, g, b);
-            let hex_fmt = if a == 255 {
-                format!("#{r:02X}{g:02X}{b:02X}")
-            } else {
-                format!("#{r:02X}{g:02X}{b:02X}{a:02X}")
-            };
-            let color_lines = format!("HEX  {hex_fmt}\nRGB  rgb({r}, {g}, {b})\nHSL  hsl({h_deg}, {sat_pct}%, {lit_pct}%)");
-            let text_box = RectF::new(body_rect.left + swatch_pad, swatch_rect.bottom + 8.0 * s, body_rect.right - swatch_pad, body_rect.bottom - 6.0 * s);
-            unsafe { rt.PushAxisAlignedClip(&rect_f_to_d2d(text_box), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE); }
-            if let Ok(fmt) = overlay_text_format(&gfx.dwrite_factory, Some("Cascadia Code"), overlay_scaled_font_px(12.0), TextWeight::Medium, TextAlign::Leading, TextParaAlign::Near, true, i18n) {
-                draw_dwrite_text(rt, &color_lines, &fmt, text_box, body_fg);
-            }
-            unsafe { rt.PopAxisAlignedClip(); }
-        }
-        HoverPreviewKind::FileList => {
-            let inner = body_rect.inset(8.0 * s, 6.0 * s);
-            let row_h = 22.0 * s;
-            let mut y = inner.top;
-            let fmt_row = overlay_text_format(&gfx.dwrite_factory, None, overlay_scaled_font_px(12.0), TextWeight::Medium, text_align, TextParaAlign::Center, false, i18n).ok();
-            let fmt_parent = overlay_text_format(&gfx.dwrite_factory, None, overlay_scaled_font_px(11.8), TextWeight::Medium, if rtl { TextAlign::Leading } else { TextAlign::Trailing }, TextParaAlign::Center, false, i18n).ok();
-            let sec_fg = resolve_wcag_accessible_fg(palette.secondary_text, palette.panel_bg, palette);
-
-            unsafe { rt.PushAxisAlignedClip(&rect_f_to_d2d(inner), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE); }
-            let total_files = item.file_paths.len();
-            let max_show = total_files.min(MAX_FILE_PREVIEW_ROWS);
-            let mut rendered = 0usize;
-            for (idx, path) in item.file_paths.iter().take(max_show).enumerate() {
-                let reserve_more = if total_files > max_show { row_h } else { 0.0 };
-                if y + row_h + reserve_more > inner.bottom {
-                    break;
-                }
-                let icon_raw = RectF::new(inner.left + 2.0 * s, y + 3.0 * s, inner.left + 18.0 * s, y + 19.0 * s);
-                render_vector_icon_d2d(gfx, rt, VectorIconId::ActionOpenFolder, rtl_rect(container, icon_raw, rtl), palette.accent, None);
-                let (numbered_name, parent_hint) = ClipboardHoverPreviewPolicy::format_file_preview_row(idx + 1, path);
-                let parent_w = if parent_hint.is_empty() { 0.0 } else { (118.0 * s).min(inner.width() * 0.34) };
-                let label_raw = RectF::new(icon_raw.right + 8.0 * s, y, (inner.right - parent_w - 4.0 * s).max(icon_raw.right + 48.0 * s), y + row_h);
-                if let Some(ref fmt) = fmt_row {
-                    draw_dwrite_text(rt, &numbered_name, fmt, rtl_rect(container, label_raw, rtl), body_fg);
-                }
-                if !parent_hint.is_empty() && let Some(ref pfmt) = fmt_parent {
-                    let parent_raw = RectF::new((inner.right - parent_w).max(label_raw.right + 2.0 * s), y, inner.right - 2.0 * s, y + row_h);
-                    draw_dwrite_text(rt, &parent_hint, pfmt, rtl_rect(container, parent_raw, rtl), sec_fg);
-                }
-                y += row_h;
-                rendered += 1;
-            }
-            if total_files > rendered && let Some(ref fmt) = fmt_row {
-                let more_n = (total_files - rendered).to_string();
-                let more_txt = i18n.tr_fmt("... 另有 {0} 个文件", "... and {0} more files", &[&more_n]);
-                draw_dwrite_text(rt, &more_txt, fmt, RectF::new(inner.left + 26.0 * s, y, inner.right - 4.0 * s, y + row_h), sec_fg);
-            }
-            unsafe { rt.PopAxisAlignedClip(); }
-        }
-        HoverPreviewKind::Text | HoverPreviewKind::Code => {
-            if item.kind == HoverPreviewKind::Code {
-                text_align = TextAlign::Leading;
-            }
-            let inner = RectF::new(
-                body_rect.left + 10.0 * s,
-                body_rect.top + 8.0 * s,
-                body_rect.right - 10.0 * s,
-                body_rect.bottom - 8.0 * s,
-            );
-            // 按最多 24 行截断并施加 PushAxisAlignedClip，100% 杜绝正文溢出盖在底栏上
-            let mut line_clipped = String::new();
-            let mut total_lines = 0usize;
-            for (idx, ln) in item.content.lines().enumerate() {
-                total_lines = idx + 1;
-                if idx < MAX_TEXT_PREVIEW_LINES {
-                    if idx > 0 {
-                        line_clipped.push('\n');
-                    }
-                    line_clipped.push_str(ln);
-                }
-            }
-            let mut clipped: String = line_clipped.chars().take(1800).collect();
-            if item.content.chars().count() > 1800 || total_lines > MAX_TEXT_PREVIEW_LINES {
-                clipped.push_str("...");
-            }
-            unsafe {
-                rt.PushAxisAlignedClip(&rect_f_to_d2d(inner), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-            }
-            if let Ok(fmt) = overlay_text_format(
-                &gfx.dwrite_factory,
-                if item.kind == HoverPreviewKind::Code {
-                    Some("Cascadia Code")
-                } else {
-                    None
-                },
-                overlay_scaled_font_px(12.0),
-                TextWeight::Medium,
-                text_align,
-                TextParaAlign::Near,
-                true,
-                i18n,
-            ) {
-                draw_dwrite_text(rt, &clipped, &fmt, inner, body_fg);
-            }
-            unsafe {
-                rt.PopAxisAlignedClip();
-            }
-        }
-    }
-
-    // Footer 元信息栏（CH-03: 图片补齐 note 备注、文件大小与 "Space 查看原图" 快捷提示）
-    let footer_left = match item.kind {
-        HoverPreviewKind::FileList => {
-            let count_s = item.file_paths.len().to_string();
-            i18n.tr_fmt("{0} 个文件", "{0} files", &[&count_s])
-        }
-        HoverPreviewKind::Image => {
-            let mut parts: Vec<String> = Vec::new();
-            if !item.note.trim().is_empty() {
-                let truncated_note: String = item.note.trim().chars().take(24).collect();
-                parts.push(truncated_note);
-            }
-            if item.image_width > 0 && item.image_height > 0 {
-                let dim = match resolved_img_layout {
-                    Some(l) if l.kind == HoverImageLayoutKind::LongVerticalTopCrop => {
-                        format!(
-                            "{}×{} px · {}% · {}",
-                            item.image_width,
-                            item.image_height,
-                            l.zoom_percent,
-                            i18n.tr("长图", "Long")
-                        )
-                    }
-                    Some(l) if l.zoom_percent < 100 => {
-                        format!(
-                            "{}×{} px · {}%",
-                            item.image_width, item.image_height, l.zoom_percent
-                        )
-                    }
-                    _ => format!("{}×{} px · 1:1", item.image_width, item.image_height),
-                };
-                parts.push(dim);
-            }
-            let sz = format_compact_bytes(item.file_size_bytes);
-            if !sz.is_empty() {
-                parts.push(sz);
-            }
-            if parts.is_empty() {
-                i18n.tr("预览图像", "Preview Image")
-            } else {
-                parts.join(" · ")
-            }
-        }
-        HoverPreviewKind::Color => {
-            if !item.color_hex.is_empty() {
-                item.color_hex.clone()
-            } else {
-                item.content.trim().to_string()
-            }
-        }
-        HoverPreviewKind::Text | HoverPreviewKind::Code => {
-            let cc = item.char_count.to_string();
-            let lc = item.line_count.to_string();
-            i18n.tr_fmt("{0} 字符 · {1} 行", "{0} chars · {1} lines", &[&cc, &lc])
-        }
-    };
-    let footer_right = if item.kind == HoverPreviewKind::Image {
-        i18n.tr("Space 查看原图", "Space QuickLook")
-    } else {
-        String::new()
-    };
-
-    let footer_fg = resolve_wcag_accessible_fg(palette.secondary_text, palette.panel_bg, palette);
-    let hint_w = if footer_right.is_empty() {
-        0.0
-    } else {
-        (112.0 * s).min((rect_w - pad * 2.0) * 0.42)
-    };
-    let left_raw = RectF::new(
-        pad,
-        rect_h - pad - footer_h,
-        (rect_w - pad - hint_w - if hint_w > 0.0 { 6.0 * s } else { 0.0 }).max(pad + 60.0 * s),
-        rect_h - pad,
-    );
-    let left_rect = rtl_rect(container, left_raw, rtl);
-    if let Ok(fmt) = overlay_text_format(
-        &gfx.dwrite_factory,
-        None,
-        overlay_scaled_font_px(11.8),
-        TextWeight::Medium,
-        if rtl { TextAlign::Trailing } else { TextAlign::Leading },
-        TextParaAlign::Center,
-        false,
-        i18n,
-    ) {
-        let _ = measure_text_size_dip(&gfx.dwrite_factory, &footer_left, &fmt, left_rect.width());
-        draw_dwrite_text(rt, &footer_left, &fmt, left_rect, footer_fg);
-    }
-    if !footer_right.is_empty()
-        && let Ok(fmt_r) = overlay_text_format(
-            &gfx.dwrite_factory,
-            None,
-            overlay_scaled_font_px(11.8),
-            TextWeight::Medium,
-            if rtl { TextAlign::Leading } else { TextAlign::Trailing },
-            TextParaAlign::Center,
-            false,
-            i18n,
-        )
-    {
-        let right_raw = RectF::new(
-            rect_w - pad - hint_w,
-            rect_h - pad - footer_h,
-            rect_w - pad,
-            rect_h - pad,
-        );
-        let right_rect = rtl_rect(container, right_raw, rtl);
-        draw_dwrite_text(rt, &footer_right, &fmt_r, right_rect, palette.accent_text);
-    }
-}
-
 unsafe extern "system" fn hover_preview_wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -1898,6 +1378,7 @@ unsafe extern "system" fn hover_preview_wnd_proc(
 mod tests {
     use super::*;
     use crate::overlays::shared_ui::overlay_theme_parts;
+    use crate::render::d2d::SharedGraphics;
     use crate::visual_snapshot::render_d2d_offscreen_premul;
 
     #[test]
@@ -1985,11 +1466,36 @@ mod tests {
 
     #[test]
     fn file_row_format_alpha_detection_and_failed_image_silent_hide_work() {
-        // CH-03 文件行格式化
+        // P1-CH-2 文件行格式化：短路径保留完整父目录，超 42 字符仅截断为尾部 39 字符
         let (name, parent) =
             ClipboardHoverPreviewPolicy::format_file_preview_row(1, r"D:\Work\Specs\design.png");
         assert_eq!(name, "1. design.png");
-        assert_eq!(parent, "[...Specs]");
+        assert_eq!(parent, r"[D:\Work\Specs]");
+
+        let deep_path = r"C:\Users\Developer\Projects\Enterprise\Tools3000\Assets\Design\hero.png";
+        let (deep_name, deep_parent) =
+            ClipboardHoverPreviewPolicy::format_file_preview_row(2, deep_path);
+        assert_eq!(deep_name, "2. hero.png");
+        assert!(deep_parent.starts_with("[..."));
+        assert!(deep_parent.ends_with("Design]"));
+        assert_eq!(deep_parent.chars().count(), 44); // "[" + "..." + 39 + "]"
+
+        // P1-CH-2 超 24 行文本另起 "\n..."
+        let thirty_lines = (1..=30)
+            .map(|i| format!("line-{i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let snippet = build_preview_text_snippet(&thirty_lines);
+        assert!(snippet.ends_with("\n..."));
+
+        // P1-CH-1 set_suppressed(true) 必须立即隐藏且阻断后续展示
+        let mut sup_win = ClipboardHoverPreviewWindow {
+            visible: true,
+            ..Default::default()
+        };
+        sup_win.set_suppressed(true);
+        assert!(!sup_win.visible);
+        assert!(sup_win.suppressed);
 
         // CH-02 透明 PNG 检测
         let trans_img =

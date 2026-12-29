@@ -12,6 +12,12 @@
 //! - 严格按 `classify_process_risk` 与 `can_terminate_process_safely` 三级风险保护系统关键进程，
 //!   中和 `SC_KEYMENU` / `SC_CONTEXTHELP` / `WM_HELP` / `WM_MENUCHAR`。
 
+#[path = "file_locksmith_render.rs"]
+mod render;
+
+pub use render::render_file_locksmith_scene_d2d;
+use render::{FileLocksmithRenderExtras, render_file_locksmith_scene_with_scroll_d2d};
+
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -20,10 +26,7 @@ use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
-use t3k_graphics::{
-    ColorF, FloatingOverlayStyle, GlassBackdropContext, ImageBuf, PixelFormat, PointF, RectF,
-    RectI, ThemePalette, VectorIconId,
-};
+use t3k_graphics::{ImageBuf, PixelFormat, RectF, RectI};
 use t3k_overlays::file_locksmith::scan_target_locks_full;
 use t3k_overlays::{
     FileLockProcessInfo, FileLockScanResult, LockProcessRisk, can_terminate_process_safely,
@@ -32,7 +35,6 @@ use t3k_overlays::{
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_ACCESS_DENIED, GetLastError, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
 };
-use windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE;
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC,
     DeleteObject, GetDIBits, GetObjectW, ScreenToClient,
@@ -47,29 +49,31 @@ use windows::Win32::UI::Shell::{
     SHFILEINFOW, SHGFI_ICON, SHGFI_SMALLICON, SHGetFileInfoW, ShellExecuteW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, DestroyIcon, GetCursorPos, GetIconInfo, ICONINFO, IDC_ARROW, IDC_HAND,
-    IDC_SIZEALL, KillTimer, LoadCursorW, MNC_CLOSE, PostMessageW, SC_CONTEXTHELP, SC_KEYMENU,
-    SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetCursor, SetTimer, SetWindowPos,
-    WM_APP, WM_CAPTURECHANGED, WM_CLOSE, WM_DPICHANGED, WM_HELP, WM_KEYDOWN, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MENUCHAR, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_SETCURSOR, WM_SYSCOMMAND, WM_TIMER,
+    BringWindowToTop, DefWindowProcW, DestroyIcon, GetCursorPos, GetIconInfo, GetWindowRect,
+    HTCLIENT, HWND_NOTOPMOST, HWND_TOPMOST, ICONINFO, IDC_ARROW, KillTimer, MINMAXINFO, MNC_CLOSE,
+    PostMessageW, SC_CONTEXTHELP, SC_KEYMENU, SIZE_MINIMIZED, SW_SHOWNORMAL, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetForegroundWindow, SetTimer,
+    SetWindowPos, WM_APP, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CLOSE, WM_DPICHANGED,
+    WM_GETMINMAXINFO, WM_HELP, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MENUCHAR,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCHITTEST, WM_SETCURSOR, WM_SIZE, WM_SYSCOMMAND,
+    WM_TIMER,
 };
 use windows::core::PCWSTR;
 
 use super::global_file_locksmith;
 use crate::native_win::{
-    draw_image_buf_d2d, ensure_layered_popup_window, hide_native_window, make_backdrop_query,
-    present_layered_glass_d2d_window, rect_f_to_d2d, render_vector_icon_d2d, to_wide_null,
+    ensure_layered_popup_window_ex, hide_native_window, make_backdrop_query,
+    present_layered_glass_d2d_window_with_topmost, query_primary_work_area,
+    set_native_window_topmost, to_wide_null,
 };
 use crate::overlay_i18n::OverlayI18n;
+use crate::overlays::keycast_overlay::query_active_monitor_work_area;
 use crate::overlays::shared_ui::{
-    IconPillButtonParams, clamp_popup_rect_to_work_area, draw_badge_pill_d2d, draw_dwrite_text,
-    draw_icon_pill_button_d2d, draw_line, draw_rounded_rect, draw_themed_window_card_d2d,
-    fill_rounded_rect, measure_text_width_dip, overlay_effective_scale_for_point,
-    overlay_text_format, query_monitor_work_area_at_point, query_monitor_work_area_for_rect,
-    resolve_pill_button_colors, resolve_wcag_accessible_fg, rtl_rect, rtl_x,
+    clamp_popup_rect_to_work_area, overlay_effective_scale_for_point,
+    query_monitor_work_area_at_point,
 };
-use crate::render::d2d::{SharedGraphics, TextAlign, TextParaAlign, TextWeight};
 use crate::theme_sync::OverlayThemeHub;
+use crate::ui_native::chrome::{NativeCursorKind, apply_native_cursor, hit_test_8way};
 
 pub const CLASS_FILE_LOCKSMITH: &str = "Tools3000_FileLocksmithWindow";
 const WM_LOCKSMITH_SCAN_DONE: u32 = WM_APP + 61;
@@ -232,14 +236,52 @@ pub fn quote_win32_cmdline_arg(arg: &str) -> String {
     out
 }
 
-/// 构造 UAC 提权重启参数串（FL-03 防 `D:\` 反斜杠转义闭合引号）。
+/// 构造 UAC 提权重启参数串（FL-03 防 `D:\` 反斜杠转义闭合引号，保持既有签名兼容）。
 pub fn format_uac_locksmith_args(target_path: &str) -> String {
+    format_uac_locksmith_args_with_context(target_path, None, None)
+}
+
+/// P1-FL-2: 构造携带 `--namespace` / `--app-dir` 沙箱上下文的 UAC 提权重启参数串。
+pub fn format_uac_locksmith_args_with_context(
+    target_path: &str,
+    namespace: Option<&str>,
+    app_dir: Option<&str>,
+) -> String {
     let trimmed = target_path.trim();
     if trimmed.is_empty() {
-        String::new()
-    } else {
-        format!("--file-locksmith {}", quote_win32_cmdline_arg(trimmed))
+        return String::new();
     }
+    let mut parts = vec![format!(
+        "--file-locksmith {}",
+        quote_win32_cmdline_arg(trimmed)
+    )];
+    if let Some(ns) = namespace.map(str::trim).filter(|s| !s.is_empty()) {
+        parts.push(format!("--namespace {}", quote_win32_cmdline_arg(ns)));
+    }
+    if let Some(dir) = app_dir.map(str::trim).filter(|s| !s.is_empty()) {
+        parts.push(format!("--app-dir {}", quote_win32_cmdline_arg(dir)));
+    }
+    parts.join(" ")
+}
+
+fn current_process_cli_flag_value(flag: &str) -> Option<String> {
+    let mut args = std::env::args().skip(1);
+    let prefix = format!("{flag}=");
+    while let Some(arg) = args.next() {
+        if arg == flag {
+            return args
+                .next()
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty());
+        }
+        if let Some(rest) = arg.strip_prefix(&prefix) {
+            let trimmed = rest.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
 }
 
 /// 安全终止目标进程（100% 强制阻断 `CriticalSystem` 与当前进程自身）。
@@ -317,14 +359,21 @@ pub fn restart_explorer_safely(processes: &[FileLockProcessInfo]) -> Result<(), 
     }
 }
 
-/// 以管理员提权重启自身以重新扫描受保护句柄 (`ShellExecuteW("runas")`)。
+/// 以管理员提权重启自身以重新扫描受保护句柄 (`ShellExecuteW("runas")`)，并透传 `--namespace`/`--app-dir`。
 pub fn restart_elevated_uac(hwnd_raw: usize, target_path: &str) -> bool {
     let Ok(exe) = std::env::current_exe() else {
         return false;
     };
     let op = to_wide_null("runas");
     let file = to_wide_null(&exe.to_string_lossy());
-    let params_str = format_uac_locksmith_args(target_path);
+    let ns = current_process_cli_flag_value("--namespace")
+        .or_else(|| std::env::var("T3K_NAMESPACE").ok())
+        .filter(|s| !s.trim().is_empty());
+    let app_dir = current_process_cli_flag_value("--app-dir")
+        .or_else(|| std::env::var("T3K_APP_DIR").ok())
+        .filter(|s| !s.trim().is_empty());
+    let params_str =
+        format_uac_locksmith_args_with_context(target_path, ns.as_deref(), app_dir.as_deref());
     let params = to_wide_null(&params_str);
     let hwnd_opt = (hwnd_raw != 0).then_some(HWND(hwnd_raw as *mut c_void));
     let ret = unsafe {
@@ -345,7 +394,7 @@ pub fn restart_elevated_uac(hwnd_raw: usize, target_path: &str) -> bool {
 }
 
 /// 按 `.exe` 路径提取小尺寸真实进程图标为 32bpp PBGRA `ImageBuf`（带线程局部 LRU 缓存并立即释放 HICON/HBITMAP）。
-fn lookup_cached_exe_icon(exe_path: &str) -> Option<ImageBuf> {
+pub(crate) fn lookup_cached_exe_icon(exe_path: &str) -> Option<ImageBuf> {
     let trimmed = exe_path.trim();
     if trimmed.is_empty() || !Path::new(trimmed).exists() {
         return None;
@@ -482,11 +531,7 @@ impl FileLocksmithWindow {
         }
     }
 
-    /// 异步非阻塞启动双引擎占用扫描（FL-02：后台线程绝不触碰 HWND/D2D，仅写槽位 + PostMessage 回主线程渲染）。
-    pub fn open_and_scan(&mut self, target_path: &str) {
-        self.target_paths = vec![target_path.to_string()];
-        self.status_banner.clear();
-        self.scroll_y = 0.0;
+    fn spawn_scan_worker(&mut self, target_path: &str) {
         self.scanning = true;
         self.inaccessible_process_count = 0;
         self.scan_generation = self.scan_generation.wrapping_add(1);
@@ -500,18 +545,6 @@ impl FileLocksmithWindow {
                 );
             }
         }
-
-        let work = query_monitor_work_area_for_rect(self.rect);
-        let scale = overlay_effective_scale_for_point((
-            work.left + work.width() / 2,
-            work.top + work.height() / 2,
-        ));
-        let w = (720.0 * scale).round().clamp(520.0, (work.width() - 32).max(520) as f32) as i32;
-        let h = (520.0 * scale).round().clamp(380.0, (work.height() - 32).max(380) as f32) as i32;
-        let cx = work.left + (work.width() - w) / 2;
-        let cy = work.top + (work.height() - h) / 2;
-        self.rect = clamp_popup_rect_to_work_area(RectI::from_xywh(cx, cy, w, h), None, work, 12);
-        self.visible = true;
         let _ = self.render_window();
 
         let path_owned = target_path.to_string();
@@ -539,6 +572,71 @@ impl FileLocksmithWindow {
                     }
                 }
             });
+    }
+
+    /// 首次打开并居中于当前活动屏，执行安全 Z-Order 托举与异步非阻塞双引擎扫描（P0-FL-3）。
+    pub fn open_and_scan(&mut self, target_path: &str) {
+        self.target_paths = vec![target_path.to_string()];
+        self.status_banner.clear();
+        self.scroll_y = 0.0;
+
+        let work = query_active_monitor_work_area(query_primary_work_area());
+        let scale = overlay_effective_scale_for_point((
+            work.left + work.width() / 2,
+            work.top + work.height() / 2,
+        ));
+        let w = (720.0 * scale)
+            .round()
+            .clamp(520.0, (work.width() - 32).max(520) as f32) as i32;
+        let h = (520.0 * scale)
+            .round()
+            .clamp(380.0, (work.height() - 32).max(380) as f32) as i32;
+        let cx = work.left + (work.width() - w) / 2;
+        let cy = work.top + (work.height() - h) / 2;
+        self.rect = clamp_popup_rect_to_work_area(RectI::from_xywh(cx, cy, w, h), None, work, 12);
+        self.visible = true;
+        self.spawn_scan_worker(target_path);
+
+        // P0-FL-3: 跨进程安全 Z-Order 托举并前置焦点（1:1 对齐 main:145-152）
+        if !cfg!(test) && self.hwnd_raw != 0 {
+            let h = HWND(self.hwnd_raw as *mut c_void);
+            unsafe {
+                let _ = SetWindowPos(
+                    h,
+                    Some(HWND_TOPMOST),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+                );
+                if !self.pinned {
+                    let _ = SetWindowPos(
+                        h,
+                        Some(HWND_NOTOPMOST),
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+                    );
+                }
+                let _ = BringWindowToTop(h);
+                let _ = SetForegroundWindow(h);
+            }
+        }
+    }
+
+    /// P0-FL-3: 原地复扫（供 Refresh / F5 / 180ms 延迟复扫调用，绝不把窗体弹回居中，可选择保留状态横幅）。
+    pub fn rescan_in_place(&mut self, preserve_banner: bool) {
+        let Some(target) = self.target_paths.first().cloned() else {
+            return;
+        };
+        if !preserve_banner {
+            self.status_banner.clear();
+        }
+        self.scroll_y = 0.0;
+        self.spawn_scan_worker(&target);
     }
 
     /// 同步扫描辅助入口（供单测与离线快照确定性构建过程列表使用）。
@@ -630,6 +728,7 @@ impl FileLocksmithWindow {
     }
 
     pub fn unlock_all_safe(&mut self) -> usize {
+        let i18n = OverlayI18n::global();
         let safe_targets: Vec<(u32, String)> = self
             .scan_result
             .processes
@@ -641,15 +740,51 @@ impl FileLocksmithWindow {
             .map(|p| (p.pid, p.exe_name.clone()))
             .collect();
         let mut killed = 0usize;
-        for (pid, exe) in safe_targets {
-            if terminate_process_safely(pid, &exe).is_ok() {
-                killed += 1;
-                self.scan_result.processes.retain(|p| p.pid != pid);
+        let mut denied = 0usize;
+        for (pid, exe) in safe_targets.iter() {
+            match terminate_process_safely(*pid, exe) {
+                Ok(()) => {
+                    killed += 1;
+                    self.scan_result.processes.retain(|p| p.pid != *pid);
+                }
+                Err(err) if err == "access_denied" => {
+                    denied += 1;
+                }
+                Err(_) => {}
             }
         }
+        // P1-FL-1: 写入明确的一键解锁成功/权限不足状态反馈
+        self.status_banner = if killed > 0 && denied == 0 {
+            let ks = killed.to_string();
+            i18n.tr_fmt(
+                "已终止 {0} 个占用进程，正在复扫...",
+                "Terminated {0} process(es), rescanning...",
+                &[&ks],
+            )
+        } else if killed > 0 && denied > 0 {
+            let ks = killed.to_string();
+            let ds = denied.to_string();
+            i18n.tr_fmt(
+                "已终止 {0} 个进程，另有 {1} 个权限不足（请以管理员重新扫描）",
+                "Terminated {0}, {1} denied (rescan as Admin)",
+                &[&ks, &ds],
+            )
+        } else if denied > 0 {
+            i18n.tr(
+                "权限不足，请点击「以管理员重新扫描」",
+                "Access denied - please rescan as Admin",
+            )
+        } else {
+            i18n.tr(
+                "当前没有可安全自动终止的普通占用进程",
+                "No safely terminable normal locking processes",
+            )
+        };
         if self.visible {
             let _ = self.render_window();
-            self.schedule_delayed_rescan();
+            if killed > 0 {
+                self.schedule_delayed_rescan();
+            }
         }
         killed
     }
@@ -683,24 +818,44 @@ impl FileLocksmithWindow {
     }
 
     pub fn execute_hit_action(&mut self, hit: LocksmithHitTarget) {
+        let i18n = OverlayI18n::global();
         match hit {
             LocksmithHitTarget::Close => self.close(),
             LocksmithHitTarget::Pin => {
+                // P0-FL-1: Pin 真实切换系统 HWND_TOPMOST / HWND_NOTOPMOST
                 self.pinned = !self.pinned;
+                set_native_window_topmost(self.hwnd_raw, self.pinned);
                 let _ = self.render_window();
             }
             LocksmithHitTarget::Refresh => {
-                if let Some(p) = self.target_paths.first().cloned() {
-                    self.open_and_scan(&p);
-                }
+                // P0-FL-3: 原地复扫不弹回居中
+                self.rescan_in_place(false);
             }
             LocksmithHitTarget::UnlockAll => {
                 let _ = self.unlock_all_safe();
             }
             LocksmithHitTarget::RestartExplorer => {
-                let _ = restart_explorer_safely(&self.scan_result.processes);
-                if self.visible {
-                    self.schedule_delayed_rescan();
+                // P1-FL-1: 明确反馈重启资源管理器成败并在成功后延迟原地复扫
+                match restart_explorer_safely(&self.scan_result.processes) {
+                    Ok(()) => {
+                        self.status_banner = i18n.tr(
+                            "资源管理器已安全重启，正在复扫...",
+                            "File Explorer restarted safely, rescanning...",
+                        );
+                        if self.visible {
+                            let _ = self.render_window();
+                            self.schedule_delayed_rescan();
+                        }
+                    }
+                    Err(_) => {
+                        self.status_banner = i18n.tr(
+                            "重启资源管理器失败，请手动重启",
+                            "Failed to restart File Explorer",
+                        );
+                        if self.visible {
+                            let _ = self.render_window();
+                        }
+                    }
                 }
             }
             LocksmithHitTarget::RestartElevated => {
@@ -733,7 +888,8 @@ impl FileLocksmithWindow {
 
     fn render_window(&mut self) -> Result<(), String> {
         let rect = self.rect;
-        let hwnd = ensure_layered_popup_window(
+        // P0-FL-1 / P0-FL-3: 遵循 pinned 真切换 TOPMOST、带 WS_EX_APPWINDOW 任务栏可见与 WS_THICKFRAME 8 向缩放
+        let hwnd = ensure_layered_popup_window_ex(
             &mut self.hwnd_raw,
             CLASS_FILE_LOCKSMITH,
             "Tools3000 File Locksmith",
@@ -743,22 +899,30 @@ impl FileLocksmithWindow {
             false,
             false,
             false,
+            self.pinned,
+            true,
+            true,
             0,
         )?;
         let snap = OverlayThemeHub::global().snapshot();
         let bq = make_backdrop_query(rect, &snap);
         let scale = overlay_effective_scale_for_point((rect.left, rect.top));
         let model = self.to_scene_model(scale);
+        let extras = FileLocksmithRenderExtras {
+            pressed_target: self.pressed_target.clone(),
+            inaccessible_process_count: self.inaccessible_process_count,
+        };
         let i18n = OverlayI18n::global();
         let mut boxes = Vec::new();
         let mut max_scroll = 0.0f32;
-        let res = present_layered_glass_d2d_window(
+        let res = present_layered_glass_d2d_window_with_topmost(
             "file_locksmith_window",
             hwnd,
             rect,
             12,
             252,
             false,
+            Some(self.pinned),
             Some(&bq),
             |gfx, rt, palette, style, bg_ctx| {
                 let bounds = RectF::from_xywh(
@@ -768,7 +932,7 @@ impl FileLocksmithWindow {
                     rect.height().max(1) as f32,
                 );
                 let (b, ms) = render_file_locksmith_scene_with_scroll_d2d(
-                    gfx, rt, bounds, &model, palette, style, bg_ctx, i18n,
+                    gfx, rt, bounds, &model, &extras, palette, style, bg_ctx, i18n,
                 );
                 boxes = b;
                 max_scroll = ms;
@@ -800,722 +964,6 @@ impl FileLocksmithWindow {
     }
 }
 
-/// 纯 D2D 场景渲染：完整呈现 `Tools3000_FileLocksmithWindow` 并返回可点击命中区（保持公开签名兼容）。
-#[allow(clippy::too_many_arguments)]
-pub fn render_file_locksmith_scene_d2d(
-    gfx: &SharedGraphics,
-    rt: &windows::Win32::Graphics::Direct2D::ID2D1RenderTarget,
-    bounds: RectF,
-    model: &FileLocksmithSceneModel,
-    palette: &ThemePalette,
-    floating_style: FloatingOverlayStyle,
-    backdrop: Option<&GlassBackdropContext>,
-    i18n: &OverlayI18n,
-) -> Vec<LocksmithHitBox> {
-    render_file_locksmith_scene_with_scroll_d2d(
-        gfx,
-        rt,
-        bounds,
-        model,
-        palette,
-        floating_style,
-        backdrop,
-        i18n,
-    )
-    .0
-}
-
-#[allow(clippy::too_many_arguments)]
-fn render_file_locksmith_scene_with_scroll_d2d(
-    gfx: &SharedGraphics,
-    rt: &windows::Win32::Graphics::Direct2D::ID2D1RenderTarget,
-    bounds: RectF,
-    model: &FileLocksmithSceneModel,
-    palette: &ThemePalette,
-    floating_style: FloatingOverlayStyle,
-    backdrop: Option<&GlassBackdropContext>,
-    i18n: &OverlayI18n,
-) -> (Vec<LocksmithHitBox>, f32) {
-    let mut hits = Vec::new();
-    let mut max_scroll_y = 0.0f32;
-    if !bounds.is_valid() {
-        return (hits, max_scroll_y);
-    }
-    let s = model.scale.clamp(0.85, 3.0);
-    let pad = 16.0 * s;
-    let header_h = 74.0 * s;
-    let footer_h = 56.0 * s;
-    let is_rtl = i18n.is_rtl();
-
-    draw_themed_window_card_d2d(rt, bounds, 12.0 * s, palette, floating_style, backdrop, false);
-
-    // 1. 顶栏：标题 + 目标路径胶囊 + [Refresh] [Pin] [Close]
-    let title_str = i18n.tr("文件占用检测与解锁", "File Locksmith");
-    let icon_sz = 28.0 * s;
-    let gap = 6.0 * s;
-    let close_x = bounds.right - pad - icon_sz;
-    let pin_x = close_x - gap - icon_sz;
-    let ref_x = pin_x - gap - icon_sz;
-
-    for (tx, target, icon, active) in [
-        (ref_x, LocksmithHitTarget::Refresh, VectorIconId::ActionRefresh, false),
-        (pin_x, LocksmithHitTarget::Pin, VectorIconId::ActionPin, model.pinned),
-        (close_x, LocksmithHitTarget::Close, VectorIconId::ActionClose, false),
-    ] {
-        let rc = rtl_rect(
-            bounds,
-            RectF::from_xywh(tx, bounds.top + 12.0 * s, icon_sz, icon_sz),
-            is_rtl,
-        );
-        let is_disabled = model.scanning && matches!(target, LocksmithHitTarget::Refresh);
-        draw_icon_pill_button_d2d(
-            gfx,
-            rt,
-            &IconPillButtonParams {
-                rect: rc,
-                radius: 7.0 * s,
-                icon: Some(icon),
-                hovered: model.hovered.as_ref() == Some(&target),
-                active,
-                disabled: is_disabled,
-                icon_size_dip: 14.0 * s.min(1.2),
-                ..Default::default()
-            },
-            palette,
-            i18n,
-        );
-        hits.push(LocksmithHitBox {
-            target,
-            rect: rc,
-            disabled: is_disabled,
-        });
-    }
-
-    if let Ok(title_fmt) = overlay_text_format(
-        &gfx.dwrite_factory,
-        None,
-        15.0,
-        TextWeight::Bold,
-        TextAlign::Leading,
-        TextParaAlign::Center,
-        false,
-        i18n,
-    ) {
-        let title_rc = rtl_rect(
-            bounds,
-            RectF::new(
-                bounds.left + pad,
-                bounds.top + 10.0 * s,
-                ref_x - 10.0 * s,
-                bounds.top + 38.0 * s,
-            ),
-            is_rtl,
-        );
-        let fg = resolve_wcag_accessible_fg(palette.primary_text, palette.panel_bg, palette);
-        draw_dwrite_text(rt, &title_str, &title_fmt, title_rc, fg);
-    }
-
-    // 目标路径胶囊
-    let path_pill = RectF::new(
-        bounds.left + pad,
-        bounds.top + 42.0 * s,
-        bounds.right - pad,
-        bounds.top + 66.0 * s,
-    );
-    fill_rounded_rect(rt, path_pill, 7.0 * s, palette.chip_bg);
-    draw_rounded_rect(rt, path_pill, 7.0 * s, 1.0, palette.chip_border);
-    if let Ok(path_fmt) = overlay_text_format(
-        &gfx.dwrite_factory,
-        Some("Cascadia Mono"),
-        12.0,
-        TextWeight::Medium,
-        TextAlign::Leading,
-        TextParaAlign::Center,
-        false,
-        i18n,
-    ) {
-        let target_lbl = format!(
-            "{} {}",
-            i18n.tr("目标路径:", "Target:"),
-            if model.target_path.is_empty() {
-                "-"
-            } else {
-                model.target_path.as_str()
-            }
-        );
-        let sec_fg = resolve_wcag_accessible_fg(palette.secondary_text, palette.panel_bg, palette);
-        draw_dwrite_text(rt, &target_lbl, &path_fmt, path_pill.inset(10.0 * s, 0.0), sec_fg);
-    }
-
-    let div1_y = bounds.top + header_h;
-    draw_line(
-        rt,
-        PointF::new(bounds.left + pad, div1_y),
-        PointF::new(bounds.right - pad, div1_y),
-        1.0,
-        palette.divider,
-    );
-
-    // 2. 主体进程列表区（FL-02：严格 PushAxisAlignedClip 平滑滚屏 + 右侧圆角滚动条滑块）
-    let list_top = div1_y + 10.0 * s;
-    let list_bottom = bounds.bottom - footer_h - 8.0 * s;
-    let list_viewport_h = (list_bottom - list_top).max(1.0);
-    let list_clip_rect = RectF::new(bounds.left + pad, list_top, bounds.right - pad, list_bottom);
-
-    if model.scanning {
-        if let Ok(fmt) = overlay_text_format(
-            &gfx.dwrite_factory,
-            None,
-            13.5,
-            TextWeight::Medium,
-            TextAlign::Center,
-            TextParaAlign::Center,
-            true,
-            i18n,
-        ) {
-            let fg = resolve_wcag_accessible_fg(palette.secondary_text, palette.panel_bg, palette);
-            draw_dwrite_text(rt, &i18n.tr("正在扫描占用...", "Scanning..."), &fmt, list_clip_rect, fg);
-        }
-    } else if model.scan_result.processes.is_empty() {
-        if let Ok(fmt) = overlay_text_format(
-            &gfx.dwrite_factory,
-            None,
-            13.5,
-            TextWeight::SemiBold,
-            TextAlign::Center,
-            TextParaAlign::Center,
-            true,
-            i18n,
-        ) {
-            draw_dwrite_text(
-                rt,
-                &i18n.tr("未发现锁定进程", "No locking processes found"),
-                &fmt,
-                list_clip_rect,
-                resolve_wcag_accessible_fg(
-                    ColorF::rgb_u8(22, 163, 74, 1.0),
-                    palette.panel_bg,
-                    palette,
-                ),
-            );
-        }
-    } else {
-        let row_h = 64.0 * s;
-        let row_gap = 8.0 * s;
-        let total_rows = model.scan_result.processes.len();
-        let total_content_h =
-            (total_rows as f32) * row_h + (total_rows.saturating_sub(1) as f32) * row_gap;
-        max_scroll_y = (total_content_h - list_viewport_h).max(0.0);
-        let has_scrollbar = max_scroll_y > 0.5;
-        let sb_reserve = if has_scrollbar { 10.0 * s } else { 0.0 };
-        let card_left = if is_rtl {
-            bounds.left + pad + sb_reserve
-        } else {
-            bounds.left + pad
-        };
-        let card_right = if is_rtl {
-            bounds.right - pad
-        } else {
-            bounds.right - pad - sb_reserve
-        };
-        let clamped_scroll = model.scroll_y.clamp(0.0, max_scroll_y);
-
-        unsafe {
-            rt.PushAxisAlignedClip(&rect_f_to_d2d(list_clip_rect), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-        }
-        for (idx, proc_info) in model.scan_result.processes.iter().enumerate() {
-            let y0 = list_top + (idx as f32) * (row_h + row_gap) - clamped_scroll;
-            let y1 = y0 + row_h;
-            if y1 <= list_top || y0 >= list_bottom {
-                continue;
-            }
-            let card = RectF::new(card_left, y0, card_right, y1);
-            fill_rounded_rect(rt, card, 9.0 * s, palette.chip_bg);
-            draw_rounded_rect(rt, card, 9.0 * s, 1.0, palette.chip_border);
-
-            let warn_col = resolve_wcag_accessible_fg(
-                ColorF::rgb_u8(217, 119, 6, 1.0),
-                palette.panel_bg,
-                palette,
-            );
-            let (risk_col, risk_icon, risk_label) = match proc_info.risk {
-                LockProcessRisk::CriticalSystem => (
-                    warn_col,
-                    VectorIconId::ActionShield,
-                    i18n.tr("系统关键进程(受保护)", "System Protected"),
-                ),
-                LockProcessRisk::Explorer => (
-                    warn_col,
-                    VectorIconId::ActionAlertTriangle,
-                    i18n.tr("资源管理器", "Explorer"),
-                ),
-                LockProcessRisk::Normal => (
-                    palette.accent,
-                    VectorIconId::ActionCheck,
-                    i18n.tr("标准", "Normal"),
-                ),
-            };
-            let stripe = rtl_rect(
-                card,
-                RectF::from_xywh(
-                    card.left + 6.0 * s,
-                    card.top + 12.0 * s,
-                    3.5 * s,
-                    row_h - 24.0 * s,
-                ),
-                is_rtl,
-            );
-            fill_rounded_rect(rt, stripe, 2.0, risk_col);
-
-            // FL-03: 优先绘制从 .exe 提取的真实进程图标，无图标时优雅降级为风险分级矢量图标
-            let icon_rc = rtl_rect(
-                card,
-                RectF::from_xywh(card.left + 16.0 * s, card.top + 12.0 * s, 18.0 * s, 18.0 * s),
-                is_rtl,
-            );
-            if let Some(ref exe_img) = lookup_cached_exe_icon(&proc_info.exe_path) {
-                draw_image_buf_d2d(rt, exe_img, icon_rc, 1.0);
-            } else {
-                render_vector_icon_d2d(gfx, rt, risk_icon, icon_rc, risk_col, None);
-            }
-
-            let end_w = match proc_info.risk {
-                LockProcessRisk::CriticalSystem => 238.0 * s,
-                LockProcessRisk::Explorer => 142.0 * s,
-                LockProcessRisk::Normal => 108.0 * s,
-            };
-            let loc_w = 78.0 * s;
-            let end_rc = rtl_rect(
-                card,
-                RectF::from_xywh(
-                    card.right - 10.0 * s - end_w,
-                    card.top + 17.0 * s,
-                    end_w,
-                    30.0 * s,
-                ),
-                is_rtl,
-            );
-            let loc_rc = rtl_rect(
-                card,
-                RectF::from_xywh(
-                    card.right - 10.0 * s - end_w - 6.0 * s - loc_w,
-                    card.top + 17.0 * s,
-                    loc_w,
-                    30.0 * s,
-                ),
-                is_rtl,
-            );
-
-            let clip_hit = |rc: RectF| -> Option<RectF> {
-                let top = rc.top.max(list_top);
-                let bot = rc.bottom.min(list_bottom);
-                if bot > top + 2.0 {
-                    Some(RectF::new(rc.left, top, rc.right, bot))
-                } else {
-                    None
-                }
-            };
-
-            let loc_lbl = i18n.tr("定位", "Locate");
-            let loc_disabled = proc_info.exe_path.is_empty() && proc_info.exe_name.is_empty();
-            draw_icon_pill_button_d2d(
-                gfx,
-                rt,
-                &IconPillButtonParams {
-                    rect: loc_rc,
-                    radius: 7.0 * s,
-                    icon: Some(VectorIconId::ActionOpenFolder),
-                    label: Some(&loc_lbl),
-                    hovered: model.hovered == Some(LocksmithHitTarget::LocateProcess(proc_info.pid)),
-                    disabled: loc_disabled,
-                    font_size_dip: 11.8,
-                    icon_size_dip: 13.0 * s.min(1.2),
-                    ..Default::default()
-                },
-                palette,
-                i18n,
-            );
-            if let Some(cl_rc) = clip_hit(loc_rc) {
-                hits.push(LocksmithHitBox {
-                    target: LocksmithHitTarget::LocateProcess(proc_info.pid),
-                    rect: cl_rc,
-                    disabled: loc_disabled,
-                });
-            }
-
-            match proc_info.risk {
-                LockProcessRisk::CriticalSystem => {
-                    let prot_lbl = i18n.tr("系统关键进程(受保护)", "System Protected");
-                    let (bg, border, fg) =
-                        resolve_pill_button_colors(false, false, true, false, None, palette);
-                    let r_pill = (7.0 * s).clamp(0.0, end_rc.width().min(end_rc.height()) * 0.5);
-                    fill_rounded_rect(rt, end_rc, r_pill, bg);
-                    if let Some(bc) = border {
-                        draw_rounded_rect(
-                            rt,
-                            end_rc.inset(0.5, 0.5),
-                            (r_pill - 0.5).max(0.5),
-                            1.0,
-                            bc,
-                        );
-                    }
-                    let icon_sz_p = 13.0 * s.min(1.2);
-                    let gap_px = 6.0 * s;
-                    if let Ok(fmt) = overlay_text_format(
-                        &gfx.dwrite_factory,
-                        None,
-                        11.8,
-                        TextWeight::Medium,
-                        TextAlign::Center,
-                        TextParaAlign::Center,
-                        false,
-                        i18n,
-                    ) {
-                        let measured_w = measure_text_width_dip(&gfx.dwrite_factory, &prot_lbl, &fmt);
-                        let max_lbl_w = (end_rc.width() - 12.0 * s - icon_sz_p - gap_px).max(24.0);
-                        let lbl_w = (measured_w + 14.0 * s).min(max_lbl_w);
-                        let total_w =
-                            (icon_sz_p + gap_px + lbl_w).min((end_rc.width() - 8.0 * s).max(icon_sz_p));
-                        let group_left = end_rc.left + (end_rc.width() - total_w) * 0.5;
-                        let icon_y = end_rc.top + (end_rc.height() - icon_sz_p) * 0.5;
-                        let icon_x = rtl_x(end_rc.left, end_rc.width(), group_left, icon_sz_p, is_rtl);
-                        let text_x = rtl_x(
-                            end_rc.left,
-                            end_rc.width(),
-                            group_left + icon_sz_p + gap_px,
-                            lbl_w,
-                            is_rtl,
-                        );
-                        render_vector_icon_d2d(
-                            gfx,
-                            rt,
-                            VectorIconId::ActionShield,
-                            RectF::from_xywh(icon_x, icon_y, icon_sz_p, icon_sz_p),
-                            fg,
-                            None,
-                        );
-                        draw_dwrite_text(
-                            rt,
-                            &prot_lbl,
-                            &fmt,
-                            RectF::from_xywh(text_x, end_rc.top, lbl_w, end_rc.height()),
-                            fg,
-                        );
-                    }
-                    if let Some(cl_rc) = clip_hit(end_rc) {
-                        hits.push(LocksmithHitBox {
-                            target: LocksmithHitTarget::EndProcess(proc_info.pid),
-                            rect: cl_rc,
-                            disabled: true,
-                        });
-                    }
-                }
-                LockProcessRisk::Explorer => {
-                    let re_lbl = i18n.tr("重启资源管理器", "Restart Explorer");
-                    draw_icon_pill_button_d2d(
-                        gfx,
-                        rt,
-                        &IconPillButtonParams {
-                            rect: end_rc,
-                            radius: 7.0 * s,
-                            icon: Some(VectorIconId::ActionRefresh),
-                            label: Some(&re_lbl),
-                            hovered: model.hovered == Some(LocksmithHitTarget::RestartExplorer),
-                            accent_override: Some(warn_col),
-                            active: true,
-                            font_size_dip: 11.8,
-                            icon_size_dip: 13.0 * s.min(1.2),
-                            ..Default::default()
-                        },
-                        palette,
-                        i18n,
-                    );
-                    if let Some(cl_rc) = clip_hit(end_rc) {
-                        hits.push(LocksmithHitBox {
-                            target: LocksmithHitTarget::RestartExplorer,
-                            rect: cl_rc,
-                            disabled: false,
-                        });
-                    }
-                }
-                LockProcessRisk::Normal => {
-                    let end_lbl = i18n.tr("结束进程", "End Process");
-                    draw_icon_pill_button_d2d(
-                        gfx,
-                        rt,
-                        &IconPillButtonParams {
-                            rect: end_rc,
-                            radius: 7.0 * s,
-                            icon: Some(VectorIconId::ActionClose),
-                            label: Some(&end_lbl),
-                            hovered: model.hovered == Some(LocksmithHitTarget::EndProcess(proc_info.pid)),
-                            danger: true,
-                            font_size_dip: 11.8,
-                            icon_size_dip: 13.0 * s.min(1.2),
-                            ..Default::default()
-                        },
-                        palette,
-                        i18n,
-                    );
-                    if let Some(cl_rc) = clip_hit(end_rc) {
-                        hits.push(LocksmithHitBox {
-                            target: LocksmithHitTarget::EndProcess(proc_info.pid),
-                            rect: cl_rc,
-                            disabled: false,
-                        });
-                    }
-                }
-            }
-
-            let text_left = card.left + 40.0 * s;
-            let text_right =
-                (card.right - 10.0 * s - end_w - 6.0 * s - loc_w - 10.0 * s).max(text_left + 80.0);
-            if let Ok(name_fmt) = overlay_text_format(
-                &gfx.dwrite_factory,
-                None,
-                13.5,
-                TextWeight::SemiBold,
-                TextAlign::Leading,
-                TextParaAlign::Center,
-                false,
-                i18n,
-            ) {
-                let badge_w = match proc_info.risk {
-                    LockProcessRisk::CriticalSystem => 144.0 * s,
-                    LockProcessRisk::Explorer => 86.0 * s,
-                    LockProcessRisk::Normal => 58.0 * s,
-                };
-                let title = format!("{}  (PID {})", proc_info.display_name, proc_info.pid);
-                let title_rc = rtl_rect(
-                    card,
-                    RectF::new(
-                        text_left,
-                        card.top + 8.0 * s,
-                        (text_right - badge_w - 8.0 * s).max(text_left + 40.0),
-                        card.top + 32.0 * s,
-                    ),
-                    is_rtl,
-                );
-                let fg = resolve_wcag_accessible_fg(palette.primary_text, palette.panel_bg, palette);
-                draw_dwrite_text(rt, &title, &name_fmt, title_rc, fg);
-
-                let badge_rc = rtl_rect(
-                    card,
-                    RectF::new(
-                        (text_right - badge_w).max(text_left),
-                        card.top + 10.0 * s,
-                        text_right,
-                        card.top + 30.0 * s,
-                    ),
-                    is_rtl,
-                );
-                draw_badge_pill_d2d(
-                    gfx,
-                    rt,
-                    badge_rc,
-                    5.0 * s,
-                    &risk_label,
-                    palette.panel_bg,
-                    Some(risk_col.with_alpha(0.45)),
-                    risk_col,
-                    11.8,
-                    i18n,
-                );
-            }
-            if let Ok(sub_fmt) = overlay_text_format(
-                &gfx.dwrite_factory,
-                Some("Cascadia Mono"),
-                11.8,
-                TextWeight::Medium,
-                TextAlign::Leading,
-                TextParaAlign::Center,
-                false,
-                i18n,
-            ) {
-                let sub = if proc_info.exe_path.is_empty() {
-                    proc_info.exe_name.as_str()
-                } else {
-                    proc_info.exe_path.as_str()
-                };
-                let sub_rc = rtl_rect(
-                    card,
-                    RectF::new(text_left, card.top + 34.0 * s, text_right, card.top + 56.0 * s),
-                    is_rtl,
-                );
-                let sec_fg = resolve_wcag_accessible_fg(palette.secondary_text, palette.panel_bg, palette);
-                draw_dwrite_text(rt, sub, &sub_fmt, sub_rc, sec_fg);
-            }
-        }
-        unsafe {
-            rt.PopAxisAlignedClip();
-        }
-
-        // 右侧圆角滚动条指示器
-        if has_scrollbar {
-            let sb_w = 4.5 * s;
-            let sb_x = if is_rtl {
-                bounds.left + pad + 1.5 * s
-            } else {
-                bounds.right - pad - sb_w - 1.0 * s
-            };
-            let track_rc = RectF::from_xywh(sb_x, list_top, sb_w, list_viewport_h);
-            fill_rounded_rect(rt, track_rc, sb_w * 0.5, palette.divider.with_alpha(0.35));
-
-            let ratio = (list_viewport_h / total_content_h.max(1.0)).clamp(0.12, 1.0);
-            let thumb_h = (list_viewport_h * ratio).max(24.0 * s);
-            let travel = (list_viewport_h - thumb_h).max(0.0);
-            let progress = (clamped_scroll / max_scroll_y.max(1.0)).clamp(0.0, 1.0);
-            let thumb_rc = RectF::from_xywh(sb_x, list_top + travel * progress, sb_w, thumb_h);
-            fill_rounded_rect(rt, thumb_rc, sb_w * 0.5, palette.secondary_text.with_alpha(0.55));
-        }
-    }
-
-    // 3. 底栏动作条
-    let footer_top = bounds.bottom - footer_h;
-    draw_line(
-        rt,
-        PointF::new(bounds.left + pad, footer_top),
-        PointF::new(bounds.right - pad, footer_top),
-        1.0,
-        palette.divider,
-    );
-
-    let btn_y = footer_top + (footer_h - 32.0 * s) * 0.5;
-    let btn_h = 32.0 * s;
-    let mut rx = bounds.right - pad;
-
-    let close_lbl = i18n.tr("关闭", "Close");
-    let refresh_lbl = i18n.tr("刷新", "Refresh");
-    let unlock_lbl = i18n.tr("一键解锁", "Unlock All");
-    let explorer_lbl = i18n.tr("重启资源管理器", "Restart Explorer");
-    let uac_lbl = i18n.tr("管理员提权重启 (UAC)", "Restart Elevated (UAC)");
-
-    let mut push_footer_btn = |target: LocksmithHitTarget,
-                               icon: VectorIconId,
-                               lbl: String,
-                               w: f32,
-                               danger: bool,
-                               active: bool,
-                               disabled: bool| {
-        let brc = rtl_rect(bounds, RectF::from_xywh(rx - w, btn_y, w, btn_h), is_rtl);
-        draw_icon_pill_button_d2d(
-            gfx,
-            rt,
-            &IconPillButtonParams {
-                rect: brc,
-                radius: 7.0 * s,
-                icon: Some(icon),
-                label: Some(&lbl),
-                hovered: model.hovered.as_ref() == Some(&target),
-                active,
-                disabled,
-                danger,
-                font_size_dip: 11.8,
-                icon_size_dip: 13.0 * s.min(1.2),
-                ..Default::default()
-            },
-            palette,
-            i18n,
-        );
-        hits.push(LocksmithHitBox {
-            target,
-            rect: brc,
-            disabled,
-        });
-        rx -= w + gap;
-    };
-
-    push_footer_btn(
-        LocksmithHitTarget::Close,
-        VectorIconId::ActionClose,
-        close_lbl,
-        74.0 * s,
-        false,
-        false,
-        false,
-    );
-    if !model.is_elevated {
-        push_footer_btn(
-            LocksmithHitTarget::RestartElevated,
-            VectorIconId::ActionShield,
-            uac_lbl,
-            154.0 * s,
-            false,
-            true,
-            false,
-        );
-    }
-    push_footer_btn(
-        LocksmithHitTarget::RestartExplorer,
-        VectorIconId::ActionRefresh,
-        explorer_lbl,
-        122.0 * s,
-        false,
-        false,
-        false,
-    );
-    let has_normal_locks = model
-        .scan_result
-        .processes
-        .iter()
-        .any(|p| p.risk == LockProcessRisk::Normal);
-    push_footer_btn(
-        LocksmithHitTarget::UnlockAll,
-        VectorIconId::ActionAlertTriangle,
-        unlock_lbl,
-        98.0 * s,
-        true,
-        false,
-        !has_normal_locks || model.scanning,
-    );
-    push_footer_btn(
-        LocksmithHitTarget::Refresh,
-        VectorIconId::ActionRefresh,
-        refresh_lbl,
-        78.0 * s,
-        false,
-        false,
-        model.scanning,
-    );
-
-    let banner = if !model.status_banner.is_empty() {
-        model.status_banner.clone()
-    } else if model.scanning {
-        i18n.tr("正在扫描占用...", "Scanning...")
-    } else {
-        format!(
-            "{} ms · {}",
-            model.scan_result.elapsed_ms,
-            model.scan_result.processes.len()
-        )
-    };
-    if let Ok(fmt) = overlay_text_format(
-        &gfx.dwrite_factory,
-        None,
-        12.0,
-        TextWeight::Medium,
-        TextAlign::Leading,
-        TextParaAlign::Center,
-        false,
-        i18n,
-    ) {
-        let sec_fg = resolve_wcag_accessible_fg(palette.secondary_text, palette.panel_bg, palette);
-        let status_rc = rtl_rect(
-            bounds,
-            RectF::new(
-                bounds.left + pad,
-                footer_top,
-                (rx - 6.0 * s).max(bounds.left + pad + 40.0),
-                bounds.bottom,
-            ),
-            is_rtl,
-        );
-        draw_dwrite_text(rt, &banner, &fmt, status_rc, sec_fg);
-    }
-
-    (hits, max_scroll_y)
-}
-
 pub(super) unsafe extern "system" fn file_locksmith_wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -1523,6 +971,60 @@ pub(super) unsafe extern "system" fn file_locksmith_wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
+        WM_NCCALCSIZE => LRESULT(0),
+        WM_GETMINMAXINFO => {
+            if lparam.0 != 0 {
+                let scale = global_file_locksmith()
+                    .lock()
+                    .ok()
+                    .map(|g| overlay_effective_scale_for_point((g.rect.left, g.rect.top)))
+                    .unwrap_or(1.0);
+                let s = scale.clamp(0.85, 3.0);
+                let mmi = unsafe { &mut *(lparam.0 as *mut MINMAXINFO) };
+                mmi.ptMinTrackSize.x = (520.0 * s).round() as i32;
+                mmi.ptMinTrackSize.y = (380.0 * s).round() as i32;
+            }
+            LRESULT(0)
+        }
+        WM_NCHITTEST => {
+            let sx = (lparam.0 & 0xFFFF) as i16 as i32;
+            let sy = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            let mut wr = RECT::default();
+            if unsafe { GetWindowRect(hwnd, &mut wr).is_ok() } {
+                let lx = sx - wr.left;
+                let ly = sy - wr.top;
+                let w = (wr.right - wr.left).max(1);
+                let h = (wr.bottom - wr.top).max(1);
+                if let Ok(g) = global_file_locksmith().lock() {
+                    if g.hit_test(lx as f32, ly as f32).is_some() {
+                        return LRESULT(HTCLIENT as isize);
+                    }
+                    let s = overlay_effective_scale_for_point((wr.left, wr.top)).clamp(0.85, 3.0);
+                    let edge = (6.0 * s).round() as i32;
+                    let corner = (12.0 * s).round() as i32;
+                    return LRESULT(hit_test_8way(lx, ly, w, h, edge, corner));
+                }
+            }
+            LRESULT(HTCLIENT as isize)
+        }
+        WM_SIZE => {
+            if wparam.0 as u32 != SIZE_MINIMIZED {
+                let mut wr = RECT::default();
+                if unsafe { GetWindowRect(hwnd, &mut wr).is_ok() }
+                    && wr.right > wr.left
+                    && wr.bottom > wr.top
+                    && let Ok(mut g) = global_file_locksmith().lock()
+                    && g.visible
+                {
+                    let next_rect = RectI::from(wr);
+                    if next_rect != g.rect {
+                        g.rect = next_rect;
+                        let _ = g.render_window();
+                    }
+                }
+            }
+            LRESULT(0)
+        }
         WM_SYSCOMMAND => {
             let cmd = (wparam.0 as u32) & 0xFFF0;
             if cmd == SC_KEYMENU || cmd == SC_CONTEXTHELP {
@@ -1555,9 +1057,9 @@ pub(super) unsafe extern "system" fn file_locksmith_wnd_proc(
             }
             if let Ok(mut g) = global_file_locksmith().lock()
                 && g.visible
-                && let Some(path) = g.target_paths.first().cloned()
             {
-                g.open_and_scan(&path);
+                // P0-FL-3: 180ms 延迟复扫原地刷新且保留操作反馈状态横幅
+                g.rescan_in_place(true);
             }
             LRESULT(0)
         }
@@ -1577,24 +1079,26 @@ pub(super) unsafe extern "system" fn file_locksmith_wnd_proc(
             LRESULT(0)
         }
         WM_SETCURSOR => {
-            let mut cur_id = IDC_ARROW;
+            // 非客户区 8 向缩放边缘交还给系统默认光标
+            if (lparam.0 & 0xFFFF) as u32 != HTCLIENT {
+                return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+            }
+            let mut cursor_kind = NativeCursorKind::Arrow;
+            let mut dpi_scale = 1.0f32;
             let mut pt = POINT::default();
             if unsafe { GetCursorPos(&mut pt).is_ok() && ScreenToClient(hwnd, &mut pt).as_bool() }
                 && let Ok(g) = global_file_locksmith().lock()
             {
+                dpi_scale = overlay_effective_scale_for_point((g.rect.left, g.rect.top));
                 if g.dragging {
-                    cur_id = IDC_SIZEALL;
+                    cursor_kind = NativeCursorKind::Grabbing;
                 } else if g.hit_test(pt.x as f32, pt.y as f32).is_some() {
-                    cur_id = IDC_HAND;
+                    cursor_kind = NativeCursorKind::Hand;
                 } else if g.is_in_header_drag_zone(pt.x as f32, pt.y as f32) {
-                    cur_id = IDC_SIZEALL;
+                    cursor_kind = NativeCursorKind::Grab;
                 }
             }
-            if let Ok(cur) = unsafe { LoadCursorW(None, cur_id) } {
-                unsafe {
-                    let _ = SetCursor(Some(cur));
-                }
-            }
+            apply_native_cursor(cursor_kind, dpi_scale);
             LRESULT(1)
         }
         WM_LBUTTONDOWN => {
@@ -1700,28 +1204,44 @@ pub(super) unsafe extern "system" fn file_locksmith_wnd_proc(
             let x = (lparam.0 & 0xFFFF) as i16 as f32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
             let mut need_release = false;
-            if let Ok(mut g) = global_file_locksmith().lock() {
-                if g.dragging {
-                    g.dragging = false;
-                    need_release = true;
-                } else if let Some(pressed) = g.pressed_target.take() {
-                    need_release = true;
-                    let verified = g.hit_test_with_slop(x, y, 6.0);
-                    if verified.as_ref() == Some(&pressed) {
-                        g.execute_hit_action(pressed);
-                    } else if g.visible {
-                        let _ = g.render_window();
+            let mut action_to_run: Option<LocksmithHitTarget> = None;
+            let mut need_rerender = false;
+            {
+                if let Ok(mut g) = global_file_locksmith().lock() {
+                    if g.dragging {
+                        g.dragging = false;
+                        need_release = true;
+                    } else if let Some(pressed) = g.pressed_target.take() {
+                        need_release = true;
+                        let verified = g.hit_test_with_slop(x, y, 6.0);
+                        g.hovered_target = g.hit_test(x, y);
+                        if verified.as_ref() == Some(&pressed) {
+                            action_to_run = Some(pressed);
+                        } else if g.visible {
+                            need_rerender = true;
+                        }
+                    } else if let Some(hit) = g.hit_test(x, y) {
+                        action_to_run = Some(hit);
                     }
-                } else {
-                    let _ = g.handle_click_at(x, y);
                 }
             }
+            // 先释放 MutexGuard 再 ReleaseCapture，杜绝同步 WM_CAPTURECHANGED 重入锁死锁
             if need_release && unsafe { GetCapture() } == hwnd {
                 let _ = unsafe { ReleaseCapture() };
             }
+            if let Some(hit) = action_to_run {
+                if let Ok(mut g) = global_file_locksmith().lock() {
+                    g.execute_hit_action(hit);
+                }
+            } else if need_rerender
+                && let Ok(mut g) = global_file_locksmith().lock()
+                && g.visible
+            {
+                let _ = g.render_window();
+            }
             LRESULT(0)
         }
-        WM_CAPTURECHANGED => {
+        WM_CAPTURECHANGED | WM_CANCELMODE => {
             if let Ok(mut g) = global_file_locksmith().lock() {
                 let changed = g.dragging || g.pressed_target.is_some();
                 g.dragging = false;
@@ -1730,18 +1250,30 @@ pub(super) unsafe extern "system" fn file_locksmith_wnd_proc(
                     let _ = g.render_window();
                 }
             }
+            if msg == WM_CANCELMODE && unsafe { GetCapture() } == hwnd {
+                let _ = unsafe { ReleaseCapture() };
+            }
             LRESULT(0)
         }
         WM_MOUSEWHEEL => {
             let delta = ((wparam.0 >> 16) as i16) as f32;
             if let Ok(mut g) = global_file_locksmith().lock() {
+                let scale =
+                    overlay_effective_scale_for_point((g.rect.left, g.rect.top)).clamp(0.85, 3.0);
                 let cap = if g.max_scroll_y > 0.0 {
                     g.max_scroll_y
                 } else {
-                    ((g.scan_result.processes.len() as f32) * 72.0 - 260.0).max(0.0)
+                    ((g.scan_result.processes.len() as f32) * 72.0 * scale - 260.0 * scale)
+                        .max(0.0)
                 };
-                g.scroll_y = (g.scroll_y - delta * 0.4).clamp(0.0, cap);
-                let _ = g.render_window();
+                // P1-FL-2: 步长按 DPI 缩放，到达边界时零冗余重绘
+                let next = (g.scroll_y - delta * 0.4 * scale).clamp(0.0, cap);
+                if (next - g.scroll_y).abs() > 0.1 {
+                    g.scroll_y = next;
+                    if g.visible {
+                        let _ = g.render_window();
+                    }
+                }
             }
             LRESULT(0)
         }
@@ -1754,14 +1286,13 @@ pub(super) unsafe extern "system" fn file_locksmith_wnd_proc(
                 return LRESULT(0);
             }
             if vk == VK_F5.0 {
-                if let Ok(mut g) = global_file_locksmith().lock()
-                    && let Some(p) = g.target_paths.first().cloned()
-                {
-                    g.open_and_scan(&p);
+                if let Ok(mut g) = global_file_locksmith().lock() {
+                    g.rescan_in_place(false);
                 }
                 return LRESULT(0);
             }
-            LRESULT(0)
+            // P0-FL-3: 放行未处理按键给 DefWindowProcW（确保 Alt+F4 等系统快捷键可用）
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
         WM_CLOSE => {
             if let Ok(mut g) = global_file_locksmith().lock() {
@@ -1776,8 +1307,9 @@ pub(super) unsafe extern "system" fn file_locksmith_wnd_proc(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::render::d2d::SharedGraphics;
     use std::path::PathBuf;
-    use t3k_graphics::SurfaceMaterial;
+    use t3k_graphics::{FloatingOverlayStyle, SurfaceMaterial, ThemePalette};
     use t3k_i18n::UiLanguage;
 
     fn test_i18n(lang: UiLanguage) -> OverlayI18n {
@@ -1801,6 +1333,16 @@ mod tests {
             r#"--file-locksmith "D:\Work\lock.db""#
         );
         assert_eq!(format_uac_locksmith_args("   "), "");
+
+        // P1-FL-2 防回退：UAC 透传 --namespace 与 --app-dir 沙箱参数
+        assert_eq!(
+            format_uac_locksmith_args_with_context(
+                r"D:\Work\lock.db",
+                Some("sandbox_e2e"),
+                Some(r"C:\Temp\App Dir\")
+            ),
+            r#"--file-locksmith "D:\Work\lock.db" --namespace "sandbox_e2e" --app-dir "C:\Temp\App Dir\\""#
+        );
     }
 
     #[test]
@@ -1913,6 +1455,7 @@ mod tests {
 
     #[test]
     fn locksmith_header_close_and_pin_remain_enabled_while_scanning() {
+        let _ui = crate::native_win::lock_test_ui();
         let mut fl = FileLocksmithWindow {
             scanning: true,
             target_paths: vec![r"D:\Workspace\lock.db".to_string()],
@@ -1964,5 +1507,19 @@ mod tests {
             fl.hit_test(pin_box.rect.center().x, pin_box.rect.center().y),
             Some(LocksmithHitTarget::Pin)
         );
+
+        // P0-FL-3 防回退：原地复扫绝不重置用户拖拽后的窗口位置，且 preserve_banner=true 保留反馈横幅
+        fl.rect = RectI::from_xywh(123, 234, 720, 520);
+        fl.status_banner = "已终止 PID 12840，正在复扫...".to_string();
+        fl.rescan_in_place(true);
+        assert_eq!(fl.rect.left, 123);
+        assert_eq!(fl.rect.top, 234);
+        assert!(!fl.status_banner.is_empty());
+        fl.rescan_in_place(false);
+        assert_eq!(fl.rect.left, 123);
+        assert_eq!(fl.rect.top, 234);
+        assert!(fl.status_banner.is_empty());
+        fl.close();
+        crate::native_win::destroy_native_window("file_locksmith_window", &mut fl.hwnd_raw);
     }
 }
