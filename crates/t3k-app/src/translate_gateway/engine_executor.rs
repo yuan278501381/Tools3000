@@ -6,6 +6,40 @@ use super::*;
 const EDGE_COOLDOWN_SECS: i64 = 300;
 const TRANSLATE_CACHE_MAX_ENTRIES: usize = 128;
 const TRANSLATE_CACHE_TTL_SECS: i64 = 120;
+const TRANSIENT_MAX_RETRY_ATTEMPTS: usize = 3;
+const MAX_BATCH_BISECT_DEPTH: usize = 4;
+
+fn is_transient_http_status(status: u16) -> bool {
+    status == 429 || status == 408 || (500..=599).contains(&status)
+}
+
+fn is_transient_error_code(code: &str) -> bool {
+    matches!(
+        code,
+        "network" | "timeout" | "rate_limited" | "server_error" | "service_unavailable"
+    )
+}
+
+fn retry_backoff_ms(attempt_idx: usize, url: &str) -> u64 {
+    if is_loopback_http_url(url) {
+        return if attempt_idx == 0 { 25 } else { 50 };
+    }
+    match attempt_idx {
+        0 => 300,
+        1 => 700,
+        _ => 1_200,
+    }
+}
+
+/// 按换行符尽量从中间二分拆分多行批文本，供超时/批超限递归降级。
+fn split_multiline_in_half(text: &str) -> Option<(String, String)> {
+    let lines: Vec<&str> = text.split('\n').collect();
+    if lines.len() < 2 {
+        return None;
+    }
+    let mid = lines.len() / 2;
+    Some((lines[..mid].join("\n"), lines[mid..].join("\n")))
+}
 
 #[derive(Debug, Clone)]
 struct CachedTranslationEntry {
@@ -167,6 +201,42 @@ impl WinHttpSingleEngineExecutor {
             t3k_warn!("[WARN] 翻译 WinHTTP 请求失败: {safe}");
             ("network".to_string(), safe)
         })
+    }
+
+    /// 带 5xx / 429 / 网络超时指数退避重试的同步请求（绝不对 400/401/403/airgap 重试）。
+    fn send_provider_http_with_retry(
+        &self,
+        req: &ProviderHttpRequest,
+        user_agent: &str,
+        secrets: &[&str],
+    ) -> Result<HttpFullResponse, (String, String)> {
+        let mut last_err = ("network".to_string(), "request failed".to_string());
+        for attempt in 0..TRANSIENT_MAX_RETRY_ATTEMPTS {
+            match self.send_provider_http(req, user_agent, secrets) {
+                Ok(resp) => {
+                    if is_transient_http_status(resp.status_code)
+                        && attempt + 1 < TRANSIENT_MAX_RETRY_ATTEMPTS
+                    {
+                        std::thread::sleep(std::time::Duration::from_millis(retry_backoff_ms(
+                            attempt, &req.url,
+                        )));
+                        continue;
+                    }
+                    return Ok(resp);
+                }
+                Err((code, detail)) => {
+                    let retryable = is_transient_error_code(&code);
+                    last_err = (code, detail);
+                    if !retryable || attempt + 1 >= TRANSIENT_MAX_RETRY_ATTEMPTS {
+                        return Err(last_err);
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(retry_backoff_ms(
+                        attempt, &req.url,
+                    )));
+                }
+            }
+        }
+        Err(last_err)
     }
 
     fn acquire_edge_session(&self, timeout_ms: i32) -> Result<EdgeSessionCache, (String, String)> {
@@ -512,13 +582,14 @@ impl WinHttpSingleEngineExecutor {
         let mut translated_chunks = Vec::with_capacity(chunks.len());
 
         for chunk in chunks {
-            let chunk_res = self.execute_single_llm_chunk(
+            let chunk_res = self.execute_llm_chunk_with_bisect(
                 kind,
                 profile,
                 &system_prompt,
                 &chunk,
                 settings.timeout_ms,
                 &secrets,
+                0,
             );
             match chunk_res {
                 Ok(t) => translated_chunks.push(t),
@@ -546,6 +617,52 @@ impl WinHttpSingleEngineExecutor {
             },
             elapsed_ms: started.elapsed().as_millis() as u32,
             ..Default::default()
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn execute_llm_chunk_with_bisect(
+        &self,
+        kind: &str,
+        profile: &TranslationProfile,
+        system_prompt: &str,
+        chunk: &str,
+        timeout_ms: i32,
+        secrets: &[&str],
+        depth: usize,
+    ) -> Result<String, (String, String)> {
+        match self.execute_single_llm_chunk(kind, profile, system_prompt, chunk, timeout_ms, secrets)
+        {
+            Ok(out) => Ok(out),
+            Err((code, detail)) => {
+                if depth < MAX_BATCH_BISECT_DEPTH
+                    && (is_transient_error_code(&code)
+                        || code == "payload_too_large"
+                        || code == "invalid_response")
+                    && let Some((left, right)) = split_multiline_in_half(chunk)
+                {
+                    let l = self.execute_llm_chunk_with_bisect(
+                        kind,
+                        profile,
+                        system_prompt,
+                        &left,
+                        timeout_ms,
+                        secrets,
+                        depth + 1,
+                    )?;
+                    let r = self.execute_llm_chunk_with_bisect(
+                        kind,
+                        profile,
+                        system_prompt,
+                        &right,
+                        timeout_ms,
+                        secrets,
+                        depth + 1,
+                    )?;
+                    return Ok(format!("{l}\n{r}"));
+                }
+                Err((code, detail))
+            }
         }
     }
 
@@ -750,57 +867,89 @@ impl WinHttpSingleEngineExecutor {
                 .map(|(k, v)| (k.as_str(), v.as_str()))
                 .collect();
             let opts = self.build_http_options(req.timeout_ms, ua);
-            let mut streamed = String::new();
-            let mut raw_lines = Vec::new();
-            let outcome = http_post_sse_stream(&req.url, &header_refs, req.body.as_bytes(), &opts, |line| {
-                raw_lines.push(line.to_string());
-                match llm_kind {
-                    LlmEndpointKind::OpenAiCompatible => {
-                        if let t3k_translate::SseChunkEvent::Delta(d) = parse_openai_sse_line(line) {
-                            streamed.push_str(&d);
+            let mut last_err = ("network".to_string(), "stream failed".to_string());
+            for attempt in 0..TRANSIENT_MAX_RETRY_ATTEMPTS {
+                let mut streamed = String::new();
+                let mut raw_lines = Vec::new();
+                let outcome = match http_post_sse_stream(
+                    &req.url,
+                    &header_refs,
+                    req.body.as_bytes(),
+                    &opts,
+                    |line| {
+                        raw_lines.push(line.to_string());
+                        match llm_kind {
+                            LlmEndpointKind::OpenAiCompatible => {
+                                if let t3k_translate::SseChunkEvent::Delta(d) =
+                                    parse_openai_sse_line(line)
+                                {
+                                    streamed.push_str(&d);
+                                }
+                            }
+                            LlmEndpointKind::Claude => {
+                                if let Some(d) = parse_claude_sse_line(line) {
+                                    streamed.push_str(&d);
+                                }
+                            }
+                            LlmEndpointKind::Gemini => {
+                                if let Some(d) = parse_gemini_sse_line(line) {
+                                    streamed.push_str(&d);
+                                }
+                            }
+                            LlmEndpointKind::Ollama => {
+                                if let Some((d, _)) = parse_ollama_ndjson_line(line) {
+                                    streamed.push_str(&d);
+                                }
+                            }
                         }
-                    }
-                    LlmEndpointKind::Claude => {
-                        if let Some(d) = parse_claude_sse_line(line) {
-                            streamed.push_str(&d);
+                        Ok(())
+                    },
+                ) {
+                    Ok(o) => o,
+                    Err(e) => {
+                        last_err = ("network".to_string(), redact_sensitive_text(&e, secrets));
+                        if attempt + 1 < TRANSIENT_MAX_RETRY_ATTEMPTS {
+                            std::thread::sleep(std::time::Duration::from_millis(
+                                retry_backoff_ms(attempt, &req.url),
+                            ));
+                            continue;
                         }
+                        return Err(last_err);
                     }
-                    LlmEndpointKind::Gemini => {
-                        if let Some(d) = parse_gemini_sse_line(line) {
-                            streamed.push_str(&d);
-                        }
+                };
+
+                if !(200..300).contains(&outcome.status_code) {
+                    let err_detail = outcome
+                        .error_body
+                        .unwrap_or_else(|| format!("http_{}", outcome.status_code));
+                    last_err = (
+                        map_http_status_to_error_code(outcome.status_code).to_string(),
+                        redact_sensitive_text(&err_detail, secrets),
+                    );
+                    if is_transient_http_status(outcome.status_code)
+                        && attempt + 1 < TRANSIENT_MAX_RETRY_ATTEMPTS
+                    {
+                        std::thread::sleep(std::time::Duration::from_millis(retry_backoff_ms(
+                            attempt, &req.url,
+                        )));
+                        continue;
                     }
-                    LlmEndpointKind::Ollama => {
-                        if let Some((d, _)) = parse_ollama_ndjson_line(line) {
-                            streamed.push_str(&d);
-                        }
-                    }
+                    return Err(last_err);
                 }
-                Ok(())
-            })
-            .map_err(|e| ("network".to_string(), redact_sensitive_text(&e, secrets)))?;
 
-            if !(200..300).contains(&outcome.status_code) {
-                let err_detail = outcome
-                    .error_body
-                    .unwrap_or_else(|| format!("http_{}", outcome.status_code));
-                return Err((
-                    map_http_status_to_error_code(outcome.status_code).to_string(),
-                    redact_sensitive_text(&err_detail, secrets),
-                ));
+                let cleaned = strip_think_and_fences(&streamed);
+                if !cleaned.is_empty() {
+                    return Ok(cleaned);
+                }
+                // 若服务端忽略 `stream: true` 返回普通 JSON，则无缝回退非流式解析
+                let joined = raw_lines.join("\n");
+                return extract_llm_completion_text(llm_kind, &joined, false)
+                    .map_err(|e| ("invalid_response".to_string(), e));
             }
-
-            let cleaned = strip_think_and_fences(&streamed);
-            if !cleaned.is_empty() {
-                return Ok(cleaned);
-            }
-            // 若服务端忽略 `stream: true` 返回普通 JSON，则无缝回退非流式解析
-            let joined = raw_lines.join("\n");
-            return extract_llm_completion_text(llm_kind, &joined, false)
-                .map_err(|e| ("invalid_response".to_string(), e));
+            return Err(last_err);
         }
 
-        let resp = self.send_provider_http(&req, ua, secrets)?;
+        let resp = self.send_provider_http_with_retry(&req, ua, secrets)?;
         if !(200..300).contains(&resp.status_code) {
             let body_msg = String::from_utf8_lossy(&resp.body);
             return Err((
@@ -845,127 +994,16 @@ impl WinHttpSingleEngineExecutor {
         let mut detected = String::new();
 
         for chunk in chunks {
-            let chunk_vec = vec![chunk.clone()];
-            let req_res = match kind {
-                PROVIDER_GOOGLE_API => {
-                    build_google_api_request(&chunk_vec, source_lang, target_lang, profile, timeout_ms)
-                }
-                PROVIDER_DEEPL => build_deepl_request(
-                    &chunk_vec,
-                    source_lang,
-                    target_lang,
-                    &profile.base_url,
-                    &profile.api_key,
-                    timeout_ms,
-                ),
-                PROVIDER_BAIDU => build_baidu_request(
-                    &chunk,
-                    source_lang,
-                    target_lang,
-                    profile,
-                    &next_nonce_string(),
-                    timeout_ms,
-                ),
-                PROVIDER_YOUDAO => build_youdao_request(
-                    &chunk,
-                    source_lang,
-                    target_lang,
-                    profile,
-                    &next_nonce_string(),
-                    unix_now_seconds(),
-                    timeout_ms,
-                ),
-                PROVIDER_TENCENT_TMT => build_tencent_tmt_request(
-                    &chunk_vec,
-                    source_lang,
-                    target_lang,
-                    profile,
-                    unix_now_seconds(),
-                    timeout_ms,
-                ),
-                PROVIDER_VOLC_TRANSLATE => build_volc_translate_request(
-                    &chunk_vec,
-                    source_lang,
-                    target_lang,
-                    profile,
-                    unix_now_seconds(),
-                    timeout_ms,
-                ),
-                PROVIDER_ALI_TRANSLATE => build_ali_translate_request(
-                    &chunk,
-                    source_lang,
-                    target_lang,
-                    profile,
-                    &next_nonce_string(),
-                    unix_now_seconds(),
-                    timeout_ms,
-                ),
-                PROVIDER_AZURE_TRANSLATOR => build_azure_translator_request(
-                    &chunk_vec,
-                    source_lang,
-                    target_lang,
-                    profile,
-                    timeout_ms,
-                ),
-                PROVIDER_NIUTRANS => {
-                    build_niutrans_request(&chunk, source_lang, target_lang, profile, timeout_ms)
-                }
-                _ => Err((
-                    "invalid_provider".to_string(),
-                    format!("Unsupported provider kind: {kind}"),
-                )),
-            };
-
-            let req = match req_res {
-                Ok(r) => r,
-                Err((code, detail)) => {
-                    return tr_err(kind, display_name, code, redact_sensitive_text(&detail, &secrets), started);
-                }
-            };
-
-            let resp = match self.send_provider_http(&req, API_CLIENT_USER_AGENT, &secrets) {
-                Ok(r) => r,
-                Err((code, detail)) => {
-                    return tr_err(kind, display_name, code, redact_sensitive_text(&detail, &secrets), started);
-                }
-            };
-
-            if !(200..300).contains(&resp.status_code) {
-                let body_str = String::from_utf8_lossy(&resp.body);
-                return tr_err(
-                    kind,
-                    display_name,
-                    map_http_status_to_error_code(resp.status_code),
-                    redact_sensitive_text(&format!("{kind}_http_{}: {body_str}", resp.status_code), &secrets),
-                    started,
-                );
-            }
-
-            let body_str = String::from_utf8_lossy(&resp.body);
-            let parsed = match kind {
-                PROVIDER_GOOGLE_API => parse_google_api_response(&body_str, 1)
-                    .map(|(v, d)| (v.into_iter().next().unwrap_or_default(), d)),
-                PROVIDER_DEEPL => parse_deepl_translate_response(&body_str, 1)
-                    .map(|(v, d)| (v.into_iter().next().unwrap_or_default(), d))
-                    .map_err(|e| ("invalid_response".to_string(), e)),
-                PROVIDER_BAIDU => {
-                    parse_baidu_response(&body_str).map(|(lines, d)| (lines.join("\n"), d))
-                }
-                PROVIDER_YOUDAO => {
-                    parse_youdao_response(&body_str).map(|(lines, d)| (lines.join("\n"), d))
-                }
-                PROVIDER_TENCENT_TMT => parse_tencent_tmt_response(&body_str, 1)
-                    .map(|(v, d)| (v.into_iter().next().unwrap_or_default(), d)),
-                PROVIDER_VOLC_TRANSLATE => parse_volc_translate_response(&body_str, 1)
-                    .map(|(v, d)| (v.into_iter().next().unwrap_or_default(), d)),
-                PROVIDER_ALI_TRANSLATE => parse_ali_translate_response(&body_str),
-                PROVIDER_AZURE_TRANSLATOR => parse_azure_translator_response(&body_str, 1)
-                    .map(|(v, d)| (v.into_iter().next().unwrap_or_default(), d)),
-                PROVIDER_NIUTRANS => parse_niutrans_response(&body_str),
-                _ => Err(("invalid_provider".to_string(), "unsupported".to_string())),
-            };
-
-            match parsed {
+            match self.execute_structured_chunk_with_bisect(
+                kind,
+                profile,
+                &chunk,
+                source_lang,
+                target_lang,
+                timeout_ms,
+                &secrets,
+                0,
+            ) {
                 Ok((t, d)) => {
                     if detected.is_empty() && !d.is_empty() {
                         detected = d;
@@ -973,7 +1011,13 @@ impl WinHttpSingleEngineExecutor {
                     out_parts.push(t);
                 }
                 Err((code, detail)) => {
-                    return tr_err(kind, display_name, code, redact_sensitive_text(&detail, &secrets), started);
+                    return tr_err(
+                        kind,
+                        display_name,
+                        code,
+                        redact_sensitive_text(&detail, &secrets),
+                        started,
+                    );
                 }
             }
         }
@@ -986,6 +1030,180 @@ impl WinHttpSingleEngineExecutor {
             detected_source_lang: detected,
             elapsed_ms: started.elapsed().as_millis() as u32,
             ..Default::default()
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn execute_structured_chunk_with_bisect(
+        &self,
+        kind: &str,
+        profile: &TranslationProfile,
+        chunk: &str,
+        source_lang: &str,
+        target_lang: &str,
+        timeout_ms: i32,
+        secrets: &[&str],
+        depth: usize,
+    ) -> Result<(String, String), (String, String)> {
+        let single_res = self.execute_single_structured_chunk(
+            kind,
+            profile,
+            chunk,
+            source_lang,
+            target_lang,
+            timeout_ms,
+            secrets,
+        );
+        match single_res {
+            Ok(ok) => Ok(ok),
+            Err((code, detail)) => {
+                if depth < MAX_BATCH_BISECT_DEPTH
+                    && (is_transient_error_code(&code)
+                        || code == "payload_too_large"
+                        || code == "invalid_response")
+                    && let Some((left, right)) = split_multiline_in_half(chunk)
+                {
+                    let (lt, ld) = self.execute_structured_chunk_with_bisect(
+                        kind,
+                        profile,
+                        &left,
+                        source_lang,
+                        target_lang,
+                        timeout_ms,
+                        secrets,
+                        depth + 1,
+                    )?;
+                    let (rt, rd) = self.execute_structured_chunk_with_bisect(
+                        kind,
+                        profile,
+                        &right,
+                        source_lang,
+                        target_lang,
+                        timeout_ms,
+                        secrets,
+                        depth + 1,
+                    )?;
+                    let det = if !ld.is_empty() { ld } else { rd };
+                    return Ok((format!("{lt}\n{rt}"), det));
+                }
+                Err((code, detail))
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn execute_single_structured_chunk(
+        &self,
+        kind: &str,
+        profile: &TranslationProfile,
+        chunk: &str,
+        source_lang: &str,
+        target_lang: &str,
+        timeout_ms: i32,
+        secrets: &[&str],
+    ) -> Result<(String, String), (String, String)> {
+        let chunk_vec = vec![chunk.to_string()];
+        let req = match kind {
+            PROVIDER_GOOGLE_API => {
+                build_google_api_request(&chunk_vec, source_lang, target_lang, profile, timeout_ms)
+            }
+            PROVIDER_DEEPL => build_deepl_request(
+                &chunk_vec,
+                source_lang,
+                target_lang,
+                &profile.base_url,
+                &profile.api_key,
+                timeout_ms,
+            ),
+            PROVIDER_BAIDU => build_baidu_request(
+                chunk,
+                source_lang,
+                target_lang,
+                profile,
+                &next_nonce_string(),
+                timeout_ms,
+            ),
+            PROVIDER_YOUDAO => build_youdao_request(
+                chunk,
+                source_lang,
+                target_lang,
+                profile,
+                &next_nonce_string(),
+                unix_now_seconds(),
+                timeout_ms,
+            ),
+            PROVIDER_TENCENT_TMT => build_tencent_tmt_request(
+                &chunk_vec,
+                source_lang,
+                target_lang,
+                profile,
+                unix_now_seconds(),
+                timeout_ms,
+            ),
+            PROVIDER_VOLC_TRANSLATE => build_volc_translate_request(
+                &chunk_vec,
+                source_lang,
+                target_lang,
+                profile,
+                unix_now_seconds(),
+                timeout_ms,
+            ),
+            PROVIDER_ALI_TRANSLATE => build_ali_translate_request(
+                chunk,
+                source_lang,
+                target_lang,
+                profile,
+                &next_nonce_string(),
+                unix_now_seconds(),
+                timeout_ms,
+            ),
+            PROVIDER_AZURE_TRANSLATOR => build_azure_translator_request(
+                &chunk_vec,
+                source_lang,
+                target_lang,
+                profile,
+                timeout_ms,
+            ),
+            PROVIDER_NIUTRANS => {
+                build_niutrans_request(chunk, source_lang, target_lang, profile, timeout_ms)
+            }
+            _ => Err((
+                "invalid_provider".to_string(),
+                format!("Unsupported provider kind: {kind}"),
+            )),
+        }?;
+
+        let resp = self.send_provider_http_with_retry(&req, API_CLIENT_USER_AGENT, secrets)?;
+        if !(200..300).contains(&resp.status_code) {
+            let body_str = String::from_utf8_lossy(&resp.body);
+            return Err((
+                map_http_status_to_error_code(resp.status_code).to_string(),
+                format!("{kind}_http_{}: {body_str}", resp.status_code),
+            ));
+        }
+
+        let body_str = String::from_utf8_lossy(&resp.body);
+        match kind {
+            PROVIDER_GOOGLE_API => parse_google_api_response(&body_str, 1)
+                .map(|(v, d)| (v.into_iter().next().unwrap_or_default(), d)),
+            PROVIDER_DEEPL => parse_deepl_translate_response(&body_str, 1)
+                .map(|(v, d)| (v.into_iter().next().unwrap_or_default(), d))
+                .map_err(|e| ("invalid_response".to_string(), e)),
+            PROVIDER_BAIDU => {
+                parse_baidu_response(&body_str).map(|(lines, d)| (lines.join("\n"), d))
+            }
+            PROVIDER_YOUDAO => {
+                parse_youdao_response(&body_str).map(|(lines, d)| (lines.join("\n"), d))
+            }
+            PROVIDER_TENCENT_TMT => parse_tencent_tmt_response(&body_str, 1)
+                .map(|(v, d)| (v.into_iter().next().unwrap_or_default(), d)),
+            PROVIDER_VOLC_TRANSLATE => parse_volc_translate_response(&body_str, 1)
+                .map(|(v, d)| (v.into_iter().next().unwrap_or_default(), d)),
+            PROVIDER_ALI_TRANSLATE => parse_ali_translate_response(&body_str),
+            PROVIDER_AZURE_TRANSLATOR => parse_azure_translator_response(&body_str, 1)
+                .map(|(v, d)| (v.into_iter().next().unwrap_or_default(), d)),
+            PROVIDER_NIUTRANS => parse_niutrans_response(&body_str),
+            _ => Err(("invalid_provider".to_string(), "unsupported".to_string())),
         }
     }
 
@@ -1114,10 +1332,14 @@ impl SingleEngineExecutor for WinHttpSingleEngineExecutor {
                 .is_none();
         let cache_key = if cache_eligible && kind != PROVIDER_AUTO_FREE {
             Some(format!(
-                "{engine_id}|{kind}|{}|{}|{}|{text}",
+                "{engine_id}|{kind}|{}|{}|{}|{}|{}|{}|{}|{text}",
+                profile.base_url.trim(),
+                profile.model.trim(),
                 canonicalize_language_code(source_lang),
                 canonicalize_language_code(target_lang),
-                settings.prompt_preset
+                settings.prompt_preset,
+                settings.custom_system_prompt,
+                settings.glossary_text
             ))
         } else {
             None

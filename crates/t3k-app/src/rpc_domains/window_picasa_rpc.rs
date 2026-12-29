@@ -257,7 +257,7 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
             &args,
             &format!("Launch Tools3000 Workspace: {name}"),
             Some(&host_exe),
-            Some("Tools3000.App"),
+            Some("Yy1.Tools3000"),
         )
         .map_err(|e| RpcError::new("SHORTCUT_CREATE_FAILED", e))?;
         Ok(json!({
@@ -536,24 +536,104 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
     let sync_wfh = root.domain_sync();
     let comp_wfh = root.compliance();
     let coord_wfh = root.coordinator();
+    let reg_wfh = root.registry();
     root.register_host_fn("workflow.setHotkey", move |req| {
         let id = req
             .payload
             .get("id")
             .or_else(|| req.payload.get("workflowId"))
             .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
             .ok_or_else(|| RpcError::new("INVALID_PARAMS", "missing workflow 'id'"))?;
         let shortcut = req
             .payload
             .get("hotkey")
             .or_else(|| req.payload.get("shortcut"))
             .and_then(Value::as_str)
-            .unwrap_or("");
+            .unwrap_or("")
+            .trim();
+
+        // 1. 写入 /hotkeys/workflow_{id}
         let ptr = format!("/hotkeys/workflow_{id}");
-        check_and_set_pointer(&comp_wfh, &cfg_wfh, &sync_wfh, "workflow.setHotkey", &ptr, json!(shortcut))?;
+        check_and_set_pointer(
+            &comp_wfh,
+            &cfg_wfh,
+            &sync_wfh,
+            "workflow.setHotkey",
+            &ptr,
+            json!(shortcut),
+        )?;
+
+        // 2. 同步内置热键映射（如 Translate In-Place / 简繁转换预设）
+        let id_low = id.to_ascii_lowercase();
+        let builtin_hk_name = if id_low.contains("translate_in_place")
+            || id_low == "preset_translate_replace"
+        {
+            Some("Translate In-Place")
+        } else if id_low.contains("zh_convert") || id_low.contains("chinese_convert") {
+            Some("Convert Chinese Script")
+        } else {
+            None
+        };
+        if let Some(hk_name) = builtin_hk_name {
+            let builtin_ptr = format!("/hotkeys/{hk_name}");
+            let _ = cfg_wfh.set_value(&builtin_ptr, json!(shortcut));
+            sync_wfh.on_config_key_changed(&builtin_ptr);
+        }
+
+        // 3. 同步更新 /workflows/items（及兼容 /actions/workflows）中匹配工作流条目的 hotkey 字段
+        let mut updated_in_items = false;
+        for list_ptr in ["/workflows/items", "/actions/workflows"] {
+            if let Some(Value::Array(mut items)) = cfg_wfh.get_value(list_ptr) {
+                let mut touched = false;
+                for item in &mut items {
+                    if item.get("id").and_then(Value::as_str) == Some(id)
+                        && let Some(obj) = item.as_object_mut()
+                    {
+                        obj.insert("hotkey".to_string(), json!(shortcut));
+                        touched = true;
+                        updated_in_items = true;
+                    }
+                }
+                if touched {
+                    let _ = cfg_wfh.set_value(list_ptr, Value::Array(items));
+                    sync_wfh.on_config_key_changed(list_ptr);
+                }
+            }
+        }
+
+        // 4. 同步写入 /workflows/presetOverrides/{id}/hotkey（确保内置预设覆盖持久生效）
+        let preset_override_ptr = format!("/workflows/presetOverrides/{id}/hotkey");
+        let _ = cfg_wfh.set_value(&preset_override_ptr, json!(shortcut));
+        sync_wfh.on_config_key_changed(&preset_override_ptr);
+
         coord_wfh.sync_workflow_hotkeys_from_config();
         coord_wfh.sync_hotkeys_from_config();
-        Ok(json!({ "success": true, "id": id, "hotkey": shortcut }))
+        let event_hk_name = builtin_hk_name
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("Workflow: {id}"));
+        let _ = reg_wfh.send_resident_envelope(
+            ResidentRole::GpuiHost,
+            &t3k_ipc::HostEnvelope::event(
+                "settings",
+                "hotkeys:changed",
+                json!({
+                    "name": event_hk_name,
+                    "id": id,
+                    "shortcut": shortcut,
+                    "source": "workflows",
+                }),
+            ),
+            t3k_ipc::OutboundPriority::Normal,
+        );
+        Ok(json!({
+            "success": true,
+            "id": id,
+            "hotkey": shortcut,
+            "updatedWorkflowItem": updated_in_items,
+            "builtinHotkeySynced": builtin_hk_name,
+        }))
     })?;
 
     // ── 6. R3 新增：clipboard.startOleDrag & L3 workflow 审批流 (6 条) ───────

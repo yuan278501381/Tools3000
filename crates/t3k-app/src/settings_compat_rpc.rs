@@ -32,14 +32,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{BOOL, PCWSTR, PWSTR, s};
 
 use crate::composition::HostCompositionRoot;
-use crate::constants::EXE_WORKER;
 use crate::managed_registry::ResidentRole;
 use crate::supervisor::resolve_host_bin_dir;
 
 const STATS_SUBDIR: &str = "stats";
 const STATS_PERSIST_FILENAME: &str = "stats.json";
 const LEGACY_STATS_PERSIST_FILENAME: &str = "input_stats.json";
-const INPAINT_MODEL_DEFAULT_NAME: &str = "migan_512.onnx";
 const DWMWA_CLOAKED_ATTR: u32 = 14;
 const MDT_EFFECTIVE_DPI_VAL: u32 = 0;
 
@@ -463,57 +461,7 @@ pub(crate) fn query_inpaint_model_status_value_with_profile(
     data_dir: &Path,
     profile: &t3k_system::ResourceProfileSnapshot,
 ) -> Value {
-    let model_dir = data_dir.join("models").join("inpaint");
-    let mut model_file = String::new();
-    let mut file_bytes = 0u64;
-    if model_dir.is_dir()
-        && let Ok(rd) = std::fs::read_dir(&model_dir)
-    {
-        for entry in rd.flatten() {
-            let p = entry.path();
-            if p.is_file()
-                && let Some(ext) = p.extension().and_then(|s| s.to_str())
-                && ext.eq_ignore_ascii_case("onnx")
-                && let Ok(meta) = entry.metadata()
-                && meta.len() >= 1024
-            {
-                file_bytes = meta.len();
-                model_file = p.display().to_string();
-                break;
-            }
-        }
-    }
-    let installed = !model_file.is_empty();
-    if model_file.is_empty() {
-        model_file = model_dir.join(INPAINT_MODEL_DEFAULT_NAME).display().to_string();
-    }
-    let worker_path = resolve_host_bin_dir().join(EXE_WORKER);
-    let worker_available = worker_path.is_file();
-
-    json!({
-        "installed": installed,
-        "downloading": false,
-        "progressPercent": if installed { 100 } else { 0 },
-        "downloadedBytes": file_bytes,
-        "totalBytes": file_bytes,
-        "speedBytesPerSec": 0,
-        "activeMirrorHost": "",
-        "mirrorIndex": 0,
-        "mirrorTotal": 0,
-        "phase": if installed { "ready" } else { "fallback_telea" },
-        "state": if installed { "installed" } else { "not_installed" },
-        "modelDir": model_dir.display().to_string(),
-        "modelFile": model_file,
-        "fileBytes": file_bytes,
-        "engine": if installed { "migan_512_onnx_worker" } else { "pure_rust_fmm_telea" },
-        "workerBinary": EXE_WORKER,
-        "workerAvailable": worker_available,
-        "usingGpu": profile.budgets.inpaint_use_directml_gpu,
-        "maxInferSide": profile.budgets.inpaint_max_infer_side,
-        "gpuClass": profile.hardware.gpu_class.as_str(),
-        "idleUnloadSec": profile.budgets.inpaint_plan.idle_unload_timeout_ms / 1000,
-        "error": "",
-    })
+    crate::rpc_domains::capture_rpc::build_inpaint_model_status_with_profile(data_dir, profile)
 }
 
 // ── 2. 真实枚举本机磁盘卷 (`search.getDrives`) ────────────────────────────────
@@ -1198,25 +1146,21 @@ pub(crate) fn register_settings_compat_routes(root: &HostCompositionRoot) -> Res
     })?;
 
     let cfg = root.config();
+    let dir_pp = root.supervisor().data_dir().to_path_buf();
+    let resolve_pp_profile = root.resource_profile_lazy_resolver();
     root.register_host_fn("general.getPrivacyPingPreview", move |_req| {
-        let check_updates = cfg
-            .get_value("/general/checkUpdates")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(true);
-        let anonymous_ping = cfg
-            .get_value("/general/anonymousUpdatePing")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(true);
-        Ok(json!({
-            "checkUpdatesEnabled": check_updates,
-            "anonymousPingEnabled": anonymous_ping,
-            "rolloutSeedLocalOnly": true,
-            "slots": {
-                "latest": { "endpoint": "https://api.tools3000.org/v1/latest" },
-                "env": { "endpoint": "https://api.tools3000.org/v1/env" },
-                "mod": { "endpoint": "https://api.tools3000.org/v1/mod" },
-            }
-        }))
+        let profile = resolve_pp_profile();
+        let bin_dir = resolve_host_bin_dir();
+        let is_portable =
+            bin_dir.join("portable.flag").is_file() || bin_dir.join(".portable").is_file();
+        Ok(
+            crate::rpc_domains::update_ops::build_full_privacy_ping_preview(
+                &cfg,
+                &dir_pp,
+                &profile,
+                is_portable,
+            ),
+        )
     })?;
 
     // ── 4. hotkey.{getAll,getExclusions,rebind}（1:1 对齐原版 e3fb5d09 数组与结构契约）──
@@ -1454,7 +1398,7 @@ pub(crate) fn register_settings_compat_routes(root: &HostCompositionRoot) -> Res
     let comp_pv = root.compliance();
     let ns_pv = root.namespace().clone();
     root.register_host_fn("picasaViewer.updateSettings", move |req| {
-        let res = patch_domain_object(&comp_pv, &cfg, &sync, "/picasa_viewer", &req.payload)?;
+        let mut res = patch_domain_object(&comp_pv, &cfg, &sync, "/picasa_viewer", &req.payload)?;
         let dry_run = req
             .payload
             .get("dryRunForTest")
@@ -1464,6 +1408,17 @@ pub(crate) fn register_settings_compat_routes(root: &HostCompositionRoot) -> Res
         if !dry_run {
             let full = get_domain_object(&cfg, "/picasa_viewer");
             crate::rpc_domains::window_picasa_rpc::sync_picasa_preferences_to_hkcu(&full);
+        }
+        if (req.payload.get("contextMenuEnabled").is_some()
+            || req.payload.get("shellContextMenu").is_some())
+            && let Ok(report) = crate::rpc_domains::shell_menu_ops::sync_shell_integration_from_config(
+                &cfg,
+                &ns_pv.prefix,
+                dry_run,
+            )
+            && let Some(obj) = res.as_object_mut()
+        {
+            obj.insert("shellSync".to_string(), json!(report));
         }
         Ok(res)
     })?;

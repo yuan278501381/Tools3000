@@ -1,20 +1,438 @@
 //! `capture.*` 36 条缺失路由补齐（P1 0 GPU，视觉交互委托 P3 `OverlayHost`，重型任务委托 P4 `Worker`）。
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use serde_json::{Value, json};
 use t3k_extension_sdk::{RpcError, RpcRequest};
+use t3k_logging::{t3k_info, t3k_warn};
 use t3k_ocr::{OcrImage, OcrPixelFormat, detect_barcodes};
 use t3k_system::fs_atomic::atomic_write_bytes;
 
 use crate::composition::HostCompositionRoot;
+use crate::http_client::DownloadCancelToken;
 use crate::managed_registry::{ResidentRole, WorkerMode};
 use crate::settings_compat_rpc::query_inpaint_model_status_value;
 
+use super::ocr_models_mgr::is_complete_onnx_model_proto;
+use super::resilient_downloader::{
+    MirrorEndpoint, MirrorRegion, ResilientDownloadOptions, atomic_move_part_to_dest,
+    download_to_part_file, extract_url_host,
+};
 use super::{
     check_airgap, check_and_set_pointer, copy_unicode_text_safely, dispatch_p4_worker_job,
     notify_resident, open_folder_or_select, probe_local_path_nonblocking,
 };
+
+pub const INPAINT_MODEL_CANONICAL_FILE: &str = "migan_pipeline_v2.onnx";
+pub const INPAINT_MODEL_EXPECTED_BYTES: u64 = 28_079_181;
+pub const INPAINT_MODEL_MIN_VALID_BYTES: u64 = 10_000_000;
+const INPAINT_MODEL_MAX_BYTES: u64 = 80 * 1024 * 1024;
+const INPAINT_DL_USER_AGENT: &str = "Tools3000/1.7 (InpaintModelDownloader)";
+
+pub const INPAINT_BUILTIN_MIRRORS: &[(&str, MirrorRegion, &str)] = &[
+    (
+        "https://hf-mirror.com/andraniksargsyan/migan/resolve/main/migan_pipeline_v2.onnx",
+        MirrorRegion::China,
+        "HF-Mirror CN",
+    ),
+    (
+        "https://huggingface.co/andraniksargsyan/migan/resolve/main/migan_pipeline_v2.onnx",
+        MirrorRegion::Global,
+        "HuggingFace Global",
+    ),
+];
+
+#[derive(Debug, Clone, Default)]
+pub struct InpaintDownloadRuntimeState {
+    pub downloading: bool,
+    pub progress_percent: i64,
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
+    pub speed_bytes_per_sec: u64,
+    pub active_mirror_host: String,
+    pub mirror_index: i64,
+    pub mirror_total: i64,
+    pub phase: String,
+    pub error: String,
+}
+
+pub struct InpaintDownloadManager {
+    state: Mutex<InpaintDownloadRuntimeState>,
+    cancel_token: Arc<DownloadCancelToken>,
+}
+
+impl InpaintDownloadManager {
+    pub fn global() -> &'static Self {
+        static INST: OnceLock<InpaintDownloadManager> = OnceLock::new();
+        INST.get_or_init(|| Self {
+            state: Mutex::new(InpaintDownloadRuntimeState::default()),
+            cancel_token: DownloadCancelToken::new(),
+        })
+    }
+
+    pub fn snapshot(&self) -> InpaintDownloadRuntimeState {
+        self.state.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    pub fn clear_error_if_idle(&self) {
+        let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if !st.downloading {
+            st.error.clear();
+        }
+    }
+
+    pub fn cancel(&self) -> bool {
+        self.cancel_token.cancel();
+        let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let was_dl = st.downloading;
+        st.downloading = false;
+        st.speed_bytes_per_sec = 0;
+        st.phase.clear();
+        st.error.clear();
+        was_dl
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_download(
+        &'static self,
+        data_dir: PathBuf,
+        custom_url: Option<String>,
+        expected_sha256: Option<String>,
+        proxy_url: Option<String>,
+        sync_blocking: bool,
+    ) -> Result<(), String> {
+        let mirrors_initial: Vec<MirrorEndpoint> = if let Some(u) = custom_url {
+            let low = u.to_ascii_lowercase();
+            let reg = if low.contains("hf-mirror.com") || low.contains("modelscope.cn") {
+                MirrorRegion::China
+            } else if low.contains("huggingface.co") || low.contains("github.com") {
+                MirrorRegion::Global
+            } else {
+                MirrorRegion::Auto
+            };
+            vec![MirrorEndpoint::new(u, reg, "custom")]
+        } else {
+            INPAINT_BUILTIN_MIRRORS
+                .iter()
+                .map(|(url, region, label)| MirrorEndpoint::new(*url, *region, *label))
+                .collect()
+        };
+        let is_custom = mirrors_initial.len() == 1 && mirrors_initial[0].label == "custom";
+        let min_valid_bytes = if is_custom { 16 } else { INPAINT_MODEL_MIN_VALID_BYTES };
+
+        {
+            let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            if st.downloading {
+                return Ok(());
+            }
+            self.cancel_token.reset();
+            *st = InpaintDownloadRuntimeState {
+                downloading: true,
+                progress_percent: 0,
+                downloaded_bytes: 0,
+                total_bytes: INPAINT_MODEL_EXPECTED_BYTES,
+                speed_bytes_per_sec: 0,
+                active_mirror_host: String::new(),
+                mirror_index: 0,
+                mirror_total: mirrors_initial.len() as i64,
+                phase: "probing".to_string(),
+                error: String::new(),
+            };
+        }
+
+        let work = move || -> Result<(), String> {
+            let model_dir = data_dir.join("models").join("inpaint");
+            let _ = std::fs::create_dir_all(&model_dir);
+            let dest_path = model_dir.join(INPAINT_MODEL_CANONICAL_FILE);
+            let part_path = model_dir.join(format!("{INPAINT_MODEL_CANONICAL_FILE}.part"));
+
+            let mut mirrors = mirrors_initial;
+            let mut last_err = "all inpaint mirrors failed".to_string();
+            let mut ok = false;
+
+            while !mirrors.is_empty() {
+                if self.cancel_token.is_cancelled() {
+                    return Err("cancelled".to_string());
+                }
+                let dl_opts = ResilientDownloadOptions {
+                    user_agent: INPAINT_DL_USER_AGENT.to_string(),
+                    proxy_url: proxy_url.clone(),
+                    max_file_bytes: INPAINT_MODEL_MAX_BYTES,
+                    expected_file_bytes: INPAINT_MODEL_EXPECTED_BYTES,
+                    ..Default::default()
+                };
+
+                let outcome = download_to_part_file(
+                    &mirrors,
+                    &part_path,
+                    &dl_opts,
+                    Some(&self.cancel_token),
+                    |prog| {
+                        let total_len = if prog.file_total_bytes >= min_valid_bytes {
+                            prog.file_total_bytes
+                        } else {
+                            INPAINT_MODEL_EXPECTED_BYTES.max(prog.file_bytes_downloaded)
+                        };
+                        let pct = if total_len > 0 {
+                            ((prog.file_bytes_downloaded as f64 / total_len as f64) * 100.0)
+                                .round()
+                                .clamp(0.0, 99.0) as i64
+                        } else {
+                            0
+                        };
+                        if let Ok(mut st) = self.state.try_lock() {
+                            st.downloaded_bytes = prog.file_bytes_downloaded;
+                            st.total_bytes = total_len;
+                            st.progress_percent = pct;
+                            st.speed_bytes_per_sec = prog.speed_bytes_per_sec.max(0.0) as u64;
+                            st.phase = prog.phase.clone();
+                            if !prog.active_mirror_host.is_empty() {
+                                st.active_mirror_host = prog.active_mirror_host.clone();
+                            }
+                            if prog.mirror_index > 0 {
+                                st.mirror_index = prog.mirror_index;
+                            }
+                            if prog.mirror_total > 0 {
+                                st.mirror_total = prog.mirror_total;
+                            }
+                        }
+                    },
+                );
+
+                if outcome.cancelled || self.cancel_token.is_cancelled() {
+                    return Err("cancelled".to_string());
+                }
+                if !outcome.success {
+                    last_err = outcome.error;
+                    break;
+                }
+
+                {
+                    let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+                    st.phase = "verifying".to_string();
+                    st.speed_bytes_per_sec = 0;
+                }
+
+                let verified = if let Some(ref exp_sha) = expected_sha256 {
+                    let actual_sha = t3k_update::compute_file_sha256_hex(&part_path)
+                        .unwrap_or_default();
+                    if !actual_sha.eq_ignore_ascii_case(exp_sha.trim()) {
+                        last_err = format!("sha256_mismatch: expected {exp_sha}, got {actual_sha}");
+                        false
+                    } else {
+                        true
+                    }
+                } else {
+                    match std::fs::read(&part_path) {
+                        Ok(bytes) if is_complete_onnx_model_proto(&bytes, min_valid_bytes as usize) => {
+                            true
+                        }
+                        Ok(_) => {
+                            last_err = "ONNX ModelProto integrity verification failed".to_string();
+                            false
+                        }
+                        Err(e) => {
+                            last_err = format!("read part failed: {e}");
+                            false
+                        }
+                    }
+                };
+
+                if !verified {
+                    t3k_warn!(
+                        "[WARN] AI Inpaint 模型校验失败，剔除坏源重试: mirror={}, err={}",
+                        outcome.active_mirror_host,
+                        last_err
+                    );
+                    let _ = std::fs::remove_file(&part_path);
+                    let bad_host = outcome.active_mirror_host;
+                    let prev_len = mirrors.len();
+                    mirrors.retain(|m| extract_url_host(&m.url) != bad_host);
+                    if mirrors.len() == prev_len {
+                        break;
+                    }
+                    continue;
+                }
+
+                atomic_move_part_to_dest(&part_path, &dest_path)?;
+                ok = true;
+                break;
+            }
+
+            if ok {
+                t3k_info!("[OK] AI Inpaint MI-GAN 512 模型下载并校验安装完成");
+                Ok(())
+            } else {
+                Err(last_err)
+            }
+        };
+
+        let finish = move |res: Result<(), String>| {
+            let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            st.downloading = false;
+            st.speed_bytes_per_sec = 0;
+            st.phase.clear();
+            match res {
+                Ok(()) => {
+                    st.progress_percent = 100;
+                    st.error.clear();
+                }
+                Err(e) if e == "cancelled" => {
+                    st.error.clear();
+                }
+                Err(e) => {
+                    t3k_warn!("[WARN] AI Inpaint 模型下载失败: {e}");
+                    st.error = e;
+                }
+            }
+        };
+
+        if sync_blocking {
+            let r = work();
+            finish(r.clone());
+            return r;
+        }
+
+        std::thread::Builder::new()
+            .name("t3k-inpaint-model-dl".to_string())
+            .spawn(move || {
+                let r = work();
+                finish(r);
+            })
+            .map_err(|e| format!("spawn inpaint download thread failed: {e}"))?;
+        Ok(())
+    }
+}
+
+pub(crate) fn build_inpaint_model_status_with_profile(
+    data_dir: &Path,
+    profile: &t3k_system::ResourceProfileSnapshot,
+) -> Value {
+    let model_dir = data_dir.join("models").join("inpaint");
+    let mut model_file = String::new();
+    let mut file_bytes = 0u64;
+    for preferred in [
+        INPAINT_MODEL_CANONICAL_FILE,
+        "migan_512.onnx",
+        "migan_512_places2.onnx",
+    ] {
+        let cand = model_dir.join(preferred);
+        if cand.is_file()
+            && let Ok(meta) = std::fs::metadata(&cand)
+            && meta.len() >= 1024
+        {
+            file_bytes = meta.len();
+            model_file = cand.display().to_string();
+            break;
+        }
+    }
+    if model_file.is_empty()
+        && model_dir.is_dir()
+        && let Ok(rd) = std::fs::read_dir(&model_dir)
+    {
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.is_file()
+                && let Some(ext) = p.extension().and_then(|s| s.to_str())
+                && ext.eq_ignore_ascii_case("onnx")
+                && let Ok(meta) = entry.metadata()
+                && meta.len() >= 1024
+            {
+                file_bytes = meta.len();
+                model_file = p.display().to_string();
+                break;
+            }
+        }
+    }
+    let installed = !model_file.is_empty();
+    if model_file.is_empty() {
+        model_file = model_dir.join(INPAINT_MODEL_CANONICAL_FILE).display().to_string();
+    }
+    let worker_path = crate::supervisor::resolve_host_bin_dir().join(crate::constants::EXE_WORKER);
+    let worker_available = worker_path.is_file();
+    let dl_snap = InpaintDownloadManager::global().snapshot();
+    let downloading = dl_snap.downloading;
+    let progress_pct = if downloading {
+        dl_snap.progress_percent
+    } else if installed {
+        100
+    } else {
+        0
+    };
+    let phase = if downloading {
+        dl_snap.phase.as_str()
+    } else if installed {
+        "ready"
+    } else {
+        "fallback_telea"
+    };
+    let state = if downloading {
+        "downloading"
+    } else if installed {
+        "installed"
+    } else {
+        "not_installed"
+    };
+
+    json!({
+        "installed": installed,
+        "downloading": downloading,
+        "progressPercent": progress_pct,
+        "downloadedBytes": if downloading { dl_snap.downloaded_bytes } else { file_bytes },
+        "totalBytes": if downloading { dl_snap.total_bytes } else { file_bytes },
+        "speedBytesPerSec": if downloading { dl_snap.speed_bytes_per_sec } else { 0 },
+        "activeMirrorHost": dl_snap.active_mirror_host,
+        "mirrorIndex": dl_snap.mirror_index,
+        "mirrorTotal": dl_snap.mirror_total,
+        "phase": phase,
+        "state": state,
+        "modelDir": model_dir.display().to_string(),
+        "modelFile": model_file,
+        "fileBytes": file_bytes,
+        "engine": if installed { "migan_512_onnx_worker" } else { "pure_rust_fmm_telea" },
+        "workerBinary": crate::constants::EXE_WORKER,
+        "workerAvailable": worker_available,
+        "usingGpu": profile.budgets.inpaint_use_directml_gpu,
+        "maxInferSide": profile.budgets.inpaint_max_infer_side,
+        "gpuClass": profile.hardware.gpu_class.as_str(),
+        "idleUnloadSec": profile.budgets.inpaint_plan.idle_unload_timeout_ms / 1000,
+        "downloadManifest": build_inpaint_download_manifest(&model_dir, installed),
+        "error": if installed { String::new() } else { dl_snap.error },
+    })
+}
+
+pub(crate) fn build_inpaint_download_manifest(model_dir: &Path, installed: bool) -> Value {
+    let urls: Vec<Value> = INPAINT_BUILTIN_MIRRORS
+        .iter()
+        .map(|(url, region, label)| {
+            json!({
+                "label": label,
+                "region": match region {
+                    MirrorRegion::China => "china",
+                    MirrorRegion::Global => "global",
+                    MirrorRegion::Auto => "auto",
+                },
+                "host": extract_url_host(url),
+                "url": url,
+            })
+        })
+        .collect();
+    json!({
+        "packId": "ai_inpaint_migan_512",
+        "packTitle": "MI-GAN 512 AI Inpaint",
+        "targetDir": model_dir.display().to_string(),
+        "installed": installed,
+        "files": [{
+            "fileName": INPAINT_MODEL_CANONICAL_FILE,
+            "aliases": ["migan_512_places2.onnx", "migan_512.onnx"],
+            "expectedBytes": INPAINT_MODEL_EXPECTED_BYTES,
+            "minBytes": INPAINT_MODEL_MIN_VALID_BYTES,
+            "installed": installed,
+            "urls": urls,
+        }]
+    })
+}
 
 pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
     let data_dir = root.supervisor().data_dir().to_path_buf();
@@ -30,12 +448,14 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
         Ok(dispatch_p4_worker_job(&reg_bd, &dir_bd, WorkerMode::ShellDialog, job))
     })?;
 
-    // 2. capture.cancelInpaintModelDownload
+    // 2. capture.cancelInpaintModelDownload（句柄级即时中断下载）
     let dir_cid = data_dir.clone();
     root.register_host_fn("capture.cancelInpaintModelDownload", move |_req| {
+        let was_downloading = InpaintDownloadManager::global().cancel();
         let mut st = query_inpaint_model_status_value(&dir_cid);
         if let Some(obj) = st.as_object_mut() {
             obj.insert("cancelled".to_string(), json!(true));
+            obj.insert("wasDownloading".to_string(), json!(was_downloading));
         }
         Ok(st)
     })?;
@@ -105,10 +525,11 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
         }))
     })?;
 
-    // 6. capture.deleteInpaintModel
+    // 6. capture.deleteInpaintModel（同时清理 .onnx 与残留 .part）
     let dir_dim = data_dir.clone();
     let comp_dim = root.compliance();
     root.register_host_fn("capture.deleteInpaintModel", move |_req| {
+        let _ = InpaintDownloadManager::global().cancel();
         let model_dir = dir_dim.join("models").join("inpaint");
         let mut deleted = 0usize;
         if model_dir.is_dir()
@@ -117,7 +538,9 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
             for entry in rd.flatten() {
                 let p = entry.path();
                 if p.is_file()
-                    && p.extension().and_then(|s| s.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("onnx"))
+                    && p.extension()
+                        .and_then(|s| s.to_str())
+                        .is_some_and(|e| e.eq_ignore_ascii_case("onnx") || e.eq_ignore_ascii_case("part"))
                     && std::fs::remove_file(&p).is_ok()
                 {
                     deleted += 1;
@@ -148,12 +571,12 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
         Ok(json!({ "success": true, "removed": before != cfg_dr.get_value("/capture/regionHistory").and_then(|v| v.as_array().map(Vec::len)).unwrap_or(before) }))
     })?;
 
-    // 8. capture.downloadInpaintModel (受 airgap_mode 拦截，经 WinHTTP 原子下载 + SHA-256 校验)
+    // 8. capture.downloadInpaintModel（受 airgap 拦截，内置 China hf-mirror + Global huggingface 双镜像异步韧性下载 + ONNX 完整性校验）
     let comp_dl = root.compliance();
     let cfg_dl = root.config();
     let dir_dl = data_dir.clone();
     root.register_host_fn("capture.downloadInpaintModel", move |req| {
-        let url = req
+        let custom_url = req
             .payload
             .get("url")
             .and_then(Value::as_str)
@@ -163,12 +586,13 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
             .or_else(|| {
                 cfg_dl
                     .get_value("/capture/inpaintModelUrl")
-                    .and_then(|v| v.as_str().map(str::to_string))
-            })
-            .unwrap_or_else(|| {
-                "https://github.com/yuan278501381/Tools3000/releases/download/models-v1/migan_512.onnx".to_string()
+                    .and_then(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string))
             });
-        check_airgap(&comp_dl, &cfg_dl, "capture.downloadInpaintModel", &url)?;
+        let audit_url = custom_url
+            .as_deref()
+            .unwrap_or(INPAINT_BUILTIN_MIRRORS[0].0)
+            .to_string();
+        check_airgap(&comp_dl, &cfg_dl, "capture.downloadInpaintModel", &audit_url)?;
 
         let expected_sha = req
             .payload
@@ -182,43 +606,50 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
             .get("dryRunForTest")
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        let sync_blocking = req
+            .payload
+            .get("syncForTest")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         let model_dir = dir_dl.join("models").join("inpaint");
         let _ = std::fs::create_dir_all(&model_dir);
-        let dest = model_dir.join("migan_512.onnx");
+        let dest = model_dir.join(INPAINT_MODEL_CANONICAL_FILE);
 
         if dry_run {
             return Ok(json!({
                 "success": true,
                 "dryRun": true,
-                "url": url,
+                "url": audit_url,
                 "dest": dest.display().to_string(),
                 "status": query_inpaint_model_status_value(&dir_dl),
             }));
         }
 
-        let (bytes_written, _) = crate::http_client::download_to_file(&url, &dest, 120_000, 512 * 1024 * 1024)
+        let proxy_url = cfg_dl
+            .get_value("/network/proxyUrl")
+            .or_else(|| cfg_dl.get_value("/general/proxyUrl"))
+            .and_then(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string));
+
+        InpaintDownloadManager::global()
+            .start_download(
+                dir_dl.clone(),
+                custom_url,
+                expected_sha,
+                proxy_url,
+                sync_blocking,
+            )
             .map_err(|e| {
-                comp_dl.record_audit("capture.downloadInpaintModel", &url, "download_failed", "L0");
+                comp_dl.record_audit("capture.downloadInpaintModel", &audit_url, "download_failed", "L0");
                 RpcError::new("DOWNLOAD_FAILED", e)
             })?;
-        let actual_sha = t3k_update::compute_file_sha256_hex(&dest)
-            .map_err(|e| RpcError::new("SHA256_FAILED", e.to_string()))?;
-        if let Some(exp) = expected_sha
-            && !actual_sha.eq_ignore_ascii_case(&exp)
-        {
-            let _ = std::fs::remove_file(&dest);
-            return Err(RpcError::new(
-                "SHA256_MISMATCH",
-                format!("expected {exp}, got {actual_sha}"),
-            ));
-        }
-        comp_dl.record_audit("capture.downloadInpaintModel", &url, "ok", "L0");
+
+        comp_dl.record_audit("capture.downloadInpaintModel", &audit_url, "ok", "L0");
+        let st = query_inpaint_model_status_value(&dir_dl);
         Ok(json!({
             "success": true,
-            "bytes": bytes_written,
-            "sha256": actual_sha,
+            "started": true,
             "path": dest.display().to_string(),
-            "status": query_inpaint_model_status_value(&dir_dl),
+            "status": st,
         }))
     })?;
 
@@ -282,7 +713,7 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
         Ok(json!({ "hasSidecar": has_sidecar, "key": key }))
     })?;
 
-    // 12. capture.importAiInpaintModel
+    // 12. capture.importAiInpaintModel（校验 ONNX ModelProto 完整性并原子写入 migan_pipeline_v2.onnx）
     let dir_imp = data_dir.clone();
     let comp_imp = root.compliance();
     root.register_host_fn("capture.importAiInpaintModel", move |req| {
@@ -301,11 +732,22 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
             }));
         }
         let bytes = std::fs::read(src).map_err(|e| RpcError::new("INPAINT_READ_FAILED", e.to_string()))?;
+        if bytes.len() as u64 > INPAINT_MODEL_MAX_BYTES
+            || !is_complete_onnx_model_proto(&bytes, 16)
+        {
+            return Ok(json!({
+                "success": false,
+                "cancelled": false,
+                "error": "Selected file failed ONNX ModelProto integrity verification.",
+                "status": query_inpaint_model_status_value(&dir_imp),
+            }));
+        }
         let model_dir = dir_imp.join("models").join("inpaint");
         let _ = std::fs::create_dir_all(&model_dir);
-        let dst = model_dir.join("migan_512.onnx");
+        let dst = model_dir.join(INPAINT_MODEL_CANONICAL_FILE);
         atomic_write_bytes(&dst, &bytes, true)
             .map_err(|e| RpcError::new("INPAINT_WRITE_FAILED", e.to_string()))?;
+        InpaintDownloadManager::global().clear_error_if_idle();
         comp_imp.record_audit("capture.importAiInpaintModel", dst.display().to_string(), "ok", "L2");
         Ok(json!({
             "success": true,
@@ -394,6 +836,7 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
     // 21-26. rescan / runRegionWorkflow / saveHistoryItemAs / scrollCaptureE2eControl / setRegionPinned / startOcr
     let dir_rescan = data_dir.clone();
     root.register_host_fn("capture.rescanAiInpaintModel", move |_req| {
+        InpaintDownloadManager::global().clear_error_if_idle();
         Ok(query_inpaint_model_status_value(&dir_rescan))
     })?;
 

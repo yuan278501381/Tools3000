@@ -6,12 +6,13 @@
 //! - 原生支持 HTTP/HTTPS、自定义请求头、超时控制与大文件分块流式 `.part` 原子下载；
 //! - 同时兼容 x64 与 ARM64 Windows。
 
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::fs::File;
 use std::io::Write;
 use std::path::Path;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use windows::Win32::Foundation::HMODULE;
 use windows::Win32::System::LibraryLoader::{
@@ -56,6 +57,124 @@ pub struct HttpFullResponse {
     pub body: Vec<u8>,
     pub set_cookies: Vec<String>,
     pub content_type: String,
+}
+
+/// 扩展 HTTP 响应（含重定向 `Location` 与自定义响应头，供更新网关与降级探测使用）。
+#[derive(Debug, Clone, Default)]
+pub struct HttpExtendedResponse {
+    pub status_code: u16,
+    pub body: Vec<u8>,
+    pub content_type: String,
+    pub location: String,
+    pub headers: HashMap<String, String>,
+}
+
+/// 线程安全的句柄级下载取消令牌：
+/// `cancel()` 原子置位并逆序调用 `WinHttpCloseHandle` 强拆所有活跃 WinHTTP 句柄（<50ms 瞬时打断阻塞 I/O）。
+pub struct DownloadCancelToken {
+    cancelled: AtomicBool,
+    active_handles: Mutex<Vec<usize>>,
+}
+
+impl Default for DownloadCancelToken {
+    fn default() -> Self {
+        Self {
+            cancelled: AtomicBool::new(false),
+            active_handles: Mutex::new(Vec::new()),
+        }
+    }
+}
+
+impl DownloadCancelToken {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    pub fn reset(&self) {
+        let _guard = self.active_handles.lock().unwrap_or_else(|p| p.into_inner());
+        self.cancelled.store(false, Ordering::Release);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+    }
+
+    pub fn cancel(&self) {
+        let handles_to_close = {
+            let mut guard = self.active_handles.lock().unwrap_or_else(|p| p.into_inner());
+            self.cancelled.store(true, Ordering::Release);
+            std::mem::take(&mut *guard)
+        };
+        #[cfg(windows)]
+        {
+            // 逆序关闭（先关 Request 再关 Connect 再关 Session），立即打断阻塞中的 WinHTTP I/O
+            for raw in handles_to_close.into_iter().rev() {
+                if raw != 0 {
+                    winhttp_dyn::close_raw_handle(raw);
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = handles_to_close;
+        }
+    }
+
+    pub(crate) fn register_active_handle(&self, raw: usize) -> bool {
+        if raw == 0 {
+            return false;
+        }
+        let mut guard = self.active_handles.lock().unwrap_or_else(|p| p.into_inner());
+        if self.cancelled.load(Ordering::Acquire) {
+            return false;
+        }
+        guard.push(raw);
+        true
+    }
+
+    pub(crate) fn detach_active_handle(&self, raw: usize) -> Option<usize> {
+        if raw == 0 {
+            return None;
+        }
+        let mut guard = self.active_handles.lock().unwrap_or_else(|p| p.into_inner());
+        let pos = guard.iter().position(|&h| h == raw)?;
+        guard.remove(pos);
+        Some(raw)
+    }
+}
+
+impl Drop for DownloadCancelToken {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
+/// 韧性下载单次尝试的连接超时与续传参数。
+#[derive(Debug, Clone)]
+pub struct ResilientAttemptConfig<'a> {
+    pub url: &'a str,
+    pub user_agent: &'a str,
+    pub proxy_url: Option<&'a str>,
+    pub range_start: Option<u64>,
+    pub resolve_timeout_ms: i32,
+    pub connect_timeout_ms: i32,
+    pub send_timeout_ms: i32,
+    pub receive_timeout_ms: i32,
+    pub require_https: bool,
+}
+
+/// 韧性下载单次尝试的响应头元信息。
+#[derive(Debug, Clone, Default)]
+pub struct ResilientResponseHeaders {
+    pub status_code: u16,
+    pub content_type: String,
+    pub content_length: Option<u64>,
+    pub content_range: String,
+}
+
+/// 检测 `Content-Type` 是否为网页劫持/404 HTML 页。
+pub fn is_html_content_type(content_type: &str) -> bool {
+    content_type.to_ascii_lowercase().contains("text/html")
 }
 
 /// SSE 流式 POST 响应元信息（非 2xx 时附带受限错误体）。
@@ -150,10 +269,16 @@ mod winhttp_dyn {
     const WINHTTP_ACCESS_TYPE_NAMED_PROXY: u32 = 3;
     const WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY: u32 = 4;
     const WINHTTP_FLAG_SECURE: u32 = 0x0080_0000;
+    const WINHTTP_OPTION_REDIRECT_POLICY: u32 = 88;
+    const WINHTTP_OPTION_REDIRECT_POLICY_NEVER: u32 = 0;
+    const WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP: u32 = 1;
     const WINHTTP_QUERY_CONTENT_TYPE: u32 = 1;
     const WINHTTP_QUERY_CONTENT_LENGTH: u32 = 5;
     const WINHTTP_QUERY_STATUS_CODE: u32 = 19;
+    const WINHTTP_QUERY_LOCATION: u32 = 33;
     const WINHTTP_QUERY_SET_COOKIE: u32 = 43;
+    const WINHTTP_QUERY_CONTENT_RANGE: u32 = 53;
+    const WINHTTP_QUERY_CUSTOM: u32 = 65535;
     const WINHTTP_QUERY_FLAG_NUMBER: u32 = 0x2000_0000;
     const WINHTTP_ADDREQ_FLAG_ADD: u32 = 0x2000_0000;
     const WINHTTP_ADDREQ_FLAG_REPLACE: u32 = 0x8000_0000;
@@ -175,6 +300,8 @@ mod winhttp_dyn {
     ) -> HInternet;
     type WinHttpSetTimeoutsFn =
         unsafe extern "system" fn(HInternet, i32, i32, i32, i32) -> i32;
+    type WinHttpSetOptionFn =
+        unsafe extern "system" fn(HInternet, u32, *const c_void, u32) -> i32;
     type WinHttpAddRequestHeadersFn =
         unsafe extern "system" fn(HInternet, *const u16, u32, u32) -> i32;
     type WinHttpSendRequestFn =
@@ -199,6 +326,7 @@ mod winhttp_dyn {
         connect: WinHttpConnectFn,
         open_request: WinHttpOpenRequestFn,
         set_timeouts: WinHttpSetTimeoutsFn,
+        set_option: WinHttpSetOptionFn,
         add_headers: WinHttpAddRequestHeadersFn,
         send_request: WinHttpSendRequestFn,
         receive_response: WinHttpReceiveResponseFn,
@@ -229,6 +357,7 @@ mod winhttp_dyn {
                 connect: resolve_fn(hmod, c"WinHttpConnect")?,
                 open_request: resolve_fn(hmod, c"WinHttpOpenRequest")?,
                 set_timeouts: resolve_fn(hmod, c"WinHttpSetTimeouts")?,
+                set_option: resolve_fn(hmod, c"WinHttpSetOption")?,
                 add_headers: resolve_fn(hmod, c"WinHttpAddRequestHeaders")?,
                 send_request: resolve_fn(hmod, c"WinHttpSendRequest")?,
                 receive_response: resolve_fn(hmod, c"WinHttpReceiveResponse")?,
@@ -242,6 +371,17 @@ mod winhttp_dyn {
         .map_err(Clone::clone)
     }
 
+    pub(super) fn close_raw_handle(raw: usize) {
+        if raw == 0 {
+            return;
+        }
+        if let Ok(a) = api() {
+            unsafe {
+                let _ = (a.close_handle)(raw as HInternet);
+            }
+        }
+    }
+
     struct HandleGuard(&'static WinHttpApi, HInternet);
     impl Drop for HandleGuard {
         fn drop(&mut self) {
@@ -249,6 +389,184 @@ mod winhttp_dyn {
                 unsafe {
                     let _ = (self.0.close_handle)(self.1);
                 }
+            }
+        }
+    }
+
+    struct TrackedHandle {
+        api: &'static WinHttpApi,
+        handle: HInternet,
+        token: Option<Arc<DownloadCancelToken>>,
+    }
+
+    impl TrackedHandle {
+        fn new(
+            api: &'static WinHttpApi,
+            handle: HInternet,
+            token: Option<&Arc<DownloadCancelToken>>,
+        ) -> Self {
+            if handle.is_null() {
+                return Self {
+                    api,
+                    handle: std::ptr::null_mut(),
+                    token: None,
+                };
+            }
+            if let Some(tok) = token {
+                if !tok.register_active_handle(handle as usize) {
+                    unsafe {
+                        let _ = (api.close_handle)(handle);
+                    }
+                    return Self {
+                        api,
+                        handle: std::ptr::null_mut(),
+                        token: None,
+                    };
+                }
+                return Self {
+                    api,
+                    handle,
+                    token: Some(Arc::clone(tok)),
+                };
+            }
+            Self {
+                api,
+                handle,
+                token: None,
+            }
+        }
+
+        fn is_null(&self) -> bool {
+            self.handle.is_null()
+        }
+
+        fn get(&self) -> HInternet {
+            self.handle
+        }
+    }
+
+    impl Drop for TrackedHandle {
+        fn drop(&mut self) {
+            if self.handle.is_null() {
+                return;
+            }
+            let h = self.handle;
+            self.handle = std::ptr::null_mut();
+            let to_close = if let Some(ref tok) = self.token {
+                tok.detach_active_handle(h as usize)
+                    .map(|raw| raw as HInternet)
+            } else {
+                Some(h)
+            };
+            if let Some(valid) = to_close
+                && !valid.is_null()
+            {
+                unsafe {
+                    let _ = (self.api.close_handle)(valid);
+                }
+            }
+        }
+    }
+
+    fn apply_redirect_policy(api: &'static WinHttpApi, session: HInternet, follow_redirects: bool) {
+        let policy: u32 = if follow_redirects {
+            WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP
+        } else {
+            WINHTTP_OPTION_REDIRECT_POLICY_NEVER
+        };
+        unsafe {
+            let _ = (api.set_option)(
+                session,
+                WINHTTP_OPTION_REDIRECT_POLICY,
+                (&policy as *const u32).cast(),
+                std::mem::size_of::<u32>() as u32,
+            );
+        }
+    }
+
+    fn query_custom_string_header(
+        api: &'static WinHttpApi,
+        req: HInternet,
+        header_name: &str,
+    ) -> String {
+        let name_w = to_wide_null(header_name);
+        let mut buf_bytes: u32 = 0;
+        let mut idx: u32 = 0;
+        let _ = unsafe {
+            (api.query_headers)(
+                req,
+                WINHTTP_QUERY_CUSTOM,
+                name_w.as_ptr(),
+                std::ptr::null_mut(),
+                &mut buf_bytes,
+                &mut idx,
+            )
+        };
+        let err = unsafe { windows::Win32::Foundation::GetLastError().0 };
+        if err != ERROR_INSUFFICIENT_BUFFER || buf_bytes < 2 {
+            return String::new();
+        }
+        let mut wide = vec![0u16; (buf_bytes as usize) / 2 + 1];
+        let mut actual_bytes = (wide.len() * 2) as u32;
+        if unsafe {
+            (api.query_headers)(
+                req,
+                WINHTTP_QUERY_CUSTOM,
+                name_w.as_ptr(),
+                wide.as_mut_ptr().cast(),
+                &mut actual_bytes,
+                &mut idx,
+            )
+        } == 0
+        {
+            return String::new();
+        }
+        let char_len = (actual_bytes as usize) / 2;
+        String::from_utf16_lossy(&wide[..char_len.min(wide.len())])
+            .trim_end_matches('\0')
+            .to_string()
+    }
+
+    fn open_session(
+        api: &'static WinHttpApi,
+        user_agent: &str,
+        proxy_url: Option<&str>,
+    ) -> HInternet {
+        let ua_w = to_wide_null(user_agent);
+        let proxy_spec = proxy_url.and_then(normalize_proxy_spec);
+        if let Some(ref p) = proxy_spec {
+            let proxy_w = to_wide_null(p);
+            unsafe {
+                (api.open)(
+                    ua_w.as_ptr(),
+                    WINHTTP_ACCESS_TYPE_NAMED_PROXY,
+                    proxy_w.as_ptr(),
+                    std::ptr::null(),
+                    0,
+                )
+            }
+        } else {
+            let auto_s = unsafe {
+                (api.open)(
+                    ua_w.as_ptr(),
+                    WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    0,
+                )
+            };
+            if auto_s.is_null() {
+                unsafe {
+                    (api.open)(
+                        ua_w.as_ptr(),
+                        WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                        std::ptr::null(),
+                        std::ptr::null(),
+                        0,
+                    )
+                }
+            } else {
+                auto_s
             }
         }
     }
@@ -442,6 +760,8 @@ mod winhttp_dyn {
         unsafe {
             let _ = (api.set_timeouts)(session, t_ms, t_ms, t_ms, t_ms);
         }
+        // 严禁 HTTPS -> HTTP 降级重定向
+        apply_redirect_policy(api, session, true);
 
         let host_w = to_wide_null(&parsed.host);
         let conn = unsafe { (api.connect)(session, host_w.as_ptr(), parsed.port, 0) };
@@ -597,6 +917,539 @@ mod winhttp_dyn {
             None,
             |status, ct, _cl, chunk| on_chunk(status, ct, chunk),
         )
+    }
+
+    pub fn execute_request_extended(
+        method: &str,
+        url: &str,
+        headers: &[(&str, &str)],
+        body: Option<&[u8]>,
+        options: &HttpRequestOptions,
+        follow_redirects: bool,
+        query_header_names: &[&str],
+    ) -> Result<HttpExtendedResponse, String> {
+        let api = api()?;
+        let parsed = parse_http_url(url)?;
+        let ua_str = options
+            .user_agent
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Tools3000/1.7 (Windows)");
+        let session = open_session(api, ua_str, options.proxy_url.as_deref());
+        if session.is_null() {
+            return Err("WinHttpOpen failed".to_string());
+        }
+        let _s_guard = HandleGuard(api, session);
+
+        let t_ms = options.timeout_ms.clamp(1_000, 120_000);
+        unsafe {
+            let _ = (api.set_timeouts)(session, t_ms, t_ms, t_ms, t_ms);
+        }
+        apply_redirect_policy(api, session, follow_redirects);
+
+        let host_w = to_wide_null(&parsed.host);
+        let conn = unsafe { (api.connect)(session, host_w.as_ptr(), parsed.port, 0) };
+        if conn.is_null() {
+            return Err(format!("WinHttpConnect failed for {}", parsed.host));
+        }
+        let _c_guard = HandleGuard(api, conn);
+
+        let method_w = to_wide_null(method);
+        let path_w = to_wide_null(&parsed.path_and_query);
+        let flags = if parsed.is_https { WINHTTP_FLAG_SECURE } else { 0 };
+        let req = unsafe {
+            (api.open_request)(
+                conn,
+                method_w.as_ptr(),
+                path_w.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                std::ptr::null(),
+                flags,
+            )
+        };
+        if req.is_null() {
+            return Err("WinHttpOpenRequest failed".to_string());
+        }
+        let _r_guard = HandleGuard(api, req);
+
+        if !headers.is_empty() {
+            let mut joined = String::new();
+            for (k, v) in headers {
+                joined.push_str(k);
+                joined.push_str(": ");
+                joined.push_str(v);
+                joined.push_str("\r\n");
+            }
+            let hdr_w = to_wide_null(&joined);
+            let _ = unsafe {
+                (api.add_headers)(
+                    req,
+                    hdr_w.as_ptr(),
+                    u32::MAX,
+                    WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE,
+                )
+            };
+        }
+
+        let body_slice = body.unwrap_or(&[]);
+        let body_len = u32::try_from(body_slice.len())
+            .map_err(|_| "HTTP request body exceeds 4GiB".to_string())?;
+        let body_ptr = if body_len == 0 {
+            std::ptr::null()
+        } else {
+            body_slice.as_ptr().cast()
+        };
+
+        if unsafe { (api.send_request)(req, std::ptr::null(), 0, body_ptr, body_len, body_len, 0) }
+            == 0
+        {
+            let err = unsafe { windows::Win32::Foundation::GetLastError().0 };
+            return Err(format!("WinHttpSendRequest failed ({err}) for {url}"));
+        }
+        if unsafe { (api.receive_response)(req, std::ptr::null_mut()) } == 0 {
+            let err = unsafe { windows::Win32::Foundation::GetLastError().0 };
+            return Err(format!("WinHttpReceiveResponse failed ({err}) for {url}"));
+        }
+
+        let mut status_code: u32 = 0;
+        let mut status_size: u32 = std::mem::size_of::<u32>() as u32;
+        if unsafe {
+            (api.query_headers)(
+                req,
+                WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                std::ptr::null(),
+                (&mut status_code as *mut u32).cast(),
+                &mut status_size,
+                std::ptr::null_mut(),
+            )
+        } == 0
+        {
+            return Err("WinHttpQueryHeaders(STATUS_CODE) failed".to_string());
+        }
+
+        let content_type = query_single_string_header(api, req, WINHTTP_QUERY_CONTENT_TYPE);
+        let location = query_single_string_header(api, req, WINHTTP_QUERY_LOCATION);
+        let mut extra_headers = HashMap::new();
+        for &hname in query_header_names {
+            let val = query_custom_string_header(api, req, hname);
+            if !val.is_empty() {
+                extra_headers.insert(hname.to_ascii_lowercase(), val);
+            }
+        }
+
+        let cap = options
+            .max_response_bytes
+            .clamp(1024, MAX_HTTP_MEMORY_BODY_BYTES);
+        let mut out = Vec::new();
+        if !method.eq_ignore_ascii_case("HEAD") {
+            let mut buf = [0u8; 64 * 1024];
+            loop {
+                let mut avail: u32 = 0;
+                if unsafe { (api.query_data_available)(req, &mut avail) } == 0 {
+                    break;
+                }
+                if avail == 0 {
+                    break;
+                }
+                let to_read = (avail as usize).min(buf.len()) as u32;
+                let mut read_bytes: u32 = 0;
+                if unsafe {
+                    (api.read_data)(req, buf.as_mut_ptr().cast(), to_read, &mut read_bytes)
+                } == 0
+                    || read_bytes == 0
+                {
+                    break;
+                }
+                if out.len().saturating_add(read_bytes as usize) > cap {
+                    return Err(format!("HTTP response exceeds {cap} bytes"));
+                }
+                out.extend_from_slice(&buf[..read_bytes as usize]);
+            }
+        }
+
+        Ok(HttpExtendedResponse {
+            status_code: status_code as u16,
+            body: out,
+            content_type,
+            location,
+            headers: extra_headers,
+        })
+    }
+
+    pub fn probe_range_zero(
+        url: &str,
+        user_agent: &str,
+        timeout_ms: u32,
+        proxy_url: Option<&str>,
+        require_https: bool,
+        cancel_token: Option<&Arc<DownloadCancelToken>>,
+    ) -> bool {
+        if cancel_token.is_some_and(|t| t.is_cancelled()) {
+            return false;
+        }
+        let Ok(api) = api() else {
+            return false;
+        };
+        let Ok(parsed) = parse_http_url(url) else {
+            return false;
+        };
+        if require_https && !parsed.is_https {
+            return false;
+        }
+        let sess = TrackedHandle::new(api, open_session(api, user_agent, proxy_url), cancel_token);
+        if sess.is_null() {
+            return false;
+        }
+        let probe_ms = timeout_ms.clamp(800, 15_000) as i32;
+        unsafe {
+            let _ = (api.set_timeouts)(sess.get(), probe_ms, probe_ms, probe_ms, probe_ms);
+        }
+        apply_redirect_policy(api, sess.get(), true);
+
+        let host_w = to_wide_null(&parsed.host);
+        let conn = TrackedHandle::new(
+            api,
+            unsafe { (api.connect)(sess.get(), host_w.as_ptr(), parsed.port, 0) },
+            cancel_token,
+        );
+        if conn.is_null() {
+            return false;
+        }
+        let method_w = to_wide_null("GET");
+        let path_w = to_wide_null(&parsed.path_and_query);
+        let flags = if parsed.is_https { WINHTTP_FLAG_SECURE } else { 0 };
+        let req = TrackedHandle::new(
+            api,
+            unsafe {
+                (api.open_request)(
+                    conn.get(),
+                    method_w.as_ptr(),
+                    path_w.as_ptr(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    flags,
+                )
+            },
+            cancel_token,
+        );
+        if req.is_null() {
+            return false;
+        }
+        let range_hdr = to_wide_null("Range: bytes=0-0\r\n");
+        if unsafe {
+            (api.send_request)(
+                req.get(),
+                range_hdr.as_ptr(),
+                u32::MAX,
+                std::ptr::null(),
+                0,
+                0,
+                0,
+            )
+        } == 0
+        {
+            return false;
+        }
+        if unsafe { (api.receive_response)(req.get(), std::ptr::null_mut()) } == 0 {
+            return false;
+        }
+        if cancel_token.is_some_and(|t| t.is_cancelled()) {
+            return false;
+        }
+        let mut status_code: u32 = 0;
+        let mut status_size: u32 = std::mem::size_of::<u32>() as u32;
+        if unsafe {
+            (api.query_headers)(
+                req.get(),
+                WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                std::ptr::null(),
+                (&mut status_code as *mut u32).cast(),
+                &mut status_size,
+                std::ptr::null_mut(),
+            )
+        } == 0
+        {
+            return false;
+        }
+        let ct = query_single_string_header(api, req.get(), WINHTTP_QUERY_CONTENT_TYPE);
+        (status_code == 200 || status_code == 206) && !is_html_content_type(&ct)
+    }
+
+    pub fn execute_resilient_get_stream<H, C>(
+        cfg: &ResilientAttemptConfig<'_>,
+        cancel_token: Option<&Arc<DownloadCancelToken>>,
+        mut on_headers: H,
+        mut on_chunk: C,
+    ) -> Result<ResilientResponseHeaders, String>
+    where
+        H: FnMut(&ResilientResponseHeaders) -> Result<bool, String>,
+        C: FnMut(&[u8]) -> Result<(), String>,
+    {
+        if cancel_token.is_some_and(|t| t.is_cancelled()) {
+            return Err("cancelled".to_string());
+        }
+        let api = api()?;
+        let parsed = parse_http_url(cfg.url)?;
+        if cfg.require_https && !parsed.is_https {
+            return Err(format!("invalid HTTPS URL: {}", cfg.url));
+        }
+
+        let sess = TrackedHandle::new(
+            api,
+            open_session(api, cfg.user_agent, cfg.proxy_url),
+            cancel_token,
+        );
+        if sess.is_null() {
+            return Err(if cancel_token.is_some_and(|t| t.is_cancelled()) {
+                "cancelled".to_string()
+            } else {
+                "WinHttpOpen failed".to_string()
+            });
+        }
+
+        unsafe {
+            let _ = (api.set_timeouts)(
+                sess.get(),
+                cfg.resolve_timeout_ms.clamp(500, 60_000),
+                cfg.connect_timeout_ms.clamp(500, 60_000),
+                cfg.send_timeout_ms.clamp(500, 60_000),
+                cfg.receive_timeout_ms.clamp(500, 60_000),
+            );
+        }
+        apply_redirect_policy(api, sess.get(), true);
+
+        let host_w = to_wide_null(&parsed.host);
+        let conn = TrackedHandle::new(
+            api,
+            unsafe { (api.connect)(sess.get(), host_w.as_ptr(), parsed.port, 0) },
+            cancel_token,
+        );
+        if conn.is_null() {
+            return Err(if cancel_token.is_some_and(|t| t.is_cancelled()) {
+                "cancelled".to_string()
+            } else {
+                format!("WinHttpConnect failed for {}", parsed.host)
+            });
+        }
+
+        let method_w = to_wide_null("GET");
+        let path_w = to_wide_null(&parsed.path_and_query);
+        let flags = if parsed.is_https { WINHTTP_FLAG_SECURE } else { 0 };
+        let req = TrackedHandle::new(
+            api,
+            unsafe {
+                (api.open_request)(
+                    conn.get(),
+                    method_w.as_ptr(),
+                    path_w.as_ptr(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    flags,
+                )
+            },
+            cancel_token,
+        );
+        if req.is_null() {
+            return Err(if cancel_token.is_some_and(|t| t.is_cancelled()) {
+                "cancelled".to_string()
+            } else {
+                "WinHttpOpenRequest failed".to_string()
+            });
+        }
+
+        let extra_hdr_w = cfg
+            .range_start
+            .filter(|&off| off > 0)
+            .map(|off| to_wide_null(&format!("Range: bytes={off}-\r\n")));
+        let (hdr_ptr, hdr_len) = match extra_hdr_w.as_ref() {
+            Some(w) => (w.as_ptr(), u32::MAX),
+            None => (std::ptr::null(), 0),
+        };
+
+        if unsafe { (api.send_request)(req.get(), hdr_ptr, hdr_len, std::ptr::null(), 0, 0, 0) }
+            == 0
+        {
+            if cancel_token.is_some_and(|t| t.is_cancelled()) {
+                return Err("cancelled".to_string());
+            }
+            let err = unsafe { windows::Win32::Foundation::GetLastError().0 };
+            return Err(format!("WinHttpSendRequest failed ({err})"));
+        }
+        if unsafe { (api.receive_response)(req.get(), std::ptr::null_mut()) } == 0 {
+            if cancel_token.is_some_and(|t| t.is_cancelled()) {
+                return Err("cancelled".to_string());
+            }
+            let err = unsafe { windows::Win32::Foundation::GetLastError().0 };
+            return Err(format!("WinHttpReceiveResponse failed ({err})"));
+        }
+
+        let mut status_code: u32 = 0;
+        let mut status_size: u32 = std::mem::size_of::<u32>() as u32;
+        if unsafe {
+            (api.query_headers)(
+                req.get(),
+                WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                std::ptr::null(),
+                (&mut status_code as *mut u32).cast(),
+                &mut status_size,
+                std::ptr::null_mut(),
+            )
+        } == 0
+        {
+            return Err("missing HTTP status".to_string());
+        }
+
+        let content_type = query_single_string_header(api, req.get(), WINHTTP_QUERY_CONTENT_TYPE);
+        let content_length = query_single_string_header(api, req.get(), WINHTTP_QUERY_CONTENT_LENGTH)
+            .trim()
+            .parse::<u64>()
+            .ok()
+            .filter(|&n| n > 0);
+        let content_range = query_single_string_header(api, req.get(), WINHTTP_QUERY_CONTENT_RANGE);
+        let headers = ResilientResponseHeaders {
+            status_code: status_code as u16,
+            content_type,
+            content_length,
+            content_range,
+        };
+
+        let should_read_body = on_headers(&headers)?;
+        if !should_read_body {
+            return Ok(headers);
+        }
+
+        let mut buf = [0u8; 64 * 1024];
+        loop {
+            if cancel_token.is_some_and(|t| t.is_cancelled()) {
+                return Err("cancelled".to_string());
+            }
+            let mut avail: u32 = 0;
+            if unsafe { (api.query_data_available)(req.get(), &mut avail) } == 0 {
+                if cancel_token.is_some_and(|t| t.is_cancelled()) {
+                    return Err("cancelled".to_string());
+                }
+                let err = unsafe { windows::Win32::Foundation::GetLastError().0 };
+                return Err(format!("WinHttpQueryDataAvailable failed ({err})"));
+            }
+            if avail == 0 {
+                break;
+            }
+            let to_read = (avail as usize).min(buf.len()) as u32;
+            let mut read_bytes: u32 = 0;
+            if unsafe {
+                (api.read_data)(req.get(), buf.as_mut_ptr().cast(), to_read, &mut read_bytes)
+            } == 0
+            {
+                if cancel_token.is_some_and(|t| t.is_cancelled()) {
+                    return Err("cancelled".to_string());
+                }
+                let err = unsafe { windows::Win32::Foundation::GetLastError().0 };
+                return Err(format!("WinHttpReadData failed ({err})"));
+            }
+            if read_bytes == 0 {
+                break;
+            }
+            on_chunk(&buf[..read_bytes as usize])?;
+        }
+
+        Ok(headers)
+    }
+}
+
+/// 发起带扩展响应头与可选禁止重定向的同步 HTTP/HTTPS 请求（严禁 HTTPS->HTTP 降级重定向）。
+pub fn http_request_extended(
+    method: &str,
+    url: &str,
+    headers: &[(&str, &str)],
+    body: Option<&[u8]>,
+    options: &HttpRequestOptions,
+    follow_redirects: bool,
+    query_header_names: &[&str],
+) -> Result<HttpExtendedResponse, String> {
+    #[cfg(windows)]
+    {
+        winhttp_dyn::execute_request_extended(
+            method,
+            url,
+            headers,
+            body,
+            options,
+            follow_redirects,
+            query_header_names,
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (
+            method,
+            url,
+            headers,
+            body,
+            options,
+            follow_redirects,
+            query_header_names,
+        );
+        Err("WinHTTP client is only supported on Windows".to_string())
+    }
+}
+
+/// 轻探针：发送 `GET` + `Range: bytes=0-0` 校验端点可用性（支持句柄级取消，拒 `text/html` 劫持页）。
+pub fn probe_range_zero(
+    url: &str,
+    user_agent: &str,
+    timeout_ms: u32,
+    proxy_url: Option<&str>,
+    require_https: bool,
+    cancel_token: Option<&Arc<DownloadCancelToken>>,
+) -> bool {
+    #[cfg(windows)]
+    {
+        winhttp_dyn::probe_range_zero(
+            url,
+            user_agent,
+            timeout_ms,
+            proxy_url,
+            require_https,
+            cancel_token,
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (
+            url,
+            user_agent,
+            timeout_ms,
+            proxy_url,
+            require_https,
+            cancel_token,
+        );
+        false
+    }
+}
+
+/// 韧性下载底层流式原语（支持独立四段超时、Range 续传、句柄级取消与头/块回调）。
+pub fn execute_resilient_get_stream<H, C>(
+    cfg: &ResilientAttemptConfig<'_>,
+    cancel_token: Option<&Arc<DownloadCancelToken>>,
+    on_headers: H,
+    on_chunk: C,
+) -> Result<ResilientResponseHeaders, String>
+where
+    H: FnMut(&ResilientResponseHeaders) -> Result<bool, String>,
+    C: FnMut(&[u8]) -> Result<(), String>,
+{
+    #[cfg(windows)]
+    {
+        winhttp_dyn::execute_resilient_get_stream(cfg, cancel_token, on_headers, on_chunk)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (cfg, cancel_token, on_headers, on_chunk);
+        Err("WinHTTP download is only supported on Windows".to_string())
     }
 }
 
@@ -793,9 +1646,12 @@ where
             None,
             &opts,
             cancel_flag,
-            |status, _ct, content_len, chunk| {
+            |status, ct, content_len, chunk| {
                 if !(200..300).contains(&status) {
                     return Ok(());
+                }
+                if is_html_content_type(ct) {
+                    return Err(format!("rejected text/html response downloading {url}"));
                 }
                 written = written.saturating_add(chunk.len() as u64);
                 if written > cap {
@@ -809,17 +1665,31 @@ where
         );
 
         drop(file);
-        let status = match meta_res {
-            Ok(m) => m.status_code,
+        let meta = match meta_res {
+            Ok(m) => m,
             Err(e) => {
                 let _ = std::fs::remove_file(&part_path);
                 return Err(e);
             }
         };
+        let status = meta.status_code;
 
         if !(200..300).contains(&status) {
             let _ = std::fs::remove_file(&part_path);
             return Err(format!("HTTP {status} downloading {url}"));
+        }
+        if is_html_content_type(&meta.content_type) {
+            let _ = std::fs::remove_file(&part_path);
+            return Err(format!("rejected text/html response downloading {url}"));
+        }
+        if let Some(expected_len) = meta.content_length
+            && expected_len > 0
+            && written != expected_len
+        {
+            let _ = std::fs::remove_file(&part_path);
+            return Err(format!(
+                "truncated download: got {written} bytes, expected {expected_len} bytes"
+            ));
         }
 
         let _ = std::fs::remove_file(dest_path);

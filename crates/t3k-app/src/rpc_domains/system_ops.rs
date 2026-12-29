@@ -2,36 +2,39 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, c_void};
+use std::io::Read;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value, json};
 use t3k_config::rollback::write_rollback_snapshot;
-use t3k_extension_sdk::{RpcError, RpcRequest};
-use t3k_system::auto_theme::{
-    AutoThemeConfig, AutoThemeLocalDateTime, AutoThemeMode, AutoThemeScope,
-    evaluate_auto_theme_schedule, format_auto_theme_hh_mm,
-};
+use t3k_extension_sdk::RpcError;
 use t3k_system::data_dir_migration::{
     DataDirInspectInput, DataDirMigrationJob, inspect_target, write_job_file,
 };
 use t3k_system::fs_atomic::atomic_write_str;
 use t3k_system::{
-    ShellContextConfig, ShellIntegrationManager, sample_process_cpu_percent,
-    sample_process_memory_counters, trim_working_set_guarded,
+    sample_process_cpu_percent, sample_process_memory_counters, trim_working_set_guarded,
 };
 
 use crate::composition::HostCompositionRoot;
 use crate::input_exec::encode_base64_bytes;
 use crate::managed_registry::ResidentRole;
-use crate::settings_compat_rpc::{get_domain_object, patch_domain_object};
+use crate::settings_compat_rpc::patch_domain_object;
 
 use super::{
     check_airgap, check_and_set_pointer, copy_unicode_text_safely, dispatch_p4_worker_job,
-    notify_resident, open_folder_or_select, open_whitelisted_url, probe_local_path_nonblocking,
+    notify_resident, open_folder_or_select, open_folder_or_select_with_config,
+    open_whitelisted_url, probe_local_path_nonblocking,
 };
+
+/// 保持外部 `runtime_wiring.rs` 定时评估入口不变，实现已收口至 `auto_theme_ops.rs`（含四元快照无损还原与直接 Win32 注册表 API）。
+pub(crate) use super::auto_theme_ops::poll_auto_theme_schedule_tick;
+
+/// 保持 `settings_compat_rpc.rs` 接线入口不变，实现已收口至 `shell_menu_ops.rs`（7 域单源聚合同步 + `showShellContextMenu`/`showFileProperties`）。
+pub(crate) use super::shell_menu_ops::register as register_shell_menu_routes;
 
 #[cfg(windows)]
 #[repr(C)]
@@ -635,435 +638,181 @@ fn resolve_process_icons_batch(process_names: &[Value]) -> (Map<String, Value>, 
     (icons_obj, paths_obj)
 }
 
-fn current_local_hms_and_date() -> AutoThemeLocalDateTime {
-    let local = crate::input_exec::current_local_datetime();
-    let tz_offset_minutes = query_local_tz_offset_minutes();
-    AutoThemeLocalDateTime {
-        year: local.year.max(1970),
-        month: local.month.clamp(1, 12),
-        day: local.day.clamp(1, 31),
-        hour: local.hour.min(23),
-        minute: local.minute.min(59),
-        tz_offset_minutes,
-    }
-}
+const EXPORT_LOG_MAX_PER_FILE_BYTES: usize = 4 * 1024 * 1024;
+const EXPORT_LOG_MAX_TOTAL_BYTES: usize = 24 * 1024 * 1024;
 
-fn query_local_tz_offset_minutes() -> i32 {
-    #[cfg(windows)]
-    {
-        #[repr(C)]
-        struct SystemTimeBias {
-            _fields: [u16; 8],
-        }
-        #[repr(C)]
-        struct TimeZoneInformation {
-            bias: i32,
-            standard_name: [u16; 32],
-            standard_date: SystemTimeBias,
-            standard_bias: i32,
-            daylight_name: [u16; 32],
-            daylight_date: SystemTimeBias,
-            daylight_bias: i32,
-        }
-        #[link(name = "kernel32")]
-        unsafe extern "system" {
-            fn GetTimeZoneInformation(lpTimeZoneInformation: *mut TimeZoneInformation) -> u32;
-        }
-        let mut tzi = TimeZoneInformation {
-            bias: 0,
-            standard_name: [0; 32],
-            standard_date: SystemTimeBias { _fields: [0; 8] },
-            standard_bias: 0,
-            daylight_name: [0; 32],
-            daylight_date: SystemTimeBias { _fields: [0; 8] },
-            daylight_bias: 0,
-        };
-        let state = unsafe { GetTimeZoneInformation(&mut tzi) };
-        let effective_bias = match state {
-            2 => tzi.bias.saturating_add(tzi.daylight_bias),
-            1 => tzi.bias.saturating_add(tzi.standard_bias),
-            _ => tzi.bias,
-        };
-        // Win32 Bias 满足 UTC = Local + Bias，因此东区偏移 = -Bias
-        (-effective_bias).clamp(-720, 840)
-    }
-    #[cfg(not(windows))]
-    {
-        0
-    }
-}
-
-fn build_auto_theme_cfg_from_store(cfg: &t3k_config::ConfigStore) -> AutoThemeConfig {
-    let read_val = |flat: &str, nested: &str| {
-        cfg.get_value(flat).or_else(|| cfg.get_value(nested))
+fn read_log_file_untruncated(path: &Path, is_gzip: bool) -> Option<String> {
+    let raw = if is_gzip {
+        let f = std::fs::File::open(path).ok()?;
+        let mut decoder = flate2::read::GzDecoder::new(f);
+        let mut buf = Vec::new();
+        let mut limited = decoder.take((EXPORT_LOG_MAX_PER_FILE_BYTES + 1) as u64);
+        limited.read_to_end(&mut buf).ok()?;
+        buf
+    } else {
+        let f = std::fs::File::open(path).ok()?;
+        let mut buf = Vec::new();
+        let mut limited = f.take((EXPORT_LOG_MAX_PER_FILE_BYTES + 1) as u64);
+        limited.read_to_end(&mut buf).ok()?;
+        buf
     };
-    let mut c = AutoThemeConfig::default();
-    if let Some(v) = read_val("/general/autoThemeEnabled", "/general/autoTheme/enabled").and_then(|v| v.as_bool()) {
-        c.enabled = v;
+    let truncated = raw.len() > EXPORT_LOG_MAX_PER_FILE_BYTES;
+    let slice = if truncated {
+        &raw[..EXPORT_LOG_MAX_PER_FILE_BYTES]
+    } else {
+        &raw[..]
+    };
+    let mut text = String::from_utf8_lossy(slice).into_owned();
+    if truncated {
+        text.push_str("\n[... truncated at 4MB single-file safety cap ...]\n");
     }
-    if let Some(s) = read_val("/general/autoThemeMode", "/general/autoTheme/mode").and_then(|v| v.as_str().map(str::to_string))
-        && let Some(m) = AutoThemeMode::parse(&s)
-    {
-        c.mode = m;
-    }
-    if let Some(s) = read_val("/general/autoThemeScope", "/general/autoTheme/scope").and_then(|v| v.as_str().map(str::to_string))
-        && let Some(sc) = AutoThemeScope::parse(&s)
-    {
-        c.scope = sc;
-    }
-    if let Some(s) = read_val("/general/autoThemeLightTime", "/general/autoTheme/lightTime").and_then(|v| v.as_str().map(str::to_string)) {
-        c.light_time = s;
-    }
-    if let Some(s) = read_val("/general/autoThemeDarkTime", "/general/autoTheme/darkTime").and_then(|v| v.as_str().map(str::to_string)) {
-        c.dark_time = s;
-    }
-    if let Some(s) = read_val("/general/autoThemeCityId", "/general/autoTheme/cityId").and_then(|v| v.as_str().map(str::to_string)) {
-        c.city_id = s;
-    }
-    if let Some(v) = read_val("/general/autoThemeLatitude", "/general/autoTheme/latitude").and_then(|v| v.as_f64()) {
-        c.latitude = v;
-    }
-    if let Some(v) = read_val("/general/autoThemeLongitude", "/general/autoTheme/longitude").and_then(|v| v.as_f64()) {
-        c.longitude = v;
-    }
-    if let Some(v) = read_val("/general/autoThemeSunriseOffsetMin", "/general/autoTheme/sunriseOffsetMin").and_then(|v| v.as_i64()) {
-        c.sunrise_offset_min = v as i32;
-    }
-    if let Some(v) = read_val("/general/autoThemeSunsetOffsetMin", "/general/autoTheme/sunsetOffsetMin").and_then(|v| v.as_i64()) {
-        c.sunset_offset_min = v as i32;
-    }
-    if let Some(b) = read_val(
-        "/general/autoThemeSystemRegistryConfirmed",
-        "/general/autoTheme/systemRegistryConfirmed",
-    )
-    .and_then(|v| v.as_bool())
-    {
-        c.system_registry_confirmed = b;
-    }
-    c
-}
-
-/// 按 `AutoThemeScope` 向 Windows `HKCU\...\Themes\Personalize` 写入深浅主题注册表并广播 `WM_SETTINGCHANGE("ImmersiveColorSet")`。
-fn apply_system_personalize_theme_registry(dark: bool, scope: AutoThemeScope, confirmed: bool) -> bool {
-    if !confirmed || matches!(scope, AutoThemeScope::Tools3000Only) {
-        return false;
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW_FLAG: u32 = 0x0800_0000;
-        let light_val = if dark { "0" } else { "1" };
-        let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
-        let mut changed = false;
-        let targets: &[&str] = match scope {
-            AutoThemeScope::AppsOnly => &["AppsUseLightTheme"],
-            AutoThemeScope::SystemAndApps => &["AppsUseLightTheme", "SystemUsesLightTheme"],
-            AutoThemeScope::Tools3000Only => &[],
-        };
-        for name in targets {
-            if std::process::Command::new("reg.exe")
-                .creation_flags(CREATE_NO_WINDOW_FLAG)
-                .args(["ADD", key, "/v", name, "/t", "REG_DWORD", "/d", light_val, "/f"])
-                .output()
-                .is_ok_and(|o| o.status.success())
-            {
-                changed = true;
-            }
-        }
-        if changed {
-            #[link(name = "user32")]
-            unsafe extern "system" {
-                fn SendMessageTimeoutW(
-                    hwnd: isize,
-                    msg: u32,
-                    wparam: usize,
-                    lparam: isize,
-                    flags: u32,
-                    timeout: u32,
-                    res: *mut usize,
-                ) -> isize;
-            }
-            const HWND_BROADCAST: isize = 0xFFFF;
-            const WM_SETTINGCHANGE_CODE: u32 = 0x001A;
-            const SMTO_ABORTIFHUNG_CODE: u32 = 0x0002;
-            let wide: Vec<u16> = "ImmersiveColorSet\0".encode_utf16().collect();
-            let mut out = 0usize;
-            unsafe {
-                let _ = SendMessageTimeoutW(
-                    HWND_BROADCAST,
-                    WM_SETTINGCHANGE_CODE,
-                    0,
-                    wide.as_ptr() as isize,
-                    SMTO_ABORTIFHUNG_CODE,
-                    1500,
-                    &mut out,
-                );
-            }
-        }
-        changed
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = (dark, scope, confirmed);
-        false
-    }
-}
-
-/// 低频自动日夜主题定时评估器（每 30 秒检查一次；录屏中自动静默避让防画面突变）。
-pub(crate) fn poll_auto_theme_schedule_tick(coord: &crate::runtime_wiring::P1RuntimeCoordinator) {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static LAST_AUTO_THEME_POLL_MS: AtomicU64 = AtomicU64::new(0);
-    let now = crate::runtime_wiring::monotonic_ms();
-    let prev = LAST_AUTO_THEME_POLL_MS.load(Ordering::Relaxed);
-    if prev != 0 && now.saturating_sub(prev) < 30_000 {
-        return;
-    }
-    LAST_AUTO_THEME_POLL_MS.store(now, Ordering::Relaxed);
-    if coord
-        .arbitrator()
-        .is_silenced(t3k_hooks::input_context_bits::RECORDING)
-    {
-        return;
-    }
-    let at_cfg = build_auto_theme_cfg_from_store(coord.config_store());
-    if !at_cfg.enabled {
-        return;
-    }
-    let dt = current_local_hms_and_date();
-    let eval = evaluate_auto_theme_schedule(&at_cfg, &dt);
-    let desired_theme = if eval.effective_desired_dark { "dark" } else { "light" };
-    let cur_theme = coord
-        .config_store()
-        .get_value("/general/theme")
-        .and_then(|v| v.as_str().map(str::to_string))
-        .unwrap_or_else(|| "system".to_string());
-    if cur_theme != desired_theme {
-        let _ = coord
-            .config_store()
-            .set_value("/general/theme", json!(desired_theme));
-        let _ = apply_system_personalize_theme_registry(
-            eval.effective_desired_dark,
-            at_cfg.scope,
-            at_cfg.system_registry_confirmed,
-        );
-        coord.publish_visual_snapshot_and_broadcast();
-    }
+    Some(text)
 }
 
 pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
     let data_dir = root.supervisor().data_dir().to_path_buf();
 
-    // ── 1. app.* (8 条) ──────────────────────────────────────────────────────
-    let comp = root.compliance();
-    let cfg = root.config();
-    let upd_dl = root.update_service();
-    let dir_dl = data_dir.clone();
-    root.register_host_fn("app.downloadUpdate", move |req| {
-        let snap = upd_dl.state_snapshot();
-        let url = req
-            .payload
-            .get("downloadUrl")
-            .or_else(|| req.payload.get("url"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .or_else(|| (!snap.download_url.is_empty()).then_some(snap.download_url.clone()))
-            .or_else(|| {
-                cfg.get_value("/update/downloadUrl")
-                    .and_then(|v| v.as_str().map(str::to_string))
-                    .filter(|s| !s.trim().is_empty())
-            });
-        check_airgap(
-            &comp,
-            &cfg,
-            "app.downloadUpdate",
-            url.as_deref().unwrap_or("update.download"),
-        )?;
-        let Some(dl_url) = url else {
-            return Ok(json!({
-                "success": false,
-                "status": snap.status,
-                "error": "no update downloadUrl available; check for updates first",
-            }));
-        };
-        let raw_name = req
-            .payload
-            .get("assetName")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty() && !s.contains(['/', '\\', ':']))
-            .map(str::to_string)
-            .or_else(|| (!snap.asset_name.is_empty()).then_some(snap.asset_name.clone()))
-            .unwrap_or_else(|| {
-                dl_url
-                    .rsplit('/')
-                    .next()
-                    .and_then(|seg| seg.split('?').next())
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("Tools3000-Update.exe")
-                    .to_string()
-            });
-        let updates_dir = dir_dl.join("updates");
-        let _ = std::fs::create_dir_all(&updates_dir);
-        let dest = updates_dir.join(&raw_name);
-        if req
-            .payload
-            .get("dryRunForTest")
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
-        {
-            return Ok(json!({
-                "success": true,
-                "dryRun": true,
-                "downloadUrl": dl_url,
-                "dest": dest.display().to_string(),
-            }));
-        }
-
-        let (bytes_written, _) = crate::http_client::download_to_file(&dl_url, &dest, 180_000, 512 * 1024 * 1024)
-            .map_err(|e| RpcError::new("UPDATE_DOWNLOAD_FAILED", e))?;
-        let actual_sha = t3k_update::compute_file_sha256_hex(&dest)
-            .map_err(|e| RpcError::new("UPDATE_HASH_FAILED", e.to_string()))?;
-
-        let mut verified_manifest = false;
-        if let (Some(manifest_txt), Some(manifest_sig)) = (
-            req.payload.get("manifestText").and_then(Value::as_str),
-            req.payload.get("manifestSignature").and_then(Value::as_str),
-        ) {
-            t3k_update::verify_official_release_manifest(manifest_txt.as_bytes(), manifest_sig)
-                .map_err(|e| RpcError::new("UPDATE_SIGNATURE_INVALID", e))?;
-            if let Some(exp_sha) =
-                t3k_update::extract_expected_sha256_for_asset(manifest_txt, &raw_name)
-                && !exp_sha.eq_ignore_ascii_case(&actual_sha)
-            {
-                let _ = std::fs::remove_file(&dest);
-                return Err(RpcError::new(
-                    "UPDATE_SHA256_MISMATCH",
-                    format!("expected {exp_sha}, got {actual_sha}"),
-                ));
-            }
-            verified_manifest = true;
-        } else if let Some(exp_sha) = req.payload.get("expectedSha256").and_then(Value::as_str)
-            && !exp_sha.trim().is_empty()
-            && !exp_sha.trim().eq_ignore_ascii_case(&actual_sha)
-        {
-            let _ = std::fs::remove_file(&dest);
-            return Err(RpcError::new(
-                "UPDATE_SHA256_MISMATCH",
-                format!("expected {}, got {actual_sha}", exp_sha.trim()),
-            ));
-        }
-
-        let _ = cfg.set_value("/update/stagedInstallerPath", json!(dest.display().to_string()));
-        let mut next_snap = snap;
-        next_snap.status = "downloaded".to_string();
-        next_snap.progress = 100;
-        upd_dl.set_state(next_snap);
-        comp.record_audit("app.downloadUpdate", dest.display().to_string(), "ok", "L2");
-        Ok(json!({
-            "success": true,
-            "status": "downloaded",
-            "stagedInstaller": dest.display().to_string(),
-            "bytes": bytes_written,
-            "sha256": actual_sha,
-            "verifiedManifest": verified_manifest,
-        }))
-    })?;
-
+    // ── 1. app.*（downloadUpdate / installUpdate 已由 update_ops::register 完整注册） ──
     let dir_exp = data_dir.clone();
     let comp_exp = root.compliance();
+    let reg_exp = root.registry();
     root.register_host_fn("app.exportLogs", move |req| {
         let logs_dir = dir_exp.join("logs");
         let audit_file = dir_exp.join("audit").join("audit.jsonl");
-        let target_path = req
+        let explicit_target = req
             .payload
             .get("targetPath")
             .or_else(|| req.payload.get("path"))
             .and_then(Value::as_str)
-            .map(PathBuf::from)
-            .unwrap_or_else(|| dir_exp.join("exports").join("tools3000_logs_export.txt"));
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+        let target_path = if let Some(p) = explicit_target {
+            p
+        } else {
+            let ts = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let default_name = format!("Tools3000_Logs_{ts}.txt");
+            let mut job = json!({
+                "mode": "save_file",
+                "title": "Export Tools3000 Logs",
+                "defaultFileName": default_name,
+                "filters": [
+                    { "label": "Log Text (*.txt)", "pattern": "*.txt" },
+                    { "label": "Log Files (*.log)", "pattern": "*.log" }
+                ],
+            });
+            if let Some(p) = req.payload.get("autoSelectPathForTest") {
+                job["autoSelectPathForTest"] = p.clone();
+            }
+            let dlg = dispatch_p4_worker_job(
+                &reg_exp,
+                &dir_exp,
+                crate::managed_registry::WorkerMode::ShellDialog,
+                job,
+            );
+            let cancelled = dlg
+                .get("cancelled")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let picked = dlg
+                .get("path")
+                .and_then(Value::as_str)
+                .or_else(|| {
+                    dlg.get("paths")
+                        .and_then(Value::as_array)
+                        .and_then(|a| a.first())
+                        .and_then(Value::as_str)
+                })
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from);
+            if cancelled || picked.is_none() {
+                return Ok(json!({
+                    "success": true,
+                    "cancelled": true,
+                    "path": "",
+                    "bytes": 0,
+                }));
+            }
+            picked.unwrap_or_else(|| dir_exp.join("exports").join(default_name))
+        };
+
         if let Some(p) = target_path.parent() {
             let _ = std::fs::create_dir_all(p);
         }
-        let mut report = String::new();
-        report.push_str("=== Tools3000 Diagnostic Log Export ===\n");
+
+        // 完整收集 logs/*.log、logs/*.log.gz、Tools3000_Service.log 及 audit.jsonl（绝不截断 32KB）
+        let mut candidates: Vec<(String, PathBuf, bool)> = Vec::new();
+        let mut seen_paths: HashSet<PathBuf> = HashSet::new();
         if logs_dir.is_dir()
             && let Ok(rd) = std::fs::read_dir(&logs_dir)
         {
-            for entry in rd.flatten().take(16) {
-                if let Ok(content) = std::fs::read_to_string(entry.path()) {
-                    report.push_str(&format!("\n--- {} ---\n", entry.file_name().to_string_lossy()));
-                    let start = content.len().saturating_sub(32 * 1024);
-                    report.push_str(&content[start..]);
+            let mut entries: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.is_file()).collect();
+            entries.sort();
+            for p in entries {
+                let fname = p
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_string();
+                let low = fname.to_ascii_lowercase();
+                let is_gz = low.ends_with(".log.gz") || low.ends_with(".txt.gz");
+                let is_plain = low.ends_with(".log") || low.ends_with(".txt") || low.ends_with(".jsonl");
+                if is_gz || is_plain {
+                    if seen_paths.insert(p.clone()) {
+                        candidates.push((fname, p, is_gz));
+                    }
                 }
             }
         }
-        if audit_file.is_file()
-            && let Ok(audit_txt) = std::fs::read_to_string(&audit_file)
-        {
-            report.push_str("\n--- audit.jsonl ---\n");
-            let start = audit_txt.len().saturating_sub(16 * 1024);
-            report.push_str(&audit_txt[start..]);
+        for svc_candidate in [
+            logs_dir.join("Tools3000_Service.log"),
+            dir_exp.join("Tools3000_Service.log"),
+        ] {
+            if svc_candidate.is_file() && seen_paths.insert(svc_candidate.clone()) {
+                candidates.push(("Tools3000_Service.log".to_string(), svc_candidate, false));
+            }
+        }
+        if audit_file.is_file() && seen_paths.insert(audit_file.clone()) {
+            candidates.push(("audit.jsonl".to_string(), audit_file, false));
+        }
+
+        let mut report = String::new();
+        report.push_str("=== Tools3000 Diagnostic Log Export ===\n");
+        let mut included_files = 0usize;
+        for (label, path, is_gz) in candidates {
+            if report.len() >= EXPORT_LOG_MAX_TOTAL_BYTES {
+                report.push_str("\n[... total export safety cap 24MB reached ...]\n");
+                break;
+            }
+            if let Some(content) = read_log_file_untruncated(&path, is_gz) {
+                report.push_str(&format!("\n--- {label} ---\n"));
+                let remain = EXPORT_LOG_MAX_TOTAL_BYTES.saturating_sub(report.len());
+                if content.len() <= remain {
+                    report.push_str(&content);
+                } else {
+                    let mut cut = remain;
+                    while cut > 0 && !content.is_char_boundary(cut) {
+                        cut -= 1;
+                    }
+                    report.push_str(&content[..cut]);
+                    report.push_str("\n[... truncated at 24MB total safety cap ...]\n");
+                }
+                included_files += 1;
+            }
         }
         atomic_write_str(&target_path, &report)
             .map_err(|e| RpcError::new("EXPORT_LOGS_FAILED", e.to_string()))?;
         comp_exp.record_audit("app.exportLogs", target_path.display().to_string(), "ok", "L0");
         Ok(json!({
             "success": true,
+            "cancelled": false,
             "path": target_path.display().to_string(),
             "bytes": report.len(),
-        }))
-    })?;
-
-    let comp_inst = root.compliance();
-    let cfg_inst = root.config();
-    let sd_inst = root.shutdown();
-    root.register_host_fn("app.installUpdate", move |req| {
-        let installer_path = req
-            .payload
-            .get("installerPath")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim();
-        let staged = if installer_path.is_empty() {
-            cfg_inst
-                .get_value("/update/stagedInstallerPath")
-                .and_then(|v| v.as_str().map(str::to_string))
-                .unwrap_or_default()
-        } else {
-            installer_path.to_string()
-        };
-        if staged.is_empty() || !std::path::Path::new(&staged).is_file() {
-            return Ok(json!({
-                "success": false,
-                "error": "no verified update installer staged",
-            }));
-        }
-        let dry_run = req
-            .payload
-            .get("dryRunForTest")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        comp_inst.record_audit("app.installUpdate", &staged, if dry_run { "dry_run" } else { "launched" }, "L2");
-        if dry_run {
-            return Ok(json!({
-                "success": true,
-                "dryRun": true,
-                "stagedInstaller": staged,
-                "readyToApply": true,
-            }));
-        }
-        let child = std::process::Command::new(&staged)
-            .spawn()
-            .map_err(|e| RpcError::new("INSTALLER_SPAWN_FAILED", e.to_string()))?;
-        let pid = child.id();
-        sd_inst.request_manual_quit();
-        Ok(json!({
-            "success": true,
-            "stagedInstaller": staged,
-            "installerPid": pid,
-            "readyToApply": true,
+            "fileCount": included_files,
         }))
     })?;
 
@@ -1263,36 +1012,7 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
         }))
     })?;
 
-    // ── 3. general.* (6 条 + R3 general.getPolicyStatus) ────────────────────
-    let cfg_at_apply = root.config();
-    let coord_at_apply = root.coordinator();
-    let comp_at_apply = root.compliance();
-    root.register_host_fn("general.applyAutoThemeNow", move |_req| {
-        let at_cfg = build_auto_theme_cfg_from_store(&cfg_at_apply);
-        let dt = current_local_hms_and_date();
-        let eval = evaluate_auto_theme_schedule(&at_cfg, &dt);
-        let desired_theme = if eval.effective_desired_dark { "dark" } else { "light" };
-        if let Err(err) = comp_at_apply.check_write_pointer("/general/theme") {
-            return Err(RpcError::new(err.error_code(), err.to_string()));
-        }
-        let _ = cfg_at_apply.set_value("/general/theme", json!(desired_theme));
-        let sys_reg_written = apply_system_personalize_theme_registry(
-            eval.effective_desired_dark,
-            at_cfg.scope,
-            at_cfg.system_registry_confirmed,
-        );
-        coord_at_apply.publish_visual_snapshot_and_broadcast();
-        Ok(json!({
-            "success": true,
-            "desiredDark": eval.effective_desired_dark,
-            "theme": desired_theme,
-            "systemRegistryApplied": sys_reg_written,
-            "lightMinute": eval.effective_light_minute,
-            "darkMinute": eval.effective_dark_minute,
-            "polarState": eval.polar_state.as_str(),
-        }))
-    })?;
-
+    // ── 3. general.*（AutoTheme 3 条已由 auto_theme_ops::register 完整注册） ──
     let reg_bfm = root.registry();
     let dir_bfm = data_dir.clone();
     root.register_host_fn("general.browseFileManagerExe", move |req| {
@@ -1305,24 +1025,6 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
             job["autoSelectPathForTest"] = p.clone();
         }
         Ok(dispatch_p4_worker_job(&reg_bfm, &dir_bfm, crate::managed_registry::WorkerMode::ShellDialog, job))
-    })?;
-
-    let cfg_at_state = root.config();
-    root.register_host_fn("general.getAutoThemeState", move |_req| {
-        let at_cfg = build_auto_theme_cfg_from_store(&cfg_at_state);
-        let dt = current_local_hms_and_date();
-        let eval = evaluate_auto_theme_schedule(&at_cfg, &dt);
-        Ok(json!({
-            "enabled": at_cfg.enabled,
-            "mode": at_cfg.mode.as_str(),
-            "scope": at_cfg.scope.as_str(),
-            "cityId": at_cfg.city_id,
-            "desiredDark": eval.effective_desired_dark,
-            "lightTime": format_auto_theme_hh_mm(eval.effective_light_minute),
-            "darkTime": format_auto_theme_hh_mm(eval.effective_dark_minute),
-            "polarState": eval.polar_state.as_str(),
-            "systemRegistryConfirmed": at_cfg.system_registry_confirmed,
-        }))
     })?;
 
     let cfg_tfm = root.config();
@@ -1361,21 +1063,6 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
             .unwrap_or_else(|| dir_tfm.display().to_string());
         let res = t3k_dialog::FileManagerLauncher::test_configured_manager(&fm_cfg, &test_dir);
         serde_json::to_value(&res).map_err(|e| RpcError::new("SERIALIZE_FAILED", e.to_string()))
-    })?;
-
-    let cfg_at_upd = root.config();
-    let sync_at_upd = root.domain_sync();
-    let comp_at_upd = root.compliance();
-    let coord_at_upd = root.coordinator();
-    root.register_host_fn("general.updateAutoThemeSettings", move |req| {
-        if let Some(obj) = req.payload.as_object() {
-            for (k, v) in obj {
-                let ptr = format!("/general/{k}");
-                check_and_set_pointer(&comp_at_upd, &cfg_at_upd, &sync_at_upd, "general.updateAutoThemeSettings", &ptr, v.clone())?;
-            }
-        }
-        coord_at_upd.publish_visual_snapshot_and_broadcast();
-        Ok(json!({ "success": true }))
     })?;
 
     let cfg_fm_upd = root.config();
@@ -1453,6 +1140,7 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
     let comp_plug = root.compliance();
     let coord_plug = root.coordinator();
     let reg_plug = root.registry();
+    let ns_plug = root.namespace().prefix.clone();
     root.register_host_fn("plugins.setEnabled", move |req| {
         let raw_id = req
             .payload
@@ -1536,6 +1224,9 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
                 let _ = cfg_plug.set_value("/general/shellMenuLocksmithEnabled", json!(enabled));
                 let _ = cfg_plug.set_value("/fileLocksmith/enabled", json!(enabled));
                 sync_plug.on_config_key_changed("/fileLocksmith/enabled");
+                let _ = super::shell_menu_ops::sync_shell_integration_from_config(
+                    &cfg_plug, &ns_plug, false,
+                );
             }
             "gesture" => {
                 let _ = cfg_plug.set_value("/gesture/enabled", json!(enabled));
@@ -1589,6 +1280,15 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
             "mode": "pick_folder",
             "title": "Select Data Directory",
         });
+        if let Some(init_path) = req
+            .payload
+            .get("initialPath")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            job["initialPath"] = json!(init_path);
+        }
         if let Some(p) = req.payload.get("autoSelectPathForTest") {
             job["autoSelectPathForTest"] = p.clone();
         }
@@ -1656,9 +1356,18 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
     let reg_bfl = root.registry();
     let dir_bfl = data_dir.clone();
     root.register_host_fn("system.browseFileLocksmithTarget", move |req| {
+        let pick_folder = req
+            .payload
+            .get("folder")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         let mut job = json!({
-            "mode": "open_file",
-            "title": "Select File for Locksmith",
+            "mode": if pick_folder { "pick_folder" } else { "open_file" },
+            "title": if pick_folder {
+                "Select Folder for Locksmith"
+            } else {
+                "Select File for Locksmith"
+            },
         });
         if let Some(p) = req.payload.get("autoSelectPathForTest") {
             job["autoSelectPathForTest"] = p.clone();
@@ -1745,8 +1454,7 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
     })?;
 
     let comp_mig = root.compliance();
-    let cfg_mig = root.config();
-    let sync_mig = root.domain_sync();
+    let coord_mig = root.coordinator();
     let dir_mig = data_dir.clone();
     let ns_mig = root.namespace().clone();
     let shutdown_mig = root.shutdown();
@@ -1855,6 +1563,8 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
             .map_err(|e| RpcError::new("MIGRATE_JOB_WRITE_FAILED", e))?;
 
         if !dry_run {
+            // 冷迁移启动前务必先把当前配置落盘刷净，且绝不在 spawn 后继续写旧源目录配置
+            coord_mig.flush_persisted_config_now();
             let host_exe = std::env::current_exe()
                 .map_err(|e| RpcError::new("MIGRATE_SPAWN_FAILED", e.to_string()))?;
             let mut cmd = std::process::Command::new(host_exe);
@@ -1864,14 +1574,23 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
                 "--namespace",
                 &ns_mig.prefix,
             ]);
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                const DETACHED_PROCESS: u32 = 0x0000_0008;
+                const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+                cmd.creation_flags(DETACHED_PROCESS | CREATE_BREAKAWAY_FROM_JOB);
+            }
             cmd.spawn()
                 .map_err(|e| RpcError::new("MIGRATE_SPAWN_FAILED", e.to_string()))?;
-            let _ = cfg_mig.set_value(
-                "/general/customDataDir",
-                json!(resolved_target.display().to_string()),
-            );
-            sync_mig.on_config_key_changed("/general/customDataDir");
-            shutdown_mig.request_manual_quit();
+            // 略延迟 150ms 退出宿主，确保 RPC 响应完整回传给前端
+            let sd_delayed = shutdown_mig.clone();
+            let _ = std::thread::Builder::new()
+                .name("t3k-migrate-quit".into())
+                .spawn(move || {
+                    std::thread::sleep(Duration::from_millis(150));
+                    sd_delayed.request_manual_quit();
+                });
         }
 
         comp_mig.record_audit(
@@ -1916,17 +1635,6 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
     let reg_fl = root.registry();
     let br_fl = root.bridge();
     root.register_host_fn("system.openFileLocksmith", move |req| {
-        let target = req
-            .payload
-            .get("path")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
-        let _ = br_fl.dispatch_sync(RpcRequest {
-            method: "fileLocksmith.inspect".to_string(),
-            trace_id: req.trace_id.clone(),
-            payload: json!({ "path": target }),
-        });
         Ok(notify_resident(
             &reg_fl,
             &br_fl,
@@ -1939,6 +1647,7 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
         ))
     })?;
 
+    let cfg_of = root.config();
     root.register_host_fn("system.openFolder", move |req| {
         let raw = req
             .payload
@@ -1946,7 +1655,8 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
             .and_then(Value::as_str)
             .ok_or_else(|| RpcError::new("INVALID_PARAMS", "missing 'path'"))?;
         let p = probe_local_path_nonblocking(raw)?;
-        open_folder_or_select(&p, false).map_err(|e| RpcError::new("OPEN_FOLDER_FAILED", e))?;
+        open_folder_or_select_with_config(Some(&cfg_of), &p, false)
+            .map_err(|e| RpcError::new("OPEN_FOLDER_FAILED", e))?;
         Ok(json!({ "success": true, "path": p.display().to_string() }))
     })?;
 
@@ -1969,50 +1679,10 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
     Ok(())
 }
 
-/// 注册 `system.{getShellMenuConfig, updateShellMenuConfig}` 并与 `ShellIntegrationManager` 联动。
-pub(crate) fn register_shell_menu_routes(root: &HostCompositionRoot) -> Result<(), String> {
-    let cfg_get = root.config();
-    root.register_host_fn("system.getShellMenuConfig", move |_req| {
-        Ok(get_domain_object(&cfg_get, "/general/shellMenu"))
-    })?;
-
-    let cfg_upd = root.config();
-    let sync_upd = root.domain_sync();
-    let comp_upd = root.compliance();
-    let ns_upd = root.namespace().clone();
-    root.register_host_fn("system.updateShellMenuConfig", move |req| {
-        let dry_run = req
-            .payload
-            .get("dryRunForTest")
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
-            || ns_upd.prefix != t3k_isolation::constants::PROD_NAMESPACE_PREFIX;
-        let mut resp = patch_domain_object(
-            &comp_upd,
-            &cfg_upd,
-            &sync_upd,
-            "/general/shellMenu",
-            &req.payload,
-        )?;
-        let merged = get_domain_object(&cfg_upd, "/general/shellMenu");
-        let shell_cfg: ShellContextConfig = serde_json::from_value(merged).unwrap_or_default();
-        let exe_path =
-            crate::supervisor::resolve_host_bin_dir().join(crate::managed_registry::EXE_HOST_CORE);
-        if let Ok(report) =
-            ShellIntegrationManager::sync_all_for_config(&shell_cfg, &exe_path, None, dry_run)
-            && let Some(obj) = resp.as_object_mut()
-        {
-            obj.insert("shellSync".to_string(), json!(report));
-        }
-        Ok(resp)
-    })?;
-
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use t3k_extension_sdk::RpcRequest;
     use t3k_isolation::RuntimeNamespace;
 
     fn make_sys_test_root(tag: &str) -> HostCompositionRoot {

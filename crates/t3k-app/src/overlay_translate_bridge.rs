@@ -7,7 +7,7 @@
 //! - `endpointOverride` 严格仅放行 `t3k_translate::is_loopback_http_url` (`127.0.0.1` / `localhost`)
 //!   测试桩并受 `airgap` 检查约束，生产路径 100% 走用户主翻译引擎。
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 
 use serde_json::{Value, json};
@@ -15,8 +15,8 @@ use t3k_config::ConfigStore;
 use t3k_ipc::{HostEnvelope, OutboundPriority};
 use t3k_translate::constants::PROVIDER_OPENAI_COMPATIBLE;
 use t3k_translate::{
-    SingleEngineExecutor, TranslationProfile, TranslationSettings, is_loopback_http_url,
-    load_settings_from_store,
+    SingleEngineExecutor, TranslationProfile, TranslationSettings, is_keyless_public_openai_url,
+    is_loopback_http_url, load_settings_from_store,
 };
 
 use super::compliance_guard::ComplianceGuard;
@@ -24,6 +24,30 @@ use super::http_client::{DEFAULT_HTTP_TIMEOUT_MS, HttpRequestOptions, http_reque
 use super::managed_registry::ResidentRole;
 use super::runtime_wiring::P1RuntimeCoordinator;
 use super::translate_gateway::WinHttpSingleEngineExecutor;
+
+/// 按宿主 `ConfigStore` 单例指针复用全局共享 `WinHttpSingleEngineExecutor`：
+/// 保留 Edge 8 分钟 Token 缓存、300s 限流冷却与 120s LRU 译文缓存（隔离不同测试实例不串扰）。
+fn shared_overlay_executor(
+    config: &Arc<ConfigStore>,
+    compliance: &Arc<ComplianceGuard>,
+) -> Arc<WinHttpSingleEngineExecutor> {
+    static SHARED: OnceLock<Mutex<Option<(usize, Arc<WinHttpSingleEngineExecutor>)>>> =
+        OnceLock::new();
+    let cfg_key = Arc::as_ptr(config) as usize;
+    let lock = SHARED.get_or_init(|| Mutex::new(None));
+    let mut guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some((cached_key, ref exec)) = *guard
+        && cached_key == cfg_key
+    {
+        return Arc::clone(exec);
+    }
+    let fresh = Arc::new(WinHttpSingleEngineExecutor::new(
+        Arc::clone(config),
+        Some(Arc::clone(compliance)),
+    ));
+    *guard = Some((cfg_key, Arc::clone(&fresh)));
+    fresh
+}
 
 /// 若该下行/上行信封属于 `overlay.translateBatch`，立即在后台线程异步执行并返回 `true`。
 pub(crate) fn try_handle_inbound(coord: &Arc<P1RuntimeCoordinator>, env: &HostEnvelope) -> bool {
@@ -149,7 +173,7 @@ pub fn execute_overlay_translate_batch(
         .map(str::trim)
         .filter(|s| !s.is_empty());
     let engine_id = resolve_requested_or_primary_engine_id(&settings, requested_engine);
-    let exec = WinHttpSingleEngineExecutor::new(Arc::clone(config), Some(Arc::clone(compliance)));
+    let exec = shared_overlay_executor(config, compliance);
     translate_texts_with_executor(&exec, &engine_id, &texts, source_lang, target_lang, &settings)
 }
 
@@ -319,7 +343,20 @@ fn resolve_primary_engine_id(settings: &TranslationSettings) -> String {
     let prov = settings.provider.trim();
     if !prov.is_empty() && prov != "auto_free" {
         if prov == "openai_compatible" && settings.openai_api_key.trim().is_empty() {
-            return free_primary_engine_id(&settings.free_primary);
+            // 保留免 Key 公开兼容端点（如 Index-Translate）与本机回环端点（如 Ollama），绝不误回退 free_primary
+            let base = settings.openai_base_url.trim();
+            let keyless_endpoint = !base.is_empty()
+                && (is_keyless_public_openai_url(base) || is_loopback_http_url(base));
+            let has_enabled_keyless_profile = settings.profiles.iter().any(|p| {
+                p.enabled
+                    && p.kind.eq_ignore_ascii_case("openai_compatible")
+                    && (is_keyless_public_openai_url(p.base_url.trim())
+                        || is_loopback_http_url(p.base_url.trim())
+                        || !p.api_key.trim().is_empty())
+            });
+            if !keyless_endpoint && !has_enabled_keyless_profile {
+                return free_primary_engine_id(&settings.free_primary);
+            }
         }
         return prov.to_string();
     }
@@ -334,15 +371,38 @@ fn free_primary_engine_id(free_primary: &str) -> String {
     }
 }
 
-fn translate_texts_with_executor(
+fn translate_batch_recursive(
     exec: &WinHttpSingleEngineExecutor,
     engine_id: &str,
     texts: &[String],
     source_lang: &str,
     target_lang: &str,
     settings: &TranslationSettings,
-) -> Value {
-    if texts.len() > 1 && texts.iter().all(|t| !t.contains('\n')) {
+) -> Result<(Vec<String>, Vec<String>), String> {
+    if texts.is_empty() {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    if texts.len() == 1 {
+        let item = &texts[0];
+        if item.trim().is_empty() {
+            return Ok((vec![item.clone()], vec![source_lang.to_string()]));
+        }
+        let res = exec.translate_single(engine_id, item, source_lang, target_lang, settings);
+        if !res.success {
+            return Err(format!("{}: {}", res.error_code, res.error_detail));
+        }
+        let det = if res.detected_source_lang.is_empty() {
+            source_lang.to_string()
+        } else {
+            res.detected_source_lang
+        };
+        return Ok((vec![res.translated_text], vec![det]));
+    }
+
+    // 批量无内置换行且总字符不过大时优先合并一次发送；若失败或行数错配则递归二分拆分
+    const MAX_BATCH_JOIN_CHARS: usize = 3_600;
+    let total_chars: usize = texts.iter().map(|s| s.chars().count()).sum();
+    if total_chars <= MAX_BATCH_JOIN_CHARS && texts.iter().all(|t| !t.contains('\n')) {
         let joined = texts.join("\n");
         let batch_res = exec.translate_single(engine_id, &joined, source_lang, target_lang, settings);
         if batch_res.success {
@@ -357,47 +417,60 @@ fn translate_texts_with_executor(
                 } else {
                     batch_res.detected_source_lang
                 };
-                return json!({
-                    "ok": true,
-                    "translations": split,
-                    "detectedSourceLangs": vec![det; texts.len()],
-                    "error": Value::Null,
-                });
+                return Ok((split, vec![det; texts.len()]));
             }
+        } else if batch_res.error_code == "airgap_blocked"
+            || batch_res.error_code == "auth_failed"
+            || batch_res.error_code == "missing_api_key"
+        {
+            return Err(format!("{}: {}", batch_res.error_code, batch_res.error_detail));
         }
     }
 
-    let mut translations = Vec::with_capacity(texts.len());
-    let mut detected = Vec::with_capacity(texts.len());
-    for item in texts {
-        if item.trim().is_empty() {
-            translations.push(item.clone());
-            detected.push(source_lang.to_string());
-            continue;
-        }
-        let res = exec.translate_single(engine_id, item, source_lang, target_lang, settings);
-        if !res.success {
-            return json!({
-                "ok": false,
-                "translations": [],
-                "detectedSourceLangs": [],
-                "error": format!("{}: {}", res.error_code, res.error_detail),
-            });
-        }
-        translations.push(res.translated_text);
-        detected.push(if res.detected_source_lang.is_empty() {
-            source_lang.to_string()
-        } else {
-            res.detected_source_lang
-        });
-    }
+    let mid = texts.len() / 2;
+    let (mut left_tr, mut left_det) = translate_batch_recursive(
+        exec,
+        engine_id,
+        &texts[..mid],
+        source_lang,
+        target_lang,
+        settings,
+    )?;
+    let (right_tr, right_det) = translate_batch_recursive(
+        exec,
+        engine_id,
+        &texts[mid..],
+        source_lang,
+        target_lang,
+        settings,
+    )?;
+    left_tr.extend(right_tr);
+    left_det.extend(right_det);
+    Ok((left_tr, left_det))
+}
 
-    json!({
-        "ok": true,
-        "translations": translations,
-        "detectedSourceLangs": detected,
-        "error": Value::Null,
-    })
+fn translate_texts_with_executor(
+    exec: &WinHttpSingleEngineExecutor,
+    engine_id: &str,
+    texts: &[String],
+    source_lang: &str,
+    target_lang: &str,
+    settings: &TranslationSettings,
+) -> Value {
+    match translate_batch_recursive(exec, engine_id, texts, source_lang, target_lang, settings) {
+        Ok((translations, detected)) => json!({
+            "ok": true,
+            "translations": translations,
+            "detectedSourceLangs": detected,
+            "error": Value::Null,
+        }),
+        Err(err) => json!({
+            "ok": false,
+            "translations": [],
+            "detectedSourceLangs": [],
+            "error": err,
+        }),
+    }
 }
 
 #[cfg(test)]

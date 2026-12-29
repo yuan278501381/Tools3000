@@ -85,6 +85,212 @@ impl FeatureModule for SharedSearchModule {
     }
 }
 
+/// 注入 `BackupService` 的真实剪贴板历史导出/还原提供者（严格遵循 `BackupScope` 子类型与图片配额）。
+struct HostClipboardBackupProvider {
+    mgr: Arc<t3k_clipboard::ClipboardManager>,
+}
+
+impl HostClipboardBackupProvider {
+    fn new(mgr: Arc<t3k_clipboard::ClipboardManager>) -> Self {
+        Self { mgr }
+    }
+}
+
+impl t3k_backup::ClipboardBackupProvider for HostClipboardBackupProvider {
+    fn export_clipboard(&self, scope: &t3k_backup::BackupScope) -> Result<Value, String> {
+        if !scope.include_clipboard {
+            return Ok(json!({ "version": 1, "items": [] }));
+        }
+        let max_items = scope.clipboard_max_items.clamp(1, 2000) as usize;
+        let max_img_bytes = (scope.clipboard_max_image_kb.max(0) as usize).saturating_mul(1024);
+        let max_total_img_bytes =
+            (scope.clipboard_max_total_image_mb.max(0) as usize).saturating_mul(1024 * 1024);
+        let mut used_img_bytes = 0usize;
+
+        let raw = self.mgr.query_items_json("", "", "", max_items, 0, false);
+        let arr = raw
+            .get("items")
+            .and_then(Value::as_array)
+            .or_else(|| raw.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let blobs_dir = self.mgr.blobs_dir();
+        let mut out_items = Vec::new();
+
+        for item in arr {
+            let kind = item
+                .get("kind")
+                .and_then(Value::as_str)
+                .unwrap_or("text")
+                .to_ascii_lowercase();
+            let allowed = match kind.as_str() {
+                "color" => scope.clipboard_color,
+                "image" => scope.clipboard_image,
+                "files" | "file" => scope.clipboard_file,
+                _ => scope.clipboard_text,
+            };
+            if !allowed {
+                continue;
+            }
+            let source_app = item
+                .get("sourceApp")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let pinned = item.get("pinned").and_then(Value::as_bool).unwrap_or(false);
+            let note = item
+                .get("note")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+
+            if kind == "image" {
+                let rel = item
+                    .get("imageFile")
+                    .or_else(|| item.get("imagePath"))
+                    .or_else(|| item.get("blobFile"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                if rel.is_empty() {
+                    continue;
+                }
+                let full = crate::clipboard_win32::resolve_blob_path(&blobs_dir, rel);
+                let Ok(bytes) = std::fs::read(&full) else {
+                    continue;
+                };
+                if (max_img_bytes > 0 && bytes.len() > max_img_bytes)
+                    || (max_total_img_bytes > 0
+                        && used_img_bytes.saturating_add(bytes.len()) > max_total_img_bytes)
+                {
+                    continue;
+                }
+                used_img_bytes = used_img_bytes.saturating_add(bytes.len());
+                out_items.push(json!({
+                    "kind": "image",
+                    "sourceApp": source_app,
+                    "pinned": pinned,
+                    "note": note,
+                    "width": item.get("width").and_then(Value::as_u64).unwrap_or(0),
+                    "height": item.get("height").and_then(Value::as_u64).unwrap_or(0),
+                    "imageBase64": crate::input_exec::encode_base64_bytes(&bytes),
+                }));
+            } else {
+                let text = item
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| item.get("preview").and_then(Value::as_str))
+                    .or_else(|| item.get("colorHex").and_then(Value::as_str))
+                    .unwrap_or("");
+                if text.is_empty() {
+                    continue;
+                }
+                out_items.push(json!({
+                    "kind": kind,
+                    "text": text,
+                    "sourceApp": source_app,
+                    "pinned": pinned,
+                    "note": note,
+                }));
+            }
+        }
+        Ok(json!({ "version": 1, "items": out_items }))
+    }
+
+    fn restore_clipboard(
+        &self,
+        payload: &Value,
+        scope: &t3k_backup::BackupScope,
+    ) -> Result<usize, String> {
+        if !scope.include_clipboard {
+            return Ok(0);
+        }
+        let items = payload
+            .get("items")
+            .and_then(Value::as_array)
+            .or_else(|| payload.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let mut restored = 0usize;
+        // 逆序回灌以保持原始新旧时间顺序
+        for item in items.into_iter().rev() {
+            let kind = item
+                .get("kind")
+                .and_then(Value::as_str)
+                .unwrap_or("text")
+                .to_ascii_lowercase();
+            let allowed = match kind.as_str() {
+                "color" => scope.clipboard_color,
+                "image" => scope.clipboard_image,
+                "files" | "file" => scope.clipboard_file,
+                _ => scope.clipboard_text,
+            };
+            if !allowed {
+                continue;
+            }
+            let source_app = item
+                .get("sourceApp")
+                .and_then(Value::as_str)
+                .unwrap_or("backup_restore");
+            let pinned = item.get("pinned").and_then(Value::as_bool).unwrap_or(false);
+            let note = item.get("note").and_then(Value::as_str).unwrap_or("");
+
+            let new_id = match kind.as_str() {
+                "image" => {
+                    let b64 = item
+                        .get("imageBase64")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    if let Ok(bytes) = crate::input_exec::decode_base64_bytes(b64)
+                        && !bytes.is_empty()
+                    {
+                        let w = item.get("width").and_then(Value::as_u64).unwrap_or(0) as u32;
+                        let h = item.get("height").and_then(Value::as_u64).unwrap_or(0) as u32;
+                        self.mgr.ingest_image_png(&bytes, w, h, source_app, "", None)
+                    } else {
+                        0
+                    }
+                }
+                "files" | "file" => {
+                    let paths: Vec<String> = item
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .lines()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .collect();
+                    if paths.is_empty() {
+                        0
+                    } else {
+                        self.mgr.ingest_files(&paths, source_app).0
+                    }
+                }
+                _ => {
+                    let text = item.get("text").and_then(Value::as_str).unwrap_or("");
+                    if text.is_empty() {
+                        0
+                    } else {
+                        self.mgr.ingest_text(text, source_app, None, None)
+                    }
+                }
+            };
+            if new_id > 0 {
+                if pinned {
+                    let _ = self.mgr.set_pinned(new_id, true);
+                }
+                if !note.is_empty() {
+                    let _ = self.mgr.set_item_note(new_id, note);
+                }
+                restored += 1;
+            }
+        }
+        Ok(restored)
+    }
+}
+
 /// 组合根构造选项（支持 `--probe-startup` 无副作用模式与正常持久化目录模式）。
 #[derive(Debug, Clone)]
 pub struct HostBootConfig {
@@ -278,10 +484,29 @@ impl HostCompositionRoot {
             Arc::clone(coordinator.compliance()),
             boot.data_dir.clone(),
         )));
+        let upd_snap_dir = boot.data_dir.clone();
+        let upd_snap_prof = Arc::clone(&resource_profile);
+        update_svc.set_privacy_ping_snapshot_provider(Arc::new(move |cfg| {
+            crate::rpc_domains::update_ops::build_privacy_ping_runtime_snapshot(
+                cfg,
+                &upd_snap_dir,
+                &upd_snap_prof,
+            )
+        }));
         if !boot.probe_mode {
             backup_svc.set_config_file_path(boot.data_dir.join("config").join("config.json"));
             backup_svc.set_data_dir(boot.data_dir.clone());
         }
+        backup_svc.set_clipboard_provider(Arc::new(HostClipboardBackupProvider::new(Arc::clone(
+            coordinator.clipboard_mgr(),
+        ))));
+        let sync_cfg_restored = Arc::clone(&domain_sync);
+        let coord_cfg_restored = Arc::clone(&coordinator);
+        backup_svc.set_on_config_restored(Arc::new(move || {
+            sync_cfg_restored.on_config_key_changed("/");
+            sync_cfg_restored.flush_pending();
+            coord_cfg_restored.publish_visual_snapshot_and_broadcast();
+        }));
         let reg_todo_reload = supervisor.managed_registry();
         backup_svc.set_on_todo_restored(Arc::new(move || {
             let _ = reg_todo_reload.send_resident_envelope(
@@ -719,6 +944,13 @@ impl HostCompositionRoot {
             Arc::clone(&self.config),
             Arc::new(FeedbackHistoryStore::with_file(diag_history_path)),
         ));
+        diag_svc.set_data_dir(self.data_dir.clone());
+        diag_svc.set_relay_submitter(
+            crate::rpc_domains::feedback_ops::build_feedback_relay_submitter(
+                Arc::clone(&self.config),
+                self.compliance(),
+            ),
+        );
         self.register_extension_module(Box::new(DiagnosticsFeatureModule::new(diag_svc)))
             .map_err(|e| format!("注册 diagnostics 失败: {e}"))?;
 
@@ -795,8 +1027,12 @@ impl HostCompositionRoot {
         )))
         .map_err(|e| format!("注册 capture_markup 失败: {e}"))?;
 
-        // 18. CapturePin（桌面贴图池、纯 Rust 显著性折叠、GIF 解码与 F3 离线再标注）
-        let pin_mgr = Arc::new(Mutex::new(PinManager::new(Some(sidecar_store))));
+        // 18. CapturePin（桌面贴图池、纯 Rust 显著性折叠、GIF 解码与 F3 离线再标注；按硬件画像传入热像素预算）
+        let mut pin_mgr_inner = PinManager::new(Some(sidecar_store));
+        pin_mgr_inner.memory_governor = t3k_capture_pin::PinMemoryGovernor::with_budget(
+            self.resource_profile.budgets.pin_hot_pixel_budget_bytes,
+        );
+        let pin_mgr = Arc::new(Mutex::new(pin_mgr_inner));
         self.register_extension_module(Box::new(CapturePinModule::new(pin_mgr)))
             .map_err(|e| format!("注册 capture_pin 失败: {e}"))?;
 
@@ -997,8 +1233,8 @@ impl HostCompositionRoot {
             obj.insert("trayLeftClickAction".to_string(), json!("double_click"));
             obj.insert("trayLeftClickFeature".to_string(), json!("screenshot"));
             obj.insert("seasonalDecorations".to_string(), json!("auto"));
-            obj.insert("seasonalMotionMode".to_string(), json!("soft_enter"));
-            obj.insert("seasonalPreviewTheme".to_string(), json!(""));
+            obj.insert("seasonalMotionMode".to_string(), json!("entrance"));
+            obj.insert("seasonalPreviewTheme".to_string(), json!("auto"));
 
             if let Some(stored) = cfg_gen_get
                 .get_value("/general")
@@ -1111,16 +1347,25 @@ impl HostCompositionRoot {
                 comp_gen_upd.record_audit("general.updateSettings", "/general", err.error_code(), "L2");
                 return Err(RpcError::new(err.error_code(), err.to_string()));
             }
+            let mut lang_changed = false;
             if let Some(lang) = req.payload.get("language").and_then(Value::as_str) {
                 i18n_gen_upd.set_language(lang);
                 coord_gen_upd.broadcast_language_change_to_residents(
                     i18n_gen_upd.effective_language().canonical_tag(),
                     i18n_gen_upd.is_rtl(),
                 );
+                lang_changed = true;
             }
             let changed = cfg_gen_upd
                 .merge_patch(&patch, "/general")
                 .map_err(|e| RpcError::new("GENERAL_UPDATE_FAILED", e))?;
+            if lang_changed {
+                let _ = crate::rpc_domains::shell_menu_ops::sync_shell_integration_from_config(
+                    &cfg_gen_upd,
+                    &ns_gen_upd,
+                    false,
+                );
+            }
             coord_gen_upd.sync_tray_settings_from_config();
             let mut restart_action = "none";
             if let Some(want_admin) = req.payload.get("runAsAdmin").and_then(Value::as_bool) {
@@ -1252,6 +1497,7 @@ impl HostCompositionRoot {
         let i18n_set = Arc::clone(&self.i18n);
         let cfg_i18n_set = Arc::clone(&self.config);
         let coord_i18n_set = Arc::clone(&self.coordinator);
+        let ns_i18n_set = self.namespace.prefix.clone();
         self.register_host_fn("i18n.setLanguage", move |req| {
             let tag = req
                 .payload
@@ -1260,6 +1506,11 @@ impl HostCompositionRoot {
                 .unwrap_or("auto");
             i18n_set.set_language(tag);
             let _ = cfg_i18n_set.set_value("/general/language", json!(tag));
+            let _ = crate::rpc_domains::shell_menu_ops::sync_shell_integration_from_config(
+                &cfg_i18n_set,
+                &ns_i18n_set,
+                false,
+            );
             let resolved = i18n_set.effective_language().canonical_tag();
             let rtl = i18n_set.is_rtl();
             coord_i18n_set.broadcast_language_change_to_residents(resolved, rtl);

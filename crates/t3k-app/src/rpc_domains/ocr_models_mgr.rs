@@ -7,7 +7,6 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -20,8 +19,13 @@ use t3k_ocr::policy::probe_cache::OcrProbeCache;
 use t3k_system::fs_atomic::atomic_write_bytes;
 
 use crate::constants::EXE_WORKER;
-use crate::http_client::download_to_file_with_progress;
+use crate::http_client::DownloadCancelToken;
 use crate::supervisor::resolve_host_bin_dir;
+
+use super::resilient_downloader::{
+    MirrorEndpoint, MirrorRegion, ResilientDownloadOptions, atomic_move_part_to_dest,
+    download_to_part_file, extract_url_host,
+};
 
 pub const OCR_V6_DET_FILE: &str = "PP-OCRv6_det_small.onnx";
 pub const OCR_CLS_FILE: &str = "ch_ppocr_mobile_v2.0_cls.onnx";
@@ -377,6 +381,219 @@ fn read_proto_varint(data: &[u8], cursor: &mut usize) -> Option<u64> {
     None
 }
 
+/// 完整 ONNX ModelProto 结构完整性校验（零 ONNX 依赖，1:1 对齐 `main:DeepOcrEngineModel.cpp:isCompleteOnnxModelProto`）。
+pub fn is_complete_onnx_model_proto(data: &[u8], min_bytes: usize) -> bool {
+    if !is_valid_onnx_header_bytes(data, min_bytes) {
+        return false;
+    }
+    let mut pos = 0usize;
+    let mut has_ir_version = false;
+    let mut has_graph = false;
+    while pos < data.len() {
+        let Some(tag) = read_proto_varint(data, &mut pos) else {
+            return false;
+        };
+        if tag == 0 {
+            return false;
+        }
+        let wire = (tag & 0x07) as u32;
+        let field = (tag >> 3) as u32;
+        if field == 0 || field > 64 {
+            return false;
+        }
+        match wire {
+            0 => {
+                let Some(val) = read_proto_varint(data, &mut pos) else {
+                    return false;
+                };
+                if field == 1 && val > 0 && val <= 128 {
+                    has_ir_version = true;
+                }
+            }
+            1 => {
+                if data.len() - pos < 8 {
+                    return false;
+                }
+                pos += 8;
+            }
+            2 => {
+                let Some(len) = read_proto_varint(data, &mut pos) else {
+                    return false;
+                };
+                let Ok(len_us) = usize::try_from(len) else {
+                    return false;
+                };
+                if data.len() - pos < len_us {
+                    return false;
+                }
+                if field == 7 && len_us > 0 {
+                    has_graph = true;
+                }
+                pos += len_us;
+            }
+            5 => {
+                if data.len() - pos < 4 {
+                    return false;
+                }
+                pos += 4;
+            }
+            _ => return false,
+        }
+    }
+    has_ir_version && has_graph
+}
+
+/// ONNX IR 版本无损钳位（`opset <= 12 -> IR 7`, 其余 `-> IR 8`），1:1 对齐 `main:DeepOcrEngineModel.cpp:clampOnnxIrVersionForWinMl`。
+pub fn clamp_onnx_ir_version_for_winml(onnx_bytes: &mut [u8]) -> bool {
+    if onnx_bytes.len() < 16 {
+        return false;
+    }
+    let n = onnx_bytes.len();
+    let mut pos = 0usize;
+    let mut has_ir = false;
+    let mut ir_val_start = 0usize;
+    let mut ir_val_bytes = 0usize;
+    let mut ir_val = 0u64;
+    let mut max_default_opset = 0u64;
+
+    while pos < n {
+        let Some(tag) = read_proto_varint(onnx_bytes, &mut pos) else {
+            break;
+        };
+        if tag == 0 {
+            break;
+        }
+        let wire = (tag & 0x07) as u32;
+        let field = (tag >> 3) as u32;
+        match wire {
+            0 => {
+                let val_start = pos;
+                let Some(val) = read_proto_varint(onnx_bytes, &mut pos) else {
+                    break;
+                };
+                if field == 1 {
+                    has_ir = true;
+                    ir_val_start = val_start;
+                    ir_val_bytes = pos - val_start;
+                    ir_val = val;
+                }
+            }
+            2 => {
+                let Some(len) = read_proto_varint(onnx_bytes, &mut pos) else {
+                    break;
+                };
+                let Ok(len_us) = usize::try_from(len) else {
+                    break;
+                };
+                if len_us > n - pos {
+                    break;
+                }
+                if field == 8 && len_us > 0 {
+                    let sub = &onnx_bytes[pos..pos + len_us];
+                    let mut sp = 0usize;
+                    let mut domain = "";
+                    let mut op_ver = 0u64;
+                    while sp < sub.len() {
+                        let Some(st) = read_proto_varint(sub, &mut sp) else {
+                            break;
+                        };
+                        if st == 0 {
+                            break;
+                        }
+                        let sw = (st & 0x07) as u32;
+                        let sf = (st >> 3) as u32;
+                        match sw {
+                            0 => {
+                                let Some(sv) = read_proto_varint(sub, &mut sp) else {
+                                    break;
+                                };
+                                if sf == 2 {
+                                    op_ver = sv;
+                                }
+                            }
+                            2 => {
+                                let Some(sl) = read_proto_varint(sub, &mut sp) else {
+                                    break;
+                                };
+                                let Ok(sl_us) = usize::try_from(sl) else {
+                                    break;
+                                };
+                                if sl_us > sub.len() - sp {
+                                    break;
+                                }
+                                if sf == 1 {
+                                    domain = std::str::from_utf8(&sub[sp..sp + sl_us]).unwrap_or("");
+                                }
+                                sp += sl_us;
+                            }
+                            1 => {
+                                if sub.len() - sp < 8 {
+                                    break;
+                                }
+                                sp += 8;
+                            }
+                            5 => {
+                                if sub.len() - sp < 4 {
+                                    break;
+                                }
+                                sp += 4;
+                            }
+                            _ => break,
+                        }
+                    }
+                    if (domain.is_empty() || domain == "ai.onnx") && op_ver > max_default_opset {
+                        max_default_opset = op_ver;
+                    }
+                }
+                pos += len_us;
+            }
+            1 => {
+                if n - pos < 8 {
+                    break;
+                }
+                pos += 8;
+            }
+            5 => {
+                if n - pos < 4 {
+                    break;
+                }
+                pos += 4;
+            }
+            _ => break,
+        }
+    }
+
+    if !has_ir || ir_val_bytes != 1 || ir_val > 127 {
+        return false;
+    }
+    let target_ir = if max_default_opset > 0 && max_default_opset <= 12 {
+        7u64
+    } else {
+        8u64
+    };
+    if ir_val > target_ir {
+        onnx_bytes[ir_val_start] = target_ir as u8;
+        return true;
+    }
+    false
+}
+
+/// 验证完整 ONNX 文件并在需要时执行原地 IR<=8 无损钳位。
+pub fn verify_and_normalize_onnx_file(path: &Path, min_bytes: u64, clamp_ir: bool) -> Result<u64, String> {
+    let meta = fs::metadata(path).map_err(|e| format!("stat failed: {e}"))?;
+    if !meta.is_file() || meta.len() < min_bytes.max(16) || meta.len() > MAX_ONNX_MODEL_BYTES {
+        return Err(format!("invalid_onnx_size:{}", meta.len()));
+    }
+    let mut bytes = fs::read(path).map_err(|e| format!("read failed: {e}"))?;
+    if !is_complete_onnx_model_proto(&bytes, min_bytes as usize) {
+        return Err("incomplete_or_invalid_onnx_proto".to_string());
+    }
+    if clamp_ir && clamp_onnx_ir_version_for_winml(&mut bytes) {
+        atomic_write_bytes(path, &bytes, true).map_err(|e| format!("clamp ir write failed: {e}"))?;
+    }
+    Ok(bytes.len() as u64)
+}
+
 pub fn is_valid_onnx_file(path: &Path, min_bytes: u64) -> bool {
     let Ok(meta) = fs::metadata(path) else {
         return false;
@@ -549,7 +766,7 @@ pub struct OcrDownloadRuntimeState {
 
 pub struct OcrDownloadManager {
     state: Mutex<OcrDownloadRuntimeState>,
-    cancel_flag: Arc<AtomicBool>,
+    cancel_token: Arc<DownloadCancelToken>,
 }
 
 impl OcrDownloadManager {
@@ -557,7 +774,7 @@ impl OcrDownloadManager {
         static INST: OnceLock<OcrDownloadManager> = OnceLock::new();
         INST.get_or_init(|| Self {
             state: Mutex::new(OcrDownloadRuntimeState::default()),
-            cancel_flag: Arc::new(AtomicBool::new(false)),
+            cancel_token: DownloadCancelToken::new(),
         })
     }
 
@@ -566,7 +783,8 @@ impl OcrDownloadManager {
     }
 
     pub fn cancel(&self) -> bool {
-        self.cancel_flag.store(true, Ordering::Release);
+        // 句柄级瞬时取消：逆序关闭正在阻塞的 WinHTTP 句柄
+        self.cancel_token.cancel();
         let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
         let was_dl = st.downloading;
         st.downloading = false;
@@ -576,6 +794,20 @@ impl OcrDownloadManager {
         st.speed_bytes_per_sec = 0;
         st.error.clear();
         was_dl
+    }
+
+    fn infer_region_for_url(url: &str) -> MirrorRegion {
+        let low = url.to_ascii_lowercase();
+        if low.contains("modelscope.cn") || low.contains("hf-mirror.com") {
+            MirrorRegion::China
+        } else if low.contains("modelscope.ai")
+            || low.contains("huggingface.co")
+            || low.contains("github.com")
+        {
+            MirrorRegion::Global
+        } else {
+            MirrorRegion::Auto
+        }
     }
 
     fn cleanup_legacy_v4_files(dir: &Path) {
@@ -594,7 +826,8 @@ impl OcrDownloadManager {
         }
     }
 
-    /// 启动异步（或测试同步）下载模型任务，多镜像自动容灾、实时上报进度与字节速率。
+    /// 启动异步（或测试同步）韧性下载模型任务：
+    /// 经统一 `ResilientModelDownloader` 双区域 3s 竞速 + HTTP Range 断点续传 + 8s/12s 看门狗 + 句柄级即时取消 + ONNX IR<=8 钳位与坏源剔除重试。
     #[allow(clippy::too_many_arguments)]
     pub fn start_download(
         &'static self,
@@ -615,7 +848,7 @@ impl OcrDownloadManager {
                 return Err("another OCR model download is already in progress".to_string());
             }
             let total_est: u64 = specs.iter().map(|s| s.2).sum();
-            self.cancel_flag.store(false, Ordering::Release);
+            self.cancel_token.reset();
             *st = OcrDownloadRuntimeState {
                 downloading: true,
                 downloading_server: is_server,
@@ -641,54 +874,63 @@ impl OcrDownloadManager {
             let started_all = Instant::now();
 
             for (file_name, min_bytes, est_bytes, urls) in &specs {
-                if self.cancel_flag.load(Ordering::Acquire) {
+                if self.cancel_token.is_cancelled() {
                     return Err("cancelled".to_string());
                 }
                 let dest = target_dir.join(file_name);
-                // 已存在完整有效文件且无显式 sha256 强制校验时直接跳过
                 if expected_sha256.is_none() && is_valid_onnx_file(&dest, *min_bytes) {
                     let fsz = fs::metadata(&dest).map(|m| m.len()).unwrap_or(*est_bytes);
                     cumulative_done = cumulative_done.saturating_add(fsz);
                     continue;
                 }
 
-                let mirror_total = urls.len() as i64;
+                let part_path = target_dir.join(format!("{file_name}.part"));
+                let mut mirrors: Vec<MirrorEndpoint> = urls
+                    .iter()
+                    .map(|u| {
+                        let region = Self::infer_region_for_url(u);
+                        let label = mirror_label_for_url(
+                            u,
+                            match region {
+                                MirrorRegion::China => "china",
+                                MirrorRegion::Global => "global",
+                                MirrorRegion::Auto => "auto",
+                            },
+                        );
+                        MirrorEndpoint::new(u.clone(), region, label)
+                    })
+                    .collect();
+
                 let mut file_ok = false;
                 let mut last_err = "all mirrors failed".to_string();
 
-                for (m_idx, url) in urls.iter().enumerate() {
-                    if self.cancel_flag.load(Ordering::Acquire) {
+                while !mirrors.is_empty() {
+                    if self.cancel_token.is_cancelled() {
                         return Err("cancelled".to_string());
                     }
-                    let host = extract_host_from_url(url);
                     {
                         let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
                         st.current_file = file_name.clone();
-                        st.active_mirror_host = host.clone();
-                        st.mirror_index = (m_idx + 1) as i64;
-                        st.mirror_total = mirror_total;
-                        st.phase = if m_idx == 0 {
-                            "downloading".to_string()
-                        } else {
-                            "switching".to_string()
-                        };
+                        st.mirror_total = mirrors.len() as i64;
                     }
 
-                    let file_started = Instant::now();
-                    let dl_res = download_to_file_with_progress(
-                        url,
-                        &dest,
-                        60_000,
-                        MAX_ONNX_MODEL_BYTES,
-                        Some(OCR_DL_USER_AGENT),
-                        proxy_url.clone(),
-                        Some(&self.cancel_flag),
-                        |cur_written, content_len| {
-                            let elapsed_s = file_started.elapsed().as_secs_f64().max(0.05);
-                            let speed = (cur_written as f64 / elapsed_s) as u64;
-                            let combined = cumulative_done.saturating_add(cur_written);
+                    let dl_opts = ResilientDownloadOptions {
+                        user_agent: OCR_DL_USER_AGENT.to_string(),
+                        proxy_url: proxy_url.clone(),
+                        max_file_bytes: MAX_ONNX_MODEL_BYTES,
+                        expected_file_bytes: *est_bytes,
+                        ..Default::default()
+                    };
+
+                    let outcome = download_to_part_file(
+                        &mirrors,
+                        &part_path,
+                        &dl_opts,
+                        Some(&self.cancel_token),
+                        |prog| {
+                            let combined = cumulative_done.saturating_add(prog.file_bytes_downloaded);
                             let eff_total = if specs.len() == 1 {
-                                content_len.unwrap_or(*est_bytes).max(combined).max(1)
+                                prog.file_total_bytes.max(*est_bytes).max(combined).max(1)
                             } else {
                                 total_est.max(combined)
                             };
@@ -696,45 +938,80 @@ impl OcrDownloadManager {
                                 .round()
                                 .clamp(0.0, 99.0) as i64;
                             if let Ok(mut st) = self.state.try_lock() {
-                                st.phase = "downloading".to_string();
+                                st.phase = prog.phase.clone();
                                 st.downloaded_bytes = combined;
                                 st.total_bytes = eff_total;
                                 st.progress_percent = pct;
-                                st.speed_bytes_per_sec = speed;
+                                st.speed_bytes_per_sec = prog.speed_bytes_per_sec.max(0.0) as u64;
+                                if !prog.active_mirror_host.is_empty() {
+                                    st.active_mirror_host = prog.active_mirror_host.clone();
+                                }
+                                if prog.mirror_index > 0 {
+                                    st.mirror_index = prog.mirror_index;
+                                }
+                                if prog.mirror_total > 0 {
+                                    st.mirror_total = prog.mirror_total;
+                                }
                             }
                         },
                     );
 
-                    match dl_res {
-                        Ok((written, _)) => {
-                            {
-                                let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-                                st.phase = "verifying".to_string();
+                    if outcome.cancelled || self.cancel_token.is_cancelled() {
+                        return Err("cancelled".to_string());
+                    }
+                    if !outcome.success {
+                        last_err = outcome.error;
+                        break;
+                    }
+
+                    {
+                        let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+                        st.phase = "verifying".to_string();
+                        st.speed_bytes_per_sec = 0;
+                    }
+
+                    // 严格验证完整性：显式 SHA-256 或 ONNX ModelProto 全量完整性校验 + IR<=8 无损钳位
+                    let verify_ok = if let Some(ref exp_sha) = expected_sha256 {
+                        let actual_sha =
+                            t3k_update::compute_file_sha256_hex(&part_path).unwrap_or_default();
+                        if !actual_sha.eq_ignore_ascii_case(exp_sha.trim()) {
+                            last_err = "sha256_mismatch".to_string();
+                            false
+                        } else {
+                            true
+                        }
+                    } else {
+                        match verify_and_normalize_onnx_file(&part_path, *min_bytes, true) {
+                            Ok(_) => true,
+                            Err(e) => {
+                                last_err = format!("invalid_onnx:{file_name}:{e}");
+                                false
                             }
-                            if let Some(ref exp_sha) = expected_sha256 {
-                                let actual_sha = t3k_update::compute_file_sha256_hex(&dest)
-                                    .unwrap_or_default();
-                                if !actual_sha.eq_ignore_ascii_case(exp_sha.trim()) {
-                                    let _ = fs::remove_file(&dest);
-                                    last_err = "sha256_mismatch".to_string();
-                                    continue;
-                                }
-                            } else if !is_valid_onnx_file(&dest, *min_bytes) {
-                                let _ = fs::remove_file(&dest);
-                                last_err = format!("invalid_onnx_header:{file_name}");
-                                continue;
-                            }
-                            cumulative_done = cumulative_done.saturating_add(written);
-                            file_ok = true;
+                        }
+                    };
+
+                    if !verify_ok {
+                        t3k_warn!(
+                            "[WARN] OCR 模型校验失败，剔除坏源重试: file={}, mirror={}, err={}",
+                            file_name,
+                            outcome.active_mirror_host,
+                            last_err
+                        );
+                        let _ = fs::remove_file(&part_path);
+                        let bad_host = outcome.active_mirror_host;
+                        let prev_len = mirrors.len();
+                        mirrors.retain(|m| extract_url_host(&m.url) != bad_host);
+                        if mirrors.len() == prev_len {
                             break;
                         }
-                        Err(e) => {
-                            if e == "cancelled" || self.cancel_flag.load(Ordering::Acquire) {
-                                return Err("cancelled".to_string());
-                            }
-                            last_err = e;
-                        }
+                        continue;
                     }
+
+                    atomic_move_part_to_dest(&part_path, &dest)?;
+                    let final_sz = fs::metadata(&dest).map(|m| m.len()).unwrap_or(outcome.bytes_written);
+                    cumulative_done = cumulative_done.saturating_add(final_sz);
+                    file_ok = true;
+                    break;
                 }
 
                 if !file_ok {
@@ -990,13 +1267,14 @@ pub fn import_offline_pack_sources(
             if ext == "zip" {
                 match extract_onnx_entries_from_zip(src) {
                     Ok(entries) => {
-                        for (leaf, bytes) in entries {
+                        for (leaf, mut bytes) in entries {
                             let key = leaf.to_ascii_lowercase();
                             if let Some(&(canonical_name, min_b)) = known.get(&key) {
-                                if !is_valid_onnx_header_bytes(&bytes, min_b as usize) {
+                                if !is_complete_onnx_model_proto(&bytes, min_b as usize) {
                                     errors.push(format!("Invalid ONNX header in zip entry: {leaf}"));
                                     continue;
                                 }
+                                let _ = clamp_onnx_ir_version_for_winml(&mut bytes);
                                 let dst = target_dir.join(canonical_name);
                                 if atomic_write_bytes(&dst, &bytes, true).is_ok()
                                     && imported_set.insert(canonical_name.to_string())
@@ -1050,10 +1328,15 @@ fn import_single_onnx_file(
         errors.push(format!("Invalid or corrupted ONNX model file: {leaf}"));
         return;
     }
-    let Ok(bytes) = fs::read(src) else {
+    let Ok(mut bytes) = fs::read(src) else {
         errors.push(format!("Failed to read model file: {leaf}"));
         return;
     };
+    if !is_complete_onnx_model_proto(&bytes, min_b as usize) {
+        errors.push(format!("Invalid or corrupted ONNX model file: {leaf}"));
+        return;
+    }
+    let _ = clamp_onnx_ir_version_for_winml(&mut bytes);
     let dst = target_dir.join(canonical_name);
     match atomic_write_bytes(&dst, &bytes, true) {
         Ok(()) => {
