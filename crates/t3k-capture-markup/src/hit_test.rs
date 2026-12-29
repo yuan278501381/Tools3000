@@ -8,11 +8,14 @@
 
 use t3k_graphics::RectI;
 
+use crate::curved_text::{
+    build_curved_path_lut, compute_curved_text_bounds, resolve_curved_text_control_points,
+};
 use crate::expand_canvas::SelectionHandle;
+use crate::geometry::{build_line_or_curve_path, compute_anchored_rotated_resize};
 use crate::rasterizer::{
     build_cubic_ribbon_arrow_mesh, build_sweep_fade_arrow_mesh, build_tapered_arrow_mesh,
-    eval_cubic_bezier_frame, eval_curved_text_points, resolve_cubic_ribbon_points,
-    resolve_sweep_fade_points,
+    resolve_cubic_ribbon_points, resolve_sweep_fade_points,
 };
 use crate::types::{
     ArrowStyle, MarkupElement, MarkupTool, NumberBadgeShape, PointI, TextMarkupMode,
@@ -55,19 +58,17 @@ pub fn element_selection_box(elem: &MarkupElement) -> RectI {
             )
         }
         MarkupTool::CurvedText => {
-            let pts = eval_curved_text_points(elem);
-            let mut min_x = i32::MAX;
-            let mut min_y = i32::MAX;
-            let mut max_x = i32::MIN;
-            let mut max_y = i32::MIN;
-            for p in pts {
-                min_x = min_x.min(p.x);
-                min_y = min_y.min(p.y);
-                max_x = max_x.max(p.x);
-                max_y = max_y.max(p.y);
-            }
-            let pad = (elem.font_size * 0.7).ceil() as i32;
-            RectI::new(min_x - pad, min_y - pad, max_x + pad, max_y + pad)
+            let cp = resolve_curved_text_control_points(elem);
+            let lut = build_curved_path_lut(cp, 96);
+            let eff_dpi = elem.dpi_scale.clamp(1.0, 4.0);
+            let font_sz = (elem.font_size * eff_dpi).max(12.0);
+            let path_w = elem.text_box_border_width.clamp(1.5, 8.0) * eff_dpi;
+            let outline_pad = if elem.text_outline {
+                elem.outline_thickness.clamp(0.5, 8.0) * eff_dpi
+            } else {
+                0.0
+            };
+            compute_curved_text_bounds(&lut, font_sz, elem.curved_text_show_path, path_w, outline_pad)
         }
         _ => elem.bounding_box(),
     }
@@ -275,6 +276,11 @@ pub fn hit_test_element(
         (pt.x as f32, pt.y as f32)
     };
 
+    // Watermark 与 Eraser 在实时画布中非可交互图元，彻底消除 Watermark 幽灵命中
+    if matches!(elem.tool, MarkupTool::Watermark | MarkupTool::Eraser) {
+        return None;
+    }
+
     // 1. 端点类图元与引出式手柄优先检测
     if check_handles {
         if is_endpoint_handle_tool(elem) {
@@ -353,10 +359,9 @@ pub fn hit_test_element(
             hit_test_ellipse(local_pt, sel_box, elem.fill, border_w, tol)
         }
         MarkupTool::Line | MarkupTool::DashedLine => {
-            let p0 = (elem.start_pt.x as f32, elem.start_pt.y as f32);
-            let p1 = (elem.end_pt.x as f32, elem.end_pt.y as f32);
             let r = tol + stroke_w * 0.5;
-            point_to_segment_dist_sq(local_pt, p0, p1) <= r * r
+            let pts = build_line_or_curve_path(elem);
+            hit_test_polyline_dist_sq(local_pt, &pts, r)
         }
         MarkupTool::Arrow | MarkupTool::CurvedArrow => {
             let w = (elem.thickness * eff_dpi).max(2.0 * eff_dpi);
@@ -452,25 +457,48 @@ pub fn hit_test_element(
             }
         }
         MarkupTool::Highlight => {
-            let spans: Vec<RectI> = if !elem.text_spans.is_empty() {
-                elem.text_spans.clone()
-            } else {
-                vec![elem.bounding_box()]
-            };
-            match elem.text_markup_mode {
-                TextMarkupMode::Highlight | TextMarkupMode::RectRegion => spans
+            if !elem.text_spans.is_empty() {
+                match elem.text_markup_mode {
+                    TextMarkupMode::Highlight | TextMarkupMode::RectRegion => elem
+                        .text_spans
+                        .iter()
+                        .any(|&s| point_to_rect_dist_sq(local_pt, s) <= tol * tol),
+                    TextMarkupMode::StraightUnderline | TextMarkupMode::WavyUnderline => {
+                        let r = tol + elem.thickness.max(2.0) * eff_dpi * 0.5 + 3.0;
+                        let r2 = r * r;
+                        elem.text_spans.iter().any(|s| {
+                            point_to_segment_dist_sq(
+                                local_pt,
+                                (s.left as f32, s.bottom as f32),
+                                (s.right as f32, s.bottom as f32),
+                            ) <= r2
+                        })
+                    }
+                }
+            } else if !elem.pen_points.is_empty()
+                && elem.text_markup_mode != TextMarkupMode::RectRegion
+            {
+                let band_r = tol + (elem.thickness * eff_dpi * 3.5).max(14.0 * eff_dpi) * 0.5;
+                let pts: Vec<(f32, f32)> = elem
+                    .pen_points
                     .iter()
-                    .any(|&s| point_to_rect_dist_sq(local_pt, s) <= tol * tol),
-                TextMarkupMode::StraightUnderline | TextMarkupMode::WavyUnderline => {
-                    let r = tol + elem.thickness.max(2.0) * 0.5 + 3.0;
-                    let r2 = r * r;
-                    spans.iter().any(|s| {
+                    .map(|p| (p.x as f32, p.y as f32))
+                    .collect();
+                hit_test_polyline_dist_sq(local_pt, &pts, band_r)
+            } else {
+                let s = elem.bounding_box();
+                match elem.text_markup_mode {
+                    TextMarkupMode::Highlight | TextMarkupMode::RectRegion => {
+                        point_to_rect_dist_sq(local_pt, s) <= tol * tol
+                    }
+                    TextMarkupMode::StraightUnderline | TextMarkupMode::WavyUnderline => {
+                        let r = tol + elem.thickness.max(2.0) * eff_dpi * 0.5 + 3.0;
                         point_to_segment_dist_sq(
                             local_pt,
                             (s.left as f32, s.bottom as f32),
                             (s.right as f32, s.bottom as f32),
-                        ) <= r2
-                    })
+                        ) <= r * r
+                    }
                 }
             }
         }
@@ -513,18 +541,22 @@ pub fn hit_test_element(
                 point_to_rect_dist_sq(local_pt, sel_box) <= tol * tol
             }
         }
-        MarkupTool::Text | MarkupTool::TextReplace | MarkupTool::Watermark => {
+        MarkupTool::Text | MarkupTool::TextReplace => {
             point_to_rect_dist_sq(local_pt, sel_box) <= tol * tol
         }
+        MarkupTool::Watermark => false,
         MarkupTool::CurvedText => {
-            let pts = eval_curved_text_points(elem);
-            let band = tol + (elem.font_size * eff_dpi * 0.75).max(12.0);
-            let mut samples = Vec::with_capacity(25);
-            for i in 0..=24 {
-                let (x, y, _) = eval_cubic_bezier_frame(&pts, i as f32 / 24.0);
-                samples.push((x, y));
-            }
-            hit_test_polyline_dist_sq(local_pt, &samples, band)
+            let cp = resolve_curved_text_control_points(elem);
+            let lut = build_curved_path_lut(cp, 96);
+            let font_sz = (elem.font_size * eff_dpi).max(12.0);
+            let path_w = elem.text_box_border_width.clamp(1.5, 8.0) * eff_dpi;
+            let lift = if elem.curved_text_show_path {
+                font_sz * 0.56 + path_w * 0.65 + 4.0
+            } else {
+                0.0
+            };
+            let band = tol + lift + font_sz * 0.75;
+            lut.distance_to_point(local_pt.0, local_pt.1) <= band
         }
         MarkupTool::Magnifier => {
             let lens = elem.magnifier_lens_rect();
@@ -557,7 +589,38 @@ pub fn hit_test_element(
     }
 }
 
-/// 按绘制逆序精准命中全部标注图元（SPEC §2.2.5 对外公开契约）。
+/// 按绘制逆序精准命中全部标注图元（仅对 `selected_id` 对应已选中图元检测控制手柄，未选中图元仅检测本体，
+/// 彻底消除悬停未选中空心框角点外直接拖变形，1:1 对齐 `main`）。
+pub fn hit_test_elements_with_selection(
+    elements: &[MarkupElement],
+    pt: PointI,
+    tolerance_px: i32,
+    selected_id: Option<u64>,
+) -> Option<MarkupHitResult> {
+    // 优先检测当前已选中图元的控制柄（防止上层其他图元遮挡选中手柄）
+    if let Some(sel_id) = selected_id
+        && let Some(sel) = elements.iter().find(|e| e.id == sel_id)
+        && let Some(handle) = hit_test_element(sel, pt, tolerance_px, true)
+        && handle != SelectionHandle::Body
+    {
+        return Some(MarkupHitResult {
+            element_id: sel.id,
+            handle,
+        });
+    }
+    for elem in elements.iter().rev() {
+        let check_handles = selected_id == Some(elem.id);
+        if let Some(handle) = hit_test_element(elem, pt, tolerance_px, check_handles) {
+            return Some(MarkupHitResult {
+                element_id: elem.id,
+                handle,
+            });
+        }
+    }
+    None
+}
+
+/// 按绘制逆序精准命中全部标注图元（SPEC §2.2.5 对外公开向后兼容契约）。
 pub fn hit_test_elements(
     elements: &[MarkupElement],
     pt: PointI,
@@ -720,9 +783,13 @@ pub fn apply_element_drag_handle(
         return out;
     }
 
-    // 4. 通用包围盒 8 向手柄无失真缩放（保持起点/终点方向与多点/跨度仿射映射）
+    // 4. 通用包围盒 8 向手柄无失真缩放（旋转图元走对侧锚点 0px 漂移算法，非旋转走常规仿射映射）
     let orig = element_selection_box(elem);
-    let next = apply_rect_handle(orig, handle, dx, dy, 4);
+    let next = if elem.supports_rotation() && elem.rotation_deg.abs() >= 0.05 {
+        compute_anchored_rotated_resize(orig, elem.rotation_deg, dx, dy, handle, 4, 4)
+    } else {
+        apply_rect_handle(orig, handle, dx, dy, 4)
+    };
     let ow = orig.width().max(1);
     let oh = orig.height().max(1);
     let nw = next.width().max(1);

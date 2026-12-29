@@ -95,7 +95,7 @@ impl MarkupTool {
         )
     }
 
-    /// 是否支持绕图元中心自由旋转（矩形/圆角矩形/椭圆/文字/序号）。
+    /// 是否支持绕图元中心自由旋转（1:1 对齐 `main` 8 类真值表：矩形/圆角/椭圆/聚光灯/马赛克/模糊/消除/文字/高亮；不含序号 `Number`）。
     #[inline]
     pub const fn supports_rotation(self) -> bool {
         matches!(
@@ -103,8 +103,12 @@ impl MarkupTool {
             Self::Rectangle
                 | Self::RoundedRectangle
                 | Self::Ellipse
+                | Self::Spotlight
+                | Self::Mosaic
+                | Self::Blur
+                | Self::Inpaint
                 | Self::Text
-                | Self::Number
+                | Self::Highlight
         )
     }
 }
@@ -355,6 +359,9 @@ fn format_roman(mut n: i32) -> String {
 
 fn format_chinese(n: i32) -> String {
     const DIGITS: &[&str] = &["零", "一", "二", "三", "四", "五", "六", "七", "八", "九"];
+    if n >= 1000 {
+        return n.to_string();
+    }
     if n < 10 {
         return DIGITS[n as usize].to_string();
     }
@@ -374,7 +381,26 @@ fn format_chinese(n: i32) -> String {
             format!("{}十{}", DIGITS[tens], DIGITS[ones])
         };
     }
-    n.to_string()
+    // 100 ~ 999（1:1 对齐 main:NumberBadgeFormatter.h:97-115）
+    let hundreds = (n / 100) as usize;
+    let rem = n % 100;
+    let mut out = format!("{}百", DIGITS[hundreds]);
+    if rem == 0 {
+        return out;
+    }
+    if rem < 10 {
+        out.push('零');
+        out.push_str(DIGITS[rem as usize]);
+        return out;
+    }
+    let tens = (rem / 10) as usize;
+    let ones = (rem % 10) as usize;
+    out.push_str(DIGITS[tens]);
+    out.push('十');
+    if ones > 0 {
+        out.push_str(DIGITS[ones]);
+    }
+    out
 }
 
 /// 局部放大镜引出线样式。
@@ -542,6 +568,15 @@ pub struct MarkupElement {
     pub smooth_curve: bool,
     pub start_cap: LineCapStyle,
     pub end_cap: LineCapStyle,
+    /// 是否显式启用了起终点端帽（普通直线默认 `false` 不绘端帽，1:1 对齐 `main`）。
+    #[serde(default)]
+    pub has_custom_caps: bool,
+    /// 是否为多点折线图元（`pen_points` 存储全部折线锚点）。
+    #[serde(default)]
+    pub is_multi_point: bool,
+    /// 是否由用户手动拖拽设定了文本框宽度（控制软换行宽度锁定）。
+    #[serde(default)]
+    pub has_custom_text_width: bool,
 
     /// 起点 / 终点（矩形、圆角矩形、椭圆、直线、箭头、聚光灯、放大镜等）。
     pub start_pt: PointI,
@@ -664,7 +699,14 @@ impl MarkupElement {
             arrow_outline_color: MarkupColor::WHITE,
             smooth_curve: tool == MarkupTool::CurvedArrow,
             start_cap: LineCapStyle::None,
-            end_cap: LineCapStyle::StealthArrow,
+            end_cap: if matches!(tool, MarkupTool::Arrow | MarkupTool::CurvedArrow) {
+                LineCapStyle::StealthArrow
+            } else {
+                LineCapStyle::None
+            },
+            has_custom_caps: false,
+            is_multi_point: false,
+            has_custom_text_width: false,
             start_pt: PointI::default(),
             end_pt: PointI::default(),
             rotation_deg: 0.0,
@@ -722,10 +764,42 @@ impl MarkupElement {
         }
     }
 
-    /// 是否支持旋转控制。
+    /// 是否支持旋转控制（1:1 对齐 `main:MarkupEngine.h:362-377` 8 类可旋转真值表）。
     #[inline]
-    pub const fn supports_rotation(&self) -> bool {
-        self.tool.supports_rotation()
+    pub fn supports_rotation(&self) -> bool {
+        match self.tool {
+            MarkupTool::Rectangle
+            | MarkupTool::RoundedRectangle
+            | MarkupTool::Ellipse
+            | MarkupTool::Spotlight => true,
+            MarkupTool::Mosaic | MarkupTool::Blur | MarkupTool::Inpaint => {
+                !self.effect_freehand_mode
+            }
+            MarkupTool::Text => !self.is_curved_text,
+            MarkupTool::Highlight => {
+                self.text_spans.is_empty()
+                    && !self.effect_freehand_mode
+                    && self.pen_points.is_empty()
+            }
+            _ => false,
+        }
+    }
+
+    /// 计算放大镜物理像素半轴 `(rx, ry)`（严格按 `dpi_scale` 缩放，1:1 对齐 `main`）。
+    #[inline]
+    pub fn effective_magnifier_radii_px(&self) -> (i32, i32) {
+        let dpi = self.dpi_scale.clamp(1.0, 4.0);
+        let rx = ((self.magnifier_radius.clamp(20, 240) as f32) * dpi)
+            .round()
+            .clamp(20.0, 500.0) as i32;
+        let ry = if self.magnifier_radius_y > 0 {
+            ((self.magnifier_radius_y.clamp(20, 240) as f32) * dpi)
+                .round()
+                .clamp(20.0, 500.0) as i32
+        } else {
+            rx
+        };
+        (rx, ry)
     }
 
     /// 计算放大镜镜面中心坐标（引出模式下取 `end_pt`，同心模式取 `start_pt`）。
@@ -740,16 +814,11 @@ impl MarkupElement {
         }
     }
 
-    /// 计算放大镜镜面外接矩形（像素坐标）。
+    /// 计算放大镜镜面外接矩形（物理像素坐标，已应用 `dpi_scale`）。
     #[inline]
     pub fn magnifier_lens_rect(&self) -> RectI {
         let lc = self.magnifier_lens_center();
-        let rx = self.magnifier_radius.clamp(20, 240);
-        let ry = if self.magnifier_radius_y > 0 {
-            self.magnifier_radius_y.clamp(20, 240)
-        } else {
-            rx
-        };
+        let (rx, ry) = self.effective_magnifier_radii_px();
         RectI::new(lc.x - rx, lc.y - ry, lc.x + rx, lc.y + ry)
     }
 
@@ -815,16 +884,28 @@ impl MarkupElement {
         RectI::new(l, t, r.max(l + 1), b.max(t + 1))
     }
 
-    /// 计算序号徽章物理像素半径（支持 `0.20x..3.00x` 精细倍率与 DPI 缩放）。
+    /// 计算序号徽章物理像素半径（1:1 对齐 `main:NumberBadgeMetrics.h`：`15.0` 基准、支持 `0.20x..3.00x` 无 `6px` 锁死）。
     #[inline]
     pub fn effective_number_radius_px(&self) -> i32 {
+        let eff_scale = self.effective_number_scale();
+        (15.0 * eff_scale).round().max(1.0) as i32
+    }
+
+    /// 计算序号徽章有效综合缩放系数（`size_scale * dpi_scale`）。
+    #[inline]
+    pub fn effective_number_scale(&self) -> f32 {
         let dpi = self.dpi_scale.clamp(1.0, 4.0);
-        let base_r = if self.number_size_scale > 0.0 {
-            16.0 * self.number_size_scale.clamp(0.20, 3.00)
+        let size_scale = if self.number_size_scale > 0.0 {
+            self.number_size_scale.clamp(0.20, 3.00)
         } else {
-            (12.0 + self.thickness.clamp(1.0, 32.0) * 0.9).clamp(12.0, 36.0)
+            let thick = if self.thickness > 0.0 {
+                self.thickness
+            } else {
+                2.0
+            };
+            (0.76 + thick * 0.08).clamp(0.80, 3.00)
         };
-        (base_r * dpi).round().max(6.0) as i32
+        size_scale * dpi
     }
 
     /// 整体平移图元全部坐标点（用于外扩画布原点重映射）。
@@ -878,15 +959,18 @@ pub enum MarkupCommand {
     },
 }
 
-/// 截图标注图层文档与完整有界 Undo/Redo 命令栈。
+/// 截图标注图层文档与完整有界 Undo/Redo 命令栈（支持 5 制式独立序号计数、静默平移、硬清空与橡皮擦劈断）。
 #[derive(Debug, Clone)]
 pub struct MarkupDocument {
     elements: Vec<MarkupElement>,
     undo_stack: Vec<MarkupCommand>,
     redo_stack: Vec<MarkupCommand>,
     next_element_id: u64,
-    next_number_value: i32,
+    /// 5 种序号制式各自独立维护的下一待标序列号 (`[Arabic, UpperAlpha, LowerAlpha, Roman, Chinese]`)。
+    next_numbers: [i32; 5],
     max_history: usize,
+    last_coalesced_id: Option<u64>,
+    last_coalesced_epoch_ms: u64,
 }
 
 impl Default for MarkupDocument {
@@ -896,6 +980,17 @@ impl Default for MarkupDocument {
 }
 
 impl MarkupDocument {
+    #[inline]
+    const fn format_slot(format: NumberFormat) -> usize {
+        match format {
+            NumberFormat::Arabic => 0,
+            NumberFormat::UpperAlpha => 1,
+            NumberFormat::LowerAlpha => 2,
+            NumberFormat::Roman => 3,
+            NumberFormat::Chinese => 4,
+        }
+    }
+
     pub fn new() -> Self {
         Self::with_max_history(MAX_UNDO_HISTORY_DEPTH)
     }
@@ -906,8 +1001,10 @@ impl MarkupDocument {
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             next_element_id: 1,
-            next_number_value: 1,
+            next_numbers: [1; 5],
             max_history: max_history.max(1),
+            last_coalesced_id: None,
+            last_coalesced_epoch_ms: 0,
         }
     }
 
@@ -943,23 +1040,34 @@ impl MarkupDocument {
         id
     }
 
-    /// 查看下一个自动序号值。
+    /// 查看默认（阿拉伯数字）制式的下一个自动序号值（向后兼容）。
     #[inline]
     pub fn peek_next_number(&self) -> i32 {
-        self.next_number_value
+        self.next_numbers[Self::format_slot(NumberFormat::Arabic)]
     }
 
-    /// 重置自动序号计数器至 1。
+    /// 查看指定制式的下一个自动序号值（5 制式各自独立计数，1:1 对齐 `main`）。
+    #[inline]
+    pub fn peek_next_number_for(&self, format: NumberFormat) -> i32 {
+        self.next_numbers[Self::format_slot(format)]
+    }
+
+    /// 重置全部 5 种制式的自动序号计数器至 1。
     pub fn reset_number_counter(&mut self) {
-        self.next_number_value = 1;
+        self.next_numbers = [1; 5];
     }
 
-    /// 设置下一个自动序号起始值（最小为 1）。
+    /// 重置指定制式的自动序号起始值（最小为 1）。
+    pub fn reset_number_counter_for(&mut self, format: NumberFormat, start: i32) {
+        self.next_numbers[Self::format_slot(format)] = start.max(1);
+    }
+
+    /// 设置默认（阿拉伯数字）制式下一个自动序号起始值（最小为 1）。
     pub fn set_next_number(&mut self, next: i32) {
-        self.next_number_value = next.max(1);
+        self.next_numbers[Self::format_slot(NumberFormat::Arabic)] = next.max(1);
     }
 
-    /// 添加新标注图元并压入 Undo 栈（若 `id == 0` 自动分配 ID；若为 `Number` 自动推进序号）。
+    /// 添加新标注图元并压入 Undo 栈（若 `id == 0` 自动分配 ID；若为 `Number` 按其 `number_format` 独立推进序号）。
     pub fn push_element(&mut self, mut element: MarkupElement) -> u64 {
         if element.id == 0 {
             element.id = self.allocate_id();
@@ -967,10 +1075,11 @@ impl MarkupDocument {
             self.next_element_id = element.id.saturating_add(1);
         }
         if element.tool == MarkupTool::Number {
+            let slot = Self::format_slot(element.number_format);
             if element.number_value <= 0 {
-                element.number_value = self.next_number_value;
+                element.number_value = self.next_numbers[slot];
             }
-            self.next_number_value = self.next_number_value.max(element.number_value + 1);
+            self.next_numbers[slot] = self.next_numbers[slot].max(element.number_value + 1);
         }
         let id = element.id;
         let index = self.elements.len();
@@ -997,6 +1106,47 @@ impl MarkupDocument {
             before: Box::new(before),
             after: Box::new(updated),
         });
+        self.recompute_next_number();
+        true
+    }
+
+    /// 合并时间窗口内的连续微调更新（例如滚轮调粗细/字号或方向键微调，450ms 内合并为单条 Undo 快照）。
+    pub fn update_element_coalesced(
+        &mut self,
+        id: u64,
+        updated: MarkupElement,
+        now_epoch_ms: u64,
+        window_ms: u64,
+    ) -> bool {
+        let Some(index) = self.elements.iter().position(|e| e.id == id) else {
+            return false;
+        };
+        let before = self.elements[index].clone();
+        if before == updated {
+            return false;
+        }
+        self.elements[index] = updated.clone();
+        let can_merge = self.last_coalesced_id == Some(id)
+            && now_epoch_ms.saturating_sub(self.last_coalesced_epoch_ms) <= window_ms
+            && matches!(
+                self.undo_stack.last(),
+                Some(MarkupCommand::Update { index: last_idx, .. }) if *last_idx == index
+            );
+        if can_merge {
+            if let Some(MarkupCommand::Update { after, .. }) = self.undo_stack.last_mut() {
+                **after = updated;
+            }
+            self.redo_stack.clear();
+        } else {
+            self.record_command(MarkupCommand::Update {
+                index,
+                before: Box::new(before),
+                after: Box::new(updated),
+            });
+        }
+        self.last_coalesced_id = Some(id);
+        self.last_coalesced_epoch_ms = now_epoch_ms;
+        self.recompute_next_number();
         true
     }
 
@@ -1031,7 +1181,32 @@ impl MarkupDocument {
             before: Box::new(before),
             after: Box::new(after),
         });
+        self.recompute_next_number();
         true
+    }
+
+    /// 捕获当前全部图元的不可变快照（供一笔多擦橡皮擦等批量交互合并为单条 Undo）。
+    pub fn capture_snapshot(&self) -> Vec<MarkupElement> {
+        self.elements.clone()
+    }
+
+    /// 提交一次批量替换快照（若 `before == self.elements` 则忽略不压栈）。
+    pub fn commit_replace_all(&mut self, before: Vec<MarkupElement>) -> bool {
+        if before == self.elements {
+            return false;
+        }
+        let after = self.elements.clone();
+        self.record_command(MarkupCommand::ReplaceAll { before, after });
+        self.recompute_next_number();
+        true
+    }
+
+    /// 静默移除指定图元（不压入 Undo 栈，用于自动丢弃新建空文本框）。
+    pub fn remove_element_silent(&mut self, id: u64) -> Option<MarkupElement> {
+        let index = self.elements.iter().position(|e| e.id == id)?;
+        let removed = self.elements.remove(index);
+        self.recompute_next_number();
+        Some(removed)
     }
 
     /// 按图元 ID 移除图元并支持 Undo 恢复。
@@ -1042,7 +1217,35 @@ impl MarkupDocument {
             index,
             element: Box::new(removed.clone()),
         });
+        self.recompute_next_number();
         Some(removed)
+    }
+
+    /// 全标注智能橡皮擦：自由路径局部非破坏性劈断，几何图元命中即整元移除。
+    /// `record_undo = false` 时静默更新，供拖拽结束后由 `commit_replace_all` 单次入栈。
+    pub fn erase_at_point(&mut self, pt: (f32, f32), radius: f32, record_undo: bool) -> bool {
+        let mut next_id = self.next_element_id;
+        let Some(rebuilt) =
+            crate::eraser::erase_elements_at_point(&self.elements, &mut next_id, pt, radius)
+        else {
+            return false;
+        };
+        let before = if record_undo {
+            Some(std::mem::replace(&mut self.elements, rebuilt))
+        } else {
+            self.elements = rebuilt;
+            None
+        };
+        self.next_element_id = next_id;
+        if let Some(prev) = before {
+            let after = self.elements.clone();
+            self.record_command(MarkupCommand::ReplaceAll {
+                before: prev,
+                after,
+            });
+        }
+        self.recompute_next_number();
+        true
     }
 
     /// 整体平移所有图元（支持 Undo 逆平移）。
@@ -1054,6 +1257,52 @@ impl MarkupDocument {
             e.translate(dx, dy);
         }
         self.record_command(MarkupCommand::TranslateAll { dx, dy });
+    }
+
+    /// 静默整体平移所有当前图元及 Undo/Redo 栈内所有历史快照，**绝不压入 Undo 栈**
+    /// （用于非模态选区/画布平移重映射，1:1 对齐 `main:MarkupEngine.cpp:585-607`）。
+    pub fn translate_all_silent(&mut self, dx: i32, dy: i32) {
+        if dx == 0 && dy == 0 {
+            return;
+        }
+        for e in &mut self.elements {
+            e.translate(dx, dy);
+        }
+        let shift_cmd = |cmd: &mut MarkupCommand| match cmd {
+            MarkupCommand::Add { element, .. } | MarkupCommand::Remove { element, .. } => {
+                element.translate(dx, dy);
+            }
+            MarkupCommand::Update { before, after, .. } => {
+                before.translate(dx, dy);
+                after.translate(dx, dy);
+            }
+            MarkupCommand::ReplaceAll { before, after } => {
+                for e in before {
+                    e.translate(dx, dy);
+                }
+                for e in after {
+                    e.translate(dx, dy);
+                }
+            }
+            MarkupCommand::TranslateAll { .. } => {}
+        };
+        for cmd in &mut self.undo_stack {
+            shift_cmd(cmd);
+        }
+        for cmd in &mut self.redo_stack {
+            shift_cmd(cmd);
+        }
+    }
+
+    /// 硬清空：彻底清空全部图元、Undo/Redo 历史栈并重置 5 制式序号计数（用于右键重置选区，确保 `Ctrl+Z` 绝不复活旧标注）。
+    pub fn reset_hard(&mut self) {
+        self.elements.clear();
+        self.undo_stack.clear();
+        self.redo_stack.clear();
+        self.next_element_id = 1;
+        self.next_numbers = [1; 5];
+        self.last_coalesced_id = None;
+        self.last_coalesced_epoch_ms = 0;
     }
 
     /// 清空全部图元（支持单步 Undo 整体恢复）。
@@ -1085,6 +1334,7 @@ impl MarkupDocument {
         self.elements = imported;
         self.undo_stack.clear();
         self.redo_stack.clear();
+        self.last_coalesced_id = None;
         self.recompute_next_number();
     }
 
@@ -1118,6 +1368,7 @@ impl MarkupDocument {
             }
         }
         self.redo_stack.push(cmd);
+        self.last_coalesced_id = None;
         self.recompute_next_number();
         true
     }
@@ -1152,12 +1403,14 @@ impl MarkupDocument {
             }
         }
         self.undo_stack.push(cmd);
+        self.last_coalesced_id = None;
         self.recompute_next_number();
         true
     }
 
     fn record_command(&mut self, cmd: MarkupCommand) {
         self.redo_stack.clear();
+        self.last_coalesced_id = None;
         if self.undo_stack.len() >= self.max_history {
             self.undo_stack.remove(0);
         }
@@ -1165,13 +1418,15 @@ impl MarkupDocument {
     }
 
     fn recompute_next_number(&mut self) {
-        let max_num = self
-            .elements
-            .iter()
-            .filter(|e| e.tool == MarkupTool::Number)
-            .map(|e| e.number_value)
-            .max()
-            .unwrap_or(0);
-        self.next_number_value = max_num.max(0) + 1;
+        let mut max_per_fmt = [0i32; 5];
+        for e in &self.elements {
+            if e.tool == MarkupTool::Number {
+                let slot = Self::format_slot(e.number_format);
+                max_per_fmt[slot] = max_per_fmt[slot].max(e.number_value);
+            }
+        }
+        for (slot, max_v) in max_per_fmt.into_iter().enumerate() {
+            self.next_numbers[slot] = max_v.max(0) + 1;
+        }
     }
 }

@@ -1,10 +1,15 @@
-//! 截图美化套壳导出引擎 (`BeautyShell`，100% 零 OpenCV)。
+//! 截图美化套壳导出引擎 (`BeautyShell`，100% 零 OpenCV，1:1 对齐 `main:BeautyShell.cpp`)。
 //!
 //! 完整实现 4 种互斥形态：
-//! - `Canvas`（画布衬底）：8 套渐变调色盘 + 智能/细线/固定留白 + 同心圆角 + 柔和投影 + 1px 微晶描边；
-//! - `MacOsWindow`（macOS 窗口）：28px 轻薄顶栏（红黄绿三点 + 自动采样亮度适配亮暗）+ 圆角 + 透明悬浮投影；
-//! - `MinimalFrame`（极简边影）：零彩色画布 + 1px 冷灰发丝防粘连描边 + 透明柔影；
-//! - `TornEdge`（撕裂边缘）：确定性多频有机纸张撕裂轮廓 + 抗锯齿裁切 + 随齿透明投影。
+//! - `Canvas`（画布衬底）：8 套渐变调色盘 + 左上环境漫射光 Bloom + 智能/细线/固定留白 +
+//!   细留白禁黑影/常规双层高斯投影 + 同心圆角 + 1px 顶部受光微晶玻璃内高光；
+//! - `MacOsWindow`（macOS 窗口）：28px 渐变顶栏（Auto 采样顶边 6px 色温融合 + 底部 1px 分隔线 +
+//!   自适应红黄绿抗锯齿交通灯）+ 尊重任意用户圆角（含 0px/8px，绝不强行 `.max(10.0)`）+
+//!   透明双层悬浮投影 + 1px 外暗环/内高光；
+//! - `MinimalFrame`（极简边影）：零彩色画布 + 四边亮度自适应 1px 亚像素圆角冷灰发丝描边 +
+//!   深色微亮内倒角 + 透明双层柔和投影；
+//! - `TornEdge`（撕裂边缘）：确定性多频有机纸张撕裂轮廓 + 欧氏梯度法向 `inv_norm` 等宽抗锯齿 +
+//!   未撕裂直边圆角保留 + 真实齿廓 Alpha 掩膜双层投影 + 1px 切口外暗边与纸纤维微光。
 
 use std::f32::consts::PI;
 
@@ -33,6 +38,63 @@ pub const fn normalize_beauty_torn_edges_mask(mask: u8) -> u8 {
     } else {
         BEAUTY_TORN_BOTTOM
     }
+}
+
+/// 撕裂边缘几何规格（SSOT：供导出 `BeautyShell` 与 D2D GPU 实时预览共享）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BeautyTornGeometrySpec {
+    pub mask: u8,
+    pub amplitude: f32,
+    pub pitch: f32,
+    pub margin_left: u32,
+    pub margin_right: u32,
+    pub margin_top: u32,
+    pub margin_bottom: u32,
+}
+
+/// 计算撕裂边缘几何参数与动态投影留边（1:1 对齐 `main:BeautyShell.h::resolveTornEdgeSpec`）。
+pub fn resolve_torn_edge_spec(src_w: u32, src_h: u32, raw_mask: u8) -> BeautyTornGeometrySpec {
+    let mask = normalize_beauty_torn_edges_mask(raw_mask);
+    let short_side = src_w.min(src_h).max(1) as f32;
+    let amplitude = (short_side * 0.048).clamp(4.0, 6.6);
+    let pitch = (amplitude * 2.0).clamp(9.0, 13.0);
+    let max_m = ((short_side * 0.25).round() as u32).max(4);
+    let margin_left = 14u32.min(max_m);
+    let margin_right = 14u32.min(max_m);
+    let margin_top = 10u32.min(max_m);
+    let margin_bottom = 20u32.min(max_m.max(6));
+    BeautyTornGeometrySpec {
+        mask,
+        amplitude,
+        pitch,
+        margin_left,
+        margin_right,
+        margin_top,
+        margin_bottom,
+    }
+}
+
+/// 计算 macOS 窗口透明投影动态边距（小图按比例收敛防边距喧宾夺主）。
+pub fn resolve_macos_shadow_margins(card_w: u32, card_h: u32) -> (u32, u32, u32) {
+    let short_side = card_w.min(card_h).max(1) as f32;
+    let scale = (short_side / 160.0).clamp(0.45, 1.0);
+    let mx = ((BEAUTY_MAC_SHADOW_MARGIN_X as f32 * scale).round() as u32).max(6);
+    let mt = ((BEAUTY_MAC_SHADOW_MARGIN_TOP as f32 * scale).round() as u32).max(4);
+    let mb = ((BEAUTY_MAC_SHADOW_MARGIN_BOTTOM as f32 * scale).round() as u32).max(10);
+    (mx, mt, mb)
+}
+
+/// 计算极简边影透明投影动态边距。
+pub fn resolve_minimal_frame_margins(src_w: u32, src_h: u32, show_shadow: bool) -> (u32, u32, u32) {
+    if !show_shadow {
+        return (2, 2, 2);
+    }
+    let short_side = src_w.min(src_h).max(1) as f32;
+    let scale = (short_side / 140.0).clamp(0.5, 1.0);
+    let mx = ((16.0 * scale).round() as u32).max(6);
+    let mt = ((10.0 * scale).round() as u32).max(4);
+    let mb = ((20.0 * scale).round() as u32).max(8);
+    (mx, mt, mb)
 }
 
 /// 8 套美化外壳渐变调色盘预设。
@@ -280,19 +342,25 @@ impl Default for BeautyShellOptions {
     }
 }
 
-/// 抗锯齿圆角矩形有符号距离函数（像素中心在 `(x + 0.5, y + 0.5)`，返回内部覆盖率 `[0.0, 1.0]`）。
+/// 圆角矩形欧氏有符号距离函数（像素中心 `(px, py)`，内部 `< 0`，外部 `> 0`）。
+#[inline]
+fn rounded_rect_sdf(px: f32, py: f32, w: f32, h: f32, r: f32) -> f32 {
+    let rr = r.clamp(0.0, w.min(h) * 0.5);
+    let hx = w * 0.5 - rr;
+    let hy = h * 0.5 - rr;
+    let qx = (px - w * 0.5).abs() - hx;
+    let qy = (py - h * 0.5).abs() - hy;
+    qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - rr
+}
+
+/// 抗锯齿圆角矩形覆盖率（像素中心在 `(x + 0.5, y + 0.5)`，返回 `[0.0, 1.0]`）。
 #[inline]
 fn rounded_rect_coverage(x: f32, y: f32, w: f32, h: f32, r: f32) -> f32 {
     if r <= 0.25 {
         return 1.0;
     }
-    let rr = r.min(w * 0.5).min(h * 0.5);
-    let cx = w * 0.5;
-    let cy = h * 0.5;
-    let qx = (x + 0.5 - cx).abs() - (cx - rr);
-    let qy = (y + 0.5 - cy).abs() - (cy - rr);
-    let outside = (qx.max(0.0).hypot(qy.max(0.0))) + qx.max(qy).min(0.0) - rr;
-    (0.5 - outside).clamp(0.0, 1.0)
+    let d = rounded_rect_sdf(x + 0.5, y + 0.5, w, h, r);
+    (0.5 - d).clamp(0.0, 1.0)
 }
 
 /// 对输入图像应用抗锯齿圆角裁切（返回直通 `Bgra8Straight`）。
@@ -318,6 +386,188 @@ pub fn apply_rounded_corners(src: &ImageBuf, radius: f32) -> ImageBuf {
     out
 }
 
+/// 采样顶边 6px 均值 BGR 与暗底判定（驱动 macOS 自动顶栏色温融合）。
+pub fn sample_top_edge_bgr_and_dark(src: &ImageBuf) -> ([f32; 3], bool) {
+    let fallback = [246.0f32, 244.0, 242.0];
+    let w = src.width();
+    let h = src.height();
+    if w == 0 || h == 0 {
+        return (fallback, false);
+    }
+    let bgra = src.convert_to(PixelFormat::Bgra8Straight);
+    let sample_rows = h.min(6);
+    let step_x = (w / 64).max(1) as usize;
+    let mut sum = [0.0f64; 3];
+    let mut count = 0usize;
+    for y in 0..sample_rows {
+        let row = bgra.row(y);
+        let mut x = 0usize;
+        while x < w as usize {
+            let o = x * 4;
+            sum[0] += row[o] as f64;
+            sum[1] += row[o + 1] as f64;
+            sum[2] += row[o + 2] as f64;
+            count += 1;
+            x += step_x;
+        }
+    }
+    if count == 0 {
+        return (fallback, false);
+    }
+    let inv = 1.0 / count as f64;
+    let avg = [(sum[0] * inv) as f32, (sum[1] * inv) as f32, (sum[2] * inv) as f32];
+    let luma = 0.114 * avg[0] + 0.587 * avg[1] + 0.299 * avg[2];
+    (avg, luma < 132.0)
+}
+
+/// 采样图像四边外圈亮度（驱动极简边影浅/深自适应发丝边框）。
+pub fn sample_perimeter_luma(src: &ImageBuf) -> f32 {
+    let w = src.width();
+    let h = src.height();
+    if w == 0 || h == 0 {
+        return 240.0;
+    }
+    let bgra = src.convert_to(PixelFormat::Bgra8Straight);
+    let band_y = h.min(4);
+    let band_x = w.min(4);
+    let step_x = (w / 64).max(1);
+    let step_y = (h / 64).max(1);
+    let mut sum = 0.0f64;
+    let mut count = 0usize;
+    let mut accum = |b: u8, g: u8, r: u8| {
+        sum += rgb_to_luma_u8(r, g, b) as f64;
+        count += 1;
+    };
+    for y in 0..band_y {
+        let top_row = bgra.row(y);
+        let bot_row = bgra.row(h - 1 - y);
+        let mut x = 0u32;
+        while x < w {
+            let o = (x as usize) * 4;
+            accum(top_row[o], top_row[o + 1], top_row[o + 2]);
+            accum(bot_row[o], bot_row[o + 1], bot_row[o + 2]);
+            x += step_x;
+        }
+    }
+    let mut y = band_y;
+    while y < h.saturating_sub(band_y) {
+        let row = bgra.row(y);
+        for dx in 0..band_x {
+            let ol = (dx as usize) * 4;
+            let or = ((w - 1 - dx) as usize) * 4;
+            accum(row[ol], row[ol + 1], row[ol + 2]);
+            accum(row[or], row[or + 1], row[or + 2]);
+        }
+        y += step_y;
+    }
+    if count == 0 {
+        240.0
+    } else {
+        (sum / count as f64) as f32
+    }
+}
+
+#[inline]
+fn composite_over_bgra(dst: &mut [u8], src_bgr: [f32; 3], src_alpha: f32) {
+    let a = src_alpha.clamp(0.0, 1.0);
+    if a <= 1e-4 {
+        return;
+    }
+    if a >= 0.9999 {
+        dst[0] = src_bgr[0].round().clamp(0.0, 255.0) as u8;
+        dst[1] = src_bgr[1].round().clamp(0.0, 255.0) as u8;
+        dst[2] = src_bgr[2].round().clamp(0.0, 255.0) as u8;
+        dst[3] = 255;
+        return;
+    }
+    let da = dst[3] as f32 / 255.0;
+    let out_a = a + da * (1.0 - a);
+    if out_a <= 1e-5 {
+        return;
+    }
+    let k_src = a / out_a;
+    let k_dst = (da * (1.0 - a)) / out_a;
+    for c in 0..3 {
+        dst[c] = (src_bgr[c] * k_src + dst[c] as f32 * k_dst)
+            .round()
+            .clamp(0.0, 255.0) as u8;
+    }
+    dst[3] = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
+}
+
+/// 将单通道轮廓掩膜平移下坠并经 3-Pass Box Blur 扩散后，按 Source-Over 合成至透明 BGRA 画布。
+fn blend_mask_drop_shadow(
+    canvas: &mut ImageBuf,
+    shape_mask: &ImageBuf,
+    radius_px: f32,
+    offset_y: i32,
+    opacity: f32,
+    shadow_bgr: [u8; 3],
+) {
+    if radius_px <= 0.5 || opacity <= 0.001 {
+        return;
+    }
+    let cw = canvas.width();
+    let ch = canvas.height();
+    let Some(mut shifted) = ImageBuf::new_zeroed(cw, ch, PixelFormat::Gray8) else {
+        return;
+    };
+    for y in 0..ch {
+        let sy = y as i32 - offset_y;
+        if sy < 0 || sy >= ch as i32 {
+            continue;
+        }
+        shifted
+            .row_mut(y)
+            .copy_from_slice(&shape_mask.row(sy as u32)[..cw as usize]);
+    }
+    let sigma = (radius_px * 0.56).clamp(1.0, 32.0);
+    let blurred = box_blur_3pass(&shifted, sigma);
+    let clamped_op = opacity.clamp(0.0, 1.0);
+    let sbgr_f = [shadow_bgr[0] as f32, shadow_bgr[1] as f32, shadow_bgr[2] as f32];
+    for y in 0..ch {
+        let mrow = blurred.row(y);
+        let drow = canvas.row_mut(y);
+        for (x, &mv) in mrow.iter().enumerate().take(cw as usize) {
+            if mv == 0 {
+                continue;
+            }
+            let sa = (mv as f32 / 255.0) * clamped_op;
+            composite_over_bgra(&mut drow[x * 4..x * 4 + 4], sbgr_f, sa);
+        }
+    }
+}
+
+fn build_rounded_rect_mask(
+    cw: u32,
+    ch: u32,
+    rect_x: i32,
+    rect_y: i32,
+    rect_w: u32,
+    rect_h: u32,
+    radius: f32,
+) -> Option<ImageBuf> {
+    let mut mask = ImageBuf::new_zeroed(cw, ch, PixelFormat::Gray8)?;
+    let rw = rect_w as f32;
+    let rh = rect_h as f32;
+    for ly in 0..rect_h {
+        let gy = rect_y + ly as i32;
+        if gy < 0 || gy >= ch as i32 {
+            continue;
+        }
+        let row = mask.row_mut(gy as u32);
+        for lx in 0..rect_w {
+            let gx = rect_x + lx as i32;
+            if gx < 0 || gx >= cw as i32 {
+                continue;
+            }
+            let cov = rounded_rect_coverage(lx as f32, ly as f32, rw, rh, radius);
+            row[gx as usize] = (cov * 255.0).round().clamp(0.0, 255.0) as u8;
+        }
+    }
+    Some(mask)
+}
+
 /// 美化外壳主渲染器。
 pub struct BeautyShell;
 
@@ -340,18 +590,19 @@ impl BeautyShell {
         let (inner_r, outer_r) = resolve_concentric_radii(opt.corner_radius, pad, sw, sh);
         let out_w = sw + pad * 2;
         let out_h = sh + pad * 2;
+        let is_thin_line = (1..=BEAUTY_THIN_LINE_PADDING_MAX).contains(&(pad as i32));
 
-        // 1. 生成三色斜向渐变背景衬底
+        // 1. 低饱和三色渐变底板 + 左上环境漫射光 (Mesh Bloom)
         let pal = resolve_beauty_palette_rgb(opt.bg_type);
         let mut canvas = ImageBuf::new_zeroed(out_w, out_h, PixelFormat::Bgra8Straight)?;
-        let denom_w = (out_w.saturating_sub(1)).max(1) as f32;
-        let denom_h = (out_h.saturating_sub(1)).max(1) as f32;
+        let inv_w = 1.0 / (out_w.max(1) as f32);
+        let inv_h = 1.0 / (out_h.max(1) as f32);
         for y in 0..out_h {
-            let ty = y as f32 / denom_h;
+            let fy = y as f32 * inv_h;
             let row = canvas.row_mut(y);
             for x in 0..out_w {
-                let tx = x as f32 / denom_w;
-                let t = (tx * 0.62 + ty * 0.38).clamp(0.0, 1.0);
+                let fx = x as f32 * inv_w;
+                let t = (fx * 0.58 + fy * 0.42).clamp(0.0, 1.0);
                 let rgb = if t < 0.5 {
                     let k = t * 2.0;
                     [
@@ -367,39 +618,97 @@ impl BeautyShell {
                         pal.c2[2] as f32 * (1.0 - k) + pal.c3[2] as f32 * k,
                     ]
                 };
+                let dist_sq = (fx - 0.18).powi(2) + (fy - 0.15).powi(2);
+                let bloom = (1.0 - dist_sq * 2.2).max(0.0) * pal.bloom_strength;
                 let o = (x as usize) * 4;
-                row[o] = rgb[2].round().clamp(0.0, 255.0) as u8;
-                row[o + 1] = rgb[1].round().clamp(0.0, 255.0) as u8;
-                row[o + 2] = rgb[0].round().clamp(0.0, 255.0) as u8;
+                row[o] = (rgb[2] + bloom).round().clamp(0.0, 255.0) as u8;
+                row[o + 1] = (rgb[1] + bloom).round().clamp(0.0, 255.0) as u8;
+                row[o + 2] = (rgb[0] + bloom).round().clamp(0.0, 255.0) as u8;
                 row[o + 3] = 255;
             }
         }
 
-        // 2. 生成柔和阴影蒙版并经 3-Pass Box Blur 扩散后叠加到底图
-        if pad > 0 && opt.shadow_opacity > 0.01 && opt.shadow_radius > 0.5 {
-            let shadow_scale = if (pad as i32) <= BEAUTY_THIN_LINE_PADDING_MAX {
-                0.35
-            } else {
-                1.0
-            };
-            let sigma = (opt.shadow_radius * 0.42 * shadow_scale).clamp(1.5, 24.0);
-            let off_y = (opt.shadow_offset_y as f32 * shadow_scale).round() as i32;
-            let opacity = (opt.shadow_opacity * shadow_scale).clamp(0.0, 0.85);
-            Self::composite_soft_shadow(
-                &mut canvas,
-                pad as i32,
-                pad as i32 + off_y,
-                sw,
-                sh,
-                inner_r,
-                sigma,
-                opacity,
-            );
+        // 2. 双层高斯弥散投影（细线留白 1..=8px 严格禁大扩散黑影防染脏彩色细线）
+        if !is_thin_line && pad > 0 && opt.shadow_radius > 0.5 && opt.shadow_opacity > 0.01 {
+            let pad_scale = (pad as f32 / 36.0).clamp(0.42, 1.0);
+            if let Some(mask) =
+                build_rounded_rect_mask(out_w, out_h, pad as i32, pad as i32, sw, sh, inner_r)
+            {
+                let base_op = opt.shadow_opacity.clamp(0.0, 0.85);
+                // Layer 1: Ambient 空气感弥散影
+                let r1 = opt.shadow_radius * pad_scale * 1.38;
+                let oy1 = ((opt.shadow_offset_y as f32 * pad_scale * 1.10).round() as i32)
+                    .clamp(-(pad as i32), pad as i32);
+                blend_mask_drop_shadow(&mut canvas, &mask, r1, oy1, base_op * 0.56, [24, 15, 10]);
+                // Layer 2: Key 贴底接触影
+                let r2 = opt.shadow_radius * pad_scale * 0.40;
+                let oy2 = ((opt.shadow_offset_y as f32 * pad_scale * 0.35).round() as i32)
+                    .clamp(-(pad as i32), pad as i32);
+                blend_mask_drop_shadow(&mut canvas, &mask, r2, oy2, base_op * 0.44, [24, 15, 10]);
+            }
         }
 
-        // 3. 将圆角裁切后的原图合成至中心
-        let rounded_src = apply_rounded_corners(src, inner_r);
-        alpha_blit(&mut canvas, &rounded_src, pad as i32, pad as i32);
+        // 3. 亚像素 SDF 圆角合成 + 顶部受光 1px 微晶玻璃内高光（细线模式外沿叠加 0.11 极微接触暗边）
+        let wf = sw as f32;
+        let hf = sh as f32;
+        let pad_i = pad as i32;
+        let scan_min_y = if is_thin_line { (-pad_i).max(-1) } else { 0 };
+        let scan_max_y = if is_thin_line {
+            (sh as i32 + pad_i).min(sh as i32 + 1)
+        } else {
+            sh as i32
+        };
+        let scan_min_x = if is_thin_line { (-pad_i).max(-1) } else { 0 };
+        let scan_max_x = if is_thin_line {
+            (sw as i32 + pad_i).min(sw as i32 + 1)
+        } else {
+            sw as i32
+        };
+
+        for y in scan_min_y..scan_max_y {
+            let py = y as f32 + 0.5;
+            let src_y = y.clamp(0, sh as i32 - 1) as u32;
+            let srow = src.row(src_y);
+            let drow = canvas.row_mut((pad_i + y) as u32);
+            for x in scan_min_x..scan_max_x {
+                let px = x as f32 + 0.5;
+                let dist = rounded_rect_sdf(px, py, wf, hf, inner_r);
+                let doff = ((pad_i + x) as usize) * 4;
+                if dist <= -1.6 && x >= 0 && x < sw as i32 && y >= 0 && y < sh as i32 {
+                    let so = (x as usize) * 4;
+                    drow[doff..doff + 4].copy_from_slice(&[srow[so], srow[so + 1], srow[so + 2], 255]);
+                } else if dist < 1.2 {
+                    if is_thin_line && dist > 0.0 && dist < 1.15 {
+                        let rim_a = (1.0 - (dist - 0.45).abs() * 1.4).max(0.0) * 0.11;
+                        let inv_r = 1.0 - rim_a;
+                        for c in 0..3 {
+                            drow[doff + c] = (drow[doff + c] as f32 * inv_r).round() as u8;
+                        }
+                    }
+                    let cov = (0.5 - dist).clamp(0.0, 1.0);
+                    if cov > 0.0 {
+                        let so = (x.clamp(0, sw as i32 - 1) as usize) * 4;
+                        let mut fg = [srow[so] as f32, srow[so + 1] as f32, srow[so + 2] as f32];
+                        if pad > 0 && dist > -1.5 && dist < -0.1 {
+                            let ring_f = (1.0 - (dist + 0.8).abs() * 1.4).max(0.0);
+                            let top_light = (1.0 - (py / hf.max(1.0)) * if is_thin_line { 0.55 } else { 0.60 })
+                                .clamp(if is_thin_line { 0.45 } else { 0.40 }, 1.0);
+                            let spec_a = ring_f * if is_thin_line { 0.24 } else { 0.30 } * top_light;
+                            for ch in &mut fg {
+                                *ch = *ch * (1.0 - spec_a) + 255.0 * spec_a;
+                            }
+                        }
+                        let inv_c = 1.0 - cov;
+                        for c in 0..3 {
+                            drow[doff + c] = (fg[c] * cov + drow[doff + c] as f32 * inv_c)
+                                .round()
+                                .clamp(0.0, 255.0) as u8;
+                        }
+                        drow[doff + 3] = 255;
+                    }
+                }
+            }
+        }
 
         // 4. 外框同心圆角裁切
         if outer_r > 0.5 {
@@ -415,55 +724,96 @@ impl BeautyShell {
         let card_w = sw;
         let card_h = sh + title_h;
 
-        // 判断顶栏亮暗主题
+        // 采样顶边 6px 均值 BGR，Auto 模式下融合 15% 边缘色温
+        let (edge_bgr, sampled_dark) = sample_top_edge_bgr_and_dark(src);
         let dark_bar = match opt.mac_theme {
             BeautyMacTheme::Dark => true,
             BeautyMacTheme::Light => false,
-            BeautyMacTheme::Auto => {
-                let row0 = src.row(0);
-                let mut luma_sum = 0u64;
-                for x in 0..(sw as usize) {
-                    let o = x * 4;
-                    luma_sum += rgb_to_luma_u8(row0[o + 2], row0[o + 1], row0[o]) as u64;
-                }
-                (luma_sum / (sw as u64).max(1)) < 128
-            }
+            BeautyMacTheme::Auto => sampled_dark,
         };
-
-        let bar_bg = if dark_bar {
-            [48u8, 43, 39, 255]
+        let mut top_bgr = if dark_bar {
+            [55.0f32, 50.0, 47.0]
         } else {
-            [244u8, 241, 238, 255]
+            [248.0f32, 246.0, 245.0]
         };
-
-        let mut card = ImageBuf::new_zeroed(card_w, card_h, PixelFormat::Bgra8Straight)?;
-        for y in 0..title_h {
-            let row = card.row_mut(y);
-            for px in row.as_chunks_mut::<4>().0 {
-                px.copy_from_slice(&bar_bg);
+        let mut bot_bgr = if dark_bar {
+            [43.0f32, 39.0, 36.0]
+        } else {
+            [238.0f32, 235.0, 233.0]
+        };
+        if opt.mac_theme == BeautyMacTheme::Auto {
+            for c in 0..3 {
+                top_bgr[c] = top_bgr[c] * 0.85 + edge_bgr[c] * 0.15;
+                bot_bgr[c] = bot_bgr[c] * 0.85 + edge_bgr[c] * 0.15;
             }
         }
-        // 绘制红/黄/绿三枚窗口控制圆点
-        let dots = [
-            (16.0f32, [92u8, 95, 255]),  // #FF5F5C
-            (36.0f32, [46u8, 189, 255]), // #FFBD2E
-            (56.0f32, [68u8, 201, 40]),  // #28C944
-        ];
-        let cy = (title_h as f32) * 0.5;
-        let r = 6.0f32;
-        for (cx, bgr) in dots {
-            if cx + r >= card_w as f32 {
-                break;
+
+        let mut card = ImageBuf::new_zeroed(card_w, card_h, PixelFormat::Bgra8Straight)?;
+        let denom = (title_h.saturating_sub(1)).max(1) as f32;
+        for y in 0..title_h {
+            let t = y as f32 / denom;
+            let px = [
+                (top_bgr[0] * (1.0 - t) + bot_bgr[0] * t).round().clamp(0.0, 255.0) as u8,
+                (top_bgr[1] * (1.0 - t) + bot_bgr[1] * t).round().clamp(0.0, 255.0) as u8,
+                (top_bgr[2] * (1.0 - t) + bot_bgr[2] * t).round().clamp(0.0, 255.0) as u8,
+                255,
+            ];
+            let row = card.row_mut(y);
+            for chunk in row.as_chunks_mut::<4>().0 {
+                chunk.copy_from_slice(&px);
             }
-            for y in 0..title_h {
-                let row = card.row_mut(y);
-                for x in ((cx - r - 1.0).max(0.0) as u32)..((cx + r + 2.0).min(card_w as f32) as u32) {
-                    let d = ((x as f32 + 0.5 - cx).hypot(y as f32 + 0.5 - cy) - r).clamp(-1.0, 1.0);
-                    let cov = (0.5 - d).clamp(0.0, 1.0);
-                    if cov > 0.0 {
+        }
+
+        // 标题栏底部 1px 细腻融合分隔线
+        if title_h >= 2 {
+            let div_row = card.row_mut(title_h - 1);
+            let div_col = if dark_bar { 255.0f32 } else { 0.0f32 };
+            let div_a = if dark_bar { 0.08f32 } else { 0.09f32 };
+            for x in 0..(card_w as usize) {
+                let o = x * 4;
+                for c in 0..3 {
+                    div_row[o + c] = (div_row[o + c] as f32 * (1.0 - div_a) + div_col * div_a)
+                        .round()
+                        .clamp(0.0, 255.0) as u8;
+                }
+            }
+        }
+
+        // 红 / 黄 / 绿 macOS 亚像素抗锯齿交通灯（带 1px 细描边环 + 窄图紧凑模式）
+        if card_w >= 44 {
+            let cy = title_h as f32 * 0.5;
+            let compact = card_w < 76;
+            let dot_r = if compact { 4.2f32 } else { 5.6f32 };
+            let start_x = if compact { 11.0f32 } else { 16.0f32 };
+            let gap_x = if compact { 13.0f32 } else { 19.0f32 };
+            let dots: [([f32; 3], [f32; 3]); 3] = [
+                ([86.0, 95.0, 255.0], [62.0, 68.0, 224.0]),
+                ([46.0, 189.0, 255.0], [35.0, 161.0, 222.0]),
+                ([63.0, 201.0, 39.0], [41.0, 171.0, 26.0]),
+            ];
+            for (i, (fill_bgr, stroke_bgr)) in dots.into_iter().enumerate() {
+                let cx = start_x + gap_x * i as f32;
+                if cx + dot_r + 2.0 > card_w as f32 {
+                    continue;
+                }
+                let x0 = (cx - dot_r - 2.0).floor().max(0.0) as u32;
+                let x1 = (cx + dot_r + 2.0).ceil().min((card_w - 1) as f32) as u32;
+                let y0 = (cy - dot_r - 2.0).floor().max(0.0) as u32;
+                let y1 = (cy + dot_r + 2.0).ceil().min((title_h - 1) as f32) as u32;
+                for y in y0..=y1 {
+                    let row = card.row_mut(y);
+                    for x in x0..=x1 {
+                        let dist = ((x as f32 + 0.5) - cx).hypot((y as f32 + 0.5) - cy);
+                        let cov = (dot_r + 0.5 - dist).clamp(0.0, 1.0);
+                        if cov <= 0.0 {
+                            continue;
+                        }
+                        let bmix = ((dist - (dot_r - 1.15)) / 1.15).clamp(0.0, 1.0);
                         let o = (x as usize) * 4;
+                        let inv_c = 1.0 - cov;
                         for c in 0..3 {
-                            row[o + c] = (bgr[c] as f32 * cov + row[o + c] as f32 * (1.0 - cov))
+                            let dc = fill_bgr[c] * (1.0 - bmix) + stroke_bgr[c] * bmix;
+                            row[o + c] = (dc * cov + row[o + c] as f32 * inv_c)
                                 .round()
                                 .clamp(0.0, 255.0) as u8;
                         }
@@ -471,56 +821,170 @@ impl BeautyShell {
                 }
             }
         }
-        alpha_blit(&mut card, src, 0, title_h as i32);
-        let rounded_card = apply_rounded_corners(&card, opt.corner_radius.max(10.0));
 
-        let mx = BEAUTY_MAC_SHADOW_MARGIN_X as u32;
-        let mt = BEAUTY_MAC_SHADOW_MARGIN_TOP as u32;
-        let mb = BEAUTY_MAC_SHADOW_MARGIN_BOTTOM as u32;
-        let mut out = ImageBuf::new_zeroed(card_w + mx * 2, card_h + mt + mb, PixelFormat::Bgra8Straight)?;
-        Self::composite_soft_shadow(
-            &mut out,
-            mx as i32,
-            mt as i32 + 6,
-            card_w,
-            card_h,
-            opt.corner_radius.max(10.0),
-            9.0,
-            opt.shadow_opacity.clamp(0.15, 0.55),
-        );
-        alpha_blit(&mut out, &rounded_card, mx as i32, mt as i32);
+        // 拷贝原图到顶栏下方
+        for y in 0..sh {
+            card.row_mut(title_h + y)
+                .copy_from_slice(&src.row(y)[..(sw as usize) * 4]);
+        }
+
+        // 100% 尊重用户任意圆角（含 0px / 8px，彻底移除 `.max(10.0)` 锁死！）
+        let wf = card_w as f32;
+        let hf = card_h as f32;
+        let rf = opt.corner_radius.clamp(0.0, wf.min(hf) * 0.5);
+        let (mx, mt, mb) = resolve_macos_shadow_margins(card_w, card_h);
+        let out_w = card_w + mx * 2;
+        let out_h = card_h + mt + mb;
+        let mut out = ImageBuf::new_zeroed(out_w, out_h, PixelFormat::Bgra8Straight)?;
+
+        // 1. 透明通道双层柔和悬浮投影 (Ambient + Key)
+        if opt.shadow_radius > 0.5 && opt.shadow_opacity > 0.01
+            && let Some(mask) =
+                build_rounded_rect_mask(out_w, out_h, mx as i32, mt as i32, card_w, card_h, rf)
+        {
+            let base_op = opt.shadow_opacity.clamp(0.0, 0.85);
+            blend_mask_drop_shadow(
+                &mut out,
+                &mask,
+                (mx as f32 * 0.85).min(18.0),
+                (mb as i32 / 2).min(10),
+                base_op * 0.62,
+                [18, 12, 8],
+            );
+            blend_mask_drop_shadow(
+                &mut out,
+                &mask,
+                (mx as f32 * 0.35).min(7.0),
+                (mb as i32 / 5).min(3),
+                base_op * 0.48,
+                [18, 12, 8],
+            );
+        }
+
+        // 2. 亚像素 SDF 窗口圆角合成 + 1px 外沿柔和暗环 + 1px 内沿微晶高光倒角
+        let spec_peak = if dark_bar { 0.22f32 } else { 0.42f32 };
+        let rim_col = [24.0f32, 20.0, 16.0];
+        for y in 0..card_h {
+            let srow = card.row(y);
+            let drow = out.row_mut(mt + y);
+            let py = y as f32 + 0.5;
+            for x in 0..card_w {
+                let px = x as f32 + 0.5;
+                let dist = rounded_rect_sdf(px, py, wf, hf, rf);
+                let doff = ((mx + x) as usize) * 4;
+                let so = (x as usize) * 4;
+                if dist <= -1.6 {
+                    drow[doff..doff + 4].copy_from_slice(&[srow[so], srow[so + 1], srow[so + 2], 255]);
+                } else if dist < 1.2 {
+                    if dist > -0.35 && dist < 0.85 {
+                        let rim_a = (1.0 - (dist - 0.25).abs() * 1.65).max(0.0) * 0.22;
+                        composite_over_bgra(&mut drow[doff..doff + 4], rim_col, rim_a);
+                    }
+                    let cov = (0.5 - dist).clamp(0.0, 1.0);
+                    if cov > 0.0 {
+                        let mut fg = [srow[so] as f32, srow[so + 1] as f32, srow[so + 2] as f32];
+                        if dist > -1.6 && dist < -0.1 {
+                            let ring_f = (1.0 - (dist + 0.8).abs() * 1.35).max(0.0);
+                            let top_light = (1.0 - (py / hf.max(1.0)) * 0.55).clamp(0.45, 1.0);
+                            let spec_a = ring_f * spec_peak * top_light;
+                            for ch in &mut fg {
+                                *ch = *ch * (1.0 - spec_a) + 255.0 * spec_a;
+                            }
+                        }
+                        composite_over_bgra(&mut drow[doff..doff + 4], fg, cov);
+                    }
+                }
+            }
+        }
         Some(out)
     }
 
     fn render_minimal_frame(src: &ImageBuf, opt: &BeautyShellOptions) -> Option<ImageBuf> {
         let sw = src.width();
         let sh = src.height();
-        let (mx, mt, mb) = if opt.minimal_frame_show_shadow {
-            (14u32, 10u32, 18u32)
-        } else {
-            (2u32, 2u32, 2u32)
-        };
-        let mut out = ImageBuf::new_zeroed(sw + mx * 2, sh + mt + mb, PixelFormat::Bgra8Straight)?;
-        if opt.minimal_frame_show_shadow {
-            Self::composite_soft_shadow(&mut out, mx as i32, mt as i32 + 4, sw, sh, opt.corner_radius, 6.5, 0.24);
-        }
-        let rounded = apply_rounded_corners(src, opt.corner_radius);
-        alpha_blit(&mut out, &rounded, mx as i32, mt as i32);
+        let (mx, mt, mb) = resolve_minimal_frame_margins(sw, sh, opt.minimal_frame_show_shadow);
+        let out_w = sw + mx * 2;
+        let out_h = sh + mt + mb;
+        let mut out = ImageBuf::new_zeroed(out_w, out_h, PixelFormat::Bgra8Straight)?;
 
-        if opt.minimal_frame_border {
-            // 叠加 1px 冷灰防粘连发丝描边 (#94A3B8 约 45% 不透明度)
-            let border = [184u8, 163, 148, 128];
-            let x0 = mx;
-            let y0 = mt;
-            let x1 = mx + sw - 1;
-            let y1 = mt + sh - 1;
-            for x in x0..=x1 {
-                blend_pixel(&mut out, x, y0, border);
-                blend_pixel(&mut out, x, y1, border);
-            }
-            for y in (y0 + 1)..y1 {
-                blend_pixel(&mut out, x0, y, border);
-                blend_pixel(&mut out, x1, y, border);
+        let wf = sw as f32;
+        let hf = sh as f32;
+        let rf = opt.corner_radius.clamp(0.0, wf.min(hf) * 0.5);
+
+        // 1. 柔和克制双层透明悬浮投影 (Ambient + Key)
+        if opt.minimal_frame_show_shadow && opt.shadow_radius > 0.5 && opt.shadow_opacity > 0.01
+            && let Some(mask) =
+                build_rounded_rect_mask(out_w, out_h, mx as i32, mt as i32, sw, sh, rf)
+        {
+            let base_op = opt.shadow_opacity.clamp(0.0, 0.85);
+            blend_mask_drop_shadow(
+                &mut out,
+                &mask,
+                (mx as f32 * 0.78).min(13.0),
+                (mb as i32 / 2).min(7),
+                base_op * 0.36,
+                [26, 17, 11],
+            );
+            blend_mask_drop_shadow(
+                &mut out,
+                &mask,
+                (mx as f32 * 0.30).min(4.5),
+                (mb as i32 / 6).min(2),
+                base_op * 0.28,
+                [26, 17, 11],
+            );
+        }
+
+        // 2. 亚像素 SDF 圆角裁切 + 亮暗自适应 1px 圆角轮廓发丝描边（彻底告别直角外框穿帮！）
+        let edge_luma = sample_perimeter_luma(src);
+        let is_light = edge_luma >= 145.0;
+        let outer_rim_bgr = [42.0f32, 23.0, 15.0];
+        let outer_rim_peak = if is_light { 0.18f32 } else { 0.24f32 };
+        let inner_spec_peak = if is_light { 0.0f32 } else { 0.22f32 };
+
+        let mx_i = mx as i32;
+        let mt_i = mt as i32;
+        let scan_min_y = (-mt_i).max(-2);
+        let scan_max_y = (sh as i32 + mb as i32).min(sh as i32 + 2);
+        let scan_min_x = (-mx_i).max(-2);
+        let scan_max_x = (sw as i32 + mx_i).min(sw as i32 + 2);
+
+        for y in scan_min_y..scan_max_y {
+            let py = y as f32 + 0.5;
+            let src_y = y.clamp(0, sh as i32 - 1) as u32;
+            let srow = src.row(src_y);
+            let drow = out.row_mut((mt_i + y) as u32);
+            for x in scan_min_x..scan_max_x {
+                let px = x as f32 + 0.5;
+                let dist = rounded_rect_sdf(px, py, wf, hf, rf);
+                let doff = ((mx_i + x) as usize) * 4;
+                if dist <= -1.6 && x >= 0 && x < sw as i32 && y >= 0 && y < sh as i32 {
+                    let so = (x as usize) * 4;
+                    drow[doff..doff + 4].copy_from_slice(&[srow[so], srow[so + 1], srow[so + 2], 255]);
+                    continue;
+                }
+                if dist >= 1.35 {
+                    continue;
+                }
+                if opt.minimal_frame_border && dist > -0.35 && dist < 1.25 {
+                    let rim_f = (1.0 - (dist - 0.45).abs() * 1.25).max(0.0);
+                    composite_over_bgra(&mut drow[doff..doff + 4], outer_rim_bgr, rim_f * outer_rim_peak);
+                }
+                let cov = (0.5 - dist).clamp(0.0, 1.0);
+                if cov > 0.0 {
+                    let so = (x.clamp(0, sw as i32 - 1) as usize) * 4;
+                    let mut fg = [srow[so] as f32, srow[so + 1] as f32, srow[so + 2] as f32];
+                    if opt.minimal_frame_border && inner_spec_peak > 0.0 && dist > -1.55 && dist < -0.1
+                    {
+                        let ring_f = (1.0 - (dist + 0.8).abs() * 1.35).max(0.0);
+                        let top_light = (1.0 - (py / hf.max(1.0)) * 0.50).clamp(0.50, 1.0);
+                        let spec_a = ring_f * inner_spec_peak * top_light;
+                        for ch in &mut fg {
+                            *ch = *ch * (1.0 - spec_a) + 255.0 * spec_a;
+                        }
+                    }
+                    composite_over_bgra(&mut drow[doff..doff + 4], fg, cov);
+                }
             }
         }
         Some(out)
@@ -529,178 +993,206 @@ impl BeautyShell {
     fn render_torn_edge(src: &ImageBuf, opt: &BeautyShellOptions) -> Option<ImageBuf> {
         let sw = src.width();
         let sh = src.height();
-        let mask = normalize_beauty_torn_edges_mask(opt.torn_edges_mask);
-        let short_side = sw.min(sh).max(1) as f32;
-        let amp = (short_side * 0.048).clamp(4.0, 6.6);
-        let pitch = (amp * 2.0).clamp(9.0, 13.0);
+        let spec = resolve_torn_edge_spec(sw, sh, opt.torn_edges_mask);
+        let out_w = sw + spec.margin_left + spec.margin_right;
+        let out_h = sh + spec.margin_top + spec.margin_bottom;
+        let mut out = ImageBuf::new_zeroed(out_w, out_h, PixelFormat::Bgra8Straight)?;
 
-        let mut cut = src.clone();
-        for y in 0..sh {
-            let row = cut.row_mut(y);
-            let left_cut = if (mask & BEAUTY_TORN_LEFT) != 0 {
-                evaluate_beauty_torn_depth(y as f32, sh as f32, amp, pitch, 0x31u32)
-            } else {
-                0.0
-            };
-            let right_cut = if (mask & BEAUTY_TORN_RIGHT) != 0 {
-                evaluate_beauty_torn_depth(y as f32, sh as f32, amp, pitch, 0x47u32)
-            } else {
-                0.0
-            };
-            for x in 0..sw {
-                let top_cut = if (mask & BEAUTY_TORN_TOP) != 0 {
-                    evaluate_beauty_torn_depth(x as f32, sw as f32, amp, pitch, 0x11u32)
-                } else {
-                    0.0
-                };
-                let bottom_cut = if (mask & BEAUTY_TORN_BOTTOM) != 0 {
-                    evaluate_beauty_torn_depth(x as f32, sw as f32, amp, pitch, 0x23u32)
-                } else {
-                    0.0
-                };
-                let xf = x as f32 + 0.5;
-                let yf = y as f32 + 0.5;
-                let dist = (xf - left_cut)
-                    .min((sw as f32 - right_cut) - xf)
-                    .min(yf - top_cut)
-                    .min((sh as f32 - bottom_cut) - yf);
-                let cov = (dist + 0.5).clamp(0.0, 1.0);
-                if cov < 0.999 {
-                    let o = (x as usize) * 4;
-                    row[o + 3] = ((row[o + 3] as f32) * cov).round().clamp(0.0, 255.0) as u8;
+        let wf = sw as f32;
+        let hf = sh as f32;
+        let torn_t = (spec.mask & BEAUTY_TORN_TOP) != 0;
+        let torn_b = (spec.mask & BEAUTY_TORN_BOTTOM) != 0;
+        let torn_l = (spec.mask & BEAUTY_TORN_LEFT) != 0;
+        let torn_r = (spec.mask & BEAUTY_TORN_RIGHT) != 0;
+
+        // 1. 预计算四边撕裂深度与欧氏梯度法向缩放因子 inv_norm（保证斜齿等宽亚像素抗锯齿）
+        let pad_x = sw as usize + 4;
+        let pad_y = sh as usize + 4;
+        let mut top_cut = vec![0.0f32; pad_x];
+        let mut bot_cut = vec![0.0f32; pad_x];
+        let mut top_inv = vec![1.0f32; pad_x];
+        let mut bot_inv = vec![1.0f32; pad_x];
+        let mut left_cut = vec![0.0f32; pad_y];
+        let mut right_cut = vec![0.0f32; pad_y];
+        let mut left_inv = vec![1.0f32; pad_y];
+        let mut right_inv = vec![1.0f32; pad_y];
+
+        let fill_edge = |cut: &mut [f32], inv: &mut [f32], len_f: f32, seed: u32| {
+            for (i, c) in cut.iter_mut().enumerate() {
+                let pos = (i as i32 - 2) as f32 + 0.5;
+                *c = evaluate_beauty_torn_depth(pos, len_f, spec.amplitude, spec.pitch, seed);
+            }
+            let n = cut.len();
+            for i in 0..n {
+                let dl = cut[i.saturating_sub(1)];
+                let dr = cut[(i + 1).min(n - 1)];
+                inv[i] = 1.0 / 1.0f32.hypot((dr - dl) * 0.5);
+            }
+        };
+        if torn_t {
+            fill_edge(&mut top_cut, &mut top_inv, wf, 101);
+        }
+        if torn_b {
+            fill_edge(&mut bot_cut, &mut bot_inv, wf, 202);
+        }
+        if torn_l {
+            fill_edge(&mut left_cut, &mut left_inv, hf, 303);
+        }
+        if torn_r {
+            fill_edge(&mut right_cut, &mut right_inv, hf, 404);
+        }
+
+        // 未撕裂相邻直边保留圆角
+        let straight_r = opt.corner_radius.clamp(0.0, wf.min(hf) * 0.35);
+        let round_lt = !torn_t && !torn_l && straight_r > 0.5;
+        let round_rt = !torn_t && !torn_r && straight_r > 0.5;
+        let round_lb = !torn_b && !torn_l && straight_r > 0.5;
+        let round_rb = !torn_b && !torn_r && straight_r > 0.5;
+
+        // 2. 构建真实撕裂齿廓欧氏距离场 + 真实 Alpha 掩膜 shape_mask
+        let ml = spec.margin_left as i32;
+        let mt = spec.margin_top as i32;
+        let scan_min_y = (-mt).max(-2);
+        let scan_max_y = (sh as i32 + spec.margin_bottom as i32).min(sh as i32 + 2);
+        let scan_min_x = (-ml).max(-2);
+        let scan_max_x = (sw as i32 + spec.margin_right as i32).min(sw as i32 + 2);
+        let grid_w = (scan_max_x - scan_min_x).max(1) as usize;
+        let grid_h = (scan_max_y - scan_min_y).max(1) as usize;
+
+        let mut dist_grid = vec![10.0f32; grid_w * grid_h];
+        let mut torn_flag = vec![0u8; grid_w * grid_h];
+        let mut shape_mask = ImageBuf::new_zeroed(out_w, out_h, PixelFormat::Gray8)?;
+
+        for y in scan_min_y..scan_max_y {
+            let py = y as f32 + 0.5;
+            let yi = (y + 2).clamp(0, pad_y as i32 - 1) as usize;
+            let (lc, li, rc, ri) = (left_cut[yi], left_inv[yi], right_cut[yi], right_inv[yi]);
+            let mrow = shape_mask.row_mut((mt + y) as u32);
+            let rbase = ((y - scan_min_y) as usize) * grid_w;
+            for x in scan_min_x..scan_max_x {
+                let px = x as f32 + 0.5;
+                let xi = (x + 2).clamp(0, pad_x as i32 - 1) as usize;
+
+                let d_top = (top_cut[xi] - py) * top_inv[xi];
+                let d_bot = (py - (hf - bot_cut[xi])) * bot_inv[xi];
+                let d_left = (lc - px) * li;
+                let d_right = (px - (wf - rc)) * ri;
+
+                let mut d = d_top;
+                let mut near_torn = torn_t;
+                if d_bot > d {
+                    d = d_bot;
+                    near_torn = torn_b;
+                }
+                if d_left > d {
+                    d = d_left;
+                    near_torn = torn_l;
+                }
+                if d_right > d {
+                    d = d_right;
+                    near_torn = torn_r;
+                }
+
+                if round_lt && px < straight_r && py < straight_r {
+                    let cd = (straight_r - px).hypot(straight_r - py) - straight_r;
+                    if cd > d {
+                        d = cd;
+                        near_torn = false;
+                    }
+                }
+                if round_rt && px > wf - straight_r && py < straight_r {
+                    let cd = (px - (wf - straight_r)).hypot(straight_r - py) - straight_r;
+                    if cd > d {
+                        d = cd;
+                        near_torn = false;
+                    }
+                }
+                if round_lb && px < straight_r && py > hf - straight_r {
+                    let cd = (straight_r - px).hypot(py - (hf - straight_r)) - straight_r;
+                    if cd > d {
+                        d = cd;
+                        near_torn = false;
+                    }
+                }
+                if round_rb && px > wf - straight_r && py > hf - straight_r {
+                    let cd = (px - (wf - straight_r)).hypot(py - (hf - straight_r)) - straight_r;
+                    if cd > d {
+                        d = cd;
+                        near_torn = false;
+                    }
+                }
+
+                let cell = rbase + (x - scan_min_x) as usize;
+                dist_grid[cell] = d;
+                torn_flag[cell] = u8::from(near_torn);
+                let cov = (0.5 - d).clamp(0.0, 1.0);
+                if cov > 0.0 {
+                    mrow[(ml + x) as usize] = (cov * 255.0).round() as u8;
                 }
             }
         }
 
-        let (mx, mt, mb) = (12u32, 8u32, 16u32);
-        let mut out = ImageBuf::new_zeroed(sw + mx * 2, sh + mt + mb, PixelFormat::Bgra8Straight)?;
-        Self::composite_soft_shadow(&mut out, mx as i32, mt as i32 + 4, sw, sh, 0.0, 5.0, 0.25);
-        alpha_blit(&mut out, &cut, mx as i32, mt as i32);
+        // 3. 对真实撕裂齿廓 Alpha 掩膜投射双层柔和下坠阴影（彻底告别直角假黑影！）
+        if opt.shadow_radius > 0.5 && opt.shadow_opacity > 0.01 {
+            let base_op = opt.shadow_opacity.clamp(0.0, 0.85);
+            blend_mask_drop_shadow(
+                &mut out,
+                &shape_mask,
+                (spec.margin_left as f32 * 0.78).min(12.0),
+                (spec.margin_bottom as i32 / 2).min(7),
+                base_op * 0.46,
+                [24, 16, 11],
+            );
+            blend_mask_drop_shadow(
+                &mut out,
+                &shape_mask,
+                (spec.margin_left as f32 * 0.30).min(4.5),
+                (spec.margin_bottom as i32 / 5).min(2),
+                base_op * 0.34,
+                [24, 16, 11],
+            );
+        }
+
+        // 4. 亚像素撕裂裁切合成 + 1px 切口外暗边 + 纸张纤维截面微光
+        let cut_rim_bgr = [42.0f32, 23.0, 15.0];
+        for y in scan_min_y..scan_max_y {
+            let src_y = y.clamp(0, sh as i32 - 1) as u32;
+            let srow = src.row(src_y);
+            let drow = out.row_mut((mt + y) as u32);
+            let rbase = ((y - scan_min_y) as usize) * grid_w;
+            for x in scan_min_x..scan_max_x {
+                let cell = rbase + (x - scan_min_x) as usize;
+                let dist = dist_grid[cell];
+                let doff = ((ml + x) as usize) * 4;
+                if dist <= -1.6 && x >= 0 && x < sw as i32 && y >= 0 && y < sh as i32 {
+                    let so = (x as usize) * 4;
+                    drow[doff..doff + 4].copy_from_slice(&[srow[so], srow[so + 1], srow[so + 2], 255]);
+                    continue;
+                }
+                if dist >= 1.35 {
+                    continue;
+                }
+                let is_torn = torn_flag[cell] != 0;
+                if dist > -0.35 && dist < 1.25 {
+                    let rim_peak = if is_torn { 0.20f32 } else { 0.16f32 };
+                    let rim_f = (1.0 - (dist - 0.45).abs() * 1.25).max(0.0);
+                    composite_over_bgra(&mut drow[doff..doff + 4], cut_rim_bgr, rim_f * rim_peak);
+                }
+                let cov = (0.5 - dist).clamp(0.0, 1.0);
+                if cov > 0.0 {
+                    let so = (x.clamp(0, sw as i32 - 1) as usize) * 4;
+                    let mut fg = [srow[so] as f32, srow[so + 1] as f32, srow[so + 2] as f32];
+                    if is_torn && dist > -1.45 && dist < -0.05 {
+                        let fiber_f = (1.0 - (dist + 0.72).abs() * 1.45).max(0.0);
+                        let fiber_a = fiber_f * 0.34;
+                        fg[0] = fg[0] * (1.0 - fiber_a) + 250.0 * fiber_a;
+                        fg[1] = fg[1] * (1.0 - fiber_a) + 252.0 * fiber_a;
+                        fg[2] = fg[2] * (1.0 - fiber_a) + 255.0 * fiber_a;
+                    }
+                    composite_over_bgra(&mut drow[doff..doff + 4], fg, cov);
+                }
+            }
+        }
         Some(out)
     }
-
-    #[allow(clippy::too_many_arguments)]
-    fn composite_soft_shadow(
-        canvas: &mut ImageBuf,
-        rect_x: i32,
-        rect_y: i32,
-        rect_w: u32,
-        rect_h: u32,
-        radius: f32,
-        sigma: f32,
-        opacity: f32,
-    ) {
-        let cw = canvas.width();
-        let ch = canvas.height();
-        let Some(mut mask) = ImageBuf::new_zeroed(cw, ch, PixelFormat::Gray8) else {
-            return;
-        };
-        let rw = rect_w as f32;
-        let rh = rect_h as f32;
-        for ly in 0..rect_h {
-            let gy = rect_y + ly as i32;
-            if gy < 0 || gy >= ch as i32 {
-                continue;
-            }
-            let row = mask.row_mut(gy as u32);
-            for lx in 0..rect_w {
-                let gx = rect_x + lx as i32;
-                if gx < 0 || gx >= cw as i32 {
-                    continue;
-                }
-                let cov = rounded_rect_coverage(lx as f32, ly as f32, rw, rh, radius);
-                row[gx as usize] = (cov * 255.0).round().clamp(0.0, 255.0) as u8;
-            }
-        }
-        let blurred = box_blur_3pass(&mask, sigma);
-        for y in 0..ch {
-            let mrow = blurred.row(y);
-            let drow = canvas.row_mut(y);
-            for (x, &mv) in mrow.iter().enumerate().take(cw as usize) {
-                let sa = (mv as f32 / 255.0) * opacity;
-                if sa <= 1e-4 {
-                    continue;
-                }
-                let o = x * 4;
-                let da = drow[o + 3] as f32 / 255.0;
-                let out_a = sa + da * (1.0 - sa);
-                if out_a <= 1e-5 {
-                    continue;
-                }
-                let k_dst = (da * (1.0 - sa)) / out_a;
-                // 柔和深曜石投影色 RGB(15, 23, 42)
-                let k_src = sa / out_a;
-                drow[o] = (42.0 * k_src + drow[o] as f32 * k_dst).round().clamp(0.0, 255.0) as u8;
-                drow[o + 1] =
-                    (23.0 * k_src + drow[o + 1] as f32 * k_dst).round().clamp(0.0, 255.0) as u8;
-                drow[o + 2] =
-                    (15.0 * k_src + drow[o + 2] as f32 * k_dst).round().clamp(0.0, 255.0) as u8;
-                drow[o + 3] = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
-            }
-        }
-    }
-}
-
-fn alpha_blit(dst: &mut ImageBuf, src: &ImageBuf, left: i32, top: i32) {
-    let dw = dst.width() as i32;
-    let dh = dst.height() as i32;
-    for sy in 0..(src.height() as i32) {
-        let gy = top + sy;
-        if gy < 0 || gy >= dh {
-            continue;
-        }
-        let srow = src.row(sy as u32);
-        let drow = dst.row_mut(gy as u32);
-        for sx in 0..(src.width() as i32) {
-            let gx = left + sx;
-            if gx < 0 || gx >= dw {
-                continue;
-            }
-            let so = (sx as usize) * 4;
-            let sa = srow[so + 3] as f32 / 255.0;
-            if sa <= 1e-5 {
-                continue;
-            }
-            let doff = (gx as usize) * 4;
-            if srow[so + 3] == 255 {
-                drow[doff..doff + 4].copy_from_slice(&srow[so..so + 4]);
-            } else {
-                let da = drow[doff + 3] as f32 / 255.0;
-                let out_a = sa + da * (1.0 - sa);
-                if out_a <= 1e-5 {
-                    continue;
-                }
-                let k_src = sa / out_a;
-                let k_dst = (da * (1.0 - sa)) / out_a;
-                for c in 0..3 {
-                    drow[doff + c] = (srow[so + c] as f32 * k_src + drow[doff + c] as f32 * k_dst)
-                        .round()
-                        .clamp(0.0, 255.0) as u8;
-                }
-                drow[doff + 3] = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
-            }
-        }
-    }
-}
-
-fn blend_pixel(dst: &mut ImageBuf, x: u32, y: u32, bgra: [u8; 4]) {
-    if x >= dst.width() || y >= dst.height() {
-        return;
-    }
-    let sa = bgra[3] as f32 / 255.0;
-    let row = dst.row_mut(y);
-    let o = (x as usize) * 4;
-    let da = row[o + 3] as f32 / 255.0;
-    let out_a = sa + da * (1.0 - sa);
-    if out_a <= 1e-5 {
-        return;
-    }
-    let k_src = sa / out_a;
-    let k_dst = (da * (1.0 - sa)) / out_a;
-    for c in 0..3 {
-        row[o + c] = (bgra[c] as f32 * k_src + row[o + c] as f32 * k_dst)
-            .round()
-            .clamp(0.0, 255.0) as u8;
-    }
-    row[o + 3] = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
 }

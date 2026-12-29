@@ -12,10 +12,18 @@
 //!   原位文字替换 `TextReplaceEngine`、原位翻译排版防火墙与 `FeatureModule` RPC 注册。
 
 #[cfg(feature = "windows-pal")]
+pub mod arrows;
+#[cfg(feature = "windows-pal")]
 pub mod beauty_shell;
 pub mod constants;
 #[cfg(feature = "windows-pal")]
+pub mod curved_text;
+#[cfg(feature = "windows-pal")]
+pub mod eraser;
+#[cfg(feature = "windows-pal")]
 pub mod expand_canvas;
+#[cfg(feature = "windows-pal")]
+pub mod geometry;
 #[cfg(feature = "windows-pal")]
 pub mod hit_test;
 #[cfg(feature = "windows-pal")]
@@ -23,11 +31,17 @@ pub mod in_place_translate;
 #[cfg(feature = "windows-pal")]
 pub mod inpaint;
 #[cfg(feature = "windows-pal")]
+pub mod magnifier;
+#[cfg(feature = "windows-pal")]
 pub mod preferences;
+#[cfg(feature = "windows-pal")]
+pub mod preview_bridge;
 #[cfg(feature = "windows-pal")]
 pub mod rasterizer;
 #[cfg(feature = "windows-pal")]
 pub mod sidecar;
+#[cfg(feature = "windows-pal")]
+pub mod text_raster;
 #[cfg(feature = "windows-pal")]
 pub mod text_replace;
 pub mod toolbar_state;
@@ -40,13 +54,23 @@ pub mod watermark;
 pub use beauty_shell::{
     BEAUTY_TORN_ALL, BEAUTY_TORN_BOTTOM, BEAUTY_TORN_LEFT, BEAUTY_TORN_NONE, BEAUTY_TORN_RIGHT,
     BEAUTY_TORN_TOP, BeautyBackgroundType, BeautyMacTheme, BeautyPaletteSpec, BeautyShell,
-    BeautyShellOptions, BeautyShellStyle, apply_rounded_corners, evaluate_beauty_torn_depth,
-    normalize_beauty_torn_edges_mask, resolve_beauty_palette_rgb, resolve_concentric_radii,
-    resolve_effective_beauty_padding,
+    BeautyShellOptions, BeautyShellStyle, BeautyTornGeometrySpec, apply_rounded_corners,
+    evaluate_beauty_torn_depth, normalize_beauty_torn_edges_mask, resolve_beauty_palette_rgb,
+    resolve_concentric_radii, resolve_effective_beauty_padding, resolve_macos_shadow_margins,
+    resolve_minimal_frame_margins, resolve_torn_edge_spec, sample_perimeter_luma,
+    sample_top_edge_bgr_and_dark,
 };
 pub use constants::{
     BEAUTY_PADDING_AUTO, BEAUTY_PADDING_SLIDER_MAX, BEAUTY_PADDING_SLIDER_MIN,
 };
+#[cfg(feature = "windows-pal")]
+pub use curved_text::{
+    CurvedGlyphPlacement, CurvedPathLut, CurvedPathSample, build_curved_path_lut,
+    build_default_curved_text_points, compute_curved_text_bounds, layout_curved_glyphs,
+    resolve_curved_text_control_points, resolve_curved_text_points_i,
+};
+#[cfg(feature = "windows-pal")]
+pub use eraser::erase_elements_at_point;
 #[cfg(feature = "windows-pal")]
 pub use expand_canvas::{
     CheckerPalette, ExpandedCanvasPlacement, ExpandedCompositionOutput, ModelessInteractionFlags,
@@ -57,9 +81,19 @@ pub use expand_canvas::{
     resolve_checker_palette, should_relax_modeless_hit_region,
 };
 #[cfg(feature = "windows-pal")]
+pub use geometry::{
+    AdaptiveDashResult, CapTrimMetrics, DashBaseMetrics, build_ellipse_float_contour,
+    build_line_or_curve_path, build_rounded_rect_float_contour, compute_anchored_rotated_resize,
+    compute_base_dash_metrics, compute_cap_trim_metrics, compute_loupe_boundary_distance,
+    compute_smart_magnifier_callout_center, generate_catmull_rom_spline, local_to_world_2d,
+    needs_catmull_rom_smoothing, normalize_angle_deg, resolve_effective_line_caps, rotate_vec_2d,
+    solve_closed_smooth_adaptive_dash, solve_open_adaptive_dash, solve_phase_locked_wavy_polyline,
+    solve_rect_adaptive_dash, trim_polyline_ends, world_to_local_2d,
+};
+#[cfg(feature = "windows-pal")]
 pub use hit_test::{
     MarkupHitResult, apply_element_drag_handle, element_selection_box, hit_test_element,
-    hit_test_elements, is_endpoint_handle_tool,
+    hit_test_elements, hit_test_elements_with_selection, is_endpoint_handle_tool,
 };
 #[cfg(feature = "windows-pal")]
 pub use in_place_translate::{
@@ -79,7 +113,15 @@ pub use inpaint::{
     render_fast_pyramid_telea, validate_ai_inpaint_quality,
 };
 #[cfg(feature = "windows-pal")]
+pub use magnifier::{render_magnifier_element, sample_and_upscale_lanczos4_replicate};
+#[cfg(feature = "windows-pal")]
 pub use preferences::{MarkupPreferences, ToolFamilyProfile, ToolFillStyleProfile};
+#[cfg(feature = "windows-pal")]
+pub use preview_bridge::{
+    LineCapGeometry, MagnifierCalloutPlan, build_line_cap_geometry, build_magnifier_callout_plan,
+    build_torn_edge_contour_points, compute_effect_roi, crop_bgra_border_replicate, crop_bgra_roi,
+    hash_element_roi_key, paste_bgra_roi, resolve_arrow_outline_color,
+};
 #[cfg(feature = "windows-pal")]
 pub use rasterizer::{
     CubicRibbonArrowMesh, MarkupRasterizer, SweepFadeArrowMesh, TaperedArrowMesh,
@@ -94,6 +136,11 @@ pub use sidecar::{
     MarkupSidecarStore, ReannotateClipboardPolicy, RestoredSidecarPin, Sha256Hasher,
     SidecarDocument, SidecarSaveResult, SidecarStorageStats, compute_image_pixel_hash_hex,
     decode_png_bytes_to_bgra, encode_image_png_bytes, encode_image_png_default, sha256_hex,
+};
+#[cfg(feature = "windows-pal")]
+pub use text_raster::{
+    TextLayoutMetrics, TextRasterStyle, draw_centered_text_onto_canvas, draw_text_onto_canvas,
+    measure_char_advances, measure_text_layout, rasterize_text_alpha_tile,
 };
 #[cfg(feature = "windows-pal")]
 pub use text_replace::{
