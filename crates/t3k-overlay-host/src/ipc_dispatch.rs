@@ -6,14 +6,11 @@
 //! `dialog.*`, `translate.*`, `fileLocksmith.*`, `quicklook.*` (含 `quicklook.videoState` 双向 RPC),
 //! `window.*`, `windowManager.*` 与 `overlay.restoreLedger`。
 
-use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock, mpsc::{self, Receiver, Sender}};
 
 use serde_json::{Value, json};
-use t3k_capture_markup::MarkupSidecarStore;
 use t3k_capture_record::{RecordScopeMode, RecordState};
 use t3k_capture_scroll::CollageLayoutMode;
-use t3k_config::ConfigStore;
 use t3k_gesture::{HotZone, TrackPoint};
 use t3k_graphics::{ImageBuf, PixelFormat, RectI};
 use t3k_keycast::KeycastRect;
@@ -26,11 +23,12 @@ use tools3000_ipc_client::HostEnvelope;
 use crate::capture::collage_editor::{CollageEditorWindow, decode_image_file_wic};
 use crate::capture::live_window::screen_grab::enumerate_monitor_topology;
 use crate::capture::live_window::{
+    handle_ipc_edit_image_with_sidecar, handle_ipc_toolbar_config_changed,
     hide_capture_overlay_live, show_capture_overlay_live_for_role, switch_capture_to_recording_live,
 };
 use crate::capture::pin_windows::{
     arrange_all_pins, close_all_pins, close_pin_window, create_pin_from_shm_or_clipboard,
-    hide_all_pins, restore_pin_sidecar_for_f3, set_pin_note, set_pin_opacity, set_pin_zoom,
+    hide_all_pins, set_pin_note, set_pin_opacity, set_pin_zoom,
     show_group_bar, start_pin_ole_drag_via_worker, toggle_all_pins_visibility,
     toggle_pin_click_through, toggle_pin_lock, undo_close_last_pin,
 };
@@ -75,6 +73,7 @@ pub enum OverlayUiCommand {
     ShowCaptureOverlay { is_recording: bool, is_ocr: bool },
     CancelCaptureOverlay,
     CaptureSwitchToRecord,
+    CaptureToolbarConfigChanged { payload: Value },
     EditPinWithSidecar { payload: Value },
     PinCreateOrPaste { payload: Value },
     PinOleDrag { pin_id: u64, format: String },
@@ -425,6 +424,11 @@ pub fn dispatch_host_command(env: &HostEnvelope) {
         }
         ("capture", "editImageWithSidecar") | (_, "capture.editImageWithSidecar") => {
             push_ui_command(OverlayUiCommand::EditPinWithSidecar {
+                payload: payload.clone(),
+            });
+        }
+        ("capture", "toolbarConfigChanged") | (_, "capture.toolbarConfigChanged") => {
+            push_ui_command(OverlayUiCommand::CaptureToolbarConfigChanged {
                 payload: payload.clone(),
             });
         }
@@ -1382,40 +1386,11 @@ pub fn process_ui_command_on_main_thread(cmd: OverlayUiCommand) {
         OverlayUiCommand::CaptureSwitchToRecord => {
             let _ = switch_capture_to_recording_live();
         }
+        OverlayUiCommand::CaptureToolbarConfigChanged { payload } => {
+            handle_ipc_toolbar_config_changed(&payload);
+        }
         OverlayUiCommand::EditPinWithSidecar { payload } => {
-            if let Some(pin_id) = payload.get("pinId").and_then(|v| v.as_u64()) {
-                if let Some(dir) = payload.get("sidecarDir").and_then(|v| v.as_str()) {
-                    let store = MarkupSidecarStore::new(
-                        PathBuf::from(dir),
-                        std::sync::Arc::new(ConfigStore::new()),
-                    );
-                    let _ = restore_pin_sidecar_for_f3(&store, pin_id);
-                }
-                crate::capture::pin_windows::handle_pin_edit_shortcut(pin_id);
-            } else if payload
-                .get("imagePath")
-                .or_else(|| payload.get("path"))
-                .and_then(|v| v.as_str())
-                .is_some_and(|s| !s.trim().is_empty())
-            {
-                match create_pin_from_shm_or_clipboard(&payload) {
-                    Ok(pin_id) => {
-                        if let Some(dir) = payload.get("sidecarDir").and_then(|v| v.as_str()) {
-                            let store = MarkupSidecarStore::new(
-                                PathBuf::from(dir),
-                                std::sync::Arc::new(ConfigStore::new()),
-                            );
-                            let _ = restore_pin_sidecar_for_f3(&store, pin_id);
-                        }
-                        crate::capture::pin_windows::handle_pin_edit_shortcut(pin_id);
-                    }
-                    Err(err) => {
-                        t3k_warn!("P3 EditPinWithSidecar from imagePath failed: {err}");
-                    }
-                }
-            } else {
-                let _ = show_capture_overlay_live_for_role(false, false);
-            }
+            handle_ipc_edit_image_with_sidecar(&payload);
         }
         OverlayUiCommand::PinCreateOrPaste { payload } => {
             if let Err(err) = create_pin_from_shm_or_clipboard(&payload) {
@@ -1569,6 +1544,7 @@ pub fn process_ui_command_on_main_thread(cmd: OverlayUiCommand) {
             );
         }
         OverlayUiCommand::RecordingStop => {
+            crate::capture::live_window::shortcut_hint::hide_shortcut_hint_window();
             let _ = stop_recording_and_hide();
         }
         OverlayUiCommand::RecordingSnapshot => {

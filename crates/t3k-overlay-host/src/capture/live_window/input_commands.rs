@@ -323,7 +323,8 @@ pub fn apply_toolbar_command_with_anchor(
             ToolbarExecResult::Done
         }
         ToolbarCommand::ResetNumberCounter => {
-            ov.document.reset_number_counter();
+            ov.document
+                .reset_number_counter_for(ov.preferences.current_number_format, 1);
             ov.loupe_toast_text = i18n.tr("序号已重置为 1", "Number counter reset to 1");
             ov.loupe_toast_until_ms = now_epoch_ms() + 1200;
             ToolbarExecResult::Done
@@ -419,22 +420,35 @@ pub fn apply_toolbar_command_with_anchor(
                 ov.scene.drag_end = (prev.right, prev.bottom);
             } else if let Some(cur) = current_selection_rect(ov) {
                 ov.saved_selection_before_invert = Some(cur);
-                let vb = ov.virtual_bounds;
+                // 1:1 对齐 main：侧边「全屏选中」锁定所在物理显示器，不框进多屏 L 型黑洞（[3.7]）
+                let full_mon = ov
+                    .monitor_topology
+                    .as_ref()
+                    .and_then(|topo| topo.resolve_monitor_for_rect(cur.to_rect_f()))
+                    .map(|m| m.monitor_rect)
+                    .unwrap_or(ov.virtual_bounds);
                 let _ = ov.selector.set_selection_clamped(
-                    ScreenRect::new(vb.left, vb.top, vb.width(), vb.height()),
+                    ScreenRect::new(
+                        full_mon.left,
+                        full_mon.top,
+                        full_mon.width(),
+                        full_mon.height(),
+                    ),
                     4,
                 );
-                ov.scene.drag_start = (vb.left, vb.top);
-                ov.scene.drag_end = (vb.right, vb.bottom);
+                ov.scene.drag_start = (full_mon.left, full_mon.top);
+                ov.scene.drag_end = (full_mon.right, full_mon.bottom);
             }
             ov.locked_toolbar_anchor = None;
             ToolbarExecResult::Done
         }
         ToolbarCommand::SideResetSelection => {
             ov.scene.corner_radius = 0.0;
+            ov.beauty_shell.corner_radius = 0.0;
             ov.aspect_ratio = AspectRatioPreset::Free;
             ov.saved_selection_before_invert = None;
             ov.locked_toolbar_anchor = None;
+            ov.prefs_dirty = true;
             ov.loupe_toast_text = i18n.tr("已重置选区直角与自由比例", "Reset radius & free ratio");
             ov.loupe_toast_until_ms = now_epoch_ms() + 1200;
             ToolbarExecResult::Done
@@ -607,11 +621,30 @@ pub fn handle_right_button_up(
 ) -> RightClickOutcome {
     let p = PointF::new(pt.0 as f32, pt.1 as f32);
 
-    // 1. 右键主工具栏：保存按钮 -> 快速保存；其余位置 -> 直接打开 3 列完整自定义面板
-    if st.last_toolbar_layout.primary_rect.is_valid()
-        && st.last_toolbar_layout.primary_rect.contains_point(p)
-        && ov.scene.mode == OverlayModeKind::Screenshot
+    // 1. 右键主工具栏 / 握把 / 副栏 / 麦克风按钮（[3.7] / [4.15]）
+    if ov.scene.mode == OverlayModeKind::RecordRegion
+        && let Some((_, btn)) = hit_test_toolbar_button(&st.last_toolbar_layout, pt)
+        && matches!(
+            btn.command,
+            ToolbarCommand::RecordToggleMic | ToolbarCommand::RecordSelectMicSource
+        )
     {
+        open_hover_menu_target(
+            ov,
+            HoverMenuTarget::Dropdown(t3k_capture_markup::DropdownType::RecordMicSource),
+            btn.rect,
+            false,
+        );
+        return RightClickOutcome::Redraw;
+    }
+
+    let on_primary_or_grip = (st.last_toolbar_layout.primary_rect.is_valid()
+        && st.last_toolbar_layout.primary_rect.contains_point(p))
+        || (st.last_toolbar_layout.grip_rect.is_valid()
+            && st.last_toolbar_layout.grip_rect.contains_point(p))
+        || (st.last_toolbar_layout.secondary_rect.is_valid()
+            && st.last_toolbar_layout.secondary_rect.contains_point(p));
+    if on_primary_or_grip && ov.scene.mode == OverlayModeKind::Screenshot {
         if let Some((_, btn)) = hit_test_toolbar_button(&st.last_toolbar_layout, pt)
             && btn.custom_id == "save"
         {
@@ -655,23 +688,13 @@ pub fn handle_right_button_up(
         st.drawing_markup = false;
         st.pen_points.clear();
         ov.scene.dragging = false;
+        ov.is_adjusting_selection = false;
         return RightClickOutcome::Redraw;
     }
 
-    // 6. 正在内联编辑文字 -> 提交并退出编辑（空文本自动删除）
-    if let Some(inline) = ov.inline_text_edit.take() {
-        let is_empty = ov
-            .document
-            .elements()
-            .iter()
-            .find(|e| e.id == inline.element_id)
-            .is_some_and(|e| e.text.trim().is_empty());
-        if is_empty {
-            ov.document.remove_element(inline.element_id);
-            if ov.selected_element_id == Some(inline.element_id) {
-                ov.selected_element_id = None;
-            }
-        }
+    // 6. 正在内联编辑文字 -> 统一提交并退出编辑（空框静默删除绝不污染 Undo）
+    if ov.inline_text_edit.is_some() {
+        crate::capture::live_window::text_ime::commit_inline_text_edit(ov);
         return RightClickOutcome::Redraw;
     }
 
@@ -687,15 +710,16 @@ pub fn handle_right_button_up(
         return RightClickOutcome::Redraw;
     }
 
-    // 9. 已存在选区（非非模态贴图二次标注态） -> 重置选区回到重新框选态
-    if current_selection_rect(ov).is_some() && !ov.scene.modeless_pin_edit {
+    // 9. 已存在选区（非非模态编辑态） -> 重置选区回到重新框选态，硬清空文档防止 Ctrl+Z 复活废弃旧标注（[4.15]）
+    if current_selection_rect(ov).is_some() && !ov.is_modeless_session() {
         ov.selector.selection = None;
         ov.scene.drag_start = (0, 0);
         ov.scene.drag_end = (0, 0);
         ov.scene.lifecycle = OverlayLifecycleState::Selecting;
+        ov.is_adjusting_selection = false;
         ov.locked_toolbar_anchor = None;
         ov.saved_selection_before_invert = None;
-        ov.document.clear();
+        ov.document.reset_hard();
         return RightClickOutcome::Redraw;
     }
 
@@ -790,26 +814,58 @@ pub fn handle_left_button_double_click(
         return DoubleClickOutcome::Redraw;
     }
 
-    // 5. 双击已有文本框 -> 进入内联文本编辑态
+    // 5. 内联文本编辑态下双击选词（绝不触发双击完成复制！）
+    if let Some(inline) = ov.inline_text_edit.clone()
+        && let Some(elem) = ov.document.elements().iter().find(|e| e.id == inline.element_id)
+    {
+        let next = crate::capture::live_window::text_ime::select_word_or_all_at_point(elem, pt, 2);
+        ov.inline_text_edit = Some(next);
+        return DoubleClickOutcome::Redraw;
+    }
+
+    // 5b. 双击已有文本框 -> 进入内联文本编辑态
     let mon = resolve_monitor_work_for_point(pt, &ov.monitor_works, ov.virtual_bounds);
     let hit_rad = (8.0 * mon.dpi_scale.clamp(1.0, 4.0)).round() as i32;
     if let Some((eid, _)) =
         hit_test_markup_elements(ov.document.elements(), PointI::new(pt.0, pt.1), hit_rad)
-        && let Some(elem) = ov.document.elements().iter().find(|e| e.id == eid)
-        && matches!(elem.tool, MarkupTool::Text | MarkupTool::CurvedText)
     {
-        let len = elem.text.chars().count();
-        ov.selected_element_id = Some(eid);
-        ov.inline_text_edit = Some(InlineTextEditState {
-            element_id: eid,
-            caret_pos: len,
-            sel_range: None,
-            blink_start_ms: now_epoch_ms(),
-        });
-        return DoubleClickOutcome::Redraw;
+        if let Some(elem) = ov.document.elements().iter().find(|e| e.id == eid)
+            && matches!(elem.tool, MarkupTool::Text | MarkupTool::CurvedText)
+        {
+            let len = elem.text.chars().count();
+            ov.selected_element_id = Some(eid);
+            ov.inline_text_edit = Some(InlineTextEditState {
+                element_id: eid,
+                caret_pos: len,
+                sel_range: None,
+                blink_start_ms: now_epoch_ms(),
+            });
+            return DoubleClickOutcome::Redraw;
+        }
+        // 双击命中其他已有图元（序号/放大镜等）时不误触发双击复制（[4.6]）
+        return DoubleClickOutcome::Ignored;
     }
 
-    // 6. 双击选区内部 -> 回滚 380ms 内首击微拖拽误产生的孤立微小图元，然后执行确认复制！
+    // 6. 双击选区内部：按配置与工具动力学守卫（序号/放大镜/文字/橡皮擦连点绝不误杀关闭截屏！[4.6]）
+    if !ov.runtime_prefs.double_click_copy {
+        return DoubleClickOutcome::Ignored;
+    }
+    if ov.active_tool.is_some() && !ov.runtime_prefs.double_click_copy_while_marking {
+        return DoubleClickOutcome::Ignored;
+    }
+    if matches!(
+        ov.active_tool,
+        Some(
+            MarkupTool::Number
+                | MarkupTool::Magnifier
+                | MarkupTool::Text
+                | MarkupTool::CurvedText
+                | MarkupTool::Eraser
+                | MarkupTool::TextReplace
+        )
+    ) {
+        return DoubleClickOutcome::Ignored;
+    }
     if let Some(sel) = current_selection_rect(ov)
         && pt.0 >= sel.left
         && pt.0 <= sel.right
@@ -832,13 +888,13 @@ pub fn handle_left_button_double_click(
                             && e.text.trim().is_empty())
                 });
             if should_rollback {
-                ov.document.remove_element(last_id);
+                let _ = ov.document.remove_element_silent(last_id);
                 if ov.selected_element_id == Some(last_id) {
                     ov.selected_element_id = None;
                 }
             }
         }
-        ov.inline_text_edit = None;
+        crate::capture::live_window::text_ime::commit_inline_text_edit(ov);
         let cmd_id = if ov.scene.mode == OverlayModeKind::RecordRegion {
             12
         } else {

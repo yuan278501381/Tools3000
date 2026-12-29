@@ -137,20 +137,33 @@ pub fn build_element_from_drag(
     let mut end = PointI::new(end_pt.0, end_pt.1);
     let start = PointI::new(start_pt.0, start_pt.1);
 
-    // Shift 约束：矩形/椭圆/聚光灯锁正方形；直线/箭头锁 45° 步进
+    // Shift 约束：全 9 类框图锁 1:1 正方形；直线/箭头锁 45° 步进（[4.13] 补全 Mosaic/Blur/Inpaint/Highlight/Watermark）
     if shift_constrain {
         match tool {
             MarkupTool::Rectangle
             | MarkupTool::RoundedRectangle
             | MarkupTool::Ellipse
-            | MarkupTool::Spotlight => {
-                let dx = end.x - start.x;
-                let dy = end.y - start.y;
-                let side = dx.abs().max(dy.abs());
-                end.x = start.x + if dx >= 0 { side } else { -side };
-                end.y = start.y + if dy >= 0 { side } else { -side };
+            | MarkupTool::Spotlight
+            | MarkupTool::Mosaic
+            | MarkupTool::Blur
+            | MarkupTool::Inpaint
+            | MarkupTool::Watermark
+            | MarkupTool::Highlight => {
+                let is_box = tool != MarkupTool::Highlight
+                    || ov.preferences.current_text_markup_mode
+                        == t3k_capture_markup::TextMarkupMode::RectRegion;
+                if is_box {
+                    let dx = end.x - start.x;
+                    let dy = end.y - start.y;
+                    let side = dx.abs().max(dy.abs());
+                    end.x = start.x + if dx >= 0 { side } else { -side };
+                    end.y = start.y + if dy >= 0 { side } else { -side };
+                }
             }
-            MarkupTool::Line | MarkupTool::DashedLine | MarkupTool::Arrow | MarkupTool::CurvedArrow => {
+            MarkupTool::Line
+            | MarkupTool::DashedLine
+            | MarkupTool::Arrow
+            | MarkupTool::CurvedArrow => {
                 let dx = (end.x - start.x) as f32;
                 let dy = (end.y - start.y) as f32;
                 let len = dx.hypot(dy);
@@ -194,13 +207,31 @@ pub fn build_element_from_drag(
     elem.shape_border_width = p.current_shape_border_width as f32;
     elem.shape_border_color = p.current_shape_border_color;
     elem.arrow_style = p.current_arrow_style;
-    elem.arrow_shadow = p.current_arrow_shadow;
+    elem.arrow_shadow = matches!(eff_tool, MarkupTool::Arrow | MarkupTool::CurvedArrow)
+        && p.current_arrow_shadow;
     elem.arrow_outline_width = p.current_arrow_outline_width as f32;
     elem.arrow_outline_color = p.current_arrow_outline_color;
-    elem.start_cap = p.current_start_cap;
-    elem.end_cap = p.current_end_cap;
+    // 普通直线受 has_custom_caps 门控（杜绝普通直线默认强带燕尾箭头，[4.3]）
+    if matches!(eff_tool, MarkupTool::Line | MarkupTool::DashedLine) {
+        let custom_caps = p.current_line_arrow_enabled
+            || p.current_start_cap != t3k_capture_markup::LineCapStyle::None;
+        elem.has_custom_caps = custom_caps;
+        elem.start_cap = p.current_start_cap;
+        elem.end_cap = if custom_caps {
+            p.current_end_cap
+        } else {
+            t3k_capture_markup::LineCapStyle::None
+        };
+    } else {
+        elem.start_cap = p.current_start_cap;
+        elem.end_cap = p.current_end_cap;
+        elem.has_custom_caps = p.current_start_cap != t3k_capture_markup::LineCapStyle::None
+            || p.current_end_cap != t3k_capture_markup::LineCapStyle::None;
+    }
     elem.outline_thickness = p.current_outline_width as f32;
-    elem.text_shadow = p.current_text_shadow;
+    // 仅文字与曲线文字继承 text_shadow，彻底根治矩形/椭圆/箭头强带假阴影（[4.8]）
+    elem.text_shadow = matches!(eff_tool, MarkupTool::Text | MarkupTool::CurvedText)
+        && p.current_text_shadow;
     elem.text_outline = p.current_text_outline;
     elem.text_outline_color = p.current_text_outline_color;
     elem.effect_freehand_mode = p.effect_freehand_mode
@@ -210,7 +241,12 @@ pub fn build_element_from_drag(
         );
     elem.effect_brush_width = p.effect_brush_width.clamp(8, 64);
     elem.text_markup_mode = p.current_text_markup_mode;
-    elem.number_shape = p.current_number_shape;
+    // 标注放大镜严格使用 current_magnifier_shape，告别方镜失效（[1.6]）
+    elem.number_shape = if tool == MarkupTool::Magnifier {
+        p.current_magnifier_shape
+    } else {
+        p.current_number_shape
+    };
     elem.number_format = p.current_number_format;
     elem.hide_number_label = p.current_number_hide_label;
     elem.number_size_scale = p.current_number_size_scale;
@@ -270,7 +306,7 @@ pub fn build_element_from_drag(
         }
         MarkupTool::Number => {
             elem.number_value = if is_preview {
-                ov.document.peek_next_number()
+                ov.document.peek_next_number_for(p.current_number_format)
             } else {
                 0
             };
@@ -278,20 +314,39 @@ pub fn build_element_from_drag(
             elem.has_leader_arrow = dist >= 18.0;
         }
         MarkupTool::Magnifier => {
-            elem.magnifier_callout_mode = p.magnifier_callout_mode;
+            // Shift+拖拽切原位同心模式（1:1 对齐 main:CaptureInteractionPolicy.h）
+            let effective_callout = p.magnifier_callout_mode && !shift_constrain;
+            elem.magnifier_callout_mode = effective_callout;
             elem.magnifier_callout_style = p.current_magnifier_callout_style;
             elem.magnifier_show_badge = p.magnifier_show_badge;
-            elem.magnifier_scale = p.dynamic_magnifier_scale.clamp(1.5, 6.0);
+            elem.magnifier_scale = p.dynamic_magnifier_scale.clamp(1.5, 8.0);
+            elem.number_shape = p.current_magnifier_shape;
             let drag_dist = ((end.x - start.x) as f32).hypot((end.y - start.y) as f32);
-            if p.magnifier_callout_mode {
+            if effective_callout {
                 elem.magnifier_radius = p.dynamic_magnifier_radius.clamp(28, 240);
                 if drag_dist < 18.0 {
-                    let off = (elem.magnifier_radius + 44).max(88);
-                    elem.end_pt = PointI::new(start.x + off, start.y - (off / 2));
+                    // 接入 8 向净空智能引出计算（告别边缘单击越界，[1.6]）
+                    let sel_b = crate::capture::live_window::input_handler::current_selection_rect(ov)
+                        .unwrap_or(ov.virtual_bounds);
+                    let dpi = ov.scene.dpi_scale.clamp(1.0, 4.0);
+                    let local_src = PointI::new(start.x - sel_b.left, start.y - sel_b.top);
+                    let local_center = t3k_capture_markup::compute_smart_magnifier_callout_center(
+                        local_src,
+                        elem.magnifier_radius,
+                        elem.magnifier_scale,
+                        sel_b.width().max(64),
+                        sel_b.height().max(64),
+                        dpi,
+                    );
+                    elem.end_pt = PointI::new(
+                        sel_b.left + local_center.x,
+                        sel_b.top + local_center.y,
+                    );
                 }
             } else {
+                let dpi = ov.scene.dpi_scale.clamp(1.0, 4.0);
                 let rad = if drag_dist >= 16.0 {
-                    (drag_dist.round() as i32).clamp(28, 240)
+                    ((drag_dist / dpi).round() as i32).clamp(28, 240)
                 } else {
                     p.dynamic_magnifier_radius.clamp(28, 240)
                 };
@@ -302,7 +357,23 @@ pub fn build_element_from_drag(
         MarkupTool::Line | MarkupTool::DashedLine => {
             if pen_points.len() >= 2 {
                 elem.pen_points = pen_points.to_vec();
+                elem.is_multi_point = pen_points.len() >= 3;
             }
+        }
+        MarkupTool::CurvedText => {
+            elem.is_curved_text = true;
+            elem.curved_text_show_path = p.current_curved_text_show_path;
+            elem.curved_text_show_end_dots = p.current_curved_text_show_end_dots;
+            elem.curved_text_path_style = p.current_curved_text_path_style;
+            let pts = t3k_capture_markup::build_default_curved_text_points(
+                (start.x as f32, start.y as f32),
+                (end.x as f32, end.y as f32),
+                180.0 * ov.scene.dpi_scale.clamp(1.0, 4.0),
+            );
+            elem.pen_points = pts
+                .into_iter()
+                .map(|(x, y)| PointI::new(x.round() as i32, y.round() as i32))
+                .collect();
         }
         MarkupTool::Eraser => {
             // 橡皮擦不生成落笔图元（渲染时可画实时擦除圆环）
