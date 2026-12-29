@@ -2,10 +2,19 @@
 //!
 //! 二进制布局与 C++ `src/service/FileIndexStore.h` 100% 字节同构（x64 与 ARM64 严格对齐）。
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use crate::win_utils::{filetime_to_unix_sec, unix_sec_to_filetime};
+use windows::Win32::System::Memory::{MEMORY_MAPPED_VIEW_ADDRESS, UnmapViewOfFile};
+
+use crate::query::expression_parsers::compute_pinyin_initials_ascii;
+use crate::win_utils::{OwnedHandle, filetime_to_unix_sec, unix_sec_to_filetime};
+
+const _: () = assert!(
+    cfg!(target_endian = "little"),
+    "EASYDB03 zero-copy mapped slices require little-endian target"
+);
 
 /// 语义路径排序层级（与 C++ `PathTier` 100% 对齐）。
 pub const PATH_TIER_APP_LAUNCHER: u8 = 0;
@@ -301,17 +310,39 @@ impl DualTrackStringPool {
         }
     }
 
-    pub fn get_name(&self, offset: u32, len: u16, is_ascii: bool) -> String {
+    pub fn intern_ascii_bytes(&mut self, ascii: &str) -> (u32, u16) {
+        let bytes = ascii.as_bytes();
+        let clamped = bytes.len().min(u16::MAX as usize);
+        let offset = self.ascii_pool.len() as u32;
+        self.ascii_pool.extend_from_slice(&bytes[..clamped]);
+        (offset, clamped as u16)
+    }
+
+    pub fn raw_ascii_slice(&self, offset: u32, len: u16) -> Option<&str> {
+        let start = offset as usize;
+        let count = len as usize;
+        let slice = self.ascii_pool.get(start..start.saturating_add(count))?;
+        std::str::from_utf8(slice).ok()
+    }
+
+    pub fn get_name_cow(&self, offset: u32, len: u16, is_ascii: bool) -> Cow<'_, str> {
         let start = offset as usize;
         let count = len as usize;
         if is_ascii {
-            if start.saturating_add(count) <= self.ascii_pool.len() {
-                return String::from_utf8_lossy(&self.ascii_pool[start..start + count]).into_owned();
+            if let Some(slice) = self.ascii_pool.get(start..start.saturating_add(count)) {
+                return match std::str::from_utf8(slice) {
+                    Ok(s) => Cow::Borrowed(s),
+                    Err(_) => Cow::Owned(String::from_utf8_lossy(slice).into_owned()),
+                };
             }
-        } else if start.saturating_add(count) <= self.wide_pool.len() {
-            return String::from_utf16_lossy(&self.wide_pool[start..start + count]);
+        } else if let Some(slice) = self.wide_pool.get(start..start.saturating_add(count)) {
+            return Cow::Owned(String::from_utf16_lossy(slice));
         }
-        String::new()
+        Cow::Borrowed("")
+    }
+
+    pub fn get_name(&self, offset: u32, len: u16, is_ascii: bool) -> String {
+        self.get_name_cow(offset, len, is_ascii).into_owned()
     }
 
     pub fn clear(&mut self) {
@@ -324,7 +355,185 @@ impl DualTrackStringPool {
     }
 }
 
-/// 只读 EASYDB03 卷基线快照数据（通过 `Arc` 零拷贝共享，避免重复反序列化）。
+/// RAII 托管 Win32 只读内存映射视图（`CreateFileMappingW` + `MapViewOfFile(FILE_MAP_READ)`）。
+///
+/// 字段顺序严格保证 Drop 时先执行 `UnmapViewOfFile`，再关闭 mapping 句柄，最后关闭文件句柄。
+pub struct MappedSnapshotBacking {
+    view: MEMORY_MAPPED_VIEW_ADDRESS,
+    len: usize,
+    _mapping: OwnedHandle,
+    _file: OwnedHandle,
+}
+
+// SAFETY: 映射以 PAGE_READONLY + FILE_MAP_READ 且无 FILE_SHARE_WRITE 方式建立，
+// 在对象存活期内地址和只读字节内容完全不可变，跨线程只读共享与转移均线程安全。
+unsafe impl Send for MappedSnapshotBacking {}
+unsafe impl Sync for MappedSnapshotBacking {}
+
+impl std::fmt::Debug for MappedSnapshotBacking {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MappedSnapshotBacking")
+            .field("ptr", &self.view.Value)
+            .field("len", &self.len)
+            .finish()
+    }
+}
+
+impl MappedSnapshotBacking {
+    /// 接管已映射的 Win32 只读视图及其底层句柄所有权。
+    pub fn from_parts(
+        file: OwnedHandle,
+        mapping: OwnedHandle,
+        view: MEMORY_MAPPED_VIEW_ADDRESS,
+        len: usize,
+    ) -> Self {
+        Self {
+            view,
+            len,
+            _mapping: mapping,
+            _file: file,
+        }
+    }
+
+    #[inline]
+    pub fn as_bytes(&self) -> &[u8] {
+        if self.len == 0 || self.view.Value.is_null() {
+            return &[];
+        }
+        // SAFETY: view 由 MapViewOfFile(FILE_MAP_READ, len) 返回并在 self 存活期间保持有效且只读。
+        unsafe { std::slice::from_raw_parts(self.view.Value.cast::<u8>(), self.len) }
+    }
+
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+}
+
+impl Drop for MappedSnapshotBacking {
+    fn drop(&mut self) {
+        if !self.view.Value.is_null() {
+            // SAFETY: view 仅在此析构函数唯一一次解除映射，且早于 `_mapping` 与 `_file` 关闭。
+            unsafe {
+                let _ = UnmapViewOfFile(self.view);
+            }
+            self.view = MEMORY_MAPPED_VIEW_ADDRESS::default();
+        }
+    }
+}
+
+/// 8 字节对齐的纯内存字节载体（仅供 `parse_snapshot_v3_bytes` 内存解析/单测使用）。
+pub struct AlignedOwnedBytes {
+    words: Vec<u64>,
+    len: usize,
+}
+
+impl std::fmt::Debug for AlignedOwnedBytes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AlignedOwnedBytes")
+            .field("len", &self.len)
+            .finish()
+    }
+}
+
+impl AlignedOwnedBytes {
+    pub fn from_slice(src: &[u8]) -> Self {
+        let len = src.len();
+        if len == 0 {
+            return Self {
+                words: Vec::new(),
+                len: 0,
+            };
+        }
+        let mut words = vec![0u64; len.div_ceil(8)];
+        // SAFETY: words 字节容量为 `words.len() * 8 >= len`，且与 src 内存不重叠。
+        unsafe {
+            core::ptr::copy_nonoverlapping(src.as_ptr(), words.as_mut_ptr().cast::<u8>(), len);
+        }
+        Self { words, len }
+    }
+
+    #[inline]
+    pub fn as_bytes(&self) -> &[u8] {
+        if self.len == 0 {
+            return &[];
+        }
+        // SAFETY: `self.len <= self.words.len() * 8` 且所有字节均已初始化。
+        unsafe { std::slice::from_raw_parts(self.words.as_ptr().cast::<u8>(), self.len) }
+    }
+}
+
+/// 快照底层只读字节载体：磁盘文件走真 Win32 mmap，纯内存切片走 8B 对齐缓冲区。
+#[derive(Debug, Clone)]
+pub enum SnapshotBytesBacking {
+    Mapped(Arc<MappedSnapshotBacking>),
+    Owned(Arc<AlignedOwnedBytes>),
+}
+
+impl SnapshotBytesBacking {
+    #[inline]
+    pub fn as_bytes(&self) -> &[u8] {
+        match self {
+            Self::Mapped(m) => m.as_bytes(),
+            Self::Owned(o) => o.as_bytes(),
+        }
+    }
+
+    #[inline]
+    pub fn is_file_mapped(&self) -> bool {
+        matches!(self, Self::Mapped(_))
+    }
+}
+
+#[inline]
+fn validate_pod_section<T>(bytes: &[u8], offset: usize, count: usize) -> Result<(), String> {
+    if count == 0 {
+        return Ok(());
+    }
+    let byte_len = count
+        .checked_mul(std::mem::size_of::<T>())
+        .ok_or_else(|| "snapshot section byte length overflow".to_string())?;
+    let end = offset
+        .checked_add(byte_len)
+        .ok_or_else(|| "snapshot section offset overflow".to_string())?;
+    if end > bytes.len() {
+        return Err("snapshot section out of backing bounds".to_string());
+    }
+    let ptr = bytes.as_ptr().wrapping_add(offset);
+    if !(ptr as usize).is_multiple_of(std::mem::align_of::<T>()) {
+        return Err("snapshot section pointer unaligned".to_string());
+    }
+    Ok(())
+}
+
+#[inline]
+fn pod_slice_from_backing<T>(bytes: &[u8], offset: usize, count: usize) -> &[T] {
+    if count == 0 {
+        return &[];
+    }
+    let Some(byte_len) = count.checked_mul(std::mem::size_of::<T>()) else {
+        return &[];
+    };
+    let Some(end) = offset.checked_add(byte_len) else {
+        return &[];
+    };
+    if end > bytes.len() {
+        return &[];
+    }
+    let ptr = bytes.as_ptr().wrapping_add(offset);
+    if !(ptr as usize).is_multiple_of(std::mem::align_of::<T>()) {
+        return &[];
+    }
+    // SAFETY: 偏移、长度、8B 对齐及小端字节序均已在构造期和此处严格校验，且 T 为无填充依赖 POD 类型。
+    unsafe { std::slice::from_raw_parts(ptr.cast::<T>(), count) }
+}
+
+/// 只读 EASYDB03 卷基线快照零拷贝视图（直接引用只读 mmap 内存页，0 私有堆反序列化拷贝）。
 #[derive(Debug, Clone)]
 pub struct ReadOnlyVolumeBaseline {
     pub drive_letter: Option<char>,
@@ -335,30 +544,185 @@ pub struct ReadOnlyVolumeBaseline {
     pub has_guid: bool,
     pub baseline_timestamp: u64,
     pub baseline_file_size_bytes: u64,
-    pub records: Vec<StoredFileRecord>,
-    pub hash_slots: Vec<u32>,
-    pub pinyin: Vec<MappedPinyinEntry>,
-    pub large_sizes: HashMap<u64, u64>,
-    pub ascii_pool: Vec<u8>,
-    pub wide_pool: Vec<u16>,
+    backing: SnapshotBytesBacking,
+    records_offset: usize,
+    record_count: usize,
+    slots_offset: usize,
+    hash_slot_count: usize,
+    pinyin_offset: usize,
+    pinyin_count: usize,
+    large_sizes_offset: usize,
+    large_size_count: usize,
+    ascii_pool_offset: usize,
+    ascii_pool_bytes: usize,
+    wide_pool_offset: usize,
+    wide_pool_chars: usize,
+    pub mapped_bytes: u64,
+}
+
+/// 构造 `ReadOnlyVolumeBaseline` 的零拷贝分节参数。
+#[derive(Debug, Clone, Copy)]
+pub struct BaselineSectionLayout {
+    pub drive_letter: Option<char>,
+    pub volume_serial: u32,
+    pub last_usn: u64,
+    pub usn_journal_id: u64,
+    pub guid_bytes: [u8; 16],
+    pub has_guid: bool,
+    pub baseline_timestamp: u64,
+    pub baseline_file_size_bytes: u64,
+    pub records_offset: usize,
+    pub record_count: usize,
+    pub slots_offset: usize,
+    pub hash_slot_count: usize,
+    pub pinyin_offset: usize,
+    pub pinyin_count: usize,
+    pub large_sizes_offset: usize,
+    pub large_size_count: usize,
+    pub ascii_pool_offset: usize,
+    pub ascii_pool_bytes: usize,
+    pub wide_pool_offset: usize,
+    pub wide_pool_chars: usize,
     pub mapped_bytes: u64,
 }
 
 impl ReadOnlyVolumeBaseline {
+    /// 校验全部零拷贝区段边界与对齐后构造只读基线视图。
+    pub fn from_backing(
+        backing: SnapshotBytesBacking,
+        layout: BaselineSectionLayout,
+    ) -> Result<Self, String> {
+        let bytes = backing.as_bytes();
+        validate_pod_section::<StoredFileRecord>(bytes, layout.records_offset, layout.record_count)?;
+        validate_pod_section::<u32>(bytes, layout.slots_offset, layout.hash_slot_count)?;
+        validate_pod_section::<MappedPinyinEntry>(bytes, layout.pinyin_offset, layout.pinyin_count)?;
+        validate_pod_section::<MappedLargeSizeEntry>(
+            bytes,
+            layout.large_sizes_offset,
+            layout.large_size_count,
+        )?;
+        validate_pod_section::<u8>(bytes, layout.ascii_pool_offset, layout.ascii_pool_bytes)?;
+        validate_pod_section::<u16>(bytes, layout.wide_pool_offset, layout.wide_pool_chars)?;
+
+        Ok(Self {
+            drive_letter: layout.drive_letter,
+            volume_serial: layout.volume_serial,
+            last_usn: layout.last_usn,
+            usn_journal_id: layout.usn_journal_id,
+            guid_bytes: layout.guid_bytes,
+            has_guid: layout.has_guid,
+            baseline_timestamp: layout.baseline_timestamp,
+            baseline_file_size_bytes: layout.baseline_file_size_bytes,
+            backing,
+            records_offset: layout.records_offset,
+            record_count: layout.record_count,
+            slots_offset: layout.slots_offset,
+            hash_slot_count: layout.hash_slot_count,
+            pinyin_offset: layout.pinyin_offset,
+            pinyin_count: layout.pinyin_count,
+            large_sizes_offset: layout.large_sizes_offset,
+            large_size_count: layout.large_size_count,
+            ascii_pool_offset: layout.ascii_pool_offset,
+            ascii_pool_bytes: layout.ascii_pool_bytes,
+            wide_pool_offset: layout.wide_pool_offset,
+            wide_pool_chars: layout.wide_pool_chars,
+            mapped_bytes: layout.mapped_bytes,
+        })
+    }
+
+    #[inline]
+    pub fn is_file_mapped(&self) -> bool {
+        self.backing.is_file_mapped()
+    }
+
+    #[inline]
+    pub fn records(&self) -> &[StoredFileRecord] {
+        pod_slice_from_backing(self.backing.as_bytes(), self.records_offset, self.record_count)
+    }
+
+    #[inline]
+    pub fn record_count(&self) -> usize {
+        self.record_count
+    }
+
+    #[inline]
+    pub fn live_record_count(&self) -> usize {
+        self.records().iter().filter(|r| !r.is_deleted()).count()
+    }
+
+    #[inline]
+    pub fn hash_slots(&self) -> &[u32] {
+        pod_slice_from_backing(
+            self.backing.as_bytes(),
+            self.slots_offset,
+            self.hash_slot_count,
+        )
+    }
+
+    #[inline]
+    pub fn pinyin_entries(&self) -> &[MappedPinyinEntry] {
+        pod_slice_from_backing(
+            self.backing.as_bytes(),
+            self.pinyin_offset,
+            self.pinyin_count,
+        )
+    }
+
+    #[inline]
+    pub fn pinyin_count(&self) -> usize {
+        self.pinyin_count
+    }
+
+    #[inline]
+    pub fn large_size_entries(&self) -> &[MappedLargeSizeEntry] {
+        pod_slice_from_backing(
+            self.backing.as_bytes(),
+            self.large_sizes_offset,
+            self.large_size_count,
+        )
+    }
+
+    #[inline]
+    pub fn ascii_pool(&self) -> &[u8] {
+        pod_slice_from_backing(
+            self.backing.as_bytes(),
+            self.ascii_pool_offset,
+            self.ascii_pool_bytes,
+        )
+    }
+
+    #[inline]
+    pub fn wide_pool(&self) -> &[u16] {
+        pod_slice_from_backing(
+            self.backing.as_bytes(),
+            self.wide_pool_offset,
+            self.wide_pool_chars,
+        )
+    }
+
+    pub fn lookup_large_size(&self, frn: u64) -> Option<u64> {
+        self.large_size_entries()
+            .iter()
+            .find(|e| e.frn == frn)
+            .map(|e| e.file_size)
+    }
+
     pub fn find_base_index(&self, frn: u64) -> Option<u32> {
-        let cap = self.hash_slots.len();
+        let slots = self.hash_slots();
+        let cap = slots.len();
         if cap == 0 || frn == 0 {
             return None;
         }
+        let recs = self.records();
         let mask = cap - 1;
         let mut idx = (mix_frn_key(frn) as usize) & mask;
         for _ in 0..cap {
-            let slot = self.hash_slots[idx];
+            let slot = slots[idx];
             if slot == EMPTY_HASH_SLOT {
                 return None;
             }
             if slot != TOMBSTONE_HASH_SLOT
-                && let Some(rec) = self.records.get(slot as usize)
+                && let Some(rec) = recs.get(slot as usize)
                 && rec.frn == frn
             {
                 return Some(slot);
@@ -368,17 +732,48 @@ impl ReadOnlyVolumeBaseline {
         None
     }
 
-    pub fn get_name(&self, rec: &StoredFileRecord) -> String {
+    pub fn raw_ascii_name(&self, rec: &StoredFileRecord) -> Option<&str> {
+        if !rec.is_ascii_name() {
+            return None;
+        }
+        let start = rec.name_offset as usize;
+        let count = rec.name_length() as usize;
+        let slice = self.ascii_pool().get(start..start.saturating_add(count))?;
+        std::str::from_utf8(slice).ok()
+    }
+
+    pub fn raw_pinyin_ascii(&self, rec: &StoredFileRecord) -> Option<&str> {
+        if rec.pinyin_slot == 0 {
+            return None;
+        }
+        let entry = self.pinyin_entries().get(rec.pinyin_slot as usize)?;
+        if entry.initials_length == 0 || entry.is_ascii == 0 {
+            return None;
+        }
+        let start = entry.initials_offset as usize;
+        let count = entry.initials_length as usize;
+        let slice = self.ascii_pool().get(start..start.saturating_add(count))?;
+        std::str::from_utf8(slice).ok()
+    }
+
+    pub fn get_name_cow(&self, rec: &StoredFileRecord) -> Cow<'_, str> {
         let start = rec.name_offset as usize;
         let count = rec.name_length() as usize;
         if rec.is_ascii_name() {
-            if start.saturating_add(count) <= self.ascii_pool.len() {
-                return String::from_utf8_lossy(&self.ascii_pool[start..start + count]).into_owned();
+            if let Some(slice) = self.ascii_pool().get(start..start.saturating_add(count)) {
+                return match std::str::from_utf8(slice) {
+                    Ok(s) => Cow::Borrowed(s),
+                    Err(_) => Cow::Owned(String::from_utf8_lossy(slice).into_owned()),
+                };
             }
-        } else if start.saturating_add(count) <= self.wide_pool.len() {
-            return String::from_utf16_lossy(&self.wide_pool[start..start + count]);
+        } else if let Some(slice) = self.wide_pool().get(start..start.saturating_add(count)) {
+            return Cow::Owned(String::from_utf16_lossy(slice));
         }
-        String::new()
+        Cow::Borrowed("")
+    }
+
+    pub fn get_name(&self, rec: &StoredFileRecord) -> String {
+        self.get_name_cow(rec).into_owned()
     }
 }
 
@@ -414,6 +809,7 @@ pub struct FileIndexStore {
     // 可写轻量 Delta 层
     pool: DualTrackStringPool,
     records: Vec<StoredFileRecord>,
+    pinyin: Vec<MappedPinyinEntry>,
     slots: Vec<u32>,
     large_sizes: HashMap<u64, u64>,
     creation_times: HashMap<u64, u32>,
@@ -452,6 +848,7 @@ impl FileIndexStore {
         self.base_live_count = 0;
         self.pool.clear();
         self.records.clear();
+        self.pinyin.clear();
         self.slots.clear();
         self.large_sizes.clear();
         self.creation_times.clear();
@@ -463,18 +860,19 @@ impl FileIndexStore {
     pub fn attach_baseline(&mut self, baseline: Arc<ReadOnlyVolumeBaseline>) {
         self.pool.clear();
         self.records.clear();
+        self.records.shrink_to_fit();
+        self.pinyin.clear();
+        self.pinyin.shrink_to_fit();
         self.slots.clear();
+        self.slots.shrink_to_fit();
         self.large_sizes.clear();
         self.creation_times.clear();
         self.live_count = 0;
         self.tombstones = 0;
 
-        let base_live = baseline
-            .records
-            .iter()
-            .filter(|r| !r.is_deleted())
-            .count();
+        let base_live = baseline.live_record_count();
         self.base_masked_bits.clear();
+        self.base_masked_bits.shrink_to_fit();
         self.base_live_count = base_live;
         self.baseline = Some(baseline);
     }
@@ -489,6 +887,10 @@ impl FileIndexStore {
         self.baseline.is_some()
     }
 
+    pub fn is_baseline_file_mapped(&self) -> bool {
+        self.baseline.as_ref().is_some_and(|b| b.is_file_mapped())
+    }
+
     pub fn baseline_identity(&self) -> Option<(u64, u64)> {
         let base = self.baseline.as_ref()?;
         if base.baseline_timestamp != 0 && base.baseline_file_size_bytes != 0 {
@@ -499,7 +901,11 @@ impl FileIndexStore {
     }
 
     pub fn baseline_record_count(&self) -> usize {
-        self.baseline.as_ref().map_or(0, |b| b.records.len())
+        self.baseline.as_ref().map_or(0, |b| b.record_count())
+    }
+
+    pub fn baseline_pinyin_count(&self) -> usize {
+        self.baseline.as_ref().map_or(0, |b| b.pinyin_count())
     }
 
     pub fn delta_record_count(&self) -> usize {
@@ -524,9 +930,10 @@ impl FileIndexStore {
 
     pub fn private_heap_bytes(&self) -> u64 {
         let rec_bytes = (self.records.capacity() * std::mem::size_of::<StoredFileRecord>()) as u64;
+        let py_bytes = (self.pinyin.capacity() * std::mem::size_of::<MappedPinyinEntry>()) as u64;
         let slot_bytes = (self.slots.capacity() * std::mem::size_of::<u32>()) as u64;
         let mask_bytes = (self.base_masked_bits.capacity() * std::mem::size_of::<u64>()) as u64;
-        rec_bytes + slot_bytes + mask_bytes + self.pool.approx_bytes()
+        rec_bytes + py_bytes + slot_bytes + mask_bytes + self.pool.approx_bytes()
     }
 
     #[inline]
@@ -550,7 +957,7 @@ impl FileIndexStore {
         if (self.base_masked_bits[word] & bit) == 0 {
             self.base_masked_bits[word] |= bit;
             if let Some(ref base) = self.baseline
-                && !base.records[base_idx].is_deleted()
+                && !base.records()[base_idx].is_deleted()
             {
                 self.base_live_count = self.base_live_count.saturating_sub(1);
             }
@@ -565,7 +972,7 @@ impl FileIndexStore {
                 return None;
             }
             let base = self.baseline.as_ref()?;
-            let rec = &base.records[slot];
+            let rec = base.records().get(slot)?;
             if rec.is_deleted() {
                 None
             } else {
@@ -594,7 +1001,8 @@ impl FileIndexStore {
         if let Some(ref base) = self.baseline
             && let Some(base_idx) = base.find_base_index(frn)
             && !self.is_base_masked(base_idx as usize)
-            && !base.records[base_idx as usize].is_deleted()
+            && let Some(rec) = base.records().get(base_idx as usize)
+            && !rec.is_deleted()
         {
             return Some((base_idx, true));
         }
@@ -613,7 +1021,7 @@ impl FileIndexStore {
         if is_baseline {
             self.baseline
                 .as_ref()
-                .and_then(|b| b.large_sizes.get(&rec.frn).copied())
+                .and_then(|b| b.lookup_large_size(rec.frn))
                 .unwrap_or(0)
         } else {
             self.large_sizes.get(&rec.frn).copied().unwrap_or(0)
@@ -635,16 +1043,63 @@ impl FileIndexStore {
             .unwrap_or(0)
     }
 
-    pub fn record_name(&self, rec: &StoredFileRecord, is_baseline: bool) -> String {
+    pub fn record_name_cow(&self, rec: &StoredFileRecord, is_baseline: bool) -> Cow<'_, str> {
         if is_baseline {
             self.baseline
                 .as_ref()
-                .map(|b| b.get_name(rec))
-                .unwrap_or_default()
+                .map(|b| b.get_name_cow(rec))
+                .unwrap_or(Cow::Borrowed(""))
         } else {
             self.pool
-                .get_name(rec.name_offset, rec.name_length(), rec.is_ascii_name())
+                .get_name_cow(rec.name_offset, rec.name_length(), rec.is_ascii_name())
         }
+    }
+
+    pub fn record_name(&self, rec: &StoredFileRecord, is_baseline: bool) -> String {
+        self.record_name_cow(rec, is_baseline).into_owned()
+    }
+
+    /// 零分配读取单条记录已缓存/已映射的 ASCII 拼音首字母视图。
+    pub fn raw_pinyin_ascii(&self, rec: &StoredFileRecord, is_baseline: bool) -> Option<&str> {
+        if rec.pinyin_slot == 0 {
+            return None;
+        }
+        if is_baseline {
+            self.baseline.as_ref()?.raw_pinyin_ascii(rec)
+        } else {
+            let entry = self.pinyin.get(rec.pinyin_slot as usize)?;
+            if entry.initials_length == 0 || entry.is_ascii == 0 {
+                return None;
+            }
+            self.pool
+                .raw_ascii_slice(entry.initials_offset, entry.initials_length)
+        }
+    }
+
+    /// 零分配读取指定逻辑槽位的持久化拼音首字母视图。
+    pub fn slot_pinyin_ascii(&self, slot: usize) -> Option<&str> {
+        let (rec, is_base) = self.at(slot)?;
+        self.raw_pinyin_ascii(rec, is_base)
+    }
+
+    /// 零分配（ASCII 零堆分配，非 ASCII 免拼完整路径）槽位文件名与元数据只读预筛视图：
+    /// 返回 `(file_name_cow, is_directory, file_size, creation_time, last_write_time, file_attributes)`。
+    pub fn slot_raw_name_and_meta(
+        &self,
+        slot: usize,
+    ) -> Option<(Cow<'_, str>, bool, u64, u64, u64, u32)> {
+        let (rec, is_base) = self.at(slot)?;
+        let name = self.record_name_cow(rec, is_base);
+        let is_dir = rec.is_directory();
+        let file_size = if is_dir {
+            0
+        } else {
+            self.file_size_of(rec, is_base)
+        };
+        let ctime = self.creation_time_of(rec);
+        let mtime = self.last_write_time_of(rec);
+        let attrs = rec.unpack_attributes();
+        Some((name, is_dir, file_size, ctime, mtime, attrs))
     }
 
     /// 构建记录的完整路径（含防环深度上限保护，兼容盘符根、目录挂载根与 UNC 根）。
@@ -704,11 +1159,32 @@ impl FileIndexStore {
         }
 
         let (name_offset, name_len, is_ascii) = self.pool.intern(&init.file_name);
+        let pinyin_slot = if !is_ascii {
+            let py_initials = compute_pinyin_initials_ascii(&init.file_name);
+            if !py_initials.is_empty() {
+                if self.pinyin.is_empty() {
+                    self.pinyin.push(MappedPinyinEntry::default());
+                }
+                let (py_off, py_len) = self.pool.intern_ascii_bytes(&py_initials);
+                let slot = self.pinyin.len() as u32;
+                self.pinyin.push(MappedPinyinEntry {
+                    initials_offset: py_off,
+                    initials_length: py_len,
+                    is_ascii: 1,
+                    reserved: 0,
+                });
+                slot
+            } else {
+                0
+            }
+        } else {
+            0
+        };
         let mut rec = StoredFileRecord {
             frn: init.frn,
             parent_frn: init.parent_frn,
             name_offset,
-            pinyin_slot: 0,
+            pinyin_slot,
             file_size32: 0,
             last_write_sec: filetime_to_unix_sec(init.last_write_time),
             attributes16: StoredFileRecord::pack_attributes16(init.file_attributes),
@@ -801,8 +1277,8 @@ impl FileIndexStore {
         let promoted = if let Some(ref base) = self.baseline
             && let Some(base_idx) = base.find_base_index(frn)
             && !self.is_base_masked(base_idx as usize)
+            && let Some(b_rec) = base.records().get(base_idx as usize)
         {
-            let b_rec = &base.records[base_idx as usize];
             if b_rec.is_deleted() {
                 None
             } else {
@@ -907,7 +1383,7 @@ impl FileIndexStore {
         F: FnMut(usize, &StoredFileRecord, bool),
     {
         if let Some(ref base) = self.baseline {
-            for (idx, rec) in base.records.iter().enumerate() {
+            for (idx, rec) in base.records().iter().enumerate() {
                 if !self.is_base_masked(idx) && !rec.is_deleted() {
                     visit(idx, rec, true);
                 }
@@ -939,13 +1415,14 @@ impl FileIndexStore {
             }
         }
         if let Some(ref base) = self.baseline {
+            let base_records = base.records();
             for (word_idx, &word) in self.base_masked_bits.iter().enumerate() {
                 let mut bits = word;
                 while bits != 0 {
                     let tz = bits.trailing_zeros() as usize;
                     bits &= bits - 1;
                     let base_idx = (word_idx << 6) | tz;
-                    if let Some(rec) = base.records.get(base_idx)
+                    if let Some(rec) = base_records.get(base_idx)
                         && !rec.is_deleted()
                         && !live_delta_frns.contains(&rec.frn)
                     {

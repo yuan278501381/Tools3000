@@ -8,8 +8,8 @@
 
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -257,8 +257,61 @@ fn to_wide_null(s: &str) -> Vec<u16> {
         .collect()
 }
 
+/// 全局按需拉起搜索服务回调（由 `t3k-search` / P1 宿主在启动时注入，严守 `DEMAND_START`）。
+pub type SearchPipeDemandStartHook = Arc<dyn Fn() -> bool + Send + Sync>;
+
+static GLOBAL_SEARCH_PIPE_DEMAND_START_HOOK: OnceLock<Mutex<Option<SearchPipeDemandStartHook>>> =
+    OnceLock::new();
+
+/// 注册全局搜索管道按需拉起回调（供 `Win32SearchPipeTransport::trigger_on_demand_start` 消费）。
+pub fn set_global_search_pipe_demand_start_hook(hook: SearchPipeDemandStartHook) {
+    let slot = GLOBAL_SEARCH_PIPE_DEMAND_START_HOOK.get_or_init(|| Mutex::new(None));
+    *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(hook);
+}
+
+/// 清除全局搜索管道按需拉起回调（测试清理用）。
+pub fn clear_global_search_pipe_demand_start_hook() {
+    if let Some(slot) = GLOBAL_SEARCH_PIPE_DEMAND_START_HOOK.get() {
+        *slot.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
+
+/// 触发已注册的全局搜索管道按需拉起回调（未注册时保守返回 `false`）。
+pub fn invoke_global_search_pipe_demand_start_hook() -> bool {
+    let Some(slot) = GLOBAL_SEARCH_PIPE_DEMAND_START_HOOK.get() else {
+        return false;
+    };
+    let cb = slot.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    cb.is_some_and(|f| f())
+}
+
 /// 生产级 Win32 命名管道传输实现。
 pub struct Win32SearchPipeTransport;
+
+/// 绑定独立按需唤醒回调的 Win32 命名管道传输实现（适合测试或多实例注入）。
+pub struct CallbackSearchPipeTransport {
+    on_demand_start: SearchPipeDemandStartHook,
+}
+
+impl CallbackSearchPipeTransport {
+    pub fn new(on_demand_start: SearchPipeDemandStartHook) -> Self {
+        Self { on_demand_start }
+    }
+}
+
+impl SearchPipeTransport for CallbackSearchPipeTransport {
+    fn is_pipe_available(&self, pipe_name: &str, wait_ms: u32) -> bool {
+        Win32SearchPipeTransport.is_pipe_available(pipe_name, wait_ms)
+    }
+
+    fn exchange_frame(&self, pipe_name: &str, request_json: &[u8]) -> Result<Vec<u8>, String> {
+        Win32SearchPipeTransport.exchange_frame(pipe_name, request_json)
+    }
+
+    fn trigger_on_demand_start(&self) -> bool {
+        (self.on_demand_start)()
+    }
+}
 
 impl SearchPipeTransport for Win32SearchPipeTransport {
     fn is_pipe_available(&self, pipe_name: &str, wait_ms: u32) -> bool {
@@ -309,8 +362,9 @@ impl SearchPipeTransport for Win32SearchPipeTransport {
     }
 
     fn trigger_on_demand_start(&self) -> bool {
-        // 生产环境由外层服务引导器注入；默认保守返回 false，防止意外拉起服务
-        false
+        // 严守 DEMAND_START：仅当上层显式查询守卫全部通过时才会进入此处，
+        // 委托外层已注册的按需唤醒回调（未注册时保守返回 false）。
+        invoke_global_search_pipe_demand_start_hook()
     }
 }
 
@@ -357,6 +411,36 @@ impl SearchPipeClient {
     /// 纯只读探测搜索服务当前是否运行（绝不启动服务）。
     pub fn is_service_running_now(&self, wait_ms: u32) -> bool {
         self.resolve_active_endpoint(wait_ms).is_some()
+    }
+
+    /// 显式委托传输层按需唤醒搜索服务（仅允许在 `DEMAND_START` 守卫全部通过时调用）。
+    pub fn trigger_on_demand_start(&self) -> bool {
+        self.transport.trigger_on_demand_start()
+    }
+
+    /// 经当前绑定的 `SearchPipeTransport` 发送任意 JSON 请求帧并解析响应；
+    /// `allow_start == false` 时严格零唤醒，`allow_start == true` 且无活跃管道时才调用 `trigger_on_demand_start`。
+    pub fn exchange_json_action(
+        &self,
+        payload: &Value,
+        allow_start: bool,
+    ) -> Result<Value, String> {
+        let mut endpoint = self.resolve_active_endpoint(if allow_start { 40 } else { 1 });
+        if endpoint.is_none() && allow_start && self.transport.trigger_on_demand_start() {
+            for _ in 0..10 {
+                endpoint = self.resolve_active_endpoint(40);
+                if endpoint.is_some() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(35));
+            }
+        }
+        let Some(ep) = endpoint else {
+            return Err("search service not running".to_string());
+        };
+        let bytes = serde_json::to_vec(payload).map_err(|e| format!("serialize failed: {e}"))?;
+        let raw = self.transport.exchange_frame(&ep.pipe_name, &bytes)?;
+        serde_json::from_slice::<Value>(&raw).map_err(|e| format!("invalid service JSON: {e}"))
     }
 
     /// 查询全盘文件索引，严格守卫 `DEMAND_START`（空白查询或 `auto_start == false` 绝不拉起服务）。
@@ -412,7 +496,7 @@ impl SearchPipeClient {
         }
         let endpoint = endpoint.expect("endpoint resolved");
 
-        let clamped_limit = if limit == 0 { 30 } else { limit.clamp(1, 200) };
+        let clamped_limit = if limit == 0 { 30 } else { limit.clamp(1, 2000) };
         let mut req_json = json!({
             "query": effective_query,
             "queryId": query_id,
@@ -651,5 +735,28 @@ mod tests {
         let order = transport.probe_order.lock().unwrap();
         assert_eq!(order[0], KERNEL_AUTH_PIPE_NAME);
         assert_eq!(order[1], sid_pipe);
+    }
+
+    #[test]
+    fn win32_transport_invokes_registered_demand_start_hook() {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_cb = Arc::clone(&hits);
+        let custom = CallbackSearchPipeTransport::new(Arc::new(move || {
+            hits_cb.fetch_add(1, Ordering::AcqRel);
+            true
+        }));
+        assert!(custom.trigger_on_demand_start());
+        assert_eq!(hits.load(Ordering::Acquire), 1);
+
+        let global_hits = Arc::new(AtomicUsize::new(0));
+        let gh = Arc::clone(&global_hits);
+        set_global_search_pipe_demand_start_hook(Arc::new(move || {
+            gh.fetch_add(1, Ordering::AcqRel);
+            true
+        }));
+        assert!(Win32SearchPipeTransport.trigger_on_demand_start());
+        assert_eq!(global_hits.load(Ordering::Acquire), 1);
+        clear_global_search_pipe_demand_start_hook();
+        assert!(!Win32SearchPipeTransport.trigger_on_demand_start());
     }
 }

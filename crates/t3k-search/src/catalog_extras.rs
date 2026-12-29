@@ -828,6 +828,78 @@ pub struct TranslatedEverythingQuery {
     pub query: String,
     pub match_path: bool,
     pub case_sensitive: bool,
+    pub regex: bool,
+    pub whole_word: bool,
+}
+
+fn split_external_tokens_preserving_quotes(raw: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut in_quotes = false;
+    for ch in raw.chars() {
+        if ch == '"' {
+            in_quotes = !in_quotes;
+            cur.push(ch);
+        } else if !in_quotes && ch.is_whitespace() {
+            if !cur.is_empty() {
+                out.push(std::mem::take(&mut cur));
+            }
+        } else {
+            cur.push(ch);
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+fn is_drive_or_unc_prefix(tok: &str) -> bool {
+    let b = tok.as_bytes();
+    tok.starts_with(r"\\")
+        || tok.starts_with("//")
+        || (b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':')
+}
+
+fn apply_whole_word_flag_to_query(cleaned: &str) -> String {
+    let tokens = split_external_tokens_preserving_quotes(cleaned);
+    let mut mapped = Vec::with_capacity(tokens.len());
+    for tok in tokens {
+        if tok == "|" || tok.eq_ignore_ascii_case("OR") {
+            mapped.push("|".to_string());
+            continue;
+        }
+        let (neg, body) = match tok.strip_prefix('!') {
+            Some(rest) if !rest.is_empty() => (true, rest),
+            _ => (false, tok.as_str()),
+        };
+        let body_low = body.to_ascii_lowercase();
+        let already_mod = body_low.starts_with("ww:")
+            || body_low.starts_with("wholeword:")
+            || body_low.starts_with("noww:")
+            || body_low.starts_with("nowholeword:")
+            || body_low.starts_with("regex:")
+            || body_low.starts_with("r:");
+        let is_quoted = body.len() >= 2 && body.starts_with('"') && body.ends_with('"');
+        let inner = if is_quoted {
+            &body[1..body.len() - 1]
+        } else {
+            body
+        };
+        let skip_ww = already_mod
+            || inner.is_empty()
+            || is_drive_or_unc_prefix(inner)
+            || inner.contains(['*', '?', '\\', '/'])
+            || (!is_quoted && body.contains(':'));
+        if skip_ww {
+            mapped.push(tok);
+        } else if neg {
+            mapped.push(format!("!ww:{body}"));
+        } else {
+            mapped.push(format!("ww:{body}"));
+        }
+    }
+    mapped.join(" ")
 }
 
 /// 将外部 Everything 1.4 查询（DOpus / TC / Listary 等）归一化为 Tools3000 查询表达式。
@@ -841,8 +913,11 @@ pub fn translate_external_everything_query(
     }
     let cleaned = cleaned.trim().to_string();
     let is_regex = (search_flags & EVERYTHING_FLAG_REGEX) != 0;
+    let whole_word = (search_flags & EVERYTHING_FLAG_MATCH_WHOLE_WORD) != 0;
     let query = if is_regex && !cleaned.is_empty() && !cleaned.to_ascii_lowercase().starts_with("regex:") {
         format!("regex:{cleaned}")
+    } else if whole_word && !is_regex && !cleaned.is_empty() {
+        apply_whole_word_flag_to_query(&cleaned)
     } else {
         cleaned
     };
@@ -850,6 +925,8 @@ pub fn translate_external_everything_query(
         query,
         match_path: (search_flags & EVERYTHING_FLAG_MATCH_PATH) != 0,
         case_sensitive: (search_flags & EVERYTHING_FLAG_MATCH_CASE) != 0,
+        regex: is_regex,
+        whole_word,
     }
 }
 

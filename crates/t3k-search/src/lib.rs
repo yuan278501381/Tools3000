@@ -14,6 +14,7 @@ pub mod catalog;
 pub mod catalog_extras;
 pub mod constants;
 pub mod everything_ipc;
+pub mod folder_monitor;
 pub mod folder_worker;
 pub mod matcher;
 pub mod module;
@@ -29,13 +30,14 @@ pub use catalog::{
     EVERYTHING_FLAG_REGEX, FrecencyRecord, FusionOptions, InstalledAppEntry, InstantCalcResult,
     RankingProfile, SearchCatalog, SearchSafePathProber, SystemCommandSpec,
     TranslatedEverythingQuery, annotate_pinned_items_missing_status_safe,
-    evaluate_instant_math_or_unit, extract_command_id_from_uri, extract_url_host_lower,
-    find_system_command_by_id, fuse_search_results, is_bookmark_excluded, is_safe_http_url,
-    match_pinned_items_for_exact_keyword, normalize_excluded_file_pattern_list_json,
-    normalize_excluded_path_list_json, normalize_format_list_json, normalize_home_section_order,
+    default_frecency_storage_path, evaluate_instant_math_or_unit, extract_command_id_from_uri,
+    extract_url_host_lower, find_system_command_by_id, fuse_search_results, is_bookmark_excluded,
+    is_safe_http_url, match_pinned_items_for_exact_keyword,
+    normalize_excluded_file_pattern_list_json, normalize_excluded_path_list_json,
+    normalize_format_list_json, normalize_home_section_order,
     normalize_single_excluded_file_pattern, parse_chromium_bookmark_json,
     prepend_pinned_keyword_matches, sanitize_pinned_categories_json, sanitize_pinned_items_json,
-    search_bookmarks, search_installed_apps, search_system_commands,
+    search_bookmarks, search_bookmarks_with_options, search_installed_apps, search_system_commands,
     should_mix_launcher_in_general_query, should_yield_to_native_everything,
     translate_external_everything_query,
 };
@@ -46,14 +48,15 @@ pub use everything_ipc::{
     translate_external_query,
 };
 pub use folder_worker::{
-    ExternalFolderRecord, ExternalFolderSnapshot, FolderIndexPipeSender, FolderSnapshotError,
-    IndexedFolderConfig, IndexedFolderStatus, UserFolderIndexWorker,
-    build_folder_index_begin_payload, build_folder_index_chunk_payloads,
+    DEFAULT_DELTA_DEBOUNCE_MS, ExternalFolderRecord, ExternalFolderSnapshot, FolderIndexPipeSender,
+    FolderSnapshotError, FolderTreeState, IndexedFolderConfig, IndexedFolderStatus,
+    UserFolderIndexWorker, build_folder_index_begin_payload, build_folder_index_chunk_payloads,
     build_folder_index_commit_payload, build_folder_index_delta_payload,
     build_folder_index_remove_payload, decode_folder_snapshot, delete_folder_snapshot,
     encode_compact_external_record_json, encode_folder_snapshot, fnv1a_64, ieee_crc32,
     load_folder_snapshot, make_external_folder_volume_key, normalize_external_folder_root,
-    parse_and_sanitize_indexed_folders_json, save_folder_snapshot, snapshot_path_for_folder,
+    parse_and_sanitize_indexed_folders_json, push_chunked_delta_to_service, save_folder_snapshot,
+    scan_directory_records_safe, snapshot_path_for_folder,
 };
 pub use matcher::{
     PinyinBuildComponents, WordBoundaryMatch, build_full_pinyin, build_initials_acronym,
@@ -65,12 +68,16 @@ pub use matcher::{
 };
 pub use module::{
     SearchDemandStartHook, SearchFeatureModule, SearchSettingsPersistHook, SearchSettingsSnapshot,
-    exchange_running_service_action, set_global_demand_start_hook,
+    exchange_running_service_action, execute_everything_ipc_query, set_global_demand_start_hook,
 };
 pub use scanner::{
-    is_noisy_start_menu_shortcut, scan_apps_from_directories,
-    scan_chromium_bookmarks_in_user_data_dir, scan_local_catalog_snapshot,
-    scan_windows_browser_bookmarks, scan_windows_start_menu_apps,
+    LocalCatalogScanOptions, is_noisy_start_menu_shortcut, normalize_scan_dir_list,
+    scan_app_paths_registry, scan_apps_folder_shell, scan_apps_from_directories,
+    scan_chromium_bookmarks_in_user_data_dir, scan_custom_shortcut_dirs, scan_desktop_shortcuts,
+    scan_firefox_places_bookmarks_file, scan_local_catalog_snapshot,
+    scan_local_catalog_snapshot_with_options, scan_portable_app_dirs,
+    scan_windows_browser_bookmarks, scan_windows_installed_apps_with_options,
+    scan_windows_start_menu_apps,
 };
 pub use query_utils::{
     ParsedQuickPrefix, QueryPrefixKind, ResultTypeSyncPatch, ResultTypeSyncState,
@@ -649,5 +656,227 @@ mod tests {
             payload: json!({}),
         });
         assert!(hidden.ok);
+    }
+
+    #[test]
+    fn phase4_frecency_persistence_bookmark_filter_and_settings_snapshot() {
+        let tmp = std::env::temp_dir().join(format!(
+            "t3k_search_p4_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        // 1. Frecency 原子落盘与跨实例重载
+        let frec_path = tmp.join("launcher_frecency.json");
+        {
+            let mut cat = SearchCatalog::new();
+            cat.set_frecency_storage_path(frec_path.clone());
+            cat.record_run(r"C:\Tools\Demo.exe", 1_760_000_000_000);
+            cat.record_run(r"C:\Tools\Demo.exe", 1_760_000_010_000);
+        }
+        assert!(frec_path.is_file());
+        let mut reloaded = SearchCatalog::new();
+        reloaded.set_frecency_storage_path(frec_path.clone());
+        assert!(reloaded.load_frecency_from_disk());
+        assert_eq!(reloaded.frecency[r"c:\tools\demo.exe"].run_count, 2);
+
+        // 2. 书签过滤后再跨浏览器去重（排除 Edge 后 Chrome 同 URL 书签自动补位）
+        let edge_bm = BookmarkEntry {
+            title: "GitHub".to_string(),
+            url: "https://github.com".to_string(),
+            folder_path: "收藏夹栏/工作/临时".to_string(),
+            browser_source: "Edge".to_string(),
+            title_lower: "github".to_string(),
+            url_lower: "https://github.com".to_string(),
+            host_lower: "github.com".to_string(),
+            folder_lower: "收藏夹栏/工作/临时".to_string(),
+        };
+        let chrome_bm = BookmarkEntry {
+            title: "GitHub Chrome".to_string(),
+            url: "https://github.com".to_string(),
+            folder_path: "Dev".to_string(),
+            browser_source: "Chrome".to_string(),
+            title_lower: "github chrome".to_string(),
+            url_lower: "https://github.com".to_string(),
+            host_lower: "github.com".to_string(),
+            folder_lower: "dev".to_string(),
+        };
+        let entries = vec![edge_bm, chrome_bm];
+        let f_edge = BookmarkFilterConfig {
+            excluded_browsers: vec!["Edge".to_string()],
+            excluded_folders: vec![],
+        };
+        let hits = search_bookmarks(&entries, "github", 10, Some(&f_edge), true);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0]["browserSource"], json!("Chrome"));
+
+        let f_nested = BookmarkFilterConfig {
+            excluded_browsers: vec![],
+            excluded_folders: vec!["临时".to_string()],
+        };
+        assert!(is_bookmark_excluded(&entries[0], &f_nested));
+        assert!(!is_bookmark_excluded(&entries[1], &f_nested));
+
+        // 3. Chromium 根直置 (Opera) 与自定义命名 Profile 发现
+        let opera_dir = tmp.join("OperaStable");
+        let custom_prof = opera_dir.join("WorkProfile");
+        std::fs::create_dir_all(&custom_prof).unwrap();
+        std::fs::write(
+            opera_dir.join("Bookmarks"),
+            r#"{"roots":{"bookmark_bar":{"type":"folder","name":"Bar","children":[{"type":"url","name":"Root Site","url":"https://opera.example.com"}]}}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            custom_prof.join("Bookmarks"),
+            r#"{"roots":{"bookmark_bar":{"type":"folder","name":"Bar","children":[{"type":"url","name":"Work Site","url":"https://work.example.com"}]}}}"#,
+        )
+        .unwrap();
+        let opera_bms = scan_chromium_bookmarks_in_user_data_dir(&opera_dir, "Opera", 50);
+        assert_eq!(opera_bms.len(), 2);
+
+        // 4. search.updateSettings -> search.getSettings 完整字段 + pinnedItems 存活标注 + bookmark_filter 联动
+        let transport = Arc::new(MockNoStartTransport {
+            start_calls: AtomicUsize::new(0),
+        });
+        let client = Arc::new(SearchPipeClient::new(
+            "S-1-5-21-1-2-3-1001",
+            "0123456789abcdef0123456789abcdef",
+            false,
+            transport.clone(),
+        ));
+        let cat = Arc::new(Mutex::new(SearchCatalog::new()));
+        let module = SearchFeatureModule::with_components(
+            Arc::clone(&cat),
+            Arc::new(UserFolderIndexWorker::new()),
+            client,
+        );
+        let mut reg = ModuleRegistry::new();
+        reg.register(Box::new(module)).unwrap();
+
+        let missing_path = tmp.join("definitely_not_here.exe");
+        let upd = reg.dispatch_rpc(&RpcRequest {
+            method: "search.updateSettings".to_string(),
+            trace_id: "p4-upd".to_string(),
+            payload: json!({
+                "bookmarkExcludedBrowsers": ["Edge"],
+                "bookmarkExcludedFolders": ["工作/归档"],
+                "portableDirs": [tmp.display().to_string()],
+                "customShortcutDirs": [tmp.display().to_string()],
+                "memoryMode": "full_resident",
+                "pinnedItems": [{ "title": "Ghost", "target": missing_path.display().to_string() }]
+            }),
+        });
+        assert!(upd.ok);
+        {
+            let g = cat.lock().unwrap();
+            assert_eq!(g.bookmark_filter.excluded_browsers, vec!["Edge"]);
+            assert_eq!(g.bookmark_filter.excluded_folders, vec!["工作/归档"]);
+        }
+
+        let got = reg.dispatch_rpc(&RpcRequest {
+            method: "search.getSettings".to_string(),
+            trace_id: "p4-get".to_string(),
+            payload: json!({}),
+        });
+        assert!(got.ok);
+        let d = got.data.unwrap();
+        assert_eq!(d["bookmarkExcludedBrowsers"], json!(["Edge"]));
+        assert_eq!(d["bookmarkExcludedFolders"], json!(["工作/归档"]));
+        assert_eq!(d["memoryMode"], json!("full_resident"));
+        assert!(d["portableDirs"].as_array().is_some_and(|a| a.len() == 1));
+        assert!(d["customShortcutDirs"].as_array().is_some_and(|a| a.len() == 1));
+        assert_eq!(d["pinnedItems"][0]["missing"], json!(true));
+        // getSettings / updateSettings 严守 DEMAND_START 零唤醒
+        assert_eq!(transport.start_calls.load(Ordering::Acquire), 0);
+
+        // 5. search.syncIndexedFolder 按 ExplicitUserFolderSync 触发按需唤醒
+        let sync_resp = reg.dispatch_rpc(&RpcRequest {
+            method: "search.syncIndexedFolder".to_string(),
+            trace_id: "p4-sync".to_string(),
+            payload: json!({}),
+        });
+        assert!(sync_resp.ok);
+        assert!(transport.start_calls.load(Ordering::Acquire) >= 1);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    struct MockEverythingTransport {
+        pipe: String,
+        last_request: Mutex<Option<serde_json::Value>>,
+        start_calls: AtomicUsize,
+    }
+
+    impl SearchPipeTransport for MockEverythingTransport {
+        fn is_pipe_available(&self, pipe_name: &str, _wait_ms: u32) -> bool {
+            pipe_name == self.pipe
+        }
+
+        fn exchange_frame(&self, _pipe_name: &str, request_json: &[u8]) -> Result<Vec<u8>, String> {
+            let req: serde_json::Value = serde_json::from_slice(request_json).unwrap();
+            *self.last_request.lock().unwrap() = Some(req);
+            let resp = json!({
+                "results": [
+                    { "path": r"C:\Work\zeta.txt", "isDirectory": false, "size": 100, "creationTime": 11, "lastWriteTime": 22 },
+                    { "path": r"C:\Work\alpha.txt", "isDirectory": false, "size": 300, "creationTime": 12, "lastWriteTime": 23 },
+                    { "path": r"C:\Work\beta.txt", "isDirectory": false, "size": 200, "creationTime": 13, "lastWriteTime": 24 }
+                ]
+            });
+            Ok(serde_json::to_vec(&resp).unwrap())
+        }
+
+        fn trigger_on_demand_start(&self) -> bool {
+            self.start_calls.fetch_add(1, Ordering::AcqRel);
+            true
+        }
+    }
+
+    #[test]
+    fn phase4_everything_ipc_max_results_zero_offset_sort_and_flags() {
+        let sid = "S-1-5-21-1-2-3-1001";
+        let tok = "0123456789abcdef0123456789abcdef";
+        let tok_pipe = t3k_ipc::make_token_pipe_name(tok).unwrap();
+        let transport = Arc::new(MockEverythingTransport {
+            pipe: tok_pipe,
+            last_request: Mutex::new(None),
+            start_calls: AtomicUsize::new(0),
+        });
+        let client = SearchPipeClient::new(sid, tok, true, transport.clone());
+        let next_qid = std::sync::atomic::AtomicU64::new(1);
+
+        // max_results == 0 表示不限（封顶 2000，绝不截断为 1），按文件名升序且 offset = 1
+        let q = EverythingIpcQuery {
+            is_version2: true,
+            is_unicode: true,
+            reply_hwnd_raw: 0,
+            reply_copy_data_message: 0,
+            search_flags: EVERYTHING_FLAG_MATCH_CASE
+                | EVERYTHING_FLAG_MATCH_PATH
+                | EVERYTHING_FLAG_MATCH_WHOLE_WORD,
+            offset: 1,
+            max_results: 0,
+            request_flags: everything_ipc::REQ_FILE_NAME | everything_ipc::REQ_PATH,
+            sort_type: everything_ipc::SORT_NAME_ASC,
+            search_string: "report".to_string(),
+        };
+        let reply = execute_everything_ipc_query(&q, &client, &next_qid);
+        assert_eq!(reply.total_items, 3);
+        assert_eq!(reply.total_files, 3);
+        // 升序: alpha.txt, beta.txt, zeta.txt -> skip(1) => beta.txt, zeta.txt
+        assert_eq!(reply.items.len(), 2);
+        assert_eq!(reply.items[0].file_name, "beta.txt");
+        assert_eq!(reply.items[1].file_name, "zeta.txt");
+        assert_eq!(reply.items[0].date_created, 13);
+
+        let sent = transport.last_request.lock().unwrap().clone().unwrap();
+        assert_eq!(sent["limit"], json!(2000));
+        assert_eq!(sent["caseSensitive"], json!(true));
+        assert_eq!(sent["matchPath"], json!(true));
+        assert_eq!(sent["wholeWord"], json!(true));
+        assert_eq!(sent["query"], json!("ww:report"));
     }
 }

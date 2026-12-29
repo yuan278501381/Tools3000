@@ -3,23 +3,29 @@
 //! 100% 协议兼容 `src/service/main.cpp`、`src/cli/src/pipe_client.rs` 与 `src/search/SearchPlugin.cpp`，
 //! 并全面启用按 `client_sid` 分桶隔离的 `ViewportSessionStore` / `QueryEpochRegistry` / `HistoryRegistry`。
 
-use std::collections::HashSet;
-use std::path::PathBuf;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 use serde_json::{Value, json};
 
 use crate::content::extractors::ContentSearchEngine;
-use crate::content::policy::{ContentPlanCacheStore, ContentPlanInvalidationReason};
+use crate::content::policy::{
+    ContentPlanCacheStore, ContentPlanInvalidationReason, DeferredHeavyIndexQueue,
+};
+use crate::index::delta_sidecar::{
+    delta_sidecar_size_bytes, load_delta_sidecar, remove_delta_sidecar, resolve_delta_sidecar_path,
+    save_delta_sidecar_from_volumes,
+};
 use crate::index::exclude_store::{
     IndexExcludeStore, VolumeReadinessInfo, evaluate_query_readiness, normalize_drive_json,
     normalize_volume_tokens_json,
 };
-use crate::index::mft_usn::VolumeIndex;
+use crate::index::mft_usn::{UsnCatchUpOutcome, VolumeIndex};
 use crate::index::snapshot_v3::{
-    VolumeSnapshotInput, inspect_snapshot_stats, load_snapshot_v3, save_snapshot_v3,
-    should_rebuild_for_usn_journal_id_mismatch,
+    cleanup_stale_snapshot_files, inspect_snapshot_stats, load_snapshot_v3,
+    save_snapshot_v3_from_volumes, should_rebuild_for_usn_journal_id_mismatch,
 };
 use crate::index::volume_mount::{
     DRIVE_FIXED_TYPE, DRIVE_RAMDISK_TYPE, DRIVE_REMOVABLE_TYPE, enumerate_local_fixed_volumes,
@@ -40,13 +46,39 @@ use crate::lifecycle::compliance::{
     ServiceComplianceSnapshot, audit_sddl_consistency, is_unc_or_network_path,
 };
 use crate::lifecycle::memory_policy::{
-    MIN_MAIN_PIPE_WORKERS, QueryConcurrencyGate, ServiceMemoryMode, perform_process_memory_trim,
+    MIN_MAIN_PIPE_WORKERS, PeriodicPersistenceInput, QueryConcurrencyGate, ServiceMemoryMode,
+    ShutdownPersistenceInput, SnapshotPersistenceAction, decide_periodic_persistence_action,
+    decide_shutdown_persistence_action, perform_process_memory_trim,
 };
+use crate::lifecycle::runtime_support::log_info;
 use crate::lifecycle::scm::ScmStatusController;
 use crate::query::cancellation::QueryEpochRegistry;
 use crate::query::history::HistoryRegistry;
 use crate::query::viewport::ViewportSessionStore;
-use crate::win_utils::{current_epoch_ms, monotonic_tick_ms, query_self_memory_usage};
+use crate::win_utils::{
+    current_epoch_ms, detect_system_or_db_on_rotational_hdd, monotonic_tick_ms,
+    query_self_memory_usage,
+};
+
+/// RAII 在途用户查询计数守卫：所有查询入口进入时递增 `in_flight_user_queries`，退场自动递减。
+pub struct InFlightQueryGuard<'a> {
+    counter: &'a AtomicUsize,
+}
+
+impl<'a> InFlightQueryGuard<'a> {
+    pub fn enter(state: &'a ServiceRuntimeState) -> Self {
+        state.in_flight_user_queries.fetch_add(1, Ordering::AcqRel);
+        Self {
+            counter: &state.in_flight_user_queries,
+        }
+    }
+}
+
+impl Drop for InFlightQueryGuard<'_> {
+    fn drop(&mut self) {
+        self.counter.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 
 /// 搜索服务核心共享运行态（零全局裸可变静态变量，100% 线程安全且可多实例隔离单测）。
 pub struct ServiceRuntimeState {
@@ -57,6 +89,7 @@ pub struct ServiceRuntimeState {
     pub history_registry: HistoryRegistry,
     pub content_engine: ContentSearchEngine,
     pub content_plan_cache: ContentPlanCacheStore,
+    pub content_deferred_queues: Mutex<HashMap<u64, Arc<DeferredHeavyIndexQueue>>>,
     pub folder_staging: ExternalFolderStagingStore,
     pub concurrency_gate: QueryConcurrencyGate,
     pub scm: Arc<ScmStatusController>,
@@ -80,6 +113,8 @@ pub struct ServiceRuntimeState {
     pub activity_epoch: AtomicU64,
     pub last_trimmed_at_ms: AtomicU64,
     pub trimmed_during_idle: AtomicBool,
+    pub last_delta_or_full_save_tick: AtomicU64,
+    pub last_full_compact_tick: AtomicU64,
     pub compliance: RwLock<ServiceComplianceSnapshot>,
 }
 
@@ -89,6 +124,7 @@ impl ServiceRuntimeState {
         if let Some(ref p) = db_path {
             exclude_store.init_and_load(p);
         }
+        let now_tick = monotonic_tick_ms();
         Self {
             volumes: RwLock::new(Vec::new()),
             exclude_store,
@@ -97,6 +133,7 @@ impl ServiceRuntimeState {
             history_registry: HistoryRegistry::new(),
             content_engine: ContentSearchEngine::new(),
             content_plan_cache: ContentPlanCacheStore::new(),
+            content_deferred_queues: Mutex::new(HashMap::new()),
             folder_staging: ExternalFolderStagingStore::new(),
             concurrency_gate: QueryConcurrencyGate::new(),
             scm,
@@ -114,12 +151,50 @@ impl ServiceRuntimeState {
             memory_mode: AtomicU8::new(ServiceMemoryMode::IdleTrim as u8),
             idle_trim_minutes: AtomicU32::new(2),
             idle_stop_minutes: AtomicU32::new(30),
-            last_user_activity_tick: AtomicU64::new(monotonic_tick_ms()),
+            last_user_activity_tick: AtomicU64::new(now_tick),
             activity_epoch: AtomicU64::new(1),
             last_trimmed_at_ms: AtomicU64::new(0),
             trimmed_during_idle: AtomicBool::new(false),
+            last_delta_or_full_save_tick: AtomicU64::new(now_tick),
+            last_full_compact_tick: AtomicU64::new(now_tick),
             compliance: RwLock::new(ServiceComplianceSnapshot::default()),
         }
+    }
+
+    /// 统一失效内容搜索渐进计划缓存并同步清理关联的延后重型队列。
+    pub fn invalidate_content_plan_cache(&self, reason: ContentPlanInvalidationReason) -> bool {
+        let cleared = self.content_plan_cache.invalidate(reason);
+        if cleared {
+            self.content_deferred_queues
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clear();
+        }
+        cleared
+    }
+
+    /// 获取或创建与指定 `plan_id` 绑定的跨切片延后重型索引队列。
+    pub fn deferred_queue_for_plan(&self, plan_id: u64) -> Arc<DeferredHeavyIndexQueue> {
+        if plan_id == 0 {
+            return Arc::new(DeferredHeavyIndexQueue::default());
+        }
+        let mut guard = self
+            .content_deferred_queues
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(q) = guard.get(&plan_id) {
+            return Arc::clone(q);
+        }
+        while guard.len() >= ContentPlanCacheStore::MAX_PLANS {
+            if let Some(&min_id) = guard.keys().min() {
+                guard.remove(&min_id);
+            } else {
+                break;
+            }
+        }
+        let created = Arc::new(DeferredHeavyIndexQueue::default());
+        guard.insert(plan_id, Arc::clone(&created));
+        created
     }
 
     pub fn is_airgap_mode(&self) -> bool {
@@ -183,9 +258,7 @@ impl ServiceRuntimeState {
             total += v.flush_pending_usn_changes();
         }
         if total > 0 {
-            let _ = self
-                .content_plan_cache
-                .invalidate(ContentPlanInvalidationReason::RoutineUsnFlush);
+            let _ = self.invalidate_content_plan_cache(ContentPlanInvalidationReason::RoutineUsnFlush);
         }
         total
     }
@@ -197,102 +270,228 @@ impl ServiceRuntimeState {
         self.scm.signal_stop();
     }
 
+    /// 零克隆流式写出全量 `EASYDB03` 快照并热切只读 mmap 基线、清理过期 `.delta` 与 `.old.*` 残留。
     pub fn save_current_snapshot(&self) -> bool {
         let db_path = match self.db_path.read().unwrap_or_else(|e| e.into_inner()).clone() {
             Some(p) => p,
             None => return false,
         };
-        self.snapshot_in_progress.store(true, Ordering::Release);
+        if self
+            .snapshot_in_progress
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return false;
+        }
+        let ok = self.save_full_snapshot_inner(&db_path);
+        self.snapshot_in_progress.store(false, Ordering::Release);
+        ok
+    }
+
+    fn save_full_snapshot_inner(&self, db_path: &Path) -> bool {
         self.flush_all_pending_usn();
 
-        let vols = self.snapshot_volumes();
-        let local_vols: Vec<Arc<VolumeIndex>> = vols
+        let local_vols: Vec<Arc<VolumeIndex>> = self
+            .snapshot_volumes()
             .into_iter()
             .filter(|v| !v.is_external_folder)
             .collect();
+        if local_vols.is_empty() {
+            return false;
+        }
 
-        // 持有各卷读锁导出快照（短临界区）
-        let guards: Vec<_> = local_vols
-            .iter()
-            .map(|v| {
-                (
-                    v.desc.drive_letter,
-                    v.desc.volume_serial,
-                    v.current_usn(),
-                    v.usn_journal_id(),
-                    if v.desc.has_guid_bytes {
-                        Some(v.desc.guid_bytes)
-                    } else {
-                        None
-                    },
-                    Arc::clone(v),
-                )
-            })
-            .collect();
-
-        // 借助闭包逐卷借用读锁（避免长期持有多卷写锁）
-        let ok = if guards.is_empty() {
-            false
-        } else {
-            // 为简化生命周期：若仅 1 卷直接读锁导出，多卷时通过一次性克隆快照输入构建
-            let mut ok_flag = false;
-            if guards.len() == 1 {
-                let (dl, ser, usn, jid, guid, ref v) = guards[0];
-                v.with_store_read(|store| {
-                    let inputs = [VolumeSnapshotInput {
-                        drive_letter: dl,
-                        volume_serial: ser,
-                        last_usn: usn,
-                        usn_journal_id: jid,
-                        guid_bytes: guid,
-                        store,
-                    }];
-                    ok_flag = save_snapshot_v3(&db_path, &inputs).is_ok();
-                });
-            } else {
-                // 多卷安全收集（逐卷只读镜像）
-                let mut cloned_stores = Vec::with_capacity(guards.len());
-                for (_, _, _, _, _, v) in &guards {
-                    let mut copy = crate::index::store::FileIndexStore::new(
-                        v.desc.drive_letter,
-                        v.desc.mount_root.clone(),
-                    );
-                    v.with_store_read(|store| {
-                        store.for_each_live(|_, rec, is_base| {
-                            let init = crate::index::store::FileRecordInit {
-                                frn: rec.frn,
-                                parent_frn: rec.parent_frn,
-                                file_name: store.record_name(rec, is_base),
-                                is_directory: rec.is_directory(),
-                                file_attributes: rec.unpack_attributes(),
-                                file_size: store.file_size_of(rec, is_base),
-                                creation_time: store.creation_time_of(rec),
-                                last_write_time: store.last_write_time_of(rec),
-                            };
-                            copy.upsert(&init, rec.is_metadata_hydrated(), true);
-                        });
-                    });
-                    cloned_stores.push(copy);
-                }
-                let inputs: Vec<VolumeSnapshotInput<'_>> = guards
-                    .iter()
-                    .zip(cloned_stores.iter())
-                    .map(|((dl, ser, usn, jid, guid, _), store)| VolumeSnapshotInput {
-                        drive_letter: *dl,
-                        volume_serial: *ser,
-                        last_usn: *usn,
-                        usn_journal_id: *jid,
-                        guid_bytes: *guid,
-                        store,
-                    })
-                    .collect();
-                ok_flag = save_snapshot_v3(&db_path, &inputs).is_ok();
-            }
-            ok_flag
+        // 零克隆逐卷顺序在单卷短暂读锁下流式写盘，绝不将多卷全量克隆进堆内存！
+        let Ok((_header, exported_meta)) = save_snapshot_v3_from_volumes(db_path, &local_vols)
+        else {
+            return false;
         };
 
-        self.snapshot_in_progress.store(false, Ordering::Release);
-        ok
+        // 写盘后立即打开新只读 mmap 视图并热切各卷基线，瞬间归还旧私有堆并清理过时文件
+        if let Ok(new_snap) = load_snapshot_v3(db_path) {
+            for (dir_idx, exported_gen, exported_usn) in &exported_meta {
+                if let (Some(vol), Some(base)) =
+                    (local_vols.get(*dir_idx), new_snap.volumes.get(*dir_idx))
+                    && !vol.try_swap_mapped_baseline_after_save(Arc::clone(base), *exported_gen)
+                {
+                    vol.mark_persisted(*exported_usn);
+                }
+            }
+        } else {
+            for (dir_idx, _, exported_usn) in &exported_meta {
+                if let Some(vol) = local_vols.get(*dir_idx) {
+                    vol.mark_persisted(*exported_usn);
+                }
+            }
+        }
+
+        let _ = remove_delta_sidecar(db_path);
+        cleanup_stale_snapshot_files(db_path);
+        let now = monotonic_tick_ms();
+        self.last_delta_or_full_save_tick
+            .store(now, Ordering::Release);
+        self.last_full_compact_tick.store(now, Ordering::Release);
+        true
+    }
+
+    /// 按 `ServiceMemoryPolicy` 决策执行周期/关机持久化（轻量 `.delta` 侧车 WAL vs 全量 `EASYDB03` 压实）。
+    pub fn persist_snapshot_if_needed(
+        &self,
+        is_shutdown: bool,
+        force_save: bool,
+    ) -> SnapshotPersistenceAction {
+        let db_path = match self.db_path.read().unwrap_or_else(|e| e.into_inner()).clone() {
+            Some(p) => p,
+            None => return SnapshotPersistenceAction::None,
+        };
+        if self
+            .snapshot_in_progress
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return SnapshotPersistenceAction::None;
+        }
+
+        struct SnapshotFlagReset<'a>(&'a AtomicBool);
+        impl Drop for SnapshotFlagReset<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::Release);
+            }
+        }
+        let _reset_guard = SnapshotFlagReset(&self.snapshot_in_progress);
+
+        self.flush_all_pending_usn();
+        let local_vols: Vec<Arc<VolumeIndex>> = self
+            .snapshot_volumes()
+            .into_iter()
+            .filter(|v| !v.is_external_folder)
+            .collect();
+        if local_vols.is_empty() {
+            return SnapshotPersistenceAction::None;
+        }
+
+        let mut all_populated_mapped = true;
+        let mut any_unmapped_populated = false;
+        let mut shared_baseline_id: Option<(u64, u64)> = None;
+        let mut baseline_consistent = true;
+        let mut total_delta_records = 0usize;
+        let mut total_private_bytes = 0u64;
+        let mut total_mutations = 0u64;
+        let mut max_usn_span = 0u64;
+        let mut any_near_wrap = false;
+        let mut any_usn_advanced = false;
+        let mut any_populated = false;
+
+        for vol in &local_vols {
+            let (live, mapped, base_id, delta_cnt, priv_bytes) = vol.with_store_read(|s| {
+                (
+                    s.live_count(),
+                    s.is_baseline_active(),
+                    s.baseline_identity(),
+                    s.delta_record_count(),
+                    s.private_heap_bytes(),
+                )
+            });
+            if live > 0 {
+                any_populated = true;
+                if mapped {
+                    if let Some(id) = base_id {
+                        match shared_baseline_id {
+                            None => shared_baseline_id = Some(id),
+                            Some(prev) if prev != id => baseline_consistent = false,
+                            _ => {}
+                        }
+                    } else {
+                        baseline_consistent = false;
+                    }
+                } else {
+                    all_populated_mapped = false;
+                    any_unmapped_populated = true;
+                }
+            }
+            total_delta_records = total_delta_records.saturating_add(delta_cnt);
+            total_private_bytes = total_private_bytes.saturating_add(priv_bytes);
+            total_mutations =
+                total_mutations.saturating_add(vol.meaningful_mutations_since_persist());
+            max_usn_span = max_usn_span.max(vol.usn_span_since_persist_bytes());
+            if vol.is_near_usn_wrap() {
+                any_near_wrap = true;
+            }
+            if vol.has_usn_advanced_since_persist() {
+                any_usn_advanced = true;
+            }
+        }
+
+        if !any_populated {
+            return SnapshotPersistenceAction::None;
+        }
+
+        let db_stats = inspect_snapshot_stats(&db_path);
+        let delta_bytes = delta_sidecar_size_bytes(&db_path);
+        let has_baseline_snapshot =
+            db_stats.exists && shared_baseline_id.is_some() && baseline_consistent;
+        let now = monotonic_tick_ms();
+        let since_delta_or_full = now.saturating_sub(
+            self.last_delta_or_full_save_tick
+                .load(Ordering::Acquire),
+        );
+        let since_full = now.saturating_sub(self.last_full_compact_tick.load(Ordering::Acquire));
+
+        let decision = if is_shutdown {
+            decide_shutdown_persistence_action(&ShutdownPersistenceInput {
+                force_save,
+                has_baseline_snapshot,
+                all_populated_volumes_mapped: all_populated_mapped && baseline_consistent,
+                any_unmapped_populated_volume: any_unmapped_populated,
+                existing_db_bytes: db_stats.file_size,
+                delta_sidecar_bytes: delta_bytes,
+                total_delta_records,
+                total_private_index_bytes: total_private_bytes,
+                meaningful_mutations_since_persist: total_mutations,
+                max_usn_span_since_persist_bytes: max_usn_span,
+                any_usn_advanced_since_persist: any_usn_advanced,
+            })
+        } else {
+            decide_periodic_persistence_action(&PeriodicPersistenceInput {
+                all_populated_volumes_mapped: all_populated_mapped && baseline_consistent,
+                any_unmapped_populated_volume: any_unmapped_populated,
+                has_baseline_snapshot,
+                existing_db_bytes: db_stats.file_size,
+                delta_sidecar_bytes: delta_bytes,
+                total_delta_records,
+                total_private_index_bytes: total_private_bytes,
+                meaningful_mutations_since_persist: total_mutations,
+                max_usn_span_since_persist_bytes: max_usn_span,
+                any_volume_near_usn_wrap: any_near_wrap,
+                since_last_delta_or_full_save_ms: since_delta_or_full,
+                since_last_full_compact_ms: since_full,
+            })
+        };
+
+        match decision {
+            SnapshotPersistenceAction::None => SnapshotPersistenceAction::None,
+            SnapshotPersistenceAction::SaveDeltaSidecar => {
+                if let Some((base_ts, base_sz)) = shared_baseline_id
+                    && save_delta_sidecar_from_volumes(&db_path, base_ts, base_sz, &local_vols)
+                        .is_ok()
+                {
+                    for vol in &local_vols {
+                        vol.mark_persisted(vol.current_usn());
+                    }
+                    self.last_delta_or_full_save_tick
+                        .store(monotonic_tick_ms(), Ordering::Release);
+                    SnapshotPersistenceAction::SaveDeltaSidecar
+                } else {
+                    SnapshotPersistenceAction::None
+                }
+            }
+            SnapshotPersistenceAction::CompactFullSnapshot => {
+                if self.save_full_snapshot_inner(&db_path) {
+                    SnapshotPersistenceAction::CompactFullSnapshot
+                } else {
+                    SnapshotPersistenceAction::None
+                }
+            }
+        }
     }
 
     /// 评估当前查询放行状态（Partial-Ready + 外部卷合并）。
@@ -513,8 +712,7 @@ pub fn dispatch_pipe_request(
             &state.folder_staging,
             || {
                 let _ = state
-                    .content_plan_cache
-                    .invalidate(ContentPlanInvalidationReason::VolumeMountOrUnload);
+                    .invalidate_content_plan_cache(ContentPlanInvalidationReason::VolumeMountOrUnload);
             },
         ) {
             return folder_resp;
@@ -624,9 +822,9 @@ fn handle_named_action(
                 .unwrap_or_default();
             let diff = state.exclude_store.update_volume_keys(&next_excluded);
             if !diff.added_keys.is_empty() || !diff.removed_keys.is_empty() {
-                let _ = state
-                    .content_plan_cache
-                    .invalidate(ContentPlanInvalidationReason::ExcludeConfigChanged);
+                let _ = state.invalidate_content_plan_cache(
+                    ContentPlanInvalidationReason::ExcludeConfigChanged,
+                );
             }
             if !diff.added_keys.is_empty() {
                 let drop_set: HashSet<&str> = diff.added_keys.iter().map(String::as_str).collect();
@@ -668,14 +866,15 @@ fn handle_named_action(
                                 continue;
                             }
                             let vol = Arc::new(VolumeIndex::new_local(desc));
+                            vol.probe_and_set_rotational_disk();
                             st_mount.add_volume(Arc::clone(&vol));
                             st_mount.dynamic_index_workers.fetch_add(1, Ordering::AcqRel);
                             vol.enumerate_files();
                             st_mount.dynamic_index_workers.fetch_sub(1, Ordering::AcqRel);
                         }
-                        let _ = st_mount
-                            .content_plan_cache
-                            .invalidate(ContentPlanInvalidationReason::VolumeMountOrUnload);
+                        let _ = st_mount.invalidate_content_plan_cache(
+                            ContentPlanInvalidationReason::VolumeMountOrUnload,
+                        );
                     });
             }
             json!({
@@ -719,8 +918,7 @@ fn handle_named_action(
             let is_manual = req.get("manual").and_then(Value::as_bool).unwrap_or(true);
             state.content_engine.text_cache.clear();
             let _ = state
-                .content_plan_cache
-                .invalidate(ContentPlanInvalidationReason::ManualMemoryTrim);
+                .invalidate_content_plan_cache(ContentPlanInvalidationReason::ManualMemoryTrim);
             if is_manual {
                 state.content_engine.slow_breaker.clear();
             } else {
@@ -768,8 +966,7 @@ fn handle_named_action(
                         }
                     }
                     let _ = st_clone
-                        .content_plan_cache
-                        .invalidate(ContentPlanInvalidationReason::VolumeRebuild);
+                        .invalidate_content_plan_cache(ContentPlanInvalidationReason::VolumeRebuild);
                     st_clone.rebuild_in_progress.store(false, Ordering::Release);
                 });
             json!({ "success": true, "rebuilding": true, "alreadyRunning": false })
@@ -778,17 +975,33 @@ fn handle_named_action(
             state.mark_user_activity();
             let flushed = state.flush_all_pending_usn() > 0;
             let mut updated = flushed;
+            let mut rebuilt = false;
             for v in state.snapshot_volumes() {
-                if v.catch_up_usn_journal() {
-                    updated = true;
+                match v.catch_up_usn_journal_detailed() {
+                    UsnCatchUpOutcome::Updated(_) => {
+                        updated = true;
+                    }
+                    UsnCatchUpOutcome::JournalGap(reason) => {
+                        log_info(&format!(
+                            "USN journal gap during explicit sync on volume {}: {}; rebuilding",
+                            v.desc.volume_key, reason
+                        ));
+                        v.enumerate_files();
+                        rebuilt = true;
+                        updated = true;
+                    }
+                    UsnCatchUpOutcome::UpToDate | UsnCatchUpOutcome::TransientError(_) => {}
                 }
             }
-            if updated {
+            if rebuilt {
                 let _ = state
-                    .content_plan_cache
-                    .invalidate(ContentPlanInvalidationReason::ExplicitSyncCatchUp);
+                    .invalidate_content_plan_cache(ContentPlanInvalidationReason::VolumeRebuild);
+            } else if updated {
+                let _ = state.invalidate_content_plan_cache(
+                    ContentPlanInvalidationReason::ExplicitSyncCatchUp,
+                );
             }
-            json!({ "success": true, "synced": true, "updated": updated })
+            json!({ "success": true, "synced": true, "updated": updated, "rebuilt": rebuilt })
         }
         "syncVolumes" => {
             state.mark_user_activity();
@@ -816,6 +1029,7 @@ fn handle_named_action(
                     if matches!(dt, DRIVE_FIXED_TYPE | DRIVE_REMOVABLE_TYPE | DRIVE_RAMDISK_TYPE) {
                         desc.drive_type = dt;
                         let vol = Arc::new(VolumeIndex::new_local(desc));
+                        vol.probe_and_set_rotational_disk();
                         vol.enumerate_files();
                         state.add_volume(vol);
                         mounted += 1;
@@ -1002,7 +1216,7 @@ fn handle_named_action(
                 .unwrap_or(false);
             if should_save {
                 state.history_registry.flush_all();
-                let _ = state.save_current_snapshot();
+                let _ = state.persist_snapshot_if_needed(true, false);
             }
             state.request_shutdown();
             json!({ "success": true, "stopping": true })
@@ -1011,15 +1225,39 @@ fn handle_named_action(
     }
 }
 
-/// 启动期自动发现并加载本机固定卷（优先加载 `EASYDB03` 快照 + `UsnJournalID` 校验 + 秒级 USN 追平，
-/// 仅快照缺失或 JournalID 失配时才退回全量 MFT 枚举；支持 `TOOLS3000_TEST_ONLY_DRIVE` 隔离单盘）。
+/// 启动期自动发现并加载本机固定卷（优先真只读 mmap 加载 `EASYDB03` 快照 + `EASYDL01` `.delta` 侧车回放 +
+/// `UsnJournalID` 校验 + 秒级 USN 追平；遇断层立即自愈全量 MFT 重建；同步探测 HDD 旋转介质）。
 pub fn bootstrap_local_volumes(state: &Arc<ServiceRuntimeState>, only_drive: Option<char>) {
-    let loaded_snapshot = state
-        .db_path
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone()
-        .and_then(|p| load_snapshot_v3(&p).ok());
+    let db_path_opt = state.db_path.read().unwrap_or_else(|e| e.into_inner()).clone();
+    let db_on_hdd = detect_system_or_db_on_rotational_hdd(db_path_opt.as_deref());
+    state
+        .db_on_rotational_hdd
+        .store(db_on_hdd, Ordering::Release);
+
+    if let Some(ref p) = db_path_opt {
+        cleanup_stale_snapshot_files(p);
+    }
+
+    let loaded_snapshot = db_path_opt
+        .as_deref()
+        .and_then(|p| load_snapshot_v3(p).ok());
+
+    let loaded_delta = if let (Some(p), Some(snap)) = (db_path_opt.as_deref(), loaded_snapshot.as_ref()) {
+        let sidecar_path = resolve_delta_sidecar_path(p);
+        if sidecar_path.exists() {
+            match load_delta_sidecar(p, snap.header.timestamp, snap.header.file_size_bytes) {
+                Ok(delta) => Some(Arc::new(delta)),
+                Err(_) => {
+                    let _ = remove_delta_sidecar(p);
+                    None
+                }
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
 
     let descriptors = enumerate_local_fixed_volumes(only_drive, true, true);
     for desc in descriptors {
@@ -1030,6 +1268,7 @@ pub fn bootstrap_local_volumes(state: &Arc<ServiceRuntimeState>, only_drive: Opt
             continue;
         }
         let vol = Arc::new(VolumeIndex::new_local(desc));
+        vol.probe_and_set_rotational_disk();
         state.add_volume(vol);
     }
     state.parsers_assembled.store(true, Ordering::Release);
@@ -1039,9 +1278,11 @@ pub fn bootstrap_local_volumes(state: &Arc<ServiceRuntimeState>, only_drive: Opt
         .initial_index_workers
         .store(vols.len(), Ordering::Release);
 
+    let any_rebuilt_from_gap = Arc::new(AtomicBool::new(false));
     let mut handles = Vec::with_capacity(vols.len());
     for vol in vols {
         let st = Arc::clone(state);
+        let gap_flag = Arc::clone(&any_rebuilt_from_gap);
         let matched_baseline = loaded_snapshot.as_ref().and_then(|snap| {
             snap.volumes
                 .iter()
@@ -1057,6 +1298,18 @@ pub fn bootstrap_local_volumes(state: &Arc<ServiceRuntimeState>, only_drive: Opt
                 })
                 .cloned()
         });
+        let matched_delta = loaded_delta.as_ref().and_then(|delta| {
+            delta
+                .volumes
+                .iter()
+                .find(|dv| {
+                    dv.drive_letter == vol.desc.drive_letter
+                        && (dv.volume_serial == 0
+                            || vol.desc.volume_serial == 0
+                            || dv.volume_serial == vol.desc.volume_serial)
+                })
+                .cloned()
+        });
         if let Ok(h) = std::thread::Builder::new()
             .name(format!("t3k-idx-{}", vol.desc.volume_key))
             .spawn(move || {
@@ -1066,8 +1319,24 @@ pub fn bootstrap_local_volumes(state: &Arc<ServiceRuntimeState>, only_drive: Opt
                     && !should_rebuild_for_usn_journal_id_mismatch(base.usn_journal_id, live_jid)
                 {
                     vol.attach_snapshot_baseline(base);
-                    let _ = vol.catch_up_usn_journal();
-                    loaded_from_snap = true;
+                    if let Some(ref delta_vol) = matched_delta {
+                        let _ = vol.apply_delta_sidecar_volume(delta_vol);
+                    }
+                    match vol.catch_up_usn_journal_detailed() {
+                        UsnCatchUpOutcome::JournalGap(reason) => {
+                            log_info(&format!(
+                                "USN journal gap on startup for volume {}: {}; triggering full MFT rebuild",
+                                vol.desc.volume_key, reason
+                            ));
+                            gap_flag.store(true, Ordering::Release);
+                            loaded_from_snap = false;
+                        }
+                        UsnCatchUpOutcome::Updated(_)
+                        | UsnCatchUpOutcome::UpToDate
+                        | UsnCatchUpOutcome::TransientError(_) => {
+                            loaded_from_snap = true;
+                        }
+                    }
                 }
                 if !loaded_from_snap {
                     vol.enumerate_files();
@@ -1083,9 +1352,15 @@ pub fn bootstrap_local_volumes(state: &Arc<ServiceRuntimeState>, only_drive: Opt
     for h in handles {
         let _ = h.join();
     }
+    if any_rebuilt_from_gap.load(Ordering::Acquire) {
+        let _ = state.invalidate_content_plan_cache(ContentPlanInvalidationReason::VolumeRebuild);
+    }
     state.search_index_ready.store(true, Ordering::Release);
-    // 建库收官冷路径：温和紧缩堆与工作集，立即归还索引初始化期暂态内存峰值
-    let _ = crate::lifecycle::memory_policy::perform_process_memory_trim(false, false);
+    // 建库收官冷路径：温和紧缩堆与工作集（遵守 HDD 零驱逐铁律）
+    let _ = perform_process_memory_trim(
+        state.db_on_rotational_hdd.load(Ordering::Acquire),
+        false,
+    );
 }
 
 #[allow(dead_code)]
@@ -1121,5 +1396,123 @@ mod tests {
             resp.get("error").is_none(),
             "action=search must not return unknown action error, got: {resp}"
         );
+    }
+
+    #[test]
+    fn open_viewport_respects_content_filter_and_in_flight_guard() {
+        use crate::index::mft_usn::{is_usn_journal_gap_error, is_usn_journal_gap_win32_error};
+        use crate::index::store::FileRecordInit;
+        use crate::index::volume_mount::VolumeDescriptor;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        // 1. InFlightQueryGuard RAII 计数校验
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "t3k_vp_content_test_{}_{ts}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&tmp_dir).expect("create temp dir");
+
+        let match_path = tmp_dir.join("hit_doc.txt");
+        let miss_path = tmp_dir.join("other_doc.txt");
+        std::fs::write(&match_path, "first line\nUniqueViewportNeedle98765 here\n")
+            .expect("write match");
+        std::fs::write(&miss_path, "completely unrelated text\n").expect("write miss");
+
+        let state = Arc::new(ServiceRuntimeState::new_ready_for_test(tmp_dir.clone()));
+        assert_eq!(state.in_flight_user_queries.load(Ordering::Acquire), 0);
+        {
+            let _g = InFlightQueryGuard::enter(&state);
+            assert_eq!(state.in_flight_user_queries.load(Ordering::Acquire), 1);
+        }
+        assert_eq!(state.in_flight_user_queries.load(Ordering::Acquire), 0);
+
+        // 挂载含 2 个真实文件的本地卷
+        let mount_root = format!("{}\\", tmp_dir.to_string_lossy().trim_end_matches('\\'));
+        let vol = Arc::new(VolumeIndex::new_local(VolumeDescriptor {
+            volume_key: "T".to_string(),
+            drive_letter: Some('T'),
+            host_drive_letter: Some('T'),
+            mount_root,
+            ..Default::default()
+        }));
+        vol.with_store_write(|s| {
+            s.upsert(
+                &FileRecordInit {
+                    frn: 100,
+                    parent_frn: 5,
+                    file_name: "hit_doc.txt".to_string(),
+                    is_directory: false,
+                    file_attributes: 0x20,
+                    file_size: 42,
+                    ..Default::default()
+                },
+                true,
+                false,
+            );
+            s.upsert(
+                &FileRecordInit {
+                    frn: 101,
+                    parent_frn: 5,
+                    file_name: "other_doc.txt".to_string(),
+                    is_directory: false,
+                    file_attributes: 0x20,
+                    file_size: 26,
+                    ..Default::default()
+                },
+                true,
+                false,
+            );
+        });
+        vol.set_ready_for_query(true);
+        state.add_volume(vol);
+
+        let auth = PipeClientAuthSession::synthetic_for_test(
+            "S-1-5-21-1000-2000-3000-1001",
+            true,
+            r"c:\users\",
+            r"c:\users\tester\",
+        );
+
+        // 2. openViewport 含 content: 仅返回内容命中项，绝不放行全盘全部文件
+        let vp_hit = dispatch_pipe_request(
+            &state,
+            r#"{"action":"openViewport","query":"content:UniqueViewportNeedle98765","pageSize":16}"#,
+            &auth,
+        );
+        assert_eq!(vp_hit.get("success").and_then(Value::as_bool), Some(true));
+        assert_eq!(vp_hit.get("totalMatched").and_then(Value::as_u64), Some(1));
+        let results = vp_hit
+            .get("results")
+            .and_then(Value::as_array)
+            .expect("results array");
+        assert_eq!(results.len(), 1);
+        assert_eq!(
+            results[0].get("name").and_then(Value::as_str),
+            Some("hit_doc.txt")
+        );
+        assert!(results[0].get("snippets").and_then(Value::as_array).is_some_and(|a| !a.is_empty()));
+        assert!(results[0].get("contentRelevanceTier").is_some());
+
+        // 3. 空 content: 绝不能放行全盘文件
+        let vp_empty = dispatch_pipe_request(
+            &state,
+            r#"{"action":"openViewport","query":"content:","pageSize":16}"#,
+            &auth,
+        );
+        assert_eq!(vp_empty.get("totalMatched").and_then(Value::as_u64), Some(0));
+
+        // 4. USN Journal 断层判定助手断言
+        assert!(is_usn_journal_gap_win32_error(1181));
+        assert!(is_usn_journal_gap_win32_error(1179));
+        assert!(is_usn_journal_gap_win32_error(1178));
+        assert!(!is_usn_journal_gap_win32_error(5));
+        assert!(is_usn_journal_gap_error("usn_journal_gap:win32=1181"));
+        assert!(is_usn_journal_gap_error("usn_journal_gap:journal_id_mismatch"));
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

@@ -8,22 +8,81 @@
 //! - 64-bit 长度+Bloom 快速只读快照 `RunHistorySnapshot` 与 Frecency 时效加权评分。
 
 use std::collections::HashMap;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
 use windows::Win32::Foundation::HANDLE;
+use windows::Win32::Storage::FileSystem::{
+    BY_HANDLE_FILE_INFORMATION, CreateFileW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ,
+    FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_DISK, GetFileInformationByHandle, GetFileSizeEx,
+    GetFileType, OPEN_EXISTING, ReadFile,
+};
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::UI::Shell::{FOLDERID_LocalAppData, KF_FLAG_CREATE, SHGetKnownFolderPath};
+use windows::core::PCWSTR;
 
 use crate::ipc::auth::{PipeClientAuthSession, ScopedImpersonationGuard};
 use crate::win_utils::{
-    FILETIME_TICKS_PER_SEC, current_filetime, fold_path_char_lower, normalize_path_key,
-    normalize_sid_key,
+    FILETIME_TICKS_PER_SEC, OwnedHandle, atomic_write_bytes_safe, current_filetime,
+    fold_path_char_lower, normalize_path_key, normalize_sid_key, path_contains_reparse_point,
+    path_to_wide_null,
 };
 
 pub const MAX_RUN_HISTORY_ENTRIES: usize = 10_000;
 pub const MAX_SEARCH_HISTORY_ENTRIES: usize = 1_000;
+const MAX_HISTORY_CSV_BYTES: i64 = 16 * 1024 * 1024;
+
+/// 防重解析点与文件上限保护的安全只读历史 CSV 读取。
+fn read_history_csv_safe(path: &Path) -> Option<String> {
+    if path.as_os_str().is_empty() || path_contains_reparse_point(path) {
+        return None;
+    }
+    let wide = path_to_wide_null(path);
+    // SAFETY: wide 为 NUL 终止 UTF-16 路径，使用 FILE_FLAG_OPEN_REPARSE_POINT 防符号链接重定向。
+    let Ok(raw_handle) = (unsafe {
+        CreateFileW(
+            PCWSTR(wide.as_ptr()),
+            FILE_GENERIC_READ.0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            None,
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+            None,
+        )
+    }) else {
+        return None;
+    };
+    let handle = OwnedHandle::new(raw_handle)?;
+    if unsafe { GetFileType(handle.raw()) } != FILE_TYPE_DISK {
+        return None;
+    }
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    if unsafe { GetFileInformationByHandle(handle.raw(), &mut info).is_err() }
+        || (info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT.0 | FILE_ATTRIBUTE_DIRECTORY.0))
+            != 0
+    {
+        return None;
+    }
+    let mut file_size: i64 = 0;
+    if unsafe { GetFileSizeEx(handle.raw(), &mut file_size).is_err() }
+        || file_size <= 0
+        || file_size > MAX_HISTORY_CSV_BYTES
+    {
+        return None;
+    }
+    let mut buf = vec![0u8; file_size as usize];
+    let mut offset = 0usize;
+    while offset < buf.len() {
+        let mut got = 0u32;
+        let ok = unsafe { ReadFile(handle.raw(), Some(&mut buf[offset..]), Some(&mut got), None) };
+        if ok.is_err() || got == 0 {
+            return None;
+        }
+        offset += got as usize;
+    }
+    Some(String::from_utf8_lossy(&buf).into_owned())
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct RunRecord {
@@ -159,7 +218,7 @@ impl UserHistoryBucket {
 
         let _imp = auth.and_then(ScopedImpersonationGuard::enter_for_auth);
         if let Some(ref p) = st.run_csv_path
-            && let Ok(text) = fs::read_to_string(p)
+            && let Some(text) = read_history_csv_safe(p)
         {
             for rec in parse_run_history_csv(&text) {
                 let key = normalize_path_key(&rec.filename);
@@ -169,7 +228,7 @@ impl UserHistoryBucket {
             }
         }
         if let Some(ref p) = st.search_csv_path
-            && let Ok(text) = fs::read_to_string(p)
+            && let Some(text) = read_history_csv_safe(p)
         {
             for item in parse_search_history_csv(&text) {
                 let key = item.search.trim().to_lowercase();
@@ -331,11 +390,8 @@ impl UserHistoryBucket {
             return;
         };
         let _imp = auth.and_then(ScopedImpersonationGuard::enter_for_auth);
-        if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
         let csv = format_run_history_csv(st.run_records.values());
-        if fs::write(path, csv).is_ok() {
+        if atomic_write_bytes_safe(path, csv.as_bytes()).is_ok() {
             st.dirty_run = false;
         }
     }
@@ -346,11 +402,8 @@ impl UserHistoryBucket {
             return;
         };
         let _imp = auth.and_then(ScopedImpersonationGuard::enter_for_auth);
-        if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
         let csv = format_search_history_csv(st.search_records.values());
-        if fs::write(path, csv).is_ok() {
+        if atomic_write_bytes_safe(path, csv.as_bytes()).is_ok() {
             st.dirty_search = false;
         }
     }
