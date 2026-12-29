@@ -454,7 +454,8 @@ impl P1RuntimeCoordinator {
         coord
             .registry
             .set_resident_rpc_interceptor(Arc::new(move |_role, env| {
-                runtime_inbound::is_resident_inbound_handled_rpc(env)
+                (env.kind == "rpc" && env.target == "clipboard" && env.method == "getDragPayload")
+                    || runtime_inbound::is_resident_inbound_handled_rpc(env)
             }));
 
         let c_sp = Arc::clone(&coord);
@@ -1440,9 +1441,11 @@ impl P1RuntimeCoordinator {
                     }
                     _ => {}
                 }
-                crate::clipboard_ui_bridge::overlay_nav::on_clipboard_low_level_mouse_click(
-                    &c_act, ev,
-                );
+                if ev.extra_info != TAG_INTERNAL_MOUSE && ev.extra_info != TAG_REMAPPER_OUTPUT {
+                    crate::clipboard_ui_bridge::overlay_nav::on_clipboard_low_level_mouse_click(
+                        &c_act, ev,
+                    );
+                }
                 // 纯鼠标回显模式无锁原子 CAS 后台一次性冷唤醒 P3（仅离散点击与纵向滚轮，严禁阻塞热路径）
                 if matches!(ev.msg, 0x0201 | 0x0204 | 0x0207 | 0x020A)
                     && ev.extra_info != TAG_INTERNAL_MOUSE
@@ -1766,6 +1769,13 @@ impl P1RuntimeCoordinator {
 
     /// 处理常驻域 P2/P3 通过双工管道主动推送的 `event` / `cmd` / `rpc`。
     pub fn handle_resident_inbound(self: &Arc<Self>, role: ResidentRole, env: &HostEnvelope) {
+        if role == ResidentRole::OverlayHost && env.method == "pin.smartDropPasteFallback" {
+            crate::clipboard_ui_bridge::smart_drop_paste::handle_pin_smart_drop_paste_fallback(
+                self,
+                &env.payload,
+            );
+            return;
+        }
         runtime_inbound::handle_resident_inbound(self, role, env);
     }
 

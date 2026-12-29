@@ -30,13 +30,14 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     MOUSEEVENTF_MOVE, MOUSEEVENTF_VIRTUALDESK, MOUSEINPUT, SendInput, VK_TAB,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetAncestor, GetForegroundWindow, GetSystemMetrics, GetWindowThreadProcessId, IsWindow,
-    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+    GetForegroundWindow, GetSystemMetrics, GetWindowThreadProcessId, IsWindow, SM_CXVIRTUALSCREEN,
+    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
 };
 
 use crate::input_exec::{ClipboardImagePng, encode_base64_bytes};
 
 pub const CF_TEXT: u32 = 1;
+pub const CF_BITMAP: u32 = 2;
 pub const CF_SYLK: u32 = 4;
 pub const CF_DIF: u32 = 5;
 pub const CF_DIB: u32 = 8;
@@ -132,6 +133,14 @@ unsafe extern "system" {
         lpbmi: *mut RawBitmapInfoHeader,
         usage: u32,
     ) -> i32;
+    fn CreateDIBitmap(
+        hdc: *mut c_void,
+        pbmih: *const c_void,
+        fl_init: u32,
+        pj_bits: *const c_void,
+        pbmi: *const c_void,
+        i_usage: u32,
+    ) -> *mut c_void;
 }
 
 #[cfg(windows)]
@@ -371,7 +380,7 @@ fn read_null_term_bytes_locked(fmt: u32, max_bytes: usize) -> Option<Vec<u8>> {
 }
 
 /// 解析窗口所属进程的完整可执行文件路径与文件名。
-fn query_exe_path_for_hwnd(hwnd: HWND) -> Option<String> {
+pub(crate) fn query_exe_path_for_hwnd(hwnd: HWND) -> Option<String> {
     if hwnd.0.is_null() || !unsafe { IsWindow(Some(hwnd)).as_bool() } {
         return None;
     }
@@ -1608,16 +1617,50 @@ pub fn write_files_to_os_clipboard(mgr: &ClipboardManager, paths: &[String]) -> 
     }
 }
 
-/// 写回图片（锁外预先构造 24bpp 白底 `CF_DIB` + 原损 `PNG`，持锁写入 `< 0.2ms`）。
+/// 从 24bpp Bottom-Up DIB 字节块在锁外构造 GDI `HBITMAP`（供 `CF_BITMAP` 三格式齐发）。
+pub(crate) fn create_hbitmap_from_dib_24bpp(dib: &[u8]) -> *mut c_void {
+    const CBM_INIT: u32 = 4;
+    const DIB_RGB_COLORS: u32 = 0;
+    if dib.len() <= 40 {
+        return std::ptr::null_mut();
+    }
+    unsafe {
+        let screen_dc = GetDC(std::ptr::null_mut());
+        if screen_dc.is_null() {
+            return std::ptr::null_mut();
+        }
+        let hbm = CreateDIBitmap(
+            screen_dc,
+            dib.as_ptr().cast::<c_void>(),
+            CBM_INIT,
+            dib.as_ptr().add(40).cast::<c_void>(),
+            dib.as_ptr().cast::<c_void>(),
+            DIB_RGB_COLORS,
+        );
+        let _ = ReleaseDC(std::ptr::null_mut(), screen_dc);
+        hbm
+    }
+}
+
+/// 写回图片（锁外预先构造 24bpp 白底 `CF_DIB` + GDI `CF_BITMAP` + 无损 `PNG`，持锁写入 `< 0.2ms`）。
 pub fn write_image_png_to_os_clipboard(mgr: &ClipboardManager, png_bytes: &[u8]) -> bool {
     if png_bytes.is_empty() {
         return false;
     }
     let dib_bytes = png_bytes_to_dib_24bpp_white_bg(png_bytes);
+    let pre_hbmp = dib_bytes
+        .as_deref()
+        .map(create_hbitmap_from_dib_24bpp)
+        .unwrap_or(std::ptr::null_mut());
     let fmts = registered_formats();
     let _bypass = InternalClipboardBypassGuard::enter(mgr);
     let mut session = ScopedClipboardSession::new_win32();
     if !session.open(0, 5, 10, Some(Duration::from_millis(200))) {
+        if !pre_hbmp.is_null() {
+            unsafe {
+                let _ = DeleteObject(pre_hbmp);
+            }
+        }
         return false;
     }
     unsafe {
@@ -1631,6 +1674,13 @@ pub fn write_image_png_to_os_clipboard(mgr: &ClipboardManager, png_bytes: &[u8])
                 } else {
                     let _ = GlobalFree(h_png);
                 }
+            }
+        }
+        if !pre_hbmp.is_null() {
+            if !SetClipboardData(CF_BITMAP, pre_hbmp).is_null() {
+                any_ok = true;
+            } else {
+                let _ = DeleteObject(pre_hbmp);
             }
         }
         if let Some(ref dib) = dib_bytes {
@@ -1737,9 +1787,19 @@ pub fn resolve_blob_path(blobs_dir: &Path, raw: &str) -> PathBuf {
     }
 }
 
-/// 发送一次带内部标记 `TAG_INTERNAL_KB` 与真实硬件扫描码的 `Ctrl+V`。
+/// 发送一次带内部标记 `TAG_INTERNAL_KB` 与真实硬件扫描码的 `Ctrl+V`（真实采样并释放物理残留 `Alt`/`Shift`/`Win`）。
 pub fn send_ctrl_v_once() {
-    let inputs = crate::clipboard_win32_focus::build_ctrl_v_paste_inputs(false, false, false, false);
+    let live_mods = crate::clipboard_win32_focus::ModifierKeySnapshot::sample_live();
+    let mut inputs = crate::clipboard_win32_focus::build_modifier_release_inputs(
+        live_mods,
+        false,
+        false,
+        true,
+        TAG_INTERNAL_KB,
+    );
+    inputs.extend(crate::clipboard_win32_focus::build_ctrl_v_only_inputs(
+        TAG_INTERNAL_KB,
+    ));
     unsafe {
         let _ = SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
     }
@@ -1812,13 +1872,11 @@ pub fn is_multiprocess_web_host_exe(exe_name: &str) -> bool {
 }
 
 pub fn is_terminal_host_exe(exe_name: &str) -> bool {
-    matches!(
-        normalize_process_key(exe_name).as_str(),
-        "windowsterminal.exe" | "cmd.exe" | "powershell.exe" | "pwsh.exe" | "conhost.exe"
-    )
+    crate::clipboard_ui_bridge::smart_drop_paste::classify_terminal_paste_target("", exe_name)
+        .is_terminal()
 }
 
-fn send_segmented_desktop_click(screen_x: i32, screen_y: i32) {
+pub(crate) fn send_segmented_desktop_click(screen_x: i32, screen_y: i32) {
     let vx = unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) };
     let vy = unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) };
     let vw = unsafe { GetSystemMetrics(SM_CXVIRTUALSCREEN) }.max(1);
@@ -1855,71 +1913,28 @@ fn send_segmented_desktop_click(screen_x: i32, screen_y: i32) {
     emit(MOUSEEVENTF_LEFTUP);
 }
 
-/// 智能落点粘贴异步执行器（承接方案 A `nativeDragFinished` `needSmartPaste = true`）：
-/// 1. 激活目标窗口并等待前台落位（<= 220ms）；
-/// 2. 在物理落点执行分步点击（`MOVE -> LEFTDOWN -> LEFTUP`），让 Chromium/Electron/Cursor/Antigravity/Claude 等 25+ 宿主挂载 DOM 焦点；
-/// 3. 安全守卫确认前台非剪贴板自身后注入 `Ctrl+V`。
+/// 智能落点粘贴异步执行器（向后兼容入口，内部统一路由至五步确定性管线 `smart_drop_paste::schedule_smart_drop_paste_v2`）。
 pub fn schedule_smart_drop_paste(
     target_root_hwnd: isize,
     drop_x: i32,
     drop_y: i32,
     source_clipboard_hwnd: isize,
 ) {
-    if target_root_hwnd == 0 {
-        return;
-    }
-    let _ = thread::Builder::new()
-        .name("t3k-clip-smart-drop".to_string())
-        .spawn(move || {
-            let target = HWND(target_root_hwnd as *mut c_void);
-            if !unsafe { IsWindow(Some(target)).as_bool() } {
-                return;
-            }
-            let target_exe = query_exe_path_for_hwnd(target).unwrap_or_default();
-            let is_web = is_multiprocess_web_host_exe(&target_exe);
-            let is_term = is_terminal_host_exe(&target_exe);
-
-            let fg_before = unsafe { GetForegroundWindow() };
-            let fg_root = if !fg_before.0.is_null() {
-                unsafe { GetAncestor(fg_before, windows::Win32::UI::WindowsAndMessaging::GA_ROOT) }
-            } else {
-                HWND(std::ptr::null_mut())
-            };
-            let already_fg = fg_before == target || fg_root == target;
-
-            if !already_fg {
-                let _ = crate::clipboard_win32_focus::activate_window_foreground(target);
-                for _ in 0..22 {
-                    if crate::clipboard_win32_focus::is_target_foreground_active(target) {
-                        break;
-                    }
-                    thread::sleep(Duration::from_millis(10));
-                }
-                thread::sleep(Duration::from_millis(28));
-            } else if is_web {
-                thread::sleep(Duration::from_millis(28));
-            }
-
-            if !is_term {
-                send_segmented_desktop_click(drop_x, drop_y);
-            }
-            thread::sleep(Duration::from_millis(if is_web { 110 } else { 45 }));
-
-            let fg_now = unsafe { GetForegroundWindow() };
-            if source_clipboard_hwnd != 0 {
-                let fg_now_root = if !fg_now.0.is_null() {
-                    unsafe { GetAncestor(fg_now, windows::Win32::UI::WindowsAndMessaging::GA_ROOT) }
-                } else {
-                    HWND(std::ptr::null_mut())
-                };
-                if fg_now.0 as isize == source_clipboard_hwnd
-                    || fg_now_root.0 as isize == source_clipboard_hwnd
-                {
-                    return;
-                }
-            }
-            send_ctrl_v_once();
-        });
+    crate::clipboard_ui_bridge::smart_drop_paste::schedule_smart_drop_paste_v2(
+        crate::clipboard_ui_bridge::smart_drop_paste::SmartDropPasteRequest {
+            target_root_hwnd,
+            drop_x,
+            drop_y,
+            source_clipboard_hwnd,
+            terminal_kind: crate::clipboard_ui_bridge::smart_drop_paste::TerminalPasteKind::NotTerminal,
+            is_multiprocess_web_host: false,
+            preserve_inline_edit: false,
+            keep_open_restore_topmost: false,
+            wait_source_hidden: false,
+            target_is_higher_il: false,
+            keyboard_hook: None,
+        },
+    );
 }
 
 /// 在资源管理器中打开目录并高亮选中文件（目录直接打开）。

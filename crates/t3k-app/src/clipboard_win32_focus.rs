@@ -28,8 +28,9 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
     KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAP_VIRTUAL_KEY_TYPE, MapVirtualKeyW, SendInput,
-    SetActiveWindow, SetFocus, VIRTUAL_KEY, VK_CONTROL, VK_F24, VK_LBUTTON, VK_LCONTROL, VK_LMENU,
-    VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_TAB,
+    SetActiveWindow, SetFocus, VIRTUAL_KEY, VK_CONTROL, VK_F24, VK_INSERT, VK_LBUTTON,
+    VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RMENU, VK_RSHIFT,
+    VK_RWIN, VK_SHIFT, VK_TAB,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     ASFW_ANY, AllowSetForegroundWindow, BringWindowToTop, GA_ROOT, GUITHREADINFO, GW_HWNDNEXT,
@@ -97,6 +98,10 @@ fn query_window_class_name(hwnd: HWND) -> String {
     } else {
         String::from_utf16_lossy(&buf[..len as usize])
     }
+}
+
+pub(crate) fn query_window_class_name_pub(hwnd: HWND) -> String {
+    query_window_class_name(hwnd)
 }
 
 fn query_window_title(hwnd: HWND) -> String {
@@ -620,21 +625,44 @@ pub fn resolve_post_focus_settle_delay_ms(target_exe: &str, same_process: bool) 
         | "arc.exe"
         | "firefox.exe"
         | "zen.exe"
+        | "waterfox.exe"
         | "code.exe"
         | "code - insiders.exe"
         | "cursor.exe"
         | "windsurf.exe"
         | "antigravity.exe"
         | "claude.exe"
+        | "chatgpt.exe"
         | "trae.exe"
+        | "zed.exe"
+        | "doubao.exe"
+        | "kimi.exe"
+        | "yuanbao.exe"
+        | "cherry-studio.exe"
+        | "chatbox.exe"
         | "electron.exe"
         | "wechat.exe"
         | "weixin.exe"
         | "qq.exe"
         | "feishu.exe"
         | "lark.exe"
-        | "dingtalk.exe" => 65,
+        | "dingtalk.exe"
+        | "slack.exe"
+        | "discord.exe"
+        | "notion.exe"
+        | "obsidian.exe" => 65,
         _ => 25,
+    }
+}
+
+/// 纯函数：无焦悬浮双击/回车快车道保底沉降延迟（毫秒）：
+/// 多进程 Web/Electron 宿主（含 `antigravity.exe`、`cursor.exe`、`chrome.exe` 等）保底提升至 `40ms`，
+/// 防止刚点击卡片或隐藏窗交接期间 Chromium 渲染进程 DOM 焦点尚未回稳即注入 `Ctrl+V` 导致丢粘贴。
+pub fn resolve_focus_free_fast_lane_delay_ms(target_exe: &str, same_process: bool) -> u64 {
+    if resolve_post_focus_settle_delay_ms(target_exe, same_process) >= 65 {
+        40
+    } else {
+        15
     }
 }
 
@@ -851,6 +879,34 @@ pub fn build_ctrl_v_only_inputs(extra_info: usize) -> Vec<INPUT> {
     ]
 }
 
+/// 纯函数：按三类终端粘贴热键分流构造硬件扫描码键击序列：
+/// - `1` (`ModernCtrlShiftV`)：`Ctrl+Shift+V`（Windows Terminal / WezTerm / Alacritty / Kitty / Warp 等）；
+/// - `3` (`ShiftInsert`)：`Shift+Insert`（带 `KEYEVENTF_EXTENDEDKEY`，Mintty / PuTTY / Git Bash / Xshell）；
+/// - `0` / `2` (`NotTerminal` / `LegacyCtrlV`)：标准 `Ctrl+V`。
+pub fn build_terminal_paste_only_inputs(terminal_kind: u8, extra_info: usize) -> Vec<INPUT> {
+    match terminal_kind {
+        1 => vec![
+            make_kb_input(VK_CONTROL.0, KEYBD_EVENT_FLAGS(0), extra_info),
+            make_kb_input(VK_SHIFT.0, KEYBD_EVENT_FLAGS(0), extra_info),
+            make_kb_input(b'V' as u16, KEYBD_EVENT_FLAGS(0), extra_info),
+            make_kb_input(b'V' as u16, KEYEVENTF_KEYUP, extra_info),
+            make_kb_input(VK_SHIFT.0, KEYEVENTF_KEYUP, extra_info),
+            make_kb_input(VK_CONTROL.0, KEYEVENTF_KEYUP, extra_info),
+        ],
+        3 => vec![
+            make_kb_input(VK_SHIFT.0, KEYBD_EVENT_FLAGS(0), extra_info),
+            make_kb_input(VK_INSERT.0, KEYEVENTF_EXTENDEDKEY, extra_info),
+            make_kb_input(
+                VK_INSERT.0,
+                KEYEVENTF_KEYUP | KEYEVENTF_EXTENDEDKEY,
+                extra_info,
+            ),
+            make_kb_input(VK_SHIFT.0, KEYEVENTF_KEYUP, extra_info),
+        ],
+        _ => build_ctrl_v_only_inputs(extra_info),
+    }
+}
+
 /// 纯函数：构造高可靠 `Ctrl+V` 键击序列（带 `MapVirtualKeyW` 真实扫描码、释放 `VK_MENU` 前前置 `0xFC` 中和 Alt 菜单防吞键）。
 pub fn build_ctrl_v_paste_inputs(
     release_alt: bool,
@@ -945,14 +1001,15 @@ pub fn schedule_synthetic_ctrl_v_paste_v2(
             let mut target_active = already_active;
 
             if already_active && !recovered_from_focus_loss {
-                // 无焦点悬浮快车道：等双击/单击左键抬起（上限 40ms），再静候 15ms 剪贴板落定
+                // 无焦点悬浮快车道：等双击/单击左键抬起（上限 40ms），多进程 Web/Electron 宿主保底 40ms 防 DOM 焦点回稳竞态
                 for _ in 0..5 {
                     if !is_vk_down_async(VK_LBUTTON) {
                         break;
                     }
                     thread::sleep(Duration::from_millis(8));
                 }
-                thread::sleep(Duration::from_millis(15));
+                let fast_lane_ms = resolve_focus_free_fast_lane_delay_ms(&target_exe, same_process);
+                thread::sleep(Duration::from_millis(fast_lane_ms));
             } else if already_active && recovered_from_focus_loss {
                 for _ in 0..5 {
                     if !is_vk_down_async(VK_LBUTTON) {
@@ -1556,5 +1613,49 @@ mod tests {
             !body.contains("ensure_target_window_keyboard_focus("),
             "ensure_target_window_keyboard_focus belongs only in clear_no_activate_style_and_activate_foreground"
         );
+    }
+
+    #[test]
+    fn focus_free_fast_lane_elevates_multiprocess_web_hosts_to_40ms() {
+        assert_eq!(resolve_focus_free_fast_lane_delay_ms("antigravity.exe", false), 40);
+        assert_eq!(resolve_focus_free_fast_lane_delay_ms(r"C:\Apps\Cursor.exe", false), 40);
+        assert_eq!(resolve_focus_free_fast_lane_delay_ms("chrome.exe", false), 40);
+        assert_eq!(resolve_focus_free_fast_lane_delay_ms("wechat.exe", false), 40);
+        assert_eq!(resolve_focus_free_fast_lane_delay_ms("notepad.exe", false), 15);
+        assert_eq!(resolve_focus_free_fast_lane_delay_ms("antigravity.exe", true), 15);
+    }
+
+    #[test]
+    fn terminal_paste_chord_inputs_emit_exact_sequences_for_all_three_families() {
+        // 1. ModernCtrlShiftV -> 6 步 Ctrl+Shift+V
+        let modern = build_terminal_paste_only_inputs(1, TAG_INTERNAL_KB);
+        assert_eq!(modern.len(), 6);
+        unsafe {
+            assert_eq!(modern[0].Anonymous.ki.wVk, VK_CONTROL);
+            assert_eq!(modern[1].Anonymous.ki.wVk, VK_SHIFT);
+            assert_eq!(modern[2].Anonymous.ki.wVk, VIRTUAL_KEY(b'V' as u16));
+            assert_eq!(modern[3].Anonymous.ki.dwFlags, KEYEVENTF_KEYUP);
+            assert_eq!(modern[4].Anonymous.ki.wVk, VK_SHIFT);
+            assert_eq!(modern[5].Anonymous.ki.wVk, VK_CONTROL);
+        }
+
+        // 2. ShiftInsert -> 4 步 Shift+Insert（带 KEYEVENTF_EXTENDEDKEY）
+        let shift_ins = build_terminal_paste_only_inputs(3, TAG_INTERNAL_KB);
+        assert_eq!(shift_ins.len(), 4);
+        unsafe {
+            assert_eq!(shift_ins[0].Anonymous.ki.wVk, VK_SHIFT);
+            assert_eq!(shift_ins[1].Anonymous.ki.wVk, VK_INSERT);
+            assert_eq!(shift_ins[1].Anonymous.ki.dwFlags, KEYEVENTF_EXTENDEDKEY);
+            assert_eq!(shift_ins[2].Anonymous.ki.wVk, VK_INSERT);
+            assert_eq!(
+                shift_ins[2].Anonymous.ki.dwFlags,
+                KEYEVENTF_KEYUP | KEYEVENTF_EXTENDEDKEY
+            );
+            assert_eq!(shift_ins[3].Anonymous.ki.wVk, VK_SHIFT);
+        }
+
+        // 3. LegacyCtrlV / NotTerminal -> 4 步标准 Ctrl+V
+        assert_eq!(build_terminal_paste_only_inputs(2, TAG_INTERNAL_KB).len(), 4);
+        assert_eq!(build_terminal_paste_only_inputs(0, TAG_INTERNAL_KB).len(), 4);
     }
 }

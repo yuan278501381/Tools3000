@@ -11,6 +11,7 @@
 
 pub mod actions;
 pub mod detail_pane;
+pub mod drop_target_safety;
 pub mod header_bars;
 pub mod image_handles;
 pub mod ipc_handlers;
@@ -711,34 +712,70 @@ impl ClipboardAppView {
             if !btn_down {
                 return;
             }
-            let item_and_dir: Option<(ClipboardItemDto, PathBuf)> = {
+            let item_and_dir: Option<(ClipboardItemDto, PathBuf, bool)> = {
                 let mut acx = app_drag.clone();
                 acx.update_window(win_h_drag, |_, _, cx| {
                     weak_drag.upgrade().and_then(|ent| {
                         let v = ent.read(cx);
+                        let keep_open = v.pinned || v.settings.keep_open_after_drag;
                         v.find_item_by_id(item_id)
                             .cloned()
-                            .map(|it| (it, v.blobs_dir.clone()))
+                            .map(|it| (it, v.blobs_dir.clone(), keep_open))
                     })
                 })
                 .ok()
                 .flatten()
             };
-            let Some((item, blobs_dir)) = item_and_dir else {
+            let Some((mut item, blobs_dir, keep_open)) = item_and_dir else {
                 return;
             };
+            // 超长文本(>16KiB)或缺失富文本哈希文件名时，起拖前走 120ms 短超时本地快查补全完整字段，杜绝 320 字截断
+            let mut fetched_full: Option<ClipboardItemDto> = None;
+            if item.kind != "image"
+                && (item.text.is_none() || (item.has_rich_text && item.html_file.is_empty()))
+                && let Some(full) = role_host::fetch_clipboard_drag_item_sync(item_id, 120)
+            {
+                item = full.clone();
+                fetched_full = Some(full);
+            }
             record_native_drag_trigger();
             emit_clipboard_action("nativeDragStarted", json!({ "id": item_id }));
-            // 方案 A：恢复 GPUI 同线程原生 COM OLE DoDragDrop（含 AttachThreadInput、右键取消、全格式与 25+ 宿主智能落点粘贴）
+            // 方案 A：GPUI 同线程原生 COM OLE DoDragDrop + 4 重安全过滤 + 跨 UIPI 接力高权限 P1 第二引擎
             let outcome = run_same_thread_ole_drag(&item, &blobs_dir, hwnd);
-            let mut finished_payload = build_native_drag_finished_payload(item_id, outcome);
+            // 关键时序防竞态：若拖后需隐藏面板，必须在派发 nativeDragFinished 给 P1 第二引擎前先同步隐藏本窗
+            let hid_locally = outcome.delivered() && !keep_open;
+            if hid_locally {
+                let _guard = win32_bridge::ScopedLocalHideGuard::enter();
+                win32_bridge::force_hide_hwnd(hwnd, false);
+            }
+            let mut finished_payload = build_native_drag_finished_payload(item_id, &outcome);
             if let Some(obj) = finished_payload.as_object_mut() {
                 obj.insert("sourceHwnd".to_string(), json!(hwnd.0 as isize));
+                obj.insert("hidLocally".to_string(), json!(hid_locally));
             }
             emit_clipboard_action("nativeDragFinished", finished_payload);
             let mut acx = app_drag.clone();
             let _ = acx.update_window(win_h_drag, |_, _, cx| {
-                let _ = weak_drag.update(cx, |v, cx| v.on_drag_ended(cx));
+                let _ = weak_drag.update(cx, |v, cx| {
+                    if let Some(full) = fetched_full.take()
+                        && let Some(cached) = v.items.iter_mut().find(|it| it.id == item_id)
+                    {
+                        if full.text.is_some() {
+                            cached.text = full.text;
+                        }
+                        if !full.html_file.is_empty() {
+                            cached.html_file = full.html_file;
+                        }
+                        if !full.rtf_file.is_empty() {
+                            cached.rtf_file = full.rtf_file;
+                        }
+                    }
+                    if hid_locally {
+                        v.visible = false;
+                        v.window_focused = false;
+                    }
+                    v.on_drag_ended(cx);
+                });
             });
         })));
 

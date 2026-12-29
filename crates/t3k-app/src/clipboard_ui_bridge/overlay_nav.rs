@@ -14,8 +14,8 @@ use std::time::Duration;
 use serde_json::json;
 use t3k_clipboard::ClipboardSettings;
 use t3k_hooks::constants::{
-    APP_MOD_MASK_ALT, APP_MOD_MASK_CTRL, APP_MOD_MASK_SHIFT, APP_MOD_MASK_WIN,
-    TAG_INTERNAL_PASTE_QUEUE,
+    APP_MOD_MASK_ALT, APP_MOD_MASK_CTRL, APP_MOD_MASK_SHIFT, APP_MOD_MASK_WIN, TAG_INTERNAL_MOUSE,
+    TAG_INTERNAL_PASTE_QUEUE, TAG_REMAPPER_OUTPUT,
 };
 use t3k_hooks::{
     KeyboardHookEvent, KeyboardSlotKind, MouseHookEvent, input_context_bits,
@@ -1581,6 +1581,10 @@ fn handle_overlay_hover_wheel(coord: &P1RuntimeCoordinator, ev: &MouseHookEvent)
 /// 剪贴板面板可见时的窗外点击自动隐藏守护 + `#560` 鼠标按下重新武装/礼貌退让。
 /// 注意：绝不阻塞 `WH_MOUSE_LL` 热路径，仅对鼠标按键按下做 O(1) 判定并后台异步发隐藏指令。
 pub fn on_clipboard_low_level_mouse_click(coord: &Arc<P1RuntimeCoordinator>, ev: &MouseHookEvent) {
+    // 严格放行内部合成点击（第二引擎落点单击/改键输出），杜绝反咬自身引发失焦/清导航/隐藏竞态
+    if ev.extra_info == TAG_INTERNAL_MOUSE || ev.extra_info == TAG_REMAPPER_OUTPUT {
+        return;
+    }
     if !matches!(ev.msg, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN) {
         return;
     }

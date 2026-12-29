@@ -32,7 +32,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::clipboard_win32::{
     ClipboardCaptureOutcome, build_app_meta_map_for_sources,
     capture_clipboard_update_into_manager_ex, ensure_app_meta_loaded_from_disk,
-    open_folder_and_select, open_image_in_viewer, resolve_blob_path, schedule_smart_drop_paste,
+    open_folder_and_select, open_image_in_viewer, resolve_blob_path,
     write_history_item_to_os_clipboard, write_text_and_rich_to_os_clipboard,
 };
 use crate::clipboard_win32_focus::{
@@ -49,6 +49,7 @@ use crate::settings_compat_rpc::enumerate_system_monitors;
 
 pub mod overlay_nav;
 pub(crate) mod sidecar_probe;
+pub mod smart_drop_paste;
 pub(crate) mod tray_native;
 
 const CLIPBOARD_FIRST_PAINT_LIMIT: usize = 48;
@@ -690,6 +691,39 @@ fn push_unseen_app_meta_for_snapshot(coord: &P1RuntimeCoordinator, snapshot: &Va
         });
 }
 
+/// 为下发至 P2 GPUI 的列表快照补齐富文本真实哈希 `htmlFile`（不污染底层 `store::query_json` 精简契约），
+/// 确保用户点击/起拖富文本条目在首帧即拿到完整 `HTML Format` 文件名。
+pub(crate) fn hydrate_snapshot_rich_text_html_files(
+    coord: &P1RuntimeCoordinator,
+    snapshot: &mut Value,
+) {
+    let Some(items) = snapshot.get_mut("items").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for item in items.iter_mut() {
+        let Some(obj) = item.as_object_mut() else {
+            continue;
+        };
+        if !obj.get("hasRichText").and_then(Value::as_bool).unwrap_or(false) {
+            continue;
+        }
+        if obj
+            .get("htmlFile")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty())
+        {
+            continue;
+        }
+        if let Some(id) = obj.get("id").and_then(Value::as_u64)
+            && let Some(full) = coord.clipboard_mgr().get_item_json(id)
+            && let Some(html_file) = full.get("htmlFile").and_then(Value::as_str)
+            && !html_file.is_empty()
+        {
+            obj.insert("htmlFile".to_string(), json!(html_file));
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn push_items_snapshot(
     coord: &P1RuntimeCoordinator,
@@ -713,6 +747,7 @@ fn push_items_snapshot(
         exclude_pinned,
     );
     sidecar_probe::hydrate_snapshot_sidecar_flags(coord, &mut snapshot);
+    hydrate_snapshot_rich_text_html_files(coord, &mut snapshot);
     push_unseen_app_meta_for_snapshot(coord, &snapshot);
     send_clipboard_cmd(
         coord,

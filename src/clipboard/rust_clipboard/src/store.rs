@@ -1066,7 +1066,7 @@ impl StoreInner {
             if idx > 0 {
                 out.push(',');
             }
-            out.push_str(&item.to_json(false));
+            append_list_item_json(item, &mut out);
         }
         out.push_str("]}");
         out
@@ -2111,6 +2111,30 @@ fn append_backup_entry_json(
         out.push_str(",\"rtfBase64\":");
         push_json_str(rb, out);
     }
+    out.push('}');
+}
+
+/// 列表快照起拖保真内联上限：常规文本/长 URL/多文件路径直接随列表下发，杜绝起拖命中 320 字截断预览
+/// （保持 `query_json` 省略 `htmlFile` 契约，富文本哈希文件名由宿主桥接与起拖快查按需注入）
+const LIST_INLINE_TEXT_MAX_BYTES: usize = 16 * 1024;
+const LIST_INLINE_FILES_MAX_BYTES: usize = 64 * 1024;
+
+fn append_list_item_json(item: &ClipboardEntry, out: &mut String) {
+    let base = item.to_json(false);
+    let inline_text = match item.kind {
+        ClipKind::Files => !item.text.is_empty() && item.text.len() <= LIST_INLINE_FILES_MAX_BYTES,
+        ClipKind::Text | ClipKind::Color => {
+            !item.text.is_empty() && item.text.len() <= LIST_INLINE_TEXT_MAX_BYTES
+        }
+        ClipKind::Image => false,
+    };
+    if !inline_text || !base.ends_with('}') {
+        out.push_str(&base);
+        return;
+    }
+    out.push_str(&base[..base.len() - 1]);
+    out.push_str(",\"text\":");
+    push_json_str(&item.text, out);
     out.push('}');
 }
 
