@@ -397,6 +397,7 @@ impl ClipboardAppView {
             let typing_focused = self.search_input.read(cx).focus_handle(cx).is_focused(window)
                 || self.note_input.read(cx).focus_handle(cx).is_focused(window)
                 || self.detail_editor.read(cx).focus_handle(cx).is_focused(window)
+                || self.detail_viewer.read(cx).focus_handle(cx).is_focused(window)
                 || self.is_typing_in_editor();
             if (typing_focused || win32_bridge::is_hwnd_foreground(hwnd))
                 && win32_bridge::ensure_keyboard_focus_if_typing(hwnd)
@@ -436,6 +437,27 @@ impl ClipboardAppView {
         let already_focused = self.search_input.read(cx).focus_handle(cx).is_focused(window);
         if !already_focused {
             self.search_input.update(cx, |s, cx| {
+                s.focus(window, cx);
+            });
+        }
+        window.refresh();
+        cx.notify();
+    }
+
+    /// 鼠标点击右侧只读正文预览框（含内边距）时主动触发交互获焦与只读文本域聚焦（保障首击即支持 Ctrl+A/Ctrl+C）
+    pub fn focus_detail_viewer_on_pointer_down(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.request_interactive_focus();
+        let already_focused = self
+            .detail_viewer
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
+        if !already_focused {
+            self.detail_viewer.update(cx, |s, cx| {
                 s.focus(window, cx);
             });
         }

@@ -103,8 +103,16 @@ static CLIP_SEARCH_RECT_LEFT: AtomicI32 = AtomicI32::new(0);
 static CLIP_SEARCH_RECT_TOP: AtomicI32 = AtomicI32::new(0);
 static CLIP_SEARCH_RECT_RIGHT: AtomicI32 = AtomicI32::new(0);
 static CLIP_SEARCH_RECT_BOTTOM: AtomicI32 = AtomicI32::new(0);
+static CLIP_DETAIL_RECT_LEFT: AtomicI32 = AtomicI32::new(0);
+static CLIP_DETAIL_RECT_TOP: AtomicI32 = AtomicI32::new(0);
+static CLIP_DETAIL_RECT_RIGHT: AtomicI32 = AtomicI32::new(0);
+static CLIP_DETAIL_RECT_BOTTOM: AtomicI32 = AtomicI32::new(0);
 static CLIP_MODAL_TYPING_ACTIVE: AtomicBool = AtomicBool::new(false);
+static CLIP_LAST_TYPING_ZONES_HASH: AtomicU64 = AtomicU64::new(0);
+static CLIP_LAST_REQUEST_FOCUS_MS: AtomicU64 = AtomicU64::new(0);
 static CLIP_LAST_RESYNC_SIZE_PACKED: AtomicU64 = AtomicU64::new(0);
+
+const REQUEST_FOCUS_COALESCE_MS: u64 = 24;
 
 static PENDING_NATIVE_DRAG_ITEM_ID: AtomicU64 = AtomicU64::new(0);
 static PENDING_PIN_DRAG_ITEM_ID: AtomicU64 = AtomicU64::new(0);
@@ -238,6 +246,7 @@ pub fn set_undo_toast_active(active: bool) {
 }
 
 /// 同步顶栏搜索框的客户区物理矩形与模态打字状态（供 `WM_MOUSEACTIVATE` 精准放行打字区激活）
+#[allow(dead_code)]
 pub fn update_typing_hit_zones(
     search_left: i32,
     search_top: i32,
@@ -245,11 +254,96 @@ pub fn update_typing_hit_zones(
     search_bottom: i32,
     modal_typing_active: bool,
 ) {
-    CLIP_SEARCH_RECT_LEFT.store(search_left, Ordering::Release);
-    CLIP_SEARCH_RECT_TOP.store(search_top, Ordering::Release);
-    CLIP_SEARCH_RECT_RIGHT.store(search_right, Ordering::Release);
-    CLIP_SEARCH_RECT_BOTTOM.store(search_bottom, Ordering::Release);
+    let _ = update_typing_hit_zones_with_detail(
+        (search_left, search_top, search_right, search_bottom),
+        (0, 0, 0, 0),
+        modal_typing_active,
+    );
+}
+
+/// 同步顶栏搜索框 + 右侧只读正文预览区的客户区物理矩形与模态打字状态；
+/// 仅当几何或模态状态实际变化时返回 `true`（便于幂等上报给 P1 `WH_MOUSE_LL` 做 T=0ms 预协同，0 刷屏）。
+pub fn update_typing_hit_zones_with_detail(
+    search_rect: (i32, i32, i32, i32),
+    detail_rect: (i32, i32, i32, i32),
+    modal_typing_active: bool,
+) -> bool {
+    CLIP_SEARCH_RECT_LEFT.store(search_rect.0, Ordering::Release);
+    CLIP_SEARCH_RECT_TOP.store(search_rect.1, Ordering::Release);
+    CLIP_SEARCH_RECT_RIGHT.store(search_rect.2, Ordering::Release);
+    CLIP_SEARCH_RECT_BOTTOM.store(search_rect.3, Ordering::Release);
+    CLIP_DETAIL_RECT_LEFT.store(detail_rect.0, Ordering::Release);
+    CLIP_DETAIL_RECT_TOP.store(detail_rect.1, Ordering::Release);
+    CLIP_DETAIL_RECT_RIGHT.store(detail_rect.2, Ordering::Release);
+    CLIP_DETAIL_RECT_BOTTOM.store(detail_rect.3, Ordering::Release);
     CLIP_MODAL_TYPING_ACTIVE.store(modal_typing_active, Ordering::Release);
+
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for v in [
+        search_rect.0,
+        search_rect.1,
+        search_rect.2,
+        search_rect.3,
+        detail_rect.0,
+        detail_rect.1,
+        detail_rect.2,
+        detail_rect.3,
+        i32::from(modal_typing_active),
+    ] {
+        h ^= (v as u32) as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    let hash = h.max(1);
+    CLIP_LAST_TYPING_ZONES_HASH.swap(hash, Ordering::AcqRel) != hash
+}
+
+/// 纯策略：判定连续 `requestFocus` IPC 是否应在极短去重窗口内合并，
+/// 消除单次点击搜索框依次经过 `WM_MOUSEACTIVATE` -> `capture_any_mouse_down` -> `InputEvent::Focus`
+/// 引发的 3 连发跨进程焦点风暴；`force_emit == true` 或超过窗口期时必发。
+#[inline]
+pub const fn should_coalesce_request_focus_ipc(
+    now_ms: u64,
+    last_emit_ms: u64,
+    force_emit: bool,
+) -> bool {
+    if force_emit || last_emit_ms == 0 || now_ms < last_emit_ms {
+        return false;
+    }
+    now_ms - last_emit_ms < REQUEST_FOCUS_COALESCE_MS
+}
+
+#[inline]
+fn monotonic_ms_local() -> u64 {
+    static START: OnceLock<std::time::Instant> = OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
+}
+
+/// 去重发射 `requestFocus` 给高权限 P1（`WM_MOUSEACTIVATE` 首击强制直发，紧随的 GPUI 二次回调自动合并）。
+pub fn emit_request_focus_coalesced(hwnd: HWND, source: &str, force_emit: bool) {
+    let now = monotonic_ms_local();
+    let prev = CLIP_LAST_REQUEST_FOCUS_MS.load(Ordering::Acquire);
+    if should_coalesce_request_focus_ipc(now, prev, force_emit) {
+        return;
+    }
+    CLIP_LAST_REQUEST_FOCUS_MS.store(now, Ordering::Release);
+    emit_host(
+        "requestFocus",
+        json!({ "hwnd": hwnd.0 as isize as i64, "source": source }),
+    );
+}
+
+/// 纯策略：当首帧 `render()` 尚未回写物理搜索热区时，基于真实 Win32 客户区物理宽高与 DPI
+/// 计算保守的顶栏搜索框安全命中带（绝不触碰右侧置顶/最大化/关闭按钮）。
+pub fn fallback_search_rect_for_client(phys_w: i32, phys_h: i32, dpi: u32) -> (i32, i32, i32, i32) {
+    if phys_w < 240 || phys_h < 120 {
+        return (0, 0, 0, 0);
+    }
+    let scale = (dpi.max(96) as f32) / 96.0;
+    let l = ((92.0 * scale).round() as i32).min(phys_w / 3);
+    let r = (phys_w - (248.0 * scale).round() as i32).max(l + (48.0 * scale).round() as i32);
+    let t = (8.0 * scale).round() as i32;
+    let b = (48.0 * scale).round() as i32;
+    (l.max(0), t.max(0), r.min(phys_w), b.min(phys_h))
 }
 
 /// 纯策略：收到 `WM_ACTIVATE(WA_ACTIVE/WA_CLICKACTIVE)` 时结合真实 Win32 `WS_EX_NOACTIVATE` 位消解跨进程竞态：
@@ -267,13 +361,35 @@ pub const fn resolve_effective_no_activate_on_wm_activate(
 /// - 仅响应真实鼠标按下消息（左键/右键/双击），绝不因鼠标移动误激活；
 /// - 处于备注弹窗/详情文本内联编辑态，或点击命中顶栏搜索框（±4px 焦点环容差）时返回 `true`，
 ///   让 Windows 在 `WM_LBUTTONDOWN` 之前同步激活剪贴板并置键盘焦点，彻底消除跨进程前台锁阻断打字；
-/// - 点击卡片列表、筛选条、预览区或窗口控制按钮仍返回 `false`（继续返回 `MA_NOACTIVATE` 保持无焦悬浮态）。
+/// - 点击卡片列表、筛选条、预览按钮区或窗口控制按钮仍返回 `false`（继续返回 `MA_NOACTIVATE` 保持无焦悬浮态）。
+#[allow(dead_code)]
 pub fn should_activate_on_mouse_activate(
     no_activate_mode: bool,
     modal_typing_active: bool,
     client_x: i32,
     client_y: i32,
     search_rect: (i32, i32, i32, i32),
+    mouse_msg: u32,
+) -> bool {
+    should_activate_on_mouse_activate_with_zones(
+        no_activate_mode,
+        modal_typing_active,
+        client_x,
+        client_y,
+        search_rect,
+        (0, 0, 0, 0),
+        mouse_msg,
+    )
+}
+
+/// 扩展多热区版：同时覆盖顶栏搜索框（±4px 焦点环容差）、右侧只读正文划词区（±2px 容差）与模态编辑态。
+pub fn should_activate_on_mouse_activate_with_zones(
+    no_activate_mode: bool,
+    modal_typing_active: bool,
+    client_x: i32,
+    client_y: i32,
+    search_rect: (i32, i32, i32, i32),
+    detail_rect: (i32, i32, i32, i32),
     mouse_msg: u32,
 ) -> bool {
     if !no_activate_mode {
@@ -292,10 +408,24 @@ pub fn should_activate_on_mouse_activate(
     let (l, t, r, b) = search_rect;
     if r > l && b > t {
         const TOL: i32 = 4;
-        return client_x >= l.saturating_sub(TOL)
+        if client_x >= l.saturating_sub(TOL)
             && client_x <= r.saturating_add(TOL)
             && client_y >= t.saturating_sub(TOL)
-            && client_y <= b.saturating_add(TOL);
+            && client_y <= b.saturating_add(TOL)
+        {
+            return true;
+        }
+    }
+    let (dl, dt, dr, db) = detail_rect;
+    if dr > dl && db > dt {
+        const DETAIL_TOL: i32 = 2;
+        if client_x >= dl.saturating_sub(DETAIL_TOL)
+            && client_x <= dr.saturating_add(DETAIL_TOL)
+            && client_y >= dt.saturating_sub(DETAIL_TOL)
+            && client_y <= db.saturating_add(DETAIL_TOL)
+        {
+            return true;
+        }
     }
     false
 }
@@ -699,6 +829,8 @@ pub fn force_hide_hwnd(hwnd: HWND, keep_topmost: bool) {
     ENTER_FALLBACK_POSTED.store(false, Ordering::Release);
     ENTER_FALLBACK_SHIFT.store(false, Ordering::Release);
     CLIP_TRACKING_MOUSE_LEAVE.store(false, Ordering::Release);
+    CLIP_MODAL_TYPING_ACTIVE.store(false, Ordering::Release);
+    CLIP_LAST_REQUEST_FOCUS_MS.store(0, Ordering::Release);
     if hwnd.0.is_null() || !unsafe { IsWindow(Some(hwnd)).as_bool() } {
         return;
     }
@@ -758,6 +890,33 @@ pub fn set_no_activate_mode(hwnd: HWND, no_activate: bool) {
     }
 }
 
+/// 非阻塞快路径交互激活：专供 `WM_MOUSEACTIVATE`、`WM_LBUTTONDOWN`、GPUI `capture_any_mouse_down` 与 `apply_no_activate`
+/// 等热路径/持锁栈调用。严禁在此执行 50ms `SendMessageTimeoutW` 或重入型 `SwitchToThisWindow`，
+/// 避免在 Medium-IL 进程面对 High-IL 前景靶窗时卡顿 UI 线程、破坏 `SetCapture` 或延迟高权限 P1 破锁。
+pub fn activate_window_for_typing_fast(hwnd: HWND) -> bool {
+    set_no_activate_mode(hwnd, false);
+    if hwnd.0.is_null() || !unsafe { IsWindow(Some(hwnd)).as_bool() } {
+        return false;
+    }
+    unsafe {
+        if is_clipboard_foreground_owned(hwnd) && is_clipboard_keyboard_focus_owned(hwnd) {
+            return true;
+        }
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+        let _ = LockSetForegroundWindow(LSFW_UNLOCK);
+        let _ = BringWindowToTop(hwnd);
+        let _ = SetForegroundWindow(hwnd);
+        let _ = SetActiveWindow(hwnd);
+        let _ = SetFocus(Some(hwnd));
+        if is_clipboard_foreground_owned(hwnd) && !is_clipboard_keyboard_focus_owned(hwnd) {
+            let _ = SetActiveWindow(hwnd);
+            let _ = SetFocus(Some(hwnd));
+        }
+        is_clipboard_foreground_owned(hwnd)
+    }
+}
+
+#[allow(dead_code)]
 pub fn activate_window_for_typing(hwnd: HWND) -> bool {
     set_no_activate_mode(hwnd, false);
     if hwnd.0.is_null() || !unsafe { IsWindow(Some(hwnd)).as_bool() } {
@@ -766,7 +925,7 @@ pub fn activate_window_for_typing(hwnd: HWND) -> bool {
     unsafe { promote_clipboard_foreground_and_keyboard_focus(hwnd, true, false) }
 }
 
-/// 收到 P1 `setNoActivate(false)` 响应后，若剪贴板输入框正处于打字态则自愈前景与 Win32 键盘焦点
+/// 收到 P1 `setNoActivate(false)` 响应后，若剪贴板输入框正处于打字态则非阻塞自愈前景与 Win32 键盘焦点
 pub fn ensure_keyboard_focus_if_typing(hwnd: HWND) -> bool {
     if hwnd.0.is_null() || !unsafe { IsWindow(Some(hwnd)).as_bool() } {
         return false;
@@ -779,7 +938,7 @@ pub fn ensure_keyboard_focus_if_typing(hwnd: HWND) -> bool {
             }
             true
         } else {
-            promote_clipboard_foreground_and_keyboard_focus(hwnd, true, false)
+            activate_window_for_typing_fast(hwnd)
         }
     }
 }
@@ -1595,15 +1754,35 @@ unsafe fn clip_gpui_subclass_proc_inner(
             return res;
         }
         WM_MOUSEACTIVATE => {
-            let no_activate = CLIP_NO_ACTIVATE_MODE.load(Ordering::Acquire);
+            let cached_no_activate = CLIP_NO_ACTIVATE_MODE.load(Ordering::Acquire);
+            let hw_has_no_activate =
+                (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_NOACTIVATE.0) != 0;
+            let no_activate = cached_no_activate || hw_has_no_activate;
             if no_activate {
                 let mouse_msg = ((lparam.0 as usize >> 16) & 0xFFFF) as u32;
                 let modal_typing = CLIP_MODAL_TYPING_ACTIVE.load(Ordering::Acquire);
-                let search_rect = (
+                let mut search_rect = (
                     CLIP_SEARCH_RECT_LEFT.load(Ordering::Acquire),
                     CLIP_SEARCH_RECT_TOP.load(Ordering::Acquire),
                     CLIP_SEARCH_RECT_RIGHT.load(Ordering::Acquire),
                     CLIP_SEARCH_RECT_BOTTOM.load(Ordering::Acquire),
+                );
+                if search_rect.2 <= search_rect.0 || search_rect.3 <= search_rect.1 {
+                    let mut crc = RECT::default();
+                    if GetClientRect(hwnd, &mut crc).is_ok() {
+                        let dpi = GetDpiForWindow(hwnd).max(96);
+                        search_rect = fallback_search_rect_for_client(
+                            crc.right - crc.left,
+                            crc.bottom - crc.top,
+                            dpi,
+                        );
+                    }
+                }
+                let detail_rect = (
+                    CLIP_DETAIL_RECT_LEFT.load(Ordering::Acquire),
+                    CLIP_DETAIL_RECT_TOP.load(Ordering::Acquire),
+                    CLIP_DETAIL_RECT_RIGHT.load(Ordering::Acquire),
+                    CLIP_DETAIL_RECT_BOTTOM.load(Ordering::Acquire),
                 );
                 let mut pt = POINT::default();
                 let (cx, cy) = if GetCursorPos(&mut pt).is_ok()
@@ -1613,19 +1792,24 @@ unsafe fn clip_gpui_subclass_proc_inner(
                 } else {
                     (-10_000, -10_000)
                 };
-                if should_activate_on_mouse_activate(
+                if should_activate_on_mouse_activate_with_zones(
                     no_activate,
                     modal_typing,
                     cx,
                     cy,
                     search_rect,
+                    detail_rect,
                     mouse_msg,
                 ) {
-                    // 无焦态首击搜索框/编辑态时同步剥离 WS_EX_NOACTIVATE 并立即落地前景与键盘焦点：
-                    // Windows 对进入鼠标按下流程时仍带 WS_EX_NOACTIVATE 的顶层窗不会仅凭 MA_ACTIVATE 自动前台化。
-                    let _ = activate_window_for_typing(hwnd);
+                    // 无焦态首击搜索框/正文划词区/编辑态黄金时序：
+                    // 1. 立即摘除 WS_EX_NOACTIVATE；
+                    // 2. 0ms 优先直发 requestFocus 给高权限 P1（破除 Medium-IL vs High-IL UIPI 限制）；
+                    // 3. 本地仅跑非阻塞快路径（0 SendMessageTimeoutW 50ms 阻塞、0 SwitchToThisWindow 重入）；
+                    // 4. 返回 MA_ACTIVATE 放行后续 WM_LBUTTONDOWN。
+                    set_no_activate_mode(hwnd, false);
+                    emit_request_focus_coalesced(hwnd, "mouseActivate", true);
                     emit_local(LocalWin32Event::FocusChanged(true));
-                    emit_host("requestFocus", json!({ "hwnd": hwnd.0 as isize as i64 }));
+                    let _ = activate_window_for_typing_fast(hwnd);
                     return LRESULT(MA_ACTIVATE as isize);
                 }
                 return LRESULT(MA_NOACTIVATE as isize);
@@ -1834,5 +2018,55 @@ mod tests {
         assert!(resolve_effective_no_activate_on_wm_activate(true, true));
         assert!(!resolve_effective_no_activate_on_wm_activate(false, true));
         assert!(!resolve_effective_no_activate_on_wm_activate(false, false));
+    }
+
+    #[test]
+    fn mouse_activate_zones_and_fallback_cover_150dpi_search_and_detail_viewer() {
+        // 1. 首帧兜底矩形在 150% DPI 1140x840 下精准覆盖搜索框靶心 (456, 42) 且避开置顶按钮 (1008, 42)
+        let fb = fallback_search_rect_for_client(1140, 840, 144);
+        assert!(should_activate_on_mouse_activate(
+            true,
+            false,
+            456,
+            42,
+            fb,
+            WM_LBUTTONDOWN
+        ));
+        assert!(!should_activate_on_mouse_activate(
+            true,
+            false,
+            1008,
+            42,
+            fb,
+            WM_LBUTTONDOWN
+        ));
+
+        // 2. 右侧只读正文预览区 (Step 4b 靶心 x=821, y=270) 放行 MA_ACTIVATE，底部操作栏 (y=750) 保持无焦
+        let detail_rect = (660, 255, 1120, 710);
+        assert!(should_activate_on_mouse_activate_with_zones(
+            true,
+            false,
+            821,
+            270,
+            fb,
+            detail_rect,
+            WM_LBUTTONDOWN
+        ));
+        assert!(!should_activate_on_mouse_activate_with_zones(
+            true,
+            false,
+            821,
+            750,
+            fb,
+            detail_rect,
+            WM_LBUTTONDOWN
+        ));
+
+        // 3. requestFocus 短窗口合并策略：强制首击必发，24ms 内重复回调合并，超过 24ms 允许补发
+        assert!(!should_coalesce_request_focus_ipc(100, 100, true));
+        assert!(!should_coalesce_request_focus_ipc(100, 0, false));
+        assert!(should_coalesce_request_focus_ipc(110, 100, false));
+        assert!(should_coalesce_request_focus_ipc(123, 100, false));
+        assert!(!should_coalesce_request_focus_ipc(124, 100, false));
     }
 }

@@ -929,6 +929,29 @@ pub(crate) fn handle_gpui_inbound_event(coord: &Arc<P1RuntimeCoordinator>, env: 
             }
             clear_clipboard_pending_reveal(None);
         }
+        "typingZonesChanged" => {
+            let parse_rect = |key: &str| -> (i32, i32, i32, i32) {
+                p.get(key)
+                    .and_then(Value::as_array)
+                    .filter(|arr| arr.len() >= 4)
+                    .map(|arr| {
+                        (
+                            arr[0].as_i64().unwrap_or(0) as i32,
+                            arr[1].as_i64().unwrap_or(0) as i32,
+                            arr[2].as_i64().unwrap_or(0) as i32,
+                            arr[3].as_i64().unwrap_or(0) as i32,
+                        )
+                    })
+                    .unwrap_or((0, 0, 0, 0))
+            };
+            let search_rect = parse_rect("searchRect");
+            let detail_rect = parse_rect("detailRect");
+            let modal_typing = p
+                .get("modalTyping")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            overlay_nav::update_cached_typing_zones(search_rect, detail_rect, modal_typing);
+        }
         "requestFocus" | "requestInteractiveFocus" => {
             let explicit_hwnd = p
                 .get("hwnd")
@@ -1447,7 +1470,24 @@ mod tests {
         overlay_nav::arm_interactive_focus_grace(0);
         assert!(overlay_nav::is_keyboard_nav_armed());
 
-        // 1. 收到 GPUI 上行 requestFocus：立即解除无焦导航武装、置 focused=true 并开启过渡宽限
+        // 1. 收到 GPUI 上行 typingZonesChanged 同步物理打字热区（且绝不重新武装无焦导航）
+        overlay_nav::set_keyboard_nav_armed(false);
+        handle_gpui_inbound_event(
+            &coord,
+            &HostEnvelope::event(
+                "clipboard",
+                "typingZonesChanged",
+                json!({
+                    "searchRect": [138, 12, 777, 72],
+                    "detailRect": [660, 255, 1120, 710],
+                    "modalTyping": false,
+                }),
+            ),
+        );
+        assert!(!overlay_nav::is_keyboard_nav_armed());
+        overlay_nav::set_keyboard_nav_armed(true);
+
+        // 2. 收到 GPUI 上行 requestFocus：立即解除无焦导航武装、置 focused=true 并开启过渡宽限
         handle_gpui_inbound_event(
             &coord,
             &HostEnvelope::event("clipboard", "requestFocus", json!({})),
@@ -1456,7 +1496,7 @@ mod tests {
         assert!(overlay_nav::is_interactive_focus_grace_active(monotonic_ms()));
         assert!(bridge_ui_state().lock().unwrap().focused);
 
-        // 2. 即便发生异常 rearm，收到 windowActivated 亦立即解除无焦导航武装
+        // 3. 即便发生异常 rearm，收到 windowActivated 亦立即解除无焦导航武装
         overlay_nav::set_keyboard_nav_armed(true);
         handle_gpui_inbound_event(
             &coord,
