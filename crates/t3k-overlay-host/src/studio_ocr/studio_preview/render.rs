@@ -617,6 +617,15 @@ pub(crate) fn compute_studio_hit_layout(
     h: f32,
     snap: &StudioPreviewSnapshot,
 ) -> StudioHitLayout {
+    compute_studio_hit_layout_with_scroll(w, h, snap, 0.0)
+}
+
+pub(crate) fn compute_studio_hit_layout_with_scroll(
+    w: f32,
+    h: f32,
+    snap: &StudioPreviewSnapshot,
+    drawer_scroll_y: f32,
+) -> StudioHitLayout {
     let total_w = w.max(640.0);
     let total_h = h.max(480.0);
     let header_h = HEADER_HEIGHT_DIP;
@@ -641,7 +650,7 @@ pub(crate) fn compute_studio_hit_layout(
         close_btn,
     };
 
-    let drawer = compute_drawer_layout(total_w, header_h, body_h, snap);
+    let drawer = compute_drawer_layout(total_w, header_h, body_h, snap, drawer_scroll_y);
 
     let rtl = OverlayI18n::global().is_rtl();
     let drawer_w = drawer.drawer_rect.right - drawer.drawer_rect.left;
@@ -1394,6 +1403,35 @@ fn draw_stage(
             unsafe {
                 brush.SetColor(&pal.accent);
                 rt.DrawRectangle(&rect_xywh(ax0 - 3.0, ay0 - 3.0, aw + 6.0, ah + 6.0), brush, 1.5, None);
+            }
+            // 1:1 复刻 main 起止/角点拖拽调节手柄
+            let is_dir = matches!(
+                ann.kind,
+                StudioAnnotationKind::Arrow
+                    | StudioAnnotationKind::BoldArrow
+                    | StudioAnnotationKind::GlowLine
+                    | StudioAnnotationKind::DashedLine
+            );
+            let (hx0, hy0, hx1, hy1) = if is_dir {
+                (
+                    shell_rect.left + ann.x0 * sh_w,
+                    shell_rect.top + ann.y0 * sh_h,
+                    shell_rect.left + ann.x1 * sh_w,
+                    shell_rect.top + ann.y1 * sh_h,
+                )
+            } else {
+                (ax0 - 3.0, ay0 - 3.0, ax0 + aw + 3.0, ay0 + ah + 3.0)
+            };
+            for (hx, hy) in [(hx0, hy0), (hx1, hy1)] {
+                fill_stroke_pill(
+                    rt,
+                    brush,
+                    rect_xywh(hx - 4.5, hy - 4.5, 9.0, 9.0),
+                    4.5,
+                    rgba_u32(0xFFFFFFFF),
+                    pal.accent,
+                    1.6,
+                );
             }
         }
     }

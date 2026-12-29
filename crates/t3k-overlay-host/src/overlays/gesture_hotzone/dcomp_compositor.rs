@@ -43,8 +43,10 @@ use windows_numerics::Matrix3x2;
 
 use crate::overlay_i18n::OverlayI18n;
 use crate::overlays::gesture_hotzone::trail_render::{
-    GestureTrailVisualStyle, RESULT_CARD_FONT_SIZE_DIP, draw_hud_card_v1725,
-    draw_trail_geometry_v1725, measure_result_card_box_size,
+    GestureTrailVisualStyle, RESULT_CARD_FONT_SIZE_DIP, SCREEN_RECORD_BANNER_FONT_SIZE_DIP,
+    StandaloneToastIcon, compute_screen_record_banner_center, draw_hud_card_v1725,
+    draw_screen_record_banner_v1725, draw_standalone_toast_v1725, draw_trail_geometry_v1725,
+    measure_banner_card_box_size, measure_result_card_box_size, measure_standalone_toast_box_size,
 };
 use crate::overlays::shared_ui::overlay_text_format;
 use crate::render::d2d::{SharedGraphics, TextAlign, TextParaAlign, TextWeight};
@@ -701,7 +703,7 @@ impl DCompCompositorState {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn render_toast(
+    pub(super) fn render_toast_ex(
         &mut self,
         gfx: &SharedGraphics,
         text: &str,
@@ -718,16 +720,31 @@ impl DCompCompositorState {
         trail_rgb: (f32, f32, f32),
         palette: &t3k_graphics::ThemePalette,
         i18n: &OverlayI18n,
+        is_banner_mode: bool,
+        standalone_mode: bool,
+        standalone_icon: StandaloneToastIcon,
         dcomp_tree_dirty: &mut bool,
     ) -> bool {
         let scale = ui_scale.clamp(0.5, 4.0);
+        let use_banner_fmt = is_banner_mode && !excessive;
         let max_work_w = (work_rect.width() - 32).max(240) as f32;
-        let (mut req_w, mut req_h) = (
-            (220.0 * scale).ceil() as i32,
-            (104.0 * scale).ceil() as i32,
-        );
+        let (mut req_w, mut req_h) = if use_banner_fmt {
+            (
+                (280.0 * scale).ceil() as i32,
+                (76.0 * scale).ceil() as i32,
+            )
+        } else {
+            (
+                (220.0 * scale).ceil() as i32,
+                (104.0 * scale).ceil() as i32,
+            )
+        };
         if !excessive && !text.trim().is_empty() {
-            let font_px = (RESULT_CARD_FONT_SIZE_DIP * scale).max(12.0);
+            let font_px = if use_banner_fmt {
+                (SCREEN_RECORD_BANNER_FONT_SIZE_DIP * scale).max(12.0)
+            } else {
+                (RESULT_CARD_FONT_SIZE_DIP * scale).max(12.0)
+            };
             if let Ok(fmt) = overlay_text_format(
                 &gfx.dwrite_factory,
                 None,
@@ -738,13 +755,32 @@ impl DCompCompositorState {
                 false,
                 i18n,
             ) {
-                let (bw, bh) = measure_result_card_box_size(
-                    &gfx.dwrite_factory,
-                    &fmt,
-                    text.trim(),
-                    scale,
-                    max_work_w,
-                );
+                let (bw, bh) = if use_banner_fmt {
+                    measure_banner_card_box_size(
+                        &gfx.dwrite_factory,
+                        &fmt,
+                        text.trim(),
+                        scale,
+                        max_work_w,
+                    )
+                } else if standalone_mode {
+                    measure_standalone_toast_box_size(
+                        &gfx.dwrite_factory,
+                        &fmt,
+                        text.trim(),
+                        standalone_icon,
+                        scale,
+                        max_work_w,
+                    )
+                } else {
+                    measure_result_card_box_size(
+                        &gfx.dwrite_factory,
+                        &fmt,
+                        text.trim(),
+                        scale,
+                        max_work_w,
+                    )
+                };
                 let rw = (((bw + 28.0 * scale).ceil() as i32 + 63) / 64) * 64;
                 let rh = (((bh + 28.0 * scale).ceil() as i32 + 31) / 32) * 32;
                 req_w = rw.clamp(req_w, max_work_w as i32);
@@ -790,7 +826,16 @@ impl DCompCompositorState {
 
         let surf_w = self.toast_w;
         let surf_h = self.toast_h;
-        let center = compute_gesture_hud_center(hud_pos, work_rect, cursor_pt, req_w, req_h, scale);
+        let center = if use_banner_fmt {
+            compute_screen_record_banner_center(work_rect, scale)
+        } else {
+            let effective_pos = if standalone_mode {
+                GestureHudPosition::Center
+            } else {
+                hud_pos
+            };
+            compute_gesture_hud_center(effective_pos, work_rect, cursor_pt, req_w, req_h, scale)
+        };
         let origin_x = center.x - surf_w / 2;
         let origin_y = center.y - surf_h / 2;
 
@@ -846,22 +891,52 @@ impl DCompCompositorState {
                 a: 0.0,
             }));
         }
-        draw_hud_card_v1725(
-            gfx,
-            &rt,
-            PointF::new(surf_w as f32 * 0.5, surf_h as f32 * 0.5),
-            surf_w as f32,
-            text,
-            scale,
-            trail_rgb,
-            palette,
-            is_recognized,
-            is_fading,
-            excessive,
-            1.0, // 透明度交由 IDCompositionEffectGroup 硬件控制
-            pulse_intensity,
-            i18n,
-        );
+        let local_center = PointF::new(surf_w as f32 * 0.5, surf_h as f32 * 0.5);
+        if use_banner_fmt {
+            draw_screen_record_banner_v1725(
+                gfx,
+                &rt,
+                local_center,
+                surf_w as f32,
+                text,
+                scale,
+                trail_rgb,
+                palette,
+                1.0, // 透明度交由 IDCompositionEffectGroup 硬件控制
+                i18n,
+            );
+        } else if standalone_mode {
+            draw_standalone_toast_v1725(
+                gfx,
+                &rt,
+                local_center,
+                surf_w as f32,
+                text,
+                standalone_icon,
+                scale,
+                trail_rgb,
+                palette,
+                1.0,
+                i18n,
+            );
+        } else {
+            draw_hud_card_v1725(
+                gfx,
+                &rt,
+                local_center,
+                surf_w as f32,
+                text,
+                scale,
+                trail_rgb,
+                palette,
+                is_recognized,
+                is_fading,
+                excessive,
+                1.0, // 透明度交由 IDCompositionEffectGroup 硬件控制
+                pulse_intensity,
+                i18n,
+            );
+        }
         let end_ok = unsafe { self.d2d_context.EndDraw(None, None).is_ok() };
         unsafe {
             self.d2d_context.SetTarget(None);

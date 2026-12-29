@@ -14,17 +14,13 @@ use t3k_capture_markup::MarkupSidecarStore;
 use t3k_capture_record::{RecordScopeMode, RecordState};
 use t3k_capture_scroll::CollageLayoutMode;
 use t3k_config::ConfigStore;
-use t3k_dialog::DialogMode;
 use t3k_gesture::{HotZone, TrackPoint};
 use t3k_graphics::{ImageBuf, PixelFormat, RectI};
 use t3k_keycast::KeycastRect;
 use t3k_logging::t3k_warn;
-use t3k_ocr::policy::geometry::TransientCloseConfig;
-use t3k_ocr::types::{OcrImage, OcrPageExtraction, OcrPixelFormat, OcrResult, PixelRect};
+use t3k_ocr::types::{OcrPageExtraction, OcrResult};
 use t3k_ocr::ui::result_window::{OcrInPlaceStyle, OcrViewMode};
-use t3k_ocr::ui::transient_overlay::TransientOverlayMode;
 use t3k_overlays::{AnnotatorTool, PasteQueueSnapshot};
-use t3k_system::safe_path::{PathMediaClass, ProbeStatus, SafePathProbeResult};
 use tools3000_ipc_client::HostEnvelope;
 
 use crate::capture::collage_editor::{CollageEditorWindow, decode_image_file_wic};
@@ -52,14 +48,17 @@ use crate::overlays::dialog_and_tools::{
     global_quicklook_host, global_screen_window_picker, global_selection_translate_badge,
 };
 use crate::overlays::gesture_hotzone::{
-    GestureRenderCmd, GestureRenderEngine, GestureTrailVisualStyle, global_gesture_trail,
+    GestureRenderCmd, GestureRenderEngine, GestureTrailVisualStyle, StandaloneToastIcon,
     global_hot_zone_indicator,
 };
-use crate::overlays::keycast_overlay::global_keycast_overlay;
+use crate::overlays::keycast_overlay::{global_keycast_overlay, query_active_monitor_work_area};
 use crate::overlays::spotlight_zoom::global_spotlight_overlay;
 use crate::overlays::toast_and_queue::{
     ClipboardHoverPreviewItem, global_clipboard_hover_preview, global_paste_queue_overlay,
     global_quick_region_marquee, global_shortcut_hint_overlay, global_toast_overlay,
+};
+use crate::studio_ocr::ocr_result::extras::{
+    OcrShowResultPayload, build_ocr_image_from_payload, parse_ocr_show_result_payload,
 };
 use crate::studio_ocr::ocr_result::global_ocr_result_window;
 use crate::studio_ocr::recording_indicator::{
@@ -115,22 +114,22 @@ pub enum OverlayUiCommand {
     RecordingToggleSys,
     RecordingKeycastToggle { enabled: Option<bool> },
     OcrShowResult {
-        text: String,
-        width: u32,
-        height: u32,
-        image_path: String,
-        image_base64: String,
-        lines: Vec<OcrResult>,
-        active_engine: String,
-        elapsed_ms: i64,
+        data: Box<OcrShowResultPayload>,
+    },
+    OcrSelectResultRange {
+        start_line: usize,
+        start_col: usize,
+        end_line: usize,
+        end_col: usize,
     },
     OcrSetViewMode { mode: OcrViewMode, inplace_style: Option<OcrInPlaceStyle> },
     OcrReplaceText { query: String, replacement: String },
     OcrCloseResult,
-    OcrShowTransient { text: String, rect: PixelRect },
+    OcrShowTransient { payload: Value },
     OcrHideTransient,
     ShowToast { text: String },
     PasteQueueShow { snapshot: PasteQueueSnapshot },
+    PasteQueueUpdateJson { payload: Value },
     PasteQueueHide,
     ShortcutHintShow { combo: String, desc: String },
     MarqueeShow { rect: RectI, label: String },
@@ -152,54 +151,27 @@ pub enum OverlayUiCommand {
     AnnotatorClear,
     AnnotatorSetTool { tool: AnnotatorTool },
     AnnotatorSelectLaser,
-    #[allow(dead_code)]
-    GestureTrailBegin {
-        epoch: u64,
-        points: Vec<TrackPoint>,
-        code: String,
-        label: String,
-        trigger_vk: u16,
-    },
-    #[allow(dead_code)]
-    GestureTrailPoint {
-        epoch: u64,
-        points: Vec<TrackPoint>,
-        code: String,
-        label: String,
-        recognized: bool,
-        cancelled: bool,
-    },
-    #[allow(dead_code)]
-    GestureTrailEnd {
-        epoch: u64,
-        code: String,
-        hud_label: String,
-        recognized: bool,
-        cancelled: bool,
-        fade_enabled: bool,
-    },
-    #[allow(dead_code)]
-    GestureTrailClear {
-        epoch: u64,
-    },
     HotZoneShow {
         zone: HotZone,
         monitor_rect: Option<RectI>,
         dpi_scale: Option<f32>,
     },
+    HotZoneProgress {
+        progress: f32,
+    },
+    HotZonePulse,
     HotZoneHide,
     DialogRibbonShow {
-        hwnd: usize,
-        rect: RectI,
-        mode: DialogMode,
-        pos: String,
-        current_folder: String,
-        explorer_folders: Vec<String>,
-        favorite_folders: Vec<String>,
-        recent_folders: Vec<String>,
+        payload: Value,
     },
     DialogRibbonHide,
-    TranslateShowPopup { source: String, translated: String, x: i32, y: i32 },
+    TranslateShowPopup {
+        source: String,
+        translated: String,
+        zh_convert_dir: String,
+        x: i32,
+        y: i32,
+    },
     TranslateSelectionOrb { text: String, x: i32, y: i32 },
     TranslateHideOrb,
     TranslateTogglePin,
@@ -217,11 +189,12 @@ pub enum OverlayUiCommand {
     FileLocksmithClose,
     WindowStartPick,
     WindowCancelPick,
-    QuickLookOpen { path: String, w: i32, h: i32, duration_ms: u64 },
-    QuickLookOpenExternal { path: String },
-    QuickLookClose,
-    QuickLookVideoPlay { playing: bool },
-    QuickLookVideoControl { action: String, payload: Value },
+    QuickLookDispatch {
+        rpc_id: u64,
+        trace_id: Option<String>,
+        method: String,
+        payload: Value,
+    },
     WindowManagerDispatch { method: String, payload: Value },
 }
 
@@ -305,10 +278,12 @@ fn parse_optional_ltrb_or_xywh_rect(v: Option<&Value>) -> Option<RectI> {
     rect.is_valid().then_some(rect)
 }
 
+#[allow(dead_code)]
 fn parse_ltrb_or_xywh_rect(v: Option<&Value>, fallback: RectI) -> RectI {
     parse_optional_ltrb_or_xywh_rect(v).unwrap_or(fallback)
 }
 
+#[allow(dead_code)]
 fn parse_string_vec(v: Option<&Value>) -> Vec<String> {
     v.and_then(Value::as_array)
         .map(|arr| {
@@ -642,45 +617,35 @@ pub fn dispatch_host_command(env: &HostEnvelope) {
             push_ui_command(OverlayUiCommand::RecordingKeycastToggle { enabled });
         }
 
-        ("ocr", "showResult") | (_, "ocr.showResult") => {
-            let text = payload.get("text").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let w = payload.get("width").and_then(|v| v.as_u64()).unwrap_or(640) as u32;
-            let h = payload.get("height").and_then(|v| v.as_u64()).unwrap_or(480) as u32;
-            let image_path = payload
-                .get("imagePath")
-                .or_else(|| payload.get("path"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let image_base64 = payload
-                .get("bgraBase64")
-                .or_else(|| payload.get("imageBase64"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let lines = parse_ocr_lines_payload(payload, &text);
-            let active_engine = payload
-                .get("activeEngine")
-                .or_else(|| payload.get("engine"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let elapsed_ms = payload
-                .get("elapsedMs")
-                .and_then(|v| v.as_i64())
-                .unwrap_or(0);
+        ("ocr", "showResult" | "openResultWindow")
+        | (_, "ocr.showResult" | "ocr.openResultWindow") => {
+            let parsed = parse_ocr_show_result_payload(payload);
             push_ui_command(OverlayUiCommand::OcrShowResult {
-                text,
-                width: w,
-                height: h,
-                image_path,
-                image_base64,
-                lines,
-                active_engine,
-                elapsed_ms,
+                data: Box::new(parsed),
             });
         }
-        ("ocr", "closeResult") | (_, "ocr.closeResult") => push_ui_command(OverlayUiCommand::OcrCloseResult),
+        ("ocr", "closeResult" | "closeResultWindow")
+        | (_, "ocr.closeResult" | "ocr.closeResultWindow") => {
+            push_ui_command(OverlayUiCommand::OcrCloseResult);
+        }
+        ("ocr", "selectResultRange") | (_, "ocr.selectResultRange") => {
+            let start_line = payload.get("startLine").and_then(Value::as_u64).unwrap_or(0) as usize;
+            let start_col = payload.get("startCol").and_then(Value::as_u64).unwrap_or(0) as usize;
+            let end_line = payload
+                .get("endLine")
+                .and_then(Value::as_u64)
+                .unwrap_or(start_line as u64) as usize;
+            let end_col = payload
+                .get("endCol")
+                .and_then(Value::as_u64)
+                .unwrap_or(start_col as u64) as usize;
+            push_ui_command(OverlayUiCommand::OcrSelectResultRange {
+                start_line,
+                start_col,
+                end_line,
+                end_col,
+            });
+        }
         ("ocr", "setViewMode") | (_, "ocr.setViewMode") => {
             let mode = match payload.get("mode").and_then(|v| v.as_str()) {
                 Some("inPlace") => OcrViewMode::InPlace,
@@ -700,11 +665,8 @@ pub fn dispatch_host_command(env: &HostEnvelope) {
             push_ui_command(OverlayUiCommand::OcrReplaceText { query, replacement });
         }
         ("ocr", "showTransient") | (_, "ocr.showTransient") => {
-            let text = payload.get("text").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let r = parse_rect(payload.get("rect"), RectI::new(200, 200, 520, 320));
             push_ui_command(OverlayUiCommand::OcrShowTransient {
-                text,
-                rect: PixelRect::new(r.left, r.top, r.width(), r.height()),
+                payload: payload.clone(),
             });
         }
         ("ocr", "hideTransient") | (_, "ocr.hideTransient") => push_ui_command(OverlayUiCommand::OcrHideTransient),
@@ -716,8 +678,9 @@ pub fn dispatch_host_command(env: &HostEnvelope) {
             }
         }
         ("pasteQueue", "show" | "update") | (_, "pasteQueue.show" | "pasteQueue.update") => {
-            let snap: PasteQueueSnapshot = serde_json::from_value(payload.clone()).unwrap_or_default();
-            push_ui_command(OverlayUiCommand::PasteQueueShow { snapshot: snap });
+            push_ui_command(OverlayUiCommand::PasteQueueUpdateJson {
+                payload: payload.clone(),
+            });
         }
         ("pasteQueue", "hide") | (_, "pasteQueue.hide") => push_ui_command(OverlayUiCommand::PasteQueueHide),
 
@@ -933,6 +896,53 @@ pub fn dispatch_host_command(env: &HostEnvelope) {
             let epoch = payload.get("epoch").and_then(|v| v.as_u64()).unwrap_or(0);
             GestureRenderEngine::global().send(GestureRenderCmd::Cancel { epoch });
         }
+        ("gesture", "standaloneToast" | "showStandaloneToast")
+        | (_, "gesture.standaloneToast" | "gesture.showStandaloneToast") => {
+            let text = payload
+                .get("text")
+                .or_else(|| payload.get("label"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            if !text.trim().is_empty() {
+                let icon = payload
+                    .get("icon")
+                    .and_then(Value::as_str)
+                    .map(StandaloneToastIcon::from_key)
+                    .unwrap_or(StandaloneToastIcon::None);
+                let hold_ms = payload
+                    .get("holdMs")
+                    .or_else(|| payload.get("durationMs"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(900) as u32;
+                let fade_out_ms = payload
+                    .get("fadeOutMs")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(280) as u32;
+                GestureRenderEngine::global().show_standalone_toast(text, icon, hold_ms, fade_out_ms);
+            }
+        }
+        ("gesture", "setScreenRecordBanner") | (_, "gesture.setScreenRecordBanner") => {
+            let text = payload
+                .get("text")
+                .or_else(|| payload.get("bannerText"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            GestureRenderEngine::global().set_screen_record_banner(text);
+        }
+        ("gesture", "finishScreenRecordBanner") | (_, "gesture.finishScreenRecordBanner") => {
+            let label = payload
+                .get("capturedLabel")
+                .or_else(|| payload.get("text"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            GestureRenderEngine::global().finish_screen_record_banner(label);
+        }
+        ("gesture", "clearTrailForScreenRecord") | (_, "gesture.clearTrailForScreenRecord") => {
+            GestureRenderEngine::global().clear_trail_for_screen_record();
+        }
         ("gesture", "hotZoneShow") | (_, "gesture.hotZoneShow") => {
             let zstr = payload.get("zone").and_then(|v| v.as_str()).unwrap_or("topRight");
             let zone = HotZone::from_key(zstr).unwrap_or(HotZone::TopRight);
@@ -944,35 +954,22 @@ pub fn dispatch_host_command(env: &HostEnvelope) {
                 dpi_scale,
             });
         }
+        ("gesture", "hotZoneProgress") | (_, "gesture.hotZoneProgress") => {
+            let progress = payload
+                .get("progress")
+                .or_else(|| payload.get("dwellProgress"))
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0) as f32;
+            push_ui_command(OverlayUiCommand::HotZoneProgress { progress });
+        }
+        ("gesture", "hotZonePulse") | (_, "gesture.hotZonePulse") => {
+            push_ui_command(OverlayUiCommand::HotZonePulse);
+        }
         ("gesture", "hotZoneHide") | (_, "gesture.hotZoneHide") => push_ui_command(OverlayUiCommand::HotZoneHide),
 
         ("dialog", "showRibbon") | (_, "dialog.showRibbon") => {
-            let hwnd = payload.get("hwnd").and_then(|v| v.as_u64()).unwrap_or(1) as usize;
-            let rect = parse_rect(payload.get("rect"), RectI::new(200, 160, 960, 680));
-            let mode = match payload.get("mode").and_then(|v| v.as_str()) {
-                Some("save") => DialogMode::SaveFile,
-                Some("folder") => DialogMode::PickFolder,
-                _ => DialogMode::OpenFile,
-            };
-            let pos = payload.get("position").and_then(|v| v.as_str()).unwrap_or("top").to_string();
-            let current_folder = payload
-                .get("currentFolder")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .trim()
-                .to_string();
-            let explorer_folders = parse_string_vec(payload.get("explorerFolders"));
-            let favorite_folders = parse_string_vec(payload.get("favoriteFolders"));
-            let recent_folders = parse_string_vec(payload.get("recentFolders"));
             push_ui_command(OverlayUiCommand::DialogRibbonShow {
-                hwnd,
-                rect,
-                mode,
-                pos,
-                current_folder,
-                explorer_folders,
-                favorite_folders,
-                recent_folders,
+                payload: payload.clone(),
             });
         }
         ("dialog", "hideRibbon") | (_, "dialog.hideRibbon") => push_ui_command(OverlayUiCommand::DialogRibbonHide),
@@ -986,6 +983,12 @@ pub fn dispatch_host_command(env: &HostEnvelope) {
                 .to_string();
             let translated = payload
                 .get("translatedText")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let zh_convert_dir = payload
+                .get("zhConvertDirection")
+                .or_else(|| payload.get("direction"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string();
@@ -1003,6 +1006,7 @@ pub fn dispatch_host_command(env: &HostEnvelope) {
             push_ui_command(OverlayUiCommand::TranslateShowPopup {
                 source,
                 translated,
+                zh_convert_dir,
                 x,
                 y,
             });
@@ -1072,47 +1076,25 @@ pub fn dispatch_host_command(env: &HostEnvelope) {
             });
         }
 
-        ("quicklook", "open") | (_, "quicklook.open") => {
-            let path = payload.get("path").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let w = payload.get("width").and_then(|v| v.as_i64()).unwrap_or(800) as i32;
-            let h = payload.get("height").and_then(|v| v.as_i64()).unwrap_or(600) as i32;
-            let duration_ms = payload.get("durationMs").and_then(|v| v.as_u64()).unwrap_or(0);
-            push_ui_command(OverlayUiCommand::QuickLookOpen {
-                path,
-                w,
-                h,
-                duration_ms,
-            });
-        }
-        ("quicklook", "close") | (_, "quicklook.close") => push_ui_command(OverlayUiCommand::QuickLookClose),
-        ("quicklook", "videoPlay") | (_, "quicklook.videoPlay") => {
-            push_ui_command(OverlayUiCommand::QuickLookVideoPlay { playing: true });
-        }
-        ("quicklook", "videoPause") | (_, "quicklook.videoPause") => {
-            push_ui_command(OverlayUiCommand::QuickLookVideoPlay { playing: false });
-        }
-        ("quicklook", "videoStart") | (_, "quicklook.videoStart") => {
-            let path = payload.get("path").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let w = payload.get("width").and_then(|v| v.as_i64()).unwrap_or(800) as i32;
-            let h = payload.get("height").and_then(|v| v.as_i64()).unwrap_or(600) as i32;
-            let duration_ms = payload.get("durationMs").and_then(|v| v.as_u64()).unwrap_or(10_000);
-            push_ui_command(OverlayUiCommand::QuickLookOpen {
-                path,
-                w,
-                h,
-                duration_ms,
-            });
-        }
-        ("quicklook", "videoControl") | (_, "quicklook.videoControl") => {
-            let action = payload.get("action").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            push_ui_command(OverlayUiCommand::QuickLookVideoControl {
-                action,
+        ("quicklook", _)
+        | (
+            _,
+            "quicklook.open"
+                | "quicklook.close"
+                | "quicklook.videoPlay"
+                | "quicklook.videoPause"
+                | "quicklook.setOfficeViewModeForHwnd"
+                | "quicklook.syncNativeHostRect"
+                | "quicklook.videoStart"
+                | "quicklook.videoControl"
+                | "quicklook.openExternal",
+        ) => {
+            push_ui_command(OverlayUiCommand::QuickLookDispatch {
+                rpc_id: env.id,
+                trace_id: env.trace_id.clone(),
+                method: method.to_string(),
                 payload: payload.clone(),
             });
-        }
-        ("quicklook", "openExternal") | (_, "quicklook.openExternal") => {
-            let path = payload.get("path").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            push_ui_command(OverlayUiCommand::QuickLookOpenExternal { path });
         }
         _ => {}
     }
@@ -1188,13 +1170,32 @@ fn dispatch_named_hotkey_from_host(name: &str, payload: &Value) {
                 .and_then(|v| v.as_i64())
                 .map(|v| v as i32)
                 .unwrap_or(cursor_pt.y);
+            let src = payload
+                .get("sourceText")
+                .or_else(|| payload.get("text"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let translated = payload
+                .get("translatedText")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let zh_convert_dir = payload
+                .get("zhConvertDirection")
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+                .unwrap_or_else(|| {
+                    if name == "QuickTranslateZhConvert" {
+                        "auto".to_string()
+                    } else {
+                        String::new()
+                    }
+                });
             push_ui_command(OverlayUiCommand::TranslateShowPopup {
-                source: payload
-                    .get("text")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("Translate")
-                    .to_string(),
-                translated: String::new(),
+                source: src,
+                translated,
+                zh_convert_dir,
                 x,
                 y,
             });
@@ -1263,11 +1264,25 @@ pub fn process_ui_command_on_main_thread(cmd: OverlayUiCommand) {
     let work = query_primary_work_area();
     match cmd {
         OverlayUiCommand::ShowCaptureOverlay { is_recording, is_ocr } => {
+            if let Ok(mut t) = global_toast_overlay().lock() {
+                t.set_capture_active(true);
+            }
+            if let Ok(mut pq) = global_paste_queue_overlay().lock() {
+                pq.set_capture_active(true);
+            }
             if let Err(err) = show_capture_overlay_live_for_role(is_recording, is_ocr) {
                 t3k_warn!("P3 Overlay display failed: {err}");
             }
         }
-        OverlayUiCommand::CancelCaptureOverlay => hide_capture_overlay_live(),
+        OverlayUiCommand::CancelCaptureOverlay => {
+            hide_capture_overlay_live();
+            if let Ok(mut t) = global_toast_overlay().lock() {
+                t.set_capture_active(false);
+            }
+            if let Ok(mut pq) = global_paste_queue_overlay().lock() {
+                pq.set_capture_active(false);
+            }
+        }
         OverlayUiCommand::CaptureSwitchToRecord => {
             let _ = switch_capture_to_recording_live();
         }
@@ -1477,26 +1492,24 @@ pub fn process_ui_command_on_main_thread(cmd: OverlayUiCommand) {
         }
         OverlayUiCommand::RecordingKeycastToggle { enabled } => {
             if let Ok(mut g) = global_keycast_overlay().lock() {
+                let active_work = query_active_monitor_work_area(work);
                 let target_on = enabled.unwrap_or(!g.machine.settings().enabled);
-                g.show_status_capsule(target_on, work);
+                g.show_status_capsule(target_on, active_work);
             }
         }
-        OverlayUiCommand::OcrShowResult {
-            text,
-            width,
-            height,
-            image_path,
-            image_base64,
-            lines,
-            active_engine,
-            elapsed_ms,
-        } => {
+        OverlayUiCommand::OcrShowResult { data } => {
             if let Ok(mut g) = global_ocr_result_window().lock() {
-                let img = build_ocr_image_from_payload(width, height, &image_path, &image_base64);
-                let final_lines = if !lines.is_empty() {
-                    lines
-                } else if !text.is_empty() {
-                    text.lines()
+                let img = build_ocr_image_from_payload(
+                    data.width,
+                    data.height,
+                    &data.image_path,
+                    &data.image_base64,
+                );
+                let final_lines = if !data.lines.is_empty() {
+                    data.lines
+                } else if !data.text.is_empty() {
+                    data.text
+                        .lines()
                         .map(|ln| OcrResult {
                             text: ln.to_string(),
                             ..Default::default()
@@ -1507,11 +1520,21 @@ pub fn process_ui_command_on_main_thread(cmd: OverlayUiCommand) {
                 };
                 let page = OcrPageExtraction {
                     lines: final_lines,
-                    active_engine,
-                    elapsed_ms,
+                    active_engine: data.active_engine,
+                    elapsed_ms: data.elapsed_ms,
                     ..Default::default()
                 };
-                let _ = g.open_with_extraction(img, page);
+                let _ = g.open_with_extraction_extras(img, page, data.extras);
+            }
+        }
+        OverlayUiCommand::OcrSelectResultRange {
+            start_line,
+            start_col,
+            end_line,
+            end_col,
+        } => {
+            if let Ok(mut g) = global_ocr_result_window().lock() {
+                g.select_result_range(start_line, start_col, end_line, end_col);
             }
         }
         OverlayUiCommand::OcrSetViewMode { mode, inplace_style } => {
@@ -1532,27 +1555,8 @@ pub fn process_ui_command_on_main_thread(cmd: OverlayUiCommand) {
                 g.close();
             }
         }
-        OverlayUiCommand::OcrShowTransient { text, rect } => {
-            let img = OcrImage {
-                width: rect.width.max(32) as u32,
-                height: rect.height.max(32) as u32,
-                format: OcrPixelFormat::Bgra8,
-                data: vec![235; (rect.width.max(32) * rect.height.max(32) * 4) as usize],
-            };
-            let page = OcrPageExtraction {
-                lines: vec![OcrResult {
-                    text,
-                    ..Default::default()
-                }],
-                ..Default::default()
-            };
-            let _ = TransientResultOverlay::global().spawn_overlay(
-                img,
-                rect,
-                TransientOverlayMode::Ocr,
-                page,
-                TransientCloseConfig::default(),
-            );
+        OverlayUiCommand::OcrShowTransient { payload } => {
+            let _ = TransientResultOverlay::global().spawn_overlay_from_ipc_payload(&payload);
         }
         OverlayUiCommand::OcrHideTransient => TransientResultOverlay::global().close_all(),
         OverlayUiCommand::ShowToast { text } => {
@@ -1563,6 +1567,11 @@ pub fn process_ui_command_on_main_thread(cmd: OverlayUiCommand) {
         OverlayUiCommand::PasteQueueShow { snapshot } => {
             if let Ok(mut g) = global_paste_queue_overlay().lock() {
                 g.update_and_show(snapshot, work);
+            }
+        }
+        OverlayUiCommand::PasteQueueUpdateJson { payload } => {
+            if let Ok(mut g) = global_paste_queue_overlay().lock() {
+                g.update_and_show_from_json(&payload, work);
             }
         }
         OverlayUiCommand::PasteQueueHide => {
@@ -1608,24 +1617,28 @@ pub fn process_ui_command_on_main_thread(cmd: OverlayUiCommand) {
                 let ts_ms = now_epoch_ms();
                 let pre_filtered = payload.get("preFiltered").and_then(|v| v.as_bool()).unwrap_or(false);
                 let ev = crate::overlays::keycast_overlay::build_keycast_event_from_ipc_payload(combo, &payload);
-                let _ = g.push_key_event_with_filter_hint(&ev, ts_ms, &fg, work, pre_filtered);
+                let active_work = query_active_monitor_work_area(work);
+                let _ = g.push_key_event_with_filter_hint(&ev, ts_ms, &fg, active_work, pre_filtered);
             }
         }
         OverlayUiCommand::KeycastUpdateSettings { payload } => {
             if let Ok(mut g) = global_keycast_overlay().lock() {
-                g.apply_settings_patch(&payload, work);
+                let active_work = query_active_monitor_work_area(work);
+                g.apply_settings_patch(&payload, active_work);
             }
         }
         OverlayUiCommand::KeycastPreviewPosition { payload } => {
             if let Ok(mut g) = global_keycast_overlay().lock() {
-                let _ = g.preview_position(&payload, work);
+                let active_work = query_active_monitor_work_area(work);
+                let _ = g.preview_position(&payload, active_work);
             }
         }
         OverlayUiCommand::KeycastTrigger { payload } => {
             if let Ok(mut g) = global_keycast_overlay().lock() {
                 let combo = payload.get("combo").and_then(|v| v.as_str()).unwrap_or("Win + E");
                 let force = payload.get("force").and_then(|v| v.as_bool()).unwrap_or(true);
-                let _ = g.trigger_demo(combo, force, work);
+                let active_work = query_active_monitor_work_area(work);
+                let _ = g.trigger_demo(combo, force, active_work);
             }
         }
         OverlayUiCommand::KeycastSetDockingRegion { payload } => {
@@ -1640,7 +1653,8 @@ pub fn process_ui_command_on_main_thread(cmd: OverlayUiCommand) {
                 } else {
                     None
                 };
-                g.set_docking_region(region, work);
+                let active_work = query_active_monitor_work_area(work);
+                g.set_docking_region(region, active_work);
             }
         }
         OverlayUiCommand::KeycastClear => {
@@ -1650,8 +1664,8 @@ pub fn process_ui_command_on_main_thread(cmd: OverlayUiCommand) {
         }
         OverlayUiCommand::KeycastToggle => {
             if let Ok(mut g) = global_keycast_overlay().lock() {
-                let target_on = !g.machine.settings().enabled;
-                g.show_status_capsule(target_on, work);
+                let active_work = query_active_monitor_work_area(work);
+                let _ = g.toggle_and_sync_state(active_work);
             }
         }
         OverlayUiCommand::SpotlightToggle => {
@@ -1716,65 +1730,8 @@ pub fn process_ui_command_on_main_thread(cmd: OverlayUiCommand) {
                 g.select_laser();
             }
         }
-        OverlayUiCommand::GestureTrailBegin {
-            epoch,
-            points,
-            code,
-            label,
-            trigger_vk,
-        } => {
-            if let Ok(mut g) = global_gesture_trail().lock() {
-                g.begin_trail(epoch, &points, &code, &label, trigger_vk, now_epoch_ms());
-            }
-        }
-        OverlayUiCommand::GestureTrailPoint {
-            epoch,
-            points,
-            code,
-            label,
-            recognized,
-            cancelled,
-        } => {
-            if let Ok(mut g) = global_gesture_trail().lock() {
-                g.append_points_deferred(
-                    epoch,
-                    &points,
-                    &code,
-                    &label,
-                    recognized,
-                    cancelled,
-                    now_epoch_ms(),
-                );
-            }
-        }
-        OverlayUiCommand::GestureTrailEnd {
-            epoch,
-            code,
-            hud_label,
-            recognized,
-            cancelled,
-            fade_enabled,
-        } => {
-            if let Ok(mut g) = global_gesture_trail().lock() {
-                g.end_trail_with_options(
-                    epoch,
-                    &code,
-                    &hud_label,
-                    recognized,
-                    cancelled,
-                    fade_enabled,
-                    now_epoch_ms(),
-                );
-            }
-        }
-        OverlayUiCommand::GestureTrailClear { epoch } => {
-            if let Ok(mut g) = global_gesture_trail().lock() {
-                g.clear_with_epoch(epoch);
-            }
-        }
         OverlayUiCommand::HotZoneShow { zone, monitor_rect, dpi_scale } => {
             if let Ok(mut g) = global_hot_zone_indicator().lock() {
-                let _ = dpi_scale;
                 let mon = monitor_rect
                     .filter(|r| r.is_valid())
                     .unwrap_or_else(|| {
@@ -1796,7 +1753,17 @@ pub fn process_ui_command_on_main_thread(cmd: OverlayUiCommand) {
                             .or_else(|| topo.monitor_rects.first().copied())
                             .unwrap_or(virt)
                     });
-                g.show_zone(zone, mon);
+                g.show_zone_with_dpi(zone, mon, dpi_scale);
+            }
+        }
+        OverlayUiCommand::HotZoneProgress { progress } => {
+            if let Ok(mut g) = global_hot_zone_indicator().lock() {
+                g.set_dwell_progress(progress);
+            }
+        }
+        OverlayUiCommand::HotZonePulse => {
+            if let Ok(mut g) = global_hot_zone_indicator().lock() {
+                g.pulse_trigger();
             }
         }
         OverlayUiCommand::HotZoneHide => {
@@ -1804,19 +1771,9 @@ pub fn process_ui_command_on_main_thread(cmd: OverlayUiCommand) {
                 g.hide();
             }
         }
-        OverlayUiCommand::DialogRibbonShow {
-            hwnd,
-            rect,
-            mode,
-            pos,
-            current_folder,
-            explorer_folders,
-            favorite_folders,
-            recent_folders,
-        } => {
+        OverlayUiCommand::DialogRibbonShow { payload } => {
             if let Ok(mut g) = global_dialog_ribbon().lock() {
-                g.set_folders(current_folder, explorer_folders, favorite_folders, recent_folders);
-                g.attach_and_show(hwnd, rect, work, mode, &pos);
+                g.apply_show_ribbon_payload(&payload, work);
             }
         }
         OverlayUiCommand::DialogRibbonHide => {
@@ -1824,11 +1781,20 @@ pub fn process_ui_command_on_main_thread(cmd: OverlayUiCommand) {
                 g.hide();
             }
         }
-        OverlayUiCommand::TranslateShowPopup { source, translated, x, y } => {
+        OverlayUiCommand::TranslateShowPopup {
+            source,
+            translated,
+            zh_convert_dir,
+            x,
+            y,
+        } => {
             if let Ok(mut g) = global_quick_translate_popup().lock() {
-                g.show_at_cursor(&source, (x, y), work);
-                if !translated.is_empty() {
-                    g.apply_translation(translated);
+                if !zh_convert_dir.trim().is_empty() {
+                    g.show_zh_convert_at_cursor(&source, &zh_convert_dir, (x, y), work);
+                } else if !translated.is_empty() {
+                    g.show_pretranslated_at_cursor(&source, &translated, (x, y), work);
+                } else {
+                    g.show_at_cursor(&source, (x, y), work);
                 }
             }
         }
@@ -1859,29 +1825,7 @@ pub fn process_ui_command_on_main_thread(cmd: OverlayUiCommand) {
         }
         OverlayUiCommand::ClipboardHoverPreviewShow { payload } => {
             if let Ok(mut g) = global_clipboard_hover_preview().lock() {
-                let item_val = payload.get("item").unwrap_or(&payload);
-                let popup_rect = parse_ltrb_or_xywh_rect(
-                    payload.get("popupRect"),
-                    RectI::from_xywh(work.left + 80, work.top + 80, 420, 560),
-                );
-                let work_area = parse_ltrb_or_xywh_rect(payload.get("workArea"), work);
-                let anchor_y_px = payload
-                    .get("anchorYPx")
-                    .and_then(Value::as_i64)
-                    .map(|v| v as i32)
-                    .unwrap_or_else(|| {
-                        let dip = payload
-                            .get("anchorYDip")
-                            .and_then(Value::as_f64)
-                            .unwrap_or(96.0);
-                        let scale = payload
-                            .get("dpiScale")
-                            .and_then(Value::as_f64)
-                            .unwrap_or(1.0)
-                            .clamp(0.75, 4.0);
-                        popup_rect.top + (dip * scale).round() as i32
-                    });
-                g.show_from_json(item_val, popup_rect, anchor_y_px, work_area);
+                g.show_from_payload(&payload, work);
             }
         }
         OverlayUiCommand::ClipboardHoverPreviewReady {
@@ -1921,47 +1865,29 @@ pub fn process_ui_command_on_main_thread(cmd: OverlayUiCommand) {
                 g.cancel_or_finish();
             }
         }
-        OverlayUiCommand::QuickLookOpen { path, w, h, duration_ms } => {
-            if let Ok(mut g) = global_quicklook_host().lock() {
-                let probe = SafePathProbeResult {
-                    status: ProbeStatus::Ok,
-                    attributes: 0,
-                    media_class: PathMediaClass::LocalFixed,
-                    resolved_path: path.clone(),
-                    is_directory: false,
-                    is_cloud_placeholder: false,
-                    from_circuit_breaker: false,
-                    used_elevated_unc_fallback: false,
-                    win32_error: 0,
-                    file_size: 0,
+        OverlayUiCommand::QuickLookDispatch {
+            rpc_id,
+            trace_id,
+            method,
+            payload,
+        } => {
+            let resp_opt = global_quicklook_host()
+                .lock()
+                .ok()
+                .and_then(|mut g| g.handle_ipc_dispatch(&method, &payload, work));
+            if rpc_id != 0
+                && let Some(resp_payload) = resp_opt
+            {
+                let norm = method.strip_prefix("quicklook.").unwrap_or(&method);
+                let resp = HostEnvelope {
+                    kind: "rpc_resp".to_string(),
+                    id: rpc_id,
+                    target: "quicklook".to_string(),
+                    method: norm.to_string(),
+                    payload: resp_payload,
+                    trace_id,
                 };
-                g.video_duration_ms = duration_ms;
-                g.video_position_ms = 0;
-                g.video_playing = duration_ms > 0;
-                g.open_from_safe_probe(&path, &probe, work, w, h);
-            }
-        }
-        OverlayUiCommand::QuickLookOpenExternal { path } => {
-            if let Ok(g) = global_quicklook_host().lock() {
-                let target = if path.is_empty() { &g.current_path } else { &path };
-                if !target.is_empty() {
-                    let _ = g.request_worker_shell_open(target);
-                }
-            }
-        }
-        OverlayUiCommand::QuickLookClose => {
-            if let Ok(mut g) = global_quicklook_host().lock() {
-                g.close();
-            }
-        }
-        OverlayUiCommand::QuickLookVideoPlay { playing } => {
-            if let Ok(mut g) = global_quicklook_host().lock() {
-                g.set_video_playing(playing);
-            }
-        }
-        OverlayUiCommand::QuickLookVideoControl { action, payload } => {
-            if let Ok(mut g) = global_quicklook_host().lock() {
-                g.apply_video_control(&action, &payload);
+                let _ = OverlayIpcClient::global().send_raw_envelope(&resp);
             }
         }
         OverlayUiCommand::WindowManagerDispatch { method, payload } => {
@@ -2012,132 +1938,11 @@ fn extract_string_array(payload: &Value, keys: &[&str]) -> Vec<String> {
     Vec::new()
 }
 
-fn decode_base64_bytes(input: &str) -> Option<Vec<u8>> {
-    let mut out = Vec::with_capacity(input.len() * 3 / 4);
-    let mut buf = 0u32;
-    let mut bits = 0u8;
-    for b in input.bytes() {
-        if b.is_ascii_whitespace() || b == b'=' {
-            continue;
-        }
-        let val = match b {
-            b'A'..=b'Z' => b - b'A',
-            b'a'..=b'z' => b - b'a' + 26,
-            b'0'..=b'9' => b - b'0' + 52,
-            b'+' | b'-' => 62,
-            b'/' | b'_' => 63,
-            _ => return None,
-        };
-        buf = (buf << 6) | (val as u32);
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push(((buf >> bits) & 0xFF) as u8);
-        }
-    }
-    Some(out)
-}
-
-fn parse_pixel_rect_value(v: &Value) -> PixelRect {
-    if let (Some(x), Some(y), Some(w), Some(h)) = (
-        v.get("x").and_then(Value::as_i64),
-        v.get("y").and_then(Value::as_i64),
-        v.get("width").and_then(Value::as_i64),
-        v.get("height").and_then(Value::as_i64),
-    ) {
-        return PixelRect::new(x as i32, y as i32, w.max(0) as i32, h.max(0) as i32);
-    }
-    if let (Some(l), Some(t), Some(r), Some(b)) = (
-        v.get("left").and_then(Value::as_i64),
-        v.get("top").and_then(Value::as_i64),
-        v.get("right").and_then(Value::as_i64),
-        v.get("bottom").and_then(Value::as_i64),
-    ) {
-        return PixelRect::new(l as i32, t as i32, (r - l).max(0) as i32, (b - t).max(0) as i32);
-    }
-    PixelRect::default()
-}
-
-fn parse_ocr_lines_payload(payload: &Value, fallback_text: &str) -> Vec<OcrResult> {
-    if let Some(arr) = payload.get("lines").and_then(Value::as_array) {
-        let mut out = Vec::with_capacity(arr.len());
-        for item in arr {
-            let text = item
-                .get("text")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-            let conf = item
-                .get("confidence")
-                .and_then(Value::as_f64)
-                .unwrap_or(0.95) as f32;
-            let rect = item
-                .get("boxRect")
-                .or_else(|| item.get("rect"))
-                .map(parse_pixel_rect_value)
-                .unwrap_or_default();
-            out.push(OcrResult::new(text, conf, rect));
-        }
-        return out;
-    }
-    if !fallback_text.is_empty() {
-        return fallback_text
-            .lines()
-            .enumerate()
-            .map(|(idx, line)| {
-                OcrResult::new(
-                    line.to_string(),
-                    0.95,
-                    PixelRect::new(24, 24 + (idx as i32) * 32, 320, 24),
-                )
-            })
-            .collect();
-    }
-    Vec::new()
-}
-
-fn build_ocr_image_from_payload(
-    width: u32,
-    height: u32,
-    image_path: &str,
-    image_base64: &str,
-) -> OcrImage {
-    if !image_path.trim().is_empty()
-        && let Some(buf) = decode_image_file_wic(image_path.trim())
-    {
-        let straight = buf.convert_to(PixelFormat::Bgra8Straight);
-        return OcrImage {
-            width: straight.width(),
-            height: straight.height(),
-            format: OcrPixelFormat::Bgra8,
-            data: straight.as_bytes().to_vec(),
-        };
-    }
-    let w = width.max(16);
-    let h = height.max(16);
-    let expected = (w as usize) * (h as usize) * 4;
-    if !image_base64.trim().is_empty()
-        && let Some(raw) = decode_base64_bytes(image_base64.trim())
-        && raw.len() >= expected
-    {
-        return OcrImage {
-            width: w,
-            height: h,
-            format: OcrPixelFormat::Bgra8,
-            data: raw[..expected].to_vec(),
-        };
-    }
-    OcrImage {
-        width: w,
-        height: h,
-        format: OcrPixelFormat::Bgra8,
-        data: vec![240; expected],
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::studio_ocr::ocr_result::extras::{decode_base64_bytes, parse_ocr_lines_payload};
+    use t3k_ocr::types::PixelRect;
 
     #[test]
     fn phase3_payload_parsers_support_full_modes_and_ocr_lines() {
@@ -2152,8 +1957,19 @@ mod tests {
         let payload = json!({
             "activeEngine": "ppocr_v6_medium",
             "elapsedMs": 42,
+            "statusBadge": "PP-OCR v6",
+            "autoOpenTranslated": true,
+            "initialTranslation": ["行 A", "行 B"],
+            "qrCodes": [
+                { "text": "https://tools3000.dev", "boundingBox": { "x": 1, "y": 2, "width": 30, "height": 30 } }
+            ],
             "lines": [
-                { "text": "Line A", "confidence": 0.99, "boxRect": { "x": 10, "y": 20, "width": 100, "height": 24 } },
+                {
+                    "text": "Line A",
+                    "confidence": 0.99,
+                    "boxRect": { "x": 10, "y": 20, "width": 100, "height": 24 },
+                    "charBoxes": [{ "x": 10, "y": 20, "width": 14, "height": 24 }]
+                },
                 { "text": "Line B", "confidence": 0.91, "rect": { "left": 10, "top": 52, "right": 140, "bottom": 76 } }
             ]
         });
@@ -2161,7 +1977,14 @@ mod tests {
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[0].text, "Line A");
         assert_eq!(lines[0].box_rect, PixelRect::new(10, 20, 100, 24));
+        assert_eq!(lines[0].char_boxes.len(), 1);
         assert_eq!(lines[1].box_rect, PixelRect::new(10, 52, 130, 24));
+
+        let parsed = parse_ocr_show_result_payload(&payload);
+        assert_eq!(parsed.extras.qr_codes.len(), 1);
+        assert_eq!(parsed.extras.status_badge, "PP-OCR v6");
+        assert!(parsed.extras.auto_open_translated);
+        assert_eq!(parsed.extras.initial_translation, vec!["行 A", "行 B"]);
 
         // 4x4 BGRA = 64 bytes -> base64
         let raw_b64 = "Zm9vYmFy";

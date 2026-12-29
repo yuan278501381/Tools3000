@@ -112,7 +112,7 @@ impl ToastStyle {
     pub const MAX_BASE_TEXT_WIDTH: f32 = 680.0;
     pub const OUTER_MARGIN: f32 = 10.0;
 
-    /// 剥离机器日志状态标签前缀（`[OK]` / `[INFO]` / `[WARN]` / `[WARNING]` / `[ERROR]` / `[ERR]`）。
+    /// 剥离机器日志状态标签前缀（`[OK]` / `[INFO]` / `[WARN]` / `[WARNING]` / `[ERROR]` / `[ERR]` / `[SUCCESS]` / `[DONE]` / `[FAIL]`）。
     pub fn strip_machine_status_prefix(raw: &str) -> &str {
         let trimmed = raw.trim_start_matches([' ', '\t']);
         if trimmed.len() < 4 || !trimmed.starts_with('[') {
@@ -130,7 +130,10 @@ impl ToastStyle {
             || tag.eq_ignore_ascii_case("WARN")
             || tag.eq_ignore_ascii_case("WARNING")
             || tag.eq_ignore_ascii_case("ERROR")
-            || tag.eq_ignore_ascii_case("ERR");
+            || tag.eq_ignore_ascii_case("ERR")
+            || tag.eq_ignore_ascii_case("SUCCESS")
+            || tag.eq_ignore_ascii_case("DONE")
+            || tag.eq_ignore_ascii_case("FAIL");
         if !is_known_tag {
             return trimmed;
         }
@@ -388,7 +391,7 @@ pub enum PasteQueueButtonId {
     Badge,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PasteQueueSnapshot {
     pub active: bool,
@@ -399,10 +402,115 @@ pub struct PasteQueueSnapshot {
     pub next_preview_text: String,
 }
 
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct PasteQueueNextItemWire {
+    preview: String,
+    kind: String,
+    color_hex: String,
+    image_width: u32,
+    image_height: u32,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct PasteQueueSnapshotWire {
+    active: bool,
+    recording: bool,
+    auto_filling: bool,
+    current_index: usize,
+    total_count: usize,
+    next_preview_text: String,
+    next_item: Option<PasteQueueNextItemWire>,
+}
+
+impl<'de> Deserialize<'de> for PasteQueueSnapshot {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let wire = PasteQueueSnapshotWire::deserialize(deserializer)?;
+        let next_preview_text = if !wire.next_preview_text.trim().is_empty() {
+            wire.next_preview_text
+        } else if let Some(ref item) = wire.next_item {
+            Self::format_typed_preview(
+                &item.kind,
+                &item.preview,
+                item.image_width,
+                item.image_height,
+                &item.color_hex,
+                true,
+            )
+        } else {
+            String::new()
+        };
+        Ok(Self {
+            active: wire.active,
+            recording: wire.recording,
+            auto_filling: wire.auto_filling,
+            current_index: wire.current_index,
+            total_count: wire.total_count,
+            next_preview_text,
+        })
+    }
+}
+
 impl PasteQueueSnapshot {
     #[inline]
     pub const fn has_pending(&self) -> bool {
         self.total_count > 0 && self.current_index < self.total_count
+    }
+
+    /// 按条目类型格式化下一条预览文案（对齐 `main:PasteQueueOverlay.cpp`：`[图片] 1920x1080` / `[文件] foo.txt`）。
+    pub fn format_typed_preview(
+        kind: &str,
+        preview: &str,
+        image_width: u32,
+        image_height: u32,
+        color_hex: &str,
+        is_zh: bool,
+    ) -> String {
+        let low_kind = kind.trim().to_ascii_lowercase();
+        let trimmed = preview.trim().replace(['\r', '\n'], " ");
+        if low_kind.contains("image") || low_kind == "png" {
+            let tag = if is_zh { "[图片]" } else { "[Image]" };
+            if image_width > 0 && image_height > 0 {
+                return format!("{tag} {image_width}x{image_height}");
+            }
+            if !trimmed.is_empty() && !trimmed.starts_with('[') {
+                return format!("{tag} {trimmed}");
+            }
+            return if trimmed.is_empty() {
+                tag.to_string()
+            } else {
+                trimmed
+            };
+        }
+        if low_kind.contains("file") {
+            let tag = if is_zh { "[文件]" } else { "[File]" };
+            let first_line = preview
+                .lines()
+                .map(str::trim)
+                .find(|s| !s.is_empty())
+                .unwrap_or("");
+            let base = first_line
+                .rsplit(['\\', '/'])
+                .next()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(first_line);
+            if !base.is_empty() && !base.starts_with('[') {
+                return format!("{tag} {base}");
+            }
+            return if trimmed.is_empty() {
+                tag.to_string()
+            } else {
+                trimmed
+            };
+        }
+        if low_kind.contains("color") && !color_hex.trim().is_empty() {
+            return color_hex.trim().to_string();
+        }
+        trimmed
     }
 }
 
@@ -548,7 +656,7 @@ impl PasteQueueOverlay {
             & !Self::WS_EX_TRANSPARENT
     }
 
-    /// 计算粘贴队列浮层在工作区底部的默认水平居中停靠坐标。
+    /// 计算粘贴队列浮层在工作区右下角的默认安全停靠坐标（1:1 对齐 `main:PasteQueueOverlay.cpp`，避让底部居中 Toast）。
     pub fn compute_default_position(
         work_area: RectI,
         width: i32,
@@ -556,9 +664,12 @@ impl PasteQueueOverlay {
         dpi_scale: f32,
     ) -> (i32, i32) {
         let s = dpi_scale.clamp(0.75, 4.0);
-        let bottom_gap = (28.0 * s).round() as i32;
-        let x = work_area.left + (work_area.width() - width) / 2;
-        let y = (work_area.bottom - height - bottom_gap).max(work_area.top);
+        let margin_right = (20.0 * s).round() as i32;
+        let margin_bottom = (24.0 * s).round() as i32;
+        let max_x = work_area.left.max(work_area.right - width);
+        let max_y = work_area.top.max(work_area.bottom - height);
+        let x = (work_area.right - width - margin_right).clamp(work_area.left, max_x);
+        let y = (work_area.bottom - height - margin_bottom).clamp(work_area.top, max_y);
         (x, y)
     }
 }
@@ -1028,6 +1139,9 @@ mod tests {
         assert_eq!(ToastStyle::strip_machine_status_prefix("[INFO] Ready"), "Ready");
         assert_eq!(ToastStyle::strip_machine_status_prefix("[warn] Low disk"), "Low disk");
         assert_eq!(ToastStyle::strip_machine_status_prefix("[ERROR] Failed"), "Failed");
+        assert_eq!(ToastStyle::strip_machine_status_prefix("[SUCCESS] Done"), "Done");
+        assert_eq!(ToastStyle::strip_machine_status_prefix("[DONE] Exported"), "Exported");
+        assert_eq!(ToastStyle::strip_machine_status_prefix("[FAIL] Network"), "Network");
         assert_eq!(ToastStyle::strip_machine_status_prefix("[Custom] Keep"), "[Custom] Keep");
 
         let caps = resolve_runtime_capabilities(
@@ -1062,6 +1176,72 @@ mod tests {
         );
         assert_ne!(ex & PasteQueueOverlay::WS_EX_NOACTIVATE, 0);
         assert_eq!(ex & PasteQueueOverlay::WS_EX_TRANSPARENT, 0);
+
+        // TQ-05: 默认定位在工作区右下角（绝不与底部居中 Toast 重叠）
+        let wa = RectI::new(0, 0, 1920, 1040);
+        let (px, py) = PasteQueueOverlay::compute_default_position(wa, 492, 76, 1.0);
+        assert_eq!(px, 1920 - 492 - 20);
+        assert_eq!(py, 1040 - 76 - 24);
+    }
+
+    #[test]
+    fn paste_queue_snapshot_deserializes_p1_next_item_without_next_preview_text() {
+        // TQ-01 防回退：P1 snapshot_to_json 仅下发 nextItem.preview，未下发 nextPreviewText 时绝不可归零
+        let p1_text_payload = serde_json::json!({
+            "active": true,
+            "recording": false,
+            "loopMode": true,
+            "autoFilling": false,
+            "currentIndex": 1,
+            "totalCount": 3,
+            "nextItem": {
+                "kind": "text",
+                "preview": "hello@example.com"
+            }
+        });
+        let snap: PasteQueueSnapshot =
+            serde_json::from_value(p1_text_payload).expect("deserialize P1 text snapshot");
+        assert!(snap.active);
+        assert_eq!(snap.current_index, 1);
+        assert_eq!(snap.total_count, 3);
+        assert_eq!(snap.next_preview_text, "hello@example.com");
+
+        // 图片与文件类型自动按 kind 格式化预览
+        let p1_img_payload = serde_json::json!({
+            "active": true,
+            "currentIndex": 0,
+            "totalCount": 2,
+            "nextItem": {
+                "kind": "image",
+                "preview": "",
+                "imageWidth": 1920,
+                "imageHeight": 1080
+            }
+        });
+        let img_snap: PasteQueueSnapshot =
+            serde_json::from_value(p1_img_payload).expect("deserialize P1 image snapshot");
+        assert_eq!(img_snap.next_preview_text, "[图片] 1920x1080");
+
+        let p1_file_payload = serde_json::json!({
+            "active": true,
+            "currentIndex": 0,
+            "totalCount": 1,
+            "nextItem": {
+                "kind": "file",
+                "preview": "D:\\Docs\\report.pdf"
+            }
+        });
+        let file_snap: PasteQueueSnapshot =
+            serde_json::from_value(p1_file_payload).expect("deserialize P1 file snapshot");
+        assert_eq!(file_snap.next_preview_text, "[文件] report.pdf");
+
+        // 缺字段 JSON 也必须安全默认而不是报错
+        let partial: PasteQueueSnapshot =
+            serde_json::from_value(serde_json::json!({ "active": true, "totalCount": 1 }))
+                .expect("partial snapshot");
+        assert!(partial.active);
+        assert_eq!(partial.total_count, 1);
+        assert!(partial.next_preview_text.is_empty());
     }
 
     #[test]

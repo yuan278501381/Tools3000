@@ -327,6 +327,7 @@ pub enum IndicatorButton {
     Annotator,
     Keycast,
     SendToBack,
+    Shortcuts,
     Snapshot,
     Pause,
     Stop,
@@ -349,6 +350,7 @@ pub struct RecordingBarLayout {
     pub annotator_btn: RectF,
     pub keycast_btn: RectF,
     pub send_to_back_btn: RectF,
+    pub shortcuts_btn: RectF,
     pub snapshot_btn: RectF,
     pub pause_btn: RectF,
     pub stop_btn: RectF,
@@ -379,6 +381,7 @@ impl Default for RecordingBarLayout {
             annotator_btn: RectF::default(),
             keycast_btn: RectF::default(),
             send_to_back_btn: RectF::default(),
+            shortcuts_btn: RectF::default(),
             snapshot_btn: RectF::default(),
             pause_btn: RectF::default(),
             stop_btn: RectF::default(),
@@ -423,6 +426,7 @@ impl RecordingBarLayout {
         mirror_rect(&mut self.annotator_btn);
         mirror_rect(&mut self.keycast_btn);
         mirror_rect(&mut self.send_to_back_btn);
+        mirror_rect(&mut self.shortcuts_btn);
         mirror_rect(&mut self.snapshot_btn);
         mirror_rect(&mut self.pause_btn);
         mirror_rect(&mut self.stop_btn);
@@ -447,6 +451,7 @@ impl RecordingBarLayout {
             IndicatorButton::Annotator => self.annotator_btn,
             IndicatorButton::Keycast => self.keycast_btn,
             IndicatorButton::SendToBack => self.send_to_back_btn,
+            IndicatorButton::Shortcuts => self.shortcuts_btn,
             IndicatorButton::Snapshot => self.snapshot_btn,
             IndicatorButton::Pause => self.pause_btn,
             IndicatorButton::Stop => self.stop_btn,
@@ -540,6 +545,9 @@ pub fn compute_recording_bar_layout(input: &BarLayoutInput<'_>) -> RecordingBarL
             out.send_to_back_btn = RectF::new(action_x, btn_y, action_x + bg_w, btn_y + btn_sz);
             action_x = out.send_to_back_btn.right + 4.0;
         }
+
+        out.shortcuts_btn = RectF::new(action_x, btn_y, action_x + btn_sz, btn_y + btn_sz);
+        action_x = out.shortcuts_btn.right + 4.0;
 
         out.snapshot_btn = RectF::new(action_x, btn_y, action_x + btn_sz, btn_y + btn_sz);
         action_x = out.snapshot_btn.right + 4.0;
@@ -711,6 +719,7 @@ pub fn hit_test_bar_button(
         IndicatorButton::Annotator,
         IndicatorButton::Keycast,
         IndicatorButton::SendToBack,
+        IndicatorButton::Shortcuts,
         IndicatorButton::Snapshot,
         IndicatorButton::Pause,
         IndicatorButton::Stop,

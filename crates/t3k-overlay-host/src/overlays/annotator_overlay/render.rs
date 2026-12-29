@@ -707,11 +707,27 @@ fn draw_outlined_text_layout(
             fill_rounded_rect(rt, rc, 7.0 * dpi, ColorF::rgba(1.0, 0.25, 0.25, 0.35));
         }
     }
-    // 单层轻柔 1px 偏移微投影，保证中文/高密度笔画锐利清晰、零重影糊边
-    let soft_shadow = outline_color.with_alpha(0.28);
+    // 高反差 8 向双层轮廓外描边 + 轻投影（1:1 对齐高可读外描边需求，浅色字落白底/深色字落黑底均清晰锐利）
+    let stroke_r = (1.35 * dpi).clamp(1.0, 2.6);
+    let diag = stroke_r * std::f32::consts::FRAC_1_SQRT_2;
+    let ring_col = outline_color.with_alpha(0.88);
+    let offsets = [
+        (-stroke_r, 0.0),
+        (stroke_r, 0.0),
+        (0.0, -stroke_r),
+        (0.0, stroke_r),
+        (-diag, -diag),
+        (diag, -diag),
+        (-diag, diag),
+        (diag, diag),
+    ];
+    for (ox, oy) in offsets {
+        draw_dwrite_layout(rt, PointF::new(x + ox, y + oy), layout, ring_col);
+    }
+    let soft_shadow = outline_color.with_alpha(0.32);
     draw_dwrite_layout(
         rt,
-        PointF::new(x + 1.0 * dpi, y + 1.2 * dpi),
+        PointF::new(x + 1.2 * dpi, y + 1.5 * dpi),
         layout,
         soft_shadow,
     );

@@ -257,6 +257,13 @@ impl WorkspaceCaptureManager {
 
         if !do_capture {
             wk_debug!(trace_id, "workspaceCapture", "capture cancelled by user");
+            let mut cancel_ev = crate::core::json::JsonValue::object();
+            cancel_ev.insert("captured", crate::core::json::JsonValue::Bool(false));
+            cancel_ev.insert(
+                "restoreSettings",
+                crate::core::json::JsonValue::Bool(restore_hwnd.is_some()),
+            );
+            let _ = crate::pal::emit_host_event("workspaceCaptured", &cancel_ev.to_string_compact());
             notify_host_capture_result(false, restore_hwnd.is_some(), trace_id);
             return true;
         }
@@ -321,6 +328,20 @@ impl WorkspaceCaptureManager {
                     false
                 }
             };
+            let mut ipc_ev = crate::core::json::JsonValue::object();
+            ipc_ev.insert("captured", crate::core::json::JsonValue::Bool(captured_ok));
+            ipc_ev.insert(
+                "restoreSettings",
+                crate::core::json::JsonValue::Bool(restore_settings),
+            );
+            ipc_ev.insert(
+                "resultPath",
+                crate::core::json::JsonValue::String(out_path.to_string_lossy().into_owned()),
+            );
+            if captured_ok {
+                ipc_ev.insert("snapshot", payload);
+            }
+            let _ = crate::pal::emit_host_event("workspaceCaptured", &ipc_ev.to_string_compact());
             notify_host_capture_result(captured_ok, restore_settings, &trace_owned);
         };
 
@@ -336,6 +357,13 @@ impl WorkspaceCaptureManager {
                 "failed to spawn async capture worker ({}); restoring host cleanly",
                 e
             );
+            let mut fail_ev = crate::core::json::JsonValue::object();
+            fail_ev.insert("captured", crate::core::json::JsonValue::Bool(false));
+            fail_ev.insert(
+                "restoreSettings",
+                crate::core::json::JsonValue::Bool(restore_settings),
+            );
+            let _ = crate::pal::emit_host_event("workspaceCaptured", &fail_ev.to_string_compact());
             notify_host_capture_result(false, restore_settings, trace_id);
         }
         true

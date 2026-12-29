@@ -424,6 +424,7 @@ impl SelectionTranslateTrigger {
     pub const ICON_OFFSET_DIP: i32 = 12;
     pub const DRAG_THRESHOLD_PX: i32 = 14;
     pub const AUTO_HIDE_DELAY_MS: u32 = 2_800;
+    pub const AUTO_HIDE_AFTER_LEAVE_MS: u32 = 1_400;
     pub const DEFAULT_TRIPLE_SPACE_MAX_SPAN_MS: u32 = 650;
     pub const TRIPLE_SPACE_DEBOUNCE_MS: u64 = 400;
 
@@ -576,7 +577,35 @@ pub enum QuickTranslateHitButton {
     Speak,
     ToggleVocab,
     OpenFullWindow,
+    ReplaceText,
 }
+
+/// 划词翻译 10 语种单一事实源目录项（1:1 对齐 `main:QuickTranslatePopupWindow.cpp:74-85`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SupportedTranslateLang {
+    pub code: &'static str,
+    pub zh_short: &'static str,
+    pub zh_menu: &'static str,
+    pub en_short: &'static str,
+    pub en_menu: &'static str,
+}
+
+pub const SUPPORTED_TRANSLATE_LANGUAGES: [SupportedTranslateLang; 10] = [
+    SupportedTranslateLang { code: "zh-CN", zh_short: "简中", zh_menu: "简体中文", en_short: "ZH-CN", en_menu: "Chinese (Simplified)" },
+    SupportedTranslateLang { code: "zh-TW", zh_short: "繁中", zh_menu: "繁體中文", en_short: "ZH-TW", en_menu: "Chinese (Traditional)" },
+    SupportedTranslateLang { code: "en", zh_short: "英语", zh_menu: "英语 (English)", en_short: "EN", en_menu: "English" },
+    SupportedTranslateLang { code: "ja", zh_short: "日语", zh_menu: "日语 (日本語)", en_short: "JA", en_menu: "Japanese (日本語)" },
+    SupportedTranslateLang { code: "ko", zh_short: "韩语", zh_menu: "韩语 (한국어)", en_short: "KO", en_menu: "Korean (한국어)" },
+    SupportedTranslateLang { code: "fr", zh_short: "法语", zh_menu: "法语 (Français)", en_short: "FR", en_menu: "French (Français)" },
+    SupportedTranslateLang { code: "de", zh_short: "德语", zh_menu: "德语 (Deutsch)", en_short: "DE", en_menu: "German (Deutsch)" },
+    SupportedTranslateLang { code: "es", zh_short: "西语", zh_menu: "西班牙语 (Español)", en_short: "ES", en_menu: "Spanish (Español)" },
+    SupportedTranslateLang { code: "ru", zh_short: "俄语", zh_menu: "俄语 (Русский)", en_short: "RU", en_menu: "Russian (Русский)" },
+    SupportedTranslateLang { code: "pt-BR", zh_short: "葡语", zh_menu: "葡萄牙语 (Português)", en_short: "PT", en_menu: "Portuguese (Português)" },
+];
+
+pub const ZH_CONVERT_TARGET_AUTO: &str = "zh-convert:auto";
+pub const ZH_CONVERT_TARGET_TRAD: &str = "zh-convert:trad";
+pub const ZH_CONVERT_TARGET_SIMP: &str = "zh-convert:simp";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LanguagePair {
@@ -681,6 +710,22 @@ impl QuickTranslatePopup {
             btn,
             QuickTranslateHitButton::None | QuickTranslateHitButton::ProviderBadge
         )
+    }
+
+    pub fn is_zh_convert_target_code(code: &str) -> bool {
+        matches!(
+            code.trim(),
+            ZH_CONVERT_TARGET_AUTO | ZH_CONVERT_TARGET_TRAD | ZH_CONVERT_TARGET_SIMP
+        )
+    }
+
+    pub fn find_supported_language(code: &str) -> Option<&'static SupportedTranslateLang> {
+        let trimmed = code.trim();
+        SUPPORTED_TRANSLATE_LANGUAGES.iter().find(|entry| {
+            entry.code.eq_ignore_ascii_case(trimmed)
+                || (trimmed.eq_ignore_ascii_case("zh") && entry.code == "zh-CN")
+                || (trimmed.eq_ignore_ascii_case("pt") && entry.code == "pt-BR")
+        })
     }
 }
 

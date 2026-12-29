@@ -482,7 +482,7 @@ pub fn draw_keycap_badge(
     );
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, dead_code)]
 pub fn draw_slider(
     rt: &ID2D1RenderTarget,
     brush: &ID2D1SolidColorBrush,
@@ -493,6 +493,23 @@ pub fn draw_slider(
     enabled: bool,
     hovered: bool,
     dragging: bool,
+    pal: &ThemePalette,
+) {
+    draw_slider_rtl(rt, brush, rect, min, max, value, enabled, hovered, dragging, false, pal);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn draw_slider_rtl(
+    rt: &ID2D1RenderTarget,
+    brush: &ID2D1SolidColorBrush,
+    rect: RectF,
+    min: f32,
+    max: f32,
+    value: f32,
+    enabled: bool,
+    hovered: bool,
+    dragging: bool,
+    is_rtl: bool,
     pal: &ThemePalette,
 ) {
     let span = (max - min).max(1e-4);
@@ -516,11 +533,12 @@ pub fn draw_slider(
 
     let fill_w = track_w * ratio;
     if fill_w > 0.5 {
-        let fill_rect_box = RectF::new(track_l, cy - track_h * 0.5, fill_w, track_h);
+        let fill_x = if is_rtl { track_r - fill_w } else { track_l };
+        let fill_rect_box = RectF::new(fill_x, cy - track_h * 0.5, fill_w, track_h);
         fill_rounded_rect(rt, brush, fill_rect_box, 2.0, with_alpha(pal.accent, alpha_mul));
     }
 
-    let cx = track_l + fill_w;
+    let cx = if is_rtl { track_r - fill_w } else { track_l + fill_w };
     unsafe {
         brush.SetColor(&with_alpha(pal.card_bg, alpha_mul));
         rt.FillEllipse(
@@ -554,11 +572,29 @@ pub fn draw_slider(
     }
 }
 
+#[allow(dead_code)]
 pub fn slider_value_from_x(rect: RectF, mouse_x: f32, min: i32, max: i32, step: i32) -> i32 {
+    slider_value_from_x_rtl(rect, mouse_x, min, max, step, false)
+}
+
+pub fn slider_value_from_x_rtl(
+    rect: RectF,
+    mouse_x: f32,
+    min: i32,
+    max: i32,
+    step: i32,
+    is_rtl: bool,
+) -> i32 {
     let thumb_r = 8.0;
     let track_l = rect.x + thumb_r;
     let track_w = (rect.w - thumb_r * 2.0).max(4.0);
-    let ratio = clamp_finite_f32((mouse_x - track_l) / track_w, 0.0, 1.0);
+    let track_r = track_l + track_w;
+    let raw_ratio = if is_rtl {
+        (track_r - mouse_x) / track_w
+    } else {
+        (mouse_x - track_l) / track_w
+    };
+    let ratio = clamp_finite_f32(raw_ratio, 0.0, 1.0);
     let raw = min as f32 + ratio * (max - min) as f32;
     let s = step.max(1) as f32;
     let snapped = ((raw - min as f32) / s).round() * s + min as f32;
@@ -807,6 +843,11 @@ mod tests {
         assert_eq!(slider_value_from_x(r, 500.0, 0, 64, 2), 64);
         assert_eq!(slider_value_from_x(r, 108.0, 0, 64, 2), 32);
         assert_eq!(slider_value_from_x(r, 108.0, 1, 12, 1), 7);
+        // RTL 镜像反转：最右侧对应 min，最左侧对应 max，中点保持对称
+        assert_eq!(slider_value_from_x_rtl(r, -50.0, 0, 64, 2, true), 64);
+        assert_eq!(slider_value_from_x_rtl(r, 500.0, 0, 64, 2, true), 0);
+        assert_eq!(slider_value_from_x_rtl(r, 108.0, 0, 64, 2, true), 32);
+        assert_eq!(slider_value_from_x_rtl(r, 18.0, 0, 64, 2, true), 60);
     }
 
     #[test]

@@ -417,6 +417,18 @@ pub fn render_annotator_toolbar_scene_d2d(
         ),
     ];
 
+    let badge_fmt = overlay_text_format(
+        &gfx.dwrite_factory,
+        None,
+        (8.6 * s).max(8.0),
+        TextWeight::SemiBold,
+        TextAlign::Trailing,
+        TextParaAlign::Far,
+        false,
+        i18n,
+    )
+    .ok();
+
     for (idx, (kind, icon, active)) in tool_specs.iter().enumerate() {
         let r = shift(layout.tool_rects[idx]);
         draw_icon_pill_button_d2d(
@@ -435,6 +447,22 @@ pub fn render_annotator_toolbar_scene_d2d(
             palette,
             i18n,
         );
+        // 1:1 极简快捷键数字角标（1~9）
+        if let Some(ref fmt) = badge_fmt {
+            let num_str = (idx + 1).to_string();
+            let badge_rc = RectF::new(
+                r.left + 2.0 * s,
+                r.top + 2.0 * s,
+                r.right - 2.4 * s,
+                r.bottom - 1.2 * s,
+            );
+            let badge_col = if *active {
+                palette.accent_text.with_alpha(0.82)
+            } else {
+                palette.muted_text.with_alpha(0.74)
+            };
+            draw_dwrite_text(rt, &num_str, fmt, badge_rc, badge_col);
+        }
     }
 
     // 4. 分割线

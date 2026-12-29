@@ -995,13 +995,20 @@ pub fn notify_host_workspace_dialog_jump(
 ) -> bool {
     let mut payload = JsonValue::object();
     payload.insert("hwnd", JsonValue::from_i64(dialog_hwnd as i64));
+    payload.insert("dialogHwnd", JsonValue::from_i64(dialog_hwnd as i64));
     payload.insert("path", JsonValue::String(folder_path.to_string()));
+    payload.insert("folderPath", JsonValue::String(folder_path.to_string()));
     let file_path = config_dir.join(FILE_WORKSPACE_DIALOG_JUMP);
     if write_text_file_atomic(&file_path, &payload.to_string_compact()).is_err() {
         return false;
     }
-
-    let ok = post_message_to_host(HOST_WORKSPACE_DIALOG_JUMP_MSG_NAME, 1, dialog_hwnd);
+    payload.insert(
+        "resultPath",
+        JsonValue::String(file_path.to_string_lossy().into_owned()),
+    );
+    let ipc_ok = crate::pal::emit_host_event("dialogJump", &payload.to_string_compact());
+    let win_ok = post_message_to_host(HOST_WORKSPACE_DIALOG_JUMP_MSG_NAME, 1, dialog_hwnd);
+    let ok = ipc_ok || win_ok;
     wk_info!(
         trace_id,
         "workspaceHub",
@@ -1015,7 +1022,11 @@ pub fn notify_host_workspace_dialog_jump(
 
 /// 通知 Tools3000 宿主打开设置窗口并深度直达「窗口管理 -> 工作区」页签
 pub fn notify_host_open_workspace_manager(trace_id: &str) -> bool {
-    let ok = post_message_to_host(HOST_OPEN_WORKSPACE_MANAGER_MSG_NAME, 1, 0);
+    let mut payload = JsonValue::object();
+    payload.insert("tab", JsonValue::String("workspaces".to_string()));
+    let ipc_ok = crate::pal::emit_host_event("openManager", &payload.to_string_compact());
+    let win_ok = post_message_to_host(HOST_OPEN_WORKSPACE_MANAGER_MSG_NAME, 1, 0);
+    let ok = ipc_ok || win_ok;
     wk_info!(
         trace_id,
         "workspaceHub",

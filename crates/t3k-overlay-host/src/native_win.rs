@@ -37,14 +37,15 @@ use windows::Win32::UI::HiDpi::{
     GetDpiForMonitor, GetDpiForSystem, GetDpiForWindow, MDT_EFFECTIVE_DPI,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetSystemMetrics, GetWindowThreadProcessId,
-    HWND_TOPMOST, IsWindow, IsWindowVisible, LoadCursorW, PostMessageW, RegisterClassExW,
-    SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYSCREEN, SM_CYVIRTUALSCREEN, SM_REMOTESESSION,
-    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SPI_GETWORKAREA, SW_HIDE, SWP_NOACTIVATE,
-    SWP_NOOWNERZORDER, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowDisplayAffinity, SetWindowPos,
-    ShowWindow, ShowWindowAsync, SystemParametersInfoW, ULW_ALPHA, UpdateLayeredWindow,
-    WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WINDOW_DISPLAY_AFFINITY, WM_CLOSE, WNDCLASSEXW, WNDPROC,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    CS_DBLCLKS, CreateWindowExW, DefWindowProcW, DestroyWindow, GetSystemMetrics,
+    GetWindowThreadProcessId, HWND_TOPMOST, IsWindow, IsWindowVisible, LoadCursorW, PostMessageW,
+    RegisterClassExW, SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYSCREEN, SM_CYVIRTUALSCREEN,
+    SM_REMOTESESSION, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SPI_GETWORKAREA, SW_HIDE,
+    SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowDisplayAffinity,
+    SetWindowPos, ShowWindow, ShowWindowAsync, SystemParametersInfoW, ULW_ALPHA,
+    UpdateLayeredWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WINDOW_DISPLAY_AFFINITY, WM_CLOSE,
+    WNDCLASSEXW, WNDPROC, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::{Interface, PCWSTR};
 use windows_numerics::Vector2;
@@ -306,6 +307,9 @@ pub fn ensure_class_registered(
     let cursor = unsafe { LoadCursorW(None, cursor_id) }.unwrap_or_default();
     let wc = WNDCLASSEXW {
         cbSize: size_of::<WNDCLASSEXW>() as u32,
+        // 统一开启 CS_DBLCLKS：保障全仓原生窗（OCR 选词/改字、屏幕画笔、演播室、文件解锁、贴图家族等）
+        // 均能稳定接收 WM_LBUTTONDBLCLK 双击消息。
+        style: CS_DBLCLKS,
         lpfnWndProc: wnd_proc,
         hInstance: hinst,
         hCursor: cursor,

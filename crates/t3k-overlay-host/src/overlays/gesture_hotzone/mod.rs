@@ -11,6 +11,7 @@ mod dcomp_compositor;
 pub mod engine_dcomp;
 pub mod hotzone_render;
 pub mod pacer;
+mod stroke_state;
 pub mod trail_render;
 
 #[allow(unused_imports)]
@@ -20,8 +21,17 @@ pub use engine_dcomp::{
     ensure_memory_governance_observers_installed,
 };
 #[allow(unused_imports)]
-pub use trail_render::GestureTrailVisualStyle;
+pub use trail_render::{
+    DEFAULT_STANDALONE_TOAST_HOLD_MS, GestureTrailRenderParams, GestureTrailVisualStyle,
+    HUD_BOTTOM_RESERVE_DIP, RECORD_CAPTURED_TOAST_HOLD_MS, SCREEN_RECORD_BANNER_FONT_SIZE_DIP,
+    STANDALONE_TOAST_FADE_OUT_MS, StandaloneToastIcon, clamp_standalone_toast_fade_ms,
+    clamp_standalone_toast_hold_ms, compute_banner_card_metrics, compute_hud_capsule_rect,
+    compute_screen_record_banner_center, compute_standalone_toast_box_metrics,
+    draw_screen_record_banner_v1725, draw_standalone_toast_v1725, parse_gesture_direction_icons,
+    render_gesture_trail_scene_d2d,
+};
 
+use std::ffi::c_void;
 use std::sync::{Mutex, OnceLock};
 
 use t3k_gesture::{
@@ -30,17 +40,16 @@ use t3k_gesture::{
     compute_local_trail_bounds, compute_stepped_trail_surface_bounds,
 };
 use t3k_graphics::RectI;
-use t3k_ipc::InputStreamEventKind;
-use t3k_ipc::shm_ring::InputStreamSlot;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, HTTRANSPARENT, IDC_ARROW, MA_NOACTIVATE, SW_HIDE, ShowWindow, WM_CLOSE,
-    WM_MOUSEACTIVATE, WM_NCHITTEST,
+    DefWindowProcW, HTTRANSPARENT, IDC_ARROW, KillTimer, MA_NOACTIVATE, SC_CONTEXTHELP, SC_KEYMENU,
+    SW_HIDE, SetTimer, ShowWindow, WM_CLOSE, WM_HELP, WM_MOUSEACTIVATE, WM_NCHITTEST,
+    WM_SYSCOMMAND, WM_TIMER,
 };
 
 use crate::capture::live_window::screen_grab::enumerate_monitor_topology;
 use crate::native_win::{
-    ensure_layered_popup_window, hide_native_window, present_layered_d2d_window,
+    ensure_layered_popup_window, hide_native_window, now_epoch_ms, present_layered_d2d_window,
     query_virtual_screen_full_rect,
 };
 use crate::overlay_i18n::OverlayI18n;
@@ -51,14 +60,12 @@ pub use hotzone_render::{
     HotZoneRenderParams, MAX_HOTZONE_INDICATOR_THICKNESS_PX, compute_clamped_zone_indicator_rect,
     localized_hotzone_name, render_hotzone_scene_d2d,
 };
-#[allow(unused_imports)]
-pub use trail_render::{
-    GestureTrailRenderParams, HUD_BOTTOM_RESERVE_DIP, compute_hud_capsule_rect,
-    parse_gesture_direction_icons, render_gesture_trail_scene_d2d,
-};
 
 pub const CLASS_GESTURE_TRAIL: &str = "Tools3000_GestureTrailOverlay";
 pub const CLASS_HOT_ZONE_INDICATOR: &str = "Tools3000_HotZoneIndicator";
+/// 热区触发脉冲高亮持续时长（毫秒，1:1 对齐 `HotZoneIndicatorOverlay.cpp:17`）。
+pub const HOTZONE_PULSE_DURATION_MS: u64 = 150;
+const HOTZONE_PULSE_TIMER_ID: usize = 1;
 
 #[inline]
 fn to_gesture_rect(r: RectI) -> GestureScreenRect {
@@ -177,7 +184,11 @@ pub fn compute_trail_bounds_with_hud(
     })
 }
 
-/// 手势轨迹最小包围盒视觉浮窗 (`Tools3000_GestureTrailOverlay`)。
+/// 旧版 GDI 分层手势轨迹浮窗最小兼容桩（`Tools3000_GestureTrailOverlay`）。
+///
+/// 生产手势轨迹管线已统一收口至 `GestureRenderEngine` (`engine_dcomp.rs`)；
+/// 此处仅保留被 `main.rs`、`ipc_dispatch.rs` 与 `probe.rs` 引用的最小兼容面，
+/// 空载时 `flush_dirty_render` / `tick_fade` O(1) 零开销早退，待 `@overlays-fixer` 清除旧分支后即可下线。
 #[derive(Debug, Clone)]
 pub struct GestureTrailOverlay {
     pub visible: bool,
@@ -236,6 +247,7 @@ const TRAIL_FADE_OUT_MS: f32 = 180.0;
 /// 跨进程极端丢包兜底看门狗（绝不使用 `GetAsyncKeyState` 误杀被钩子吞掉的触发键！）。
 const TRAIL_STALE_WATCHDOG_MS: u64 = 2800;
 
+#[allow(dead_code)]
 impl GestureTrailOverlay {
     fn ensure_topology_cached(&mut self) -> (GestureScreenRect, Vec<GestureScreenRect>) {
         if let Some(virt) = self.cached_virt
@@ -433,54 +445,6 @@ impl GestureTrailOverlay {
         let _ = self.render_trail();
     }
 
-    #[allow(dead_code)]
-    pub fn set_hud_label(&mut self, label: String) {
-        self.hud_label = label;
-        if self.visible && !self.points.is_empty() {
-            let anchor_pt = *self.points.last().unwrap();
-            let (virt, monitors, _) = query_real_virtual_topology();
-            let scale = overlay_effective_scale_for_point((anchor_pt.x, anchor_pt.y)).clamp(1.0, 4.0);
-            self.dpi_scale = scale;
-            let has_hud = !self.hud_label.trim().is_empty()
-                || !self.gesture_code.trim().is_empty()
-                || self.cancelled;
-            if let Some(b) = compute_trail_bounds_with_hud(
-                &self.points,
-                virt,
-                &monitors,
-                f64::from(scale),
-                has_hud,
-            ) {
-                self.bounds = Some(b);
-            }
-            let _ = self.render_trail();
-        }
-    }
-
-    #[allow(dead_code)]
-    pub fn set_gesture_code(&mut self, code: String) {
-        self.gesture_code = code;
-        if self.visible {
-            let _ = self.render_trail();
-        }
-    }
-
-    #[allow(dead_code)]
-    pub fn set_cancelled(&mut self, cancelled: bool) {
-        self.cancelled = cancelled;
-        if self.visible {
-            let _ = self.render_trail();
-        }
-    }
-
-    #[allow(dead_code)]
-    pub fn set_fade_alpha(&mut self, alpha: f32) {
-        self.fade_alpha = alpha.clamp(0.0, 1.0);
-        if self.visible {
-            let _ = self.render_trail();
-        }
-    }
-
     fn render_trail(&mut self) -> Result<(), String> {
         let Some(ref b) = self.bounds else {
             return Ok(());
@@ -511,8 +475,6 @@ impl GestureTrailOverlay {
         let fade_alpha = self.fade_alpha;
         let dpi_scale = self.dpi_scale.clamp(1.0, 4.0);
 
-        // 铁律：轨迹热路径严禁每帧截屏跑 CPU 高斯模糊 (`make_backdrop_query`)！
-        // 改用零截屏纯硬件 D2D 渲染，将单帧耗时压至 < 1.5ms，实现 120~144Hz 绝对跟手！
         present_layered_d2d_window(
             "gesture_trail_overlay",
             hwnd,
@@ -539,26 +501,7 @@ impl GestureTrailOverlay {
         )
     }
 
-    #[allow(dead_code)]
-    pub fn consume_stream_points(&mut self, slots: &[InputStreamSlot]) -> usize {
-        // 严禁在非绘制态或淡出期消费全局 MouseMove，杜绝手势松开后移动鼠标永久复活轨迹！
-        if !self.is_drawing || self.fade_started_ms.is_some() {
-            return 0;
-        }
-        let mut pts = Vec::new();
-        for s in slots {
-            if s.event_kind == InputStreamEventKind::MouseMove as u32 {
-                pts.push(TrackPoint { x: s.x, y: s.y });
-            }
-        }
-        let n = pts.len();
-        if n > 0 {
-            self.push_points_and_resize(&pts);
-        }
-        n
-    }
-
-    /// 结束手势轨迹绘制并启动原版节奏平滑渐隐（150ms 停留展示动作名 + 180ms 淡出，期间绝不收新点）。
+    /// 结束手势轨迹绘制并启动原版节奏平滑渐隐（兼容旧桩）。
     #[allow(clippy::too_many_arguments)]
     pub fn end_trail_with_options(
         &mut self,
@@ -695,6 +638,10 @@ impl GestureTrailOverlay {
 }
 
 /// 屏幕 8 触发角微光指示条浮窗 (`Tools3000_HotZoneIndicator`)。
+///
+/// 1:1 对齐 `main:src/gesture/HotZoneIndicatorOverlay.cpp`：
+/// - 支持真实动态悬停进度条 `dwell_progress (0.0..=1.0)` 与 `dpi_scale` 感知尺寸/圆角；
+/// - 触发后呈现 150ms 高亮脉冲确认并经 `tick_pulse(now_ms)` / `WM_TIMER` 自动复原。
 #[derive(Debug, Clone)]
 pub struct HotZoneIndicatorOverlay {
     pub visible: bool,
@@ -705,6 +652,7 @@ pub struct HotZoneIndicatorOverlay {
     pub dpi_scale: f32,
     pub dwell_progress: f32,
     pub pulsed: bool,
+    pub pulse_expires_at_ms: Option<u64>,
     pub action_label: String,
 }
 
@@ -717,15 +665,28 @@ impl Default for HotZoneIndicatorOverlay {
             indicator_rect: RectI::default(),
             hwnd_raw: 0,
             dpi_scale: 1.0,
-            dwell_progress: 0.45,
+            dwell_progress: 0.0,
             pulsed: false,
+            pulse_expires_at_ms: None,
             action_label: String::new(),
         }
     }
 }
 
 impl HotZoneIndicatorOverlay {
+    /// 兼容旧签名的热区显示入口（自动按显示器中心点探测 DPI）。
     pub fn show_zone(&mut self, zone: HotZone, monitor_rect: RectI) {
+        self.show_zone_with_dpi(zone, monitor_rect, None);
+    }
+
+    /// 完整热区显示入口：真实消费外部传入的 `dpi_scale` 计算指示条尺寸与圆角，切换热区时重置进度与脉冲态。
+    #[allow(dead_code)]
+    pub fn show_zone_with_dpi(
+        &mut self,
+        zone: HotZone,
+        monitor_rect: RectI,
+        dpi_scale: Option<f32>,
+    ) {
         if zone == HotZone::None {
             self.hide();
             return;
@@ -737,10 +698,14 @@ impl HotZoneIndicatorOverlay {
             let topo = enumerate_monitor_topology(fallback);
             topo.monitor_rects.first().copied().unwrap_or(fallback)
         };
-        let cx = effective_mon_rect.left + effective_mon_rect.width() / 2;
-        let cy = effective_mon_rect.top + effective_mon_rect.height() / 2;
-        let dpi_scale = overlay_effective_scale_for_point((cx, cy)).clamp(1.0, 4.0);
-        self.dpi_scale = dpi_scale;
+        let resolved_dpi = dpi_scale
+            .filter(|&s| s.is_finite() && s > 0.25 && s < 8.0)
+            .unwrap_or_else(|| {
+                let cx = effective_mon_rect.left + effective_mon_rect.width() / 2;
+                let cy = effective_mon_rect.top + effective_mon_rect.height() / 2;
+                overlay_effective_scale_for_point((cx, cy))
+            })
+            .clamp(1.0, 4.0);
 
         let mon = MonitorRectInfo {
             id: "active".to_string(),
@@ -749,34 +714,111 @@ impl HotZoneIndicatorOverlay {
             index: 0,
             is_primary: effective_mon_rect.left == 0 && effective_mon_rect.top == 0,
             rc_monitor: to_gesture_rect(effective_mon_rect),
-            dpi_scale: f64::from(dpi_scale),
+            dpi_scale: f64::from(resolved_dpi),
         };
         let params = HotZoneGeometryParams::default();
         let zr = compute_clamped_zone_indicator_rect(&mon, zone, &params);
-        self.indicator_rect = RectI::new(zr.left, zr.top, zr.right, zr.bottom);
+        let next_rect = RectI::new(zr.left, zr.top, zr.right, zr.bottom);
+
+        let same_target = self.visible
+            && self.active_zone == zone
+            && self.indicator_rect == next_rect
+            && (self.dpi_scale - resolved_dpi).abs() <= 0.01;
+        if same_target {
+            return;
+        }
+
+        let zone_changed = !self.visible || self.active_zone != zone || self.indicator_rect != next_rect;
+        self.dpi_scale = resolved_dpi;
+        self.indicator_rect = next_rect;
         self.active_zone = zone;
         self.state.active_zone = zone;
-        self.state.hover_fired_for_entry = false;
+        if zone_changed {
+            self.state.hover_fired_for_entry = false;
+            self.dwell_progress = 0.0;
+            self.pulsed = false;
+            self.pulse_expires_at_ms = None;
+        }
         self.visible = true;
         let _ = self.render_indicator();
     }
 
+    /// 实时更新悬停驻留进度条 (`0.0..=1.0`)，变化 `>= 0.01` 时立即重绘。
     #[allow(dead_code)]
     pub fn set_dwell_progress(&mut self, progress: f32) {
-        self.dwell_progress = progress.clamp(0.0, 1.0);
+        let clamped = progress.clamp(0.0, 1.0);
+        if (self.dwell_progress - clamped).abs() < 0.01 && !self.pulsed {
+            return;
+        }
+        self.dwell_progress = clamped;
         if self.visible && self.active_zone != HotZone::None {
             let _ = self.render_indicator();
         }
     }
 
+    /// 触发动作瞬态高亮脉冲反馈（150ms 后由 `tick_pulse` 或 `WM_TIMER` 自动复原）。
     #[allow(dead_code)]
     pub fn pulse_trigger(&mut self) {
+        self.pulse_trigger_at(now_epoch_ms());
+    }
+
+    /// 带显式时间戳的触发脉冲入口（便于确定性单测与统一主循环时间基准）。
+    #[allow(dead_code)]
+    pub fn pulse_trigger_at(&mut self, now_ms: u64) {
         self.pulsed = true;
         self.state.hover_fired_for_entry = true;
         self.dwell_progress = 1.0;
+        self.pulse_expires_at_ms = Some(now_ms.saturating_add(HOTZONE_PULSE_DURATION_MS));
+        if self.visible && self.active_zone != HotZone::None {
+            let _ = self.render_indicator();
+            if self.hwnd_raw != 0 {
+                unsafe {
+                    let _ = SetTimer(
+                        Some(HWND(self.hwnd_raw as *mut c_void)),
+                        HOTZONE_PULSE_TIMER_ID,
+                        HOTZONE_PULSE_DURATION_MS as u32,
+                        None,
+                    );
+                }
+            }
+        }
+    }
+
+    /// 步进 150ms 触发脉冲自动复原计时器；返回 `true` 表示仍在脉冲高亮期内，返回 `false` 表示已复原或未激活。
+    #[allow(dead_code)]
+    pub fn tick_pulse(&mut self, now_ms: u64) -> bool {
+        if !self.pulsed {
+            return false;
+        }
+        let Some(expires_at) = self.pulse_expires_at_ms else {
+            self.pulsed = false;
+            self.state.hover_fired_for_entry = false;
+            return false;
+        };
+        if now_ms < expires_at {
+            return true;
+        }
+        self.pulsed = false;
+        self.state.hover_fired_for_entry = false;
+        self.pulse_expires_at_ms = None;
+        if self.hwnd_raw != 0 {
+            unsafe {
+                let _ = KillTimer(
+                    Some(HWND(self.hwnd_raw as *mut c_void)),
+                    HOTZONE_PULSE_TIMER_ID,
+                );
+            }
+        }
         if self.visible && self.active_zone != HotZone::None {
             let _ = self.render_indicator();
         }
+        false
+    }
+
+    /// 当前是否正处于 150ms 触发脉冲高亮期。
+    #[allow(dead_code)]
+    pub const fn is_pulse_active(&self) -> bool {
+        self.pulsed && self.pulse_expires_at_ms.is_some()
     }
 
     fn render_indicator(&mut self) -> Result<(), String> {
@@ -827,11 +869,20 @@ impl HotZoneIndicatorOverlay {
     }
 
     pub fn hide(&mut self) {
+        if self.hwnd_raw != 0 {
+            unsafe {
+                let _ = KillTimer(
+                    Some(HWND(self.hwnd_raw as *mut c_void)),
+                    HOTZONE_PULSE_TIMER_ID,
+                );
+            }
+        }
         self.active_zone = HotZone::None;
         self.state.active_zone = HotZone::None;
         self.state.hover_fired_for_entry = false;
         self.pulsed = false;
-        self.dwell_progress = 0.45;
+        self.pulse_expires_at_ms = None;
+        self.dwell_progress = 0.0;
         if self.visible {
             self.visible = false;
             hide_native_window("hot_zone_indicator", self.hwnd_raw);
@@ -839,9 +890,11 @@ impl HotZoneIndicatorOverlay {
     }
 }
 
+#[allow(dead_code)]
 static GESTURE_TRAIL: OnceLock<Mutex<GestureTrailOverlay>> = OnceLock::new();
 static HOT_ZONE_IND: OnceLock<Mutex<HotZoneIndicatorOverlay>> = OnceLock::new();
 
+#[allow(dead_code)]
 pub fn global_gesture_trail() -> &'static Mutex<GestureTrailOverlay> {
     GESTURE_TRAIL.get_or_init(|| Mutex::new(GestureTrailOverlay::default()))
 }
@@ -859,6 +912,25 @@ unsafe extern "system" fn passive_gesture_wnd_proc(
     match msg {
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
+        WM_SYSCOMMAND => {
+            let cmd = (wparam.0 & 0xFFF0) as u32;
+            if cmd == SC_KEYMENU || cmd == SC_CONTEXTHELP {
+                return LRESULT(0);
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        WM_HELP => LRESULT(1),
+        WM_TIMER if wparam.0 == HOTZONE_PULSE_TIMER_ID => {
+            unsafe {
+                let _ = KillTimer(Some(hwnd), HOTZONE_PULSE_TIMER_ID);
+            }
+            if let Ok(mut hz) = global_hot_zone_indicator().try_lock()
+                && hz.hwnd_raw == hwnd.0 as usize
+            {
+                let _ = hz.tick_pulse(now_epoch_ms().saturating_add(1));
+            }
+            LRESULT(0)
+        }
         WM_CLOSE => {
             unsafe {
                 let _ = ShowWindow(hwnd, SW_HIDE);
@@ -950,9 +1022,11 @@ mod tests {
     #[test]
     fn gesture_trail_and_hotzone_hwnd_and_d2d_offscreen_render_cleanly() {
         let _ui_guard = crate::native_win::lock_test_ui();
-        let mut trail = GestureTrailOverlay::default();
-        trail.set_gesture_code("R-D".to_string());
-        trail.set_hud_label("关闭标签页".to_string());
+        let mut trail = GestureTrailOverlay {
+            gesture_code: "R-D".to_string(),
+            hud_label: "关闭标签页".to_string(),
+            ..Default::default()
+        };
         trail.push_points_and_resize(&[
             TrackPoint { x: 400, y: 300 },
             TrackPoint { x: 520, y: 305 },
@@ -1032,14 +1106,7 @@ mod tests {
         trail.end_trail_with_epoch(1, "R", "前进", false, 1100);
         assert!(trail.visible && !trail.is_drawing && trail.fade_started_ms == Some(1100));
 
-        // 模拟淡出期间收到全局 MouseMove 与迟到 trailPoint
-        let fake_move = InputStreamSlot {
-            event_kind: InputStreamEventKind::MouseMove as u32,
-            x: 500,
-            y: 500,
-            ..Default::default()
-        };
-        assert_eq!(trail.consume_stream_points(&[fake_move]), 0);
+        // 模拟淡出期间收到迟到 trailPoint：绝不可复活淡出！
         trail.append_points(1, &[TrackPoint { x: 520, y: 520 }], "R", "前进", false, 1150);
         assert_eq!(trail.fade_started_ms, Some(1100));
 
@@ -1121,6 +1188,44 @@ mod tests {
         );
         assert_eq!(hz_aff, expected.0);
         hz.hide();
+        crate::native_win::destroy_native_window("hot_zone_indicator", &mut hz.hwnd_raw);
+    }
+
+    #[test]
+    fn hotzone_indicator_tracks_dynamic_dwell_dpi_scale_and_150ms_pulse_auto_revert() {
+        let _ui_guard = crate::native_win::lock_test_ui();
+        let mut hz = HotZoneIndicatorOverlay::default();
+        // 默认进度不再写死 0.45，必须为 0.0
+        assert_eq!(hz.dwell_progress, 0.0);
+        assert!(!hz.is_pulse_active());
+
+        // 1. 传入 200% DPI 显示器尺寸，验证真实消费 dpi_scale 并放大角标尺寸（仍钳制 <= 24px）
+        hz.show_zone_with_dpi(HotZone::TopRight, RectI::new(0, 0, 3840, 2160), Some(2.0));
+        assert!(hz.visible);
+        assert_eq!(hz.dpi_scale, 2.0);
+        assert_eq!(hz.dwell_progress, 0.0);
+        assert!(hz.indicator_rect.width() >= 20 && hz.indicator_rect.width() <= 24);
+
+        // 2. 动态更新驻留进度
+        hz.set_dwell_progress(0.35);
+        assert!((hz.dwell_progress - 0.35).abs() < 1e-4);
+        hz.set_dwell_progress(0.82);
+        assert!((hz.dwell_progress - 0.82).abs() < 1e-4);
+
+        // 3. 触发 150ms 脉冲高亮 -> 100ms 时仍处于脉冲态 -> 150ms 时自动复原
+        hz.pulse_trigger_at(5_000);
+        assert!(hz.pulsed && hz.is_pulse_active());
+        assert_eq!(hz.dwell_progress, 1.0);
+        assert!(hz.tick_pulse(5_100));
+        assert!(hz.pulsed);
+        assert!(!hz.tick_pulse(5_150));
+        assert!(!hz.pulsed && !hz.is_pulse_active());
+
+        // 4. 隐藏后状态彻底归零
+        hz.hide();
+        assert!(!hz.visible);
+        assert_eq!(hz.dwell_progress, 0.0);
+        assert!(!hz.pulsed);
         crate::native_win::destroy_native_window("hot_zone_indicator", &mut hz.hwnd_raw);
     }
 }

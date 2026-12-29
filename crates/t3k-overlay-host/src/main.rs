@@ -231,6 +231,7 @@ fn run_message_loop(
     let mut cold_trimmed_for_warm_idle = false;
     let mut last_low_mem_epoch = current_low_memory_epoch();
     let mut last_trim_mem_epoch = current_trim_memory_epoch();
+    let mut high_res_timer_boost = crate::overlays::keycast_overlay::HighResTimerBoostGuard::new();
 
     loop {
         if exit_flag.load(Ordering::Acquire) || OverlayIpcClient::global().is_shutdown_requested() {
@@ -239,10 +240,6 @@ fn run_message_loop(
 
         while let Ok(cmd) = cmd_rx.try_recv() {
             process_ui_command_on_main_thread(cmd);
-        }
-        // 单帧批处理刷出高频手势轨迹点（避免 1000Hz 移动产生管道积压卡顿）
-        if let Ok(mut gt) = crate::overlays::gesture_hotzone::global_gesture_trail().try_lock() {
-            gt.flush_dirty_render();
         }
 
         while unsafe { PeekMessageW(&mut msg, Some(HWND::default()), 0, 0, PM_REMOVE) }.as_bool() {
@@ -272,7 +269,9 @@ fn run_message_loop(
         // 消费 Channel 2 1000Hz 输入流事件队列并路由至已激活的键鼠/标注/聚光灯浮层
         let stream_slots = OverlayIpcClient::global().drain_input_stream(64);
         if !stream_slots.is_empty() {
-            let work = crate::native_win::query_primary_work_area();
+            let work = crate::overlays::keycast_overlay::query_active_monitor_work_area(
+                crate::native_win::query_primary_work_area(),
+            );
             if let Ok(mut kc) = crate::overlays::keycast_overlay::global_keycast_overlay().try_lock()
             {
                 let ks = kc.machine.settings();
@@ -297,12 +296,12 @@ fn run_message_loop(
                 }
             }
             if let Ok(mut sp) = crate::overlays::spotlight_zoom::global_spotlight_overlay().try_lock()
-                && sp.is_any_active()
+                && sp.needs_input_stream()
             {
                 sp.consume_stream_events(&stream_slots);
             }
             if let Ok(mut an) = crate::overlays::annotator_overlay::global_screen_annotator().try_lock()
-                && an.inner.mode() != t3k_overlays::AnnotatorMode::Inactive
+                && an.needs_input_stream()
             {
                 let _ = an.consume_stream_events(&stream_slots);
             }
@@ -332,30 +331,37 @@ fn run_message_loop(
         if let Ok(mut toast) = crate::overlays::toast_and_queue::global_toast_overlay().try_lock() {
             let _ = toast.tick();
         }
+        let mut keycast_animating = false;
+        let mut spotlight_animating = false;
+        let mut annotator_animating = false;
         if let Ok(mut kc) = crate::overlays::keycast_overlay::global_keycast_overlay().try_lock() {
             let _ = kc.tick_fade(ts);
+            keycast_animating = kc.has_active_animation();
         }
         if let Ok(mut sp) = crate::overlays::spotlight_zoom::global_spotlight_overlay().try_lock()
-            && sp.is_any_active()
+            && sp.needs_animation_tick()
         {
             let _ = sp.tick_animation();
+            spotlight_animating = true;
         }
         if let Ok(mut an) = crate::overlays::annotator_overlay::global_screen_annotator().try_lock()
-            && an.inner.mode() != t3k_overlays::AnnotatorMode::Inactive
+            && an.has_active_animations()
         {
             let _ = an.tick_animations(ts);
+            annotator_animating = true;
         }
-        if let Ok(mut gt) = crate::overlays::gesture_hotzone::global_gesture_trail().try_lock()
-            && gt.visible
+        if let Ok(mut hz) = crate::overlays::gesture_hotzone::global_hot_zone_indicator().try_lock()
+            && hz.is_pulse_active()
         {
-            let _ = gt.tick_fade(ts);
+            let _ = hz.tick_pulse(ts);
         }
-        if let Ok(mut ql) = crate::overlays::dialog_and_tools::global_quicklook_host().try_lock()
-            && ql.visible
-            && ql.video_playing
-            && ql.video_duration_ms > 0
+        if let Ok(mut pq) = crate::overlays::toast_and_queue::global_paste_queue_overlay().try_lock()
+            && pq.visible
         {
-            ql.video_position_ms = (ql.video_position_ms + 12).min(ql.video_duration_ms);
+            let _ = pq.tick_pulse(ts);
+        }
+        if let Ok(mut ql) = crate::overlays::dialog_and_tools::global_quicklook_host().try_lock() {
+            ql.poll_native_hosts();
         }
 
         // 全窗关闭且闲置超时 -> 严格冷路径 trimWorkingSet 后退场归 0 MB
@@ -424,10 +430,20 @@ fn run_message_loop(
             }
         }
 
-        // 智能事件驱动等待：有活跃原生窗口或动画时 12ms 高刷响应；纯空闲待机时用 MsgWaitForMultipleObjectsEx
-        // 真正挂起等待消息/WM_NULL 唤醒（0ms 指令唤醒延迟，同时将闲置 CPU 从 0.5% 压至 0.0%）
-        let has_active_ui = has_live_pins || visible_window_count() > 0 || !stream_slots.is_empty();
-        let wait_ms: u32 = if has_active_ui { 12 } else { 200 };
+        // 智能事件驱动等待：活跃动画期启用动态 1ms 高精度定时器与 8ms(120Hz) 步进；常规活跃窗 12ms；纯空闲 200ms 零功耗挂起
+        let high_freq_anim = keycast_animating || spotlight_animating || annotator_animating;
+        high_res_timer_boost.set_active(high_freq_anim);
+        let has_active_ui = has_live_pins
+            || visible_window_count() > 0
+            || !stream_slots.is_empty()
+            || high_freq_anim;
+        let wait_ms: u32 = if high_freq_anim {
+            8
+        } else if has_active_ui {
+            12
+        } else {
+            200
+        };
         unsafe {
             let _ = MsgWaitForMultipleObjectsEx(None, wait_ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
         }

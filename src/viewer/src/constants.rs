@@ -6,6 +6,15 @@ pub const APP_WINDOW_CLASS: &str = "Tools3000_Picasa_Viewer_Wnd";
 pub const ASSOC_WINDOW_CLASS: &str = "Tools3000_Picasa_Assoc_D2D_Dlg";
 pub const APP_WINDOW_TITLE: &str = "Tools3000 Picasa Viewer";
 pub const APP_PROG_ID: &str = "Tools3000.PicasaViewer";
+/// Win32 嵌入资源图标 ID（与 `src/viewer/viewer.rc` 严格 1:1 对齐：1=主程序图标，2=相纸文档图标）
+pub const RES_ID_APP_ICON: usize = 1;
+pub const RES_ID_DOC_ICON: usize = 2;
+
+/// 按 Win32 `MAKEINTRESOURCEW` 语义构造整数资源 ID 的 `PCWSTR`（严禁使用 `std::ptr::dangling::<u16>()`，因其对齐为 2）。
+#[inline]
+pub const fn resource_int_pcwstr(id: usize) -> windows::core::PCWSTR {
+    windows::core::PCWSTR(std::ptr::without_provenance::<u16>(id))
+}
 /// 单实例 WM_COPYDATA 跨进程传图魔数（"T3KV"）
 pub const IPC_COPYDATA_OPEN_PATH: usize = 0x5433_4B56;
 
@@ -200,3 +209,23 @@ pub const COLOR_HUD_PILL_TEXT_META: [f32; 4] = [0.847, 0.878, 0.922, 0.90];
 pub const COLOR_HUD_PILL_TEXT_SEP: [f32; 4] = [0.729, 0.776, 0.839, 0.76];
 pub const COLOR_HUD_DRAG_HANDLE_BACKING: [f32; 4] = [0.055, 0.067, 0.090, 0.48];
 pub const COLOR_HUD_DRAG_HANDLE_CORE: [f32; 4] = [0.973, 0.980, 0.988, 0.62];
+
+#[cfg(test)]
+mod icon_resource_tests {
+    use super::*;
+
+    #[test]
+    fn embedded_icon_resource_ids_are_distinct_and_not_dangling_u16() {
+        let app_ptr = resource_int_pcwstr(RES_ID_APP_ICON).0;
+        let doc_ptr = resource_int_pcwstr(RES_ID_DOC_ICON).0;
+        let dangling_ptr = std::ptr::dangling::<u16>();
+        assert_eq!(app_ptr.addr(), 1, "主程序图标资源 ID 必须为 1 (picasa_viewer.ico)");
+        assert_eq!(doc_ptr.addr(), 2, "文档图标资源 ID 必须为 2 (picasa_photo_doc.ico)");
+        assert_ne!(app_ptr.addr(), doc_ptr.addr());
+        assert_ne!(
+            app_ptr.addr(),
+            dangling_ptr.addr(),
+            "严禁使用 dangling::<u16>() 作为主程序图标 ID（其对齐地址恒为 2）"
+        );
+    }
+}

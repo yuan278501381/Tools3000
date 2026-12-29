@@ -50,6 +50,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 const TIMER_QS_CARET: usize = 101;
+const DRAG_THRESHOLD_DIP: f32 = 4.0;
 const DOCK_ACTIONS: [&str; 5] = ["pin", "minimize", "maximize", "tray", "close"];
 
 #[inline]
@@ -101,6 +102,8 @@ pub struct QuickSwitchNativeWindow {
     hover: QsHit,
     hover_in_preview: bool,
     dragging_splitter: bool,
+    drag_press_pos: Option<(f32, f32)>,
+    drag_fired: bool,
     mouse_tracked: bool,
     layout: QsLayout,
     thumb_handle: isize,
@@ -147,6 +150,8 @@ impl QuickSwitchNativeWindow {
                 hover: QsHit::None,
                 hover_in_preview: false,
                 dragging_splitter: false,
+                drag_press_pos: None,
+                drag_fired: false,
                 mouse_tracked: false,
                 layout: QsLayout::default(),
                 thumb_handle: 0,
@@ -790,6 +795,7 @@ unsafe extern "system" fn qs_wnd_proc(
                     let py = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
                     let mut need_track = false;
                     let mut repaint = false;
+                    let mut trigger_window_drag = false;
                     let mut select_row: Option<i32> = None;
 
                     crate::ui_native::with_shared_gfx(|gfx, _| {
@@ -803,6 +809,17 @@ unsafe extern "system" fn qs_wnd_proc(
                                     let scale = win.surface.dpi_scale();
                                     let x = px / scale;
                                     let y = py / scale;
+
+                                    if let Some((dx0, dy0)) = win.drag_press_pos
+                                        && !win.drag_fired
+                                        && ((x - dx0).abs() > DRAG_THRESHOLD_DIP
+                                            || (y - dy0).abs() > DRAG_THRESHOLD_DIP)
+                                    {
+                                        win.drag_fired = true;
+                                        win.drag_press_pos = None;
+                                        trigger_window_drag = true;
+                                        return;
+                                    }
 
                                     if win.dragging_splitter {
                                         let (lw, _) = win.surface.logical_size();
@@ -877,6 +894,10 @@ unsafe extern "system" fn qs_wnd_proc(
                         };
                         let _ = TrackMouseEvent(&mut tme);
                     }
+                    if trigger_window_drag {
+                        begin_native_window_move(hwnd);
+                        return LRESULT(0);
+                    }
                     if let Some(idx) = select_row {
                         push_ui_event(SlintUiEvent::QsSelectRow(idx));
                     }
@@ -892,6 +913,7 @@ unsafe extern "system" fn qs_wnd_proc(
                                 win.mouse_tracked = false;
                                 win.hover = QsHit::None;
                                 win.hover_in_preview = false;
+                                win.drag_press_pos = None;
                             }
                     });
                     let _ = InvalidateRect(Some(hwnd), None, false);
@@ -935,7 +957,6 @@ unsafe extern "system" fn qs_wnd_proc(
                     let px = (lparam.0 & 0xFFFF) as i16 as f32;
                     let py = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
                     let shift = (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0;
-                    let mut start_drag_window = false;
                     let mut need_capture = false;
                     let mut upgrade_focus = false;
 
@@ -994,7 +1015,8 @@ unsafe extern "system" fn qs_wnd_proc(
                                         }
                                         QsHit::PreviewPane | QsHit::DragBackground => {
                                             upgrade_focus = true;
-                                            start_drag_window = true;
+                                            win.drag_press_pos = Some((x, y));
+                                            win.drag_fired = false;
                                         }
                                         QsHit::None => {}
                                     }
@@ -1015,9 +1037,6 @@ unsafe extern "system" fn qs_wnd_proc(
                     if need_capture {
                         let _ = SetCapture(hwnd);
                     }
-                    if start_drag_window {
-                        begin_native_window_move(hwnd);
-                    }
                     let _ = InvalidateRect(Some(hwnd), None, false);
                     LRESULT(0)
                 }
@@ -1027,6 +1046,8 @@ unsafe extern "system" fn qs_wnd_proc(
                     QS_SLOT.with(|c| {
                         if let Ok(mut opt) = c.try_borrow_mut()
                             && let Some(win) = opt.as_mut() {
+                                win.drag_press_pos = None;
+                                win.drag_fired = true;
                                 let scale = win.surface.dpi_scale();
                                 let hit = win.hit_test(px / scale, py / scale);
                                 if hit == QsHit::PreviewPane {
@@ -1052,6 +1073,8 @@ unsafe extern "system" fn qs_wnd_proc(
                                     win.dragging_splitter = false;
                                     report = true;
                                 }
+                                win.drag_press_pos = None;
+                                win.drag_fired = false;
                                 win.scroll.dragging_thumb = false;
                                 win.input.handle_mouse_up();
                             }

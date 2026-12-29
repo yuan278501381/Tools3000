@@ -75,7 +75,7 @@ pub fn workbench_pane_rect_for_size(
 
     let gap = SPLIT_GAP_BASE * s;
     let usable_w = (total_w - pad * 2.0 - gap).max(200.0 * s);
-    let left_w = (usable_w * 0.48).max(160.0 * s);
+    let left_w = (usable_w * super::canvas_view::SPLIT_LEFT_RATIO).max(160.0 * s);
     let right_w = (usable_w - left_w).max(160.0 * s);
     if OverlayI18n::global().is_rtl() {
         FloatRect::new(pad, top, pad + right_w, bottom)
@@ -228,7 +228,7 @@ pub fn count_literal_matches_in_doc(
         .sum()
 }
 
-/// 重新扫描当前文档中的查找匹配项（Unicode 安全大小写不敏感字面量扫描，严格映射回原串 UTF-8 字节边界）。
+/// 重新扫描当前文档中的查找匹配项（支持 `[.*]` 正则模式与非法正则自动回退 Unicode 安全字面量）。
 pub fn recompute_find_matches(win: &mut OcrResultWindow) {
     win.find_matches.clear();
     let q = win.search_query.trim();
@@ -237,13 +237,19 @@ pub fn recompute_find_matches(win: &mut OcrResultWindow) {
         return;
     }
 
-    for (row_idx, row) in win.document.rows().iter().enumerate() {
-        for (byte_start, byte_end) in find_literal_matches_in_str(&row.text, q) {
-            win.find_matches.push(FindMatchSpan {
-                row_idx,
-                byte_start,
-                byte_end,
-            });
+    if win.regex_mode
+        && let Ok(found) = super::extras::find_regex_matches_in_rows(win, q)
+    {
+        win.find_matches = found;
+    } else {
+        for (row_idx, row) in win.document.rows().iter().enumerate() {
+            for (byte_start, byte_end) in find_literal_matches_in_str(&row.text, q) {
+                win.find_matches.push(FindMatchSpan {
+                    row_idx,
+                    byte_start,
+                    byte_end,
+                });
+            }
         }
     }
 
@@ -427,7 +433,7 @@ fn build_row_text_layout(
             TextAlign::Leading,
             TextParaAlign::Near,
             rtl,
-            false,
+            true, // P2 修复：开启 DWrite 自动折行，彻底消除合并段落后长行横向裁切
             false,
         )
         .ok()?;
@@ -437,6 +443,70 @@ fn build_row_text_layout(
             .CreateTextLayout(&wide, &fmt, max_width.max(40.0), 10_000.0)
             .ok()
     }
+}
+
+fn measure_wrapped_row_height(
+    gfx: &SharedGraphics,
+    text: &str,
+    max_width: f32,
+    font_px: f32,
+    min_h: f32,
+    s: f32,
+) -> f32 {
+    if text.is_empty() {
+        return min_h;
+    }
+    if let Some(layout) = build_row_text_layout(gfx, text, max_width, font_px) {
+        let mut tm = Default::default();
+        if unsafe { layout.GetMetrics(&mut tm) }.is_ok() {
+            return (tm.height + 7.0 * s).max(min_h);
+        }
+    }
+    min_h
+}
+
+/// 求解当前正文光标在客户区中的 `(x, y, line_h)`（供 IME 候选窗精确跟随）。
+pub fn active_caret_client_pos(win: &OcrResultWindow, pane: FloatRect) -> Option<(i32, i32, i32)> {
+    if !win.has_caret || !pane.is_valid() {
+        return None;
+    }
+    let row_idx = win.text_caret.line.max(0) as usize;
+    let row = win.document.rows().get(row_idx)?;
+    let (_, row_rc) = win.cached_row_rects.iter().find(|&&(i, _)| i == row_idx).copied()?;
+    let s = OcrResultViewMath::safe_scale(win.dpi_scale);
+    let vp = text_content_viewport_rect(win, pane);
+    let font_px = row_font_px(s);
+    let text_left = vp.left + 6.0 * s;
+    let max_w = (vp.width() - 48.0 * s).max(80.0);
+    let text_y = row_rc.top + 3.0 * s;
+    let caret_c = if win.ime_composing {
+        win.text_caret.offset + win.ime_comp_cursor_chars
+    } else {
+        win.text_caret.offset
+    };
+    let display = if win.ime_composing && !win.ime_comp_str.is_empty() {
+        let b = char_to_byte_idx(&row.text, win.text_caret.offset);
+        format!("{}{}{}", &row.text[..b], win.ime_comp_str, &row.text[b..])
+    } else {
+        row.text.clone()
+    };
+    let pos = with_overlay_gfx(|gfx| {
+        let layout = build_row_text_layout(gfx, &display, max_w, font_px)?;
+        let u_pos = char_to_utf16_pos(&display, caret_c);
+        let (mut cx, mut cy) = (0.0, 0.0);
+        let mut m = DWRITE_HIT_TEST_METRICS::default();
+        if unsafe { layout.HitTestTextPosition(u_pos, false, &mut cx, &mut cy, &mut m) }.is_ok() {
+            Some((
+                (text_left + cx) as i32,
+                (text_y + cy) as i32,
+                m.height.max(font_px + 4.0) as i32,
+            ))
+        } else {
+            None
+        }
+    })
+    .flatten();
+    pos.or(Some((text_left as i32, text_y as i32, (font_px + 4.0) as i32)))
 }
 
 fn row_font_px(s: f32) -> f32 {
@@ -472,23 +542,48 @@ pub fn hit_test_text_pos(
     let s = OcrResultViewMath::safe_scale(win.dpi_scale);
     let (row_step, para_gap) = row_display_metrics(win, s);
 
-    let mut cur_y = vp.top - win.text_scroll_y + 6.0 * s;
     let mut target_row = rows.len() - 1;
-    let mut found = false;
-    for (idx, row) in rows.iter().enumerate() {
-        if idx > 0 && row.paragraph_break_before {
-            cur_y += para_gap;
+    let mut row_top_y = vp.top - win.text_scroll_y + 6.0 * s;
+    if !win.cached_row_rects.is_empty() {
+        let mut matched = false;
+        for &(idx, r) in &win.cached_row_rects {
+            if y >= r.top && y <= r.bottom {
+                target_row = idx.min(rows.len() - 1);
+                row_top_y = r.top;
+                matched = true;
+                break;
+            }
         }
-        let next_y = cur_y + row_step;
-        if y < next_y || idx == rows.len() - 1 {
-            target_row = idx;
-            found = true;
-            break;
+        if !matched {
+            if let Some(&(first_i, first_r)) = win.cached_row_rects.first()
+                && y < first_r.top
+            {
+                target_row = first_i.min(rows.len() - 1);
+                row_top_y = first_r.top;
+            } else if let Some(&(last_i, last_r)) = win.cached_row_rects.last() {
+                target_row = last_i.min(rows.len() - 1);
+                row_top_y = last_r.top;
+            }
         }
-        cur_y = next_y;
-    }
-    if !found && y < vp.top {
-        target_row = 0;
+    } else {
+        let mut cur_y = vp.top - win.text_scroll_y + 6.0 * s;
+        let mut found = false;
+        for (idx, row) in rows.iter().enumerate() {
+            if idx > 0 && row.paragraph_break_before {
+                cur_y += para_gap;
+            }
+            let next_y = cur_y + row_step;
+            if y < next_y || idx == rows.len() - 1 {
+                target_row = idx;
+                row_top_y = cur_y;
+                found = true;
+                break;
+            }
+            cur_y = next_y;
+        }
+        if !found && y < vp.top {
+            target_row = 0;
+        }
     }
 
     let line_str = &rows[target_row].text;
@@ -504,8 +599,9 @@ pub fn hit_test_text_pos(
             let mut inside = windows::core::BOOL(0);
             let mut metrics = DWRITE_HIT_TEST_METRICS::default();
             let local_x = (x - text_left).max(0.0);
+            let local_y = (y - (row_top_y + 3.0 * s)).max(0.0);
             if unsafe {
-                layout.HitTestPoint(local_x, font_px * 0.5, &mut trailing, &mut inside, &mut metrics)
+                layout.HitTestPoint(local_x, local_y, &mut trailing, &mut inside, &mut metrics)
             }
             .is_ok()
             {
@@ -942,8 +1038,30 @@ fn draw_workbench_sub_bar(
         (SubBarAction::RestoreOriginal, i18n.tr("还原", "Reset").to_string(), false, !win.document.rows().is_empty(), None),
         (SubBarAction::StripBlanks, i18n.tr("去空行", "Strip Blanks").to_string(), false, true, None),
         (SubBarAction::CollapseSpaces, i18n.tr("去空格", "Trim Spaces").to_string(), false, true, None),
+        (SubBarAction::ConvertChineseScript, i18n.tr("简繁", "Simp/Trad").to_string(), false, !win.document.rows().is_empty(), None),
+        (SubBarAction::CleanCopy, i18n.tr("净化复制", "Clean Copy").to_string(), false, !win.document.rows().is_empty(), None),
         (SubBarAction::ToggleFindReplace, i18n.tr("查找替换", "Find & Replace").to_string(), win.show_find_bar, true, Some(LucideIcon::Search)),
     ];
+    // Split 模式独立右侧文本译文/原文胶囊
+    if win.view_mode == OcrViewMode::Split {
+        let tr_lbl = if win.document.translation_pane.showing_translated {
+            i18n.tr("原文", "Original")
+        } else {
+            i18n.tr("译文", "Translate")
+        };
+        specs.push((
+            SubBarAction::ToggleTextTranslation,
+            tr_lbl,
+            win.document.translation_pane.showing_translated,
+            !win.document.rows().is_empty(),
+            None,
+        ));
+    }
+    // Text 模式挂载朗读与查词至次级工具栏右侧
+    if win.view_mode == OcrViewMode::Text {
+        specs.push((SubBarAction::SpeakTts, i18n.tr("朗读", "Speak"), false, !win.document.rows().is_empty(), None));
+        specs.push((SubBarAction::LookupSearch, i18n.tr("查词", "Lookup"), false, !win.document.rows().is_empty(), None));
+    }
     if win.document.has_table() {
         specs.push((
             SubBarAction::ToggleTable,
@@ -1098,15 +1216,17 @@ fn draw_find_replace_bar(
     );
 
     let total_w = bar_r.width();
-    let btn_zone = 228.0 * s;
-    let input_avail = (total_w - btn_zone - 24.0 * s).max(120.0 * s);
-    let find_w = (input_avail * 0.52).max(64.0 * s);
-    let rep_w = (input_avail - find_w - 6.0 * s).max(56.0 * s);
+    let btn_zone = 262.0 * s;
+    let input_avail = (total_w - btn_zone - 24.0 * s).max(112.0 * s);
+    let find_w = (input_avail * 0.52).max(58.0 * s);
+    let rep_w = (input_avail - find_w - 6.0 * s).max(52.0 * s);
 
     let in_y0 = y0 + 5.0 * s;
     let in_y1 = y0 + bar_h - 5.0 * s;
     let find_rect = FloatRect::new(bar_r.left + 6.0 * s, in_y0, bar_r.left + 6.0 * s + find_w, in_y1);
-    let rep_rect = FloatRect::new(find_rect.right + 6.0 * s, in_y0, find_rect.right + 6.0 * s + rep_w, in_y1);
+    let regex_w = 26.0 * s;
+    let regex_rect = FloatRect::new(find_rect.right + 4.0 * s, in_y0, find_rect.right + 4.0 * s + regex_w, in_y1);
+    let rep_rect = FloatRect::new(regex_rect.right + 5.0 * s, in_y0, regex_rect.right + 5.0 * s + rep_w, in_y1);
     win.cached_find_rect = find_rect;
     win.cached_replace_rect = rep_rect;
 
@@ -1121,6 +1241,38 @@ fn draw_find_replace_bar(
         pal,
         s,
     );
+    // `[.*]` 真实正则模式开关按钮
+    let regex_hov = win.hover_sub_action == Some(SubBarAction::ToggleRegexMode);
+    unsafe {
+        brush.SetColor(&color_to_d2d(if win.regex_mode {
+            pal.accent_soft_bg
+        } else if regex_hov {
+            pal.chip_hover_bg
+        } else {
+            pal.chip_bg
+        }));
+        rt.FillRoundedRectangle(&rr(regex_rect.left, regex_rect.top, regex_rect.right, regex_rect.bottom, 5.0 * s), brush);
+        brush.SetColor(&color_to_d2d(if win.regex_mode { pal.accent_border } else { pal.chip_border }));
+        rt.DrawRoundedRectangle(&rr(regex_rect.left, regex_rect.top, regex_rect.right, regex_rect.bottom, 5.0 * s), brush, 0.85 * s, None);
+    }
+    draw_themed_text_d2d(
+        gfx,
+        rt,
+        ".*",
+        RectF::new(regex_rect.left, regex_rect.top, regex_rect.right, regex_rect.bottom),
+        if win.regex_mode { pal.accent_text } else { pal.secondary_text },
+        (11.8 * s).max(MIN_ACCESSIBLE_FONT_PX),
+        TextWeight::SemiBold,
+        TextAlign::Center,
+        TextParaAlign::Center,
+    );
+    win.cached_sub_items.push(SubHitItem {
+        action: SubBarAction::ToggleRegexMode,
+        rect: regex_rect,
+        label: ".*".to_string(),
+        active: win.regex_mode,
+        enabled: true,
+    });
     draw_mini_input_box(
         gfx,
         rt,
@@ -1332,13 +1484,33 @@ fn draw_rich_text_rows(
         return;
     }
 
-    let (row_step, para_gap) = row_display_metrics(win, s);
+    let (base_row_step, para_gap) = row_display_metrics(win, s);
+    let font_px = row_font_px(s);
+    let text_left = vp.left + 6.0 * s;
+    let copy_btn_w = 24.0 * s;
+    let text_right = (vp.right - copy_btn_w - 8.0 * s).max(text_left + 40.0 * s);
+    let max_text_w = (text_right - text_left).max(40.0);
+    let extra_tr_h = if win.showing_translated
+        && !win.peeking_original
+        && !win.translate_state.translated_lines.is_empty()
+    {
+        18.0 * s
+    } else {
+        0.0
+    };
+
+    // P2 修复：按自动折行实测每行动态高度，合并长段落完整换行零裁切
+    let mut row_heights: Vec<f32> = Vec::with_capacity(rows_len);
     let mut total_h = 12.0 * s;
     for (idx, row) in win.document.rows().iter().enumerate() {
         if idx > 0 && row.paragraph_break_before {
             total_h += para_gap;
         }
-        total_h += row_step;
+        let dyn_h = measure_wrapped_row_height(gfx, &row.text, max_text_w, font_px, ROW_HEIGHT_BASE * s, s)
+            + extra_tr_h;
+        let step = dyn_h.max(base_row_step);
+        row_heights.push(step);
+        total_h += step;
     }
     win.text_total_height = total_h;
     win.text_max_scroll = (total_h - vp.height()).max(0.0);
@@ -1359,11 +1531,6 @@ fn draw_rich_text_rows(
         None
     };
 
-    let font_px = row_font_px(s);
-    let text_left = vp.left + 6.0 * s;
-    let copy_btn_w = 24.0 * s;
-    let text_right = (vp.right - copy_btn_w - 8.0 * s).max(text_left + 40.0 * s);
-    let max_text_w = (text_right - text_left).max(40.0);
     let now_ms = now_epoch_ms();
     let show_translated =
         win.showing_translated && !win.peeking_original && !win.translate_state.translated_lines.is_empty();
@@ -1385,6 +1552,7 @@ fn draw_rich_text_rows(
 
     let mut cur_y = vp.top - win.text_scroll_y + 6.0 * s;
     for idx in 0..rows_len {
+        let row_step = row_heights[idx];
         let row = &win.document.rows()[idx];
         if idx > 0 && row.paragraph_break_before {
             cur_y += para_gap;

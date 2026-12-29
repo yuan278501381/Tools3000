@@ -8,13 +8,15 @@
 //! - 桌面底图采样强制执行 `WDA_EXCLUDEFROMCAPTURE` + 抓图前隐藏自身覆盖窗，保证 0 递归自拍；
 //! - 导出纯函数 `render_cinemazoom_scene_d2d` & `render_cinemazoom_badge_d2d` 供实机与 `--snapshot-phase4` 共享。
 
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
 use t3k_graphics::{
     FloatingOverlayStyle, GlassBackdropContext, ImageBuf, PixelFormat, RectF, RectI, ThemePalette,
     VectorIconId,
 };
 use t3k_logging::{t3k_info, t3k_warn};
 use t3k_overlays::{CinemaZoomInputPolicy, CinemaZoomInputTrack, MagnificationApi};
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_PIXEL_FORMAT,
 };
@@ -22,9 +24,76 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_PROPERTIES, ID2D1Bitmap, ID2D1RenderTarget,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+use windows::Win32::System::Diagnostics::Debug::{
+    EXCEPTION_CONTINUE_SEARCH, EXCEPTION_POINTERS, LPTOP_LEVEL_EXCEPTION_FILTER,
+    SetUnhandledExceptionFilter,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     IsWindow, IsWindowVisible, SW_HIDE, SW_SHOWNOACTIVATE, ShowWindow,
 };
+use windows::core::BOOL;
+
+// 进程级无锁崩溃兜底句柄（绝不在异常处理期申请锁或堆内存，防止放大态异常退出锁死桌面与隐藏光标）
+static CRASH_RESET_MAG_TRANSFORM_FN: AtomicUsize = AtomicUsize::new(0);
+static CRASH_ZOOM_ENGAGED: AtomicBool = AtomicBool::new(false);
+static CRASH_RESET_INPUT_TRANSFORM_FN: AtomicUsize = AtomicUsize::new(0);
+static CRASH_INPUT_TRANSFORM_ENGAGED: AtomicBool = AtomicBool::new(false);
+static CRASH_SHOW_SYSTEM_CURSOR_FN: AtomicUsize = AtomicUsize::new(0);
+static CRASH_SYSTEM_CURSOR_HIDDEN: AtomicBool = AtomicBool::new(false);
+static CRASH_PREV_FILTER_FN: AtomicUsize = AtomicUsize::new(0);
+static CRASH_GUARD_INSTALLED: AtomicBool = AtomicBool::new(false);
+
+unsafe extern "system" fn cinema_zoom_crash_reset_filter(ep: *const EXCEPTION_POINTERS) -> i32 {
+    if CRASH_INPUT_TRANSFORM_ENGAGED.swap(false, Ordering::AcqRel) {
+        let ptr = CRASH_RESET_INPUT_TRANSFORM_FN.load(Ordering::Acquire);
+        if ptr != 0 {
+            let fn_ptr: unsafe extern "system" fn(BOOL, *const RECT, *const RECT) -> BOOL =
+                unsafe { std::mem::transmute(ptr) };
+            let empty = RECT::default();
+            let _ = unsafe { fn_ptr(BOOL(0), &empty, &empty) };
+        }
+    }
+    if CRASH_SYSTEM_CURSOR_HIDDEN.swap(false, Ordering::AcqRel) {
+        let ptr = CRASH_SHOW_SYSTEM_CURSOR_FN.load(Ordering::Acquire);
+        if ptr != 0 {
+            let fn_ptr: unsafe extern "system" fn(BOOL) -> BOOL =
+                unsafe { std::mem::transmute(ptr) };
+            let _ = unsafe { fn_ptr(BOOL(1)) };
+        }
+    }
+    if CRASH_ZOOM_ENGAGED.swap(false, Ordering::AcqRel) {
+        let ptr = CRASH_RESET_MAG_TRANSFORM_FN.load(Ordering::Acquire);
+        if ptr != 0 {
+            let fn_ptr: unsafe extern "system" fn(f32, i32, i32) -> BOOL =
+                unsafe { std::mem::transmute(ptr) };
+            let _ = unsafe { fn_ptr(1.0, 0, 0) };
+        }
+    }
+    let prev_ptr = CRASH_PREV_FILTER_FN.load(Ordering::Acquire);
+    if prev_ptr != 0 {
+        let prev_fn: unsafe extern "system" fn(*const EXCEPTION_POINTERS) -> i32 =
+            unsafe { std::mem::transmute(prev_ptr) };
+        return unsafe { prev_fn(ep) };
+    }
+    EXCEPTION_CONTINUE_SEARCH
+}
+
+fn install_cinema_zoom_crash_guard_once(api: &MagnificationApi) {
+    let (tf_ptr, in_ptr, cur_ptr) = api.raw_crash_reset_ptrs();
+    CRASH_RESET_MAG_TRANSFORM_FN.store(tf_ptr, Ordering::Release);
+    CRASH_RESET_INPUT_TRANSFORM_FN.store(in_ptr, Ordering::Release);
+    CRASH_SHOW_SYSTEM_CURSOR_FN.store(cur_ptr, Ordering::Release);
+    if CRASH_GUARD_INSTALLED
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+    {
+        let prev: LPTOP_LEVEL_EXCEPTION_FILTER =
+            unsafe { SetUnhandledExceptionFilter(Some(cinema_zoom_crash_reset_filter)) };
+        if let Some(f) = prev {
+            CRASH_PREV_FILTER_FN.store(f as usize, Ordering::Release);
+        }
+    }
+}
 
 use crate::native_win::{
     apply_display_affinity, capture_virtual_screen_bgra, rect_f_to_d2d, render_vector_icon_d2d,
@@ -99,6 +168,17 @@ impl MagnificationSession {
         self.system_cursor_hidden
     }
 
+    /// Track 2 同步虚拟光标是否激活（硬件放大已启用且系统光标已隐藏）。
+    pub const fn needs_virtual_cursor(&self) -> bool {
+        self.initialized && self.system_cursor_hidden
+    }
+
+    /// Track 1 原生输入变换是否激活。
+    #[allow(dead_code)]
+    pub const fn is_native_input_transform_active(&self) -> bool {
+        self.initialized && self.input_transform_active
+    }
+
     /// 首次实际触发时惰性初始化 `Magnification.dll`（失败时自动降级，绝不崩溃）。
     pub fn begin_session(&mut self) -> bool {
         self.session_active = true;
@@ -110,11 +190,15 @@ impl MagnificationSession {
             t3k_logging::flush_global_logger();
             return false;
         };
+        install_cinema_zoom_crash_guard_once(api);
         if !api.initialize() {
             t3k_warn!("[CinemaZoom] MagInitialize failed: MagInitialize() returned FALSE");
             t3k_logging::flush_global_logger();
             return false;
         }
+        // 启用硬件双线性平滑滤波（1:1 对照 main:CinemaZoomEngine.cpp:458，消除放大像素锯齿）
+        let _ = api.set_fullscreen_use_bitmap_smoothing(true);
+        CRASH_ZOOM_ENGAGED.store(true, Ordering::Release);
         self.initialized = true;
         true
     }
@@ -153,13 +237,16 @@ impl MagnificationSession {
                 if api.set_input_transform(true, rects.src_rect, rects.dest_rect) {
                     native_ok = true;
                     self.input_transform_active = true;
+                    CRASH_INPUT_TRANSFORM_ENGAGED.store(true, Ordering::Release);
                     if self.system_cursor_hidden {
                         let _ = api.show_system_cursor(true);
                         self.system_cursor_hidden = false;
+                        CRASH_SYSTEM_CURSOR_HIDDEN.store(false, Ordering::Release);
                     }
                 } else {
                     self.input_transform_active = false;
                     self.input_transform_denied = true;
+                    CRASH_INPUT_TRANSFORM_ENGAGED.store(false, Ordering::Release);
                 }
             }
         }
@@ -171,8 +258,12 @@ impl MagnificationSession {
             native_ok,
             api.has_show_system_cursor(),
         );
-        if decision.should_hide_system_cursor && !self.system_cursor_hidden && api.show_system_cursor(false) {
+        if decision.should_hide_system_cursor
+            && !self.system_cursor_hidden
+            && api.show_system_cursor(false)
+        {
             self.system_cursor_hidden = true;
+            CRASH_SYSTEM_CURSOR_HIDDEN.store(true, Ordering::Release);
         }
         decision.track
     }
@@ -183,34 +274,44 @@ impl MagnificationSession {
             let _ = api.set_input_transform(false, empty, empty);
             self.input_transform_active = false;
         }
+        CRASH_INPUT_TRANSFORM_ENGAGED.store(false, Ordering::Release);
         if self.system_cursor_hidden {
             let _ = api.show_system_cursor(true);
             self.system_cursor_hidden = false;
         }
+        CRASH_SYSTEM_CURSOR_HIDDEN.store(false, Ordering::Release);
     }
 
     /// 确定性收尾：100% 恢复 `MagShowSystemCursor(TRUE)`、重置 1.0x 变换并卸载 Magnification 上下文。
     pub fn end_session(&mut self) -> bool {
         let was_active = self.session_active || self.initialized || self.system_cursor_hidden;
         if let Some(api) = MagnificationApi::load_lazy() {
-            if self.input_transform_active {
+            if self.input_transform_active
+                || CRASH_INPUT_TRANSFORM_ENGAGED.swap(false, Ordering::AcqRel)
+            {
                 let empty = RectI::default();
                 let _ = api.set_input_transform(false, empty, empty);
                 self.input_transform_active = false;
             }
-            if self.system_cursor_hidden {
+            if self.system_cursor_hidden || CRASH_SYSTEM_CURSOR_HIDDEN.swap(false, Ordering::AcqRel)
+            {
                 let _ = api.show_system_cursor(true);
                 self.system_cursor_hidden = false;
             }
-            if self.initialized {
+            if self.initialized || CRASH_ZOOM_ENGAGED.swap(false, Ordering::AcqRel) {
                 let _ = api.set_fullscreen_transform(1.0, 0, 0);
-                let _ = api.uninitialize();
+                if self.initialized {
+                    let _ = api.uninitialize();
+                }
                 self.initialized = false;
             }
         } else {
             self.input_transform_active = false;
             self.system_cursor_hidden = false;
             self.initialized = false;
+            CRASH_INPUT_TRANSFORM_ENGAGED.store(false, Ordering::Release);
+            CRASH_SYSTEM_CURSOR_HIDDEN.store(false, Ordering::Release);
+            CRASH_ZOOM_ENGAGED.store(false, Ordering::Release);
         }
         self.session_active = false;
         if was_active {

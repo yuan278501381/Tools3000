@@ -106,7 +106,7 @@ impl OverlayGraphicsRenderer for NativeOverlayGraphicsRenderer {
                 params.monitor_rect.top,
                 mw,
                 mh,
-                |rt| draw_layout_hub_preview_scene(rt, params),
+                |rt| draw_layout_hub_preview_scene(gfx, rt, params),
             )
             .is_ok()
         })
@@ -218,6 +218,12 @@ fn draw_snap_zones_scene(
         }
     }
 
+    let mut hovered_count = 0usize;
+    let mut merged_l = f32::INFINITY;
+    let mut merged_t = f32::INFINITY;
+    let mut merged_r = f32::NEG_INFINITY;
+    let mut merged_b = f32::NEG_INFINITY;
+
     for zone in &params.zones {
         let l = (zone.rect.left as f32) - origin_x;
         let t = (zone.rect.top as f32) - origin_y;
@@ -225,6 +231,13 @@ fn draw_snap_zones_scene(
         let b = (zone.rect.bottom as f32) - origin_y;
         if r - l < 4.0 || b - t < 4.0 {
             continue;
+        }
+        if zone.hovered {
+            hovered_count += 1;
+            merged_l = merged_l.min(l);
+            merged_t = merged_t.min(t);
+            merged_r = merged_r.max(r);
+            merged_b = merged_b.max(b);
         }
         let w = clamp_finite_f32(zone.weight, 0.0, 1.0);
         let fill_alpha = if zone.hovered {
@@ -285,6 +298,23 @@ fn draw_snap_zones_scene(
         }
     }
 
+    // 跨区 / 按住 Ctrl 多选 >= 2 个分区时，绘制统一外发光联合包围盒大框（1:1 对齐 main:snap_zones.rs:1244-1255）
+    if hovered_count >= 2 && merged_r - merged_l > 4.0 && merged_b - merged_t > 4.0 {
+        let mr = rect_f(
+            merged_l + 2.0,
+            merged_t + 2.0,
+            merged_r - 2.0,
+            merged_b - 2.0,
+        );
+        let mrr = rounded_rect(mr, (radius * 0.6).min((mr.right - mr.left).min(mr.bottom - mr.top) * 0.25));
+        unsafe {
+            brush.SetColor(&rgb_a(params.accent_rgb, 0.24));
+            rt.DrawRoundedRectangle(&mrr, &brush, 6.0 * scale, None);
+            brush.SetColor(&rgb_a(params.accent_rgb, 0.94));
+            rt.DrawRoundedRectangle(&mrr, &brush, 2.8 * scale, None);
+        }
+    }
+
     if let Some(ref ind) = params.indicator_text {
         let ia = clamp_finite_f32(params.indicator_alpha, 0.0, 1.0);
         if ia > 0.01 && !ind.is_empty()
@@ -342,7 +372,11 @@ fn draw_snap_zones_scene(
     }
 }
 
-fn draw_layout_hub_preview_scene(rt: &ID2D1RenderTarget, params: &LayoutHubPreviewRenderParams) {
+fn draw_layout_hub_preview_scene(
+    gfx: &SharedGraphics,
+    rt: &ID2D1RenderTarget,
+    params: &LayoutHubPreviewRenderParams,
+) {
     let Ok(brush): Result<ID2D1SolidColorBrush, _> =
         (unsafe { rt.CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 1.0), None) })
     else {
@@ -359,7 +393,29 @@ fn draw_layout_hub_preview_scene(rt: &ID2D1RenderTarget, params: &LayoutHubPrevi
     unsafe {
         rt.Clear(Some(&scrim));
     }
-    for z in &params.zones {
+    let num_fmt = gfx
+        .create_text_format_ex(
+            "Segoe UI Variable Text",
+            "en-US",
+            (24.0 * scale).max(14.0),
+            true,
+            false,
+            true,
+            false,
+        )
+        .ok();
+    if let Some(ref fmt) = num_fmt {
+        unsafe {
+            let _ = fmt.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            let _ = fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        }
+    }
+    let text_col = if params.dark {
+        rgba(0.96, 0.98, 1.0, 0.92)
+    } else {
+        rgba(0.10, 0.13, 0.19, 0.90)
+    };
+    for (idx, z) in params.zones.iter().enumerate() {
         let l = (z.left as f32) - origin_x;
         let t = (z.top as f32) - origin_y;
         let r = (z.right as f32) - origin_x;
@@ -374,6 +430,18 @@ fn draw_layout_hub_preview_scene(rt: &ID2D1RenderTarget, params: &LayoutHubPrevi
             rt.FillRoundedRectangle(&rr, &brush);
             brush.SetColor(&rgb_a(params.accent_rgb, 0.90));
             rt.DrawRoundedRectangle(&rr, &brush, 2.0 * scale, None);
+            if let Some(ref fmt) = num_fmt {
+                let label: Vec<u16> = (idx + 1).to_string().encode_utf16().collect();
+                brush.SetColor(&text_col);
+                rt.DrawText(
+                    &label,
+                    fmt,
+                    &zr,
+                    &brush,
+                    windows::Win32::Graphics::Direct2D::D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
+                );
+            }
         }
     }
 }

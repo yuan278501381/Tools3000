@@ -380,6 +380,172 @@ pub const fn should_suppress_spotlight_keyboard_callback(capture_overlay_visible
     capture_overlay_visible
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+struct ShakeAxisTracker {
+    current_dir: i32,
+    candidate_dir: i32,
+    confirmed_travel_dip: f32,
+    pending_reversal_dip: f32,
+    reversals: i32,
+    total_distance_dip: f32,
+    window_start_ms: u64,
+    last_active_ms: u64,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct MouseShakeTracker {
+    has_last: bool,
+    last_x: i32,
+    last_y: i32,
+    last_ms: u64,
+    x_axis: ShakeAxisTracker,
+    y_axis: ShakeAxisTracker,
+}
+
+impl MouseShakeTracker {
+    const MIN_STROKE_DIP: f32 = 32.0;
+    const MIN_STEP_NOISE_DIP: f32 = 0.5;
+    const MAX_SAMPLE_GAP_MS: u64 = 220;
+    const MAX_BURST_WINDOW_MS: u64 = 750;
+    const MIN_SPEED_EVAL_WINDOW_MS: u64 = 80;
+    const MIN_AVG_SPEED_DIP_PER_SEC: f32 = 700.0;
+
+    fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn feed(
+        &mut self,
+        x: i32,
+        y: i32,
+        now_ms: u64,
+        dpi_scale: f32,
+        mouse_button_down: bool,
+        reversal_threshold: i32,
+        min_distance_dip: i32,
+    ) -> bool {
+        if mouse_button_down {
+            self.reset();
+            return false;
+        }
+        if !self.has_last {
+            self.has_last = true;
+            self.last_x = x;
+            self.last_y = y;
+            self.last_ms = now_ms;
+            return false;
+        }
+        if now_ms < self.last_ms || now_ms.saturating_sub(self.last_ms) > Self::MAX_SAMPLE_GAP_MS {
+            self.x_axis = ShakeAxisTracker::default();
+            self.y_axis = ShakeAxisTracker::default();
+            self.last_x = x;
+            self.last_y = y;
+            self.last_ms = now_ms;
+            return false;
+        }
+        let safe_scale = if dpi_scale.is_finite() && dpi_scale >= 0.5 {
+            dpi_scale.clamp(0.5, 4.0)
+        } else {
+            1.0
+        };
+        let dx_dip = (x - self.last_x) as f32 / safe_scale;
+        let dy_dip = (y - self.last_y) as f32 / safe_scale;
+        self.last_x = x;
+        self.last_y = y;
+        self.last_ms = now_ms;
+
+        let threshold = reversal_threshold.clamp(3, 20);
+        let min_dist = min_distance_dip.clamp(100, 2000) as f32;
+        let hit_x = Self::update_axis(&mut self.x_axis, dx_dip, now_ms, threshold, min_dist);
+        let hit_y = Self::update_axis(&mut self.y_axis, dy_dip, now_ms, threshold, min_dist);
+        if hit_x || hit_y {
+            self.reset();
+            return true;
+        }
+        false
+    }
+
+    fn update_axis(
+        axis: &mut ShakeAxisTracker,
+        delta_dip: f32,
+        now_ms: u64,
+        threshold: i32,
+        min_dist: f32,
+    ) -> bool {
+        let mag = delta_dip.abs();
+        if mag < Self::MIN_STEP_NOISE_DIP {
+            return false;
+        }
+        let step_dir = if delta_dip > 0.0 { 1 } else { -1 };
+        if axis.current_dir != 0 && now_ms.saturating_sub(axis.last_active_ms) > Self::MAX_SAMPLE_GAP_MS {
+            *axis = ShakeAxisTracker::default();
+        }
+        if axis.current_dir == 0 {
+            if axis.candidate_dir != step_dir {
+                axis.candidate_dir = step_dir;
+                axis.confirmed_travel_dip = mag;
+                axis.window_start_ms = now_ms;
+            } else {
+                axis.confirmed_travel_dip += mag;
+            }
+            if axis.confirmed_travel_dip >= Self::MIN_STROKE_DIP {
+                axis.current_dir = step_dir;
+                axis.reversals = 0;
+                axis.total_distance_dip = axis.confirmed_travel_dip;
+                axis.pending_reversal_dip = 0.0;
+                axis.last_active_ms = now_ms;
+            }
+            return false;
+        }
+        if step_dir == axis.current_dir {
+            axis.pending_reversal_dip = 0.0;
+            axis.confirmed_travel_dip += mag;
+            axis.total_distance_dip += mag;
+            axis.last_active_ms = now_ms;
+            return Self::check_triggered(axis, now_ms, threshold, min_dist);
+        }
+        axis.pending_reversal_dip += mag;
+        if axis.pending_reversal_dip < Self::MIN_STROKE_DIP {
+            return false;
+        }
+        if now_ms.saturating_sub(axis.window_start_ms) > Self::MAX_BURST_WINDOW_MS {
+            axis.current_dir = step_dir;
+            axis.confirmed_travel_dip = axis.pending_reversal_dip;
+            axis.pending_reversal_dip = 0.0;
+            axis.reversals = 0;
+            axis.total_distance_dip = axis.confirmed_travel_dip;
+            axis.window_start_ms = now_ms;
+            axis.last_active_ms = now_ms;
+            return false;
+        }
+        axis.current_dir = step_dir;
+        axis.confirmed_travel_dip = axis.pending_reversal_dip;
+        axis.total_distance_dip += axis.pending_reversal_dip;
+        axis.pending_reversal_dip = 0.0;
+        axis.reversals += 1;
+        axis.last_active_ms = now_ms;
+        Self::check_triggered(axis, now_ms, threshold, min_dist)
+    }
+
+    fn check_triggered(axis: &ShakeAxisTracker, now_ms: u64, threshold: i32, min_dist: f32) -> bool {
+        if axis.reversals < threshold || axis.total_distance_dip < min_dist {
+            return false;
+        }
+        let elapsed = now_ms.saturating_sub(axis.window_start_ms);
+        if elapsed > Self::MAX_BURST_WINDOW_MS {
+            return false;
+        }
+        if elapsed >= Self::MIN_SPEED_EVAL_WINDOW_MS {
+            let avg_speed = (axis.total_distance_dip * 1000.0) / (elapsed as f32);
+            if avg_speed < Self::MIN_AVG_SPEED_DIP_PER_SEC {
+                return false;
+            }
+        }
+        true
+    }
+}
+
 /// 聚光灯覆盖层核心状态机（支持全屏避让、空间滞回、双击 Ctrl 与 `#554` 模态截屏静默）。
 #[derive(Debug, Clone)]
 pub struct SpotlightOverlay {
@@ -391,6 +557,7 @@ pub struct SpotlightOverlay {
     current_alpha: f32,
     focus_progress: f32,
     scale_pulse: f32,
+    reticle_angle: f32,
     ring_only_mode: bool,
     cinema_zoom_cursor_only: bool,
     hotkey_managed_by_manager: bool,
@@ -404,6 +571,7 @@ pub struct SpotlightOverlay {
     sticky_local_viewport: ViewportBounds,
     ripples: Vec<ClickRipple>,
     trail: Vec<TrailParticle>,
+    shake_tracker: MouseShakeTracker,
 }
 
 impl Default for SpotlightOverlay {
@@ -423,6 +591,7 @@ impl SpotlightOverlay {
             current_alpha: 0.0,
             focus_progress: 0.0,
             scale_pulse: 1.0,
+            reticle_angle: 0.0,
             ring_only_mode: false,
             cinema_zoom_cursor_only: false,
             hotkey_managed_by_manager: false,
@@ -436,6 +605,7 @@ impl SpotlightOverlay {
             sticky_local_viewport: ViewportBounds::default(),
             ripples: Vec::new(),
             trail: Vec::new(),
+            shake_tracker: MouseShakeTracker::default(),
         }
     }
 
@@ -455,8 +625,68 @@ impl SpotlightOverlay {
         self.current_alpha
     }
 
+    pub fn focus_progress(&self) -> f32 {
+        self.focus_progress
+    }
+
+    pub fn scale_pulse(&self) -> f32 {
+        self.scale_pulse
+    }
+
+    pub fn reticle_angle(&self) -> f32 {
+        self.reticle_angle
+    }
+
+    pub fn hold_start_ms(&self) -> u64 {
+        self.hold_start_ms
+    }
+
+    pub fn ring_only_mode(&self) -> bool {
+        self.ring_only_mode
+    }
+
+    pub fn cinema_zoom_cursor_only(&self) -> bool {
+        self.cinema_zoom_cursor_only
+    }
+
     pub fn target_pos(&self) -> (i32, i32) {
         self.target_pos
+    }
+
+    pub fn set_target_pos(&mut self, pt: (i32, i32)) {
+        self.target_pos = pt;
+    }
+
+    /// 推入摇晃寻光标位移样本（1:1 对照 `MouseShakeDetector` 四重抗误触判据）。
+    pub fn feed_shake_sample(
+        &mut self,
+        x: i32,
+        y: i32,
+        now_ms: u64,
+        dpi_scale: f32,
+        mouse_button_down: bool,
+    ) -> bool {
+        if !self.settings.enabled
+            || !self.settings.trigger_shake_mouse
+            || self.capture_overlay_visible
+            || self.anim_state != SpotlightAnimState::Idle
+        {
+            self.shake_tracker.reset();
+            return false;
+        }
+        self.shake_tracker.feed(
+            x,
+            y,
+            now_ms,
+            dpi_scale,
+            mouse_button_down,
+            self.settings.shake_threshold,
+            self.settings.shake_min_distance,
+        )
+    }
+
+    pub fn reset_shake_detector(&mut self) {
+        self.shake_tracker.reset();
     }
 
     pub fn set_hotkey_managed_by_manager(&mut self, managed: bool) {
@@ -587,9 +817,11 @@ impl SpotlightOverlay {
         self.current_alpha = 0.0;
         self.focus_progress = 0.0;
         self.scale_pulse = 1.0;
+        self.reticle_angle = 0.0;
         self.sticky_local_viewport = ViewportBounds::default();
         self.ripples.clear();
         self.trail.clear();
+        self.shake_tracker.reset();
     }
 
     pub fn push_ripple(&mut self, ripple: ClickRipple) {
@@ -728,9 +960,17 @@ impl SpotlightOverlay {
             (now_ms.saturating_sub(p.time_ms) as f32) < p.duration_ms.max(1.0)
         });
 
-        let fade_ms = self.settings.animation_duration_ms.clamp(120, 3000) as u64;
-        let fade_in_ms = (fade_ms / 3).max(80);
-        let fade_out_ms = (fade_ms / 4).max(80);
+        let cfg_anim_ms = self.settings.animation_duration_ms.clamp(200, 3000) as u64;
+        let fade_in_ms = if self.settings.animation_duration_ms == 1000 {
+            420
+        } else {
+            (cfg_anim_ms / 2).max(120)
+        };
+        let fade_out_ms = if self.settings.animation_duration_ms == 1000 {
+            380
+        } else {
+            (cfg_anim_ms / 2).max(120)
+        };
         let elapsed = now_ms.saturating_sub(self.anim_start_ms);
 
         match self.anim_state {
@@ -741,19 +981,31 @@ impl SpotlightOverlay {
                     self.hold_start_ms = now_ms;
                     self.current_alpha = 1.0;
                     self.focus_progress = 1.0;
+                    self.scale_pulse = 1.0;
+                    self.reticle_angle = 45.0;
                 } else {
-                    let t = (elapsed as f32 / fade_in_ms as f32).clamp(0.0, 1.0);
-                    self.focus_progress = 1.0 - (1.0 - t).powi(3);
-                    self.current_alpha = self.focus_progress;
+                    let progress = (elapsed as f32 / fade_in_ms as f32).clamp(0.0, 1.0);
+                    self.focus_progress = progress;
+                    let ease_out = 1.0 - (1.0 - progress).powi(4);
+                    self.current_alpha = ease_out;
+                    if progress > 0.72 {
+                        let pulse_t = (progress - 0.72) / 0.28;
+                        self.scale_pulse = 1.0 + 0.08 * (pulse_t * std::f32::consts::PI).sin();
+                    } else {
+                        self.scale_pulse = 1.0 + (1.0 - ease_out) * 2.2;
+                    }
+                    self.reticle_angle = ease_out * 45.0;
                 }
             }
             SpotlightAnimState::Holding => {
                 self.current_alpha = 1.0;
                 self.focus_progress = 1.0;
-                if self.settings.hold_duration_ms > 0
-                    && !self.ring_only_mode
-                    && !self.cinema_zoom_cursor_only
-                    && now_ms.saturating_sub(self.hold_start_ms) >= self.settings.hold_duration_ms as u64
+                self.scale_pulse = 1.0;
+                if self.ctrl_physically_down || self.ring_only_mode || self.cinema_zoom_cursor_only {
+                    self.hold_start_ms = now_ms;
+                } else if self.settings.hold_duration_ms > 0
+                    && now_ms.saturating_sub(self.hold_start_ms)
+                        >= self.settings.hold_duration_ms as u64
                 {
                     self.anim_state = SpotlightAnimState::FadeOut;
                     self.anim_start_ms = now_ms;
@@ -765,9 +1017,20 @@ impl SpotlightOverlay {
                     self.ring_only_mode = false;
                     self.current_alpha = 0.0;
                     self.focus_progress = 0.0;
+                    self.scale_pulse = 1.0;
                 } else {
-                    let t = (elapsed as f32 / fade_out_ms as f32).clamp(0.0, 1.0);
-                    self.current_alpha = (1.0 - t) * (1.0 - t);
+                    let progress = (elapsed as f32 / fade_out_ms as f32).clamp(0.0, 1.0);
+                    self.focus_progress = progress;
+                    let wave_ease = 1.0 - (1.0 - progress).powf(2.2);
+                    self.scale_pulse = 1.0 + wave_ease * 4.5;
+                    self.current_alpha = (1.0 - progress).powf(2.2).clamp(0.0, 1.0);
+                    if self.current_alpha <= 0.004 {
+                        self.anim_state = SpotlightAnimState::Idle;
+                        self.ring_only_mode = false;
+                        self.current_alpha = 0.0;
+                        self.focus_progress = 0.0;
+                        self.scale_pulse = 1.0;
+                    }
                 }
             }
         }
@@ -784,6 +1047,29 @@ impl SpotlightOverlay {
         dpi_scale: f32,
         max_texture_dim: i32,
     ) -> ViewportBounds {
+        self.calculate_viewport_bounds_with_extras(
+            virtual_desktop,
+            nearest_monitor,
+            dpi_scale,
+            max_texture_dim,
+            None,
+            &[],
+            &[],
+        )
+    }
+
+    /// 支持并入外部波纹/轨迹/Track 2 同步虚拟光标矩形的 64px 量化空间滞回局部包围盒。
+    #[allow(clippy::too_many_arguments)]
+    pub fn calculate_viewport_bounds_with_extras(
+        &mut self,
+        virtual_desktop: RectI,
+        nearest_monitor: RectI,
+        dpi_scale: f32,
+        max_texture_dim: i32,
+        virtual_cursor_rect: Option<RectI>,
+        extra_ripples: &[(i32, i32, f32)],
+        extra_trail: &[(i32, i32, f32)],
+    ) -> ViewportBounds {
         let cinema_overlay_mode = self.ring_only_mode || self.cinema_zoom_cursor_only;
         if self.anim_state != SpotlightAnimState::Idle && !cinema_overlay_mode {
             self.sticky_local_viewport = ViewportBounds::default();
@@ -794,8 +1080,11 @@ impl SpotlightOverlay {
             );
         }
 
-        let has_visual = self.anim_state != SpotlightAnimState::Idle && !self.cinema_zoom_cursor_only;
-        if !has_visual && self.ripples.is_empty() && self.trail.is_empty() {
+        let has_visual =
+            self.anim_state != SpotlightAnimState::Idle && !self.cinema_zoom_cursor_only;
+        let has_ripples = !self.ripples.is_empty() || !extra_ripples.is_empty();
+        let has_trail = !self.trail.is_empty() || !extra_trail.is_empty();
+        if !has_visual && !has_ripples && !has_trail && virtual_cursor_rect.is_none() {
             self.sticky_local_viewport = ViewportBounds::default();
             return ViewportBounds::default();
         }
@@ -813,6 +1102,12 @@ impl SpotlightOverlay {
             max_x = max_x.max(self.target_pos.0 + r);
             max_y = max_y.max(self.target_pos.1 + r);
         }
+        if let Some(vc) = virtual_cursor_rect {
+            min_x = min_x.min(vc.left);
+            min_y = min_y.min(vc.top);
+            max_x = max_x.max(vc.right);
+            max_y = max_y.max(vc.bottom);
+        }
         for rip in &self.ripples {
             let r = (rip.max_radius + 24.0 * s).ceil() as i32;
             min_x = min_x.min(rip.x - r);
@@ -820,12 +1115,26 @@ impl SpotlightOverlay {
             max_x = max_x.max(rip.x + r);
             max_y = max_y.max(rip.y + r);
         }
+        for &(rx, ry, max_r) in extra_ripples {
+            let r = (max_r + 24.0 * s).ceil() as i32;
+            min_x = min_x.min(rx - r);
+            min_y = min_y.min(ry - r);
+            max_x = max_x.max(rx + r);
+            max_y = max_y.max(ry + r);
+        }
         for p in &self.trail {
             let r = (p.size + 16.0 * s).ceil() as i32;
             min_x = min_x.min(p.x - r);
             min_y = min_y.min(p.y - r);
             max_x = max_x.max(p.x + r);
             max_y = max_y.max(p.y + r);
+        }
+        for &(px, py, size) in extra_trail {
+            let r = (size + 24.0 * s).ceil() as i32;
+            min_x = min_x.min(px - r);
+            min_y = min_y.min(py - r);
+            max_x = max_x.max(px + r);
+            max_y = max_y.max(py + r);
         }
 
         let spans_multi = min_x < nearest_monitor.left
@@ -837,10 +1146,14 @@ impl SpotlightOverlay {
         } else {
             nearest_monitor
         };
-        safe.right = (safe.right - 4).max(safe.left + 256);
-        safe.bottom = (safe.bottom - 4).max(safe.top + 256);
+        // Track 2 虚拟光标需允许贴到物理屏幕最边缘防裁切，无虚拟光标时留 4px 安全边
+        if virtual_cursor_rect.is_none() {
+            safe.right = (safe.right - 4).max(safe.left + 256);
+            safe.bottom = (safe.bottom - 4).max(safe.top + 256);
+        }
 
-        let has_moving = !self.trail.is_empty() || (has_visual && self.ring_only_mode);
+        let has_moving =
+            has_trail || (has_visual && self.ring_only_mode) || virtual_cursor_rect.is_some();
         let lookahead = if has_moving { 80 } else { 0 };
         let min_dim = if has_moving { 224 } else { 64 };
         let quant = if has_moving { 64 } else { 16 };

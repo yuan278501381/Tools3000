@@ -890,6 +890,14 @@ mod win_impl {
         restore_settings: bool,
         trace_id: &str,
     ) {
+        let out_path = config_dir.join(FILE_LAYOUT_EDITOR_RESULT);
+        let mut ipc_payload = JsonValue::object();
+        ipc_payload.insert("saved", JsonValue::Bool(saved));
+        ipc_payload.insert("restoreSettings", JsonValue::Bool(restore_settings));
+        ipc_payload.insert(
+            "resultPath",
+            JsonValue::String(out_path.to_string_lossy().into_owned()),
+        );
         if saved {
             let mut root = JsonValue::object();
             root.insert("action", JsonValue::String("hubSync".to_string()));
@@ -916,8 +924,7 @@ mod win_impl {
                 })
                 .collect();
             root.insert("monitorBindings", JsonValue::Array(bindings));
-    
-            let out_path = config_dir.join(FILE_LAYOUT_EDITOR_RESULT);
+
             if let Err(e) = write_text_file_atomic(&out_path, &root.to_string_pretty()) {
                 wk_warn!(
                     trace_id,
@@ -926,7 +933,16 @@ mod win_impl {
                     e
                 );
             }
+            ipc_payload.insert("action", JsonValue::String("hubSync".to_string()));
+            ipc_payload.insert(
+                "activeLayoutId",
+                JsonValue::String(cfg.snap_zones.active_layout_id.clone()),
+            );
+            ipc_payload.insert("zoneGap", JsonValue::from_i32(cfg.snap_zones.zone_gap));
+            ipc_payload.insert("result", root);
         }
+
+        let _ = crate::pal::emit_host_event("editorResult", &ipc_payload.to_string_compact());
     
         let cls = to_wide(HOST_MESSAGE_WINDOW_CLASS);
         if let Ok(host_hwnd) = unsafe { FindWindowW(PCWSTR(cls.as_ptr()), PCWSTR::null()) }

@@ -9,15 +9,21 @@
 //! - 导出 `render_ocr_workbench_snapshot_to_d2d` 供 M4 `--snapshot-phase3` 离线像素级快照共用同一套渲染管线。
 
 pub mod canvas_view;
+pub mod extras;
 pub mod input;
 pub mod render;
 pub mod workbench_pane;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
+
+pub use self::extras::{
+    CanvasBarAction, CanvasBarHitItem, FooterButton, OcrExtractionExtras, OcrHistoryEntry,
+    OcrQrCodeHit,
+};
 
 use serde_json::{Value, json};
 use t3k_graphics::{ImageBuf, PixelFormat, RectF, RectI, ThemePalette};
@@ -57,9 +63,12 @@ pub const HEADER_HEIGHT_BASE: f32 = 44.0;
 pub const FOOTER_HEIGHT_BASE: f32 = 42.0;
 pub const SPLIT_GAP_BASE: f32 = 12.0;
 pub const WM_APP_OCR_TRANSLATE_DONE: u32 = 0x8000 + 0x261;
+pub const WM_APP_OCR_TEXT_TRANSLATE_DONE: u32 = 0x8000 + 0x262;
+pub const WM_APP_OCR_ROI_DONE: u32 = 0x8000 + 0x263;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HeaderAction {
+    HistoryMenu,
     ViewInPlace,
     ViewSplit,
     ViewText,
@@ -85,11 +94,17 @@ pub enum SubBarAction {
     RestoreOriginal,
     StripBlanks,
     CollapseSpaces,
+    ConvertChineseScript,
+    CleanCopy,
+    ToggleTextTranslation,
+    SpeakTts,
+    LookupSearch,
     ToggleTable,
     CopyTableTsv,
     CopyTableMd,
     ExportCsv,
     ToggleFindReplace,
+    ToggleRegexMode,
     FindPrev,
     FindNext,
     ReplaceOne,
@@ -262,8 +277,27 @@ pub struct OcrResultWindow {
     pub dragging_scrollbar: bool,
     pub scrollbar_drag_offset: f32,
 
+    // Phase 5 1:1 补齐状态（历史快照 / 二维码 / 正则开关 / 画布上下文条 / ROI / 内联译块编辑 / 底栏悬停）
+    pub history_entries: VecDeque<OcrHistoryEntry>,
+    pub active_history_index: usize,
+    pub qr_codes: Vec<OcrQrCodeHit>,
+    pub engine_sources: Vec<String>,
+    pub status_badge: String,
+    pub status_detail: String,
+    pub regex_mode: bool,
+    pub roi_selecting: bool,
+    pub loading_busy: bool,
+    pub editing_translated_block: Option<usize>,
+    pub editing_translated_text: String,
+    pub hover_canvas_bar: Option<CanvasBarAction>,
+    pub hover_qr_index: Option<usize>,
+    pub hover_footer_btn: FooterButton,
+    pub middle_down_pt: Option<(f32, f32)>,
+    pub is_char_selecting_canvas: bool,
+
     pub(crate) cached_source_bgra: Option<ImageBuf>,
     pub(crate) cached_header_items: Vec<HeaderHitItem>,
+    pub(crate) cached_canvas_bar_items: Vec<CanvasBarHitItem>,
     pub(crate) cached_sub_items: Vec<SubHitItem>,
     pub(crate) cached_block_copy_rects: Vec<(usize, FloatRect)>,
     pub(crate) cached_row_rects: Vec<(usize, FloatRect)>,
@@ -271,6 +305,7 @@ pub struct OcrResultWindow {
     pub(crate) cached_replace_rect: FloatRect,
     pub(crate) cached_scrollbar_track: FloatRect,
     pub(crate) cached_scrollbar_thumb: FloatRect,
+    pub(crate) cached_footer_guide_rect: FloatRect,
     pub(crate) cached_footer_copy_rect: FloatRect,
     pub(crate) cached_footer_md_rect: FloatRect,
     pub(crate) cached_footer_close_rect: FloatRect,
@@ -357,8 +392,26 @@ impl Default for OcrResultWindow {
             dragging_scrollbar: false,
             scrollbar_drag_offset: 0.0,
 
+            history_entries: VecDeque::new(),
+            active_history_index: 0,
+            qr_codes: Vec::new(),
+            engine_sources: Vec::new(),
+            status_badge: String::new(),
+            status_detail: String::new(),
+            regex_mode: false,
+            roi_selecting: false,
+            loading_busy: false,
+            editing_translated_block: None,
+            editing_translated_text: String::new(),
+            hover_canvas_bar: None,
+            hover_qr_index: None,
+            hover_footer_btn: FooterButton::None,
+            middle_down_pt: None,
+            is_char_selecting_canvas: false,
+
             cached_source_bgra: None,
             cached_header_items: Vec::new(),
+            cached_canvas_bar_items: Vec::new(),
             cached_sub_items: Vec::new(),
             cached_block_copy_rects: Vec::new(),
             cached_row_rects: Vec::new(),
@@ -366,6 +419,7 @@ impl Default for OcrResultWindow {
             cached_replace_rect: FloatRect::default(),
             cached_scrollbar_track: FloatRect::default(),
             cached_scrollbar_thumb: FloatRect::default(),
+            cached_footer_guide_rect: FloatRect::default(),
             cached_footer_copy_rect: FloatRect::default(),
             cached_footer_md_rect: FloatRect::default(),
             cached_footer_close_rect: FloatRect::default(),
@@ -376,6 +430,26 @@ impl Default for OcrResultWindow {
 impl OcrResultWindow {
     /// 载入新一轮截图与识别结果并打开对比工作台（更新代数令牌防旧异步回调幽灵重弹）。
     pub fn open_with_extraction(&mut self, image: OcrImage, page: OcrPageExtraction) -> u64 {
+        self.open_with_extraction_extras(image, page, OcrExtractionExtras::default())
+    }
+
+    /// 载入含扩展载荷（`qrCodes`/`engineSources`/`statusBadge`/`statusDetail`/`initialTranslation`/`autoOpenTranslated`）的 OCR 结果。
+    pub fn open_with_extraction_extras(
+        &mut self,
+        image: OcrImage,
+        page: OcrPageExtraction,
+        extras: OcrExtractionExtras,
+    ) -> u64 {
+        self.load_extraction_internal(image, page, extras, true)
+    }
+
+    pub(crate) fn load_extraction_internal(
+        &mut self,
+        image: OcrImage,
+        page: OcrPageExtraction,
+        extras: OcrExtractionExtras,
+        record_history: bool,
+    ) -> u64 {
         self.generation_token = self.generation_token.wrapping_add(1);
         prune_pending_translate_before(self.generation_token);
         let raw_text = page
@@ -399,6 +473,10 @@ impl OcrResultWindow {
             page.active_engine
         };
         self.elapsed_ms = page.elapsed_ms;
+        self.qr_codes = extras.qr_codes;
+        self.engine_sources = extras.engine_sources;
+        self.status_badge = extras.status_badge;
+        self.status_detail = extras.status_detail;
         self.source_lang_label = self
             .ocr_line_boxes
             .first()
@@ -413,16 +491,32 @@ impl OcrResultWindow {
         self.pan_x = 0.0;
         self.pan_y = 0.0;
         self.visible = true;
+        self.loading_busy = false;
+        self.roi_selecting = false;
+        self.editing_translated_block = None;
+        self.editing_translated_text.clear();
 
         self.translate_state = TranslateSessionState::default();
         self.showing_translated = false;
         self.peeking_original = false;
         self.translate_in_flight = false;
+        if !extras.initial_translation.is_empty() {
+            let joined = extras.initial_translation.join("\n");
+            self.translate_state.translated_lines = extras.initial_translation;
+            self.document.translation_pane.translated_text = joined;
+            self.document.translation_pane.original_snapshot = self.document.text_utf8().to_string();
+            if extras.auto_open_translated {
+                self.showing_translated = true;
+                self.document.translation_pane.showing_translated = true;
+            }
+        }
         self.table_preview_mode = false;
         self.canvas_sel_anchor = None;
         self.canvas_sel_caret = None;
         self.selected_canvas_lines.clear();
         self.hover_canvas_line = None;
+        self.hover_qr_index = None;
+        self.is_char_selecting_canvas = false;
         self.text_anchor = DocumentTextPos::default();
         self.text_caret = DocumentTextPos::default();
         self.has_caret = false;
@@ -435,15 +529,56 @@ impl OcrResultWindow {
         self.transient_notice.clear();
         workbench_pane::recompute_find_matches(self);
 
+        if record_history {
+            extras::push_history_snapshot(self);
+        }
+
         let font_min_px = OverlayThemeHub::global().scaled_font_px(12.0);
         let _ = self.render_workbench_window();
         t3k_info!(
-            "OCR 工作台打开: gen={}, mode={:?}, font_min_px={:.1}",
+            "OCR 工作台打开: gen={}, mode={:?}, qr={}, font_min_px={:.1}",
             self.generation_token,
             self.view_mode,
+            self.qr_codes.len(),
             font_min_px
         );
         self.generation_token
+    }
+
+    /// 供 P1 `ocr.selectResultRange` RPC 联动选中工作台文本区间并滚入视口。
+    pub fn select_result_range(
+        &mut self,
+        start_line: usize,
+        start_col: usize,
+        end_line: usize,
+        end_col: usize,
+    ) {
+        let rows = self.document.rows();
+        if rows.is_empty() {
+            return;
+        }
+        let s_row = start_line.min(rows.len() - 1);
+        let e_row = end_line.min(rows.len() - 1);
+        let s_col = start_col.min(rows[s_row].text.chars().count());
+        let e_col = end_col.min(rows[e_row].text.chars().count());
+        self.text_anchor = DocumentTextPos::new(s_row as i32, s_col);
+        self.text_caret = DocumentTextPos::new(e_row as i32, e_col);
+        self.has_caret = true;
+        self.selected_row_anchor = -1;
+        self.selected_row_end = -1;
+        workbench_pane::scroll_caret_into_view(self);
+        if self.visible {
+            let _ = self.render_workbench_window();
+        }
+    }
+
+    /// 上下文感知顶栏翻译入口：`Text` 视图或无原图走纯文本就地翻译，其余走原位图译。
+    pub fn trigger_top_bar_translate(&mut self) {
+        if self.view_mode == OcrViewMode::Text || self.cached_source_bgra.is_none() {
+            extras::toggle_text_pane_translation(self);
+        } else {
+            self.trigger_translate();
+        }
     }
 
     pub fn render_workbench_window(&mut self) -> Result<(), String> {
@@ -473,6 +608,26 @@ impl OcrResultWindow {
         if trimmed.is_empty() {
             self.find_matches.clear();
             return 0;
+        }
+        if self.regex_mode {
+            let matches = extras::find_regex_matches_in_rows(self, trimmed);
+            if let Ok(found) = matches {
+                let count = found.len();
+                let ci_pat = if trimmed.starts_with("(?") {
+                    trimmed.to_string()
+                } else {
+                    format!("(?i){trimmed}")
+                };
+                let (changed, regex_valid) =
+                    self.document.regex_replace(&ci_pat, &self.replace_pattern);
+                if regex_valid {
+                    workbench_pane::recompute_find_matches(self);
+                    if changed && self.visible {
+                        let _ = self.render_workbench_window();
+                    }
+                    return count;
+                }
+            }
         }
         let count = workbench_pane::count_literal_matches_in_doc(&self.document, trimmed);
         let escaped_pat = escape_ci_literal_regex(trimmed);
@@ -760,11 +915,14 @@ impl OcrResultWindow {
         (self.has_caret && self.text_anchor != self.text_caret) || self.selected_row_anchor >= 0
     }
 
-    /// 0ms 升格当前图像（含原位译文图）为常驻桌面贴图。
+    /// 0ms 升格当前图像（或 `Text` 模式桌面文字贴图卡片）为常驻桌面贴图。
     pub fn promote_to_pin(&mut self) -> bool {
+        if self.view_mode == OcrViewMode::Text || self.cached_source_bgra.is_none() {
+            return extras::promote_text_card_to_pin(self);
+        }
         let active = self.active_canvas_image_buf().cloned();
         let Some(buf) = active else {
-            return false;
+            return extras::promote_text_card_to_pin(self);
         };
         let w = buf.width().max(1);
         let h = buf.height().max(1);
@@ -964,85 +1122,9 @@ impl OcrResultWindow {
         let _ = self.render_workbench_window();
     }
 
-    /// 经 P4 `"shell-dialog"` Worker 导出 Markdown 文档（Rule H1 严禁进程内文件对话框）。
+    /// 经 P4 `"shell-dialog"` Worker 导出文档（同时支持 `.md` / `.txt` / `.csv`，Rule H1 合规）。
     pub fn export_markdown_via_worker(&mut self) {
-        let i18n = OverlayI18n::global();
-        let md_content = self.build_markdown_export_string();
-        if md_content.trim().is_empty() {
-            self.set_transient_notice(i18n.tr("未识别到文字", "No text recognized"), 1600);
-            return;
-        }
-        let default_name = format!("Tools3000_OCR_{}.md", now_epoch_ms());
-        let init_dir = resolve_capture_save_dir();
-        if !OverlayIpcClient::global().has_pipe_session() {
-            let out_path = init_dir.join(&default_name);
-            let ok = atomic_write_str(&out_path, &md_content).is_ok();
-            let msg = if ok {
-                i18n.tr("已导出 Markdown", "Markdown exported")
-            } else {
-                i18n.tr("导出 Markdown 失败", "Markdown export failed")
-            };
-            self.set_transient_notice(msg, 2200);
-            if self.visible {
-                let _ = self.render_workbench_window();
-            }
-            return;
-        }
-
-        let token = self.generation_token;
-        let hwnd_raw = self.hwnd_raw;
-        let params = json!({
-            "mode": "saveFile",
-            "title": i18n.tr("导出 MD", "Export MD"),
-            "ownerHwnd": hwnd_raw as u64,
-            "initialDirectory": init_dir.display().to_string(),
-            "defaultFileName": default_name,
-            "defaultExtension": "md",
-            "filters": [
-                { "label": "Markdown (*.md)", "pattern": "*.md" }
-            ]
-        });
-        let _ = OverlayIpcClient::global().delegate_to_worker(
-            "shell-dialog",
-            "saveFile",
-            params,
-            move |resp| {
-                let accepted = resp.get("accepted").and_then(Value::as_bool) == Some(true);
-                let selected = resp
-                    .get("selectedPath")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .unwrap_or("");
-                if !accepted || selected.is_empty() {
-                    return;
-                }
-                let mut out_path = PathBuf::from(selected);
-                if out_path.extension().is_none() {
-                    out_path.set_extension("md");
-                }
-                let ok = atomic_write_str(&out_path, &md_content).is_ok();
-                if let Ok(mut g) = global_ocr_result_window().try_lock()
-                    && g.generation_token == token
-                {
-                    let msg = if ok {
-                        OverlayI18n::global().tr("已导出 Markdown", "Markdown exported")
-                    } else {
-                        OverlayI18n::global().tr("导出 Markdown 失败", "Markdown export failed")
-                    };
-                    g.set_transient_notice(msg, 2200);
-                }
-                if hwnd_raw != 0 {
-                    unsafe {
-                        let _ = PostMessageW(
-                            Some(HWND(hwnd_raw as *mut c_void)),
-                            windows::Win32::UI::WindowsAndMessaging::WM_PAINT,
-                            WPARAM(0),
-                            LPARAM(0),
-                        );
-                    }
-                }
-            },
-        );
+        extras::export_document_via_worker(self);
     }
 
     pub fn build_markdown_export_string(&self) -> String {

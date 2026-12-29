@@ -10,6 +10,7 @@
 pub mod drawers;
 pub mod export_ui;
 pub mod input;
+mod input_actions;
 pub mod render;
 pub mod timeline;
 pub mod video_decoder;
@@ -60,9 +61,11 @@ use drawers::{BackdropCategory, DrawerTab};
 use export_ui::default_export_stem;
 use input::{DragState, InlineTextEditState, get_hwnd_dpi_scale, now_ms, studio_preview_wnd_proc};
 use render::{
-    compute_studio_hit_layout, create_bitmap_from_bgra8_direct, render_studio_scene_to_d2d,
-    resolve_studio_ui_palette,
+    compute_studio_hit_layout_with_scroll, create_bitmap_from_bgra8_direct,
+    render_studio_scene_to_d2d, resolve_studio_ui_palette,
 };
+#[cfg(test)]
+use render::compute_studio_hit_layout;
 use timeline::TimelineUndoState;
 use video_decoder::{StudioVideoDecoder, load_image_bgra_wic, spawn_background_media_loader};
 
@@ -200,6 +203,10 @@ pub(crate) enum HoverPart {
     TimelineZoomHandleL(usize),
     TimelineZoomHandleR(usize),
     TimelineAnnotSeg(usize),
+    TimelineAnnotHandleL(usize),
+    TimelineAnnotHandleR(usize),
+    StageAnnotHandleStart(usize),
+    StageAnnotHandleEnd(usize),
     TimelineScrub,
     ModalControl(usize),
     ModalBackdrop,
@@ -246,6 +253,7 @@ pub struct StudioPreviewWindow {
     pub(crate) is_maximized: bool,
     pub(crate) active_drawer: DrawerTab,
     pub(crate) drawer_collapsed: bool,
+    pub(crate) drawer_scroll_y: f32,
     pub(crate) backdrop_category: BackdropCategory,
     pub(crate) selected_clip_idx: Option<usize>,
     pub(crate) selected_zoom_idx: Option<usize>,
@@ -321,6 +329,7 @@ impl Default for StudioPreviewWindow {
             is_maximized: false,
             active_drawer: DrawerTab::Background,
             drawer_collapsed: false,
+            drawer_scroll_y: 0.0,
             backdrop_category: BackdropCategory::All,
             selected_clip_idx: Some(0),
             selected_zoom_idx: None,
@@ -388,6 +397,7 @@ impl StudioPreviewWindow {
         self.has_unsaved_edits = false;
         self.undo_stack.clear();
         self.redo_stack.clear();
+        self.drawer_scroll_y = 0.0;
         self.export_toast_text.clear();
 
         self.export_name = default_export_stem(&self.raw_video_path);
@@ -496,6 +506,7 @@ impl StudioPreviewWindow {
         let inline_buf = self.inline_edit.buffer.clone();
         let can_undo = !self.undo_stack.is_empty();
         let can_redo = !self.redo_stack.is_empty();
+        let drawer_scroll_y = self.drawer_scroll_y;
 
         let frame_opt = self.decoder.cached_frame.clone();
         let custom_bg_path = self.render_config.custom_background_path.clone();
@@ -528,7 +539,7 @@ impl StudioPreviewWindow {
                 .get_mut(&hwnd_key)
                 .ok_or("missing HwndRenderSurface")?;
             let (lw, lh) = surf.logical_size();
-            let lo = compute_studio_hit_layout(lw, lh, &snap);
+            let lo = compute_studio_hit_layout_with_scroll(lw, lh, &snap, drawer_scroll_y);
 
             surf.render(gfx, ui_scale, |rt, brush, epoch| {
                 if *last_epoch != epoch {

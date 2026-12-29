@@ -35,6 +35,7 @@ use windows::Win32::Graphics::DirectWrite::{
 use windows::core::Interface;
 use windows_numerics::Vector2;
 
+use crate::native_win::render_vector_icon_d2d;
 use crate::overlay_i18n::OverlayI18n;
 use crate::overlays::shared_ui::{create_solid_brush, fill_ellipse, overlay_text_format};
 use crate::render::d2d::{SharedGraphics, TextAlign, TextParaAlign, TextWeight};
@@ -46,6 +47,129 @@ pub const DEFAULT_TRAIL_OUTLINE_DIP: f32 = DEFAULT_TRAIL_OUTLINE_WIDTH_DIP;
 pub const HUD_BOTTOM_RESERVE_DIP: f32 = 76.0;
 /// 原版 `v1.7.25` 动作卡片基线字号 (DIP)。
 pub const RESULT_CARD_FONT_SIZE_DIP: f32 = 24.0;
+/// 原版 `v1.7.25` 全屏手势录制顶部引导横幅字号 (DIP)（`GestureTrailOverlay.cpp:2347`）。
+pub const SCREEN_RECORD_BANNER_FONT_SIZE_DIP: f32 = 15.5;
+/// 独立实时 OSD 停留时长默认/最小/最大毫秒数与淡出时长（`GestureTrailOverlay.cpp:691-692,1058,1132`）。
+pub const DEFAULT_STANDALONE_TOAST_HOLD_MS: u32 = 750;
+pub const MIN_STANDALONE_TOAST_HOLD_MS: u32 = 150;
+pub const MAX_STANDALONE_TOAST_HOLD_MS: u32 = 3_000;
+pub const STANDALONE_TOAST_FADE_OUT_MS: u32 = 160;
+pub const RECORD_CAPTURED_TOAST_HOLD_MS: u32 = 480;
+
+/// 独立实时 OSD 可选纯矢量图标（100% 矢量 Lucide 图标，0 原生 Emoji）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum StandaloneToastIcon {
+    #[default]
+    None,
+    #[allow(dead_code)]
+    Brightness,
+    #[allow(dead_code)]
+    Volume,
+    #[allow(dead_code)]
+    VolumeMuted,
+    #[allow(dead_code)]
+    RecordCaptured,
+    #[allow(dead_code)]
+    GestureBlocked,
+    #[allow(dead_code)]
+    Info,
+}
+
+impl StandaloneToastIcon {
+    #[allow(dead_code)]
+    pub fn from_key(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "brightness" | "sun" | "display" => Self::Brightness,
+            "volume" | "speaker" | "audio" => Self::Volume,
+            "muted" | "volume_muted" | "volumemuted" | "mute" => Self::VolumeMuted,
+            "check" | "record_captured" | "captured" | "success" => Self::RecordCaptured,
+            "blocked" | "disabled" | "ban" | "close" => Self::GestureBlocked,
+            "info" | "note" => Self::Info,
+            _ => Self::None,
+        }
+    }
+
+    pub const fn to_vector_icon(self) -> Option<VectorIconId> {
+        match self {
+            Self::None => None,
+            Self::Brightness => Some(VectorIconId::ToolSpotlight),
+            Self::Volume => Some(VectorIconId::ActionSpeaker),
+            Self::VolumeMuted => Some(VectorIconId::ActionSpeakerMuted),
+            Self::RecordCaptured => Some(VectorIconId::ActionCheck),
+            Self::GestureBlocked => Some(VectorIconId::ActionClose),
+            Self::Info => Some(VectorIconId::ActionNote),
+        }
+    }
+}
+
+/// 钳制独立 OSD 停留时长至原版 `[150, 3000]` 毫秒区间。
+#[inline]
+pub fn clamp_standalone_toast_hold_ms(hold_ms: u32) -> u32 {
+    if hold_ms == 0 {
+        DEFAULT_STANDALONE_TOAST_HOLD_MS
+    } else {
+        hold_ms.clamp(MIN_STANDALONE_TOAST_HOLD_MS, MAX_STANDALONE_TOAST_HOLD_MS)
+    }
+}
+
+/// 钳制独立 OSD 淡出时长（`0` 时采用原版 `160ms`）。
+#[inline]
+pub fn clamp_standalone_toast_fade_ms(fade_out_ms: u32) -> u32 {
+    if fade_out_ms == 0 {
+        STANDALONE_TOAST_FADE_OUT_MS
+    } else {
+        fade_out_ms.clamp(16, 5_000)
+    }
+}
+
+/// 计算全屏手势录制顶部引导横幅中心坐标（1:1 对齐 `GestureTrailOverlay.cpp:3162-3165`）。
+#[inline]
+pub fn compute_screen_record_banner_center(work_rect: ScreenRect, ui_scale: f32) -> TrackPoint {
+    let scale = ui_scale.clamp(0.5, 4.0);
+    let cx = work_rect.left + work_rect.width() / 2;
+    let cy = work_rect.top + (44.0 * scale).round() as i32;
+    TrackPoint::new(cx, cy)
+}
+
+/// 纯几何计算全屏录制顶部胶囊横幅尺寸与圆角 `(box_w, box_h, corner_radius)`。
+#[inline]
+pub fn compute_banner_card_metrics(
+    text_w: f32,
+    text_h: f32,
+    ui_scale: f32,
+    max_box_w: f32,
+) -> (f32, f32, f32) {
+    let scale = ui_scale.clamp(0.5, 4.0);
+    let dot_area_w = 22.0 * scale;
+    let pad_x = 24.0 * scale;
+    let pad_y = 11.0 * scale;
+    let box_w = (text_w.ceil() + pad_x * 2.0 + dot_area_w)
+        .max(220.0 * scale)
+        .min(max_box_w.max(220.0 * scale));
+    let box_h = (text_h.ceil() + pad_y * 2.0).max(44.0 * scale);
+    (box_w, box_h, box_h * 0.5)
+}
+
+/// 纯几何计算独立实时 OSD 卡片尺寸与圆角 `(box_w, box_h, corner_radius)`。
+#[inline]
+pub fn compute_standalone_toast_box_metrics(
+    text_w: f32,
+    text_h: f32,
+    has_icon: bool,
+    ui_scale: f32,
+    max_box_w: f32,
+) -> (f32, f32, f32) {
+    let scale = ui_scale.clamp(0.5, 4.0);
+    let icon_area_w = if has_icon { 32.0 * scale } else { 0.0 };
+    let pad_x = 36.0 * scale;
+    let pad_y = 16.0 * scale;
+    let min_w = if has_icon { 164.0 * scale } else { 136.0 * scale };
+    let box_w = (text_w.ceil() + pad_x * 2.0 + icon_area_w)
+        .max(min_w)
+        .min(max_box_w.max(min_w));
+    let box_h = (text_h.ceil() + pad_y * 2.0).max(58.0 * scale);
+    (box_w, box_h, 16.0 * scale)
+}
 
 /// 手势轨迹与提示卡片用户样式配置（实时与 P1 `/gesture` 配置保持 1:1 同步）。
 #[derive(Debug, Clone, PartialEq)]
@@ -231,6 +355,71 @@ pub fn measure_result_card_box_size(
     }
     let safe_max_w = max_box_w.max(136.0 * scale);
     (box_w.min(safe_max_w), box_h)
+}
+
+/// 精确测量全屏录制顶部引导横幅尺寸 `(box_w, box_h)`（`15.5 * scale` SemiBold + 左侧纯矢量红点位）。
+pub fn measure_banner_card_box_size(
+    dwrite_factory: &IDWriteFactory,
+    fmt: &IDWriteTextFormat,
+    text: &str,
+    ui_scale: f32,
+    max_box_w: f32,
+) -> (f32, f32) {
+    let scale = ui_scale.clamp(0.5, 4.0);
+    let mut text_w = 170.0 * scale;
+    let mut text_h = 22.0 * scale;
+    let wide: Vec<u16> = text.encode_utf16().collect();
+    if !wide.is_empty()
+        && let Ok(layout) =
+            unsafe { dwrite_factory.CreateTextLayout(&wide, fmt, 10_000.0, 1_000.0) }
+    {
+        unsafe {
+            let _ = layout.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            let mut metrics = DWRITE_TEXT_METRICS::default();
+            if layout.GetMetrics(&mut metrics).is_ok() {
+                text_w = metrics.width;
+                text_h = metrics.height;
+            }
+        }
+    }
+    let (bw, bh, _) = compute_banner_card_metrics(text_w, text_h, scale, max_box_w);
+    (bw, bh)
+}
+
+/// 精确测量独立实时 OSD 卡片尺寸 `(box_w, box_h)`（支持可选纯矢量图标）。
+pub fn measure_standalone_toast_box_size(
+    dwrite_factory: &IDWriteFactory,
+    fmt: &IDWriteTextFormat,
+    text: &str,
+    icon: StandaloneToastIcon,
+    ui_scale: f32,
+    max_box_w: f32,
+) -> (f32, f32) {
+    let scale = ui_scale.clamp(0.5, 4.0);
+    let mut text_w = 68.0 * scale;
+    let mut text_h = 26.0 * scale;
+    let wide: Vec<u16> = text.encode_utf16().collect();
+    if !wide.is_empty()
+        && let Ok(layout) =
+            unsafe { dwrite_factory.CreateTextLayout(&wide, fmt, 10_000.0, 1_000.0) }
+    {
+        unsafe {
+            let _ = layout.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            let mut metrics = DWRITE_TEXT_METRICS::default();
+            if layout.GetMetrics(&mut metrics).is_ok() {
+                text_w = metrics.width;
+                text_h = metrics.height;
+            }
+        }
+    }
+    let (bw, bh, _) = compute_standalone_toast_box_metrics(
+        text_w,
+        text_h,
+        icon.to_vector_icon().is_some(),
+        scale,
+        max_box_w,
+    );
+    (bw, bh)
 }
 
 /// 兼容外部旧单测的 HUD 胶囊局部视口矩形计算（按原版 82% 底部水平居中定位）。
@@ -588,6 +777,290 @@ pub fn draw_hud_card_v1725(
                 top: rrect.rect.top,
                 right: rrect.rect.right - pad,
                 bottom: rrect.rect.bottom,
+            };
+            let wide: Vec<u16> = trimmed.encode_utf16().collect();
+            let brush: ID2D1Brush = tx_br.cast().unwrap();
+            rt.DrawText(
+                &wide,
+                &fmt,
+                &text_rc,
+                &brush,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
+            );
+        }
+    }
+}
+
+/// 1:1 复刻原正式版 `GestureTrailOverlay.cpp:2660-2805` 全屏手势录制顶部常驻胶囊引导横幅：
+/// 胶囊全圆角 + 主题色边框 (`1.5 * scale`) + 纯矢量录制红点（光晕 `7.5dp` + 核心 `4.2dp`，RTL 自动镜像，0 Emoji）。
+#[allow(clippy::too_many_arguments)]
+pub fn draw_screen_record_banner_v1725(
+    gfx: &SharedGraphics,
+    rt: &ID2D1RenderTarget,
+    center: PointF,
+    max_width: f32,
+    text: &str,
+    ui_scale: f32,
+    trail_rgb: (f32, f32, f32),
+    palette: &ThemePalette,
+    fade_alpha: f32,
+    i18n: &OverlayI18n,
+) {
+    let fade = fade_alpha.clamp(0.0, 1.0);
+    let trimmed = text.trim();
+    if trimmed.is_empty() || fade <= 0.005 {
+        return;
+    }
+    let scale = ui_scale.clamp(0.5, 4.0);
+    let is_light = !palette.is_dark;
+    let font_px = (SCREEN_RECORD_BANNER_FONT_SIZE_DIP * scale).max(12.0);
+    let Ok(fmt) = overlay_text_format(
+        &gfx.dwrite_factory,
+        None,
+        font_px,
+        TextWeight::SemiBold,
+        TextAlign::Center,
+        TextParaAlign::Center,
+        false,
+        i18n,
+    ) else {
+        return;
+    };
+
+    let (box_w, box_h) = measure_banner_card_box_size(
+        &gfx.dwrite_factory,
+        &fmt,
+        trimmed,
+        scale,
+        (max_width - 12.0 * scale).max(220.0 * scale),
+    );
+    let corner_r = box_h * 0.5;
+    let left = center.x - box_w * 0.5;
+    let top = center.y - box_h * 0.5;
+    let right = center.x + box_w * 0.5;
+    let bottom = center.y + box_h * 0.5;
+    let rrect = D2D1_ROUNDED_RECT {
+        rect: D2D_RECT_F {
+            left,
+            top,
+            right,
+            bottom,
+        },
+        radiusX: corner_r,
+        radiusY: corner_r,
+    };
+
+    let (bg_color, border_color, text_color) = if palette.is_high_contrast {
+        (
+            palette.panel_bg.with_alpha(fade),
+            palette.panel_outer_border.with_alpha(fade),
+            palette.primary_text.with_alpha(fade),
+        )
+    } else if is_light {
+        (
+            ColorF::rgba(0.98, 0.99, 1.0, 0.95 * fade),
+            ColorF::rgba(trail_rgb.0, trail_rgb.1, trail_rgb.2, 0.72 * fade),
+            ColorF::rgba(0.08, 0.10, 0.15, 0.98 * fade),
+        )
+    } else {
+        (
+            ColorF::rgba(0.09, 0.11, 0.15, 0.92 * fade),
+            ColorF::rgba(trail_rgb.0, trail_rgb.1, trail_rgb.2, 0.78 * fade),
+            ColorF::rgba(0.97, 0.98, 1.0, 0.98 * fade),
+        )
+    };
+
+    let is_rtl = i18n.is_rtl();
+    let dot_cx = if is_rtl {
+        right - 22.0 * scale
+    } else {
+        left + 22.0 * scale
+    };
+    let halo_r = 7.5 * scale;
+    let core_r = 4.2 * scale;
+
+    unsafe {
+        if let Some(bg_br) = create_solid_brush(rt, bg_color) {
+            rt.FillRoundedRectangle(&rrect, &bg_br);
+        }
+        if let Some(bd_br) = create_solid_brush(rt, border_color) {
+            rt.DrawRoundedRectangle(&rrect, &bd_br, 1.5 * scale, None);
+        }
+        if !palette.is_high_contrast {
+            fill_ellipse(
+                rt,
+                PointF::new(dot_cx, center.y),
+                halo_r,
+                halo_r,
+                ColorF::rgba(0.94, 0.27, 0.27, 0.26 * fade),
+            );
+        }
+        fill_ellipse(
+            rt,
+            PointF::new(dot_cx, center.y),
+            core_r,
+            core_r,
+            ColorF::rgba(0.94, 0.27, 0.27, 0.98 * fade),
+        );
+
+        if let Some(tx_br) = create_solid_brush(rt, text_color) {
+            let (pad_l, pad_r) = if is_rtl {
+                (18.0 * scale, 34.0 * scale)
+            } else {
+                (34.0 * scale, 18.0 * scale)
+            };
+            let text_rc = D2D_RECT_F {
+                left: left + pad_l,
+                top,
+                right: right - pad_r,
+                bottom,
+            };
+            let wide: Vec<u16> = trimmed.encode_utf16().collect();
+            let brush: ID2D1Brush = tx_br.cast().unwrap();
+            rt.DrawText(
+                &wide,
+                &fmt,
+                &text_rc,
+                &brush,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
+            );
+        }
+    }
+}
+
+/// 1:1 复刻独立居中实时 OSD（用于亮度/应用音量/录制捕获提示，支持文本 + 纯矢量图标 + 淡出）。
+#[allow(clippy::too_many_arguments)]
+pub fn draw_standalone_toast_v1725(
+    gfx: &SharedGraphics,
+    rt: &ID2D1RenderTarget,
+    center: PointF,
+    max_width: f32,
+    text: &str,
+    icon: StandaloneToastIcon,
+    ui_scale: f32,
+    trail_rgb: (f32, f32, f32),
+    palette: &ThemePalette,
+    fade_alpha: f32,
+    i18n: &OverlayI18n,
+) {
+    let Some(vec_icon) = icon.to_vector_icon() else {
+        draw_hud_card_v1725(
+            gfx,
+            rt,
+            center,
+            max_width,
+            text,
+            ui_scale,
+            trail_rgb,
+            palette,
+            true,
+            true,
+            false,
+            fade_alpha,
+            0.0,
+            i18n,
+        );
+        return;
+    };
+
+    let fade = fade_alpha.clamp(0.0, 1.0);
+    let trimmed = text.trim();
+    if trimmed.is_empty() || fade <= 0.005 {
+        return;
+    }
+    let scale = ui_scale.clamp(0.5, 4.0);
+    let font_px = (RESULT_CARD_FONT_SIZE_DIP * scale).max(12.0);
+    let Ok(fmt) = overlay_text_format(
+        &gfx.dwrite_factory,
+        None,
+        font_px,
+        TextWeight::SemiBold,
+        TextAlign::Center,
+        TextParaAlign::Center,
+        false,
+        i18n,
+    ) else {
+        return;
+    };
+
+    let (box_w, box_h) = measure_standalone_toast_box_size(
+        &gfx.dwrite_factory,
+        &fmt,
+        trimmed,
+        icon,
+        scale,
+        (max_width - 12.0 * scale).max(164.0 * scale),
+    );
+    let left = center.x - box_w * 0.5;
+    let top = center.y - box_h * 0.5;
+    let right = center.x + box_w * 0.5;
+    let bottom = center.y + box_h * 0.5;
+    let rrect = D2D1_ROUNDED_RECT {
+        rect: D2D_RECT_F {
+            left,
+            top,
+            right,
+            bottom,
+        },
+        radiusX: 16.0 * scale,
+        radiusY: 16.0 * scale,
+    };
+
+    let (bg_color, border_color, text_color) = if palette.is_high_contrast {
+        (
+            palette.panel_bg.with_alpha(fade),
+            palette.panel_outer_border.with_alpha(fade),
+            palette.primary_text.with_alpha(fade),
+        )
+    } else {
+        (
+            ColorF::rgba(trail_rgb.0, trail_rgb.1, trail_rgb.2, 0.95 * fade),
+            ColorF::rgba(1.0, 1.0, 1.0, 0.38 * fade),
+            ColorF::rgba(1.0, 1.0, 1.0, fade),
+        )
+    };
+
+    unsafe {
+        if let Some(bg_br) = create_solid_brush(rt, bg_color) {
+            rt.FillRoundedRectangle(&rrect, &bg_br);
+        }
+        if let Some(bd_br) = create_solid_brush(rt, border_color) {
+            rt.DrawRoundedRectangle(&rrect, &bd_br, 1.2 * scale, None);
+        }
+    }
+
+    let is_rtl = i18n.is_rtl();
+    let icon_sz = 22.0 * scale;
+    let icon_pad = 20.0 * scale;
+    let icon_x = if is_rtl {
+        right - icon_pad - icon_sz
+    } else {
+        left + icon_pad
+    };
+    let icon_y = center.y - icon_sz * 0.5;
+    render_vector_icon_d2d(
+        gfx,
+        rt,
+        vec_icon,
+        RectF::from_xywh(icon_x, icon_y, icon_sz, icon_sz),
+        text_color,
+        Some(2.0 * scale),
+    );
+
+    unsafe {
+        if let Some(tx_br) = create_solid_brush(rt, text_color) {
+            let (pad_l, pad_r) = if is_rtl {
+                (16.0 * scale, icon_pad + icon_sz + 8.0 * scale)
+            } else {
+                (icon_pad + icon_sz + 8.0 * scale, 16.0 * scale)
+            };
+            let text_rc = D2D_RECT_F {
+                left: left + pad_l,
+                top,
+                right: right - pad_r,
+                bottom,
             };
             let wide: Vec<u16> = trimmed.encode_utf16().collect();
             let brush: ID2D1Brush = tx_br.cast().unwrap();

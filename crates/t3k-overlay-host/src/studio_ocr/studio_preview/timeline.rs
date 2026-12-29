@@ -123,7 +123,7 @@ pub(crate) fn compute_timeline_layout(
     rx -= 28.0;
     lo.btn_zoom_fit = rect_xywh(rx - 40.0, cy, 40.0, btn_h);
 
-    let cluster_w = 312.0;
+    let cluster_w = 346.0;
     let min_cx = (lo.btn_redo.right + 10.0).max(x0 + (w - cluster_w) * 0.5);
     let cx = min_cx.min((lo.btn_zoom_fit.left - cluster_w - 10.0).max(x0 + 12.0));
     let mut tx = cx;
@@ -139,7 +139,7 @@ pub(crate) fn compute_timeline_layout(
     tx += 48.0;
     lo.btn_loop = rect_xywh(tx, cy, 28.0, btn_h);
     tx += 34.0;
-    lo.timecode_rect = rect_xywh(tx, cy, 104.0, btn_h);
+    lo.timecode_rect = rect_xywh(tx, cy, 138.0, btn_h);
 
     let lanes_x = x0 + GUTTER_W;
     let lanes_w = (panel_rect.right - TRACK_PAD_R - lanes_x).max(160.0);
@@ -356,6 +356,12 @@ pub(crate) fn hit_test_timeline(lo: &TimelineHitLayout, x: f32, y: f32) -> Optio
         }
     }
     for ar in &lo.annot_rects {
+        if hit_rect(ar.left_handle, x, y) {
+            return Some(HoverPart::TimelineAnnotHandleL(ar.index));
+        }
+        if hit_rect(ar.right_handle, x, y) {
+            return Some(HoverPart::TimelineAnnotHandleR(ar.index));
+        }
         if hit_rect(ar.rect, x, y) {
             return Some(HoverPart::TimelineAnnotSeg(ar.index));
         }

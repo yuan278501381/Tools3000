@@ -23,8 +23,9 @@ const WM_MOUSELEAVE: u32 = 0x02A3;
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, GetClientRect, GetCursorPos, GetWindowRect, HTBOTTOM, HTBOTTOMLEFT,
     HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IDC_ARROW,
-    IDC_HAND, IDC_SIZEALL, IDC_SIZEWE, IsZoomed, KillTimer, LoadCursorW, MINMAXINFO, MNC_CLOSE,
-    NCCALCSIZE_PARAMS, SC_CONTEXTHELP, SC_KEYMENU, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE,
+    IDC_HAND, IDC_SIZEALL, IDC_SIZENWSE, IDC_SIZEWE, IsZoomed, KillTimer, LoadCursorW, MINMAXINFO,
+    MNC_CLOSE,
+    NCCALCSIZE_PARAMS, SC_CONTEXTHELP, SC_KEYMENU, SW_MINIMIZE,
     SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER, SetCursor, SetWindowPos, ShowWindow, WM_CHAR,
     WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_DWMCOMPOSITIONCHANGED, WM_GETMINMAXINFO, WM_HELP,
     WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MENUCHAR, WM_MOUSEMOVE,
@@ -42,7 +43,8 @@ use crate::theme_sync::{
 use super::drawers::{BACKDROP_CATALOG, DrawerAction, DrawerTab, SliderId, hit_test_drawer};
 use super::export_ui::{ModalAction, hit_test_modal};
 use super::render::{
-    HEADER_HEIGHT_DIP, StudioHitLayout, compute_studio_hit_layout, hex_from_argb, hit_test_header,
+    HEADER_HEIGHT_DIP, StudioHitLayout, compute_studio_hit_layout_with_scroll, hex_from_argb,
+    hit_test_header,
 };
 use super::timeline::{hit_rect, hit_test_timeline, x_to_timeline_sec};
 use super::video_decoder::spawn_background_media_loader;
@@ -69,6 +71,16 @@ pub(crate) enum DragState {
     ZoomSegRight {
         idx: usize,
     },
+    AnnotSegMove {
+        idx: usize,
+        grab_offset_ms: i64,
+    },
+    AnnotSegLeft {
+        idx: usize,
+    },
+    AnnotSegRight {
+        idx: usize,
+    },
     ClipTrimLeft {
         idx: usize,
     },
@@ -80,6 +92,12 @@ pub(crate) enum DragState {
         offset_x: f32,
         offset_y: f32,
     },
+    StageAnnotResizeStart {
+        idx: usize,
+    },
+    StageAnnotResizeEnd {
+        idx: usize,
+    },
     StageZoomFocus {
         idx: usize,
     },
@@ -90,12 +108,71 @@ pub(crate) enum DragState {
 pub(crate) struct InlineTextEditState {
     pub target: InlineEditTarget,
     pub buffer: String,
+    pub cursor_chars: usize,
 }
 
 impl InlineTextEditState {
+    pub fn start(&mut self, target: InlineEditTarget, initial: String) {
+        self.cursor_chars = initial.chars().count();
+        self.target = target;
+        self.buffer = initial;
+    }
+
     pub fn cancel(&mut self) {
         self.target = InlineEditTarget::None;
         self.buffer.clear();
+        self.cursor_chars = 0;
+    }
+
+    fn byte_index_at_char(&self, char_idx: usize) -> usize {
+        self.buffer
+            .char_indices()
+            .nth(char_idx)
+            .map(|(b, _)| b)
+            .unwrap_or(self.buffer.len())
+    }
+
+    pub fn insert_str(&mut self, text: &str) {
+        let cur_len = self.buffer.chars().count();
+        let avail = 120usize.saturating_sub(cur_len);
+        if avail == 0 {
+            return;
+        }
+        let clipped: String = text
+            .chars()
+            .filter(|c| !c.is_control() || *c == '\n')
+            .take(avail)
+            .collect();
+        if clipped.is_empty() {
+            return;
+        }
+        let pos = self.cursor_chars.min(cur_len);
+        let byte_pos = self.byte_index_at_char(pos);
+        self.buffer.insert_str(byte_pos, &clipped);
+        self.cursor_chars = pos + clipped.chars().count();
+    }
+
+    pub fn backspace(&mut self) {
+        let cur_len = self.buffer.chars().count();
+        let pos = self.cursor_chars.min(cur_len);
+        if pos == 0 {
+            return;
+        }
+        let b0 = self.byte_index_at_char(pos - 1);
+        let b1 = self.byte_index_at_char(pos);
+        self.buffer.replace_range(b0..b1, "");
+        self.cursor_chars = pos - 1;
+    }
+
+    pub fn delete_forward(&mut self) {
+        let cur_len = self.buffer.chars().count();
+        let pos = self.cursor_chars.min(cur_len);
+        if pos >= cur_len {
+            return;
+        }
+        let b0 = self.byte_index_at_char(pos);
+        let b1 = self.byte_index_at_char(pos + 1);
+        self.buffer.replace_range(b0..b1, "");
     }
 }
 
@@ -119,11 +196,11 @@ fn signed_hi_word(l: isize) -> i32 {
     (((l >> 16) & 0xFFFF) as i16) as i32
 }
 
-fn is_ctrl_down() -> bool {
+pub(super) fn is_ctrl_down() -> bool {
     unsafe { (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0 }
 }
 
-fn is_shift_down() -> bool {
+pub(super) fn is_shift_down() -> bool {
     unsafe { (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0 }
 }
 
@@ -137,11 +214,17 @@ pub(crate) fn classify_studio_cursor(drag: &DragState, hov: &HoverPart) -> windo
         DragState::ClipTrimLeft { .. }
         | DragState::ClipTrimRight { .. }
         | DragState::ZoomSegLeft { .. }
-        | DragState::ZoomSegRight { .. } => return IDC_SIZEWE,
+        | DragState::ZoomSegRight { .. }
+        | DragState::AnnotSegLeft { .. }
+        | DragState::AnnotSegRight { .. } => return IDC_SIZEWE,
+        DragState::StageAnnotResizeStart { .. } | DragState::StageAnnotResizeEnd { .. } => {
+            return IDC_SIZENWSE;
+        }
         DragState::StageAnnotMove { .. }
         | DragState::StageZoomFocus { .. }
         | DragState::StageWatermarkMove
-        | DragState::ZoomSegMove { .. } => return IDC_SIZEALL,
+        | DragState::ZoomSegMove { .. }
+        | DragState::AnnotSegMove { .. } => return IDC_SIZEALL,
         DragState::ScrubTimeline
         | DragState::TimelineZoomSlider
         | DragState::AvVolumeSlider
@@ -152,7 +235,10 @@ pub(crate) fn classify_studio_cursor(drag: &DragState, hov: &HoverPart) -> windo
         HoverPart::TimelineClipHandleL(_)
         | HoverPart::TimelineClipHandleR(_)
         | HoverPart::TimelineZoomHandleL(_)
-        | HoverPart::TimelineZoomHandleR(_) => IDC_SIZEWE,
+        | HoverPart::TimelineZoomHandleR(_)
+        | HoverPart::TimelineAnnotHandleL(_)
+        | HoverPart::TimelineAnnotHandleR(_) => IDC_SIZEWE,
+        HoverPart::StageAnnotHandleStart(_) | HoverPart::StageAnnotHandleEnd(_) => IDC_SIZENWSE,
         HoverPart::TimelineClip(_) | HoverPart::TimelineZoomSeg(_) | HoverPart::TimelineAnnotSeg(_) => {
             IDC_SIZEALL
         }
@@ -266,7 +352,12 @@ pub(crate) unsafe extern "system" fn studio_preview_wnd_proc(
                         let cw = (cr.right - cr.left).max(1) as f32 / s;
                         let ch = (cr.bottom - cr.top).max(1) as f32 / s;
                         let snap = guard.to_snapshot();
-                        let lo = compute_studio_hit_layout(cw, ch, &snap);
+                        let lo = compute_studio_hit_layout_with_scroll(
+                            cw,
+                            ch,
+                            &snap,
+                            guard.drawer_scroll_y,
+                        );
                         if hit_test_header(&lo.header, lx, ly).is_some() {
                             return LRESULT(HTCLIENT as isize);
                         }
@@ -567,7 +658,7 @@ impl StudioPreviewWindow {
             )
         };
         let snap = self.to_snapshot();
-        compute_studio_hit_layout(cw, ch, &snap)
+        compute_studio_hit_layout_with_scroll(cw, ch, &snap, self.drawer_scroll_y)
     }
 
     pub(crate) fn request_close(&mut self) {
@@ -775,7 +866,7 @@ impl StudioPreviewWindow {
         }
     }
 
-    fn handle_right_mouse_down(&mut self, hwnd: HWND, lx: f32, ly: f32) {
+    pub(super) fn handle_right_mouse_down(&mut self, hwnd: HWND, lx: f32, ly: f32) {
         if self.export_modal_open || self.export_active || self.close_confirm_open {
             return;
         }
@@ -885,6 +976,53 @@ impl StudioPreviewWindow {
                 self.timeline_scroll_px,
             );
             self.add_zoom_at_playhead(0.5, 0.5);
+            return;
+        }
+        if let Some(HoverPart::TimelineAnnotSeg(idx)) = hit_test_timeline(&lo.timeline, lx, ly)
+            && let Some(ann) = self.timeline.annotations.get(idx)
+            && is_text_like_annotation(ann.kind)
+        {
+            self.selected_annot_idx = Some(idx);
+            self.active_drawer = DrawerTab::Annotations;
+            self.drawer_collapsed = false;
+            self.inline_edit
+                .start(InlineEditTarget::AnnotationText(idx), ann.text.clone());
+            return;
+        }
+        if hit_rect(lo.canvas_rect, lx, ly) {
+            let cw = (lo.canvas_rect.right - lo.canvas_rect.left).max(1.0);
+            let ch = (lo.canvas_rect.bottom - lo.canvas_rect.top).max(1.0);
+            let nx = safe_clamp_f32((lx - lo.canvas_rect.left) / cw, 0.0, 1.0);
+            let ny = safe_clamp_f32((ly - lo.canvas_rect.top) / ch, 0.0, 1.0);
+            let cur_ms = (self.playhead_sec * 1000.0).round().max(0.0) as i64;
+            if let Some((idx, txt)) = self
+                .timeline
+                .annotations
+                .iter()
+                .enumerate()
+                .rev()
+                .find_map(|(idx, ann)| {
+                    let ax0 = ann.x0.min(ann.x1);
+                    let ay0 = ann.y0.min(ann.y1);
+                    let ax1 = ann.x0.max(ann.x1).max(ax0 + 0.08);
+                    let ay1 = ann.y0.max(ann.y1).max(ay0 + 0.08);
+                    (ann.enabled
+                        && is_text_like_annotation(ann.kind)
+                        && cur_ms >= ann.start_ms
+                        && cur_ms <= ann.end_ms
+                        && nx >= ax0
+                        && nx <= ax1
+                        && ny >= ay0
+                        && ny <= ay1)
+                        .then(|| (idx, ann.text.clone()))
+                })
+            {
+                self.selected_annot_idx = Some(idx);
+                self.active_drawer = DrawerTab::Annotations;
+                self.drawer_collapsed = false;
+                self.inline_edit
+                    .start(InlineEditTarget::AnnotationText(idx), txt);
+            }
         }
     }
 
@@ -1006,6 +1144,56 @@ impl StudioPreviewWindow {
                     return true;
                 }
             }
+            DragState::AnnotSegMove { idx, grab_offset_ms } => {
+                let sec = x_to_timeline_sec(
+                    lx,
+                    lo.timeline.lanes_rect,
+                    self.decoder.duration_sec,
+                    self.timeline_zoom,
+                    self.timeline_scroll_px,
+                );
+                let dur_ms = (self.decoder.duration_sec.max(0.5) * 1000.0).round() as i64;
+                if let Some(ann) = self.timeline.annotations.get_mut(idx) {
+                    let len = (ann.end_ms - ann.start_ms).max(200);
+                    let ns = ((sec * 1000.0).round() as i64 - grab_offset_ms)
+                        .clamp(0, (dur_ms - len).max(0));
+                    ann.start_ms = ns;
+                    ann.end_ms = (ns + len).min(dur_ms);
+                    self.has_unsaved_edits = true;
+                    return true;
+                }
+            }
+            DragState::AnnotSegLeft { idx } => {
+                let ms = (x_to_timeline_sec(
+                    lx,
+                    lo.timeline.lanes_rect,
+                    self.decoder.duration_sec,
+                    self.timeline_zoom,
+                    self.timeline_scroll_px,
+                ) * 1000.0)
+                    .round() as i64;
+                if let Some(ann) = self.timeline.annotations.get_mut(idx) {
+                    ann.start_ms = ms.min(ann.end_ms - 200).max(0);
+                    self.has_unsaved_edits = true;
+                    return true;
+                }
+            }
+            DragState::AnnotSegRight { idx } => {
+                let ms = (x_to_timeline_sec(
+                    lx,
+                    lo.timeline.lanes_rect,
+                    self.decoder.duration_sec,
+                    self.timeline_zoom,
+                    self.timeline_scroll_px,
+                ) * 1000.0)
+                    .round() as i64;
+                let dur_ms = (self.decoder.duration_sec.max(0.5) * 1000.0).round() as i64;
+                if let Some(ann) = self.timeline.annotations.get_mut(idx) {
+                    ann.end_ms = ms.clamp(ann.start_ms + 200, dur_ms);
+                    self.has_unsaved_edits = true;
+                    return true;
+                }
+            }
             DragState::ClipTrimLeft { idx } => {
                 let ms = (x_to_timeline_sec(
                     lx,
@@ -1053,6 +1241,31 @@ impl StudioPreviewWindow {
                     ann.y0 = ny;
                     ann.x1 = safe_clamp_f32(nx + w, 0.04, 0.98);
                     ann.y1 = safe_clamp_f32(ny + h, 0.04, 0.98);
+                    self.has_unsaved_edits = true;
+                    return true;
+                }
+            }
+            DragState::StageAnnotResizeStart { idx } => {
+                let cw = (lo.canvas_rect.right - lo.canvas_rect.left).max(1.0);
+                let ch = (lo.canvas_rect.bottom - lo.canvas_rect.top).max(1.0);
+                let nx = safe_clamp_f32((lx - lo.canvas_rect.left) / cw, 0.02, 0.96);
+                let ny = safe_clamp_f32((ly - lo.canvas_rect.top) / ch, 0.02, 0.96);
+                if let Some(ann) = self.timeline.annotations.get_mut(idx) {
+                    ann.x0 = nx;
+                    ann.y0 = ny;
+                    self.has_unsaved_edits = true;
+                    return true;
+                }
+            }
+            DragState::StageAnnotResizeEnd { idx } => {
+                let cw = (lo.canvas_rect.right - lo.canvas_rect.left).max(1.0);
+                let ch = (lo.canvas_rect.bottom - lo.canvas_rect.top).max(1.0);
+                let nx = safe_clamp_f32((lx - lo.canvas_rect.left) / cw, 0.04, 0.98);
+                let ny = safe_clamp_f32((ly - lo.canvas_rect.top) / ch, 0.04, 0.98);
+                if let Some(ann) = self.timeline.annotations.get_mut(idx) {
+                    ann.x1 = nx;
+                    ann.y1 = ny;
+                    self.has_unsaved_edits = true;
                     return true;
                 }
             }
@@ -1112,6 +1325,15 @@ impl StudioPreviewWindow {
                     self.step_frame(if delta > 0 { -2 } else { 2 });
                 }
             }
+        } else if !self.drawer_collapsed && hit_rect(lo.drawer.drawer_rect, lx, ly) {
+            if lo.drawer.content_max_scroll > 0.5 {
+                let step = if delta > 0 { -42.0 } else { 42.0 };
+                self.drawer_scroll_y = safe_clamp_f32(
+                    self.drawer_scroll_y + step,
+                    0.0,
+                    lo.drawer.content_max_scroll,
+                );
+            }
         } else if hit_rect(lo.stage_rect, lx, ly) {
             self.adjust_zoom_factor_delta(if delta > 0 { 0.1 } else { -0.1 });
         }
@@ -1129,8 +1351,8 @@ impl StudioPreviewWindow {
                 self.inline_edit.cancel();
             }
             ModalAction::EditFilename => {
-                self.inline_edit.target = InlineEditTarget::ExportFilename;
-                self.inline_edit.buffer = self.export_name.clone();
+                self.inline_edit
+                    .start(InlineEditTarget::ExportFilename, self.export_name.clone());
             }
             ModalAction::BrowseSaveDir => {
                 self.request_shell_dialog_async(ShellPickTarget::ExportFolder);
@@ -1201,6 +1423,7 @@ impl StudioPreviewWindow {
                 } else {
                     self.active_drawer = tab;
                     self.drawer_collapsed = false;
+                    self.drawer_scroll_y = 0.0;
                 }
             }
             DrawerAction::ToggleCollapse => self.drawer_collapsed = !self.drawer_collapsed,
@@ -1302,8 +1525,8 @@ impl StudioPreviewWindow {
                 if let Some(ai) = self.selected_annot_idx
                     && let Some(item) = self.timeline.annotations.get(ai)
                 {
-                    self.inline_edit.target = InlineEditTarget::AnnotationText(ai);
-                    self.inline_edit.buffer = item.text.clone();
+                    self.inline_edit
+                        .start(InlineEditTarget::AnnotationText(ai), item.text.clone());
                 } else {
                     self.add_annotation_at_playhead(
                         StudioAnnotationKind::Text,
@@ -1313,8 +1536,9 @@ impl StudioPreviewWindow {
                         0.12,
                     );
                     if let Some(ai) = self.selected_annot_idx {
-                        self.inline_edit.target = InlineEditTarget::AnnotationText(ai);
-                        self.inline_edit.buffer = self.timeline.annotations[ai].text.clone();
+                        let txt = self.timeline.annotations[ai].text.clone();
+                        self.inline_edit
+                            .start(InlineEditTarget::AnnotationText(ai), txt);
                     }
                 }
             }
@@ -1362,8 +1586,10 @@ impl StudioPreviewWindow {
                 self.has_unsaved_edits = true;
             }
             DrawerAction::EditWatermarkText => {
-                self.inline_edit.target = InlineEditTarget::WatermarkText;
-                self.inline_edit.buffer = self.render_config.watermark.text_template.clone();
+                self.inline_edit.start(
+                    InlineEditTarget::WatermarkText,
+                    self.render_config.watermark.text_template.clone(),
+                );
             }
             DrawerAction::InsertWatermarkToken(ti) => {
                 self.render_config.watermark.enabled = true;
@@ -1533,11 +1759,47 @@ impl StudioPreviewWindow {
                     let _ = SetCapture(hwnd);
                 }
             }
+            HoverPart::TimelineAnnotHandleL(idx) => {
+                self.selected_annot_idx = Some(idx);
+                self.selected_zoom_idx = None;
+                self.push_undo_snapshot();
+                self.drag_state = DragState::AnnotSegLeft { idx };
+                unsafe {
+                    let _ = SetCapture(hwnd);
+                }
+            }
+            HoverPart::TimelineAnnotHandleR(idx) => {
+                self.selected_annot_idx = Some(idx);
+                self.selected_zoom_idx = None;
+                self.push_undo_snapshot();
+                self.drag_state = DragState::AnnotSegRight { idx };
+                unsafe {
+                    let _ = SetCapture(hwnd);
+                }
+            }
             HoverPart::TimelineAnnotSeg(idx) => {
                 self.selected_annot_idx = Some(idx);
                 self.selected_zoom_idx = None;
-                if let Some(ann) = self.timeline.annotations.get(idx) {
-                    self.playhead_sec = (ann.start_ms as f64 / 1000.0) + 0.05;
+                self.push_undo_snapshot();
+                let sec = x_to_timeline_sec(
+                    lx,
+                    lo.timeline.lanes_rect,
+                    self.decoder.duration_sec,
+                    self.timeline_zoom,
+                    self.timeline_scroll_px,
+                );
+                let start_ms = self
+                    .timeline
+                    .annotations
+                    .get(idx)
+                    .map(|a| a.start_ms)
+                    .unwrap_or(0);
+                self.drag_state = DragState::AnnotSegMove {
+                    idx,
+                    grab_offset_ms: (sec * 1000.0).round() as i64 - start_ms,
+                };
+                unsafe {
+                    let _ = SetCapture(hwnd);
                 }
             }
             HoverPart::TimelineClipHandleL(idx) => {
@@ -1598,254 +1860,6 @@ impl StudioPreviewWindow {
             _ => {}
         }
     }
-
-    fn handle_stage_mouse_down(
-        &mut self,
-        hwnd: HWND,
-        lo: &StudioHitLayout,
-        lx: f32,
-        ly: f32,
-    ) {
-        let cw = (lo.canvas_rect.right - lo.canvas_rect.left).max(1.0);
-        let ch = (lo.canvas_rect.bottom - lo.canvas_rect.top).max(1.0);
-        let nx = safe_clamp_f32((lx - lo.canvas_rect.left) / cw, 0.02, 0.98);
-        let ny = safe_clamp_f32((ly - lo.canvas_rect.top) / ch, 0.02, 0.98);
-
-        if self.active_drawer == DrawerTab::Camera
-            && let Some(zi) = self.selected_zoom_idx
-            && zi < self.timeline.zoom_segments.len()
-        {
-            self.push_undo_snapshot();
-            self.timeline.zoom_segments[zi].focus_x = nx * (self.source_width.max(16) as f32);
-            self.timeline.zoom_segments[zi].focus_y = ny * (self.source_height.max(16) as f32);
-            self.drag_state = DragState::StageZoomFocus { idx: zi };
-            unsafe {
-                let _ = SetCapture(hwnd);
-            }
-            return;
-        }
-
-        if self.active_drawer == DrawerTab::Watermark && self.render_config.watermark.enabled {
-            self.render_config.watermark.anchor = 4;
-            self.render_config.watermark.custom_norm_x = nx;
-            self.render_config.watermark.custom_norm_y = ny;
-            self.has_unsaved_edits = true;
-            self.drag_state = DragState::StageWatermarkMove;
-            unsafe {
-                let _ = SetCapture(hwnd);
-            }
-            return;
-        }
-
-        let cur_ms = (self.playhead_sec * 1000.0).round().max(0.0) as i64;
-        let hit_annot = self
-            .timeline
-            .annotations
-            .iter()
-            .enumerate()
-            .rev()
-            .find_map(|(idx, ann)| {
-                let ax0 = ann.x0.min(ann.x1);
-                let ay0 = ann.y0.min(ann.y1);
-                let ax1 = ann.x0.max(ann.x1).max(ax0 + 0.08);
-                let ay1 = ann.y0.max(ann.y1).max(ay0 + 0.08);
-                (ann.enabled
-                    && cur_ms >= ann.start_ms
-                    && cur_ms <= ann.end_ms
-                    && nx >= ax0
-                    && nx <= ax1
-                    && ny >= ay0
-                    && ny <= ay1)
-                    .then_some((idx, nx - ann.x0, ny - ann.y0))
-            });
-        if let Some((idx, offset_x, offset_y)) = hit_annot {
-            self.selected_annot_idx = Some(idx);
-            self.selected_zoom_idx = None;
-            self.push_undo_snapshot();
-            self.drag_state = DragState::StageAnnotMove {
-                idx,
-                offset_x,
-                offset_y,
-            };
-            unsafe {
-                let _ = SetCapture(hwnd);
-            }
-            return;
-        }
-
-        if self.active_drawer == DrawerTab::Annotations {
-            self.add_annotation_at_playhead(self.active_annot_tool, nx, ny, 0.22, 0.16);
-        }
-    }
-
-    pub(crate) fn toggle_preview_mute(&mut self) {
-        self.preview_muted = !self.preview_muted;
-        self.audio_player.set_muted(self.preview_muted);
-    }
-
-    pub(crate) fn toggle_maximize_restore(&mut self, hwnd: HWND) {
-        if hwnd.is_invalid() {
-            return;
-        }
-        unsafe {
-            let zoomed = IsZoomed(hwnd).as_bool();
-            let _ = ShowWindow(hwnd, if zoomed { SW_RESTORE } else { SW_MAXIMIZE });
-            self.is_maximized = !zoomed;
-        }
-    }
-
-    fn handle_key_down(&mut self, _hwnd: HWND, vk: u32) {
-        const VK_BACK: u32 = 0x08;
-        const VK_RETURN: u32 = 0x0D;
-        const VK_ESCAPE: u32 = 0x1B;
-        const VK_SPACE: u32 = 0x20;
-        const VK_LEFT: u32 = 0x25;
-        const VK_UP: u32 = 0x26;
-        const VK_RIGHT: u32 = 0x27;
-        const VK_DOWN: u32 = 0x28;
-        const VK_DELETE: u32 = 0x2E;
-        const VK_OEM_4: u32 = 0xDB;
-        const VK_OEM_6: u32 = 0xDD;
-
-        if self.inline_edit.target != InlineEditTarget::None {
-            match vk {
-                VK_BACK => {
-                    self.inline_edit.buffer.pop();
-                    self.commit_inline_buffer(false);
-                }
-                VK_RETURN => {
-                    self.commit_inline_buffer(true);
-                }
-                VK_ESCAPE => {
-                    self.inline_edit.cancel();
-                }
-                _ => {}
-            }
-            return;
-        }
-
-        if self.close_confirm_open {
-            match vk {
-                VK_ESCAPE => self.close_confirm_open = false,
-                VK_RETURN => {
-                    self.close_confirm_open = false;
-                    self.export_modal_open = true;
-                }
-                _ => {}
-            }
-            return;
-        }
-
-        if self.export_modal_open {
-            let ctrl = is_ctrl_down();
-            match vk {
-                VK_ESCAPE => {
-                    if self.export_active {
-                        self.cancel_active_export_async();
-                    }
-                    self.export_modal_open = false;
-                    self.export_completed_card = false;
-                }
-                0x43 if ctrl && self.export_completed_card && !self.export_result_path.is_empty() => {
-                    let _ = crate::capture::pin_window_native::write_unicode_text_to_clipboard(
-                        &self.export_result_path,
-                    );
-                }
-                VK_RETURN => {
-                    if self.export_completed_card {
-                        self.finish_exported_session_and_close();
-                    } else if !self.export_active {
-                        let _ = self.start_async_export();
-                    }
-                }
-                _ => {}
-            }
-            return;
-        }
-
-        let ctrl = is_ctrl_down();
-        let shift = is_shift_down();
-        match vk {
-            VK_SPACE => self.toggle_play(),
-            0x53 => {
-                let _ = self.split_at_playhead();
-            }
-            0x42 if ctrl => {
-                let _ = self.split_at_playhead();
-            }
-            VK_DELETE | VK_BACK => {
-                let _ = self.delete_selected_item();
-            }
-            0x5A if ctrl => {
-                if shift {
-                    let _ = self.redo_timeline();
-                } else {
-                    let _ = self.undo_timeline();
-                }
-            }
-            0x59 if ctrl => {
-                let _ = self.redo_timeline();
-            }
-            0x45 if ctrl => {
-                self.export_modal_open = true;
-                self.export_completed_card = false;
-            }
-            0x4D => self.toggle_preview_mute(),
-            VK_LEFT => self.step_frame(if shift { -10 } else { -1 }),
-            VK_RIGHT => self.step_frame(if shift { 10 } else { 1 }),
-            VK_OEM_4 => self.jump_to_keyframe(false),
-            VK_OEM_6 => self.jump_to_keyframe(true),
-            VK_UP => self.adjust_zoom_factor_delta(0.15),
-            VK_DOWN => self.adjust_zoom_factor_delta(-0.15),
-            VK_RETURN if ctrl => {
-                self.export_modal_open = true;
-                self.export_completed_card = false;
-            }
-            VK_ESCAPE => self.request_close(),
-            _ => {}
-        }
-    }
-
-    fn handle_char_input(&mut self, ch_code: u32) {
-        if self.inline_edit.target == InlineEditTarget::None {
-            return;
-        }
-        if ch_code < 0x20 || ch_code == 0x7F {
-            return;
-        }
-        if let Some(ch) = char::from_u32(ch_code)
-            && self.inline_edit.buffer.chars().count() < 120
-        {
-            self.inline_edit.buffer.push(ch);
-            self.commit_inline_buffer(false);
-        }
-    }
-
-    fn commit_inline_buffer(&mut self, close_editor: bool) {
-        match self.inline_edit.target {
-            InlineEditTarget::None => {}
-            InlineEditTarget::WatermarkText => {
-                self.render_config.watermark.text_template = self.inline_edit.buffer.clone();
-                if self.render_config.watermark.mode == 0 {
-                    self.render_config.watermark.mode = 1;
-                }
-                self.render_config.watermark.enabled = true;
-                self.has_unsaved_edits = true;
-            }
-            InlineEditTarget::ExportFilename => {
-                self.export_name = self.inline_edit.buffer.clone();
-            }
-            InlineEditTarget::AnnotationText(idx) => {
-                if let Some(item) = self.timeline.annotations.get_mut(idx) {
-                    item.text = self.inline_edit.buffer.clone();
-                    self.has_unsaved_edits = true;
-                }
-            }
-        }
-        if close_editor {
-            self.inline_edit.cancel();
-        }
-    }
 }
 
 pub(crate) fn now_ms() -> u64 {
@@ -1855,23 +1869,14 @@ pub(crate) fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn studio_right_click_deletes_zoom_segment_with_undo_support() {
-        let mut win = StudioPreviewWindow::default();
-        win.decoder.duration_sec = 4.0;
-        win.add_zoom_at_playhead(0.5, 0.5);
-        assert_eq!(win.timeline.zoom_segments.len(), 1);
-        let lo = win.current_hit_layout(HWND::default());
-        let zrect = lo.timeline.zoom_rects[0].rect;
-        let cx = (zrect.left + zrect.right) * 0.5;
-        let cy = (zrect.top + zrect.bottom) * 0.5;
-        win.handle_right_mouse_down(HWND::default(), cx, cy);
-        assert!(win.timeline.zoom_segments.is_empty());
-        assert!(win.undo_timeline());
-        assert_eq!(win.timeline.zoom_segments.len(), 1);
-    }
+fn is_text_like_annotation(kind: StudioAnnotationKind) -> bool {
+    matches!(
+        kind,
+        StudioAnnotationKind::Text
+            | StudioAnnotationKind::TextPlain
+            | StudioAnnotationKind::TextBubble
+            | StudioAnnotationKind::TextDashed
+            | StudioAnnotationKind::TextNeon
+            | StudioAnnotationKind::StepBadge
+    )
 }

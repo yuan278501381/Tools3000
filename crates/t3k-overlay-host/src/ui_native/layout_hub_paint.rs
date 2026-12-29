@@ -9,7 +9,7 @@ use crate::ui_native::text_input::NativeTextInput;
 use crate::ui_native::theme::{ThemeFonts, ThemePalette};
 use crate::ui_native::widgets::{
     RectF, ScrollState, draw_combo_box, draw_icon_label_button, draw_layout_thumbnail_well,
-    draw_slider, draw_soft_shadow, draw_switch, draw_text, fill_rect, fill_rounded_rect,
+    draw_slider_rtl, draw_soft_shadow, draw_switch, draw_text, fill_rect, fill_rounded_rect,
     measure_ui_text_width, rtl_rect, stroke_rounded_rect,
 };
 use crate::ui_native::{LayoutCardData, LayoutHubViewState};
@@ -225,19 +225,28 @@ pub(crate) fn compute_hub_layout(
         match state.modal_mode {
             1 => {
                 cur_y += 112.0 + 14.0 + 20.0;
-                lo.modal_slider_zones =
-                    RectF::new(mx + pad + 26.0, cur_y, (inner_w - 26.0 - 88.0).max(80.0), 24.0);
+                lo.modal_slider_zones = rtl_rect(
+                    lo.modal_card,
+                    RectF::new(mx + pad + 26.0, cur_y, (inner_w - 26.0 - 88.0).max(80.0), 24.0),
+                    is_rtl,
+                );
                 cur_y += 24.0 + 14.0 + 20.0;
-                lo.modal_slider_spacing =
-                    RectF::new(mx + pad + 26.0, cur_y, (inner_w - 26.0 - 126.0).max(60.0), 24.0);
+                lo.modal_slider_spacing = rtl_rect(
+                    lo.modal_card,
+                    RectF::new(mx + pad + 26.0, cur_y, (inner_w - 26.0 - 126.0).max(60.0), 24.0),
+                    is_rtl,
+                );
                 lo.modal_switch_spacing = rtl_rect(
                     lo.modal_card,
                     RectF::new(mx + mw - pad - 42.0, cur_y + 1.0, 42.0, 22.0),
                     is_rtl,
                 );
                 cur_y += 24.0 + 14.0 + 20.0;
-                lo.modal_slider_dist =
-                    RectF::new(mx + pad + 26.0, cur_y, (inner_w - 26.0 - 88.0).max(80.0), 24.0);
+                lo.modal_slider_dist = rtl_rect(
+                    lo.modal_card,
+                    RectF::new(mx + pad + 26.0, cur_y, (inner_w - 26.0 - 88.0).max(80.0), 24.0),
+                    is_rtl,
+                );
                 cur_y += 24.0 + 14.0;
                 lo.modal_star_horiz = RectF::new(mx + pad, cur_y, inner_w, 28.0);
                 cur_y += 34.0;
@@ -275,8 +284,11 @@ pub(crate) fn compute_hub_layout(
                     36.0,
                 );
                 cur_y += 112.0 + 12.0 + 20.0;
-                lo.modal_slider_dist =
-                    RectF::new(mx + pad + 26.0, cur_y, (inner_w - 26.0 - 88.0).max(80.0), 24.0);
+                lo.modal_slider_dist = rtl_rect(
+                    lo.modal_card,
+                    RectF::new(mx + pad + 26.0, cur_y, (inner_w - 26.0 - 88.0).max(80.0), 24.0),
+                    is_rtl,
+                );
                 cur_y += 24.0 + 12.0;
                 lo.modal_star_horiz = RectF::new(mx + pad, cur_y, inner_w, 26.0);
                 cur_y += 30.0;
@@ -1529,7 +1541,19 @@ fn draw_modal_slider_row(
     pal: &ThemePalette,
     lang: WindowKitLanguage,
 ) {
+    let is_rtl = lang.is_rtl();
     let inner_w = modal_card.w - pad * 2.0;
+    let slider_ltr = rtl_rect(modal_card, slider_r, is_rtl);
+    let icon_r = rtl_rect(
+        modal_card,
+        RectF::new(modal_card.x + pad, slider_r.y + 4.0, 16.0, 16.0),
+        is_rtl,
+    );
+    let val_r = rtl_rect(
+        modal_card,
+        RectF::new(slider_ltr.right() + 8.0, slider_r.y, 76.0, slider_r.h),
+        is_rtl,
+    );
     draw_text(
         gfx,
         rt,
@@ -1550,20 +1574,20 @@ fn draw_modal_slider_row(
         rt,
         brush,
         icon,
-        modal_card.x + pad,
-        slider_r.y + 4.0,
+        icon_r.x,
+        icon_r.y,
         16.0,
         pal.text_secondary,
         1.85,
         false,
     );
-    draw_slider(rt, brush, slider_r, min, max, value, enabled, hovered, dragging, pal);
+    draw_slider_rtl(rt, brush, slider_r, min, max, value, enabled, hovered, dragging, is_rtl, pal);
     draw_text(
         gfx,
         rt,
         brush,
         val_text,
-        RectF::new(slider_r.right() + 8.0, slider_r.y, 76.0, slider_r.h),
+        val_r,
         lang,
         13.0,
         TextWeight::Medium,

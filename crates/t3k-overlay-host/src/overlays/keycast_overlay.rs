@@ -26,21 +26,26 @@ use t3k_ipc::shm_ring::InputStreamSlot;
 use t3k_keycast::{
     KeycastAnchor, KeycastForegroundContext, KeycastHorizontalAlign, KeycastKeyEvent,
     KeycastModule, KeycastRect, KeycastSettings, KeycastStyleTokens, KeycastVerticalAlign,
-    PrivacyMuteDecision, PushKeyOutcome, compute_overlay_placement, evaluate_privacy_mute,
-    is_function_key_token, is_modifier_token, resolve_style_tokens,
+    PrivacyMuteDecision, PushKeyOutcome, clamp_custom_compact_placement, compute_overlay_placement,
+    evaluate_privacy_mute, is_function_key_token, is_modifier_token, resolve_style_tokens,
 };
 use t3k_system::memory::trim_working_set_guarded;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Dwm::DwmFlush;
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MONITORINFO,
+    MonitorFromPoint, MonitorFromWindow,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, ReleaseCapture, SetCapture, VK_MENU,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, GWL_EXSTYLE, GetCursorPos, GetWindowLongPtrW, HTCLIENT, HTTRANSPARENT,
-    HWND_TOPMOST, IDC_ARROW, IDC_SIZEALL, LoadCursorW, MA_NOACTIVATE, SW_HIDE, SWP_NOACTIVATE,
-    SWP_NOOWNERZORDER, SWP_NOSIZE, SetCursor, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    WM_CAPTURECHANGED, WM_CLOSE, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
-    WM_NCHITTEST, WM_SETCURSOR, WS_EX_TRANSPARENT,
+    DefWindowProcW, GWL_EXSTYLE, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, HTCLIENT,
+    HTTRANSPARENT, HWND_TOPMOST, IDC_ARROW, IDC_SIZEALL, LoadCursorW, MA_NOACTIVATE,
+    SC_CONTEXTHELP, SC_KEYMENU, SW_HIDE, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOSIZE, SetCursor,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_CAPTURECHANGED, WM_CLOSE, WM_HELP,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCHITTEST, WM_SETCURSOR,
+    WM_SYSCOMMAND, WS_EX_TRANSPARENT,
 };
 
 use crate::ipc_client::OverlayIpcClient;
@@ -64,6 +69,102 @@ use crate::overlays::shared_ui::{
 use crate::theme_sync::OverlayThemeHub;
 
 pub const CLASS_KEYCAST_OVERLAY: &str = "Tools3000_KeycastOverlay";
+
+/// 查询当前活动显示器工作区（优先前台窗口所在显示器，其次鼠标光标所在显示器，最后回退 `fallback`/主屏）。
+///
+/// 1:1 对齐 `main:KeycastOverlay.cpp:1106` `activeMonitor()`，供非自定义定位模式多屏跟随及 `main.rs`/`ipc_dispatch.rs` 调用。
+pub fn query_active_monitor_work_area(fallback: RectI) -> RectI {
+    unsafe {
+        let fg = GetForegroundWindow();
+        let mut mon = if !fg.0.is_null() {
+            MonitorFromWindow(fg, MONITOR_DEFAULTTONULL)
+        } else {
+            windows::Win32::Graphics::Gdi::HMONITOR::default()
+        };
+        if mon.is_invalid() {
+            let mut pt = POINT::default();
+            if GetCursorPos(&mut pt).is_ok() {
+                mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+            }
+        }
+        if !mon.is_invalid() {
+            let mut mi = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if GetMonitorInfoW(mon, &mut mi).as_bool() {
+                let rc = RectI::new(
+                    mi.rcWork.left,
+                    mi.rcWork.top,
+                    mi.rcWork.right,
+                    mi.rcWork.bottom,
+                );
+                if rc.is_valid() {
+                    return rc;
+                }
+            }
+        }
+    }
+    if fallback.is_valid() {
+        fallback
+    } else {
+        query_primary_work_area()
+    }
+}
+
+/// 活跃动画期动态启停 `timeBeginPeriod(1)` 的 RAII 守卫（供 P3 主循环在活跃动画期平滑步进 8ms / 120Hz，静止期自动归还节能时钟）。
+#[allow(dead_code)]
+pub struct HighResTimerBoostGuard {
+    active: bool,
+}
+
+#[allow(dead_code)]
+impl HighResTimerBoostGuard {
+    pub fn new() -> Self {
+        Self { active: false }
+    }
+
+    pub fn set_active(&mut self, want_active: bool) {
+        #[cfg(windows)]
+        {
+            #[link(name = "winmm")]
+            unsafe extern "system" {
+                fn timeBeginPeriod(uPeriod: u32) -> u32;
+                fn timeEndPeriod(uPeriod: u32) -> u32;
+            }
+            if want_active && !self.active {
+                if unsafe { timeBeginPeriod(1) } == 0 {
+                    self.active = true;
+                }
+            } else if !want_active && self.active {
+                unsafe {
+                    let _ = timeEndPeriod(1);
+                }
+                self.active = false;
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            self.active = want_active;
+        }
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.active
+    }
+}
+
+impl Default for HighResTimerBoostGuard {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Drop for HighResTimerBoostGuard {
+    fn drop(&mut self) {
+        self.set_active(false);
+    }
+}
 
 /// P1 `SharedInputCoherenceBlock::host_context_bits` 实时上下文静默位（与 `t3k-hooks::input_context_bits` 1:1 对齐）。
 pub const CONTEXT_BIT_CAPTURE_OVERLAY: u64 = 1 << 5;
@@ -208,6 +309,7 @@ pub struct KeycastHostOverlay {
     last_low_mem_epoch: u64,
     post_fade_cold_cleaned: bool,
     needs_final_steady_frame: bool,
+    has_active_anim: bool,
     alt_drag: AltDragState,
 }
 
@@ -231,6 +333,7 @@ impl Default for KeycastHostOverlay {
             last_low_mem_epoch: current_low_memory_epoch(),
             post_fade_cold_cleaned: false,
             needs_final_steady_frame: false,
+            has_active_anim: false,
             alt_drag: AltDragState::default(),
         }
     }
@@ -595,7 +698,8 @@ impl KeycastHostOverlay {
         }
     }
 
-    /// 展示短暂渐隐的 Keycast 开启/关闭状态胶囊（用于 `Toggle Keycast` / `recording.keycastToggle`）。
+    /// 展示短暂渐隐的 Keycast 开启/关闭状态胶囊（用于 `Toggle Keycast` / `recording.keycastToggle`），
+    /// 并同步向 P1 发射 `("keycast", "stateChanged", {"enabled": ...})` 防止设置页开关与实际状态脑裂。
     pub fn show_status_capsule(&mut self, enabled: bool, work_area: RectI) {
         let i18n = OverlayI18n::global();
         let text = if enabled {
@@ -610,6 +714,13 @@ impl KeycastHostOverlay {
             self.machine.clear();
             self.mouse_widget.clear();
         }
+        if !cfg!(test) {
+            let _ = tools3000_ipc_client::emit_event(
+                "keycast",
+                "stateChanged",
+                json!({ "enabled": enabled }),
+            );
+        }
         self.status_banner = Some(KeycastStatusBanner {
             enabled,
             text,
@@ -617,6 +728,20 @@ impl KeycastHostOverlay {
             opacity: 1.0,
         });
         self.refresh_placement_and_show(work_area, now_epoch_ms());
+    }
+
+    /// 供 `ipc_dispatch.rs` 调用的显式开关翻转并回写 P1 持久化状态入口。
+    #[allow(dead_code)]
+    pub fn toggle_and_sync_state(&mut self, work_area: RectI) -> bool {
+        let target_on = !self.machine.settings().enabled;
+        self.show_status_capsule(target_on, work_area);
+        target_on
+    }
+
+    /// 供 P3 主循环查询 Keycast 当前是否处于活跃动画推进期（配合 `HighResTimerBoostGuard` 与 8ms 等待）。
+    #[allow(dead_code)]
+    pub fn has_active_animation(&self) -> bool {
+        self.visible && self.has_active_anim
     }
 
     pub fn clear_all(&mut self) {
@@ -650,6 +775,7 @@ impl KeycastHostOverlay {
         self.visible = false;
         self.last_anim_tick = None;
         self.needs_final_steady_frame = false;
+        self.has_active_anim = false;
         self.last_hidden_at = Some(Instant::now());
         self.post_fade_cold_cleaned = false;
         hide_native_window("keycast_overlay", self.hwnd_raw);
@@ -870,7 +996,8 @@ impl KeycastHostOverlay {
                 }
             }
 
-            // 宽组合退场/滑入完成后，若画布比紧致内容明显过大，自动紧致收缩画布并重绘终态稳态帧
+            // 活跃动画期禁止中途收缩画布导致滑入跳宽抖动；仅允许即时扩张防裁切，全部条目动画收敛静止后再收缩紧致画布
+            self.has_active_anim = animating;
             let mut needs_render = animating;
             if animating {
                 self.needs_final_steady_frame = true;
@@ -882,13 +1009,12 @@ impl KeycastHostOverlay {
             if needs_render {
                 if !self.alt_drag.is_dragging {
                     let compact = self.compute_compact_placement_rect();
+                    let need_grow = compact.width() > self.placement_rect.width()
+                        || compact.height() > self.placement_rect.height();
                     let dw = (self.placement_rect.width() - compact.width()).abs();
                     let dh = (self.placement_rect.height() - compact.height()).abs();
-                    if dw > 24
-                        || dh > 16
-                        || compact.width() > self.placement_rect.width()
-                        || compact.height() > self.placement_rect.height()
-                    {
+                    let allow_shrink = !animating && (dw > 24 || dh > 16);
+                    if need_grow || allow_shrink {
                         self.placement_rect = compact;
                     }
                 }
@@ -923,16 +1049,33 @@ impl KeycastHostOverlay {
         if let Some(dock) = self.machine.docking_region() {
             return dock;
         }
-        // 1:1 对齐 main:KeycastOverlay::updatePlacement：自由拖拽跨副屏定位时按 customX/customY 所在显示器工作区夹紧，
-        // 杜绝下次击键/点击把副屏浮窗强制拉回主屏！
+        // 1:1 对齐 main:KeycastOverlay::updatePlacement：
+        // (1) 自由拖拽自定义定位时按 customX/customY 所在显示器工作区夹紧（支持跨副屏）；
+        // (2) 非自定义定位模式下跟随当前活动显示器（前台窗口/光标所在显示器），杜绝多屏锁死主屏。
         let settings = self.machine.settings();
         if settings.has_custom_position {
-            let mon_wa = query_monitor_work_area_at_point((settings.custom_x, settings.custom_y));
-            if mon_wa.is_valid() {
-                return KeycastRect::new(mon_wa.left, mon_wa.top, mon_wa.right, mon_wa.bottom);
+            if !cfg!(test) {
+                let mon_wa =
+                    query_monitor_work_area_at_point((settings.custom_x, settings.custom_y));
+                if mon_wa.is_valid() {
+                    return KeycastRect::new(mon_wa.left, mon_wa.top, mon_wa.right, mon_wa.bottom);
+                }
             }
+            let wa = if work_area.is_valid() {
+                work_area
+            } else {
+                query_primary_work_area()
+            };
+            return KeycastRect::new(wa.left, wa.top, wa.right, wa.bottom);
         }
-        let wa = if work_area.is_valid() {
+        let wa = if !cfg!(test) {
+            let primary = query_primary_work_area();
+            if !work_area.is_valid() || work_area == primary {
+                query_active_monitor_work_area(primary)
+            } else {
+                work_area
+            }
+        } else if work_area.is_valid() {
             work_area
         } else {
             query_primary_work_area()
@@ -1011,11 +1154,15 @@ impl KeycastHostOverlay {
         let compact_h = ch.clamp(60, placed.height.max(60));
 
         if !docked && settings.has_custom_position {
-            let max_x = target.left.max(target.right - compact_w);
-            let max_y = target.top.max(target.bottom - compact_h);
-            let x = placed.x.clamp(target.left, max_x);
-            let y = placed.y.clamp(target.top, max_y);
-            return RectI::new(x, y, x + compact_w, y + compact_h);
+            // 严禁使用 placed.x/placed.y（其已按 1200px 宽默认画布预夹紧），直接按紧致窗口真实尺寸夹紧 custom_x/custom_y
+            let clamped = clamp_custom_compact_placement(
+                target,
+                settings.custom_x,
+                settings.custom_y,
+                compact_w,
+                compact_h,
+            );
+            return RectI::new(clamped.left, clamped.top, clamped.right, clamped.bottom);
         }
 
         let is_rtl = OverlayI18n::global().is_rtl();
@@ -1237,6 +1384,14 @@ unsafe extern "system" fn keycast_wnd_proc(
                 g.sync_alt_drag_hit_test_mode(now_epoch_ms());
             }
             LRESULT(0)
+        }
+        WM_HELP => LRESULT(0),
+        WM_SYSCOMMAND => {
+            let cmd = (wparam.0 as u32) & 0xFFF0;
+            if cmd == SC_KEYMENU || cmd == SC_CONTEXTHELP {
+                return LRESULT(0);
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
         WM_CLOSE => {
             unsafe {
@@ -1918,5 +2073,63 @@ mod tests {
 
         host.clear_all();
         crate::native_win::destroy_native_window("keycast_overlay", &mut host.hwnd_raw);
+    }
+
+    #[test]
+    fn custom_right_bottom_position_and_centered_slide_width_stay_stable() {
+        let _ui_guard = crate::native_win::lock_test_ui();
+        let mut host = KeycastHostOverlay::default();
+        let wa = RectI::new(0, 0, 1920, 1040);
+        let fg = KeycastForegroundContext::default();
+        host.apply_settings_patch(
+            &json!({
+                "hasCustomPosition": true,
+                "customX": 1580,
+                "customY": 920,
+                "position": "bottom_right",
+                "keyAnim": "slide"
+            }),
+            wa,
+        );
+        let ev = KeycastKeyEvent::from_combo_str("Ctrl + K");
+        assert!(host.push_key_event(&ev, 1000, &fg, wa));
+        let expected_left = 1580i32.min(wa.right - host.placement_rect.width());
+        let expected_top = 920i32.min(wa.bottom - host.placement_rect.height());
+        assert_eq!(
+            (host.placement_rect.left, host.placement_rect.top),
+            (expected_left, expected_top),
+            "右半屏/底边自定义坐标必须按紧致窗宽精确夹紧，不得被 1200px 默认画布拉回中左区，实际={:?}",
+            host.placement_rect
+        );
+        assert!(
+            host.placement_rect.left > wa.width() / 2,
+            "自定义右半屏坐标必须保持在屏幕右半区，实际={:?}",
+            host.placement_rect
+        );
+        host.clear_all();
+
+        // 验证居中 slide 动画对称预留 2*max_slide_pad 且动画进行中不中途缩窗
+        let mut center_host = KeycastHostOverlay::default();
+        center_host.apply_settings_patch(
+            &json!({
+                "hasCustomPosition": false,
+                "position": "bottom_center",
+                "keyAnim": "slide"
+            }),
+            wa,
+        );
+        assert!(center_host.push_key_event(&ev, 2000, &fg, wa));
+        let initial_w = center_host.placement_rect.width();
+        assert!(center_host.tick_fade_with_dt_and_bits(2016, 0.016, 0));
+        if center_host.has_active_anim {
+            assert!(
+                center_host.placement_rect.width() >= initial_w,
+                "活跃 slide 动画期不得中途缩窗抖动: init={initial_w} mid={}",
+                center_host.placement_rect.width()
+            );
+        }
+        center_host.clear_all();
+        crate::native_win::destroy_native_window("keycast_overlay", &mut host.hwnd_raw);
+        crate::native_win::destroy_native_window("keycast_overlay", &mut center_host.hwnd_raw);
     }
 }

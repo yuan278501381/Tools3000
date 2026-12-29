@@ -342,6 +342,7 @@ type MagUninitializeFn = unsafe extern "system" fn() -> BOOL;
 type MagSetFullscreenTransformFn = unsafe extern "system" fn(f32, i32, i32) -> BOOL;
 type MagSetInputTransformFn = unsafe extern "system" fn(BOOL, *const RECT, *const RECT) -> BOOL;
 type MagShowSystemCursorFn = unsafe extern "system" fn(BOOL) -> BOOL;
+type MagSetFullscreenUseBitmapSmoothingFn = unsafe extern "system" fn(BOOL) -> BOOL;
 
 /// `Magnification.dll` 惰性动态加载句柄（绝对零冷启预载）。
 pub struct MagnificationApi {
@@ -351,6 +352,7 @@ pub struct MagnificationApi {
     mag_set_fullscreen_transform: MagSetFullscreenTransformFn,
     mag_set_input_transform: Option<MagSetInputTransformFn>,
     mag_show_system_cursor: Option<MagShowSystemCursorFn>,
+    mag_set_fullscreen_use_bitmap_smoothing: Option<MagSetFullscreenUseBitmapSmoothingFn>,
 }
 
 // SAFETY: `Magnification.dll` 函数指针与进程级模块句柄为全局只读不可变地址。
@@ -375,6 +377,7 @@ impl MagnificationApi {
             let set_tf_ptr = load_sym(b"MagSetFullscreenTransform\0")?;
             let set_in_ptr = load_sym(b"MagSetInputTransform\0");
             let show_cur_ptr = load_sym(b"MagShowSystemCursor\0");
+            let smoothing_ptr = load_sym(b"MagSetFullscreenUseBitmapSmoothing\0");
             // SAFETY: 符号签名与 Windows Magnification API ABI 严格一致。
             unsafe {
                 Some(Self {
@@ -392,6 +395,11 @@ impl MagnificationApi {
                     }),
                     mag_show_system_cursor: show_cur_ptr.map(|p| {
                         std::mem::transmute::<*const c_void, MagShowSystemCursorFn>(p)
+                    }),
+                    mag_set_fullscreen_use_bitmap_smoothing: smoothing_ptr.map(|p| {
+                        std::mem::transmute::<*const c_void, MagSetFullscreenUseBitmapSmoothingFn>(
+                            p,
+                        )
                     }),
                 })
             }
@@ -438,6 +446,24 @@ impl MagnificationApi {
         };
         // SAFETY: 经校验的 Win32 Magnification API 入口。
         unsafe { f(BOOL::from(show)).as_bool() }
+    }
+
+    /// 启用/关闭 Magnification 全屏双线性硬件位图平滑（消除放大锯齿）。
+    pub fn set_fullscreen_use_bitmap_smoothing(&self, enabled: bool) -> bool {
+        let Some(f) = self.mag_set_fullscreen_use_bitmap_smoothing else {
+            return false;
+        };
+        // SAFETY: 经校验的 Win32 Magnification API 入口。
+        unsafe { f(BOOL::from(enabled)).as_bool() }
+    }
+
+    /// 返回无锁崩溃恢复守卫所需的原始导出函数指针地址。
+    pub fn raw_crash_reset_ptrs(&self) -> (usize, usize, usize) {
+        (
+            self.mag_set_fullscreen_transform as usize,
+            self.mag_set_input_transform.map_or(0, |f| f as usize),
+            self.mag_show_system_cursor.map_or(0, |f| f as usize),
+        )
     }
 }
 
@@ -680,6 +706,28 @@ impl CinemaZoomEngine {
 
     pub fn reset_zoom_to_configured(&mut self) {
         self.target_zoom = Self::clamp_zoom_level(self.config.target_zoom);
+        if self.phase == CinemaZoomPhase::Active {
+            self.phase = CinemaZoomPhase::ZoomingIn;
+        }
+    }
+
+    pub fn update_config(&mut self, config: CinemaZoomConfig) {
+        let clamped = Self::clamp_zoom_level(config.target_zoom);
+        self.config = CinemaZoomConfig {
+            target_zoom: clamped,
+            ..config
+        };
+        if matches!(self.phase, CinemaZoomPhase::ZoomingIn | CinemaZoomPhase::Active) {
+            self.target_zoom = clamped;
+        }
+    }
+
+    pub fn configured_target_zoom(&self) -> f32 {
+        Self::clamp_zoom_level(self.config.target_zoom)
+    }
+
+    pub fn current_target_zoom(&self) -> f32 {
+        self.target_zoom
     }
 
     /// 推进单帧弹簧并输出最新可见视口与输入轨道决策。
