@@ -250,6 +250,28 @@ fn ledger_restore_batch_restores_8_pins_with_transforms_under_50ms() {
         assert_eq!(p1.clipboard_item_id, 701);
         assert_eq!(p1.content_hash, "hash_1");
     }
+
+    // 验证批量恢复创建的延迟占位子窗在异步 D2D 渲染触发后可无缝升级为标准顶层 WS_POPUP | WS_EX_LAYERED 浮窗
+    {
+        let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+        let p1 = reg.instances.get_mut(&9001).unwrap();
+        sync_pin_note_caption_window(p1).expect("promote deferred note caption");
+        sync_pin_translate_bar_window(p1).expect("promote deferred translate bar");
+        let note_h = HWND(p1.note_caption.hwnd_raw as *mut std::ffi::c_void);
+        let tr_h = HWND(p1.translate_bar.hwnd_raw as *mut std::ffi::c_void);
+        let note_ex = unsafe { GetWindowLongPtrW(note_h, GWL_EXSTYLE) as u32 };
+        let tr_ex = unsafe { GetWindowLongPtrW(tr_h, GWL_EXSTYLE) as u32 };
+        assert_ne!(
+            note_ex & windows::Win32::UI::WindowsAndMessaging::WS_EX_LAYERED.0,
+            0,
+            "升级后的备注字幕窗必须具备 WS_EX_LAYERED"
+        );
+        assert_ne!(
+            tr_ex & windows::Win32::UI::WindowsAndMessaging::WS_EX_LAYERED.0,
+            0,
+            "升级后的翻译条窗必须具备 WS_EX_LAYERED"
+        );
+    }
 }
 
 #[test]
@@ -796,5 +818,131 @@ fn crop_color_pick_ole_drag_click_toolbar_toggle_and_multiformat_save_work() {
         save_pin_snapshot_to_exact_path(&img, None, &[], false, &out_p, &prefs).unwrap();
         let data = std::fs::read(&out_p).unwrap();
         assert!(data.starts_with(magic), "format {ext} header mismatch");
+    }
+}
+
+#[test]
+fn pin_edit_shortcut_modeless_hwnd_visible_ime_wm_char_no_deadlock_and_clean_close() {
+    use crate::capture::capture_overlay::CaptureOverlayMultiMonitor;
+    use crate::surface_host::SurfacePresenterKind;
+    use t3k_capture_markup::MarkupTool;
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::Input::KeyboardAndMouse::VK_PACKET;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        IsWindow, IsWindowVisible, SendMessageW, WM_CHAR, WM_CLOSE, WM_KEYDOWN, WM_LBUTTONDOWN,
+    };
+
+    let _ui_guard = lock_test_ui();
+    close_all_pins();
+    crate::capture::live_window::hide_capture_overlay_live();
+
+    struct CleanupAll;
+    impl Drop for CleanupAll {
+        fn drop(&mut self) {
+            crate::capture::live_window::hide_capture_overlay_live();
+            close_all_pins();
+        }
+    }
+    let _cleanup = CleanupAll;
+
+    let img = make_solid_image(240, 180, 30, 120, 210, 255);
+    let pin_id = create_pin_from_image(
+        None,
+        img,
+        RectI::from_xywh(220, 180, 240, 180),
+        String::new(),
+        String::new(),
+        false,
+    )
+    .expect("create pin");
+
+    // 1) 真实调用贴图按 E 入口：单次 prepare_pin_reedit_payload + 锁外 SetWindowRgn + ShowWindow 可见（0 死锁！）
+    handle_pin_edit_shortcut(pin_id);
+
+    let (cap_hwnd_raw, presenter_kind, modeless, vbounds, sel_rect) = {
+        let g = CaptureOverlayMultiMonitor::global()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        (
+            g.hwnd_raw,
+            g.presenter_kind,
+            g.is_modeless_session(),
+            g.virtual_bounds,
+            crate::capture::live_window::input_handler::current_selection_rect(&g),
+        )
+    };
+    assert!(modeless, "贴图按 E 必须进入非模态二次标注会话");
+    assert_eq!(
+        presenter_kind,
+        SurfacePresenterKind::LayeredFallback,
+        "非模态会话 presenter_kind 必须与真实 LayeredPresenter 对齐"
+    );
+    assert_ne!(cap_hwnd_raw, 0, "必须创建真实 Tools3000_CaptureOverlay HWND");
+    let cap_hwnd = HWND(cap_hwnd_raw as *mut std::ffi::c_void);
+    assert!(
+        unsafe { IsWindowVisible(cap_hwnd).as_bool() },
+        "贴图按 E 后 Tools3000_CaptureOverlay 必须立即可见而非 visCap=0"
+    );
+    {
+        let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+        let inst = reg.instances.get(&pin_id).unwrap();
+        assert!(inst.all_hidden, "进入非模态二次标注期间原贴图必须隐藏");
+        assert!(inst.pending_reedit_ctx.is_some());
+    }
+
+    // 2) 在真实可见 HWND 上激活文字工具 -> 建框 -> 发送 VK_PACKET + WM_CHAR("Tools3000")，
+    //    验证真实 ImmSetCompositionWindow 重入 WM_IME_NOTIFY (0x0282) 零死锁且 100% 上屏！
+    let sel = sel_rect.expect("modeless selection rect");
+    {
+        let mut g = CaptureOverlayMultiMonitor::global()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        g.select_markup_tool(MarkupTool::Text);
+    }
+    let click_client_x = (sel.left + 40 - vbounds.left).clamp(0, i16::MAX as i32) as u16 as isize;
+    let click_client_y = (sel.top + 40 - vbounds.top).clamp(0, i16::MAX as i32) as u16 as isize;
+    let click_lp = LPARAM((click_client_y << 16) | click_client_x);
+    unsafe {
+        let _ = SendMessageW(cap_hwnd, WM_LBUTTONDOWN, Some(WPARAM(0x0001)), Some(click_lp));
+        for ch in "Tools3000".chars() {
+            let _ = SendMessageW(
+                cap_hwnd,
+                WM_KEYDOWN,
+                Some(WPARAM(VK_PACKET.0 as usize)),
+                Some(LPARAM(0)),
+            );
+            let _ = SendMessageW(cap_hwnd, WM_CHAR, Some(WPARAM(ch as usize)), Some(LPARAM(0)));
+        }
+    }
+    {
+        let g = CaptureOverlayMultiMonitor::global()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let inline = g.inline_text_edit.as_ref().expect("inline text active");
+        let text_el = g
+            .document
+            .elements()
+            .iter()
+            .find(|e| e.id == inline.element_id)
+            .expect("text element created");
+        assert_eq!(
+            text_el.text, "Tools3000",
+            "真 Win32 HWND 经 VK_PACKET + WM_CHAR + ImmSetCompositionWindow 必须完整上屏 0 死锁"
+        );
+    }
+
+    // 3) 真实发送 WM_CLOSE：必须立刻销毁覆盖层并恢复原贴图可见（绝不卡死 ResetBarrier 1500ms）
+    unsafe {
+        let _ = SendMessageW(cap_hwnd, WM_CLOSE, Some(WPARAM(0)), Some(LPARAM(0)));
+    }
+    assert!(
+        !unsafe { IsWindow(Some(cap_hwnd)).as_bool() },
+        "WM_CLOSE 后 Tools3000_CaptureOverlay 必须立即销毁"
+    );
+    {
+        let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+        let inst = reg.instances.get(&pin_id).unwrap();
+        assert!(!inst.all_hidden, "取消非模态编辑后原贴图必须自动恢复可见");
+        assert!(inst.pending_reedit_ctx.is_none());
     }
 }

@@ -127,6 +127,8 @@ pub struct CaptureInteractionState {
     pub customizer_pointer_active: bool,
     /// 非模态任意工具下 Alt+左键整体平移贴图标志（[R-6]）。
     pub modeless_alt_dragging: bool,
+    /// 当前拖拽是否由无物理左键按压的 `PostMessageW` 合成消息发起（防止物理指针处的杂散 `WM_MOUSEMOVE(wParam=0)` 误触发丢松手自愈截断选区）。
+    pub synthetic_postmessage_drag: bool,
 }
 
 #[inline]
@@ -874,6 +876,7 @@ pub fn cancel_or_finalize_capture_loss(
     st.dragging_text_selection = false;
     st.customizer_pointer_active = false;
     st.modeless_alt_dragging = false;
+    st.synthetic_postmessage_drag = false;
     st.eraser_before_snapshot = None;
     st.eraser_modified = false;
     ov.scene.dragging = false;
@@ -883,22 +886,27 @@ pub fn cancel_or_finalize_capture_loss(
 }
 
 /// 带左键实时按压标志的鼠标移动入口：漏 `WM_LBUTTONUP` 时自动自愈收口。
+/// 若当前拖拽由 `PostMessageW` 合成消息发起（`synthetic_postmessage_drag == true`），
+/// 物理指针处的杂散 `WM_MOUSEMOVE(wParam=0)` 将被安全忽略，绝不误截断合法拖拽选区或图元绘制。
 pub fn handle_mouse_move_with_buttons(
     ov: &mut CaptureOverlayMultiMonitor,
     st: &mut CaptureInteractionState,
     pt: (i32, i32),
     lbutton_down: bool,
 ) -> (HoverMenuDecision, bool) {
-    let stuck_drag = !lbutton_down
-        && (st.dragging_select
-            || st.resizing_handle != HitArea::None
-            || st.dragging_toolbar
-            || st.dragging_slider.is_some()
-            || st.drawing_markup
-            || st.dragging_element_id.is_some()
-            || st.dragging_corner_radius.is_some()
-            || st.dragging_text_selection
-            || st.customizer_pointer_active);
+    let any_drag_active = st.dragging_select
+        || st.resizing_handle != HitArea::None
+        || st.dragging_toolbar
+        || st.dragging_slider.is_some()
+        || st.drawing_markup
+        || st.dragging_element_id.is_some()
+        || st.dragging_corner_radius.is_some()
+        || st.dragging_text_selection
+        || st.customizer_pointer_active;
+    if !lbutton_down && any_drag_active && st.synthetic_postmessage_drag {
+        return (HoverMenuDecision::NoChange, false);
+    }
+    let stuck_drag = !lbutton_down && any_drag_active;
     if stuck_drag {
         st.current_pt = pt;
         ov.cursor_pos = pt;
@@ -1221,6 +1229,7 @@ pub fn handle_left_button_up(
     st: &mut CaptureInteractionState,
     pt: (i32, i32),
 ) -> MouseDownOutcome {
+    st.synthetic_postmessage_drag = false;
     let mon = resolve_monitor_work_for_point(pt, &ov.monitor_works, ov.virtual_bounds);
     let scale = mon.dpi_scale.clamp(1.0, 5.0);
 

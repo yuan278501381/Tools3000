@@ -296,6 +296,9 @@ pub(crate) fn sync_pin_metadata_throttled(inst: &mut PinHostInstance, force: boo
 /// 收到 `overlay.restoreLedger` 后 0 磁盘 PNG 解码批量原地重建真实贴图 HWND（`SWP_NOACTIVATE` 不抢焦，耗时 `< 50ms`）。
 pub fn apply_restored_pins_from_ledger(entries: &[RestoredPinEntry]) {
     if entries.is_empty() {
+        let _ = PinHostDefaults::load_once();
+        let _ = PinBatchRestoreCtx::new(0);
+        let _ = crate::native_win::compute_effective_ui_scale_for_point((0, 0));
         return;
     }
     let defaults = PinHostDefaults::load_once();

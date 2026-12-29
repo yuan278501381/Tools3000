@@ -211,16 +211,22 @@ pub fn active_inline_text_box_screen(ov: &CaptureOverlayMultiMonitor) -> Option<
     None
 }
 
-/// 将 Win32 IME 候选框精确锚定到当前编辑光标的窗口客户区坐标（[4.5] 根治候选框卡在 `(0,0)`）。
-pub fn sync_ime_composition_window(hwnd: HWND, ov: &CaptureOverlayMultiMonitor) {
+/// 纯计算：获取当前编辑光标在覆盖层窗口客户区中的 `(x, y)`，无任何 Win32 调用，可安全在锁内执行。
+pub fn compute_ime_composition_client_point(
+    ov: &CaptureOverlayMultiMonitor,
+) -> Option<(i32, i32)> {
+    let (sx, sy) = compute_inline_caret_screen_pos(ov)?;
+    let client_x = (sx - ov.virtual_bounds.left).clamp(0, ov.virtual_bounds.width().max(1));
+    let client_y = (sy - ov.virtual_bounds.top).clamp(0, ov.virtual_bounds.height().max(1));
+    Some((client_x, client_y))
+}
+
+/// 纯 Win32：将 IME 候选框定位到指定客户区坐标（**必须在释放全部全局互斥锁与 `RefCell` 借用后调用**，
+/// 因为 `ImmSetCompositionWindow` 在真机 Windows IME 下会同线程同步重入派发 `WM_IME_NOTIFY (0x0282)`）。
+pub fn apply_ime_composition_window(hwnd: HWND, client_pt: (i32, i32)) {
     if hwnd.0.is_null() {
         return;
     }
-    let Some((sx, sy)) = compute_inline_caret_screen_pos(ov) else {
-        return;
-    };
-    let client_x = (sx - ov.virtual_bounds.left).clamp(0, ov.virtual_bounds.width().max(1));
-    let client_y = (sy - ov.virtual_bounds.top).clamp(0, ov.virtual_bounds.height().max(1));
     unsafe {
         let himc = ImmGetContext(hwnd);
         if himc.is_invalid() {
@@ -229,8 +235,8 @@ pub fn sync_ime_composition_window(hwnd: HWND, ov: &CaptureOverlayMultiMonitor) 
         let form = COMPOSITIONFORM {
             dwStyle: CFS_POINT,
             ptCurrentPos: POINT {
-                x: client_x,
-                y: client_y,
+                x: client_pt.0,
+                y: client_pt.1,
             },
             rcArea: Default::default(),
         };
@@ -239,21 +245,23 @@ pub fn sync_ime_composition_window(hwnd: HWND, ov: &CaptureOverlayMultiMonitor) 
     }
 }
 
-/// 处理 `WM_IME_COMPOSITION`：同步候选窗定位，并在 `GCS_RESULTSTR` 就绪时直接提取完整 UTF-16 字符串上屏。
-/// 返回 `true` 表示已经消费 `GCS_RESULTSTR` 并修改文本（调用方应重绘并直接返回 `0`，避免 `DefWindowProcW` 再派发重复 `WM_CHAR`）。
-pub fn handle_ime_composition_message(
-    hwnd: HWND,
-    lparam: isize,
-    ov: &mut CaptureOverlayMultiMonitor,
-) -> bool {
-    sync_ime_composition_window(hwnd, ov);
-    if ((lparam as u32) & GCS_RESULTSTR.0) == 0 {
-        return false;
+/// 将 Win32 IME 候选框精确锚定到当前编辑光标的窗口客户区坐标（仅限未持全局锁上下文调用）。
+#[allow(dead_code)]
+pub fn sync_ime_composition_window(hwnd: HWND, ov: &CaptureOverlayMultiMonitor) {
+    if let Some(pt) = compute_ime_composition_client_point(ov) {
+        apply_ime_composition_window(hwnd, pt);
     }
-    let result_text = unsafe {
+}
+
+/// 纯 Win32 锁外提取 `WM_IME_COMPOSITION(GCS_RESULTSTR)` 完整 UTF-16 结果串。
+pub fn read_ime_composition_result_string(hwnd: HWND, lparam: isize) -> Option<String> {
+    if hwnd.0.is_null() || ((lparam as u32) & GCS_RESULTSTR.0) == 0 {
+        return None;
+    }
+    unsafe {
         let himc = ImmGetContext(hwnd);
         if himc.is_invalid() {
-            return false;
+            return None;
         }
         let bytes = ImmGetCompositionStringW(himc, GCS_RESULTSTR, None, 0);
         let extracted = if bytes > 0 {
@@ -274,13 +282,34 @@ pub fn handle_ime_composition_message(
             None
         };
         let _ = ImmReleaseContext(hwnd, himc);
-        extracted
-    };
-    let Some(text) = result_text.filter(|s| !s.is_empty()) else {
+        extracted.filter(|s| !s.is_empty())
+    }
+}
+
+/// 将已提取的 `GCS_RESULTSTR` 文本写入当前活跃文本编辑器，并标记抑制紧随的重复 `WM_IME_CHAR`。
+pub fn apply_ime_composition_result_text(
+    ov: &mut CaptureOverlayMultiMonitor,
+    text: &str,
+) -> bool {
+    if text.is_empty() {
+        return false;
+    }
+    IME_RESULT_CONSUMED_EPOCH.with(|c| c.set(now_epoch_ms()));
+    insert_text_at_active_editor(ov, text)
+}
+
+/// 处理 `WM_IME_COMPOSITION`（兼容单测/无锁路径）。
+#[allow(dead_code)]
+pub fn handle_ime_composition_message(
+    hwnd: HWND,
+    lparam: isize,
+    ov: &mut CaptureOverlayMultiMonitor,
+) -> bool {
+    sync_ime_composition_window(hwnd, ov);
+    let Some(text) = read_ime_composition_result_string(hwnd, lparam) else {
         return false;
     };
-    IME_RESULT_CONSUMED_EPOCH.with(|c| c.set(now_epoch_ms()));
-    insert_text_at_active_editor(ov, &text)
+    apply_ime_composition_result_text(ov, &text)
 }
 
 /// 规范化选区区间 `(min, max)`。

@@ -453,6 +453,8 @@ fn run_message_loop(
 }
 
 fn release_all_tls_caches_and_cold_path() {
+    t3k_capture_markup::clear_text_raster_tls_cache();
+    crate::capture::live_window::destroy_live_capture_windows();
     crate::studio_ocr::ocr_result::render::release_ocr_thread_local_caches();
     crate::capture::collage_editor::render::release_collage_icon_cache();
     crate::studio_ocr::studio_preview::release_studio_thread_local_caches();
@@ -517,6 +519,7 @@ fn main() {
 
     // 兼容 WindowKit 一次性探测指令 (--dump-monitors / --capture-workspace / --managed)
     if let Some(code) = window_manager::handle_window_manager_cli(&raw_args) {
+        release_all_tls_caches_and_cold_path();
         flush_global_logger();
         std::process::exit(code);
     }
@@ -549,6 +552,7 @@ fn main() {
                 parsed.parent_pid
             );
             if !connected && !parsed.managed_wm_mode && parsed.file_locksmith_path.is_none() {
+                release_all_tls_caches_and_cold_path();
                 flush_global_logger();
                 return;
             }
@@ -594,6 +598,6 @@ fn main() {
     crate::capture::live_window::destroy_live_capture_windows();
     crate::capture::pin_windows::close_all_pins();
     OverlayIpcClient::global().stop();
-    on_all_windows_closed_cold_path();
+    release_all_tls_caches_and_cold_path();
     flush_global_logger();
 }

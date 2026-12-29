@@ -712,7 +712,29 @@ pub(crate) struct PinHostDefaults {
 
 impl PinHostDefaults {
     pub fn load_once() -> Self {
-        let cfg = load_sandbox_config();
+        use std::time::SystemTime;
+        type DefaultsCacheKey = (String, u8, Option<SystemTime>, u64);
+        static CACHE: OnceLock<Mutex<Option<(DefaultsCacheKey, PinHostDefaults)>>> =
+            OnceLock::new();
+
+        let ns = t3k_isolation::RuntimeNamespace::from_env();
+        let app_dir = t3k_system::resolve_app_data_directory(&ns).path;
+        let cfg_path = app_dir.join("config.json");
+        let meta = std::fs::metadata(&cfg_path).ok();
+        let mtime = meta.as_ref().and_then(|m| m.modified().ok());
+        let len = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+        let lang_code = OverlayI18n::global().current_language() as u8;
+        let key: DefaultsCacheKey = (ns.prefix.clone(), lang_code, mtime, len);
+
+        let cache = CACHE.get_or_init(|| Mutex::new(None));
+        if let Ok(guard) = cache.lock()
+            && let Some((cached_key, cached_val)) = guard.as_ref()
+            && *cached_key == key
+        {
+            return cached_val.clone();
+        }
+
+        let cfg = crate::native_win::load_sandbox_config_from_dir(&app_dir);
         let dbl_raw = cfg
             .get("capture")
             .and_then(|c| c.get("pinDoubleClickAction"))
@@ -760,7 +782,7 @@ impl PinHostDefaults {
             tr_raw.to_string()
         };
         let i18n = OverlayI18n::global();
-        Self {
+        let parsed = Self {
             double_click_action: PinDoubleClickAction::parse(dbl_raw),
             middle_click_action: PinMiddleClickAction::parse(mid_raw),
             fold_thumb_mode: PinFoldThumbnailMode::parse(fold_raw),
@@ -778,7 +800,11 @@ impl PinHostDefaults {
                 i18n.tr("原位翻译", "Translate"),
                 i18n.tr("关闭贴图 (Esc)", "Close Pin (Esc)"),
             ],
+        };
+        if let Ok(mut guard) = cache.lock() {
+            *guard = Some((key, parsed.clone()));
         }
+        parsed
     }
 }
 

@@ -290,6 +290,12 @@ fn non_beauty_export_applies_rounded_corners_alpha_and_partial_dirty_plan() {
         hovered_handle: t3k_capture_grab::HitArea::None,
         hovered_corner: None,
         hovered_toolbar_cmd: None,
+        hovered_toolbar_custom_id: None,
+        hovered_grip: false,
+        hovered_size_hud: false,
+        hovered_qr_chip: false,
+        hovered_record_dock: false,
+        tooltip_visible: false,
         popup_open: false,
         first_run_hovered: t3k_graphics::first_run_guide::FirstRunGuideHit::None,
         hovered_snap_rect: None,
@@ -523,4 +529,257 @@ fn opaque_freeze_alpha_policy_and_toolbar_layout_dirty_cache_work() {
     assert_eq!(toolbar_layout_solve_count(), c0 + 2);
 
     clear_toolbar_layout_cache();
+}
+
+#[test]
+fn tooltip_hover_snap_and_render_timer_gate_never_suppress_toolbar_tooltips() {
+    use self::hover_menu::HoverMenuDecision;
+    use self::toolbar_layout::{ToolbarButtonItem, ToolbarCommand};
+    use self::wndproc::{MouseMoveVisualSnap, should_skip_idle_selected_mousemove_redraw};
+
+    // 1) 从选区空白移入工具栏按钮时，prev_pt 与 curr_pt 采样出的悬停快照绝不相等 -> 必重绘渲染 Tooltip
+    let mut ov = CaptureOverlayMultiMonitor {
+        active: true,
+        virtual_bounds: RectI::new(0, 0, 1920, 1080),
+        ..Default::default()
+    };
+    set_selection_rect(&mut ov, RectI::new(220, 140, 780, 480));
+    ov.scene.primary_toolbar_rect = RectF::new(220.0, 490.0, 920.0, 540.0);
+
+    let mut st = CaptureInteractionState::default();
+    st.last_toolbar_layout.primary_rect = ov.scene.primary_toolbar_rect;
+    st.last_toolbar_layout.grip_rect = RectF::new(228.0, 494.0, 244.0, 536.0);
+    st.last_toolbar_layout.primary_buttons.push(ToolbarButtonItem {
+        command: ToolbarCommand::SelectTool(MarkupTool::Rectangle),
+        rect: RectF::new(250.0, 494.0, 290.0, 536.0),
+        label: String::new(),
+        tooltip: "矩形 (R)".to_string(),
+        is_active: false,
+        is_secondary: false,
+        is_disabled: false,
+        separator_before: false,
+        custom_id: "rect",
+        icon: None,
+        swatch_color: None,
+        swatch_disabled: false,
+        is_confirm: false,
+        is_danger: false,
+        in_segmented_group: false,
+        is_palette_indicator: false,
+    });
+
+    let blank_snap = MouseMoveVisualSnap {
+        has_selection: true,
+        dragging_any: false,
+        hovered_handle: t3k_capture_grab::HitArea::None,
+        hovered_corner: None,
+        hovered_toolbar_cmd: None,
+        hovered_toolbar_custom_id: None,
+        hovered_grip: false,
+        hovered_size_hud: false,
+        hovered_qr_chip: false,
+        hovered_record_dock: false,
+        tooltip_visible: false,
+        popup_open: false,
+        first_run_hovered: t3k_graphics::first_run_guide::FirstRunGuideHit::None,
+        hovered_snap_rect: None,
+        text_replace_hovered: None,
+        needs_cursor_overlay: false,
+    };
+    let mut hover_rect = blank_snap;
+    hover_rect.hovered_toolbar_cmd = Some(ToolbarCommand::SelectTool(MarkupTool::Rectangle));
+    hover_rect.hovered_toolbar_custom_id = Some("rect");
+    assert!(
+        !should_skip_idle_selected_mousemove_redraw(&blank_snap, &hover_rect, &HoverMenuDecision::NoChange),
+        "鼠标滑入工具栏 rect 按钮必须触发重绘显示高亮与 Tooltip"
+    );
+
+    let mut hover_grip = blank_snap;
+    hover_grip.hovered_grip = true;
+    assert!(
+        !should_skip_idle_selected_mousemove_redraw(&blank_snap, &hover_grip, &HoverMenuDecision::NoChange),
+        "鼠标滑入工具栏握把必须触发重绘显示握把 Tooltip"
+    );
+
+    // 2) 光标停在主工具栏且 Tooltip 尚未绘制时，should_run_render_timer 必须为 true；绘制完成写入 last_tooltip_rect 后归零功耗
+    ov.cursor_pos = (270, 515);
+    ov.scene.active_popups.last_tooltip_rect = None;
+    assert!(
+        should_run_render_timer(&ov, 20_000),
+        "悬停工具栏且 Tooltip 尚未同步时渲染定时器必须保持活跃"
+    );
+    ov.scene.active_popups.last_tooltip_rect = Some(RectF::new(240.0, 546.0, 320.0, 574.0));
+    assert!(
+        !should_run_render_timer(&ov, 20_000),
+        "Tooltip 已渲染且无其他动画时必须停表归零功耗"
+    );
+}
+
+#[test]
+fn inline_text_typing_commit_right_click_and_circle_number_cursor_regression() {
+    use self::cursor_policy::{CaptureCursorKind, resolve_capture_cursor_kind};
+    use self::input_handler::{
+        RightClickOutcome, handle_left_button_down, handle_right_button_up,
+    };
+    use self::text_ime::compute_ime_composition_client_point;
+    use t3k_capture_markup::{MarkupElement, PointI};
+
+    let mut ov = CaptureOverlayMultiMonitor {
+        active: true,
+        virtual_bounds: RectI::new(0, 0, 1920, 1080),
+        ..Default::default()
+    };
+    ov.scene.dpi_scale = 1.5;
+    ov.monitor_works = vec![t3k_graphics::MonitorWorkArea {
+        bounds: RectF::new(0.0, 0.0, 1920.0, 1080.0),
+        dpi_scale: 1.5,
+    }];
+    let sel = RectI::new(220, 140, 780, 480);
+    set_selection_rect(&mut ov, sel);
+
+    // 放置一个 150% DPI 圆形序号 1 在 (640, 380)
+    let mut num_el = MarkupElement::new(0, MarkupTool::Number);
+    num_el.start_pt = PointI::new(640, 380);
+    num_el.dpi_scale = 1.5;
+    num_el.number_size_scale = 1.5;
+    let _num_id = ov.push_annotation(num_el);
+
+    // 1) 激活文字工具并点击 (340, 400) 建空文本框 -> 刚落点 (340, 400) 光标应为 IBeam 而非 SizeNwSe
+    let mut st = CaptureInteractionState::default();
+    ov.select_markup_tool(MarkupTool::Text);
+    let _ = handle_left_button_down(&mut ov, &mut st, (340, 400));
+    assert!(ov.inline_text_edit.is_some());
+    assert!(is_text_input_active(&ov));
+    assert_eq!(
+        resolve_capture_cursor_kind(&ov, &st, (340, 400)),
+        CaptureCursorKind::IBeam,
+        "新建空文本框瞬间在起点 (340, 400) 应保持 IBeam 而非误变 SizeNwSe"
+    );
+    // 锁内纯算 IME 候选框客户区坐标不依赖任何 Win32 调用
+    let ime_pt = compute_ime_composition_client_point(&ov).expect("ime caret pos");
+    assert!(ime_pt.0 >= 340 && ime_pt.1 > 400);
+
+    // 2) 模拟 TypeUnicodeString("Tools3000") 经 VK_PACKET -> WM_CHAR 逐字上屏
+    for ch in "Tools3000".chars() {
+        assert!(
+            dispatch_capture_char_for_state(&mut ov, ch as u32),
+            "char '{ch}' must be consumed by active inline text editor"
+        );
+    }
+    let text_eid = ov.inline_text_edit.as_ref().unwrap().element_id;
+    let typed = ov
+        .document
+        .elements()
+        .iter()
+        .find(|e| e.id == text_eid)
+        .unwrap()
+        .text
+        .clone();
+    assert_eq!(typed, "Tools3000");
+
+    // 3) 点击选区空白处 (720, 430) 优雅提交文本框，保留 "Tools3000"
+    let _ = handle_left_button_down(&mut ov, &mut st, (720, 430));
+    assert!(ov.inline_text_edit.is_none());
+    assert_eq!(ov.selected_element_id, Some(text_eid));
+    assert_eq!(
+        ov.document.elements().iter().find(|e| e.id == text_eid).unwrap().text,
+        "Tools3000"
+    );
+
+    // 4) 第 1 次右键取消图元选中，第 2 次右键退出文字工具；在 (680, 420) 未选中圆形序号外接空角处应为 SizeAll 而非 SizeNwSe
+    assert_eq!(handle_right_button_up(&mut ov, &mut st, (680, 420)), RightClickOutcome::Redraw);
+    assert!(ov.selected_element_id.is_none());
+    assert_eq!(ov.active_tool, Some(MarkupTool::Text));
+
+    assert_eq!(handle_right_button_up(&mut ov, &mut st, (680, 420)), RightClickOutcome::Redraw);
+    assert!(ov.active_tool.is_none());
+    assert_eq!(
+        resolve_capture_cursor_kind(&ov, &st, (680, 420)),
+        CaptureCursorKind::SizeAll,
+        "两层右键退出工具后，选区内部 (680, 420) 未选中圆序号外角不得误报 IDC_SIZENWSE"
+    );
+}
+
+#[test]
+fn synthetic_postmessage_drag_ignores_spurious_zero_wparam_mousemove_and_preserves_520x340_selection() {
+    use self::input_handler::{
+        handle_left_button_down, handle_left_button_up, handle_mouse_move_with_buttons,
+    };
+
+    let mut ov = CaptureOverlayMultiMonitor {
+        active: true,
+        virtual_bounds: RectI::new(0, 0, 1920, 1080),
+        ..Default::default()
+    };
+    let mut st = CaptureInteractionState::default();
+
+    // 模拟 test_scroll_capture_all_modes_e2e.ps1 通过 PostMessageW 合成 520x340 拖拽 (220,130)->(740,470)
+    let _ = handle_left_button_down(&mut ov, &mut st, (220, 130));
+    assert!(st.dragging_select);
+    st.synthetic_postmessage_drag = true;
+
+    // 拖拽途中穿插硬件物理指针 (0, 331) 处的杂散 WM_MOUSEMOVE(wParam=0)：绝不可误判丢松手自愈截断选区为 220x201！
+    let (_, self_healed) = handle_mouse_move_with_buttons(&mut ov, &mut st, (0, 331), false);
+    assert!(!self_healed, "合成 PostMessageW 拖拽必须忽略杂散 wParam=0 WM_MOUSEMOVE");
+    assert!(st.dragging_select);
+
+    // 继续合成带 MK_LBUTTON 的移动直到终点 (740, 470) 并松手
+    for step in 1..=10 {
+        let x = 220 + (520 * step) / 10;
+        let y = 130 + (340 * step) / 10;
+        let (_, healed) = handle_mouse_move_with_buttons(&mut ov, &mut st, (x, y), true);
+        assert!(!healed);
+    }
+    let _ = handle_left_button_up(&mut ov, &mut st, (740, 470));
+    let sel = current_selection_rect(&ov).expect("520x340 selection committed");
+    assert_eq!((sel.width(), sel.height()), (520, 340));
+    assert!(!st.synthetic_postmessage_drag);
+
+    // 对照验证：真实物理拖拽（synthetic_postmessage_drag == false）丢 WM_LBUTTONUP 时仍正常自愈收口
+    let mut ov2 = CaptureOverlayMultiMonitor {
+        active: true,
+        virtual_bounds: RectI::new(0, 0, 1920, 1080),
+        ..Default::default()
+    };
+    let mut st2 = CaptureInteractionState::default();
+    let _ = handle_left_button_down(&mut ov2, &mut st2, (100, 100));
+    assert!(!st2.synthetic_postmessage_drag);
+    let (_, healed_phys) = handle_mouse_move_with_buttons(&mut ov2, &mut st2, (420, 340), false);
+    assert!(healed_phys, "真实物理拖拽漏松手仍必须自动自愈收口");
+    assert!(!st2.dragging_select);
+    let sel2 = current_selection_rect(&ov2).expect("self-healed selection");
+    assert_eq!((sel2.width(), sel2.height()), (320, 240));
+}
+
+#[test]
+fn modeless_pin_edit_uses_layered_presenter_and_lock_free_region_plan() {
+    use self::wndproc::{ModelessRegionPlan, plan_modeless_window_region};
+    use crate::capture::capture_overlay::ModelessEditTarget;
+
+    let mut ov = CaptureOverlayMultiMonitor {
+        virtual_bounds: RectI::new(0, 0, 1920, 1080),
+        ..Default::default()
+    };
+    let img = ImageBuf::filled_bgra(200, 150, PixelFormat::Bgra8Straight, [20, 140, 220, 255]).unwrap();
+    ov.begin_modeless_edit_with_elements(
+        ModelessEditTarget::Pin(42),
+        RectI::new(300, 200, 500, 350),
+        img,
+        Vec::new(),
+        false,
+    );
+    assert_eq!(
+        ov.presenter_kind,
+        SurfacePresenterKind::LayeredFallback,
+        "非模态编辑窗口必须声明 LayeredFallback 与实际 LayeredPresenter 保持一致"
+    );
+
+    let st = CaptureInteractionState::default();
+    let plan = plan_modeless_window_region(&ov, &st, RectF::new(300.0, 170.0, 420.0, 196.0));
+    match plan {
+        ModelessRegionPlan::Rects(rects) => {
+            assert!(!rects.is_empty(), "静止非模态态必须生成有效复合交互 HRGN 矩形集");
+        }
+        other => panic!("expected ModelessRegionPlan::Rects, got {other:?}"),
+    }
 }

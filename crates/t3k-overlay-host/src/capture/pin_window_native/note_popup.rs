@@ -403,13 +403,16 @@ pub(crate) fn sync_pin_note_caption_window_fast_batch_ctx(
     let rect = compute_note_caption_placement(inst.rect, work, None, cap_w, cap_h, 6);
     inst.note_caption.rect = rect;
 
+    // 建窗阶段窗体尚未 UpdateLayeredWindow/ShowWindow（完全不可见），跳过同步 DWM SetWindowDisplayAffinity 跨进程往返；
+    // 紧随投递的 WM_APP_DEFERRED_CAPTION_D2D -> sync_pin_note_caption_window_ex 将在首次上屏前自动补齐 WDA_EXCLUDEFROMCAPTURE。
     let hwnd = ctx.ensure_window(
         1,
         &mut inst.note_caption.hwnd_raw,
         rect,
         false,
-        true,
+        false,
         inst.pin_id,
+        inst.hwnd_raw,
     )?;
 
     unsafe {

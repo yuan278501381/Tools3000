@@ -986,22 +986,14 @@ pub fn cancel_modeless_pin_edit(pin_id: u64) {
 }
 
 pub fn handle_pin_edit_shortcut(pin_id: u64) {
-    let Some(payload) = prepare_pin_reedit_payload(pin_id) else {
-        return;
-    };
-    // 兼容桥接当前 live_window 入口：使用 1:1 真实尺寸 base_canvas_rect + 未烘焙滤镜/译图的合成图，
-    // 待 1B wire-capture-core 改接 prepare_pin_reedit_payload + apply_edited_markup 后即可启用完整矢量再编辑。
-    let bridge_img = if payload.markup_elements.is_empty() {
-        payload.clean_base_image
-    } else {
-        MarkupRasterizer::composite(&payload.clean_base_image, &payload.markup_elements)
-            .unwrap_or(payload.clean_base_image)
-    };
-    let _ = crate::capture::live_window::begin_modeless_pin_edit_live(
-        pin_id,
-        payload.base_canvas_rect,
-        bridge_img,
-    );
+    // 单次调用 begin_modeless_pin_edit_from_pin_id（内部统一走一次 prepare_pin_reedit_payload），
+    // 消除重复隐藏/二次 prepare 漏洞；若启动非模态编辑失败，立即回滚恢复原贴图绝不吞错卡死！
+    if let Err(err) =
+        crate::capture::live_window::begin_modeless_pin_edit_from_pin_id(pin_id, None, None)
+    {
+        t3k_logging::t3k_warn!("handle_pin_edit_shortcut(pin={pin_id}) failed: {err}");
+        cancel_modeless_pin_edit(pin_id);
+    }
 }
 
 /// 完成非模态二次标注兼容桥接入口：

@@ -546,12 +546,9 @@ impl CaptureOverlayMultiMonitor {
         existing_elements: Vec<MarkupElement>,
         use_long_canvas: bool,
     ) {
-        let dcomp_ok = DCompPresenter::should_prefer_dcomp();
-        self.presenter_kind = if dcomp_ok {
-            SurfacePresenterKind::DirectComposition
-        } else {
-            SurfacePresenterKind::LayeredFallback
-        };
+        // 非模态编辑窗口统一创建为 WS_EX_LAYERED + LayeredPresenter（配合复合 SetWindowRgn 透明穿透），
+        // 必须与实际 CAPTURE_PRESENTER 严格对齐为 LayeredFallback，杜绝 DComp/Layered 失配。
+        self.presenter_kind = SurfacePresenterKind::LayeredFallback;
         let pin_id = target.pin_id().unwrap_or(0);
         // [R-5] 必须先按真实虚拟桌面边界（含负坐标左/上副屏）初始化 selector，
         // 严禁沿用默认 (0,0,1920,1080) 导致负坐标副屏选区被截断或归零！

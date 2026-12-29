@@ -1668,7 +1668,8 @@ pub fn draw_active_inline_text_editor_d2d(
     let eff_dpi = elem.dpi_scale.clamp(1.0, 4.0);
     let font_sz = (elem.font_size * eff_dpi).max(12.0);
     let bbox = element_selection_box(elem);
-    let max_w = if elem.text_max_width > 12.0 { elem.text_max_width * eff_dpi } else { (bbox.width().max(160) as f32).max(240.0) };
+    // elem.text_max_width 已为物理像素坐标（由 sync_text_element_bounds 依选区右界计算），严禁再次乘以 eff_dpi。
+    let max_w = if elem.text_max_width > 12.0 { elem.text_max_width } else { (bbox.width().max(160) as f32).max(240.0) };
     let max_h = (bbox.height().max(32) as f32).max(font_sz * 1.4) * 4.0;
     let i18n = OverlayI18n::global();
     let fam = if elem.font_family.trim().is_empty() { i18n.preferred_font_family() } else { elem.font_family.as_str() };

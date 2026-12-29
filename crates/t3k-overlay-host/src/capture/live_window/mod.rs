@@ -125,7 +125,9 @@ use self::toolbar_layout::{
 #[allow(unused_imports)]
 use self::toolbar_layout::draw_dual_toolbar_ex_d2d as _;
 use self::toolbar_render::draw_dual_toolbar_full_d2d;
-use self::wndproc::{capture_overlay_wnd_proc, sync_modeless_window_region};
+use self::wndproc::{
+    apply_modeless_window_region, capture_overlay_wnd_proc, plan_modeless_window_region,
+};
 
 pub const CLASS_CAPTURE_OVERLAY: &str = "Tools3000_CaptureOverlay";
 #[allow(dead_code)]
@@ -143,6 +145,8 @@ pub(super) const FOCUS_RECLAIM_INTERVAL_MS: u32 = 20;
 pub(super) const FOCUS_RECLAIM_MAX_ATTEMPTS: u32 = 4;
 
 pub(super) static CAPTURE_HWND: AtomicIsize = AtomicIsize::new(0);
+/// Lock-free 覆盖层活跃镜像：用于 WndProc 同线程重入（如 Win32 `ImmSetCompositionWindow` / `SetWindowRgn` 同步派发消息）时避免 `Mutex::lock()` 自死锁。
+pub(super) static CAPTURE_OVERLAY_ACTIVE: AtomicBool = AtomicBool::new(false);
 static CAPTURE_EX_NOREDIR: AtomicBool = AtomicBool::new(false);
 pub(super) static RECORDING_MODE_FLAG: AtomicBool = AtomicBool::new(false);
 pub(super) static MODELESS_PIN_ID: AtomicU64 = AtomicU64::new(0);
@@ -203,9 +207,9 @@ pub(super) fn is_text_input_active(ov: &CaptureOverlayMultiMonitor) -> bool {
 
 pub(super) fn current_allow_text_input() -> bool {
     CaptureOverlayMultiMonitor::global()
-        .lock()
-        .ok()
-        .is_some_and(|g| is_text_input_active(&g))
+        .try_lock()
+        .map(|g| is_text_input_active(&g))
+        .unwrap_or_else(|_| IME_SYNC_STATE.load(Ordering::Acquire) == 1)
 }
 
 /// 三层 IME 防线第 1 层：非文本编辑态解绑窗口 IME 上下文，进入编辑态恢复 `IACE_DEFAULT`。
@@ -232,6 +236,7 @@ pub(super) fn sync_capture_ime_state(hwnd: HWND, allow_text_input: bool, force: 
 }
 
 /// 纯函数：判定当前会话是否需要维持 16ms `RENDER_TIMER_ID`（[1.3] / #110 全部空闲立刻停表归零功耗）。
+/// 包含悬停按钮等待渲染微晶 Tooltip / HoverMenu 倒计时态，确保悬停 Tooltip 准时显现且无多余空转。
 pub fn should_run_render_timer(ov: &CaptureOverlayMultiMonitor, now_ms: u64) -> bool {
     if !ov.active {
         return false;
@@ -244,7 +249,23 @@ pub fn should_run_render_timer(ov: &CaptureOverlayMultiMonitor, now_ms: u64) -> 
     let badge_active = !ov.hierarchy_badge_text.is_empty()
         && (ov.hierarchy_badge_until_ms == 0 || now_ms <= ov.hierarchy_badge_until_ms + 360);
     let text_cursor_active = is_text_input_active(ov);
-    toast_active || badge_active || ov.spring_animator.active || text_cursor_active
+    let hover_menu_pending = ov.hover_menu.pending_open || ov.hover_menu.pending_close;
+    let cursor_f = t3k_graphics::PointF::new(ov.cursor_pos.0 as f32, ov.cursor_pos.1 as f32);
+    let cursor_on_toolbar = (ov.scene.primary_toolbar_rect.is_valid()
+        && ov.scene.primary_toolbar_rect.contains_point(cursor_f))
+        || (ov.scene.secondary_toolbar_rect.is_valid()
+            && ov.scene.secondary_toolbar_rect.contains_point(cursor_f));
+    let tooltip_pending = !ov.active_popup.is_open()
+        && !ov.scene.dragging
+        && !ov.is_adjusting_selection
+        && cursor_on_toolbar
+        && ov.scene.active_popups.last_tooltip_rect.is_none();
+    toast_active
+        || badge_active
+        || ov.spring_animator.active
+        || text_cursor_active
+        || hover_menu_pending
+        || tooltip_pending
 }
 
 /// 按需启停 16ms `RENDER_TIMER_ID`。
@@ -466,9 +487,9 @@ pub(super) fn flush_pending_capture_render() {
 #[inline]
 pub(super) fn is_capture_overlay_active() -> bool {
     CaptureOverlayMultiMonitor::global()
-        .lock()
-        .ok()
-        .is_some_and(|g| g.active)
+        .try_lock()
+        .map(|g| g.active)
+        .unwrap_or_else(|_| CAPTURE_OVERLAY_ACTIVE.load(Ordering::Acquire))
 }
 
 #[inline]
@@ -906,6 +927,7 @@ pub fn show_capture_overlay_live_for_role(is_recording: bool, is_ocr: bool) -> R
             }
         }
     }
+    CAPTURE_OVERLAY_ACTIVE.store(true, Ordering::Release);
 
     INTERACTION_STATE.with(|s| {
         *s.borrow_mut() = CaptureInteractionState::default();
@@ -998,6 +1020,7 @@ pub fn close_capture_overlay_with_reason(reason: &str) {
             (fg, was_modal)
         })
         .unwrap_or((0, false));
+    CAPTURE_OVERLAY_ACTIVE.store(false, Ordering::Release);
 
     if let Ok(mut sp) = crate::overlays::spotlight_zoom::global_spotlight_overlay().try_lock() {
         sp.sync_capture_modal_visible(false);
@@ -1487,12 +1510,6 @@ pub(super) fn render_capture_overlay_frame_with_dirty(dirty_screen_rect: Option<
         )
     };
 
-    let allow_text = inline_edit.is_some()
-        || text_replace_session
-            .as_ref()
-            .is_some_and(|s| s.active_index.is_some());
-    sync_capture_ime_state(HWND(cap_raw as *mut _), allow_text, false);
-
     // [1.4] 仅 Selecting 态（含初次拉框与录屏预选态，绝不包含选定态拖移/调手柄！）显示取色放大镜
     let show_loupe = !modeless && !is_adjusting_sel && (sel.is_none() || dragging_select_initial);
     // [1.4] / [1.8] 在绘制 SizeHUD 前先精确预计算当帧 Loupe 矩形（零一帧滞后碰撞！）
@@ -1523,6 +1540,7 @@ pub(super) fn render_capture_overlay_frame_with_dirty(dirty_screen_rect: Option<
         qr_active_idx,
         record_scope_idx,
         multi_monitor,
+        allow_text,
     ) = CaptureOverlayMultiMonitor::global()
         .lock()
         .ok()
@@ -1538,9 +1556,11 @@ pub(super) fn render_capture_overlay_frame_with_dirty(dirty_screen_rect: Option<
                 g.qr_chip_active_idx,
                 g.record_scope_idx,
                 g.monitor_works.len() > 1,
+                is_text_input_active(&g),
             )
         })
         .unwrap_or_default();
+    sync_capture_ime_state(HWND(cap_raw as *mut _), allow_text, false);
 
     let (
         resizing_sel,
@@ -2000,12 +2020,15 @@ pub(super) fn render_capture_overlay_frame_with_dirty(dirty_screen_rect: Option<
     });
     LAST_PRESENT_MS.with(|c| c.set(now_epoch_ms()));
 
+    let mut effective_hwnd = HWND(cap_raw as *mut _);
     if need_recreate_layered
         && let Ok(hinst) = ensure_capture_class_registered()
         && let Ok(new_hwnd) = create_or_recreate_capture_hwnd(hinst, bounds, false)
     {
+        effective_hwnd = new_hwnd;
         if let Ok(mut guard) = CaptureOverlayMultiMonitor::global().lock() {
             guard.hwnd_raw = new_hwnd.0 as usize;
+            guard.presenter_kind = SurfacePresenterKind::LayeredFallback;
         }
         CAPTURE_PRESENTER.with(|cell| {
             let mut slot = cell.borrow_mut();
@@ -2017,11 +2040,22 @@ pub(super) fn render_capture_overlay_frame_with_dirty(dirty_screen_rect: Option<
             });
             *slot = Some(UnifiedSurfacePresenter::Layered(layered));
         });
+        mark_window_visible(
+            "capture_overlay",
+            new_hwnd,
+            bounds.width(),
+            bounds.height(),
+            0,
+            now_epoch_ms(),
+        );
         unsafe {
             let _ = ShowWindow(new_hwnd, SW_SHOW);
         }
+        let _ = crate::native_win::claim_modal_overlay_foreground(new_hwnd);
+        sync_capture_ime_state(new_hwnd, allow_text, true);
     }
 
+    let mut region_plan = wndproc::ModelessRegionPlan::Skip;
     if let Ok(mut guard) = CaptureOverlayMultiMonitor::global().lock() {
         guard.scene.size_hud_rect = out_size_hud.outer_rect;
         guard.scene.loupe_hud_rect = out_loupe_rc;
@@ -2047,10 +2081,13 @@ pub(super) fn render_capture_overlay_frame_with_dirty(dirty_screen_rect: Option<
             st.last_qr_chip = out_transient.qr_chip;
             st.last_record_mode_dock = out_transient.record_dock;
             st.last_toolbar_layout = toolbar_layout;
-            sync_modeless_window_region(HWND(cap_raw as *mut _), &guard, &st, out_size_hud.outer_rect);
+            region_plan = plan_modeless_window_region(&guard, &st, out_size_hud.outer_rect);
         });
     }
-    sync_render_timer(HWND(cap_raw as *mut _));
+    // 严格在释放全局锁与 INTERACTION_STATE 借用后再调用 Win32 SetWindowRgn，
+    // 彻底杜绝 SetWindowRgn 同步派发 WM_WINDOWPOSCHANGING/WM_NCCALCSIZE 重入导致同线程死锁！
+    apply_modeless_window_region(effective_hwnd, region_plan);
+    sync_render_timer(effective_hwnd);
 }
 
 pub(crate) fn extract_selected_capture_image_from_state(

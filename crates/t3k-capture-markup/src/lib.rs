@@ -140,8 +140,9 @@ pub use sidecar::{
 };
 #[cfg(feature = "windows-pal")]
 pub use text_raster::{
-    TextLayoutMetrics, TextRasterStyle, draw_centered_text_onto_canvas, draw_text_onto_canvas,
-    measure_char_advances, measure_text_layout, rasterize_text_alpha_tile,
+    TextLayoutMetrics, TextRasterStyle, clear_text_raster_tls_cache,
+    draw_centered_text_onto_canvas, draw_text_onto_canvas, measure_char_advances,
+    measure_text_layout, rasterize_text_alpha_tile,
 };
 #[cfg(feature = "windows-pal")]
 pub use text_replace::{

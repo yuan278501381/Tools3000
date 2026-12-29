@@ -7,6 +7,17 @@
 //! - 采用 `D2D1_RENDER_TARGET_TYPE_SOFTWARE` + 32-bit DIB Section，零 GPU/驱动依赖，单测/无头环境 100% 稳定。
 
 use std::cell::RefCell;
+use std::mem::ManuallyDrop;
+
+#[link(name = "ntdll")]
+unsafe extern "system" {
+    fn RtlDllShutdownInProgress() -> u8;
+}
+
+#[inline]
+fn is_process_shutting_down() -> bool {
+    unsafe { RtlDllShutdownInProgress() != 0 }
+}
 
 use t3k_graphics::{ImageBuf, PixelFormat, unpremultiply_bgra_pixel};
 use windows::Foundation::Numerics::{Matrix3x2, Vector2};
@@ -84,53 +95,103 @@ pub struct TextLayoutMetrics {
     pub line_count: u32,
 }
 
+/// 仅缓存轻量的 `IDWriteFactory` 用于文本测量与排版；
+/// `ID2D1Factory` / `ID2D1DCRenderTarget` 绝不常驻 TLS，改由光栅化栈上 RAII 严格逆序即用即释。
+/// 进程进入 `LdrShutdownProcess` 卸载阶段时经 `RtlDllShutdownInProgress()` 自动跳过危险 COM `Release()`，
+/// 彻底根治未显式清理调用方在进程退出期触发 `STATUS_INVALID_PARAMETER (0xC000000D)` 的崩溃。
 struct ThreadDWriteContext {
-    d2d_factory: ID2D1Factory,
-    dwrite_factory: IDWriteFactory,
-    dc_rt: ID2D1DCRenderTarget,
+    dwrite_factory: ManuallyDrop<IDWriteFactory>,
+}
+
+impl Drop for ThreadDWriteContext {
+    fn drop(&mut self) {
+        if !is_process_shutting_down() {
+            unsafe {
+                ManuallyDrop::drop(&mut self.dwrite_factory);
+            }
+        }
+    }
+}
+
+/// 栈上按需软件 Direct2D 目标守卫：严格先释放子对象 `dc_rt`，再释放父工厂 `d2d_factory`。
+struct ScopedSoftwareD2dTarget {
+    dc_rt: ManuallyDrop<ID2D1DCRenderTarget>,
+    d2d_factory: ManuallyDrop<ID2D1Factory>,
+}
+
+impl ScopedSoftwareD2dTarget {
+    fn create() -> Option<Self> {
+        unsafe {
+            let d2d_factory: ID2D1Factory = D2D1CreateFactory(
+                D2D1_FACTORY_TYPE_SINGLE_THREADED,
+                Some(&D2D1_FACTORY_OPTIONS::default()),
+            )
+            .ok()?;
+            let props = D2D1_RENDER_TARGET_PROPERTIES {
+                r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                },
+                dpiX: 96.0,
+                dpiY: 96.0,
+                usage: D2D1_RENDER_TARGET_USAGE_GDI_COMPATIBLE,
+                minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
+            };
+            let dc_rt = d2d_factory.CreateDCRenderTarget(&props).ok()?;
+            Some(Self {
+                dc_rt: ManuallyDrop::new(dc_rt),
+                d2d_factory: ManuallyDrop::new(d2d_factory),
+            })
+        }
+    }
+}
+
+impl Drop for ScopedSoftwareD2dTarget {
+    fn drop(&mut self) {
+        if !is_process_shutting_down() {
+            unsafe {
+                ManuallyDrop::drop(&mut self.dc_rt);
+                ManuallyDrop::drop(&mut self.d2d_factory);
+            }
+        }
+    }
 }
 
 thread_local! {
     static DWRITE_CTX: RefCell<Option<ThreadDWriteContext>> = const { RefCell::new(None) };
 }
 
-fn with_dwrite_ctx<R>(f: impl FnOnce(&ThreadDWriteContext) -> Option<R>) -> Option<R> {
-    DWRITE_CTX.with(|cell| {
-        if cell.borrow().is_none() {
-            let created = create_dwrite_context();
-            *cell.borrow_mut() = created;
+/// 显式清空当前线程的 DirectWrite TLS 缓存（宿主冷路径与进程正常退出前主动调用）。
+pub fn clear_text_raster_tls_cache() {
+    let _ = DWRITE_CTX.try_with(|cell| {
+        if let Ok(mut slot) = cell.try_borrow_mut() {
+            *slot = None;
         }
-        let guard = cell.borrow();
-        let ctx = guard.as_ref()?;
-        f(ctx)
-    })
+    });
+}
+
+fn with_dwrite_ctx<R>(f: impl FnOnce(&ThreadDWriteContext) -> Option<R>) -> Option<R> {
+    DWRITE_CTX
+        .try_with(|cell| {
+            if cell.borrow().is_none() {
+                let created = create_dwrite_context();
+                *cell.borrow_mut() = created;
+            }
+            let guard = cell.borrow();
+            let ctx = guard.as_ref()?;
+            f(ctx)
+        })
+        .ok()
+        .flatten()
 }
 
 fn create_dwrite_context() -> Option<ThreadDWriteContext> {
     unsafe {
-        let d2d_factory: ID2D1Factory = D2D1CreateFactory(
-            D2D1_FACTORY_TYPE_SINGLE_THREADED,
-            Some(&D2D1_FACTORY_OPTIONS::default()),
-        )
-        .ok()?;
         let dwrite_factory: IDWriteFactory =
             DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).ok()?;
-        let props = D2D1_RENDER_TARGET_PROPERTIES {
-            r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
-            pixelFormat: D2D1_PIXEL_FORMAT {
-                format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-            },
-            dpiX: 96.0,
-            dpiY: 96.0,
-            usage: D2D1_RENDER_TARGET_USAGE_GDI_COMPATIBLE,
-            minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
-        };
-        let dc_rt = d2d_factory.CreateDCRenderTarget(&props).ok()?;
         Some(ThreadDWriteContext {
-            d2d_factory,
-            dwrite_factory,
-            dc_rt,
+            dwrite_factory: ManuallyDrop::new(dwrite_factory),
         })
     }
 }
@@ -301,7 +362,7 @@ pub fn measure_char_advances(chars: &[char], style: &TextRasterStyle) -> Vec<f32
 /// 将 `IDWriteTextLayout` 以纯白抗锯齿 Alpha 蒙版光栅化为单通道 `u8` 数组 (`w * h`)。
 #[allow(clippy::too_many_arguments)]
 fn rasterize_layout_alpha_mask(
-    ctx: &ThreadDWriteContext,
+    _ctx: &ThreadDWriteContext,
     layout: &IDWriteTextLayout,
     width: u32,
     height: u32,
@@ -314,7 +375,7 @@ fn rasterize_layout_alpha_mask(
     if width == 0 || height == 0 || width > 4096 || height > 4096 {
         return None;
     }
-    let _ = &ctx.d2d_factory;
+    let d2d_target = ScopedSoftwareD2dTarget::create()?;
     unsafe {
         let mem_dc = CreateCompatibleDC(None);
         if mem_dc.is_invalid() {
@@ -351,8 +412,9 @@ fn rasterize_layout_alpha_mask(
             bottom: height as i32,
         };
         let mut mask_out = None;
-        if ctx.dc_rt.BindDC(mem_dc, &bind_rc).is_ok() {
-            let rt: ID2D1RenderTarget = ctx.dc_rt.cast().ok()?;
+        if d2d_target.dc_rt.BindDC(mem_dc, &bind_rc).is_ok()
+            && let Ok(rt) = d2d_target.dc_rt.cast::<ID2D1RenderTarget>()
+        {
             let white_c = D2D1_COLOR_F {
                 r: 1.0,
                 g: 1.0,
@@ -424,6 +486,7 @@ fn rasterize_layout_alpha_mask(
         let _ = SelectObject(mem_dc, old_obj);
         let _ = DeleteObject(dib.into());
         let _ = DeleteDC(mem_dc);
+        drop(d2d_target);
         mask_out
     }
 }
@@ -876,4 +939,32 @@ fn _keep_imports_used() {
         D2D_RECT_F::default(),
         unpremultiply_bgra_pixel([0, 0, 0, 0]),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clear_text_raster_tls_cache_is_idempotent_and_rebuilds_cleanly() {
+        let style = TextRasterStyle {
+            font_size: 20.0,
+            ..Default::default()
+        };
+        let (w1, h1, alpha1) =
+            rasterize_text_alpha_tile("Tools3000 清晰渲染", &style, 0.0).expect("first raster");
+        assert!(w1 > 16 && h1 > 12);
+        assert!(alpha1.iter().any(|&a| a > 128), "中文与英文光栅化必须产出有效非零 Alpha");
+
+        // 连续多次显式清空 TLS 缓存必须幂等无崩溃
+        clear_text_raster_tls_cache();
+        clear_text_raster_tls_cache();
+
+        // 清空后再次光栅化可无缝按需重建 IDWriteFactory，且退出测试进程时不显式清理也不应触发 0xC000000D
+        let (w2, h2, alpha2) =
+            rasterize_text_alpha_tile("Tools3000 清晰渲染", &style, 0.0).expect("rebuild raster");
+        assert_eq!((w1, h1), (w2, h2));
+        assert_eq!(alpha1.len(), alpha2.len());
+        assert!(alpha2.iter().any(|&a| a > 128));
+    }
 }

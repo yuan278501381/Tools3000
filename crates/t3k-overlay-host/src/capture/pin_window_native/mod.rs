@@ -83,8 +83,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     IDC_HAND, IDC_SIZEALL, IsWindow, SC_CONTEXTHELP, SC_KEYMENU, SM_REMOTESESSION, SWP_NOACTIVATE,
     SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SetClassLongPtrW, SetForegroundWindow,
     SetTimer, SetWindowDisplayAffinity, SetWindowPos, WDA_EXCLUDEFROMCAPTURE, WM_HELP,
-    WM_SYSCOMMAND, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT, WS_POPUP,
+    WM_SYSCOMMAND, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::{Interface, PCWSTR};
 
@@ -398,6 +397,68 @@ pub(crate) struct PinBatchClassCache {
     title_w: Vec<u16>,
 }
 
+struct CachedPinBatchClasses {
+    hinst_raw: isize,
+    main_cls_w: Vec<u16>,
+    main_title_w: Vec<u16>,
+    note_cls_w: Vec<u16>,
+    note_title_w: Vec<u16>,
+    tr_cls_w: Vec<u16>,
+    tr_title_w: Vec<u16>,
+}
+
+fn cached_pin_batch_classes() -> Result<(PinBatchClassCache, PinBatchClassCache, PinBatchClassCache), String> {
+    static CLASSES: OnceLock<CachedPinBatchClasses> = OnceLock::new();
+    if let Some(c) = CLASSES.get() {
+        let hinst = HINSTANCE(c.hinst_raw as *mut c_void);
+        return Ok((
+            PinBatchClassCache {
+                hinst,
+                cls_w: c.main_cls_w.clone(),
+                title_w: c.main_title_w.clone(),
+            },
+            PinBatchClassCache {
+                hinst,
+                cls_w: c.note_cls_w.clone(),
+                title_w: c.note_title_w.clone(),
+            },
+            PinBatchClassCache {
+                hinst,
+                cls_w: c.tr_cls_w.clone(),
+                title_w: c.tr_title_w.clone(),
+            },
+        ));
+    }
+    let main_cls = PinBatchClassCache::new(
+        CLASS_PIN_WINDOW,
+        "Tools3000 Pin",
+        Some(pin_window_wnd_proc),
+        IDC_SIZEALL,
+    )?;
+    let note_cls = PinBatchClassCache::new(
+        CLASS_PIN_NOTE_CAPTION,
+        "Tools3000 Pin Note Caption",
+        Some(note_and_group::pin_note_caption_wnd_proc_pub),
+        IDC_HAND,
+    )?;
+    let tr_cls = PinBatchClassCache::new(
+        CLASS_PIN_TRANSLATE_BAR,
+        "Tools3000 Pin Translate",
+        Some(translate_bar::pin_translate_bar_wnd_proc_pub),
+        IDC_HAND,
+    )?;
+    let _ = CLASSES.set(CachedPinBatchClasses {
+        hinst_raw: main_cls.hinst.0 as isize,
+        main_cls_w: main_cls.cls_w.clone(),
+        main_title_w: main_cls.title_w.clone(),
+        note_cls_w: note_cls.cls_w.clone(),
+        note_title_w: note_cls.title_w.clone(),
+        tr_cls_w: tr_cls.cls_w.clone(),
+        tr_title_w: tr_cls.title_w.clone(),
+    });
+    Ok((main_cls, note_cls, tr_cls))
+}
+
 impl PinBatchClassCache {
     fn new(
         class_name: &str,
@@ -421,6 +482,7 @@ pub(crate) struct PinBatchRestoreCtx {
     cur_tid: u32,
     wda_exclude_supported: bool,
     dblclks_applied: bool,
+    cached_ui_scale: Option<(RectI, f32)>,
     pub(crate) hwnd_pins: Vec<(isize, u64)>,
 }
 
@@ -428,30 +490,34 @@ impl PinBatchRestoreCtx {
     pub(crate) fn new(expected_pins: usize) -> Result<Self, String> {
         let caps = RuntimeCapabilitiesHub::global().snapshot();
         let is_remote = caps.is_remote_session || unsafe { GetSystemMetrics(SM_REMOTESESSION) != 0 };
+        let (main_cls, note_cls, tr_cls) = cached_pin_batch_classes()?;
         Ok(Self {
-            main_cls: PinBatchClassCache::new(
-                CLASS_PIN_WINDOW,
-                "Tools3000 Pin",
-                Some(pin_window_wnd_proc),
-                IDC_SIZEALL,
-            )?,
-            note_cls: PinBatchClassCache::new(
-                CLASS_PIN_NOTE_CAPTION,
-                "Tools3000 Pin Note Caption",
-                Some(note_and_group::pin_note_caption_wnd_proc_pub),
-                IDC_HAND,
-            )?,
-            tr_cls: PinBatchClassCache::new(
-                CLASS_PIN_TRANSLATE_BAR,
-                "Tools3000 Pin Translate",
-                Some(translate_bar::pin_translate_bar_wnd_proc_pub),
-                IDC_HAND,
-            )?,
+            main_cls,
+            note_cls,
+            tr_cls,
             cur_tid: unsafe { GetCurrentThreadId() },
             wda_exclude_supported: !is_remote && caps.os_build >= 19041,
             dblclks_applied: false,
+            cached_ui_scale: None,
             hwnd_pins: Vec::with_capacity(expected_pins * 3),
         })
+    }
+
+    /// 批量恢复期按监视器工作区缓存有效 UI 缩放，避免同屏 N 张贴图重复查询 DPI 与系统字体缩放。
+    pub(crate) fn resolve_ui_scale_cached(&mut self, pt: (i32, i32), work: Option<RectI>) -> f32 {
+        if let Some((cached_work, scale)) = self.cached_ui_scale
+            && pt.0 >= cached_work.left
+            && pt.0 < cached_work.right
+            && pt.1 >= cached_work.top
+            && pt.1 < cached_work.bottom
+        {
+            return scale;
+        }
+        let scale = compute_effective_ui_scale_for_point(pt).clamp(1.0, 2.5);
+        if let Some(w) = work {
+            self.cached_ui_scale = Some((w, scale));
+        }
+        scale
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -463,14 +529,24 @@ impl PinBatchRestoreCtx {
         click_through: bool,
         exclude_from_capture: bool,
         pin_id: u64,
+        parent_hwnd_raw: usize,
     ) -> Result<HWND, String> {
         let cache = match which {
             0 => &self.main_cls,
             1 => &self.note_cls,
             _ => &self.tr_cls,
         };
-        let mut ex = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_NOACTIVATE;
-        if click_through {
+        let is_deferred_child = which != 0 && parent_hwnd_raw != 0;
+        // 主贴图窗由随后的 UpdateLayeredWindow + SetWindowPos(HWND_TOPMOST) 一次性落位并置顶，
+        // 创建期省去冗余 WS_EX_TOPMOST 与大尺寸重定向位图分配；
+        // 附属延迟渲染窗（备注字幕/翻译条）在首帧异步 D2D 消息到达前先作为主窗不可见 WS_CHILD 轻量占位，
+        // 彻底避免同步热路径中 16 次高昂的顶层 DWM Surface 创建往返。
+        let mut ex = if is_deferred_child {
+            windows::Win32::UI::WindowsAndMessaging::WINDOW_EX_STYLE(0)
+        } else {
+            WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_NOACTIVATE
+        };
+        if !is_deferred_child && click_through {
             ex |= WS_EX_TRANSPARENT;
         }
         let hwnd = if *existing != 0 {
@@ -489,17 +565,29 @@ impl PinBatchRestoreCtx {
         let h = rect.height().max(1);
         let was_created = hwnd.0.is_null();
         let hwnd = if was_created {
+            let (win_style, parent_opt, cx, cy, cw, ch) = if is_deferred_child {
+                (
+                    windows::Win32::UI::WindowsAndMessaging::WS_CHILD,
+                    Some(HWND(parent_hwnd_raw as *mut c_void)),
+                    0,
+                    0,
+                    1,
+                    1,
+                )
+            } else {
+                (WS_POPUP, None, rect.left, rect.top, 1, 1)
+            };
             let created = unsafe {
                 CreateWindowExW(
                     ex,
                     PCWSTR(cache.cls_w.as_ptr()),
                     PCWSTR(cache.title_w.as_ptr()),
-                    WS_POPUP,
-                    rect.left,
-                    rect.top,
-                    w,
-                    h,
-                    None,
+                    win_style,
+                    cx,
+                    cy,
+                    cw,
+                    ch,
+                    parent_opt,
                     None,
                     Some(cache.hinst),
                     Some((pin_id as isize) as *const c_void),
@@ -524,7 +612,7 @@ impl PinBatchRestoreCtx {
             enable_class_dblclks(hwnd);
             self.dblclks_applied = true;
         }
-        if exclude_from_capture && self.wda_exclude_supported {
+        if !is_deferred_child && exclude_from_capture && self.wda_exclude_supported {
             unsafe {
                 let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
             }
@@ -838,6 +926,7 @@ pub(crate) fn sync_pin_main_window_fast_batch_ctx(
         inst.click_through,
         false,
         inst.pin_id,
+        0,
     )?;
     if inst.text_replace_mode {
         sync_pin_ime_state(hwnd, true, false);
@@ -1540,7 +1629,7 @@ mod tests {
         use crate::capture::pin_windows::{
             close_pin_window, create_pin_from_image, toggle_pin_always_on_top, toggle_pin_lock,
         };
-        use windows::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, GetWindowLongW};
+        use windows::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, GetWindowLongW, WS_EX_TOPMOST};
 
         let _ui = crate::native_win::lock_test_ui();
         let img = ImageBuf::new_zeroed(64, 64, PixelFormat::Bgra8Straight).unwrap();
