@@ -29,14 +29,16 @@ use t3k_overlays::{
     ZoomLaserStroke, compute_focus_assist_safe_canvas_rect, compute_zoom_compensated_stroke_width,
     compute_zoom_laser_stroke_opacity, should_exit_passthrough_on_double_escape,
 };
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::DirectWrite::DWRITE_HIT_TEST_METRICS;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE, VK_MENU};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GWL_EXSTYLE, GWLP_HWNDPARENT, GetForegroundWindow, GetWindowLongPtrW, HWND_TOPMOST, IDC_ARROW,
-    IDC_CROSS, IsWindow, IsWindowVisible, KillTimer, SW_HIDE, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED,
+    DefWindowProcW, GWL_EXSTYLE, GWLP_HWNDPARENT, GetForegroundWindow, GetWindowLongPtrW,
+    HTTRANSPARENT, HWND_TOPMOST, IDC_ARROW, IDC_CROSS, IsWindow, IsWindowVisible, KillTimer,
+    MA_NOACTIVATE, SC_CONTEXTHELP, SC_KEYMENU, SW_HIDE, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED,
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow, SetTimer, SetWindowLongPtrW,
-    SetWindowPos, ShowWindow, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT,
+    SetWindowPos, ShowWindow, WM_CLOSE, WM_HELP, WM_MOUSEACTIVATE, WM_NCHITTEST, WM_SYSCOMMAND,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT,
 };
 
 use crate::ipc_client::OverlayIpcClient;
@@ -48,8 +50,9 @@ use crate::native_win::{
 };
 use crate::overlay_i18n::OverlayI18n;
 use crate::overlays::shared_ui::{
-    create_dwrite_layout, overlay_effective_scale, overlay_effective_scale_for_point,
-    overlay_text_format,
+    compute_floating_tooltip_rect, create_dwrite_layout, draw_floating_tooltip_at_rect_d2d,
+    floating_tooltip_shadow_pad_px, measure_floating_tooltip_d2d, overlay_effective_scale,
+    overlay_effective_scale_for_point, overlay_text_format, query_monitor_work_area_for_rect,
 };
 use crate::render::d2d::{SharedGraphics, TextAlign, TextParaAlign, TextWeight};
 use crate::theme_sync::OverlayThemeHub;
@@ -69,11 +72,13 @@ pub use self::render::{
 pub use self::toolbar::{
     AnnotatorToolbarLayout, AnnotatorToolbarRenderState, ToolbarItemKind,
     compute_annotator_toolbar_layout, compute_default_toolbar_position, hit_test_toolbar_item,
-    render_annotator_toolbar_scene_d2d, tool_localized_name,
+    render_annotator_toolbar_scene_d2d, tool_localized_name, toolbar_item_anchor_rect,
+    toolbar_item_tooltip,
 };
 
 pub const CLASS_SCREEN_ANNOTATOR: &str = "Tools3000_ScreenAnnotatorOverlay";
 pub const CLASS_ANNOTATOR_TOOLBAR: &str = "Tools3000_ScreenAnnotatorToolbar";
+pub const CLASS_ANNOTATOR_TOOLBAR_TOOLTIP: &str = "Tools3000_ScreenAnnotatorToolbarTooltip";
 
 const STATUS_TOAST_DURATION_MS: u64 = 2200;
 
@@ -86,6 +91,7 @@ pub struct ScreenAnnotatorHostOverlay {
     pub active_tool: AnnotatorTool,
     pub hwnd_raw: usize,
     pub toolbar_hwnd_raw: usize,
+    pub toolbar_tooltip_hwnd_raw: usize,
 
     pub laser_active: bool,
     pub laser_trails: Vec<ZoomLaserStroke>,
@@ -152,6 +158,7 @@ impl Default for ScreenAnnotatorHostOverlay {
             active_tool: AnnotatorTool::Pen,
             hwnd_raw: 0,
             toolbar_hwnd_raw: 0,
+            toolbar_tooltip_hwnd_raw: 0,
             laser_active: false,
             laser_trails: Vec::new(),
             active_stroke_doc: None,
@@ -325,6 +332,7 @@ impl ScreenAnnotatorHostOverlay {
         } else if self.show_toolbar {
             let _ = self.render_toolbar();
         } else {
+            self.hide_toolbar_hover_tooltip();
             hide_native_window("annotator_toolbar", self.toolbar_hwnd_raw);
         }
     }
@@ -378,6 +386,7 @@ impl ScreenAnnotatorHostOverlay {
             if self.show_toolbar {
                 let _ = self.render_toolbar();
             } else {
+                self.hide_toolbar_hover_tooltip();
                 hide_native_window("annotator_toolbar", self.toolbar_hwnd_raw);
             }
             self.notify_host_state();
@@ -476,6 +485,7 @@ impl ScreenAnnotatorHostOverlay {
             }
             sync_window_ime_enabled(h, false);
         }
+        hide_native_window("annotator_toolbar_tooltip", self.toolbar_tooltip_hwnd_raw);
         hide_native_window("annotator_toolbar", self.toolbar_hwnd_raw);
         hide_native_window("screen_annotator", self.hwnd_raw);
         self.restore_prev_foreground_hwnd();
@@ -1506,8 +1516,127 @@ impl ScreenAnnotatorHostOverlay {
         res
     }
 
+    pub(crate) fn hide_toolbar_hover_tooltip(&self) {
+        if self.toolbar_tooltip_hwnd_raw != 0 {
+            hide_native_window("annotator_toolbar_tooltip", self.toolbar_tooltip_hwnd_raw);
+        }
+    }
+
+    /// 同步屏幕画笔工具栏悬停微晶 Tooltip + 快捷键键帽胶囊（自动上下避让与工作区防裁切，100% 鼠标穿透不抢焦）。
+    fn sync_toolbar_hover_tooltip(&mut self, toolbar_rect: RectI, dpi_scale: f32) {
+        if !self.show_toolbar
+            || self.inner.mode() == AnnotatorMode::Inactive
+            || self.toolbar_dragging
+            || self.toolbar_pressed != ToolbarItemKind::None
+            || self.toolbar_hovered == ToolbarItemKind::None
+            || cfg!(test)
+        {
+            self.hide_toolbar_hover_tooltip();
+            return;
+        }
+        let i18n = OverlayI18n::global();
+        let is_text_mode = self.active_tool == AnnotatorTool::Text || self.is_editing_text;
+        let passthrough = self.effective_mode() == AnnotatorMode::Passthrough;
+        let Some((label, shortcut)) =
+            toolbar_item_tooltip(self.toolbar_hovered, is_text_mode, passthrough, i18n)
+        else {
+            self.hide_toolbar_hover_tooltip();
+            return;
+        };
+        let Some(local_anchor) = toolbar_item_anchor_rect(&self.toolbar_layout, self.toolbar_hovered)
+        else {
+            self.hide_toolbar_hover_tooltip();
+            return;
+        };
+        let s = dpi_scale.clamp(0.75, 4.0);
+        let Some((tip_w, tip_h)) = with_overlay_gfx(|gfx| {
+            measure_floating_tooltip_d2d(gfx, &label, shortcut, s, 11.8, false, 320.0, i18n)
+        })
+        .flatten() else {
+            self.hide_toolbar_hover_tooltip();
+            return;
+        };
+
+        let cap = self.toolbar_layout.capsule_rect;
+        let anchor_screen = RectF::new(
+            toolbar_rect.left as f32 + local_anchor.left,
+            toolbar_rect.top as f32 + cap.top,
+            toolbar_rect.left as f32 + local_anchor.right,
+            toolbar_rect.top as f32 + cap.bottom,
+        );
+        let work = query_monitor_work_area_for_rect(toolbar_rect);
+        let margin = 8.0 * s;
+        let work_bounds = RectF::new(
+            work.left as f32 + margin,
+            work.top as f32 + margin,
+            (work.right as f32 - margin).max(work.left as f32 + margin + tip_w),
+            (work.bottom as f32 - margin).max(work.top as f32 + margin + tip_h),
+        );
+        let tip_screen =
+            compute_floating_tooltip_rect(tip_w, tip_h, anchor_screen, work_bounds, 6.0 * s, false);
+        let sp = floating_tooltip_shadow_pad_px(s);
+        let pop_rect = RectI::from_xywh(
+            (tip_screen.left - sp).floor() as i32,
+            (tip_screen.top - sp).floor() as i32,
+            (tip_w + sp * 2.0).ceil() as i32,
+            (tip_h + sp * 2.0).ceil() as i32,
+        );
+        let Ok(tt_hwnd) = ensure_layered_popup_window(
+            &mut self.toolbar_tooltip_hwnd_raw,
+            CLASS_ANNOTATOR_TOOLBAR_TOOLTIP,
+            "Tools3000 Screen Annotator Tooltip",
+            Some(annotator_toolbar_tooltip_wnd_proc),
+            IDC_ARROW,
+            pop_rect,
+            true,
+            true,
+            false,
+            0,
+        ) else {
+            return;
+        };
+        let snap = OverlayThemeHub::global().snapshot();
+        let bq = crate::native_win::make_backdrop_query(pop_rect, &snap);
+        let _ = present_layered_glass_d2d_window(
+            "annotator_toolbar_tooltip",
+            tt_hwnd,
+            pop_rect,
+            0,
+            252,
+            true,
+            Some(&bq),
+            |gfx, rt, palette, _, _| {
+                let local_tip = RectF::from_xywh(sp, sp, tip_w, tip_h);
+                draw_floating_tooltip_at_rect_d2d(
+                    gfx,
+                    rt,
+                    local_tip,
+                    &label,
+                    shortcut,
+                    s,
+                    11.8,
+                    false,
+                    palette,
+                    OverlayI18n::global(),
+                );
+            },
+        );
+        unsafe {
+            let _ = SetWindowPos(
+                tt_hwnd,
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
+    }
+
     pub fn render_toolbar(&mut self) -> Result<(), String> {
         if !self.show_toolbar || self.inner.mode() == AnnotatorMode::Inactive {
+            self.hide_toolbar_hover_tooltip();
             hide_native_window("annotator_toolbar", self.toolbar_hwnd_raw);
             return Ok(());
         }
@@ -1642,6 +1771,7 @@ impl ScreenAnnotatorHostOverlay {
                 );
             }
         }
+        self.sync_toolbar_hover_tooltip(rect, dpi_scale);
         res
     }
 
@@ -1832,6 +1962,33 @@ static ANNOTATOR_HOST: OnceLock<Mutex<ScreenAnnotatorHostOverlay>> = OnceLock::n
 
 pub fn global_screen_annotator() -> &'static Mutex<ScreenAnnotatorHostOverlay> {
     ANNOTATOR_HOST.get_or_init(|| Mutex::new(ScreenAnnotatorHostOverlay::default()))
+}
+
+unsafe extern "system" fn annotator_toolbar_tooltip_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
+        WM_SYSCOMMAND => {
+            let cmd = (wparam.0 as u32) & 0xFFF0;
+            if cmd == SC_KEYMENU || cmd == SC_CONTEXTHELP {
+                return LRESULT(0);
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        WM_HELP => LRESULT(1),
+        WM_CLOSE => {
+            unsafe {
+                let _ = ShowWindow(hwnd, SW_HIDE);
+            }
+            LRESULT(0)
+        }
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
 }
 
 /// 离屏渲染辅助：供单元测试直接生成场景验证（不创建 Win32 HWND）。

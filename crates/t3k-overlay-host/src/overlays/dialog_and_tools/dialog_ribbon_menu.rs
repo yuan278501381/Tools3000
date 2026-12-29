@@ -133,6 +133,7 @@ pub(crate) fn apply_native_menu_theme(is_dark: bool) {
 }
 
 /// 为原生 `TOOLTIPS_CLASSW` 窗口同步 `DarkMode_Explorer` / `Explorer` 视觉主题。
+#[allow(dead_code)]
 pub(crate) fn apply_tooltip_window_theme(tooltip_hwnd: HWND, is_dark: bool) {
     if tooltip_hwnd.0.is_null() || cfg!(test) {
         return;

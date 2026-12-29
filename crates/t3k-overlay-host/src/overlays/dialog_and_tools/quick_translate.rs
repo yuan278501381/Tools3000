@@ -1764,7 +1764,7 @@ impl QuickTranslatePopupWindow {
             "quick_translate_popup",
             hwnd,
             rect,
-            12,
+            (12.0 * scale).round() as i32,
             250,
             false,
             Some(&bq),
@@ -1852,10 +1852,10 @@ pub(super) unsafe extern "system" fn quick_translate_wnd_proc(
             }
             LRESULT(0)
         }
-        // QT-02: 失焦自动隐藏（豁免 pinned 与下拉菜单弹出态 menu_open）
+        // QT-02: 失焦自动隐藏（豁免 pinned 与下拉菜单弹出态 menu_open；ShowWindow 同步触发，必须 try_lock 防自死锁）
         WM_ACTIVATE => {
             if (wparam.0 & 0xFFFF) as u32 == WA_INACTIVE
-                && let Ok(mut g) = global_quick_translate_popup().lock()
+                && let Ok(mut g) = global_quick_translate_popup().try_lock()
                 && !g.pinned
                 && !g.menu_open
                 && g.state != QuickTranslatePopupState::Hidden
@@ -1870,7 +1870,7 @@ pub(super) unsafe extern "system" fn quick_translate_wnd_proc(
                 let suggested = unsafe { *(lparam.0 as *const RECT) };
                 if suggested.right > suggested.left
                     && suggested.bottom > suggested.top
-                    && let Ok(mut g) = global_quick_translate_popup().lock()
+                    && let Ok(mut g) = global_quick_translate_popup().try_lock()
                 {
                     g.rect = RectI::from(suggested);
                     if g.state != QuickTranslatePopupState::Hidden {
@@ -1913,7 +1913,7 @@ pub(super) unsafe extern "system" fn quick_translate_wnd_proc(
                 if unsafe { GetWindowRect(hwnd, &mut rc) }.is_ok() {
                     let x = (pt.x - rc.left) as f32;
                     let y = (pt.y - rc.top) as f32;
-                    if let Ok(g) = global_quick_translate_popup().lock() {
+                    if let Ok(g) = global_quick_translate_popup().try_lock() {
                         if g.dragging {
                             kind = NativeCursorKind::Grabbing;
                         } else if g.hit_test(x, y).is_some() {
@@ -2110,7 +2110,7 @@ pub(super) unsafe extern "system" fn quick_translate_wnd_proc(
             LRESULT(0)
         }
         WM_CAPTURECHANGED | WM_CANCELMODE => {
-            if let Ok(mut g) = global_quick_translate_popup().lock() {
+            if let Ok(mut g) = global_quick_translate_popup().try_lock() {
                 let changed = g.dragging || g.pressed_target.is_some();
                 g.dragging = false;
                 g.pressed_target = None;

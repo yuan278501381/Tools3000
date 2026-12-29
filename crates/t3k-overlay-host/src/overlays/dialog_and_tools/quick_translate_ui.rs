@@ -43,10 +43,11 @@ use super::quick_translate::{
 use crate::native_win::{color_to_d2d, rect_f_to_d2d, render_vector_icon_d2d};
 use crate::overlay_i18n::OverlayI18n;
 use crate::overlays::shared_ui::{
-    IconPillButtonParams, draw_badge_pill_d2d, draw_dwrite_text, draw_ellipse,
-    draw_glass_capsule_d2d, draw_icon_pill_button_d2d, draw_line, draw_rounded_rect,
-    draw_themed_window_card_d2d, fill_rounded_rect, measure_text_size_dip, measure_text_width_dip,
-    overlay_dpi_scaled_font_px, overlay_text_format, resolve_wcag_accessible_fg, rtl_rect,
+    FloatingTooltipSpec, IconPillButtonParams, draw_badge_pill_d2d, draw_dwrite_text, draw_ellipse,
+    draw_floating_tooltip_bubble_d2d, draw_glass_capsule_d2d, draw_icon_pill_button_d2d, draw_line,
+    draw_rounded_rect, draw_themed_window_card_d2d, fill_rounded_rect, measure_text_size_dip,
+    measure_text_width_dip, overlay_dpi_scaled_font_px, overlay_text_format,
+    resolve_wcag_accessible_fg, rtl_rect,
 };
 use crate::render::d2d::{SharedGraphics, TextAlign, TextParaAlign, TextWeight};
 
@@ -297,10 +298,11 @@ fn draw_dropdown_chevron(rt: &ID2D1RenderTarget, rect: RectF, s: f32, is_rtl: bo
     } else {
         rect.right - 7.0 * s
     };
-    let cy = rect.top + rect.height() * 0.5 + 0.5;
+    let cy = rect.top + rect.height() * 0.5 + 0.5 * s;
     let hw = 3.0 * s;
-    draw_line(rt, PointF::new(cx - hw, cy - hw * 0.45), PointF::new(cx, cy + hw * 0.55), 1.25, color);
-    draw_line(rt, PointF::new(cx, cy + hw * 0.55), PointF::new(cx + hw, cy - hw * 0.45), 1.25, color);
+    let sw = (1.25 * s).max(1.1);
+    draw_line(rt, PointF::new(cx - hw, cy - hw * 0.45), PointF::new(cx, cy + hw * 0.55), sw, color);
+    draw_line(rt, PointF::new(cx, cy + hw * 0.55), PointF::new(cx + hw, cy - hw * 0.45), sw, color);
 }
 
 /// QT-08: 使用真实 `ID2D1PathGeometry` 圆弧绘制平滑旋转加载动画（替代静止短直线）。
@@ -664,7 +666,7 @@ pub(crate) fn render_quick_translate_scene_with_scroll_and_extras_d2d(
         rt,
         PointF::new(bounds.left + pad, div_y),
         PointF::new(bounds.right - pad, div_y),
-        1.0,
+        (1.0 * s).max(1.0),
         palette.divider,
     );
 
@@ -711,7 +713,7 @@ pub(crate) fn render_quick_translate_scene_with_scroll_and_extras_d2d(
     let src_card_h = src_card_h.min(max_src_h);
     let src_card = RectF::from_xywh(body_left, cur_y, body_w, src_card_h);
     fill_rounded_rect(rt, src_card, 8.0 * s, palette.chip_bg);
-    draw_rounded_rect(rt, src_card, 8.0 * s, 1.0, palette.chip_border);
+    draw_rounded_rect(rt, src_card, 8.0 * s, (1.0 * s).max(1.0), palette.chip_border);
     hits.push(QuickTranslateHitBox {
         target: QuickTranslateHitTarget::SourceExpandToggle,
         rect: src_card,
@@ -937,7 +939,7 @@ pub(crate) fn render_quick_translate_scene_with_scroll_and_extras_d2d(
         let dict_h = (footer_top - 10.0 * s - dict_top).clamp(64.0 * s, 112.0 * s);
         let dict_rc = RectF::from_xywh(body_left, dict_top, body_w, dict_h);
         fill_rounded_rect(rt, dict_rc, 8.0 * s, palette.chip_bg);
-        draw_rounded_rect(rt, dict_rc, 8.0 * s, 1.0, palette.chip_border);
+        draw_rounded_rect(rt, dict_rc, 8.0 * s, (1.0 * s).max(1.0), palette.chip_border);
 
         let dict_title = i18n.tr("词典释义", "Dictionary");
         let badge_rc = rtl_rect(
@@ -1013,7 +1015,7 @@ pub(crate) fn render_quick_translate_scene_with_scroll_and_extras_d2d(
         rt,
         PointF::new(bounds.left + pad, footer_top),
         PointF::new(bounds.right - pad, footer_top),
-        1.0,
+        (1.0 * s).max(1.0),
         palette.divider,
     );
     let btn_h = 28.0 * s;
@@ -1333,45 +1335,134 @@ pub(crate) fn render_quick_translate_scene_with_scroll_and_extras_d2d(
         draw_dwrite_text(rt, &hint_txt, &hfmt, hint_rc, hint_col);
     }
 
-    // 4. 悬停引擎浮层明细气泡（绝对覆盖绘制于最顶层，零流式布局跳动）
-    if model.hovered == Some(QuickTranslateHitTarget::EngineSelector)
-        && !extras.provider_detail.trim().is_empty()
-        && let Some(anchor_rc) = eng_anchor_rc
-        && let Ok(tip_fmt) = overlay_text_format(
-            &gfx.dwrite_factory,
-            None,
-            badge_font_px,
-            TextWeight::Medium,
-            TextAlign::Leading,
-            TextParaAlign::Near,
-            true,
-            i18n,
-        )
+    // 4. 顶层微晶玻璃悬浮 Tooltip（覆盖服务商多行明细与全部顶栏/底栏操作按钮，含键帽分离、阴影与 PushAxisAlignedClip 防溢出）
+    if extras.pressed_target.is_none()
+        && let Some(hovered_target) = model.hovered
     {
-        let tip_txt = format!(
-            "{}: {}",
-            i18n.tr("当前引擎", "Provider"),
-            extras.provider_detail.trim()
+        let tip_bounds = RectF::new(
+            bounds.left + pad * 0.5,
+            bounds.top + 4.0 * s,
+            bounds.right - pad * 0.5,
+            bounds.bottom - 4.0 * s,
         );
-        let max_tip_w = (bounds.width() - pad * 2.0).max(120.0 * s);
-        let (tw, th) = measure_text_size_dip(
-            &gfx.dwrite_factory,
-            &tip_txt,
-            &tip_fmt,
-            (max_tip_w - 18.0 * s).max(80.0 * s),
-        );
-        let tip_w = (tw + 20.0 * s).clamp(110.0 * s, max_tip_w);
-        let tip_h = (th + 12.0 * s).clamp(26.0 * s, 84.0 * s);
-        let tip_x = anchor_rc
-            .left
-            .clamp(bounds.left + pad, (bounds.right - pad - tip_w).max(bounds.left + pad));
-        let tip_y = (div_y + 4.0 * s).min((bounds.bottom - tip_h - 4.0 * s).max(bounds.top + 4.0 * s));
-        let tip_rc = RectF::from_xywh(tip_x, tip_y, tip_w, tip_h);
-        fill_rounded_rect(rt, tip_rc, 7.0 * s, palette.panel_bg.with_alpha(0.98));
-        fill_rounded_rect(rt, tip_rc, 7.0 * s, palette.accent_soft_bg.with_alpha(0.35));
-        draw_rounded_rect(rt, tip_rc, 7.0 * s, 1.0, palette.accent_border);
-        let tip_fg = resolve_wcag_accessible_fg(palette.primary_text, palette.panel_bg, palette);
-        draw_dwrite_text(rt, &tip_txt, &tip_fmt, tip_rc.inset(9.0 * s, 6.0 * s), tip_fg);
+        if hovered_target == QuickTranslateHitTarget::EngineSelector {
+            if let Some(anchor_rc) = eng_anchor_rc {
+                let detail = extras.provider_detail.trim();
+                let (tip_txt, is_multiline, font_dip) = if !detail.is_empty() {
+                    (
+                        format!("{}: {}", i18n.tr("当前引擎", "Provider"), detail),
+                        true,
+                        12.5,
+                    )
+                } else {
+                    (
+                        i18n.tr("切换翻译引擎", "Switch translation provider"),
+                        false,
+                        11.8,
+                    )
+                };
+                let _ = draw_floating_tooltip_bubble_d2d(
+                    gfx,
+                    rt,
+                    &FloatingTooltipSpec {
+                        label: &tip_txt,
+                        shortcut: None,
+                        anchor: RectF::new(anchor_rc.left, anchor_rc.top, anchor_rc.right, div_y),
+                        bounds: tip_bounds,
+                        scale: s,
+                        font_base_dip: font_dip,
+                        prefer_above: false,
+                        multiline: is_multiline,
+                        max_width_dip: ((bounds.width() - pad * 2.0) / s).max(140.0),
+                        gap_dip: 4.0,
+                    },
+                    palette,
+                    i18n,
+                );
+            }
+        } else if hovered_target != QuickTranslateHitTarget::SourceExpandToggle
+            && let Some(hb) = hits.iter().find(|h| h.target == hovered_target)
+        {
+            let tip_info: Option<(String, Option<&str>, bool)> = match hovered_target {
+                QuickTranslateHitTarget::SourceLang => {
+                    Some((i18n.tr("切换源语种", "Source language"), None, false))
+                }
+                QuickTranslateHitTarget::SwapLang => {
+                    Some((i18n.tr("互换语种", "Swap languages"), None, false))
+                }
+                QuickTranslateHitTarget::TargetLang => {
+                    Some((i18n.tr("切换目标语种", "Target language"), None, false))
+                }
+                QuickTranslateHitTarget::Pin => Some((
+                    if model.pinned {
+                        i18n.tr("取消固定", "Unpin")
+                    } else {
+                        i18n.tr("固定浮窗", "Pin popup")
+                    },
+                    None,
+                    false,
+                )),
+                QuickTranslateHitTarget::Close => {
+                    Some((i18n.tr("关闭", "Close"), Some("Esc"), false))
+                }
+                QuickTranslateHitTarget::SpeakTts => Some((
+                    if model.tts_speaking {
+                        i18n.tr("停止朗读", "Stop speaking")
+                    } else {
+                        i18n.tr("朗读发音", "Read aloud")
+                    },
+                    None,
+                    true,
+                )),
+                QuickTranslateHitTarget::ToggleVocab => Some((
+                    if model.in_vocab {
+                        i18n.tr("移出生词本", "Remove from vocabulary")
+                    } else {
+                        i18n.tr("收藏到生词本", "Save to vocabulary")
+                    },
+                    None,
+                    true,
+                )),
+                QuickTranslateHitTarget::OpenFullWindow => Some((
+                    i18n.tr("展开至多引擎对照窗", "Open multi-engine window"),
+                    None,
+                    true,
+                )),
+                QuickTranslateHitTarget::Retry => {
+                    Some((i18n.tr("重新翻译", "Retry translation"), None, true))
+                }
+                QuickTranslateHitTarget::ReplaceText => {
+                    Some((i18n.tr("替换选中原文", "Replace selected text"), None, true))
+                }
+                QuickTranslateHitTarget::CopyTranslation => {
+                    Some((i18n.tr("复制译文", "Copy translation"), Some("Ctrl+C"), true))
+                }
+                QuickTranslateHitTarget::SourceExpandToggle
+                | QuickTranslateHitTarget::EngineSelector
+                | QuickTranslateHitTarget::ZhConvert => None,
+            };
+            if let Some((lbl, shortcut, prefer_above)) = tip_info {
+                let anchor = if prefer_above {
+                    RectF::new(hb.rect.left, footer_top, hb.rect.right, hb.rect.bottom)
+                } else {
+                    RectF::new(hb.rect.left, hb.rect.top, hb.rect.right, div_y)
+                };
+                let _ = draw_floating_tooltip_bubble_d2d(
+                    gfx,
+                    rt,
+                    &FloatingTooltipSpec::single_line(
+                        &lbl,
+                        shortcut,
+                        anchor,
+                        tip_bounds,
+                        s,
+                        prefer_above,
+                    ),
+                    palette,
+                    i18n,
+                );
+            }
+        }
     }
 
     (hits, max_scroll_dip)

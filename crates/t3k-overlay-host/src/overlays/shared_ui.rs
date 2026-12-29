@@ -21,8 +21,9 @@ use t3k_system::VisualThemeSnapshot;
 use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::Graphics::Direct2D::Common::D2D1_GRADIENT_STOP;
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_BITMAP_BRUSH_PROPERTIES, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BRUSH_PROPERTIES,
-    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2,
+    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_BRUSH_PROPERTIES,
+    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BRUSH_PROPERTIES, D2D1_DRAW_TEXT_OPTIONS_CLIP,
+    D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2,
     D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT, ID2D1RenderTarget,
     ID2D1SolidColorBrush,
 };
@@ -1442,6 +1443,451 @@ pub fn draw_badge_pill_d2d(
     }
 }
 
+// ── 7. 统一微晶玻璃悬浮 Tooltip & 快捷键键帽胶囊原语 (High-DPI + RTL + 防裁切) ────
+
+/// 悬浮 Tooltip 气泡布局与渲染规格（统一复用于丝带、翻译浮窗、屏幕画笔工具栏与文件解锁窗）。
+#[derive(Debug, Clone, Copy)]
+pub struct FloatingTooltipSpec<'a> {
+    pub label: &'a str,
+    pub shortcut: Option<&'a str>,
+    pub anchor: RectF,
+    pub bounds: RectF,
+    pub scale: f32,
+    pub font_base_dip: f32,
+    pub prefer_above: bool,
+    pub multiline: bool,
+    pub max_width_dip: f32,
+    pub gap_dip: f32,
+}
+
+impl<'a> FloatingTooltipSpec<'a> {
+    pub fn single_line(
+        label: &'a str,
+        shortcut: Option<&'a str>,
+        anchor: RectF,
+        bounds: RectF,
+        scale: f32,
+        prefer_above: bool,
+    ) -> Self {
+        Self {
+            label,
+            shortcut,
+            anchor,
+            bounds,
+            scale,
+            font_base_dip: 11.8,
+            prefer_above,
+            multiline: false,
+            max_width_dip: 320.0,
+            gap_dip: 5.0,
+        }
+    }
+}
+
+/// 判定括号内 ASCII 文本是否为快捷键提示（如 `Ctrl+G`、`Esc`、`F5`、`1`、`[ / ]`），防止误拆普通英文备注。
+fn is_shortcut_keycap_token(candidate: &str) -> bool {
+    let t = candidate.trim();
+    if t.is_empty() || t.len() > 24 || !t.is_ascii() {
+        return false;
+    }
+    let upper = t.to_ascii_uppercase();
+    if upper.contains("CTRL")
+        || upper.contains("ALT")
+        || upper.contains("SHIFT")
+        || upper.contains("WIN")
+        || upper.contains("ESC")
+        || upper.contains("TAB")
+        || upper.contains("ENTER")
+        || upper.contains("SPACE")
+        || upper.contains("DEL")
+        || upper == "[ / ]"
+    {
+        return true;
+    }
+    if t.len() == 1 && t.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return true;
+    }
+    if let Some(rest) = upper.strip_prefix('F')
+        && !rest.is_empty()
+        && rest.len() <= 2
+        && rest.chars().all(|c| c.is_ascii_digit())
+    {
+        return true;
+    }
+    false
+}
+
+/// 将 `"即搜即跳 (Ctrl+G)"` 等带尾部快捷键的提示拆分为 `(主文案, Some(快捷键键帽))`。
+pub fn split_tooltip_shortcut(raw: &str) -> (&str, Option<&str>) {
+    let trimmed = raw.trim();
+    if let Some(no_close) = trimmed.strip_suffix(')')
+        && let Some(open_idx) = no_close.rfind('(')
+    {
+        let label = no_close[..open_idx].trim_end();
+        let inner = no_close[open_idx + 1..].trim();
+        if !label.is_empty() && is_shortcut_keycap_token(inner) {
+            return (label, Some(inner));
+        }
+    }
+    (trimmed, None)
+}
+
+/// 独立悬浮 Tooltip 窗口四边为柔阴影预留的安全留白（像素）。
+#[inline]
+pub fn floating_tooltip_shadow_pad_px(scale: f32) -> f32 {
+    let s = if scale.is_finite() {
+        scale.clamp(0.75, 4.0)
+    } else {
+        1.0
+    };
+    (6.0 * s).ceil()
+}
+
+/// 精确测量微晶 Tooltip 气泡（含可选独立键帽胶囊与多行折行）所需物理尺寸 `(width, height)`。
+#[allow(clippy::too_many_arguments)]
+pub fn measure_floating_tooltip_d2d(
+    gfx: &SharedGraphics,
+    label: &str,
+    shortcut: Option<&str>,
+    scale: f32,
+    font_base_dip: f32,
+    multiline: bool,
+    max_width_dip: f32,
+    i18n: &OverlayI18n,
+) -> Option<(f32, f32)> {
+    let trimmed_lbl = label.trim();
+    let kbd = shortcut.map(str::trim).filter(|k| !k.is_empty());
+    if trimmed_lbl.is_empty() && kbd.is_none() {
+        return None;
+    }
+    let s = if scale.is_finite() {
+        scale.clamp(0.75, 4.0)
+    } else {
+        1.0
+    };
+    let label_font_px = overlay_dpi_scaled_font_px(font_base_dip, s);
+    let kbd_font_px = overlay_dpi_scaled_font_px(11.8, s);
+    let pad_x = 9.0 * s;
+    let pad_y = if multiline { 6.0 * s } else { 5.0 * s };
+    let max_w = (max_width_dip * s).max(120.0 * s);
+
+    let (kbd_w, kbd_h, kbd_gap) = if let Some(k) = kbd {
+        let kw = overlay_text_format_with_ellipsis(
+            &gfx.dwrite_factory,
+            None,
+            kbd_font_px,
+            TextWeight::SemiBold,
+            TextAlign::Center,
+            TextParaAlign::Center,
+            false,
+            false,
+            i18n,
+        )
+        .map(|f| measure_text_width_dip(&gfx.dwrite_factory, k, &f))
+        .unwrap_or((k.chars().count() as f32) * kbd_font_px * 0.65);
+        let pill_w = (kw + 11.0 * s).max(20.0 * s);
+        let pill_h = (kbd_font_px + 5.0 * s).max(18.0 * s);
+        (pill_w, pill_h, if trimmed_lbl.is_empty() { 0.0 } else { 7.0 * s })
+    } else {
+        (0.0, 0.0, 0.0)
+    };
+
+    let avail_lbl_w = (max_w - pad_x * 2.0 - kbd_w - kbd_gap).max(48.0 * s);
+    let (lbl_w, lbl_h) = if trimmed_lbl.is_empty() {
+        (0.0, 0.0)
+    } else if multiline {
+        let fmt = overlay_text_format(
+            &gfx.dwrite_factory,
+            None,
+            label_font_px,
+            TextWeight::Medium,
+            TextAlign::Leading,
+            TextParaAlign::Near,
+            true,
+            i18n,
+        )
+        .ok()?;
+        let (tw, th) = measure_text_size_dip(&gfx.dwrite_factory, trimmed_lbl, &fmt, avail_lbl_w);
+        (tw.min(avail_lbl_w), th.clamp(label_font_px * 1.25, 96.0 * s))
+    } else {
+        let fmt = overlay_text_format(
+            &gfx.dwrite_factory,
+            None,
+            label_font_px,
+            TextWeight::Medium,
+            TextAlign::Leading,
+            TextParaAlign::Center,
+            false,
+            i18n,
+        )
+        .ok()?;
+        let tw = measure_text_width_dip(&gfx.dwrite_factory, trimmed_lbl, &fmt);
+        (tw.min(avail_lbl_w), (label_font_px * 1.35).max(16.0 * s))
+    };
+
+    let total_w = (pad_x * 2.0 + lbl_w + kbd_gap + kbd_w + 2.0 * s).clamp(44.0 * s, max_w);
+    let total_h = (lbl_h.max(kbd_h) + pad_y * 2.0).clamp(24.0 * s, 112.0 * s);
+    Some((total_w.ceil(), total_h.ceil()))
+}
+
+/// 纯几何：将悬浮气泡对齐至锚点中线并严格钳位在容器边界内（越界时自动上下翻转，100% 防裁切）。
+pub fn compute_floating_tooltip_rect(
+    tip_w: f32,
+    tip_h: f32,
+    anchor: RectF,
+    bounds: RectF,
+    gap_px: f32,
+    prefer_above: bool,
+) -> RectF {
+    let w = tip_w.max(1.0);
+    let h = tip_h.max(1.0);
+    let min_x = bounds.left;
+    let max_x = (bounds.right - w).max(min_x);
+    let left = ((anchor.left + anchor.right - w) * 0.5).clamp(min_x, max_x);
+
+    let above_y = anchor.top - h - gap_px;
+    let below_y = anchor.bottom + gap_px;
+    let raw_top = if prefer_above {
+        if above_y >= bounds.top {
+            above_y
+        } else if below_y + h <= bounds.bottom {
+            below_y
+        } else {
+            above_y
+        }
+    } else if below_y + h <= bounds.bottom {
+        below_y
+    } else if above_y >= bounds.top {
+        above_y
+    } else {
+        below_y
+    };
+
+    let min_y = bounds.top;
+    let max_y = (bounds.bottom - h).max(min_y);
+    let top = raw_top.clamp(min_y, max_y);
+    RectF::from_xywh(left, top, w, h)
+}
+
+/// 在任意 Direct2D 表面顶层绘制微晶玻璃悬浮 Tooltip 气泡（支持独立快捷键键帽、RTL 镜像、高对比与 `PushAxisAlignedClip` 防溢出）。
+pub fn draw_floating_tooltip_bubble_d2d(
+    gfx: &SharedGraphics,
+    rt: &ID2D1RenderTarget,
+    spec: &FloatingTooltipSpec<'_>,
+    palette: &ThemePalette,
+    i18n: &OverlayI18n,
+) -> Option<RectF> {
+    let s = if spec.scale.is_finite() {
+        spec.scale.clamp(0.75, 4.0)
+    } else {
+        1.0
+    };
+    let max_w_dip = spec
+        .max_width_dip
+        .min((spec.bounds.width() / s).max(120.0));
+    let (tip_w, tip_h) = measure_floating_tooltip_d2d(
+        gfx,
+        spec.label,
+        spec.shortcut,
+        s,
+        spec.font_base_dip,
+        spec.multiline,
+        max_w_dip,
+        i18n,
+    )?;
+    let tip_rc = compute_floating_tooltip_rect(
+        tip_w,
+        tip_h,
+        spec.anchor,
+        spec.bounds,
+        spec.gap_dip * s,
+        spec.prefer_above,
+    );
+    draw_floating_tooltip_at_rect_d2d(
+        gfx,
+        rt,
+        tip_rc,
+        spec.label,
+        spec.shortcut,
+        s,
+        spec.font_base_dip,
+        spec.multiline,
+        palette,
+        i18n,
+    );
+    Some(tip_rc)
+}
+
+/// 在已确定矩形 `tip_rc` 内绘制微晶玻璃 Tooltip 气泡本体（供内部气泡与独立弹窗共用）。
+#[allow(clippy::too_many_arguments)]
+pub fn draw_floating_tooltip_at_rect_d2d(
+    gfx: &SharedGraphics,
+    rt: &ID2D1RenderTarget,
+    tip_rc: RectF,
+    label: &str,
+    shortcut: Option<&str>,
+    scale: f32,
+    font_base_dip: f32,
+    multiline: bool,
+    palette: &ThemePalette,
+    i18n: &OverlayI18n,
+) {
+    if !tip_rc.is_valid() {
+        return;
+    }
+    let s = if scale.is_finite() {
+        scale.clamp(0.75, 4.0)
+    } else {
+        1.0
+    };
+    let radius = (if multiline { 7.5 } else { 7.0 }) * s;
+    let is_rtl = i18n.is_rtl();
+
+    if !palette.is_high_contrast {
+        let sh_rc = RectF::new(
+            tip_rc.left - 1.0 * s,
+            tip_rc.top + 1.5 * s,
+            tip_rc.right + 1.0 * s,
+            tip_rc.bottom + 3.0 * s,
+        );
+        fill_rounded_rect(
+            rt,
+            sh_rc,
+            radius + 1.0 * s,
+            ColorF::rgba(0.0, 0.0, 0.0, if palette.is_dark { 0.34 } else { 0.14 }),
+        );
+    }
+
+    let bg_base = if palette.is_high_contrast {
+        palette.panel_bg.with_alpha(1.0)
+    } else if palette.is_dark {
+        ColorF::rgb_u8(22, 26, 36, 0.96)
+    } else {
+        ColorF::rgb_u8(252, 253, 255, 0.97)
+    };
+    let border_col = if palette.is_high_contrast {
+        palette.panel_outer_border
+    } else if palette.is_dark {
+        ColorF::rgba(1.0, 1.0, 1.0, 0.18)
+    } else {
+        ColorF::rgba(15.0 / 255.0, 23.0 / 255.0, 42.0 / 255.0, 0.14)
+    };
+    fill_rounded_rect(rt, tip_rc, radius, bg_base);
+    if !palette.is_high_contrast {
+        fill_rounded_rect(rt, tip_rc, radius, palette.accent_soft_bg.with_alpha(0.18));
+    }
+    draw_rounded_rect(
+        rt,
+        tip_rc.inset(0.5, 0.5),
+        (radius - 0.5).max(1.0),
+        if palette.is_high_contrast {
+            (1.5 * s).max(1.4)
+        } else {
+            (0.95 * s).max(0.9)
+        },
+        border_col,
+    );
+
+    let pad_x = 9.0 * s;
+    let pad_y = if multiline { 6.0 * s } else { 4.5 * s };
+    let kbd = shortcut.map(str::trim).filter(|k| !k.is_empty());
+    let label_font_px = overlay_dpi_scaled_font_px(font_base_dip, s);
+    let kbd_font_px = overlay_dpi_scaled_font_px(11.8, s);
+    let fg_col = resolve_wcag_accessible_fg(palette.primary_text, bg_base, palette);
+
+    let clip_rc = tip_rc.inset((pad_x * 0.4).min(tip_rc.width() * 0.2), 2.0 * s);
+    unsafe {
+        rt.PushAxisAlignedClip(&rect_f_to_d2d(clip_rc), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    }
+
+    let mut reserved_kbd_w = 0.0f32;
+    if let Some(k) = kbd
+        && let Ok(kbd_fmt) = overlay_text_format_with_ellipsis(
+            &gfx.dwrite_factory,
+            None,
+            kbd_font_px,
+            TextWeight::SemiBold,
+            TextAlign::Center,
+            TextParaAlign::Center,
+            false,
+            false,
+            i18n,
+        )
+    {
+        let kw = measure_text_width_dip(&gfx.dwrite_factory, k, &kbd_fmt);
+        let min_pill_w = 20.0 * s;
+        let max_pill_w = (tip_rc.width() - pad_x * 2.0).max(min_pill_w);
+        let pill_w = (kw + 11.0 * s).clamp(min_pill_w, max_pill_w);
+        let min_pill_h = 18.0 * s;
+        let max_pill_h = (tip_rc.height() - 4.0 * s).max(min_pill_h);
+        let pill_h = (kbd_font_px + 5.0 * s).clamp(min_pill_h, max_pill_h);
+        let pill_ltr = RectF::from_xywh(
+            tip_rc.right - pad_x - pill_w,
+            tip_rc.top + (tip_rc.height() - pill_h) * 0.5,
+            pill_w,
+            pill_h,
+        );
+        let pill_rc = rtl_rect(tip_rc, pill_ltr, is_rtl);
+        let kbg = if palette.is_high_contrast {
+            palette.chip_bg
+        } else if palette.is_dark {
+            ColorF::from_hex(0x373B46, 1.0)
+        } else {
+            ColorF::rgb_u8(241, 245, 249, 1.0)
+        };
+        let krim = if palette.is_high_contrast {
+            palette.accent_border
+        } else if palette.is_dark {
+            ColorF::rgba(1.0, 1.0, 1.0, 0.20)
+        } else {
+            ColorF::rgba(15.0 / 255.0, 23.0 / 255.0, 42.0 / 255.0, 0.16)
+        };
+        let kfg = resolve_wcag_accessible_fg(palette.primary_text, kbg, palette);
+        fill_rounded_rect(rt, pill_rc, 4.5 * s, kbg);
+        draw_rounded_rect(
+            rt,
+            pill_rc.inset(0.4, 0.4),
+            (4.5 * s - 0.4).max(1.0),
+            (0.85 * s).max(0.8),
+            krim,
+        );
+        draw_dwrite_text(rt, k, &kbd_fmt, pill_rc, kfg);
+        reserved_kbd_w = pill_w + 7.0 * s;
+    }
+
+    let trimmed_lbl = label.trim();
+    if !trimmed_lbl.is_empty()
+        && let Ok(lbl_fmt) = overlay_text_format(
+            &gfx.dwrite_factory,
+            None,
+            label_font_px,
+            TextWeight::Medium,
+            TextAlign::Leading,
+            if multiline {
+                TextParaAlign::Near
+            } else {
+                TextParaAlign::Center
+            },
+            multiline,
+            i18n,
+        )
+    {
+        let lbl_w = (tip_rc.width() - pad_x * 2.0 - reserved_kbd_w).max(12.0 * s);
+        let lbl_ltr = RectF::new(
+            tip_rc.left + pad_x,
+            tip_rc.top + if multiline { pad_y } else { 0.0 },
+            (tip_rc.left + pad_x + lbl_w).min(tip_rc.right - pad_x),
+            tip_rc.bottom - if multiline { pad_y } else { 0.0 },
+        );
+        let lbl_rc = rtl_rect(tip_rc, lbl_ltr, is_rtl);
+        draw_dwrite_text(rt, trimmed_lbl, &lbl_fmt, lbl_rc, fg_col);
+    }
+
+    unsafe {
+        rt.PopAxisAlignedClip();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1702,5 +2148,39 @@ mod tests {
         assert!((base_2x - base_1x * 2.0).abs() < 1e-3);
         assert!(overlay_dpi_scaled_font_px(8.0, 0.5) >= MIN_ACCESSIBLE_FONT_PX);
         assert!(overlay_dpi_scaled_font_px(12.0, f32::NAN) >= MIN_ACCESSIBLE_FONT_PX);
+    }
+
+    #[test]
+    fn floating_tooltip_splits_shortcuts_flips_on_edge_and_scales_at_high_dpi() {
+        assert_eq!(split_tooltip_shortcut("即搜即跳 (Ctrl+G)"), ("即搜即跳", Some("Ctrl+G")));
+        assert_eq!(split_tooltip_shortcut("关闭 (Esc)"), ("关闭", Some("Esc")));
+        assert_eq!(split_tooltip_shortcut("重新扫描 (F5)"), ("重新扫描", Some("F5")));
+        assert_eq!(
+            split_tooltip_shortcut("最近使用的文件夹（展开菜单）"),
+            ("最近使用的文件夹（展开菜单）", None)
+        );
+        assert_eq!(
+            split_tooltip_shortcut("Edge Translate (Free)"),
+            ("Edge Translate (Free)", None)
+        );
+
+        let bounds = RectF::new(10.0, 10.0, 410.0, 210.0);
+        let top_anchor = RectF::from_xywh(360.0, 12.0, 32.0, 26.0);
+        let placed = compute_floating_tooltip_rect(120.0, 28.0, top_anchor, bounds, 6.0, true);
+        // 顶部空间不足时自动翻转至锚点下方，并严格钳位在右边界内防裁切
+        assert!(placed.top >= top_anchor.bottom);
+        assert!(placed.right <= bounds.right + 1e-3);
+        assert!(placed.left >= bounds.left - 1e-3);
+
+        let gfx = SharedGraphics::new().expect("SharedGraphics::new");
+        let i18n = test_i18n(UiLanguage::ZhCN);
+        let (w1, h1) =
+            measure_floating_tooltip_d2d(&gfx, "即搜即跳", Some("Ctrl+G"), 1.0, 11.8, false, 320.0, &i18n)
+                .expect("1x tooltip");
+        let (w2, h2) =
+            measure_floating_tooltip_d2d(&gfx, "即搜即跳", Some("Ctrl+G"), 2.0, 11.8, false, 320.0, &i18n)
+                .expect("2x tooltip");
+        assert!(w2 > w1 * 1.7, "200% DPI tooltip width {w2} should scale cleanly vs {w1}");
+        assert!(h2 > h1 * 1.7, "200% DPI tooltip height {h2} should scale cleanly vs {h1}");
     }
 }

@@ -431,7 +431,7 @@ pub fn render_clipboard_hover_preview_scene_d2d(
                 draw_transparent_png_contrast_backing(rt, swatch_rect, s, is_dark);
             }
             fill_rounded_rect(rt, swatch_rect, 8.0 * s, swatch_color);
-            draw_rounded_rect(rt, swatch_rect, 8.0 * s, 1.0, palette.chip_border);
+            draw_rounded_rect(rt, swatch_rect, 8.0 * s, (1.0 * s).max(1.0), palette.chip_border);
 
             let (h_deg, sat_pct, lit_pct) = rgb_to_hsl_tuple(r, g, b);
             let hex_fmt = if a == 255 {
@@ -663,10 +663,10 @@ pub fn render_clipboard_hover_preview_scene_d2d(
             rt,
             PointF::new(card_rect.left + pad_x, div_y),
             PointF::new(card_rect.right - pad_x, div_y),
-            1.0,
+            (1.0 * s).max(1.0),
             div_col,
         );
-        div_y + 2.0
+        div_y + 2.0 * s
     };
     let footer_bottom = (card_rect.bottom - 3.0 * s).max(footer_top + 14.0 * s);
 

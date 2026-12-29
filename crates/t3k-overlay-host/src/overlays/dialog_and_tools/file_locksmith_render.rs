@@ -17,10 +17,10 @@ use super::{FileLocksmithSceneModel, LocksmithHitBox, LocksmithHitTarget, lookup
 use crate::native_win::{draw_image_buf_d2d, rect_f_to_d2d, render_vector_icon_d2d};
 use crate::overlay_i18n::OverlayI18n;
 use crate::overlays::shared_ui::{
-    IconPillButtonParams, draw_dwrite_text, draw_icon_pill_button_d2d, draw_line,
-    draw_rounded_rect, draw_themed_window_card_d2d, fill_rounded_rect, measure_text_width_dip,
-    overlay_dpi_scaled_font_px, overlay_text_format, resolve_pill_button_colors,
-    resolve_wcag_accessible_fg, rtl_rect, rtl_x,
+    FloatingTooltipSpec, IconPillButtonParams, draw_dwrite_text, draw_floating_tooltip_bubble_d2d,
+    draw_icon_pill_button_d2d, draw_line, draw_rounded_rect, draw_themed_window_card_d2d,
+    fill_rounded_rect, measure_text_width_dip, overlay_dpi_scaled_font_px, overlay_text_format,
+    resolve_pill_button_colors, resolve_wcag_accessible_fg, rtl_rect, rtl_x,
 };
 use crate::render::d2d::{SharedGraphics, TextAlign, TextParaAlign, TextWeight};
 
@@ -233,7 +233,7 @@ pub(crate) fn render_file_locksmith_scene_with_scroll_d2d(
         bounds.top + 66.0 * s,
     );
     fill_rounded_rect(rt, path_pill, 7.0 * s, palette.chip_bg);
-    draw_rounded_rect(rt, path_pill, 7.0 * s, 1.0, palette.chip_border);
+    draw_rounded_rect(rt, path_pill, 7.0 * s, (1.0 * s).max(1.0), palette.chip_border);
     if let Ok(path_fmt) = overlay_text_format(
         &gfx.dwrite_factory,
         Some("Cascadia Mono"),
@@ -268,7 +268,7 @@ pub(crate) fn render_file_locksmith_scene_with_scroll_d2d(
         rt,
         PointF::new(bounds.left + pad, div1_y),
         PointF::new(bounds.right - pad, div1_y),
-        1.0,
+        (1.0 * s).max(1.0),
         palette.divider,
     );
 
@@ -408,7 +408,7 @@ pub(crate) fn render_file_locksmith_scene_with_scroll_d2d(
             }
             let card = RectF::new(card_left, y0, card_right, y1);
             fill_rounded_rect(rt, card, 9.0 * s, palette.chip_bg);
-            draw_rounded_rect(rt, card, 9.0 * s, 1.0, palette.chip_border);
+            draw_rounded_rect(rt, card, 9.0 * s, (1.0 * s).max(1.0), palette.chip_border);
 
             let warn_col = resolve_wcag_accessible_fg(
                 ColorF::rgb_u8(217, 119, 6, 1.0),
@@ -746,7 +746,7 @@ pub(crate) fn render_file_locksmith_scene_with_scroll_d2d(
         rt,
         PointF::new(bounds.left + pad, footer_top),
         PointF::new(bounds.right - pad, footer_top),
-        1.0,
+        (1.0 * s).max(1.0),
         palette.divider,
     );
 
@@ -867,6 +867,51 @@ pub(crate) fn render_file_locksmith_scene_with_scroll_d2d(
             is_rtl,
         );
         draw_dwrite_text(rt, &banner, &fmt, status_rc, sec_fg);
+    }
+
+    // 4. 顶栏图标钮与底栏刷新钮悬停微晶 Tooltip（分离 Esc / F5 快捷键键帽并钳位窗内防裁切）
+    if extras.pressed_target.is_none()
+        && let Some(ref hovered_target) = model.hovered
+        && let Some(hb) = hits.iter().find(|h| !h.disabled && &h.target == hovered_target)
+    {
+        let tip_info: Option<(String, Option<&str>, bool)> = match hovered_target {
+            LocksmithHitTarget::Pin => Some((
+                if model.pinned {
+                    i18n.tr("取消窗口置顶", "Unpin window")
+                } else {
+                    i18n.tr("窗口置顶", "Always on top")
+                },
+                None,
+                false,
+            )),
+            LocksmithHitTarget::Close => Some((i18n.tr("关闭", "Close"), Some("Esc"), false)),
+            LocksmithHitTarget::Refresh => {
+                Some((i18n.tr("重新扫描", "Rescan"), Some("F5"), true))
+            }
+            _ => None,
+        };
+        if let Some((lbl, shortcut, prefer_above)) = tip_info {
+            let tip_bounds = RectF::new(
+                bounds.left + pad * 0.5,
+                bounds.top + 4.0 * s,
+                bounds.right - pad * 0.5,
+                bounds.bottom - 4.0 * s,
+            );
+            let _ = draw_floating_tooltip_bubble_d2d(
+                gfx,
+                rt,
+                &FloatingTooltipSpec::single_line(
+                    &lbl,
+                    shortcut,
+                    hb.rect,
+                    tip_bounds,
+                    s,
+                    prefer_above,
+                ),
+                palette,
+                i18n,
+            );
+        }
     }
 
     (hits, max_scroll_y)

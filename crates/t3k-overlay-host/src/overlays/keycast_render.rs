@@ -142,7 +142,7 @@ fn acquire_keycast_formats(
         let rep_fmt = overlay_text_format_with_ellipsis(
             &gfx.dwrite_factory,
             None,
-            (metrics.scaled_font_size * 0.75).max(11.8),
+            (metrics.scaled_font_size * 0.75).max(11.8 * scale),
             TextWeight::Bold,
             TextAlign::Center,
             TextParaAlign::Center,
@@ -1001,7 +1001,7 @@ pub fn render_keycast_scene_d2d(
             VectorIconId::ActionKeycast,
             RectF::from_xywh(ix, rect.top + (cap_h - icon_sz) * 0.5, icon_sz, icon_sz),
             icon_col,
-            Some(1.8),
+            Some((1.8 * scale).max(1.5)),
         );
         let tx_ltr = rect.left + 12.0 * scale + icon_sz + 8.0 * scale;
         let tx_w = (rect.right - 12.0 * scale - tx_ltr).max(16.0);
