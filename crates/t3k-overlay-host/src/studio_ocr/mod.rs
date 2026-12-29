@@ -14,6 +14,7 @@
 //! - `ocr_result`：OCR 对照工作台（InPlace / Split / Text 三视图 + `— / □ / ×` 三连控 + 500% 缩放平移）；
 //! - `transient_overlay`：游离于贴图池的独立无痕原地结果浮层 + 0ms 升格常驻贴图。
 
+pub(crate) mod glass_tooltip;
 pub mod ocr_result;
 pub mod recording_indicator;
 pub mod studio_preview;

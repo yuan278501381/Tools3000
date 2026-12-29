@@ -13,8 +13,9 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, GetCursorPos, GetWindowRect, IDC_ARROW, IDC_HAND, LoadCursorW, PostMessageW,
-    SW_HIDE, SetCursor, ShowWindow, WM_CLOSE, WM_DESTROY, WM_LBUTTONUP, WM_MOUSEMOVE, WM_SETCURSOR,
+    DefWindowProcW, GetCursorPos, GetWindowRect, IDC_ARROW, IDC_HAND, IsWindow, IsWindowVisible,
+    LoadCursorW, PostMessageW, SW_HIDE, SetCursor, ShowWindow, WM_CLOSE, WM_DESTROY, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_SETCURSOR,
 };
 
 const WM_APP_DEFERRED_TRANSLATE_BAR_D2D: u32 = 0x8000 + 0x252;
@@ -38,6 +39,7 @@ use crate::native_win::{
 };
 use crate::overlay_i18n::OverlayI18n;
 use crate::render::d2d::{TextAlign, TextParaAlign, TextWeight};
+use crate::studio_ocr::glass_tooltip::measure_themed_text_width_global;
 use crate::theme_sync::OverlayThemeHub;
 
 const BAR_HEIGHT_DIP: f32 = 30.0;
@@ -73,23 +75,26 @@ impl TranslateBarButton {
     }
 }
 
-fn short_lang_badge(raw: &str) -> String {
+/// 1:1 对齐 `main:PinContextMenuBuilder::resolveOcrScriptShortLabel` / `resolveTranslateTargetShortLabel` 本地化短标签。
+fn short_lang_badge(raw: &str, i18n: &OverlayI18n) -> String {
     let lower = raw.trim().to_ascii_lowercase();
     if lower.is_empty() || lower == "auto" {
-        return "AUTO".to_string();
+        return i18n.tr("自动", "Auto");
     }
     match lower.as_str() {
-        "zh_en" => "ZH/EN".to_string(),
-        "zh-cn" | "zh" => "ZH".to_string(),
-        "zh-tw" | "zh-hk" => "ZH-TW".to_string(),
-        "en-us" | "en" | "en-gb" => "EN".to_string(),
-        "ja-jp" | "ja" => "JA".to_string(),
-        "ko-kr" | "ko" => "KO".to_string(),
-        "de-de" | "de" => "DE".to_string(),
-        "fr-fr" | "fr" => "FR".to_string(),
-        "es-es" | "es" => "ES".to_string(),
-        "ru-ru" | "ru" => "RU".to_string(),
-        "ar-sa" | "ar" => "AR".to_string(),
+        "cjk" | "zh_en" => i18n.tr("中英", "CJK"),
+        "zh-cn" | "zh" | "zh_cn" => i18n.tr("中文", "ZH"),
+        "zh-tw" | "zh-hk" | "zh_tw" => i18n.tr("繁中", "ZH-TW"),
+        "en-us" | "en" | "en-gb" => i18n.tr("英文", "EN"),
+        "japan" | "ja-jp" | "ja" => i18n.tr("日语", "JA"),
+        "korean" | "ko-kr" | "ko" => i18n.tr("韩语", "KO"),
+        "de-de" | "de" => i18n.tr("德语", "DE"),
+        "fr-fr" | "fr" => i18n.tr("法语", "FR"),
+        "es-es" | "es" => i18n.tr("西语", "ES"),
+        "latin" => i18n.tr("西/葡", "LA"),
+        "cyrillic" | "ru-ru" | "ru" => i18n.tr("俄语", "RU"),
+        "arabic" | "ar-sa" | "ar" => i18n.tr("阿语", "AR"),
+        "thai" | "th-th" | "th" => i18n.tr("泰语", "TH"),
         other => other.to_ascii_uppercase(),
     }
 }
@@ -115,21 +120,26 @@ pub(crate) fn compute_translate_bar_buttons(
     } else {
         inst.translate_state.source_lang.as_str()
     };
-    let src_lbl = format!("{} v", short_lang_badge(src_code));
+    let src_lbl = format!("{} \u{25BE}", short_lang_badge(src_code, i18n));
     let dst_lbl = if inst.translate_state.pending {
         i18n.tr("翻译中...", "Translating...")
     } else {
-        format!("{} v", short_lang_badge(&inst.translate_bar.target_lang))
+        format!(
+            "{} \u{25BE}",
+            short_lang_badge(&inst.translate_bar.target_lang, i18n)
+        )
     };
 
     let measure_w = |text: &str, min_w: f32| -> f32 {
-        let approx = text
-            .chars()
-            .map(|c| if c.is_ascii() { 7.4 } else { 12.8 })
-            .sum::<f32>()
-            * scale
-            + 14.0 * scale;
-        approx.max(min_w * scale).round()
+        let measured = measure_themed_text_width_global(
+            text,
+            12.0 * scale,
+            TextWeight::Medium,
+            None,
+            true,
+            true,
+        );
+        (measured + 14.0 * scale).max(min_w * scale).round()
     };
 
     let mode = inst.translate_state.mode;
@@ -149,7 +159,11 @@ pub(crate) fn compute_translate_bar_buttons(
         ),
         (
             TranslateBarBtnKind::ArrowStatic,
-            if rtl { "<-".to_string() } else { "->".to_string() },
+            if rtl {
+                "\u{2190}".to_string()
+            } else {
+                "\u{2192}".to_string()
+            },
             None,
             false,
             false,
@@ -243,29 +257,169 @@ pub(crate) fn compute_translate_bar_buttons(
     (btns, sep_x, total_w, bar_h)
 }
 
+fn collect_floating_bar_avoid_rect(inst: &PinHostInstance) -> Option<RectI> {
+    if !inst.floating_bar.visible {
+        return None;
+    }
+    let mut avoid: Option<RectI> = None;
+    let mut merge = |r: RectI| {
+        if r.width() <= 0 || r.height() <= 0 {
+            return;
+        }
+        avoid = Some(match avoid {
+            Some(a) => RectI::new(
+                a.left.min(r.left),
+                a.top.min(r.top),
+                a.right.max(r.right),
+                a.bottom.max(r.bottom),
+            ),
+            None => r,
+        });
+    };
+    merge(inst.floating_bar.anchor_rect);
+    merge(inst.floating_bar.win_rect);
+    if avoid.is_none() && inst.floating_bar.hwnd_raw != 0 {
+        let fh = HWND(inst.floating_bar.hwnd_raw as *mut std::ffi::c_void);
+        if unsafe { IsWindow(Some(fh)).as_bool() && IsWindowVisible(fh).as_bool() } {
+            let mut rc = RECT::default();
+            if unsafe { GetWindowRect(fh, &mut rc).is_ok() } {
+                merge(RectI::new(rc.left, rc.top, rc.right, rc.bottom));
+            }
+        }
+    }
+    avoid
+}
+
+/// 1:1 复刻 `main:PinTranslateBarWindow::computeExternalPlacement`：
+/// 按 `Below -> Above -> RightOutside -> LeftOutside -> InsideBottom` 四向搜索，
+/// 并在每一方向均执行多轮多障碍（备注胶囊 + 常规贴图悬浮栏）避让，彻底消除翻译条与常规工具栏重叠重影！
 fn compute_translate_bar_placement(
     inst: &PinHostInstance,
     bar_w: i32,
     bar_h: i32,
+    scale: f32,
     work_override: Option<RectI>,
 ) -> RectI {
+    let s = scale.clamp(1.0, 2.5);
+    let gap = (6.0 * s).round() as i32;
+    let edge_pad = (4.0 * s).round() as i32;
     let work = work_override.unwrap_or_else(|| query_work_area_for_rect(inst.rect));
-    let x = (inst.rect.left + (inst.rect.width() - bar_w) / 2)
-        .clamp(work.left + 6, (work.right - bar_w - 6).max(work.left + 6));
-    let mut y = inst.rect.bottom + 6;
-    if inst.note_caption.visible && !inst.note_caption.caption.trim().is_empty() {
-        y = inst.note_caption.rect.bottom.max(inst.rect.bottom + 36) + 6;
-    }
-    if inst.floating_bar.visible && inst.floating_bar.anchor_rect.top >= inst.rect.bottom {
-        let cand = RectI::from_xywh(x, y, bar_w, bar_h);
-        if cand.intersects(inst.floating_bar.anchor_rect) {
-            y = inst.floating_bar.anchor_rect.bottom + 6;
+    let wa_l = work.left + edge_pad;
+    let wa_r = (work.right - edge_pad).max(wa_l + bar_w);
+    let wa_t = work.top + edge_pad;
+    let wa_b = (work.bottom - edge_pad).max(wa_t + bar_h);
+
+    let note_avoid = if inst.note_caption.visible && !inst.note_caption.caption.trim().is_empty() {
+        let r = inst.note_caption.rect;
+        if r.width() > 0 && r.height() > 0 {
+            Some(r)
+        } else {
+            Some(RectI::from_xywh(
+                inst.rect.left,
+                inst.rect.bottom + gap,
+                inst.rect.width(),
+                (30.0 * s).round() as i32,
+            ))
+        }
+    } else {
+        None
+    };
+    let bar_avoid = collect_floating_bar_avoid_rect(inst);
+
+    let centered_x =
+        (inst.rect.left + (inst.rect.width() - bar_w) / 2).clamp(wa_l, (wa_r - bar_w).max(wa_l));
+
+    // 1. 首选贴图正下方（4 轮循环同时避让备注胶囊与常规工具栏）
+    let mut below_y = inst.rect.bottom + gap;
+    for _ in 0..4 {
+        let mut shifted = false;
+        if let Some(nr) = note_avoid
+            && RectI::from_xywh(centered_x, below_y, bar_w, bar_h).intersects(nr)
+        {
+            below_y = nr.bottom + gap;
+            shifted = true;
+        }
+        if let Some(br) = bar_avoid
+            && RectI::from_xywh(centered_x, below_y, bar_w, bar_h).intersects(br)
+        {
+            below_y = br.bottom + gap;
+            shifted = true;
+        }
+        if !shifted {
+            break;
         }
     }
-    if y + bar_h > work.bottom - 6 {
-        y = (inst.rect.top - bar_h - 6).max(work.top + 6);
+    if below_y + bar_h <= wa_b {
+        return RectI::from_xywh(centered_x, below_y, bar_w, bar_h);
     }
-    RectI::from_xywh(x, y, bar_w, bar_h)
+
+    // 2. 次选贴图正上方（4 轮循环同时避让常规工具栏与备注胶囊，绝不砸在常规工具栏头上！）
+    let mut above_y = inst.rect.top - gap - bar_h;
+    for _ in 0..4 {
+        let mut shifted = false;
+        if let Some(br) = bar_avoid
+            && RectI::from_xywh(centered_x, above_y, bar_w, bar_h).intersects(br)
+        {
+            above_y = br.top - gap - bar_h;
+            shifted = true;
+        }
+        if let Some(nr) = note_avoid
+            && RectI::from_xywh(centered_x, above_y, bar_w, bar_h).intersects(nr)
+        {
+            above_y = nr.top - gap - bar_h;
+            shifted = true;
+        }
+        if !shifted {
+            break;
+        }
+    }
+    if above_y >= wa_t {
+        return RectI::from_xywh(centered_x, above_y, bar_w, bar_h);
+    }
+
+    // 3. 贴图右侧 / 左侧外侧避让
+    let resolve_side_y = |side_x: i32| -> i32 {
+        let mut y = (inst.rect.bottom - bar_h).clamp(wa_t, (wa_b - bar_h).max(wa_t));
+        for _ in 0..4 {
+            let mut shifted = false;
+            for obs in [bar_avoid, note_avoid].into_iter().flatten() {
+                if RectI::from_xywh(side_x, y, bar_w, bar_h).intersects(obs) {
+                    let try_up = obs.top - gap - bar_h;
+                    let try_down = obs.bottom + gap;
+                    if try_up >= wa_t {
+                        y = try_up;
+                        shifted = true;
+                    } else if try_down + bar_h <= wa_b {
+                        y = try_down;
+                        shifted = true;
+                    }
+                }
+            }
+            if !shifted {
+                break;
+            }
+        }
+        y.clamp(wa_t, (wa_b - bar_h).max(wa_t))
+    };
+
+    let right_x = inst.rect.right + gap;
+    if right_x + bar_w <= wa_r {
+        return RectI::from_xywh(right_x, resolve_side_y(right_x), bar_w, bar_h);
+    }
+    let left_x = inst.rect.left - gap - bar_w;
+    if left_x >= wa_l {
+        return RectI::from_xywh(left_x, resolve_side_y(left_x), bar_w, bar_h);
+    }
+
+    // 4. 极端满屏贴图回退至贴图内底边（仍尽量避开常规工具栏）
+    let mut inner_y = (inst.rect.bottom - bar_h - gap).clamp(wa_t, (wa_b - bar_h).max(wa_t));
+    if let Some(br) = bar_avoid
+        && RectI::from_xywh(centered_x, inner_y, bar_w, bar_h).intersects(br)
+        && br.top - gap - bar_h >= wa_t
+    {
+        inner_y = br.top - gap - bar_h;
+    }
+    RectI::from_xywh(centered_x, inner_y, bar_w, bar_h)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -321,7 +475,7 @@ pub(crate) fn draw_pin_translate_bar_scene_d2d(
                 &btn.label,
                 btn.rect,
                 fg,
-                12.0,
+                12.0 * ui_scale,
                 if btn.active {
                     TextWeight::SemiBold
                 } else {
@@ -359,7 +513,12 @@ pub fn sync_pin_translate_bar_window_ex(
     .clamp(1.0, 2.5);
     let rtl = OverlayI18n::global().is_rtl();
     let (btns, sep_x, bar_w, bar_h) = compute_translate_bar_buttons(inst, ui_scale, rtl);
-    let rect = compute_translate_bar_placement(inst, bar_w, bar_h, None);
+    let prev_rect = inst.translate_bar.rect;
+    let was_visible = inst.translate_bar.hwnd_raw != 0 && unsafe {
+        let h = HWND(inst.translate_bar.hwnd_raw as *mut std::ffi::c_void);
+        IsWindow(Some(h)).as_bool() && IsWindowVisible(h).as_bool()
+    };
+    let rect = compute_translate_bar_placement(inst, bar_w, bar_h, ui_scale, None);
     inst.translate_bar.rect = rect;
 
     let hwnd = ensure_layered_popup_window(
@@ -376,8 +535,12 @@ pub fn sync_pin_translate_bar_window_ex(
     )?;
     register_hwnd_pin_id(hwnd, inst.pin_id);
 
+    // 防自拍与防常规浮条残影：若翻译条自身已在同区域可见或与常规悬浮栏存在邻接重影风险，跳过桌面背板自拍
     let snap = OverlayThemeHub::global().snapshot();
-    let bq = if capture_backdrop {
+    let self_overlap = was_visible && prev_rect.width() > 0 && prev_rect.intersects(rect);
+    let floating_bar_overlap = collect_floating_bar_avoid_rect(inst)
+        .is_some_and(|br| br.intersects(rect));
+    let bq = if capture_backdrop && !self_overlap && !floating_bar_overlap {
         Some(make_backdrop_query(rect, &snap))
     } else {
         None
@@ -390,7 +553,7 @@ pub fn sync_pin_translate_bar_window_ex(
         hwnd,
         rect,
         radius.round() as i32,
-        248,
+        255,
         true,
         bq.as_ref(),
         |gfx, rt, palette, style, bg_ctx| {
@@ -428,9 +591,14 @@ pub(crate) fn sync_pin_translate_bar_window_fast_with_work(
         );
         return Ok(());
     }
-    let bar_w = 340;
-    let bar_h = 30;
-    let rect = compute_translate_bar_placement(inst, bar_w, bar_h, work_override);
+    let ui_scale = compute_effective_ui_scale_for_point((
+        inst.rect.left + inst.rect.width() / 2,
+        inst.rect.bottom,
+    ))
+    .clamp(1.0, 2.5);
+    let bar_w = (340.0 * ui_scale).round() as i32;
+    let bar_h = (BAR_HEIGHT_DIP * ui_scale).round() as i32;
+    let rect = compute_translate_bar_placement(inst, bar_w, bar_h, ui_scale, work_override);
     inst.translate_bar.rect = rect;
 
     let hwnd = ensure_layered_popup_window(
@@ -470,9 +638,14 @@ pub(crate) fn sync_pin_translate_bar_window_fast_batch_ctx(
         );
         return Ok(());
     }
-    let bar_w = 340;
-    let bar_h = 30;
-    let rect = compute_translate_bar_placement(inst, bar_w, bar_h, work_override);
+    let ui_scale = compute_effective_ui_scale_for_point((
+        inst.rect.left + inst.rect.width() / 2,
+        inst.rect.bottom,
+    ))
+    .clamp(1.0, 2.5);
+    let bar_w = (340.0 * ui_scale).round() as i32;
+    let bar_h = (BAR_HEIGHT_DIP * ui_scale).round() as i32;
+    let rect = compute_translate_bar_placement(inst, bar_w, bar_h, ui_scale, work_override);
     inst.translate_bar.rect = rect;
 
     let hwnd = ctx.ensure_window(
@@ -721,5 +894,39 @@ mod tests {
         assert!(btns.iter().any(|b| b.kind == TranslateBarBtnKind::Retranslate));
         assert!(btns.iter().any(|b| b.kind == TranslateBarBtnKind::CopyAll));
         assert!(btns.iter().any(|b| b.kind == TranslateBarBtnKind::Close));
+        assert!(btns.iter().any(|b| b.kind == TranslateBarBtnKind::ArrowStatic && b.label == "\u{2192}"));
+        assert!(btns.iter().any(|b| b.kind == TranslateBarBtnKind::SourceLang && b.label.contains('\u{25BE}')));
+    }
+
+    #[test]
+    fn translate_bar_placement_never_overlaps_visible_floating_bar_even_near_screen_edges() {
+        let img = ImageBuf::new_zeroed(64, 64, PixelFormat::Bgra8Straight).unwrap();
+        let mut inst = build_pin_host_instance(
+            16,
+            RectI::from_xywh(400, 900, 360, 160),
+            144,
+            1.5,
+            1.0,
+            false,
+            false,
+            false,
+            String::new(),
+            String::new(),
+            String::new(),
+            img,
+            OverlayThemeHub::global().current_floating_style(),
+        );
+        let work = RectI::from_xywh(0, 0, 1920, 1080);
+        // 贴图贴近底边，常规工具栏停靠在贴图正上方
+        inst.floating_bar.visible = true;
+        inst.floating_bar.anchor_rect = RectI::from_xywh(350, 840, 460, 48);
+        inst.floating_bar.win_rect = inst.floating_bar.anchor_rect;
+
+        let placed = compute_translate_bar_placement(&inst, 460, 45, 1.5, Some(work));
+        assert!(
+            !placed.intersects(inst.floating_bar.anchor_rect),
+            "翻译条 {placed:?} 绝不能与常规工具栏 {:?} 重叠产生重影",
+            inst.floating_bar.anchor_rect
+        );
     }
 }

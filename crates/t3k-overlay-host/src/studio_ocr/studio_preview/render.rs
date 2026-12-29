@@ -31,7 +31,8 @@ use crate::overlay_i18n::OverlayI18n;
 use crate::render::d2d::{
     SharedGraphics, TextAlign, TextParaAlign, TextWeight, rounded_rect,
 };
-use crate::theme_sync::{MIN_ACCESSIBLE_FONT_PX, OverlayThemeHub};
+use crate::studio_ocr::glass_tooltip::{draw_glass_tooltip_bubble, measure_glass_tooltip};
+use crate::theme_sync::{MIN_ACCESSIBLE_FONT_PX, OverlayThemeHub, to_graphics_material};
 
 use super::drawers::{
     BackdropCategory, DrawerHitLayout, DrawerTab, compute_drawer_layout, draw_drawers,
@@ -999,6 +1000,198 @@ pub(crate) fn render_studio_scene_to_d2d(
         hovered,
         inline_target,
         inline_buf,
+    );
+
+    // 8. 顶栏与时间轴工具按钮悬停微晶玻璃 Tooltip + 快捷键键帽胶囊（DIP 逻辑坐标系，零遮挡防裁切）
+    if !snap.export_modal_open && !snap.close_confirm_open && !snap.preparing_session {
+        draw_studio_hover_tooltip(gfx, rt, snap, lo, hovered);
+    }
+}
+
+fn resolve_studio_hover_tooltip_target(
+    snap: &StudioPreviewSnapshot,
+    lo: &StudioHitLayout,
+    hovered: &HoverPart,
+    i18n: &OverlayI18n,
+) -> Option<(D2D_RECT_F, String, bool)> {
+    let hdr = &lo.header;
+    let tl = &lo.timeline;
+    match *hovered {
+        HoverPart::HeaderRawMode => Some((
+            hdr.raw_mode_btn,
+            i18n.tr("切换原样直出 / 演播室美化预览", "Toggle Raw Output / Studio Effects"),
+            false,
+        )),
+        HoverPart::HeaderKeepRaw => Some((
+            hdr.keep_btn,
+            i18n.tr("关闭窗口后保留原始录制素材", "Keep original raw video on close"),
+            false,
+        )),
+        HoverPart::HeaderExport => Some((
+            hdr.export_btn,
+            i18n.tr("打开视频导出设置 (Ctrl+Enter)", "Export Video (Ctrl+Enter)"),
+            false,
+        )),
+        HoverPart::HeaderMinimize => Some((hdr.min_btn, i18n.tr("最小化", "Minimize"), false)),
+        HoverPart::HeaderMaximize => Some((
+            hdr.max_btn,
+            if snap.is_maximized {
+                i18n.tr("还原窗口", "Restore Window")
+            } else {
+                i18n.tr("最大化窗口", "Maximize Window")
+            },
+            false,
+        )),
+        HoverPart::HeaderClose => Some((
+            hdr.close_btn,
+            i18n.tr("关闭演播室 (Esc)", "Close Studio (Esc)"),
+            false,
+        )),
+        HoverPart::TimelineAddMark => Some((
+            tl.btn_add_mark,
+            i18n.tr("打开画面重点标注面板", "Open Screen Annotations"),
+            true,
+        )),
+        HoverPart::TimelineAddZoom => Some((
+            tl.btn_add_zoom,
+            i18n.tr("在播放指针处插入镜头特写 (Z)", "Insert Zoom Keyframe (Z)"),
+            true,
+        )),
+        HoverPart::TimelineSplit => Some((
+            tl.btn_split,
+            i18n.tr("在指针处拆分片段 (S)", "Split Clip at Playhead (S)"),
+            true,
+        )),
+        HoverPart::TimelineDelete => Some((
+            tl.btn_delete,
+            i18n.tr("删除当前选中片段或标注 (Del)", "Delete Selected Item (Del)"),
+            true,
+        )),
+        HoverPart::TimelineClipSpeed => Some((
+            tl.btn_clip_speed,
+            i18n.tr("循环切换选中片段播放倍率", "Cycle Selected Clip Speed"),
+            true,
+        )),
+        HoverPart::TimelineUndo => Some((
+            tl.btn_undo,
+            i18n.tr("撤销上一步编辑 (Ctrl+Z)", "Undo Edit (Ctrl+Z)"),
+            true,
+        )),
+        HoverPart::TimelineRedo => Some((
+            tl.btn_redo,
+            i18n.tr("重做编辑 (Ctrl+Y)", "Redo Edit (Ctrl+Y)"),
+            true,
+        )),
+        HoverPart::TimelineJumpStart => Some((
+            tl.btn_jump_start,
+            i18n.tr("跳回视频开头 (Home)", "Jump to Start (Home)"),
+            true,
+        )),
+        HoverPart::TimelineStepBack => Some((
+            tl.btn_step_back,
+            i18n.tr("后退一帧 (Left)", "Step Back Frame (Left)"),
+            true,
+        )),
+        HoverPart::TimelinePlayPause => Some((
+            tl.btn_play_pause,
+            if snap.playing {
+                i18n.tr("暂停预览 (Space)", "Pause Preview (Space)")
+            } else {
+                i18n.tr("播放预览 (Space)", "Play Preview (Space)")
+            },
+            true,
+        )),
+        HoverPart::TimelineStepFwd => Some((
+            tl.btn_step_fwd,
+            i18n.tr("前进一帧 (Right)", "Step Forward Frame (Right)"),
+            true,
+        )),
+        HoverPart::TimelineSpeed => Some((
+            tl.btn_speed,
+            i18n.tr("切换预览倍速", "Cycle Preview Speed"),
+            true,
+        )),
+        HoverPart::TimelineLoop => Some((
+            tl.btn_loop,
+            i18n.tr("切换循环播放", "Toggle Loop Playback"),
+            true,
+        )),
+        HoverPart::TimelineZoomFit => Some((
+            tl.btn_zoom_fit,
+            i18n.tr("适配完整时间轴 (Ctrl+0)", "Fit Full Timeline (Ctrl+0)"),
+            true,
+        )),
+        HoverPart::TimelineZoomOut => Some((
+            tl.btn_zoom_out,
+            i18n.tr("缩小时间轴 (Ctrl+-)", "Zoom Out Timeline (Ctrl+-)"),
+            true,
+        )),
+        HoverPart::TimelineZoomIn => Some((
+            tl.btn_zoom_in,
+            i18n.tr("放大时间轴 (Ctrl++)", "Zoom In Timeline (Ctrl++)"),
+            true,
+        )),
+        HoverPart::TimelineAvMute => Some((
+            tl.btn_av_mute,
+            i18n.tr("静音 / 取消静音预览音频 (M)", "Toggle Preview Mute (M)"),
+            true,
+        )),
+        _ => None,
+    }
+}
+
+fn draw_studio_hover_tooltip(
+    gfx: &SharedGraphics,
+    rt: &ID2D1RenderTarget,
+    snap: &StudioPreviewSnapshot,
+    lo: &StudioHitLayout,
+    hovered: &HoverPart,
+) {
+    let i18n = OverlayI18n::global();
+    let Some((anchor, tip, prefer_above)) = resolve_studio_hover_tooltip_target(snap, lo, hovered, i18n)
+    else {
+        return;
+    };
+    if tip.is_empty() || anchor.right <= anchor.left || anchor.bottom <= anchor.top {
+        return;
+    }
+
+    // StudioPreview 运行于 HwndRenderSurface DIP 逻辑坐标系（DPI 由硬件 RenderTarget 自动缩放），此处 scale 恒取 1.0
+    let metrics = measure_glass_tooltip(gfx, &tip, 1.0, false);
+    let edge_pad = 10.0;
+    let max_w = (lo.total_w - edge_pad * 2.0).max(80.0);
+    let tip_w = metrics.total_w.min(max_w);
+    let tip_h = metrics.total_h;
+    let anchor_cx = (anchor.left + anchor.right) * 0.5;
+    let tip_l = (anchor_cx - tip_w * 0.5).clamp(edge_pad, (lo.total_w - edge_pad - tip_w).max(edge_pad));
+    let gap = 6.0;
+    let mut tip_t = if prefer_above {
+        anchor.top - tip_h - gap
+    } else {
+        anchor.bottom + gap
+    };
+    if tip_t < edge_pad {
+        tip_t = (anchor.bottom + gap).min((lo.total_h - edge_pad - tip_h).max(edge_pad));
+    } else if tip_t + tip_h > lo.total_h - edge_pad {
+        tip_t = (anchor.top - tip_h - gap).max(edge_pad);
+    }
+    let tip_rc = RectF::new(tip_l, tip_t, tip_l + tip_w, tip_t + tip_h);
+
+    let hub = OverlayThemeHub::global();
+    let theme_snap = hub.snapshot();
+    let theme_pal = hub.current_palette();
+    draw_glass_tooltip_bubble(
+        gfx,
+        rt,
+        tip_rc,
+        &tip,
+        1.0,
+        &theme_pal,
+        hub.current_floating_style(),
+        to_graphics_material(theme_snap.surface_material),
+        theme_snap.capabilities.transparency_enabled,
+        None,
+        false,
     );
 }
 

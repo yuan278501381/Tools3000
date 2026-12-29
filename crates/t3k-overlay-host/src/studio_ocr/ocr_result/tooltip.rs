@@ -5,11 +5,11 @@
 //!   底栏表格与离线升级引导胶囊以及多行 `status_detail` 引擎状态详情；
 //! - 经 DirectWrite 自动测量多行排版并严格钳制在窗口内边界内，绝不溢出裁切。
 
-use t3k_graphics::ThemePalette;
+use t3k_graphics::{FloatingOverlayStyle, GlassPanelStyle, RectF, ThemePalette, draw_glass_panel};
 use t3k_ocr::types::FloatRect;
 use t3k_ocr::ui::result_window::OcrZoomBarButton;
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ROUNDED_RECT, ID2D1RenderTarget, ID2D1SolidColorBrush,
+    D2D1_DRAW_TEXT_OPTIONS_CLIP, ID2D1RenderTarget, ID2D1SolidColorBrush,
 };
 use windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_METRICS;
 use windows_numerics::Vector2;
@@ -20,17 +20,9 @@ use super::{
 };
 use crate::native_win::color_to_d2d;
 use crate::overlay_i18n::OverlayI18n;
-use crate::render::d2d::{SharedGraphics, TextAlign, TextParaAlign, TextWeight, rect_f};
-use crate::theme_sync::MIN_ACCESSIBLE_FONT_PX;
-
-#[inline]
-fn rr(l: f32, t: f32, r: f32, b: f32, radius: f32) -> D2D1_ROUNDED_RECT {
-    D2D1_ROUNDED_RECT {
-        rect: rect_f(l, t, r, b),
-        radiusX: radius,
-        radiusY: radius,
-    }
-}
+use crate::render::d2d::{SharedGraphics, TextAlign, TextParaAlign, TextWeight};
+use crate::studio_ocr::glass_tooltip::{draw_glass_tooltip_bubble, measure_glass_tooltip};
+use crate::theme_sync::{MIN_ACCESSIBLE_FONT_PX, OverlayThemeHub, to_graphics_material};
 
 struct TooltipCandidate {
     anchor: FloatRect,
@@ -263,17 +255,65 @@ pub fn draw_active_tooltip_bubble(
         return;
     }
 
+    let hub = OverlayThemeHub::global();
+    let snap = hub.snapshot();
+    let floating_style: FloatingOverlayStyle = hub.current_floating_style();
+    let material = to_graphics_material(snap.surface_material);
+    let transparency_enabled = snap.capabilities.transparency_enabled;
+
+    let bounds_left = 10.0 * s;
+    let bounds_top = 6.0 * s;
+    let gap = 5.0 * s;
+
+    if !cand.multiline {
+        // 单行悬停提示：统一走微晶玻璃气泡 + 快捷键键帽胶囊分离 + 真实 DirectWrite 度量
+        let metrics = measure_glass_tooltip(gfx, &cand.text, s, false);
+        let max_bubble_w = (total_w - 28.0 * s).clamp(120.0 * s, 320.0 * s);
+        let bw = metrics.total_w.clamp(48.0 * s, max_bubble_w);
+        let bh = metrics.total_h.clamp(24.0 * s, 44.0 * s);
+
+        let bounds_right = (total_w - 10.0 * s).max(bounds_left + bw);
+        let bounds_bottom = (total_h - 6.0 * s).max(bounds_top + bh);
+
+        let anchor_cx = (cand.anchor.left + cand.anchor.right) * 0.5;
+        let left = (anchor_cx - bw * 0.5).clamp(bounds_left, (bounds_right - bw).max(bounds_left));
+        let mut top = if cand.prefer_above {
+            cand.anchor.top - bh - gap
+        } else {
+            cand.anchor.bottom + gap
+        };
+        if top < bounds_top {
+            top = (cand.anchor.bottom + gap).min(bounds_bottom - bh);
+        } else if top + bh > bounds_bottom {
+            top = (cand.anchor.top - bh - gap).max(bounds_top);
+        }
+        top = top.clamp(bounds_top, (bounds_bottom - bh).max(bounds_top));
+
+        let tip_rc = RectF::new(left, top, left + bw, top + bh);
+        draw_glass_tooltip_bubble(
+            gfx,
+            rt,
+            tip_rc,
+            &cand.text,
+            s,
+            pal,
+            floating_style,
+            material,
+            transparency_enabled,
+            None,
+            false,
+        );
+        return;
+    }
+
+    // 多行详情气泡（引擎状态详情 / 离线升级引导）：微晶玻璃面板 + DirectWrite 多行排版
     let i18n = OverlayI18n::global();
-    let pad_x = (if cand.multiline { 9.0 } else { 8.0 }) * s;
-    let pad_y = (if cand.multiline { 6.0 } else { 4.0 }) * s;
+    let pad_x = 9.0 * s;
+    let pad_y = 6.0 * s;
     let font_px = (11.8 * s).max(MIN_ACCESSIBLE_FONT_PX);
-    let max_bubble_w = if cand.multiline {
-        (total_w - 28.0 * s).clamp(140.0 * s, 380.0 * s)
-    } else {
-        (total_w - 28.0 * s).clamp(120.0 * s, 280.0 * s)
-    };
+    let max_bubble_w = (total_w - 28.0 * s).clamp(140.0 * s, 380.0 * s);
     let max_text_w = (max_bubble_w - pad_x * 2.0).max(48.0 * s);
-    let max_text_h = if cand.multiline { 96.0 * s } else { 40.0 * s };
+    let max_text_h = 96.0 * s;
 
     let Ok(fmt) = gfx.create_text_format_styled_raw(
         i18n.preferred_font_family(),
@@ -302,20 +342,17 @@ pub fn draw_active_tooltip_bubble(
 
     let bw = (tm.widthIncludingTrailingWhitespace.ceil() + pad_x * 2.0 + 2.0 * s)
         .clamp(48.0 * s, max_bubble_w);
-    let bh = (tm.height.ceil() + pad_y * 2.0).clamp(22.0 * s, max_text_h + pad_y * 2.0);
+    let bh = (tm.height.ceil() + pad_y * 2.0).clamp(24.0 * s, max_text_h + pad_y * 2.0);
 
-    let bounds_left = 10.0 * s;
     let bounds_right = (total_w - 10.0 * s).max(bounds_left + bw);
-    let bounds_top = 6.0 * s;
     let bounds_bottom = (total_h - 6.0 * s).max(bounds_top + bh);
 
     let anchor_cx = (cand.anchor.left + cand.anchor.right) * 0.5;
     let left = (anchor_cx - bw * 0.5).clamp(bounds_left, (bounds_right - bw).max(bounds_left));
 
-    let gap = 5.0 * s;
     let mut top = if cand.prefer_above {
         cand.anchor.top - bh - gap
-    } else if cand.multiline && win.hover_status_badge {
+    } else if win.hover_status_badge {
         HEADER_HEIGHT_BASE * s + 4.0 * s
     } else {
         cand.anchor.bottom + gap
@@ -327,26 +364,23 @@ pub fn draw_active_tooltip_bubble(
     }
     top = top.clamp(bounds_top, (bounds_bottom - bh).max(bounds_top));
 
-    let radius = (if cand.multiline { 7.0 } else { 6.0 }) * s;
-    let box_rr = rr(left, top, left + bw, top + bh, radius);
+    let gp_style = GlassPanelStyle {
+        overlay_style: floating_style,
+        material,
+        is_dark: pal.is_dark,
+        shadow_scale: s,
+        fast_interactive_mode: false,
+    };
+    draw_glass_panel(
+        rt,
+        RectF::new(left, top, left + bw, top + bh),
+        7.5 * s,
+        &gp_style,
+        pal,
+        None,
+        transparency_enabled,
+    );
     unsafe {
-        // 轻柔投影底托
-        let sh_rr = rr(left, top + 2.0 * s, left + bw, top + bh + 3.0 * s, radius + 1.0 * s);
-        brush.SetColor(&color_to_d2d(t3k_graphics::ColorF::rgba(
-            0.0,
-            0.0,
-            0.0,
-            if pal.is_dark { 0.34 } else { 0.14 },
-        )));
-        rt.FillRoundedRectangle(&sh_rr, brush);
-
-        brush.SetColor(&color_to_d2d(pal.panel_bg.with_alpha(0.98)));
-        rt.FillRoundedRectangle(&box_rr, brush);
-        brush.SetColor(&color_to_d2d(pal.panel_hover_bg.with_alpha(0.50)));
-        rt.FillRoundedRectangle(&box_rr, brush);
-        brush.SetColor(&color_to_d2d(pal.panel_border.with_alpha(0.88)));
-        rt.DrawRoundedRectangle(&box_rr, brush, 0.95 * s, None);
-
         brush.SetColor(&color_to_d2d(pal.primary_text));
         rt.DrawTextLayout(
             Vector2 {

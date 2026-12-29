@@ -232,9 +232,9 @@ pub(crate) fn draw_pin_note_caption_scene_d2d(
     );
 
     let text_rc = if rtl {
-        RectF::new(pad, 2.0, icon_rc.left - 6.0 * ui_scale, h - 2.0)
+        RectF::new(pad, 2.0 * ui_scale, icon_rc.left - 6.0 * ui_scale, h - 2.0 * ui_scale)
     } else {
-        RectF::new(icon_rc.right + 6.0 * ui_scale, 2.0, w - pad, h - 2.0)
+        RectF::new(icon_rc.right + 6.0 * ui_scale, 2.0 * ui_scale, w - pad, h - 2.0 * ui_scale)
     };
     draw_themed_text_with_options_d2d(
         gfx,
@@ -242,7 +242,7 @@ pub(crate) fn draw_pin_note_caption_scene_d2d(
         text,
         text_rc,
         palette.primary_text,
-        12.0,
+        12.0 * ui_scale,
         TextWeight::Medium,
         if rtl { TextAlign::Trailing } else { TextAlign::Leading },
         TextParaAlign::Center,
@@ -714,7 +714,7 @@ fn render_note_popup_d2d(hwnd: HWND) {
                     &title,
                     layout.title_rect,
                     palette.primary_text,
-                    12.5,
+                    12.5 * ui_scale,
                     TextWeight::SemiBold,
                     if rtl { TextAlign::Trailing } else { TextAlign::Leading },
                     TextParaAlign::Center,
@@ -785,7 +785,7 @@ fn render_note_popup_d2d(hwnd: HWND) {
                     &footer,
                     layout.footer_rect,
                     palette.muted_text,
-                    11.8,
+                    11.8 * ui_scale,
                     TextWeight::Medium,
                     if rtl { TextAlign::Trailing } else { TextAlign::Leading },
                     TextParaAlign::Center,

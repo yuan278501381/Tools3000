@@ -642,7 +642,9 @@ pub fn draw_recording_bar_scene_d2d(
         transparency_enabled,
     );
 
-    // 将坐标原点平移至面板逻辑左上角 `(pad_x, pad_t)`，使所有 `params.layout` 坐标 1:1 零偏移绘制
+    // 将坐标原点平移至面板逻辑左上角 `(pad_x, pad_t)`，同时应用 `m11 = m22 = ui_scale` 逻辑缩放矩阵；
+    // 1:1 对齐 `main:RecordingIndicator.cpp`：后续所有坐标、矢量图标及 `draw_themed_text_with_options_d2d`
+    // 均位于 DIP 逻辑坐标系下，严禁二次乘以 `ui_scale`（否则高 DPI 会触发二次放大爆框）。
     let panel_xf = Matrix3x2 {
         m11: ui_scale,
         m12: 0.0,

@@ -995,7 +995,7 @@ fn draw_scroll_editor_scene_d2d(
         &title,
         RectF::new(16.0 * s, 0.0, (w * 0.34).max(180.0 * s), lay.top_header_rect.bottom),
         palette.primary_text,
-        12.5,
+        12.5 * s,
         TextWeight::SemiBold,
         TextAlign::Leading,
         TextParaAlign::Center,
@@ -1140,7 +1140,7 @@ fn draw_scroll_editor_scene_d2d(
             &b.label,
             b.rect,
             fg,
-            12.0,
+            12.0 * s,
             if b.primary || b.outline {
                 TextWeight::SemiBold
             } else {
@@ -1158,7 +1158,16 @@ fn draw_scroll_editor_scene_d2d(
 
     // 短暂 Toast 反馈
     if now_epoch_ms() < editor.toast_until_ms && !editor.toast_text.is_empty() {
-        let tw = ((editor.toast_text.chars().count() as f32 * 11.0 * s) + 32.0 * s).clamp(130.0 * s, 340.0 * s);
+        let measured_tw = crate::studio_ocr::glass_tooltip::measure_themed_text_width_px(
+            gfx,
+            &editor.toast_text,
+            12.0 * s,
+            TextWeight::SemiBold,
+            None,
+            true,
+            true,
+        );
+        let tw = (measured_tw + 32.0 * s).clamp(130.0 * s, (w - 24.0 * s).max(130.0 * s));
         let th = 30.0 * s;
         let trc = RectF::new((w - tw) * 0.5, lay.stage_rect.bottom - th - 12.0 * s, (w + tw) * 0.5, lay.stage_rect.bottom - 12.0 * s);
         unsafe {
@@ -1175,7 +1184,7 @@ fn draw_scroll_editor_scene_d2d(
             &editor.toast_text,
             trc,
             palette.primary_text,
-            12.0,
+            12.0 * s,
             TextWeight::SemiBold,
             TextAlign::Center,
             TextParaAlign::Center,

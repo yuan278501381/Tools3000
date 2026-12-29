@@ -45,6 +45,7 @@ use crate::native_win::{
 };
 use crate::overlay_i18n::OverlayI18n;
 use crate::render::d2d::{TextAlign, TextParaAlign, TextWeight};
+use crate::studio_ocr::glass_tooltip::measure_themed_text_width_global;
 use crate::theme_sync::{OverlayThemeHub, apply_overlay_rounded_corners};
 
 const CLASS_GROUP_INLINE_EDIT_POPUP: &str = "Tools3000_PinGroupInlineEditPopup";
@@ -123,12 +124,19 @@ pub(crate) fn layout_group_bar_chips(
         } else {
             0.0
         };
-        let char_w = c
-            .label
-            .chars()
-            .map(|ch| if ch.is_ascii() { 7.5 } else { 13.0 })
-            .sum::<f32>();
-        let cw = (char_w * scale + 18.0 * scale + dot_extra).max(52.0 * scale);
+        let text_w = measure_themed_text_width_global(
+            &c.label,
+            12.0 * scale,
+            if c.active {
+                TextWeight::SemiBold
+            } else {
+                TextWeight::Medium
+            },
+            None,
+            true,
+            true,
+        );
+        let cw = (text_w + 18.0 * scale + dot_extra).max(52.0 * scale).round();
         c.rect = RectF::new(x, pad_y, x + cw, pad_y + chip_h);
         x += cw + gap;
     }
@@ -206,7 +214,7 @@ pub(crate) fn draw_pin_group_bar_scene_d2d(
             } else {
                 palette.primary_text
             },
-            12.0,
+            12.0 * ui_scale,
             if chip.active {
                 TextWeight::SemiBold
             } else {
@@ -574,25 +582,35 @@ pub fn sync_pin_group_bar_window(
         "Group {0} ({1})",
         &[group_id, &member_count.to_string()],
     );
+    let ui_scale = compute_effective_ui_scale_for_point((
+        bar_rect.left + bar_rect.width() / 2,
+        bar_rect.top + bar_rect.height() / 2,
+    ))
+    .clamp(1.0, 2.5);
     present_layered_glass_d2d_window(
         &format!("pin_group_{group_id}"),
         hwnd,
         bar_rect,
-        8,
+        (8.0 * ui_scale).round() as i32,
         245,
         true,
         None,
         |gfx, rt, palette, style, bg_ctx| {
             let w = bar_rect.width().max(1) as f32;
             let h = bar_rect.height().max(1) as f32;
-            draw_themed_card_with_backdrop_d2d(rt, w, h, 8.0, palette, style, bg_ctx);
+            draw_themed_card_with_backdrop_d2d(rt, w, h, 8.0 * ui_scale, palette, style, bg_ctx);
             draw_themed_text_d2d(
                 gfx,
                 rt,
                 &title,
-                RectF::new(10.0, 2.0, w - 10.0, h - 2.0),
+                RectF::new(
+                    10.0 * ui_scale,
+                    2.0 * ui_scale,
+                    (w - 10.0 * ui_scale).max(16.0),
+                    (h - 2.0 * ui_scale).max(12.0),
+                ),
                 palette.accent,
-                12.0,
+                12.0 * ui_scale,
                 TextWeight::SemiBold,
                 if rtl {
                     TextAlign::Trailing
