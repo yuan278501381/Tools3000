@@ -33,7 +33,7 @@ mod window_shell;
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -83,10 +83,10 @@ use crate::window_shell::{
     build_settings_window_options, build_translator_window_options,
     cleanup_own_window_backdrop_cache_by_title, configure_gpu_fallback_before_app_start,
     configure_gpu_fallback_fast_before_app_start, current_working_set_mb,
-    cursor_or_point_monitor_work_and_scale, find_own_window_hwnd_u64, hide_own_window_by_title,
-    is_own_window_visible, is_search_window_foreground_on_current_desktop,
-    place_and_focus_popup_window, place_bottom_right_toast_window, predict_popup_origin_dip,
-    restore_search_window_placement_and_check_maximized,
+    cursor_or_point_monitor_work_and_scale, find_own_window_hwnd_u64, focus_popup_window_by_title,
+    hide_own_window_by_title, is_own_window_visible, is_search_window_foreground_on_current_desktop,
+    place_and_focus_popup_window, place_bottom_right_toast_window, place_hidden_popup_window,
+    predict_popup_origin_dip, restore_search_window_placement_and_check_maximized,
     restore_settings_window_placement_and_check_maximized,
     restore_translator_window_placement_and_check_maximized, reveal_and_focus_own_window,
     reveal_and_focus_own_window_with_maximize, save_settings_window_placement,
@@ -104,6 +104,7 @@ const TRAY_WIDTH_DIP: f32 = TRAY_DEFAULT_WIDTH_DIP;
 const TRAY_HEIGHT_DIP: f32 = TRAY_DEFAULT_HEIGHT_DIP;
 const SUPERPANEL_WIDTH_DIP: f32 = 392.0;
 const SUPERPANEL_HEIGHT_DIP: f32 = 430.0;
+static SUPERPANEL_SHOW_GEN: AtomicU64 = AtomicU64::new(0);
 
 fn parse_flag_value(prefix: &str) -> Option<String> {
     let args: Vec<String> = std::env::args().collect();
@@ -1156,6 +1157,125 @@ fn hide_tray_window() {
     hide_own_window_by_title(TRAY_WINDOW_TITLE);
 }
 
+/// 在脱离 `AppCell` 借用栈的异步顶层完成超级面板隐藏态精准落位、材质刷新、首帧绘制等待与揭幕：
+/// 彻底根治 `show: false` 建窗或 `AppCell` 内重入 `SetWindowPos` 导致的 150% DPI 首帧纯白屏 (`#FCFCFC`)。
+#[allow(clippy::too_many_arguments)]
+async fn place_and_reveal_superpanel_after_first_frame(
+    handle: gpui_kit::AnyWindowHandle,
+    view: gpui_kit::Entity<SuperPanelView>,
+    anchor_x: i32,
+    anchor_y: i32,
+    dark: bool,
+    accent: String,
+    expected_gen: u64,
+    force_backdrop: bool,
+    cx: &mut gpui_kit::AsyncApp,
+) {
+    if SUPERPANEL_SHOW_GEN.load(Ordering::Acquire) != expected_gen {
+        return;
+    }
+    let live_dark = current_effective_dark_mode(dark);
+    let (live_wl, live_wt, live_wr, live_wb, live_scale) =
+        cursor_or_point_monitor_work_and_scale(anchor_x, anchor_y);
+    let _ = place_hidden_popup_window(
+        SUPERPANEL_WINDOW_TITLE,
+        anchor_x,
+        anchor_y,
+        live_wl,
+        live_wt,
+        live_wr,
+        live_wb,
+        SUPERPANEL_WIDTH_DIP,
+        SUPERPANEL_HEIGHT_DIP,
+        live_scale,
+        false,
+    );
+    if force_backdrop {
+        let _ = sync_own_popup_backdrop_by_title_force(
+            SUPERPANEL_WINDOW_TITLE,
+            live_dark,
+            current_surface_material(),
+        );
+    } else {
+        let _ = sync_own_popup_backdrop_by_title(
+            SUPERPANEL_WINDOW_TITLE,
+            live_dark,
+            current_surface_material(),
+        );
+    }
+
+    let revealed_once = Arc::new(AtomicBool::new(false));
+    let revealed_cb = Arc::clone(&revealed_once);
+    let view_cb = view.clone();
+    let accent_cb = accent.clone();
+    cx.update(|cx| {
+        if SUPERPANEL_SHOW_GEN.load(Ordering::Acquire) != expected_gen {
+            return;
+        }
+        let _ = handle.update(cx, |_, window, cx| {
+            window.refresh();
+            window.on_next_frame(move |_window, cx| {
+                if revealed_cb.swap(true, Ordering::AcqRel) {
+                    return;
+                }
+                let v_spawn = view_cb.clone();
+                let ac_spawn = accent_cb.clone();
+                cx.spawn(async move |cx| {
+                    if SUPERPANEL_SHOW_GEN.load(Ordering::Acquire) != expected_gen {
+                        return;
+                    }
+                    let _ = focus_popup_window_by_title(SUPERPANEL_WINDOW_TITLE);
+                    cx.update(|cx| {
+                        if SUPERPANEL_SHOW_GEN.load(Ordering::Acquire) != expected_gen {
+                            return;
+                        }
+                        let _ = handle.update(cx, |_, window, cx| {
+                            v_spawn.update(cx, |v, cx| v.on_revealed(window, cx));
+                        });
+                    });
+                    window_placement::sync_opened_window_color_profile_async(
+                        SUPERPANEL_WINDOW_TITLE,
+                        handle,
+                        live_dark,
+                        &ac_spawn,
+                        cx,
+                    );
+                })
+                .detach();
+            });
+            // 同步驱动实体标脏，确保下一帧 100% 重绘并提交 DirectComposition SwapChain
+            view.update(cx, |_, cx| cx.notify());
+        });
+    });
+
+    // 90ms 兜底：若隐藏态未触发 VSync `on_next_frame`，立即显现并随后强制 `on_revealed` 刷帧
+    cx.background_executor()
+        .timer(Duration::from_millis(90))
+        .await;
+    if revealed_once.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    if SUPERPANEL_SHOW_GEN.load(Ordering::Acquire) != expected_gen {
+        return;
+    }
+    let _ = focus_popup_window_by_title(SUPERPANEL_WINDOW_TITLE);
+    cx.update(|cx| {
+        if SUPERPANEL_SHOW_GEN.load(Ordering::Acquire) != expected_gen {
+            return;
+        }
+        let _ = handle.update(cx, |_, window, cx| {
+            view.update(cx, |v, cx| v.on_revealed(window, cx));
+        });
+    });
+    window_placement::sync_opened_window_color_profile_async(
+        SUPERPANEL_WINDOW_TITLE,
+        handle,
+        live_dark,
+        &accent,
+        cx,
+    );
+}
+
 fn show_superpanel_window(
     wins: Rc<RefCell<OpenWindows>>,
     anchor_x: i32,
@@ -1165,37 +1285,41 @@ fn show_superpanel_window(
     accent: String,
     cx: &mut App,
 ) {
+    let expected_gen = SUPERPANEL_SHOW_GEN.fetch_add(1, Ordering::AcqRel) + 1;
     let (mon_wl, mon_wt, mon_wr, mon_wb, mon_scale) =
         cursor_or_point_monitor_work_and_scale(anchor_x, anchor_y);
+    let live_dark = current_effective_dark_mode(dark);
+    let live_accent = current_effective_accent_id(&accent);
     let existing = wins.borrow().superpanel.clone();
     if let Some((handle, view)) = existing {
         let p_clone = payload.clone();
+        let ac_sync = live_accent.clone();
+        let cur_mat = current_surface_material();
         let ok = handle
             .update(cx, |_, window, cx| {
-                view.update(cx, |v, cx| v.update_payload(p_clone, window, cx));
+                view.update(cx, |v, cx| {
+                    v.sync_appearance_from_host(live_dark, ac_sync, cur_mat, cx);
+                    v.update_payload(p_clone, window, cx);
+                });
             })
             .is_ok();
         if ok {
-            let _ = sync_own_popup_backdrop_by_title(
-                SUPERPANEL_WINDOW_TITLE,
-                dark,
-                current_surface_material(),
-            );
-            // 先隐藏态落位再激活，杜绝跨屏复弹在旧坐标闪 1 帧；
-            // 不调用 window.activate_window()，防止 GPUI 异步消费 initial_placement 把窗口覆写回巨型默认矩形或模拟假 Alt
-            let _ = place_and_focus_popup_window(
-                SUPERPANEL_WINDOW_TITLE,
-                anchor_x,
-                anchor_y,
-                mon_wl,
-                mon_wt,
-                mon_wr,
-                mon_wb,
-                SUPERPANEL_WIDTH_DIP,
-                SUPERPANEL_HEIGHT_DIP,
-                mon_scale,
-                false,
-            );
+            // 严格脱离 &mut App (AppCell) 借用栈落位、首帧提交后再原地显现激活，0 裁切 0 白屏
+            cx.spawn(async move |cx| {
+                place_and_reveal_superpanel_after_first_frame(
+                    handle,
+                    view,
+                    anchor_x,
+                    anchor_y,
+                    live_dark,
+                    live_accent,
+                    expected_gen,
+                    false,
+                    cx,
+                )
+                .await;
+            })
+            .detach();
             return;
         }
         wins.borrow_mut().superpanel = None;
@@ -1226,49 +1350,48 @@ fn show_superpanel_window(
         initial_origin,
         cx,
     );
-    let live_dark = current_effective_dark_mode(dark);
-    let live_accent = current_effective_accent_id(&accent);
+    let accent_in_view = live_accent.clone();
+    let accent_after = live_accent;
     let task = gpui_kit::open_window(opts, cx, move |window, cx| {
         window.on_window_should_close(cx, move |_window, _cx| {
             cleanup_own_window_backdrop_cache_by_title(SUPERPANEL_WINDOW_TITLE);
             true
         });
-        apply_gpui_theme(live_dark, &live_accent, Some(window), cx);
-        cx.new(|cx| SuperPanelView::new(payload, live_dark, live_accent, window, cx))
+        apply_gpui_theme(live_dark, &accent_in_view, Some(window), cx);
+        cx.new(|cx| SuperPanelView::new(payload, live_dark, accent_in_view, window, cx))
     });
-    cx.spawn(async move |_| {
+    cx.spawn(async move |cx| {
         let res = task.await;
-        let mut guard = wins.borrow_mut();
-        guard.opening_superpanel = false;
-        if let Ok(pair) = res {
-            guard.superpanel = Some(pair);
-            drop(guard);
-            let _ = sync_own_popup_backdrop_by_title_force(
-                SUPERPANEL_WINDOW_TITLE,
-                current_effective_dark_mode(live_dark),
-                current_surface_material(),
-            );
-            let (live_wl, live_wt, live_wr, live_wb, live_scale) =
-                cursor_or_point_monitor_work_and_scale(anchor_x, anchor_y);
-            let _ = place_and_focus_popup_window(
-                SUPERPANEL_WINDOW_TITLE,
+        let pair_opt = {
+            let mut guard = wins.borrow_mut();
+            guard.opening_superpanel = false;
+            if let Ok((handle, view)) = res {
+                guard.superpanel = Some((handle, view.clone()));
+                Some((handle, view))
+            } else {
+                None
+            }
+        };
+        if let Some((handle, view)) = pair_opt {
+            place_and_reveal_superpanel_after_first_frame(
+                handle,
+                view,
                 anchor_x,
                 anchor_y,
-                live_wl,
-                live_wt,
-                live_wr,
-                live_wb,
-                SUPERPANEL_WIDTH_DIP,
-                SUPERPANEL_HEIGHT_DIP,
-                live_scale,
-                false,
-            );
+                live_dark,
+                accent_after,
+                expected_gen,
+                true,
+                cx,
+            )
+            .await;
         }
     })
     .detach();
 }
 
 fn hide_superpanel_window() {
+    SUPERPANEL_SHOW_GEN.fetch_add(1, Ordering::AcqRel);
     if crate::host_router::is_ipc_connected() {
         tools3000_ipc_client::emit_event("superpanel", "hidden", serde_json::json!({}));
     }

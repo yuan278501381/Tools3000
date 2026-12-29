@@ -905,13 +905,73 @@ impl Focusable for ClipboardAppView {
     }
 }
 
+/// 纯函数：融合 GPUI `window.bounds()` 与 Win32 真实客户区物理像素换算结果，
+/// 作为历史剪贴板视口第二道绝对防线（杜绝任何 DPI/重入滞后导致右侧按钮与底栏溢出裁切）。
+pub(crate) fn resolve_effective_clipboard_viewport_size(
+    bounds_w: f32,
+    bounds_h: f32,
+    win32_client_logical: Option<(f32, f32)>,
+) -> (f32, f32) {
+    let (raw_w, raw_h) = match win32_client_logical {
+        Some((cw, ch)) if cw.is_finite() && ch.is_finite() && cw >= 240.0 && ch >= 200.0 => {
+            (cw, ch)
+        }
+        _ => (bounds_w, bounds_h),
+    };
+    (raw_w.max(380.0), raw_h.max(360.0))
+}
+
 impl Render for ClipboardAppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let wb = window.bounds();
-        let w = f32::from(wb.size.width).max(380.0);
-        let h = f32::from(wb.size.height).max(360.0);
+        let scale = window.scale_factor().max(1.0);
+        let active_hwnd = win32_bridge::active_hwnd();
+        let raw_client = win32_bridge::client_logical_size(active_hwnd, scale);
+        let (w, h) = resolve_effective_clipboard_viewport_size(
+            f32::from(wb.size.width),
+            f32::from(wb.size.height),
+            raw_client,
+        );
         self.window_width = w;
         self.window_height = h;
+
+        // 第二道防线：若 GPUI 内部 viewport_size 与真实 Win32 客户区出现 >2px 漂移，
+        // 幂等异步补发 WM_SIZE 脱离 AppCell 自愈 SwapChain 与视口尺寸
+        let vp = window.viewport_size();
+        if (f32::from(vp.width) - w).abs() > 2.0 || (f32::from(vp.height) - h).abs() > 2.0 {
+            let _ = win32_bridge::post_async_wm_size_resync_if_needed(active_hwnd);
+        }
+
+        // 实时同步顶栏搜索框客户区物理矩形与模态打字态给 WM_MOUSEACTIVATE（P0-2 无焦态首击即打字）
+        let narrow_mode = w <= 540.0;
+        let has_clearable = !self.trash.trash_mode && self.total_count > self.pinned_count;
+        let show_minimal_trash = self.settings.minimal_mode
+            && (self.trash.retention_days > 0
+                || self.trash.trash_count > 0
+                || self.trash.trash_mode);
+        let top_plan = header_bars::resolve_top_bar_layout_plan(
+            w,
+            self.effective_ui_scale,
+            !narrow_mode,
+            self.clear_history_confirm,
+            has_clearable,
+            show_minimal_trash,
+            self.trash.trash_count,
+            self.size_locked,
+        );
+        let (sl, st, sr, sb) = header_bars::compute_top_bar_search_rect_logical(
+            w,
+            self.effective_ui_scale,
+            &top_plan,
+            self.is_rtl(),
+        );
+        win32_bridge::update_typing_hit_zones(
+            (sl * scale).round() as i32,
+            (st * scale).round() as i32,
+            (sr * scale).round() as i32,
+            (sb * scale).round() as i32,
+            self.is_typing_in_editor(),
+        );
 
         // 保持详情只读可划词文本域与当前选中文本同步
         if let Some(item) = self.detail_item.as_ref().filter(|i| i.kind == "text") {
@@ -961,7 +1021,8 @@ impl Render for ClipboardAppView {
             .id("t3k-clipboard-root")
             .track_focus(&self.focus_handle)
             .relative()
-            .size_full()
+            .w(px(w))
+            .h(px(h))
             .flex()
             .flex_col()
             .bg(pal.bg_base)
@@ -1282,5 +1343,58 @@ mod tests {
         // 7. 右键菜单支持单次右键跨行瞬切与滚轮透传收起
         assert!(overlays_src.contains("hit_test_list_row_at_window_pos"));
         assert!(overlays_src.contains("this.on_list_scroll_delta(dy, cx)"));
+        // 8. P0-1 防回归：严禁在持有 AppCell 期间同步 SetWindowPos；根容器按真实客户区宽高锁定
+        let role_src = include_str!("role_host.rs");
+        assert!(role_src.contains("execute_clipboard_show_plan_outside_app_cell"));
+        assert!(win32_src.contains("ShowWindowAsync(hwnd, if maximized"));
+        assert!(!ipc_src.contains("win32_bridge::apply_window_rect_two_stage("));
+        // 9. P0-2 防回归：WM_MOUSEACTIVATE 放行搜索框/编辑态真激活 + 3 级前景破锁与 SetFocus
+        let header_src = include_str!("header_bars.rs");
+        assert!(win32_src.contains("should_activate_on_mouse_activate"));
+        assert!(win32_src.contains("promote_clipboard_foreground_and_keyboard_focus"));
+        assert!(header_src.contains("focus_search_input_on_pointer_down"));
+    }
+
+    #[test]
+    fn viewport_resync_and_search_hit_zone_cover_150dpi_target() {
+        // 150% DPI 1140x840 物理窗 -> 逻辑 760x560，即便 bounds 滞后也必须精确收敛到 760x560
+        let (w, h) = resolve_effective_clipboard_viewport_size(1140.0, 840.0, Some((760.0, 560.0)));
+        assert_eq!((w, h), (760.0, 560.0));
+
+        // 150% DPI E2E 点击顶栏搜索框靶心 (cw*0.40 = 456px, 28*1.5 = 42px) 必须 100% 落入搜索热区
+        let plan = header_bars::resolve_top_bar_layout_plan(760.0, 1.0, true, false, true, false, 0, false);
+        let (sl, st, sr, sb) = header_bars::compute_top_bar_search_rect_logical(760.0, 1.0, &plan, false);
+        let scale = 1.5_f32;
+        let phys_rect = (
+            (sl * scale).round() as i32,
+            (st * scale).round() as i32,
+            (sr * scale).round() as i32,
+            (sb * scale).round() as i32,
+        );
+        assert!(win32_bridge::should_activate_on_mouse_activate(
+            true,
+            false,
+            456,
+            42,
+            phys_rect,
+            windows::Win32::UI::WindowsAndMessaging::WM_LBUTTONDOWN,
+        ));
+        // 顶栏右侧置顶按钮 (x=1008, y=42) 与列表卡片 (x=210, y=192) 必须维持无焦悬浮态
+        assert!(!win32_bridge::should_activate_on_mouse_activate(
+            true,
+            false,
+            1008,
+            42,
+            phys_rect,
+            windows::Win32::UI::WindowsAndMessaging::WM_LBUTTONDOWN,
+        ));
+        assert!(!win32_bridge::should_activate_on_mouse_activate(
+            true,
+            false,
+            210,
+            192,
+            phys_rect,
+            windows::Win32::UI::WindowsAndMessaging::WM_LBUTTONDOWN,
+        ));
     }
 }

@@ -16,7 +16,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui_kit::{
     px, size, AnyWindowHandle, App, AppContext as _, Bounds, Entity, QuitMode, WindowBounds,
@@ -48,6 +48,7 @@ use crate::theme_bridge::{
 };
 use crate::window_shell::{find_own_window_by_title, GpuiHostDiagnostics};
 
+use super::ipc_handlers::PreparedClipboardShowPlan;
 use super::win32_bridge;
 use super::ClipboardAppView;
 
@@ -408,6 +409,7 @@ fn try_connect_clipboard_pipe(diag: &GpuiHostDiagnostics) -> PipeConnectOutcome 
 pub(crate) struct ClipboardRoleState {
     pub(crate) window: Option<(AnyWindowHandle, Entity<ClipboardAppView>)>,
     pub(crate) opening: bool,
+    pub(crate) show_plan_gen: Arc<AtomicU64>,
     pub(crate) blobs_dir: PathBuf,
     pub(crate) max_thumbs: usize,
     pub(crate) pending_appearance: Option<AppearancePayload>,
@@ -424,12 +426,17 @@ pub(crate) struct ClipboardRoleState {
 }
 
 impl ClipboardRoleState {
+    pub(crate) fn bump_show_plan_gen(&self) -> u64 {
+        self.show_plan_gen.fetch_add(1, Ordering::AcqRel) + 1
+    }
+
     pub(crate) fn record_show_while_opening(&mut self, show: ShowPayload) {
         self.pending_show = Some(show);
         self.cancelled_during_open = false;
     }
 
     pub(crate) fn cancel_pending_show_on_hide(&mut self) {
+        let _ = self.bump_show_plan_gen();
         self.pending_show = None;
         self.cancelled_during_open = true;
         self.deferred_after_open.retain(|c| {
@@ -443,24 +450,52 @@ impl ClipboardRoleState {
     }
 }
 
+fn resolve_target_display_id_for_show(show: Option<&ShowPayload>) -> Option<gpui_kit::DisplayId> {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTONEAREST};
+    use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+
+    let pt = show
+        .filter(|s| s.rect.width() >= 300 && s.rect.height() >= 240)
+        .map(|s| POINT {
+            x: (s.rect.left + s.rect.right) / 2,
+            y: (s.rect.top + s.rect.bottom) / 2,
+        })
+        .unwrap_or_else(|| {
+            let mut p = POINT::default();
+            let _ = unsafe { GetCursorPos(&mut p) };
+            p
+        });
+    let hmon = unsafe { MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST) };
+    if hmon.0.is_null() {
+        None
+    } else {
+        Some(gpui_kit::DisplayId::new(hmon.0 as u64))
+    }
+}
+
 fn build_clipboard_window_options(show: Option<&ShowPayload>) -> WindowOptions {
-    let (w, h) = show
+    let display_id = resolve_target_display_id_for_show(show);
+    let (ox, oy, w, h) = show
         .filter(|s| s.rect.width() >= 300 && s.rect.height() >= 240)
         .map(|s| {
             let scale = (s.dpi.max(96) as f32) / 96.0;
             let lw = (s.rect.width() as f32 / scale).clamp(380.0, 2200.0);
             let lh = (s.rect.height() as f32 / scale).clamp(360.0, 1400.0);
-            (lw, lh)
+            let lx = s.rect.left as f32 / scale;
+            let ly = s.rect.top as f32 / scale;
+            (lx, ly, lw, lh)
         })
-        .unwrap_or((760.0, 560.0));
+        .unwrap_or((0.0, 0.0, 760.0, 560.0));
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds {
-            origin: gpui_kit::point(px(0.0), px(0.0)),
+            origin: gpui_kit::point(px(ox), px(oy)),
             size: size(px(w), px(h)),
         })),
+        display_id,
         titlebar: None,
         focus: show.map(|s| !s.preserve_focus).unwrap_or(true),
-        show: false, // 始终先隐藏创建，待子类挂载、样式剥离、两阶段落位后原子揭幕，0 闪跳
+        show: false, // 始终先隐藏创建，待子类挂载、样式剥离、脱锁两阶段落位后原子揭幕，0 闪跳
         kind: WindowKind::Normal,
         is_movable: false,
         is_resizable: true,
@@ -556,6 +591,124 @@ fn refresh_surface_appearance(
     v.sync_window_material_chrome(window);
 }
 
+/// 在完全脱离 `&mut App (AppCell)` 与 `Window` 借用栈的异步顶层执行剪贴板 Win32 几何落位与显现：
+/// 1. 校验 `show_plan_gen == expected_gen`（中途收到 Hide/Purge/新 Show 立即静默作废）；
+/// 2. 零借用锁下执行 `apply_window_rect_two_stage`，让 `WM_SIZE` 同步原子更新 `gpui::Window::viewport_size` 与 D3D11 SwapChain；
+/// 3. 冷启建窗等待首帧 GPU 提交（`on_next_frame` + 90ms 兜底）后再揭幕，热窗复弹立即揭幕并触发 `finalize_after_show`。
+#[allow(clippy::too_many_arguments)]
+async fn execute_clipboard_show_plan_outside_app_cell(
+    handle: AnyWindowHandle,
+    view: Entity<ClipboardAppView>,
+    plan: PreparedClipboardShowPlan,
+    show_plan_gen: Arc<AtomicU64>,
+    expected_gen: u64,
+    is_cold_open: bool,
+    show_start: Instant,
+    cx: &mut gpui_kit::AsyncApp,
+) {
+    if show_plan_gen.load(Ordering::Acquire) != expected_gen {
+        return;
+    }
+    let hwnd = windows::Win32::Foundation::HWND(plan.hwnd_raw as *mut std::ffi::c_void);
+    win32_bridge::set_no_activate_mode(hwnd, plan.preserve_focus);
+    win32_bridge::restore_hwnd_if_iconic(hwnd, plan.preserve_focus);
+    win32_bridge::apply_popup_chrome_with_material(
+        hwnd,
+        plan.dark,
+        12,
+        plan.maximized,
+        plan.dwm_mode,
+    );
+    if !plan.maximized {
+        win32_bridge::apply_window_rect_two_stage(
+            hwnd,
+            plan.left,
+            plan.top,
+            plan.right,
+            plan.bottom,
+            plan.topmost,
+        );
+    } else {
+        win32_bridge::set_window_maximized(hwnd, true);
+    }
+
+    let reveal_and_finalize = move |cx: &mut gpui_kit::AsyncApp,
+                                    handle: AnyWindowHandle,
+                                    view: Entity<ClipboardAppView>,
+                                    plan: PreparedClipboardShowPlan,
+                                    show_plan_gen: Arc<AtomicU64>,
+                                    expected_gen: u64,
+                                    show_start: Instant| {
+        if show_plan_gen.load(Ordering::Acquire) != expected_gen {
+            return;
+        }
+        let hwnd = windows::Win32::Foundation::HWND(plan.hwnd_raw as *mut std::ffi::c_void);
+        let fg_activated = win32_bridge::restore_and_show_clipboard_hwnd(
+            hwnd,
+            plan.preserve_focus,
+            plan.topmost,
+        );
+        cx.update(|cx| {
+            if show_plan_gen.load(Ordering::Acquire) != expected_gen {
+                return;
+            }
+            let _ = handle.update(cx, |_, window, cx| {
+                sync_window_rem_size(window);
+                view.update(cx, |v, cx| {
+                    v.finalize_after_show(
+                        plan.show_epoch,
+                        plan.preserve_focus,
+                        plan.auto_focus_search,
+                        fg_activated,
+                        window,
+                        cx,
+                    );
+                });
+            });
+        });
+        CLIP_LAST_SHOW_US.store(show_start.elapsed().as_micros() as u64, Ordering::Release);
+    };
+
+    if is_cold_open {
+        let revealed_once = Arc::new(AtomicBool::new(false));
+        let revealed_cb = Arc::clone(&revealed_once);
+        let gen_cb = Arc::clone(&show_plan_gen);
+        let view_cb = view.clone();
+        cx.update(|cx| {
+            let _ = handle.update(cx, |_, window, _cx| {
+                window.refresh();
+                window.on_next_frame(move |_win, cx| {
+                    if revealed_cb.swap(true, Ordering::AcqRel) {
+                        return;
+                    }
+                    let gen_spawn = Arc::clone(&gen_cb);
+                    let view_spawn = view_cb.clone();
+                    cx.spawn(async move |cx| {
+                        reveal_and_finalize(
+                            cx,
+                            handle,
+                            view_spawn,
+                            plan,
+                            gen_spawn,
+                            expected_gen,
+                            show_start,
+                        );
+                    })
+                    .detach();
+                });
+            });
+        });
+        cx.background_executor()
+            .timer(Duration::from_millis(90))
+            .await;
+        if revealed_once.swap(true, Ordering::AcqRel) {
+            return;
+        }
+    }
+
+    reveal_and_finalize(cx, handle, view, plan, show_plan_gen, expected_gen, show_start);
+}
+
 pub(crate) fn ensure_clipboard_window_and_show(
     state: Rc<RefCell<ClipboardRoleState>>,
     show: ShowPayload,
@@ -564,11 +717,17 @@ pub(crate) fn ensure_clipboard_window_and_show(
 ) {
     let show_start = Instant::now();
 
-    let (existing, pending_app) = {
+    let (existing, pending_app, show_plan_gen) = {
         let st = state.borrow();
-        (st.window.clone(), st.pending_appearance.clone())
+        (
+            st.window.clone(),
+            st.pending_appearance.clone(),
+            Arc::clone(&st.show_plan_gen),
+        )
     };
     if let Some((handle, view)) = existing {
+        let expected_gen = state.borrow().bump_show_plan_gen();
+        let mut prepared_plan: Option<PreparedClipboardShowPlan> = None;
         let ok = handle
             .update(cx, |_, window, cx| {
                 sync_window_rem_size(window);
@@ -582,12 +741,26 @@ pub(crate) fn ensure_clipboard_window_and_show(
                                 .to_string();
                     }
                     refresh_surface_appearance(v, window, cx);
-                    v.apply_show_payload(show.clone(), window, cx);
+                    prepared_plan = Some(v.prepare_show_payload_state(show.clone(), window, cx));
                 });
             })
             .is_ok();
-        if ok {
-            CLIP_LAST_SHOW_US.store(show_start.elapsed().as_micros() as u64, Ordering::Release);
+        if ok && let Some(plan) = prepared_plan {
+            // 严禁在当前 &mut App (AppCell) 借用栈内同步 SetWindowPos！转由异步顶层脱锁落位显现
+            cx.spawn(async move |cx| {
+                execute_clipboard_show_plan_outside_app_cell(
+                    handle,
+                    view,
+                    plan,
+                    show_plan_gen,
+                    expected_gen,
+                    false,
+                    show_start,
+                    cx,
+                )
+                .await;
+            })
+            .detach();
             return;
         }
         state.borrow_mut().window = None;
@@ -628,58 +801,65 @@ pub(crate) fn ensure_clipboard_window_and_show(
 
     cx.spawn(async move |cx| {
         let res = task.await;
+        let Ok((handle, view)) = res else {
+            state.borrow_mut().opening = false;
+            return;
+        };
+
+        let (
+            app_opt,
+            settings_opt,
+            groups_opt,
+            queue_opt,
+            win_state_opt,
+            items_opt,
+            trash_opt,
+            app_meta,
+            pending_show_opt,
+            cancelled_open,
+            deferred,
+            show_plan_gen,
+            expected_gen,
+        ) = {
+            let mut st = state.borrow_mut();
+            st.opening = false;
+            st.window = Some((handle, view.clone()));
+            let gen_next = st.bump_show_plan_gen();
+            (
+                st.pending_appearance.clone(),
+                st.pending_settings.clone(),
+                st.pending_groups.clone(),
+                st.pending_queue.clone(),
+                st.pending_window_state.clone(),
+                st.pending_items.take(),
+                st.pending_trash.take(),
+                std::mem::take(&mut st.pending_app_meta),
+                st.pending_show.take(),
+                std::mem::replace(&mut st.cancelled_during_open, false),
+                std::mem::take(&mut st.deferred_after_open),
+                Arc::clone(&st.show_plan_gen),
+                gen_next,
+            )
+        };
+        let should_hide_after_open = cancelled_open || pending_show_opt.is_none();
+        let latest_show = pending_show_opt.unwrap_or(show_for_open);
+
+        // 脱离 AppCell 绑定 Win32 HWND 子类与上报 `windowReady`
+        if let Some(hwnd) = find_own_window_by_title(CLIPBOARD_WINDOW_TITLE) {
+            let raw_hwnd = hwnd.0 as isize;
+            win32_bridge::set_active_hwnd(raw_hwnd);
+            win32_bridge::ensure_window_subclass(hwnd);
+            win32_bridge::sanitize_frameless_window_styles(hwnd);
+            win32_bridge::set_no_activate_mode(
+                hwnd,
+                should_hide_after_open || latest_show.preserve_focus,
+            );
+            emit_clipboard_action("windowReady", json!({ "hwnd": raw_hwnd as i64 }));
+        }
+
+        let mut prepared_plan: Option<PreparedClipboardShowPlan> = None;
+        let mut deferred_bounds: Option<(i32, i32, i32, i32, bool, bool)> = None;
         cx.update(|cx| {
-            let Ok((handle, view)) = res else {
-                state.borrow_mut().opening = false;
-                return;
-            };
-
-            let (
-                app_opt,
-                settings_opt,
-                groups_opt,
-                queue_opt,
-                win_state_opt,
-                items_opt,
-                trash_opt,
-                app_meta,
-                pending_show_opt,
-                cancelled_open,
-                deferred,
-            ) = {
-                let mut st = state.borrow_mut();
-                st.opening = false;
-                st.window = Some((handle, view.clone()));
-                (
-                    st.pending_appearance.clone(),
-                    st.pending_settings.clone(),
-                    st.pending_groups.clone(),
-                    st.pending_queue.clone(),
-                    st.pending_window_state.clone(),
-                    st.pending_items.take(),
-                    st.pending_trash.take(),
-                    std::mem::take(&mut st.pending_app_meta),
-                    st.pending_show.take(),
-                    std::mem::replace(&mut st.cancelled_during_open, false),
-                    std::mem::take(&mut st.deferred_after_open),
-                )
-            };
-            let should_hide_after_open = cancelled_open || pending_show_opt.is_none();
-            let latest_show = pending_show_opt.unwrap_or(show_for_open);
-
-            // 绑定 Win32 HWND 子类与上报 `windowReady`
-            if let Some(hwnd) = find_own_window_by_title(CLIPBOARD_WINDOW_TITLE) {
-                let raw_hwnd = hwnd.0 as isize;
-                win32_bridge::set_active_hwnd(raw_hwnd);
-                win32_bridge::ensure_window_subclass(hwnd);
-                win32_bridge::sanitize_frameless_window_styles(hwnd);
-                win32_bridge::set_no_activate_mode(
-                    hwnd,
-                    should_hide_after_open || latest_show.preserve_focus,
-                );
-                emit_clipboard_action("windowReady", json!({ "hwnd": raw_hwnd as i64 }));
-            }
-
             let _ = handle.update(cx, |_, window, cx| {
                 sync_window_rem_size(window);
                 view.update(cx, |v, cx| {
@@ -715,16 +895,60 @@ pub(crate) fn ensure_clipboard_window_and_show(
                         // 开窗异步途中已收到 Hide/Purge：保持隐藏零闪烁，绝不先显后隐
                         v.apply_hide(cx);
                     } else {
-                        v.apply_show_payload(latest_show, window, cx);
+                        prepared_plan = Some(v.prepare_show_payload_state(latest_show, window, cx));
                     }
                     for cmd in deferred {
-                        dispatch_command_to_view(v, cmd, window, cx);
+                        match cmd {
+                            ClipboardHostCommand::Show(p) => {
+                                prepared_plan = Some(v.prepare_show_payload_state(p, window, cx));
+                            }
+                            ClipboardHostCommand::ApplyBounds {
+                                left,
+                                top,
+                                right,
+                                bottom,
+                                maximized,
+                            } => {
+                                let topmost = v.apply_bounds_state_only(maximized, cx);
+                                deferred_bounds =
+                                    Some((left, top, right, bottom, maximized, topmost));
+                            }
+                            other => dispatch_command_to_view(v, other, window, cx),
+                        }
                     }
                 });
             });
-
-            CLIP_LAST_SHOW_US.store(show_start.elapsed().as_micros() as u64, Ordering::Release);
         });
+
+        // 彻底退出 cx.update (释放 AppCell 借用锁) 后执行 Win32 几何落位、首帧等待与揭幕！
+        if let Some(mut plan) = prepared_plan {
+            if let Some((l, t, r, b, maxd, _)) = deferred_bounds {
+                plan.left = l;
+                plan.top = t;
+                plan.right = r;
+                plan.bottom = b;
+                plan.maximized = maxd;
+            }
+            execute_clipboard_show_plan_outside_app_cell(
+                handle,
+                view,
+                plan,
+                show_plan_gen,
+                expected_gen,
+                true,
+                show_start,
+                cx,
+            )
+            .await;
+        } else if let Some((l, t, r, b, maxd, topmost)) = deferred_bounds {
+            let hwnd = win32_bridge::active_hwnd();
+            if maxd {
+                win32_bridge::set_window_maximized(hwnd, true);
+            } else {
+                win32_bridge::set_window_maximized(hwnd, false);
+                win32_bridge::apply_window_rect_two_stage(hwnd, l, t, r, b, topmost);
+            }
+        }
     })
     .detach();
 }
@@ -824,14 +1048,54 @@ pub(crate) fn apply_clipboard_host_command(
                     }
                     return false;
                 }
+                if matches!(other, ClipboardHostCommand::Hide) {
+                    // 立即作废任何尚未落地的脱锁异步 Show 计划，防止 Hide 后被旧异步任务重新拉起
+                    let _ = st.bump_show_plan_gen();
+                }
                 st.window.clone()
             };
             if let Some((handle, view)) = slot {
-                let _ = handle.update(cx, |_, window, cx| {
-                    view.update(cx, |v, cx| {
-                        dispatch_command_to_view(v, other, window, cx);
-                    });
-                });
+                match other {
+                    ClipboardHostCommand::ApplyBounds {
+                        left,
+                        top,
+                        right,
+                        bottom,
+                        maximized,
+                    } => {
+                        let mut topmost = true;
+                        let _ = handle.update(cx, |_, _window, cx| {
+                            view.update(cx, |v, cx| {
+                                topmost = v.apply_bounds_state_only(maximized, cx);
+                            });
+                        });
+                        // 脱离 AppCell 借用栈再执行 SetWindowPos，确保 WM_SIZE 100% 更新 GPUI viewport_size
+                        cx.spawn(async move |cx| {
+                            let hwnd = win32_bridge::active_hwnd();
+                            if maximized {
+                                win32_bridge::set_window_maximized(hwnd, true);
+                            } else {
+                                win32_bridge::set_window_maximized(hwnd, false);
+                                win32_bridge::apply_window_rect_two_stage(
+                                    hwnd, left, top, right, bottom, topmost,
+                                );
+                            }
+                            cx.update(|cx| {
+                                let _ = handle.update(cx, |_, window, _| {
+                                    window.refresh();
+                                });
+                            });
+                        })
+                        .detach();
+                    }
+                    other => {
+                        let _ = handle.update(cx, |_, window, cx| {
+                            view.update(cx, |v, cx| {
+                                dispatch_command_to_view(v, other, window, cx);
+                            });
+                        });
+                    }
+                }
             }
             false
         }
@@ -879,7 +1143,9 @@ pub(crate) fn dispatch_command_to_view(
     cx: &mut gpui_kit::Context<ClipboardAppView>,
 ) {
     match cmd {
-        ClipboardHostCommand::Show(payload) => view.apply_show_payload(payload, window, cx),
+        ClipboardHostCommand::Show(payload) => {
+            let _ = view.prepare_show_payload_state(payload, window, cx);
+        }
         ClipboardHostCommand::Hide => view.apply_hide(cx),
         ClipboardHostCommand::SetAppearance(app) => view.apply_appearance(app, window, cx),
         ClipboardHostCommand::SetSettings(s) => view.apply_settings(s, window, cx),
@@ -896,15 +1162,11 @@ pub(crate) fn dispatch_command_to_view(
         } => view.apply_trash_snapshot(snapshot, request_seq, cx),
         ClipboardHostCommand::SetItemDetail { id, raw } => view.apply_item_detail(id, raw, cx),
         ClipboardHostCommand::UpsertAppMeta(map) => view.apply_app_meta(map, cx),
-        ClipboardHostCommand::ApplyBounds {
-            left,
-            top,
-            right,
-            bottom,
-            maximized,
-        } => view.apply_bounds(left, top, right, bottom, maximized, cx),
+        ClipboardHostCommand::ApplyBounds { maximized, .. } => {
+            let _ = view.apply_bounds_state_only(maximized, cx);
+        }
         ClipboardHostCommand::FocusSearch => view.focus_search_input(window, cx),
-        ClipboardHostCommand::SetNoActivate(na) => view.apply_no_activate(na),
+        ClipboardHostCommand::SetNoActivate(na) => view.apply_no_activate(na, window, cx),
         ClipboardHostCommand::SetTopmost(tm) => view.apply_topmost(tm),
         ClipboardHostCommand::DispatchNavKey(nav) => view.handle_nav_key_payload(nav, window, cx),
         ClipboardHostCommand::NotifyDragEnded => view.on_drag_ended(cx),
