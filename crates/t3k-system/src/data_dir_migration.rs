@@ -12,6 +12,7 @@
 
 use std::collections::HashSet;
 use std::fs;
+#[cfg(not(windows))]
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::thread;
@@ -176,19 +177,20 @@ fn collect_system_protected_dirs(input: &DataDirInspectInput) -> Vec<String> {
     dirs
 }
 
-fn dir_contains_known_data(dir: &Path) -> bool {
-    let Ok(entries) = fs::read_dir(dir) else {
+fn is_transient_lock_extension(path: &Path) -> bool {
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
         return false;
     };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        if let Some(s) = name.to_str()
-            && is_known_tools3000_data_entry(s)
-        {
-            return true;
-        }
-    }
-    false
+    let lower = ext.to_ascii_lowercase();
+    matches!(lower.as_str(), "lock" | "tmp" | "shm" | "pid")
+}
+
+/// 严格校验目标目录中是否存在非空的 `config\config.json`（与 `main:DataDirMigrationManager.cpp:347-352` 1:1 对齐）。
+pub fn has_existing_tools3000_data(dir: &Path) -> bool {
+    let cfg_path = dir.join("config").join("config.json");
+    fs::metadata(&cfg_path)
+        .map(|m| m.is_file() && m.len() > 0)
+        .unwrap_or(false)
 }
 
 fn dir_is_non_empty(dir: &Path) -> bool {
@@ -213,12 +215,16 @@ fn measure_dir_bytes_bounded(dir: &Path, depth: usize) -> u64 {
         if ft.is_symlink() {
             continue;
         }
+        let path = entry.path();
         if ft.is_file() {
+            if is_transient_lock_extension(&path) {
+                continue;
+            }
             if let Ok(m) = entry.metadata() {
                 total = total.saturating_add(m.len());
             }
         } else if ft.is_dir() {
-            total = total.saturating_add(measure_dir_bytes_bounded(&entry.path(), depth + 1));
+            total = total.saturating_add(measure_dir_bytes_bounded(&path, depth + 1));
         }
     }
     total
@@ -246,12 +252,16 @@ fn measure_source_whitelisted_bytes(source_dir: &Path) -> u64 {
         if ft.is_symlink() {
             continue;
         }
+        let path = entry.path();
         if ft.is_file() {
+            if is_transient_lock_extension(&path) {
+                continue;
+            }
             if let Ok(m) = entry.metadata() {
                 total = total.saturating_add(m.len());
             }
         } else if ft.is_dir() {
-            total = total.saturating_add(measure_dir_bytes_bounded(&entry.path(), 0));
+            total = total.saturating_add(measure_dir_bytes_bounded(&path, 0));
         }
     }
     total
@@ -444,16 +454,30 @@ pub fn inspect_target(input: &DataDirInspectInput) -> DataDirInspectResult {
         );
     }
 
-    // 探测已有数据或非空普通目录自动追加 Tools3000Data
+    // 探测已有 Tools3000 数据（严格要求非空 config\config.json）或非空普通目录自动追加 Tools3000Data 防覆盖
+    let default_norm = normalize_cmp(&input.default_dir);
+    let is_targeting_default =
+        input.reset_to_default || (!default_norm.is_empty() && raw_norm == default_norm);
+
     let mut effective_target = chosen_raw.clone();
-    if !input.reset_to_default && chosen_raw.is_dir() {
-        if dir_contains_known_data(&chosen_raw) {
+    if is_targeting_default {
+        res.has_existing_data = has_existing_tools3000_data(&chosen_raw);
+        res.can_adopt = res.has_existing_data;
+        if res.has_existing_data {
+            res.adopt_dir = raw_str.clone();
+        }
+        res.requires_subdir = false;
+    } else if chosen_raw.is_dir() {
+        if has_existing_tools3000_data(&chosen_raw) {
+            // 目标已有 Tools3000 数据：沿用指向 raw_target，但若用户选择迁移则落入 Tools3000Data 子目录防止静默覆盖！
             res.has_existing_data = true;
             res.can_adopt = true;
             res.adopt_dir = raw_str.clone();
+            res.requires_subdir = false;
+            effective_target = chosen_raw.join(DEFAULT_SUBDIR_NAME);
         } else {
             let sub = chosen_raw.join(DEFAULT_SUBDIR_NAME);
-            if sub.is_dir() && dir_contains_known_data(&sub) {
+            if sub.is_dir() && has_existing_tools3000_data(&sub) {
                 res.has_existing_data = true;
                 res.can_adopt = true;
                 res.requires_subdir = true;
@@ -476,25 +500,25 @@ pub fn inspect_target(input: &DataDirInspectInput) -> DataDirInspectResult {
         );
     }
 
-    // 环形嵌套校验（必须针对最终有效目标目录）
+    // 环形嵌套校验（对原始目标与最终有效目标双重防线，避免选定 current_dir 后因追加 Tools3000Data 绕过 same_directory）
     if !cur_str.is_empty() {
-        let eff_norm = normalize_cmp(&effective_target);
         let cur_norm = normalize_cmp(&input.current_dir);
-        if eff_norm == cur_norm {
+        let eff_norm = normalize_cmp(&effective_target);
+        if raw_norm == cur_norm || eff_norm == cur_norm {
             return make_fail(
                 res,
                 "same_directory",
                 "所选目录与当前数据目录相同，无需更改",
             );
         }
-        if is_strict_sub(&eff_norm, &cur_norm) {
+        if is_strict_sub(&raw_norm, &cur_norm) || is_strict_sub(&eff_norm, &cur_norm) {
             return make_fail(
                 res,
                 "inside_current_dir",
                 "目标目录不能位于当前数据目录内部，请选择独立位置",
             );
         }
-        if is_strict_sub(&cur_norm, &eff_norm) {
+        if is_strict_sub(&cur_norm, &raw_norm) || is_strict_sub(&cur_norm, &eff_norm) {
             return make_fail(
                 res,
                 "contains_current_dir",
@@ -550,7 +574,7 @@ pub fn inspect_target(input: &DataDirInspectInput) -> DataDirInspectResult {
     res
 }
 
-/// 原子写入 HKCU `DataDir` 注册表指针（标准安装模式主指针，0 UAC 写入安装目录）。
+/// 原子写入 HKCU `DataDir` 注册表指针并调用 `RegFlushKey` 落盘（标准安装模式主指针，0 UAC 写入安装目录）。
 pub fn write_custom_data_dir_pointer(target_dir: &Path, registry_sub_key: Option<&str>) -> bool {
     let subkey = registry_sub_key.unwrap_or(DEFAULT_CUSTOM_DATA_DIR_REG_SUBKEY);
     let cleaned = trim_path_text(&target_dir.to_string_lossy());
@@ -559,10 +583,64 @@ pub fn write_custom_data_dir_pointer(target_dir: &Path, registry_sub_key: Option
     }
     #[cfg(windows)]
     {
-        let Ok(key) = windows_registry::CURRENT_USER.create(subkey) else {
-            return false;
+        use std::os::windows::ffi::OsStrExt;
+        use windows::Win32::Foundation::ERROR_SUCCESS;
+        use windows::Win32::System::Registry::{
+            HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey,
+            RegCreateKeyExW, RegFlushKey, RegSetValueExW,
         };
-        key.set_string(CUSTOM_DATA_DIR_REG_VALUE_NAME, &cleaned).is_ok()
+        use windows::core::PCWSTR;
+
+        let subkey_w: Vec<u16> = std::ffi::OsStr::new(subkey)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let val_name_w: Vec<u16> = std::ffi::OsStr::new(CUSTOM_DATA_DIR_REG_VALUE_NAME)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let val_data_w: Vec<u16> = std::ffi::OsStr::new(&cleaned)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let val_bytes: &[u8] = unsafe {
+            core::slice::from_raw_parts(
+                val_data_w.as_ptr() as *const u8,
+                val_data_w.len() * core::mem::size_of::<u16>(),
+            )
+        };
+
+        let mut hkey = HKEY::default();
+        let create_err = unsafe {
+            RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                PCWSTR(subkey_w.as_ptr()),
+                None,
+                PCWSTR::null(),
+                REG_OPTION_NON_VOLATILE,
+                KEY_SET_VALUE,
+                None,
+                &mut hkey,
+                None,
+            )
+        };
+        if create_err != ERROR_SUCCESS {
+            return false;
+        }
+        let set_err = unsafe {
+            RegSetValueExW(
+                hkey,
+                PCWSTR(val_name_w.as_ptr()),
+                None,
+                REG_SZ,
+                Some(val_bytes),
+            )
+        };
+        if set_err == ERROR_SUCCESS {
+            let _ = unsafe { RegFlushKey(hkey) };
+        }
+        let _ = unsafe { RegCloseKey(hkey) };
+        set_err == ERROR_SUCCESS
     }
     #[cfg(not(windows))]
     {
@@ -571,21 +649,51 @@ pub fn write_custom_data_dir_pointer(target_dir: &Path, registry_sub_key: Option
     }
 }
 
-/// 删除 HKCU `DataDir` 指针（不存在视为幂等成功）。
+/// 删除 HKCU `DataDir` 指针并调用 `RegFlushKey` 落盘（不存在视为幂等成功）。
 pub fn clear_custom_data_dir_pointer(registry_sub_key: Option<&str>) -> bool {
     let subkey = registry_sub_key.unwrap_or(DEFAULT_CUSTOM_DATA_DIR_REG_SUBKEY);
     #[cfg(windows)]
     {
-        let Ok(key) = windows_registry::CURRENT_USER.open(subkey) else {
-            return true;
+        use std::os::windows::ffi::OsStrExt;
+        use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
+        use windows::Win32::System::Registry::{
+            HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, RegCloseKey, RegDeleteValueW, RegFlushKey,
+            RegOpenKeyExW,
         };
-        match key.remove_value(CUSTOM_DATA_DIR_REG_VALUE_NAME) {
-            Ok(()) => true,
-            Err(e) => {
-                // ERROR_FILE_NOT_FOUND (2) 视为幂等成功
-                (e.code().0 as u32 & 0xFFFF) == 2
-            }
+        use windows::core::PCWSTR;
+
+        let subkey_w: Vec<u16> = std::ffi::OsStr::new(subkey)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let val_name_w: Vec<u16> = std::ffi::OsStr::new(CUSTOM_DATA_DIR_REG_VALUE_NAME)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+
+        let mut hkey = HKEY::default();
+        let open_err = unsafe {
+            RegOpenKeyExW(
+                HKEY_CURRENT_USER,
+                PCWSTR(subkey_w.as_ptr()),
+                None,
+                KEY_SET_VALUE,
+                &mut hkey,
+            )
+        };
+        if open_err == ERROR_FILE_NOT_FOUND {
+            return true;
         }
+        if open_err != ERROR_SUCCESS {
+            return false;
+        }
+        let del_err = unsafe { RegDeleteValueW(hkey, PCWSTR(val_name_w.as_ptr())) };
+        let ok = del_err == ERROR_SUCCESS || del_err == ERROR_FILE_NOT_FOUND;
+        if del_err == ERROR_SUCCESS {
+            let _ = unsafe { RegFlushKey(hkey) };
+        }
+        let _ = unsafe { RegCloseKey(hkey) };
+        ok
     }
     #[cfg(not(windows))]
     {
@@ -624,58 +732,375 @@ pub fn read_result_file(path: &Path) -> Option<DataDirMigrationResult> {
     serde_json::from_str(&text).ok()
 }
 
-fn wait_for_parent_process_bounded(parent_pid: u32, timeout_ms: u32) {
-    if parent_pid == 0 || parent_pid == std::process::id() {
-        return;
+fn is_sibling_host_process_name(exe_lower: &str) -> bool {
+    matches!(
+        exe_lower,
+        "tools3000_gpuihost.exe"
+            | "tools3000_overlay.exe"
+            | "tools3000_windowkit.exe"
+            | "tools3000_clipboardui.exe"
+    )
+}
+
+#[cfg(windows)]
+fn has_running_sibling_hosts_in_dir(bin_dir_norm: &str, self_pid: u32) -> bool {
+    use windows::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
+    use windows::Win32::System::Threading::{
+        OpenProcess, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION,
+        QueryFullProcessImageNameW,
+    };
+    use windows::core::PWSTR;
+
+    #[repr(C)]
+    struct ProcessEntry32W {
+        dw_size: u32,
+        cnt_usage: u32,
+        th32_process_id: u32,
+        th32_default_heap_id: usize,
+        th32_module_id: u32,
+        cnt_threads: u32,
+        th32_parent_process_id: u32,
+        pc_pri_class_base: i32,
+        dw_flags: u32,
+        sz_exe_file: [u16; 260],
     }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateToolhelp32Snapshot(dw_flags: u32, th32_process_id: u32) -> HANDLE;
+        fn Process32FirstW(h_snapshot: HANDLE, lppe: *mut ProcessEntry32W) -> i32;
+        fn Process32NextW(h_snapshot: HANDLE, lppe: *mut ProcessEntry32W) -> i32;
+    }
+
+    const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
+
+    let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snap == INVALID_HANDLE_VALUE || snap.0.is_null() {
+        return false;
+    }
+
+    let mut pe = ProcessEntry32W {
+        dw_size: core::mem::size_of::<ProcessEntry32W>() as u32,
+        cnt_usage: 0,
+        th32_process_id: 0,
+        th32_default_heap_id: 0,
+        th32_module_id: 0,
+        cnt_threads: 0,
+        th32_parent_process_id: 0,
+        pc_pri_class_base: 0,
+        dw_flags: 0,
+        sz_exe_file: [0u16; 260],
+    };
+
+    let mut found = false;
+    if unsafe { Process32FirstW(snap, &mut pe) } != 0 {
+        loop {
+            if pe.th32_process_id != 0 && pe.th32_process_id != self_pid {
+                let end = pe
+                    .sz_exe_file
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(pe.sz_exe_file.len());
+                let exe_lower = String::from_utf16_lossy(&pe.sz_exe_file[..end]).to_ascii_lowercase();
+                if is_sibling_host_process_name(&exe_lower) {
+                    if bin_dir_norm.is_empty() {
+                        found = true;
+                        break;
+                    }
+                    if let Ok(hproc) = unsafe {
+                        OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pe.th32_process_id)
+                    } {
+                        let mut buf = vec![0u16; 1024];
+                        let mut len = buf.len() as u32;
+                        let matched = if unsafe {
+                            QueryFullProcessImageNameW(
+                                hproc,
+                                PROCESS_NAME_FORMAT(0),
+                                PWSTR(buf.as_mut_ptr()),
+                                &mut len,
+                            )
+                        }
+                        .is_ok()
+                        {
+                            let proc_path = PathBuf::from(String::from_utf16_lossy(&buf[..len as usize]));
+                            proc_path
+                                .parent()
+                                .map(normalize_cmp)
+                                .is_some_and(|p| p == bin_dir_norm)
+                        } else {
+                            false
+                        };
+                        let _ = unsafe { CloseHandle(hproc) };
+                        if matched {
+                            found = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if unsafe { Process32NextW(snap, &mut pe) } == 0 {
+                break;
+            }
+        }
+    }
+    let _ = unsafe { CloseHandle(snap) };
+    found
+}
+
+fn wait_for_parent_and_sibling_hosts_exit(
+    parent_pid: u32,
+    relaunch_exe: Option<&Path>,
+    timeout_ms: u32,
+) {
+    let deadline = std::time::Instant::now() + Duration::from_millis(timeout_ms as u64);
+
+    if parent_pid != 0 && parent_pid != std::process::id() {
+        #[cfg(windows)]
+        {
+            use windows::Win32::Foundation::CloseHandle;
+            use windows::Win32::System::Threading::{
+                OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+            };
+
+            if let Ok(handle) = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, parent_pid) }
+                && !handle.is_invalid()
+            {
+                let remain = deadline
+                    .saturating_duration_since(std::time::Instant::now())
+                    .as_millis()
+                    .min(u32::MAX as u128) as u32;
+                let _ = unsafe { WaitForSingleObject(handle, remain) };
+                let _ = unsafe { CloseHandle(handle) };
+            }
+        }
+    }
+
+    // 同步等待同目录伴生宿主进程（Tools3000_GpuiHost.exe / Tools3000_Overlay.exe 等）释放文件锁退场
     #[cfg(windows)]
     {
-        use windows::Win32::Foundation::CloseHandle;
-        use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
-
-        if let Ok(handle) = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, parent_pid) }
-            && !handle.is_invalid()
-        {
-            // 有界等待，绝不使用 INFINITE
-            let _ = unsafe { WaitForSingleObject(handle, timeout_ms) };
-            let _ = unsafe { CloseHandle(handle) };
+        let bin_dir_norm = relaunch_exe
+            .and_then(|p| p.parent())
+            .map(normalize_cmp)
+            .unwrap_or_default();
+        let self_pid = std::process::id();
+        while std::time::Instant::now() < deadline {
+            if !has_running_sibling_hosts_in_dir(&bin_dir_norm, self_pid) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(80));
         }
     }
     #[cfg(not(windows))]
     {
-        let _ = timeout_ms;
+        let _ = relaunch_exe;
     }
 }
 
+/// 判定 Win32 底层 I/O 错误码是否属于必须立即中止并回滚的硬错误（如磁盘已满 / 介质写保护 / 硬件故障）。
+pub fn is_hard_fatal_copy_error(os_error: Option<i32>) -> bool {
+    matches!(
+        os_error,
+        Some(
+            19  // ERROR_WRITE_PROTECT
+            | 21 // ERROR_NOT_READY
+            | 23 // ERROR_CRC
+            | 27 // ERROR_SECTOR_NOT_FOUND
+            | 29 // ERROR_WRITE_FAULT
+            | 39 // ERROR_HANDLE_DISK_FULL
+            | 53 // ERROR_BAD_NETPATH
+            | 55 // ERROR_DEV_NOT_EXIST
+            | 112 // ERROR_DISK_FULL
+            | 1117 // ERROR_IO_DEVICE
+        )
+    )
+}
+
 fn copy_file_buffered(src: &Path, dst: &Path) -> Result<u64, std::io::Error> {
-    let mut last_err = None;
-    for attempt in 0..4 {
-        match (|| -> Result<u64, std::io::Error> {
-            let mut reader = fs::File::open(src)?;
-            let mut writer = fs::File::create(dst)?;
-            let mut buf = vec![0u8; COPY_BUFFER_BYTES];
-            let mut total = 0u64;
-            loop {
-                let n = reader.read(&mut buf)?;
-                if n == 0 {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE};
+        use windows::Win32::Storage::FileSystem::{
+            CREATE_ALWAYS, CreateFileW, DeleteFileW, FILE_ATTRIBUTE_NORMAL,
+            FILE_FLAG_SEQUENTIAL_SCAN, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+            FlushFileBuffers, GetFileTime, OPEN_EXISTING, ReadFile, SetFileTime, WriteFile,
+        };
+        use windows::core::PCWSTR;
+
+        const GENERIC_READ: u32 = 0x8000_0000;
+        const GENERIC_WRITE: u32 = 0x4000_0000;
+        const ERROR_SHARING_VIOLATION: i32 = 32;
+        const ERROR_LOCK_VIOLATION: i32 = 33;
+
+        if let Some(parent) = dst.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+
+        let src_w: Vec<u16> = src
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let dst_w: Vec<u16> = dst
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+
+        let mut h_src: Option<HANDLE> = None;
+        let mut last_err: Option<std::io::Error> = None;
+        for attempt in 0..4 {
+            match unsafe {
+                CreateFileW(
+                    PCWSTR(src_w.as_ptr()),
+                    GENERIC_READ,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                    None,
+                    OPEN_EXISTING,
+                    FILE_FLAG_SEQUENTIAL_SCAN,
+                    None,
+                )
+            } {
+                Ok(h) => {
+                    h_src = Some(h);
                     break;
                 }
-                writer.write_all(&buf[..n])?;
-                total = total.saturating_add(n as u64);
-            }
-            writer.sync_all()?;
-            Ok(total)
-        })() {
-            Ok(bytes) => return Ok(bytes),
-            Err(e) => {
-                last_err = Some(e);
-                if attempt < 3 {
-                    thread::sleep(Duration::from_millis(50));
+                Err(_) => {
+                    let io_err = std::io::Error::last_os_error();
+                    let code = io_err.raw_os_error();
+                    last_err = Some(io_err);
+                    if !matches!(code, Some(ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION)) {
+                        break;
+                    }
+                    if attempt < 3 {
+                        thread::sleep(Duration::from_millis(50));
+                    }
                 }
             }
         }
+        let h_src = match h_src {
+            Some(h) => h,
+            None => return Err(last_err.unwrap_or_else(|| std::io::Error::other("open src failed"))),
+        };
+
+        struct HandleGuard(HANDLE);
+        impl Drop for HandleGuard {
+            fn drop(&mut self) {
+                if !self.0.is_invalid() && !self.0.0.is_null() {
+                    let _ = unsafe { CloseHandle(self.0) };
+                }
+            }
+        }
+        let _src_guard = HandleGuard(h_src);
+
+        let h_dst = match unsafe {
+            CreateFileW(
+                PCWSTR(dst_w.as_ptr()),
+                GENERIC_WRITE,
+                windows::Win32::Storage::FileSystem::FILE_SHARE_MODE(0),
+                None,
+                CREATE_ALWAYS,
+                FILE_ATTRIBUTE_NORMAL,
+                None,
+            )
+        } {
+            Ok(h) => h,
+            Err(_) => return Err(std::io::Error::last_os_error()),
+        };
+        let mut dst_guard = Some(HandleGuard(h_dst));
+
+        let mut buf = vec![0u8; COPY_BUFFER_BYTES];
+        let mut total = 0u64;
+        loop {
+            let mut bytes_read = 0u32;
+            if unsafe { ReadFile(h_src, Some(buf.as_mut_slice()), Some(&mut bytes_read), None) }
+                .is_err()
+            {
+                let err = std::io::Error::last_os_error();
+                dst_guard.take();
+                let _ = unsafe { DeleteFileW(PCWSTR(dst_w.as_ptr())) };
+                return Err(err);
+            }
+            if bytes_read == 0 {
+                break;
+            }
+            let mut offset = 0usize;
+            let limit = bytes_read as usize;
+            while offset < limit {
+                let mut written = 0u32;
+                if unsafe {
+                    WriteFile(h_dst, Some(&buf[offset..limit]), Some(&mut written), None)
+                }
+                .is_err()
+                    || written == 0
+                {
+                    let err = std::io::Error::last_os_error();
+                    dst_guard.take();
+                    let _ = unsafe { DeleteFileW(PCWSTR(dst_w.as_ptr())) };
+                    return Err(err);
+                }
+                offset += written as usize;
+                total = total.saturating_add(written as u64);
+            }
+        }
+
+        let _ = unsafe { FlushFileBuffers(h_dst) };
+        let mut ft_create = FILETIME::default();
+        let mut ft_access = FILETIME::default();
+        let mut ft_write = FILETIME::default();
+        if unsafe {
+            GetFileTime(
+                h_src,
+                Some(&mut ft_create),
+                Some(&mut ft_access),
+                Some(&mut ft_write),
+            )
+        }
+        .is_ok()
+        {
+            let _ = unsafe {
+                SetFileTime(
+                    h_dst,
+                    Some(&ft_create),
+                    Some(&ft_access),
+                    Some(&ft_write),
+                )
+            };
+        }
+        drop(dst_guard);
+        Ok(total)
     }
-    Err(last_err.unwrap_or_else(|| std::io::Error::other("copy failed")))
+    #[cfg(not(windows))]
+    {
+        let mut last_err = None;
+        for attempt in 0..4 {
+            match (|| -> Result<u64, std::io::Error> {
+                let mut reader = fs::File::open(src)?;
+                let mut writer = fs::File::create(dst)?;
+                let mut buf = vec![0u8; COPY_BUFFER_BYTES];
+                let mut total = 0u64;
+                loop {
+                    let n = reader.read(&mut buf)?;
+                    if n == 0 {
+                        break;
+                    }
+                    writer.write_all(&buf[..n])?;
+                    total = total.saturating_add(n as u64);
+                }
+                writer.sync_all()?;
+                Ok(total)
+            })() {
+                Ok(bytes) => return Ok(bytes),
+                Err(e) => {
+                    last_err = Some(e);
+                    if attempt < 3 {
+                        thread::sleep(Duration::from_millis(50));
+                    }
+                }
+            }
+        }
+        Err(last_err.unwrap_or_else(|| std::io::Error::other("copy failed")))
+    }
 }
 
 fn is_critical_relative_path(rel: &Path) -> bool {
@@ -731,6 +1156,9 @@ fn copy_whitelisted_tree(
         let dst_item = dst_root.join(&name);
 
         if ft.is_file() {
+            if is_transient_lock_extension(&src_item) {
+                continue;
+            }
             let rel = PathBuf::from(name_str);
             match copy_file_buffered(&src_item, &dst_item) {
                 Ok(n) => {
@@ -739,6 +1167,12 @@ fn copy_whitelisted_tree(
                     *copied_bytes = copied_bytes.saturating_add(n);
                 }
                 Err(e) => {
+                    if is_hard_fatal_copy_error(e.raw_os_error()) {
+                        return Err((
+                            "hard_io_error".to_string(),
+                            format!("目标磁盘写入遇到致命错误 ({name_str}): {e}"),
+                        ));
+                    }
                     if is_critical_relative_path(&rel) {
                         return Err((
                             "critical_copy_failed".to_string(),
@@ -817,6 +1251,9 @@ fn copy_dir_recursive(
                 warnings,
             )?;
         } else if ft.is_file() {
+            if is_transient_lock_extension(&src_child) {
+                continue;
+            }
             match copy_file_buffered(&src_child, &dst_child) {
                 Ok(n) => {
                     created_files.push(dst_child);
@@ -824,6 +1261,12 @@ fn copy_dir_recursive(
                     *copied_bytes = copied_bytes.saturating_add(n);
                 }
                 Err(e) => {
+                    if is_hard_fatal_copy_error(e.raw_os_error()) {
+                        return Err((
+                            "hard_io_error".to_string(),
+                            format!("目标磁盘写入遇到致命错误 ({}): {e}", rel_child.display()),
+                        ));
+                    }
                     if is_critical_relative_path(&rel_child) {
                         return Err((
                             "critical_copy_failed".to_string(),
@@ -893,11 +1336,72 @@ fn rollback_copied_artifacts(created_files: &[PathBuf], created_dirs: &[PathBuf]
     }
 }
 
+fn remove_path_tree_no_follow_reparse(path: &Path) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::Win32::Storage::FileSystem::{
+            DeleteFileW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_READONLY,
+            FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAGS_AND_ATTRIBUTES, GetFileAttributesW,
+            INVALID_FILE_ATTRIBUTES, RemoveDirectoryW, SetFileAttributesW,
+        };
+        use windows::core::PCWSTR;
+
+        let wide: Vec<u16> = path
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let attrs = unsafe { GetFileAttributesW(PCWSTR(wide.as_ptr())) };
+        if attrs == INVALID_FILE_ATTRIBUTES {
+            return;
+        }
+        if (attrs & FILE_ATTRIBUTE_READONLY.0) != 0 {
+            let _ = unsafe {
+                SetFileAttributesW(
+                    PCWSTR(wide.as_ptr()),
+                    FILE_FLAGS_AND_ATTRIBUTES(attrs & !FILE_ATTRIBUTE_READONLY.0),
+                )
+            };
+        }
+        if (attrs & FILE_ATTRIBUTE_REPARSE_POINT.0) != 0 {
+            if (attrs & FILE_ATTRIBUTE_DIRECTORY.0) != 0 {
+                let _ = unsafe { RemoveDirectoryW(PCWSTR(wide.as_ptr())) };
+            } else {
+                let _ = unsafe { DeleteFileW(PCWSTR(wide.as_ptr())) };
+            }
+            return;
+        }
+        if (attrs & FILE_ATTRIBUTE_DIRECTORY.0) == 0 {
+            let _ = unsafe { DeleteFileW(PCWSTR(wide.as_ptr())) };
+            return;
+        }
+        if let Ok(entries) = fs::read_dir(path) {
+            let children: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+            for child in children {
+                remove_path_tree_no_follow_reparse(&child);
+            }
+        }
+        let _ = unsafe { RemoveDirectoryW(PCWSTR(wide.as_ptr())) };
+    }
+    #[cfg(not(windows))]
+    {
+        if path.is_symlink() {
+            let _ = fs::remove_file(path);
+        } else if path.is_dir() {
+            let _ = fs::remove_dir_all(path);
+        } else {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
 fn cleanup_whitelisted_source_entries(source_dir: &Path) {
     let Ok(entries) = fs::read_dir(source_dir) else {
         return;
     };
     let mut seen = HashSet::new();
+    let mut targets = Vec::new();
     for entry in entries.flatten() {
         let name = entry.file_name();
         let Some(name_str) = name.to_str() else {
@@ -909,16 +1413,16 @@ fn cleanup_whitelisted_source_entries(source_dir: &Path) {
         if !seen.insert(name_str.to_ascii_lowercase()) {
             continue;
         }
-        let path = entry.path();
-        if path.is_dir() {
-            let _ = fs::remove_dir_all(&path);
-        } else {
-            let _ = fs::remove_file(&path);
-        }
+        targets.push(entry.path());
     }
+    for path in targets {
+        remove_path_tree_no_follow_reparse(&path);
+    }
+    // 仅当源目录 100% 为空时移除源目录本身（fs::remove_dir / RemoveDirectoryW 天然保证非空不删）
+    let _ = fs::remove_dir(source_dir);
 }
 
-/// 执行两阶段冷迁移事务（等待父进程 -> 白名单安全复制 -> 关键文件校验 -> 原子切指针 -> 白名单清源）。
+/// 执行两阶段冷迁移事务（等待父进程与伴生宿主 -> 二次安全校验 -> 白名单安全复制 -> 关键文件校验 -> 原子切指针 -> 白名单清源）。
 pub fn execute_migration_job(
     job: &DataDirMigrationJob,
     registry_sub_key: Option<&str>,
@@ -946,6 +1450,23 @@ pub fn execute_migration_job(
         warnings: Vec::new(),
     };
 
+    if !matches!(job.mode.as_str(), "migrate" | "adopt" | "reset_default") {
+        res.error_code = "invalid_mode".to_string();
+        res.error_message = "不支持的数据目录迁移模式".to_string();
+        return persist(res);
+    }
+
+    // 1. 等待父进程与同目录伴生宿主退出（有界超时，必须在任何文件 I/O 与校验前执行释放锁）
+    if job.wait_for_parent && (job.parent_pid > 0 || job.relaunch_exe.is_some()) {
+        res.phase = MigrationPhase::WaitForParent;
+        wait_for_parent_and_sibling_hosts_exit(
+            job.parent_pid,
+            job.relaunch_exe.as_deref(),
+            MAX_PARENT_WAIT_MS,
+        );
+    }
+
+    // 2. 执行期二次校验：合法本地目录、禁止重解析点与父子重叠
     if job.target_dir.as_os_str().is_empty()
         || !job.target_dir.is_absolute()
         || is_unc_or_device_path(&job.target_dir.to_string_lossy())
@@ -956,21 +1477,38 @@ pub fn execute_migration_job(
         return persist(res);
     }
 
-    if !job.source_dir.as_os_str().is_empty()
-        && normalize_cmp(&job.source_dir) == normalize_cmp(&job.target_dir)
-    {
-        res.error_code = "same_directory".to_string();
-        res.error_message = "源目录与目标目录相同，无需迁移".to_string();
+    if path_contains_reparse_point(&job.target_dir) {
+        res.error_code = "untrusted_reparse".to_string();
+        res.error_message = "目标路径包含不受信任的重解析点或符号链接，已中止迁移".to_string();
         return persist(res);
     }
 
-    // 1. 等待父进程退出（有界超时）
-    if job.wait_for_parent && job.parent_pid > 0 {
-        res.phase = MigrationPhase::WaitForParent;
-        wait_for_parent_process_bounded(job.parent_pid, MAX_PARENT_WAIT_MS);
+    if !job.source_dir.as_os_str().is_empty() {
+        let src_norm = normalize_cmp(&job.source_dir);
+        let dst_norm = normalize_cmp(&job.target_dir);
+        if src_norm == dst_norm {
+            res.error_code = "same_directory".to_string();
+            res.error_message = "源目录与目标目录相同，无需迁移".to_string();
+            return persist(res);
+        }
+        if job.mode != "adopt"
+            && (is_strict_sub(&dst_norm, &src_norm) || is_strict_sub(&src_norm, &dst_norm))
+        {
+            res.error_code = "overlapping_directories".to_string();
+            res.error_message = "源数据目录与目标目录存在父子包含重叠，已中止迁移".to_string();
+            return persist(res);
+        }
     }
 
-    // 2. 复制与关键文件字节校验（仅 migrate / reset_default 模式）
+    // 2A. adopt 分支二次强校验：必须存在非空 config\config.json，绝不盲切 HKCU 指针
+    if job.mode == "adopt" && !has_existing_tools3000_data(&job.target_dir) {
+        res.error_code = "adopt_config_missing".to_string();
+        res.error_message =
+            "目标目录中未找到有效的 config/config.json，无法直接沿用".to_string();
+        return persist(res);
+    }
+
+    // 2B. 复制与关键文件字节校验（仅 migrate / reset_default 模式）
     let mut created_files = Vec::new();
     let mut created_dirs = Vec::new();
     if job.mode != "adopt" && job.source_dir.is_dir() {
@@ -1034,7 +1572,39 @@ pub fn execute_migration_job(
     persist(res)
 }
 
+fn relaunch_executable_clean_env(exe: &Path) {
+    if !exe.is_file() {
+        return;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use windows::Win32::System::Threading::CREATE_BREAKAWAY_FROM_JOB;
+
+        let mut cmd = std::process::Command::new(exe);
+        cmd.env_remove("TOOLS3000_DATA_ROOT");
+        cmd.env_remove("TOOLS3000_DATA_DIR");
+        if let Some(work_dir) = exe.parent() {
+            cmd.current_dir(work_dir);
+        }
+        cmd.creation_flags(CREATE_BREAKAWAY_FROM_JOB.0);
+        if cmd.spawn().is_ok() {
+            return;
+        }
+    }
+    let mut fallback = std::process::Command::new(exe);
+    fallback.env_remove("TOOLS3000_DATA_ROOT");
+    fallback.env_remove("TOOLS3000_DATA_DIR");
+    if let Some(work_dir) = exe.parent() {
+        fallback.current_dir(work_dir);
+    }
+    let _ = fallback.spawn();
+}
+
 /// `--migrate-data-dir <job.json>` 冷态子进程入口（返回进程退出码：0=成功，非0=失败）。
+///
+/// 关键保障：无论迁移成功还是失败/回滚，只要 `job.relaunch_exe` 有效均重新拉起主程序，
+/// 以便重启后的主程序读取并展示迁移结果 Toast（绝不因失败导致应用彻底消失）。
 pub fn run_cold_migration_job(
     job_file_path: &Path,
     registry_sub_key: Option<&str>,
@@ -1059,14 +1629,8 @@ pub fn run_cold_migration_job(
     };
 
     let res = execute_migration_job(&job, registry_sub_key);
-    if res.ok
-        && let Some(ref exe) = job.relaunch_exe
-        && exe.is_file()
-    {
-        let mut cmd = std::process::Command::new(exe);
-        cmd.env_remove("TOOLS3000_DATA_ROOT");
-        cmd.env_remove("TOOLS3000_DATA_DIR");
-        let _ = cmd.spawn();
+    if let Some(ref exe) = job.relaunch_exe {
+        relaunch_executable_clean_env(exe);
     }
     if res.ok { 0 } else { 1 }
 }
@@ -1209,9 +1773,10 @@ mod tests {
         }
         assert_eq!(obj.len(), 14);
 
-        // 5. 空间不足阻断但保留 hasExistingData / canAdopt
+        // 5. 空间不足阻断但保留 hasExistingData / canAdopt，且已有数据时 effectiveTargetDir 追加 Tools3000Data 防覆盖
         let existing_target = root.join("ExistingData");
         fs::create_dir_all(existing_target.join("config")).unwrap();
+        fs::write(existing_target.join("config").join("config.json"), b"{\"existing\":1}").unwrap();
         let r_space = inspect_target(&DataDirInspectInput {
             current_dir: current.clone(),
             raw_target_dir: existing_target.clone(),
@@ -1224,6 +1789,11 @@ mod tests {
         assert_eq!(r_space.reason, "insufficient_space");
         assert!(r_space.has_existing_data);
         assert!(r_space.can_adopt);
+        assert_eq!(PathBuf::from(&r_space.adopt_dir), existing_target);
+        assert_eq!(
+            PathBuf::from(&r_space.effective_target_dir),
+            existing_target.join(DEFAULT_SUBDIR_NAME)
+        );
 
         let _ = fs::remove_dir_all(&root);
     }

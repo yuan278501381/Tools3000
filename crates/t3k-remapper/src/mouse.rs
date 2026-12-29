@@ -275,7 +275,32 @@ pub fn clamp_double_click_ms(raw: u32) -> u32 {
 
 pub fn is_own_process_name(process_name: &str) -> bool {
     let norm = normalize_exe_base_lower(process_name);
-    norm == "tools3000.exe" || norm == "tools3000_gpuihost.exe"
+    matches!(
+        norm.as_str(),
+        "tools3000.exe"
+            | "tools3000_gpuihost.exe"
+            | "tools3000_overlay.exe"
+            | "tools3000_windowkit.exe"
+            | "tools3000_clipboardui.exe"
+    )
+}
+
+/// 解析鼠标映射 `Program` 目标值（支持纯可执行路径字符串或序列化 JSON 对象 `{path, args, workingDir, hideWindow, runAsAdmin, runMode}`），
+/// 供 `t3k-app/src/input_exec.rs` 与 `KeyboardRemapper` 共享统一启动规范。
+pub fn parse_mouse_program_target(target_value: &str) -> Option<crate::key_codec::ProgramLaunchSpec> {
+    let trimmed = target_value.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.starts_with('{')
+        && let Ok(val) = serde_json::from_str::<Value>(trimmed)
+    {
+        return crate::keyboard::parse_program_launch_spec_from_value(&val);
+    }
+    Some(crate::key_codec::ProgramLaunchSpec {
+        path: trimmed.to_string(),
+        ..Default::default()
+    })
 }
 
 pub fn should_exempt_target(is_current_process_window: bool, target_process: &str) -> bool {

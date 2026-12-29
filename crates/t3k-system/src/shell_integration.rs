@@ -24,6 +24,15 @@ pub const LEGACY_PIN_IMAGE_KEY_NAME: &str = "Tools3000PinImage";
 pub const PICASA_PROG_ID: &str = "Tools3000.PicasaViewer";
 pub const LEGACY_PICASA_PROG_ID: &str = "Tools3000.PicasaViewer.Image";
 
+/// 统一规范的 `--shell-action <cli_action>` 参数常量（与 `t3k-app/src/main.rs::dispatch_shell_action` 100% 匹配）。
+pub const CLI_ACTION_SEARCH_FOLDER: &str = "search_folder";
+pub const CLI_ACTION_PIN_IMAGE: &str = "pin_image";
+pub const CLI_ACTION_OCR_IMAGE: &str = "ocr_image";
+pub const CLI_ACTION_PICASA_VIEWER: &str = "picasa_open";
+pub const CLI_ACTION_QUICKLOOK_PREVIEW: &str = "quicklook";
+pub const CLI_ACTION_DIALOG_ADD_FAVORITE: &str = "dialog_add_favorite";
+pub const CLI_ACTION_FILE_LOCKSMITH: &str = "file_locksmith";
+
 /// Picasa Viewer 受管关联图像扩展名集合。
 pub const PICASA_MANAGED_EXTENSIONS: &[&str] = &[
     ".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".ico", ".tiff", ".tif", ".svg", ".avif",
@@ -175,7 +184,9 @@ struct ActionMeta {
     cli_action: &'static str,
     scope_mask: u32,
     flat_label_zh: &'static str,
+    flat_label_en: &'static str,
     nested_label_zh: &'static str,
+    nested_label_en: &'static str,
 }
 
 const ACTION_METADATA: [ActionMeta; 7] = [
@@ -183,64 +194,78 @@ const ACTION_METADATA: [ActionMeta; 7] = [
         action: ShellContextAction::SearchFolder,
         config_key: "/search/contextMenuFolderSearch",
         verb_id: "SearchFolder",
-        cli_action: "search-folder",
+        cli_action: CLI_ACTION_SEARCH_FOLDER,
         scope_mask: SCOPE_DIRECTORY_MASK | SCOPE_DIRECTORY_BG_MASK | SCOPE_DRIVE_MASK,
         flat_label_zh: "使用 Tools3000 搜索",
+        flat_label_en: "Search with Tools3000",
         nested_label_zh: "使用 Tools3000 搜索",
+        nested_label_en: "Search with Tools3000",
     },
     ActionMeta {
         action: ShellContextAction::PinImage,
         config_key: "/capture/contextMenuPinImage",
         verb_id: "PinImage",
-        cli_action: "pin-image",
+        cli_action: CLI_ACTION_PIN_IMAGE,
         scope_mask: SCOPE_IMAGE_FILE_MASK,
         flat_label_zh: "屏幕贴图 (Tools3000)",
+        flat_label_en: "Pin Image to Screen (Tools3000)",
         nested_label_zh: "屏幕贴图",
+        nested_label_en: "Pin Image to Screen",
     },
     ActionMeta {
         action: ShellContextAction::OcrImage,
         config_key: "/ocr/contextMenuOcrImage",
         verb_id: "OcrImage",
-        cli_action: "ocr-image",
+        cli_action: CLI_ACTION_OCR_IMAGE,
         scope_mask: SCOPE_IMAGE_FILE_MASK,
         flat_label_zh: "OCR 识别图片文字 (Tools3000)",
+        flat_label_en: "OCR Extract Text (Tools3000)",
         nested_label_zh: "OCR 识别图片文字",
+        nested_label_en: "OCR Extract Text",
     },
     ActionMeta {
         action: ShellContextAction::PicasaViewer,
         config_key: "/picasa/contextMenuOpenImage",
         verb_id: "PicasaViewer",
-        cli_action: "picasa-viewer",
+        cli_action: CLI_ACTION_PICASA_VIEWER,
         scope_mask: SCOPE_IMAGE_FILE_MASK,
         flat_label_zh: "用 Picasa 看图器打开 (Tools3000)",
+        flat_label_en: "Open with Picasa Viewer (Tools3000)",
         nested_label_zh: "用 Picasa 看图器打开",
+        nested_label_en: "Open with Picasa Viewer",
     },
     ActionMeta {
         action: ShellContextAction::QuickLookPreview,
         config_key: "/quickLook/contextMenuPreview",
         verb_id: "QuickLookPreview",
-        cli_action: "quicklook",
+        cli_action: CLI_ACTION_QUICKLOOK_PREVIEW,
         scope_mask: SCOPE_ALL_FILES_MASK | SCOPE_DIRECTORY_MASK,
         flat_label_zh: "QuickLook 快速预览 (Tools3000)",
+        flat_label_en: "QuickLook Preview (Tools3000)",
         nested_label_zh: "QuickLook 快速预览",
+        nested_label_en: "QuickLook Preview",
     },
     ActionMeta {
         action: ShellContextAction::DialogAddFavorite,
         config_key: "/dialog/contextMenuAddFavorite",
         verb_id: "DialogAddFavorite",
-        cli_action: "dialog-favorite",
+        cli_action: CLI_ACTION_DIALOG_ADD_FAVORITE,
         scope_mask: SCOPE_DIRECTORY_MASK | SCOPE_DIRECTORY_BG_MASK,
         flat_label_zh: "添加到对话框常用收藏 (Tools3000)",
+        flat_label_en: "Add to Dialog Favorites (Tools3000)",
         nested_label_zh: "添加到对话框常用收藏",
+        nested_label_en: "Add to Dialog Favorites",
     },
     ActionMeta {
         action: ShellContextAction::FileLocksmith,
         config_key: "/fileLocksmith/contextMenuEnabled",
         verb_id: "FileLocksmith",
-        cli_action: "file-locksmith",
+        cli_action: CLI_ACTION_FILE_LOCKSMITH,
         scope_mask: SCOPE_ALL_FILES_MASK | SCOPE_DIRECTORY_MASK,
         flat_label_zh: "检查并解除文件占用 (Tools3000)",
+        flat_label_en: "Inspect File Locks (Tools3000)",
         nested_label_zh: "检查并解除文件占用",
+        nested_label_en: "Inspect File Locks",
     },
 ];
 
@@ -267,6 +292,17 @@ impl ShellIntegrationManager {
 
     pub fn verb_id_for_action(action: ShellContextAction) -> &'static str {
         meta_for(action).verb_id
+    }
+
+    /// 返回动作对应的规范 `--shell-action <cli_action>` 字符串（与 `t3k-app` 100% 对齐）。
+    pub fn cli_action_for_action(action: ShellContextAction) -> &'static str {
+        meta_for(action).cli_action
+    }
+
+    /// 根据语种标签（如 `"zh-CN"`、`"en-US"`、`"ja"`）判定是否采用中文菜单文案。
+    pub fn is_chinese_locale(locale: &str) -> bool {
+        let trimmed = locale.trim().to_ascii_lowercase();
+        trimmed.is_empty() || trimmed.starts_with("zh")
     }
 
     pub fn scope_shell_relative_path(scope: ShellMenuScope) -> &'static str {
@@ -344,11 +380,21 @@ impl ShellIntegrationManager {
         }
     }
 
-    /// 纯规划函数：按作用域与配置快照独立计算平铺或自动折叠进 `Tools3000.Menu` 级联子菜单。
+    /// 纯规划函数：按作用域与配置快照独立计算平铺或自动折叠进 `Tools3000.Menu` 级联子菜单（默认中文文案）。
     pub fn plan_shell_menus_for_scope(
         scope: ShellMenuScope,
         cfg: &ShellContextConfig,
         exe_path: &Path,
+    ) -> ShellScopeMenuPlan {
+        Self::plan_shell_menus_for_scope_with_lang(scope, cfg, exe_path, true)
+    }
+
+    /// 纯规划函数（支持中英文双语标签）：`is_zh = true` 使用中文，`false` 使用英文。
+    pub fn plan_shell_menus_for_scope_with_lang(
+        scope: ShellMenuScope,
+        cfg: &ShellContextConfig,
+        exe_path: &Path,
+        is_zh: bool,
     ) -> ShellScopeMenuPlan {
         let scope_rel = Self::scope_shell_relative_path(scope).to_string();
         let exe_str = exe_path.to_string_lossy();
@@ -383,13 +429,27 @@ impl ShellIntegrationManager {
         let make_cmd = |meta: &ActionMeta| -> String {
             format!("\"{exe_str}\" --shell-action {} \"{target_arg}\"", meta.cli_action)
         };
+        let pick_flat_label = |meta: &ActionMeta| -> String {
+            if is_zh {
+                meta.flat_label_zh.to_string()
+            } else {
+                meta.flat_label_en.to_string()
+            }
+        };
+        let pick_nested_label = |meta: &ActionMeta| -> String {
+            if is_zh {
+                meta.nested_label_zh.to_string()
+            } else {
+                meta.nested_label_en.to_string()
+            }
+        };
 
         if collapsed {
             for (idx, meta) in normal_actions.iter().enumerate() {
                 cascade_verbs.push(ShellPlannedVerb {
                     action: meta.action,
                     key_name: format!("{:02}_{}", idx + 1, meta.verb_id),
-                    label: meta.nested_label_zh.to_string(),
+                    label: pick_nested_label(meta),
                     icon: icon_str.clone(),
                     command: make_cmd(meta),
                     extended_shift_only: false,
@@ -399,7 +459,7 @@ impl ShellIntegrationManager {
             top_level_verbs.push(ShellPlannedVerb {
                 action: meta.action,
                 key_name: format!("Tools3000.{}", meta.verb_id),
-                label: meta.flat_label_zh.to_string(),
+                label: pick_flat_label(meta),
                 icon: icon_str.clone(),
                 command: make_cmd(meta),
                 extended_shift_only: false,
@@ -410,7 +470,7 @@ impl ShellIntegrationManager {
             top_level_verbs.push(ShellPlannedVerb {
                 action: meta.action,
                 key_name: format!("Tools3000.{}", meta.verb_id),
-                label: meta.flat_label_zh.to_string(),
+                label: pick_flat_label(meta),
                 icon: icon_str.clone(),
                 command: make_cmd(meta),
                 extended_shift_only: true,
@@ -478,12 +538,40 @@ impl ShellIntegrationManager {
         Ok(keys)
     }
 
-    /// 按显式配置快照执行全量幂等 HKCU 同步（先清后写，支持 `dry_run` 与可注入注册表前缀）。
+    /// 按显式配置快照执行全量幂等 HKCU 同步（先清后写，支持 `dry_run` 与可注入注册表前缀，默认中文）。
     pub fn sync_all_for_config(
         cfg: &ShellContextConfig,
         exe_path: &Path,
         reg_root_prefix: Option<&str>,
         dry_run: bool,
+    ) -> Result<ShellSyncReport, String> {
+        Self::sync_all_for_config_with_lang(cfg, exe_path, reg_root_prefix, dry_run, true)
+    }
+
+    /// 按显式语言代码（如 `"zh-CN"` / `"en-US"`）执行全量幂等 HKCU 同步。
+    pub fn sync_all_for_config_with_locale(
+        cfg: &ShellContextConfig,
+        exe_path: &Path,
+        reg_root_prefix: Option<&str>,
+        dry_run: bool,
+        locale: &str,
+    ) -> Result<ShellSyncReport, String> {
+        Self::sync_all_for_config_with_lang(
+            cfg,
+            exe_path,
+            reg_root_prefix,
+            dry_run,
+            Self::is_chinese_locale(locale),
+        )
+    }
+
+    /// 按显式配置快照与双语标志执行全量幂等 HKCU 同步（先清后写，支持 `dry_run` 与可注入注册表前缀）。
+    pub fn sync_all_for_config_with_lang(
+        cfg: &ShellContextConfig,
+        exe_path: &Path,
+        reg_root_prefix: Option<&str>,
+        dry_run: bool,
+        is_zh: bool,
     ) -> Result<ShellSyncReport, String> {
         let root = reg_root_prefix.unwrap_or(DEFAULT_REG_ROOT_PREFIX);
         let removed_keys = Self::clear_all_managed_menus(Some(root), dry_run)?;
@@ -492,7 +580,7 @@ impl ShellIntegrationManager {
         let mut written_keys = Vec::new();
 
         for scope in ALL_SHELL_SCOPES {
-            let plan = Self::plan_shell_menus_for_scope(scope, cfg, exe_path);
+            let plan = Self::plan_shell_menus_for_scope_with_lang(scope, cfg, exe_path, is_zh);
             let scope_base = format!(r"{root}\{}", plan.scope_shell_relative_path);
 
             if plan.collapsed_into_submenu {
@@ -533,7 +621,7 @@ impl ShellIntegrationManager {
         })
     }
 
-    /// 查询指定动作是否已在 HKCU 注册表（一级平铺或级联子菜单）真实存在。
+    /// 查询指定动作是否已在 HKCU 注册表（一级平铺、级联子菜单或历史 `Tools3000PinImage` 键）真实存在。
     pub fn is_action_registered_in_registry(
         action: ShellContextAction,
         reg_root_prefix: Option<&str>,
@@ -563,6 +651,13 @@ impl ShellIntegrationManager {
                         if name.ends_with(&suffix) {
                             return Some(false);
                         }
+                    }
+                }
+                // 3. 历史遗留键 `Tools3000PinImage` 探测（对应 main:ShellIntegrationManager.cpp:676-683）
+                if action == ShellContextAction::PinImage && scope == ShellMenuScope::ImageFile {
+                    let legacy_key = format!(r"{scope_base}\{LEGACY_PIN_IMAGE_KEY_NAME}");
+                    if windows_registry::CURRENT_USER.open(&legacy_key).is_ok() {
+                        return Some(false);
                     }
                 }
             }
@@ -737,6 +832,9 @@ fn write_verb_key(verb_key: &str, verb: &ShellPlannedVerb) -> Result<(), String>
     k.set_string("MUIVerb", &verb.label)
         .map_err(|e| e.to_string())?;
     k.set_string("Icon", &verb.icon)
+        .map_err(|e| e.to_string())?;
+    // 防止用户多选文件右键触发进程风暴（与 main:ShellIntegrationManager.cpp:265 对齐）
+    k.set_string("MultiSelectModel", "Single")
         .map_err(|e| e.to_string())?;
     if verb.extended_shift_only {
         k.set_string("Extended", "").map_err(|e| e.to_string())?;

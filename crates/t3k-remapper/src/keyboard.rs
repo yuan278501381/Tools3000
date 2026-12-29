@@ -14,15 +14,17 @@ use serde_json::{Value, json};
 use t3k_logging::t3k_info;
 use tools3000_kbd_remap_rs::{
     CapsTapAction, REMAP_ACTION_FLAG_IS_REPEAT, REMAP_ACTION_FLAG_STRIP_SOURCE_MODS,
-    RemapActionKind, RemapOutputAction, RemapTarget, RemapperEngine,
+    REMAP_MOD_ALT, REMAP_MOD_CTRL, REMAP_MOD_SHIFT, REMAP_MOD_WIN, RemapActionKind,
+    RemapOutputAction, RemapTarget, RemapperEngine,
 };
 
 use crate::constants::{TAG_REMAPPER_INTERNAL, TAG_REMAPPER_OUTPUT};
 use crate::key_codec::{
-    MacroSequenceSpec, MacroStepSpec, ProgramLaunchSpec, ProgramRunMode, StrippedModifierTracker,
-    TaggedKeySynthesis, format_macro_steps_summary, is_os_protected_combo,
-    normalize_exe_base_lower, normalize_profile_process_names, parse_combo_string,
-    parse_key_name_to_vk, parse_macro_steps_json, should_accept_low_level_key_event,
+    MacroSequenceSpec, MacroStepSpec, PHYS_MOD_SLOT_VKS, ProgramLaunchSpec, ProgramRunMode,
+    StrippedModifierTracker, TaggedKeySynthesis, expand_physical_mod_bits_to_vks,
+    format_macro_steps_summary, is_os_protected_combo, normalize_exe_base_lower,
+    normalize_profile_process_names, parse_combo_string, parse_key_name_to_vk,
+    parse_macro_steps_json, should_accept_low_level_key_event,
 };
 
 /// 键盘映射单条规则目标类型。
@@ -364,12 +366,127 @@ impl EngineBundle {
 /// 浏览外部程序文件路径的宿主回调（依赖倒置，由 P1 接入 P4 `ShellDialog`）。
 pub type BrowseProgramHandler = Arc<dyn Fn(&Value) -> Value + Send + Sync>;
 
+/// 启动外部程序规范的宿主回调（依赖倒置，由 P1 `input_exec::launch_program_spec` 接入真实试跑）。
+pub type LaunchProgramHandler = Arc<dyn Fn(&ProgramLaunchSpec) -> Result<(), String> + Send + Sync>;
+
+/// 从 JSON 值或纯路径字符串解析强类型 `ProgramLaunchSpec`（供键盘与鼠标映射共享）。
+pub fn parse_program_launch_spec_from_value(raw: &Value) -> Option<ProgramLaunchSpec> {
+    if let Some(s) = raw.as_str() {
+        let trimmed = s.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        if trimmed.starts_with('{')
+            && let Ok(parsed) = serde_json::from_str::<Value>(trimmed)
+            && parsed.is_object()
+        {
+            return parse_program_launch_spec_from_value(&parsed);
+        }
+        return Some(ProgramLaunchSpec {
+            path: trimmed.to_string(),
+            ..Default::default()
+        });
+    }
+    let obj = raw.as_object()?;
+    let path = obj
+        .get("path")
+        .or_else(|| obj.get("programPath"))
+        .or_else(|| obj.get("exe"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    if path.is_empty() {
+        return None;
+    }
+    let args = obj
+        .get("args")
+        .or_else(|| obj.get("arguments"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let working_dir = obj
+        .get("workingDir")
+        .or_else(|| obj.get("working_dir"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let hide_window = obj
+        .get("hideWindow")
+        .or_else(|| obj.get("hide_window"))
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let run_as_admin = obj
+        .get("runAsAdmin")
+        .or_else(|| obj.get("run_as_admin"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let run_mode = obj
+        .get("runMode")
+        .or_else(|| obj.get("run_mode"))
+        .and_then(Value::as_str)
+        .map(ProgramRunMode::parse_loose)
+        .unwrap_or_default();
+    Some(ProgramLaunchSpec {
+        path,
+        args,
+        working_dir,
+        hide_window,
+        run_as_admin,
+        run_mode,
+    })
+}
+
+/// 将 4 位逻辑源修饰掩码解析为 8 位左/右物理修饰键位图（优先探测物理实时按住态，离线测试回退左侧物理键）。
+fn resolve_physical_mod_bits_for_mask(mod_mask: u8) -> u8 {
+    if mod_mask == 0 {
+        return 0;
+    }
+    let async_bits = query_async_physical_mod_bits();
+    let mut result = 0u8;
+    let groups: [(u8, u8, u8); 4] = [
+        (REMAP_MOD_CTRL, 0b0000_0011, 0b0000_0001),
+        (REMAP_MOD_ALT, 0b0000_1100, 0b0000_0100),
+        (REMAP_MOD_SHIFT, 0b0011_0000, 0b0001_0000),
+        (REMAP_MOD_WIN, 0b1100_0000, 0b0100_0000),
+    ];
+    for (group_bit, pair_mask, left_fallback) in groups {
+        if (mod_mask & group_bit) == 0 {
+            continue;
+        }
+        let held = async_bits & pair_mask;
+        result |= if held != 0 { held } else { left_fallback };
+    }
+    result
+}
+
+fn query_async_physical_mod_bits() -> u8 {
+    #[cfg(windows)]
+    {
+        use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+        let mut bits = 0u8;
+        for (slot, &vk) in PHYS_MOD_SLOT_VKS.iter().enumerate() {
+            let down = (unsafe { GetAsyncKeyState(vk as i32) } as u16 & 0x8000) != 0;
+            if down {
+                bits |= 1u8 << slot;
+            }
+        }
+        bits
+    }
+    #[cfg(not(windows))]
+    {
+        0
+    }
+}
+
 /// 统一键盘映射宿主控制器（零 FFI 直连 `tools3000_kbd_remap_rs::RemapperEngine`）。
 pub struct KeyboardRemapperController {
     settings: Mutex<KeyboardRemapperSettings>,
     bundle: Mutex<EngineBundle>,
     cached_fg_exe: Mutex<String>,
     browse_program_handler: Mutex<Option<BrowseProgramHandler>>,
+    launch_program_handler: Mutex<Option<LaunchProgramHandler>>,
     enabled: AtomicBool,
     fullscreen_suspended: AtomicBool,
     has_fullscreen_allowed_rules: AtomicBool,
@@ -391,6 +508,7 @@ impl KeyboardRemapperController {
             bundle: Mutex::new(EngineBundle::new()),
             cached_fg_exe: Mutex::new(String::new()),
             browse_program_handler: Mutex::new(None),
+            launch_program_handler: Mutex::new(None),
             enabled: AtomicBool::new(false),
             fullscreen_suspended: AtomicBool::new(false),
             has_fullscreen_allowed_rules: AtomicBool::new(false),
@@ -412,6 +530,23 @@ impl KeyboardRemapperController {
             .browse_program_handler
             .lock()
             .unwrap_or_else(|p| p.into_inner()) = Some(handler);
+    }
+
+    /// 注入真实外部程序启动器回调（供 `keyboardRemapper.testLaunchProgram` 真实试跑）。
+    pub fn set_launch_program_handler(&self, handler: LaunchProgramHandler) {
+        *self
+            .launch_program_handler
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(handler);
+    }
+
+    /// 查询当前被软释放的 8 位物理修饰键位图（供诊断与单元测试核验）。
+    pub fn active_stripped_phys_bits(&self) -> u8 {
+        self.bundle
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .stripped_tracker
+            .active_phys_bits()
     }
 
     pub fn browse_program(&self, payload: &Value) -> Value {
@@ -602,22 +737,66 @@ impl KeyboardRemapperController {
         resp
     }
 
-    /// 校验外部程序规范（供 RPC `keyboardRemapper.testLaunchProgram` 预检，不意外弹出外部窗口）。
+    /// 校验外部程序规范（纯预检，不启动外部窗口）。
     pub fn validate_program_launch(&self, raw: &Value) -> Value {
-        let path = raw
-            .get("path")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .trim();
-        if path.is_empty() {
+        let Some(spec) = parse_program_launch_spec_from_value(raw) else {
             return json!({ "success": false, "error": "empty_program_path" });
-        }
-        let media = t3k_system::classify_path_media(path);
+        };
+        let media = t3k_system::classify_path_media(&spec.path);
         json!({
             "success": true,
-            "path": path,
+            "path": spec.path,
             "mediaClass": media,
             "validated": true,
+        })
+    }
+
+    /// 供 RPC `keyboardRemapper.testLaunchProgram` 调用：若注入了宿主启动器且未传 `dryRun: true` 则真实试跑，
+    /// 否则回退到 `validate_program_launch` 纯校验。
+    pub fn test_launch_program(&self, raw: &Value) -> Value {
+        let Some(spec) = parse_program_launch_spec_from_value(raw) else {
+            return json!({ "success": false, "error": "empty_program_path" });
+        };
+        let dry_run = raw.get("dryRun").and_then(Value::as_bool).unwrap_or(false);
+        let media = t3k_system::classify_path_media(&spec.path);
+        if dry_run {
+            return json!({
+                "success": true,
+                "path": spec.path,
+                "mediaClass": media,
+                "validated": true,
+                "launched": false,
+            });
+        }
+        let handler = self
+            .launch_program_handler
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        if let Some(launcher) = handler {
+            return match launcher(&spec) {
+                Ok(()) => json!({
+                    "success": true,
+                    "path": spec.path,
+                    "mediaClass": media,
+                    "validated": true,
+                    "launched": true,
+                }),
+                Err(err) => json!({
+                    "success": false,
+                    "path": spec.path,
+                    "mediaClass": media,
+                    "error": err,
+                    "launched": false,
+                }),
+            };
+        }
+        json!({
+            "success": true,
+            "path": spec.path,
+            "mediaClass": media,
+            "validated": true,
+            "launched": false,
         })
     }
 
@@ -787,12 +966,25 @@ impl KeyboardRemapperController {
             };
         }
 
-        let mut commands = Vec::with_capacity(raw_actions.len());
+        let mut commands = Vec::with_capacity(raw_actions.len() + 4);
         for act in &raw_actions {
             let strip = (act.flags & REMAP_ACTION_FLAG_STRIP_SOURCE_MODS) != 0;
-            let _is_repeat = (act.flags & REMAP_ACTION_FLAG_IS_REPEAT) != 0;
+            let is_repeat = (act.flags & REMAP_ACTION_FLAG_IS_REPEAT) != 0;
             match act.kind {
                 k if k == RemapActionKind::KeyDown as u8 => {
+                    // 接入 StrippedModifierTracker：带源修饰键映射为纯键按下时，精准软释放左右物理修饰键
+                    if strip && act.source_mods != 0 && !is_repeat {
+                        let stripped_bits = resolve_physical_mod_bits_for_mask(act.source_mods);
+                        let newly_released =
+                            b.stripped_tracker.acquire_for_key_down(vk, stripped_bits);
+                        if newly_released != 0 {
+                            for mvk in expand_physical_mod_bits_to_vks(newly_released) {
+                                commands.push(KeyboardDispatchCommand::KeySynthesis(
+                                    TaggedKeySynthesis::internal_control(mvk, true),
+                                ));
+                            }
+                        }
+                    }
                     commands.push(KeyboardDispatchCommand::KeySynthesis(
                         TaggedKeySynthesis::remapped_output(act.vk, false),
                     ));
@@ -801,6 +993,21 @@ impl KeyboardRemapperController {
                     commands.push(KeyboardDispatchCommand::KeySynthesis(
                         TaggedKeySynthesis::remapped_output(act.vk, true),
                     ));
+                    // 触发键抬起时递减引用计数；仅当物理修饰键槽位计数归零时按真实按住态复原
+                    let zeroed_bits = b.stripped_tracker.release_for_key_up(vk);
+                    if zeroed_bits != 0 {
+                        let async_phys = query_async_physical_mod_bits();
+                        let restore_bits = if async_phys != 0 {
+                            zeroed_bits & async_phys
+                        } else {
+                            zeroed_bits
+                        };
+                        for mvk in expand_physical_mod_bits_to_vks(restore_bits) {
+                            commands.push(KeyboardDispatchCommand::KeySynthesis(
+                                TaggedKeySynthesis::internal_control(mvk, false),
+                            ));
+                        }
+                    }
                 }
                 k if k == RemapActionKind::SendCombo as u8 => {
                     commands.push(KeyboardDispatchCommand::SendCombo {

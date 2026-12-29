@@ -1,11 +1,16 @@
 //! Win32 真实文件管理器聚合追踪器、Windows 最近位置读取器与活动目录探测器 (`win32_tracker.rs`)。
 //!
 //! 严格对照原 C++ `ExplorerTracker.cpp`、`SystemRecentFolders.cpp`、`ActiveFolderDetector.cpp`、
-//! `DirectoryOpusHelper.cpp` 与 `ArkeIntegrationClient.cpp`：
+//! `DirectoryOpusHelper.cpp`、`ArkeIntegrationClient.cpp`、`XyplorerIntegrationClient.cpp` 与
+//! `RustyFilesFolderHelper.h`：
 //! - 100% 强制经 `SafePathProber` / `t3k_system::safe_path::probe_path_safe` 探测（0 裸 `GetFileAttributesW` / `SHGetFileInfoW`）；
 //! - 严格通过注入的 `LnkTargetResolver` 解析 `.lnk` 目标（绝不调用 `IShellLinkW`，不直接依赖 `t3k_system::lnk_parser`）；
 //! - `IShellWindows` / `IWebBrowser2` / `IShellBrowser` 精确识别 Win11 多标签活动 Tab；
-//! - 覆盖 `FileManagerAdapterRegistry` 全部 16 类文件管理器窗口。
+//! - 覆盖 `FileManagerAdapterRegistry` 全部 16 类文件管理器窗口与 6 种探测策略。
+
+mod dopus;
+mod ipc;
+mod modern;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -15,13 +20,11 @@ use serde_json::Value;
 use t3k_logging::t3k_warn;
 
 use crate::constants::{
-    ARKE_COPYDATA_TAG, ARKE_COPYDATA_TIMEOUT_MS, ARKE_MAX_REPLY_BYTES, DOPUS_QUERY_TIMEOUT_MS,
     MAX_RECENT_SHORTCUTS_ENUMERATED, MAX_REGISTRY_VALUE_BYTES, MAX_SYSTEM_RECENT_PER_SOURCE,
     RECENT_SHORTCUT_SCAN_FACTOR, SYSTEM_RECENT_CACHE_TTL_MS, TRACKER_MIN_REFRESH_INTERVAL_MS,
-    XYPLORER_COPYDATA_TAG, XYPLORER_COPYDATA_TIMEOUT_MS, XYPLORER_MAX_REPLY_BYTES,
 };
 use crate::file_manager::{
-    CoreFileManagerKind, FileManagerAdapterRegistry, to_dialog_file_manager_kind,
+    CoreFileManagerKind, FileManagerAdapterRegistry, ProbeStrategy, to_dialog_file_manager_kind,
 };
 use crate::policy::{FileManagerKind, extract_directory_from_file_manager_text};
 use crate::tracker::{
@@ -30,6 +33,17 @@ use crate::tracker::{
     build_recent_menu_model, folder_key, looks_available_safe, normalize_explorer_folder_path,
     parent_folder, parse_mru_list_ex, split_last_visited_value, valid_id_list_size,
 };
+
+pub use dopus::{
+    DirectoryOpusSnapshot, build_dopusrt_info_command_line, decode_dopus_xml_bytes,
+    parse_dopus_listsel_xml, parse_dopus_paths_xml,
+};
+pub use ipc::{
+    build_arke_open_folder_request_json, build_xyplorer_active_path_script,
+    build_xyplorer_selected_items_script, decode_arke_pipe_reply_bytes,
+    encode_arke_pipe_frame_utf16le, parse_arke_ok_reply_json,
+};
+pub use modern::{assemble_path_from_breadcrumb_tokens, extract_rustyfiles_dir_from_title};
 
 /// Arke v1 状态查询快照。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -41,13 +55,26 @@ pub struct ArkeStateSnapshot {
     pub active_selection_paths_utf8: Vec<String>,
 }
 
-/// Directory Opus 状态快照。
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct DirectoryOpusSnapshot {
-    pub valid: bool,
-    pub active_folder: String,
-    pub all_open_folders: Vec<String>,
-    pub selected_paths: Vec<String>,
+/// 经 Arke 官方 v1 `WM_COPYDATA` 原地打开目录并可选高亮选中文件（供定位文件与原地导航使用）。
+pub fn arke_open_folder(
+    arke_hwnd: usize,
+    folder_path: &str,
+    select_names: &[String],
+    new_tab: bool,
+) -> bool {
+    if arke_hwnd == 0 || folder_path.trim().is_empty() {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        let hwnd = windows::Win32::Foundation::HWND(arke_hwnd as *mut std::ffi::c_void);
+        win32_shared::arke_open_folder_win32(hwnd, folder_path, select_names, new_tab)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (select_names, new_tab);
+        false
+    }
 }
 
 fn push_unique_ci(out: &mut Vec<String>, val: String) {
@@ -204,324 +231,6 @@ pub fn parse_arke_state_reply_json(reply_json: &str, target_hwnd: usize) -> Arke
     snap
 }
 
-/// 解码 Directory Opus `dopusrt.exe /info` XML 字节流（兼容 UTF-16LE / UTF-16BE / UTF-8 BOM）。
-pub fn decode_dopus_xml_bytes(raw: &[u8]) -> String {
-    if raw.is_empty() {
-        return String::new();
-    }
-    if raw.len() >= 2 && raw[0] == 0xFF && raw[1] == 0xFE {
-        let u16_len = (raw.len() - 2) / 2;
-        let units: Vec<u16> = (0..u16_len)
-            .map(|i| u16::from_le_bytes([raw[2 + i * 2], raw[2 + i * 2 + 1]]))
-            .collect();
-        return String::from_utf16_lossy(&units);
-    }
-    if raw.len() >= 2 && raw[0] == 0xFE && raw[1] == 0xFF {
-        let u16_len = (raw.len() - 2) / 2;
-        let units: Vec<u16> = (0..u16_len)
-            .map(|i| u16::from_be_bytes([raw[2 + i * 2], raw[2 + i * 2 + 1]]))
-            .collect();
-        return String::from_utf16_lossy(&units);
-    }
-    let body = raw.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(raw);
-    String::from_utf8_lossy(body).into_owned()
-}
-
-fn unescape_xml_entities(raw: &str) -> String {
-    raw.replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&apos;", "'")
-}
-
-fn extract_xml_attr(attrs: &str, name: &str) -> Option<String> {
-    let needle = format!("{name}=\"");
-    let idx = attrs.find(&needle)?;
-    let rest = &attrs[idx + needle.len()..];
-    let end = rest.find('"')?;
-    Some(unescape_xml_entities(&rest[..end]))
-}
-
-fn is_dopus_virtual_uri(raw: &str) -> bool {
-    let lower = raw.trim().to_ascii_lowercase();
-    lower.starts_with("lib://")
-        || lower.starts_with("coll://")
-        || lower.starts_with("ftp://")
-        || lower.starts_with("::{")
-        || lower.starts_with("shell:")
-}
-
-/// 解析 Directory Opus `/info ...,paths` XML 输出（100% 离线可测）。
-pub fn parse_dopus_paths_xml(xml: &str, target_hwnd: usize) -> DirectoryOpusSnapshot {
-    let mut snap = DirectoryOpusSnapshot::default();
-    if xml.trim().is_empty() {
-        return snap;
-    }
-
-    #[derive(Clone)]
-    struct Entry {
-        path: String,
-        score: i32,
-        order: usize,
-    }
-    let mut entries = Vec::new();
-    let mut seq = 0usize;
-    let mut cur_lister_match = false;
-    let mut cur_lister_active = false;
-    let mut pos = 0usize;
-
-    while let Some(rel_lt) = xml[pos..].find('<') {
-        let tag_start = pos + rel_lt;
-        let Some(rel_gt) = xml[tag_start..].find('>') else {
-            break;
-        };
-        let tag_end = tag_start + rel_gt;
-        let tag_raw = xml[tag_start + 1..tag_end].trim();
-        pos = tag_end + 1;
-
-        if tag_raw.starts_with('?') || tag_raw.starts_with('!') {
-            continue;
-        }
-        if tag_raw.starts_with("/lister") {
-            cur_lister_match = false;
-            cur_lister_active = false;
-            continue;
-        }
-        if tag_raw.starts_with('/') {
-            continue;
-        }
-        let self_closing = tag_raw.ends_with('/');
-        let tag_inner = tag_raw.trim_end_matches('/').trim();
-        let (tag_name, attrs) = tag_inner
-            .split_once(char::is_whitespace)
-            .unwrap_or((tag_inner, ""));
-
-        if tag_name.eq_ignore_ascii_case("lister") {
-            let h_attr = extract_xml_attr(attrs, "hwnd").unwrap_or_default();
-            let parsed_h = h_attr
-                .trim()
-                .strip_prefix("0x")
-                .or_else(|| h_attr.trim().strip_prefix("0X"))
-                .and_then(|s| usize::from_str_radix(s, 16).ok())
-                .or_else(|| h_attr.trim().parse::<usize>().ok())
-                .unwrap_or(0);
-            cur_lister_match = target_hwnd != 0 && parsed_h == target_hwnd;
-            cur_lister_active = extract_xml_attr(attrs, "active")
-                .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
-            snap.valid = true;
-            continue;
-        }
-
-        if tag_name.eq_ignore_ascii_case("path") {
-            snap.valid = true;
-            let body = if !self_closing
-                && let Some(close_rel) = xml[pos..].find("</path>")
-            {
-                let b = unescape_xml_entities(xml[pos..pos + close_rel].trim());
-                pos += close_rel + "</path>".len();
-                b
-            } else {
-                String::new()
-            };
-            let cand = extract_xml_attr(attrs, "display_path")
-                .filter(|s| !s.is_empty())
-                .unwrap_or(body);
-            if cand.is_empty() || is_dopus_virtual_uri(&cand) {
-                continue;
-            }
-            let norm = normalize_folder_slash(&cand);
-            let active_tab = extract_xml_attr(attrs, "active_tab")
-                .or_else(|| extract_xml_attr(attrs, "active"))
-                .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
-            let is_source = extract_xml_attr(attrs, "tab_state")
-                .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("source"));
-            let mut score = 0;
-            if cur_lister_match {
-                score += 2000;
-            }
-            if cur_lister_active {
-                score += 400;
-            }
-            if active_tab {
-                score += 150;
-            }
-            if is_source {
-                score += 100;
-            }
-            entries.push(Entry {
-                path: norm,
-                score,
-                order: seq,
-            });
-            seq += 1;
-        }
-    }
-
-    entries.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.order.cmp(&b.order)));
-    for e in entries {
-        if snap.active_folder.is_empty() {
-            snap.active_folder = e.path.clone();
-        }
-        push_unique_ci(&mut snap.all_open_folders, e.path);
-    }
-    snap
-}
-
-/// 解析 Directory Opus `/info ...,listsel` XML 输出（100% 离线可测）。
-pub fn parse_dopus_listsel_xml(xml: &str, target_hwnd: usize) -> Vec<String> {
-    if xml.trim().is_empty() {
-        return Vec::new();
-    }
-    #[derive(Clone)]
-    struct SelEntry {
-        path: String,
-        score: i32,
-        order: usize,
-        matched_target: bool,
-    }
-    let mut entries = Vec::new();
-    let mut seq = 0usize;
-    let mut cur_lister_match = false;
-    let mut cur_lister_active = false;
-    let mut cur_tab_active = false;
-    let mut cur_tab_source = false;
-    let mut cur_parent_dir = String::new();
-    let mut saw_target_lister = false;
-    let mut pos = 0usize;
-
-    while let Some(rel_lt) = xml[pos..].find('<') {
-        let tag_start = pos + rel_lt;
-        let Some(rel_gt) = xml[tag_start..].find('>') else {
-            break;
-        };
-        let tag_end = tag_start + rel_gt;
-        let tag_raw = xml[tag_start + 1..tag_end].trim();
-        pos = tag_end + 1;
-
-        if tag_raw.starts_with('?') || tag_raw.starts_with('!') {
-            continue;
-        }
-        if tag_raw.starts_with("/lister") {
-            cur_lister_match = false;
-            cur_lister_active = false;
-            cur_parent_dir.clear();
-            continue;
-        }
-        if tag_raw.starts_with("/tab") || tag_raw.starts_with("/items") {
-            cur_tab_active = false;
-            cur_tab_source = false;
-            cur_parent_dir.clear();
-            continue;
-        }
-        if tag_raw.starts_with('/') {
-            continue;
-        }
-
-        let self_closing = tag_raw.ends_with('/');
-        let tag_inner = tag_raw.trim_end_matches('/').trim();
-        let (tag_name, attrs) = tag_inner
-            .split_once(char::is_whitespace)
-            .unwrap_or((tag_inner, ""));
-
-        if tag_name.eq_ignore_ascii_case("lister") {
-            let h_attr = extract_xml_attr(attrs, "hwnd").unwrap_or_default();
-            let parsed_h = h_attr
-                .trim()
-                .strip_prefix("0x")
-                .or_else(|| h_attr.trim().strip_prefix("0X"))
-                .and_then(|s| usize::from_str_radix(s, 16).ok())
-                .or_else(|| h_attr.trim().parse::<usize>().ok())
-                .unwrap_or(0);
-            cur_lister_match = target_hwnd != 0 && parsed_h == target_hwnd;
-            if cur_lister_match {
-                saw_target_lister = true;
-            }
-            cur_lister_active = extract_xml_attr(attrs, "active")
-                .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
-            if let Some(p) = extract_xml_attr(attrs, "path")
-                && !is_dopus_virtual_uri(&p)
-            {
-                cur_parent_dir = normalize_folder_slash(&p);
-            }
-            continue;
-        }
-
-        if tag_name.eq_ignore_ascii_case("tab") || tag_name.eq_ignore_ascii_case("items") {
-            cur_tab_active = extract_xml_attr(attrs, "active")
-                .or_else(|| extract_xml_attr(attrs, "active_tab"))
-                .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
-            cur_tab_source = extract_xml_attr(attrs, "tab_state")
-                .or_else(|| extract_xml_attr(attrs, "state"))
-                .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("source"));
-            if let Some(p) = extract_xml_attr(attrs, "path")
-                .or_else(|| extract_xml_attr(attrs, "display_path"))
-                && !is_dopus_virtual_uri(&p)
-            {
-                cur_parent_dir = normalize_folder_slash(&p);
-            }
-            continue;
-        }
-
-        if tag_name.eq_ignore_ascii_case("item") {
-            let body = if !self_closing
-                && let Some(close_rel) = xml[pos..].find("</item>")
-            {
-                let b = unescape_xml_entities(xml[pos..pos + close_rel].trim());
-                pos += close_rel + "</item>".len();
-                b
-            } else {
-                String::new()
-            };
-
-            let cand = extract_xml_attr(attrs, "display_path")
-                .or_else(|| extract_xml_attr(attrs, "path"))
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| {
-                    if let Some(name) = extract_xml_attr(attrs, "name") {
-                        join_dir_and_item(&cur_parent_dir, &name)
-                    } else {
-                        join_dir_and_item(&cur_parent_dir, &body)
-                    }
-                });
-            if cand.is_empty() || is_dopus_virtual_uri(&cand) {
-                continue;
-            }
-            let norm = normalize_folder_slash(&cand);
-            let mut score = 0;
-            if cur_lister_match {
-                score += 2000;
-            }
-            if cur_lister_active {
-                score += 400;
-            }
-            if cur_tab_active {
-                score += 150;
-            }
-            if cur_tab_source {
-                score += 100;
-            }
-            entries.push(SelEntry {
-                path: norm,
-                score,
-                order: seq,
-                matched_target: cur_lister_match,
-            });
-            seq += 1;
-        }
-    }
-
-    if target_hwnd != 0 && saw_target_lister {
-        entries.retain(|e| e.matched_target);
-    }
-    entries.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.order.cmp(&b.order)));
-    let mut out = Vec::new();
-    for e in entries {
-        push_unique_ci(&mut out, e.path);
-    }
-    out
-}
-
 /// 扫描给定目录中的 `.lnk` 并使用注入的 `LnkTargetResolver` 解析真实目标目录（0 `IShellLinkW`、0 裸 `GetFileAttributesW`）。
 pub fn collect_recent_items_from_dir(
     recent_dir: &Path,
@@ -588,7 +297,6 @@ pub fn collect_recent_items_from_dir(
         if target_str.is_empty() {
             continue;
         }
-        // 严格经 SafePathProber 判定目录与存在性
         let probe = prober.probe(&target_str, true);
         let folder = if probe.is_accessible_directory() {
             probe.resolved_path
@@ -885,28 +593,22 @@ fn monotonic_ms() -> u64 {
 #[cfg(windows)]
 pub(crate) mod win32_shared {
     use super::*;
-    use std::ffi::c_void;
-    use std::io::{Read, Write};
-    use std::os::windows::process::CommandExt;
-    use std::process::Command;
-
-    use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, WPARAM};
-    use windows::Win32::System::DataExchange::COPYDATASTRUCT;
-    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-    use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+    use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, WPARAM};
     use windows::Win32::System::Threading::{
         OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetClassNameW,
-        GetWindowLongPtrW, GetWindowTextW, GetWindowThreadProcessId, HWND_MESSAGE, IsWindow,
-        MSGFLT_ALLOW, RegisterClassExW, SMTO_ABORTIFHUNG, SMTO_BLOCK, SMTO_NORMAL,
-        SendMessageTimeoutW, SetWindowLongPtrW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_COPYDATA,
-        WM_GETTEXT, WNDCLASSEXW,
+        FindWindowExW, GetClassNameW, GetWindowTextW, GetWindowThreadProcessId, IsWindow,
+        IsWindowVisible, SMTO_ABORTIFHUNG, SMTO_BLOCK, SendMessageTimeoutW, WM_GETTEXT,
     };
     use windows::core::{PCWSTR, PWSTR};
 
-    const CREATE_NO_WINDOW_FLAG: u32 = 0x0800_0000;
+    pub use super::dopus::win32_dopus::run_dopusrt_info_xml;
+    pub use super::ipc::win32_ipc::{
+        arke_open_folder_win32, exchange_copydata_with_message_window,
+        exchange_xyplorer_script_with_placeholder, query_arke_window_state,
+        query_xyplorer_copydata,
+    };
 
     pub fn to_wide_nul(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -1000,388 +702,34 @@ pub(crate) mod win32_shared {
         prober.probe(path, false).is_accessible_directory()
     }
 
-    /// 经 Arke 官方 v1 命名管道或 WM_COPYDATA 查询状态。
-    pub fn query_arke_window_state(
-        arke_hwnd: HWND,
-        include_selection: bool,
-    ) -> ArkeStateSnapshot {
-        let req_json = format!(
-            r#"{{"v":1,"cmd":"state","includeSelection":{}}}"#,
-            if include_selection { "true" } else { "false" }
-        );
-        // 1. 命名管道优先
-        let mut pid = 0u32;
-        unsafe {
-            GetWindowThreadProcessId(arke_hwnd, Some(&mut pid));
-        }
-        let mut session_id = 0u32;
-        if pid != 0 {
-            let _ = unsafe { ProcessIdToSessionId(pid, &mut session_id) };
-        }
-        let user = std::env::var("USERNAME").unwrap_or_default();
-        if !user.is_empty() {
-            let pipe_path = format!(r"\\.\pipe\arke.{session_id}.{user}");
-            if let Ok(mut file) = std::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(&pipe_path)
-            {
-                let mut payload = req_json.as_bytes().to_vec();
-                payload.push(b'\n');
-                if file.write_all(&payload).is_ok() {
-                    let mut buf = Vec::with_capacity(4096);
-                    let mut chunk = [0u8; 4096];
-                    if let Ok(n) = file.read(buf_slice_fallback(&mut chunk))
-                        && n > 0
-                    {
-                        buf.extend_from_slice(&chunk[..n]);
-                        while buf.len() < ARKE_MAX_REPLY_BYTES && !buf.contains(&b'\n') {
-                            match file.read(&mut chunk) {
-                                Ok(0) | Err(_) => break,
-                                Ok(m) => buf.extend_from_slice(&chunk[..m]),
-                            }
-                        }
-                        if let Ok(text) = std::str::from_utf8(&buf) {
-                            let snap = parse_arke_state_reply_json(text.trim(), arke_hwnd.0 as usize);
-                            if snap.valid {
-                                return snap;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // 2. 回退 WM_COPYDATA
-        if let Some(reply_bytes) = exchange_copydata_with_message_window(
-            arke_hwnd,
-            ARKE_COPYDATA_TAG,
-            req_json.as_bytes(),
-            ARKE_COPYDATA_TIMEOUT_MS,
-            ARKE_MAX_REPLY_BYTES,
-        ) && let Ok(text) = std::str::from_utf8(&reply_bytes)
-        {
-            return parse_arke_state_reply_json(text, arke_hwnd.0 as usize);
-        }
-        ArkeStateSnapshot::default()
-    }
-
-    #[inline]
-    fn buf_slice_fallback(s: &mut [u8]) -> &mut [u8] {
-        s
-    }
-
-    /// 经 XYplorer WM_COPYDATA 发送 UTF-16LE 脚本并获取回包字节。
-    pub fn query_xyplorer_copydata(
-        xy_hwnd: HWND,
-        script: &str,
-        max_bytes: usize,
-    ) -> Option<Vec<u8>> {
-        let wide: Vec<u16> = script.encode_utf16().collect();
-        let bytes = unsafe {
-            std::slice::from_raw_parts(wide.as_ptr().cast::<u8>(), wide.len() * 2)
-        };
-        exchange_copydata_with_message_window(
-            xy_hwnd,
-            XYPLORER_COPYDATA_TAG,
-            bytes,
-            XYPLORER_COPYDATA_TIMEOUT_MS,
-            max_bytes.min(XYPLORER_MAX_REPLY_BYTES),
-        )
-    }
-
-    struct ReplyCtx {
-        expected_tag: usize,
-        max_bytes: usize,
-        data: Vec<u8>,
-        received: bool,
-    }
-
-    unsafe extern "system" fn copydata_reply_wnd_proc(
-        hwnd: HWND,
-        msg: u32,
-        _wparam: WPARAM,
-        lparam: LPARAM,
-    ) -> LRESULT {
-        if msg == WM_COPYDATA {
-            let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut ReplyCtx;
-            if !ptr.is_null() {
-                let ctx = unsafe { &mut *ptr };
-                let cds = unsafe { &*(lparam.0 as *const COPYDATASTRUCT) };
-                if !ctx.received
-                    && cds.dwData == ctx.expected_tag
-                    && !cds.lpData.is_null()
-                    && cds.cbData > 0
-                    && (cds.cbData as usize) <= ctx.max_bytes
-                {
-                    let slice = unsafe {
-                        std::slice::from_raw_parts(
-                            cds.lpData.cast::<u8>(),
-                            cds.cbData as usize,
-                        )
-                    };
-                    ctx.data = slice.to_vec();
-                    ctx.received = true;
-                    return LRESULT(1);
-                }
-            }
-            return LRESULT(0);
-        }
-        unsafe { DefWindowProcW(hwnd, msg, _wparam, lparam) }
-    }
-
-    /// 创建临时 `HWND_MESSAGE` 窗、放行 UIPI `WM_COPYDATA` 并同步交换一次 `WM_COPYDATA`。
-    pub fn exchange_copydata_with_message_window(
-        target_hwnd: HWND,
-        tag: usize,
-        payload_bytes: &[u8],
-        timeout_ms: u32,
-        max_reply_bytes: usize,
-    ) -> Option<Vec<u8>> {
-        if target_hwnd.0.is_null() || !unsafe { IsWindow(Some(target_hwnd)).as_bool() } {
-            return None;
-        }
-        let cls_name = to_wide_nul("Tools3000_CopyDataReplyWnd_M2");
-        let hinst = unsafe { GetModuleHandleW(PCWSTR::null()) }
-            .map(|m| windows::Win32::Foundation::HINSTANCE(m.0))
-            .unwrap_or_default();
-        let wc = WNDCLASSEXW {
-            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-            lpfnWndProc: Some(copydata_reply_wnd_proc),
-            hInstance: hinst,
-            lpszClassName: PCWSTR(cls_name.as_ptr()),
-            ..Default::default()
-        };
-        let _ = unsafe { RegisterClassExW(&wc) };
-
-        let Ok(reply_hwnd) = (unsafe {
-            CreateWindowExW(
-                WINDOW_EX_STYLE(0),
-                PCWSTR(cls_name.as_ptr()),
-                PCWSTR::null(),
-                WINDOW_STYLE(0),
-                0,
-                0,
-                0,
-                0,
-                Some(HWND_MESSAGE),
-                None,
-                Some(hinst),
-                None,
-            )
-        }) else {
-            return None;
-        };
-
-        let _ = unsafe {
-            windows::Win32::UI::WindowsAndMessaging::ChangeWindowMessageFilterEx(
-                reply_hwnd,
-                WM_COPYDATA,
-                MSGFLT_ALLOW,
-                None,
-            )
-        };
-
-        let mut ctx = ReplyCtx {
-            expected_tag: tag,
-            max_bytes: max_reply_bytes,
-            data: Vec::new(),
-            received: false,
-        };
-        unsafe {
-            SetWindowLongPtrW(reply_hwnd, GWLP_USERDATA, &mut ctx as *mut _ as isize);
-        }
-
-        let cds = COPYDATASTRUCT {
-            dwData: tag,
-            cbData: payload_bytes.len() as u32,
-            lpData: payload_bytes.as_ptr() as *mut c_void,
-        };
-        let mut ignored = 0usize;
-        let _ = unsafe {
-            SendMessageTimeoutW(
-                target_hwnd,
-                WM_COPYDATA,
-                WPARAM(reply_hwnd.0 as usize),
-                LPARAM(&cds as *const _ as isize),
-                SMTO_ABORTIFHUNG | SMTO_NORMAL,
-                timeout_ms,
-                Some(&mut ignored),
-            )
-        };
-        unsafe {
-            SetWindowLongPtrW(reply_hwnd, GWLP_USERDATA, 0);
-            let _ = DestroyWindow(reply_hwnd);
-        }
-        if ctx.received { Some(ctx.data) } else { None }
-    }
-
-    /// 获取已注册的本地 `HWND_MESSAGE` 回调句柄以供 XYplorer 脚本格式化。
-    pub fn exchange_xyplorer_script_with_placeholder<F>(
-        target_hwnd: HWND,
-        build_script: F,
-    ) -> Option<Vec<u8>>
-    where
-        F: FnOnce(usize) -> String,
-    {
-        if target_hwnd.0.is_null() || !unsafe { IsWindow(Some(target_hwnd)).as_bool() } {
-            return None;
-        }
-        let cls_name = to_wide_nul("Tools3000_CopyDataReplyWnd_M2");
-        let hinst = unsafe { GetModuleHandleW(PCWSTR::null()) }
-            .map(|m| windows::Win32::Foundation::HINSTANCE(m.0))
-            .unwrap_or_default();
-        let wc = WNDCLASSEXW {
-            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-            lpfnWndProc: Some(copydata_reply_wnd_proc),
-            hInstance: hinst,
-            lpszClassName: PCWSTR(cls_name.as_ptr()),
-            ..Default::default()
-        };
-        let _ = unsafe { RegisterClassExW(&wc) };
-
-        let Ok(reply_hwnd) = (unsafe {
-            CreateWindowExW(
-                WINDOW_EX_STYLE(0),
-                PCWSTR(cls_name.as_ptr()),
-                PCWSTR::null(),
-                WINDOW_STYLE(0),
-                0,
-                0,
-                0,
-                0,
-                Some(HWND_MESSAGE),
-                None,
-                Some(hinst),
-                None,
-            )
-        }) else {
-            return None;
-        };
-
-        let _ = unsafe {
-            windows::Win32::UI::WindowsAndMessaging::ChangeWindowMessageFilterEx(
-                reply_hwnd,
-                WM_COPYDATA,
-                MSGFLT_ALLOW,
-                None,
-            )
-        };
-
-        let mut ctx = ReplyCtx {
-            expected_tag: XYPLORER_COPYDATA_TAG,
-            max_bytes: XYPLORER_MAX_REPLY_BYTES,
-            data: Vec::new(),
-            received: false,
-        };
-        unsafe {
-            SetWindowLongPtrW(reply_hwnd, GWLP_USERDATA, &mut ctx as *mut _ as isize);
-        }
-
-        let script = build_script(reply_hwnd.0 as usize);
-        let wide: Vec<u16> = script.encode_utf16().collect();
-        let cds = COPYDATASTRUCT {
-            dwData: XYPLORER_COPYDATA_TAG,
-            cbData: (wide.len() * 2) as u32,
-            lpData: wide.as_ptr() as *mut c_void,
-        };
-        let mut ignored = 0usize;
-        let _ = unsafe {
-            SendMessageTimeoutW(
-                target_hwnd,
-                WM_COPYDATA,
-                WPARAM(reply_hwnd.0 as usize),
-                LPARAM(&cds as *const _ as isize),
-                SMTO_ABORTIFHUNG | SMTO_NORMAL,
-                XYPLORER_COPYDATA_TIMEOUT_MS,
-                Some(&mut ignored),
-            )
-        };
-        unsafe {
-            SetWindowLongPtrW(reply_hwnd, GWLP_USERDATA, 0);
-            let _ = DestroyWindow(reply_hwnd);
-        }
-        if ctx.received { Some(ctx.data) } else { None }
-    }
-
-    /// 运行 `dopusrt.exe /info <xml>,<cmd>` 并读取 XML 输出（带超时安全清理）。
-    pub fn run_dopusrt_info_xml(
-        dopus_hwnd: HWND,
-        cmd_suffix: &str,
-        prober: &dyn SafePathProber,
-    ) -> String {
-        let mut pid = 0u32;
-        unsafe {
-            GetWindowThreadProcessId(dopus_hwnd, Some(&mut pid));
-        }
-        if pid == 0 {
-            return String::new();
-        }
-        let Ok(proc_h) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) })
-        else {
-            return String::new();
-        };
-        let mut buf = [0u16; 520];
-        let mut len = buf.len() as u32;
-        let ok = unsafe {
-            QueryFullProcessImageNameW(
-                proc_h,
-                windows::Win32::System::Threading::PROCESS_NAME_FORMAT(0),
-                PWSTR(buf.as_mut_ptr()),
-                &mut len,
-            )
-        };
-        unsafe {
-            let _ = CloseHandle(proc_h);
-        }
-        if ok.is_err() || len == 0 {
-            return String::new();
-        }
-        let exe = PathBuf::from(String::from_utf16_lossy(&buf[..len as usize]));
-        let Some(dir) = exe.parent() else {
-            return String::new();
-        };
-        let dopusrt = dir.join("dopusrt.exe");
-        let dopusrt_str = dopusrt.to_string_lossy().into_owned();
-        if !prober.probe(&dopusrt_str, false).is_ok() {
-            return String::new();
-        }
-
-        let tmp_path = std::env::temp_dir().join(format!(
-            "t3k_dopus_{}_{}.xml",
-            std::process::id(),
-            monotonic_ms()
-        ));
-        let arg = format!("{},{}", tmp_path.to_string_lossy(), cmd_suffix);
-        let Ok(mut child) = Command::new(&dopusrt)
-            .arg("/info")
-            .arg(&arg)
-            .creation_flags(CREATE_NO_WINDOW_FLAG)
-            .spawn()
-        else {
-            return String::new();
-        };
-
-        let deadline = std::time::Instant::now()
-            + std::time::Duration::from_millis(u64::from(DOPUS_QUERY_TIMEOUT_MS));
+    /// 查找 Win11 资源管理器顶层窗口下当前可见的活动 `ShellTabWindowClass` 标签句柄。
+    pub fn find_active_shell_tab_hwnd(explorer_top: HWND) -> Option<HWND> {
+        let cls = to_wide_nul("ShellTabWindowClass");
+        let mut first = None;
+        let mut prev = HWND::default();
         loop {
-            match child.try_wait() {
-                Ok(Some(_)) => break,
-                Ok(None) => {
-                    if std::time::Instant::now() >= deadline {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        let _ = std::fs::remove_file(&tmp_path);
-                        return String::new();
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(10));
-                }
-                Err(_) => break,
+            let Ok(tab) = (unsafe {
+                FindWindowExW(
+                    Some(explorer_top),
+                    if prev.0.is_null() { None } else { Some(prev) },
+                    PCWSTR(cls.as_ptr()),
+                    PCWSTR::null(),
+                )
+            }) else {
+                break;
+            };
+            if tab.0.is_null() {
+                break;
             }
+            if first.is_none() {
+                first = Some(tab);
+            }
+            if unsafe { IsWindowVisible(tab).as_bool() } {
+                return Some(tab);
+            }
+            prev = tab;
         }
-        let bytes = std::fs::read(&tmp_path).unwrap_or_default();
-        let _ = std::fs::remove_file(&tmp_path);
-        decode_dopus_xml_bytes(&bytes)
+        first
     }
 }
 
@@ -1398,7 +746,9 @@ mod win32_recent {
         RRF_RT_REG_DWORD, RegCloseKey, RegGetValueW, RegOpenKeyExW, RegQueryValueExW,
     };
     use windows::Win32::UI::Shell::Common::ITEMIDLIST;
-    use windows::Win32::UI::Shell::{CSIDL_RECENT, GPFIDL_DEFAULT, SHGetFolderPathW, SHGetPathFromIDListEx, SHGFP_TYPE_CURRENT};
+    use windows::Win32::UI::Shell::{
+        CSIDL_RECENT, GPFIDL_DEFAULT, SHGetFolderPathW, SHGetPathFromIDListEx, SHGFP_TYPE_CURRENT,
+    };
     use windows::core::PCWSTR;
 
     use super::win32_shared::to_wide_nul;
@@ -1689,25 +1039,26 @@ mod win32_impl {
     use std::ffi::c_void;
     use windows::Win32::Foundation::{HWND, LPARAM};
     use windows::Win32::System::Com::{
-        CLSCTX_ALL, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
-        CoCreateInstance, CoInitializeEx, CoUninitialize, IServiceProvider,
+        CLSCTX_ALL, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance,
+        CoInitializeEx, CoUninitialize, IServiceProvider,
     };
     use windows::Win32::System::Variant::VARIANT;
-    use windows::Win32::UI::Accessibility::{
-        CUIAutomation, IUIAutomation, TreeScope_Descendants, UIA_ControlTypePropertyId,
-        UIA_EditControlTypeId,
-    };
     use windows::Win32::UI::Shell::{
         IShellBrowser, IShellWindows, IWebBrowserApp, SID_STopLevelBrowser, ShellWindows,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        EnumChildWindows, EnumWindows, FindWindowExW, IsWindow, IsWindowVisible,
+        EnumChildWindows, EnumWindows, IsWindow, IsWindowVisible,
     };
-    use windows::core::{BOOL, Interface, PCWSTR};
+    use windows::core::{BOOL, Interface};
 
+    use super::modern::win32_modern::{
+        extract_dopus_fallback_folder_win32, extract_folder_via_extended_uia,
+        query_one_commander_folder_win32, query_rustyfiles_folder_win32,
+    };
     use super::win32_shared::{
-        get_class_name, get_process_name_from_window, is_directory_valid_safe, query_arke_window_state,
-        query_xyplorer_copydata, read_window_text_bounded, run_dopusrt_info_xml, to_wide_nul,
+        exchange_xyplorer_script_with_placeholder, find_active_shell_tab_hwnd, get_class_name,
+        get_process_name_from_window, is_directory_valid_safe, query_arke_window_state,
+        read_window_text_bounded, run_dopusrt_info_xml,
     };
 
     struct ScopedStaCom(bool);
@@ -1747,35 +1098,6 @@ mod win32_impl {
     pub(super) fn detect_file_manager_kind_win32(raw_hwnd: usize) -> FileManagerKind {
         let hwnd = HWND(raw_hwnd as *mut c_void);
         to_dialog_file_manager_kind(detect_core_file_manager_kind_win32(hwnd))
-    }
-
-    fn find_active_shell_tab_hwnd(explorer_top: HWND) -> Option<HWND> {
-        let cls = to_wide_nul("ShellTabWindowClass");
-        let mut first = None;
-        let mut prev = HWND::default();
-        loop {
-            let Ok(tab) = (unsafe {
-                FindWindowExW(
-                    Some(explorer_top),
-                    if prev.0.is_null() { None } else { Some(prev) },
-                    PCWSTR(cls.as_ptr()),
-                    PCWSTR::null(),
-                )
-            }) else {
-                break;
-            };
-            if tab.0.is_null() {
-                break;
-            }
-            if first.is_none() {
-                first = Some(tab);
-            }
-            if unsafe { IsWindowVisible(tab).as_bool() } {
-                return Some(tab);
-            }
-            prev = tab;
-        }
-        first
     }
 
     fn extract_win32_third_party_folder(
@@ -1855,54 +1177,6 @@ mod win32_impl {
         String::new()
     }
 
-    fn extract_modern_manager_folder_via_uia(
-        top_hwnd: HWND,
-        kind: FileManagerKind,
-        prober: &dyn SafePathProber,
-    ) -> String {
-        let title = read_window_text_bounded(top_hwnd, 520);
-        let from_title = extract_directory_from_file_manager_text(kind, &title);
-        if !from_title.is_empty() && is_directory_valid_safe(&from_title, prober) {
-            return from_title;
-        }
-        let Ok(uia) = (unsafe { CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER) })
-        else {
-            return String::new();
-        };
-        let Ok(root) = (unsafe { uia.ElementFromHandle(top_hwnd) }) else {
-            return String::new();
-        };
-        let edit_var = VARIANT::from(UIA_EditControlTypeId.0);
-        let Ok(cond) = (unsafe { uia.CreatePropertyCondition(UIA_ControlTypePropertyId, &edit_var) })
-        else {
-            return String::new();
-        };
-        let Ok(edits) = (unsafe { root.FindAll(TreeScope_Descendants, &cond) }) else {
-            return String::new();
-        };
-        let count = unsafe { edits.Length() }.unwrap_or(0).min(16);
-        for i in 0..count {
-            let Ok(el) = (unsafe { edits.GetElement(i) }) else {
-                continue;
-            };
-            if let Ok(vp) = (unsafe {
-                el.GetCurrentPatternAs::<windows::Win32::UI::Accessibility::IUIAutomationValuePattern>(
-                    windows::Win32::UI::Accessibility::UIA_ValuePatternId,
-                )
-            }) && let Ok(val) = (unsafe { vp.CurrentValue() })
-            {
-                let dir = extract_directory_from_file_manager_text(
-                    kind,
-                    &String::from_utf16_lossy(&val),
-                );
-                if !dir.is_empty() && is_directory_valid_safe(&dir, prober) {
-                    return dir;
-                }
-            }
-        }
-        String::new()
-    }
-
     fn resolve_single_manager_folder(
         top_hwnd: HWND,
         core_kind: CoreFileManagerKind,
@@ -1911,6 +1185,7 @@ mod win32_impl {
         let mut results = Vec::new();
         let kind = to_dialog_file_manager_kind(core_kind);
         let raw_hwnd = top_hwnd.0 as usize;
+        let strategy = FileManagerAdapterRegistry::probe_strategy_of(core_kind);
 
         match core_kind {
             CoreFileManagerKind::Arke => {
@@ -1929,37 +1204,40 @@ mod win32_impl {
                 }
             }
             CoreFileManagerKind::DirectoryOpus => {
-                let win32_dir = extract_win32_third_party_folder(top_hwnd, kind, prober);
-                if !win32_dir.is_empty() {
-                    results.push((raw_hwnd, kind, win32_dir));
-                } else {
-                    let xml = run_dopusrt_info_xml(top_hwnd, "paths", prober);
-                    let snap = parse_dopus_paths_xml(&xml, raw_hwnd);
-                    if snap.valid {
-                        if !snap.active_folder.is_empty()
-                            && is_directory_valid_safe(&snap.active_folder, prober)
-                        {
-                            results.push((raw_hwnd, kind, snap.active_folder));
-                        }
-                        for dir in snap.all_open_folders {
-                            if is_directory_valid_safe(&dir, prober) {
-                                results.push((0, kind, dir));
-                            }
+                // 严格对齐 main：dopusrt 官方通道优先；目标 Lister 命中虚拟路径时绝不串取他窗
+                let xml = run_dopusrt_info_xml(top_hwnd, "paths", prober);
+                let snap = parse_dopus_paths_xml(&xml, raw_hwnd);
+                if snap.valid && !snap.active_folder.is_empty()
+                    && is_directory_valid_safe(&snap.active_folder, prober)
+                {
+                    results.push((raw_hwnd, kind, snap.active_folder));
+                    for dir in snap.all_open_folders {
+                        if is_directory_valid_safe(&dir, prober) {
+                            results.push((0, kind, dir));
                         }
                     }
+                    return results;
+                }
+                if snap.target_lister_matched_virtual_only {
+                    return results;
+                }
+                // 回退 Win32 聚焦分栏控件 + 标题 + UIA 面包屑组装
+                let fallback_dir = extract_dopus_fallback_folder_win32(top_hwnd, prober);
+                if !fallback_dir.is_empty() {
+                    results.push((raw_hwnd, kind, fallback_dir));
                 }
             }
             CoreFileManagerKind::Xyplorer => {
-                let mut dir = extract_win32_third_party_folder(top_hwnd, kind, prober);
-                if dir.is_empty()
-                    && let Some(bytes) = query_xyplorer_copydata(top_hwnd, "::<curpath>", 4096)
-                    && bytes.len() >= 2
+                // 优先官方 WM_COPYDATA `::$r = "<curpath>"; copydata <replyHwnd>, "$r", 2;`
+                let mut dir = String::new();
+                if let Some(bytes) = exchange_xyplorer_script_with_placeholder(
+                    top_hwnd,
+                    build_xyplorer_active_path_script,
+                ) && bytes.len() >= 2
                 {
                     let units: Vec<u16> = bytes
-                        .as_chunks::<2>()
-                        .0
-                        .iter()
-                        .map(|c| u16::from_le_bytes(*c))
+                        .chunks_exact(2)
+                        .map(|c| u16::from_le_bytes([c[0], c[1]]))
                         .collect();
                     let s = String::from_utf16_lossy(&units)
                         .trim_end_matches('\0')
@@ -1969,24 +1247,46 @@ mod win32_impl {
                         dir = cand;
                     }
                 }
+                if dir.is_empty() {
+                    dir = extract_win32_third_party_folder(top_hwnd, kind, prober);
+                }
                 if !dir.is_empty() {
                     results.push((raw_hwnd, kind, dir));
                 }
             }
-            _ if kind == FileManagerKind::ModernThirdParty
-                || kind == FileManagerKind::OneCommander =>
-            {
-                let dir = extract_modern_manager_folder_via_uia(top_hwnd, kind, prober);
-                if !dir.is_empty() {
-                    results.push((raw_hwnd, kind, dir));
+            _ => match strategy {
+                ProbeStrategy::OneCommanderUia => {
+                    let dir = query_one_commander_folder_win32(top_hwnd, prober);
+                    if !dir.is_empty() {
+                        results.push((raw_hwnd, kind, dir));
+                    }
                 }
-            }
-            _ => {
-                let dir = extract_win32_third_party_folder(top_hwnd, kind, prober);
-                if !dir.is_empty() {
-                    results.push((raw_hwnd, kind, dir));
+                ProbeStrategy::RustyFilesMultiChannel => {
+                    let dir = query_rustyfiles_folder_win32(top_hwnd, prober);
+                    if !dir.is_empty() {
+                        results.push((raw_hwnd, kind, dir));
+                    }
                 }
-            }
+                ProbeStrategy::ModernUiaAndTitle => {
+                    let title = read_window_text_bounded(top_hwnd, 520);
+                    let from_title = extract_directory_from_file_manager_text(kind, &title);
+                    let dir = if !from_title.is_empty() && is_directory_valid_safe(&from_title, prober)
+                    {
+                        from_title
+                    } else {
+                        extract_folder_via_extended_uia(top_hwnd, kind, prober)
+                    };
+                    if !dir.is_empty() {
+                        results.push((raw_hwnd, kind, dir));
+                    }
+                }
+                _ => {
+                    let dir = extract_win32_third_party_folder(top_hwnd, kind, prober);
+                    if !dir.is_empty() {
+                        results.push((raw_hwnd, kind, dir));
+                    }
+                }
+            },
         }
         results
     }
@@ -2077,6 +1377,8 @@ mod win32_impl {
         raw_hwnd: usize,
         prober: &dyn SafePathProber,
     ) -> Option<String> {
+        // 确保在任意非 STA 后台线程调用 COM/UIA 时均完成 STA 初始化（防 CO_E_NOTINITIALIZED）
+        let _sta = ScopedStaCom::new();
         let hwnd = HWND(raw_hwnd as *mut c_void);
         if hwnd.0.is_null() || !unsafe { IsWindow(Some(hwnd)).as_bool() } {
             return None;
@@ -2144,7 +1446,7 @@ mod tests {
     }
 
     #[test]
-    fn arke_and_dopus_parsers_extract_active_folder_and_selection_cleanly() {
+    fn arke_dopus_xyplorer_and_rustyfiles_protocols_parse_and_encode_accurately() {
         let arke_json = r#"{
             "v": 1,
             "ok": true,
@@ -2173,25 +1475,79 @@ mod tests {
             ]
         );
 
-        let dopus_paths_xml = r#"<dopus>
-            <lister hwnd="0x5678" active="1">
-                <path active_tab="1" tab_state="1">D:\Projects\Tools3000</path>
-                <path active_tab="0">C:\Temp</path>
+        // Arke v1 UTF-16LE 管道帧 "api\0<json>\0" + openFolder JSON
+        let open_json = build_arke_open_folder_request_json(
+            r"D:\Work\ArkeRepo",
+            &["Cargo.toml".to_string()],
+            false,
+        );
+        assert!(open_json.contains(r#""cmd":"open""#));
+        assert!(open_json.contains(r#""select":["Cargo.toml"]"#));
+        let frame = encode_arke_pipe_frame_utf16le(&open_json);
+        assert!(frame.starts_with(&[b'a', 0, b'p', 0, b'i', 0, 0, 0]));
+        assert!(frame.ends_with(&[0, 0]));
+        assert!(parse_arke_ok_reply_json(r#"{"v":1,"ok":true}"#));
+
+        // XYplorer 脚本包含引号与回传目标句柄
+        let xy_dir_script = build_xyplorer_active_path_script(123456);
+        assert_eq!(
+            xy_dir_script,
+            "::$r = \"<curpath>\"; copydata 123456, \"$r\", 2;"
+        );
+        let xy_sel_script = build_xyplorer_selected_items_script(123456);
+        assert!(xy_sel_script.contains(r#"$r = "<curitem>";"#));
+
+        // DOpus 13: 兼容 handle/扁平 lister/active_tab="2"/虚拟路径防串台/引号外逗号
+        let dopus_flat_xml = r#"<dopus>
+            <path lister="0x5678" active_lister="1" active_tab="2" type="source" real_path="D:\Projects\RightPane" />
+            <path lister="0x9999" active_tab="1">C:\OtherWindow</path>
+        </dopus>"#;
+        let dopus = parse_dopus_paths_xml(dopus_flat_xml, 0x5678);
+        assert!(dopus.valid);
+        assert!(!dopus.target_lister_matched_virtual_only);
+        assert_eq!(dopus.active_folder, r"D:\Projects\RightPane");
+
+        let dopus_virtual_xml = r#"<dopus>
+            <lister handle="0x5678" active="1">
+                <path active_tab="1">coll://Find Results</path>
+            </lister>
+            <lister handle="0x9999" active="0">
+                <path active_tab="1">C:\Background</path>
             </lister>
         </dopus>"#;
-        let dopus = parse_dopus_paths_xml(dopus_paths_xml, 0x5678);
-        assert!(dopus.valid);
-        assert_eq!(dopus.active_folder, r"D:\Projects\Tools3000");
-        assert_eq!(dopus.all_open_folders.len(), 2);
+        let dopus_virt = parse_dopus_paths_xml(dopus_virtual_xml, 0x5678);
+        assert!(dopus_virt.target_lister_matched_virtual_only);
+        assert!(dopus_virt.active_folder.is_empty());
+
+        let cmd = build_dopusrt_info_command_line(
+            r"C:\Program Files\GPSoftware\Directory Opus\dopusrt.exe",
+            r"C:\Users\John Doe\AppData\Local\Temp\t3k.xml",
+            "paths",
+        );
+        assert!(cmd.ends_with(r#""C:\Users\John Doe\AppData\Local\Temp\t3k.xml",paths"#));
 
         let dopus_sel_xml = r#"<dopus>
-            <lister hwnd="0x5678" active="1">
-                <tab active="1" tab_state="1" path="D:\Projects\Tools3000">
-                    <item name="README.md" />
-                </tab>
-            </lister>
+            <items lister="0x5678" active_tab="2" type="source" dir="D:\Projects\Tools3000">
+                <item name="README.md" />
+            </items>
         </dopus>"#;
         let sels = parse_dopus_listsel_xml(dopus_sel_xml, 0x5678);
         assert_eq!(sels, vec![r"D:\Projects\Tools3000\README.md".to_string()]);
+
+        // RustyFiles 标题与面包屑组装
+        assert_eq!(
+            extract_rustyfiles_dir_from_title("~/Projects/Tools3000 - RustyFiles", Some(r"C:\Users\Dev"))
+                .as_deref(),
+            Some(r"C:\Users\Dev\Projects\Tools3000")
+        );
+        let assembled = assemble_path_from_breadcrumb_tokens(
+            &[
+                "Local Disk (D:)".to_string(),
+                "Work".to_string(),
+                "Tools3000".to_string(),
+            ],
+            |p| matches!(p, r"D:\" | r"D:\Work" | r"D:\Work\Tools3000"),
+        );
+        assert_eq!(assembled.as_deref(), Some(r"D:\Work\Tools3000"));
     }
 }

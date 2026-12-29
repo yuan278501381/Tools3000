@@ -60,12 +60,19 @@ pub struct TranslateHistoryRecord {
 /// 翻译历史持久化回调（依赖倒置）。
 pub type TranslateHistoryRecorder = Arc<dyn Fn(&TranslateHistoryRecord) + Send + Sync>;
 
+/// 翻译设置变更广播回调（供 `t3k-app` 挂载 `domain_sync` / `translate:settingsChanged` 实时同步）。
+pub type TranslateSettingsChangedCallback = Arc<dyn Fn(&Value) + Send + Sync>;
+
+const CFG_TRANSLATE_CAPTURE_PRESENTATION: &str = "/translate/capturePresentation";
+const CFG_TRANSLATE_ZH_CONVERT_PROFILE: &str = "/translate/zhConvertProfile";
+
 /// 翻译与通用大模型领域门面服务（严格按需联网，零后台静默流量）。
 pub struct TranslateService {
     config: Arc<ConfigStore>,
     engine_executor: Mutex<Arc<dyn SingleEngineExecutor>>,
     llm_executor: Mutex<Arc<dyn LlmCompletionExecutor>>,
     history_recorder: Mutex<Option<TranslateHistoryRecorder>>,
+    settings_changed_callback: Mutex<Option<TranslateSettingsChangedCallback>>,
 }
 
 impl TranslateService {
@@ -75,6 +82,7 @@ impl TranslateService {
             engine_executor: Mutex::new(Arc::new(OfflineSingleEngineExecutor)),
             llm_executor: Mutex::new(Arc::new(OfflineLlmExecutor)),
             history_recorder: Mutex::new(None),
+            settings_changed_callback: Mutex::new(None),
         }
     }
 
@@ -84,6 +92,15 @@ impl TranslateService {
             Err(p) => p.into_inner(),
         };
         *g = Some(recorder);
+    }
+
+    /// 注册翻译设置变更广播回调（供宿主层同步划词浮标/三连空格/`domain_sync`）。
+    pub fn set_settings_changed_callback(&self, cb: TranslateSettingsChangedCallback) {
+        let mut g = match self.settings_changed_callback.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        *g = Some(cb);
     }
 
     pub fn set_engine_executor(&self, exec: Arc<dyn SingleEngineExecutor>) {
@@ -182,6 +199,14 @@ impl TranslateService {
             "tripleSpaceTranslateEnabled": s.triple_space_translate_enabled,
             "vlmOcrEnabled": s.vlm_ocr_enabled,
             "vlmOcrModel": s.vlm_ocr_model,
+            "capturePresentation": self.config.get_or(
+                CFG_TRANSLATE_CAPTURE_PRESENTATION,
+                "ephemeral".to_string(),
+            ),
+            "zhConvertProfile": self.config.get_or(
+                CFG_TRANSLATE_ZH_CONVERT_PROFILE,
+                "standard".to_string(),
+            ),
         })
     }
 
@@ -275,7 +300,35 @@ impl TranslateService {
             }
         }
         self.save_settings(&next)?;
-        Ok(self.get_ui_settings_json())
+        if let Some(obj) = params.as_object() {
+            if let Some(v) = obj.get("capturePresentation").and_then(Value::as_str) {
+                let normalized = v.trim();
+                if matches!(normalized, "ephemeral" | "workbench" | "pin") {
+                    self.config.set_value(
+                        CFG_TRANSLATE_CAPTURE_PRESENTATION,
+                        Value::String(normalized.to_string()),
+                    )?;
+                }
+            }
+            if let Some(v) = obj.get("zhConvertProfile").and_then(Value::as_str) {
+                let normalized = v.trim();
+                if !normalized.is_empty() {
+                    self.config.set_value(
+                        CFG_TRANSLATE_ZH_CONVERT_PROFILE,
+                        Value::String(normalized.to_string()),
+                    )?;
+                }
+            }
+        }
+        let serialized = self.get_ui_settings_json();
+        let cb_opt = match self.settings_changed_callback.lock() {
+            Ok(g) => g.clone(),
+            Err(p) => p.into_inner().clone(),
+        };
+        if let Some(cb) = cb_opt {
+            cb(&serialized);
+        }
+        Ok(serialized)
     }
 }
 

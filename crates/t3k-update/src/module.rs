@@ -36,6 +36,8 @@ use crate::telemetry::{
 pub struct UpdateStateSnapshot {
     pub status: String,
     pub has_update: bool,
+    #[serde(default)]
+    pub ready_to_install: bool,
     pub is_portable: bool,
     pub current_version: String,
     pub latest_version: String,
@@ -51,11 +53,31 @@ pub struct UpdateStateSnapshot {
     pub rollout_halted: bool,
 }
 
+impl UpdateStateSnapshot {
+    /// 归一化更新完成状态：统一映射旧 `"downloaded"` 到 `"readyToInstall"` 并同步 `ready_to_install` 布尔标志，
+    /// 1:1 满足 GPUI `about.rs` / `tray_view.rs` 安装就绪契约。
+    pub fn normalize_status(&mut self) {
+        if self.status.eq_ignore_ascii_case("downloaded")
+            || self.status.eq_ignore_ascii_case("readyToInstall")
+            || self.ready_to_install
+        {
+            self.status = "readyToInstall".to_string();
+            self.ready_to_install = true;
+            if self.progress < 100 {
+                self.progress = 100;
+            }
+        } else {
+            self.ready_to_install = false;
+        }
+    }
+}
+
 impl Default for UpdateStateSnapshot {
     fn default() -> Self {
         Self {
             status: "idle".to_string(),
             has_update: false,
+            ready_to_install: false,
             is_portable: false,
             current_version: CURRENT_APP_VERSION.to_string(),
             latest_version: String::new(),
@@ -72,6 +94,19 @@ impl Default for UpdateStateSnapshot {
         }
     }
 }
+
+/// 隐私观测预览所需的真实硬件与模块运行态快照（支持由宿主层 `t3k-app` 依赖倒置注入）。
+#[derive(Debug, Clone)]
+pub struct PrivacyPingRuntimeSnapshot {
+    pub os_class: String,
+    pub os_primary_lang: String,
+    pub env_snap: EnvInsightSnapshot,
+    pub mod_snap: ModInsightSnapshot,
+}
+
+/// 隐私观测预览快照提供器回调（DIP）。
+pub type PrivacyPingSnapshotProvider =
+    Arc<dyn Fn(&ConfigStore) -> PrivacyPingRuntimeSnapshot + Send + Sync>;
 
 /// 更新检查执行器注入抽象（DIP，支持真实 WinHTTP 与离线测试桩）。
 pub trait UpdateCheckProvider: Send + Sync {
@@ -131,6 +166,7 @@ pub struct UpdateService {
     config: Arc<ConfigStore>,
     state: Mutex<UpdateStateSnapshot>,
     checker: Mutex<Arc<dyn UpdateCheckProvider>>,
+    snapshot_provider: Mutex<Option<PrivacyPingSnapshotProvider>>,
 }
 
 impl UpdateService {
@@ -139,6 +175,7 @@ impl UpdateService {
             config,
             state: Mutex::new(UpdateStateSnapshot::default()),
             checker: Mutex::new(Arc::new(NoopUpdateCheckProvider)),
+            snapshot_provider: Mutex::new(None),
         }
     }
 
@@ -150,14 +187,26 @@ impl UpdateService {
         *guard = provider;
     }
 
-    pub fn state_snapshot(&self) -> UpdateStateSnapshot {
-        match self.state.lock() {
-            Ok(g) => g.clone(),
-            Err(p) => p.into_inner().clone(),
-        }
+    /// 注入真实硬件环境与启用模块快照提供器（供 `t3k-app` 对接真实探测，替换默认本地采集）。
+    pub fn set_privacy_ping_snapshot_provider(&self, provider: PrivacyPingSnapshotProvider) {
+        let mut guard = match self.snapshot_provider.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        *guard = Some(provider);
     }
 
-    pub fn set_state(&self, next: UpdateStateSnapshot) {
+    pub fn state_snapshot(&self) -> UpdateStateSnapshot {
+        let mut snap = match self.state.lock() {
+            Ok(g) => g.clone(),
+            Err(p) => p.into_inner().clone(),
+        };
+        snap.normalize_status();
+        snap
+    }
+
+    pub fn set_state(&self, mut next: UpdateStateSnapshot) {
+        next.normalize_status();
         let mut guard = match self.state.lock() {
             Ok(g) => g,
             Err(p) => p.into_inner(),
@@ -171,7 +220,8 @@ impl UpdateService {
             Ok(g) => Arc::clone(&g),
             Err(p) => Arc::clone(&p.into_inner()),
         };
-        let next = provider.check(force, &current);
+        let mut next = provider.check(force, &current);
+        next.normalize_status();
         self.set_state(next.clone());
         next
     }
@@ -245,17 +295,14 @@ impl UpdateService {
         } else {
             "x64"
         };
-        let env_snap = EnvInsightSnapshot {
-            disk_topology: "ssd".to_string(),
-            monitor_bucket: "1".to_string(),
-            dpi_bucket: "100".to_string(),
-            ram_bucket: "16".to_string(),
-            theme: self
-                .config
-                .get_or("/general/theme", "system".to_string()),
-            elevated: false,
+        let provider_opt = match self.snapshot_provider.lock() {
+            Ok(g) => g.clone(),
+            Err(p) => p.into_inner().clone(),
         };
-        let mod_snap = ModInsightSnapshot::default();
+        let runtime_snap = match provider_opt {
+            Some(provider) => provider(&self.config),
+            None => collect_default_runtime_privacy_snapshot(&self.config),
+        };
         let ui_lang = self
             .config
             .get_or("/general/language", "zh-CN".to_string());
@@ -269,16 +316,221 @@ impl UpdateService {
             &PrivacyPingPreviewContext {
                 now_unix,
                 arch,
-                os_class: "w11",
+                os_class: &runtime_snap.os_class,
                 ui_lang: &ui_lang,
-                os_primary_lang: "zh-CN",
+                os_primary_lang: &runtime_snap.os_primary_lang,
                 pkg_channel,
-                env_snap: &env_snap,
-                mod_snap: &mod_snap,
+                env_snap: &runtime_snap.env_snap,
+                mod_snap: &runtime_snap.mod_snap,
             },
         );
         serde_json::to_value(preview).unwrap_or_else(|_| json!({}))
     }
+}
+
+fn collect_default_runtime_privacy_snapshot(config: &ConfigStore) -> PrivacyPingRuntimeSnapshot {
+    let mut os_class = "w11".to_string();
+    let mut os_primary_lang = "zh-CN".to_string();
+    let mut ram_bucket = "16".to_string();
+    let mut monitor_bucket = "1".to_string();
+    let mut dpi_bucket = "100".to_string();
+    let disk_topology = if t3k_system::is_system_drive_rotational() {
+        "hdd".to_string()
+    } else {
+        "ssd".to_string()
+    };
+
+    #[cfg(windows)]
+    {
+        use windows::Win32::Globalization::GetUserDefaultLocaleName;
+
+        let mut loc_buf = [0u16; 85];
+        let loc_len = unsafe { GetUserDefaultLocaleName(&mut loc_buf) };
+        if loc_len > 1 {
+            let s = String::from_utf16_lossy(&loc_buf[..(loc_len as usize - 1)]);
+            if !s.trim().is_empty() {
+                os_primary_lang = s;
+            }
+        }
+
+        #[repr(C)]
+        struct MemoryStatusEx {
+            dw_length: u32,
+            dw_memory_load: u32,
+            ull_total_phys: u64,
+            ull_avail_phys: u64,
+            ull_total_page_file: u64,
+            ull_avail_page_file: u64,
+            ull_total_virtual: u64,
+            ull_avail_virtual: u64,
+            ull_avail_extended_virtual: u64,
+        }
+        #[repr(C)]
+        struct RtlOsVersionInfoW {
+            dw_os_version_info_size: u32,
+            dw_major_version: u32,
+            dw_minor_version: u32,
+            dw_build_number: u32,
+            dw_platform_id: u32,
+            sz_csd_version: [u16; 128],
+        }
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GlobalMemoryStatusEx(lp_buffer: *mut MemoryStatusEx) -> i32;
+            fn GetModuleHandleW(lp_module_name: *const u16) -> *mut core::ffi::c_void;
+            fn GetProcAddress(
+                h_module: *mut core::ffi::c_void,
+                lp_proc_name: *const u8,
+            ) -> *mut core::ffi::c_void;
+        }
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn GetSystemMetrics(n_index: i32) -> i32;
+        }
+
+        let mut mem = MemoryStatusEx {
+            dw_length: core::mem::size_of::<MemoryStatusEx>() as u32,
+            dw_memory_load: 0,
+            ull_total_phys: 0,
+            ull_avail_phys: 0,
+            ull_total_page_file: 0,
+            ull_avail_page_file: 0,
+            ull_total_virtual: 0,
+            ull_avail_virtual: 0,
+            ull_avail_extended_virtual: 0,
+        };
+        if unsafe { GlobalMemoryStatusEx(&mut mem) } != 0 && mem.ull_total_phys > 0 {
+            let gb = mem.ull_total_phys / (1024 * 1024 * 1024);
+            ram_bucket = if gb <= 8 {
+                "le8"
+            } else if gb <= 20 {
+                "16"
+            } else if gb <= 40 {
+                "32"
+            } else {
+                "gt32"
+            }
+            .to_string();
+        }
+
+        let monitors = unsafe { GetSystemMetrics(80) }; // SM_CMONITORS = 80
+        monitor_bucket = if monitors >= 3 {
+            "3p"
+        } else if monitors == 2 {
+            "2"
+        } else {
+            "1"
+        }
+        .to_string();
+
+        let user32_w: Vec<u16> = "user32.dll\0".encode_utf16().collect();
+        let h_user32 = unsafe { GetModuleHandleW(user32_w.as_ptr()) };
+        if !h_user32.is_null() {
+            let p = unsafe { GetProcAddress(h_user32, c"GetDpiForSystem".as_ptr() as *const u8) };
+            if !p.is_null() {
+                let get_dpi: unsafe extern "system" fn() -> u32 = unsafe { core::mem::transmute(p) };
+                let dpi = unsafe { get_dpi() };
+                let scale = ((dpi as u64) * 100 + 48) / 96;
+                dpi_bucket = if scale >= 175 {
+                    "175p"
+                } else if scale >= 120 {
+                    "125_150"
+                } else {
+                    "100"
+                }
+                .to_string();
+            }
+        }
+
+        let ntdll_w: Vec<u16> = "ntdll.dll\0".encode_utf16().collect();
+        let h_ntdll = unsafe { GetModuleHandleW(ntdll_w.as_ptr()) };
+        if !h_ntdll.is_null() {
+            let p = unsafe { GetProcAddress(h_ntdll, c"RtlGetVersion".as_ptr() as *const u8) };
+            if !p.is_null() {
+                let rtl_ver: unsafe extern "system" fn(*mut RtlOsVersionInfoW) -> i32 =
+                    unsafe { core::mem::transmute(p) };
+                let mut vi = RtlOsVersionInfoW {
+                    dw_os_version_info_size: core::mem::size_of::<RtlOsVersionInfoW>() as u32,
+                    dw_major_version: 0,
+                    dw_minor_version: 0,
+                    dw_build_number: 0,
+                    dw_platform_id: 0,
+                    sz_csd_version: [0u16; 128],
+                };
+                if unsafe { rtl_ver(&mut vi) } == 0 {
+                    os_class = if vi.dw_major_version >= 10 && vi.dw_build_number >= 22000 {
+                        "w11".to_string()
+                    } else {
+                        "w10".to_string()
+                    };
+                }
+            }
+        }
+    }
+
+    let mut enabled_codes = Vec::new();
+    let module_checks: &[(&str, &str, bool)] = &[
+        ("/gesture/enabled", "gesture", true),
+        ("/search/enabled", "search", true),
+        ("/clipboard/enabled", "clipboard", true),
+        ("/capture/enabled", "capture", true),
+        ("/ocr/enabled", "ocr", true),
+        ("/translate/enabled", "translate", true),
+        ("/dialog/enabled", "dialog", true),
+        ("/quickLook/enabled", "quicklook", true),
+        ("/keyboardRemapper/enabled", "kbd_remap", false),
+        ("/mouseRemapper/enabled", "mouse_remap", false),
+        ("/textExpander/enabled", "text_expander", false),
+        ("/spotlight/enabled", "spotlight", false),
+        ("/keycast/enabled", "keycast", false),
+    ];
+    for &(ptr, code, def_on) in module_checks {
+        if config.get_or(ptr, def_on) {
+            enabled_codes.push(code.to_string());
+        }
+    }
+
+    let ocr_backend = config.get_or("/ocr/engineBackend", "none".to_string());
+    let index_scale = if config.get_or("/search/enabled", true) {
+        "lt500k".to_string()
+    } else {
+        "off".to_string()
+    };
+
+    PrivacyPingRuntimeSnapshot {
+        os_class,
+        os_primary_lang,
+        env_snap: EnvInsightSnapshot {
+            disk_topology,
+            monitor_bucket,
+            dpi_bucket,
+            ram_bucket,
+            theme: config.get_or("/general/theme", "system".to_string()),
+            elevated: false,
+        },
+        mod_snap: ModInsightSnapshot {
+            enabled_module_codes: enabled_codes,
+            ocr_backend,
+            index_scale,
+            ..ModInsightSnapshot::default()
+        },
+    }
+}
+
+fn format_star_prompt_flat_json(decision: &StarPromptDecision) -> Value {
+    json!({
+        "success": true,
+        "shouldShowBanner": decision.should_show_banner,
+        "eligibleByUsage": decision.eligible_by_usage,
+        "installedDays": decision.installed_days,
+        "activeDays": decision.active_days,
+        "coreActionCount": decision.core_action_count,
+        "canSnoozeAgain": decision.can_snooze_again,
+        "state": decision.normalized_state,
+        "suppressionReason": decision.suppression_reason,
+        "repoUrl": STAR_PROMPT_GITHUB_REPO_URL,
+        "decision": decision,
+    })
 }
 
 fn unix_now() -> i64 {
@@ -390,10 +642,7 @@ impl FeatureModule for UpdateFeatureModule {
                 .and_then(Value::as_i64)
                 .unwrap_or_else(unix_now);
             let decision = svc.evaluate_star_prompt(now);
-            Ok(json!({
-                "decision": decision,
-                "repoUrl": STAR_PROMPT_GITHUB_REPO_URL,
-            }))
+            Ok(format_star_prompt_flat_json(&decision))
         })?;
 
         let svc = Arc::clone(&self.service);
@@ -411,11 +660,7 @@ impl FeatureModule for UpdateFeatureModule {
             let decision = svc
                 .respond_star_prompt(action, now)
                 .map_err(|e| RpcError::new("INVALID_ACTION", e))?;
-            Ok(json!({
-                "success": true,
-                "decision": decision,
-                "repoUrl": STAR_PROMPT_GITHUB_REPO_URL,
-            }))
+            Ok(format_star_prompt_flat_json(&decision))
         })?;
 
         let svc = Arc::clone(&self.service);
