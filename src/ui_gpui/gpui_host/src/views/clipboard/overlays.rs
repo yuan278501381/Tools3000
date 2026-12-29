@@ -2,20 +2,20 @@
 // views/clipboard/overlays.rs — 剪贴板全部浮层与弹窗层
 //
 // 组成：
-//   1. 右键上下文菜单（含 #464 图标分化：`file-pen-line` 编辑备注 / `pencil` 重新标注 + 置顶四元调序）；
-//   2. 分组选择器弹窗（严格遵守 Rule 5：外层绝对定位外壳与内层 `.overflow_y_scrollbar()` 物理分层）；
-//   3. 备注编辑弹窗（严格走 `ui_primitives::t3k_input`，标题图标 `"file-pen-line"`）；
-//   4. 5 秒即时撤销条（回收站软删撤销 + Ctrl+Z）；
-//   5. 瞬态微晶 Toast 与悬浮 Tooltip；
-//   6. 8 向无边框缩放边缘热区（N/S/W/E/NW/NE/SW/SE）。
+//   1. 右键上下文菜单（含 #464 图标分化：`file-pen-line` 编辑备注 / `pencil` 重新标注 + 置顶四元调序；
+//      白名单 #4 无分组入口；支持单次右键跨卡片瞬切菜单与滚轮透传收起）；
+//   2. 备注编辑弹窗（严格走 `ui_primitives::t3k_input`，标题图标 `"file-pen-line"`）；
+//   3. 5 秒即时撤销条（回收站软删撤销 + Ctrl+Z）；
+//   4. 瞬态微晶 Toast 与悬浮 Tooltip；
+//   5. 8 向无边框缩放边缘热区（N/S/W/E/NW/NE/SW/SE）。
 // ─────────────────────────────────────────────────────────────────────────────
 
-use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, hsla, px, AnyElement, Context, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    MouseDownEvent, ParentElement as _, ScrollDelta, ScrollEvent, SharedString,
+    StatefulInteractiveElement as _, Styled as _,
 };
 
 use crate::assets_icons::lucide_svg;
@@ -41,10 +41,6 @@ pub fn render_all_overlays(
 
     if view.ctx_menu.open {
         layers.push(render_context_menu(view, pal, cx));
-    }
-
-    if view.group_picker_mode != 0 {
-        layers.push(render_group_picker_modal(view, pal, cx));
     }
 
     if view.editing_note_item_id != 0 {
@@ -133,18 +129,38 @@ fn render_context_menu(
         .inset_0()
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(|this, _, _, cx| {
+            cx.listener(|this, _, win, cx| {
                 this.ctx_menu.open = false;
+                if this.window_focused {
+                    win.focus(&this.focus_handle, cx);
+                }
                 cx.notify();
             }),
         )
         .on_mouse_down(
             MouseButton::Right,
-            cx.listener(|this, _, _, cx| {
-                this.ctx_menu.open = false;
-                cx.notify();
+            cx.listener(|this, ev: &MouseDownEvent, _win, cx| {
+                // 对齐 main:clipboard.slint:2803：右键菜单展开期右键点中另一张卡片单次瞬切新菜单
+                let mx = f32::from(ev.position.x);
+                let my = f32::from(ev.position.y);
+                if let Some(row) = this.hit_test_list_row_at_window_pos(mx, my) {
+                    this.open_context_menu_for_row(row, mx, my, cx);
+                } else {
+                    this.ctx_menu.open = false;
+                    cx.notify();
+                }
             }),
         )
+        .on_scroll(cx.listener(|this, ev: &ScrollEvent, _win, cx| {
+            // 滚轮滚动时自动收起右键菜单并立即透传给列表平滑滚动
+            this.ctx_menu.open = false;
+            let rh = this.row_height_px();
+            let dy = match ev.delta {
+                ScrollDelta::Lines(pt) => pt.y * rh * 1.35,
+                ScrollDelta::Pixels(pt) => f32::from(pt.y),
+            };
+            this.on_list_scroll_delta(dy, cx);
+        }))
         .child(
             // 外层绝对定位外壳严禁与滚动条混用（Rule 5）
             div()
@@ -155,11 +171,12 @@ fn render_context_menu(
                 .w(px(menu_w))
                 .p(spx(5.0))
                 .rounded(px(R_OVERLAY))
-                .bg(pal.bg_surface)
+                .bg(pal.overlay_bg)
                 .border_1()
                 .border_color(pal.border_strong)
                 .occlude()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                 .child(
                     v_flex()
                         .w_full()
@@ -375,20 +392,6 @@ fn render_context_menu(
                                     }),
                                 )
                             })
-                            .child(
-                                ctx_menu_row(
-                                    "ctx-group",
-                                    "folder",
-                                    view.tr("contextMoveToGroup"),
-                                    false,
-                                    false,
-                                    pal,
-                                    row_h,
-                                )
-                                .on_click(cx.listener(|this, _, win, cx| {
-                                    this.execute_context_menu_action("group", win, cx);
-                                })),
-                            )
                             .child(div().w_full().h(px(1.0)).my(px(2.0)).bg(pal.border_subtle))
                             .child(
                                 ctx_menu_row(
@@ -405,125 +408,6 @@ fn render_context_menu(
                                 })),
                             )
                         }),
-                ),
-        )
-        .into_any_element()
-}
-
-/// 分组选择器弹窗（严格遵守 Rule 5：外层绝对定位外壳 -> 内层独立 `.overflow_y_scrollbar()` 容器）
-fn render_group_picker_modal(
-    view: &ClipboardAppView,
-    pal: ClipPalette,
-    cx: &mut Context<ClipboardAppView>,
-) -> AnyElement {
-    let row_h = view.sc(30.0);
-
-    div()
-        .id("clip-group-picker-backdrop")
-        .absolute()
-        .inset_0()
-        .bg(hsla(0.0, 0.0, 0.0, if pal.dark { 0.45 } else { 0.25 }))
-        .flex()
-        .items_center()
-        .justify_center()
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|this, _, _, cx| {
-                this.group_picker_mode = 0;
-                cx.notify();
-            }),
-        )
-        .child(
-            div()
-                .id("clip-group-picker-dialog")
-                .w(px(view.sc(280.0)))
-                .p(spx(12.0))
-                .rounded(px(R_OVERLAY))
-                .bg(pal.bg_surface)
-                .border_1()
-                .border_color(pal.border_strong)
-                .occlude()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(
-                    v_flex()
-                        .w_full()
-                        .gap(spx(8.0))
-                        .child(
-                            h_dir()
-                                .w_full()
-                                .items_center()
-                                .gap(spx(6.0))
-                                .child(
-                                    div()
-                                        .child(lucide_svg("folder", view.sc(15.0)).text_color(pal.accent)),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .text_size(fpx(TYPE_SUBHEAD))
-                                        .font_weight(WEIGHT_STRONG)
-                                        .text_color(pal.text_primary)
-                                        .child(view.tr("contextMoveToGroup")),
-                                )
-                                .child(
-                                    div()
-                                        .id("clip-gp-close")
-                                        .size(px(view.sc(22.0)))
-                                        .rounded(px(R_CONTROL))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .cursor_pointer()
-                                        .text_color(pal.text_muted)
-                                        .hover(move |s| s.bg(pal.card_hover_bg))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.group_picker_mode = 0;
-                                            cx.notify();
-                                        }))
-                                        .child(lucide_svg("x", view.sc(13.0)).text_color(pal.text_muted)),
-                                ),
-                        )
-                        // 内层独立滚动容器（Rule 5 物理分层）
-                        .child(
-                            div()
-                                .w_full()
-                                .max_h(px(view.sc(240.0)))
-                                .overflow_y_scrollbar()
-                                .child(
-                                    v_flex()
-                                        .w_full()
-                                        .gap(px(2.0))
-                                        .child(
-                                            ctx_menu_row(
-                                                "clip-gp-none",
-                                                "x",
-                                                view.tr("groupNone"),
-                                                false,
-                                                false,
-                                                pal,
-                                                row_h,
-                                            )
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.assign_group_picked(String::new(), cx);
-                                            })),
-                                        )
-                                        .children(view.groups.iter().enumerate().map(|(i, g)| {
-                                            let gid = g.id.clone();
-                                            ctx_menu_row(
-                                                format!("clip-gp-item-{i}"),
-                                                "folder",
-                                                format!("{} ({})", g.name, g.count),
-                                                false,
-                                                false,
-                                                pal,
-                                                row_h,
-                                            )
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.assign_group_picked(gid.clone(), cx);
-                                            }))
-                                        })),
-                                ),
-                        ),
                 ),
         )
         .into_any_element()
@@ -547,8 +431,11 @@ fn render_note_editor_modal(
         .justify_center()
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(|this, _, _, cx| {
+            cx.listener(|this, _, win, cx| {
                 this.editing_note_item_id = 0;
+                if this.window_focused {
+                    win.focus(&this.focus_handle, cx);
+                }
                 cx.notify();
             }),
         )
@@ -558,7 +445,7 @@ fn render_note_editor_modal(
                 .w(px(view.sc(360.0)))
                 .p(spx(14.0))
                 .rounded(px(R_OVERLAY))
-                .bg(pal.bg_surface)
+                .bg(pal.overlay_bg)
                 .border_1()
                 .border_color(pal.border_strong)
                 .occlude()
@@ -610,8 +497,11 @@ fn render_note_editor_modal(
                                         .text_size(fpx(TYPE_BODY))
                                         .font_weight(WEIGHT_BODY)
                                         .text_color(pal.text_primary)
-                                        .on_click(cx.listener(|this, _, _, cx| {
+                                        .on_click(cx.listener(|this, _, win, cx| {
                                             this.editing_note_item_id = 0;
+                                            if this.window_focused {
+                                                win.focus(&this.focus_handle, cx);
+                                            }
                                             cx.notify();
                                         }))
                                         .child(view.tr("actionCancelEdit")),
@@ -629,9 +519,9 @@ fn render_note_editor_modal(
                                         .text_size(fpx(TYPE_BODY))
                                         .font_weight(WEIGHT_STRONG)
                                         .text_color(pal.text_on_accent)
-                                        .on_click(cx.listener(|this, _, _, cx| {
+                                        .on_click(cx.listener(|this, _, win, cx| {
                                             let note = this.note_input.read(cx).value().to_string();
-                                            this.submit_editing_note(note, cx);
+                                            this.submit_editing_note(note, win, cx);
                                         }))
                                         .child(view.tr("actionSaveEdit")),
                                 ),
@@ -664,7 +554,7 @@ fn render_undo_toast(
                 .gap(spx(10.0))
                 .items_center()
                 .rounded(px(R_CARD))
-                .bg(pal.bg_surface)
+                .bg(pal.overlay_bg)
                 .border_1()
                 .border_color(pal.accent)
                 .occlude()
@@ -731,7 +621,7 @@ fn render_transient_toast(view: &ClipboardAppView, pal: ClipPalette) -> AnyEleme
                 .px(spx(12.0))
                 .py(spx(5.0))
                 .rounded(px(R_CARD))
-                .bg(pal.bg_surface)
+                .bg(pal.overlay_bg)
                 .border_1()
                 .border_color(pal.border_strong)
                 .text_size(fpx(TYPE_CAPTION))
@@ -759,7 +649,7 @@ fn render_hover_tooltip(
         .px(spx(8.0))
         .py(px(3.0))
         .rounded(px(R_CONTROL))
-        .bg(pal.bg_surface)
+        .bg(pal.overlay_bg)
         .border_1()
         .border_color(pal.border_strong)
         .text_size(fpx(TYPE_CAPTION))

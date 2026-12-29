@@ -19,8 +19,8 @@ use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 use gpui_kit::{
-    px, size, AnyWindowHandle, App, AppContext as _, Bounds, Entity, QuitMode,
-    WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowKind, WindowOptions,
+    px, size, AnyWindowHandle, App, AppContext as _, Bounds, Entity, QuitMode, WindowBounds,
+    WindowDecorations, WindowKind, WindowOptions,
 };
 use serde_json::{json, Value};
 use t3k_clipboard_ui_core::protocol::{
@@ -41,9 +41,10 @@ use crate::host_router::{
 use crate::memory_governor::trim_own_working_set;
 use crate::theme_bridge::{
     apply_gpui_theme, current_effective_accent_id, current_effective_dark_mode,
-    detect_system_dark_mode, has_preferred_cjk_font_installed, normalize_accent_id,
-    read_bundled_font_bytes, register_bundled_font_bytes, set_current_surface_material,
-    sync_window_rem_size, SurfaceMaterial,
+    current_surface_material, desired_gpui_background_appearance, detect_system_dark_mode,
+    has_preferred_cjk_font_installed, normalize_accent_id, read_bundled_font_bytes,
+    register_bundled_font_bytes, set_current_surface_material, sync_window_rem_size,
+    SurfaceMaterial,
 };
 use crate::window_shell::{find_own_window_by_title, GpuiHostDiagnostics};
 
@@ -60,6 +61,7 @@ pub struct ClipboardRoleLaunchConfig {
     pub blobs_dir: PathBuf,
     pub initial_dark: bool,
     pub initial_accent: String,
+    pub initial_material: Option<SurfaceMaterial>,
     pub initial_lang: Option<String>,
 }
 
@@ -169,6 +171,14 @@ pub(crate) fn decode_clipboard_appearance_payload(p: &Value) -> AppearancePayloa
             .and_then(Value::as_str)
         {
             app.accent_color = acc.to_string();
+        }
+    if app.surface_material.is_empty()
+        && let Some(mat) = snap
+            .get("surfaceMaterial")
+            .or_else(|| snap.get("material"))
+            .and_then(Value::as_str)
+        {
+            app.surface_material = mat.to_string();
         }
     if app.language_tag.is_empty()
         && let Some(lang) = snap
@@ -456,7 +466,7 @@ fn build_clipboard_window_options(show: Option<&ShowPayload>) -> WindowOptions {
         is_resizable: true,
         is_minimizable: false,
         window_decorations: Some(WindowDecorations::Client),
-        window_background: WindowBackgroundAppearance::Opaque,
+        window_background: desired_gpui_background_appearance(current_surface_material()),
         window_min_size: Some(size(px(380.0), px(360.0))),
         ..Default::default()
     }
@@ -539,12 +549,11 @@ fn refresh_surface_appearance(
     cx: &mut gpui_kit::Context<ClipboardAppView>,
 ) {
     sync_window_rem_size(window);
-    window.set_background_appearance(WindowBackgroundAppearance::Opaque);
+    v.surface_material = current_surface_material();
     v.high_contrast = tools3000_win32_shell::runtime_capabilities().high_contrast;
     v.recompute_effective_ui_scale();
     apply_gpui_theme(v.dark, &v.accent_id, Some(window), cx);
-    let hwnd = win32_bridge::active_hwnd();
-    win32_bridge::apply_popup_chrome(hwnd, v.dark, 12, v.maximized);
+    v.sync_window_material_chrome(window);
 }
 
 pub(crate) fn ensure_clipboard_window_and_show(
@@ -743,6 +752,8 @@ pub(crate) fn apply_clipboard_host_command(
                 st.cancel_pending_show_on_hide();
                 st.window.take().map(|(h, _)| h)
             };
+            let prev_hwnd = win32_bridge::active_hwnd();
+            win32_bridge::cleanup_clipboard_backdrop_cache(prev_hwnd);
             win32_bridge::set_active_hwnd(0);
             win32_bridge::cleanup_thread_local_sinks();
             if let Some(h) = handle_opt {
@@ -835,6 +846,7 @@ pub(crate) fn sync_clipboard_appearance_from_host(
     lang: Option<&str>,
     cx: &mut App,
 ) {
+    let mat_id = current_surface_material().as_str().to_string();
     let slot = {
         let mut st = st_rc.borrow_mut();
         let entry = st
@@ -842,6 +854,7 @@ pub(crate) fn sync_clipboard_appearance_from_host(
             .get_or_insert_with(AppearancePayload::default);
         entry.dark = dark;
         entry.accent_color = accent.to_string();
+        entry.surface_material = mat_id;
         if let Some(lg) = lang {
             entry.language_tag = lg.to_string();
         }
@@ -968,14 +981,22 @@ pub fn run_clipboard_role_app(cfg: ClipboardRoleLaunchConfig, diag: GpuiHostDiag
         GpuiHostBootAction::Standalone(_) => false,
     };
 
-    // 剪贴板进程沿用纯净瓷纸实底（Opaque + 3x ClearType），杜绝跨窗透字与闪烁
-    set_current_surface_material(SurfaceMaterial::Solid);
+    // 响应白名单 #5 全站 5 档表面材质：若 CLI 显式传入 --material 则采用之，否则沿用全局材质默认
+    if let Some(mat) = cfg.initial_material {
+        set_current_surface_material(mat);
+    }
     if let Some(ref lang) = cfg.initial_lang {
         let _ = crate::i18n::set_locale_state(lang, None, None, None, None);
     }
 
     let initial_dark = cfg.initial_dark;
     let initial_accent = cfg.initial_accent.clone();
+    let initial_material_str = cfg
+        .initial_material
+        .unwrap_or_else(current_surface_material)
+        .as_str()
+        .to_string();
+    let initial_lang = cfg.initial_lang.clone().unwrap_or_else(|| "zh-CN".to_string());
     let initial_blobs_dir = cfg.blobs_dir.clone();
     let standalone = cfg.standalone;
 
@@ -1013,6 +1034,13 @@ pub fn run_clipboard_role_app(cfg: ClipboardRoleLaunchConfig, diag: GpuiHostDiag
             let state = Rc::new(RefCell::new(ClipboardRoleState {
                 blobs_dir: initial_blobs_dir,
                 max_thumbs: 180,
+                pending_appearance: Some(AppearancePayload {
+                    dark: initial_dark,
+                    accent_color: initial_accent.clone(),
+                    surface_material: initial_material_str.clone(),
+                    language_tag: initial_lang.clone(),
+                    ..Default::default()
+                }),
                 ..Default::default()
             }));
 
@@ -1034,19 +1062,27 @@ pub fn run_clipboard_role_app(cfg: ClipboardRoleLaunchConfig, diag: GpuiHostDiag
             }
 
             if standalone {
+                let (_, _, _, _, dpi_scale_f64) =
+                    crate::window_shell::cursor_or_point_monitor_work_and_scale(0, 0);
+                let dpi_scale = (dpi_scale_f64 as f32).max(1.0);
+                let eff_dpi = (dpi_scale * 96.0).round().max(96.0) as u32;
+                let phys_w = (760.0 * dpi_scale).round() as i32;
+                let phys_h = (560.0 * dpi_scale).round() as i32;
+                let (origin_x, origin_y) =
+                    win32_bridge::compute_fallback_centered_origin(phys_w, phys_h);
                 ensure_clipboard_window_and_show(
                     Rc::clone(&state),
                     ShowPayload {
                         rect: t3k_clipboard_ui_core::protocol::RectSpec {
-                            left: 140,
-                            top: 100,
-                            right: 900,
-                            bottom: 660,
+                            left: origin_x,
+                            top: origin_y,
+                            right: origin_x + phys_w,
+                            bottom: origin_y + phys_h,
                         },
-                        dpi: 96,
+                        dpi: eff_dpi,
                         preserve_focus: false,
                         auto_focus_search: false,
-                        split_ratio: 0.56,
+                        split_ratio: 0.54,
                         show_epoch: 1,
                         ..Default::default()
                     },
@@ -1145,6 +1181,7 @@ pub fn resolve_clipboard_role_config_from_args(args: &[String]) -> Option<Clipbo
     let initial_accent = find_flag("--accent")
         .map(|s| normalize_accent_id(&s).to_string())
         .unwrap_or_else(|| "blue".to_string());
+    let initial_material = find_flag("--material").map(|s| SurfaceMaterial::from_id(&s));
     let initial_lang = find_flag("--lang");
 
     Some(ClipboardRoleLaunchConfig {
@@ -1153,6 +1190,7 @@ pub fn resolve_clipboard_role_config_from_args(args: &[String]) -> Option<Clipbo
         blobs_dir,
         initial_dark,
         initial_accent,
+        initial_material,
         initial_lang,
     })
 }

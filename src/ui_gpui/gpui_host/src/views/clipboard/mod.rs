@@ -32,7 +32,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, hsla, px, App, AppContext as _, Context, Entity, FocusHandle, Focusable, Hsla,
     InteractiveElement as _, IntoElement, MouseButton, MouseMoveEvent, MouseUpEvent,
-    ParentElement as _, Render, Styled as _, Subscription, Window,
+    ParentElement as _, Render, Styled as _, Subscription, Window, WindowBackgroundAppearance,
 };
 use serde_json::json;
 use t3k_clipboard_ui_core::a11y_theme::{
@@ -48,12 +48,12 @@ use t3k_clipboard_ui_core::media::{DecodedMediaResult, MediaCache, SharedMediaCa
 use t3k_clipboard_ui_core::pin_drag_out::PinDragTrigger;
 use t3k_clipboard_ui_core::pin_order::{density_row_height_logical, PinOrderUiState};
 use t3k_clipboard_ui_core::protocol::{
-    resolve_effective_list_density, ClipboardItemDto, GroupDto, QueueStateDto, SettingsPayload,
+    resolve_effective_list_density, ClipboardItemDto, QueueStateDto, SettingsPayload,
 };
 use t3k_clipboard_ui_core::scroll_pool::ScrollFreezeState;
 use t3k_clipboard_ui_core::selection::SelectionState;
 use t3k_clipboard_ui_core::state_helpers::{
-    resolve_clamped_active_index, should_show_hide_pinned_toggle, GroupWheelAccumulator,
+    resolve_clamped_active_index, should_show_hide_pinned_toggle,
 };
 use t3k_clipboard_ui_core::trash_ops::{
     format_trash_badge_text, format_trash_status_summary, format_undo_toast_text, TrashCoreState,
@@ -61,7 +61,10 @@ use t3k_clipboard_ui_core::trash_ops::{
 use t3k_clipboard_ui_core::win32_policy::LocalWin32Event;
 
 use crate::i18n::h_dir;
-use crate::theme_bridge::normalize_accent_id;
+use crate::theme_bridge::{
+    current_surface_material, desired_gpui_background_appearance, normalize_accent_id, GpuiPalette,
+    SurfaceMaterial,
+};
 
 use self::image_handles::ClipboardImageHandleCache;
 use self::native_drag::{
@@ -75,18 +78,27 @@ pub const CLEAR_CONFIRM_TIMEOUT_MS: u64 = 3000;
 pub const TOAST_DURATION_MS: u64 = 2000;
 pub const MERGE_SEPARATORS: [&str; 3] = ["\n", "\n\n", " "];
 
-/// 剪贴板 GPUI 专属实底色板（100% 对齐暗/亮双态与 WCAG AAA 高对比度令牌）
+/// 剪贴板 GPUI 专属光学色板（全面接入 5 档表面材质 + 6 宝石色 + 深浅双态 + WCAG AAA 高对比度令牌）
 #[derive(Debug, Clone, Copy)]
 pub struct ClipPalette {
     pub dark: bool,
     #[allow(dead_code)]
     pub high_contrast: bool,
+    #[allow(dead_code)]
+    pub material: SurfaceMaterial,
+    #[allow(dead_code)]
+    pub translucent_active: bool,
     pub bg_base: Hsla,
     pub bg_surface: Hsla,
     pub bg_elevated: Hsla,
+    pub overlay_bg: Hsla,
     pub card_bg: Hsla,
     pub card_hover_bg: Hsla,
+    pub card_active_bg: Hsla,
     pub card_selected_bg: Hsla,
+    pub card_active_checked_bg: Hsla,
+    pub card_active_rim: Hsla,
+    pub card_checked_rim: Hsla,
     pub text_primary: Hsla,
     pub text_secondary: Hsla,
     pub text_muted: Hsla,
@@ -118,21 +130,56 @@ pub fn hex_to_hsla(hex: u32, alpha: f32) -> Hsla {
     h
 }
 
+/// 在不透明基色上按权重混合强调微染（结果 `alpha == 1.0`），
+/// 确保内层同心圆角卡面绝不透穿外层主题色包边壳导致整卡染蓝压字。
+#[inline]
+fn blend_hsla_opaque(base: Hsla, tint: Hsla, weight: f32) -> Hsla {
+    let b = gpui_kit::Rgba::from(base);
+    let t = gpui_kit::Rgba::from(tint);
+    let w = weight.clamp(0.0, 1.0);
+    let inv = 1.0 - w;
+    Hsla::from(gpui_kit::Rgba {
+        r: (b.r * inv + t.r * w).clamp(0.0, 1.0),
+        g: (b.g * inv + t.g * w).clamp(0.0, 1.0),
+        b: (b.b * inv + t.b * w).clamp(0.0, 1.0),
+        a: 1.0,
+    })
+}
+
 impl ClipPalette {
+    #[allow(dead_code)]
     pub fn build(dark: bool, accent_id: &str, high_contrast: bool) -> Self {
+        Self::build_for_material(dark, accent_id, current_surface_material(), high_contrast)
+    }
+
+    /// 响应全站 5 档表面材质 (`mica` / `mica_alt` / `acrylic` / `solid` / `warm`) + 6 宝石色 + WCAG AAA 高对比度
+    pub fn build_for_material(
+        dark: bool,
+        accent_id: &str,
+        material: SurfaceMaterial,
+        high_contrast: bool,
+    ) -> Self {
         let accent_rgb = resolve_clipboard_accent_color(accent_id, dark, high_contrast);
         let accent = rgba8_to_hsla(accent_rgb);
         if high_contrast {
             let t = ClipboardA11yTokens::for_high_contrast(dark);
+            let bg_surface = hex_to_hsla(t.bg_surface, 1.0);
             return Self {
                 dark,
                 high_contrast: true,
+                material,
+                translucent_active: false,
                 bg_base: hex_to_hsla(t.bg_base, 1.0),
-                bg_surface: hex_to_hsla(t.bg_surface, 1.0),
-                bg_elevated: hex_to_hsla(t.bg_surface, 1.0),
+                bg_surface,
+                bg_elevated: bg_surface,
+                overlay_bg: hex_to_hsla(t.bg_base, 1.0),
                 card_bg: hex_to_hsla(t.card_bg, 1.0),
-                card_hover_bg: hex_to_hsla(t.bg_surface, 1.0),
-                card_selected_bg: hex_to_hsla(t.bg_surface, 1.0),
+                card_hover_bg: bg_surface,
+                card_active_bg: bg_surface,
+                card_selected_bg: bg_surface,
+                card_active_checked_bg: bg_surface,
+                card_active_rim: accent,
+                card_checked_rim: accent,
                 text_primary: hex_to_hsla(t.text_primary, 1.0),
                 text_secondary: hex_to_hsla(t.text_secondary, 1.0),
                 text_muted: hex_to_hsla(t.text_muted, 1.0),
@@ -150,56 +197,83 @@ impl ClipPalette {
             };
         }
 
-        if dark {
-            Self {
-                dark: true,
-                high_contrast: false,
-                bg_base: hex_to_hsla(0x111216, 1.0),
-                bg_surface: hex_to_hsla(0x0B0C0F, 1.0),
-                bg_elevated: hex_to_hsla(0x1C1E26, 1.0),
-                card_bg: hex_to_hsla(0x17191F, 1.0),
-                card_hover_bg: hex_to_hsla(0x1E212A, 1.0),
-                card_selected_bg: hsla(accent.h, accent.s, accent.l, 0.18),
-                text_primary: hex_to_hsla(0xF3F4F6, 1.0),
-                text_secondary: hex_to_hsla(0xB4BAC8, 1.0),
-                text_muted: hex_to_hsla(0x8B93A4, 1.0),
-                border_outer: hex_to_hsla(0x2B303D, 1.0),
-                border_subtle: hex_to_hsla(0x222632, 1.0),
-                border_strong: hex_to_hsla(0x3A4152, 1.0),
-                accent,
-                accent_soft: hsla(accent.h, accent.s, accent.l, 0.20),
-                text_on_accent: hex_to_hsla(0xFFFFFF, 1.0),
-                danger: hex_to_hsla(0xF87171, 1.0),
-                danger_soft: hex_to_hsla(0xEF4444, 0.18),
-                success: hex_to_hsla(0x34D399, 1.0),
-                warning: hex_to_hsla(0xFBBF24, 1.0),
-                warning_soft: hex_to_hsla(0xF59E0B, 0.18),
+        let gp = GpuiPalette::from_tokens_with_material(dark, accent_id, material);
+        let accent_soft = hsla(
+            gp.accent.h,
+            gp.accent.s,
+            gp.accent.l,
+            if dark { 0.20 } else { 0.12 },
+        );
+        // 内层卡片底面必须严格不透明合成，避免透出外层主题色同心包边壳把整张卡染成饱和纯蓝！
+        let card_solid_base = if dark {
+            match material {
+                SurfaceMaterial::Warm => hex_to_hsla(0x28231D, 1.0),
+                SurfaceMaterial::Acrylic => hex_to_hsla(0x1D2231, 1.0),
+                _ => hex_to_hsla(0x1A1D25, 1.0),
             }
         } else {
-            Self {
-                dark: false,
-                high_contrast: false,
-                bg_base: hex_to_hsla(0xFAFAFA, 1.0),
-                bg_surface: hex_to_hsla(0xF2F3F5, 1.0),
-                bg_elevated: hex_to_hsla(0xFFFFFF, 1.0),
-                card_bg: hex_to_hsla(0xFFFFFF, 1.0),
-                card_hover_bg: hex_to_hsla(0xF4F6FA, 1.0),
-                card_selected_bg: hsla(accent.h, accent.s, accent.l, 0.11),
-                text_primary: hex_to_hsla(0x111827, 1.0),
-                text_secondary: hex_to_hsla(0x4B5563, 1.0),
-                text_muted: hex_to_hsla(0x6B7280, 1.0),
-                border_outer: hex_to_hsla(0xD4D8E0, 1.0),
-                border_subtle: hex_to_hsla(0xE2E5EC, 1.0),
-                border_strong: hex_to_hsla(0xCBD5E1, 1.0),
-                accent,
-                accent_soft: hsla(accent.h, accent.s, accent.l, 0.12),
-                text_on_accent: hex_to_hsla(0xFFFFFF, 1.0),
-                danger: hex_to_hsla(0xDC2626, 1.0),
-                danger_soft: hex_to_hsla(0xEF4444, 0.12),
-                success: hex_to_hsla(0x059669, 1.0),
-                warning: hex_to_hsla(0xD97706, 1.0),
-                warning_soft: hex_to_hsla(0xF59E0B, 0.14),
+            match material {
+                SurfaceMaterial::Warm => hex_to_hsla(0xFFFDF9, 1.0),
+                _ => hex_to_hsla(0xFFFFFF, 1.0),
             }
+        };
+        let card_active_bg = blend_hsla_opaque(
+            card_solid_base,
+            gp.accent,
+            if dark { 0.14 } else { 0.065 },
+        );
+        let card_selected_bg = blend_hsla_opaque(
+            card_solid_base,
+            gp.accent,
+            if dark { 0.20 } else { 0.105 },
+        );
+        let card_active_checked_bg = blend_hsla_opaque(
+            card_solid_base,
+            gp.accent,
+            if dark { 0.26 } else { 0.145 },
+        );
+        let card_hover_bg = if dark {
+            match material {
+                SurfaceMaterial::Warm => hex_to_hsla(0x312B23, 1.0),
+                _ => hex_to_hsla(0x222633, 1.0),
+            }
+        } else {
+            match material {
+                SurfaceMaterial::Warm => hex_to_hsla(0xF7F3EA, 1.0),
+                _ => hex_to_hsla(0xF4F6FA, 1.0),
+            }
+        };
+
+        Self {
+            dark,
+            high_contrast: false,
+            material,
+            translucent_active: gp.translucent_active,
+            bg_base: gp.window_bg,
+            bg_surface: gp.paper_bg,
+            bg_elevated: gp.surface_elevated,
+            overlay_bg: gp.popover_bg,
+            card_bg: card_solid_base,
+            card_hover_bg,
+            card_active_bg,
+            card_selected_bg,
+            card_active_checked_bg,
+            card_active_rim: gp.accent,
+            card_checked_rim: hsla(gp.accent.h, gp.accent.s, gp.accent.l, if dark { 0.72 } else { 0.65 }),
+            text_primary: gp.text_primary,
+            text_secondary: gp.text_secondary,
+            text_muted: gp.text_muted,
+            border_outer: gp.border_strong,
+            border_subtle: gp.border_subtle,
+            border_strong: gp.border_strong,
+            accent: gp.accent,
+            accent_soft,
+            text_on_accent: gp.on_accent,
+            danger: gp.danger,
+            danger_soft: hsla(gp.danger.h, gp.danger.s, gp.danger.l, if dark { 0.18 } else { 0.12 }),
+            success: gp.success,
+            warning: gp.warning,
+            warning_soft: hsla(gp.warning.h, gp.warning.s, gp.warning.l, if dark { 0.18 } else { 0.14 }),
         }
     }
 }
@@ -246,6 +320,8 @@ pub struct ClipboardAppView {
 
     pub dark: bool,
     pub accent_id: String,
+    pub surface_material: SurfaceMaterial,
+    pub last_bg_appearance: WindowBackgroundAppearance,
     pub high_contrast: bool,
     pub dpi: u32,
     pub user_ui_scale: f32,
@@ -277,11 +353,6 @@ pub struct ClipboardAppView {
     pub search_query: String,
     pub search_debounce_gen: u64,
     pub filter_kind: String,
-    pub groups: Vec<GroupDto>,
-    pub active_group_id: String,
-    pub creating_group: bool,
-    pub renaming_group_id: String,
-    pub group_wheel_acc: GroupWheelAccumulator,
     pub queue_state: QueueStateDto,
     pub selection: SelectionState,
     pub multi_select_mode: bool,
@@ -297,12 +368,15 @@ pub struct ClipboardAppView {
     pub list_hover_row: Option<usize>,
     pub scrollbar_hovered: bool,
     pub scrollbar_dragging: bool,
-    pub scrollbar_grab_offset: f32,
+    pub scrollbar_track_top: f32,
+    pub scrollbar_grab_in_thumb: f32,
     pub scroll_freeze: ScrollFreezeState,
     pub hover_preview: HoverPreviewState,
     pub pin_order: PinOrderUiState,
     pub dragging_card: bool,
     pub pending_card_drag: Option<PendingCardDrag>,
+    pub suppress_next_click_item_id: Option<u64>,
+    pub last_mouse_down_double_row: Option<usize>,
     pub last_click_row: Option<(usize, Instant)>,
 
     pub detail_item: Option<ClipboardItemDto>,
@@ -311,15 +385,12 @@ pub struct ClipboardAppView {
     pub detail_is_editing: bool,
 
     pub ctx_menu: ContextMenuState,
-    pub group_picker_mode: i32,
     pub editing_note_item_id: u64,
     pub toast_text: String,
     pub toast_gen: u64,
     pub tooltip: Option<HoverTooltipState>,
 
     pub search_input: Entity<InputState>,
-    pub new_group_input: Entity<InputState>,
-    pub rename_group_input: Entity<InputState>,
     pub note_input: Entity<InputState>,
     pub detail_editor: Entity<TextareaState>,
     pub detail_viewer: Entity<TextareaState>,
@@ -361,21 +432,48 @@ impl ClipboardAppView {
 
         let locale = LocaleBundle::new("zh-CN", None, HashMap::new());
         let search_ph = locale.tr("searchPlaceholder");
-        let group_ph = locale.tr("newGroupPlaceholder");
         let note_ph = locale.tr("notePlaceholder");
 
         let search_input = cx.new(|cx| InputState::new(window, cx).placeholder(search_ph));
-        let new_group_input = cx.new(|cx| InputState::new(window, cx).placeholder(group_ph));
-        let rename_group_input = cx.new(|cx| InputState::new(window, cx));
         let note_input = cx.new(|cx| InputState::new(window, cx).placeholder(note_ph));
         let detail_editor = cx.new(|cx| TextareaState::new(window, cx));
         let detail_viewer = cx.new(|cx| TextareaState::new(window, cx));
 
         let mut subs = Vec::new();
+        let clip_win_handle = window.window_handle();
+        let weak_self = cx.entity().downgrade();
+        // 窗口级全链路按键捕获：保障搜索框获焦态下 Up/Down/PageUp/PageDown/Enter/Shift+Enter/Esc/Ctrl+C/Tab 零丢失，
+        // 严格限定窗口句柄避免干扰同进程其他窗口，并实时避让 IME 组字态与划词选区复制。
+        subs.push(cx.intercept_keystrokes(move |ev, window, cx| {
+            if window.window_handle() != clip_win_handle {
+                return;
+            }
+            let key = ev.keystroke.key.as_str();
+            let mods = ev.keystroke.modifiers;
+            let Some(ent) = weak_self.upgrade() else {
+                return;
+            };
+            let mut handled = false;
+            ent.update(cx, |view, cx| {
+                handled = view.handle_intercepted_keystroke(
+                    key,
+                    mods.control,
+                    mods.alt,
+                    mods.shift,
+                    mods.platform,
+                    window,
+                    cx,
+                );
+            });
+            if handled {
+                cx.stop_propagation();
+            }
+        }));
+
         subs.push(cx.subscribe_in(
             &search_input,
             window,
-            |this, state, ev: &InputEvent, _win, cx| match ev {
+            |this, state, ev: &InputEvent, window, cx| match ev {
                 InputEvent::Change => {
                     let q = state.read(cx).value().to_string();
                     this.on_search_text_changed(q, cx);
@@ -383,39 +481,25 @@ impl ClipboardAppView {
                 InputEvent::Focus => {
                     this.request_interactive_focus();
                 }
-                InputEvent::PressEnter { .. } => {
-                    this.activate_selected_item(None, cx);
+                InputEvent::PressEnter { secondary, shift }
+                    if !win32_bridge::is_enter_already_handled()
+                        && !this.is_ime_composing_any(cx) =>
+                {
+                    let eff_shift = *shift || *secondary || win32_bridge::is_shift_key_down();
+                    this.dispatch_keyboard_command("Enter", 0, eff_shift, window, cx);
                 }
                 _ => {}
             },
         ));
         subs.push(cx.subscribe_in(
-            &new_group_input,
-            window,
-            |this, state, ev: &InputEvent, window, cx| {
-                if matches!(ev, InputEvent::PressEnter { .. }) {
-                    let name = state.read(cx).value().to_string();
-                    this.submit_create_group(name, window, cx);
-                }
-            },
-        ));
-        subs.push(cx.subscribe_in(
-            &rename_group_input,
-            window,
-            |this, state, ev: &InputEvent, window, cx| {
-                if matches!(ev, InputEvent::PressEnter { .. }) {
-                    let name = state.read(cx).value().to_string();
-                    this.submit_rename_group(name, window, cx);
-                }
-            },
-        ));
-        subs.push(cx.subscribe_in(
             &note_input,
             window,
-            |this, state, ev: &InputEvent, _win, cx| {
-                if matches!(ev, InputEvent::PressEnter { .. }) {
+            |this, state, ev: &InputEvent, window, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. })
+                    && !this.is_ime_composing_any(cx)
+                {
                     let note = state.read(cx).value().to_string();
-                    this.submit_editing_note(note, cx);
+                    this.submit_editing_note(note, window, cx);
                 }
             },
         ));
@@ -423,6 +507,8 @@ impl ClipboardAppView {
         let high_contrast = tools3000_win32_shell::runtime_capabilities().high_contrast;
         let sys_ts = tools3000_win32_shell::runtime_capabilities().text_scale_factor;
         let eff_scale = resolve_clipboard_effective_ui_scale(1.0, sys_ts);
+        let init_material = current_surface_material();
+        let init_bg_app = desired_gpui_background_appearance(init_material);
 
         let view = Self {
             focus_handle: cx.focus_handle(),
@@ -432,6 +518,8 @@ impl ClipboardAppView {
             image_handles: ClipboardImageHandleCache::new(max_thumbs),
             dark: initial_dark,
             accent_id: normalize_accent_id(&initial_accent).to_string(),
+            surface_material: init_material,
+            last_bg_appearance: init_bg_app,
             high_contrast,
             dpi: 96,
             user_ui_scale: 1.0,
@@ -460,11 +548,6 @@ impl ClipboardAppView {
             search_query: String::new(),
             search_debounce_gen: 0,
             filter_kind: "all".to_string(),
-            groups: Vec::new(),
-            active_group_id: String::new(),
-            creating_group: false,
-            renaming_group_id: String::new(),
-            group_wheel_acc: GroupWheelAccumulator::default(),
             queue_state: QueueStateDto::default(),
             selection: SelectionState::default(),
             multi_select_mode: false,
@@ -479,26 +562,26 @@ impl ClipboardAppView {
             list_hover_row: None,
             scrollbar_hovered: false,
             scrollbar_dragging: false,
-            scrollbar_grab_offset: 0.0,
+            scrollbar_track_top: 0.0,
+            scrollbar_grab_in_thumb: 0.0,
             scroll_freeze: ScrollFreezeState::default(),
             hover_preview: HoverPreviewState::default(),
             pin_order: PinOrderUiState::default(),
             dragging_card: false,
             pending_card_drag: None,
+            suppress_next_click_item_id: None,
+            last_mouse_down_double_row: None,
             last_click_row: None,
             detail_item: None,
             detail_file_entries: Vec::new(),
             detail_file_probe_gen: 0,
             detail_is_editing: false,
             ctx_menu: ContextMenuState::default(),
-            group_picker_mode: 0,
             editing_note_item_id: 0,
             toast_text: String::new(),
             toast_gen: 0,
             tooltip: None,
             search_input,
-            new_group_input,
-            rename_group_input,
             note_input,
             detail_editor,
             detail_viewer,
@@ -607,6 +690,20 @@ impl ClipboardAppView {
             });
         })));
 
+        // Esc 兜底严格路由回统一分层状态机（先关浮层/清多选/清搜索词，最后才关窗）
+        let weak_esc = cx.entity().downgrade();
+        let win_h_esc = window.window_handle();
+        let app_esc = cx.to_async();
+        win32_bridge::set_escape_fallback_sink(Some(Rc::new(move || {
+            let weak = weak_esc.clone();
+            let mut async_cx = app_esc.clone();
+            let _ = async_cx.update_window(win_h_esc, |_, window, cx| {
+                let _ = weak.update(cx, |v, cx| {
+                    v.dispatch_keyboard_command("Escape", 0, false, window, cx);
+                });
+            });
+        })));
+
         let weak_drag = cx.entity().downgrade();
         let win_h_drag = window.window_handle();
         let app_drag = cx.to_async();
@@ -672,7 +769,12 @@ impl ClipboardAppView {
     }
 
     pub fn palette(&self) -> ClipPalette {
-        ClipPalette::build(self.dark, &self.accent_id, self.high_contrast)
+        ClipPalette::build_for_material(
+            self.dark,
+            &self.accent_id,
+            self.surface_material,
+            self.high_contrast,
+        )
     }
 
     pub fn is_rtl(&self) -> bool {
@@ -706,7 +808,7 @@ impl ClipboardAppView {
             && self.window_width > 540.0
     }
 
-    /// 精确动态计算列表区上方的全部顶栏/筛选/引导/回收站/分组/队列/批量栏高度（消除滚动条与置顶拖拽 Y 偏移）
+    /// 精确动态计算列表区上方的全部顶栏/筛选/引导/回收站/队列/批量栏高度（白名单 #4 已移除分组栏）
     pub fn compute_top_chrome_height_px(&self) -> f32 {
         let mut top = self.sc(48.0); // 顶栏
         if !self.settings.minimal_mode && !self.trash.trash_mode {
@@ -717,20 +819,6 @@ impl ClipboardAppView {
         }
         if self.trash.trash_mode {
             top += self.sc(38.0); // 回收站横幅
-        }
-        if !self.trash.trash_mode
-            && t3k_clipboard_ui_core::protocol::should_show_group_bar(
-                self.groups.len(),
-                self.creating_group,
-                &self.active_group_id,
-            )
-        {
-            let editing_group = self.creating_group || !self.renaming_group_id.is_empty();
-            top += self.sc(if self.settings.minimal_mode {
-                if editing_group { 34.0 } else { 28.0 }
-            } else {
-                38.0
-            });
         }
         if self.queue_state.active && !self.trash.trash_mode {
             top += self.sc(if self.queue_state.items.is_empty() {
@@ -756,16 +844,20 @@ impl ClipboardAppView {
     }
 
     pub fn is_typing_in_editor(&self) -> bool {
-        self.detail_is_editing
-            || self.creating_group
-            || !self.renaming_group_id.is_empty()
-            || self.editing_note_item_id != 0
+        self.detail_is_editing || self.editing_note_item_id != 0
+    }
+
+    pub fn is_ime_composing_any(&self, cx: &Context<Self>) -> bool {
+        self.ime_composing
+            || self.search_input.read(cx).is_composing()
+            || self.note_input.read(cx).is_composing()
+            || self.detail_editor.read(cx).is_composing()
     }
 
     pub fn overlay_blocks_hover_preview(&self) -> bool {
         is_hover_preview_blocked_by_overlay(
             self.ctx_menu.open,
-            self.group_picker_mode,
+            0,
             self.editing_note_item_id != 0,
         )
     }
@@ -780,17 +872,6 @@ impl ClipboardAppView {
     pub fn active_item(&self) -> Option<&ClipboardItemDto> {
         let idx = resolve_clamped_active_index(self.selection.active_index, self.items.len())?;
         self.items.get(idx)
-    }
-
-    pub fn group_name_by_id(&self, gid: &str) -> String {
-        if gid.is_empty() {
-            return String::new();
-        }
-        self.groups
-            .iter()
-            .find(|g| g.id == gid)
-            .map(|g| g.name.clone())
-            .unwrap_or_default()
     }
 
     pub fn queue_badge_for_item(&self, item_id: u64) -> String {
@@ -901,9 +982,15 @@ impl Render for ClipboardAppView {
                 }
                 if this.scrollbar_dragging {
                     let track_h = (this.list_viewport_h - 4.0).max(1.0);
+                    let total_h = (this.items.len() as f32 * this.row_height_px()).max(track_h);
+                    let thumb_h = ((this.list_viewport_h / total_h) * track_h).clamp(36.0, track_h);
+                    let max_thumb_travel = (track_h - thumb_h).max(1.0);
                     let max_scroll = this.max_list_scroll_y();
                     if max_scroll > 0.0 {
-                        let ratio = ((my - this.scrollbar_grab_offset) / track_h).clamp(0.0, 1.0);
+                        let thumb_top =
+                            (my - this.scrollbar_track_top - this.scrollbar_grab_in_thumb)
+                                .clamp(0.0, max_thumb_travel);
+                        let ratio = (thumb_top / max_thumb_travel).clamp(0.0, 1.0);
                         this.list_scroll_y = ratio * max_scroll;
                         this.prefetch_visible_thumbs();
                         cx.notify();
@@ -962,9 +1049,6 @@ impl Render for ClipboardAppView {
             )
             .when(self.trash.trash_mode, |el| {
                 el.child(header_bars::render_trash_banner(self, pal, &trash_summary, cx))
-            })
-            .when(!self.trash.trash_mode, |el| {
-                el.children(header_bars::render_group_bar_opt(self, pal, cx))
             })
             .when(self.queue_state.active && !self.trash.trash_mode, |el| {
                 el.child(header_bars::render_queue_bar(self, pal, cx))
@@ -1062,15 +1146,52 @@ mod tests {
     }
 
     #[test]
-    fn zero_group_filter_bar_entry_and_i18n_keys_are_valid() {
-        let header_src = include_str!("header_bars.rs");
-        // P0 0 分组死锁守卫：筛选栏必须包含无分组新建入口
-        assert!(header_src.contains("clip-filter-new-group"));
-        assert!(header_src.contains("folder-plus"));
-        assert!(t3k_clipboard_ui_core::protocol::should_show_group_bar(0, true, ""));
-        assert!(!t3k_clipboard_ui_core::protocol::should_show_group_bar(0, false, ""));
+    fn clip_palette_responds_to_all_five_surface_materials() {
+        let solid_l = ClipPalette::build_for_material(false, "blue", SurfaceMaterial::Solid, false);
+        let warm_l = ClipPalette::build_for_material(false, "blue", SurfaceMaterial::Warm, false);
+        let mica_l = ClipPalette::build_for_material(false, "blue", SurfaceMaterial::Mica, false);
+        let acrylic_d =
+            ClipPalette::build_for_material(true, "violet", SurfaceMaterial::Acrylic, false);
 
-        // 5 处曾拼错的 i18n key 绝不可复燃，且所有修复后的 key 在中英文词典中均为非空真实译文
+        assert_eq!(solid_l.material, SurfaceMaterial::Solid);
+        assert_eq!(warm_l.material, SurfaceMaterial::Warm);
+        assert_eq!(mica_l.material, SurfaceMaterial::Mica);
+        assert_eq!(acrylic_d.material, SurfaceMaterial::Acrylic);
+        // 护眼暖纸与纯净瓷纸色板必须存在可感知温差
+        assert_ne!(solid_l.bg_base, warm_l.bg_base);
+        assert_ne!(solid_l.card_bg, warm_l.card_bg);
+        // 内层选中/勾选卡面必须严格不透明（防透穿外层主题色同心包边壳把整卡染蓝压字）
+        for p in [solid_l, warm_l, mica_l, acrylic_d] {
+            assert!(p.card_bg.a >= 0.99);
+            assert!(p.card_active_bg.a >= 0.99);
+            assert!(p.card_selected_bg.a >= 0.99);
+            assert!(p.card_active_checked_bg.a >= 0.99);
+        }
+        // 高对比度始终回退 WCAG AAA 实底
+        let hc_warm = ClipPalette::build_for_material(true, "blue", SurfaceMaterial::Warm, true);
+        assert!(hc_warm.high_contrast);
+        assert!(!hc_warm.translucent_active);
+        assert_eq!(hc_warm.bg_base, hex_to_hsla(0x000000, 1.0));
+    }
+
+    #[test]
+    fn clipboard_whitelist4_zero_group_ui_entries_and_i18n_keys_valid() {
+        let header_src = include_str!("header_bars.rs");
+        let secondary_src = include_str!("header_bars_secondary.rs");
+        let detail_src = include_str!("detail_pane.rs");
+        let overlays_src = include_str!("overlays.rs");
+        let list_src = include_str!("list_pane.rs");
+
+        // 白名单 #4 永久守卫：历史剪贴板前端零分组入口、零「未分组」标签、零分组选择弹窗
+        assert!(!header_src.contains("clip-filter-new-group"));
+        assert!(!header_src.contains("render_group_bar_opt"));
+        assert!(!secondary_src.contains("clip-batch-group"));
+        assert!(!detail_src.contains("clip-detail-group-pill"));
+        assert!(!overlays_src.contains("ctx-group"));
+        assert!(!overlays_src.contains("render_group_picker_modal"));
+        assert!(!list_src.contains("group_name"));
+
+        // 5 处曾拼错的 i18n key 绝不可复燃，且所有常用 key 在中英文词典中均为非空真实译文
         for stale in [
             "hidePinnedToggle",
             "queuePasteNext",
@@ -1098,7 +1219,6 @@ mod tests {
             "sepBlankLine",
             "sepSpace",
             "batchPasteQueue",
-            "batchMoveToGroup",
             "fixPlacement",
             "unfixPlacement",
             "persistedBadge",
@@ -1131,5 +1251,36 @@ mod tests {
 
         let header_src = include_str!("header_bars.rs");
         assert!(header_src.contains("clip-filter-pills-scroll"));
+    }
+
+    #[test]
+    fn clipboard_interaction_ergonomics_regressions_are_guarded() {
+        let actions_src = include_str!("actions.rs");
+        let ipc_src = include_str!("ipc_handlers.rs");
+        let win32_src = include_str!("win32_bridge.rs");
+        let list_src = include_str!("list_pane.rs");
+        let overlays_src = include_str!("overlays.rs");
+
+        // 1. Esc 分层必须先清非空搜索词，再按 Esc 才关窗
+        assert!(actions_src.contains("else if !self.search_query.is_empty()"));
+        assert!(actions_src.contains("self.clear_search_query(window, cx)"));
+        // 2. auto_focus_search == false 且允许获焦时必须显式聚焦根 focus_handle
+        assert!(ipc_src.contains("window.focus(&self.focus_handle, cx)"));
+        // 3. 窗口级按键捕获支持搜索态 Up/Down/PageUp/PageDown/Enter/Shift+Enter/Ctrl+C/Tab/Home/End/Space
+        assert!(actions_src.contains("fn handle_intercepted_keystroke("));
+        assert!(actions_src.contains("\"CopySelected\""));
+        assert!(actions_src.contains("openImageViewer"));
+        // 4. 拖拽阈值对齐 main (7px -> 49.0) 且拖放后防误触单击
+        assert!(actions_src.contains("dx * dx + dy * dy < 49.0"));
+        assert!(actions_src.contains("suppress_next_click_item_id"));
+        // 5. Win32 子类监听 WM_MOUSELEAVE 离窗 0ms 关悬停预览
+        assert!(win32_src.contains("WM_MOUSELEAVE"));
+        assert!(win32_src.contains("LocalWin32Event::MouseLeave"));
+        // 6. 卡片常规态常驻 1..9 角标且行内按钮带 Tooltip + 同心圆角包边
+        assert!(list_src.contains("pal.card_active_rim"));
+        assert!(list_src.contains("Tooltip::new(tip_copy.clone())"));
+        // 7. 右键菜单支持单次右键跨行瞬切与滚轮透传收起
+        assert!(overlays_src.contains("hit_test_list_row_at_window_pos"));
+        assert!(overlays_src.contains("this.on_list_scroll_delta(dy, cx)"));
     }
 }

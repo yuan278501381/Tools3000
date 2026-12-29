@@ -12,6 +12,7 @@
 //   - 严守 Rule-C2（绝不无保护组合 `.flex_shrink_0()` + `.whitespace_nowrap()`）。
 // ─────────────────────────────────────────────────────────────────────────────
 
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -290,7 +291,6 @@ struct CardDisplayData {
     multiline: String,
     app_name: String,
     app_icon: Option<Arc<RenderImage>>,
-    group_name: String,
     queue_badge: String,
     copy_count_label: String,
     note_trimmed: String,
@@ -504,26 +504,6 @@ fn render_comfortable_card_body(
                                                     .text_color(pal.accent)
                                                     .child(view.tr("richTextBadge")),
                                             ),
-                                    )
-                                })
-                                // 分组标签
-                                .when(!d.group_name.is_empty(), |r| {
-                                    r.child(
-                                        div()
-                                            .max_w(spx(84.0))
-                                            .h(px(view.sc(19.0)))
-                                            .px(spx(6.0))
-                                            .flex()
-                                            .items_center()
-                                            .rounded(px(R_CHIP))
-                                            .bg(pal.bg_elevated)
-                                            .border_1()
-                                            .border_color(pal.border_subtle)
-                                            .truncate()
-                                            .text_size(fpx(TYPE_CAPTION))
-                                            .font_weight(WEIGHT_BODY)
-                                            .text_color(pal.text_secondary)
-                                            .child(d.group_name.clone()),
                                     )
                                 })
                                 // 自定义备注微胶囊 (#464 file-pen-line)
@@ -987,20 +967,6 @@ fn render_standard_card_body(
                                     ),
                             )
                         })
-                        .when(!d.group_name.is_empty(), |r| {
-                            r.child(
-                                div()
-                                    .max_w(spx(72.0))
-                                    .px(spx(4.5))
-                                    .rounded(px(R_CHIP))
-                                    .bg(pal.bg_elevated)
-                                    .truncate()
-                                    .text_size(fpx(TYPE_CAPTION))
-                                    .font_weight(WEIGHT_BODY)
-                                    .text_color(pal.text_secondary)
-                                    .child(d.group_name.clone()),
-                            )
-                        })
                         .when(item.has_rich_text, |r| {
                             r.child(
                                 div()
@@ -1164,7 +1130,10 @@ fn render_card_row(
         .map(|i| i + 1);
     let is_selected = sel_order.is_some();
     let is_hovered = view.list_hover_row == Some(row);
-    let show_inline_actions = is_hovered
+    let multi_select_active = view.multi_select_mode || !view.selection.selected_ids.is_empty();
+    // 1:1 对齐 main:list_pane.slint:163：非多选态下，当前选中行或悬停行均展示快捷操作条
+    let show_inline_actions = !multi_select_active
+        && (is_active || is_hovered)
         && !view.scroll_freeze.is_scrolling
         && !view.dragging_card
         && view.pin_order.drag_source_row.is_none();
@@ -1176,17 +1145,53 @@ fn render_card_row(
     let item_id = item.id;
     let anchor_y_dip = (view.compute_top_chrome_height_px() + (row as f32) * rh - view.list_scroll_y + rh * 0.5).max(16.0);
 
-    let card_bg = if is_selected {
+    // 1:1 复刻 main:list_pane.slint:174-206 同心圆角包边质感：
+    // 外层壳在激活/勾选态呈主题色弯曲包边（左侧 3~4px，RTL 镜像），内层洁净卡面零尖角微染
+    let outer_radius = if is_compact {
+        R_CONTROL
+    } else if is_comfortable {
+        R_CARD + 2.0
+    } else {
+        R_CARD
+    };
+    let lead_inset = if is_active {
+        if is_compact {
+            3.0
+        } else if is_comfortable {
+            4.0
+        } else {
+            3.5
+        }
+    } else if is_selected {
+        if is_compact {
+            2.5
+        } else if is_comfortable {
+            3.5
+        } else {
+            3.0
+        }
+    } else {
+        1.0
+    };
+    let outer_rim_bg = if is_active {
+        pal.card_active_rim
+    } else if is_selected {
+        pal.card_checked_rim
+    } else if is_hovered {
+        pal.border_strong
+    } else {
+        pal.border_subtle
+    };
+    let card_bg = if is_active && is_selected {
+        pal.card_active_checked_bg
+    } else if is_selected {
         pal.card_selected_bg
-    } else if is_active || is_hovered {
+    } else if is_active {
+        pal.card_active_bg
+    } else if is_hovered {
         pal.card_hover_bg
     } else {
         pal.card_bg
-    };
-    let card_border = if is_selected || is_active {
-        pal.accent
-    } else {
-        pal.border_subtle
     };
 
     let preview_raw = format_item_display_preview(item);
@@ -1194,7 +1199,6 @@ fn render_card_row(
     let multiline = format_multiline_card_preview(&preview_raw, 180);
     let app_name = view.app_display_name(&item.source_app);
     let app_icon = view.image_handles.get_cached_app_icon(&item.source_app);
-    let group_name = view.group_name_by_id(&item.group_id);
     let queue_badge = view.queue_badge_for_item(item.id);
     let copy_count_label = if item.copy_count > 1 {
         format!("×{}", item.copy_count)
@@ -1250,11 +1254,23 @@ fn render_card_row(
         None
     };
 
-    let show_multi_circle = !view.trash.trash_mode
-        && (view.multi_select_mode || !view.selection.selected_ids.is_empty() || is_hovered);
+    // 1:1 对齐 main:list_pane.slint:274：仅在显式多选态或已有勾选时切换为多选圆环，常规态常驻 1..9 快捷键编号
+    let show_multi_circle = !view.trash.trash_mode && multi_select_active;
     let show_quick_slot = !view.trash.trash_mode && row < 9 && !show_multi_circle;
     let show_grip = can_reorder && item.pinned;
     let act_btn_sz = view.sc(if is_compact { 22.0 } else { 24.0 });
+
+    let tip_copy = view.tr("actionCopyOnly");
+    let tip_pin_screen = view.tr("actionPinToScreen");
+    let tip_reannotate = view.tr("reannotateImageBtn");
+    let tip_pin = view.tr(if item.pinned {
+        "actionUnpin"
+    } else {
+        "actionPin"
+    });
+    let tip_delete = view.tr("actionDelete");
+    let tip_restore = view.tr("trashRestoreBtn");
+    let tip_purge = view.tr("trashPurgeBtn");
 
     let display = CardDisplayData {
         row,
@@ -1272,7 +1288,6 @@ fn render_card_row(
         multiline,
         app_name,
         app_icon,
-        group_name,
         queue_badge,
         copy_count_label,
         note_trimmed,
@@ -1326,22 +1341,16 @@ fn render_card_row(
             )
         })
         .child(
+            // 外层同心圆角包边壳（选中/勾选态左侧 3~4px 顺滑弯曲指示带，RTL 自动镜像至右侧）
             div()
                 .id(SharedString::from(format!("clip-card-{row}")))
                 .relative()
                 .size_full()
-                .px(spx(if is_compact { 8.0 } else { 11.0 }))
-                .py(px(if is_compact {
-                    2.0
-                } else if is_comfortable {
-                    7.0
-                } else {
-                    5.0
-                }))
-                .rounded(px(if is_compact { R_CONTROL } else { R_CARD }))
-                .bg(card_bg)
-                .border_1()
-                .border_color(card_border)
+                .py(px(1.0))
+                .when(!rtl, |el| el.pl(px(lead_inset)).pr(px(1.0)))
+                .when(rtl, |el| el.pr(px(lead_inset)).pl(px(1.0)))
+                .rounded(px(outer_radius))
+                .bg(outer_rim_bg)
                 .cursor_pointer()
                 .overflow_hidden()
                 .on_hover(cx.listener(move |this, hovered: &bool, _w, cx| {
@@ -1349,7 +1358,15 @@ fn render_card_row(
                 }))
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(move |this, ev: &MouseDownEvent, _w, _cx| {
+                    cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                        this.handle_card_left_mouse_down(
+                            row,
+                            ev.modifiers.control,
+                            ev.modifiers.shift,
+                            ev.click_count,
+                            win,
+                            cx,
+                        );
                         let mx = f32::from(ev.position.x);
                         let my = f32::from(ev.position.y);
                         let trigger = if ev.modifiers.alt && is_pinnable {
@@ -1391,16 +1408,39 @@ fn render_card_row(
                         );
                     }),
                 )
-                .on_click(cx.listener(move |this, ev: &ClickEvent, _w, cx| {
-                    this.handle_card_click(row, ev.modifiers().control, ev.modifiers().shift, cx);
+                .on_click(cx.listener(move |this, ev: &ClickEvent, win, cx| {
+                    this.handle_card_click(
+                        row,
+                        ev.modifiers().control,
+                        ev.modifiers().shift,
+                        win,
+                        cx,
+                    );
                 }))
-                .child(card_inner)
-                // #543 行内悬浮操作条：固定顺序 copy -> pinItem -> reannotate("pencil") -> pin | delete
+                // 内层同心圆角洁净卡面
+                .child(
+                    div()
+                        .relative()
+                        .size_full()
+                        .px(spx(if is_compact { 8.0 } else { 10.0 }))
+                        .py(px(if is_compact {
+                            2.0
+                        } else if is_comfortable {
+                            6.0
+                        } else {
+                            4.0
+                        }))
+                        .rounded(px((outer_radius - 1.0).max(2.0)))
+                        .bg(card_bg)
+                        .overflow_hidden()
+                        .child(card_inner),
+                )
+                // #543 行内悬浮操作条：固定顺序 copy -> pinItem -> reannotate("pencil") -> pin | delete（全 16 语种 Tooltip）
                 .when(show_inline_actions, |card| {
                     let bar = h_dir()
                         .id(SharedString::from(format!("clip-inline-bar-{row}")))
                         .absolute()
-                        .top(px(if is_compact { 2.0 } else { 6.0 }))
+                        .top(px(if is_compact { 3.0 } else { 6.0 }))
                         .when(!rtl, |b| b.right(spx(8.0)))
                         .when(rtl, |b| b.left(spx(8.0)))
                         .px(spx(4.0))
@@ -1408,7 +1448,7 @@ fn render_card_row(
                         .gap(px(2.0))
                         .items_center()
                         .rounded(px(R_CONTROL))
-                        .bg(pal.bg_surface)
+                        .bg(pal.overlay_bg)
                         .border_1()
                         .border_color(pal.border_strong)
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -1422,6 +1462,7 @@ fn render_card_row(
                                     pal,
                                     act_btn_sz,
                                 )
+                                .tooltip(move |w, cx| Tooltip::new(tip_restore.clone()).build(w, cx))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
                                     this.handle_card_inline_action(row, "restore", cx);
@@ -1436,6 +1477,7 @@ fn render_card_row(
                                     pal,
                                     act_btn_sz,
                                 )
+                                .tooltip(move |w, cx| Tooltip::new(tip_purge.clone()).build(w, cx))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
                                     this.handle_card_inline_action(row, "purge", cx);
@@ -1452,6 +1494,7 @@ fn render_card_row(
                                     pal,
                                     act_btn_sz,
                                 )
+                                .tooltip(move |w, cx| Tooltip::new(tip_copy.clone()).build(w, cx))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
                                     this.handle_card_inline_action(row, "copy", cx);
@@ -1467,6 +1510,9 @@ fn render_card_row(
                                         pal,
                                         act_btn_sz,
                                     )
+                                    .tooltip(move |w, cx| {
+                                        Tooltip::new(tip_pin_screen.clone()).build(w, cx)
+                                    })
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(move |this, ev: &MouseDownEvent, _w, cx| {
@@ -1497,6 +1543,9 @@ fn render_card_row(
                                         pal,
                                         act_btn_sz,
                                     )
+                                    .tooltip(move |w, cx| {
+                                        Tooltip::new(tip_reannotate.clone()).build(w, cx)
+                                    })
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         cx.stop_propagation();
                                         this.handle_card_inline_action(row, "reannotate", cx);
@@ -1512,6 +1561,7 @@ fn render_card_row(
                                     pal,
                                     act_btn_sz,
                                 )
+                                .tooltip(move |w, cx| Tooltip::new(tip_pin.clone()).build(w, cx))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
                                     this.handle_card_inline_action(row, "pin", cx);
@@ -1533,6 +1583,7 @@ fn render_card_row(
                                     pal,
                                     act_btn_sz,
                                 )
+                                .tooltip(move |w, cx| Tooltip::new(tip_delete.clone()).build(w, cx))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
                                     this.handle_card_inline_action(row, "delete", cx);
@@ -1545,7 +1596,7 @@ fn render_card_row(
         .into_any_element()
 }
 
-/// 独立 14px 三态自绘微晶滚槽（静止 4px / 悬停 6px / 拖拽 7px，点击轨道瞬跳）
+/// 独立 14px 三态自绘微晶滚槽（静止 5px / 悬停 7px / 拖拽 8px，滑块内抓取 0 跳变，点击轨道瞬跳）
 fn render_custom_scrollbar(
     view: &ClipboardAppView,
     max_scroll: f32,
@@ -1554,15 +1605,16 @@ fn render_custom_scrollbar(
 ) -> impl IntoElement {
     let track_h = (view.list_viewport_h - 4.0).max(40.0);
     let total_h = (view.items.len() as f32 * view.row_height_px()).max(track_h);
-    let thumb_h = ((view.list_viewport_h / total_h) * track_h).clamp(28.0, track_h);
+    let thumb_h = ((view.list_viewport_h / total_h) * track_h).clamp(36.0, track_h);
+    let max_thumb_travel = (track_h - thumb_h).max(1.0);
     let ratio = (view.list_scroll_y / max_scroll.max(1.0)).clamp(0.0, 1.0);
-    let thumb_top = ratio * (track_h - thumb_h).max(0.0);
+    let thumb_top = ratio * max_thumb_travel;
     let bar_w = if view.scrollbar_dragging {
-        7.0
+        8.0
     } else if view.scrollbar_hovered {
-        6.0
+        7.0
     } else {
-        4.0
+        5.0
     };
     let bar_color = if view.scrollbar_dragging {
         pal.accent
@@ -1589,12 +1641,21 @@ fn render_custom_scrollbar(
             cx.listener(move |this, ev: &MouseDownEvent, _w, cx| {
                 cx.stop_propagation();
                 let my = f32::from(ev.position.y);
-                let top_origin = this.compute_top_chrome_height_px();
-                this.scrollbar_grab_offset = top_origin;
+                let top_origin = this.compute_top_chrome_height_px() + 2.0;
+                let local_y = my - top_origin;
+                this.scrollbar_track_top = top_origin;
                 this.scrollbar_dragging = true;
-                let next_ratio = ((my - top_origin) / track_h).clamp(0.0, 1.0);
-                this.list_scroll_y = next_ratio * this.max_list_scroll_y();
-                this.prefetch_visible_thumbs();
+                if local_y >= thumb_top && local_y <= thumb_top + thumb_h {
+                    // 命中滑块内部：精确锁定抓取点，拖拽 0 跳变
+                    this.scrollbar_grab_in_thumb = local_y - thumb_top;
+                } else {
+                    // 命中轨道空白：滑块中心瞬跳到鼠标处并顺势跟手拖
+                    this.scrollbar_grab_in_thumb = thumb_h * 0.5;
+                    let next_top = (local_y - thumb_h * 0.5).clamp(0.0, max_thumb_travel);
+                    let next_ratio = (next_top / max_thumb_travel).clamp(0.0, 1.0);
+                    this.list_scroll_y = next_ratio * this.max_list_scroll_y();
+                    this.prefetch_visible_thumbs();
+                }
                 cx.notify();
             }),
         )

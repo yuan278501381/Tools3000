@@ -1,8 +1,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 // views/clipboard/header_bars.rs — 剪贴板顶栏（8px 拖窗手柄带 + 标题 + 同心焦点环搜索框 + 精简窗控）
-//                                  / 6 分类过滤栏（含 0 分组新建入口、队列、多选、密度、回收站）
-//                                  / #450 密度微引导 / 单行可滚动分组栏（含显式重命名与删除）
-//                                  / 回收站横幅 / 粘贴队列条（含横向队列芯片条） / 批量栏 / 6 组底栏
+//                                  / 6 分类过滤栏（队列、多选、密度、回收站；白名单 #4 无分组入口）
+//                                  / #450 密度微引导 / 回收站横幅 / 粘贴队列条 / 批量栏 / 6 组底栏
 //
 // 严格遵守：
 //   - 全部输入框走 `ui_primitives::t3k_input_bare`（0 裸 `Input::new(`）；
@@ -11,19 +10,16 @@
 //   - 严守 Rule-C2（绝不无保护组合 `.flex_shrink_0()` + `.whitespace_nowrap()`）。
 // ─────────────────────────────────────────────────────────────────────────────
 
-use std::time::Instant;
-
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, hsla, px, Context, Focusable as _, InteractiveElement as _, IntoElement, MouseButton,
-    MouseDownEvent, ParentElement as _, ScrollDelta, ScrollEvent, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window,
+    MouseDownEvent, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Window,
 };
 use serde_json::json;
-use t3k_clipboard_ui_core::protocol::should_show_group_bar;
 
 use crate::assets_icons::lucide_svg;
 use crate::i18n::h_dir;
@@ -45,6 +41,18 @@ pub(super) fn header_icon_btn(
     icon: &str,
     active: bool,
     danger: bool,
+    pal: ClipPalette,
+    size_px: f32,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
+    header_icon_btn_styled(id, icon, active, danger, danger, pal, size_px)
+}
+
+fn header_icon_btn_styled(
+    id: impl Into<SharedString>,
+    icon: &str,
+    active: bool,
+    danger: bool,
+    hover_danger: bool,
     pal: ClipPalette,
     size_px: f32,
 ) -> gpui_kit::Stateful<gpui_kit::Div> {
@@ -73,12 +81,16 @@ pub(super) fn header_icon_btn(
         .text_color(fg)
         .cursor_pointer()
         .hover(move |s| {
-            s.bg(if danger {
+            s.bg(if hover_danger {
                 pal.danger_soft
             } else {
                 pal.card_hover_bg
             })
-            .text_color(if danger { pal.danger } else { pal.text_primary })
+            .text_color(if hover_danger {
+                pal.danger
+            } else {
+                pal.text_primary
+            })
         })
         .child(lucide_svg(icon, (size_px * 0.56).round()).text_color(fg))
 }
@@ -794,21 +806,28 @@ pub fn render_top_bar(
                                 })),
                             )
                         })
-                        // 关闭 (0ms 隐藏，悬停 danger 态)
+                        // 关闭 (0ms 隐藏，悬停 danger 态；单次 hover 严防 GPUI 0.3 `hover style already set` panic)
                         .child(
-                            header_icon_btn("clip-btn-close", "x", false, false, pal, btn_sz)
-                                .hover(move |s| s.bg(pal.danger_soft).text_color(pal.danger))
-                                .tooltip(move |w, cx| Tooltip::new(tip_close.clone()).build(w, cx))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.request_hide_window(cx);
-                                })),
+                            header_icon_btn_styled(
+                                "clip-btn-close",
+                                "x",
+                                false,
+                                false,
+                                true,
+                                pal,
+                                btn_sz,
+                            )
+                            .tooltip(move |w, cx| Tooltip::new(tip_close.clone()).build(w, cx))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.request_hide_window(cx);
+                            })),
                         ),
                 ),
         )
 }
 
-/// 6 分类过滤栏（回归 `main:clipboard.slint` 布局）：
-/// 左侧 6 分类胶囊 + 空白区拖窗 + 右侧隐藏置顶/队列/多选/密度/0分组新建入口/计数/回收站
+/// 6 分类过滤栏（回归 `main:clipboard.slint` 布局，白名单 #4 零分组入口）：
+/// 左侧 6 分类胶囊 + 空白区拖窗 + 右侧隐藏置顶/队列/多选/密度/计数/回收站
 pub fn render_filter_bar(
     view: &ClipboardAppView,
     pal: ClipPalette,
@@ -872,7 +891,6 @@ pub fn render_filter_bar(
         &[("hotkey", &view.settings.paste_queue_record_hotkey)],
     );
     let tip_multi = view.tr("multiSelectTip");
-    let tip_new_group = view.tr("newGroupBtn");
     let tip_trash = view.tr(if view.trash.trash_mode {
         "trashExitTooltip"
     } else {
@@ -882,8 +900,6 @@ pub fn render_filter_bar(
         "totalCountBadge",
         &[("count", &view.matched_count.to_string())],
     );
-    let show_zero_group_new_btn =
-        !view.trash.trash_mode && view.groups.is_empty() && !view.creating_group;
     let show_trash_btn =
         view.trash.retention_days > 0 || view.trash.trash_count > 0 || view.trash.trash_mode;
     let compact_tools = view.window_width < 600.0;
@@ -1078,40 +1094,6 @@ pub fn render_filter_bar(
                             },
                         )),
                 )
-                // P0 根治 0 分组死锁：无分组时在筛选栏常驻紧凑「新建分组 (folder-plus)」快捷入口
-                .when(show_zero_group_new_btn, |row| {
-                    row.child(
-                        div()
-                            .id("clip-filter-new-group")
-                            .size(px(pill_h))
-                            .rounded_full()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .bg(pal.bg_elevated)
-                            .border_1()
-                            .border_color(pal.border_subtle)
-                            .text_color(pal.text_secondary)
-                            .hover(move |s| s.bg(pal.card_hover_bg).text_color(pal.accent))
-                            .tooltip(move |w, cx| {
-                                Tooltip::new(tip_new_group.clone()).build(w, cx)
-                            })
-                            .on_click(cx.listener(|this, _, win, cx| {
-                                this.creating_group = true;
-                                this.request_interactive_focus();
-                                this.new_group_input.update(cx, |s, cx| {
-                                    s.set_value("", win, cx);
-                                    s.focus(win, cx);
-                                });
-                                cx.notify();
-                            }))
-                            .child(
-                                lucide_svg("folder-plus", view.sc(13.0))
-                                    .text_color(pal.text_secondary),
-                            ),
-                    )
-                })
                 // 匹配总数
                 .child(
                     div()
@@ -1249,381 +1231,6 @@ pub fn render_density_scope_hint_bar(
                 }))
                 .child(view.tr("densityScopeHintKeepBtn")),
         )
-}
-
-/// 单行横向分组条（滚轮切组 / 全部 + 自定义分组 / 显式重命名与删除按钮 / 行内新建确认）
-pub fn render_group_bar_opt(
-    view: &ClipboardAppView,
-    pal: ClipPalette,
-    cx: &mut Context<ClipboardAppView>,
-) -> Option<impl IntoElement> {
-    if !should_show_group_bar(
-        view.groups.len(),
-        view.creating_group,
-        &view.active_group_id,
-    ) {
-        return None;
-    }
-
-    let compact = view.settings.minimal_mode;
-    let editing_inline = view.creating_group || !view.renaming_group_id.is_empty();
-    let bar_h = view.sc(if compact {
-        if editing_inline { 34.0 } else { 28.0 }
-    } else {
-        38.0
-    });
-    let chip_h = view.sc(if compact { 22.0 } else { 26.0 });
-    let all_active = view.active_group_id.is_empty();
-    let all_label = view.tr("groupAll");
-    let tip_rename = view.tr("renameGroup");
-    let tip_delete = view.tr("deleteGroup");
-    let tip_new = view.tr("newGroupBtn");
-    let tip_confirm_new = view.tr("confirmCreateGroup");
-
-    Some(
-        div()
-            .id("clip-group-bar")
-            .w_full()
-            .h(px(bar_h))
-            .bg(pal.bg_surface)
-            .border_b_1()
-            .border_color(pal.border_subtle)
-            .overflow_hidden()
-            .on_scroll(cx.listener(|this, ev: &ScrollEvent, _w, cx| {
-                let dy = match ev.delta {
-                    ScrollDelta::Lines(p) => p.y * 28.0,
-                    ScrollDelta::Pixels(p) => f32::from(p.y),
-                };
-                if let Some(step) = this.group_wheel_acc.consume_delta(dy, Instant::now()) {
-                    this.step_group(step, cx);
-                    cx.stop_propagation();
-                }
-            }))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, ev: &MouseDownEvent, _w, _cx| {
-                    if ev.click_count >= 2 && !this.bounds_locked {
-                        emit_clipboard_action("toggleMaximize", json!({}));
-                    } else if !this.bounds_locked {
-                        win32_bridge::begin_window_drag_move(win32_bridge::active_hwnd());
-                    }
-                }),
-            )
-            .child(
-                h_dir()
-                    .id("clip-group-scroll-row")
-                    .w_full()
-                    .h_full()
-                    .px(spx(10.0))
-                    .gap(spx(if compact { 4.0 } else { 6.0 }))
-                    .items_center()
-                    .overflow_x_scrollbar()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    // 全部分组
-                    .child(
-                        h_dir()
-                            .id("clip-group-all")
-                            .h(px(chip_h))
-                            .px(spx(8.0))
-                            .gap(spx(4.0))
-                            .items_center()
-                            .rounded(px(R_CHIP))
-                            .cursor_pointer()
-                            .bg(if all_active {
-                                pal.accent_soft
-                            } else {
-                                pal.bg_elevated
-                            })
-                            .border_1()
-                            .border_color(if all_active {
-                                pal.accent
-                            } else {
-                                pal.border_subtle
-                            })
-                            .text_color(if all_active {
-                                pal.accent
-                            } else {
-                                pal.text_secondary
-                            })
-                            .text_size(fpx(TYPE_CAPTION))
-                            .font_weight(if all_active {
-                                WEIGHT_STRONG
-                            } else {
-                                WEIGHT_BODY
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.select_group(String::new(), cx);
-                            }))
-                            .child(lucide_svg("folder", view.sc(12.0)).text_color(
-                                if all_active {
-                                    pal.accent
-                                } else {
-                                    pal.text_secondary
-                                },
-                            ))
-                            .child(all_label),
-                    )
-                    // 自定义分组芯片（带显式重命名与删除按钮）
-                    .children(view.groups.iter().map(|g| {
-                        let gid = g.id.clone();
-                        let gid_rename = g.id.clone();
-                        let gid_rename_btn = g.id.clone();
-                        let gid_del = g.id.clone();
-                        let active = view.active_group_id == g.id;
-                        let renaming = view.renaming_group_id == g.id;
-                        let tip_r = tip_rename.clone();
-                        let tip_d = tip_delete.clone();
-
-                        if renaming {
-                            h_dir()
-                                .id(SharedString::from(format!("clip-group-renaming-{}", g.id)))
-                                .gap(spx(4.0))
-                                .items_center()
-                                .child(
-                                    h_dir()
-                                        .h(px(chip_h))
-                                        .w(spx(132.0))
-                                        .px(spx(6.0))
-                                        .rounded(px(R_CHIP))
-                                        .bg(pal.bg_elevated)
-                                        .border_1()
-                                        .border_color(pal.accent)
-                                        .items_center()
-                                        .child(t3k_input_bare(&view.rename_group_input)),
-                                )
-                                .child(
-                                    div()
-                                        .id(SharedString::from(format!(
-                                            "clip-group-rename-ok-{}",
-                                            g.id
-                                        )))
-                                        .size(px(chip_h))
-                                        .rounded_full()
-                                        .bg(pal.accent_soft)
-                                        .border_1()
-                                        .border_color(pal.accent)
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .cursor_pointer()
-                                        .on_click(cx.listener(|this, _, win, cx| {
-                                            let val =
-                                                this.rename_group_input.read(cx).value().to_string();
-                                            this.submit_rename_group(val, win, cx);
-                                        }))
-                                        .child(
-                                            lucide_svg("check", view.sc(12.0))
-                                                .text_color(pal.accent),
-                                        ),
-                                )
-                                .into_any_element()
-                        } else {
-                            h_dir()
-                                .id(SharedString::from(format!("clip-group-{}", g.id)))
-                                .h(px(chip_h))
-                                .px(spx(8.0))
-                                .gap(spx(4.0))
-                                .rounded(px(R_CHIP))
-                                .items_center()
-                                .cursor_pointer()
-                                .bg(if active {
-                                    pal.accent_soft
-                                } else {
-                                    pal.bg_elevated
-                                })
-                                .border_1()
-                                .border_color(if active {
-                                    pal.accent
-                                } else {
-                                    pal.border_subtle
-                                })
-                                .text_color(if active {
-                                    pal.accent
-                                } else {
-                                    pal.text_secondary
-                                })
-                                .text_size(fpx(TYPE_CAPTION))
-                                .font_weight(if active {
-                                    WEIGHT_STRONG
-                                } else {
-                                    WEIGHT_BODY
-                                })
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.select_group(gid.clone(), cx);
-                                }))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
-                                        if ev.click_count >= 2 {
-                                            this.start_rename_group(gid_rename.clone(), win, cx);
-                                            cx.stop_propagation();
-                                        }
-                                    }),
-                                )
-                                .child(g.name.clone())
-                                .child(
-                                    div()
-                                        .text_color(pal.text_muted)
-                                        .tabular_nums()
-                                        .child(g.count.to_string()),
-                                )
-                                // 显式重命名微按钮
-                                .child(
-                                    div()
-                                        .id(SharedString::from(format!(
-                                            "clip-group-ren-btn-{}",
-                                            g.id
-                                        )))
-                                        .size(px(view.sc(16.0)))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .rounded(px(4.0))
-                                        .hover(move |s| {
-                                            s.bg(pal.card_hover_bg).text_color(pal.accent)
-                                        })
-                                        .tooltip(move |w, cx| {
-                                            Tooltip::new(tip_r.clone()).build(w, cx)
-                                        })
-                                        .on_click(cx.listener(move |this, _, win, cx| {
-                                            cx.stop_propagation();
-                                            this.start_rename_group(
-                                                gid_rename_btn.clone(),
-                                                win,
-                                                cx,
-                                            );
-                                        }))
-                                        .child(
-                                            lucide_svg("pencil", view.sc(10.5)).text_color(
-                                                if active {
-                                                    pal.accent
-                                                } else {
-                                                    pal.text_muted
-                                                },
-                                            ),
-                                        ),
-                                )
-                                // 显式删除微按钮
-                                .child(
-                                    div()
-                                        .id(SharedString::from(format!("clip-group-del-{}", g.id)))
-                                        .size(px(view.sc(16.0)))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .rounded(px(4.0))
-                                        .hover(move |s| {
-                                            s.bg(pal.danger_soft).text_color(pal.danger)
-                                        })
-                                        .tooltip(move |w, cx| {
-                                            Tooltip::new(tip_d.clone()).build(w, cx)
-                                        })
-                                        .on_click(cx.listener(move |_, _, _, cx| {
-                                            cx.stop_propagation();
-                                            emit_clipboard_action(
-                                                "deleteGroup",
-                                                json!({ "id": gid_del }),
-                                            );
-                                        }))
-                                        .child(
-                                            lucide_svg("x", view.sc(10.5)).text_color(if active {
-                                                pal.accent
-                                            } else {
-                                                pal.text_muted
-                                            }),
-                                        ),
-                                )
-                                .into_any_element()
-                        }
-                    }))
-                    // 新建分组内联输入 + 确认圆钮
-                    .when(view.creating_group, |bar| {
-                        let tip_ok = tip_confirm_new.clone();
-                        bar.child(
-                            h_dir()
-                                .id("clip-group-new-wrap")
-                                .gap(spx(4.0))
-                                .items_center()
-                                .child(
-                                    h_dir()
-                                        .id("clip-group-new-box")
-                                        .h(px(chip_h))
-                                        .w(spx(138.0))
-                                        .px(spx(7.0))
-                                        .rounded(px(R_CHIP))
-                                        .bg(pal.bg_elevated)
-                                        .border_1()
-                                        .border_color(pal.accent)
-                                        .items_center()
-                                        .child(t3k_input_bare(&view.new_group_input)),
-                                )
-                                .child(
-                                    div()
-                                        .id("clip-group-new-confirm")
-                                        .size(px(chip_h))
-                                        .rounded_full()
-                                        .bg(pal.accent_soft)
-                                        .border_1()
-                                        .border_color(pal.accent)
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .cursor_pointer()
-                                        .tooltip(move |w, cx| {
-                                            Tooltip::new(tip_ok.clone()).build(w, cx)
-                                        })
-                                        .on_click(cx.listener(|this, _, win, cx| {
-                                            let val =
-                                                this.new_group_input.read(cx).value().to_string();
-                                            this.submit_create_group(val, win, cx);
-                                        }))
-                                        .child(
-                                            lucide_svg("check", view.sc(12.5))
-                                                .text_color(pal.accent),
-                                        ),
-                                ),
-                        )
-                    })
-                    .when(!view.creating_group, |bar| {
-                        let tip_n = tip_new.clone();
-                        bar.child(
-                            h_dir()
-                                .id("clip-group-add-btn")
-                                .h(px(chip_h))
-                                .px(spx(if compact { 6.0 } else { 8.0 }))
-                                .gap(spx(4.0))
-                                .rounded(px(R_CHIP))
-                                .items_center()
-                                .justify_center()
-                                .cursor_pointer()
-                                .bg(pal.bg_elevated)
-                                .border_1()
-                                .border_color(pal.border_strong)
-                                .text_color(pal.text_secondary)
-                                .text_size(fpx(TYPE_CAPTION))
-                                .font_weight(WEIGHT_BODY)
-                                .hover(move |s| {
-                                    s.bg(pal.card_hover_bg).text_color(pal.text_primary)
-                                })
-                                .tooltip(move |w, cx| Tooltip::new(tip_n.clone()).build(w, cx))
-                                .on_click(cx.listener(|this, _, win, cx| {
-                                    this.creating_group = true;
-                                    this.request_interactive_focus();
-                                    this.new_group_input.update(cx, |s, cx| {
-                                        s.set_value("", win, cx);
-                                        s.focus(win, cx);
-                                    });
-                                    cx.notify();
-                                }))
-                                .child(
-                                    lucide_svg("folder-plus", view.sc(12.0))
-                                        .text_color(pal.text_secondary),
-                                )
-                                .when(!compact, |b| b.child(view.tr("newGroupBtn"))),
-                        )
-                    }),
-            ),
-    )
 }
 
 /// 粘贴队列状态与操作条 + 横向可滚动队列芯片条（点击跳转/前移/后移/删项）
