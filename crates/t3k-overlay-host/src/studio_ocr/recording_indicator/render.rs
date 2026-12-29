@@ -259,6 +259,12 @@ pub(super) fn sync_and_render_bar_window_locked(guard: &mut RecordingIndicator, 
 
     let frame_txt = if counting_down || guard.saving || guard.completed {
         String::new()
+    } else if guard.window_capture_mode && guard.target_window_minimized {
+        i18n.tr("已最小化", "Minimized")
+    } else if guard.storage_warning && guard.estimated_remaining_sec >= 0 {
+        format!("~{}m", (guard.estimated_remaining_sec / 60).max(1))
+    } else if guard.performance_limited && guard.effective_fps > 0.1 {
+        format!("{:.0} fps", guard.effective_fps)
     } else {
         format_frame_counter_text(guard.frame_count, i18n)
     };
@@ -522,8 +528,8 @@ pub(crate) fn build_layout_for_state(
         frame_w: fw,
         status_is_paused: is_paused,
         counting_down,
-        show_sys_audio: true,
-        show_mic: true,
+        show_sys_audio: guard.system_audio_active,
+        show_mic: guard.microphone_active,
         show_send_to_back: guard.window_capture_mode,
         bg_label_w: bg_w,
         rtl,
@@ -1020,6 +1026,49 @@ pub fn draw_recording_bar_scene_d2d(
                 },
             );
         }
+        if layout.shortcuts_btn.is_valid() {
+            let sc_hov = params.hovered_button == IndicatorButton::Shortcuts;
+            let sc_act = params.pressed_button == IndicatorButton::Shortcuts;
+            draw_button_pill(
+                rt,
+                layout.shortcuts_btn,
+                INDICATOR_BTN_RADIUS,
+                &ButtonPillState {
+                    is_hovered: sc_hov,
+                    is_active: sc_act,
+                    is_danger: false,
+                    is_confirm: false,
+                    alpha: 1.0,
+                },
+                palette,
+            );
+            let dot_col = if sc_act {
+                palette.accent_text
+            } else if sc_hov {
+                palette.icon_hover
+            } else {
+                palette.icon_default
+            };
+            if let Ok(br) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(dot_col), None) } {
+                let cx = (layout.shortcuts_btn.left + layout.shortcuts_btn.right) * 0.5;
+                let cy = (layout.shortcuts_btn.top + layout.shortcuts_btn.bottom) * 0.5;
+                for i in [-1.0_f32, 0.0, 1.0] {
+                    unsafe {
+                        rt.FillEllipse(
+                            &D2D1_ELLIPSE {
+                                point: Vector2 {
+                                    x: cx + i * 5.0,
+                                    y: cy,
+                                },
+                                radiusX: 1.4,
+                                radiusY: 1.4,
+                            },
+                            &br,
+                        );
+                    }
+                }
+            }
+        }
         draw_icon_action_btn(
             gfx,
             rt,
@@ -1460,6 +1509,14 @@ fn resolve_live_hover_hint(params: &BarRenderParams, i18n: &OverlayI18n) -> Stri
         }
         IndicatorButton::Annotator => i18n.tr("标注", "Annotate"),
         IndicatorButton::Keycast => i18n.tr("录屏按键回显开关", "Toggle Keycast"),
+        IndicatorButton::SendToBack => {
+            if params.window_in_background {
+                i18n.tr("后台录制中", "Recording in Background")
+            } else {
+                i18n.tr("置底后台录制", "Send to Back")
+            }
+        }
+        IndicatorButton::Shortcuts => i18n.tr("编辑快捷键", "Edit shortcuts"),
         IndicatorButton::Snapshot => i18n.tr("抓拍高清截图", "Take Snapshot"),
         IndicatorButton::Pause => {
             if params.is_paused {

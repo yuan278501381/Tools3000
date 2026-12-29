@@ -356,6 +356,12 @@ pub(crate) fn hit_test_timeline(lo: &TimelineHitLayout, x: f32, y: f32) -> Optio
         }
     }
     for ar in &lo.annot_rects {
+        if hit_rect(ar.left_handle, x, y) {
+            return Some(HoverPart::TimelineAnnotHandleL(ar.index));
+        }
+        if hit_rect(ar.right_handle, x, y) {
+            return Some(HoverPart::TimelineAnnotHandleR(ar.index));
+        }
         if hit_rect(ar.rect, x, y) {
             return Some(HoverPart::TimelineAnnotSeg(ar.index));
         }

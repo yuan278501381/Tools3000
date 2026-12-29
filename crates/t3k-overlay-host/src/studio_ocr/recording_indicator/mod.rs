@@ -30,14 +30,14 @@ use tools3000_ipc_client::HostEnvelope;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_ESCAPE,
+    ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_ESCAPE, VK_SPACE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, DestroyWindow, GetCursorPos, GetWindowRect, HTCLIENT, IDC_HAND, IDC_SIZEALL,
-    KillTimer, LoadCursorW, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetCursor, SetTimer,
-    SetWindowPos, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_DPICHANGED,
-    WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST,
-    WM_SETCURSOR, WM_TIMER,
+    DefWindowProcW, DestroyWindow, GetCursorPos, GetWindowRect, HTCLIENT, HTTRANSPARENT, IDC_HAND,
+    IDC_SIZEALL, KillTimer, LoadCursorW, MNC_CLOSE, SC_CONTEXTHELP, SC_KEYMENU, SWP_NOACTIVATE,
+    SWP_NOSIZE, SWP_NOZORDER, SetCursor, SetTimer, SetWindowPos, WM_CANCELMODE, WM_CAPTURECHANGED,
+    WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_HELP, WM_KEYDOWN, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MENUCHAR, WM_MOUSEMOVE, WM_NCHITTEST, WM_SETCURSOR, WM_SYSCOMMAND, WM_TIMER,
 };
 
 use crate::ipc_client::OverlayIpcClient;
@@ -121,7 +121,14 @@ pub struct RecordingIndicator {
     pub collapsed_mini: bool,
     pub annotator_active: bool,
     pub window_capture_mode: bool,
+    pub target_window_minimized: bool,
     pub window_in_background: bool,
+    pub system_audio_active: bool,
+    pub microphone_active: bool,
+    pub storage_warning: bool,
+    pub estimated_remaining_sec: i64,
+    pub performance_limited: bool,
+    pub effective_fps: f64,
     pub saving: bool,
     pub completed: bool,
     pub completed_is_gif: bool,
@@ -169,7 +176,14 @@ impl Default for RecordingIndicator {
             collapsed_mini: false,
             annotator_active: false,
             window_capture_mode: false,
+            target_window_minimized: false,
             window_in_background: false,
+            system_audio_active: true,
+            microphone_active: false,
+            storage_warning: false,
+            estimated_remaining_sec: -1,
+            performance_limited: false,
+            effective_fps: 0.0,
             saving: false,
             completed: false,
             completed_is_gif: false,
@@ -454,6 +468,21 @@ pub fn start_or_update_recording_indicator(
         let mut guard = state_lock().lock().unwrap_or_else(|p| p.into_inner());
         let same_session = guard.visible && guard.session_id == sid;
         if !same_session {
+            let cfg = crate::native_win::load_sandbox_config();
+            let rec_cfg = cfg.get("recording");
+            guard.system_audio_active = rec_cfg
+                .and_then(|r| r.get("captureSystemAudio").or_else(|| r.get("recordSystemAudio")))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            guard.microphone_active = rec_cfg
+                .and_then(|r| r.get("captureMicrophone").or_else(|| r.get("recordMicrophone")))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            guard.target_window_minimized = false;
+            guard.storage_warning = false;
+            guard.estimated_remaining_sec = -1;
+            guard.performance_limited = false;
+            guard.effective_fps = 0.0;
             guard.session_id = sid;
             guard.floating_bar.bar_rect = RectI::default();
             guard.logical_width = 0;
@@ -523,6 +552,12 @@ pub fn update_recording_telemetry(elapsed_ms: u64, mic_level: f32, sys_level: f3
     guard.floating_bar.elapsed_ms = elapsed_ms;
     guard.floating_bar.mic_level_norm = mic_level.clamp(0.0, 1.0);
     guard.floating_bar.sys_level_norm = sys_level.clamp(0.0, 1.0);
+    if mic_level > 0.001 {
+        guard.microphone_active = true;
+    }
+    if sys_level > 0.001 {
+        guard.system_audio_active = true;
+    }
     if guard.visible {
         render_recording_windows_locked(&mut guard, now);
     }
@@ -803,9 +838,13 @@ pub fn stop_recording_and_hide() -> bool {
         },
     );
 
-    hide_native_window("recording_countdown", snap.countdown_hwnd_raw);
-    hide_native_window("recording_indicator_border", snap.border_hwnd_raw);
-    hide_native_window("recording_indicator_bar", snap.bar_hwnd_raw);
+    if !cfg!(test) {
+        show_saving_indicator();
+    } else {
+        hide_native_window("recording_countdown", snap.countdown_hwnd_raw);
+        hide_native_window("recording_indicator_border", snap.border_hwnd_raw);
+        hide_native_window("recording_indicator_bar", snap.bar_hwnd_raw);
+    }
 
     if has_pipe {
         let wait_start = std::time::Instant::now();
@@ -827,6 +866,7 @@ pub fn stop_recording_and_hide() -> bool {
 
     let out_mp4 = ensure_recording_mp4_output(&safe_id);
     if resolve_studio_mode_enabled() {
+        hide_native_window("recording_indicator_bar", snap.bar_hwnd_raw);
         let studio_hwnd_raw = if let Ok(mut studio) =
             crate::studio_ocr::studio_preview::global_studio_preview().try_lock()
         {
@@ -843,6 +883,9 @@ pub fn stop_recording_and_hide() -> bool {
         if studio_hwnd_raw != 0 {
             force_bring_studio_to_foreground(HWND(studio_hwnd_raw as *mut c_void));
         }
+    } else if !cfg!(test) {
+        let dur_sec = (snap.floating_bar.elapsed_ms as f64) / 1000.0;
+        show_completed_indicator(out_mp4.display().to_string(), dur_sec);
     }
     true
 }
@@ -1192,6 +1235,18 @@ fn execute_bar_button_action(btn: IndicatorButton) {
         IndicatorButton::SendToBack => {
             let _ = toggle_send_to_back();
         }
+        IndicatorButton::Shortcuts => {
+            if OverlayIpcClient::global().has_pipe_session() {
+                let _ = OverlayIpcClient::global().send_raw_envelope(&HostEnvelope {
+                    kind: "event".to_string(),
+                    id: 0,
+                    target: "recording".to_string(),
+                    method: "openShortcuts".to_string(),
+                    payload: json!({ "scope": "record" }),
+                    trace_id: None,
+                });
+            }
+        }
         IndicatorButton::Snapshot => {
             let _ = take_recording_snapshot();
         }
@@ -1251,7 +1306,31 @@ pub(super) unsafe extern "system" fn recording_bar_wnd_proc(
 ) -> LRESULT {
     match msg {
         WM_ERASEBKGND => LRESULT(1),
-        WM_NCHITTEST => LRESULT(HTCLIENT as isize),
+        WM_NCHITTEST => {
+            let mut pt = POINT {
+                x: (lparam.0 & 0xFFFF) as i16 as i32,
+                y: ((lparam.0 >> 16) & 0xFFFF) as i16 as i32,
+            };
+            let _ = unsafe { windows::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut pt) };
+            let (inside_panel, is_dragging) = {
+                let guard = state_lock().lock().unwrap_or_else(|p| p.into_inner());
+                let safe = if guard.ui_scale > 0.1 {
+                    guard.ui_scale
+                } else {
+                    1.0
+                };
+                let lx = pt.x as f32 / safe - GLASS_SHADOW_PAD_SIDE_DIP;
+                let ly = pt.y as f32 / safe - GLASS_SHADOW_PAD_TOP_DIP;
+                let pw = guard.active_layout.total_logical_width.max(120) as f32;
+                let ph = metrics::INDICATOR_HEIGHT as f32;
+                (lx >= -2.0 && lx <= pw + 2.0 && ly >= -2.0 && ly <= ph + 2.0, guard.is_dragging)
+            };
+            if is_dragging || inside_panel {
+                LRESULT(HTCLIENT as isize)
+            } else {
+                LRESULT(HTTRANSPARENT as isize)
+            }
+        }
         WM_SETCURSOR => {
             let mut pt = POINT::default();
             let over_btn = unsafe { GetCursorPos(&mut pt) }.is_ok() && {
@@ -1425,6 +1504,19 @@ pub(super) unsafe extern "system" fn recording_bar_wnd_proc(
             let _ = stop_recording_and_hide();
             LRESULT(0)
         }
+        WM_KEYDOWN if wparam.0 as u16 == VK_SPACE.0 => {
+            skip_countdown();
+            LRESULT(0)
+        }
+        WM_SYSCOMMAND => {
+            let cmd = (wparam.0 as u32) & 0xFFF0;
+            if cmd == SC_KEYMENU || cmd == SC_CONTEXTHELP {
+                return LRESULT(0);
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        WM_MENUCHAR => LRESULT(((MNC_CLOSE as usize) << 16) as isize),
+        WM_HELP => LRESULT(1),
         WM_CLOSE => {
             let _ = stop_recording_and_hide();
             let _ = unsafe { DestroyWindow(hwnd) };

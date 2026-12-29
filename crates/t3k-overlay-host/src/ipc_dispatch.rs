@@ -19,10 +19,8 @@ use t3k_gesture::{HotZone, TrackPoint};
 use t3k_graphics::{ImageBuf, PixelFormat, RectI};
 use t3k_keycast::KeycastRect;
 use t3k_logging::t3k_warn;
-use t3k_ocr::policy::geometry::TransientCloseConfig;
 use t3k_ocr::types::{OcrImage, OcrPageExtraction, OcrPixelFormat, OcrResult, PixelRect};
 use t3k_ocr::ui::result_window::{OcrInPlaceStyle, OcrViewMode};
-use t3k_ocr::ui::transient_overlay::TransientOverlayMode;
 use t3k_overlays::{AnnotatorTool, PasteQueueSnapshot};
 use t3k_system::safe_path::{PathMediaClass, ProbeStatus, SafePathProbeResult};
 use tools3000_ipc_client::HostEnvelope;
@@ -127,7 +125,7 @@ pub enum OverlayUiCommand {
     OcrSetViewMode { mode: OcrViewMode, inplace_style: Option<OcrInPlaceStyle> },
     OcrReplaceText { query: String, replacement: String },
     OcrCloseResult,
-    OcrShowTransient { text: String, rect: PixelRect },
+    OcrShowTransient { payload: Value },
     OcrHideTransient,
     ShowToast { text: String },
     PasteQueueShow { snapshot: PasteQueueSnapshot },
@@ -700,11 +698,8 @@ pub fn dispatch_host_command(env: &HostEnvelope) {
             push_ui_command(OverlayUiCommand::OcrReplaceText { query, replacement });
         }
         ("ocr", "showTransient") | (_, "ocr.showTransient") => {
-            let text = payload.get("text").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let r = parse_rect(payload.get("rect"), RectI::new(200, 200, 520, 320));
             push_ui_command(OverlayUiCommand::OcrShowTransient {
-                text,
-                rect: PixelRect::new(r.left, r.top, r.width(), r.height()),
+                payload: payload.clone(),
             });
         }
         ("ocr", "hideTransient") | (_, "ocr.hideTransient") => push_ui_command(OverlayUiCommand::OcrHideTransient),
@@ -1532,27 +1527,8 @@ pub fn process_ui_command_on_main_thread(cmd: OverlayUiCommand) {
                 g.close();
             }
         }
-        OverlayUiCommand::OcrShowTransient { text, rect } => {
-            let img = OcrImage {
-                width: rect.width.max(32) as u32,
-                height: rect.height.max(32) as u32,
-                format: OcrPixelFormat::Bgra8,
-                data: vec![235; (rect.width.max(32) * rect.height.max(32) * 4) as usize],
-            };
-            let page = OcrPageExtraction {
-                lines: vec![OcrResult {
-                    text,
-                    ..Default::default()
-                }],
-                ..Default::default()
-            };
-            let _ = TransientResultOverlay::global().spawn_overlay(
-                img,
-                rect,
-                TransientOverlayMode::Ocr,
-                page,
-                TransientCloseConfig::default(),
-            );
+        OverlayUiCommand::OcrShowTransient { payload } => {
+            let _ = TransientResultOverlay::global().spawn_overlay_from_ipc_payload(&payload);
         }
         OverlayUiCommand::OcrHideTransient => TransientResultOverlay::global().close_all(),
         OverlayUiCommand::ShowToast { text } => {

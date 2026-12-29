@@ -211,6 +211,7 @@ pub(crate) struct DrawerControlHit {
 pub(crate) struct DrawerHitLayout {
     pub rail_rect: D2D_RECT_F,
     pub drawer_rect: D2D_RECT_F,
+    pub content_max_scroll: f32,
     pub controls: Vec<DrawerControlHit>,
 }
 
@@ -227,6 +228,7 @@ pub(crate) fn compute_drawer_layout(
     header_h: f32,
     body_h: f32,
     snap: &StudioPreviewSnapshot,
+    scroll_y: f32,
 ) -> DrawerHitLayout {
     let rtl = OverlayI18n::global().is_rtl();
     let drawer_w = compute_drawer_width(total_w, snap.drawer_collapsed);
@@ -240,6 +242,7 @@ pub(crate) fn compute_drawer_layout(
     let mut lo = DrawerHitLayout {
         rail_rect: rect_xywh(rail_x, header_h, RAIL_WIDTH_DIP, body_h),
         drawer_rect: rect_xywh(drawer_x, header_h, drawer_w, body_h),
+        content_max_scroll: 0.0,
         controls: Vec::new(),
     };
 
@@ -264,7 +267,9 @@ pub(crate) fn compute_drawer_layout(
     let pad = 12.0;
     let x = drawer_x + pad;
     let cw = (drawer_w - pad * 2.0).max(120.0);
-    let mut y = header_h + 44.0;
+    let content_top = header_h + 44.0;
+    let mut y = content_top;
+    let rail_ctrl_count = lo.controls.len();
 
     fn add_slider(controls: &mut Vec<DrawerControlHit>, x: f32, cw: f32, y_cur: &mut f32, sid: SliderId) {
         controls.push(DrawerControlHit {
@@ -333,13 +338,14 @@ pub(crate) fn compute_drawer_layout(
                         || p.category == snap.backdrop_category
                 })
                 .collect();
-            let max_rows = (((header_h + body_h - y - 10.0) / (card_h + gap)).floor().max(1.0)) as usize;
+            let max_rows = 8usize;
             let max_slots = max_rows * cols;
             if snap.backdrop_category == BackdropCategory::Custom {
                 lo.controls.push(DrawerControlHit {
                     rect: rect_xywh(x, y, cw, 34.0),
                     action: DrawerAction::PickCustomBackdrop,
                 });
+                y += 42.0;
             } else {
                 let mut slot_idx = 0usize;
                 for preset in filtered.iter().take(max_slots.saturating_sub(1)) {
@@ -367,6 +373,7 @@ pub(crate) fn compute_drawer_layout(
                     ),
                     action: DrawerAction::PickCustomBackdrop,
                 });
+                y += ((row + 1) as f32) * (card_h + gap) + 8.0;
             }
         }
         DrawerTab::Camera => {
@@ -558,11 +565,35 @@ pub(crate) fn compute_drawer_layout(
         }
     }
 
+    let max_bottom = lo
+        .controls
+        .iter()
+        .skip(rail_ctrl_count)
+        .map(|c| c.rect.bottom)
+        .fold(y, f32::max);
+    let visible_bottom = header_h + body_h - 10.0;
+    lo.content_max_scroll = (max_bottom - visible_bottom).max(0.0);
+    let eff_scroll = safe_clamp_f32(scroll_y, 0.0, lo.content_max_scroll);
+    if eff_scroll > 0.01 {
+        for ctrl in lo.controls.iter_mut().skip(rail_ctrl_count) {
+            ctrl.rect.top -= eff_scroll;
+            ctrl.rect.bottom -= eff_scroll;
+        }
+    }
+
     lo
 }
 
 pub(crate) fn hit_test_drawer(lo: &DrawerHitLayout, x: f32, y: f32) -> Option<HoverPart> {
+    let content_top = lo.drawer_rect.top + 38.0;
     for (idx, ctrl) in lo.controls.iter().enumerate() {
+        let is_rail = matches!(
+            ctrl.action,
+            DrawerAction::RailTab(_) | DrawerAction::ToggleCollapse
+        );
+        if !is_rail && (y < content_top || y > lo.drawer_rect.bottom) {
+            continue;
+        }
         if hit_rect(ctrl.rect, x, y) {
             return Some(HoverPart::DrawerControl(idx));
         }
@@ -684,7 +715,13 @@ pub(crate) fn draw_drawers(
         false,
     );
 
-    unsafe { rt.PushAxisAlignedClip(&lo.drawer_rect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
+    let clip_rc = D2D_RECT_F {
+        left: lo.drawer_rect.left,
+        top: lo.drawer_rect.top + 38.0,
+        right: lo.drawer_rect.right,
+        bottom: lo.drawer_rect.bottom,
+    };
+    unsafe { rt.PushAxisAlignedClip(&clip_rc, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
     let rc = &snap.render_config;
     let cur_preset_id = backdrop_preset_by_key(&rc.background_preset_key).id;
 
