@@ -1437,7 +1437,7 @@ pub unsafe extern "system" fn scroll_dock_wnd_proc(
         WM_LBUTTONDOWN => {
             let x = (lparam.0 & 0xFFFF) as i16 as f32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
-            if let Ok(mut g) = ScrollCaptureOverlay::global().lock() {
+            let need_capture = if let Ok(mut g) = ScrollCaptureOverlay::global().lock() {
                 let hit = hit_test_dock(&g.dock_layout, x, y, g.dpi_scale);
                 g.dock_pressed = hit;
                 match hit {
@@ -1475,25 +1475,27 @@ pub unsafe extern "system" fn scroll_dock_wnd_proc(
                         _ => y,
                     };
                     g.loupe_locked_cross_offset = None;
-                    unsafe {
-                        let _ = SetCapture(hwnd);
-                    }
                     let _ = render_dock_window(&mut g);
                     let _ = loupe::show_crop_loupe(&mut g, false);
-                } else if g.dock_dragging_scroll
-                    || matches!(
-                        hit,
-                        ScrollDockHitTarget::UndoSegment
-                            | ScrollDockHitTarget::ResetCrop
-                            | ScrollDockHitTarget::JumpToTopCrop
-                            | ScrollDockHitTarget::JumpToBottomCrop
-                            | ScrollDockHitTarget::JumpToLeftCrop
-                            | ScrollDockHitTarget::JumpToRightCrop
-                    )
-                {
-                    unsafe {
-                        let _ = SetCapture(hwnd);
-                    }
+                    true
+                } else {
+                    g.dock_dragging_scroll
+                        || matches!(
+                            hit,
+                            ScrollDockHitTarget::UndoSegment
+                                | ScrollDockHitTarget::ResetCrop
+                                | ScrollDockHitTarget::JumpToTopCrop
+                                | ScrollDockHitTarget::JumpToBottomCrop
+                                | ScrollDockHitTarget::JumpToLeftCrop
+                                | ScrollDockHitTarget::JumpToRightCrop
+                        )
+                }
+            } else {
+                false
+            };
+            if need_capture {
+                unsafe {
+                    let _ = SetCapture(hwnd);
                 }
             }
             LRESULT(0)
@@ -1571,7 +1573,11 @@ pub unsafe extern "system" fn scroll_dock_wnd_proc(
             LRESULT(0)
         }
         WM_CAPTURECHANGED => {
-            if let Ok(mut g) = ScrollCaptureOverlay::global().lock() {
+            if let Ok(mut g) = ScrollCaptureOverlay::global().try_lock()
+                && (g.dock_dragging_handle != 0
+                    || g.dock_dragging_scroll
+                    || g.dock_pressed != ScrollDockHitTarget::None)
+            {
                 stop_dock_auto_scroll_timer(&mut g);
                 loupe::hide_loupe(&mut g);
                 g.dock_dragging_handle = 0;
@@ -1584,10 +1590,8 @@ pub unsafe extern "system" fn scroll_dock_wnd_proc(
         WM_LBUTTONUP => {
             let x = (lparam.0 & 0xFFFF) as i16 as f32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
-            unsafe {
-                let _ = ReleaseCapture();
-            }
-            if let Ok(mut g) = ScrollCaptureOverlay::global().lock() {
+            // 先消费按压/拖拽态并释锁再调 ReleaseCapture()，避免同步 WM_CAPTURECHANGED 抢先清空 dock_pressed
+            let release_state = ScrollCaptureOverlay::global().lock().ok().map(|mut g| {
                 let was_handle = g.dock_dragging_handle != 0;
                 let was_scroll = g.dock_dragging_scroll;
                 stop_dock_auto_scroll_timer(&mut g);
@@ -1599,11 +1603,19 @@ pub unsafe extern "system" fn scroll_dock_wnd_proc(
                 }
                 let pressed = g.dock_pressed;
                 g.dock_pressed = ScrollDockHitTarget::None;
+                let released = hit_test_dock(&g.dock_layout, x, y, g.dpi_scale);
+                (was_handle, was_scroll, pressed, released)
+            });
+            unsafe {
+                let _ = ReleaseCapture();
+            }
+            if let Some((was_handle, was_scroll, pressed, released)) = release_state
+                && let Ok(mut g) = ScrollCaptureOverlay::global().lock()
+            {
                 if was_handle || was_scroll {
                     let _ = render_dock_window(&mut g);
                     return LRESULT(0);
                 }
-                let released = hit_test_dock(&g.dock_layout, x, y, g.dpi_scale);
                 if pressed == released {
                     execute_dock_action(&mut g, released);
                 }

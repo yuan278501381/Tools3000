@@ -15,7 +15,10 @@ pub(crate) use super::group_bar::{
 };
 #[allow(unused_imports)]
 pub use super::note_popup::{
-    hide_pin_text_replace_edit_popup, mark_pin_note_popup_closed, show_pin_note_popup_window,
+    activate_pin_note_popup_window, activate_pin_text_replace_edit_popup,
+    hide_pin_text_replace_edit_popup, mark_pin_note_popup_closed,
+    mark_pin_text_replace_edit_popup_closed, prepare_pin_note_popup_window,
+    prepare_pin_text_replace_edit_popup, show_pin_note_popup_window,
     show_pin_text_replace_edit_popup, sync_pin_note_caption_window,
     sync_pin_note_caption_window_ex, sync_pin_note_caption_window_fast,
 };

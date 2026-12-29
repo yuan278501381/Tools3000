@@ -1262,6 +1262,10 @@ pub fn render_popover_window(ov: &mut ScrollCaptureOverlay) -> Result<(), String
 }
 
 pub fn close_popover(ov: &mut ScrollCaptureOverlay) {
+    if ov.popover_visible {
+        ov.last_popover_rect = ov.popover_rect;
+        ov.last_popover_closed_ms = now_epoch_ms();
+    }
     ov.popover_visible = false;
     ov.popover_kind = PopoverKind::None;
     ov.popover_hovered = None;
@@ -1587,21 +1591,25 @@ pub unsafe extern "system" fn scroll_bar_wnd_proc(
         WM_LBUTTONDOWN => {
             let x = (lparam.0 & 0xFFFF) as i16 as f32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
-            if let Ok(mut g) = ScrollCaptureOverlay::global().lock() {
+            let need_capture = if let Ok(mut g) = ScrollCaptureOverlay::global().lock() {
                 if let Some(idx) = hit_test_control_button(&g.control_layout, x, y) {
                     g.control_pressed_btn = Some(idx);
-                    unsafe {
-                        let _ = SetCapture(hwnd);
-                    }
                     let _ = render_control_bar_window(&mut g);
+                    true
                 } else {
                     let mut cur = POINT::default();
                     let _ = unsafe { GetCursorPos(&mut cur) };
                     g.control_dragging = true;
-                    g.control_drag_offset = (cur.x - g.control_bar_rect.left, cur.y - g.control_bar_rect.top);
-                    unsafe {
-                        let _ = SetCapture(hwnd);
-                    }
+                    g.control_drag_offset =
+                        (cur.x - g.control_bar_rect.left, cur.y - g.control_bar_rect.top);
+                    true
+                }
+            } else {
+                false
+            };
+            if need_capture {
+                unsafe {
+                    let _ = SetCapture(hwnd);
                 }
             }
             LRESULT(0)
@@ -1685,7 +1693,9 @@ pub unsafe extern "system" fn scroll_bar_wnd_proc(
             LRESULT(0)
         }
         WM_CAPTURECHANGED => {
-            if let Ok(mut g) = ScrollCaptureOverlay::global().lock() {
+            if let Ok(mut g) = ScrollCaptureOverlay::global().try_lock()
+                && (g.control_dragging || g.control_pressed_btn.is_some())
+            {
                 g.control_dragging = false;
                 g.control_pressed_btn = None;
                 if g.visible {
@@ -1697,22 +1707,29 @@ pub unsafe extern "system" fn scroll_bar_wnd_proc(
         WM_LBUTTONUP => {
             let x = (lparam.0 & 0xFFFF) as i16 as f32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
+            // 严禁在读取 control_pressed_btn / control_dragging 前调 ReleaseCapture()：
+            // Win32 ReleaseCapture() 会同步派发 WM_CAPTURECHANGED 抢先清空按压态，导致全部控制栏按钮点击失灵！
+            let release_state = ScrollCaptureOverlay::global().lock().ok().map(|mut g| {
+                let was_dragging = std::mem::take(&mut g.control_dragging);
+                let pressed = g.control_pressed_btn.take();
+                let released = hit_test_control_button(&g.control_layout, x, y);
+                (was_dragging, pressed, released)
+            });
             unsafe {
                 let _ = ReleaseCapture();
             }
-            if let Ok(mut g) = ScrollCaptureOverlay::global().lock() {
-                if g.control_dragging {
-                    g.control_dragging = false;
+            if let Some((was_dragging, pressed, released)) = release_state {
+                if was_dragging {
                     return LRESULT(0);
                 }
-                let pressed = g.control_pressed_btn.take();
-                let released = hit_test_control_button(&g.control_layout, x, y);
-                if let (Some(p), Some(r)) = (pressed, released)
-                    && p == r
-                {
-                    execute_control_slot(&mut g, r);
-                } else if g.visible {
-                    let _ = render_control_bar_window(&mut g);
+                if let Ok(mut g) = ScrollCaptureOverlay::global().lock() {
+                    if let (Some(p), Some(r)) = (pressed, released)
+                        && p == r
+                    {
+                        execute_control_slot(&mut g, r);
+                    } else if g.visible {
+                        let _ = render_control_bar_window(&mut g);
+                    }
                 }
             }
             LRESULT(0)

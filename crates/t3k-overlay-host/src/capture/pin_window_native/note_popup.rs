@@ -421,13 +421,13 @@ pub(crate) fn sync_pin_note_caption_window_fast_batch_ctx(
     Ok(())
 }
 
-/// 打开或更新带真实 `"EDIT"` 子控件的备注编辑弹出框 `Tools3000_PinNotePopup`。
-pub fn show_pin_note_popup_window(inst: &mut PinHostInstance) -> Result<(), String> {
+/// 准备并渲染备注编辑弹出框 `Tools3000_PinNotePopup`（纯锁内布局与建窗，严禁持锁激活抢焦）。
+/// 返回 `(popup_hwnd_raw, edit_hwnd_raw, hide_floating_bar_raw)`，供调用方在释放 `pin_registry()` 锁后再激活/藏窗。
+pub fn prepare_pin_note_popup_window(
+    inst: &mut PinHostInstance,
+) -> Result<(usize, usize, usize), String> {
     inst.floating_bar.visible = false;
-    hide_native_window(
-        &format!("pin_bar_{}", inst.pin_id),
-        inst.floating_bar.hwnd_raw,
-    );
+    let hide_bar_raw = inst.floating_bar.hwnd_raw;
 
     let ui_scale = compute_effective_ui_scale_for_point((
         inst.rect.left + inst.rect.width() / 2,
@@ -449,7 +449,15 @@ pub fn show_pin_note_popup_window(inst: &mut PinHostInstance) -> Result<(), Stri
     let hwnd = if existing != 0 {
         let hw = HWND(existing as *mut c_void);
         unsafe {
-            let _ = SetWindowPos(hw, None, rect.left, rect.top, w, h, SWP_NOZORDER);
+            let _ = SetWindowPos(
+                hw,
+                None,
+                rect.left,
+                rect.top,
+                w,
+                h,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
             let _ = MoveWindow(hw, rect.left, rect.top, w, h, true);
         }
         hw
@@ -508,7 +516,24 @@ pub fn show_pin_note_popup_window(inst: &mut PinHostInstance) -> Result<(), Stri
         surf.resize(w as u32, h as u32, 96);
     });
     render_note_popup_d2d(hwnd);
+    Ok((hwnd.0 as usize, edit_hwnd.0 as usize, hide_bar_raw))
+}
 
+/// 释锁后显现并聚焦备注编辑弹出框（避免持 `pin_registry` 锁时触发同步 `WM_KILLFOCUS`）。
+pub fn activate_pin_note_popup_window(
+    pin_id: u64,
+    hwnd_raw: usize,
+    edit_raw: usize,
+    hide_bar_raw: usize,
+) {
+    if hide_bar_raw != 0 {
+        hide_native_window(&format!("pin_bar_{pin_id}"), hide_bar_raw);
+    }
+    if hwnd_raw == 0 {
+        return;
+    }
+    let hwnd = HWND(hwnd_raw as *mut c_void);
+    let edit_hwnd = HWND(edit_raw as *mut c_void);
     unsafe {
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = InvalidateRect(Some(hwnd), None, false);
@@ -519,6 +544,14 @@ pub fn show_pin_note_popup_window(inst: &mut PinHostInstance) -> Result<(), Stri
             let _ = PostMessageW(Some(edit_hwnd), EM_SETSEL, WPARAM(len as usize), LPARAM(len));
         }
     }
+}
+
+/// 打开或更新带真实 `"EDIT"` 子控件的备注编辑弹出框 `Tools3000_PinNotePopup`（仅限锁外直接调用）。
+#[allow(dead_code)]
+pub fn show_pin_note_popup_window(inst: &mut PinHostInstance) -> Result<(), String> {
+    let pin_id = inst.pin_id;
+    let (hwnd_raw, edit_raw, hide_bar_raw) = prepare_pin_note_popup_window(inst)?;
+    activate_pin_note_popup_window(pin_id, hwnd_raw, edit_raw, hide_bar_raw);
     Ok(())
 }
 
@@ -800,11 +833,11 @@ fn render_note_popup_d2d(hwnd: HWND) {
 
 // ── 原位改字行内编辑弹窗 (`Tools3000_PinTextReplaceEditPopup`) ──────────────────
 
-/// 打开原位改字行内编辑窗（定位在对应文字行位置，预填原文字，回车直调 `apply_pin_text_replace_on_line`）。
-pub fn show_pin_text_replace_edit_popup(
+/// 准备原位改字行内编辑窗（纯锁内创建/更新，严禁持锁抢焦）；返回 `(popup_hwnd_raw, edit_hwnd_raw)`。
+pub fn prepare_pin_text_replace_edit_popup(
     inst: &mut PinHostInstance,
     line_idx: usize,
-) -> Result<(), String> {
+) -> Result<(usize, usize), String> {
     let Some(line) = inst
         .text_replace_state
         .line_boxes
@@ -955,6 +988,16 @@ pub fn show_pin_text_replace_edit_popup(
         st.open = true;
     }
 
+    Ok((hwnd.0 as usize, edit_hwnd.0 as usize))
+}
+
+/// 释锁后显现并聚焦原位改字行内编辑窗（避免持 `pin_registry` 锁时触发同步 `WM_KILLFOCUS`）。
+pub fn activate_pin_text_replace_edit_popup(hwnd_raw: usize, edit_raw: usize) {
+    if hwnd_raw == 0 {
+        return;
+    }
+    let hwnd = HWND(hwnd_raw as *mut c_void);
+    let edit_hwnd = HWND(edit_raw as *mut c_void);
     unsafe {
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = SetForegroundWindow(hwnd);
@@ -963,17 +1006,35 @@ pub fn show_pin_text_replace_edit_popup(
             let _ = PostMessageW(Some(edit_hwnd), EM_SETSEL, WPARAM(0), LPARAM(-1));
         }
     }
+}
+
+/// 打开原位改字行内编辑窗（仅限锁外直接调用）。
+#[allow(dead_code)]
+pub fn show_pin_text_replace_edit_popup(
+    inst: &mut PinHostInstance,
+    line_idx: usize,
+) -> Result<(), String> {
+    let (hwnd_raw, edit_raw) = prepare_pin_text_replace_edit_popup(inst, line_idx)?;
+    activate_pin_text_replace_edit_popup(hwnd_raw, edit_raw);
     Ok(())
 }
 
-pub fn hide_pin_text_replace_edit_popup(inst: &mut PinHostInstance) {
+/// 仅标记原位改字编辑窗状态关闭并返回待隐藏 HWND（供调用方释锁后再调 `hide_native_window`）。
+pub fn mark_pin_text_replace_edit_popup_closed(inst: &mut PinHostInstance) -> usize {
     let raw = inst.text_replace_edit_hwnd_raw;
+    if raw != 0
+        && let Ok(mut g) = text_replace_popup_states().lock()
+        && let Some(st) = g.get_mut(&(raw as isize))
+    {
+        st.open = false;
+    }
+    raw
+}
+
+#[allow(dead_code)]
+pub fn hide_pin_text_replace_edit_popup(inst: &mut PinHostInstance) {
+    let raw = mark_pin_text_replace_edit_popup_closed(inst);
     if raw != 0 {
-        if let Ok(mut g) = text_replace_popup_states().lock()
-            && let Some(st) = g.get_mut(&(raw as isize))
-        {
-            st.open = false;
-        }
         hide_native_window(&format!("pin_tr_edit_{}", inst.pin_id), raw);
     }
 }

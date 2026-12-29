@@ -12,14 +12,13 @@ use t3k_logging::t3k_info;
 
 use super::actions::{show_pin_hud, show_pin_toast};
 use super::ledger_sync::{notify_host_upsert_pin_bgra, sync_pin_metadata_throttled};
-use super::{PinHostInstance, pin_registry, query_work_area_for_rect};
+use super::{PinHideBatch, PinHostInstance, pin_registry, query_work_area_for_rect};
 use crate::capture::pin_window_native::{
-    hide_pin_context_menu_window, hide_pin_text_replace_edit_popup, sync_pin_border_chrome,
-    sync_pin_floating_bar, sync_pin_main_window, sync_pin_note_caption_window,
-    sync_pin_note_caption_window_fast, sync_pin_translate_bar_window,
+    sync_pin_border_chrome, sync_pin_floating_bar, sync_pin_main_window,
+    sync_pin_note_caption_window, sync_pin_note_caption_window_fast, sync_pin_translate_bar_window,
     write_unicode_text_to_clipboard,
 };
-use crate::native_win::{crop_image_buf, hide_native_window};
+use crate::native_win::crop_image_buf;
 use crate::overlay_i18n::OverlayI18n;
 
 /// 贴图局部裁剪前状态快照（用于 `Ctrl+Z` 一键撤销最近一次局部裁剪并还原原窗口坐标与缩放）。
@@ -95,42 +94,50 @@ pub fn start_pin_crop_mode(pin_id: u64) {
         super::actions::toggle_pin_fold(pin_id);
     }
 
-    let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
-    let Some(inst) = reg.instances.get_mut(&pin_id) else {
-        return;
+    let mut hide_batch = PinHideBatch::default();
+    let should_cancel = {
+        let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+        let Some(inst) = reg.instances.get_mut(&pin_id) else {
+            return;
+        };
+        if inst.crop_mode {
+            true
+        } else {
+            inst.ensure_hot_image_materialized();
+            inst.text_replace_mode = false;
+            inst.ocr_selection_mode = false;
+            inst.ocr_selected_rects.clear();
+            inst.ocr_selected_text.clear();
+            hide_batch.push_pin_text_replace_edit(inst);
+            hide_batch.push_pin_context_menu(inst);
+            inst.floating_bar.visible = false;
+            inst.floating_bar.sticky = false;
+            hide_batch.push(format!("pin_bar_{pin_id}"), inst.floating_bar.hwnd_raw);
+            hide_batch.push(format!("pin_tr_{pin_id}"), inst.translate_bar.hwnd_raw);
+            hide_batch.push(format!("pin_caption_{pin_id}"), inst.note_caption.hwnd_raw);
+
+            inst.crop_mode = true;
+            inst.crop_dragging = false;
+            inst.crop_client_start = None;
+            inst.crop_client_end = None;
+            let i18n = OverlayI18n::global();
+            show_pin_hud(
+                inst,
+                i18n.tr(
+                    "框选裁剪区 · Enter/双击确认 · Esc取消",
+                    "Drag to crop · Enter/DblClick confirm · Esc cancel",
+                ),
+                2400,
+            );
+            let _ = sync_pin_main_window(inst, false);
+            false
+        }
     };
-    if inst.crop_mode {
-        drop(reg);
+    if should_cancel {
         cancel_pin_crop_mode(pin_id);
         return;
     }
-    inst.ensure_hot_image_materialized();
-    inst.text_replace_mode = false;
-    inst.ocr_selection_mode = false;
-    inst.ocr_selected_rects.clear();
-    inst.ocr_selected_text.clear();
-    hide_pin_text_replace_edit_popup(inst);
-    hide_pin_context_menu_window(inst);
-    inst.floating_bar.visible = false;
-    inst.floating_bar.sticky = false;
-    hide_native_window(&format!("pin_bar_{pin_id}"), inst.floating_bar.hwnd_raw);
-    hide_native_window(&format!("pin_tr_{pin_id}"), inst.translate_bar.hwnd_raw);
-    hide_native_window(&format!("pin_caption_{pin_id}"), inst.note_caption.hwnd_raw);
-
-    inst.crop_mode = true;
-    inst.crop_dragging = false;
-    inst.crop_client_start = None;
-    inst.crop_client_end = None;
-    let i18n = OverlayI18n::global();
-    show_pin_hud(
-        inst,
-        i18n.tr(
-            "框选裁剪区 · Enter/双击确认 · Esc取消",
-            "Drag to crop · Enter/DblClick confirm · Esc cancel",
-        ),
-        2400,
-    );
-    let _ = sync_pin_main_window(inst, false);
+    hide_batch.execute_unlocked();
 }
 
 /// 取消并退出贴图局部裁剪模式。
