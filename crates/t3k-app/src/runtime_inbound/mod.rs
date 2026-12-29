@@ -211,6 +211,19 @@ impl OsHotkeyBackend for SwitchableOsHotkeyBackend {
     }
 }
 
+pub(crate) fn resolve_high_dpi_tray_icon_handle_for_theme(theme_pref: &str, hwnd: usize) -> usize {
+    #[cfg(windows)]
+    {
+        let h = t3k_tray::load_theme_tray_icon_win32(theme_pref, hwnd);
+        if h != 0 {
+            return h;
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = (theme_pref, hwnd);
+    resolve_high_dpi_tray_icon_handle()
+}
+
 pub(crate) fn resolve_high_dpi_tray_icon_handle() -> usize {
     unsafe {
         let cx = GetSystemMetrics(SM_CXSMICON).max(16);
@@ -315,7 +328,16 @@ pub(crate) fn is_resident_inbound_handled_rpc(env: &HostEnvelope) -> bool {
         || method == "overlay.cancelStudioExport"
         || (target == "host" && method == "overlay.cancelStudioExport")
         || method == "overlay.translateBatch"
+        || (matches!(target, "host" | "overlay" | "translate") && method == "translateBatch")
         || (target == "host" && method == "overlay.translateBatch")
+        || method == "translate.replaceInPlace"
+        || (target == "translate" && method == "replaceInPlace")
+        || method == "translate.getConfig"
+        || (target == "translate" && method == "getConfig")
+        || method == "translate.zhConvert"
+        || (target == "translate" && method == "zhConvert")
+        || method == "ocr.recognizeRegion"
+        || (target == "ocr" && method == "recognizeRegion")
         || method == "pin.updateMetadata"
         || (target == "pin" && method == "updateMetadata")
         || method == "recording.keycastToggle"
@@ -372,6 +394,9 @@ pub(crate) fn handle_resident_inbound(
         return;
     }
     if super::pin_ledger_bridge::try_handle_inbound(coord, env) {
+        return;
+    }
+    if input_bridges::try_handle_extra_overlay_inbound(coord, env) {
         return;
     }
 
@@ -1767,6 +1792,7 @@ pub(crate) fn trigger_selection_translate_action(
                         false,
                         monotonic_ms(),
                     );
+                    let dir_tag = if res.to_traditional { "s2t" } else { "t2s" };
                     let _ = coord_bg.registry().send_resident_envelope(
                         ResidentRole::OverlayHost,
                         &HostEnvelope::cmd(
@@ -1775,6 +1801,9 @@ pub(crate) fn trigger_selection_translate_action(
                             json!({
                                 "sourceText": captured,
                                 "text": captured,
+                                "translatedText": res.text,
+                                "zhConvertDirection": dir_tag,
+                                "direction": dir_tag,
                                 "mode": "zh_convert",
                                 "convertedText": res.text,
                                 "toTraditional": res.to_traditional,
@@ -1930,11 +1959,22 @@ pub(crate) fn dispatch_named_hotkey_action(coord: &Arc<P1RuntimeCoordinator>, na
     t3k_info!("[DIAG] dispatch_named_hotkey_action name={}", name);
     match name {
         "Toggle Search" | "Search In Current Folder" | "Takeover Win+S Search" => {
-            let folder_scope = if name == "Search In Current Folder" {
-                input_exec::query_active_explorer_folder_path()
+            let fg_hwnd = unsafe {
+                windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow().0 as usize
+            };
+            let auto_scope = coord
+                .config_store()
+                .get_value("/search/autoFolderScope")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let want_scope = name == "Search In Current Folder" || auto_scope;
+            let folder_scope = if want_scope {
+                input_exec::query_active_folder_for_window(fg_hwnd)
+                    .or_else(input_exec::query_active_explorer_folder_path)
             } else {
                 None
             };
+            let _ = coord.check_and_recover_hung_resident(ResidentRole::GpuiHost, now_ms);
             let _ = coord.registry().ensure_resident(
                 ResidentRole::SearchService,
                 None,
@@ -1949,12 +1989,19 @@ pub(crate) fn dispatch_named_hotkey_action(coord: &Arc<P1RuntimeCoordinator>, na
                 false,
                 now_ms,
             );
+            let _ = coord
+                .registry()
+                .grant_foreground_if_needed(ResidentRole::GpuiHost, false);
             let _ = coord.registry().send_resident_envelope(
                 ResidentRole::GpuiHost,
                 &HostEnvelope::cmd(
                     "search",
                     "show",
-                    json!({ "source": name, "folderScope": folder_scope }),
+                    json!({
+                        "source": name,
+                        "folderScope": folder_scope,
+                        "syncFolderScope": want_scope,
+                    }),
                 ),
                 OutboundPriority::ControlHigh,
             );
@@ -2085,6 +2132,7 @@ pub(crate) fn dispatch_named_hotkey_action(coord: &Arc<P1RuntimeCoordinator>, na
 }
 
 pub(crate) mod clipboard_toggle;
+pub(crate) mod input_bridges;
 
 mod hot_corner;
 pub(crate) use hot_corner::{

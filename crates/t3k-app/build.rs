@@ -51,6 +51,9 @@ fn parse_version_quad(ver: &str) -> (u16, u16, u16, u16) {
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=../../resources/app.ico");
+    println!("cargo:rerun-if-changed=../../resources/tray.ico");
+    println!("cargo:rerun-if-changed=../../resources/tray_dark.ico");
+    println!("cargo:rerun-if-changed=../../resources/tray_color.ico");
 
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     if target_os != "windows" {
@@ -64,16 +67,22 @@ fn main() {
     let file_ver_str = format!("{v1}.{v2}.{v3}.{v4}");
     let file_ver_comma = format!("{v1},{v2},{v3},{v4}");
 
-    let ico_path = manifest_dir
-        .join("..")
-        .join("..")
-        .join("resources")
-        .join("app.ico");
+    let res_dir = manifest_dir.join("..").join("..").join("resources");
+    let ico_path = res_dir.join("app.ico");
     assert!(
         ico_path.is_file(),
         "缺少共享主图标 ../../resources/app.ico: {}",
         ico_path.display()
     );
+    let resolve_ico_or_fallback = |file_name: &str| -> String {
+        let cand = res_dir.join(file_name);
+        let chosen = if cand.is_file() { cand } else { ico_path.clone() };
+        chosen.display().to_string().replace('\\', "\\\\")
+    };
+    let ico_app_esc = ico_path.display().to_string().replace('\\', "\\\\");
+    let ico_tray_light_esc = resolve_ico_or_fallback("tray.ico");
+    let ico_tray_dark_esc = resolve_ico_or_fallback("tray_dark.ico");
+    let ico_tray_color_esc = resolve_ico_or_fallback("tray_color.ico");
 
     // 1. 生成本地 uiAccess="false" + PerMonitorV2 DPI 清单
     let manifest_path = out_dir.join("t3k_app.manifest");
@@ -124,13 +133,16 @@ fn main() {
         manifest_path.display()
     );
 
-    // 2. 生成并编译 VERSIONINFO + 官方图标资源
-    let ico_rc_escaped = ico_path.display().to_string().replace('\\', "\\\\");
+    // 2. 生成并编译 VERSIONINFO + 官方多主题图标资源 (1 + 101..104，1:1 对齐 main:src/Tools3000.rc)
     let rc_path = out_dir.join("t3k_app.rc");
     let rc_text = format!(
         r#"#pragma code_page(65001)
 
-1 ICON "{ico_rc_escaped}"
+1   ICON "{ico_app_esc}"
+101 ICON "{ico_app_esc}"
+102 ICON "{ico_tray_light_esc}"
+103 ICON "{ico_tray_dark_esc}"
+104 ICON "{ico_tray_color_esc}"
 
 1 VERSIONINFO
  FILEVERSION {file_ver_comma}

@@ -20,6 +20,12 @@ pub const TIMER_ID_TRAY_RETRY: usize = 2001;
 pub const TRAY_RETRY_INTERVAL_MS: u32 = 2000;
 pub const TRAY_ICON_UID: u32 = 1;
 
+/// 嵌入 EXE 的多主题图标资源 ID（1:1 对齐 `main:src/resource.h` 与 `Tools3000.rc`）。
+pub const IDI_APP_ICON: u16 = 101;
+pub const IDI_TRAY_LIGHT_ICON: u16 = 102;
+pub const IDI_TRAY_DARK_ICON: u16 = 103;
+pub const IDI_TRAY_COLOR_ICON: u16 = 104;
+
 /// Explorer 崩溃重启广播消息名（用于自动重建系统托盘图标）。
 pub const TASKBAR_CREATED_MESSAGE_NAME: &str = "TaskbarCreated";
 

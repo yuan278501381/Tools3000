@@ -62,9 +62,9 @@ pub const fn dialog_mode_to_overlay_str(mode: DialogMode) -> &'static str {
     }
 }
 
-/// 构造发送至 P3 `OverlayHost` 的 `dialog.showRibbon` 载荷（附带当前路径、资源管理器、收藏夹与最近目录）。
+/// 构造发送至 P3 `OverlayHost` 的 `dialog.showRibbon` 全量上下文载荷（含 5 项扩展上下文）。
 #[allow(clippy::too_many_arguments)]
-pub fn build_show_ribbon_payload_with_folders(
+pub fn build_show_ribbon_payload_extended(
     hwnd: usize,
     rect: ScreenRect,
     mode: DialogMode,
@@ -73,6 +73,11 @@ pub fn build_show_ribbon_payload_with_folders(
     explorer_folders: &[String],
     favorite_folders: &[String],
     recent_folders: &[String],
+    process_name: &str,
+    app_last_folder: &str,
+    fixed_workspace: &str,
+    system_recent_folders: &[String],
+    workspace_folders: &[String],
 ) -> Value {
     json!({
         "hwnd": hwnd as u64,
@@ -88,7 +93,41 @@ pub fn build_show_ribbon_payload_with_folders(
         "explorerFolders": explorer_folders,
         "favoriteFolders": favorite_folders,
         "recentFolders": recent_folders,
+        "processName": process_name,
+        "appLastFolder": app_last_folder,
+        "fixedWorkspace": fixed_workspace,
+        "systemRecentFolders": system_recent_folders,
+        "workspaceFolders": workspace_folders,
     })
+}
+
+/// 构造发送至 P3 `OverlayHost` 的 `dialog.showRibbon` 载荷（附带当前路径、资源管理器、收藏夹与最近目录）。
+#[allow(clippy::too_many_arguments)]
+pub fn build_show_ribbon_payload_with_folders(
+    hwnd: usize,
+    rect: ScreenRect,
+    mode: DialogMode,
+    position: &str,
+    current_folder: &str,
+    explorer_folders: &[String],
+    favorite_folders: &[String],
+    recent_folders: &[String],
+) -> Value {
+    build_show_ribbon_payload_extended(
+        hwnd,
+        rect,
+        mode,
+        position,
+        current_folder,
+        explorer_folders,
+        favorite_folders,
+        recent_folders,
+        "",
+        "",
+        "",
+        &[],
+        &[],
+    )
 }
 
 /// 构造发送至 P3 `OverlayHost` 的 `dialog.showRibbon` 载荷。
@@ -455,13 +494,13 @@ fn show_or_update_ribbon(
         return;
     };
     let screen_rc = ScreenRect::new(rc.left, rc.top, rc.right, rc.bottom);
-    let mut current_folder = {
+    let (mut current_folder, process_name) = {
         let mut st = rt.state.lock().unwrap_or_else(|e| e.into_inner());
         st.active_ribbon_hwnd = Some(hwnd);
         st.last_location_emit = Some(Instant::now());
         st.sessions
             .get(&hwnd)
-            .map(|ses| ses.current_folder.clone())
+            .map(|ses| (ses.current_folder.clone(), ses.process_name.clone()))
             .unwrap_or_default()
     };
     if current_folder.is_empty()
@@ -473,7 +512,64 @@ fn show_or_update_ribbon(
     let explorer_folders = rt.module.win32_tracker().refresh_open_windows();
     let favorite_folders = rt.module.memory().get_favorites();
     let recent_folders = rt.module.memory().get_recent_paths(12);
-    let payload = build_show_ribbon_payload_with_folders(
+    let app_last_folder = if process_name.is_empty() {
+        String::new()
+    } else {
+        rt.module
+            .memory()
+            .get_app_path(&process_name)
+            .unwrap_or_default()
+    };
+    let all_app_memories = rt.module.memory().get_all_app_memories();
+    let proc_key = t3k_dialog::canonical_process_key(&process_name);
+    let fixed_workspace = if proc_key.is_empty() {
+        String::new()
+    } else {
+        all_app_memories
+            .iter()
+            .find(|item| {
+                item.is_fixed
+                    && !item.fixed_workspace.trim().is_empty()
+                    && t3k_dialog::canonical_process_key(&item.process_name) == proc_key
+            })
+            .map(|item| item.fixed_workspace.clone())
+            .unwrap_or_default()
+    };
+    let mut workspace_folders: Vec<String> = Vec::new();
+    for item in &all_app_memories {
+        let ws = item.fixed_workspace.trim();
+        if item.is_fixed
+            && !ws.is_empty()
+            && !workspace_folders.iter().any(|p| p.eq_ignore_ascii_case(ws))
+        {
+            workspace_folders.push(ws.to_string());
+        }
+    }
+    let system_recent_folders: Vec<String> = if cfg.include_system_recent {
+        let model = rt.module.win32_tracker().collect_recent_menu_model(
+            &process_name,
+            &app_last_folder,
+            &recent_folders,
+            12,
+        );
+        let mut sys_out: Vec<String> = Vec::new();
+        for entry in model.this_app.iter().chain(model.recent.iter()) {
+            if matches!(
+                entry.source,
+                t3k_dialog::RecentFolderSource::AppLastVisited
+                    | t3k_dialog::RecentFolderSource::SavedOrOpenedFile
+                    | t3k_dialog::RecentFolderSource::RecentItems
+            ) && !entry.path.trim().is_empty()
+                && !sys_out.iter().any(|p| p.eq_ignore_ascii_case(&entry.path))
+            {
+                sys_out.push(entry.path.clone());
+            }
+        }
+        sys_out
+    } else {
+        Vec::new()
+    };
+    let mut payload = build_show_ribbon_payload_extended(
         hwnd,
         screen_rc,
         mode,
@@ -482,7 +578,20 @@ fn show_or_update_ribbon(
         &explorer_folders,
         &favorite_folders,
         &recent_folders,
+        &process_name,
+        &app_last_folder,
+        &fixed_workspace,
+        &system_recent_folders,
+        &workspace_folders,
     );
+    if !cfg.inline_search_hotkey.trim().is_empty()
+        && let Some(obj) = payload.as_object_mut()
+    {
+        obj.insert(
+            "inlineSearchHotkey".to_string(),
+            json!(cfg.inline_search_hotkey.trim()),
+        );
+    }
     (rt.overlay_sender)("dialog", "showRibbon", payload);
 }
 

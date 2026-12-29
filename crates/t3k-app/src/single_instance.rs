@@ -13,7 +13,7 @@ use std::ptr::null_mut;
 use t3k_isolation::{RuntimeNamespace, build_current_user_pipe_sddl, query_current_process_user_sid};
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HLOCAL, HWND,
-    LPARAM, LocalFree, WPARAM,
+    LPARAM, LocalFree, WAIT_ABANDONED, WAIT_OBJECT_0, WPARAM,
 };
 use windows::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
@@ -21,9 +21,11 @@ use windows::Win32::Security::Authorization::{
 use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
 use windows::Win32::System::Threading::{
     CreateMutexExW, MUTEX_MODIFY_STATE, ReleaseMutex, SYNCHRONIZATION_ACCESS_RIGHTS,
+    WaitForSingleObject,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, SMTO_ABORTIFHUNG, SendMessageTimeoutW,
+    AllowSetForegroundWindow, FindWindowW, GetWindowThreadProcessId, SMTO_ABORTIFHUNG,
+    SendMessageTimeoutW,
 };
 use windows::core::PCWSTR;
 
@@ -102,10 +104,22 @@ pub fn build_scoped_mutex_name(ns: &RuntimeNamespace, role: &str) -> String {
     name
 }
 
-/// 尝试在当前桌面会话与隔离命名空间内获取单实例互斥锁。
+/// 尝试在当前桌面会话与隔离命名空间内获取单实例互斥锁（无等待）。
 pub fn try_acquire_single_instance(
     ns: &RuntimeNamespace,
     role: &str,
+) -> Result<SingleInstanceOutcome, String> {
+    try_acquire_single_instance_with_wait(ns, role, 0)
+}
+
+/// 尝试获取单实例互斥锁，支持 `--restart-pid` 交接场景等待旧实例在 `wait_ms`（如 30s）内释放锁。
+///
+/// 1:1 对齐 `main:src/main.cpp:1608-1620`：以单实例互斥锁而非盲等 PID 作为权威交接屏障，
+/// 等待超时仍无法获取时返回 `AlreadyRunning` 供调用方 Fail-Closed，严防双托盘图标与双钩子冲突。
+pub fn try_acquire_single_instance_with_wait(
+    ns: &RuntimeNamespace,
+    role: &str,
+    wait_ms: u32,
 ) -> Result<SingleInstanceOutcome, String> {
     let mutex_name = build_scoped_mutex_name(ns, role);
     let window_class = ns.message_window_class(role);
@@ -157,6 +171,17 @@ pub fn try_acquire_single_instance(
     match create_res {
         Ok(handle) => {
             if last_err == ERROR_ALREADY_EXISTS {
+                if wait_ms > 0 {
+                    let wr = unsafe { WaitForSingleObject(handle, wait_ms) };
+                    if wr == WAIT_OBJECT_0 || wr == WAIT_ABANDONED {
+                        return Ok(SingleInstanceOutcome::Acquired(SingleInstanceGuard {
+                            handle,
+                            mutex_name,
+                            window_class,
+                            owned: true,
+                        }));
+                    }
+                }
                 unsafe {
                     let _ = CloseHandle(handle);
                 }
@@ -181,6 +206,20 @@ pub fn try_acquire_single_instance(
     }
 }
 
+/// 在向已运行宿主转发激活/Shell 动作前，显式授予其前台窗口激活权 (`AllowSetForegroundWindow`)。
+pub fn allow_foreground_for_window(hwnd: HWND) {
+    if hwnd.0.is_null() {
+        return;
+    }
+    let mut target_pid = 0u32;
+    unsafe {
+        let _ = GetWindowThreadProcessId(hwnd, Some(&mut target_pid));
+        if target_pid != 0 {
+            let _ = AllowSetForegroundWindow(target_pid);
+        }
+    }
+}
+
 /// 在当前命名空间内查找已运行主宿主的隐藏消息窗句柄。
 pub fn find_existing_host_window(ns: &RuntimeNamespace, role: &str) -> Option<HWND> {
     let class_name = ns.message_window_class(role);
@@ -201,6 +240,10 @@ pub fn forward_command_to_running_instance(
     let Some(hwnd) = find_existing_host_window(ns, role) else {
         return false;
     };
+
+    if matches!(command, ForwardCommand::Activate(_)) {
+        allow_foreground_for_window(hwnd);
+    }
 
     let (msg, wparam) = match command {
         ForwardCommand::Quit => (WM_TOOLS3000_QUIT, 0usize),

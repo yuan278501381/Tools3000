@@ -3,7 +3,7 @@
 //! 从 `runtime_wiring.rs` 高内聚拆出，保持控制核模块单文件 `<= 2200` 行。
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 
 use serde_json::json;
@@ -22,6 +22,74 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use super::super::managed_registry::ResidentRole;
 use super::super::runtime_wiring::{P1RuntimeCoordinator, monotonic_ms};
+
+#[derive(Debug, Clone, Copy, Default)]
+struct OrbRectState {
+    visible: bool,
+    hwnd: usize,
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+
+static SELECTION_ORB_RECT_STATE: OnceLock<Mutex<OrbRectState>> = OnceLock::new();
+
+/// 接收 P3 `translate.orbRectChanged` 上行事件，更新划词悬浮球实时屏幕矩形以防点击自毁。
+pub(crate) fn update_selection_orb_rect_from_overlay(payload: &serde_json::Value) {
+    let visible = payload
+        .get("visible")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    let hwnd = payload
+        .get("hwnd")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0) as usize;
+    let rect = payload.get("rect");
+    let left = rect
+        .and_then(|r| r.get("left"))
+        .and_then(serde_json::Value::as_i64)
+        .unwrap_or(0) as i32;
+    let top = rect
+        .and_then(|r| r.get("top"))
+        .and_then(serde_json::Value::as_i64)
+        .unwrap_or(0) as i32;
+    let right = rect
+        .and_then(|r| r.get("right"))
+        .and_then(serde_json::Value::as_i64)
+        .unwrap_or(0) as i32;
+    let bottom = rect
+        .and_then(|r| r.get("bottom"))
+        .and_then(serde_json::Value::as_i64)
+        .unwrap_or(0) as i32;
+    let cell = SELECTION_ORB_RECT_STATE.get_or_init(|| Mutex::new(OrbRectState::default()));
+    if let Ok(mut g) = cell.lock() {
+        *g = OrbRectState {
+            visible,
+            hwnd,
+            left,
+            top,
+            right,
+            bottom,
+        };
+    }
+}
+
+fn is_point_inside_cached_orb_rect(x: i32, y: i32) -> bool {
+    let Some(cell) = SELECTION_ORB_RECT_STATE.get() else {
+        return false;
+    };
+    let Ok(g) = cell.try_lock() else {
+        return false;
+    };
+    g.visible
+        && g.right > g.left
+        && g.bottom > g.top
+        && x >= g.left
+        && x <= g.right
+        && y >= g.top
+        && y <= g.bottom
+}
 
 /// 挂载鼠标槽 1 (`SelectionTranslate`)：零剪贴板污染拖拽/双击选区浮标触发（仅在松手后异步探测）。
 pub(crate) fn wire_selection_translate_slot(coord: &Arc<P1RuntimeCoordinator>) {
@@ -51,8 +119,11 @@ pub(crate) fn wire_selection_translate_slot(coord: &Arc<P1RuntimeCoordinator>) {
                 return false;
             }
             if ev.msg == 0x0201 {
-                // QT-01：点击坐标落在划词悬浮球 (`Tools3000_SelectionTranslateOrb`) 自身矩形内时绝不发送隐藏，
+                // QT-01：点击坐标落在划词悬浮球 (`Tools3000_SelectionTranslateOrb`) 自身矩形或窗口内时绝不发送隐藏，
                 // 避免用户点击角标准备翻译时悬浮球抢先自毁！
+                if is_point_inside_cached_orb_rect(ev.x, ev.y) {
+                    return false;
+                }
                 let clicked_on_orb = unsafe {
                     let pt = windows::Win32::Foundation::POINT { x: ev.x, y: ev.y };
                     let h = windows::Win32::UI::WindowsAndMessaging::WindowFromPoint(pt);
@@ -281,13 +352,34 @@ pub(crate) fn publish_visual_snapshot_and_broadcast(coord: &P1RuntimeCoordinator
     }
 }
 
-/// 同步 `/spotlight`（含 `doubleCtrlMode`）、`/screenAnnotator` 与 `/keycast` 配置至活跃 P3 `OverlayHost`。
+/// 同步 `/spotlight`（含 `doubleCtrlMode`/`triggerShakeMouse`/`mouseTrailEnabled`/`clickRippleEnabled`）、
+/// `/screenAnnotator` 与 `/keycast` 配置至活跃 P3 `OverlayHost`，并在冷态按需唤醒 P3 承接鼠标特效。
 pub(crate) fn sync_overlay_tool_settings_from_config(coord: &P1RuntimeCoordinator) {
+    coord.sync_spotlight_mouse_flags_from_config();
     if coord
         .registry()
         .resident_pid(ResidentRole::OverlayHost)
         .is_none()
     {
+        if !coord.is_probe_mode()
+            && !coord.is_shutting_down_atomic()
+            && coord.needs_overlay_for_spotlight_mouse_features()
+        {
+            let reg_bg = Arc::clone(coord.registry());
+            let br_bg = Arc::clone(coord.bridge());
+            let ts = monotonic_ms();
+            let _ = thread::Builder::new()
+                .name("t3k-spotlight-cold-wake".to_string())
+                .spawn(move || {
+                    let _ = reg_bg.ensure_resident(
+                        ResidentRole::OverlayHost,
+                        Some(br_bg),
+                        None,
+                        true,
+                        ts,
+                    );
+                });
+        }
         return;
     }
     let cfg = coord.config_store();

@@ -44,6 +44,7 @@ use crate::runtime_wiring::{P1RuntimeCoordinator, monotonic_ms};
 use crate::settings_compat_rpc::enumerate_system_monitors;
 
 pub mod overlay_nav;
+pub(crate) mod tray_native;
 
 const CLIPBOARD_FIRST_PAINT_LIMIT: usize = 48;
 const CLIPBOARD_DEFAULT_QUERY_LIMIT: usize = 5000;
@@ -1816,11 +1817,16 @@ pub(crate) use inbound_events::handle_gpui_inbound_event;
 pub(crate) fn execute_tray_or_panel_action(
     coord: &Arc<P1RuntimeCoordinator>,
     action: &str,
-    _payload: &Value,
+    payload: &Value,
 ) -> Result<Value, String> {
     let now_ms = monotonic_ms();
+    let source = payload
+        .get("source")
+        .and_then(Value::as_str)
+        .unwrap_or("");
     match action {
         "openSettings" | "settings" => {
+            let _ = coord.check_and_recover_hung_resident(ResidentRole::GpuiHost, now_ms);
             let _ = coord.registry().ensure_resident(
                 ResidentRole::GpuiHost,
                 Some(Arc::clone(coord.bridge())),
@@ -1828,13 +1834,37 @@ pub(crate) fn execute_tray_or_panel_action(
                 false,
                 now_ms,
             );
+            let _ = coord
+                .registry()
+                .grant_foreground_if_needed(ResidentRole::GpuiHost, false);
+            let page = payload
+                .get("page")
+                .or_else(|| payload.get("navId"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let sub_tab = payload
+                .get("subTab")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let (cmd, cmd_payload) = if let Some(p) = page {
+                if let Some(st) = sub_tab {
+                    ("navigate", json!({ "page": p, "subTab": st }))
+                } else {
+                    ("navigate", json!({ "page": p }))
+                }
+            } else {
+                ("show", json!({}))
+            };
             let _ = coord.registry().send_resident_envelope(
                 ResidentRole::GpuiHost,
-                &HostEnvelope::cmd("settings", "show", json!({})),
+                &HostEnvelope::cmd("settings", cmd, cmd_payload),
                 OutboundPriority::ControlHigh,
             );
         }
         "openAbout" | "about" => {
+            let _ = coord.check_and_recover_hung_resident(ResidentRole::GpuiHost, now_ms);
             let _ = coord.registry().ensure_resident(
                 ResidentRole::GpuiHost,
                 Some(Arc::clone(coord.bridge())),
@@ -1850,6 +1880,7 @@ pub(crate) fn execute_tray_or_panel_action(
         }
         "search" => coord.dispatch_named_hotkey_action("Toggle Search"),
         "todo" => {
+            let _ = coord.check_and_recover_hung_resident(ResidentRole::GpuiHost, now_ms);
             let _ = coord.registry().ensure_resident(
                 ResidentRole::GpuiHost,
                 Some(Arc::clone(coord.bridge())),
@@ -1868,7 +1899,52 @@ pub(crate) fn execute_tray_or_panel_action(
         "recording" | "record" => coord.dispatch_named_hotkey_action("Record"),
         "ocr" => coord.dispatch_named_hotkey_action("OCR"),
         "pin_paste" | "pinPaste" => coord.dispatch_named_hotkey_action("Pin Paste"),
+        "translate" if source == "trayLeftClick" => {
+            // 1:1 对齐 main:src/main.cpp:1991-1995：托盘左键快捷“翻译”弹出轻量划词/剪贴板快译浮窗，而非独立大工作台
+            let c_bg = Arc::clone(coord);
+            let _ = thread::Builder::new()
+                .name("t3k-tray-quick-tr".to_string())
+                .spawn(move || {
+                    let mut pt = POINT::default();
+                    let _ = unsafe { GetCursorPos(&mut pt) };
+                    let mut text = crate::runtime_inbound::capture_selection_text_nondestructive(&c_bg);
+                    if text.trim().is_empty() {
+                        text = crate::builtin_commands_wiring::read_current_clipboard_unicode_text()
+                            .unwrap_or_default();
+                    }
+                    if c_bg
+                        .registry()
+                        .ensure_resident(
+                            ResidentRole::OverlayHost,
+                            Some(Arc::clone(c_bg.bridge())),
+                            None,
+                            false,
+                            monotonic_ms(),
+                        )
+                        .is_ok()
+                    {
+                        let _ = c_bg
+                            .registry()
+                            .grant_foreground_if_needed(ResidentRole::OverlayHost, false);
+                        let _ = c_bg.registry().send_resident_envelope(
+                            ResidentRole::OverlayHost,
+                            &HostEnvelope::cmd(
+                                "translate",
+                                "showQuickPopup",
+                                json!({
+                                    "sourceText": text,
+                                    "text": text,
+                                    "x": pt.x,
+                                    "y": pt.y,
+                                }),
+                            ),
+                            OutboundPriority::ControlHigh,
+                        );
+                    }
+                });
+        }
         "translate" | "translator" => {
+            let _ = coord.check_and_recover_hung_resident(ResidentRole::GpuiHost, now_ms);
             let _ = coord.registry().ensure_resident(
                 ResidentRole::GpuiHost,
                 Some(Arc::clone(coord.bridge())),
@@ -1904,20 +1980,34 @@ pub(crate) fn execute_tray_or_panel_action(
             }
         }
         "restartElevated" => {
-            let _ = coord.bridge().dispatch_sync(RpcRequest {
+            let resp = coord.bridge().dispatch_sync(RpcRequest {
                 method: "app.restartElevated".to_string(),
                 trace_id: "tray-elev".to_string(),
                 payload: json!({}),
             });
-            coord.post_close_to_bound_hwnd();
+            let confirmed = resp.ok
+                && resp.data.as_ref().is_some_and(|d| {
+                    d.get("success").and_then(Value::as_bool) == Some(true)
+                        && d.get("cancelled").and_then(Value::as_bool) != Some(true)
+                });
+            if confirmed {
+                coord.post_close_to_bound_hwnd();
+            }
         }
         "restartDemoted" => {
-            let _ = coord.bridge().dispatch_sync(RpcRequest {
+            let resp = coord.bridge().dispatch_sync(RpcRequest {
                 method: "app.restartDemoted".to_string(),
                 trace_id: "tray-dem".to_string(),
                 payload: json!({}),
             });
-            coord.post_close_to_bound_hwnd();
+            let confirmed = resp.ok
+                && resp.data.as_ref().is_some_and(|d| {
+                    d.get("success").and_then(Value::as_bool) == Some(true)
+                        && d.get("cancelled").and_then(Value::as_bool) != Some(true)
+                });
+            if confirmed {
+                coord.post_close_to_bound_hwnd();
+            }
         }
         "exit" | "quit" => {
             let _ = coord.bridge().dispatch_sync(RpcRequest {

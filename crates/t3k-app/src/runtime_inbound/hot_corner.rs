@@ -233,6 +233,21 @@ fn dispatch_hot_corner_action(coord: &Arc<P1RuntimeCoordinator>, cfg: HotCornerC
     });
 }
 
+/// 向 P3 `OverlayHost` 发送 150ms 热区触发确认柔光脉冲 (`gesture.hotZonePulse`)。
+fn emit_hot_zone_pulse(coord: &P1RuntimeCoordinator) {
+    if coord
+        .registry()
+        .resident_pid(ResidentRole::OverlayHost)
+        .is_some()
+    {
+        let _ = coord.registry().send_resident_envelope(
+            ResidentRole::OverlayHost,
+            &HostEnvelope::cmd("gesture", "hotZonePulse", json!({})),
+            OutboundPriority::ControlHigh,
+        );
+    }
+}
+
 /// 挂接屏幕触发角点击/滚轮拦截器（零锁热路径快退，支持左/右/中键与滚轮 + 配对 UP 吞噬 + 30ms 滚轮防抖；
 /// 绝不在未绑定动作时误吞鼠标按键！）。
 pub(crate) fn wire_hot_corner_interceptor(coord: &Arc<P1RuntimeCoordinator>) {
@@ -311,7 +326,10 @@ pub(crate) fn wire_hot_corner_interceptor(coord: &Arc<P1RuntimeCoordinator>) {
                 }
                 let cfg_owned = cfg.clone();
                 let c_exec = Arc::clone(&c_hz);
-                thread::spawn(move || dispatch_hot_corner_action(&c_exec, cfg_owned));
+                thread::spawn(move || {
+                    emit_hot_zone_pulse(&c_exec);
+                    dispatch_hot_corner_action(&c_exec, cfg_owned);
+                });
                 return true;
             }
             // 铁律：未绑定触发角动作时必须返回 false 原生放行，严禁吞掉右键/左键/中键！
@@ -353,7 +371,14 @@ pub(crate) fn poll_hot_corner_hover_tick(coord: &Arc<P1RuntimeCoordinator>) {
     let params = HotZoneGeometryParams::default();
     let now = monotonic_epoch_ms();
 
-    let (triggered_opt, next_zone, prev_zone, active_mon_id) = {
+    let (
+        triggered_opt,
+        next_zone,
+        prev_zone,
+        active_mon_id,
+        prev_mon_id,
+        progress_to_emit,
+    ) = {
         let mut tracker = coord.hot_corner_tracker_lock();
         let mut eval_state = state.clone();
         eval_state.active_zone = tracker.active_zone;
@@ -373,13 +398,34 @@ pub(crate) fn poll_hot_corner_hover_tick(coord: &Arc<P1RuntimeCoordinator>) {
         tracker.entered_at_ms = eval_state.entered_at_ms;
         tracker.hover_fired_for_entry = eval_state.hover_fired_for_entry;
         let prev = tracker.last_notified_zone;
+        let prev_mon = tracker.last_notified_monitor_id.clone();
         let next = if state.show_zone_indicator {
             eval_state.active_zone
         } else {
             HotZone::None
         };
+        let next_mon = if next == HotZone::None {
+            String::new()
+        } else {
+            tracker.active_monitor_id.clone()
+        };
         tracker.last_notified_zone = next;
-        (triggered, next, prev, tracker.active_monitor_id.clone())
+        tracker.last_notified_monitor_id = next_mon.clone();
+
+        let progress_opt = if next != HotZone::None {
+            let pct = (eval_state.dwell_progress.clamp(0.0, 1.0) * 100.0).round() as u8;
+            if pct != tracker.last_notified_progress_pct || next != prev || next_mon != prev_mon {
+                tracker.last_notified_progress_pct = pct;
+                Some(f32::from(pct) / 100.0)
+            } else {
+                None
+            }
+        } else {
+            tracker.last_notified_progress_pct = 0;
+            None
+        };
+
+        (triggered, next, prev, next_mon, prev_mon, progress_opt)
     };
 
     if let Some(triggered_cfg) = triggered_opt
@@ -387,10 +433,13 @@ pub(crate) fn poll_hot_corner_hover_tick(coord: &Arc<P1RuntimeCoordinator>) {
         && !triggered_cfg.action.trim().eq_ignore_ascii_case("none")
     {
         let c_exec = Arc::clone(coord);
-        thread::spawn(move || dispatch_hot_corner_action(&c_exec, triggered_cfg));
+        thread::spawn(move || {
+            emit_hot_zone_pulse(&c_exec);
+            dispatch_hot_corner_action(&c_exec, triggered_cfg);
+        });
     }
 
-    if next_zone != prev_zone {
+    if next_zone != prev_zone || active_mon_id != prev_mon_id {
         if next_zone == HotZone::None {
             let _ = coord.registry().send_resident_envelope(
                 ResidentRole::OverlayHost,
@@ -417,6 +466,7 @@ pub(crate) fn poll_hot_corner_hover_tick(coord: &Arc<P1RuntimeCoordinator>) {
             let payload = if let Some(mon) = active_mon {
                 json!({
                     "zone": zone_key,
+                    "monitorId": mon.id,
                     "monitorRect": {
                         "left": mon.rc_monitor.left,
                         "top": mon.rc_monitor.top,
@@ -426,8 +476,9 @@ pub(crate) fn poll_hot_corner_hover_tick(coord: &Arc<P1RuntimeCoordinator>) {
                     "dpiScale": mon.dpi_scale,
                 })
             } else {
-                json!({ "zone": zone_key })
+                json!({ "zone": zone_key, "monitorId": active_mon_id })
             };
+            let initial_progress = progress_to_emit;
             let ts = monotonic_ms();
             let _ = thread::Builder::new().name("t3k-hz-show".into()).spawn(move || {
                 let _ = reg_bg.ensure_resident(
@@ -442,8 +493,26 @@ pub(crate) fn poll_hot_corner_hover_tick(coord: &Arc<P1RuntimeCoordinator>) {
                     &HostEnvelope::cmd("gesture", "hotZoneShow", payload),
                     OutboundPriority::Normal,
                 );
+                if let Some(p) = initial_progress {
+                    let _ = reg_bg.send_resident_envelope(
+                        ResidentRole::OverlayHost,
+                        &HostEnvelope::cmd("gesture", "hotZoneProgress", json!({ "progress": p })),
+                        OutboundPriority::Normal,
+                    );
+                }
             });
         }
+    } else if let Some(p) = progress_to_emit
+        && coord
+            .registry()
+            .resident_pid(ResidentRole::OverlayHost)
+            .is_some()
+    {
+        let _ = coord.registry().send_resident_envelope(
+            ResidentRole::OverlayHost,
+            &HostEnvelope::cmd("gesture", "hotZoneProgress", json!({ "progress": p })),
+            OutboundPriority::Normal,
+        );
     }
 }
 
