@@ -27,8 +27,32 @@ pub const CONFIG_LEGACY_WATERMARK_ENABLED: &str = "/capture/watermark/enabled";
 /// 截图标注偏好配置根路径。
 pub const CONFIG_MARKUP_ROOT: &str = "/capture/markup";
 
-/// `#551` 独立工具填充偏好槽位根路径。
+/// `#551` 独立工具填充偏好槽位根路径（v1 兼容保留）。
 pub const CONFIG_MARKUP_TOOL_STYLES_ROOT: &str = "/capture/markup/toolStyles";
+
+/// `schemaVersion: 2` 16 工具全独立持久化 Profile 根路径。
+pub const CONFIG_MARKUP_TOOL_PROFILES_ROOT: &str = "/capture/markup/toolProfiles";
+
+/// 截图标注偏好持久化 Schema 当前版本号（v2：16 工具全独立 Profile）。
+pub const MARKUP_PREFS_SCHEMA_VERSION: u32 = 2;
+
+/// 局部放大镜倍率与尺寸单一事实源常量（与 D2D/CPU 渲染、滚轮微调与配置校验 100% 对齐）。
+pub const MAGNIFIER_MIN_SCALE: f32 = 1.5;
+pub const MAGNIFIER_MAX_SCALE: f32 = 6.0;
+pub const MAGNIFIER_WHEEL_STEP: f32 = 0.25;
+pub const MAGNIFIER_MIN_RADIUS: i32 = 20;
+pub const MAGNIFIER_MAX_RADIUS: i32 = 240;
+/// 局部放大镜判定为分离引出态的最小中心距离阈值（像素）。
+pub const MAGNIFIER_CALLOUT_OFFSET_THRESHOLD_PX: f32 = 8.0;
+
+/// 图元旋转三档磁吸角度常量（单位：度）。
+pub const ROTATION_SNAP_SHIFT_STEP_DEG: f32 = 15.0;
+pub const ROTATION_SNAP_CARDINAL_STEP_DEG: f32 = 45.0;
+pub const ROTATION_SNAP_CARDINAL_TOL_DEG: f32 = 3.0;
+pub const ROTATION_SNAP_IMAGE_TOL_DEG: f32 = 2.8;
+
+/// 自由轨迹默认最小采样步长平方（3px^2 = 9）。
+pub const FREEHAND_DEFAULT_MIN_STEP_SQ: i32 = 9;
 
 /// 截图标注文字默认逻辑字号（DIP）。
 pub const DEFAULT_TEXT_LOGICAL_FONT_SIZE: f32 = 22.0;

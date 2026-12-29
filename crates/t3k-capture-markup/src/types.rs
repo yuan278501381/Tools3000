@@ -5,7 +5,10 @@
 use serde::{Deserialize, Serialize};
 use t3k_graphics::{ColorF, RectI};
 
-use crate::constants::{DEFAULT_TEXT_LOGICAL_FONT_SIZE, MAX_UNDO_HISTORY_DEPTH};
+use crate::constants::{
+    DEFAULT_TEXT_LOGICAL_FONT_SIZE, MAGNIFIER_CALLOUT_OFFSET_THRESHOLD_PX, MAGNIFIER_MAX_RADIUS,
+    MAGNIFIER_MAX_SCALE, MAGNIFIER_MIN_RADIUS, MAGNIFIER_MIN_SCALE, MAX_UNDO_HISTORY_DEPTH,
+};
 
 /// 整数像素二维坐标点（用于矢量标注控制点与轨迹点，兼容负坐标扩展画布）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -453,6 +456,20 @@ impl MarkupColor {
     pub const DEFAULT_SHAPE_FILL: Self = Self::rgba(254, 243, 199, 255);
     pub const DEFAULT_HIGHLIGHT: Self = Self::rgba(250, 204, 21, 255);
     pub const AUTO: Self = Self::rgba(0, 0, 0, 0);
+}
+
+/// 7 枚经典高频快捷色板唯一单一事实源（供快捷键 `1..7` 与二级属性栏 100% 共享对齐，根治 D-21 错位）。
+pub const QUICK_PALETTE_COLORS: [MarkupColor; 7] = [
+    MarkupColor::RED,
+    MarkupColor::ORANGE,
+    MarkupColor::YELLOW,
+    MarkupColor::GREEN,
+    MarkupColor::BLUE,
+    MarkupColor::BLACK,
+    MarkupColor::WHITE,
+];
+
+impl MarkupColor {
 
     #[inline]
     pub const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Self {
@@ -785,15 +802,41 @@ impl MarkupElement {
         }
     }
 
+    /// 是否支持内角圆角拖拽手柄（矩形 / 圆角矩形 / 矩形聚光灯；椭圆聚光灯不含圆角柄）。
+    #[inline]
+    pub fn supports_corner_radius_handles(&self) -> bool {
+        matches!(
+            self.tool,
+            MarkupTool::Rectangle | MarkupTool::RoundedRectangle
+        ) || (self.tool == MarkupTool::Spotlight && !self.spotlight_ellipse)
+    }
+
+    /// 局部放大镜是否处于「分离引出态」（`magnifier_callout_mode` 开启且镜面中心距采样源超过阈值）。
+    #[inline]
+    pub fn is_magnifier_offset_callout(&self) -> bool {
+        if self.tool != MarkupTool::Magnifier || !self.magnifier_callout_mode {
+            return false;
+        }
+        let lc = self.magnifier_lens_center();
+        let dist = ((lc.x - self.start_pt.x) as f32).hypot((lc.y - self.start_pt.y) as f32);
+        dist > MAGNIFIER_CALLOUT_OFFSET_THRESHOLD_PX
+    }
+
     /// 计算放大镜物理像素半轴 `(rx, ry)`（严格按 `dpi_scale` 缩放，1:1 对齐 `main`）。
     #[inline]
     pub fn effective_magnifier_radii_px(&self) -> (i32, i32) {
         let dpi = self.dpi_scale.clamp(1.0, 4.0);
-        let rx = ((self.magnifier_radius.clamp(20, 240) as f32) * dpi)
+        let rx = ((self
+            .magnifier_radius
+            .clamp(MAGNIFIER_MIN_RADIUS, MAGNIFIER_MAX_RADIUS) as f32)
+            * dpi)
             .round()
             .clamp(20.0, 500.0) as i32;
         let ry = if self.magnifier_radius_y > 0 {
-            ((self.magnifier_radius_y.clamp(20, 240) as f32) * dpi)
+            ((self
+                .magnifier_radius_y
+                .clamp(MAGNIFIER_MIN_RADIUS, MAGNIFIER_MAX_RADIUS) as f32)
+                * dpi)
                 .round()
                 .clamp(20.0, 500.0) as i32
         } else {
@@ -823,18 +866,12 @@ impl MarkupElement {
     }
 
     /// 计算图元在画布坐标系下的紧凑包围盒。
+    ///
+    /// 关键契约（D-03）：`Magnifier` 严格仅返回镜面区域 `magnifier_lens_rect()`，
+    /// 绝不把 `start_pt` 与引出线焊成联合大矩形框；渲染脏区扩展请调用 `dirty_bounds()`。
     pub fn bounding_box(&self) -> RectI {
         if self.tool == MarkupTool::Magnifier {
-            let lens = self.magnifier_lens_rect();
-            if self.magnifier_callout_mode && self.end_pt != self.start_pt {
-                return RectI::new(
-                    lens.left.min(self.start_pt.x - 6),
-                    lens.top.min(self.start_pt.y - 6),
-                    lens.right.max(self.start_pt.x + 6),
-                    lens.bottom.max(self.start_pt.y + 6),
-                );
-            }
-            return lens;
+            return self.magnifier_lens_rect();
         }
         if !self.pen_points.is_empty() {
             let mut min_x = i32::MAX;
@@ -884,6 +921,69 @@ impl MarkupElement {
         RectI::new(l, t, r.max(l + 1), b.max(t + 1))
     }
 
+    /// 计算包含引出线、源取景框、箭尖、旋转外接 AABB 与棒棒糖旋转柄在内的完整渲染脏区包围盒（D-03）。
+    pub fn dirty_bounds(&self) -> RectI {
+        let dpi = self.dpi_scale.clamp(1.0, 4.0);
+        let handle_pad = (16.0 * dpi).ceil() as i32;
+
+        if self.tool == MarkupTool::Magnifier {
+            let lens = self.magnifier_lens_rect();
+            let (rx, ry) = self.effective_magnifier_radii_px();
+            let mag_scale = self
+                .magnifier_scale
+                .clamp(MAGNIFIER_MIN_SCALE, MAGNIFIER_MAX_SCALE);
+            let src_rx = ((rx as f32 / mag_scale).ceil() as i32).max(handle_pad);
+            let src_ry = ((ry as f32 / mag_scale).ceil() as i32).max(handle_pad);
+            let rim_pad = (self.thickness * dpi).ceil() as i32 + handle_pad;
+            let mut l = lens.left.saturating_sub(rim_pad);
+            let mut t = lens.top.saturating_sub(rim_pad);
+            let mut r = lens.right.saturating_add(rim_pad);
+            let mut b = lens.bottom.saturating_add(rim_pad);
+            // 无论是否分离，都覆盖源点靶心柄与采样孔径（含引出连线包络）
+            l = l.min(self.start_pt.x.saturating_sub(src_rx + handle_pad));
+            t = t.min(self.start_pt.y.saturating_sub(src_ry + handle_pad));
+            r = r.max(self.start_pt.x.saturating_add(src_rx + handle_pad));
+            b = b.max(self.start_pt.y.saturating_add(src_ry + handle_pad));
+            return RectI::new(l, t, r.max(l + 1), b.max(t + 1));
+        }
+
+        let base = self.bounding_box();
+        let stroke_pad =
+            (self.thickness.max(self.shape_border_width).max(self.arrow_outline_width) * dpi)
+                .ceil() as i32
+                + handle_pad;
+
+        let mut out = if self.supports_rotation() {
+            let rot_pad = stroke_pad + (40.0 * dpi.sqrt()).ceil() as i32;
+            crate::geometry::compute_world_aabb(base, self.rotation_deg, rot_pad)
+        } else {
+            RectI::new(
+                base.left.saturating_sub(stroke_pad),
+                base.top.saturating_sub(stroke_pad),
+                base.right.saturating_add(stroke_pad),
+                base.bottom.saturating_add(stroke_pad),
+            )
+        };
+
+        // 覆盖起终点与所有控制点（例如带引出箭头的序号、带曲柄的曲线箭头、曲面文字贝塞尔控制柄）
+        for pt in std::iter::once(self.start_pt)
+            .chain(std::iter::once(self.end_pt))
+            .chain(self.pen_points.iter().copied())
+        {
+            out.left = out.left.min(pt.x.saturating_sub(stroke_pad));
+            out.top = out.top.min(pt.y.saturating_sub(stroke_pad));
+            out.right = out.right.max(pt.x.saturating_add(stroke_pad));
+            out.bottom = out.bottom.max(pt.y.saturating_add(stroke_pad));
+        }
+
+        RectI::new(
+            out.left,
+            out.top,
+            out.right.max(out.left + 1),
+            out.bottom.max(out.top + 1),
+        )
+    }
+
     /// 计算序号徽章物理像素半径（1:1 对齐 `main:NumberBadgeMetrics.h`：`15.0` 基准、支持 `0.20x..3.00x` 无 `6px` 锁死）。
     #[inline]
     pub fn effective_number_radius_px(&self) -> i32 {
@@ -930,6 +1030,40 @@ impl MarkupElement {
             cb.top = cb.top.saturating_add(dy);
             cb.bottom = cb.bottom.saturating_add(dy);
         }
+    }
+}
+
+/// 权威策略纯函数（D-01）：判断图元松手落笔提交后是否应自动进入选中态。
+///
+/// - 连续流式绘制工具（`Pen`、`Highlight` 全子模式、自由涂抹态 `Mosaic`/`Blur`、全模式 `Inpaint`、
+///   以及非交互 `Eraser`/`Watermark`）返回 `false`，保证连续写字、勾画、打码零阻断；
+/// - 其余几何构造工具（矩形、椭圆、直线、箭头、序号、聚光灯、放大镜、矩形态马赛克/模糊、文字等）
+///   返回 `true`，便于松手后立即微调几何与控制柄。
+#[inline]
+pub fn should_auto_select_after_commit(elem: &MarkupElement) -> bool {
+    match elem.tool {
+        MarkupTool::Pen | MarkupTool::Highlight | MarkupTool::Inpaint => false,
+        MarkupTool::Mosaic | MarkupTool::Blur => !elem.effect_freehand_mode,
+        MarkupTool::Eraser | MarkupTool::Watermark => false,
+        _ => true,
+    }
+}
+
+/// 权威策略纯函数（D-02）：统一判断图元是否属于自由路径/自由涂抹类图元。
+///
+/// 自由路径类图元在选中态下仅沿真实笔迹渲染轻柔轮廓与起止锚点，
+/// 命中检测严禁生成 8 方向矩形外接框缩放热区（仅支持路径/宽带 `Body` 命中）。
+#[inline]
+pub fn is_freehand_path_element(elem: &MarkupElement) -> bool {
+    match elem.tool {
+        MarkupTool::Pen => true,
+        MarkupTool::Highlight => {
+            elem.text_spans.is_empty()
+                && elem.text_markup_mode != TextMarkupMode::RectRegion
+                && (elem.effect_freehand_mode || !elem.pen_points.is_empty())
+        }
+        MarkupTool::Mosaic | MarkupTool::Blur | MarkupTool::Inpaint => elem.effect_freehand_mode,
+        _ => false,
     }
 }
 
@@ -1062,9 +1196,14 @@ impl MarkupDocument {
         self.next_numbers[Self::format_slot(format)] = start.max(1);
     }
 
-    /// 设置默认（阿拉伯数字）制式下一个自动序号起始值（最小为 1）。
+    /// 设置指定序号制式的下一个自动序号起始值（最小为 1；5 制式各自独立，修复 D-15）。
+    pub fn set_next_number_for(&mut self, format: NumberFormat, next: i32) {
+        self.next_numbers[Self::format_slot(format)] = next.max(1);
+    }
+
+    /// 设置默认（阿拉伯数字）制式下一个自动序号起始值（最小为 1，向后兼容）。
     pub fn set_next_number(&mut self, next: i32) {
-        self.next_numbers[Self::format_slot(NumberFormat::Arabic)] = next.max(1);
+        self.set_next_number_for(NumberFormat::Arabic, next);
     }
 
     /// 添加新标注图元并压入 Undo 栈（若 `id == 0` 自动分配 ID；若为 `Number` 按其 `number_format` 独立推进序号）。

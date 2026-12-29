@@ -14,6 +14,7 @@ use std::f32::consts::PI;
 
 use t3k_graphics::RectI;
 
+use crate::constants::{MAGNIFIER_MAX_SCALE, MAGNIFIER_MIN_SCALE};
 use crate::expand_canvas::SelectionHandle;
 use crate::types::{ArrowStyle, LineCapStyle, LineStyle, MarkupElement, MarkupTool, PointI};
 
@@ -1071,7 +1072,7 @@ pub fn compute_smart_magnifier_callout_center(
 ) -> PointI {
     let dpi = if dpi_scale > 0.0 { dpi_scale } else { 1.0 };
     let r = lens_radius.max(20);
-    let z = zoom_scale.clamp(1.1, 8.0);
+    let z = zoom_scale.clamp(MAGNIFIER_MIN_SCALE, MAGNIFIER_MAX_SCALE);
     let src_ring_r = ((r as f32 / z).round() as i32).clamp(8, ((r * 2) / 3).max(10));
     let ideal_dist = (r + src_ring_r) as f64 + 24.0 * dpi as f64;
     let margin = (6.0 * dpi).round() as i32;
@@ -1168,6 +1169,103 @@ pub fn world_to_local_2d(world_pt: (f32, f32), center: (f32, f32), deg: f32) -> 
     (center.0 + r.0, center.1 + r.1)
 }
 
+/// 获取旋转后矩形的 4 个世界坐标角点 `(LT, RT, RB, LB)`。
+#[inline]
+pub fn rotated_corners_f(local_box: RectI, deg: f32) -> [(f32, f32); 4] {
+    let cx = (local_box.left + local_box.right) as f32 * 0.5;
+    let cy = (local_box.top + local_box.bottom) as f32 * 0.5;
+    let center = (cx, cy);
+    let l = local_box.left as f32;
+    let t = local_box.top as f32;
+    let r = local_box.right as f32;
+    let b = local_box.bottom as f32;
+    [
+        local_to_world_2d((l, t), center, deg),
+        local_to_world_2d((r, t), center, deg),
+        local_to_world_2d((r, b), center, deg),
+        local_to_world_2d((l, b), center, deg),
+    ]
+}
+
+/// 计算旋转矩形在世界坐标系下的外接轴对齐包围盒 (AABB)。
+pub fn compute_world_aabb(local_box: RectI, deg: f32, pad: i32) -> RectI {
+    if deg.abs() <= 0.05 {
+        return RectI::new(
+            local_box.left.saturating_sub(pad),
+            local_box.top.saturating_sub(pad),
+            local_box.right.saturating_add(pad),
+            local_box.bottom.saturating_add(pad),
+        );
+    }
+    let corners = rotated_corners_f(local_box, deg);
+    let mut min_x = corners[0].0;
+    let mut max_x = corners[0].0;
+    let mut min_y = corners[0].1;
+    let mut max_y = corners[0].1;
+    for &(x, y) in &corners[1..] {
+        min_x = min_x.min(x);
+        max_x = max_x.max(x);
+        min_y = min_y.min(y);
+        max_y = max_y.max(y);
+    }
+    let ix1 = (min_x.floor() as i32).saturating_sub(pad);
+    let iy1 = (min_y.floor() as i32).saturating_sub(pad);
+    let ix2 = (max_x.ceil() as i32).saturating_add(pad);
+    let iy2 = (max_y.ceil() as i32).saturating_add(pad);
+    RectI::new(ix1, iy1, ix2.max(ix1 + 1), iy2.max(iy1 + 1))
+}
+
+/// 棒棒糖旋转柄在世界坐标系中的精准锚点（顶部贴边时自动优雅下翻至底边外侧）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RotateHandleGeometry {
+    pub stem_start_world: (f32, f32),
+    pub knob_center_world: (f32, f32),
+    pub flipped_to_bottom: bool,
+}
+
+/// 1:1 移植 `main:MarkupTransform2D.h::computeRotateHandleGeometry`。
+pub fn compute_rotate_handle_geometry(
+    local_box: RectI,
+    deg: f32,
+    dpi_scale: f32,
+    canvas_height: i32,
+) -> RotateHandleGeometry {
+    let dpi = if dpi_scale > 0.0 {
+        dpi_scale.clamp(1.0, 5.0)
+    } else {
+        1.0
+    };
+    let sqrt_dpi = dpi.sqrt();
+    let stem_len = 26.0 * sqrt_dpi;
+    let cx = (local_box.left + local_box.right) as f32 * 0.5;
+    let cy = (local_box.top + local_box.bottom) as f32 * 0.5;
+    let center = (cx, cy);
+
+    let top_start_w = local_to_world_2d((cx, local_box.top as f32), center, deg);
+    let top_knob_w = local_to_world_2d((cx, local_box.top as f32 - stem_len), center, deg);
+
+    let min_top_margin = 14.0 * sqrt_dpi;
+    if top_knob_w.1 < min_top_margin {
+        let bot_start_w = local_to_world_2d((cx, local_box.bottom as f32), center, deg);
+        let bot_knob_w = local_to_world_2d((cx, local_box.bottom as f32 + stem_len), center, deg);
+        if canvas_height <= 0
+            || bot_knob_w.1 <= canvas_height as f32 - min_top_margin
+            || bot_knob_w.1 > top_knob_w.1
+        {
+            return RotateHandleGeometry {
+                stem_start_world: bot_start_w,
+                knob_center_world: bot_knob_w,
+                flipped_to_bottom: true,
+            };
+        }
+    }
+    RotateHandleGeometry {
+        stem_start_world: top_start_w,
+        knob_center_world: top_knob_w,
+        flipped_to_bottom: false,
+    }
+}
+
 fn opposite_anchor_local(b: RectI, handle: SelectionHandle) -> (f32, f32) {
     let (l, t, r, bot) = (b.left as f32, b.top as f32, b.right as f32, b.bottom as f32);
     let (cx, cy) = ((l + r) * 0.5, (t + bot) * 0.5);
@@ -1180,7 +1278,7 @@ fn opposite_anchor_local(b: RectI, handle: SelectionHandle) -> (f32, f32) {
         SelectionHandle::Bottom => (cx, t),
         SelectionHandle::LeftBottom => (r, t),
         SelectionHandle::Left => (r, cy),
-        SelectionHandle::Body => (cx, cy),
+        _ => (cx, cy),
     }
 }
 
@@ -1224,7 +1322,7 @@ pub fn compute_anchored_rotated_resize(
             h += local_delta.1;
         }
         SelectionHandle::Left => w -= local_delta.0,
-        SelectionHandle::Body => {}
+        _ => {}
     }
 
     let new_w = (w.round() as i32).max(min_w);
