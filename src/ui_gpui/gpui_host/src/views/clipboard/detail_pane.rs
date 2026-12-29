@@ -988,9 +988,9 @@ fn render_text_detail(
                 .bg(pal.bg_elevated)
                 .border_1()
                 .border_color(pal.border_subtle)
-                .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, _, _| {
+                .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, win, cx| {
                     if ev.button == MouseButton::Left {
-                        this.request_interactive_focus();
+                        this.focus_detail_viewer_on_pointer_down(win, cx);
                     }
                 }))
                 .child(

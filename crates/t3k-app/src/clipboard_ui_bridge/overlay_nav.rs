@@ -6,7 +6,7 @@
 
 use std::collections::HashSet;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
@@ -736,6 +736,81 @@ pub const fn should_self_heal_focused_drift(
     focused && !fg_matches_self && !interactive_focus_grace_active
 }
 
+/// 纯策略：首帧尚未收到 P2 `typingZonesChanged` 时，基于剪贴板物理宽高与 DPI 计算保守的顶栏搜索框热区，
+/// 严密避开左侧图标标题与右侧置顶/最大化/关闭控制按钮，确保冷开首帧点击搜索框也能于 T=0ms 预触发高权限激活。
+pub fn compute_fallback_search_rect_physical(
+    win_w: i32,
+    win_h: i32,
+    dpi: u32,
+) -> (i32, i32, i32, i32) {
+    if win_w < 240 || win_h < 120 {
+        return (0, 0, 0, 0);
+    }
+    let scale = (dpi.max(96) as f32) / 96.0;
+    let l = ((92.0 * scale).round() as i32).min(win_w / 3);
+    let r = (win_w - (248.0 * scale).round() as i32).max(l + (48.0 * scale).round() as i32);
+    let t = (8.0 * scale).round() as i32;
+    let b = (48.0 * scale).round() as i32;
+    (l.max(0), t.max(0), r.min(win_w), b.min(win_h))
+}
+
+/// 纯策略：判定剪贴板客户区物理坐标 `(client_x, client_y)` 是否命中交互打字/划词热区
+/// （顶栏搜索框 ±4px、右侧只读文本划词区 ±2px 或模态编辑态）。
+#[allow(clippy::too_many_arguments)]
+pub fn is_client_point_in_typing_zones(
+    client_x: i32,
+    client_y: i32,
+    search_rect: (i32, i32, i32, i32),
+    detail_rect: (i32, i32, i32, i32),
+    modal_typing_active: bool,
+    win_w: i32,
+    win_h: i32,
+    dpi: u32,
+) -> bool {
+    if modal_typing_active {
+        return true;
+    }
+    let eff_search = if search_rect.2 > search_rect.0 && search_rect.3 > search_rect.1 {
+        search_rect
+    } else {
+        compute_fallback_search_rect_physical(win_w, win_h, dpi)
+    };
+    if eff_search.2 > eff_search.0 && eff_search.3 > eff_search.1 {
+        const TOL: i32 = 4;
+        if client_x >= eff_search.0.saturating_sub(TOL)
+            && client_x <= eff_search.2.saturating_add(TOL)
+            && client_y >= eff_search.1.saturating_sub(TOL)
+            && client_y <= eff_search.3.saturating_add(TOL)
+        {
+            return true;
+        }
+    }
+    if detail_rect.2 > detail_rect.0 && detail_rect.3 > detail_rect.1 {
+        const DETAIL_TOL: i32 = 2;
+        if client_x >= detail_rect.0.saturating_sub(DETAIL_TOL)
+            && client_x <= detail_rect.2.saturating_add(DETAIL_TOL)
+            && client_y >= detail_rect.1.saturating_sub(DETAIL_TOL)
+            && client_y <= detail_rect.3.saturating_add(DETAIL_TOL)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// 纯策略：Post-MouseUp 确定性焦点校验闭环终止判据：
+/// - 只要尚未拿到 Win32 前台与键盘焦点 (`!focused_now`)，必须继续校验重试；
+/// - 只要物理主键仍处于按下态 (`primary_mouse_down`)，严禁提前结束校验，防止左键松手 / `ReleaseCapture` 后焦点回弹至后台靶窗；
+/// - 仅当鼠标已松开且至少在松手后完成一次确认 (`verified_after_release`) 时，才收敛退出。
+#[inline]
+pub const fn should_continue_focus_verification(
+    focused_now: bool,
+    primary_mouse_down: bool,
+    verified_after_release: bool,
+) -> bool {
+    !focused_now || primary_mouse_down || !verified_after_release
+}
+
 // ── 4. 无焦点悬停滚轮纯策略 ──
 
 #[allow(clippy::too_many_arguments)]
@@ -819,6 +894,16 @@ struct OverlayHookRuntime {
     keyboard_nav_armed: AtomicBool,
     undo_toast_deadline_ms: AtomicU64,
     interactive_focus_grace_until_ms: AtomicU64,
+    focus_request_gen: AtomicU64,
+    search_rect_left: AtomicI32,
+    search_rect_top: AtomicI32,
+    search_rect_right: AtomicI32,
+    search_rect_bottom: AtomicI32,
+    detail_rect_left: AtomicI32,
+    detail_rect_top: AtomicI32,
+    detail_rect_right: AtomicI32,
+    detail_rect_bottom: AtomicI32,
+    modal_typing_active: AtomicBool,
     consumed_nav_vks: Mutex<HashSet<u32>>,
     hijacked_ctrl_v_down: AtomicBool,
     hijacked_esc_down: AtomicBool,
@@ -830,10 +915,85 @@ fn overlay_hook_runtime() -> &'static OverlayHookRuntime {
         keyboard_nav_armed: AtomicBool::new(false),
         undo_toast_deadline_ms: AtomicU64::new(0),
         interactive_focus_grace_until_ms: AtomicU64::new(0),
+        focus_request_gen: AtomicU64::new(0),
+        search_rect_left: AtomicI32::new(0),
+        search_rect_top: AtomicI32::new(0),
+        search_rect_right: AtomicI32::new(0),
+        search_rect_bottom: AtomicI32::new(0),
+        detail_rect_left: AtomicI32::new(0),
+        detail_rect_top: AtomicI32::new(0),
+        detail_rect_right: AtomicI32::new(0),
+        detail_rect_bottom: AtomicI32::new(0),
+        modal_typing_active: AtomicBool::new(false),
         consumed_nav_vks: Mutex::new(HashSet::new()),
         hijacked_ctrl_v_down: AtomicBool::new(false),
         hijacked_esc_down: AtomicBool::new(false),
     })
+}
+
+/// 缓存 P2 上报的打字/划词物理热区，供 `WH_MOUSE_LL` 在 T=0ms 零阻塞预协同高权限激活。
+pub fn update_cached_typing_zones(
+    search_rect: (i32, i32, i32, i32),
+    detail_rect: (i32, i32, i32, i32),
+    modal_typing_active: bool,
+) {
+    let rt = overlay_hook_runtime();
+    rt.search_rect_left.store(search_rect.0, Ordering::Release);
+    rt.search_rect_top.store(search_rect.1, Ordering::Release);
+    rt.search_rect_right.store(search_rect.2, Ordering::Release);
+    rt.search_rect_bottom.store(search_rect.3, Ordering::Release);
+    rt.detail_rect_left.store(detail_rect.0, Ordering::Release);
+    rt.detail_rect_top.store(detail_rect.1, Ordering::Release);
+    rt.detail_rect_right.store(detail_rect.2, Ordering::Release);
+    rt.detail_rect_bottom.store(detail_rect.3, Ordering::Release);
+    rt.modal_typing_active
+        .store(modal_typing_active, Ordering::Release);
+}
+
+pub fn clear_cached_modal_typing() {
+    overlay_hook_runtime()
+        .modal_typing_active
+        .store(false, Ordering::Release);
+}
+
+/// 推进焦点请求代际，立即作废所有尚未结束的后台焦点校验线程（隐藏或切回无焦悬浮态时调用）。
+pub fn invalidate_pending_focus_requests() {
+    overlay_hook_runtime()
+        .focus_request_gen
+        .fetch_add(1, Ordering::AcqRel);
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CachedTypingZones {
+    search_rect: (i32, i32, i32, i32),
+    detail_rect: (i32, i32, i32, i32),
+    modal_typing_active: bool,
+}
+
+fn read_cached_typing_zones() -> CachedTypingZones {
+    let rt = overlay_hook_runtime();
+    CachedTypingZones {
+        search_rect: (
+            rt.search_rect_left.load(Ordering::Acquire),
+            rt.search_rect_top.load(Ordering::Acquire),
+            rt.search_rect_right.load(Ordering::Acquire),
+            rt.search_rect_bottom.load(Ordering::Acquire),
+        ),
+        detail_rect: (
+            rt.detail_rect_left.load(Ordering::Acquire),
+            rt.detail_rect_top.load(Ordering::Acquire),
+            rt.detail_rect_right.load(Ordering::Acquire),
+            rt.detail_rect_bottom.load(Ordering::Acquire),
+        ),
+        modal_typing_active: rt.modal_typing_active.load(Ordering::Acquire),
+    }
+}
+
+#[inline]
+fn is_primary_mouse_button_down_async() -> bool {
+    let swapped = unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0;
+    let primary_vk = if swapped { VK_RBUTTON } else { VK_LBUTTON };
+    is_vk_down_async(primary_vk)
 }
 
 pub fn set_keyboard_nav_armed(armed: bool) {
@@ -1233,10 +1393,10 @@ fn handle_overlay_nav_keyboard_event(
     true
 }
 
-fn apply_interactive_focus_now(
+fn prepare_interactive_focus_state(
     coord: &P1RuntimeCoordinator,
     explicit_hwnd: Option<isize>,
-) -> (Option<HWND>, u64, bool) {
+) -> (Option<HWND>, u64, u64) {
     let explicit_valid = explicit_hwnd.and_then(|raw| {
         if raw == 0 {
             return None;
@@ -1256,6 +1416,10 @@ fn apply_interactive_focus_now(
     } else {
         0
     };
+    let focus_gen = overlay_hook_runtime()
+        .focus_request_gen
+        .fetch_add(1, Ordering::AcqRel)
+        .wrapping_add(1);
     arm_interactive_focus_grace(INTERACTIVE_FOCUS_GRACE_MS);
     // 进入交互打字态必须彻底解除无焦点导航钩子，严防拦截输入框首字或 Esc
     set_keyboard_nav_armed(false);
@@ -1267,65 +1431,86 @@ fn apply_interactive_focus_now(
     send_clipboard_cmd(coord, "setNoActivate", json!({ "noActivate": false }));
 
     let target_hwnd = explicit_valid.or_else(|| resolve_live_clipboard_hwnd(coord));
-    let focused_ok = if let Some(hwnd) = target_hwnd {
-        let activated = clear_no_activate_style_and_activate_foreground(hwnd);
-        activated && is_window_keyboard_focused(hwnd)
-    } else {
-        false
-    };
-    (target_hwnd, show_epoch, focused_ok)
+    (target_hwnd, show_epoch, focus_gen)
 }
 
-/// 协助 GPUI 剪贴板窗口进入交互获焦态（应对 `requestFocus`、`Ctrl+F`、`F2`）。
+/// 协助 GPUI 剪贴板窗口进入交互获焦态（同步版本，供非 `Arc` 场景使用）。
+#[allow(dead_code)]
 pub fn request_clipboard_interactive_focus(coord: &P1RuntimeCoordinator) {
-    let _ = apply_interactive_focus_now(coord, None);
+    let (target_hwnd, _, _) = prepare_interactive_focus_state(coord, None);
+    if let Some(hwnd) = target_hwnd {
+        let _ = clear_no_activate_style_and_activate_foreground(hwnd);
+    }
 }
 
-/// 协助 GPUI 剪贴板窗口进入交互获焦态（支持显式 `hwnd` + 25ms/45ms 异步前景键盘焦点二次复核）。
+/// 协助 GPUI 剪贴板窗口进入交互获焦态（全异步非阻塞 + 单代际合并 + Post-MouseUp 确定性闭环）：
+/// 1. 调用线程（IPC 读线程 / `WH_MOUSE_LL` / 快捷键线程）仅做 O(1) 状态置位、授焦与下发 `setNoActivate(false)`，
+///    绝不阻塞 Named Pipe 读循环或鼠标低级钩子；
+/// 2. 独立工作线程立即执行高权限 3 级破前景锁 + `SetFocus`，并在左键释放后执行 Post-MouseUp 校验闭环
+///    （彻底消除 High-IL 靶窗 + Medium-IL P2 + 左键按下 `SetCapture` 窗口期焦点回弹丢字）。
 pub fn request_clipboard_interactive_focus_with_hwnd(
     coord: &Arc<P1RuntimeCoordinator>,
     explicit_hwnd: Option<isize>,
 ) {
-    let (target_hwnd, show_epoch, focused_ok) = apply_interactive_focus_now(coord, explicit_hwnd);
-    if focused_ok {
-        return;
-    }
+    let (target_hwnd, show_epoch, my_gen) = prepare_interactive_focus_state(coord, explicit_hwnd);
     let c = Arc::clone(coord);
     let hint_raw = target_hwnd.map_or(0, |h| h.0 as isize);
     let _ = thread::Builder::new()
-        .name("t3k-clip-focus-retry".to_string())
+        .name("t3k-clip-focus".to_string())
         .spawn(move || {
-            for delay_ms in [25u64, 45u64] {
-                thread::sleep(Duration::from_millis(delay_ms));
-                let still_wanted = bridge_ui_state()
+            let resolve_target = || -> Option<HWND> {
+                if hint_raw != 0 {
+                    let h = HWND(hint_raw as *mut c_void);
+                    if unsafe { IsWindow(Some(h)).as_bool() } {
+                        return Some(h);
+                    }
+                }
+                resolve_live_clipboard_hwnd(&c)
+            };
+            let is_still_current = || -> bool {
+                if overlay_hook_runtime()
+                    .focus_request_gen
+                    .load(Ordering::Acquire)
+                    != my_gen
+                {
+                    return false;
+                }
+                bridge_ui_state()
                     .lock()
                     .map(|g| {
                         g.visible
                             && g.focused
                             && (show_epoch == 0 || g.current_show_epoch == show_epoch)
                     })
-                    .unwrap_or(false);
-                if !still_wanted {
+                    .unwrap_or(false)
+            };
+
+            let mut verified_after_release = false;
+            // T=0ms 立即首次落焦，随后覆盖 20 / 55 / 110 / 180ms（跨越 28ms E2E 点击与 40..120ms 真人点击松手期）
+            for delay_ms in [0u64, 20u64, 35u64, 55u64, 70u64] {
+                if delay_ms > 0 {
+                    thread::sleep(Duration::from_millis(delay_ms));
+                }
+                if !is_still_current() {
                     return;
                 }
-                let hwnd = if hint_raw != 0 {
-                    let h = HWND(hint_raw as *mut c_void);
-                    if unsafe { IsWindow(Some(h)).as_bool() } {
-                        Some(h)
-                    } else {
-                        resolve_live_clipboard_hwnd(&c)
-                    }
-                } else {
-                    resolve_live_clipboard_hwnd(&c)
-                };
-                let Some(hwnd) = hwnd else {
+                let Some(hwnd) = resolve_target() else {
                     continue;
                 };
-                if is_window_keyboard_focused(hwnd) {
-                    return;
+                let primary_down = is_primary_mouse_button_down_async();
+                let mut focused_now = is_window_keyboard_focused(hwnd);
+                if !focused_now {
+                    let _ = clear_no_activate_style_and_activate_foreground(hwnd);
+                    focused_now = is_window_keyboard_focused(hwnd);
                 }
-                let _ = clear_no_activate_style_and_activate_foreground(hwnd);
-                if is_window_keyboard_focused(hwnd) {
+                if focused_now && !primary_down && delay_ms > 0 {
+                    verified_after_release = true;
+                }
+                if !should_continue_focus_verification(
+                    focused_now,
+                    primary_down,
+                    verified_after_release,
+                ) {
                     return;
                 }
             }
@@ -1399,7 +1584,7 @@ pub fn on_clipboard_low_level_mouse_click(coord: &Arc<P1RuntimeCoordinator>, ev:
     if !matches!(ev.msg, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN) {
         return;
     }
-    let (visible, focused, in_native_drag, in_size_move, show_epoch) = bridge_ui_state()
+    let (visible, focused, in_native_drag, in_size_move, show_epoch, last_dpi) = bridge_ui_state()
         .try_lock()
         .map(|g| {
             (
@@ -1408,9 +1593,10 @@ pub fn on_clipboard_low_level_mouse_click(coord: &Arc<P1RuntimeCoordinator>, ev:
                 g.in_native_drag,
                 g.in_size_move,
                 g.current_show_epoch,
+                g.last_window_dpi,
             )
         })
-        .unwrap_or((false, false, false, false, 0));
+        .unwrap_or((false, false, false, false, 0, 96));
     if !visible {
         return;
     }
@@ -1429,6 +1615,42 @@ pub fn on_clipboard_low_level_mouse_click(coord: &Arc<P1RuntimeCoordinator>, ev:
         !fg.0.is_null() && (fg == hwnd || unsafe { IsChild(hwnd, fg).as_bool() });
     let grace_active = is_interactive_focus_grace_active(monotonic_ms());
 
+    // T=0ms 高权限预协同：当无焦态点击精准落入剪贴板打字/划词热区（搜索框 / 右侧只读正文 / 模态编辑），
+    // 在 Windows 分发鼠标消息到 Medium-IL P2 之前即刻解除无焦导航钩子、武装宽限并异步拉起高权限前景破锁，
+    // 让首击搜索框享有与 Ctrl+F 完全同等的零延迟高权限获焦优先级！
+    let hit_typing_zone = point_inside
+        && !in_native_drag
+        && !in_size_move
+        && matches!(ev.msg, WM_LBUTTONDOWN | WM_RBUTTONDOWN)
+        && {
+            let zones = read_cached_typing_zones();
+            is_client_point_in_typing_zones(
+                ev.x - rc.left,
+                ev.y - rc.top,
+                zones.search_rect,
+                zones.detail_rect,
+                zones.modal_typing_active,
+                rc.right - rc.left,
+                rc.bottom - rc.top,
+                last_dpi.max(96),
+            )
+        };
+
+    if hit_typing_zone {
+        if !fg_matches_self || !focused {
+            if let Ok(mut g) = bridge_ui_state().try_lock() {
+                g.focused = true;
+            }
+            arm_interactive_focus_grace(INTERACTIVE_FOCUS_GRACE_MS);
+            set_keyboard_nav_armed(false);
+            clear_consumed_nav_vks();
+            request_clipboard_interactive_focus_with_hwnd(coord, Some(hwnd.0 as isize));
+        } else {
+            set_keyboard_nav_armed(false);
+        }
+        return;
+    }
+
     let trans = resolve_overlay_keyboard_nav_transition_on_mouse_down(
         visible,
         true,
@@ -1443,7 +1665,8 @@ pub fn on_clipboard_low_level_mouse_click(coord: &Arc<P1RuntimeCoordinator>, ev:
             }
         }
         OverlayKeyboardNavArmTransition::Disarm => {
-            // 用户明确点击剪贴板窗外：立即结束交互获焦宽限并退让无焦导航
+            // 用户明确点击剪贴板窗外：立即结束交互获焦宽限、作废在途聚焦任务并退让无焦导航
+            invalidate_pending_focus_requests();
             arm_interactive_focus_grace(0);
             set_keyboard_nav_armed(false);
         }
@@ -1761,5 +1984,39 @@ mod tests {
         assert!(interactive_focus_grace_remaining_ms(now) > 0);
         arm_interactive_focus_grace(0);
         assert!(!is_interactive_focus_grace_active(monotonic_ms()));
+
+        // 5. 150% DPI 打字/划词热区命中与首帧兜底策略（搜索框、只读正文区命中，列表与窗控按钮绝不误激活）
+        let fallback_150 = compute_fallback_search_rect_physical(1140, 840, 144);
+        assert!(is_client_point_in_typing_zones(
+            456, 42, (0, 0, 0, 0), (0, 0, 0, 0), false, 1140, 840, 144
+        ));
+        assert!(is_client_point_in_typing_zones(
+            456, 42, fallback_150, (0, 0, 0, 0), false, 1140, 840, 144
+        ));
+        // 顶栏右侧置顶按钮 (1008, 42) 与列表卡片 (210, 192) 必须维持无焦悬浮
+        assert!(!is_client_point_in_typing_zones(
+            1008, 42, fallback_150, (660, 255, 1120, 710), false, 1140, 840, 144
+        ));
+        assert!(!is_client_point_in_typing_zones(
+            210, 192, fallback_150, (660, 255, 1120, 710), false, 1140, 840, 144
+        ));
+        // 右侧只读正文预览区 (821, 270) 必须命中，底部动作栏 (821, 760) 必须维持无焦
+        assert!(is_client_point_in_typing_zones(
+            821, 270, fallback_150, (660, 255, 1120, 710), false, 1140, 840, 144
+        ));
+        assert!(!is_client_point_in_typing_zones(
+            821, 760, fallback_150, (660, 255, 1120, 710), false, 1140, 840, 144
+        ));
+        // 模态编辑态任意点击放行
+        assert!(is_client_point_in_typing_zones(
+            210, 192, fallback_150, (0, 0, 0, 0), true, 1140, 840, 144
+        ));
+
+        // 6. Post-MouseUp 确定性焦点校验收敛判据：左键按下期间严禁提前退出，松手确认获焦后才退出
+        assert!(should_continue_focus_verification(false, true, false));
+        assert!(should_continue_focus_verification(true, true, false));
+        assert!(should_continue_focus_verification(true, false, false));
+        assert!(should_continue_focus_verification(false, false, true));
+        assert!(!should_continue_focus_verification(true, false, true));
     }
 }

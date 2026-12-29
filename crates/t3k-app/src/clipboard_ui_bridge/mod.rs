@@ -940,6 +940,10 @@ pub fn show_clipboard_window_with_sync(
         } else {
             (false, false, false, String::new(), "all".to_string(), String::new())
         };
+    overlay_nav::clear_cached_modal_typing();
+    if preserve_focus {
+        overlay_nav::invalidate_pending_focus_requests();
+    }
     overlay_nav::set_keyboard_nav_armed(preserve_focus);
     overlay_nav::arm_interactive_focus_grace(if preserve_focus {
         0
@@ -1093,6 +1097,9 @@ pub fn show_clipboard_window_with_sync(
     );
     let (left, top, right, bottom) = placement.rect;
     let dpi = placement.target_dpi;
+    if let Ok(mut g) = bridge_ui_state().lock() {
+        g.last_window_dpi = dpi.max(96);
+    }
     let fixed_locked = s.window_position_mode == "fixed" && s.has_fixed_anchor;
     if !preserve_focus {
         let _ = coord
@@ -1221,6 +1228,8 @@ pub fn hide_clipboard_window_and_mark(coord: &P1RuntimeCoordinator, source: &str
         g.pending_reveal = false;
         g.in_size_move = false;
     }
+    overlay_nav::invalidate_pending_focus_requests();
+    overlay_nav::clear_cached_modal_typing();
     overlay_nav::arm_interactive_focus_grace(0);
     overlay_nav::set_keyboard_nav_armed(false);
     overlay_nav::clear_consumed_nav_vks();

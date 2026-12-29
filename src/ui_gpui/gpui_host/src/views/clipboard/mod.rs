@@ -921,6 +921,40 @@ pub(crate) fn resolve_effective_clipboard_viewport_size(
     (raw_w.max(380.0), raw_h.max(360.0))
 }
 
+/// 纯函数：计算右侧只读文本详情划词框的客户区逻辑矩形 `(left, top, right, bottom)`，
+/// 精准避开详情页顶栏备注芯片与底部操作按钮栏，供 P2 `WM_MOUSEACTIVATE` 与 P1 `WH_MOUSE_LL` 双端首击获焦。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn compute_detail_viewer_rect_logical(
+    window_width: f32,
+    window_height: f32,
+    split_ratio: f32,
+    show_preview: bool,
+    is_text_readonly: bool,
+    top_chrome: f32,
+    footer_h: f32,
+    effective_ui_scale: f32,
+    is_rtl: bool,
+) -> (f32, f32, f32, f32) {
+    if !show_preview || !is_text_readonly {
+        return (0.0, 0.0, 0.0, 0.0);
+    }
+    let scale = effective_ui_scale.max(1.0);
+    let split_w = (window_width * split_ratio.clamp(0.34, 0.72)).round();
+    let pad_x = (12.0 * scale).round();
+    let (l, r) = if is_rtl {
+        (pad_x, (window_width - split_w - 5.0 - pad_x).max(pad_x))
+    } else {
+        (split_w + 5.0 + pad_x, (window_width - pad_x).max(split_w + 5.0 + pad_x))
+    };
+    // 避开详情页顶部应用头 + 备注芯片 + 字符数/编辑行，以及底部 5 枚动作按钮栏
+    let t = top_chrome + (84.0 * scale).round();
+    let b = window_height - footer_h - (52.0 * scale).round();
+    if r - l < 80.0 || b - t < 60.0 {
+        return (0.0, 0.0, 0.0, 0.0);
+    }
+    (l.max(0.0), t.max(0.0), r.min(window_width), b.min(window_height))
+}
+
 impl Render for ClipboardAppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let wb = window.bounds();
@@ -942,7 +976,8 @@ impl Render for ClipboardAppView {
             let _ = win32_bridge::post_async_wm_size_resync_if_needed(active_hwnd);
         }
 
-        // 实时同步顶栏搜索框客户区物理矩形与模态打字态给 WM_MOUSEACTIVATE（P0-2 无焦态首击即打字）
+        // 实时同步顶栏搜索框 + 右侧只读文本区客户区物理矩形与模态打字态给 WM_MOUSEACTIVATE 及 P1 WH_MOUSE_LL
+        let win32_dpi_scale = (win32_bridge::query_window_dpi(active_hwnd) as f32 / 96.0).max(scale);
         let narrow_mode = w <= 540.0;
         let has_clearable = !self.trash.trash_mode && self.total_count > self.pinned_count;
         let show_minimal_trash = self.settings.minimal_mode
@@ -965,13 +1000,54 @@ impl Render for ClipboardAppView {
             &top_plan,
             self.is_rtl(),
         );
-        win32_bridge::update_typing_hit_zones(
-            (sl * scale).round() as i32,
-            (st * scale).round() as i32,
-            (sr * scale).round() as i32,
-            (sb * scale).round() as i32,
-            self.is_typing_in_editor(),
+        let show_preview_for_zones = self.show_preview_pane_effective();
+        let top_chrome_for_zones = self.compute_top_chrome_height_px();
+        let footer_h_for_zones = self.compute_footer_height_px();
+        let is_text_readonly_detail = !self.detail_is_editing
+            && !self.trash.trash_mode
+            && self
+                .detail_item
+                .as_ref()
+                .is_some_and(|i| i.kind == "text");
+        let (dl, dt, dr, db) = compute_detail_viewer_rect_logical(
+            w,
+            h,
+            self.split_ratio,
+            show_preview_for_zones,
+            is_text_readonly_detail,
+            top_chrome_for_zones,
+            footer_h_for_zones,
+            self.effective_ui_scale,
+            self.is_rtl(),
         );
+        let search_phys = (
+            (sl * win32_dpi_scale).round() as i32,
+            (st * win32_dpi_scale).round() as i32,
+            (sr * win32_dpi_scale).round() as i32,
+            (sb * win32_dpi_scale).round() as i32,
+        );
+        let detail_phys = (
+            (dl * win32_dpi_scale).round() as i32,
+            (dt * win32_dpi_scale).round() as i32,
+            (dr * win32_dpi_scale).round() as i32,
+            (db * win32_dpi_scale).round() as i32,
+        );
+        let modal_typing = self.is_typing_in_editor();
+        if win32_bridge::update_typing_hit_zones_with_detail(
+            search_phys,
+            detail_phys,
+            modal_typing,
+        ) && self.visible
+        {
+            emit_clipboard_action(
+                "typingZonesChanged",
+                json!({
+                    "searchRect": [search_phys.0, search_phys.1, search_phys.2, search_phys.3],
+                    "detailRect": [detail_phys.0, detail_phys.1, detail_phys.2, detail_phys.3],
+                    "modalTyping": modal_typing,
+                }),
+            );
+        }
 
         // 保持详情只读可划词文本域与当前选中文本同步
         if let Some(item) = self.detail_item.as_ref().filter(|i| i.kind == "text") {
@@ -1394,6 +1470,35 @@ mod tests {
             210,
             192,
             phys_rect,
+            windows::Win32::UI::WindowsAndMessaging::WM_LBUTTONDOWN,
+        ));
+
+        // 150% DPI 右侧只读正文预览区 (Step 4b: x=cw*0.72=821, y=180*1.5=270) 必须命中，底部操作栏 (y=770) 保持无焦
+        let (dl, dt, dr, db) = compute_detail_viewer_rect_logical(
+            760.0, 560.0, 0.56, true, true, 86.0, 34.0, 1.0, false,
+        );
+        let detail_phys = (
+            (dl * scale).round() as i32,
+            (dt * scale).round() as i32,
+            (dr * scale).round() as i32,
+            (db * scale).round() as i32,
+        );
+        assert!(win32_bridge::should_activate_on_mouse_activate_with_zones(
+            true,
+            false,
+            821,
+            270,
+            phys_rect,
+            detail_phys,
+            windows::Win32::UI::WindowsAndMessaging::WM_LBUTTONDOWN,
+        ));
+        assert!(!win32_bridge::should_activate_on_mouse_activate_with_zones(
+            true,
+            false,
+            821,
+            770,
+            phys_rect,
+            detail_phys,
             windows::Win32::UI::WindowsAndMessaging::WM_LBUTTONDOWN,
         ));
     }

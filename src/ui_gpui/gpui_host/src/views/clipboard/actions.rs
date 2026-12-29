@@ -63,9 +63,11 @@ impl ClipboardAppView {
 
     pub fn request_interactive_focus(&mut self) {
         let hwnd = win32_bridge::active_hwnd();
-        let _ = win32_bridge::activate_window_for_typing(hwnd);
+        // 严禁在 GPUI MouseDown / InputEvent::Focus 持锁栈中调用阻塞 50ms 的 SendMessageTimeoutW 或 SwitchToThisWindow；
+        // 优先经去重 IPC 委托高权限 P1 破除 UIPI/前景锁，本地仅走非阻塞快路径。
+        win32_bridge::emit_request_focus_coalesced(hwnd, "interactiveFocus", false);
+        let _ = win32_bridge::activate_window_for_typing_fast(hwnd);
         self.window_focused = true;
-        emit_clipboard_action("requestFocus", json!({ "hwnd": hwnd.0 as isize as i64 }));
     }
 
     pub fn request_hide_window(&mut self, cx: &mut Context<Self>) {
