@@ -27,6 +27,9 @@ use windows_numerics::{Matrix3x2, Vector2};
 
 use crate::types::{ColorF, GraphicsError, PointF, RectF};
 
+#[path = "vector_icons_custom.rs"]
+mod custom_icons;
+
 /// 标准矢量图标视口基准边长（24×24 设备无关单位）。
 pub const ICON_VIEWBOX_SIZE: f32 = 24.0;
 /// 黄金光学留白视口比例（与 `CaptureVectorIcons.cpp` 保持 1:1 视觉体量）。
@@ -770,7 +773,7 @@ impl VectorIconId {
             Self::ActionTranslate => ("M5 8l6 6M4 14l6-6 2-3M2 5h12M7 2h1M22 22l-5-10-5 10M14 18h6", IconPaintMode::Stroke),
             Self::ActionPin => ("M12 17v5M9 10.8a2 2 0 01-1.1 1.8l-1.9.9V16h12v-2.5l-1.9-.9A2 2 0 0115 10.8V6h1V4H8v2h1v4.8z", IconPaintMode::Stroke),
             Self::ActionPinGroup => ("M8.5 4.5H19.8V15.2M6.2 7.8H14.6A2.2 2.2 0 0116.8 10V17.6A2.2 2.2 0 0114.6 19.8H6.2A2.2 2.2 0 014 17.6V10A2.2 2.2 0 016.2 7.8ZM11.4 12H14.4M6.8 16H14", IconPaintMode::Stroke),
-            Self::ActionScrollCapture => ("M12 3v18M8 7l4-4 4 4M8 17l4 4 4-4", IconPaintMode::Stroke),
+            Self::ActionScrollCapture => ("M4.4 9.5V4.2H8.2M19.6 9.5V4.2H15.8M4.4 14.5V19.8H8.2M19.6 14.5V19.8H15.8M12 6.2V17.2M8.2 13.6L12 17.4L15.8 13.6", IconPaintMode::Stroke),
             Self::ActionRecordVideo => ("M15 8l5-3v14l-5-3M4 6h9a2 2 0 012 2v8a2 2 0 01-2 2H4a2 2 0 01-2-2V8a2 2 0 012-2z", IconPaintMode::Stroke),
             Self::ActionRecordStart => ("M8.2 6.2L18.2 12L8.2 17.8Z", IconPaintMode::Fill),
             Self::ActionRecordPause => ("M7 5h3v14H7zM14 5h3v14h-3z", IconPaintMode::Fill),
@@ -780,12 +783,12 @@ impl VectorIconId {
             Self::ActionSpeaker => ("M11 5L6 9H2v6h4l5 4V5zM15.5 8.5a5 5 0 010 7M19 5a9 9 0 010 14", IconPaintMode::Stroke),
             Self::ActionSpeakerMuted => ("M11 5L6 9H2v6h4l5 4V5zM22 9l-6 6M16 9l6 6", IconPaintMode::Stroke),
             Self::ActionCopy => ("M9 9h11a2 2 0 012 2v9a2 2 0 01-2 2H9a2 2 0 01-2-2v-9a2 2 0 012-2zM5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1", IconPaintMode::Stroke),
-            Self::ActionSave => ("M19 21H5a2 2 0 01-2-2V5a2 2 0 012-2h11l5 5v11a2 2 0 01-2 2zM17 21v-8H7v8M7 3v5h8", IconPaintMode::Stroke),
+            Self::ActionSave => ("M12 4V14.8M7.5 10.2L12 14.8L16.5 10.2M4.5 15.8V19.8H19.5V15.8", IconPaintMode::Stroke),
             Self::ActionQuickSave => ("M6.2 4.2H15.8L19.8 8.2V17.8A2 2 0 0117.8 19.8H6.2A2 2 0 014.2 17.8V6.2A2 2 0 016.2 4.2ZM8 4.2V8.8H14.8V4.2M7.6 19.8V13.6H16.4V19.8", IconPaintMode::Stroke),
             Self::ActionCheck => ("M4 12.5l5.5 5.5L20 6.5", IconPaintMode::Stroke),
             Self::ActionClose => ("M18 6L6 18M6 6l12 12", IconPaintMode::Stroke),
             Self::ActionSettings => ("M12 9a3 3 0 100 6 3 3 0 100-6zM19.4 15a1.7 1.7 0 00.3 1.8l.1.1a2 2 0 01-2.8 2.8l-.1-.1a1.7 1.7 0 00-1.8-.3 1.7 1.7 0 00-1 1.5V21a2 2 0 01-4 0v-.1a1.7 1.7 0 00-1-1.5 1.7 1.7 0 00-1.8.3l-.1.1a2 2 0 01-2.8-2.8l.1-.1a1.7 1.7 0 00.3-1.8 1.7 1.7 0 00-1.5-1H3a2 2 0 010-4h.1a1.7 1.7 0 001.5-1 1.7 1.7 0 00-.3-1.8l-.1-.1a2 2 0 012.8-2.8l.1.1a1.7 1.7 0 001.8.3h.1a1.7 1.7 0 001-1.5V3a2 2 0 014 0v.1a1.7 1.7 0 001 1.5 1.7 1.7 0 001.8-.3l.1-.1a2 2 0 012.8 2.8l-.1.1a1.7 1.7 0 00-.3 1.8v.1a1.7 1.7 0 001.5 1H21a2 2 0 010 4h-.1a1.7 1.7 0 00-1.5 1z", IconPaintMode::Stroke),
-            Self::ActionCustomizeToolbar => ("M3 6H9M13 6H21M3 12H13M17 12H21M3 18H7M11 18H21M11 4A2 2 0 1011 8A2 2 0 1011 4ZM15 10A2 2 0 1015 14A2 2 0 1015 10ZM9 16A2 2 0 109 20A2 2 0 109 16Z", IconPaintMode::Stroke),
+            Self::ActionCustomizeToolbar => ("M5 10.35A1.65 1.65 0 105 13.65A1.65 1.65 0 105 10.35ZM12 10.35A1.65 1.65 0 1012 13.65A1.65 1.65 0 1012 10.35ZM19 10.35A1.65 1.65 0 1019 13.65A1.65 1.65 0 1019 10.35Z", IconPaintMode::Fill),
             Self::ActionInvert => ("M12 3.4A8.6 8.6 0 1012 20.6A8.6 8.6 0 1012 3.4ZM12 3.6V20.4", IconPaintMode::Stroke),
             Self::ActionGrayscale => ("M6.2 3.8H17.8A2.4 2.4 0 0120.2 6.2V17.8A2.4 2.4 0 0117.8 20.2H6.2A2.4 2.4 0 013.8 17.8V6.2A2.4 2.4 0 016.2 3.8ZM12 3.8V20.2", IconPaintMode::Stroke),
             Self::ActionResetScale => ("M4 8V4H8M16 4H20V8M4 16V20H8M16 20H20V16M10.5 10L12 8.5V15.5M10 15.5H14", IconPaintMode::Stroke),
@@ -1200,6 +1203,18 @@ impl VectorIconGeometryCache {
                 _ => primary_brush,
             };
             let sw = stroke_width_24_override.unwrap_or(2.0).max(0.5);
+            if custom_icons::try_render_custom_icon(
+                rt,
+                factory,
+                icon,
+                primary_brush,
+                accent_brush,
+                sw,
+                round_stroke.as_ref(),
+            ) {
+                rt.SetTransform(&prev_xf);
+                return Ok(());
+            }
             let make_sub_brush = |alpha_factor: f32| -> Option<ID2D1SolidColorBrush> {
                 let solid: ID2D1SolidColorBrush = primary_brush.cast().ok()?;
                 let mut c = solid.GetColor();

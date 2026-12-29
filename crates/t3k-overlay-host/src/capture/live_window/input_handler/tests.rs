@@ -1,5 +1,6 @@
 use super::*;
-use t3k_capture_markup::{MarkupColor, SliderPopupType};
+use crate::capture::live_window::input_commands::apply_toolbar_command;
+use t3k_capture_markup::{ArrowStyle, MarkupColor, SliderPopupState, SliderPopupType};
 
 #[test]
 fn keyboard_esc_closes_popup_first_and_nudge_or_hit_test_work() {
@@ -423,4 +424,112 @@ fn vk_return_dispatches_by_overlay_role_and_mode() {
     ov.selector.role = SelectorClientRole::Screenshot;
     ov.scene.mode = OverlayModeKind::LongImage;
     assert_eq!(handle_key_down(&mut ov, VK_RETURN.0), KeyOutcome::InvokeCommand(13));
+}
+
+#[test]
+fn modeless_pin_edit_extract_uses_expanded_canvas_and_body_drag_shifts_base_and_elements() {
+    use crate::capture::live_window::extract_selected_capture_image_from_state;
+    use t3k_graphics::{ImageBuf, PixelFormat};
+
+    let mut ov = CaptureOverlayMultiMonitor {
+        virtual_bounds: RectI::new(0, 0, 1920, 1080),
+        ..Default::default()
+    };
+    let mut base = ImageBuf::new_zeroed(120, 80, PixelFormat::Bgra8Straight).unwrap();
+    for px in base.as_bytes_mut().as_chunks_mut::<4>().0 {
+        px[0] = 20;
+        px[1] = 180;
+        px[2] = 240;
+        px[3] = 255;
+    }
+    let pin_rect = RectI::new(300, 200, 420, 280);
+    ov.begin_modeless_pin_edit(99, pin_rect, base);
+
+    // 1) 非模态下 extract_selected_capture_image_from_state 必须走外扩合成，严禁用屏幕坐标裁切导致全黑
+    let (sel, extracted) = extract_selected_capture_image_from_state(&ov).expect("extracted");
+    assert_eq!(sel, pin_rect);
+    assert_eq!((extracted.width(), extracted.height()), (120, 80));
+    let mid = &extracted.row(40)[60 * 4..60 * 4 + 4];
+    assert_eq!(mid[2], 240, "底图内容不得因屏幕坐标越界变黑");
+    assert_eq!(mid[3], 255);
+
+    // 2) 添加标注后退出工具并拖动选区主体，modeless_base_rect 与图元必须同步平移零撕裂
+    let mut el = MarkupElement::new(0, MarkupTool::Rectangle);
+    el.start_pt = PointI::new(310, 210);
+    el.end_pt = PointI::new(360, 250);
+    ov.push_annotation(el);
+    ov.deactivate_markup_tool();
+
+    let mut st = CaptureInteractionState::default();
+    // 在贴图空白区 (400, 260) 拖动选区主体（避开 (310..360, 210..250) 图元命中区）
+    assert_eq!(handle_left_button_down(&mut ov, &mut st, (400, 260)), MouseDownOutcome::Handled);
+    assert_eq!(st.resizing_handle, HitArea::Body);
+    handle_mouse_move(&mut ov, &mut st, (440, 290));
+    handle_left_button_up(&mut ov, &mut st, (440, 290));
+
+    assert_eq!(ov.modeless_base_rect, Some(RectI::new(340, 230, 460, 310)));
+    assert_eq!(ov.document.elements()[0].start_pt, PointI::new(350, 240));
+
+    // 3) 非模态下绘制越界图元必须自动外扩选区
+    ov.select_markup_tool(MarkupTool::Rectangle);
+    handle_left_button_down(&mut ov, &mut st, (440, 290));
+    handle_mouse_move(&mut ov, &mut st, (540, 380));
+    handle_left_button_up(&mut ov, &mut st, (540, 380));
+    let expanded = current_selection_rect(&ov).expect("expanded sel");
+    assert!(expanded.right >= 540 && expanded.bottom >= 380);
+}
+
+#[test]
+fn live_preview_and_right_click_layered_fallback_and_beauty_ssot_work() {
+    use crate::capture::live_window::live_preview::build_live_preview_element;
+    use crate::capture::live_window::popover_widgets::beauty_bg_swatch_colors;
+    use t3k_capture_markup::{BeautyBackgroundType, resolve_beauty_palette_rgb};
+
+    let mut ov = CaptureOverlayMultiMonitor {
+        virtual_bounds: RectI::new(0, 0, 1920, 1080),
+        ..Default::default()
+    };
+    set_selection_rect(&mut ov, RectI::new(100, 100, 500, 400));
+    ov.select_markup_tool(MarkupTool::Rectangle);
+
+    // 1) 拖拽期实时预览产出草稿图元
+    let mut st = CaptureInteractionState {
+        drawing_markup: true,
+        drag_origin: (150, 150),
+        current_pt: (280, 240),
+        ..Default::default()
+    };
+    let draft = build_live_preview_element(&ov, &st, false).expect("live draft");
+    assert_eq!(draft.tool, MarkupTool::Rectangle);
+    assert_eq!(draft.start_pt, PointI::new(150, 150));
+    assert_eq!(draft.end_pt, PointI::new(280, 240));
+    st.drawing_markup = false;
+
+    // 2) 右键逐层回退：工具激活 -> 退工具 -> 仍有选区 -> 清选区 -> 无选区 -> 关闭
+    assert_eq!(handle_right_button_up(&mut ov, &mut st, (200, 200)), RightClickOutcome::Redraw);
+    assert!(ov.active_tool.is_none());
+    assert!(current_selection_rect(&ov).is_some());
+    assert_eq!(handle_right_button_up(&mut ov, &mut st, (200, 200)), RightClickOutcome::Redraw);
+    assert!(current_selection_rect(&ov).is_none());
+    assert_eq!(
+        handle_right_button_up(&mut ov, &mut st, (200, 200)),
+        RightClickOutcome::CloseWithCancel
+    );
+
+    // 3) 美化外壳 8 套预设圆球色板与 SSOT 完全对齐
+    for bg in [
+        BeautyBackgroundType::StudioSlate,
+        BeautyBackgroundType::PaperChalk,
+        BeautyBackgroundType::SilkMist,
+        BeautyBackgroundType::MidnightGraphite,
+        BeautyBackgroundType::PureMinimal,
+        BeautyBackgroundType::AiryGlacier,
+        BeautyBackgroundType::DuskMountains,
+        BeautyBackgroundType::MistyLakeDawn,
+    ] {
+        let (c1, c3) = beauty_bg_swatch_colors(bg);
+        let spec = resolve_beauty_palette_rgb(bg);
+        assert!((c1.r * 255.0 - spec.c1[0] as f32).abs() < 1.0);
+        assert!((c3.b * 255.0 - spec.c3[2] as f32).abs() < 1.0);
+    }
 }

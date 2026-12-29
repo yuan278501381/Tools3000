@@ -6,6 +6,7 @@
 //! - Windows WIC (`CLSID_WICImagingFactory` -> `GUID_WICPixelFormat32bppBGRA`) 零新增依赖多格式解码；
 //! - 所有文件选择/保存一律委托 P4 `"shell-dialog"` Worker，零进程内 Shell 对话框注入。
 
+pub mod export;
 pub mod input;
 pub mod render;
 
@@ -23,9 +24,11 @@ use t3k_capture_scroll::{
     CollageLayoutResult, CollageStyleOptions, CollageTileItem, FreeformSnapGuide,
 };
 use t3k_graphics::{GlassBackdropContext, ImageBuf, PixelFormat, RectF, RectI};
-use windows::Win32::Foundation::{GENERIC_READ, HWND, RPC_E_CHANGED_MODE};
+use windows::Win32::Foundation::{GENERIC_READ, HWND, POINT, RPC_E_CHANGED_MODE};
 use windows::Win32::Graphics::Direct2D::ID2D1RenderTarget;
-use windows::Win32::Graphics::Gdi::InvalidateRect;
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
+};
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_WICPixelFormat32bppBGRA, IWICBitmapSource, IWICImagingFactory,
     WICBitmapDitherTypeNone, WICBitmapPaletteTypeCustom, WICDecodeMetadataCacheOnLoad,
@@ -40,8 +43,8 @@ use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::Input::Ime::{HIMC, ImmAssociateContextEx};
 use windows::Win32::UI::Shell::DragAcceptFiles;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CS_DBLCLKS, CreateWindowExW, DestroyWindow, GetWindowThreadProcessId, IDC_ARROW, IsWindow,
-    KillTimer, LoadCursorW, RegisterClassExW, SW_HIDE, SW_SHOWNORMAL, SWP_FRAMECHANGED,
+    CS_DBLCLKS, CreateWindowExW, DestroyWindow, GetCursorPos, GetWindowThreadProcessId, IDC_ARROW,
+    IsWindow, KillTimer, LoadCursorW, RegisterClassExW, SW_HIDE, SW_SHOWNORMAL, SWP_FRAMECHANGED,
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowPos,
     SetWindowTextW, ShowWindow, WNDCLASSEXW, WS_CLIPCHILDREN, WS_EX_ACCEPTFILES, WS_EX_APPWINDOW,
     WS_OVERLAPPEDWINDOW,
@@ -201,6 +204,10 @@ pub struct CollageEditorWindow {
     pub locked_scale: f32,
     pub locked_origin_x: f32,
     pub locked_origin_y: f32,
+    pub locked_free_shift_x: i32,
+    pub locked_free_shift_y: i32,
+    pub locked_down_scale: f64,
+    pub drag_hover_tile: Option<usize>,
     pub snap_guides: Vec<FreeformSnapGuide>,
     pub generation_token: u64,
     pub waiting_capture_return: bool,
@@ -243,6 +250,10 @@ impl Default for CollageEditorWindow {
             locked_scale: 1.0,
             locked_origin_x: 0.0,
             locked_origin_y: 0.0,
+            locked_free_shift_x: 0,
+            locked_free_shift_y: 0,
+            locked_down_scale: 1.0,
+            drag_hover_tile: None,
             snap_guides: Vec::new(),
             generation_token: 0,
             waiting_capture_return: false,
@@ -260,6 +271,7 @@ impl CollageEditorWindow {
 
     pub fn open_with_tiles(&mut self, images: Vec<ImageBuf>, mode: CollageLayoutMode) {
         self.generation_token = self.generation_token.wrapping_add(1);
+        let total_incoming = images.len();
         self.tiles = images
             .into_iter()
             .take(MAX_COLLAGE_TILES)
@@ -274,9 +286,16 @@ impl CollageEditorWindow {
         self.selected_tile = None;
         self.dragging_tile = None;
         self.resizing_tile = None;
+        self.drag_hover_tile = None;
         self.free_drag_locked = false;
+        self.locked_free_shift_x = 0;
+        self.locked_free_shift_y = 0;
+        self.locked_down_scale = 1.0;
         self.snap_guides.clear();
         self.waiting_capture_return = false;
+        if total_incoming > MAX_COLLAGE_TILES {
+            self.show_limit_reached_toast();
+        }
         if mode == CollageLayoutMode::Freeform {
             self.ensure_freeform_positions_initialized();
         }
@@ -284,17 +303,89 @@ impl CollageEditorWindow {
         let _ = self.render_window();
     }
 
-    pub fn append_tiles(&mut self, images: Vec<ImageBuf>) {
+    pub fn show_limit_reached_toast(&mut self) {
+        let msg = crate::overlay_i18n::OverlayI18n::global().tr_fmt(
+            "最多支持 {0} 张图片，已达拼图上限",
+            "Maximum {0} images reached",
+            &[&MAX_COLLAGE_TILES.to_string()],
+        );
+        self.show_toast(msg);
+    }
+
+    pub fn append_tiles_with_report(&mut self, images: Vec<ImageBuf>) -> (usize, usize) {
+        let mut added = 0usize;
+        let mut truncated = 0usize;
         for img in images {
             if self.tiles.len() >= MAX_COLLAGE_TILES {
-                break;
+                truncated += 1;
+                continue;
             }
             self.tiles.push(CollageTileItem::new(img));
+            added += 1;
         }
-        if self.options.mode == CollageLayoutMode::Freeform {
-            self.ensure_freeform_positions_initialized();
+        if truncated > 0 {
+            self.show_limit_reached_toast();
         }
-        self.recompute_layout();
+        if added > 0 {
+            if self.options.mode == CollageLayoutMode::Freeform {
+                self.ensure_freeform_positions_initialized();
+            }
+            self.recompute_layout();
+        }
+        (added, truncated)
+    }
+
+    pub fn append_tiles(&mut self, images: Vec<ImageBuf>) {
+        let _ = self.append_tiles_with_report(images);
+    }
+
+    /// 非自由模式拖拽插入重排（移除 `src` 后插入到 `dst`，保持其余卡片相对顺序不变）。
+    pub fn reorder_tile_insert(&mut self, src: usize, dst: usize) -> bool {
+        if src == dst || src >= self.tiles.len() || dst >= self.tiles.len() {
+            return false;
+        }
+        let moved = self.tiles.remove(src);
+        self.tiles.insert(dst, moved);
+        self.selected_tile = Some(dst);
+        true
+    }
+
+    /// 锁定自由画布拖拽/缩放的坐标基准，彻底消除每帧重算包络导致的画布跳动。
+    pub fn begin_locked_freeform_interaction(
+        &mut self,
+        stage_rect: RectF,
+        client_x: f32,
+        client_y: f32,
+    ) {
+        if self.last_layout.is_none() {
+            self.recompute_layout();
+        }
+        self.free_drag_locked = false;
+        let (sc, ox, oy) = render::compute_canvas_transform(self, stage_rect, self.dpi_scale);
+        let (shift_x, shift_y, down_scale) = self
+            .last_layout
+            .as_ref()
+            .map(|l| (l.free_shift_x, l.free_shift_y, l.down_scale.max(0.05)))
+            .unwrap_or((0, 0, 1.0));
+        self.free_drag_locked = true;
+        self.locked_scale = sc.max(0.05);
+        self.locked_origin_x = ox;
+        self.locked_origin_y = oy;
+        self.locked_free_shift_x = shift_x;
+        self.locked_free_shift_y = shift_y;
+        self.locked_down_scale = down_scale;
+        self.drag_start_x = client_x;
+        self.drag_start_y = client_y;
+        self.snap_guides.clear();
+    }
+
+    /// 结束自由画布坐标锁定，并在松手后按新包络重算画布尺寸。
+    pub fn end_locked_freeform_interaction(&mut self, refresh_layout: bool) {
+        self.free_drag_locked = false;
+        self.snap_guides.clear();
+        if refresh_layout {
+            self.recompute_layout();
+        }
     }
 
     /// 智能瀑布流/多列网格映射：依据当前图块数量映射至 `Grid2` / `Grid3` / `Grid4` 并重算排版。
@@ -316,13 +407,55 @@ impl CollageEditorWindow {
     }
 
     pub fn set_mode(&mut self, mode: CollageLayoutMode) {
+        let prev_opts = self.options;
+        if mode == CollageLayoutMode::Freeform && prev_opts.mode != CollageLayoutMode::Freeform {
+            self.seed_freeform_from_layout(prev_opts, true);
+        }
         self.options.mode = mode;
         if mode == CollageLayoutMode::Freeform {
             self.ensure_freeform_positions_initialized();
         }
+        self.view_zoom = 1.0;
+        self.view_pan_x = 0.0;
+        self.view_pan_y = 0.0;
+        self.free_drag_locked = false;
+        self.drag_hover_tile = None;
+        self.snap_guides.clear();
         self.recompute_layout();
         if self.visible {
             let _ = self.render_window();
+        }
+    }
+
+    /// 按切入自由模式前的真实渲染位置与缩放比例初始化各瓦片自由坐标，消除切模式跳变。
+    pub fn seed_freeform_from_layout(&mut self, prev_opts: CollageStyleOptions, overwrite_existing: bool) {
+        if self.tiles.is_empty() {
+            return;
+        }
+        let mut seed_opts = prev_opts;
+        if seed_opts.mode == CollageLayoutMode::Freeform {
+            seed_opts.mode = if self.tiles.len() >= 3 {
+                CollageLayoutMode::Grid2
+            } else {
+                CollageLayoutMode::Horizontal
+            };
+        }
+        let lay = CollageLayoutEngine::compute_layout(&self.tiles, seed_opts);
+        let inv_ds = (1.0 / lay.down_scale.max(0.05)) as f32;
+        for (i, t) in self.tiles.iter_mut().enumerate() {
+            if (!t.free_pos_initialized || overwrite_existing)
+                && let Some(rc) = lay.tile_rects.get(i)
+            {
+                let (rw, _rh) = CollageLayoutEngine::rotated_size(t);
+                t.free_x = (rc.left as f32) * inv_ds;
+                t.free_y = (rc.top as f32) * inv_ds;
+                t.free_scale = if rw > 0 {
+                    (((rc.width() as f32) * inv_ds) / (rw as f32)).clamp(0.15, 3.0)
+                } else {
+                    1.0
+                };
+                t.free_pos_initialized = true;
+            }
         }
     }
 
@@ -331,21 +464,7 @@ impl CollageEditorWindow {
         if all_init || self.tiles.is_empty() {
             return;
         }
-        let mut opts = self.options;
-        if opts.mode == CollageLayoutMode::Freeform {
-            opts.mode = CollageLayoutMode::Grid2;
-        }
-        let lay = CollageLayoutEngine::compute_layout(&self.tiles, opts);
-        for (i, t) in self.tiles.iter_mut().enumerate() {
-            if !t.free_pos_initialized
-                && let Some(rc) = lay.tile_rects.get(i)
-            {
-                t.free_x = rc.left as f32;
-                t.free_y = rc.top as f32;
-                t.free_scale = 1.0;
-                t.free_pos_initialized = true;
-            }
-        }
+        self.seed_freeform_from_layout(self.options, false);
     }
 
     pub fn recompute_layout(&mut self) {
@@ -404,8 +523,31 @@ impl CollageEditorWindow {
     }
 
     pub fn action_paste_clipboard(&mut self) {
-        if let Some(img) = crate::capture::pin_window_native::read_clipboard_dib_as_image_buf() {
-            self.append_tiles(vec![img]);
+        let remaining = MAX_COLLAGE_TILES.saturating_sub(self.tiles.len());
+        if remaining == 0 {
+            self.show_limit_reached_toast();
+            return;
+        }
+        let (images, skipped, truncated) = export::read_clipboard_images(remaining);
+        if !images.is_empty() {
+            let (_added, extra_trunc) = self.append_tiles_with_report(images);
+            if truncated > 0 || extra_trunc > 0 {
+                self.show_limit_reached_toast();
+            } else if skipped > 0 {
+                let msg = crate::overlay_i18n::OverlayI18n::global().tr_fmt(
+                    "已跳过 {0} 个损坏或不支持的文件",
+                    "Skipped {0} invalid image file(s)",
+                    &[&skipped.to_string()],
+                );
+                self.show_toast(msg);
+            }
+        } else if skipped > 0 {
+            let msg = crate::overlay_i18n::OverlayI18n::global().tr_fmt(
+                "已跳过 {0} 个损坏或不支持的文件",
+                "Skipped {0} invalid image file(s)",
+                &[&skipped.to_string()],
+            );
+            self.show_toast(msg);
         }
     }
 
@@ -487,34 +629,28 @@ impl CollageEditorWindow {
     }
 
     pub fn action_enter_markup(&mut self) {
-        let Some(img) = CollageLayoutEngine::compose_collage(&self.tiles, self.options) else {
+        let Some(img) = export::compose_collage_aligned(&self.tiles, self.options) else {
             return;
         };
-        let w = img.width().max(1) as i32;
-        let h = img.height().max(1) as i32;
-        let work = query_primary_work_area();
-        let rect = RectI::from_xywh(
-            work.left + ((work.width() - w).max(0)) / 2,
-            work.top + ((work.height() - h).max(0)) / 2,
-            w.min(work.width()),
-            h.min(work.height()),
+        let work = export::query_work_area_for_hwnd_or_rect(self.hwnd_raw, self.window_rect);
+        let rect = export::compute_centered_markup_rect(
+            img.width().max(1) as i32,
+            img.height().max(1) as i32,
+            work,
         );
         self.close();
         let _ = crate::capture::live_window::begin_modeless_pin_edit_live(0, rect, img);
     }
 
     pub fn action_pin_to_desktop(&mut self) {
-        let Some(img) = CollageLayoutEngine::compose_collage(&self.tiles, self.options) else {
+        let Some(img) = export::compose_collage_aligned(&self.tiles, self.options) else {
             return;
         };
-        let w = img.width().max(1) as i32;
-        let h = img.height().max(1) as i32;
-        let work = query_primary_work_area();
-        let rect = RectI::from_xywh(
-            work.left + ((work.width() - w).max(0)) / 2,
-            work.top + ((work.height() - h).max(0)) / 2,
-            w,
-            h,
+        let work = export::query_work_area_for_hwnd_or_rect(self.hwnd_raw, self.window_rect);
+        let rect = export::compute_centered_markup_rect(
+            img.width().max(1) as i32,
+            img.height().max(1) as i32,
+            work,
         );
         self.close();
         let _ = crate::capture::pin_windows::create_pin_from_image(
@@ -528,13 +664,13 @@ impl CollageEditorWindow {
     }
 
     pub fn action_save_as(&mut self) {
-        let Some(img) = CollageLayoutEngine::compose_collage(&self.tiles, self.options) else {
+        let Some(img) = export::compose_collage_aligned(&self.tiles, self.options) else {
             return;
         };
         let save_dir = resolve_capture_save_dir();
+        let def_name = format!("Tools3000_Collage_{}.png", now_epoch_ms());
         let client = OverlayIpcClient::global();
         if client.has_pipe_session() && !cfg!(test) {
-            let def_name = format!("Tools3000_Collage_{}.png", now_epoch_ms());
             let dir_str = save_dir.display().to_string();
             let gen_token = self.generation_token;
             let hwnd_raw = self.hwnd_raw;
@@ -548,7 +684,9 @@ impl CollageEditorWindow {
                     "initialDirectory": dir_str,
                     "ownerHwnd": hwnd_raw as u64,
                     "filters": [
-                        { "label": "PNG (*.png)", "pattern": "*.png" }
+                        { "label": "PNG (*.png)", "pattern": "*.png" },
+                        { "label": "JPEG (*.jpg)", "pattern": "*.jpg" },
+                        { "label": "WebP (*.webp)", "pattern": "*.webp" }
                     ]
                 }),
                 move |resp| {
@@ -559,33 +697,58 @@ impl CollageEditorWindow {
                     if !accepted {
                         return;
                     }
+                    let filter_idx = resp
+                        .get("selectedFilterIndex")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(1) as u32;
                     if let Some(path_str) = resp.get("selectedPath").and_then(|v| v.as_str())
                         && !path_str.trim().is_empty()
-                        && let Ok(bytes) = CollageLayoutEngine::encode_png(&img)
-                        && t3k_system::fs_atomic::atomic_write_bytes(
-                            Path::new(path_str),
-                            &bytes,
-                            false,
-                        )
-                        .is_ok()
-                        && let Ok(mut g) = CollageEditorWindow::global().lock()
-                        && g.generation_token == gen_token
                     {
-                        let msg = crate::overlay_i18n::OverlayI18n::global()
-                            .tr("拼图已保存", "Collage saved");
-                        g.show_toast(msg);
-                        if g.hwnd_raw != 0 {
-                            unsafe {
-                                let _ = InvalidateRect(
-                                    Some(HWND(g.hwnd_raw as *mut c_void)),
-                                    None,
-                                    false,
-                                );
+                        let target_path = export::resolve_save_path_with_extension(path_str, filter_idx);
+                        if let Ok(bytes) = export::encode_image_for_path(&img, &target_path)
+                            && t3k_system::fs_atomic::atomic_write_bytes(
+                                &target_path,
+                                &bytes,
+                                false,
+                            )
+                            .is_ok()
+                            && let Ok(mut g) = CollageEditorWindow::global().lock()
+                            && g.generation_token == gen_token
+                        {
+                            let msg = crate::overlay_i18n::OverlayI18n::global()
+                                .tr("拼图已保存", "Collage saved");
+                            g.show_toast(msg);
+                            if g.hwnd_raw != 0 {
+                                unsafe {
+                                    let _ = InvalidateRect(
+                                        Some(HWND(g.hwnd_raw as *mut c_void)),
+                                        None,
+                                        false,
+                                    );
+                                }
                             }
                         }
                     }
                 },
             );
+            return;
+        }
+        if !cfg!(test) {
+            let title = crate::overlay_i18n::OverlayI18n::global()
+                .tr("另存为拼图", "Save Collage As");
+            if let Some((target_path, _filter_idx)) =
+                export::pick_save_file_native_comdlg(self.hwnd_raw, &save_dir, &def_name, &title)
+            {
+                if let Ok(bytes) = export::encode_image_for_path(&img, &target_path)
+                    && t3k_system::fs_atomic::atomic_write_bytes(&target_path, &bytes, false)
+                        .is_ok()
+                {
+                    let msg = crate::overlay_i18n::OverlayI18n::global()
+                        .tr("拼图已保存", "Collage saved");
+                    self.show_toast(msg);
+                }
+                return;
+            }
             return;
         }
         if write_image_png_to_dir(&img, &save_dir, "collage").is_ok() {
@@ -595,7 +758,7 @@ impl CollageEditorWindow {
     }
 
     pub fn action_copy_and_close(&mut self) {
-        if let Some(img) = CollageLayoutEngine::compose_collage(&self.tiles, self.options) {
+        if let Some(img) = export::compose_collage_aligned(&self.tiles, self.options) {
             let _ = write_image_to_clipboard_dib(&img);
         }
         self.close();
@@ -605,12 +768,15 @@ impl CollageEditorWindow {
         self.generation_token = self.generation_token.wrapping_add(1);
         self.visible = false;
         self.waiting_capture_return = false;
+        self.drag_hover_tile = None;
+        self.free_drag_locked = false;
         self.tiles.clear();
         self.last_layout = None;
         self.snap_guides.clear();
         if self.hwnd_raw != 0 {
             let h = HWND(self.hwnd_raw as *mut c_void);
             unsafe {
+                let _ = KillTimer(Some(h), input::TIMER_ADD_CAPTURE_START);
                 let _ = KillTimer(Some(h), input::TIMER_ADD_CAPTURE_WATCH);
             }
             release_window_surface(h);
@@ -670,7 +836,35 @@ fn ensure_collage_hwnd(editor: &mut CollageEditorWindow) -> Result<HWND, String>
         });
     }
 
-    let work = query_primary_work_area();
+    let work = if cfg!(test) {
+        query_primary_work_area()
+    } else {
+        let mut pt = POINT::default();
+        unsafe {
+            if GetCursorPos(&mut pt).is_ok() {
+                let mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+                let mut mi = MONITORINFO {
+                    cbSize: size_of::<MONITORINFO>() as u32,
+                    ..Default::default()
+                };
+                if GetMonitorInfoW(mon, &mut mi).as_bool()
+                    && mi.rcWork.right > mi.rcWork.left
+                    && mi.rcWork.bottom > mi.rcWork.top
+                {
+                    RectI::new(
+                        mi.rcWork.left,
+                        mi.rcWork.top,
+                        mi.rcWork.right,
+                        mi.rcWork.bottom,
+                    )
+                } else {
+                    query_primary_work_area()
+                }
+            } else {
+                query_primary_work_area()
+            }
+        }
+    };
     let s = if cfg!(test) {
         1.0
     } else {
@@ -913,6 +1107,200 @@ mod tests {
             assert_eq!(g.tiles.len(), 2);
             assert!(g.last_layout.is_some());
             g.close();
+        }
+    }
+
+    #[test]
+    fn collage_freeform_seed_inherits_positions_and_scales_without_jump() {
+        let mut editor = CollageEditorWindow::default();
+        editor.open_with_tiles(
+            vec![
+                make_tile(400, 200, [10, 20, 30, 255]),
+                make_tile(200, 200, [40, 50, 60, 255]),
+            ],
+            CollageLayoutMode::Vertical,
+        );
+        let before = editor.last_layout.clone().expect("vertical layout");
+        editor.set_mode(CollageLayoutMode::Freeform);
+        let after = editor.last_layout.clone().expect("freeform layout");
+        assert_eq!(before.tile_rects.len(), after.tile_rects.len());
+        assert!((editor.tiles[0].free_scale - 1.0).abs() < 0.05);
+        assert!((editor.tiles[1].free_scale - 2.0).abs() < 0.05);
+        for (b, a) in before.tile_rects.iter().zip(after.tile_rects.iter()) {
+            assert!((b.left - a.left).abs() <= 2 && (b.top - a.top).abs() <= 2);
+            assert!((b.width() - a.width()).abs() <= 2 && (b.height() - a.height()).abs() <= 2);
+        }
+        editor.close();
+    }
+
+    #[test]
+    fn collage_freeform_drag_lock_freezes_canvas_origin_and_shift() {
+        let mut editor = CollageEditorWindow::default();
+        editor.open_with_tiles(
+            vec![
+                make_tile(200, 150, [10, 20, 30, 255]),
+                make_tile(200, 150, [40, 50, 60, 255]),
+            ],
+            CollageLayoutMode::Horizontal,
+        );
+        editor.set_mode(CollageLayoutMode::Freeform);
+        let stage = RectF::new(0.0, 86.0, 1040.0, 666.0);
+        editor.begin_locked_freeform_interaction(stage, 300.0, 300.0);
+        assert!(editor.free_drag_locked);
+        let tf_before = render::compute_canvas_transform(&editor, stage, 1.0);
+        let shift_before = (editor.locked_free_shift_x, editor.locked_free_shift_y);
+        editor.tiles[0].free_x -= 120.0;
+        let tf_during = render::compute_canvas_transform(&editor, stage, 1.0);
+        assert_eq!(tf_before, tf_during);
+        assert_eq!(
+            shift_before,
+            (editor.locked_free_shift_x, editor.locked_free_shift_y)
+        );
+        editor.end_locked_freeform_interaction(true);
+        assert!(!editor.free_drag_locked);
+        editor.close();
+    }
+
+    #[test]
+    fn collage_non_freeform_reorder_inserts_instead_of_swapping() {
+        let mut editor = CollageEditorWindow::default();
+        editor.open_with_tiles(
+            vec![
+                make_tile(80, 60, [10, 0, 0, 255]),
+                make_tile(80, 60, [20, 0, 0, 255]),
+                make_tile(80, 60, [30, 0, 0, 255]),
+                make_tile(80, 60, [40, 0, 0, 255]),
+            ],
+            CollageLayoutMode::Grid2,
+        );
+        assert!(editor.reorder_tile_insert(0, 2));
+        let order: Vec<u8> = editor.tiles.iter().map(|t| t.image.row(0)[0]).collect();
+        assert_eq!(order, vec![20, 30, 10, 40]);
+        assert_eq!(editor.selected_tile, Some(2));
+        editor.close();
+    }
+
+    #[test]
+    fn collage_enforces_36_tile_limit_and_emits_toast() {
+        let mut editor = CollageEditorWindow::default();
+        let initial: Vec<ImageBuf> = (0..35)
+            .map(|i| make_tile(40, 40, [i as u8, 100, 150, 255]))
+            .collect();
+        editor.open_with_tiles(initial, CollageLayoutMode::Grid4);
+        assert_eq!(editor.tiles.len(), 35);
+        let (added, truncated) = editor.append_tiles_with_report(vec![
+            make_tile(40, 40, [1, 2, 3, 255]),
+            make_tile(40, 40, [4, 5, 6, 255]),
+            make_tile(40, 40, [7, 8, 9, 255]),
+        ]);
+        assert_eq!(added, 1);
+        assert_eq!(truncated, 2);
+        assert_eq!(editor.tiles.len(), MAX_COLLAGE_TILES);
+        assert!(!editor.toast_text.is_empty());
+        editor.close();
+    }
+
+    #[test]
+    fn collage_gradient_export_matches_preview_stops_and_diagonal_direction() {
+        let tile = make_tile(10, 10, [0, 0, 0, 255]);
+        for bg in [
+            CollageBackgroundStyle::GradientSky,
+            CollageBackgroundStyle::GradientSunset,
+            CollageBackgroundStyle::GradientEmerald,
+        ] {
+            let opts = CollageStyleOptions {
+                mode: CollageLayoutMode::Vertical,
+                padding_px: 40,
+                gap_px: 0,
+                corner_radius_px: 0,
+                drop_shadow: false,
+                background: bg,
+                ..Default::default()
+            };
+            let composed = export::compose_collage_aligned(&[CollageTileItem::new(tile.clone())], opts)
+                .expect("aligned compose");
+            let (rgb0, rgb1) = export::collage_gradient_stops_rgb(bg).expect("gradient stops");
+            let tl = &composed.row(0)[0..4];
+            assert_eq!([tl[2], tl[1], tl[0]], rgb0, "top-left mismatch for {bg:?}");
+            let w = composed.width() as usize;
+            let h = composed.height();
+            let br = &composed.row(h - 1)[(w - 1) * 4..w * 4];
+            assert_eq!([br[2], br[1], br[0]], rgb1, "bottom-right mismatch for {bg:?}");
+        }
+    }
+
+    #[test]
+    fn collage_markup_viewport_and_save_formats_prevent_distortion_and_overflow() {
+        let secondary_work = RectI::new(-1920, 0, 0, 1040);
+        let rect = export::compute_centered_markup_rect(600, 4800, secondary_work);
+        assert!(rect.left >= secondary_work.left && rect.right <= secondary_work.right);
+        assert!(rect.top >= secondary_work.top && rect.bottom <= secondary_work.bottom);
+        let orig_ratio = 600.0 / 4800.0;
+        let fit_ratio = rect.width() as f64 / rect.height() as f64;
+        assert!((orig_ratio - fit_ratio).abs() < 0.02, "aspect distorted: {orig_ratio} vs {fit_ratio}");
+
+        assert_eq!(
+            export::resolve_save_path_with_extension("C:\\tmp\\demo", 1),
+            std::path::PathBuf::from("C:\\tmp\\demo.png")
+        );
+        assert_eq!(
+            export::resolve_save_path_with_extension("C:\\tmp\\demo", 2),
+            std::path::PathBuf::from("C:\\tmp\\demo.jpg")
+        );
+        assert_eq!(
+            export::resolve_save_path_with_extension("C:\\tmp\\demo", 3),
+            std::path::PathBuf::from("C:\\tmp\\demo.webp")
+        );
+        assert_eq!(
+            export::resolve_save_path_with_extension("C:\\tmp\\demo.JPG", 1),
+            std::path::PathBuf::from("C:\\tmp\\demo.JPG")
+        );
+
+        let mut img = ImageBuf::new_zeroed(32, 24, PixelFormat::Bgra8Straight).unwrap();
+        for y in 0..24u32 {
+            let row = img.row_mut(y);
+            for x in 0..32u32 {
+                let off = (x as usize) * 4;
+                row[off] = (x * 7) as u8;
+                row[off + 1] = (y * 10) as u8;
+                row[off + 2] = ((x + y) * 4) as u8;
+                row[off + 3] = 255;
+            }
+        }
+        let png = export::encode_image_for_path(&img, Path::new("out.png")).expect("png");
+        assert!(png.starts_with(&[0x89, b'P', b'N', b'G']));
+        let jpg = export::encode_image_for_path(&img, Path::new("out.jpg")).expect("jpg");
+        assert!(jpg.starts_with(&[0xFF, 0xD8, 0xFF]));
+        let webp = export::encode_image_vp8l_fallback(&img).expect("vp8l webp");
+        assert_eq!(&webp[0..4], b"RIFF");
+        assert_eq!(&webp[8..12], b"WEBP");
+        assert_eq!(&webp[12..16], b"VP8L");
+        assert_eq!(webp[20], 0x2F);
+        let hdr_bits = u32::from_le_bytes([webp[21], webp[22], webp[23], webp[24]]);
+        assert_eq!((hdr_bits & 0x3FFF) + 1, 32);
+        assert_eq!(((hdr_bits >> 14) & 0x3FFF) + 1, 24);
+        // 经 Windows WIC 实测往返解码：PNG/JPG 全环境强校验；WebP 在装有 WIC WebP 扩展的机器上逐行无损强校验
+        let pid = std::process::id();
+        let tmp_jpg = std::env::temp_dir().join(format!("t3k_jpg_rt_{pid}.jpg"));
+        std::fs::write(&tmp_jpg, &jpg).expect("write jpg");
+        let dec_jpg = decode_image_file_wic(&tmp_jpg.display().to_string())
+            .expect("WIC must decode JPEG");
+        let _ = std::fs::remove_file(&tmp_jpg);
+        assert_eq!((dec_jpg.width(), dec_jpg.height()), (32, 24));
+
+        let tmp_webp = std::env::temp_dir().join(format!("t3k_vp8l_rt_{pid}.webp"));
+        std::fs::write(&tmp_webp, &webp).expect("write webp");
+        let decoded = decode_image_file_wic(&tmp_webp.display().to_string());
+        let _ = std::fs::remove_file(&tmp_webp);
+        if let Some(decoded) = decoded {
+            assert_eq!((decoded.width(), decoded.height()), (32, 24));
+            for y in 0..24u32 {
+                assert_eq!(
+                    decoded.row(y),
+                    img.row(y),
+                    "VP8L roundtrip mismatch on row {y}"
+                );
+            }
         }
     }
 }

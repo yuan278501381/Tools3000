@@ -1,32 +1,37 @@
 //! 贴图原生窗口家族全量宿主池 (`capture/pin_windows/mod.rs`)。
 //!
-//! 覆盖全部贴图家族 9 类真实 Win32 HWND + D2D 渲染：
-//!   1. `Tools3000_PinWindow`（主贴图窗 + F3 Sidecar 还原 + 50ms SHM 原地重建 `SWP_NOACTIVATE`）
-//!   2. `Tools3000_PinBorderChromeWindow`（外扩柔光边框高亮窗）
-//!   3. `Tools3000_PinFloatingBarWindow`（`FloatingGlassBar` 纯矢量悬浮操作栏）
-//!   4. `Tools3000_PinContextMenu`（16 语种微晶右键菜单 + 滑块 + 级联子菜单）
-//!   5. `Tools3000_PinGroupBarOverlay`（分组导览彩色胶囊栏）
-//!   6. `Tools3000_PinFoldPeekWindow`（折叠胶囊悬停 >120ms 高清局部偷窥窗）
-//!   7. `Tools3000_PinNoteCaptionWindow` & 8. `Tools3000_PinNotePopup`（不抢焦备注字幕条与原生 EDIT 编辑窗）
-//!   9. `Tools3000_PinTranslateBarWindow`（贴图原位翻译控制条）
+//! 覆盖全部贴图家族 9 类真实 Win32 HWND + D2D 渲染，并真实接入 `t3k-capture-pin` 底层四大引擎：
+//! - `PinGifDecoder`（多帧动图解码与帧延迟调度）；
+//! - `PinSpawnCalculator` + `PinCascadeTracker`（智能避让落点与 6 步对角级联）；
+//! - `compute_adaptive_pin_grid_tile_layout`（自适应不重叠网格整理贴图）；
+//! - `PinMemoryGovernor` + `PinLosslessImageSlot`（热冷无损压缩内存治理）。
 
 pub mod actions;
+pub mod edit_and_ocr;
 pub mod ledger_sync;
+#[cfg(test)]
+mod tests;
 
 pub use actions::*;
 pub use ledger_sync::*;
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use t3k_capture_markup::{MarkupSidecarStore, RestoredSidecarPin};
+use t3k_capture_markup::{
+    MarkupElement, MarkupSidecarStore, PointI, RestoredSidecarPin, TextReplaceBgMode,
+};
 use t3k_capture_pin::{
-    GifPlaybackScheduler, PinAutoFitPolicy, PinBorderStyle, PinDoubleClickAction, PinFoldCropPlan,
-    PinFoldThumbnailMode, PinGroupManager, PinManager, PinMiddleClickAction, PinSpawnOrigin,
-    PinWheelAccumulator, PinZoomAnchorSession, apply_image_transforms_bgra,
+    DecodedGifAnimation, GifPlaybackScheduler, PinAutoFitPolicy, PinBorderStyle, PinCascadeTracker,
+    PinDoubleClickAction, PinFloatingBarKind, PinFoldCropPlan, PinFoldThumbnailMode,
+    PinGifDecoder, PinGridItemInput, PinGroupManager, PinLosslessImageSlot, PinManager,
+    PinMemoryGovernor, PinMiddleClickAction, PinSpawnCalculator, PinSpawnInput, PinSpawnOrigin,
+    PinToolbarTriggerMode, PinWheelAccumulator, PinZoomAnchorSession, apply_image_transforms_bgra,
+    compute_adaptive_pin_grid_tile_layout,
 };
 use t3k_graphics::{FloatingOverlayStyle, ImageBuf, RectI};
 use windows::Win32::Foundation::HWND;
@@ -38,12 +43,15 @@ use crate::capture::inplace_translate_flow::{
     InPlaceTranslateMode, OcrLineBox, TextReplaceSessionState, TranslateSessionState,
 };
 use crate::capture::pin_window_native::{
-    destroy_pin_host_windows, read_clipboard_dib_as_image_buf, refresh_global_group_bar_window,
+    destroy_and_clear_pin_host_windows, read_clipboard_dib_as_image_buf,
+    refresh_global_group_bar_window, sync_pin_border_chrome, sync_pin_floating_bar,
     sync_pin_group_bar_window, sync_pin_main_window, sync_pin_note_caption_window,
+    sync_pin_translate_bar_window,
 };
 use crate::ipc_client::{OverlayIpcClient, delegate_to_worker, read_bgra_frame_from_shm};
 use crate::native_win::{
-    hide_native_window, load_sandbox_config, now_epoch_ms, query_primary_work_area,
+    compute_effective_ui_scale_for_point, hide_native_window, load_sandbox_config, now_epoch_ms,
+    query_primary_work_area,
 };
 use crate::overlay_i18n::OverlayI18n;
 use crate::surface_host::mark_window_hidden;
@@ -64,7 +72,7 @@ impl PinGroupBarDisplayMode {
     pub fn parse(raw: &str) -> Self {
         match raw.trim().to_ascii_lowercase().as_str() {
             "always" => Self::Always,
-            "auto_peek" => Self::AutoPeek,
+            "auto_peek" | "autopeek" => Self::AutoPeek,
             _ => Self::Off,
         }
     }
@@ -86,6 +94,20 @@ pub struct PinBorderChromeWindow {
     pub style: PinBorderStyle,
     pub border_color_hex: String,
     pub rect: RectI,
+    #[serde(default = "default_true")]
+    pub show_border: bool,
+    #[serde(default = "default_true")]
+    pub show_shadow: bool,
+    #[serde(default)]
+    pub force_border_override: bool,
+    #[serde(default)]
+    pub hovered: bool,
+    #[serde(default)]
+    pub focused: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -95,17 +117,25 @@ pub struct PinFloatingBarWindow {
     pub visible: bool,
     pub floating_style: FloatingOverlayStyle,
     pub anchor_rect: RectI,
+    pub win_rect: RectI,
     pub hover_action: Option<String>,
     pub hover_index: Option<usize>,
+    pub mode: PinFloatingBarKind,
+    pub sticky: bool,
+    pub hover_outside_since_ms: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum PinSubmenuKind {
+    #[default]
     None,
     Transform,
+    OcrAndTranslate,
+    BorderStyle,
     Group,
+    MultiPin,
     DoubleClickAction,
-    #[allow(dead_code)]
+    OcrScript,
     TranslateTarget,
 }
 
@@ -122,6 +152,10 @@ pub struct PinContextMenu {
     pub hovered_item: Option<usize>,
     pub dragging_slider: bool,
     #[serde(skip)]
+    pub root_rect: RectI,
+    #[serde(skip)]
+    pub standalone_kind: PinSubmenuKind,
+    #[serde(skip)]
     pub active_submenu: PinContextSubmenuState,
 }
 
@@ -130,6 +164,7 @@ pub struct PinContextSubmenuState {
     pub kind: PinSubmenuKind,
     pub visible: bool,
     pub rect: RectI,
+    pub anchor_y: i32,
     pub hovered_index: Option<usize>,
 }
 
@@ -139,6 +174,7 @@ impl Default for PinContextSubmenuState {
             kind: PinSubmenuKind::None,
             visible: false,
             rect: RectI::default(),
+            anchor_y: 0,
             hovered_index: None,
         }
     }
@@ -190,6 +226,22 @@ pub struct PinTranslateBarWindow {
     pub showing_translation: bool,
     pub rect: RectI,
     pub hovered_button: Option<usize>,
+    #[serde(default = "default_auto_lang")]
+    pub ocr_script_mode: String,
+    #[serde(skip)]
+    pub hover_outside_since_ms: u64,
+}
+
+fn default_auto_lang() -> String {
+    "auto".to_string()
+}
+
+/// 贴图本地撤销/重做快照条目（覆盖 OCR 选字批注、原位改字与历史图片切换）。
+#[derive(Debug, Clone)]
+pub struct PinEditUndoEntry {
+    pub image: ImageBuf,
+    pub clean_base_image: Option<ImageBuf>,
+    pub markup_elements: Vec<MarkupElement>,
 }
 
 #[derive(Debug)]
@@ -212,6 +264,8 @@ pub struct PinHostInstance {
     pub clipboard_item_id: u64,
     pub content_hash: String,
     pub image: ImageBuf,
+    pub clean_base_image: Option<ImageBuf>,
+    pub image_slot: Option<PinLosslessImageSlot>,
     pub transformed_cache: Option<ImageBuf>,
     pub rotation_deg: i32,
     pub flip_h: bool,
@@ -220,6 +274,7 @@ pub struct PinHostInstance {
     pub inverted: bool,
     pub double_click_action: PinDoubleClickAction,
     pub middle_click_action: PinMiddleClickAction,
+    pub toolbar_trigger_mode: PinToolbarTriggerMode,
     pub unfolded_rect: Option<RectI>,
     pub fold_capsule_moved: bool,
     pub fold_crop_plan: Option<PinFoldCropPlan>,
@@ -232,15 +287,26 @@ pub struct PinHostInstance {
     pub ocr_drag_end: Option<(i32, i32)>,
     pub ocr_selected_rects: Vec<RectI>,
     pub ocr_selected_text: String,
+    pub markup_elements: Vec<MarkupElement>,
+    pub undo_stack: Vec<PinEditUndoEntry>,
+    pub redo_stack: Vec<PinEditUndoEntry>,
+    pub history_images: Vec<ImageBuf>,
+    pub history_index: usize,
     pub translate_state: TranslateSessionState,
     pub text_replace_state: TextReplaceSessionState,
     pub text_replace_mode: bool,
+    pub text_replace_bg_mode: TextReplaceBgMode,
+    pub text_replace_font_delta: f32,
+    pub text_replace_font_weight: u16,
+    pub text_replace_edit_hwnd_raw: usize,
     pub zoom_anchor_session: PinZoomAnchorSession,
     pub wheel_accumulator: PinWheelAccumulator,
     pub zoom_hud_text: String,
     pub zoom_hud_until_ms: u64,
     pub last_metadata_sync_ms: u64,
     pub metadata_dirty: bool,
+    pub last_active_seq: u64,
+    pub gif_animation: Option<DecodedGifAnimation>,
     pub gif_scheduler: Option<GifPlaybackScheduler>,
     pub border_chrome: PinBorderChromeWindow,
     pub floating_bar: PinFloatingBarWindow,
@@ -252,6 +318,111 @@ pub struct PinHostInstance {
 }
 
 impl PinHostInstance {
+    /// 推入当前状态至本地撤销栈（最多保留 32 步），并清空重做栈。
+    pub fn push_edit_undo_snapshot(&mut self) {
+        if self.undo_stack.len() >= 32 {
+            self.undo_stack.remove(0);
+        }
+        self.undo_stack.push(PinEditUndoEntry {
+            image: self.image.clone(),
+            clean_base_image: self.clean_base_image.clone(),
+            markup_elements: self.markup_elements.clone(),
+        });
+        self.redo_stack.clear();
+    }
+
+    /// 返回可供非破坏性矢量化重绘的干净底图引用（未发生编辑前直接零拷贝借用 `image`）。
+    #[inline]
+    pub fn clean_base_image_ref(&self) -> &ImageBuf {
+        self.clean_base_image.as_ref().unwrap_or(&self.image)
+    }
+
+    /// 记入历史图像队列（首次写入时自动先沉淀当前图，避免建窗期提前克隆像素缓冲）。
+    pub fn push_history_image(&mut self, next: ImageBuf) {
+        if self.history_images.is_empty() {
+            self.history_images.push(self.image.clone());
+        }
+        self.history_images.push(next);
+        self.history_index = self.history_images.len().saturating_sub(1);
+    }
+
+    /// 热态图像像素占用字节数（冷态压缩后返回 0）。
+    #[inline]
+    pub fn hot_image_bytes(&self) -> u64 {
+        if self.is_image_cold() {
+            0
+        } else {
+            self.image.as_bytes().len() as u64
+        }
+    }
+
+    /// 当前贴图是否已被 `PinMemoryGovernor` 无损压入冷态 PNG。
+    #[inline]
+    pub fn is_image_cold(&self) -> bool {
+        self.image_slot.as_ref().is_some_and(|s| s.is_cold())
+    }
+
+    /// 按需将当前贴图无损压入 `PinLosslessImageSlot` 冷态 PNG，并释放内存治理槽位热副本。
+    pub fn compress_image_to_cold(&mut self) -> Result<u64, String> {
+        let mut slot = PinLosslessImageSlot::from_hot(self.image.clone());
+        let freed = slot.compress_to_cold()?;
+        self.image_slot = Some(slot);
+        self.transformed_cache = None;
+        Ok(freed)
+    }
+
+    /// 标记贴图恢复为热态并释放旧冷态槽位（热态仅持有单一 `image`，杜绝双倍内存占用）。
+    pub fn sync_hot_image_slot(&mut self) {
+        self.image_slot = None;
+    }
+
+    /// 若当前贴图处于冷态 PNG 压缩态，瞬时无损解压还原至热态像素缓冲。
+    pub fn ensure_hot_image_materialized(&mut self) {
+        if let Some(slot) = self.image_slot.as_mut()
+            && slot.is_cold()
+            && let Ok(restored) = slot.materialize_hot()
+        {
+            self.image = restored.clone();
+            self.image_slot = None;
+            self.rebuild_transformed_cache();
+        }
+    }
+
+    /// 当前贴图是否为多帧动图。
+    #[inline]
+    pub fn is_animated_gif(&self) -> bool {
+        self.gif_animation
+            .as_ref()
+            .is_some_and(|a| a.frame_count() > 1)
+            && self.gif_scheduler.is_some()
+    }
+
+    /// 动图当前是否正在播放。
+    #[inline]
+    pub fn is_gif_playing(&self) -> bool {
+        self.gif_scheduler
+            .as_ref()
+            .is_some_and(|s| s.is_playing())
+    }
+
+    /// 贴图是否已有译图结果可供 `Tab` 0ms 瞬切对照。
+    #[inline]
+    pub fn has_translation_result(&self) -> bool {
+        self.translate_state.rendered_translated.is_some()
+            || !self.translate_state.translated_lines.is_empty()
+    }
+
+    /// 计算当前贴图悬浮工具栏应当呈现的三态模式（常规 / 选字工坊 / 原位改字精调）。
+    pub fn resolve_floating_bar_mode(&self) -> PinFloatingBarKind {
+        if self.text_replace_mode {
+            PinFloatingBarKind::TextReplaceControls
+        } else if self.ocr_selection_mode || !self.ocr_selected_rects.is_empty() {
+            PinFloatingBarKind::SelectedTextWorkshop
+        } else {
+            PinFloatingBarKind::HoverToolbar
+        }
+    }
+
     /// 重新计算经过旋转/翻转/灰度/反色后的有效底图并更新 `base_width` / `base_height`。
     pub fn rebuild_transformed_cache(&mut self) {
         let norm_rot = self.rotation_deg.rem_euclid(360);
@@ -341,8 +512,8 @@ pub struct GlobalGroupBarRuntime {
     pub active_filter: i32,
     pub hovered_chip: Option<usize>,
     pub renaming_group_id: Option<i32>,
-    #[allow(dead_code)]
     pub peek_until_ms: u64,
+    pub mode_initialized: bool,
 }
 
 impl Default for GlobalGroupBarRuntime {
@@ -357,6 +528,7 @@ impl Default for GlobalGroupBarRuntime {
             hovered_chip: None,
             renaming_group_id: None,
             peek_until_ms: 0,
+            mode_initialized: false,
         }
     }
 }
@@ -368,8 +540,76 @@ pub struct PinHostRegistry {
     pub global_group_bar: GlobalGroupBarRuntime,
     pub pin_manager: PinManager,
     pub group_manager: PinGroupManager,
+    pub cascade_tracker: PinCascadeTracker,
+    pub memory_governor: PinMemoryGovernor,
+    pub active_seq: u64,
     pub last_closed_stack: Vec<PinClosedSnapshot>,
     pub all_hidden_flag: bool,
+}
+
+impl PinHostRegistry {
+    pub(crate) fn next_active_seq(&mut self) -> u64 {
+        self.active_seq = self.active_seq.saturating_add(1);
+        self.active_seq
+    }
+
+    /// 按配置初始化一次顶部贴图分组栏显示模式（严格默认 `Off`，绝不擅自强改）。
+    pub(crate) fn ensure_group_bar_mode_loaded(&mut self) {
+        if self.global_group_bar.mode_initialized {
+            return;
+        }
+        let cfg = load_sandbox_config();
+        let raw = cfg
+            .get("capture")
+            .and_then(|c| c.get("pinGroupBarMode"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("off");
+        self.global_group_bar.mode = PinGroupBarDisplayMode::parse(raw);
+        self.global_group_bar.mode_initialized = true;
+    }
+
+    /// 执行热冷分级内存治理：总热字节超过 `PinMemoryGovernor` 预算时，优先将折叠/隐藏或最久未交互的贴图无损降冷为 PNG。
+    pub(crate) fn enforce_memory_budget_locked(&mut self) -> (usize, u64) {
+        let mut total_hot: u64 = self
+            .instances
+            .values()
+            .map(|inst| inst.hot_image_bytes())
+            .sum();
+        if total_hot <= self.memory_governor.hot_pixel_budget_bytes {
+            return (0, 0);
+        }
+        let mut order: Vec<(u8, u64, u64)> = self
+            .instances
+            .values()
+            .filter(|inst| !inst.is_image_cold() && !inst.is_animated_gif())
+            .map(|inst| {
+                let pri = if inst.all_hidden || inst.collapsed {
+                    0u8
+                } else {
+                    1u8
+                };
+                (pri, inst.last_active_seq, inst.pin_id)
+            })
+            .collect();
+        order.sort_unstable();
+
+        let mut compressed = 0usize;
+        let mut freed_bytes = 0u64;
+        for (_, _, pid) in order {
+            if total_hot <= self.memory_governor.hot_pixel_budget_bytes {
+                break;
+            }
+            if let Some(inst) = self.instances.get_mut(&pid)
+                && let Ok(freed) = inst.compress_image_to_cold()
+                && freed > 0
+            {
+                total_hot = total_hot.saturating_sub(freed);
+                freed_bytes = freed_bytes.saturating_add(freed);
+                compressed += 1;
+            }
+        }
+        (compressed, freed_bytes)
+    }
 }
 
 #[derive(Clone)]
@@ -443,6 +683,9 @@ pub(crate) struct PinHostDefaults {
     pub double_click_action: PinDoubleClickAction,
     pub middle_click_action: PinMiddleClickAction,
     pub fold_thumb_mode: PinFoldThumbnailMode,
+    pub border_style: PinBorderStyle,
+    pub toolbar_trigger_mode: PinToolbarTriggerMode,
+    pub group_bar_mode: PinGroupBarDisplayMode,
     pub translate_target_lang: String,
     pub context_menu_items: Vec<String>,
 }
@@ -465,6 +708,21 @@ impl PinHostDefaults {
             .and_then(|c| c.get("pinFoldThumbnailMode"))
             .and_then(|v| v.as_str())
             .unwrap_or("smart");
+        let border_raw = cfg
+            .get("capture")
+            .and_then(|c| c.get("pinBorderStyle"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("soft_glow");
+        let trigger_raw = cfg
+            .get("capture")
+            .and_then(|c| c.get("pinToolbarTriggerMode"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("hover");
+        let group_bar_raw = cfg
+            .get("capture")
+            .and_then(|c| c.get("pinGroupBarMode"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("off");
         let tr_raw = cfg
             .get("capture")
             .and_then(|c| c.get("pinTranslateTargetLang"))
@@ -486,6 +744,9 @@ impl PinHostDefaults {
             double_click_action: PinDoubleClickAction::parse(dbl_raw),
             middle_click_action: PinMiddleClickAction::parse(mid_raw),
             fold_thumb_mode: PinFoldThumbnailMode::parse(fold_raw),
+            border_style: PinBorderStyle::parse(border_raw),
+            toolbar_trigger_mode: PinToolbarTriggerMode::parse(trigger_raw),
+            group_bar_mode: PinGroupBarDisplayMode::parse(group_bar_raw),
             translate_target_lang,
             context_menu_items: vec![
                 i18n.tr("复制", "Copy"),
@@ -575,6 +836,8 @@ pub(crate) fn build_pin_host_instance_with_defaults(
         clipboard_item_id: 0,
         content_hash: String::new(),
         image,
+        clean_base_image: None,
+        image_slot: None,
         transformed_cache: None,
         rotation_deg: 0,
         flip_h: false,
@@ -583,6 +846,7 @@ pub(crate) fn build_pin_host_instance_with_defaults(
         inverted: false,
         double_click_action: defaults.double_click_action,
         middle_click_action: defaults.middle_click_action,
+        toolbar_trigger_mode: defaults.toolbar_trigger_mode,
         unfolded_rect: None,
         fold_capsule_moved: false,
         fold_crop_plan: None,
@@ -595,26 +859,42 @@ pub(crate) fn build_pin_host_instance_with_defaults(
         ocr_drag_end: None,
         ocr_selected_rects: Vec::new(),
         ocr_selected_text: String::new(),
+        markup_elements: Vec::new(),
+        undo_stack: Vec::new(),
+        redo_stack: Vec::new(),
+        history_images: Vec::new(),
+        history_index: 0,
         translate_state: TranslateSessionState {
             target_lang: target_lang.clone(),
             ..Default::default()
         },
         text_replace_state: TextReplaceSessionState::default(),
         text_replace_mode: false,
+        text_replace_bg_mode: TextReplaceBgMode::Auto,
+        text_replace_font_delta: 0.0,
+        text_replace_font_weight: 500,
+        text_replace_edit_hwnd_raw: 0,
         zoom_anchor_session: PinZoomAnchorSession::default(),
         wheel_accumulator: PinWheelAccumulator::default(),
         zoom_hud_text: String::new(),
         zoom_hud_until_ms: 0,
         last_metadata_sync_ms: 0,
         metadata_dirty: false,
+        last_active_seq: 0,
+        gif_animation: None,
         gif_scheduler: None,
         border_chrome: PinBorderChromeWindow {
             hwnd_raw: 0,
             owner_pin_id: pin_id,
-            visible: false,
-            style: PinBorderStyle::SoftGlow,
+            visible: defaults.border_style != PinBorderStyle::None,
+            style: defaults.border_style,
             border_color_hex: "#3b82f6".to_string(),
             rect,
+            show_border: defaults.border_style != PinBorderStyle::None,
+            show_shadow: true,
+            force_border_override: false,
+            hovered: false,
+            focused: false,
         },
         floating_bar: PinFloatingBarWindow {
             hwnd_raw: 0,
@@ -622,8 +902,12 @@ pub(crate) fn build_pin_host_instance_with_defaults(
             visible: false,
             floating_style,
             anchor_rect: rect,
+            win_rect: rect,
             hover_action: None,
             hover_index: None,
+            mode: PinFloatingBarKind::HoverToolbar,
+            sticky: false,
+            hover_outside_since_ms: 0,
         },
         context_menu: PinContextMenu {
             hwnd_raw: 0,
@@ -636,6 +920,8 @@ pub(crate) fn build_pin_host_instance_with_defaults(
             hovered_header: None,
             hovered_item: None,
             dragging_slider: false,
+            root_rect: RectI::default(),
+            standalone_kind: PinSubmenuKind::None,
             active_submenu: PinContextSubmenuState::default(),
         },
         fold_peek: PinFoldPeekWindow {
@@ -667,12 +953,14 @@ pub(crate) fn build_pin_host_instance_with_defaults(
             showing_translation: false,
             rect,
             hovered_button: None,
+            ocr_script_mode: "auto".to_string(),
+            hover_outside_since_ms: 0,
         },
     }
 }
 
 /// 将剪贴板文本或色值条目离线渲染为高分 D2D 卡片 `ImageBuf`，供屏幕贴图直接上屏。
-fn render_clipboard_text_or_color_pin_card(
+pub(crate) fn render_clipboard_text_or_color_pin_card(
     kind: &str,
     text: &str,
     color_hex: Option<&str>,
@@ -749,7 +1037,7 @@ fn render_clipboard_text_or_color_pin_card(
     .flatten()
 }
 
-/// 从内存图像创建真实 `Tools3000_PinWindow` HWND（支持 85% 自动适配缩放并通知 P1 上账 SHM）。
+/// 从内存图像创建真实 `Tools3000_PinWindow` HWND（支持 85% 自动适配缩放、严格默认未分组与内存治理）。
 pub fn create_pin_from_image(
     requested_pin_id: Option<u64>,
     image: ImageBuf,
@@ -782,6 +1070,67 @@ pub fn create_pin_from_image_with_clipboard_meta(
     content_hash: String,
     notify_p1: bool,
 ) -> Result<u64, String> {
+    create_pin_internal(
+        requested_pin_id,
+        image,
+        None,
+        rect,
+        note_text,
+        sidecar_key,
+        clipboard_item_id,
+        content_hash,
+        notify_p1,
+    )
+}
+
+/// 从 GIF 动图字节流创建带实时帧调度的动态贴图（接入 `PinGifDecoder` 300 帧 / 64 MiB 硬保护）。
+#[allow(dead_code)]
+pub fn create_pin_from_gif_bytes(
+    gif_bytes: &[u8],
+    rect: Option<RectI>,
+    note_text: String,
+    notify_p1: bool,
+) -> Result<u64, String> {
+    let anim = PinGifDecoder::decode_bytes(gif_bytes)?;
+    let first = anim
+        .frames
+        .first()
+        .cloned()
+        .ok_or_else(|| "decoded gif has no frames".to_string())?;
+    let target_rect = rect.unwrap_or_else(|| {
+        compute_smart_spawn_rect(
+            first.width().max(64) as i32,
+            first.height().max(64) as i32,
+            None,
+            None,
+            None,
+        )
+    });
+    create_pin_internal(
+        None,
+        first,
+        Some(anim),
+        target_rect,
+        note_text,
+        String::new(),
+        0,
+        String::new(),
+        notify_p1,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn create_pin_internal(
+    requested_pin_id: Option<u64>,
+    image: ImageBuf,
+    gif_animation: Option<DecodedGifAnimation>,
+    rect: RectI,
+    note_text: String,
+    sidecar_key: String,
+    clipboard_item_id: u64,
+    content_hash: String,
+    notify_p1: bool,
+) -> Result<u64, String> {
     let pin_id = requested_pin_id
         .filter(|&id| id != 0)
         .unwrap_or_else(|| NEXT_PIN_ID.fetch_add(1, Ordering::AcqRel));
@@ -790,7 +1139,12 @@ pub fn create_pin_from_image_with_clipboard_meta(
     let work = query_work_area_for_rect(rect);
     let img_w = image.width().max(1) as i32;
     let img_h = image.height().max(1) as i32;
-    let origin_kind = if rect.width() == img_w && rect.height() == img_h && (img_w > work.width() || img_h > work.height()) {
+    let origin_kind = if gif_animation.is_some() {
+        PinSpawnOrigin::GifAnimation
+    } else if rect.width() == img_w
+        && rect.height() == img_h
+        && (img_w > work.width() || img_h > work.height())
+    {
         PinSpawnOrigin::ClipboardImage
     } else {
         PinSpawnOrigin::ImageFile
@@ -827,6 +1181,7 @@ pub fn create_pin_from_image_with_clipboard_meta(
     };
     let fitted_rect = RectI::from_xywh(clamped_x, clamped_y, target_w, target_h);
 
+    // 新建贴图严格默认未分组 (`""`)，不自动强行塞进任何分组
     let mut inst = build_pin_host_instance(
         pin_id,
         fitted_rect,
@@ -844,21 +1199,90 @@ pub fn create_pin_from_image_with_clipboard_meta(
     );
     inst.clipboard_item_id = clipboard_item_id;
     inst.content_hash = content_hash;
+    if let Some(anim) = gif_animation {
+        inst.gif_scheduler = Some(GifPlaybackScheduler::from_animation(&anim));
+        inst.gif_animation = Some(anim);
+    }
     sync_pin_main_window(&mut inst, false)?;
+    if inst.border_chrome.visible {
+        let _ = sync_pin_border_chrome(&mut inst);
+    }
     if notify_p1 {
         notify_host_upsert_pin_bgra(&inst);
     }
 
     {
         let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+        reg.ensure_group_bar_mode_loaded();
+        let seq = reg.next_active_seq();
+        inst.last_active_seq = seq;
         let _ = reg.pin_manager.pins().len();
         reg.instances.insert(pin_id, inst);
+        let _ = reg.enforce_memory_budget_locked();
     }
     refresh_global_group_bar_window();
     Ok(pin_id)
 }
 
-/// 从 P1 SHM 映射、磁盘图片路径、剪贴板文本/色卡或系统剪贴板 DIB 创建真实 `Tools3000_PinWindow`。
+/// 接入 `PinSpawnCalculator` + `PinCascadeTracker` 求解智能避让落点（多贴图不重叠、避让剪贴板面板）。
+pub(crate) fn compute_smart_spawn_rect(
+    w: i32,
+    h: i32,
+    cursor_override: Option<(i32, i32)>,
+    avoid_rect: Option<RectI>,
+    work_override: Option<RectI>,
+) -> RectI {
+    let cursor_pt = cursor_override.unwrap_or_else(|| {
+        let mut pt = windows::Win32::Foundation::POINT::default();
+        if unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt) }.is_ok() {
+            (pt.x, pt.y)
+        } else {
+            let wa = query_primary_work_area();
+            (wa.left + wa.width() / 2, wa.top + wa.height() / 2)
+        }
+    });
+    let work = work_override.unwrap_or_else(|| {
+        query_work_area_for_rect(RectI::from_xywh(cursor_pt.0, cursor_pt.1, 1, 1))
+    });
+    let ui_scale = compute_effective_ui_scale_for_point(cursor_pt).clamp(1.0, 3.0);
+
+    let (existing_pins, cascade_slot) = {
+        let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+        let existing: Vec<RectI> = reg
+            .instances
+            .values()
+            .filter(|p| !p.all_hidden)
+            .map(|p| p.rect)
+            .collect();
+        let slot = reg.cascade_tracker.next_slot(now_epoch_ms());
+        (existing, slot)
+    };
+
+    let origin = if avoid_rect.is_some() {
+        PinSpawnCalculator::compute_cascaded_origin(
+            w,
+            h,
+            work,
+            avoid_rect,
+            cascade_slot,
+            ui_scale,
+        )
+    } else {
+        PinSpawnCalculator::calculate(&PinSpawnInput {
+            image_width: w,
+            image_height: h,
+            cursor: PointI::new(cursor_pt.0, cursor_pt.1),
+            work_area: work,
+            virtual_screen: work,
+            existing_pins,
+            cascade_offset: (28.0 * ui_scale).round() as i32,
+            ..Default::default()
+        })
+    };
+    RectI::from_xywh(origin.x, origin.y, w.max(32), h.max(32))
+}
+
+/// 从 P1 SHM 映射、磁盘图片/GIF 路径、剪贴板文本/色卡或系统剪贴板 DIB 创建真实 `Tools3000_PinWindow`。
 pub fn create_pin_from_shm_or_clipboard(payload: &serde_json::Value) -> Result<u64, String> {
     let pin_id = payload.get("pinId").and_then(|v| v.as_u64());
     let shm_name = payload
@@ -917,13 +1341,26 @@ pub fn create_pin_from_shm_or_clipboard(payload: &serde_json::Value) -> Result<u
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
 
+    let mut decoded_gif: Option<DecodedGifAnimation> = None;
     let (img, already_in_shm) = if !shm_name.is_empty() {
         let mapped = read_bgra_frame_from_shm(shm_name)?;
         (mapped.image, true)
     } else if !image_path.is_empty() {
-        let decoded = crate::capture::collage_editor::decode_image_file_wic(image_path)
-            .ok_or_else(|| format!("decode_image_file_wic failed for {image_path}"))?;
-        (decoded, false)
+        let p = Path::new(image_path);
+        if PinGifDecoder::has_gif_extension(p)
+            && let Ok(anim) = PinGifDecoder::decode_file(p)
+            && anim.is_valid()
+        {
+            let first = anim.frames[0].clone();
+            if anim.frame_count() > 1 {
+                decoded_gif = Some(anim);
+            }
+            (first, false)
+        } else {
+            let decoded = crate::capture::collage_editor::decode_image_file_wic(image_path)
+                .ok_or_else(|| format!("decode_image_file_wic failed for {image_path}"))?;
+            (decoded, false)
+        }
     } else if color_hex.is_some_and(|c| !c.trim().is_empty())
         || kind.eq_ignore_ascii_case("color")
         || !text.trim().is_empty()
@@ -939,25 +1376,33 @@ pub fn create_pin_from_shm_or_clipboard(payload: &serde_json::Value) -> Result<u
 
     let drop_x = payload.get("dropX").and_then(|v| v.as_i64()).map(|v| v as i32);
     let drop_y = payload.get("dropY").and_then(|v| v.as_i64()).map(|v| v as i32);
-    let work = if let Some(r) = payload.get("rect") {
-        let rx = r.get("x").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
-        let ry = r.get("y").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
-        query_work_area_for_rect(RectI::from_xywh(rx, ry, 1, 1))
-    } else if let (Some(dx), Some(dy)) = (drop_x, drop_y) {
-        query_work_area_for_rect(RectI::from_xywh(dx, dy, 1, 1))
-    } else {
-        let mut pt = windows::Win32::Foundation::POINT::default();
-        if unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt) }.is_ok() {
-            query_work_area_for_rect(RectI::from_xywh(pt.x, pt.y, 1, 1))
-        } else {
-            query_primary_work_area()
-        }
-    };
+    let avoid_rect = payload.get("avoidRect").and_then(|r| {
+        let ax = r.get("x").or_else(|| r.get("left")).and_then(|v| v.as_i64())? as i32;
+        let ay = r.get("y").or_else(|| r.get("top")).and_then(|v| v.as_i64())? as i32;
+        let aw = r
+            .get("width")
+            .and_then(|v| v.as_i64())
+            .map(|v| v as i32)
+            .or_else(|| r.get("right").and_then(|v| v.as_i64()).map(|rr| rr as i32 - ax))?;
+        let ah = r
+            .get("height")
+            .and_then(|v| v.as_i64())
+            .map(|v| v as i32)
+            .or_else(|| r.get("bottom").and_then(|v| v.as_i64()).map(|bb| bb as i32 - ay))?;
+        (aw > 0 && ah > 0).then_some(RectI::from_xywh(ax, ay, aw, ah))
+    });
+
     let w = img.width().max(64) as i32;
     let h = img.height().max(64) as i32;
-    let default_x = work.left + (work.width() - w.min(work.width())) / 2;
-    let default_y = work.top + (work.height() - h.min(work.height())) / 2;
     let rect = if let Some(r) = payload.get("rect") {
+        let work = query_work_area_for_rect(RectI::from_xywh(
+            r.get("x").and_then(|v| v.as_i64()).unwrap_or(0) as i32,
+            r.get("y").and_then(|v| v.as_i64()).unwrap_or(0) as i32,
+            1,
+            1,
+        ));
+        let default_x = work.left + (work.width() - w.min(work.width())) / 2;
+        let default_y = work.top + (work.height() - h.min(work.height())) / 2;
         let x = r.get("x").and_then(|v| v.as_i64()).unwrap_or(default_x as i64) as i32;
         let y = r.get("y").and_then(|v| v.as_i64()).unwrap_or(default_y as i64) as i32;
         let rw = r.get("width").and_then(|v| v.as_i64()).unwrap_or(w as i64) as i32;
@@ -968,12 +1413,13 @@ pub fn create_pin_from_shm_or_clipboard(payload: &serde_json::Value) -> Result<u
         let y = dy - h / 2;
         RectI::new(x, y, x + w, y + h)
     } else {
-        RectI::new(default_x, default_y, default_x + w, default_y + h)
+        compute_smart_spawn_rect(w, h, None, avoid_rect, None)
     };
 
-    let created_id = create_pin_from_image_with_clipboard_meta(
+    let created_id = create_pin_internal(
         pin_id,
         img,
+        decoded_gif,
         rect,
         note,
         sidecar_key,
@@ -983,9 +1429,9 @@ pub fn create_pin_from_shm_or_clipboard(payload: &serde_json::Value) -> Result<u
     )?;
 
     if auto_ocr {
-        actions::toggle_pin_ocr_mode(created_id);
+        edit_and_ocr::toggle_pin_ocr_mode(created_id);
     } else if auto_translate {
-        actions::start_pin_inplace_translate(created_id, None);
+        edit_and_ocr::start_pin_inplace_translate(created_id, None);
     }
     Ok(created_id)
 }
@@ -997,16 +1443,17 @@ pub fn toggle_all_pins_visibility() {
     for inst in reg.instances.values_mut() {
         inst.all_hidden = hide;
         if hide {
+            hide_all_pin_auxiliary_windows(inst);
             hide_native_window(&format!("pin_{}", inst.pin_id), inst.hwnd_raw);
-            hide_native_window(&format!("pin_caption_{}", inst.pin_id), inst.note_caption.hwnd_raw);
-            hide_native_window(&format!("pin_bar_{}", inst.pin_id), inst.floating_bar.hwnd_raw);
-            hide_native_window(&format!("pin_border_{}", inst.pin_id), inst.border_chrome.hwnd_raw);
-            hide_native_window(&format!("pin_tr_{}", inst.pin_id), inst.translate_bar.hwnd_raw);
-            hide_native_window(&format!("pin_fold_{}", inst.pin_id), inst.fold_peek.hwnd_raw);
         } else {
+            inst.ensure_hot_image_materialized();
             let _ = sync_pin_main_window(inst, true);
+            if inst.border_chrome.visible && !inst.collapsed {
+                let _ = sync_pin_border_chrome(inst);
+            }
         }
     }
+    let _ = reg.enforce_memory_budget_locked();
     drop(reg);
     refresh_global_group_bar_window();
 }
@@ -1016,20 +1463,49 @@ pub fn hide_all_pins() {
     reg.all_hidden_flag = true;
     for inst in reg.instances.values_mut() {
         inst.all_hidden = true;
+        hide_all_pin_auxiliary_windows(inst);
         hide_native_window(&format!("pin_{}", inst.pin_id), inst.hwnd_raw);
-        hide_native_window(&format!("pin_caption_{}", inst.pin_id), inst.note_caption.hwnd_raw);
-        hide_native_window(&format!("pin_bar_{}", inst.pin_id), inst.floating_bar.hwnd_raw);
-        hide_native_window(&format!("pin_border_{}", inst.pin_id), inst.border_chrome.hwnd_raw);
-        hide_native_window(&format!("pin_tr_{}", inst.pin_id), inst.translate_bar.hwnd_raw);
-        hide_native_window(&format!("pin_fold_{}", inst.pin_id), inst.fold_peek.hwnd_raw);
     }
+    let _ = reg.enforce_memory_budget_locked();
     drop(reg);
     refresh_global_group_bar_window();
 }
 
+pub(crate) fn hide_all_pin_auxiliary_windows(inst: &PinHostInstance) {
+    hide_native_window(&format!("pin_caption_{}", inst.pin_id), inst.note_caption.hwnd_raw);
+    hide_native_window(&format!("pin_bar_{}", inst.pin_id), inst.floating_bar.hwnd_raw);
+    hide_native_window(&format!("pin_border_{}", inst.pin_id), inst.border_chrome.hwnd_raw);
+    hide_native_window(&format!("pin_tr_{}", inst.pin_id), inst.translate_bar.hwnd_raw);
+    hide_native_window(&format!("pin_fold_{}", inst.pin_id), inst.fold_peek.hwnd_raw);
+    hide_native_window(&format!("pin_menu_{}", inst.pin_id), inst.context_menu.hwnd_raw);
+    hide_native_window(&format!("pin_submenu_{}", inst.pin_id), inst.context_menu.submenu_hwnd_raw);
+    hide_native_window(&format!("pin_note_popup_{}", inst.pin_id), inst.note_popup.hwnd_raw);
+    hide_native_window(
+        &format!("pin_tr_edit_{}", inst.pin_id),
+        inst.text_replace_edit_hwnd_raw,
+    );
+}
+
+/// 接入 `compute_adaptive_pin_grid_tile_layout`：对当前可见贴图执行不重叠自适应网格整理。
 pub fn arrange_all_pins() {
+    let filter = {
+        pin_registry()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .global_group_bar
+            .active_filter
+    };
+    arrange_pins_matching_filter(filter);
+}
+
+/// 对指定分组贴图执行自适应不重叠网格整理。
+#[allow(dead_code)]
+pub fn arrange_group_pins(group_id: i32) {
+    arrange_pins_matching_filter(group_id);
+}
+
+fn arrange_pins_matching_filter(filter: i32) {
     let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
-    let filter = reg.global_group_bar.active_filter;
     let mut ids: Vec<u64> = reg
         .instances
         .iter()
@@ -1047,39 +1523,68 @@ pub fn arrange_all_pins() {
         })
         .map(|(id, _)| *id)
         .collect();
+    if ids.is_empty() {
+        return;
+    }
     ids.sort_unstable();
+
     let work = ids
         .first()
         .and_then(|id| reg.instances.get(id))
         .map(|inst| query_work_area_for_rect(inst.rect))
-        .unwrap_or_else(|| {
-            let mut pt = windows::Win32::Foundation::POINT::default();
-            if unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt) }.is_ok() {
-                query_work_area_for_rect(RectI::from_xywh(pt.x, pt.y, 1, 1))
+        .unwrap_or_else(query_primary_work_area);
+    let ui_scale =
+        compute_effective_ui_scale_for_point((work.left + work.width() / 2, work.top + 40))
+            .clamp(1.0, 3.0);
+    let reserve_top = reg.global_group_bar.visible;
+
+    let inputs: Vec<PinGridItemInput> = ids
+        .iter()
+        .filter_map(|id| reg.instances.get(id))
+        .map(|inst| PinGridItemInput {
+            width: if inst.collapsed {
+                inst.rect.width().max(32)
             } else {
-                query_primary_work_area()
-            }
-        });
-    let mut x = work.left + 24;
-    let mut y = work.top + 56;
-    let mut row_h = 0;
-    for id in ids {
+                inst.base_width.max(32)
+            },
+            height: if inst.collapsed {
+                inst.rect.height().max(32)
+            } else {
+                inst.base_height.max(32)
+            },
+            preserve_size: inst.collapsed,
+        })
+        .collect();
+
+    let cells = compute_adaptive_pin_grid_tile_layout(work, &inputs, ui_scale, reserve_top);
+
+    for (id, cell) in ids.into_iter().zip(cells) {
         if let Some(inst) = reg.instances.get_mut(&id) {
-            let w = inst.rect.width().max(48);
-            let h = inst.rect.height().max(48);
-            if x + w > work.right - 24 {
-                x = work.left + 24;
-                y += row_h + 16;
-                row_h = 0;
+            inst.rect = cell;
+            if !inst.collapsed && inst.base_width > 0 {
+                inst.zoom_scale = (cell.width() as f32 / inst.base_width as f32).clamp(0.1, 10.0);
             }
-            inst.rect = RectI::new(x, y, x + w, y + h);
-            x += w + 16;
-            row_h = row_h.max(h);
             let _ = sync_pin_main_window(inst, true);
+            if inst.border_chrome.visible && !inst.collapsed {
+                let _ = sync_pin_border_chrome(inst);
+            }
+            if inst.floating_bar.visible && !inst.collapsed && !inst.note_popup.open {
+                let _ = sync_pin_floating_bar(inst);
+            }
+            if inst.translate_bar.visible && !inst.collapsed {
+                let _ = sync_pin_translate_bar_window(inst);
+            }
             let _ = sync_pin_note_caption_window(inst);
             notify_host_update_pin_metadata(inst, true);
         }
     }
+}
+
+/// 主动触发 `PinMemoryGovernor` 热冷分级内存治理（返回 `(降冷张数, 释放热字节)`）。
+#[allow(dead_code)]
+pub fn enforce_pin_memory_budget() -> (usize, u64) {
+    let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+    reg.enforce_memory_budget_locked()
 }
 
 pub fn undo_close_last_pin() -> Option<u64> {
@@ -1112,12 +1617,18 @@ pub fn undo_close_last_pin() -> Option<u64> {
     inst.inverted = snap.inverted;
     inst.rebuild_transformed_cache();
     let _ = sync_pin_main_window(&mut inst, false);
+    if inst.border_chrome.visible {
+        let _ = sync_pin_border_chrome(&mut inst);
+    }
     notify_host_upsert_pin_bgra(&inst);
     notify_host_update_pin_metadata(&inst, true);
     {
         let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+        let seq = reg.next_active_seq();
+        inst.last_active_seq = seq;
         let _ = reg.pin_manager.pins().len();
         reg.instances.insert(inst.pin_id, inst);
+        let _ = reg.enforce_memory_budget_locked();
     }
     refresh_global_group_bar_window();
     Some(snap.pin_id)
@@ -1148,7 +1659,8 @@ pub fn close_pin_window(pin_id: u64) -> bool {
         let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
         reg.instances.remove(&pin_id)
     };
-    if let Some(inst) = removed {
+    if let Some(mut inst) = removed {
+        inst.ensure_hot_image_materialized();
         let snap = PinClosedSnapshot {
             pin_id: inst.pin_id,
             rect: inst.rect,
@@ -1168,7 +1680,7 @@ pub fn close_pin_window(pin_id: u64) -> bool {
             inverted: inst.inverted,
         };
         let hwnd = HWND(inst.hwnd_raw as *mut _);
-        destroy_pin_host_windows(&inst);
+        destroy_and_clear_pin_host_windows(&mut inst);
         mark_window_hidden(&format!("pin_{pin_id}"), hwnd, now_epoch_ms());
         if let Ok(mut reg) = pin_registry().lock() {
             if reg.last_closed_stack.len() >= 16 {
@@ -1225,13 +1737,34 @@ pub fn live_pin_count() -> usize {
         .len()
 }
 
+/// 推进全部 GIF 动图贴图帧调度器，切帧时真实更新图像帧并刷新主贴图窗。
 pub fn tick_gif_animations(delta_ms: u32) -> usize {
     let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
     let mut advanced = 0usize;
     for inst in reg.instances.values_mut() {
-        if let Some(ref mut sched) = inst.gif_scheduler
+        if inst.all_hidden {
+            continue;
+        }
+        let next_idx = if let Some(ref mut sched) = inst.gif_scheduler
             && sched.advance(delta_ms)
         {
+            Some(sched.current_frame())
+        } else {
+            None
+        };
+        if let Some(frame_idx) = next_idx {
+            if let Some(frame) = inst
+                .gif_animation
+                .as_ref()
+                .and_then(|anim| anim.frames.get(frame_idx))
+                .cloned()
+            {
+                inst.image = frame;
+                inst.rebuild_transformed_cache();
+                if inst.hwnd_raw != 0 {
+                    let _ = sync_pin_main_window(inst, true);
+                }
+            }
             advanced += 1;
         }
     }
@@ -1243,8 +1776,10 @@ pub fn restore_pin_sidecar_for_f3(
     pin_id: u64,
 ) -> Option<RestoredSidecarPin> {
     let image = {
-        let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
-        reg.instances.get(&pin_id)?.image.clone()
+        let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+        let inst = reg.instances.get_mut(&pin_id)?;
+        inst.ensure_hot_image_materialized();
+        inst.image.clone()
     };
     store.restore_clean_pin_from_sidecar(&image).ok().flatten()
 }
@@ -1265,290 +1800,4 @@ pub fn start_pin_ole_drag_via_worker(pin_id: u64, format: &str) -> Result<serde_
             "rect": { "left": rect.left, "top": rect.top, "right": rect.right, "bottom": rect.bottom }
         }),
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::capture::inplace_translate_flow::InPlaceTranslateMode;
-    use crate::ledger_restore::{LedgerPinRecord, LedgerRectDto, RestoredPinEntry};
-    use crate::native_win::lock_test_ui;
-
-    fn make_solid_image(w: u32, h: u32, b: u8, g: u8, r: u8, a: u8) -> ImageBuf {
-        ImageBuf::filled_bgra(w, h, t3k_graphics::PixelFormat::Bgra8Premul, [b, g, r, a])
-            .expect("ImageBuf::filled_bgra")
-    }
-
-    #[test]
-    fn autofit_fine_zoom_fold_transform_f2_note_and_modeless_edit_flow() {
-        let _ui_guard = lock_test_ui();
-        close_all_pins();
-
-        // 1) 4K 图像自动适配 <= 85% 工作区
-        let huge_img = make_solid_image(3840, 2160, 20, 120, 220, 255);
-        let huge_pin = create_pin_from_image(
-            None,
-            huge_img,
-            RectI::from_xywh(120, 120, 3840, 2160),
-            String::new(),
-            String::new(),
-            false,
-        )
-        .expect("create_pin_from_image 4K");
-        {
-            let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
-            let inst = reg.instances.get(&huge_pin).expect("pin exists");
-            let work = query_work_area_for_rect(inst.rect);
-            assert!(inst.rect.width() <= ((work.width() as f32) * 0.86).ceil() as i32);
-            assert!(inst.rect.height() <= ((work.height() as f32) * 0.86).ceil() as i32);
-            assert!(inst.hwnd_raw != 0);
-        }
-        let _ = close_pin_window(huge_pin);
-
-        // 2) 创建标准尺寸贴图测试 Alt 1% 精细缩放与普通 10% 缩放（零舞台零激活）
-        let std_img = make_solid_image(480, 320, 20, 120, 220, 255);
-        let pin_id = create_pin_from_image(
-            None,
-            std_img,
-            RectI::from_xywh(160, 160, 480, 320),
-            String::new(),
-            String::new(),
-            false,
-        )
-        .expect("create_pin_from_image std");
-        let base_zoom = {
-            let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
-            reg.instances.get(&pin_id).unwrap().zoom_scale
-        };
-        assert!((base_zoom - 1.0).abs() < 0.001);
-        handle_pin_zoom_wheel_at(pin_id, 120, true, Some((240.0, 240.0)));
-        let after_fine = {
-            let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
-            reg.instances.get(&pin_id).unwrap().zoom_scale
-        };
-        assert!((after_fine - 1.01).abs() < 0.015, "fine zoom={after_fine}");
-
-        // 3) 显著性折叠胶囊与零漂移展开 + >120ms 偷窥窗
-        let unfolded_before = {
-            let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
-            reg.instances.get(&pin_id).unwrap().rect
-        };
-        toggle_pin_fold(pin_id);
-        {
-            let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
-            let inst = reg.instances.get(&pin_id).unwrap();
-            assert!(inst.collapsed);
-            assert!(inst.fold_crop_plan.is_some());
-        }
-        update_pin_fold_peek_hover(pin_id, true);
-        std::thread::sleep(std::time::Duration::from_millis(135));
-        update_pin_fold_peek_hover(pin_id, true);
-        {
-            let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
-            assert!(reg.instances.get(&pin_id).unwrap().fold_peek.visible);
-        }
-        update_pin_fold_peek_hover(pin_id, false);
-        toggle_pin_fold(pin_id);
-        {
-            let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
-            let inst = reg.instances.get(&pin_id).unwrap();
-            assert!(!inst.collapsed);
-            assert!(!inst.fold_peek.visible);
-            assert_eq!(inst.rect, unfolded_before);
-        }
-
-        // 4) 旋转/翻转/灰度/反色
-        rotate_pin_cw(pin_id);
-        flip_pin_horizontal(pin_id);
-        toggle_pin_grayscale(pin_id);
-        toggle_pin_invert(pin_id);
-        {
-            let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
-            let inst = reg.instances.get(&pin_id).unwrap();
-            assert_eq!(inst.rotation_deg, 90);
-            assert!(inst.flip_h);
-            assert!(inst.grayscale);
-            assert!(inst.inverted);
-            assert!(inst.transformed_cache.is_some());
-        }
-
-        // 5) F2 备注弹窗打开时强制隐藏悬浮条，提交后显式展示字幕条
-        handle_pin_click_action(pin_id);
-        handle_pin_f2_shortcut(pin_id);
-        {
-            let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
-            let inst = reg.instances.get(&pin_id).unwrap();
-            assert!(inst.note_popup.open);
-            assert!(!inst.floating_bar.visible);
-        }
-        handle_pin_note_commit(pin_id, "验收备注".to_string());
-        {
-            let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
-            let inst = reg.instances.get(&pin_id).unwrap();
-            assert!(!inst.note_popup.open);
-            assert!(inst.note_caption.visible);
-            assert_eq!(inst.note_caption.caption, "验收备注");
-        }
-
-        // 6) 非模态二次标注：扩画布更新 (含滤镜归零与显式新矩形回写) + Esc/None 恢复
-        let bigger = make_solid_image(420, 260, 10, 200, 30, 255);
-        finish_modeless_pin_edit_with_rect(
-            pin_id,
-            Some(bigger),
-            Some(RectI::from_xywh(140, 140, 420, 260)),
-        );
-        {
-            let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
-            let inst = reg.instances.get(&pin_id).unwrap();
-            assert_eq!(inst.base_width, 420);
-            assert_eq!(inst.base_height, 260);
-            assert_eq!(inst.rect, RectI::from_xywh(140, 140, 420, 260));
-            assert!((inst.zoom_scale - 1.0).abs() < 0.001);
-            assert_eq!(inst.rotation_deg, 0);
-            assert!(!inst.flip_h);
-            assert!(!inst.grayscale);
-            assert!(!inst.inverted);
-            assert!(inst.note_caption.visible);
-        }
-        finish_modeless_pin_edit(pin_id, None);
-        {
-            let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
-            let inst = reg.instances.get(&pin_id).unwrap();
-            assert!(!inst.all_hidden);
-            assert!(inst.note_caption.visible);
-        }
-
-        close_all_pins();
-        assert_eq!(live_pin_count(), 0);
-    }
-
-    #[test]
-    fn ledger_restore_batch_restores_8_pins_with_transforms_under_50ms() {
-        let _ui_guard = lock_test_ui();
-        close_all_pins();
-
-        let img = make_solid_image(160, 100, 40, 80, 160, 255);
-        let entries: Vec<RestoredPinEntry> = (1..=8)
-            .map(|idx| RestoredPinEntry {
-                record: LedgerPinRecord {
-                    pin_id: 9000 + idx,
-                    rect: LedgerRectDto {
-                        x: 80 + (idx as i32) * 30,
-                        y: 80 + (idx as i32) * 20,
-                        width: 160,
-                        height: 100,
-                    },
-                    dpi: 96,
-                    opacity: 0.9,
-                    zoom_scale: 1.0,
-                    collapsed: false,
-                    locked: idx % 2 == 0,
-                    click_through: false,
-                    group_id: "group_test".to_string(),
-                    note_text: format!("pin-{idx}"),
-                    shm_mapping_name: String::new(),
-                    sidecar_key: String::new(),
-                    width: 160,
-                    height: 100,
-                    stride: 160 * 4,
-                    color_profile_crc: 0,
-                    rotation_deg: if idx == 1 { 90 } else { 0 },
-                    flip_h: idx == 1,
-                    flip_v: false,
-                    grayscale: idx == 2,
-                    inverted: idx == 3,
-                    translate_mode: "bilingual".to_string(),
-                    translate_target_lang: "en".to_string(),
-                    clipboard_item_id: 700 + idx,
-                    content_hash: format!("hash_{idx}"),
-                },
-                image: img.clone(),
-                no_activate: true,
-            })
-            .collect();
-
-        let _ = OverlayThemeHub::global().snapshot();
-        crate::native_win::with_overlay_gfx(|_| {});
-        apply_restored_pins_from_ledger(&[]);
-
-        struct CleanupPins;
-        impl Drop for CleanupPins {
-            fn drop(&mut self) {
-                close_all_pins();
-            }
-        }
-        let _cleanup = CleanupPins;
-
-        let t0 = std::time::Instant::now();
-        apply_restored_pins_from_ledger(&entries);
-        let elapsed_ms = t0.elapsed().as_millis();
-        assert_eq!(live_pin_count(), 8);
-        assert!(
-            elapsed_ms < 50,
-            "8-pin ledger restore took {elapsed_ms}ms (limit < 50ms)"
-        );
-
-        {
-            let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
-            let p1 = reg.instances.get(&9001).unwrap();
-            assert_eq!(p1.rotation_deg, 90);
-            assert!(p1.flip_h);
-            assert!(matches!(p1.translate_state.mode, InPlaceTranslateMode::Bilingual));
-            assert_eq!(p1.translate_bar.target_lang, "en");
-            assert!(reg.instances.get(&9002).unwrap().grayscale);
-            assert!(reg.instances.get(&9003).unwrap().inverted);
-            assert_ne!(p1.note_caption.hwnd_raw, 0);
-            assert_ne!(p1.translate_bar.hwnd_raw, 0);
-            assert_eq!(p1.clipboard_item_id, 701);
-            assert_eq!(p1.content_hash, "hash_1");
-        }
-    }
-
-    #[test]
-    fn create_pin_from_clipboard_color_and_text_preserves_drop_anchor_and_note_meta() {
-        let _ui_guard = lock_test_ui();
-        close_all_pins();
-
-        struct CleanupPins;
-        impl Drop for CleanupPins {
-            fn drop(&mut self) {
-                close_all_pins();
-            }
-        }
-        let _cleanup = CleanupPins;
-
-        let color_pin = create_pin_from_shm_or_clipboard(&json!({
-            "kind": "color",
-            "colorHex": "#10B981",
-            "text": "#10B981",
-            "note": "品牌主色",
-            "clipboardItemId": 4201,
-            "contentHash": "sha256_color_4201",
-            "dropX": 480,
-            "dropY": 360
-        }))
-        .expect("create color pin");
-        {
-            let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
-            let inst = reg.instances.get(&color_pin).expect("color pin exists");
-            assert_eq!(inst.clipboard_item_id, 4201);
-            assert_eq!(inst.content_hash, "sha256_color_4201");
-            assert_eq!(inst.note_caption.caption, "品牌主色");
-            assert!(inst.rect.width() >= 200);
-        }
-
-        let text_pin = create_pin_from_shm_or_clipboard(&json!({
-            "kind": "text",
-            "text": "第一行剪贴板内容\n第二行待参考内容",
-            "clipboardItemId": 4202,
-            "contentHash": "sha256_text_4202"
-        }))
-        .expect("create text pin");
-        {
-            let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
-            let inst = reg.instances.get(&text_pin).expect("text pin exists");
-            assert_eq!(inst.clipboard_item_id, 4202);
-            assert_eq!(inst.content_hash, "sha256_text_4202");
-        }
-    }
 }

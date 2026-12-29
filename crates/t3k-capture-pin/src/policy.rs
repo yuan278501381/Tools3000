@@ -394,15 +394,82 @@ pub enum PinSpawnOrigin {
     GifAnimation,
 }
 
-/// 贴图边框视觉风格。
+/// 贴图边框视觉风格（1:1 对齐 `main:PinBorderChromeWindow.h::PinBorderStyle` 四种风格）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PinBorderStyle {
-    None,
+    /// 方案 A（推荐默认）：静止态 360° 悬浮柔影 + 1px 淡主题微光细边，聚焦/悬停点亮主题外发光
     #[default]
     SoftGlow,
-    CrispHairline,
-    AccentFrame,
+    /// 高辨识度常驻外发光：静止态即呈现清晰的柔和主题/分组外发光环，聚焦进一步提亮加宽
+    VividGlow,
+    /// 纯立体阴影：全态严格 0px 描边、0px 外发光，仅呈现干净的 360° 悬浮光学柔影
+    ShadowOnly,
+    /// 纯净无边框：0px 描边、0px 外发光，适合多贴图无缝拼接与纯像素对齐 (#417)
+    None,
+}
+
+impl PinBorderStyle {
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "vivid_glow" | "vivid" | "accent_frame" => Self::VividGlow,
+            "shadow_only" | "shadow" | "crisp_hairline" => Self::ShadowOnly,
+            "none" | "off" | "borderless" => Self::None,
+            _ => Self::SoftGlow,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::SoftGlow => "soft_glow",
+            Self::VividGlow => "vivid_glow",
+            Self::ShadowOnly => "shadow_only",
+            Self::None => "none",
+        }
+    }
+}
+
+/// 单张贴图边框与阴影显示状态对（1:1 复刻 `main:PinBorderVisualFlags`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PinBorderVisualFlags {
+    pub show_border: bool,
+    pub show_shadow: bool,
+}
+
+impl PinBorderVisualFlags {
+    #[inline]
+    pub const fn is_borderless_pure(self, global_style: PinBorderStyle) -> bool {
+        let effective_border = self.show_border
+            && !matches!(global_style, PinBorderStyle::None | PinBorderStyle::ShadowOnly);
+        !effective_border && !self.show_shadow
+    }
+}
+
+/// 1:1 复刻 `main:togglePinBorderlessPureState`：按 B 键一键切入/退出纯净无边框（无边无影）。
+#[inline]
+pub const fn toggle_pin_borderless_pure_state(
+    current: PinBorderVisualFlags,
+    global_style: PinBorderStyle,
+    default_border: bool,
+    default_shadow: bool,
+) -> PinBorderVisualFlags {
+    if !current.is_borderless_pure(global_style) {
+        return PinBorderVisualFlags {
+            show_border: false,
+            show_shadow: false,
+        };
+    }
+    let eff_def_border = default_border && !matches!(global_style, PinBorderStyle::None);
+    if eff_def_border || default_shadow {
+        return PinBorderVisualFlags {
+            show_border: eff_def_border,
+            show_shadow: default_shadow,
+        };
+    }
+    PinBorderVisualFlags {
+        show_border: !matches!(global_style, PinBorderStyle::None),
+        show_shadow: true,
+    }
 }
 
 /// 自动适配计算结果。
@@ -1734,343 +1801,10 @@ pub fn slider_x_from_opacity(opacity: f32, track_left: f32, track_right: f32) ->
     track_left + t * span
 }
 
-// ── 7. PinInputController::resolve_pin_key_down (1:1 对齐 main) ───────────────
+// ── 7. 快捷键策略与悬浮条几何复用导出 (实现拆至 input_policy.rs 以控文件长度) ──
 
-/// 贴图窗口键盘快捷键语义动作（1:1 对齐 `main:PinInputController.h::PinShortcutAction`）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PinShortcutAction {
-    None,
-    EscapeOrClose,
-    ClosePin,
-    EditMarkup,
-    UndoPinMarkup,
-    RedoPinMarkup,
-    InvertColors,
-    ToggleGrayscale,
-    ToggleFold,
-    ToggleClickThrough,
-    ToggleAlwaysOnTop,
-    ToggleBorderlessPure,
-    RotateClockwise90,
-    RotateCounterClockwise90,
-    FlipHorizontal,
-    FlipVertical,
-    SetOpacity,
-    AdjustOpacity,
-    ResetScaleAndOpacity,
-    ZoomIn,
-    ZoomOut,
-    Nudge,
-    CopySelectedOrImage,
-    CopyAllText,
-    SelectAllText,
-    PasteHistoryOrClipboard,
-    HistoryPrev,
-    HistoryNext,
-    ExtractText,
-    TranslateInPlace,
-    ToggleTranslationOverlay,
-    AnnotateSelectedHighlight,
-    AnnotateSelectedWavy,
-    AnnotateSelectedUnderline,
-    SaveImage,
-    AssignOrToggleGroup,
-    RemoveFromGroup,
-    AutoGroupUngrouped,
-    FilterByGroup,
-    ShowAllGroups,
-}
-
-/// 贴图键盘快捷键求解结果。
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct PinShortcutDecision {
-    pub action: PinShortcutAction,
-    pub rotate_degrees: i32,
-    pub opacity_value: f32,
-    pub opacity_delta: f32,
-    pub scale_factor: f32,
-    pub fine_zoom: bool,
-    pub nudge_dx: i32,
-    pub nudge_dy: i32,
-    pub group_index: i32,
-}
-
-impl Default for PinShortcutDecision {
-    fn default() -> Self {
-        Self {
-            action: PinShortcutAction::None,
-            rotate_degrees: 0,
-            opacity_value: 1.0,
-            opacity_delta: 0.0,
-            scale_factor: 1.0,
-            fine_zoom: false,
-            nudge_dx: 0,
-            nudge_dy: 0,
-            group_index: 0,
-        }
-    }
-}
-
-/// 1:1 对齐 `main:PinInputController::resolveKeyDown` 求解贴图快捷键。
-pub fn resolve_pin_key_down(
-    vk: u16,
-    ctrl: bool,
-    shift: bool,
-    alt: bool,
-    has_active_text_context: bool,
-) -> PinShortcutDecision {
-    const VK_TAB: u16 = 0x09;
-    const VK_ESCAPE: u16 = 0x1B;
-    const VK_LEFT: u16 = 0x25;
-    const VK_UP: u16 = 0x26;
-    const VK_RIGHT: u16 = 0x27;
-    const VK_DOWN: u16 = 0x28;
-    const VK_DELETE: u16 = 0x2E;
-    const VK_NUMPAD0: u16 = 0x60;
-    const VK_NUMPAD1: u16 = 0x61;
-    const VK_NUMPAD2: u16 = 0x62;
-    const VK_NUMPAD3: u16 = 0x63;
-    const VK_NUMPAD4: u16 = 0x64;
-    const VK_NUMPAD5: u16 = 0x65;
-    const VK_NUMPAD9: u16 = 0x69;
-    const VK_ADD: u16 = 0x6B;
-    const VK_SUBTRACT: u16 = 0x6D;
-    const VK_F4: u16 = 0x73;
-    const VK_OEM_PLUS: u16 = 0xBB;
-    const VK_OEM_COMMA: u16 = 0xBC;
-    const VK_OEM_MINUS: u16 = 0xBD;
-    const VK_OEM_PERIOD: u16 = 0xBE;
-    const VK_OEM_4: u16 = 0xDB; // '['
-    const VK_OEM_6: u16 = 0xDD; // ']'
-
-    let mut d = PinShortcutDecision::default();
-
-    // 1. Ctrl/Alt + Left/Right -> 逆时针 / 顺时针 90°
-    if (ctrl || alt) && vk == VK_LEFT {
-        d.action = PinShortcutAction::RotateCounterClockwise90;
-        d.rotate_degrees = -90;
-        return d;
-    }
-    if (ctrl || alt) && vk == VK_RIGHT {
-        d.action = PinShortcutAction::RotateClockwise90;
-        d.rotate_degrees = 90;
-        return d;
-    }
-    if alt && vk == VK_F4 {
-        d.action = PinShortcutAction::ClosePin;
-        return d;
-    }
-
-    // 1.1 Alt 组合：精细缩放 & 分组过滤
-    if alt {
-        if !ctrl {
-            if vk == VK_OEM_PLUS || vk == VK_ADD || vk == b'=' as u16 {
-                d.action = PinShortcutAction::ZoomIn;
-                d.scale_factor = 1.01;
-                d.fine_zoom = true;
-                return d;
-            }
-            if vk == VK_OEM_MINUS || vk == VK_SUBTRACT || vk == b'-' as u16 {
-                d.action = PinShortcutAction::ZoomOut;
-                d.scale_factor = 0.99;
-                d.fine_zoom = true;
-                return d;
-            }
-        }
-        if !ctrl && !shift {
-            if vk == b'0' as u16 || vk == VK_NUMPAD0 {
-                d.action = PinShortcutAction::ShowAllGroups;
-                d.group_index = -1;
-                return d;
-            }
-            if (b'1' as u16..=b'9' as u16).contains(&vk)
-                || (VK_NUMPAD1..=VK_NUMPAD9).contains(&vk)
-            {
-                d.action = PinShortcutAction::FilterByGroup;
-                d.group_index = if vk >= VK_NUMPAD1 {
-                    (vk - VK_NUMPAD0) as i32
-                } else {
-                    (vk - b'0' as u16) as i32
-                };
-                return d;
-            }
-        }
-        return d;
-    }
-
-    // 1.2 Ctrl 分组与批注撤销重做快捷键：Ctrl+Z/Y, Ctrl+1..9 归组, Ctrl+0 移出, Ctrl+Shift+G 一键编组
-    if ctrl && !alt {
-        if !shift && vk == b'Z' as u16 {
-            d.action = PinShortcutAction::UndoPinMarkup;
-            return d;
-        }
-        if (shift && vk == b'Z' as u16) || (!shift && vk == b'Y' as u16) {
-            d.action = PinShortcutAction::RedoPinMarkup;
-            return d;
-        }
-        if shift && vk == b'G' as u16 {
-            d.action = PinShortcutAction::AutoGroupUngrouped;
-            return d;
-        }
-        if !shift && (vk == b'0' as u16 || vk == VK_NUMPAD0) {
-            d.action = PinShortcutAction::RemoveFromGroup;
-            d.group_index = 0;
-            return d;
-        }
-        if !shift
-            && ((b'1' as u16..=b'9' as u16).contains(&vk)
-                || (VK_NUMPAD1..=VK_NUMPAD9).contains(&vk))
-        {
-            d.action = PinShortcutAction::AssignOrToggleGroup;
-            d.group_index = if vk >= VK_NUMPAD1 {
-                (vk - VK_NUMPAD0) as i32
-            } else {
-                (vk - b'0' as u16) as i32
-            };
-            return d;
-        }
-    }
-
-    // 1.5 文字划选模式或已有选中文字块时：单键 H / W / U 施加荧光笔 / 波浪线 / 直线，并保护 B / R / L 免受误触破坏
-    if has_active_text_context {
-        if !ctrl && !shift && !alt {
-            if vk == b'H' as u16 {
-                d.action = PinShortcutAction::AnnotateSelectedHighlight;
-                return d;
-            }
-            if vk == b'W' as u16 {
-                d.action = PinShortcutAction::AnnotateSelectedWavy;
-                return d;
-            }
-            if vk == b'U' as u16 {
-                d.action = PinShortcutAction::AnnotateSelectedUnderline;
-                return d;
-            }
-            if vk == b'B' as u16 {
-                return d;
-            }
-        }
-        if vk == b'R' as u16 || (!ctrl && vk == b'L' as u16) {
-            return d;
-        }
-    }
-
-    // 2. R / Shift+R -> 旋转 90°
-    if vk == b'R' as u16 {
-        d.action = if shift {
-            PinShortcutAction::RotateCounterClockwise90
-        } else {
-            PinShortcutAction::RotateClockwise90
-        };
-        d.rotate_degrees = if shift { -90 } else { 90 };
-        return d;
-    }
-
-    // 3. 5~9 -> 快速设置不透明度 50%~90%
-    if !ctrl
-        && !shift
-        && ((b'5' as u16..=b'9' as u16).contains(&vk)
-            || (VK_NUMPAD5..=VK_NUMPAD9).contains(&vk))
-    {
-        let digit = if vk >= VK_NUMPAD5 {
-            (vk - VK_NUMPAD0) as f32
-        } else {
-            (vk - b'0' as u16) as f32
-        };
-        d.action = PinShortcutAction::SetOpacity;
-        d.opacity_value = (digit / 10.0).clamp(PIN_MIN_OPACITY, PIN_MAX_OPACITY);
-        return d;
-    }
-
-    // 4. 方向键 / WASD -> 1px / Shift 10px 精准微调
-    if !ctrl
-        && (vk == VK_LEFT
-            || vk == VK_RIGHT
-            || vk == VK_UP
-            || vk == VK_DOWN
-            || vk == b'W' as u16
-            || vk == b'A' as u16
-            || vk == b'S' as u16
-            || vk == b'D' as u16)
-    {
-        let step = if shift { 10 } else { 1 };
-        d.action = PinShortcutAction::Nudge;
-        if vk == VK_LEFT || vk == b'A' as u16 {
-            d.nudge_dx = -step;
-        } else if vk == VK_RIGHT || vk == b'D' as u16 {
-            d.nudge_dx = step;
-        } else if vk == VK_UP || vk == b'W' as u16 {
-            d.nudge_dy = -step;
-        } else {
-            d.nudge_dy = step;
-        }
-        return d;
-    }
-
-    // 5. 常规命令表（1:1 对齐 kActionTable）
-    if vk == VK_ESCAPE {
-        d.action = PinShortcutAction::EscapeOrClose;
-    } else if (ctrl && !shift && vk == b'W' as u16) || (!ctrl && !shift && vk == VK_DELETE) {
-        d.action = PinShortcutAction::ClosePin;
-    } else if !ctrl && vk == b'E' as u16 {
-        d.action = PinShortcutAction::EditMarkup;
-    } else if !ctrl && vk == b'I' as u16 {
-        d.action = PinShortcutAction::InvertColors;
-    } else if !ctrl && vk == b'G' as u16 {
-        d.action = PinShortcutAction::ToggleGrayscale;
-    } else if !ctrl && vk == b'M' as u16 {
-        d.action = PinShortcutAction::ToggleFold;
-    } else if (!ctrl && !shift && vk == b'T' as u16) || (!ctrl && !shift && vk == VK_F4) {
-        d.action = PinShortcutAction::ToggleClickThrough;
-    } else if !shift && vk == b'P' as u16 {
-        d.action = PinShortcutAction::ToggleAlwaysOnTop;
-    } else if !ctrl && !shift && vk == b'B' as u16 {
-        d.action = PinShortcutAction::ToggleBorderlessPure;
-    } else if !ctrl && (vk == b'L' as u16 || (!shift && (vk == b'1' as u16 || vk == VK_NUMPAD1))) {
-        d.action = PinShortcutAction::RotateCounterClockwise90;
-        d.rotate_degrees = -90;
-    } else if !ctrl && !shift && (vk == b'2' as u16 || vk == VK_NUMPAD2) {
-        d.action = PinShortcutAction::RotateClockwise90;
-        d.rotate_degrees = 90;
-    } else if !ctrl && (vk == b'H' as u16 || (!shift && (vk == b'3' as u16 || vk == VK_NUMPAD3))) {
-        d.action = PinShortcutAction::FlipHorizontal;
-    } else if !ctrl && (vk == b'V' as u16 || (!shift && (vk == b'4' as u16 || vk == VK_NUMPAD4))) {
-        d.action = PinShortcutAction::FlipVertical;
-    } else if ctrl && !shift && vk == b'V' as u16 {
-        d.action = PinShortcutAction::PasteHistoryOrClipboard;
-    } else if ctrl && !shift && vk == b'A' as u16 {
-        d.action = PinShortcutAction::SelectAllText;
-    } else if ctrl && shift && vk == b'C' as u16 {
-        d.action = PinShortcutAction::CopyAllText;
-    } else if ctrl && !shift && vk == b'C' as u16 {
-        d.action = PinShortcutAction::CopySelectedOrImage;
-    } else if ctrl && shift && vk == b'T' as u16 {
-        d.action = PinShortcutAction::TranslateInPlace;
-    } else if ctrl && !shift && vk == b'T' as u16 {
-        d.action = PinShortcutAction::ExtractText;
-    } else if !ctrl && !shift && vk == VK_TAB {
-        d.action = PinShortcutAction::ToggleTranslationOverlay;
-    } else if ctrl && vk == b'S' as u16 {
-        d.action = PinShortcutAction::SaveImage;
-    } else if vk == VK_OEM_PLUS || vk == VK_ADD || vk == b'=' as u16 {
-        d.action = PinShortcutAction::ZoomIn;
-        d.scale_factor = 1.1;
-    } else if vk == VK_OEM_MINUS || vk == VK_SUBTRACT || vk == b'-' as u16 {
-        d.action = PinShortcutAction::ZoomOut;
-        d.scale_factor = 0.9;
-    } else if vk == VK_OEM_4 {
-        d.action = PinShortcutAction::AdjustOpacity;
-        d.opacity_delta = -0.10;
-    } else if vk == VK_OEM_6 {
-        d.action = PinShortcutAction::AdjustOpacity;
-        d.opacity_delta = 0.10;
-    } else if !ctrl && (vk == b'0' as u16 || vk == VK_NUMPAD0) {
-        d.action = PinShortcutAction::ResetScaleAndOpacity;
-    } else if !ctrl && vk == VK_OEM_COMMA {
-        d.action = PinShortcutAction::HistoryPrev;
-    } else if !ctrl && vk == VK_OEM_PERIOD {
-        d.action = PinShortcutAction::HistoryNext;
-    }
-
-    d
-}
+pub use crate::input_policy::{
+    PinFloatingBarDockResult, PinFloatingBarDockSide, PinFloatingBarKind, PinShortcutAction,
+    PinShortcutDecision, compute_floating_bar_dock_rect, is_point_in_safe_hover_corridor,
+    resolve_pin_key_down,
+};

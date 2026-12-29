@@ -1,59 +1,80 @@
-//! `capture/scroll_overlay` — 长截图 5 窗协同家族 (`Tools3000_ScrollCaptureOverlay`,
-//! `Tools3000_ScrollCaptureControlBar`, `Tools3000_ScrollPopover`,
-//! `Tools3000_ScrollCaptureDock`, `Tools3000_ScrollCutLoupe`)。
+//! `capture/scroll_overlay` — 长截图 5 窗协同家族 + 长图精修工作台。
 //!
-//! 集成 `t3k_capture_scroll::{VerticalScrollStitcher, ScrollPanCanvas, ManualResyncGuard}`：
-//! - 支持纵向 (`Vertical1D`) / 横向 (`Horizontal1D`) / 全向 2D (`PanCanvas2D`) 三模式实时无缝拼接；
-//! - 支持 `Slow / Normal / Fast` 三档自动滚动速度、Channel 2 1000Hz 输入流路由与 25ms 主动抓帧轮询；
-//! - 全量 D2D/Layered 微晶玻璃绘制、4 边裁剪微调与 1:1 放大镜、5 大交付出口与原子全清理。
+//! 协同窗口家族：
+//! - `Tools3000_ScrollCaptureOverlay`（穿透取景边框 + 25ms 调度定时器）
+//! - `Tools3000_ScrollCaptureControlBar` / `Tools3000_ScrollPopover` / `Tools3000_ScrollTooltip`
+//! - `Tools3000_ScrollCaptureDock`（4 边全景预览胶片舱 + 实时视口雷达 + 越界回跳胶囊）
+//! - `Tools3000_ScrollCutLoupe`（横/纵双态 1:1 真实像素比例放大镜）
+//! - `Tools3000_ScrollCaptureEditorOverlay`（长图精修工作台：4096px 瓦片切片 + Minimap + 无损四边裁切）
 
+pub mod auto_scroll;
 pub mod control_bar;
 pub mod dock;
+pub mod editor_overlay;
 pub mod frame;
 pub mod loupe;
+pub mod ocr_dispatch;
+
+#[cfg(test)]
+mod tests;
 
 use std::ffi::c_void;
-use std::mem::size_of;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
 use serde_json::json;
 use t3k_capture_scroll::{
-    ManualResyncDecision, ManualResyncGuard, ManualResyncPolicy, PAN_DEFAULT_BUDGET_BYTES,
-    PanAddResult, ScrollPanCanvas, VerticalScrollStitcher,
+    ManualResyncGuard, ManualResyncPolicy, PAN_DEFAULT_BUDGET_BYTES, PanAddResult,
+    ScrollPanCanvas, VerticalScrollStitcher, analyze_frame_transition, compute_frame_texture_std,
 };
 use t3k_graphics::{
     BackdropPreset, ImageBuf, PixelFormat, RectF, RectI, build_frosted_backdrop,
     upload_backdrop_bitmap,
 };
 use t3k_ipc::{InputStreamEventKind, InputStreamSlot};
-use t3k_ocr::types::{OcrImage, OcrPageExtraction, OcrPixelFormat, OcrResult};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct2D::ID2D1RenderTarget;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_WHEEL, MOUSEINPUT, SendInput,
-    VK_CONTROL, VK_ESCAPE, VK_RETURN, VK_SHIFT, VK_SPACE,
+    GetKeyState, VK_CONTROL, VK_ESCAPE, VK_F1, VK_RETURN, VK_SHIFT, VK_SPACE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     HWND_TOPMOST, IsWindowVisible, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
 };
 
+use crate::capture::collage_editor::export::{
+    compute_centered_markup_rect, encode_image_for_path, pick_save_file_native_comdlg,
+    resolve_save_path_with_extension,
+};
 use crate::dcomp_presenter::DCompPresenter;
 use crate::ipc_client::OverlayIpcClient;
 use crate::native_win::{
     capture_virtual_screen_bgra, compute_effective_ui_scale_for_point, crop_image_buf,
     destroy_native_window, hide_native_window, load_sandbox_config, now_epoch_ms,
-    query_primary_work_area, resolve_capture_save_dir, write_image_png_to_dir,
-    write_image_to_clipboard_dib,
+    resolve_capture_save_dir, write_image_to_clipboard_dib,
 };
 use crate::overlay_i18n::OverlayI18n;
 use crate::render::d2d::SharedGraphics;
 use crate::surface_host::SurfacePresenterKind;
 use crate::theme_sync::{OverlayThemeHub, to_graphics_material};
 
+use self::auto_scroll::{
+    AutoScrollNonMatchAction, AutoScrollRuntime, AutoScrollStepPhase, ScrollUiHotZones,
+    ScrollViewportRadar, VerticalStitchSession, WHEEL_DELTA_UNIT, is_motion_settled,
+    prepare_cursor_for_auto_scroll, query_work_area_for_rect, send_vertical_wheel_units,
+    speed_profile_for,
+};
 use self::control_bar::{ControlBarLayout, PopoverItem, PopoverKind};
 use self::dock::{ScrollDockHitTarget, ScrollDockLayout};
+use self::editor_overlay::{
+    MIN_CROP_DIMENSION_PX, ScrollCaptureEditorWindow, clamp_scroll_crop_range,
+};
 use self::frame::FrameBorderVisualState;
+#[allow(unused_imports)]
+pub use self::ocr_dispatch::{
+    CLASS_SCROLL_OCR_DISPATCHER, WM_APP_SCROLL_OCR_READY, allocate_scroll_ocr_request_seq,
+    consume_pending_scroll_ocr_on_ui_thread, current_scroll_ocr_request_seq,
+    dispatch_scroll_ocr_async, open_direct_annotate_from_scroll, should_accept_scroll_ocr_result,
+};
 
 pub const CLASS_SCROLL_OVERLAY: &str = "Tools3000_ScrollCaptureOverlay";
 pub const CLASS_SCROLL_CONTROL_BAR: &str = "Tools3000_ScrollCaptureControlBar";
@@ -66,7 +87,6 @@ pub const WM_QUERY_SCROLL_CTRL_BTN_CENTER: u32 = 0x8052;
 pub const TAG_SCROLL_CAPTURE_WHEEL: usize = 0x5433_5343;
 
 const POLL_CAPTURE_INTERVAL_MS: u64 = 24;
-const STALL_HOLD_THRESHOLD: u32 = 24;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScrollOverlayMode {
@@ -85,11 +105,7 @@ pub enum ScrollSpeedPreset {
 
 impl ScrollSpeedPreset {
     pub const fn interval_ms(self) -> u64 {
-        match self {
-            Self::Slow => 320,
-            Self::Normal => 210,
-            Self::Fast => 125,
-        }
+        speed_profile_for(self).delay_ms
     }
 
     pub const fn wheel_notches(self) -> i32 {
@@ -145,11 +161,16 @@ pub struct ScrollCaptureOverlay {
     pub thumbnail_rect: RectI,
     pub loupe_rect: Option<RectI>,
     pub stitcher: VerticalScrollStitcher,
+    pub vertical_session: VerticalStitchSession,
     pub horizontal_canvas: ScrollPanCanvas,
     pub pan_canvas: ScrollPanCanvas,
+    pub pan_radar: ScrollViewportRadar,
     pub resync_guard: ManualResyncGuard,
+    pub auto_runtime: AutoScrollRuntime,
     pub presenter_kind: SurfacePresenterKind,
     pub stitched_frames: usize,
+    pub stitched_revision: u64,
+    pub cached_stitched_revision: u64,
     pub generation_token: u64,
     pub dpi_scale: f32,
     pub runtime_state: ScrollRuntimeState,
@@ -170,6 +191,14 @@ pub struct ScrollCaptureOverlay {
     pub dock_drag_start_y: f32,
     pub dock_drag_start_scroll_x: f32,
     pub dock_drag_start_scroll_y: f32,
+    pub dock_drag_last_raw_x: f32,
+    pub dock_drag_last_raw_y: f32,
+    pub dock_drag_virtual_x: f32,
+    pub dock_drag_virtual_y: f32,
+    pub dock_auto_scroll_timer_active: bool,
+    pub dock_thumb_cache_rev: u64,
+    pub dock_thumb_cache_size: (u32, u32),
+    pub dock_thumb_cache: Option<ImageBuf>,
     pub control_layout: ControlBarLayout,
     pub control_user_dragged: bool,
     pub control_custom_pos: (i32, i32),
@@ -189,6 +218,7 @@ pub struct ScrollCaptureOverlay {
     pub tooltip_visible: bool,
     pub tooltip_text: String,
     pub tooltip_rect: RectI,
+    pub shortcut_hint_shown: bool,
     pub loupe_visible: bool,
     pub loupe_auto_hide_at_ms: u64,
     pub loupe_locked_cross_offset: Option<i32>,
@@ -203,6 +233,8 @@ pub struct ScrollCaptureOverlay {
     pub banner_tone: u8,
     pub show_editor_on_finish: bool,
     pub configured_save_dir: Option<PathBuf>,
+    pub configured_image_format: String,
+    pub pin_auto_fit: bool,
     pub poll_timer_active: bool,
     pub finish_requested: bool,
     pub cached_stitched_full: Option<ImageBuf>,
@@ -238,11 +270,16 @@ impl Default for ScrollCaptureOverlay {
             thumbnail_rect: RectI::new(872, 120, 1096, 620),
             loupe_rect: None,
             stitcher: VerticalScrollStitcher::new(),
+            vertical_session: VerticalStitchSession::new(),
             horizontal_canvas: ScrollPanCanvas::new(),
             pan_canvas: ScrollPanCanvas::new(),
+            pan_radar: ScrollViewportRadar::default(),
             resync_guard: ManualResyncGuard::new(ManualResyncPolicy::production()),
+            auto_runtime: AutoScrollRuntime::default(),
             presenter_kind: kind,
             stitched_frames: 0,
+            stitched_revision: 0,
+            cached_stitched_revision: u64::MAX,
             generation_token: 0,
             dpi_scale: 1.0,
             runtime_state: ScrollRuntimeState::Idle,
@@ -263,6 +300,14 @@ impl Default for ScrollCaptureOverlay {
             dock_drag_start_y: 0.0,
             dock_drag_start_scroll_x: 0.0,
             dock_drag_start_scroll_y: 0.0,
+            dock_drag_last_raw_x: 0.0,
+            dock_drag_last_raw_y: 0.0,
+            dock_drag_virtual_x: 0.0,
+            dock_drag_virtual_y: 0.0,
+            dock_auto_scroll_timer_active: false,
+            dock_thumb_cache_rev: u64::MAX,
+            dock_thumb_cache_size: (0, 0),
+            dock_thumb_cache: None,
             control_layout: ControlBarLayout::default(),
             control_user_dragged: false,
             control_custom_pos: (0, 0),
@@ -282,6 +327,7 @@ impl Default for ScrollCaptureOverlay {
             tooltip_visible: false,
             tooltip_text: String::new(),
             tooltip_rect: RectI::default(),
+            shortcut_hint_shown: false,
             loupe_visible: false,
             loupe_auto_hide_at_ms: 0,
             loupe_locked_cross_offset: None,
@@ -296,6 +342,8 @@ impl Default for ScrollCaptureOverlay {
             banner_tone: 0,
             show_editor_on_finish: false,
             configured_save_dir: None,
+            configured_image_format: "png".to_string(),
+            pin_auto_fit: true,
             poll_timer_active: false,
             finish_requested: false,
             cached_stitched_full: None,
@@ -337,35 +385,42 @@ fn fast_frame_sample_hash(img: &ImageBuf) -> u64 {
     hash
 }
 
-fn send_scroll_wheel_input(horizontal: bool, notches: i32) {
-    let delta = (notches * 120) as u32;
-    let flags = if horizontal {
-        MOUSEEVENTF_HWHEEL
-    } else {
-        MOUSEEVENTF_WHEEL
-    };
-    let input = INPUT {
-        r#type: INPUT_MOUSE,
-        Anonymous: INPUT_0 {
-            mi: MOUSEINPUT {
-                dx: 0,
-                dy: 0,
-                mouseData: delta,
-                dwFlags: flags,
-                time: 0,
-                dwExtraInfo: TAG_SCROLL_CAPTURE_WHEEL,
-            },
-        },
-    };
-    unsafe {
-        let _ = SendInput(&[input], size_of::<INPUT>() as i32);
-    }
-}
-
 impl ScrollCaptureOverlay {
     pub fn global() -> &'static Mutex<Self> {
         static INST: OnceLock<Mutex<ScrollCaptureOverlay>> = OnceLock::new();
         INST.get_or_init(|| Mutex::new(ScrollCaptureOverlay::default()))
+    }
+
+    pub fn ui_hot_zones(&self) -> ScrollUiHotZones {
+        ScrollUiHotZones {
+            control_bar: self.control_bar_rect,
+            dock: self.thumbnail_rect,
+            dock_visible: self.stitched_frames > 0 && self.thumbnail_rect.width() > 0,
+            popover: if self.popover_visible {
+                Some(self.popover_rect)
+            } else {
+                None
+            },
+            loupe: if self.loupe_visible {
+                self.loupe_rect
+            } else {
+                None
+            },
+            dpi_scale: self.dpi_scale,
+        }
+    }
+
+    pub fn current_viewport_radar(&self, now_ms: u64) -> ScrollViewportRadar {
+        match self.mode {
+            ScrollOverlayMode::Vertical1D => self.vertical_session.viewport_radar(now_ms),
+            ScrollOverlayMode::Horizontal1D | ScrollOverlayMode::PanCanvas2D => {
+                let mut r = self.pan_radar;
+                if r.extended_edge_flash && now_ms >= r.edge_flash_until_ms {
+                    r.extended_edge_flash = false;
+                }
+                r
+            }
+        }
     }
 
     pub fn effective_bottom(&self, full_h: i32) -> i32 {
@@ -424,20 +479,74 @@ impl ScrollCaptureOverlay {
         let _ = self.render_all_windows();
     }
 
+    pub fn toggle_shortcut_guide(&mut self) {
+        self.shortcut_hint_shown = !self.shortcut_hint_shown;
+        if cfg!(test) {
+            return;
+        }
+        if self.shortcut_hint_shown {
+            use crate::capture::live_window::shortcut_hint::{
+                ShortcutAvoidPriority, ShortcutHintContext, ShortcutObstacle,
+                show_shortcut_hint_context,
+            };
+            let to_rf = |r: RectI| {
+                RectF::new(
+                    r.left as f32,
+                    r.top as f32,
+                    r.right as f32,
+                    r.bottom as f32,
+                )
+            };
+            let work = query_work_area_for_rect(self.capture_frame_rect);
+            let mut obstacles = vec![ShortcutObstacle {
+                rect: to_rf(self.capture_frame_rect),
+                priority: ShortcutAvoidPriority::Hard,
+            }];
+            if self.control_bar_rect.width() > 0 {
+                obstacles.push(ShortcutObstacle {
+                    rect: to_rf(self.control_bar_rect),
+                    priority: ShortcutAvoidPriority::Hard,
+                });
+            }
+            if self.stitched_frames > 0 && self.thumbnail_rect.width() > 0 {
+                obstacles.push(ShortcutObstacle {
+                    rect: to_rf(self.thumbnail_rect),
+                    priority: ShortcutAvoidPriority::Hard,
+                });
+            }
+            show_shortcut_hint_context(
+                ShortcutHintContext::ScrollCapture,
+                work,
+                self.dpi_scale,
+                &obstacles,
+            );
+            enforce_scroll_z_order(self);
+        } else {
+            crate::capture::live_window::shortcut_hint::hide_shortcut_hint_window();
+        }
+    }
+
     pub fn can_undo_last_segment(&self) -> bool {
         match self.mode {
-            ScrollOverlayMode::Vertical1D => self.stitcher.segment_count() > 1,
+            ScrollOverlayMode::Vertical1D => self.vertical_session.segment_count() > 1,
             ScrollOverlayMode::Horizontal1D => self.horizontal_canvas.can_undo(),
             ScrollOverlayMode::PanCanvas2D => self.pan_canvas.can_undo(),
         }
     }
 
-    fn sync_cached_stitched_from_engine(&mut self) {
+    /// 仅当 `stitched_revision` 变更时重建 `cached_stitched_full`，避免每 25ms 整图全拷阻塞 UI 线程。
+    fn sync_cached_stitched_if_dirty(&mut self) {
+        if self.cached_stitched_revision == self.stitched_revision
+            && self.cached_stitched_full.is_some()
+        {
+            return;
+        }
         self.cached_stitched_full = match self.mode {
-            ScrollOverlayMode::Vertical1D => self.stitcher.build_stitched_image(),
+            ScrollOverlayMode::Vertical1D => self.vertical_session.build_stitched_image(),
             ScrollOverlayMode::Horizontal1D => self.horizontal_canvas.image().cloned(),
             ScrollOverlayMode::PanCanvas2D => self.pan_canvas.image().cloned(),
         };
+        self.cached_stitched_revision = self.stitched_revision;
         if let Some(ref img) = self.cached_stitched_full {
             let fw = img.width() as i32;
             let fh = img.height() as i32;
@@ -449,14 +558,19 @@ impl ScrollCaptureOverlay {
                     right_col: fw,
                 };
             } else {
-                self.crop.top_row = self.crop.top_row.clamp(0, (fh - 24).max(0));
-                self.crop.bottom_row = self
-                    .effective_bottom(fh)
-                    .clamp((self.crop.top_row + 24).min(fh), fh);
-                self.crop.left_col = self.crop.left_col.clamp(0, (fw - 24).max(0));
-                self.crop.right_col = self
-                    .effective_right(fw)
-                    .clamp((self.crop.left_col + 24).min(fw), fw);
+                let norm = clamp_scroll_crop_range(
+                    ScrollCropRange {
+                        top_row: self.crop.top_row,
+                        bottom_row: self.effective_bottom(fh),
+                        left_col: self.crop.left_col,
+                        right_col: self.effective_right(fw),
+                    },
+                    fw,
+                    fh,
+                    MIN_CROP_DIMENSION_PX,
+                    0,
+                );
+                self.crop = norm;
                 self.crop_modified = self.is_crop_modified(fw, fh);
             }
         }
@@ -480,6 +594,16 @@ impl ScrollCaptureOverlay {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(PathBuf::from);
+        self.configured_image_format = cap_cfg
+            .and_then(|c| c.get("imageFormat").or_else(|| c.get("defaultFormat")))
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| matches!(s.as_str(), "png" | "jpg" | "jpeg" | "webp"))
+            .unwrap_or_else(|| "png".to_string());
+        self.pin_auto_fit = cap_cfg
+            .and_then(|c| c.get("pinAutoFit"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
 
         let center_pt = (
             (frame_rect.left + frame_rect.right) / 2,
@@ -500,12 +624,16 @@ impl ScrollCaptureOverlay {
         self.dock_auto_follow = true;
         self.dock_scroll_x = 0.0;
         self.dock_scroll_y = 0.0;
+        self.dock_auto_scroll_timer_active = false;
+        self.dock_thumb_cache = None;
+        self.dock_thumb_cache_rev = u64::MAX;
         self.crop = ScrollCropRange::default();
         self.crop_modified = false;
         self.active_crop_edge = 0;
         self.loupe_visible = false;
         self.loupe_rect = None;
         self.loupe_auto_hide_at_ms = 0;
+        self.shortcut_hint_shown = false;
         self.resync_alert_until_ms = 0;
         self.resync_flash_until_ms = 0;
         self.banner_until_ms = 0;
@@ -529,13 +657,18 @@ impl ScrollCaptureOverlay {
         self.last_poll_frame_hash = 0;
 
         self.stitcher = VerticalScrollStitcher::new();
+        self.vertical_session = VerticalStitchSession::new();
         self.horizontal_canvas = ScrollPanCanvas::new();
         self.pan_canvas = ScrollPanCanvas::new();
+        self.pan_radar = ScrollViewportRadar::default();
         self.resync_guard.reset();
+        self.auto_runtime = AutoScrollRuntime::for_capture_height(frame_rect.height());
         self.resync_tracking_active = false;
         self.seam_warning_curr_frame = None;
         self.cached_stitched_full = None;
         self.stitched_frames = 0;
+        self.stitched_revision = 0;
+        self.cached_stitched_revision = u64::MAX;
 
         if !cfg!(test)
             && let Some(init_img) = capture_virtual_screen_bgra(frame_rect)
@@ -564,105 +697,126 @@ impl ScrollCaptureOverlay {
         Ok(())
     }
 
+    fn update_pan_radar_from_canvas(&mut self, now_ms: u64, extended: bool) {
+        let canvas = match self.mode {
+            ScrollOverlayMode::Horizontal1D => &self.horizontal_canvas,
+            ScrollOverlayMode::PanCanvas2D => &self.pan_canvas,
+            ScrollOverlayMode::Vertical1D => return,
+        };
+        let Some(img) = canvas.image() else {
+            self.pan_radar = ScrollViewportRadar::default();
+            return;
+        };
+        let vr = canvas.last_view_rect();
+        self.pan_radar = ScrollViewportRadar {
+            canvas_w: img.width() as i32,
+            canvas_h: img.height() as i32,
+            view_x: vr.left.max(0),
+            view_y: vr.top.max(0),
+            view_w: vr.width().max(1),
+            view_h: vr.height().max(1),
+            valid: true,
+            extended_edge_flash: extended,
+            edge_flash_until_ms: if extended {
+                now_ms + 650
+            } else {
+                self.pan_radar.edge_flash_until_ms
+            },
+        };
+    }
+
     pub fn push_frame(&mut self, frame: &ImageBuf) -> bool {
         if !self.visible || self.finish_requested {
             return false;
         }
         let now = now_epoch_ms();
+        let mut need_dock_refresh = false;
         let ok = match self.mode {
             ScrollOverlayMode::Vertical1D => {
-                let tr = self.stitcher.push_frame(frame);
-                if tr.matched {
-                    self.stitched_frames = self.stitcher.segment_count();
-                    self.seam_warning_curr_frame = Some(frame.clone());
-                    if self.resync_tracking_active {
-                        let decision = self.resync_guard.on_step(
-                            false,
-                            false,
-                            true,
-                            tr.scroll_delta,
-                            frame.height() as i32,
-                            12,
-                            now,
-                        );
-                        if decision == ManualResyncDecision::ReadyToResync {
-                            self.resync_guard.reset();
-                            self.resync_tracking_active = false;
-                            self.seam_warning_curr_frame = None;
-                            self.resync_alert_until_ms = 0;
-                            self.resync_flash_until_ms = now + 750;
-                            self.banner_text = OverlayI18n::global()
-                                .tr("接缝已重新对齐", "Seam re-aligned");
-                            self.banner_tone = 2;
-                            self.banner_until_ms = now + 1200;
-                            loupe::hide_loupe(self);
-                        } else {
-                            self.resync_alert_until_ms = now + 1800;
-                        }
+                let outcome = self.vertical_session.push_frame(frame, now);
+                if outcome.stitched_changed {
+                    self.stitched_frames = self.vertical_session.segment_count();
+                    self.stitched_revision = self.stitched_revision.wrapping_add(1);
+                    self.resync_tracking_active = self.vertical_session.resync_active();
+                    if outcome.resync_recovered {
+                        self.seam_warning_curr_frame = None;
+                        self.resync_alert_until_ms = 0;
+                        self.resync_flash_until_ms = now + 750;
+                        self.banner_text =
+                            OverlayI18n::global().tr("接缝已重新对齐", "Seam re-aligned");
+                        self.banner_tone = 2;
+                        self.banner_until_ms = now + 1200;
+                        loupe::hide_loupe(self);
                     }
                     true
-                } else {
-                    if self.resync_tracking_active && tr.is_unchanged {
-                        let _ = self.resync_guard.on_step(
-                            true,
-                            false,
-                            false,
-                            0,
-                            frame.height() as i32,
-                            12,
-                            now,
-                        );
-                    } else if !tr.is_unchanged && !tr.is_low_texture {
-                        self.seam_warning_curr_frame = Some(frame.clone());
-                        let decision = self.resync_guard.on_step(
-                            tr.is_unchanged,
-                            tr.is_backward_scroll,
-                            tr.matched,
-                            tr.scroll_delta,
-                            frame.height() as i32,
-                            12,
-                            now,
-                        );
-                        if tr.is_backward_scroll
-                            || decision == ManualResyncDecision::ResetChainToCurrent
-                            || decision == ManualResyncDecision::TrackContinue
-                        {
-                            self.resync_tracking_active = true;
-                            self.resync_alert_until_ms = now + 1800;
-                            let warn = OverlayI18n::global().tr(
-                                "滚动过快 · 请略微上滚自动续接",
-                                "Scrolled too fast · Scroll up slightly to resume",
-                            );
-                            self.banner_text = warn.clone();
-                            self.banner_tone = 1;
-                            self.banner_until_ms = now + 1800;
-                            let _ = loupe::show_seam_warning_loupe(self, warn);
-                        }
+                } else if outcome.backward_silent {
+                    // 正常手动向上回滚：静默刷新视口雷达并清除告警，绝不误弹失配放大镜！
+                    let had_warn = self.resync_tracking_active || self.loupe_is_seam_warning;
+                    self.resync_tracking_active = false;
+                    self.seam_warning_curr_frame = None;
+                    self.resync_alert_until_ms = 0;
+                    if had_warn {
+                        loupe::hide_loupe(self);
                     }
+                    need_dock_refresh = true;
+                    false
+                } else if outcome.overlap_lost_warning {
+                    self.resync_tracking_active = true;
+                    self.seam_warning_curr_frame = Some(frame.clone());
+                    self.resync_alert_until_ms = now + 1800;
+                    let warn = OverlayI18n::global().tr(
+                        "滚动过快 · 请略微上滚自动续接",
+                        "Scrolled too fast · Scroll up slightly to resume",
+                    );
+                    self.banner_text = warn.clone();
+                    self.banner_tone = 1;
+                    self.banner_until_ms = now + 1800;
+                    let _ = loupe::show_seam_warning_loupe(self, warn);
+                    false
+                } else {
                     false
                 }
             }
             ScrollOverlayMode::Horizontal1D => {
+                let prev_w = self.horizontal_canvas.image().map(|i| i.width()).unwrap_or(0);
                 let res = self
                     .horizontal_canvas
                     .add_frame(frame, true, PAN_DEFAULT_BUDGET_BYTES);
                 if matches!(res, PanAddResult::Updated | PanAddResult::Relocated) {
                     if res == PanAddResult::Updated {
                         self.stitched_frames += 1;
+                        self.stitched_revision = self.stitched_revision.wrapping_add(1);
                     }
+                    let new_w = self.horizontal_canvas.image().map(|i| i.width()).unwrap_or(0);
+                    self.update_pan_radar_from_canvas(now, new_w > prev_w && prev_w > 0);
                     true
                 } else {
                     false
                 }
             }
             ScrollOverlayMode::PanCanvas2D => {
+                let prev_dim = self
+                    .pan_canvas
+                    .image()
+                    .map(|i| (i.width(), i.height()))
+                    .unwrap_or((0, 0));
                 let res = self
                     .pan_canvas
                     .add_frame(frame, false, PAN_DEFAULT_BUDGET_BYTES);
                 if matches!(res, PanAddResult::Updated | PanAddResult::Relocated) {
                     if res == PanAddResult::Updated {
                         self.stitched_frames += 1;
+                        self.stitched_revision = self.stitched_revision.wrapping_add(1);
                     }
+                    let new_dim = self
+                        .pan_canvas
+                        .image()
+                        .map(|i| (i.width(), i.height()))
+                        .unwrap_or((0, 0));
+                    self.update_pan_radar_from_canvas(
+                        now,
+                        prev_dim.0 > 0 && (new_dim.0 > prev_dim.0 || new_dim.1 > prev_dim.1),
+                    );
                     true
                 } else {
                     false
@@ -672,8 +826,10 @@ impl ScrollCaptureOverlay {
         if ok {
             self.last_motion_ms = now;
             self.stall_unchanged_count = 0;
-            self.sync_cached_stitched_from_engine();
+            self.sync_cached_stitched_if_dirty();
             let _ = self.render_all_windows();
+        } else if need_dock_refresh && !cfg!(test) {
+            let _ = dock::render_dock_window(self);
         }
         ok
     }
@@ -682,10 +838,14 @@ impl ScrollCaptureOverlay {
         if !self.visible {
             return false;
         }
+        let now = now_epoch_ms();
         let undone = match self.mode {
             ScrollOverlayMode::Vertical1D => {
-                if self.stitcher.undo_last_segment() {
-                    self.stitched_frames = self.stitcher.segment_count();
+                if self.vertical_session.undo_last_segment(now) {
+                    self.stitched_frames = self.vertical_session.segment_count();
+                    self.resync_tracking_active = false;
+                    self.seam_warning_curr_frame = None;
+                    loupe::hide_loupe(self);
                     true
                 } else {
                     false
@@ -694,6 +854,7 @@ impl ScrollCaptureOverlay {
             ScrollOverlayMode::Horizontal1D => {
                 if self.horizontal_canvas.undo_last() {
                     self.stitched_frames = self.stitched_frames.saturating_sub(1).max(1);
+                    self.update_pan_radar_from_canvas(now, false);
                     true
                 } else {
                     false
@@ -702,6 +863,7 @@ impl ScrollCaptureOverlay {
             ScrollOverlayMode::PanCanvas2D => {
                 if self.pan_canvas.undo_last() {
                     self.stitched_frames = self.stitched_frames.saturating_sub(1).max(1);
+                    self.update_pan_radar_from_canvas(now, false);
                     true
                 } else {
                     false
@@ -709,7 +871,8 @@ impl ScrollCaptureOverlay {
             }
         };
         if undone {
-            self.sync_cached_stitched_from_engine();
+            self.stitched_revision = self.stitched_revision.wrapping_add(1);
+            self.sync_cached_stitched_if_dirty();
             let _ = self.render_all_windows();
         }
         undone
@@ -723,13 +886,20 @@ impl ScrollCaptureOverlay {
         self.paused = true;
         self.runtime_state = ScrollRuntimeState::PausedManual;
         self.stitcher = VerticalScrollStitcher::new();
+        self.vertical_session.reset();
         self.horizontal_canvas = ScrollPanCanvas::new();
         self.pan_canvas = ScrollPanCanvas::new();
+        self.pan_radar = ScrollViewportRadar::default();
         self.resync_guard.reset();
+        self.auto_runtime = AutoScrollRuntime::for_capture_height(self.capture_frame_rect.height());
         self.resync_tracking_active = false;
         self.seam_warning_curr_frame = None;
         self.cached_stitched_full = None;
+        self.dock_thumb_cache = None;
+        self.dock_thumb_cache_rev = u64::MAX;
         self.stitched_frames = 0;
+        self.stitched_revision = self.stitched_revision.wrapping_add(1);
+        self.cached_stitched_revision = u64::MAX;
         self.crop = ScrollCropRange::default();
         self.crop_modified = false;
         self.active_crop_edge = 0;
@@ -786,12 +956,16 @@ impl ScrollCaptureOverlay {
             self.paused = false;
             self.runtime_state = ScrollRuntimeState::AutoScrolling;
             self.stall_unchanged_count = 0;
-            self.last_auto_scroll_ms = 0; // 立即触发首次自动滚动
+            self.last_auto_scroll_ms = 0;
             self.active_crop_edge = 0;
+            self.dock_auto_follow = true;
+            self.auto_runtime
+                .reset_for_resume(self.capture_frame_rect.height());
             loupe::hide_loupe(self);
         } else {
             self.paused = true;
             self.runtime_state = ScrollRuntimeState::PausedManual;
+            self.auto_runtime.phase = AutoScrollStepPhase::ReadyToScroll;
         }
         let _ = self.render_all_windows();
     }
@@ -801,15 +975,171 @@ impl ScrollCaptureOverlay {
         let _ = control_bar::render_control_bar_window(self);
     }
 
-    /// 定时抓帧与自动滚动步进（供 `WM_TIMER` 与 M4 主循环统一调用）。
+    fn enter_hold_at_bottom(&mut self, now: u64, reason_overshoot: bool) {
+        self.runtime_state = ScrollRuntimeState::HoldAtBottom;
+        self.paused = true;
+        self.auto_runtime.phase = AutoScrollStepPhase::ReadyToScroll;
+        self.auto_runtime.recovery_sm.reset();
+        self.banner_text = if reason_overshoot {
+            OverlayI18n::global().tr(
+                "滚动幅度过大 · 已驻留请手动微滚接管",
+                "Step overshot · Holding for manual wheel",
+            )
+        } else {
+            OverlayI18n::global().tr(
+                "已触底驻留 · 可手滚补截或按 Enter 完成",
+                "Reached end · Wheel ready or press Enter",
+            )
+        };
+        self.banner_tone = 1;
+        self.banner_until_ms = now + 2200;
+        let _ = self.render_all_windows();
+    }
+
+    fn evaluate_auto_settled_frame(
+        &mut self,
+        frame: ImageBuf,
+        now: u64,
+        from_lazy_load: bool,
+        backtrack_attempt: u32,
+    ) {
+        let sp = speed_profile_for(self.speed_preset);
+        if self.mode == ScrollOverlayMode::Horizontal1D {
+            let moved = self.push_frame(&frame);
+            if moved {
+                self.auto_runtime.horiz_channel.on_moved();
+                self.auto_runtime.phase = AutoScrollStepPhase::ReadyToScroll;
+            } else if self.auto_runtime.horiz_channel.on_unchanged() {
+                self.enter_hold_at_bottom(now, false);
+            } else {
+                self.auto_runtime.phase = AutoScrollStepPhase::ReadyToScroll;
+            }
+            return;
+        }
+
+        // 纵向闭环评估：运动沉降后做精确位移评估、亚刻度升级、超调回滚保护与懒加载二次采样
+        let Some(last_ref) = self.vertical_session.last_frame().cloned() else {
+            let _ = self.push_frame(&frame);
+            self.auto_runtime.phase = AutoScrollStepPhase::ReadyToScroll;
+            return;
+        };
+        let bgr = frame.convert_to(PixelFormat::Bgr8).to_tight();
+        let tr = analyze_frame_transition(&last_ref, &bgr);
+
+        // 1. 亚刻度 (<120) 遇老式控件静止 -> 升至整格 120 重试
+        if tr.is_unchanged && self.auto_runtime.wheel_units < WHEEL_DELTA_UNIT {
+            self.auto_runtime.allow_sub_detent = false;
+            self.auto_runtime.wheel_units = WHEEL_DELTA_UNIT;
+            self.auto_runtime.phase = AutoScrollStepPhase::ReadyToScroll;
+            return;
+        }
+
+        // 2. 正向有效匹配 -> 闭环比例自调节步长 + 推入拼接
+        if tr.matched && !tr.is_unchanged && !tr.is_backward_scroll && tr.scroll_delta >= 3 {
+            let dyn_h = (bgr.height() as i32 - tr.sticky_top_rows - tr.sticky_bottom_rows).max(80);
+            self.auto_runtime.recovery_sm.on_forward_success();
+            self.auto_runtime.adapt_wheel_units_after_forward_match(
+                tr.scroll_delta,
+                dyn_h,
+                self.speed_preset,
+            );
+            let _ = self.push_frame(&frame);
+            self.auto_runtime.phase = AutoScrollStepPhase::ReadyToScroll;
+            return;
+        }
+
+        // 3. 超调失配保护（!matched && !is_unchanged && !is_backward_scroll）：绝不计入 stagnant_probes！
+        let dyn_h = (bgr.height() as i32 - tr.sticky_top_rows - tr.sticky_bottom_rows).max(60);
+        let rem_overlap = dyn_h - tr.scroll_delta;
+        let is_overshoot = !tr.is_unchanged
+            && !tr.is_backward_scroll
+            && (!tr.matched || rem_overlap < (dyn_h * 12 / 100).max(18))
+            && compute_frame_texture_std(&bgr) >= 3.0;
+        if is_overshoot {
+            let min_units = if self.auto_runtime.allow_sub_detent {
+                48
+            } else {
+                WHEEL_DELTA_UNIT
+            };
+            let max_bt = self.auto_runtime.recovery_sm.policy().max_overshoot_backtracks;
+            if backtrack_attempt < max_bt {
+                let bt_scale = if backtrack_attempt == 0 {
+                    0.55
+                } else {
+                    self.auto_runtime.recovery_sm.policy().overshoot_step_scale
+                };
+                let backtrack_units = ((self.auto_runtime.wheel_units as f64 * bt_scale).round()
+                    as i32)
+                    .max(min_units);
+                let _ = send_vertical_wheel_units(backtrack_units);
+                self.auto_runtime.wheel_units =
+                    ((self.auto_runtime.wheel_units as f64
+                        * self.auto_runtime.recovery_sm.policy().overshoot_step_scale)
+                        .round() as i32)
+                        .max(min_units);
+                if !self.auto_runtime.allow_sub_detent {
+                    self.auto_runtime.wheel_units =
+                        ((self.auto_runtime.wheel_units + WHEEL_DELTA_UNIT / 2) / WHEEL_DELTA_UNIT)
+                            .max(1)
+                            * WHEEL_DELTA_UNIT;
+                }
+                self.auto_runtime.phase = AutoScrollStepPhase::WaitingBacktrack {
+                    ready_at_ms: now + sp.delay_ms.max(85),
+                    attempt: backtrack_attempt + 1,
+                };
+                return;
+            }
+            let action = self
+                .auto_runtime
+                .recovery_sm
+                .on_overshoot_mismatch(&mut self.auto_runtime.wheel_units, min_units);
+            if action == AutoScrollNonMatchAction::HoldForManualOvershoot {
+                self.enter_hold_at_bottom(now, true);
+            } else {
+                self.auto_runtime.phase = AutoScrollStepPhase::ReadyToScroll;
+            }
+            return;
+        }
+
+        // 4. 真正静止或回弹：若在回滚中已经退回上帧原位，立刻以小步长进入下一轮防拉锯
+        if backtrack_attempt > 0 {
+            self.auto_runtime.phase = AutoScrollStepPhase::ReadyToScroll;
+            return;
+        }
+        if from_lazy_load {
+            // 懒加载二次采样仍无位移 -> 再看是否触发第 3 轮触底
+            self.auto_runtime.phase = AutoScrollStepPhase::ReadyToScroll;
+            return;
+        }
+        let action = self
+            .auto_runtime
+            .recovery_sm
+            .on_unchanged_or_rebound(tr.is_unchanged);
+        match action {
+            AutoScrollNonMatchAction::WaitLazyLoadAndRecheck => {
+                self.auto_runtime.phase = AutoScrollStepPhase::WaitingLazyLoad {
+                    ready_at_ms: now + self.auto_runtime.recovery_sm.policy().lazy_load_wait_ms,
+                };
+            }
+            AutoScrollNonMatchAction::StopAtBottom => {
+                self.enter_hold_at_bottom(now, false);
+            }
+            _ => {
+                self.auto_runtime.phase = AutoScrollStepPhase::ReadyToScroll;
+            }
+        }
+    }
+
+    /// 定时抓帧与非阻塞闭环自动滚动步进（供 `WM_TIMER` 与 M4 主循环统一调用）。
     pub fn tick_poll_and_auto_scroll(&mut self) {
         if !self.visible || self.finish_requested {
             return;
         }
         let now = now_epoch_ms();
 
-        // 1. 放大镜 950ms 自动收起
-        if self.loupe_visible && self.loupe_auto_hide_at_ms > 0 && now >= self.loupe_auto_hide_at_ms {
+        // 1. 放大镜定时收起 & 横幅过期隐藏
+        if self.loupe_visible && self.loupe_auto_hide_at_ms > 0 && now >= self.loupe_auto_hide_at_ms
+        {
             loupe::hide_loupe(self);
         }
         if self.banner_until_ms > 0 && now >= self.banner_until_ms && self.banner_hwnd_raw != 0 {
@@ -817,43 +1147,150 @@ impl ScrollCaptureOverlay {
             hide_native_window("scroll_status_banner", self.banner_hwnd_raw);
         }
 
-        // 2. 自动滚动驱动 (`Vertical1D` 向下滚轮、`Horizontal1D` 向右水平滚轮)
-        if self.runtime_state == ScrollRuntimeState::AutoScrolling
-            && self.mode != ScrollOverlayMode::PanCanvas2D
-            && !cfg!(test)
-            && now.saturating_sub(self.last_auto_scroll_ms) >= self.speed_preset.interval_ms()
-        {
-            self.last_auto_scroll_ms = now;
-            let horiz = self.mode == ScrollOverlayMode::Horizontal1D;
-            let notches = if horiz {
-                self.speed_preset.wheel_notches()
-            } else {
-                -self.speed_preset.wheel_notches()
-            };
-            send_scroll_wheel_input(horiz, notches);
+        if cfg!(test) {
+            return;
         }
 
-        // 3. 周期性像素变化轮询（覆盖 Mode 4 `PanBy` 无键鼠事件场景与手动滚轮/自动滚动）
-        if !cfg!(test) && now.saturating_sub(self.last_poll_ms) >= POLL_CAPTURE_INTERVAL_MS {
+        // 2. 自动滚动闭环状态机（纵向 / 横向双通道 + 光标安全入区/热区避让 + 运动沉降 + 超调回滚 + 懒加载）
+        if self.runtime_state == ScrollRuntimeState::AutoScrolling
+            && self.mode != ScrollOverlayMode::PanCanvas2D
+        {
+            let sp = speed_profile_for(self.speed_preset);
+            let phase = std::mem::take(&mut self.auto_runtime.phase);
+            match phase {
+                AutoScrollStepPhase::ReadyToScroll => {
+                    let zones = self.ui_hot_zones();
+                    let can_send = prepare_cursor_for_auto_scroll(
+                        self.capture_frame_rect,
+                        &zones,
+                        &mut self.auto_runtime.need_cursor_nudge,
+                    );
+                    if !can_send {
+                        // 光标正在控制栏/Dock 热区上：温和让步本步，绝不打空计为假触底！
+                        self.auto_runtime.phase = AutoScrollStepPhase::ReadyToScroll;
+                        return;
+                    }
+                    let units = self.auto_runtime.wheel_units.max(48);
+                    let sent = if self.mode == ScrollOverlayMode::Horizontal1D {
+                        self.auto_runtime.horiz_channel.send_step(units)
+                    } else {
+                        send_vertical_wheel_units(-units)
+                    };
+                    self.last_auto_scroll_ms = now;
+                    if sent {
+                        self.auto_runtime.phase = AutoScrollStepPhase::WaitingScrollDelay {
+                            ready_at_ms: now + sp.delay_ms,
+                        };
+                    } else {
+                        self.enter_hold_at_bottom(now, false);
+                    }
+                }
+                AutoScrollStepPhase::WaitingScrollDelay { ready_at_ms } => {
+                    if now < ready_at_ms {
+                        self.auto_runtime.phase =
+                            AutoScrollStepPhase::WaitingScrollDelay { ready_at_ms };
+                    } else if let Some(sample) = capture_virtual_screen_bgra(self.capture_frame_rect)
+                    {
+                        self.auto_runtime.phase = AutoScrollStepPhase::SettlingMotion {
+                            prev_sample: sample,
+                            step: 0,
+                            next_check_ms: now + sp.settle_step_ms,
+                            from_lazy_load: false,
+                            backtrack_attempt: 0,
+                        };
+                    } else {
+                        self.auto_runtime.phase = AutoScrollStepPhase::ReadyToScroll;
+                    }
+                }
+                AutoScrollStepPhase::WaitingLazyLoad { ready_at_ms } => {
+                    if now < ready_at_ms {
+                        self.auto_runtime.phase =
+                            AutoScrollStepPhase::WaitingLazyLoad { ready_at_ms };
+                    } else if let Some(sample) = capture_virtual_screen_bgra(self.capture_frame_rect)
+                    {
+                        self.auto_runtime.phase = AutoScrollStepPhase::SettlingMotion {
+                            prev_sample: sample,
+                            step: 0,
+                            next_check_ms: now + sp.settle_step_ms,
+                            from_lazy_load: true,
+                            backtrack_attempt: 0,
+                        };
+                    } else {
+                        self.auto_runtime.phase = AutoScrollStepPhase::ReadyToScroll;
+                    }
+                }
+                AutoScrollStepPhase::WaitingBacktrack {
+                    ready_at_ms,
+                    attempt,
+                } => {
+                    if now < ready_at_ms {
+                        self.auto_runtime.phase = AutoScrollStepPhase::WaitingBacktrack {
+                            ready_at_ms,
+                            attempt,
+                        };
+                    } else if let Some(sample) = capture_virtual_screen_bgra(self.capture_frame_rect)
+                    {
+                        self.auto_runtime.phase = AutoScrollStepPhase::SettlingMotion {
+                            prev_sample: sample,
+                            step: 0,
+                            next_check_ms: now + sp.settle_step_ms,
+                            from_lazy_load: false,
+                            backtrack_attempt: attempt,
+                        };
+                    } else {
+                        self.auto_runtime.phase = AutoScrollStepPhase::ReadyToScroll;
+                    }
+                }
+                AutoScrollStepPhase::SettlingMotion {
+                    prev_sample,
+                    step,
+                    next_check_ms,
+                    from_lazy_load,
+                    backtrack_attempt,
+                } => {
+                    if now < next_check_ms {
+                        self.auto_runtime.phase = AutoScrollStepPhase::SettlingMotion {
+                            prev_sample,
+                            step,
+                            next_check_ms,
+                            from_lazy_load,
+                            backtrack_attempt,
+                        };
+                    } else if let Some(curr) = capture_virtual_screen_bgra(self.capture_frame_rect) {
+                        if is_motion_settled(&prev_sample, &curr) || step + 1 >= sp.max_settle_steps
+                        {
+                            self.last_poll_frame_hash = fast_frame_sample_hash(&curr);
+                            self.evaluate_auto_settled_frame(
+                                curr,
+                                now,
+                                from_lazy_load,
+                                backtrack_attempt,
+                            );
+                        } else {
+                            self.auto_runtime.phase = AutoScrollStepPhase::SettlingMotion {
+                                prev_sample: curr,
+                                step: step + 1,
+                                next_check_ms: now + sp.settle_step_ms,
+                                from_lazy_load,
+                                backtrack_attempt,
+                            };
+                        }
+                    } else {
+                        self.auto_runtime.phase = AutoScrollStepPhase::ReadyToScroll;
+                    }
+                }
+            }
+            return;
+        }
+
+        // 3. 手动 / 驻留 / 2D 全向模式周期性像素变化轮询（快速 hash 节流，仅变化时入栈拼接）
+        if now.saturating_sub(self.last_poll_ms) >= POLL_CAPTURE_INTERVAL_MS {
             self.last_poll_ms = now;
             if let Some(frame) = capture_virtual_screen_bgra(self.capture_frame_rect) {
                 let h = fast_frame_sample_hash(&frame);
                 if h != self.last_poll_frame_hash {
                     self.last_poll_frame_hash = h;
                     let _ = self.push_frame(&frame);
-                } else if self.runtime_state == ScrollRuntimeState::AutoScrolling {
-                    self.stall_unchanged_count = self.stall_unchanged_count.saturating_add(1);
-                    if self.stall_unchanged_count >= STALL_HOLD_THRESHOLD {
-                        self.runtime_state = ScrollRuntimeState::HoldAtBottom;
-                        self.paused = true;
-                        self.banner_text = OverlayI18n::global().tr(
-                            "已触底驻留 · 可手滚补截或按 Enter 完成",
-                            "Reached end · Wheel ready or press Enter",
-                        );
-                        self.banner_tone = 1;
-                        self.banner_until_ms = now + 2200;
-                        let _ = self.render_all_windows();
-                    }
                 }
             }
         }
@@ -876,37 +1313,10 @@ impl ScrollCaptureOverlay {
                     self.stream_shift_down = true;
                     continue;
                 }
-                if vk == VK_ESCAPE.0 {
-                    self.close();
-                    return;
-                }
-                if vk == VK_RETURN.0 {
-                    self.finish_with_action(ScrollFinishAction::Confirm);
-                    return;
-                }
-                if self.stream_ctrl_down && vk == b'Z' as u16 {
-                    let _ = self.undo_last_segment();
-                    continue;
-                }
-                if self.stream_ctrl_down && vk == b'S' as u16 {
-                    self.finish_with_action(ScrollFinishAction::SaveAs);
-                    return;
-                }
-                if self.stream_ctrl_down && vk == b'C' as u16 {
-                    self.finish_with_action(ScrollFinishAction::Copy);
-                    return;
-                }
-                if self.stream_ctrl_down && vk == b'T' as u16 {
-                    self.finish_with_action(ScrollFinishAction::Pin);
-                    return;
-                }
-                if vk == VK_SPACE.0 && self.runtime_state == ScrollRuntimeState::AutoScrolling {
-                    self.toggle_pause();
-                    continue;
-                }
-                if self.runtime_state != ScrollRuntimeState::AutoScrolling
-                    && dock::nudge_active_crop_edge(self, vk, self.stream_shift_down)
-                {
+                if self.dispatch_transient_key(vk, self.stream_ctrl_down, self.stream_shift_down) {
+                    if !self.visible || self.finish_requested {
+                        return;
+                    }
                     continue;
                 }
             } else if kind == InputStreamEventKind::KeyUp as u32 {
@@ -923,7 +1333,7 @@ impl ScrollCaptureOverlay {
                     && slot.y <= self.thumbnail_rect.bottom;
                 if in_dock {
                     self.dock_auto_follow = false;
-                    let step = -(slot.delta as f32 / 120.0) * 44.0 * self.dpi_scale.max(1.0);
+                    let step = -(slot.delta as f32 / 120.0) * 56.0 * self.dpi_scale.max(1.0);
                     if self.dock_orientation == 1 {
                         self.dock_scroll_x =
                             (self.dock_scroll_x + step).clamp(0.0, self.dock_layout.max_scroll_x);
@@ -933,9 +1343,10 @@ impl ScrollCaptureOverlay {
                     }
                     let _ = dock::render_dock_window(self);
                 } else if self.runtime_state == ScrollRuntimeState::AutoScrolling {
-                    // 用户手动滚轮接入 -> 无感交棒手动就绪态
+                    // 用户手动滚轮介入 -> 无感交棒手动就绪态
                     self.paused = true;
                     self.runtime_state = ScrollRuntimeState::PausedManual;
+                    self.auto_runtime.phase = AutoScrollStepPhase::ReadyToScroll;
                     let _ = self.render_all_windows();
                 }
             } else if kind == InputStreamEventKind::MouseButtonDown as u32 {
@@ -948,18 +1359,78 @@ impl ScrollCaptureOverlay {
                     && slot.x <= self.popover_rect.right
                     && slot.y >= self.popover_rect.top
                     && slot.y <= self.popover_rect.bottom;
+                let in_dock = slot.x >= self.thumbnail_rect.left
+                    && slot.x <= self.thumbnail_rect.right
+                    && slot.y >= self.thumbnail_rect.top
+                    && slot.y <= self.thumbnail_rect.bottom;
                 if self.popover_visible && !in_ctrl && !in_pop {
                     control_bar::close_popover(self);
+                }
+                if !in_dock {
+                    self.active_crop_edge = 0;
+                }
+                if !in_ctrl
+                    && !in_pop
+                    && !in_dock
+                    && self.runtime_state == ScrollRuntimeState::AutoScrolling
+                {
+                    // 用户左键点击底层滚动条或正文 -> 无感交棒手动抓帧态
+                    self.paused = true;
+                    self.runtime_state = ScrollRuntimeState::PausedManual;
+                    self.auto_runtime.phase = AutoScrollStepPhase::ReadyToScroll;
+                    let _ = self.render_all_windows();
                 }
             }
         }
     }
 
-    pub fn cropped_stitched_image(&self) -> Option<ImageBuf> {
-        let base = self
-            .cached_stitched_full
+    /// 统一处理长截图瞬态快捷键（供窗口 `WM_KEYDOWN` 与 Channel 2 输入流共用）。
+    pub fn dispatch_transient_key(&mut self, vk: u16, ctrl: bool, shift: bool) -> bool {
+        if vk == VK_ESCAPE.0 {
+            self.close();
+            return true;
+        }
+        if vk == VK_RETURN.0 {
+            self.finish_with_action(ScrollFinishAction::Confirm);
+            return true;
+        }
+        if vk == VK_F1.0 {
+            self.toggle_shortcut_guide();
+            return true;
+        }
+        if ctrl && vk == b'Z' as u16 {
+            let _ = self.undo_last_segment();
+            return true;
+        }
+        if ctrl && vk == b'S' as u16 {
+            self.finish_with_action(ScrollFinishAction::SaveAs);
+            return true;
+        }
+        if ctrl && vk == b'C' as u16 {
+            self.finish_with_action(ScrollFinishAction::Copy);
+            return true;
+        }
+        if ctrl && vk == b'T' as u16 {
+            self.finish_with_action(ScrollFinishAction::Pin);
+            return true;
+        }
+        if vk == VK_SPACE.0 && self.mode != ScrollOverlayMode::PanCanvas2D {
+            self.toggle_pause();
+            return true;
+        }
+        self.runtime_state != ScrollRuntimeState::AutoScrolling
+            && dock::nudge_active_crop_edge(self, vk, shift)
+    }
+
+    pub fn full_stitched_image(&self) -> Option<ImageBuf> {
+        self.cached_stitched_full
             .clone()
-            .or_else(|| capture_virtual_screen_bgra(self.capture_frame_rect))?;
+            .or_else(|| capture_virtual_screen_bgra(self.capture_frame_rect))
+            .map(|i| i.convert_to(PixelFormat::Bgra8Straight))
+    }
+
+    pub fn cropped_stitched_image(&self) -> Option<ImageBuf> {
+        let base = self.full_stitched_image()?;
         let fw = base.width() as i32;
         let fh = base.height() as i32;
         if fw <= 0 || fh <= 0 {
@@ -977,6 +1448,23 @@ impl ScrollCaptureOverlay {
         Some(cropped.convert_to(PixelFormat::Bgra8Straight))
     }
 
+    fn write_image_with_configured_format(
+        img: &ImageBuf,
+        save_dir: &PathBuf,
+        fmt: &str,
+    ) -> Option<PathBuf> {
+        let _ = std::fs::create_dir_all(save_dir);
+        let ext = match fmt {
+            "jpg" | "jpeg" => "jpg",
+            "webp" => "webp",
+            _ => "png",
+        };
+        let path = save_dir.join(format!("Tools3000_Scroll_{}.{ext}", now_epoch_ms()));
+        let bytes = encode_image_for_path(img, &path).ok()?;
+        t3k_system::fs_atomic::atomic_write_bytes(&path, &bytes, false).ok()?;
+        Some(path)
+    }
+
     pub fn finish_and_save(&mut self) {
         self.finish_with_action(ScrollFinishAction::Confirm);
     }
@@ -990,11 +1478,14 @@ impl ScrollCaptureOverlay {
             return;
         }
         self.finish_requested = true;
+        let full_img_opt = self.full_stitched_image();
         let img_opt = self.cropped_stitched_image();
+        let crop_snapshot = self.crop;
         let frame_rect = self.capture_frame_rect;
-        let frames = self.stitched_frames;
-        let gen_token = self.generation_token;
+        let frames = self.stitched_frames.max(1);
         let show_editor = self.show_editor_on_finish;
+        let img_fmt = self.configured_image_format.clone();
+        let pin_auto_fit = self.pin_auto_fit;
         let save_dir = self
             .configured_save_dir
             .clone()
@@ -1002,27 +1493,27 @@ impl ScrollCaptureOverlay {
 
         match action {
             ScrollFinishAction::Confirm => {
+                if show_editor && let Some(full_img) = full_img_opt {
+                    // 彻底修复：scrollShowEditorOnFinish 进入长图精修工作台，绝不误跳拼图编辑器！
+                    self.close();
+                    if let Ok(mut ed) = ScrollCaptureEditorWindow::global().lock() {
+                        ed.open(full_img, crop_snapshot, frames, frame_rect, Some(save_dir));
+                    }
+                    return;
+                }
                 if let Some(img) = img_opt {
-                    let saved = write_image_png_to_dir(&img, &save_dir, "scroll").ok();
+                    let saved = Self::write_image_with_configured_format(&img, &save_dir, &img_fmt);
                     let copied = write_image_to_clipboard_dib(&img);
                     t3k_logging::t3k_info!(
-                        "[ScrollCapture] 长截图完成: frames={}, copied={}, file={}",
+                        "[ScrollCapture] 长截图完成: frames={}, copied={}, fmt={}, file={}",
                         frames,
                         copied,
+                        img_fmt,
                         saved
                             .as_ref()
                             .map(|p| p.display().to_string())
                             .unwrap_or_default()
                     );
-                    if show_editor && !cfg!(test) {
-                        if let Ok(mut ce) = super::collage_editor::CollageEditorWindow::global().lock()
-                        {
-                            ce.open_with_tiles(
-                                vec![img],
-                                t3k_capture_scroll::CollageLayoutMode::Vertical,
-                            );
-                        }
-                    }
                 }
                 self.close();
             }
@@ -1034,9 +1525,14 @@ impl ScrollCaptureOverlay {
             }
             ScrollFinishAction::SaveAs => {
                 if let Some(img) = img_opt {
+                    let ext = match img_fmt.as_str() {
+                        "jpg" | "jpeg" => "jpg",
+                        "webp" => "webp",
+                        _ => "png",
+                    };
+                    let def_name = format!("Tools3000_Scroll_{}.{ext}", now_epoch_ms());
                     let client = OverlayIpcClient::global();
                     if client.has_pipe_session() && !cfg!(test) {
-                        let def_name = format!("Tools3000_Scroll_{}.png", now_epoch_ms());
                         let dir_str = save_dir.display().to_string();
                         self.close();
                         let _ = client.delegate_to_worker(
@@ -1045,10 +1541,12 @@ impl ScrollCaptureOverlay {
                             json!({
                                 "mode": "saveFile",
                                 "defaultFileName": def_name,
-                                "defaultExtension": "png",
+                                "defaultExtension": ext,
                                 "initialDirectory": dir_str,
                                 "filters": [
-                                    { "label": "PNG (*.png)", "pattern": "*.png" }
+                                    { "label": "PNG (*.png)", "pattern": "*.png" },
+                                    { "label": "JPEG (*.jpg)", "pattern": "*.jpg" },
+                                    { "label": "WebP (*.webp)", "pattern": "*.webp" }
                                 ]
                             }),
                             move |resp| {
@@ -1056,19 +1554,19 @@ impl ScrollCaptureOverlay {
                                     .get("accepted")
                                     .and_then(|v| v.as_bool())
                                     .unwrap_or(false);
+                                let filter_idx = resp
+                                    .get("selectedFilterIndex")
+                                    .and_then(|v| v.as_u64())
+                                    .unwrap_or(1) as u32;
                                 if accepted
                                     && let Some(path_str) =
                                         resp.get("selectedPath").and_then(|v| v.as_str())
                                     && !path_str.trim().is_empty()
                                 {
-                                    if let Ok(bytes) = t3k_capture_markup::encode_image_png_bytes(
-                                        &img,
-                                        png::Compression::Fast,
-                                    ) {
+                                    let target = resolve_save_path_with_extension(path_str, filter_idx);
+                                    if let Ok(bytes) = encode_image_for_path(&img, &target) {
                                         let _ = t3k_system::fs_atomic::atomic_write_bytes(
-                                            std::path::Path::new(path_str),
-                                            &bytes,
-                                            false,
+                                            &target, &bytes, false,
                                         );
                                     }
                                 }
@@ -1076,7 +1574,20 @@ impl ScrollCaptureOverlay {
                         );
                         return;
                     }
-                    let _ = write_image_png_to_dir(&img, &save_dir, "scroll");
+                    let owner = self.control_bar_hwnd_raw;
+                    self.close();
+                    if !cfg!(test) {
+                        let title = OverlayI18n::global().tr("另存为长截图", "Save Scroll Capture As");
+                        if let Some((target, _)) =
+                            pick_save_file_native_comdlg(owner, &save_dir, &def_name, &title)
+                            && let Ok(bytes) = encode_image_for_path(&img, &target)
+                        {
+                            let _ = t3k_system::fs_atomic::atomic_write_bytes(&target, &bytes, false);
+                        }
+                        return;
+                    }
+                    let _ = Self::write_image_with_configured_format(&img, &save_dir, &img_fmt);
+                    return;
                 }
                 self.close();
             }
@@ -1085,7 +1596,12 @@ impl ScrollCaptureOverlay {
                 if let Some(img) = img_opt {
                     let w = img.width().max(1) as i32;
                     let h = img.height().max(1) as i32;
-                    let pin_rect = RectI::from_xywh(frame_rect.left, frame_rect.top, w, h);
+                    let pin_rect = if pin_auto_fit {
+                        let work = query_work_area_for_rect(frame_rect);
+                        compute_centered_markup_rect(w, h, work)
+                    } else {
+                        RectI::from_xywh(frame_rect.left, frame_rect.top, w, h)
+                    };
                     let _ = super::pin_windows::create_pin_from_image(
                         None,
                         img,
@@ -1097,58 +1613,19 @@ impl ScrollCaptureOverlay {
                 }
             }
             ScrollFinishAction::Annotate => {
+                // 保留完整未裁切原图与无损裁切区间进入长图精修工作台（工作台内可无损微调裁切或一键安全进入二次标注）
                 self.close();
-                if let Some(img) = img_opt {
-                    let w = img.width().max(1) as i32;
-                    let h = img.height().max(1) as i32;
-                    let work = query_primary_work_area();
-                    let rect = RectI::from_xywh(
-                        work.left + ((work.width() - w).max(0)) / 2,
-                        work.top + ((work.height() - h).max(0)) / 2,
-                        w.min(work.width()),
-                        h.min(work.height()),
-                    );
-                    let _ = super::live_window::begin_modeless_pin_edit_live(0, rect, img);
+                if let Some(full_img) = full_img_opt
+                    && let Ok(mut ed) = ScrollCaptureEditorWindow::global().lock()
+                {
+                    ed.open(full_img, crop_snapshot, frames, frame_rect, Some(save_dir));
                 }
             }
             ScrollFinishAction::Ocr => {
+                // 使用独立 OCR 请求序号并在关闭 5 窗后通过 UI 线程安全派发通道打开 OcrResultWindow
                 self.close();
                 if let Some(img) = img_opt {
-                    let bgra = img.convert_to(PixelFormat::Bgra8Straight);
-                    let ocr_img = OcrImage {
-                        width: bgra.width(),
-                        height: bgra.height(),
-                        format: OcrPixelFormat::Bgra8,
-                        data: bgra.as_bytes().to_vec(),
-                    };
-                    let _ = std::thread::Builder::new()
-                        .name("scroll-ocr".to_string())
-                        .spawn(move || {
-                            let lines = crate::capture::inplace_translate_flow::run_ocr_line_boxes(
-                                &bgra, "auto",
-                            )
-                            .unwrap_or_default()
-                            .into_iter()
-                            .map(|b| OcrResult {
-                                text: b.text,
-                                ..Default::default()
-                            })
-                            .collect();
-                            if let Ok(cur) = ScrollCaptureOverlay::global().lock() {
-                                if cur.generation_token != gen_token {
-                                    return;
-                                }
-                            }
-                            if let Ok(mut ow) =
-                                crate::studio_ocr::ocr_result::global_ocr_result_window().lock()
-                            {
-                                let page = OcrPageExtraction {
-                                    lines,
-                                    ..Default::default()
-                                };
-                                let _ = ow.open_with_extraction(ocr_img, page);
-                            }
-                        });
+                    let _ = dispatch_scroll_ocr_async(img);
                 }
             }
             ScrollFinishAction::Cancelled => self.close(),
@@ -1166,20 +1643,23 @@ impl ScrollCaptureOverlay {
         self.popover_visible = false;
         self.popover_kind = PopoverKind::None;
         self.tooltip_visible = false;
+        self.shortcut_hint_shown = false;
         self.dock_dragging_handle = 0;
         self.dock_dragging_scroll = false;
         self.control_dragging = false;
         self.active_crop_edge = 0;
         self.banner_until_ms = 0;
 
+        dock::stop_dock_auto_scroll_timer(self);
         frame::kill_frame_poll_timer(self.hwnd_raw);
         self.poll_timer_active = false;
         self.resync_guard.reset();
+        self.vertical_session.reset();
+        self.auto_runtime.phase = AutoScrollStepPhase::ReadyToScroll;
         self.resync_tracking_active = false;
         self.seam_warning_curr_frame = None;
         control_bar::clear_control_bar_hit_bounds();
 
-        // 原子清理全部 5 窗 + Tooltip + Banner
         hide_native_window("scroll_status_banner", self.banner_hwnd_raw);
         hide_native_window("scroll_tooltip", self.tooltip_hwnd_raw);
         hide_native_window("scroll_cut_loupe", self.loupe_hwnd_raw);
@@ -1200,15 +1680,28 @@ impl ScrollCaptureOverlay {
         }
 
         self.cached_stitched_full = None;
+        self.dock_thumb_cache = None;
+        self.dock_thumb_cache_rev = u64::MAX;
         self.stitched_frames = 0;
     }
+}
+
+/// 窗口消息统一瞬态热键入口（供 `frame` / `control_bar` / `dock` `WM_KEYDOWN` 消费，避免按键穿透）。
+pub fn handle_scroll_transient_keydown(vk: u16) -> bool {
+    let ctrl = unsafe { (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0 };
+    let shift = unsafe { (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0 };
+    if let Ok(mut g) = ScrollCaptureOverlay::global().lock()
+        && g.visible
+    {
+        return g.dispatch_transient_key(vk, ctrl, shift);
+    }
+    false
 }
 
 pub fn enforce_scroll_z_order(ov: &ScrollCaptureOverlay) {
     if cfg!(test) || !ov.visible {
         return;
     }
-    // 严格由底到顶置顶 HWND_TOPMOST：取景框 -> 横幅 -> Dock -> Loupe -> ControlBar -> Tooltip -> Popover
     let order = [
         ov.hwnd_raw,
         ov.banner_hwnd_raw,
@@ -1266,9 +1759,8 @@ pub fn render_scroll_capture_snapshot_to_d2d(
     let snap = hub.snapshot();
     let palette = hub.current_palette();
     let style = hub.current_floating_style();
-    let material = to_graphics_material(snap.surface_material);
+    let _material = to_graphics_material(snap.surface_material);
 
-    let _ = material;
     let make_ctx = |rect: RectI| {
         desktop_bg.and_then(|bg| {
             let cropped = crop_image_buf(bg, rect)?;
@@ -1290,7 +1782,6 @@ pub fn render_scroll_capture_snapshot_to_d2d(
         })
     };
 
-    // 1. 取景边框 (`Tools3000_ScrollCaptureOverlay`)
     let f_pad = (frame::FRAME_PAD_DIP * s).ceil();
     let f_rect = frame::frame_window_rect(ov.capture_frame_rect, s);
     let f_state = FrameBorderVisualState::resolve(ov, now_epoch_ms());
@@ -1313,7 +1804,6 @@ pub fn render_scroll_capture_snapshot_to_d2d(
         rt.SetTransform(&prev);
     }
 
-    // 2. 悬浮控制栏 (`Tools3000_ScrollCaptureControlBar`)
     let (out_w, out_h) = ov.effective_cropped_output_dimensions();
     let metrics_text = format!("{out_w} × {out_h}");
     let is_auto = ov.runtime_state == ScrollRuntimeState::AutoScrolling
@@ -1346,7 +1836,6 @@ pub fn render_scroll_capture_snapshot_to_d2d(
         bar_ctx.as_ref(),
     );
 
-    // 3. 右侧全景预览胶片舱 (`Tools3000_ScrollCaptureDock`)
     let full_img = ov.cached_stitched_full.as_ref();
     let (fw, fh) = full_img
         .map(|i| (i.width() as i32, i.height() as i32))
@@ -1392,7 +1881,6 @@ pub fn render_scroll_capture_snapshot_to_d2d(
         dock_ctx.as_ref(),
     );
 
-    // 4. 1:1 裁切放大镜 (`Tools3000_ScrollCutLoupe`)
     if let Some(lrect) = ov.loupe_rect {
         let lw = lrect.width().max(180);
         let lh = lrect.height().max(96);
@@ -1433,162 +1921,5 @@ pub fn render_scroll_capture_snapshot_to_d2d(
             style,
             loupe_ctx.as_ref(),
         );
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn make_pattern_frame(w: u32, h: u32, offset_y: u32) -> ImageBuf {
-        let mut img = ImageBuf::new_zeroed(w, h, PixelFormat::Bgra8Straight).unwrap();
-        for y in 0..h {
-            let row = img.row_mut(y);
-            let gy = y + offset_y;
-            for x in 0..w {
-                let off = (x as usize) * 4;
-                let band = if (gy / 16) % 2 == 0 { 65u8 } else { 15u8 };
-                let glyph = if ((x + gy * 3) % 17) < 6 { 95u8 } else { 0u8 };
-                row[off] = (60u8).wrapping_add(band).wrapping_add((x % 40) as u8);
-                row[off + 1] = (90u8).wrapping_add(glyph).wrapping_add(((gy * 5) % 50) as u8);
-                row[off + 2] = (110u8).wrapping_add(band);
-                row[off + 3] = 255;
-            }
-        }
-        img
-    }
-
-    #[test]
-    fn control_bar_layout_covers_all_9_slots_and_popover_height_is_102_scaled() {
-        let s = 1.25f32;
-        let layout = build_ctrl_test_layout(s);
-        assert!(layout.valid);
-        for i in 0..9 {
-            let r = layout.button_rects_win[i];
-            assert!(r.width() > 16.0 && r.height() > 16.0, "slot {i} invalid: {:?}", r);
-            assert!(r.left >= layout.pad_x as f32);
-            assert!(r.top >= layout.pad_top as f32);
-        }
-        // Direction popover height formula: padY*2 + 3*rowH = 12*s + 90*s = 102*s
-        let pop_h = (6.0 * s * 2.0 + 30.0 * s * 3.0).round() as i32;
-        assert_eq!(pop_h, (102.0 * s).round() as i32);
-    }
-
-    fn build_ctrl_test_layout(s: f32) -> ControlBarLayout {
-        control_bar::build_control_bar_layout(s, 1920, "1495 × 1264", ScrollOverlayMode::Vertical1D, false)
-    }
-
-    #[test]
-    fn scroll_overlay_stitches_and_undoes_across_modes() {
-        let mut ov = ScrollCaptureOverlay::default();
-        ov.open(RectI::new(100, 100, 260, 240), ScrollOverlayMode::Vertical1D);
-        let f0 = make_pattern_frame(160, 140, 0);
-        let f1 = make_pattern_frame(160, 140, 48);
-        assert!(ov.push_frame(&f0));
-        assert!(ov.push_frame(&f1));
-        assert_eq!(ov.stitched_frames, 2);
-        let (w, h) = ov.effective_cropped_output_dimensions();
-        assert_eq!(w, 160);
-        assert_eq!(h, 188);
-        assert!(ov.undo_last_segment());
-        assert_eq!(ov.effective_cropped_output_dimensions().1, 140);
-
-        ov.switch_mode(ScrollOverlayMode::Horizontal1D);
-        assert_eq!(ov.mode, ScrollOverlayMode::Horizontal1D);
-        assert_eq!(ov.stitched_frames, 0);
-
-        // Channel 2 输入流槽位验证（KeyDown Ctrl+Z / Space / Esc）
-        let f2 = make_pattern_frame(160, 140, 0);
-        let f3 = make_pattern_frame(160, 140, 48);
-        ov.switch_mode(ScrollOverlayMode::Vertical1D);
-        assert!(ov.push_frame(&f2));
-        assert!(ov.push_frame(&f3));
-        assert_eq!(ov.stitched_frames, 2);
-        ov.handle_input_stream_slots(&[
-            InputStreamSlot {
-                seq: 1,
-                event_kind: InputStreamEventKind::KeyDown as u32,
-                vk_or_button: VK_CONTROL.0 as u32,
-                ..Default::default()
-            },
-            InputStreamSlot {
-                seq: 2,
-                event_kind: InputStreamEventKind::KeyDown as u32,
-                vk_or_button: b'Z' as u32,
-                ..Default::default()
-            },
-            InputStreamSlot {
-                seq: 3,
-                event_kind: InputStreamEventKind::KeyUp as u32,
-                vk_or_button: VK_CONTROL.0 as u32,
-                ..Default::default()
-            },
-        ]);
-        assert_eq!(ov.stitched_frames, 1);
-
-        ov.handle_input_stream_slots(&[InputStreamSlot {
-            seq: 4,
-            event_kind: InputStreamEventKind::KeyDown as u32,
-            vk_or_button: VK_ESCAPE.0 as u32,
-            ..Default::default()
-        }]);
-        assert!(!ov.visible);
-    }
-
-    #[test]
-    fn manual_resync_guard_accumulates_until_ready_and_builds_seam_loupe() {
-        let mut ov = ScrollCaptureOverlay::default();
-        ov.open(RectI::new(100, 100, 260, 240), ScrollOverlayMode::Vertical1D);
-        let f0 = make_pattern_frame(160, 140, 0);
-        let f1 = make_pattern_frame(160, 140, 48);
-        assert!(ov.push_frame(&f0));
-        assert!(ov.push_frame(&f1));
-        assert!(!ov.resync_tracking_active);
-
-        // 无重叠高纹理前向失配帧：使用独立高频特征纹理确保 tr.matched == false && !tr.is_unchanged && !tr.is_low_texture
-        let mut f_jump = ImageBuf::new_zeroed(160, 140, PixelFormat::Bgra8Straight).unwrap();
-        for y in 0..140u32 {
-            let row = f_jump.row_mut(y);
-            for x in 0..160u32 {
-                let off = (x as usize) * 4;
-                let h = x.wrapping_mul(2_654_435_761) ^ y.wrapping_mul(2_246_822_519);
-                let blk = if ((x / 11 + y / 13) & 1) == 0 { 180u8 } else { 35u8 };
-                row[off] = blk ^ ((h & 0x3F) as u8);
-                row[off + 1] = (255u8 - blk) ^ (((h >> 8) & 0x3F) as u8);
-                row[off + 2] = (((x * 7 + y * 29) & 0xFF) as u8).saturating_add(20);
-                row[off + 3] = 255;
-            }
-        }
-        assert!(!ov.push_frame(&f_jump));
-        assert!(ov.resync_tracking_active);
-        assert!(ov.loupe_visible && ov.loupe_is_seam_warning);
-
-        let seam_img = loupe::build_seam_overlap_loupe_image(&ov, 260, 104);
-        assert!(seam_img.is_some(), "1:1 seam overlap preview image must be built");
-
-        // 首次恢复匹配时不应直接 reset()，而需沿用 ManualResyncGuard 累积直至 ReadyToResync
-        let f_rec = make_pattern_frame(160, 140, 96);
-        assert!(ov.push_frame(&f_rec));
-        assert!(ov.resync_tracking_active, "must not reset on single matched frame");
-
-        // 验证状态机在满足 grace_ms + forward_hits + distance 后产出 ReadyToResync
-        let mut guard = ManualResyncGuard::new(ManualResyncPolicy::production());
-        assert_eq!(
-            guard.on_step(false, false, false, 0, 140, 12, 1000),
-            ManualResyncDecision::ResetChainToCurrent
-        );
-        assert_eq!(
-            guard.on_step(false, false, true, 40, 140, 12, 1400),
-            ManualResyncDecision::TrackContinue
-        );
-        assert_eq!(
-            guard.on_step(false, false, true, 40, 140, 12, 1900),
-            ManualResyncDecision::TrackContinue
-        );
-        assert_eq!(
-            guard.on_step(false, false, true, 40, 140, 12, 2300),
-            ManualResyncDecision::ReadyToResync
-        );
-        ov.close();
     }
 }

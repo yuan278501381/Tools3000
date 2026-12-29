@@ -346,7 +346,23 @@ pub fn draw_capture_backdrop_and_selection(
         }
 
         if input.beauty_shell.enabled && !input.is_rec {
-            draw_beauty_shell_preview_d2d(gfx, rt, sel_local_f, input.beauty_shell, input.frozen);
+            // 修复严重失真 Bug：向美化外壳预览传入裁切后的选区图而非未裁切的整屏图
+            let cropped_for_beauty = input.frozen.and_then(|fc| {
+                let rel = RectI::new(
+                    s.left - input.bounds.left,
+                    s.top - input.bounds.top,
+                    s.right - input.bounds.left,
+                    s.bottom - input.bounds.top,
+                );
+                crate::native_win::crop_image_buf(fc, rel)
+            });
+            draw_beauty_shell_preview_d2d(
+                gfx,
+                rt,
+                sel_local_f,
+                input.beauty_shell,
+                cropped_for_beauty.as_ref(),
+            );
         }
 
         // 原位翻译图层覆盖（Translated / Bilingual 模式）
@@ -1060,12 +1076,23 @@ fn draw_image_nearest_d2d(rt: &ID2D1RenderTarget, img: &ImageBuf, dst: RectF) {
     }
 }
 
-/// 绘制选区实时宽高尺寸徽章 (`W × H` + `px/dp` + 右侧比例预设微胶囊)，返回点击命中区域。
+/// 绘制选区实时宽高尺寸徽章（兼容 `visual_snapshot.rs` 签名）。
 pub fn draw_size_hud(
     gfx: &SharedGraphics,
     rt: &ID2D1RenderTarget,
     input: &CaptureSceneRenderInput<'_>,
     palette: &ThemePalette,
+) -> SizeHudLayout {
+    draw_size_hud_with_inline_edit(gfx, rt, input, palette, None)
+}
+
+/// 绘制选区实时宽高尺寸徽章（支持 `SizeInlineEditState` 原地精确尺寸输入态高亮渲染）。
+pub fn draw_size_hud_with_inline_edit(
+    gfx: &SharedGraphics,
+    rt: &ID2D1RenderTarget,
+    input: &CaptureSceneRenderInput<'_>,
+    palette: &ThemePalette,
+    inline_edit: Option<&crate::capture::capture_overlay::SizeInlineEditState>,
 ) -> SizeHudLayout {
     let target_rect = input.sel.or(input.snap_rect);
     let Some(rect_screen) = target_rect else {
@@ -1090,7 +1117,18 @@ pub fn draw_size_hud(
     } else {
         (raw_w, raw_h)
     };
-    let size_text = format!("{} × {}", disp_w, disp_h);
+    let is_inline_editing = inline_edit.is_some_and(|e| e.active);
+    let size_text = if let Some(ed) = inline_edit.filter(|e| e.active) {
+        let w_disp = if ed.width_buf.is_empty() { "_" } else { ed.width_buf.as_str() };
+        let h_disp = if ed.height_buf.is_empty() { "_" } else { ed.height_buf.as_str() };
+        if ed.editing_height {
+            format!("{w_disp} × [{h_disp}]")
+        } else {
+            format!("[{w_disp}] × {h_disp}")
+        }
+    } else {
+        format!("{} × {}", disp_w, disp_h)
+    };
     let unit_text = if input.show_unit_in_hud {
         if input.size_unit_dp { "dp" } else { "px" }
     } else {
@@ -1165,7 +1203,9 @@ pub fn draw_size_hud(
     } else {
         CaptureHudPalette::SIZE_HUD_BG
     };
-    let bd_col = if palette.is_dark {
+    let bd_col = if is_inline_editing {
+        palette.accent
+    } else if palette.is_dark {
         palette.panel_border
     } else {
         CaptureHudPalette::SIZE_HUD_BORDER
@@ -1180,7 +1220,7 @@ pub fn draw_size_hud(
         };
         unsafe {
             rt.FillRoundedRectangle(&rr, &bg);
-            rt.DrawRoundedRectangle(&rr, &bd, 1.0, None);
+            rt.DrawRoundedRectangle(&rr, &bd, if is_inline_editing { 1.6 } else { 1.0 }, None);
         }
     }
 

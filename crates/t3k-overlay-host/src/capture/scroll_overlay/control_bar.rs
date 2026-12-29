@@ -18,13 +18,14 @@ use windows::Win32::Graphics::Direct2D::{
 use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_ESCAPE, VK_RETURN,
+    ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, GetCursorPos, GetWindowRect, HTCLIENT, HTTRANSPARENT, HWND_TOPMOST, IDC_ARROW,
-    IDC_HAND, IDC_SIZEALL, LoadCursorW, SWP_NOACTIVATE, SWP_NOSIZE, SetCursor, SetWindowPos,
-    WM_CLOSE, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
-    WM_MOUSEMOVE, WM_NCHITTEST, WM_RBUTTONUP, WM_SETCURSOR,
+    IDC_HAND, IDC_SIZEALL, LoadCursorW, MNC_CLOSE, SC_CONTEXTHELP, SC_KEYMENU, SWP_NOACTIVATE,
+    SWP_NOSIZE, SetCursor, SetWindowPos, WM_CAPTURECHANGED, WM_CLOSE, WM_HELP, WM_KEYDOWN,
+    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MENUCHAR, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
+    WM_NCHITTEST, WM_RBUTTONUP, WM_SETCURSOR, WM_SYSCOMMAND,
 };
 use windows::core::Interface;
 use windows_numerics::Vector2;
@@ -33,7 +34,6 @@ use crate::native_win::{
     TextDrawOptions, apply_display_affinity, color_to_d2d, draw_themed_card_with_backdrop_d2d,
     draw_themed_text_d2d, draw_themed_text_with_options_d2d, ensure_layered_popup_window,
     hide_native_window, make_backdrop_query, now_epoch_ms, present_layered_glass_d2d_window,
-    query_primary_work_area,
 };
 use crate::overlay_i18n::OverlayI18n;
 use crate::render::d2d::{SharedGraphics, TextAlign, TextParaAlign, TextWeight, rect_f, rounded_rect};
@@ -347,7 +347,7 @@ pub fn compute_control_bar_placement(
     layout: &ControlBarLayout,
 ) -> RectI {
     let s = ov.dpi_scale.max(1.0);
-    let work = query_primary_work_area();
+    let work = super::auto_scroll::query_work_area_for_rect(ov.capture_frame_rect);
     let bw = layout.bar_width.max(240);
     let bh = layout.bar_height.max(32);
 
@@ -823,7 +823,7 @@ pub fn draw_scroll_control_bar_scene_d2d(
 
 pub fn render_control_bar_window(ov: &mut ScrollCaptureOverlay) -> Result<(), String> {
     let s = ov.dpi_scale.max(1.0);
-    let work = query_primary_work_area();
+    let work = super::auto_scroll::query_work_area_for_rect(ov.capture_frame_rect);
     let (cw, ch) = ov.effective_cropped_output_dimensions();
     let metrics_text = format!("{cw} × {ch}");
     let is_auto = ov.runtime_state == ScrollRuntimeState::AutoScrolling
@@ -1017,6 +1017,33 @@ pub fn open_popover(ov: &mut ScrollCaptureOverlay, kind: PopoverKind, anchor_pan
                 is_separator: false,
                 icon_kind: 5,
             });
+            items.push(PopoverItem {
+                id: 0,
+                label: String::new(),
+                hint: String::new(),
+                checked: false,
+                enabled: false,
+                is_separator: true,
+                icon_kind: 0,
+            });
+            items.push(PopoverItem {
+                id: 32,
+                label: i18n.tr("长图精修工作台", "Scroll Editor Workbench"),
+                hint: String::new(),
+                checked: false,
+                enabled: ov.stitched_frames > 0,
+                is_separator: false,
+                icon_kind: 0,
+            });
+            items.push(PopoverItem {
+                id: 33,
+                label: i18n.tr("快捷键说明与提示", "Shortcut Guide"),
+                hint: "F1".to_string(),
+                checked: ov.shortcut_hint_shown,
+                enabled: true,
+                is_separator: false,
+                icon_kind: 0,
+            });
         }
         PopoverKind::None => {
             close_popover(ov);
@@ -1067,7 +1094,7 @@ pub fn open_popover(ov: &mut ScrollCaptureOverlay, kind: PopoverKind, anchor_pan
     }
 
     let ctrl = ov.control_bar_rect;
-    let work = query_primary_work_area();
+    let work = super::auto_scroll::query_work_area_for_rect(ov.capture_frame_rect);
     let margin = (8.0 * s).round() as i32;
     let gap = (6.0 * s).round() as i32;
     let anchor_l = ctrl.left + anchor_panel_rc.left.round() as i32;
@@ -1235,6 +1262,17 @@ fn render_tooltip_window(ov: &mut ScrollCaptureOverlay) -> Result<(), String> {
         ov.control_layout.tooltips.get(idx).cloned().unwrap_or_default()
     } else if ov.control_hovered_grip {
         OverlayI18n::global().tr("拖拽移动控制栏", "Drag to move toolbar")
+    } else if ov.control_hovered_status {
+        let i18n = OverlayI18n::global();
+        let st_txt = match ov.runtime_state {
+            ScrollRuntimeState::AutoScrolling => i18n.tr("正在自动滚动", "Auto-scrolling"),
+            ScrollRuntimeState::HoldAtBottom => {
+                i18n.tr("已触底驻留 · 可手滚补截", "Reached end · Wheel ready")
+            }
+            _ => i18n.tr("手动就绪 · 滚轮或方向键平移", "Manual ready · Scroll freely"),
+        };
+        let (cw, ch) = ov.effective_cropped_output_dimensions();
+        format!("{st_txt} · {} · {cw} × {ch} px", ov.stitched_frames.max(1))
     } else {
         String::new()
     };
@@ -1245,13 +1283,15 @@ fn render_tooltip_window(ov: &mut ScrollCaptureOverlay) -> Result<(), String> {
     let s = ov.dpi_scale.max(1.0);
     let anchor = if let Some(idx) = ov.control_hovered_btn {
         ov.control_layout.button_rects[idx]
+    } else if ov.control_hovered_status {
+        ov.control_layout.status_rect
     } else {
         ov.control_layout.grip_rect
     };
     let ctrl = ov.control_bar_rect;
     let tw = ((tip_text.chars().count() as f32 * 10.5 * s + 24.0 * s).clamp(96.0 * s, 320.0 * s)).ceil() as i32;
     let th = (28.0 * s).round() as i32;
-    let work = query_primary_work_area();
+    let work = super::auto_scroll::query_work_area_for_rect(ov.capture_frame_rect);
     let ax = ctrl.left + ((anchor.left + anchor.right) * 0.5).round() as i32;
     let tx = (ax - tw / 2).clamp(work.left + 8, (work.right - tw - 8).max(work.left + 8));
     let mut ty = ctrl.top - th - (6.0 * s).round() as i32;
@@ -1392,6 +1432,8 @@ fn execute_popover_item(ov: &mut ScrollCaptureOverlay, id: i32) {
             let _ = ov.undo_last_segment();
         }
         31 => ov.reset_crop(),
+        32 => ov.finish_with_action(ScrollFinishAction::Annotate),
+        33 => ov.toggle_shortcut_guide(),
         _ => {}
     }
 }
@@ -1429,6 +1471,15 @@ pub unsafe extern "system" fn scroll_bar_wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
+        WM_SYSCOMMAND => {
+            let cmd = (wparam.0 & 0xFFF0) as u32;
+            if cmd == SC_KEYMENU || cmd == SC_CONTEXTHELP {
+                return LRESULT(0);
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        WM_MENUCHAR => LRESULT((MNC_CLOSE << 16) as isize),
+        WM_HELP => LRESULT(1),
         WM_MOUSEACTIVATE => LRESULT(3), // MA_NOACTIVATE
         WM_SETCURSOR => {
             let mut pt = POINT::default();
@@ -1545,6 +1596,7 @@ pub unsafe extern "system" fn scroll_bar_wnd_proc(
                 }
                 let next_hov = hit_test_control_button(&g.control_layout, x, y);
                 let grip = g.control_layout.grip_rect;
+                let st_rc = g.control_layout.status_rect;
                 let gx = x - g.control_layout.pad_x as f32;
                 let gy = y - g.control_layout.pad_top as f32;
                 let next_grip = next_hov.is_none()
@@ -1552,9 +1604,19 @@ pub unsafe extern "system" fn scroll_bar_wnd_proc(
                     && gx <= grip.right + 4.0
                     && gy >= grip.top
                     && gy <= grip.bottom;
-                if next_hov != g.control_hovered_btn || next_grip != g.control_hovered_grip {
+                let next_status = next_hov.is_none()
+                    && !next_grip
+                    && gx >= st_rc.left
+                    && gx <= st_rc.right
+                    && gy >= st_rc.top
+                    && gy <= st_rc.bottom;
+                if next_hov != g.control_hovered_btn
+                    || next_grip != g.control_hovered_grip
+                    || next_status != g.control_hovered_status
+                {
                     g.control_hovered_btn = next_hov;
                     g.control_hovered_grip = next_grip;
+                    g.control_hovered_status = next_status;
                     let _ = render_control_bar_window(&mut g);
                 }
             }
@@ -1564,7 +1626,18 @@ pub unsafe extern "system" fn scroll_bar_wnd_proc(
             if let Ok(mut g) = ScrollCaptureOverlay::global().lock() {
                 g.control_hovered_btn = None;
                 g.control_hovered_grip = false;
+                g.control_hovered_status = false;
                 hide_tooltip(&mut g);
+                if g.visible {
+                    let _ = render_control_bar_window(&mut g);
+                }
+            }
+            LRESULT(0)
+        }
+        WM_CAPTURECHANGED => {
+            if let Ok(mut g) = ScrollCaptureOverlay::global().lock() {
+                g.control_dragging = false;
+                g.control_pressed_btn = None;
                 if g.visible {
                     let _ = render_control_bar_window(&mut g);
                 }
@@ -1613,15 +1686,10 @@ pub unsafe extern "system" fn scroll_bar_wnd_proc(
             LRESULT(0)
         }
         WM_KEYDOWN => {
-            let vk = wparam.0 as u16;
-            if vk == VK_ESCAPE.0 {
-                stop_scroll_capture_live();
-            } else if vk == VK_RETURN.0
-                && let Ok(mut g) = ScrollCaptureOverlay::global().lock()
-            {
-                g.finish_with_action(ScrollFinishAction::Confirm);
+            if super::handle_scroll_transient_keydown(wparam.0 as u16) {
+                return LRESULT(0);
             }
-            LRESULT(0)
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
         WM_CLOSE => {
             stop_scroll_capture_live();
@@ -1638,6 +1706,15 @@ pub unsafe extern "system" fn scroll_popover_wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
+        WM_SYSCOMMAND => {
+            let cmd = (wparam.0 & 0xFFF0) as u32;
+            if cmd == SC_KEYMENU || cmd == SC_CONTEXTHELP {
+                return LRESULT(0);
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        WM_MENUCHAR => LRESULT((MNC_CLOSE << 16) as isize),
+        WM_HELP => LRESULT(1),
         WM_MOUSEACTIVATE => LRESULT(3),
         WM_SETCURSOR => {
             let mut pt = POINT::default();
@@ -1771,7 +1848,18 @@ unsafe extern "system" fn scroll_tooltip_wnd_proc(
 ) -> LRESULT {
     let _ = RECT::default();
     let _ = GetWindowRect;
-    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+    match msg {
+        WM_SYSCOMMAND => {
+            let cmd = (wparam.0 & 0xFFF0) as u32;
+            if cmd == SC_KEYMENU || cmd == SC_CONTEXTHELP {
+                return LRESULT(0);
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        WM_MENUCHAR => LRESULT((MNC_CLOSE << 16) as isize),
+        WM_HELP => LRESULT(1),
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
 }
 
 #[cfg(test)]

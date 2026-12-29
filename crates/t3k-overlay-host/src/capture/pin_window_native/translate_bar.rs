@@ -1,10 +1,10 @@
 //! 贴图原位翻译控制条 (`pin_window_native/translate_bar.rs`)。
 //!
-//! 1:1 复刻 `Tools3000_PinTranslateBarWindow`（高 `30 DIP`、圆角 `10 DIP`）：
-//! - 分段切换「原文 / 译文 / 双语对照」；
-//! - 源语 -> 目标语微标（点击目标语弹出/切换目标语言并触发重译）；
-//! - 复制全部译文按钮 + 关闭按钮；
-//! - 自动避让备注字幕条与悬浮工具栏，全面接入 16 语种与 RTL 镜像。
+//! 1:1 复刻 `main:PinTranslateBarWindow.cpp`（高 `30 DIP`、圆角 `10 DIP`）：
+//! - 完整按钮集：`[源语 ▾] -> [目标语 ▾] | [原文] [译文] [双语] [复制] [重译] [关闭]`；
+//! - 点击「源语 ▾」或「目标语 ▾」弹出同源微晶菜单选择语种（彻底杜绝点击盲循环狂发翻译请求！）；
+//! - 独立「重译」按钮显式触发当前语言对重新翻译；
+//! - 与贴图悬停桥接走廊协同实现悬停自动隐显 + 拦截 `SC_KEYMENU`/`SC_CONTEXTHELP`/`WM_HELP`。
 
 use t3k_graphics::{
     ButtonPillState, ColorF, RectF, RectI, VectorIconId, draw_button_pill, draw_separator,
@@ -19,14 +19,17 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 const WM_APP_DEFERRED_TRANSLATE_BAR_D2D: u32 = 0x8000 + 0x252;
 
+use super::context_menu::open_pin_standalone_submenu;
 use super::{
-    CLASS_PIN_TRANSLATE_BAR, PinBatchRestoreCtx, lookup_pin_id_by_hwnd, register_hwnd_pin_id,
+    CLASS_PIN_TRANSLATE_BAR, PinBatchRestoreCtx, arm_pin_hover_bridge_timer,
+    filter_pin_window_sys_help, lookup_pin_id_by_hwnd, register_hwnd_pin_id,
     unregister_hwnd_pin_id,
 };
 use crate::capture::inplace_translate_flow::InPlaceTranslateMode;
 use crate::capture::pin_windows::{
-    PinHostInstance, copy_pin_translated_text, hide_pin_translate_bar, pin_registry,
-    query_work_area_for_rect, set_pin_translate_mode, start_pin_inplace_translate,
+    PinHostInstance, PinSubmenuKind, copy_pin_translated_text, hide_pin_translate_bar,
+    pin_registry, query_work_area_for_rect, set_pin_translate_mode,
+    start_pin_inplace_translate_with_script,
 };
 use crate::native_win::{
     compute_effective_ui_scale_for_point, draw_themed_card_with_backdrop_d2d, draw_themed_text_d2d,
@@ -39,21 +42,21 @@ use crate::theme_sync::OverlayThemeHub;
 
 const BAR_HEIGHT_DIP: f32 = 30.0;
 const BAR_RADIUS_DIP: f32 = 10.0;
-const TARGET_LANG_CYCLE: &[&str] = &[
-    "zh-CN", "en-US", "ja-JP", "ko-KR", "zh-TW", "de-DE", "fr-FR", "es-ES", "ru-RU", "ar-SA",
-];
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum TranslateBarBtnKind {
+    SourceLang,
+    ArrowStatic,
+    TargetLang,
     ModeSource,
     ModeTranslated,
     ModeBilingual,
-    TargetLang,
     CopyAll,
+    Retranslate,
     Close,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub(crate) struct TranslateBarButton {
     pub kind: TranslateBarBtnKind,
     pub rect: RectF,
@@ -63,12 +66,20 @@ pub(crate) struct TranslateBarButton {
     pub danger: bool,
 }
 
+impl TranslateBarButton {
+    #[inline]
+    pub fn is_clickable(&self) -> bool {
+        !matches!(self.kind, TranslateBarBtnKind::ArrowStatic)
+    }
+}
+
 fn short_lang_badge(raw: &str) -> String {
     let lower = raw.trim().to_ascii_lowercase();
     if lower.is_empty() || lower == "auto" {
         return "AUTO".to_string();
     }
     match lower.as_str() {
+        "zh_en" => "ZH/EN".to_string(),
         "zh-cn" | "zh" => "ZH".to_string(),
         "zh-tw" | "zh-hk" => "ZH-TW".to_string(),
         "en-us" | "en" | "en-gb" => "EN".to_string(),
@@ -83,6 +94,7 @@ fn short_lang_badge(raw: &str) -> String {
     }
 }
 
+/// 计算原位翻译控制条按钮布局（源语选择 / 箭头 / 目标语选择 | 原文 / 译文 / 双语 / 复制 / 重译 / 关闭）。
 pub(crate) fn compute_translate_bar_buttons(
     inst: &PinHostInstance,
     scale: f32,
@@ -96,14 +108,18 @@ pub(crate) fn compute_translate_bar_buttons(
     let btn_h = ((BAR_HEIGHT_DIP - 6.0) * scale).round();
     let bar_h = (BAR_HEIGHT_DIP * scale).round() as i32;
 
-    let src_badge = short_lang_badge(&inst.translate_state.source_lang);
-    let dst_badge = short_lang_badge(&inst.translate_bar.target_lang);
-    let lang_pill = if inst.translate_state.pending {
-        i18n.tr("正在翻译...", "Translating...")
-    } else if rtl {
-        format!("{dst_badge} <- {src_badge}")
+    let src_code = if !inst.translate_bar.ocr_script_mode.is_empty()
+        && !inst.translate_bar.ocr_script_mode.eq_ignore_ascii_case("auto")
+    {
+        inst.translate_bar.ocr_script_mode.as_str()
     } else {
-        format!("{src_badge} -> {dst_badge}")
+        inst.translate_state.source_lang.as_str()
+    };
+    let src_lbl = format!("{} v", short_lang_badge(src_code));
+    let dst_lbl = if inst.translate_state.pending {
+        i18n.tr("翻译中...", "Translating...")
+    } else {
+        format!("{} v", short_lang_badge(&inst.translate_bar.target_lang))
     };
 
     let measure_w = |text: &str, min_w: f32| -> f32 {
@@ -112,43 +128,64 @@ pub(crate) fn compute_translate_bar_buttons(
             .map(|c| if c.is_ascii() { 7.4 } else { 12.8 })
             .sum::<f32>()
             * scale
-            + 16.0 * scale;
+            + 14.0 * scale;
         approx.max(min_w * scale).round()
     };
 
     let mode = inst.translate_state.mode;
-    let mut specs = vec![
+    let orig_lbl = i18n.tr("原文", "Original");
+    let tr_lbl = i18n.tr("译文", "Translate");
+    let bi_lbl = i18n.tr("双语", "Bilingual");
+    let retry_lbl = i18n.tr("重译", "Retry");
+
+    let specs = vec![
         (
-            TranslateBarBtnKind::ModeSource,
-            i18n.tr("原文", "Original"),
+            TranslateBarBtnKind::SourceLang,
+            src_lbl.clone(),
             None,
-            matches!(mode, InPlaceTranslateMode::Source),
             false,
-            measure_w(&i18n.tr("原文", "Original"), 44.0),
+            false,
+            measure_w(&src_lbl, 46.0),
         ),
         (
-            TranslateBarBtnKind::ModeTranslated,
-            i18n.tr("译文", "Translate"),
+            TranslateBarBtnKind::ArrowStatic,
+            if rtl { "<-".to_string() } else { "->".to_string() },
             None,
-            matches!(mode, InPlaceTranslateMode::Translated),
             false,
-            measure_w(&i18n.tr("译文", "Translate"), 44.0),
-        ),
-        (
-            TranslateBarBtnKind::ModeBilingual,
-            i18n.tr("双语", "Bilingual"),
-            None,
-            matches!(mode, InPlaceTranslateMode::Bilingual),
             false,
-            measure_w(&i18n.tr("双语", "Bilingual"), 44.0),
+            (18.0 * scale).round(),
         ),
         (
             TranslateBarBtnKind::TargetLang,
-            lang_pill.clone(),
+            dst_lbl.clone(),
             None,
             false,
             false,
-            measure_w(&lang_pill, 68.0),
+            measure_w(&dst_lbl, 46.0),
+        ),
+        (
+            TranslateBarBtnKind::ModeSource,
+            orig_lbl.clone(),
+            None,
+            matches!(mode, InPlaceTranslateMode::Source),
+            false,
+            measure_w(&orig_lbl, 42.0),
+        ),
+        (
+            TranslateBarBtnKind::ModeTranslated,
+            tr_lbl.clone(),
+            None,
+            matches!(mode, InPlaceTranslateMode::Translated),
+            false,
+            measure_w(&tr_lbl, 42.0),
+        ),
+        (
+            TranslateBarBtnKind::ModeBilingual,
+            bi_lbl.clone(),
+            None,
+            matches!(mode, InPlaceTranslateMode::Bilingual),
+            false,
+            measure_w(&bi_lbl, 42.0),
         ),
         (
             TranslateBarBtnKind::CopyAll,
@@ -157,6 +194,14 @@ pub(crate) fn compute_translate_bar_buttons(
             false,
             false,
             (24.0 * scale).round(),
+        ),
+        (
+            TranslateBarBtnKind::Retranslate,
+            retry_lbl.clone(),
+            None,
+            false,
+            false,
+            measure_w(&retry_lbl, 42.0),
         ),
         (
             TranslateBarBtnKind::Close,
@@ -168,7 +213,6 @@ pub(crate) fn compute_translate_bar_buttons(
         ),
     ];
 
-    let _ = &mut specs;
     let mut btns = Vec::with_capacity(specs.len());
     let mut x = pad_x;
     let mut sep_x = 0.0f32;
@@ -243,21 +287,25 @@ pub(crate) fn draw_pin_translate_bar_scene_d2d(
     draw_separator(rt, sep_x, 6.0 * ui_scale, bh - 6.0 * ui_scale, 0.9, palette.is_dark);
 
     for (idx, btn) in btns.iter().enumerate() {
-        let is_hov = hov_idx == Some(idx);
-        draw_button_pill(
-            rt,
-            btn.rect,
-            7.0 * ui_scale,
-            &ButtonPillState {
-                is_hovered: is_hov,
-                is_active: btn.active,
-                is_danger: btn.danger,
-                is_confirm: false,
-                alpha: 1.0,
-            },
-            palette,
-        );
-        let fg = if btn.danger && is_hov {
+        let is_hov = btn.is_clickable() && hov_idx == Some(idx);
+        if btn.is_clickable() {
+            draw_button_pill(
+                rt,
+                btn.rect,
+                7.0 * ui_scale,
+                &ButtonPillState {
+                    is_hovered: is_hov,
+                    is_active: btn.active,
+                    is_danger: btn.danger,
+                    is_confirm: false,
+                    alpha: 1.0,
+                },
+                palette,
+            );
+        }
+        let fg = if !btn.is_clickable() {
+            palette.muted_text
+        } else if btn.danger && is_hov {
             ColorF::rgb_u8(244, 63, 94, 1.0)
         } else if btn.active {
             palette.accent
@@ -265,14 +313,7 @@ pub(crate) fn draw_pin_translate_bar_scene_d2d(
             palette.primary_text
         };
         if let Some(icon) = btn.icon {
-            render_vector_icon_d2d(
-                gfx,
-                rt,
-                icon,
-                btn.rect,
-                fg,
-                Some(1.55 * ui_scale),
-            );
+            render_vector_icon_d2d(gfx, rt, icon, btn.rect, fg, Some(1.55 * ui_scale));
         } else {
             draw_themed_text_d2d(
                 gfx,
@@ -326,7 +367,7 @@ pub fn sync_pin_translate_bar_window_ex(
         CLASS_PIN_TRANSLATE_BAR,
         "Tools3000 Pin Translate",
         Some(pin_translate_bar_wnd_proc),
-        IDC_HAND,
+        IDC_ARROW,
         rect,
         false,
         true,
@@ -371,12 +412,11 @@ pub fn sync_pin_translate_bar_window_ex(
     )
 }
 
-/// 50ms 账本重建专用的高速翻译条建窗与异步 D2D 渲染（零 D2D/DWrite/GDI 阻塞）。
+/// 50ms 账本重建专用的高速翻译条建窗与异步 D2D 渲染。
 pub fn sync_pin_translate_bar_window_fast(inst: &mut PinHostInstance) -> Result<(), String> {
     sync_pin_translate_bar_window_fast_with_work(inst, None)
 }
 
-/// 支持批量重建复用显示器工作区的翻译条高速建窗入口。
 pub(crate) fn sync_pin_translate_bar_window_fast_with_work(
     inst: &mut PinHostInstance,
     work_override: Option<RectI>,
@@ -388,7 +428,7 @@ pub(crate) fn sync_pin_translate_bar_window_fast_with_work(
         );
         return Ok(());
     }
-    let bar_w = 280;
+    let bar_w = 340;
     let bar_h = 30;
     let rect = compute_translate_bar_placement(inst, bar_w, bar_h, work_override);
     inst.translate_bar.rect = rect;
@@ -398,7 +438,7 @@ pub(crate) fn sync_pin_translate_bar_window_fast_with_work(
         CLASS_PIN_TRANSLATE_BAR,
         "Tools3000 Pin Translate",
         Some(pin_translate_bar_wnd_proc),
-        IDC_HAND,
+        IDC_ARROW,
         rect,
         false,
         true,
@@ -418,7 +458,6 @@ pub(crate) fn sync_pin_translate_bar_window_fast_with_work(
     Ok(())
 }
 
-/// 批量账本恢复专用：零类查锁 + 批量 HWND 注册的翻译条高速建窗入口。
 pub(crate) fn sync_pin_translate_bar_window_fast_batch_ctx(
     inst: &mut PinHostInstance,
     work_override: Option<RectI>,
@@ -431,7 +470,7 @@ pub(crate) fn sync_pin_translate_bar_window_fast_batch_ctx(
         );
         return Ok(());
     }
-    let bar_w = 280;
+    let bar_w = 340;
     let bar_h = 30;
     let rect = compute_translate_bar_placement(inst, bar_w, bar_h, work_override);
     inst.translate_bar.rect = rect;
@@ -471,6 +510,9 @@ unsafe extern "system" fn pin_translate_bar_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    if let Some(res) = filter_pin_window_sys_help(msg, wparam) {
+        return res;
+    }
     match msg {
         WM_APP_DEFERRED_TRANSLATE_BAR_D2D => {
             if let Some(pin_id) = lookup_pin_id_by_hwnd(hwnd) {
@@ -494,12 +536,13 @@ unsafe extern "system" fn pin_translate_bar_wnd_proc(
                     let ui_scale =
                         compute_effective_ui_scale_for_point((pt.x, pt.y)).clamp(1.0, 2.5);
                     let rtl = OverlayI18n::global().is_rtl();
-                    if let Ok(reg) = pin_registry().lock()
+                    if let Ok(reg) = pin_registry().try_lock()
                         && let Some(inst) = reg.instances.get(&pin_id)
                     {
                         let (btns, _, _, _) = compute_translate_bar_buttons(inst, ui_scale, rtl);
                         over_btn = btns.iter().any(|b| {
-                            x >= b.rect.left
+                            b.is_clickable()
+                                && x >= b.rect.left
                                 && x <= b.rect.right
                                 && y >= b.rect.top
                                 && y <= b.rect.bottom
@@ -533,9 +576,11 @@ unsafe extern "system" fn pin_translate_bar_wnd_proc(
 
                 let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
                 if let Some(inst) = reg.instances.get_mut(&pin_id) {
+                    inst.translate_bar.hover_outside_since_ms = 0;
                     let (btns, _, _, _) = compute_translate_bar_buttons(inst, ui_scale, rtl);
                     let hit = btns.iter().position(|b| {
-                        x >= b.rect.left
+                        b.is_clickable()
+                            && x >= b.rect.left
                             && x <= b.rect.right
                             && y >= b.rect.top
                             && y <= b.rect.bottom
@@ -544,6 +589,7 @@ unsafe extern "system" fn pin_translate_bar_wnd_proc(
                         inst.translate_bar.hovered_button = hit;
                         let _ = sync_pin_translate_bar_window(inst);
                     }
+                    arm_pin_hover_bridge_timer(inst.hwnd_raw);
                 }
             }
             LRESULT(0)
@@ -551,11 +597,12 @@ unsafe extern "system" fn pin_translate_bar_wnd_proc(
         WM_MOUSELEAVE => {
             if let Some(pin_id) = lookup_pin_id_by_hwnd(hwnd) {
                 let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
-                if let Some(inst) = reg.instances.get_mut(&pin_id)
-                    && inst.translate_bar.hovered_button.is_some()
-                {
-                    inst.translate_bar.hovered_button = None;
-                    let _ = sync_pin_translate_bar_window(inst);
+                if let Some(inst) = reg.instances.get_mut(&pin_id) {
+                    if inst.translate_bar.hovered_button.is_some() {
+                        inst.translate_bar.hovered_button = None;
+                        let _ = sync_pin_translate_bar_window(inst);
+                    }
+                    arm_pin_hover_bridge_timer(inst.hwnd_raw);
                 }
             }
             LRESULT(0)
@@ -569,23 +616,43 @@ unsafe extern "system" fn pin_translate_bar_wnd_proc(
                 let ui_scale = compute_effective_ui_scale_for_point((pt.x, pt.y)).clamp(1.0, 2.5);
                 let rtl = OverlayI18n::global().is_rtl();
 
-                let hit_kind = {
+                let hit_info = {
                     let reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
                     reg.instances.get(&pin_id).and_then(|inst| {
                         let (btns, _, _, _) = compute_translate_bar_buttons(inst, ui_scale, rtl);
                         btns.into_iter()
                             .find(|b| {
-                                x >= b.rect.left
+                                b.is_clickable()
+                                    && x >= b.rect.left
                                     && x <= b.rect.right
                                     && y >= b.rect.top
                                     && y <= b.rect.bottom
                             })
-                            .map(|b| (b.kind, inst.translate_bar.target_lang.clone()))
+                            .map(|b| {
+                                let ax = inst.translate_bar.rect.left
+                                    + b.rect.left.round() as i32;
+                                let ay = inst.translate_bar.rect.bottom + 4;
+                                (b.kind, ax, ay)
+                            })
                     })
                 };
 
-                if let Some((kind, cur_lang)) = hit_kind {
+                if let Some((kind, ax, ay)) = hit_info {
                     match kind {
+                        TranslateBarBtnKind::SourceLang => {
+                            // 弹出源语识别语言菜单，严禁点击盲循环狂发翻译请求
+                            open_pin_standalone_submenu(pin_id, PinSubmenuKind::OcrScript, ax, ay);
+                        }
+                        TranslateBarBtnKind::TargetLang => {
+                            // 弹出目标语选择菜单，严禁点击盲循环狂发翻译请求
+                            open_pin_standalone_submenu(
+                                pin_id,
+                                PinSubmenuKind::TranslateTarget,
+                                ax,
+                                ay,
+                            );
+                        }
+                        TranslateBarBtnKind::ArrowStatic => {}
                         TranslateBarBtnKind::ModeSource => {
                             set_pin_translate_mode(pin_id, InPlaceTranslateMode::Source);
                         }
@@ -595,17 +662,11 @@ unsafe extern "system" fn pin_translate_bar_wnd_proc(
                         TranslateBarBtnKind::ModeBilingual => {
                             set_pin_translate_mode(pin_id, InPlaceTranslateMode::Bilingual);
                         }
-                        TranslateBarBtnKind::TargetLang => {
-                            let cur_idx = TARGET_LANG_CYCLE
-                                .iter()
-                                .position(|l| l.eq_ignore_ascii_case(&cur_lang))
-                                .unwrap_or(0);
-                            let next_lang =
-                                TARGET_LANG_CYCLE[(cur_idx + 1) % TARGET_LANG_CYCLE.len()];
-                            start_pin_inplace_translate(pin_id, Some(next_lang.to_string()));
-                        }
                         TranslateBarBtnKind::CopyAll => {
                             let _ = copy_pin_translated_text(pin_id);
+                        }
+                        TranslateBarBtnKind::Retranslate => {
+                            start_pin_inplace_translate_with_script(pin_id, None, None);
                         }
                         TranslateBarBtnKind::Close => {
                             hide_pin_translate_bar(pin_id);
@@ -626,5 +687,39 @@ unsafe extern "system" fn pin_translate_bar_wnd_proc(
             LRESULT(0)
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::capture::pin_windows::build_pin_host_instance;
+    use t3k_graphics::{ImageBuf, PixelFormat};
+
+    #[test]
+    fn translate_bar_exposes_source_target_menus_and_retranslate_button() {
+        let img = ImageBuf::new_zeroed(64, 64, PixelFormat::Bgra8Straight).unwrap();
+        let inst = build_pin_host_instance(
+            15,
+            RectI::from_xywh(100, 100, 320, 200),
+            96,
+            1.0,
+            1.0,
+            false,
+            false,
+            false,
+            String::new(),
+            String::new(),
+            String::new(),
+            img,
+            OverlayThemeHub::global().current_floating_style(),
+        );
+        let (btns, _, total_w, bar_h) = compute_translate_bar_buttons(&inst, 1.0, false);
+        assert!(total_w > 220 && bar_h >= 30);
+        assert!(btns.iter().any(|b| b.kind == TranslateBarBtnKind::SourceLang));
+        assert!(btns.iter().any(|b| b.kind == TranslateBarBtnKind::TargetLang));
+        assert!(btns.iter().any(|b| b.kind == TranslateBarBtnKind::Retranslate));
+        assert!(btns.iter().any(|b| b.kind == TranslateBarBtnKind::CopyAll));
+        assert!(btns.iter().any(|b| b.kind == TranslateBarBtnKind::Close));
     }
 }

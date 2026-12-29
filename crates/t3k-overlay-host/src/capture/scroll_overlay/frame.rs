@@ -11,14 +11,14 @@ use std::ffi::c_void;
 use t3k_graphics::{ColorF, FloatingOverlayStyle, RectF, RectI, ThemePalette};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Direct2D::ID2D1RenderTarget;
-use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, IDC_ARROW, KillTimer, SetTimer, WM_CLOSE, WM_DESTROY, WM_KEYDOWN, WM_TIMER,
+    DefWindowProcW, IDC_ARROW, KillTimer, MNC_CLOSE, SC_CONTEXTHELP, SC_KEYMENU, SetTimer,
+    WM_CLOSE, WM_DESTROY, WM_HELP, WM_KEYDOWN, WM_MENUCHAR, WM_SYSCOMMAND, WM_TIMER,
 };
 
 use crate::native_win::{
     apply_display_affinity, color_to_d2d, draw_themed_card_d2d, draw_themed_text_d2d,
-    ensure_layered_popup_window, now_epoch_ms, present_layered_d2d_window, query_primary_work_area,
+    ensure_layered_popup_window, now_epoch_ms, present_layered_d2d_window,
 };
 use crate::render::d2d::{SharedGraphics, TextAlign, TextParaAlign, TextWeight, rect_f, rounded_rect};
 
@@ -221,7 +221,7 @@ pub fn render_status_banner(ov: &mut ScrollCaptureOverlay, now_ms: u64) -> Resul
         return Ok(());
     }
     let s = ov.dpi_scale.max(1.0);
-    let work = query_primary_work_area();
+    let work = super::auto_scroll::query_work_area_for_rect(ov.capture_frame_rect);
     let bw = ((ov.banner_text.chars().count() as f32) * 11.0 * s + 36.0 * s)
         .clamp(180.0 * s, 420.0 * s)
         .round() as i32;
@@ -341,6 +341,15 @@ pub unsafe extern "system" fn scroll_frame_wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
+        WM_SYSCOMMAND => {
+            let cmd = (wparam.0 & 0xFFF0) as u32;
+            if cmd == SC_KEYMENU || cmd == SC_CONTEXTHELP {
+                return LRESULT(0);
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        WM_MENUCHAR => LRESULT((MNC_CLOSE << 16) as isize),
+        WM_HELP => LRESULT(1),
         WM_TIMER if wparam.0 == TIMER_SCROLL_POLL_ID => {
             if let Ok(mut g) = ScrollCaptureOverlay::global().try_lock()
                 && g.visible
@@ -349,9 +358,11 @@ pub unsafe extern "system" fn scroll_frame_wnd_proc(
             }
             LRESULT(0)
         }
-        WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 => {
-            stop_scroll_capture_live();
-            LRESULT(0)
+        WM_KEYDOWN => {
+            if super::handle_scroll_transient_keydown(wparam.0 as u16) {
+                return LRESULT(0);
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
         WM_CLOSE => {
             stop_scroll_capture_live();
@@ -373,8 +384,17 @@ unsafe extern "system" fn scroll_banner_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    if msg == WM_CLOSE {
-        return LRESULT(0);
+    match msg {
+        WM_SYSCOMMAND => {
+            let cmd = (wparam.0 & 0xFFF0) as u32;
+            if cmd == SC_KEYMENU || cmd == SC_CONTEXTHELP {
+                return LRESULT(0);
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        WM_MENUCHAR => LRESULT((MNC_CLOSE << 16) as isize),
+        WM_HELP => LRESULT(1),
+        WM_CLOSE => LRESULT(0),
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
     }
-    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
