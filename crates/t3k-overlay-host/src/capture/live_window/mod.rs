@@ -1,7 +1,9 @@
 //! P3 实时 Win32 原生多屏取景覆盖层与 HUD 协调总控 (`capture/live_window/mod.rs`)。
 
+pub mod binding_popup;
 pub mod collage_capture;
 pub mod cursor_policy;
+pub mod drag_sprite;
 pub mod hover_menu;
 pub mod hud_renderer;
 pub mod hud_size;
@@ -49,7 +51,7 @@ use std::sync::atomic::{AtomicBool, AtomicI8, AtomicIsize, AtomicU32, AtomicU64,
 
 use serde_json::json;
 use t3k_capture_grab::history::CaptureRegionHistory;
-use t3k_capture_grab::{CaptureViewportDirtyPlan, OverlayLifecycleState, OverlayModeKind};
+use t3k_capture_grab::{OverlayLifecycleState, OverlayModeKind};
 use t3k_capture_markup::{ActiveCapturePopup, MarkupTool};
 use t3k_capture_record::RecordState;
 use t3k_graphics::first_run_guide::{
@@ -124,7 +126,7 @@ use self::toolbar_layout::{
 };
 #[allow(unused_imports)]
 use self::toolbar_layout::draw_dual_toolbar_ex_d2d as _;
-use self::toolbar_render::draw_dual_toolbar_full_d2d;
+use self::toolbar_render::{clear_toolbar_render_cache, draw_dual_toolbar_full_ex_d2d};
 use self::wndproc::{
     apply_modeless_window_region, capture_overlay_wnd_proc, plan_modeless_window_region,
 };
@@ -136,13 +138,16 @@ pub const WM_ACCESSIBILITY_INVOKE_TOOLBAR: u32 = 0x804A;
 pub(super) const WM_APP_TRANSLATE_READY: u32 = 0x8000 + 88;
 pub(super) const MOUSE_KEY_LBUTTON: usize = 0x0001;
 
-/// 16ms 按需渲染定时器（驱动 Toast 到期恢复、层级徽章 300ms 淡出、弹簧动效与 480ms 文本光标闪烁，空闲归零功耗，[1.3]）。
+/// 16ms 常规动画定时器（Toast/徽章/弹簧/文本光标闪烁，空闲归零功耗，[1.3]）。
 pub const RENDER_TIMER_ID: usize = 0x7301;
 const RENDER_TIMER_INTERVAL_MS: u32 = 16;
 /// 失焦自愈 20ms × 4 补偿定时器（[2.12]）。
 pub(super) const FOCUS_RECLAIM_TIMER_ID: usize = 0x7302;
 pub(super) const FOCUS_RECLAIM_INTERVAL_MS: u32 = 20;
 pub(super) const FOCUS_RECLAIM_MAX_ATTEMPTS: u32 = 4;
+/// QPC 自适应步调尾帧定时器（1~9ms 精准补绘停手尾帧，与 16ms 常规动画定时器物理隔离）。
+pub(super) const PACING_TAIL_TIMER_ID: usize = 0x7303;
+pub(super) static PACING_TAIL_TIMER_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 pub(super) static CAPTURE_HWND: AtomicIsize = AtomicIsize::new(0);
 /// Lock-free 覆盖层活跃镜像：用于 WndProc 同线程重入（如 Win32 `ImmSetCompositionWindow` / `SetWindowRgn` 同步派发消息）时避免 `Mutex::lock()` 自死锁。
@@ -350,126 +355,42 @@ thread_local! {
     pub(super) static INTERACTION_STATE: RefCell<CaptureInteractionState> = RefCell::new(CaptureInteractionState::default());
     pub(super) static TOOLBAR_INVOKE_IN_FLIGHT: Cell<bool> = const { Cell::new(false) };
     pub(super) static LAST_SPRING_TICK_MS: Cell<u64> = const { Cell::new(0) };
-    pub(super) static LAST_PRESENT_MS: Cell<u64> = const { Cell::new(0) };
     pub(super) static DCOMP_PRESENTED_ONCE: Cell<bool> = const { Cell::new(false) };
+    pub(super) static LAYERED_PRESENTED_ONCE: Cell<bool> = const { Cell::new(false) };
     pub(super) static CAPTURE_FLIP_DIRTY_TRACKER: RefCell<FlipModelDirtyTracker> = const { RefCell::new(FlipModelDirtyTracker::new()) };
-    pub(super) static PENDING_DIRTY_RECT: RefCell<Option<RectI>> = const { RefCell::new(None) };
-    pub(super) static PENDING_FORCE_FULL_DIRTY: Cell<bool> = const { Cell::new(false) };
 }
 
-/// 纯策略：判定截屏/录屏/非模态覆盖层 DComp 交换链是否需要逐像素透明合成 (`DXGI_ALPHA_MODE_PREMULTIPLIED`)。
-/// - 常规冻屏截图返回 `false`（启用 **`DXGI_ALPHA_MODE_IGNORE`**，解锁 DWM 不透明直通/MPO）；
-/// - 录屏 `LivePassthrough` 与非模态贴图/独立重标注返回 `true`（需要穿透看到实时桌面）。
-#[inline]
-pub const fn resolve_capture_transparent_per_pixel(is_recording: bool, is_modeless: bool) -> bool {
-    is_recording || is_modeless
-}
+pub use self::drag_sprite::{
+    build_capture_viewport_dirty_plan, compute_inline_text_dirty_rect,
+    resolve_capture_transparent_per_pixel,
+};
+pub(crate) use self::drag_sprite::{PENDING_DIRTY_RECT, PENDING_FORCE_FULL_DIRTY};
+use self::drag_sprite::rect_f_intersects_padded;
 
-#[inline]
-fn rect_f_intersects_padded(a: RectF, b: RectF, pad: f32) -> bool {
-    a.is_valid()
-        && b.is_valid()
-        && a.left - pad < b.right
-        && a.right + pad > b.left
-        && a.top - pad < b.bottom
-        && a.bottom + pad > b.top
-}
-
-/// 纯函数：合并两次内联文本编辑前后的屏幕外接框，输出带描边/阴影/光标余量的紧凑局部脏矩形（#110）。
-pub fn compute_inline_text_dirty_rect(
-    prev_box: Option<RectI>,
-    curr_box: Option<RectI>,
-    dpi_scale: f32,
-    bounds: RectI,
-) -> Option<RectI> {
-    let merged = match (prev_box, curr_box) {
-        (Some(a), Some(b)) if a.is_valid() && b.is_valid() => RectI::new(
-            a.left.min(b.left),
-            a.top.min(b.top),
-            a.right.max(b.right),
-            a.bottom.max(b.bottom),
-        ),
-        (Some(a), _) if a.is_valid() => a,
-        (_, Some(b)) if b.is_valid() => b,
-        _ => return None,
-    };
-    let pad = (28.0 * dpi_scale.clamp(1.0, 4.0)).ceil() as i32;
-    let l = (merged.left - pad).max(bounds.left);
-    let t = (merged.top - pad).max(bounds.top);
-    let r = (merged.right + pad).min(bounds.right);
-    let b = (merged.bottom + pad).min(bounds.bottom);
-    (r > l && b > t).then_some(RectI::new(l, t, r, b))
-}
-
-/// 纯函数：将屏幕局部脏矩形映射为 `DCompPresenter` 所需的客户端局部 `CaptureViewportDirtyPlan`（#110）。
-/// 告别无脑 `full_viewport: true`：当传入有效子矩形且覆盖面积小于整屏 65% 时走真实局部 `Present1` 脏区。
-pub fn build_capture_viewport_dirty_plan(
-    bounds: RectI,
-    dirty_screen_rect: Option<RectI>,
-) -> CaptureViewportDirtyPlan {
-    let present_bounds = apply_focus_assist_avoidance_rect(bounds);
-    let w = present_bounds.width().max(1);
-    let h = present_bounds.height().max(1);
-    let full_local = RectI::new(0, 0, w, h);
-
-    if let Some(sr) = dirty_screen_rect
-        && sr.is_valid()
-    {
-        let l = (sr.left - present_bounds.left).clamp(0, w);
-        let t = (sr.top - present_bounds.top).clamp(0, h);
-        let r = (sr.right - present_bounds.left).clamp(0, w);
-        let b = (sr.bottom - present_bounds.top).clamp(0, h);
-        if r > l && b > t {
-            let local_dirty = RectI::new(l, t, r, b);
-            let dirty_area = (local_dirty.width() as i64) * (local_dirty.height() as i64);
-            let total_area = (w as i64) * (h as i64);
-            if dirty_area * 100 < total_area * 65 {
-                return CaptureViewportDirtyPlan {
-                    dirty: true,
-                    full_viewport: false,
-                    present_dirty_rects: vec![local_dirty],
-                };
+/// 合并并登记一次按需重绘（1:1 QPC 刷新率自适应步调 + 活跃拖拽零饿死直绘）。
+pub(super) fn request_capture_redraw(hwnd: HWND, dirty_screen_rect: Option<RectI>) {
+    drag_sprite::record_pending_capture_dirty(dirty_screen_rect);
+    NEEDS_RENDER.store(true, Ordering::Release);
+    let cursor_pt = CaptureOverlayMultiMonitor::global()
+        .try_lock()
+        .ok()
+        .map(|g| g.cursor_pos);
+    match drag_sprite::decide_capture_frame_pacing(hwnd, cursor_pt, false) {
+        None => {
+            if PACING_TAIL_TIMER_ACTIVE.swap(false, Ordering::AcqRel) && !hwnd.0.is_null() {
+                unsafe {
+                    let _ = KillTimer(Some(hwnd), PACING_TAIL_TIMER_ID);
+                }
+            }
+            flush_pending_capture_render();
+        }
+        Some(delay_ms) => {
+            if !PACING_TAIL_TIMER_ACTIVE.swap(true, Ordering::AcqRel) && !hwnd.0.is_null() {
+                unsafe {
+                    let _ = SetTimer(Some(hwnd), PACING_TAIL_TIMER_ID, delay_ms.max(1), None);
+                }
             }
         }
-    }
-
-    CaptureViewportDirtyPlan {
-        dirty: true,
-        full_viewport: true,
-        present_dirty_rects: vec![full_local],
-    }
-}
-
-/// 合并并登记一次按需重绘（#110 `m_needsRender` + 16ms 帧步调）：
-/// - 若距离上次呈现已达 `16ms`，立即冲刷零延迟响应；
-/// - 若处于 16ms 帧预算内，合批合并脏区并武装 `RENDER_TIMER_ID`，在下一节拍单帧提交杜绝掉帧积压。
-pub(super) fn request_capture_redraw(hwnd: HWND, dirty_screen_rect: Option<RectI>) {
-    match dirty_screen_rect {
-        Some(r) if r.is_valid() => {
-            PENDING_DIRTY_RECT.with(|cell| {
-                let mut slot = cell.borrow_mut();
-                *slot = Some(match *slot {
-                    Some(prev) => RectI::new(
-                        prev.left.min(r.left),
-                        prev.top.min(r.top),
-                        prev.right.max(r.right),
-                        prev.bottom.max(r.bottom),
-                    ),
-                    None => r,
-                });
-            });
-        }
-        _ => {
-            PENDING_FORCE_FULL_DIRTY.with(|c| c.set(true));
-        }
-    }
-    NEEDS_RENDER.store(true, Ordering::Release);
-    let now = now_epoch_ms();
-    let elapsed = now.saturating_sub(LAST_PRESENT_MS.with(|c| c.get()));
-    if elapsed >= RENDER_TIMER_INTERVAL_MS as u64 {
-        flush_pending_capture_render();
-    } else {
-        sync_render_timer(hwnd);
     }
 }
 
@@ -478,9 +399,7 @@ pub(super) fn flush_pending_capture_render() {
     if !NEEDS_RENDER.swap(false, Ordering::AcqRel) {
         return;
     }
-    let force_full = PENDING_FORCE_FULL_DIRTY.with(|c| c.replace(false));
-    let dirty_opt = PENDING_DIRTY_RECT.with(|c| c.borrow_mut().take());
-    let effective = if force_full { None } else { dirty_opt };
+    let effective = drag_sprite::take_pending_capture_dirty();
     render_capture_overlay_frame_with_dirty(effective);
 }
 
@@ -1027,12 +946,15 @@ pub fn close_capture_overlay_with_reason(reason: &str) {
     }
     MODELESS_PIN_ID.store(0, Ordering::Release);
     RENDER_TIMER_ACTIVE.store(false, Ordering::Release);
+    PACING_TAIL_TIMER_ACTIVE.store(false, Ordering::Release);
     NEEDS_RENDER.store(false, Ordering::Release);
     FOCUS_RECLAIM_ATTEMPTS.store(0, Ordering::Release);
     DCOMP_PRESENTED_ONCE.with(|c| c.set(false));
+    LAYERED_PRESENTED_ONCE.with(|c| c.set(false));
     CAPTURE_FLIP_DIRTY_TRACKER.with(|t| t.borrow_mut().reset());
-    PENDING_FORCE_FULL_DIRTY.with(|c| c.set(false));
-    PENDING_DIRTY_RECT.with(|c| *c.borrow_mut() = None);
+    binding_popup::close_binding_popup();
+    drag_sprite::reset_capture_drag_perf_state();
+    clear_toolbar_render_cache();
 
     if try_claim_capture_closed_notify() && OverlayIpcClient::global().has_pipe_session() {
         let _ = OverlayIpcClient::global().notify_host(
@@ -1062,6 +984,7 @@ pub fn close_capture_overlay_with_reason(reason: &str) {
         unsafe {
             let _ = KillTimer(Some(h), HOVER_MENU_TIMER_ID);
             let _ = KillTimer(Some(h), RENDER_TIMER_ID);
+            let _ = KillTimer(Some(h), PACING_TAIL_TIMER_ID);
             let _ = KillTimer(Some(h), FOCUS_RECLAIM_TIMER_ID);
             let _ = SetWindowRgn(h, None, false);
         }
@@ -1126,6 +1049,9 @@ pub fn switch_capture_to_recording_live() -> Result<(), String> {
 
 /// 进程退场清理全部实时原生句柄。
 pub fn destroy_live_capture_windows() {
+    binding_popup::close_binding_popup();
+    drag_sprite::reset_capture_drag_perf_state();
+    clear_toolbar_render_cache();
     clear_loupe_render_cache();
     clear_transient_hud_cache();
     clear_roi_bitmap_cache();
@@ -1238,9 +1164,10 @@ pub(super) fn render_capture_overlay_frame() {
 }
 
 pub(super) fn render_capture_overlay_frame_with_dirty(dirty_screen_rect: Option<RectI>) {
+    // 严格在渲染开始前记录 QPC 帧时间戳，杜绝将单帧 GPU/D2D 渲染耗时串行叠加进下一帧冷却期！
+    drag_sprite::mark_capture_frame_start();
     NEEDS_RENDER.store(false, Ordering::Release);
-    PENDING_FORCE_FULL_DIRTY.with(|c| c.set(false));
-    PENDING_DIRTY_RECT.with(|c| *c.borrow_mut() = None);
+    drag_sprite::clear_pending_capture_dirty();
     let cap_raw = CAPTURE_HWND.load(Ordering::Acquire);
     if cap_raw == 0 {
         return;
@@ -1566,6 +1493,11 @@ pub(super) fn render_capture_overlay_frame_with_dirty(dirty_screen_rect: Option<
         resizing_sel,
         suppress_tooltip_for_drag,
         is_marking_or_manip,
+        is_drawing_markup,
+        is_dragging_toolbar,
+        drag_origin_pt,
+        dragging_elem_id,
+        dragging_elem_handle,
         corner_hovered,
         corner_dragging,
         alt_drag_snap,
@@ -1586,10 +1518,24 @@ pub(super) fn render_capture_overlay_frame_with_dirty(dirty_screen_rect: Option<
             resizing,
             drag_busy,
             manip,
+            st.drawing_markup,
+            st.dragging_toolbar,
+            st.drag_origin,
+            st.dragging_element_id,
+            st.dragging_element_handle,
             st.hovered_corner_radius,
             st.dragging_corner_radius.is_some(),
             st.alt_inline_drag.active.then(|| st.alt_inline_drag.clone()),
         )
+    });
+    if dragging_elem_id.is_none() {
+        drag_sprite::clear_element_drag_sprite_cache();
+    }
+    let dragged_elem_bounds_screen = dragging_elem_id.and_then(|eid| {
+        elements
+            .iter()
+            .find(|e| e.id == eid)
+            .and_then(|e| drag_sprite::compute_element_screen_bounds(e, physical_dpi_scale))
     });
     let ctrl_held = is_vk_down(VK_CONTROL.0);
     let prefer_zh = matches!(
@@ -1615,7 +1561,13 @@ pub(super) fn render_capture_overlay_frame_with_dirty(dirty_screen_rect: Option<
         (p, clip)
     };
     let active_clip_local_f = partial_clip_local
-        .filter(|_| is_dcomp_active && DCOMP_PRESENTED_ONCE.with(|c| c.get()))
+        .filter(|_| {
+            if is_dcomp_active {
+                DCOMP_PRESENTED_ONCE.with(|c| c.get())
+            } else {
+                LAYERED_PRESENTED_ONCE.with(|c| c.get())
+            }
+        })
         .map(|r| r.to_rect_f());
     let active_clip_screen_f = active_clip_local_f.map(|r| {
         RectF::new(
@@ -1661,6 +1613,47 @@ pub(super) fn render_capture_overlay_frame_with_dirty(dirty_screen_rect: Option<
             return;
         }
 
+        // 1. GPU 元素平移精灵快路径：整体平移箭头/几何/文字/序号时剥离被拖图元单独贴精灵，0 重复几何测算
+        let sel_local_for_sprite = sel.map(|s| {
+            RectF::new(
+                (s.left - bounds.left) as f32,
+                (s.top - bounds.top) as f32,
+                (s.right - bounds.left) as f32,
+                (s.bottom - bounds.top) as f32,
+            )
+        });
+        let drag_sprite_hit = dragging_elem_id.and_then(|eid| {
+            let sl = sel_local_for_sprite?;
+            let elem = elements.iter().find(|e| e.id == eid)?;
+            if !drag_sprite::can_use_drag_sprite_fast_path(
+                dragging_elem_id,
+                dragging_elem_handle,
+                inline_edit.as_ref().map(|ie| ie.element_id),
+                beauty_shell.enabled,
+                modeless,
+                elem,
+            ) {
+                return None;
+            }
+            drag_sprite::try_acquire_drag_sprite_for_render(
+                gfx,
+                rt,
+                elem,
+                bounds,
+                sl,
+                corner_radius,
+                physical_dpi_scale,
+                frozen.as_deref(),
+            )
+            .map(|(bmp, dest)| (eid, bmp, dest))
+        });
+        let filtered_elements_buf: Vec<_>;
+        let scene_elements: &[_] = if let Some((eid, _, _)) = &drag_sprite_hit {
+            filtered_elements_buf = elements.iter().filter(|e| e.id != *eid).cloned().collect();
+            &filtered_elements_buf
+        } else {
+            &elements
+        };
         let scene_in = CaptureSceneRenderInput {
             bounds,
             sel,
@@ -1672,8 +1665,8 @@ pub(super) fn render_capture_overlay_frame_with_dirty(dirty_screen_rect: Option<
             watermark_config: &wm_config,
             watermark_context: &wm_ctx,
             frozen: frozen.as_deref(),
-            elements: &elements,
-            selected_element_id: selected_id,
+            elements: scene_elements,
+            selected_element_id: if drag_sprite_hit.is_some() { None } else { selected_id },
             inline_text_edit: inline_edit.as_ref(),
             translate_session: translate_session.as_ref(),
             text_replace_session: text_replace_session.as_ref(),
@@ -1752,6 +1745,9 @@ pub(super) fn render_capture_overlay_frame_with_dirty(dirty_screen_rect: Option<
             },
             &palette,
         );
+        if let Some((_, ref sprite_bmp, dest_local)) = drag_sprite_hit {
+            drag_sprite::draw_element_drag_sprite_d2d(rt, sprite_bmp, dest_local);
+        }
 
         let clip_hits = |rc: RectF, pad: f32| -> bool {
             match active_clip_screen_f {
@@ -1808,22 +1804,25 @@ pub(super) fn render_capture_overlay_frame_with_dirty(dirty_screen_rect: Option<
         if draw_toolbar && toolbar_hits_clip {
             let pressed_cmd =
                 INTERACTION_STATE.with(|s| s.borrow().pressed_toolbar_cmd.map(|(c, _, _)| c));
-            let toolbar_alpha = if is_adjusting_sel || is_marking_or_manip {
-                0.18
-            } else {
-                1.0
-            };
-            let sel_local = sel
-                .map(|s| {
-                    RectF::new(
-                        (s.left - bounds.left) as f32,
-                        (s.top - bounds.top) as f32,
-                        (s.right - bounds.left) as f32,
-                        (s.bottom - bounds.top) as f32,
-                    )
-                })
-                .unwrap_or_default();
-            draw_dual_toolbar_full_d2d(
+            // 1:1 对齐 `main:CaptureRendererToolbar.cpp:64-85`：仅当拖拽/绘制真实碰撞工具栏矩形时淡出，
+            // 彻底根治选区中央拖箭头无条件 0.18 触发全屏 `CreateLayer`！
+            let ghost_fade = drag_sprite::should_ghost_fade_toolbar(
+                &drag_sprite::ToolbarFadeCollisionInput {
+                    is_active_interaction: is_adjusting_sel || is_marking_or_manip,
+                    is_drawing_markup,
+                    drag_origin_screen: drag_origin_pt,
+                    cursor_screen: cursor_pos,
+                    dragged_element_bounds_screen: dragged_elem_bounds_screen,
+                    primary_toolbar_rect: toolbar_layout.primary_rect,
+                    secondary_toolbar_rect: toolbar_layout.secondary_rect,
+                    side_bar_rect: toolbar_layout.side_bar_rect,
+                    ui_scale: toolbar_layout.ui_scale,
+                },
+            );
+            let _ = drag_sprite::track_toolbar_ghost_fade_transition(ghost_fade);
+            let toolbar_alpha = if ghost_fade { 0.18 } else { 1.0 };
+            let sel_local = sel_local_for_sprite.unwrap_or_default();
+            draw_dual_toolbar_full_ex_d2d(
                 gfx,
                 rt,
                 origin_offset,
@@ -1842,6 +1841,7 @@ pub(super) fn render_capture_overlay_frame_with_dirty(dirty_screen_rect: Option<
                 toolbar_alpha,
                 sel_local,
                 alt_drag_snap.as_ref(),
+                is_dragging_toolbar,
             );
         }
 
@@ -2006,19 +2006,35 @@ pub(super) fn render_capture_overlay_frame_with_dirty(dirty_screen_rect: Option<
                 }
             }
             UnifiedSurfacePresenter::Layered(layered) => {
+                let layered_dirty =
+                    partial_clip_local.filter(|_| LAYERED_PRESENTED_ONCE.with(|c| c.get()));
                 let _ = with_overlay_gfx(|gfx| {
                     if let Err(err) =
-                        layered.present_rect(gfx, present_bounds, 255, None, None, |rt, _| {
+                        layered.present_rect(gfx, present_bounds, 255, layered_dirty, None, |rt, _| {
+                            if let Some(clip_rc) = layered_dirty {
+                                unsafe {
+                                    rt.PushAxisAlignedClip(
+                                        &crate::native_win::rect_f_to_d2d(clip_rc.to_rect_f()),
+                                        windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_ALIASED,
+                                    );
+                                }
+                            }
                             draw_all(gfx, rt);
+                            if layered_dirty.is_some() {
+                                unsafe {
+                                    rt.PopAxisAlignedClip();
+                                }
+                            }
                         })
                     {
                         t3k_logging::t3k_warn!("CaptureOverlay LayeredPresenter failed: {err}");
+                    } else {
+                        LAYERED_PRESENTED_ONCE.with(|c| c.set(true));
                     }
                 });
             }
         }
     });
-    LAST_PRESENT_MS.with(|c| c.set(now_epoch_ms()));
 
     let mut effective_hwnd = HWND(cap_raw as *mut _);
     if need_recreate_layered

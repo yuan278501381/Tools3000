@@ -31,8 +31,12 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::capture::capture_overlay::CaptureOverlayMultiMonitor;
+use crate::capture::live_window::binding_popup::{
+    WM_APP_OPEN_BINDING_POPUP, flush_scheduled_binding_popup_open, is_binding_popup_open,
+};
 use crate::capture::live_window::collage_capture;
 use crate::capture::live_window::cursor_policy::apply_capture_cursor;
+use crate::capture::live_window::drag_sprite;
 use crate::capture::live_window::hover_menu::{HOVER_MENU_TIMER_ID, HoverMenuDecision};
 use crate::capture::live_window::input_handler::{
     CaptureInteractionState, DoubleClickOutcome, KeyOutcome, MouseDownOutcome, RightClickOutcome,
@@ -68,7 +72,8 @@ use super::{
     CAPTURE_FLIP_DIRTY_TRACKER, CAPTURE_HWND, CAPTURE_OVERLAY_ACTIVE, CAPTURE_PRESENTER,
     FOCUS_RECLAIM_ATTEMPTS, FOCUS_RECLAIM_INTERVAL_MS, FOCUS_RECLAIM_MAX_ATTEMPTS,
     FOCUS_RECLAIM_TIMER_ID, IME_SYNC_STATE, INTERACTION_STATE, LAST_SPRING_TICK_MS,
-    MOUSE_KEY_LBUTTON, NEEDS_RENDER, RENDER_TIMER_ACTIVE, RENDER_TIMER_ID,
+    MOUSE_KEY_LBUTTON, NEEDS_RENDER, PACING_TAIL_TIMER_ACTIVE, PACING_TAIL_TIMER_ID,
+    RENDER_TIMER_ACTIVE, RENDER_TIMER_ID,
     TOOLBAR_INVOKE_IN_FLIGHT, WM_ACCESSIBILITY_INVOKE_TOOLBAR, WM_APP_TRANSLATE_READY,
     can_dispatch_toolbar_invoke, cancel_active_composition_if_any,
     close_capture_overlay_with_reason, compute_inline_text_dirty_rect, current_allow_text_input,
@@ -531,6 +536,10 @@ pub(super) unsafe extern "system" fn capture_overlay_wnd_proc(
             render_capture_overlay_frame();
             LRESULT(0)
         }
+        WM_APP_OPEN_BINDING_POPUP => {
+            flush_scheduled_binding_popup_open();
+            LRESULT(0)
+        }
         // [2.12] 键盘管线防抢焦：拦截 SC_KEYMENU / SC_CONTEXTHELP 与 WM_HELP
         WM_SYSCOMMAND => {
             let cmd = (wparam.0 as u32) & 0xFFF0;
@@ -904,6 +913,7 @@ pub(super) unsafe extern "system" fn capture_overlay_wnd_proc(
             if state == WA_INACTIVE
                 && is_capture_overlay_active()
                 && !is_modal_system_dialog_active()
+                && !is_binding_popup_open()
             {
                 let other_hwnd = HWND(lparam.0 as *mut _);
                 let owned = !other_hwnd.0.is_null()
@@ -942,6 +952,7 @@ pub(super) unsafe extern "system" fn capture_overlay_wnd_proc(
                     || fg_is_self
                     || !is_capture_overlay_active()
                     || is_modal_system_dialog_active()
+                    || is_binding_popup_open()
                 {
                     FOCUS_RECLAIM_ATTEMPTS.store(0, Ordering::Release);
                     unsafe {
@@ -950,6 +961,16 @@ pub(super) unsafe extern "system" fn capture_overlay_wnd_proc(
                 } else {
                     FOCUS_RECLAIM_ATTEMPTS.store(left - 1, Ordering::Release);
                     let _ = crate::native_win::claim_modal_overlay_foreground(hwnd);
+                }
+                return LRESULT(0);
+            }
+            if wparam.0 == PACING_TAIL_TIMER_ID {
+                PACING_TAIL_TIMER_ACTIVE.store(false, Ordering::Release);
+                unsafe {
+                    let _ = KillTimer(Some(hwnd), PACING_TAIL_TIMER_ID);
+                }
+                if is_capture_overlay_active() && NEEDS_RENDER.load(Ordering::Acquire) {
+                    flush_pending_capture_render();
                 }
                 return LRESULT(0);
             }
@@ -1145,6 +1166,9 @@ pub(super) unsafe extern "system" fn capture_overlay_wnd_proc(
                     let _ = SetCapture(hwnd);
                 }
             }
+            if INTERACTION_STATE.with(|s| is_pointer_drag_active(&s.borrow())) {
+                drag_sprite::set_capture_high_res_timer_boost(true);
+            }
             dispatch_mouse_action_outcome(hwnd, outcome, (pt.x, pt.y));
             LRESULT(0)
         }
@@ -1178,31 +1202,55 @@ pub(super) unsafe extern "system" fn capture_overlay_wnd_proc(
             if !is_capture_overlay_active() {
                 return LRESULT(0);
             }
-            // #110 1000Hz 鼠标合批：PM_REMOVE 最多合并 32 条同按压态连续 WM_MOUSEMOVE，消除输入积压拖拽延迟
+            // 1:1 对齐 `main:CaptureOverlay.cpp:2438-2441`：自由画笔/荧光笔/橡皮擦/自由涂抹绘制态禁止合批（防折线），
+            // 其余拖拽交互合并最多 32 条同按压态连续 WM_MOUSEMOVE 杜绝 1000Hz 鼠标积压
             let mut latest_wparam = wparam;
             let mut latest_lparam = lparam;
-            let initial_buttons = wparam.0 & 0x001F;
-            let mut peek = MSG::default();
-            for _ in 0..32 {
-                if !unsafe {
-                    PeekMessageW(&mut peek, Some(hwnd), WM_MOUSEMOVE, WM_MOUSEMOVE, PM_NOREMOVE)
+            let allow_coalesce = {
+                let drawing_markup = INTERACTION_STATE.with(|s| s.borrow().drawing_markup);
+                if !drawing_markup {
+                    true
+                } else {
+                    CaptureOverlayMultiMonitor::global()
+                        .try_lock()
+                        .ok()
+                        .map(|g| {
+                            let ef = g.preferences.effect_freehand_mode;
+                            drag_sprite::should_coalesce_capture_mousemove(
+                                true,
+                                g.active_tool,
+                                ef,
+                                ef,
+                                ef,
+                            )
+                        })
+                        .unwrap_or(false)
                 }
-                .as_bool()
-                {
-                    break;
+            };
+            if allow_coalesce {
+                let initial_buttons = wparam.0 & 0x001F;
+                let mut peek = MSG::default();
+                for _ in 0..32 {
+                    if !unsafe {
+                        PeekMessageW(&mut peek, Some(hwnd), WM_MOUSEMOVE, WM_MOUSEMOVE, PM_NOREMOVE)
+                    }
+                    .as_bool()
+                    {
+                        break;
+                    }
+                    if (peek.wParam.0 & 0x001F) != initial_buttons {
+                        break;
+                    }
+                    if !unsafe {
+                        PeekMessageW(&mut peek, Some(hwnd), WM_MOUSEMOVE, WM_MOUSEMOVE, PM_REMOVE)
+                    }
+                    .as_bool()
+                    {
+                        break;
+                    }
+                    latest_wparam = peek.wParam;
+                    latest_lparam = peek.lParam;
                 }
-                if (peek.wParam.0 & 0x001F) != initial_buttons {
-                    break;
-                }
-                if !unsafe {
-                    PeekMessageW(&mut peek, Some(hwnd), WM_MOUSEMOVE, WM_MOUSEMOVE, PM_REMOVE)
-                }
-                .as_bool()
-                {
-                    break;
-                }
-                latest_wparam = peek.wParam;
-                latest_lparam = peek.lParam;
             }
 
             let pt = client_lparam_to_screen(hwnd, latest_lparam);
@@ -1223,22 +1271,54 @@ pub(super) unsafe extern "system" fn capture_overlay_wnd_proc(
             let effective_lbutton_down = raw_lbutton_down || has_pending_lbutton_up;
 
             update_shortcut_hint_cursor_fade((pt.x, pt.y));
-            let (hover_dec, self_healed, drag_active, skip_idle_redraw) = INTERACTION_STATE.with(|s| {
+            let (hover_dec, self_healed, drag_active, skip_idle_redraw, drag_dirty_rect) = INTERACTION_STATE.with(|s| {
                 let mut st = s.borrow_mut();
-                let (d, healed, skip) = CaptureOverlayMultiMonitor::global()
+                let (d, healed, skip, dirty) = CaptureOverlayMultiMonitor::global()
                     .lock()
                     .ok()
                     .map(|mut g| {
-                        // 必须以移动前旧坐标 prev_pt 采样 before_snap，否则滑入工具栏按钮/握把时前后悬停恒相等导致 0 重绘与 Tooltip 消失！
                         let prev_pt = st.current_pt;
                         let before_snap = capture_mouse_move_visual_snap(&g, &st, prev_pt);
+                        let dpi = g.scene.dpi_scale.clamp(1.0, 5.0);
+                        let tb_scale = st.last_toolbar_layout.ui_scale.clamp(1.0, 5.0);
+                        let prev_elem_bounds = st.dragging_element_id.and_then(|eid| {
+                            g.document
+                                .elements()
+                                .iter()
+                                .find(|e| e.id == eid)
+                                .and_then(|e| drag_sprite::compute_element_screen_bounds(e, dpi))
+                        });
+                        let prev_tb_union = st.dragging_toolbar.then(|| {
+                            drag_sprite::compute_toolbar_union_screen_rect(
+                                g.scene.primary_toolbar_rect,
+                                g.scene.secondary_toolbar_rect,
+                                st.last_toolbar_layout.side_bar_rect,
+                                tb_scale,
+                            )
+                        }).flatten();
+                        let prev_fade = drag_sprite::should_ghost_fade_toolbar(
+                            &drag_sprite::ToolbarFadeCollisionInput {
+                                is_active_interaction: g.is_adjusting_selection
+                                    || st.drawing_markup
+                                    || st.dragging_element_id.is_some()
+                                    || st.dragging_corner_radius.is_some(),
+                                is_drawing_markup: st.drawing_markup,
+                                drag_origin_screen: st.drag_origin,
+                                cursor_screen: prev_pt,
+                                dragged_element_bounds_screen: prev_elem_bounds,
+                                primary_toolbar_rect: g.scene.primary_toolbar_rect,
+                                secondary_toolbar_rect: g.scene.secondary_toolbar_rect,
+                                side_bar_rect: st.last_toolbar_layout.side_bar_rect,
+                                ui_scale: tb_scale,
+                            },
+                        );
+
                         let res = handle_mouse_move_with_buttons(
                             &mut g,
                             &mut st,
                             (pt.x, pt.y),
                             effective_lbutton_down,
                         );
-                        let _ = g.on_pointer_move(pt.x, pt.y, now_epoch_ms() as f64);
                         let after_snap = capture_mouse_move_visual_snap(&g, &st, (pt.x, pt.y));
                         let skip = !res.1
                             && should_skip_idle_selected_mousemove_redraw(
@@ -1246,14 +1326,72 @@ pub(super) unsafe extern "system" fn capture_overlay_wnd_proc(
                                 &after_snap,
                                 &res.0,
                             );
-                        (res.0, res.1, skip)
+
+                        // 激活真实局部脏区 Present1（拖箭头/拖图元/拖工具栏仅提交变动并集区域，0 整屏重绘！）
+                        let mut computed_dirty: Option<RectI> = None;
+                        if !skip && !res.1 && !g.beauty_shell.enabled {
+                            if let Some(eid) = st.dragging_element_id {
+                                let curr_elem_bounds = g
+                                    .document
+                                    .elements()
+                                    .iter()
+                                    .find(|e| e.id == eid)
+                                    .and_then(|e| drag_sprite::compute_element_screen_bounds(e, dpi));
+                                let curr_fade = drag_sprite::should_ghost_fade_toolbar(
+                                    &drag_sprite::ToolbarFadeCollisionInput {
+                                        is_active_interaction: true,
+                                        is_drawing_markup: false,
+                                        drag_origin_screen: st.drag_origin,
+                                        cursor_screen: (pt.x, pt.y),
+                                        dragged_element_bounds_screen: curr_elem_bounds,
+                                        primary_toolbar_rect: g.scene.primary_toolbar_rect,
+                                        secondary_toolbar_rect: g.scene.secondary_toolbar_rect,
+                                        side_bar_rect: st.last_toolbar_layout.side_bar_rect,
+                                        ui_scale: tb_scale,
+                                    },
+                                );
+                                let fade_extra = if curr_fade != prev_fade {
+                                    drag_sprite::compute_toolbar_union_screen_rect(
+                                        g.scene.primary_toolbar_rect,
+                                        g.scene.secondary_toolbar_rect,
+                                        st.last_toolbar_layout.side_bar_rect,
+                                        tb_scale,
+                                    )
+                                } else {
+                                    None
+                                };
+                                computed_dirty = drag_sprite::compute_drag_dirty_rect(
+                                    prev_elem_bounds,
+                                    curr_elem_bounds,
+                                    fade_extra,
+                                    dpi,
+                                    g.virtual_bounds,
+                                );
+                            } else if st.dragging_toolbar {
+                                let dx = (pt.x - prev_pt.0) as f32;
+                                let dy = (pt.y - prev_pt.1) as f32;
+                                let next_tb_union = prev_tb_union.map(|r| {
+                                    RectF::new(r.left + dx, r.top + dy, r.right + dx, r.bottom + dy)
+                                });
+                                computed_dirty = drag_sprite::compute_drag_dirty_rect(
+                                    prev_tb_union,
+                                    next_tb_union,
+                                    None,
+                                    tb_scale,
+                                    g.virtual_bounds,
+                                );
+                            }
+                        }
+                        (res.0, res.1, skip, computed_dirty)
                     })
-                    .unwrap_or((HoverMenuDecision::NoChange, false, false));
-                (d, healed, is_pointer_drag_active(&st), skip)
+                    .unwrap_or((HoverMenuDecision::NoChange, false, false, None));
+                (d, healed, is_pointer_drag_active(&st), skip, dirty)
             });
             // [3.15] WM_MOUSEMOVE 主动同步刷新光标，杜绝 SetCapture 拖拽期光标卡滞旧形态
             update_capture_cursor_for_point((pt.x, pt.y));
             if self_healed {
+                drag_sprite::set_capture_high_res_timer_boost(false);
+                drag_sprite::clear_element_drag_sprite_cache();
                 if unsafe { GetCapture() } == hwnd {
                     unsafe {
                         let _ = ReleaseCapture();
@@ -1291,7 +1429,7 @@ pub(super) unsafe extern "system" fn capture_overlay_wnd_proc(
                     .as_bool()
                 };
             if !skip_for_pending {
-                request_capture_redraw(hwnd, None);
+                request_capture_redraw(hwnd, drag_dirty_rect);
             }
             LRESULT(0)
         }
@@ -1299,6 +1437,8 @@ pub(super) unsafe extern "system" fn capture_overlay_wnd_proc(
             if !is_capture_overlay_active() {
                 return LRESULT(0);
             }
+            drag_sprite::set_capture_high_res_timer_boost(false);
+            drag_sprite::clear_element_drag_sprite_cache();
             let pt = client_lparam_to_screen(hwnd, lparam);
             let outcome = INTERACTION_STATE.with(|s| {
                 let mut st = s.borrow_mut();
@@ -1320,6 +1460,8 @@ pub(super) unsafe extern "system" fn capture_overlay_wnd_proc(
             if is_capture_overlay_active()
                 && (msg == WM_CANCELMODE || HWND(lparam.0 as *mut _) != hwnd)
             {
+                drag_sprite::set_capture_high_res_timer_boost(false);
+                drag_sprite::clear_element_drag_sprite_cache();
                 let changed = INTERACTION_STATE.with(|s| {
                     let mut st = s.borrow_mut();
                     CaptureOverlayMultiMonitor::global()

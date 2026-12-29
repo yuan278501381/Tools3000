@@ -67,8 +67,8 @@ use crate::capture::live_window::popover_types::{
     icon_slot_for_optical_size, resolve_anchored_popup_rect,
 };
 use crate::capture::live_window::popover_widgets::{
-    draw_aspect_ratio_preview_d2d, draw_capsule_switch_d2d, draw_popover_divider_d2d,
-    draw_segmented_active_card_d2d, draw_segmented_track_d2d,
+    draw_aspect_ratio_preview_d2d, draw_capsule_switch_d2d, draw_popover_divider_themed_d2d,
+    draw_segmented_active_card_themed_d2d, draw_segmented_track_themed_d2d,
 };
 use crate::native_win::{
     TextDrawOptions, color_to_d2d, draw_themed_text_with_options_d2d, now_epoch_ms, rect_f_to_d2d,
@@ -441,10 +441,16 @@ pub fn draw_active_popup_d2d(
         )
     };
     let panel_local = to_local(main_pr.into());
+    // 1:1 `main:CaptureToolbarCustomizer.cpp:453`：自定义工具栏大面板采用 14*s 柔润外圆角，其余轻弹层保持 11.5*s
+    let panel_radius = if matches!(ov.active_popup, ActiveCapturePopup::ToolbarCustomizer(_)) {
+        14.0 * scale
+    } else {
+        11.5 * scale
+    };
     draw_glass_panel(
         rt,
         panel_local,
-        11.5 * scale,
+        panel_radius,
         &gp_style,
         palette,
         backdrop,
@@ -526,12 +532,12 @@ fn draw_size_menu_content_d2d(
             r.bottom + origin_offset.1,
         )
     };
-    draw_segmented_track_d2d(
+    draw_segmented_track_themed_d2d(
         rt,
         RectF::from_xywh(panel_local.left + pad, panel_local.top + 12.0 * scale, panel_local.width() - pad * 2.0, 28.0 * scale),
         7.0 * scale,
         scale,
-        palette.is_dark,
+        palette,
     );
     let formula = format!("1 dp = {:.2} px ({}%)", scale, (scale * 100.0).round() as i32);
     let sub_font_px = (11.8 * scale).max(11.8);
@@ -552,8 +558,8 @@ fn draw_size_menu_content_d2d(
             ..Default::default()
         },
     );
-    draw_popover_divider_d2d(rt, panel_local.left + pad, panel_local.right - pad, panel_local.top + 67.0 * scale, scale, palette.is_dark);
-    draw_popover_divider_d2d(rt, panel_local.left + pad, panel_local.right - pad, panel_local.top + 141.0 * scale, scale, palette.is_dark);
+    draw_popover_divider_themed_d2d(rt, panel_local.left + pad, panel_local.right - pad, panel_local.top + 67.0 * scale, scale, palette);
+    draw_popover_divider_themed_d2d(rt, panel_local.left + pad, panel_local.right - pad, panel_local.top + 141.0 * scale, scale, palette);
     draw_themed_text_with_options_d2d(
         gfx,
         rt,
@@ -578,7 +584,7 @@ fn draw_size_menu_content_d2d(
             PopoverHitAction::SizeToggleUnit(_) => {
                 let inner = local_rc.inset(2.0 * scale, 2.0 * scale);
                 if h.is_selected {
-                    draw_segmented_active_card_d2d(rt, inner, 5.5 * scale, scale, palette.is_dark);
+                    draw_segmented_active_card_themed_d2d(rt, inner, 5.5 * scale, scale, palette);
                 }
                 draw_themed_text_with_options_d2d(
                     gfx,
@@ -624,14 +630,31 @@ fn draw_size_menu_content_d2d(
             PopoverHitAction::SizeApplyPreset(_, _) => {
                 let bg = if hovered {
                     palette.accent_soft_bg
+                } else if palette.is_high_contrast {
+                    palette.chip_bg
                 } else if palette.is_dark {
                     ColorF::rgba(1.0, 1.0, 1.0, 0.06)
                 } else {
                     ColorF::rgba(0.06, 0.09, 0.16, 0.045)
                 };
+                let chip_rr = rounded_rect(rect_f_to_d2d(local_rc), 6.0 * scale);
                 if let Ok(br) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(bg), None) } {
                     unsafe {
-                        rt.FillRoundedRectangle(&rounded_rect(rect_f_to_d2d(local_rc), 6.0 * scale), &br);
+                        rt.FillRoundedRectangle(&chip_rr, &br);
+                    }
+                }
+                let rim_col = if hovered {
+                    Some(palette.accent_border)
+                } else if palette.is_high_contrast {
+                    Some(palette.chip_border)
+                } else {
+                    None
+                };
+                if let Some(rc) = rim_col
+                    && let Ok(rb) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(rc), None) }
+                {
+                    unsafe {
+                        rt.DrawRoundedRectangle(&chip_rr, &rb, (1.0 * scale).max(1.0), None);
                     }
                 }
                 draw_themed_text_with_options_d2d(
@@ -714,7 +737,7 @@ fn draw_aspect_ratio_content_d2d(
         TextParaAlign::Center,
         &TextDrawOptions { respect_text_scale: false, wrap: false, ..Default::default() },
     );
-    draw_popover_divider_d2d(rt, panel_local.left + pad, panel_local.right - pad, panel_local.top + 33.0 * scale, scale, palette.is_dark);
+    draw_popover_divider_themed_d2d(rt, panel_local.left + pad, panel_local.right - pad, panel_local.top + 33.0 * scale, scale, palette);
 
     for h in hits {
         let local_rc = to_local(h.rect);
@@ -756,14 +779,32 @@ fn draw_aspect_ratio_content_d2d(
                     palette.accent_soft_bg
                 } else if hovered {
                     palette.hover_bg
+                } else if palette.is_high_contrast {
+                    palette.chip_bg
                 } else if palette.is_dark {
                     ColorF::rgba(1.0, 1.0, 1.0, 0.045)
                 } else {
                     ColorF::rgba(0.06, 0.09, 0.16, 0.035)
                 };
+                let rr = rounded_rect(rect_f_to_d2d(local_rc), 6.5 * scale);
                 if let Ok(br) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(bg), None) } {
                     unsafe {
-                        rt.FillRoundedRectangle(&rounded_rect(rect_f_to_d2d(local_rc), 6.5 * scale), &br);
+                        rt.FillRoundedRectangle(&rr, &br);
+                    }
+                }
+                // 选中态补齐清晰毛玻璃/高对比度描边（防彩色背景透光吃掉 13% 淡蓝晕）
+                let rim = if h.is_selected {
+                    Some((palette.accent_border, if palette.is_high_contrast { 1.4 } else { 1.1 }))
+                } else if palette.is_high_contrast {
+                    Some((palette.chip_border, 1.0))
+                } else {
+                    None
+                };
+                if let Some((rc, w)) = rim
+                    && let Ok(rb) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(rc), None) }
+                {
+                    unsafe {
+                        rt.DrawRoundedRectangle(&rr, &rb, (w * scale).max(1.0), None);
                     }
                 }
                 let fg = if h.is_selected { palette.accent_text } else { palette.primary_text };
@@ -835,7 +876,7 @@ fn draw_qr_result_content_d2d(
         TextParaAlign::Center,
         &TextDrawOptions { respect_text_scale: false, wrap: false, ..Default::default() },
     );
-    draw_popover_divider_d2d(rt, panel_local.left + pad, panel_local.right - pad, panel_local.top + 33.0 * scale, scale, palette.is_dark);
+    draw_popover_divider_themed_d2d(rt, panel_local.left + pad, panel_local.right - pad, panel_local.top + 33.0 * scale, scale, palette);
 
     let list_top = panel_local.top + 38.0 * scale;
     let row_h = 44.0 * scale;
@@ -888,16 +929,41 @@ fn draw_qr_result_content_d2d(
             }
             PopoverHitAction::QrCopyText(_) | PopoverHitAction::QrOpenUrl(_) => {
                 let is_copy = matches!(h.action, PopoverHitAction::QrCopyText(_));
+                // 修复浅色模式「打开」按钮 white@0.08 叠白底隐形缺陷：统一收口至 `palette.chip_bg` + `palette.chip_border`
                 let bg = if is_copy {
                     if hovered { palette.accent } else { palette.accent_soft_bg }
                 } else if hovered {
-                    palette.hover_bg
+                    palette.chip_hover_bg
                 } else {
-                    ColorF::rgba(1.0, 1.0, 1.0, 0.08)
+                    palette.chip_bg
                 };
+                let rr = rounded_rect(rect_f_to_d2d(local_rc), 5.5 * scale);
                 if let Ok(br) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(bg), None) } {
                     unsafe {
-                        rt.FillRoundedRectangle(&rounded_rect(rect_f_to_d2d(local_rc), 5.5 * scale), &br);
+                        rt.FillRoundedRectangle(&rr, &br);
+                    }
+                }
+                let rim = if is_copy {
+                    if palette.is_high_contrast || !hovered {
+                        Some(palette.accent_border)
+                    } else {
+                        None
+                    }
+                } else if hovered {
+                    Some(palette.chip_hover_border)
+                } else {
+                    Some(palette.chip_border)
+                };
+                if let Some(rc) = rim
+                    && let Ok(rb) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(rc), None) }
+                {
+                    unsafe {
+                        rt.DrawRoundedRectangle(
+                            &rr,
+                            &rb,
+                            if palette.is_high_contrast { (1.25 * scale).max(1.25) } else { 0.9 * scale },
+                            None,
+                        );
                     }
                 }
                 let fg = if is_copy && hovered {
@@ -905,7 +971,7 @@ fn draw_qr_result_content_d2d(
                 } else if is_copy {
                     palette.accent_text
                 } else {
-                    palette.primary_text
+                    palette.chip_text
                 };
                 draw_themed_text_with_options_d2d(
                     gfx,

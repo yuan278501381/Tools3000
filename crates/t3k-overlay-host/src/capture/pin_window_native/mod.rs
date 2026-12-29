@@ -45,7 +45,7 @@ use std::ffi::c_void;
 use std::mem::size_of;
 use std::sync::{Mutex, OnceLock};
 
-use t3k_capture_pin::compute_pin_effective_corner_radius_px;
+use t3k_capture_pin::{PinSnapPolicy, compute_pin_effective_corner_radius_px};
 use t3k_graphics::{
     ColorF, ImageBuf, PixelFormat, RectF, RectI, VectorIconId, resize_area, resize_bilinear,
 };
@@ -91,7 +91,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{Interface, PCWSTR};
 
-use crate::capture::pin_windows::{PinHostInstance, pin_registry};
+use crate::capture::pin_windows::{
+    PinHostInstance, pin_registry, query_work_area_for_rect, sync_pin_metadata_throttled,
+};
 use crate::native_win::{
     color_to_d2d, compute_effective_ui_scale_for_point, crop_image_buf, destroy_native_window,
     draw_themed_text_d2d, ensure_class_registered, ensure_layered_popup_window, hide_native_window,
@@ -1430,6 +1432,167 @@ pub fn sync_pin_main_window(inst: &mut PinHostInstance, no_activate: bool) -> Re
     Ok(())
 }
 
+/// 纯函数（防回退契约）：判定贴图纯位移是否可走零重绘硬件 `SetWindowPos(SWP_NOSIZE)` 快路径。
+/// 只要主句柄有效、窗口宽高未变且未跨越不同 DPI 显示器，拖拽期间严禁重建整张大图 DIB 或重绘子窗！
+#[inline]
+pub fn can_use_zero_redraw_pin_move(
+    prev_rect: RectI,
+    next_rect: RectI,
+    hwnd_raw: usize,
+    prev_dpi_scale: f32,
+    next_dpi_scale: f32,
+) -> bool {
+    hwnd_raw != 0
+        && prev_rect.width() == next_rect.width()
+        && prev_rect.height() == next_rect.height()
+        && (prev_dpi_scale - next_dpi_scale).abs() < 0.01
+}
+
+/// 纯函数：将子窗矩形按 `(dx, dy)` 零重绘平移。
+#[inline]
+pub fn offset_pin_child_rect(rect: RectI, dx: i32, dy: i32) -> RectI {
+    RectI::new(rect.left + dx, rect.top + dy, rect.right + dx, rect.bottom + dy)
+}
+
+#[inline]
+fn move_pin_window_pos_only(hwnd_raw: usize, x: i32, y: i32) {
+    if hwnd_raw == 0 {
+        return;
+    }
+    let h = HWND(hwnd_raw as *mut c_void);
+    if unsafe { IsWindow(Some(h)) }.as_bool() {
+        unsafe {
+            let _ = SetWindowPos(
+                h,
+                None,
+                x,
+                y,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+    }
+}
+
+/// 贴图拖拽期零重绘极速移窗：仅变更 `(x, y)` 时直接用 `SetWindowPos(SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE)`
+/// 硬件同步移动主窗与全部可见关联子窗（边框、悬浮条、翻译条、备注字幕），彻底消除 1000Hz 大图 DIB 重建与重绘！
+pub fn fast_move_pin_during_drag_with_mods(
+    pin_id: u64,
+    start_rect: RectI,
+    dx: i32,
+    dy: i32,
+    alt_held: bool,
+) {
+    let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+    let other_rects: Vec<RectI> = reg
+        .instances
+        .iter()
+        .filter(|(id, p)| **id != pin_id && !p.all_hidden)
+        .map(|(_, p)| p.rect)
+        .collect();
+
+    let Some(inst) = reg.instances.get_mut(&pin_id) else {
+        return;
+    };
+    if inst.locked {
+        return;
+    }
+    let prev_rect = inst.rect;
+    let raw_pos = t3k_capture_markup::PointI::new(start_rect.left + dx, start_rect.top + dy);
+    let w = start_rect.width().max(1);
+    let h = start_rect.height().max(1);
+    let work = query_work_area_for_rect(RectI::from_xywh(raw_pos.x, raw_pos.y, w, h));
+    let prev_scale = compute_effective_ui_scale_for_point((
+        prev_rect.left + prev_rect.width() / 2,
+        prev_rect.top + prev_rect.height() / 2,
+    ));
+    let next_scale = compute_effective_ui_scale_for_point((raw_pos.x + w / 2, raw_pos.y + h / 2));
+    let snap_px = PinSnapPolicy::compute_magnetic_snap_distance_px(6, next_scale, alt_held);
+    let snapped = PinSnapPolicy::apply_magnetic_snap(raw_pos, w, h, work, &other_rects, snap_px);
+    let next_rect = RectI::from_xywh(snapped.x, snapped.y, w, h);
+
+    if next_rect == prev_rect {
+        return;
+    }
+    let step_dx = next_rect.left - prev_rect.left;
+    let step_dy = next_rect.top - prev_rect.top;
+    inst.rect = next_rect;
+    if inst.collapsed && (dx.abs() > 2 || dy.abs() > 2) {
+        inst.fold_capsule_moved = true;
+    }
+
+    if can_use_zero_redraw_pin_move(prev_rect, next_rect, inst.hwnd_raw, prev_scale, next_scale) {
+        move_pin_window_pos_only(inst.hwnd_raw, next_rect.left, next_rect.top);
+        if inst.border_chrome.visible && !inst.collapsed && inst.border_chrome.hwnd_raw != 0 {
+            let nb = offset_pin_child_rect(inst.border_chrome.rect, step_dx, step_dy);
+            inst.border_chrome.rect = nb;
+            move_pin_window_pos_only(inst.border_chrome.hwnd_raw, nb.left, nb.top);
+        }
+        if inst.floating_bar.visible
+            && !inst.note_popup.open
+            && !inst.collapsed
+            && inst.floating_bar.hwnd_raw != 0
+        {
+            inst.floating_bar.anchor_rect =
+                offset_pin_child_rect(inst.floating_bar.anchor_rect, step_dx, step_dy);
+            let nw = offset_pin_child_rect(inst.floating_bar.win_rect, step_dx, step_dy);
+            inst.floating_bar.win_rect = nw;
+            move_pin_window_pos_only(inst.floating_bar.hwnd_raw, nw.left, nw.top);
+        }
+        if inst.translate_bar.visible && !inst.collapsed && inst.translate_bar.hwnd_raw != 0 {
+            let nt = offset_pin_child_rect(inst.translate_bar.rect, step_dx, step_dy);
+            inst.translate_bar.rect = nt;
+            move_pin_window_pos_only(inst.translate_bar.hwnd_raw, nt.left, nt.top);
+        }
+        if inst.note_caption.visible
+            && !inst.note_caption.caption.trim().is_empty()
+            && !inst.collapsed
+            && inst.note_caption.hwnd_raw != 0
+        {
+            let nc = offset_pin_child_rect(inst.note_caption.rect, step_dx, step_dy);
+            inst.note_caption.rect = nc;
+            note_popup::clear_pin_note_caption_sync_cache(inst.pin_id);
+            move_pin_window_pos_only(inst.note_caption.hwnd_raw, nc.left, nc.top);
+        }
+        sync_pin_metadata_throttled(inst, false);
+        return;
+    }
+
+    // 跨不同 DPI 屏或首次初始化：回退完整高质量同步（且 `note_caption` 已内置去重绝不双画）
+    let _ = sync_pin_main_window(inst, false);
+    if inst.border_chrome.visible && !inst.collapsed {
+        let _ = sync_pin_border_chrome(inst);
+    }
+    if inst.floating_bar.visible && !inst.note_popup.open && !inst.collapsed {
+        let _ = sync_pin_floating_bar(inst);
+    }
+    if inst.translate_bar.visible && !inst.collapsed {
+        let _ = sync_pin_translate_bar_window(inst);
+    }
+    sync_pin_metadata_throttled(inst, false);
+}
+
+/// 贴图零重绘拖拽松手后执行单次精调（确保悬浮条/翻译条/备注条在屏边工作区正确翻边与刷新磨砂背景）。
+pub fn finalize_pin_drag_visuals_after_move(pin_id: u64) {
+    let mut reg = pin_registry().lock().unwrap_or_else(|p| p.into_inner());
+    let Some(inst) = reg.instances.get_mut(&pin_id) else {
+        return;
+    };
+    if inst.collapsed || inst.all_hidden {
+        return;
+    }
+    if inst.floating_bar.visible && !inst.note_popup.open {
+        let _ = sync_pin_floating_bar(inst);
+    }
+    if inst.translate_bar.visible {
+        let _ = sync_pin_translate_bar_window(inst);
+    }
+    if inst.note_caption.visible && !inst.note_caption.caption.trim().is_empty() {
+        let _ = sync_pin_note_caption_window(inst);
+    }
+}
+
 /// 销毁贴图实例关联的全部 9+1 个 Win32 窗口句柄并全部清零，彻底杜绝悬垂句柄泄露与幽灵残窗。
 pub fn destroy_and_clear_pin_host_windows(inst: &mut PinHostInstance) {
     let destroy_slot = |tag: &str, raw: &mut usize| {
@@ -1443,6 +1606,7 @@ pub fn destroy_and_clear_pin_host_windows(inst: &mut PinHostInstance) {
             *raw = 0;
         }
     };
+    note_popup::clear_pin_note_caption_sync_cache(inst.pin_id);
     mark_pin_note_popup_closed(inst.note_popup.hwnd_raw);
     destroy_slot("pin_tr_edit", &mut inst.text_replace_edit_hwnd_raw);
     destroy_slot("pin_note_popup", &mut inst.note_popup.hwnd_raw);
@@ -1480,6 +1644,7 @@ pub fn destroy_pin_host_windows(inst: &PinHostInstance) {
         inst.border_chrome.hwnd_raw,
         inst.hwnd_raw,
     ];
+    note_popup::clear_pin_note_caption_sync_cache(inst.pin_id);
     mark_pin_note_popup_closed(inst.note_popup.hwnd_raw);
     for raw in &mut raw_list {
         if *raw != 0 {
@@ -1686,5 +1851,36 @@ mod tests {
         }
 
         let _ = close_pin_window(pin_id);
+    }
+
+    #[test]
+    fn zero_redraw_pin_move_requires_same_size_same_dpi_and_valid_hwnd() {
+        let prev = RectI::from_xywh(100, 200, 480, 320);
+        let moved = RectI::from_xywh(240, 280, 480, 320);
+        let resized = RectI::from_xywh(240, 280, 500, 320);
+
+        assert!(can_use_zero_redraw_pin_move(prev, moved, 0x1234, 1.5, 1.5));
+        assert!(!can_use_zero_redraw_pin_move(prev, moved, 0, 1.5, 1.5));
+        assert!(!can_use_zero_redraw_pin_move(prev, resized, 0x1234, 1.5, 1.5));
+        assert!(!can_use_zero_redraw_pin_move(prev, moved, 0x1234, 1.5, 2.0));
+
+        let child = RectI::from_xywh(94, 194, 492, 332);
+        assert_eq!(
+            offset_pin_child_rect(child, 140, 80),
+            RectI::from_xywh(234, 274, 492, 332)
+        );
+    }
+
+    #[test]
+    fn pin_note_caption_dedup_cache_skips_identical_fast_sync() {
+        let pid = 990_001;
+        let rc = RectI::from_xywh(200, 520, 240, 30);
+        note_popup::clear_pin_note_caption_sync_cache(pid);
+        assert!(!note_popup::is_pin_note_caption_sync_redundant(
+            pid, 0x5555, rc, "hello", 1.25
+        ));
+        assert!(!note_popup::is_pin_note_caption_sync_redundant(
+            pid, 0, rc, "hello", 1.25
+        ));
     }
 }

@@ -71,6 +71,57 @@ const NOTE_EDIT_CTRL_ID: usize = 1001;
 const TR_EDIT_CTRL_ID: usize = 1002;
 const WM_APP_DEFERRED_CAPTION_D2D: u32 = 0x8000 + 0x251;
 
+#[derive(Clone, PartialEq, Eq)]
+struct NoteCaptionSyncKey {
+    hwnd_raw: usize,
+    rect: RectI,
+    caption: String,
+    scale_bits: u32,
+}
+
+fn note_caption_last_sync_map() -> &'static Mutex<HashMap<u64, NoteCaptionSyncKey>> {
+    static MAP: OnceLock<Mutex<HashMap<u64, NoteCaptionSyncKey>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// 清除指定贴图的备注字幕同步去重快照（隐藏、销毁或零重绘移窗时调用）。
+pub(crate) fn clear_pin_note_caption_sync_cache(pin_id: u64) {
+    if let Ok(mut g) = note_caption_last_sync_map().lock() {
+        g.remove(&pin_id);
+    }
+}
+
+/// 记录刚完成的备注字幕渲染快照，供 `sync_pin_note_caption_window_fast` 跳过同帧重复二次同步。
+fn record_pin_note_caption_sync(pin_id: u64, key: NoteCaptionSyncKey) {
+    if let Ok(mut g) = note_caption_last_sync_map().lock() {
+        g.insert(pin_id, key);
+    }
+}
+
+/// 判定快速字幕同步是否与刚落盘的完整同步完全一致（同句柄、同坐标、同文案、同缩放），命中即零开销跳过。
+pub(crate) fn is_pin_note_caption_sync_redundant(
+    pin_id: u64,
+    hwnd_raw: usize,
+    rect: RectI,
+    caption: &str,
+    ui_scale: f32,
+) -> bool {
+    if hwnd_raw == 0 {
+        return false;
+    }
+    let scale_bits = ui_scale.to_bits();
+    note_caption_last_sync_map()
+        .lock()
+        .ok()
+        .and_then(|g| g.get(&pin_id).cloned())
+        .is_some_and(|prev| {
+            prev.hwnd_raw == hwnd_raw
+                && prev.rect == rect
+                && prev.caption == caption
+                && prev.scale_bits == scale_bits
+        })
+}
+
 /// 标记备注编辑弹窗已在代码侧关闭，阻止 `ShowWindow(SW_HIDE)` -> `WM_ACTIVATE(WA_INACTIVE)` 误触发二次空提交。
 pub fn mark_pin_note_popup_closed(popup_hwnd_raw: usize) {
     if popup_hwnd_raw != 0
@@ -268,6 +319,7 @@ pub fn sync_pin_note_caption_window_ex(
         || inst.collapsed
         || inst.all_hidden
     {
+        clear_pin_note_caption_sync_cache(inst.pin_id);
         hide_native_window(
             &format!("pin_caption_{}", inst.pin_id),
             inst.note_caption.hwnd_raw,
@@ -318,7 +370,7 @@ pub fn sync_pin_note_caption_window_ex(
     let text = inst.note_caption.caption.clone();
     let rtl = OverlayI18n::global().is_rtl();
 
-    present_layered_glass_d2d_window(
+    let res = present_layered_glass_d2d_window(
         &format!("pin_caption_{}", inst.pin_id),
         hwnd,
         rect,
@@ -333,7 +385,19 @@ pub fn sync_pin_note_caption_window_ex(
                 gfx, rt, palette, style, bg_ctx, w, h, ui_scale, rtl, &text,
             );
         },
-    )
+    );
+    if res.is_ok() {
+        record_pin_note_caption_sync(
+            inst.pin_id,
+            NoteCaptionSyncKey {
+                hwnd_raw: inst.note_caption.hwnd_raw,
+                rect,
+                caption: text,
+                scale_bits: ui_scale.to_bits(),
+            },
+        );
+    }
+    res
 }
 
 pub fn sync_pin_note_caption_window_fast(inst: &mut PinHostInstance) -> Result<(), String> {
@@ -349,16 +413,41 @@ pub(crate) fn sync_pin_note_caption_window_fast_with_work(
         || inst.collapsed
         || inst.all_hidden
     {
+        clear_pin_note_caption_sync_cache(inst.pin_id);
         hide_native_window(
             &format!("pin_caption_{}", inst.pin_id),
             inst.note_caption.hwnd_raw,
         );
         return Ok(());
     }
-    let cap_w = inst.rect.width().clamp(156, 420);
-    let cap_h = 30;
+    let ui_scale = compute_effective_ui_scale_for_point((
+        inst.rect.left + inst.rect.width() / 2,
+        inst.rect.bottom,
+    ))
+    .clamp(1.0, 2.5);
+    let cap_w = inst
+        .rect
+        .width()
+        .clamp((156.0 * ui_scale).round() as i32, (420.0 * ui_scale).round() as i32);
+    let cap_h = (30.0 * ui_scale).round() as i32;
     let work = work_override.unwrap_or_else(|| query_work_area_for_rect(inst.rect));
-    let rect = compute_note_caption_placement(inst.rect, work, None, cap_w, cap_h, 6);
+    let avoid = if inst.floating_bar.visible && inst.floating_bar.anchor_rect.top >= inst.rect.bottom
+    {
+        Some(inst.floating_bar.anchor_rect)
+    } else {
+        None
+    };
+    let rect = compute_note_caption_placement(inst.rect, work, avoid, cap_w, cap_h, 6);
+    if is_pin_note_caption_sync_redundant(
+        inst.pin_id,
+        inst.note_caption.hwnd_raw,
+        rect,
+        &inst.note_caption.caption,
+        ui_scale,
+    ) {
+        inst.note_caption.rect = rect;
+        return Ok(());
+    }
     inst.note_caption.rect = rect;
 
     let hwnd = ensure_layered_popup_window(
