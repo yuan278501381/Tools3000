@@ -11,21 +11,24 @@
 //   - 统一渲染管线：SurfacePresenterKind (DComp FLIP_SEQUENTIAL <-> Layered 回退)。
 // ─────────────────────────────────────────────────────────────────────────────
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use t3k_capture_grab::{
     AspectRatioPreset, CaptureFrameVisualBounds, CaptureNormalizedModifiers,
     CaptureOverlayRendererPreference, CaptureOverlaySceneState, CaptureSessionController,
-    CaptureSessionVariant, CaptureViewportDirtyPlan, DetectedElementCandidate, HdrDisplayInfo,
-    HitArea, ModalFocusRecoveryContext, MultiMonitorOverlayHost, OverlayLifecycleState,
-    PointerCoalesceDecision, PointerCoalescer, ToolbarDragSceneCache, WindowElementDetector,
-    build_capture_monitor_viewports, evaluate_core_capture_shortcut,
+    CaptureSessionVariant, CaptureViewportDirtyPlan, CursorVelocityTracker,
+    DetectedElementCandidate, DetectionOscillationFilter, HdrDisplayInfo, HitArea,
+    ModalFocusRecoveryContext, MultiMonitorOverlayHost, OverlayLifecycleState,
+    PointerCoalesceDecision, PointerCoalescer, SelectionSpringAnimator, ToolbarDragSceneCache,
+    WindowElementDetector, build_capture_monitor_viewports, evaluate_core_capture_shortcut,
     should_reclaim_modal_focus_on_deactivate,
 };
 use t3k_capture_markup::{
     ActiveCapturePopup, BeautyShellOptions, CaptureToolbarState, MarkupDocument, MarkupElement,
     MarkupPreferences, MarkupRasterizer, MarkupTool, WatermarkConfig, WatermarkContext,
 };
+use t3k_graphics::first_run_guide::CaptureFirstRunGuideState;
 use t3k_graphics::{ImageBuf, MonitorWorkArea, RectF, RectI};
 use t3k_screen_selector::{
     ScreenRect, SelectorCaptureMode, SelectorClientRole, SelectorFeatureFlags,
@@ -84,18 +87,85 @@ impl SizeInlineEditState {
     }
 }
 
+/// 独立无贴图 Sidecar 重标注会话元数据（剪贴板/文件重新标注，绝不在桌面建幽灵贴图）。
+#[derive(Debug, Clone, Default)]
+pub struct StandaloneSidecarSessionMeta {
+    pub source_image_path: PathBuf,
+    pub sidecar_dir: PathBuf,
+    pub base_group_key: String,
+    pub source_clipboard_id: Option<u64>,
+    pub replace_same_base: bool,
+}
+
+/// 长截图 / 拼图工作台独立标注会话元数据（彻底隔离于贴图 `pin_id`）。
+#[derive(Debug, Clone)]
+pub struct StandaloneImageSessionMeta {
+    pub source_kind: crate::capture::scroll_overlay::StandaloneEditSourceKind,
+    pub source_app: String,
+    pub window_title: String,
+    pub export_format: String,
+    pub export_quality: u8,
+    pub filename_template: String,
+    pub save_dir: Option<PathBuf>,
+    pub frame_count: usize,
+}
+
+impl Default for StandaloneImageSessionMeta {
+    fn default() -> Self {
+        Self {
+            source_kind: crate::capture::scroll_overlay::StandaloneEditSourceKind::CollageWorkbench,
+            source_app: "Tools3000".to_string(),
+            window_title: "Collage".to_string(),
+            export_format: "png".to_string(),
+            export_quality: 92,
+            filename_template: String::new(),
+            save_dir: None,
+            frame_count: 1,
+        }
+    }
+}
+
+/// 强类型非模态编辑会话目标枚举（物理隔离于 `pin_id`，彻底消灭 `pin_id = 0` 错判）。
+#[derive(Debug, Clone, Default)]
+pub enum ModelessEditTarget {
+    #[default]
+    None,
+    Pin(u64),
+    StandaloneSidecar(StandaloneSidecarSessionMeta),
+    StandaloneImage(StandaloneImageSessionMeta),
+}
+
+impl ModelessEditTarget {
+    #[inline]
+    pub const fn is_modeless(&self) -> bool {
+        !matches!(self, Self::None)
+    }
+
+    #[inline]
+    pub const fn pin_id(&self) -> Option<u64> {
+        match self {
+            Self::Pin(id) if *id != 0 => Some(*id),
+            _ => None,
+        }
+    }
+}
+
 /// `#501/#464/#554` 统一多屏截屏取景与矢量标注覆盖层宿主状态机。
 pub struct CaptureOverlayMultiMonitor {
     pub selector: SelectorSessionState,
     pub controller: CaptureSessionController,
     pub mm_host: MultiMonitorOverlayHost,
-    #[allow(dead_code)]
     pub detector: WindowElementDetector,
+    pub spring_animator: SelectionSpringAnimator,
+    pub velocity_tracker: CursorVelocityTracker,
+    pub oscillation_filter: DetectionOscillationFilter,
     pub pointer_coalescer: PointerCoalescer,
     pub drag_cache: ToolbarDragSceneCache,
     pub toolbar: CaptureToolbarState,
     pub active_popup: ActiveCapturePopup,
     pub preferences: MarkupPreferences,
+    pub runtime_prefs: crate::capture::live_window::prefs_io::CaptureRuntimePrefs,
+    pub prefs_dirty: bool,
     pub rasterizer: MarkupRasterizer,
     pub presenter_kind: SurfacePresenterKind,
     pub frozen_canvas: Option<Arc<ImageBuf>>,
@@ -104,6 +174,7 @@ pub struct CaptureOverlayMultiMonitor {
     pub canvas_size: (i32, i32),
     pub virtual_bounds: RectI,
     pub monitor_works: Vec<MonitorWorkArea>,
+    pub monitor_topology: Option<crate::capture::live_window::screen_grab::MonitorTopologySnapshot>,
     pub hdr_displays: Vec<HdrDisplayInfo>,
     pub active_tool: Option<MarkupTool>,
     pub watermark_enabled: bool,
@@ -133,7 +204,24 @@ pub struct CaptureOverlayMultiMonitor {
     pub qr_chip_active_idx: usize,
     pub toolbar_order: Vec<String>,
     pub toolbar_hidden: Vec<String>,
+    pub modeless_target: ModelessEditTarget,
     pub modeless_base_rect: Option<RectI>,
+    /// 选定态调整手柄/拖移选区主体标志（与初次拉框 `scene.dragging` 物理隔离，彻底杜绝选定态误弹 Loupe）。
+    pub is_adjusting_selection: bool,
+    /// 独立 1:1 长画布滚卷状态。
+    pub is_long_canvas_session: bool,
+    pub long_canvas_scroll_y: f32,
+    pub long_canvas_zoom: f32,
+    /// 历史截图活画布穿梭态（无 Shift `/` 进入，`,` / `.` 翻页）。
+    pub history_recall_active: bool,
+    pub history_recall_index: usize,
+    pub history_total_count: usize,
+    pub live_frozen_backup: Option<Arc<ImageBuf>>,
+    pub live_selection_backup: Option<RectI>,
+    /// 首次截图顶部微晶引导胶囊状态。
+    pub first_run_guide: CaptureFirstRunGuideState,
+    /// 启动截屏前记录的原前台窗口句柄（退出后安全归还焦点）。
+    pub prev_foreground_hwnd: usize,
     pub record_scope_idx: usize,
     pub record_format_idx: usize,
     pub record_fps: u32,
@@ -199,11 +287,16 @@ impl Default for CaptureOverlayMultiMonitor {
                 false,
             ),
             detector: WindowElementDetector::default(),
+            spring_animator: SelectionSpringAnimator::default(),
+            velocity_tracker: CursorVelocityTracker::default(),
+            oscillation_filter: DetectionOscillationFilter::default(),
             pointer_coalescer: PointerCoalescer::new(60),
             drag_cache: ToolbarDragSceneCache::default(),
             toolbar: CaptureToolbarState::default(),
             active_popup: ActiveCapturePopup::None,
             preferences: MarkupPreferences::default(),
+            runtime_prefs: crate::capture::live_window::prefs_io::CaptureRuntimePrefs::default(),
+            prefs_dirty: false,
             rasterizer: MarkupRasterizer,
             presenter_kind: if dcomp_ok {
                 SurfacePresenterKind::DirectComposition
@@ -219,6 +312,7 @@ impl Default for CaptureOverlayMultiMonitor {
                 RectF::new(0.0, 0.0, 1920.0, 1040.0),
                 1.0,
             )],
+            monitor_topology: None,
             hdr_displays: Vec::new(),
             active_tool: None,
             watermark_enabled: false,
@@ -248,7 +342,19 @@ impl Default for CaptureOverlayMultiMonitor {
             qr_chip_active_idx: 0,
             toolbar_order: Vec::new(),
             toolbar_hidden: Vec::new(),
+            modeless_target: ModelessEditTarget::None,
             modeless_base_rect: None,
+            is_adjusting_selection: false,
+            is_long_canvas_session: false,
+            long_canvas_scroll_y: 0.0,
+            long_canvas_zoom: 1.0,
+            history_recall_active: false,
+            history_recall_index: 0,
+            history_total_count: 0,
+            live_frozen_backup: None,
+            live_selection_backup: None,
+            first_run_guide: CaptureFirstRunGuideState::default(),
+            prev_foreground_hwnd: 0,
             record_scope_idx: 0,
             record_format_idx: 0,
             record_fps: 30,
@@ -372,7 +478,23 @@ impl CaptureOverlayMultiMonitor {
         self.hierarchy_badge_until_ms = 0;
         self.qr_chip_results.clear();
         self.qr_chip_active_idx = 0;
+        self.modeless_target = ModelessEditTarget::None;
         self.modeless_base_rect = None;
+        self.is_adjusting_selection = false;
+        self.is_long_canvas_session = false;
+        self.long_canvas_scroll_y = 0.0;
+        self.long_canvas_zoom = 1.0;
+        self.history_recall_active = false;
+        self.history_recall_index = 0;
+        self.history_total_count = 0;
+        self.live_frozen_backup = None;
+        self.live_selection_backup = None;
+        self.spring_animator.reset();
+        self.velocity_tracker.reset();
+        self.oscillation_filter.reset();
+        self.first_run_guide.reset();
+        self.scene.modeless_pin_edit = false;
+        self.scene.dpi_scale = dpi_scales.first().copied().unwrap_or(1.0).clamp(1.0, 4.0);
         self.scene.lifecycle = OverlayLifecycleState::Selecting;
         self.scene.dragging = false;
         self.scene.is_markup_tool_active = false;
@@ -408,14 +530,41 @@ impl CaptureOverlayMultiMonitor {
         );
     }
 
-    /// `#464` 启动非模态贴图编辑会话（携带正交 `LongCanvasViewState` 可外扩画布）。
-    pub fn begin_modeless_pin_edit(&mut self, pin_id: u64, canvas_rect: RectI, image: ImageBuf) {
+    /// 当前是否处于任意非模态二次标注或独立图像编辑会话（绝不再依赖 `pin_id != 0`）。
+    #[inline]
+    pub fn is_modeless_session(&self) -> bool {
+        self.modeless_target.is_modeless() || self.scene.modeless_pin_edit
+    }
+
+    /// `#464` 启动非模态贴图/独立图像/独立 Sidecar 二次编辑会话：
+    /// 完整导入未压平 `clean_base` 与 `existing_elements`（绝不清空原矢量图层！），并按需启用 1:1 长画布滚卷视口。
+    pub fn begin_modeless_edit_with_elements(
+        &mut self,
+        target: ModelessEditTarget,
+        canvas_rect: RectI,
+        clean_base: ImageBuf,
+        existing_elements: Vec<MarkupElement>,
+        use_long_canvas: bool,
+    ) {
         let dcomp_ok = DCompPresenter::should_prefer_dcomp();
         self.presenter_kind = if dcomp_ok {
             SurfacePresenterKind::DirectComposition
         } else {
             SurfacePresenterKind::LayeredFallback
         };
+        let pin_id = target.pin_id().unwrap_or(0);
+        // [R-5] 必须先按真实虚拟桌面边界（含负坐标左/上副屏）初始化 selector，
+        // 严禁沿用默认 (0,0,1920,1080) 导致负坐标副屏选区被截断或归零！
+        let vb = if self.virtual_bounds.is_valid() {
+            self.virtual_bounds
+        } else {
+            canvas_rect
+        };
+        self.selector = SelectorSessionState::new_idle(
+            ScreenRect::new(vb.left, vb.top, vb.width().max(1), vb.height().max(1)),
+            SelectorFeatureFlags::default(),
+        );
+        let _ = self.selector.begin_for_role(SelectorClientRole::Screenshot);
         self.controller
             .switch_to_modeless_pin_edit(pin_id, canvas_rect.width(), canvas_rect.height());
         let _ = self
@@ -433,13 +582,27 @@ impl CaptureOverlayMultiMonitor {
         self.scene.drag_start = (canvas_rect.left, canvas_rect.top);
         self.scene.drag_end = (canvas_rect.right, canvas_rect.bottom);
         self.scene.modeless_pin_edit = true;
+        self.modeless_target = target;
         self.modeless_base_rect = Some(canvas_rect);
-        self.frozen_canvas = Some(Arc::new(image));
+        self.is_adjusting_selection = false;
+        self.is_long_canvas_session = use_long_canvas;
+        self.long_canvas_scroll_y = 0.0;
+        self.long_canvas_zoom = 1.0;
+        self.history_recall_active = false;
+        self.live_frozen_backup = None;
+        self.live_selection_backup = None;
+        self.first_run_guide.reset();
+        self.frozen_canvas = Some(Arc::new(clean_base));
         self.document = MarkupDocument::new();
+        for mut el in existing_elements {
+            el.translate(canvas_rect.left, canvas_rect.top);
+            let _ = self.document.push_element(el);
+        }
         self.selected_element_id = None;
         self.inline_text_edit = None;
         self.active_tool = Some(self.preferences.current_tool);
         self.active = true;
+        self.scene.mode = t3k_capture_grab::OverlayModeKind::Screenshot;
         self.scene.lifecycle = OverlayLifecycleState::Selected;
         self.scene.dragging = false;
         self.scene.is_dragging_toolbar = false;
@@ -455,6 +618,16 @@ impl CaptureOverlayMultiMonitor {
             8,
             now_ms(),
         );
+    }
+
+    /// `#464` 兼容入口：启动非模态贴图编辑会话（保留旧签名供单测直调）。
+    pub fn begin_modeless_pin_edit(&mut self, pin_id: u64, canvas_rect: RectI, image: ImageBuf) {
+        let target = if pin_id != 0 {
+            ModelessEditTarget::Pin(pin_id)
+        } else {
+            ModelessEditTarget::StandaloneImage(StandaloneImageSessionMeta::default())
+        };
+        self.begin_modeless_edit_with_elements(target, canvas_rect, image, Vec::new(), false);
     }
 
     /// 软联动切换至录屏 LivePassthrough（保留当前取景框）。
@@ -582,8 +755,9 @@ impl CaptureOverlayMultiMonitor {
         }
     }
 
-    /// 切换当前标注工具并同步 `#551` 独立工具参数槽位；切至异工具时清除不匹配的选中图元。
+    /// 切换当前标注工具并同步 `#551` 独立工具参数槽位；切工具前自动提交并静默清理空文本框。
     pub fn select_markup_tool(&mut self, tool: MarkupTool) {
+        crate::capture::live_window::text_ime::commit_inline_text_edit(self);
         if let Some(sel_id) = self.selected_element_id
             && self
                 .document
@@ -611,8 +785,9 @@ impl CaptureOverlayMultiMonitor {
         }
     }
 
-    /// 退出标注工具回到选区拖动态。
+    /// 退出标注工具回到选区拖动态（自动提交内联文本并静默删空框）。
     pub fn deactivate_markup_tool(&mut self) {
+        crate::capture::live_window::text_ime::commit_inline_text_edit(self);
         self.close_all_popups(true);
         self.inline_text_edit = None;
         self.selected_element_id = None;
@@ -627,10 +802,21 @@ impl CaptureOverlayMultiMonitor {
         id
     }
 
-    /// 撤销一步标注操作。
+    /// 撤销一步标注操作（内联文本编辑态保活不强踢出）。
     pub fn undo_annotation(&mut self) -> bool {
-        self.inline_text_edit = None;
+        let editing_id = self.inline_text_edit.as_ref().map(|ie| ie.element_id);
         let ok = self.document.undo();
+        if let Some(eid) = editing_id {
+            if let Some(el) = self.document.elements().iter().find(|e| e.id == eid) {
+                let len = el.text.chars().count();
+                if let Some(ref mut ie) = self.inline_text_edit {
+                    ie.caret_pos = ie.caret_pos.min(len);
+                    ie.sel_range = None;
+                }
+            } else {
+                self.inline_text_edit = None;
+            }
+        }
         if let Some(sel_id) = self.selected_element_id
             && !self.document.elements().iter().any(|e| e.id == sel_id)
         {
@@ -639,10 +825,22 @@ impl CaptureOverlayMultiMonitor {
         ok
     }
 
-    /// 重做一步标注操作。
+    /// 重做一步标注操作（内联文本编辑态保活）。
     pub fn redo_annotation(&mut self) -> bool {
-        self.inline_text_edit = None;
-        self.document.redo()
+        let editing_id = self.inline_text_edit.as_ref().map(|ie| ie.element_id);
+        let ok = self.document.redo();
+        if let Some(eid) = editing_id {
+            if let Some(el) = self.document.elements().iter().find(|e| e.id == eid) {
+                let len = el.text.chars().count();
+                if let Some(ref mut ie) = self.inline_text_edit {
+                    ie.caret_pos = ie.caret_pos.min(len);
+                    ie.sel_range = None;
+                }
+            } else {
+                self.inline_text_edit = None;
+            }
+        }
+        ok
     }
 
     /// 清空全部标注（支持单步 Undo 恢复）。
@@ -741,7 +939,17 @@ impl CaptureOverlayMultiMonitor {
     pub fn close(&mut self) {
         self.active = false;
         self.set_active_popup(ActiveCapturePopup::None);
+        self.detector.end_session();
+        self.spring_animator.reset();
+        self.velocity_tracker.reset();
+        self.oscillation_filter.reset();
+        self.first_run_guide.reset();
         self.frozen_canvas = None;
+        self.live_frozen_backup = None;
+        self.live_selection_backup = None;
+        self.history_recall_active = false;
+        self.history_recall_index = 0;
+        self.history_total_count = 0;
         self.document = MarkupDocument::new();
         self.selected_element_id = None;
         self.inline_text_edit = None;
@@ -750,6 +958,11 @@ impl CaptureOverlayMultiMonitor {
         self.scene.modeless_pin_edit = false;
         self.scene.dragging = false;
         self.scene.is_dragging_toolbar = false;
+        self.is_adjusting_selection = false;
+        self.is_long_canvas_session = false;
+        self.long_canvas_scroll_y = 0.0;
+        self.long_canvas_zoom = 1.0;
+        self.modeless_target = ModelessEditTarget::None;
         self.modeless_base_rect = None;
         self.locked_toolbar_anchor = None;
         self.saved_selection_before_invert = None;

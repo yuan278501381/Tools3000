@@ -1,7 +1,8 @@
 use super::*;
 use crate::capture::inplace_translate_flow::InPlaceTranslateMode;
-use t3k_capture_markup::PointI;
+use t3k_capture_markup::{MarkupTool, PointI};
 use t3k_screen_selector::ScreenRect;
+use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 
 #[test]
 fn modeless_httransparent_outside_and_interactive_inside() {
@@ -195,4 +196,242 @@ fn extract_selected_capture_image_returns_none_when_inactive_with_stale_selectio
     assert_eq!(sel, RectI::new(100, 100, 400, 300));
     assert_eq!(img.width(), 300);
     assert_eq!(img.height(), 200);
+}
+
+#[test]
+fn render_timer_gate_runs_only_for_active_animations_and_idles_to_zero() {
+    let mut ov = CaptureOverlayMultiMonitor {
+        virtual_bounds: RectI::new(0, 0, 1920, 1080),
+        ..Default::default()
+    };
+    ov.active = false;
+    assert!(!should_run_render_timer(&ov, 10_000));
+
+    ov.active = true;
+    assert!(!should_run_render_timer(&ov, 10_000), "纯空闲态必须停表归零功耗");
+
+    // 1) Toast 有效期内保持 16ms 刷新，超时后立即停表
+    ov.loupe_toast_text = "HEX: #FF0000".to_string();
+    ov.loupe_toast_until_ms = 11_200;
+    assert!(should_run_render_timer(&ov, 10_500));
+    assert!(!should_run_render_timer(&ov, 11_300));
+    ov.loupe_toast_text.clear();
+    ov.loupe_toast_until_ms = 0;
+
+    // 2) 层级徽章淡出期内 (until + 360ms) 持续刷新，过期后停表
+    ov.hierarchy_badge_text = "窗口层级 2/4".to_string();
+    ov.hierarchy_badge_until_ms = 12_000;
+    assert!(should_run_render_timer(&ov, 12_250));
+    assert!(!should_run_render_timer(&ov, 12_500));
+    ov.hierarchy_badge_text.clear();
+    ov.hierarchy_badge_until_ms = 0;
+
+    // 3) 弹簧动画激活时运行，收敛后停表
+    ov.spring_animator.snap_to(RectF::new(10.0, 10.0, 100.0, 100.0));
+    ov.spring_animator.animate_hierarchy_to(RectF::new(0.0, 0.0, 400.0, 300.0));
+    assert!(should_run_render_timer(&ov, 13_000));
+    ov.spring_animator.active = false;
+    assert!(!should_run_render_timer(&ov, 13_000));
+
+    // 4) 内联文本编辑态保持 480ms 光标闪烁
+    ov.inline_text_edit = Some(crate::capture::capture_overlay::InlineTextEditState {
+        element_id: 1,
+        caret_pos: 0,
+        sel_range: None,
+        blink_start_ms: 13_000,
+    });
+    assert!(should_run_render_timer(&ov, 13_100));
+    ov.inline_text_edit = None;
+    assert!(!should_run_render_timer(&ov, 13_100));
+}
+
+#[test]
+fn non_beauty_export_applies_rounded_corners_alpha_and_partial_dirty_plan() {
+    let mut ov = CaptureOverlayMultiMonitor {
+        virtual_bounds: RectI::new(0, 0, 1920, 1080),
+        ..Default::default()
+    };
+    ov.beauty_shell.enabled = false;
+    ov.scene.corner_radius = 18.0;
+    let sel = RectI::new(100, 100, 260, 220);
+    let base = ImageBuf::filled_bgra(160, 120, PixelFormat::Bgra8Straight, [40, 120, 220, 255]).unwrap();
+    let exported = compose_capture_export_image(&ov, sel, base);
+    assert_eq!((exported.width(), exported.height()), (160, 120));
+    // [2.4] 非美壳圆角导出必须真实应用 apply_rounded_corners：四角像素透明、中心保持不透明
+    assert_eq!(exported.row(0)[3], 0, "左上角应被圆角裁切为透明");
+    assert_eq!(exported.row(60)[(80 * 4) + 3], 255, "图像中心应保持不透明");
+
+    // #110 内联打字局部脏区计算与 Present1 脏计划验证（含负坐标左副屏客户端偏移换算）
+    let vbounds = RectI::new(-1920, 0, 1920, 1080);
+    let dirty_scr = compute_inline_text_dirty_rect(
+        Some(RectI::new(-1500, 200, -1380, 240)),
+        Some(RectI::new(-1500, 200, -1320, 244)),
+        1.5,
+        vbounds,
+    )
+    .expect("inline text dirty rect");
+    assert!(dirty_scr.left < -1500 && dirty_scr.right > -1320);
+    let plan = build_capture_viewport_dirty_plan(vbounds, Some(dirty_scr));
+    assert!(plan.dirty);
+    assert!(!plan.full_viewport, "局部文本脏区必须启用 Present1 局部提交而非 full_viewport");
+    assert_eq!(plan.present_dirty_rects.len(), 1);
+    let local_rc = plan.present_dirty_rects[0];
+    assert!(local_rc.left >= 0 && local_rc.right <= vbounds.width());
+    assert!(local_rc.width() < 400 && local_rc.height() < 200);
+
+    // 无局部脏区时回退完整视口
+    let full_plan = build_capture_viewport_dirty_plan(vbounds, None);
+    assert!(full_plan.full_viewport);
+
+    // #110 Selected 态空白区无悬停/拖拽/特效变化时跳过重绘，悬停手柄或十字线激活时不跳过
+    let idle = self::wndproc::MouseMoveVisualSnap {
+        has_selection: true,
+        dragging_any: false,
+        hovered_handle: t3k_capture_grab::HitArea::None,
+        hovered_corner: None,
+        hovered_toolbar_cmd: None,
+        popup_open: false,
+        first_run_hovered: t3k_graphics::first_run_guide::FirstRunGuideHit::None,
+        hovered_snap_rect: None,
+        text_replace_hovered: None,
+        needs_cursor_overlay: false,
+    };
+    assert!(self::wndproc::should_skip_idle_selected_mousemove_redraw(
+        &idle,
+        &idle,
+        &self::hover_menu::HoverMenuDecision::NoChange,
+    ));
+    let mut hover_handle = idle;
+    hover_handle.hovered_handle = t3k_capture_grab::HitArea::RB;
+    assert!(!self::wndproc::should_skip_idle_selected_mousemove_redraw(
+        &idle,
+        &hover_handle,
+        &self::hover_menu::HoverMenuDecision::NoChange,
+    ));
+    let mut with_crosshair = idle;
+    with_crosshair.needs_cursor_overlay = true;
+    assert!(!self::wndproc::should_skip_idle_selected_mousemove_redraw(
+        &with_crosshair,
+        &with_crosshair,
+        &self::hover_menu::HoverMenuDecision::NoChange,
+    ));
+}
+
+#[test]
+fn modeless_negative_monitor_hit_test_and_lossless_reedit_preserve_vectors() {
+    use crate::capture::capture_overlay::ModelessEditTarget;
+
+    // 1) [R-5] 左侧副屏负坐标 virtual_bounds (-1920, 0)..(1920, 1080) 非模态命中与侧边 4 钮不穿透
+    let mut ov = CaptureOverlayMultiMonitor {
+        virtual_bounds: RectI::new(-1920, 0, 1920, 1080),
+        ..Default::default()
+    };
+    let mut el = t3k_capture_markup::MarkupElement::new(7, MarkupTool::Rectangle);
+    el.start_pt = PointI::new(-1400, 220);
+    el.end_pt = PointI::new(-1200, 340);
+    let base = ImageBuf::filled_bgra(300, 200, PixelFormat::Bgra8Straight, [30, 60, 180, 255]).unwrap();
+
+    // [R-1] begin_modeless_edit_with_elements 必须完整保留原有矢量图层，绝不清空！
+    ov.begin_modeless_edit_with_elements(
+        ModelessEditTarget::Pin(42),
+        RectI::new(-1500, 200, -1200, 400),
+        base,
+        vec![el],
+        false,
+    );
+    assert!(ov.is_modeless_session());
+    assert_eq!(ov.modeless_target.pin_id(), Some(42));
+    assert_eq!(ov.document.len(), 1, "贴图二次标注必须无损保留原有矢量图元");
+
+    ov.scene.primary_toolbar_rect = RectF::new(-1500.0, 412.0, -1100.0, 452.0);
+    let size_hud = RectF::new(-1500.0, 160.0, -1340.0, 194.0);
+    let side_bar = RectF::new(-1188.0, 210.0, -1156.0, 350.0);
+
+    assert!(is_modeless_point_interactive_with_side(&ov, size_hud, side_bar, (-1350, 300)));
+    assert!(is_modeless_point_interactive_with_side(&ov, size_hud, side_bar, (-1170, 260)));
+    assert!(!is_modeless_point_interactive_with_side(&ov, size_hud, side_bar, (-1850, 50)));
+    assert!(!is_modeless_point_interactive_with_side(&ov, size_hud, side_bar, (600, 500)));
+}
+
+#[test]
+fn standalone_sidecar_and_long_image_sessions_do_not_spawn_pins_and_match_p1_contract() {
+    use crate::capture::capture_overlay::{
+        ModelessEditTarget, StandaloneImageSessionMeta, StandaloneSidecarSessionMeta,
+    };
+    use crate::capture::live_window::standalone_session::{
+        build_reannotated_image_event_payload, build_sidecar_store, compute_standalone_canvas_rect,
+    };
+    use crate::capture::pin_windows::live_pin_count;
+    use std::path::Path;
+
+    let pins_before = live_pin_count();
+
+    // 1) [R-3] 独立 Sidecar 重标注会话无 pinId、不新增桌面贴图，载荷字段 100% 对齐 P1 契约
+    let mut ov = CaptureOverlayMultiMonitor {
+        virtual_bounds: RectI::new(0, 0, 1920, 1080),
+        ..Default::default()
+    };
+    let (_, default_sidecar_dir) = build_sidecar_store(None);
+    assert_eq!(
+        default_sidecar_dir.file_name().and_then(|s| s.to_str()),
+        Some(t3k_capture_markup::constants::SIDECAR_SUBDIR_NAME)
+    );
+    let meta = StandaloneSidecarSessionMeta {
+        source_image_path: std::path::PathBuf::from("C:\\tmp\\clip.png"),
+        sidecar_dir: default_sidecar_dir.clone(),
+        base_group_key: "base_hash_abc".to_string(),
+        source_clipboard_id: Some(77),
+        replace_same_base: true,
+    };
+    let img = ImageBuf::filled_bgra(400, 300, PixelFormat::Bgra8Straight, [10, 20, 30, 255]).unwrap();
+    ov.begin_modeless_edit_with_elements(
+        ModelessEditTarget::StandaloneSidecar(meta),
+        RectI::new(760, 390, 1160, 690),
+        img.clone(),
+        Vec::new(),
+        false,
+    );
+    assert!(ov.is_modeless_session());
+    assert_eq!(ov.modeless_target.pin_id(), None);
+    assert_eq!(live_pin_count(), pins_before, "独立重标注绝不可创建临时贴图");
+
+    let ev = build_reannotated_image_event_payload(
+        Path::new("C:\\tmp\\reannotated.png"),
+        "base_hash_abc",
+        Some(77),
+        true,
+        &default_sidecar_dir,
+        true,
+        400,
+        300,
+    );
+    assert_eq!(ev["imagePath"], "C:\\tmp\\reannotated.png");
+    assert_eq!(ev["baseGroupKey"], "base_hash_abc");
+    assert_eq!(ev["sourceClipboardId"], 77);
+    assert_eq!(ev["replaceSameBase"], true);
+    assert_eq!(ev["hasSidecar"], true);
+    assert_eq!(ev["width"], 400);
+    assert_eq!(ev["height"], 300);
+
+    // 2) [R-16] 长截图 / 拼图独立标注入口：常规图 1:1 居中，超屏长图自动启用长画布滚卷视口
+    let work = RectI::new(0, 0, 1920, 1040);
+    let (normal_rc, normal_long) = compute_standalone_canvas_rect(600, 400, work, false);
+    assert!(!normal_long);
+    assert_eq!((normal_rc.width(), normal_rc.height()), (600, 400));
+
+    let (tall_rc, tall_long) = compute_standalone_canvas_rect(800, 4200, work, false);
+    assert!(tall_long, "超屏长图必须自动启用 1:1 长画布模式而非压扁拉伸");
+    assert_eq!(tall_rc.width(), 800);
+    assert!(tall_rc.height() <= work.height() - 140);
+
+    ov.begin_modeless_edit_with_elements(
+        ModelessEditTarget::StandaloneImage(StandaloneImageSessionMeta::default()),
+        tall_rc,
+        img,
+        Vec::new(),
+        tall_long,
+    );
+    assert!(ov.is_modeless_session());
+    assert!(ov.is_long_canvas_session);
+    assert_eq!(ov.modeless_target.pin_id(), None);
 }

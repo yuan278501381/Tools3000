@@ -17,15 +17,23 @@ use t3k_ocr::types::{OcrPageExtraction, OcrResult, PixelRect};
 use t3k_ocr::{OcrImage, OcrPixelFormat, detect_barcodes};
 
 use crate::capture::capture_overlay::CaptureOverlayMultiMonitor;
+use crate::capture::collage_editor::decode_image_file_wic;
+use crate::capture::collage_editor::export::{
+    CaptureExportConfig, emit_overlay_completion_toast, encode_image_for_path_with_quality,
+    filter_index_for_format, format_capture_export_filename, resolve_save_path_with_extension,
+    save_dialog_filters_json, save_image_with_export_config,
+};
 use crate::capture::inplace_translate_flow::{
     InPlaceTranslateMode, TextReplaceSessionState, run_ocr_line_boxes, spawn_inplace_translate_async,
 };
-use crate::capture::pin_windows::{create_pin_from_image, finish_modeless_pin_edit_with_rect};
+use crate::capture::pin_windows::{
+    create_pin_from_image, save_pin_sidecar_if_enabled,
+};
 use crate::capture::scroll_overlay::{ScrollOverlayMode, start_scroll_capture_live};
 use crate::ipc_client::OverlayIpcClient;
 use crate::native_win::{
-    now_epoch_ms, resolve_capture_save_dir, resolve_recording_countdown_sec,
-    resolve_recording_save_dir, write_image_png_to_dir, write_image_to_clipboard_dib,
+    crop_image_buf, now_epoch_ms, resolve_capture_save_dir, resolve_recording_countdown_sec,
+    resolve_recording_save_dir, write_image_to_clipboard_dib,
 };
 use crate::overlay_i18n::OverlayI18n;
 use crate::studio_ocr::recording_indicator::start_or_update_recording_indicator;
@@ -36,15 +44,82 @@ use super::screen_grab::resolve_monitor_work_for_rect;
 use super::shortcut_hint::{
     ShortcutAvoidPriority, ShortcutHintContext, ShortcutObstacle, show_shortcut_hint_context,
 };
+use super::standalone_session::{
+    ModelessCommitAction, cancel_modeless_session_if_any, commit_modeless_session,
+    record_capture_into_histories,
+};
 use super::{
-    CAPTURE_HWND, MODELESS_PIN_ID, RECORDING_MODE_FLAG, WM_APP_TRANSLATE_READY,
+    CAPTURE_HWND, RECORDING_MODE_FLAG, WM_APP_TRANSLATE_READY,
     close_capture_overlay_with_reason, extract_selected_capture_image, render_capture_overlay_frame,
     sync_recording_shortcut_hint, sync_shortcut_hint_for_current_state,
 };
 
-/// `WM_ACCESSIBILITY_INVOKE_TOOLBAR (0x804A)` 全量指令分发（兼容经典 `1..=13, 21` 及扩展 `14..=32`）。
+/// 提取常规截屏导出三件套：`(sel, final_composited, clean_base, local_elements, keep_layers, baked)`。
+fn extract_regular_capture_bundle()
+-> Option<(
+    RectI,
+    ImageBuf,
+    ImageBuf,
+    Vec<t3k_capture_markup::MarkupElement>,
+    bool,
+    bool,
+)> {
+    CaptureOverlayMultiMonitor::global()
+        .lock()
+        .ok()
+        .and_then(|mut ov| {
+            if !ov.active || ov.is_modeless_session() {
+                return None;
+            }
+            super::text_ime::commit_inline_text_edit(&mut ov);
+            let sel = current_selection_rect(&ov)?;
+            let rel = RectI::new(
+                sel.left - ov.virtual_bounds.left,
+                sel.top - ov.virtual_bounds.top,
+                sel.right - ov.virtual_bounds.left,
+                sel.bottom - ov.virtual_bounds.top,
+            );
+            let clean_base = ov
+                .frozen_canvas
+                .as_deref()
+                .and_then(|fc| crop_image_buf(fc, rel))
+                .or_else(|| {
+                    ImageBuf::new_zeroed(
+                        sel.width().max(32) as u32,
+                        sel.height().max(32) as u32,
+                        PixelFormat::Bgra8Straight,
+                    )
+                })?;
+            let clean_straight = clean_base.convert_to(PixelFormat::Bgra8Straight);
+            let mut local_elems = ov.document.elements().to_vec();
+            for el in &mut local_elems {
+                el.translate(-sel.left, -sel.top);
+            }
+            let composited = compose_capture_export_image(&ov, sel, clean_straight.clone());
+            let keep_layers = ov.runtime_prefs.keep_editable_layers;
+            let baked = ov.beauty_shell.enabled || ov.scene.corner_radius > 0.5;
+            Some((sel, composited, clean_straight, local_elems, keep_layers, baked))
+        })
+}
+
+fn save_regular_capture_sidecar_if_applicable(
+    final_img: &ImageBuf,
+    clean_base: &ImageBuf,
+    local_elems: &[t3k_capture_markup::MarkupElement],
+    keep_layers: bool,
+    baked: bool,
+) {
+    if keep_layers && !baked && !local_elems.is_empty() {
+        let _ = save_pin_sidecar_if_enabled(final_img, clean_base, local_elems);
+    }
+}
+
+/// `WM_ACCESSIBILITY_INVOKE_TOOLBAR (0x804A)` 全量指令分发（兼容经典 `1..=13, 21` 及扩展 `14..=35`）。
 pub fn handle_toolbar_invoke(id: usize) {
-    let modeless_pin = MODELESS_PIN_ID.load(Ordering::Acquire);
+    let is_modeless = CaptureOverlayMultiMonitor::global()
+        .lock()
+        .ok()
+        .is_some_and(|g| g.is_modeless_session());
     let is_rec = RECORDING_MODE_FLAG.load(Ordering::Acquire);
 
     match id {
@@ -73,29 +148,79 @@ pub fn handle_toolbar_invoke(id: usize) {
             sync_shortcut_hint_for_current_state();
         }
         11 => {
-            if is_rec || modeless_pin != 0 {
+            if is_rec {
                 handle_toolbar_invoke(12);
                 return;
             }
-            let payload = extract_selected_capture_image();
+            if is_modeless {
+                let _ = commit_modeless_session(ModelessCommitAction::Confirm, None);
+                return;
+            }
+            let bundle = extract_regular_capture_bundle();
             close_capture_overlay_with_reason("commit");
-            if let Some((sel, img)) = payload {
+            if let Some((sel, img, clean_base, local_elems, keep_layers, baked)) = bundle {
                 if crate::capture::collage_editor::is_waiting_capture_return() {
                     let _ = crate::capture::collage_editor::deliver_captured_image_to_collage(img);
                     return;
                 }
-                let save_dir = resolve_capture_save_dir();
-                let saved_path = write_image_png_to_dir(&img, &save_dir, "screenshot").ok();
-                let copied = write_image_to_clipboard_dib(&img);
+                let export_cfg = CaptureExportConfig::load_current();
+                let want_save = export_cfg.save_to_file;
+                let want_copy = export_cfg.copy_to_clipboard || !want_save;
+                let saved_path = if want_save {
+                    save_image_with_export_config(
+                        &img,
+                        &export_cfg,
+                        "screenshot",
+                    )
+                    .ok()
+                } else {
+                    None
+                };
+                let copied = if want_copy {
+                    write_image_to_clipboard_dib(&img)
+                } else {
+                    false
+                };
+                save_regular_capture_sidecar_if_applicable(
+                    &img,
+                    &clean_base,
+                    &local_elems,
+                    keep_layers,
+                    baked,
+                );
                 let clip_seq = unsafe {
                     windows::Win32::System::DataExchange::GetClipboardSequenceNumber()
                 };
-                if let Some(payload) =
-                    build_clipboard_image_copied_bypass_payload(saved_path.as_deref(), copied, clip_seq)
+                let saved_is_png = saved_path
+                    .as_deref()
+                    .and_then(|p| p.extension())
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("png"));
+                if saved_is_png
+                    && let Some(payload) =
+                        build_clipboard_image_copied_bypass_payload(saved_path.as_deref(), copied, clip_seq)
                     && OverlayIpcClient::global().has_pipe_session()
                 {
                     let _ = OverlayIpcClient::global()
                         .notify_host("capture.clipboardImageCopied", payload);
+                }
+                record_capture_into_histories(
+                    &img,
+                    sel,
+                    saved_path.as_deref(),
+                    "Tools3000",
+                    "Screenshot",
+                    true,
+                );
+                let i18n = OverlayI18n::global();
+                let toast_msg = match (saved_path.is_some(), copied) {
+                    (true, true) => i18n.tr("截图已保存并复制到剪贴板", "Saved & copied"),
+                    (true, false) => i18n.tr("截图已保存", "Screenshot saved"),
+                    (false, true) => i18n.tr("截图已复制到剪贴板", "Copied to clipboard"),
+                    (false, false) => String::new(),
+                };
+                if !toast_msg.is_empty() {
+                    emit_overlay_completion_toast(&toast_msg, sel);
                 }
                 t3k_logging::t3k_info!(
                     "[Capture] 截图已完成: area={}x{}, copied={}, file={}",
@@ -111,21 +236,88 @@ pub fn handle_toolbar_invoke(id: usize) {
         }
         12 => {
             if is_rec {
-                let (sel_rect, show_click_effects, zoom_effect_mode, include_keycast) =
-                    CaptureOverlayMultiMonitor::global()
-                        .lock()
-                        .ok()
-                        .map(|g| {
-                            (
-                                current_selection_rect(&g)
-                                    .unwrap_or_else(|| RectI::new(200, 160, 1000, 720)),
-                                g.record_show_click_effects,
-                                g.record_zoom_effect_mode,
-                                g.record_include_keycast,
-                            )
-                        })
-                        .unwrap_or((RectI::new(200, 160, 1000, 720), false, 0, true));
-                let countdown = resolve_recording_countdown_sec();
+                let rec_cfg = CaptureOverlayMultiMonitor::global()
+                    .lock()
+                    .ok()
+                    .map(|g| {
+                        (
+                            current_selection_rect(&g)
+                                .unwrap_or_else(|| RectI::new(200, 160, 1000, 720)),
+                            g.record_scope_idx,
+                            g.record_format_idx,
+                            g.record_fps,
+                            g.record_bitrate_mbps,
+                            g.record_studio_mode,
+                            g.record_show_click_effects,
+                            g.record_zoom_effect_mode,
+                            g.record_include_keycast,
+                            g.record_mic,
+                            g.record_sys,
+                            g.record_countdown_sec,
+                            g.record_hide_desktop_icons,
+                            g.record_hide_taskbar,
+                            g.record_typing_auto_zoom,
+                            g.record_voice_enhance,
+                            g.record_target_app_audio_only,
+                            g.record_mic_device_id.clone(),
+                        )
+                    })
+                    .unwrap_or((
+                        RectI::new(200, 160, 1000, 720),
+                        0,
+                        0,
+                        30,
+                        8,
+                        false,
+                        false,
+                        0,
+                        true,
+                        true,
+                        true,
+                        0,
+                        false,
+                        false,
+                        false,
+                        false,
+                        false,
+                        String::new(),
+                    ));
+                let (
+                    sel_rect,
+                    scope_idx,
+                    fmt_idx,
+                    fps,
+                    bitrate_mbps,
+                    studio_mode,
+                    show_click_effects,
+                    zoom_effect_mode,
+                    include_keycast,
+                    record_mic,
+                    record_sys,
+                    ov_countdown,
+                    hide_desktop_icons,
+                    hide_taskbar,
+                    typing_auto_zoom,
+                    voice_enhance,
+                    target_app_audio_only,
+                    mic_device_id,
+                ) = rec_cfg;
+                let countdown = if ov_countdown > 0 {
+                    ov_countdown
+                } else {
+                    resolve_recording_countdown_sec()
+                };
+                let scope_mode = match scope_idx {
+                    1 => RecordScopeMode::Window,
+                    2 => RecordScopeMode::Fullscreen,
+                    _ => RecordScopeMode::Region,
+                };
+                let (fmt_name, fmt_ext) = match fmt_idx {
+                    1 => ("hevc", "mp4"),
+                    2 => ("webm", "webm"),
+                    3 => ("gif", "gif"),
+                    _ => ("mp4", "mp4"),
+                };
                 close_capture_overlay_with_reason("commit");
                 let session_id = format!("rec_{}", now_epoch_ms());
                 let rec_state = if countdown > 0 {
@@ -136,15 +328,17 @@ pub fn handle_toolbar_invoke(id: usize) {
                 let _ = start_or_update_recording_indicator(
                     session_id.clone(),
                     sel_rect,
-                    RecordScopeMode::Region,
+                    scope_mode,
                     rec_state,
                     countdown,
                 );
                 sync_recording_shortcut_hint(rec_state, sel_rect);
                 t3k_logging::t3k_info!(
-                    "屏幕录制已准备: session={}, countdown={}s, area={}x{}",
+                    "屏幕录制已准备: session={}, countdown={}s, fmt={}, fps={}, area={}x{}",
                     session_id,
                     countdown,
+                    fmt_name,
+                    fps,
                     sel_rect.width(),
                     sel_rect.height()
                 );
@@ -155,9 +349,22 @@ pub fn handle_toolbar_invoke(id: usize) {
                         json!({
                             "sessionId": session_id,
                             "countdownSec": countdown,
+                            "scope": scope_idx,
+                            "format": fmt_name,
+                            "fps": fps,
+                            "bitrateMbps": bitrate_mbps,
+                            "studioMode": studio_mode,
                             "showClickEffects": show_click_effects,
                             "zoomEffectMode": zoom_effect_mode,
                             "includeKeycast": include_keycast,
+                            "recordMic": record_mic,
+                            "recordSysAudio": record_sys,
+                            "micDeviceId": mic_device_id,
+                            "hideDesktopIcons": hide_desktop_icons,
+                            "hideTaskbar": hide_taskbar,
+                            "typingAutoZoom": typing_auto_zoom,
+                            "voiceEnhance": voice_enhance,
+                            "targetAppAudioOnly": target_app_audio_only,
                             "rect": {
                                 "x": sel_rect.left,
                                 "y": sel_rect.top,
@@ -167,7 +374,7 @@ pub fn handle_toolbar_invoke(id: usize) {
                         }),
                     );
                     let output_path = resolve_recording_save_dir()
-                        .join(format!("record_{session_id}.mp4"))
+                        .join(format!("record_{session_id}.{fmt_ext}"))
                         .display()
                         .to_string();
                     let sid_for_shm = session_id.clone();
@@ -177,6 +384,12 @@ pub fn handle_toolbar_invoke(id: usize) {
                         json!({
                             "sessionId": session_id,
                             "outputPath": output_path,
+                            "format": fmt_name,
+                            "fps": fps,
+                            "bitrateMbps": bitrate_mbps,
+                            "recordMic": record_mic,
+                            "recordSysAudio": record_sys,
+                            "micDeviceId": mic_device_id,
                             "rect": {
                                 "x": sel_rect.left,
                                 "y": sel_rect.top,
@@ -191,14 +404,14 @@ pub fn handle_toolbar_invoke(id: usize) {
                             {
                                 let w = resp.get("width").and_then(serde_json::Value::as_u64).unwrap_or(sel_rect.width().max(16) as u64) as u32;
                                 let h = resp.get("height").and_then(serde_json::Value::as_u64).unwrap_or(sel_rect.height().max(16) as u64) as u32;
-                                let fps = resp.get("fps").and_then(serde_json::Value::as_u64).unwrap_or(30) as u32;
+                                let eff_fps = resp.get("fps").and_then(serde_json::Value::as_u64).unwrap_or(fps as u64) as u32;
                                 crate::studio_ocr::recording_indicator::attach_record_encode_shm(
                                     &sid_for_shm,
                                     shm,
                                     slot_bytes as usize,
                                     w,
                                     h,
-                                    fps,
+                                    eff_fps,
                                 );
                                 t3k_logging::t3k_info!(
                                     "RecordEncodeWorker: isolated encoder started: session={}",
@@ -222,36 +435,47 @@ pub fn handle_toolbar_invoke(id: usize) {
                 return;
             }
 
-            if modeless_pin != 0 {
-                let (sel_opt, updated_img) = CaptureOverlayMultiMonitor::global()
-                    .lock()
-                    .ok()
-                    .map(|g| {
-                        let sel = current_selection_rect(&g);
-                        let img = sel.and_then(|s| compose_modeless_pin_commit_image(&g, s));
-                        (sel, img)
-                    })
-                    .unwrap_or((None, None));
-                close_capture_overlay_with_reason("commit");
-                finish_modeless_pin_edit_with_rect(modeless_pin, updated_img, sel_opt);
+            if is_modeless {
+                let _ = commit_modeless_session(ModelessCommitAction::Pin, None);
                 return;
             }
 
-            let pin_payload = extract_selected_capture_image();
+            let bundle = extract_regular_capture_bundle();
             close_capture_overlay_with_reason("commit");
-            if let Some((sel, img)) = pin_payload {
+            if let Some((sel, img, clean_base, local_elems, keep_layers, baked)) = bundle {
                 if crate::capture::collage_editor::is_waiting_capture_return() {
                     let _ = crate::capture::collage_editor::deliver_captured_image_to_collage(img);
                     return;
                 }
-                let _ = create_pin_from_image(
+                save_regular_capture_sidecar_if_applicable(
+                    &img,
+                    &clean_base,
+                    &local_elems,
+                    keep_layers,
+                    baked,
+                );
+                let pin_res = create_pin_from_image(
                     None,
-                    img,
+                    img.clone(),
                     sel,
                     String::new(),
                     format!("sc_{}", now_epoch_ms()),
                     true,
                 );
+                // 若新建贴图带有可编辑矢量且未烘焙美壳/圆角，同步把干净底图与矢量写回贴图实例（保障首次按 E 立即无损编辑！）
+                if let Ok(new_pin_id) = pin_res
+                    && !baked
+                    && !local_elems.is_empty()
+                {
+                    let _ = crate::capture::pin_windows::apply_edited_markup(
+                        new_pin_id,
+                        clean_base,
+                        Some(img.clone()),
+                        local_elems,
+                        None,
+                    );
+                }
+                record_capture_into_histories(&img, sel, None, "Tools3000", "Pin", true);
             }
         }
         13 => {
@@ -335,10 +559,10 @@ pub fn handle_toolbar_invoke(id: usize) {
         }
         17 => {
             let payload = extract_selected_capture_image();
-            close_capture_overlay_with_reason("commit");
-            if modeless_pin != 0 {
-                // 恢复被隐藏的原贴图，绝不让贴图在按 E 二次标注中点 OCR 后永久失踪
-                finish_modeless_pin_edit_with_rect(modeless_pin, None, None);
+            if is_modeless {
+                cancel_modeless_session_if_any();
+            } else {
+                close_capture_overlay_with_reason("commit");
             }
             if let Some((_sel, img)) = payload {
                 let bgra = img.convert_to(PixelFormat::Bgra8Straight);
@@ -527,6 +751,8 @@ pub fn handle_toolbar_invoke(id: usize) {
         20 => {
             if let Ok(mut g) = CaptureOverlayMultiMonitor::global().lock() {
                 g.beauty_shell.enabled = !g.beauty_shell.enabled;
+                g.prefs_dirty = true;
+                let _ = super::prefs_io::save_all_capture_prefs_from_overlay(&g);
             }
             render_capture_overlay_frame();
         }
@@ -535,6 +761,8 @@ pub fn handle_toolbar_invoke(id: usize) {
                 .lock()
                 .map(|mut g| {
                     g.watermark_enabled = !g.watermark_enabled;
+                    g.watermark_config.enabled = g.watermark_enabled;
+                    g.prefs_dirty = true;
                     g.watermark_enabled
                 })
                 .unwrap_or(false);
@@ -565,53 +793,79 @@ pub fn handle_toolbar_invoke(id: usize) {
             render_capture_overlay_frame();
         }
         23 => {
-            close_capture_overlay_with_reason("cancel");
-            if modeless_pin != 0 {
-                finish_modeless_pin_edit_with_rect(modeless_pin, None, None);
+            if is_modeless {
+                cancel_modeless_session_if_any();
+            } else {
+                close_capture_overlay_with_reason("cancel");
             }
         }
         24 => {
-            let payload = extract_selected_capture_image();
+            if is_modeless {
+                let _ = commit_modeless_session(ModelessCommitAction::QuickSave, None);
+                return;
+            }
+            let bundle = extract_regular_capture_bundle();
             close_capture_overlay_with_reason("commit");
-            if let Some((sel, img)) = payload {
-                if !is_rec
-                    && modeless_pin == 0
-                    && crate::capture::collage_editor::is_waiting_capture_return()
-                {
+            if let Some((sel, img, clean_base, local_elems, keep_layers, baked)) = bundle {
+                if !is_rec && crate::capture::collage_editor::is_waiting_capture_return() {
                     let _ = crate::capture::collage_editor::deliver_captured_image_to_collage(img);
                     return;
                 }
-                let save_dir = resolve_capture_save_dir();
-                let _ = write_image_png_to_dir(&img, &save_dir, "screenshot");
-                if modeless_pin != 0 {
-                    finish_modeless_pin_edit_with_rect(modeless_pin, Some(img), Some(sel));
-                }
-            } else if modeless_pin != 0 {
-                finish_modeless_pin_edit_with_rect(modeless_pin, None, None);
+                let export_cfg = CaptureExportConfig::load_current();
+                let saved = save_image_with_export_config(
+                    &img,
+                    &export_cfg,
+                    "screenshot",
+                )
+                .ok();
+                save_regular_capture_sidecar_if_applicable(
+                    &img,
+                    &clean_base,
+                    &local_elems,
+                    keep_layers,
+                    baked,
+                );
+                record_capture_into_histories(&img, sel, saved.as_deref(), "Tools3000", "Screenshot", true);
+                let i18n = OverlayI18n::global();
+                emit_overlay_completion_toast(
+                    &if saved.is_some() {
+                        i18n.tr("截图已保存", "Screenshot saved")
+                    } else {
+                        i18n.tr("截图保存失败", "Failed to save screenshot")
+                    },
+                    sel,
+                );
             }
         }
         25 => {
-            let payload = extract_selected_capture_image();
+            if is_modeless {
+                let _ = commit_modeless_session(ModelessCommitAction::Copy, None);
+                return;
+            }
+            let bundle = extract_regular_capture_bundle();
             close_capture_overlay_with_reason("commit");
-            if let Some((sel, img)) = payload {
-                if !is_rec
-                    && modeless_pin == 0
-                    && crate::capture::collage_editor::is_waiting_capture_return()
-                {
+            if let Some((sel, img, clean_base, local_elems, keep_layers, baked)) = bundle {
+                if !is_rec && crate::capture::collage_editor::is_waiting_capture_return() {
                     let _ = crate::capture::collage_editor::deliver_captured_image_to_collage(img);
                     return;
                 }
                 // 纯复制不向用户截图目录落盘，也不发送无 path 的残缺 capture.clipboardImageCopied
-                // （避免触发 P1 剪贴板旁路抑制导致历史剪贴板吞图，放行 WM_CLIPBOARDUPDATE 自然入库）。
                 let copied = write_image_to_clipboard_dib(&img);
                 debug_assert!(
                     build_clipboard_image_copied_bypass_payload(None, copied, 0).is_none()
                 );
-                if modeless_pin != 0 {
-                    finish_modeless_pin_edit_with_rect(modeless_pin, Some(img), Some(sel));
+                save_regular_capture_sidecar_if_applicable(
+                    &img,
+                    &clean_base,
+                    &local_elems,
+                    keep_layers,
+                    baked,
+                );
+                record_capture_into_histories(&img, sel, None, "Tools3000", "Screenshot", true);
+                let i18n = OverlayI18n::global();
+                if copied {
+                    emit_overlay_completion_toast(&i18n.tr("已复制到剪贴板", "Copied to clipboard"), sel);
                 }
-            } else if modeless_pin != 0 {
-                finish_modeless_pin_edit_with_rect(modeless_pin, None, None);
             }
         }
         34 => {
@@ -619,21 +873,180 @@ pub fn handle_toolbar_invoke(id: usize) {
             let _ = super::switch_capture_to_recording_live();
         }
         35 => {
-            // 另存为：弹出 Win32 原生保存文件对话框（受模态防抢焦守卫保护），取消则保留在截屏覆盖层
-            let payload = extract_selected_capture_image();
-            if let Some((sel, img)) = payload {
+            // 另存为：优先走 P4 隔离进程 `shell-dialog` (PNG/JPG/WebP/BMP 4 格式 + 命名模板)，无 pipe 回退本地对话框（[3.7]）
+            let export_cfg = CaptureExportConfig::load_current();
+            let default_dir = if export_cfg.save_dir.as_os_str().is_empty() {
+                resolve_capture_save_dir()
+            } else {
+                export_cfg.save_dir.clone()
+            };
+            let _ = std::fs::create_dir_all(&default_dir);
+
+            if is_modeless {
+                let preview_dims = CaptureOverlayMultiMonitor::global()
+                    .lock()
+                    .ok()
+                    .and_then(|g| current_selection_rect(&g))
+                    .map(|s| (s.width().max(1) as u32, s.height().max(1) as u32))
+                    .unwrap_or((800, 600));
+                let default_name = format_capture_export_filename(
+                    &export_cfg.filename_template,
+                    "Tools3000",
+                    &export_cfg.format,
+                    preview_dims.0,
+                    preview_dims.1,
+                    None,
+                );
+                if OverlayIpcClient::global().has_pipe_session() {
+                    let req = json!({
+                        "mode": "saveFile",
+                        "title": OverlayI18n::global().tr("另存为图片", "Save Image As"),
+                        "ownerHwnd": CAPTURE_HWND.load(Ordering::Acquire) as u64,
+                        "initialDirectory": default_dir.display().to_string(),
+                        "defaultDir": default_dir.display().to_string(),
+                        "defaultFileName": default_name,
+                        "defaultName": default_name,
+                        "defaultExtension": export_cfg.format,
+                        "filters": save_dialog_filters_json(),
+                        "filterIndex": filter_index_for_format(&export_cfg.format),
+                    });
+                    let _ = OverlayIpcClient::global().delegate_to_worker(
+                        "shell-dialog",
+                        "saveFile",
+                        req,
+                        move |resp| {
+                            if let Some(raw_p) = resp
+                                .get("selectedPath")
+                                .or_else(|| resp.get("path"))
+                                .and_then(serde_json::Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                            {
+                                let fidx = resp
+                                    .get("selectedFilterIndex")
+                                    .or_else(|| resp.get("filterIndex"))
+                                    .and_then(serde_json::Value::as_u64)
+                                    .unwrap_or(1) as u32;
+                                let resolved = resolve_save_path_with_extension(raw_p, fidx);
+                                let _ = commit_modeless_session(
+                                    ModelessCommitAction::SaveAs,
+                                    Some(resolved),
+                                );
+                            }
+                        },
+                    );
+                    return;
+                }
                 let owner = windows::Win32::Foundation::HWND(
                     CAPTURE_HWND.load(Ordering::Acquire) as *mut _,
                 );
                 let _modal_guard = super::live_preview::ModalSystemDialogGuard::enter();
                 if let Some(target_path) = open_save_png_file_dialog(owner) {
-                    let _ = t3k_capture_markup::encode_image_png_default(&img)
-                        .ok()
-                        .and_then(|bytes| std::fs::write(&target_path, bytes).ok());
+                    let _ = commit_modeless_session(ModelessCommitAction::SaveAs, Some(target_path));
+                } else {
+                    render_capture_overlay_frame();
+                }
+                return;
+            }
+
+            let bundle = extract_regular_capture_bundle();
+            if let Some((sel, img, clean_base, local_elems, keep_layers, baked)) = bundle {
+                let default_name = format_capture_export_filename(
+                    &export_cfg.filename_template,
+                    "Tools3000",
+                    &export_cfg.format,
+                    img.width(),
+                    img.height(),
+                    None,
+                );
+                if OverlayIpcClient::global().has_pipe_session() {
+                    let quality = export_cfg.quality;
+                    let req = json!({
+                        "mode": "saveFile",
+                        "title": OverlayI18n::global().tr("另存为图片", "Save Image As"),
+                        "ownerHwnd": CAPTURE_HWND.load(Ordering::Acquire) as u64,
+                        "initialDirectory": default_dir.display().to_string(),
+                        "defaultDir": default_dir.display().to_string(),
+                        "defaultFileName": default_name,
+                        "defaultName": default_name,
+                        "defaultExtension": export_cfg.format,
+                        "filters": save_dialog_filters_json(),
+                        "filterIndex": filter_index_for_format(&export_cfg.format),
+                    });
                     close_capture_overlay_with_reason("commit");
-                    if modeless_pin != 0 {
-                        finish_modeless_pin_edit_with_rect(modeless_pin, Some(img), Some(sel));
+                    let _ = OverlayIpcClient::global().delegate_to_worker(
+                        "shell-dialog",
+                        "saveFile",
+                        req,
+                        move |resp| {
+                            if let Some(raw_p) = resp
+                                .get("selectedPath")
+                                .or_else(|| resp.get("path"))
+                                .and_then(serde_json::Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                            {
+                                let fidx = resp
+                                    .get("filterIndex")
+                                    .and_then(serde_json::Value::as_u64)
+                                    .unwrap_or(1) as u32;
+                                let resolved = resolve_save_path_with_extension(raw_p, fidx);
+                                if let Ok(bytes) =
+                                    encode_image_for_path_with_quality(&img, &resolved, quality)
+                                    && std::fs::write(&resolved, bytes).is_ok()
+                                {
+                                    save_regular_capture_sidecar_if_applicable(
+                                        &img,
+                                        &clean_base,
+                                        &local_elems,
+                                        keep_layers,
+                                        baked,
+                                    );
+                                    record_capture_into_histories(
+                                        &img,
+                                        sel,
+                                        Some(&resolved),
+                                        "Tools3000",
+                                        "Screenshot",
+                                        true,
+                                    );
+                                    let i18n = OverlayI18n::global();
+                                    emit_overlay_completion_toast(
+                                        &i18n.tr("截图已保存", "Screenshot saved"),
+                                        sel,
+                                    );
+                                }
+                            }
+                        },
+                    );
+                    return;
+                }
+                let owner = windows::Win32::Foundation::HWND(
+                    CAPTURE_HWND.load(Ordering::Acquire) as *mut _,
+                );
+                let _modal_guard = super::live_preview::ModalSystemDialogGuard::enter();
+                if let Some(target_path) = open_save_png_file_dialog(owner) {
+                    if let Ok(bytes) =
+                        encode_image_for_path_with_quality(&img, &target_path, export_cfg.quality)
+                    {
+                        let _ = std::fs::write(&target_path, bytes);
                     }
+                    save_regular_capture_sidecar_if_applicable(
+                        &img,
+                        &clean_base,
+                        &local_elems,
+                        keep_layers,
+                        baked,
+                    );
+                    record_capture_into_histories(
+                        &img,
+                        sel,
+                        Some(&target_path),
+                        "Tools3000",
+                        "Screenshot",
+                        true,
+                    );
+                    close_capture_overlay_with_reason("commit");
                 } else {
                     render_capture_overlay_frame();
                 }
@@ -772,6 +1185,21 @@ pub(super) fn open_save_png_file_dialog(
     }
 }
 
+pub(super) fn apply_capture_export_post_effects_pub(
+    ov: &CaptureOverlayMultiMonitor,
+    cropped: ImageBuf,
+) -> ImageBuf {
+    apply_capture_export_post_effects(ov, cropped)
+}
+
+fn load_watermark_logo_if_configured(ov: &CaptureOverlayMultiMonitor) -> Option<ImageBuf> {
+    let raw = ov.watermark_config.image_path.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    decode_image_file_wic(raw)
+}
+
 fn apply_capture_export_post_effects(
     ov: &CaptureOverlayMultiMonitor,
     mut cropped: ImageBuf,
@@ -792,16 +1220,26 @@ fn apply_capture_export_post_effects(
             cropped = ov_img.convert_to(PixelFormat::Bgra8Straight);
         }
     }
-    if ov.beauty_shell.enabled
-        && let Some(beautified) = BeautyShell::apply(&cropped, &ov.beauty_shell)
-    {
-        cropped = beautified;
+    if ov.beauty_shell.enabled {
+        if let Some(beautified) = BeautyShell::apply(&cropped, &ov.beauty_shell) {
+            cropped = beautified;
+        }
+    } else if ov.scene.corner_radius > 0.5 {
+        // [2.4] 非美壳分支应用真实选区圆角抗锯齿透明裁切！
+        let radius_px = ov.scene.corner_radius * ov.scene.dpi_scale.clamp(1.0, 4.0);
+        cropped = t3k_capture_markup::apply_rounded_corners(&cropped, radius_px);
     }
     if ov.watermark_enabled || ov.watermark_config.policy_forced {
         let mut cfg = ov.watermark_config.clone();
         cfg.enabled = true;
+        let logo = load_watermark_logo_if_configured(ov);
         let mut art = ExportWatermarkArtifact::unwatermarked(cropped);
-        let _ = WatermarkRenderer::apply_once_for_export(&mut art, &cfg, &ov.watermark_context, None);
+        let _ = WatermarkRenderer::apply_once_for_export(
+            &mut art,
+            &cfg,
+            &ov.watermark_context,
+            logo.as_ref(),
+        );
         cropped = art.image;
     }
     cropped
@@ -829,16 +1267,26 @@ pub(crate) fn compose_capture_export_image(
         }
     }
     ov.rasterize_annotations_into_origin((sel.left, sel.top), &mut cropped);
-    if ov.beauty_shell.enabled
-        && let Some(beautified) = BeautyShell::apply(&cropped, &ov.beauty_shell)
-    {
-        cropped = beautified;
+    if ov.beauty_shell.enabled {
+        if let Some(beautified) = BeautyShell::apply(&cropped, &ov.beauty_shell) {
+            cropped = beautified;
+        }
+    } else if ov.scene.corner_radius > 0.5 {
+        // [2.4] 非美壳分支应用真实选区圆角导出（不再永远输出直角！）
+        let radius_px = ov.scene.corner_radius * ov.scene.dpi_scale.clamp(1.0, 4.0);
+        cropped = t3k_capture_markup::apply_rounded_corners(&cropped, radius_px);
     }
     if ov.watermark_enabled || ov.watermark_config.policy_forced {
         let mut cfg = ov.watermark_config.clone();
         cfg.enabled = true;
+        let logo = load_watermark_logo_if_configured(ov);
         let mut art = ExportWatermarkArtifact::unwatermarked(cropped);
-        let _ = WatermarkRenderer::apply_once_for_export(&mut art, &cfg, &ov.watermark_context, None);
+        let _ = WatermarkRenderer::apply_once_for_export(
+            &mut art,
+            &cfg,
+            &ov.watermark_context,
+            logo.as_ref(),
+        );
         cropped = art.image;
     }
     cropped

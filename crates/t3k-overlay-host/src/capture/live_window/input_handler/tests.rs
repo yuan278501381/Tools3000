@@ -1,4 +1,5 @@
 use super::*;
+use crate::capture::inplace_translate_flow::OcrLineBox;
 use crate::capture::live_window::input_commands::apply_toolbar_command;
 use t3k_capture_markup::{ArrowStyle, MarkupColor, SliderPopupState, SliderPopupType};
 
@@ -67,7 +68,8 @@ fn inline_text_edit_isolates_keys_and_copies_preferences_styles() {
     assert!(el.text_shadow);
     assert_eq!(el.text_align, ov.preferences.current_text_align);
 
-    // 内联编辑态下输入字符与 Enter 换行、w/a/s/d/Delete 绝不穿透关闭或微调选区
+    // 内联编辑态下输入字符与 Enter 换行、w/a/s/d/Delete 绝不穿透关闭或微调选区；
+    // #110 普通字符键与 VK_PROCESSKEY 返回 Ignored（杜绝 WM_KEYDOWN 前置无意义重绘），仅真实修改键返回 Redraw
     let sel_before = current_selection_rect(&ov).unwrap();
     assert!(handle_char_input(&mut ov, 'a' as u32));
     assert!(handle_char_input(&mut ov, 'b' as u32));
@@ -75,15 +77,34 @@ fn inline_text_edit_isolates_keys_and_copies_preferences_styles() {
     assert!(handle_char_input(&mut ov, 'c' as u32));
     assert_eq!(handle_key_down(&mut ov, VK_LEFT.0), KeyOutcome::Redraw);
     assert_eq!(handle_key_down(&mut ov, VK_DELETE.0), KeyOutcome::Redraw);
-    assert_eq!(handle_key_down(&mut ov, b'W' as u16), KeyOutcome::Redraw);
-    assert_eq!(handle_key_down(&mut ov, b'C' as u16), KeyOutcome::Redraw);
-    assert_eq!(handle_key_down(&mut ov, 0x31), KeyOutcome::Redraw);
+    assert_eq!(handle_key_down(&mut ov, b'W' as u16), KeyOutcome::Ignored);
+    assert_eq!(handle_key_down(&mut ov, b'C' as u16), KeyOutcome::Ignored);
+    assert_eq!(handle_key_down(&mut ov, 0x31), KeyOutcome::Ignored);
+    assert_eq!(
+        handle_key_down(&mut ov, windows::Win32::UI::Input::KeyboardAndMouse::VK_PROCESSKEY.0),
+        KeyOutcome::Ignored
+    );
     assert_eq!(ov.document.len(), 1);
     assert_eq!(ov.document.elements()[0].text, "ab\n");
     assert_eq!(current_selection_rect(&ov).unwrap(), sel_before);
 
+    // #110 650ms 内连续敲字合并为单条 Undo 快照（一次 Ctrl+Z 撤销整组输入）
+    assert!(handle_char_input(&mut ov, 'x' as u32));
+    assert!(handle_char_input(&mut ov, 'y' as u32));
+    assert!(handle_char_input(&mut ov, 'z' as u32));
+    assert_eq!(ov.document.elements()[0].text, "ab\nxyz");
+    assert_eq!(
+        handle_key_down_ex(&mut ov, &mut st, b'Z' as u16, true, false, false, false, false),
+        KeyOutcome::Redraw
+    );
+    assert!(ov.inline_text_edit.is_some(), "编辑态 Ctrl+Z 必须保活不踢出编辑态");
+    assert!(ov.document.elements()[0].text.is_empty());
+
+    // 重新输入一个字使文本框非空再 Esc 提交保留
+    assert!(handle_char_input(&mut ov, 'k' as u32));
     assert_eq!(handle_key_down(&mut ov, VK_ESCAPE.0), KeyOutcome::Redraw);
     assert!(ov.inline_text_edit.is_none());
+    assert_eq!(ov.document.len(), 1);
 }
 
 #[test]
@@ -322,8 +343,19 @@ fn mouse_wheel_adjusts_number_dropdown_and_selection_corner_radius() {
         rect: PopupRect::default(),
         value: 4.0,
     }));
+    // [3.16] SliderPopup 放行滚轮步进调节滑块值，同时非字体 DropdownMenu 仍严格拦截防穿透改画布
     handle_mouse_wheel_with_mods(&mut ov, &mut st, 120, (200, 200), false, false);
-    assert_eq!(ov.preferences.current_stroke_width, w_before);
+    assert_eq!(ov.preferences.current_stroke_width, w_before + 1);
+    let w_after_slider = ov.preferences.current_stroke_width;
+    ov.set_active_popup(ActiveCapturePopup::DropdownMenu(
+        t3k_capture_markup::DropdownMenuPopupState {
+            kind: t3k_capture_markup::DropdownType::ArrowStyle,
+            rect: PopupRect::default(),
+            child_menu_rect: None,
+        },
+    ));
+    handle_mouse_wheel_with_mods(&mut ov, &mut st, 120, (200, 200), false, false);
+    assert_eq!(ov.preferences.current_stroke_width, w_after_slider);
     ov.set_active_popup(ActiveCapturePopup::None);
 
     // Number 工具 Ctrl+滚轮切换起始序号
@@ -576,11 +608,14 @@ fn drag_release_capture_loss_and_missed_lbuttonup_self_heal_prevent_loupe_residu
     assert!(!st.dragging_select);
     assert_eq!(current_selection_rect(&ov), Some(RectI::new(220, 140, 780, 480)));
 
-    // 3) 8 向手柄拉伸遭遇 WM_CAPTURECHANGED / WM_CANCELMODE：立即清零 dragging 与锚点防卡死
+    // 3) 8 向手柄拉伸遭遇 WM_CAPTURECHANGED / WM_CANCELMODE：
+    //    [1.4] 选定态调手柄仅置 is_adjusting_selection，绝不置 scene.dragging 防误弹 Loupe！
     let _ = handle_left_button_down(&mut ov, &mut st, (780, 480));
     assert_eq!(st.resizing_handle, HitArea::RB);
-    assert!(ov.scene.dragging);
+    assert!(ov.is_adjusting_selection);
+    assert!(!ov.scene.dragging);
     assert!(cancel_or_finalize_capture_loss(&mut ov, &mut st));
+    assert!(!ov.is_adjusting_selection);
     assert!(!ov.scene.dragging);
     assert_eq!(st.resizing_handle, HitArea::None);
     assert!(ov.locked_toolbar_anchor.is_none());
@@ -708,4 +743,272 @@ fn fast_4k_frosted_backdrop_respects_luminosity_corridor_and_runs_fast() {
         elapsed_ms < 200,
         "4K fast frosted backdrop took too long: {elapsed_ms}ms"
     );
+}
+
+#[test]
+fn tap_only_shift_cycles_loupe_format_and_cancels_on_repeat_chord_or_pointer() {
+    use windows::Win32::UI::Input::KeyboardAndMouse::VK_LSHIFT;
+
+    let mut ov = CaptureOverlayMultiMonitor {
+        virtual_bounds: RectI::new(0, 0, 1920, 1080),
+        ..Default::default()
+    };
+    ov.active = true;
+    ov.loupe_color_format = 0;
+    let mut st = CaptureInteractionState::default();
+
+    // 1) 纯轻触 Shift 按下 -> 松手 -> 切换格式并弹 1200ms Toast
+    let _ = handle_key_down_ex(&mut ov, &mut st, VK_LSHIFT.0, false, true, false, false, false);
+    assert_eq!(ov.loupe_color_format, 0, "按下期间绝不提前切格式");
+    assert_eq!(
+        handle_key_up(&mut ov, &mut st, VK_SHIFT.0, false, false),
+        KeyOutcome::Redraw
+    );
+    assert_eq!(ov.loupe_color_format, 1);
+    assert!(!ov.loupe_toast_text.is_empty());
+    assert!(ov.loupe_toast_until_ms > 0);
+
+    // 2) 长按自动连发 (is_auto_repeat = true) 熔断，松手不切格式
+    let _ = handle_key_down_ex(&mut ov, &mut st, VK_SHIFT.0, false, true, false, false, false);
+    let _ = handle_key_down_ex(&mut ov, &mut st, VK_SHIFT.0, false, true, false, false, true);
+    assert_eq!(
+        handle_key_up(&mut ov, &mut st, VK_SHIFT.0, false, false),
+        KeyOutcome::Ignored
+    );
+    assert_eq!(ov.loupe_color_format, 1);
+
+    // 3) Shift+异键组合（如 Shift+1 锁比例）熔断，松手不切格式
+    let _ = handle_key_down_ex(&mut ov, &mut st, VK_SHIFT.0, false, true, false, false, false);
+    let _ = handle_key_down_ex(&mut ov, &mut st, b'1' as u16, false, true, false, false, false);
+    assert_eq!(
+        handle_key_up(&mut ov, &mut st, VK_SHIFT.0, false, false),
+        KeyOutcome::Ignored
+    );
+    assert_eq!(ov.loupe_color_format, 1);
+
+    // 4) 按住 Shift 期间发生滚轮或鼠标按下 -> 熔断
+    let _ = handle_key_down_ex(&mut ov, &mut st, VK_SHIFT.0, false, true, false, false, false);
+    handle_mouse_wheel_with_mods(&mut ov, &mut st, 120, (300, 300), false, true);
+    assert_eq!(
+        handle_key_up(&mut ov, &mut st, VK_SHIFT.0, false, false),
+        KeyOutcome::Ignored
+    );
+    assert_eq!(ov.loupe_color_format, 1);
+}
+
+#[test]
+fn ctrl_s_saves_as_and_shortcut_matrix_matches_main_policy() {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{VK_OEM_2, VK_OEM_COMMA, VK_OEM_PERIOD};
+
+    let mut ov = CaptureOverlayMultiMonitor {
+        virtual_bounds: RectI::new(0, 0, 1920, 1080),
+        ..Default::default()
+    };
+    ov.active = true;
+    set_selection_rect(&mut ov, RectI::new(120, 120, 640, 480));
+    let mut st = CaptureInteractionState::default();
+
+    // 1) [3.2] Ctrl+S 必为另存为 (35)，绝不误切荧光笔 (27)；Ctrl+Shift+S 为快速保存 (24)
+    assert_eq!(
+        handle_key_down_ex(&mut ov, &mut st, b'S' as u16, true, false, false, false, false),
+        KeyOutcome::InvokeCommand(35)
+    );
+    assert_ne!(ov.active_tool, Some(MarkupTool::Highlight));
+    assert_eq!(
+        handle_key_down_ex(&mut ov, &mut st, b'S' as u16, true, true, false, false, false),
+        KeyOutcome::InvokeCommand(24)
+    );
+
+    // 2) Shift+/ (?) 展开快捷键表；无 Shift / 进入历史活画布而不触发展开
+    assert_eq!(
+        handle_key_down_ex(&mut ov, &mut st, VK_OEM_2.0, false, true, false, false, false),
+        KeyOutcome::ToggleHintExpand
+    );
+    assert_eq!(
+        handle_key_down_ex(&mut ov, &mut st, VK_OEM_2.0, false, false, false, false, false),
+        KeyOutcome::Redraw
+    );
+    // 历史翻页 , / . 不崩溃
+    let _ = handle_key_down_ex(&mut ov, &mut st, VK_OEM_COMMA.0, false, false, false, false, false);
+    let _ = handle_key_down_ex(&mut ov, &mut st, VK_OEM_PERIOD.0, false, false, false, false, false);
+
+    // 3) 数字键 1..7 切换 7 色画笔，不切错工具
+    let _ = handle_key_down_ex(&mut ov, &mut st, b'2' as u16, false, false, false, false, false);
+    let c2 = ov.preferences.current_color;
+    let _ = handle_key_down_ex(&mut ov, &mut st, b'5' as u16, false, false, false, false, false);
+    assert_ne!(ov.preferences.current_color, c2);
+
+    // 4) [4.7] 方向键/WASD 在有选中图元时优先平移图元而非整块选区，且 Backspace 可删除选中图元
+    let mut el = MarkupElement::new(0, MarkupTool::Rectangle);
+    el.start_pt = PointI::new(200, 200);
+    el.end_pt = PointI::new(300, 280);
+    let eid = ov.push_annotation(el);
+    ov.selected_element_id = Some(eid);
+    let sel_before = current_selection_rect(&ov).unwrap();
+    assert_eq!(
+        handle_key_down_ex(&mut ov, &mut st, VK_RIGHT.0, false, false, false, false, false),
+        KeyOutcome::Redraw
+    );
+    assert_eq!(current_selection_rect(&ov).unwrap(), sel_before);
+    assert_eq!(ov.document.elements()[0].start_pt.x, 201);
+    assert_eq!(
+        handle_key_down_ex(&mut ov, &mut st, VK_BACK.0, false, false, false, false, false),
+        KeyOutcome::Redraw
+    );
+    assert!(ov.document.is_empty());
+
+    // 5) C 键已选区吸色同步更新画笔色；无选区开启 copyColorAutoExit 时自动退出
+    let mut canvas =
+        t3k_graphics::ImageBuf::filled_bgra(1920, 1080, t3k_graphics::PixelFormat::Bgra8Premul, [40, 160, 220, 255])
+            .unwrap();
+    ov.frozen_canvas = Some(std::sync::Arc::new(canvas.clone()));
+    ov.cursor_pos = (300, 300);
+    let _ = handle_key_down_ex(&mut ov, &mut st, b'C' as u16, false, false, false, false, false);
+    assert_eq!(ov.preferences.current_color.r, 220);
+    assert_eq!(ov.preferences.current_color.g, 160);
+    assert_eq!(ov.preferences.current_color.b, 40);
+
+    // 清空选区后按 C，遵循 copyColorAutoExit = true
+    ov.selector.selection = None;
+    ov.scene.drag_start = (0, 0);
+    ov.scene.drag_end = (0, 0);
+    ov.scene.lifecycle = OverlayLifecycleState::Selecting;
+    ov.runtime_prefs.copy_color_auto_exit = true;
+    let _ = &mut canvas;
+    let color_out = handle_key_down_ex(&mut ov, &mut st, b'C' as u16, false, false, false, false, false);
+    assert!(matches!(
+        color_out,
+        KeyOutcome::CloseOverlayAfterColorCopy | KeyOutcome::Redraw
+    ));
+}
+
+#[test]
+fn selection_space_pan_release_preserves_panned_rect_and_after_selection_action() {
+    let mut ov = CaptureOverlayMultiMonitor {
+        virtual_bounds: RectI::new(0, 0, 1920, 1080),
+        ..Default::default()
+    };
+    ov.active = true;
+    ov.runtime_prefs.after_selection_action = "copy".to_string();
+    let mut st = CaptureInteractionState::default();
+
+    // 拉框开始于 (100, 100)，拖到 (300, 260)，模拟按 Space 平移 (+120, +80) 到 (220, 180)..(420, 340)
+    assert_eq!(handle_left_button_down(&mut ov, &mut st, (100, 100)), MouseDownOutcome::Handled);
+    handle_mouse_move(&mut ov, &mut st, (300, 260));
+    ov.scene.drag_start = (220, 180);
+    ov.scene.drag_end = (420, 340);
+
+    // [2.3] 松手必须严格落定平移后的 drag_start/drag_end，绝不跳回 drag_origin (100, 100)！
+    // 同时派发 afterSelectionAction="copy" -> InvokeId(25)
+    let out = handle_left_button_up(&mut ov, &mut st, (420, 340));
+    assert_eq!(out, MouseDownOutcome::InvokeId(25));
+    assert_eq!(current_selection_rect(&ov), Some(RectI::new(220, 180, 420, 340)));
+}
+
+#[test]
+fn text_enter_no_double_newline_empty_text_silent_delete_and_magnifier_shape_dpi() {
+    use crate::capture::live_window::live_preview::build_element_from_drag;
+    use t3k_capture_markup::NumberBadgeShape;
+
+    let mut ov = CaptureOverlayMultiMonitor {
+        virtual_bounds: RectI::new(0, 0, 1920, 1080),
+        ..Default::default()
+    };
+    ov.active = true;
+    ov.monitor_works = vec![t3k_graphics::MonitorWorkArea::new(
+        t3k_graphics::RectF::from_xywh(0.0, 0.0, 1920.0, 1080.0),
+        1.5,
+    )];
+    set_selection_rect(&mut ov, RectI::new(100, 100, 900, 700));
+    ov.scene.dpi_scale = 1.5;
+
+    // 1) [4.5] VK_RETURN 仅插 1 个 \n，紧随的 WM_CHAR('\r') 必须被单源拦截绝不双插两行
+    ov.select_markup_tool(MarkupTool::Text);
+    let mut st = CaptureInteractionState::default();
+    let _ = handle_left_button_down(&mut ov, &mut st, (220, 220));
+    assert!(handle_char_input(&mut ov, 'A' as u32));
+    assert_eq!(handle_key_down(&mut ov, VK_RETURN.0), KeyOutcome::Redraw);
+    assert!(!handle_char_input(&mut ov, '\r' as u32));
+    assert!(handle_char_input(&mut ov, 'B' as u32));
+    assert_eq!(ov.document.elements()[0].text, "A\nB");
+
+    // 切走工具自动提交文本；新建空文本框直接 Esc 静默删除不留空图元
+    ov.select_markup_tool(MarkupTool::Rectangle);
+    assert!(ov.inline_text_edit.is_none());
+    assert_eq!(ov.document.len(), 1);
+    ov.select_markup_tool(MarkupTool::Text);
+    let _ = handle_left_button_down(&mut ov, &mut st, (400, 260));
+    assert_eq!(ov.document.len(), 2);
+    assert_eq!(handle_key_down(&mut ov, VK_ESCAPE.0), KeyOutcome::Redraw);
+    assert_eq!(ov.document.len(), 1, "空文本框取消必须静默删除");
+
+    // 2) [1.6] / [4.2] 局部放大镜继承方镜 current_magnifier_shape + 真实 dpi_scale + Shift 同心
+    ov.select_markup_tool(MarkupTool::Magnifier);
+    ov.preferences.current_magnifier_shape = NumberBadgeShape::RoundedSquare;
+    ov.preferences.magnifier_callout_mode = true;
+    let callout_el = build_element_from_drag(
+        &ov,
+        MarkupTool::Magnifier,
+        (300, 300),
+        (300, 300),
+        &[],
+        false,
+        false,
+    )
+    .expect("magnifier callout");
+    assert_eq!(callout_el.number_shape, NumberBadgeShape::RoundedSquare);
+    assert!((callout_el.dpi_scale - 1.5).abs() < 0.01);
+    assert!(callout_el.magnifier_callout_mode);
+    assert_ne!(callout_el.start_pt, callout_el.end_pt, "默认 8 向智能净空引出");
+
+    let concentric_el = build_element_from_drag(
+        &ov,
+        MarkupTool::Magnifier,
+        (300, 300),
+        (380, 300),
+        &[],
+        true,
+        false,
+    )
+    .expect("magnifier concentric");
+    assert_eq!(concentric_el.number_shape, NumberBadgeShape::RoundedSquare);
+    assert!(!concentric_el.magnifier_callout_mode, "Shift+拖拽强切原位同心放大镜");
+    assert_eq!(concentric_el.start_pt, concentric_el.end_pt);
+}
+
+#[test]
+fn right_click_reset_uses_reset_hard_and_eraser_coalesces_single_stroke_undo() {
+    let mut ov = CaptureOverlayMultiMonitor {
+        virtual_bounds: RectI::new(0, 0, 1920, 1080),
+        ..Default::default()
+    };
+    ov.active = true;
+    set_selection_rect(&mut ov, RectI::new(100, 100, 800, 600));
+    let mut st = CaptureInteractionState::default();
+
+    // 画一条横贯 (200, 300) -> (500, 300) 的多点自由画笔路径
+    let mut pen = MarkupElement::new(0, MarkupTool::Pen);
+    pen.thickness = 4.0;
+    pen.pen_points = (0..=30).map(|i| PointI::new(200 + i * 10, 300)).collect();
+    pen.start_pt = PointI::new(200, 300);
+    pen.end_pt = PointI::new(500, 300);
+    ov.push_annotation(pen);
+    assert_eq!(ov.document.len(), 1);
+
+    // [4.6] 橡皮擦在中段滑动两步：局部劈断路径且松手仅压入 1 条合并 Undo
+    ov.select_markup_tool(MarkupTool::Eraser);
+    ov.preferences.eraser_radius = 18;
+    let _ = handle_left_button_down(&mut ov, &mut st, (350, 300));
+    handle_mouse_move(&mut ov, &mut st, (365, 300));
+    let _ = handle_left_button_up(&mut ov, &mut st, (365, 300));
+    assert!(ov.document.len() >= 2, "橡皮擦应将中间段局部劈断为前后两段");
+    assert!(ov.undo_annotation(), "单次 Undo 必须还原整笔擦除");
+    assert_eq!(ov.document.len(), 1);
+
+    // [4.14] 右键退出工具 -> 再右键重选必须 reset_hard 清空文档与 Undo/Redo 栈
+    assert_eq!(handle_right_button_up(&mut ov, &mut st, (200, 200)), RightClickOutcome::Redraw);
+    assert_eq!(handle_right_button_up(&mut ov, &mut st, (200, 200)), RightClickOutcome::Redraw);
+    assert!(ov.document.is_empty());
+    assert!(!ov.document.can_undo());
+    assert!(!ov.document.can_redo());
 }

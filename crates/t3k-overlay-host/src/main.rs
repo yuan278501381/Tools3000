@@ -521,8 +521,11 @@ fn main() {
         std::process::exit(code);
     }
 
-    // 向 t3k-window-manager 注册 P3 原生 D2D/DW 五窗宿主与 P4 图标提取委托，并无条件安装进程级低内存与清理监听
+    // 向 t3k-window-manager 注册 P3 原生 D2D/DW 五窗宿主与 P4 图标提取委托，注册长截图/拼图独立标注入口，并无条件安装进程级低内存与清理监听
     window_manager::register_window_manager_pal();
+    capture::scroll_overlay::register_standalone_edit_launcher(
+        capture::live_window::begin_standalone_image_edit_live,
+    );
     OverlayThemeHub::global().refresh_local_environment();
     ensure_memory_governance_observers_installed();
 
