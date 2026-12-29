@@ -18,7 +18,7 @@ use t3k_gesture::{HotZone, TrackPoint};
 use t3k_graphics::{ImageBuf, PixelFormat, RectI};
 use t3k_keycast::KeycastRect;
 use t3k_logging::t3k_warn;
-use t3k_ocr::types::{OcrPageExtraction, OcrResult};
+use t3k_ocr::types::{OcrImage, OcrPageExtraction, OcrResult};
 use t3k_ocr::ui::result_window::{OcrInPlaceStyle, OcrViewMode};
 use t3k_overlays::{AnnotatorTool, PasteQueueSnapshot};
 use tools3000_ipc_client::HostEnvelope;
@@ -116,6 +116,12 @@ pub enum OverlayUiCommand {
     OcrShowResult {
         data: Box<OcrShowResultPayload>,
     },
+    OcrOpenDirect {
+        image: Box<OcrImage>,
+        page: Box<OcrPageExtraction>,
+        extras: Box<crate::studio_ocr::ocr_result::OcrExtractionExtras>,
+        record_history: bool,
+    },
     OcrSelectResultRange {
         start_line: usize,
         start_col: usize,
@@ -204,6 +210,16 @@ static MAIN_UI_THREAD_ID: std::sync::atomic::AtomicU32 = std::sync::atomic::Atom
 /// 注册 P3 主消息泵线程 ID，使后台 IPC 投递指令时可即时通过 `WM_NULL` 0ms 唤醒空闲睡眠。
 pub fn register_main_ui_thread_id(tid: u32) {
     MAIN_UI_THREAD_ID.store(tid, std::sync::atomic::Ordering::Release);
+}
+
+/// 判定当前线程是否偏离已注册的 P3 主 UI 消息循环线程（用于防御工作线程误建无消息泵 HWND）。
+pub fn is_off_main_ui_thread() -> bool {
+    let main_tid = MAIN_UI_THREAD_ID.load(std::sync::atomic::Ordering::Acquire);
+    if main_tid == 0 {
+        return false;
+    }
+    let cur_tid = unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
+    cur_tid != main_tid
 }
 
 pub fn init_ui_command_channel() -> Receiver<OverlayUiCommand> {
@@ -1525,6 +1541,16 @@ pub fn process_ui_command_on_main_thread(cmd: OverlayUiCommand) {
                     ..Default::default()
                 };
                 let _ = g.open_with_extraction_extras(img, page, data.extras);
+            }
+        }
+        OverlayUiCommand::OcrOpenDirect {
+            image,
+            page,
+            extras,
+            record_history,
+        } => {
+            if let Ok(mut g) = global_ocr_result_window().lock() {
+                let _ = g.load_extraction_internal(*image, *page, *extras, record_history);
             }
         }
         OverlayUiCommand::OcrSelectResultRange {

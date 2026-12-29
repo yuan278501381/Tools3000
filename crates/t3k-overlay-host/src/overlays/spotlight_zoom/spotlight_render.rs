@@ -1654,3 +1654,78 @@ pub fn build_rich_click_ripple(
         sparklets,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::native_win::{lock_test_ui, with_overlay_gfx};
+    use crate::overlays::spotlight_zoom::SpotlightZoomHostOverlay;
+    use crate::theme_sync::OverlayThemeHub;
+    use t3k_graphics::RectI;
+    use windows::Win32::Foundation::RECT;
+
+    #[test]
+    fn spotlight_first_frame_renders_visible_dark_vignette_and_clear_hole_on_dc_target() {
+        let _ui_guard = lock_test_ui();
+        let mut host = SpotlightZoomHostOverlay::default();
+        assert!(host.spotlight.trigger((400, 250), 10_000, false, false));
+        host.cursor_pt = (400, 250);
+        host.smooth_cursor = (400.0, 250.0);
+        host.radius_px = 140.0;
+        host.dim_opacity = 0.65;
+
+        let rect = RectI::new(0, 0, 800, 500);
+        let scene = host.build_spotlight_scene_ex_for_rect(10_000, rect);
+        let palette = OverlayThemeHub::global().current_palette();
+        let i18n = OverlayI18n::with_dirs(None, None, t3k_i18n::UiLanguage::ZhCN);
+
+        let (corner_a, hole_a, far_a) = with_overlay_gfx(|gfx| unsafe {
+            let dc_rt = gfx.create_dc_target().expect("create_dc_target");
+            let mem_dc = CreateCompatibleDC(None);
+            let bmi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: 800,
+                    biHeight: -500,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut bits: *mut c_void = std::ptr::null_mut();
+            let dib = CreateDIBSection(Some(mem_dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0)
+                .expect("CreateDIBSection");
+            let old = SelectObject(mem_dc, dib.into());
+            let brc = RECT {
+                left: 0,
+                top: 0,
+                right: 800,
+                bottom: 500,
+            };
+            dc_rt.BindDC(mem_dc, &brc).expect("BindDC");
+            let rt: ID2D1RenderTarget = dc_rt.cast().expect("cast rt");
+            rt.BeginDraw();
+            render_spotlight_scene_ex_d2d(gfx, &rt, &scene, &palette, &i18n);
+            rt.EndDraw(None, None).expect("EndDraw");
+            let slice = std::slice::from_raw_parts(bits as *const u8, 800 * 500 * 4);
+            let alpha_at = |x: usize, y: usize| slice[(y * 800 + x) * 4 + 3];
+            let res = (alpha_at(20, 20), alpha_at(400, 250), alpha_at(770, 470));
+            let _ = SelectObject(mem_dc, old);
+            let _ = DeleteObject(dib.into());
+            let _ = DeleteDC(mem_dc);
+            res
+        })
+        .expect("SharedGraphics must initialize");
+
+        assert!(
+            corner_a >= 80 && far_a >= 80,
+            "首帧洞外暗幕必须清晰可见（禁止退回 alpha=8 近透明），实际 corner_a={corner_a}, far_a={far_a}"
+        );
+        assert!(
+            hole_a + 50 < corner_a,
+            "洞心必须明显通透于洞外暗幕，实际 hole_a={hole_a}, corner_a={corner_a}"
+        );
+    }
+}

@@ -1,12 +1,14 @@
 //! OCR 结果工作台共享 D2D 渲染管线与标准化宿主窗口管理：
 //! - `WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN` + `WS_EX_APPWINDOW` 标准可调大小无边框宿主窗；
-//! - 动态加载 `dwmapi.dll` (`DwmExtendFrameIntoClientArea`)、`DwmBackdropCache` 5 档材质、4 参数通用圆角；
+//! - 动态加载 `dwmapi.dll`（`DwmExtendFrameIntoClientArea` + 沉浸暗色模式 + `DWMSBT_NONE` 防 Win11 Mica 覆写客户区）与 4 参数通用圆角；
 //! - 顶栏 44px（视图/版面胶囊 + OCR 引擎语种状态徽章 + 右上角纯矢量三连控 + 置顶开关 + 自适应功能胶囊）；
-//! - 实机 `HwndRenderSurface` 与离线 `render_ocr_workbench_snapshot_to_d2d` 共用同一份 `draw_ocr_workbench_scene_d2d` 管线。
+//! - 实机采用双缓冲 `ID2D1DCRenderTarget` + 32-bit `DIBSection` + 原子 `BitBlt`，与离线 `render_ocr_workbench_snapshot_to_d2d` 共用同一份 `draw_ocr_workbench_scene_d2d` 管线，彻底杜绝 Win11 Mica `#F3F3F3` 空板与 `BeginPaint`/`EndPaint` 丢帧。
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::c_void;
+use std::mem::size_of;
+use std::ptr::null_mut;
 use std::sync::OnceLock;
 
 use t3k_graphics::{
@@ -17,20 +19,37 @@ use t3k_ocr::ui::result_window::{
     OcrInPlaceStyle, OcrResultViewMath, OcrViewMode, WindowChromeButton,
 };
 use windows::Win32::Foundation::{HINSTANCE, HWND, RECT};
-use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
+use windows::Win32::Graphics::Direct2D::Common::{
+    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
+};
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_ROUNDED_RECT, ID2D1RenderTarget, ID2D1SolidColorBrush,
+    D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT,
+    D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT,
+    D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, ID2D1DCRenderTarget,
+    ID2D1RenderTarget, ID2D1SolidColorBrush,
+};
+use windows::Win32::Graphics::Dwm::{
+    DWMSBT_NONE, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
+};
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+use windows::Win32::Graphics::Gdi::{
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleDC, CreateDIBSection,
+    DIB_RGB_COLORS, DeleteDC, DeleteObject, GdiFlush, GetDC, HBITMAP, HBRUSH, HDC, HGDIOBJ,
+    ReleaseDC, SRCCOPY, SelectObject, ValidateRect,
 };
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
+use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::Shell::DragAcceptFiles;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, CreateWindowExW, GetClientRect, IDC_ARROW, IsWindow,
-    IsWindowVisible, LoadCursorW, RegisterClassExW, SW_HIDE, SW_MAXIMIZE, SW_SHOW, SWP_NOACTIVATE,
-    SWP_NOZORDER, SetWindowPos, ShowWindow, WNDCLASSEXW, WS_CLIPCHILDREN, WS_EX_APPWINDOW,
+    BringWindowToTop, CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, CreateWindowExW, GetClientRect,
+    GetForegroundWindow, GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW,
+    IsWindow, IsWindowVisible, LoadCursorW, RegisterClassExW, SW_HIDE, SW_MAXIMIZE, SW_SHOW,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+    SetForegroundWindow, SetWindowPos, ShowWindow, WNDCLASSEXW, WS_CLIPCHILDREN, WS_EX_APPWINDOW,
     WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW,
 };
-use windows::core::{HRESULT, PCSTR, PCWSTR};
+use windows::core::{HRESULT, Interface, PCSTR, PCWSTR};
 use windows_numerics::Matrix3x2;
 
 use super::{
@@ -43,17 +62,273 @@ use crate::native_win::{
 };
 use crate::overlay_i18n::OverlayI18n;
 use crate::render::d2d::{
-    HwndRenderSurface, SharedGraphics, TextAlign, TextParaAlign, TextWeight, rect_f, rgba,
+    SharedGraphics, TextAlign, TextParaAlign, TextWeight, rect_f, rgba,
+    should_use_cleartype_for_scale,
 };
 use crate::render::svg_path::{IconCache, LucideIcon};
 use crate::surface_host::mark_window_visible;
 use crate::theme_sync::{
-    DwmBackdropCache, MIN_ACCESSIBLE_FONT_PX, OverlayThemeHub, apply_overlay_rounded_corners,
-    to_graphics_material,
+    MIN_ACCESSIBLE_FONT_PX, OverlayThemeHub, apply_overlay_rounded_corners, to_graphics_material,
 };
 
+/// 实机双缓冲离屏渲染表面（32-bit DIBSection + `ID2D1DCRenderTarget` + 原子 `BitBlt`）。
+///
+/// 相比传统 `ID2D1HwndRenderTarget`：
+/// - 100% 写入标准 Win32 GDI 重定向表面，彻底免疫 Win11 Mica `#F3F3F3` 覆写与 `BeginPaint`/`EndPaint` 冲突；
+/// - 缓存上一帧完整 DIB，即便 `WM_PAINT` 在互斥锁瞬态竞争时重入也能立刻呈现最近有效帧（0ms 空板）；
+/// - 窗口关闭或冷路径释放时立即销毁 DIB 与 RenderTarget，保持 0 MB 闲置残留。
+struct OcrOffscreenBackbuffer {
+    mem_dc: HDC,
+    dib: HBITMAP,
+    old_obj: HGDIOBJ,
+    bits: *mut c_void,
+    width: i32,
+    height: i32,
+    dc_target: Option<ID2D1DCRenderTarget>,
+    has_frame: bool,
+}
+
+impl Default for OcrOffscreenBackbuffer {
+    fn default() -> Self {
+        Self {
+            mem_dc: HDC::default(),
+            dib: HBITMAP::default(),
+            old_obj: HGDIOBJ::default(),
+            bits: null_mut(),
+            width: 0,
+            height: 0,
+            dc_target: None,
+            has_frame: false,
+        }
+    }
+}
+
+impl OcrOffscreenBackbuffer {
+    fn reset_dib(&mut self) {
+        unsafe {
+            if !self.mem_dc.is_invalid() && !self.old_obj.0.is_null() {
+                let _ = SelectObject(self.mem_dc, self.old_obj);
+                self.old_obj = HGDIOBJ::default();
+            }
+            if !self.dib.0.is_null() {
+                let _ = DeleteObject(self.dib.into());
+                self.dib = HBITMAP::default();
+            }
+        }
+        self.bits = null_mut();
+        self.width = 0;
+        self.height = 0;
+        self.has_frame = false;
+    }
+
+    fn release(&mut self) {
+        self.dc_target = None;
+        self.reset_dib();
+        unsafe {
+            if !self.mem_dc.is_invalid() {
+                let _ = DeleteDC(self.mem_dc);
+                self.mem_dc = HDC::default();
+            }
+        }
+    }
+
+    fn ensure_dib(&mut self, width: i32, height: i32) -> Result<HDC, String> {
+        let w = width.max(1);
+        let h = height.max(1);
+        unsafe {
+            if self.mem_dc.is_invalid() {
+                self.mem_dc = CreateCompatibleDC(None);
+                if self.mem_dc.is_invalid() {
+                    return Err("OcrOffscreenBackbuffer: CreateCompatibleDC failed".to_string());
+                }
+            }
+            if self.width != w || self.height != h || self.dib.0.is_null() || self.bits.is_null() {
+                self.reset_dib();
+                let bmi = BITMAPINFO {
+                    bmiHeader: BITMAPINFOHEADER {
+                        biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                        biWidth: w,
+                        biHeight: -h,
+                        biPlanes: 1,
+                        biBitCount: 32,
+                        biCompression: BI_RGB.0,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                };
+                let mut bits: *mut c_void = null_mut();
+                let dib = CreateDIBSection(
+                    Some(self.mem_dc),
+                    &bmi,
+                    DIB_RGB_COLORS,
+                    &mut bits,
+                    None,
+                    0,
+                )
+                .map_err(|e| format!("OcrOffscreenBackbuffer: CreateDIBSection failed: {e}"))?;
+                if bits.is_null() {
+                    let _ = DeleteObject(dib.into());
+                    return Err("OcrOffscreenBackbuffer: DIB bits null".to_string());
+                }
+                self.old_obj = SelectObject(self.mem_dc, dib.into());
+                self.dib = dib;
+                self.bits = bits;
+                self.width = w;
+                self.height = h;
+            }
+            Ok(self.mem_dc)
+        }
+    }
+
+    fn ensure_dc_target(&mut self, gfx: &SharedGraphics) -> Result<ID2D1DCRenderTarget, String> {
+        if let Some(ref rt) = self.dc_target {
+            return Ok(rt.clone());
+        }
+        let make = |rt_type| {
+            let props = D2D1_RENDER_TARGET_PROPERTIES {
+                r#type: rt_type,
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                },
+                dpiX: 96.0,
+                dpiY: 96.0,
+                usage: D2D1_RENDER_TARGET_USAGE_NONE,
+                minLevel: Default::default(),
+            };
+            unsafe { gfx.d2d_factory.CreateDCRenderTarget(&props) }
+        };
+        let created = make(D2D1_RENDER_TARGET_TYPE_DEFAULT)
+            .or_else(|_| make(D2D1_RENDER_TARGET_TYPE_SOFTWARE))
+            .map_err(|e| format!("OcrOffscreenBackbuffer: CreateDCRenderTarget failed: {e}"))?;
+        self.dc_target = Some(created.clone());
+        Ok(created)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_scene(
+        &mut self,
+        gfx: &SharedGraphics,
+        icons: &mut IconCache,
+        pw: u32,
+        ph: u32,
+        eff_scale: f32,
+        win: &mut OcrResultWindow,
+        palette: &ThemePalette,
+    ) -> Result<(), String> {
+        let w = pw.max(1) as i32;
+        let h = ph.max(1) as i32;
+        let mem_dc = self.ensure_dib(w, h)?;
+        let bind_rect = RECT {
+            left: 0,
+            top: 0,
+            right: w,
+            bottom: h,
+        };
+        let aa_mode = if should_use_cleartype_for_scale(eff_scale) {
+            D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE
+        } else {
+            D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE
+        };
+
+        for attempt in 0..2 {
+            let dc_rt = self.ensure_dc_target(gfx)?;
+            if let Err(e) = unsafe { dc_rt.BindDC(mem_dc, &bind_rect) } {
+                self.dc_target = None;
+                if attempt == 0 {
+                    continue;
+                }
+                return Err(format!("OcrOffscreenBackbuffer: BindDC failed: {e}"));
+            }
+            let rt: ID2D1RenderTarget = dc_rt
+                .cast()
+                .map_err(|e| format!("OcrOffscreenBackbuffer: cast rt failed: {e}"))?;
+            let brush = unsafe { rt.CreateSolidColorBrush(&rgba(1.0, 1.0, 1.0, 1.0), None) }
+                .map_err(|e| format!("OcrOffscreenBackbuffer: CreateSolidColorBrush failed: {e}"))?;
+            unsafe {
+                rt.SetTextAntialiasMode(aa_mode);
+                rt.BeginDraw();
+                draw_ocr_workbench_scene_d2d(
+                    gfx,
+                    &rt,
+                    &brush,
+                    icons,
+                    w as f32,
+                    h as f32,
+                    win,
+                    palette,
+                );
+                match rt.EndDraw(None, None) {
+                    Ok(()) => {
+                        let _ = GdiFlush();
+                        self.has_frame = true;
+                        return Ok(());
+                    }
+                    Err(e) => {
+                        self.dc_target = None;
+                        if attempt == 0 {
+                            continue;
+                        }
+                        return Err(format!("OcrOffscreenBackbuffer: EndDraw failed: {e}"));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn blit_to_dc(&self, target_dc: HDC) -> bool {
+        if !self.has_frame
+            || self.mem_dc.is_invalid()
+            || target_dc.is_invalid()
+            || self.width <= 0
+            || self.height <= 0
+        {
+            return false;
+        }
+        unsafe {
+            BitBlt(
+                target_dc,
+                0,
+                0,
+                self.width,
+                self.height,
+                Some(self.mem_dc),
+                0,
+                0,
+                SRCCOPY,
+            )
+            .is_ok()
+        }
+    }
+
+    fn present_to_hwnd(&self, hwnd: HWND) -> bool {
+        if !self.has_frame || hwnd.is_invalid() {
+            return false;
+        }
+        unsafe {
+            let wdc = GetDC(Some(hwnd));
+            if wdc.is_invalid() {
+                return false;
+            }
+            let ok = self.blit_to_dc(wdc);
+            let _ = ReleaseDC(Some(hwnd), wdc);
+            if ok {
+                let _ = ValidateRect(Some(hwnd), None);
+            }
+            ok
+        }
+    }
+}
+
+impl Drop for OcrOffscreenBackbuffer {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
 thread_local! {
-    static OCR_RENDER_SURFACES: RefCell<HashMap<isize, HwndRenderSurface>> = RefCell::new(HashMap::new());
+    static OCR_RENDER_SURFACES: RefCell<HashMap<isize, OcrOffscreenBackbuffer>> = RefCell::new(HashMap::new());
     static OCR_ICON_CACHE: RefCell<IconCache> = RefCell::new(IconCache::new());
 }
 
@@ -88,7 +363,22 @@ pub(crate) fn release_ocr_thread_local_caches() {
     OCR_ICON_CACHE.with(|ic| ic.borrow().clear());
 }
 
+/// 当 `WM_PAINT` 在互斥锁竞争期重入时，立刻将最近完成的离屏帧原子贴出（0ms 白板防线）。
+pub fn blit_cached_backbuffer_to_dc(hwnd: HWND, target_dc: HDC) -> bool {
+    if hwnd.is_invalid() || target_dc.is_invalid() {
+        return false;
+    }
+    let key = hwnd.0 as isize;
+    OCR_RENDER_SURFACES.with(|map| {
+        map.borrow()
+            .get(&key)
+            .is_some_and(|buf| buf.blit_to_dc(target_dc))
+    })
+}
+
 type FnDwmExtendFrame = unsafe extern "system" fn(HWND, *const MARGINS) -> HRESULT;
+type FnDwmSetWindowAttribute =
+    unsafe extern "system" fn(HWND, u32, *const c_void, u32) -> HRESULT;
 
 fn dynamic_dwm_extend_frame(hwnd: HWND) {
     static PROC: OnceLock<Option<FnDwmExtendFrame>> = OnceLock::new();
@@ -101,14 +391,90 @@ fn dynamic_dwm_extend_frame(hwnd: HWND) {
         Some(std::mem::transmute::<unsafe extern "system" fn() -> isize, FnDwmExtendFrame>(p))
     });
     if let Some(f) = func_opt {
+        // 仅扩展 1px 底边保留 Win11 硬件圆角与原生立体阴影，绝不把 Mica 玻璃蔓延进实底自绘客户区
         let margins = MARGINS {
-            cxLeftWidth: 1,
-            cxRightWidth: 1,
-            cyTopHeight: 1,
+            cxLeftWidth: 0,
+            cxRightWidth: 0,
+            cyTopHeight: 0,
             cyBottomHeight: 1,
         };
         unsafe {
             let _ = f(hwnd, &margins);
+        }
+    }
+}
+
+/// 同步沉浸式暗色边框并强制禁用 `DWMSBT_MAINWINDOW` (Mica) 防止 Win11 DWM 将实底自绘窗覆写为 `#F3F3F3` 空板。
+fn apply_opaque_dwm_frame_and_dark(hwnd: HWND, is_dark: bool) {
+    if hwnd.is_invalid() || unsafe { !IsWindow(Some(hwnd)).as_bool() } {
+        return;
+    }
+    static SET_ATTR: OnceLock<Option<FnDwmSetWindowAttribute>> = OnceLock::new();
+    let func_opt = *SET_ATTR.get_or_init(|| unsafe {
+        let dll = to_wide_null("dwmapi.dll");
+        let hmod = GetModuleHandleW(PCWSTR(dll.as_ptr()))
+            .or_else(|_| LoadLibraryW(PCWSTR(dll.as_ptr())))
+            .ok()?;
+        let p = GetProcAddress(hmod, PCSTR(c"DwmSetWindowAttribute".as_ptr().cast()))?;
+        Some(std::mem::transmute::<unsafe extern "system" fn() -> isize, FnDwmSetWindowAttribute>(p))
+    });
+    if let Some(func) = func_opt {
+        let dark_val: i32 = if is_dark { 1 } else { 0 };
+        let none_backdrop: i32 = DWMSBT_NONE.0;
+        unsafe {
+            let _ = func(
+                hwnd,
+                DWMWA_USE_IMMERSIVE_DARK_MODE.0 as u32,
+                (&dark_val as *const i32).cast(),
+                size_of::<i32>() as u32,
+            );
+            let _ = func(
+                hwnd,
+                DWMWA_SYSTEMBACKDROP_TYPE.0 as u32,
+                (&none_backdrop as *const i32).cast(),
+                size_of::<i32>() as u32,
+            );
+        }
+    }
+    dynamic_dwm_extend_frame(hwnd);
+}
+
+fn raise_ocr_window_to_front(hwnd: HWND, always_on_top: bool) {
+    unsafe {
+        let _ = SetWindowPos(
+            hwnd,
+            Some(HWND_TOPMOST),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+        );
+        if !always_on_top {
+            let _ = SetWindowPos(
+                hwnd,
+                Some(HWND_NOTOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+            );
+        }
+        let _ = BringWindowToTop(hwnd);
+        let _ = SetForegroundWindow(hwnd);
+        let fg = GetForegroundWindow();
+        if fg != hwnd && !fg.is_invalid() {
+            let fg_tid = GetWindowThreadProcessId(fg, None);
+            let cur_tid = GetCurrentThreadId();
+            if fg_tid != 0 && fg_tid != cur_tid {
+                let attached = AttachThreadInput(cur_tid, fg_tid, true).as_bool();
+                let _ = BringWindowToTop(hwnd);
+                let _ = SetForegroundWindow(hwnd);
+                if attached {
+                    let _ = AttachThreadInput(cur_tid, fg_tid, false);
+                }
+            }
         }
     }
 }
@@ -124,6 +490,7 @@ fn ensure_class_registered() {
             lpfnWndProc: Some(input::ocr_result_wnd_proc),
             hInstance: hinst,
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            hbrBackground: HBRUSH::default(),
             lpszClassName: PCWSTR(class_w.as_ptr()),
             ..Default::default()
         };
@@ -174,8 +541,19 @@ pub fn ensure_ocr_host_window(win: &mut OcrResultWindow) -> Result<HWND, String>
     win.hwnd_raw = hwnd.0 as usize;
     unsafe {
         DragAcceptFiles(hwnd, true);
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        );
     }
-    dynamic_dwm_extend_frame(hwnd);
+
+    let snap = OverlayThemeHub::global().snapshot();
+    apply_opaque_dwm_frame_and_dark(hwnd, snap.effective_dark);
 
     win.dpi_scale = compute_effective_ui_scale(Some(hwnd));
     let radius = (10.0 * win.dpi_scale).round() as i32;
@@ -189,8 +567,20 @@ pub fn ensure_ocr_host_window(win: &mut OcrResultWindow) -> Result<HWND, String>
     Ok(hwnd)
 }
 
-/// 实机宿主窗口渲染入口。
+/// 实机宿主窗口渲染入口（主动重绘）。
 pub fn render_live_window(win: &mut OcrResultWindow) -> Result<(), String> {
+    render_live_window_internal(win, None)
+}
+
+/// 供 `WM_PAINT` 直接在 `BeginPaint` 的 `HDC` 内原子贴图的渲染入口。
+pub fn render_live_window_to_dc(win: &mut OcrResultWindow, target_dc: HDC) -> Result<(), String> {
+    render_live_window_internal(win, Some(target_dc))
+}
+
+fn render_live_window_internal(
+    win: &mut OcrResultWindow,
+    target_dc: Option<HDC>,
+) -> Result<(), String> {
     if !win.visible {
         return Ok(());
     }
@@ -207,7 +597,20 @@ pub fn render_live_window(win: &mut OcrResultWindow) -> Result<(), String> {
     win.dpi_scale = eff_scale;
 
     let snap = OverlayThemeHub::global().snapshot();
-    let _ = DwmBackdropCache::global().sync_window(hwnd, &snap);
+    let was_visible = unsafe { IsWindowVisible(hwnd).as_bool() };
+    if !was_visible {
+        unsafe {
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                win.window_rect.x,
+                win.window_rect.y,
+                win.window_rect.width.max(480),
+                win.window_rect.height.max(320),
+                SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+        }
+    }
 
     let mut cr = RECT::default();
     let _ = unsafe { GetClientRect(hwnd, &mut cr) };
@@ -224,18 +627,28 @@ pub fn render_live_window(win: &mut OcrResultWindow) -> Result<(), String> {
         (10.0 * eff_scale).round() as i32
     };
 
-    let was_visible = unsafe { IsWindowVisible(hwnd).as_bool() };
+    let palette = OverlayThemeHub::global().current_palette();
+    let key = hwnd.0 as isize;
+    // 关键防白板时序：先在离屏 DIB 完整绘出首帧，再 ShowWindow 并立即原子 BitBlt 呈递，
+    // 彻底杜绝首次显示瞬间出现 1 帧空板或 WM_PAINT 锁竞争刷白！
+    let rendered = with_overlay_gfx(|gfx| {
+        OCR_RENDER_SURFACES.with(|map| {
+            let mut map = map.borrow_mut();
+            let surf = map.entry(key).or_default();
+            OCR_ICON_CACHE.with(|ic| {
+                let mut icons = ic.borrow_mut();
+                surf.render_scene(gfx, &mut icons, pw, ph, eff_scale, win, &palette)
+            })
+        })
+    });
+    match rendered {
+        Some(Ok(())) => {}
+        Some(Err(err)) => return Err(err),
+        None => return Err("SharedGraphics unavailable for OcrResultWindow".to_string()),
+    }
+
     if !was_visible {
         unsafe {
-            let _ = SetWindowPos(
-                hwnd,
-                None,
-                win.window_rect.x,
-                win.window_rect.y,
-                win.window_rect.width.max(480),
-                win.window_rect.height.max(320),
-                SWP_NOZORDER | SWP_NOACTIVATE,
-            );
             let _ = ShowWindow(hwnd, if win.maximized { SW_MAXIMIZE } else { SW_SHOW });
         }
         mark_window_visible(
@@ -246,40 +659,46 @@ pub fn render_live_window(win: &mut OcrResultWindow) -> Result<(), String> {
             radius,
             now_epoch_ms(),
         );
+        // mark_window_visible 会调用 DwmBackdropCache::sync_window；立即覆写 DWMSBT_NONE 防止 Win11 Mica 盖白客户区
+        apply_opaque_dwm_frame_and_dark(hwnd, snap.effective_dark);
+        let _ = apply_overlay_rounded_corners(hwnd, pw as i32, ph as i32, radius);
+        raise_ocr_window_to_front(hwnd, win.always_on_top);
     } else {
+        apply_opaque_dwm_frame_and_dark(hwnd, snap.effective_dark);
         let _ = apply_overlay_rounded_corners(hwnd, pw as i32, ph as i32, radius);
     }
 
-    let palette = OverlayThemeHub::global().current_palette();
-    let key = hwnd.0 as isize;
-    let rendered = with_overlay_gfx(|gfx| {
-        OCR_RENDER_SURFACES.with(|map| {
-            let mut map = map.borrow_mut();
-            let surf = map
-                .entry(key)
-                .or_insert_with(|| HwndRenderSurface::new(hwnd, pw, ph, 96));
-            surf.resize(pw, ph, 96);
-            OCR_ICON_CACHE.with(|ic| {
-                let mut icons = ic.borrow_mut();
-                surf.render(gfx, eff_scale, |rt, brush, _| {
-                    draw_ocr_workbench_scene_d2d(
-                        gfx,
-                        rt,
-                        brush,
-                        &mut icons,
-                        pw as f32,
-                        ph as f32,
-                        win,
-                        &palette,
-                    );
-                })
-            })
-        })
+    OCR_RENDER_SURFACES.with(|map| {
+        if let Some(surf) = map.borrow().get(&key) {
+            if let Some(hdc) = target_dc {
+                let _ = surf.blit_to_dc(hdc);
+            } else {
+                let _ = surf.present_to_hwnd(hwnd);
+            }
+        }
     });
-    match rendered {
-        Some(res) => res,
-        None => Err("SharedGraphics unavailable for OcrResultWindow".to_string()),
-    }
+    Ok(())
+}
+
+/// 供防回归单测验证离屏双缓冲 `OcrOffscreenBackbuffer` 像素输出（返回 BGRA 原始字节与宽高）。
+#[cfg(test)]
+pub(crate) fn render_backbuffer_pixels_for_test(
+    win: &mut OcrResultWindow,
+    pw: u32,
+    ph: u32,
+) -> Result<Vec<u8>, String> {
+    let palette = OverlayThemeHub::global().current_palette();
+    let eff_scale = win.dpi_scale.max(1.0);
+    with_overlay_gfx(|gfx| {
+        let mut buf = OcrOffscreenBackbuffer::default();
+        let mut icons = IconCache::new();
+        buf.render_scene(gfx, &mut icons, pw, ph, eff_scale, win, &palette)?;
+        let len = (buf.width as usize) * (buf.height as usize) * 4;
+        let pixels = unsafe { std::slice::from_raw_parts(buf.bits as *const u8, len).to_vec() };
+        buf.release();
+        Ok(pixels)
+    })
+    .unwrap_or_else(|| Err("SharedGraphics unavailable in test".to_string()))
 }
 
 /// M4 `--snapshot-phase3` 离线 D2D 快照与单测共享渲染入口。
@@ -333,9 +752,9 @@ pub fn draw_ocr_workbench_scene_d2d(
 ) {
     let s = OcrResultViewMath::safe_scale(win.dpi_scale);
 
-    // 1. 整体窗口底色 + WCAG AAA 外框描边
+    // 1. 整体窗口实底背景（强制 Alpha=1.0 杜绝 Mica/Acrylic 半透明色板在 DIB 中留残余透穿）+ WCAG AAA 外框描边
     unsafe {
-        rt.Clear(Some(&color_to_d2d(pal.panel_bg)));
+        rt.Clear(Some(&color_to_d2d(pal.panel_bg.with_alpha(1.0))));
         brush.SetColor(&color_to_d2d(pal.panel_outer_border));
         rt.DrawRectangle(&rect_f(0.5, 0.5, total_w - 0.5, total_h - 0.5), brush, 1.0, None);
     }

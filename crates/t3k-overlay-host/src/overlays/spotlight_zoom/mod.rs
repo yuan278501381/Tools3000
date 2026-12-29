@@ -640,7 +640,7 @@ impl SpotlightZoomHostOverlay {
         self.build_spotlight_scene_ex_for_rect(now_ms, rect).base
     }
 
-    fn build_spotlight_scene_ex_for_rect(
+    pub(crate) fn build_spotlight_scene_ex_for_rect(
         &self,
         now_ms: u64,
         rect: RectI,
@@ -1879,9 +1879,14 @@ mod tests {
         assert!(local_bounds.width < 400);
         assert!(local_bounds.height < 400);
 
-        // 经典聚光灯非减弱动画下 tick() 必须推进 FadeIn -> Holding（不再卡死 0.05）
+        // 经典聚光灯非减弱动画下首帧采用高可见起步不透明度，tick() 平滑推进 FadeIn -> Holding
         host.spotlight.trigger((600, 400), 1000, false, false);
-        assert!((host.spotlight.current_alpha() - 0.05).abs() < 0.01);
+        assert!(
+            (host.spotlight.current_alpha()
+                - t3k_overlays::spotlight::SPOTLIGHT_FADE_IN_INITIAL_ALPHA)
+                .abs()
+                < 0.01
+        );
         let _ = host.spotlight.tick(1500, false);
         assert_eq!(host.spotlight.anim_state(), SpotlightAnimState::Holding);
         assert!((host.spotlight.current_alpha() - 1.0).abs() < 0.01);
