@@ -8,14 +8,23 @@
 //! - Level 5: 选区内部画布按当前标注工具分发（`Text -> IBeam`、`RecordRegion/无工具 -> SizeAll`、其余工具 `-> Cross`）；
 //! - Level 6/7: 选区外部统一 `Arrow` 杜绝十字准星泄漏；选区前 `RecordRegion -> Arrow`、`Screenshot -> Cross`。
 
+use std::collections::HashMap;
+use std::ffi::c_void;
+use std::sync::{Mutex, OnceLock};
+
 use t3k_capture_grab::{HitArea, OverlayModeKind};
 use t3k_capture_markup::expand_canvas::SelectionHandle;
 use t3k_capture_markup::hit_test::{hit_test_element, hit_test_elements};
 use t3k_capture_markup::{ActiveCapturePopup, MarkupTool, PointI};
-use t3k_graphics::{PointF, RectF};
+use t3k_graphics::{CornerRadiusHelper, PointF, RectF};
+use windows::Win32::Graphics::Gdi::{
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateDIBSection, DIB_RGB_COLORS,
+    DeleteObject, GetDC, HBITMAP, ReleaseDC,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL};
 use windows::Win32::UI::WindowsAndMessaging::{
-    IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_IBEAM, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE,
-    IDC_SIZEWE, LoadCursorW, SetCursor,
+    CreateIconIndirect, HCURSOR, ICONINFO, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_IBEAM, IDC_SIZEALL,
+    IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, LoadCursorW, SetCursor,
 };
 use windows::core::PCWSTR;
 
@@ -37,15 +46,18 @@ pub enum CaptureCursorKind {
     SizeWe,
     SizeNs,
     Cross,
+    Rotate,
+    /// 内角圆角手柄实时斜向光标（`0=LT, 1=RT, 2=RB, 3=LB`）。
+    CornerRadius(u8),
 }
 
 impl CaptureCursorKind {
-    /// 映射为 Win32 系统标准光标资源 ID。
+    /// 映射为 Win32 系统标准光标资源 ID（回退或标准系统态使用）。
     #[inline]
     pub const fn to_win32_cursor_id(self) -> PCWSTR {
         match self {
             Self::Arrow => IDC_ARROW,
-            Self::Hand => IDC_HAND,
+            Self::Hand | Self::Rotate => IDC_HAND,
             Self::IBeam => IDC_IBEAM,
             Self::SizeAll => IDC_SIZEALL,
             Self::SizeNwSe => IDC_SIZENWSE,
@@ -53,8 +65,223 @@ impl CaptureCursorKind {
             Self::SizeWe => IDC_SIZEWE,
             Self::SizeNs => IDC_SIZENS,
             Self::Cross => IDC_CROSS,
+            Self::CornerRadius(0 | 2) => IDC_SIZENWSE,
+            Self::CornerRadius(_) => IDC_SIZENESW,
         }
     }
+}
+
+/// 进程级 DPI 感知高精度 32-bit ARGB 硬件光标缓存（双色镂空准星 / 旋转双箭头弧 / 内角圆角光标）。
+fn custom_cursor_cache() -> &'static Mutex<HashMap<(u8, i32), isize>> {
+    static CACHE: OnceLock<Mutex<HashMap<(u8, i32), isize>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn create_argb_hardware_cursor(sz: i32, hot_x: i32, hot_y: i32, pixels: &[u32]) -> Option<HCURSOR> {
+    if sz <= 0 || pixels.len() < (sz * sz) as usize {
+        return None;
+    }
+    let bmi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: sz,
+            biHeight: -sz, // Top-down DIB
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    unsafe {
+        let mut raw_bits: *mut c_void = std::ptr::null_mut();
+        let hdc = GetDC(None);
+        let hbm_color: HBITMAP = match CreateDIBSection(
+            Some(hdc),
+            &bmi,
+            DIB_RGB_COLORS,
+            &mut raw_bits,
+            None,
+            0,
+        ) {
+            Ok(b) => b,
+            Err(_) => {
+                ReleaseDC(None, hdc);
+                return None;
+            }
+        };
+        ReleaseDC(None, hdc);
+        if hbm_color.is_invalid() || raw_bits.is_null() {
+            if !hbm_color.is_invalid() {
+                let _ = DeleteObject(hbm_color.into());
+            }
+            return None;
+        }
+        std::ptr::copy_nonoverlapping(pixels.as_ptr(), raw_bits.cast::<u32>(), (sz * sz) as usize);
+
+        // 1-bit AND 掩码：WORD (16-bit) 对齐，不透明像素对应位清零
+        let mask_stride = (((sz + 15) / 16) * 2) as usize;
+        let mut mask_bits = vec![0xFFu8; mask_stride * (sz as usize)];
+        for y in 0..sz as usize {
+            for x in 0..sz as usize {
+                if (pixels[y * (sz as usize) + x] & 0xFF00_0000) != 0 {
+                    mask_bits[y * mask_stride + (x / 8)] &= !(0x80u8 >> (x % 8));
+                }
+            }
+        }
+        let hbm_mask = CreateBitmap(sz, sz, 1, 1, Some(mask_bits.as_ptr().cast()));
+        let ii = ICONINFO {
+            fIcon: false.into(),
+            xHotspot: hot_x as u32,
+            yHotspot: hot_y as u32,
+            hbmMask: hbm_mask,
+            hbmColor: hbm_color,
+        };
+        let cur = CreateIconIndirect(&ii).ok().map(|h| HCURSOR(h.0));
+        if !hbm_mask.is_invalid() {
+            let _ = DeleteObject(hbm_mask.into());
+        }
+        let _ = DeleteObject(hbm_color.into());
+        cur
+    }
+}
+
+/// 1:1 移植 `main:CaptureInput::getBeautifulCrosshairCursor`：32-bit ARGB 纤细双色镂空准星（纯白内芯 + 四向 1px 纯黑封口描边 + 中心微孔）。
+pub fn get_beautiful_crosshair_cursor(dpi_scale: f32) -> Option<HCURSOR> {
+    let bucket = (dpi_scale.clamp(1.0, 6.0) * 100.0).round() as i32;
+    if let Ok(g) = custom_cursor_cache().lock()
+        && let Some(&raw) = g.get(&(1, bucket))
+        && raw != 0
+    {
+        return Some(HCURSOR(raw as *mut c_void));
+    }
+    let eff = (bucket as f32) / 100.0;
+    let raw_sz = (48.0 * eff).round().clamp(48.0, 160.0) as i32;
+    let sz = (raw_sz / 2) * 2;
+    let mid = sz / 2;
+    let mut pixels = vec![0u32; (sz * sz) as usize];
+    let mut set_px = |x: i32, y: i32, argb: u32| {
+        if x >= 0 && x < sz && y >= 0 && y < sz {
+            pixels[(y * sz + x) as usize] = argb;
+        }
+    };
+    const WHITE: u32 = 0xFFFF_FFFF;
+    const BLACK: u32 = 0xFF00_0000;
+    let start_dist = (3.0 * eff).round().max(3.0) as i32;
+    let end_dist = (18.0 * eff)
+        .round()
+        .clamp((start_dist + 6) as f32, (mid - 3) as f32) as i32;
+
+    for dist in start_dist..=end_dist {
+        for x in [mid - dist, mid + dist] {
+            set_px(x, mid, WHITE);
+            set_px(x, mid - 1, BLACK);
+            set_px(x, mid + 1, BLACK);
+        }
+        for y in [mid - dist, mid + dist] {
+            set_px(mid, y, WHITE);
+            set_px(mid - 1, y, BLACK);
+            set_px(mid + 1, y, BLACK);
+        }
+    }
+    // 外端 4 封口 + 中心微孔内端 4 封口
+    for d in [end_dist + 1, start_dist - 1] {
+        set_px(mid - d, mid, BLACK);
+        set_px(mid + d, mid, BLACK);
+        set_px(mid, mid - d, BLACK);
+        set_px(mid, mid + d, BLACK);
+    }
+    let cur = create_argb_hardware_cursor(sz, mid, mid, &pixels)?;
+    if let Ok(mut g) = custom_cursor_cache().lock() {
+        g.insert((1, bucket), cur.0 as isize);
+    }
+    Some(cur)
+}
+
+/// 生成 DPI 感知双色圆弧旋转硬件光标（深曜石芯 + 纯白外轮廓，失败回退 `IDC_HAND`）。
+pub fn get_rotate_hardware_cursor(dpi_scale: f32) -> Option<HCURSOR> {
+    let bucket = (dpi_scale.clamp(1.0, 6.0) * 100.0).round() as i32;
+    if let Ok(g) = custom_cursor_cache().lock()
+        && let Some(&raw) = g.get(&(2, bucket))
+        && raw != 0
+    {
+        return Some(HCURSOR(raw as *mut c_void));
+    }
+    let eff = (bucket as f32) / 100.0;
+    let sz = ((32.0 * eff).round().clamp(32.0, 128.0) as i32 / 2) * 2;
+    let mid = sz as f32 * 0.5;
+    let mut core = vec![false; (sz * sz) as usize];
+    let r = 8.2 * eff;
+    let half_w = 1.35 * eff;
+    let a0 = (-118.0f32).to_radians();
+    let a1 = (26.0f32).to_radians();
+
+    for y in 0..sz {
+        for x in 0..sz {
+            let dx = x as f32 + 0.5 - mid;
+            let dy = y as f32 + 0.5 - mid;
+            let dist = dx.hypot(dy);
+            let ang = dy.atan2(dx);
+            if (dist - r).abs() <= half_w && ang >= a0 && ang <= a1 {
+                core[(y * sz + x) as usize] = true;
+            }
+        }
+    }
+    // 两端小实心三角箭头
+    for &(end_ang, dir_sign) in &[(a0, -1.0f32), (a1, 1.0f32)] {
+        let bx = mid + r * end_ang.cos();
+        let by = mid + r * end_ang.sin();
+        let tx = -end_ang.sin() * dir_sign;
+        let ty = end_ang.cos() * dir_sign;
+        let rx = end_ang.cos();
+        let ry = end_ang.sin();
+        let head = 4.8 * eff;
+        let wing = 3.2 * eff;
+        for step in 0..=(head.ceil() as i32 * 2) {
+            let u = (step as f32) / (head.ceil() * 2.0).max(1.0);
+            let half_span = wing * (1.0 - u);
+            let n = (half_span.ceil() as i32).max(1);
+            for k in -n..=n {
+                let v = (k as f32) / (n as f32) * half_span;
+                let px = (bx + tx * head * u + rx * v).round() as i32;
+                let py = (by + ty * head * u + ry * v).round() as i32;
+                if px >= 1 && px < sz - 1 && py >= 1 && py < sz - 1 {
+                    core[(py * sz + px) as usize] = true;
+                }
+            }
+        }
+    }
+    // 1px 白边 + 黑芯
+    let mut pixels = vec![0u32; (sz * sz) as usize];
+    for y in 1..(sz - 1) {
+        for x in 1..(sz - 1) {
+            let idx = (y * sz + x) as usize;
+            if core[idx] {
+                pixels[idx] = 0xFF14_1924;
+            } else {
+                let has_neighbor = [
+                    (-1, 0),
+                    (1, 0),
+                    (0, -1),
+                    (0, 1),
+                    (-1, -1),
+                    (1, -1),
+                    (-1, 1),
+                    (1, 1),
+                ]
+                .iter()
+                .any(|&(ox, oy)| core[((y + oy) * sz + (x + ox)) as usize]);
+                if has_neighbor {
+                    pixels[idx] = 0xFFFF_FFFF;
+                }
+            }
+        }
+    }
+    let cur = create_argb_hardware_cursor(sz, sz / 2, sz / 2, &pixels)?;
+    if let Ok(mut g) = custom_cursor_cache().lock() {
+        g.insert((2, bucket), cur.0 as isize);
+    }
+    Some(cur)
 }
 
 /// 选区控制柄 (`HitArea`) 到光标形态的映射。
@@ -134,7 +361,14 @@ pub fn resolve_capture_cursor_kind(
             };
         }
 
-        // ========== Level 2: UI 浮层与控制面板 (活动 Popover 优先于工具栏 / SizeHUD) ==========
+        if st.dragging_slider.is_some() {
+            return CaptureCursorKind::Arrow;
+        }
+        if st.alt_inline_drag.active {
+            return CaptureCursorKind::SizeAll;
+        }
+
+        // ========== Level 2: UI 浮层与控制面板 (活动 Popover 优先于工具栏 / SizeHUD / QR 胶囊 / 录屏舱) ==========
         if ov.active_popup.is_open() {
             let anchor = if ov.popup_anchor_rect.is_valid() {
                 ov.popup_anchor_rect
@@ -159,6 +393,8 @@ pub fn resolve_capture_cursor_kind(
                         | ActiveCapturePopup::AspectRatioPopup(_)
                         | ActiveCapturePopup::SizeMenuPopup(_)
                         | ActiveCapturePopup::QrResultPopup(_)
+                        | ActiveCapturePopup::DropdownMenu(_)
+                        | ActiveCapturePopup::SubmenuPopup(_)
                 );
                 return if interactive_hand && over_item {
                     CaptureCursorKind::Hand
@@ -180,17 +416,61 @@ pub fn resolve_capture_cursor_kind(
         {
             return CaptureCursorKind::Arrow;
         }
+        // 行内尺寸编辑输入框 -> IBeam；SizeHUD 其余区域 -> Hand
+        if ov.size_inline_edit.active
+            && ((st.last_size_hud.inline_w_rect.is_valid()
+                && st.last_size_hud.inline_w_rect.contains_point(p))
+                || (st.last_size_hud.inline_h_rect.is_valid()
+                    && st.last_size_hud.inline_h_rect.contains_point(p)))
+        {
+            return CaptureCursorKind::IBeam;
+        }
         if st.last_size_hud.outer_rect.is_valid()
             && st.last_size_hud.outer_rect.contains_point(p)
         {
             return CaptureCursorKind::Hand;
         }
+        // 选区边缘 QR 悬浮胶囊 -> Hand
+        if st.last_qr_chip.chip_rect.is_valid() && st.last_qr_chip.chip_rect.contains_point(p) {
+            return CaptureCursorKind::Hand;
+        }
+        // 录屏顶部三段模式切换舱 -> Hand
+        if ov.scene.mode == OverlayModeKind::RecordRegion
+            && st.last_record_mode_dock.dock_rect.is_valid()
+            && st.last_record_mode_dock.dock_rect.contains_point(p)
+        {
+            return CaptureCursorKind::Hand;
+        }
 
-        // ========== Level 3: 选区 8 向外框手柄与边框拖拽带 ==========
+        // ========== Level 3: 选区 8 向外框手柄、内角 Figma 圆角手柄与边框拖拽带 ==========
         let in_selection = rect_contains_pt(sel, pt);
         let sel_area = t3k_capture_grab::selection::hit_test_selection_area(sel, pt, hit_rad);
         if sel_area != HitArea::None && sel_area != HitArea::Body {
             return cursor_for_hit_area(sel_area);
+        }
+        if ov.scene.mode != OverlayModeKind::RecordRegion
+            && ov.active_tool.is_none()
+            && CornerRadiusHelper::can_show_handles(
+                sel.width() as f32,
+                sel.height() as f32,
+                mon.dpi_scale,
+                64.0,
+            )
+        {
+            let actual_rad = ov.scene.corner_radius * mon.dpi_scale.clamp(1.0, 5.0);
+            if let Some(c_idx) = CornerRadiusHelper::hit_test_handles_for_pixel_radius(
+                sel.left as f32,
+                sel.top as f32,
+                sel.right as f32,
+                sel.bottom as f32,
+                actual_rad,
+                p.x,
+                p.y,
+                mon.dpi_scale.clamp(1.0, 5.0),
+                11.0 * mon.dpi_scale.clamp(1.0, 5.0),
+            ) {
+                return CaptureCursorKind::CornerRadius(c_idx as u8);
+            }
         }
         if sel_area == HitArea::Body
             && (ov.scene.mode == OverlayModeKind::RecordRegion || !in_selection)
@@ -207,7 +487,7 @@ pub fn resolve_capture_cursor_kind(
             let local_pt = PointI::new(pt.0, pt.1);
             if let Some(sel_id) = ov.selected_element_id
                 && let Some(sel_elem) = ov.document.elements().iter().find(|e| e.id == sel_id)
-                && let Some(mut handle) = hit_test_element(sel_elem, local_pt, hit_rad, true)
+                && let Some(handle) = hit_test_element(sel_elem, local_pt, hit_rad, true)
             {
                 if !in_selection && handle == SelectionHandle::Body {
                     // 选区外部仅放行伸出选区边缘的缩放/端点控点
@@ -221,7 +501,7 @@ pub fn resolve_capture_cursor_kind(
                             CaptureCursorKind::SizeAll
                         };
                     }
-                    // 对箭头/线段端点控点展示精确十字定位
+                    // 对箭头/线段端点控点展示精准十字定位（修复原误变 SizeAll 的缺陷）
                     if matches!(
                         sel_elem.tool,
                         MarkupTool::Arrow
@@ -230,7 +510,11 @@ pub fn resolve_capture_cursor_kind(
                             | MarkupTool::DashedLine
                     ) && handle != SelectionHandle::Body
                     {
-                        handle = SelectionHandle::Body;
+                        return CaptureCursorKind::Cross;
+                    }
+                    // 放大镜焦源/偏移控点使用精准手型/移动光标
+                    if sel_elem.tool == MarkupTool::Magnifier && handle != SelectionHandle::Body {
+                        return CaptureCursorKind::Hand;
                     }
                     return cursor_for_selection_handle(handle);
                 }
@@ -240,7 +524,8 @@ pub fn resolve_capture_cursor_kind(
                 && let Some(hit) = hit_test_elements(ov.document.elements(), local_pt, hit_rad)
             {
                 let hovered_elem = ov.document.elements().iter().find(|e| e.id == hit.element_id);
-                if hovered_elem.is_some_and(|e| matches!(e.tool, MarkupTool::Text | MarkupTool::CurvedText))
+                if hovered_elem
+                    .is_some_and(|e| matches!(e.tool, MarkupTool::Text | MarkupTool::CurvedText))
                     && hit.handle == SelectionHandle::Body
                 {
                     return CaptureCursorKind::IBeam;
@@ -254,7 +539,11 @@ pub fn resolve_capture_cursor_kind(
                             | MarkupTool::DashedLine
                     )
                 }) {
-                    return CaptureCursorKind::SizeAll;
+                    return if hit.handle == SelectionHandle::Body {
+                        CaptureCursorKind::SizeAll
+                    } else {
+                        CaptureCursorKind::Cross
+                    };
                 }
                 return cursor_for_selection_handle(hit.handle);
             }
@@ -278,27 +567,49 @@ pub fn resolve_capture_cursor_kind(
             return CaptureCursorKind::Cross;
         }
 
-        // ========== Level 6: 选区外部杜绝十字准星泄漏 ==========
+        // ========== Level 6: 选区外部（Ctrl 多区拼图提示态切 Cross，其余统一 Arrow 杜绝准星泄漏） ==========
+        if ov.scene.mode != OverlayModeKind::RecordRegion
+            && !ov.scene.modeless_pin_edit
+            && ov.active_tool.is_none()
+            && !cfg!(test)
+            && unsafe { (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0 }
+        {
+            return CaptureCursorKind::Cross;
+        }
         return CaptureCursorKind::Arrow;
     }
 
     // ========== Level 7: 未建立选区初始态 ==========
     if ov.scene.mode == OverlayModeKind::RecordRegion && !st.dragging_select {
+        if st.last_record_mode_dock.dock_rect.is_valid()
+            && st.last_record_mode_dock.dock_rect.contains_point(p)
+        {
+            return CaptureCursorKind::Hand;
+        }
         CaptureCursorKind::Arrow
     } else {
         CaptureCursorKind::Cross
     }
 }
 
-/// 解析并将对应 Win32 光标立即应用到当前窗口线程。
+/// 解析并将对应 Win32 光标（含 DPI 感知双色镂空 ARGB 准星与旋转硬件光标）立即应用到当前窗口线程。
 pub fn apply_capture_cursor(
     ov: &CaptureOverlayMultiMonitor,
     st: &CaptureInteractionState,
     pt: (i32, i32),
 ) -> CaptureCursorKind {
     let kind = resolve_capture_cursor_kind(ov, st, pt);
+    let mon = resolve_monitor_work_for_point(pt, &ov.monitor_works, ov.virtual_bounds);
+    let dpi = mon.dpi_scale.clamp(1.0, 6.0);
+    let custom = match kind {
+        CaptureCursorKind::Cross => get_beautiful_crosshair_cursor(dpi),
+        CaptureCursorKind::Rotate => get_rotate_hardware_cursor(dpi),
+        _ => None,
+    };
     unsafe {
-        if let Ok(hcur) = LoadCursorW(None, kind.to_win32_cursor_id()) {
+        if let Some(hcur) = custom {
+            let _ = SetCursor(Some(hcur));
+        } else if let Ok(hcur) = LoadCursorW(None, kind.to_win32_cursor_id()) {
             let _ = SetCursor(Some(hcur));
         }
     }
@@ -516,10 +827,14 @@ mod tests {
         ov.selected_element_id = Some(arrow_id);
 
         let st = CaptureInteractionState::default();
-        // 即使当前激活工具是 Arrow，鼠标悬停在旧箭头或矩形控点上也必须切换为拖拽/缩放光标
+        // 即使当前激活工具是 Arrow，鼠标悬停在旧箭头主体上为 SizeAll，悬停在端点上为精确 Cross，矩形角点为 SizeNwSe
         assert_eq!(
             resolve_capture_cursor_kind(&ov, &st, (320, 260)),
             CaptureCursorKind::SizeAll
+        );
+        assert_eq!(
+            resolve_capture_cursor_kind(&ov, &st, (220, 260)),
+            CaptureCursorKind::Cross
         );
         assert_eq!(
             resolve_capture_cursor_kind(&ov, &st, (220, 360)),
@@ -536,6 +851,25 @@ mod tests {
         assert_eq!(
             resolve_capture_cursor_kind(&ov, &st, (320, 260)),
             CaptureCursorKind::Cross
+        );
+
+        // 选区无工具时：内角圆角手柄 -> CornerRadius(0)；QR 悬浮胶囊 -> Hand；行内尺寸框 -> IBeam
+        ov.active_tool = None;
+        assert_eq!(
+            resolve_capture_cursor_kind(&ov, &st, (122, 122)),
+            CaptureCursorKind::CornerRadius(0)
+        );
+        let mut st2 = CaptureInteractionState::default();
+        st2.last_qr_chip.chip_rect = RectF::from_xywh(100.0, 710.0, 200.0, 28.0);
+        assert_eq!(
+            resolve_capture_cursor_kind(&ov, &st2, (150, 720)),
+            CaptureCursorKind::Hand
+        );
+        ov.size_inline_edit.active = true;
+        st2.last_size_hud.inline_w_rect = RectF::from_xywh(120.0, 66.0, 54.0, 24.0);
+        assert_eq!(
+            resolve_capture_cursor_kind(&ov, &st2, (140, 75)),
+            CaptureCursorKind::IBeam
         );
     }
 }

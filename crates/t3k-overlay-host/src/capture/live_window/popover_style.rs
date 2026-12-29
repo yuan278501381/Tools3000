@@ -45,6 +45,19 @@ const EFFECT_BOX_PRESETS: [i32; 5] = [4, 8, 12, 18, 26];
 const EFFECT_BRUSH_PRESETS: [i32; 5] = [12, 20, 28, 40, 56];
 const ERASER_PRESETS: [i32; 5] = [10, 18, 28, 44, 60];
 
+/// 文字描边专属 8 预设色板（[3.16] 修复因 `idx=0` 被 `Auto` 占用导致曜石黑 `#18181B` 丢失问题）：
+/// 确保「雪瓷白 `#FFFFFF`」与「曜石黑 `#18181B`」双核心反差描边色与 6 主色同时在线！
+pub const TEXT_OUTLINE_COLOR_PALETTE: [MarkupColor; 8] = [
+    MarkupColor::rgba(239, 68, 68, 255),   // 珊瑚绯红 #EF4444
+    MarkupColor::rgba(249, 115, 22, 255),  // 暖日橙   #F97316
+    MarkupColor::rgba(245, 158, 11, 255),  // 琥珀金   #F59E0B
+    MarkupColor::rgba(16, 185, 129, 255),  // 翡翠绿   #10B981
+    MarkupColor::rgba(59, 130, 246, 255),  // 皇家蓝   #3B82F6
+    MarkupColor::rgba(139, 92, 246, 255),  // 丁香紫   #8B5CF6
+    MarkupColor::rgba(255, 255, 255, 255), // 雪瓷白   #FFFFFF
+    MarkupColor::rgba(24, 24, 27, 255),    // 曜石黑   #18181B
+];
+
 /// 将向后兼容的旧 `StylePopoverType` 变体映射为规范的 8 类之一。
 #[inline]
 pub fn canonical_style_popover(kind: StylePopoverType) -> StylePopoverType {
@@ -273,12 +286,11 @@ pub fn layout_style_popover(
                 active_col.is_auto(),
             ));
         } else if idx < 9 {
-            let pal_idx = if kind == StylePopoverType::TextOutline {
-                idx - 1
+            let c = if kind == StylePopoverType::TextOutline {
+                TEXT_OUTLINE_COLOR_PALETTE[idx - 1]
             } else {
-                idx
+                POPOVER_COLOR_PALETTE[idx]
             };
-            let c = POPOVER_COLOR_PALETTE[pal_idx];
             let selected = !active_col.is_auto()
                 && active_col.r == c.r
                 && active_col.g == c.g
@@ -293,8 +305,13 @@ pub fn layout_style_popover(
             hits.push(item);
         } else {
             // 第 10 格：彩虹自定义取色器（务必加入 hits，点击唤起原生系统调色框！）
+            let palette_slice: &[MarkupColor] = if kind == StylePopoverType::TextOutline {
+                &TEXT_OUTLINE_COLOR_PALETTE
+            } else {
+                &POPOVER_COLOR_PALETTE
+            };
             let is_custom_active = !active_col.is_auto()
-                && !POPOVER_COLOR_PALETTE.iter().any(|c| {
+                && !palette_slice.iter().any(|c| {
                     c.r == active_col.r && c.g == active_col.g && c.b == active_col.b
                 });
             let mut item = PopoverHitItem::simple(
@@ -476,44 +493,94 @@ pub fn draw_style_popover_content_d2d(
         },
     );
 
-    // 右上角数值或 HEX 徽章
-    if kind == StylePopoverType::TextColor {
-        let c = ov.preferences.current_color;
-        let hex = format!("#{:02X}{:02X}{:02X}", c.r, c.g, c.b);
-        draw_value_badge_d2d(
-            gfx,
-            rt,
-            RectF::from_xywh(
-                panel_local.right - pad - 62.0 * scale,
-                panel_local.top + 10.0 * scale,
-                62.0 * scale,
-                20.0 * scale,
-            ),
-            &hex,
-            scale,
-            palette,
-        );
-    } else if matches!(
+    // 右上角数值 / HEX 徽章（[3.16] 悬停色点实时展示悬停色值；所有样式面板均提供直观值徽章且与 Switch 零冲突）
+    let has_top_switch = matches!(
         kind,
-        StylePopoverType::EffectBrushStyle | StylePopoverType::EraserStyle
-    ) {
-        let val = if kind == StylePopoverType::EraserStyle {
-            ov.preferences.eraser_radius.clamp(8, 60)
-        } else if ov.preferences.effect_freehand_mode {
-            ov.preferences.effect_brush_width.clamp(8, 64)
+        StylePopoverType::ShapeBorder
+            | StylePopoverType::ShapeFill
+            | StylePopoverType::TextOutline
+            | StylePopoverType::TextBoxBorder
+            | StylePopoverType::TextBoxFill
+    );
+    let hovered_color_badge: Option<String> = hits.iter().find_map(|h| {
+        if !h.rect.contains_point(cursor_pt) {
+            return None;
+        }
+        match h.action {
+            PopoverHitAction::StylePickAutoColor(_) => Some("AUTO".to_string()),
+            PopoverHitAction::StylePickColor(_, c) => {
+                Some(format!("#{:02X}{:02X}{:02X}", c.r, c.g, c.b))
+            }
+            _ => None,
+        }
+    });
+    let header_badge_text: Option<String> = hovered_color_badge.or_else(|| {
+        match kind {
+            StylePopoverType::TextColor => {
+                let c = ov.preferences.current_color;
+                Some(format!("#{:02X}{:02X}{:02X}", c.r, c.g, c.b))
+            }
+            StylePopoverType::TextOutline => {
+                let c = ov.preferences.current_text_outline_color;
+                if c.is_auto() {
+                    Some("AUTO".to_string())
+                } else {
+                    Some(format!("{}px", ov.preferences.current_outline_width.clamp(1, 8)))
+                }
+            }
+            StylePopoverType::ShapeBorder => {
+                Some(format!("{}px", ov.preferences.current_stroke_width.clamp(1, 30)))
+            }
+            StylePopoverType::ShapeFill => {
+                let pct = (((ov.preferences.current_shape_fill_color.a as f32) * 100.0 / 255.0)
+                    .round() as i32)
+                    .clamp(10, 100);
+                Some(format!("{pct}%"))
+            }
+            StylePopoverType::TextBoxFill => {
+                let pct = (((ov.preferences.current_text_box_fill_color.a as f32) * 100.0 / 255.0)
+                    .round() as i32)
+                    .clamp(10, 100);
+                Some(format!("{pct}%"))
+            }
+            StylePopoverType::TextBoxBorder => {
+                let bw = ov.preferences.current_text_box_border_width.round() as i32;
+                Some(format!("{bw}px"))
+            }
+            StylePopoverType::EffectBrushStyle | StylePopoverType::EraserStyle => {
+                let val = if kind == StylePopoverType::EraserStyle {
+                    ov.preferences.eraser_radius.clamp(8, 60)
+                } else if ov.preferences.effect_freehand_mode {
+                    ov.preferences.effect_brush_width.clamp(8, 64)
+                } else {
+                    ov.preferences.current_stroke_width.clamp(2, 32)
+                };
+                Some(format!("{val}px"))
+            }
+            _ => None,
+        }
+    });
+    if let Some(badge) = header_badge_text {
+        let badge_w = if badge.starts_with('#') {
+            62.0 * scale
         } else {
-            ov.preferences.current_stroke_width.clamp(2, 32)
+            46.0 * scale
+        };
+        let badge_right = if has_top_switch {
+            panel_local.right - pad - 40.0 * scale
+        } else {
+            panel_local.right - pad
         };
         draw_value_badge_d2d(
             gfx,
             rt,
             RectF::from_xywh(
-                panel_local.right - pad - 48.0 * scale,
+                badge_right - badge_w,
                 panel_local.top + 10.0 * scale,
-                48.0 * scale,
+                badge_w,
                 20.0 * scale,
             ),
-            &format!("{val}px"),
+            &badge,
             scale,
             palette,
         );
@@ -1082,5 +1149,45 @@ pub fn apply_style_slider_at_x(
             sync_selected_element_from_preferences(ov);
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use t3k_graphics::RectF;
+
+    #[test]
+    fn text_outline_palette_contains_obsidian_black_white_and_auto() {
+        let ov = CaptureOverlayMultiMonitor::default();
+        let mon = MonitorWorkArea::new(RectF::new(0.0, 0.0, 1920.0, 1080.0), 1.0);
+        let anchor = RectF::new(300.0, 500.0, 336.0, 532.0);
+        let (_, hits) = layout_style_popover(&ov, StylePopoverType::TextOutline, anchor, mon);
+
+        let has_auto = hits
+            .iter()
+            .any(|h| matches!(h.action, PopoverHitAction::StylePickAutoColor(StylePopoverType::TextOutline)));
+        let has_obsidian_black = hits.iter().any(|h| {
+            matches!(
+                h.action,
+                PopoverHitAction::StylePickColor(StylePopoverType::TextOutline, c)
+                    if c.r == 24 && c.g == 24 && c.b == 27
+            )
+        });
+        let has_white = hits.iter().any(|h| {
+            matches!(
+                h.action,
+                PopoverHitAction::StylePickColor(StylePopoverType::TextOutline, c)
+                    if c.r == 255 && c.g == 255 && c.b == 255
+            )
+        });
+        let has_custom = hits.iter().any(|h| {
+            matches!(h.action, PopoverHitAction::StylePickCustomColor(StylePopoverType::TextOutline))
+        });
+
+        assert!(has_auto, "TextOutline must expose Auto contrast ring at slot 0");
+        assert!(has_obsidian_black, "TextOutline must include Obsidian Black #18181B");
+        assert!(has_white, "TextOutline must include White #FFFFFF");
+        assert!(has_custom, "TextOutline must keep 10th custom rainbow color wheel");
     }
 }

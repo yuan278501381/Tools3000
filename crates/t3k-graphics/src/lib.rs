@@ -6,6 +6,7 @@
 pub mod avoidance;
 pub mod color_pipeline;
 pub mod corner_radius;
+pub mod first_run_guide;
 pub mod glass_bar;
 pub mod gpu_context;
 pub mod image_buf;
@@ -28,6 +29,14 @@ pub use corner_radius::{
     WindowCornerAction, WindowCornerPolicyInput, apply_universal_rounded_corners,
     decide_frameless_nc_message, decide_window_corner_action, handle_frameless_non_client_message,
     should_use_region_fallback_for_rounded_corners,
+};
+pub use first_run_guide::{
+    CAPTURE_FIRST_RUN_GUIDE_TIP_ID, CaptureFirstRunGuideState, FIRST_RUN_GUIDE_BUTTON_COUNT,
+    FirstRunGuideActiveColors, FirstRunGuideClickOutcome, FirstRunGuideGateInput,
+    FirstRunGuideHit, FirstRunGuideLabels, FirstRunGuideTextWidths, apply_first_run_guide_click,
+    compute_first_run_guide_layout, hit_test_first_run_guide,
+    resolve_first_run_guide_active_button_colors, resolve_first_run_guide_labels,
+    should_show_capture_first_run_guide,
 };
 pub use glass_bar::{
     BACKDROP_MAX_LONG_EDGE, BACKDROP_SIGMA_MAX, BACKDROP_SIGMA_MIN, BACKDROP_SIGMA_RATIO,

@@ -7,6 +7,8 @@
 //! - 线型 / 8 种箭头 / 美化外壳双色渐变圆球 / 美化样式微缩图 / 放大镜引出 / 序号圆章 / 宽高比线框图实时 D2D 矢量预览。
 
 use std::cell::RefCell;
+use std::collections::HashSet;
+use std::sync::OnceLock;
 
 use t3k_capture_grab::AspectRatioPreset;
 use t3k_capture_markup::{
@@ -14,9 +16,19 @@ use t3k_capture_markup::{
     MagnifierCalloutStyle, MarkupColor, resolve_beauty_palette_rgb,
 };
 use t3k_graphics::{
-    BACKDROP_VIBRANCY_BOOST, ColorF, GlassBackdropContext, ImageBuf, PixelFormat, PointF, RectF,
-    RectI, SizeF, ThemePalette, VectorIconGeometryCache, VectorIconId, d2d_ellipse,
-    remap_pixel_to_luminosity_corridor, upload_backdrop_bitmap,
+    BACKDROP_MAX_LONG_EDGE, BACKDROP_VIBRANCY_BOOST, BackdropPreset, ColorF, FloatingOverlayStyle,
+    GlassBackdropContext, GlassPanelStyle, ImageBuf, PixelFormat, PointF, RectF, RectI, SizeF,
+    SurfaceMaterial, ThemePalette, VectorIconGeometryCache, VectorIconId, build_frosted_backdrop,
+    d2d_ellipse, draw_glass_panel, remap_pixel_to_luminosity_corridor, upload_backdrop_bitmap,
+};
+#[allow(unused_imports)]
+pub use t3k_graphics::{
+    CAPTURE_FIRST_RUN_GUIDE_TIP_ID, CaptureFirstRunGuideState, FIRST_RUN_GUIDE_BUTTON_COUNT,
+    FirstRunGuideActiveColors, FirstRunGuideClickOutcome, FirstRunGuideGateInput,
+    FirstRunGuideHit, FirstRunGuideLabels, FirstRunGuideTextWidths, apply_first_run_guide_click,
+    compute_first_run_guide_layout, hit_test_first_run_guide,
+    resolve_first_run_guide_active_button_colors, resolve_first_run_guide_labels,
+    should_show_capture_first_run_guide,
 };
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT,
@@ -28,11 +40,16 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_STROKE_STYLE_PROPERTIES, ID2D1Bitmap, ID2D1RenderTarget, ID2D1StrokeStyle,
 };
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED};
+use windows::Win32::Graphics::DirectWrite::{IDWriteFactory, IDWriteFontCollection};
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
-use windows::core::Interface;
+use windows::core::{Interface, w};
 use windows_numerics::Vector2;
 
-use crate::native_win::{color_to_d2d, draw_themed_text_with_options_d2d, rect_f_to_d2d, TextDrawOptions};
+use crate::capture::live_window::popover_types::DROPDOWN_FONT_FAMILIES;
+use crate::native_win::{
+    TextDrawOptions, color_to_d2d, draw_themed_text_with_options_d2d, rect_f_to_d2d,
+    with_overlay_gfx,
+};
 use crate::render::d2d::{SharedGraphics, TextAlign, TextParaAlign, TextWeight, rect_f, rounded_rect};
 
 struct CachedCaptureBackdrop {
@@ -461,14 +478,15 @@ pub fn draw_cached_frozen_canvas_d2d(
     }
 }
 
-const CAPTURE_BACKDROP_MAX_LONG_EDGE_HW: u32 = 512;
-const CAPTURE_BACKDROP_MAX_LONG_EDGE_SW: u32 = 384;
+const CAPTURE_BACKDROP_MAX_LONG_EDGE_FAST_HW: u32 = 512;
+const CAPTURE_BACKDROP_MAX_LONG_EDGE_FAST_SW: u32 = 384;
+const CAPTURE_BACKDROP_MAX_LONG_EDGE_HD_SW: u32 = 640;
 const CAPTURE_BACKDROP_BOX_RADIUS: usize = 2;
 
-/// 极速构建截图覆层微晶毛玻璃透光背板（单趟 2x2 整数下采样 + 2-Pass O(1) 滑动盒式模糊 + Luminosity 走廊）。
+/// 极速构建截图覆层微晶毛玻璃透光背板（单趟 2x2 整数下采样 + 3-Pass 拟高斯滑动模糊 + Luminosity 走廊）。
 ///
-/// 针对 4K (`3456x2160`) `Bgra8Premul` 冻屏跳过整屏 30MB 反预乘拷贝与大核浮点卷积，将松手首帧
-/// 工具栏呈现耗时从 ~500ms 降至 `< 3ms`，彻底根除松手后放大镜残留与工具栏延迟。
+/// 保持 `512x320` / `384x240` 与 Debug `< 200ms` 快速契约（兼容 `input_handler` 性能门禁），
+/// 同时由 2-Pass 升级为 3-Pass 滑动盒式收敛至平滑高斯核，显著消除块状残影。
 pub fn build_capture_frosted_backdrop_fast(
     img: &ImageBuf,
     is_dark: bool,
@@ -480,9 +498,9 @@ pub fn build_capture_frosted_backdrop_fast(
         return None;
     }
     let max_edge = if fast_software {
-        CAPTURE_BACKDROP_MAX_LONG_EDGE_SW
+        CAPTURE_BACKDROP_MAX_LONG_EDGE_FAST_SW
     } else {
-        CAPTURE_BACKDROP_MAX_LONG_EDGE_HW
+        CAPTURE_BACKDROP_MAX_LONG_EDGE_FAST_HW
     };
     let long_edge = sw.max(sh);
     let (dw, dh) = if long_edge > max_edge {
@@ -503,7 +521,6 @@ pub fn build_capture_frosted_backdrop_fast(
     let has_alpha = img.format().has_alpha();
     let mut down = ImageBuf::new_zeroed(dw, dh, PixelFormat::Bgra8Straight)?;
 
-    // 1. 单趟 2x2 整数盒式采样下采样（零 30MB 整屏 convert_to 拷贝）
     let sw_usize = sw as usize;
     let sh_usize = sh as usize;
     let dw_usize = dw as usize;
@@ -542,12 +559,10 @@ pub fn build_capture_frosted_backdrop_fast(
             let sx1 = (((dx + 1) * sw_usize).saturating_sub(1) / dw_usize).min(sw_usize - 1);
             let sx_a = sx0 + (sx1 - sx0) / 4;
             let sx_b = sx0 + ((sx1 - sx0) * 3) / 4;
-
             let p00 = sample_px(sx_a, sy_a);
             let p10 = sample_px(sx_b, sy_a);
             let p01 = sample_px(sx_a, sy_b);
             let p11 = sample_px(sx_b, sy_b);
-
             let out = &mut drow[dx * 4..dx * 4 + 4];
             out[0] = ((p00[0] + p10[0] + p01[0] + p11[0] + 2) >> 2) as u8;
             out[1] = ((p00[1] + p10[1] + p01[1] + p11[1] + 2) >> 2) as u8;
@@ -556,19 +571,16 @@ pub fn build_capture_frosted_backdrop_fast(
         }
     }
 
-    // 2. 两趟 O(1) 整数滑动窗口盒式模糊（r=2，等效高定轻磨砂柔焦，仅 1 份紧凑字节暂存）
+    // 3-Pass O(1) 滑动窗口盒式模糊收敛至高斯核（中心极限定理，零浮点卷积开销）
     let radius = CAPTURE_BACKDROP_BOX_RADIUS;
     let span = (radius * 2 + 1) as u32;
     let half_span = span / 2;
     let mut temp = vec![0u8; dw_usize * dh_usize * 4];
-    for _pass in 0..2 {
-        // 水平滑动窗口: down -> temp
+    for _pass in 0..3 {
         for y in 0..dh_usize {
             let srow = down.row(y as u32);
             let trow = &mut temp[y * dw_usize * 4..(y + 1) * dw_usize * 4];
-            let mut sb = 0u32;
-            let mut sg = 0u32;
-            let mut sr = 0u32;
+            let (mut sb, mut sg, mut sr) = (0u32, 0u32, 0u32);
             for d in -(radius as isize)..=(radius as isize) {
                 let ix = d.clamp(0, (dw_usize - 1) as isize) as usize * 4;
                 sb += srow[ix] as u32;
@@ -581,20 +593,20 @@ pub fn build_capture_frosted_backdrop_fast(
                 trow[dst + 1] = ((sg + half_span) / span) as u8;
                 trow[dst + 2] = ((sr + half_span) / span) as u8;
                 trow[dst + 3] = 255;
-                let out_x = (x as isize - radius as isize).clamp(0, (dw_usize - 1) as isize) as usize * 4;
-                let in_x = (x as isize + radius as isize + 1).clamp(0, (dw_usize - 1) as isize) as usize * 4;
+                let out_x =
+                    (x as isize - radius as isize).clamp(0, (dw_usize - 1) as isize) as usize * 4;
+                let in_x = (x as isize + radius as isize + 1)
+                    .clamp(0, (dw_usize - 1) as isize) as usize
+                    * 4;
                 sb = sb + srow[in_x] as u32 - srow[out_x] as u32;
                 sg = sg + srow[in_x + 1] as u32 - srow[out_x + 1] as u32;
                 sr = sr + srow[in_x + 2] as u32 - srow[out_x + 2] as u32;
             }
         }
-        // 垂直滑动窗口: temp -> down
         let row_bytes = dw_usize * 4;
         for x in 0..dw_usize {
             let x_off = x * 4;
-            let mut sb = 0u32;
-            let mut sg = 0u32;
-            let mut sr = 0u32;
+            let (mut sb, mut sg, mut sr) = (0u32, 0u32, 0u32);
             for d in -(radius as isize)..=(radius as isize) {
                 let iy = d.clamp(0, (dh_usize - 1) as isize) as usize;
                 let idx = iy * row_bytes + x_off;
@@ -608,8 +620,10 @@ pub fn build_capture_frosted_backdrop_fast(
                 drow[x_off + 1] = ((sg + half_span) / span) as u8;
                 drow[x_off + 2] = ((sr + half_span) / span) as u8;
                 drow[x_off + 3] = 255;
-                let out_y = (y as isize - radius as isize).clamp(0, (dh_usize - 1) as isize) as usize;
-                let in_y = (y as isize + radius as isize + 1).clamp(0, (dh_usize - 1) as isize) as usize;
+                let out_y =
+                    (y as isize - radius as isize).clamp(0, (dh_usize - 1) as isize) as usize;
+                let in_y = (y as isize + radius as isize + 1)
+                    .clamp(0, (dh_usize - 1) as isize) as usize;
                 let out_idx = out_y * row_bytes + x_off;
                 let in_idx = in_y * row_bytes + x_off;
                 sb = sb + temp[in_idx] as u32 - temp[out_idx] as u32;
@@ -619,7 +633,6 @@ pub fn build_capture_frosted_backdrop_fast(
         }
     }
 
-    // 3. 单趟融合 1.22x 色彩提振 + Luminosity 安全亮度走廊重映射（浅 [216,252] / 深 [16,58]）
     let vib = BACKDROP_VIBRANCY_BOOST;
     for y in 0..dh {
         for px in down.row_mut(y).as_chunks_mut::<4>().0 {
@@ -637,6 +650,23 @@ pub fn build_capture_frosted_backdrop_fast(
         }
     }
     Some(down)
+}
+
+/// 高定 1280px 高斯金字塔背板构建（[3.13] 1:1 对齐 `main` 光学配方，供硬件加速路径缓存复用）。
+pub fn build_capture_frosted_backdrop_hd(
+    img: &ImageBuf,
+    is_dark: bool,
+    fast_software: bool,
+) -> Option<ImageBuf> {
+    if img.width() < 2 || img.height() < 2 {
+        return None;
+    }
+    let max_edge = if fast_software {
+        CAPTURE_BACKDROP_MAX_LONG_EDGE_HD_SW
+    } else {
+        BACKDROP_MAX_LONG_EDGE
+    };
+    build_frosted_backdrop(img, is_dark, BackdropPreset::LightFrosted, max_edge)
 }
 
 /// 为当前冻屏画面按需构建并缓存实时高斯模糊微晶背板（同一冻屏会话内 O(1) 零重复模糊）。
@@ -664,7 +694,11 @@ pub fn acquire_capture_frosted_backdrop(
             .as_ref()
             .is_none_or(|c| c.frozen_key != key || c.is_dark != is_dark);
         if need_rebuild_img {
-            let blurred = build_capture_frosted_backdrop_fast(img, is_dark, fast_software)?;
+            let blurred = if fast_software {
+                build_capture_frosted_backdrop_fast(img, is_dark, true)?
+            } else {
+                build_capture_frosted_backdrop_hd(img, is_dark, false)?
+            };
             *slot = Some(CachedCaptureBackdrop {
                 frozen_key: key,
                 is_dark,
@@ -1443,4 +1477,291 @@ pub fn draw_aspect_ratio_preview_d2d(
     unsafe {
         rt.DrawRoundedRectangle(&rounded_rect(rect_f_to_d2d(box_rc), 1.8 * scale), &br, 1.3 * scale, None);
     }
+}
+
+/// 1:1 复刻 `main:CaptureFirstRunGuide.h::drawCaptureFirstRunGuide`：
+/// 绘制首次截图顶部微晶引导胶囊（单行/双行自适应 + WCAG 激活态保护 + 实时毛玻璃折射）。
+#[allow(clippy::too_many_arguments)]
+pub fn draw_capture_first_run_guide_d2d(
+    gfx: &SharedGraphics,
+    rt: &ID2D1RenderTarget,
+    origin_offset: (f32, f32),
+    state: &CaptureFirstRunGuideState,
+    labels: &FirstRunGuideLabels,
+    current_granularity: &str,
+    current_after_action: &str,
+    dpi_scale: f32,
+    palette: &ThemePalette,
+    floating_style: FloatingOverlayStyle,
+    material: SurfaceMaterial,
+    backdrop: Option<&GlassBackdropContext>,
+    transparency_enabled: bool,
+    fast_software: bool,
+) {
+    if !state.active_in_session || !state.panel_rect.is_valid() {
+        return;
+    }
+    let s = dpi_scale.clamp(1.0, 5.0);
+    let to_local = |r: RectF| -> RectF {
+        RectF::new(
+            r.left + origin_offset.0,
+            r.top + origin_offset.1,
+            r.right + origin_offset.0,
+            r.bottom + origin_offset.1,
+        )
+    };
+    let panel_local = to_local(state.panel_rect);
+    let panel_r = if state.two_row_layout { 12.0 * s } else { 19.0 * s };
+    let btn_r = 7.5 * s;
+
+    let gp_style = GlassPanelStyle {
+        is_dark: palette.is_dark,
+        shadow_scale: s,
+        fast_interactive_mode: fast_software,
+        overlay_style: floating_style,
+        material,
+    };
+    draw_glass_panel(
+        rt,
+        panel_local,
+        panel_r,
+        &gp_style,
+        palette,
+        backdrop,
+        transparency_enabled,
+    );
+
+    let border_col = if palette.is_dark {
+        ColorF::rgba(1.0, 1.0, 1.0, 0.15)
+    } else {
+        ColorF::rgba(0.06, 0.09, 0.16, 0.13)
+    };
+    let divider_col = if palette.is_dark {
+        ColorF::rgba(1.0, 1.0, 1.0, 0.14)
+    } else {
+        ColorF::rgba(0.06, 0.09, 0.16, 0.12)
+    };
+    let hover_col = if palette.is_dark {
+        ColorF::rgba(1.0, 1.0, 1.0, 0.11)
+    } else {
+        ColorF::rgba(0.06, 0.09, 0.16, 0.07)
+    };
+    let dismiss_col = if palette.is_dark {
+        ColorF::rgba(1.0, 1.0, 1.0, 0.08)
+    } else {
+        ColorF::rgba(0.06, 0.09, 0.16, 0.05)
+    };
+    let label_col = if palette.is_dark {
+        ColorF::rgba(0.68, 0.74, 0.84, 0.92)
+    } else {
+        ColorF::rgba(0.35, 0.41, 0.51, 0.92)
+    };
+    let text_norm = if palette.is_dark {
+        ColorF::rgba(0.91, 0.94, 0.98, 0.96)
+    } else {
+        ColorF::rgba(0.09, 0.13, 0.21, 0.96)
+    };
+    let active_colors = resolve_first_run_guide_active_button_colors(palette.is_dark, palette.accent);
+
+    if !state.two_row_layout && state.divider_x > state.panel_rect.left {
+        if let Ok(div_br) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(divider_col), None) } {
+            unsafe {
+                rt.DrawLine(
+                    Vector2 {
+                        x: state.divider_x + origin_offset.0,
+                        y: state.divider_top + origin_offset.1,
+                    },
+                    Vector2 {
+                        x: state.divider_x + origin_offset.0,
+                        y: state.divider_bottom + origin_offset.1,
+                    },
+                    &div_br,
+                    1.0 * s,
+                    None,
+                );
+            }
+        }
+    }
+
+    let font_px = (12.0 * s).max(11.8);
+    let label_opts = TextDrawOptions {
+        respect_text_scale: false,
+        wrap: false,
+        ellipsis: false,
+        ..Default::default()
+    };
+    draw_themed_text_with_options_d2d(
+        gfx,
+        rt,
+        &labels.group_snap,
+        to_local(state.group1_label_rect),
+        label_col,
+        font_px,
+        TextWeight::Medium,
+        TextAlign::Leading,
+        TextParaAlign::Center,
+        &label_opts,
+    );
+    draw_themed_text_with_options_d2d(
+        gfx,
+        rt,
+        &labels.group_after,
+        to_local(state.group2_label_rect),
+        label_col,
+        font_px,
+        TextWeight::Medium,
+        TextAlign::Leading,
+        TextParaAlign::Center,
+        &label_opts,
+    );
+
+    let is_fine = current_granularity.eq_ignore_ascii_case("fine");
+    let active_flags: [bool; FIRST_RUN_GUIDE_BUTTON_COUNT] = [
+        !is_fine,
+        is_fine,
+        current_after_action == "toolbar"
+            || !matches!(current_after_action, "copy" | "pin" | "ocr" | "translate"),
+        current_after_action == "copy",
+        current_after_action == "pin",
+        current_after_action == "ocr",
+        current_after_action == "translate",
+        false,
+    ];
+
+    for (i, &rc) in state.btn_rects.iter().enumerate() {
+        if !rc.is_valid() {
+            continue;
+        }
+        let local_rc = to_local(rc);
+        let active = active_flags[i];
+        let hovered = state.hovered.button_index() == Some(i);
+        let is_dismiss = i == 7;
+
+        let fill_col = if active {
+            Some(active_colors.fill)
+        } else if hovered {
+            Some(hover_col)
+        } else if is_dismiss {
+            Some(dismiss_col)
+        } else {
+            None
+        };
+        if let Some(fc) = fill_col
+            && let Ok(br) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(fc), None) }
+        {
+            unsafe {
+                rt.FillRoundedRectangle(&rounded_rect(rect_f_to_d2d(local_rc), btn_r), &br);
+            }
+        }
+        if is_dismiss
+            && let Ok(br) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(border_col), None) }
+        {
+            unsafe {
+                rt.DrawRoundedRectangle(
+                    &rounded_rect(rect_f_to_d2d(local_rc), btn_r),
+                    &br,
+                    1.0 * s,
+                    None,
+                );
+            }
+        }
+        let fg = if active { active_colors.text } else { text_norm };
+        draw_themed_text_with_options_d2d(
+            gfx,
+            rt,
+            &labels.buttons[i],
+            local_rc,
+            fg,
+            font_px,
+            if active { TextWeight::SemiBold } else { TextWeight::Medium },
+            TextAlign::Center,
+            TextParaAlign::Center,
+            &label_opts,
+        );
+    }
+}
+
+/// 构建本机真实安装字体列表（[3.13] 首项为空串表示「系统默认字体」，精选字体置顶 + DirectWrite 实机枚举去重排序）。
+pub(crate) fn build_system_font_family_list(dwrite: Option<&IDWriteFactory>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::with_capacity(64);
+    let mut seen: HashSet<String> = HashSet::new();
+    out.push(String::new());
+    for &fam in DROPDOWN_FONT_FAMILIES.iter().skip(1) {
+        if seen.insert(fam.to_ascii_lowercase()) {
+            out.push(fam.to_string());
+        }
+    }
+    let Some(factory) = dwrite else {
+        return out;
+    };
+    let mut collection: Option<IDWriteFontCollection> = None;
+    if unsafe { factory.GetSystemFontCollection(&mut collection, false) }.is_err() {
+        return out;
+    }
+    let Some(coll) = collection else {
+        return out;
+    };
+    let count = unsafe { coll.GetFontFamilyCount() };
+    let mut discovered: Vec<String> = Vec::with_capacity(count as usize);
+    for i in 0..count {
+        let Ok(family) = (unsafe { coll.GetFontFamily(i) }) else {
+            continue;
+        };
+        let Ok(names) = (unsafe { family.GetFamilyNames() }) else {
+            continue;
+        };
+        let mut idx = 0u32;
+        let mut exists = windows::core::BOOL(0);
+        let found_zh = unsafe { names.FindLocaleName(w!("zh-cn"), &mut idx, &mut exists) }.is_ok()
+            && exists.as_bool();
+        if !found_zh {
+            exists = windows::core::BOOL(0);
+            let found_en =
+                unsafe { names.FindLocaleName(w!("en-us"), &mut idx, &mut exists) }.is_ok()
+                    && exists.as_bool();
+            if !found_en {
+                idx = 0;
+            }
+        }
+        let Ok(len) = (unsafe { names.GetStringLength(idx) }) else {
+            continue;
+        };
+        if len == 0 || len > 256 {
+            continue;
+        }
+        let mut buf = vec![0u16; len as usize + 1];
+        if unsafe { names.GetString(idx, &mut buf) }.is_ok() {
+            let name = String::from_utf16_lossy(&buf[..len as usize]).trim().to_string();
+            if !name.is_empty() && !name.starts_with('@') && seen.insert(name.to_ascii_lowercase())
+            {
+                discovered.push(name);
+            }
+        }
+    }
+    discovered.sort_by_key(|s| s.to_ascii_lowercase());
+    out.extend(discovered);
+    out
+}
+
+/// 枚举并进程级缓存本机真实安装字体列表（首项为空串表示「系统默认字体」）。
+pub fn enumerate_system_font_families(dwrite: Option<&IDWriteFactory>) -> &'static [String] {
+    static CACHED_FONTS: OnceLock<Vec<String>> = OnceLock::new();
+    CACHED_FONTS
+        .get_or_init(|| build_system_font_family_list(dwrite))
+        .as_slice()
+}
+
+/// 返回字体下拉列表完整字体族（首次按需通过共享 DirectWrite 工厂枚举系统字体）。
+pub fn dropdown_font_families_list() -> &'static [String] {
+    static INIT_ONCE: OnceLock<&'static [String]> = OnceLock::new();
+    INIT_ONCE.get_or_init(|| {
+        with_overlay_gfx(|gfx| enumerate_system_font_families(Some(&gfx.dwrite_factory)))
+            .unwrap_or_else(|| enumerate_system_font_families(None))
+    })
+}
+
+/// 返回字体下拉列表真实总项数（供 1B `input_handler.rs` 滚轮翻页钳制使用）。
+#[inline]
+pub fn dropdown_font_total_count() -> usize {
+    dropdown_font_families_list().len()
 }

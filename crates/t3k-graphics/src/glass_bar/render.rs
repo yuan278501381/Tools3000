@@ -495,12 +495,58 @@ pub fn draw_button_pill(
             return;
         }
         if state.is_active {
-            let bg_c = palette.accent_soft_bg.scale_alpha(alpha).to_d2d();
-            if let Ok(b) = rt.CreateSolidColorBrush(&bg_c, None) {
-                rt.FillRoundedRectangle(&rr, &b);
-                let bd_c = palette.accent_border.scale_alpha(alpha).to_d2d();
-                b.SetColor(&bd_c);
-                rt.DrawRoundedRectangle(&rr, &b, 0.85, None);
+            // 1:1 复刻 main:FloatingGlassBar.cpp:1416-1449 高定立体微晶胶囊选中态
+            // （浅色：底柔影 + 88% 瓷白浮片 + 7.5% 主题微晕 + 融合边框 + 顶部 0.75px 白高光；深色：11% 白透底 + 14% 主题微晕 + 18% 亮边）
+            let unit = ((rect.bottom - rect.top) / 32.0).max(0.5);
+            let theme = palette.accent;
+            if palette.is_dark {
+                let bg = ColorF::rgba(1.0, 1.0, 1.0, 0.11 * alpha).to_d2d();
+                let tint = ColorF::rgba(theme.r, theme.g, theme.b, 0.14 * alpha).to_d2d();
+                let bd = ColorF::rgba(1.0, 1.0, 1.0, 0.18 * alpha).to_d2d();
+                if let Ok(b) = rt.CreateSolidColorBrush(&bg, None) {
+                    rt.FillRoundedRectangle(&rr, &b);
+                    b.SetColor(&tint);
+                    rt.FillRoundedRectangle(&rr, &b);
+                    b.SetColor(&bd);
+                    rt.DrawRoundedRectangle(&rr, &b, 0.85 * unit, None);
+                }
+            } else {
+                let sh = ColorF::rgba(15.0 / 255.0, 23.0 / 255.0, 42.0 / 255.0, 0.055 * alpha).to_d2d();
+                let bg = ColorF::rgba(1.0, 1.0, 1.0, 0.88 * alpha).to_d2d();
+                let tint = ColorF::rgba(theme.r, theme.g, theme.b, 0.075 * alpha).to_d2d();
+                let bd = ColorF::rgba(
+                    theme.r * 0.55 + 0.45 * (15.0 / 255.0),
+                    theme.g * 0.55 + 0.45 * (23.0 / 255.0),
+                    theme.b * 0.55 + 0.45 * (42.0 / 255.0),
+                    0.18 * alpha,
+                )
+                .to_d2d();
+                let sheen = ColorF::rgba(1.0, 1.0, 1.0, 0.82 * alpha).to_d2d();
+                if let Ok(b) = rt.CreateSolidColorBrush(&sh, None) {
+                    let sh_rr = D2D1_ROUNDED_RECT {
+                        rect: RectF::new(rect.left, rect.top + 0.7 * unit, rect.right, rect.bottom + 1.0 * unit).to_d2d(),
+                        radiusX: radius,
+                        radiusY: radius,
+                    };
+                    rt.FillRoundedRectangle(&sh_rr, &b);
+                    b.SetColor(&bg);
+                    rt.FillRoundedRectangle(&rr, &b);
+                    b.SetColor(&tint);
+                    rt.FillRoundedRectangle(&rr, &b);
+                    b.SetColor(&bd);
+                    rt.DrawRoundedRectangle(&rr, &b, 0.85 * unit, None);
+                    if rect.width() > radius * 1.4 {
+                        b.SetColor(&sheen);
+                        let y_line = rect.top + 0.85 * unit;
+                        rt.DrawLine(
+                            Vector2 { x: rect.left + radius * 0.65, y: y_line },
+                            Vector2 { x: rect.right - radius * 0.65, y: y_line },
+                            &b,
+                            0.75 * unit,
+                            None,
+                        );
+                    }
+                }
             }
             return;
         }

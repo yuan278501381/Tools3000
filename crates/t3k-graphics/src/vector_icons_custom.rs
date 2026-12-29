@@ -92,6 +92,294 @@ pub(super) unsafe fn try_render_custom_icon(
     round_stroke: Option<&ID2D1StrokeStyle>,
 ) -> bool {
     match icon {
+        // ── 演播室场记板 (斜条纹拍板顶 + 机身 + 实心中心播放三角) ─────────────
+        VectorIconId::ActionStudioClapper => {
+            unsafe {
+                let body = D2D1_ROUNDED_RECT {
+                    rect: D2D_RECT_F { left: 3.6, top: 9.6, right: 20.4, bottom: 20.2 },
+                    radiusX: 2.2,
+                    radiusY: 2.2,
+                };
+                if let Some(fill_br) = make_scaled_brush(rt, primary_brush, 0.14) {
+                    rt.FillRoundedRectangle(&body, &fill_br);
+                }
+                rt.DrawRoundedRectangle(&body, primary_brush, sw * 0.96, round_stroke);
+                // 顶拍板斜杠条纹
+                draw_polyline_24(
+                    rt,
+                    factory,
+                    &[(3.6, 8.6), (19.8, 4.2), (20.6, 7.2), (4.4, 11.4)],
+                    true,
+                    false,
+                    primary_brush,
+                    sw * 0.92,
+                    round_stroke,
+                );
+                rt.DrawLine(Vector2 { x: 8.2, y: 7.4 }, Vector2 { x: 9.8, y: 10.0 }, primary_brush, sw * 0.85, round_stroke);
+                rt.DrawLine(Vector2 { x: 13.6, y: 5.9 }, Vector2 { x: 15.2, y: 8.5 }, primary_brush, sw * 0.85, round_stroke);
+                // 居中实心播放三角
+                draw_polyline_24(
+                    rt,
+                    factory,
+                    &[(10.0, 12.2), (15.4, 15.0), (10.0, 17.8)],
+                    true,
+                    true,
+                    accent_brush,
+                    0.0,
+                    round_stroke,
+                );
+            }
+            true
+        }
+
+        // ── 荧光笔 (半透笔身 + 实心斜切荧光笔尖 + 底部强调色高亮带) ───────────
+        VectorIconId::ToolHighlight => {
+            unsafe {
+                draw_polyline_24(
+                    rt,
+                    factory,
+                    &[(14.6, 3.2), (19.8, 8.4), (12.4, 15.8), (7.2, 10.6)],
+                    true,
+                    false,
+                    primary_brush,
+                    sw,
+                    round_stroke,
+                );
+                // 实心斜切笔尖（修复原空心简笔画）
+                draw_polyline_24(
+                    rt,
+                    factory,
+                    &[(7.2, 10.6), (4.4, 15.4), (7.8, 17.2), (12.4, 15.8)],
+                    true,
+                    true,
+                    accent_brush,
+                    0.0,
+                    round_stroke,
+                );
+                // 底部荧光高亮带
+                if let Some(glow) = make_scaled_brush(rt, accent_brush, 0.34) {
+                    let bar = D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F { left: 3.4, top: 18.6, right: 20.6, bottom: 21.4 },
+                        radiusX: 1.2,
+                        radiusY: 1.2,
+                    };
+                    rt.FillRoundedRectangle(&bar, &glow);
+                }
+                rt.DrawLine(Vector2 { x: 3.6, y: 20.2 }, Vector2 { x: 20.4, y: 20.2 }, accent_brush, sw * 1.05, round_stroke);
+            }
+            true
+        }
+
+        // ── 文字背景油漆桶 (倾斜桶身 + 提手 + 右侧实心强调色滴) ───────────────
+        VectorIconId::PropTextBackground => {
+            unsafe {
+                // 桶身半透底 + 轮廓
+                let bucket = [(2.6, 11.6), (10.2, 4.0), (17.2, 11.0), (9.6, 18.6)];
+                if let Some(fill) = make_scaled_brush(rt, primary_brush, 0.14) {
+                    draw_polyline_24(rt, factory, &bucket, true, true, &fill, 0.0, round_stroke);
+                }
+                draw_polyline_24(rt, factory, &bucket, true, false, primary_brush, sw * 0.96, round_stroke);
+                // 桶内液面线
+                rt.DrawLine(Vector2 { x: 3.6, y: 11.8 }, Vector2 { x: 16.4, y: 11.8 }, primary_brush, sw * 0.88, round_stroke);
+                // 提手弧
+                draw_polyline_24(rt, factory, &[(6.6, 7.6), (8.2, 3.2), (11.6, 4.4)], false, false, primary_brush, sw * 0.85, round_stroke);
+                // 右侧饱满实心强调色滴（修复原不显色滴）
+                draw_polyline_24(
+                    rt,
+                    factory,
+                    &[(19.4, 12.2), (21.6, 16.6), (20.8, 19.8), (19.4, 20.6), (18.0, 19.8), (17.2, 16.6)],
+                    true,
+                    true,
+                    accent_brush,
+                    0.0,
+                    round_stroke,
+                );
+            }
+            true
+        }
+
+        // ── 5 枚线型图标宽幅跨度 (2.0..22.0 避免 11px 窄框挤压难辨) ───────────
+        VectorIconId::PropSolidLine => {
+            unsafe {
+                rt.DrawLine(Vector2 { x: 2.0, y: 12.0 }, Vector2 { x: 22.0, y: 12.0 }, primary_brush, sw * 1.08, round_stroke);
+            }
+            true
+        }
+        VectorIconId::PropDashedLine => {
+            unsafe {
+                let lw = sw * 1.05;
+                rt.DrawLine(Vector2 { x: 2.0, y: 12.0 }, Vector2 { x: 6.8, y: 12.0 }, primary_brush, lw, round_stroke);
+                rt.DrawLine(Vector2 { x: 9.6, y: 12.0 }, Vector2 { x: 14.4, y: 12.0 }, primary_brush, lw, round_stroke);
+                rt.DrawLine(Vector2 { x: 17.2, y: 12.0 }, Vector2 { x: 22.0, y: 12.0 }, primary_brush, lw, round_stroke);
+            }
+            true
+        }
+        VectorIconId::PropDottedLine => {
+            let r = (sw * 0.66).max(1.25);
+            for x in [3.0f32, 7.5, 12.0, 16.5, 21.0] {
+                unsafe {
+                    rt.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { x, y: 12.0 }, radiusX: r, radiusY: r }, primary_brush);
+                }
+            }
+            true
+        }
+        VectorIconId::PropWavyLine => {
+            let mut pts = Vec::with_capacity(25);
+            for i in 0..=24 {
+                let t = i as f32 / 24.0;
+                let x = 2.0 + t * 20.0;
+                let y = 12.0 + (t * 2.0 * std::f32::consts::TAU).sin() * 3.8;
+                pts.push((x, y));
+            }
+            unsafe {
+                draw_polyline_24(rt, factory, &pts, false, false, primary_brush, sw * 1.02, round_stroke);
+            }
+            true
+        }
+
+        // ── 折线与光滑曲线 (还原节点/两端实心锚点) ───────────────────────────
+        VectorIconId::PropPolyline => {
+            let pts = [(3.8, 17.8), (9.4, 7.6), (14.8, 15.6), (20.2, 6.2)];
+            unsafe {
+                draw_polyline_24(rt, factory, &pts, false, false, primary_brush, sw * 0.96, round_stroke);
+                for &(x, y) in &pts {
+                    rt.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { x, y }, radiusX: 1.75, radiusY: 1.75 }, primary_brush);
+                }
+            }
+            true
+        }
+        VectorIconId::PropSmoothCurve => {
+            unsafe {
+                if let Ok(geo) = factory.CreatePathGeometry()
+                    && let Ok(sink) = geo.Open()
+                {
+                    sink.BeginFigure(Vector2 { x: 4.0, y: 18.0 }, D2D1_FIGURE_BEGIN_HOLLOW);
+                    sink.AddBezier(&windows::Win32::Graphics::Direct2D::Common::D2D1_BEZIER_SEGMENT {
+                        point1: Vector2 { x: 4.0, y: 7.0 },
+                        point2: Vector2 { x: 20.0, y: 17.0 },
+                        point3: Vector2 { x: 20.0, y: 6.0 },
+                    });
+                    sink.EndFigure(D2D1_FIGURE_END_OPEN);
+                    if sink.Close().is_ok() {
+                        rt.DrawGeometry(&geo, primary_brush, sw * 0.98, round_stroke);
+                    }
+                }
+                for (x, y) in [(4.0f32, 18.0f32), (20.0, 6.0)] {
+                    rt.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { x, y }, radiusX: 1.85, radiusY: 1.85 }, primary_brush);
+                }
+            }
+            true
+        }
+
+        // ── 麦克风静音 (精准限幅斜杠 4.2..19.8 绝不越界) ──────────────────────
+        VectorIconId::ActionMicMuted => {
+            unsafe {
+                let cap = D2D1_ROUNDED_RECT {
+                    rect: D2D_RECT_F { left: 9.0, top: 3.4, right: 15.0, bottom: 13.6 },
+                    radiusX: 3.0,
+                    radiusY: 3.0,
+                };
+                if let Some(dim) = make_scaled_brush(rt, primary_brush, 0.72) {
+                    rt.DrawRoundedRectangle(&cap, &dim, sw * 0.92, round_stroke);
+                    draw_polyline_24(
+                        rt,
+                        factory,
+                        &[(6.0, 11.2), (6.5, 14.4), (9.0, 16.8), (12.0, 17.4), (15.0, 16.8), (17.5, 14.4), (18.0, 11.2)],
+                        false,
+                        false,
+                        &dim,
+                        sw * 0.90,
+                        round_stroke,
+                    );
+                    rt.DrawLine(Vector2 { x: 12.0, y: 17.4 }, Vector2 { x: 12.0, y: 20.6 }, &dim, sw * 0.90, round_stroke);
+                    rt.DrawLine(Vector2 { x: 8.8, y: 20.6 }, Vector2 { x: 15.2, y: 20.6 }, &dim, sw * 0.90, round_stroke);
+                }
+                // 限幅静音红/主色斜杠（绝不越出 24x24 边界）
+                rt.DrawLine(Vector2 { x: 4.2, y: 4.2 }, Vector2 { x: 19.8, y: 19.8 }, primary_brush, sw * 1.12, round_stroke);
+            }
+            true
+        }
+
+        // ── 序号徽章 (20% 实心底衬 + 饱满外环 + 清晰居中 "1") ────────────────
+        VectorIconId::ToolNumber => {
+            unsafe {
+                let el = D2D1_ELLIPSE { point: Vector2 { x: 12.0, y: 12.0 }, radiusX: 8.4, radiusY: 8.4 };
+                if let Some(fill) = make_scaled_brush(rt, primary_brush, 0.18) {
+                    rt.FillEllipse(&el, &fill);
+                }
+                rt.DrawEllipse(&el, primary_brush, sw * 0.96, round_stroke);
+                draw_polyline_24(rt, factory, &[(10.0, 9.4), (12.2, 7.6), (12.2, 16.2)], false, false, primary_brush, sw * 0.98, round_stroke);
+                rt.DrawLine(Vector2 { x: 9.8, y: 16.2 }, Vector2 { x: 14.6, y: 16.2 }, primary_brush, sw * 0.96, round_stroke);
+            }
+            true
+        }
+
+        // ── 智能消除 (魔杖 + 杖头亮节 + 2 枚实心四角星芒) ─────────────────────
+        VectorIconId::ToolInpaint => {
+            unsafe {
+                draw_polyline_24(rt, factory, &[(3.2, 18.6), (14.2, 7.6), (16.2, 9.6), (5.2, 20.6)], true, false, primary_brush, sw * 0.94, round_stroke);
+                draw_polyline_24(rt, factory, &[(11.4, 10.4), (14.2, 7.6), (16.2, 9.6), (13.4, 12.4)], true, true, primary_brush, 0.0, round_stroke);
+                // 2 枚实心四角星芒
+                draw_polyline_24(
+                    rt,
+                    factory,
+                    &[(7.4, 2.8), (8.4, 5.4), (11.0, 6.4), (8.4, 7.4), (7.4, 10.0), (6.4, 7.4), (3.8, 6.4), (6.4, 5.4)],
+                    true,
+                    true,
+                    primary_brush,
+                    0.0,
+                    round_stroke,
+                );
+                draw_polyline_24(
+                    rt,
+                    factory,
+                    &[(18.8, 3.0), (19.5, 4.7), (21.2, 5.4), (19.5, 6.1), (18.8, 7.8), (18.1, 6.1), (16.4, 5.4), (18.1, 4.7)],
+                    true,
+                    true,
+                    primary_brush,
+                    0.0,
+                    round_stroke,
+                );
+            }
+            true
+        }
+
+        // ── 燕尾箭头 (锐利实心倒钩翼头 + 清晰杆身) ───────────────────────────
+        VectorIconId::ToolArrowWing => {
+            unsafe {
+                rt.DrawLine(Vector2 { x: 3.0, y: 12.0 }, Vector2 { x: 15.8, y: 12.0 }, primary_brush, sw * 1.02, round_stroke);
+                draw_polyline_24(
+                    rt,
+                    factory,
+                    &[(21.2, 12.0), (12.0, 5.8), (15.2, 12.0), (12.0, 18.2)],
+                    true,
+                    true,
+                    primary_brush,
+                    0.0,
+                    round_stroke,
+                );
+            }
+            true
+        }
+
+        // ── 文字外框 (14% 浅底填色 + 清晰圆角外框 + 内部双文本行) ─────────────
+        VectorIconId::PropTextBoxBorder => {
+            unsafe {
+                let rr = D2D1_ROUNDED_RECT {
+                    rect: D2D_RECT_F { left: 3.2, top: 4.2, right: 20.8, bottom: 19.8 },
+                    radiusX: 3.4,
+                    radiusY: 3.4,
+                };
+                if let Some(fill) = make_scaled_brush(rt, primary_brush, 0.14) {
+                    rt.FillRoundedRectangle(&rr, &fill);
+                }
+                rt.DrawRoundedRectangle(&rr, primary_brush, sw * 0.98, round_stroke);
+                rt.DrawLine(Vector2 { x: 7.2, y: 10.2 }, Vector2 { x: 16.8, y: 10.2 }, primary_brush, sw * 0.86, round_stroke);
+                rt.DrawLine(Vector2 { x: 7.2, y: 14.0 }, Vector2 { x: 14.0, y: 14.0 }, primary_brush, sw * 0.86, round_stroke);
+            }
+            true
+        }
+
         // ── 自定义工具栏 / 更多 (水平三实心圆点 `•••`) ────────────────────────
         VectorIconId::ActionCustomizeToolbar => {
             for x in [5.0f32, 12.0, 19.0] {

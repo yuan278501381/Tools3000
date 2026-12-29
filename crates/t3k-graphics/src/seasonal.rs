@@ -358,6 +358,13 @@ struct AmbientGlassPalette {
     rim_feather: ColorF,
     corner_mist_a: ColorF,
     corner_mist_b: ColorF,
+    // 补齐 1:1 main 10 色槽（后 5 色槽驱动 4 套节日矢量角饰微纹理）
+    motif_primary: ColorF,
+    motif_secondary: ColorF,
+    motif_dust: ColorF,
+    glint_a: ColorF,
+    #[allow(dead_code)]
+    glint_b: ColorF,
 }
 
 fn resolve_ambient_palette(theme: SeasonalTheme, is_dark: bool) -> Option<AmbientGlassPalette> {
@@ -371,6 +378,11 @@ fn resolve_ambient_palette(theme: SeasonalTheme, is_dark: bool) -> Option<Ambien
                     rim_feather: ColorF::from_hex(0xBAE6FD, 0.22),
                     corner_mist_a: ColorF::from_hex(0xBAE6FD, 0.14),
                     corner_mist_b: ColorF::from_hex(0xF8FAFC, 0.08),
+                    motif_primary: ColorF::from_hex(0xE0F2FE, 0.52),
+                    motif_secondary: ColorF::from_hex(0x7DD3FC, 0.36),
+                    motif_dust: ColorF::from_hex(0xF8FAFC, 0.44),
+                    glint_a: ColorF::from_hex(0x38BDF8, 0.38),
+                    glint_b: ColorF::from_hex(0xF87171, 0.24),
                 }
             } else {
                 AmbientGlassPalette {
@@ -379,6 +391,11 @@ fn resolve_ambient_palette(theme: SeasonalTheme, is_dark: bool) -> Option<Ambien
                     rim_feather: ColorF::from_hex(0x38BDF8, 0.19),
                     corner_mist_a: ColorF::from_hex(0x38BDF8, 0.13),
                     corner_mist_b: ColorF::from_hex(0xBAE6FD, 0.12),
+                    motif_primary: ColorF::from_hex(0x0284C7, 0.42),
+                    motif_secondary: ColorF::from_hex(0x38BDF8, 0.32),
+                    motif_dust: ColorF::from_hex(0x0EA5E9, 0.34),
+                    glint_a: ColorF::from_hex(0x0284C7, 0.30),
+                    glint_b: ColorF::from_hex(0xDC2626, 0.20),
                 }
             }
         }
@@ -390,6 +407,11 @@ fn resolve_ambient_palette(theme: SeasonalTheme, is_dark: bool) -> Option<Ambien
                     rim_feather: ColorF::from_hex(0x7DD3FC, 0.24),
                     corner_mist_a: ColorF::from_hex(0x7DD3FC, 0.15),
                     corner_mist_b: ColorF::from_hex(0xE0F2FE, 0.09),
+                    motif_primary: ColorF::from_hex(0xE0F2FE, 0.54),
+                    motif_secondary: ColorF::from_hex(0x7DD3FC, 0.38),
+                    motif_dust: ColorF::from_hex(0xBAE6FD, 0.44),
+                    glint_a: ColorF::from_hex(0x38BDF8, 0.36),
+                    glint_b: ColorF::from_hex(0xF0F9FF, 0.32),
                 }
             } else {
                 AmbientGlassPalette {
@@ -398,6 +420,11 @@ fn resolve_ambient_palette(theme: SeasonalTheme, is_dark: bool) -> Option<Ambien
                     rim_feather: ColorF::from_hex(0x38BDF8, 0.20),
                     corner_mist_a: ColorF::from_hex(0x0EA5E9, 0.13),
                     corner_mist_b: ColorF::from_hex(0xBAE6FD, 0.12),
+                    motif_primary: ColorF::from_hex(0x0369A1, 0.42),
+                    motif_secondary: ColorF::from_hex(0x0EA5E9, 0.30),
+                    motif_dust: ColorF::from_hex(0x38BDF8, 0.34),
+                    glint_a: ColorF::from_hex(0x0284C7, 0.30),
+                    glint_b: ColorF::from_hex(0x7DD3FC, 0.28),
                 }
             }
         }
@@ -409,6 +436,11 @@ fn resolve_ambient_palette(theme: SeasonalTheme, is_dark: bool) -> Option<Ambien
                     rim_feather: ColorF::from_hex(0xFBBF24, 0.21),
                     corner_mist_a: ColorF::from_hex(0xFBBF24, 0.14),
                     corner_mist_b: ColorF::from_hex(0xFEF3C7, 0.08),
+                    motif_primary: ColorF::from_hex(0xFDE68A, 0.56),
+                    motif_secondary: ColorF::from_hex(0xF59E0B, 0.36),
+                    motif_dust: ColorF::from_hex(0xFEF3C7, 0.46),
+                    glint_a: ColorF::from_hex(0xFBBF24, 0.38),
+                    glint_b: ColorF::from_hex(0xFFFBEB, 0.32),
                 }
             } else {
                 AmbientGlassPalette {
@@ -417,6 +449,11 @@ fn resolve_ambient_palette(theme: SeasonalTheme, is_dark: bool) -> Option<Ambien
                     rim_feather: ColorF::from_hex(0xF59E0B, 0.18),
                     corner_mist_a: ColorF::from_hex(0xF59E0B, 0.12),
                     corner_mist_b: ColorF::from_hex(0xFDE68A, 0.10),
+                    motif_primary: ColorF::from_hex(0xB45309, 0.44),
+                    motif_secondary: ColorF::from_hex(0xD97706, 0.32),
+                    motif_dust: ColorF::from_hex(0xF59E0B, 0.36),
+                    glint_a: ColorF::from_hex(0xD97706, 0.32),
+                    glint_b: ColorF::from_hex(0xFBBF24, 0.28),
                 }
             }
         }
@@ -428,6 +465,11 @@ fn resolve_ambient_palette(theme: SeasonalTheme, is_dark: bool) -> Option<Ambien
                     rim_feather: ColorF::from_hex(0xF59E0B, 0.18),
                     corner_mist_a: ColorF::from_hex(0xEF4444, 0.11),
                     corner_mist_b: ColorF::from_hex(0xFDE68A, 0.10),
+                    motif_primary: ColorF::from_hex(0xFDE68A, 0.52),
+                    motif_secondary: ColorF::from_hex(0xF87171, 0.34),
+                    motif_dust: ColorF::from_hex(0xFDE68A, 0.44),
+                    glint_a: ColorF::from_hex(0xF59E0B, 0.40),
+                    glint_b: ColorF::from_hex(0xEF4444, 0.30),
                 }
             } else {
                 AmbientGlassPalette {
@@ -436,6 +478,11 @@ fn resolve_ambient_palette(theme: SeasonalTheme, is_dark: bool) -> Option<Ambien
                     rim_feather: ColorF::from_hex(0xEF4444, 0.15),
                     corner_mist_a: ColorF::from_hex(0xDC2626, 0.09),
                     corner_mist_b: ColorF::from_hex(0xF59E0B, 0.10),
+                    motif_primary: ColorF::from_hex(0xB91C1C, 0.42),
+                    motif_secondary: ColorF::from_hex(0xD97706, 0.34),
+                    motif_dust: ColorF::from_hex(0xD97706, 0.36),
+                    glint_a: ColorF::from_hex(0xB45309, 0.32),
+                    glint_b: ColorF::from_hex(0xDC2626, 0.24),
                 }
             }
         }
@@ -447,6 +494,11 @@ fn resolve_ambient_palette(theme: SeasonalTheme, is_dark: bool) -> Option<Ambien
                     rim_feather: ColorF::from_hex(0xE2E8F0, 0.18),
                     corner_mist_a: ColorF::from_hex(0xCBD5E1, 0.12),
                     corner_mist_b: ColorF::from_hex(0xFEF08A, 0.09),
+                    motif_primary: ColorF::from_hex(0xFEF08A, 0.50),
+                    motif_secondary: ColorF::from_hex(0xCBD5E1, 0.34),
+                    motif_dust: ColorF::from_hex(0xFEF9C3, 0.42),
+                    glint_a: ColorF::from_hex(0xE2E8F0, 0.34),
+                    glint_b: ColorF::from_hex(0xFDE047, 0.28),
                 }
             } else {
                 AmbientGlassPalette {
@@ -455,11 +507,277 @@ fn resolve_ambient_palette(theme: SeasonalTheme, is_dark: bool) -> Option<Ambien
                     rim_feather: ColorF::from_hex(0x94A3B8, 0.16),
                     corner_mist_a: ColorF::from_hex(0x94A3B8, 0.11),
                     corner_mist_b: ColorF::from_hex(0xF59E0B, 0.08),
+                    motif_primary: ColorF::from_hex(0x92400E, 0.40),
+                    motif_secondary: ColorF::from_hex(0x475569, 0.30),
+                    motif_dust: ColorF::from_hex(0xB45309, 0.34),
+                    glint_a: ColorF::from_hex(0x64748B, 0.28),
+                    glint_b: ColorF::from_hex(0xD97706, 0.24),
                 }
             }
         }
     };
     Some(p)
+}
+
+#[inline]
+fn corner_pt(origin: PointF, dir_x: f32, dx: f32, dy: f32, unit: f32) -> Vector2 {
+    Vector2 {
+        x: origin.x + dir_x * dx * unit,
+        y: origin.y + dy * unit,
+    }
+}
+
+/// 精密几何四角星芒微印记（1:1 复刻 SeasonalToolbarDecorator.cpp:515）。
+#[allow(clippy::too_many_arguments)]
+unsafe fn draw_fine_four_point_star(
+    rt: &ID2D1RenderTarget,
+    factory: &ID2D1Factory,
+    center: Vector2,
+    outer_r: f32,
+    inner_r: f32,
+    stroke_w: f32,
+    color: ColorF,
+) {
+    let Ok(geo) = (unsafe { factory.CreatePathGeometry() }) else {
+        return;
+    };
+    let Ok(sink) = (unsafe { geo.Open() }) else {
+        return;
+    };
+    unsafe {
+        sink.BeginFigure(
+            Vector2 { x: center.x, y: center.y - outer_r },
+            windows::Win32::Graphics::Direct2D::Common::D2D1_FIGURE_BEGIN_FILLED,
+        );
+        for (cx, cy, ex, ey) in [
+            (center.x + inner_r, center.y - inner_r, center.x + outer_r, center.y),
+            (center.x + inner_r, center.y + inner_r, center.x, center.y + outer_r),
+            (center.x - inner_r, center.y + inner_r, center.x - outer_r, center.y),
+            (center.x - inner_r, center.y - inner_r, center.x, center.y - outer_r),
+        ] {
+            sink.AddQuadraticBezier(&windows::Win32::Graphics::Direct2D::D2D1_QUADRATIC_BEZIER_SEGMENT {
+                point1: Vector2 { x: cx, y: cy },
+                point2: Vector2 { x: ex, y: ey },
+            });
+        }
+        sink.EndFigure(windows::Win32::Graphics::Direct2D::Common::D2D1_FIGURE_END_CLOSED);
+        if sink.Close().is_err() {
+            return;
+        }
+        if let Ok(fb) = rt.CreateSolidColorBrush(&color.scale_alpha(0.22).to_d2d(), None) {
+            rt.FillGeometry(&geo, &fb, None);
+        }
+        if let Ok(lb) = rt.CreateSolidColorBrush(&color.to_d2d(), None) {
+            rt.DrawGeometry(&geo, &lb, stroke_w, None);
+            let axis_r = outer_r * 0.72;
+            rt.DrawLine(
+                Vector2 { x: center.x - axis_r, y: center.y },
+                Vector2 { x: center.x + axis_r, y: center.y },
+                &lb,
+                stroke_w * 0.72,
+                None,
+            );
+            rt.DrawLine(
+                Vector2 { x: center.x, y: center.y - axis_r },
+                Vector2 { x: center.x, y: center.y + axis_r },
+                &lb,
+                stroke_w * 0.72,
+                None,
+            );
+        }
+    }
+}
+
+/// 4 套节日主题矢量角饰微纹理（圣诞冬雪六角霜晶 / 元旦星芒金尘 / 春节单线祥云 / 中秋蛾眉新月）。
+#[allow(clippy::too_many_arguments)]
+unsafe fn draw_seasonal_corner_motifs(
+    rt: &ID2D1RenderTarget,
+    factory: &ID2D1Factory,
+    theme: SeasonalTheme,
+    origin: PointF,
+    dir_x: f32,
+    unit: f32,
+    scale: f32,
+    op: f32,
+    pal: &AmbientGlassPalette,
+) {
+    match theme {
+        SeasonalTheme::Christmas | SeasonalTheme::WinterSnow => {
+            // 圣诞/冬雪：2 枚精密六角冰晶雪花微纹 + 8 颗霜尘点
+            let sw = (0.72 * scale).max(0.60);
+            for &(dx, dy, r, a_mul) in &[(15.5f32, 12.5f32, 6.2f32, 0.90f32), (31.0, 8.2, 3.8, 0.62)] {
+                let c = corner_pt(origin, dir_x, dx, dy, unit);
+                if let Ok(br) = unsafe { rt.CreateSolidColorBrush(&pal.motif_primary.scale_alpha(a_mul * op).to_d2d(), None) } {
+                    for k in 0..3 {
+                        let ang = (k as f32) * (std::f32::consts::PI / 3.0);
+                        let vx = r * unit * ang.cos();
+                        let vy = r * unit * ang.sin();
+                        unsafe {
+                            rt.DrawLine(
+                                Vector2 { x: c.x - vx, y: c.y - vy },
+                                Vector2 { x: c.x + vx, y: c.y + vy },
+                                &br,
+                                sw,
+                                None,
+                            );
+                        }
+                    }
+                }
+            }
+            for &(dx, dy, r, a_mul) in &[
+                (7.0f32, 5.8f32, 1.0f32, 0.85f32),
+                (23.5, 5.2, 0.85, 0.72),
+                (11.0, 21.5, 0.78, 0.60),
+                (24.8, 18.6, 0.80, 0.56),
+                (38.5, 11.2, 0.72, 0.44),
+                (45.0, 6.4, 0.65, 0.34),
+            ] {
+                if let Ok(br) = unsafe { rt.CreateSolidColorBrush(&pal.motif_dust.scale_alpha(a_mul * op).to_d2d(), None) } {
+                    unsafe {
+                        rt.FillEllipse(
+                            &D2D1_ELLIPSE { point: corner_pt(origin, dir_x, dx, dy, unit), radiusX: r * scale, radiusY: r * scale },
+                            &br,
+                        );
+                    }
+                }
+            }
+        }
+        SeasonalTheme::NewYear => {
+            // 元旦：3 枚精密几何四角星芒 + 10 颗微金尘
+            let sw = (0.72 * scale).max(0.62);
+            unsafe {
+                draw_fine_four_point_star(rt, factory, corner_pt(origin, dir_x, 15.5, 12.0, unit), 6.0 * unit, 1.35 * unit, sw, pal.motif_primary.scale_alpha(0.92 * op));
+                draw_fine_four_point_star(rt, factory, corner_pt(origin, dir_x, 30.2, 7.2, unit), 3.7 * unit, 0.85 * unit, sw * 0.92, pal.motif_primary.scale_alpha(0.64 * op));
+                draw_fine_four_point_star(rt, factory, corner_pt(origin, dir_x, 24.4, 21.4, unit), 2.5 * unit, 0.60 * unit, sw * 0.85, pal.motif_primary.scale_alpha(0.46 * op));
+            }
+            for &(dx, dy, r, a_mul) in &[
+                (6.2f32, 5.4f32, 1.10f32, 0.90f32),
+                (9.0, 16.2, 0.82, 0.76),
+                (21.2, 4.4, 0.92, 0.74),
+                (27.6, 14.2, 0.84, 0.56),
+                (36.8, 5.6, 0.78, 0.48),
+                (43.5, 9.4, 0.72, 0.36),
+                (49.0, 5.2, 0.62, 0.28),
+            ] {
+                if let Ok(br) = unsafe { rt.CreateSolidColorBrush(&pal.motif_dust.scale_alpha(a_mul * op).to_d2d(), None) } {
+                    unsafe {
+                        rt.FillEllipse(
+                            &D2D1_ELLIPSE { point: corner_pt(origin, dir_x, dx, dy, unit), radiusX: r * scale, radiusY: r * scale },
+                            &br,
+                        );
+                    }
+                }
+            }
+        }
+        SeasonalTheme::SpringFestival => {
+            // 春节：2 缕极简现代单线祥云几何细纹 + 微金点
+            let draw_cloud = |pts: [(f32, f32); 7], sw: f32, col: ColorF| {
+                let Ok(geo) = (unsafe { factory.CreatePathGeometry() }) else { return };
+                let Ok(sink) = (unsafe { geo.Open() }) else { return };
+                unsafe {
+                    sink.BeginFigure(
+                        corner_pt(origin, dir_x, pts[0].0, pts[0].1, unit),
+                        windows::Win32::Graphics::Direct2D::Common::D2D1_FIGURE_BEGIN_HOLLOW,
+                    );
+                    sink.AddBezier(&windows::Win32::Graphics::Direct2D::Common::D2D1_BEZIER_SEGMENT {
+                        point1: corner_pt(origin, dir_x, pts[1].0, pts[1].1, unit),
+                        point2: corner_pt(origin, dir_x, pts[2].0, pts[2].1, unit),
+                        point3: corner_pt(origin, dir_x, pts[3].0, pts[3].1, unit),
+                    });
+                    sink.AddBezier(&windows::Win32::Graphics::Direct2D::Common::D2D1_BEZIER_SEGMENT {
+                        point1: corner_pt(origin, dir_x, pts[4].0, pts[4].1, unit),
+                        point2: corner_pt(origin, dir_x, pts[5].0, pts[5].1, unit),
+                        point3: corner_pt(origin, dir_x, pts[6].0, pts[6].1, unit),
+                    });
+                    sink.EndFigure(windows::Win32::Graphics::Direct2D::Common::D2D1_FIGURE_END_OPEN);
+                    if sink.Close().is_ok()
+                        && let Ok(br) = rt.CreateSolidColorBrush(&col.to_d2d(), None)
+                    {
+                        rt.DrawGeometry(&geo, &br, sw, None);
+                    }
+                }
+            };
+            draw_cloud(
+                [(3.5, 11.2), (9.5, 3.2), (18.5, 15.8), (25.5, 8.8), (30.8, 3.8), (37.5, 11.8), (44.5, 7.6)],
+                (0.88 * scale).max(0.74),
+                pal.motif_primary.scale_alpha(0.88 * op),
+            );
+            draw_cloud(
+                [(6.8, 22.0), (13.5, 15.6), (21.0, 25.8), (28.5, 19.6), (33.2, 15.8), (38.8, 20.4), (43.0, 18.2)],
+                (0.74 * scale).max(0.64),
+                pal.glint_a.scale_alpha(0.56 * op),
+            );
+            for &(dx, dy, r, a_mul) in &[
+                (7.8f32, 5.2f32, 0.96f32, 0.84f32),
+                (21.0, 5.8, 0.86, 0.68),
+                (29.6, 12.2, 0.82, 0.54),
+                (41.2, 13.4, 0.66, 0.34),
+            ] {
+                if let Ok(br) = unsafe { rt.CreateSolidColorBrush(&pal.motif_dust.scale_alpha(a_mul * op).to_d2d(), None) } {
+                    unsafe {
+                        rt.FillEllipse(
+                            &D2D1_ELLIPSE { point: corner_pt(origin, dir_x, dx, dy, unit), radiusX: r * scale, radiusY: r * scale },
+                            &br,
+                        );
+                    }
+                }
+            }
+        }
+        SeasonalTheme::MidAutumn => {
+            // 中秋：细腻蛾眉新月微纹 + 星芒微尘
+            let sw = (0.76 * scale).max(0.64);
+            let mc = corner_pt(origin, dir_x, 16.0, 13.0, unit);
+            let mr = 5.4 * unit;
+            if let Ok(geo) = unsafe { factory.CreatePathGeometry() }
+                && let Ok(sink) = unsafe { geo.Open() }
+            {
+                unsafe {
+                    sink.BeginFigure(
+                        Vector2 { x: mc.x + 1.4 * unit, y: mc.y - mr },
+                        windows::Win32::Graphics::Direct2D::Common::D2D1_FIGURE_BEGIN_HOLLOW,
+                    );
+                    sink.AddArc(&windows::Win32::Graphics::Direct2D::D2D1_ARC_SEGMENT {
+                        point: Vector2 { x: mc.x + 1.4 * unit, y: mc.y + mr },
+                        size: windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_F { width: mr, height: mr },
+                        rotationAngle: 0.0,
+                        sweepDirection: windows::Win32::Graphics::Direct2D::D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
+                        arcSize: windows::Win32::Graphics::Direct2D::D2D1_ARC_SIZE_LARGE,
+                    });
+                    sink.AddArc(&windows::Win32::Graphics::Direct2D::D2D1_ARC_SEGMENT {
+                        point: Vector2 { x: mc.x + 1.4 * unit, y: mc.y - mr },
+                        size: windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_F { width: mr * 0.78, height: mr * 0.92 },
+                        rotationAngle: 0.0,
+                        sweepDirection: windows::Win32::Graphics::Direct2D::D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                        arcSize: windows::Win32::Graphics::Direct2D::D2D1_ARC_SIZE_SMALL,
+                    });
+                    sink.EndFigure(windows::Win32::Graphics::Direct2D::Common::D2D1_FIGURE_END_CLOSED);
+                    if sink.Close().is_ok()
+                        && let Ok(br) = rt.CreateSolidColorBrush(&pal.motif_primary.scale_alpha(0.86 * op).to_d2d(), None)
+                    {
+                        rt.DrawGeometry(&geo, &br, sw, None);
+                    }
+                }
+            }
+            unsafe {
+                draw_fine_four_point_star(rt, factory, corner_pt(origin, dir_x, 29.5, 8.2, unit), 3.4 * unit, 0.78 * unit, sw * 0.85, pal.motif_secondary.scale_alpha(0.68 * op));
+            }
+            for &(dx, dy, r, a_mul) in &[
+                (8.0f32, 6.0f32, 0.90f32, 0.78f32),
+                (24.5, 19.0, 0.75, 0.56),
+                (37.0, 12.0, 0.68, 0.42),
+            ] {
+                if let Ok(br) = unsafe { rt.CreateSolidColorBrush(&pal.motif_dust.scale_alpha(a_mul * op).to_d2d(), None) } {
+                    unsafe {
+                        rt.FillEllipse(
+                            &D2D1_ELLIPSE { point: corner_pt(origin, dir_x, dx, dy, unit), radiusX: r * scale, radiusY: r * scale },
+                            &br,
+                        );
+                    }
+                }
+            }
+        }
+        SeasonalTheme::None => {}
+    }
 }
 
 unsafe fn fill_horizontal_fade_band(
@@ -696,6 +1014,18 @@ impl SeasonalToolbarDecorator {
                         pal.corner_mist_a.scale_alpha(0.44 * op),
                     );
                 }
+                // 4 套节日矢量角饰微纹理（圣诞冬雪 / 元旦星芒 / 春节祥云 / 中秋新月）
+                draw_seasonal_corner_motifs(
+                    rt,
+                    factory,
+                    theme,
+                    placement.primary_corner_origin,
+                    dir_x,
+                    unit,
+                    s,
+                    op,
+                    &pal,
+                );
             }
 
             rt.PopLayer();

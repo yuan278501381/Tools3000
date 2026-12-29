@@ -10,6 +10,9 @@
 //! 7. `draw_crosshair_d2d` (`CaptureRendererHud.cpp::drawCrosshair`)：预选态极克制双层十字参考线；
 //! 8. `draw_record_mode_dock_d2d` (`CaptureRendererAvoidance.cpp:279-428`)：录屏取景顶部三段模式切换舱。
 
+use std::cell::RefCell;
+use std::sync::atomic::{AtomicI8, AtomicU64, Ordering};
+
 use t3k_capture_markup::{MarkupColor, MarkupPreferences, MarkupTool, NumberBadgeShape};
 use t3k_graphics::{
     CaptureHudPalette, ColorF, FloatingOverlayStyle, GlassBackdropContext, GlassPanelStyle,
@@ -17,25 +20,131 @@ use t3k_graphics::{
     draw_glass_panel,
 };
 use t3k_system::RuntimeCapabilitiesSnapshot;
+use windows::Win32::Foundation::POINT;
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
     D2D1_BITMAP_PROPERTIES, D2D1_ELLIPSE, D2D1_LAYER_OPTIONS_NONE, D2D1_LAYER_PARAMETERS,
-    ID2D1Bitmap, ID2D1Geometry, ID2D1RenderTarget,
+    ID2D1Bitmap, ID2D1Geometry, ID2D1Layer, ID2D1RenderTarget,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
+};
 use windows::core::Interface;
 use windows_numerics::{Matrix3x2, Vector2};
 
+use crate::capture::live_window::hud_renderer::{compute_loupe_rect, sample_frozen_pixel_bgra};
 use crate::capture::live_window::hud_size::measure_hud_text_width;
 use crate::native_win::{
-    TextDrawOptions, color_to_d2d, draw_themed_text_with_options_d2d, now_epoch_ms, rect_f_to_d2d,
-    render_vector_icon_d2d,
+    TextDrawOptions, color_to_d2d, draw_themed_text_with_options_d2d, load_sandbox_config,
+    now_epoch_ms, rect_f_to_d2d, render_vector_icon_d2d,
 };
 use crate::overlay_i18n::OverlayI18n;
 use crate::render::d2d::{SharedGraphics, TextAlign, TextParaAlign, TextWeight, rect_f, rounded_rect};
+
+/// 会话级瞬态 HUD 图层缓存（避免 `draw_floating_toast_d2d` / `draw_dynamic_magnifier_reticle_d2d` 每帧新建 `ID2D1Layer`）。
+#[derive(Default)]
+struct TransientLayerCache {
+    rt_key: usize,
+    clip_layer: Option<ID2D1Layer>,
+}
+
+thread_local! {
+    static TRANSIENT_LAYER_CACHE: RefCell<TransientLayerCache> =
+        RefCell::new(TransientLayerCache::default());
+}
+
+/// 清理会话级瞬态 HUD GPU 缓存。
+pub fn clear_transient_hud_cache() {
+    TRANSIENT_LAYER_CACHE.with(|c| *c.borrow_mut() = TransientLayerCache::default());
+}
+
+fn acquire_transient_clip_layer(rt: &ID2D1RenderTarget) -> Option<ID2D1Layer> {
+    let rt_key = rt.as_raw() as usize;
+    TRANSIENT_LAYER_CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        if cache.rt_key != rt_key || cache.clip_layer.is_none() {
+            cache.rt_key = rt_key;
+            cache.clip_layer = unsafe { rt.CreateLayer(None) }.ok();
+        }
+        cache.clip_layer.clone()
+    })
+}
+
+/// 十字参考线显式覆盖开关（`-1 = 读取配置`，`0 = 强制关`，`1 = 强制开`，供 1B 会话初始化或单测注入）。
+static SHOW_CROSSHAIR_OVERRIDE: AtomicI8 = AtomicI8::new(-1);
+static SHOW_CROSSHAIR_CACHED_VAL: AtomicI8 = AtomicI8::new(0);
+static SHOW_CROSSHAIR_CACHED_AT_MS: AtomicU64 = AtomicU64::new(0);
+
+/// 供 1B 会话启动或测试直接覆盖 `/capture/showCrosshair` 门控状态。
+pub fn set_show_crosshair_override(val: Option<bool>) {
+    SHOW_CROSSHAIR_OVERRIDE.store(
+        match val {
+            None => -1,
+            Some(false) => 0,
+            Some(true) => 1,
+        },
+        Ordering::Release,
+    );
+}
+
+/// 读取 `/capture/showCrosshair` 配置开关（严格对齐 `main` 默认 **`false`**，带 600ms 轻量缓存防 60fps 读盘）。
+pub fn is_show_crosshair_enabled() -> bool {
+    match SHOW_CROSSHAIR_OVERRIDE.load(Ordering::Acquire) {
+        0 => return false,
+        1 => return true,
+        _ => {}
+    }
+    let now = now_epoch_ms();
+    let last = SHOW_CROSSHAIR_CACHED_AT_MS.load(Ordering::Relaxed);
+    if last != 0 && now.saturating_sub(last) < 600 {
+        return SHOW_CROSSHAIR_CACHED_VAL.load(Ordering::Relaxed) != 0;
+    }
+    let enabled = load_sandbox_config()
+        .pointer("/capture/showCrosshair")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    SHOW_CROSSHAIR_CACHED_VAL.store(if enabled { 1 } else { 0 }, Ordering::Relaxed);
+    SHOW_CROSSHAIR_CACHED_AT_MS.store(now.max(1), Ordering::Relaxed);
+    enabled
+}
+
+/// 通过 Win32 `MonitorFromPoint` 解析光标所在物理显示器的完整 `rcMonitor`（绝不在任务栏上方裁断十字线）。
+pub fn resolve_full_monitor_rect_for_point(cursor: (i32, i32), fallback: RectF) -> RectF {
+    if cfg!(test) {
+        return fallback;
+    }
+    let hmon = unsafe {
+        MonitorFromPoint(
+            POINT {
+                x: cursor.0,
+                y: cursor.1,
+            },
+            MONITOR_DEFAULTTONEAREST,
+        )
+    };
+    if !hmon.is_invalid() {
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if unsafe { GetMonitorInfoW(hmon, &mut mi) }.as_bool() {
+            let rc = mi.rcMonitor;
+            if rc.right > rc.left && rc.bottom > rc.top {
+                return RectF::new(
+                    rc.left as f32,
+                    rc.top as f32,
+                    rc.right as f32,
+                    rc.bottom as f32,
+                );
+            }
+        }
+    }
+    fallback
+}
 
 /// 选区边缘 QR 悬浮胶囊可点击热区布局（物理屏幕坐标）。
 #[derive(Debug, Clone, Copy, Default)]
@@ -169,9 +278,9 @@ pub fn draw_floating_toast_d2d(
         return RectF::default();
     }
 
-    let mut pushed_layer = false;
+    let mut fade_params: Option<D2D1_LAYER_PARAMETERS> = None;
     if alpha < 0.999
-        && let Ok(layer) = unsafe { rt.CreateLayer(None) }
+        && let Some(layer) = acquire_transient_clip_layer(rt)
     {
         let params = D2D1_LAYER_PARAMETERS {
             contentBounds: rect_f_to_d2d(toast_local.expand(18.0 * scale, 18.0 * scale)),
@@ -185,7 +294,7 @@ pub fn draw_floating_toast_d2d(
         unsafe {
             rt.PushLayer(&params, &layer);
         }
-        pushed_layer = true;
+        fade_params = Some(params);
     }
 
     let panel_style =
@@ -265,9 +374,11 @@ pub fn draw_floating_toast_d2d(
         },
     );
 
-    if pushed_layer {
+    if let Some(mut params) = fade_params {
         unsafe {
             rt.PopLayer();
+            std::mem::ManuallyDrop::drop(&mut params.geometricMask);
+            std::mem::ManuallyDrop::drop(&mut params.opacityBrush);
         }
     }
     toast_screen
@@ -428,6 +539,44 @@ pub fn draw_eraser_and_brush_cursor_d2d(
     }
 }
 
+/// 局部放大镜等比采样窗口描述（用于彻底消除贴屏边缘硬拉伸畸变）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MagnifierSampleWindow {
+    /// 拷贝缓冲区的左上整数起点（允许为负，越界采用 BORDER_REPLICATE 边缘复制）。
+    pub origin_x: i32,
+    pub origin_y: i32,
+    /// 拷贝缓冲区像素宽高（恒为严格正方形，保证横纵等比无扭曲）。
+    pub buf_size: u32,
+    /// 传给 D2D `DrawBitmap` 的精确浮点源子矩形（相对于 `origin_x, origin_y`）。
+    pub src_uv: RectF,
+}
+
+/// 纯几何函数：为动态局部放大镜计算严格等比的 `BORDER_REPLICATE` 采样窗口（即使紧贴屏幕角落也不变形不留黑边）。
+pub fn compute_magnifier_sample_window(
+    cx: f32,
+    cy: f32,
+    r: f32,
+    mag_scale: f32,
+) -> MagnifierSampleWindow {
+    let safe_mag = mag_scale.clamp(1.5, 6.0);
+    let src_r = (r / safe_mag).max(4.0);
+    let ideal_l = cx - src_r;
+    let ideal_t = cy - src_r;
+    let origin_x = ideal_l.floor() as i32 - 1;
+    let origin_y = ideal_t.floor() as i32 - 1;
+    let span = (src_r * 2.0).ceil() as u32 + 4;
+    let buf_size = span.max(8);
+    let uv_l = ideal_l - origin_x as f32;
+    let uv_t = ideal_t - origin_y as f32;
+    let uv_side = src_r * 2.0;
+    MagnifierSampleWindow {
+        origin_x,
+        origin_y,
+        buf_size,
+        src_uv: RectF::new(uv_l, uv_t, uv_l + uv_side, uv_t + uv_side),
+    }
+}
+
 /// 4. 放大镜工具实时光学瞄准器 / 预览镜（1:1 复刻 `CaptureRendererHud.cpp:138-285`）。
 #[allow(clippy::too_many_arguments)]
 pub fn draw_dynamic_magnifier_reticle_d2d(
@@ -459,52 +608,67 @@ pub fn draw_dynamic_magnifier_reticle_d2d(
     let r = (prefs.dynamic_magnifier_radius as f32).clamp(28.0, 180.0) * ui_scale;
     let mag_scale = prefs.dynamic_magnifier_scale.clamp(1.5, 6.0);
     let is_square = prefs.current_magnifier_shape == NumberBadgeShape::RoundedSquare;
-    let col = markup_color_to_colorf(prefs.current_magnifier_color, 0.94);
+    let col = markup_color_to_colorf(prefs.current_magnifier_color, 0.96);
 
     if prefs.magnifier_callout_mode {
-        // 引出式局部放大镜：光标处绘制极简精准取景瞄准环 + 四向十字刻度
-        let src_r = (r / mag_scale).clamp(14.0 * ui_scale, r * 0.75);
+        // 引出式局部放大镜：1:1 复刻三明治晶透取景环/框（外暗晕 + 主题色环 + 内白高光环 + 十字刻度）
+        let sqrt_scale = ui_scale.max(1.0).sqrt();
+        let src_r = (r / mag_scale).clamp(10.0 * ui_scale, r * 0.67);
+        let in_r = (src_r - 0.95 * sqrt_scale).max(3.0);
         let dark_halo = unsafe {
-            rt.CreateSolidColorBrush(&color_to_d2d(ColorF::rgba(0.04, 0.06, 0.10, 0.45)), None)
+            rt.CreateSolidColorBrush(&color_to_d2d(ColorF::rgba(0.03, 0.05, 0.09, 0.56)), None)
         };
         let rim = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(col), None) };
-        let tick = unsafe {
-            rt.CreateSolidColorBrush(&color_to_d2d(ColorF::rgba(1.0, 1.0, 1.0, 0.85)), None)
+        let inner_rim = unsafe {
+            rt.CreateSolidColorBrush(&color_to_d2d(ColorF::rgba(1.0, 1.0, 1.0, 0.50)), None)
         };
-        if let (Ok(halo), Ok(rim_br), Ok(tick_br)) = (dark_halo, rim, tick) {
-            let dst = rect_f(cx - src_r, cy - src_r, cx + src_r, cy + src_r);
-            let corner_r = src_r * 0.28;
+        let tick = unsafe {
+            rt.CreateSolidColorBrush(&color_to_d2d(ColorF::rgba(1.0, 1.0, 1.0, 0.78)), None)
+        };
+        if let (Ok(halo), Ok(rim_br), Ok(in_br), Ok(tick_br)) = (dark_halo, rim, inner_rim, tick) {
             unsafe {
                 if is_square {
-                    let rr = rounded_rect(dst, corner_r);
-                    rt.DrawRoundedRectangle(&rr, &halo, 3.2 * ui_scale, None);
-                    rt.DrawRoundedRectangle(&rr, &rim_br, 1.6 * ui_scale, None);
+                    let sr_corner = (4.0 * sqrt_scale).max(src_r * 0.28);
+                    let rr = rounded_rect(rect_f(cx - src_r, cy - src_r, cx + src_r, cy + src_r), sr_corner);
+                    let rr_in = rounded_rect(
+                        rect_f(cx - in_r, cy - in_r, cx + in_r, cy + in_r),
+                        (sr_corner - 0.8).max(2.0),
+                    );
+                    rt.DrawRoundedRectangle(&rr, &halo, 2.8 * sqrt_scale, None);
+                    rt.DrawRoundedRectangle(&rr, &rim_br, 1.35 * sqrt_scale, None);
+                    rt.DrawRoundedRectangle(&rr_in, &in_br, 0.7 * sqrt_scale, None);
                 } else {
                     let el = D2D1_ELLIPSE {
                         point: Vector2 { x: cx, y: cy },
                         radiusX: src_r,
                         radiusY: src_r,
                     };
-                    rt.DrawEllipse(&el, &halo, 3.2 * ui_scale, None);
-                    rt.DrawEllipse(&el, &rim_br, 1.6 * ui_scale, None);
+                    let el_in = D2D1_ELLIPSE {
+                        point: Vector2 { x: cx, y: cy },
+                        radiusX: in_r,
+                        radiusY: in_r,
+                    };
+                    rt.DrawEllipse(&el, &halo, 2.8 * sqrt_scale, None);
+                    rt.DrawEllipse(&el, &rim_br, 1.35 * sqrt_scale, None);
+                    rt.DrawEllipse(&el_in, &in_br, 0.7 * sqrt_scale, None);
                 }
-                let arm = 5.5 * ui_scale;
-                let gap = 2.0 * ui_scale;
+                let arm = 4.5 * sqrt_scale;
+                let gap = 1.6 * sqrt_scale;
                 for (p1, p2) in [
                     (Vector2 { x: cx - arm, y: cy }, Vector2 { x: cx - gap, y: cy }),
                     (Vector2 { x: cx + gap, y: cy }, Vector2 { x: cx + arm, y: cy }),
                     (Vector2 { x: cx, y: cy - arm }, Vector2 { x: cx, y: cy - gap }),
                     (Vector2 { x: cx, y: cy + gap }, Vector2 { x: cx, y: cy + arm }),
                 ] {
-                    rt.DrawLine(p1, p2, &halo, 2.2 * ui_scale, None);
-                    rt.DrawLine(p1, p2, &tick_br, 1.1 * ui_scale, None);
+                    rt.DrawLine(p1, p2, &halo, 2.2 * sqrt_scale, None);
+                    rt.DrawLine(p1, p2, &tick_br, 1.1 * sqrt_scale, None);
                 }
             }
         }
         return;
     }
 
-    // 内嵌式实时光学放大镜：D2D 几何裁剪层 + 采样冻屏放大图像 + 主题色外框 + 中心微光准星
+    // 内嵌式实时光学放大镜：复用会话级 ClipLayer + 严格等比 BORDER_REPLICATE 采样（杜绝边缘截断硬拉伸扭曲与 COM 泄漏）
     let dst_rect = RectF::new(cx - r, cy - r, cx + r, cy + r);
     let corner_r = r * 0.28;
     let clip_geo: Option<ID2D1Geometry> = unsafe {
@@ -526,64 +690,72 @@ pub fn draw_dynamic_magnifier_reticle_d2d(
     };
 
     if let (Some(geo), Some(img)) = (clip_geo, frozen)
-        && let Ok(layer) = unsafe { rt.CreateLayer(None) }
+        && img.width() > 0
+        && img.height() > 0
+        && let Some(layer) = acquire_transient_clip_layer(rt)
     {
-        let src_r = (r / mag_scale).max(4.0);
-        let src_l = (cx - src_r).floor().max(0.0) as u32;
-        let src_t = (cy - src_r).floor().max(0.0) as u32;
-        let src_r_px = (cx + src_r).ceil().min(img.width() as f32) as u32;
-        let src_b_px = (cy + src_r).ceil().min(img.height() as f32) as u32;
-        if src_r_px > src_l + 2 && src_b_px > src_t + 2 {
-            let sub_w = src_r_px - src_l;
-            let sub_h = src_b_px - src_t;
-            let mut sub_bytes = vec![0u8; (sub_w * sub_h * 4) as usize];
-            for row_i in 0..sub_h {
-                let srow = img.row(src_t + row_i);
-                let s_off = (src_l * 4) as usize;
-                let d_off = (row_i * sub_w * 4) as usize;
-                let copy_len = (sub_w * 4) as usize;
-                if s_off + copy_len <= srow.len() {
-                    sub_bytes[d_off..d_off + copy_len]
-                        .copy_from_slice(&srow[s_off..s_off + copy_len]);
+        let win = compute_magnifier_sample_window(cx, cy, r, mag_scale);
+        let sw = img.width() as i32;
+        let sh = img.height() as i32;
+        let sub_side = win.buf_size;
+        let mut sub_bytes = vec![0u8; (sub_side * sub_side * 4) as usize];
+        for row_i in 0..sub_side as i32 {
+            let sy = (win.origin_y + row_i).clamp(0, sh - 1) as u32;
+            let srow = img.row(sy);
+            let d_row_off = (row_i as u32 * sub_side * 4) as usize;
+            for col_i in 0..sub_side as i32 {
+                let sx = (win.origin_x + col_i).clamp(0, sw - 1) as usize;
+                let s_off = sx * 4;
+                let d_off = d_row_off + (col_i as usize) * 4;
+                if s_off + 4 <= srow.len() {
+                    sub_bytes[d_off] = srow[s_off];
+                    sub_bytes[d_off + 1] = srow[s_off + 1];
+                    sub_bytes[d_off + 2] = srow[s_off + 2];
+                    sub_bytes[d_off + 3] = 255;
                 }
             }
-            let props = D2D1_BITMAP_PROPERTIES {
-                pixelFormat: D2D1_PIXEL_FORMAT {
-                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+        }
+        let props = D2D1_BITMAP_PROPERTIES {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+        };
+        let bmp_res: windows::core::Result<ID2D1Bitmap> = unsafe {
+            rt.CreateBitmap(
+                D2D_SIZE_U {
+                    width: sub_side,
+                    height: sub_side,
                 },
-                dpiX: 96.0,
-                dpiY: 96.0,
+                Some(sub_bytes.as_ptr().cast()),
+                sub_side * 4,
+                &props,
+            )
+        };
+        if let Ok(bmp) = bmp_res {
+            let mut params = D2D1_LAYER_PARAMETERS {
+                contentBounds: rect_f_to_d2d(dst_rect),
+                geometricMask: std::mem::ManuallyDrop::new(Some(geo)),
+                maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                maskTransform: Matrix3x2::identity(),
+                opacity: 1.0,
+                opacityBrush: std::mem::ManuallyDrop::new(None),
+                layerOptions: D2D1_LAYER_OPTIONS_NONE,
             };
-            let bmp_res: windows::core::Result<ID2D1Bitmap> = unsafe {
-                rt.CreateBitmap(
-                    D2D_SIZE_U { width: sub_w, height: sub_h },
-                    Some(sub_bytes.as_ptr().cast()),
-                    sub_w * 4,
-                    &props,
-                )
-            };
-            if let Ok(bmp) = bmp_res {
-                let params = D2D1_LAYER_PARAMETERS {
-                    contentBounds: rect_f_to_d2d(dst_rect),
-                    geometricMask: std::mem::ManuallyDrop::new(Some(geo)),
-                    maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-                    maskTransform: Matrix3x2::identity(),
-                    opacity: 1.0,
-                    opacityBrush: std::mem::ManuallyDrop::new(None),
-                    layerOptions: D2D1_LAYER_OPTIONS_NONE,
-                };
-                unsafe {
-                    rt.PushLayer(&params, &layer);
-                    rt.DrawBitmap(
-                        &bmp,
-                        Some(&rect_f_to_d2d(dst_rect)),
-                        1.0,
-                        D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
-                        None,
-                    );
-                    rt.PopLayer();
-                }
+            unsafe {
+                rt.PushLayer(&params, &layer);
+                rt.DrawBitmap(
+                    &bmp,
+                    Some(&rect_f_to_d2d(dst_rect)),
+                    1.0,
+                    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                    Some(&rect_f_to_d2d(win.src_uv)),
+                );
+                rt.PopLayer();
+                std::mem::ManuallyDrop::drop(&mut params.geometricMask);
+                std::mem::ManuallyDrop::drop(&mut params.opacityBrush);
             }
         }
     }
@@ -1021,20 +1193,67 @@ pub fn draw_qr_chip_d2d(
     }
 }
 
-/// 7. 预选态全屏极克制双层十字参考线（1:1 对齐 `CaptureRendererHud.cpp::drawCrosshair`）。
+/// 计算十字参考线随行 `X/Y/#HEX` 色晶胶囊 4 象限自动避让矩形（物理屏幕坐标）。
+pub fn compute_crosshair_badge_rect(
+    cursor_screen: (i32, i32),
+    badge_w: f32,
+    badge_h: f32,
+    mon_rect: RectF,
+    loupe_rect: RectF,
+    size_hud_rect: RectF,
+    scale: f32,
+) -> RectF {
+    let x = cursor_screen.0 as f32;
+    let y = cursor_screen.1 as f32;
+    let margin = 8.0 * scale;
+    let gap = 6.0 * scale;
+    let overlaps = |a: RectF, b: RectF| -> bool {
+        b.is_valid() && a.intersection_area(b.expand(gap, gap)) > 0.0
+    };
+    let quad_origins = [
+        (x + 14.0 * scale, y - badge_h - 8.0 * scale),
+        (x - badge_w - 14.0 * scale, y - badge_h - 8.0 * scale),
+        (x - badge_w - 14.0 * scale, y + 14.0 * scale),
+        (x + 14.0 * scale, y + 14.0 * scale),
+    ];
+    for (ox, oy) in quad_origins {
+        if ox < mon_rect.left + margin
+            || ox + badge_w > mon_rect.right - margin
+            || oy < mon_rect.top + margin
+            || oy + badge_h > mon_rect.bottom - margin
+        {
+            continue;
+        }
+        let cand = RectF::from_xywh(ox, oy, badge_w, badge_h);
+        if !overlaps(cand, loupe_rect) && !overlaps(cand, size_hud_rect) {
+            return cand;
+        }
+    }
+    let bx = quad_origins[0].0.clamp(
+        mon_rect.left + margin,
+        (mon_rect.right - badge_w - margin).max(mon_rect.left + margin),
+    );
+    let by = quad_origins[0].1.clamp(
+        mon_rect.top + margin,
+        (mon_rect.bottom - badge_h - margin).max(mon_rect.top + margin),
+    );
+    RectF::from_xywh(bx, by, badge_w, badge_h)
+}
+
+/// 7. 预选态全屏极克制双层十字参考线（兼容旧签名，跨完整 `rcMonitor`）。
 pub fn draw_crosshair_d2d(
     rt: &ID2D1RenderTarget,
     bounds: RectI,
     host_mon: MonitorWorkArea,
     cursor_screen: (i32, i32),
 ) {
-    let scale = host_mon.dpi_scale.clamp(1.0, 5.0);
+    let full_mon = resolve_full_monitor_rect_for_point(cursor_screen, host_mon.bounds);
     let cx = (cursor_screen.0 - bounds.left) as f32 + 0.5;
     let cy = (cursor_screen.1 - bounds.top) as f32 + 0.5;
-    let l = host_mon.bounds.left - bounds.left as f32;
-    let t = host_mon.bounds.top - bounds.top as f32;
-    let r = host_mon.bounds.right - bounds.left as f32;
-    let b = host_mon.bounds.bottom - bounds.top as f32;
+    let l = full_mon.left - bounds.left as f32;
+    let t = full_mon.top - bounds.top as f32;
+    let r = full_mon.right - bounds.left as f32;
+    let b = full_mon.bottom - bounds.top as f32;
 
     if let Ok(dark_br) = unsafe {
         rt.CreateSolidColorBrush(&color_to_d2d(ColorF::rgba(0.02, 0.04, 0.08, 0.28)), None)
@@ -1042,12 +1261,134 @@ pub fn draw_crosshair_d2d(
         rt.CreateSolidColorBrush(&color_to_d2d(ColorF::rgba(1.0, 1.0, 1.0, 0.52)), None)
     } {
         unsafe {
-            rt.DrawLine(Vector2 { x: l, y: cy }, Vector2 { x: r, y: cy }, &dark_br, 2.0 * scale, None);
-            rt.DrawLine(Vector2 { x: cx, y: t }, Vector2 { x: cx, y: b }, &dark_br, 2.0 * scale, None);
-            rt.DrawLine(Vector2 { x: l, y: cy }, Vector2 { x: r, y: cy }, &light_br, 1.0 * scale, None);
-            rt.DrawLine(Vector2 { x: cx, y: t }, Vector2 { x: cx, y: b }, &light_br, 1.0 * scale, None);
+            rt.DrawLine(Vector2 { x: l, y: cy }, Vector2 { x: r, y: cy }, &dark_br, 2.0, None);
+            rt.DrawLine(Vector2 { x: cx, y: t }, Vector2 { x: cx, y: b }, &dark_br, 2.0, None);
+            rt.DrawLine(Vector2 { x: l, y: cy }, Vector2 { x: r, y: cy }, &light_br, 1.0, None);
+            rt.DrawLine(Vector2 { x: cx, y: t }, Vector2 { x: cx, y: b }, &light_br, 1.0, None);
         }
     }
+}
+
+/// 7-Ex. 完整 1:1 `main:CaptureRendererHud.cpp::drawCrosshair`：受 `show_crosshair` 门控、跨完整 `rcMonitor` 并附随行 `X/Y/#HEX` 色晶胶囊。
+#[allow(clippy::too_many_arguments)]
+pub fn draw_crosshair_ex_d2d(
+    gfx: &SharedGraphics,
+    rt: &ID2D1RenderTarget,
+    bounds: RectI,
+    host_mon: MonitorWorkArea,
+    frozen: Option<&ImageBuf>,
+    cursor_screen: (i32, i32),
+    show_crosshair: bool,
+    loupe_hud_rect: RectF,
+    size_hud_rect: RectF,
+    palette: &ThemePalette,
+) {
+    if !show_crosshair {
+        return;
+    }
+    let full_mon = resolve_full_monitor_rect_for_point(cursor_screen, host_mon.bounds);
+    draw_crosshair_d2d(rt, bounds, host_mon, cursor_screen);
+
+    let Some(img) = frozen else {
+        return;
+    };
+    let px_bgra = sample_frozen_pixel_bgra(Some(img), bounds, cursor_screen);
+    let (r, g, b) = (px_bgra[2], px_bgra[1], px_bgra[0]);
+    let scale = host_mon.dpi_scale.clamp(1.0, 5.0);
+    let font_px = (12.0 * scale).max(11.8);
+    let hud_text = format!(
+        "X: {}  Y: {}  #{:02X}{:02X}{:02X}",
+        cursor_screen.0, cursor_screen.1, r, g, b
+    );
+    let tw = measure_hud_text_width(gfx, &hud_text, font_px, TextWeight::Medium, None);
+    let badge_w = tw + 26.0 * scale;
+    let badge_h = 22.0 * scale;
+    let eff_loupe = if loupe_hud_rect.is_valid() {
+        loupe_hud_rect
+    } else {
+        compute_loupe_rect(cursor_screen, host_mon)
+    };
+    let badge_screen = compute_crosshair_badge_rect(
+        cursor_screen,
+        badge_w,
+        badge_h,
+        full_mon,
+        eff_loupe,
+        size_hud_rect,
+        scale,
+    );
+    let local = RectF::new(
+        badge_screen.left - bounds.left as f32,
+        badge_screen.top - bounds.top as f32,
+        badge_screen.right - bounds.left as f32,
+        badge_screen.bottom - bounds.top as f32,
+    );
+    let rad = 6.0 * scale;
+
+    if let Ok(sh) = unsafe {
+        rt.CreateSolidColorBrush(&color_to_d2d(ColorF::rgba(0.0, 0.0, 0.0, 0.14)), None)
+    } {
+        let sh_rc = RectF::new(
+            local.left,
+            local.top + 1.5 * scale,
+            local.right,
+            local.bottom + 2.5 * scale,
+        );
+        unsafe {
+            rt.FillRoundedRectangle(&rounded_rect(rect_f_to_d2d(sh_rc), rad), &sh);
+        }
+    }
+    if let Ok(bg) = unsafe {
+        rt.CreateSolidColorBrush(&color_to_d2d(CaptureHudPalette::LOUPE_INFO_BG), None)
+    } && let Ok(bd) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(palette.panel_border), None) }
+    {
+        let rr = rounded_rect(rect_f_to_d2d(local), rad);
+        unsafe {
+            rt.FillRoundedRectangle(&rr, &bg);
+            rt.DrawRoundedRectangle(&rr, &bd, 1.0 * scale, None);
+        }
+    }
+    // 左侧采样色块 (10*scale)
+    let sw_sz = 10.0 * scale;
+    let sw_rc = RectF::from_xywh(
+        local.left + 6.0 * scale,
+        local.top + (badge_h - sw_sz) * 0.5,
+        sw_sz,
+        sw_sz,
+    );
+    if let Ok(sw_br) = unsafe {
+        rt.CreateSolidColorBrush(&color_to_d2d(ColorF::rgb_u8(r, g, b, 1.0)), None)
+    } && let Ok(sw_bd) = unsafe {
+        rt.CreateSolidColorBrush(&color_to_d2d(ColorF::rgba(1.0, 1.0, 1.0, 0.40)), None)
+    } {
+        let rr = rounded_rect(rect_f_to_d2d(sw_rc), 2.5 * scale);
+        unsafe {
+            rt.FillRoundedRectangle(&rr, &sw_br);
+            rt.DrawRoundedRectangle(&rr, &sw_bd, 0.8 * scale, None);
+        }
+    }
+    draw_themed_text_with_options_d2d(
+        gfx,
+        rt,
+        &hud_text,
+        RectF::new(
+            sw_rc.right + 6.0 * scale,
+            local.top,
+            local.right - 4.0 * scale,
+            local.bottom,
+        ),
+        CaptureHudPalette::LOUPE_PRIMARY_TEXT,
+        font_px,
+        TextWeight::Medium,
+        TextAlign::Leading,
+        TextParaAlign::Center,
+        &TextDrawOptions {
+            respect_text_scale: false,
+            wrap: false,
+            allow_rtl: false,
+            ..Default::default()
+        },
+    );
 }
 
 /// 8. 录屏取景顶部三段模式选择舱（1:1 复刻 `CaptureRendererAvoidance.cpp:279-428`）。
@@ -1290,9 +1631,21 @@ pub fn draw_capture_transient_huds_d2d(
 ) -> CaptureTransientHudOutput {
     let mut out = CaptureTransientHudOutput::default();
 
-    // 1. 预选态极克制十字参考线
-    if !input.modeless && input.sel.is_none() && !input.dragging_sel {
-        draw_crosshair_d2d(rt, input.bounds, input.cursor_mon, input.cursor_pos);
+    // 1. 预选态极克制十字参考线（严格受 `/capture/showCrosshair` 默认 false 门控，跨完整 rcMonitor + 随行色晶胶囊）
+    if !input.modeless && input.sel.is_none() && !input.dragging_sel && is_show_crosshair_enabled()
+    {
+        draw_crosshair_ex_d2d(
+            gfx,
+            rt,
+            input.bounds,
+            input.cursor_mon,
+            input.frozen,
+            input.cursor_pos,
+            true,
+            RectF::default(),
+            input.size_hud_rect,
+            palette,
+        );
     }
 
     // 2. 智能居中对齐参考虚线（拖拽/调整选区时）
@@ -1430,4 +1783,38 @@ pub fn draw_capture_transient_huds_d2d(
     }
 
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn magnifier_sample_window_preserves_square_aspect_at_screen_edges() {
+        // 光标紧贴左上角 (2, 2)：仍必须产生严格正方形 src_uv，彻底杜绝边缘拉伸扭曲
+        let w = compute_magnifier_sample_window(2.0, 2.0, 80.0, 2.0);
+        assert!((w.src_uv.width() - w.src_uv.height()).abs() < 1e-4);
+        assert!((w.src_uv.width() - 80.0).abs() < 1e-4);
+        assert!(w.origin_x < 0 && w.origin_y < 0);
+        assert!(w.src_uv.left >= 0.0 && w.src_uv.right <= w.buf_size as f32);
+        assert!(w.src_uv.top >= 0.0 && w.src_uv.bottom <= w.buf_size as f32);
+    }
+
+    #[test]
+    fn crosshair_gate_defaults_off_and_badge_avoids_loupe_and_size_hud() {
+        set_show_crosshair_override(Some(false));
+        assert!(!is_show_crosshair_enabled());
+        set_show_crosshair_override(Some(true));
+        assert!(is_show_crosshair_enabled());
+        set_show_crosshair_override(None);
+
+        let mon = RectF::new(0.0, 0.0, 1920.0, 1080.0);
+        let loupe = RectF::from_xywh(520.0, 440.0, 216.0, 186.0);
+        // 阻挡第 1 象限（右上）时自动避让至第 2 象限（左上）
+        let blocking_q1 = RectF::from_xywh(505.0, 460.0, 180.0, 40.0);
+        let rc = compute_crosshair_badge_rect((500, 500), 150.0, 22.0, mon, loupe, blocking_q1, 1.0);
+        assert_eq!(rc.intersection_area(blocking_q1), 0.0);
+        assert!(rc.left >= mon.left && rc.right <= mon.right);
+        assert!(rc.top >= mon.top && rc.bottom <= mon.bottom);
+    }
 }

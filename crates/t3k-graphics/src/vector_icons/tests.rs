@@ -281,3 +281,21 @@ fn toolbar_icons_have_distinct_geometries_and_sufficient_optical_size() {
         assert!(specs.insert(d), "duplicate svg_spec found for {icon:?}");
     }
 }
+
+#[test]
+fn optical_stroke_width_clamps_physical_weight_to_main_band_and_clapper_is_registered() {
+    assert!(VectorIconId::ALL.contains(&VectorIconId::ActionStudioClapper));
+    for &dpi in &[1.0f32, 1.25, 1.5, 2.0] {
+        // 标准 32*dpi 按钮与极小 20*dpi 按钮：物理线宽恒被钳制在 [1.38*dpi, 1.82*dpi]
+        for &btn_dip in &[20.0f32, 32.0, 44.0] {
+            let rc = RectF::from_xywh(0.0, 0.0, btn_dip * dpi, btn_dip * dpi);
+            let sw24 = compute_optical_stroke_width_24(rc, dpi, true);
+            let s = (rc.width() / ICON_VIEWBOX_SIZE) * ICON_OPTICAL_VIEWPORT_RATIO;
+            let phys = sw24 * s;
+            assert!(
+                phys >= 1.38 * dpi - 0.15 && phys <= 1.82 * dpi + 0.15,
+                "dpi={dpi}, btn_dip={btn_dip}: phys_stroke={phys} out of [1.38*dpi, 1.82*dpi]"
+            );
+        }
+    }
+}

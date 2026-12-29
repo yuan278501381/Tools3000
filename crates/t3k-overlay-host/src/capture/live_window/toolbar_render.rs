@@ -8,15 +8,23 @@
 use t3k_capture_markup::{
     ActiveCapturePopup, ArrowStyle, LineStyle, MarkupPreferences, SubmenuKind,
 };
+use t3k_graphics::seasonal::{
+    SeasonalDate, SeasonalResolveInput, SeasonalTheme, SeasonalToolbarDecorator,
+    resolve_seasonal_theme_with_capabilities,
+};
 use t3k_graphics::vector_icons::{draw_custom_color_indicator, draw_preset_color_swatch};
 use t3k_graphics::{
     ButtonPillState, ColorF, FloatingOverlayStyle, GlassBackdropContext, GlassPanelStyle,
-    MonitorWorkArea, PointF, RectF, RectI, SurfaceMaterial, ThemePalette, VectorIconId,
+    MonitorWorkArea, PointF, RectF, RectI, SizeF, SurfaceMaterial, ThemePalette, VectorIconId,
     draw_button_pill, draw_glass_panel, draw_separator,
 };
 use t3k_system::RuntimeCapabilitiesSnapshot;
-use windows::Win32::Graphics::Direct2D::ID2D1RenderTarget;
+use windows::Win32::Graphics::Direct2D::{
+    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_LAYER_OPTIONS_NONE, D2D1_LAYER_PARAMETERS,
+    ID2D1RenderTarget,
+};
 use windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_METRICS;
+use windows_numerics::Matrix3x2;
 
 use crate::capture::capture_overlay::CaptureOverlayMultiMonitor;
 use crate::capture::live_window::hover_menu::resolve_non_overlapping_tooltip_rect;
@@ -24,12 +32,13 @@ use crate::capture::live_window::popover_dropdown::layout_submenu_popup;
 use crate::capture::live_window::popover_style::layout_style_popover;
 use crate::capture::live_window::popover_types::PopoverHitAction;
 use crate::capture::live_window::popover_widgets::{
-    draw_beauty_bg_swatch_d2d, draw_color_swatch_bar_d2d, draw_dropdown_chevron_d2d,
-    draw_line_cap_preview_d2d, draw_segmented_active_card_d2d, draw_segmented_track_d2d,
-    render_vector_icon_with_accent_d2d,
+    draw_beauty_bg_swatch_d2d, draw_beauty_style_preview_d2d, draw_color_swatch_bar_d2d,
+    draw_dropdown_chevron_d2d, draw_line_cap_preview_d2d, draw_segmented_active_card_d2d,
+    draw_segmented_track_d2d, render_vector_icon_with_accent_d2d,
 };
 use crate::capture::live_window::toolbar_layout::{
-    CaptureToolbarLayoutResult, ToolbarButtonItem, ToolbarCommand, calculate_tooltip_rect,
+    AltInlineDragState, CaptureToolbarLayoutResult, ToolbarButtonItem, ToolbarCommand,
+    calculate_tooltip_rect,
 };
 use crate::native_win::{
     TextDrawOptions, color_to_d2d, draw_themed_text_with_options_d2d, rect_f_to_d2d,
@@ -110,7 +119,7 @@ pub fn draw_dual_toolbar_d2d(
     );
 }
 
-/// 完整双行工具栏 + 侧边 4 颗圆钮 + 按压态 + 防重叠 Tooltip 渲染器。
+/// 完整双行工具栏 + 侧边 4 颗圆钮 + 按压态 + 季节装饰 + 防重叠 Tooltip 渲染器（兼容旧签名）。
 #[allow(clippy::too_many_arguments)]
 pub fn draw_dual_toolbar_ex_d2d(
     gfx: &SharedGraphics,
@@ -128,6 +137,50 @@ pub fn draw_dual_toolbar_ex_d2d(
     suppress_side_bar: bool,
     suppress_tooltip: bool,
 ) {
+    draw_dual_toolbar_full_d2d(
+        gfx,
+        rt,
+        origin_offset,
+        layout,
+        cursor_screen,
+        palette,
+        floating_style,
+        material,
+        backdrop,
+        caps,
+        prefs,
+        pressed_command,
+        suppress_side_bar,
+        suppress_side_bar, // 自定义器/弹层互斥展开时同步暂隐二级副栏（[3.16]）
+        suppress_tooltip,
+        1.0,
+        RectF::default(),
+        None,
+    );
+}
+
+/// 完整扩展版双行工具栏渲染器（供 1B 传入拖拽 0.18f 淡出透明、Alt 栏内直拖反馈、选区季节装饰几何）。
+#[allow(clippy::too_many_arguments)]
+pub fn draw_dual_toolbar_full_d2d(
+    gfx: &SharedGraphics,
+    rt: &ID2D1RenderTarget,
+    origin_offset: (f32, f32),
+    layout: &CaptureToolbarLayoutResult,
+    cursor_screen: (i32, i32),
+    palette: &ThemePalette,
+    floating_style: FloatingOverlayStyle,
+    material: SurfaceMaterial,
+    backdrop: Option<&GlassBackdropContext>,
+    caps: &RuntimeCapabilitiesSnapshot,
+    prefs: &MarkupPreferences,
+    pressed_command: Option<ToolbarCommand>,
+    suppress_side_bar: bool,
+    suppress_secondary_bar: bool,
+    suppress_tooltip: bool,
+    toolbar_alpha: f32,
+    selection_local: RectF,
+    alt_inline_drag: Option<&AltInlineDragState>,
+) {
     if !layout.primary_rect.is_valid() {
         return;
     }
@@ -140,6 +193,27 @@ pub fn draw_dual_toolbar_ex_d2d(
             r.bottom + origin_offset.1,
         )
     };
+
+    let alpha_clamped = toolbar_alpha.clamp(0.05, 1.0);
+    let mut fade_layer_params: Option<D2D1_LAYER_PARAMETERS> = None;
+    if alpha_clamped < 0.99
+        && let Ok(layer) = unsafe { rt.CreateLayer(None) }
+    {
+        let rt_sz = unsafe { rt.GetSize() };
+        let params = D2D1_LAYER_PARAMETERS {
+            contentBounds: rect_f_to_d2d(RectF::new(0.0, 0.0, rt_sz.width.max(1.0), rt_sz.height.max(1.0))),
+            geometricMask: std::mem::ManuallyDrop::new(None),
+            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            maskTransform: Matrix3x2::identity(),
+            opacity: alpha_clamped,
+            opacityBrush: std::mem::ManuallyDrop::new(None),
+            layerOptions: D2D1_LAYER_OPTIONS_NONE,
+        };
+        unsafe {
+            rt.PushLayer(&params, &layer);
+        }
+        fade_layer_params = Some(params);
+    }
 
     let gp_style = GlassPanelStyle {
         is_dark: palette.is_dark,
@@ -159,6 +233,24 @@ pub fn draw_dual_toolbar_ex_d2d(
         backdrop,
         caps.transparency_enabled,
     );
+
+    // 1:1 接入 SeasonalToolbarDecorator（自动按系统日历/语言与无障碍开关决策，0 硬编码调试态）
+    let seasonal_theme = resolve_current_seasonal_theme(caps);
+    if seasonal_theme != SeasonalTheme::None {
+        let rt_sz = unsafe { rt.GetSize() };
+        SeasonalToolbarDecorator::draw_primary_toolbar_accent(
+            rt,
+            &gfx.d2d_factory,
+            seasonal_theme,
+            primary_local,
+            selection_local,
+            SizeF::new(rt_sz.width.max(1.0), rt_sz.height.max(1.0)),
+            palette.is_dark,
+            scale,
+            12.5 * scale,
+            caps,
+        );
+    }
 
     // 2x3 拖拽手柄六点
     let grip_local = to_local(layout.grip_rect);
@@ -364,6 +456,18 @@ pub fn draw_dual_toolbar_ex_d2d(
                         palette.is_dark,
                     );
                     drew_beauty_bg_orb = true;
+                } else if btn.custom_id == "sec_beauty_style"
+                    && let Ok(g) = crate::capture::capture_overlay::CaptureOverlayMultiMonitor::global().try_lock()
+                {
+                    // 1:1 补齐美化外壳二级栏 4 枚动态微缩图（画布/macOS/极简/撕裂）
+                    let thumb_rc = RectF::from_xywh(
+                        local_rc.left + 5.5 * scale,
+                        local_rc.top + 5.0 * scale,
+                        16.5 * scale,
+                        (local_rc.height() - 10.0 * scale).max(12.0 * scale),
+                    );
+                    draw_beauty_style_preview_d2d(rt, thumb_rc, g.beauty_shell.style, scale, fg);
+                    drew_beauty_bg_orb = true;
                 } else if matches!(
                     btn.command,
                     ToolbarCommand::OpenSubmenu(
@@ -406,16 +510,41 @@ pub fn draw_dual_toolbar_ex_d2d(
                             | VectorIconId::TextMarkupUnderline
                             | VectorIconId::TextReplaceEdit
                             | VectorIconId::PropPalette
+                            | VectorIconId::ToolHighlight
+                            | VectorIconId::PropTextBackground
+                            | VectorIconId::ActionStudioClapper
                     );
                     if uses_accent_layer {
-                        let dec_col = if icon == VectorIconId::TextReplaceEdit {
-                            palette.accent
-                        } else {
-                            prefs.current_color.to_color_f()
+                        let dec_col = match icon {
+                            VectorIconId::TextReplaceEdit | VectorIconId::ActionStudioClapper => {
+                                palette.accent
+                            }
+                            VectorIconId::PropTextBackground => {
+                                btn.swatch_color
+                                    .unwrap_or(prefs.current_text_box_fill_color)
+                                    .to_color_f()
+                            }
+                            _ => prefs.current_color.to_color_f(),
                         };
                         render_vector_icon_with_accent_d2d(gfx, rt, icon, icon_rc, fg, dec_col, None);
                     } else {
                         render_vector_icon_d2d(gfx, rt, icon, icon_rc, fg, None);
+                    }
+                    // 窄屏溢出折叠或发现圆点：在「更多工具 (...)」右上角呈现强调微晶指示点（[3.16]）
+                    if btn.custom_id == "customizer" && layout.overflow_count > 0
+                        && let Ok(dot_br) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(palette.accent), None) }
+                    {
+                        let r = 2.6 * scale;
+                        unsafe {
+                            rt.FillEllipse(
+                                &t3k_graphics::d2d_ellipse(
+                                    PointF::new(local_rc.right - 5.5 * scale, local_rc.top + 5.5 * scale),
+                                    r,
+                                    r,
+                                ),
+                                &dot_br,
+                            );
+                        }
                     }
                     if let Some(swatch) = btn.swatch_color {
                         let bar_w = (local_rc.width() - if has_chevron { 16.0 } else { 12.0 } * scale)
@@ -499,7 +628,10 @@ pub fn draw_dual_toolbar_ex_d2d(
 
     draw_buttons(&layout.primary_buttons, false, &mut hovered_tip);
 
-    if layout.secondary_rect.is_valid() && !layout.secondary_buttons.is_empty() {
+    if !suppress_secondary_bar
+        && layout.secondary_rect.is_valid()
+        && !layout.secondary_buttons.is_empty()
+    {
         let sec_local = to_local(layout.secondary_rect);
         draw_glass_panel(
             rt,
@@ -532,6 +664,32 @@ pub fn draw_dual_toolbar_ex_d2d(
         );
     }
 
+    // Alt 栏内直拖视觉反馈：3px 强调蓝插入线 / Y 轴拖出红色「松手隐藏」微浮卡（[3.14]）
+    if let Some(drag) = alt_inline_drag
+        && drag.moved_past_threshold(scale)
+    {
+        render_inline_toolbar_drag_feedback_d2d(
+            gfx,
+            rt,
+            origin_offset,
+            layout,
+            drag,
+            scale,
+            palette,
+            &gp_style,
+            backdrop,
+            caps.transparency_enabled,
+        );
+    }
+
+    if let Some(mut params) = fade_layer_params {
+        unsafe {
+            rt.PopLayer();
+            std::mem::ManuallyDrop::drop(&mut params.geometricMask);
+            std::mem::ManuallyDrop::drop(&mut params.opacityBrush);
+        }
+    }
+
     // 悬停微晶 Tooltip 气泡（仅供 visual_snapshot 等直接调用 draw_dual_toolbar_d2d 场景；
     // 主渲染管线在弹层之后调用 `draw_capture_overlay_tooltip_d2d` 并传 `suppress_tooltip = true`）
     if let Some((btn_rc, tip, is_side_vertical, custom_id)) = hovered_tip {
@@ -557,6 +715,87 @@ pub fn draw_dual_toolbar_ex_d2d(
             backdrop,
             caps.transparency_enabled,
         );
+    }
+}
+
+/// 解析当前系统日期与文化/无障碍开关对应的节日主题（受 `high_contrast` / `reduced_motion` 静默保护）。
+fn resolve_current_seasonal_theme(caps: &RuntimeCapabilitiesSnapshot) -> SeasonalTheme {
+    use windows::Win32::Foundation::SYSTEMTIME;
+    use windows::Win32::System::SystemInformation::GetLocalTime;
+    let st: SYSTEMTIME = unsafe { GetLocalTime() };
+    let i18n = OverlayI18n::global();
+    let lang = i18n.dwrite_locale();
+    let region = if lang.contains("CN") || lang.contains("HK") || lang.contains("TW") {
+        "CN"
+    } else {
+        "global"
+    };
+    let input = SeasonalResolveInput::new(
+        SeasonalDate::new(st.wYear as i32, st.wMonth as i32, st.wDay as i32),
+        lang,
+        region,
+    );
+    resolve_seasonal_theme_with_capabilities(&input, caps)
+}
+
+/// 1:1 复刻 `main:CaptureToolbarCustomizer.cpp::renderInlineToolbarDragFeedback`：
+/// Alt 栏内直拖时绘制强调蓝插入指示线，或 Y 轴拖出主栏 `+/-32*scale` 时绘制红色「松手隐藏」微浮卡。
+#[allow(clippy::too_many_arguments)]
+pub fn render_inline_toolbar_drag_feedback_d2d(
+    gfx: &SharedGraphics,
+    rt: &ID2D1RenderTarget,
+    origin_offset: (f32, f32),
+    layout: &CaptureToolbarLayoutResult,
+    drag: &AltInlineDragState,
+    scale: f32,
+    palette: &ThemePalette,
+    gp_style: &GlassPanelStyle,
+    backdrop: Option<&GlassBackdropContext>,
+    transparency_enabled: bool,
+) {
+    if !drag.moved_past_threshold(scale) {
+        return;
+    }
+    let will_hide = drag.dragged_outside || drag.is_outside_hide_zone(layout.primary_rect, scale);
+    if will_hide {
+        let i18n = OverlayI18n::global();
+        let badge_w = 96.0 * scale;
+        let badge_h = 26.0 * scale;
+        let cx = drag.cur_pt.0 as f32 + origin_offset.0;
+        let cy = drag.cur_pt.1 as f32 + origin_offset.1;
+        let rc = RectF::from_xywh(cx - badge_w * 0.5, cy - badge_h - 10.0 * scale, badge_w, badge_h);
+        draw_glass_panel(rt, rc, 8.0 * scale, gp_style, palette, backdrop, transparency_enabled);
+        if let Ok(bg) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(palette.danger_soft_bg), None) } {
+            unsafe {
+                rt.FillRoundedRectangle(&rounded_rect(rect_f_to_d2d(rc), 8.0 * scale), &bg);
+            }
+        }
+        draw_themed_text_with_options_d2d(
+            gfx,
+            rt,
+            &i18n.tr("松手隐藏", "Drop to hide"),
+            rc,
+            palette.danger_text,
+            (12.0 * scale).max(11.8),
+            TextWeight::SemiBold,
+            TextAlign::Center,
+            TextParaAlign::Center,
+            &TextDrawOptions {
+                respect_text_scale: false,
+                wrap: false,
+                ..Default::default()
+            },
+        );
+    } else if let Some((_, drop_x)) = drag.compute_drop_indicator_x(&layout.primary_buttons)
+        && let Ok(accent_br) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(palette.accent), None) }
+    {
+        let lx = drop_x + origin_offset.0;
+        let top = layout.primary_rect.top + origin_offset.1 + 5.0 * scale;
+        let bot = layout.primary_rect.bottom + origin_offset.1 - 5.0 * scale;
+        let bar = RectF::new(lx - 1.5 * scale, top, lx + 1.5 * scale, bot);
+        unsafe {
+            rt.FillRoundedRectangle(&rounded_rect(rect_f_to_d2d(bar), 1.5 * scale), &accent_br);
+        }
     }
 }
 

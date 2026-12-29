@@ -15,6 +15,7 @@
 
 use t3k_capture_grab::selection::aspect_ratio_short_label_localized;
 use t3k_capture_grab::AspectRatioPreset;
+use t3k_capture_markup::MarkupTool;
 use t3k_graphics::{
     FloatingOverlayStyle, GlassBackdropContext, GlassPanelStyle, HudAnchorEdge, HudAvoidanceEngine,
     HudObstacle, HudObstacleType, HudPlacementConfig, RectF, SurfaceMaterial, ThemePalette,
@@ -25,7 +26,7 @@ use windows::Win32::Graphics::Direct2D::{D2D1_ROUNDED_RECT, ID2D1RenderTarget};
 use windows_numerics::Vector2;
 
 use crate::capture::capture_overlay::SizeInlineEditState;
-use crate::capture::live_window::hud_renderer::CaptureSceneRenderInput;
+use crate::capture::live_window::hud_renderer::{CaptureSceneRenderInput, compute_loupe_rect};
 use crate::native_win::{
     TextDrawOptions, color_to_d2d, draw_themed_text_with_options_d2d, now_epoch_ms, rect_f_to_d2d,
 };
@@ -60,6 +61,145 @@ pub struct SizeHudRenderContext<'a> {
     pub loupe_hud_rect: RectF,
     pub shortcut_hint_rect: RectF,
     pub last_edge: Option<HudAnchorEdge>,
+}
+
+/// 尺寸 HUD 完整上下文（供 1B 传入独立物理 DPI、多弹层障碍、交互态与动态圆镜参数）。
+pub struct SizeHudFullContext<'a> {
+    pub base: &'a SizeHudRenderContext<'a>,
+    /// 显示器真实物理 DPI 缩放（`<= 0.0` 时回退 `sel_monitor.dpi_scale`）；`dp` 仅除以此值，绝不除以 `effectiveUiScale`。
+    pub physical_dpi_scale: f32,
+    /// 全量活跃弹层矩形切片（含级联子菜单、滑块、微面板等）。
+    pub active_popup_rects: &'a [RectF],
+    /// 是否正在进行选区拖拽、手柄微调、内角圆角拖拽、图元绘制或控制点操纵。
+    pub is_interacting: bool,
+    /// 当前激活的标注工具（用于锁定态动态放大镜障碍物避让）。
+    pub active_tool: Option<MarkupTool>,
+    /// 动态放大镜逻辑半径（默认 72）。
+    pub dynamic_magnifier_radius: i32,
+    /// 是否处于标绘/操纵中（该态下动态圆镜隐藏）。
+    pub is_marking_or_manipulating: bool,
+}
+
+/// 尺寸 HUD 右侧微晶徽章规格（按 `main` 权威顺序：`[比例] -> [R{N}px] -> [外壳]`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SizeHudBadgeSpec {
+    pub label: String,
+    pub is_aspect: bool,
+    pub emphasized: bool,
+}
+
+/// 纯函数：计算 `px` / `dp` 展示尺寸（`dp` 严格除以物理 DPI，与 UI 缩放解耦）。
+pub fn compute_size_hud_display_dims(
+    raw_w: i32,
+    raw_h: i32,
+    size_unit_dp: bool,
+    physical_dpi_scale: f32,
+) -> (i32, i32) {
+    if size_unit_dp {
+        let phys = physical_dpi_scale.clamp(1.0, 5.0);
+        (
+            ((raw_w as f32) / phys).round().max(1.0) as i32,
+            ((raw_h as f32) / phys).round().max(1.0) as i32,
+        )
+    } else {
+        (raw_w, raw_h)
+    }
+}
+
+/// 纯函数：按 `main:CaptureRendererSizeHud.cpp:69-85` 严格顺序收集 `[比例] -> [R{N}px] -> [外壳]` 徽章。
+#[allow(clippy::too_many_arguments)]
+pub fn collect_size_hud_badges(
+    has_locked_sel: bool,
+    is_inline_editing: bool,
+    is_rec: bool,
+    aspect_ratio: AspectRatioPreset,
+    is_aspect_popup_open: bool,
+    corner_radius: f32,
+    beauty_shell_enabled: bool,
+    ratio_default_label: &str,
+    shell_label: &str,
+) -> Vec<SizeHudBadgeSpec> {
+    let mut badges = Vec::with_capacity(3);
+    if is_rec {
+        return badges;
+    }
+    // 1. 比例芯片（最前，行内编辑态仅锁非 Free 比例时保留）
+    if has_locked_sel && !is_inline_editing {
+        let ratio_lbl = if aspect_ratio != AspectRatioPreset::Free {
+            aspect_ratio_short_label_localized(aspect_ratio, ratio_default_label)
+        } else {
+            ratio_default_label.to_string()
+        };
+        badges.push(SizeHudBadgeSpec {
+            label: ratio_lbl,
+            is_aspect: true,
+            emphasized: aspect_ratio != AspectRatioPreset::Free || is_aspect_popup_open,
+        });
+    } else if aspect_ratio != AspectRatioPreset::Free {
+        badges.push(SizeHudBadgeSpec {
+            label: aspect_ratio_short_label_localized(aspect_ratio, ratio_default_label),
+            is_aspect: true,
+            emphasized: true,
+        });
+    }
+    // 2. 圆角徽章
+    if corner_radius > 0.5 {
+        badges.push(SizeHudBadgeSpec {
+            label: format!("R{}px", corner_radius.round() as i32),
+            is_aspect: false,
+            emphasized: true,
+        });
+    }
+    // 3. 美化外壳徽章
+    if beauty_shell_enabled {
+        badges.push(SizeHudBadgeSpec {
+            label: shell_label.to_string(),
+            is_aspect: false,
+            emphasized: true,
+        });
+    }
+    badges
+}
+
+/// 纯函数：判定 SizeHUD 当前帧是否应将光标安全圈加入避让障碍物（1:1 复刻 `CaptureRendererSizeHud.cpp:304-327` 三条件）。
+pub fn should_avoid_cursor_in_size_hud(
+    is_size_menu_open: bool,
+    is_aspect_popup_open: bool,
+    has_locked_sel: bool,
+    is_interacting: bool,
+    sel_rect: RectF,
+    cursor_pos: (i32, i32),
+    scale: f32,
+) -> bool {
+    if is_size_menu_open || is_aspect_popup_open {
+        return false;
+    }
+    if !has_locked_sel || is_interacting {
+        return true;
+    }
+    let cx = cursor_pos.0 as f32;
+    let cy = cursor_pos.1 as f32;
+    let cursor_inside_selection =
+        cx >= sel_rect.left && cx <= sel_rect.right && cy >= sel_rect.top && cy <= sel_rect.bottom;
+    if cursor_inside_selection {
+        return true;
+    }
+    let mx = (sel_rect.left + sel_rect.right) * 0.5;
+    let my = (sel_rect.top + sel_rect.bottom) * 0.5;
+    let handle_safe_r = 26.0 * scale.clamp(1.0, 5.0);
+    let handles = [
+        (sel_rect.left, sel_rect.top),
+        (mx, sel_rect.top),
+        (sel_rect.right, sel_rect.top),
+        (sel_rect.left, my),
+        (sel_rect.right, my),
+        (sel_rect.left, sel_rect.bottom),
+        (mx, sel_rect.bottom),
+        (sel_rect.right, sel_rect.bottom),
+    ];
+    handles
+        .iter()
+        .any(|&(hx, hy)| (cx - hx).hypot(cy - hy) <= handle_safe_r)
 }
 
 /// DirectWrite 精准测宽（`font_px` 为最终物理像素字号，已含 `scale`）。
@@ -114,7 +254,7 @@ pub(crate) fn measure_hud_text_width(
         .sum()
 }
 
-/// 1:1 复刻 `main:CaptureRendererSizeHud.cpp::drawSizeInfo` 渲染选区顶部尺寸 HUD。
+/// 1:1 复刻 `main:CaptureRendererSizeHud.cpp::drawSizeInfo` 渲染选区顶部尺寸 HUD（兼容旧调用方）。
 pub fn draw_size_hud_ex_d2d(
     gfx: &SharedGraphics,
     rt: &ID2D1RenderTarget,
@@ -122,6 +262,27 @@ pub fn draw_size_hud_ex_d2d(
     palette: &ThemePalette,
     extra: &SizeHudRenderContext<'_>,
 ) -> (SizeHudLayout, Option<HudAnchorEdge>) {
+    let full = SizeHudFullContext {
+        base: extra,
+        physical_dpi_scale: input.sel_monitor.dpi_scale.clamp(1.0, 5.0),
+        active_popup_rects: &[],
+        is_interacting: input.dragging_sel,
+        active_tool: None,
+        dynamic_magnifier_radius: 72,
+        is_marking_or_manipulating: false,
+    };
+    draw_size_hud_full_d2d(gfx, rt, input, palette, &full)
+}
+
+/// 完整版 1:1 `drawSizeInfo`：支持独立物理 DPI 算 `dp`、多弹层避让、当帧 Loupe/动态圆镜避让与锁定态三条件光标避让。
+pub fn draw_size_hud_full_d2d(
+    gfx: &SharedGraphics,
+    rt: &ID2D1RenderTarget,
+    input: &CaptureSceneRenderInput<'_>,
+    palette: &ThemePalette,
+    full: &SizeHudFullContext<'_>,
+) -> (SizeHudLayout, Option<HudAnchorEdge>) {
+    let extra = full.base;
     let has_locked_sel = input.sel.is_some();
     let target_rect = input.sel.or(input.snap_rect);
     let Some(rect_screen) = target_rect else {
@@ -132,21 +293,19 @@ pub fn draw_size_hud_ex_d2d(
     }
 
     let mon = input.sel_monitor;
-    let phys_dpi_scale = mon.dpi_scale.clamp(1.0, 5.0);
-    let scale = phys_dpi_scale;
+    let scale = mon.dpi_scale.clamp(1.0, 5.0);
+    let phys_dpi_scale = if full.physical_dpi_scale > 0.0 {
+        full.physical_dpi_scale.clamp(1.0, 5.0)
+    } else {
+        scale
+    };
     let i18n = OverlayI18n::global();
 
     let raw_w = rect_screen.width();
     let raw_h = rect_screen.height();
-    // 1:1 对齐 main：dp 换算必须除以显示器真实物理 dpiScale，而非放大后的有效 UI 缩放比
-    let (disp_w, disp_h) = if input.size_unit_dp {
-        (
-            ((raw_w as f32) / phys_dpi_scale).round().max(1.0) as i32,
-            ((raw_h as f32) / phys_dpi_scale).round().max(1.0) as i32,
-        )
-    } else {
-        (raw_w, raw_h)
-    };
+    // 1:1 对齐 main：dp 换算严格除以显示器真实物理 dpiScale，而非放大后的有效 UI 缩放比
+    let (disp_w, disp_h) =
+        compute_size_hud_display_dims(raw_w, raw_h, input.size_unit_dp, phys_dpi_scale);
 
     let inline_active = extra.inline_edit.filter(|e| e.active);
     let is_inline_editing = inline_active.is_some();
@@ -172,40 +331,20 @@ pub fn draw_size_hud_ex_d2d(
         ""
     };
 
-    // 右侧微晶徽章列表：1) R{r}px 圆角 2) 外壳/Shell 3) 比例芯片（已锁定选区或已锁非 Free 比例时展示）
-    #[derive(Clone)]
-    struct HudBadgeSpec {
-        label: String,
-        is_aspect: bool,
-        emphasized: bool,
-    }
-    let mut badges: Vec<HudBadgeSpec> = Vec::with_capacity(3);
-    if input.corner_radius > 0.5 && !input.is_rec {
-        badges.push(HudBadgeSpec {
-            label: format!("R{}px", input.corner_radius.round() as i32),
-            is_aspect: false,
-            emphasized: true,
-        });
-    }
-    if input.beauty_shell.enabled && !input.is_rec {
-        badges.push(HudBadgeSpec {
-            label: i18n.tr("外壳", "Shell"),
-            is_aspect: false,
-            emphasized: true,
-        });
-    }
-    if !input.is_rec && (has_locked_sel || input.aspect_ratio != AspectRatioPreset::Free) {
-        let ratio_lbl = if input.aspect_ratio != AspectRatioPreset::Free {
-            aspect_ratio_short_label_localized(input.aspect_ratio, &i18n.tr("比例", "Ratio"))
-        } else {
-            i18n.tr("比例", "Ratio")
-        };
-        badges.push(HudBadgeSpec {
-            label: ratio_lbl,
-            is_aspect: true,
-            emphasized: input.aspect_ratio != AspectRatioPreset::Free || extra.is_aspect_popup_open,
-        });
-    }
+    // 右侧微晶徽章列表（1:1 对齐 main：`[比例] -> [R{N}px] -> [外壳]`）
+    let ratio_default_lbl = i18n.tr("比例", "Ratio");
+    let shell_lbl = i18n.tr("外壳", "Shell");
+    let badges = collect_size_hud_badges(
+        has_locked_sel,
+        is_inline_editing,
+        input.is_rec,
+        input.aspect_ratio,
+        extra.is_aspect_popup_open,
+        input.corner_radius,
+        input.beauty_shell.enabled,
+        &ratio_default_lbl,
+        &shell_lbl,
+    );
 
     // DirectWrite 精准测宽（1:1 复刻 CaptureRendererSizeHud.cpp 度量常数）
     let pad_x = 13.0 * scale;
@@ -279,8 +418,8 @@ pub fn draw_size_hud_ex_d2d(
         + chevron_zone;
     let hud_w = (pad_x * 2.0 + content_w).max(128.0 * scale);
 
-    // 采集全部实体障碍物（8 向手柄、标注框、主/副/侧工具栏、弹窗、Loupe HUD、ShortcutHint、光标）
-    let mut obstacles = Vec::with_capacity(20);
+    // 采集全部实体障碍物（8 向手柄、标注框、主/副/侧工具栏、全部活跃弹层、当帧 Loupe / 动态圆镜、ShortcutHint、光标）
+    let mut obstacles = Vec::with_capacity(28);
     if input.primary_toolbar_rect.is_valid() {
         obstacles.push(HudObstacle::new(
             input.primary_toolbar_rect,
@@ -305,11 +444,42 @@ pub fn draw_size_hud_ex_d2d(
             HudObstacleType::PrimaryToolbar,
         ));
     }
-    if extra.loupe_hud_rect.is_valid() {
-        obstacles.push(HudObstacle::new(
-            extra.loupe_hud_rect,
-            HudObstacleType::CustomRect,
-        ));
+    for &pr in full.active_popup_rects {
+        if pr.is_valid() {
+            obstacles.push(HudObstacle::new(pr, HudObstacleType::PrimaryToolbar));
+        }
+    }
+    // 预选/拖拽态：优先用调用方预计算的当帧 Loupe，否则自动现场计算当帧 Loupe（杜绝滞后 1 帧撞车！）
+    if !has_locked_sel || input.dragging_sel {
+        let loupe_rc = if extra.loupe_hud_rect.is_valid() {
+            extra.loupe_hud_rect
+        } else {
+            compute_loupe_rect(input.cursor_pos, input.cursor_monitor)
+        };
+        if loupe_rc.is_valid() {
+            obstacles.push(
+                HudObstacle::new(loupe_rc, HudObstacleType::Cursor).with_weight(4.0),
+            );
+        }
+    } else {
+        if extra.loupe_hud_rect.is_valid() {
+            obstacles.push(
+                HudObstacle::new(extra.loupe_hud_rect, HudObstacleType::Cursor).with_weight(4.0),
+            );
+        }
+        // 锁定态 + 激活放大镜工具：加入动态圆镜障碍物（权重 3.5，1:1 对齐 CaptureRendererSizeHud.cpp:286-295）
+        if full.active_tool == Some(MarkupTool::Magnifier) && !full.is_marking_or_manipulating {
+            let mag_r = ((full.dynamic_magnifier_radius.max(28) as f32) + 12.0) * scale;
+            let cxf = input.cursor_pos.0 as f32;
+            let cyf = input.cursor_pos.1 as f32;
+            obstacles.push(
+                HudObstacle::new(
+                    RectF::new(cxf - mag_r, cyf - mag_r, cxf + mag_r, cyf + mag_r),
+                    HudObstacleType::Cursor,
+                )
+                .with_weight(3.5),
+            );
+        }
     }
     if extra.shortcut_hint_rect.is_valid() {
         obstacles.push(HudObstacle::new(
@@ -318,8 +488,8 @@ pub fn draw_size_hud_ex_d2d(
         ));
     }
     // 8 向锚点避让热区（防止尺寸胶囊压住左上角/顶部中点手柄）
+    let srf = rect_screen.to_rect_f();
     if has_locked_sel {
-        let srf = rect_screen.to_rect_f();
         let mx = (srf.left + srf.right) * 0.5;
         let my = (srf.top + srf.bottom) * 0.5;
         let hp = 8.0 * scale;
@@ -342,29 +512,46 @@ pub fn draw_size_hud_ex_d2d(
         for elem in input.elements.iter().rev().take(8) {
             let b = t3k_capture_markup::element_selection_box(elem);
             if b.width() > 2 && b.height() > 2 {
-                obstacles.push(HudObstacle::new(
-                    b.to_rect_f(),
-                    HudObstacleType::ActiveAnnotation,
-                ));
+                obstacles.push(
+                    HudObstacle::new(b.to_rect_f(), HudObstacleType::ActiveAnnotation)
+                        .with_weight(2.2),
+                );
             }
         }
     }
-    // 仅在无锁定选区/拖拽态考虑光标安全圈，锁定态依靠 HudAvoidanceEngine 原地防“猫捉老鼠”锁定
-    let cpad = 22.0 * scale;
+    // 1:1 对齐 CaptureRendererSizeHud.cpp:304-327 锁定态三条件光标避让策略
     let cx_f = input.cursor_pos.0 as f32;
     let cy_f = input.cursor_pos.1 as f32;
-    obstacles.push(HudObstacle::new(
-        RectF::new(cx_f - cpad, cy_f - cpad, cx_f + cpad, cy_f + cpad),
-        HudObstacleType::Cursor,
-    ));
+    if should_avoid_cursor_in_size_hud(
+        extra.is_size_menu_open,
+        extra.is_aspect_popup_open,
+        has_locked_sel,
+        full.is_interacting || input.dragging_sel,
+        srf,
+        input.cursor_pos,
+        scale,
+    ) {
+        let cpad = 28.0 * scale;
+        obstacles.push(
+            HudObstacle::new(
+                RectF::new(cx_f - cpad, cy_f - cpad, cx_f + cpad, cy_f + cpad),
+                HudObstacleType::Cursor,
+            )
+            .with_weight(3.0),
+        );
+    }
 
     let placement_cfg = HudPlacementConfig {
+        edge_gap: 16.0,
+        screen_margin: 8.0,
+        cursor_safe_radius: 28.0,
         stability_bonus: 45.0,
-        avoid_cursor: !has_locked_sel || input.dragging_sel,
-        ..HudPlacementConfig::default()
+        allow_inside_candidates: true,
+        avoid_cursor: true,
+        freeze_on_cursor_approach: true,
     };
     let placed = HudAvoidanceEngine::solve_placement(
-        rect_screen.to_rect_f(),
+        srf,
         hud_w,
         label_h,
         mon.bounds,
@@ -896,5 +1083,68 @@ fn draw_inline_dim_input_box(
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn size_hud_badges_follow_main_order_ratio_radius_shell() {
+        let badges = collect_size_hud_badges(
+            true,
+            false,
+            false,
+            AspectRatioPreset::Ratio16x9,
+            false,
+            12.0,
+            true,
+            "比例",
+            "外壳",
+        );
+        let labels: Vec<&str> = badges.iter().map(|b| b.label.as_str()).collect();
+        assert_eq!(labels, vec!["16:9", "R12px", "外壳"]);
+        assert!(badges[0].is_aspect);
+        assert!(!badges[1].is_aspect);
+        assert!(!badges[2].is_aspect);
+
+        // 自由比例已锁选区也必须排在最前
+        let free_badges = collect_size_hud_badges(
+            true,
+            false,
+            false,
+            AspectRatioPreset::Free,
+            false,
+            8.0,
+            true,
+            "比例",
+            "外壳",
+        );
+        let free_labels: Vec<&str> = free_badges.iter().map(|b| b.label.as_str()).collect();
+        assert_eq!(free_labels, vec!["比例", "R8px", "外壳"]);
+    }
+
+    #[test]
+    fn size_hud_dp_divides_by_physical_dpi_not_effective_ui_scale() {
+        // 4K@150% (phys_dpi = 1.5, effective_ui_scale = 1.68): 1500x900px 必须精准显示 1000x600dp
+        assert_eq!(compute_size_hud_display_dims(1500, 900, true, 1.5), (1000, 600));
+        assert_eq!(compute_size_hud_display_dims(1500, 900, false, 1.5), (1500, 900));
+    }
+
+    #[test]
+    fn size_hud_locked_cursor_avoidance_checks_all_three_conditions() {
+        let sel = RectF::new(200.0, 200.0, 800.0, 600.0);
+        // 1. 展开尺寸菜单或比例菜单 -> 绝不躲避光标
+        assert!(!should_avoid_cursor_in_size_hud(true, false, true, true, sel, (300, 300), 1.0));
+        assert!(!should_avoid_cursor_in_size_hud(false, true, true, true, sel, (300, 300), 1.0));
+        // 2. 锁选区后光标远在选区外且非交互 -> 不躲避
+        assert!(!should_avoid_cursor_in_size_hud(false, false, true, false, sel, (50, 50), 1.0));
+        // 3. 条件 A：交互中 -> 躲避
+        assert!(should_avoid_cursor_in_size_hud(false, false, true, true, sel, (50, 50), 1.0));
+        // 4. 条件 B：光标进入选区内部 -> 躲避
+        assert!(should_avoid_cursor_in_size_hud(false, false, true, false, sel, (400, 400), 1.0));
+        // 5. 条件 C：光标靠近任一 8 向手柄（26px 内） -> 躲避
+        assert!(should_avoid_cursor_in_size_hud(false, false, true, false, sel, (190, 195), 1.0));
     }
 }

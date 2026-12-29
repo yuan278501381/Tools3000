@@ -86,6 +86,7 @@ pub enum PopoverHitAction {
     CustomizerToggleTool(String),
     CustomizerInvokeMoreTool(String),
     CustomizerEnterFullMode,
+    CustomizerEditShortcuts,
     CustomizerReset,
     CustomizerClose,
     // 2. StylePopover (8 专属微面板)

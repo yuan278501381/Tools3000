@@ -8,6 +8,8 @@
 //! - 完整支持录屏选区下拉菜单、分体双舱麦克风与高级设置入口；
 //! - 二级属性条规格已拆分至 `secondary_bar.rs`，渲染已拆分至 `toolbar_render.rs`，严控单文件行数。
 
+use std::cell::RefCell;
+
 use serde_json::{Value, json};
 use t3k_capture_grab::{AspectRatioPreset, OverlayLifecycleState, OverlayModeKind};
 use t3k_capture_markup::{
@@ -20,6 +22,7 @@ use t3k_graphics::{
 
 use crate::capture::inplace_translate_flow::InPlaceTranslateMode;
 use crate::capture::live_window::secondary_bar::build_secondary_specs;
+use crate::capture::live_window::shortcut_hint::current_shortcut_hint_rect;
 use crate::capture::live_window::toolbar_render::button_has_dropdown_indicator;
 #[cfg(test)]
 use crate::capture::live_window::toolbar_render::compute_toolbar_icon_target_rect;
@@ -210,6 +213,8 @@ pub struct CaptureToolbarLayoutResult {
     pub side_bar_horizontal: bool,
     /// 本次求解产生的防抖主栏锚点 `(x, y, secondary_below)`，供调用方写回 `locked_toolbar_anchor`。
     pub resolved_anchor: Option<(f32, f32, bool)>,
+    /// 窄屏超宽时本地视口折叠进「更多工具」的次要按钮数量（不改写用户持久化配置）。
+    pub overflow_count: usize,
     pub ui_scale: f32,
 }
 
@@ -222,6 +227,99 @@ pub struct AltInlineDragState {
     pub start_pt: (i32, i32),
     pub cur_pt: (i32, i32),
     pub dragged_outside: bool,
+}
+
+impl AltInlineDragState {
+    /// 1:1 对齐 `main:CaptureToolbarCustomizer.cpp:909`：`6.0 * scale` 移动阈值，过滤轻点抖动。
+    #[inline]
+    pub fn moved_past_threshold(&self, scale: f32) -> bool {
+        if !self.active {
+            return false;
+        }
+        let s = scale.clamp(1.0, 5.0);
+        let dx = (self.cur_pt.0 - self.start_pt.0) as f32;
+        let dy = (self.cur_pt.1 - self.start_pt.1) as f32;
+        dx.hypot(dy) >= 6.0 * s
+    }
+
+    /// 1:1 仅以 Y 轴偏离 `+/- 32.0 * scale` 判定拖出隐藏，X 轴贴主栏首尾绝不误隐藏！
+    #[inline]
+    pub fn is_outside_hide_zone(&self, primary_rect: RectF, scale: f32) -> bool {
+        if !self.active || !primary_rect.is_valid() {
+            return false;
+        }
+        let s = scale.clamp(1.0, 5.0);
+        let y_pad = 32.0 * s;
+        let py = self.cur_pt.1 as f32;
+        py < primary_rect.top - y_pad || py > primary_rect.bottom + y_pad
+    }
+
+    /// 根据当前水平坐标计算目标插入顺序索引与视觉蓝线 X 坐标（仅针对可自定义主栏按钮）。
+    pub fn compute_drop_indicator_x(
+        &self,
+        primary_buttons: &[ToolbarButtonItem],
+    ) -> Option<(usize, f32)> {
+        if !self.active {
+            return None;
+        }
+        let px = self.cur_pt.0 as f32;
+        let custom_btns: Vec<&ToolbarButtonItem> = primary_buttons
+            .iter()
+            .filter(|b| DEFAULT_TOOLBAR_ORDER.contains(&b.custom_id))
+            .collect();
+        if custom_btns.is_empty() {
+            return None;
+        }
+        for (idx, b) in custom_btns.iter().enumerate() {
+            let mid = (b.rect.left + b.rect.right) * 0.5;
+            if px <= mid {
+                return Some((idx, b.rect.left - 1.5));
+            }
+        }
+        let last = custom_btns.last()?;
+        Some((custom_btns.len(), last.rect.right + 1.5))
+    }
+}
+
+/// 锚点锁点失效校验键（1:1 复刻 `main:CaptureToolbarLayout.cpp` 9 维失效检测）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ToolbarAnchorKey {
+    selection: RectI,
+    mode: u8,
+    viewport: [i32; 4],
+    scale_bucket: i32,
+    order_hash: u64,
+    show_hints: bool,
+}
+
+thread_local! {
+    static LAST_TOOLBAR_ANCHOR_KEY: RefCell<Option<ToolbarAnchorKey>> = const { RefCell::new(None) };
+}
+
+/// 清空线程局部锚点校验缓存（单测或新会话初始化时调用）。
+pub fn reset_toolbar_anchor_cache() {
+    LAST_TOOLBAR_ANCHOR_KEY.with(|c| *c.borrow_mut() = None);
+}
+
+fn compute_order_hash(order: &[String], hidden: &[String]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for s in order.iter().chain(hidden.iter()) {
+        for b in s.as_bytes() {
+            h ^= *b as u64;
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        h ^= 0xff;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
+/// 扩展避让上下文（供 1B 传入当帧 `size_hud_rect` 与显式 `shortcut_hint_rect`）。
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ToolbarAvoidanceExtras {
+    pub size_hud_rect: RectF,
+    pub shortcut_hint_rect: Option<RectF>,
+    pub show_shortcut_hints: bool,
 }
 
 /// 工具栏布局构建输入（字段签名与外部调用方 `visual_snapshot.rs` 100% 兼容）。
@@ -252,30 +350,46 @@ pub struct ToolbarLayoutInput<'a> {
     pub record_sys: bool,
 }
 
-/// 归一化工具顺序列表（补齐遗漏项并移除未知项）。
+/// 归一化工具顺序列表（1:1 对齐 `CaptureToolbarConfig.h:139`：历史 `"shape"` 原地展开为 `rect/ellipse/line`）。
 pub fn normalize_toolbar_order(raw: &[String]) -> Vec<String> {
     let mut out = Vec::with_capacity(DEFAULT_TOOLBAR_ORDER.len());
-    for item in raw {
-        let id = if item == "shape" { "rect" } else { item.as_str() };
+    let mut push_if_new = |id: &str| {
         if DEFAULT_TOOLBAR_ORDER.contains(&id) && !out.iter().any(|x| x == id) {
             out.push(id.to_string());
         }
+    };
+    for item in raw {
+        if item == "shape" {
+            push_if_new("rect");
+            push_if_new("ellipse");
+            push_if_new("line");
+            continue;
+        }
+        push_if_new(item.as_str());
     }
     for &def in DEFAULT_TOOLBAR_ORDER {
-        if !out.iter().any(|x| x == def) {
-            out.push(def.to_string());
-        }
+        push_if_new(def);
     }
     out
 }
 
-/// 归一化隐藏工具列表。
+/// 归一化隐藏工具列表（1:1 对齐 `CaptureToolbarConfig.h:168`：历史 `"shape"` 原地展开为 `rect/ellipse/line/spotlight`）。
 pub fn normalize_toolbar_hidden(raw: &[String]) -> Vec<String> {
     let mut out = Vec::new();
-    for item in raw {
-        if DEFAULT_TOOLBAR_ORDER.contains(&item.as_str()) && !out.iter().any(|x| x == item) {
-            out.push(item.clone());
+    let mut push_if_new = |id: &str| {
+        if DEFAULT_TOOLBAR_ORDER.contains(&id) && !out.iter().any(|x| x == id) {
+            out.push(id.to_string());
         }
+    };
+    for item in raw {
+        if item == "shape" {
+            push_if_new("rect");
+            push_if_new("ellipse");
+            push_if_new("line");
+            push_if_new("spotlight");
+            continue;
+        }
+        push_if_new(item.as_str());
     }
     out
 }
@@ -666,7 +780,7 @@ fn build_primary_specs(
         let mut studio = pri_btn(
             "rec_studio",
             ToolbarCommand::RecordToggleStudio,
-            Some(VectorIconId::ToolBeautyShell),
+            Some(VectorIconId::ActionStudioClapper),
             "",
             if is_gif {
                 i18n.tr("GIF 格式直接保存，不进入演播室", "GIF saves directly without Studio")
@@ -950,12 +1064,16 @@ fn build_primary_specs(
     specs
 }
 
-/// 1:1 构造选区外侧 4 颗自适应悬浮圆钮（对照 `main:CaptureToolbarLayout.cpp` L1665-1840）。
+/// 1:1 构造选区外侧 4 颗自适应悬浮圆钮（对照 `main:CaptureToolbarLayout.cpp` L1653-1850）：
+/// 始终注入双层恒定副栏包络 `reserved_sec_envelope` 防开关二级栏跳边，并避让 `size_hud_rect`。
+#[allow(clippy::too_many_arguments)]
 fn build_selection_side_buttons(
     input: &ToolbarLayoutInput<'_>,
     extra_ctx: &ToolbarExtraContext<'_>,
     primary_rect: RectF,
     secondary_rect: RectF,
+    reserved_sec_envelope: RectF,
+    size_hud_rect: RectF,
     target_mon: MonitorWorkArea,
     scale: f32,
 ) -> (RectF, Vec<ToolbarButtonItem>, bool) {
@@ -1032,61 +1150,107 @@ fn build_selection_side_buttons(
     let bar_short = btn_sz;
     let side_gap = 10.0 * scale;
     let edge_margin = 8.0 * scale;
+    let vp = target_mon.bounds;
 
-    let overlaps_bars = |rc: RectF| -> bool {
-        let inflate = |r: RectF| -> RectF {
-            RectF::new(
-                r.left - 4.0 * scale,
-                r.top - 4.0 * scale,
-                r.right + 4.0 * scale,
-                r.bottom + 4.0 * scale,
-            )
-        };
-        let hit = |a: RectF, b: RectF| -> bool {
-            b.is_valid() && a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
-        };
-        hit(inflate(rc), primary_rect) || hit(inflate(rc), secondary_rect)
+    let toolbar_obs = [primary_rect, reserved_sec_envelope, secondary_rect];
+    let overlap_padded = |a: RectF, b: RectF, p: f32| -> f32 {
+        if !b.is_valid() {
+            return 0.0;
+        }
+        let ox = a.right.min(b.right + p) - a.left.max(b.left - p);
+        let oy = a.bottom.min(b.bottom + p) - a.top.max(b.top - p);
+        if ox > 0.0 && oy > 0.0 { ox * oy } else { 0.0 }
     };
 
-    let fits_vp = |rc: RectF| -> bool {
-        rc.left >= target_mon.bounds.left + edge_margin
-            && rc.right <= target_mon.bounds.right - edge_margin
-            && rc.top >= target_mon.bounds.top + edge_margin
-            && rc.bottom <= target_mon.bounds.bottom - edge_margin
+    struct SideCand {
+        rect: RectF,
+        horizontal: bool,
+        inside: bool,
+        priority: i32,
+    }
+    let mut cands: Vec<SideCand> = Vec::with_capacity(14);
+    let mut push_cand = |x: f32, y: f32, w: f32, h: f32, horizontal: bool, inside: bool, prio: i32| {
+        if x >= vp.left + edge_margin - 0.5
+            && x + w <= vp.right - edge_margin + 0.5
+            && y >= vp.top + edge_margin - 0.5
+            && y + h <= vp.bottom - edge_margin + 0.5
+        {
+            cands.push(SideCand {
+                rect: RectF::from_xywh(x, y, w, h),
+                horizontal,
+                inside,
+                priority: prio,
+            });
+        }
     };
 
-    // 四级零重叠策略：1) 选区右侧竖排 -> 2) 选区左侧竖排 -> 3) 选区顶部/底部水平排 -> 4) 选区内右上竖排
-    let vy = ((sel_f.top + sel_f.bottom - bar_long) * 0.5).clamp(
-        target_mon.bounds.top + edge_margin,
-        (target_mon.bounds.bottom - edge_margin - bar_long).max(target_mon.bounds.top + edge_margin),
-    );
-    let cand_right = RectF::from_xywh(sel_f.right + side_gap, vy, bar_short, bar_long);
-    let cand_left = RectF::from_xywh(sel_f.left - side_gap - bar_short, vy, bar_short, bar_long);
-    let hx = (sel_f.right - bar_long).clamp(
-        target_mon.bounds.left + edge_margin,
-        (target_mon.bounds.right - edge_margin - bar_long).max(target_mon.bounds.left + edge_margin),
-    );
-    let cand_top_h = RectF::from_xywh(hx, sel_f.top - side_gap - bar_short, bar_long, bar_short);
-    let cand_inner = RectF::from_xywh(
-        (sel_f.right - bar_short - 8.0 * scale).max(target_mon.bounds.left + edge_margin),
-        (sel_f.top + 8.0 * scale).clamp(
-            target_mon.bounds.top + edge_margin,
-            (target_mon.bounds.bottom - edge_margin - bar_long)
-                .max(target_mon.bounds.top + edge_margin),
-        ),
-        bar_short,
-        bar_long,
-    );
+    let max_vy = (vp.bottom - edge_margin - bar_long).max(vp.top + edge_margin);
+    let default_vy = sel_f.top.clamp(vp.top + edge_margin, max_vy);
+    let mid_vy = ((sel_f.top + sel_f.bottom - bar_long) * 0.5).clamp(vp.top + edge_margin, max_vy);
 
-    let (bar_rc, horizontal) = if fits_vp(cand_right) && !overlaps_bars(cand_right) {
-        (cand_right, false)
-    } else if fits_vp(cand_left) && !overlaps_bars(cand_left) {
-        (cand_left, false)
-    } else if fits_vp(cand_top_h) && !overlaps_bars(cand_top_h) {
-        (cand_top_h, true)
-    } else {
-        (cand_inner, false)
+    // 级别 1 & 2：选区右侧外沿 / 左侧外沿（顶对齐 + 居中 + 上提避让下方双层工具栏）
+    for &(col_x, base_prio) in &[(sel_f.right + side_gap, 10), (sel_f.left - side_gap - bar_short, 20)] {
+        push_cand(col_x, default_vy, bar_short, bar_long, false, false, base_prio);
+        push_cand(col_x, mid_vy, bar_short, bar_long, false, false, base_prio + 1);
+        let mut min_tb_top = f32::MAX;
+        for tb in toolbar_obs {
+            if tb.is_valid() && col_x < tb.right + 4.0 * scale && col_x + bar_short > tb.left - 4.0 * scale {
+                min_tb_top = min_tb_top.min(tb.top);
+            }
+        }
+        if min_tb_top < f32::MAX {
+            let lifted_y = (min_tb_top - bar_long - 8.0 * scale).clamp(vp.top + edge_margin, max_vy);
+            push_cand(col_x, lifted_y, bar_short, bar_long, false, false, base_prio + 2);
+        }
+    }
+
+    // 级别 3：水平单排微胶囊（贴选区顶/底外沿，并智能绕开 SizeHUD 左右）
+    let max_hx = (vp.right - edge_margin - bar_long).max(vp.left + edge_margin);
+    let right_hx = (sel_f.right - bar_long).clamp(vp.left + edge_margin, max_hx);
+    let left_hx = sel_f.left.clamp(vp.left + edge_margin, max_hx);
+    let top_hy = sel_f.top - side_gap - bar_short;
+    let bot_hy = sel_f.bottom + side_gap;
+    push_cand(right_hx, top_hy, bar_long, bar_short, true, false, 30);
+    if size_hud_rect.is_valid() {
+        push_cand(size_hud_rect.right + 8.0 * scale, top_hy, bar_long, bar_short, true, false, 31);
+        push_cand(size_hud_rect.left - 8.0 * scale - bar_long, top_hy, bar_long, bar_short, true, false, 32);
+    }
+    push_cand(left_hx, top_hy, bar_long, bar_short, true, false, 33);
+    push_cand(right_hx, bot_hy, bar_long, bar_short, true, false, 34);
+
+    // 级别 4：全屏/触边选区 -> 选区内右上/左上竖排或水平兜底
+    let in_rx = (sel_f.right - bar_short - 8.0 * scale).clamp(vp.left + edge_margin, (vp.right - edge_margin - bar_short).max(vp.left + edge_margin));
+    let in_lx = (sel_f.left + 8.0 * scale).clamp(vp.left + edge_margin, (vp.right - edge_margin - bar_short).max(vp.left + edge_margin));
+    let in_y = (sel_f.top + 8.0 * scale).clamp(vp.top + edge_margin, max_vy);
+    push_cand(in_rx, in_y, bar_short, bar_long, false, true, 40);
+    push_cand(in_lx, in_y, bar_short, bar_long, false, true, 45);
+
+    let fallback = SideCand {
+        rect: RectF::from_xywh(in_rx, in_y, bar_short, bar_long),
+        horizontal: false,
+        inside: true,
+        priority: 99,
     };
+
+    let best = cands
+        .iter()
+        .min_by(|a, b| {
+            let cost = |c: &SideCand| -> f64 {
+                let tb_ov: f32 = toolbar_obs
+                    .iter()
+                    .map(|&tb| overlap_padded(c.rect, tb, 3.0 * scale))
+                    .sum();
+                let hud_ov = overlap_padded(c.rect, size_hud_rect, 4.0 * scale);
+                (tb_ov as f64) * 10000.0
+                    + (hud_ov as f64) * 2000.0
+                    + if c.inside { 50000.0 } else { 0.0 }
+                    + (c.priority as f64) * 10.0
+            };
+            cost(a).total_cmp(&cost(b))
+        })
+        .unwrap_or(&fallback);
+
+    let (bar_rc, horizontal) = (best.rect, best.horizontal);
 
     for (i, b) in btns.iter_mut().enumerate() {
         let off = (i as f32) * (btn_sz + gap);
@@ -1147,12 +1311,38 @@ pub fn solve_toolbar_layout_with_record_extras(
     )
 }
 
-/// 完整 1:1 工具栏布局求解器（恒定双层预留防抖锁定 + 左对齐 + 侧边 4 颗圆钮）。
+/// 完整 1:1 工具栏布局求解器（兼容旧签名，自动联动 `current_shortcut_hint_rect()` 避让与锁点失效校验）。
 pub fn solve_toolbar_layout_full(
     input: &ToolbarLayoutInput<'_>,
     record_extras: RecordToolbarExtras,
     translate_mode: Option<InPlaceTranslateMode>,
     extra_ctx: &ToolbarExtraContext<'_>,
+) -> CaptureToolbarLayoutResult {
+    let hint_rc = current_shortcut_hint_rect();
+    solve_toolbar_layout_with_avoidance(
+        input,
+        record_extras,
+        translate_mode,
+        extra_ctx,
+        ToolbarAvoidanceExtras {
+            size_hud_rect: RectF::default(),
+            shortcut_hint_rect: hint_rc.is_valid().then_some(hint_rc),
+            show_shortcut_hints: hint_rc.is_valid(),
+        },
+    )
+}
+
+/// 完整版 1:1 避让工具栏求解器（供 1B 传入 `size_hud_rect` 与显式 `shortcut_hint_rect`）：
+/// - 自动锚点失效校验 `(selection, mode, viewport, scale, order_ver, show_hints)`；
+/// - 两级窄屏超宽溢出折叠 + `pri_shrink`/`sec_shrink` 等比收缩（绝不压扁末尾自定义/取消/确认按钮）；
+/// - Tier 1/2/3/4 优先级 1:1 对齐 `main` + 恒定双层包络左下角快捷键提示条避让；
+/// - 侧边 4 钮双层恒定副栏包络 + SizeHUD 避让。
+pub fn solve_toolbar_layout_with_avoidance(
+    input: &ToolbarLayoutInput<'_>,
+    record_extras: RecordToolbarExtras,
+    translate_mode: Option<InPlaceTranslateMode>,
+    extra_ctx: &ToolbarExtraContext<'_>,
+    avoid: ToolbarAvoidanceExtras,
 ) -> CaptureToolbarLayoutResult {
     let default_beauty = BeautyShellOptions {
         enabled: input.beauty_enabled,
@@ -1169,7 +1359,7 @@ pub fn solve_toolbar_layout_full(
     let sel_f = input.selection.to_rect_f();
     let target_mon = HudAvoidanceEngine::select_monitor_for_anchor(sel_f, input.monitors)
         .unwrap_or_else(|| MonitorWorkArea::new(RectF::new(0.0, 0.0, 1920.0, 1040.0), 1.0));
-    let scale = target_mon.dpi_scale.clamp(0.85, 6.0);
+    let scale = target_mon.dpi_scale.clamp(1.0, 6.0);
     let is_rtl = OverlayI18n::global().is_rtl();
 
     let pad_x = 8.5 * scale;
@@ -1180,12 +1370,13 @@ pub fn solve_toolbar_layout_full(
     let primary_h = 42.0 * scale;
     let secondary_h = 36.0 * scale;
     let bar_gap = 6.0 * scale;
-    let sel_gap = 10.0 * scale;
+    let sel_gap = 8.0 * scale;
+    let inside_margin = 12.0 * scale;
     let margin = 8.0 * scale;
     let reserved_two_tier_h = primary_h + bar_gap + secondary_h;
 
-    let calc_row_width = |items: &[ToolbarButtonItem], with_grip: bool| -> f32 {
-        let mut w = pad_x * 2.0 + if with_grip { grip_w + 4.0 * scale } else { 0.0 };
+    let calc_content_width = |items: &[ToolbarButtonItem]| -> f32 {
+        let mut w = 0.0;
         for (idx, it) in items.iter().enumerate() {
             if idx > 0 {
                 w += if it.separator_before { sep_gap } else { btn_gap };
@@ -1195,12 +1386,74 @@ pub fn solve_toolbar_layout_full(
         w
     };
 
-    let primary_w = calc_row_width(&primary, true);
-    let max_mon_w = (target_mon.bounds.width() - margin * 2.0).max(240.0);
-    let clamped_primary_w = primary_w.min(max_mon_w);
+    let grip_total = grip_w + 4.0 * scale;
+    let max_mon_w = (target_mon.bounds.width() - margin * 2.0).max(200.0);
+    let max_avail_pri_content = (max_mon_w - pad_x * 2.0 - grip_total).max(60.0);
 
-    // 1:1 对照 main:CaptureToolbarLayout.cpp:1460-1549：
-    // 恒定按双层高度预留一次锁定主栏位置（左对齐 selection.left），开关二级栏时主栏 0px 位移！
+    // 1:1 窄屏溢出两级自愈：先折叠次要按钮（保底保留 copy/save 及末尾 customizer/cancel/confirm），再按 pri_shrink 等比收缩
+    let mut overflow_count = 0usize;
+    if input.mode == OverlayModeKind::Screenshot {
+        while calc_content_width(&primary) > max_avail_pri_content && primary.len() > 3 {
+            let mut fold_idx = primary.len() - 4;
+            while fold_idx > 0
+                && matches!(primary[fold_idx].custom_id, "copy" | "save")
+            {
+                fold_idx -= 1;
+            }
+            primary.remove(fold_idx);
+            overflow_count += 1;
+        }
+    }
+    let raw_pri_content = calc_content_width(&primary);
+    let pri_shrink = if raw_pri_content > max_avail_pri_content && raw_pri_content > 0.0 {
+        max_avail_pri_content / raw_pri_content
+    } else {
+        1.0
+    };
+    let clamped_primary_w = (pad_x * 2.0 + grip_total + raw_pri_content * pri_shrink).min(max_mon_w);
+
+    // 锚点失效校验（selection / mode / viewport / scale / order / hints 任一改变即自动失效重算）
+    let anchor_key = ToolbarAnchorKey {
+        selection: input.selection,
+        mode: match input.mode {
+            OverlayModeKind::RecordRegion => 1,
+            _ => 0,
+        },
+        viewport: [
+            target_mon.bounds.left.round() as i32,
+            target_mon.bounds.top.round() as i32,
+            target_mon.bounds.right.round() as i32,
+            target_mon.bounds.bottom.round() as i32,
+        ],
+        scale_bucket: (scale * 100.0).round() as i32,
+        order_hash: compute_order_hash(input.toolbar_order, input.toolbar_hidden),
+        show_hints: avoid.show_shortcut_hints,
+    };
+    let locked_key_valid = LAST_TOOLBAR_ANCHOR_KEY.with(|c| *c.borrow() == Some(anchor_key));
+    let effective_locked = if locked_key_valid {
+        extra_ctx.locked_anchor
+    } else {
+        None
+    };
+
+    // 解析同物理显示器左下角快捷键提示条安全区（1:1 对齐 CaptureToolbarLayout.cpp:1388-1440）
+    let bottom_left_hint_zone = avoid
+        .shortcut_hint_rect
+        .filter(|h| h.is_valid() && avoid.show_shortcut_hints)
+        .and_then(|h| {
+            let overlap = h.intersection_area(target_mon.bounds);
+            let h_area = (h.width() * h.height()).max(1.0);
+            let in_same_mon = overlap / h_area > 0.5;
+            let mon_mid_x = (target_mon.bounds.left + target_mon.bounds.right) * 0.5;
+            let mon_mid_y = (target_mon.bounds.top + target_mon.bounds.bottom) * 0.5;
+            let in_bottom_left = h.left < mon_mid_x && h.bottom > mon_mid_y;
+            if in_same_mon && in_bottom_left {
+                Some((h.right + 10.0 * scale, h.top - 8.0 * scale))
+            } else {
+                None
+            }
+        });
+
     let (primary_rect, secondary_below, resolved_anchor) = if input.has_custom_origin {
         let raw = RectF::from_xywh(
             input.custom_origin.x,
@@ -1212,42 +1465,66 @@ pub fn solve_toolbar_layout_full(
         let below_fits =
             clamped.bottom + bar_gap + secondary_h <= target_mon.bounds.bottom - margin;
         (clamped, below_fits, None)
-    } else if let Some((lx, ly, locked_below)) = extra_ctx.locked_anchor {
+    } else if let Some((lx, ly, locked_below)) = effective_locked {
         let raw = RectF::from_xywh(lx, ly, clamped_primary_w, primary_h);
         let clamped = HudAvoidanceEngine::clamp_to_bounds(raw, target_mon.bounds, margin);
         (clamped, locked_below, Some((clamped.left, clamped.top, locked_below)))
     } else {
         let min_x = target_mon.bounds.left + margin;
         let max_x = (target_mon.bounds.right - margin - clamped_primary_w).max(min_x);
-        let anchor_x = if is_rtl {
+        let mut anchor_x = if is_rtl {
             (sel_f.right - clamped_primary_w).clamp(min_x, max_x)
         } else {
             sel_f.left.clamp(min_x, max_x)
         };
-        let space_below = target_mon.bounds.bottom - margin - (sel_f.bottom + sel_gap);
-        let space_above = (sel_f.top - sel_gap) - (target_mon.bounds.top + margin);
+        let min_y = target_mon.bounds.top + margin;
+        let max_vp_y = (target_mon.bounds.bottom - margin).max(min_y);
+        let max_pri_y = (max_vp_y - primary_h).max(min_y);
+        let space_below = max_vp_y - (sel_f.bottom + sel_gap);
+        let space_above = (sel_f.top - sel_gap) - min_y;
+        let sel_h = sel_f.height();
 
-        let (anchor_y, sec_below) = if space_below >= reserved_two_tier_h {
-            // 优先选区底外，副栏向下生长
+        // 1:1 严格对齐 main:CaptureToolbarLayout.cpp Tier 1 / 2 / 3 / 4
+        let (raw_y, sec_below) = if space_below >= reserved_two_tier_h {
+            // Tier 1: 选区底外，副栏向下生长
             (sel_f.bottom + sel_gap, true)
         } else if space_above >= reserved_two_tier_h {
-            // 其次选区顶外，副栏向上生长
+            // Tier 2: 选区顶外，副栏向上生长
             (sel_f.top - sel_gap - primary_h, false)
-        } else if space_below >= primary_h {
-            // 底外仅够主栏 -> 副栏向上生长或向下贴边
-            (sel_f.bottom + sel_gap, false)
-        } else if space_above >= primary_h {
-            (sel_f.top - sel_gap - primary_h, false)
+        } else if sel_h >= reserved_two_tier_h + 2.0 * inside_margin {
+            // Tier 3: 大选区/全屏 -> 固定选区底内，副栏向上生长
+            (sel_f.bottom - primary_h - inside_margin, false)
         } else {
-            // 选区内底部安全兜底（副栏向上生长）
-            let inner_y = (sel_f.bottom - primary_h - 10.0 * scale).clamp(
-                target_mon.bounds.top + margin,
-                (target_mon.bounds.bottom - margin - primary_h)
-                    .max(target_mon.bounds.top + margin),
-            );
-            (inner_y, false)
+            // Tier 4: 极小/极窄贴边选区 -> 固定在空间较大一侧外沿
+            if space_above > space_below {
+                let py = (sel_f.top - primary_h - sel_gap).clamp(min_y, max_pri_y);
+                let can_up = py - bar_gap - secondary_h >= min_y;
+                (py, !can_up)
+            } else {
+                let py = (sel_f.bottom + sel_gap).clamp(min_y, max_pri_y);
+                let grow_up = py + primary_h + bar_gap + secondary_h > max_vp_y
+                    && py - bar_gap - secondary_h >= min_y;
+                (py, !grow_up)
+            }
         };
+        let anchor_y = raw_y.clamp(min_y, max_pri_y);
+
+        // 恒定双层包络左下角快捷键条避让
+        if let Some((hint_safe_right, hint_safe_top)) = bottom_left_hint_zone {
+            let env_bottom = if sec_below {
+                anchor_y + reserved_two_tier_h
+            } else {
+                anchor_y + primary_h
+            };
+            if env_bottom > hint_safe_top && anchor_x < hint_safe_right && max_x > anchor_x {
+                let preferred_right = sel_f.right - clamped_primary_w;
+                let target_x = preferred_right.max(hint_safe_right.min(max_x));
+                anchor_x = target_x.clamp(min_x, max_x);
+            }
+        }
+
         let rc = RectF::from_xywh(anchor_x, anchor_y, clamped_primary_w, primary_h);
+        LAST_TOOLBAR_ANCHOR_KEY.with(|c| *c.borrow_mut() = Some(anchor_key));
         (rc, sec_below, Some((rc.left, rc.top, sec_below)))
     };
 
@@ -1267,14 +1544,16 @@ pub fn solve_toolbar_layout_full(
         )
     };
 
-    let layout_row = |items: &mut [ToolbarButtonItem], row_rect: RectF, with_grip: bool| {
+    let layout_row = |items: &mut [ToolbarButtonItem], row_rect: RectF, with_grip: bool, shrink: f32| {
+        let eff_btn_gap = btn_gap * shrink;
+        let eff_sep_gap = sep_gap * shrink;
         if is_rtl {
-            let mut x = row_rect.right - pad_x - if with_grip { grip_w + 4.0 * scale } else { 0.0 };
+            let mut x = row_rect.right - pad_x - if with_grip { grip_total } else { 0.0 };
             for (idx, it) in items.iter_mut().enumerate() {
                 if idx > 0 {
-                    x -= if it.separator_before { sep_gap } else { btn_gap };
+                    x -= if it.separator_before { eff_sep_gap } else { eff_btn_gap };
                 }
-                let bw = measure_button_width(it, scale);
+                let bw = measure_button_width(it, scale) * shrink;
                 it.rect = RectF::new(
                     (x - bw).max(row_rect.left + pad_x),
                     row_rect.top + pad_y,
@@ -1284,12 +1563,12 @@ pub fn solve_toolbar_layout_full(
                 x -= bw;
             }
         } else {
-            let mut x = row_rect.left + pad_x + if with_grip { grip_w + 4.0 * scale } else { 0.0 };
+            let mut x = row_rect.left + pad_x + if with_grip { grip_total } else { 0.0 };
             for (idx, it) in items.iter_mut().enumerate() {
                 if idx > 0 {
-                    x += if it.separator_before { sep_gap } else { btn_gap };
+                    x += if it.separator_before { eff_sep_gap } else { eff_btn_gap };
                 }
-                let bw = measure_button_width(it, scale);
+                let bw = measure_button_width(it, scale) * shrink;
                 it.rect = RectF::new(
                     x,
                     row_rect.top + pad_y,
@@ -1301,12 +1580,36 @@ pub fn solve_toolbar_layout_full(
         }
     };
 
-    layout_row(&mut primary, primary_rect, true);
+    layout_row(&mut primary, primary_rect, true, pri_shrink);
+
+    // 恒定副栏包络（无论副栏当前是否展开，侧边 4 钮都避让该区域，彻底杜绝开关副栏跳边！）
+    let reserved_sec_top = if secondary_below {
+        primary_rect.bottom + bar_gap
+    } else {
+        primary_rect.top - bar_gap - secondary_h
+    };
+    let clamped_res_sec_top = reserved_sec_top.clamp(
+        target_mon.bounds.top + margin,
+        (target_mon.bounds.bottom - margin - secondary_h).max(target_mon.bounds.top + margin),
+    );
+    let reserved_sec_envelope = RectF::from_xywh(
+        primary_rect.left,
+        clamped_res_sec_top,
+        primary_rect.width(),
+        secondary_h,
+    );
 
     let secondary_rect = if secondary.is_empty() {
         RectF::default()
     } else {
-        let sec_w = calc_row_width(&secondary, false).min(max_mon_w);
+        let max_avail_sec_content = (max_mon_w - pad_x * 2.0).max(60.0);
+        let raw_sec_content = calc_content_width(&secondary);
+        let sec_shrink = if raw_sec_content > max_avail_sec_content && raw_sec_content > 0.0 {
+            max_avail_sec_content / raw_sec_content
+        } else {
+            1.0
+        };
+        let sec_w = (pad_x * 2.0 + raw_sec_content * sec_shrink).min(max_mon_w);
         let below_y = primary_rect.bottom + bar_gap;
         let above_y = primary_rect.top - bar_gap - secondary_h;
         let sy = if secondary_below {
@@ -1327,7 +1630,7 @@ pub fn solve_toolbar_layout_full(
         };
         let raw_sec = RectF::from_xywh(sx, sy, sec_w, secondary_h);
         let clamped_sec = HudAvoidanceEngine::clamp_to_bounds(raw_sec, target_mon.bounds, margin);
-        layout_row(&mut secondary, clamped_sec, false);
+        layout_row(&mut secondary, clamped_sec, false, sec_shrink);
         clamped_sec
     };
 
@@ -1336,6 +1639,8 @@ pub fn solve_toolbar_layout_full(
         extra_ctx,
         primary_rect,
         secondary_rect,
+        reserved_sec_envelope,
+        avoid.size_hud_rect,
         target_mon,
         scale,
     );
@@ -1350,6 +1655,7 @@ pub fn solve_toolbar_layout_full(
         side_buttons,
         side_bar_horizontal,
         resolved_anchor,
+        overflow_count,
         ui_scale: scale,
     }
 }
@@ -1804,5 +2110,81 @@ mod tests {
             Some(vp),
         );
         assert!(tip_edge.right <= edge_side_btn.left - 7.5);
+    }
+
+    #[test]
+    fn narrow_screen_folds_overflow_and_preserves_tail_delivery_and_anchor_invalidates_on_move() {
+        reset_toolbar_anchor_cache();
+        let prefs = MarkupPreferences::default();
+        let narrow_mon = [MonitorWorkArea::new(RectF::new(0.0, 0.0, 720.0, 600.0), 1.0)];
+        let make_input = |selection| ToolbarLayoutInput {
+            selection,
+            mode: OverlayModeKind::Screenshot,
+            lifecycle: OverlayLifecycleState::Selected,
+            active_tool: None,
+            prefs: &prefs,
+            can_undo: false,
+            can_redo: false,
+            has_annotations: false,
+            beauty_enabled: false,
+            watermark_enabled: false,
+            aspect_ratio: AspectRatioPreset::Free,
+            toolbar_order: &[],
+            toolbar_hidden: &[],
+            has_custom_origin: false,
+            custom_origin: PointF::default(),
+            monitors: &narrow_mon,
+            is_customizer_open: false,
+            record_format_idx: 0,
+            record_fps: 30,
+            record_bitrate_mbps: 8,
+            record_studio_mode: false,
+            record_mic: true,
+            record_sys: true,
+        };
+        // 1. 窄屏 720px + 全功能预设 -> 溢出折叠且末尾 customizer/cancel/confirm 保持充足可点击宽度
+        let res = solve_toolbar_layout_full(
+            &make_input(RectI::new(40, 40, 500, 360)),
+            RecordToolbarExtras::default(),
+            None,
+            &ToolbarExtraContext::default(),
+        );
+        assert!(res.overflow_count > 0, "narrow 720px screen must fold excess secondary items");
+        assert!(res.primary_rect.right <= 720.0 - 7.9);
+        let confirm = res.primary_buttons.last().expect("confirm button");
+        assert_eq!(confirm.custom_id, "confirm");
+        assert!(confirm.rect.width() >= 24.0, "confirm button must never be crushed to 0px");
+
+        // 2. WASD 移动选区后即使旧 locked_anchor 未手动清空，也能通过锚点校验键自动跟随新选区
+        let moved = solve_toolbar_layout_full(
+            &make_input(RectI::new(140, 120, 600, 440)),
+            RecordToolbarExtras::default(),
+            None,
+            &ToolbarExtraContext {
+                locked_anchor: res.resolved_anchor,
+                ..Default::default()
+            },
+        );
+        assert!((moved.primary_rect.top - res.primary_rect.top).abs() > 20.0);
+
+        // 3. 历史 "shape" 配置展开 & Alt 直拖 6px 阈值 + 仅 Y 轴隐藏判据
+        let exp_ord = normalize_toolbar_order(&["shape".to_string()]);
+        assert_eq!(&exp_ord[0..3], &["rect", "ellipse", "line"]);
+        let exp_hid = normalize_toolbar_hidden(&["shape".to_string()]);
+        assert_eq!(exp_hid, vec!["rect", "ellipse", "line", "spotlight"]);
+
+        let mut alt = AltInlineDragState {
+            active: true,
+            tool_id: "rect".to_string(),
+            start_pt: (200, 500),
+            cur_pt: (203, 502),
+            dragged_outside: false,
+        };
+        assert!(!alt.moved_past_threshold(1.0));
+        alt.cur_pt = (20, 500); // X 轴贴最左端但 Y 仍在主栏内 -> 绝不误判隐藏
+        assert!(alt.moved_past_threshold(1.0));
+        assert!(!alt.is_outside_hide_zone(RectF::from_xywh(100.0, 480.0, 500.0, 42.0), 1.0));
+        alt.cur_pt = (200, 440); // Y 轴偏离超 32px -> 触发隐藏
+        assert!(alt.is_outside_hide_zone(RectF::from_xywh(100.0, 480.0, 500.0, 42.0), 1.0));
     }
 }

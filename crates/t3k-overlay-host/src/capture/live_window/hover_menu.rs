@@ -65,12 +65,12 @@ impl HoverMenuState {
         *self = Self::default();
     }
 
-    /// 标记当前弹层已由主动点击打开（赋予 450ms 防闪关保护）。
+    /// 标记当前弹层已由主动点击打开（锁定态：移出不自动关闭，直到用户点击外部或滑到另一触发钮）。
     pub fn mark_opened_by_click(
         &mut self,
         target: HoverMenuTarget,
         anchor_rect: RectF,
-        now_ms: u64,
+        _now_ms: u64,
     ) {
         self.active = true;
         self.opened_by_hover = false;
@@ -79,11 +79,22 @@ impl HoverMenuState {
         self.pending_open = false;
         self.pending_target = None;
         self.pending_close = false;
-        self.click_protect_until_ms = now_ms.saturating_add(CLICK_PROTECT_MS);
+        self.click_protect_until_ms = 0;
     }
 
-    /// 标记当前弹层已由悬停打开。
+    /// 标记当前弹层已由悬停打开（自动赋予 450ms 反手点击保护期：450ms 内点击原锚点转为锁定而非闪关）。
     pub fn mark_opened_by_hover(&mut self, target: HoverMenuTarget, anchor_rect: RectF) {
+        let now = crate::native_win::now_epoch_ms();
+        self.mark_opened_by_hover_at(target, anchor_rect, now);
+    }
+
+    /// 带显式时间戳的悬停展开标记（便于精确单测与调用方透传时间戳）。
+    pub fn mark_opened_by_hover_at(
+        &mut self,
+        target: HoverMenuTarget,
+        anchor_rect: RectF,
+        now_ms: u64,
+    ) {
         self.active = true;
         self.opened_by_hover = true;
         self.target = Some(target);
@@ -91,7 +102,20 @@ impl HoverMenuState {
         self.pending_open = false;
         self.pending_target = None;
         self.pending_close = false;
-        self.click_protect_until_ms = 0;
+        self.click_protect_until_ms = now_ms.saturating_add(CLICK_PROTECT_MS);
+    }
+
+    /// 1:1 复刻 `main:CaptureHoverMenuPolicy::kClickGuardMs`：
+    /// 悬停刚打开 450ms 内点击原触发按钮时，返回 `true` 并将其升级为点击锁定态（绝不反手闪关）。
+    pub fn try_lock_on_same_trigger_click(&mut self, now_ms: u64) -> bool {
+        if self.active && self.opened_by_hover && now_ms <= self.click_protect_until_ms {
+            self.opened_by_hover = false;
+            self.pending_close = false;
+            self.click_protect_until_ms = 0;
+            true
+        } else {
+            false
+        }
     }
 
     /// 根据当前鼠标移动位置、命中的悬停目标按钮与当前展开的弹窗矩形计算下一步动作。
@@ -128,7 +152,7 @@ impl HoverMenuState {
             }
             if self.active && is_popup_actually_open {
                 // 已有其他悬停/次级菜单打开 -> 0ms 瞬切，行云流水
-                self.mark_opened_by_hover(hit_target, hit_anchor);
+                self.mark_opened_by_hover_at(hit_target, hit_anchor, now_ms);
                 return HoverMenuDecision::OpenNow {
                     target: hit_target,
                     anchor_rect: hit_anchor,
@@ -139,7 +163,7 @@ impl HoverMenuState {
             if self.pending_open && self.pending_target == Some(hit_target) {
                 self.pending_anchor_rect = hit_anchor;
                 if now_ms >= self.pending_open_at_ms {
-                    self.mark_opened_by_hover(hit_target, hit_anchor);
+                    self.mark_opened_by_hover_at(hit_target, hit_anchor, now_ms);
                     return HoverMenuDecision::OpenNow {
                         target: hit_target,
                         anchor_rect: hit_anchor,
@@ -186,9 +210,6 @@ impl HoverMenuState {
                     HoverMenuDecision::NoChange
                 };
             }
-            if now_ms < self.click_protect_until_ms {
-                return HoverMenuDecision::NoChange;
-            }
             if !self.pending_close {
                 self.pending_close = true;
                 self.pending_close_at_ms = now_ms.saturating_add(HOVER_CLOSE_DELAY_MS);
@@ -230,7 +251,7 @@ impl HoverMenuState {
             let expanded = expand_rect(self.pending_anchor_rect, pad);
             if expanded.contains_point(cursor) {
                 let anchor = self.pending_anchor_rect;
-                self.mark_opened_by_hover(target, anchor);
+                self.mark_opened_by_hover_at(target, anchor, now_ms);
                 return HoverMenuDecision::OpenNow {
                     target,
                     anchor_rect: anchor,
@@ -348,6 +369,42 @@ pub fn is_point_in_hover_safe_zone(
                 let right_edge = (anchor.right + gap_x) * (1.0 - t) + (popup.right + pad) * t;
                 if cursor.x >= left_edge.min(anchor.left - pad)
                     && cursor.x <= right_edge.max(anchor.right + pad)
+                {
+                    return true;
+                }
+            }
+        } else if popup.left >= anchor.right - 2.0 * s {
+            // 弹窗在侧边按钮右侧（侧边竖栏斜滑进子菜单横向安全走廊）
+            let corridor_l = anchor.right - 2.0 * s;
+            let corridor_r = popup.left + 4.0 * s;
+            if cursor.x >= corridor_l && cursor.x <= corridor_r {
+                let t = if corridor_r > corridor_l + 0.5 {
+                    ((cursor.x - corridor_l) / (corridor_r - corridor_l)).clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                let top_edge = (anchor.top - gap_x) * (1.0 - t) + (popup.top - pad) * t;
+                let bot_edge = (anchor.bottom + gap_x) * (1.0 - t) + (popup.bottom + pad) * t;
+                if cursor.y >= top_edge.min(anchor.top - pad)
+                    && cursor.y <= bot_edge.max(anchor.bottom + pad)
+                {
+                    return true;
+                }
+            }
+        } else if popup.right <= anchor.left + 2.0 * s {
+            // 弹窗在侧边按钮左侧（侧边竖栏斜滑进子菜单横向安全走廊）
+            let corridor_l = popup.right - 4.0 * s;
+            let corridor_r = anchor.left + 2.0 * s;
+            if cursor.x >= corridor_l && cursor.x <= corridor_r {
+                let t = if corridor_r > corridor_l + 0.5 {
+                    ((corridor_r - cursor.x) / (corridor_r - corridor_l)).clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                let top_edge = (anchor.top - gap_x) * (1.0 - t) + (popup.top - pad) * t;
+                let bot_edge = (anchor.bottom + gap_x) * (1.0 - t) + (popup.bottom + pad) * t;
+                if cursor.y >= top_edge.min(anchor.top - pad)
+                    && cursor.y <= bot_edge.max(anchor.bottom + pad)
                 {
                     return true;
                 }
@@ -585,6 +642,52 @@ mod tests {
             3000,
         );
         assert_eq!(d, HoverMenuDecision::NoChange);
+    }
+
+    #[test]
+    fn hover_450ms_click_guard_promotes_to_locked_instead_of_closing_and_horizontal_corridor_works() {
+        let mut hm = HoverMenuState::default();
+        let side_btn = RectF::from_xywh(910.0, 300.0, 28.0, 28.0);
+        let right_popup = RectF::from_xywh(954.0, 240.0, 180.0, 160.0);
+
+        // 1. 悬停展开立即获得 450ms 保护期
+        hm.mark_opened_by_hover_at(
+            HoverMenuTarget::Slider(SliderPopupType::SelectionCornerRadius),
+            side_btn,
+            5000,
+        );
+        assert!(hm.opened_by_hover);
+
+        // 2. 侧边竖栏斜向滑入右侧弹窗的横向安全走廊必须保持存活
+        assert!(is_point_in_hover_safe_zone(
+            PointF::new(946.0, 290.0),
+            side_btn,
+            right_popup,
+            None,
+            1.0,
+        ));
+        let left_popup = RectF::from_xywh(710.0, 240.0, 180.0, 160.0);
+        assert!(is_point_in_hover_safe_zone(
+            PointF::new(900.0, 285.0),
+            side_btn,
+            left_popup,
+            None,
+            1.0,
+        ));
+
+        // 3. 450ms 内反手点击原按钮 -> 转为锁定态（opened_by_hover=false），返回 true 阻止闪关
+        assert!(hm.try_lock_on_same_trigger_click(5300));
+        assert!(!hm.opened_by_hover);
+        // 再次点击（已锁定）-> 返回 false 允许正常切换关闭
+        assert!(!hm.try_lock_on_same_trigger_click(5350));
+
+        // 4. 超过 450ms 后点击悬停按钮 -> 返回 false 允许正常关闭
+        hm.mark_opened_by_hover_at(
+            HoverMenuTarget::Slider(SliderPopupType::SelectionCornerRadius),
+            side_btn,
+            6000,
+        );
+        assert!(!hm.try_lock_on_same_trigger_click(6500));
     }
 
     #[test]
