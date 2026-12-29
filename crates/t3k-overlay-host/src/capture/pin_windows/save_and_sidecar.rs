@@ -25,7 +25,8 @@ use t3k_logging::{t3k_info, t3k_warn};
 use super::actions::show_pin_toast;
 use super::pin_registry;
 use crate::capture::collage_editor::export::{
-    encode_image_vp8l_fallback, encode_image_wic_jpeg, encode_image_wic_webp,
+    encode_image_vp8l_fallback, encode_image_wic_jpeg_with_quality,
+    encode_image_wic_webp_with_quality,
 };
 use crate::ipc_client::OverlayIpcClient;
 use crate::native_win::{load_sandbox_config, resolve_capture_save_dir};
@@ -313,10 +314,11 @@ pub fn encode_pin_image_for_format(
     ext: &str,
     quality: u8,
 ) -> Result<Vec<u8>, String> {
-    let _safe_quality = quality.clamp(1, 100);
+    let safe_quality = quality.clamp(1, 100);
     match normalize_image_format_ext(ext).as_str() {
-        "jpg" => encode_image_wic_jpeg(img),
-        "webp" => encode_image_wic_webp(img).or_else(|_| encode_image_vp8l_fallback(img)),
+        "jpg" => encode_image_wic_jpeg_with_quality(img, safe_quality),
+        "webp" => encode_image_wic_webp_with_quality(img, safe_quality)
+            .or_else(|_| encode_image_vp8l_fallback(img)),
         "bmp" => encode_image_bmp_24(img),
         _ => encode_image_png_bytes(img, png::Compression::Fast),
     }
