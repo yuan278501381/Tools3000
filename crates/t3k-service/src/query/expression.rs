@@ -8,10 +8,34 @@ use std::sync::Arc;
 use tools3000_content_rs::matcher::LinearUtf16Regex;
 
 use crate::index::exclude_store::wildcard_match_lower;
-use crate::index::store::SearchResultItem;
+use crate::index::store::{
+    RawNameRef, ScanScratch, SearchResultItem, ascii_contains_exact, ascii_contains_ignore_case,
+    fast_lower_u16, wide_contains_ascii_ignore_case, wide_contains_exact,
+    wide_contains_ignore_case,
+};
 pub use crate::query::expression_parsers::{
     compute_path_depth, compute_pinyin_initials_ascii, normalize_fullwidth_colon,
 };
+
+/// 1:1 对齐 `main:src/service/SearchExpression.cpp:36-46`：
+/// 判定单个字符是否属于无大小写区分字符（CJK 汉字/标点 `0x2000..=0x9FFF` 与非字母 ASCII）。
+#[inline]
+pub const fn is_caseless_char(ch: char) -> bool {
+    let u = ch as u32;
+    if u >= 0x2000 && u <= 0x9FFF {
+        return true;
+    }
+    if u < 0x80 {
+        return !((u >= b'a' as u32 && u <= b'z' as u32) || (u >= b'A' as u32 && u <= b'Z' as u32));
+    }
+    false
+}
+
+/// 判定查询模式串是否 100% 由无大小写字符组成（如纯中文 `建邦`、`账号密码`），可跳过全部大小写折叠。
+#[inline]
+pub fn is_caseless_pattern(pat: &str) -> bool {
+    !pat.is_empty() && pat.chars().all(is_caseless_char)
+}
 use crate::query::expression_parsers::{
     RawToken, eval_numeric_comparison, expand_angle_groups, is_directory_empty_on_disk,
     match_category_macro_with_suffix, match_ends_with, match_text_pattern, match_whole_word,
@@ -194,6 +218,16 @@ pub struct SearchClause {
     pub date_min_filetime: u64,
     pub date_max_filetime: u64,
     pub parent_drive_root_only: bool,
+    // ── 编译期零分配热路径加速字段 ──
+    pub is_caseless: bool,
+    pub has_non_ascii: bool,
+    pub pattern_ascii: Option<Vec<u8>>,
+    pub raw_pattern_ascii: Option<Vec<u8>>,
+    pub pattern_utf16: Vec<u16>,
+    pub raw_pattern_utf16: Vec<u16>,
+    pub ext_list_ascii: Vec<Vec<u8>>,
+    /// 若该子句满足可分离路径匹配条件（`matchPath=true` 无 `\`/`*`/`?`），分配位索引 `0..64` 供两遍目录位图预筛。
+    pub separable_bit: Option<u8>,
 }
 
 impl Default for SearchClause {
@@ -219,7 +253,41 @@ impl Default for SearchClause {
             date_min_filetime: 0,
             date_max_filetime: u64::MAX,
             parent_drive_root_only: false,
+            is_caseless: false,
+            has_non_ascii: false,
+            pattern_ascii: None,
+            raw_pattern_ascii: None,
+            pattern_utf16: Vec::new(),
+            raw_pattern_utf16: Vec::new(),
+            ext_list_ascii: Vec::new(),
+            separable_bit: None,
         }
+    }
+}
+
+impl SearchClause {
+    /// 编译热路径所需的 ASCII/UTF-16 预编码切片与 `is_caseless`/`has_non_ascii` 标志。
+    pub(crate) fn compile_fast_fields(&mut self) {
+        self.has_non_ascii = !self.pattern.is_ascii() || !self.raw_pattern.is_ascii();
+        self.is_caseless = is_caseless_pattern(&self.raw_pattern);
+        self.pattern_ascii = if self.pattern.is_ascii() {
+            Some(self.pattern.as_bytes().to_vec())
+        } else {
+            None
+        };
+        self.raw_pattern_ascii = if self.raw_pattern.is_ascii() {
+            Some(self.raw_pattern.as_bytes().to_vec())
+        } else {
+            None
+        };
+        self.pattern_utf16 = self.pattern.encode_utf16().collect();
+        self.raw_pattern_utf16 = self.raw_pattern.encode_utf16().collect();
+        self.ext_list_ascii = self
+            .ext_list
+            .iter()
+            .filter(|e| e.is_ascii())
+            .map(|e| e.as_bytes().to_vec())
+            .collect();
     }
 }
 
@@ -247,6 +315,9 @@ pub struct SearchOrGroup {
 pub struct SearchExpression {
     raw_query: String,
     normalized_query: String,
+    normalized_query_ascii: Option<Vec<u8>>,
+    normalized_query_utf16: Vec<u16>,
+    normalized_query_caseless: bool,
     or_groups: Vec<SearchOrGroup>,
     requires_full_path: bool,
     needs_metadata: bool,
@@ -256,6 +327,12 @@ pub struct SearchExpression {
     pinyin_enabled: bool,
     case_sensitive: bool,
     content_terms: Vec<String>,
+    // ── `matchPath=true` 两遍乐观目录位图预筛编译元数据 ──
+    separable_clause_count: u8,
+    fully_separable_path: bool,
+    negated_separable_mask: u64,
+    group_pos_masks: Vec<u64>,
+    group_neg_masks: Vec<u64>,
 }
 
 /// 全文内容搜索计划（分离文件筛选表达式与正文关键词）。
@@ -270,6 +347,180 @@ pub struct ContentSearchPlan {
 #[inline]
 fn ensure_lower_cached<'a>(cache: &'a mut Option<String>, raw: &str) -> &'a str {
     cache.get_or_insert_with(|| raw.to_lowercase()).as_str()
+}
+
+/// 零堆分配纯子串匹配（1:1 复刻 `main:isCaselessPattern` + 纯 ASCII 瞬间跳过非 ASCII 词）。
+#[inline]
+fn match_plain_literal_raw(
+    clause: &SearchClause,
+    raw_name: RawNameRef<'_>,
+    case_sensitive: bool,
+) -> bool {
+    if clause.pattern.is_empty() {
+        return true;
+    }
+    match raw_name {
+        RawNameRef::Ascii(bytes) => {
+            if clause.has_non_ascii {
+                // 356 万项中 ~70% 为纯 ASCII 文件名，遇到中文查询词 1 条指令瞬间淘汰！
+                return false;
+            }
+            if case_sensitive || clause.is_caseless {
+                clause
+                    .raw_pattern_ascii
+                    .as_deref()
+                    .is_some_and(|p| ascii_contains_exact(bytes, p))
+            } else {
+                clause
+                    .pattern_ascii
+                    .as_deref()
+                    .is_some_and(|p| ascii_contains_ignore_case(bytes, p))
+            }
+        }
+        RawNameRef::Wide(units) => {
+            if clause.is_caseless || case_sensitive {
+                wide_contains_exact(units, &clause.raw_pattern_utf16)
+            } else if let Some(ref ascii_pat) = clause.pattern_ascii {
+                wide_contains_ascii_ignore_case(units, ascii_pat)
+            } else {
+                wide_contains_ignore_case(units, &clause.pattern_utf16)
+            }
+        }
+    }
+}
+
+#[inline]
+fn match_clause_text_raw(
+    clause: &SearchClause,
+    raw_name: RawNameRef<'_>,
+    case_sensitive: bool,
+    scratch: &mut ScanScratch,
+) -> bool {
+    if !clause.has_wildcard {
+        return match_plain_literal_raw(clause, raw_name, case_sensitive);
+    }
+    let s = raw_name.as_str_with_buf(&mut scratch.utf8_buf);
+    if case_sensitive {
+        wildcard_match_case_sensitive(s, &clause.raw_pattern)
+    } else {
+        scratch.lower_utf8_buf.clear();
+        for ch in s.chars() {
+            for lc in ch.to_lowercase() {
+                scratch.lower_utf8_buf.push(lc);
+            }
+        }
+        wildcard_match_lower(&scratch.lower_utf8_buf, &clause.pattern)
+    }
+}
+
+#[inline]
+fn match_exact_raw(clause: &SearchClause, raw_name: RawNameRef<'_>, case_sensitive: bool) -> bool {
+    match raw_name {
+        RawNameRef::Ascii(bytes) => {
+            if clause.has_non_ascii {
+                return false;
+            }
+            if case_sensitive || clause.is_caseless {
+                clause
+                    .raw_pattern_ascii
+                    .as_deref()
+                    .is_some_and(|p| bytes == p)
+            } else {
+                clause
+                    .pattern_ascii
+                    .as_deref()
+                    .is_some_and(|p| raw_name.eq_ascii_ignore_case(p))
+            }
+        }
+        RawNameRef::Wide(units) => {
+            if clause.is_caseless || case_sensitive {
+                units == clause.raw_pattern_utf16.as_slice()
+            } else {
+                units.len() == clause.pattern_utf16.len()
+                    && units
+                        .iter()
+                        .zip(clause.pattern_utf16.iter())
+                        .all(|(&a, &b)| a == b || fast_lower_u16(a) == b)
+            }
+        }
+    }
+}
+
+#[inline]
+fn match_starts_with_raw(
+    clause: &SearchClause,
+    raw_name: RawNameRef<'_>,
+    case_sensitive: bool,
+) -> bool {
+    if clause.pattern.is_empty() {
+        return true;
+    }
+    match raw_name {
+        RawNameRef::Ascii(bytes) => {
+            if clause.has_non_ascii {
+                return false;
+            }
+            if case_sensitive || clause.is_caseless {
+                clause
+                    .raw_pattern_ascii
+                    .as_deref()
+                    .is_some_and(|p| bytes.starts_with(p))
+            } else {
+                clause.pattern_ascii.as_deref().is_some_and(|p| {
+                    bytes.len() >= p.len()
+                        && bytes[..p.len()]
+                            .iter()
+                            .zip(p.iter())
+                            .all(|(&a, &b)| a.to_ascii_lowercase() == b)
+                })
+            }
+        }
+        RawNameRef::Wide(units) => {
+            if clause.is_caseless || case_sensitive {
+                units.starts_with(&clause.raw_pattern_utf16)
+            } else {
+                let p = &clause.pattern_utf16;
+                units.len() >= p.len()
+                    && units[..p.len()]
+                        .iter()
+                        .zip(p.iter())
+                        .all(|(&a, &b)| a == b || fast_lower_u16(a) == b)
+            }
+        }
+    }
+}
+
+#[inline]
+fn match_pinyin_raw(raw_name: RawNameRef<'_>, pattern_lower: &str, scratch: &mut ScanScratch) -> bool {
+    if pattern_lower.is_empty() || !pattern_lower.is_ascii() {
+        return false;
+    }
+    match raw_name {
+        RawNameRef::Ascii(bytes) => {
+            let pat = pattern_lower.as_bytes();
+            // 若文件名不含分隔符号，纯字母数字紧缩串已与原串一致，不可能额外命中
+            if bytes.len() < pat.len() || bytes.iter().all(u8::is_ascii_alphanumeric) {
+                return false;
+            }
+            if bytes.len() <= 256 {
+                let mut buf = [0u8; 256];
+                let mut len = 0usize;
+                for &b in bytes {
+                    if b.is_ascii_alphanumeric() {
+                        buf[len] = b.to_ascii_lowercase();
+                        len += 1;
+                    }
+                }
+                return len >= pat.len() && buf[..len].windows(pat.len()).any(|w| w == pat);
+            }
+            let s = raw_name.as_str_with_buf(&mut scratch.utf8_buf);
+            matches_pinyin_query(s, pattern_lower)
+        }
+        RawNameRef::Wide(_) => {
+            let s = raw_name.as_str_with_buf(&mut scratch.utf8_buf);
+            matches_pinyin_query(s, pattern_lower)
+        }
+    }
 }
 
 impl SearchExpression {
@@ -420,7 +671,73 @@ impl SearchExpression {
             expr.or_groups.push(current_group);
         }
 
+        expr.finalize_fast_tables();
         expr
+    }
+
+    /// 编译全部子句的零分配字节/UTF-16 预编码表与 `matchPath=true` 两遍目录位图预筛掩码。
+    pub(crate) fn finalize_fast_tables(&mut self) {
+        let trimmed_norm = self.normalized_query.trim();
+        self.normalized_query_caseless = is_caseless_pattern(trimmed_norm);
+        self.normalized_query_ascii = if trimmed_norm.is_ascii() {
+            Some(trimmed_norm.as_bytes().to_vec())
+        } else {
+            None
+        };
+        self.normalized_query_utf16 = trimmed_norm.encode_utf16().collect();
+
+        let mut next_bit: u8 = 0;
+        let mut all_path_clauses_separable = true;
+        let mut neg_sep_mask = 0u64;
+        self.group_pos_masks.clear();
+        self.group_neg_masks.clear();
+
+        for group in &mut self.or_groups {
+            let mut g_pos = 0u64;
+            let mut g_neg = 0u64;
+            for clause in &mut group.clauses {
+                clause.compile_fast_fields();
+                clause.separable_bit = None;
+
+                let is_path_dep = clause.match_full_path
+                    || matches!(
+                        clause.filter_type,
+                        SearchFilterType::Path
+                            | SearchFilterType::Parent
+                            | SearchFilterType::PathDepth
+                    );
+                if is_path_dep {
+                    let separable_kind = matches!(
+                        clause.filter_type,
+                        SearchFilterType::None | SearchFilterType::Path
+                    ) && !clause.has_wildcard
+                        && !clause.pattern.is_empty()
+                        && !clause.pattern.contains('\\')
+                        && !clause.pattern.contains(':');
+                    if separable_kind && next_bit < 64 {
+                        let bit = next_bit;
+                        next_bit += 1;
+                        clause.separable_bit = Some(bit);
+                        let mask = 1u64 << bit;
+                        if clause.is_negated {
+                            g_neg |= mask;
+                            neg_sep_mask |= mask;
+                        } else {
+                            g_pos |= mask;
+                        }
+                    } else {
+                        all_path_clauses_separable = false;
+                    }
+                }
+            }
+            self.group_pos_masks.push(g_pos);
+            self.group_neg_masks.push(g_neg);
+        }
+
+        self.separable_clause_count = next_bit;
+        self.negated_separable_mask = neg_sep_mask;
+        self.fully_separable_path =
+            self.requires_full_path && next_bit > 0 && all_path_clauses_separable;
     }
 
     /// 构造全文内容搜索计划（分离文件名/扩展名/路径/大小过滤与正文检索词）。
@@ -479,6 +796,7 @@ impl SearchExpression {
         let mut file_filter_expr = parsed.clone();
         file_filter_expr.or_groups = filter_groups;
         file_filter_expr.content_terms.clear();
+        file_filter_expr.finalize_fast_tables();
 
         ContentSearchPlan {
             file_filter_expr,
@@ -530,6 +848,541 @@ impl SearchExpression {
 
     pub fn normalized_query(&self) -> &str {
         &self.normalized_query
+    }
+
+    /// 是否包含可用两遍乐观目录位图预筛的可分离路径子句。
+    #[inline]
+    pub fn has_separable_path_clauses(&self) -> bool {
+        self.separable_clause_count > 0
+    }
+
+    /// 表达式的全部路径子句是否均为单段可分离（可在 0 次 `build_full_path` 下实现 100% 精确裁决）。
+    #[inline]
+    pub fn is_fully_separable_path(&self) -> bool {
+        self.fully_separable_path
+    }
+
+    /// 所有否定可分离路径子句的位掩码并集。
+    #[inline]
+    pub fn negated_separable_mask(&self) -> u64 {
+        self.negated_separable_mask
+    }
+
+    /// 判定当前表达式是否安全允许使用卷级增量前缀候选缓存（单一 AND 组、无否定词、无重复文件、无正则/磁盘元数据依赖）。
+    pub fn can_use_incremental_prefix_cache(&self) -> bool {
+        if self.or_groups.len() != 1
+            || self.has_content_filter
+            || self.has_regex_clause
+            || self.needs_metadata
+            || self.duplicate_mode != SearchDuplicateMode::None
+        {
+            return false;
+        }
+        let g = &self.or_groups[0];
+        if g.clauses.is_empty() {
+            return false;
+        }
+        g.clauses.iter().all(|c| {
+            !c.is_negated
+                && !c.has_wildcard
+                && matches!(
+                    c.filter_type,
+                    SearchFilterType::None
+                        | SearchFilterType::FileOnly
+                        | SearchFilterType::FolderOnly
+                        | SearchFilterType::Extension
+                        | SearchFilterType::Drive
+                        | SearchFilterType::Path
+                        | SearchFilterType::CaseSensitive
+                        | SearchFilterType::NoPinyin
+                        | SearchFilterType::PinyinOnly
+                )
+        })
+    }
+
+    /// 计算卷挂载根路径（如 `C:\` 或 `\\server\share\`）对可分离路径子句命中的初始位掩码。
+    pub fn compute_root_clause_mask(&self, mount_root: &str, drive_letter: Option<char>) -> u64 {
+        if self.separable_clause_count == 0 {
+            return 0;
+        }
+        let root_str = if !mount_root.is_empty() {
+            mount_root.to_string()
+        } else if let Some(d) = drive_letter {
+            format!("{d}:\\")
+        } else {
+            return 0;
+        };
+        let mut mask = 0u64;
+        let root_lower = root_str.to_lowercase();
+        for group in &self.or_groups {
+            for clause in &group.clauses {
+                let Some(bit) = clause.separable_bit else {
+                    continue;
+                };
+                let eff_case = clause.case_override.unwrap_or(self.case_sensitive);
+                let hit = if eff_case {
+                    root_str.contains(&clause.raw_pattern)
+                } else {
+                    root_lower.contains(&clause.pattern)
+                };
+                if hit {
+                    mask |= 1u64 << bit;
+                }
+            }
+        }
+        mask
+    }
+
+    /// 零堆分配计算单个目录段或文件名段命中的可分离路径子句位掩码。
+    #[inline]
+    pub fn compute_segment_clause_mask(&self, raw_name: RawNameRef<'_>) -> u64 {
+        if self.separable_clause_count == 0 || raw_name.is_empty() {
+            return 0;
+        }
+        let mut mask = 0u64;
+        for group in &self.or_groups {
+            for clause in &group.clauses {
+                let Some(bit) = clause.separable_bit else {
+                    continue;
+                };
+                let eff_case = clause.case_override.unwrap_or(self.case_sensitive);
+                if match_plain_literal_raw(clause, raw_name, eff_case) {
+                    mask |= 1u64 << bit;
+                }
+            }
+        }
+        mask
+    }
+
+    /// 快速判定给定 `(self_mask | upper_bound_dir_mask)` 是否仍有可能满足任意一个 OR 组。
+    /// 若返回 `false`，可 100% 跳过 `parent_frn` 查树与路径物化。
+    #[inline]
+    pub fn is_separable_mask_potentially_satisfiable(
+        &self,
+        self_mask: u64,
+        dir_mask_upper_bound: u64,
+    ) -> bool {
+        let combined = self_mask | dir_mask_upper_bound;
+        for idx in 0..self.group_pos_masks.len() {
+            let pos = self.group_pos_masks[idx];
+            let neg = self.group_neg_masks[idx];
+            if (combined & pos) == pos && (self_mask & neg) == 0 {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// 快速判定 `self_mask` 自身是否已满足某个 OR 组且无需检查父目录的否定子句（0 祖先查表直接命中）。
+    #[inline]
+    pub fn is_self_mask_sufficient_without_dir(&self, self_mask: u64) -> bool {
+        for idx in 0..self.group_pos_masks.len() {
+            let pos = self.group_pos_masks[idx];
+            let neg = self.group_neg_masks[idx];
+            if neg == 0 && (self_mask & pos) == pos {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// 零堆分配全表热扫描入口（直接消费 `RawNameRef::Ascii(&[u8])` / `RawNameRef::Wide(&[u16])`）：
+    /// - 当 `dir_mask_opt = Some(dir_mask)` 时，用 `dir_mask | self_mask` 精确裁决所有可分离路径子句；
+    /// - 返回 `Some(true)` 表示无需完整路径即已 100% 命中，`Some(false)` 表示确定淘汰，`None` 表示需物化完整路径/磁盘元数据二次确认。
+    #[allow(clippy::too_many_arguments)]
+    pub fn evaluate_raw_slot(
+        &self,
+        raw_name: RawNameRef<'_>,
+        is_directory: bool,
+        file_size: u64,
+        creation_time: u64,
+        last_write_time: u64,
+        drive_letter: Option<char>,
+        cached_pinyin_ascii: Option<&str>,
+        dir_mask_opt: Option<u64>,
+        self_sep_mask_opt: Option<u64>,
+        scratch: &mut ScanScratch,
+    ) -> Option<bool> {
+        if self.or_groups.is_empty() {
+            return Some(true);
+        }
+        let mut any_group_needs_slow = false;
+
+        for group in &self.or_groups {
+            let mut group_rejected = false;
+            let mut group_needs_slow = false;
+
+            for clause in &group.clauses {
+                let eval = if let (Some(bit), Some(dir_mask)) = (clause.separable_bit, dir_mask_opt)
+                {
+                    let bit_mask = 1u64 << bit;
+                    let hit = if (dir_mask & bit_mask) != 0 {
+                        true
+                    } else if let Some(sm) = self_sep_mask_opt {
+                        (sm & bit_mask) != 0
+                    } else {
+                        let eff_case = clause.case_override.unwrap_or(self.case_sensitive);
+                        match_plain_literal_raw(clause, raw_name, eff_case)
+                    };
+                    let scope_ok = match clause.scope_filter {
+                        ClauseScopeFilter::FilesOnly => !is_directory,
+                        ClauseScopeFilter::FoldersOnly => is_directory,
+                        ClauseScopeFilter::Any => true,
+                    };
+                    Some(scope_ok && hit)
+                } else {
+                    self.eval_clause_raw(
+                        clause,
+                        raw_name,
+                        is_directory,
+                        file_size,
+                        creation_time,
+                        last_write_time,
+                        drive_letter,
+                        cached_pinyin_ascii,
+                        scratch,
+                    )
+                };
+
+                match eval {
+                    Some(raw_hit) => {
+                        let final_hit = if clause.is_negated { !raw_hit } else { raw_hit };
+                        if !final_hit {
+                            group_rejected = true;
+                            break;
+                        }
+                    }
+                    None => {
+                        group_needs_slow = true;
+                    }
+                }
+            }
+
+            if !group_rejected {
+                if !group_needs_slow {
+                    return Some(true);
+                }
+                any_group_needs_slow = true;
+            }
+        }
+
+        if any_group_needs_slow {
+            None
+        } else {
+            Some(false)
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn eval_clause_raw(
+        &self,
+        clause: &SearchClause,
+        raw_name: RawNameRef<'_>,
+        is_directory: bool,
+        file_size: u64,
+        creation_time: u64,
+        last_write_time: u64,
+        drive_letter: Option<char>,
+        cached_pinyin_ascii: Option<&str>,
+        scratch: &mut ScanScratch,
+    ) -> Option<bool> {
+        match clause.scope_filter {
+            ClauseScopeFilter::FilesOnly if is_directory => return Some(false),
+            ClauseScopeFilter::FoldersOnly if !is_directory => return Some(false),
+            _ => {}
+        }
+        let eff_case = clause.case_override.unwrap_or(self.case_sensitive);
+
+        match clause.filter_type {
+            SearchFilterType::FileOnly => {
+                if is_directory {
+                    return Some(false);
+                }
+                if clause.pattern.is_empty() {
+                    Some(true)
+                } else {
+                    Some(match_clause_text_raw(clause, raw_name, eff_case, scratch))
+                }
+            }
+            SearchFilterType::FolderOnly => {
+                if !is_directory {
+                    return Some(false);
+                }
+                if clause.pattern.is_empty() {
+                    Some(true)
+                } else {
+                    Some(match_clause_text_raw(clause, raw_name, eff_case, scratch))
+                }
+            }
+            SearchFilterType::Extension => {
+                if is_directory {
+                    return Some(false);
+                }
+                let mut ext_buf = [0u8; 32];
+                if let Some(ext_len) = raw_name.extract_ascii_ext_lower(&mut ext_buf) {
+                    let ext = &ext_buf[..ext_len];
+                    return Some(clause.ext_list_ascii.iter().any(|a| a.as_slice() == ext));
+                }
+                // 非 ASCII 或超长扩展名回退
+                let name_str = raw_name.as_str_with_buf(&mut scratch.utf8_buf);
+                let Some(dot) = name_str.rfind('.') else {
+                    return Some(false);
+                };
+                if dot + 1 >= name_str.len() {
+                    return Some(false);
+                }
+                let ext = &name_str[dot + 1..];
+                let ext_l = ext.to_lowercase();
+                Some(clause.ext_list.iter().any(|allowed| allowed == &ext_l))
+            }
+            SearchFilterType::Drive => match (drive_letter, clause.drive_letter) {
+                (Some(actual), Some(want)) => Some(actual.eq_ignore_ascii_case(&want)),
+                _ => None,
+            },
+            SearchFilterType::Path
+            | SearchFilterType::Parent
+            | SearchFilterType::PathDepth
+            | SearchFilterType::Empty => None,
+            SearchFilterType::Exact => {
+                if !clause.has_wildcard {
+                    return Some(match_exact_raw(clause, raw_name, eff_case));
+                }
+                let s = raw_name.as_str_with_buf(&mut scratch.utf8_buf);
+                if eff_case {
+                    Some(wildcard_match_case_sensitive(s, &clause.raw_pattern))
+                } else {
+                    scratch.lower_utf8_buf.clear();
+                    for ch in s.chars() {
+                        for lc in ch.to_lowercase() {
+                            scratch.lower_utf8_buf.push(lc);
+                        }
+                    }
+                    Some(wildcard_match_lower(&scratch.lower_utf8_buf, &clause.pattern))
+                }
+            }
+            SearchFilterType::WholeWord => {
+                if !match_plain_literal_raw(clause, raw_name, eff_case) {
+                    return Some(false);
+                }
+                let s = raw_name.as_str_with_buf(&mut scratch.utf8_buf);
+                Some(match_whole_word(s, &clause.raw_pattern, eff_case))
+            }
+            SearchFilterType::StartsWith => {
+                Some(match_starts_with_raw(clause, raw_name, eff_case))
+            }
+            SearchFilterType::EndsWith => {
+                if !match_plain_literal_raw(clause, raw_name, eff_case) {
+                    return Some(false);
+                }
+                let s = raw_name.as_str_with_buf(&mut scratch.utf8_buf);
+                scratch.lower_utf8_buf.clear();
+                for ch in s.chars() {
+                    for lc in ch.to_lowercase() {
+                        scratch.lower_utf8_buf.push(lc);
+                    }
+                }
+                Some(match_ends_with(s, &scratch.lower_utf8_buf, clause, eff_case))
+            }
+            SearchFilterType::Regex => {
+                if clause.match_full_path {
+                    return None;
+                }
+                if clause.regex_invalid {
+                    return Some(false);
+                }
+                let Some(ref re) = clause.linear_regex else {
+                    return Some(false);
+                };
+                match raw_name {
+                    RawNameRef::Wide(units) => Some(re.is_match(units)),
+                    RawNameRef::Ascii(bytes) => {
+                        scratch.wide_lower.clear();
+                        scratch.wide_lower.extend(bytes.iter().map(|&b| b as u16));
+                        Some(re.is_match(&scratch.wide_lower))
+                    }
+                }
+            }
+            SearchFilterType::CaseSensitive => {
+                Some(match_clause_text_raw(clause, raw_name, true, scratch))
+            }
+            SearchFilterType::PinyinOnly => {
+                if clause.pattern.is_empty() {
+                    return Some(true);
+                }
+                if match_plain_literal_raw(clause, raw_name, false) {
+                    return Some(true);
+                }
+                if let Some(py) = cached_pinyin_ascii
+                    && py.contains(&clause.pattern)
+                {
+                    return Some(true);
+                }
+                Some(match_pinyin_raw(raw_name, &clause.pattern, scratch))
+            }
+            SearchFilterType::NoPinyin => {
+                Some(match_clause_text_raw(clause, raw_name, eff_case, scratch))
+            }
+            SearchFilterType::Size => {
+                if is_directory {
+                    return Some(false);
+                }
+                if file_size == 0 && last_write_time == 0 {
+                    return None;
+                }
+                Some(eval_numeric_comparison(
+                    file_size,
+                    clause.size_op,
+                    clause.size_bytes,
+                    clause.size_max_bytes,
+                ))
+            }
+            SearchFilterType::DateModified => {
+                if !clause.has_valid_date_range {
+                    return Some(false);
+                }
+                if last_write_time == 0 {
+                    return None;
+                }
+                Some(
+                    last_write_time >= clause.date_min_filetime
+                        && last_write_time <= clause.date_max_filetime,
+                )
+            }
+            SearchFilterType::DateCreated => {
+                if !clause.has_valid_date_range {
+                    return Some(false);
+                }
+                if creation_time == 0 {
+                    return None;
+                }
+                Some(
+                    creation_time >= clause.date_min_filetime
+                        && creation_time <= clause.date_max_filetime,
+                )
+            }
+            SearchFilterType::NameLength => {
+                let len = match raw_name {
+                    RawNameRef::Ascii(b) => b.len() as u64,
+                    RawNameRef::Wide(w) => {
+                        // BMP 字符 1:1 等于 char 计数，仅存在代理项时精确解码
+                        if w.iter().any(|&u| (0xD800..=0xDFFF).contains(&u)) {
+                            raw_name
+                                .as_str_with_buf(&mut scratch.utf8_buf)
+                                .chars()
+                                .count() as u64
+                        } else {
+                            w.len() as u64
+                        }
+                    }
+                };
+                Some(eval_numeric_comparison(
+                    len,
+                    clause.size_op,
+                    clause.size_bytes,
+                    clause.size_max_bytes,
+                ))
+            }
+            SearchFilterType::Content => Some(true),
+            SearchFilterType::None => {
+                if clause.match_full_path {
+                    return None;
+                }
+                if match_clause_text_raw(clause, raw_name, eff_case, scratch) {
+                    return Some(true);
+                }
+                if self.pinyin_enabled
+                    && clause.case_override != Some(true)
+                    && !clause.has_wildcard
+                    && !clause.has_non_ascii
+                {
+                    if let Some(py) = cached_pinyin_ascii
+                        && py.contains(&clause.pattern)
+                    {
+                        return Some(true);
+                    }
+                    if match_pinyin_raw(raw_name, &clause.pattern, scratch) {
+                        return Some(true);
+                    }
+                }
+                Some(false)
+            }
+        }
+    }
+
+    /// 零堆分配计算名称匹配相关度等级（越小越靠前，0 = 精确文件名，1 = 精确主名，2 = 前缀，3 = 包含，4 = 其他）。
+    #[inline]
+    pub fn calculate_rank_raw(&self, raw_name: RawNameRef<'_>) -> i32 {
+        if self.normalized_query_utf16.is_empty() {
+            return 100;
+        }
+        match raw_name {
+            RawNameRef::Ascii(bytes) => {
+                let Some(ref q_ascii) = self.normalized_query_ascii else {
+                    return 4;
+                };
+                let qlen = q_ascii.len();
+                if bytes.len() == qlen
+                    && bytes
+                        .iter()
+                        .zip(q_ascii.iter())
+                        .all(|(&a, &b)| a.to_ascii_lowercase() == b)
+                {
+                    return 0;
+                }
+                if let Some(dot) = bytes.iter().rposition(|&b| b == b'.')
+                    && dot == qlen
+                    && bytes[..dot]
+                        .iter()
+                        .zip(q_ascii.iter())
+                        .all(|(&a, &b)| a.to_ascii_lowercase() == b)
+                {
+                    return 1;
+                }
+                if bytes.len() >= qlen
+                    && bytes[..qlen]
+                        .iter()
+                        .zip(q_ascii.iter())
+                        .all(|(&a, &b)| a.to_ascii_lowercase() == b)
+                {
+                    return 2;
+                }
+                if ascii_contains_ignore_case(bytes, q_ascii) {
+                    return 3;
+                }
+                4
+            }
+            RawNameRef::Wide(units) => {
+                let q_u16 = &self.normalized_query_utf16;
+                let qlen = q_u16.len();
+                let eq_slice = |a: &[u16], b: &[u16]| -> bool {
+                    if self.normalized_query_caseless {
+                        a == b
+                    } else {
+                        a.iter()
+                            .zip(b.iter())
+                            .all(|(&x, &y)| x == y || fast_lower_u16(x) == y)
+                    }
+                };
+                if units.len() == qlen && eq_slice(units, q_u16) {
+                    return 0;
+                }
+                if let Some(dot) = units.iter().rposition(|&u| u == b'.' as u16)
+                    && dot == qlen
+                    && eq_slice(&units[..dot], q_u16)
+                {
+                    return 1;
+                }
+                if units.len() >= qlen && eq_slice(&units[..qlen], q_u16) {
+                    return 2;
+                }
+                let contains = if self.normalized_query_caseless {
+                    wide_contains_exact(units, q_u16)
+                } else {
+                    wide_contains_ignore_case(units, q_u16)
+                };
+                if contains { 3 } else { 4 }
+            }
+        }
     }
 
     /// 零路径拼接快速预筛（在调用 `materialize_slot` 拼完整路径前淘汰 95%+ 不匹配记录，严格 0 假阴性）。

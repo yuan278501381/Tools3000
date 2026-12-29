@@ -1,133 +1,48 @@
-//! 搜索查询与虚拟视口执行引擎（名称检索、内容渐进检索、重复文件判重、视口分页与排序）。
+//! 搜索查询与虚拟视口执行引擎（多核并行名称检索、16B 排序键、视口分页、重复文件判重与内容委派）。
 //!
-//! 由 `ipc::dispatch` 路由调用，全面按 `client_sid` 隔离会话、取消世代与历史快照。
+//! 由 `ipc::dispatch` 路由调用，全面按 `client_sid` 隔离会话、取消世代与历史快照；
+//! 文档内容检索与渐进扫描由高内聚兄弟模块 `ipc::search_content_exec` 承载。
 
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 use serde_json::{Value, json};
 
-use crate::content::extractors::{ContentFormatFilter, ContentSearchEngine};
-use crate::content::policy::{
-    ContentCandidate, ContentCandidateLane, DEFAULT_COM_HEAVY_DEFER_HORIZON,
-    DEFAULT_COM_HEAVY_STRIDE, DEFAULT_FAST_LANE_STRICT_LEAD_COUNT,
-    DEFAULT_STRUCTURED_HEAVY_STRIDE, DeferredHeavyIndexQueue, HeavyFormatBulkhead,
-    SLOW_FILE_TRIP_THRESHOLD_MS, assess_content_relevance, classify_content_candidate_lane,
-    compute_heavy_bulkhead_limit, extract_extension_lower, is_heavy_content_extension,
-    query_explicitly_targets_heavy_format,
-};
+use crate::content::extractors::ContentFormatFilter;
 use crate::index::exclude_store::{PathExclusionMatcher, normalize_drive_json};
 use crate::index::mft_usn::{VolumeIndex, query_disk_file_metadata_no_open};
-use crate::index::sensitive_guard::should_skip_metadata_handle_touch;
 use crate::index::store::SearchResultItem;
 use crate::ipc::auth::{
-    PipeClientAuthSession, ScopedImpersonationGuard, expand_query_env_for_client,
-    is_path_allowed_for_client, is_sensitive_credential_path_external,
+    PipeClientAuthSession, expand_query_env_for_client, is_path_allowed_for_client,
+    is_sensitive_credential_path_external,
 };
 use crate::ipc::dispatch::{InFlightQueryGuard, ServiceRuntimeState};
 use crate::ipc::folder_handlers::select_active_search_volumes;
 use crate::ipc::protocol::{
     DEFAULT_CONTENT_MAX_RESULTS, MAX_DRIVE_ITEMS, MAX_EXCLUDE_ITEMS, MAX_EXCLUDE_UTF8_BYTES,
-    MAX_FORMAT_ITEMS, MAX_FORMAT_UTF8_BYTES, MAX_QUERY_UTF8_BYTES, MAX_RESULTS,
-    PER_FILE_CONTENT_EXTRACT_BUDGET_MS, PROGRESSIVE_FIRST_SLICE_EMPTY_BUDGET_MS,
-    PROGRESSIVE_FIRST_SLICE_MAX_HITS, PROGRESSIVE_FIRST_SLICE_WITH_HITS_MS,
-    PROGRESSIVE_FOLLOWUP_MAX_BATCH_HITS, PROGRESSIVE_NEXT_SLICE_BUDGET_MS,
+    MAX_QUERY_UTF8_BYTES, MAX_RESULTS,
+};
+use crate::ipc::search_content_exec::{
+    handle_open_viewport_content_query, parse_content_format_filter, run_content_search_batch,
 };
 use crate::lifecycle::memory_policy::compute_max_concurrent_heavy_queries;
 use crate::query::duplicate::{
-    ViewportSlotHit, filter_duplicate_viewport_hits, filter_duplicates_with_acl_guard,
+    filter_duplicate_viewport_hits, filter_duplicates_with_acl_guard,
 };
 use crate::query::expression::{
-    ContentSearchPlan, SearchDuplicateMode, SearchExpression, SearchParseOptions,
+    SearchDuplicateMode, SearchExpression, SearchParseOptions,
 };
 use crate::query::history::RunHistorySnapshot;
+use crate::query::parallel_scan::{
+    collect_viewport_hits_parallel, sort_viewport_hits_parallel,
+};
 use crate::query::viewport::{
     CompactSlotRef64, DEFAULT_PAGE_SIZE, DirectVolumeChunkTable, MAX_PAGE_SIZE, MIN_PAGE_SIZE,
     SearchExcludeOptions, ViewportSortField,
 };
-use crate::win_utils::{monotonic_tick_ms, normalize_path_key};
-
-const HEAVY_PER_FILE_EXTRACT_BUDGET_MS: u64 = 1_200;
-const MAX_DEFERRED_HEAVY_QUEUE_BACKPRESSURE: usize = 32;
-
-#[inline]
-fn ends_with_ignore_ascii_case(s: &str, suffix: &str) -> bool {
-    s.len() >= suffix.len()
-        && s.is_char_boundary(s.len() - suffix.len())
-        && s[s.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
-}
-
-/// 零完整路径拼接快速排除预筛（仅检验属性标志、快捷方式后缀与单段排除模式）。
-#[inline]
-fn prefilter_exclude_without_full_path(
-    opts: &SearchExcludeOptions,
-    matcher: &PathExclusionMatcher,
-    name: &str,
-    is_dir: bool,
-    attrs: u32,
-) -> bool {
-    const ATTR_HIDDEN: u32 = 0x2;
-    const ATTR_SYSTEM: u32 = 0x4;
-    if opts.exclude_hidden && (attrs & ATTR_HIDDEN) != 0 {
-        return false;
-    }
-    if opts.exclude_system && (attrs & ATTR_SYSTEM) != 0 {
-        return false;
-    }
-    if opts.exclude_folders && is_dir {
-        return false;
-    }
-    if opts.exclude_files && !is_dir {
-        return false;
-    }
-    if opts.exclude_shortcuts
-        && !is_dir
-        && (ends_with_ignore_ascii_case(name, ".lnk")
-            || ends_with_ignore_ascii_case(name, ".url")
-            || ends_with_ignore_ascii_case(name, ".appref-ms"))
-    {
-        return false;
-    }
-    if !matcher.is_empty() && matcher.matches_single_segment_name(name, is_dir) {
-        return false;
-    }
-    true
-}
-
-fn parse_content_format_filter(req: &Value) -> Result<Option<ContentFormatFilter>, Value> {
-    if req.get("contentCustomExts").is_none() && req.get("contentDisabledExts").is_none() {
-        return Ok(None);
-    }
-    let mut custom = Vec::new();
-    let mut disabled = Vec::new();
-    for (key, dst) in [
-        ("contentCustomExts", &mut custom),
-        ("contentDisabledExts", &mut disabled),
-    ] {
-        if let Some(v) = req.get(key)
-            && !v.is_null()
-        {
-            let Some(arr) = v.as_array() else {
-                return Err(json!({ "results": [], "error": "invalid content format list" }));
-            };
-            if arr.len() > MAX_FORMAT_ITEMS {
-                return Err(json!({ "results": [], "error": "invalid content format list" }));
-            }
-            for item in arr {
-                let Some(s) = item.as_str() else {
-                    return Err(json!({ "results": [], "error": "invalid content format list" }));
-                };
-                if s.is_empty() || s.len() > MAX_FORMAT_UTF8_BYTES {
-                    return Err(json!({ "results": [], "error": "invalid content format list" }));
-                }
-                dst.push(s.to_string());
-            }
-        }
-    }
-    Ok(Some(ContentFormatFilter::from_lists(&custom, &disabled)))
-}
+use crate::win_utils::normalize_path_key;
 
 pub(crate) fn handle_fetch_viewport_page(
     state: &Arc<ServiceRuntimeState>,
@@ -290,10 +205,13 @@ pub(crate) fn handle_open_viewport(
         let mut tables = Vec::with_capacity(active_vols.len());
         let mut total = 0usize;
         for v in &active_vols {
-            if is_cancelled() {
+            let Some(tbl) = DirectVolumeChunkTable::build_for_volume_cancellable(
+                v,
+                &exclude_opts,
+                &is_cancelled,
+            ) else {
                 return json!({ "success": false, "cancelled": true, "results": [], "elapsedMs": 0 });
-            }
-            let tbl = DirectVolumeChunkTable::build_for_volume(v, &exclude_opts);
+            };
             total += tbl.total_live as usize;
             tables.push(tbl);
         }
@@ -352,149 +270,51 @@ pub(crate) fn handle_open_viewport(
 
         dupe_mode = expr.duplicate_mode();
         let matcher = PathExclusionMatcher::compile(&exclude_opts.patterns);
-        let needs_meta_filter = !is_empty_browse && expr.needs_metadata();
-        let needs_meta_sort = matches!(
-            sort_field,
-            ViewportSortField::Size | ViewportSortField::Modified | ViewportSortField::Created
-        );
-        let hydrate_started = Instant::now();
-        let mut hydrated_count = 0usize;
 
-        let mut hits: Vec<ViewportSlotHit> = Vec::new();
-        for (vi, vol) in active_vols.iter().enumerate() {
-            if is_cancelled() {
-                return json!({ "success": false, "cancelled": true, "results": [], "elapsedMs": 0 });
-            }
-            vol.with_store_read(|store| {
-                let total_slots = store.slot_count();
-                for slot in 0..total_slots {
-                    if (slot & 0xFFF) == 0 && is_cancelled() {
-                        return;
-                    }
-                    // 阶段 1：零路径拼接预筛（ASCII 文件名零堆分配），过滤 95%+ 不匹配槽位后再物化完整路径
-                    let Some((raw_name, is_dir, fsize, ctime, mtime, attrs)) =
-                        store.slot_raw_name_and_meta(slot)
-                    else {
-                        continue;
-                    };
-                    if !prefilter_exclude_without_full_path(
-                        &exclude_opts,
-                        &matcher,
-                        &raw_name,
-                        is_dir,
-                        attrs,
-                    ) {
-                        continue;
-                    }
-                    if !is_empty_browse
-                        && !expr.quick_prefilter_name_and_meta(
-                            &raw_name,
-                            is_dir,
-                            fsize,
-                            ctime,
-                            mtime,
-                            vol.desc.drive_letter,
-                            store.slot_pinyin_ascii(slot),
-                        )
-                    {
-                        continue;
-                    }
-
-                    // 阶段 2：仅对通过预筛的候选槽位物化完整路径并执行精确过滤与 ACL 隔离
-                    let Some(mut item) = store.materialize_slot(slot) else {
-                        continue;
-                    };
-                    if !matcher.has_only_single_segment_patterns()
-                        && !exclude_opts.record_allowed(
-                            &matcher,
-                            &item.file_name,
-                            &item.full_path,
-                            item.is_directory,
-                            item.file_attributes,
-                        )
-                    {
-                        continue;
-                    }
-                    if needs_meta_filter
-                        && !item.is_directory
-                        && item.file_size == 0
-                        && item.last_write_time == 0
-                        && hydrated_count < 4096
-                        && hydrate_started.elapsed().as_millis() < 250
-                        && !should_skip_metadata_handle_touch(&item.file_name, &item.full_path)
-                    {
-                        hydrated_count += 1;
-                        if let Some((sz, ct, mt)) = query_disk_file_metadata_no_open(&item.full_path) {
-                            item.file_size = sz;
-                            if item.creation_time == 0 {
-                                item.creation_time = ct;
-                            }
-                            if item.last_write_time == 0 {
-                                item.last_write_time = mt;
-                            }
-                        }
-                    }
-                    if !is_empty_browse && !expr.matches_item(&item, vol.desc.drive_letter) {
-                        continue;
-                    }
-                    if !auth.is_admin && !is_path_allowed_for_client(&item.full_path, auth) {
-                        continue;
-                    }
-                    hits.push(ViewportSlotHit {
-                        volume_idx: vi as u16,
-                        slot_idx: slot as u32,
-                        flags: u16::from(item.is_directory),
-                    });
-                }
-            });
-        }
+        // 1. 多核并行扫描（含两遍目录位图预筛 + 增量前缀缓存 + 祖先排除 + 零堆分配热循环）
+        let Some(mut hits) = collect_viewport_hits_parallel(
+            &active_vols,
+            &expr,
+            is_empty_browse,
+            parse_opts,
+            &exclude_opts,
+            &matcher,
+            auth,
+            &is_cancelled,
+        ) else {
+            return json!({ "success": false, "cancelled": true, "results": [], "elapsedMs": 0 });
+        };
 
         if expr.has_duplicate_filter() {
             let outcome =
                 filter_duplicate_viewport_hits(&active_vols, dupe_mode, &mut hits, is_cancelled);
             dupe_groups = outcome.total_groups;
+            if is_cancelled() {
+                return json!({ "success": false, "cancelled": true, "results": [], "elapsedMs": 0 });
+            }
         }
 
+        // 2. 16B 定长排序键并行提取 + 零分配纯整型排序（严禁对所有命中项提前物化完整路径！）
         let hist_snap = state
             .history_registry
             .bucket_for(client_sid)
             .capture_run_snapshot(Some(auth));
-        let sort_hydrate_started = Instant::now();
-        let mut sort_hydrated = 0usize;
-        let mut keyed: Vec<(ViewportSlotHit, SearchResultItem)> = hits
-            .into_iter()
-            .filter_map(|h| {
-                let vol = active_vols.get(h.volume_idx as usize)?;
-                let mut item = vol.with_store_read(|s| s.materialize_slot(h.slot_idx as usize))?;
-                if needs_meta_sort
-                    && !item.is_directory
-                    && item.file_size == 0
-                    && item.last_write_time == 0
-                    && sort_hydrated < 4096
-                    && sort_hydrate_started.elapsed().as_millis() < 250
-                    && !is_cancelled()
-                    && !should_skip_metadata_handle_touch(&item.file_name, &item.full_path)
-                {
-                    sort_hydrated += 1;
-                    if let Some((sz, ct, mt)) = query_disk_file_metadata_no_open(&item.full_path) {
-                        item.file_size = sz;
-                        if item.creation_time == 0 {
-                            item.creation_time = ct;
-                        }
-                        if item.last_write_time == 0 {
-                            item.last_write_time = mt;
-                        }
-                    }
-                }
-                item.match_rank = expr.calculate_rank(&item.file_name);
-                Some((h, item))
-            })
-            .collect();
+        if !sort_viewport_hits_parallel(
+            &active_vols,
+            &mut hits,
+            &expr,
+            sort_field,
+            sort_asc,
+            &hist_snap,
+            dupe_mode,
+            &is_cancelled,
+        ) {
+            return json!({ "success": false, "cancelled": true, "results": [], "elapsedMs": 0 });
+        }
 
-        sort_viewport_items(&mut keyed, sort_field, sort_asc, &hist_snap, dupe_mode);
-        let refs: Vec<CompactSlotRef64> = keyed
+        let refs: Vec<CompactSlotRef64> = hits
             .into_iter()
-            .map(|(h, _)| CompactSlotRef64 {
+            .map(|h| CompactSlotRef64 {
                 slot_idx: h.slot_idx,
                 volume_idx: h.volume_idx,
                 flags: 0,
@@ -519,6 +339,7 @@ pub(crate) fn handle_open_viewport(
         (sid, mode.as_str(), total)
     };
 
+    // 3. 仅对第 0 页（<= 256 行）按需物化完整路径与元数据
     let first_page = state
         .viewport_store
         .fetch_page(session_id, 0, page_size, client_sid, Some(auth));
@@ -728,7 +549,8 @@ pub(crate) fn handle_default_search(
     let mut prog_meta: Option<(bool, usize, u64, usize)> = None;
 
     if is_explicit_content || search_mode == "content" {
-        let plan = SearchExpression::build_content_plan(&query_str, !is_explicit_content, parse_opts);
+        let plan =
+            SearchExpression::build_content_plan(&query_str, !is_explicit_content, parse_opts);
         let (items, has_more, next_cursor, plan_id, total_cands) = run_content_search_batch(
             state,
             &active_vols,
@@ -755,6 +577,7 @@ pub(crate) fn handle_default_search(
         let name_hits = run_name_search(
             &active_vols,
             &expr,
+            parse_opts,
             &exclude_opts,
             &hist_snap,
             requested_limit,
@@ -802,6 +625,7 @@ pub(crate) fn handle_default_search(
         let name_hits = run_name_search(
             &active_vols,
             &expr,
+            parse_opts,
             &exclude_opts,
             &hist_snap,
             requested_limit,
@@ -844,9 +668,11 @@ pub(crate) fn handle_default_search(
     resp
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_name_search<F>(
     active_vols: &[Arc<VolumeIndex>],
     expr: &SearchExpression,
+    parse_opts: SearchParseOptions,
     exclude_opts: &SearchExcludeOptions,
     hist_snap: &RunHistorySnapshot,
     max_count: usize,
@@ -854,103 +680,47 @@ fn run_name_search<F>(
     is_cancelled: &F,
 ) -> Vec<SearchResultItem>
 where
-    F: Fn() -> bool,
+    F: Fn() -> bool + Sync,
 {
     let matcher = PathExclusionMatcher::compile(&exclude_opts.patterns);
-    let needs_meta = expr.needs_metadata();
-    let hydrate_started = Instant::now();
-    let mut hydrated_count = 0usize;
-    let mut results = Vec::new();
-    let mut seen_paths = HashSet::new();
+    let Some(mut hits) = collect_viewport_hits_parallel(
+        active_vols,
+        expr,
+        false,
+        parse_opts,
+        exclude_opts,
+        &matcher,
+        auth,
+        is_cancelled,
+    ) else {
+        return Vec::new();
+    };
 
-    for vol in active_vols {
+    if expr.has_duplicate_filter() {
+        let dupe_mode = expr.duplicate_mode();
+        let _ = filter_duplicate_viewport_hits(active_vols, dupe_mode, &mut hits, is_cancelled);
         if is_cancelled() {
-            break;
+            return Vec::new();
         }
-        vol.with_store_read(|store| {
-            let total_slots = store.slot_count();
-            for slot in 0..total_slots {
-                if (slot & 0xFFF) == 0 && is_cancelled() {
-                    return;
-                }
-                // 阶段 1：零路径拼接文件名/属性预筛（ASCII 零堆分配）
-                let Some((raw_name, is_dir, fsize, ctime, mtime, attrs)) =
-                    store.slot_raw_name_and_meta(slot)
-                else {
-                    continue;
-                };
-                if !prefilter_exclude_without_full_path(
-                    exclude_opts,
-                    &matcher,
-                    &raw_name,
-                    is_dir,
-                    attrs,
-                ) {
-                    continue;
-                }
-                if !expr.quick_prefilter_name_and_meta(
-                    &raw_name,
-                    is_dir,
-                    fsize,
-                    ctime,
-                    mtime,
-                    vol.desc.drive_letter,
-                    store.slot_pinyin_ascii(slot),
-                ) {
-                    continue;
-                }
-
-                // 阶段 2：命中预筛后再物化完整路径做精确全路径与 ACL 校验
-                let Some(mut item) = store.materialize_slot(slot) else {
-                    continue;
-                };
-                if !matcher.has_only_single_segment_patterns()
-                    && !exclude_opts.record_allowed(
-                        &matcher,
-                        &item.file_name,
-                        &item.full_path,
-                        item.is_directory,
-                        item.file_attributes,
-                    )
-                {
-                    continue;
-                }
-                if needs_meta
-                    && !item.is_directory
-                    && item.file_size == 0
-                    && item.last_write_time == 0
-                    && hydrated_count < 4096
-                    && hydrate_started.elapsed().as_millis() < 250
-                    && !should_skip_metadata_handle_touch(&item.file_name, &item.full_path)
-                {
-                    hydrated_count += 1;
-                    if let Some((sz, ct, mt)) = query_disk_file_metadata_no_open(&item.full_path) {
-                        item.file_size = sz;
-                        if item.creation_time == 0 {
-                            item.creation_time = ct;
-                        }
-                        if item.last_write_time == 0 {
-                            item.last_write_time = mt;
-                        }
-                    }
-                }
-                if !expr.matches_item(&item, vol.desc.drive_letter) {
-                    continue;
-                }
-                if !is_path_allowed_for_client(&item.full_path, auth) {
-                    continue;
-                }
-                if !seen_paths.insert(normalize_path_key(&item.full_path)) {
-                    continue;
-                }
+        let mut results = Vec::with_capacity(hits.len());
+        let mut seen_paths = HashSet::with_capacity(hits.len());
+        for h in hits {
+            if is_cancelled() {
+                return Vec::new();
+            }
+            let Some(vol) = active_vols.get(h.volume_idx as usize) else {
+                continue;
+            };
+            let Some(mut item) = vol.with_store_read(|s| s.materialize_slot(h.slot_idx as usize))
+            else {
+                continue;
+            };
+            if seen_paths.insert(normalize_path_key(&item.full_path)) {
                 item.match_rank = expr.calculate_rank(&item.file_name);
                 results.push(item);
             }
-        });
-    }
-
-    if expr.has_duplicate_filter() {
-        if expr.duplicate_mode() == SearchDuplicateMode::FileSize && results.len() <= 4096 {
+        }
+        if dupe_mode == SearchDuplicateMode::FileSize && results.len() <= 4096 {
             let started = Instant::now();
             for (idx, item) in results.iter_mut().enumerate() {
                 if is_cancelled() {
@@ -975,948 +745,52 @@ where
         }
         let _ = filter_duplicates_with_acl_guard(
             &mut results,
-            expr.duplicate_mode(),
+            dupe_mode,
             auth.is_admin,
             |p| is_path_allowed_for_client(p, auth),
         );
-    } else {
-        results.sort_by(|a, b| {
-            let fa = hist_snap.lookup(&a.full_path).frecency_score;
-            let fb = hist_snap.lookup(&b.full_path).frecency_score;
-            a.match_rank
-                .cmp(&b.match_rank)
-                .then_with(|| a.path_tier.cmp(&b.path_tier))
-                .then_with(|| fb.total_cmp(&fa))
-                .then_with(|| b.folder_priority.cmp(&a.folder_priority))
-                .then_with(|| a.file_name.to_lowercase().cmp(&b.file_name.to_lowercase()))
-        });
+        if results.len() > max_count {
+            results.truncate(max_count);
+        }
+        return results;
     }
 
-    if results.len() > max_count {
-        results.truncate(max_count);
+    // 常规名称搜索：16B 定长排序键并行排序后，仅对最终 `max_count` 条物化完整路径！
+    if !sort_viewport_hits_parallel(
+        active_vols,
+        &mut hits,
+        expr,
+        ViewportSortField::Relevance,
+        true,
+        hist_snap,
+        SearchDuplicateMode::None,
+        is_cancelled,
+    ) {
+        return Vec::new();
+    }
+
+    let mut results = Vec::with_capacity(max_count.min(hits.len()));
+    let mut seen_paths = HashSet::with_capacity(max_count.min(hits.len()));
+    for h in hits {
+        if results.len() >= max_count || is_cancelled() {
+            break;
+        }
+        let Some(vol) = active_vols.get(h.volume_idx as usize) else {
+            continue;
+        };
+        let Some(mut item) = vol.with_store_read(|s| s.materialize_slot(h.slot_idx as usize))
+        else {
+            continue;
+        };
+        if !is_path_allowed_for_client(&item.full_path, auth) {
+            continue;
+        }
+        if seen_paths.insert(normalize_path_key(&item.full_path)) {
+            item.match_rank = expr.calculate_rank(&item.file_name);
+            results.push(item);
+        }
     }
     results
-}
-
-/// 构造完备的 `ContentPlanCache` 签名（覆盖 SID/管理员、模式、内容词、大小写、过滤表达式、盘符、排除选项与格式过滤）。
-#[allow(clippy::too_many_arguments)]
-fn build_content_plan_signature(
-    auth: &PipeClientAuthSession,
-    search_mode: &str,
-    plan: &ContentSearchPlan,
-    parse_opts: SearchParseOptions,
-    enabled_drives: &[char],
-    exclude_opts: &SearchExcludeOptions,
-    format_filter: Option<&ContentFormatFilter>,
-) -> String {
-    let mut sig = String::with_capacity(256);
-    sig.push_str(&auth.client_sid);
-    sig.push(':');
-    sig.push(if auth.is_admin { '1' } else { '0' });
-    sig.push('\x1f');
-    sig.push_str(search_mode);
-    sig.push('\x1f');
-    for (i, t) in plan.content_terms.iter().enumerate() {
-        if i > 0 {
-            sig.push('\x1e');
-        }
-        if plan.case_sensitive {
-            sig.push_str(t);
-        } else {
-            sig.push_str(&t.to_lowercase());
-        }
-    }
-    sig.push('\x1f');
-    sig.push(if plan.case_sensitive { '1' } else { '0' });
-    sig.push(if parse_opts.pinyin_enabled { '1' } else { '0' });
-    sig.push(if parse_opts.match_path { '1' } else { '0' });
-    sig.push(if parse_opts.case_sensitive { '1' } else { '0' });
-    sig.push('\x1f');
-    sig.push_str(plan.file_filter_expr.raw_query());
-    sig.push('\x1f');
-    let mut sorted_drives: Vec<char> = enabled_drives
-        .iter()
-        .map(|c| c.to_ascii_uppercase())
-        .collect();
-    sorted_drives.sort_unstable();
-    sorted_drives.dedup();
-    for d in sorted_drives {
-        sig.push(d);
-    }
-    sig.push('\x1f');
-    sig.push(if exclude_opts.exclude_hidden { '1' } else { '0' });
-    sig.push(if exclude_opts.exclude_system { '1' } else { '0' });
-    sig.push(if exclude_opts.exclude_folders { '1' } else { '0' });
-    sig.push(if exclude_opts.exclude_files { '1' } else { '0' });
-    sig.push(if exclude_opts.exclude_shortcuts { '1' } else { '0' });
-    sig.push('\x1f');
-    for pat in &exclude_opts.patterns {
-        sig.push_str(pat);
-        sig.push(';');
-    }
-    sig.push('\x1f');
-    if let Some(ff) = format_filter {
-        let mut custom: Vec<&str> = ff.custom_exts.iter().map(String::as_str).collect();
-        custom.sort_unstable();
-        for ext in custom {
-            sig.push('+');
-            sig.push_str(ext);
-            sig.push(',');
-        }
-        sig.push('|');
-        let mut disabled: Vec<&str> = ff.disabled_exts.iter().map(String::as_str).collect();
-        disabled.sort_unstable();
-        for ext in disabled {
-            sig.push('-');
-            sig.push_str(ext);
-            sig.push(',');
-        }
-    }
-    sig
-}
-
-/// 三层快慢车道交错排序（FastText 严格前置 + StructuredDoc / HeavyComOrPdf 步进穿插，显式重格式查询自动豁免，100% 零丢弃）。
-fn order_candidates_by_lane<T>(
-    mut items: Vec<T>,
-    explicit_heavy_target: bool,
-    candidate_ref: impl Fn(&T) -> &ContentCandidate,
-) -> Vec<T> {
-    if items.len() <= 1 {
-        return items;
-    }
-    let cmp_prio = |a: &T, b: &T| {
-        let ca = candidate_ref(a);
-        let cb = candidate_ref(b);
-        cb.priority_score
-            .total_cmp(&ca.priority_score)
-            .then_with(|| cb.last_write_time.cmp(&ca.last_write_time))
-    };
-
-    if explicit_heavy_target {
-        items.sort_by(cmp_prio);
-        return items;
-    }
-
-    let mut fast = Vec::new();
-    let mut structured = Vec::new();
-    let mut heavy = Vec::new();
-    for item in items {
-        let c = candidate_ref(&item);
-        match classify_content_candidate_lane(&c.file_name, c.file_size, c.is_heavy_format) {
-            ContentCandidateLane::FastText => fast.push(item),
-            ContentCandidateLane::StructuredDoc => structured.push(item),
-            ContentCandidateLane::HeavyComOrPdf => heavy.push(item),
-        }
-    }
-    fast.sort_by(&cmp_prio);
-    structured.sort_by(&cmp_prio);
-    heavy.sort_by(&cmp_prio);
-
-    let total = fast.len() + structured.len() + heavy.len();
-    let mut out = Vec::with_capacity(total);
-    let mut fi = fast.into_iter();
-    let mut si = structured.into_iter();
-    let mut hi = heavy.into_iter();
-
-    // 1. 先放入严格快车道领跑段（确保普通文本/代码毫秒级首屏响应）
-    for _ in 0..DEFAULT_FAST_LANE_STRICT_LEAD_COUNT {
-        if let Some(f) = fi.next() {
-            out.push(f);
-        } else {
-            break;
-        }
-    }
-
-    // 2. 中段按固定步长穿插 StructuredDoc 与 HeavyComOrPdf
-    let mut fast_since_struct = 0usize;
-    let mut emitted_since_com = 0usize;
-    for f in fi {
-        out.push(f);
-        fast_since_struct += 1;
-        emitted_since_com += 1;
-        if fast_since_struct >= DEFAULT_STRUCTURED_HEAVY_STRIDE {
-            fast_since_struct = 0;
-            if let Some(s) = si.next() {
-                out.push(s);
-                emitted_since_com += 1;
-            }
-        }
-        if out.len() >= DEFAULT_COM_HEAVY_DEFER_HORIZON
-            && emitted_since_com >= DEFAULT_COM_HEAVY_STRIDE
-        {
-            emitted_since_com = 0;
-            if let Some(h) = hi.next() {
-                out.push(h);
-            }
-        }
-    }
-
-    // 3. 尾段全部无损追加（100% 零漏扫）
-    out.extend(si);
-    out.extend(hi);
-    out
-}
-
-fn scan_single_content_candidate<F>(
-    state: &Arc<ServiceRuntimeState>,
-    cand: &ContentCandidate,
-    plan: &ContentSearchPlan,
-    format_filter: Option<&ContentFormatFilter>,
-    hist_snap: &RunHistorySnapshot,
-    is_cancelled: &F,
-) -> Option<(i32, i32, Value)>
-where
-    F: Fn() -> bool,
-{
-    if state
-        .content_engine
-        .slow_breaker
-        .has_candidate_entry(&cand.full_path)
-    {
-        let (check_sz, check_mt) = match query_disk_file_metadata_no_open(&cand.full_path) {
-            Some((sz, _, mt)) => (sz, mt),
-            None => (cand.file_size, cand.last_write_time),
-        };
-        if state.content_engine.slow_breaker.should_skip(
-            &cand.full_path,
-            check_sz,
-            check_mt,
-            monotonic_tick_ms(),
-        ) {
-            return None;
-        }
-    }
-
-    let per_file_budget_ms = if cand.is_heavy_format {
-        PER_FILE_CONTENT_EXTRACT_BUDGET_MS.max(HEAVY_PER_FILE_EXTRACT_BUDGET_MS)
-    } else {
-        PER_FILE_CONTENT_EXTRACT_BUDGET_MS
-    };
-    let file_t0 = Instant::now();
-    let per_file_cancel = || {
-        is_cancelled() || (file_t0.elapsed().as_millis() as u64) >= per_file_budget_ms
-    };
-
-    let snippets = state.content_engine.search_file(
-        &cand.full_path,
-        &plan.content_terms,
-        plan.case_sensitive,
-        3,
-        &per_file_cancel,
-        format_filter,
-    );
-
-    // 全格式毒丸慢文件熔断（覆盖 PDF / ZipXml / PlainText / PSD / DXF / IFilter 全部提取路径）
-    let file_elapsed_ms = file_t0.elapsed().as_millis() as u64;
-    if file_elapsed_ms >= SLOW_FILE_TRIP_THRESHOLD_MS {
-        let (rec_sz, rec_mt) = match query_disk_file_metadata_no_open(&cand.full_path) {
-            Some((sz, _, mt)) => (sz, mt),
-            None => (cand.file_size, cand.last_write_time),
-        };
-        state.content_engine.slow_breaker.record_slow_file(
-            &cand.full_path,
-            rec_sz,
-            rec_mt,
-            file_elapsed_ms,
-            monotonic_tick_ms(),
-        );
-    }
-
-    if snippets.is_empty() {
-        return None;
-    }
-
-    let rel = assess_content_relevance(&snippets, &plan.content_terms, plan.case_sensitive);
-    let hist = hist_snap.lookup(&cand.full_path);
-    let snips_json: Vec<Value> = snippets
-        .iter()
-        .map(|s| {
-            json!({
-                "lineNumber": s.line_number,
-                "lineContent": s.line_content,
-                "matchOffset": s.match_offset,
-                "matchLength": s.match_length
-            })
-        })
-        .collect();
-
-    let item = json!({
-        "name": cand.file_name,
-        "path": cand.full_path,
-        "isDirectory": false,
-        "size": cand.file_size,
-        "creationTime": cand.creation_time,
-        "lastWriteTime": cand.last_write_time,
-        "lastAccessTime": 0,
-        "attributes": 0,
-        "runCount": hist.run_count,
-        "frecencyScore": hist.frecency_score,
-        "contentRelevanceTier": rel.tier,
-        "contentRelevanceScore": rel.score,
-        "snippets": snips_json
-    });
-    Some((rel.tier, rel.score, item))
-}
-
-#[allow(clippy::too_many_arguments)]
-fn handle_open_viewport_content_query<F>(
-    state: &Arc<ServiceRuntimeState>,
-    active_vols: &[Arc<VolumeIndex>],
-    indexing_drives: &[char],
-    total_indexed: usize,
-    combined_gen: u64,
-    plan: &ContentSearchPlan,
-    exclude_opts: &SearchExcludeOptions,
-    format_filter: Option<&ContentFormatFilter>,
-    sort_field: ViewportSortField,
-    sort_asc: bool,
-    max_results: usize,
-    page_size: usize,
-    hist_snap: &RunHistorySnapshot,
-    auth: &PipeClientAuthSession,
-    is_external: bool,
-    t0: Instant,
-    is_cancelled: &F,
-) -> Value
-where
-    F: Fn() -> bool + Sync,
-{
-    let client_sid = auth.client_sid.as_str();
-    if plan.content_terms.is_empty() {
-        state.viewport_store.close_session(0, client_sid);
-        return json!({
-            "success": true,
-            "available": true,
-            "status": "ready",
-            "sessionId": 0,
-            "sessionMode": "content_filtered",
-            "totalMatched": 0,
-            "totalIndexedFiles": total_indexed,
-            "indexGeneration": combined_gen,
-            "offset": 0,
-            "pageSize": page_size,
-            "sortField": sort_field.as_str(),
-            "sortDirection": if sort_asc { "asc" } else { "desc" },
-            "elapsedMs": t0.elapsed().as_millis() as u64,
-            "cancelled": false,
-            "results": []
-        });
-    }
-
-    let matcher = PathExclusionMatcher::compile(&exclude_opts.patterns);
-    let mut raw_cands: Vec<(ViewportSlotHit, ContentCandidate)> = Vec::new();
-    for (vi, vol) in active_vols.iter().enumerate() {
-        if is_cancelled() {
-            return json!({ "success": false, "cancelled": true, "results": [], "elapsedMs": 0 });
-        }
-        vol.with_store_read(|store| {
-            let total_slots = store.slot_count();
-            for slot in 0..total_slots {
-                if (slot & 0xFFF) == 0 && is_cancelled() {
-                    return;
-                }
-                let Some((raw_name, is_dir, fsize, ctime, mtime, attrs)) =
-                    store.slot_raw_name_and_meta(slot)
-                else {
-                    continue;
-                };
-                if is_dir {
-                    continue;
-                }
-                let ext = extract_extension_lower(&raw_name);
-                if !ContentSearchEngine::can_search_extension(&ext, format_filter) {
-                    continue;
-                }
-                if !prefilter_exclude_without_full_path(
-                    exclude_opts,
-                    &matcher,
-                    &raw_name,
-                    false,
-                    attrs,
-                ) {
-                    continue;
-                }
-                if !plan.file_filter_expr.is_empty()
-                    && !plan.file_filter_expr.quick_prefilter_name_and_meta(
-                        &raw_name,
-                        false,
-                        fsize,
-                        ctime,
-                        mtime,
-                        vol.desc.drive_letter,
-                        store.slot_pinyin_ascii(slot),
-                    )
-                {
-                    continue;
-                }
-                let Some(item) = store.materialize_slot(slot) else {
-                    continue;
-                };
-                if !matcher.has_only_single_segment_patterns()
-                    && !exclude_opts.record_allowed(
-                        &matcher,
-                        &item.file_name,
-                        &item.full_path,
-                        false,
-                        item.file_attributes,
-                    )
-                {
-                    continue;
-                }
-                if !plan.file_filter_expr.is_empty()
-                    && !plan.file_filter_expr.matches_item(&item, vol.desc.drive_letter)
-                {
-                    continue;
-                }
-                if !is_path_allowed_for_client(&item.full_path, auth) {
-                    continue;
-                }
-                if is_external && is_sensitive_credential_path_external(&item.full_path) {
-                    continue;
-                }
-                let frecency = hist_snap.lookup(&item.full_path).frecency_score;
-                raw_cands.push((
-                    ViewportSlotHit {
-                        volume_idx: vi as u16,
-                        slot_idx: slot as u32,
-                        flags: 0,
-                    },
-                    ContentCandidate {
-                        file_name: item.file_name,
-                        full_path: item.full_path,
-                        file_size: item.file_size,
-                        creation_time: item.creation_time,
-                        last_write_time: item.last_write_time,
-                        is_heavy_format: is_heavy_content_extension(&ext),
-                        priority_score: (item.folder_priority as f64) + frecency * 100.0,
-                    },
-                ));
-            }
-        });
-    }
-
-    let explicit_heavy = query_explicitly_targets_heavy_format(&plan.file_filter_expr);
-    let ordered = order_candidates_by_lane(raw_cands, explicit_heavy, |(_, c)| c);
-    let total_cands = ordered.len();
-    let cap_limit = if max_results > 0 {
-        max_results
-    } else {
-        DEFAULT_CONTENT_MAX_RESULTS
-    };
-
-    let max_heavy = compute_max_concurrent_heavy_queries(
-        state.main_pipe_worker_count.load(Ordering::Acquire),
-        state.db_on_rotational_hdd.load(Ordering::Acquire),
-    );
-    let num_workers = if total_cands >= 8 && max_heavy > 1 {
-        max_heavy.min(total_cands).clamp(1, 4)
-    } else {
-        1
-    };
-    let bulkhead = HeavyFormatBulkhead::new(compute_heavy_bulkhead_limit(num_workers));
-    let deferred_queue = DeferredHeavyIndexQueue::default();
-    let next_idx = AtomicUsize::new(0);
-    let hit_count = AtomicUsize::new(0);
-    type MatchedViewportContentRow = (ViewportSlotHit, ContentCandidate, i32, i32, usize, Value);
-    let matched_rows: Mutex<Vec<MatchedViewportContentRow>> = Mutex::new(Vec::new());
-
-    {
-        let run_worker = || {
-            let Some(_imp) = ScopedImpersonationGuard::enter_for_auth(auth) else {
-                return;
-            };
-            let should_stop = || is_cancelled() || hit_count.load(Ordering::Acquire) >= cap_limit;
-            let process_idx = |idx: usize| {
-                let (slot_hit, ref cand) = ordered[idx];
-                if let Some((tier, score, json_val)) = scan_single_content_candidate(
-                    state,
-                    cand,
-                    plan,
-                    format_filter,
-                    hist_snap,
-                    is_cancelled,
-                ) {
-                    let prev = hit_count.fetch_add(1, Ordering::AcqRel);
-                    if prev < cap_limit {
-                        matched_rows.lock().unwrap_or_else(|e| e.into_inner()).push((
-                            slot_hit,
-                            cand.clone(),
-                            tier,
-                            score,
-                            idx,
-                            json_val,
-                        ));
-                    }
-                }
-            };
-
-            while !should_stop() {
-                if deferred_queue.approx_size() > 0 {
-                    if let Some(_permit) = bulkhead.try_acquire() {
-                        if let Some(d_idx) = deferred_queue.try_pop() {
-                            process_idx(d_idx);
-                            continue;
-                        }
-                    } else if deferred_queue.approx_size() >= MAX_DEFERRED_HEAVY_QUEUE_BACKPRESSURE
-                    {
-                        let Some(_permit) = bulkhead.acquire_or_stop(should_stop) else {
-                            break;
-                        };
-                        if let Some(d_idx) = deferred_queue.try_pop() {
-                            process_idx(d_idx);
-                        }
-                        continue;
-                    }
-                }
-
-                let idx = next_idx.fetch_add(1, Ordering::Relaxed);
-                if idx >= total_cands {
-                    break;
-                }
-                if !ordered[idx].1.is_heavy_format {
-                    process_idx(idx);
-                } else if let Some(_permit) = bulkhead.try_acquire() {
-                    process_idx(idx);
-                } else {
-                    deferred_queue.push(idx);
-                }
-            }
-
-            while !should_stop() && deferred_queue.approx_size() > 0 {
-                let Some(_permit) = bulkhead.acquire_or_stop(should_stop) else {
-                    break;
-                };
-                let Some(d_idx) = deferred_queue.try_pop() else {
-                    break;
-                };
-                process_idx(d_idx);
-            }
-        };
-
-        if num_workers <= 1 {
-            run_worker();
-        } else {
-            std::thread::scope(|scope| {
-                for _ in 0..num_workers {
-                    scope.spawn(run_worker);
-                }
-            });
-        }
-    }
-
-    if is_cancelled() {
-        return json!({ "success": false, "cancelled": true, "results": [], "elapsedMs": 0 });
-    }
-
-    let mut rows = matched_rows.into_inner().unwrap_or_else(|e| e.into_inner());
-    rows.sort_by(|a, b| {
-        let ord = match sort_field {
-            ViewportSortField::Relevance => a
-                .2
-                .cmp(&b.2)
-                .then_with(|| b.3.cmp(&a.3))
-                .then_with(|| a.4.cmp(&b.4)),
-            ViewportSortField::Name => a
-                .1
-                .file_name
-                .to_lowercase()
-                .cmp(&b.1.file_name.to_lowercase()),
-            ViewportSortField::Path => a
-                .1
-                .full_path
-                .to_lowercase()
-                .cmp(&b.1.full_path.to_lowercase()),
-            ViewportSortField::Size => a.1.file_size.cmp(&b.1.file_size),
-            ViewportSortField::Modified => a.1.last_write_time.cmp(&b.1.last_write_time),
-            ViewportSortField::Created => a.1.creation_time.cmp(&b.1.creation_time),
-            ViewportSortField::Ext => {
-                extract_extension_lower(&a.1.file_name).cmp(&extract_extension_lower(&b.1.file_name))
-            }
-            ViewportSortField::RunCount => hist_snap
-                .lookup(&a.1.full_path)
-                .run_count
-                .cmp(&hist_snap.lookup(&b.1.full_path).run_count),
-            _ => a.2.cmp(&b.2).then_with(|| b.3.cmp(&a.3)),
-        };
-        if sort_field == ViewportSortField::Relevance || sort_asc {
-            ord
-        } else {
-            ord.reverse()
-        }
-    });
-    if rows.len() > cap_limit {
-        rows.truncate(cap_limit);
-    }
-
-    let total_matched = rows.len();
-    let refs: Vec<CompactSlotRef64> = rows
-        .iter()
-        .map(|(h, _, _, _, _, _)| CompactSlotRef64 {
-            slot_idx: h.slot_idx,
-            volume_idx: h.volume_idx,
-            flags: 0,
-        })
-        .collect();
-    let first_page_json: Vec<Value> = rows
-        .into_iter()
-        .take(page_size)
-        .map(|(_, _, _, _, _, v)| v)
-        .collect();
-
-    let (session_id, _) = state.viewport_store.store_sorted_session(
-        client_sid,
-        auth.is_admin,
-        is_external,
-        combined_gen,
-        sort_field,
-        sort_asc,
-        active_vols.to_vec(),
-        refs,
-        max_results,
-    );
-
-    let mut resp = json!({
-        "success": true,
-        "available": true,
-        "status": "ready",
-        "sessionId": session_id,
-        "sessionMode": "content_filtered",
-        "totalMatched": total_matched,
-        "totalIndexedFiles": total_indexed,
-        "indexGeneration": combined_gen,
-        "offset": 0,
-        "pageSize": page_size,
-        "sortField": sort_field.as_str(),
-        "sortDirection": if sort_asc { "asc" } else { "desc" },
-        "elapsedMs": t0.elapsed().as_millis() as u64,
-        "cancelled": false,
-        "results": first_page_json
-    });
-    if !indexing_drives.is_empty() {
-        resp["partialIndex"] = Value::Bool(true);
-        resp["indexingDrives"] = Value::Array(
-            indexing_drives
-                .iter()
-                .map(|c| Value::String(c.to_string()))
-                .collect(),
-        );
-    }
-    resp
-}
-
-#[allow(clippy::too_many_arguments)]
-fn run_content_search_batch<F>(
-    state: &Arc<ServiceRuntimeState>,
-    active_vols: &[Arc<VolumeIndex>],
-    plan: &ContentSearchPlan,
-    search_mode: &str,
-    enabled_drives: &[char],
-    parse_opts: SearchParseOptions,
-    exclude_opts: &SearchExcludeOptions,
-    format_filter: Option<&ContentFormatFilter>,
-    max_count: usize,
-    progressive: bool,
-    request_cursor: usize,
-    requested_plan_id: u64,
-    hist_snap: &RunHistorySnapshot,
-    auth: &PipeClientAuthSession,
-    is_cancelled: &F,
-) -> (Vec<Value>, bool, usize, u64, usize)
-where
-    F: Fn() -> bool + Sync,
-{
-    if plan.content_terms.is_empty() || max_count == 0 || is_cancelled() {
-        return (Vec::new(), false, 0, 0, 0);
-    }
-
-    let sig = build_content_plan_signature(
-        auth,
-        search_mode,
-        plan,
-        parse_opts,
-        enabled_drives,
-        exclude_opts,
-        format_filter,
-    );
-
-    let (candidates, active_plan_id) = if progressive && request_cursor > 0 && requested_plan_id > 0 {
-        if let Some(cached) = state.content_plan_cache.lookup(requested_plan_id, &sig) {
-            (cached, requested_plan_id)
-        } else {
-            let fresh = collect_content_candidates(
-                active_vols,
-                plan,
-                exclude_opts,
-                format_filter,
-                hist_snap,
-                auth,
-                is_cancelled,
-            );
-            let arc = Arc::new(fresh);
-            let pid = state.content_plan_cache.store(sig, Arc::clone(&arc));
-            (arc, pid)
-        }
-    } else {
-        let fresh = collect_content_candidates(
-            active_vols,
-            plan,
-            exclude_opts,
-            format_filter,
-            hist_snap,
-            auth,
-            is_cancelled,
-        );
-        let arc = Arc::new(fresh);
-        let pid = if progressive {
-            state.content_plan_cache.store(sig, Arc::clone(&arc))
-        } else {
-            0
-        };
-        (arc, pid)
-    };
-
-    let deferred_queue = state.deferred_queue_for_plan(active_plan_id);
-    let total_cands = candidates.len();
-    let start = if progressive {
-        request_cursor.min(total_cands)
-    } else {
-        0
-    };
-    if (start >= total_cands && deferred_queue.approx_size() == 0) || is_cancelled() {
-        return (Vec::new(), false, total_cands, active_plan_id, total_cands);
-    }
-
-    let remaining_cands = total_cands.saturating_sub(start) + deferred_queue.approx_size();
-    let max_heavy = compute_max_concurrent_heavy_queries(
-        state.main_pipe_worker_count.load(Ordering::Acquire),
-        state.db_on_rotational_hdd.load(Ordering::Acquire),
-    );
-    let num_workers = if remaining_cands >= 8 && max_heavy > 1 {
-        max_heavy.min(remaining_cands).clamp(1, 4)
-    } else {
-        1
-    };
-
-    let bulkhead = HeavyFormatBulkhead::new(compute_heavy_bulkhead_limit(num_workers));
-    let slice_start = Instant::now();
-    let next_cursor = AtomicUsize::new(start);
-    let hit_count = AtomicUsize::new(0);
-    let matches_mutex: Mutex<Vec<(i32, i32, usize, Value)>> = Mutex::new(Vec::new());
-
-    let check_budget_exceeded = || -> bool {
-        if !progressive {
-            return false;
-        }
-        let elapsed = slice_start.elapsed().as_millis() as u64;
-        let hit_cnt = hit_count.load(Ordering::Acquire);
-        if start == 0 {
-            hit_cnt >= PROGRESSIVE_FIRST_SLICE_MAX_HITS
-                || (hit_cnt >= 1 && elapsed >= PROGRESSIVE_FIRST_SLICE_WITH_HITS_MS)
-                || elapsed >= PROGRESSIVE_FIRST_SLICE_EMPTY_BUDGET_MS
-        } else {
-            hit_cnt >= PROGRESSIVE_FOLLOWUP_MAX_BATCH_HITS
-                || elapsed >= PROGRESSIVE_NEXT_SLICE_BUDGET_MS
-        }
-    };
-
-    {
-        let run_worker = || {
-            // 每个工作线程均须进入客户端令牌模拟上下文，严守 LocalSystem 跨账户文件 ACL 隔离！
-            let Some(_imp) = ScopedImpersonationGuard::enter_for_auth(auth) else {
-                return;
-            };
-            let should_stop = || {
-                is_cancelled()
-                    || hit_count.load(Ordering::Acquire) >= max_count
-                    || check_budget_exceeded()
-            };
-
-            let process_idx = |idx: usize| {
-                let cand = &candidates[idx];
-                if let Some((tier, score, item)) = scan_single_content_candidate(
-                    state,
-                    cand,
-                    plan,
-                    format_filter,
-                    hist_snap,
-                    is_cancelled,
-                ) {
-                    let prev = hit_count.fetch_add(1, Ordering::AcqRel);
-                    if prev < max_count {
-                        matches_mutex
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .push((tier, score, idx, item));
-                    }
-                }
-            };
-
-            // 1. 主游标与延后重型队列协同推进：重型舱壁满载绝不阻塞快车道
-            while !should_stop() {
-                if deferred_queue.approx_size() > 0 {
-                    if let Some(_permit) = bulkhead.try_acquire() {
-                        if let Some(d_idx) = deferred_queue.try_pop() {
-                            process_idx(d_idx);
-                            continue;
-                        }
-                    } else if deferred_queue.approx_size() >= MAX_DEFERRED_HEAVY_QUEUE_BACKPRESSURE
-                    {
-                        let Some(_permit) = bulkhead.acquire_or_stop(should_stop) else {
-                            break;
-                        };
-                        if let Some(d_idx) = deferred_queue.try_pop() {
-                            process_idx(d_idx);
-                        }
-                        continue;
-                    }
-                }
-
-                let idx = next_cursor.fetch_add(1, Ordering::Relaxed);
-                if idx >= total_cands {
-                    break;
-                }
-                if !candidates[idx].is_heavy_format {
-                    process_idx(idx);
-                } else if let Some(_permit) = bulkhead.try_acquire() {
-                    process_idx(idx);
-                } else {
-                    deferred_queue.push(idx);
-                }
-            }
-
-            // 2. 尾段排空：主游标走完后继续受 Bulkhead 限流排空延后重型队列，确保 0 漏扫
-            while !should_stop()
-                && next_cursor.load(Ordering::Acquire) >= total_cands
-                && deferred_queue.approx_size() > 0
-            {
-                let Some(_permit) = bulkhead.acquire_or_stop(should_stop) else {
-                    break;
-                };
-                let Some(d_idx) = deferred_queue.try_pop() else {
-                    break;
-                };
-                process_idx(d_idx);
-            }
-        };
-
-        if num_workers <= 1 {
-            run_worker();
-        } else {
-            std::thread::scope(|scope| {
-                for _ in 0..num_workers {
-                    scope.spawn(run_worker);
-                }
-            });
-        }
-    }
-
-    let mut matches = matches_mutex.into_inner().unwrap_or_else(|e| e.into_inner());
-    matches.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.cmp(&a.1)).then_with(|| a.2.cmp(&b.2)));
-    let items: Vec<Value> = matches.into_iter().map(|(_, _, _, v)| v).collect();
-    let final_cursor = next_cursor.load(Ordering::Acquire).min(total_cands);
-    let pending_deferred = deferred_queue.approx_size();
-    let has_more = progressive && !is_cancelled() && (final_cursor < total_cands || pending_deferred > 0);
-    (items, has_more, final_cursor, active_plan_id, total_cands)
-}
-
-fn collect_content_candidates<F>(
-    active_vols: &[Arc<VolumeIndex>],
-    plan: &ContentSearchPlan,
-    exclude_opts: &SearchExcludeOptions,
-    format_filter: Option<&ContentFormatFilter>,
-    hist_snap: &RunHistorySnapshot,
-    auth: &PipeClientAuthSession,
-    is_cancelled: &F,
-) -> Vec<ContentCandidate>
-where
-    F: Fn() -> bool,
-{
-    let matcher = PathExclusionMatcher::compile(&exclude_opts.patterns);
-    let mut out = Vec::new();
-    for vol in active_vols {
-        if is_cancelled() {
-            break;
-        }
-        vol.with_store_read(|store| {
-            let total_slots = store.slot_count();
-            for slot in 0..total_slots {
-                if (slot & 0xFFF) == 0 && is_cancelled() {
-                    return;
-                }
-                // 阶段 1：零路径拼接预筛（跳过目录、不支持的扩展名、排除项与文件名过滤不匹配项）
-                let Some((raw_name, is_dir, fsize, ctime, mtime, attrs)) =
-                    store.slot_raw_name_and_meta(slot)
-                else {
-                    continue;
-                };
-                if is_dir {
-                    continue;
-                }
-                let ext = extract_extension_lower(&raw_name);
-                if !ContentSearchEngine::can_search_extension(&ext, format_filter) {
-                    continue;
-                }
-                if !prefilter_exclude_without_full_path(
-                    exclude_opts,
-                    &matcher,
-                    &raw_name,
-                    false,
-                    attrs,
-                ) {
-                    continue;
-                }
-                if !plan.file_filter_expr.is_empty()
-                    && !plan.file_filter_expr.quick_prefilter_name_and_meta(
-                        &raw_name,
-                        false,
-                        fsize,
-                        ctime,
-                        mtime,
-                        vol.desc.drive_letter,
-                        store.slot_pinyin_ascii(slot),
-                    )
-                {
-                    continue;
-                }
-
-                // 阶段 2：通过预筛后再物化完整路径
-                let Some(item) = store.materialize_slot(slot) else {
-                    continue;
-                };
-                if !matcher.has_only_single_segment_patterns()
-                    && !exclude_opts.record_allowed(
-                        &matcher,
-                        &item.file_name,
-                        &item.full_path,
-                        false,
-                        item.file_attributes,
-                    )
-                {
-                    continue;
-                }
-                if !plan.file_filter_expr.is_empty()
-                    && !plan.file_filter_expr.matches_item(&item, vol.desc.drive_letter)
-                {
-                    continue;
-                }
-                if !is_path_allowed_for_client(&item.full_path, auth) {
-                    continue;
-                }
-                let frecency = hist_snap.lookup(&item.full_path).frecency_score;
-                out.push(ContentCandidate {
-                    file_name: item.file_name,
-                    full_path: item.full_path,
-                    file_size: item.file_size,
-                    creation_time: item.creation_time,
-                    last_write_time: item.last_write_time,
-                    is_heavy_format: is_heavy_content_extension(&ext),
-                    priority_score: (item.folder_priority as f64) + frecency * 100.0,
-                });
-            }
-        });
-    }
-    let explicit_heavy = query_explicitly_targets_heavy_format(&plan.file_filter_expr);
-    order_candidates_by_lane(out, explicit_heavy, |c| c)
 }
 
 fn parse_exclude_options(req: &Value, auth: &PipeClientAuthSession) -> SearchExcludeOptions {
@@ -1983,74 +857,4 @@ fn serialize_result_items(
         })
         .map(|r| serialize_single_item(r, hist_snap))
         .collect()
-}
-
-fn sort_viewport_items(
-    items: &mut [(ViewportSlotHit, SearchResultItem)],
-    field: ViewportSortField,
-    asc: bool,
-    hist_snap: &RunHistorySnapshot,
-    dupe_mode: SearchDuplicateMode,
-) {
-    if dupe_mode != SearchDuplicateMode::None && field == ViewportSortField::Relevance {
-        match dupe_mode {
-            SearchDuplicateMode::FileSize => {
-                items.sort_by(|a, b| {
-                    b.1.file_size
-                        .cmp(&a.1.file_size)
-                        .then_with(|| a.1.full_path.to_lowercase().cmp(&b.1.full_path.to_lowercase()))
-                });
-            }
-            SearchDuplicateMode::FileName => {
-                items.sort_by(|a, b| {
-                    a.1.file_name
-                        .to_lowercase()
-                        .cmp(&b.1.file_name.to_lowercase())
-                        .then_with(|| b.1.file_size.cmp(&a.1.file_size))
-                });
-            }
-            SearchDuplicateMode::None => {}
-        }
-        return;
-    }
-
-    items.sort_by(|a, b| {
-        let ord = match field {
-            ViewportSortField::Relevance => a
-                .1
-                .match_rank
-                .cmp(&b.1.match_rank)
-                .then_with(|| a.1.path_tier.cmp(&b.1.path_tier))
-                .then_with(|| b.1.folder_priority.cmp(&a.1.folder_priority))
-                .then_with(|| a.1.file_name.to_lowercase().cmp(&b.1.file_name.to_lowercase())),
-            ViewportSortField::Name => a
-                .1
-                .file_name
-                .to_lowercase()
-                .cmp(&b.1.file_name.to_lowercase()),
-            ViewportSortField::Path => a
-                .1
-                .full_path
-                .to_lowercase()
-                .cmp(&b.1.full_path.to_lowercase()),
-            ViewportSortField::Size => a.1.file_size.cmp(&b.1.file_size),
-            ViewportSortField::Modified => a.1.last_write_time.cmp(&b.1.last_write_time),
-            ViewportSortField::Created => a.1.creation_time.cmp(&b.1.creation_time),
-            ViewportSortField::Accessed => a.1.last_access_time.cmp(&b.1.last_access_time),
-            ViewportSortField::Ext => {
-                extract_extension_lower(&a.1.file_name).cmp(&extract_extension_lower(&b.1.file_name))
-            }
-            ViewportSortField::Type => a.1.is_directory.cmp(&b.1.is_directory),
-            ViewportSortField::Attributes => a.1.file_attributes.cmp(&b.1.file_attributes),
-            ViewportSortField::RunCount => hist_snap
-                .lookup(&a.1.full_path)
-                .run_count
-                .cmp(&hist_snap.lookup(&b.1.full_path).run_count),
-        };
-        if field == ViewportSortField::Relevance || asc {
-            ord
-        } else {
-            ord.reverse()
-        }
-    });
 }

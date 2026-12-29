@@ -4,5 +4,6 @@ pub mod auth;
 pub mod dispatch;
 pub mod folder_handlers;
 pub mod protocol;
+pub mod search_content_exec;
 pub mod search_exec;
 pub mod server;

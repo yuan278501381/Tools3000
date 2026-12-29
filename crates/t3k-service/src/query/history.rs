@@ -7,7 +7,7 @@
 //! - 客户端令牌模拟上下文 (`ScopedContentReadImpersonation`) 下安全读写；
 //! - 64-bit 长度+Bloom 快速只读快照 `RunHistorySnapshot` 与 Frecency 时效加权评分。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -104,12 +104,14 @@ pub struct SearchHistoryItem {
     pub last_search_date: u64,
 }
 
-/// 无锁只读运行历史快照（Bloom 预筛，万级结果循环 O(1) 零分配快筛）。
+/// 无锁只读运行历史快照（真零分配 Bloom + 基名长度位图预筛，万级排序 O(1) 零分配短路）。
 #[derive(Debug, Clone, Default)]
 pub struct RunHistorySnapshot {
     entries: HashMap<String, RunEntryStats>,
     len_mask: u64,
     bloom_mask: u64,
+    basenames_lower: HashSet<String>,
+    basename_len_mask: u64,
 }
 
 impl RunHistorySnapshot {
@@ -117,18 +119,70 @@ impl RunHistorySnapshot {
         self.entries.is_empty()
     }
 
+    /// 单趟零堆分配计算长度掩码与双哈希 Bloom 位（消除旧版 `path.chars().collect::<Vec<char>>()` 风暴）。
+    #[inline]
     fn compute_bloom_bits(path: &str) -> (u64, u64) {
-        let chars: Vec<char> = path.chars().collect();
-        let n = chars.len();
+        let mut ring = ['\0'; 6];
+        let mut n = 0usize;
+        let mut last = '\0';
+        for ch in path.chars() {
+            ring[n % 6] = ch;
+            last = ch;
+            n += 1;
+        }
         let len_bit = 1u64 << (n & 63);
         if n == 0 {
             return (len_bit, 1u64);
         }
-        let c_last = fold_path_char_lower(chars[n - 1]) as u64;
-        let c_mid = fold_path_char_lower(chars[n.saturating_sub(6)]) as u64;
+        let mid = if n <= 6 {
+            ring[0]
+        } else {
+            ring[(n - 6) % 6]
+        };
+        let c_last = fold_path_char_lower(last) as u64;
+        let c_mid = fold_path_char_lower(mid) as u64;
         let b1 = 1u64 << (((n as u64).wrapping_mul(131) ^ c_last) & 63);
         let b2 = 1u64 << (((n as u64).wrapping_mul(31) ^ c_mid.wrapping_mul(17)) & 63);
         (len_bit, b1 | b2)
+    }
+
+    /// 零分配快速判断原始文件名是否有可能命中运行历史（在排序键提取时短路 99.99% 槽位，免 `build_full_path`）。
+    #[inline]
+    pub fn may_contain_raw_name(
+        &self,
+        raw_name: crate::index::store::RawNameRef<'_>,
+        scratch_lower: &mut String,
+    ) -> bool {
+        if self.basenames_lower.is_empty() {
+            return false;
+        }
+        let approx_len = raw_name.unit_len();
+        if approx_len == 0 {
+            return false;
+        }
+        if raw_name.is_ascii() {
+            let bit = 1u64 << (approx_len & 63);
+            if (self.basename_len_mask & bit) == 0 {
+                return false;
+            }
+        }
+        scratch_lower.clear();
+        match raw_name {
+            crate::index::store::RawNameRef::Ascii(b) => {
+                for &byte in b {
+                    scratch_lower.push(byte.to_ascii_lowercase() as char);
+                }
+            }
+            crate::index::store::RawNameRef::Wide(w) => {
+                for decoded in char::decode_utf16(w.iter().copied()) {
+                    let ch = decoded.unwrap_or(char::REPLACEMENT_CHARACTER);
+                    for lc in ch.to_lowercase() {
+                        scratch_lower.push(lc);
+                    }
+                }
+            }
+        }
+        self.basenames_lower.contains(scratch_lower.as_str())
     }
 
     pub fn lookup(&self, full_path: &str) -> RunEntryStats {
@@ -277,11 +331,21 @@ impl UserHistoryBucket {
             entries: HashMap::with_capacity(st.run_records.len()),
             len_mask: 0,
             bloom_mask: 0,
+            basenames_lower: HashSet::with_capacity(st.run_records.len()),
+            basename_len_mask: 0,
         };
         for (k, rec) in &st.run_records {
             let (len_bit, bloom_bits) = RunHistorySnapshot::compute_bloom_bits(&rec.filename);
             snap.len_mask |= len_bit;
             snap.bloom_mask |= bloom_bits;
+            let leaf = match k.rfind('\\') {
+                Some(pos) => &k[pos + 1..],
+                None => k.as_str(),
+            };
+            if !leaf.is_empty() {
+                snap.basename_len_mask |= 1u64 << (leaf.len() & 63);
+                snap.basenames_lower.insert(leaf.to_string());
+            }
             snap.entries.insert(
                 k.clone(),
                 RunEntryStats {

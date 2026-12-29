@@ -1,11 +1,12 @@
 //! `search.*` 29 条缺失路由补齐（严守 `DEMAND_START` 与 P4 Shell 隔离红线）。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::{OsStr, c_void};
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 use std::process::Command;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, Once, OnceLock};
 
 use serde_json::{Map, Value, json};
 use t3k_extension_sdk::{RpcError, RpcRequest};
@@ -156,6 +157,125 @@ unsafe extern "system" {
     fn DestroyIcon(hIcon: *mut c_void) -> i32;
 }
 
+/// 有界真 LRU 图标缓存（取代旧版满 512 整表 `clear()` 引发的滚动雪崩）。
+const ICON_LRU_CAPACITY: usize = 1024;
+/// Shell 图标提取最大并发数（防止无界并发冲击 shell32，同时彻底消除全局串行大锁）。
+const MAX_ICON_EXTRACT_CONCURRENCY: usize = 4;
+
+struct IconLruCache {
+    capacity: usize,
+    tick: u64,
+    map: HashMap<String, (String, u64)>,
+    order: VecDeque<(String, u64)>,
+}
+
+impl IconLruCache {
+    fn new(capacity: usize) -> Self {
+        Self {
+            capacity: capacity.max(16),
+            tick: 0,
+            map: HashMap::with_capacity(capacity.min(1024)),
+            order: VecDeque::with_capacity(capacity.min(1024)),
+        }
+    }
+
+    fn get(&mut self, key: &str) -> Option<String> {
+        let val = self.map.get(key)?.0.clone();
+        self.tick = self.tick.wrapping_add(1);
+        let stamp = self.tick;
+        if let Some(entry) = self.map.get_mut(key) {
+            entry.1 = stamp;
+        }
+        self.order.push_back((key.to_string(), stamp));
+        self.compact_order_if_bloated();
+        Some(val)
+    }
+
+    fn put(&mut self, key: String, val: String) {
+        self.tick = self.tick.wrapping_add(1);
+        let stamp = self.tick;
+        if let Some(entry) = self.map.get_mut(&key) {
+            entry.0 = val;
+            entry.1 = stamp;
+            self.order.push_back((key, stamp));
+            self.compact_order_if_bloated();
+            return;
+        }
+        while self.map.len() >= self.capacity {
+            let Some((old_key, old_stamp)) = self.order.pop_front() else {
+                break;
+            };
+            if self
+                .map
+                .get(&old_key)
+                .is_some_and(|(_, cur_stamp)| *cur_stamp == old_stamp)
+            {
+                self.map.remove(&old_key);
+                break;
+            }
+        }
+        self.order.push_back((key.clone(), stamp));
+        self.map.insert(key, (val, stamp));
+        self.compact_order_if_bloated();
+    }
+
+    fn compact_order_if_bloated(&mut self) {
+        if self.order.len() > self.capacity.saturating_mul(4) {
+            let mut live: Vec<(String, u64)> = self
+                .map
+                .iter()
+                .map(|(k, (_, ts))| (k.clone(), *ts))
+                .collect();
+            live.sort_unstable_by_key(|(_, ts)| *ts);
+            self.order = live.into_iter().collect();
+        }
+    }
+}
+
+struct IconConcurrencyGate {
+    active: Mutex<usize>,
+    cv: Condvar,
+    limit: usize,
+}
+
+struct IconConcurrencyPermit<'a> {
+    gate: &'a IconConcurrencyGate,
+}
+
+impl Drop for IconConcurrencyPermit<'_> {
+    fn drop(&mut self) {
+        let mut g = self.gate.active.lock().unwrap_or_else(|p| p.into_inner());
+        *g = g.saturating_sub(1);
+        self.gate.cv.notify_one();
+    }
+}
+
+impl IconConcurrencyGate {
+    fn new(limit: usize) -> Self {
+        Self {
+            active: Mutex::new(0),
+            cv: Condvar::new(),
+            limit: limit.max(1),
+        }
+    }
+
+    fn acquire(&self) -> IconConcurrencyPermit<'_> {
+        let mut g = self.active.lock().unwrap_or_else(|p| p.into_inner());
+        while *g >= self.limit {
+            g = self.cv.wait(g).unwrap_or_else(|p| p.into_inner());
+        }
+        *g += 1;
+        IconConcurrencyPermit { gate: self }
+    }
+}
+
+static ICON_EXTRACTION_CALLS: AtomicU64 = AtomicU64::new(0);
+
+fn icon_concurrency_gate() -> &'static IconConcurrencyGate {
+    static GATE: OnceLock<IconConcurrencyGate> = OnceLock::new();
+    GATE.get_or_init(|| IconConcurrencyGate::new(MAX_ICON_EXTRACT_CONCURRENCY))
+}
+
 fn extract_shell_small_icon_data_url(path_or_ext: &str, is_dir: bool) -> String {
     #[cfg(windows)]
     {
@@ -170,13 +290,38 @@ fn extract_shell_small_icon_data_url(path_or_ext: &str, is_dir: bool) -> String 
         const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x0000_0010;
         const FILE_ATTRIBUTE_NORMAL: u32 = 0x0000_0080;
 
-        // 微软官方文档要求 SHGetFileInfoW 调用前必须初始化 COM；加全局互斥锁避免
-        // 多线程并发首次初始化 shell32 图标缓存表时偶发 0xc0000005 访问冲突。
-        static SHELL_ICON_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-        let _serial = SHELL_ICON_LOCK
-            .get_or_init(|| Mutex::new(()))
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
+        // 仅在进程首次调用 SHGetFileInfoW 时串行暖机 shell32 系统图像列表，避免并发初始化竞态；
+        // 暖机完成后使用最多 4 路并发信号量，彻底消除全局串行大锁阻塞。
+        static SHELL_IMAGE_LIST_WARMUP: Once = Once::new();
+        SHELL_IMAGE_LIST_WARMUP.call_once(|| {
+            let co_hr =
+                unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+            let mut sfi = ShFileInfoW::default();
+            let wide: Vec<u16> = OsStr::new("file.bin")
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect();
+            let ok = unsafe {
+                SHGetFileInfoW(
+                    wide.as_ptr(),
+                    FILE_ATTRIBUTE_NORMAL,
+                    &mut sfi,
+                    std::mem::size_of::<ShFileInfoW>() as u32,
+                    SHGFI_ICON | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES,
+                )
+            };
+            if ok != 0 && !sfi.h_icon.is_null() {
+                unsafe {
+                    let _ = DestroyIcon(sfi.h_icon);
+                }
+            }
+            if co_hr == S_OK || co_hr == S_FALSE {
+                unsafe { CoUninitialize() };
+            }
+        });
+
+        let _permit = icon_concurrency_gate().acquire();
+        ICON_EXTRACTION_CALLS.fetch_add(1, Ordering::Relaxed);
 
         struct ScopedComInit(bool);
         impl Drop for ScopedComInit {
@@ -286,10 +431,10 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
         ok
     }));
 
-    // 1. search.batchGetIcons (支持 GPUI `items` 对象映射与兼容 `paths` 数组，0 进程内加载三方缩略图扩展)
+    // 1. search.batchGetIcons (支持 GPUI `items` 对象映射与兼容 `paths` 数组，真 LRU 缓存防满 512 清空雪崩)
     root.register_host_fn("search.batchGetIcons", move |req| {
-        static ICON_CACHE: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
-        let cache_lock = ICON_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+        static ICON_CACHE: OnceLock<Mutex<IconLruCache>> = OnceLock::new();
+        let cache_lock = ICON_CACHE.get_or_init(|| Mutex::new(IconLruCache::new(ICON_LRU_CAPACITY)));
 
         if let Some(items) = req.payload.get("items").and_then(Value::as_array) {
             let mut icons_map = Map::new();
@@ -323,7 +468,6 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
                         .lock()
                         .unwrap_or_else(|p| p.into_inner())
                         .get(&resolved_key)
-                        .cloned()
                 };
                 let uri = match cached {
                     Some(u) => u,
@@ -331,11 +475,10 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
                         let target = if !path.is_empty() { path } else { ext };
                         let extracted = extract_shell_small_icon_data_url(target, is_dir);
                         if !extracted.is_empty() {
-                            let mut c = cache_lock.lock().unwrap_or_else(|p| p.into_inner());
-                            if c.len() >= 512 {
-                                c.clear();
-                            }
-                            c.insert(resolved_key.clone(), extracted.clone());
+                            cache_lock
+                                .lock()
+                                .unwrap_or_else(|p| p.into_inner())
+                                .put(resolved_key.clone(), extracted.clone());
                         }
                         extracted
                     }
@@ -372,18 +515,16 @@ pub(crate) fn register(root: &HostCompositionRoot) -> Result<(), String> {
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .get(&cache_key)
-                        .cloned()
                 };
                 let icon_data_url = match cached {
                     Some(u) => u,
                     None => {
                         let extracted = extract_shell_small_icon_data_url(p, is_dir);
                         if !extracted.is_empty() {
-                            let mut c = cache_lock.lock().unwrap_or_else(|e| e.into_inner());
-                            if c.len() >= 512 {
-                                c.clear();
-                            }
-                            c.insert(cache_key, extracted.clone());
+                            cache_lock
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .put(cache_key, extracted.clone());
                         }
                         extracted
                     }
@@ -1364,5 +1505,21 @@ mod tests {
         assert!(trim_resp.ok);
         assert_eq!(trim_resp.data.unwrap()["wokeService"], json!(false));
         assert!(root.registry().resident_pid(ResidentRole::SearchService).is_none());
+    }
+
+    #[test]
+    fn icon_lru_cache_evicts_single_coldest_entry_instead_of_clearing_whole_table() {
+        let mut lru = super::IconLruCache::new(16);
+        for i in 0..16 {
+            lru.put(format!("k{i}"), format!("v{i}"));
+        }
+        // 访问热键 k0 刷新其新鲜度
+        assert_eq!(lru.get("k0").as_deref(), Some("v0"));
+        // 插入第 17 项，仅应淘汰最冷的 k1，其余 15 项含热键 k0 全部保留（彻底消灭整表清空雪崩）
+        lru.put("k16".to_string(), "v16".to_string());
+        assert_eq!(lru.map.len(), 16);
+        assert_eq!(lru.get("k0").as_deref(), Some("v0"));
+        assert!(lru.get("k1").is_none());
+        assert_eq!(lru.get("k16").as_deref(), Some("v16"));
     }
 }

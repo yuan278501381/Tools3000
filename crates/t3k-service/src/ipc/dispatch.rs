@@ -149,7 +149,7 @@ impl ServiceRuntimeState {
             in_flight_user_queries: AtomicUsize::new(0),
             main_pipe_worker_count: AtomicUsize::new(MIN_MAIN_PIPE_WORKERS),
             memory_mode: AtomicU8::new(ServiceMemoryMode::IdleTrim as u8),
-            idle_trim_minutes: AtomicU32::new(2),
+            idle_trim_minutes: AtomicU32::new(15),
             idle_stop_minutes: AtomicU32::new(30),
             last_user_activity_tick: AtomicU64::new(now_tick),
             activity_epoch: AtomicU64::new(1),
@@ -1356,11 +1356,9 @@ pub fn bootstrap_local_volumes(state: &Arc<ServiceRuntimeState>, only_drive: Opt
         let _ = state.invalidate_content_plan_cache(ContentPlanInvalidationReason::VolumeRebuild);
     }
     state.search_index_ready.store(true, Ordering::Release);
-    // 建库收官冷路径：温和紧缩堆与工作集（遵守 HDD 零驱逐铁律）
-    let _ = perform_process_memory_trim(
-        state.db_on_rotational_hdd.load(Ordering::Acquire),
-        false,
-    );
+    // 严禁在建库/加载快照完成后立刻调用 SetProcessWorkingSetSizeEx(-1, -1) 驱逐刚读入的 350~500MB
+    // 活跃索引工作集（否则首搜与二次搜索立刻触发大面积硬缺页风暴）；仅紧缩私有进程堆碎片。
+    crate::lifecycle::memory_policy::compact_process_heap_only();
 }
 
 #[allow(dead_code)]
