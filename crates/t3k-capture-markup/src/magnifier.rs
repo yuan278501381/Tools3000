@@ -14,6 +14,7 @@ use tiny_skia::{
     PathBuilder, Pixmap, Point, Rect, SpreadMode, Stroke, Transform,
 };
 
+use crate::constants::{MAGNIFIER_MAX_SCALE, MAGNIFIER_MIN_SCALE};
 use crate::geometry::{
     AdaptiveDashResult, build_ellipse_float_contour, compute_loupe_boundary_distance,
     solve_closed_smooth_adaptive_dash, solve_open_adaptive_dash, solve_rect_adaptive_dash,
@@ -326,7 +327,9 @@ pub fn render_magnifier_element(canvas: &mut ImageBuf, elem: &MarkupElement) {
 
     let dpi = elem.dpi_scale.clamp(1.0, 4.0);
     let sqrt_dpi = dpi.sqrt();
-    let zoom = elem.magnifier_scale.clamp(1.1, 8.0);
+    let zoom = elem
+        .magnifier_scale
+        .clamp(MAGNIFIER_MIN_SCALE, MAGNIFIER_MAX_SCALE);
     let (rx, ry) = elem.effective_magnifier_radii_px();
     let rxf = rx as f32;
     let ryf = ry as f32;

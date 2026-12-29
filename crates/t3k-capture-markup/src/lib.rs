@@ -25,6 +25,8 @@ pub mod expand_canvas;
 #[cfg(feature = "windows-pal")]
 pub mod geometry;
 #[cfg(feature = "windows-pal")]
+pub mod handle_drag;
+#[cfg(feature = "windows-pal")]
 pub mod hit_test;
 #[cfg(feature = "windows-pal")]
 pub mod in_place_translate;
@@ -46,6 +48,8 @@ pub mod text_raster;
 pub mod text_replace;
 pub mod toolbar_state;
 #[cfg(feature = "windows-pal")]
+pub mod tool_profiles;
+#[cfg(feature = "windows-pal")]
 pub mod types;
 #[cfg(feature = "windows-pal")]
 pub mod watermark;
@@ -63,6 +67,11 @@ pub use beauty_shell::{
 };
 pub use constants::{
     BEAUTY_PADDING_AUTO, BEAUTY_PADDING_SLIDER_MAX, BEAUTY_PADDING_SLIDER_MIN,
+    CONFIG_MARKUP_TOOL_PROFILES_ROOT, FREEHAND_DEFAULT_MIN_STEP_SQ,
+    MAGNIFIER_CALLOUT_OFFSET_THRESHOLD_PX, MAGNIFIER_MAX_RADIUS, MAGNIFIER_MAX_SCALE,
+    MAGNIFIER_MIN_RADIUS, MAGNIFIER_MIN_SCALE, MAGNIFIER_WHEEL_STEP, MARKUP_PREFS_SCHEMA_VERSION,
+    ROTATION_SNAP_CARDINAL_STEP_DEG, ROTATION_SNAP_CARDINAL_TOL_DEG, ROTATION_SNAP_IMAGE_TOL_DEG,
+    ROTATION_SNAP_SHIFT_STEP_DEG,
 };
 #[cfg(feature = "windows-pal")]
 pub use curved_text::{
@@ -83,18 +92,31 @@ pub use expand_canvas::{
 };
 #[cfg(feature = "windows-pal")]
 pub use geometry::{
-    AdaptiveDashResult, CapTrimMetrics, DashBaseMetrics, build_ellipse_float_contour,
-    build_line_or_curve_path, build_rounded_rect_float_contour, compute_anchored_rotated_resize,
-    compute_base_dash_metrics, compute_cap_trim_metrics, compute_loupe_boundary_distance,
-    compute_smart_magnifier_callout_center, generate_catmull_rom_spline, local_to_world_2d,
-    needs_catmull_rom_smoothing, normalize_angle_deg, resolve_effective_line_caps, rotate_vec_2d,
+    AdaptiveDashResult, CapTrimMetrics, DashBaseMetrics, RotateHandleGeometry,
+    build_ellipse_float_contour, build_line_or_curve_path, build_rounded_rect_float_contour,
+    compute_anchored_rotated_resize, compute_base_dash_metrics, compute_cap_trim_metrics,
+    compute_loupe_boundary_distance, compute_rotate_handle_geometry,
+    compute_smart_magnifier_callout_center, compute_world_aabb, generate_catmull_rom_spline,
+    local_to_world_2d, needs_catmull_rom_smoothing, normalize_angle_deg,
+    resolve_effective_line_caps, rotate_vec_2d, rotated_corners_f,
     solve_closed_smooth_adaptive_dash, solve_open_adaptive_dash, solve_phase_locked_wavy_polyline,
     solve_rect_adaptive_dash, trim_polyline_ends, world_to_local_2d,
 };
 #[cfg(feature = "windows-pal")]
+pub use handle_drag::{
+    ElementDragOptions, RotationSnapResult, append_freehand_sample_point, apply_corner_radius_drag,
+    apply_element_drag_handle, apply_element_drag_handle_with_options, apply_element_rotation_drag,
+    apply_magnifier_drag_clamped, reset_element_rotation, reset_text_box_auto_size,
+    resolve_snapped_rotation_angle, toggle_element_corner_radius,
+};
+#[cfg(feature = "windows-pal")]
 pub use hit_test::{
-    MarkupHitResult, apply_element_drag_handle, element_selection_box, hit_test_element,
-    hit_test_elements, hit_test_elements_with_selection, is_endpoint_handle_tool,
+    CornerRadiusHandlePoint, HitTestContext, MarkupHitResult, can_show_corner_radius_handles,
+    compute_arrow_or_line_curve_handle, compute_corner_radius_handles,
+    compute_magnifier_focus_handle_pt, compute_text_move_grip_rect, element_selection_box,
+    hit_test_corner_radius_handles, hit_test_element, hit_test_element_with_context,
+    hit_test_elements, hit_test_elements_with_context, hit_test_elements_with_selection,
+    is_endpoint_handle_tool,
 };
 #[cfg(feature = "windows-pal")]
 pub use in_place_translate::{
@@ -117,6 +139,8 @@ pub use inpaint::{
 pub use magnifier::{render_magnifier_element, sample_and_upscale_lanczos4_replicate};
 #[cfg(feature = "windows-pal")]
 pub use preferences::{MarkupPreferences, ToolFamilyProfile, ToolFillStyleProfile};
+#[cfg(feature = "windows-pal")]
+pub use tool_profiles::{ToolProfileKey, ToolProfileTable, ToolStyleProfile};
 #[cfg(feature = "windows-pal")]
 pub use preview_bridge::{
     LineCapGeometry, MagnifierCalloutPlan, build_line_cap_geometry, build_magnifier_callout_plan,
@@ -161,7 +185,8 @@ pub use toolbar_state::{
 pub use types::{
     ArrowStyle, LineCapStyle, LineStyle, MagnifierCalloutStyle, MarkupColor, MarkupCommand,
     MarkupDocument, MarkupElement, MarkupTool, MarkupToolFamily, NumberBadgeShape, NumberFormat,
-    PointI, TextAlign, TextColorTarget, TextMarkupMode, TextReplaceBgMode, TextReplaceFontClass,
+    PointI, QUICK_PALETTE_COLORS, TextAlign, TextColorTarget, TextMarkupMode, TextReplaceBgMode,
+    TextReplaceFontClass, is_freehand_path_element, should_auto_select_after_commit,
 };
 #[cfg(feature = "windows-pal")]
 pub use watermark::{

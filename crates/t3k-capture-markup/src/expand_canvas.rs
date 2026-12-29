@@ -17,7 +17,7 @@ use crate::rasterizer::{
 };
 use crate::types::{MarkupElement, MarkupTool, PointI};
 
-/// 8 向选区拖拽手柄与主体命中枚举。
+/// 截图标注与外扩选区完整几何操控手柄枚举（保留既有 9 个变体名称 100% 兼容）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SelectionHandle {
     Body,
@@ -29,6 +29,103 @@ pub enum SelectionHandle {
     Bottom,
     LeftBottom,
     Left,
+    /// 局部放大镜：独立拖拽采样源取景中心 (`start_pt`)，镜面端保持不动。
+    FocusSource,
+    /// 局部放大镜：独立拖拽放大镜面中心 (`end_pt`)，源取景中心保持不动。
+    LensOffset,
+    /// 8 类可旋转图元：顶部棒棒糖旋转柄及四角外圈隐形旋转环带。
+    Rotate,
+    /// 矩形 / 圆角矩形 / 矩形聚光灯：内角圆角拖拽手柄。
+    CornerRadius,
+    /// 文本框编辑态：顶边微晶拖拽抓手及外围拖移环带。
+    TextMoveBorder,
+    /// 曲面文字 (`CurvedText`) 与三次丝带箭头 (`CubicRibbon`) 的贝塞尔控制点 (`0..=3`)。
+    BezierControl(u8),
+    /// 多点折线 (`is_multi_point`) 顶点控制柄索引。
+    PolylineVertex(usize),
+    /// 直线 / 普通箭头 / `SweepFade` 曲线箭头的中点弯曲弧度绿柄。
+    MidpointBend,
+}
+
+impl SelectionHandle {
+    /// 是否属于 8 方向矩形包围盒拉伸手柄 (`LeftTop..Left`)。
+    #[inline]
+    pub const fn is_box_resize_handle(self) -> bool {
+        matches!(
+            self,
+            Self::LeftTop
+                | Self::Top
+                | Self::RightTop
+                | Self::Right
+                | Self::RightBottom
+                | Self::Bottom
+                | Self::LeftBottom
+                | Self::Left
+        )
+    }
+
+    /// 是否属于 4 角缩放手柄 (`LeftTop` / `RightTop` / `RightBottom` / `LeftBottom`)。
+    #[inline]
+    pub const fn is_corner_resize_handle(self) -> bool {
+        matches!(
+            self,
+            Self::LeftTop | Self::RightTop | Self::RightBottom | Self::LeftBottom
+        )
+    }
+
+    /// 是否属于 4 边中点拉伸手柄 (`Top` / `Right` / `Bottom` / `Left`)。
+    #[inline]
+    pub const fn is_edge_resize_handle(self) -> bool {
+        matches!(self, Self::Top | Self::Right | Self::Bottom | Self::Left)
+    }
+
+    /// 是否属于平移/定位语义手柄（主体平移、文本框顶边抓手、放大镜源点/镜面独立挪动）。
+    #[inline]
+    pub const fn is_move_like(self) -> bool {
+        matches!(
+            self,
+            Self::Body | Self::TextMoveBorder | Self::FocusSource | Self::LensOffset
+        )
+    }
+
+    /// 是否属于局部放大镜专属双端独立手柄。
+    #[inline]
+    pub const fn is_magnifier_handle(self) -> bool {
+        matches!(self, Self::FocusSource | Self::LensOffset)
+    }
+
+    /// 是否属于曲线控制点、弯曲柄或折线顶点手柄。
+    #[inline]
+    pub const fn is_curve_or_vertex_handle(self) -> bool {
+        matches!(
+            self,
+            Self::BezierControl(_) | Self::PolylineVertex(_) | Self::MidpointBend
+        )
+    }
+
+    /// 是否为非 `Body` 的独立控制手柄。
+    #[inline]
+    pub const fn is_interactive_handle(self) -> bool {
+        !matches!(self, Self::Body)
+    }
+
+    /// 提取贝塞尔控制点索引 (`0..=3`)。
+    #[inline]
+    pub const fn bezier_index(self) -> Option<u8> {
+        match self {
+            Self::BezierControl(idx) => Some(idx),
+            _ => None,
+        }
+    }
+
+    /// 提取多点折线顶点索引。
+    #[inline]
+    pub const fn polyline_vertex_index(self) -> Option<usize> {
+        match self {
+            Self::PolylineVertex(idx) => Some(idx),
+            _ => None,
+        }
+    }
 }
 
 /// 外扩/裁切画布与原图之间的相对几何关系（支持多屏负坐标）。

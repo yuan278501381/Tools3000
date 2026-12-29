@@ -12,6 +12,7 @@ use crate::beauty_shell::{
     BEAUTY_TORN_BOTTOM, BEAUTY_TORN_LEFT, BEAUTY_TORN_RIGHT, BEAUTY_TORN_TOP,
     BeautyTornGeometrySpec, evaluate_beauty_torn_depth,
 };
+use crate::constants::{MAGNIFIER_MAX_SCALE, MAGNIFIER_MIN_SCALE};
 use crate::geometry::compute_loupe_boundary_distance;
 use crate::inpaint::compute_inpaint_context_padding;
 use crate::types::{
@@ -208,7 +209,9 @@ pub fn build_magnifier_callout_plan(elem: &MarkupElement) -> Option<MagnifierCal
     }
     let eff_dpi = elem.dpi_scale.clamp(1.0, 4.0);
     let sqrt_s = eff_dpi.sqrt();
-    let mag_scale = elem.magnifier_scale.clamp(1.5, 6.0);
+    let mag_scale = elem
+        .magnifier_scale
+        .clamp(MAGNIFIER_MIN_SCALE, MAGNIFIER_MAX_SCALE);
     let (rxi, ryi) = elem.effective_magnifier_radii_px();
     let (rx, ry) = (rxi as f32, ryi as f32);
     let (src_cx, src_cy) = (elem.start_pt.x as f32, elem.start_pt.y as f32);
@@ -619,12 +622,30 @@ pub fn hash_element_roi_key(elem: &MarkupElement, bg_hash: u64) -> u64 {
             | ((elem.color.b as u64) << 8)
             | (elem.color.a as u64),
         elem.text.len() as u64,
+        elem.dpi_scale.to_bits() as u64,
+        elem.corner_radius.to_bits() as u64,
     ] {
         mix(&mut h, v);
     }
-    if let Some(last) = elem.pen_points.last() {
-        mix(&mut h, last.x as u64);
-        mix(&mut h, last.y as u64);
+    if !elem.pen_points.is_empty() {
+        let n = elem.pen_points.len();
+        let first = elem.pen_points[0];
+        let mid = elem.pen_points[n / 2];
+        let last = elem.pen_points[n - 1];
+        for pt in [first, mid, last] {
+            mix(&mut h, pt.x as u64);
+            mix(&mut h, pt.y as u64);
+        }
+        if n > 3 {
+            let step = (n / 8).max(1);
+            let mut idx = step;
+            while idx < n - 1 {
+                let pt = elem.pen_points[idx];
+                mix(&mut h, pt.x as u64);
+                mix(&mut h, pt.y as u64);
+                idx += step;
+            }
+        }
     }
     for sp in &elem.text_spans {
         mix(&mut h, sp.left as u64);
