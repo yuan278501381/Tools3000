@@ -129,7 +129,7 @@ pub fn resolve_effective_plain_text(
     plain_text_by_default
 }
 
-/// 构造 `pasteItem` 宿主动作 JSON 载荷
+/// 构造 `pasteItem` 宿主动作 JSON 载荷（双写 `plainText` 与 `plainTextOnly` 兼容新旧桥接端）
 pub fn build_paste_item_action(
     id: u64,
     plain_text_only: bool,
@@ -139,6 +139,7 @@ pub fn build_paste_item_action(
     json!({
         "action": "pasteItem",
         "id": id,
+        "plainText": plain_text_only,
         "plainTextOnly": plain_text_only,
         "autoPaste": auto_paste,
         "hideAfter": hide_after,
@@ -419,7 +420,9 @@ mod tests {
 
     #[test]
     fn attach_was_focused_flag_and_active_index_clamping_work_accurately() {
-        let mut payload = build_paste_item_action(42, false, true, true);
+        let mut payload = build_paste_item_action(42, true, true, true);
+        assert_eq!(payload["plainText"], json!(true));
+        assert_eq!(payload["plainTextOnly"], json!(true));
         attach_was_focused_flag(&mut payload, true);
         assert_eq!(payload["wasFocused"], json!(true));
         attach_was_focused_flag(&mut payload, false);

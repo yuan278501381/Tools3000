@@ -21,12 +21,33 @@ use t3k_clipboard_ui_core::scroll_pool::prefetch_thumbs_around;
 use t3k_clipboard_ui_core::selection::SelectionState;
 use t3k_clipboard_ui_core::state_helpers::plan_items_snapshot_update;
 
-use crate::theme_bridge::{apply_gpui_theme, normalize_accent_id};
+use crate::theme_bridge::{
+    apply_gpui_theme, current_surface_material, desired_gpui_background_appearance,
+    normalize_accent_id, set_current_surface_material, should_sync_gpui_background_appearance,
+    SurfaceMaterial,
+};
 
 use super::role_host::emit_clipboard_action;
 use super::{win32_bridge, ClipboardAppView};
 
 impl ClipboardAppView {
+    /// 同步剪贴板窗口的 5 档表面材质与 Win11 DWM / Win10 RGN 圆角属性（跨实底/半透边界才切 GPUI 背景态，0 闪烁）
+    pub fn sync_window_material_chrome(&mut self, window: &mut Window) {
+        let target_bg = desired_gpui_background_appearance(self.surface_material);
+        if should_sync_gpui_background_appearance(self.last_bg_appearance, target_bg) {
+            window.set_background_appearance(target_bg);
+            self.last_bg_appearance = target_bg;
+        }
+        let hwnd = win32_bridge::active_hwnd();
+        win32_bridge::apply_popup_chrome_with_material(
+            hwnd,
+            self.dark,
+            12,
+            self.maximized,
+            self.surface_material.dwm_mode(),
+        );
+    }
+
     pub fn apply_show_payload(
         &mut self,
         payload: ShowPayload,
@@ -40,6 +61,7 @@ impl ClipboardAppView {
         self.fixed_locked = payload.fixed_locked;
         self.bounds_locked = payload.lock_bounds;
         self.size_locked = payload.size_locked;
+        self.surface_material = current_surface_material();
         if payload.split_ratio.is_finite() && (0.30..=0.75).contains(&payload.split_ratio) {
             self.split_ratio = payload.split_ratio;
         }
@@ -50,12 +72,24 @@ impl ClipboardAppView {
         self.show_epoch = payload.show_epoch;
         win32_bridge::set_show_epoch(payload.show_epoch);
         self.reset_ephemeral_ui_state();
+        // 呼出时对齐 main：默认回到列表顶部并确保激活项可见
+        self.list_scroll_y = 0.0;
+        if let Some(idx) =
+            t3k_clipboard_ui_core::state_helpers::resolve_clamped_active_index(
+                self.selection.active_index,
+                self.items.len(),
+            )
+        {
+            self.selection.active_index = idx;
+            self.ensure_row_visible(idx);
+        }
 
         let hwnd = win32_bridge::active_hwnd();
         win32_bridge::set_no_activate_mode(hwnd, payload.preserve_focus);
         win32_bridge::restore_hwnd_if_iconic(hwnd, payload.preserve_focus);
-        win32_bridge::apply_popup_chrome(hwnd, self.dark, 12, self.maximized);
-        // 历史剪贴板唤起始终置 HWND_TOPMOST，避免被设置页、浏览器或前置窗口遮挡
+        self.sync_window_material_chrome(window);
+        // 对齐 main:clipboard.slint `always-on-top: true`：可见悬浮期始终保持 HWND_TOPMOST，
+        // `pinned` 仅控制失焦/粘贴后不自动隐藏，消除取消置顶后被普通窗遮挡的矛盾。
         let topmost = true;
         if payload.rect.width() >= 300 && payload.rect.height() >= 240 && !self.maximized {
             win32_bridge::apply_window_rect_two_stage(
@@ -86,8 +120,11 @@ impl ClipboardAppView {
                 self.window_focused = true;
             }
             if payload.auto_focus_search {
-                self.request_interactive_focus();
                 self.focus_search_input(window, cx);
+            } else {
+                // 关键修复：auto_focus_search == false 且允许获焦时必须显式聚焦根 focus_handle，
+                // 确保首帧方向键 / Enter / Shift+Enter / Space / Delete / Ctrl+C / Esc 100% 直通！
+                window.focus(&self.focus_handle, cx);
             }
         }
         emit_clipboard_action(
@@ -122,6 +159,13 @@ impl ClipboardAppView {
         if !payload.accent_color.trim().is_empty() {
             self.accent_id = normalize_accent_id(&payload.accent_color).to_string();
         }
+        if !payload.surface_material.trim().is_empty() {
+            let mat = SurfaceMaterial::from_id(&payload.surface_material);
+            set_current_surface_material(mat);
+            self.surface_material = mat;
+        } else {
+            self.surface_material = current_surface_material();
+        }
         if let Some(u) = payload.ui_scale {
             self.user_ui_scale = clamp_ui_scale(u);
         }
@@ -145,8 +189,7 @@ impl ClipboardAppView {
         self.sync_cached_input_placeholders(&tag, window, cx);
 
         apply_gpui_theme(self.dark, &self.accent_id, Some(window), cx);
-        let hwnd = win32_bridge::active_hwnd();
-        win32_bridge::apply_popup_chrome(hwnd, self.dark, 12, self.maximized);
+        self.sync_window_material_chrome(window);
         cx.notify();
     }
 
@@ -168,16 +211,8 @@ impl ClipboardAppView {
         cx.notify();
     }
 
-    pub fn apply_groups(&mut self, snap: GroupsSnapshotDto, cx: &mut Context<Self>) {
-        self.groups = snap.groups;
-        if let Some(active) = snap.active_group_id {
-            self.active_group_id = active;
-        } else if !self.active_group_id.is_empty()
-            && !self.groups.iter().any(|g| g.id == self.active_group_id)
-        {
-            self.active_group_id.clear();
-        }
-        cx.notify();
+    pub fn apply_groups(&mut self, _snap: GroupsSnapshotDto, _cx: &mut Context<Self>) {
+        // 白名单 #4：历史剪贴板前端已移除分组管理 UI，保留静默兼容旧 IPC 协议不报错
     }
 
     pub fn apply_queue_state(&mut self, q: QueueStateDto, cx: &mut Context<Self>) {
@@ -323,12 +358,20 @@ impl ClipboardAppView {
 
     pub fn apply_topmost(&mut self, topmost: bool) {
         let hwnd = win32_bridge::active_hwnd();
-        win32_bridge::set_window_topmost(hwnd, topmost);
+        // 对齐 main:clipboard.slint `always-on-top: true`：可见悬浮期始终维持 TopMost，
+        // 避免取消图钉（仅影响失焦自动隐藏）时误撤置顶层导致剪贴板被其他窗口盖住。
+        let effective_topmost = topmost || self.visible;
+        win32_bridge::set_window_topmost(hwnd, effective_topmost);
     }
 
     pub fn focus_search_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.request_interactive_focus();
-        self.search_input.update(cx, |s, cx| s.focus(window, cx));
+        self.search_input.update(cx, |s, cx| {
+            s.focus(window, cx);
+            if !s.value().is_empty() {
+                s.select_all(window, cx);
+            }
+        });
         cx.notify();
     }
 
@@ -410,12 +453,9 @@ impl ClipboardAppView {
     ) {
         self.last_synced_lang_tag = lang_tag.to_string();
         let search_ph = self.tr("searchPlaceholder");
-        let group_ph = self.tr("newGroupPlaceholder");
         let note_ph = self.tr("notePlaceholder");
         self.search_input
             .update(cx, |s, cx| s.set_placeholder(search_ph, window, cx));
-        self.new_group_input
-            .update(cx, |s, cx| s.set_placeholder(group_ph, window, cx));
         self.note_input
             .update(cx, |s, cx| s.set_placeholder(note_ph, window, cx));
     }

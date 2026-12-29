@@ -20,8 +20,7 @@ use t3k_clipboard_ui_core::pin_order::{
 };
 use t3k_clipboard_ui_core::protocol::{
     apply_density_scope_hint_decision, cycle_list_density_for_state, page_step_for_density,
-    resolve_next_group_id, should_show_density_scope_hint, should_trigger_group_switch_key,
-    NavKeyPayload, UndoToastPayload,
+    should_show_density_scope_hint, NavKeyPayload, UndoToastPayload,
 };
 use t3k_clipboard_ui_core::scroll_pool::SCROLL_FREEZE_DEBOUNCE_MS;
 use t3k_clipboard_ui_core::selection::{
@@ -29,8 +28,8 @@ use t3k_clipboard_ui_core::selection::{
     apply_toggle_active_selection, ClickModifiers,
 };
 use t3k_clipboard_ui_core::state_helpers::{
-    attach_was_focused_flag, build_paste_item_action, resolve_assign_group_item_ids,
-    resolve_effective_plain_text, resolve_image_item_id_for_row,
+    attach_was_focused_flag, build_paste_item_action, resolve_effective_plain_text,
+    resolve_image_item_id_for_row,
 };
 use t3k_clipboard_ui_core::trash_ops::{
     classify_trash_key_command, TrashKeyDecision, EMPTY_CONFIRM_TIMEOUT_MS, UNDO_TOAST_DURATION_MS,
@@ -46,15 +45,14 @@ use super::{
 impl ClipboardAppView {
     pub fn reset_ephemeral_ui_state(&mut self) {
         self.ctx_menu.open = false;
-        self.group_picker_mode = 0;
         self.editing_note_item_id = 0;
-        self.creating_group = false;
-        self.renaming_group_id.clear();
         self.detail_is_editing = false;
         self.clear_history_confirm = false;
         self.density_scope_hint_visible = false;
         self.dragging_card = false;
         self.pending_card_drag = None;
+        self.suppress_next_click_item_id = None;
+        self.last_mouse_down_double_row = None;
         self.pin_order.reset_drag();
         self.scroll_freeze.reset();
         self.trash.reset_ephemeral();
@@ -121,7 +119,7 @@ impl ClipboardAppView {
             json!({
                 "query": self.search_query,
                 "kind": self.filter_kind,
-                "groupId": self.active_group_id,
+                "groupId": "",
                 "excludePinned": exclude_pinned,
                 "requestSeq": self.query_seq,
             }),
@@ -335,83 +333,6 @@ impl ClipboardAppView {
         cx.notify();
     }
 
-    // ── 分组管理 ──────────────────────────────────────────────────────────────
-
-    pub fn select_group(&mut self, gid: String, cx: &mut Context<Self>) {
-        if self.active_group_id == gid {
-            return;
-        }
-        self.active_group_id = gid;
-        self.list_scroll_y = 0.0;
-        self.dispatch_current_query();
-        cx.notify();
-    }
-
-    pub fn step_group(&mut self, step: i32, cx: &mut Context<Self>) {
-        if let Some(next_id) = resolve_next_group_id(&self.groups, &self.active_group_id, step) {
-            self.select_group(next_id, cx);
-        }
-    }
-
-    pub fn submit_create_group(
-        &mut self,
-        name: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let trimmed = name.trim().to_string();
-        self.creating_group = false;
-        self.new_group_input
-            .update(cx, |s, cx| s.set_value("", window, cx));
-        if !trimmed.is_empty() {
-            emit_clipboard_action("createGroup", json!({ "name": trimmed }));
-        }
-        cx.notify();
-    }
-
-    pub fn start_rename_group(&mut self, gid: String, window: &mut Window, cx: &mut Context<Self>) {
-        let cur_name = self.group_name_by_id(&gid);
-        self.renaming_group_id = gid;
-        self.request_interactive_focus();
-        self.rename_group_input.update(cx, |s, cx| {
-            s.set_value(cur_name, window, cx);
-            s.focus(window, cx);
-        });
-        cx.notify();
-    }
-
-    pub fn submit_rename_group(
-        &mut self,
-        name: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let gid = std::mem::take(&mut self.renaming_group_id);
-        let trimmed = name.trim().to_string();
-        self.rename_group_input
-            .update(cx, |s, cx| s.set_value("", window, cx));
-        if !gid.is_empty() && !trimmed.is_empty() {
-            emit_clipboard_action("renameGroup", json!({ "id": gid, "name": trimmed }));
-        }
-        cx.notify();
-    }
-
-    pub fn assign_group_picked(&mut self, group_id: String, cx: &mut Context<Self>) {
-        let mode = self.group_picker_mode;
-        self.group_picker_mode = 0;
-        let ids = resolve_assign_group_item_ids(
-            &self.items,
-            &self.selection.selected_ids,
-            self.selection.active_index,
-            mode,
-            self.ctx_menu.row as i32,
-        );
-        if !ids.is_empty() {
-            emit_clipboard_action("setItemsGroup", json!({ "ids": ids, "groupId": group_id }));
-        }
-        cx.notify();
-    }
-
     // ── 备注编辑 (#464 file-pen-line) ─────────────────────────────────────────
 
     pub fn open_note_editor_for_item(
@@ -424,18 +345,20 @@ impl ClipboardAppView {
             return;
         };
         self.ctx_menu.open = false;
-        self.group_picker_mode = 0;
         self.editing_note_item_id = item.id;
         self.cancel_hover_preview_now();
         self.request_interactive_focus();
         self.note_input.update(cx, |s, cx| {
             s.set_value(item.note, window, cx);
             s.focus(window, cx);
+            if !s.value().is_empty() {
+                s.select_all(window, cx);
+            }
         });
         cx.notify();
     }
 
-    pub fn submit_editing_note(&mut self, note: String, cx: &mut Context<Self>) {
+    pub fn submit_editing_note(&mut self, note: String, window: &mut Window, cx: &mut Context<Self>) {
         let id = self.editing_note_item_id;
         self.editing_note_item_id = 0;
         if id != 0 {
@@ -443,20 +366,29 @@ impl ClipboardAppView {
             let msg = self.tr("noteSavedToast");
             self.show_toast(msg, cx);
         }
+        window.focus(&self.focus_handle, cx);
         cx.notify();
     }
 
-    // ── 详情文本内联编辑 ──────────────────────────────────────────────────────
+    // ── 详情文本内联编辑（对齐 main：支持 text 与 color 条目编辑） ────────────
 
     pub fn begin_detail_text_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(item) = self.detail_item.as_ref().filter(|i| i.kind == "text") else {
+        let Some(item) = self
+            .detail_item
+            .as_ref()
+            .filter(|i| i.kind == "text" || i.kind == "color")
+        else {
             return;
         };
         let raw = item
             .text
             .as_deref()
             .filter(|s| !s.is_empty())
-            .unwrap_or(item.preview.as_str())
+            .unwrap_or(if item.kind == "color" && !item.color_hex.is_empty() {
+                item.color_hex.as_str()
+            } else {
+                item.preview.as_str()
+            })
             .to_string();
         self.detail_is_editing = true;
         self.request_interactive_focus();
@@ -467,7 +399,7 @@ impl ClipboardAppView {
         cx.notify();
     }
 
-    pub fn commit_detail_text_edit(&mut self, cx: &mut Context<Self>) {
+    pub fn commit_detail_text_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.detail_is_editing {
             return;
         }
@@ -476,6 +408,7 @@ impl ClipboardAppView {
             emit_clipboard_action("updateItemText", json!({ "id": it.id, "text": text }));
         }
         self.detail_is_editing = false;
+        window.focus(&self.focus_handle, cx);
         cx.notify();
     }
 
@@ -591,13 +524,58 @@ impl ClipboardAppView {
         );
     }
 
+    /// 左键按下即时高亮该行并刷新右侧预览（0 抬起延迟，对齐 main 手感）；记录原生 click_count>=2 双击
+    pub fn handle_card_left_mouse_down(
+        &mut self,
+        row: usize,
+        ctrl: bool,
+        shift: bool,
+        click_count: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.suppress_next_click_item_id = None;
+        self.last_mouse_down_double_row = (click_count >= 2).then_some(row);
+        self.ctx_menu.open = false;
+        if !ctrl
+            && !shift
+            && !self.multi_select_mode
+            && self.selection.selected_ids.is_empty()
+            && let Some(item) = self.items.get(row)
+        {
+            let changed = self.selection.active_index != row;
+            self.selection.active_index = row;
+            self.selection.anchor_id = Some(item.id);
+            if changed {
+                self.sync_active_preview_and_media(cx);
+                cx.notify();
+            }
+        }
+        // 若此前焦点停留在搜索框或详情只读区，点击卡片时归还根焦点以便直接按 Space/Delete/Ctrl+C/Home/End
+        if self.window_focused
+            && (self.is_search_focused(window, cx) || self.is_detail_viewer_focused(window, cx))
+        {
+            window.focus(&self.focus_handle, cx);
+        }
+    }
+
     pub fn handle_card_click(
         &mut self,
         row: usize,
         ctrl: bool,
         shift: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let clicked_item_id = self.items.get(row).map(|i| i.id);
+        // 拖拽触发或取消后的抬起事件严禁误触单击/双击粘贴
+        if let Some(sup_id) = self.suppress_next_click_item_id.take()
+            && clicked_item_id == Some(sup_id)
+        {
+            self.last_mouse_down_double_row = None;
+            return;
+        }
+
         let ordered: Vec<u64> = self.items.iter().map(|i| i.id).collect();
         self.selection = apply_item_click_selection(
             &self.selection,
@@ -613,10 +591,18 @@ impl ClipboardAppView {
         self.sync_active_preview_and_media(cx);
 
         let now = Instant::now();
-        let is_double = self.last_click_row.is_some_and(|(prev_r, t)| {
-            prev_r == row && now.duration_since(t) < Duration::from_millis(380)
+        let dbl_ms = win32_bridge::system_double_click_time_ms();
+        let native_double = self.last_mouse_down_double_row.take() == Some(row);
+        let timed_double = self.last_click_row.is_some_and(|(prev_r, t)| {
+            prev_r == row && now.duration_since(t) <= Duration::from_millis(dbl_ms)
         });
-        self.last_click_row = Some((row, now));
+        let is_double = native_double || timed_double;
+        if is_double {
+            // 消费双击后清零，避免三连击重复双贴
+            self.last_click_row = None;
+        } else {
+            self.last_click_row = Some((row, now));
+        }
 
         let can_instant_paste = !ctrl
             && !shift
@@ -629,6 +615,9 @@ impl ClipboardAppView {
         {
             self.activate_item_by_id(it.id, None, None, cx);
             return;
+        }
+        if self.window_focused && !self.is_typing_in_editor() {
+            window.focus(&self.focus_handle, cx);
         }
         cx.notify();
     }
@@ -682,14 +671,53 @@ impl ClipboardAppView {
         }
     }
 
+    /// 命中测试：按窗口局部坐标反推命中的列表行号（供右键菜单打开期间单次右键切换目标卡片使用）
+    pub fn hit_test_list_row_at_window_pos(&self, x: f32, y: f32) -> Option<usize> {
+        let top = self.compute_top_chrome_height_px();
+        let bottom = top + self.list_viewport_h;
+        if y < top || y >= bottom {
+            return None;
+        }
+        let show_preview = self.show_preview_pane_effective();
+        let split_w = if show_preview {
+            (self.window_width * self.split_ratio.clamp(0.34, 0.72)).round()
+        } else {
+            self.window_width
+        };
+        let (list_left, list_right) = if self.is_rtl() && show_preview {
+            (self.window_width - split_w, self.window_width)
+        } else {
+            (0.0, split_w)
+        };
+        if x < list_left || x >= list_right {
+            return None;
+        }
+        let rh = self.row_height_px();
+        if rh <= 0.0 {
+            return None;
+        }
+        let row = ((y - top + self.list_scroll_y) / rh).floor() as isize;
+        if row >= 0 && (row as usize) < self.items.len() {
+            Some(row as usize)
+        } else {
+            None
+        }
+    }
+
     pub fn open_context_menu_for_row(&mut self, row: usize, x: f32, y: f32, cx: &mut Context<Self>) {
         let Some(item) = self.items.get(row).cloned() else {
             return;
         };
+        // 对齐 main:ui_runtime.rs:2466：右键某行同时选中该行并同步右侧详情预览
+        if self.selection.active_index != row {
+            self.selection.active_index = row;
+            self.selection.anchor_id = Some(item.id);
+            self.sync_active_preview_and_media(cx);
+        }
         let (show_po, can_top, can_up, can_down) =
             context_menu_pin_order_flags(&self.items, row, self.trash.trash_mode);
         let menu_w = self.sc(204.0);
-        let menu_h = self.sc(if show_po { 348.0 } else { 256.0 });
+        let menu_h = self.sc(if show_po { 324.0 } else { 236.0 });
         let clamped_x = x.clamp(8.0, (self.window_width - menu_w - 8.0).max(8.0));
         let clamped_y = y.clamp(8.0, (self.window_height - menu_h - 8.0).max(8.0));
         self.ctx_menu = ContextMenuState {
@@ -746,13 +774,13 @@ impl ClipboardAppView {
             "pinMoveTop" => self.move_pinned_item(id, PIN_MOVE_TOP),
             "pinMoveUp" => self.move_pinned_item(id, PIN_MOVE_UP),
             "pinMoveDown" => self.move_pinned_item(id, PIN_MOVE_DOWN),
-            "group" => {
-                self.group_picker_mode = 3;
-            }
             "delete" => emit_clipboard_action("deleteItem", json!({ "id": id })),
             "restore" => emit_clipboard_action("restoreTrashItems", json!({ "ids": [id] })),
             "purge" => emit_clipboard_action("purgeTrashItems", json!({ "ids": [id] })),
             _ => {}
+        }
+        if action != "editNote" && self.window_focused {
+            window.focus(&self.focus_handle, cx);
         }
         cx.notify();
     }
@@ -923,6 +951,7 @@ impl ClipboardAppView {
                 && win32_bridge::request_begin_pin_drag(hwnd, pending.item_id, trigger.as_u32())
             {
                 self.dragging_card = true;
+                self.suppress_next_click_item_id = Some(pending.item_id);
                 if self.hover_preview.arm_post_drag_suppression(Instant::now()) {
                     emit_clipboard_action("hoverPreviewHide", build_hover_hide_payload());
                 }
@@ -931,7 +960,8 @@ impl ClipboardAppView {
             return;
         }
 
-        if dx * dx + dy * dy < 25.0 {
+        // 对齐 main 拖拽启动阈值：7px (7*7 = 49.0)，防双击微晃误触发拖放
+        if dx * dx + dy * dy < 49.0 {
             return;
         }
         self.pending_card_drag = None;
@@ -940,6 +970,7 @@ impl ClipboardAppView {
         }
         if win32_bridge::request_begin_native_drag(hwnd, pending.item_id) {
             self.dragging_card = true;
+            self.suppress_next_click_item_id = Some(pending.item_id);
             if self.hover_preview.arm_post_drag_suppression(Instant::now()) {
                 emit_clipboard_action("hoverPreviewHide", build_hover_hide_payload());
             }
@@ -1070,42 +1101,36 @@ impl ClipboardAppView {
             LocalWin32Event::SystemCapabilitiesChanged => {
                 self.high_contrast = tools3000_win32_shell::runtime_capabilities().high_contrast;
                 self.recompute_effective_ui_scale();
+                self.sync_window_material_chrome(window);
                 cx.notify();
+            }
+            LocalWin32Event::MouseLeave => {
+                let had_hover = self.list_hover_row.take().is_some();
+                self.cancel_hover_preview_now();
+                if had_hover {
+                    cx.notify();
+                }
             }
             LocalWin32Event::KeyCommand {
                 key, digit, shift, ..
             } => {
                 self.dispatch_keyboard_command(key, digit, shift, window, cx);
             }
-            LocalWin32Event::GroupNavFallback {
-                step,
-                is_bare_arrow,
-            } => {
-                let search_focused = self.is_search_focused(window, cx);
-                let viewer_focused = self.is_detail_viewer_focused(window, cx);
-                if !viewer_focused
-                    && should_trigger_group_switch_key(
-                        self.is_typing_in_editor(),
-                        !self.groups.is_empty(),
-                        search_focused,
-                        self.search_query.is_empty(),
-                        !is_bare_arrow,
-                    )
-                    && !self.trash.trash_mode
-                {
-                    self.step_group(step, cx);
-                }
+            LocalWin32Event::GroupNavFallback { .. } => {
+                // 白名单 #4 已移除分组管理，忽略旧事件
             }
             LocalWin32Event::EnterFallback { shift } => {
                 if !self.is_detail_viewer_focused(window, cx)
+                    && !self.is_ime_composing_any(cx)
+                    && self.editing_note_item_id == 0
                     && should_dispatch_enter_fallback(
                         self.visible,
                         self.ime_composing,
                         false,
                         self.detail_is_editing,
-                        self.creating_group,
-                        !self.renaming_group_id.is_empty(),
-                        self.group_picker_mode != 0,
+                        false,
+                        false,
+                        false,
                         self.ctx_menu.open,
                     )
                 {
@@ -1113,6 +1138,162 @@ impl ClipboardAppView {
                 }
             }
         }
+    }
+
+    /// 窗口级全链路按键捕获（`cx.intercept_keystrokes` 回调）：
+    /// 保障即使焦点在搜索框内，Up/Down/PageUp/PageDown/Enter/Shift+Enter/Esc/Ctrl+C/Tab 仍 100% 顺滑直达列表，
+    /// 同时完整避让 IME 组字态、内联编辑、备注弹窗与划词选区复制。
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn handle_intercepted_keystroke(
+        &mut self,
+        key: &str,
+        ctrl: bool,
+        alt: bool,
+        shift: bool,
+        platform: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.visible || platform || self.is_ime_composing_any(cx) {
+            return false;
+        }
+        // 1. 详情内联编辑态：仅接管 Ctrl+Enter 保存与 Esc 取消，其余全部放行给文本域
+        if self.detail_is_editing {
+            if ctrl && !alt && !shift && key.eq_ignore_ascii_case("enter") {
+                self.commit_detail_text_edit(window, cx);
+                return true;
+            }
+            if !ctrl && !alt && !shift && key.eq_ignore_ascii_case("escape") {
+                self.dispatch_keyboard_command("Escape", 0, false, window, cx);
+                return true;
+            }
+            return false;
+        }
+        // 2. 备注编辑弹窗态：仅接管 Esc 取消，Enter 交由 note_input 订阅提交
+        if self.editing_note_item_id != 0 {
+            if !ctrl && !alt && !shift && key.eq_ignore_ascii_case("escape") {
+                self.dispatch_keyboard_command("Escape", 0, false, window, cx);
+                return true;
+            }
+            return false;
+        }
+
+        let search_focused = self.is_search_focused(window, cx);
+        let viewer_focused = self.is_detail_viewer_focused(window, cx);
+
+        // 3. 全局 Esc 分层退出（右键菜单 -> 清空确认 -> 回收站 -> 多选 -> 清搜索词 -> 关窗）
+        if !ctrl && !alt && !shift && key.eq_ignore_ascii_case("escape") {
+            self.dispatch_keyboard_command("Escape", 0, false, window, cx);
+            return true;
+        }
+
+        // 4. 上下导航 / 翻页：即使搜索框获焦也直接操作列表，绝不被 Input 吞掉！
+        if !ctrl && !alt {
+            match key {
+                "up" => {
+                    if !viewer_focused || !shift {
+                        if viewer_focused {
+                            window.focus(&self.focus_handle, cx);
+                        }
+                        self.dispatch_keyboard_command("ArrowUp", 0, shift, window, cx);
+                        return true;
+                    }
+                }
+                "down" => {
+                    if !viewer_focused || !shift {
+                        if viewer_focused {
+                            window.focus(&self.focus_handle, cx);
+                        }
+                        self.dispatch_keyboard_command("ArrowDown", 0, shift, window, cx);
+                        return true;
+                    }
+                }
+                "pageup" => {
+                    if !viewer_focused || !shift {
+                        self.dispatch_keyboard_command("PageUp", 0, shift, window, cx);
+                        return true;
+                    }
+                }
+                "pagedown" => {
+                    if !viewer_focused || !shift {
+                        self.dispatch_keyboard_command("PageDown", 0, shift, window, cx);
+                        return true;
+                    }
+                }
+                "enter" => {
+                    if !self.ctx_menu.open && !viewer_focused {
+                        self.dispatch_keyboard_command("Enter", 0, shift, window, cx);
+                        return true;
+                    }
+                }
+                "tab" if !shift && !self.ctx_menu.open => {
+                    if search_focused {
+                        window.focus(&self.focus_handle, cx);
+                    } else {
+                        self.focus_search_input(window, cx);
+                    }
+                    return true;
+                }
+                "home" if !shift && !viewer_focused && (!search_focused || self.search_query.is_empty()) => {
+                    self.dispatch_keyboard_command("Home", 0, false, window, cx);
+                    return true;
+                }
+                "end" if !shift && !viewer_focused && (!search_focused || self.search_query.is_empty()) => {
+                    self.dispatch_keyboard_command("End", 0, false, window, cx);
+                    return true;
+                }
+                "space" if !shift && !search_focused && !viewer_focused => {
+                    self.dispatch_keyboard_command("Space", 0, false, window, cx);
+                    return true;
+                }
+                "delete" if !shift && !search_focused && !viewer_focused => {
+                    self.dispatch_keyboard_command("Delete", 0, false, window, cx);
+                    return true;
+                }
+                "q" | "Q" if !shift && !search_focused && !viewer_focused => {
+                    self.dispatch_keyboard_command("QueueSelected", 0, false, window, cx);
+                    return true;
+                }
+                d if !shift
+                    && !search_focused
+                    && !viewer_focused
+                    && d.len() == 1
+                    && d.as_bytes()[0].is_ascii_digit()
+                    && d != "0" =>
+                {
+                    let digit = (d.as_bytes()[0] - b'0') as i32;
+                    self.dispatch_keyboard_command("Digit", digit, false, window, cx);
+                    return true;
+                }
+                _ => {}
+            }
+        }
+
+        // 5. Ctrl 组合快捷键（Ctrl+C 仅复制当前条目 / Ctrl+A 全选 / Ctrl+Z 撤销删除）
+        if ctrl && !alt && !shift {
+            if key.eq_ignore_ascii_case("c") {
+                // 搜索框存在划词选区 -> 放行让输入框复制所选文字
+                if search_focused && !self.search_input.read(cx).selected_range().is_empty() {
+                    return false;
+                }
+                // 详情只读区处于划词焦点态 -> 放行保护正文局部划词复制
+                if viewer_focused {
+                    return false;
+                }
+                self.dispatch_keyboard_command("CopySelected", 0, false, window, cx);
+                return true;
+            }
+            if key.eq_ignore_ascii_case("a") && !search_focused && !viewer_focused {
+                self.dispatch_keyboard_command("SelectAll", 0, false, window, cx);
+                return true;
+            }
+            if key.eq_ignore_ascii_case("z") && self.trash.undo_toast_visible {
+                self.dispatch_keyboard_command("UndoTrash", 0, false, window, cx);
+                return true;
+            }
+        }
+
+        false
     }
 
     pub fn dispatch_keyboard_command(
@@ -1124,11 +1305,9 @@ impl ClipboardAppView {
         cx: &mut Context<Self>,
     ) {
         let has_higher_modal = self.ctx_menu.open
-            || self.group_picker_mode != 0
             || self.editing_note_item_id != 0
             || self.detail_is_editing
-            || self.creating_group
-            || !self.renaming_group_id.is_empty();
+            || self.clear_history_confirm;
         let search_focused = self.is_search_focused(window, cx);
         let trash_key = if key == "AltDigit" {
             format!("AltDigit:{digit}")
@@ -1190,10 +1369,16 @@ impl ClipboardAppView {
         let ordered: Vec<u64> = self.items.iter().map(|i| i.id).collect();
         let step_page = page_step_for_density(self.effective_density());
         match key {
-            "ArrowUp" => self.move_active_by(-1, shift, &ordered, cx),
-            "ArrowDown" => self.move_active_by(1, shift, &ordered, cx),
-            "PageUp" => self.move_active_by(-step_page, shift, &ordered, cx),
-            "PageDown" => self.move_active_by(step_page, shift, &ordered, cx),
+            "ArrowUp" => self.move_active_by(-1, shift, true, &ordered, cx),
+            "ArrowDown" => self.move_active_by(1, shift, true, &ordered, cx),
+            "PageUp" => self.move_active_by(-step_page, shift, false, &ordered, cx),
+            "PageDown" => self.move_active_by(step_page, shift, false, &ordered, cx),
+            "Home" => self.jump_active_to(0, &ordered, cx),
+            "End" => {
+                if let Some(last) = ordered.len().checked_sub(1) {
+                    self.jump_active_to(last, &ordered, cx);
+                }
+            }
             "Enter" => {
                 win32_bridge::mark_enter_handled();
                 if !self.selection.selected_ids.is_empty() {
@@ -1206,46 +1391,90 @@ impl ClipboardAppView {
                 win32_bridge::mark_escape_handled();
                 if self.ctx_menu.open {
                     self.ctx_menu.open = false;
-                } else if self.group_picker_mode != 0 {
-                    self.group_picker_mode = 0;
                 } else if self.editing_note_item_id != 0 {
                     self.editing_note_item_id = 0;
                 } else if self.detail_is_editing {
                     self.detail_is_editing = false;
-                } else if self.creating_group {
-                    self.creating_group = false;
-                } else if !self.renaming_group_id.is_empty() {
-                    self.renaming_group_id.clear();
+                } else if self.clear_history_confirm {
+                    self.clear_history_confirm = false;
                 } else if !self.selection.selected_ids.is_empty() || self.multi_select_mode {
                     self.selection.selected_ids.clear();
                     self.multi_select_mode = false;
+                } else if !self.search_query.is_empty() {
+                    // 核心顺手度（对齐 #18 第 2 条）：有搜索词时首次 Esc 优先清搜索词并刷新列表，二次 Esc 才关窗
+                    self.clear_search_query(window, cx);
+                    if self.window_focused {
+                        window.focus(&self.focus_handle, cx);
+                    }
+                    return;
                 } else {
                     self.request_hide_window(cx);
                     return;
                 }
+                if self.window_focused {
+                    window.focus(&self.focus_handle, cx);
+                }
                 cx.notify();
             }
             "FocusSearch" => self.focus_search_input(window, cx),
+            "CopySelected" => {
+                if let Some(it) = self.active_item().cloned() {
+                    self.activate_item_by_id(it.id, None, Some(false), cx);
+                }
+            }
             "TogglePin" => {
                 if let Some(it) = self.active_item().cloned() {
                     emit_clipboard_action("togglePin", json!({ "id": it.id }));
                 }
             }
             "EditNote" => {
-                if let Some(it) = self.active_item().cloned() {
+                if !self.is_typing_in_editor()
+                    && let Some(it) = self.active_item().cloned()
+                {
                     self.open_note_editor_for_item(it.id, window, cx);
                 }
             }
             "AltDigit" => {
                 if (1..=9).contains(&digit)
-                    && let Some(it) = self.items.get((digit - 1) as usize).cloned() {
-                        self.activate_item_by_id(
-                            it.id,
-                            if shift { Some(true) } else { None },
-                            None,
-                            cx,
+                    && let Some(it) = self.items.get((digit - 1) as usize).cloned()
+                {
+                    self.activate_item_by_id(
+                        it.id,
+                        if shift { Some(true) } else { None },
+                        None,
+                        cx,
+                    );
+                }
+            }
+            "Digit" => {
+                if (1..=9).contains(&digit) {
+                    let target = (digit - 1) as usize;
+                    if target < ordered.len() {
+                        self.jump_active_to(target, &ordered, cx);
+                    }
+                }
+            }
+            "QueueSelected" => {
+                if !self.trash.trash_mode {
+                    if !self.selection.selected_ids.is_empty() {
+                        emit_clipboard_action(
+                            "queueEnqueueIds",
+                            json!({
+                                "ids": self.selection.selected_ids,
+                                "append": false,
+                                "hideAfter": !self.pinned,
+                            }),
+                        );
+                        self.selection.selected_ids.clear();
+                        self.multi_select_mode = false;
+                        cx.notify();
+                    } else if let Some(it) = self.active_item().cloned() {
+                        emit_clipboard_action(
+                            "queueEnqueueIds",
+                            json!({ "ids": [it.id], "append": true, "hideAfter": false }),
                         );
                     }
+                }
             }
             "SelectAll" => {
                 if !self.is_typing_in_editor()
@@ -1264,6 +1493,17 @@ impl ClipboardAppView {
                     && !search_focused
                     && !self.is_detail_viewer_focused(window, cx)
                 {
+                    // 对齐 main:ui_runtime.rs:3042：非多选态且选中项为图片时按 Space 一键打开看图预览
+                    if !self.multi_select_mode
+                        && self.selection.selected_ids.is_empty()
+                        && let Some(img_id) = self
+                            .active_item()
+                            .filter(|it| it.kind == "image")
+                            .map(|it| it.id)
+                    {
+                        emit_clipboard_action("openImageViewer", json!({ "id": img_id }));
+                        return;
+                    }
                     self.selection = apply_toggle_active_selection(&self.selection, &ordered);
                     if !self.selection.selected_ids.is_empty() {
                         self.multi_select_mode = true;
@@ -1286,10 +1526,22 @@ impl ClipboardAppView {
         }
     }
 
+    fn jump_active_to(&mut self, target: usize, ordered: &[u64], cx: &mut Context<Self>) {
+        if target >= ordered.len() {
+            return;
+        }
+        self.selection.active_index = target;
+        self.selection.anchor_id = ordered.get(target).copied();
+        self.ensure_row_visible(target);
+        self.sync_active_preview_and_media(cx);
+        cx.notify();
+    }
+
     fn move_active_by(
         &mut self,
         delta: i32,
         shift: bool,
+        wrap_single_step: bool,
         ordered: &[u64],
         cx: &mut Context<Self>,
     ) {
@@ -1307,9 +1559,16 @@ impl ClipboardAppView {
                 self.multi_select_mode = true;
             }
         } else {
-            let last = (ordered.len() - 1) as i32;
-            let cur = self.selection.active_index.min(ordered.len() - 1) as i32;
-            let next = (cur + delta).clamp(0, last) as usize;
+            let len = ordered.len();
+            let cur = self.selection.active_index.min(len - 1);
+            let next = if wrap_single_step && delta == -1 {
+                // 对齐 main:ui_runtime.rs:2978 首尾循环
+                if cur == 0 { len - 1 } else { cur - 1 }
+            } else if wrap_single_step && delta == 1 {
+                (cur + 1) % len
+            } else {
+                ((cur as i32) + delta).clamp(0, (len - 1) as i32) as usize
+            };
             self.selection.active_index = next;
             self.selection.anchor_id = ordered.get(next).copied();
         }
@@ -1320,91 +1579,11 @@ impl ClipboardAppView {
 
     pub(crate) fn on_key_down(
         &mut self,
-        ev: &KeyDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
+        _ev: &KeyDownEvent,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
     ) {
-        if self.ime_composing {
-            return;
-        }
-        let k = ev.keystroke.key.as_str();
-        let ctrl = ev.keystroke.modifiers.control;
-        let alt = ev.keystroke.modifiers.alt;
-        let shift = ev.keystroke.modifiers.shift;
-        if self.detail_is_editing && ctrl && k.eq_ignore_ascii_case("enter") {
-            self.commit_detail_text_edit(cx);
-            return;
-        }
-        let viewer_focused = self.is_detail_viewer_focused(window, cx);
-        if !ctrl && !alt {
-            match k {
-                "up" => {
-                    if !viewer_focused || !shift {
-                        if viewer_focused {
-                            window.focus(&self.focus_handle, cx);
-                        }
-                        self.dispatch_keyboard_command("ArrowUp", 0, shift, window, cx);
-                    }
-                }
-                "down" => {
-                    if !viewer_focused || !shift {
-                        if viewer_focused {
-                            window.focus(&self.focus_handle, cx);
-                        }
-                        self.dispatch_keyboard_command("ArrowDown", 0, shift, window, cx);
-                    }
-                }
-                "pageup" => {
-                    if !viewer_focused || !shift {
-                        self.dispatch_keyboard_command("PageUp", 0, shift, window, cx);
-                    }
-                }
-                "pagedown" => {
-                    if !viewer_focused || !shift {
-                        self.dispatch_keyboard_command("PageDown", 0, shift, window, cx);
-                    }
-                }
-                "enter" => {
-                    if !self.is_typing_in_editor() && !viewer_focused {
-                        self.dispatch_keyboard_command("Enter", 0, shift, window, cx);
-                    }
-                }
-                "escape" => self.dispatch_keyboard_command("Escape", 0, false, window, cx),
-                "space" => {
-                    if !viewer_focused {
-                        self.dispatch_keyboard_command("Space", 0, false, window, cx);
-                    }
-                }
-                "delete" => {
-                    if !viewer_focused {
-                        self.dispatch_keyboard_command("Delete", 0, false, window, cx);
-                    }
-                }
-                "left" | "right" if !viewer_focused => {
-                    win32_bridge::mark_group_nav_handled();
-                    let search_focused = self.is_search_focused(window, cx);
-                    if should_trigger_group_switch_key(
-                        self.is_typing_in_editor(),
-                        !self.groups.is_empty(),
-                        search_focused,
-                        self.search_query.is_empty(),
-                        false,
-                    ) && !self.trash.trash_mode
-                    {
-                        self.step_group(if k == "left" { -1 } else { 1 }, cx);
-                    }
-                }
-                _ => {}
-            }
-        } else if ctrl && !alt && !shift && k.eq_ignore_ascii_case("a") && !viewer_focused {
-            self.dispatch_keyboard_command("SelectAll", 0, false, window, cx);
-        } else if ctrl
-            && !alt
-            && !shift
-            && k.eq_ignore_ascii_case("z")
-            && self.trash.undo_toast_visible
-        {
-            self.dispatch_keyboard_command("UndoTrash", 0, false, window, cx);
-        }
+        // 核心键盘导航与快捷键已由窗口级 `intercept_keystrokes` + Win32 硬件 VK 子类统一闭环处理，
+        // 避免与子控件冒泡阶段发生双重触发或焦点断层。
     }
 }

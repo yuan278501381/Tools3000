@@ -22,11 +22,14 @@ use std::sync::OnceLock;
 
 use serde_json::{json, Value};
 use t3k_clipboard_ui_core::win32_policy::{
-    resolve_win32_enter_fallback_key, resolve_win32_group_nav_command,
-    resolve_win32_shortcut_command, should_emit_window_activated, should_emit_window_deactivated,
+    resolve_win32_enter_fallback_key, resolve_win32_shortcut_command,
+    should_emit_window_activated, should_emit_window_deactivated,
     should_notify_capabilities_refresh, strip_frameless_caption_style, strip_frameless_ex_style,
-    theme_background_colorref_for_contrast, unpack_group_nav_wparam, pack_group_nav_wparam,
-    LocalWin32Event, MIN_WINDOW_HEIGHT_DIP, MIN_WINDOW_WIDTH_DIP,
+    theme_background_colorref_for_contrast, LocalWin32Event, MIN_WINDOW_HEIGHT_DIP,
+    MIN_WINDOW_WIDTH_DIP,
+};
+use tools3000_win32_shell::{
+    apply_dwm_surface_backdrop, cleanup_dwm_backdrop_cache, DwmBackdropMode,
 };
 use windows::core::BOOL;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -42,10 +45,12 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetKeyState, ReleaseCapture, SetActiveWindow, SetFocus, VK_CONTROL,
-    VK_ESCAPE, VK_LBUTTON, VK_LWIN, VK_MBUTTON, VK_MENU, VK_RBUTTON, VK_RWIN, VK_SHIFT,
+    GetAsyncKeyState, GetDoubleClickTime, GetKeyState, ReleaseCapture, SetActiveWindow, SetFocus,
+    TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_CONTROL, VK_ESCAPE, VK_LBUTTON, VK_LWIN,
+    VK_MBUTTON, VK_MENU, VK_RBUTTON, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -60,15 +65,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SW_HIDE, SW_MAXIMIZE, SW_RESTORE, SW_SHOWNOACTIVATE, WA_INACTIVE, WM_ACTIVATE, WM_APP,
     WM_CLOSE, WM_DPICHANGED, WM_DWMCOMPOSITIONCHANGED, WM_ENDSESSION, WM_ENTERSIZEMOVE,
     WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_HELP, WM_KEYDOWN, WM_MENUCHAR,
-    WM_MOUSEACTIVATE, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCPAINT, WM_NULL,
-    WM_QUERYENDSESSION, WM_SETTINGCHANGE, WM_SIZE, WM_STYLECHANGING, WM_SYSCOMMAND, WM_SYSKEYDOWN,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCPAINT,
+    WM_NULL, WM_QUERYENDSESSION, WM_SETTINGCHANGE, WM_SIZE, WM_STYLECHANGING, WM_SYSCOMMAND,
+    WM_SYSKEYDOWN, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
 };
 
 const CLIP_SUBCLASS_ID: usize = 0x5433_4743; // "T3GC"
 const WM_CLIP_BEGIN_NATIVE_DRAG: u32 = WM_APP + 0x51;
 const WM_CLIP_BEGIN_PIN_DRAG: u32 = WM_APP + 0x52;
-const WM_CLIP_GROUP_NAV_FALLBACK: u32 = WM_APP + 0x53;
 const WM_CLIP_ENTER_FALLBACK: u32 = WM_APP + 0x54;
 const WM_CLIP_ESCAPE_FALLBACK: u32 = WM_APP + 0x55;
 
@@ -87,6 +91,9 @@ static CLIP_USING_WIN10_RGN: AtomicBool = AtomicBool::new(false);
 static CLIP_IME_COMPOSING: AtomicBool = AtomicBool::new(false);
 static CLIP_LAST_DARK: AtomicBool = AtomicBool::new(false);
 static CLIP_LAST_MAXIMIZED: AtomicBool = AtomicBool::new(false);
+static CLIP_LAST_DWM_MODE: AtomicU32 = AtomicU32::new(0);
+static CLIP_TRANSLUCENT_BACKDROP: AtomicBool = AtomicBool::new(false);
+static CLIP_TRACKING_MOUSE_LEAVE: AtomicBool = AtomicBool::new(false);
 static CLIP_SUPPRESS_DEACTIVATE_NOTIFY: AtomicBool = AtomicBool::new(false);
 static CLIP_OS_SHUTDOWN_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 static CLIP_LAST_CAPS_REVISION: AtomicU64 = AtomicU64::new(0);
@@ -101,8 +108,6 @@ static ESCAPE_FALLBACK_POSTED: AtomicBool = AtomicBool::new(false);
 static ENTER_HANDLED_BY_GPUI: AtomicBool = AtomicBool::new(false);
 static ENTER_FALLBACK_POSTED: AtomicBool = AtomicBool::new(false);
 static ENTER_FALLBACK_SHIFT: AtomicBool = AtomicBool::new(false);
-static GROUP_NAV_SEQ: AtomicU64 = AtomicU64::new(0);
-static GROUP_NAV_HANDLED_SEQ: AtomicU64 = AtomicU64::new(0);
 
 pub type HostEventSink = Rc<dyn Fn(&str, Value) + 'static>;
 pub type LocalEventSink = Rc<dyn Fn(LocalWin32Event) + 'static>;
@@ -236,9 +241,47 @@ pub fn mark_enter_handled() {
 }
 
 #[inline]
-pub fn mark_group_nav_handled() {
-    let cur = GROUP_NAV_SEQ.load(Ordering::Acquire);
-    GROUP_NAV_HANDLED_SEQ.fetch_max(cur, Ordering::AcqRel);
+pub fn is_enter_already_handled() -> bool {
+    ENTER_HANDLED_BY_GPUI.load(Ordering::Acquire)
+}
+
+#[inline]
+pub fn is_shift_key_down() -> bool {
+    unsafe {
+        ((GetKeyState(VK_SHIFT.0 as i32) as u16) & 0x8000) != 0
+            || ((GetAsyncKeyState(VK_SHIFT.0 as i32) as u16) & 0x8000) != 0
+    }
+}
+
+/// 读取 Windows 系统双击间隔（ms，安全夹紧至 250..=700ms，与原发行版原生双击手感一致）
+#[inline]
+pub fn system_double_click_time_ms() -> u64 {
+    let raw = unsafe { GetDoubleClickTime() } as u64;
+    if raw == 0 {
+        500
+    } else {
+        raw.clamp(250, 700)
+    }
+}
+
+#[inline]
+fn encode_dwm_mode(mode: DwmBackdropMode) -> u32 {
+    match mode {
+        DwmBackdropMode::None => 0,
+        DwmBackdropMode::Mica => 1,
+        DwmBackdropMode::MicaAlt => 2,
+        DwmBackdropMode::Acrylic => 3,
+    }
+}
+
+#[inline]
+fn decode_dwm_mode(raw: u32) -> DwmBackdropMode {
+    match raw {
+        1 => DwmBackdropMode::Mica,
+        2 => DwmBackdropMode::MicaAlt,
+        3 => DwmBackdropMode::Acrylic,
+        _ => DwmBackdropMode::None,
+    }
 }
 
 #[inline]
@@ -508,7 +551,7 @@ pub fn force_hide_hwnd(hwnd: HWND, keep_topmost: bool) {
     ENTER_HANDLED_BY_GPUI.store(false, Ordering::Release);
     ENTER_FALLBACK_POSTED.store(false, Ordering::Release);
     ENTER_FALLBACK_SHIFT.store(false, Ordering::Release);
-    mark_group_nav_handled();
+    CLIP_TRACKING_MOUSE_LEAVE.store(false, Ordering::Release);
     if hwnd.0.is_null() || !unsafe { IsWindow(Some(hwnd)).as_bool() } {
         return;
     }
@@ -947,15 +990,27 @@ pub fn sanitize_frameless_window_styles(hwnd: HWND) {
     }
 }
 
-/// 跨系统圆角双保险与暗色 DWM 属性同步（严守无边框双保险铁律）
-pub fn apply_popup_chrome(hwnd: HWND, dark: bool, radius_dip: i32, maximized: bool) {
+/// 跨系统圆角双保险、5 档 DWM 硬件表面材质与暗色属性同步（严守无边框双保险铁律）
+pub fn apply_popup_chrome_with_material(
+    hwnd: HWND,
+    dark: bool,
+    radius_dip: i32,
+    maximized: bool,
+    dwm_mode: DwmBackdropMode,
+) {
     CLIP_LAST_DARK.store(dark, Ordering::Release);
     CLIP_LAST_MAXIMIZED.store(maximized, Ordering::Release);
+    CLIP_LAST_DWM_MODE.store(encode_dwm_mode(dwm_mode), Ordering::Release);
     if hwnd.0.is_null() || !unsafe { IsWindow(Some(hwnd)).as_bool() } {
+        CLIP_TRANSLUCENT_BACKDROP.store(false, Ordering::Release);
         return;
     }
     ensure_window_subclass(hwnd);
     sanitize_frameless_window_styles(hwnd);
+    let hc = tools3000_win32_shell::runtime_capabilities().high_contrast;
+    let effective_mode = if hc { DwmBackdropMode::None } else { dwm_mode };
+    let translucent_ok = apply_dwm_surface_backdrop(hwnd, dark, effective_mode);
+    CLIP_TRANSLUCENT_BACKDROP.store(translucent_ok, Ordering::Release);
     unsafe {
         let dark_val: i32 = if dark { 1 } else { 0 };
         let _ = DwmSetWindowAttribute(
@@ -987,6 +1042,21 @@ pub fn apply_popup_chrome(hwnd: HWND, dark: bool, radius_dip: i32, maximized: bo
             CLIP_USING_WIN10_RGN.store(true, Ordering::Release);
             apply_win10_round_region(hwnd, radius_dip);
         }
+    }
+}
+
+/// 跨系统圆角双保险与暗色 DWM 属性同步（沿用最近一次设置的材质模式）
+pub fn apply_popup_chrome(hwnd: HWND, dark: bool, radius_dip: i32, maximized: bool) {
+    let mode = decode_dwm_mode(CLIP_LAST_DWM_MODE.load(Ordering::Acquire));
+    apply_popup_chrome_with_material(hwnd, dark, radius_dip, maximized, mode);
+}
+
+/// 清理剪贴板 HWND 关联的 DWM 材质缓存（`purgeWindow` 或窗口销毁前调用，防止句柄复用污染）
+pub fn cleanup_clipboard_backdrop_cache(hwnd: HWND) {
+    CLIP_TRANSLUCENT_BACKDROP.store(false, Ordering::Release);
+    CLIP_TRACKING_MOUSE_LEAVE.store(false, Ordering::Release);
+    if !hwnd.0.is_null() {
+        cleanup_dwm_backdrop_cache(hwnd);
     }
 }
 
@@ -1055,12 +1125,31 @@ unsafe fn clip_gpui_subclass_proc_inner(
     match msg {
         WM_NCDESTROY => {
             let raw = hwnd.0 as isize;
+            CLIP_TRACKING_MOUSE_LEAVE.store(false, Ordering::Release);
+            cleanup_dwm_backdrop_cache(hwnd);
             SUBCLASSED_HWNDS.with(|s| {
                 if let Ok(mut set) = s.try_borrow_mut() {
                     set.remove(&raw);
                 }
             });
             let _ = RemoveWindowSubclass(hwnd, Some(clip_gpui_subclass_proc), CLIP_SUBCLASS_ID);
+        }
+        WM_MOUSEMOVE => {
+            if is_window_visible(hwnd) && !CLIP_TRACKING_MOUSE_LEAVE.swap(true, Ordering::AcqRel) {
+                let mut tme = TRACKMOUSEEVENT {
+                    cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: hwnd,
+                    dwHoverTime: 0,
+                };
+                if TrackMouseEvent(&mut tme).is_err() {
+                    CLIP_TRACKING_MOUSE_LEAVE.store(false, Ordering::Release);
+                }
+            }
+        }
+        WM_MOUSELEAVE => {
+            CLIP_TRACKING_MOUSE_LEAVE.store(false, Ordering::Release);
+            emit_local(LocalWin32Event::MouseLeave);
         }
         WM_CLIP_BEGIN_NATIVE_DRAG => {
             let item_id = PENDING_NATIVE_DRAG_ITEM_ID.swap(0, Ordering::AcqRel);
@@ -1102,21 +1191,6 @@ unsafe fn clip_gpui_subclass_proc_inner(
                     force_hide_hwnd(hwnd, false);
                     emit_host("hideWindow", json!({ "showEpoch": current_show_epoch() }));
                 }
-            }
-            return LRESULT(0);
-        }
-        WM_CLIP_GROUP_NAV_FALLBACK => {
-            let seq = (lparam.0 as usize) as u64;
-            let (step, is_bare_arrow) = unpack_group_nav_wparam(wparam.0);
-            if seq > GROUP_NAV_HANDLED_SEQ.load(Ordering::Acquire)
-                && is_window_visible(hwnd)
-                && !reconcile_ime_composing_state(hwnd)
-            {
-                GROUP_NAV_HANDLED_SEQ.fetch_max(seq, Ordering::AcqRel);
-                emit_local(LocalWin32Event::GroupNavFallback {
-                    step,
-                    is_bare_arrow,
-                });
             }
             return LRESULT(0);
         }
@@ -1174,27 +1248,6 @@ unsafe fn clip_gpui_subclass_proc_inner(
                         shift,
                     });
                     return LRESULT(0);
-                }
-                if let Some((step, is_bare_arrow)) =
-                    resolve_win32_group_nav_command(vk, ctrl, alt, shift, win_down)
-                {
-                    let seq = GROUP_NAV_SEQ.fetch_add(1, Ordering::AcqRel) + 1;
-                    let res = DefSubclassProc(hwnd, msg, wparam, lparam);
-                    if GROUP_NAV_HANDLED_SEQ.load(Ordering::Acquire) < seq
-                        && is_window_visible(hwnd)
-                        && !reconcile_ime_composing_state(hwnd)
-                    {
-                        let _ = PostMessageW(
-                            Some(hwnd),
-                            WM_CLIP_GROUP_NAV_FALLBACK,
-                            WPARAM(pack_group_nav_wparam(step, is_bare_arrow)),
-                            LPARAM((seq as usize) as isize),
-                        );
-                    }
-                    if msg == WM_SYSKEYDOWN && alt && !ctrl {
-                        return LRESULT(0);
-                    }
-                    return res;
                 }
                 if msg == WM_KEYDOWN
                     && let Some(shift_for_enter) =
@@ -1317,7 +1370,7 @@ unsafe fn clip_gpui_subclass_proc_inner(
             }
         }
         WM_ERASEBKGND => {
-            if wparam.0 != 0 {
+            if !CLIP_TRANSLUCENT_BACKDROP.load(Ordering::Acquire) && wparam.0 != 0 {
                 let hdc = HDC(wparam.0 as *mut c_void);
                 let mut rc = RECT::default();
                 if GetClientRect(hwnd, &mut rc).is_ok() {

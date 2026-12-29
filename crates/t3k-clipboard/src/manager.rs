@@ -993,17 +993,31 @@ impl ClipboardModule {
         if let Some(v) = payload.get("maxImageMB").and_then(Value::as_u64) {
             cur.max_image_mb = v as u32;
         }
+        let mut width_patched = false;
+        let explicit_single_w = payload.get("singlePaneWidthDip").and_then(Value::as_i64);
+        let explicit_split_w = payload.get("splitPaneWidthDip").and_then(Value::as_i64);
         if let Some(v) = payload.get("windowWidthDip").and_then(Value::as_i64) {
             cur.window_width_dip = v as i32;
+            width_patched = true;
         }
         if let Some(v) = payload.get("windowHeightDip").and_then(Value::as_i64) {
             cur.window_height_dip = v as i32;
         }
-        if let Some(v) = payload.get("singlePaneWidthDip").and_then(Value::as_i64) {
+        if let Some(v) = explicit_single_w {
             cur.single_pane_width_dip = v as i32;
         }
-        if let Some(v) = payload.get("splitPaneWidthDip").and_then(Value::as_i64) {
+        if let Some(v) = explicit_split_w {
             cur.split_pane_width_dip = v as i32;
+        }
+        // #553 防回归：设置页调整 windowWidthDip 时若未显式指定分栏宽度，同步更新当前活跃栏位宽度，
+        // 避免下次唤起窗口被陈旧 splitPaneWidthDip/singlePaneWidthDip 覆盖导致设宽失效。
+        if width_patched {
+            let is_single_layout = !cur.show_preview_pane || cur.minimal_mode;
+            if is_single_layout && explicit_single_w.is_none() {
+                cur.single_pane_width_dip = cur.window_width_dip;
+            } else if !is_single_layout && explicit_split_w.is_none() {
+                cur.split_pane_width_dip = cur.window_width_dip;
+            }
         }
         if let Some(v) = payload.get("fixedX").and_then(Value::as_i64) {
             cur.fixed_x = v as i32;
@@ -1499,5 +1513,43 @@ impl FeatureModule for ClipboardModule {
         self.manager.flush_durable();
         t3k_info!("[Clipboard] 剪贴板模块已优雅落盘并停用");
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod manager_patch_tests {
+    use super::*;
+
+    #[test]
+    fn apply_settings_patch_syncs_active_pane_width_on_window_width_change_553() {
+        let mut s = ClipboardSettings {
+            show_preview_pane: true,
+            minimal_mode: false,
+            split_pane_width_dip: 760,
+            single_pane_width_dip: 460,
+            ..Default::default()
+        };
+
+        ClipboardModule::apply_settings_patch(&mut s, &json!({ "windowWidthDip": 920 }));
+        assert_eq!(s.window_width_dip, 920);
+        assert_eq!(s.split_pane_width_dip, 920);
+        assert_eq!(s.single_pane_width_dip, 460);
+
+        // 切单栏模式后修改 windowWidthDip 联动同步 singlePaneWidthDip
+        ClipboardModule::apply_settings_patch(
+            &mut s,
+            &json!({ "showPreviewPane": false, "windowWidthDip": 510 }),
+        );
+        assert_eq!(s.window_width_dip, 510);
+        assert_eq!(s.single_pane_width_dip, 510);
+        assert_eq!(s.split_pane_width_dip, 920);
+
+        // 若调用方显式指定了 splitPaneWidthDip，则尊重显式值不覆盖
+        ClipboardModule::apply_settings_patch(
+            &mut s,
+            &json!({ "showPreviewPane": true, "windowWidthDip": 840, "splitPaneWidthDip": 900 }),
+        );
+        assert_eq!(s.window_width_dip, 840);
+        assert_eq!(s.split_pane_width_dip, 900);
     }
 }

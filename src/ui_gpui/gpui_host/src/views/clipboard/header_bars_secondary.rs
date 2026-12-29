@@ -258,30 +258,6 @@ pub fn render_batch_selection_bar(
                 }))
                 .child(view.tr("batchPasteQueue")),
         )
-        .when(!view.groups.is_empty(), |row| {
-            row.child(
-                div()
-                    .id("clip-batch-group")
-                    .h(px(view.sc(24.0)))
-                    .px(spx(8.0))
-                    .rounded(px(R_CHIP))
-                    .bg(pal.bg_surface)
-                    .border_1()
-                    .border_color(pal.border_subtle)
-                    .text_color(pal.text_primary)
-                    .text_size(fpx(TYPE_CAPTION))
-                    .font_weight(WEIGHT_BODY)
-                    .flex()
-                    .items_center()
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(pal.card_hover_bg))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.group_picker_mode = 2;
-                        cx.notify();
-                    }))
-                    .child(view.tr("batchMoveToGroup")),
-            )
-        })
         .child(div().flex_1())
         .child(
             div()
@@ -319,6 +295,7 @@ pub fn render_footer_hints(
     cx: &mut Context<ClipboardAppView>,
 ) -> impl IntoElement {
     let wide = view.window_width >= 660.0;
+    let medium_narrow = view.window_width >= 520.0;
     let show_multi_hint = view.window_width >= 900.0;
     let footer_h = view.compute_footer_height_px();
     let mono = cached_mono_font_family();
@@ -326,12 +303,16 @@ pub fn render_footer_hints(
     let mut hints: Vec<(String, String)> = vec![
         ("Alt+1..9".to_string(), view.tr("hintQuickPaste")),
         ("Enter".to_string(), view.tr("hintPaste")),
-        ("Shift+Enter".to_string(), view.tr("hintPlainText")),
     ];
+    if wide || medium_narrow {
+        hints.push(("Shift+Enter".to_string(), view.tr("hintPlainText")));
+    }
     if show_multi_hint {
         hints.push(("Ctrl/Shift+Click".to_string(), view.tr("hintMultiSelect")));
     }
-    hints.push((view.tr("hintDragKey"), view.tr("hintDragPaste")));
+    if wide {
+        hints.push((view.tr("hintDragKey"), view.tr("hintDragPaste")));
+    }
     hints.push(("Esc".to_string(), view.tr("hintClose")));
 
     let persisted = view.tr("persistedBadge");

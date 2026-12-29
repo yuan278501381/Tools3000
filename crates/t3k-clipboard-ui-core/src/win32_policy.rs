@@ -55,6 +55,8 @@ pub enum LocalWin32Event {
     },
     /// 系统辅助功能或外观设置变更（WM_SETTINGCHANGE / WM_THEMECHANGED / WM_SYSCOLORCHANGE / WM_DWMCOMPOSITIONCHANGED）
     SystemCapabilitiesChanged,
+    /// 鼠标光标离开窗口客户区（WM_MOUSELEAVE，0ms 撤销残留的悬停高亮与悬停大图预览）
+    MouseLeave,
 }
 
 /// 嵌套安全 RAII 原子布尔守卫（用于本地隐藏抑制伪 `windowDeactivated` 等作用域保护）

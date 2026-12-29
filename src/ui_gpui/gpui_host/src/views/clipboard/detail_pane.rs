@@ -10,6 +10,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -61,6 +62,7 @@ fn detail_action_pill(
         pal.text_primary
     };
     let lbl = label.to_string();
+    let tip = lbl.clone();
     div()
         .id(id.into())
         .h(px(h_px))
@@ -91,6 +93,9 @@ fn detail_action_pill(
             } else {
                 pal.card_hover_bg
             })
+        })
+        .when(compact_icon_only && !tip.is_empty(), |el| {
+            el.tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
         })
         .child(lucide_svg(icon, (h_px * 0.50).round()).text_color(fg))
         .when(!compact_icon_only && !lbl.is_empty(), |el| el.child(lbl))
@@ -134,6 +139,8 @@ pub fn render_detail_pane(
 
     let detail_w = (view.window_width * (1.0 - view.split_ratio)).max(200.0);
     let compact_footer = detail_w < view.sc(340.0);
+    let flex_text_body =
+        item.kind == "text" || (item.kind == "color" && view.detail_is_editing);
 
     v_flex()
         .id("clip-detail-pane")
@@ -141,7 +148,18 @@ pub fn render_detail_pane(
         .min_w_0()
         .min_h_0()
         .child(render_detail_header(view, item, pal, cx))
-        .child(
+        .child(if flex_text_body {
+            // 文本预览/编辑态使用纯弹性 flex_1().min_h_0() 吃满可用高度，消灭硬编码 window_height 误差
+            v_flex()
+                .flex_1()
+                .min_h_0()
+                .min_w_0()
+                .w_full()
+                .px(spx(12.0))
+                .py(spx(10.0))
+                .child(render_detail_body(view, item, pal, cx))
+                .into_any_element()
+        } else {
             div()
                 .flex_1()
                 .min_h_0()
@@ -150,8 +168,9 @@ pub fn render_detail_pane(
                 .overflow_y_scrollbar()
                 .px(spx(12.0))
                 .py(spx(10.0))
-                .child(render_detail_body(view, item, pal, cx)),
-        )
+                .child(render_detail_body(view, item, pal, cx))
+                .into_any_element()
+        })
         .child(render_detail_footer(view, item, compact_footer, pal, cx))
         .into_any_element()
 }
@@ -165,7 +184,6 @@ fn render_detail_header(
     let rtl = view.is_rtl();
     let app_name = view.app_display_name(&item.source_app);
     let app_icon = view.image_handles.get_cached_app_icon(&item.source_app);
-    let group_name = view.group_name_by_id(&item.group_id);
     let item_id = item.id;
     let note_trimmed = item.note.trim().to_string();
 
@@ -204,40 +222,7 @@ fn render_detail_header(
                         } else {
                             app_name
                         }),
-                )
-                // 分组胶囊（非回收站模式可点击归入分组）
-                .when(!view.trash.trash_mode, |r| {
-                    let g_lbl = if group_name.is_empty() {
-                        view.tr("groupNone")
-                    } else {
-                        group_name
-                    };
-                    r.child(
-                        div()
-                            .id("clip-detail-group-pill")
-                            .h(px(view.sc(22.0)))
-                            .px(spx(7.0))
-                            .gap(spx(4.0))
-                            .rounded(px(R_CHIP))
-                            .bg(pal.bg_elevated)
-                            .border_1()
-                            .border_color(pal.border_subtle)
-                            .flex()
-                            .items_center()
-                            .cursor_pointer()
-                            .text_size(fpx(TYPE_CAPTION))
-                            .font_weight(WEIGHT_BODY)
-                            .text_color(pal.text_secondary)
-                            .hover(move |s| s.bg(pal.card_hover_bg).text_color(pal.text_primary))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.group_picker_mode = 1;
-                                this.cancel_hover_preview_now();
-                                cx.notify();
-                            }))
-                            .child(lucide_svg("folder", view.sc(12.0)).text_color(pal.text_secondary))
-                            .child(g_lbl),
-                    )
-                }),
+                ),
         )
         // 备注芯片（#464 严格使用 "file-pen-line"）
         .when(!view.trash.trash_mode, |col| {
@@ -313,6 +298,9 @@ fn render_detail_body(
     pal: ClipPalette,
     cx: &mut Context<ClipboardAppView>,
 ) -> AnyElement {
+    if view.detail_is_editing && (item.kind == "text" || item.kind == "color") {
+        return render_text_detail(view, item, pal, cx);
+    }
     match item.kind.as_str() {
         "image" => render_image_detail(view, item, pal, cx),
         "color" => render_color_detail(view, item, pal, cx),
@@ -330,8 +318,18 @@ fn render_image_detail(
     let item_id = item.id;
     let preview_handle = view.image_handles.get_preview_for_item(item_id);
     let btn_h = view.sc(26.0);
-    // 根据窗口总高度自适应图片预览盒高度：在 560px 默认窗口下约 168px，确保下方 6 枚操作按钮一屏完整露出零裁切
-    let preview_h = (view.window_height - view.sc(392.0)).clamp(view.sc(132.0), view.sc(240.0));
+    // 根据动态内容区可用高度自适应图片预览盒，避免不同横幅组合下裁切底部 6 枚操作按钮
+    let avail_body_h = (view.list_viewport_h - view.sc(150.0)).max(view.sc(140.0));
+    let preview_h = (avail_body_h * 0.56).clamp(view.sc(132.0), view.sc(280.0));
+    let pin_img_lbl = if view.settings.pin_paste_hotkey.trim().is_empty() {
+        view.tr("actionPinImage")
+    } else {
+        format!(
+            "{} ({})",
+            view.tr("actionPinImage"),
+            view.settings.pin_paste_hotkey.trim()
+        )
+    };
     let meta = format!(
         "{} x {} px · {}",
         item.image_width,
@@ -463,7 +461,7 @@ fn render_image_detail(
                         detail_action_pill(
                             "clip-img-pinscreen",
                             "sticky-note",
-                            &view.tr("actionPinImage"),
+                            &pin_img_lbl,
                             false,
                             false,
                             false,
@@ -538,10 +536,34 @@ fn render_color_detail(
         vec![("HEX", item.color_hex.clone())]
     };
     let mono = cached_mono_font_family();
+    let btn_h = view.sc(24.0);
 
     v_flex()
         .w_full()
         .gap(spx(10.0))
+        .when(!view.trash.trash_mode, |col| {
+            col.child(
+                h_dir()
+                    .w_full()
+                    .items_center()
+                    .justify_end()
+                    .child(
+                        detail_action_pill(
+                            "clip-color-edit",
+                            "edit",
+                            &view.tr("actionEdit"),
+                            false,
+                            false,
+                            false,
+                            pal,
+                            btn_h,
+                        )
+                        .on_click(cx.listener(|this, _, win, cx| {
+                            this.begin_detail_text_edit(win, cx);
+                        })),
+                    ),
+            )
+        })
         .child(
             div()
                 .w_full()
@@ -779,17 +801,20 @@ fn render_text_detail(
 
     if view.detail_is_editing {
         return v_flex()
-            .w_full()
+            .size_full()
+            .min_h_0()
             .gap(spx(8.0))
             .child(
                 div()
                     .w_full()
-                    .h(px(view.sc(260.0)))
+                    .flex_1()
+                    .min_h(px(view.sc(140.0)))
                     .child(t3k_textarea(&view.detail_editor).size_full()),
             )
             .child(
                 h_dir()
                     .w_full()
+                    .flex_shrink_0()
                     .gap(spx(6.0))
                     .justify_end()
                     .child(
@@ -803,8 +828,11 @@ fn render_text_detail(
                             pal,
                             btn_h,
                         )
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .on_click(cx.listener(|this, _, win, cx| {
                             this.detail_is_editing = false;
+                            if this.window_focused {
+                                win.focus(&this.focus_handle, cx);
+                            }
                             cx.notify();
                         })),
                     )
@@ -819,8 +847,8 @@ fn render_text_detail(
                             pal,
                             btn_h,
                         )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.commit_detail_text_edit(cx);
+                        .on_click(cx.listener(|this, _, win, cx| {
+                            this.commit_detail_text_edit(win, cx);
                         })),
                     ),
             )
@@ -828,12 +856,14 @@ fn render_text_detail(
     }
 
     v_flex()
-        .w_full()
+        .size_full()
+        .min_h_0()
         .gap(spx(8.0))
         .when(!view.trash.trash_mode, |col| {
             col.child(
                 h_dir()
                     .w_full()
+                    .flex_shrink_0()
                     .gap(spx(6.0))
                     .items_center()
                     .child(
@@ -907,8 +937,8 @@ fn render_text_detail(
             div()
                 .id("clip-detail-readonly-text")
                 .w_full()
-                .min_h(px(view.sc(180.0)))
-                .h(px((view.window_height - view.sc(280.0)).max(view.sc(180.0))))
+                .flex_1()
+                .min_h(px(view.sc(120.0)))
                 .p(spx(6.0))
                 .rounded(px(R_CARD))
                 .bg(pal.bg_elevated)
@@ -1094,20 +1124,30 @@ fn render_detail_footer(
                     emit_clipboard_action("togglePin", json!({ "id": item_id }));
                 })),
             )
-            .child(
+            .child({
+                let sel_cnt = view.selection.selected_ids.len();
+                let del_lbl = if sel_cnt > 0 {
+                    view.tr_fmt("batchDelete", &[("count", &sel_cnt.to_string())])
+                } else {
+                    view.tr("actionDelete")
+                };
                 detail_action_pill(
                     "clip-foot-del",
                     "trash-2",
-                    &view.tr("actionDelete"),
+                    &del_lbl,
                     false,
                     true,
                     compact_icon_only,
                     pal,
                     btn_h,
                 )
-                .on_click(cx.listener(move |_, _, _, _| {
-                    emit_clipboard_action("deleteItem", json!({ "id": item_id }));
-                })),
-            )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if !this.selection.selected_ids.is_empty() {
+                        this.batch_delete_selected(cx);
+                    } else {
+                        emit_clipboard_action("deleteItem", json!({ "id": item_id }));
+                    }
+                }))
+            })
         })
 }

@@ -730,6 +730,10 @@ pub fn snapshot_to_json(snap: &PasteQueueSnapshot) -> Value {
             })
         })
         .collect();
+    let next_preview_text = snap
+        .current_item()
+        .map(|cur| cur.preview.as_str())
+        .unwrap_or("");
     let next_item = snap.current_item().map(|cur| {
         json!({
             "queueItemId": cur.queue_item_id,
@@ -752,6 +756,7 @@ pub fn snapshot_to_json(snap: &PasteQueueSnapshot) -> Value {
         "totalCount": snap.items.len(),
         "remainingCount": snap.remaining_count(),
         "hasPending": snap.has_pending(),
+        "nextPreviewText": next_preview_text,
         "nextItem": next_item,
         "items": items,
     })
