@@ -124,6 +124,27 @@ pub(crate) fn handle_gpui_inbound_event(coord: &Arc<P1RuntimeCoordinator>, env: 
             }
             refresh_current_clipboard_view(coord, seq);
         }
+        "getDragPayload" => {
+            let id = p.get("id").and_then(Value::as_u64).unwrap_or(0);
+            let item = coord
+                .clipboard_mgr()
+                .get_item_json(id)
+                .unwrap_or_else(|| json!(null));
+            if env.id != 0 {
+                let _ = coord.registry().send_resident_envelope(
+                    ResidentRole::GpuiHost,
+                    &HostEnvelope {
+                        kind: "rpc_resp".to_string(),
+                        id: env.id,
+                        target: env.target.clone(),
+                        method: env.method.clone(),
+                        payload: json!({ "id": id, "item": item }),
+                        trace_id: env.trace_id.clone(),
+                    },
+                    OutboundPriority::ControlHigh,
+                );
+            }
+        }
         "getItem" | "getItemDetail" => {
             let id = p.get("id").and_then(Value::as_u64).unwrap_or(0);
             if let Some(mut item) = coord.clipboard_mgr().get_item_json(id) {
@@ -825,6 +846,23 @@ pub(crate) fn handle_gpui_inbound_event(coord: &Arc<P1RuntimeCoordinator>, env: 
             let source_hwnd = p.get("sourceHwnd").and_then(Value::as_i64).unwrap_or(0) as isize;
             let drop_x = p.get("dropX").and_then(Value::as_i64).unwrap_or(0) as i32;
             let drop_y = p.get("dropY").and_then(Value::as_i64).unwrap_or(0) as i32;
+            let term_raw = p.get("terminalKind").and_then(Value::as_u64).unwrap_or(0) as u8;
+            let is_web_host = p
+                .get("isMultiProcessWebHost")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let preserve_inline_edit = p
+                .get("preserveInlineEdit")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let target_is_higher_il = p
+                .get("targetIsHigherIl")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let target_exe_hint = p
+                .get("targetExeLower")
+                .and_then(Value::as_str)
+                .unwrap_or("");
 
             let s = coord.clipboard_mgr().get_settings();
             let pinned = if let Ok(mut g) = bridge_ui_state().lock() {
@@ -838,8 +876,23 @@ pub(crate) fn handle_gpui_inbound_event(coord: &Arc<P1RuntimeCoordinator>, env: 
                 false
             };
 
-            if delivered && target_root != 0 && let Ok(mut g) = bridge_ui_state().lock() {
+            if delivered
+                && target_root != 0
+                && let Ok(mut g) = bridge_ui_state().lock()
+            {
                 g.previous_foreground_hwnd = target_root;
+            }
+
+            let keep_open = pinned || s.keep_open_after_drag;
+
+            // 关键时序防竞态：必须先完成隐藏再触发第二引擎物理单击，彻底杜绝单击打中未隐藏面板！
+            if delivered {
+                if keep_open {
+                    send_clipboard_cmd(coord, "setTopmost", json!({ "topmost": true }));
+                    send_clipboard_cmd(coord, "setNoActivate", json!({ "noActivate": true }));
+                } else {
+                    hide_clipboard_window_and_mark(coord, "nativeDragFinished");
+                }
             }
 
             if need_smart_paste
@@ -847,25 +900,39 @@ pub(crate) fn handle_gpui_inbound_event(coord: &Arc<P1RuntimeCoordinator>, env: 
                 && target_root != 0
                 && let Some(item) = coord.clipboard_mgr().get_item_json(id)
             {
+                let mut terminal_kind = smart_drop_paste::TerminalPasteKind::from_u8(term_raw);
+                if !terminal_kind.is_terminal() && !target_exe_hint.is_empty() {
+                    terminal_kind =
+                        smart_drop_paste::classify_terminal_paste_target("", target_exe_hint);
+                }
+                // 对终端与 F2 内联重命名框强制剥离富文本包装，防止乱码或打碎重命名态
+                let force_plain_text = s.plain_text_by_default
+                    || preserve_inline_edit
+                    || terminal_kind.is_terminal();
                 let written = write_history_item_to_os_clipboard(
                     coord.clipboard_mgr(),
                     &item,
-                    s.plain_text_by_default,
+                    force_plain_text,
                 );
                 if written {
                     if s.promote_on_paste {
                         let _ = coord.clipboard_mgr().touch_item(id, now_unix_ms());
                     }
-                    schedule_smart_drop_paste(target_root, drop_x, drop_y, source_hwnd);
-                }
-            }
-
-            if delivered {
-                if pinned || s.keep_open_after_drag {
-                    send_clipboard_cmd(coord, "setTopmost", json!({ "topmost": true }));
-                    send_clipboard_cmd(coord, "setNoActivate", json!({ "noActivate": true }));
-                } else {
-                    hide_clipboard_window_and_mark(coord, "nativeDragFinished");
+                    smart_drop_paste::schedule_smart_drop_paste_v2(
+                        smart_drop_paste::SmartDropPasteRequest {
+                            target_root_hwnd: target_root,
+                            drop_x,
+                            drop_y,
+                            source_clipboard_hwnd: source_hwnd,
+                            terminal_kind,
+                            is_multiprocess_web_host: is_web_host,
+                            preserve_inline_edit,
+                            keep_open_restore_topmost: keep_open,
+                            wait_source_hidden: !keep_open,
+                            target_is_higher_il,
+                            keyboard_hook: Some(Arc::clone(coord.keyboard_hook())),
+                        },
+                    );
                 }
             }
         }
@@ -1558,6 +1625,61 @@ mod tests {
         assert_eq!(active_clipboard_popup_hwnd(), 0x5678);
         set_active_clipboard_popup_hwnd(prev_saved);
         hide_clipboard_window_and_mark(&coord, "testCleanup");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn list_snapshot_inlines_untruncated_text_multifile_and_hashed_html_for_drag() {
+        let dir = std::env::temp_dir().join(format!("t3k_drag_list_inline_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut ns = RuntimeNamespace::from_lookup(|_| None);
+        ns.prefix = format!("T3kDragInline_{}", std::process::id());
+        ns.allow_scm_service = false;
+        let root = HostCompositionRoot::bootstrap(HostBootConfig::for_probe(ns, dir.clone()))
+            .expect("bootstrap");
+        let coord = root.coordinator();
+
+        // 1. >320 字富文本（带真实哈希 htmlFile）
+        let long_text = format!("https://example.com/path?q={}", "x".repeat(420));
+        let html = b"Version:0.9\r\nStartHTML:00000097\r\nEndHTML:00000140\r\nStartFragment:00000110\r\nEndFragment:00000130\r\n<b>rich</b>";
+        let id_text = coord
+            .clipboard_mgr()
+            .ingest_text(&long_text, "chrome.exe", Some(html), None);
+        assert_ne!(id_text, 0);
+
+        // 2. >320 字多文件列表
+        let files: Vec<String> = (1..=12)
+            .map(|i| format!(r"C:\Workspace\Tools3000\DragFixture\long_sub_dir_{i:02}\sample_{i:02}.png"))
+            .collect();
+        let (id_files, _) = coord.clipboard_mgr().ingest_files(&files, "explorer.exe");
+        assert_ne!(id_files, 0);
+
+        // 校验列表快照直接携带完整 text，且经 P1->P2 桥接水合后携带真实哈希 htmlFile，无 320 字截断
+        let mut snap = coord
+            .clipboard_mgr()
+            .query_items_json("", "all", "", 20, 0, false);
+        hydrate_snapshot_rich_text_html_files(&coord, &mut snap);
+        let items = snap["items"].as_array().expect("items array");
+        let found_text = items
+            .iter()
+            .find(|it| it["id"].as_u64() == Some(id_text))
+            .expect("long text item in list");
+        assert_eq!(found_text["text"].as_str(), Some(long_text.as_str()));
+        let html_file = found_text["htmlFile"].as_str().unwrap_or("");
+        assert!(
+            html_file.ends_with(".html") && !html_file.starts_with("item_"),
+            "expected real hash htmlFile in list snapshot, got {html_file:?}"
+        );
+
+        let found_files = items
+            .iter()
+            .find(|it| it["id"].as_u64() == Some(id_files))
+            .expect("multi-file item in list");
+        let expected_joined = files.join("\n");
+        assert!(expected_joined.len() > 320);
+        assert_eq!(found_files["text"].as_str(), Some(expected_joined.as_str()));
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

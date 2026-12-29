@@ -11,6 +11,7 @@ pub mod crop_and_color;
 pub mod drag_out;
 pub mod edit_and_ocr;
 pub mod ledger_sync;
+pub mod pin_text_drag;
 pub mod save_and_sidecar;
 #[cfg(test)]
 mod tests;
@@ -22,7 +23,7 @@ pub use ledger_sync::*;
 pub use save_and_sidecar::*;
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
@@ -307,6 +308,7 @@ pub struct PinHostInstance {
     pub text_replace_font_weight: u16,
     pub text_replace_edit_hwnd_raw: usize,
     pub is_text_card: bool,
+    pub pinned_source_text: String,
     pub live_ocr_auto_triggered: bool,
     pub click_toolbar_pinned: bool,
     pub crop_mode: bool,
@@ -326,6 +328,8 @@ pub struct PinHostInstance {
     pub last_active_seq: u64,
     pub gif_animation: Option<DecodedGifAnimation>,
     pub gif_scheduler: Option<GifPlaybackScheduler>,
+    pub gif_source_path: Option<PathBuf>,
+    pub gif_source_bytes: Option<Vec<u8>>,
     pub border_chrome: PinBorderChromeWindow,
     pub floating_bar: PinFloatingBarWindow,
     pub context_menu: PinContextMenu,
@@ -650,6 +654,9 @@ pub struct PinClosedSnapshot {
     pub flip_v: bool,
     pub grayscale: bool,
     pub inverted: bool,
+    pub is_text_card: bool,
+    pub pinned_source_text: String,
+    pub gif_source_path: Option<PathBuf>,
 }
 
 pub(crate) fn pin_registry() -> &'static Mutex<PinHostRegistry> {
@@ -921,6 +928,7 @@ pub(crate) fn build_pin_host_instance_with_defaults(
         text_replace_font_weight: 500,
         text_replace_edit_hwnd_raw: 0,
         is_text_card: false,
+        pinned_source_text: String::new(),
         live_ocr_auto_triggered: false,
         click_toolbar_pinned: false,
         crop_mode: false,
@@ -940,6 +948,8 @@ pub(crate) fn build_pin_host_instance_with_defaults(
         last_active_seq: 0,
         gif_animation: None,
         gif_scheduler: None,
+        gif_source_path: None,
+        gif_source_bytes: None,
         border_chrome: PinBorderChromeWindow {
             hwnd_raw: 0,
             owner_pin_id: pin_id,
@@ -1163,7 +1173,7 @@ pub fn create_pin_from_gif_bytes(
             None,
         )
     });
-    create_pin_internal(
+    let created_id = create_pin_internal(
         None,
         first,
         Some(anim),
@@ -1173,7 +1183,13 @@ pub fn create_pin_from_gif_bytes(
         0,
         String::new(),
         notify_p1,
-    )
+    )?;
+    if let Ok(mut reg) = pin_registry().lock()
+        && let Some(inst) = reg.instances.get_mut(&created_id)
+    {
+        inst.gif_source_bytes = Some(gif_bytes.to_vec());
+    }
+    Ok(created_id)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1399,7 +1415,9 @@ pub fn create_pin_from_shm_or_clipboard(payload: &serde_json::Value) -> Result<u
         .unwrap_or(false);
 
     let mut decoded_gif: Option<DecodedGifAnimation> = None;
+    let mut gif_source_path: Option<PathBuf> = None;
     let mut is_text_card = false;
+    let mut pinned_source_text = String::new();
     let (img, already_in_shm) = if !shm_name.is_empty() {
         let mapped = read_bgra_frame_from_shm(shm_name)?;
         (mapped.image, true)
@@ -1412,6 +1430,7 @@ pub fn create_pin_from_shm_or_clipboard(payload: &serde_json::Value) -> Result<u
             let first = anim.frames[0].clone();
             if anim.frame_count() > 1 {
                 decoded_gif = Some(anim);
+                gif_source_path = Some(p.to_path_buf());
             }
             (first, false)
         } else {
@@ -1424,6 +1443,11 @@ pub fn create_pin_from_shm_or_clipboard(payload: &serde_json::Value) -> Result<u
         || !text.trim().is_empty()
     {
         is_text_card = true;
+        pinned_source_text = if !text.trim().is_empty() {
+            text.to_string()
+        } else {
+            color_hex.unwrap_or("").trim().to_string()
+        };
         let card = render_clipboard_text_or_color_pin_card(kind, text, color_hex, source_app)
             .ok_or_else(|| "render clipboard text/color pin card failed".to_string())?;
         (card, false)
@@ -1487,11 +1511,17 @@ pub fn create_pin_from_shm_or_clipboard(payload: &serde_json::Value) -> Result<u
         !already_in_shm,
     )?;
 
-    if is_text_card
+    if (is_text_card || gif_source_path.is_some())
         && let Ok(mut reg) = pin_registry().lock()
         && let Some(inst) = reg.instances.get_mut(&created_id)
     {
-        inst.is_text_card = true;
+        if is_text_card {
+            inst.is_text_card = true;
+            inst.pinned_source_text = pinned_source_text;
+        }
+        if gif_source_path.is_some() {
+            inst.gif_source_path = gif_source_path;
+        }
     }
 
     if auto_ocr {
@@ -1736,6 +1766,9 @@ pub fn undo_close_last_pin() -> Option<u64> {
     inst.flip_v = snap.flip_v;
     inst.grayscale = snap.grayscale;
     inst.inverted = snap.inverted;
+    inst.is_text_card = snap.is_text_card;
+    inst.pinned_source_text = snap.pinned_source_text;
+    inst.gif_source_path = snap.gif_source_path;
     inst.rebuild_transformed_cache();
     let _ = sync_pin_main_window(&mut inst, false);
     if inst.border_chrome.visible {
@@ -1801,6 +1834,9 @@ pub fn close_pin_window(pin_id: u64) -> bool {
             flip_v: inst.flip_v,
             grayscale: inst.grayscale,
             inverted: inst.inverted,
+            is_text_card: inst.is_text_card,
+            pinned_source_text: inst.pinned_source_text.clone(),
+            gif_source_path: inst.gif_source_path.clone(),
         };
         let hwnd = HWND(inst.hwnd_raw as *mut _);
         destroy_and_clear_pin_host_windows(&mut inst);

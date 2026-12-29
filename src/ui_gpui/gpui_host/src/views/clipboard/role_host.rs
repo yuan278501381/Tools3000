@@ -29,7 +29,7 @@ use t3k_clipboard_ui_core::protocol::{
     UndoToastPayload, WindowStatePayload,
 };
 use tools3000_ipc_client::{
-    emit_event, parse_host_pipe_args, register_target_handler, start_duplex_pipe_session,
+    call_rpc, emit_event, parse_host_pipe_args, register_target_handler, start_duplex_pipe_session,
     HostEnvelope, PipeSessionHandle, TargetHandlerFn,
 };
 
@@ -135,6 +135,24 @@ pub fn emit_clipboard_action(method: &str, payload: Value) {
     if is_clipboard_ipc_connected() {
         let _ = emit_event("clipboard", method, payload);
     }
+}
+
+/// 起拖前短超时同步补齐超长文本/富文本哈希文件名（仅在列表快照未内联完整 `text`/`htmlFile` 时触发）
+pub fn fetch_clipboard_drag_item_sync(item_id: u64, timeout_ms: u64) -> Option<ClipboardItemDto> {
+    if item_id == 0 || !is_clipboard_ipc_connected() {
+        return None;
+    }
+    let (tx, rx) = mpsc::sync_channel::<Value>(1);
+    let rpc_id = call_rpc("clipboard", "getDragPayload", json!({ "id": item_id }), move |val| {
+        let _ = tx.send(val);
+    });
+    if rpc_id == 0 {
+        return None;
+    }
+    let resp = rx.recv_timeout(Duration::from_millis(timeout_ms.max(20))).ok()?;
+    let item_val = resp.get("item").unwrap_or(&resp);
+    let dto: ClipboardItemDto = serde_json::from_value(item_val.clone()).ok()?;
+    (dto.id == item_id).then_some(dto)
 }
 
 fn init_clip_cmd_channel() -> mpsc::Receiver<ClipboardHostCommand> {

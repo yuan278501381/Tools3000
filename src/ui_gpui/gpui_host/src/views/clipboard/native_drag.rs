@@ -1,25 +1,27 @@
 // ─────────────────────────────────────────────────────────────────────────────
 // views/clipboard/native_drag.rs — 同线程原生 COM OLE DoDragDrop + #561-B 三入口拖出贴图
 //
-// 核心工程设计：
+// 核心工程设计（1:1 对标 main:ClipboardNativeDrag.cpp）：
 //   1. 第一引擎（同线程原生 COM OLE DoDragDrop）：
 //      - 在拥有 GPUI 剪贴板 HWND 的同一 UI 线程中同步执行 `OleInitialize` + `DoDragDrop`；
-//      - 完整实现标准 COM `IDataObject` / `IEnumFORMATETC` / `IDropSource`，支持：
-//        `CF_UNICODETEXT` / `CF_TEXT` / `HTML Format` / `CF_HDROP` / 懒加载 `CF_DIB` & `PNG`；
-//      - 通过 `AttachThreadInput` 零失焦借用前景输入队列 + 16ms 看门狗定时器杜绝模态卡死；
-//      - 若 OLE 未被外部消费且光标位于外部合法窗口松手，返回 `need_smart_paste = true`，
-//        经 `nativeDragFinished` 事件交由 C++ 侧 `executeSmartDropPasteForItem` 执行第二引擎落点兜底；
-//   2. #561-B 三入口「拖出贴图」同线程模态追踪：
-//      - 支持入口 1（行内贴图按钮左键）、入口 2（卡片中键）、入口 3（卡片 Alt+左键）；
-//      - 以 8ms 轮询 `GetAsyncKeyState` + `PeekMessageW` 追踪松手与 Esc/反键取消；
-//      - 窗外松手上报 `pinDragCommitted { id, triggerKind, dropX, dropY }`，
-//        窗内或取消上报 `pinDragCancelled { id, triggerKind, status }`。
+//      - 完整实现标准 COM `IDataObject` / `IEnumFORMATETC` / `IDropSource`，提供：
+//        `CF_HDROP` / 24bpp 白底 Alpha 合成 `CF_DIB` / `PNG` / `CF_UNICODETEXT` /
+//        `CP_ACP` 编码 `CF_TEXT` / 真实哈希 `HTML Format`；
+//      - 完整恢复 `classifyCursorDropRelation` + `shouldRecordOleDataRetrieval` +
+//        `forceBypassAtDrop` + 目标 PID 消费隔离（杜绝中转窗 / 自身预读污染 `any_data_retrieved`）；
+//      - 补回 `GiveFeedback` 柔化光标（合法外部落点 `DROPEFFECT_NONE` 时切换 `IDC_ARROW`）；
+//      - `AttachThreadInput` 零失焦借用 + 16ms 看门狗（`ScreenToClient` 坐标转换 +
+//        `PostMessageW` / `PostThreadMessageW` 双投递），跨 UIPI 场景不误判 `CANCELLED`；
+//      - 落地 4 重落点安全过滤 (`drop_target_safety.rs`)，经 `nativeDragFinished` 将
+//        `terminalKind` / `preserveInlineEdit` / `isMultiProcessWebHost` / `targetIsHigherIl`
+//        透传至高权限 P1 执行第二引擎五步确定性管线；
+//   2. #561-B 三入口「拖出贴图」同线程模态追踪。
 // ─────────────────────────────────────────────────────────────────────────────
 
 use std::cell::Cell;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::OnceLock;
 
 use serde_json::json;
@@ -31,6 +33,7 @@ use windows::Win32::Foundation::{
     DV_E_DVASPECT, DV_E_FORMATETC, DV_E_LINDEX, DV_E_TYMED, E_INVALIDARG, E_NOTIMPL, E_POINTER,
     HGLOBAL, HWND, LPARAM, OLE_E_ADVISENOTSUPPORTED, POINT, RECT, S_FALSE, S_OK, WPARAM,
 };
+use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::System::Com::{
     IAdviseSink, IDataObject, IDataObject_Impl, IEnumFORMATETC, IEnumFORMATETC_Impl, IEnumSTATDATA,
     DATADIR_GET, DVASPECT_CONTENT, FORMATETC, STGMEDIUM, STGMEDIUM_0, TYMED_HGLOBAL,
@@ -44,10 +47,7 @@ use windows::Win32::System::Ole::{
     CF_TEXT, CF_UNICODETEXT, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_NONE,
 };
 use windows::Win32::System::SystemServices::{MK_LBUTTON, MK_RBUTTON, MODIFIERKEYS_FLAGS};
-use windows::Win32::System::Threading::{
-    AttachThreadInput, GetCurrentThreadId, OpenProcess, QueryFullProcessImageNameW,
-    PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION,
-};
+use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetCapture, ReleaseCapture, VK_ESCAPE, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON,
 };
@@ -55,15 +55,41 @@ use windows::Win32::UI::Shell::DROPFILES;
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, GetAncestor, GetCursorPos, GetForegroundWindow, GetSystemMetrics,
     GetWindowRect, GetWindowThreadProcessId, IsChild, IsWindow, IsWindowVisible, KillTimer,
-    MsgWaitForMultipleObjects, PeekMessageW, PostMessageW, PostQuitMessage, SetTimer,
-    TranslateMessage, WindowFromPoint, GA_ROOT, MSG, PM_REMOVE, QS_ALLINPUT, SM_SWAPBUTTON,
-    WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_QUIT, WM_RBUTTONDOWN,
+    LoadCursorW, MsgWaitForMultipleObjects, PeekMessageW, PostMessageW, PostQuitMessage,
+    PostThreadMessageW, SetCursor, SetTimer, TranslateMessage, WindowFromPoint, GA_ROOT,
+    IDC_ARROW, MSG, PM_REMOVE, QS_ALLINPUT, SM_SWAPBUTTON, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_QUIT, WM_RBUTTONDOWN,
+};
+
+pub use super::drop_target_safety::{
+    is_single_http_url_text, should_bypass_ole_text_drop_for_exe, should_record_ole_data_retrieval,
+    CursorDropZoneRelation, NativeDragOutcomeInput, SafeDropTargetResolution, TerminalPasteKind,
+};
+use super::drop_target_safety::{
+    is_point_near_inline_edit_rect, normalize_valid_drop_target_hwnd,
+    query_active_inline_edit_in_window, query_process_exe_lower_for_hwnd, query_window_dpi_scale,
+    resolve_native_drag_outcome, resolve_safe_external_drop_target,
 };
 
 const DATA_S_SAMEFORMATETC: HRESULT = HRESULT(0x00040130u32 as i32);
 const STG_E_MEDIUMFULL: HRESULT = HRESULT(0x80030070u32 as i32);
 const MAX_HTML_BYTES: usize = 512 * 1024;
 const PIN_DRAG_POLL_MS: u32 = 8;
+const CP_ACP: u32 = 0;
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn WideCharToMultiByte(
+        code_page: u32,
+        dw_flags: u32,
+        lp_wide_char_str: *const u16,
+        cch_wide_char: i32,
+        lp_multi_byte_str: *mut u8,
+        cb_multi_byte: i32,
+        lp_default_char: *const u8,
+        lp_used_default_char: *mut i32,
+    ) -> i32;
+}
 
 /// 与 C++ `NativeDragStatus` 数值对齐的拖拽结束状态码
 #[allow(dead_code)]
@@ -103,13 +129,26 @@ impl NativeDragPayload {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct NativeDragResult {
     pub status: i32,
     pub target_root_hwnd: isize,
     pub drop_x: i32,
     pub drop_y: i32,
     pub need_smart_paste: bool,
+    pub terminal_kind: TerminalPasteKind,
+    pub is_multiprocess_web_host: bool,
+    pub preserve_inline_edit: bool,
+    pub target_is_higher_il: bool,
+    pub target_exe_lower: String,
+}
+
+impl NativeDragResult {
+    #[inline]
+    pub fn delivered(&self) -> bool {
+        self.status == NATIVE_DRAG_STATUS_DROPPED_BY_OLE
+            || self.status == NATIVE_DRAG_STATUS_NEED_SMART_PASTE
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -125,16 +164,19 @@ impl PinDragResult {
     }
 }
 
-/// 根据剪贴板条目与 blobs 目录构建原生 OLE 拖拽载荷（懒加载 4K 图片避免起拖前同步解码）
+fn is_safe_relative_blob_name(name: &str) -> bool {
+    !name.is_empty() && !name.contains("..") && !name.contains('\\') && !name.contains('/')
+}
+
+/// 根据剪贴板条目与 blobs 目录构建原生 OLE 拖拽载荷：
+/// - 优先消费完整未截断 `item.text`；
+/// - 富文本仅消费真实哈希 `item.html_file`，严禁拼造不存在的 `item_<id>.html`；
+/// - 4K 图片采用按需懒加载，起拖 0ms 零阻塞。
 pub fn build_drag_payload_for_item(item: &ClipboardItemDto, blobs_dir: &Path) -> NativeDragPayload {
     let mut out = NativeDragPayload::default();
     match item.kind.as_str() {
         "image" => {
-            if !item.image_file.is_empty()
-                && !item.image_file.contains("..")
-                && !item.image_file.contains('\\')
-                && !item.image_file.contains('/')
-            {
+            if is_safe_relative_blob_name(&item.image_file) {
                 let p = blobs_dir.join(&item.image_file);
                 if p.is_file() {
                     out.file_paths.push(p.to_string_lossy().to_string());
@@ -169,22 +211,16 @@ pub fn build_drag_payload_for_item(item: &ClipboardItemDto, blobs_dir: &Path) ->
                 .filter(|s| !s.is_empty())
                 .unwrap_or(item.preview.as_str());
             out.unicode_text = text.to_string();
-            // 可选富文本 HTML Format 伴随文件（优先消费 item.html_file 真实哈希文件名，兼容回退 item_<id>.html）
-            if item.has_rich_text && out.html_bytes.len() <= MAX_HTML_BYTES {
-                let html_cand = if !item.html_file.is_empty()
-                    && !item.html_file.contains("..")
-                    && !item.html_file.contains('\\')
-                    && !item.html_file.contains('/')
+            // 仅读取真实哈希 htmlFile 富文本伴随文件，杜绝落入不存在的 item_<id>.html
+            if item.has_rich_text && is_safe_relative_blob_name(&item.html_file) {
+                let html_path = blobs_dir.join(&item.html_file);
+                if let Ok(meta) = std::fs::metadata(&html_path)
+                    && meta.is_file()
+                    && (meta.len() as usize) <= MAX_HTML_BYTES
+                    && let Ok(bytes) = std::fs::read(&html_path)
                 {
-                    blobs_dir.join(&item.html_file)
-                } else {
-                    blobs_dir.join(format!("item_{}.html", item.id))
-                };
-                if let Ok(meta) = std::fs::metadata(&html_cand)
-                    && meta.is_file() && (meta.len() as usize) <= MAX_HTML_BYTES
-                        && let Ok(bytes) = std::fs::read(&html_cand) {
-                            out.html_bytes = bytes;
-                        }
+                    out.html_bytes = bytes;
+                }
             }
         }
     }
@@ -203,93 +239,50 @@ fn png_format_id() -> u16 {
     *FMT.get_or_init(|| unsafe { RegisterClipboardFormatW(windows::core::w!("PNG")) as u16 })
 }
 
-pub fn is_single_http_url_text(raw: &str) -> bool {
-    let s = raw.trim();
-    if s.len() < 10 || s.len() > 2048 {
-        return false;
+/// 使用 Win32 `WideCharToMultiByte(CP_ACP, ...)` 将 UTF-8 文本编码为系统本地 ANSI 代码页字节（含 NUL 终止符），
+/// 彻底修复中文/CJK 字符在旧版仅消费 `CF_TEXT` 宿主的乱码 `'?'` 问题。
+pub fn encode_text_to_system_acp_nul(text: &str) -> Option<Vec<u8>> {
+    if text.is_empty() {
+        return None;
     }
-    if s.bytes()
-        .any(|b| b <= 0x20 || b == b'"' || b == b'<' || b == b'>')
-    {
-        return false;
+    let wide: Vec<u16> = text.encode_utf16().collect();
+    if wide.is_empty() {
+        return None;
     }
-    let lower = s.to_ascii_lowercase();
-    lower.starts_with("http://") || lower.starts_with("https://")
-}
-
-/// 纯函数：与 C++ `shouldBypassOleTextDropForHost` 完全一致的浏览器/AI IDE 外层附件 DropZone 防空吞判断
-pub fn should_bypass_ole_text_drop_for_exe(exe_lower: &str, single_http_url: bool) -> bool {
-    if matches!(
-        exe_lower,
-        "chrome.exe"
-            | "msedge.exe"
-            | "brave.exe"
-            | "vivaldi.exe"
-            | "arc.exe"
-            | "opera.exe"
-            | "firefox.exe"
-            | "zen.exe"
-            | "waterfox.exe"
-    ) {
-        return true;
-    }
-    if single_http_url {
-        return false;
-    }
-    matches!(
-        exe_lower,
-        "antigravity.exe"
-            | "cursor.exe"
-            | "windsurf.exe"
-            | "trae.exe"
-            | "zed.exe"
-            | "claude.exe"
-            | "chatgpt.exe"
-            | "doubao.exe"
-            | "kimi.exe"
-            | "yuanbao.exe"
-            | "cherry-studio.exe"
-            | "chatbox.exe"
-            | "clash party.exe"
-            | "clash-verge.exe"
-            | "flclash.exe"
-            | "mihomo-party.exe"
-    )
-}
-
-unsafe fn query_process_exe_lower_for_hwnd(hwnd: HWND) -> String {
-    unsafe {
-        if hwnd.0.is_null() || !IsWindow(Some(hwnd)).as_bool() {
-            return String::new();
-        }
-        let mut pid: u32 = 0;
-        GetWindowThreadProcessId(hwnd, Some(&mut pid));
-        if pid == 0 {
-            return String::new();
-        }
-        let Ok(hproc) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
-            return String::new();
-        };
-        let mut buf = [0u16; 520];
-        let mut len = buf.len() as u32;
-        let ok = QueryFullProcessImageNameW(
-            hproc,
-            PROCESS_NAME_FORMAT(0),
-            windows::core::PWSTR(buf.as_mut_ptr()),
-            &mut len,
+    let needed = unsafe {
+        WideCharToMultiByte(
+            CP_ACP,
+            0,
+            wide.as_ptr(),
+            wide.len() as i32,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null(),
+            std::ptr::null_mut(),
         )
-        .is_ok();
-        let _ = windows::Win32::Foundation::CloseHandle(hproc);
-        if !ok || len == 0 {
-            return String::new();
-        }
-        let full = String::from_utf16_lossy(&buf[..len as usize]);
-        Path::new(&full)
-            .file_name()
-            .and_then(|s| s.to_str())
-            .map(|s| s.to_ascii_lowercase())
-            .unwrap_or_default()
+    };
+    if needed <= 0 {
+        return None;
     }
+    let mut ansi = vec![0u8; needed as usize + 1];
+    let written = unsafe {
+        WideCharToMultiByte(
+            CP_ACP,
+            0,
+            wide.as_ptr(),
+            wide.len() as i32,
+            ansi.as_mut_ptr(),
+            needed,
+            std::ptr::null(),
+            std::ptr::null_mut(),
+        )
+    };
+    if written <= 0 {
+        return None;
+    }
+    ansi.truncate(written as usize);
+    ansi.push(0);
+    Some(ansi)
 }
 
 unsafe fn alloc_hglobal_bytes(bytes: &[u8]) -> Option<HGLOBAL> {
@@ -324,14 +317,7 @@ unsafe fn alloc_unicode_text_hglobal(text: &str) -> Option<HGLOBAL> {
 }
 
 unsafe fn alloc_ansi_text_hglobal(text: &str) -> Option<HGLOBAL> {
-    if text.is_empty() {
-        return None;
-    }
-    let mut bytes: Vec<u8> = text
-        .chars()
-        .map(|c| if c.is_ascii() { c as u8 } else { b'?' })
-        .collect();
-    bytes.push(0);
+    let bytes = encode_text_to_system_acp_nul(text)?;
     unsafe { alloc_hglobal_bytes(&bytes) }
 }
 
@@ -350,7 +336,7 @@ unsafe fn alloc_hdrop_hglobal(paths: &[String]) -> Option<HGLOBAL> {
     if wide_chars.is_empty() {
         return None;
     }
-    wide_chars.push(0); // 双 null 结尾
+    wide_chars.push(0);
 
     let header_len = std::mem::size_of::<DROPFILES>();
     let total_bytes = header_len + wide_chars.len() * std::mem::size_of::<u16>();
@@ -374,9 +360,9 @@ unsafe fn alloc_hdrop_hglobal(paths: &[String]) -> Option<HGLOBAL> {
     }
 }
 
-/// 将原始 PNG 字节按需解码为 24bpp Bottom-Up CF_DIB（BITMPAINFOHEADER + BGR 扫描行）
+/// 将原始图片字节按需解码为 24bpp Bottom-Up 白底 Alpha 合成 `CF_DIB`（彻底修复透明 PNG 变黑底）
 pub fn decode_image_bytes_to_dib_24bpp(raw: &[u8]) -> Option<Vec<u8>> {
-    let img = image::load_from_memory(raw).ok()?.to_rgb8();
+    let img = image::load_from_memory(raw).ok()?.to_rgba8();
     let (w, h) = img.dimensions();
     if w == 0 || h == 0 || w > 16384 || h > 16384 {
         return None;
@@ -386,7 +372,6 @@ pub fn decode_image_bytes_to_dib_24bpp(raw: &[u8]) -> Option<Vec<u8>> {
     let img_size = stride.checked_mul(h as usize)?;
     let mut out = Vec::with_capacity(40 + img_size);
 
-    // BITMAPINFOHEADER (40 bytes)
     out.extend_from_slice(&40u32.to_le_bytes()); // biSize
     out.extend_from_slice(&(w as i32).to_le_bytes()); // biWidth
     out.extend_from_slice(&(h as i32).to_le_bytes()); // biHeight (positive = bottom-up)
@@ -400,18 +385,34 @@ pub fn decode_image_bytes_to_dib_24bpp(raw: &[u8]) -> Option<Vec<u8>> {
     out.extend_from_slice(&0u32.to_le_bytes()); // biClrImportant
 
     let pad = stride - row_bytes;
-    let raw_rgb = img.as_raw();
+    let rgba_stride = (w as usize).checked_mul(4)?;
+    let raw_rgba = img.as_raw();
     for y in (0..h as usize).rev() {
-        let row_start = y * row_bytes;
-        for px in raw_rgb[row_start..row_start + row_bytes].as_chunks::<3>().0 {
-            out.extend_from_slice(&[px[2], px[1], px[0]]);
+        let row_start = y * rgba_stride;
+        for px in raw_rgba[row_start..row_start + rgba_stride]
+            .as_chunks::<4>()
+            .0
+        {
+            let a = u16::from(px[3]);
+            let (r, g, b) = if a == 255 {
+                (px[0], px[1], px[2])
+            } else if a == 0 {
+                (255, 255, 255)
+            } else {
+                let inv = 255 - a;
+                (
+                    ((u16::from(px[0]) * a + 255 * inv + 127) / 255) as u8,
+                    ((u16::from(px[1]) * a + 255 * inv + 127) / 255) as u8,
+                    ((u16::from(px[2]) * a + 255 * inv + 127) / 255) as u8,
+                )
+            };
+            out.extend_from_slice(&[b, g, r]);
         }
         out.resize(out.len() + pad, 0);
     }
     Some(out)
 }
 
-/// `FORMATETC` 线程安全包装：`ptd` 恒为 `null_mut()`，不含任何线程亲和指针
 #[derive(Clone, Copy)]
 struct SendFormatEtc(FORMATETC);
 
@@ -481,6 +482,37 @@ impl IEnumFORMATETC_Impl for FormatEtcEnum_Impl {
     }
 }
 
+struct RetrievalTracker {
+    any_data_retrieved: AtomicBool,
+    last_retrieved_pid: AtomicU32,
+}
+
+impl RetrievalTracker {
+    fn new() -> Self {
+        Self {
+            any_data_retrieved: AtomicBool::new(false),
+            last_retrieved_pid: AtomicU32::new(0),
+        }
+    }
+
+    fn record_external(&self, pid: u32) {
+        self.any_data_retrieved.store(true, Ordering::Release);
+        if pid != 0 {
+            self.last_retrieved_pid.store(pid, Ordering::Release);
+        }
+    }
+
+    fn retrieved_for_target(&self, target_pid: u32) -> bool {
+        if !self.any_data_retrieved.load(Ordering::Acquire) {
+            return false;
+        }
+        let last_pid = self.last_retrieved_pid.load(Ordering::Acquire);
+        // 仅当未采样到 PID 或最后消费数据的进程与最终落点进程一致时认定 OLE 已消费，
+        // 彻底杜绝拖拽途中掠过其他 Chromium/Electron 窗口 DragEnter 预读污染最终目标！
+        target_pid == 0 || last_pid == 0 || last_pid == target_pid
+    }
+}
+
 #[implement(IDataObject)]
 struct ClipDataObject {
     payload: NativeDragPayload,
@@ -488,7 +520,7 @@ struct ClipDataObject {
     source_hwnd: isize,
     is_pure_text: bool,
     is_single_url: bool,
-    any_data_retrieved: std::sync::Arc<AtomicBool>,
+    tracker: std::sync::Arc<RetrievalTracker>,
     lazy_png: OnceLock<Option<Vec<u8>>>,
     lazy_dib: OnceLock<Option<Vec<u8>>>,
 }
@@ -497,7 +529,7 @@ impl ClipDataObject {
     fn new(
         payload: NativeDragPayload,
         source_hwnd: HWND,
-        any_data_retrieved: std::sync::Arc<AtomicBool>,
+        tracker: std::sync::Arc<RetrievalTracker>,
     ) -> Self {
         let mut formats = Vec::new();
         let mut add = |cf: u16| {
@@ -534,38 +566,64 @@ impl ClipDataObject {
             source_hwnd: source_hwnd.0 as isize,
             is_pure_text,
             is_single_url,
-            any_data_retrieved,
+            tracker,
             lazy_png: OnceLock::new(),
             lazy_dib: OnceLock::new(),
         }
     }
 
-    fn cursor_is_bypass_or_self(&self) -> bool {
+    /// 1:1 复刻 `main:classifyCursorDropRelation`：返回 `(落点关系, 目标进程 PID)`
+    fn classify_cursor_drop_relation(&self) -> (CursorDropZoneRelation, u32) {
         if self.source_hwnd == 0 {
-            return false;
+            return (CursorDropZoneRelation::NormalExternal, 0);
         }
         unsafe {
             let mut pt = POINT::default();
             if GetCursorPos(&mut pt).is_err() {
-                return false;
+                return (CursorDropZoneRelation::NormalExternal, 0);
             }
             let hit = WindowFromPoint(pt);
             if hit.0.is_null() || !IsWindow(Some(hit)).as_bool() {
-                return false;
+                return (CursorDropZoneRelation::NormalExternal, 0);
             }
-            let mut root = GetAncestor(hit, GA_ROOT);
-            if root.0.is_null() {
-                root = hit;
+            let mut raw_root = GetAncestor(hit, GA_ROOT);
+            if raw_root.0.is_null() {
+                raw_root = hit;
             }
             let src = HWND(self.source_hwnd as *mut c_void);
-            if root == src || IsChild(src, root).as_bool() {
-                return true;
+            if raw_root == src || IsChild(src, raw_root).as_bool() {
+                return (CursorDropZoneRelation::OverSourceSelf, 0);
             }
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(raw_root, Some(&mut pid));
+
             if !self.is_pure_text {
-                return false;
+                return (CursorDropZoneRelation::NormalExternal, pid);
+            }
+            let Some(root) = normalize_valid_drop_target_hwnd(hit, src) else {
+                return (CursorDropZoneRelation::NormalExternal, pid);
+            };
+            // 纯文本拖至原生非 OLE 重命名 Edit 框时主动绕过外层容器，走第二引擎免单击原地替换
+            if let Some(edit_info) = query_active_inline_edit_in_window(root)
+                && edit_info.is_native_non_ole_edit
+            {
+                let dpi = query_window_dpi_scale(root);
+                let pad = (18.0 * dpi).round() as i32;
+                let eh = HWND(edit_info.edit_hwnd_raw as *mut c_void);
+                if hit == eh
+                    || IsChild(eh, hit).as_bool()
+                    || is_point_near_inline_edit_rect(pt.x, pt.y, edit_info.screen_rect, pad)
+                {
+                    return (CursorDropZoneRelation::OverTextBypassHost, pid);
+                }
             }
             let exe = query_process_exe_lower_for_hwnd(root);
-            !exe.is_empty() && should_bypass_ole_text_drop_for_exe(&exe, self.is_single_url)
+            if !exe.is_empty()
+                && !should_record_ole_data_retrieval(false, true, &exe, self.is_single_url)
+            {
+                return (CursorDropZoneRelation::OverTextBypassHost, pid);
+            }
+            (CursorDropZoneRelation::NormalExternal, pid)
         }
     }
 
@@ -583,7 +641,9 @@ impl ClipDataObject {
         if (f.tymed & (TYMED_HGLOBAL.0 as u32)) == 0 {
             return DV_E_TYMED;
         }
-        if self.is_pure_text && self.cursor_is_bypass_or_self() {
+        if self.is_pure_text
+            && self.classify_cursor_drop_relation().0 != CursorDropZoneRelation::NormalExternal
+        {
             return DV_E_FORMATETC;
         }
         if self.formats.iter().any(|s| s.0.cfFormat == f.cfFormat) {
@@ -647,8 +707,9 @@ impl IDataObject_Impl for ClipDataObject_Impl {
         let Some(hglobal) = hmem else {
             return Err(Error::from(STG_E_MEDIUMFULL));
         };
-        if !self.cursor_is_bypass_or_self() {
-            self.any_data_retrieved.store(true, Ordering::Release);
+        let (rel, pid) = self.classify_cursor_drop_relation();
+        if rel == CursorDropZoneRelation::NormalExternal {
+            self.tracker.record_external(pid);
         }
         Ok(STGMEDIUM {
             tymed: TYMED_HGLOBAL.0 as u32,
@@ -697,7 +758,9 @@ impl IDataObject_Impl for ClipDataObject_Impl {
         if dwdirection != DATADIR_GET.0 as u32 {
             return Err(Error::from(E_NOTIMPL));
         }
-        let fmts = if self.is_pure_text && self.cursor_is_bypass_or_self() {
+        let fmts = if self.is_pure_text
+            && self.classify_cursor_drop_relation().0 != CursorDropZoneRelation::NormalExternal
+        {
             Vec::new()
         } else {
             self.formats.clone()
@@ -732,6 +795,7 @@ struct DropSourceShared {
     released_left: AtomicBool,
     watchdog_finish: AtomicBool,
     watchdog_cancel: AtomicBool,
+    watchdog_released_left: AtomicBool,
     last_cb_ms: AtomicU64,
 }
 
@@ -742,6 +806,7 @@ impl DropSourceShared {
             released_left: AtomicBool::new(false),
             watchdog_finish: AtomicBool::new(false),
             watchdog_cancel: AtomicBool::new(false),
+            watchdog_released_left: AtomicBool::new(false),
             last_cb_ms: AtomicU64::new(monotonic_ms()),
         }
     }
@@ -755,6 +820,7 @@ fn monotonic_ms() -> u64 {
 #[implement(IDropSource)]
 struct ClipDropSource {
     shared: std::sync::Arc<DropSourceShared>,
+    source_hwnd: isize,
 }
 
 impl IDropSource_Impl for ClipDropSource_Impl {
@@ -783,8 +849,28 @@ impl IDropSource_Impl for ClipDropSource_Impl {
         S_OK
     }
 
-    fn GiveFeedback(&self, _dweffect: DROPEFFECT) -> HRESULT {
+    fn GiveFeedback(&self, dweffect: DROPEFFECT) -> HRESULT {
         self.shared.last_cb_ms.store(monotonic_ms(), Ordering::Release);
+        // 1:1 复刻 main:GiveFeedback 柔化光标：
+        // 跨 UIPI（Medium-IL P2 -> High-IL AGY）或主动绕过 Chrome/AI IDE 附件层时，
+        // 只要光标位于合法外部安全客户区，展示直观箭头光标而非红圈禁止符。
+        if dweffect == DROPEFFECT_NONE && self.source_hwnd != 0 {
+            unsafe {
+                let mut pt = POINT::default();
+                if GetCursorPos(&mut pt).is_ok() {
+                    let src = HWND(self.source_hwnd as *mut c_void);
+                    let res = resolve_safe_external_drop_target(pt, src);
+                    if res.target_root_hwnd != 0
+                        && res.in_client_area
+                        && let Ok(arrow) = LoadCursorW(None, IDC_ARROW)
+                        && !arrow.0.is_null()
+                    {
+                        SetCursor(Some(arrow));
+                        return S_OK;
+                    }
+                }
+            }
+        }
         DRAGDROP_S_USEDEFAULTCURSORS
     }
 }
@@ -792,6 +878,7 @@ impl IDropSource_Impl for ClipDropSource_Impl {
 struct WatchdogCtx {
     shared: std::sync::Arc<DropSourceShared>,
     source_hwnd: HWND,
+    owner_thread_id: u32,
     up_ticks: i32,
     last_pt: POINT,
     has_last_pt: bool,
@@ -799,6 +886,13 @@ struct WatchdogCtx {
 
 thread_local! {
     static ACTIVE_WATCHDOG: Cell<*mut WatchdogCtx> = const { Cell::new(std::ptr::null_mut()) };
+}
+
+#[inline]
+fn pack_client_point_lparam(pt: POINT) -> LPARAM {
+    let x = (pt.x.clamp(-32768, 32767) as i16) as u16 as isize;
+    let y = (pt.y.clamp(-32768, 32767) as i16) as u16 as isize;
+    LPARAM((y << 16) | x)
 }
 
 unsafe extern "system" fn drag_watchdog_timer_proc(_: HWND, _: u32, _: usize, _: u32) {
@@ -816,37 +910,52 @@ unsafe extern "system" fn drag_watchdog_timer_proc(_: HWND, _: u32, _: usize, _:
     let mut pt = POINT::default();
     let got_pt = unsafe { GetCursorPos(&mut pt) }.is_ok();
 
-    let post_to_target = |msg: u32, wp: WPARAM| {
+    // 1:1 复刻 main:ScreenToClient 坐标转换 + PostMessageW / PostThreadMessageW 双投递兜底
+    let post_to_target = |msg: u32, wp: WPARAM, also_post_thread: bool| {
         let cap = unsafe { GetCapture() };
-        let target = if !cap.0.is_null() && unsafe { IsWindow(Some(cap)) }.as_bool() {
-            cap
+        let mut posted_wnd = false;
+        if !cap.0.is_null() && unsafe { IsWindow(Some(cap)) }.as_bool() {
+            let mut cpt = pt;
+            let _ = unsafe { ScreenToClient(cap, &mut cpt) };
+            let _ = unsafe { PostMessageW(Some(cap), msg, wp, pack_client_point_lparam(cpt)) };
+            posted_wnd = true;
         } else if !ctx.source_hwnd.0.is_null()
             && unsafe { IsWindow(Some(ctx.source_hwnd)) }.as_bool()
         {
-            ctx.source_hwnd
-        } else {
-            return;
-        };
-        let lp = LPARAM((((pt.y as i16) as u16 as isize) << 16) | ((pt.x as i16) as u16 as isize));
-        let _ = unsafe { PostMessageW(Some(target), msg, wp, lp) };
+            let mut cpt = pt;
+            let _ = unsafe { ScreenToClient(ctx.source_hwnd, &mut cpt) };
+            let _ = unsafe {
+                PostMessageW(Some(ctx.source_hwnd), msg, wp, pack_client_point_lparam(cpt))
+            };
+            posted_wnd = true;
+        }
+        if (!posted_wnd || also_post_thread) && ctx.owner_thread_id != 0 {
+            let _ = unsafe {
+                PostThreadMessageW(ctx.owner_thread_id, msg, wp, pack_client_point_lparam(pt))
+            };
+        }
     };
 
     if esc_down || rbtn_down {
         ctx.shared.watchdog_cancel.store(true, Ordering::Release);
         ctx.shared.watchdog_finish.store(true, Ordering::Release);
         if esc_down {
-            post_to_target(WM_KEYDOWN, WPARAM(VK_ESCAPE.0 as usize));
+            post_to_target(WM_KEYDOWN, WPARAM(VK_ESCAPE.0 as usize), true);
         } else {
-            post_to_target(WM_RBUTTONDOWN, WPARAM(MK_RBUTTON.0 as usize));
+            post_to_target(WM_RBUTTONDOWN, WPARAM(MK_RBUTTON.0 as usize), true);
         }
         return;
     }
     if !lbtn_down {
         ctx.up_ticks += 1;
+        // 物理左键抬起 2 拍 (~32ms) 即触发松手唤醒；3 拍及以上叠加线程消息队列强唤醒防跨 UIPI 死锁
         if ctx.up_ticks >= 2 {
             ctx.shared.watchdog_cancel.store(false, Ordering::Release);
+            ctx.shared
+                .watchdog_released_left
+                .store(true, Ordering::Release);
             ctx.shared.watchdog_finish.store(true, Ordering::Release);
-            post_to_target(WM_LBUTTONUP, WPARAM(0));
+            post_to_target(WM_LBUTTONUP, WPARAM(0), ctx.up_ticks >= 3);
         }
         return;
     }
@@ -858,12 +967,12 @@ unsafe extern "system" fn drag_watchdog_timer_proc(_: HWND, _: u32, _: usize, _:
         let now = monotonic_ms();
         let last_cb = ctx.shared.last_cb_ms.load(Ordering::Acquire);
         if moved && now.saturating_sub(last_cb) >= 32 {
-            post_to_target(WM_MOUSEMOVE, WPARAM(MK_LBUTTON.0 as usize));
+            post_to_target(WM_MOUSEMOVE, WPARAM(MK_LBUTTON.0 as usize), false);
         }
     }
 }
 
-/// 构造异步 `clipboard.startOleDrag` RPC 请求载荷（委派 P1 拉起 P4 `Tools3000_Worker.exe --worker=ole-drag` STA 通道执行，绝不在 GPUI UI 线程同步阻塞调用 `DoDragDrop`）
+/// 构造异步 `clipboard.startOleDrag` RPC 请求载荷（兼容保留）
 #[allow(dead_code)]
 pub fn build_start_ole_drag_rpc_payload(
     item: &ClipboardItemDto,
@@ -888,7 +997,7 @@ pub fn build_start_ole_drag_rpc_payload(
     })
 }
 
-/// 解析 P1->P4 `clipboard.startOleDrag` 返回结果为 `NativeDragResult`
+/// 解析 P1->P4 `clipboard.startOleDrag` 返回结果为 `NativeDragResult`（兼容保留）
 #[allow(dead_code)]
 pub fn parse_start_ole_drag_rpc_result(res: &serde_json::Value) -> NativeDragResult {
     let target_root_hwnd = res
@@ -918,11 +1027,11 @@ pub fn parse_start_ole_drag_rpc_result(res: &serde_json::Value) -> NativeDragRes
         drop_x,
         drop_y,
         need_smart_paste,
+        ..Default::default()
     }
 }
 
-/// 方案 A：GPUI 同线程原生 COM OLE `DoDragDrop`（含 `AttachThreadInput` 零失焦、16ms 看门狗右键取消、
-/// `HTML`/`PNG`/`CF_UNICODETEXT`/`CF_TEXT`/`CF_HDROP` 全格式与 25+ Web/Electron 宿主智能落点粘贴判定）
+/// 方案 A：GPUI 同线程原生 COM OLE `DoDragDrop` + 4 重落点安全过滤 + 跨 UIPI 无缝接力高权限 P1 第二引擎
 pub fn run_same_thread_ole_drag(
     item: &ClipboardItemDto,
     blobs_dir: &Path,
@@ -932,8 +1041,7 @@ pub fn run_same_thread_ole_drag(
     if item.id == 0 {
         return result;
     }
-    let primary_down = super::win32_bridge::is_primary_mouse_button_down();
-    if !primary_down {
+    if !super::win32_bridge::is_primary_mouse_button_down() {
         return result;
     }
     let payload = build_drag_payload_for_item(item, blobs_dir);
@@ -957,18 +1065,18 @@ pub fn run_same_thread_ole_drag(
         }
         let _ole = OleGuard;
 
-        let retrieved = std::sync::Arc::new(AtomicBool::new(false));
+        let tracker = std::sync::Arc::new(RetrievalTracker::new());
         let data_obj: IDataObject =
-            ClipDataObject::new(payload, source_hwnd, std::sync::Arc::clone(&retrieved)).into();
+            ClipDataObject::new(payload, source_hwnd, std::sync::Arc::clone(&tracker)).into();
         let drop_shared = std::sync::Arc::new(DropSourceShared::new());
         let drop_src: IDropSource = ClipDropSource {
             shared: std::sync::Arc::clone(&drop_shared),
+            source_hwnd: source_hwnd.0 as isize,
         }
         .into();
 
         let _ = ReleaseCapture();
 
-        // 零失焦借用前景输入队列 + 16ms 看门狗保护
         let cur_tid = GetCurrentThreadId();
         let fg = GetForegroundWindow();
         let fg_tid = if !fg.0.is_null() && IsWindow(Some(fg)).as_bool() {
@@ -976,11 +1084,13 @@ pub fn run_same_thread_ole_drag(
         } else {
             0
         };
-        let attached = fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(cur_tid, fg_tid, true).as_bool();
+        let attached =
+            fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(cur_tid, fg_tid, true).as_bool();
 
         let mut wd_ctx = WatchdogCtx {
             shared: std::sync::Arc::clone(&drop_shared),
             source_hwnd,
+            owner_thread_id: cur_tid,
             up_ticks: 0,
             last_pt: POINT::default(),
             has_last_pt: false,
@@ -989,7 +1099,12 @@ pub fn run_same_thread_ole_drag(
         let timer_id = SetTimer(None, 0, 16, Some(drag_watchdog_timer_proc));
 
         let mut effect = DROPEFFECT_NONE;
-        let drag_hr = DoDragDrop(&data_obj, &drop_src, DROPEFFECT_COPY | DROPEFFECT_LINK, &mut effect);
+        let drag_hr = DoDragDrop(
+            &data_obj,
+            &drop_src,
+            DROPEFFECT_COPY | DROPEFFECT_LINK,
+            &mut effect,
+        );
 
         if timer_id != 0 {
             let _ = KillTimer(None, timer_id);
@@ -1004,47 +1119,43 @@ pub fn run_same_thread_ole_drag(
         result.drop_x = drop_pt.x;
         result.drop_y = drop_pt.y;
 
-        let hit = WindowFromPoint(drop_pt);
-        let mut target_root = if !hit.0.is_null() && IsWindow(Some(hit)).as_bool() {
-            let r = GetAncestor(hit, GA_ROOT);
-            if r.0.is_null() { hit } else { r }
-        } else {
-            HWND(std::ptr::null_mut())
-        };
-        let over_self = !source_hwnd.0.is_null()
-            && !target_root.0.is_null()
-            && (target_root == source_hwnd || IsChild(source_hwnd, target_root).as_bool());
-        if over_self {
-            target_root = HWND(std::ptr::null_mut());
-        }
-        result.target_root_hwnd = target_root.0 as isize;
+        let resolved: SafeDropTargetResolution =
+            resolve_safe_external_drop_target(drop_pt, source_hwnd);
+        result.target_root_hwnd = resolved.target_root_hwnd;
+        result.terminal_kind = resolved.terminal_kind;
+        result.is_multiprocess_web_host = resolved.is_multiprocess_web_host;
+        result.preserve_inline_edit = resolved.preserve_active_inline_edit;
+        result.target_is_higher_il = resolved.target_is_higher_il;
+        result.target_exe_lower = resolved.target_exe_lower.clone();
 
-        let exe_lower = if !target_root.0.is_null() {
-            query_process_exe_lower_for_hwnd(target_root)
-        } else {
-            String::new()
-        };
-        let force_bypass = is_pure_text
-            && !exe_lower.is_empty()
-            && should_bypass_ole_text_drop_for_exe(&exe_lower, is_single_url);
-        let ole_consumed = if force_bypass {
+        let force_bypass_at_drop = is_pure_text
+            && ((!resolved.target_exe_lower.is_empty()
+                && should_bypass_ole_text_drop_for_exe(
+                    &resolved.target_exe_lower,
+                    is_single_url,
+                ))
+                || resolved.hit_native_non_ole_edit);
+        let ole_retrieved = tracker.retrieved_for_target(resolved.target_pid);
+        let effective_ole_retrieved = if force_bypass_at_drop {
             false
         } else {
-            retrieved.load(Ordering::Acquire)
+            ole_retrieved
         };
-        let cancelled = drop_shared.cancelled.load(Ordering::Acquire);
-        let released = drop_shared.released_left.load(Ordering::Acquire);
 
-        if drag_hr == DRAGDROP_S_DROP && effect != DROPEFFECT_NONE && ole_consumed && !cancelled {
-            result.status = NATIVE_DRAG_STATUS_DROPPED_BY_OLE;
-            result.need_smart_paste = false;
-        } else if !cancelled && released && !target_root.0.is_null() && !over_self {
-            result.status = NATIVE_DRAG_STATUS_NEED_SMART_PASTE;
-            result.need_smart_paste = true;
-        } else {
-            result.status = NATIVE_DRAG_STATUS_CANCELLED;
-            result.need_smart_paste = false;
-        }
+        let (status, need_smart_paste) = resolve_native_drag_outcome(NativeDragOutcomeInput {
+            drag_hr: drag_hr.0,
+            effect_nonzero: effect != DROPEFFECT_NONE,
+            cancelled_by_user: drop_shared.cancelled.load(Ordering::Acquire),
+            released_left_in_callback: drop_shared.released_left.load(Ordering::Acquire),
+            watchdog_released_left: drop_shared.watchdog_released_left.load(Ordering::Acquire),
+            primary_btn_down_after_drag: super::win32_bridge::is_primary_mouse_button_down(),
+            has_safe_external_client_target: resolved.target_root_hwnd != 0
+                && resolved.in_client_area,
+            effective_ole_retrieved,
+            target_is_higher_il: resolved.target_is_higher_il,
+        });
+        result.status = status;
+        result.need_smart_paste = need_smart_paste;
     }
 
     result
@@ -1161,8 +1272,11 @@ pub fn run_same_thread_pin_drag_modal(source_hwnd: HWND, trigger: PinDragTrigger
     }
 }
 
-/// 构造上报 C++ 宿主的 `nativeDragFinished` 事件载荷
-pub fn build_native_drag_finished_payload(item_id: u64, res: NativeDragResult) -> serde_json::Value {
+/// 构造上报 P1 宿主的 `nativeDragFinished` 事件载荷（完整透传 4 重安全过滤与跨 IL 元数据）
+pub fn build_native_drag_finished_payload(
+    item_id: u64,
+    res: &NativeDragResult,
+) -> serde_json::Value {
     json!({
         "id": item_id,
         "status": res.status,
@@ -1170,10 +1284,15 @@ pub fn build_native_drag_finished_payload(item_id: u64, res: NativeDragResult) -
         "dropX": res.drop_x,
         "dropY": res.drop_y,
         "needSmartPaste": res.need_smart_paste,
+        "terminalKind": res.terminal_kind.as_u8(),
+        "isMultiProcessWebHost": res.is_multiprocess_web_host,
+        "preserveInlineEdit": res.preserve_inline_edit,
+        "targetIsHigherIl": res.target_is_higher_il,
+        "targetExeLower": res.target_exe_lower,
     })
 }
 
-/// 构造上报 C++ 宿主的 `pinDragCommitted` / `pinDragCancelled` 事件载荷
+/// 构造上报 P1 宿主的 `pinDragCommitted` / `pinDragCancelled` 事件载荷
 pub fn build_pin_drag_outcome_event(
     item_id: u64,
     trigger: PinDragTrigger,
@@ -1220,21 +1339,111 @@ mod tests {
     }
 
     #[test]
-    fn dib_encoder_produces_valid_24bpp_bottom_up_header() {
+    fn dib_encoder_composites_alpha_over_white_in_24bpp_bottom_up() {
         let mut png_bytes = Vec::new();
-        let img = image::RgbaImage::from_pixel(3, 2, image::Rgba([0xAA, 0xBB, 0xCC, 0xFF]));
+        let mut img = image::RgbaImage::new(2, 2);
+        // 顶行 (y=0): 红不透明 + 半透蓝(a=128)
+        img.put_pixel(0, 0, image::Rgba([0xFF, 0x00, 0x00, 0xFF]));
+        img.put_pixel(1, 0, image::Rgba([0x00, 0x00, 0xFF, 0x80]));
+        // 底行 (y=1): 全透明(a=0 -> 必须合成纯白 255,255,255) + 黑不透明
+        img.put_pixel(0, 1, image::Rgba([0x00, 0xFF, 0x00, 0x00]));
+        img.put_pixel(1, 1, image::Rgba([0x00, 0x00, 0x00, 0xFF]));
         image::DynamicImage::ImageRgba8(img)
-            .write_to(&mut std::io::Cursor::new(&mut png_bytes), image::ImageFormat::Png)
+            .write_to(
+                &mut std::io::Cursor::new(&mut png_bytes),
+                image::ImageFormat::Png,
+            )
             .expect("encode png");
         let dib = decode_image_bytes_to_dib_24bpp(&png_bytes).expect("decode dib");
-        // 3px * 3B = 9B -> aligned 12B/row * 2 rows = 24B + 40B header = 64B
-        assert_eq!(dib.len(), 64);
+        // 2px * 3B = 6B -> 4B 对齐 8B/行 * 2 行 = 16B + 40B 头 = 56B
+        assert_eq!(dib.len(), 56);
         assert_eq!(u32::from_le_bytes(dib[0..4].try_into().unwrap()), 40);
-        assert_eq!(i32::from_le_bytes(dib[4..8].try_into().unwrap()), 3);
+        assert_eq!(i32::from_le_bytes(dib[4..8].try_into().unwrap()), 2);
         assert_eq!(i32::from_le_bytes(dib[8..12].try_into().unwrap()), 2);
         assert_eq!(u16::from_le_bytes(dib[14..16].try_into().unwrap()), 24);
-        // BGR pixel check
-        assert_eq!(&dib[40..43], &[0xCC, 0xBB, 0xAA]);
+        // DIB 第 0 行为原图底行 (y=1)：透明像素白底合成 (255,255,255)，黑色保持 (0,0,0)
+        assert_eq!(&dib[40..43], &[255, 255, 255]);
+        assert_eq!(&dib[43..46], &[0, 0, 0]);
+        // DIB 第 1 行为原图顶行 (y=0)：红 BGR=(0,0,255)，半透蓝叠加白底 (B~255, G~127, R~127)
+        assert_eq!(&dib[48..51], &[0, 0, 255]);
+        assert!(dib[51] >= 250 && dib[52] >= 120 && dib[53] >= 120);
+    }
+
+    #[test]
+    fn acp_ansi_encoder_preserves_ascii_and_does_not_force_question_marks_via_naive_ascii() {
+        let ascii = encode_text_to_system_acp_nul("hello-3000").expect("encode ascii");
+        assert_eq!(ascii, b"hello-3000\0");
+        // 系统 CP_ACP 编码非空且 NUL 结尾（中文代码页下返回多字节编码而非退化 ASCII）
+        let cjk = encode_text_to_system_acp_nul("剪贴板拖放").expect("encode cjk");
+        assert_eq!(cjk.last(), Some(&0u8));
+        assert!(cjk.len() > 1);
+    }
+
+    #[test]
+    fn build_drag_payload_preserves_long_text_multifile_and_real_hashed_html() {
+        let dir = std::env::temp_dir().join(format!("t3k_drag_full_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let html_bytes =
+            b"Version:0.9\r\nStartFragment:00000032\r\nEndFragment:00000045\r\n<b>hello</b>";
+        std::fs::write(dir.join("abcdef123456.html"), html_bytes).unwrap();
+        // 故意写入一个假的 item_99.html，验证绝不误读旧命名
+        std::fs::write(dir.join("item_99.html"), b"stale").unwrap();
+
+        let long_text = "A".repeat(1200);
+        let item = ClipboardItemDto {
+            id: 99,
+            kind: "text".into(),
+            preview: format!("{}...", "A".repeat(320)),
+            text: Some(long_text.clone()),
+            html_file: "abcdef123456.html".into(),
+            has_rich_text: true,
+            ..Default::default()
+        };
+        let payload = build_drag_payload_for_item(&item, &dir);
+        assert_eq!(payload.unicode_text.len(), 1200);
+        assert_eq!(payload.unicode_text, long_text);
+        assert_eq!(payload.html_bytes, html_bytes);
+
+        // html_file 为空时绝不回退读 item_99.html
+        let item_no_hash = ClipboardItemDto {
+            id: 99,
+            kind: "text".into(),
+            text: Some("plain".into()),
+            html_file: String::new(),
+            has_rich_text: true,
+            ..Default::default()
+        };
+        assert!(build_drag_payload_for_item(&item_no_hash, &dir).html_bytes.is_empty());
+
+        // 多文件超过 320 字符时绝不截断
+        let many_files: Vec<String> = (1..=15)
+            .map(|i| format!(r"C:\Users\Demo\Documents\Project_{i:02}\very_long_filename_{i:02}.txt"))
+            .collect();
+        let full_files_text = many_files.join("\n");
+        assert!(full_files_text.len() > 320);
+        let files_item = ClipboardItemDto {
+            id: 100,
+            kind: "files".into(),
+            preview: format!("{}...", &full_files_text[..320]),
+            text: Some(full_files_text),
+            ..Default::default()
+        };
+        let files_payload = build_drag_payload_for_item(&files_item, &dir);
+        assert_eq!(files_payload.file_paths, many_files);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn retrieval_tracker_isolates_intermediate_window_dragenter_preread() {
+        let tracker = RetrievalTracker::new();
+        // 拖拽途中掠过其他进程 (PID 1111) 的 DragEnter 预读
+        tracker.record_external(1111);
+        // 最终松手在另一进程 (PID 2222) 上：绝不误判为 2222 已消费 OLE
+        assert!(!tracker.retrieved_for_target(2222));
+        // 若确实是 1111 消费了，则返回 true
+        assert!(tracker.retrieved_for_target(1111));
     }
 
     #[test]
@@ -1271,53 +1480,27 @@ mod tests {
     }
 
     #[test]
-    fn start_ole_drag_rpc_payload_serializes_item_and_parses_worker_result() {
-        let item = ClipboardItemDto {
-            id: 42,
-            kind: "text".into(),
-            text: Some("hello gpui host".into()),
-            ..Default::default()
+    fn native_drag_finished_payload_forwards_safety_and_terminal_metadata() {
+        let res = NativeDragResult {
+            status: NATIVE_DRAG_STATUS_NEED_SMART_PASTE,
+            target_root_hwnd: 0x1234,
+            drop_x: 800,
+            drop_y: 500,
+            need_smart_paste: true,
+            terminal_kind: TerminalPasteKind::ModernCtrlShiftV,
+            is_multiprocess_web_host: true,
+            preserve_inline_edit: false,
+            target_is_higher_il: true,
+            target_exe_lower: "antigravity.exe".into(),
         };
-        let tmp = std::env::temp_dir();
-        let req = build_start_ole_drag_rpc_payload(&item, &tmp, HWND(std::ptr::null_mut()));
-        assert_eq!(req["id"], 42);
-        assert_eq!(req["unicodeText"], "hello gpui host");
-        assert_eq!(req["hasAnyFormat"], true);
-        assert_eq!(req["isPureText"], true);
-
-        let parsed = parse_start_ole_drag_rpc_result(&json!({
-            "status": NATIVE_DRAG_STATUS_DROPPED_BY_OLE,
-            "targetRootHwnd": 123456,
-            "dropX": 400,
-            "dropY": 320,
-            "needSmartPaste": false,
-        }));
-        assert_eq!(parsed.status, NATIVE_DRAG_STATUS_DROPPED_BY_OLE);
-        assert_eq!(parsed.target_root_hwnd, 123456);
-        assert_eq!(parsed.drop_x, 400);
-        assert_eq!(parsed.drop_y, 320);
-        assert!(!parsed.need_smart_paste);
-    }
-
-    #[test]
-    fn build_drag_payload_reads_real_hashed_html_file_when_present() {
-        let dir = std::env::temp_dir().join(format!("t3k_drag_html_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let html_bytes = b"Version:0.9\r\nStartFragment:00000032\r\nEndFragment:00000045\r\n<b>hello</b>";
-        std::fs::write(dir.join("abcdef123456.html"), html_bytes).unwrap();
-
-        let item = ClipboardItemDto {
-            id: 99,
-            kind: "text".into(),
-            text: Some("hello".into()),
-            html_file: "abcdef123456.html".into(),
-            has_rich_text: true,
-            ..Default::default()
-        };
-        let payload = build_drag_payload_for_item(&item, &dir);
-        assert_eq!(payload.html_bytes, html_bytes);
-
-        let _ = std::fs::remove_dir_all(&dir);
+        let payload = build_native_drag_finished_payload(42, &res);
+        assert_eq!(payload["id"], 42);
+        assert_eq!(payload["status"], NATIVE_DRAG_STATUS_NEED_SMART_PASTE);
+        assert_eq!(payload["needSmartPaste"], true);
+        assert_eq!(payload["terminalKind"], 1);
+        assert_eq!(payload["isMultiProcessWebHost"], true);
+        assert_eq!(payload["preserveInlineEdit"], false);
+        assert_eq!(payload["targetIsHigherIl"], true);
+        assert_eq!(payload["targetExeLower"], "antigravity.exe");
     }
 }

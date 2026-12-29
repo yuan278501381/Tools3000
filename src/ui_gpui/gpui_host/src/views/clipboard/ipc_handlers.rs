@@ -347,6 +347,12 @@ impl ClipboardAppView {
                 if full.text.is_some() {
                     it.text = full.text.clone();
                 }
+                if !full.html_file.is_empty() {
+                    it.html_file = full.html_file.clone();
+                }
+                if !full.rtf_file.is_empty() {
+                    it.rtf_file = full.rtf_file.clone();
+                }
                 if !full.image_file.is_empty() && it.image_file != full.image_file {
                     it.image_file = full.image_file.clone();
                     it.image_width = full.image_width;
