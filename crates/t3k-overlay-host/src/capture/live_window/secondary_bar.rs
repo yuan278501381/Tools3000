@@ -67,6 +67,9 @@ pub fn hover_target_for_command(cmd: ToolbarCommand) -> Option<HoverMenuTarget> 
         {
             Some(HoverMenuTarget::Slider(kind))
         }
+        ToolbarCommand::SideToggleCornerRadius => {
+            Some(HoverMenuTarget::Slider(SliderPopupType::SelectionCornerRadius))
+        }
         _ => None,
     }
 }

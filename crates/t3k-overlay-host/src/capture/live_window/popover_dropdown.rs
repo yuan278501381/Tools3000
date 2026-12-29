@@ -24,8 +24,12 @@ use windows::Win32::Graphics::Direct2D::ID2D1RenderTarget;
 use crate::capture::capture_overlay::CaptureOverlayMultiMonitor;
 use crate::capture::live_window::input_handler::sync_selected_element_from_preferences;
 use crate::capture::live_window::popover_types::{
-    DROPDOWN_FONT_FAMILIES, DROPDOWN_FONT_VISIBLE_ROWS, PopoverHitAction, PopoverHitItem,
-    PopupClickOutcome, SliderDragTarget, icon_slot_for_optical_size, resolve_anchored_popup_rect,
+    DROPDOWN_FONT_VISIBLE_ROWS, PopoverHitAction, PopoverHitItem, PopupClickOutcome,
+    SliderDragTarget, icon_slot_for_optical_size, resolve_anchored_popup_rect,
+};
+#[allow(unused_imports)]
+pub use crate::capture::live_window::popover_widgets::{
+    dropdown_font_families_list, dropdown_font_total_count, enumerate_system_font_families,
 };
 use crate::capture::live_window::popover_widgets::{
     draw_arrow_style_preview_d2d, draw_beauty_bg_swatch_d2d, draw_beauty_style_preview_d2d,
@@ -169,20 +173,19 @@ pub fn layout_dropdown_menu(
             }
         }
         DropdownType::TextFontFamily => {
-            let max_off = DROPDOWN_FONT_FAMILIES
-                .len()
-                .saturating_sub(DROPDOWN_FONT_VISIBLE_ROWS);
+            let families = dropdown_font_families_list();
+            let max_off = families.len().saturating_sub(DROPDOWN_FONT_VISIBLE_ROWS);
             let off = ov.dropdown_scroll_offset.min(max_off);
-            let end = (off + DROPDOWN_FONT_VISIBLE_ROWS).min(DROPDOWN_FONT_FAMILIES.len());
-            for fam in &DROPDOWN_FONT_FAMILIES[off..end] {
+            let end = (off + DROPDOWN_FONT_VISIBLE_ROWS).min(families.len());
+            for fam in &families[off..end] {
                 let lbl = if fam.is_empty() {
                     i18n.tr("系统默认字体", "System Default")
                 } else {
-                    (*fam).to_string()
+                    fam.clone()
                 };
                 rows.push(row(
                     lbl,
-                    PopoverHitAction::DropdownFontFamily((*fam).to_string()),
+                    PopoverHitAction::DropdownFontFamily(fam.clone()),
                     p.current_text_font_family == *fam,
                 ));
             }
@@ -284,12 +287,81 @@ pub fn layout_dropdown_menu(
                     PopoverHitAction::DropdownTextStyleCmd(70),
                     p.current_curved_text_show_path,
                 ));
+                let path_ls_idx = rows.len();
+                rows.push(parent_row(
+                    i18n.tr("底线线型", "Curve Line Style"),
+                    path_ls_idx,
+                    vec![
+                        (
+                            i18n.tr("实线", "Solid"),
+                            PopoverHitAction::DropdownTextStyleCmd(800),
+                            p.current_curved_text_path_style == LineStyle::Solid,
+                        ),
+                        (
+                            i18n.tr("长虚线", "Dashed"),
+                            PopoverHitAction::DropdownTextStyleCmd(801),
+                            p.current_curved_text_path_style == LineStyle::Dashed,
+                        ),
+                        (
+                            i18n.tr("点虚线", "Dotted"),
+                            PopoverHitAction::DropdownTextStyleCmd(802),
+                            p.current_curved_text_path_style == LineStyle::Dotted,
+                        ),
+                        (
+                            i18n.tr("点划线", "Dash-Dot"),
+                            PopoverHitAction::DropdownTextStyleCmd(803),
+                            p.current_curved_text_path_style == LineStyle::DashDot,
+                        ),
+                    ],
+                ));
                 rows.push(row(
                     i18n.tr("显示端点圆点", "Show Endpoint Dots"),
                     PopoverHitAction::DropdownTextStyleCmd(71),
                     p.current_curved_text_show_end_dots,
                 ));
             } else {
+                let border_ls_idx = rows.len();
+                rows.push(parent_row(
+                    i18n.tr("外框线型", "Box Border Style"),
+                    border_ls_idx,
+                    vec![
+                        (
+                            i18n.tr("实线", "Solid"),
+                            PopoverHitAction::DropdownTextStyleCmd(500),
+                            p.current_text_box_border_style == LineStyle::Solid,
+                        ),
+                        (
+                            i18n.tr("长虚线", "Dashed"),
+                            PopoverHitAction::DropdownTextStyleCmd(501),
+                            p.current_text_box_border_style == LineStyle::Dashed,
+                        ),
+                        (
+                            i18n.tr("点虚线", "Dotted"),
+                            PopoverHitAction::DropdownTextStyleCmd(502),
+                            p.current_text_box_border_style == LineStyle::Dotted,
+                        ),
+                        (
+                            i18n.tr("点划线", "Dash-Dot"),
+                            PopoverHitAction::DropdownTextStyleCmd(503),
+                            p.current_text_box_border_style == LineStyle::DashDot,
+                        ),
+                    ],
+                ));
+                let border_w_idx = rows.len();
+                rows.push(parent_row(
+                    i18n.tr("外框粗细", "Box Border Width"),
+                    border_w_idx,
+                    vec![1, 2, 3, 5]
+                        .into_iter()
+                        .map(|bw| {
+                            (
+                                format!("{bw} px"),
+                                PopoverHitAction::DropdownTextStyleCmd(600 + bw),
+                                (p.current_text_box_border_width - bw as f32).abs() < 0.5,
+                            )
+                        })
+                        .collect(),
+                ));
                 let rad_idx = rows.len();
                 rows.push(parent_row(
                     i18n.tr("外框圆角", "Box Radius"),
@@ -409,7 +481,11 @@ pub fn layout_dropdown_menu(
             for (val, lbl) in [
                 (BEAUTY_PADDING_AUTO, i18n.tr("智能留白 (按画幅)", "Auto Padding")),
                 (0, i18n.tr("0 px (无留白)", "0 px (None)")),
+                (4, "4 px".to_string()),
+                (6, "6 px".to_string()),
+                (12, "12 px".to_string()),
                 (16, "16 px".to_string()),
+                (24, "24 px".to_string()),
                 (32, "32 px".to_string()),
                 (48, "48 px".to_string()),
                 (64, "64 px".to_string()),
@@ -631,7 +707,11 @@ pub fn layout_dropdown_menu(
     }
 
     let pad = 8.0 * scale;
-    let item_h = 30.0 * scale;
+    let item_h = if kind == DropdownType::BeautyShellPadding {
+        24.0 * scale
+    } else {
+        30.0 * scale
+    };
     let gap = 2.0 * scale;
     let w = match kind {
         DropdownType::TextFontFamily
@@ -898,8 +978,8 @@ pub fn slider_popup_spec(ov: &CaptureOverlayMultiMonitor, kind: SliderPopupType)
         SliderPopupType::TextFontSize => (
             i18n.tr("文字字号", "Font Size"),
             10.0,
-            72.0,
-            p.family_text.stroke_width.clamp(10, 72) as f32,
+            144.0,
+            p.family_text.stroke_width.clamp(10, 144) as f32,
             "px",
         ),
         SliderPopupType::OutlineWidth => (
@@ -1149,6 +1229,10 @@ pub fn draw_dropdown_or_submenu_d2d(
             _ => {}
         }
 
+        let custom_font_family = match &h.action {
+            PopoverHitAction::DropdownFontFamily(fam) if !fam.is_empty() => Some(fam.as_str()),
+            _ => None,
+        };
         draw_themed_text_with_options_d2d(
             gfx,
             rt,
@@ -1167,6 +1251,7 @@ pub fn draw_dropdown_or_submenu_d2d(
                 respect_text_scale: false,
                 wrap: false,
                 ellipsis: true,
+                font_family: custom_font_family,
                 ..Default::default()
             },
         );
@@ -1189,6 +1274,42 @@ pub fn draw_dropdown_or_submenu_d2d(
                 scale * 0.9,
                 palette.accent_text,
             );
+        }
+    }
+
+    // [3.13] 字体下拉列表超过可见行数时在右侧绘制紧凑玻璃滚动条指示滑块
+    if matches!(
+        ov.active_popup,
+        ActiveCapturePopup::DropdownMenu(ref st) if st.kind == DropdownType::TextFontFamily
+    ) {
+        let total = dropdown_font_total_count();
+        if total > DROPDOWN_FONT_VISIBLE_ROWS && !hits.is_empty() {
+            let first_local = to_local(hits[0].rect);
+            let last_local = to_local(hits[hits.len() - 1].rect);
+            let track_top = first_local.top + 2.0 * scale;
+            let track_bot = last_local.bottom - 2.0 * scale;
+            let track_h = (track_bot - track_top).max(12.0 * scale);
+            let track_w = (3.2 * scale).max(2.5);
+            let track_x = first_local.right + 2.5 * scale;
+            let max_off = total.saturating_sub(DROPDOWN_FONT_VISIBLE_ROWS).max(1);
+            let off = ov.dropdown_scroll_offset.min(max_off);
+            let thumb_h = (track_h * (DROPDOWN_FONT_VISIBLE_ROWS as f32 / total as f32))
+                .clamp(18.0 * scale, track_h);
+            let thumb_y = track_top + (track_h - thumb_h) * (off as f32 / max_off as f32);
+            let thumb_col = if palette.is_dark {
+                ColorF::rgba(1.0, 1.0, 1.0, 0.32)
+            } else {
+                ColorF::rgba(15.0 / 255.0, 23.0 / 255.0, 42.0 / 255.0, 0.24)
+            };
+            if let Ok(br) = unsafe { rt.CreateSolidColorBrush(&color_to_d2d(thumb_col), None) } {
+                let thumb_rc = RectF::from_xywh(track_x, thumb_y, track_w, thumb_h);
+                unsafe {
+                    rt.FillRoundedRectangle(
+                        &rounded_rect(rect_f_to_d2d(thumb_rc), track_w * 0.5),
+                        &br,
+                    );
+                }
+            }
         }
     }
 }
@@ -1687,6 +1808,31 @@ fn apply_text_style_panel_cmd(ov: &mut CaptureOverlayMultiMonitor, id: i32) -> b
             p.current_text_box_border = true;
             true
         }
+        500..=503 => {
+            p.current_text_box_border_style = match id {
+                501 => LineStyle::Dashed,
+                502 => LineStyle::Dotted,
+                503 => LineStyle::DashDot,
+                _ => LineStyle::Solid,
+            };
+            p.current_text_box_border = true;
+            true
+        }
+        601 | 602 | 603 | 605 => {
+            p.current_text_box_border_width = (id - 600) as f32;
+            p.current_text_box_border = true;
+            true
+        }
+        800..=803 => {
+            p.current_curved_text_path_style = match id {
+                801 => LineStyle::Dashed,
+                802 => LineStyle::Dotted,
+                803 => LineStyle::DashDot,
+                _ => LineStyle::Solid,
+            };
+            p.current_curved_text_show_path = true;
+            true
+        }
         901..=904 => {
             p.current_outline_width = id - 900;
             p.current_text_outline = true;
@@ -1750,7 +1896,7 @@ pub fn apply_slider_popup_at_x(
             ov.preferences.current_spotlight_dim_alpha = (val.round() / 100.0).clamp(0.15, 0.85);
         }
         SliderPopupType::TextFontSize => {
-            let sz = val.round().clamp(10.0, 72.0) as i32;
+            let sz = val.round().clamp(10.0, 144.0) as i32;
             ov.preferences.current_stroke_width = sz;
             ov.preferences.family_text.stroke_width = sz;
         }
@@ -1785,4 +1931,205 @@ pub fn apply_beauty_padding_slider_at_x(
         .clamp(min as f32, max as f32) as i32;
     ov.beauty_shell.padding = val;
     ov.beauty_shell.enabled = true;
+}
+
+/// 滑块弹窗滚轮步进助手（[3.16] 供 1B `input_handler.rs` 放行 `SliderPopup` 期间 `WM_MOUSEWHEEL` 透传微调）。
+/// `delta_steps > 0` 表示向上滚增大，`delta_steps < 0` 表示向下滚减小；返回 `true` 表示数值发生变化。
+pub fn handle_slider_popup_wheel(
+    ov: &mut CaptureOverlayMultiMonitor,
+    kind: SliderPopupType,
+    delta_steps: i32,
+) -> bool {
+    if delta_steps == 0 {
+        return false;
+    }
+    let changed = match kind {
+        SliderPopupType::SelectionCornerRadius => {
+            let step = (delta_steps * 2) as f32;
+            if ov.beauty_shell.enabled {
+                let next = (ov.beauty_shell.corner_radius + step).clamp(0.0, 32.0);
+                let diff = (next - ov.beauty_shell.corner_radius).abs() > 0.01;
+                ov.beauty_shell.corner_radius = next;
+                diff
+            } else {
+                let next = (ov.scene.corner_radius + step).clamp(0.0, 80.0);
+                let diff = (next - ov.scene.corner_radius).abs() > 0.01;
+                ov.scene.corner_radius = next;
+                diff
+            }
+        }
+        SliderPopupType::CornerRadius => {
+            let next = (ov.preferences.current_element_corner_radius + (delta_steps * 2) as f32)
+                .clamp(0.0, 40.0);
+            let diff = (next - ov.preferences.current_element_corner_radius).abs() > 0.01;
+            ov.preferences.current_element_corner_radius = next;
+            diff
+        }
+        SliderPopupType::SpotlightDim => {
+            let cur_pct = (ov.preferences.current_spotlight_dim_alpha * 100.0).round();
+            let next_pct = (cur_pct + (delta_steps * 5) as f32).clamp(15.0, 85.0);
+            let diff = (next_pct - cur_pct).abs() > 0.5;
+            ov.preferences.current_spotlight_dim_alpha = next_pct / 100.0;
+            diff
+        }
+        SliderPopupType::TextFontSize => {
+            let cur = ov.preferences.family_text.stroke_width.clamp(10, 144);
+            let next = (cur + delta_steps * 2).clamp(10, 144);
+            ov.preferences.current_stroke_width = next;
+            ov.preferences.family_text.stroke_width = next;
+            next != cur
+        }
+        SliderPopupType::OutlineWidth => {
+            let cur = ov.preferences.current_outline_width.clamp(0, 12);
+            let next = (cur + delta_steps).clamp(0, 12);
+            ov.preferences.current_outline_width = next;
+            ov.preferences.current_text_outline = next > 0;
+            next != cur
+        }
+        SliderPopupType::MosaicBlockSize => {
+            let cur = ov.preferences.current_stroke_width.clamp(2, 32);
+            let next = (cur + delta_steps * 2).clamp(2, 32);
+            ov.preferences.current_stroke_width = next;
+            ov.preferences.commit_active_to_slots();
+            next != cur
+        }
+        SliderPopupType::StrokeWidth | SliderPopupType::None => {
+            let cur = ov.preferences.current_stroke_width.clamp(1, 28);
+            let next = (cur + delta_steps).clamp(1, 28);
+            ov.preferences.current_stroke_width = next;
+            ov.preferences.commit_active_to_slots();
+            next != cur
+        }
+    };
+    if changed {
+        sync_selected_element_from_preferences(ov);
+    }
+    changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_style_panel_exposes_and_applies_all_three_cascading_submenus() {
+        let mut ov = CaptureOverlayMultiMonitor::default();
+        let mon = MonitorWorkArea::new(RectF::new(0.0, 0.0, 1920.0, 1080.0), 1.0);
+        let anchor = RectF::new(300.0, 500.0, 340.0, 532.0);
+
+        // 1. 普通文字模式：包含「外框线型 (500..=503)」与「外框粗细 (601/602/603/605)」级联父项
+        ov.active_tool = Some(MarkupTool::Text);
+        ov.preferences.current_curved_text_mode = false;
+        let (_, _, parent_hits) =
+            layout_dropdown_menu(&ov, DropdownType::TextStylePanel, None, anchor, mon);
+        let border_style_parent = parent_hits
+            .iter()
+            .find_map(|h| match h.action {
+                PopoverHitAction::DropdownCascadingParent { parent_idx, .. }
+                    if h.label.contains("外框线型") || h.label.contains("Border Style") =>
+                {
+                    Some(parent_idx)
+                }
+                _ => None,
+            })
+            .expect("TextStylePanel must expose Box Border Style cascading submenu");
+        let (_, child_pr, style_hits) = layout_dropdown_menu(
+            &ov,
+            DropdownType::TextStylePanel,
+            Some(border_style_parent),
+            anchor,
+            mon,
+        );
+        assert!(child_pr.is_some());
+        assert!(style_hits
+            .iter()
+            .any(|h| matches!(h.action, PopoverHitAction::DropdownTextStyleCmd(502))));
+
+        // 应用 502 (Dotted) 与 605 (5px)
+        assert!(apply_text_style_panel_cmd(&mut ov, 502));
+        assert_eq!(ov.preferences.current_text_box_border_style, LineStyle::Dotted);
+        assert!(ov.preferences.current_text_box_border);
+        assert!(apply_text_style_panel_cmd(&mut ov, 605));
+        assert!((ov.preferences.current_text_box_border_width - 5.0).abs() < 0.01);
+
+        // 2. 曲线文字模式：包含「底线线型 (800..=803)」级联子菜单
+        ov.active_tool = Some(MarkupTool::CurvedText);
+        ov.preferences.current_curved_text_mode = true;
+        let (_, _, curved_parents) =
+            layout_dropdown_menu(&ov, DropdownType::TextStylePanel, None, anchor, mon);
+        let path_parent = curved_parents
+            .iter()
+            .find_map(|h| match h.action {
+                PopoverHitAction::DropdownCascadingParent { parent_idx, .. }
+                    if h.label.contains("底线线型") || h.label.contains("Curve Line Style") =>
+                {
+                    Some(parent_idx)
+                }
+                _ => None,
+            })
+            .expect("Curved TextStylePanel must expose Curve Line Style cascading submenu");
+        let (_, child_pr2, path_hits) = layout_dropdown_menu(
+            &ov,
+            DropdownType::TextStylePanel,
+            Some(path_parent),
+            anchor,
+            mon,
+        );
+        assert!(child_pr2.is_some());
+        assert!(path_hits
+            .iter()
+            .any(|h| matches!(h.action, PopoverHitAction::DropdownTextStyleCmd(803))));
+        assert!(apply_text_style_panel_cmd(&mut ov, 803));
+        assert_eq!(ov.preferences.current_curved_text_path_style, LineStyle::DashDot);
+        assert!(ov.preferences.current_curved_text_show_path);
+    }
+
+    #[test]
+    fn beauty_padding_includes_compact_4_6_12_24_presets() {
+        let ov = CaptureOverlayMultiMonitor::default();
+        let mon = MonitorWorkArea::new(RectF::new(0.0, 0.0, 1920.0, 1080.0), 1.0);
+        let anchor = RectF::new(300.0, 500.0, 340.0, 532.0);
+        let (_, _, hits) =
+            layout_dropdown_menu(&ov, DropdownType::BeautyShellPadding, None, anchor, mon);
+        for expected in [BEAUTY_PADDING_AUTO, 0, 4, 6, 12, 16, 24, 32, 48, 64] {
+            assert!(
+                hits.iter()
+                    .any(|h| matches!(h.action, PopoverHitAction::DropdownBeautyPadding(v) if v == expected)),
+                "BeautyShellPadding missing preset {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn slider_popup_wheel_adjusts_font_size_up_to_144_and_corner_radius() {
+        let mut ov = CaptureOverlayMultiMonitor::default();
+        ov.preferences.family_text.stroke_width = 140;
+        let (_, min_f, max_f, _, _) = slider_popup_spec(&ov, SliderPopupType::TextFontSize);
+        assert_eq!((min_f, max_f), (10.0, 144.0));
+        assert!(handle_slider_popup_wheel(&mut ov, SliderPopupType::TextFontSize, 5));
+        assert_eq!(ov.preferences.family_text.stroke_width, 144);
+        assert!(handle_slider_popup_wheel(&mut ov, SliderPopupType::TextFontSize, -2));
+        assert_eq!(ov.preferences.family_text.stroke_width, 140);
+
+        ov.scene.corner_radius = 10.0;
+        assert!(handle_slider_popup_wheel(
+            &mut ov,
+            SliderPopupType::SelectionCornerRadius,
+            3
+        ));
+        assert!((ov.scene.corner_radius - 16.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn system_font_enumeration_returns_deduplicated_non_empty_list() {
+        use crate::capture::live_window::popover_types::DROPDOWN_FONT_FAMILIES;
+        use crate::capture::live_window::popover_widgets::build_system_font_family_list;
+        let list = build_system_font_family_list(None);
+        assert!(list.len() >= DROPDOWN_FONT_FAMILIES.len());
+        assert_eq!(list[0], "");
+        let mut lower_seen = std::collections::HashSet::new();
+        for f in list.iter().skip(1) {
+            assert!(lower_seen.insert(f.to_ascii_lowercase()), "duplicate font {f}");
+        }
+    }
 }

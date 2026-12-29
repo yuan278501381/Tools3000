@@ -604,6 +604,7 @@ pub enum VectorIconId {
     PropPolyline,
     PropSmoothCurve,
     UiChevronRight,
+    ActionStudioClapper,
 }
 
 impl VectorIconId {
@@ -737,6 +738,7 @@ impl VectorIconId {
         Self::ActionAlertTriangle,
         Self::ActionShield,
         Self::ActionExternalLink,
+        Self::ActionStudioClapper,
     ];
 
     /// 返回标准 24×24 视口 SVG Path `d` 矢量定义与绘制模式。
@@ -870,8 +872,33 @@ impl VectorIconId {
             Self::ActionAlertTriangle => ("M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0zM12 9v4M12 17h.01", IconPaintMode::Stroke),
             Self::ActionShield => ("M12 2.5l7.5 3v5.5c0 5-3.2 9.2-7.5 10.5-4.3-1.3-7.5-5.5-7.5-10.5V5.5L12 2.5z", IconPaintMode::Stroke),
             Self::ActionExternalLink => ("M15 3h6v6M10 14L21 3M18 13v6a2 2 0 01-2 2H5a2 2 0 01-2-2V8a2 2 0 012-2h6", IconPaintMode::Stroke),
+            Self::ActionStudioClapper => ("M4 9.5H20V19A1.5 1.5 0 0118.5 20.5H5.5A1.5 1.5 0 014 19ZM3.8 8.8L19.6 4.4L20.4 7.4L4.6 11.8ZM10.2 12.6L15.4 15.2L10.2 17.8Z", IconPaintMode::Stroke),
         }
     }
+}
+
+/// 1:1 复刻 `main:CaptureVectorIcons.cpp:34` 光学线宽钳制公式：
+/// 物理线宽严格钳制在 `[1.38 * dpi_scale, 1.82 * dpi_scale]`，并反算回 24×24 矢量坐标系。
+#[inline]
+pub fn compute_optical_stroke_width_24(
+    target_rect: RectF,
+    dpi_scale: f32,
+    apply_optical_ratio: bool,
+) -> f32 {
+    let min_side = target_rect.width().min(target_rect.height()).max(1.0);
+    let ratio = if apply_optical_ratio {
+        ICON_OPTICAL_VIEWPORT_RATIO
+    } else {
+        1.0
+    };
+    let s = (min_side / ICON_VIEWBOX_SIZE) * ratio;
+    let eff_dpi = if dpi_scale > 0.0 {
+        dpi_scale.clamp(1.0, 5.0)
+    } else {
+        (min_side / 32.0).clamp(1.0, 5.0)
+    };
+    let phys_stroke = (s * 2.02).clamp(1.38 * eff_dpi, 1.82 * eff_dpi);
+    (phys_stroke / s.max(0.05)).clamp(1.15, 2.85)
 }
 
 /// 将解析好的 `ParsedSvgPath` 编译为设备无关 24×24 `ID2D1PathGeometry`。
@@ -1202,7 +1229,10 @@ impl VectorIconGeometryCache {
                 | VectorIconId::TextMarkupUnderline => accent_brush,
                 _ => primary_brush,
             };
-            let sw = stroke_width_24_override.unwrap_or(2.0).max(0.5);
+            // 1:1 光学线宽钳制 [1.38*s, 1.82*s]（杜绝小钮发虚与高 DPI 过粗）
+            let sw = stroke_width_24_override
+                .unwrap_or_else(|| compute_optical_stroke_width_24(target_rect, 0.0, apply_optical_ratio))
+                .max(0.5);
             if custom_icons::try_render_custom_icon(
                 rt,
                 factory,

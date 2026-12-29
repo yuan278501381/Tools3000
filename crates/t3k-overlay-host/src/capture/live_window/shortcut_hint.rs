@@ -18,23 +18,27 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use t3k_graphics::{CaptureHudPalette, ColorF, PointF, RectF, RectI, ShortcutHintMetrics};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Direct2D::{D2D1_ELLIPSE, ID2D1RenderTarget};
-use windows::Win32::Graphics::Gdi::ScreenToClient;
+use windows::Win32::Graphics::Gdi::{AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION, ScreenToClient};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, DestroyWindow, GetCursorPos, HTCLIENT, HTTRANSPARENT, IDC_ARROW, LWA_ALPHA,
-    SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetLayeredWindowAttributes,
-    SetWindowPos, ShowWindow, WM_CLOSE, WM_DESTROY, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST,
+    DefWindowProcW, DestroyWindow, GetCursorPos, HTCLIENT, HTTRANSPARENT, IDC_ARROW, IsWindowVisible,
+    KillTimer, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+    SetTimer, SetWindowPos, ShowWindow, ULW_ALPHA, UpdateLayeredWindow, WM_CLOSE, WM_DESTROY,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST, WM_TIMER,
 };
 use windows_numerics::Vector2;
 
 use crate::capture::live_window::hud_size::measure_hud_text_width;
 use crate::native_win::{
     TextDrawOptions, color_to_d2d, draw_themed_text_with_options_d2d, ensure_layered_popup_window,
-    hide_native_window, present_layered_d2d_window, rect_f_to_d2d, with_overlay_gfx,
+    hide_native_window, now_epoch_ms, present_layered_d2d_window, rect_f_to_d2d, with_overlay_gfx,
 };
 use crate::overlay_i18n::OverlayI18n;
-use crate::render::d2d::{SharedGraphics, TextAlign, TextParaAlign, TextWeight, rounded_rect};
+use crate::render::d2d::{
+    SharedGraphics, TextAlign, TextParaAlign, TextWeight, rounded_rect,
+    update_layered_window_alpha_only,
+};
 
 pub const CLASS_SHORTCUT_HINT_OVERLAY: &str = "Tools3000_ShortcutHintOverlay";
 
@@ -42,6 +46,10 @@ const GHOST_FADE_DISTANCE_DIP: f32 = 24.0;
 const HIDDEN_LAYERED_ALPHA: u8 = 0;
 const GHOST_FADE_ALPHA: u8 = 30;
 const OPAQUE_LAYERED_ALPHA: u8 = 255;
+const ANIM_TIMER_ID: usize = 0x5201;
+const ANIM_INTERVAL_MS: u32 = 16;
+const WATCHDOG_TIMER_ID: usize = 0x5202;
+const WATCHDOG_INTERVAL_MS: u32 = 45;
 // Expanded 展开态底部「? 收起为极简条」页脚度量（1:1 对齐 ShortcutHintOverlay.cpp:59-60）
 const EXPANDED_FOOTER_GAP: f32 = 10.0;
 const EXPANDED_FOOTER_HEIGHT: f32 = 24.0;
@@ -98,6 +106,13 @@ struct HintRuntimeState {
     ui_scale: f32,
     obstacles: Vec<ShortcutObstacle>,
     current_alpha: u8,
+    target_alpha: u8,
+    anim_alpha: f32,
+    anim_x: f32,
+    anim_y: f32,
+    last_anim_ms: u64,
+    animating: bool,
+    expanded: bool,
 }
 
 fn hint_state() -> &'static Mutex<HintRuntimeState> {
@@ -362,7 +377,7 @@ pub fn is_global_coverage_obstacle(
     corners.iter().all(|c| c.intersection_area(obs_rect) > 0.0)
 }
 
-/// 1:1 复刻 `main:ShortcutHintOverlay.cpp::resolveLayeredAlpha` 三级透视让路策略。
+/// 1:1 复刻 `main:ShortcutHintOverlay.cpp::resolveLayeredAlpha` 三级透视让路策略（兼容旧签名）。
 pub fn resolve_layered_alpha(
     hud_bounds: RectI,
     work: RectI,
@@ -370,33 +385,63 @@ pub fn resolve_layered_alpha(
     cursor: Option<(i32, i32)>,
     scale: f32,
 ) -> u8 {
+    resolve_layered_alpha_ex(hud_bounds, work, obstacles, cursor, scale, false, None)
+}
+
+/// 完整版分级透视让路策略：
+/// 1. 展开态 (`expanded == true`) 免除 Soft 选区淡隐，仅真实 Hard 交互浮层撞车时让路为 `0`；
+/// 2. 光标位于 `[?]` 展开/收起芯片上时保持 `255` 满清晰可点（彻底打破近场淡隐导致 `[?]` 穿透自锁！）；
+/// 3. 其余光标 `< 24 DIP` 或局部 Soft 重叠降为 `30`，全屏 Soft 选区豁免恒定 `255`。
+pub fn resolve_layered_alpha_ex(
+    hud_bounds: RectI,
+    work: RectI,
+    obstacles: &[ShortcutObstacle],
+    cursor: Option<(i32, i32)>,
+    scale: f32,
+    expanded: bool,
+    toggle_chip_screen: Option<RectF>,
+) -> u8 {
     let hf = hud_bounds.to_rect_f();
+    let safe_scale = scale.max(1.0);
     // 1. 最高优先级：与任意真实 Hard 浮层（工具栏/侧边栏/弹窗/放大镜/尺寸栏）仍相交 -> alpha = 0 零残影让路
     for obs in obstacles {
         if obs.priority != ShortcutAvoidPriority::Hard || !obs.rect.is_valid() {
             continue;
         }
-        if is_synthetic_cursor_obstacle(obs, cursor, scale) {
+        if is_synthetic_cursor_obstacle(obs, cursor, safe_scale) {
             continue;
         }
         if hf.intersection_area(obs.rect) > 0.0 {
             return HIDDEN_LAYERED_ALPHA;
         }
     }
-    // 2. 次优先级：光标进入 24 DIP 近场缓冲带 -> alpha = 30 轻透视
+    // 2. 光标悬停在 [?] 切换芯片上：保持不透明满清晰，彻底解决靠近即淡隐并被 WM_NCHITTEST 穿透自锁的 P0 缺陷
+    if let (Some((cx, cy)), Some(chip)) = (cursor, toggle_chip_screen)
+        && chip.is_valid()
+        && chip
+            .expand(4.0 * safe_scale, 4.0 * safe_scale)
+            .contains_point(PointF::new(cx as f32, cy as f32))
+    {
+        return OPAQUE_LAYERED_ALPHA;
+    }
+    // 3. 展开态（用户主动查阅全表）免除光标淡隐与 Soft 选区重叠淡隐，确保用户从容查阅并点击「收起」
+    if expanded {
+        return OPAQUE_LAYERED_ALPHA;
+    }
+    // 4. 次优先级：光标进入 24 DIP 近场缓冲带 -> alpha = 30 轻透视
     if let Some(pt) = cursor
-        && is_cursor_near_hint(hud_bounds, pt, scale)
+        && is_cursor_near_hint(hud_bounds, pt, safe_scale)
     {
         return GHOST_FADE_ALPHA;
     }
-    // 3. 第三优先级：仅对局部 Soft 选区残余重叠降为 30，全屏选区豁免恒定 255
+    // 5. 第三优先级：仅对局部 Soft 选区残余重叠降为 30，全屏选区豁免恒定 255
     let hw = hud_bounds.width();
     let hh = hud_bounds.height();
     for obs in obstacles {
         if obs.priority != ShortcutAvoidPriority::Soft || !obs.rect.is_valid() {
             continue;
         }
-        if is_global_coverage_obstacle(obs.rect, work, hw, hh, scale) {
+        if is_global_coverage_obstacle(obs.rect, work, hw, hh, safe_scale) {
             continue;
         }
         if hf.intersection_area(obs.rect) > 0.0 {
@@ -404,6 +449,87 @@ pub fn resolve_layered_alpha(
         }
     }
     OPAQUE_LAYERED_ALPHA
+}
+
+/// 纯函数：判断 `[?]` 展开/收起按钮在 `WM_NCHITTEST` 中是否可命中（仅在完全隐身 `alpha == 0` 时穿透，不再与 `GHOST_FADE_ALPHA` 自锁）。
+#[inline]
+pub fn should_hit_toggle_chip(current_alpha: u8, toggle_chip_local: RectF, client_pt: PointF) -> bool {
+    current_alpha > HIDDEN_LAYERED_ALPHA
+        && toggle_chip_local.is_valid()
+        && toggle_chip_local.contains_point(client_pt)
+}
+
+/// 纯函数：60fps 指数阻尼步进（用于位置与透明度的顺滑收敛，收敛后立即停止定时器归零功耗）。
+#[inline]
+pub fn step_damped_value(current: f32, target: f32, dt_sec: f32, rate: f32, snap_eps: f32) -> (f32, bool) {
+    let diff = target - current;
+    if diff.abs() <= snap_eps {
+        return (target, true);
+    }
+    let dt = dt_sec.clamp(0.001, 0.08);
+    let factor = 1.0 - (-rate * dt).exp();
+    let next = current + diff * factor;
+    if (target - next).abs() <= snap_eps {
+        (target, true)
+    } else {
+        (next, false)
+    }
+}
+
+/// 通过 `UpdateLayeredWindow(..., ULW_ALPHA)` 原子更新分层窗口位置与 `SourceConstantAlpha`
+/// （彻底替换必败的 `SetLayeredWindowAttributes`）。
+fn apply_layered_position_and_alpha(hwnd: HWND, x: i32, y: i32, alpha: u8) {
+    if hwnd.0.is_null() || cfg!(test) {
+        return;
+    }
+    unsafe {
+        if !IsWindowVisible(hwnd).as_bool() {
+            return;
+        }
+        let dst = POINT { x, y };
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: alpha,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+        if UpdateLayeredWindow(
+            hwnd,
+            None,
+            Some(&dst),
+            None,
+            None,
+            None,
+            COLORREF(0),
+            Some(&blend),
+            ULW_ALPHA,
+        )
+        .is_err()
+        {
+            update_layered_window_alpha_only(hwnd, alpha);
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                x,
+                y,
+                0,
+                0,
+                SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER,
+            );
+        }
+    }
+}
+
+fn toggle_chip_screen_rect(rect: RectI, toggle_chip_local: RectF) -> Option<RectF> {
+    if !toggle_chip_local.is_valid() {
+        return None;
+    }
+    Some(RectF::new(
+        rect.left as f32 + toggle_chip_local.left,
+        rect.top as f32 + toggle_chip_local.top,
+        rect.left as f32 + toggle_chip_local.right,
+        rect.top as f32 + toggle_chip_local.bottom,
+    ))
 }
 
 /// 1:1 复刻 `main:ShortcutHintOverlay.cpp:1050-1155` 左下角首选 8 候选位 + 动态边避让 + 迟滞防抖。
@@ -772,11 +898,14 @@ pub fn show_shortcut_hint_context(
     let has_cur = unsafe { GetCursorPos(&mut cur_pt) }.is_ok();
     let cursor_opt = has_cur.then_some((cur_pt.x, cur_pt.y));
 
-    let prev_rect = hint_state()
+    let (prev_rect, prev_chip_local) = hint_state()
         .lock()
         .ok()
-        .filter(|st| st.rect.width() > 0 && st.work_area == work_area)
-        .map(|st| st.rect);
+        .map(|st| {
+            let pr = (st.rect.width() > 0 && st.work_area == work_area).then_some(st.rect);
+            (pr, st.toggle_chip_local)
+        })
+        .unwrap_or((None, RectF::default()));
     let placed = resolve_avoidant_placement(
         size_wh.0,
         size_wh.1,
@@ -786,7 +915,16 @@ pub fn show_shortcut_hint_context(
         scale,
         prev_rect,
     );
-    let alpha = resolve_layered_alpha(placed, work_area, obstacles, cursor_opt, scale);
+    let chip_screen = toggle_chip_screen_rect(placed, prev_chip_local);
+    let alpha = resolve_layered_alpha_ex(
+        placed,
+        work_area,
+        obstacles,
+        cursor_opt,
+        scale,
+        expanded,
+        chip_screen,
+    );
 
     if let Ok(mut st) = hint_state().lock() {
         st.context = Some(ctx);
@@ -796,6 +934,13 @@ pub fn show_shortcut_hint_context(
         st.ui_scale = scale;
         st.obstacles = obstacles.to_vec();
         st.current_alpha = alpha;
+        st.target_alpha = alpha;
+        st.anim_alpha = alpha as f32;
+        st.anim_x = placed.left as f32;
+        st.anim_y = placed.top as f32;
+        st.last_anim_ms = now_epoch_ms();
+        st.animating = false;
+        st.expanded = expanded;
     }
 
     let _ = present_hint_window(placed, scale, expanded, Some(ctx), &items, alpha);
@@ -823,38 +968,98 @@ pub fn show_custom_shortcut_hint(combo: &str, description: &str, work_area: Rect
         st.ui_scale = scale;
         st.obstacles.clear();
         st.current_alpha = OPAQUE_LAYERED_ALPHA;
+        st.target_alpha = OPAQUE_LAYERED_ALPHA;
+        st.anim_alpha = OPAQUE_LAYERED_ALPHA as f32;
+        st.anim_x = placed.left as f32;
+        st.anim_y = placed.top as f32;
+        st.animating = false;
+        st.expanded = false;
     }
     let _ = present_hint_window(placed, scale, false, None, &items, OPAQUE_LAYERED_ALPHA);
     (placed, HINT_HWND.load(Ordering::Acquire) as usize)
 }
 
-/// 刷新光标近场幽灵淡化透明态（Hard 撞车保持 `alpha=0`；光标 `< 24 DIP` 降至 `alpha=30`；否则回满 `255`）。
+/// 刷新光标近场幽灵淡化透明态（使用 `UpdateLayeredWindow` `SourceConstantAlpha` + 60fps 阻尼动画）。
 pub fn update_shortcut_hint_cursor_fade(cursor: (i32, i32)) {
     let raw = HINT_HWND.load(Ordering::Acquire);
     if raw == 0 {
         return;
     }
-    let next_alpha = {
+    let mut start_anim = false;
+    let mut immediate_apply: Option<(i32, i32, u8)> = None;
+    {
         let Ok(mut st) = hint_state().lock() else {
             return;
         };
-        let target = resolve_layered_alpha(
+        let chip_screen = toggle_chip_screen_rect(st.rect, st.toggle_chip_local);
+        let target = resolve_layered_alpha_ex(
             st.rect,
             st.work_area,
             &st.obstacles,
             Some(cursor),
             st.ui_scale,
+            st.expanded,
+            chip_screen,
         );
-        if target != st.current_alpha {
+        st.target_alpha = target;
+        let diff = (target as f32 - st.anim_alpha).abs();
+        if diff <= 1.0 {
+            st.anim_alpha = target as f32;
+            if st.current_alpha != target {
+                st.current_alpha = target;
+                immediate_apply = Some((st.rect.left, st.rect.top, target));
+            }
+        } else if cfg!(test) {
+            st.anim_alpha = target as f32;
             st.current_alpha = target;
-            Some(target)
-        } else {
-            None
+        } else if !st.animating {
+            st.animating = true;
+            st.last_anim_ms = now_epoch_ms();
+            start_anim = true;
         }
-    };
-    if let Some(alpha) = next_alpha {
+    }
+    let hwnd = HWND(raw as *mut _);
+    if let Some((x, y, alpha)) = immediate_apply {
+        apply_layered_position_and_alpha(hwnd, x, y, alpha);
+    }
+    if start_anim {
         unsafe {
-            let _ = SetLayeredWindowAttributes(HWND(raw as *mut _), Default::default(), alpha, LWA_ALPHA);
+            let _ = SetTimer(Some(hwnd), ANIM_TIMER_ID, ANIM_INTERVAL_MS, None);
+        }
+    }
+}
+
+fn step_shortcut_hint_animation(hwnd: HWND) {
+    let now = now_epoch_ms();
+    let mut apply_args: Option<(i32, i32, u8)> = None;
+    let mut done = false;
+    if let Ok(mut st) = hint_state().lock() {
+        let dt_ms = now.saturating_sub(st.last_anim_ms).clamp(1, 64);
+        st.last_anim_ms = now;
+        let dt_sec = dt_ms as f32 / 1000.0;
+        let (next_a, a_done) =
+            step_damped_value(st.anim_alpha, st.target_alpha as f32, dt_sec, 18.0, 0.8);
+        let (next_x, x_done) =
+            step_damped_value(st.anim_x, st.rect.left as f32, dt_sec, 20.0, 0.5);
+        let (next_y, y_done) =
+            step_damped_value(st.anim_y, st.rect.top as f32, dt_sec, 20.0, 0.5);
+        st.anim_alpha = next_a;
+        st.anim_x = next_x;
+        st.anim_y = next_y;
+        let next_u8 = next_a.round().clamp(0.0, 255.0) as u8;
+        st.current_alpha = next_u8;
+        apply_args = Some((next_x.round() as i32, next_y.round() as i32, next_u8));
+        done = a_done && x_done && y_done;
+        if done {
+            st.animating = false;
+        }
+    }
+    if let Some((x, y, a)) = apply_args {
+        apply_layered_position_and_alpha(hwnd, x, y, a);
+    }
+    if done {
+        unsafe {
+            let _ = KillTimer(Some(hwnd), ANIM_TIMER_ID);
         }
     }
 }
@@ -877,9 +1082,18 @@ pub fn hide_shortcut_hint_window() {
     if let Ok(mut st) = hint_state().lock() {
         st.obstacles.clear();
         st.current_alpha = 0;
+        st.target_alpha = 0;
+        st.anim_alpha = 0.0;
+        st.animating = false;
+        st.expanded = false;
     }
     let raw = HINT_HWND.load(Ordering::Acquire);
     if raw != 0 {
+        let hwnd = HWND(raw as *mut _);
+        unsafe {
+            let _ = KillTimer(Some(hwnd), ANIM_TIMER_ID);
+            let _ = KillTimer(Some(hwnd), WATCHDOG_TIMER_ID);
+        }
         hide_native_window("shortcut_hint_overlay", raw as usize);
     }
 }
@@ -888,8 +1102,11 @@ pub fn destroy_shortcut_hint_window() {
     HINT_EXPANDED.store(false, Ordering::Release);
     let raw = HINT_HWND.swap(0, Ordering::AcqRel);
     if raw != 0 {
+        let hwnd = HWND(raw as *mut _);
         unsafe {
-            let _ = DestroyWindow(HWND(raw as *mut _));
+            let _ = KillTimer(Some(hwnd), ANIM_TIMER_ID);
+            let _ = KillTimer(Some(hwnd), WATCHDOG_TIMER_ID);
+            let _ = DestroyWindow(hwnd);
         }
     }
 }
@@ -1451,6 +1668,8 @@ fn present_hint_window(
                 SWP_NOACTIVATE | SWP_SHOWWINDOW,
             );
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            // 启动 45ms Watchdog 定时器，保障录屏等非覆盖层接管态下鼠标靠近仍平滑近场淡隐
+            let _ = SetTimer(Some(hwnd), WATCHDOG_TIMER_ID, WATCHDOG_INTERVAL_MS, None);
         }
     }
     Ok(())
@@ -1471,19 +1690,29 @@ unsafe extern "system" fn hint_overlay_wnd_proc(
             unsafe {
                 let _ = ScreenToClient(hwnd, &mut pt);
             }
-            let hit_toggle = hint_state()
-                .lock()
-                .ok()
-                .filter(|st| st.current_alpha > GHOST_FADE_ALPHA)
-                .is_some_and(|st| {
-                    st.toggle_chip_local
-                        .contains_point(PointF::new(pt.x as f32, pt.y as f32))
-                });
+            let hit_toggle = hint_state().lock().ok().is_some_and(|st| {
+                should_hit_toggle_chip(
+                    st.current_alpha,
+                    st.toggle_chip_local,
+                    PointF::new(pt.x as f32, pt.y as f32),
+                )
+            });
             if hit_toggle {
                 LRESULT(HTCLIENT as isize)
             } else {
                 LRESULT(HTTRANSPARENT as isize)
             }
+        }
+        WM_TIMER => {
+            if wparam.0 == ANIM_TIMER_ID {
+                step_shortcut_hint_animation(hwnd);
+            } else if wparam.0 == WATCHDOG_TIMER_ID {
+                let mut pt = POINT::default();
+                if unsafe { GetCursorPos(&mut pt) }.is_ok() {
+                    update_shortcut_hint_cursor_fade((pt.x, pt.y));
+                }
+            }
+            LRESULT(0)
         }
         WM_MOUSEMOVE => {
             let mut pt = POINT::default();
@@ -1495,10 +1724,13 @@ unsafe extern "system" fn hint_overlay_wnd_proc(
         WM_LBUTTONUP => {
             let x = (lparam.0 & 0xFFFF) as i16 as f32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
-            let hit_toggle = hint_state()
-                .lock()
-                .ok()
-                .is_some_and(|st| st.toggle_chip_local.contains_point(PointF::new(x, y)));
+            let hit_toggle = hint_state().lock().ok().is_some_and(|st| {
+                should_hit_toggle_chip(
+                    st.current_alpha,
+                    st.toggle_chip_local,
+                    PointF::new(x, y),
+                )
+            });
             if hit_toggle {
                 toggle_shortcut_hint_expanded();
             }
@@ -1506,11 +1738,17 @@ unsafe extern "system" fn hint_overlay_wnd_proc(
         }
         WM_CLOSE => {
             unsafe {
+                let _ = KillTimer(Some(hwnd), ANIM_TIMER_ID);
+                let _ = KillTimer(Some(hwnd), WATCHDOG_TIMER_ID);
                 let _ = ShowWindow(hwnd, SW_HIDE);
             }
             LRESULT(0)
         }
         WM_DESTROY => {
+            unsafe {
+                let _ = KillTimer(Some(hwnd), ANIM_TIMER_ID);
+                let _ = KillTimer(Some(hwnd), WATCHDOG_TIMER_ID);
+            }
             HINT_HWND.store(0, Ordering::Release);
             LRESULT(0)
         }
@@ -1597,5 +1835,58 @@ mod tests {
             priority: ShortcutAvoidPriority::Hard,
         };
         assert!(is_synthetic_cursor_obstacle(&synth_cursor, Some((100, 980)), 1.0));
+    }
+
+    #[test]
+    fn shortcut_hint_toggle_chip_never_self_locks_and_expanded_ignores_soft_fade() {
+        let work = RectI::new(0, 0, 1920, 1040);
+        let placed = RectI::new(24, 964, 444, 1016);
+        let chip_local = RectF::from_xywh(310.0, 12.0, 100.0, 28.0);
+        let chip_screen = toggle_chip_screen_rect(placed, chip_local).unwrap();
+        let chip_center = (
+            ((chip_screen.left + chip_screen.right) * 0.5) as i32,
+            ((chip_screen.top + chip_screen.bottom) * 0.5) as i32,
+        );
+
+        // 1. 悬停 [?] 展开按钮时保持满透明 (255)，且即使在淡隐态 (30) 也能被 WM_NCHITTEST 命中，绝不自锁
+        assert_eq!(
+            resolve_layered_alpha_ex(placed, work, &[], Some(chip_center), 1.0, false, Some(chip_screen)),
+            OPAQUE_LAYERED_ALPHA
+        );
+        assert!(should_hit_toggle_chip(GHOST_FADE_ALPHA, chip_local, PointF::new(350.0, 24.0)));
+        assert!(!should_hit_toggle_chip(HIDDEN_LAYERED_ALPHA, chip_local, PointF::new(350.0, 24.0)));
+
+        // 2. 展开态下局部 Soft 选区覆盖不压暗快捷键全表；Hard 工具栏覆盖仍退避至 0
+        let local_soft = [ShortcutObstacle {
+            rect: RectF::new(10.0, 900.0, 480.0, 1030.0),
+            priority: ShortcutAvoidPriority::Soft,
+        }];
+        assert_eq!(
+            resolve_layered_alpha_ex(placed, work, &local_soft, Some((100, 980)), 1.0, true, Some(chip_screen)),
+            OPAQUE_LAYERED_ALPHA
+        );
+        let hard_bar = [ShortcutObstacle {
+            rect: placed.to_rect_f(),
+            priority: ShortcutAvoidPriority::Hard,
+        }];
+        assert_eq!(
+            resolve_layered_alpha_ex(placed, work, &hard_bar, Some(chip_center), 1.0, true, Some(chip_screen)),
+            HIDDEN_LAYERED_ALPHA
+        );
+
+        // 3. 阻尼动画单调收敛至目标值
+        let mut a = 255.0;
+        let mut done = false;
+        for _ in 0..40 {
+            let (na, d) = step_damped_value(a, 30.0, 0.016, 18.0, 0.8);
+            assert!(na <= a);
+            a = na;
+            done = d;
+            if done {
+                break;
+            }
+        }
+        assert!(done);
+        assert_eq!(a, 30.0);
     }
 }

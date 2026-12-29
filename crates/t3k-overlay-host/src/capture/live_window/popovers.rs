@@ -8,12 +8,16 @@
 //! - 本文件：3×4 `AspectRatioPopup`（含顶栏右侧互换横竖）、`SizeMenuPopup`（含原地精确尺寸编辑入口）、
 //!   多码逐行卡片 `QrResultPopup`（每条独立复制 + 安全 URL 打开 + 复制后按规则关闭）、以及统一绘制/点击/悬停/拖拽总入口。
 
+use std::cell::Cell;
+use std::ffi::c_void;
+use std::sync::{Mutex, OnceLock};
+
 use t3k_capture_grab::AspectRatioPreset;
 use t3k_capture_grab::selection::{
     ASPECT_RATIO_POPUP_DISPLAY_ORDER, aspect_ratio_short_label_localized,
     compute_selection_rect_for_aspect_ratio, swap_aspect_ratio_preset,
 };
-use t3k_capture_markup::{ActiveCapturePopup, PopupRect};
+use t3k_capture_markup::{ActiveCapturePopup, MarkupColor, PopupRect};
 use t3k_graphics::{
     ColorF, FloatingOverlayStyle, GlassBackdropContext, GlassPanelStyle, HudAvoidanceEngine,
     MonitorWorkArea, PointF, RectF, RectI, SurfaceMaterial, ThemePalette, VectorIconId,
@@ -21,13 +25,28 @@ use t3k_graphics::{
 };
 use t3k_screen_selector::ScreenRect;
 use t3k_system::RuntimeCapabilitiesSnapshot;
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::ID2D1RenderTarget;
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
+};
+use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus, VK_ESCAPE};
 use windows::Win32::UI::Shell::ShellExecuteW;
-use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-use windows::core::PCWSTR;
+use windows::Win32::UI::WindowsAndMessaging::{
+    BringWindowToTop, CallNextHookEx, EndDialog, GA_ROOT, GetAncestor, GetSystemMetrics,
+    GetWindowRect, HHOOK, HWND_TOPMOST, IsChild, IsWindow, MSG, MSGF_DIALOGBOX, PM_NOREMOVE,
+    PM_REMOVE, PeekMessageW, PostMessageW, SM_CXSCREEN, SM_CYSCREEN, SW_SHOWNORMAL, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowPos, SetWindowsHookExW,
+    UnhookWindowsHookEx, WH_MSGFILTER, WM_CHAR, WM_COMMAND, WM_INITDIALOG, WM_KEYDOWN,
+    WM_KEYFIRST, WM_KEYLAST, WM_KEYUP, WM_NCDESTROY, WM_SHOWWINDOW, WM_SYSKEYDOWN, WM_SYSKEYUP,
+};
+use windows::core::{PCWSTR, s, w};
 
 use crate::capture::capture_overlay::CaptureOverlayMultiMonitor;
 use crate::capture::live_window::hud_renderer::copy_text_to_clipboard;
+use crate::capture::live_window::live_preview::ModalSystemDialogGuard;
 use crate::capture::live_window::popover_customizer::{
     apply_customizer_action, draw_toolbar_customizer_content_d2d, layout_toolbar_customizer,
 };
@@ -952,6 +971,10 @@ pub fn handle_active_popup_click_ex(
     let in_panel = main_pr.contains(p.x, p.y) || child_pr.is_some_and(|c| c.contains(p.x, p.y));
     if !in_panel {
         let same_trigger = ov.popup_anchor_rect.is_valid() && ov.popup_anchor_rect.contains_point(p);
+        // [3.9] 悬停自动弹开后 450ms 保护期内反手点击同一触发按钮：将其锁定为点击常驻态，绝不闪关！
+        if same_trigger && ov.hover_menu.try_lock_on_same_trigger_click(now_epoch_ms()) {
+            return PopupClickOutcome::Consumed;
+        }
         ov.close_all_popups(true);
         return if same_trigger {
             PopupClickOutcome::Consumed
@@ -969,6 +992,7 @@ pub fn handle_active_popup_click_ex(
         | PopoverHitAction::CustomizerToggleTool(_)
         | PopoverHitAction::CustomizerInvokeMoreTool(_)
         | PopoverHitAction::CustomizerEnterFullMode
+        | PopoverHitAction::CustomizerEditShortcuts
         | PopoverHitAction::CustomizerReset
         | PopoverHitAction::CustomizerClose => apply_customizer_action(ov, &hit.action),
 
@@ -1159,6 +1183,461 @@ pub fn apply_fixed_selection_size(ov: &mut CaptureOverlayMultiMonitor, pw: i32, 
     ov.scene.drag_start = (nx, ny);
     ov.scene.drag_end = (nx + w, ny + h);
     ov.locked_toolbar_anchor = None;
+}
+
+// ============================================================================
+// 原生系统拾色器增强版（[3.10] 1:1 复刻 `main:CaptureColorDialog.cpp`）
+// ============================================================================
+
+/// 增强系统拾色器请求参数（含定位锚点与工具栏上下边界，防对话框被 TOPMOST 截图层遮挡）。
+#[derive(Debug, Clone, Copy)]
+pub struct CaptureColorDialogRequest {
+    pub owner_hwnd: HWND,
+    pub initial_color: MarkupColor,
+    pub anchor_center_screen: (i32, i32),
+    pub toolbar_top_screen: i32,
+    pub toolbar_bottom_screen: i32,
+}
+
+/// 增强系统拾色器返回结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CaptureColorDialogResult {
+    pub accepted: bool,
+    pub chosen_color: Option<MarkupColor>,
+    pub dismissed_by_escape: bool,
+}
+
+#[repr(C)]
+struct ChooseColorWExAbi {
+    l_struct_size: u32,
+    hwnd_owner: *mut c_void,
+    h_instance: *mut c_void,
+    rgb_result: u32,
+    lp_cust_colors: *mut u32,
+    flags: u32,
+    l_cust_data: isize,
+    lpfn_hook: *const c_void,
+    lp_template_name: *const u16,
+}
+
+const CC_RGBINIT_EX: u32 = 0x0000_0001;
+const CC_FULLOPEN_EX: u32 = 0x0000_0002;
+const CC_ENABLEHOOK_EX: u32 = 0x0000_0010;
+const CC_ANYCOLOR_EX: u32 = 0x0000_0100;
+const IDCANCEL_CMD: usize = 2;
+
+struct ActiveColorDialogSession {
+    request: CaptureColorDialogRequest,
+    dialog_hwnd: HWND,
+    msg_filter_hook: HHOOK,
+    dismissed_by_escape: bool,
+    positioned: bool,
+    activated: bool,
+}
+
+thread_local! {
+    static ACTIVE_COLOR_DIALOG_SESSION: Cell<*mut ActiveColorDialogSession> = const { Cell::new(std::ptr::null_mut()) };
+}
+
+fn color_dialog_custom_slots() -> &'static Mutex<[COLORREF; 16]> {
+    static SLOTS: OnceLock<Mutex<[COLORREF; 16]>> = OnceLock::new();
+    SLOTS.get_or_init(|| {
+        Mutex::new([
+            COLORREF(0x0044_44EF),
+            COLORREF(0x0016_73F9),
+            COLORREF(0x0008_B3EA),
+            COLORREF(0x005E_C522),
+            COLORREF(0x00F6_823B),
+            COLORREF(0x00F6_5C8B),
+            COLORREF(0x0099_48EC),
+            COLORREF(0x00A6_B814),
+            COLORREF(0x002A_170F),
+            COLORREF(0x0055_4133),
+            COLORREF(0x008B_7464),
+            COLORREF(0x00FF_FFFF),
+            COLORREF(0x00ED_3A7C),
+            COLORREF(0x0048_1DE1),
+            COLORREF(0x00C7_8402),
+            COLORREF(0x0081_B910),
+        ])
+    })
+}
+
+/// 纯几何：1:1 对齐 `main:CaptureColorDialog.cpp::positionAndActivateColorDialog`，
+/// 优先紧贴工具栏下方 10px 弹出，下方空间不足时翻转至工具栏上方 10px，严守工作区 10px 边距。
+pub fn compute_color_dialog_position(
+    dlg_size: (i32, i32),
+    anchor_center: (i32, i32),
+    toolbar_top: i32,
+    toolbar_bottom: i32,
+    work_area: RectI,
+) -> (i32, i32) {
+    let margin = 10;
+    let dlg_w = dlg_size.0.max(1);
+    let dlg_h = dlg_size.1.max(1);
+    let min_x = work_area.left + margin;
+    let max_x = (work_area.right - dlg_w - margin).max(min_x);
+    let x = (anchor_center.0 - dlg_w / 2).clamp(min_x, max_x);
+
+    let min_y = work_area.top + margin;
+    let max_y = (work_area.bottom - dlg_h - margin).max(min_y);
+    let mut y = toolbar_bottom + margin;
+    if y + dlg_h > work_area.bottom - margin {
+        y = toolbar_top - dlg_h - margin;
+    }
+    y = y.clamp(min_y, max_y);
+    (x, y)
+}
+
+unsafe fn position_and_activate_color_dialog(
+    hdlg: HWND,
+    req: Option<&CaptureColorDialogRequest>,
+    force_focus: bool,
+) {
+    if hdlg.0.is_null() || !unsafe { IsWindow(Some(hdlg)).as_bool() } {
+        return;
+    }
+    let mut target_xy: Option<(i32, i32)> = None;
+    if let Some(r) = req {
+        let mut dlg_rc = RECT::default();
+        if unsafe { GetWindowRect(hdlg, &mut dlg_rc).is_ok() } {
+            let dlg_w = (dlg_rc.right - dlg_rc.left).max(1);
+            let dlg_h = (dlg_rc.bottom - dlg_rc.top).max(1);
+            let hmon = unsafe {
+                MonitorFromPoint(
+                    POINT {
+                        x: r.anchor_center_screen.0,
+                        y: r.anchor_center_screen.1,
+                    },
+                    MONITOR_DEFAULTTONEAREST,
+                )
+            };
+            let mut mi = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            let work = if !hmon.is_invalid() && unsafe { GetMonitorInfoW(hmon, &mut mi).as_bool() }
+            {
+                RectI::new(mi.rcWork.left, mi.rcWork.top, mi.rcWork.right, mi.rcWork.bottom)
+            } else {
+                let sw = unsafe { GetSystemMetrics(SM_CXSCREEN) }.max(800);
+                let sh = unsafe { GetSystemMetrics(SM_CYSCREEN) }.max(600);
+                RectI::new(0, 0, sw, sh)
+            };
+            target_xy = Some(compute_color_dialog_position(
+                (dlg_w, dlg_h),
+                r.anchor_center_screen,
+                r.toolbar_top_screen,
+                r.toolbar_bottom_screen,
+                work,
+            ));
+        }
+    }
+
+    unsafe {
+        if let Some((tx, ty)) = target_xy {
+            // 严禁携带 SWP_NOZORDER / SWP_NOACTIVATE，确保对话框真正浮于 TOPMOST 截图层上方并获焦
+            let _ = SetWindowPos(
+                hdlg,
+                Some(HWND_TOPMOST),
+                tx,
+                ty,
+                0,
+                0,
+                SWP_NOSIZE | SWP_SHOWWINDOW,
+            );
+        } else {
+            let _ = SetWindowPos(
+                hdlg,
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+            );
+        }
+        if force_focus {
+            let _ = BringWindowToTop(hdlg);
+            let _ = SetForegroundWindow(hdlg);
+            let cur_focus = GetFocus();
+            if cur_focus.0.is_null() || (cur_focus != hdlg && !IsChild(hdlg, cur_focus).as_bool()) {
+                let _ = SetFocus(Some(hdlg));
+            }
+        }
+    }
+}
+
+unsafe extern "system" fn color_dialog_msg_filter_proc(
+    code: i32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let sess_ptr = ACTIVE_COLOR_DIALOG_SESSION.with(Cell::get);
+    let next_hook = if !sess_ptr.is_null() {
+        unsafe { (*sess_ptr).msg_filter_hook }
+    } else {
+        HHOOK::default()
+    };
+    if code == MSGF_DIALOGBOX as i32 && !sess_ptr.is_null() && lparam.0 != 0 {
+        let msg = unsafe { &*(lparam.0 as *const MSG) };
+        if (msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN)
+            && msg.wParam.0 == VK_ESCAPE.0 as usize
+        {
+            let sess = unsafe { &mut *sess_ptr };
+            let mut dlg = sess.dialog_hwnd;
+            if dlg.0.is_null() || !unsafe { IsWindow(Some(dlg)).as_bool() } {
+                dlg = unsafe { GetAncestor(msg.hwnd, GA_ROOT) };
+            }
+            if !dlg.0.is_null() && unsafe { IsWindow(Some(dlg)).as_bool() } {
+                sess.dismissed_by_escape = true;
+                // 统一派发 IDCANCEL 命令，绕过 comdlg32 子控件偶发吞 Esc 暗坑
+                let _ = unsafe { PostMessageW(Some(dlg), WM_COMMAND, WPARAM(IDCANCEL_CMD), LPARAM(0)) };
+                return LRESULT(1);
+            }
+        }
+    }
+    unsafe { CallNextHookEx(Some(next_hook), code, wparam, lparam) }
+}
+
+unsafe extern "system" fn capture_color_dialog_hook_proc(
+    hdlg: HWND,
+    ui_msg: u32,
+    wparam: WPARAM,
+    _lparam: LPARAM,
+) -> usize {
+    let sess_ptr = ACTIVE_COLOR_DIALOG_SESSION.with(Cell::get);
+    if ui_msg == WM_INITDIALOG {
+        if !sess_ptr.is_null() {
+            let sess = unsafe { &mut *sess_ptr };
+            sess.dialog_hwnd = hdlg;
+            let req = sess.request;
+            unsafe { position_and_activate_color_dialog(hdlg, Some(&req), true) };
+            sess.positioned = true;
+        }
+        return 0;
+    }
+    if ui_msg == WM_SHOWWINDOW && wparam.0 != 0 && !sess_ptr.is_null() {
+        let sess = unsafe { &mut *sess_ptr };
+        if !sess.activated {
+            sess.activated = true;
+            let req_opt = if sess.positioned { None } else { Some(&sess.request) };
+            unsafe { position_and_activate_color_dialog(hdlg, req_opt, true) };
+        }
+        return 0;
+    }
+    if (ui_msg == WM_KEYDOWN || ui_msg == WM_SYSKEYDOWN) && wparam.0 == VK_ESCAPE.0 as usize {
+        if !sess_ptr.is_null() {
+            unsafe { (*sess_ptr).dismissed_by_escape = true };
+        }
+        let _ = unsafe { EndDialog(hdlg, 0) };
+        return 1;
+    }
+    if ui_msg == WM_NCDESTROY && !sess_ptr.is_null() {
+        let sess = unsafe { &mut *sess_ptr };
+        if sess.dialog_hwnd == hdlg {
+            sess.dialog_hwnd = HWND::default();
+        }
+    }
+    0
+}
+
+/// 清理残留在当前线程/宿主窗口队列中的 `VK_ESCAPE` 键消息，防止取消取色框时穿透关闭整个截图覆盖层。
+pub fn drain_pending_escape_messages(hwnd: Option<HWND>) {
+    let mut msg = MSG::default();
+    for _ in 0..32 {
+        if !unsafe { PeekMessageW(&mut msg, hwnd, WM_KEYFIRST, WM_KEYLAST, PM_NOREMOVE).as_bool() }
+        {
+            break;
+        }
+        let is_esc = ((msg.message == WM_KEYDOWN
+            || msg.message == WM_KEYUP
+            || msg.message == WM_SYSKEYDOWN
+            || msg.message == WM_SYSKEYUP)
+            && msg.wParam.0 == VK_ESCAPE.0 as usize)
+            || (msg.message == WM_CHAR && msg.wParam.0 == VK_ESCAPE.0 as usize);
+        if !is_esc {
+            break;
+        }
+        let _ = unsafe { PeekMessageW(&mut msg, hwnd, msg.message, msg.message, PM_REMOVE) };
+    }
+}
+
+/// 打开增强版原生系统拾色器（[3.10] `CC_ENABLEHOOK | CC_ANYCOLOR` + TOPMOST 贴栏定位 + `WH_MSGFILTER`
+/// 防 Esc 穿透 + 退出清洗键队列与恢复截图窗焦点 + 按需延迟加载 `comdlg32.dll` 零冷启预载）。
+pub fn show_capture_color_dialog(req: &CaptureColorDialogRequest) -> CaptureColorDialogResult {
+    type ChooseColorWFn = unsafe extern "system" fn(*mut ChooseColorWExAbi) -> i32;
+    let _modal_guard = ModalSystemDialogGuard::enter();
+
+    let Ok(hmod) = (unsafe { LoadLibraryW(w!("comdlg32.dll")) }) else {
+        return CaptureColorDialogResult {
+            accepted: false,
+            chosen_color: None,
+            dismissed_by_escape: false,
+        };
+    };
+    let Some(proc) = (unsafe { GetProcAddress(hmod, s!("ChooseColorW")) }) else {
+        return CaptureColorDialogResult {
+            accepted: false,
+            chosen_color: None,
+            dismissed_by_escape: false,
+        };
+    };
+    let choose_color_w: ChooseColorWFn = unsafe { std::mem::transmute(proc) };
+
+    let mut cust = color_dialog_custom_slots()
+        .lock()
+        .map(|g| *g)
+        .unwrap_or([COLORREF(0x00FF_FFFF); 16]);
+    let mut cust_raw = cust.map(|c| c.0);
+    let init_rgb = (req.initial_color.r as u32)
+        | ((req.initial_color.g as u32) << 8)
+        | ((req.initial_color.b as u32) << 16);
+
+    let mut session = ActiveColorDialogSession {
+        request: *req,
+        dialog_hwnd: HWND::default(),
+        msg_filter_hook: HHOOK::default(),
+        dismissed_by_escape: false,
+        positioned: false,
+        activated: false,
+    };
+    let prev_session = ACTIVE_COLOR_DIALOG_SESSION.with(|c| {
+        let prev = c.get();
+        c.set(&mut session as *mut ActiveColorDialogSession);
+        prev
+    });
+    if let Ok(hook) = unsafe {
+        SetWindowsHookExW(
+            WH_MSGFILTER,
+            Some(color_dialog_msg_filter_proc),
+            None,
+            GetCurrentThreadId(),
+        )
+    } {
+        session.msg_filter_hook = hook;
+    }
+
+    let mut cc = ChooseColorWExAbi {
+        l_struct_size: std::mem::size_of::<ChooseColorWExAbi>() as u32,
+        hwnd_owner: req.owner_hwnd.0,
+        h_instance: std::ptr::null_mut(),
+        rgb_result: init_rgb,
+        lp_cust_colors: cust_raw.as_mut_ptr(),
+        flags: CC_FULLOPEN_EX | CC_RGBINIT_EX | CC_ANYCOLOR_EX | CC_ENABLEHOOK_EX,
+        l_cust_data: req as *const CaptureColorDialogRequest as isize,
+        lpfn_hook: capture_color_dialog_hook_proc as *const c_void,
+        lp_template_name: std::ptr::null(),
+    };
+    let ok = unsafe { choose_color_w(&mut cc) != 0 };
+
+    if !session.msg_filter_hook.0.is_null() {
+        let _ = unsafe { UnhookWindowsHookEx(session.msg_filter_hook) };
+        session.msg_filter_hook = HHOOK::default();
+    }
+    ACTIVE_COLOR_DIALOG_SESSION.with(|c| c.set(prev_session));
+
+    // 清洗残余 Esc 按键消息，防止取消取色框后连带关闭截图覆盖层
+    if !req.owner_hwnd.0.is_null() {
+        drain_pending_escape_messages(Some(req.owner_hwnd));
+    }
+    drain_pending_escape_messages(None);
+
+    // 恢复截图宿主窗 TOPMOST 与前台键盘焦点
+    if !req.owner_hwnd.0.is_null() && unsafe { IsWindow(Some(req.owner_hwnd)).as_bool() } {
+        unsafe {
+            let _ = SetWindowPos(
+                req.owner_hwnd,
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+            );
+            let _ = SetForegroundWindow(req.owner_hwnd);
+            let _ = SetFocus(Some(req.owner_hwnd));
+        }
+    }
+
+    for (dst, src) in cust.iter_mut().zip(cust_raw.iter()) {
+        *dst = COLORREF(*src);
+    }
+    if let Ok(mut g) = color_dialog_custom_slots().lock() {
+        *g = cust;
+    }
+
+    let chosen_color = if ok {
+        let raw = cc.rgb_result;
+        let r = (raw & 0xFF) as u8;
+        let g = ((raw >> 8) & 0xFF) as u8;
+        let b = ((raw >> 16) & 0xFF) as u8;
+        let keep_a = if req.initial_color.a == 0 {
+            255
+        } else {
+            req.initial_color.a
+        };
+        let col = MarkupColor::rgba(r, g, b, keep_a);
+        persist_custom_color_if_not_test(col);
+        Some(col)
+    } else {
+        None
+    };
+
+    CaptureColorDialogResult {
+        accepted: ok,
+        chosen_color,
+        dismissed_by_escape: session.dismissed_by_escape,
+    }
+}
+
+/// 便捷入口：供 1B 替换 `open_native_color_dialog` 裸调用，一步获得贴栏 TOPMOST + Esc 防穿透 + 焦点恢复。
+pub fn open_system_color_picker_ex(
+    owner_hwnd: HWND,
+    initial_color: MarkupColor,
+    anchor_center: (i32, i32),
+    toolbar_top: i32,
+    toolbar_bottom: i32,
+) -> Option<MarkupColor> {
+    let req = CaptureColorDialogRequest {
+        owner_hwnd,
+        initial_color,
+        anchor_center_screen: anchor_center,
+        toolbar_top_screen: toolbar_top,
+        toolbar_bottom_screen: toolbar_bottom,
+    };
+    show_capture_color_dialog(&req).chosen_color
+}
+
+fn persist_custom_color_if_not_test(col: MarkupColor) {
+    if cfg!(test) {
+        return;
+    }
+    let ns = t3k_isolation::RuntimeNamespace::from_env();
+    let app_dir = t3k_system::resolve_app_data_directory(&ns).path;
+    let cfg_path = app_dir.join("config").join("config.json");
+    let mut root = std::fs::read_to_string(&cfg_path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .unwrap_or_else(|| serde_json::json!({}));
+    let Some(obj) = root.as_object_mut() else {
+        return;
+    };
+    let capture = obj
+        .entry("capture")
+        .or_insert_with(|| serde_json::json!({}));
+    if let Some(c_obj) = capture.as_object_mut() {
+        c_obj.insert(
+            "customColor".to_string(),
+            serde_json::Value::String(format!("#{:02X}{:02X}{:02X}", col.r, col.g, col.b)),
+        );
+    }
+    if let Some(parent) = cfg_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(serialized) = serde_json::to_string_pretty(&root) {
+        let _ = std::fs::write(&cfg_path, serialized);
+    }
 }
 
 #[cfg(test)]
@@ -1386,5 +1865,56 @@ mod tests {
             PopupClickOutcome::CloseOverlayAfterCopy
         );
         assert!(!ov.active_popup.is_open());
+    }
+
+    #[test]
+    fn hover_opened_popup_click_on_same_trigger_within_450ms_locks_instead_of_closing() {
+        let mut ov = CaptureOverlayMultiMonitor::default();
+        let mon = MonitorWorkArea::new(RectF::new(0.0, 0.0, 1920.0, 1080.0), 1.0);
+        let anchor = RectF::new(200.0, 500.0, 236.0, 532.0);
+        ov.set_active_popup_with_anchor(
+            ActiveCapturePopup::DropdownMenu(DropdownMenuPopupState {
+                kind: DropdownType::NumberFormat,
+                ..Default::default()
+            }),
+            anchor,
+        );
+        // 模拟悬停自动展开弹窗：紧接着在 450ms 保护期内点同一触发按钮，应转为锁定常驻而不闪关
+        ov.hover_menu.mark_opened_by_hover(
+            crate::capture::live_window::hover_menu::HoverMenuTarget::Dropdown(
+                DropdownType::NumberFormat,
+            ),
+            anchor,
+        );
+        assert_eq!(
+            handle_active_popup_click_ex(&mut ov, (215, 515), anchor, mon, false),
+            PopupClickOutcome::Consumed
+        );
+        assert!(
+            ov.active_popup.is_open(),
+            "click within 450ms hover-protect window must lock popup open"
+        );
+        assert!(!ov.hover_menu.opened_by_hover);
+
+        // 锁定后再点同一触发按钮则正常收起
+        assert_eq!(
+            handle_active_popup_click_ex(&mut ov, (215, 515), anchor, mon, false),
+            PopupClickOutcome::Consumed
+        );
+        assert!(!ov.active_popup.is_open());
+    }
+
+    #[test]
+    fn color_dialog_position_prefers_below_toolbar_and_flips_above_near_bottom() {
+        let work = RectI::new(0, 0, 1920, 1040);
+        // 中部工具栏 -> 紧贴下方 10px 弹出
+        let (x1, y1) = compute_color_dialog_position((450, 320), (800, 400), 360, 404, work);
+        assert_eq!(x1, 800 - 225);
+        assert_eq!(y1, 414);
+
+        // 靠近屏幕底部的工具栏 -> 下方不足，自动翻转至工具栏上方 10px
+        let (x2, y2) = compute_color_dialog_position((450, 320), (1900, 960), 940, 984, work);
+        assert_eq!(x2, 1920 - 450 - 10);
+        assert_eq!(y2, 940 - 320 - 10);
     }
 }
